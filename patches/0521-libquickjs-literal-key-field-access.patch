@@ -1,0 +1,44 @@
+diff --git a/quickjs.c b/quickjs.c
+index 6aa5832..e7594e3 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -29109,7 +29109,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             if (next_token(s))
+                 return -1;
+         } else if (s->token.val == '[') {
+-            int prev_op;
++            int prev_op, key_pos;
+ 
+         parse_array_access:
+             prev_op = get_prev_opcode(fd);
+@@ -29118,12 +29118,30 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             }
+             if (next_token(s))
+                 return -1;
++            key_pos = fd->byte_code.size;
+             if (js_parse_expr(s))
+                 return -1;
+             if (js_parse_expect(s, ']'))
+                 return -1;
+             if (prev_op == OP_get_super) {
+                 emit_op(s, OP_get_super_value);
++            } else if (fd->last_opcode_pos == key_pos &&
++                       fd->byte_code.size == key_pos + 5 &&
++                       fd->byte_code.buf[key_pos] == OP_push_atom_value) {
++                /* VitaSurf: o["name"] is o.name. A string literal that
++                   is not an array index is pushed as an atom, and the
++                   key it makes is that atom, with nothing to evaluate
++                   or convert, so the access is the field's: a get, a
++                   put without the stack shuffling a computed key's
++                   evaluation order needs, a method call, delete and
++                   optional chaining all as for a dot. Obfuscated code
++                   writes every property this way, and each access had
++                   made the atom a string and the string an atom again.
++                   The push's reference to the atom is the field's. */
++                JSAtom key = get_u32(fd->byte_code.buf + key_pos + 1);
++                fd->byte_code.size = key_pos;
++                emit_op(s, OP_get_field);
++                emit_u32(s, key);
+             } else {
+                 emit_op(s, OP_get_array_el);
+             }

@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<!--
+  A property named by a string literal in brackets (VitaSurf, patch 0521):
+  o["name"] is compiled as o.name, since the key is that name with nothing
+  to evaluate or convert. Every form a member expression takes must act as
+  it did: reads, writes, compound and logical assignment, increments,
+  delete, method calls with their this, optional chains, super, proxies
+  and accessors, keys that look like numbers on arrays and typed arrays,
+  errors on null, and destructuring and for-in targets. Each answer must
+  be the one Node gives, which is written here; each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Literal keys</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function add(name, f) { var v; try { v = f(); } catch (e) { v = 'threw ' + e.constructor.name; } out.push([name, typeof v === 'string' ? v : JSON.stringify(v)]); }
+  add('read', function () { var o = { a: 1 }; return o["a"]; });
+  add('read missing', function () { return String({}["nope"]); });
+  add('write', function () { var o = {}; o["a"] = 2; return o.a; });
+  add('write returns value', function () { var o = {}; return (o["a"] = 3); });
+  add('compound', function () { var o = { a: 1 }; o["a"] += 5; o["a"] *= 2; return o.a; });
+  add('logical assign', function () { var o = { a: 0, b: 1 }; o["a"] ||= 7; o["b"] &&= 8; o["c"] ??= 9; return [o.a, o.b, o.c]; });
+  add('increments', function () { var o = { a: 1 }; var x = o["a"]++; var y = ++o["a"]; o["a"]--; return [x, y, o.a]; });
+  add('delete', function () { var o = { a: 1, b: 2 }; var r = delete o["a"]; return [r, 'a' in o, Object.keys(o)]; });
+  add('method this', function () { var o = { v: 4, f: function () { return this.v; } }; return o["f"](); });
+  add('chained', function () { var o = { a: { b: { c: 5 } } }; return o["a"]["b"]["c"]; });
+  add('optional chain', function () { var o = null, p = { a: { b: 6 } }; return [String(o?.["a"]), p?.["a"]?.["b"], String(p?.["x"]?.["y"])]; });
+  add('optional call', function () { var o = { f: function () { return this === o; } }; return [o?.["f"](), String(o["g"]?.())]; });
+  add('getter and setter', function () { var log = []; var o = { get a() { log.push('get'); return 1; }, set a(v) { log.push('set ' + v); } }; o["a"]; o["a"] = 2; o["a"] += 1; return log; });
+  add('proxy keys', function () { var log = []; var p = new Proxy({}, { get: function (t, k) { log.push('get ' + String(k)); return 1; }, set: function (t, k, v) { log.push('set ' + String(k)); return true; }, has: function () { return true; }, deleteProperty: function (t, k) { log.push('del ' + k); return true; } }); p["x"]; p["y"] = 1; p["z"]++; delete p["w"]; p["0"]; return log; });
+  add('numeric keys on arrays', function () { var a = [10, 20]; a["1"] = 21; a["2"] = 30; return [a["0"], a.length, a["1"]]; });
+  add('non-index numeric strings', function () { var a = [1, 2]; a["1.5"] = 'x'; a["-0"] = 'y'; a["01"] = 'z'; return [a.length, a["1.5"], a["-0"], a["01"], Object.keys(a)]; });
+  add('typed array canonical strings', function () { var t = new Uint8Array(2); t["1"] = 7; t["-0"] = 9; t["1.5"] = 9; t["2"] = 9; return [Array.from(t), String(t["-0"]), String(t["1.5"]), Object.keys(t)]; });
+  add('length of strings', function () { return ["abc"["length"], "abc"["1"], "abc"["charAt"](2)]; });
+  add('__proto__ key', function () { var p = { q: 1 }; var o = {}; o["__proto__"] = p; return [Object.getPrototypeOf(o) === p, o.q]; });
+  add('null read throws', function () { var o = null; return o["a"]; });
+  add('undefined write throws', function () { var o; o["a"] = 1; });
+  add('rhs runs before the throw', function () { var o = null, ran = false; try { o["a"] = (ran = true); } catch (e) {} return ran; });
+  add('frozen in strict', function () { 'use strict'; var o = Object.freeze({ a: 1 }); o["a"] = 2; });
+  add('frozen sloppy', function () { var o = Object.freeze({ a: 1 }); o["a"] = 2; return o.a; });
+  add('super key', function () { class A { f() { return 'A'; } } class B extends A { f() { return super["f"]() + 'B'; } } return new B().f(); });
+  add('destructuring target', function () { var o = {}; [o["a"], o["b"]] = [1, 2]; ({ x: o["c"] } = { x: 3 }); return o; });
+  add('for in target', function () { var o = {}, keys = []; for (o["k"] in { p: 1, q: 2 }) keys.push(o.k); return keys; });
+  add('for of target', function () { var o = {}, got = []; for (o["k"] of [4, 5]) got.push(o.k); return got; });
+  add('new with key', function () { var ns = { C: function () { this.v = 1; } }; return new ns["C"]().v; });
+  add('tagged template', function () { var o = { t: function (s) { return s[0] + (this === o); } }; return o["t"]`hi`; });
+  add('typeof', function () { var o = { a: 1 }; return [typeof o["a"], typeof o["b"]]; });
+  add('parenthesised and comma keys', function () { var o = { a: 1, b: 2 }; return [o[("a")], o["x", "b"], o["a" + "b"] === undefined]; });
+  add('keys that are not identifiers', function () { var o = {}; o["a b"] = 1; o[""] = 2; o["é"] = 3; o["with-dash"] = 4; return [o["a b"], o[""], o["é"], o["with-dash"]]; });
+  add('symbol-named string', function () { var o = {}; o["Symbol.iterator"] = 1; return [o["Symbol.iterator"], o[Symbol.iterator] === undefined]; });
+  add('in a function name', function () { var o = {}; o["f"] = function () {}; o.g = function () {}; return [o.f.name, o.g.name]; });
+  add('class static and private', function () { class C { static ["s"] = 1; #p = 2; get() { return this.#p; } } return [C["s"], new C()["get"]()]; });
+  add('arguments object', function () { return (function () { return [arguments["length"], arguments["0"]]; })(9); });
+  add('global this', function () { var g = typeof globalThis !== 'undefined' ? globalThis : this; g["__lkt"] = 1; var r = g.__lkt; delete g["__lkt"]; return r; });
+  return out;
+}
+var WANT = {
+  "read": "1",
+  "read missing": "undefined",
+  "write": "2",
+  "write returns value": "3",
+  "compound": "12",
+  "logical assign": "[7,8,9]",
+  "increments": "[1,3,2]",
+  "delete": "[true,false,[\"b\"]]",
+  "method this": "4",
+  "chained": "5",
+  "optional chain": "[\"undefined\",6,\"undefined\"]",
+  "optional call": "[true,\"undefined\"]",
+  "getter and setter": "[\"get\",\"set 2\",\"get\",\"set 2\"]",
+  "proxy keys": "[\"get x\",\"set y\",\"get z\",\"set z\",\"del w\",\"get 0\"]",
+  "numeric keys on arrays": "[10,3,21]",
+  "non-index numeric strings": "[2,\"x\",\"y\",\"z\",[\"0\",\"1\",\"1.5\",\"-0\",\"01\"]]",
+  "typed array canonical strings": "[[0,7],\"undefined\",\"undefined\",[\"0\",\"1\"]]",
+  "length of strings": "[3,\"b\",\"c\"]",
+  "__proto__ key": "[true,1]",
+  "null read throws": "threw TypeError",
+  "undefined write throws": "threw TypeError",
+  "rhs runs before the throw": "true",
+  "frozen in strict": "threw TypeError",
+  "frozen sloppy": "1",
+  "super key": "AB",
+  "destructuring target": "{\"a\":1,\"b\":2,\"c\":3}",
+  "for in target": "[\"p\",\"q\"]",
+  "for of target": "[4,5]",
+  "new with key": "1",
+  "tagged template": "hitrue",
+  "typeof": "[\"number\",\"undefined\"]",
+  "parenthesised and comma keys": "[1,2,true]",
+  "keys that are not identifiers": "[1,2,3,4]",
+  "symbol-named string": "[1,true]",
+  "in a function name": "[\"\",\"\"]",
+  "class static and private": "[1,2]",
+  "arguments object": "[1,9]",
+  "global this": "1"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('literal-key-access: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('literal-key-access: done');
+</script>
+</body></html>
