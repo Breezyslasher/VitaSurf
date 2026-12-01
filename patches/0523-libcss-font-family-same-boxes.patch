@@ -1,0 +1,31 @@
+diff --git a/src/select/arena.c b/src/select/arena.c
+index aa3d1ad..42b80ed 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -471,9 +471,10 @@ bool css_computed_style_same_layout(const css_computed_style *a,
+  * anything, sizes or places them, and laying the tree out again puts it
+  * right without building it again. As above, the list names what box
+  * construction does not read: display, position, float, content,
+- * counters, white-space, text-transform, the font family (it asks for
+- * web fonts) and every image are left to differ, and then the tree is
+- * built again.
++ * counters, white-space, text-transform and every image are left to
++ * differ, and then the tree is built again. The font family is not
++ * among them: box construction asks for the web fonts it names, and
++ * so does a restyle that lays the box out again.
+  */
+ bool css_computed_style_same_boxes(const css_computed_style *a,
+ 		const css_computed_style *b)
+@@ -518,6 +519,12 @@ bool css_computed_style_same_boxes(const css_computed_style *a,
+ 	overlay_flex_grow(&tmp, b);
+ 	overlay_flex_shrink(&tmp, b);
+ 	overlay_flex_wrap(&tmp, b);
++	/* a family, as a weight or a style, is measured when laid out,
++	   and a restyle asks for the web font it names
++	   (html_webfont_request): Target's font check set font-family
++	   on a span every second and the page was built again for each,
++	   970 ms on the Vita (VitaSurf) */
++	overlay_font_family(&tmp, b);
+ 	overlay_font_size(&tmp, b);
+ 	overlay_font_style(&tmp, b);
+ 	overlay_font_variant(&tmp, b);

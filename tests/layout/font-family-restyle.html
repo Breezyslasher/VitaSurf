@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!--
+  A new font family restyles in place (VitaSurf, patch 0523): the boxes
+  are as they were, and laying them out again measures the text in the
+  new face; a web font the family names is asked for as box construction
+  asks for it. A font check that sets a span's font-family and measures
+  it, as FontFaceObserver and Target's do every second until a face
+  arrives, had the whole page built again each time, about 970 ms on the Vita.
+  Text laid out again in place keeps no space it does not end with
+  (restyle_unmeasure_one): an inline ending without one had grown by a
+  space's width at every such restyle. Each element changed must measure
+  as one given that style from the start. Each line must say PASS;
+  Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Font family restyle</title>
+<style>
+.p { white-space: nowrap; font-size: 40px; }
+.box { font-size: 20px; }
+span.p, b { display: inline; }
+</style>
+</head>
+<body>
+<div><span class="p" id="probe" style="font-family: monospace">iiiiiiiiii WWWWWWWWWW</span></div>
+<div><span class="p" id="refSerif" style="font-family: serif">iiiiiiiiii WWWWWWWWWW</span></div>
+<div><span class="p" id="refMono" style="font-family: monospace">iiiiiiiiii WWWWWWWWWW</span></div>
+<div class="box" id="box" style="font-family: monospace">iiii<b id="inner">iiii</b></div>
+<div class="box" style="font-family: serif">iiii<b id="refInnerSerif">iiii</b></div>
+<div class="box" style="font-family: serif; font-size: 24px">iiii<b id="refInner24">iiii</b></div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function w(id) { return document.getElementById(id).getBoundingClientRect().width; }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var p = document.getElementById('probe'), box = document.getElementById('box');
+    ok('the probe starts as monospace measures', w('probe'), w('refMono'));
+    p.style.fontFamily = 'serif';
+    ok('given serif it measures as serif', w('probe'), w('refSerif'));
+    p.style.fontFamily = 'NoSuchWebFont, monospace';
+    ok('given a family that falls back to monospace, as monospace', w('probe'), w('refMono'));
+    box.style.fontFamily = 'serif';
+    ok('text inside an element follows its new family', w('inner'), w('refInnerSerif'));
+    ok('and its computed family is the new one', getComputedStyle(document.getElementById('inner')).fontFamily, 'serif');
+    box.style.fontSize = '24px';
+    ok('laid out again for a size, it takes no space it does not end with', w('inner'), w('refInner24'));
+    document.title = out.join('\n');
+    out.forEach(function (l) { console.log('font-family-restyle: ' + l); });
+    console.log('font-family-restyle: done');
+  }, 100);
+});
+</script>
+</body></html>

@@ -1,0 +1,222 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index a584a56..fcdc4ec 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4527,7 +4527,12 @@ static void restyle_unmeasure_one(struct box *b)
+ 	b->max_width = UNKNOWN_MAX_WIDTH;
+ 	if (b->text != NULL && b->object == NULL) {
+ 		b->width = UNKNOWN_WIDTH;
+-		b->space = UNKNOWN_WIDTH;
++		/* 0 is text with no space after it, which has none to
++		   measure; it had been given one, and an inline that ends
++		   without a space grew by a space's width at every restyle
++		   that laid it out again */
++		if (b->space != 0)
++			b->space = UNKNOWN_WIDTH;
+ 		b->flags &= ~MEASURED;
+ 	}
+ }
+@@ -5229,6 +5234,33 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	return true;
+ }
+ 
++/* exported interface documented in html/box_construct.h */
++unsigned box_restyle_reach(html_content *c, dom_node *n, unsigned cap)
++{
++	unsigned count = 1;
++	dom_node *child = NULL, *next;
++
++	if (cap <= 1 || box_for_node(n) == NULL)
++		return 1;
++	if (composed_first_child(c, n, &child) != DOM_NO_ERR)
++		return 1;
++	while (child != NULL && count < cap) {
++		dom_node_type type;
++
++		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE)
++			count += box_restyle_reach(c, child, cap - count);
++		next = NULL;
++		if (composed_next_sibling(c, child, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(child);
++		child = next;
++	}
++	if (child != NULL)
++		dom_node_unref(child);
++	return count;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		unsigned *budget)
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 856c65f..c9de956 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -258,6 +258,14 @@ const char *box_restyle_why(void);
+ enum box_restyle box_restyle(struct html_content *c, struct dom_node *n,
+ 		bool subtree, unsigned *budget);
+ 
++/**
++ * How many elements box_restyle() with subtree set visits from n, up to
++ * cap (VitaSurf): n and, while an element has a box, what is inside it.
++ * Counting is a walk of the tree; restyling selects each one.
++ */
++unsigned box_restyle_reach(struct html_content *c, struct dom_node *n,
++		unsigned cap);
++
+ /**
+  * Select an element's style as box construction would, for an element
+  * that has no box (VitaSurf): before the first layout, or one that is
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 318dc57..c0bbfb5 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5314,6 +5314,80 @@ static bool html_relink_unboxed(html_content *c, dom_string *old)
+ 	return !held;
+ }
+ 
++/** What an attribute change could match in a sheet's reach keys:
++    the attribute, the classes it added or took away, the ids. */
++static void html_reach_change_make(struct html_reach_change *rc,
++		const struct html_attr_change *ch, dom_string *now)
++{
++	const char *name = dom_string_data(ch->name);
++
++	memset(rc, 0, sizeof(*rc));
++	rc->attr = ch->name;
++	if (strcasecmp(name, "class") == 0) {
++		const char *a = ch->old != NULL ?
++			dom_string_data(ch->old) : "";
++		const char *b = now != NULL ? dom_string_data(now) : "";
++		size_t al = ch->old != NULL ?
++			dom_string_byte_length(ch->old) : 0;
++		size_t bl = now != NULL ? dom_string_byte_length(now) : 0;
++
++		html_class_diff(rc, a, al, b, bl);
++		html_class_diff(rc, b, bl, a, al);
++	} else if (strcasecmp(name, "id") == 0) {
++		rc->ids[0] = ch->old;
++		rc->ids[1] = now;
++	}
++}
++
++static void html_reach_change_free(struct html_reach_change *rc)
++{
++	uint32_t t;
++
++	for (t = 0; t < rc->n_classes; t++)
++		lwc_string_unref(rc->classes[t]);
++	rc->n_classes = 0;
++}
++
++/**
++ * The elements a batch of attribute changes will restyle at least, up
++ * to budget + 1 (VitaSurf): each change's element, and its subtree when
++ * a sheet's descendant selectors key on what changed, counted as
++ * box_restyle() walks it. A batch over the budget is built again in
++ * any case, and restyling it in place first was time thrown away:
++ * eBay's 35 aria-hidden changes on list items, each reaching into the
++ * item, restyled for 4.3 s on the Vita before the budget ran out and
++ * the page was built again, 3 s more.
++ */
++static unsigned html_restyle_reach(html_content *c,
++		const struct html_attr_change *changes, unsigned n,
++		unsigned budget, unsigned *at)
++{
++	unsigned est = 0, i;
++
++	for (i = 0; i < n && est <= budget; i++) {
++		const struct html_attr_change *ch = &changes[i];
++		struct html_reach_change rc;
++		dom_string *now = NULL;
++
++		*at = i;
++		if (ch->name == NULL)
++			continue;	/* children: built, not restyled */
++		if (dom_element_get_attribute(ch->node, ch->name, &now) !=
++				DOM_NO_ERR)
++			now = NULL;
++		html_reach_change_make(&rc, ch, now);
++		if (html_reach_hit(c, CSS_REACH_DESCENDANTS, &rc))
++			est += box_restyle_reach(c, ch->node,
++					budget + 1 - est);
++		else
++			est += 1;
++		html_reach_change_free(&rc);
++		if (now != NULL)
++			dom_string_unref(now);
++	}
++	return est;
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+@@ -5337,6 +5411,30 @@ bool html_restyle_attrs(html_content *c,
+ 
+ #define ATTR_WHY(...) snprintf(why, why_len, __VA_ARGS__)
+ 
++	{
++		unsigned at = 0;
++		unsigned est = html_restyle_reach(c, changes, n, budget, &at);
++
++		if (est > budget) {
++			dom_string *tag = NULL;
++
++			if (dom_node_get_node_name(changes[at].node, &tag) !=
++					DOM_NO_ERR)
++				tag = NULL;
++			ATTR_WHY("%s on <%s> and %u more: over %u elements "
++					"to restyle, more than may be "
++					"restyled in place",
++					changes[at].name != NULL ?
++					dom_string_data(changes[at].name) :
++					"content",
++					tag != NULL ? dom_string_data(tag) :
++					"?", at, budget);
++			if (tag != NULL)
++				dom_string_unref(tag);
++			res = BOX_RESTYLE_LAYOUT;
++		}
++	}
++
+ 	for (i = 0; i < n && res != BOX_RESTYLE_LAYOUT; i++) {
+ 		const struct html_attr_change *ch = &changes[i];
+ 		struct html_reach_change rc;
+@@ -5516,23 +5614,7 @@ bool html_restyle_attrs(html_content *c,
+ 			now = NULL;
+ 
+ 		/* what a sheet could key on */
+-		memset(&rc, 0, sizeof(rc));
+-		rc.attr = ch->name;
+-		if (strcasecmp(name, "class") == 0) {
+-			const char *a = ch->old != NULL ?
+-				dom_string_data(ch->old) : "";
+-			const char *b = now != NULL ? dom_string_data(now) : "";
+-			size_t al = ch->old != NULL ?
+-				dom_string_byte_length(ch->old) : 0;
+-			size_t bl = now != NULL ?
+-				dom_string_byte_length(now) : 0;
+-
+-			html_class_diff(&rc, a, al, b, bl);
+-			html_class_diff(&rc, b, bl, a, al);
+-		} else if (strcasecmp(name, "id") == 0) {
+-			rc.ids[0] = ch->old;
+-			rc.ids[1] = now;
+-		}
++		html_reach_change_make(&rc, ch, now);
+ 
+ 		/* A :has() asking about it is answered again by the
+ 		 * element's ancestors, or its earlier siblings, and when it
+@@ -5589,8 +5671,7 @@ bool html_restyle_attrs(html_content *c,
+ 						"be restyled in place" :
+ 						box_restyle_why());
+ 		}
+-		for (t = 0; t < rc.n_classes; t++)
+-			lwc_string_unref(rc.classes[t]);
++		html_reach_change_free(&rc);
+ 		if (tag != NULL)
+ 			dom_string_unref(tag);
+ 		if (res == BOX_RESTYLE_LAYOUT) {
