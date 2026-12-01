@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!--
+  getElementsByClassName over a document of 12,000 elements, the
+  document changed before each call so its answer cannot be kept
+  (VitaSurf). Wikipedia's fundraising banner asked it 78 times on build
+  808, 23 ms a walk on the Vita. Matching classes by their interned
+  names and walking borrowed nodes took the walk from 403M to 136M
+  instructions natively (the harness's time, 65-75 ms to 55-60 ms).
+-->
+<html><head><meta charset="utf-8"><title>class walks</title></head>
+<body><div id="page"></div><script>
+(function () {
+  var html = '', i;
+  for (i = 0; i < 2000; i++) html += '<div class="row r' + (i % 7) + '"><p class="t">x</p><a class="lnk" href="#">y</a><span class="s a' + (i % 3) + '">z</span><b>q</b><i>w</i></div>';
+  document.getElementById('page').innerHTML = html;
+  var t = 0, n = 0, page = document.getElementById('page'), t0;
+  for (i = 0; i < 60; i++) {
+    page.setAttribute('data-i', String(i));
+    page.appendChild(document.createElement('hr'));
+    t0 = performance.now();
+    n += document.getElementsByClassName(i % 2 ? 'lnk' : 's a1').length;
+    t += performance.now() - t0;
+  }
+  console.log('class-walks: ' + t.toFixed(1) + ' ms, ' + n + ' found');
+})();
+</script></body></html>

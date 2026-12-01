@@ -2218,6 +2218,9 @@ struct find_key {
 	char *id;         /**< id attribute to match, or NULL */
 	char **classes;   /**< class names that must all be present */
 	int nclasses;
+	/* the same, interned, as the element keeps its class list, or NULL
+	 * if they could not all be (VitaSurf) */
+	lwc_string **classes_lwc;
 	/*
 	 * Attribute names that must be present (VitaSurf). A selector of
 	 * nothing but [data-action] used to hand JavaScript every element
@@ -13103,6 +13106,11 @@ static void free_keys(struct find_key *keys, int n)
 			free(keys[i].classes[j]);
 		}
 		free(keys[i].classes);
+		if (keys[i].classes_lwc != NULL) {
+			for (j = 0; j < keys[i].nclasses; j++)
+				lwc_string_unref(keys[i].classes_lwc[j]);
+			free(keys[i].classes_lwc);
+		}
 		for (j = 0; j < keys[i].nattrs; j++) {
 			if (keys[i].attrs[j] != NULL)
 				dom_string_unref(keys[i].attrs[j]);
@@ -13186,6 +13194,23 @@ static struct find_key *build_keys(JSContext *ctx, JSValueConst arr, int *count)
 			}
 		}
 		JS_FreeValue(ctx, cls);
+		/* interned, to be found in the element's own list by address
+		 * (VitaSurf) */
+		if (keys[i].nclasses > 0) {
+			lwc_string **l = calloc(keys[i].nclasses, sizeof(*l));
+
+			for (j = 0; l != NULL && j < (uint32_t)keys[i].nclasses;
+			     j++) {
+				if (lwc_intern_string(keys[i].classes[j],
+						strlen(keys[i].classes[j]),
+						&l[j]) != lwc_error_ok) {
+					while (j-- > 0) lwc_string_unref(l[j]);
+					free(l);
+					l = NULL;
+				}
+			}
+			keys[i].classes_lwc = l;
+		}
 		/* the attribute names the compound needs (VitaSurf) */
 		{
 			JSValue at = JS_GetPropertyStr(ctx, k, "attrs");
@@ -13263,7 +13288,8 @@ static bool class_present(const char *list, size_t len, const char *name)
 }
 
 static bool key_matches(struct dom_node *n, const struct find_key *k,
-			dom_string *tag, dom_string *id, dom_string *cls)
+			dom_string *tag, dom_string *id, dom_string *cls,
+			lwc_string **cl, uint32_t ncl)
 {
 	int i;
 
@@ -13285,6 +13311,15 @@ static bool key_matches(struct dom_node *n, const struct find_key *k,
 		}
 	}
 	for (i = 0; i < k->nclasses; i++) {
+		if (k->classes_lwc != NULL) {
+			uint32_t j;
+
+			for (j = 0; j < ncl; j++) {
+				if (cl[j] == k->classes_lwc[i]) break;
+			}
+			if (j == ncl) return false;
+			continue;
+		}
 		if (cls == NULL ||
 		    !class_present(dom_string_data(cls),
 				   dom_string_byte_length(cls),
@@ -13374,81 +13409,69 @@ static JSValue find_in_subtree(JSContext *ctx, struct dom_node *root,
 {
 	struct dom_node *n = NULL;
 	uint32_t out_n = 0;
-	bool want_id = false, want_cls = false;
+	bool want_id = false, want_cls = false, want_tag = false;
+	bool want_list = false;
 	JSValue out = JS_NewArray(ctx);
 	int i;
 
+	/* what the keys read, and only that (VitaSurf): every element's
+	 * name and class attribute had been fetched, and its classes read
+	 * a character at a time, where the element keeps them interned;
+	 * Wikipedia's fundraising banner asked getElementsByClassName of
+	 * its document 78 times, 23 ms a walk on the Vita */
 	for (i = 0; i < nkeys; i++) {
 		if (keys[i].id != NULL) want_id = true;
-		if (keys[i].nclasses > 0) want_cls = true;
+		if (keys[i].tag != NULL) want_tag = true;
+		if (keys[i].nclasses > 0 && keys[i].classes_lwc == NULL)
+			want_cls = true;
+		if (keys[i].classes_lwc != NULL) want_list = true;
 	}
-	/* iterative pre-order walk; root itself is not a candidate */
-	if (dom_node_get_first_child(root, &n) != DOM_NO_ERR) {
-		n = NULL;
-	}
-	while (n != NULL) {
-		struct dom_node *next = NULL;
-		dom_node_type type = DOM_ELEMENT_NODE;
+	/* pre-order through libdom's own links, root itself not a
+	 * candidate (VitaSurf): the nodes are borrowed, as tag_walk's are,
+	 * since nothing here runs script or changes the tree; each step
+	 * had been four calls through the node's function table and a
+	 * reference taken and given back */
+	for (n = dom_node_vita_next_element(root, NULL); n != NULL;
+	     n = dom_node_vita_next_element(root, n)) {
+		dom_string *tag = NULL, *id = NULL, *cls = NULL;
+		lwc_string **cl = NULL;
+		uint32_t ncl = 0, j;
 
-		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
-		    type == DOM_ELEMENT_NODE) {
-			dom_string *tag = NULL, *id = NULL, *cls = NULL;
-
-			find_visits++;
-			/* The local name, as libdom's own tag lookup matched
-			 * it: getElementsByTagNameNS("ns", "body") finds the
-			 * element made as createElementNS("ns", "te:body"),
-			 * and comparing the qualified name lost that. */
+		find_visits++;
+		/* The local name, as libdom's own tag lookup matched
+		 * it: getElementsByTagNameNS("ns", "body") finds the
+		 * element made as createElementNS("ns", "te:body"),
+		 * and comparing the qualified name lost that. */
+		if (want_tag) {
 			dom_node_get_local_name(n, &tag);
 			if (tag == NULL) {
 				dom_element_get_tag_name(n, &tag);
 			}
-			if (want_id) {
-				dom_element_get_attribute(n, corestring_dom_id, &id);
-			}
-			if (want_cls) {
-				dom_element_get_attribute(n, corestring_dom_class, &cls);
-			}
-			for (i = 0; i < nkeys; i++) {
-				if (key_matches(n, &keys[i], tag, id, cls)) {
-					JS_SetPropertyUint32(ctx, out, out_n++,
-							     wrap_node(ctx, n));
-					break;
-				}
-			}
-			if (tag != NULL) dom_string_unref(tag);
-			if (id != NULL) dom_string_unref(id);
-			if (cls != NULL) dom_string_unref(cls);
 		}
-
-		if (dom_node_get_first_child(n, &next) != DOM_NO_ERR) {
-			next = NULL;
+		if (want_list &&
+		    dom_element_get_classes((struct dom_element *) n,
+					    &cl, &ncl) != DOM_NO_ERR) {
+			cl = NULL;
+			ncl = 0;
 		}
-		if (next == NULL) {
-			struct dom_node *cur = dom_node_ref(n);
-
-			while (cur != NULL) {
-				struct dom_node *sib = NULL, *parent = NULL;
-
-				if (cur == root) {
-					dom_node_unref(cur);
-					break;
-				}
-				if (dom_node_get_next_sibling(cur, &sib) == DOM_NO_ERR &&
-				    sib != NULL) {
-					next = sib;
-					dom_node_unref(cur);
-					break;
-				}
-				if (dom_node_get_parent_node(cur, &parent) != DOM_NO_ERR) {
-					parent = NULL;
-				}
-				dom_node_unref(cur);
-				cur = parent;
+		if (want_id) {
+			dom_element_get_attribute(n, corestring_dom_id, &id);
+		}
+		if (want_cls) {
+			dom_element_get_attribute(n, corestring_dom_class, &cls);
+		}
+		for (i = 0; i < nkeys; i++) {
+			if (key_matches(n, &keys[i], tag, id, cls, cl,
+					ncl)) {
+				JS_SetPropertyUint32(ctx, out, out_n++,
+						     wrap_node(ctx, n));
+				break;
 			}
 		}
-		dom_node_unref(n);
-		n = next;
+		for (j = 0; j < ncl; j++) lwc_string_unref(cl[j]);
+		if (tag != NULL) dom_string_unref(tag);
+		if (id != NULL) dom_string_unref(id);
+		if (cls != NULL) dom_string_unref(cls);
 	}
 	return out;
 }
