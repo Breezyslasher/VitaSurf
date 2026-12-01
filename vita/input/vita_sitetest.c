@@ -114,6 +114,9 @@ static bool waiting;		/* for the current site to finish loading */
  * the page before, and that load's end is not this site's */
 static bool started;
 static uint64_t site_started_ms;
+/* when the run means to have moved on from the current site: past it,
+   a script holding the browser is stopped as Circle stops one */
+static uint64_t move_on_ms;
 static uint64_t run_started_ms;
 
 static void next_site(void *p);
@@ -428,6 +431,7 @@ static void start_site(void)
 	waiting = true;
 	started = false;
 	site_started_ms = now_ms();
+	move_on_ms = site_started_ms + SITE_LIMIT_MS + 1000;
 	framebuffer_schedule(SITE_LIMIT_MS, site_limit, NULL);
 	navigate(sites[current].url);
 }
@@ -581,5 +585,31 @@ void vita_sitetest_load_finished(const char *url, unsigned int ms)
 		 s->image_ms, s->draw_ms, s->prelude_ms, s->free_kb,
 		 url != NULL ? url : "?");
 	state_result(current);
+	move_on_ms = now_ms() + SITE_SETTLE_MS;
 	framebuffer_schedule(SITE_SETTLE_MS, next_site, NULL);
+}
+
+/*
+ * Whether a script running now should be stopped because the run is
+ * past the time it meant to go on to the next site (VitaSurf). The run
+ * goes on from the scheduler, which a script holds still for as long as
+ * it runs: an ad scanner's timer on ESPN ran 256 s, and the next site
+ * waited all that time behind it. A user would press Circle; this is
+ * the run pressing it. Two seconds' grace, so a script that is merely
+ * busy at the moment is let finish.
+ */
+bool vita_sitetest_overdue(void)
+{
+	static int said = -1;
+
+	if (current < 0 || move_on_ms == 0 || now_ms() < move_on_ms + 2000) {
+		return false;
+	}
+	if (said != current) {
+		said = current;
+		vita_log("sitetest: %d/%d is %u ms past its time; stopping the "
+			 "script that holds the browser", current + 1, nsites,
+			 (unsigned int)(now_ms() - move_on_ms));
+	}
+	return true;
 }

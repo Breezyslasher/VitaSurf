@@ -61,6 +61,7 @@
 
 #include "vita_platform.h"
 #include "vita_input.h"
+#include "vita_sitetest.h"
 #include "canvas.h"
 #include "qjs_alloc.h"
 #include "subtle.h"
@@ -1450,6 +1451,12 @@ static int qjs_interrupt_body(jsthread *thread)
 	}
 	if (vita_busy_take_cancel()) {
 		vita_log("qjs: Circle stopped the running script: %s",
+			 thread->current_script != NULL ?
+			 thread->current_script : "?");
+		thread->deadline_ms = 1;
+	} else if (thread->deadline_ms > 1 && vita_sitetest_overdue()) {
+		/* the site test, past its time, presses Circle */
+		vita_log("qjs: the site test stopped the running script: %s",
 			 thread->current_script != NULL ?
 			 thread->current_script : "?");
 		thread->deadline_ms = 1;
