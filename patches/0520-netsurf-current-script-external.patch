@@ -1,0 +1,60 @@
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index d427098..f4e1000 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -53,6 +53,14 @@ typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data,
+ 
+ static void script_loaded(html_content *c, unsigned int i);
+ 
++/**
++ * The script element the engine is running, inline or external, for
++ * document.currentScript (VitaSurf). Without it the getter found an
++ * external script by joining every <script src> in the document against
++ * the base URL until one matched: NPR read it 280 times, 5 ms each.
++ */
++static dom_node *running_script = NULL;
++
+ 
+ /**
+  * Whether a script element's type is "module" (VitaSurf). The engine is
+@@ -132,10 +140,14 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 				size_t size;
+ 				data = content_get_source_data(
+ 						s->data.handle, &size );
++				dom_node *outer = running_script;
++
+ 				vitasurf_js_module_hint =
+ 					script_type_is_module(s->mimetype);
++				running_script = s->node;
+ 				script_handler(c->jsthread, data, size,
+ 					       nsurl_access(hlcache_handle_get_url(s->data.handle)));
++				running_script = outer;
+ 				vitasurf_js_module_hint = false;
+ 				have_run_something = true;
+ 				/* We have to re-acquire this here since the
+@@ -870,12 +882,15 @@ convert_script_sync_cb(hlcache_handle *script,
+ 			/* script has a handler */
+ 			const uint8_t *data;
+ 			size_t size;
++			dom_node *outer = running_script;
+ 			data = content_get_source_data(s->data.handle, &size );
+ 			parent->script_depth++;
+ 			vitasurf_js_module_hint =
+ 				script_type_is_module(s->mimetype);
++			running_script = s->node;
+ 			script_handler(parent->jsthread, data, size,
+ 				       nsurl_access(hlcache_handle_get_url(s->data.handle)));
++			running_script = outer;
+ 			vitasurf_js_module_hint = false;
+ 			parent->script_depth--;
+ 			script_loaded(parent, i);
+@@ -1154,9 +1169,6 @@ exec_src_script(html_content *c,
+ 	return ret;
+ }
+ 
+-/** the element whose inline text the engine is running (VitaSurf) */
+-static dom_node *running_script = NULL;
+-
+ static dom_hubbub_error
+ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
+ {

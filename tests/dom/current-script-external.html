@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!--
+  document.currentScript in external scripts (VitaSurf): the element
+  whose script is running, as the HTML standard's "execute the script
+  element" sets it. It had been found by resolving every <script src>
+  against the base URL until one matched the running script's address,
+  5 ms a read on NPR, and a script included twice was always the first.
+  Each line must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>currentScript, external</title>
+<script>window.seen = [];</script>
+<script id="p1" src="current-script-external/rec.js"></script>
+<script id="p2" src="current-script-external/rec.js"></script>
+<script id="t1" src="current-script-external/timer.js"></script>
+<script id="d1" defer src="current-script-external/rec.js"></script>
+</head>
+<body>
+<script id="i1">
+window.seen.push(document.currentScript.id);
+var s = document.createElement('script');
+s.id = 'ins';
+s.src = 'current-script-external/rec.js';
+document.head.appendChild(s);
+window.seen.push(document.currentScript.id);
+</script>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var seen = window.seen;
+    ok('a parser script sees its element', seen[0], 'p1');
+    ok('the same src again sees its own', seen[1], 'p2');
+    ok('another script', seen[2], 't1');
+    ok('an inline script around an insertion', seen[3], 'i1');
+    ok('is still current after it', seen[4], 'i1');
+    ok('a deferred script', seen.indexOf('d1') > 4, true);
+    ok('an inserted script', seen.indexOf('ins') > 4, true);
+    ok('seven reads in all', seen.length, 7);
+    ok('a timer has none', window.fromTimer, null);
+    ok('outside a script there is none', document.currentScript, null);
+    document.title = out.join('\n');
+    out.forEach(function (l) { console.log('current-script-external: ' + l); });
+    console.log('current-script-external: done');
+  }, 100);
+});
+</script>
+</body></html>

@@ -7541,9 +7541,10 @@ static JSValue doc_create_document_fragment(JSContext *ctx, JSValueConst this_va
 }
 
 /*
- * document.currentScript: the inline script element NetSurf is running,
- * or the <script src> whose URL matches the script being executed.
- * SvelteKit's bootstrap reads its parent element from it.
+ * document.currentScript: the script element NetSurf is running, inline
+ * or external, when it is this document's; else the <script src> whose
+ * URL matches the script being executed, for a script run some other
+ * way. SvelteKit's bootstrap reads its parent element from it.
  */
 static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 {
@@ -7555,9 +7556,15 @@ static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 	JSValue r = JS_NULL;
 
 	(void)this_val;
-	/* an inline script: NetSurf keeps the element while it runs */
+	/* NetSurf keeps the element while it runs */
 	if (html_script_running() != NULL) {
-		return wrap_node(ctx, html_script_running());
+		struct dom_document *owner = NULL;
+
+		dom_node_get_owner_document(html_script_running(), &owner);
+		if (owner != NULL)
+			dom_node_unref(owner);
+		if (owner == doc || doc == NULL)
+			return wrap_node(ctx, html_script_running());
 	}
 	if (doc == NULL || thread->current_script == NULL ||
 	    thread->htmlc->base_url == NULL ||
