@@ -13487,6 +13487,28 @@ struct sel_attr {
 	size_t vlen;
 };
 
+/*
+ * A structural pseudo-class (VitaSurf): :first-child, :last-child,
+ * :only-child, their -of-type forms, :root and :nth-child() and its
+ * relatives, which read only the tree. Each had sent its whole query to
+ * the prelude's matcher: The Verge's '.duet--navigation--footer >
+ * *:first-child' took 150 ms a call there in build 807's log.
+ */
+enum sel_pos_kind {
+	SPOS_ROOT,
+	SPOS_NTH,		/**< an + b counted from the start */
+	SPOS_NTH_LAST,		/**< from the end */
+	SPOS_NTH_TYPE,		/**< among siblings of its name */
+	SPOS_NTH_LAST_TYPE,
+	SPOS_ONLY,		/**< :only-child */
+	SPOS_ONLY_TYPE		/**< :only-of-type */
+};
+
+struct sel_pos {
+	enum sel_pos_kind kind;
+	int a, b;
+};
+
 struct sel_compound {
 	char *tag;		/**< type selector, NULL for none or * */
 	size_t tag_len;
@@ -13505,6 +13527,10 @@ struct sel_compound {
 	int nnots;
 	/* :scope, the element the query was asked of (VitaSurf) */
 	bool scope;
+	/* the structural pseudo-classes, as the prelude's pseudoOk reads
+	   them (VitaSurf) */
+	struct sel_pos *pos;
+	int npos;
 	char comb;		/**< joins it to the one before: ' ' > + ~ */
 };
 
@@ -13557,6 +13583,7 @@ static void sel_free_compound(struct sel_compound *c)
 	free(c->attrs);
 	for (i = 0; i < c->nnots; i++) sel_free_compound(&c->nots[i]);
 	free(c->nots);
+	free(c->pos);
 }
 
 static void sel_free(struct sel_compiled *s)
@@ -13724,6 +13751,143 @@ static size_t sel_ident(const char *p, const char *end)
 }
 
 /*
+ * an + b as the prelude's nthOk reads it: odd, even, an integer, or
+ * [+-]?\d*n([+-]\d+)?, spaces anywhere. false for anything else, such
+ * as "of S", which is left to the prelude.
+ */
+static bool sel_parse_nth(const char *p, const char *end, int *pa, int *pb)
+{
+	char buf[40];
+	size_t n = 0;
+	const char *q;
+	long a = 0, b = 0;
+	bool digits = false;
+
+	for (q = p; q < end; q++) {
+		if (sel_ws(*q)) continue;
+		if (n + 1 >= sizeof(buf)) return false;
+		buf[n++] = (*q >= 'A' && *q <= 'Z') ? (char)(*q + 32) : *q;
+	}
+	buf[n] = '\0';
+	if (strcmp(buf, "odd") == 0) {
+		*pa = 2; *pb = 1;
+		return true;
+	}
+	if (strcmp(buf, "even") == 0) {
+		*pa = 2; *pb = 0;
+		return true;
+	}
+	q = buf;
+	if (strchr(buf, 'n') == NULL) {
+		/* an integer, sign and all */
+		if (*q == '+' || *q == '-') q++;
+		if (*q == '\0') return false;
+		for (; *q; q++) {
+			if (*q < '0' || *q > '9') return false;
+			b = b * 10 + (*q - '0');
+			if (b > 1000000000L) return false;
+		}
+		*pa = 0;
+		*pb = buf[0] == '-' ? -(int)b : (int)b;
+		return true;
+	}
+	{
+		int sign = 1;
+
+		if (*q == '+' || *q == '-') {
+			sign = *q == '-' ? -1 : 1;
+			q++;
+		}
+		while (*q >= '0' && *q <= '9') {
+			a = a * 10 + (*q - '0');
+			if (a > 1000000000L) return false;
+			digits = true;
+			q++;
+		}
+		if (*q != 'n') return false;
+		q++;
+		*pa = sign * (digits ? (int)a : 1);
+	}
+	if (*q == '\0') {
+		*pb = 0;
+		return true;
+	}
+	if (*q != '+' && *q != '-') return false;
+	{
+		int sign = *q == '-' ? -1 : 1;
+
+		q++;
+		if (*q == '\0') return false;
+		for (; *q; q++) {
+			if (*q < '0' || *q > '9') return false;
+			b = b * 10 + (*q - '0');
+			if (b > 1000000000L) return false;
+		}
+		*pb = sign * (int)b;
+	}
+	return true;
+}
+
+/* One structural pseudo-class at *pp (VitaSurf); false if not one. */
+static bool sel_parse_pos(const char **pp, const char *end,
+			  struct sel_compound *c)
+{
+	static const struct {
+		const char *name;
+		enum sel_pos_kind kind;
+		int a, b;	/**< for the fixed ones */
+		bool arg;
+	} names[] = {
+		{ "first-child", SPOS_NTH, 0, 1, false },
+		{ "last-child", SPOS_NTH_LAST, 0, 1, false },
+		{ "only-child", SPOS_ONLY, 0, 0, false },
+		{ "first-of-type", SPOS_NTH_TYPE, 0, 1, false },
+		{ "last-of-type", SPOS_NTH_LAST_TYPE, 0, 1, false },
+		{ "only-of-type", SPOS_ONLY_TYPE, 0, 0, false },
+		{ "root", SPOS_ROOT, 0, 0, false },
+		{ "nth-child", SPOS_NTH, 0, 0, true },
+		{ "nth-last-child", SPOS_NTH_LAST, 0, 0, true },
+		{ "nth-of-type", SPOS_NTH_TYPE, 0, 0, true },
+		{ "nth-last-of-type", SPOS_NTH_LAST_TYPE, 0, 0, true },
+	};
+	const char *p = *pp + 1, *close = NULL;
+	size_t n = sel_ident(p, end), k;
+	struct sel_pos pos, *grown;
+
+	if (n == 0) return false;
+	for (k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+		if (strlen(names[k].name) == n &&
+		    memcmp(names[k].name, p, n) == 0)
+			break;
+	}
+	if (k == sizeof(names) / sizeof(names[0])) return false;
+	pos.kind = names[k].kind;
+	pos.a = names[k].a;
+	pos.b = names[k].b;
+	p += n;
+	if (names[k].arg) {
+		if (p >= end || *p != '(') return false;
+		close = p + 1;
+		while (close < end && *close != ')') {
+			if (*close == '(') return false;
+			close++;
+		}
+		if (close >= end ||
+		    !sel_parse_nth(p + 1, close, &pos.a, &pos.b))
+			return false;
+		p = close + 1;
+	} else if (p < end && *p == '(') {
+		return false;
+	}
+	grown = realloc(c->pos, (size_t)(c->npos + 1) * sizeof(*grown));
+	if (grown == NULL) return false;
+	c->pos = grown;
+	c->pos[c->npos++] = pos;
+	*pp = p;
+	return true;
+}
+
+/*
  * One compound, in the only order the prelude's SIMPLE_RE accepts:
  * type? #id? .class* [attr]*. false for anything else.
  */
@@ -13879,52 +14043,57 @@ static bool sel_parse_compound(const char **pp, const char *end,
 		c->attrs = grown;
 		c->attrs[c->nattrs++] = a;
 	}
-	/*
-	 * :scope (VitaSurf). jQuery from 3.6 asks an element's own find()
-	 * with ":scope " before the selector, and every such query went to
-	 * the prelude's matcher: one of Wikipedia's took 3.6 s there.
-	 */
-	while (end - p >= 6 && strncmp(p, ":scope", 6) == 0 &&
-	       (end - p == 6 || !((p[6] >= 'a' && p[6] <= 'z') ||
-				  (p[6] >= 'A' && p[6] <= 'Z') ||
-				  (p[6] >= '0' && p[6] <= '9') ||
-				  p[6] == '-' || p[6] == '_' || p[6] == '('))) {
-		c->scope = true;
-		p += 6;
-	}
-	/*
-	 * :not() of one compound (VitaSurf). GitHub asks
-	 * '[data-deferred-details-content-url]:not([data-details-no-preload-
-	 * on-hover])' of every element its selector observer sees, over
-	 * 3,000 times a load, and each went through the prelude. A list,
-	 * a combinator or anything else inside is left to it.
-	 */
-	while (end - p > 5 && strncmp(p, ":not(", 5) == 0) {
-		const char *in = p + 5, *close = in, *q;
-		struct sel_compound inner, *grown;
+	while (p < end && *p == ':') {
+		/*
+		 * :scope (VitaSurf). jQuery from 3.6 asks an element's own
+		 * find() with ":scope " before the selector, and every such
+		 * query went to the prelude's matcher: one of Wikipedia's
+		 * took 3.6 s there.
+		 */
+		if (end - p >= 6 && strncmp(p, ":scope", 6) == 0 &&
+		    (end - p == 6 || !(sel_ident_char(p[6]) || p[6] == '('))) {
+			c->scope = true;
+			p += 6;
+			continue;
+		}
+		/*
+		 * :not() of one compound (VitaSurf). GitHub asks
+		 * '[data-deferred-details-content-url]:not([data-details-no-
+		 * preload-on-hover])' of every element its selector observer
+		 * sees, over 3,000 times a load, and each went through the
+		 * prelude. A list, a combinator or anything else inside is
+		 * left to it.
+		 */
+		if (end - p > 5 && strncmp(p, ":not(", 5) == 0) {
+			const char *in = p + 5, *close = in, *q;
+			struct sel_compound inner, *grown;
 
-		while (close < end && *close != ')') {
-			if (*close == '(' || *close == ',') return false;
-			close++;
+			while (close < end && *close != ')') {
+				if (*close == '(' || *close == ',') return false;
+				close++;
+			}
+			if (close >= end) return false;
+			while (in < close && sel_ws(*in)) in++;
+			q = close;
+			while (q > in && sel_ws(q[-1])) q--;
+			memset(&inner, 0, sizeof(inner));
+			if (in == q || !sel_parse_compound(&in, q, &inner) ||
+			    in != q) {
+				sel_free_compound(&inner);
+				return false;
+			}
+			grown = realloc(c->nots, (size_t)(c->nnots + 1) *
+					sizeof(*grown));
+			if (grown == NULL) {
+				sel_free_compound(&inner);
+				return false;
+			}
+			c->nots = grown;
+			c->nots[c->nnots++] = inner;
+			p = close + 1;
+			continue;
 		}
-		if (close >= end) return false;
-		while (in < close && sel_ws(*in)) in++;
-		q = close;
-		while (q > in && sel_ws(q[-1])) q--;
-		memset(&inner, 0, sizeof(inner));
-		if (in == q || !sel_parse_compound(&in, q, &inner) || in != q) {
-			sel_free_compound(&inner);
-			return false;
-		}
-		grown = realloc(c->nots, (size_t)(c->nnots + 1) *
-				sizeof(*grown));
-		if (grown == NULL) {
-			sel_free_compound(&inner);
-			return false;
-		}
-		c->nots = grown;
-		c->nots[c->nnots++] = inner;
-		p = close + 1;
+		if (!sel_parse_pos(&p, end, c)) return false;
 	}
 	/* a compound ends at white space, a combinator, a comma or the end */
 	if (p < end && !sel_ws(*p) && *p != '>' && *p != '+' && *p != '~' &&
@@ -14071,6 +14240,140 @@ static bool sel_is_element(struct dom_node *n)
 		type == DOM_ELEMENT_NODE;
 }
 
+static struct dom_node *sel_prev_element(struct dom_node *n);
+
+static struct dom_node *sel_next_element(struct dom_node *n)
+{
+	struct dom_node *p = NULL;
+
+	if (dom_node_get_next_sibling(n, &p) != DOM_NO_ERR) return NULL;
+	while (p != NULL && !sel_is_element(p)) {
+		struct dom_node *q = NULL;
+
+		dom_node_get_next_sibling(p, &q);
+		dom_node_unref(p);
+		p = q;
+	}
+	return p;
+}
+
+/* Whether two elements have one name, as the prelude's sameType has it:
+   their tagName */
+static bool sel_same_type(struct dom_node *a, struct dom_node *b)
+{
+	dom_string *x = NULL, *y = NULL;
+	bool same;
+
+	dom_node_get_node_name(a, &x);
+	dom_node_get_node_name(b, &y);
+	same = x != NULL && y != NULL && dom_string_isequal(x, y);
+	if (x != NULL) dom_string_unref(x);
+	if (y != NULL) dom_string_unref(y);
+	return same;
+}
+
+/*
+ * n's place among its element siblings, from the start or the end, of
+ * its own name or of any (VitaSurf). A query walks the document in
+ * order, so the place last found, while the tree keeps its shape, is
+ * usually the sibling before: counting stops there.
+ */
+static int sel_place(struct dom_node *n, bool from_end, bool of_type)
+{
+	static struct {
+		struct dom_node *node;
+		uint32_t gen;
+		int place;
+	} last[4];
+	int slot = (from_end ? 1 : 0) + (of_type ? 2 : 0);
+	int count = 1;
+	struct dom_node *m, *next;
+
+	for (m = from_end ? sel_next_element(n) : sel_prev_element(n);
+	     m != NULL; m = next) {
+		bool same = !of_type || sel_same_type(m, n);
+
+		if (m == last[slot].node && last[slot].gen == vita_tree_gen &&
+		    same) {
+			count += last[slot].place;
+			dom_node_unref(m);
+			break;
+		}
+		if (same) count++;
+		next = from_end ? sel_next_element(m) : sel_prev_element(m);
+		dom_node_unref(m);
+	}
+	last[slot].node = n;
+	last[slot].gen = vita_tree_gen;
+	last[slot].place = count;
+	return count;
+}
+
+/* the prelude's nthOk */
+static bool sel_nth_ok(int a, int b, int i)
+{
+	if (a == 0) return i == b;
+	if ((i - b) % a != 0) return false;
+	return (i - b) / a >= 0;
+}
+
+static bool sel_match_pos(struct dom_node *n, const struct sel_pos *p)
+{
+	struct dom_node *m;
+
+	switch (p->kind) {
+	case SPOS_ROOT: {
+		struct dom_document *doc = NULL;
+		struct dom_element *root = NULL;
+		bool hit;
+
+		if (dom_node_get_owner_document(n, &doc) != DOM_NO_ERR ||
+		    doc == NULL)
+			return false;
+		dom_document_get_document_element(doc, &root);
+		hit = (struct dom_node *) root == n;
+		if (root != NULL) dom_node_unref(root);
+		dom_node_unref(doc);
+		return hit;
+	}
+	case SPOS_ONLY:
+		m = sel_prev_element(n);
+		if (m != NULL) {
+			dom_node_unref(m);
+			return false;
+		}
+		m = sel_next_element(n);
+		if (m != NULL) {
+			dom_node_unref(m);
+			return false;
+		}
+		return true;
+	case SPOS_ONLY_TYPE:
+		return sel_place(n, false, true) == 1 &&
+			sel_place(n, true, true) == 1;
+	case SPOS_NTH:
+		if (p->a == 0 && p->b == 1) {
+			/* :first-child: no element before it */
+			m = sel_prev_element(n);
+			if (m != NULL) dom_node_unref(m);
+			return m == NULL;
+		}
+		return sel_nth_ok(p->a, p->b, sel_place(n, false, false));
+	case SPOS_NTH_LAST:
+		if (p->a == 0 && p->b == 1) {
+			m = sel_next_element(n);
+			if (m != NULL) dom_node_unref(m);
+			return m == NULL;
+		}
+		return sel_nth_ok(p->a, p->b, sel_place(n, true, false));
+	case SPOS_NTH_TYPE:
+		return sel_nth_ok(p->a, p->b, sel_place(n, false, true));
+	case SPOS_NTH_LAST_TYPE:
+		return sel_nth_ok(p->a, p->b, sel_place(n, true, true));
+	}
+	return false;
+}
+
 /* The prelude's matchSimple, for the parts this side handles. */
 /* Whether every class of a compound has its interned name. */
 static bool sel_classes_interned(const struct sel_compound *c)
@@ -14205,6 +14508,9 @@ static bool sel_match_compound(struct dom_node *n, const struct sel_compound *c)
 		dom_string_unref(v);
 		if (!hit) return false;
 	}
+	for (i = 0; i < c->npos; i++) {
+		if (!sel_match_pos(n, &c->pos[i])) return false;
+	}
 	for (i = 0; i < c->nnots; i++) {
 		if (sel_match_compound(n, &c->nots[i])) return false;
 	}
@@ -14333,7 +14639,7 @@ static const struct sel_compound *sel_bare_tag(const struct sel_compiled *s)
 	if (s->ngroups != 1 || s->groups[0].n != 1) return NULL;
 	c = &s->groups[0].parts[0];
 	if (c->tag == NULL || c->id != NULL || c->nclasses != 0 ||
-	    c->nattrs != 0 || c->nnots != 0) {
+	    c->nattrs != 0 || c->nnots != 0 || c->npos != 0 || c->scope) {
 		return NULL;
 	}
 	return c;

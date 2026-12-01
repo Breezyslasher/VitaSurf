@@ -382,6 +382,10 @@ function parseSimple(sel){
   var name=r[1],arg=r[2],sub=null;
   if(name==='not'||name==='is'||name==='matches'||name==='where'||name==='has'){
    sub=compile(arg||'');}
+  /* An+B of S: counted among the siblings S matches (VitaSurf) */
+  else if((name==='nth-child'||name==='nth-last-child')&&arg){
+   var of=/^\s*([^]*?)\s+of\s+([^]+)$/i.exec(arg);
+   if(of){arg=of[1];sub=compile(of[2]);}}
   pseudos.push({name:name,arg:arg,sub:sub,
    element:r[0]==='::'||PSEUDO_ELEMENTS.indexOf(' '+name+' ')>=0});});
  /* the class list is split on unescaped dots only */
@@ -442,6 +446,13 @@ function typeIndex(el,back){var m=idxMaps();
  if(m)return placeOf(el,back?m.te:m.t,back?nextEl:prevEl,sameType);
  var i=1,n=back?nextEl(el):prevEl(el);
  while(n){if(n.tagName===el.tagName)i++;n=back?nextEl(n):prevEl(n);}return i;}
+/* :nth-child(An+B of S): the element matches S and its place is among
+   the siblings that match S */
+function ofIndex(el,sub,back,arg){
+ if(!anyGroup(el,sub))return false;
+ var i=1,n=back?nextEl(el):prevEl(el);
+ while(n){if(anyGroup(n,sub))i++;n=back?nextEl(n):prevEl(n);}
+ return nthOk(arg,i);}
 /* an+b, and the odd and even that stand for 2n+1 and 2n. */
 function nthOk(arg,i){
  arg=String(arg===null||arg===undefined?'':arg).replace(/\s+/g,'').toLowerCase();
@@ -493,8 +504,8 @@ function pseudoOk(el,p){
  case 'first-of-type':return typeIndex(el)===1;
  case 'last-of-type':return typeIndex(el,true)===1;
  case 'only-of-type':return typeIndex(el)===1&&typeIndex(el,true)===1;
- case 'nth-child':return nthOk(p.arg,elIndex(el));
- case 'nth-last-child':return nthOk(p.arg,elIndexEnd(el));
+ case 'nth-child':return p.sub?ofIndex(el,p.sub,false,p.arg):nthOk(p.arg,elIndex(el));
+ case 'nth-last-child':return p.sub?ofIndex(el,p.sub,true,p.arg):nthOk(p.arg,elIndexEnd(el));
  case 'nth-of-type':return nthOk(p.arg,typeIndex(el));
  case 'nth-last-of-type':return nthOk(p.arg,typeIndex(el,true));
  case 'empty':
