@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<!--
+  A child put into, or taken out of, an element whose children a
+  :has() or :empty reads is built in on its own, and the element and
+  its ancestors are selected again, when every :has() and :empty of the
+  sheets is in its subject's compound (VitaSurf, box_child_build's
+  children_ok and html_sheets_has_shape in html.c): only their answers
+  can change. Stack Overflow's and NPR's bodies are read so, and every
+  frame or advert put into them had the whole page built again. The log
+  should say "put on the page ... without rebuilding it" for each step.
+  Each line must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>:has() children build</title>
+<style>
+body { margin: 8px; font: 16px sans-serif; }
+body:has(> .modal) { background-color: rgb(1, 2, 3); }
+.c { min-height: 10px; background: #ddd; }
+.c:empty { min-height: 30px; }
+.p:has(.x) { border: 3px solid rgb(0, 0, 255); }
+.s:has(+ .t) { color: rgb(0, 128, 0); }
+.modal { height: 20px; }
+</style>
+</head>
+<body>
+<div class="c" id="c"></div>
+<div class="p" id="p"><div><div id="deep"></div></div></div>
+<div id="sib"><span class="s" id="s">s</span></div>
+<p id="end">end</p>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+function cs(el, p) { return getComputedStyle(el)[p]; }
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('before: the empty box is tall', Math.round($('c').getBoundingClientRect().height), 30);
+    var m = document.createElement('div');
+    m.className = 'modal';
+    m.id = 'modal';
+    document.body.appendChild(m);
+    $('c').appendChild(document.createElement('i'));
+    var x = document.createElement('b');
+    x.className = 'x';
+    $('deep').appendChild(x);
+    var t = document.createElement('span');
+    t.className = 't';
+    t.textContent = 't';
+    $('sib').appendChild(t);
+    setTimeout(function () {
+      ok('the body that has a modal', cs(document.body, 'backgroundColor'), 'rgb(1, 2, 3)');
+      ok('a box no longer empty', Math.round($('c').getBoundingClientRect().height), 10);
+      ok('an ancestor that has one deep inside', cs($('p'), 'borderTopWidth'), '3px');
+      ok('a sibling a :has(+) asks about', cs($('s'), 'color'), 'rgb(0, 128, 0)');
+      ok('the modal is drawn', Math.round($('modal').getBoundingClientRect().height), 20);
+      document.body.removeChild($('modal'));
+      $('deep').removeChild(x);
+      setTimeout(function () {
+        ok('the body has none again', cs(document.body, 'backgroundColor'), 'rgba(0, 0, 0, 0)');
+        ok('the ancestor has none again', cs($('p'), 'borderTopWidth'), '0px');
+        document.title = out.join('\n');
+        out.forEach(function (l) { console.log('has-children-build: ' + l); });
+        console.log('has-children-build: done');
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>

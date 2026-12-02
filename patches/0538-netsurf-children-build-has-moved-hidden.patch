@@ -1,0 +1,341 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 95f3f97..656715a 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5469,9 +5469,16 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		return false;
+ 	*result = BOX_RESTYLE_SAME;
+ 	if (b != NULL) {
+-		/* one of the element's own blocks, holding nothing that
+-		 * counts for what follows */
+-		if (b->parent != box_for_node(e))
++		struct box *op;
++
++		/* one of the element's own boxes, holding nothing that
++		 * counts for what follows; under the anonymous boxes its
++		 * parent's box holds, a line or a float's, as an inline or
++		 * a float is (VitaSurf) */
++		for (op = b->parent; op != NULL && op->node == NULL;
++				op = op->parent)
++			;
++		if (op == NULL || op != box_for_node(e))
+ 			return false;
+ 		if (rebuild_block_unsettled(b, &count)) {
+ 			restyle_why = "content taken out that counts or quotes";
+@@ -5488,6 +5495,58 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 	return true;
+ }
+ 
++/** Whether n is anc or inside it, in the composed tree. */
++static bool node_inside(html_content *c, dom_node *n, dom_node *anc)
++{
++	dom_node *at = dom_node_ref(n), *up = NULL;
++	unsigned depth;
++	bool inside = false;
++
++	for (depth = 0; at != NULL && depth < 256; depth++) {
++		if (at == anc) {
++			inside = true;
++			break;
++		}
++		if (composed_parent(c, at, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++		at = up;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	return inside;
++}
++
++/**
++ * Take out the boxes an element still has where it was before a script
++ * moved it (VitaSurf): appendChild or insertBefore of an element already
++ * in the page notes only where it went, and it came with its boxes, so
++ * the page was built again. They go as a child taken out does, where
++ * the old place allows: no selector reads the order of its old parent's
++ * children, nothing there counts on it, and nothing in it lives on its
++ * own (a frame).
++ */
++static bool box_child_unplace(html_content *c, dom_node *child)
++{
++	struct box *b = box_for_node(child), *op;
++	unsigned count = 0;
++
++	if (b == NULL)
++		return true;
++	if ((b->flags & DISPLAY_CONTENTS) != 0)
++		return false;
++	for (op = b->parent; op != NULL && op->node == NULL; op = op->parent)
++		;
++	if (op == NULL || nscss_children_order(op->node) != 0)
++		return false;
++	if (rebuild_block_unsettled(b, &count))
++		return false;
++	if (!box_hide_element(c, b))
++		return false;
++	c->restyle_built = true;
++	return true;
++}
++
+ /** Why box_child_build last left a child to the block around it, and
+  * which child, for the log (VitaSurf): "no block around the change in
+  * <BODY>" was all build 812's log said for 22 rebuilds. */
+@@ -5517,8 +5576,9 @@ const char *box_child_build_why(void)
+ 
+ /* exported interface documented in html/box_construct.h */
+ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+-		dom_node *after, bool out, enum box_restyle *result,
+-		dom_node **done, unsigned *n_done, unsigned max_done)
++		dom_node *after, bool out, bool children_ok,
++		enum box_restyle *result, dom_node **done, unsigned *n_done,
++		unsigned max_done)
+ {
+ 	struct box_construct_props props;
+ 	const css_computed_style *root_style, *style;
+@@ -5548,9 +5608,14 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	/* a selector that reads the element's own children, or a :has(),
+ 	 * may change more than siblings (VitaSurf) */
+ 	order = nscss_children_order(e);
++	/* the caller selects e and its ancestors again, where every
++	 * :empty and :has() is in its subject's compound */
++	if (children_ok)
++		order &= ~NSCSS_ORDER_CHILDREN;
+ 	if (order & NSCSS_ORDER_CHILDREN) {
+ 		child_why_set(child, "went where :empty or :has() reads the "
+-				"children");
++				"children, and one of them is left of a "
++				"combinator");
+ 		return false;
+ 	}
+ 	if (!child_of(child, e)) {
+@@ -5559,8 +5624,21 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 		return box_child_taken(c, e, child, after, out, order, result);
+ 	}
+ 	if (box_for_node(child) != NULL) {
+-		child_why_set(child, "has boxes already");
+-		return false;
++		unsigned d;
++
++		/* built with a block around it earlier in the batch */
++		for (d = 0; d < *n_done; d++) {
++			if (node_inside(c, child, done[d])) {
++				*result = BOX_RESTYLE_REFLOW;
++				return true;
++			}
++		}
++		/* moved here, with its boxes where it was */
++		if (!box_child_unplace(c, child)) {
++			child_why_set(child, "has boxes already, where it was "
++					"before it was moved");
++			return false;
++		}
+ 	}
+ 
+ 	box_extract_properties(c, child, &props);
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 71e1f79..1769299 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -220,6 +220,10 @@ enum box_restyle box_child_settle(struct html_content *c, bool discard);
+  * \param after     for one taken out, the sibling that followed it
+  * \param out       whether child was e's child before the change, so
+  *                  that after says where it was
++ * \param children_ok  the caller selects e and its ancestors again
++ *                  afterwards, as every :empty and :has() of the sheets
++ *                  is in its subject's compound: an element whose
++ *                  children those read is built in too (VitaSurf)
+  * \param result    what the page needs, when it returns true
+  * \param done      the blocks built in this batch (box_rebuild_content);
+  *                  the child is added when there is room
+@@ -229,8 +233,8 @@ enum box_restyle box_child_settle(struct html_content *c, bool discard);
+  */
+ bool box_child_build(struct html_content *c, struct dom_node *e,
+ 		struct dom_node *child, struct dom_node *after, bool out,
+-		enum box_restyle *result, struct dom_node **done,
+-		unsigned *n_done, unsigned max_done);
++		bool children_ok, enum box_restyle *result,
++		struct dom_node **done, unsigned *n_done, unsigned max_done);
+ 
+ /**
+  * Build again the boxes around a text node whose text a script changed,
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index b1e8f30..ba603b5 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5130,6 +5130,44 @@ static uint32_t html_reach_has_shape(html_content *c,
+ 	return shape;
+ }
+ 
++/** Whether n is e's child. */
++static bool html_child_of(dom_node *n, dom_node *e)
++{
++	dom_node *p = NULL;
++	bool is;
++
++	if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR)
++		return false;
++	is = p == e;
++	if (p != NULL)
++		dom_node_unref(p);
++	return is;
++}
++
++/** The css_has_shape bits of every sheet the document has (VitaSurf). */
++static uint32_t html_sheets_has_shape(html_content *c)
++{
++	uint32_t i, k, shape = 0;
++
++	for (i = 0; i < c->stylesheet_count; i++) {
++		struct hlcache_handle *h = c->stylesheets[i].sheet;
++		struct nscss_import *imports;
++		uint32_t ni = 0;
++
++		if (!dynamic_sheet_ready(h))
++			continue;
++		shape |= css_stylesheet_has_shape(nscss_get_stylesheet(h));
++		imports = nscss_get_imports(h, &ni);
++		for (k = 0; k < ni; k++) {
++			if (dynamic_sheet_ready(imports[k].c))
++				shape |= css_stylesheet_has_shape(
++						nscss_get_stylesheet(
++							imports[k].c));
++		}
++	}
++	return shape;
++}
++
+ /**
+  * Restyle what a :has() in the subject's compound can answer
+  * differently for a change to an element (VitaSurf): its ancestors,
+@@ -5767,7 +5805,7 @@ bool html_restyle_attrs(html_content *c,
+ 		dom_string *tag = NULL, *now = NULL;
+ 		struct box *box;
+ 		bool special = false, is_img = false, is_source = false;
+-		bool subtree, sibs, deep, has;
++		bool subtree, sibs, deep, has, kids, sib_has;
+ 		uint32_t shape;
+ 		size_t t;
+ 
+@@ -5787,10 +5825,42 @@ bool html_restyle_attrs(html_content *c,
+ 					frames = true;
+ 				continue;
+ 			}
++			/* Where :empty or :has() reads the element's
++			 * children, and each is in its subject's compound,
++			 * only the element and its ancestors (and, for an
++			 * argument that looks at later siblings, the child's
++			 * earlier ones) can answer differently: the child is
++			 * built in and they are selected again. Stack
++			 * Overflow's and NPR's bodies are read so, and every
++			 * frame or advert put into them had the page built
++			 * again (VitaSurf). */
++			kids = false;
++			sib_has = false;
++			if (ch->child != NULL && (nscss_children_order(
++					ch->node) & NSCSS_ORDER_CHILDREN)) {
++				uint32_t sh = html_sheets_has_shape(c);
++				dom_node *cp = NULL;
++				bool in = dom_node_get_parent_node(ch->child,
++						&cp) == DOM_NO_ERR &&
++						cp == ch->node;
++
++				if (cp != NULL)
++					dom_node_unref(cp);
++				sib_has = (sh & CSS_HAS_SHAPE_SIBLING) != 0;
++				/* one taken out: its earlier siblings are
++				   those of the sibling that followed it, or
++				   the element's last children */
++				kids = (sh & (CSS_HAS_SHAPE_OUTER |
++						CSS_HAS_SHAPE_EMPTY_OUTER)) == 0 &&
++						(in || !sib_has ||
++						 ch->after == NULL ||
++						 html_child_of(ch->after,
++							ch->node));
++			}
+ 			/* an element put in, built on its own as one shown
+ 			 * is (VitaSurf) */
+ 			if (ch->child != NULL && box_child_build(c, ch->node,
+-					ch->child, ch->after, ch->out, &r,
++					ch->child, ch->after, ch->out, kids, &r,
+ 					built, &n_built,
+ 					sizeof(built) / sizeof(built[0]))) {
+ 				/* one not drawn still loads its frames */
+@@ -5799,6 +5869,62 @@ bool html_restyle_attrs(html_content *c,
+ 					frames = true;
+ 				if (r > res)
+ 					res = r;
++				if (kids && res != BOX_RESTYLE_LAYOUT) {
++					dom_node *cp = NULL;
++					bool in = dom_node_get_parent_node(
++							ch->child, &cp) ==
++							DOM_NO_ERR &&
++							cp == ch->node;
++
++					if (cp != NULL)
++						dom_node_unref(cp);
++					dom_node *from = NULL;
++
++					r = box_restyle(c, ch->node, false,
++							&budget);
++					if (r > res)
++						res = r;
++					/* whose earlier siblings and ancestors
++					   are selected again: the child; the
++					   sibling that followed one taken out;
++					   else, with it gone from the end, the
++					   last child, itself too */
++					if (in)
++						from = dom_node_ref(ch->child);
++					else if (sib_has && ch->after != NULL)
++						from = dom_node_ref(ch->after);
++					else if (sib_has &&
++						dom_node_get_last_child(
++							ch->node, &from) ==
++							DOM_NO_ERR &&
++							from != NULL &&
++							res != BOX_RESTYLE_LAYOUT) {
++						dom_node_type ft;
++
++						if (dom_node_get_node_type(from,
++							&ft) == DOM_NO_ERR &&
++							ft == DOM_ELEMENT_NODE) {
++							r = box_restyle(c, from,
++								false, &budget);
++							if (r > res)
++								res = r;
++						}
++					}
++					if (res != BOX_RESTYLE_LAYOUT) {
++						r = from != NULL ?
++							html_restyle_has(c,
++							from, sib_has,
++							&budget) :
++							html_restyle_has(c,
++							ch->node, false,
++							&budget);
++						if (r > res)
++							res = r;
++					}
++					if (from != NULL)
++						dom_node_unref(from);
++					area_whole = true;
++				}
+ 				if (res == BOX_RESTYLE_LAYOUT)
+ 					ATTR_WHY("new content: %s",
+ 						 box_restyle_why());
+@@ -5896,6 +6022,14 @@ bool html_restyle_attrs(html_content *c,
+ 				 box->gadget->type == GADGET_PASSWORD ||
+ 				 box->gadget->type == GADGET_HIDDEN))
+ 			special = false;
++		/* nor does the value of one with no box, a hidden field or
++		 * one not displayed, which draws nothing: reddit.com's
++		 * pages set such values as they start, and each had the
++		 * page built again (VitaSurf) */
++		if (box == NULL && tag != NULL &&
++				strcasecmp(dom_string_data(tag), "INPUT") == 0 &&
++				strcasecmp(name, "value") == 0)
++			special = false;
+ 		/* A form control's name, which it is submitted and its radio
+ 		 * group found by, is taken by its control in place, and so
+ 		 * are the hints an on-screen keyboard reads, which draw

@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!--
+  A child put into an element that already has boxes is not a reason
+  to build the page again (VitaSurf, box_child_build in
+  box_construct.c): one built earlier in the same batch, with a block
+  around it whose new content was built, is in place already; and one
+  that still has boxes where it was before a move has them taken out and
+  is built at its new place (box_child_unplace). Either had the whole
+  page built ("has boxes already"), the commonest reason on the site
+  test's pages. An inline taken out of a line has its boxes taken out
+  of the line, its parent's box holding them under an anonymous one,
+  and a value given to a hidden field, which has no box, builds
+  nothing. The log should say "put on the page ... without rebuilding
+  it" for every step. Each line must say PASS; Chrome passes
+  them all.
+-->
+<html><head><meta charset="utf-8"><title>Moved child build</title>
+<style>
+body { margin: 8px; font: 16px sans-serif; }
+.box { width: 300px; border: 1px solid #888; }
+.m { height: 20px; background: #6a6; }
+.tall { height: 40px; }
+#ord > :first-child { height: 50px; }
+#ord div { height: 10px; }
+</style>
+</head>
+<body>
+<div class="box" id="a"><div class="m" id="m1">one</div><div class="m tall" id="m2">two</div></div>
+<div class="box" id="b"><p id="bp">b</p></div>
+<div class="box" id="c"><span id="sp">inline</span> text</div>
+<div class="box" id="ord"><div id="o1"></div><div id="o2"></div></div>
+<div class="box" id="d"></div>
+<div class="box" id="k"><div id="kin">old</div></div>
+<div class="box" id="ln">text <span id="gone" style="display: inline-block; width: 50px; height: 30px; background: #c00"></span> more<input type="hidden" id="hid" value="a"></div>
+<p id="end">end</p>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+function h(id) { return Math.round($(id).getBoundingClientRect().height); }
+addEventListener('load', function () {
+  var hb = h('b');
+  setTimeout(function () {
+    $('b').appendChild($('m1'));
+    setTimeout(function () {
+      ok('the first box lost a block', h('a'), 42);
+      ok('the second gained it', h('b') >= hb + 20, true);
+      $('b').insertBefore($('m2'), $('bp'));
+      setTimeout(function () {
+        ok('moved before a sibling', $('m2').getBoundingClientRect().top < $('bp').getBoundingClientRect().top, true);
+        ok('the first box is empty', h('a'), 2);
+        $('c').appendChild($('m1'));
+        setTimeout(function () {
+          ok('a block after inline content', $('m1').getBoundingClientRect().top >= $('sp').getBoundingClientRect().bottom, true);
+          $('d').appendChild($('o1'));
+          setTimeout(function () {
+            ok('the new first child of an ordered list', h('o2'), 50);
+            ok('the moved one is plain again', h('o1'), 0);
+            $('kin').textContent = 'new text';
+            var n = document.createElement('div');
+            n.className = 'm';
+            n.id = 'kn';
+            $('k').appendChild(n);
+            $('kin').appendChild(document.createElement('b'));
+           setTimeout(function () {
+            ok('a child put in with new text beside it', h('kn'), 20);
+            var lh = h('ln');
+            $('ln').removeChild($('gone'));
+            $('hid').value = 'b';
+            $('hid').setAttribute('value', 'c');
+           setTimeout(function () {
+            ok('an inline taken out of its line', h('ln') < lh, true);
+            ok('what follows is below them all', $('end').getBoundingClientRect().top > $('k').getBoundingClientRect().bottom - 1, true);
+            document.title = out.join('\n');
+            out.forEach(function (l) { console.log('moved-child-build: ' + l); });
+            console.log('moved-child-build: done');
+           }, 150);
+           }, 150);
+          }, 150);
+        }, 150);
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>

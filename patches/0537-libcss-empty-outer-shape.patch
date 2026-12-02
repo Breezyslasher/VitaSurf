@@ -1,0 +1,33 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 9630156..58130bd 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -376,7 +376,11 @@ enum css_has_shape {
+ 	/** a :has() left of a combinator: ".a:has(.b) .c" */
+ 	CSS_HAS_SHAPE_OUTER = 1,
+ 	/** an argument that looks at later siblings: ":has(+ .b)" */
+-	CSS_HAS_SHAPE_SIBLING = 2
++	CSS_HAS_SHAPE_SIBLING = 2,
++	/** an :empty left of a combinator, ".a:empty + .b" (VitaSurf):
++	 * with none, a child put in or taken out changes the :empty answer
++	 * of its parent's own style alone */
++	CSS_HAS_SHAPE_EMPTY_OUTER = 4
+ };
+ 
+ /**
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 11e18bc..58c5cf7 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2628,6 +2628,11 @@ static void reach_compound(css_stylesheet *sheet,
+ 			{
+ 				size_t i, a;
+ 
++				/* left of a combinator, :empty's answer
++				   reaches past the element it is asked of */
++				if (strcasecmp(n, "empty") == 0)
++					sheet->has_shape |=
++						CSS_HAS_SHAPE_EMPTY_OUTER;
+ 				for (i = 0; i < sizeof(reach_pseudo) /
+ 						sizeof(reach_pseudo[0]); i++) {
+ 					if (strcasecmp(n,
