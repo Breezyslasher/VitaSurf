@@ -1,0 +1,778 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 7850726..8159f64 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3959,10 +3959,15 @@ static bool rebuild_text_unshown(dom_node *n)
+ 	bool quiet = false, html;
+ 	size_t i;
+ 
+-	if (dom_node_get_namespace(n, &ns) != DOM_NO_ERR || ns == NULL)
++	/* an element a script made with createElement has no namespace
++	   here, and is HTML, as rebuild_text_special takes it: a STYLE a
++	   script made had its new text build the whole page (VitaSurf) */
++	if (dom_node_get_namespace(n, &ns) != DOM_NO_ERR)
+ 		return false;
+-	html = dom_string_isequal(ns, corestring_dom_html_namespace);
+-	dom_string_unref(ns);
++	html = ns == NULL ||
++			dom_string_isequal(ns, corestring_dom_html_namespace);
++	if (ns != NULL)
++		dom_string_unref(ns);
+ 	if (!html || dom_node_get_node_name(n, &name) != DOM_NO_ERR ||
+ 			name == NULL)
+ 		return false;
+@@ -4743,6 +4748,50 @@ static void restyle_show_why(dom_node *n)
+ 	restyle_why = buf;
+ }
+ 
++/**
++ * Build an element's boxes again in place for a new style that changes
++ * them (VitaSurf): taken out and built from the document, as a block
++ * around new content is (box_rebuild_content), where rebuild_root_ok
++ * finds that safe and the new style counts or quotes nothing. A widget's
++ * sheet turning a block into a flex container on cnn.com had the whole
++ * page built again. False, with nothing changed, when it cannot be; and
++ * when it was taken out but could not be built, the caller's
++ * BOX_RESTYLE_LAYOUT builds the tree, which puts it back.
++ */
++static bool restyle_rebuild_one(html_content *c, dom_node *n,
++		struct box *box, const css_select_results *fresh)
++{
++	struct content_html_object *objects;
++	struct box *next_box = NULL;
++	bool give_up = false, built;
++	const char *why = restyle_why;
++
++	if (rebuild_results_count(fresh) ||
++			!rebuild_root_ok(c, n, box, &next_box, &give_up)) {
++		restyle_why = why;
++		return false;
++	}
++	restyle_why = why;
++	objects = rebuild_take_objects(c, box);
++	if (!box_hide_element(c, box)) {
++		while (objects != NULL) {
++			struct content_html_object *o = objects;
++
++			objects = o->next;
++			o->next = c->object_list;
++			c->object_list = o;
++			c->num_objects++;
++		}
++		return false;
++	}
++	c->restyle_built = true;
++	html_object_reuse_begin(c, objects);
++	built = box_show_element(c, n, fresh);
++	html_object_free_list(c, html_object_reuse_end(c));
++	rebuild_free(box, &c->rebuilt_left);
++	return built && box_for_node(n) != NULL;
++}
++
+ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		bool *changed)
+ {
+@@ -4854,6 +4903,15 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	if (!restyle_same_layout(old, fresh)) {
+ 		if (!restyle_same_boxes(c, box, old, fresh)) {
+ 			restyle_why = restyle_boxes_detail(box, old, fresh);
++			/* built again where it is, as a block around new
++			   content is, where that is safe (VitaSurf) */
++			if (restyle_rebuild_one(c, n, box, fresh)) {
++				/* what is inside was built with its new
++				   styles: nothing to restyle there */
++				css_select_results_destroy(fresh);
++				*changed = false;
++				return BOX_RESTYLE_REFLOW;
++			}
+ 			css_select_results_destroy(fresh);
+ 			return BOX_RESTYLE_LAYOUT;
+ 		}
+@@ -5422,6 +5480,328 @@ unsigned box_restyle_reach(html_content *c, dom_node *n, unsigned cap)
+ 	return count;
+ }
+ 
++/** A key table for box_restyle_keyed: open addressed by the name's
++ * caseless hash (VitaSurf). */
++struct keyed_table {
++	const css_dynamic_key **slot;
++	uint32_t mask;
++	bool anim;	/* an animation-name among the keys */
++	bool under;	/* a key whose subtree is styled (".a *") */
++	bool state;	/* a state: what is in it now is styled */
++	/* the attribute names among them, tested on each element */
++	dom_string *attr[16];
++	unsigned n_attr;
++};
++
++static void keyed_table_free(struct keyed_table *t)
++{
++	unsigned i;
++
++	for (i = 0; i < t->n_attr; i++)
++		dom_string_unref(t->attr[i]);
++	free(t->slot);
++}
++
++static bool keyed_table_make(struct keyed_table *t,
++		const css_dynamic_key *const *keys, unsigned n)
++{
++	uint32_t size = 16, i;
++
++	while (size < n * 2)
++		size *= 2;
++	t->slot = calloc(size, sizeof(*t->slot));
++	if (t->slot == NULL)
++		return false;
++	t->mask = size - 1;
++	t->anim = false;
++	t->under = false;
++	t->state = false;
++	t->n_attr = 0;
++	for (i = 0; i < n; i++) {
++		lwc_hash h = 0;
++		uint32_t at;
++
++		if (lwc_string_caseless_hash_value(keys[i]->name, &h) !=
++				lwc_error_ok) {
++			keyed_table_free(t);
++			return false;
++		}
++		for (at = (h ^ keys[i]->kind) & t->mask; t->slot[at] != NULL;
++				at = (at + 1) & t->mask)
++			;
++		t->slot[at] = keys[i];
++		if (keys[i]->kind == CSS_DYNAMIC_KEY_ANIMATION)
++			t->anim = true;
++		if ((keys[i]->kind & CSS_DYNAMIC_KEY_UNDER) != 0)
++			t->under = true;
++		if (keys[i]->kind == CSS_DYNAMIC_KEY_STATE)
++			t->state = true;
++		if (keys[i]->kind == CSS_DYNAMIC_KEY_ATTRIBUTE) {
++			unsigned a;
++			bool have = false;
++
++			for (a = 0; a < t->n_attr && !have; a++)
++				have = dom_string_caseless_lwc_isequal(
++						t->attr[a], keys[i]->name);
++			if (have)
++				continue;
++			/* too many to test each element for */
++			restyle_why = "their rules test more than 16 "
++					"attributes";
++			if (t->n_attr == 16 || dom_string_create_interned(
++					(const uint8_t *) lwc_string_data(
++						keys[i]->name),
++					lwc_string_length(keys[i]->name),
++					&t->attr[t->n_attr]) != DOM_NO_ERR) {
++				keyed_table_free(t);
++				return false;
++			}
++			t->n_attr++;
++			restyle_why = "out of memory";
++		}
++	}
++	return true;
++}
++
++/** Whether a name of a kind is among the table's keys, any case. */
++static bool keyed_table_has(const struct keyed_table *t, uint32_t kind,
++		lwc_string *name)
++{
++	lwc_hash h = 0;
++	uint32_t at;
++
++	if (name == NULL || lwc_string_caseless_hash_value(name, &h) !=
++			lwc_error_ok)
++		return true;	/* cannot tell: count it */
++	for (at = (h ^ kind) & t->mask; t->slot[at] != NULL;
++			at = (at + 1) & t->mask) {
++		bool same = false;
++
++		if (t->slot[at]->kind == kind &&
++				lwc_string_caseless_isequal(t->slot[at]->name,
++					name, &same) == lwc_error_ok && same)
++			return true;
++	}
++	return false;
++}
++
++/** Whether an element has one of the table's keys, for kind or, when
++ * the table has such keys, kind | CSS_DYNAMIC_KEY_UNDER: 2 for the
++ * latter, 1 for the former, else 0. */
++static int keyed_has2(const struct keyed_table *t, uint32_t kind,
++		lwc_string *name)
++{
++	if (keyed_table_has(t, kind, name))
++		return 1;
++	if (t->under && keyed_table_has(t, kind | CSS_DYNAMIC_KEY_UNDER, name))
++		return 2;
++	return 0;
++}
++
++/** Whether an element has one of the table's keys: an attribute, its
++ * animation-name, its name, an id or a class, compared without case,
++ * which can only find more. 1 when its own style may change, 2 when
++ * what is under it may (".a *"), else 0. */
++static int keyed_element(const struct keyed_table *t, dom_node *n)
++{
++	dom_string *s = NULL;
++	lwc_string **classes = NULL, *l = NULL;
++	uint32_t n_classes = 0, i;
++	bool has = false;
++	int hit = 0, h;
++
++	for (i = 0; i < t->n_attr; i++) {
++		if (dom_element_has_attribute(n, t->attr[i], &has) !=
++				DOM_NO_ERR || has)
++			return 1;
++	}
++	/* an animation a new @keyframes rule names is put where it is at
++	   the clock by selection */
++	if (t->anim) {
++		struct box *b = box_for_node(n);
++		lwc_string *anim = NULL;
++
++		if (b != NULL && b->style != NULL &&
++				css_computed_animation_name(b->style, &anim) !=
++				0 && anim != NULL &&
++				keyed_table_has(t, CSS_DYNAMIC_KEY_ANIMATION, anim))
++			return 1;
++	}
++	if (dom_node_get_local_name(n, &s) == DOM_NO_ERR && s != NULL) {
++		if (dom_string_intern(s, &l) == DOM_NO_ERR) {
++			hit = keyed_has2(t, CSS_DYNAMIC_KEY_ELEMENT, l);
++			lwc_string_unref(l);
++		} else {
++			hit = 2;
++		}
++		dom_string_unref(s);
++		if (hit == 2)
++			return 2;
++	}
++	s = NULL;
++	if (dom_element_get_attribute(n, corestring_dom_id, &s) ==
++			DOM_NO_ERR && s != NULL) {
++		if (dom_string_intern(s, &l) == DOM_NO_ERR) {
++			h = keyed_has2(t, CSS_DYNAMIC_KEY_ID, l);
++			lwc_string_unref(l);
++		} else {
++			h = 2;
++		}
++		if (h > hit)
++			hit = h;
++		dom_string_unref(s);
++		if (hit == 2)
++			return 2;
++	}
++	if (dom_element_get_classes(n, &classes, &n_classes) != DOM_NO_ERR)
++		return 2;
++	for (i = 0; i < n_classes; i++) {
++		if (hit < 2) {
++			h = keyed_has2(t, CSS_DYNAMIC_KEY_CLASS, classes[i]);
++			if (h > hit)
++				hit = h;
++		}
++		lwc_string_unref(classes[i]);
++	}
++	/* the array is the element's own: libdom refs each name only */
++	return hit;
++}
++
++/** Gather the elements with a key, in document order, from n down
++ * through the elements that have boxes; false once there are more than
++ * max. */
++static bool keyed_gather(html_content *c, const struct keyed_table *t,
++		dom_node *n, dom_node **found, bool *deep, unsigned *n_found,
++		unsigned max, unsigned *visited)
++{
++	dom_node *child = NULL, *next;
++	int hit;
++
++	(*visited)++;
++	hit = keyed_element(t, n);
++	if (hit != 0) {
++		if (*n_found == max)
++			return false;
++		deep[*n_found] = hit == 2;
++		found[(*n_found)++] = dom_node_ref(n);
++		/* restyled whole: what is under it is in hand */
++		if (hit == 2)
++			return true;
++	}
++	if (box_for_node(n) == NULL)
++		return true;
++	if (composed_first_child(c, n, &child) != DOM_NO_ERR)
++		return false;
++	while (child != NULL) {
++		dom_node_type type;
++
++		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE &&
++				!keyed_gather(c, t, child, found, deep,
++					n_found, max, visited)) {
++			dom_node_unref(child);
++			return false;
++		}
++		next = NULL;
++		if (composed_next_sibling(c, child, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(child);
++		child = next;
++	}
++	return true;
++}
++
++/* exported interface documented in html/box_construct.h */
++enum box_restyle box_restyle_keyed(html_content *c,
++		const struct css_dynamic_key *const *keys, unsigned n_keys,
++		unsigned max, unsigned *budget, unsigned *n_matched,
++		unsigned *n_visited)
++{
++	struct keyed_table t;
++	dom_element *root = NULL;
++	dom_node **found;
++	bool *deep;
++	unsigned n_found = 0, i;
++	enum box_restyle result = BOX_RESTYLE_SAME;
++	bool ok;
++
++	*n_matched = 0;
++	*n_visited = 0;
++	restyle_why = "the page is busy";
++	if (!show_hide_allowed(c))
++		return BOX_RESTYLE_LAYOUT;
++	if (n_keys == 0)
++		return BOX_RESTYLE_SAME;
++	restyle_why = "out of memory";
++	found = malloc(sizeof(*found) * (max > 0 ? max : 1));
++	deep = malloc(sizeof(*deep) * (max > 0 ? max : 1));
++	if (found == NULL || deep == NULL) {
++		free(found);
++		free(deep);
++		return BOX_RESTYLE_LAYOUT;
++	}
++	if (!keyed_table_make(&t, keys, n_keys)) {
++		free(found);
++		free(deep);
++		return BOX_RESTYLE_LAYOUT;
++	}
++	if (dom_document_get_document_element(c->document, &root) !=
++			DOM_NO_ERR || root == NULL) {
++		keyed_table_free(&t);
++		free(found);
++		free(deep);
++		return BOX_RESTYLE_SAME;
++	}
++	/* what is in a state a rule asks for, and its ancestors, which
++	   :hover, :active and :focus-within match too; ancestors first */
++	if (t.state) {
++		enum nscss_dynamic which;
++
++		for (which = 0; which < NSCSS_DYNAMIC_COUNT; which++) {
++			dom_node **chain = NULL;
++			unsigned k = nscss_dynamic_chain(which, &chain);
++
++			while (k > 0 && n_found < max) {
++				dom_document *doc = NULL;
++
++				k--;
++				/* the states are the browser's: only this
++				   document's elements are its to restyle */
++				if (dom_node_get_owner_document(chain[k],
++						&doc) != DOM_NO_ERR || doc == NULL)
++					continue;
++				dom_node_unref(doc);
++				if (doc != c->document ||
++						box_for_node(chain[k]) == NULL)
++					continue;
++				deep[n_found] = false;
++				found[n_found++] = dom_node_ref(chain[k]);
++			}
++		}
++	}
++	ok = keyed_gather(c, &t, (dom_node *) root, found, deep, &n_found,
++			max, n_visited);
++	dom_node_unref(root);
++	keyed_table_free(&t);
++	*n_matched = n_found;
++	if (!ok) {
++		restyle_why = "their rules style too many elements";
++		result = BOX_RESTYLE_LAYOUT;
++	}
++	/* in document order, so each parent has its new style first */
++	for (i = 0; i < n_found; i++) {
++		if (result != BOX_RESTYLE_LAYOUT) {
++			result = restyle_worse(result,
++					box_restyle(c, found[i], deep[i],
++						budget));
++		}
++		dom_node_unref(found[i]);
++	}
++	free(found);
++	free(deep);
++	return result;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		unsigned *budget)
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 086eefd..c0f57d9 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -262,6 +262,30 @@ const char *box_child_build_why(void);
+ enum box_restyle box_restyle(struct html_content *c, struct dom_node *n,
+ 		bool subtree, unsigned *budget);
+ 
++/**
++ * Select again, in place, the elements a sheet's rules can style, for a
++ * sheet that joined or left the cascade once the page was built
++ * (VitaSurf): every element whose name, id or a class is one of keys
++ * (css_stylesheet_subject_keys), in document order, each with what
++ * inherits a change from it (box_restyle). The whole tree had been
++ * built again for each sheet a script added.
++ *
++ * \param c          the document
++ * \param keys       what an element must have for a rule to style it
++ * \param n_keys     how many
++ * \param max        how many elements may match before the tree is left
++ *                   to be built again
++ * \param budget     how many elements may be restyled, as box_restyle
++ * \param n_matched  set to how many elements had a key
++ * \param n_visited  set to how many elements were looked at
++ * \return what the page needs now; BOX_RESTYLE_LAYOUT with
++ *         box_restyle_why() saying why
++ */
++enum box_restyle box_restyle_keyed(struct html_content *c,
++		const struct css_dynamic_key *const *keys, unsigned n_keys,
++		unsigned max, unsigned *budget, unsigned *n_matched,
++		unsigned *n_visited);
++
+ /**
+  * How many elements box_restyle() with subtree set visits from n, up to
+  * cap (VitaSurf): n and, while an element has a box, what is inside it.
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 036f4a3..e091992 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -49,6 +49,9 @@
+ #include "html/css.h"
+ #include "css/internal.h"
+ #include "css/select.h"
++#include "html/box.h"
++#include "html/box_construct.h"
++#include "html/webfont.h"
+ #include "desktop/system_colour.h"
+ #include "utils/file.h"
+ #include "content/fetchers/resource.h"
+@@ -344,6 +347,159 @@ static void html_css_retire(html_content *c, hlcache_handle *sheet)
+ 	c->retired_sheets[c->retired_count++] = sheet;
+ }
+ 
++/** Whether a context holds a sheet for a tree (VitaSurf). */
++static bool ctx_holds(css_select_ctx *ctx, uint32_t n,
++		const css_stylesheet *sheet, const void *scope)
++{
++	uint32_t i;
++
++	for (i = 0; i < n; i++) {
++		const css_stylesheet *s = NULL;
++		const void *t = NULL;
++
++		if (css_select_ctx_get_sheet_scope(ctx, i, &s, &t) == CSS_OK &&
++				s == sheet && t == scope)
++			return true;
++	}
++	return false;
++}
++
++/** Add a sheet's subject keys, and those of the sheets it imports, to
++ * *keys; false when one leaves every element to be selected again. */
++static bool sheet_keys(const css_stylesheet *s, int depth,
++		const css_dynamic_key ***keys, unsigned *n_keys,
++		unsigned *alloc, bool *fonts, const char **why)
++{
++	const css_dynamic_key *sk = NULL;
++	const css_stylesheet *imp = NULL;
++	uint32_t n = 0, i, k;
++	bool any = true;
++
++	css_stylesheet_subject_keys(s, &sk, &n, &any);
++	if (any) {
++		*why = css_stylesheet_subject_any_why(s);
++		return false;
++	}
++	if (css_stylesheet_has_font_faces(s))
++		*fonts = true;
++	if (*n_keys + n > *alloc) {
++		unsigned want = (*n_keys + n) * 2 + 16;
++		const css_dynamic_key **grown = realloc(*keys,
++				want * sizeof(*grown));
++
++		if (grown == NULL)
++			return false;
++		*keys = grown;
++		*alloc = want;
++	}
++	for (k = 0; k < n; k++)
++		(*keys)[(*n_keys)++] = &sk[k];
++	for (i = 0; css_stylesheet_get_import(s, i, &imp) == CSS_OK; i++) {
++		if (imp == NULL || depth >= 8) {
++			*why = "an @import not loaded";
++			return false;
++		}
++		if (!sheet_keys(imp, depth + 1, keys, n_keys, alloc, fonts,
++				why))
++			return false;
++	}
++	return true;
++}
++
++/** Add the subject keys of the sheets of a that b does not hold to
++ * *keys; false when one leaves every element to be selected again. */
++static bool ctx_keys_of_change(css_select_ctx *a, uint32_t na,
++		css_select_ctx *b, uint32_t nb, const css_dynamic_key ***keys,
++		unsigned *n_keys, unsigned *alloc, unsigned *n_sheets,
++		bool *fonts, const char **why)
++{
++	uint32_t i;
++
++	for (i = 0; i < na; i++) {
++		const css_stylesheet *s = NULL;
++		const void *t = NULL;
++
++		if (css_select_ctx_get_sheet_scope(a, i, &s, &t) != CSS_OK)
++			return false;
++		if (ctx_holds(b, nb, s, t))
++			continue;
++		(*n_sheets)++;
++		if (!sheet_keys(s, 0, keys, n_keys, alloc, fonts, why))
++			return false;
++	}
++	return true;
++}
++
++/**
++ * Restyle in place what the sheets that joined or left the cascade can
++ * style, rather than build the whole tree again (VitaSurf): only an
++ * element whose id, class or name is the subject key of one of their
++ * rules can have another style now, with what inherits from it. A
++ * script adding a widget's or an advert's STYLEs had cnn.com's page
++ * built again, 2.9 s of boxes and 0.6 s of layout on the Vita each time.
++ * c's context is already the new one; the old one, and the sheets it
++ * held, are still alive.
++ */
++static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
++		css_select_ctx *fresh)
++{
++	const css_dynamic_key **keys = NULL;
++	unsigned n_keys = 0, alloc = 0, n_sheets = 0, budget = 3000;
++	unsigned matched = 0, visited = 0;
++	uint32_t n_old = 0, n_new = 0;
++	uint64_t t0 = 0, t1 = 0;
++	enum box_restyle res;
++	const char *why = NULL;
++	bool fonts = false;
++
++	if (old == NULL || c->layout == NULL)
++		return false;
++	nsu_getmonotonic_ms(&t0);
++	if (css_select_ctx_count_sheets(old, &n_old) != CSS_OK ||
++			css_select_ctx_count_sheets(fresh, &n_new) != CSS_OK) {
++		return false;
++	}
++	if (!ctx_keys_of_change(fresh, n_new, old, n_old, &keys, &n_keys,
++				&alloc, &n_sheets, &fonts, &why) ||
++			!ctx_keys_of_change(old, n_old, fresh, n_new, &keys,
++				&n_keys, &alloc, &n_sheets, &fonts, &why)) {
++		vita_log("css: %u sheets joined or left the cascade after the "
++			 "page was built, one with %.80s, which can style any "
++			 "element: the page is built again", n_sheets,
++			 why != NULL ? why : "a rule");
++		free(keys);
++		return false;
++	}
++	why = NULL;
++	res = box_restyle_keyed(c, keys, n_keys, 1500, &budget, &matched,
++			&visited);
++	free(keys);
++	if (res != BOX_RESTYLE_LAYOUT && !html_restyle_apply(c, (int) res)) {
++		why = "the page could not be laid out now";
++		res = BOX_RESTYLE_LAYOUT;
++	}
++	nsu_getmonotonic_ms(&t1);
++	if (res == BOX_RESTYLE_LAYOUT) {
++		if (why == NULL)
++			why = box_restyle_why();
++		vita_log("css: %u sheets joined or left the cascade after the "
++			 "page was built, %u of %u elements with a key of "
++			 "theirs; the page is built again, as %.160s "
++			 "(%u ms spent)", n_sheets, matched, visited,
++			 why != NULL ? why : "?", (unsigned) (t1 - t0));
++		return false;
++	}
++	/* the faces new @font-face rules give, for what the page names */
++	if (fonts)
++		html_webfont_request_all(c);
++	if (n_sheets > 0)
++		vita_log("css: %u sheets joined or left the cascade after "
++			 "the page was built, %u of %u elements with a key of "
++			 "theirs, restyled in place in %u ms", n_sheets,
++			 matched, visited, (unsigned) (t1 - t0));
++	return true;
++}
++
+ /**
+  * Rebuild the selection context and the boxes after a stylesheet that
+  * arrived once the page was already converted (VitaSurf).
+@@ -351,8 +507,9 @@ static void html_css_retire(html_content *c, hlcache_handle *sheet)
+ static void html_css_late_rebuild(void *pw)
+ {
+ 	html_content *c = pw;
+-	css_select_ctx *fresh = NULL;
++	css_select_ctx *fresh = NULL, *old;
+ 	unsigned int gen;
++	bool in_place;
+ 	nserror err;
+ 
+ 	if (c->select_ctx == NULL || c->aborted) {
+@@ -381,11 +538,15 @@ static void html_css_late_rebuild(void *pw)
+ 	if (html_css_new_selection_context(c, &fresh) != NSERROR_OK) {
+ 		return;
+ 	}
+-	css_select_ctx_destroy(c->select_ctx);
++	old = c->select_ctx;
+ 	c->select_ctx = fresh;
+ 	c->select_ctx_gen = gen;
++	in_place = html_css_restyle_changed(c, old, fresh);
++	css_select_ctx_destroy(old);
+ 	/* nothing holds the sheets the old context did now */
+ 	html_css_release_retired(c);
++	if (in_place)
++		return;
+ 
+ 	err = html_relayout(c);
+ 	if (err == NSERROR_INVALID && c->late_css_retries++ < 30) {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 822b291..8aac64e 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -4135,6 +4135,17 @@ static bool html_reflow_now(html_content *c)
+ 	return true;
+ }
+ 
++/* exported interface documented in html/private.h */
++bool html_restyle_apply(html_content *c, int result)
++{
++	if (result == BOX_RESTYLE_PAINT)
++		content__request_redraw(&c->base, 0, 0, c->base.width,
++				c->base.height);
++	else if (result == BOX_RESTYLE_REFLOW)
++		return html_reflow_now(c);
++	return result != BOX_RESTYLE_LAYOUT;
++}
++
+ static void html_dynamic_reflow(void *p)
+ {
+ 	html_content *c = p;
+@@ -5563,10 +5574,14 @@ bool html_restyle_attrs(html_content *c,
+ 		 * change, by the DOMAttrModified handler; the rest count
+ 		 * only when a script is prepared. A script's async, type
+ 		 * and src had the whole page built again, 0.4 to 0.6 s
+-		 * each time in build 751's log (VitaSurf). */
++		 * each time in build 751's log (VitaSurf). A STYLE's sheet
++		 * is the same: its media, type and disabled take it in or out
++		 * of the cascade, which restyles what its rules style
++		 * (html_css_late_rebuild). */
+ 		if (tag != NULL && (strcasecmp(dom_string_data(tag),
+ 				"SCRIPT") == 0 ||
+-				strcasecmp(dom_string_data(tag), "LINK") == 0))
++				strcasecmp(dom_string_data(tag), "LINK") == 0 ||
++				strcasecmp(dom_string_data(tag), "STYLE") == 0))
+ 			special = false;
+ 		/* A text field's value, which its control takes from the
+ 		 * DOM as it changes (html_texty_element_update) and which
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 42527ff..e9cfdfe 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -706,6 +706,16 @@ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+ 		int *result, char *why, size_t why_len);
+ 
++/**
++ * Put a restyle in place on the page (VitaSurf): a redraw for
++ * BOX_RESTYLE_PAINT, the page laid out again now for BOX_RESTYLE_REFLOW.
++ *
++ * \param c       the document
++ * \param result  an enum box_restyle short of BOX_RESTYLE_LAYOUT
++ * \return false if the page could not be laid out now
++ */
++bool html_restyle_apply(html_content *c, int result);
++
+ /**
+  * Rebuild the box tree from the (script-modified) document and lay it
+  * out again (VitaSurf).
+diff --git a/content/handlers/html/webfont.c b/content/handlers/html/webfont.c
+index 75d8448..5826668 100644
+--- a/content/handlers/html/webfont.c
++++ b/content/handlers/html/webfont.c
+@@ -55,6 +55,7 @@
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/webfont.h"
++#include "html/box.h"
+ 
+ /** The most bytes held across every face. A face is held while a page
+  * that asked for it lives (VitaSurf): they had been held for the whole
+@@ -708,6 +709,30 @@ void html_webfont_request(struct html_content *html,
+ 		webfont_request_family(html, families[i]);
+ }
+ 
++/* exported interface documented in html/webfont.h */
++void html_webfont_request_all(struct html_content *html)
++{
++	struct box *b = html->layout;
++	const css_computed_style *last = NULL;
++
++	/* each box's own style, in tree order; a run of boxes sharing one
++	   style asks once */
++	while (b != NULL) {
++		if (b->style != NULL && b->style != last) {
++			html_webfont_request(html, b->style);
++			last = b->style;
++		}
++		if (b->children != NULL) {
++			b = b->children;
++			continue;
++		}
++		while (b != NULL && b->next == NULL)
++			b = b->parent;
++		if (b != NULL)
++			b = b->next;
++	}
++}
++
+ /* exported interface documented in html/webfont.h */
+ void html_webfont_forget(struct html_content *html)
+ {
+diff --git a/content/handlers/html/webfont.h b/content/handlers/html/webfont.h
+index 8229e65..b0e2451 100644
+--- a/content/handlers/html/webfont.h
++++ b/content/handlers/html/webfont.h
+@@ -42,6 +42,14 @@ void html_webfont_request(struct html_content *html,
+  * The content is going away: fetches it started keep running for the
+  * face registry, but must not reformat it when they land.
+  */
++/**
++ * Ask for the web fonts every box of the page names, as box construction
++ * does for each box (VitaSurf): for @font-face rules that joined the
++ * cascade once the page was built, which a restyle in place leaves
++ * alone. A family with no face is noted once a selection context.
++ */
++void html_webfont_request_all(struct html_content *html);
++
+ void html_webfont_forget(struct html_content *html);
+ 
+ #endif

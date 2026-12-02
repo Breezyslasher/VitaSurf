@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!--
+  An element whose new style changes its boxes (display block to flex,
+  grid or inline-block) is built again where it is, as a block around
+  new content is, rather than the whole page (VitaSurf,
+  restyle_rebuild_one in box_construct.c), where rebuild_root_ok finds
+  that safe: the images in it are taken back, not fetched again, and
+  what follows moves with it. Each must lay out as one given that style
+  from the start; the log must not say "layout rebuilt". Each line must
+  say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Display change in place</title>
+<style>
+body { margin: 8px; }
+.row { width: 300px; }
+.row.flex { display: flex; }
+.row.grid { display: grid; grid-template-columns: 100px 100px; }
+.cell { width: 50px; height: 20px; }
+.ib { display: inline-block; }
+img { width: 16px; height: 16px; }
+</style>
+</head>
+<body>
+<div class="row" id="r1"><div class="cell" id="c1">1</div><div class="cell" id="c2">2<img id="im" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div></div>
+<div class="row flex" id="ref1"><div class="cell">1</div><div class="cell" id="rc2">2</div></div>
+<div class="row" id="r2"><div class="cell" id="d1">1</div><div class="cell" id="d2">2</div></div>
+<div class="row grid" id="ref2"><div class="cell">1</div><div class="cell" id="rd2">2</div></div>
+<div id="r3" style="width: 300px">a <span id="s3">span</span> b</div>
+<p id="after">after</p>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function rel(id, base) { return Math.round(r(id).left - r(base).left) + ',' + Math.round(r(id).top - r(base).top); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    document.getElementById('r1').classList.add('flex');
+    setTimeout(function () {
+      ok('a block made flex lays out as one', rel('c2', 'r1'), rel('rc2', 'ref1'));
+      ok('its image is still there', Math.round(r('im').width), 16);
+      document.getElementById('r2').classList.add('grid');
+      setTimeout(function () {
+        ok('a block made grid lays out as one', rel('d2', 'r2'), rel('rd2', 'ref2'));
+        var y0 = r('after').top;
+        document.getElementById('r1').classList.remove('flex');
+        setTimeout(function () {
+          ok('and back to a block', rel('c2', 'r1'), '0,20');
+          ok('what follows moves with it', r('after').top > y0, true);
+          document.getElementById('s3').classList.add('ib');
+          setTimeout(function () {
+            ok('an inline made inline-block keeps its place in the line', Math.round(r('s3').top - r('r3').top), 0);
+            document.title = out.join('\n');
+            out.forEach(function (l) { console.log('display-change-in-place: ' + l); });
+            console.log('display-change-in-place: done');
+          }, 150);
+        }, 150);
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>

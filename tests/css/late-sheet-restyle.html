@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<!--
+  A sheet that joins or leaves the cascade once the page is built (a
+  STYLE a script adds, takes out, or gives new text or media) restyles
+  in place what its rules can style (VitaSurf, css_stylesheet_subject_keys
+  in libcss, box_restyle_keyed and html_css_restyle_changed in NetSurf):
+  the elements whose id, class or name is a rule's subject key, and what
+  inherits from them. The whole tree had been built again for each such
+  sheet; cnn.com's widgets cost it 2.9 s of boxes each time on the Vita.
+  A sheet with a universal rule still has the tree built. Each line must
+  say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Late sheet restyle</title>
+<style>
+.box { width: 100px; height: 20px; background: #ccc; }
+#hid { display: none; height: 15px; }
+.outer { width: 300px; }
+</style>
+</head>
+<body>
+<div class="box" id="b1">box</div>
+<div class="parent" id="par"><span id="kid">inherits</span></div>
+<div id="hid">hidden at first</div>
+<div class="outer"><div class="inner" id="inn">inner</div></div>
+<section id="sec">section</section>
+<p id="idbox">by id</p>
+<div id="attr" data-late="1">attr</div>
+<div id="imp" class="imported-late">imported</div>
+<div id="isel" class="is-a">is</div>
+<div class="wrap"><span id="w1">a</span><b><i id="w2">b</i></b></div>
+<input id="fin" value="focus me">
+<div class="flexme" id="fx" style="width: 200px"><span id="fa">a</span><span id="fb">b</span></div>
+<div id="anim" style="width: 10px; height: 10px; background: #00c; animation: grow-late 1ms forwards">a</div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function w(id) { return Math.round(document.getElementById(id).getBoundingClientRect().width); }
+function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height); }
+function cs(id, p) { return getComputedStyle(document.getElementById(id))[p]; }
+function sheet(text) { var s = document.createElement('style'); s.textContent = text; document.head.appendChild(s); return s; }
+var steps = [], i = 0;
+function next() { if (i < steps.length) { steps[i++](); setTimeout(next, 150); } else finish(); }
+var s1, s2, s5;
+steps.push(function () { sheet('.widget-x { color: red } .ad-slot > .ad { width: 5px }'); });
+steps.push(function () {
+  ok('a sheet that styles nothing here changes nothing', w('b1'), 100);
+  var e = document.createElement('div'); e.className = 'widget-x'; e.id = 'wx'; e.textContent = 'new'; document.body.appendChild(e);
+});
+steps.push(function () {
+  ok('an element put in after takes its rule', cs('wx', 'color'), 'rgb(255, 0, 0)');
+  s1 = sheet('.box { width: 200px }');
+});
+steps.push(function () {
+  ok('a class rule restyles the element', w('b1'), 200);
+  s2 = sheet('.parent { color: rgb(0, 128, 0) }');
+});
+steps.push(function () {
+  ok('and what inherits from it', cs('kid', 'color'), 'rgb(0, 128, 0)');
+  sheet('#hid { display: block }');
+});
+steps.push(function () {
+  ok('a hidden element a new rule shows has a box', h('hid'), 15);
+  sheet('.outer .inner { width: 50px }');
+});
+steps.push(function () {
+  ok('a descendant selector restyles its subject', w('inn'), 50);
+  sheet('@media screen { section { padding-left: 10px } } #idbox { height: 30px }');
+});
+steps.push(function () {
+  ok('an element name in @media', cs('sec', 'paddingLeft'), '10px');
+  ok('an id', h('idbox'), 30);
+  s1.remove();
+});
+steps.push(function () {
+  ok('a sheet taken out restyles back', w('b1'), 100);
+  s2.textContent = '.parent { color: rgb(0, 0, 255) }';
+});
+steps.push(function () {
+  ok('new text restyles', cs('kid', 'color'), 'rgb(0, 0, 255)');
+  s2.media = 'print';
+});
+steps.push(function () {
+  ok('a sheet whose media no longer match leaves', cs('kid', 'color'), 'rgb(0, 0, 0)');
+  s5 = sheet('* { letter-spacing: 1px }');
+});
+steps.push(function () {
+  ok('a universal rule reaches every element', cs('kid', 'letterSpacing'), '1px');
+  s5.remove();
+});
+steps.push(function () {
+  sheet('@keyframes grow-late { from { width: 10px } to { width: 77px } }');
+});
+steps.push(function () {});
+steps.push(function () {
+  ok('an animation-name new @keyframes name runs', w('anim'), 77);
+  sheet('@font-face { font-family: NoSuchLateFace; src: url(no-such-face.woff2) } .box { height: 22px }');
+});
+steps.push(function () {
+  ok('a sheet with @font-face restyles what its rules style', h('b1'), 22);
+  sheet('[data-late] { width: 44px }');
+});
+steps.push(function () {
+  ok('an attribute subject', w('attr'), 44);
+  sheet(':root { --late-gap: 9px } #isel { padding-top: var(--late-gap) }');
+});
+steps.push(function () {
+  ok(':root, and what reads its variable', cs('isel', 'paddingTop'), '9px');
+  sheet(':is(.is-a, .is-b) { height: 33px }');
+});
+steps.push(function () {
+  ok('an :is() of classes', h('isel'), 33 + 9);
+  sheet('@import url(late-sheet-import.css);');
+});
+steps.push(function () {});
+steps.push(function () {
+  ok('a sheet that imports another', w('imp'), 66);
+  sheet('.wrap * { letter-spacing: 2px }');
+});
+steps.push(function () {
+  ok('what is under a keyed compound (.wrap *)', cs('w2', 'letterSpacing'), '2px');
+  ok('all of it', cs('w1', 'letterSpacing'), '2px');
+  document.getElementById('fin').focus();
+});
+steps.push(function () {
+  sheet('input:focus, :focus { outline: 3px solid rgb(255, 0, 0) }');
+});
+steps.push(function () {
+  ok('a state: the element in it', cs('fin', 'outlineWidth'), '3px');
+  sheet('.flexme { display: flex } .flexme > span { width: 30px }');
+});
+steps.push(function () {
+  var a = document.getElementById('fa').getBoundingClientRect(), b = document.getElementById('fb').getBoundingClientRect();
+  ok('a block made flex is built again', Math.round(b.left - a.left) + ',' + Math.round(a.width), '30,30');
+});
+function finish() {
+  ok('and leaves them all', cs('kid', 'letterSpacing'), 'normal');
+  document.title = out.join('\n');
+  out.forEach(function (l) { console.log('late-sheet-restyle: ' + l); });
+  console.log('late-sheet-restyle: done');
+}
+addEventListener('load', function () { setTimeout(next, 100); });
+</script>
+</body></html>
