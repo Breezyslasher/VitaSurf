@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<!--
+  A class set on an element that rules ask about as an ancestor
+  (".js .a") restyles only the elements under it those rules can style,
+  not its whole subtree (VitaSurf, css_stylesheet_reach_subjects in
+  libcss, box_restyle_keyed_under in box_construct.c): MediaWiki sets
+  client-js and a dozen feature classes on <html>, which its sheets ask
+  about so, and the whole document had been counted, 6826 elements on a
+  Wikipedia article, more than may be restyled in place or built again,
+  so the page stayed as it was. There are 4000 plain elements here that
+  no such rule styles; the log should say the changes were "put on the
+  page ... without rebuilding it". Each line must say PASS; Chrome
+  passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Ancestor class restyle</title>
+<style>
+body { margin: 8px; font-size: 16px; }
+.a { color: rgb(255, 0, 0); }
+.js .a { color: rgb(0, 128, 0); }
+.js .hide { display: none; }
+.show { display: none; height: 20px; }
+.js .show { display: block; }
+.js #byid { color: rgb(0, 0, 255); }
+.js .wrap span { font-weight: 700; }
+.js [data-x] { text-decoration: underline; }
+.box.on > :not(.skip) { color: rgb(1, 2, 3); }
+.inh { color: rgb(9, 9, 9); }
+.js .inh { color: rgb(0, 100, 0); }
+.js .flex { display: flex; }
+.flex span { display: block; width: 40px; height: 10px; }
+</style>
+</head>
+<body>
+<p class="a" id="a1">a</p>
+<div class="hide" id="h1" style="height: 30px">hide</div>
+<div class="show" id="s1"></div>
+<p id="byid">by id</p>
+<div class="wrap"><span id="sp1">span</span></div>
+<p data-x="1" id="dx">attr</p>
+<div class="box" id="box"><p id="k1">child</p><p class="skip" id="k2">skip</p><div style="color: rgb(5, 5, 5)"><p id="k3">grandchild</p></div></div>
+<div class="inh"><p id="i1">inherits</p></div>
+<div class="flex" id="fx"><span></span><span></span></div>
+<div id="filler"></div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+function cs(id, p) { return getComputedStyle($(id))[p]; }
+(function () {
+  var f = $('filler'), h = '';
+  for (var i = 0; i < 400; i++)
+    h += '<div><p>x</p><p>y</p><p>z</p><p>w</p><p>v</p><p>u</p><p>t</p><p>s</p><p>r</p></div>';
+  f.innerHTML = h;
+})();
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('before: no class', cs('a1', 'color'), 'rgb(255, 0, 0)');
+    document.documentElement.classList.add('js');
+    $('box').classList.add('on');
+    setTimeout(function () {
+      ok('a class rule under the ancestor', cs('a1', 'color'), 'rgb(0, 128, 0)');
+      ok('an element hidden', Math.round($('h1').getBoundingClientRect().height), 0);
+      ok('an element shown', Math.round($('s1').getBoundingClientRect().height), 20);
+      ok('an id rule', cs('byid', 'color'), 'rgb(0, 0, 255)');
+      ok('an element-name rule', cs('sp1', 'fontWeight'), '700');
+      ok('an attribute rule', cs('dx', 'textDecorationLine'), 'underline');
+      ok('a child rule with a bare subject', cs('k1', 'color'), 'rgb(1, 2, 3)');
+      ok('not the child it excludes', cs('k2', 'color') === 'rgb(1, 2, 3)', false);
+      ok('nor a grandchild', cs('k3', 'color') === 'rgb(1, 2, 3)', false);
+      ok('what inherits from a restyled element', cs('i1', 'color'), 'rgb(0, 100, 0)');
+      ok('a block made flex', Math.round($('fx').getBoundingClientRect().height), 10);
+      document.documentElement.classList.remove('js');
+      setTimeout(function () {
+        ok('taken away again', cs('a1', 'color'), 'rgb(255, 0, 0)');
+        ok('taken away: shown again', Math.round($('h1').getBoundingClientRect().height), 30);
+        ok('taken away: inherits again', cs('i1', 'color'), 'rgb(9, 9, 9)');
+        document.title = out.join('\n');
+        out.forEach(function (l) { console.log('ancestor-class-restyle: ' + l); });
+        console.log('ancestor-class-restyle: done');
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>
