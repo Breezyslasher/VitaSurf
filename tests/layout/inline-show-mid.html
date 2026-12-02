@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!--
+  An inline-level element shown in the middle of a line, or before a
+  block, and an inline whose new display changes its boxes, have the
+  nearest block around them built again, not the page (VitaSurf,
+  restyle_rebuild_around in box_construct.c): box construction settles
+  the line, its spaces and any block it is split by. Wikipedia's
+  collapsible sections show a toggle button among a heading's blocks,
+  and the whole page was built again for it, 2.7 s on the Vita. Each
+  must lay out as one given that style from the start; the log must not
+  say "layout rebuilt". Each line must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Inline shown mid-line</title>
+<style>
+body { margin: 8px; font-size: 16px; }
+.sec { width: 400px; }
+.hid { display: none; }
+.ib { display: inline-block; width: 30px; height: 10px; background: #c00; }
+</style>
+</head>
+<body>
+<div class="sec"><p id="p1">one <span id="s1" class="hid">two</span> <i id="a1">three</i></p></div>
+<div class="sec"><p id="r1">one <span>two</span> <i id="ra1">three</i></p></div>
+<div class="sec"><p id="p2">x<span id="s2" class="hid ib"></span>y<i id="a2">z</i></p></div>
+<div class="sec"><p id="r2">x<span class="ib"></span>y<i id="ra2">z</i></p></div>
+<div class="sec" id="d3"><h3 id="h3">Heading</h3><button id="b3" class="hid">toggle</button><p id="n3">next block</p></div>
+<div class="sec" id="rd3"><h3>Heading</h3><button>toggle</button><p id="rn3">next block</p></div>
+<div class="sec"><p id="p4">aa <b id="s4">bb</b> <i id="a4">cc</i></p></div>
+<div class="sec"><p id="r4">aa <b class="ib">bb</b> <i id="ra4">cc</i></p></div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function rel(id, base) { return Math.round(r(id).left - r(base).left) + ',' + Math.round(r(id).top - r(base).top); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    document.getElementById('s1').classList.remove('hid');
+    document.getElementById('s2').classList.remove('hid');
+    document.getElementById('b3').classList.remove('hid');
+    document.getElementById('s4').classList.add('ib');
+    setTimeout(function () {
+      ok('an inline shown between words, its spaces kept', rel('a1', 'p1'), rel('ra1', 'r1'));
+      ok('an inline-block shown mid-line', rel('a2', 'p2'), rel('ra2', 'r2'));
+      ok('a button shown before a block: the block below it', rel('n3', 'd3'), rel('rn3', 'rd3'));
+      ok('the button on its own line after the heading', r('b3').top >= r('h3').bottom, true);
+      ok('an inline made inline-block in its line', rel('a4', 'p4'), rel('ra4', 'r4'));
+      document.getElementById('b3').classList.add('hid');
+      setTimeout(function () {
+        ok('and hidden again, the block moves back up', Math.round(r('n3').top - r('h3').bottom) < Math.round(r('rn3').top - r('rd3').top), true);
+        document.title = out.join('\n');
+        out.forEach(function (l) { console.log('inline-show-mid: ' + l); });
+        console.log('inline-show-mid: done');
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>
