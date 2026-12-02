@@ -29,6 +29,8 @@
 <div id="isel" class="is-a">is</div>
 <div class="wrap"><span id="w1">a</span><b><i id="w2">b</i></b></div>
 <input id="fin" value="focus me">
+<div><button class="sibx" id="sb">b</button><span id="sn1">next</span><span id="sn2">later</span></div>
+<div data-icon="x"><i id="di">icon</i></div>
 <div class="flexme" id="fx" style="width: 200px"><span id="fa">a</span><span id="fb">b</span></div>
 <div id="anim" style="width: 10px; height: 10px; background: #00c; animation: grow-late 1ms forwards">a</div>
 <script>
@@ -131,6 +133,13 @@ steps.push(function () {
 steps.push(function () {
   var a = document.getElementById('fa').getBoundingClientRect(), b = document.getElementById('fb').getBoundingClientRect();
   ok('a block made flex is built again', Math.round(b.left - a.left) + ',' + Math.round(a.width), '30,30');
+  sheet('button.sibx + * { letter-spacing: 3px } .sibx ~ * { word-spacing: 4px } *[data-icon] > * { letter-spacing: 5px }');
+});
+steps.push(function () {
+  ok('the sibling after a keyed element (.a + *)', cs('sn1', 'letterSpacing'), '3px');
+  ok('and not the one after that', cs('sn2', 'letterSpacing'), 'normal');
+  ok('every later sibling (.a ~ *)', cs('sn2', 'wordSpacing'), '4px');
+  ok('a child of an attribute compound ([data-icon] > *)', cs('di', 'letterSpacing'), '5px');
 });
 function finish() {
   ok('and leaves them all', cs('kid', 'letterSpacing'), 'normal');

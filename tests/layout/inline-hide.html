@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!--
+  An inline-level element hidden, or taken out, leaves its line in place
+  (VitaSurf, box_hide_inline in box_construct.c): an inline's run of
+  boxes, from its own to its end, or an inline-block's box, is taken
+  out of the line container it is in, and the line is laid out again,
+  where the whole page had been built again (ESPN's, 2.0 s on the Vita,
+  for an inline element a late sheet hid). An inline split by a block
+  inside it is still left to the rebuild. Each element changed must lay
+  out as one given that style from the start; the log must not say
+  "layout rebuilt". Each line must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Inline hide</title>
+<style>
+body { margin: 8px; font-size: 16px; }
+p { width: 400px; margin: 0 0 8px; }
+.ib { display: inline-block; width: 40px; height: 10px; background: #c00; }
+.gone { display: none; }
+</style>
+</head>
+<body>
+<p id="p1">one <span id="s1">two <b>bold</b></span> <i id="after1">three</i></p>
+<p id="r1">one  <i id="rafter1">three</i></p>
+<p id="p2">x<span class="ib" id="ib2"></span><i id="after2">y</i></p>
+<p id="r2">x<i id="rafter2">y</i></p>
+<p id="p3">alpha <em id="e3">beta</em> gamma <span id="last3">delta</span></p>
+<p id="r3">alpha  gamma <span id="rlast3">delta</span></p>
+<p id="p4"><span id="only4">alone</span></p>
+<div id="below4">below</div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function x(id, base) { return Math.round(document.getElementById(id).getBoundingClientRect().left - document.getElementById(base).getBoundingClientRect().left); }
+function y(id) { return Math.round(document.getElementById(id).getBoundingClientRect().top); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    document.getElementById('s1').classList.add('gone');
+    document.getElementById('ib2').style.display = 'none';
+    document.getElementById('p3').removeChild(document.getElementById('e3'));
+    setTimeout(function () {
+      ok('text after a hidden inline moves back', x('after1', 'p1'), x('rafter1', 'r1'));
+      ok('the hidden inline has no box', document.getElementById('s1').getBoundingClientRect().width, 0);
+      ok('after a hidden inline-block too', x('after2', 'p2'), x('rafter2', 'r2'));
+      ok('after an inline taken out', x('last3', 'p3'), x('rlast3', 'r3'));
+      var yb = y('below4');
+      document.getElementById('only4').classList.add('gone');
+      setTimeout(function () {
+        ok('a line of one inline hidden: what follows moves up', y('below4') < yb, true);
+        document.getElementById('s1').classList.remove('gone');
+        setTimeout(function () {
+          ok('shown again, the text is where it was', x('after1', 'p1') > x('rafter1', 'r1'), true);
+          document.title = out.join('\n');
+          out.forEach(function (l) { console.log('inline-hide: ' + l); });
+          console.log('inline-hide: done');
+        }, 150);
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>
