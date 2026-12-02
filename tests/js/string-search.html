@@ -10,7 +10,11 @@
   quantifier that may be skipped, past what matches nothing, ^ with and
   without m) and tries the pattern only there; a short string of digits
   or 0x and hex digits becomes a number without the general parser; a
-  string that is already an atom is its own property key. Each answer
+  string that is already an atom is its own property key. An anchored
+  pattern over a Latin-1 string is tried at the start, and past it only
+  where a character of its set or, with m, a line begins, where every
+  character had been looked at; and a match keeps its first backtrack
+  states on the stack (patch 0542). Each answer
   must be the one Node gives, which is written here; each line must say
   PASS.
 -->
@@ -65,6 +69,18 @@ function cases() {
   var o = { customURL: 1, length: 2, '0xe6': 3, '12': 4, '012': 5 };
   var keys = ['customURL', 'length', '0xe6', '12', '012', String.fromCharCode(48, 120, 101, 54)];
   add('names as keys', keys.map(function (k) { return o[k]; }));
+  // an anchored pattern is tried at the start, and past it only where
+  // a character of its set or (with m) a line begins
+  var doc = rep('Some *text* with [link](http://x/1) and `code`.\n\n', 40) + '<PRE>x</pre>\n';
+  add('^ with i past the start', [re('^ {0,3}<(script|pre)', 'i', doc), re('^ {0,3}<(script|pre)', 'gi', doc, 5), re('^ {0,3}<(script|pre)', 'i', '  <Pre>' + doc)]);
+  add('^ or a character, with i', [re('(?:^|\\[)l', 'i', doc), re('(?:^|q)S', 'i', doc), re('(?:^|q)z', 'gi', doc, 3)]);
+  add('^ with m, line starts only', [re('^<pre', 'mi', doc), re('^$', 'm', doc), re('^$', 'gm', doc, 60), re('^x', 'm', rep('ab\r', 30) + 'x')]);
+  add('^ with m at the very end', [re('^', 'gm', rep('q', 40) + '\n', 41), re('^$', 'gm', rep('q', 40) + '\n', 40), re('^\\s*$', 'gm', rep('q', 40))]);
+  add('^ with m or a character', [re('(?:^|\\*)t', 'gm', doc, 1), re('^S|e\\.', 'gm', doc, 10)]);
+  add('a match needing a long backtrack stack', (function () {
+    var s = rep('ab', 3000) + 'c', r = /(?:a|b)*?c/.exec(s), q = /((a)|(b))+$/.exec(rep('ab', 500));
+    return [r && r.index, r && r[0].length, q && q[0].length, q && q[1]];
+  })());
   return out;
 }
 var WANT = {
@@ -103,7 +119,13 @@ var WANT = {
   "a quantified start {2,}": "[360,\"ababc\",0]",
   "nothing can begin it": "[[null,0],[null,0]]",
   "strings to numbers": "[\"0\",\"0\",\"7\",\"123456789\",\"1234567890\",\"NaN\",\"230\",\"255\",\"268435455\",\"4294967295\",\"NaN\",\"1000\",\"12\",\"12\",\"1\",\"-1\",\"-0\",\"0\",\"3\",\"15\",\"1.5\",\"NaN\",\"Infinity\",\"NaN\"]",
-  "names as keys": "[1,2,3,4,5,3]"
+  "names as keys": "[1,2,3,4,5,3]",
+  "^ with i past the start": "[[null,0],[null,0],[0,\"  <Pre\",0]]",
+  "^ or a character, with i": "[[17,\"[l\",0],[0,\"S\",0],[null,0]]",
+  "^ with m, line starts only": "[[1960,\"<PRE\",0],[48,\"\",0],[97,\"\",97],[90,\"x\",0]]",
+  "^ with m at the very end": "[[41,\"\",41],[41,\"\",41],[null,0]]",
+  "^ with m or a character": "[[5,\"*t\",7],[49,\"S\",50]]",
+  "a match needing a long backtrack stack": "[0,6001,1000,\"b\"]"
 };
 var lines = [];
 cases().forEach(function (c) {
