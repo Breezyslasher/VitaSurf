@@ -16360,6 +16360,16 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			const css_select_results *r = box != NULL ?
 					box->styles : owned;
 
+			/* a ::before or ::after with no content is left out
+			 * of what boxes are built from, and selected here
+			 * with the rest (VitaSurf) */
+			if (r != NULL && r == (box != NULL ? box->styles :
+					NULL) && r->styles[which] == NULL &&
+					(which == CSS_PSEUDO_ELEMENT_BEFORE ||
+					 which == CSS_PSEUDO_ELEMENT_AFTER)) {
+				owned = select_without_box(thread, node);
+				r = owned;
+			}
 			if (r == NULL || r->styles[which] == NULL) {
 				return JS_NULL;
 			}
@@ -17305,6 +17315,15 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 			const css_select_results *r = owned != NULL ? owned :
 					box != NULL ? box->styles : NULL;
 
+			/* left out of the boxes' results when it has no
+			 * content: selected with the rest (VitaSurf) */
+			if (owned == NULL && r != NULL &&
+					r->styles[which] == NULL &&
+					(which == CSS_PSEUDO_ELEMENT_BEFORE ||
+					 which == CSS_PSEUDO_ELEMENT_AFTER)) {
+				owned = select_without_box(thread, node);
+				r = owned;
+			}
 			if (r != NULL && r->styles[which] != NULL)
 				style = r->styles[which];
 		}

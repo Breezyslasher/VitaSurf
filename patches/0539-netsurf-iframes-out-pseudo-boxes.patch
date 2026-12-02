@@ -1,0 +1,196 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 656715a..7258335 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -57,6 +57,7 @@
+ #include "html/webfont.h"
+ #include "html/box_normalise.h"
+ #include "html/form_internal.h"
++#include "desktop/browser_private.h"
+ 
+ /**
+  * Context for box tree construction
+@@ -308,6 +309,10 @@ box_extract_properties(html_content *c, dom_node *n,
+  * \param  n               node in xml tree
+  * \return  the new style, or NULL on memory exhaustion
+  */
++/** Whether box_get_style selects for a script's read (VitaSurf), which
++ * wants every pseudo-element a rule styles. */
++static bool box_style_for_script;
++
+ static css_select_results *
+ box_get_style(html_content *c,
+ 	      const css_computed_style *parent_style,
+@@ -363,8 +368,12 @@ box_get_style(html_content *c,
+ 		uint64_t sel_t0 = 0, sel_t1 = 0;
+ 
+ 		nsu_getmonotonic_ms(&sel_t0);
++		/* for boxes, a ::before or ::after with no content is left
++		 * out; a script's read keeps it (VitaSurf) */
++		css_select_set_pseudo_boxes_only(!box_style_for_script);
+ 		styles = nscss_get_style(&ctx, n, &c->media, &c->unit_len_ctx,
+ 				inline_style);
++		css_select_set_pseudo_boxes_only(false);
+ 		nsu_getmonotonic_ms(&sel_t1);
+ 		vitasurf_ms_select += (unsigned int)(sel_t1 - sel_t0);
+ 		vitasurf_box_elements++;
+@@ -425,7 +434,9 @@ css_select_results *html_select_style(html_content *c,
+ 	if (parent != NULL)
+ 		kept_parent = nscss_take_node_data(parent);
+ 	kept = nscss_take_node_data(n);
++	box_style_for_script = true;
+ 	res = box_get_style(c, parent_style, root_style, n);
++	box_style_for_script = false;
+ 	nscss_put_node_data(n, kept);
+ 	if (parent != NULL) {
+ 		nscss_put_node_data(parent, kept_parent);
+@@ -3645,21 +3656,90 @@ static bool box_within(const struct box *b, const struct box *root)
+  * lives with the document, not its box, and lets go of the box as it
+  * does when a rebuild of the whole tree finds it hidden
+  * (hide_unlink_gadgets). */
+-static bool hide_subtree_unsafe(const struct box *b, unsigned *count)
++static bool hide_subtree_unsafe(html_content *c, const struct box *b,
++		unsigned *count)
+ {
++	/* an iframe's box may go where the frames are the window's own,
++	 * which hide_unlink_iframes then sees to (VitaSurf) */
++	bool frames_ok = show_iframes_ok(c);
++
+ 	for (; b != NULL; b = b->next) {
+ 		if (++*count > 4000 ||
+-				(b->flags & IFRAME) || b->iframe != NULL ||
++				(!frames_ok && ((b->flags & IFRAME) ||
++					b->iframe != NULL)) ||
+ 				(b->object != NULL &&
+ 				 content_get_type(b->object) == CONTENT_HTML))
+ 			return true;
+ 		if (b->children != NULL &&
+-				hide_subtree_unsafe(b->children, count))
++				hide_subtree_unsafe(c, b->children, count))
+ 			return true;
+ 	}
+ 	return false;
+ }
+ 
++/** Whether a box holds an iframe's box, or is one. */
++static bool hide_has_iframe(const struct box *b, bool siblings)
++{
++	for (; b != NULL; b = siblings ? b->next : NULL) {
++		if ((b->flags & IFRAME) || b->iframe != NULL)
++			return true;
++		if (b->children != NULL && hide_has_iframe(b->children, true))
++			return true;
++	}
++	return false;
++}
++
++/**
++ * The iframes of boxes leaving the tree (VitaSurf): their entries leave
++ * the content's list and their windows let go of the boxes, and the next
++ * layout ties each window to its element's new box, keeps one whose
++ * element is still in the page without one, and closes the rest
++ * (browser_window_rebuild_iframes, through iframes_unplaced). Any box
++ * with an iframe in it had the whole tree built when it was hidden,
++ * taken out or built again: an advert's slot taken out of The Verge's
++ * body, four times in one load in the harness.
++ */
++static void hide_unlink_iframes(html_content *c, struct box *from,
++		struct box *last)
++{
++	struct content_html_iframe **at = &c->iframe;
++	struct box *b;
++	bool any = false;
++
++	for (b = from; ; b = b->next) {
++		if (hide_has_iframe(b, false))
++			any = true;
++		if (b == last || b->next == NULL)
++			break;
++	}
++	if (!any)
++		return;
++	while (*at != NULL) {
++		struct content_html_iframe *f = *at;
++		bool in = false;
++
++		for (b = from; f->box != NULL; b = b->next) {
++			if (box_within(f->box, b)) {
++				in = true;
++				break;
++			}
++			if (b == last || b->next == NULL)
++				break;
++		}
++		if (in) {
++			if (f->box->iframe != NULL) {
++				f->box->iframe->box = NULL;
++				f->box->iframe = NULL;
++			}
++			*at = f->next;
++			f->next = NULL;
++		} else {
++			at = &f->next;
++		}
++	}
++	c->iframes_unplaced = true;
++}
++
+ /** The form controls of boxes leaving the tree let go of them; one
+  * built again takes its new box (VitaSurf). The controls' boxes had
+  * pointed at freed memory once a block was built again around them,
+@@ -3713,11 +3793,12 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 	for (b = box; ; b = b->next) {
+ 		if (b == NULL || b->parent != pb)
+ 			return false;
+-		if ((b->flags & IFRAME) || b->iframe != NULL ||
++		if ((!show_iframes_ok(c) && ((b->flags & IFRAME) ||
++					b->iframe != NULL)) ||
+ 				(b->object != NULL && content_get_type(
+ 					b->object) == CONTENT_HTML) ||
+ 				(b->children != NULL &&
+-				 hide_subtree_unsafe(b->children, &count)))
++				 hide_subtree_unsafe(c, b->children, &count)))
+ 			return false;
+ 		if (b == last)
+ 			break;
+@@ -3746,6 +3827,8 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 		c->pinned_boxes = k;
+ 	}
+ 
++	hide_unlink_iframes(c, box, last);
++
+ 	/* out of the line; talloc keeps the boxes until the next rebuild */
+ 	after = last->next;
+ 	if (box->prev != NULL)
+@@ -3788,9 +3871,10 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 		return false;
+ 	}
+ 	if ((box->flags & DISPLAY_CONTENTS) ||
+-			(box->flags & IFRAME) || box->iframe != NULL ||
++			(!show_iframes_ok(c) && ((box->flags & IFRAME) ||
++				box->iframe != NULL)) ||
+ 			(box->children != NULL &&
+-			 hide_subtree_unsafe(box->children, &count)))
++			 hide_subtree_unsafe(c, box->children, &count)))
+ 		return false;
+ 	if (box->gadget != NULL && box->gadget->box == box)
+ 		box->gadget->box = NULL;
+@@ -3806,6 +3890,8 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 		c->pinned_boxes = k;
+ 	}
+ 
++	hide_unlink_iframes(c, box, box);
++
+ 	/* out of the tree; talloc keeps the boxes until the next
+ 	 * rebuild, so a fetch still pointing at one finds memory */
+ 	if (box->prev != NULL)
+@@ -4176,7 +4262,8 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 	bool flex, same;
+ 	unsigned count = 0;
+ 
+-	if (b->children != NULL && hide_subtree_unsafe(b->children, &count)) {
++	if (b->children != NULL &&
++			hide_subtree_unsafe(c, b->children, &count)) {
+ 		restyle_why = count > 4000 ? "the blocks around the change "
+ 				"are too big to build on their own" :
+ 				"a frame or object is near the change";

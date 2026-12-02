@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!--
+  A block with an iframe in it is taken out, hidden, shown, or built
+  again around new content in place, not the whole page built again
+  (VitaSurf, hide_unlink_iframes in box_construct.c): its frames leave
+  the content's list, their windows let go of their boxes, and the next
+  layout ties each window to its element's new box, keeps one whose
+  element is still in the page without a box, and closes the rest. An
+  advert slot taken out of The Verge's body had the page built four
+  times in one load in the harness. The log should say "put on the page
+  ... without rebuilding it" for each step. Each line must say PASS;
+  Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Iframe remove</title>
+<style>
+body { margin: 8px; font: 16px sans-serif; }
+iframe { width: 200px; height: 50px; border: 0; display: block; }
+.hid { display: none; }
+</style>
+</head>
+<body>
+<div id="ad"><iframe id="f1" srcdoc="<p>one</p>"></iframe></div>
+<div id="h"><iframe id="f2" srcdoc="<p id=x>two</p>"></iframe></div>
+<div id="t"><p id="tp">text</p><iframe id="f3" srcdoc="<p>three</p>"></iframe></div>
+<p id="end">end</p>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+function top_(id) { return Math.round($(id).getBoundingClientRect().top); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var e0 = top_('end');
+    ok('three frames at first', window.frames.length, 3);
+    document.body.removeChild($('ad'));
+    $('h').classList.add('hid');
+    setTimeout(function () {
+      ok('a frame taken out is gone', window.frames.length, 2);
+      ok('what follows moved up by both', top_('end') <= e0 - 100, true);
+      ok('a hidden frame keeps its document', $('f2').contentDocument.getElementById('x').textContent, 'two');
+      $('h').classList.remove('hid');
+      $('tp').textContent = 'new text here';
+      setTimeout(function () {
+        ok('shown again, it is laid out', Math.round($('f2').getBoundingClientRect().height), 50);
+        ok('and still has its document', $('f2').contentDocument.getElementById('x').textContent, 'two');
+        ok('a frame beside new text keeps its place', top_('f3') > top_('tp'), true);
+        ok('what follows moved back down', top_('end'), e0 - 50);
+        document.title = out.join('\n');
+        out.forEach(function (l) { console.log('iframe-remove: ' + l); });
+        console.log('iframe-remove: done');
+      }, 300);
+    }, 300);
+  }, 300);
+});
+</script>
+</body></html>
