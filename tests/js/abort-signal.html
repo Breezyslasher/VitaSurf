@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<!--
+  AbortSignal is an EventTarget as the DOM standard has it (VitaSurf,
+  prelude.js): its listeners are called with the signal as this, an
+  object's handleEvent and once work, the abort event is a trusted
+  Event, a reason left out is a DOMException named AbortError
+  (TimeoutError for AbortSignal.timeout), and fetch rejects with the
+  signal's reason. It had kept a list of its own and called each
+  listener bare with a plain object: CNN's video player reads
+  this.reason in its abort listener, and threw. Each line must say
+  PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>AbortSignal</title></head>
+<body>
+<script>
+"use strict";
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+var c = new AbortController(), s = c.signal, who, ev, calls = 0, obj = 0, onceN = 0, onabortThis, removed = 0;
+s.addEventListener('abort', function (e) { who = this; ev = e; calls++; });
+s.addEventListener('abort', { handleEvent: function (e) { obj++; } });
+s.addEventListener('abort', function () { onceN++; }, { once: true });
+var gone = function () { removed++; };
+s.addEventListener('abort', gone); s.removeEventListener('abort', gone);
+s.onabort = function () { onabortThis = this; };
+ok('a signal is an EventTarget', s instanceof EventTarget, true);
+ok('its prototype is under EventTarget\'s', Object.getPrototypeOf(AbortSignal.prototype) === EventTarget.prototype, true);
+ok('not aborted at first', s.aborted, false);
+c.abort();
+ok('aborted', s.aborted, true);
+ok('a listener is called with the signal as this', who === s, true);
+ok('with an Event', ev instanceof Event, true);
+ok('of type abort', ev && ev.type, 'abort');
+ok('that the browser made', ev && ev.isTrusted, true);
+ok('whose target is the signal', ev && ev.target === s, true);
+ok('that does not bubble', ev && ev.bubbles, false);
+ok('an object\'s handleEvent is called', obj, 1);
+ok('onabort is called with the signal as this', onabortThis === s, true);
+ok('a removed listener is not called', removed, 0);
+ok('the reason left out is a DOMException', s.reason instanceof DOMException, true);
+ok('named AbortError', s.reason.name, 'AbortError');
+ok('with Chrome\'s message', s.reason.message, 'signal is aborted without reason');
+var threw = null; try { s.throwIfAborted(); } catch (e) { threw = e; }
+ok('throwIfAborted throws the reason', threw === s.reason, true);
+c.abort('again');
+ok('a second abort changes nothing', s.reason.name + calls + onceN, 'AbortError11');
+var c2 = new AbortController(), r = { why: 1 };
+c2.abort(r);
+ok('a reason given is the reason', c2.signal.reason === r, true);
+ok('AbortSignal.abort() is aborted', AbortSignal.abort().aborted, true);
+ok('with an AbortError', AbortSignal.abort().reason.name, 'AbortError');
+var a = new AbortController(), b = new AbortController(), any = AbortSignal.any([a.signal, b.signal]), anyThis;
+any.addEventListener('abort', function () { anyThis = this; });
+a.abort('first');
+ok('any() aborts with its source', any.aborted + ' ' + any.reason, 'true first');
+ok('and calls its listener with itself as this', anyThis === any, true);
+var other = 0; s.addEventListener('other', function (e) { other = this === s ? 1 : 2; });
+s.dispatchEvent(new Event('other'));
+ok('a signal dispatches other events too', other, 1);
+var ctorThrew = false; try { new AbortSignal(); } catch (e) { ctorThrew = e instanceof TypeError; }
+ok('new AbortSignal() is a TypeError', ctorThrew, true);
+var t = AbortSignal.timeout(10), tThis;
+t.addEventListener('abort', function () { tThis = this; });
+var fc = new AbortController(), fr = { mine: 1 };
+fc.abort(fr);
+fetch(location.href, { signal: fc.signal }).then(function () { return 'resolved'; }, function (e) { return e === fr ? 'reason' : String(e); }).then(function (how) {
+  ok('fetch with an aborted signal rejects with its reason', how, 'reason');
+  setTimeout(function () {
+    ok('AbortSignal.timeout aborts', t.aborted, true);
+    ok('with a TimeoutError', t.reason && t.reason.name, 'TimeoutError');
+    ok('and its listener has the signal as this', tThis === t, true);
+    document.title = out.join('\n');
+    out.forEach(function (l) { console.log('abort-signal: ' + l); });
+    console.log('abort-signal: done');
+  }, 100);
+});
+</script>
+</body></html>

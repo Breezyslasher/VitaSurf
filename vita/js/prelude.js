@@ -3511,15 +3511,34 @@ function Request(input,init){init=init||{};var from=input instanceof Request?inp
 Request.prototype={clone:function(){return new Request(this);},text:function(){return Promise.resolve(this._body==null?'':String(this._body));},json:function(){return this.text().then(JSON.parse);}};
 W.fetch=function(input,init){var req=new Request(input,init);return new Promise(function(resolve,reject){var x=new XMLHttpRequest();x.open(req.method,req.url);req.headers.forEach(function(v,k){x.setRequestHeader(k,v);});
  x.onload=function(){var h=new Headers();x.getAllResponseHeaders().split('\r\n').forEach(function(l){var i=l.indexOf(':');if(i>0)h.append(l.slice(0,i),l.slice(i+1).trim());});var r=new Response(x._bytes||x.responseText,{status:x.status,statusText:x.statusText,headers:h,url:x.responseURL});r.redirected=x.responseURL!==req.url;resolve(r);};
- x.onerror=function(){reject(new TypeError('Failed to fetch'));};x.ontimeout=x.onerror;x.onabort=function(){var e=new Error('The operation was aborted');e.name='AbortError';reject(e);};
+ x.onerror=function(){reject(new TypeError('Failed to fetch'));};x.ontimeout=x.onerror;x.onabort=function(){reject(req.signal&&req.signal.aborted?req.signal.reason:new DOMException('The user aborted a request.','AbortError'));};
+ /* rejected with the signal's reason, as the Fetch standard has it */
  if(req.signal){if(req.signal.aborted){x.onabort();return;}req.signal.addEventListener('abort',function(){x.abort();});}
  x.send(req._body);});};
 W.Headers=Headers;W.Response=Response;W.Request=Request;
-function AbortSignal(){this.aborted=false;this.reason=undefined;this.onabort=null;this._l=[];}
-AbortSignal.prototype={addEventListener:function(t,f){if(t==='abort')this._l.push(f);},removeEventListener:function(t,f){this._l=this._l.filter(function(g){return g!==f;});},throwIfAborted:function(){if(this.aborted)throw this.reason;}};
-AbortSignal.timeout=function(ms){var c=new AbortController();setTimeout(function(){c.abort();},ms);return c.signal;};
+/* An AbortSignal is an EventTarget (VitaSurf): its listeners are the
+   prelude's, so each is called with the signal as this, an object with
+   handleEvent and once work, and the abort event is a trusted Event.
+   It had kept its own list and called each listener as a bare
+   function with a plain object, and a reason left out was an Error:
+   CNN's video player reads this.reason in its listener, and threw. */
+function AbortSignal(){this.aborted=false;this.reason=undefined;this.onabort=null;}
+AbortSignal.prototype=Object.create(EventTarget.prototype);
+Object.defineProperty(AbortSignal.prototype,'constructor',{value:AbortSignal,writable:true,configurable:true});
+AbortSignal.prototype.throwIfAborted=function(){if(this.aborted)throw this.reason;};
+var ABORT_ETP=EventTarget.prototype;
+function signalAbort(s,reason){
+ if(s.aborted)return;
+ s.aborted=true;
+ s.reason=reason===undefined?new DOMException('signal is aborted without reason','AbortError'):reason;
+ var e=uaEvent(new Event('abort')),h=s.onabort;
+ try{e.target=s;e.currentTarget=s;}catch(x){}
+ if(typeof h==='function'){
+  try{h.call(s,e);}catch(err){if(NV.__vitaReportError)NV.__vitaReportError(err);}}
+ ABORT_ETP.dispatchEvent.call(s,e);}
+AbortSignal.timeout=function(ms){var c=new AbortController();setTimeout(function(){signalAbort(c.signal,new DOMException('signal timed out','TimeoutError'));},ms);return c.signal;};
 function AbortController(){this.signal=new AbortSignal();}
-AbortController.prototype.abort=function(reason){var s=this.signal;if(s.aborted)return;s.aborted=true;s.reason=reason===undefined?new Error('aborted'):reason;var e={type:'abort',target:s};s._l.forEach(function(f){f(e);});if(typeof s.onabort==='function')s.onabort(e);};
+AbortController.prototype.abort=function(reason){signalAbort(this.signal,reason);};
 W.AbortController=AbortController;W.AbortSignal=AbortSignal;
 /* encode is native (VitaSurf): it had been encodeURIComponent and a
    copy a byte at a time in script, which also threw on a lone
