@@ -1,0 +1,210 @@
+diff --git a/quickjs.c b/quickjs.c
+index e7594e3..6f48f47 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -533,6 +533,10 @@ struct JSContext {
+     uint8_t std_array_prototype : 1;
+ 
+     JSShape *array_shape;   /* initial shape for Array objects */
++    /* the shapes of a function a closure makes, length and name, with
++       prototype for one that has it, and an async function's: filled
++       in at once rather than defined one by one (VitaSurf) */
++    JSShape *closure_shape[3];
+     JSShape *arguments_shape;  /* shape for arguments objects */
+     JSShape *mapped_arguments_shape;  /* shape for mapped arguments objects */
+     JSShape *regexp_shape;  /* shape for regexp objects */
+@@ -2870,6 +2874,10 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
+     if (ctx->array_shape)
+         mark_func(rt, &ctx->array_shape->header);
+ 
++    for (int i = 0; i < countof(ctx->closure_shape); i++)
++        if (ctx->closure_shape[i])
++            mark_func(rt, &ctx->closure_shape[i]->header);
++
+     if (ctx->arguments_shape)
+         mark_func(rt, &ctx->arguments_shape->header);
+ 
+@@ -2951,6 +2959,8 @@ void JS_FreeContext(JSContext *ctx)
+     JS_FreeValue(ctx, ctx->function_proto);
+ 
+     js_free_shape_null(ctx->rt, ctx->array_shape);
++    for (int i = 0; i < countof(ctx->closure_shape); i++)
++        js_free_shape_null(ctx->rt, ctx->closure_shape[i]);
+     js_free_shape_null(ctx->rt, ctx->arguments_shape);
+     js_free_shape_null(ctx->rt, ctx->mapped_arguments_shape);
+     js_free_shape_null(ctx->rt, ctx->regexp_shape);
+@@ -6442,6 +6452,51 @@ static int js_method_set_properties(JSContext *ctx, JSValue func_obj,
+ 
+ /* Note: at least 'length' arguments will be readable in 'argv' */
+ /* `name` may be NULL, pure ASCII or UTF-8 encoded */
++/*
++ * The shapes of a new function's own properties (VitaSurf): kind 0 is
++ * length and name, which every plain function and C function whose
++ * prototype is Function.prototype has, 1 adds a prototype waiting to be
++ * made, 2 is an async function's length and name. js_closure_shaped and
++ * the C function makers fill the slots in at once.
++ */
++static int js_func_shape(JSContext *ctx, int kind, JSValueConst proto)
++{
++    static const JSShapeProperty func_props[] = {
++        {.atom=JS_ATOM_length,    .flags=JS_PROP_CONFIGURABLE},
++        {.atom=JS_ATOM_name,      .flags=JS_PROP_CONFIGURABLE},
++        {.atom=JS_ATOM_prototype, .flags=JS_PROP_WRITABLE | JS_PROP_AUTOINIT},
++    };
++    if (ctx->closure_shape[kind])
++        return 0;
++    return js_new_shape_with(ctx, &ctx->closure_shape[kind], proto,
++                             kind == 1 ? 3 : 2, func_props);
++}
++
++/* a C function with Function.prototype's length and name shape, its
++   slots filled in at once rather than defined one by one; the caller
++   sets what the class holds */
++static JSValue js_new_cfunction_shaped(JSContext *ctx, JSClassID class_id,
++                                       const char *name, int length)
++{
++    JSProperty props[2];
++    JSAtom name_atom = JS_ATOM_empty_string;
++
++    if (js_func_shape(ctx, 0, ctx->function_proto))
++        return JS_EXCEPTION;
++    if (name && *name) {
++        name_atom = JS_NewAtom(ctx, name);
++        if (name_atom == JS_ATOM_NULL)
++            return JS_EXCEPTION;
++    }
++    props[0].u.value = js_int32(length);
++    props[1].u.value = JS_AtomToString(ctx, name_atom);
++    JS_FreeAtom(ctx, name_atom);
++    if (JS_IsException(props[1].u.value))
++        return JS_EXCEPTION;
++    return JS_NewObjectFromShape(ctx, js_dup_shape(ctx->closure_shape[0]),
++                                 class_id, props);
++}
++
+ JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func,
+                          const char *name,
+                          int length, JSCFunctionEnum cproto, int magic,
+@@ -6450,9 +6505,17 @@ JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func,
+     JSValue func_obj;
+     JSObject *p;
+     JSAtom name_atom;
++    bool shaped = false;
+ 
+     if (n_fields > 0) {
+         func_obj = JS_NewObjectProtoClassAlloc(ctx, proto_val, JS_CLASS_C_FUNCTION, n_fields);
++    } else if (JS_VALUE_GET_TAG(proto_val) == JS_TAG_OBJECT &&
++               JS_VALUE_GET_TAG(ctx->function_proto) == JS_TAG_OBJECT &&
++               JS_VALUE_GET_OBJ(proto_val) ==
++               JS_VALUE_GET_OBJ(ctx->function_proto)) {
++        func_obj = js_new_cfunction_shaped(ctx, JS_CLASS_C_FUNCTION, name,
++                                           length);
++        shaped = true;
+     } else {
+         func_obj = JS_NewObjectProtoClass(ctx, proto_val, JS_CLASS_C_FUNCTION);
+     }
+@@ -6468,6 +6531,8 @@ JSValue JS_NewCFunction3(JSContext *ctx, JSCFunction *func,
+                          cproto == JS_CFUNC_constructor_magic ||
+                          cproto == JS_CFUNC_constructor_or_func ||
+                          cproto == JS_CFUNC_constructor_or_func_magic);
++    if (shaped)
++        return func_obj;
+     name_atom = JS_ATOM_empty_string;
+     if (name && *name) {
+         name_atom = JS_NewAtom(ctx, name);
+@@ -6573,9 +6638,14 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
+     JSAtom name_atom;
+     JSValue func_obj;
+     int i;
++    bool shaped = JS_VALUE_GET_TAG(ctx->function_proto) == JS_TAG_OBJECT;
+ 
+-    func_obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
+-                                      JS_CLASS_C_FUNCTION_DATA);
++    if (shaped)
++        func_obj = js_new_cfunction_shaped(ctx, JS_CLASS_C_FUNCTION_DATA,
++                                           name, length);
++    else
++        func_obj = JS_NewObjectProtoClass(ctx, ctx->function_proto,
++                                          JS_CLASS_C_FUNCTION_DATA);
+     if (JS_IsException(func_obj))
+         return func_obj;
+     s = js_malloc(ctx, sizeof(*s) + data_len * sizeof(JSValue));
+@@ -6590,6 +6660,8 @@ JSValue JS_NewCFunctionData2(JSContext *ctx, JSCFunctionData *func,
+     for(i = 0; i < data_len; i++)
+         s->data[i] = js_dup(data[i]);
+     JS_SetOpaqueInternal(func_obj, s);
++    if (shaped)
++        return func_obj;
+     name_atom = JS_ATOM_empty_string;
+     if (name && *name) {
+         name_atom = JS_NewAtom(ctx, name);
+@@ -17797,6 +17869,41 @@ static const uint16_t func_kind_to_class_id[] = {
+     [JS_FUNC_ASYNC_GENERATOR] = JS_CLASS_ASYNC_GENERATOR_FUNCTION,
+ };
+ 
++/*
++ * A plain or async function made by a closure has length and name, and a
++ * plain one with a prototype has it too, waiting to be made: the same
++ * three in the same order with the same flags each time, so the object
++ * is made with that shape and its slots filled, where each had been
++ * defined through the generic path, an object and two or three property
++ * additions for each of the five thousand functions every realm's
++ * prelude makes (VitaSurf). Generators keep the generic path.
++ */
++static JSValue js_closure_shaped(JSContext *ctx, JSFunctionBytecode *b,
++                                 int kind, JSAtom name_atom)
++{
++    JSClassID class_id = func_kind_to_class_id[b->func_kind];
++    JSProperty props[3];
++    JSValue func_obj;
++    int n = kind == 1 ? 3 : 2;
++
++    if (js_func_shape(ctx, kind, ctx->class_proto[class_id]))
++        return JS_EXCEPTION;
++    props[0].u.value = js_int32(b->defined_arg_count);
++    props[1].u.value = JS_AtomToString(ctx, name_atom);
++    if (JS_IsException(props[1].u.value))
++        return JS_EXCEPTION;
++    if (n == 3) {
++        props[2].u.init.realm_and_id = (uintptr_t)JS_DupContext(ctx);
++        props[2].u.init.realm_and_id |= JS_AUTOINIT_ID_PROTOTYPE;
++        props[2].u.init.opaque = NULL;
++    }
++    func_obj = JS_NewObjectFromShape(ctx, js_dup_shape(ctx->closure_shape[kind]),
++                                     class_id, props);
++    if (!JS_IsException(func_obj) && n == 3)
++        JS_SetConstructorBit(ctx, func_obj, true);
++    return func_obj;
++}
++
+ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
+                           JSVarRef **cur_var_refs,
+                           JSStackFrame *sf)
+@@ -17804,8 +17911,27 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
+     JSFunctionBytecode *b;
+     JSValue func_obj;
+     JSAtom name_atom;
++    int kind = -1;
+ 
+     b = JS_VALUE_GET_PTR(bfunc);
++    if (b->func_kind == JS_FUNC_NORMAL)
++        kind = b->has_prototype ? 1 : 0;
++    else if (b->func_kind == JS_FUNC_ASYNC && !b->has_prototype)
++        kind = 2;
++    if (kind >= 0) {
++        name_atom = b->func_name;
++        if (name_atom == JS_ATOM_NULL)
++            name_atom = JS_ATOM_empty_string;
++        func_obj = js_closure_shaped(ctx, b, kind, name_atom);
++        if (JS_IsException(func_obj)) {
++            JS_FreeValue(ctx, bfunc);
++            return JS_EXCEPTION;
++        }
++        func_obj = js_closure2(ctx, func_obj, b, cur_var_refs, sf);
++        if (JS_IsException(func_obj))
++            goto fail;
++        return func_obj;
++    }
+     func_obj = JS_NewObjectClass(ctx, func_kind_to_class_id[b->func_kind]);
+     if (JS_IsException(func_obj)) {
+         JS_FreeValue(ctx, bfunc);
