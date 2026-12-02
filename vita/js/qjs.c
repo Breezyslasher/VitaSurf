@@ -10632,6 +10632,22 @@ static void layout_flush(jsthread *thread)
 		}
 		return;
 	}
+	if (!thread->dom_dirty && !thread->closed && !thread->flushing &&
+	    thread->htmlc != NULL && thread->htmlc->layout != NULL &&
+	    thread->htmlc->container_restyle_pending && thread->entry_safe &&
+	    thread->flush_ms < FLUSH_BUDGET_MS) {
+		/* what is inside a container that came out another size,
+		 * selected again with it, as a browser's style recalc does
+		 * before it measures */
+		t0 = now_ms();
+		thread->flushing = true;
+		html_containers_flush(thread->htmlc);
+		thread->flushing = false;
+		took = (unsigned)(now_ms() - t0);
+		thread->flush_ms += took;
+		thread->flush_total_ms += took;
+		return;
+	}
 	if (!thread->dom_dirty || thread->closed || thread->flushing ||
 	    thread->htmlc == NULL || thread->htmlc->layout == NULL) {
 		return;
@@ -10647,6 +10663,8 @@ static void layout_flush(jsthread *thread)
 	guit->misc->schedule(-1, relayout_callback, thread);
 	thread->relayout_pending = false;
 	relayout_callback(thread);
+	if (thread->htmlc != NULL && thread->htmlc->layout != NULL)
+		html_containers_flush(thread->htmlc);
 	thread->flushing = false;
 	took = (unsigned)(now_ms() - t0);
 	thread->flush_ms += took;
@@ -11621,7 +11639,10 @@ static bool style_stale(jsthread *thread)
 
 	if (htmlc == NULL || htmlc->select_ctx == NULL)
 		return false;
-	return thread->dom_dirty || !html_select_ctx_current(htmlc);
+	/* or a container came out another size, and what is inside it is
+	 * yet to be selected again with it */
+	return thread->dom_dirty || !html_select_ctx_current(htmlc) ||
+		htmlc->container_restyle_pending;
 }
 
 static const char *thread_url(jsthread *thread)

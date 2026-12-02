@@ -34,6 +34,19 @@ the server prints "frame script asked" but never "frame ran", and the
 log never compiles /frame.js. NetSurf had loaded and run the frames the
 page it was leaving made after the navigation began (BBC's offer
 iframe, left for lite.cnn.com, 2 s of jQuery and Angular).
+
+/a-async adds an async script once it has loaded, which the server
+keeps two seconds (one the parser met is stopped with the page's load,
+which the new one stops while the page is still loading). Go to it,
+then within the two seconds to /slow: the script comes in while the page
+is being left and waits as its timers do, so the server prints "async
+script asked" but no "async ran" before "slow answered", nor after, as
+/a-async is closed once /slow is ready, and the log says "an async
+script of ... came in while the page is being left; it waits", and
+never "freeze: async ran". Stop the load to /slow instead, and the script
+runs a quarter of a second later: the log says "freeze: async ran" and
+the server "async ran". One of eBay's, arriving just after the site test
+went on, had run 37.9 s of the next site's 60.
 """
 import http.server, socketserver, sys, time
 
@@ -65,6 +78,17 @@ FRAME = b'<!DOCTYPE html><title>Frame</title><p>frame<script src="/frame.js"></s
 FRAME_JS = b"fetch('/tick?frame=ran').catch(function () {});"
 
 
+A_ASYNC = (b'<!DOCTYPE html><title>A async</title><p>page A with an async '
+           b'script<script>addEventListener("load", function () {'
+           b'  var s = document.createElement("script");'
+           b'  s.src = "/async.js";'
+           b'  document.body.appendChild(s);'
+           b'});</script><p>after')
+
+ASYNC_JS = (b"console.log('freeze: async ran');"
+            b"fetch('/tick?async=ran').catch(function () {});")
+
+
 A_SELF = A.replace(b'</script>', b'setTimeout(function () { location.href = "/slow"; }, 1000);\n</script>')
 
 
@@ -78,7 +102,9 @@ class H(http.server.BaseHTTPRequestHandler):
         path = self.path.split('?')[0]
         if path == '/tick':
             print('%.2f %s %s' % (time.time() - T0,
-                                  'frame ran' if 'frame' in self.path else 'tick',
+                                  'frame ran' if 'frame' in self.path else
+                                  'async ran' if 'async' in self.path else
+                                  'tick',
                                   self.path), flush=True)
             self.send_response(204)
             self.send_header('Content-Length', '0')
@@ -102,6 +128,23 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path == '/a-async':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(A_ASYNC)))
+            self.end_headers()
+            self.wfile.write(A_ASYNC)
+        elif path == '/async.js':
+            print('%.2f async script asked' % (time.time() - T0), flush=True)
+            time.sleep(2)
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/javascript')
+            self.send_header('Content-Length', str(len(ASYNC_JS)))
+            self.end_headers()
+            try:
+                self.wfile.write(ASYNC_JS)
+            except OSError:
+                pass
         elif path == '/frame.js':
             print('%.2f frame script asked' % (time.time() - T0), flush=True)
             time.sleep(3)
