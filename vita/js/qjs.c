@@ -155,6 +155,19 @@ struct jsheap {
 	unsigned n_scripts;
 	size_t script_bytes;	/* their source */
 	uint32_t script_stamp;
+	/*
+	 * The top page whose realms, and its frames', this runtime holds
+	 * (VitaSurf): a later top page is given a runtime of its own
+	 * (heap_for_page) and this one is retired, to be freed whole once
+	 * its last thread goes. One runtime had served the window for the
+	 * session, and the collection after a page closed walked the next
+	 * page's objects with what the closed one left: 1 to 3 s each,
+	 * some 27 s over build 819's 27 sites, while the next page loaded.
+	 */
+	void *top_doc;
+	bool retired;
+	uint64_t free_from;	/* when its last thread went */
+	struct jsheap *retired_next;
 };
 
 struct js_listener;
@@ -1190,6 +1203,7 @@ static const char *thread_url(jsthread *thread);
 static JSRuntime *qjs_memory_rt;
 static unsigned runtime_kb(JSRuntime *rt);
 static void heap_collect_cb(void *p);
+static void heap_retired_squeeze(struct jsheap *except);
 static void heap_collect_now(jsheap *heap, const char *why);
 
 /** Whether a walk began at the document or its root element. */
@@ -1277,9 +1291,16 @@ void vita_js_report_profile(void)
 	if (qjs_memory_rt != NULL) {
 		static uint32_t gc_runs_seen;
 		static uint64_t gc_ns_seen;
+		static JSRuntime *gc_rt_seen;
 		uint32_t runs;
 		uint64_t ns;
 
+		/* a page's own runtime counts from its start */
+		if (gc_rt_seen != qjs_memory_rt) {
+			gc_rt_seen = qjs_memory_rt;
+			gc_runs_seen = 0;
+			gc_ns_seen = 0;
+		}
 		JS_GetGCStats(qjs_memory_rt, &runs, &ns);
 		if (runs >= gc_runs_seen && runs != gc_runs_seen) {
 			vita_log("qjs: %u garbage collections took %u ms",
@@ -21352,8 +21373,8 @@ static nserror heap_start(jsheap *ret)
 		ret->pool = NULL;
 		return NSERROR_NOMEM;
 	}
-	if (qjs_memory_rt == NULL)
-		qjs_memory_rt = ret->rt;
+	/* the report follows the newest runtime, a page's own */
+	qjs_memory_rt = ret->rt;
 	/* the first touch of a lazy property runs its unit (lazy.js) */
 	JS_SetLazyPropertyHandler(ret->rt, qjs_lazy_handler);
 	/* transfers keep moving through a long compile */
@@ -21578,6 +21599,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 		heap_collect_now(heap, "before a new page, past three "
 				 "quarters of the runtime's limit");
 	}
+	heap_retired_squeeze(heap);
 	ret->ctx = JS_NewContext(heap->rt);
 	if (ret->ctx == NULL && heap->closed_uncollected > 0) {
 		heap_collect_now(heap, "a new page's context did not fit");
@@ -21645,6 +21667,108 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	return ret;
 }
 
+/* runtimes left for a later page's, waiting for their last thread */
+static jsheap *retired_heaps;
+
+static void heap_retired_free_cb(void *p);
+
+/* the page an iframe's window is in (VitaSurf): which of its parent
+   window's two pages holds the element, as frame_parent_lookup finds */
+static html_content *frame_owner(struct browser_window *bw)
+{
+	struct dom_document *doc = NULL;
+	struct hlcache_handle *a, *b;
+	html_content *r = NULL;
+
+	if (bw == NULL || bw->parent == NULL) {
+		return NULL;
+	}
+	a = bw->parent->loading_content;
+	b = bw->parent->current_content;
+	if (bw->frame_node != NULL &&
+	    dom_node_get_owner_document(bw->frame_node, &doc) == DOM_NO_ERR &&
+	    doc != NULL) {
+		if (content_has_document(a, doc)) {
+			r = (html_content *)hlcache_handle_get_content(a);
+		} else if (content_has_document(b, doc)) {
+			r = (html_content *)hlcache_handle_get_content(b);
+		}
+		dom_node_unref(doc);
+		return r;
+	}
+	if (a != NULL && content_get_type(a) == CONTENT_HTML) {
+		return (html_content *)hlcache_handle_get_content(a);
+	}
+	if (b != NULL && content_get_type(b) == CONTENT_HTML) {
+		return (html_content *)hlcache_handle_get_content(b);
+	}
+	return NULL;
+}
+
+/*
+ * The runtime a page's realm, or a frame's in it, goes in (VitaSurf):
+ * the one its top page was given. A top page the window's runtime has
+ * not served, while that runtime still holds another page's threads or
+ * what closed ones left, is given a new one, and the old is retired:
+ * it holds only those pages, so its collection after they close walks
+ * nothing of the new page's, and once its last thread goes it is freed
+ * whole (heap_retired_free_cb). A frame finds its top page through the
+ * pages its iframe elements are in, so a frame of the page being left
+ * stays with that page's runtime and one of the new page with the new.
+ */
+static jsheap *heap_for_page(struct browser_window *top, html_content *doc)
+{
+	jsheap *heap, *r, *n = NULL;
+
+	if (top == NULL || top->jsheap == NULL || doc == NULL) {
+		return top != NULL ? top->jsheap : NULL;
+	}
+	heap = top->jsheap;
+	if (heap->top_doc == doc) {
+		return heap;
+	}
+	for (r = retired_heaps; r != NULL; r = r->retired_next) {
+		if (r->top_doc == doc) {
+			return r;
+		}
+	}
+	if (heap->rt == NULL || heap->top_doc == NULL ||
+	    (heap->live_threads == 0 && heap->closed_uncollected == 0)) {
+		heap->top_doc = doc;
+		return heap;
+	}
+	if (js_newheap(heap->timeout, &n) != NSERROR_OK || n == NULL) {
+		heap->top_doc = doc;
+		return heap;
+	}
+	n->top_doc = doc;
+	heap->retired = true;
+	heap->pending_destroy = true;
+	heap->retired_next = retired_heaps;
+	retired_heaps = heap;
+	top->jsheap = n;
+	vita_log("qjs: a new page gets a runtime of its own; the last "
+		 "one's, %u KB with %d threads, is freed once they go",
+		 runtime_kb(heap->rt), heap->live_threads);
+	if (heap->live_threads == 0) {
+		heap->free_from = now_ms();
+		guit->misc->schedule(0, heap_retired_free_cb, heap);
+	}
+	return n;
+}
+
+/* the top page a window's page or frame belongs to */
+static html_content *top_page_of(struct browser_window *bw, void *doc_priv)
+{
+	html_content *doc = doc_priv;
+
+	while (bw != NULL && bw->parent != NULL) {
+		doc = frame_owner(bw);
+		bw = bw->parent;
+	}
+	return doc;
+}
+
 nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
 		     jsthread **thread)
 {
@@ -21665,13 +21789,16 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
 		return NSERROR_PERMISSION;
 	}
 
-	/* an iframe's scripts run in its top window's runtime */
-	if (frame) {
+	/* an iframe's scripts run in its top page's runtime, and a top
+	   page's in its own (heap_for_page) */
+	if (bw != NULL) {
+		html_content *top_doc = top_page_of(bw, doc_priv);
+
 		while (bw->parent != NULL) {
 			bw = bw->parent;
 		}
 		if (bw->jsheap != NULL) {
-			heap = bw->jsheap;
+			heap = heap_for_page(bw, top_doc);
 		}
 	}
 	ret = thread_make(heap, win_priv, doc_priv, frame);
@@ -21763,6 +21890,94 @@ static void heap_collect_now(jsheap *heap, const char *why)
 	heap->closed_uncollected = 0;
 }
 
+/** Whether any page with script, in any runtime, is still loading. */
+static bool any_page_loading(void)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (!t->closed && t->htmlc != NULL &&
+		    t->htmlc->base.status != CONTENT_STATUS_DONE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* below this much of the heap free, a retired runtime goes at once */
+#define RETIRED_FREE_MIN_KB (48 * 1024)
+
+/*
+ * Free a retired runtime whose last thread has gone (VitaSurf): every
+ * object in it is garbage, so freeing it walks only what the pages it
+ * held left. Not while the page that replaced them loads, as for the
+ * collection after a close, unless the heap is short or 20 s have gone.
+ */
+static void heap_retired_free_cb(void *p)
+{
+	jsheap *heap = p, **pp;
+	uint64_t t0 = now_ms();
+	unsigned int kb, ms;
+
+	if (heap->live_threads > 0) {
+		return;
+	}
+	if (t0 - heap->free_from < HEAP_COLLECT_WAIT_MS &&
+	    any_page_loading() && vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		guit->misc->schedule(250, heap_retired_free_cb, heap);
+		return;
+	}
+	guit->misc->schedule(-1, heap_collect_cb, heap);
+	for (pp = &retired_heaps; *pp != NULL; pp = &(*pp)->retired_next) {
+		if (*pp == heap) {
+			*pp = heap->retired_next;
+			break;
+		}
+	}
+	kb = heap->rt != NULL ? runtime_kb(heap->rt) : 0;
+	if (heap->rt != NULL) {
+		if (qjs_memory_rt == heap->rt)
+			qjs_memory_rt = NULL;
+		qjs_miss_drop(heap->rt);
+		heap_drop_functions(heap);
+		JS_FreeRuntime(heap->rt);
+		qjs_pool_destroy(heap->pool);
+	}
+	ms = (unsigned int)(now_ms() - t0);
+	vitasurf_ms_teardown += ms;
+	vita_log("qjs: freed the runtime the last pages had, %u KB, in %u ms; "
+		 "%u ms after its last thread went",
+		 kb, ms, (unsigned int)(t0 - heap->free_from));
+	free(heap);
+}
+
+/*
+ * A new runtime's context finds the heap short while retired ones still
+ * hold closed pages (VitaSurf): collect them now, freeing any whose
+ * threads have all gone.
+ */
+static void heap_retired_squeeze(jsheap *except)
+{
+	jsheap *r, *next;
+
+	if (vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		return;
+	}
+	for (r = retired_heaps; r != NULL; r = next) {
+		next = r->retired_next;
+		if (r == except || r->rt == NULL) {
+			continue;
+		}
+		if (r->live_threads == 0) {
+			r->free_from = 0;
+			heap_retired_free_cb(r);
+		} else if (r->closed_uncollected > 0) {
+			heap_collect_now(r, "the heap is short and a new page "
+					 "wants room");
+		}
+	}
+}
+
 static void heap_collect_cb(void *p)
 {
 	jsheap *heap = p;
@@ -21781,7 +21996,7 @@ static void heap_collect_cb(void *p)
 		return;
 	}
 	if (t0 - heap->closed_at < HEAP_COLLECT_WAIT_MS &&
-	    heap_page_loading(heap)) {
+	    (heap->retired ? any_page_loading() : heap_page_loading(heap))) {
 		guit->misc->schedule(250, heap_collect_cb, heap);
 		return;
 	}
@@ -22027,7 +22242,12 @@ void js_destroythread(jsthread *thread)
 		while (*pp != NULL && *pp != thread) pp = &(*pp)->all_next;
 		if (*pp != NULL) *pp = thread->all_next;
 	}
-	if (thread->heap->pending_destroy && thread->heap->live_threads == 0) {
+	if (thread->heap->retired && thread->heap->live_threads == 0) {
+		/* freed once the page loading now has loaded */
+		thread->heap->free_from = now_ms();
+		guit->misc->schedule(0, heap_retired_free_cb, thread->heap);
+	} else if (thread->heap->pending_destroy &&
+		   thread->heap->live_threads == 0) {
 		jsheap *heap = thread->heap;
 		if (qjs_memory_rt == heap->rt)
 			qjs_memory_rt = NULL;

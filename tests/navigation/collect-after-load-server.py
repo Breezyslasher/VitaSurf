@@ -10,6 +10,13 @@ closed pages left ... N ms after they closed" only after /next has
 finished loading, N being how long /next took, where the collection had
 run at once and held the main loop as /next's fetches began.
 
+The next page is given a runtime of its own (VitaSurf, heap_for_page in
+vita/js/qjs.c): the log says "a new page gets a runtime of its own" as
+/next makes its realm, the collection of /big walks only what /big left,
+and once /big's thread has gone "freed the runtime the last pages had".
+One runtime had served the window, and that collection walked the next
+page's objects too, 1 to 3 s each on the Vita.
+
 /full fills the runtime to its memory limit, as a page that runs out of
 memory does. Open it, then /next: there must be no crash. A context
 QuickJS could not make for want of memory had been freed while still on
