@@ -1,0 +1,130 @@
+diff --git a/content/handlers/css/css.c b/content/handlers/css/css.c
+index 0764011..43277e0 100644
+--- a/content/handlers/css/css.c
++++ b/content/handlers/css/css.c
+@@ -255,8 +255,15 @@ bool nscss_offer_parsed(nsurl *url, nscss_parsed_fn take, void *owner,
+ {
+ 	struct nscss_offer *o;
+ 
+-	if (nscss_n_offers == NSCSS_OFFERS || url == NULL || take == NULL)
++	if (url == NULL || take == NULL)
+ 		return false;
++	if (nscss_n_offers == NSCSS_OFFERS) {
++		/* its early parse will not be taken: say so (VitaSurf) */
++		vita_log("css: %u early parses are on offer already; this "
++			 "STYLE's will be parsed again when converted",
++			 (unsigned) NSCSS_OFFERS);
++		return false;
++	}
+ 	o = &nscss_offers[nscss_n_offers++];
+ 	o->url = nsurl_ref(url);
+ 	o->take = take;
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 9e4fef0..7850726 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3126,10 +3126,6 @@ static dom_node *next_node_within(dom_node *n, dom_node *root,
+ 	}
+ }
+ 
+-/** Set while box_rebuild_content builds: form controls, which belong to
+- * the document's forms, are then left to a rebuild of the tree. */
+-static bool show_rebuilding;
+-
+ /** Why box_show_element last could not build in place, for the log. */
+ static const char *show_why = "?";
+ 
+@@ -3200,18 +3196,6 @@ static bool show_subtree_unsafe(html_content *c, dom_node *root)
+ 				dom_node_unref(n);
+ 				return true;
+ 			}
+-			if (show_rebuilding &&
+-				   (tag == DOM_HTML_ELEMENT_TYPE_FORM ||
+-				    tag == DOM_HTML_ELEMENT_TYPE_INPUT ||
+-				    tag == DOM_HTML_ELEMENT_TYPE_SELECT ||
+-				    tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA ||
+-				    tag == DOM_HTML_ELEMENT_TYPE_BUTTON)) {
+-				show_why = "a form control is inside it, "
+-						"and a block around it is "
+-						"being built again";
+-				dom_node_unref(n);
+-				return true;
+-			}
+ 		}
+ 		if (composed_first_child(c, n, &next) != DOM_NO_ERR)
+ 			next = NULL;
+@@ -4301,9 +4285,12 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 	}
+ 	c->restyle_built = true;
+ 	html_object_reuse_begin(c, objects);
+-	show_rebuilding = true;
++	/* a form control in it takes its new box as when it is shown
++	 * (VitaSurf): the boxes leaving let go of it (hide_unlink_gadgets)
++	 * and box construction finds it again by its element. A block with
++	 * a control in it had had the whole tree built, Wikipedia's
++	 * fundraising banner 2.5 s on the Vita */
+ 	built = box_show_element(c, e, styles);
+-	show_rebuilding = false;
+ 	html_object_free_list(c, html_object_reuse_end(c));
+ 	(void) next_box;
+ 	/* the old boxes are no one's now: their objects went to the new
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index f61d96a..036f4a3 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -1600,6 +1600,21 @@ static css_stylesheet *early_sheet(html_content *c, struct dom_node *node,
+ 	return sheet;
+ }
+ 
++/** Log why a large STYLE's early parse was not taken (VitaSurf). */
++static void early_refused(size_t len, const char *why, size_t was)
++{
++	if (len < 65536)
++		return;
++	if (was != 0 && was != len)
++		vita_log("css: an early read's parse of a STYLE of %u KB was "
++			 "not taken, as %s (it was %u KB)",
++			 (unsigned) (len / 1024), why,
++			 (unsigned) (was / 1024));
++	else
++		vita_log("css: an early read's parse of a STYLE of %u KB was "
++			 "not taken, as %s", (unsigned) (len / 1024), why);
++}
++
+ /**
+  * A STYLE's early parse, for the CSS content made from its text, which
+  * would parse it again (VitaSurf; see nscss_offer_parsed). Only a sheet
+@@ -1620,18 +1635,30 @@ static css_stylesheet *early_sheet_take(void *owner, void *key,
+ 
+ 		if (e->node != (dom_node *) key)
+ 			continue;
+-		if (e->len != len || memcmp(e->text, data, len) != 0 ||
+-				strcmp(nsurl_access(e->base), base) != 0)
++		/* why a large one is parsed again, for the log (VitaSurf):
++		   cnn.com's 2.8 MB STYLE was parsed by an early read and
++		   again when converted, 2.8 s each, and nothing said why */
++		if (e->len != len || memcmp(e->text, data, len) != 0) {
++			early_refused(len, "its text changed", e->len);
+ 			return NULL;
++		}
++		if (strcmp(nsurl_access(e->base), base) != 0) {
++			early_refused(len, "the base address changed", 0);
++			return NULL;
++		}
+ 		if (css_stylesheet_next_pending_import(sheet, &import) ==
+ 				CSS_OK) {
+ 			lwc_string_unref(import);
++			early_refused(len, "it has an @import", 0);
+ 			return NULL;
+ 		}
+ 		if (css_stylesheet_used_root_hints(sheet, &hints) != CSS_OK ||
+ 				(hints != 0 &&
+-				 hints != css_root_hints_signature()))
++				 hints != css_root_hints_signature())) {
++			early_refused(len, "the root's attributes a selector "
++					"tests changed", 0);
+ 			return NULL;
++		}
+ 		/* the content's now; an early context holding it holds
+ 		   the content's sheet, as it would once the content is
+ 		   done */

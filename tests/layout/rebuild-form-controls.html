@@ -1,11 +1,12 @@
 <!DOCTYPE html>
 <!--
   A block with form controls in it, built again or hidden on its own
-  (VitaSurf). Text changed beside the controls, and the block hidden and
-  shown, must keep what the controls hold, their places and their
-  submission, without the whole page being built again: the log must
-  not say "need the layout rebuilt". Each line must say PASS; Chrome
-  passes them all.
+  (VitaSurf). Text changed beside the controls, the block hidden and
+  shown, and new content and a new control put into the block itself
+  (which builds the block again around its controls) must keep what the
+  controls hold, their places and their submission, without the whole
+  page being built again: the log must not say "need the layout
+  rebuilt". Each line must say PASS; Chrome passes them all.
 -->
 <html><head><meta charset="utf-8"><title>Rebuilding around controls</title>
 <style>#panel { width: 400px; } input, select { display: block; }</style>
@@ -41,8 +42,25 @@ addEventListener('load', function () {
         ok('and its value', t.value, 'changed');
         var fd = new FormData(document.getElementById('fm'));
         ok('the form submits what they hold', fd.get('t') + ',' + fd.get('c') + ',' + fd.get('s'), 'changed,on,b');
-        document.getElementById('out').textContent = out.join('\n');
-        console.log('rebuild-form-controls: done');
+        var y1 = t.getBoundingClientRect().top;
+        /* text of its own in the block, which has no box to build alone:
+           the block with the controls is built again around them */
+        p.insertBefore(document.createTextNode('loose text put into the block with the controls'), t);
+        var extra = document.createElement('input');
+        extra.name = 'x'; extra.value = 'new';
+        p.appendChild(extra);
+        setTimeout(function () {
+          ok('built again around them, the field keeps its value', t.value, 'changed');
+          ok('the checkbox still checked', document.getElementById('c').checked, true);
+          ok('the select its choice', document.getElementById('s').value, 'b');
+          ok('the field moved down by the text', t.getBoundingClientRect().top > y1, true);
+          ok('the new control has a box', extra.getBoundingClientRect().height > 0, true);
+          ok('below the select', extra.getBoundingClientRect().top >= document.getElementById('s').getBoundingClientRect().bottom, true);
+          var fd2 = new FormData(document.getElementById('fm'));
+          ok('the form submits them all', fd2.get('t') + ',' + fd2.get('c') + ',' + fd2.get('s') + ',' + fd2.get('x'), 'changed,on,b,new');
+          document.getElementById('out').textContent = out.join('\n');
+          console.log('rebuild-form-controls: done');
+        }, 300);
       }, 300);
     }, 300);
   }, 300);
