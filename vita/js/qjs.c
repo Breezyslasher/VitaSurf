@@ -2796,6 +2796,29 @@ static void mark_attr_dirty(JSContext *ctx, struct dom_node *node,
 	}
 }
 
+/* mark_dirty for setAttributeNS and removeAttributeNS (VitaSurf): an
+   attribute in no namespace is journalled as setAttribute's is, and so is
+   any attribute of an element out of the page, which has no boxes; one in
+   a namespace on an element in the page still has the page built again,
+   as the journal reads an attribute by its name alone. An icon library
+   making an SVG <use> with xlink:href before putting it in had the whole
+   page built for each icon. */
+static void mark_attr_ns_dirty(JSContext *ctx, struct dom_node *node,
+			       dom_string *ns, const char *local,
+			       dom_string *old)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	dom_string *lk;
+
+	if (ns != NULL && thread != NULL && node_in_page(thread, node)) {
+		mark_dirty(ctx);
+		return;
+	}
+	lk = to_dom_string(local != NULL ? local : "");
+	mark_attr_dirty(ctx, node, lk, old);
+	if (lk != NULL) dom_string_unref(lk);
+}
+
 /* mark_dirty for new text in a text node (VitaSurf): the boxes around it
    are built again on their own (html_restyle_attrs). Text that goes from
    blank to not, or back, changes what :empty matches, which can reach
@@ -4231,22 +4254,21 @@ static JSValue node_set_attribute_ns(JSContext *ctx, JSValueConst this_val,
 	key = to_dom_string(qname);
 	val = to_dom_string(value != NULL ? value : "");
 	if (key != NULL && val != NULL) {
-		dom_string *old = NULL;
-		jsthread *th = JS_GetContextOpaque(ctx);
+		dom_string *old = NULL, *lk;
 		const char *local = qname != NULL ? strchr(qname, ':') : NULL;
 
 		local = local != NULL ? local + 1 : qname;
-		if (th != NULL && th->watch_mutations) {
-			dom_string *lk = to_dom_string(local);
-
-			if (lk != NULL) {
-				dom_element_get_attribute_ns(node, ns, lk, &old);
-				dom_string_unref(lk);
-			}
+		lk = to_dom_string(local);
+		if (lk != NULL) {
+			dom_element_get_attribute_ns(node, ns, lk, &old);
+			dom_string_unref(lk);
 		}
 		dom_element_set_attribute_ns(node, ns, key, val);
-		attr_stamp_touch(node);
-		mark_dirty(ctx);
+		/* the value it had changes nothing, as for setAttribute */
+		if (old == NULL || !dom_string_isequal(old, val)) {
+			attr_stamp_touch(node);
+			mark_attr_ns_dirty(ctx, node, ns, local, old);
+		}
 		notify_mutation_ns(ctx, "attributes", node,
 				   JS_NewString(ctx, local != NULL ? local : ""),
 				   old != NULL ?
@@ -4309,7 +4331,8 @@ static JSValue node_remove_attribute_ns(JSContext *ctx, JSValueConst this_val,
 		dom_element_get_attribute_ns(node, ns, key, &old);
 		dom_element_remove_attribute_ns(node, ns, key);
 		attr_stamp_touch(node);
-		mark_dirty(ctx);
+		if (had)
+			mark_attr_ns_dirty(ctx, node, ns, local, old);
 		if (had) {
 			notify_mutation_ns(ctx, "attributes", node,
 					   JS_NewString(ctx, local != NULL ? local : ""),

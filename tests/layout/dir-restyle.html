@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!--
+  A new direction restyles in place (VitaSurf, patch 0525): the boxes are
+  as they were and layout reads the direction again, unless a float's
+  side, which inline-start and inline-end resolve by direction, changes,
+  when the boxes are built again (restyle_same_boxes). A video player
+  setting dir on its container had cnn.com's page built again, 38 times
+  in a run of it in the native harness. Each element changed must lay
+  out as one given that direction from the start. Each line must say
+  PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Direction restyle</title>
+<style>
+.b { width: 300px; font-size: 20px; }
+.f { float: inline-start; width: 40px; height: 20px; background: #c00; }
+.g { float: left; width: 40px; height: 20px; background: #0c0; }
+</style>
+</head>
+<body>
+<div class="b" id="b1"><span id="s1">abc</span></div>
+<div class="b" dir="rtl"><span id="r1">abc</span></div>
+<div class="b" id="b2"><div class="f" id="f2"></div>x</div>
+<div class="b" dir="rtl"><div class="f" id="r2"></div>x</div>
+<div class="b" id="b3"><div class="g" id="g3"></div><span id="t3">x</span></div>
+<div class="b" dir="rtl"><div class="g" id="rg3"></div><span id="rt3">x</span></div>
+<div class="b" id="b4" style="text-align: end"><span id="s4">abc</span></div>
+<div class="b" style="text-align: end"><span id="r4">abc</span></div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function x(id) { var e = document.getElementById(id), p = e.closest('.b'); return Math.round(e.getBoundingClientRect().left - p.getBoundingClientRect().left); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    document.getElementById('b1').dir = 'rtl';
+    ok('text in a block given dir=rtl starts at the right', x('s1'), x('r1'));
+    document.getElementById('b2').setAttribute('dir', 'rtl');
+    ok('a float to inline-start goes to the right', x('f2'), x('r2'));
+    document.getElementById('b3').style.direction = 'rtl';
+    ok('a float left stays left', x('g3'), x('rg3'));
+    ok('and the text beside it goes right', x('t3'), x('rt3'));
+    document.getElementById('b1').dir = 'ltr';
+    ok('given ltr again it starts at the left', x('s1'), 0);
+    ok('text-align end with no direction ends at the right', x('s4'), x('r4'));
+    document.getElementById('b4').dir = 'rtl';
+    ok('given rtl, end is the left', x('s4'), 0);
+    document.title = out.join('\n');
+    out.forEach(function (l) { console.log('dir-restyle: ' + l); });
+    console.log('dir-restyle: done');
+  }, 100);
+});
+</script>
+</body></html>
