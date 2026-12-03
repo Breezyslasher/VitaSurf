@@ -1,0 +1,233 @@
+diff --git a/quickjs.c b/quickjs.c
+index d9b64f0..28af22b 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -288,6 +288,13 @@ struct JSRuntime {
+         JSAtomStruct *p;
+         JSAtom atom;
+     } atom_index_cache[128];
++    /* VitaSurf: the atoms of the names the parser read lately, by their
++       text, each holding a reference (parse_ident) */
++    struct {
++        uint8_t len;
++        char str[15];
++        JSAtom atom;
++    } ident_cache[1024];
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+     int class_count;    /* size of class_array */
+@@ -2510,6 +2517,12 @@ void JS_FreeRuntime(JSRuntime *rt)
+     for(i = 0; i < rt->tostring_count; i++)
+         JS_FreeAtomRT(rt, rt->tostring_val[i]);
+     rt->tostring_count = 0;
++    for(i = 0; i < countof(rt->ident_cache); i++) {
++        if (rt->ident_cache[i].len) {
++            JS_FreeAtomRT(rt, rt->ident_cache[i].atom);
++            rt->ident_cache[i].len = 0;
++        }
++    }
+ 
+     list_for_each_safe(el, el1, &rt->job_list) {
+         JSJobEntry *e = list_entry(el, JSJobEntry, link);
+@@ -23569,13 +23582,38 @@ static JSAtom parse_ident(JSParseState *s, const uint8_t **pp,
+      */
+     if (!is_private && !*pident_has_escape && c < 0x80 && p[-1] == c) {
+         const uint8_t *q = p;
++        uint32_t h = c;
+ 
+         while ((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
+                (*q >= '0' && *q <= '9') || *q == '_' || *q == '$')
+-            q++;
++            h = (h << 5) + h + *q++;
+         if (*q != '\\' && *q < 0x80) {
++            JSRuntime *rt = s->ctx->rt;
++            size_t len = q - (p - 1);
++
+             *pp = q;
+-            return JS_NewAtomLen(s->ctx, (const char *)(p - 1), q - (p - 1));
++            if (len > sizeof(rt->ident_cache[0].str))
++                return JS_NewAtomLen(s->ctx, (const char *)(p - 1), len);
++            /*
++             * A name read lately is found by its text in a small table
++             * (VitaSurf), not hashed and looked for in the atom table
++             * again: a script uses its few short names over and over,
++             * and finding them was a tenth of compiling. Each entry
++             * holds its atom, so the text always names that atom.
++             */
++            h = (h ^ (h >> 8) ^ (h >> 16)) & (countof(rt->ident_cache) - 1);
++            if (rt->ident_cache[h].len == len &&
++                !memcmp(rt->ident_cache[h].str, p - 1, len))
++                return JS_DupAtom(s->ctx, rt->ident_cache[h].atom);
++            atom = JS_NewAtomLen(s->ctx, (const char *)(p - 1), len);
++            if (atom != JS_ATOM_NULL) {
++                if (rt->ident_cache[h].len)
++                    JS_FreeAtom(s->ctx, rt->ident_cache[h].atom);
++                rt->ident_cache[h].len = len;
++                memcpy(rt->ident_cache[h].str, p - 1, len);
++                rt->ident_cache[h].atom = JS_DupAtom(s->ctx, atom);
++            }
++            return atom;
+         }
+     }
+     buf = ident_buf;
+@@ -23843,6 +23881,26 @@ static __exception int next_token(JSParseState *s)
+             JSValue ret;
+             const uint8_t *p1;
+             int flags;
++
++            /* a decimal integer of up to nine digits, most numbers in a
++               script, made at once (VitaSurf): what js_atof gives it,
++               where its general reading cost some 580 instructions.
++               Anything after it that could carry the number on, or make
++               it an error, goes the general way. */
++            if (*p >= '0' && *p <= '9' && (*p != '0' || !is_digit(p[1]))) {
++                const uint8_t *q = p;
++                uint32_t v = 0;
++
++                while (is_digit(*q) && q - p < 9)
++                    v = v * 10 + (*q++ - '0');
++                if (!is_digit(*q) && *q != '.' && *q < 0x80 &&
++                    !lre_js_is_ident_next(*q)) {
++                    p = q;
++                    s->token.val = TOK_NUMBER;
++                    s->token.u.num.val = js_int32(v);
++                    break;
++                }
++            }
+             flags = ATOD_ACCEPT_BIN_OCT | ATOD_ACCEPT_LEGACY_OCTAL |
+                 ATOD_ACCEPT_UNDERSCORES | ATOD_ACCEPT_SUFFIX;
+             ret = js_atof(s->ctx, (const char *)p, (const char **)&p, 0,
+@@ -36093,7 +36151,7 @@ typedef struct CodeContext {
+ #define M3(op1, op2, op3)       ((uint32_t)(op1) | ((uint32_t)(op2) << 8) | ((uint32_t)(op3) << 16))
+ #define M4(op1, op2, op3, op4)  ((uint32_t)(op1) | ((uint32_t)(op2) << 8) | ((uint32_t)(op3) << 16) | ((uint32_t)(op4) << 24))
+ 
+-static bool code_match(CodeContext *s, int pos, ...)
++static bool code_match_all(CodeContext *s, int pos, ...)
+ {
+     const uint8_t *tab = s->bc_buf;
+     int op, len, op1, line_num, col_num, pos_next;
+@@ -36220,6 +36278,37 @@ static bool code_match(CodeContext *s, int pos, ...)
+     return ret;
+ }
+ 
++/*
++ * Whether the first opcode at pos, past any source positions, can be
++ * op1, which may name several (VitaSurf): what code_match_all looks at
++ * before anything else, and where nearly every try at a pattern stops.
++ * The peephole passes try dozens of patterns at each instruction, each a
++ * variadic call that set up its argument list to read one opcode.
++ */
++static inline bool code_match_first(const CodeContext *s, int pos, int op1)
++{
++    int op;
++
++    for (;;) {
++        if (pos >= s->bc_len)
++            return false;
++        op = s->bc_buf[pos];
++        if (op != OP_source_loc)
++            break;
++        pos += opcode_info[OP_source_loc].size;
++    }
++    if (op == op1)
++        return true;
++    if (op1 == (uint8_t)op1 || !op)
++        return false;
++    return op == (uint8_t)op1 || op == (uint8_t)(op1 >> 8) ||
++        op == (uint8_t)(op1 >> 16) || op == (uint8_t)(op1 >> 24);
++}
++
++#define code_match(s, pos, op1, ...) \
++    (code_match_first((s), (pos), (op1)) && \
++     code_match_all((s), (pos), (op1), __VA_ARGS__))
++
+ static void instantiate_hoisted_definitions(JSContext *ctx, JSFunctionDef *s, DynBuf *bc)
+ {
+     int i, idx, label_next = -1;
+@@ -39179,9 +39268,12 @@ static int js_lazy_use(JSContext *ctx, JSLazySet *out, JSFunctionDef *d,
+ }
+ 
+ /* the names d and the functions in it use that d does not declare,
+-   each name once however often it is used */
++   each name once however often it is used; with consume, d and the
++   functions in it are about to be freed, and the atoms their code holds
++   are given back on the way, with their code emptied (VitaSurf): the
++   walk to free them had been a second one over the same code */
+ static int js_lazy_free_names(JSContext *ctx, JSFunctionDef *d,
+-                              JSLazySet *out)
++                              JSLazySet *out, bool consume)
+ {
+     const uint8_t *bc = d->byte_code.buf;
+     int pos = 0, len = d->byte_code.size, op, i, r;
+@@ -39196,11 +39288,21 @@ static int js_lazy_free_names(JSContext *ctx, JSFunctionDef *d,
+        lookups, as js_create_function would */
+     js_relink_scopes(d);
+     d->chains_final = true;
++    /* only the parser's own opcodes are read here */
++    consume = consume && !d->use_short_opcodes;
+     while (pos < len) {
+         int scope_pos;
+         uint32_t key;
++        const JSOpCode *oi;
+ 
+         op = bc[pos];
++        oi = &opcode_info[op];
++        if (oi->fmt < OP_FMT_atom || oi->fmt > OP_FMT_atom_label_u16) {
++            pos += oi->size;
++            continue;
++        }
++        if (pos + 5 > len)
++            break; /* cut short by a failed allocation */
+         switch (op) {
+         case OP_scope_get_var_undef:
+         case OP_scope_get_var:
+@@ -39229,11 +39331,15 @@ static int js_lazy_free_names(JSContext *ctx, JSFunctionDef *d,
+             seen[(key ^ (key >> 7)) & 63] = key;
+             if (js_lazy_use(ctx, out, d, get_u32(bc + pos + 1),
+                             get_u16(bc + pos + scope_pos), is_private))
+-                return -1;
++                goto fail;
+             break;
+         }
+-        pos += opcode_info[op].size;
++        if (consume)
++            JS_FreeAtom(ctx, get_u32(bc + pos + 1));
++        pos += oi->size;
+     }
++    if (consume)
++        d->byte_code.size = 0;
+     list_for_each(el, &d->child_list) {
+         JSFunctionDef *c = list_entry(el, JSFunctionDef, link);
+         if (c->is_lazy) {
+@@ -39247,7 +39353,7 @@ static int js_lazy_free_names(JSContext *ctx, JSFunctionDef *d,
+             JSLazySet tmp;
+ 
+             memset(&tmp, 0, sizeof(tmp));
+-            r = js_lazy_free_names(ctx, c, &tmp);
++            r = js_lazy_free_names(ctx, c, &tmp, consume);
+             for (i = 0; i < tmp.count && !r; i++) {
+                 r = js_lazy_use(ctx, out, d, tmp.names[i],
+                                 c->parent_scope_level, tmp.priv[i]);
+@@ -39258,6 +39364,13 @@ static int js_lazy_free_names(JSContext *ctx, JSFunctionDef *d,
+         }
+     }
+     return 0;
++ fail:
++    if (consume) {
++        /* what was not given back yet goes with the code as before */
++        free_bytecode_atoms(ctx->rt, bc + pos, len - pos, false);
++        d->byte_code.size = 0;
++    }
++    return -1;
+ }
+ 
+ /* fd's names from a set, which is left empty */
+@@ -39496,7 +39609,7 @@ static int js_lazy_collapse(JSParseState *s, JSFunctionDef *fd)
+ 
+     /* with any its body's skip found */
+     js_lazy_set_take(fd, &set);
+-    r = js_lazy_free_names(ctx, fd, &set);
++    r = js_lazy_free_names(ctx, fd, &set, true);
+     js_lazy_set_give(ctx, fd, &set);
+     if (r)
+         return -1;
