@@ -12,10 +12,11 @@ run at once and held the main loop as /next's fetches began.
 
 The next page is given a runtime of its own (VitaSurf, heap_for_page in
 vita/js/qjs.c): the log says "a new page gets a runtime of its own" as
-/next makes its realm, the collection of /big walks only what /big left,
-and once /big's thread has gone "freed the runtime the last pages had".
-One runtime had served the window, and that collection walked the next
-page's objects too, 1 to 3 s each on the Vita.
+/next makes its realm, and once /big's thread has gone "freed the
+runtime the last pages had", one walk of what /big left. One runtime had
+served the window, and the collection after a close walked the next
+page's objects too, 1 to 3 s each on the Vita; a retired runtime is not
+collected before it is freed, which had walked the same twice.
 
 /full fills the runtime to its memory limit, as a page that runs out of
 memory does. Open it, then /next: there must be no crash. A context

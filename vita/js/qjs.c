@@ -5746,12 +5746,410 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 	return ret_or_abort(ctx, JS_UNDEFINED);
 }
 
-static JSValue node_get_inner_html(JSContext *ctx, JSValueConst this_val)
+/*
+ * The HTML fragment serialisation algorithm, in C (VitaSurf): innerHTML
+ * and outerHTML had been written out by the prelude, a node at a time
+ * through childNodes and an Attr object for every attribute, each text
+ * escaped by three regular expressions; MediaWiki's code and an
+ * analytics script on eBay read the markup of large subtrees, 10 s in
+ * one of Wikipedia's timers in build 826's log. A template's contents
+ * are its content fragment's, which the prelude keeps on its wrapper
+ * (__content). Shadow roots are written out only by getHTML(), which
+ * the prelude still does.
+ */
+struct ser_buf {
+	char *p;
+	size_t len, size;
+	bool failed;
+};
+
+static void ser_put(struct ser_buf *b, const char *s, size_t n)
+{
+	if (b->failed || n == 0)
+		return;
+	if (b->len + n > b->size) {
+		size_t ns = b->size ? b->size * 2 : 1024;
+		char *np;
+
+		while (ns < b->len + n)
+			ns *= 2;
+		np = realloc(b->p, ns);
+		if (np == NULL) {
+			b->failed = true;
+			return;
+		}
+		b->p = np;
+		b->size = ns;
+	}
+	memcpy(b->p + b->len, s, n);
+	b->len += n;
+}
+
+#define SER_LIT(b, s) ser_put((b), (s), sizeof(s) - 1)
+
+/* text escaped as the standard has it: & and no-break space always, <
+   and > in text, " in an attribute value (and < and > there too, as
+   Chrome writes them since the standard's 2025 change) */
+static void ser_escape(struct ser_buf *b, dom_string *d, bool attr)
+{
+	const char *p, *run;
+	size_t n, i;
+
+	if (d == NULL)
+		return;
+	p = dom_string_data(d);
+	n = dom_string_byte_length(d);
+	run = p;
+	for (i = 0; i < n; i++) {
+		const char *rep = NULL;
+		size_t skip = 1;
+		unsigned char c = (unsigned char)p[i];
+
+		if (c == '&')
+			rep = "&amp;";
+		else if (c == '<')
+			rep = "&lt;";
+		else if (c == '>')
+			rep = "&gt;";
+		else if (c == '"' && attr)
+			rep = "&quot;";
+		else if (c == 0xc2 && i + 1 < n &&
+			 (unsigned char)p[i + 1] == 0xa0) {
+			rep = "&nbsp;";
+			skip = 2;
+		}
+		if (rep != NULL) {
+			ser_put(b, run, (size_t)(p + i - run));
+			ser_put(b, rep, strlen(rep));
+			i += skip - 1;
+			run = p + i + 1;
+		}
+	}
+	ser_put(b, run, (size_t)(p + n - run));
+}
+
+static const char ser_html_ns[] = "http://www.w3.org/1999/xhtml";
+
+/* an element the standard treats as HTML here: in its namespace, or
+   made by createElement, which gives none in this libdom */
+static bool ser_is_html(dom_string *ns)
+{
+	return ns == NULL ||
+		dom_string_is(ns, ser_html_ns, sizeof(ser_html_ns) - 1);
+}
+
+static bool ser_name_in(const char *name, const char *const *list)
+{
+	for (; *list != NULL; list++)
+		if (strcmp(name, *list) == 0)
+			return true;
+	return false;
+}
+
+static const char *const ser_void[] = { "area", "base", "basefont",
+	"bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
+	"keygen", "link", "meta", "param", "source", "track", "wbr", NULL };
+static const char *const ser_raw[] = { "style", "script", "xmp",
+	"iframe", "noembed", "noframes", "plaintext", "noscript", NULL };
+
+static bool ser_children(JSContext *ctx, struct ser_buf *b,
+			 struct dom_node *parent, bool raw, int depth);
+
+/* an attribute's serialised name, as the standard derives it */
+static void ser_attr_name(struct ser_buf *b, struct dom_node *a)
+{
+	static const char xml_ns[] = "http://www.w3.org/XML/1998/namespace";
+	static const char xmlns_ns[] = "http://www.w3.org/2000/xmlns/";
+	static const char xlink_ns[] = "http://www.w3.org/1999/xlink";
+	dom_string *ns = NULL, *local = NULL, *name = NULL;
+
+	dom_node_get_namespace(a, &ns);
+	if (ns == NULL) {
+		dom_node_get_node_name(a, &name);
+	} else {
+		dom_node_get_local_name(a, &local);
+		if (dom_string_is(ns, xml_ns, sizeof(xml_ns) - 1)) {
+			SER_LIT(b, "xml:");
+		} else if (dom_string_is(ns, xmlns_ns, sizeof(xmlns_ns) - 1)) {
+			if (!(local != NULL && dom_string_is(local, "xmlns", 5)))
+				SER_LIT(b, "xmlns:");
+		} else if (dom_string_is(ns, xlink_ns, sizeof(xlink_ns) - 1)) {
+			SER_LIT(b, "xlink:");
+		} else {
+			dom_node_get_node_name(a, &name);
+		}
+	}
+	if (name != NULL) {
+		ser_put(b, dom_string_data(name), dom_string_byte_length(name));
+	} else if (local != NULL) {
+		ser_put(b, dom_string_data(local), dom_string_byte_length(local));
+	}
+	if (name != NULL) dom_string_unref(name);
+	if (local != NULL) dom_string_unref(local);
+	if (ns != NULL) dom_string_unref(ns);
+}
+
+/* the node a template's contents are in: its content fragment, once the
+   prelude has made one, else the template itself */
+static struct dom_node *ser_template_content(JSContext *ctx,
+					     struct dom_node *el)
+{
+	JSValue w = wrap_node(ctx, el), f = JS_UNDEFINED;
+	struct dom_node *n = NULL;
+	JSPropertyDescriptor desc;
+	JSAtom at;
+	int has;
+
+	if (!JS_IsObject(w)) {
+		JS_FreeValue(ctx, w);
+		return NULL;
+	}
+	at = JS_NewAtom(ctx, "__content");
+	has = JS_GetOwnProperty(ctx, &desc, w, at);
+	JS_FreeAtom(ctx, at);
+	if (has > 0) {
+		f = desc.value;
+		JS_FreeValue(ctx, desc.getter);
+		JS_FreeValue(ctx, desc.setter);
+		if (JS_IsObject(f))
+			n = this_node(ctx, f);
+		JS_FreeValue(ctx, f);
+	} else if (has < 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	}
+	JS_FreeValue(ctx, w);
+	return n;
+}
+
+/* one node, the element's tags with its contents between */
+static bool ser_node(JSContext *ctx, struct ser_buf *b, struct dom_node *n,
+		     bool raw, int depth)
+{
+	dom_node_type type;
+
+	if (depth > 1500 || dom_node_get_node_type(n, &type) != DOM_NO_ERR)
+		return false;
+	switch (type) {
+	case DOM_TEXT_NODE:
+	case DOM_CDATA_SECTION_NODE: {
+		dom_string *d = NULL;
+
+		dom_characterdata_get_data((struct dom_characterdata *)n, &d);
+		if (raw) {
+			if (d != NULL)
+				ser_put(b, dom_string_data(d),
+					dom_string_byte_length(d));
+		} else {
+			ser_escape(b, d, false);
+		}
+		if (d != NULL) dom_string_unref(d);
+		return true;
+	}
+	case DOM_COMMENT_NODE: {
+		dom_string *d = NULL;
+
+		dom_characterdata_get_data((struct dom_characterdata *)n, &d);
+		SER_LIT(b, "<!--");
+		if (d != NULL)
+			ser_put(b, dom_string_data(d), dom_string_byte_length(d));
+		SER_LIT(b, "-->");
+		if (d != NULL) dom_string_unref(d);
+		return true;
+	}
+	case DOM_PROCESSING_INSTRUCTION_NODE: {
+		dom_string *t = NULL, *d = NULL;
+
+		dom_node_get_node_name(n, &t);
+		dom_node_get_node_value(n, &d);
+		SER_LIT(b, "<?");
+		if (t != NULL)
+			ser_put(b, dom_string_data(t), dom_string_byte_length(t));
+		SER_LIT(b, " ");
+		if (d != NULL)
+			ser_put(b, dom_string_data(d), dom_string_byte_length(d));
+		SER_LIT(b, ">");
+		if (t != NULL) dom_string_unref(t);
+		if (d != NULL) dom_string_unref(d);
+		return true;
+	}
+	case DOM_DOCUMENT_TYPE_NODE: {
+		dom_string *t = NULL;
+
+		dom_node_get_node_name(n, &t);
+		SER_LIT(b, "<!DOCTYPE ");
+		if (t != NULL)
+			ser_put(b, dom_string_data(t), dom_string_byte_length(t));
+		SER_LIT(b, ">");
+		if (t != NULL) dom_string_unref(t);
+		return true;
+	}
+	case DOM_ELEMENT_NODE:
+		break;
+	default:
+		/* a document or fragment: its children */
+		return ser_children(ctx, b, n, false, depth + 1);
+	}
+	{
+		dom_string *ns = NULL, *local = NULL, *qname = NULL;
+		struct dom_namednodemap *map = NULL;
+		char name[64];
+		bool html, ok = true, is_void = false, is_raw = false;
+		bool is_template = false;
+		uint32_t len = 0, i;
+		const char *tag;
+		size_t tag_len, k;
+
+		dom_node_get_namespace(n, &ns);
+		html = ser_is_html(ns);
+		if (html || dom_string_is(ns, "http://www.w3.org/2000/svg", 26) ||
+		    dom_string_is(ns, "http://www.w3.org/1998/Math/MathML", 34))
+			dom_node_get_local_name(n, &qname);
+		else
+			dom_node_get_node_name(n, &qname);
+		if (qname == NULL) {
+			if (ns != NULL) dom_string_unref(ns);
+			return false;
+		}
+		tag = dom_string_data(qname);
+		tag_len = dom_string_byte_length(qname);
+		/* an HTML name in lower case, as the parser gives it */
+		name[0] = '\0';
+		if (html && tag_len < sizeof(name)) {
+			for (k = 0; k < tag_len; k++) {
+				char c = tag[k];
+				name[k] = (c >= 'A' && c <= 'Z') ?
+					(char)(c + 32) : c;
+			}
+			name[tag_len] = '\0';
+			tag = name;
+			is_void = ser_name_in(name, ser_void);
+			is_raw = ser_name_in(name, ser_raw);
+			is_template = strcmp(name, "template") == 0;
+		}
+		SER_LIT(b, "<");
+		ser_put(b, tag, tag_len);
+		if (dom_node_get_attributes(n, &map) == DOM_NO_ERR &&
+		    map != NULL) {
+			dom_namednodemap_get_length(map, &len);
+			for (i = 0; i < len; i++) {
+				struct dom_node *a = NULL;
+				dom_string *v = NULL;
+
+				if (dom_namednodemap_item(map, i, &a) !=
+				    DOM_NO_ERR || a == NULL)
+					continue;
+				SER_LIT(b, " ");
+				ser_attr_name(b, a);
+				SER_LIT(b, "=\"");
+				dom_node_get_node_value(a, &v);
+				ser_escape(b, v, true);
+				SER_LIT(b, "\"");
+				if (v != NULL) dom_string_unref(v);
+				dom_node_unref(a);
+			}
+			dom_namednodemap_unref(map);
+		}
+		SER_LIT(b, ">");
+		if (!is_void) {
+			struct dom_node *c = is_template ?
+				ser_template_content(ctx, n) : NULL;
+
+			ok = ser_children(ctx, b, c != NULL ? c : n, is_raw,
+					  depth + 1);
+			SER_LIT(b, "</");
+			ser_put(b, tag, tag_len);
+			SER_LIT(b, ">");
+		}
+		dom_string_unref(qname);
+		if (ns != NULL) dom_string_unref(ns);
+		return ok;
+	}
+}
+
+static bool ser_children(JSContext *ctx, struct ser_buf *b,
+			 struct dom_node *parent, bool raw, int depth)
+{
+	struct dom_node *c = NULL, *next;
+	bool ok = true;
+
+	if (dom_node_get_first_child(parent, &c) != DOM_NO_ERR)
+		return false;
+	while (c != NULL && ok) {
+		ok = ser_node(ctx, b, c, raw, depth);
+		next = NULL;
+		dom_node_get_next_sibling(c, &next);
+		dom_node_unref(c);
+		c = next;
+	}
+	if (c != NULL)
+		dom_node_unref(c);
+	return ok && !b->failed;
+}
+
+/*
+ * __vitaSerialize(node, outer): the node's markup, or its children's,
+ * as innerHTML and outerHTML give it; undefined where this cannot (a
+ * tree too deep, or no memory), for the prelude's own serialiser.
+ */
+static JSValue win_vita_serialize(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
 {
 	C_WHERE;
-	/* Serialising the DOM back to HTML is not implemented; report empty. */
+	struct dom_node *node;
+	struct ser_buf b = { NULL, 0, 0, false };
+	bool ok, outer;
+	JSValue r;
+
 	(void)this_val;
-	return JS_NewString(ctx, "");
+	if (argc < 1 || !JS_IsObject(argv[0]))
+		return JS_UNDEFINED;
+	node = this_node(ctx, argv[0]);
+	if (node == NULL)
+		return JS_UNDEFINED;
+	outer = argc > 1 && JS_ToBool(ctx, argv[1]);
+	if (outer) {
+		ok = ser_node(ctx, &b, node, false, 0);
+	} else {
+		bool raw = false;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			dom_string *ns = NULL, *local = NULL;
+			char name[16];
+
+			dom_node_get_namespace(node, &ns);
+			if (ser_is_html(ns)) {
+				dom_node_get_local_name(node, &local);
+				if (name_copy(local, name, sizeof(name), false)) {
+					size_t k;
+
+					for (k = 0; name[k]; k++)
+						if (name[k] >= 'A' && name[k] <= 'Z')
+							name[k] += 32;
+					raw = ser_name_in(name, ser_raw);
+				}
+				if (local != NULL) dom_string_unref(local);
+			}
+			if (ns != NULL) dom_string_unref(ns);
+		}
+		ok = ser_children(ctx, &b, node, raw, 0);
+	}
+	if (!ok || b.failed) {
+		free(b.p);
+		return JS_UNDEFINED;
+	}
+	r = JS_NewStringLen(ctx, b.p != NULL ? b.p : "", b.len);
+	free(b.p);
+	return r;
+}
+
+static JSValue node_get_inner_html(JSContext *ctx, JSValueConst this_val)
+{
+	JSValueConst arg[1];
+
+	arg[0] = this_val;
+	return win_vita_serialize(ctx, JS_UNDEFINED, 1, arg);
 }
 
 /* --- addEventListener --- */
@@ -20916,6 +21314,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaOffset",
 			  JS_NewCFunction(ctx, win_vita_offset,
 					  "__vitaOffset", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaSerialize",
+			  JS_NewCFunction(ctx, win_vita_serialize,
+					  "__vitaSerialize", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCurrentSrc",
 			  JS_NewCFunction(ctx, win_vita_current_src,
 					  "__vitaCurrentSrc", 1));
@@ -21978,6 +22379,31 @@ static void heap_retired_squeeze(jsheap *except)
 	}
 }
 
+/*
+ * Whether a window whose pages have realms in this runtime is loading
+ * (VitaSurf): a page being left has its frames closed at the next one's
+ * commit, before the next has a realm to be counted as loading, and
+ * their collection had then walked the page still on screen at once,
+ * 400 to 640 ms each time in build 826's log.
+ */
+static bool heap_window_loading(jsheap *heap)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		struct browser_window *bw = t->win;
+
+		/* a closed thread's window may be gone */
+		if (t->heap != heap || t->closed || bw == NULL)
+			continue;
+		while (bw->parent != NULL)
+			bw = bw->parent;
+		if (bw->loading_content != NULL)
+			return true;
+	}
+	return false;
+}
+
 static void heap_collect_cb(void *p)
 {
 	jsheap *heap = p;
@@ -21985,6 +22411,16 @@ static void heap_collect_cb(void *p)
 	unsigned int before = runtime_kb(heap->rt), ms;
 	uint32_t runs = 0;
 	uint64_t gc_ns = 0;
+
+	/*
+	 * A retired runtime is freed whole once its last thread goes,
+	 * which walks what it holds once; collecting it first walked the
+	 * same twice, 6.9 s of frees after 40 s of collections in build
+	 * 826's log (VitaSurf). Only a heap short of room collects it.
+	 */
+	if (heap->retired && vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		return;
+	}
 
 	JS_GetGCStats(heap->rt, &runs, &gc_ns);
 	if (runs != heap->closed_gc_runs) {
@@ -21996,7 +22432,8 @@ static void heap_collect_cb(void *p)
 		return;
 	}
 	if (t0 - heap->closed_at < HEAP_COLLECT_WAIT_MS &&
-	    (heap->retired ? any_page_loading() : heap_page_loading(heap))) {
+	    (heap->retired ? any_page_loading() :
+	     (heap_page_loading(heap) || heap_window_loading(heap)))) {
 		guit->misc->schedule(250, heap_collect_cb, heap);
 		return;
 	}

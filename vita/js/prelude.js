@@ -9162,10 +9162,11 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
  */
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'innerHTML');
- var VOID=' area base br col embed hr img input link meta param source track wbr ';
- var RAW=' script style textarea title ';
- function esc(t){return String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
- function escAttr(t){return String(t).replace(/&/g,'&amp;').replace(/"/g,'&quot;');}
+ var VOID=' area base basefont bgsound br col embed frame hr img input keygen link meta param source track wbr ';
+ /* the standard's list: a textarea's or title's text is escaped */
+ var RAW=' style script xmp iframe noembed noframes plaintext noscript ';
+ function esc(t){return String(t).replace(/&/g,'&amp;').replace(/\u00a0/g,'&nbsp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+ function escAttr(t){return String(t).replace(/&/g,'&amp;').replace(/\u00a0/g,'&nbsp;').replace(/"/g,'&quot;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
  function inner(n){
   if(n.nodeType===1){
    var tag=String(n.tagName||'').toLowerCase();
@@ -9202,10 +9203,13 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
   * were moved into the content fragment, so serialising the element
   * gave the empty string and assigning to it left the content alone. */
  function isTemplate(n){return n&&n.tagName==='TEMPLATE';}
+ /* written out in C (__vitaSerialize, qjs.c), which gives undefined
+    only where it cannot, a tree too deep or no memory */
+ var SER=NV.__vitaSerialize;
  Object.defineProperty(P,'innerHTML',{configurable:true,
   get:function(){
-   if(isTemplate(this))return inner(this.content);
-   var v=(d&&d.get)?d.get.call(this):'';return v?v:inner(this);},
+   var n=isTemplate(this)?this.content:this,v=SER(n,false);
+   return v!==undefined?v:inner(n);},
   set:function(v){
    if(isTemplate(this)&&
       Object.prototype.hasOwnProperty.call(this,'__content')){
@@ -9216,7 +9220,7 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
     return;}
    if(d&&d.set)d.set.call(this,v);}});
  Object.defineProperty(P,'outerHTML',{configurable:true,
-  get:function(){return ser(this);},
+  get:function(){var v=SER(this,true);return v!==undefined?v:ser(this);},
   set:function(h){
    var p=this.parentNode;
    if(p===null||p===undefined)throw new DOMException(

@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!--
+  Reading the markup of a large subtree (VitaSurf, __vitaSerialize in
+  qjs.c): a list of 2000 items, each with a link, attributes and text,
+  read with innerHTML and outerHTML twenty times. The log says how long.
+  MediaWiki's code and an analytics script on eBay read subtrees so.
+-->
+<html><head><meta charset="utf-8"><title>innerHTML reads</title></head>
+<body><ul id="l"></ul>
+<script>
+var l = document.getElementById('l'), h = '';
+for (var i = 0; i < 2000; i++) h += '<li class="item i' + i + '" data-id="' + i + '"><a href="/p/' + i + '?a=1&amp;b=2" title="Item &quot;' + i + '&quot;">Item ' + i + ' &amp; more</a> <span>text&nbsp;' + i + '</span></li>';
+l.innerHTML = h;
+var t0 = performance.now(), n = 0;
+for (var k = 0; k < 10; k++) { n += l.innerHTML.length; n += l.outerHTML.length; }
+console.log('inner-html-read: ' + n + ' characters in ' + Math.round(performance.now() - t0) + ' ms');
+</script></body></html>
