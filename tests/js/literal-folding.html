@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!--
+  Arithmetic on integer literals is done as the script is compiled
+  (VitaSurf, js_fold_binary and js_fold_unary in quickjs.c, patch 0544):
+  ^ | & << >> >>> + - * on two integer literals, and - ~ + ! on one, where
+  the result is the int32 the operation gives; -0, a sum or product past
+  int32, an unsigned shift past it, division and modulo are left to run.
+  Obfuscated scripts write every index and constant as such a chain, and
+  Cloudflare's challenge on Fandom ran one response handler for 11 s in
+  build 826's log. A page must not be able to tell. Each answer must be
+  the one Node gives, which is written here; each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Literal folding</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function add(name, f) { var v; try { v = f(); v = Object.is(v, -0) ? '-0' : typeof v + ':' + String(v); } catch (e) { v = 'E:' + e.name; } out.push([name, v]); }
+  add('xor chain', function () { return 30442^(21764^(61468|0)+(28002^28010)); });
+  add('nested xor', function () { return 39485^(17178^(53548^(23132^21079))); });
+  add('not of a negative', function () { return 6637^(~-456); });
+  add('booleans from !0 and !1', function () { return [!0, !1, !!0, !-1].join(); });
+  add('negative zero stays', function () { return -0; });
+  add('zero times a negative', function () { return 0 * -5; });
+  add('product past int32', function () { return 65536 * 65536; });
+  add('sum past int32', function () { return 2147483647 + 1; });
+  add('difference past int32', function () { return -2147483647 - 2; });
+  add('negating the least int32', function () { return -(-2147483648); });
+  add('unsigned shift past int32', function () { return -1 >>> 0; });
+  add('unsigned shift in range', function () { return -1 >>> 1; });
+  add('shifts by more than 31', function () { return [1 << 33, -16 >> 34, 255 >>> 36].join(); });
+  add('left shift into the sign', function () { return 1 << 31; });
+  add('division is not folded', function () { return 7 / 2; });
+  add('modulo', function () { return [7 % 3, -7 % 3, 7 % -3, 0 % 5, -4 % 2].join(); });
+  add('precedence', function () { return 1 + 2 * 3 ^ 4 & 5 | 6 << 1; });
+  add('unary plus and minus', function () { return [+5, -5, - -5, +-5, ~~7, -~3].join(); });
+  add('a literal and a variable', function () { var x = 5; return (3 ^ x) + (x ^ 3) + (1 + 2 + x); });
+  add('comma expressions', function () { return (1, 2) ^ 3; });
+  add('strings stay strings', function () { return '1' + 2 + 3; });
+  add('hex and floats', function () { return [0xff ^ 0x0f, 1e3 | 0, 0.5 + 1, 2.5 * 2].join(); });
+  add('in a property key', function () { var a = [10, 20, 30]; return a[3 ^ 1] + a[1 + 1 - 2]; });
+  add('typeof and void', function () { return typeof -1 + typeof !0 + void 0; });
+  add('exponent forbidden after unary', function () { return eval('try { eval("-2 ** 2"); "no error" } catch (e) { e.name }'); });
+  add('exponent with parentheses', function () { return (-2) ** 2; });
+  return out;
+}
+var WANT = {
+"xor chain": "number:54218",
+"nested xor": "number:0",
+"not of a negative": "number:6186",
+"booleans from !0 and !1": "string:true,false,false,false",
+"negative zero stays": "-0",
+"zero times a negative": "-0",
+"product past int32": "number:4294967296",
+"sum past int32": "number:2147483648",
+"difference past int32": "number:-2147483649",
+"negating the least int32": "number:2147483648",
+"unsigned shift past int32": "number:4294967295",
+"unsigned shift in range": "number:2147483647",
+"shifts by more than 31": "string:2,-4,15",
+"left shift into the sign": "number:-2147483648",
+"division is not folded": "number:3.5",
+"modulo": "string:1,-1,1,0,0",
+"precedence": "number:15",
+"unary plus and minus": "string:5,-5,5,-5,7,4",
+"a literal and a variable": "number:20",
+"comma expressions": "number:1",
+"strings stay strings": "string:123",
+"hex and floats": "string:240,1000,1.5,5",
+"in a property key": "number:40",
+"typeof and void": "string:numberbooleanundefined",
+"exponent forbidden after unary": "string:SyntaxError",
+"exponent with parentheses": "number:4"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('literal-folding: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('literal-folding: done');
+</script>
+</body></html>

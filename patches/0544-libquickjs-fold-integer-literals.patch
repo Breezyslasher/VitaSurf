@@ -1,0 +1,148 @@
+diff --git a/quickjs.c b/quickjs.c
+index 6f48f47..d9b64f0 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -29388,9 +29388,110 @@ static __exception int js_parse_delete(JSParseState *s)
+ }
+ 
+ /* allowed parse_flags: PF_POW_ALLOWED, PF_POW_FORBIDDEN */
++/*
++ * Arithmetic on integer literals done as they are compiled (VitaSurf), as
++ * V8's parser does: obfuscated scripts write every index and constant as
++ * a chain of literals, Wr[30442^(21764^(61468|0)+(28002^28...))] and
++ * !0 for true, and each was worked out at every run, more than half the
++ * time of such a line natively. A fold takes only what was just emitted:
++ * the operand's one push_i32, or the left operand's with the operator's
++ * source position and the right's, and only where the result is the
++ * int32 the operation would have given (no -0, no overflow, no
++ * fraction).
++ */
++static bool js_fold_get_i32(JSFunctionDef *fd, int pos, int32_t *pv)
++{
++    if (pos < 0 || pos + 5 > (int)fd->byte_code.size ||
++        fd->byte_code.buf[pos] != OP_push_i32)
++        return false;
++    *pv = (int32_t)get_u32(fd->byte_code.buf + pos + 1);
++    return true;
++}
++
++static void js_fold_put_i32(JSParseState *s, int pos, int32_t v)
++{
++    JSFunctionDef *fd = s->cur_func;
++
++    fd->byte_code.size = pos;
++    emit_op(s, OP_push_i32);
++    emit_u32(s, (uint32_t)v);
++}
++
++/* the unary operator op on the operand emitted from start: folded if it
++   was one integer literal */
++static bool js_fold_unary(JSParseState *s, int start, int op)
++{
++    JSFunctionDef *fd = s->cur_func;
++    int32_t a;
++
++    if (dbuf_error(&fd->byte_code) || (int)fd->byte_code.size != start + 5 ||
++        fd->last_opcode_pos != start || !js_fold_get_i32(fd, start, &a))
++        return false;
++    switch(op) {
++    case '-':
++        if (a == 0 || a == INT32_MIN)
++            return false;
++        js_fold_put_i32(s, start, -a);
++        return true;
++    case '+':
++        return true;
++    case '~':
++        js_fold_put_i32(s, start, ~a);
++        return true;
++    case '!':
++        fd->byte_code.size = start;
++        emit_op(s, a == 0 ? OP_push_true : OP_push_false);
++        return true;
++    }
++    return false;
++}
++
++/* a binary operator over the operands emitted from start: folded if
++   they were two integer literals with the operator's position between */
++static bool js_fold_binary(JSParseState *s, int start, int opcode)
++{
++    JSFunctionDef *fd = s->cur_func;
++    int32_t a, b;
++    int64_t r;
++    uint32_t u;
++
++    if (dbuf_error(&fd->byte_code) || (int)fd->byte_code.size != start + 19 ||
++        fd->last_opcode_pos != start + 14 ||
++        fd->byte_code.buf[start + 5] != OP_source_loc ||
++        !js_fold_get_i32(fd, start, &a) ||
++        !js_fold_get_i32(fd, start + 14, &b))
++        return false;
++    switch(opcode) {
++    case OP_xor: r = a ^ b; break;
++    case OP_and: r = a & b; break;
++    case OP_or:  r = a | b; break;
++    case OP_shl: r = (int32_t)((uint32_t)a << (b & 31)); break;
++    case OP_sar: r = a >> (b & 31); break;
++    case OP_shr:
++        u = (uint32_t)a >> (b & 31);
++        if (u > INT32_MAX)
++            return false;
++        r = u;
++        break;
++    case OP_add: r = (int64_t)a + b; break;
++    case OP_sub: r = (int64_t)a - b; break;
++    case OP_mul:
++        r = (int64_t)a * b;
++        if (r == 0 && (a < 0 || b < 0))
++            return false;   /* -0 */
++        break;
++    default:
++        return false;
++    }
++    if (r < INT32_MIN || r > INT32_MAX)
++        return false;
++    js_fold_put_i32(s, start, (int32_t)r);
++    return true;
++}
++
+ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+ {
+-    int op;
++    int op, start;
+ 
+     switch(s->token.val) {
+     case '+':
+@@ -29401,8 +29502,13 @@ static __exception int js_parse_unary(JSParseState *s, int parse_flags)
+         op = s->token.val;
+         if (next_token(s))
+             return -1;
++        start = s->cur_func->byte_code.size;
+         if (js_parse_unary(s, PF_POW_FORBIDDEN))
+             return -1;
++        if (op != TOK_VOID && js_fold_unary(s, start, op)) {
++            parse_flags = 0;
++            break;
++        }
+         switch(op) {
+         case '-':
+             emit_op(s, OP_neg);
+@@ -29564,6 +29670,7 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+                                             int parse_flags)
+ {
+     int lvl, tl, opcode;
++    int start = s->cur_func->byte_code.size;
+ 
+     if (level == 0)
+         return js_parse_unary(s, PF_POW_ALLOWED);
+@@ -29603,7 +29710,8 @@ static __exception int js_parse_expr_binary(JSParseState *s, int level,
+         emit_source_loc(s);
+         if (js_parse_expr_binary(s, lvl - 1, parse_flags))
+             return -1;
+-        emit_op(s, opcode);
++        if (!js_fold_binary(s, start, opcode))
++            emit_op(s, opcode);
+     }
+ }
+ 
