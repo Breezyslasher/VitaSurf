@@ -1,0 +1,59 @@
+diff --git a/quickjs.c b/quickjs.c
+index 28af22b..5b1ded6 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1451,6 +1451,7 @@ static JSValue js_compile_regexp(JSContext *ctx, JSValueConst pattern,
+ static JSValue js_regexp_constructor_internal(JSContext *ctx, JSValueConst ctor,
+                                               JSValue pattern, JSValue bc);
+ static void gc_decref(JSRuntime *rt);
++static void gc_free_all(JSRuntime *rt);
+ static int JS_NewClass1(JSRuntime *rt, JSClassID class_id,
+                         const JSClassDef *class_def, JSAtom name);
+ static JSValue js_array_push(JSContext *ctx, JSValueConst this_val,
+@@ -2532,7 +2533,9 @@ void JS_FreeRuntime(JSRuntime *rt)
+     }
+     init_list_head(&rt->job_list);
+ 
+-    JS_RunGC(rt);
++    /* every object left is garbage now (see the assert below): free them
++       all without working out which are (VitaSurf) */
++    gc_free_all(rt);
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_LEAKS
+     /* leaking objects */
+@@ -7469,6 +7472,35 @@ static void gc_free_cycles(JSRuntime *rt)
+     init_list_head(&rt->gc_zero_ref_count_list);
+ }
+ 
++/*
++ * Free every GC object of a runtime that is being freed (VitaSurf).
++ * Nothing outside the runtime may hold any of them any more, as
++ * JS_FreeRuntime asserts once the collection is done, so each reference
++ * an object has is from another object, which is just what the counts
++ * are once gc_scan has put back what gc_decref took off the garbage.
++ * The collection's first two walks over every object's children, which
++ * only find that all of them are garbage, are skipped; the third frees
++ * them as it would have. Freeing a closed page's runtime took 47 ms a
++ * megabyte on the Vita in build 829's log, 25 s over its site test.
++ */
++static void gc_free_all(JSRuntime *rt)
++{
++    struct list_head *el;
++    JSGCObjectHeader *p;
++
++    init_list_head(&rt->tmp_obj_list);
++    for (;;) {
++        el = rt->gc_obj_list.next;
++        if (el == &rt->gc_obj_list)
++            break;
++        p = list_entry(el, JSGCObjectHeader, link);
++        p->mark = 1; /* as gc_decref leaves the garbage */
++        list_del(&p->link);
++        list_add_tail(&p->link, &rt->tmp_obj_list);
++    }
++    gc_free_cycles(rt);
++}
++
+ void JS_RunGC(JSRuntime *rt)
+ {
+     uint64_t t0 = js__hrtime_ns();
