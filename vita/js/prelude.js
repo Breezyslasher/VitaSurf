@@ -6750,43 +6750,72 @@ Object.defineProperty(P,'style',{configurable:true,
  * Emotion, which MUI uses, and styled-components in production style a
  * page this way and nothing else: with insertRule doing nothing, those
  * pages had no styles at all. */
+/* the end of a string that begins at i with the quote q: the index past
+   its closing quote, or past the end if it has none; a backslash is
+   looked for only up to the quote, so a sheet of many strings is not
+   read to its end for each */
+function cssStrEnd(t,i,q){
+ var n=t.length,qs=q===34?'"':"'",j,b;
+ for(i++;;){j=t.indexOf(qs,i);if(j<0)return n+1;
+  b=j-i<64?-1:t.slice(i,j).indexOf('\\');
+  if(b<0&&j-i<64)for(var k=i;k<j;k++)if(t.charCodeAt(k)===92){b=k-i;break;}
+  if(b<0)return j+1;
+  i+=b+2;}}
+/* The scanners below jump from one character that matters to the next
+   with a global expression's test() (VitaSurf), where they read every
+   character and cssStrip built its result one character at a time: a
+   page's script reading the cssRules of 1 MB of inline STYLEs spent some
+   8 s of Amazon's load there in build 832's log. */
+var CSS_STRIP=/\/\*|["']/g,CSS_SPLIT=/["'{};]/g,CSS_DECL=/["'()[\]{};]/g;
 function cssStrip(t){
  /* comments out, strings kept */
- var o='',i=0,n=t.length;
- while(i<n){var c=t.charCodeAt(i);
-  if(c===47&&t.charCodeAt(i+1)===42){var e=t.indexOf('*/',i+2);i=e<0?n:e+2;continue;}
-  if(c===34||c===39){var s=i++;while(i<n&&t.charCodeAt(i)!==c){if(t.charCodeAt(i)===92)i++;i++;}
-   o+=t.slice(s,++i);continue;}
-  o+=t.charAt(i++);}
- return o;}
+ if(t.indexOf('/*')<0)return t;
+ var o='',i=0,last=0,n=t.length,re=CSS_STRIP,c,e;
+ re.lastIndex=0;
+ while(re.test(t)){i=re.lastIndex-1;c=t.charCodeAt(i);
+  if(c===42){i--;o+=t.slice(last,i);e=t.indexOf('*/',i+2);last=e<0?n:e+2;
+   if(e<0)break;re.lastIndex=last;continue;}
+  e=cssStrEnd(t,i,c);if(e>n)break;re.lastIndex=e;}
+ if(last===0)return t;
+ return last<n?o+t.slice(last):o;}
 function cssSplit(t){
  /* the top-level rules of a sheet or a block, as text */
- var out=[],i=0,n=t.length,start=0,depth=0;
- while(i<n){var c=t.charCodeAt(i);
-  if(c===34||c===39){i++;while(i<n&&t.charCodeAt(i)!==c){if(t.charCodeAt(i)===92)i++;i++;}i++;continue;}
+ var out=[],n=t.length,start=0,depth=0,re=CSS_SPLIT,i,c,r;
+ re.lastIndex=0;
+ while(re.test(t)){i=re.lastIndex-1;c=t.charCodeAt(i);
+  if(c===34||c===39){i=cssStrEnd(t,i,c);if(i>=n)break;re.lastIndex=i;continue;}
   if(c===123)depth++;
-  else if(c===125){if(depth>0)depth--;if(depth===0){var r=t.slice(start,i+1).trim();if(r)out.push(r);start=i+1;}}
-  else if(c===59&&depth===0){var st=t.slice(start,i+1).trim();if(st.length>1)out.push(st);start=i+1;}
-  i++;}
+  else if(c===125){if(depth>0)depth--;if(depth===0){r=t.slice(start,i+1).trim();if(r)out.push(r);start=i+1;}}
+  else if(depth===0){r=t.slice(start,i+1).trim();if(r.length>1)out.push(r);start=i+1;}}
  return out;}
 function cssDecls(body){
  /* declarations in order: [name, value, important] */
- var out=[],parts=[],i=0,n=body.length,start=0,depth=0;
- while(i<n){var c=body.charCodeAt(i);
-  if(c===34||c===39){i++;while(i<n&&body.charCodeAt(i)!==c){if(body.charCodeAt(i)===92)i++;i++;}i++;continue;}
-  if(c===40||c===123||c===91)depth++;else if(c===41||c===125||c===93)depth--;
-  else if(c===59&&depth===0){parts.push(body.slice(start,i));start=i+1;}
-  i++;}
- parts.push(body.slice(start));
- parts.forEach(function(p){var k=p.indexOf(':');if(k<0)return;
-  var name=p.slice(0,k).trim(),v=p.slice(k+1).trim(),imp=false;
-  if(!name)return;
-  var m=/!\s*important\s*$/i.exec(v);if(m){imp=true;v=v.slice(0,m.index).trim();}
-  if(name.slice(0,2)!=='--')name=name.toLowerCase();
-  out.push([name,v,imp]);});
+ var out=[],n=body.length,start=0,depth=0,re=CSS_DECL,i,c,p,k,name,v,imp,m;
+ re.lastIndex=0;
+ for(;;){
+  if(re.test(body)){i=re.lastIndex-1;c=body.charCodeAt(i);
+   if(c===34||c===39){i=cssStrEnd(body,i,c);if(i>=n)i=-1;else{re.lastIndex=i;continue;}}
+   else if(c===40||c===123||c===91){depth++;continue;}
+   else if(c===41||c===125||c===93){depth--;continue;}
+   else if(depth!==0)continue;}
+  else i=-1;
+  p=i<0?body.slice(start):body.slice(start,i);start=i+1;
+  k=p.indexOf(':');
+  if(k>=0){name=p.slice(0,k).trim();
+   if(name){v=p.slice(k+1).trim();imp=false;
+    if(v.indexOf('!')>=0&&(m=/!\s*important\s*$/i.exec(v))){imp=true;v=v.slice(0,m.index).trim();}
+    if(name.charCodeAt(0)!==45||name.charCodeAt(1)!==45)name=name.toLowerCase();
+    out.push([name,v,imp]);}}
+  if(i<0)break;}
  return out;}
 function camelToDash(p){return p==='cssFloat'?'float':p.replace(/[A-Z]/g,function(c){return '-'+c.toLowerCase();}).replace(/^(webkit|moz|ms)-/,'-$1-');}
-function RuleStyle(rule,body){this._rule=rule;this._d=cssDecls(body||'');}
+/* A rule's declarations are read from its text when first asked for
+   (VitaSurf): reading a sheet's cssRules made every rule's list at once,
+   and a script that walks the rules for their selectors reads none. */
+function RuleStyle(rule,body){this._rule=rule;this._b=body||'';this._dd=null;}
+Object.defineProperty(RuleStyle.prototype,'_d',{configurable:true,
+ get:function(){var d=this._dd;if(d===null){d=this._dd=cssDecls(this._b);this._b='';}return d;},
+ set:function(v){this._dd=v;this._b='';}});
 RuleStyle.prototype.getPropertyValue=function(p){p=String(p);
  for(var i=this._d.length-1;i>=0;i--)if(this._d[i][0]===p||this._d[i][0]===p.toLowerCase())return this._d[i][1];return '';};
 RuleStyle.prototype.getPropertyPriority=function(p){
@@ -6806,10 +6835,11 @@ Object.defineProperty(RuleStyle.prototype,'cssText',{configurable:true,
  get:function(){return this._d.map(function(d){return d[0]+': '+d[1]+(d[2]?' !important':'')+';';}).join(' ');},
  set:function(v){this._d=cssDecls(String(v));sheetDirty(this._rule);}});
 Object.defineProperty(RuleStyle.prototype,'parentRule',{configurable:true,get:function(){return this._rule;}});
-function ruleStyleProxy(rs){
- /* style.color = 'red' on a rule, as on an element */
- return new Proxy(rs,{get:function(t,k){if(typeof k==='string'&&!(k in t)&&/^[a-zA-Z]+$/.test(k))return t.getPropertyValue(camelToDash(k));return t[k];},
-  set:function(t,k,v){if(typeof k==='string'&&!(k in t)&&/^[a-zA-Z]+$/.test(k)){t.setProperty(camelToDash(k),v);return true;}t[k]=v;return true;}});}
+/* style.color = 'red' on a rule, as on an element; one handler for
+   every rule, where each had been given two closures of its own */
+var RULE_STYLE_TRAPS={get:function(t,k){if(typeof k==='string'&&!(k in t)&&/^[a-zA-Z]+$/.test(k))return t.getPropertyValue(camelToDash(k));return t[k];},
+ set:function(t,k,v){if(typeof k==='string'&&!(k in t)&&/^[a-zA-Z]+$/.test(k)){t.setProperty(camelToDash(k),v);return true;}t[k]=v;return true;}};
+function ruleStyleProxy(rs){return new Proxy(rs,RULE_STYLE_TRAPS);}
 function CSSRule(){this.parentRule=null;this.parentStyleSheet=null;}
 CSSRule.STYLE_RULE=1;CSSRule.CHARSET_RULE=2;CSSRule.IMPORT_RULE=3;CSSRule.MEDIA_RULE=4;
 CSSRule.FONT_FACE_RULE=5;CSSRule.PAGE_RULE=6;CSSRule.KEYFRAMES_RULE=7;CSSRule.KEYFRAME_RULE=8;

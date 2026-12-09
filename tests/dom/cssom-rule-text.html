@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- A STYLE's rules as script reads them through cssRules: comments taken
+     out, quoted strings (with braces, semicolons, comment marks and
+     escapes) kept, nested @media and @supports, @font-face, !important,
+     a custom property's case, a parenthesised semicolon, an unterminated
+     comment at the end, and a rule's style read and changed. The values
+     are the build before the scanners jumped between the characters that
+     matter (VitaSurf); where Chrome would drop what it does not know
+     (the stray rule after .i, the unknown x and a: b) they differ from
+     Chrome's. Expected: every line PASS. -->
+<html><head>
+<style id=s1>/* a comment { with a brace } */ #a { color: rgb(1, 2, 3); content: "/* not a comment */" }
+.b::before { content: "}"; font-family: 'It\'s', serif }
+@media screen and (min-width: 1px) { .c { margin: 1px !important; --Var-Case: X } .d { padding: 2px } }
+@font-face { font-family: "F"; src: url(f.woff2) format("woff2") }
+.e { background: url(a;b.png) no-repeat; color: red ! important }
+@supports (display: grid) { @media print { .f { color: blue } } }
+.g { }
+.h{width:calc(1px + 2px);height:10px}.i{x:"a\\"};y:z}
+/* unterminated</style>
+</head><body><script>
+var WANT={"n": 10, "0 type": 1, "0 text": "#a { color: rgb(1, 2, 3); content: \"/* not a comment */\"; }", "0 sel": "#a", "0 len": 2, "0 color": "rgb(1, 2, 3)|", "0 content": "\"/* not a comment */\"|", "1 type": 1, "1 text": ".b::before { content: \"}\"; font-family: 'It\\'s', serif; }", "1 sel": ".b::before", "1 len": 2, "1 content": "\"}\"|", "1 font-family": "'It\\'s', serif|", "2 type": 4, "2 text": "@media screen and (min-width: 1px) {\n  .c { margin: 1px !important; --Var-Case: X; }\n  .d { padding: 2px; }\n}", "2 inner": 2, "2.0": ".c { margin: 1px !important; --Var-Case: X; }", "2.1": ".d { padding: 2px; }", "3 type": 5, "3 text": "@font-face { font-family: \"F\"; src: url(f.woff2) format(\"woff2\"); }", "3 len": 2, "3 font-family": "\"F\"|", "3 src": "url(f.woff2) format(\"woff2\")|", "4 type": 1, "4 text": ".e { background: url(a;b.png) no-repeat; color: red !important; }", "4 sel": ".e", "4 len": 2, "4 background": "url(a;b.png) no-repeat|", "4 color": "red|important", "5 type": 12, "5 text": "@supports (display: grid) {\n  @media print {\n  .f { color: blue; }\n}\n}", "5 inner": 1, "5.0": "@media print {\n  .f { color: blue; }\n}", "6 type": 1, "6 text": ".g { }", "6 sel": ".g", "6 len": 0, "7 type": 1, "7 text": ".h { width: calc(1px + 2px); height: 10px; }", "7 sel": ".h", "7 len": 2, "7 width": "calc(1px + 2px)|", "7 height": "10px|", "8 type": 1, "8 text": ".i { x: \"a\\\\\"; }", "8 sel": ".i", "8 len": 1, "8 x": "\"a\\\\\"|", "9 type": 1, "9 text": "y:z} { }", "9 sel": "y:z}", "9 len": 0, "e.color": "red", "e.after": "background: url(a;b.png) no-repeat; color: green;", "e.rm": "color: green;", "a.new": "#a { margin: 0; padding: 1px !important; }", "a.pri": "important", "k": "2 .l { a: b; }"},seen=0,bad=0;
+function o(k,v){seen++;if(WANT[k]===v)console.log('cssom-rule-text: '+k+' PASS');else{bad++;console.log('cssom-rule-text: '+k+' FAIL '+JSON.stringify(v)+' want '+JSON.stringify(WANT[k]));}}
+var r=document.getElementById('s1').sheet.cssRules;
+o('n',r.length);
+for(var i=0;i<r.length;i++){var x=r[i];o(i+' type',x.type);o(i+' text',x.cssText);
+ if(x.selectorText!==undefined)o(i+' sel',x.selectorText);
+ if(x.style){o(i+' len',x.style.length);for(var j=0;j<x.style.length;j++){var p=x.style.item(j);o(i+' '+p,x.style.getPropertyValue(p)+'|'+x.style.getPropertyPriority(p));}}
+ if(x.cssRules){o(i+' inner',x.cssRules.length);for(var j=0;j<x.cssRules.length;j++)o(i+'.'+j,x.cssRules[j].cssText);}}
+var e=r[4].style;o('e.color',e.color);e.setProperty('color','green');o('e.after',e.cssText);e.removeProperty('background');o('e.rm',e.cssText);
+r[0].style.cssText='margin: 0; padding: 1px !important';o('a.new',r[0].cssText);o('a.pri',r[0].style.getPropertyPriority('padding'));
+var s=new CSSStyleSheet();s.replaceSync('/*x*/.k{color:red}/*y*/ .l{a:b}');o('k',s.cssRules.length+' '+s.cssRules[1].cssText);
+console.log('cssom-rule-text: '+seen+' of 58 checked, '+bad+' failed');
+</script></body></html>
