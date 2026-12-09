@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<!--
+  Opcodes resolve_labels makes from what the parser emits (VitaSurf, patch
+  0547): obj[key] = val's key conversion (to_propkey_nonnull,
+  to_propkey_under), a && b and a || b (if_false_keep8, if_true_keep8), a
+  property of a local or an argument (get_loc_field, get_arg_field), a
+  block's run of let and const made uninitialized
+  (set_locs_uninitialized), x === "literal" (strict_eq_atom) and
+  strict_eq before a branch (if_strict_neq8). A page must not be able to
+  tell. Each answer is the one the engine gave before them, eager and
+  lazy; Node gives each but the three store orders, where QuickJS
+  converts an object's key before the value is evaluated, as test262
+  expects of it. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Fused opcodes</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function add(name, f) { var v; try { v = f(); v = Object.is(v, -0) ? '-0' : typeof v + ':' + String(v); } catch (e) { v = 'E:' + e.name; } out.push([name, v]); }
+  /* obj[key] = val */
+  add('index store order, object', function () { var log = [], o = {}; var k = {toString: function () { log.push('key'); return 'p'; }}; o[(log.push('obj'), k)] = (log.push('val'), 1); return log.join() + '|' + o.p; });
+  add('index store order, null', function () { var log = [], o = null; var k = {toString: function () { log.push('key'); return 'p'; }}; try { o[k] = (log.push('val'), 1); } catch (e) { log.push(e.name); } return log.join(); });
+  add('index store order, undefined', function () { var log = [], o; var k = {toString: function () { log.push('key'); return 'p'; }}; try { o[k] = (log.push('val'), 1); } catch (e) { log.push(e.name); } return log.join(); });
+  add('index store keeps the value', function () { var a = [], b = {}; var r = a[0] = b['x'] = 7; return r + ',' + a[0] + ',' + b.x; });
+  add('index store with a symbol and a number', function () { var s = Symbol('s'), o = {}; o[s] = 1; o[2] = 2; o['3'] = 3; o[1.5] = 4; return [o[s], o[2], o[3], o['1.5'], Object.keys(o).join(' ')].join(); });
+  add('index store key converted once', function () { var n = 0, o = {}; var k = {toString: function () { n++; return 'z'; }}; o[k] = 1; o[k] = 2; return n + ',' + o.z; });
+  add('index store on a primitive', function () { 'use strict'; var s = 'abc'; try { s[0] = 'x'; return 'no error'; } catch (e) { return e.name; } });
+  add('index store in a loop', function () { var a = []; for (var i = 0; i < 5; i++) a[i] = i * i; return a.join(); });
+  /* && and || */
+  add('and or values', function () { var r = []; [0, 1, '', 'a', null, undefined, NaN, {}, [], -0, 0n, 1n].forEach(function (x) { r.push(String(x && 'T'), String(x || 'F')); }); return r.join('|'); });
+  add('and or chains', function () { var a = 0, b = 2, c = 3; return [a && b && c, b && c && a, a || 0 || c, a || '' || null, b && (a || c)].join(); });
+  add('and or keep objects', function () { var o = {x: 1}; return (o && o).x + (null || o).x + (o || null).x; });
+  add('and or short circuit', function () { var n = 0; function f() { n++; return true; } false && f(); true || f(); true && f(); false || f(); return n; });
+  add('and or in conditions', function () { var r = []; for (var i = 0; i < 6; i++) { if (i % 2 && i > 2) r.push('a' + i); if (i === 0 || i === 5) r.push('b' + i); } return r.join(); });
+  add('and assigns', function () { var x = null, y = 0, z = 'z'; x = x || {}; y = y && 5; z = z && z + '!'; return typeof x + y + z; });
+  add('document.all style falsy object is not here', function () { return String(typeof Object && 1); });
+  /* local.field and arg.field */
+  add('field of a local', function () { var o = {a: 1, b: {c: 2}}; return o.a + o.b.c; });
+  add('field of an argument', function () { function f(p, q) { return p.x + q.y; } return f({x: 3}, {y: 4}); });
+  add('field through the prototype', function () { function C() {} C.prototype.m = 5; var c = new C(); return c.m + c.toString().length; });
+  add('getter on a local', function () { var t = 0, o = {get g() { t++; return this === o; }}; return o.g + ',' + t; });
+  add('inherited getter sees the receiver', function () { var p = {get who() { return this.n; }}; var o = Object.create(p); o.n = 'o'; return o.who; });
+  add('field of undefined local', function () { var u; return u.x; });
+  add('field of null argument', function () { function f(a) { return a.y; } return f(null); });
+  add('field of a string local', function () { var s = 'hello'; return s.length + s.toUpperCase().length + typeof s.foo; });
+  add('field of a number argument', function () { function f(n) { return n.toFixed; } return typeof f(5); });
+  add('array local length and fields', function () { var a = [1, 2, 3]; a.extra = 9; return a.length + a.extra + typeof a.push; });
+  add('proxy local', function () { var log = []; var p = new Proxy({}, {get: function (t, k) { log.push(String(k)); return 1; }}); var r = p.abc + p.def; return log.join() + r; });
+  add('arguments object fields', function () { function f() { return arguments.length + arguments.callee.name; } return f(1, 2); });
+  add('typed array local', function () { var t = new Uint8Array(4); return t.length + t.byteLength + typeof t.foo; });
+  add('missing field', function () { var o = {}; return typeof o.nothing; });
+  add('field after the local changes', function () { var o = {v: 1}; var r = o.v; o = {v: 2}; return r + o.v; });
+  add('closure captured local', function () { var o = {v: 1}; function g() { return o.v; } o.v = 7; return g(); });
+  add('let local field and tdz', function () { try { x.y; } catch (e) { var r = e.name; } let x = {y: 1}; return r + x.y; });
+  /* === and !== */
+  add('strict eq with string literals', function () { var r = [], v = ['a', 'b', 'ab', '', 1, null, undefined, {}, 'a' + '']; v.forEach(function (x) { r.push(x === 'a', x === '', x !== 'b'); }); return r.join(); });
+  add('strict eq with a rope', function () { var s = 'abc'; for (var i = 0; i < 20; i++) s += 'defghij'; var t = 'abc' + 'defghij'.repeat(20); return [s === t, t === 'x', (s + '') === s].join(); });
+  add('strict eq with a built string', function () { var a = ['he', 'llo'].join(''); return [a === 'hello', a !== 'hello', 'hello' === a].join(); });
+  add('typeof comparisons', function () { var r = []; [1, 's', null, undefined, {}, function () {}, Symbol(), 1n].forEach(function (x) { r.push(typeof x === 'object', typeof x === 'function', typeof x !== 'number'); }); return r.join(); });
+  add('strict neq branches', function () { var r = 0; for (var i = 0; i < 10; i++) { if (i !== 5) r++; if (i === 3) r += 10; } return r; });
+  add('strict eq numbers', function () { var r = []; [[1, 1], [1, 1.0], [NaN, NaN], [0, -0], [1, '1'], [null, undefined], [true, 1], [2.5, 2.5]].forEach(function (p) { var a = p[0], b = p[1]; if (a === b) r.push('eq'); else r.push('ne'); }); return r.join(); });
+  add('strict eq objects', function () { var o = {}, p = {}; return [o === o, o === p, o !== p, [] === []].join(); });
+  add('strict eq numeric string atom', function () { var s = '12'; return [s === '12', 12 === '12', ('1' + '2') === '12'].join(); });
+  add('switch on strings', function () { function f(x) { switch (x) { case 'a': return 1; case 'b': return 2; default: return 0; } } return [f('a'), f('b'), f('c'), f(1)].join(); });
+  /* let and const in blocks */
+  add('let per iteration', function () { var fs = []; for (let i = 0; i < 3; i++) { let a = i, b = i * 2, c = i * 3; fs.push(function () { return a + b + c; }); } return fs.map(function (f) { return f(); }).join(); });
+  add('let tdz in a block', function () { var r = []; for (var i = 0; i < 2; i++) { try { r.push(q); } catch (e) { r.push(e.name); } let p = 1, q = 2, s = 3; r.push(p + q + s); } return r.join(); });
+  add('const in nested blocks', function () { var t = 0; for (var i = 0; i < 3; i++) { const a = i; { const b = a + 1, c = b + 1; t += a + b + c; } } return t; });
+  add('class and let in a block', function () { var r; { let x = 1; class K { m() { return x; } } const y = new K().m(); r = y; } return r; });
+  return out;
+}
+var WANT = {
+"index store order, object": "string:obj,key,val|1",
+"index store order, null": "string:val,key,TypeError",
+"index store order, undefined": "string:val,key,TypeError",
+"index store keeps the value": "string:7,7,7",
+"index store with a symbol and a number": "string:1,2,3,4,2 3 1.5",
+"index store key converted once": "string:2,2",
+"index store on a primitive": "string:TypeError",
+"index store in a loop": "string:0,1,4,9,16",
+"and or values": "string:0|F|T|1||F|T|a|null|F|undefined|F|NaN|F|T|[object Object]|T||0|F|0|F|T|1",
+"and or chains": "string:0,0,3,,3",
+"and or keep objects": "number:3",
+"and or short circuit": "number:2",
+"and or in conditions": "string:b0,a3,a5,b5",
+"and assigns": "string:object0z!",
+"document.all style falsy object is not here": "string:1",
+"field of a local": "number:3",
+"field of an argument": "number:7",
+"field through the prototype": "number:20",
+"getter on a local": "string:true,1",
+"inherited getter sees the receiver": "string:o",
+"field of undefined local": "E:TypeError",
+"field of null argument": "E:TypeError",
+"field of a string local": "string:10undefined",
+"field of a number argument": "string:function",
+"array local length and fields": "string:12function",
+"proxy local": "string:abc,def2",
+"arguments object fields": "string:2f",
+"typed array local": "string:8undefined",
+"missing field": "string:undefined",
+"field after the local changes": "number:3",
+"closure captured local": "number:7",
+"let local field and tdz": "string:ReferenceError1",
+"strict eq with string literals": "string:true,false,true,false,false,false,false,false,true,false,true,true,false,false,true,false,false,true,false,false,true,false,false,true,true,false,true",
+"strict eq with a rope": "string:true,false,true",
+"strict eq with a built string": "string:true,false,true",
+"typeof comparisons": "string:false,false,false,false,false,true,true,false,true,false,false,true,true,false,true,false,true,true,false,false,true,false,false,true",
+"strict neq branches": "number:19",
+"strict eq numbers": "string:eq,eq,ne,eq,ne,ne,ne,eq",
+"strict eq objects": "string:true,false,true,false",
+"strict eq numeric string atom": "string:true,false,true",
+"switch on strings": "string:1,2,0,0",
+"let per iteration": "string:0,6,12",
+"let tdz in a block": "string:ReferenceError,6,ReferenceError,6",
+"const in nested blocks": "number:18",
+"class and let in a block": "number:1"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('fused-opcodes: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('fused-opcodes: done');
+</script>
+</body></html>
