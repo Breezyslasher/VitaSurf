@@ -10801,7 +10801,26 @@ static void relayout_callback(void *p)
 	 */
 	if (thread->win != NULL) {
 		struct hlcache_handle *h = browser_window_get_content(thread->win);
+		struct hlcache_handle *l = thread->win->loading_content;
 
+		/*
+		 * The page still on its way to the screen keeps its changes
+		 * (VitaSurf): a geometry read lays a loading page out before
+		 * the window takes it, and what its script changed after
+		 * that and before the window did had been forgotten, so its
+		 * boxes kept their old styles for good. On the Vita that is
+		 * most of a second; tests/layout/abs-relayout.html run under
+		 * valgrind lost a font-size so.
+		 */
+		if (l != NULL &&
+		    hlcache_handle_get_content(l) == (struct content *)htmlc) {
+			guit->misc->schedule(RELAYOUT_RETRY_MS,
+					     relayout_callback, thread);
+			thread->relayout_pending = true;
+			thread->relayout_due = (uint32_t)now_ms() +
+					       RELAYOUT_RETRY_MS;
+			return;
+		}
 		if (h == NULL ||
 		    hlcache_handle_get_content(h) != (struct content *)htmlc) {
 			relayout_forget(thread);
