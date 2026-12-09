@@ -1,0 +1,719 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 842b382..9c4c18d 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -121,9 +121,12 @@ typedef enum {
+ 	MULTICOL_PIECES = 1 << 19, /* a block split across columns, with
+ 				   * pieces painted in the later ones
+ 				   * (VitaSurf) */
+-	ANCHORED = 1 << 20	/* placed against an anchor in the page, so
++	ANCHORED = 1 << 20,	/* placed against an anchor in the page, so
+ 				 * not pinned to the viewport if fixed
+ 				 * (VitaSurf) */
++	ABS_STATIC = 1 << 21	/* absolutely positioned by the last layout,
++				 * its static position kept in static_x and
++				 * static_y (VitaSurf) */
+ } box_flags;
+ 
+ 
+@@ -331,6 +334,21 @@ struct box {
+ 	int sticky_dy;
+ 	int sticky_dx;		/**< the same across, for left and right */
+ 
++	/**
++	 * Where an absolutely positioned box would have been in the flow,
++	 * as the last layout found it, so it can be laid out again on its
++	 * own (VitaSurf); valid when flags has ABS_STATIC.
++	 */
++	int static_x;
++	int static_y;
++
++	/**
++	 * max_width as it was last worked out, kept when a restyle makes
++	 * max_width unknown (VitaSurf): a box laid out again on its own
++	 * must leave those around it measuring what they did.
++	 */
++	int last_max_width;
++
+ 	/** where the box came in the painting order at the last hit
+ 	 * test, when z_gen is that test's (VitaSurf) */
+ 	uint32_t z_rank;
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 7258335..8770dd5 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4620,6 +4620,29 @@ static void restyle_remap(struct box *owner, struct box *b,
+ }
+ 
+ /** Whether two sets of results lay out the same. */
++/**
++ * Whether two styles translate a box by the same amount (VitaSurf).
++ * libcss counts a transform as painted, and its matrix is, but layout
++ * moves a box by its translation (layout_position_relative()), so a new
++ * one is laid out: a translate set from script had left the box where
++ * it was until something else laid the page out.
++ */
++static bool restyle_same_translation(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	css_fixed ah = 0, av = 0, bh = 0, bv = 0;
++	css_unit ahu = CSS_UNIT_PX, avu = CSS_UNIT_PX;
++	css_unit bhu = CSS_UNIT_PX, bvu = CSS_UNIT_PX;
++	uint8_t at = css_computed_transform(a, &ah, &ahu, &av, &avu);
++	uint8_t bt = css_computed_transform(b, &bh, &bhu, &bv, &bvu);
++
++	if (at != bt)
++		return false;
++	if (at != CSS_TRANSFORM_SET)
++		return true;
++	return ah == bh && ahu == bhu && av == bv && avu == bvu;
++}
++
+ static bool restyle_same_layout(const css_select_results *a,
+ 		const css_select_results *b)
+ {
+@@ -4628,8 +4651,10 @@ static bool restyle_same_layout(const css_select_results *a,
+ 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+ 		if ((a->styles[i] == NULL) != (b->styles[i] == NULL))
+ 			return false;
+-		if (a->styles[i] != NULL && !css_computed_style_same_layout(
+-				a->styles[i], b->styles[i]))
++		if (a->styles[i] != NULL && (!css_computed_style_same_layout(
++				a->styles[i], b->styles[i]) ||
++				!restyle_same_translation(a->styles[i],
++					b->styles[i])))
+ 			return false;
+ 	}
+ 	return true;
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 47346af..ca5246e 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -137,6 +137,9 @@ box_create(css_select_results *styles,
+ 	box->x = box->y = 0;
+ 	box->sticky_dy = 0;
+ 	box->sticky_dx = 0;
++	box->static_x = 0;
++	box->static_y = 0;
++	box->last_max_width = UNKNOWN_MAX_WIDTH;
+ 	box->first_line_style = NULL;
+ 	box->filter = NULL;
+ 	box->width = UNKNOWN_WIDTH;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 9b6f549..ffee716 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -4348,6 +4348,122 @@ static bool html_reflow_now(html_content *c)
+ 	return true;
+ }
+ 
++/** whether the last reflow of html_restyle_attrs() was of one box */
++static bool html_reflow_was_partial;
++
++/**
++ * Lay out again only the absolutely positioned box a batch's changes
++ * are all inside (VitaSurf): nothing outside it depends on what is in
++ * it but the page's extent. A font check sets a span's font-family in a
++ * box placed off the screen and reads its width, and Target's did so
++ * 485 times in the native harness, each read laying out the whole page
++ * first, 60 to 95 ms each on the Vita in build 832's log.
++ */
++static bool html_reflow_partial(html_content *c, struct box *box)
++{
++	struct content *base = &c->base;
++	struct box *layout = c->layout;
++	union content_msg_data data;
++	uint64_t t0 = 0, t1 = 0;
++	bool ok;
++
++	if (layout == NULL || c->reflowing || base->locked ||
++			c->box_conversion_context != NULL ||
++			c->restyle_built || c->anchored_any ||
++			c->n_mc_pieces > 0 ||
++			(base->status != CONTENT_STATUS_READY &&
++			 base->status != CONTENT_STATUS_DONE))
++		return false;
++	nsu_getmonotonic_ms(&t0);
++	base->locked = true;
++	c->reflowing = true;
++	ok = layout_absolute_again(c, box);
++	c->reflowing = false;
++	if (ok) {
++		/* the page's extent, as html_reformat() measures it */
++		base->width = layout->x + layout->padding[LEFT] +
++			layout->width + layout->padding[RIGHT] +
++			layout->border[RIGHT].width + layout->margin[RIGHT];
++		base->height = layout->y + layout->padding[TOP] +
++			layout->height + layout->padding[BOTTOM] +
++			layout->border[BOTTOM].width + layout->margin[BOTTOM];
++		if (base->width < layout->x + layout->descendant_x1)
++			base->width = layout->x + layout->descendant_x1;
++		if (base->height < layout->y + layout->descendant_y1)
++			base->height = layout->y + layout->descendant_y1;
++		selection_reinit(c->sel);
++		html_containers_measure(c);
++	}
++	base->locked = false;
++	if (!ok)
++		return false;
++	nsu_getmonotonic_ms(&t1);
++	html_reflow_ms_last = (unsigned) (t1 - t0);
++	html_reflow_was_partial = true;
++	data.background = false;
++	content_broadcast(base, CONTENT_MSG_REFORMAT, &data);
++	return true;
++}
++
++/**
++ * Whether a box was absolutely positioned by the last layout, still is,
++ * and has a static position that nothing in it moves: a flex or grid
++ * container places an absolutely positioned child by its own size and
++ * alignment (VitaSurf).
++ */
++static bool html_abs_alone(const struct box *a)
++{
++	const struct box *p;
++
++	if (a->style == NULL || !(a->flags & ABS_STATIC) ||
++			css_computed_position(a->style) !=
++				CSS_POSITION_ABSOLUTE || a->parent == NULL)
++		return false;
++	for (p = a->parent; p != NULL; p = p->parent)
++		if (p->type == BOX_FLEX || p->type == BOX_INLINE_FLEX)
++			return false;
++	return true;
++}
++
++/**
++ * Note the absolutely positioned box around a changed element's box in
++ * *root, the outer of the two where one is in the other (VitaSurf).
++ * self is the element's own box when it was absolutely positioned and
++ * only it and what is in it changed: it is the box, if it still is (its
++ * static position is where the flow put it, which its own style does
++ * not move: tests/layout/abs-relayout.html). False when there is none,
++ * or it is in another than the one noted.
++ */
++static bool html_abs_root_merge(html_content *c, dom_node *node,
++		struct box *self, struct box **root)
++{
++	struct box *b = box_for_node(node), *a, *x;
++
++	(void) c;
++	if (b == NULL)
++		return false;
++	if (self != NULL && b == self && html_abs_alone(b))
++		a = b;
++	else for (a = b->parent; a != NULL; a = a->parent)
++		if (html_abs_alone(a))
++			break;
++	if (a == NULL)
++		return false;
++	if (*root == NULL || *root == a) {
++		*root = a;
++		return true;
++	}
++	for (x = a->parent; x != NULL; x = x->parent)
++		if (x == *root)
++			return true;
++	for (x = (*root)->parent; x != NULL; x = x->parent)
++		if (x == a) {
++			*root = a;
++			return true;
++		}
++	return false;
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_restyle_apply(html_content *c, int result)
+ {
+@@ -5793,7 +5909,10 @@ static void html_restyle_summary(const struct html_attr_change *changes,
+ 	if (at < len)
+ 		at += snprintf(why + at, len - at, "%s; %u elements selected "
+ 				"again", i < n ? " and more" : "", restyled);
+-	if (layout_ms > 0 && at < len)
++	if (html_reflow_was_partial && at < len)
++		snprintf(why + at, len - at, ", one positioned box laid out "
++				"again in %u ms", layout_ms);
++	else if (layout_ms > 0 && at < len)
+ 		snprintf(why + at, len - at, ", the layout %u ms", layout_ms);
+ }
+ 
+@@ -5810,6 +5929,10 @@ bool html_restyle_attrs(html_content *c,
+ 	 * elements, unless a sibling selector reached past them */
+ 	struct rect area = { 1, 1, 0, 0 };
+ 	bool area_whole = false, frames = false;
++	/* the one absolutely positioned box every change that lays the
++	 * page out again is inside, if there is one (VitaSurf) */
++	struct box *abs_root = NULL;
++	bool abs_only = true;
+ 
+ 	why[0] = '\0';
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+@@ -5856,6 +5979,7 @@ bool html_restyle_attrs(html_content *c,
+ 		size_t t;
+ 
+ 		if (ch->name == NULL) {
++			abs_only = false;
+ 			/* A child put in that is not drawn, or one taken out
+ 			 * that was not, builds nothing: stackoverflow.com's
+ 			 * page was built again three times, 1.2 to 1.6 s, for
+@@ -6182,13 +6306,26 @@ bool html_restyle_attrs(html_content *c,
+ 			if (subtree)
+ 				keyed = html_reach_subjects(c, &rc, &under,
+ 						&n_under, &kids);
++			enum box_restyle own, own_sibs = BOX_RESTYLE_SAME;
++			/* whether the element was itself absolutely
++			 * positioned by the last layout */
++			struct box *self = box_for_node(ch->node);
++
++			if (self != NULL && (self->style == NULL ||
++					!(self->flags & ABS_STATIC) ||
++					css_computed_position(self->style) !=
++						CSS_POSITION_ABSOLUTE))
++				self = NULL;
+ 			r = box_restyle(c, ch->node, subtree && !keyed,
+ 					&budget);
++			own = r;
+ 			if (r > res)
+ 				res = r;
+ 			if (keyed && res != BOX_RESTYLE_LAYOUT) {
+ 				r = box_restyle_keyed_under(c, ch->node, under,
+ 						n_under, kids, &budget);
++				if (r > own)
++					own = r;
+ 				if (r > res)
+ 					res = r;
+ 			}
+@@ -6196,17 +6333,30 @@ bool html_restyle_attrs(html_content *c,
+ 			if (sibs && res != BOX_RESTYLE_LAYOUT) {
+ 				r = html_restyle_siblings(c, ch->node, deep,
+ 						&budget);
++				own_sibs = r;
+ 				if (r > res)
+ 					res = r;
+ 				if (r != BOX_RESTYLE_SAME)
+ 					area_whole = true;
+ 			}
++			/* what the element, what is under it and its siblings
++			 * now need is all inside the positioned box around
++			 * the element, or the element's own when it is one
++			 * and its siblings need nothing, if it has one */
++			if ((own >= BOX_RESTYLE_REFLOW ||
++					own_sibs >= BOX_RESTYLE_REFLOW) &&
++					abs_only && res != BOX_RESTYLE_LAYOUT)
++				abs_only = html_abs_root_merge(c, ch->node,
++						own_sibs >= BOX_RESTYLE_REFLOW ?
++						NULL : self, &abs_root);
+ 			if (has && res != BOX_RESTYLE_LAYOUT) {
+ 				r = html_restyle_has(c, ch->node,
+ 						(shape & CSS_HAS_SHAPE_SIBLING)
+ 						!= 0, &budget);
+ 				if (r > res)
+ 					res = r;
++				if (r >= BOX_RESTYLE_REFLOW)
++					abs_only = false;
+ 				if (r != BOX_RESTYLE_SAME)
+ 					area_whole = true;
+ 			}
+@@ -6214,6 +6364,8 @@ bool html_restyle_attrs(html_content *c,
+ 					res != BOX_RESTYLE_LAYOUT) {
+ 				r = html_restyle_has_outer(c, ch->node,
+ 						&budget);
++				if (r >= BOX_RESTYLE_REFLOW)
++					abs_only = false;
+ 				if (r > res)
+ 					res = r;
+ 				if (r == BOX_RESTYLE_LAYOUT && budget > 0)
+@@ -6305,6 +6457,8 @@ bool html_restyle_attrs(html_content *c,
+ 	/* the siblings of the children put in, now they are all built
+ 	 * (VitaSurf) */
+ 	r = box_child_settle(c, res == BOX_RESTYLE_LAYOUT);
++	if (r >= BOX_RESTYLE_REFLOW)
++		abs_only = false;
+ 	if (res != BOX_RESTYLE_LAYOUT && r > res) {
+ 		res = r;
+ 		if (res == BOX_RESTYLE_LAYOUT)
+@@ -6316,7 +6470,11 @@ bool html_restyle_attrs(html_content *c,
+ 	if (frames && res != BOX_RESTYLE_LAYOUT)
+ 		browser_window_start_hidden_iframes(c->bw);
+ 
+-	if (res == BOX_RESTYLE_REFLOW && !html_reflow_now(c)) {
++	html_reflow_was_partial = false;
++	if (res == BOX_RESTYLE_REFLOW && abs_only && abs_root != NULL &&
++			html_reflow_partial(c, abs_root)) {
++		/* only the positioned box the changes are in (VitaSurf) */
++	} else if (res == BOX_RESTYLE_REFLOW && !html_reflow_now(c)) {
+ 		snprintf(why, why_len, "the page could not be laid out now");
+ 		res = BOX_RESTYLE_LAYOUT;
+ 	}
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index f32d742..bb63bdb 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -519,6 +519,7 @@ static void layout_minmax_table(struct box *table,
+ 	table->max_width += (table->columns + 1) * border_spacing_h;
+ 
+ 	assert(0 <= table->min_width && table->min_width <= table->max_width);
++	table->last_max_width = table->max_width;
+ }
+ 
+ /**
+@@ -607,6 +608,7 @@ layout_minmax_line(struct box *first,
+ 						content);
+ 			b->min_width = b->children->min_width;
+ 			b->max_width = b->children->max_width;
++			b->last_max_width = b->max_width;
+ 			if (min < b->min_width)
+ 				min = b->min_width;
+ 			max += b->max_width;
+@@ -957,6 +959,7 @@ layout_minmax_inline_container(struct box *inline_container,
+ 	assert(0 <= inline_container->min_width &&
+ 			inline_container->min_width <=
+ 			inline_container->max_width);
++	inline_container->last_max_width = inline_container->max_width;
+ }
+ 
+ /**
+@@ -1353,9 +1356,21 @@ static void layout_minmax_block(
+ 
+ 	assert(0 <= block->min_width);
+ 	assert(block->min_width <= block->max_width);
++	block->last_max_width = block->max_width;
+ }
+ 
+ 
++/**
++ * Whether a box is absolutely positioned, and so outside the flow its
++ * margins would collapse in (VitaSurf).
++ */
++static inline bool layout_out_of_flow(const struct box *box)
++{
++	return box->style != NULL &&
++		(css_computed_position(box->style) == CSS_POSITION_ABSOLUTE ||
++		 css_computed_position(box->style) == CSS_POSITION_FIXED);
++}
++
+ /**
+  * Find next block that current margin collapses to.
+  *
+@@ -1447,9 +1462,12 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 		}
+ 
+ 
+-		/* Find next box */
++		/* Find next box: not into an absolutely positioned one,
++		 * whose margins and whose children's are its own, and
++		 * whose margins are left from the last layout (VitaSurf) */
+ 		if (box->type == BOX_BLOCK && !box->object && box->children &&
+ 				box->style &&
++				!layout_out_of_flow(box) &&
+ 				!box_overflow_contains(
+ 					box_overflow_y(box)) &&
+ 				!lh__box_is_flow_root(box)) {
+@@ -1461,7 +1479,9 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 				 * Go up to first ancestor with a sibling. */
+ 				do {
+ 					/* Apply bottom margin */
+-					if (*max_pos_margin <
++					if (layout_out_of_flow(box))
++						;
++					else if (*max_pos_margin <
+ 							box->margin[BOTTOM])
+ 						*max_pos_margin =
+ 							box->margin[BOTTOM];
+@@ -1482,7 +1502,9 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 			}
+ 
+ 			/* Apply bottom margin */
+-			if (*max_pos_margin < box->margin[BOTTOM])
++			if (layout_out_of_flow(box))
++				;
++			else if (*max_pos_margin < box->margin[BOTTOM])
+ 				*max_pos_margin = box->margin[BOTTOM];
+ 			else if (*max_neg_margin < -box->margin[BOTTOM])
+ 				*max_neg_margin = -box->margin[BOTTOM];
+@@ -1491,7 +1513,7 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 			box = box->next;
+ 
+ 			/* Get margins */
+-			if (box->style) {
++			if (box->style && !layout_out_of_flow(box)) {
+ 				layout_find_dimensions(unit_len_ctx,
+ 						box->parent->width,
+ 						viewport_height, box,
+@@ -4833,8 +4855,12 @@ bool layout_block_context_single(
+ 					margin_collapse = NULL;
+ 				}
+ 
+-				/* Apply bottom margin */
+-				if (max_pos_margin < box->margin[BOTTOM])
++				/* Apply bottom margin: not an absolutely
++				 * positioned box's, which is outside the flow
++				 * and left from the last layout (VitaSurf) */
++				if (layout_out_of_flow(box))
++					;
++				else if (max_pos_margin < box->margin[BOTTOM])
+ 					max_pos_margin = box->margin[BOTTOM];
+ 				else if (max_neg_margin < -box->margin[BOTTOM])
+ 					max_neg_margin = -box->margin[BOTTOM];
+@@ -4896,7 +4922,9 @@ bool layout_block_context_single(
+ 			margin_collapse = NULL;
+ 		}
+ 
+-		if (max_pos_margin < box->margin[BOTTOM])
++		if (layout_out_of_flow(box))
++			;
++		else if (max_pos_margin < box->margin[BOTTOM])
+ 			max_pos_margin = box->margin[BOTTOM];
+ 		else if (max_neg_margin < -box->margin[BOTTOM])
+ 			max_neg_margin = -box->margin[BOTTOM];
+@@ -5204,6 +5232,10 @@ layout_absolute(struct box *box,
+ 	 * layout_block_context(). */
+ 	static_left = cx + box->x;
+ 	static_top = cy + box->y;
++	/* and kept, for laying the box out again on its own (VitaSurf) */
++	box->static_x = box->x;
++	box->static_y = box->y;
++	box->flags |= ABS_STATIC;
+ 
+ 	if (containing_block->type == BOX_BLOCK ||
+ 			containing_block->type == BOX_INLINE_BLOCK ||
+@@ -6386,6 +6418,212 @@ static void layout_calculate_descendant_bboxes_inner(
+ 
+ 
+ /* exported function documented in html/layout.h */
++/**
++ * Where layout_position_absolute()'s walk finds an absolutely positioned
++ * box's containing block, and the box's parent's place in it (VitaSurf):
++ * the nearest ancestor that is positioned, contains layout or is the
++ * root, each box below it on the way adding its offset as the walk
++ * does, a float's from its block formatting context.
++ */
++static struct box *layout_absolute_cb(const css_unit_ctx *unit_len_ctx,
++		struct box *box, int *cx, int *cy)
++{
++	struct box *b;
++	int x = 0, y = 0;
++
++	for (b = box->parent; b != NULL; b = b->parent) {
++		int px, py;
++
++		if (b->parent == NULL)
++			break;
++		if ((b->type == BOX_BLOCK || b->type == BOX_TABLE ||
++				b->type == BOX_INLINE_BLOCK ||
++				b->type == BOX_FLEX ||
++				b->type == BOX_INLINE_FLEX) &&
++				b->style != NULL &&
++				(css_computed_position(b->style) ==
++						CSS_POSITION_ABSOLUTE ||
++				 css_computed_position(b->style) ==
++						CSS_POSITION_FIXED))
++			break;
++		if (b->style != NULL && (css_computed_position(b->style) ==
++				CSS_POSITION_RELATIVE ||
++				box_contains_layout(b)))
++			break;
++		/* the walk reads a box's place before the translations and
++		 * float offsets layout_position_relative() then gives it,
++		 * which are in it now: such a box on the way leaves it to
++		 * the whole layout */
++		if (b->style != NULL) {
++			int tx = 0, ty = 0;
++
++			if (css_computed_float(b->style) == CSS_FLOAT_LEFT ||
++					css_computed_float(b->style) ==
++						CSS_FLOAT_RIGHT)
++				return NULL;
++			layout_compute_transform_offset(unit_len_ctx, b,
++					&tx, &ty);
++			if (tx != 0 || ty != 0)
++				return NULL;
++		}
++		px = b->x;
++		py = b->y;
++		x += px;
++		y += py;
++	}
++	*cx = x;
++	*cy = y;
++	return b;
++}
++
++/**
++ * Whether a box in a line is inside an inline that a relative position
++ * or a translation moves: layout_position_relative() moves the boxes
++ * between an inline and its end with it, after the box was placed
++ * (VitaSurf).
++ */
++static bool layout_in_moved_inline(const css_unit_ctx *unit_len_ctx,
++		const struct box *box)
++{
++	const struct box *b, *e;
++
++	if (box->parent == NULL || box->parent->type != BOX_INLINE_CONTAINER)
++		return false;
++	for (b = box->parent->children; b != NULL && b != box; b = b->next) {
++		int x = 0, y = 0;
++
++		if (b->type != BOX_INLINE || b->inline_end == NULL ||
++				b->style == NULL)
++			continue;
++		for (e = b->next; e != NULL && e != b->inline_end; e = e->next)
++			if (e == box)
++				break;
++		if (e != box)
++			continue;
++		if (css_computed_position(b->style) == CSS_POSITION_RELATIVE)
++			return true;
++		layout_compute_transform_offset(unit_len_ctx,
++				(struct box *) b, &x, &y);
++		if (x != 0 || y != 0)
++			return true;
++	}
++	return false;
++}
++
++/**
++ * Whether a box in a list or under it is position: fixed: the walk
++ * places one against the viewport from where its containing block is
++ * before the relative offsets above are applied, which laying out its
++ * box again on its own would see applied (VitaSurf).
++ */
++static bool layout_has_fixed(const struct box *b)
++{
++	for (; b != NULL; b = b->next) {
++		if (b->style != NULL && css_computed_position(b->style) ==
++				CSS_POSITION_FIXED)
++			return true;
++		if (layout_has_fixed(b->children))
++			return true;
++	}
++	return false;
++}
++
++/** how deep a box laid out again on its own may be */
++#define LAYOUT_AGAIN_DEPTH 128
++
++/** which scrollbars a box shows, as the layout that makes room for them
++ * reads it (VitaSurf) */
++static unsigned layout_again_bars(const struct box *b)
++{
++	unsigned bars = 0;
++	uint8_t ox, oy;
++
++	if (b->style == NULL)
++		return 0;
++	ox = box_overflow_x(b);
++	oy = box_overflow_y(b);
++	if ((oy == CSS_OVERFLOW_AUTO || oy == CSS_OVERFLOW_SCROLL ||
++			b->object != NULL) && box_vscrollbar_present(b))
++		bars |= 1;
++	if ((ox == CSS_OVERFLOW_AUTO || ox == CSS_OVERFLOW_SCROLL ||
++			b->object != NULL) && box_hscrollbar_present(b))
++		bars |= 2;
++	return bars;
++}
++
++/* exported interface documented in html/layout.h */
++bool layout_absolute_again(html_content *content, struct box *box)
++{
++	struct box *doc = content->layout, *cb, *b;
++	int cx, cy, tx = 0, ty = 0, n;
++	bool had_height;
++	struct {
++		int min, max;
++		unsigned bars;
++	} was[LAYOUT_AGAIN_DEPTH];
++
++	if (doc == NULL || box == NULL || box == doc || box->style == NULL ||
++			!(box->flags & ABS_STATIC) ||
++			box->list_marker != NULL ||
++			(box->type != BOX_BLOCK && box->type != BOX_TABLE &&
++			 box->type != BOX_INLINE_BLOCK &&
++			 box->type != BOX_FLEX &&
++			 box->type != BOX_INLINE_FLEX) ||
++			css_computed_position(box->style) !=
++				CSS_POSITION_ABSOLUTE)
++		return false;
++	cb = layout_absolute_cb(&content->unit_len_ctx, box, &cx, &cy);
++	if (cb == NULL || layout_has_fixed(box->children) ||
++			layout_in_moved_inline(&content->unit_len_ctx, box))
++		return false;
++
++	/* what the boxes around it measured, and whether those that
++	 * scroll showed scrollbars, before */
++	for (b = box->parent, n = 0; b != NULL; b = b->parent, n++) {
++		if (n == LAYOUT_AGAIN_DEPTH)
++			return false;
++		was[n].min = b->min_width;
++		was[n].max = b->max_width != UNKNOWN_MAX_WIDTH ?
++			b->max_width : b->last_max_width;
++		was[n].bars = layout_again_bars(b);
++	}
++
++	/* sized again where a restyle made it unknown; a box that comes to
++	 * have height, or stops having it, changes its parent's in the
++	 * flow, which the whole layout settles, and so does one that
++	 * changes what a box around it measures: a positioned inline-block
++	 * in a line counts in the line's widths, and an inline-block or a
++	 * float around it is as wide as they say */
++	had_height = (box->flags & HAS_HEIGHT) != 0;
++	layout_minmax_block(doc, content->font_func, content);
++	if (((box->flags & HAS_HEIGHT) != 0) != had_height)
++		return false;
++	for (b = box->parent, n = 0; b != NULL; b = b->parent, n++)
++		if (b->min_width != was[n].min || b->max_width != was[n].max)
++			return false;
++
++	box->x = box->static_x;
++	box->y = box->static_y;
++	if (!layout_absolute(box, cb, cx, cy, content))
++		return false;
++	if (!layout_position_absolute(box, box, 0, 0, content))
++		return false;
++	layout_lists(content, box);
++	/* its own translation, as layout_position_relative() gives it in
++	 * the walk from the root, then what is inside it */
++	layout_compute_transform_offset(&content->unit_len_ctx, box, &tx, &ty);
++	box->x += tx;
++	box->y += ty;
++	layout_position_relative(&content->unit_len_ctx, box, box, 0, 0);
++	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
++	/* a box around it that comes to need a scrollbar, or no longer
++	 * does, makes room for it in the next layout */
++	for (b = box->parent, n = 0; b != NULL; b = b->parent, n++)
++		if (layout_again_bars(b) != was[n].bars)
++			return false;
++	return true;
++}
++
+ bool layout_document(html_content *content, int width, int height)
+ {
+ 	bool ret;
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index 5b2c1c7..23ff43d 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -43,6 +43,21 @@ struct css_unit_ctx;
+  */
+ bool layout_document(struct html_content *content, int width, int height);
+ 
++/**
++ * Lay out one absolutely positioned box again where the last layout put
++ * it, and what is inside it, for a change that is all inside it
++ * (VitaSurf). Nothing outside such a box depends on what is in it but
++ * the page's overflow, which is measured again.
++ *
++ * \param content  the document, laid out
++ * \param box      a box with position: absolute that the last layout
++ *                 placed
++ * \return true if it was laid out; false, having changed nothing, if it
++ *         cannot be laid out on its own, and after a failure for want of
++ *         memory, when the whole page must be laid out
++ */
++bool layout_absolute_again(struct html_content *content, struct box *box);
++
+ /**
+  * The columns a multi-column box is laid out in (VitaSurf).
+  *

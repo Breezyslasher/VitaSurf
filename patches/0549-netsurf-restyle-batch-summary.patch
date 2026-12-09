@@ -1,0 +1,68 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ba603b5..9b6f549 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5751,6 +5751,52 @@ static unsigned html_restyle_reach(html_content *c,
+ 	return est;
+ }
+ 
++/**
++ * What a batch put on the page in place was, for the log (VitaSurf):
++ * up to three of its attributes and the elements they were on, how many
++ * elements were selected again and, when it was laid out again, how
++ * long that took. Amazon's log had batches of some thirty changes cost
++ * 900 ms with nothing to draw, and single ones followed by a layout of
++ * 110 to 165 ms, every few seconds, with nothing to say what they were.
++ */
++static void html_restyle_summary(const struct html_attr_change *changes,
++		unsigned n, unsigned restyled, unsigned layout_ms,
++		char *why, size_t len)
++{
++	const char *seen[3];
++	unsigned n_seen = 0, i, k;
++	size_t at = 0;
++
++	why[0] = '\0';
++	for (i = 0; i < n && n_seen < 3; i++) {
++		const char *name = changes[i].name != NULL ?
++			dom_string_data(changes[i].name) : "content";
++		dom_string *tag = NULL;
++
++		for (k = 0; k < n_seen; k++)
++			if (strcmp(seen[k], name) == 0)
++				break;
++		if (k < n_seen)
++			continue;
++		seen[n_seen++] = name;
++		if (dom_node_get_node_name(changes[i].node, &tag) !=
++				DOM_NO_ERR)
++			tag = NULL;
++		if (at < len)
++			at += snprintf(why + at, len - at, "%s%s on <%s>",
++					n_seen > 1 ? ", " : "", name,
++					tag != NULL ? dom_string_data(tag) :
++					"?");
++		if (tag != NULL)
++			dom_string_unref(tag);
++	}
++	if (at < len)
++		at += snprintf(why + at, len - at, "%s; %u elements selected "
++				"again", i < n ? " and more" : "", restyled);
++	if (layout_ms > 0 && at < len)
++		snprintf(why + at, len - at, ", the layout %u ms", layout_ms);
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+@@ -6284,6 +6330,10 @@ bool html_restyle_attrs(html_content *c,
+ 			content__request_redraw(&c->base, area.x0, area.y0,
+ 					area.x1 - area.x0, area.y1 - area.y0);
+ 	}
++	if (res != BOX_RESTYLE_LAYOUT && why_len > 0)
++		html_restyle_summary(changes, n, HTML_ATTR_BUDGET - budget,
++				res == BOX_RESTYLE_REFLOW ?
++				html_reflow_ms_last : 0, why, why_len);
+ 	*result = (int) res;
+ 	return true;
+ }

@@ -10866,11 +10866,12 @@ static void relayout_callback(void *p)
 			if (thread->attr_restyles <= 10 || ms >= 100) {
 				vita_log("qjs: %u attribute and text changes "
 					 "put on the page in %u ms without "
-					 "rebuilding it (%s)", n, ms,
+					 "rebuilding it (%s): %s", n, ms,
 					 res == BOX_RESTYLE_REFLOW ?
 					 "laid out again" :
 					 res == BOX_RESTYLE_PAINT ?
-					 "drawn again" : "nothing to draw");
+					 "drawn again" : "nothing to draw",
+					 why);
 			}
 			return;
 		}

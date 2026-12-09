@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- An absolutely positioned box is outside the flow: neither its own
+     margins nor those of what is inside it collapse with the margins
+     around it (CSS 2.1 8.3.1). NetSurf's margin walk went down into it
+     and took its children's margins, and block layout took its bottom
+     margin as last worked out, so text after such a box moved when
+     something inside it changed (VitaSurf). The gaps are what Chrome
+     gives. Expected: every line PASS. -->
+<html><head><style>
+body { margin: 8px; font: 16px/20px sans-serif }
+.z { margin: 0 }
+.m { margin: 10px 0 }
+.abs { position: absolute; left: 300px }
+</style></head><body>
+<div id=c1><p class=z id=a1>A</p><div class=abs style="margin:20px 0 50px"><div style="margin-top:30px">inside</div></div><p class=z id=b1>B</p></div>
+<div id=c2><p class=m id=a2>A</p><div class=abs style="margin-bottom:40px"><p style="margin:35px 0">inside</p></div><p class=m id=b2>B</p></div>
+<div id=c3 style="border:1px solid"><p class=z id=a3>A</p><div class=abs style="margin-bottom:60px">last</div></div>
+<p class=z id=after3>after</p>
+<script>
+function t(label, got, want) { console.log('abs-margins: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function g(id) { return document.getElementById(id).getBoundingClientRect(); }
+addEventListener('load', function () {
+  t('no gap between paragraphs around it', g('b1').top - g('a1').bottom, 0);
+  t('the paragraphs margins collapse past it', g('b2').top - g('a2').bottom, 10);
+  t('its bottom margin leaves its parent alone', g('c3').height, 22);
+  t('nor what follows the parent', g('after3').top - g('c3').bottom, 0);
+  var inner = document.querySelector('#c1 .abs div');
+  inner.style.marginTop = '70px';
+  t('a margin changed inside it moves nothing outside', g('b1').top - g('a1').bottom, 0);
+});
+</script></body></html>
