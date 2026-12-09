@@ -22058,6 +22058,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 		if (ret->href_url != NULL)
 			nsurl_unref(ret->href_url);
 		node_protos_free(ret);
+		JS_DropShapeCache(JS_GetRuntime(ret->ctx));
 		JS_FreeContext(ret->ctx);
 		free(ret);
 		return NULL;
@@ -22555,6 +22556,9 @@ nserror js_closethread(jsthread *thread)
 	JS_SetContextOpaque(thread->ctx, NULL);
 	/* its scripts' cache entries, with what it compiled */
 	bc_serialise_context(thread->ctx);
+	/* the shapes QuickJS holds for the next objects hold prototypes,
+	   which may be this realm's */
+	JS_DropShapeCache(JS_GetRuntime(thread->ctx));
 	JS_FreeContext(thread->ctx);
 	thread->ctx = NULL;
 	/*
