@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- A change to an attribute no :has() left of a combinator asks about
+     restyles nothing for them (css_stylesheet_has_outer_subjects_for in
+     libcss, html_restyle_has_outer in html.c, VitaSurf), even where one
+     such rule's subject has no key and so counts every element: only the
+     rules whose arguments ask about what changed are gathered. Expected:
+     every line PASS, and the style and data-x changes put on the page
+     without building it again (the log's "page built again" lines name
+     only the class "open", whose rule styles every element). -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+:root:has(.open) .box * { min-height: 9px }
+:root:has([data-state=on]) .panel { height: 30px }
+:root:has([style*="visibility: visible"]) .flag { height: 12px }
+.panel { height: 10px }
+.flag { height: 1px }
+.box span { display: block }
+</style></head><body>
+<div class=panel id=p></div><div class=flag id=f></div>
+<div class=box><span id=s></span></div>
+<div id=ctl data-state=off></div><div id=v style="visibility: hidden"></div><div id=w></div>
+<script>
+function t(label, got, want) { console.log('has-outer-unasked: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', h('p') + h('f') + h('s'), 11);
+  document.getElementById('w').style.height = '5px';
+  document.getElementById('w').setAttribute('data-x', '1');
+  setTimeout(function () {
+    t('a style no :has() asks about is applied', h('w'), 5);
+    t('and changes no :has() answer', h('p') + h('f') + h('s'), 11);
+    document.getElementById('ctl').setAttribute('data-state', 'on');
+    document.getElementById('v').style.visibility = 'visible';
+    setTimeout(function () {
+      t('an attribute a :has() asks about restyles its subject', h('p'), 30);
+      t('so does a style one asks about', h('f'), 12);
+      document.getElementById('w').className = 'open';
+      setTimeout(function () {
+        t('a class whose :has() styles every element', h('s'), 9);
+        document.getElementById('w').className = '';
+        document.getElementById('ctl').setAttribute('data-state', 'off');
+        setTimeout(function () {
+          t('taken away, they lose them', h('p') + h('s'), 10);
+          console.log('has-outer-unasked: done');
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

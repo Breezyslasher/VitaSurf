@@ -1,0 +1,133 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 09455e8..df993ab 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -431,6 +431,29 @@ css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc,
+ 		bool *any);
+ 
++/**
++ * As css_stylesheet_has_outer_subjects, for the rules alone whose :has()
++ * left of a combinator can answer otherwise for a change to a descendant
++ * or sibling it is asked about (VitaSurf): an argument asks about one of
++ * the changed classes, ids or attributes, or about what no attribute list
++ * covers. *hits is set when any rule does; with changed NULL, every such
++ * rule counts.
++ *
++ * \param sheet      The stylesheet
++ * \param changed    The classes, ids and attributes that changed, or NULL
++ * \param n_changed  How many
++ * \param keys       The caller's list, added to
++ * \param n          How many it holds
++ * \param alloc      How many it has room for
++ * \param any        Set when every element counts
++ * \param hits       Set when any rule can answer otherwise
++ * \return CSS_OK, or CSS_BADPARM
++ */
++css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
++		const css_dynamic_key *changed, uint32_t n_changed,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any,
++		bool *hits);
++
+ /**
+  * What a child put into or taken out of an element can change of any
+  * :has() of the sheet (VitaSurf). Each :has() argument is keyed by one
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 5a9c060..cb80a39 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -3459,13 +3459,45 @@ static bool ho_compound_has(const css_selector *sel)
+ 
+ /** Walk a list of rules for css_stylesheet_has_outer_subjects; false
+  * once any is set. */
+-static bool ho_rules(const css_rule *rule, css_dynamic_key **keys,
+-		uint32_t *n, uint32_t *alloc, bool *any)
++/** Whether a :has() of a compound can answer otherwise for a change to
++ * an element it is asked about: one of its arguments asks about a changed
++ * class, id or attribute, or about what no attribute list covers. */
++static bool ho_compound_hits(const css_selector *sel,
++		const css_dynamic_key *changed, uint32_t n_changed)
++{
++	const css_selector_detail *d = &sel->data;
++
++	for (;;) {
++		if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
++				d->value_type ==
++				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
++				strcasecmp(lwc_string_data(d->qname.name),
++					"has") == 0) {
++			const css_selector *alt;
++
++			for (alt = d->value.selector; alt != NULL;
++					alt = alt->combinator) {
++				if (rs_compound_hits(alt, changed,
++						n_changed, 0))
++					return true;
++			}
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	return false;
++}
++
++static bool ho_rules(const css_rule *rule, const css_dynamic_key *changed,
++		uint32_t n_changed, css_dynamic_key **keys, uint32_t *n,
++		uint32_t *alloc, bool *any, bool *hits)
+ {
+ 	for (; rule != NULL; rule = rule->next) {
+ 		if (rule->type == CSS_RULE_MEDIA) {
+ 			if (!ho_rules(((const css_rule_media *) rule)->
+-					first_child, keys, n, alloc, any))
++					first_child, changed, n_changed,
++					keys, n, alloc, any, hits))
+ 				return false;
+ 			continue;
+ 		}
+@@ -3481,8 +3513,14 @@ static bool ho_rules(const css_rule *rule, css_dynamic_key **keys,
+ 
+ 				for (at = sel->combinator; at != NULL &&
+ 						!outer; at = at->combinator)
+-					outer = ho_compound_has(at);
+-				if (!outer || rs_subject(sel, keys, n, alloc))
++					outer = ho_compound_has(at) &&
++						(changed == NULL ||
++						 ho_compound_hits(at, changed,
++							n_changed));
++				if (!outer)
++					continue;
++				*hits = true;
++				if (rs_subject(sel, keys, n, alloc))
+ 					continue;
+ 				*any = true;
+ 				return false;
+@@ -3495,13 +3533,26 @@ static bool ho_rules(const css_rule *rule, css_dynamic_key **keys,
+ /* exported function documented in libcss/stylesheet.h */
+ css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any)
++{
++	bool hits = false;
++
++	return css_stylesheet_has_outer_subjects_for(sheet, NULL, 0, keys, n,
++			alloc, any, &hits);
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
++		const css_dynamic_key *changed, uint32_t n_changed,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any,
++		bool *hits)
+ {
+ 	if (sheet == NULL || keys == NULL || n == NULL || alloc == NULL ||
+-			any == NULL)
++			any == NULL || hits == NULL)
+ 		return CSS_BADPARM;
+ 	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
+ 		return CSS_OK;
+-	(void) ho_rules(sheet->rule_list, keys, n, alloc, any);
++	(void) ho_rules(sheet->rule_list, changed, n_changed, keys, n, alloc,
++			any, hits);
+ 	return CSS_OK;
+ }
+ 

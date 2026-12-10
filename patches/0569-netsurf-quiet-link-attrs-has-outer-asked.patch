@@ -1,0 +1,230 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 004b156..057c56a 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5221,6 +5221,52 @@ static bool html_reach_hit(html_content *c, uint32_t reach,
+  * when that cannot be narrowed, and the whole subtree is to be restyled.
+  * The caller frees *keys.
+  */
++/**
++ * The classes, ids and attribute a change is to, as libcss's keys
++ * (VitaSurf): false when they cannot all be given. The names in held[]
++ * are the caller's to unref.
++ */
++static bool html_reach_changed_keys(const struct html_reach_change *ch,
++		css_dynamic_key changed[64 + 3], lwc_string *held[3],
++		uint32_t *n_changed)
++{
++	uint32_t i;
++	bool ok = true;
++
++	*n_changed = 0;
++	held[0] = held[1] = held[2] = NULL;
++	if (ch->classes_lost)
++		return false;
++	for (i = 0; i < ch->n_classes && *n_changed < 64; i++) {
++		changed[*n_changed].kind = CSS_DYNAMIC_KEY_CLASS;
++		changed[(*n_changed)++].name = ch->classes[i];
++	}
++	for (i = 0; i < 2; i++) {
++		if (ch->ids[i] != NULL && lwc_intern_string(
++				dom_string_data(ch->ids[i]),
++				dom_string_byte_length(ch->ids[i]),
++				&held[i]) == lwc_error_ok) {
++			changed[*n_changed].kind = CSS_DYNAMIC_KEY_ID;
++			changed[(*n_changed)++].name = held[i];
++		} else if (ch->ids[i] != NULL) {
++			ok = false;
++		}
++	}
++	/* interned from a copy: dom_string_intern makes the string an
++	   interned one and frees its text, which a caller may be reading */
++	if (ch->attr != NULL) {
++		if (lwc_intern_string(dom_string_data(ch->attr),
++				dom_string_byte_length(ch->attr),
++				&held[2]) == lwc_error_ok) {
++			changed[*n_changed].kind = CSS_DYNAMIC_KEY_ATTRIBUTE;
++			changed[(*n_changed)++].name = held[2];
++		} else {
++			ok = false;
++		}
++	}
++	return ok;
++}
++
+ static bool html_reach_subjects(html_content *c,
+ 		const struct html_reach_change *ch, css_dynamic_key **keys,
+ 		uint32_t *n, bool *children)
+@@ -5235,28 +5281,7 @@ static bool html_reach_subjects(html_content *c,
+ 	*children = false;
+ 	if (ch->classes_lost)
+ 		return false;
+-	for (i = 0; i < ch->n_classes && n_changed < 64; i++) {
+-		changed[n_changed].kind = CSS_DYNAMIC_KEY_CLASS;
+-		changed[n_changed++].name = ch->classes[i];
+-	}
+-	for (i = 0; i < 2; i++) {
+-		if (ch->ids[i] != NULL &&
+-				dom_string_intern(ch->ids[i], &held[i]) ==
+-				DOM_NO_ERR) {
+-			changed[n_changed].kind = CSS_DYNAMIC_KEY_ID;
+-			changed[n_changed++].name = held[i];
+-		} else if (ch->ids[i] != NULL) {
+-			any = true;
+-		}
+-	}
+-	if (ch->attr != NULL) {
+-		if (dom_string_intern(ch->attr, &held[2]) == DOM_NO_ERR) {
+-			changed[n_changed].kind = CSS_DYNAMIC_KEY_ATTRIBUTE;
+-			changed[n_changed++].name = held[2];
+-		} else {
+-			any = true;
+-		}
+-	}
++	any = !html_reach_changed_keys(ch, changed, held, &n_changed);
+ 	for (i = 0; i < c->stylesheet_count && !any; i++) {
+ 		struct hlcache_handle *h = c->stylesheets[i].sheet;
+ 		struct nscss_import *imports;
+@@ -5805,14 +5830,26 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+  * false when some such rule's subject has none, and every element counts.
+  * The caller frees *keys.
+  */
+-static bool html_has_outer_subjects(html_content *c, css_dynamic_key **keys,
+-		uint32_t *n)
++static bool html_has_outer_subjects(html_content *c,
++		const struct html_reach_change *ch, css_dynamic_key **keys,
++		uint32_t *n, bool *hits)
+ {
+-	uint32_t alloc = 0, i, k;
++	css_dynamic_key changed[64 + 3];
++	lwc_string *held[3] = { NULL, NULL, NULL };
++	const css_dynamic_key *chk = NULL;
++	uint32_t alloc = 0, i, k, n_changed = 0;
+ 	bool any = false;
+ 
+ 	*keys = NULL;
+ 	*n = 0;
++	*hits = false;
++	/* only the rules whose :has() asks about what changed, where that
++	   can be said */
++	if (ch != NULL && html_reach_changed_keys(ch, changed, held,
++			&n_changed))
++		chk = changed;
++	else
++		*hits = true;
+ 	for (i = 0; i < c->stylesheet_count && !any; i++) {
+ 		struct hlcache_handle *h = c->stylesheets[i].sheet;
+ 		struct nscss_import *imports;
+@@ -5820,18 +5857,25 @@ static bool html_has_outer_subjects(html_content *c, css_dynamic_key **keys,
+ 
+ 		if (!dynamic_sheet_ready(h))
+ 			continue;
+-		if (css_stylesheet_has_outer_subjects(nscss_get_stylesheet(h),
+-				keys, n, &alloc, &any) != CSS_OK)
++		if (css_stylesheet_has_outer_subjects_for(
++				nscss_get_stylesheet(h), chk, n_changed,
++				keys, n, &alloc, &any, hits) != CSS_OK)
+ 			any = true;
+ 		imports = nscss_get_imports(h, &ni);
+ 		for (k = 0; k < ni && !any; k++) {
+ 			if (dynamic_sheet_ready(imports[k].c) &&
+-			    css_stylesheet_has_outer_subjects(
++			    css_stylesheet_has_outer_subjects_for(
+ 					nscss_get_stylesheet(imports[k].c),
+-					keys, n, &alloc, &any) != CSS_OK)
++					chk, n_changed, keys, n, &alloc,
++					&any, hits) != CSS_OK)
+ 				any = true;
+ 		}
+ 	}
++	for (i = 0; i < 3; i++)
++		if (held[i] != NULL)
++			lwc_string_unref(held[i]);
++	if (any)
++		*hits = true;
+ 	return !any;
+ }
+ 
+@@ -5848,14 +5892,14 @@ static bool html_has_outer_subjects(html_content *c, css_dynamic_key **keys,
+  * again for each change one of them asked about, 2.4 s each.
+  */
+ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+-		bool self, unsigned *budget)
++		bool self, const struct html_reach_change *ch, unsigned *budget)
+ {
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+ 	dom_node *at, *next = NULL, *top = NULL;
+ 	dom_node_type type;
+ 	css_dynamic_key *keys = NULL;
+ 	uint32_t n_keys = 0;
+-	bool keyed;
++	bool keyed, hits;
+ 
+ 	if (self)
+ 		at = dom_node_ref(n);
+@@ -5883,7 +5927,16 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 	/* what those rules style, by their subjects' keys, where the
+ 	   sheets give them: each of these elements alone, and under it
+ 	   only what has a key; else the whole subtree (VitaSurf) */
+-	keyed = html_has_outer_subjects(c, &keys, &n_keys);
++	keyed = html_has_outer_subjects(c, ch, &keys, &n_keys, &hits);
++
++	/* no such :has() asks about what changed (VitaSurf): CNN's video
++	   player had a style change ask every :has() on its page, and one
++	   whose subject has no key built the page again */
++	if (!hits) {
++		free(keys);
++		dom_node_unref(top);
++		return BOX_RESTYLE_SAME;
++	}
+ 
+ 	/* the root's subtree is the whole page, which is built again */
+ 	if (!keyed && box_for_node(top) == c->layout) {
+@@ -6011,7 +6064,7 @@ static enum box_restyle html_restyle_unboxed(html_content *c, dom_node *e,
+ 			result = r;
+ 		if (result != BOX_RESTYLE_LAYOUT &&
+ 				(shape & CSS_HAS_SHAPE_OUTER) != 0) {
+-			r = html_restyle_has_outer(c, e, true, budget);
++			r = html_restyle_has_outer(c, e, true, NULL, budget);
+ 			if (r > result)
+ 				result = r;
+ 		}
+@@ -6077,7 +6130,8 @@ static enum box_restyle html_restyle_has_child(html_content *c,
+ 		dom_node_unref(from);
+ 	if (result != BOX_RESTYLE_LAYOUT &&
+ 			(shape & CSS_HAS_SHAPE_OUTER) != 0) {
+-		r = html_restyle_has_outer(c, ch->node, true, budget);
++		r = html_restyle_has_outer(c, ch->node, true, NULL,
++				budget);
+ 		if (r > result)
+ 			result = r;
+ 	}
+@@ -7142,6 +7196,19 @@ content_done:
+ 				strcasecmp(name, "vspace") == 0 ||
+ 				strcasecmp(name, "align") == 0))
+ 			special = false;
++		/* a link's attributes box construction does not read
++		 * (box_a reads its href, name and target): The Verge's page
++		 * was built again for a rel (VitaSurf) */
++		if (tag != NULL && strcasecmp(dom_string_data(tag), "A") ==
++				0 && (strcasecmp(name, "rel") == 0 ||
++				strcasecmp(name, "download") == 0 ||
++				strcasecmp(name, "hreflang") == 0 ||
++				strcasecmp(name, "ping") == 0 ||
++				strcasecmp(name, "type") == 0 ||
++				strcasecmp(name, "referrerpolicy") == 0 ||
++				strcasecmp(name, "rev") == 0 ||
++				strcasecmp(name, "charset") == 0))
++			special = false;
+ 		/* a link given another address keeps its boxes, which take
+ 		 * the new one (VitaSurf) */
+ 		if (box != NULL && tag != NULL &&
+@@ -7265,7 +7332,7 @@ content_done:
+ 			if (has && (shape & CSS_HAS_SHAPE_OUTER) != 0 &&
+ 					res != BOX_RESTYLE_LAYOUT) {
+ 				r = html_restyle_has_outer(c, ch->node,
+-						false, &budget);
++						false, &rc, &budget);
+ 				if (r >= BOX_RESTYLE_REFLOW)
+ 					abs_only = false;
+ 				if (r > res)
