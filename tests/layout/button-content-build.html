@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!--
+  New content in a <button> (VitaSurf, box_rebuild_content): the block
+  around the button is built again where it is, the button's control
+  found again by its element, where the whole page had been built again.
+  Apple's footer buttons fill an icon span as the page loads, and its
+  buttons are made disabled and enabled, which :disabled restyles. The log
+  must say "put on the page ... without rebuilding it" for each step,
+  and each line PASS, as layout gives.
+-->
+<html><head><meta charset="utf-8"><title>Button content</title>
+<style>
+button { font: 16px/20px sans-serif; padding: 0; border: 0; margin: 0; }
+.icon { display: inline-block; height: 10px; }
+.icon i, .wide { display: inline-block; width: 10px; height: 10px; }
+.wide { width: 30px; }
+#after { display: inline-block; width: 5px; height: 5px; }
+#b:disabled { padding-left: 7px; }
+</style></head>
+<body>
+<form id="f" action="javascript:void 0"><div id="row"><button id="b" type="button"><span class="icon" id="i"><i></i></span></button><span id="after"></span></div></form>
+<div><button id="t" type="button">a</button><span id="tafter">x</span></div>
+<pre id="out"></pre>
+<script>
+var out = [], clicks = 0;
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('button-content-build: ' + l); }
+function $(id) { return document.getElementById(id); }
+$('b').addEventListener('click', function () { clicks++; });
+addEventListener('load', function () {
+  var w0 = $('b').offsetWidth, a0 = $('after').offsetLeft, t0 = $('t').offsetWidth;
+  ok('the button holds its icon', w0, 10);
+  var s = document.createElement('span'); s.className = 'wide'; s.id = 'n';
+  $('i').appendChild(s);
+  setTimeout(function () {
+    ok('a child put into its icon', $('n').offsetWidth, 30);
+    ok('the button grows', $('b').offsetWidth, 40);
+    ok('what follows the button moves along', $('after').offsetLeft - a0, 30);
+    var r = $('b').getBoundingClientRect();
+    var hit = document.elementFromPoint(r.left + 2, r.top + 2);
+    ok('the button is where it is drawn', hit !== null && $('b').contains(hit), true);
+    $('b').click();
+    ok('and still a button', clicks, 1);
+    $('t').textContent = 'a longer label';
+    setTimeout(function () {
+      ok('its text changed', $('t').offsetWidth > t0, true);
+      ok('what follows it', $('tafter').offsetLeft, $('t').offsetLeft + $('t').offsetWidth);
+      $('b').disabled = true;
+      setTimeout(function () {
+        ok('disabled restyles it', $('b').offsetWidth, 47);
+        $('b').disabled = false;
+        setTimeout(function () {
+          ok('and enabled again', $('b').offsetWidth, 40);
+          $('out').textContent = out.join('\n');
+          console.log('button-content-build: done');
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 100);
+});
+</script>
+</body></html>

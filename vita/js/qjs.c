@@ -2639,13 +2639,21 @@ static void mark_tree_dirty(JSContext *ctx, const char *what,
 		vita_tree_gen++;
 		vita_id_gen++;
 		thread->dom_dirty = true;
-		if (in) {
-			attr_journal_add(thread, parent, NULL, NULL, slots,
-					 child, after, from == parent);
-		}
+		/* where it is taken from first (VitaSurf): that change takes
+		 * its boxes out as a child taken out, with the siblings a
+		 * selector reads there settled after, and then it is built
+		 * where it went. Noted the other way round, it came to its
+		 * new place with its boxes, which could not be taken out
+		 * where a selector read its old siblings: Apple's page was
+		 * built again for a div moved into <html>, 1.45 s on the
+		 * Vita in build 841's log */
 		if (from_in) {
 			attr_journal_add(thread, from, NULL, NULL, slots,
 					 child, after, true);
+		}
+		if (in) {
+			attr_journal_add(thread, parent, NULL, NULL, slots,
+					 child, after, from == parent);
 		}
 		if (after != NULL) {
 			dom_node_unref(after);

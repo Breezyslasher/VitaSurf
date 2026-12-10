@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!--
+  An element a script moves out of a parent whose children's order a
+  selector reads (VitaSurf; the journal notes where it was taken from
+  before where it went, mark_tree_dirty in qjs.c). Its boxes leave as a
+  child taken out does, the siblings left behind are restyled, and it
+  is built where it went, where the page had been built again: Apple's
+  page moves a div into <html>. The log must say "put on the page ...
+  without rebuilding it" for each step, and each line PASS, as the
+  selectors and layout give.
+-->
+<html><head><meta charset="utf-8"><title>Moved child, ordered siblings</title>
+<style>
+body { margin: 0; }
+.list > * { display: block; width: 10px; height: 10px; }
+.list > :first-child { width: 30px; }
+.list > .x + * { width: 20px; }
+#dest > * { display: block; height: 7px; }
+html > .moved { display: block; width: 44px; height: 3px; }
+</style></head>
+<body>
+<div class="list" id="l"><p id="a" class="x"></p><p id="b"></p><p id="c"></p></div>
+<div id="dest"></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('moved-child-ordered: ' + l); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () {
+  ok('the first child', $('a').offsetWidth, 30);
+  ok('after .x', $('b').offsetWidth, 20);
+  ok('the last', $('c').offsetWidth, 10);
+  $('dest').appendChild($('a'));
+  setTimeout(function () {
+    ok('the new first child', $('b').offsetWidth, 30);
+    ok('no longer after .x', $('c').offsetWidth, 10);
+    ok('built where it went', $('a').offsetHeight, 7);
+    ok('inside its new parent', $('a').offsetTop, $('dest').offsetTop);
+    ok('one box for it', document.elementFromPoint(1, 1) !== $('a'), true);
+    $('b').className = 'moved';
+    document.documentElement.appendChild($('b'));
+    setTimeout(function () {
+      ok('moved into <html>', $('b').offsetWidth, 44);
+      ok('the list\'s new first child', $('c').offsetWidth, 30);
+      $('out').textContent = out.join('\n');
+      console.log('moved-child-ordered: done');
+    }, 100);
+  }, 100);
+});
+</script>
+</body></html>
