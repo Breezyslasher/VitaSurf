@@ -562,7 +562,7 @@ NV.__vitaCollationCore = function (data) {
 	return {
 		meta: META, root: ROOT, ces: ces, key: key, parseCEs: parseCEs,
 		single: single, listed: listed, implicit: implicit, ccc: ccc,
-		blockOf: blockOf
+		blockOf: blockOf, lookup: lookup, levels: levels
 	};
 };
 
@@ -856,13 +856,21 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 	 * (VitaSurf). One of 1024, cleared when full, made every
 	 * comparison of a long sort build both keys again. */
 	function sortKey(s, str) {
-		var c = s.keys, k = c.now.get(str);
+		var c = s.keys, k = c.now.get(str), F;
 
 		if (k === undefined) {
 			k = c.old.get(str);
-			if (k === undefined)
-				k = core.key(core.ces(String(str).normalize('NFD'),
-						      s.tail, s.numeric), s.opts);
+			if (k === undefined) {
+				F = c.fast;
+				if (F === undefined)
+					F = fastTable(s);
+				if (F !== null)
+					k = fastKey(F, String(str));
+				if (k === undefined)
+					k = core.key(core.ces(
+						String(str).normalize('NFD'),
+						s.tail, s.numeric), s.opts);
+			}
 			if (c.now.size >= 4096) {
 				c.old = c.now;
 				c.now = new Map();
@@ -870,6 +878,77 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 			c.now.set(str, k);
 		}
 		return k;
+	}
+
+	/*
+	 * Each ASCII character's part of each level of a key, for settings
+	 * whose keys are their characters' parts one after another
+	 * (VitaSurf): key() over ces() gives the same, through NFD, a
+	 * code point at a time and a lookup each. A character with more
+	 * than one element, a contraction or prefix that ASCII text can
+	 * match, or with numeric a digit value is left out, and a string
+	 * with one has its key made as before. cnn.com's sort with
+	 * localeCompare spent half its script making keys in build 867's
+	 * log.
+	 */
+	function fastTable(s) {
+		var c = s.keys, o = s.opts, F, cp, e, f;
+
+		c.fast = null;
+		if (o.shifted || o.backwards || o.order || o.caseLevel)
+			return null;
+		F = { ok: new Uint8Array(128), l1: [], l2: [], l3: [],
+		      two: o.strength >= 2, three: o.strength >= 3 };
+		for (cp = 0; cp < 128; cp++) {
+			F.l1.push('');
+			F.l2.push('');
+			F.l3.push('');
+			e = core.lookup(s.tail, cp);
+			if (!unmatched(e.x) || !unmatched(e.c) ||
+			    (s.numeric && e.d >= 0) || !e.s || e.s.length !== 3)
+				continue;
+			f = core.levels(e.s, o);
+			F.l1[cp] = f[0];
+			F.l2[cp] = f[1];
+			F.l3[cp] = f[3];
+			F.ok[cp] = 1;
+		}
+		return (c.fast = F);
+	}
+
+	/* whether no contraction or prefix of a list can match in ASCII
+	 * text: each needs a character past it, as Swedish's vowels with
+	 * their combining marks do */
+	function unmatched(list) {
+		var j, k, t;
+
+		if (!list)
+			return true;
+		for (j = 0; j < list.length; j++) {
+			t = list[j][0];
+			for (k = 0; k < t.length && t.charCodeAt(k) < 128; k++)
+				;
+			if (k === t.length)
+				return false;
+		}
+		return true;
+	}
+
+	/* the key of an ASCII string from the table, or undefined */
+	function fastKey(F, str) {
+		var k1 = '', k2 = '', k3 = '', i, n = str.length, c;
+		var ok = F.ok, l1 = F.l1, l2 = F.l2, l3 = F.l3;
+
+		for (i = 0; i < n; i++) {
+			c = str.charCodeAt(i);
+			if (c > 127 || ok[c] === 0)
+				return undefined;
+			k1 += l1[c];
+			k2 += l2[c];
+			k3 += l3[c];
+		}
+		return k1 + (F.two ? '\u0001' + k2 : '') +
+			(F.three ? '\u0001' + k3 : '');
 	}
 
 	function compareWith(s, a, b) {
