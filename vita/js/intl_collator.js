@@ -648,14 +648,20 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 	var TYPE = /^[a-z\d]{3,8}(-[a-z\d]{3,8})*$/i;
 
 	function Collator() {
+		if (!new.target)
+			return new Collator(arguments[0], arguments[1]);
+		SLOTS.set(this, resolve(arguments[0], arguments[1]));
+		return this;
+	}
+
+	/* InitializeCollator, giving the internal slots */
+	function resolve(locales, options, shared) {
 		var s = {}, o, req, usage, co, kn, kf, sens, ip, loc, kw = {};
 		var i, ld, type, found = null, base, ext = '', asked = null;
 
-		if (!new.target)
-			return new Collator(arguments[0], arguments[1]);
-		req = C.localeList(arguments[0]);
-		o = arguments[1] === undefined ? Object.create(null) :
-			X.toObject(arguments[1]);
+		req = C.localeList(locales);
+		o = options === undefined ? Object.create(null) :
+			X.toObject(options);
 		usage = getOption(o, 'usage', ['sort', 'search'], 'sort');
 		getOption(o, 'localeMatcher', ['lookup', 'best fit'], 'best fit');
 		co = getOption(o, 'collation', null, undefined);
@@ -665,6 +671,28 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		kn = kn === undefined ? undefined : String(!!kn);
 		kf = getOption(o, 'caseFirst', ['upper', 'lower', 'false'],
 			       undefined);
+		/* read before the locale is resolved, which nothing sees */
+		sens = getOption(o, 'sensitivity', ['base', 'accent', 'case',
+			'variant'], undefined);
+		ip = o.ignorePunctuation;
+		ip = ip === undefined ? undefined : !!ip;
+		/* the same locales and options resolve the same way: a page
+		 * calling localeCompare(b, locale, options) makes a Collator
+		 * at every comparison of a sort (VitaSurf) */
+		var nav = (W.navigator && W.navigator.language) || 'en-US';
+		var memo = req.join(',') + '|' + usage + '|' + co + '|' + kn +
+			'|' + kf + '|' + sens + '|' + ip + '|' + nav;
+		var r = RESOLVED.get(memo);
+
+		if (r) {
+			/* a Collator has slots of its own, as its compare is
+			 * its own; localeCompare only reads them */
+			if (shared)
+				return r;
+			for (i in r)
+				s[i] = r[i];
+			return s;
+		}
 		for (i = 0; i < req.length && !found; i++) {
 			var sp = C.splitTag(req[i]);
 
@@ -674,8 +702,7 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 				asked = sp.base;
 			}
 		}
-		base = found || C.lookup((W.navigator && W.navigator.language) ||
-			'en-US', hasCollation) || 'en-US';
+		base = found || C.lookup(nav, hasCollation) || 'en-US';
 		/* en-US-u-va-posix is ICU's en_US_POSIX */
 		ld = kw.va === 'posix' && META.locales[asked + '-POSIX'] ?
 			META.locales[asked + '-POSIX'] : localeData(base);
@@ -728,11 +755,8 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		} else {
 			s.caseFirst = set.caseFirst || 'false';
 		}
-		sens = getOption(o, 'sensitivity', ['base', 'accent', 'case',
-			'variant'], undefined);
 		s.sensitivity = sens || 'variant';
-		ip = o.ignorePunctuation;
-		s.ignorePunctuation = ip === undefined ? !!set.shifted : !!ip;
+		s.ignorePunctuation = ip === undefined ? !!set.shifted : ip;
 		s.usage = usage;
 		loc = base + (ext ? '-u' + ext : '');
 		s.locale = loc;
@@ -748,10 +772,26 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		s.opts.sig = [s.opts.strength, s.opts.caseLevel,
 			s.opts.caseFirst, set.reorder ? set.reorder.join(' ') : ''
 			].join('/');
-		s.keys = new Map();
-		SLOTS.set(this, s);
-		return this;
+		/* the keys made for these settings, which every Collator
+		 * with them shares */
+		var kk = (s.tail ? ld.types[type] : '') + '|' + s.numeric + '|' +
+			s.opts.sig + '|' + s.opts.shifted + '|' +
+			s.opts.backwards;
+
+		s.keys = KEYS.get(kk);
+		if (!s.keys) {
+			s.keys = { now: new Map(), old: new Map() };
+			KEYS.set(kk, s.keys);
+		}
+		if (RESOLVED.size >= 64)
+			RESOLVED.clear();
+		RESOLVED.set(memo, Object.assign({}, s));
+		return s;
 	}
+
+	/* resolved settings by locales and options, and sort keys by
+	 * settings (VitaSurf) */
+	var RESOLVED = new Map(), KEYS = new Map();
 
 	/* a reordering's ranks, from the scripts' first primaries */
 	var ORDERS = {};
@@ -810,15 +850,24 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 			rank: rank.map(function (r) { return r + 2; }) };
 	}
 
+	/* A string's key, kept in two generations: when the newer is
+	 * full it becomes the older, and a key found there comes back,
+	 * so a sort of more strings than one holds keeps those it uses
+	 * (VitaSurf). One of 1024, cleared when full, made every
+	 * comparison of a long sort build both keys again. */
 	function sortKey(s, str) {
-		var k = s.keys.get(str);
+		var c = s.keys, k = c.now.get(str);
 
 		if (k === undefined) {
-			k = core.key(core.ces(String(str).normalize('NFD'), s.tail,
-					      s.numeric), s.opts);
-			if (s.keys.size >= 1024)
-				s.keys.clear();
-			s.keys.set(str, k);
+			k = c.old.get(str);
+			if (k === undefined)
+				k = core.key(core.ces(String(str).normalize('NFD'),
+						      s.tail, s.numeric), s.opts);
+			if (c.now.size >= 4096) {
+				c.old = c.now;
+				c.now = new Map();
+			}
+			c.now.set(str, k);
 		}
 		return k;
 	}
@@ -880,11 +929,16 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		if (this === null || this === undefined)
 			throw new TypeError('String.prototype.localeCompare called ' +
 					    'on null or undefined');
+		var a = String(this), b = String(that);
+
+		/* the Collator the specification makes for each call is
+		 * not seen, so only its settings are made (VitaSurf); after
+		 * both strings, as ECMA-402 orders it */
 		if (arguments[1] === undefined && arguments[2] === undefined)
-			c = plain || (plain = new Collator());
+			c = plain || (plain = resolve(undefined, undefined));
 		else
-			c = new Collator(arguments[1], arguments[2]);
-		return c.compare(String(this), String(that));
+			c = resolve(arguments[1], arguments[2], true);
+		return compareWith(c, a, b);
 	});
 
 	Intl.Collator = Collator;

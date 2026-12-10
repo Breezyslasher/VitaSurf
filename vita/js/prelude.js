@@ -5622,10 +5622,23 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
     opaque: a browser's error page is no site's either. */
  function hrefOf(g){try{return String(g.location.href);}catch(e){return '';}}
  function inherits(h){return /^about:(blank|srcdoc)([?#]|$)/i.test(h);}
+ /* An address's origin and key, kept by its text (VitaSurf): every
+    contentWindow read parsed the frame's and this page's address two
+    or three times over, and an ad library polling its slots on
+    yahoo.com spent a fifth of its script there in build 835's log. */
+ var ORIGINS=new Map();
+ function originOfHref(h,base){
+  var k=base===undefined?h:h+'\n'+base,o=ORIGINS.get(k);
+  if(o===undefined){
+   try{var u=base===undefined?new URL(h):new URL(h,base);
+    o=[u.origin,u.protocol];}catch(e){o=null;}
+   if(ORIGINS.size>=128)ORIGINS.clear();
+   ORIGINS.set(k,o);}
+  return o;}
  function keyOfHref(h){
   if(/^about:/i.test(h))return 'opaque '+h;
-  try{var u=new URL(h);return u.protocol==='file:'?'file:':u.origin;}
-  catch(e){return 'null';}}
+  var o=originOfHref(h);
+  return !o?'null':o[1]==='file:'?'file:':o[0];}
  /* a blank or srcdoc page's origin is its parent's, which may be one
     too: the parent's own realm answers for it, up the frames, where a
     srcdoc frame in a srcdoc frame had been given none (VitaSurf) */
@@ -5859,8 +5872,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   if(el.hasAttribute('srcdoc')||src===null)return true;
   src=String(src).trim();
   if(src===''||/^(about:|javascript:)/i.test(src))return true;
-  try{return new URL(src,D.baseURI).origin===location.origin;}
-  catch(e){return false;}}
+  var o=originOfHref(src,D.baseURI);
+  return !!o&&o[0]===location.origin;}
  function refuse(){
   throw new DOMException('Blocked a frame from accessing a cross-origin '+
    'frame.','SecurityError');}
@@ -5930,7 +5943,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
      after -- while the blank start made for script stands in, which is
      of this origin -- and through every page it goes on to show */
   if(!sameOrigin(this)||(g&&keyOf(g)!==myKey()))return frameView(this);
-  return g?view(g):frameWindow(this);}});
+  /* view(g) would compare the two keys again and give g */
+  return g&&g!==W?g:g?view(g):frameWindow(this);}});
  Object.defineProperty(P,'contentDocument',{configurable:true,get:function(){
   if(!isFrame(this))return this.tagName==='OBJECT'?null:undefined;
   if(!this.isConnected)return null;

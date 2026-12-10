@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- Collators made with the same locales and options share their
+     resolved settings and their sort keys, and localeCompare makes no
+     Collator object (VitaSurf), which a page must not be able to tell:
+     the options are read in the specification's order at every
+     construction, localeCompare converts both strings before it reads
+     its options, each Collator has its own compare, and each setting
+     still gives its own answers, past a sort longer than the key cache
+     holds. Every answer is Node's. Expected: every line PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function cases(){
+ var out=[];
+ function log(){var l=[];return {l:l,o:function(n,v){return {get:function(){l.push(n);return v;}};}};}
+ var L=log(),o={};
+ ['usage','localeMatcher','collation','numeric','caseFirst','sensitivity','ignorePunctuation'].forEach(function(k){Object.defineProperty(o,k,L.o(k,undefined));});
+ new Intl.Collator('en',o);new Intl.Collator('en',o);
+ out.push(['options read in order, twice',L.l.join(',')]);
+ var M=[];var a={toString:function(){M.push('this');return 'a';}},b={toString:function(){M.push('that');return 'B';}};
+ var op={};Object.defineProperty(op,'sensitivity',{get:function(){M.push('sensitivity');return 'base';}});
+ out.push(['localeCompare result',String(String.prototype.localeCompare.call(a,b,'en',op))]);
+ out.push(['localeCompare order',M.join(',')]);
+ var c1=new Intl.Collator('en',{numeric:true}),c2=new Intl.Collator('en',{numeric:true});
+ out.push(['each Collator its own compare',String(c1.compare!==c2.compare&&c1.compare===c1.compare)]);
+ out.push(['numeric',String(c1.compare('a10','a9'))+' '+String(new Intl.Collator('en').compare('a10','a9'))]);
+ out.push(['base equal',String('a'.localeCompare('A','en',{sensitivity:'base'}))+' '+String('a'.localeCompare('A','en'))+' '+String('a'.localeCompare('á','en',{sensitivity:'accent'}))]);
+ out.push(['resolved',JSON.stringify(new Intl.Collator('de',{numeric:true,caseFirst:'upper'}).resolvedOptions())+' '+JSON.stringify(new Intl.Collator('de',{numeric:true,caseFirst:'upper'}).resolvedOptions())]);
+ out.push(['sv after reuse',String('ä'.localeCompare('z','sv'))+' '+String('ä'.localeCompare('z','de'))+' '+String('ä'.localeCompare('z','sv'))]);
+ var big=[];for(var i=0;i<6000;i++)big.push('w'+((i*7919)%6000));big.sort(new Intl.Collator('en',{numeric:true}).compare);
+ out.push(['a long sort',big.slice(0,3).join(',')+' '+big.slice(-2).join(',')]);
+ var big2=big.slice().reverse();big2.sort(function(x,y){return x.localeCompare(y,'en',{numeric:true});});
+ out.push(['a long sort with localeCompare',String(big2.join()===big.join())]);
+ out.push(['ignorePunctuation',String('a-b'.localeCompare('ab','en',{ignorePunctuation:true}))+' '+String('a-b'.localeCompare('ab','en'))]);
+ return out;}
+var WANT=[["options read in order, twice","usage,localeMatcher,collation,numeric,caseFirst,sensitivity,ignorePunctuation,usage,localeMatcher,collation,numeric,caseFirst,sensitivity,ignorePunctuation"],["localeCompare result","-1"],["localeCompare order","this,that,sensitivity"],["each Collator its own compare","true"],["numeric","1 -1"],["base equal","0 -1 -1"],["resolved","{\"locale\":\"de\",\"usage\":\"sort\",\"sensitivity\":\"variant\",\"ignorePunctuation\":false,\"collation\":\"default\",\"numeric\":true,\"caseFirst\":\"upper\"} {\"locale\":\"de\",\"usage\":\"sort\",\"sensitivity\":\"variant\",\"ignorePunctuation\":false,\"collation\":\"default\",\"numeric\":true,\"caseFirst\":\"upper\"}"],["sv after reuse","1 -1 1"],["a long sort","w0,w1,w2 w5998,w5999"],["a long sort with localeCompare","true"],["ignorePunctuation","0 -1"]];
+var got=cases(),bad=0;
+got.forEach(function(g,i){var ok=WANT[i]&&g[0]===WANT[i][0]&&g[1]===WANT[i][1];if(!ok)bad++;
+ console.log('collator-reuse: '+g[0]+(ok?' PASS':' FAIL '+g[1]+' want '+(WANT[i]&&WANT[i][1])));});
+console.log('collator-reuse: '+got.length+' cases, '+bad+' failed');
+</script></body></html>
