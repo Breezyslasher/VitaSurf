@@ -1,0 +1,245 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 668d0b2..729012e 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -219,7 +219,11 @@ static bool fetch_is_local(lwc_string *scheme)
+  * hold. A host that turns out to answer over HTTP/1.1 after all has the
+  * extra fetches queued inside curl, behind its connection limit.
+  */
+-#define FETCH_MUX_HOSTS 16
++/* the hosts remembered: a page's advertising asks two or three dozen
++ * hosts, most of them over HTTP/2, and with 16 the first fell out of
++ * the table as the rest answered, and went back to six at a time
++ * (VitaSurf) */
++#define FETCH_MUX_HOSTS 64
+ /* 48 streams to a host and 64 in all past the usual slots (VitaSurf):
+  * with 24 and 32, 296 of a Wikipedia article's 380 small fetches, all
+  * over HTTP/2, waited for a slot, up to 3.7 s each, and BBC's up to
+@@ -321,6 +325,30 @@ static void fetch_dispatch_local(void)
+ 	}
+ }
+ 
++/*
++ * A fetch that waited two seconds or more for a slot says what held them
++ * (VitaSurf): its host, whether that host answers over HTTP/2, and the
++ * fetches to it, the usual slots and the extra streams in use as it
++ * went. Build 841's log had The Verge's fetches waiting up to 13.9 s and
++ * Spotify's 278 waits came to 292 s, and nothing said which.
++ */
++static void fetch_note_wait(struct fetch *f, int countbyhost,
++			    int all_active, int all_extra, bool mux)
++{
++	uint32_t waited = vitasurf_clock_ms() - f->queued_ms;
++
++	if (f->local || waited < 2000)
++		return;
++	NSLOG(netsurf, INFO, "net: a fetch to %s waited %u ms for a slot "
++	      "(%s; %d of its own, %d of %d usual slots and %d of %d extra "
++	      "streams in use)",
++	      f->host != NULL ? lwc_string_data(f->host) : "?",
++	      (unsigned int) waited,
++	      mux ? "a host that answers over HTTP/2" : "an HTTP/1.1 host",
++	      countbyhost, all_active, nsoption_int(max_fetchers),
++	      all_extra, FETCH_MUX_EXTRA);
++}
++
+ static bool fetch_choose_and_dispatch(int all_active, int all_extra,
+ 				      bool *extra)
+ {
+@@ -333,18 +361,42 @@ static bool fetch_choose_and_dispatch(int all_active, int all_extra,
+ 		 * fetch ring
+ 		 */
+ 		int countbyhost;
++		bool mux;
+ 		countbyhost = queueitem->local ? 0 :
+ 			fetch_count_network(queueitem->host);
++		mux = !queueitem->local &&
++			fetch_host_is_mux(queueitem->host);
++		/* another stream on an HTTP/2 connection (VitaSurf): a
++		 * host known to answer over HTTP/2 holds one of the usual
++		 * slots, for its connection, and its other fetches are
++		 * streams on it while there is room for them. Each had
++		 * taken a usual slot first while any was free, so a page's
++		 * HTTP/2 hosts filled them all and its HTTP/1.1 hosts
++		 * waited, The Verge's fetches up to 13.9 s in build 841's
++		 * log */
++		if (mux && countbyhost > 0 &&
++		    countbyhost < FETCH_MUX_PER_HOST &&
++		    all_extra < FETCH_MUX_EXTRA) {
++			fetch_note_wait(queueitem, countbyhost, all_active,
++					all_extra, mux);
++			queueitem->extra_stream = true;
++			*extra = true;
++			return fetch_dispatch_job(queueitem);
++		}
+ 		if (countbyhost < nsoption_int(max_fetchers_per_host) &&
+ 		    all_active < nsoption_int(max_fetchers)) {
+ 			/* We can dispatch this item in theory */
++			fetch_note_wait(queueitem, countbyhost, all_active,
++					all_extra, mux);
+ 			queueitem->extra_stream = false;
+ 			return fetch_dispatch_job(queueitem);
+ 		}
+-		/* another stream on an HTTP/2 connection (VitaSurf) */
+-		if (!queueitem->local && countbyhost < FETCH_MUX_PER_HOST &&
+-		    all_extra < FETCH_MUX_EXTRA &&
+-		    fetch_host_is_mux(queueitem->host)) {
++		/* the usual slots all taken: the first stream too, which
++		 * curl may put on a connection it kept (VitaSurf) */
++		if (mux && countbyhost < FETCH_MUX_PER_HOST &&
++		    all_extra < FETCH_MUX_EXTRA) {
++			fetch_note_wait(queueitem, countbyhost, all_active,
++					all_extra, mux);
+ 			queueitem->extra_stream = true;
+ 			*extra = true;
+ 			return fetch_dispatch_job(queueitem);
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 42630ac..35d81cd 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -243,6 +243,60 @@ html_object_nobox_callback(hlcache_handle *object,
+ }
+ 
+ 
++/*
++ * An <img>'s load and error events (VitaSurf). NetSurf sent neither, so a
++ * page that shows an image once it has loaded (lazysizes and most lazy
++ * loaders swap a class on load, with the image transparent until then),
++ * counts images in before going on, or falls back on error waited for
++ * good. load is sent when the picture has come, error when its fetch
++ * fails, each from a task; the boxes are built again now and then, which
++ * asks for the same picture again, so an element hears of each address
++ * once (a hash of the last it heard of is kept on it).
++ */
++static dom_string *img_event_key;
++
++static void html_object_img_event(html_content *c,
++		struct content_html_object *o, hlcache_handle *object,
++		bool load)
++{
++	struct box *box = o->box;
++	dom_string *name = NULL;
++	bool img = false;
++	nsurl *url;
++	uintptr_t h, was = 0;
++	void *old = NULL;
++
++	/* the element's own picture, not a background, mask or border
++	   image; a failed one never became the box's object */
++	if (o->background || o->mask || box == NULL || box->node == NULL ||
++			(load && object != box->object) || c->jsthread == NULL)
++		return;
++	if (dom_node_get_node_name(box->node, &name) == DOM_NO_ERR &&
++			name != NULL) {
++		img = strcasecmp(dom_string_data(name), "IMG") == 0;
++		dom_string_unref(name);
++	}
++	if (!img)
++		return;
++	if (img_event_key == NULL && dom_string_create_interned(
++			(const uint8_t *) "__ns_img_event", 14,
++			&img_event_key) != DOM_NO_ERR)
++		return;
++	url = hlcache_handle_get_url(object);
++	/* the address's hash, whether it loaded, and a bit so it is
++	   never 0 */
++	h = (url != NULL ? (uintptr_t) nsurl_hash(url) : 0) << 2 |
++			(load ? 2 : 0) | 1;
++	if (dom_node_get_user_data(box->node, img_event_key,
++			(void **) &old) == DOM_NO_ERR)
++		was = (uintptr_t) old;
++	if (was == h)
++		return;
++	dom_node_set_user_data(box->node, img_event_key, (void *) h, NULL,
++			&old);
++	html_element_event_soon(c, box->node, load);
++}
++
+ /**
+  * Callback for hlcache_handle_retrieve() for objects with a box.
+  */
+@@ -316,6 +370,7 @@ html_object_callback(hlcache_handle *object,
+ 			vitasurf_images_done++;
+ 
+ 		html_object_done(box, object, o->background, o->mask);
++		html_object_img_event(c, o, object, true);
+ 
+ 		if (c->base.status != CONTENT_STATUS_LOADING &&
+ 				box->flags & REPLACE_DIM) {
+@@ -341,6 +396,7 @@ html_object_callback(hlcache_handle *object,
+ 		break;
+ 
+ 	case CONTENT_MSG_ERROR:
++		html_object_img_event(c, o, object, false);
+ 		hlcache_handle_release(object);
+ 
+ 		o->content = NULL;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index c2eac14..c5e06f3 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -534,6 +534,15 @@ nserror html_script_exec(html_content *htmlc, bool allow_defer);
+  */
+ nserror html_script_free(html_content *htmlc);
+ 
++/**
++ * Send load, or error, to an element from a task of its own (VitaSurf):
++ * an image whose picture has come, or whose fetch failed. Nothing is
++ * sent for a document with no script realm, which has nothing to hear
++ * it.
++ */
++void html_element_event_soon(html_content *c, struct dom_node *node,
++		bool load);
++
+ 
+ /**
+  * Check if any of the scripts loaded were insecure
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 6deec5a..9f2b21c 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -278,6 +278,7 @@ struct script_error_task {
+ 	dom_node *node;
+ 	char *blob;		/* the Blob's address to run, or NULL */
+ 	bool module;
++	bool load;		/* load, not error, with no Blob */
+ };
+ static struct script_error_task *script_errors;
+ static struct script_error_task **script_errors_tail = &script_errors;
+@@ -302,7 +303,8 @@ static void script_errors_run(void *p)
+ 					vita_log("script: %s is no Blob this "
+ 						 "page holds", t->blob);
+ 			}
+-			fire_generic_dom_event(ran ? corestring_dom_load :
++			fire_generic_dom_event(ran || t->load ?
++					corestring_dom_load :
+ 					corestring_dom_error, t->node,
+ 					false, false);
+ 		}
+@@ -326,6 +328,26 @@ static void script_task_soon(html_content *c, dom_node *node,
+ 	t->node = dom_node_ref(node);
+ 	t->blob = blob != NULL ? strdup(blob) : NULL;
+ 	t->module = module;
++	t->load = false;
++	*script_errors_tail = t;
++	script_errors_tail = &t->next;
++	guit->misc->schedule(0, script_errors_run, NULL);
++}
++
++/* exported internal interface documented in html/private.h */
++void html_element_event_soon(html_content *c, dom_node *node, bool load)
++{
++	struct script_error_task *t;
++
++	if (node == NULL || c->jsthread == NULL ||
++			(t = malloc(sizeof(*t))) == NULL)
++		return;
++	t->next = NULL;
++	t->c = c;
++	t->node = dom_node_ref(node);
++	t->blob = NULL;
++	t->module = false;
++	t->load = load;
+ 	*script_errors_tail = t;
+ 	script_errors_tail = &t->next;
+ 	guit->misc->schedule(0, script_errors_run, NULL);
