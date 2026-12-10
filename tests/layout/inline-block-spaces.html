@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- White space after an inline-block or a replaced element is a space on
+     the line, in the font of the element the white space is in, as CSS
+     Text has it (box_construct_text: a text box of no characters carrying
+     the space, VitaSurf); NetSurf had dropped it, so inline-blocks and
+     images written on lines of their own touched. A parent with
+     font-size: 0, which pages use to close the gap, has none; a space at
+     the end of a line is dropped. Expected: every line PASS. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.ib { display: inline-block; width: 10px; height: 10px; vertical-align: top }
+.f { float: left; clear: left }
+img { vertical-align: top }
+</style></head><body>
+<div><span id=w1 style="display:inline-block">a b</span></div><div><span id=w2 style="display:inline-block">ab</span></div>
+<div id=a><span class=ib></span> <span class=ib id=a2></span></div>
+<div id=b><span class=ib></span><span class=ib id=b2></span></div>
+<div style="font-size:0"><span class=ib style="font-size:16px"></span> <span class=ib id=c2></span></div>
+<div><span class=ib></span>   <!-- x -->  <span class=ib id=d2></span></div>
+<div><span class=ib></span> <span id=e2>x</span></div>
+<div><img width=10 height=10 src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"> <img id=g2 width=10 height=10 src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></div>
+<div class=f id=f1><span class=ib></span> </div>
+<div class=f id=f2><span class=ib></span> <span class=ib></span></div>
+<div style="clear:both;width:40px" id=h><span class=ib></span> <span class=ib></span> <span class=ib id=h3></span></div>
+<script>
+function t(label, got, want) { console.log('inline-block-spaces: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () { setTimeout(function () {
+  var sp = $('w1').offsetWidth - $('w2').offsetWidth;
+  t('a space is some pixels wide', sp > 2 && sp < 20, true);
+  t('a space between inline-blocks', $('a2').offsetLeft, 10 + sp);
+  t('none without white space', $('b2').offsetLeft, 10);
+  t('none in a parent of font-size 0', $('c2').offsetLeft, 10);
+  t('white space around a comment is one space', $('d2').offsetLeft, 10 + sp);
+  t('a space before text', $('e2').offsetLeft, 10 + sp);
+  t('a space between images', $('g2').offsetLeft, 10 + sp);
+  t('a space at the end of the line is dropped', $('f1').offsetWidth, 10);
+  t('a float is as wide as its spaced line', $('f2').offsetWidth, 20 + sp);
+  $('h').style.width = (21 + sp) + 'px';
+  setTimeout(function () {
+    t('the third wraps to the start of the next line', $('h3').offsetLeft + ',' + ($('h3').offsetTop > $('h').offsetTop), '0,true');
+    console.log('inline-block-spaces: done');
+  }, 50);
+}, 50); });
+</script></body></html>

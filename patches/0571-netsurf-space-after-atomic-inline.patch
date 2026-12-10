@@ -1,0 +1,98 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 1b91aa1..bc2dd43 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2422,6 +2422,63 @@ static bool box_construct_first_letter(struct box_construct_ctx *ctx,
+ 	return true;
+ }
+ 
++/**
++ * Whether a box is an atomic inline in the line, which layout gives no
++ * space after it of its own (VitaSurf): an inline-block or inline flex
++ * container not positioned out of the line, or a replaced element.
++ */
++static bool box_atomic_in_line(const struct box *b)
++{
++	if (b == NULL || b->style == NULL)
++		return false;
++	if (b->type == BOX_INLINE_BLOCK || b->type == BOX_INLINE_FLEX)
++		return css_computed_position(b->style) !=
++				CSS_POSITION_ABSOLUTE &&
++				css_computed_position(b->style) !=
++				CSS_POSITION_FIXED;
++	return b->type == BOX_INLINE && (b->object != NULL ||
++			b->gadget != NULL || (b->flags & (IS_REPLACED |
++			REPLACE_DIM | IFRAME)));
++}
++
++/**
++ * A space after an atomic inline (VitaSurf): a text box of no characters
++ * in the style of the element the white space is in, carrying the space,
++ * which layout measures in that font and breaks the line at as at any
++ * space. NetSurf had put the space on the atomic box, which layout gives
++ * none, so inline-blocks and images on lines of their own touched; and
++ * a parent of font-size 0, which pages use to close that gap, still has
++ * a space of nothing.
++ */
++static bool box_space_after_atomic(struct box_construct_ctx *ctx,
++		struct box_construct_props *props)
++{
++	struct box *box;
++	css_fixed size = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	/* a space of font-size 0 is nothing, though the font it would be
++	   measured in is raised to the browser's least size */
++	if (css_computed_font_size(props->parent_style, &size, &unit) ==
++			CSS_FONT_SIZE_DIMENSION && size == 0)
++		return true;
++
++	/** \todo Dropping const here is not clever */
++	box = box_create(NULL, (css_computed_style *) props->parent_style,
++			false, props->href, props->target, props->title,
++			NULL, ctx->bctx);
++	if (box == NULL)
++		return false;
++	box->type = BOX_TEXT;
++	box->text = talloc_strdup(ctx->bctx, "");
++	if (box->text == NULL)
++		return false;
++	box->length = 0;
++	box->space = UNKNOWN_WIDTH;
++	box_add_child(props->inline_container, box);
++	return true;
++}
++
+ static bool box_construct_text(struct box_construct_ctx *ctx)
+ {
+ 	struct box_construct_props props;
+@@ -2466,6 +2523,12 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 			if (props.inline_container != NULL) {
+ 				assert(props.inline_container->last != NULL);
+ 
++				if (box_atomic_in_line(
++						props.inline_container->last)) {
++					free(text);
++					return box_space_after_atomic(ctx,
++							&props);
++				}
+ 				props.inline_container->last->space =
+ 						UNKNOWN_WIDTH;
+ 			}
+@@ -2475,6 +2538,16 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 			return true;
+ 		}
+ 
++		/* text after an atomic inline that starts with a space:
++		 * the space, then the text (VitaSurf) */
++		if (text[0] == ' ' && props.inline_container != NULL &&
++				box_atomic_in_line(
++					props.inline_container->last) &&
++				!box_space_after_atomic(ctx, &props)) {
++			free(text);
++			return false;
++		}
++
+ 		if (props.inline_container == NULL) {
+ 			css_computed_style *fl_style = NULL;
+ 
