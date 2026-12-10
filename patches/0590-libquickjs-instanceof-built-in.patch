@@ -1,0 +1,34 @@
+diff --git a/quickjs.c b/quickjs.c
+index 03aeff9..5b551b8 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -9047,6 +9047,9 @@ done:
+ }
+ 
+ /* return true, false or (-1) in case of exception */
++static JSValue js_function_hasInstance(JSContext *ctx, JSValueConst this_val,
++                                       int argc, JSValueConst *argv);
++
+ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
+ {
+     JSValue method;
+@@ -9056,6 +9059,19 @@ int JS_IsInstanceOf(JSContext *ctx, JSValueConst val, JSValueConst obj)
+     method = JS_GetProperty(ctx, obj, JS_ATOM_Symbol_hasInstance);
+     if (JS_IsException(method))
+         return -1;
++    /*
++     * Function.prototype[Symbol.hasInstance], which every function
++     * finds unless it has one of its own, is OrdinaryHasInstance with
++     * the function as this (VitaSurf): asked for directly, where each
++     * instanceof had called the built-in through the generic call path.
++     */
++    if (JS_VALUE_GET_TAG(method) == JS_TAG_OBJECT &&
++        JS_VALUE_GET_OBJ(method)->class_id == JS_CLASS_C_FUNCTION &&
++        JS_VALUE_GET_OBJ(method)->u.cfunc.c_function.generic ==
++        (JSCFunction *)js_function_hasInstance) {
++        JS_FreeValue(ctx, method);
++        return JS_OrdinaryIsInstanceOf(ctx, val, obj);
++    }
+     if (!JS_IsNull(method) && !JS_IsUndefined(method)) {
+         JSValue ret;
+         ret = JS_CallFree(ctx, method, obj, 1, &val);
