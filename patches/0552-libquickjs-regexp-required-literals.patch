@@ -1,0 +1,385 @@
+diff --git a/libregexp.c b/libregexp.c
+index 0a03c59..ebef69b 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -3638,6 +3638,370 @@ static bool lre_first_set_search(REExecContext *s, uint8_t **capture,
+     return true;
+ }
+ 
++/*
++ * VitaSurf: literals every match contains. A pattern whose matches all
++ * hold one of a few literal strings cannot match an input that holds
++ * none of them, and is answered at once there: /\S+(@|%40)\S+\.\S+/,
++ * which an ad library tests over each address it sends for an e-mail,
++ * tries every position of a long address and backtracks over the rest
++ * from each, and The Verge spent 5 s of its load so in build 835's log.
++ * The literals are a cut of the pattern's code: runs of characters the
++ * code matches in a row, one or two of them, such that every way from
++ * the start to the match goes through one (what a lookaround checks,
++ * a counted quantifier that may run no times and a back reference are
++ * no part of it). Worked out once a pattern, kept by its code's
++ * address and a hash of it.
++ */
++#define RE_NEED_NODES 512
++#define RE_NEED_CAND 32
++#define RE_NEED_MAX 16
++#define RE_NEED_CACHE 256
++
++/* a cut: one or two runs, one of which every match holds */
++typedef struct {
++    int n;
++    int nlen[2];
++    uint32_t c[2][RE_NEED_MAX];
++} RENeedCut;
++
++typedef struct {
++    const uint8_t *bc;
++    uint32_t len;
++    uint8_t *copy;               /* the header and code it was made for */
++    int ncuts;                   /* 0: no literal is certain */
++    RENeedCut cut[3];
++} RENeedEntry;
++
++static RENeedEntry re_need_cache[RE_NEED_CACHE];
++
++typedef struct {
++    int n, final;
++    int off[RE_NEED_NODES];
++    int succ[RE_NEED_NODES][2];
++} RENeedGraph;
++
++static int re_need_node(const RENeedGraph *g, int off)
++{
++    int lo = 0, hi = g->n - 1;
++    while (lo <= hi) {
++        int m = (lo + hi) >> 1;
++        if (g->off[m] == off)
++            return m;
++        if (g->off[m] < off)
++            lo = m + 1;
++        else
++            hi = m - 1;
++    }
++    return -1;
++}
++
++/* whether a match can be reached from node 0 without the blocked nodes */
++static bool re_need_reach(const RENeedGraph *g, int b0, int b1)
++{
++    uint8_t seen[RE_NEED_NODES];
++    int stack[RE_NEED_NODES], sp = 0, i, k;
++
++    memset(seen, 0, g->n);
++    if (b0 == 0 || b1 == 0)
++        return false;
++    stack[sp++] = 0;
++    seen[0] = 1;
++    while (sp > 0) {
++        i = stack[--sp];
++        if (i == g->final)
++            return true;
++        for (k = 0; k < 2; k++) {
++            int j = g->succ[i][k];
++            if (j < 0 || seen[j] || j == b0 || j == b1)
++                continue;
++            seen[j] = 1;
++            stack[sp++] = j;
++        }
++    }
++    return false;
++}
++
++static uint32_t re_need_char(const uint8_t *pc, bool *ok)
++{
++    *ok = true;
++    switch (pc[0]) {
++    case REOP_char8: return pc[1];
++    case REOP_char16: return get_u16(pc + 1);
++    case REOP_char32: return get_u32(pc + 1);
++    default: *ok = false; return 0;
++    }
++}
++
++/* the run of characters matched in a row from node i */
++static int re_need_run(const RENeedGraph *g, const uint8_t *code, int i,
++                       uint32_t *out, bool ignore_case)
++{
++    int n = 0;
++    bool ok;
++    uint32_t c;
++
++    while (i >= 0 && n < RE_NEED_MAX) {
++        c = re_need_char(code + g->off[i], &ok);
++        if (!ok)
++            break;
++        /* a character that folds is not looked for as itself */
++        if (c >= 0x10000 || (ignore_case &&
++                             (c >= 128 || (c | 0x20) - 'a' < 26)))
++            break;
++        out[n++] = c;
++        i = g->succ[i][0];
++        if (i >= 0 && g->succ[i][1] >= 0)
++            break;
++    }
++    return n;
++}
++
++static void re_need_compute(RENeedEntry *e, const uint8_t *code, int len,
++                            bool ignore_case)
++{
++    RENeedGraph *g;
++    int cand[RE_NEED_CAND], nc = 0, i, j, pos, best, bi, bj, k;
++    bool single[RE_NEED_CAND];
++    int qend[16], qafter[16], nq = 0;
++    uint32_t tmp[RE_NEED_MAX];
++
++    e->ncuts = 0;
++    g = malloc(sizeof(*g));
++    if (!g)
++        return;
++    /* the nodes, from the match's start: past the loop that tries each
++       position, which lre_compile puts first */
++    g->n = 0;
++    g->final = -1;
++    pos = 0;
++    if (len > 11 && code[0] == REOP_split_goto_first &&
++        code[5] == REOP_any && code[6] == REOP_goto)
++        pos = 11;
++    for (; pos < len; ) {
++        int op = code[pos], size;
++        if (op <= REOP_invalid || op >= REOP_COUNT || g->n >= RE_NEED_NODES)
++            goto out;
++        size = reopcode_info[op].size;
++        if (op == REOP_range)
++            size += get_u16(code + pos + 1) * 4;
++        else if (op == REOP_range32)
++            size += get_u16(code + pos + 1) * 8;
++        g->off[g->n++] = pos;
++        pos += size;
++    }
++    if (pos != len)
++        goto out;
++    for (i = 0; i < g->n; i++) {
++        const uint8_t *pc = code + g->off[i];
++        int next = i + 1 < g->n ? i + 1 : -1, t = -1, k;
++        int32_t val;
++        g->succ[i][0] = next;
++        g->succ[i][1] = -1;
++        switch (pc[0]) {
++        case REOP_goto:
++            val = (int32_t)get_u32(pc + 1);
++            g->succ[i][0] = re_need_node(g, g->off[i] + 5 + val);
++            break;
++        case REOP_split_goto_first:
++        case REOP_split_next_first:
++        case REOP_loop:
++            val = (int32_t)get_u32(pc + 1);
++            g->succ[i][1] = re_need_node(g, g->off[i] + 5 + val);
++            if (g->succ[i][1] < 0)
++                goto out;
++            break;
++        case REOP_lookahead:
++        case REOP_negative_lookahead:
++            /* checks, and the match goes on after it */
++            val = (int32_t)get_u32(pc + 1);
++            g->succ[i][0] = re_need_node(g, g->off[i] + 5 + val);
++            break;
++        case REOP_simple_greedy_quant:
++            val = (int32_t)get_u32(pc + 1);
++            t = re_need_node(g, g->off[i] + 17 + val);
++            if (t < 0 || nq >= 16)
++                goto out;
++            /* its body ends in a match that goes on after it */
++            qend[nq] = t - 1;
++            qafter[nq++] = t;
++            if (get_u32(pc + 5) == 0)
++                g->succ[i][1] = t;
++            break;
++        case REOP_match:
++            g->succ[i][0] = -1;
++            for (k = 0; k < nq; k++) {
++                if (qend[k] == i)
++                    g->succ[i][0] = qafter[k];
++            }
++            /* the pattern's own is the last op; a lookaround's body
++               ends in one of its own before it */
++            if (g->succ[i][0] < 0 && i == g->n - 1)
++                g->final = i;
++            break;
++        default:
++            break;
++        }
++        if (g->succ[i][0] < 0 && pc[0] != REOP_match)
++            goto out;
++    }
++    if (g->final < 0)
++        goto out;
++    for (i = 0; i < g->n && nc < RE_NEED_CAND; i++) {
++        bool ok;
++        re_need_char(code + g->off[i], &ok);
++        if (ok && re_need_run(g, code, i, tmp, ignore_case) > 0)
++            cand[nc++] = i;
++    }
++    /* each cut is a condition of its own on the input: the two
++       longest runs every way goes through, and the pair of runs, none
++       of them such a run itself, with the longer shorter run, as
++       (@|%40) is in a pattern that also needs a dot, which nearly
++       every address has */
++    for (i = 0; i < nc; i++)
++        single[i] = !re_need_reach(g, cand[i], -1);
++    for (k = 0; k < 2; k++) {
++        best = 0;
++        bi = -1;
++        for (i = 0; i < nc; i++) {
++            int l;
++            if (!single[i])
++                continue;
++            l = re_need_run(g, code, cand[i], tmp, ignore_case);
++            if (l > best) {
++                best = l;
++                bi = i;
++            }
++        }
++        if (bi < 0)
++            break;
++        single[bi] = false;
++        e->cut[e->ncuts].n = 1;
++        e->cut[e->ncuts].nlen[0] = re_need_run(g, code, cand[bi],
++                                                e->cut[e->ncuts].c[0],
++                                                ignore_case);
++        e->ncuts++;
++    }
++    best = 0;
++    bi = bj = -1;
++    /* the pairs among the first runs that are no cut alone, which is
++       where an alternative's first literals are */
++    for (i = 0, k = 0; i < nc && k < 12; i++) {
++        single[i] = re_need_reach(g, cand[i], -1);
++        if (single[i])
++            k++;
++    }
++    nc = i;
++    for (i = 0; i < nc; i++) {
++        if (!single[i])
++            continue;
++        for (j = i + 1; j < nc; j++) {
++            int l1, l2, l;
++            if (!single[j])
++                continue;
++            l1 = re_need_run(g, code, cand[i], tmp, ignore_case);
++            l2 = re_need_run(g, code, cand[j], tmp, ignore_case);
++            l = l1 < l2 ? l1 : l2;
++            if (l > best && !re_need_reach(g, cand[i], cand[j])) {
++                best = l;
++                bi = i;
++                bj = j;
++            }
++        }
++    }
++    if (bi >= 0) {
++        RENeedCut *c = &e->cut[e->ncuts++];
++        c->n = 2;
++        c->nlen[0] = re_need_run(g, code, cand[bi], c->c[0], ignore_case);
++        c->nlen[1] = re_need_run(g, code, cand[bj], c->c[1], ignore_case);
++    }
++ out:
++    free(g);
++}
++
++/* whether the input from cindex holds the literal */
++static bool re_need_found(const uint32_t *c, int n, const uint8_t *cbuf,
++                          int cindex, int clen, int cbuf_type)
++{
++    int i, k;
++
++    if (cbuf_type == 0) {
++        const uint8_t *p = cbuf + cindex, *end = cbuf + clen, *q;
++        for (k = 0; k < n; k++) {
++            if (c[k] >= 256)
++                return false;
++        }
++        while (end - p >= n) {
++            q = memchr(p, (int)c[0], end - p - n + 1);
++            if (!q)
++                return false;
++            for (k = 1; k < n && q[k] == c[k]; k++)
++                ;
++            if (k == n)
++                return true;
++            p = q + 1;
++        }
++        return false;
++    }
++    {
++        const uint16_t *p = (const uint16_t *)cbuf;
++        for (i = cindex; i + n <= clen; i++) {
++            if (p[i] != c[0])
++                continue;
++            for (k = 1; k < n && p[i + k] == c[k]; k++)
++                ;
++            if (k == n)
++                return true;
++        }
++    }
++    return false;
++}
++
++/* true when no match can begin at cindex or after it */
++static bool re_need_absent(const uint8_t *bc_buf, const uint8_t *cbuf,
++                           int cindex, int clen, int cbuf_type,
++                           bool ignore_case)
++{
++    uint32_t len, i;
++    const uint8_t *code = bc_buf + RE_HEADER_LEN;
++    RENeedEntry *e;
++
++    if (clen - cindex < 64)
++        return false;
++    len = get_u32(bc_buf + RE_HEADER_BYTECODE_LEN);
++    if (len > 4096)
++        return false;
++    /* kept by the code's address, and taken only for the same header
++       and code: another pattern may be at a freed one's address, and
++       /A/ and /a/i have the same code */
++    e = &re_need_cache[(((uintptr_t)bc_buf >> 4) ^ ((uintptr_t)bc_buf >> 12) ^
++                        len) % RE_NEED_CACHE];
++    if (e->bc != bc_buf || e->len != len || !e->copy ||
++        memcmp(e->copy, bc_buf, len + RE_HEADER_LEN) != 0) {
++        free(e->copy);
++        e->copy = malloc(len + RE_HEADER_LEN);
++        e->bc = bc_buf;
++        e->len = len;
++        e->ncuts = 0;
++        if (!e->copy)
++            return false;
++        memcpy(e->copy, bc_buf, len + RE_HEADER_LEN);
++        re_need_compute(e, code, len, ignore_case);
++    }
++    for (i = 0; i < (uint32_t)e->ncuts; i++) {
++        RENeedCut *c = &e->cut[i];
++        int k;
++        for (k = 0; k < c->n; k++) {
++            if (re_need_found(c->c[k], c->nlen[k], cbuf, cindex, clen,
++                              cbuf_type))
++                break;
++        }
++        /* none of this cut's runs: nothing can match */
++        if (k == c->n)
++            return true;
++    }
++    return false;
++}
++
+ /* Return 1 if match, 0 if not match or < 0 if error (see LRE_RET_x). cindex is the
+    starting position of the match and must be such as 0 <= cindex <=
+    clen. */
+@@ -3681,6 +4045,9 @@ int lre_exec(uint8_t **capture,
+ 
+     for(i = 0; i < s->capture_count * 2; i++)
+         capture[i] = NULL;
++    if (re_need_absent(bc_buf, cbuf, cindex, clen, cbuf_type,
++                       s->ignore_case))
++        return 0;
+     alloca_size = s->stack_size_max * sizeof(stack_buf[0]);
+     stack_buf = alloca(alloca_size);
+     if (!lre_first_set_search(s, capture, stack_buf, bc_buf, cindex, clen,

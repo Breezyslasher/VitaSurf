@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- A pattern whose every match holds one of a few literal strings is
+     answered at once over an input from the search's start that holds
+     none of them (re_need_absent in libregexp.c, VitaSurf): an e-mail
+     check that backtracked over each long address, alternatives,
+     case-blind literals that do not fold, lookarounds, back references,
+     quantifiers that may run no times, sticky and global searches and
+     wide strings. Every answer is Node's. Expected: every line PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function cases(){
+ var long='https://ads.example.net/gampad/ads?iu=/1/site/front&sz=300x250%7C728x90&correlator=12345&url=https%3A%2F%2Fwww.example.org%2F&'+'q'.repeat(200);
+ var wide=long+'€';
+ var P=[
+  [/\S+(@|%40)\S+\.\S+/, [long, long+'&e=me@example.com', long+'&e=me%40example.com', wide, wide+' a@b.c']],
+  [/\S+(@|%40)\S+\.\S+/g, [long+' x@y.z']],
+  [/(?:foo|ba[rz])\d+/, [long, long+'baz12', long+'foo7', long+'bar']],
+  [/^(?=.*token=)[^&]*/m, [long, 'a\ntoken=1&'+long]],
+  [/AbC/i, [long+'aBc', long]],
+  [/x@/iy, [long, '@x@'+long]],
+  [/(?<=@)\w+/, [long, long+'@host']],
+  [/(a)\1@?\.com/, [long, long+'aa.com']],
+  [/z{0}@/, [long+'@', long]],
+  [/(?:@){0,2}q{3}/, [long]],
+  [/€\d/u, [wide+'1', wide]],
+  [/(?!@)@?zz/, [long+'zz', long]],
+  [/[@%]40/, [long, long+'%40']],
+  [/needle/, [long+long+long+'needl', long+'needle']]
+ ];
+ var out=[];
+ P.forEach(function(p){p[1].forEach(function(s,i){
+  var re=new RegExp(p[0].source,p[0].flags);re.lastIndex=i&1?5:0;
+  var m=re.exec(s);
+  out.push([p[0]+' #'+i, JSON.stringify(m&&[m.index,m[0].slice(0,24)])+' '+re.lastIndex+' '+s.search(p[0])]);});});
+ var g=/@/g,s2=long+'@a@b';g.lastIndex=0;var n=0;while(g.exec(s2))n++;out.push(['global walk',String(n)]);
+ return out;}
+var WANT=[["/\\S+(@|%40)\\S+\\.\\S+/ #0","null 0 -1"],["/\\S+(@|%40)\\S+\\.\\S+/ #1","[0,\"https://ads.example.net/\"] 5 0"],["/\\S+(@|%40)\\S+\\.\\S+/ #2","[0,\"https://ads.example.net/\"] 0 0"],["/\\S+(@|%40)\\S+\\.\\S+/ #3","null 5 -1"],["/\\S+(@|%40)\\S+\\.\\S+/ #4","[328,\"a@b.c\"] 0 328"],["/\\S+(@|%40)\\S+\\.\\S+/g #0","[327,\"x@y.z\"] 332 327"],["/(?:foo|ba[rz])\\d+/ #0","null 0 -1"],["/(?:foo|ba[rz])\\d+/ #1","[326,\"baz12\"] 5 326"],["/(?:foo|ba[rz])\\d+/ #2","[326,\"foo7\"] 0 326"],["/(?:foo|ba[rz])\\d+/ #3","null 5 -1"],["/^(?=.*token=)[^&]*/m #0","null 0 -1"],["/^(?=.*token=)[^&]*/m #1","[2,\"token=1\"] 5 2"],["/AbC/i #0","[326,\"aBc\"] 0 326"],["/AbC/i #1","null 5 -1"],["/x@/iy #0","null 0 -1"],["/x@/iy #1","null 0 -1"],["/(?<=@)\\w+/ #0","null 0 -1"],["/(?<=@)\\w+/ #1","[327,\"host\"] 5 327"],["/(a)\\1@?\\.com/ #0","null 0 -1"],["/(a)\\1@?\\.com/ #1","[326,\"aa.com\"] 5 326"],["/z{0}@/ #0","[326,\"@\"] 0 326"],["/z{0}@/ #1","null 5 -1"],["/(?:@){0,2}q{3}/ #0","[126,\"qqq\"] 0 126"],["/€\\d/u #0","[326,\"€1\"] 0 326"],["/€\\d/u #1","null 5 -1"],["/(?!@)@?zz/ #0","[326,\"zz\"] 0 326"],["/(?!@)@?zz/ #1","null 5 -1"],["/[@%]40/ #0","null 0 -1"],["/[@%]40/ #1","[326,\"%40\"] 5 326"],["/needle/ #0","null 0 -1"],["/needle/ #1","[326,\"needle\"] 5 326"],["global walk","2"]];
+var got=cases(),bad=0;
+got.forEach(function(g,i){var ok=WANT[i]&&g[0]===WANT[i][0]&&g[1]===WANT[i][1];if(!ok)bad++;
+ console.log('regexp-needles: '+g[0]+(ok?' PASS':' FAIL '+g[1]+' want '+(WANT[i]&&WANT[i][1])));});
+console.log('regexp-needles: '+got.length+' cases, '+bad+' failed');
+</script></body></html>
