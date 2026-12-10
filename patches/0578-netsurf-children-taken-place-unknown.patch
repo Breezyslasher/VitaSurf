@@ -1,0 +1,84 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 99c01be..82edd7b 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5861,6 +5861,7 @@ static struct {
+ 	dom_node *e, *child, *after;
+ 	unsigned order;
+ 	bool out;
++	bool whole;	/**< its place unknown: all of e's children */
+ } neighbours[NEIGHBOURS_MAX];
+ static unsigned n_neighbours;
+ static bool neighbours_over;
+@@ -5984,16 +5985,21 @@ enum box_restyle box_child_settle(html_content *c, bool discard)
+ 		 * selectors read every sibling, has all its children
+ 		 * restyled once, at its first, rather than each child's
+ 		 * siblings over again (VitaSurf) */
++		/* and so does one whose place is not known, a child taken
++		 * out with the sibling that followed it (VitaSurf) */
+ 		if (!discard && res != BOX_RESTYLE_LAYOUT &&
+-				(neighbours[i].order & all) != 0) {
+-			bool seen = false, more = false;
++				((neighbours[i].order & all) != 0 ||
++				 neighbours[i].whole)) {
++			bool seen = false, more = neighbours[i].whole;
+ 
+ 			for (j = 0; j < i && !seen; j++)
+ 				seen = neighbours[j].e == neighbours[i].e &&
+-					(neighbours[j].order & all) != 0;
++					((neighbours[j].order & all) != 0 ||
++					 neighbours[j].whole);
+ 			for (j = i + 1; j < n_neighbours && !more; j++)
+ 				more = neighbours[j].e == neighbours[i].e &&
+-					(neighbours[j].order & all) != 0;
++					((neighbours[j].order & all) != 0 ||
++					 neighbours[j].whole);
+ 			if (seen || more) {
+ 				if (!seen) {
+ 					r = box_child_settle_all(c,
+@@ -6041,6 +6047,7 @@ static void box_child_later(dom_node *e, dom_node *child, dom_node *after,
+ 			dom_node_ref(after) : NULL;
+ 	neighbours[n_neighbours].out = out;
+ 	neighbours[n_neighbours].order = order;
++	neighbours[n_neighbours].whole = false;
+ 	n_neighbours++;
+ }
+ 
+@@ -6060,6 +6067,7 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ {
+ 	struct box *b = box_for_node(child);
+ 	unsigned count = 0;
++	bool whole = false;
+ 
+ 	if (!out) {
+ 		/* put in and taken out again since the last layout:
+@@ -6074,11 +6082,7 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 	 * e's children (VitaSurf): The Verge takes out an advert and what
+ 	 * followed it together */
+ 	if (after != NULL && !child_of(after, e)) {
+-		if (order != 0) {
+-			child_why_set(child, "was taken out, and the sibling "
+-					"that followed it has gone too");
+-			return false;
+-		}
++		whole = order != 0;
+ 		after = NULL;
+ 	}
+ 	*result = BOX_RESTYLE_SAME;
+@@ -6113,8 +6117,15 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		c->restyle_built = true;
+ 		*result = BOX_RESTYLE_REFLOW;
+ 	}
+-	if (order != 0)
++	if (order != 0) {
+ 		box_child_later(e, child, after, true, order);
++		/* its place gone with the sibling that followed it, where a
++		 * selector reads the order of e's children: all of them,
++		 * once (VitaSurf; Yahoo's body) */
++		if (whole && n_neighbours > 0 &&
++				neighbours[n_neighbours - 1].child == child)
++			neighbours[n_neighbours - 1].whole = true;
++	}
+ 	return true;
+ }
+ 
