@@ -1,0 +1,333 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 5720489..adad899 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -1426,6 +1426,14 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
+ 	}
+ 
+ 	SETOPT(CURLOPT_URL, nsurl_access(f->url));
++	/* waiting to share a connection only where it may be HTTP/2, over
++	 * TLS (VitaSurf): a plain http request waited for the one before
++	 * it to its host, and against an HTTP/1.0 server, whose
++	 * connections close, every request went one at a time */
++	if (curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_HTTP2) {
++		SETOPT(CURLOPT_PIPEWAIT, nsurl_get_scheme_type(f->url) ==
++				NSURL_SCHEME_HTTPS ? 1L : 0L);
++	}
+ 	SETOPT(CURLOPT_PRIVATE, f);
+ 	SETOPT(CURLOPT_WRITEDATA, f);
+ 	SETOPT(CURLOPT_WRITEHEADER, f);
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 552278a..5f4eae5 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1864,6 +1864,10 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 
+ 	/* Attach box to DOM node */
+ 	box->node = dom_node_ref(ctx->n);
++	/* a picture its box took whole has its load sent now there is an
++	 * element to send it to (VitaSurf) */
++	if (box->object != NULL)
++		html_object_box_has_node(ctx->content, box);
+ 
+ 	if (props.inline_container == NULL &&
+ 			(box->type == BOX_INLINE ||
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 004709d..10a54ae 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -293,6 +293,73 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
+  */
+ static void html_reformat(struct content *c, int width, int height);
+ 
++/**
++ * Fire the window's load, or tell the frame's parent there is none to
++ * fire (VitaSurf).
++ */
++static void html_fire_load(html_content *c)
++{
++	c->load_fired = true;
++	c->load_waiting = false;
++	if (c->jsthread != NULL) {
++		js_fire_event(c->jsthread, "load", c->document, NULL);
++	} else {
++		js_loaded_without_realm(c);
++	}
++}
++
++/**
++ * The window's load once what the document's load waits on is in
++ * (VitaSurf): from a task, so that the load events of the images that
++ * came last, queued as they arrived (html_element_event_soon), are
++ * heard first, as the HTML standard queues them; and after the layout
++ * those images made, so a load handler measures them. The content goes
++ * DONE after it, unless a load handler started more fetches.
++ */
++static void html_load_task(void *p)
++{
++	html_content *c = p;
++
++	c->load_task_pending = false;
++	if (c->aborted || !c->load_waiting) {
++		return;
++	}
++	html_fire_load(c);
++	html_proceed_to_done(c);
++}
++
++/* exported internal interface documented in html/private.h */
++bool html_load_waits(html_content *c)
++{
++	if (!c->load_waiting || c->aborted) {
++		return false;
++	}
++	if (!c->load_task_pending) {
++		c->load_task_pending = true;
++		guit->misc->schedule(0, html_load_task, c);
++	}
++	return true;
++}
++
++/**
++ * Fire the window's load now the boxes are built, or wait for what is
++ * still being fetched (VitaSurf). The HTML standard holds the document's
++ * load while its images, async scripts and sheets are still coming; it
++ * was fired as the boxes were built, so a load handler measured every
++ * image not yet in as nothing, and read its naturalWidth as 0.
++ */
++static void html_load_or_wait(html_content *c)
++{
++	if (c->aborted) {
++		return;
++	}
++	if (c->base.active == 0) {
++		html_fire_load(c);
++	} else {
++		c->load_waiting = true;
++	}
++}
++
+ /**
+  * The end of html_box_convert_done for boxes a geometry read finished
+  * early (VitaSurf), from the scheduler.
+@@ -310,12 +377,7 @@ static void html_ready_deferred(void *p)
+ 		return;
+ 	}
+ 	content_set_ready(&c->base);
+-	c->load_fired = true;
+-	if (c->jsthread != NULL) {
+-		js_fire_event(c->jsthread, "load", c->document, NULL);
+-	} else {
+-		js_loaded_without_realm(c);
+-	}
++	html_load_or_wait(c);
+ 	html_proceed_to_done(c);
+ }
+ 
+@@ -417,12 +479,7 @@ static void html_box_convert_done(html_content *c, bool success)
+ 	 * timer it set, measured every element as 0 by 0 where a browser
+ 	 * gives the laid out size: tests/js/geometry.html.
+ 	 */
+-	c->load_fired = true;
+-	if (c->jsthread != NULL && !c->aborted) {
+-		js_fire_event(c->jsthread, "load", c->document, NULL);
+-	} else if (!c->aborted) {
+-		js_loaded_without_realm(c);
+-	}
++	html_load_or_wait(c);
+ 
+ 	html_proceed_to_done(c);
+ 
+@@ -436,6 +493,8 @@ html_proceed_to_done(html_content *html)
+ 	switch (content__get_status(&html->base)) {
+ 	case CONTENT_STATUS_READY:
+ 		if (html->base.active == 0) {
++			if (html_load_waits(html))
++				return NSERROR_OK;
+ 			html_report_scripts(html);
+ 			content_set_done(&html->base);
+ 			return NSERROR_OK;
+@@ -1768,7 +1827,8 @@ static void html_stop(struct content *c)
+ 
+ 		/* If there are no further active fetches and we're still
+ 		 * in the READY state, transition to the DONE state. */
+-		if (c->status == CONTENT_STATUS_READY && c->active == 0) {
++		if (c->status == CONTENT_STATUS_READY && c->active == 0 &&
++				!html_load_waits(htmlc)) {
+ 			html_report_scripts(htmlc);
+ 			content_set_done(c);
+ 		}
+@@ -2567,6 +2627,7 @@ static void html_destroy(struct content *c)
+ 
+ 	/* made ready from the scheduler, after a geometry read (VitaSurf) */
+ 	guit->misc->schedule(-1, html_ready_deferred, html);
++	guit->misc->schedule(-1, html_load_task, html);
+ 
+ 	/* fetches started ahead of its parser (VitaSurf) */
+ 	html_preload_free(html);
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 08d0574..5a49fad 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -131,6 +131,10 @@ struct content_html_object {
+ 	/** next in the rebuild's table of objects to take back (VitaSurf) */
+ 	struct content_html_object *reuse_next;
+ 	bool reused;      /**< taken back by the rebuilt tree (VitaSurf) */
++	/** taken whole from the parser's early fetch by a box not yet
++	 * given its element: its load waits for that (VitaSurf,
++	 * html_object_box_has_node) */
++	bool img_pending;
+ 	/** an <img loading=lazy> not asked for yet: what it will ask
+ 	 * for once it is near the viewport (VitaSurf) */
+ 	struct nsurl *lazy_url;
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 7452303..835f633 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -694,8 +694,11 @@ html_object_callback(hlcache_handle *object,
+ 		/* all objects have arrived */
+ 		content__reformat(&c->base, false, c->base.available_width,
+ 				c->base.available_height);
+-		html_report_scripts(c);
+-		content_set_done(&c->base);
++		/* the window's load first, from a task (VitaSurf) */
++		if (!html_load_waits(c)) {
++			html_report_scripts(c);
++			content_set_done(&c->base);
++		}
+ 	} else if (nsoption_bool(incremental_reflow) &&
+ 		   event->type == CONTENT_MSG_DONE &&
+ 		   box != NULL &&
+@@ -1113,6 +1116,49 @@ html_object_reuse_take(html_content *c, nsurl *url,
+ 	return NULL;
+ }
+ 
++/* exported interface documented in html/object.h */
++void html_object_box_has_node(html_content *c, struct box *box)
++{
++	struct content_html_object *o;
++
++	if (c->img_pending == 0) {
++		return;
++	}
++	for (o = c->object_list; o != NULL; o = o->next) {
++		if (o->img_pending && o->box == box) {
++			o->img_pending = false;
++			c->img_pending--;
++			if (o->content != NULL) {
++				html_object_img_event(c, o, o->content, true);
++			}
++		}
++	}
++}
++
++/**
++ * The parser's early fetch of an image (VitaSurf): an object with no box
++ * for the address, still holding its content, or NULL.
++ */
++static struct content_html_object *
++html_object_take_early(html_content *c, nsurl *url,
++		       content_type permitted_types)
++{
++	struct content_html_object *o;
++
++	for (o = c->object_list; o != NULL; o = o->next) {
++		if (o->box != NULL || o->content == NULL ||
++		    o->background || o->mask || o->lazy_url != NULL ||
++		    o->permitted_types != permitted_types) {
++			continue;
++		}
++		if (nsurl_compare(url, hlcache_handle_get_url(o->content),
++				  NSURL_COMPLETE)) {
++			return o;
++		}
++	}
++	return NULL;
++}
++
+ /*
+  * Lazy images (VitaSurf). An <img loading=lazy> is asked for once it
+  * comes within LAZY_MARGIN of the rows a redraw showed, as Chrome asks
+@@ -1228,6 +1274,33 @@ html_fetch_object_role(html_content *c,
+ 		}
+ 	}
+ 
++	/* the parser's early fetch of this image (html_process_inserted_img)
++	 * is the box's (VitaSurf): an image already fetched for the
++	 * document is used again whatever HTTP's caching says, as the HTML
++	 * standard's list of available images has it. One whose answer
++	 * gave no freshness had been fetched a second time for its box
++	 * once the first was complete. */
++	if (box != NULL && !background && !mask && !lazy) {
++		object = html_object_take_early(c, url, permitted_types);
++		if (object != NULL) {
++			object->box = box;
++			hlcache_handle_replace_callback(object->content,
++					html_object_callback, object);
++			if (content_get_status(object->content) ==
++					CONTENT_STATUS_DONE) {
++				/* nothing more will come: what its DONE
++				 * would have done */
++				html_object_done(box, object->content,
++						false, false);
++				object->img_pending = true;
++				c->img_pending++;
++			} else {
++				c->base.active++;
++			}
++			return true;
++		}
++	}
++
+ 	/* an <img loading=lazy> waits until it is near the viewport, and
+ 	 * the page's load does not wait for it (VitaSurf) */
+ 	if (lazy && box != NULL && !background && !mask) {
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index c4b49ff..4f2f493 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -95,6 +95,12 @@ bool html_fetch_border_image(struct html_content *c, struct nsurl *url,
+  */
+ void html_object_schedule_reformat(struct html_content *c);
+ 
++/**
++ * A box has been given its element (VitaSurf): the load of a picture it
++ * took whole from the parser's early fetch is sent now.
++ */
++void html_object_box_has_node(struct html_content *c, struct box *box);
++
+ /**
+  * release memory of content objects associated with a HTML content
+  *
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index c5e06f3..5f81c74 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -254,6 +254,13 @@ typedef struct html_content {
+ 	bool realm_making;
+ 	bool dcl_fired;
+ 	bool load_fired;
++	/** The window's load waits for the fetches still active when the
++	 * boxes were built, and is fired from a task once they are done
++	 * (VitaSurf, html_load_task). */
++	bool load_waiting;
++	bool load_task_pending;
++	/** objects with img_pending set (VitaSurf) */
++	unsigned int img_pending;
+ 
+ 	/** Number of entries in stylesheet_content. */
+ 	unsigned int stylesheet_count;
+@@ -555,6 +562,13 @@ bool html_saw_insecure_scripts(html_content *htmlc);
+  */
+ nserror html_proceed_to_done(html_content *html);
+ 
++/**
++ * Whether the window's load still waits to be fired (VitaSurf): if so a
++ * task fires it, and the content goes DONE after, so the caller must not
++ * set it DONE now.
++ */
++bool html_load_waits(html_content *html);
++
+ /**
+  * Say in the log which of a page's scripts never ran (VitaSurf).
+  *
