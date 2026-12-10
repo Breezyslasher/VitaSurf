@@ -2461,16 +2461,24 @@ function wireHandlers(node){
  return node;}
 (function(){
  var setA=P.setAttribute,rmA=P.removeAttribute;
+ /* only a name beginning "on" can be a handler's: lower-casing every
+    name a page set was most of this layer's time */
+ function maybeOn(n){
+  return typeof n!=='string'||(n.length>2&&(n.charCodeAt(0)|32)===111&&
+   (n.charCodeAt(1)|32)===110);}
+ /* the layers under the outermost call on with the arguments named, not
+    with apply(this,arguments), which made an arguments object and an
+    argument list at each (VitaSurf); the outermost has checked them */
  P.setAttribute=function(n,v){
-  var r=setA.apply(this,arguments),name=String(n).toLowerCase();
-  if(HANDLER_NAMES[name]){
+  var r=setA.call(this,n,v),name;
+  if(maybeOn(n)&&HANDLER_NAMES[name=String(n).toLowerCase()]){
    var f=makeHandler(String(v));
    if(f)this[name]=f;}
   return r;};
  P.removeAttribute=function(n){
-  var name=String(n).toLowerCase();
-  if(HANDLER_NAMES[name])this[name]=null;
-  return rmA.apply(this,arguments);};})();
+  var name;
+  if(maybeOn(n)&&HANDLER_NAMES[name=String(n).toLowerCase()])this[name]=null;
+  return rmA.call(this,n);};})();
 /* The body's window-reflecting handlers are the window's: body.onload =
    f installs on the window, which is how a lot of pages register one,
    and reading it back gives what the window has. Only body and frameset
@@ -3833,9 +3841,9 @@ function ceInserted(parent,n){
 }
 ['appendChild','insertBefore'].forEach(function(m){
  var orig=P[m];
- P[m]=function(n){
+ P[m]=function(n,r){
   var after=(CEn&&n)?ceInserted(this,n):null;
-  var r=orig.apply(this,arguments);if(after)after();return r;};
+  r=orig.call(this,n,r);if(after)after();return r;};
 });
 (function(){
  var orig=P.removeChild;
@@ -3863,18 +3871,18 @@ function ceInserted(parent,n){
  var orig=P.setAttribute;
  P.setAttribute=function(n,v){
   var d=CEn?this.__ceDef:null;
-  if(!d||d.obs.length===0)return orig.apply(this,arguments);
+  if(!d||d.obs.length===0)return orig.call(this,n,v);
   var a=String(n).toLowerCase();
-  if(d.obs.indexOf(a)<0)return orig.apply(this,arguments);
-  var was=this.getAttribute(n),r=orig.apply(this,arguments),now=this.getAttribute(n);
+  if(d.obs.indexOf(a)<0)return orig.call(this,n,v);
+  var was=this.getAttribute(n),r=orig.call(this,n,v),now=this.getAttribute(n);
   if(was!==now)ceCall(this,'attributeChangedCallback',[a,was,now,null]);
   return r;
  };
  var origRm=P.removeAttribute;
  P.removeAttribute=function(n){
   var d=CEn?this.__ceDef:null;
-  if(!d||d.obs.length===0)return origRm.apply(this,arguments);
-  var a=String(n).toLowerCase(),was=this.getAttribute(n),r=origRm.apply(this,arguments);
+  if(!d||d.obs.length===0)return origRm.call(this,n);
+  var a=String(n).toLowerCase(),was=this.getAttribute(n),r=origRm.call(this,n);
   if(was!==null&&d.obs.indexOf(a)>=0)ceCall(this,'attributeChangedCallback',[a,was,null,null]);
   return r;
  };
@@ -4384,8 +4392,8 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){return c
    for(c=n.firstChild;c;c=c.nextSibling)
     if(styleNode(c))take(host,c);}
  var app=P.appendChild,ins=P.insertBefore;
- P.appendChild=function(n){fix(this,n);return app.apply(this,arguments);};
- P.insertBefore=function(n,r){fix(this,n);return ins.apply(this,arguments);};
+ P.appendChild=function(n){fix(this,n);return app.call(this,n);};
+ P.insertBefore=function(n,r){fix(this,n);return ins.call(this,n,r);};
  var d=Object.getOwnPropertyDescriptor(P,'innerHTML');
  if(!d||!d.set)return;
  Object.defineProperty(P,'innerHTML',{configurable:true,get:d.get,set:function(v){
@@ -4540,18 +4548,19 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){return c
  ['appendChild','insertBefore','removeChild','replaceChild'].forEach(function(k){
   var f=P[k];
   if(!f)return;
-  P[k]=function(n){
-   var from=n&&n.parentNode,r=f.apply(this,arguments);
-   if(watch){touch(this);if(from&&from!==this)touch(from);
-    if(k==='replaceChild'&&arguments[1])touch(this);}
+  P[k]=function(n,o){
+   if(!watch)return f.call(this,n,o);
+   var from=n&&n.parentNode,r=f.call(this,n,o);
+   touch(this);if(from&&from!==this)touch(from);
+   if(k==='replaceChild'&&o)touch(this);
    return r;};});
  var sa=P.setAttribute,ra=P.removeAttribute;
  P.setAttribute=function(n,v){
-  var r=sa.apply(this,arguments);
+  var r=sa.call(this,n,v);
   if(watch&&(n==='slot'||n==='name'))touch(this.parentNode||this);
   return r;};
  if(ra)P.removeAttribute=function(n){
-  var r=ra.apply(this,arguments);
+  var r=ra.call(this,n);
   if(watch&&(n==='slot'||n==='name'))touch(this.parentNode||this);
   return r;};
  var ih=Object.getOwnPropertyDescriptor(P,'innerHTML');
@@ -5620,10 +5629,12 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    this.setAttribute('srcdoc',String(v));}});
  ['setAttribute','removeAttribute'].forEach(function(m){
   var orig=P[m];
-  P[m]=function(n){
-   var r=orig.apply(this,arguments);
-   if(this.tagName==='IFRAME'&&/^src(doc)?$/i.test(String(n))&&
-      this.isConnected)call(NS,this);
+  /* the name first, which is a string compare, and the element's tag,
+     a read of the node, only for src or srcdoc */
+  P[m]=function(n,v){
+   var r=orig.call(this,n,v),l=typeof n==='string'?n.length:-1,k;
+   if((l===3||l===6||l<0)&&((k=String(n).toLowerCase())==='src'||
+      k==='srcdoc')&&this.tagName==='IFRAME'&&this.isConnected)call(NS,this);
    return r;};});
  /* origins, as keys to compare: a file page's is the scheme, as the
     frames of a local page are one site; about:blank and about:srcdoc
@@ -6265,10 +6276,19 @@ function checkAttrName(n){
   'The string contains invalid characters.','InvalidCharacterError');}
 (function(){
  var orig=P.setAttribute;
+ /* each argument is made a string once, as WebIDL's DOMString has it,
+    and the layers under this one see strings (VitaSurf): a name given
+    as an object had its toString called by each of them */
  P.setAttribute=function(n,v){
   needArgs(arguments.length,2,'setAttribute');
+  n=domString(n,'setAttribute');v=domString(v,'setAttribute');
   checkAttrName(n);
-  return orig.apply(this,arguments);};})();
+  return orig.call(this,n,v);};})();
+function domString(v,fn){
+ if(typeof v==='string')return v;
+ if(typeof v==='symbol')throw new TypeError("Failed to execute '"+fn+
+  "' on 'Element': Cannot convert a Symbol value to a string");
+ return String(v);}
 /* The namespace rules a qualified name has to satisfy before it can be
    set. Without them xmlns:x could be put in any namespace at all, and a
    prefix could be used with none. */
@@ -6346,9 +6366,11 @@ P.removeAttributeNode=function(a){
 (function(){
  var origRm=P.removeAttribute,origRmNS=P.removeAttributeNS;
  P.removeAttribute=function(n){
+  needArgs(arguments.length,1,'removeAttribute');
+  n=domString(n,'removeAttribute');
   var raw=rawByName(this,n);
   if(raw)detachAttr(this,raw.namespace||null,raw.localName||raw.name);
-  return origRm.apply(this,arguments);};
+  return origRm.call(this,n);};
  P.removeAttributeNS=function(ns,n){
   detachAttr(this,(ns===''||ns===undefined)?null:ns,String(n));
   return origRmNS.apply(this,arguments);};})();
@@ -10057,7 +10079,9 @@ function insertMiss(parent,node,child){
  }catch(e){}}
 function preInsert(parent,node,child,fn,replacing){
  needNode(node,fn,1);
- if(!CAN_HAVE_CHILDREN[parent.nodeType])
+ /* each type read once, a call into the bindings each (VitaSurf) */
+ var pt=parent.nodeType,nt=node.nodeType;
+ if(!CAN_HAVE_CHILDREN[pt])
   throw hierarchy('This node type does not support this method.');
  if(containsNode(parent,node))
   throw hierarchy('The new child element contains the parent.');
@@ -10066,14 +10090,14 @@ function preInsert(parent,node,child,fn,replacing){
   throw new DOMException(
    'The node before which the new node is to be inserted is not a child '+
    'of this node.','NotFoundError');}
- if(node.nodeType===3&&parent.nodeType===9)
+ if(nt===3&&pt===9)
   throw hierarchy('Nodes of type Text may not be inserted inside a Document.');
- if(node.nodeType===9)
+ if(nt===9)
   throw hierarchy('Nodes of type Document may not be inserted.');
- if(node.nodeType===10&&parent.nodeType!==9)
+ if(nt===10&&pt!==9)
   throw hierarchy('Nodes of type DocumentType may only be inserted inside '+
                   'a Document.');
- if(parent.nodeType===9)documentRules(parent,node,child,replacing);}
+ if(pt===9)documentRules(parent,node,child,replacing);}
 /* What a document will hold: one element and one doctype, the doctype
    first. A fragment counts as the children it is about to contribute,
    and a node being replaced does not count against its own replacement. */
