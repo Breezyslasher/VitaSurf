@@ -1,0 +1,322 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 681556b..99c01be 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6304,10 +6304,17 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	if (style == NULL || ns_computed_display(style, false) ==
+ 			CSS_DISPLAY_NONE) {
+ 		css_select_results_destroy(fresh);
+-		if (style == NULL || order == 0)
++		if (style == NULL) {
++			child_why_set(child, "has no style");
+ 			return false;
+-		/* not drawn, and only its siblings to restyle */
+-		box_child_later(e, child, NULL, false, order);
++		}
++		/* not drawn, and only its siblings to restyle, if any: one
++		 * where only :has() or :empty reads the children, which
++		 * the caller selects again, had been refused, and an
++		 * iframe CNN puts into its body hidden had the page built
++		 * again (VitaSurf) */
++		if (order != 0)
++			box_child_later(e, child, NULL, false, order);
+ 		*result = BOX_RESTYLE_SAME;
+ 		return true;
+ 	}
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 394a09b..ff20607 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5831,26 +5831,193 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+  * false when some such rule's subject has none, and every element counts.
+  * The caller frees *keys.
+  */
++/* the most elements and keys of a subtree read for what it holds */
++#define PRESENT_ELEMENTS 2000
++#define PRESENT_KEYS 256
++
++/** Add a key to a subtree's list once; false when the list is full. */
++static bool html_present_add(css_dynamic_key *present, uint32_t *n,
++		uint32_t kind, const char *name, size_t len)
++{
++	lwc_string *s = NULL;
++	uint32_t i;
++	bool eq;
++
++	if (lwc_intern_string(name, len, &s) != lwc_error_ok)
++		return false;
++	for (i = 0; i < *n; i++) {
++		eq = false;
++		if (present[i].kind == kind && lwc_string_caseless_isequal(
++				present[i].name, s, &eq) == lwc_error_ok &&
++				eq) {
++			lwc_string_unref(s);
++			return true;
++		}
++	}
++	if (*n == PRESENT_KEYS) {
++		lwc_string_unref(s);
++		return false;
++	}
++	present[*n].kind = kind;
++	present[(*n)++].name = s;
++	return true;
++}
++
++/** Add an element's name, id, classes and attribute names. */
++static bool html_present_element(dom_node *e, css_dynamic_key *present,
++		uint32_t *n)
++{
++	dom_string *s = NULL;
++	lwc_string **classes = NULL;
++	uint32_t n_classes = 0, i;
++	dom_namednodemap *map = NULL;
++	bool ok = true;
++
++	if (dom_node_get_node_name(e, &s) != DOM_NO_ERR || s == NULL)
++		return false;
++	ok = html_present_add(present, n, CSS_DYNAMIC_KEY_ELEMENT,
++			dom_string_data(s), dom_string_byte_length(s));
++	dom_string_unref(s);
++	if (ok && dom_element_get_classes((dom_element *) e, &classes,
++			&n_classes) == DOM_NO_ERR) {
++		for (i = 0; i < n_classes; i++) {
++			if (ok)
++				ok = html_present_add(present, n,
++						CSS_DYNAMIC_KEY_CLASS,
++						lwc_string_data(classes[i]),
++						lwc_string_length(classes[i]));
++			lwc_string_unref(classes[i]);
++		}
++		/* the array is the element's own */
++	}
++	if (ok && dom_node_get_attributes(e, &map) == DOM_NO_ERR &&
++			map != NULL) {
++		dom_ulong len = 0, k;
++
++		if (dom_namednodemap_get_length(map, &len) != DOM_NO_ERR)
++			len = 0;
++		for (k = 0; k < len && ok; k++) {
++			struct dom_node *a = NULL;
++			dom_string *name = NULL, *value = NULL;
++
++			if (dom_namednodemap_item(map, k, &a) != DOM_NO_ERR ||
++					a == NULL)
++				continue;
++			if (dom_attr_get_name((dom_attr *) a, &name) ==
++					DOM_NO_ERR && name != NULL) {
++				ok = html_present_add(present, n,
++						CSS_DYNAMIC_KEY_ATTRIBUTE,
++						dom_string_data(name),
++						dom_string_byte_length(name));
++				if (ok && dom_string_caseless_isequal(name,
++						corestring_dom_id) &&
++						dom_attr_get_value(
++						(dom_attr *) a, &value) ==
++						DOM_NO_ERR && value != NULL) {
++					ok = html_present_add(present, n,
++						CSS_DYNAMIC_KEY_ID,
++						dom_string_data(value),
++						dom_string_byte_length(value));
++					dom_string_unref(value);
++				}
++				dom_string_unref(name);
++			}
++			dom_node_unref(a);
++		}
++		dom_namednodemap_unref(map);
++	}
++	return ok;
++}
++
++/**
++ * The ids, classes, attribute names and element names a subtree holds
++ * (VitaSurf), for what a :has() may match in it: false when it holds
++ * more than are read. The caller unrefs the names.
++ */
++static bool html_subtree_present(dom_node *root, css_dynamic_key *present,
++		uint32_t *n)
++{
++	dom_node *at = dom_node_ref(root), *next;
++	dom_node_type type;
++	unsigned count = 0;
++	bool ok = true;
++
++	*n = 0;
++	while (at != NULL && ok) {
++		type = DOM_TEXT_NODE;
++		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			if (++count > PRESENT_ELEMENTS)
++				ok = false;
++			else
++				ok = html_present_element(at, present, n);
++		}
++		/* the next node in document order inside root */
++		next = NULL;
++		if (type == DOM_ELEMENT_NODE &&
++				dom_node_get_first_child(at, &next) ==
++				DOM_NO_ERR && next != NULL) {
++			dom_node_unref(at);
++			at = next;
++			continue;
++		}
++		while (at != NULL) {
++			if (at == root) {
++				dom_node_unref(at);
++				at = NULL;
++				break;
++			}
++			next = NULL;
++			if (dom_node_get_next_sibling(at, &next) ==
++					DOM_NO_ERR && next != NULL) {
++				dom_node_unref(at);
++				at = next;
++				break;
++			}
++			if (dom_node_get_parent_node(at, &next) !=
++					DOM_NO_ERR)
++				next = NULL;
++			dom_node_unref(at);
++			at = next;
++		}
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	return ok;
++}
++
+ static bool html_has_outer_subjects(html_content *c,
+-		const struct html_reach_change *ch, css_dynamic_key **keys,
+-		uint32_t *n, bool *hits)
++		const struct html_reach_change *ch, dom_node *child,
++		css_dynamic_key **keys, uint32_t *n, bool *hits)
+ {
+ 	css_dynamic_key changed[64 + 3];
++	css_dynamic_key *present = NULL;
+ 	lwc_string *held[3] = { NULL, NULL, NULL };
+ 	const css_dynamic_key *chk = NULL;
+-	uint32_t alloc = 0, i, k, n_changed = 0;
++	uint32_t alloc = 0, i, k, n_changed = 0, n_present = 0;
+ 	bool any = false;
+ 
+ 	*keys = NULL;
+ 	*n = 0;
+ 	*hits = false;
+-	/* only the rules whose :has() asks about what changed, where that
+-	   can be said */
++	/* only the rules whose :has() asks about what changed, or may match
++	   in a subtree put in or taken out, where that can be said */
+ 	if (ch != NULL && html_reach_changed_keys(ch, changed, held,
+-			&n_changed))
++			&n_changed)) {
+ 		chk = changed;
+-	else
++	} else if (ch == NULL && child != NULL) {
++		present = malloc(PRESENT_KEYS * sizeof(*present));
++		if (present == NULL || !html_subtree_present(child, present,
++				&n_present)) {
++			for (i = 0; present != NULL && i < n_present; i++)
++				lwc_string_unref(present[i].name);
++			free(present);
++			present = NULL;
++			*hits = true;
++		}
++	} else {
+ 		*hits = true;
++	}
+ 	for (i = 0; i < c->stylesheet_count && !any; i++) {
+ 		struct hlcache_handle *h = c->stylesheets[i].sheet;
+ 		struct nscss_import *imports;
+@@ -5858,23 +6025,37 @@ static bool html_has_outer_subjects(html_content *c,
+ 
+ 		if (!dynamic_sheet_ready(h))
+ 			continue;
+-		if (css_stylesheet_has_outer_subjects_for(
++		if ((present != NULL ?
++			css_stylesheet_has_outer_subjects_present(
++				nscss_get_stylesheet(h), present, n_present,
++				keys, n, &alloc, &any, hits) :
++			css_stylesheet_has_outer_subjects_for(
+ 				nscss_get_stylesheet(h), chk, n_changed,
+-				keys, n, &alloc, &any, hits) != CSS_OK)
++				keys, n, &alloc, &any, hits)) != CSS_OK)
+ 			any = true;
+ 		imports = nscss_get_imports(h, &ni);
+ 		for (k = 0; k < ni && !any; k++) {
+-			if (dynamic_sheet_ready(imports[k].c) &&
+-			    css_stylesheet_has_outer_subjects_for(
+-					nscss_get_stylesheet(imports[k].c),
++			const css_stylesheet *is;
++
++			if (!dynamic_sheet_ready(imports[k].c))
++				continue;
++			is = nscss_get_stylesheet(imports[k].c);
++			if ((present != NULL ?
++				css_stylesheet_has_outer_subjects_present(is,
++					present, n_present, keys, n, &alloc,
++					&any, hits) :
++				css_stylesheet_has_outer_subjects_for(is,
+ 					chk, n_changed, keys, n, &alloc,
+-					&any, hits) != CSS_OK)
++					&any, hits)) != CSS_OK)
+ 				any = true;
+ 		}
+ 	}
+ 	for (i = 0; i < 3; i++)
+ 		if (held[i] != NULL)
+ 			lwc_string_unref(held[i]);
++	for (i = 0; present != NULL && i < n_present; i++)
++		lwc_string_unref(present[i].name);
++	free(present);
+ 	if (any)
+ 		*hits = true;
+ 	return !any;
+@@ -5893,7 +6074,8 @@ static bool html_has_outer_subjects(html_content *c,
+  * again for each change one of them asked about, 2.4 s each.
+  */
+ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+-		bool self, const struct html_reach_change *ch, unsigned *budget)
++		bool self, const struct html_reach_change *ch, dom_node *child,
++		unsigned *budget)
+ {
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+ 	dom_node *at, *next = NULL, *top = NULL;
+@@ -5928,7 +6110,8 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 	/* what those rules style, by their subjects' keys, where the
+ 	   sheets give them: each of these elements alone, and under it
+ 	   only what has a key; else the whole subtree (VitaSurf) */
+-	keyed = html_has_outer_subjects(c, ch, &keys, &n_keys, &hits);
++	keyed = html_has_outer_subjects(c, ch, child, &keys, &n_keys,
++			&hits);
+ 
+ 	/* no such :has() asks about what changed (VitaSurf): CNN's video
+ 	   player had a style change ask every :has() on its page, and one
+@@ -6065,7 +6248,8 @@ static enum box_restyle html_restyle_unboxed(html_content *c, dom_node *e,
+ 			result = r;
+ 		if (result != BOX_RESTYLE_LAYOUT &&
+ 				(shape & CSS_HAS_SHAPE_OUTER) != 0) {
+-			r = html_restyle_has_outer(c, e, true, NULL, budget);
++			r = html_restyle_has_outer(c, e, true, NULL, child,
++					budget);
+ 			if (r > result)
+ 				result = r;
+ 		}
+@@ -6132,7 +6316,7 @@ static enum box_restyle html_restyle_has_child(html_content *c,
+ 	if (result != BOX_RESTYLE_LAYOUT &&
+ 			(shape & CSS_HAS_SHAPE_OUTER) != 0) {
+ 		r = html_restyle_has_outer(c, ch->node, true, NULL,
+-				budget);
++				ch->child, budget);
+ 		if (r > result)
+ 			result = r;
+ 	}
+@@ -7373,7 +7557,7 @@ content_done:
+ 			if (has && (shape & CSS_HAS_SHAPE_OUTER) != 0 &&
+ 					res != BOX_RESTYLE_LAYOUT) {
+ 				r = html_restyle_has_outer(c, ch->node,
+-						false, &rc, &budget);
++						false, &rc, NULL, &budget);
+ 				if (r >= BOX_RESTYLE_REFLOW)
+ 					abs_only = false;
+ 				if (r > res)

@@ -1,0 +1,198 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 150bff7..4568958 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -461,6 +461,18 @@ css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any,
+ 		bool *hits);
+ 
++/**
++ * As css_stylesheet_has_outer_subjects_for, for a subtree put in or taken
++ * out (VitaSurf): only the rules whose :has() left of a combinator has an
++ * argument that may match an element of it, by the ids, classes, attribute
++ * names and element names (CSS_DYNAMIC_KEY_ELEMENT) the subtree holds, or
++ * that looks at siblings.
++ */
++css_error css_stylesheet_has_outer_subjects_present(
++		const css_stylesheet *sheet, const css_dynamic_key *present,
++		uint32_t n_present, css_dynamic_key **keys, uint32_t *n,
++		uint32_t *alloc, bool *any, bool *hits);
++
+ /**
+  * What a child put into or taken out of an element can change of any
+  * :has() of the sheet (VitaSurf). Each :has() argument is keyed by one
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 38807bc..8c9f296 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -3531,15 +3531,126 @@ static bool ho_compound_hits(const css_selector *sel,
+ 	return false;
+ }
+ 
++/** Whether a :has() argument's compound may match an element of a subtree
++ * whose ids, classes, attribute names and element names are present: each
++ * of its details names one of them, or is one no list covers. One that
++ * looks at siblings may answer otherwise with no such element in it, as
++ * the subtree's going out brings two siblings together. */
++static bool ho_alt_may_match(const css_selector *alt,
++		const css_dynamic_key *present, uint32_t n_present)
++{
++	const css_selector_detail *d = &alt->data;
++
++	if (alt->data.comb == CSS_COMBINATOR_SIBLING ||
++			alt->data.comb == CSS_COMBINATOR_GENERIC_SIBLING)
++		return true;
++	/* a pseudo-class of position or of what an element holds reads
++	 * elements outside the subtree, the siblings and parent it went in
++	 * among, whatever else the compound asks; one of a selector list
++	 * may */
++	for (;;) {
++		if (d->type == CSS_SELECTOR_PSEUDO_CLASS) {
++			const char *pn = lwc_string_data(d->qname.name);
++
++			if (d->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTOR ||
++					strncasecmp(pn, "nth-", 4) == 0 ||
++					strncasecmp(pn, "first-", 6) == 0 ||
++					strncasecmp(pn, "last-", 5) == 0 ||
++					strncasecmp(pn, "only-", 5) == 0 ||
++					strcasecmp(pn, "empty") == 0)
++				return true;
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	d = &alt->data;
++	for (;;) {
++		if (!d->negate) {
++			switch (d->type) {
++			case CSS_SELECTOR_ELEMENT:
++				if (lwc_string_length(d->qname.name) > 0 &&
++						lwc_string_data(
++						d->qname.name)[0] != '*' &&
++						!rs_changed(present, n_present,
++						CSS_DYNAMIC_KEY_ELEMENT,
++						d->qname.name))
++					return false;
++				break;
++			case CSS_SELECTOR_CLASS:
++				if (!rs_changed(present, n_present,
++						CSS_DYNAMIC_KEY_CLASS,
++						d->qname.name))
++					return false;
++				break;
++			case CSS_SELECTOR_ID:
++				if (!rs_changed(present, n_present,
++						CSS_DYNAMIC_KEY_ID,
++						d->qname.name))
++					return false;
++				break;
++			case CSS_SELECTOR_ATTRIBUTE:
++			case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++			case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++			case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++			case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++			case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++			case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++				if (!rs_changed(present, n_present,
++						CSS_DYNAMIC_KEY_ATTRIBUTE,
++						d->qname.name))
++					return false;
++				break;
++			default:
++				break;
++			}
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	return true;
++}
++
++/** Whether a :has() of a compound may answer otherwise for a subtree put
++ * in or taken out, holding what is present. */
++static bool ho_compound_present(const css_selector *sel,
++		const css_dynamic_key *present, uint32_t n_present)
++{
++	const css_selector_detail *d = &sel->data;
++
++	for (;;) {
++		if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
++				d->value_type ==
++				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
++				strcasecmp(lwc_string_data(d->qname.name),
++					"has") == 0) {
++			const css_selector *alt;
++
++			for (alt = d->value.selector; alt != NULL;
++					alt = alt->combinator) {
++				if (ho_alt_may_match(alt, present,
++						n_present))
++					return true;
++			}
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	return false;
++}
++
+ static bool ho_rules(const css_rule *rule, const css_dynamic_key *changed,
+-		uint32_t n_changed, css_dynamic_key **keys, uint32_t *n,
+-		uint32_t *alloc, bool *any, bool *hits)
++		uint32_t n_changed, bool subtree, css_dynamic_key **keys,
++		uint32_t *n, uint32_t *alloc, bool *any, bool *hits)
+ {
+ 	for (; rule != NULL; rule = rule->next) {
+ 		if (rule->type == CSS_RULE_MEDIA) {
+ 			if (!ho_rules(((const css_rule_media *) rule)->
+ 					first_child, changed, n_changed,
+-					keys, n, alloc, any, hits))
++					subtree, keys, n, alloc, any, hits))
+ 				return false;
+ 			continue;
+ 		}
+@@ -3557,8 +3668,11 @@ static bool ho_rules(const css_rule *rule, const css_dynamic_key *changed,
+ 						!outer; at = at->combinator)
+ 					outer = ho_compound_has(at) &&
+ 						(changed == NULL ||
+-						 ho_compound_hits(at, changed,
+-							n_changed));
++						 (subtree ?
++						  ho_compound_present(at,
++							changed, n_changed) :
++						  ho_compound_hits(at, changed,
++							n_changed)));
+ 				if (!outer)
+ 					continue;
+ 				*hits = true;
+@@ -3593,8 +3707,24 @@ css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
+ 		return CSS_BADPARM;
+ 	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
+ 		return CSS_OK;
+-	(void) ho_rules(sheet->rule_list, changed, n_changed, keys, n, alloc,
+-			any, hits);
++	(void) ho_rules(sheet->rule_list, changed, n_changed, false, keys, n,
++			alloc, any, hits);
++	return CSS_OK;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_stylesheet_has_outer_subjects_present(
++		const css_stylesheet *sheet, const css_dynamic_key *present,
++		uint32_t n_present, css_dynamic_key **keys, uint32_t *n,
++		uint32_t *alloc, bool *any, bool *hits)
++{
++	if (sheet == NULL || present == NULL || keys == NULL || n == NULL ||
++			alloc == NULL || any == NULL || hits == NULL)
++		return CSS_BADPARM;
++	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
++		return CSS_OK;
++	(void) ho_rules(sheet->rule_list, present, n_present, true, keys, n,
++			alloc, any, hits);
+ 	return CSS_OK;
+ }
+ 

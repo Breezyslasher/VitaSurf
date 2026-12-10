@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- A child put in that is not displayed, into an element whose children
+     only :has() or :empty reads, builds nothing, and the element is
+     selected again (box_child_build in box_construct.c, VitaSurf); it had
+     the page built again, and an iframe CNN puts into its body hidden so.
+     A hidden iframe so put in still loads. Expected: every line PASS, the
+     changes put on the page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+body:has(> .open) { padding-top: 7px }
+.hide { display: none }
+</style></head><body>
+<div id=p style="height:5px"></div>
+<script>
+function t(label, got, want) { console.log('hidden-child-has-parent: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  var p = document.getElementById('p');
+  t('before', p.offsetTop, 0);
+  var f = document.createElement('iframe'); f.style.display = 'none';
+  var loaded = false; f.onload = function () { loaded = true; };
+  f.src = 'data:text/html,<p>frame</p>';
+  document.body.appendChild(f);
+  setTimeout(function () {
+    t('a hidden iframe changes nothing', p.offsetTop, 0);
+    t('and loads', loaded, true);
+    var o = document.createElement('div'); o.className = 'open hide';
+    document.body.appendChild(o);
+    setTimeout(function () {
+      t('a hidden child a :has() reads restyles the parent', p.offsetTop, 7);
+      o.remove();
+      setTimeout(function () {
+        t('taken out, as before', p.offsetTop, 0);
+        console.log('hidden-child-has-parent: done');
+      }, 100);
+    }, 100);
+  }, 300); }, 50); });
+</script></body></html>

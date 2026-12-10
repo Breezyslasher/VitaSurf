@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- A child put in or taken out counts for a :has() left of a combinator
+     only where an argument may match an element of the child's subtree,
+     by its ids, classes, attribute names and element names, or looks at
+     siblings or reads position (css_stylesheet_has_outer_subjects_present
+     in libcss, html_restyle_has_outer in html.c, VitaSurf); every such
+     rule had been gathered, one whose subject has no key restyling the
+     whole page from the root. Expected: every line PASS, and the advert's
+     going in and out put on the page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.page { height: 5px }
+body:has(.modal) .page { height: 20px }
+html:has(.lock) body .slot { min-height: 3px }
+html:has(.lock) body * { outline-width: 0 }
+.in { height: 1px }
+.a:has(+ .x) .in { height: 9px }
+.flag { height: 2px }
+ul:has(li.first:first-child) .flag { height: 4px }
+ul { margin: 0; padding: 0; list-style: none }
+</style></head><body>
+<div class=page id=page></div><div class=slot id=slot></div>
+<div id=sibs><div class=a><div class=in id=in></div></div><div id=mid></div><div class=x></div></div>
+<ul id=list><li class=first>a</li><li><b class=flag id=flag style="display:block"></b></li></ul>
+<script>
+function t(label, got, want) { console.log('has-outer-insert-keys: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', [h('page'), h('slot'), h('in'), h('flag')].join(), '5,0,1,4');
+  var ad = document.createElement('div'); ad.className = 'ad'; ad.innerHTML = '<p>advert</p>';
+  document.body.appendChild(ad);
+  setTimeout(function () {
+    t('an advert no :has() matches changes nothing', [h('page'), h('slot')].join(), '5,0');
+    ad.remove();
+    var m = document.createElement('div'); m.className = 'modal';
+    document.body.appendChild(m);
+    setTimeout(function () {
+      t('a modal a :has() matches restyles its subject', h('page'), 20);
+      m.remove();
+      var lock = document.createElement('span'); lock.className = 'lock';
+      document.body.appendChild(lock);
+      setTimeout(function () {
+        t('the modal gone, the subject is as before', h('page'), 5);
+        t('a lock whose rule styles every element', h('slot'), 3);
+        lock.remove();
+        document.getElementById('mid').remove();
+        var li = document.createElement('li'); li.textContent = 'b';
+        var list = document.getElementById('list'); list.insertBefore(li, list.firstChild);
+        setTimeout(function () {
+          t('the lock gone', h('slot'), 0);
+          t('a sibling taken out brings two together for :has(+ .x)', h('in'), 9);
+          t('an item put first changes :has(li.first:first-child)', h('flag'), 2);
+          console.log('has-outer-insert-keys: done');
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>
