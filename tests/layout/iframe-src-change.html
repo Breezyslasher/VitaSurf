@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>An iframe given a new src or srcdoc</title>
+<style>iframe { width: 200px; height: 80px; border: 0; } p { margin: 4px; }</style></head>
+<body>
+<p id="before">Before the frame.</p>
+<iframe id="f" srcdoc="<p id=x>one</p>"></iframe>
+<iframe id="g" style="display:none"></iframe>
+<p id="after">After the frame.</p>
+<script>
+var n = 0, bad = 0, f = document.getElementById('f'), g = document.getElementById('g');
+function check(name, got, want) {
+  n++;
+  if (got === want) console.log('iframe-src-change: PASS ' + name);
+  else { bad++; console.log('iframe-src-change: FAIL ' + name + ': ' + got + ', want ' + want); }
+}
+function text(fr) {
+  try { var d = fr.contentDocument, x = d && d.getElementById('x'); return x ? x.textContent : null; }
+  catch (e) { return 'threw ' + e.name; }
+}
+var steps = [
+  function () { check('the first srcdoc', text(f), 'one'); f.srcdoc = '<p id=x>two</p>'; },
+  function () { check('a new srcdoc is loaded', text(f), 'two');
+    check('the frame keeps its place', f.getBoundingClientRect().width, 200);
+    f.setAttribute('srcdoc', '<p id=x>three</p>'); },
+  function () { check('setAttribute srcdoc', text(f), 'three'); f.style.width = '220px'; },
+  function () { check('a later change keeps the frame where it went', text(f), 'three');
+    check('and lays it out', f.getBoundingClientRect().width, 220);
+    f.removeAttribute('srcdoc'); },
+  function () { check('srcdoc taken away leaves a blank page', text(f), null);
+    check('a blank page', f.contentDocument && f.contentDocument.body !== null, true);
+    f.srcdoc = '<p id=x>four</p>'; },
+  function () { check('srcdoc again', text(f), 'four');
+    g.srcdoc = '<p id=x>hidden</p>'; },
+  function () { check('a frame with no box', text(g), 'hidden');
+    var nf = document.createElement('iframe'); nf.id = 'h'; nf.srcdoc = '<p id=x>new</p>';
+    document.body.insertBefore(nf, document.getElementById('after')); },
+  function () { var h = document.getElementById('h');
+    check('a frame put in later', text(h), 'new');
+    check('the first frame is still where it went', text(f), 'four');
+    console.log('iframe-src-change: ' + n + ' cases, ' + bad + ' failed ' + (bad ? 'FAIL' : 'PASS')); }
+];
+var i = 0;
+function next() { steps[i++](); if (i < steps.length) setTimeout(next, 300); }
+window.addEventListener('load', function () { setTimeout(next, 300); });
+</script>
+</body></html>

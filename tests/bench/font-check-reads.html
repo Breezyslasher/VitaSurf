@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!--
+  A font check (VitaSurf): a span placed off the screen is given one font
+  family after another and its width read each time, from a timer each, as
+  Target's page did 485 times in build 867's log, 7.4 s of geometry reads
+  on the Vita. Each read lays out only the span's positioned box (patch
+  0550); this page is to time what is left of a read on a page of some
+  4,000 elements. The console says how long the reads took.
+-->
+<html><head><meta charset="utf-8"><title>Font check reads</title>
+<style>
+body { margin: 8px; font: 16px sans-serif }
+.card { display: inline-block; width: 180px; margin: 4px; padding: 6px; border: 1px solid #ccc; vertical-align: top }
+.card h3 { font-size: 15px; margin: 0 0 4px }
+.card p { margin: 0; font-size: 13px; color: #444 }
+.grid { display: flex; flex-wrap: wrap }
+#probe { position: absolute; left: -9999px; top: -9999px; visibility: hidden; font-size: 72px; white-space: nowrap }
+</style></head><body>
+<span id="probe">mmmmmmmmmmlli</span>
+<div class="grid" id="grid"></div>
+<pre id="out"></pre>
+<script>
+var g = document.getElementById('grid'), html = '';
+for (var i = 0; i < 600; i++)
+  html += '<div class="card"><h3>Item ' + i + '</h3><p>Some text for item <b>' + i + '</b> with a <a href="#' + i + '">link</a> and more words to wrap.</p></div>';
+g.innerHTML = html;
+var fams = ['monospace', 'sans-serif', 'serif'], names = [];
+for (var k = 0; k < 160; k++) names.push('Font' + k);
+var probe = document.getElementById('probe'), n = 0, N = 485, widths = 0, t0;
+function step() {
+  probe.style.fontFamily = '"' + names[n % names.length] + '",' + fams[n % 3];
+  widths += probe.offsetWidth + probe.offsetHeight;
+  if (++n < N) { setTimeout(step, 0); return; }
+  var ms = performance.now() - t0;
+  document.getElementById('out').textContent = 'font-check-reads: ' + N + ' reads in ' + ms.toFixed(0) + ' ms (' + widths + ')';
+  console.log(document.getElementById('out').textContent);
+}
+setTimeout(function () { probe.offsetWidth; t0 = performance.now(); step(); }, 50);
+</script>
+</body></html>

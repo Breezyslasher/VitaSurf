@@ -1,0 +1,284 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 9150e46..427268c 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2131,6 +2131,8 @@ void html_containers_flush(html_content *c)
+ 	}
+ }
+ 
++static void html_containers_settle(html_content *c);
++
+ /** Note the size each container came out, and restyle what is inside
+  * one a query sees another size of. */
+ static void html_containers_measure(html_content *c)
+@@ -2139,7 +2141,6 @@ static void html_containers_measure(html_content *c)
+ 	unsigned n = 0, alloc = 0, i;
+ 	struct box *b = c->layout;
+ 	unsigned j;
+-	bool changed = false;
+ 
+ 	/* every box, in tree order, without recursion */
+ 	while (b != NULL) {
+@@ -2204,10 +2205,16 @@ static void html_containers_measure(html_content *c)
+ 				t[i].type != c->csizes[found].type))
+ 			html_containers_note(c, t[i].node);
+ 	}
+-	changed = c->n_cchanged > 0 || c->cchanged_all;
+ 	html_containers_free(c->csizes, c->n_csizes);
+ 	c->csizes = t;
+ 	c->n_csizes = n;
++	html_containers_settle(c);
++}
++
++/** Restyle what is inside the containers noted, once measured. */
++static void html_containers_settle(html_content *c)
++{
++	bool changed = c->n_cchanged > 0 || c->cchanged_all;
+ 
+ 	/* rounds this restyle set off count towards the limit; a layout
+ 	 * anything else asked for starts the count again */
+@@ -2232,6 +2239,60 @@ static void html_containers_measure(html_content *c)
+ }
+ 
+ 
++/**
++ * html_containers_measure() after a layout of one box alone (VitaSurf):
++ * nothing outside it can have another size. False where the whole tree
++ * must be measured, a container in it that the table lacks.
++ */
++static bool html_containers_measure_in(html_content *c, struct box *root)
++{
++	struct box *b = root;
++
++	while (b != NULL) {
++		if (b->style != NULL && b->node != NULL &&
++				(b->flags & DISPLAY_CONTENTS) == 0 &&
++				css_computed_container_type(b->style) >
++					CSS_CONTAINER_TYPE_NORMAL &&
++				html_box_of(b->node) == b) {
++			struct html_container_size *e = NULL;
++			uint8_t type = css_computed_container_type(b->style);
++			css_fixed w, h;
++			unsigned k;
++
++			for (k = 0; k < c->n_csizes; k++) {
++				if (c->csizes[k].node == b->node) {
++					e = &c->csizes[k];
++					break;
++				}
++			}
++			if (e == NULL)
++				return false;
++			w = css_unit_device2css_px(INTTOFIX(b->width),
++					c->unit_len_ctx.device_dpi);
++			h = css_unit_device2css_px(INTTOFIX(b->height),
++					c->unit_len_ctx.device_dpi);
++			if (e->asked && (w != e->width ||
++					(type == CSS_CONTAINER_TYPE_SIZE &&
++					 h != e->height) ||
++					type != e->type))
++				html_containers_note(c, b->node);
++			e->type = type;
++			e->width = w;
++			e->height = h;
++		}
++		if (b->children != NULL) {
++			b = b->children;
++		} else {
++			while (b != root && b->next == NULL)
++				b = b->parent;
++			b = b == root ? NULL : b->next;
++		}
++	}
++	html_containers_settle(c);
++	return true;
++}
++
++
+ /**
+  * Reformat a CONTENT_HTML to a new width.
+  */
+@@ -4426,7 +4487,8 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 	struct box *layout = c->layout;
+ 	union content_msg_data data;
+ 	uint64_t t0 = 0, t1 = 0;
+-	bool ok;
++	unsigned sel_end;
++	bool ok, sel_ok;
+ 
+ 	if (layout == NULL || c->reflowing || base->locked ||
+ 			c->box_conversion_context != NULL ||
+@@ -4436,6 +4498,9 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 			 base->status != CONTENT_STATUS_DONE))
+ 		return false;
+ 	nsu_getmonotonic_ms(&t0);
++	/* where the text after the box begins, if its labels hold */
++	sel_end = html_textselection_label_box(box);
++	sel_ok = html_textselection_box_ends_at(box, sel_end);
+ 	base->locked = true;
+ 	c->reflowing = true;
+ 	ok = layout_absolute_again(c, box);
+@@ -4452,8 +4517,12 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 			base->width = layout->x + layout->descendant_x1;
+ 		if (base->height < layout->y + layout->descendant_y1)
+ 			base->height = layout->y + layout->descendant_y1;
+-		selection_reinit(c->sel);
+-		html_containers_measure(c);
++		/* only the box's own text can have been split another way,
++		 * and only its containers sized another way */
++		if (!sel_ok || html_textselection_label_box(box) != sel_end)
++			selection_reinit(c->sel);
++		if (!html_containers_measure_in(c, box))
++			html_containers_measure(c);
+ 	}
+ 	base->locked = false;
+ 	if (!ok)
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 8a65d00..5f5ee64 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -6436,6 +6436,60 @@ static void layout_calculate_descendant_bboxes_inner(
+ }
+ 
+ 
++/**
++ * One box's descendant bbox from its children's as they stand, with its
++ * own transform applied, as layout_calculate_descendant_bboxes() gives it
++ * when every child's is already right (VitaSurf). An INLINE_END child's
++ * covers the boxes of its inline, which are its siblings, so it is worked
++ * out again first. No iframe or HTML object can be such a box, as it has
++ * the changed box below it.
++ */
++static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
++		struct box *box)
++{
++	struct box *child;
++
++	layout_get_box_bbox(unit_len_ctx, box,
++			&box->descendant_x0, &box->descendant_y0,
++			&box->descendant_x1, &box->descendant_y1);
++
++	if (box->type != BOX_INLINE && box->type != BOX_TEXT &&
++			box->type != BOX_INLINE_END &&
++			!(box->flags & REPLACE_DIM)) {
++		bool clipped = box->style &&
++				(box_overflow_x(box) == CSS_OVERFLOW_HIDDEN ||
++				 box_overflow_x(box) == CSS_OVERFLOW_CLIP) &&
++				(box_overflow_y(box) == CSS_OVERFLOW_HIDDEN ||
++				 box_overflow_y(box) == CSS_OVERFLOW_CLIP);
++
++		for (child = box->children; child; child = child->next) {
++			if (child->type == BOX_FLOAT_LEFT ||
++					child->type == BOX_FLOAT_RIGHT)
++				continue;
++			if (child->type == BOX_INLINE_END)
++				layout_calculate_descendant_bboxes(
++						unit_len_ctx, child);
++			if (clipped)
++				continue;
++			layout_update_descendant_bbox(unit_len_ctx, box,
++					child, 0, 0);
++		}
++		for (child = box->float_children; child;
++				child = child->next_float)
++			layout_update_descendant_bbox(unit_len_ctx, box,
++					child, 0, 0);
++		if (box->list_marker)
++			layout_update_descendant_bbox(unit_len_ctx, box,
++					box->list_marker, 0, 0);
++	}
++
++	if (box->style != NULL) {
++		layout_transform_bbox(unit_len_ctx, box,
++				&box->descendant_x0, &box->descendant_y0,
++				&box->descendant_x1, &box->descendant_y1);
++	}
++}
++
+ /* exported function documented in html/layout.h */
+ /**
+  * Where layout_position_absolute()'s walk finds an absolutely positioned
+@@ -6634,7 +6688,13 @@ bool layout_absolute_again(html_content *content, struct box *box)
+ 	box->x += tx;
+ 	box->y += ty;
+ 	layout_position_relative(&content->unit_len_ctx, box, box, 0, 0);
+-	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
++	/* the page's extent again: what is in the box measured afresh, and
++	 * each box above it from its children, where the whole tree had
++	 * been measured again, 8 million instructions on a page of 4,000
++	 * elements for each of Target's font checks (VitaSurf) */
++	layout_calculate_descendant_bboxes(&content->unit_len_ctx, box);
++	for (b = box->parent; b != NULL; b = b->parent)
++		layout_descendant_bbox_shallow(&content->unit_len_ctx, b);
+ 	/* a box around it that comes to need a scrollbar, or no longer
+ 	 * does, makes room for it in the next layout */
+ 	for (b = box->parent, n = 0; b != NULL; b = b->parent, n++)
+diff --git a/content/handlers/html/textselection.c b/content/handlers/html/textselection.c
+index 9b83e73..74a10cb 100644
+--- a/content/handlers/html/textselection.c
++++ b/content/handlers/html/textselection.c
+@@ -469,6 +469,28 @@ static unsigned selection_label_subtree(struct box *box, unsigned idx)
+ }
+ 
+ 
++/* exported interface documented in html/textselection.h */
++unsigned html_textselection_label_box(struct box *box)
++{
++	return selection_label_subtree(box, box->byte_offset);
++}
++
++
++/* exported interface documented in html/textselection.h */
++bool html_textselection_box_ends_at(struct box *box, unsigned end)
++{
++	/* the next box labelled after this one's subtree */
++	while (box != NULL && box->next == NULL)
++		box = box->parent;
++	if (box == NULL)
++		return false;
++	box = box->next;
++	if (box->list_marker != NULL)
++		box = box->list_marker;
++	return box->byte_offset == end;
++}
++
++
+ /* exported interface documented in html/textselection.h */
+ nserror
+ html_textselection_redraw(struct content *c,
+diff --git a/content/handlers/html/textselection.h b/content/handlers/html/textselection.h
+index 46db045..18ebf63 100644
+--- a/content/handlers/html/textselection.h
++++ b/content/handlers/html/textselection.h
+@@ -24,8 +24,11 @@
+ #ifndef NETSURF_HTML_TEXTSELECTION_H
+ #define NETSURF_HTML_TEXTSELECTION_H
+ 
++#include <stdbool.h>
++
+ struct content;
+ struct selection;
++struct box;
+ 
+ nserror html_textselection_redraw(struct content *c, unsigned start_idx, unsigned end_idx);
+ 
+@@ -40,4 +43,19 @@ nserror html_textselection_copy(struct content *c, unsigned start_idx, unsigned
+  */
+ nserror html_textselection_get_end(struct content *c, unsigned *end_idx);
+ 
++/**
++ * Label the text boxes of one box's subtree again from the box's own
++ * position (VitaSurf), as a layout of that box alone may split them.
++ *
++ * \param box The box at the root of the subtree
++ * \return the position after the subtree
++ */
++unsigned html_textselection_label_box(struct box *box);
++
++/**
++ * Whether what is labelled after a box's subtree begins at the given
++ * position (VitaSurf); false for the last subtree of the tree.
++ */
++bool html_textselection_box_ends_at(struct box *box, unsigned end);
++
+ #endif

@@ -1,0 +1,96 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 427268c..e373e10 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7317,6 +7317,37 @@ content_done:
+ 					dom_string_unref(v);
+ 			}
+ 			special = false;
++		} else if (tag != NULL &&
++				strcasecmp(dom_string_data(tag), "IFRAME") == 0 &&
++				(strcasecmp(name, "src") == 0 ||
++				 strcasecmp(name, "srcdoc") == 0)) {
++			/* A new src or srcdoc navigates the frame as script
++			 * sets it (__vitaFrameStart), and its box stays as
++			 * it is: the box's record takes the address, which a
++			 * later rebuild of the frames compares with the
++			 * frame's. Target's page had been built again for a
++			 * srcdoc, 927 ms on the Vita in build 867's log
++			 * (VitaSurf). */
++			nsurl *url = NULL;
++
++			if (html_iframe_url(c, ch->node, &url) == NSERROR_OK &&
++					url != NULL &&
++					browser_window_iframe_node_at(c->bw,
++						ch->node, url)) {
++				struct content_html_iframe *f;
++
++				for (f = c->iframe; box != NULL && f != NULL;
++						f = f->next) {
++					if (f->box != box)
++						continue;
++					if (f->url != NULL)
++						nsurl_unref(f->url);
++					f->url = nsurl_ref(url);
++				}
++				special = false;
++			}
++			if (url != NULL)
++				nsurl_unref(url);
+ 		}
+ 		/* A script's or a link's attributes draw nothing: a script
+ 		 * that went in empty is run when it gets a src, and a
+diff --git a/desktop/frames.c b/desktop/frames.c
+index 3709548..9f96161 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -1497,3 +1497,22 @@ void browser_window_iframe_node_rename(struct browser_window *bw,
+ 		}
+ 	}
+ }
++
++/* exported function documented in desktop/frames.h */
++bool browser_window_iframe_node_at(struct browser_window *bw,
++				   struct dom_node *node, struct nsurl *url)
++{
++	int i;
++
++	if (bw == NULL || url == NULL)
++		return false;
++	for (i = 0; i < bw->iframe_count; i++) {
++		if (bw->iframes[i] != NULL &&
++		    bw->iframes[i]->frame_node == node) {
++			return bw->iframes[i]->frame_src != NULL &&
++				nsurl_compare(bw->iframes[i]->frame_src, url,
++					      NSURL_COMPLETE);
++		}
++	}
++	return false;
++}
+diff --git a/desktop/frames.h b/desktop/frames.h
+index d695db7..f7061f2 100644
+--- a/desktop/frames.h
++++ b/desktop/frames.h
+@@ -28,6 +28,7 @@ struct scrollbar_msg_data;
+ struct content_html_iframe;
+ struct content_html_frames;
+ struct content;
++struct nsurl;
+ 
+ /**
+  * Create and open iframes for a browser window.
+@@ -99,6 +100,14 @@ void browser_window_iframe_rename(struct browser_window *bw, const char *name);
+ void browser_window_iframe_node_rename(struct browser_window *bw,
+ 				       struct dom_node *node, const char *name);
+ 
++/**
++ * Whether an iframe element of bw's page has a frame whose address is
++ * url already (VitaSurf): script setting its src or srcdoc navigates it
++ * at once, and nothing need be built again for it.
++ */
++bool browser_window_iframe_node_at(struct browser_window *bw,
++				   struct dom_node *node, struct nsurl *url);
++
+ /**
+  * The window of an iframe element, made now if it has none yet
+  * (VitaSurf). Script can reach a frame's window as soon as its element

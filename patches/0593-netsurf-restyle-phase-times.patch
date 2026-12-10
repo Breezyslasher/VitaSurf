@@ -1,0 +1,71 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index e373e10..ab7b4b2 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6931,6 +6931,7 @@ static unsigned html_restyle_reach(html_content *c,
+  */
+ static void html_restyle_summary(const struct html_attr_change *changes,
+ 		unsigned n, unsigned restyled, unsigned layout_ms,
++		unsigned select_ms, unsigned settle_ms,
+ 		char *why, size_t len)
+ {
+ 	const char *seen[3];
+@@ -6964,10 +6965,18 @@ static void html_restyle_summary(const struct html_attr_change *changes,
+ 		at += snprintf(why + at, len - at, "%s; %u elements selected "
+ 				"again", i < n ? " and more" : "", restyled);
+ 	if (html_reflow_was_partial && at < len)
+-		snprintf(why + at, len - at, ", one positioned box laid out "
+-				"again in %u ms", layout_ms);
++		at += snprintf(why + at, len - at, ", one positioned box laid "
++				"out again in %u ms", layout_ms);
+ 	else if (layout_ms > 0 && at < len)
+-		snprintf(why + at, len - at, ", the layout %u ms", layout_ms);
++		at += snprintf(why + at, len - at, ", the layout %u ms",
++				layout_ms);
++	/* where the rest went: Target's batches of a child put into the
++	 * body took 730 to 770 ms in build 867's log, 75 ms of it layout,
++	 * and nothing said what the rest was (VitaSurf) */
++	if (select_ms + settle_ms >= 50 && at < len)
++		snprintf(why + at, len - at, "; %u ms selecting and building, "
++				"%u ms settling siblings", select_ms,
++				settle_ms);
+ }
+ 
+ /* exported interface documented in html/private.h */
+@@ -6993,12 +7002,15 @@ bool html_restyle_attrs(html_content *c,
+ 	struct has_cache has_cache = { NULL, false, false, false };
+ 	dom_node *has_last = NULL;
+ 
++	uint64_t t_start = 0, t_built = 0, t_settled = 0;
++
+ 	why[0] = '\0';
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+ 			c->base.locked || c->box_conversion_context != NULL ||
+ 			(c->base.status != CONTENT_STATUS_READY &&
+ 			 c->base.status != CONTENT_STATUS_DONE))
+ 		return false;
++	nsu_getmonotonic_ms(&t_start);
+ 
+ #define ATTR_WHY(...) snprintf(why, why_len, __VA_ARGS__)
+ 
+@@ -7795,7 +7807,9 @@ content_done:
+ 	}
+ 	/* the siblings of the children put in, now they are all built
+ 	 * (VitaSurf) */
++	nsu_getmonotonic_ms(&t_built);
+ 	r = box_child_settle(c, res == BOX_RESTYLE_LAYOUT);
++	nsu_getmonotonic_ms(&t_settled);
+ 	if (r >= BOX_RESTYLE_REFLOW)
+ 		abs_only = false;
+ 	if (res != BOX_RESTYLE_LAYOUT && r > res) {
+@@ -7830,7 +7844,9 @@ content_done:
+ 	if (res != BOX_RESTYLE_LAYOUT && why_len > 0)
+ 		html_restyle_summary(changes, n, HTML_ATTR_BUDGET - budget,
+ 				res == BOX_RESTYLE_REFLOW ?
+-				html_reflow_ms_last : 0, why, why_len);
++				html_reflow_ms_last : 0,
++				(unsigned) (t_built - t_start),
++				(unsigned) (t_settled - t_built), why, why_len);
+ 	free(has_cache.hk);
+ 	*result = (int) res;
+ 	return true;
