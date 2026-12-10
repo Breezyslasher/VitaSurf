@@ -31,6 +31,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/socket.h>
 
 #include "utils/nsoption.h"
 #include "content/content_factory.h"
@@ -583,6 +584,45 @@ bool vita_curl_pump_wanted(void)
 			 "runs", wanted ? "are" : "are not (nopump)");
 	}
 	return wanted != 0;
+}
+
+/*
+ * A TCP connection carries no more than its receive buffer each round
+ * trip (VitaSurf). In build 841's log YouTube's 10.7 MB script took
+ * 31.5 s to arrive, about 340 KB/s, while the browser sat idle waiting
+ * for it, which is what a window of some 32 KB gives over a round trip
+ * of 100 ms. Whether SceNet's own buffer is that small, and whether a
+ * larger one helps, is for the next log: the first socket says what it
+ * had and what it was given. The buffer is a limit, filled only while
+ * the browser has not read what came, from SceNet's pool
+ * (NET_POOL_SIZE in vita_net.c).
+ */
+#define VITA_SOCKET_RCVBUF (128 * 1024)
+
+/* exported interface documented in vita_platform.h */
+void vita_socket_tune(int fd)
+{
+	static int wanted = -1;
+	static bool logged;
+	int had = -1, got = -1, want = VITA_SOCKET_RCVBUF;
+	socklen_t len;
+
+	if (wanted < 0)
+		wanted = vita_flag_present(VITASURF_NO_RCVBUF_FLAG) ? 0 : 1;
+	len = sizeof(had);
+	if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &had, &len) != 0)
+		had = -1;
+	if (wanted && had >= 0 && had < want)
+		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+	if (!logged) {
+		logged = true;
+		len = sizeof(got);
+		if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &got, &len) != 0)
+			got = -1;
+		vita_log("network: a socket's receive buffer was %d bytes and "
+			 "is %d%s", had, got,
+			 wanted ? "" : " (norcvbuf)");
+	}
 }
 
 /*

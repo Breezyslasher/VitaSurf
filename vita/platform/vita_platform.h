@@ -42,6 +42,9 @@
 /* drop a file of this name to keep image decoding on the main thread */
 #define VITASURF_NO_DECODE_THREAD_FLAG VITASURF_DATA_DIR "/nodecodethread"
 #define VITASURF_NO_PUMP_FLAG VITASURF_DATA_DIR "/nopump"
+/* drop a file of this name to leave sockets' receive buffers as SceNet
+   makes them */
+#define VITASURF_NO_RCVBUF_FLAG VITASURF_DATA_DIR "/norcvbuf"
 #define VITASURF_CA_BUNDLE    VITASURF_RES_DIR "/cacert.pem"
 /* Intl.NumberFormat's locale data, from scripts/gen-intl-numbers.mjs */
 #define VITASURF_INTL_PAK     VITASURF_RES_DIR "/intl.pak"
@@ -274,6 +277,14 @@ bool vita_decode_thread_wanted(void);
  * so a page can be timed with and without on the device.
  */
 bool vita_curl_pump_wanted(void);
+
+/**
+ * Give a fetch's socket, just made and not yet connected, a receive
+ * buffer of 128 KB where SceNet's own is smaller (VitaSurf), unless the
+ * norcvbuf flag file is there. The first socket logs what it had and
+ * what it was given.
+ */
+void vita_socket_tune(int fd);
 
 /**
  * Called on each decode thread as it starts: the first goes on the
