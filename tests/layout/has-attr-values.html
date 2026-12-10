@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!--
+  An attribute a :has() tests for a value (VitaSurf, libcss's
+  css_stylesheet_reach_attr_counts). A change whose old and new values
+  are neither of the values tested selects nothing again, and one to or
+  from such a value restyles as before. Sizes are read from the layout,
+  so a restyle missed shows. GitHub's primer.css has
+  :has([role=treeitem]:focus-visible), and every role a page set had its
+  ancestors selected again. Each line must say PASS, as the selectors
+  give, and the same for a descendant rule; the log's batches for the "quiet" steps select 1 element again,
+  the one changed.
+-->
+<html><head><meta charset="utf-8"><title>:has() attribute values</title>
+<style>
+.label { display: inline-block; width: 10px; height: 10px; }
+.card:has([data-state=open]) .label { width: 50px; }
+.pair:has(> [data-kind="a"]) + .after { width: 40px; }
+.after { display: block; width: 20px; height: 5px; }
+.any:has([data-flag]) .label { width: 30px; }
+[data-mode=dark] .label { width: 60px; }
+</style></head>
+<body>
+<div class="card"><span class="label" id="l1"></span><p id="t1" data-state="closed">x</p></div>
+<div class="pair"><b id="t2" data-kind="b">y</b></div><div class="after" id="a2"></div>
+<div class="any"><span class="label" id="l3"></span><i id="t3">z</i></div>
+<div id="m" data-mode="light"><span class="label" id="l4"></span></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('has-attr-values: ' + l); }
+function $(id) { return document.getElementById(id); }
+var steps = [
+  function () { ok('closed', $('l1').offsetWidth, 10); $('t1').setAttribute('data-state', 'shut'); },
+  function () { ok('another value not tested', $('l1').offsetWidth, 10); $('t1').setAttribute('data-state', 'open'); },
+  function () { ok('to the value tested', $('l1').offsetWidth, 50); $('t1').setAttribute('data-state', 'closed'); },
+  function () { ok('from the value tested', $('l1').offsetWidth, 10); $('t1').removeAttribute('data-state'); },
+  function () { ok('taken away', $('l1').offsetWidth, 10); $('t1').setAttribute('data-state', 'open'); },
+  function () { ok('given the value', $('l1').offsetWidth, 50); $('t2').setAttribute('data-kind', 'a'); },
+  function () { ok('a value left of a combinator', $('a2').offsetWidth, 40); $('t2').setAttribute('data-kind', 'c'); },
+  function () { ok('and away from it', $('a2').offsetWidth, 20); $('t3').setAttribute('data-flag', 'anything'); },
+  function () { ok('a test of the name alone', $('l3').offsetWidth, 30); $('t3').setAttribute('data-flag', 'else'); },
+  function () { ok('its value changed', $('l3').offsetWidth, 30); $('t3').removeAttribute('data-flag'); },
+  function () { ok('and taken away', $('l3').offsetWidth, 10); $('m').setAttribute('data-mode', 'dim'); },
+  function () { ok('a descendant rule, another value', $('l4').offsetWidth, 10); $('m').setAttribute('data-mode', 'dark'); },
+  function () { ok('a descendant rule, its value', $('l4').offsetWidth, 60); $('m').setAttribute('data-mode', 'light'); },
+  function () { ok('a descendant rule, away from it', $('l4').offsetWidth, 10); }
+];
+addEventListener('load', function () {
+  var i = 0;
+  (function next() {
+    steps[i++]();
+    if (i < steps.length) setTimeout(next, 100);
+    else { $('out').textContent = out.join('\n'); console.log('has-attr-values: done'); }
+  })();
+});
+</script>
+</body></html>

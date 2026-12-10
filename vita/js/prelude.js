@@ -340,7 +340,8 @@ function unescapeIdent(t){
    var cp=parseInt(hex,16);
    if(cp===0||cp>0x10FFFF||(cp>=0xD800&&cp<=0xDFFF))return '�';
    return String.fromCodePoint?String.fromCodePoint(cp):String.fromCharCode(cp);});}
-var ATTR_RE=/\[\s*([\w-]+)\s*(?:([~^$*|]?=)\s*("[^"]*"|'[^']*'|[^\]]*?)\s*)?\]/g;
+/* an attribute test, with Selectors 4's i or s flag after its value */
+var ATTR_RE=/\[\s*([\w-]+)\s*(?:([~^$*|]?=)\s*("[^"]*"|'[^']*'|[^\]\s]*?)(?:\s+([iIsS]))?\s*)?\]/g;
 /* The argument is matched as a run without parentheses rather than as an
    alternation inside a star: the nested form backtracks exponentially and
    took the regexp engine out on :not(.y). A pseudo whose argument itself
@@ -370,7 +371,8 @@ function parseSimple(sel){
  var m=SIMPLE_RE.exec(head);if(!m)return null;
  var attrs=[],a;ATTR_RE.lastIndex=0;
  while(m[4]&&(a=ATTR_RE.exec(m[4]))){attrs.push({name:unescapeIdent(a[1]),op:a[2]||null,
-  val:a[3]===undefined?null:unescapeIdent(String(a[3]).replace(/^["']|["']$/g,''))});}
+  val:a[3]===undefined?null:unescapeIdent(String(a[3]).replace(/^["']|["']$/g,'')),
+  ci:a[4]==='i'||a[4]==='I'});}
  /* Read every pseudo out first, then compile the ones that take a
     selector. PSEUDO_RE is shared and global, so recursing into compile
     from inside its own exec loop resets lastIndex and the loop never
@@ -407,6 +409,11 @@ function parseSimple(sel){
   classes:classes,attrs:attrs,pseudos:pseudos};}
 var HTML_NS='http://www.w3.org/1999/xhtml';
 function attrOk(el,q){var v=el.getAttribute(q.name);if(v===null)return false;if(!q.op)return true;
+ /* the i flag compares ASCII letters without case */
+ if(q.ci)return attrValOk(v.replace(/[A-Z]+/g,lowerAscii),{op:q.op,val:q.val.replace(/[A-Z]+/g,lowerAscii)});
+ return attrValOk(v,q);}
+function lowerAscii(s){return s.toLowerCase();}
+function attrValOk(v,q){
  switch(q.op){case '=':return v===q.val;case '^=':return v.indexOf(q.val)===0;
  case '$=':return q.val.length<=v.length&&v.indexOf(q.val,v.length-q.val.length)>=0;
  case '*=':return v.indexOf(q.val)>=0;

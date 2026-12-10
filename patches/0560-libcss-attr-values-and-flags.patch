@@ -1,0 +1,231 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index fd0b0d9..09455e8 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -287,6 +287,25 @@ enum css_reach {
+ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+ 		const css_dynamic_key **keys, uint32_t *n, bool *any);
+ 
++/**
++ * Whether a change of an attribute's value can change the answer of the
++ * selectors that key a reach on its name (VitaSurf): false when the only
++ * tests of it in that reach are [name=value] for values that neither the
++ * old nor the new value is, compared without case. A NULL old or new
++ * value is the attribute absent.
++ *
++ * \param sheet    The stylesheet
++ * \param reach    One css_reach
++ * \param name     The attribute's name
++ * \param was      Its value before, or NULL
++ * \param was_len  Its length
++ * \param now      Its value after, or NULL
++ * \param now_len  Its length
++ */
++bool css_stylesheet_reach_attr_counts(const css_stylesheet *sheet,
++		uint32_t reach, lwc_string *name, const char *was,
++		size_t was_len, const char *now, size_t now_len);
++
+ /**
+  * What a change to an element's attributes can restyle under it
+  * (VitaSurf): the elements that a rule asking about the change in a
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 7f9de8f..91a76a6 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -3140,6 +3140,19 @@ css_error parseAttrib(css_language *c, const parserutils_vector *vector,
+ 		consumeWhitespace(vector, ctx);
+ 
+ 		token = parserutils_vector_iterate(vector, ctx);
++		/* the i and s flags of Selectors 4 (VitaSurf): a rule with
++		 * either had been dropped whole. NetSurf compares attribute
++		 * values without case in any case, so both are taken as
++		 * that. */
++		if (token != NULL && token->type == CSS_TOKEN_IDENT &&
++				lwc_string_length(token->idata) == 1 &&
++				(lwc_string_data(token->idata)[0] == 'i' ||
++				 lwc_string_data(token->idata)[0] == 'I' ||
++				 lwc_string_data(token->idata)[0] == 's' ||
++				 lwc_string_data(token->idata)[0] == 'S')) {
++			consumeWhitespace(vector, ctx);
++			token = parserutils_vector_iterate(vector, ctx);
++		}
+ 		if (token == NULL || tokenIsChar(token, ']') == false)
+ 			return CSS_INVALID;
+ 	}
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 3714c83..46723bb 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -274,6 +274,14 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 					sheet->dynamic_keys[k].keys[j].name);
+ 			free(sheet->dynamic_keys[k].keys);
+ 			free(sheet->dynamic_keys[k].slots);
++			for (j = 0; j < sheet->attr_values[k].n; j++) {
++				lwc_string_unref(
++					sheet->attr_values[k].v[j].name);
++				if (sheet->attr_values[k].v[j].value != NULL)
++					lwc_string_unref(sheet->attr_values[k].
++							v[j].value);
++			}
++			free(sheet->attr_values[k].v);
+ 		}
+ 	}
+ 	for (gap = 0; gap < sheet->n_gaps; gap++) {
+@@ -1374,6 +1382,43 @@ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+ 	*any = sheet->dynamic_keys[4 + reach].any;
+ }
+ 
++/* exported function documented in libcss/stylesheet.h */
++bool css_stylesheet_reach_attr_counts(const css_stylesheet *sheet,
++		uint32_t reach, lwc_string *name, const char *was,
++		size_t was_len, const char *now, size_t now_len)
++{
++	uint32_t j;
++	bool seen = false, eq;
++	int set;
++
++	if (sheet == NULL || reach >= CSS_REACH_COUNT)
++		return true;
++	set = 4 + reach;
++	if (sheet->attr_values[set].lost)
++		return true;
++	for (j = 0; j < sheet->attr_values[set].n; j++) {
++		lwc_string *v = sheet->attr_values[set].v[j].value;
++		size_t vl;
++
++		if (lwc_string_caseless_isequal(sheet->attr_values[set].v[j].
++				name, name, &eq) != lwc_error_ok || !eq)
++			continue;
++		seen = true;
++		if (v == NULL)
++			return true;
++		/* caseless, as some attributes' values are compared */
++		vl = lwc_string_length(v);
++		if (was != NULL && was_len == vl &&
++				strncasecmp(was, lwc_string_data(v), vl) == 0)
++			return true;
++		if (now != NULL && now_len == vl &&
++				strncasecmp(now, lwc_string_data(v), vl) == 0)
++			return true;
++	}
++	/* a key with no values noted is not one of ours: it counts */
++	return !seen;
++}
++
+ /* exported function documented in libcss/stylesheet.h */
+ void css_stylesheet_has_insert_keys(const css_stylesheet *sheet,
+ 		const css_dynamic_key **keys, uint32_t *n,
+@@ -2476,14 +2521,73 @@ static void dynamic_keys_note(css_stylesheet *sheet,
+  */
+ 
+ /** Add a key to one of the sheet's key sets, once. */
++/*
++ * Note the value an attribute key of a set is tested for, or NULL for any
++ * other test of it (VitaSurf): a change whose old and new values are
++ * neither of a name's values counts for nothing there. Kept up to 512 a
++ * set, past which every value counts.
++ */
++#define ATTR_VALUES_MAX 512
++
++static void attr_value_add(css_stylesheet *sheet, int set,
++		lwc_string *name, lwc_string *value)
++{
++	uint32_t j;
++	bool eq;
++
++	if (sheet->attr_values[set].lost)
++		return;
++	for (j = 0; j < sheet->attr_values[set].n; j++) {
++		if (lwc_string_caseless_isequal(sheet->attr_values[set].v[j].
++				name, name, &eq) != lwc_error_ok || !eq)
++			continue;
++		if (sheet->attr_values[set].v[j].value == NULL)
++			return;		/* every value counts already */
++		if (value != NULL && sheet->attr_values[set].v[j].value ==
++				value)
++			return;
++	}
++	if (sheet->attr_values[set].n == sheet->attr_values[set].alloc) {
++		uint32_t want = sheet->attr_values[set].alloc ?
++			sheet->attr_values[set].alloc * 2 : 16;
++		void *v;
++
++		if (want > ATTR_VALUES_MAX ||
++				(v = realloc(sheet->attr_values[set].v, want *
++				sizeof(*sheet->attr_values[set].v))) == NULL) {
++			sheet->attr_values[set].lost = true;
++			return;
++		}
++		sheet->attr_values[set].v = v;
++		sheet->attr_values[set].alloc = want;
++	}
++	j = sheet->attr_values[set].n++;
++	sheet->attr_values[set].v[j].name = lwc_string_ref(name);
++	sheet->attr_values[set].v[j].value = value != NULL ?
++			lwc_string_ref(value) : NULL;
++}
++
++static void reach_key_add_valued(css_stylesheet *sheet, int set,
++		uint32_t kind, lwc_string *name, lwc_string *value);
++
+ static void reach_key_add(css_stylesheet *sheet, int set, uint32_t kind,
+ 		lwc_string *name)
++{
++	reach_key_add_valued(sheet, set, kind, name, NULL);
++}
++
++/** Add a key, an attribute's with the value it is tested for, or NULL
++ * for any value. */
++static void reach_key_add_valued(css_stylesheet *sheet, int set,
++		uint32_t kind, lwc_string *name, lwc_string *value)
+ {
+ 	css_dynamic_key *k;
+ 	uint32_t j;
+ 
+ 	if (sheet->dynamic_keys[set].any)
+ 		return;
++	if (kind == CSS_DYNAMIC_KEY_ATTRIBUTE)
++		attr_value_add(sheet, set, name, value);
+ 	(void) j;
+ 	if (dyn_key_has(sheet, set, kind, name))
+ 		return;
+@@ -2756,8 +2860,15 @@ static void reach_compound(css_stylesheet *sheet,
+ 						CSS_DYNAMIC_KEY_ID,
+ 						d->qname.name);
+ 				break;
+-			case CSS_SELECTOR_ATTRIBUTE:
+ 			case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++				/* only a change to or from that value
++				   changes its answer */
++				reach_key_add_valued(sheet, set,
++						CSS_DYNAMIC_KEY_ATTRIBUTE,
++						d->qname.name,
++						d->value.string);
++				break;
++			case CSS_SELECTOR_ATTRIBUTE:
+ 			case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
+ 			case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
+ 			case CSS_SELECTOR_ATTRIBUTE_PREFIX:
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 4ac880b..0ccd566 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -340,6 +340,18 @@ struct css_stylesheet {
+ 	} dynamic_keys[11];	/* 4 to 7: see css_stylesheet_reach_keys;
+ 				   8: css_stylesheet_subject_keys;
+ 				   9 and 10: css_stylesheet_has_insert_keys */
++	/* the values [name=value] tests in each of those sets, by name, a
++	 * NULL value for any other test of the name; lost when there were
++	 * too many to keep, and every value counts (VitaSurf,
++	 * css_stylesheet_reach_attr_counts) */
++	struct {
++		struct {
++			lwc_string *name;
++			lwc_string *value;
++		} *v;
++		uint32_t n, alloc;
++		bool lost;
++	} attr_values[11];
+ 	/* why every element counts for css_stylesheet_subject_keys, or
+ 	   NULL; and whether there is an @font-face (VitaSurf) */
+ 	const char *subject_any_why;
