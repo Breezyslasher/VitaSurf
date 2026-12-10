@@ -2912,10 +2912,12 @@ static void mark_text_dirty(JSContext *ctx, struct dom_node *node,
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
-	if (blank_changed) {
-		mark_dirty(ctx);
-		return;
-	}
+	/* text that becomes or stops being blank, and so makes boxes or
+	 * none, is new content as any text is: the block around it is
+	 * built again (box_rebuild_content), where the whole page had
+	 * been, three times on cnn.com in the harness for a text set
+	 * every ten seconds (VitaSurf) */
+	(void)blank_changed;
 	vita_dom_gen++;
 	if (thread != NULL) {
 		thread->dom_dirty = true;

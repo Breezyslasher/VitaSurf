@@ -1,0 +1,19 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index ec99031..1b91aa1 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2452,6 +2452,14 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 		if (text == NULL)
+ 			return false;
+ 
++		/* an empty text makes no box (VitaSurf): it had made an
++		 * empty line, so a flex row holding one had an item a line
++		 * tall, and a block one that line's height */
++		if (text[0] == '\0') {
++			free(text);
++			return true;
++		}
++
+ 		/* if the text is just a space, combine it with the preceding
+ 		 * text node, if any */
+ 		if (text[0] == ' ' && text[1] == 0) {
