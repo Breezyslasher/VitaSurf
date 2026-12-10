@@ -1,0 +1,91 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 4568958..211ebb6 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -438,6 +438,19 @@ css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc,
+ 		bool *any);
+ 
++/**
++ * The keys of what the rules that read a compound's siblings left of a
++ * descendant or child combinator can style (VitaSurf;
++ * CSS_HAS_SHAPE_ORDER_OUTER): each such rule's subject by its id, a
++ * class, its element name or an attribute, as
++ * css_stylesheet_has_outer_subjects keys them; *any set when a subject
++ * has none. For what a child put in among such siblings can restyle under
++ * them.
++ */
++css_error css_stylesheet_order_outer_subjects(const css_stylesheet *sheet,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc,
++		bool *any);
++
+ /**
+  * As css_stylesheet_has_outer_subjects, for the rules alone whose :has()
+  * left of a combinator can answer otherwise for a change to a descendant
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 8c9f296..8df2b5e 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -3686,6 +3686,62 @@ static bool ho_rules(const css_rule *rule, const css_dynamic_key *changed,
+ 	return true;
+ }
+ 
++/** Walk a list of rules for css_stylesheet_order_outer_subjects; false
++ * once any is set. */
++static bool oo_rules(const css_rule *rule, css_dynamic_key **keys,
++		uint32_t *n, uint32_t *alloc, bool *any)
++{
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_MEDIA) {
++			if (!oo_rules(((const css_rule_media *) rule)->
++					first_child, keys, n, alloc, any))
++				return false;
++			continue;
++		}
++		if (rule->type == CSS_RULE_SELECTOR) {
++			const css_rule_selector *r =
++				(const css_rule_selector *) rule;
++			uint32_t i;
++
++			for (i = 0; i < rule->items; i++) {
++				const css_selector *sel = r->selectors[i];
++				const css_selector *at, *prev = sel;
++				bool deep = false, outer = false;
++
++				for (at = sel->combinator; at != NULL &&
++						!outer; prev = at,
++						at = at->combinator) {
++					if (prev->data.comb !=
++						CSS_COMBINATOR_SIBLING &&
++					    prev->data.comb !=
++						CSS_COMBINATOR_GENERIC_SIBLING)
++						deep = true;
++					outer = deep &&
++						reach_reads_order(at, 0);
++				}
++				if (!outer || rs_subject(sel, keys, n, alloc))
++					continue;
++				*any = true;
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_stylesheet_order_outer_subjects(const css_stylesheet *sheet,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any)
++{
++	if (sheet == NULL || keys == NULL || n == NULL || alloc == NULL ||
++			any == NULL)
++		return CSS_BADPARM;
++	if ((sheet->has_shape & CSS_HAS_SHAPE_ORDER_OUTER) == 0)
++		return CSS_OK;
++	(void) oo_rules(sheet->rule_list, keys, n, alloc, any);
++	return CSS_OK;
++}
++
+ /* exported function documented in libcss/stylesheet.h */
+ css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
+ 		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any)

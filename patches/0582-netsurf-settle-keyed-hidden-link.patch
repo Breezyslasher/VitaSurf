@@ -1,0 +1,222 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 3051d87..830b1e8 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5772,6 +5772,19 @@ static bool neighbour_same_type(dom_node *a, dom_string *name)
+  * had been selected again, and the Guardian's body, whose children are
+  * read by "~", came to more than may be restyled for each child put in.
+  */
++/* what such rules can style under a sibling, gathered once a settle */
++static css_dynamic_key *settle_keys;
++static uint32_t settle_n_keys;
++static bool settle_keyed, settle_keys_ready;
++
++static void settle_keys_drop(void)
++{
++	free(settle_keys);
++	settle_keys = NULL;
++	settle_n_keys = 0;
++	settle_keys_ready = false;
++}
++
+ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 		unsigned *budget)
+ {
+@@ -5779,8 +5792,29 @@ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 
+ 	if (*budget == 0)
+ 		return BOX_RESTYLE_LAYOUT;
+-	r = box_restyle(c, n, (html_sheets_has_shape(c) &
+-			CSS_HAS_SHAPE_ORDER_OUTER) != 0, budget);
++	if ((html_sheets_has_shape(c) & CSS_HAS_SHAPE_ORDER_OUTER) == 0) {
++		r = box_restyle(c, n, false, budget);
++	} else {
++		/* under it, only what those rules can style, by their
++		   subjects' keys, where they have them (VitaSurf): the
++		   Guardian's sheets have such rules, and each sibling's
++		   whole subtree came to more than may be restyled */
++		if (!settle_keys_ready) {
++			settle_keyed = html_order_outer_subjects(c,
++					&settle_keys, &settle_n_keys);
++			settle_keys_ready = true;
++		}
++		r = box_restyle(c, n, !settle_keyed, budget);
++		if (settle_keyed && settle_n_keys > 0 &&
++				r != BOX_RESTYLE_LAYOUT) {
++			enum box_restyle u = box_restyle_keyed_under(c, n,
++					settle_keys, settle_n_keys, false,
++					budget);
++
++			if (u > r)
++				r = u;
++		}
++	}
+ 	if (r == BOX_RESTYLE_LAYOUT && *budget == 0)
+ 		restyle_why = "the siblings a selector reads are more than "
+ 				"may be restyled in place";
+@@ -6039,6 +6073,7 @@ enum box_restyle box_child_settle(html_content *c, bool discard)
+ 	}
+ 	n_neighbours = 0;
+ 	neighbours_over = false;
++	settle_keys_drop();
+ 	return res;
+ }
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ff20607..9150e46 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5362,6 +5362,43 @@ static bool html_child_of(dom_node *n, dom_node *e)
+ }
+ 
+ /** The css_has_shape bits of every sheet the document has (VitaSurf). */
++/* exported interface documented in html/private.h */
++bool html_order_outer_subjects(html_content *c, css_dynamic_key **keys,
++		uint32_t *n)
++{
++	uint32_t alloc = 0, i, k;
++	bool any = false;
++
++	*keys = NULL;
++	*n = 0;
++	for (i = 0; i < c->stylesheet_count && !any; i++) {
++		struct hlcache_handle *h = c->stylesheets[i].sheet;
++		struct nscss_import *imports;
++		uint32_t ni = 0;
++
++		if (!dynamic_sheet_ready(h))
++			continue;
++		if (css_stylesheet_order_outer_subjects(
++				nscss_get_stylesheet(h), keys, n, &alloc,
++				&any) != CSS_OK)
++			any = true;
++		imports = nscss_get_imports(h, &ni);
++		for (k = 0; k < ni && !any; k++) {
++			if (dynamic_sheet_ready(imports[k].c) &&
++			    css_stylesheet_order_outer_subjects(
++					nscss_get_stylesheet(imports[k].c),
++					keys, n, &alloc, &any) != CSS_OK)
++				any = true;
++		}
++	}
++	if (any) {
++		free(*keys);
++		*keys = NULL;
++		*n = 0;
++	}
++	return !any;
++}
++
+ /* exported interface documented in html/private.h */
+ uint32_t html_sheets_has_shape(html_content *c)
+ {
+@@ -6726,43 +6763,6 @@ static bool html_node_is(dom_node *n, const char *tag)
+ 	return is;
+ }
+ 
+-/** Whether a box in a tree holds an address for following it. */
+-static bool html_box_holds_href(struct box *b, nsurl *u)
+-{
+-	for (; b != NULL; b = b->next) {
+-		if (b->href != NULL && nsurl_compare(b->href, u,
+-				NSURL_COMPLETE))
+-			return true;
+-		if (b->list_marker != NULL &&
+-				html_box_holds_href(b->list_marker, u))
+-			return true;
+-		if (b->children != NULL && html_box_holds_href(b->children, u))
+-			return true;
+-	}
+-	return false;
+-}
+-
+-/*
+- * A link with no box, not displayed, given another href (VitaSurf):
+- * nothing holds the address it had, so nothing but its style can
+- * change, unless a box inside it does (display: contents), which the
+- * address it had finds. A carousel's hidden slides, and a menu's
+- * hidden links, had the whole page built again for each change.
+- */
+-static bool html_relink_unboxed(html_content *c, dom_string *old)
+-{
+-	nsurl *was = NULL;
+-	bool held;
+-
+-	if (old == NULL || !box_extract_link(c, old, c->base_url, &was))
+-		return false;
+-	if (was == NULL)
+-		return false;
+-	held = html_box_holds_href(c->layout, was);
+-	nsurl_unref(was);
+-	return !held;
+-}
+-
+ /** What an attribute change could match in a sheet's reach keys:
+     the attribute, the classes it added or took away, the ids. */
+ static void html_reach_change_make(struct html_reach_change *rc,
+@@ -6968,6 +6968,7 @@ bool html_restyle_attrs(html_content *c,
+ 		bool has_hit;
+ 		uint32_t shape;
+ 		size_t t;
++		const char *relink_why = NULL;
+ 
+ 		if (ch->name == NULL) {
+ 			abs_only = false;
+@@ -7423,6 +7424,8 @@ content_done:
+ 					r = box_rebuild_content(c, p, built,
+ 						&n_built, sizeof(built) /
+ 						sizeof(built[0]));
++					if (r == BOX_RESTYLE_LAYOUT)
++						relink_why = box_restyle_why();
+ 					if (r != BOX_RESTYLE_LAYOUT) {
+ 						special = false;
+ 						abs_only = false;
+@@ -7436,10 +7439,14 @@ content_done:
+ 					dom_node_unref(p);
+ 			}
+ 		}
++		/* a link with no box is not displayed (one of display:
++		 * contents has a box of its own), and nothing under it was
++		 * built, so no box holds the address it had: another link to
++		 * that address had made it look held, and the Guardian's
++		 * page was built again (VitaSurf) */
+ 		if (box == NULL && tag != NULL &&
+ 				strcasecmp(name, "href") == 0 &&
+-				strcasecmp(dom_string_data(tag), "A") == 0 &&
+-				html_relink_unboxed(c, ch->old))
++				strcasecmp(dom_string_data(tag), "A") == 0)
+ 			special = false;
+ 		/* nor its target, which no box holds (VitaSurf) */
+ 		if (box == NULL && tag != NULL &&
+@@ -7450,8 +7457,11 @@ content_done:
+ 				strcasecmp(name, "slot") == 0 ||
+ 				(special && !html_attr_any(name) &&
+ 				 !(is_img && strcasecmp(name, "src") == 0))) {
+-			ATTR_WHY("%s on <%s>", name, tag != NULL ?
+-					dom_string_data(tag) : "?");
++			ATTR_WHY("%s on <%s>%s%s", name, tag != NULL ?
++					dom_string_data(tag) : "?",
++					relink_why != NULL ? ": the block "
++					"around it could not be built, " : "",
++					relink_why != NULL ? relink_why : "");
+ 			if (tag != NULL)
+ 				dom_string_unref(tag);
+ 			res = BOX_RESTYLE_LAYOUT;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index bd9d91b..ea55c4e 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1052,4 +1052,13 @@ int html_sticky_shift_at(const html_content *html, struct box *box,
+  */
+ uint32_t html_sheets_has_shape(html_content *c);
+ 
++/**
++ * The keys of what the document's rules that read a compound's siblings
++ * left of a descendant or child combinator can style (VitaSurf;
++ * css_stylesheet_order_outer_subjects): false when some such rule's
++ * subject has none, and every element counts. The caller frees *keys.
++ */
++bool html_order_outer_subjects(html_content *c, css_dynamic_key **keys,
++		uint32_t *n);
++
+ #endif
