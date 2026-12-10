@@ -7,7 +7,10 @@
   Removals and text changes made before any listener must hear nothing and
   break nothing; those made after must arrive as DOM Level 3 Events has
   them, with their fields and the listener's node as currentTarget, which
-  every event the browser sent had as null. Each line must say PASS.
+  every event the browser sent had as null. An attribute added or taken
+  away sends DOMAttrModified alone, and a tree out of the document hears
+  no DOMNodeInsertedIntoDocument until it goes in, when a script built in
+  it runs. Each line must say PASS.
 -->
 <html><head><meta charset="utf-8"><title>Mutation events asked for</title></head>
 <body>
@@ -54,6 +57,32 @@ $('t').setAttribute('title', 'y');
 $('t').removeAttribute('title');
 ok('DOMAttrModified for an addition, a change and a removal', attr.join(' / '),
    'title 2 "" "x" / title 1 "x" "y" / title 3 "y" ""');
+/* an attribute is no child: DOMAttrModified alone */
+var nodeEvents = [];
+document.addEventListener('DOMNodeInserted', function (ev) { nodeEvents.push('in ' + ev.target.nodeName); }, true);
+document.addEventListener('DOMNodeRemoved', function (ev) { nodeEvents.push('out ' + ev.target.nodeName); }, true);
+$('t').setAttribute('lang', 'en');
+$('t').removeAttribute('lang');
+ok('no node events for an attribute', nodeEvents.join(','), '');
+
+/* a tree out of the document is in none: no document events in it,
+   and a script built there runs once the tree goes in */
+var docEvents = [];
+var holder = document.createElement('div'), inner = document.createElement('p');
+inner.addEventListener('DOMNodeInsertedIntoDocument', function () { docEvents.push('p in'); });
+var sp = document.createElement('span');
+sp.addEventListener('DOMNodeInsertedIntoDocument', function () { docEvents.push('span in'); });
+inner.appendChild(sp);
+holder.appendChild(inner);
+var sc = document.createElement('script');
+sc.textContent = 'window.ranDetached = (window.ranDetached || 0) + 1;';
+inner.appendChild(sc);
+ok('no document events in a detached tree', docEvents.join(','), '');
+ok('a script in a detached tree has not run', window.ranDetached, undefined);
+$('a').appendChild(holder);
+ok('document events once the tree goes in', docEvents.join(','), 'p in,span in');
+ok('the script ran once the tree went in', window.ranDetached, 1);
+
 setTimeout(function () {
   ok('no currentTarget once the listener is done', kept && kept.currentTarget, null);
   $('out').textContent = out.join('\n');
