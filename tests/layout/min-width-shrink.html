@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!--
+  A box whose min-width is more than its content, inside a box that
+  shrinks to fit (VitaSurf, layout_minmax_block): its min-width counts
+  for the box around it. Its minimum was raised and its maximum left
+  below, and the minimum was then cut down to the maximum, so an empty
+  icon sized by min-width made its button, float or inline-block 0 wide.
+  Each line must say PASS, as CSS's sizing gives.
+-->
+<html><head><meta charset="utf-8"><title>min-width in shrink-to-fit</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+.i { display: inline-block; min-width: 10px; height: 10px; }
+.w { display: inline-block; }
+.f { float: left; }
+button { padding: 0; border: 0; margin: 0; font: inherit; }
+.bb { box-sizing: border-box; min-width: 14px; padding: 0 2px; }
+.big { display: inline-block; min-width: 40px; }
+.cap { display: inline-block; min-width: 10px; max-width: 6px; height: 10px; }
+</style></head>
+<body>
+<div class="w" id="a"><span class="i"></span></div><br>
+<button id="b"><span class="i"></span></button><br>
+<div class="f" id="c"><span class="i"></span></div><br style="clear: both">
+<div class="w" id="d"><span class="i bb"></span></div><br>
+<div class="w" id="e"><span class="big" id="et">ab</span></div><br>
+<div class="w" id="g"><span class="cap"></span></div><br>
+<div class="w" id="h"><span class="i" style="min-width: 0"></span></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('min-width-shrink: ' + l); }
+function w(id) { return document.getElementById(id).offsetWidth; }
+addEventListener('load', function () {
+  ok('an inline-block around it', w('a'), 10);
+  ok('a button around it', w('b'), 10);
+  ok('a float around it', w('c'), 10);
+  ok('border-box sizing', w('d'), 14);
+  ok('more than its text', w('e'), 40);
+  ok('min-width wins over max-width', w('g'), 10);
+  ok('a min-width of 0', w('h'), 0);
+  document.getElementById('out').textContent = out.join('\n');
+  console.log('min-width-shrink: done');
+});
+</script>
+</body></html>
