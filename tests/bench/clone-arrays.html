@@ -1,0 +1,10 @@
+<!DOCTYPE html>
+<!-- structuredClone of nested arrays, as an ad library's messages carry
+     them (storage.js clone, VitaSurf). Prints the time. -->
+<html><head><meta charset=utf-8></head><body><script>
+var a = [], i, j;
+for (i = 0; i < 200; i++) { var r = []; for (j = 0; j < 50; j++) r.push(j % 3 ? j * 1.5 : 'v' + j); a.push(r); }
+var t = performance.now();
+for (i = 0; i < 200; i++) structuredClone(a);
+console.log('clone-arrays bench: 200 clones of 200 arrays of 50 in ' + Math.round(performance.now() - t) + ' ms');
+</script></body></html>

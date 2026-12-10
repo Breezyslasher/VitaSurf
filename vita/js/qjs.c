@@ -9764,6 +9764,32 @@ static JSValue win_vita_live_collection(JSContext *ctx, JSValueConst this_val,
 	return obj;
 }
 
+/*
+ * __vitaOwnKeyCount(a): how many own enumerable string-keyed properties
+ * an Array has, indices included, or -1 for anything but an Array
+ * (VitaSurf). The structured clone copies an array's indices in a loop
+ * and its other properties only when this says it has more than the
+ * indices it found: for-in made a string of every index and read the
+ * element back by it, three times as long, and was 6% of the Guardian's
+ * script in build 835's log. The engine's index keys are numbers, not
+ * strings, so counting them makes none.
+ */
+static JSValue win_vita_own_key_count(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	JSPropertyEnum *tab = NULL;
+	uint32_t len = 0;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsArray(argv[0]))
+		return JS_NewInt32(ctx, -1);
+	if (JS_GetOwnPropertyNames(ctx, &tab, &len, argv[0],
+			JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
+		return JS_EXCEPTION;
+	JS_FreePropertyEnum(ctx, tab, len);
+	return JS_NewUint32(ctx, len);
+}
+
 /* __vitaIsNode(v): whether v is a node wrapper (VitaSurf) */
 static JSValue win_vita_is_node(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -21202,6 +21228,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaIsNode",
 			  JS_NewCFunction(ctx, win_vita_is_node,
 					  "__vitaIsNode", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaOwnKeyCount",
+			  JS_NewCFunction(ctx, win_vita_own_key_count,
+					  "__vitaOwnKeyCount", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaHTMLDDA",
 			  JS_NewCFunction(ctx, win_vita_html_dda,
 					  "__vitaHTMLDDA", 1));

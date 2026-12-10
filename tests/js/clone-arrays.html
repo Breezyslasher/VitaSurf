@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- structuredClone of arrays (storage.js clone, VitaSurf): a dense array's
+     indices are copied in a loop, and an array with other properties, holes
+     or getters as the HTML standard's serialisation has it. Every answer is
+     the one Node 22 gives. Expected: every line PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function cases(){
+ var out = [];
+ function d(v){ var ks = Object.keys(v); return JSON.stringify({len: v.length, keys: ks, vals: ks.map(function(k){ var x = v[k]; return x === undefined ? 'u' : x; })}); }
+ function add(label, f){ var r; try { r = f(); } catch (e) { r = 'threw ' + e.name; } out.push([label, r]); }
+ add('dense', function(){ return d(structuredClone([1, 'a', null, 2.5])); });
+ add('holes', function(){ var a = [1, , 3]; a[6] = 7; var c = structuredClone(a); return d(c) + (1 in c) + (5 in c); });
+ add('sparse', function(){ var a = []; a[1000000] = 'x'; a[5] = 'y'; return d(structuredClone(a)); });
+ add('extra props', function(){ var a = [1, 2]; a.foo = 'f'; a.bar = [3]; return d(structuredClone(a)) + JSON.stringify(structuredClone(a).bar); });
+ add('extra prop order', function(){ var a = [1]; a.z = 1; a.b = 2; a[1] = 2; a['01'] = 'n'; a['4294967295'] = 'big'; return d(structuredClone(a)); });
+ add('undefined elements', function(){ var a = [undefined, undefined]; var c = structuredClone(a); return d(c) + (0 in c); });
+ add('getter element', function(){ var a = [1, 2, 3]; Object.defineProperty(a, 1, { get: function(){ return 'g'; }, enumerable: true }); return d(structuredClone(a)); });
+ add('non-enumerable element', function(){ var a = [1, 2, 3]; Object.defineProperty(a, 1, { value: 'h', enumerable: false }); var c = structuredClone(a); return d(c) + (1 in c); });
+ add('shared and cyclic', function(){ var o = {k: 1}; var a = [o, o]; a.push(a); var c = structuredClone(a); return (c[0] === c[1]) + ',' + (c[2] === c) + ',' + (c[0] !== o); });
+ add('nested arrays', function(){ var a = []; for (var i = 0; i < 50; i++) a.push([i, [i * 2, 'x' + i]]); return JSON.stringify(structuredClone(a)).length + ':' + JSON.stringify(structuredClone(a)[49]); });
+ add('array with function', function(){ return structuredClone([1, function(){}]); });
+ add('inherited index ignored', function(){ var a = [1, , 3]; Array.prototype[1] = 'proto'; try { var c = structuredClone(a); return d(c) + Object.prototype.hasOwnProperty.call(c, 1); } finally { delete Array.prototype[1]; } });
+ add('getter adds property', function(){ var a = [1, 2]; Object.defineProperty(a, 0, { get: function(){ a.later = 1; return 'g'; }, enumerable: true }); var c = structuredClone(a); return d(c); });
+ add('length only', function(){ return d(structuredClone(new Array(3))); });
+ add('extra prop holding array', function(){ var a = [[1]]; a.x = a[0]; var c = structuredClone(a); return (c.x === c[0]) + d(c[0]); });
+ return out;
+}
+var WANT = [["dense","{\"len\":4,\"keys\":[\"0\",\"1\",\"2\",\"3\"],\"vals\":[1,\"a\",null,2.5]}"],["holes","{\"len\":7,\"keys\":[\"0\",\"2\",\"6\"],\"vals\":[1,3,7]}falsefalse"],["sparse","{\"len\":1000001,\"keys\":[\"5\",\"1000000\"],\"vals\":[\"y\",\"x\"]}"],["extra props","{\"len\":2,\"keys\":[\"0\",\"1\",\"foo\",\"bar\"],\"vals\":[1,2,\"f\",[3]]}[3]"],["extra prop order","{\"len\":2,\"keys\":[\"0\",\"1\",\"z\",\"b\",\"01\",\"4294967295\"],\"vals\":[1,2,1,2,\"n\",\"big\"]}"],["undefined elements","{\"len\":2,\"keys\":[\"0\",\"1\"],\"vals\":[\"u\",\"u\"]}true"],["getter element","{\"len\":3,\"keys\":[\"0\",\"1\",\"2\"],\"vals\":[1,\"g\",3]}"],["non-enumerable element","{\"len\":3,\"keys\":[\"0\",\"2\"],\"vals\":[1,3]}false"],["shared and cyclic","true,true,true"],["nested arrays","776:[49,[98,\"x49\"]]"],["array with function","threw DataCloneError"],["inherited index ignored","{\"len\":3,\"keys\":[\"0\",\"2\"],\"vals\":[1,3]}false"],["getter adds property","{\"len\":2,\"keys\":[\"0\",\"1\"],\"vals\":[\"g\",2]}"],["length only","{\"len\":3,\"keys\":[],\"vals\":[]}"],["extra prop holding array","true{\"len\":1,\"keys\":[\"0\"],\"vals\":[1]}"]];
+var got = cases(), i;
+for (i = 0; i < WANT.length; i++)
+  console.log('clone-arrays: ' + WANT[i][0] + (got[i][1] === WANT[i][1] ? ' PASS' : ' FAIL ' + got[i][1] + ' want ' + WANT[i][1]));
+console.log('clone-arrays: done');
+</script></body></html>

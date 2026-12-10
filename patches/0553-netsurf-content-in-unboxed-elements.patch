@@ -1,0 +1,233 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ffee716..2a16d2a 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5349,13 +5349,15 @@ static enum box_restyle html_restyle_has(html_content *c, dom_node *n,
+  * again for each change one of them asked about, 2.4 s each.
+  */
+ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+-		unsigned *budget)
++		bool self, unsigned *budget)
+ {
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+ 	dom_node *at, *next = NULL, *top = NULL;
+ 	dom_node_type type;
+ 
+-	if (dom_node_get_parent_node(n, &at) != DOM_NO_ERR)
++	if (self)
++		at = dom_node_ref(n);
++	else if (dom_node_get_parent_node(n, &at) != DOM_NO_ERR)
+ 		return BOX_RESTYLE_LAYOUT;
+ 	while (at != NULL) {
+ 		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
+@@ -5399,6 +5401,81 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 	return result;
+ }
+ 
++/**
++ * Restyle what can answer differently for content put into or taken out of
++ * an element with no box (VitaSurf). Nothing of the content is drawn, but
++ * the element's own :empty or :has() may now show it, a :has() tried on it
++ * or an ancestor may now match, and one left of a combinator, or an :empty
++ * there, may change what follows: the element, its ancestors, and for
++ * those the highest such element's subtree and its later siblings', are
++ * selected again in place, as for an attribute a :has() asks about.
++ */
++static enum box_restyle html_restyle_unboxed(html_content *c, dom_node *e,
++		unsigned *budget)
++{
++	enum box_restyle result = BOX_RESTYLE_SAME, r;
++	bool own = (nscss_children_order(e) & NSCSS_ORDER_CHILDREN) != 0;
++	bool subject = false;
++	uint32_t shape;
++	dom_node *at = dom_node_ref(e), *next;
++	dom_node_type type;
++
++	while (at != NULL && !subject) {
++		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
++				type != DOM_ELEMENT_NODE)
++			break;
++		subject = nscss_has_subject(at);
++		next = NULL;
++		if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(at);
++		at = next;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	if (!own && !subject)
++		return BOX_RESTYLE_SAME;
++
++	shape = html_sheets_has_shape(c);
++	result = box_restyle(c, e, false, budget);
++	if (subject && result != BOX_RESTYLE_LAYOUT) {
++		r = html_restyle_has(c, e, false, budget);
++		if (r > result)
++			result = r;
++	}
++	if (result != BOX_RESTYLE_LAYOUT && ((subject &&
++			(shape & CSS_HAS_SHAPE_OUTER) != 0) || (own &&
++			(shape & CSS_HAS_SHAPE_EMPTY_OUTER) != 0))) {
++		r = html_restyle_has_outer(c, e, true, budget);
++		if (r > result)
++			result = r;
++		/* an :empty left of a combinator on an element no :has()
++		 * was tried on: its own subtree and its later siblings' */
++		if (own && !nscss_has_subject(e) &&
++				result != BOX_RESTYLE_LAYOUT) {
++			at = dom_node_ref(e);
++			while (at != NULL && result != BOX_RESTYLE_LAYOUT) {
++				if (dom_node_get_node_type(at, &type) ==
++						DOM_NO_ERR &&
++						type == DOM_ELEMENT_NODE) {
++					r = box_restyle(c, at, true, budget);
++					if (r > result)
++						result = r;
++				}
++				next = NULL;
++				if (dom_node_get_next_sibling(at, &next) !=
++						DOM_NO_ERR)
++					next = NULL;
++				dom_node_unref(at);
++				at = next;
++			}
++			if (at != NULL)
++				dom_node_unref(at);
++		}
++	}
++	return result;
++}
++
+ /** Whether a class list holds a class, as whitespace separated words. */
+ static bool html_class_in(const char *list, size_t list_len,
+ 		const char *word, size_t len)
+@@ -5714,7 +5791,7 @@ static bool html_relink(html_content *c, dom_node *n, struct box *box)
+ }
+ 
+ /** Whether an element is an iframe or has one inside it. */
+-static bool html_subtree_has_iframe(dom_node *n)
++static bool html_subtree_has_tag(dom_node *n, const char *tag)
+ {
+ 	dom_node *child = NULL, *next;
+ 	dom_string *name = NULL;
+@@ -5725,13 +5802,13 @@ static bool html_subtree_has_iframe(dom_node *n)
+ 			type != DOM_ELEMENT_NODE)
+ 		return false;
+ 	if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
+-		found = strcasecmp(dom_string_data(name), "IFRAME") == 0;
++		found = strcasecmp(dom_string_data(name), tag) == 0;
+ 		dom_string_unref(name);
+ 	}
+ 	if (found || dom_node_get_first_child(n, &child) != DOM_NO_ERR)
+ 		return found;
+ 	while (child != NULL && !found) {
+-		found = html_subtree_has_iframe(child);
++		found = html_subtree_has_tag(child, tag);
+ 		next = NULL;
+ 		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
+ 			next = NULL;
+@@ -5743,6 +5820,36 @@ static bool html_subtree_has_iframe(dom_node *n)
+ 	return found;
+ }
+ 
++static bool html_subtree_has_iframe(dom_node *n)
++{
++	return html_subtree_has_tag(n, "IFRAME");
++}
++
++/** Whether a node is an HTML element of a name. */
++static bool html_node_is(dom_node *n, const char *tag)
++{
++	dom_string *name = NULL, *ns = NULL;
++	dom_node_type type;
++	bool is = false;
++
++	if (dom_node_get_node_type(n, &type) != DOM_NO_ERR ||
++			type != DOM_ELEMENT_NODE ||
++			dom_node_get_namespace(n, &ns) != DOM_NO_ERR)
++		return false;
++	if (ns != NULL) {
++		is = dom_string_isequal(ns, corestring_dom_html_namespace);
++		dom_string_unref(ns);
++		if (!is)
++			return false;
++	}
++	is = false;
++	if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
++		is = strcasecmp(dom_string_data(name), tag) == 0;
++		dom_string_unref(name);
++	}
++	return is;
++}
++
+ /** Whether a box in a tree holds an address for following it. */
+ static bool html_box_holds_href(struct box *b, nsurl *u)
+ {
+@@ -6100,11 +6207,57 @@ bool html_restyle_attrs(html_content *c,
+ 						 box_restyle_why());
+ 				continue;
+ 			}
++			/* a child put into or taken out of a <head> that is
++			 * no <base> and holds none changes no address the
++			 * head's <base> gives, and draws nothing: NPR's and
++			 * Medium's scripts and styles put into theirs had
++			 * the page built again (VitaSurf) */
++			if (ch->child != NULL &&
++					html_node_is(ch->node, "HEAD") &&
++					!html_subtree_has_tag(ch->child,
++						"BASE"))
++				continue;
+ 			/* new text, or new children: the boxes around */
+ 			r = box_rebuild_content(c, ch->node, built, &n_built,
+ 					sizeof(built) / sizeof(built[0]));
+ 			if (r > res)
+ 				res = r;
++			/* new content in an element with no box draws
++			 * nothing, but what reads its children may answer
++			 * otherwise (VitaSurf) */
++			if (r == BOX_RESTYLE_SAME) {
++				dom_node *e = NULL;
++				dom_node_type et;
++
++				if (dom_node_get_node_type(ch->node, &et) ==
++						DOM_NO_ERR &&
++						et == DOM_ELEMENT_NODE)
++					e = dom_node_ref(ch->node);
++				else if (dom_node_get_parent_node(ch->node,
++						&e) != DOM_NO_ERR)
++					e = NULL;
++				if (e != NULL && dom_node_get_node_type(e,
++						&et) == DOM_NO_ERR &&
++						et == DOM_ELEMENT_NODE &&
++						box_for_node(e) == NULL) {
++					r = html_restyle_unboxed(c, e,
++							&budget);
++					if (r > res)
++						res = r;
++					if (r != BOX_RESTYLE_SAME)
++						area_whole = true;
++					if (r == BOX_RESTYLE_LAYOUT) {
++						ATTR_WHY("new content in an "
++							"element with no box: "
++							"%s",
++							box_restyle_why());
++						dom_node_unref(e);
++						continue;
++					}
++				}
++				if (e != NULL)
++					dom_node_unref(e);
++			}
+ 			if (res == BOX_RESTYLE_LAYOUT && ch->child != NULL)
+ 				ATTR_WHY("new content: %s; the child %s",
+ 						box_restyle_why(),
+@@ -6363,7 +6516,7 @@ bool html_restyle_attrs(html_content *c,
+ 			if (has && (shape & CSS_HAS_SHAPE_OUTER) != 0 &&
+ 					res != BOX_RESTYLE_LAYOUT) {
+ 				r = html_restyle_has_outer(c, ch->node,
+-						&budget);
++						false, &budget);
+ 				if (r >= BOX_RESTYLE_REFLOW)
+ 					abs_only = false;
+ 				if (r > res)
