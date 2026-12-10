@@ -26,8 +26,18 @@ try { delete NV.__vitaUaEvent; } catch (e) {}
 /* ------------------------------------------------------- the backing store */
 
 var DIRTY_DELAY = 400;		/* ms of quiet before writing */
+/*
+ * While the document loads, its writes wait for the load event, or this
+ * long at most (VitaSurf): each save writes the origin's whole store, a
+ * megabyte for Wikipedia, whose page saved four times as it loaded, 1.3 s
+ * on the Vita in build 841's log. Nothing waiting is lost when the page
+ * goes (the bindings save it as the realm closes) or kept from another
+ * realm of the origin (each one's waiting writes are saved before any
+ * realm reads the store: __vitaStoreFlush).
+ */
+var LOAD_DELAY = 10000;
 var store = null;		/* {local: {...}, idb: {...}} */
-var dirty = false, timer = null;
+var dirty = false, timer = null, waitingLoad = false;
 
 function readStore(){
  if (store !== null) return store;
@@ -55,8 +65,29 @@ function flush(){
 function touch(){
  dirty = true;
  if (timer !== null) return;
+ var d = W.document;
+ if (d && d.readyState !== 'complete') {
+  if (!waitingLoad) {
+   waitingLoad = true;
+   W.addEventListener('load', loaded);
+  }
+  timer = setTimeout(flush, LOAD_DELAY);
+  return;
+ }
  timer = setTimeout(flush, DIRTY_DELAY);
 }
+function loaded(){
+ waitingLoad = false;
+ W.removeEventListener('load', loaded);
+ if (!dirty) return;
+ if (timer !== null) clearTimeout(timer);
+ timer = setTimeout(flush, DIRTY_DELAY);
+}
+/* for the bindings: save what is waiting, now */
+NV.__vitaStoreFlush = function(){
+ if (timer !== null) { clearTimeout(timer); timer = null; }
+ flush();
+};
 /* a page being left must not lose the last few hundred milliseconds */
 W.addEventListener('pagehide', flush);
 W.addEventListener('beforeunload', flush);

@@ -320,6 +320,8 @@ struct jsthread {
 	 * and src a page reads, and each read made the string again */
 	JSValue href_val;
 	nsurl *href_url;
+	/* the fragment href_val was made with, held (VitaSurf) */
+	lwc_string *href_frag;
 	/** what each kind of node inherits from, or JS_UNDEFINED */
 	JSValue node_protos[NP_COUNT];
 	struct jsthread *owner;   /**< the page's thread, for a worker */
@@ -1625,6 +1627,7 @@ static void log_source_excerpt(const char *stack, const char *name,
 static void js_free_deferred(jsthread *thread);
 static void style_memo_free(jsthread *thread);
 /* Persistent storage, defined with the rest of the on-disk code below. */
+static void store_flush_thread(jsthread *t);
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
 static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
@@ -8709,6 +8712,30 @@ static const char *shown_url(const char *url)
 	return url;
 }
 
+/*
+ * The fragment the page was loaded with (VitaSurf). NetSurf fetches and
+ * keeps a page by its address without one, and holds the fragment on
+ * the window, for the page loading in it if there is one, else for the
+ * one it shows: location.href had none, so a page opened at #section, or
+ * a hash router's first route, read an empty location.hash.
+ */
+static lwc_string *page_fragment(jsthread *thread)
+{
+	struct browser_window *bw = thread->win;
+	struct hlcache_handle *h;
+
+	if (bw == NULL || bw->frag_id == NULL || thread->htmlc == NULL) {
+		return NULL;
+	}
+	h = bw->loading_content != NULL ? bw->loading_content :
+		bw->current_content;
+	if (h == NULL || hlcache_handle_get_content(h) !=
+	    (struct content *) thread->htmlc) {
+		return NULL;
+	}
+	return bw->frag_id;
+}
+
 static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
@@ -8719,17 +8746,32 @@ static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
 
 	(void)this_val;
 	if (page != NULL) {
+		lwc_string *frag = page_fragment(thread);
+		nsurl *with = NULL;
+
 		/* the same address gives the same string (VitaSurf) */
-		if (page == thread->href_url &&
+		if (page == thread->href_url && frag == thread->href_frag &&
 		    !JS_IsUndefined(thread->href_val))
 			return JS_DupValue(ctx, thread->href_val);
-		r = JS_NewString(ctx, shown_url(nsurl_access(page)));
+		if (frag != NULL &&
+		    nsurl_refragment(page, frag, &with) != NSERROR_OK) {
+			with = NULL;
+		}
+		r = JS_NewString(ctx, shown_url(nsurl_access(
+			with != NULL ? with : page)));
+		if (with != NULL) {
+			nsurl_unref(with);
+		}
 		if (!JS_IsException(r)) {
 			JS_FreeValue(ctx, thread->href_val);
 			if (thread->href_url != NULL)
 				nsurl_unref(thread->href_url);
+			if (thread->href_frag != NULL)
+				lwc_string_unref(thread->href_frag);
 			thread->href_val = JS_DupValue(ctx, r);
 			thread->href_url = nsurl_ref(page);
+			thread->href_frag = frag != NULL ?
+				lwc_string_ref(frag) : NULL;
 		}
 		return r;
 	}
@@ -22243,6 +22285,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	ret->location_obj = JS_UNDEFINED;
 	ret->href_val = JS_UNDEFINED;
 	ret->href_url = NULL;
+	ret->href_frag = NULL;
 	{
 		int i;
 
@@ -22279,6 +22322,8 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 		JS_FreeValue(ret->ctx, ret->href_val);
 		if (ret->href_url != NULL)
 			nsurl_unref(ret->href_url);
+		if (ret->href_frag != NULL)
+			lwc_string_unref(ret->href_frag);
 		node_protos_free(ret);
 		JS_DropShapeCache(JS_GetRuntime(ret->ctx));
 		JS_FreeContext(ret->ctx);
@@ -22688,6 +22733,8 @@ nserror js_closethread(jsthread *thread)
 	 * one of the places the rest could be.
 	 */
 	t0 = now_ms();
+	/* what its storage has waiting is saved as it goes */
+	store_flush_thread(thread);
 	thread->closed = true;
 	slot_map_free(&thread->slots);
 	vws_drop_owner(thread);
@@ -22766,6 +22813,10 @@ nserror js_closethread(jsthread *thread)
 	if (thread->href_url != NULL) {
 		nsurl_unref(thread->href_url);
 		thread->href_url = NULL;
+	}
+	if (thread->href_frag != NULL) {
+		lwc_string_unref(thread->href_frag);
+		thread->href_frag = NULL;
 	}
 	thread->location_obj = JS_UNDEFINED;
 	node_protos_free(thread);
@@ -23956,6 +24007,50 @@ static void store_index_note(const char *name, uint32_t bytes)
 }
 
 /** __vitaStoreLoad(): everything this origin has stored, or null. */
+/*
+ * Save what a realm's storage has waiting (VitaSurf): storage.js holds a
+ * document's writes while it loads, so a realm of the same origin that
+ * reads the store first has each other's saved here, and a realm that
+ * closes saves its own, as nothing fires its pagehide or unload.
+ */
+static void store_flush_thread(jsthread *t)
+{
+	JSValue fn, r;
+
+	if (t == NULL || t->closed || t->ctx == NULL) {
+		return;
+	}
+	fn = natives_get(t->ctx, "__vitaStoreFlush");
+	if (JS_IsFunction(t->ctx, fn)) {
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(r)) {
+			JS_FreeValue(t->ctx, JS_GetException(t->ctx));
+		}
+		JS_FreeValue(t->ctx, r);
+	}
+	JS_FreeValue(t->ctx, fn);
+}
+
+/* every other open realm of this one's origin saves what it has waiting */
+static void store_flush_origin(jsthread *thread, const char *origin)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		char *o;
+
+		if (t == thread || t->closed || t->ctx == NULL ||
+		    t->htmlc == NULL) {
+			continue;
+		}
+		o = origin_of(t->htmlc->base_url);
+		if (o != NULL && strcmp(o, origin) == 0) {
+			store_flush_thread(t);
+		}
+		free(o);
+	}
+}
+
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -23976,6 +24071,7 @@ static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 	if (origin == NULL) {
 		return JS_NULL;
 	}
+	store_flush_origin(thread, origin);
 	store_path(path, sizeof(path), origin);
 	free(origin);
 	f = vita_fopen_buffered(path, "rb");
@@ -24070,6 +24166,7 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 	bool ok = false;
 	uint32_t h_lo = 0, h_hi = 0;
 	struct store_last *last;
+	uint64_t t0;
 
 	(void)this_val;
 	if (thread == NULL || thread->htmlc == NULL || argc < 1) {
@@ -24103,6 +24200,7 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 		return JS_TRUE;
 	}
 	store_path(path, sizeof(path), origin);
+	t0 = now_ms();
 	/* beside its own name and renamed over it, as for the script cache */
 	snprintf(tmp, sizeof(tmp), "%s.new", path);
 	f = vita_fopen_buffered(tmp, "wb");
@@ -24117,6 +24215,9 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 			remove(tmp);
 		}
 	}
+	/* how often a page saves, and what each costs (VitaSurf) */
+	vita_log("storage: %u KB written in %u ms%s", (unsigned)(len / 1024),
+		 (unsigned)(now_ms() - t0), ok ? "" : ", and failed");
 	if (ok) {
 		store_index_note(strrchr(path, '/') + 1, (uint32_t)len);
 		if (strlen(origin) < sizeof(store_last[0].origin)) {

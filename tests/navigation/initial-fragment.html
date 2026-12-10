@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!--
+  A page loaded at an address with a fragment reads it (VitaSurf):
+  NetSurf keeps a page by its address without the fragment and holds the
+  fragment on the window, so location.href had none and location.hash
+  was empty, and a hash router's first route, or a page opened at
+  #section, saw nothing. Loaded plain, this page goes to itself with a
+  query and a fragment, a load of its own, and checks what it reads as
+  the HTML standard has it. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Initial fragment</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+if (location.search !== '?go') {
+  location.href = 'initial-fragment.html?go#route/one';
+} else {
+  var out = [];
+  var ok = function (name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('initial-fragment: ' + l); };
+  var heard = 0;
+  addEventListener('hashchange', function () { heard++; });
+  ok('location.hash as the page parses', location.hash, '#route/one');
+  ok('location.href has it', /initial-fragment\.html\?go#route\/one$/.test(location.href), true);
+  ok('and URL reads it from href', new URL(location.href).hash, '#route/one');
+  ok('document.URL has it', /#route\/one$/.test(document.URL), true);
+  addEventListener('load', function () {
+    ok('location.hash at load', location.hash, '#route/one');
+    ok('no hashchange for the fragment it was loaded with', heard, 0);
+    location.hash = '#two';
+    setTimeout(function () {
+      ok('a hash the page sets', location.hash, '#two');
+      ok('and its hashchange', heard, 1);
+      history.pushState(null, '', '#three');
+      ok('a pushState fragment', location.hash, '#three');
+      document.getElementById('out').textContent = out.join('\n');
+      console.log('initial-fragment: done');
+    }, 50);
+  });
+}
+</script>
+</body></html>

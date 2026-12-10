@@ -1,0 +1,6 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>next</title></head><body><script>
+var want = location.hash.slice(1), got = localStorage.getItem('pending-next');
+console.log('pending-writes: ' + (got === want ? 'PASS' : 'FAIL') + ' the next page reads a write made just before it was gone to' + (got === want ? '' : ': ' + got + ', want ' + want));
+console.log('pending-writes: done');
+</script></body></html>

@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!--
+  localStorage writes made while a page loads are saved once it has
+  loaded (VitaSurf: storage.js waits for the load event, or 10 s), and
+  none is lost or hidden on the way: a same-origin frame made while the
+  page is still loading reads what the page wrote (every realm of the
+  origin saves its waiting writes before another reads the store), and
+  the page the parent goes to straight after a write reads it too (a
+  realm saves what is waiting as it closes, and before the next one
+  reads). Each line must say PASS; the last is written by
+  pending-next.html.
+-->
+<html><head><meta charset="utf-8"><title>Pending storage writes</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('pending-writes: ' + l); }
+var token = 't' + Date.now() + '-' + Math.floor(Math.random() * 1e6);
+localStorage.setItem('pending-frame', token);
+ok('the page reads its own write', localStorage.getItem('pending-frame'), token);
+addEventListener('message', function (ev) {
+  if (!ev.data || ev.data.kind !== 'frame-read') return;
+  ok('a frame made while the page loads reads the write', ev.data.value, token);
+  /* and the next page, gone to at once after another write */
+  var next = 'n' + Date.now();
+  localStorage.setItem('pending-next', next);
+  location.href = 'pending-next.html#' + next;
+});
+var f = document.createElement('iframe');
+f.src = 'pending-frame.html';
+document.body.appendChild(f);
+</script>
+</body></html>
