@@ -1344,6 +1344,9 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
   if(NATIVE_KEY.indexOf(k)>=0&&p.which!==undefined){
    try{e.which=p.which;}catch(err){}}
   if(p.target)e.target=p.target;
+  /* a mutation event's own fields, as DOM Level 3 Events has them */
+  if(p.__vsMutation){f=p.__vsMutation;
+   for(i in f)Object.defineProperty(e,i,{value:f[i],enumerable:true,configurable:true});}
   return uaEvent(e);}});P.getContext=function(){return null;};
 P.add=function(o,before){this.insertBefore(o,before||null);};
 Object.defineProperty(P,'options',{configurable:true,get:function(){return this.getElementsByTagName('option');}});

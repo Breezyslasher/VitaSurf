@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- innerHTML read, changed and set again on each paragraph of an article,
+     as Wikipedia's fundraising script does with jQuery's .html() over the
+     article's paragraphs (124 sets, 2.2 s on the Vita in build 841's log).
+     Prints the time each pass takes. -->
+<html><head><meta charset=utf-8><style>p{margin:0}</style></head><body><div id=article></div>
+<script>
+var art = document.getElementById('article');
+var para = '';
+for (var k = 0; k < 12; k++)
+  para += 'The <b>PlayStation Vita</b> is a <a href="/wiki/Handheld_game_console" title="Handheld game console">handheld game console</a> developed by <a href="/wiki/Sony" class="mw-redirect" title="Sony">Sony</a><sup id="cite_ref-' + k + '" class="reference"><a href="#cite_note-' + k + '"><span class="cite-bracket">[</span>' + k + '<span class="cite-bracket">]</span></a></sup>. ';
+for (var i = 0; i < 120; i++) { var p = document.createElement('p'); p.innerHTML = para; art.appendChild(p); }
+addEventListener('load', function () { setTimeout(function () {
+  var ps = art.getElementsByTagName('p'), n = ps.length;
+  var t0 = performance.now();
+  for (var i = 0; i < n; i++) ps[i].innerHTML.length;
+  var t1 = performance.now();
+  for (var i = 0; i < n; i++) { var h = ps[i].innerHTML; ps[i].innerHTML = h.replace(/Vita/g, '<span class="frb-replace">Vita</span>'); }
+  var t2 = performance.now();
+  console.log('inner-html-rewrite: ' + n + ' reads ' + (t1 - t0).toFixed(1) + ' ms, ' + n + ' read-and-sets ' + (t2 - t1).toFixed(1) + ' ms');
+  console.log('inner-html-rewrite: done');
+}, 50); });
+</script></body></html>

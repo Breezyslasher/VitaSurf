@@ -6586,6 +6586,8 @@ static JSValue add_listener_to(JSContext *ctx, struct dom_node *node,
 		thread->win_listeners = l;
 		if (type_is_mutation(type_dom)) {
 			thread->win_mutation++;
+			/* libdom sends some of these only once asked */
+			dom_event_vita_note_listener_type(type_dom);
 		}
 	}
 	listener_hash_add(thread, l);
@@ -13222,6 +13224,70 @@ static bool event_is_keyboard(struct dom_event *evt)
 }
 
 
+/* A mutation event's own fields (VitaSurf): relatedNode, prevValue,
+   newValue, attrName and attrChange, as DOM Level 3 Events gives them,
+   which __vitaNativeEvent puts on the page's event. */
+static void wrap_mutation_fields(JSContext *ctx, JSValue obj,
+				 struct dom_event *evt)
+{
+	static const char *const names[] = {
+		"DOMNodeInserted", "DOMNodeRemoved",
+		"DOMNodeInsertedIntoDocument", "DOMNodeRemovedFromDocument",
+		"DOMAttrModified", "DOMCharacterDataModified",
+		"DOMSubtreeModified"
+	};
+	dom_string *type = NULL, *str = NULL;
+	struct dom_node *related = NULL;
+	dom_mutation_type change;
+	JSValue m;
+	size_t i, len;
+	bool found = false;
+
+	if (dom_event_get_type(evt, &type) != DOM_NO_ERR || type == NULL)
+		return;
+	len = dom_string_byte_length(type);
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strlen(names[i]) == len &&
+		    memcmp(names[i], dom_string_data(type), len) == 0) {
+			found = true;
+			break;
+		}
+	}
+	dom_string_unref(type);
+	if (!found)
+		return;
+	m = JS_NewObject(ctx);
+	if (dom_mutation_event_get_related_node(evt, &related) ==
+	    DOM_NO_ERR && related != NULL) {
+		JS_SetPropertyStr(ctx, m, "relatedNode",
+				  wrap_node(ctx, related));
+		dom_node_unref(related);
+	} else {
+		JS_SetPropertyStr(ctx, m, "relatedNode", JS_NULL);
+	}
+#define MUT_STR(getter, name) \
+	str = NULL; \
+	JS_SetPropertyStr(ctx, m, name, \
+		getter(evt, &str) == DOM_NO_ERR && str != NULL ? \
+		JS_NewStringLen(ctx, dom_string_data(str), \
+				dom_string_byte_length(str)) : \
+		JS_NewString(ctx, "")); \
+	if (str != NULL) dom_string_unref(str);
+	MUT_STR(dom_mutation_event_get_prev_value, "prevValue")
+	MUT_STR(dom_mutation_event_get_new_value, "newValue")
+	MUT_STR(dom_mutation_event_get_attr_name, "attrName")
+#undef MUT_STR
+	if (dom_mutation_event_get_attr_change(evt, &change) != DOM_NO_ERR)
+		change = 0;
+	/* the kind of change, for an attribute's event alone */
+	JS_SetPropertyStr(ctx, m, "attrChange", JS_NewInt32(ctx,
+		i != 4 ? 0 :
+		change == DOM_MUTATION_MODIFICATION ? 1 :
+		change == DOM_MUTATION_ADDITION ? 2 :
+		change == DOM_MUTATION_REMOVAL ? 3 : 0));
+	JS_SetPropertyStr(ctx, obj, "__vsMutation", m);
+}
+
 static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
 {
 	JSValue obj = JS_NewObject(ctx);
@@ -13341,6 +13407,7 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
 				  JS_NewBool(ctx, html_pointer_current.touch));
 		JS_SetPropertyStr(ctx, obj, "__vsPointer", p);
 	}
+	wrap_mutation_fields(ctx, obj, evt);
 	JS_SetPropertyStr(ctx, obj, "defaultPrevented", JS_NewBool(ctx, false));
 	JS_SetPropertyStr(ctx, obj, "cancelBubble", JS_NewBool(ctx, false));
 	JS_SetPropertyStr(ctx, obj, "preventDefault",
@@ -13524,15 +13591,14 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 					  wrap_node(ctx, (struct dom_node *)target));
 			dom_node_unref((struct dom_node *)target);
 		}
-		JS_SetPropertyStr(ctx, event_obj, "currentTarget",
-				  JS_DupValue(ctx, global));
 	} else {
 		event_obj = native_event(thread, evt);
 	}
-	if (l->on_window) {
-		JS_SetPropertyStr(ctx, event_obj, "currentTarget",
-				  JS_DupValue(ctx, global));
-	}
+	/* the node or window whose listener this is (VitaSurf): an event
+	 * the browser sends is one object for all its listeners, and
+	 * kept the currentTarget it was made with, null, at every one */
+	JS_SetPropertyStr(ctx, event_obj, "currentTarget",
+			  JS_DupValue(ctx, global));
 	/* the node it was sent to, which composedPath starts from when the
 	 * target this listener sees is a shadow host */
 	{
@@ -13589,6 +13655,10 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	}
 	if (l->passive) {
 		JS_SetPropertyStr(ctx, event_obj, "__vitaPassive", JS_FALSE);
+	}
+	/* and none once the listener is done, as after a dispatch */
+	if (d == NULL) {
+		JS_SetPropertyStr(ctx, event_obj, "currentTarget", JS_NULL);
 	}
 	if (JS_IsException(ret)) {
 		qjs_report_exception(ctx);

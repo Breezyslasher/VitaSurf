@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!--
+  Mutation events libdom sends only once asked (VitaSurf): DOMNodeRemoved,
+  DOMNodeRemovedFromDocument and DOMCharacterDataModified have no default
+  action, so libdom dispatches none of them until a listener for one is
+  added to a node, or to the window (dom_event_vita_note_listener_type).
+  Removals and text changes made before any listener must hear nothing and
+  break nothing; those made after must arrive as DOM Level 3 Events has
+  them, with their fields and the listener's node as currentTarget, which
+  every event the browser sent had as null. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Mutation events asked for</title></head>
+<body>
+<div id="a"><span id="c"><b id="d">x</b></span><i id="e">y</i></div>
+<p id="t">one</p>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('mutation-events-asked: ' + l); }
+function $(id) { return document.getElementById(id); }
+var seen = [];
+/* before anything listens: nothing to hear, nothing broken */
+$('a').removeChild($('e'));
+$('t').firstChild.data = 'two';
+ok('a removal before any listener', $('a').childNodes.length, 1);
+ok('a text change before any listener', $('t').textContent, 'two');
+
+$('a').addEventListener('DOMNodeRemoved', function (ev) {
+  seen.push('removed ' + ev.target.id + ' from ' + (ev.relatedNode && ev.relatedNode.id) + (ev.bubbles ? ' bubbling' : '') +
+            (ev.currentTarget === this ? '' : ' at ' + ev.currentTarget));
+});
+$('d').addEventListener('DOMNodeRemovedFromDocument', function (ev) {
+  seen.push('left the document ' + ev.target.id);
+});
+var c = $('c');
+$('a').removeChild(c);
+ok('DOMNodeRemoved on the child, at its parent', seen[0], 'removed c from a bubbling');
+ok('DOMNodeRemovedFromDocument on a descendant', seen[1], 'left the document d');
+ok('nothing more', seen.length, 2); console.log('mutation-events-asked: seen ' + seen.join(' / '));
+
+window.addEventListener('DOMCharacterDataModified', function (ev) {
+  seen.push('text ' + ev.prevValue + ' to ' + ev.newValue + ' in ' + ev.target.parentNode.id);
+});
+$('t').firstChild.data = 'three';
+ok('DOMCharacterDataModified at the window', seen[2], 'text two to three in t');
+
+var attr = [];
+$('t').addEventListener('DOMAttrModified', function (ev) {
+  attr.push(ev.attrName + ' ' + ev.attrChange + ' ' + JSON.stringify(ev.prevValue) + ' ' + JSON.stringify(ev.newValue) +
+            (ev.currentTarget === $('t') ? '' : ' at ' + ev.currentTarget));
+});
+$('t').setAttribute('title', 'x');
+$('t').setAttribute('title', 'y');
+$('t').removeAttribute('title');
+ok('DOMAttrModified for an addition, a change and a removal', attr.join(' / '),
+   'title 2 "" "x" / title 1 "x" "y" / title 3 "y" ""');
+setTimeout(function () {
+  ok('no currentTarget once the listener is done', kept && kept.currentTarget, null);
+  $('out').textContent = out.join('\n');
+  console.log('mutation-events-asked: done');
+}, 0);
+var kept = null;
+$('t').addEventListener('DOMSubtreeModified', function (ev) { kept = ev; });
+$('t').appendChild(document.createElement('span'));
+</script>
+</body></html>
