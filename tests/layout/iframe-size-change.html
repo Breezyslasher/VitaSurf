@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- An iframe given another width or height keeps the page's boxes: its
+     style takes the hints and layout gives its window the new size
+     (html.c, VitaSurf). Expected: every line PASS, and in the log no
+     "need the layout rebuilt" between "start" and "end". -->
+<html><head><meta charset=utf-8><style>body { margin: 0 } iframe { border: 0; display: block }</style></head><body>
+<iframe id=f srcdoc="<p>frame" width=100 height=50></iframe><p id=p>after</p>
+<script>
+function t(label, got, want) { console.log('iframe-size-change: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  var f = document.getElementById('f'), p = document.getElementById('p');
+  t('before', f.offsetHeight + 'x' + f.offsetWidth, '50x100');
+  console.log('iframe-size-change: start');
+  f.setAttribute('height', '250'); f.setAttribute('width', '300');
+  setTimeout(function () {
+    console.log('iframe-size-change: end');
+    t('the frame takes its new size', f.offsetHeight + 'x' + f.offsetWidth, '250x300');
+    t('what follows moves down', p.offsetTop >= 250, true);
+    t('the frame\'s page sees its width', f.contentWindow.innerWidth, 300);
+    console.log('iframe-size-change: done');
+  }, 200); }, 100); });
+</script></body></html>
