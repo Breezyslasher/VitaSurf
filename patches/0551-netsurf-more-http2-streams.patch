@@ -1,0 +1,20 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 8c7d54a..668d0b2 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -220,8 +220,13 @@ static bool fetch_is_local(lwc_string *scheme)
+  * extra fetches queued inside curl, behind its connection limit.
+  */
+ #define FETCH_MUX_HOSTS 16
+-#define FETCH_MUX_PER_HOST 24
+-#define FETCH_MUX_EXTRA 32
++/* 48 streams to a host and 64 in all past the usual slots (VitaSurf):
++ * with 24 and 32, 296 of a Wikipedia article's 380 small fetches, all
++ * over HTTP/2, waited for a slot, up to 3.7 s each, and BBC's up to
++ * 8.4 s, in build 835's log; a browser runs some hundred streams on a
++ * connection */
++#define FETCH_MUX_PER_HOST 48
++#define FETCH_MUX_EXTRA 64
+ static lwc_string *fetch_mux_hosts[FETCH_MUX_HOSTS];
+ static unsigned int fetch_mux_next;
+ 
