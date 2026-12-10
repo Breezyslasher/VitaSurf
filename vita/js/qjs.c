@@ -10908,7 +10908,7 @@ static void relayout_callback(void *p)
 	 */
 	if (!thread->tree_dirty) {
 		int res = BOX_RESTYLE_SAME;
-		char why[160];
+		char why[320];
 		unsigned n = thread->attr_n, ms;
 
 		if (n == 0) {
