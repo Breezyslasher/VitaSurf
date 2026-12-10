@@ -33,7 +33,8 @@ function iface(name,parent){
  define(F.prototype,'constructor',{value:F,writable:true,configurable:true});
  define(W,name,{value:F,writable:true,enumerable:false,configurable:true});
  return F;}
-function isHandler(k){return /^on[a-z]/.test(k);}
+function isHandler(k){var c=k.charCodeAt(2);
+ return k.charCodeAt(0)===111&&k.charCodeAt(1)===110&&c>=97&&c<=122;}
 var ET=W.EventTarget,ETKEYS=' addEventListener removeEventListener dispatchEvent ';
 /*
  * obj's own members onto F.prototype, and obj made F's instance. `set`

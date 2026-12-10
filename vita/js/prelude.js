@@ -4711,7 +4711,14 @@ Object.defineProperty(W.ShadowRoot,Symbol.hasInstance,{configurable:true,
  * hand-written ones above win.
  */
 function defProp(n,d){if(!Object.prototype.hasOwnProperty.call(P,n))Object.defineProperty(P,n,d);}
-function attrName(p){return p.replace(/[A-Z]/g,function(c){return c.toLowerCase();});}
+/* the content attribute a reflected property names: the property's name
+   in lower case, every one ASCII. Read a character at a time, since every realm's
+   prelude lowers some eighty names, and a regular expression for each
+   was most of that (VitaSurf) */
+function attrName(p){
+ for(var i=0,c;i<p.length;i++){c=p.charCodeAt(i);
+  if(c>=65&&c<=90)return p.toLowerCase();}
+ return p;}
 function each(list,f){list.forEach(function(e){var p=typeof e==='string'?e:e[0];f(p,(typeof e==='string'?attrName(p):e[1]),e);});}
 function reflectString(list){each(list,function(p,a){defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
@@ -6591,6 +6598,18 @@ W.StorageEvent.prototype.initStorageEvent=function(t,b,c,k,o,n,u,s){this.type=t;
  * instead: setAttribute marks the page dirty, so the change restyles and
  * repaints the way the page expects it to.
  */
+/* a dashed CSS name in camel case, each "-x" of a lower-case ASCII
+   letter made "X", as /-([a-z])/g with an upper-casing replacement does,
+   read a character at a time: every realm made some 210 names so
+   (VitaSurf) */
+function camelOf(n){
+ var i=n.indexOf('-'),s=0,o='',c;
+ if(i<0)return n;
+ for(;i>=0;i=n.indexOf('-',s)){
+  c=n.charCodeAt(i+1);
+  if(c>=97&&c<=122){o+=n.slice(s,i)+String.fromCharCode(c-32);s=i+2;}
+  else{o+=n.slice(s,i+1);s=i+1;}}
+ return o+n.slice(s);}
 function cssName(p){return String(p)
  .replace(/^(webkit|moz|ms|epub)([A-Z])/,function(m,a,b){return '-'+a+'-'+b.toLowerCase();})
  .replace(/[A-Z]/g,function(c){return '-'+c.toLowerCase();});}
@@ -6762,7 +6781,7 @@ var CSS_KEYS=[],CSS_ARGS=[],CSS_FLAGS=[];
  'transition-duration transition-property transition-timing-function unicode-bidi user-select '+
  'vertical-align visibility white-space width will-change word-break word-spacing word-wrap '+
  'writing-mode z-index zoom').split(' ').forEach(function(n){
- var camel=n.replace(/-([a-z])/g,function(_,c){return c.toUpperCase();});
+ var camel=camelOf(n);
  CSS_KEYS.push(camel);CSS_ARGS.push(n);CSS_FLAGS.push(5);
  if(camel!==n){CSS_KEYS.push(n);CSS_ARGS.push(n);CSS_FLAGS.push(1);}});
 /* each a getter and setter made in C that pass the property's name to
@@ -6776,7 +6795,12 @@ Object.defineProperty(CSSStyleDeclaration.prototype,'cssFloat',{configurable:tru
  set:function(v){this.setProperty('float',v);}});
 ['webkitTransform','webkitTransition','webkitTransform','webkitUserSelect','webkitAppearance',
  'webkitBoxShadow','webkitFlex','webkitBorderRadius','webkitAnimation','webkitFilter','webkitBackfaceVisibility']
- .forEach(function(camel){var n=cssName(camel);
+ .forEach(function(camel){
+  /* cssName's answer, "-webkit-" and the rest dashed, without its
+     two regular expressions (VitaSurf) */
+  var n='-',i,c;
+  for(i=0;i<camel.length;i++){c=camel.charCodeAt(i);
+   n+=c>=65&&c<=90?'-'+String.fromCharCode(c+32):camel.charAt(i);}
   Object.defineProperty(CSSStyleDeclaration.prototype,camel,{configurable:true,
    get:function(){return this.getPropertyValue(n)||this.getPropertyValue(n.slice(8));},
    set:function(v){this.setProperty(n.slice(8),v);}});});
@@ -10334,7 +10358,8 @@ stampConsts(P);
  var BY_TAG={};
  for(k in byTag){
   if(k==='SVGElement'||k==='SVGSVGElement')continue;
-  byTag[k].split(/\s+/).forEach(function(tag){
+  /* the table's names are one space apart; the empty ones are skipped */
+  byTag[k].split(' ').forEach(function(tag){
    if(tag&&!BY_TAG[tag])BY_TAG[tag]=k;});}
  var BY_TYPE={2:'Attr',3:'Text',4:'CDATASection',7:'ProcessingInstruction',
   8:'Comment',9:'HTMLDocument',10:'DocumentType',11:'DocumentFragment'};

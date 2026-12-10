@@ -433,7 +433,7 @@ var byName=Object.create(null),k;
 HTML_TAGS.split(' ').forEach(function(t){if(t)byName[t]=P;});
 for(k in byTag){
  if(k.indexOf('HTML')!==0||k==='HTMLMediaElement'||!PROTO[k])continue;
- byTag[k].split(/\s+/).forEach(function(t){if(t)byName[t]=PROTO[k];});}
+ byTag[k].split(' ').forEach(function(t){if(t)byName[t]=PROTO[k];});}
 /* each SVG element's interface, by its name as SVG writes it; one SVG
    does not name is an SVGElement */
 ('svg:SVG a:A animate:Animate animateMotion:AnimateMotion '+
