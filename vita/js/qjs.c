@@ -9790,6 +9790,41 @@ static JSValue win_vita_own_key_count(JSContext *ctx, JSValueConst this_val,
 	return JS_NewUint32(ctx, len);
 }
 
+/*
+ * __vitaPlainObject(v): whether v is an ordinary object (no proxy, array,
+ * function or platform object) whose prototype is null or an object whose
+ * own prototype is null, a realm's Object.prototype (VitaSurf). The
+ * structured clone copies such an object's own enumerable properties
+ * without asking what it is: it had made the object's toString tag a
+ * string and compared it with thirty names, then tested it against every
+ * interface, for each object of an ad library's messages. An interface's
+ * instance has a longer chain, its interface's prototype first.
+ */
+#define VITA_CLASS_OBJECT 1	/* JS_CLASS_OBJECT in quickjs.c */
+static JSValue win_vita_plain_object(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	JSValue p, pp;
+	bool plain;
+
+	(void)this_val;
+	if (argc < 1 || JS_GetClassID(argv[0]) != VITA_CLASS_OBJECT)
+		return JS_FALSE;
+	p = JS_GetPrototype(ctx, argv[0]);
+	if (JS_IsException(p))
+		return p;
+	if (JS_IsNull(p))
+		return JS_TRUE;
+	plain = false;
+	if (JS_GetClassID(p) == VITA_CLASS_OBJECT) {
+		pp = JS_GetPrototype(ctx, p);
+		plain = JS_IsNull(pp);
+		JS_FreeValue(ctx, pp);
+	}
+	JS_FreeValue(ctx, p);
+	return JS_NewBool(ctx, plain);
+}
+
 /* __vitaIsNode(v): whether v is a node wrapper (VitaSurf) */
 static JSValue win_vita_is_node(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -21228,6 +21263,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaIsNode",
 			  JS_NewCFunction(ctx, win_vita_is_node,
 					  "__vitaIsNode", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaPlainObject",
+			  JS_NewCFunction(ctx, win_vita_plain_object,
+					  "__vitaPlainObject", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaOwnKeyCount",
 			  JS_NewCFunction(ctx, win_vita_own_key_count,
 					  "__vitaOwnKeyCount", 1));

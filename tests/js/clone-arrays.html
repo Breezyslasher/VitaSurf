@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<!-- structuredClone of arrays (storage.js clone, VitaSurf): a dense array's
-     indices are copied in a loop, and an array with other properties, holes
-     or getters as the HTML standard's serialisation has it. Every answer is
-     the one Node 22 gives. Expected: every line PASS. -->
+<!-- structuredClone of arrays and plain objects (storage.js clone,
+     VitaSurf): a dense array's indices are copied in a loop and a plain
+     object's properties without asking what it is, and anything else as
+     the HTML standard's serialisation has it. Every answer is the one
+     Node 22 gives. Expected: every line PASS. -->
 <html><head><meta charset=utf-8></head><body><script>
 function cases(){
  var out = [];
@@ -23,9 +24,25 @@ function cases(){
  add('getter adds property', function(){ var a = [1, 2]; Object.defineProperty(a, 0, { get: function(){ a.later = 1; return 'g'; }, enumerable: true }); var c = structuredClone(a); return d(c); });
  add('length only', function(){ return d(structuredClone(new Array(3))); });
  add('extra prop holding array', function(){ var a = [[1]]; a.x = a[0]; var c = structuredClone(a); return (c.x === c[0]) + d(c[0]); });
+ add('plain object', function(){ var o = {a: 1, b: 'x', c: [1, {d: 2}], e: null, f: undefined}; var c = structuredClone(o); return JSON.stringify(c) + Object.keys(c).join() + (Object.getPrototypeOf(c) === Object.prototype); });
+ add('null prototype', function(){ var o = Object.create(null); o.a = 1; var c = structuredClone(o); return (Object.getPrototypeOf(c) === Object.prototype) + JSON.stringify(c); });
+ add('two-level null prototype', function(){ var o = Object.create(Object.create(null)); o.a = 1; return JSON.stringify(structuredClone(o)); });
+ add('toStringTag on a plain object', function(){ var o = {a: 1}; o[Symbol.toStringTag] = 'Foo'; var c = structuredClone(o); return JSON.stringify(c) + Object.prototype.toString.call(c); });
+ add('toStringTag on an array', function(){ var a = [1, 2]; a[Symbol.toStringTag] = 'Bar'; var c = structuredClone(a); return Array.isArray(c) + JSON.stringify(c); });
+ add('class instance', function(){ class K { constructor(){ this.x = 1; } get y(){ return 2; } } var c = structuredClone(new K()); return JSON.stringify(c) + (Object.getPrototypeOf(c) === Object.prototype); });
+ add('getter on a plain object', function(){ var o = { get g(){ return 'gv'; }, h: 1 }; var c = structuredClone(o); return JSON.stringify(Object.getOwnPropertyDescriptor(c, 'g')); });
+ add('non-enumerable property', function(){ var o = {a: 1}; Object.defineProperty(o, 'hid', {value: 2, enumerable: false}); return JSON.stringify(Object.keys(structuredClone(o))); });
+ add('symbol key dropped', function(){ var o = {a: 1}; o[Symbol('s')] = 2; return Object.getOwnPropertySymbols(structuredClone(o)).length; });
+ add('symbol value', function(){ return structuredClone({s: Symbol('x')}); });
+ add('function value', function(){ return structuredClone({f: function(){}}); });
+ add('error', function(){ var c = structuredClone(new RangeError('m')); return c.name + c.message + (c instanceof RangeError); });
+ add('date and regexp in object', function(){ var c = structuredClone({d: new Date(5), r: /a+/gi}); return c.d.getTime() + c.r.source + c.r.flags; });
+ add('boxed values', function(){ var c = structuredClone([Object(1), Object('s'), Object(true)]); return typeof c[0] + c[0] + c[1] + c[2]; });
+ add('map of objects', function(){ var k = {k: 1}; var m = new Map([[k, {v: k}]]); var c = structuredClone(m); var e = [...c][0]; return (e[1].v === e[0]) + JSON.stringify(e[0]); });
+ add('shared object in object', function(){ var s = {z: 1}; var c = structuredClone({a: s, b: [s]}); return c.a === c.b[0]; });
  return out;
 }
-var WANT = [["dense","{\"len\":4,\"keys\":[\"0\",\"1\",\"2\",\"3\"],\"vals\":[1,\"a\",null,2.5]}"],["holes","{\"len\":7,\"keys\":[\"0\",\"2\",\"6\"],\"vals\":[1,3,7]}falsefalse"],["sparse","{\"len\":1000001,\"keys\":[\"5\",\"1000000\"],\"vals\":[\"y\",\"x\"]}"],["extra props","{\"len\":2,\"keys\":[\"0\",\"1\",\"foo\",\"bar\"],\"vals\":[1,2,\"f\",[3]]}[3]"],["extra prop order","{\"len\":2,\"keys\":[\"0\",\"1\",\"z\",\"b\",\"01\",\"4294967295\"],\"vals\":[1,2,1,2,\"n\",\"big\"]}"],["undefined elements","{\"len\":2,\"keys\":[\"0\",\"1\"],\"vals\":[\"u\",\"u\"]}true"],["getter element","{\"len\":3,\"keys\":[\"0\",\"1\",\"2\"],\"vals\":[1,\"g\",3]}"],["non-enumerable element","{\"len\":3,\"keys\":[\"0\",\"2\"],\"vals\":[1,3]}false"],["shared and cyclic","true,true,true"],["nested arrays","776:[49,[98,\"x49\"]]"],["array with function","threw DataCloneError"],["inherited index ignored","{\"len\":3,\"keys\":[\"0\",\"2\"],\"vals\":[1,3]}false"],["getter adds property","{\"len\":2,\"keys\":[\"0\",\"1\"],\"vals\":[\"g\",2]}"],["length only","{\"len\":3,\"keys\":[],\"vals\":[]}"],["extra prop holding array","true{\"len\":1,\"keys\":[\"0\"],\"vals\":[1]}"]];
+var WANT = [["dense","{\"len\":4,\"keys\":[\"0\",\"1\",\"2\",\"3\"],\"vals\":[1,\"a\",null,2.5]}"],["holes","{\"len\":7,\"keys\":[\"0\",\"2\",\"6\"],\"vals\":[1,3,7]}falsefalse"],["sparse","{\"len\":1000001,\"keys\":[\"5\",\"1000000\"],\"vals\":[\"y\",\"x\"]}"],["extra props","{\"len\":2,\"keys\":[\"0\",\"1\",\"foo\",\"bar\"],\"vals\":[1,2,\"f\",[3]]}[3]"],["extra prop order","{\"len\":2,\"keys\":[\"0\",\"1\",\"z\",\"b\",\"01\",\"4294967295\"],\"vals\":[1,2,1,2,\"n\",\"big\"]}"],["undefined elements","{\"len\":2,\"keys\":[\"0\",\"1\"],\"vals\":[\"u\",\"u\"]}true"],["getter element","{\"len\":3,\"keys\":[\"0\",\"1\",\"2\"],\"vals\":[1,\"g\",3]}"],["non-enumerable element","{\"len\":3,\"keys\":[\"0\",\"2\"],\"vals\":[1,3]}false"],["shared and cyclic","true,true,true"],["nested arrays","776:[49,[98,\"x49\"]]"],["array with function","threw DataCloneError"],["inherited index ignored","{\"len\":3,\"keys\":[\"0\",\"2\"],\"vals\":[1,3]}false"],["getter adds property","{\"len\":2,\"keys\":[\"0\",\"1\"],\"vals\":[\"g\",2]}"],["length only","{\"len\":3,\"keys\":[],\"vals\":[]}"],["extra prop holding array","true{\"len\":1,\"keys\":[\"0\"],\"vals\":[1]}"],["plain object","{\"a\":1,\"b\":\"x\",\"c\":[1,{\"d\":2}],\"e\":null}a,b,c,e,ftrue"],["null prototype","true{\"a\":1}"],["two-level null prototype","{\"a\":1}"],["toStringTag on a plain object","{\"a\":1}[object Object]"],["toStringTag on an array","true[1,2]"],["class instance","{\"x\":1}true"],["getter on a plain object","{\"value\":\"gv\",\"writable\":true,\"enumerable\":true,\"configurable\":true}"],["non-enumerable property","[\"a\"]"],["symbol key dropped",0],["symbol value","threw DataCloneError"],["function value","threw DataCloneError"],["error","RangeErrormtrue"],["date and regexp in object","5a+gi"],["boxed values","object1strue"],["map of objects","true{\"k\":1}"],["shared object in object",true]];
 var got = cases(), i;
 for (i = 0; i < WANT.length; i++)
   console.log('clone-arrays: ' + WANT[i][0] + (got[i][1] === WANT[i][1] ? ' PASS' : ' FAIL ' + got[i][1] + ' want ' + WANT[i][1]));

@@ -105,7 +105,7 @@ function brand(v){
 }
 
 function encode(value){
- var seen = [], out = [];
+ var seen = new Map(), out = [];
  function walk(v){
   if (v === undefined) return { $: 'undef' };
   if (v === null || typeof v === 'boolean' || typeof v === 'string') return v;
@@ -119,9 +119,10 @@ function encode(value){
   if (typeof v === 'function' || typeof v === 'symbol') {
    throw new DOMException('cannot be cloned', 'DataCloneError');
   }
-  var at = seen.indexOf(v);
-  if (at >= 0) return { $: 'ref', i: at };
-  seen.push(v); out.push(null);
+  /* found by a Map, where indexOf made a deep value quadratic */
+  var at = seen.get(v);
+  if (at !== undefined) return { $: 'ref', i: at };
+  seen.set(v, out.length); out.push(null);
   var slot = out.length - 1, enc;
   if (keyHooks && keyHooks.is(v)) {
    enc = { $: 'key', v: walk(keyHooks.pack(v)) };
@@ -273,17 +274,63 @@ function cloneFail(what){
 }
 var ownKeyCount = typeof NV.__vitaOwnKeyCount === 'function' ?
  NV.__vitaOwnKeyCount : null;
+var plainObject = typeof NV.__vitaPlainObject === 'function' ?
+ NV.__vitaPlainObject : null;
 function clone(value){
  var seen = new Map(), hasOwn = Object.prototype.hasOwnProperty,
   isEnum = Object.prototype.propertyIsEnumerable;
+ function copyArray(v){
+  var c = new Array(v.length), k, i;
+  seen.set(v, c);
+  /* an array, not a proxy, at least half full, whose own enumerable
+     properties are all indices: its indices in a loop; one with others
+     too, the keys Object.keys gives, in the order for-in gives. for-in
+     made a string of every index and read the element back by it,
+     three times as long, 6% of the Guardian's script (VitaSurf) */
+  var n = v.length, own = ownKeyCount ? ownKeyCount(v) : -1, found = 0;
+  if (own >= 0 && own >= n / 2) {
+   for (i = 0; i < n; i++) if (isEnum.call(v, i)) found++;
+   if (found === own) {
+    for (i = 0; i < n; i++) {
+     if (!isEnum.call(v, i)) continue;
+     k = v[i];
+     c[i] = typeof k === 'object' && k !== null || typeof k === 'function' ||
+      typeof k === 'symbol' ? walk(k) : k;
+    }
+   } else {
+    var keys = Object.keys(v);
+    for (i = 0; i < keys.length; i++)
+     if (hasOwn.call(v, keys[i])) c[keys[i]] = walk(v[keys[i]]);
+   }
+   return c;
+  }
+  for (k in v) {
+   if (hasOwn.call(v, k)) c[k] = walk(v[k]);
+  }
+  return c;
+ }
  function walk(v){
   var t = typeof v;
   if (v === null || t === 'undefined' || t === 'boolean' || t === 'number' ||
       t === 'string' || t === 'bigint') return v;
   if (t === 'function') cloneFail(String(v).slice(0, 40));
   if (t === 'symbol') cloneFail(String(v));
-  if (seen.has(v)) return seen.get(v);
-  var b = brand(v), c, k, i;
+  var c = seen.get(v), k, i;
+  if (c !== undefined) return c;
+  /* a plain object or an array, nearly every object a clone copies, is
+     copied without asking what it is (VitaSurf) */
+  if (plainObject && plainObject(v)) {
+   c = {}; seen.set(v, c);
+   k = Object.keys(v);
+   for (i = 0; i < k.length; i++) {
+    t = v[k[i]];
+    c[k[i]] = typeof t === 'object' && t !== null || typeof t === 'function' ||
+     typeof t === 'symbol' ? walk(t) : t;
+   }
+   return c;
+  }
+  if (Array.isArray(v)) return copyArray(v);
+  var b = brand(v);
   /* this browser's own platform objects mostly have no brand of their
      own, so ask what they are */
   if (b === 'Object' || b === 'Error') b = platformBrand(v, b);
@@ -340,35 +387,6 @@ function clone(value){
     c = b === 'DataView' ? new DataView(buf, v.byteOffset, v.byteLength)
                          : new (W[b] || v.constructor)(buf, v.byteOffset, v.length);
     break;
-   }
-   if (Array.isArray(v)) {
-    c = new Array(v.length); seen.set(v, c);
-    /* an array, not a proxy, at least half full, whose own enumerable
-       properties are all indices: its indices in a loop; one with others
-       too, the keys Object.keys gives, in the order for-in gives. for-in
-       made a string of every index and read the element back by it,
-       three times as long, 6% of the Guardian's script (VitaSurf) */
-    var n = v.length, own = ownKeyCount ? ownKeyCount(v) : -1, found = 0;
-    if (own >= 0 && own >= n / 2) {
-     for (i = 0; i < n; i++) if (isEnum.call(v, i)) found++;
-     if (found === own) {
-      for (i = 0; i < n; i++) {
-       if (!isEnum.call(v, i)) continue;
-       k = v[i];
-       c[i] = typeof k === 'object' && k !== null || typeof k === 'function' ||
-        typeof k === 'symbol' ? walk(k) : k;
-      }
-     } else {
-      var keys = Object.keys(v);
-      for (i = 0; i < keys.length; i++)
-       if (hasOwn.call(v, keys[i])) c[keys[i]] = walk(v[keys[i]]);
-     }
-     return c;
-    }
-    for (k in v) {
-     if (hasOwn.call(v, k)) c[k] = walk(v[k]);
-    }
-    return c;
    }
    /* an ordinary object, whatever its class; a platform object or one
       of the language's own that carries no data is refused */
