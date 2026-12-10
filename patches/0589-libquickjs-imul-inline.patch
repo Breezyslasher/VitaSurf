@@ -1,0 +1,80 @@
+diff --git a/quickjs.c b/quickjs.c
+index f84e36e..03aeff9 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -18463,6 +18463,38 @@ static inline bool js_add_stores_over(const uint8_t *pc, JSValue *var_buf,
+ }
+ 
+ /* argv[] is modified if (flags & JS_CALL_FLAG_COPY_ARGV) = 0. */
++static JSValue js_math_imul(JSContext *ctx, JSValueConst this_val,
++                            int argc, JSValueConst *argv);
++
++/*
++ * Math.imul(a, b), the built-in itself with two numbers, answered in
++ * the interpreter (VitaSurf): string hashes multiply by their prime a
++ * character at a time (FNV, MurmurHash, cyrb53), and each multiply was
++ * a call into C. ToUint32 and ToInt32 keep the same low 32 bits, so a
++ * number's ToInt32 serves. Anything else, a replaced or borrowed
++ * function or an argument that is not a number, takes the call.
++ */
++static js_always_inline bool js_imul_inline(JSValueConst func,
++                                            JSValueConst a, JSValueConst b,
++                                            JSValue *pres)
++{
++    JSObject *fo;
++    uint32_t ia, ib, c;
++    int32_t d;
++
++    if (JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT)
++        return false;
++    fo = JS_VALUE_GET_OBJ(func);
++    if (fo->class_id != JS_CLASS_C_FUNCTION ||
++        fo->u.cfunc.c_function.generic != (JSCFunction *)js_math_imul ||
++        !js_number_to_int32(a, &ia) || !js_number_to_int32(b, &ib))
++        return false;
++    c = ia * ib;
++    memcpy(&d, &c, sizeof(d));
++    *pres = js_int32(d);
++    return true;
++}
++
+ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                                JSValueConst this_obj, JSValueConst new_target,
+                                int argc, JSValueConst *argv, int flags)
+@@ -18967,6 +18999,17 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 goto has_call_argc;
+             has_call_argc:
+                 call_argv = sp - call_argc;
++                /* an alias of Math.imul called bare (VitaSurf) */
++                if (call_argc == 2 &&
++                    js_imul_inline(call_argv[-1], call_argv[0], call_argv[1],
++                                   &ret_val)) {
++                    JS_FreeValue(ctx, call_argv[-1]);
++                    sp -= 3;
++                    if (opcode == OP_tail_call)
++                        goto done;
++                    *sp++ = ret_val;
++                    BREAK;
++                }
+                 sf->cur_pc = pc;
+                 ret_val = JS_CallInternal(ctx, call_argv[-1], JS_UNDEFINED,
+                                           JS_UNDEFINED, call_argc,
+@@ -19050,6 +19093,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                         BREAK;
+                     }
+                 }
++                /* Math.imul(a, b) (VitaSurf): see js_imul_inline */
++                if (call_argc == 2 &&
++                    js_imul_inline(call_argv[-1], call_argv[0], call_argv[1],
++                                   &ret_val)) {
++                    JS_FreeValue(ctx, call_argv[-1]);
++                    JS_FreeValue(ctx, call_argv[-2]);
++                    sp -= 4;
++                    if (opcode == OP_tail_call_method)
++                        goto done;
++                    *sp++ = ret_val;
++                    BREAK;
++                }
+                 sf->cur_pc = pc;
+                 ret_val = JS_CallInternal(ctx, call_argv[-1], call_argv[-2],
+                                           JS_UNDEFINED, call_argc,
