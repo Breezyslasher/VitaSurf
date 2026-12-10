@@ -1,0 +1,80 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index df993ab..150bff7 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -399,7 +399,14 @@ enum css_has_shape {
+ 	/** an :empty left of a combinator, ".a:empty + .b" (VitaSurf):
+ 	 * with none, a child put in or taken out changes the :empty answer
+ 	 * of its parent's own style alone */
+-	CSS_HAS_SHAPE_EMPTY_OUTER = 4
++	CSS_HAS_SHAPE_EMPTY_OUTER = 4,
++	/** a compound that reads its siblings (one after a sibling
++	 * combinator, or with a structural pseudo-class such as
++	 * :first-child or :nth-child()) left of a descendant or child
++	 * combinator, "li:first-child a" or ".a ~ .b .c" (VitaSurf): with
++	 * none, a child put in or taken out changes the styles of its
++	 * siblings alone, and what inherits from them */
++	CSS_HAS_SHAPE_ORDER_OUTER = 8
+ };
+ 
+ /**
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index cb80a39..38807bc 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2783,6 +2783,43 @@ static const struct {
+ static void reach_compound(css_stylesheet *sheet,
+ 		const css_selector *sel, int set);
+ 
++/** Whether a compound reads its siblings: it follows a sibling
++ * combinator, or a pseudo-class of position asks about it, in its own
++ * details or an argument's (not :has(), which looks down). */
++static bool reach_reads_order(const css_selector *sel, int depth)
++{
++	const css_selector_detail *d = &sel->data;
++
++	if (depth > 8 || sel->data.comb == CSS_COMBINATOR_SIBLING ||
++			sel->data.comb == CSS_COMBINATOR_GENERIC_SIBLING)
++		return true;
++	for (;;) {
++		if (d->type == CSS_SELECTOR_PSEUDO_CLASS) {
++			const char *n = lwc_string_data(d->qname.name);
++
++			if (strncasecmp(n, "nth-", 4) == 0 ||
++					strncasecmp(n, "first-", 6) == 0 ||
++					strncasecmp(n, "last-", 5) == 0 ||
++					strncasecmp(n, "only-", 5) == 0)
++				return true;
++			if (d->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
++					strcasecmp(n, "has") != 0) {
++				const css_selector *alt;
++
++				for (alt = d->value.selector; alt != NULL;
++						alt = alt->combinator)
++					if (reach_reads_order(alt, depth + 1))
++						return true;
++			}
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	return false;
++}
++
+ /** Key every compound of a chain whose reach is past its subtree. */
+ static void reach_chain(css_stylesheet *sheet, const css_selector *selector)
+ {
+@@ -2803,6 +2840,11 @@ static void reach_chain(css_stylesheet *sheet, const css_selector *selector)
+ 				deep = true;
+ 			}
+ 		}
++		/* past a descendant or child combinator, what a compound's
++		   siblings decide reaches under it (VitaSurf) */
++		if (deep && (sheet->has_shape & CSS_HAS_SHAPE_ORDER_OUTER) ==
++				0 && reach_reads_order(sel, 0))
++			sheet->has_shape |= CSS_HAS_SHAPE_ORDER_OUTER;
+ 		reach_compound(sheet, sel, set);
+ 	}
+ }

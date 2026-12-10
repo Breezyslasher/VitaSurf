@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- Where a rule reads a compound's siblings left of a descendant or child
+     combinator (".mark ~ .s .in", "li:first-child a"), a child put in
+     among those siblings restyles what is inside them too (neighbour_
+     restyle in box_construct.c, CSS_HAS_SHAPE_ORDER_OUTER, VitaSurf).
+     Expected: every line PASS. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.in { height: 2px }
+.mark ~ .s .in { height: 9px }
+ul { margin: 0; padding: 0; list-style: none }
+li b { display: block; height: 1px }
+li:first-child b { height: 5px }
+</style></head><body>
+<div id=host><div class=s><div><div class=in id=a></div></div></div><div class=s><div class=in id=b></div></div></div>
+<ul id=list><li><b id=l1></b></li><li><b id=l2></b></li></ul>
+<script>
+function t(label, got, want) { console.log('sibling-settle-deep: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', h('a') + h('b') + h('l1') + h('l2'), 10);
+  var m = document.createElement('div'); m.className = 'mark';
+  var host = document.getElementById('host'); host.insertBefore(m, host.firstChild);
+  var li = document.createElement('li'); li.innerHTML = '<b id=l0></b>';
+  var list = document.getElementById('list'); list.insertBefore(li, list.firstChild);
+  setTimeout(function () {
+    t('inside a later sibling, deep', h('a'), 9);
+    t('inside the last one', h('b'), 9);
+    t('the new first child', h('l0'), 5);
+    t('the old first child, inside it', h('l1'), 1);
+    m.remove(); li.remove();
+    setTimeout(function () {
+      t('taken out, all as before', h('a') + h('b') + h('l1') + h('l2'), 10);
+      console.log('sibling-settle-deep: done');
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

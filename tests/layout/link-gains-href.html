@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<!-- An <a> that becomes a link, or stops being one, or is given a
+     target, has the block around it built again (html.c, VitaSurf), its boxes taking the address as
+     they are made and :link styling it, where the whole page had been
+     built again. Expected: every line PASS, and the changes put on the
+     page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+a { display: inline-block; height: 3px }
+a:link { height: 11px }
+a:link b { display: block; height: 6px }
+a[target=_blank] { height: 13px }
+b { display: block; height: 1px }
+</style></head><body>
+<div><p style="margin:0"><a id=a><b id=ab></b></a> text</p></div>
+<div><a id=c href="#c"><b id=cb></b></a></div>
+<div><a id=d style="display:block"><b id=db></b></a></div>
+<div><a id=e href="#e"><b></b></a> <a id=f style="display:none" href="#f">f</a></div>
+<script>
+function t(label, got, want) { console.log('link-gains-href: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', [h('a'), h('ab'), h('c'), h('cb'), h('d'), h('db')].join(), '3,1,11,6,3,1');
+  document.getElementById('a').setAttribute('href', '#a');
+  document.getElementById('c').removeAttribute('href');
+  document.getElementById('d').href = '#d';
+  setTimeout(function () {
+    t('an <a> given an address is a link', h('a') + ',' + h('ab'), '11,6');
+    t('one losing it is not', h('c') + ',' + h('cb'), '3,1');
+    t('a block-level one given an address', h('d') + ',' + h('db'), '11,6');
+    t('its address reads back', document.getElementById('a').href.slice(-2), '#a');
+    document.getElementById('e').target = '_blank';
+    document.getElementById('f').target = '_blank';
+    setTimeout(function () {
+      t('a link given a target is restyled', h('e'), 13);
+      t('a hidden one given a target stays hidden', h('f'), 0);
+      console.log('link-gains-href: done');
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

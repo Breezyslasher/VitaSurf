@@ -1,0 +1,230 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index bc2dd43..681556b 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4203,16 +4203,23 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 	return true;
+ }
+ 
++/** Why box_hide_element last refused, for the log (VitaSurf). */
++static const char *hide_why = "";
++
+ static bool box_hide_element(html_content *c, struct box *box)
+ {
+ 	struct box *pb = box->parent;
+ 	unsigned count = 0;
+ 	int i, k;
+ 
++	hide_why = "the page is busy";
+ 	if (!show_hide_allowed(c) || pb == NULL || box == c->layout)
+ 		return false;
+-	if (pb->type == BOX_INLINE_CONTAINER)
++	if (pb->type == BOX_INLINE_CONTAINER) {
++		hide_why = "an inline whose line could not keep its place";
+ 		return box_hide_inline(c, box);
++	}
++	hide_why = "its parent's box is no block container";
+ 	if (!show_block_container(pb))
+ 		return false;
+ 	switch (box->type) {
+@@ -4221,14 +4228,24 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 	case BOX_TABLE:
+ 		break;
+ 	default:
++		hide_why = "its box is of a kind not taken out alone";
++		return false;
++	}
++	if (box->flags & DISPLAY_CONTENTS) {
++		hide_why = "display: contents";
+ 		return false;
+ 	}
+-	if ((box->flags & DISPLAY_CONTENTS) ||
+-			(!show_iframes_ok(c) && ((box->flags & IFRAME) ||
+-				box->iframe != NULL)) ||
+-			(box->children != NULL &&
+-			 hide_subtree_unsafe(c, box->children, &count)))
++	if (!show_iframes_ok(c) && ((box->flags & IFRAME) ||
++			box->iframe != NULL)) {
++		hide_why = "it is a frame of a window that is not the page's";
+ 		return false;
++	}
++	if (box->children != NULL &&
++			hide_subtree_unsafe(c, box->children, &count)) {
++		hide_why = count > 4000 ? "it holds too many boxes" :
++				"it holds a frame or object";
++		return false;
++	}
+ 	if (box->gadget != NULL && box->gadget->box == box)
+ 		box->gadget->box = NULL;
+ 	if (box->children != NULL)
+@@ -5738,7 +5755,14 @@ static bool neighbour_same_type(dom_node *a, dom_string *name)
+ 	return same;
+ }
+ 
+-/** Restyle in place, with what is inside it, a sibling of a new child. */
++/**
++ * Restyle in place a sibling of a new child: with what is inside it where
++ * a rule reads a compound's siblings left of a descendant or child
++ * combinator ("li:first-child a"), else alone, with what inherits from
++ * it (VitaSurf; CSS_HAS_SHAPE_ORDER_OUTER). Each sibling's whole subtree
++ * had been selected again, and the Guardian's body, whose children are
++ * read by "~", came to more than may be restyled for each child put in.
++ */
+ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 		unsigned *budget)
+ {
+@@ -5746,7 +5770,8 @@ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 
+ 	if (*budget == 0)
+ 		return BOX_RESTYLE_LAYOUT;
+-	r = box_restyle(c, n, true, budget);
++	r = box_restyle(c, n, (html_sheets_has_shape(c) &
++			CSS_HAS_SHAPE_ORDER_OUTER) != 0, budget);
+ 	if (r == BOX_RESTYLE_LAYOUT && *budget == 0)
+ 		restyle_why = "the siblings a selector reads are more than "
+ 				"may be restyled in place";
+@@ -6027,6 +6052,8 @@ static void box_child_later(dom_node *e, dom_node *child, dom_node *after,
+  * out of its body, and the old child of a replaceChild, whose boxes
+  * had stayed on the page.
+  */
++static void child_why_set(dom_node *child, const char *why);
++
+ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		dom_node *after, bool out, unsigned order,
+ 		enum box_restyle *result)
+@@ -6043,8 +6070,17 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		*result = BOX_RESTYLE_SAME;
+ 		return true;
+ 	}
+-	if (after != NULL && !child_of(after, e))
+-		return false;
++	/* where it was matters only to a selector reading the order of
++	 * e's children (VitaSurf): The Verge takes out an advert and what
++	 * followed it together */
++	if (after != NULL && !child_of(after, e)) {
++		if (order != 0) {
++			child_why_set(child, "was taken out, and the sibling "
++					"that followed it has gone too");
++			return false;
++		}
++		after = NULL;
++	}
+ 	*result = BOX_RESTYLE_SAME;
+ 	if (b != NULL) {
+ 		struct box *op;
+@@ -6056,15 +6092,24 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		for (op = b->parent; op != NULL && op->node == NULL;
+ 				op = op->parent)
+ 			;
+-		if (op == NULL || op != box_for_node(e))
++		if (op == NULL || op != box_for_node(e)) {
++			child_why_set(child, "was taken out, and its boxes are "
++					"not in its parent's");
+ 			return false;
++		}
+ 		if (rebuild_block_unsettled(b, &count)) {
+ 			restyle_why = "content taken out that counts or quotes";
+ 			*result = BOX_RESTYLE_LAYOUT;
+ 			return true;
+ 		}
+-		if (!box_hide_element(c, b))
++		if (!box_hide_element(c, b)) {
++			char why[120];
++
++			snprintf(why, sizeof(why), "was taken out, and its "
++					"boxes could not be: %s", hide_why);
++			child_why_set(child, why);
+ 			return false;
++		}
+ 		c->restyle_built = true;
+ 		*result = BOX_RESTYLE_REFLOW;
+ 	}
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 057c56a..394a09b 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5362,7 +5362,8 @@ static bool html_child_of(dom_node *n, dom_node *e)
+ }
+ 
+ /** The css_has_shape bits of every sheet the document has (VitaSurf). */
+-static uint32_t html_sheets_has_shape(html_content *c)
++/* exported interface documented in html/private.h */
++uint32_t html_sheets_has_shape(html_content *c)
+ {
+ 	uint32_t i, k, shape = 0;
+ 
+@@ -7212,15 +7213,55 @@ content_done:
+ 		/* a link given another address keeps its boxes, which take
+ 		 * the new one (VitaSurf) */
+ 		if (box != NULL && tag != NULL &&
+-				strcasecmp(name, "href") == 0 &&
+-				strcasecmp(dom_string_data(tag), "A") == 0 &&
+-				html_relink(c, ch->node, box))
+-			special = false;
++				(strcasecmp(name, "href") == 0 ||
++				 strcasecmp(name, "target") == 0) &&
++				strcasecmp(dom_string_data(tag), "A") == 0) {
++			/* a target is held by the link's boxes, as its
++			   address is: built again with the block around
++			   (VitaSurf; The Verge's links) */
++			if (strcasecmp(name, "href") == 0 &&
++					html_relink(c, ch->node, box)) {
++				special = false;
++			} else {
++				/* one that becomes or stops being a link, or
++				 * whose :visited answers otherwise: the block
++				 * around it built again, its boxes taking the
++				 * address as they are made (VitaSurf); the
++				 * Guardian's page had been built again */
++				dom_node *p = NULL;
++				dom_node_type pt;
++
++				if (dom_node_get_parent_node(ch->node, &p) ==
++						DOM_NO_ERR && p != NULL &&
++						dom_node_get_node_type(p,
++							&pt) == DOM_NO_ERR &&
++						pt == DOM_ELEMENT_NODE) {
++					r = box_rebuild_content(c, p, built,
++						&n_built, sizeof(built) /
++						sizeof(built[0]));
++					if (r != BOX_RESTYLE_LAYOUT) {
++						special = false;
++						abs_only = false;
++						if (r > res)
++							res = r;
++					}
++					/* the old boxes are gone */
++					box = box_for_node(ch->node);
++				}
++				if (p != NULL)
++					dom_node_unref(p);
++			}
++		}
+ 		if (box == NULL && tag != NULL &&
+ 				strcasecmp(name, "href") == 0 &&
+ 				strcasecmp(dom_string_data(tag), "A") == 0 &&
+ 				html_relink_unboxed(c, ch->old))
+ 			special = false;
++		/* nor its target, which no box holds (VitaSurf) */
++		if (box == NULL && tag != NULL &&
++				strcasecmp(name, "target") == 0 &&
++				strcasecmp(dom_string_data(tag), "A") == 0)
++			special = false;
+ 		if (html_node_is_svg(ch->node) ||
+ 				strcasecmp(name, "slot") == 0 ||
+ 				(special && !html_attr_any(name) &&
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 5f81c74..bd9d91b 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1046,4 +1046,10 @@ css_select_ctx *html_select_ctx_for(html_content *c, void *const *scopes,
+ int html_sticky_shift_at(const html_content *html, struct box *box,
+ 		int y_parent, int view_y, int view_h);
+ 
++/**
++ * The css_has_shape bits of the document's sheets and their imports
++ * together (VitaSurf).
++ */
++uint32_t html_sheets_has_shape(html_content *c);
++
+ #endif
