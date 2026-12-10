@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<!-- Columns and breaks set or taken away by a class restyle in place, as
+     layout and redraw alone read them (css_computed_style_same_boxes in
+     libcss, VitaSurf); the Guardian's overlay set column-width so, and its
+     page was built again. Expected: every line PASS, the changes put on
+     the page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+#c { width: 400px; column-gap: 0 }
+#c > div { height: 50px; break-inside: avoid }
+.two { column-count: 2 }
+.wide { column-width: 200px }
+</style></head><body>
+<div id=c><div></div><div></div><div></div><div></div></div>
+<script>
+function t(label, got, want) { console.log('columns-restyle: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var c = document.getElementById('c');
+addEventListener('load', function () { setTimeout(function () {
+  t('before, one column', c.offsetHeight, 200);
+  c.className = 'two';
+  setTimeout(function () {
+    t('two columns by column-count', c.offsetHeight, 100);
+    c.className = 'wide';
+    setTimeout(function () {
+      t('two columns by column-width', c.offsetHeight, 100);
+      c.className = '';
+      setTimeout(function () {
+        t('one column again', c.offsetHeight, 200);
+        console.log('columns-restyle: done');
+      }, 100);
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>
