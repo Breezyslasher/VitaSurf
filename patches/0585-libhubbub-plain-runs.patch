@@ -1,0 +1,83 @@
+diff --git a/src/tokeniser/tokeniser.c b/src/tokeniser/tokeniser.c
+index 78eeee3..ca9e52a 100644
+--- a/src/tokeniser/tokeniser.c
++++ b/src/tokeniser/tokeniser.c
+@@ -674,6 +674,37 @@ hubbub_error hubbub_tokeniser_run(hubbub_tokeniser *tokeniser)
+ 	} while (0)
+ 
+ 
++/*
++ * VitaSurf: how many bytes from p on, up to what the stream holds now,
++ * are ASCII and none of the stops, which the text and quoted attribute
++ * value states take at once. Each character had been a peek, a check of
++ * every special case and, in an attribute value, a buffer append, so a long
++ * attribute (an SVG path, a data: URL) or a long text cost a trip round
++ * the tokeniser for each byte. stops is eight bytes, unused ones '\0',
++ * which is always a stop.
++ */
++static inline size_t vita_plain_run(hubbub_tokeniser *tokeniser,
++		const uint8_t *p, const uint8_t stops[8])
++{
++	const parserutils_buffer *b = tokeniser->input->utf8;
++	const uint8_t *end = b->data + b->length, *q = p;
++
++	if (p < b->data || p > end)
++		return 0;
++	while (q < end) {
++		uint8_t c = *q;
++
++		if (c >= 0x80 || c == '\0' || c == stops[0] ||
++				c == stops[1] || c == stops[2] ||
++				c == stops[3] || c == stops[4] ||
++				c == stops[5] || c == stops[6] ||
++				c == stops[7])
++			break;
++		q++;
++	}
++	return (size_t) (q - p);
++}
++
+ /* this should always be called with an empty "chars" buffer */
+ hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
+ {
+@@ -792,8 +823,14 @@ hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
+ 			/* Advance over */
+ 			parserutils_inputstream_advance(tokeniser->input, 1);
+ 		} else {
+-			/* Just collect into buffer */
+-			tokeniser->context.pending += len;
++			/* Just collect into buffer, with the plain run after
++			 * it (VitaSurf) */
++			static const uint8_t stops[8] = { '&', '-', '<', '>',
++					'\r', '\0', '\0', '\0' };
++
++			tokeniser->context.pending += len +
++					vita_plain_run(tokeniser, cptr + len,
++							stops);
+ 		}
+ 	}
+ 
+@@ -1489,6 +1526,11 @@ hubbub_error hubbub_tokeniser_handle_attribute_value_dq(
+ 		/* Consume '\r' */
+ 		tokeniser->context.pending += 1;
+ 	} else {
++		/* the character and the plain run after it (VitaSurf) */
++		static const uint8_t stops[8] = { '"', '&', '\r', '\0',
++				'\0', '\0', '\0', '\0' };
++
++		len += vita_plain_run(tokeniser, cptr + len, stops);
+ 		COLLECT_MS(ctag->attributes[ctag->n_attributes - 1].value,
+ 				cptr, len);
+ 		tokeniser->context.pending += len;
+@@ -1551,6 +1593,11 @@ hubbub_error hubbub_tokeniser_handle_attribute_value_sq(
+ 		/* Consume \r */
+ 		tokeniser->context.pending += 1;
+ 	} else {
++		/* the character and the plain run after it (VitaSurf) */
++		static const uint8_t stops[8] = { '\'', '&', '\r', '\0',
++				'\0', '\0', '\0', '\0' };
++
++		len += vita_plain_run(tokeniser, cptr + len, stops);
+ 		COLLECT_MS(ctag->attributes[ctag->n_attributes - 1].value,
+ 				cptr, len);
+ 		tokeniser->context.pending += len;

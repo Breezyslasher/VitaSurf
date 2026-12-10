@@ -5780,6 +5780,22 @@ out:
 	if (body) dom_node_unref(body);
 }
 
+/* Whether markup holds a <slot tag, in any case: each '<' found with
+   memchr, where strcasestr compared at every byte: 2% of the
+   instructions of Wikipedia's fundraising banner's text replacements,
+   which set innerHTML 98 times, natively (VitaSurf). */
+static bool markup_has_slot(const char *s, size_t len)
+{
+	const char *p = s, *end = s + len;
+
+	while ((p = memchr(p, '<', (size_t)(end - p))) != NULL) {
+		if (end - p >= 5 && strncasecmp(p + 1, "slot", 4) == 0)
+			return true;
+		p++;
+	}
+	return false;
+}
+
 static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 				   JSValueConst val)
 {
@@ -5803,7 +5819,7 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 	if (s != NULL) {
 		vitasurf_js_html_bytes += (unsigned) len;
 		mark_tree_dirty(ctx, "innerHTML", node, NULL,
-				strcasestr(s, "<slot") != NULL);
+				markup_has_slot(s, len));
 		set_inner_html(node, s, len);
 		JS_FreeCString(ctx, s);
 		notify_mutation(ctx, "childList", node,
