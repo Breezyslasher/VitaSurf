@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!--
+  A DocumentFragment put into an element, and a comment (VitaSurf): the
+  fragment's children are noted as going in, each a change of its own
+  (fragment_children_journal in qjs.c), and a comment needs nothing
+  (box_child_build), where the fragment, empty once its children had
+  gone in, was no child to build, and the page, whose list counts, was
+  built again: Wikipedia's references. The log must say "put on the page
+  ... without rebuilding it" for each step, and each line PASS, as
+  layout gives.
+-->
+<html><head><meta charset="utf-8"><title>Fragment children</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+ol { counter-reset: r; } li { counter-increment: r; }
+li::before { content: counter(r) ". "; }
+.x { display: inline-block; width: 20px; height: 5px; }
+.blk { display: block; height: 7px; margin: 0; }
+</style></head>
+<body>
+<ol><li id="l1">one <span id="s"></span></li><li id="l2">two</li></ol>
+<div id="d"><p id="p0" class="blk"></p></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('fragment-children-build: ' + l); }
+function $(id) { return document.getElementById(id); }
+function mk(tag, cls, id) { var e = document.createElement(tag); e.className = cls; e.id = id; return e; }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var f = document.createDocumentFragment();
+    f.appendChild(mk('b', 'x', 'b1'));
+    f.appendChild(document.createComment('note'));
+    f.appendChild(mk('b', 'x', 'b2'));
+    $('l1').appendChild(f);
+    setTimeout(function () {
+      ok('the first of the fragment', $('b1').offsetWidth, 20);
+      ok('the second, after it', $('b2').offsetLeft, $('b1').offsetLeft + 20);
+      ok('the counter as it was', getComputedStyle($('l2'), '::before').content, 'counter(r) ". "');
+      var g = document.createDocumentFragment();
+      g.appendChild(mk('p', 'blk', 'p1'));
+      g.appendChild(mk('p', 'blk', 'p2'));
+      $('d').insertBefore(g, $('p0'));
+      setTimeout(function () {
+        ok('blocks of a fragment, in order', $('p1').offsetTop + ',' + $('p2').offsetTop + ',' + $('p0').offsetTop,
+           $('d').offsetTop + ',' + ($('d').offsetTop + 7) + ',' + ($('d').offsetTop + 14));
+        $('d').appendChild(document.createComment('quiet'));
+        $('d').appendChild(document.createDocumentFragment());
+        setTimeout(function () {
+          ok('a comment and an empty fragment', $('d').offsetHeight, 21);
+          $('out').textContent = out.join('\n');
+          console.log('fragment-children-build: done');
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script>
+</body></html>

@@ -1,0 +1,19 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index e8c5c5b..ef5fc97 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6026,6 +6026,14 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	child_why_set(child, "could not be looked at");
+ 	if (dom_node_get_node_type(child, &type) != DOM_NO_ERR)
+ 		return false;
++	/* a comment draws nothing and no selector sees one, :empty and
++	 * :has() included (VitaSurf): one put into a block with counters
++	 * near had Wikipedia's page built again */
++	if (type == DOM_COMMENT_NODE ||
++			type == DOM_PROCESSING_INSTRUCTION_NODE) {
++		*result = BOX_RESTYLE_SAME;
++		return true;
++	}
+ 	if (type != DOM_ELEMENT_NODE) {
+ 		child_why_set(child, type == DOM_TEXT_NODE ? "is text" :
+ 				"is not an element");

@@ -2597,6 +2597,55 @@ static bool node_is_host(JSContext *ctx, struct dom_node *node)
 	return true;
 }
 
+/* A document fragment about to go into parent: its children noted as
+   going in, each a change of its own; false if child is no fragment, or
+   has more children than are noted one by one, for the caller to note
+   it whole (VitaSurf). */
+static bool fragment_children_journal(jsthread *thread,
+				      struct dom_node *parent,
+				      struct dom_node *child, bool slots)
+{
+	struct dom_node *fc = NULL, *next;
+	dom_node_type type;
+	unsigned count = 0;
+
+	if (child == NULL ||
+	    dom_node_get_node_type(child, &type) != DOM_NO_ERR ||
+	    type != DOM_DOCUMENT_FRAGMENT_NODE ||
+	    dom_node_get_first_child(child, &fc) != DOM_NO_ERR) {
+		return false;
+	}
+	while (fc != NULL) {
+		if (++count > 16) {
+			dom_node_unref(fc);
+			return false;
+		}
+		next = NULL;
+		if (dom_node_get_next_sibling(fc, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(fc);
+		fc = next;
+	}
+	if (count == 0) {
+		return true;	/* nothing goes in */
+	}
+	if (dom_node_get_first_child(child, &fc) != DOM_NO_ERR) {
+		return false;
+	}
+	while (fc != NULL) {
+		attr_journal_add(thread, parent, NULL, NULL, slots, fc, NULL,
+				 false);
+		next = NULL;
+		if (dom_node_get_next_sibling(fc, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(fc);
+		fc = next;
+	}
+	return true;
+}
+
 /*
  * mark_dirty for the children of parent about to change (VitaSurf):
  * child going in or out, or, with child NULL, all of them replaced. When
@@ -2651,7 +2700,13 @@ static void mark_tree_dirty(JSContext *ctx, const char *what,
 			attr_journal_add(thread, from, NULL, NULL, slots,
 					 child, after, true);
 		}
-		if (in) {
+		if (in && fragment_children_journal(thread, parent, child,
+				slots)) {
+			/* each of a fragment's children, which are what go in
+			 * (VitaSurf): the fragment itself, empty once they
+			 * have, was no child to build, and Wikipedia's page
+			 * was built again for one put into its references */
+		} else if (in) {
 			attr_journal_add(thread, parent, NULL, NULL, slots,
 					 child, after, from == parent);
 		}
