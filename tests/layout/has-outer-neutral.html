@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<!-- A child put into or taken out of an element whose children a :has()
+     or :empty left of a combinator reads (html_child_has_neutral in
+     html.c, css_stylesheet_has_insert_keys in libcss, VitaSurf): when
+     the child holds nothing a :has() argument asks for and the :empty
+     answer stays the same, it is built in place; otherwise the answers
+     change as in a browser. Expected: every line PASS, and in the log no
+     "need the layout rebuilt" between "neutral start" and "neutral end". -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+body:has(.modal-open) .page { height: 50px }
+.page { height: 20px }
+.list:has(> .sel) + .after { height: 30px }
+.after { height: 10px }
+.box:empty + .next { height: 15px }
+.next { height: 5px }
+.ad { height: 25px }
+div:has(> img) ~ .imgflag { height: 7px }
+.imgflag { height: 3px }
+.wrap:has(.tag:first-child) .flagged { height: 9px }
+.flagged { height: 4px }
+.sib:has(+ .mark) ~ .sibflag { height: 11px }
+.sibflag { height: 2px }
+</style></head><body>
+<div class=page id=page>page</div>
+<div class=list id=list><div>a</div></div><div class=after id=after></div>
+<div class=box id=box></div><div class=next id=next></div>
+<div id=pics></div><div class=imgflag id=imgflag></div>
+<div class=wrap><div id=tags><span class=tag>t</span></div><div class=flagged id=flagged></div></div>
+<div id=sibs><div class=sib></div><div class=mark id=mark></div><div class=sibflag id=sibflag></div></div>
+<script>
+function t(label, got, want) { console.log('has-outer-neutral: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () {
+  setTimeout(function () {
+    console.log('has-outer-neutral: neutral start');
+    var ad = document.createElement('div'); ad.className = 'ad'; ad.id = 'ad'; ad.innerHTML = '<span class=inner>x</span>';
+    document.body.appendChild(ad);
+    var li = document.createElement('div'); li.textContent = 'b'; document.getElementById('list').appendChild(li);
+    setTimeout(function () {
+      console.log('has-outer-neutral: neutral end');
+      t('an advert put in is drawn', h('ad'), 25);
+      t('the page keeps its style', h('page'), 20);
+      t('the list keeps its sibling style', h('after'), 10);
+      t('the empty box keeps its sibling style', h('next'), 15);
+      t('a structural :has() answers before', h('flagged'), 9);
+      t('a sibling :has() answers before', h('sibflag'), 11);
+      var tags = document.getElementById('tags'); var nt = document.createElement('span'); nt.textContent = 'n'; tags.insertBefore(nt, tags.firstChild);
+      var sibs = document.getElementById('sibs'); sibs.insertBefore(document.createElement('div'), document.getElementById('mark'));
+      setTimeout(function () {
+      t('a child put before a first child changes a structural :has()', h('flagged'), 4);
+      t('a child put between siblings changes a sibling :has()', h('sibflag'), 2);
+      var m = document.createElement('div'); m.innerHTML = '<p class=modal-open>m</p>'; document.body.appendChild(m);
+      var sel = document.createElement('div'); sel.className = 'sel'; document.getElementById('list').appendChild(sel);
+      var c = document.createElement('i'); c.textContent = 'c'; document.getElementById('box').appendChild(c);
+      var img = document.createElement('img'); img.width = 1; img.height = 1; document.getElementById('pics').appendChild(img);
+      setTimeout(function () {
+        t('a :has() of the body matches what was put in', h('page'), 50);
+        t('a :has() of a child matches what was put in', h('after'), 30);
+        t('a box no longer empty loses its sibling style', h('next'), 5);
+        t('a :has() of an element name matches', h('imgflag'), 7);
+        document.body.removeChild(m);
+        document.getElementById('box').removeChild(c);
+        setTimeout(function () {
+          t('taking the match out undoes it', h('page'), 20);
+          t('a box empty again has its sibling style', h('next'), 15);
+          console.log('has-outer-neutral: done');
+        }, 100);
+      }, 100);
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script></body></html>

@@ -1,0 +1,351 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 58130bd..fd0b0d9 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -389,6 +389,59 @@ enum css_has_shape {
+  */
+ uint32_t css_stylesheet_has_shape(const css_stylesheet *sheet);
+ 
++/**
++ * What a :has() left of a combinator can style (VitaSurf): the subjects
++ * of the rules that have one, keyed as css_stylesheet_reach_subjects keys
++ * them -- the id, else a class, else the element name, else an
++ * attribute's name of the subject's compound. When such a :has() may
++ * answer otherwise for an element, the elements under it, and under its
++ * later siblings, with one of these keys are what can take another style;
++ * *any is set when a subject has none of them (".a:has(.b) *"), and
++ * every element there counts. Keys are added to the caller's list, each
++ * once, growing it with realloc; their names belong to the sheet. A
++ * sheet's imports have rules of their own.
++ *
++ * \param sheet  The stylesheet
++ * \param keys   The caller's list, added to
++ * \param n      How many it holds
++ * \param alloc  How many it has room for
++ * \param any    Set when every element counts
++ * \return CSS_OK, or CSS_BADPARM
++ */
++css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc,
++		bool *any);
++
++/**
++ * What a child put into or taken out of an element can change of any
++ * :has() of the sheet (VitaSurf). Each :has() argument is keyed by one
++ * thing an element it matches must have: its id, else a class, else an
++ * attribute's name, else its element name (CSS_DYNAMIC_KEY_ID, _CLASS,
++ * _ATTRIBUTE, _ELEMENT), else a state of the pointer or focus it must be
++ * in (CSS_DYNAMIC_KEY_STATE: hover, active, focus, focus-visible,
++ * focus-within, target), which a child just put in is not, and one
++ * taken out may be. One that looks at siblings or has a structural
++ * pseudo-class is keyed in *beside, as its answer can change for an
++ * element with its key beside which a child is put in or taken out, or
++ * an element with it whose children change; any other in *keys. *any is
++ * set when an argument cannot be keyed or has a selector argument (the
++ * "of S" of :nth-child()). When it is clear, a subtree put into or taken
++ * out of an element changes no :has() answer if it holds no element with
++ * any of the keys, and neither the element nor its children have one of
++ * the *beside keys.
++ *
++ * \param sheet     The stylesheet
++ * \param keys      Set to the keys, owned by the sheet
++ * \param n         Set to how many
++ * \param beside    Set to the keys of arguments that look at siblings
++ *                  or have a structural pseudo-class
++ * \param n_beside  Set to how many
++ * \param any       Set to whether every change counts
++ */
++void css_stylesheet_has_insert_keys(const css_stylesheet *sheet,
++		const css_dynamic_key **keys, uint32_t *n,
++		const css_dynamic_key **beside, uint32_t *n_beside, bool *any);
++
+ /**
+  * Read one of those (VitaSurf).
+  *
+diff --git a/src/select/select.c b/src/select/select.c
+index aaf41db..949f55d 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -1963,6 +1963,15 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
+ 		return error;
+ 	}
+ 
++	/* Data made only to hold a parent's bloom has no style to share
++	 * (VitaSurf): an element sharing with it was given no style at
++	 * all, and composing that crashed, once a :has() restyle had let
++	 * go of the selection data under an element and selected a
++	 * subject, making such data for its parent, and then a sibling of
++	 * that parent */
++	if (node_data->partial.styles[CSS_PSEUDO_ELEMENT_NONE] == NULL)
++		return CSS_OK;
++
+ 	/* An animated node's style is its own (VitaSurf) */
+ 	if (node_data->flags & CSS_NODE_FLAGS_ANIMATED)
+ 		return CSS_OK;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 58c5cf7..3714c83 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -268,7 +268,7 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 		int k;
+ 		uint32_t j;
+ 
+-		for (k = 0; k < 9; k++) {
++		for (k = 0; k < 11; k++) {
+ 			for (j = 0; j < sheet->dynamic_keys[k].n; j++)
+ 				lwc_string_unref(
+ 					sheet->dynamic_keys[k].keys[j].name);
+@@ -1374,6 +1374,24 @@ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+ 	*any = sheet->dynamic_keys[4 + reach].any;
+ }
+ 
++/* exported function documented in libcss/stylesheet.h */
++void css_stylesheet_has_insert_keys(const css_stylesheet *sheet,
++		const css_dynamic_key **keys, uint32_t *n,
++		const css_dynamic_key **beside, uint32_t *n_beside, bool *any)
++{
++	if (sheet == NULL) {
++		*keys = *beside = NULL;
++		*n = *n_beside = 0;
++		*any = true;
++		return;
++	}
++	*keys = sheet->dynamic_keys[9].keys;
++	*n = sheet->dynamic_keys[9].n;
++	*beside = sheet->dynamic_keys[10].keys;
++	*n_beside = sheet->dynamic_keys[10].n;
++	*any = sheet->dynamic_keys[9].any || sheet->dynamic_keys[10].any;
++}
++
+ /* exported function documented in libcss/stylesheet.h */
+ void css_stylesheet_subject_keys(const css_stylesheet *sheet,
+ 		const css_dynamic_key **keys, uint32_t *n, bool *any)
+@@ -2487,6 +2505,128 @@ static void reach_key_add(css_stylesheet *sheet, int set, uint32_t kind,
+ 	dyn_key_index_last(sheet, set);
+ }
+ 
++/*
++ * The pseudo-classes whose answer for an element a child put in or taken
++ * out elsewhere can change: its place among its siblings, or whether it
++ * has children (VitaSurf).
++ */
++static bool has_structural(const char *n)
++{
++	return strcasecmp(n, "empty") == 0 ||
++		strcasecmp(n, "first-child") == 0 ||
++		strcasecmp(n, "last-child") == 0 ||
++		strcasecmp(n, "only-child") == 0 ||
++		strcasecmp(n, "first-of-type") == 0 ||
++		strcasecmp(n, "last-of-type") == 0 ||
++		strcasecmp(n, "only-of-type") == 0 ||
++		strncasecmp(n, "nth-", 4) == 0 ||
++		strcasecmp(n, "has") == 0;
++}
++
++/*
++ * The pseudo-classes of a state the pointer or focus puts an element in,
++ * which an element just put in is not in (VitaSurf).
++ */
++static bool has_state(const char *n)
++{
++	return strcasecmp(n, "hover") == 0 ||
++		strcasecmp(n, "active") == 0 ||
++		strcasecmp(n, "focus") == 0 ||
++		strcasecmp(n, "focus-visible") == 0 ||
++		strcasecmp(n, "focus-within") == 0 ||
++		strcasecmp(n, "target") == 0 ||
++		strcasecmp(n, "target-within") == 0;
++}
++
++/**
++ * Key one :has() argument for css_stylesheet_has_insert_keys (VitaSurf):
++ * by an id, else a class, else an attribute's name, else an element name
++ * that a matching element must have, else a state of the pointer or focus
++ * it must be in (CSS_DYNAMIC_KEY_STATE, ":has(:focus-visible)"). An
++ * argument that looks at siblings
++ * or has a structural pseudo-class is keyed in the second set, as its
++ * answer can change for a child put in beside an element with its key;
++ * one with none of those keys, or with a selector argument, makes every
++ * change count.
++ */
++static void has_insert_key(css_stylesheet *sheet, const css_selector *arg)
++{
++	const css_selector_detail *d = &arg->data, *id = NULL, *cls = NULL,
++			*attr = NULL, *elem = NULL, *state = NULL;
++	int set = 9;
++
++	if (sheet->dynamic_keys[9].any)
++		return;
++	if (d->comb == CSS_COMBINATOR_SIBLING ||
++			d->comb == CSS_COMBINATOR_GENERIC_SIBLING)
++		set = 10;
++	for (;;) {
++		switch (d->type) {
++		case CSS_SELECTOR_ELEMENT:
++			if (!d->negate && d->qname.name != NULL &&
++					!(lwc_string_length(d->qname.name) == 1 &&
++					  lwc_string_data(d->qname.name)[0] ==
++					  '*') && elem == NULL)
++				elem = d;
++			break;
++		case CSS_SELECTOR_CLASS:
++			if (!d->negate && cls == NULL)
++				cls = d;
++			break;
++		case CSS_SELECTOR_ID:
++			if (!d->negate && id == NULL)
++				id = d;
++			break;
++		case CSS_SELECTOR_ATTRIBUTE:
++		case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++		case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++		case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++		case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++			if (!d->negate && attr == NULL)
++				attr = d;
++			break;
++		case CSS_SELECTOR_PSEUDO_CLASS:
++			if (d->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTOR) {
++				sheet->dynamic_keys[9].any = true;
++				return;
++			}
++			if (has_structural(lwc_string_data(d->qname.name)))
++				set = 10;
++			else if (!d->negate && state == NULL &&
++					has_state(lwc_string_data(
++						d->qname.name)))
++				state = d;
++			break;
++		default:
++			break;
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	if (id != NULL)
++		reach_key_add(sheet, set, CSS_DYNAMIC_KEY_ID, id->qname.name);
++	else if (cls != NULL)
++		reach_key_add(sheet, set, CSS_DYNAMIC_KEY_CLASS,
++				cls->qname.name);
++	else if (attr != NULL)
++		reach_key_add(sheet, set, CSS_DYNAMIC_KEY_ATTRIBUTE,
++				attr->qname.name);
++	else if (elem != NULL)
++		reach_key_add(sheet, set, CSS_DYNAMIC_KEY_ELEMENT,
++				elem->qname.name);
++	else if (state != NULL)
++		reach_key_add(sheet, set, CSS_DYNAMIC_KEY_STATE,
++				state->qname.name);
++	else
++		sheet->dynamic_keys[9].any = true;
++	if (sheet->dynamic_keys[10].any)
++		sheet->dynamic_keys[9].any = true;
++}
++
+ /** Key an attribute by its name, as a C string. */
+ static void reach_attr_add(css_stylesheet *sheet, int set, const char *name)
+ {
+@@ -2582,6 +2722,9 @@ static void reach_compound(css_stylesheet *sheet,
+ 
+ 			if (strcasecmp(n, "has") == 0) {
+ 				inner = 4 + CSS_REACH_HAS;
++				for (alt = d->value.selector; alt != NULL;
++						alt = alt->combinator)
++					has_insert_key(sheet, alt);
+ 				/* left of a combinator, its answer reaches
+ 				 * past the element it is asked of */
+ 				if (set >= 0)
+@@ -3137,6 +3280,73 @@ css_error css_stylesheet_reach_subjects(const css_stylesheet *sheet,
+ 	return CSS_OK;
+ }
+ 
++/** Whether a compound has a :has(). */
++static bool ho_compound_has(const css_selector *sel)
++{
++	const css_selector_detail *d = &sel->data;
++
++	for (;;) {
++		if (d->type == CSS_SELECTOR_PSEUDO_CLASS &&
++				d->value_type ==
++				CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
++				strcasecmp(lwc_string_data(d->qname.name),
++					"has") == 0)
++			return true;
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	return false;
++}
++
++/** Walk a list of rules for css_stylesheet_has_outer_subjects; false
++ * once any is set. */
++static bool ho_rules(const css_rule *rule, css_dynamic_key **keys,
++		uint32_t *n, uint32_t *alloc, bool *any)
++{
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_MEDIA) {
++			if (!ho_rules(((const css_rule_media *) rule)->
++					first_child, keys, n, alloc, any))
++				return false;
++			continue;
++		}
++		if (rule->type == CSS_RULE_SELECTOR) {
++			const css_rule_selector *r =
++				(const css_rule_selector *) rule;
++			uint32_t i;
++
++			for (i = 0; i < rule->items; i++) {
++				const css_selector *sel = r->selectors[i];
++				const css_selector *at;
++				bool outer = false;
++
++				for (at = sel->combinator; at != NULL &&
++						!outer; at = at->combinator)
++					outer = ho_compound_has(at);
++				if (!outer || rs_subject(sel, keys, n, alloc))
++					continue;
++				*any = true;
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_stylesheet_has_outer_subjects(const css_stylesheet *sheet,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any)
++{
++	if (sheet == NULL || keys == NULL || n == NULL || alloc == NULL ||
++			any == NULL)
++		return CSS_BADPARM;
++	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
++		return CSS_OK;
++	(void) ho_rules(sheet->rule_list, keys, n, alloc, any);
++	return CSS_OK;
++}
++
+ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
+ 		css_rule *rule, css_selector *selector)
+ {
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 5b41a4f..4ac880b 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -337,8 +337,9 @@ struct css_stylesheet {
+ 		 * open addressing, a power of two or 0 (VitaSurf) */
+ 		uint32_t *slots;
+ 		uint32_t n_slots;
+-	} dynamic_keys[9];	/* 4 to 7: see css_stylesheet_reach_keys;
+-				   8: css_stylesheet_subject_keys */
++	} dynamic_keys[11];	/* 4 to 7: see css_stylesheet_reach_keys;
++				   8: css_stylesheet_subject_keys;
++				   9 and 10: css_stylesheet_has_insert_keys */
+ 	/* why every element counts for css_stylesheet_subject_keys, or
+ 	   NULL; and whether there is an @font-face (VitaSurf) */
+ 	const char *subject_any_why;
