@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<!--
+  Many children put into elements whose children's order a selector
+  reads, in one batch (VitaSurf, box_child_settle): up to 128 are settled
+  in place, and a parent whose selectors read every sibling has all its
+  children restyled once rather than each child's siblings over again.
+  Seventeen or more, each into an element of its own, had had the page
+  built again: Apple's menus. The log
+  must say "put on the page ... without rebuilding it" for the batch, and
+  each line PASS, as the selectors give.
+-->
+<html><head><meta charset="utf-8"><title>Many ordered children</title>
+<style>
+body { margin: 0; }
+li { display: block; height: 2px; width: 10px; margin: 0; }
+#odd li:nth-child(odd) { width: 21px; }
+#sib .mark ~ li { width: 32px; }
+#last li:last-child { width: 43px; }
+.many li:first-child { width: 54px; }
+ul { margin: 0; padding: 0; }
+</style></head>
+<body>
+<ul id="odd"><li id="o0"></li></ul>
+<ul id="sib"><li id="s0"></li><li id="s1"></li></ul>
+<ul id="last"><li id="z0"></li></ul>
+<div id="lists"></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('many-ordered-children: ' + l); }
+function $(id) { return document.getElementById(id); }
+function li(id) { var e = document.createElement('li'); e.id = id; return e; }
+for (var k = 0; k < 18; k++) {
+  var u = document.createElement('ul'); u.className = 'many'; u.id = 'u' + k;
+  u.appendChild(li('u' + k + 'a')); $('lists').appendChild(u);
+}
+addEventListener('load', function () {
+  setTimeout(function () {
+    var i;
+    for (i = 0; i < 18; i++) $('u' + i).insertBefore(li('u' + i + 'n'), $('u' + i + 'a'));
+    for (i = 1; i <= 20; i++) $('odd').insertBefore(li('o' + i), $('o0'));
+    var m = li('sm'); m.className = 'mark';
+    $('sib').insertBefore(m, $('s1'));
+    for (i = 2; i <= 6; i++) $('sib').appendChild(li('s' + i));
+    for (i = 1; i <= 5; i++) $('last').appendChild(li('z' + i));
+    setTimeout(function () {
+      var ws = [];
+      for (i = 1; i <= 20; i++) ws.push($('o' + i).offsetWidth);
+      ok('the odd ones of twenty-one', ws.join(',') + ',' + $('o0').offsetWidth,
+         '21,10,21,10,21,10,21,10,21,10,21,10,21,10,21,10,21,10,21,10,21');
+      ok('before the mark', $('s0').offsetWidth, 10);
+      ok('after the mark', [1, 2, 3, 4, 5, 6].map(function (k) { return $('s' + k).offsetWidth; }).join(','), '32,32,32,32,32,32');
+      ok('the old last child', $('z0').offsetWidth, 10);
+      ok('the new last child', $('z5').offsetWidth, 43);
+      ok('the ones between', $('z1').offsetWidth + ',' + $('z4').offsetWidth, '10,10');
+      var a = [], b = [];
+      for (i = 0; i < 18; i++) { a.push($('u' + i + 'n').offsetWidth); b.push($('u' + i + 'a').offsetWidth); }
+      ok('eighteen lists, each a new first child', a.join(','), '54,54,54,54,54,54,54,54,54,54,54,54,54,54,54,54,54,54');
+      ok('and their old first children', b.join(','), '10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10,10');
+      $('out').textContent = out.join('\n');
+      console.log('many-ordered-children: done');
+    }, 100);
+  }, 50);
+});
+</script>
+</body></html>
