@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<!--
+  Inline-level elements a script puts into an inline, in the middle of a
+  line (VitaSurf, box_show_in_inline): built into that line where they
+  go, after their previous sibling's boxes or after the inline's own,
+  where the block around had been built again, and on a page with
+  counters the whole page: Wikipedia puts a label into each reference's
+  link as it starts. Where text comes before it, or the inline has a
+  ::before, the block around is built as before. Each line must say
+  PASS, as layout gives; the log says "put on the page ... without
+  rebuilding it" for each step.
+-->
+<html><head><meta charset="utf-8"><title>Inline children in place</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; counter-reset: ref; }
+.lbl { display: inline-block; width: 30px; height: 10px; }
+.box { display: inline-block; width: 12px; height: 12px; }
+i { display: inline-block; width: 7px; height: 7px; }
+ol.refs > li { counter-increment: ref; }
+ol.refs > li::before { content: counter(ref) ". "; }
+a.cite::before { content: "[" counter(ref) "]"; }
+a.pre::before { content: "*"; display: inline-block; width: 9px; }
+.hid { position: absolute; top: -9999px; width: 1px; height: 1px; overflow: hidden; }
+</style></head>
+<body>
+<p>see <a id="a" href="#r1">[1]</a> and more text</p>
+<p><b id="b"><i id="i1"></i></b> tail</p>
+<p>x <span id="t">abc</span></p>
+<p><a id="c" class="pre" href="#">[2]</a></p>
+<ol class="refs"><li id="r1">one <a id="back" class="cite" href="#a">^</a></li><li>two</li></ol>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('inline-child-build: ' + l); }
+function $(id) { return document.getElementById(id); }
+function mk(tag, cls, id) { var e = document.createElement(tag); e.className = cls; if (id) e.id = id; return e; }
+addEventListener('load', function () {
+  var aw = $('a').offsetWidth;
+  $('a').insertBefore(mk('span', 'lbl', 'l1'), $('a').firstChild);
+  setTimeout(function () {
+    ok('first in the link', $('l1').offsetLeft, $('a').offsetLeft);
+    ok('the link wider by it', $('a').offsetWidth, aw + 30);
+    var i1 = $('i1');
+    $('b').appendChild(mk('i', '', 'i2'));
+    setTimeout(function () {
+      ok('after its sibling', $('i2').offsetLeft, i1.offsetLeft + i1.offsetWidth);
+      ok('on its line', $('i2').offsetTop, i1.offsetTop);
+      var tw = $('t').offsetWidth;
+      $('t').appendChild(mk('span', 'box', 'k'));
+      setTimeout(function () {
+        ok('after text, built around', $('k').offsetLeft >= $('t').offsetLeft + tw - 1, true);
+        $('c').insertBefore(mk('span', 'box', 'm'), $('c').firstChild);
+        setTimeout(function () {
+          ok('after a ::before', $('m').offsetLeft >= $('c').offsetLeft + 9, true);
+          ok('before the link text', $('m').offsetLeft + 12 <= $('c').offsetLeft + $('c').offsetWidth, true);
+          ok('the counter is as it was', getComputedStyle($('r1'), '::before').content, 'counter(ref) ". "');
+          var bw = $('back').offsetWidth;
+          $('back').insertBefore(mk('span', 'lbl', 'l2'), $('back').firstChild);
+          setTimeout(function () {
+            ok('in a counted list item, after the link\'s ::before', $('l2').offsetLeft > $('back').offsetLeft, true);
+            ok('and before its text', $('l2').offsetLeft + 30 < $('back').offsetLeft + $('back').offsetWidth, true);
+            ok('that link wider by it', $('back').offsetWidth, bw + 30);
+            var bw2 = $('back').offsetWidth;
+            var h = mk('span', 'hid', 'h'); h.textContent = 'Reference ';
+            $('back').insertBefore(h, $('back').firstChild);
+            setTimeout(function () {
+              ok('an absolutely positioned label', $('h').offsetTop < -9000, true);
+              ok('takes no room in the line', $('back').offsetWidth, bw2);
+              $('out').textContent = out.join('\n');
+              console.log('inline-child-build: done');
+            }, 100);
+          }, 100);
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 100);
+});
+</script>
+</body></html>
