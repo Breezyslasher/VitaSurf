@@ -1,0 +1,16 @@
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index 204ac06..1a7668d 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -815,6 +815,11 @@ static void html_process_quiet_descendants(html_content *htmlc,
+ {
+ 	dom_node *n = NULL;
+ 
++	/* no node carries the mark, so none here does (VitaSurf): every
++	 * subtree a script put in or moved had been walked for them */
++	if (!dom_vita_quiet_any()) {
++		return;
++	}
+ 	if (dom_node_get_first_child(root, &n) != DOM_NO_ERR) {
+ 		return;
+ 	}

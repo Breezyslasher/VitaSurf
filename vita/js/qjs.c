@@ -535,6 +535,7 @@ struct jsthread {
 	struct id_entry **id_idx;  /**< getElementById answers, by id */
 	uint32_t id_idx_nb, id_idx_n; /**< buckets (a power of two), entries */
 	uint32_t id_idx_gen;      /**< vita_id_gen the index is exact for */
+	uint32_t id_idx_gain;     /**< vita_id_gain when it was built */
 	/*
 	 * Styles selected for elements without a box, kept while nothing
 	 * that selection reads has changed (VitaSurf); see
@@ -1077,6 +1078,7 @@ static void prof_tail(const char *what)
 /* exported for the page report in vita/input/vita_input.c */
 /* getElementById, for the page report */
 static unsigned int id_calls, id_hits, id_exact, id_builds, id_build_ms;
+static unsigned int id_misses_kept;
 /* every live thread, newest first; see vita_js_scrolled */
 static struct jsthread *all_threads;
 /* image sources scripts set, for the scroll log line */
@@ -1315,10 +1317,12 @@ void vita_js_report_profile(void)
 
 	if (id_calls > 0) {
 		vita_log("getElementById: %u calls, %u answered from the index, "
-			 "%u by it being current, %u walks of the document in "
-			 "%u ms", id_calls, id_hits, id_exact, id_builds,
-			 id_build_ms);
+			 "%u by it being current, %u misses by no id having "
+			 "come since, %u walks of the document in %u ms",
+			 id_calls, id_hits, id_exact, id_misses_kept,
+			 id_builds, id_build_ms);
 		id_calls = id_hits = id_exact = id_builds = id_build_ms = 0;
+		id_misses_kept = 0;
 	}
 	if (jobs_reentered > 0) {
 		vita_log("qjs: promise jobs called back into script from C %u "
@@ -2296,6 +2300,9 @@ static uint32_t vita_gens[2];
  * classes between lookups keeps its id index.
  */
 static uint32_t vita_id_gen;
+/* moved by libdom only when an element with an id may have entered a
+ * tree or an id was set (dom_vita_set_id_gain_generation, VitaSurf) */
+static uint32_t vita_id_gain;
 
 /*
  * The script entries so far (VitaSurf). The tree's counters above move
@@ -2533,8 +2540,17 @@ static bool node_in_page(jsthread *thread, struct dom_node *node)
 /* Whether a subtree is or holds a <slot>; a very big one is taken to. */
 static bool subtree_has_slot(struct dom_node *root)
 {
-	struct dom_node *n = dom_node_ref(root), *next;
+	struct dom_node *n, *next;
 	unsigned count = 0;
+
+	/* none can hold one before a <slot> has been made at all
+	 * (VitaSurf): every child moved or taken out had its subtree
+	 * walked and each element's name compared, a fifth of a remove
+	 * and insert of a subtree natively */
+	if (!dom_vita_slot_made()) {
+		return false;
+	}
+	n = dom_node_ref(root);
 
 	while (n != NULL) {
 		dom_node_type type = DOM_TEXT_NODE;
@@ -7688,6 +7704,7 @@ static void id_index_build(jsthread *thread, struct dom_node *root)
 	}
 	thread->id_idx_built = true;
 	thread->id_idx_gen = vita_id_gen;
+	thread->id_idx_gain = vita_id_gain;
 	id_builds++;
 	id_build_ms += (unsigned int)(now_ms() - t0);
 }
@@ -7756,6 +7773,14 @@ static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 		id_exact++;
 	} else if (e != NULL && id_entry_holds(e, (struct dom_node *)doc)) {
 		id_hits++;
+	} else if (e == NULL && thread->id_idx_built &&
+		   thread->id_idx_gain == vita_id_gain) {
+		/* no element had it, and none with an id has come in nor
+		 * been given one since (VitaSurf): a page asking for one
+		 * that is not there yet walked the document each time,
+		 * 22 walks and 256 ms of nytimes.com's load in build 867's
+		 * log */
+		id_misses_kept++;
 	} else {
 		id_index_build(thread, (struct dom_node *)doc);
 		e = id_index_find(thread, key, h);
@@ -21923,6 +21948,7 @@ void js_initialise(void)
 	/* libdom counts its own changes into the counters the caches are
 	   kept by, the parser's included (VitaSurf) */
 	dom_vita_set_generations(&vita_dom_gen, &vita_tree_gen, &vita_id_gen);
+	dom_vita_set_id_gain_generation(&vita_id_gain);
 #ifdef QJS_VERSION_MAJOR
 	vita_log("qjs: QuickJS engine initialised (content handler %s), "
 		 "quickjs-ng %d.%d.%d%s, %s",

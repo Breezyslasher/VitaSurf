@@ -1,0 +1,173 @@
+diff --git a/include/dom/core/element.h b/include/dom/core/element.h
+index 3c37882..b211483 100644
+--- a/include/dom/core/element.h
++++ b/include/dom/core/element.h
+@@ -379,6 +379,13 @@ void dom_element_vita_quiet(dom_element *element);
+  * up the element's namespace and lowers the name "id" for every test a
+  * selector makes, and handed back a reference to the value.
+  */
++/**
++ * Whether any element named slot has been made, in any document
++ * (VitaSurf): a client looking for slots in what moves need not look
++ * before one has.
++ */
++bool dom_vita_slot_made(void);
++
+ dom_exception dom_element_vita_has_id(dom_element *element,
+ 		lwc_string *name, bool *match);
+ 
+diff --git a/include/dom/core/node.h b/include/dom/core/node.h
+index d464b2d..3b53b4d 100644
+--- a/include/dom/core/node.h
++++ b/include/dom/core/node.h
+@@ -326,6 +326,13 @@ static inline dom_exception dom_node_get_attributes(struct dom_node *node,
+  */
+ bool dom_node_take_quiet(struct dom_node *node);
+ 
++/**
++ * Whether any node carries the quiet mark (VitaSurf): a client collecting
++ * the marks of a subtree put into the document need not walk it while
++ * none does.
++ */
++bool dom_vita_quiet_any(void);
++
+ /**
+  * Walks of the subtree under root, root left out, in tree order
+  * (VitaSurf). The nodes and names they return are borrowed: no reference
+diff --git a/src/core/element.c b/src/core/element.c
+index 5830b61..fbc8677 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -10,6 +10,11 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
++#include <stdbool.h>
++
++/* whether any <slot> element has been made (VitaSurf) */
++static bool vita_slot_made;
+ 
+ #include <libwapcaplet/libwapcaplet.h>
+ 
+@@ -629,6 +634,16 @@ dom_exception _dom_element_initialise(struct dom_document *doc,
+ 	el->id_name = NULL;
+ 	el->schema_type_info = NULL;
+ 
++	/* a <slot>, whatever case or prefix (VitaSurf) */
++	if (!vita_slot_made && name != NULL) {
++		size_t len = dom_string_byte_length(name);
++		const char *d = dom_string_data(name);
++
++		if (len >= 4 && strncasecmp(d + len - 4, "slot", 4) == 0 &&
++				(len == 4 || d[len - 5] == ':'))
++			vita_slot_made = true;
++	}
++
+ 	el->n_classes = 0;
+ 	el->classes = NULL;
+ 	el->shadow_root = NULL;
+@@ -2337,6 +2352,12 @@ dom_exception _dom_element_get_id(struct dom_element *ele, dom_string **id)
+ 
+ 
+ 
++/* exported interface documented in dom/core/element.h */
++bool dom_vita_slot_made(void)
++{
++	return vita_slot_made;
++}
++
+ /* Whether an element has an attribute named id, as the document names
+  * it (VitaSurf) */
+ bool _dom_element_vita_any_id(dom_element *element)
+diff --git a/src/core/node.c b/src/core/node.c
+index a4ac0e5..bb6d8bc 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -38,6 +38,10 @@
+ #include "utils/utils.h"
+ #include "utils/validate.h"
+ #include "events/mutation_event.h"
++#include "events/event_target.h"
++
++/* how many nodes carry the quiet mark (VitaSurf): see dom_vita_quiet_any */
++static unsigned vita_quiet_marks;
+ 
+ static bool _dom_node_permitted_child(const dom_node_internal *parent, 
+ 		const dom_node_internal *child);
+@@ -251,6 +255,10 @@ void _dom_node_finalise(dom_node_internal *node)
+ 	struct dom_node_internal *n = NULL;
+ 
+ 	dom_nodes_live--;
++	if (node->quiet) {
++		node->quiet = false;
++		vita_quiet_marks--;
++	}
+ 	if (node->owner != NULL &&
+ 			node != (dom_node_internal *) node->owner &&
+ 			node->owner->owned_nodes > 0)
+@@ -1219,10 +1227,18 @@ bool dom_node_take_quiet(struct dom_node *node)
+ 	dom_node_internal *n = (dom_node_internal *) node;
+ 	bool was = n->quiet;
+ 
++	if (was)
++		vita_quiet_marks--;
+ 	n->quiet = false;
+ 	return was;
+ }
+ 
++/* exported: see include/dom/core/node.h */
++bool dom_vita_quiet_any(void)
++{
++	return vita_quiet_marks > 0;
++}
++
+ /*
+  * Walks of a subtree that hand out borrowed nodes (VitaSurf). The walk
+  * through the public interface took and dropped a reference at every
+@@ -1263,6 +1279,7 @@ dom_node *dom_node_vita_next_element(dom_node *root, dom_node *after)
+ 
+ /* the client's counters, see dom_vita_set_generations (VitaSurf) */
+ static uint32_t *vita_gen_any, *vita_gen_tree, *vita_gen_id;
++
+ static uint32_t *vita_gen_id_gain;
+ 
+ void dom_vita_set_id_gain_generation(uint32_t *gain)
+@@ -2547,6 +2564,8 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
+ 	if (parent->owner != NULL && parent->owner->quiet_mutations > 0) {
+ 		for (n = first; n != last->next; n = n->next) {
+ 			n->parent = parent;
++			if (!n->quiet)
++				vita_quiet_marks++;
+ 			n->quiet = true;
+ 		}
+ 		return DOM_NO_ERR;
+@@ -3284,13 +3303,24 @@ dom_exception _dom_node_dispatch_node_change_event(dom_document *doc,
+ 		;
+ 	if (target->type == DOM_ELEMENT_NODE)
+ 		return DOM_NO_ERR;
++	/* nothing hears a removal, and only a script's insertion has a
++	 * default action, until a listener is added (VitaSurf): a page
++	 * moving a subtree had every node of it visited and called for */
++	if (change == DOM_MUTATION_REMOVAL && !_dom_vita_listened_removed_doc)
++		return DOM_NO_ERR;
+ 
+ 	target = node->first_child;
+ 	while (target != NULL) {
+-		err = _dom_dispatch_node_change_document_event(doc, target, 
+-				change, success);
+-		if (err != DOM_NO_ERR)
+-			return err;
++		if (_dom_vita_listened_inserted_doc ||
++				change != DOM_MUTATION_ADDITION ||
++				(target->type == DOM_ELEMENT_NODE &&
++				 target->name != NULL &&
++				 dom_string_byte_length(target->name) == 6)) {
++			err = _dom_dispatch_node_change_document_event(doc,
++					target, change, success);
++			if (err != DOM_NO_ERR)
++				return err;
++		}
+ 
+ 		if (target->first_child != NULL) {
+ 			target = target->first_child;

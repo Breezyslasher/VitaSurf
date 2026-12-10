@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>getElementById misses between changes</title></head>
+<body>
+<p>A page of 6,000 elements whose script asks for ids that are not there between changes to the tree, as a loader asking whether its container exists yet does, and logs the time.</p>
+<div id="host"></div>
+<script>
+var host = document.getElementById('host'), i, html = '';
+for (i = 0; i < 1500; i++) html += '<div class="row"><span>a</span><b>b</b><i>c</i></div>';
+host.innerHTML = html;
+var t0 = performance.now(), found = 0;
+for (i = 0; i < 300; i++) {
+  host.appendChild(document.createElement('span'));
+  if (document.getElementById('not-there-' + (i % 7))) found++;
+}
+var t1 = performance.now();
+for (i = 0; i < 300; i++) {
+  var e = document.createElement('em');
+  if (i % 50 === 0) e.id = 'made-' + i;
+  host.appendChild(e);
+  if (document.getElementById('made-' + (i - i % 50))) found++;
+}
+var t2 = performance.now();
+console.log('id-misses: 300 misses after appends in ' + Math.round(t1 - t0) + ' ms, 300 lookups among new ids in ' + Math.round(t2 - t1) + ' ms, found ' + found);
+</script>
+</body></html>
