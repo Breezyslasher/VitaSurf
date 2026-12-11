@@ -996,12 +996,52 @@ static void prof_note_script(const char *st, unsigned int weight)
 	prof_add_script("(no page script on the stack)", 29, weight);
 }
 
+/*
+ * The collector's time since the last sample, in whole slices (VitaSurf).
+ * A collection runs inside an allocation, where no interrupt check comes
+ * round, so its pause was weighted onto whatever line allocated, marked
+ * [after] the binding called last: build 876's log had 1.6 s of the
+ * Guardian's script "after node_get_tag_name" in a two-line test of a
+ * node's name. Such slices are counted as a collection of their own.
+ */
+static JSRuntime *prof_gc_rt;
+static uint64_t prof_gc_ns;
+
+static unsigned int prof_gc_slices(JSContext *ctx)
+{
+	JSRuntime *rt = JS_GetRuntime(ctx);
+	uint32_t runs = 0;
+	uint64_t ns = 0, d;
+
+	JS_GetGCStats(rt, &runs, &ns);
+	if (rt != prof_gc_rt || ns < prof_gc_ns) {
+		prof_gc_rt = rt;
+		prof_gc_ns = ns;
+		return 0;
+	}
+	d = (ns - prof_gc_ns) / ((uint64_t)PROF_INTERVAL_MS * 1000000u);
+	/* the slices counted; what is left of a slice waits for the next */
+	prof_gc_ns += d * (uint64_t)PROF_INTERVAL_MS * 1000000u;
+	return d > 600 ? 600u : (unsigned int)d;
+}
+
 static void prof_sample(JSContext *ctx, unsigned int weight, bool in_c)
 {
 	char *st, key[300], f2[100], code[100];
 	const char *l2;
+	unsigned int gc;
 
 	if (prof_busy) return;
+	gc = prof_gc_slices(ctx);
+	if (gc > 0) {
+		if (gc > weight)
+			gc = weight;
+		prof_samples += gc;
+		prof_add("a garbage collection", gc, NULL);
+		weight -= gc;
+		if (weight == 0)
+			return;
+	}
 	prof_busy = true;
 	st = capture_stack(ctx);
 	prof_busy = false;
