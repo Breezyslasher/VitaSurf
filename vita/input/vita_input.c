@@ -1801,11 +1801,13 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 			vita_log("page: boxes and styles %u ms covered %u "
 				 "elements, %u ms of it selecting their "
 				 "styles and %u ms parsing the style "
-				 "attribute on %u of them",
+				 "attribute on %u of them (%u taken "
+				 "already parsed)",
 				 vitasurf_ms_boxes, vitasurf_box_elements,
 				 vitasurf_ms_select,
 				 vitasurf_ms_inline_style,
-				 vitasurf_inline_styles);
+				 vitasurf_inline_styles,
+				 vitasurf_inline_styles_kept);
 			{
 				extern unsigned int css_select_calls;
 				extern unsigned int css_select_sheets_seen;
