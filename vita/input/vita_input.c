@@ -942,6 +942,8 @@ void vita_input_caret_removed(struct gui_window *gw)
 /* ------------------------------------------------------------------------ */
 /* Page load timing                                                         */
 
+extern void vita_js_profile_before_load(void) __attribute__((weak));
+
 void vita_input_load_started(struct gui_window *gw)
 {
 	/* NetSurf says so again whenever a frame starts loading, and a
@@ -951,6 +953,9 @@ void vita_input_load_started(struct gui_window *gw)
 	if (gw == the_gw && load_started_us == 0) {
 		load_started_us = sceKernelGetProcessTimeWide();
 		vitasurf_profile_reset();
+		if (vita_js_profile_before_load != NULL) {
+			vita_js_profile_before_load();
+		}
 		vita_sitetest_load_started();
 		if (load_url != NULL) {
 			nsurl_unref(load_url);

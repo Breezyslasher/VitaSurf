@@ -1300,6 +1300,32 @@ static void walk_cost_report(void)
 }
 
 void vita_js_report_profile(void);
+void vita_js_profile_before_load(void);
+
+/*
+ * A load begins (VitaSurf): what script ran since the last report was
+ * the page before's, after its own report, and is said to be so, or let
+ * go if it was little, so the new page's profile is its own. It had been
+ * kept until the next report: Stack Overflow's Cloudflare script ran on
+ * for 6.4 s after its page had loaded, in the site test's watch, and
+ * build 881's log put it at 28% of Amazon's script.
+ */
+void vita_js_profile_before_load(void)
+{
+	if (prof_samples >= 5) {
+		vita_log("profile: the page before ran on after its last "
+			 "report, before this load began:");
+		vita_js_report_profile();
+		return;
+	}
+	prof_script_n = 0;
+	prof_n = 0;
+	prof_samples = 0;
+	prof_other = 0;
+	memset(bind_time, 0, sizeof(bind_time));
+	memset(walk_costs, 0, sizeof(walk_costs));
+}
+
 void vita_js_report_profile(void)
 {
 	unsigned int shown;
