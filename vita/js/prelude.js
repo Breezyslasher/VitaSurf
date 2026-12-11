@@ -5059,7 +5059,19 @@ TokenList.prototype._w=function(t){
  else this._own=t;
  for(var i=0;i<Math.max(t.length,this.length||0);i++){
   if(i<t.length)this[i]=t[i];else delete this[i];}
- this.length=t.length;};
+ this.length=t.length;
+ /* what was written is the list the next read would split it into,
+    and the indices are set (VitaSurf): kept as both when the attribute
+    reads back as written, where each change had the next read split
+    the attribute again and set the indices again. t is the caller's
+    own copy, unique and without empty tokens. */
+ var now=this._e?this._e.getAttribute(this._a):null;
+ if(this._e&&this._kt!==undefined&&now===next){
+  this._ks=next;this._kt=t;
+  if(this._v!==undefined)this._v=next;}
+ /* a callback the write ran wrote it again: the indices follow what is
+    there, as a list held across the write reads them */
+ else if(this._e){this._sync();if(this._v!==undefined)this._v=now;}};
 TokenList.prototype.item=function(i){
  var t=this._tok();i=Number(i)||0;return t[i]===undefined?null:t[i];};
 TokenList.prototype.contains=function(c){return this._tok().indexOf(String(c))>=0;};

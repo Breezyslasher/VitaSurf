@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- classList as a header script uses it: on 40 elements of six or
+     seven classes, a toggle that changes the class and reads after it
+     that see the change (contains, the list's own indices), 20,000
+     rounds (VitaSurf: TokenList in prelude.js). Each change made the
+     next read split the attribute again. Reads the time from the log. -->
+<html><head><meta charset=utf-8></head><body>
+<script>
+var els=[];
+for(var i=0;i<40;i++){var d=document.createElement('div');
+ d.className='globalnav-item globalnav-item-'+i+' with-flyout  is-ready nav-'+(i%7)+' theme-dark';
+ document.body.appendChild(d);els.push(d);}
+var t0=performance.now(),n=0,sum=0;
+for(var r=0;r<20000;r++){
+ var e=els[r%40];
+ e.classList.toggle('is-open');
+ if(e.classList.contains('with-flyout'))n++;
+ if(e.classList.contains('is-open'))n++;
+ sum+=e.classList.length;}
+console.log('class-list: toggle and read '+Math.round(performance.now()-t0)+' ms, '+n+' found, '+sum+' tokens');
+t0=performance.now();n=0;
+for(r=0;r<20000;r++){var e=els[r%40];e.classList.add('a','b');e.classList.remove('a');if(e.classList.contains('b'))n++;e.classList.remove('b');}
+console.log('class-list: add and remove '+Math.round(performance.now()-t0)+' ms, '+n+' found, '+els[3].className);
+t0=performance.now();n=0;
+for(r=0;r<100000;r++){if(els[r%40].classList.contains('theme-dark'))n++;}
+console.log('class-list: contains unchanged '+Math.round(performance.now()-t0)+' ms, '+n+' found');
+</script></body></html>
