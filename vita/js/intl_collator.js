@@ -1069,7 +1069,22 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		get: function () {
 			var s = slots(this, 'compare');
 
-			if (!s.bound) {
+			if (!s.bound && N.localeCompare) {
+				/* answered in C where the table holds both
+				 * strings' characters (VitaSurf; intl.c) */
+				var held = [];
+
+				s.bound = N.localeCompare(function (a, b) {
+					var r = compareWith(s, a, b), F;
+
+					if (held.length === 0 &&
+					    (F = s.keys.fast) && F.w !== null) {
+						held[0] = F.buf;
+						held[1] = s.opts.strength | 0;
+					}
+					return r;
+				}, held, 1);
+			} else if (!s.bound) {
 				s.bound = function (a, b) {
 					var F, r;
 
@@ -1110,8 +1125,11 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 	 * collator for it */
 	var plain = null;
 
-	method(String.prototype, 'localeCompare',
-	       function localeCompare(that, locales, options) {
+	/* the default collator's table and strength for the native
+	 * localeCompare, once it has a table (VitaSurf) */
+	var plainHeld = N.localeCompare ? [] : null;
+
+	function localeCompare(that, locales, options) {
 		var c, F, r;
 
 		if (this === null || this === undefined)
@@ -1134,12 +1152,30 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 			if (collate && (F = c.keys.fast) && F.w !== null &&
 			    (r = collate(F.buf, a, b, c.opts.strength)) < 2)
 				return r;
-		} else
-			c = resolve(locales, options, true);
+			r = compareWith(c, a, b);
+			if (plainHeld && plainHeld.length === 0 &&
+			    (F = c.keys.fast) && F.w !== null) {
+				plainHeld[0] = F.buf;
+				plainHeld[1] = c.opts.strength | 0;
+			}
+			return r;
+		}
+		c = resolve(locales, options, true);
 		return compareWith(c, a, b);
-	});
-	Object.defineProperty(String.prototype.localeCompare, 'length',
-			      { value: 1 });
+	}
+
+	/* a plain comparison of two strings is answered in C without
+	 * entering a script function (VitaSurf; intl.c) */
+	if (plainHeld) {
+		var lc = N.localeCompare(localeCompare, plainHeld);
+
+		Object.defineProperty(lc, 'name', { value: 'localeCompare' });
+		method(String.prototype, 'localeCompare', lc);
+	} else {
+		method(String.prototype, 'localeCompare', localeCompare);
+		Object.defineProperty(String.prototype.localeCompare, 'length',
+				      { value: 1 });
+	}
 
 	Intl.Collator = Collator;
 };

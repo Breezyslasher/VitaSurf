@@ -234,30 +234,17 @@ static int collate_level(const uint32_t *t, int level,
  * fill in and ask again. A page sorting with localeCompare had each
  * comparison look both strings' keys up, hashing them whole.
  */
-static JSValue js_collate(JSContext *ctx, JSValueConst this_val, int argc,
-			  JSValueConst *argv)
+static int collate_strings(JSContext *ctx, const uint32_t *t,
+			   JSValueConst a, JSValueConst b, int32_t strength)
 {
 	JSValue ha = JS_UNDEFINED, hb = JS_UNDEFINED;
 	const uint8_t *a8 = NULL, *b8 = NULL;
 	const uint16_t *a16 = NULL, *b16 = NULL;
 	uint32_t la = 0, lb = 0, i, c;
-	const uint32_t *t;
-	uint8_t *buf;
-	size_t size = 0;
-	int32_t strength = 3;
 	int r = 2, level;
 
-	(void) this_val;
-	if (argc < 4)
-		return JS_NewInt32(ctx, 2);
-	buf = JS_GetArrayBuffer(ctx, &size, argv[0]);
-	if (buf == NULL ||
-	    size < (size_t) COLLATE_CHARS * COLLATE_WORDS * sizeof(uint32_t) ||
-	    JS_ToInt32(ctx, &strength, argv[3]) != 0)
-		return JS_NewInt32(ctx, 2);
-	t = (const void *) buf;
-	if (!JS_GetStringChars(ctx, argv[1], &ha, &a8, &a16, &la) ||
-	    !JS_GetStringChars(ctx, argv[2], &hb, &b8, &b16, &lb))
+	if (!JS_GetStringChars(ctx, a, &ha, &a8, &a16, &la) ||
+	    !JS_GetStringChars(ctx, b, &hb, &b8, &b16, &lb))
 		goto out;
 	for (i = 0; i < la + lb; i++) {
 		c = i < la ? collate_char(a8, a16, i) :
@@ -280,13 +267,143 @@ static JSValue js_collate(JSContext *ctx, JSValueConst this_val, int argc,
 out:
 	JS_FreeValue(ctx, ha);
 	JS_FreeValue(ctx, hb);
-	return JS_NewInt32(ctx, r);
+	return r;
+}
+
+/* the table in an ArrayBuffer big enough to hold it, or NULL */
+static const uint32_t *collate_table(JSContext *ctx, JSValueConst v)
+{
+	size_t size = 0;
+	uint8_t *buf;
+
+	if (!JS_IsObject(v))
+		return NULL;
+	buf = JS_GetArrayBuffer(ctx, &size, v);
+	if (buf == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return NULL;
+	}
+	if (size < (size_t) COLLATE_CHARS * COLLATE_WORDS * sizeof(uint32_t))
+		return NULL;
+	return (const void *) buf;
+}
+
+static JSValue js_collate(JSContext *ctx, JSValueConst this_val, int argc,
+			  JSValueConst *argv)
+{
+	const uint32_t *t;
+	int32_t strength = 3;
+
+	(void) this_val;
+	if (argc < 4)
+		return JS_NewInt32(ctx, 2);
+	t = collate_table(ctx, argv[0]);
+	if (t == NULL || JS_ToInt32(ctx, &strength, argv[3]) != 0)
+		return JS_NewInt32(ctx, 2);
+	return JS_NewInt32(ctx, collate_strings(ctx, t, argv[1], argv[2],
+						strength));
+}
+
+/*
+ * String.prototype.localeCompare itself (VitaSurf): this and that made
+ * strings, in the specification's order, and with neither locales nor
+ * options given compared at once by the default collator's table, which
+ * the script side puts in data[1] ([table, strength]) once it has one.
+ * Anything else, or a character the table does not hold yet, goes to the
+ * script's own localeCompare (data[0]) with the strings. A page sorting
+ * with localeCompare had each comparison enter a script function first:
+ * cnn.com's sort was 6 % of its script at its first two lines in build
+ * 882's log. With magic 1 it is a Collator's bound compare instead: its
+ * two arguments made strings, and the fallback called with them.
+ */
+static JSValue js_locale_compare(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv, int magic,
+				 JSValue *data)
+{
+	JSValue a, b, r, args[3];
+	JSValue tv = JS_UNDEFINED, sv = JS_UNDEFINED;
+	const uint32_t *t;
+	int32_t strength;
+	int c;
+
+	if (magic == 1) {
+		a = JS_ToString(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
+		if (JS_IsException(a))
+			return a;
+		b = JS_ToString(ctx, argc > 1 ? argv[1] : JS_UNDEFINED);
+	} else {
+		if (JS_IsNull(this_val) || JS_IsUndefined(this_val))
+			return JS_ThrowTypeError(ctx, "String.prototype."
+						 "localeCompare called on "
+						 "null or undefined");
+		a = JS_ToString(ctx, this_val);
+		if (JS_IsException(a))
+			return a;
+		b = JS_ToString(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
+	}
+	if (JS_IsException(b)) {
+		JS_FreeValue(ctx, a);
+		return b;
+	}
+	if (magic == 1 || ((argc < 2 || JS_IsUndefined(argv[1])) &&
+			   (argc < 3 || JS_IsUndefined(argv[2])))) {
+		tv = JS_GetPropertyUint32(ctx, data[1], 0);
+		sv = JS_GetPropertyUint32(ctx, data[1], 1);
+		if (JS_IsException(tv) || JS_IsException(sv)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		} else if ((t = collate_table(ctx, tv)) != NULL &&
+			   JS_VALUE_GET_TAG(sv) == JS_TAG_INT) {
+			strength = JS_VALUE_GET_INT(sv);
+			c = collate_strings(ctx, t, a, b, strength);
+			if (c < 2) {
+				JS_FreeValue(ctx, tv);
+				JS_FreeValue(ctx, a);
+				JS_FreeValue(ctx, b);
+				return JS_NewInt32(ctx, c);
+			}
+		}
+		JS_FreeValue(ctx, tv);
+		JS_FreeValue(ctx, sv);
+	}
+	if (magic == 1) {
+		args[0] = a;
+		args[1] = b;
+		r = JS_Call(ctx, data[0], JS_UNDEFINED, 2, args);
+	} else {
+		args[0] = b;
+		args[1] = argc > 1 ? argv[1] : JS_UNDEFINED;
+		args[2] = argc > 2 ? argv[2] : JS_UNDEFINED;
+		r = JS_Call(ctx, data[0], a, 3, args);
+	}
+	JS_FreeValue(ctx, a);
+	JS_FreeValue(ctx, b);
+	return r;
+}
+
+/* localeCompare(fallback, holder[, 1]): the native localeCompare above,
+ * or with 1 a Collator's compare */
+static JSValue js_make_locale_compare(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	JSValueConst data[2];
+	int32_t kind = 0;
+
+	(void) this_val;
+	if (argc > 2 && JS_ToInt32(ctx, &kind, argv[2]) != 0)
+		return JS_EXCEPTION;
+	if (argc < 2 || !JS_IsFunction(ctx, argv[0]) || !JS_IsObject(argv[1]))
+		return JS_ThrowTypeError(ctx, "localeCompare: bad arguments");
+	data[0] = argv[0];
+	data[1] = argv[1];
+	return JS_NewCFunctionData(ctx, js_locale_compare, kind == 1 ? 2 : 1,
+				   kind == 1, 2, data);
 }
 
 static const JSCFunctionListEntry intl_funcs[] = {
 	JS_CFUNC_DEF("pak", 1, js_pak),
 	JS_CFUNC_DEF("has", 1, js_pak_has),
 	JS_CFUNC_DEF("collate", 4, js_collate),
+	JS_CFUNC_DEF("localeCompare", 2, js_make_locale_compare),
 };
 
 void vita_intl_register(JSContext *ctx, JSValueConst global)
