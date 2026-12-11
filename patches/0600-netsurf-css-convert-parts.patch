@@ -1,0 +1,118 @@
+diff --git a/content/content.c b/content/content.c
+index e520c07..6508a1f 100644
+--- a/content/content.c
++++ b/content/content.c
+@@ -201,6 +201,19 @@ static void content_convert(struct content *c)
+ 						    : "convert",
+ 				 (unsigned int)self,
+ 				 (unsigned int)(size / 1024), url);
++			/* where a sheet's went: a sheet of 0 to 5 KB took
++			 * 577 to 876 ms in build 872's log, and its parse
++			 * is a few milliseconds (VitaSurf) */
++			if (type == CONTENT_CSS)
++				vita_log("slow convert: of it, %u ms taking an "
++					 "early read's parse, %u ms looking "
++					 "for a shared one, %u ms parsing, %u "
++					 "ms in what its end set off (the "
++					 "parts count what is taken off too)",
++					 vitasurf_css_parts[0],
++					 vitasurf_css_parts[1],
++					 vitasurf_css_parts[2],
++					 vitasurf_css_parts[3]);
+ 		}
+ 		/* Conversion to the READY state will unlock the content */
+ 	} else {
+diff --git a/content/handlers/css/css.c b/content/handlers/css/css.c
+index 43277e0..f45ef27 100644
+--- a/content/handlers/css/css.c
++++ b/content/handlers/css/css.c
+@@ -20,6 +20,7 @@
+ #include <assert.h>
+ #include <libwapcaplet/libwapcaplet.h>
+ #include <dom/dom.h>
++#include <nsutils/time.h>
+ 
+ #include "utils/errors.h"
+ #include "utils/corestrings.h"
+@@ -516,7 +517,10 @@ bool nscss_convert(struct content *c)
+ 	nscss_content *css = (nscss_content *) c;
+ 	css_error error;
+ 	size_t size = 0;
++	uint64_t tp0 = 0, tp1 = 0;
+ 
++	memset(vitasurf_css_parts, 0, sizeof(vitasurf_css_parts));
++	nsu_getmonotonic_ms(&tp0);
+ 	/* a STYLE's text an early style read parsed already (VitaSurf) */
+ 	if (nscss_n_offers > 0) {
+ 		css_stylesheet *taken = nscss_take_offer(c);
+@@ -528,6 +532,9 @@ bool nscss_convert(struct content *c)
+ 		}
+ 	}
+ 
++	nsu_getmonotonic_ms(&tp1);
++	vitasurf_css_parts[0] = (unsigned int) (tp1 - tp0);
++	tp0 = tp1;
+ 	/* the same text parsed already, by another content (VitaSurf) */
+ 	if (!css->data.adopted) {
+ 		const uint8_t *data = content__get_source_data(c, &size);
+@@ -558,6 +565,8 @@ bool nscss_convert(struct content *c)
+ 		vitasurf_css_parsed_kb += (unsigned int) (size / 1024);
+ 	}
+ 
++	nsu_getmonotonic_ms(&tp1);
++	vitasurf_css_parts[1] = (unsigned int) (tp1 - tp0);
+ 	error = nscss_convert_css_data(&css->data);
+ 	if (error != CSS_OK) {
+ 		content_broadcast_error(c, NSERROR_CSS, NULL);
+@@ -593,8 +602,13 @@ static css_error nscss_convert_css_data(struct content_css_data *c)
+ {
+ 	css_error error;
+ 
++	uint64_t tp0 = 0, tp1 = 0;
++
+ 	/* parsed and finished already, without imports (VitaSurf) */
++	nsu_getmonotonic_ms(&tp0);
+ 	error = c->adopted ? CSS_OK : css_stylesheet_data_done(c->sheet);
++	nsu_getmonotonic_ms(&tp1);
++	vitasurf_css_parts[2] = (unsigned int) (tp1 - tp0);
+ 
+ 	/*
+ 	 * A sheet that resolved its custom properties against the root
+@@ -617,7 +631,10 @@ static css_error nscss_convert_css_data(struct content_css_data *c)
+ 		error = nscss_register_imports(c);
+ 	} else if (error == CSS_OK) {
+ 		/* No imports, and no errors, so complete conversion */
++		nsu_getmonotonic_ms(&tp0);
+ 		c->done(c, c->pw);
++		nsu_getmonotonic_ms(&tp1);
++		vitasurf_css_parts[3] = (unsigned int) (tp1 - tp0);
+ 	} else {
+ 		const char *url;
+ 
+diff --git a/utils/utils.c b/utils/utils.c
+index 6155a47..815dd41 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -576,6 +576,10 @@ void regfree(regex_t *preg)
+ /* exported interface documented in utils/utils.h */
+ unsigned int vitasurf_ms_html_parse;
+ unsigned int vitasurf_ms_css;
++/* the parts of the last CSS conversion, for its slow line (VitaSurf):
++   taking an early read's parse, looking for a shared one, the parse, and
++   what its end set off */
++unsigned int vitasurf_css_parts[4];
+ unsigned int vitasurf_css_parsed;
+ unsigned int vitasurf_css_parsed_kb;
+ unsigned int vitasurf_css_reused;
+diff --git a/utils/utils.h b/utils/utils.h
+index cf048cd..e080953 100644
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -131,6 +131,7 @@ bool is_dir(const char *path);
+  */
+ extern unsigned int vitasurf_ms_html_parse;
+ extern unsigned int vitasurf_ms_css;
++extern unsigned int vitasurf_css_parts[4];
+ /**
+  * Style sheets parsed, and their size, and those a page was given
+  * already parsed from the memory cache (VitaSurf).
