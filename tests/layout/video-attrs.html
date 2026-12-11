@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!--
+  Attributes and children of a video, an audio or a track changed after
+  load (VitaSurf): box construction makes ordinary boxes of them and reads
+  none of their attributes, so each is restyled as for any attribute, and
+  a child is built as in any element, where the page had been built again
+  (YouTube's "src on <VIDEO>" in build 885's log). A rule on the attribute
+  still applies. The log must not say "need the layout rebuilt", and each
+  line must say PASS, as the selectors give.
+-->
+<html><head><meta charset="utf-8"><title>Video attributes</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+video, audio { display: inline-block; width: 40px; height: 10px; }
+video[src] { width: 64px; }
+video[poster][controls] { height: 30px; }
+audio[autoplay] { width: 52px; }
+video > p { margin: 0; height: 8px; }
+</style></head>
+<body>
+<p><video id="v"><track id="t" kind="captions"></video><span id="after">y</span></p>
+<p><audio id="a"></audio></p>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('video-attrs: ' + l); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('video before', $('v').offsetWidth, 40);
+    ok('audio before', $('a').offsetWidth, 40);
+    $('v').src = 'movie.mp4';
+    $('v').poster = 'still.png';
+    $('v').controls = true;
+    $('a').autoplay = true;
+    $('t').setAttribute('srclang', 'en');
+    setTimeout(function () {
+      ok('video src', $('v').offsetWidth, 64);
+      ok('video poster and controls', $('v').offsetHeight, 30);
+      ok('what follows moves along', $('after').offsetLeft, $('v').offsetLeft + 64);
+      ok('audio autoplay', $('a').offsetWidth, 52);
+      $('v').removeAttribute('src');
+      $('v').removeAttribute('controls');
+      $('a').autoplay = false;
+      var p = document.createElement('p'); p.id = 'fb'; p.textContent = 'fallback';
+      $('v').appendChild(p);
+      setTimeout(function () {
+        ok('video src taken back', $('v').offsetWidth, 40);
+        ok('video controls taken back', $('v').offsetHeight, 10);
+        ok('audio autoplay taken back', $('a').offsetWidth, 40);
+        ok('the video\'s new child', $('fb').offsetHeight, 8);
+        $('out').textContent = out.join('\n');
+        console.log('video-attrs: done');
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script>
+</body></html>
