@@ -1,0 +1,110 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 830b1e8..36d0c6d 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5700,6 +5700,89 @@ static enum box_restyle restyle_worse(enum box_restyle a, enum box_restyle b)
+ 	return a > b ? a : b;
+ }
+ 
++/** Whether a text node holds only white space, or nothing. */
++static bool text_blank(dom_node *n)
++{
++	dom_string *data = NULL;
++	const char *p;
++	size_t i, len;
++	bool blank = true;
++
++	if (dom_characterdata_get_data(n, &data) != DOM_NO_ERR)
++		return false;
++	if (data == NULL)
++		return true;
++	p = dom_string_data(data);
++	len = dom_string_byte_length(data);
++	for (i = 0; i < len && blank; i++)
++		blank = p[i] == ' ' || p[i] == '\t' || p[i] == '\n' ||
++				p[i] == '\r' || p[i] == '\f';
++	dom_string_unref(data);
++	return blank;
++}
++
++/**
++ * Whether a text of white space alone put into e makes no box (VitaSurf):
++ * box_construct_text drops one when its white space collapses and no
++ * line is open in the block, as there is none at its start or after a
++ * block-level sibling. Such a text put into nytimes.com's body had the
++ * page built again, 3.6 s on the Vita in build 874's log, for nothing.
++ * :empty, which counts it, is ruled out by the caller.
++ */
++static bool text_child_quiet(dom_node *e, dom_node *child)
++{
++	struct box *eb = box_for_node(e);
++	dom_node *sib = NULL, *prev;
++	enum css_white_space_e ws;
++	bool quiet = false;
++
++	if (eb == NULL || eb->type != BOX_BLOCK || eb->style == NULL ||
++			(eb->flags & DISPLAY_CONTENTS) != 0)
++		return false;
++	ws = css_computed_white_space(eb->style);
++	if (ws != CSS_WHITE_SPACE_NORMAL && ws != CSS_WHITE_SPACE_NOWRAP)
++		return false;
++	if (!text_blank(child))
++		return false;
++	if (dom_node_get_previous_sibling(child, &sib) != DOM_NO_ERR)
++		return false;
++	if (sib == NULL)
++		return true;	/* at the start, where no line is open */
++	while (sib != NULL) {
++		dom_node_type type;
++		struct box *b;
++
++		if (dom_node_get_node_type(sib, &type) != DOM_NO_ERR)
++			break;
++		if (type == DOM_COMMENT_NODE ||
++				type == DOM_PROCESSING_INSTRUCTION_NODE ||
++				(type == DOM_TEXT_NODE && text_blank(sib))) {
++			/* nothing, or white space dropped as this one is */
++			prev = NULL;
++			if (dom_node_get_previous_sibling(sib, &prev) !=
++					DOM_NO_ERR) {
++				break;
++			}
++			dom_node_unref(sib);
++			sib = prev;
++			if (sib == NULL)
++				quiet = true;
++			continue;
++		}
++		if (type != DOM_ELEMENT_NODE)
++			break;
++		b = box_for_node(sib);
++		quiet = b != NULL && b->parent == eb &&
++				(b->flags & DISPLAY_CONTENTS) == 0 &&
++				(b->type == BOX_BLOCK || b->type == BOX_TABLE ||
++				 b->type == BOX_FLEX);
++		break;
++	}
++	if (sib != NULL)
++		dom_node_unref(sib);
++	return quiet;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ bool box_child_quiet(html_content *c, dom_node *e, dom_node *child)
+ {
+@@ -5719,6 +5802,15 @@ bool box_child_quiet(html_content *c, dom_node *e, dom_node *child)
+ 		return true;
+ 	if (nscss_children_ordered(e))
+ 		return false;
++	if (type == DOM_TEXT_NODE) {
++		/* put in, white space alone, where it makes no box */
++		if (dom_node_get_parent_node(child, &parent) != DOM_NO_ERR)
++			return false;
++		in = parent == e;
++		if (parent != NULL)
++			dom_node_unref(parent);
++		return in && text_child_quiet(e, child);
++	}
+ 	if (type != DOM_ELEMENT_NODE)
+ 		return false;
+ 

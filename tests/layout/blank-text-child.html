@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- A text of white space alone put into a block, where its white space
+     collapses and no line is open (at the block's start, or after a
+     block-level sibling), makes no box, so it builds nothing
+     (text_child_quiet in box_construct.c, VitaSurf): such a text put into
+     nytimes.com's body had the page built again, 3.6 s on the Vita in
+     build 874's log. Expected: every line PASS, and the log's batch for
+     the first two texts put on the page without rebuilding it. A text
+     where white space is kept, one after an inline, one that is not
+     blank and one that :empty counts still change the page. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.blk { height: 7px }
+pre { margin: 0; font: 16px/20px monospace }
+.e { min-height: 10px }
+.e:empty { display: none }
+</style></head><body>
+<div id=a class=blk></div>
+<pre id=pre><div class=blk></div></pre>
+<div id=line><span id=s>ab</span></div>
+<div id=e class=e></div>
+<div id=end style="height:3px"></div>
+<script>
+function t(label, got, want) { console.log('blank-text-child: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var end = document.getElementById('end');
+addEventListener('load', function () { setTimeout(function () {
+  var y0 = end.offsetTop, pre = document.getElementById('pre');
+  var preH = pre.offsetHeight, line = document.getElementById('line');
+  var lineW = line.offsetHeight;
+  document.body.insertBefore(document.createTextNode('\n  \t'), document.getElementById('pre'));
+  document.body.insertBefore(document.createTextNode(' '), document.body.firstChild);
+  setTimeout(function () {
+    t('white space after a block adds nothing', end.offsetTop, y0);
+    t('the block keeps its place', document.getElementById('a').offsetTop, 0);
+    pre.appendChild(document.createTextNode('\n\n'));
+    setTimeout(function () {
+      t('white space kept in pre makes lines', pre.offsetHeight > preH, true);
+      var y1 = end.offsetTop;
+      document.getElementById('e').appendChild(document.createTextNode(' '));
+      setTimeout(function () {
+        t(':empty counts white space', document.getElementById('e').offsetHeight, 10);
+        t('and what follows moves', end.offsetTop, y1 + 10);
+        var y2 = end.offsetTop;
+        document.body.insertBefore(document.createTextNode('words'), end);
+        setTimeout(function () {
+          t('text that is not blank makes a line', end.offsetTop, y2 + 20);
+          console.log('blank-text-child: done');
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

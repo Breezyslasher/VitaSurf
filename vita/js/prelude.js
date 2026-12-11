@@ -6561,18 +6561,25 @@ function splitDecls(t){
  * theme colours after it, the dark backgrounds among them, were lost.
  * So what is open is closed. A closing bracket with nothing open makes
  * the value invalid, and null is returned, as a browser drops it. */
+/* It jumps between the characters that matter, and a value with none of
+ * them is what it was (VitaSurf): it had read every character, twice for
+ * each property set, and the Guardian's advertising script setting
+ * styles was a fifth of its script in build 874's log. */
+var CV_ANY=/[()[\]{}"'\\]/,CV_RE=/[()[\]{}"'\\]/g;
 function closeValue(v){
- var stack=[],q='',i,c,k;
- for(i=0;i<v.length;i++){
-  c=v.charAt(i);
-  if(q){if(c==='\\')i++;else if(c===q)q='';continue;}
+ if(!CV_ANY.test(v))return v;
+ var stack=[],q='',re=CV_RE,m,c,k;
+ re.lastIndex=0;
+ while((m=re.exec(v))){
+  c=m[0];
+  if(c==='\\'){re.lastIndex++;continue;}
+  if(q){if(c===q)q='';continue;}
   if(c==='"'||c==="'")q=c;
-  else if(c==='\\')i++;
   else if(c==='(')stack.push(')');
   else if(c==='[')stack.push(']');
   else if(c==='{')stack.push('}');
-  else if(c===')'||c===']'||c==='}'){
-   if(!stack.length||stack[stack.length-1]!==c)return null;
+  else{
+   if(!stack.length||stack[stack.length-1]!==c){re.lastIndex=0;return null;}
    stack.pop();}}
  if(!q&&!stack.length)return v;
  if(q)v+=q;
@@ -6625,8 +6632,9 @@ CSSStyleDeclaration.prototype.getPropertyPriority=function(n){
 CSSStyleDeclaration.prototype.setProperty=function(n,v,pr){
  n=cssName(n);
  if(v===''||v===null||v===undefined)return this.removeProperty(n);
- var d=[n,String(v),pr||''];
- if(closeValue(d[1])===null)return;
+ var d=[n,String(v),pr||''],cv=closeValue(d[1]);
+ if(cv===null)return;
+ d[3]=n+': '+cv+(d[2]?' !'+d[2]:'')+';';
  if(!this._e){
   var own=this._d(),i;
   for(i=0;i<own.length;i++)if(own[i][0]===n){own[i]=d;return;}
