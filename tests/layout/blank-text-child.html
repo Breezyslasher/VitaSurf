@@ -7,7 +7,10 @@
      build 874's log. Expected: every line PASS, and the log's batch for
      the first two texts put on the page without rebuilding it. A text
      where white space is kept, one after an inline, one that is not
-     blank and one that :empty counts still change the page. -->
+     blank and one that :empty counts still change the page. A text
+     after an element that is not displayed (a script, a hidden block)
+     put after a block builds nothing either, as the last batch shows
+     (build 878's log: nytimes.com's page built again, 3.4 s). -->
 <html><head><meta charset=utf-8><style>
 body { margin: 0; font: 16px/20px sans-serif }
 .blk { height: 7px }
@@ -44,7 +47,20 @@ addEventListener('load', function () { setTimeout(function () {
         document.body.insertBefore(document.createTextNode('words'), end);
         setTimeout(function () {
           t('text that is not blank makes a line', end.offsetTop, y2 + 20);
-          console.log('blank-text-child: done');
+          var a = document.getElementById('a'), y3 = end.offsetTop;
+          var sc = document.createElement('script'), hd = document.createElement('div');
+          sc.type = 'text/plain'; hd.hidden = true; hd.textContent = 'hidden';
+          document.body.insertBefore(sc, a.nextSibling);
+          document.body.insertBefore(hd, sc.nextSibling);
+          setTimeout(function () {
+            t('a script and a hidden block add nothing', end.offsetTop, y3);
+            document.body.insertBefore(document.createTextNode('\n'), hd.nextSibling);
+            setTimeout(function () {
+              t('white space after them adds nothing', end.offsetTop, y3);
+              t('nor moves what follows the block', document.getElementById('pre').offsetTop, a.offsetTop + 7);
+              console.log('blank-text-child: done');
+            }, 100);
+          }, 100);
         }, 100);
       }, 100);
     }, 100);

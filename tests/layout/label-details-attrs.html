@@ -1,8 +1,9 @@
 <!DOCTYPE html>
 <!--
-  Attributes of a label, legend, summary, details or dialog changed after
-  load (VitaSurf): box construction reads none of them (a label's for and
-  a summary are read by the prelude when they are activated), so each is
+  Attributes of a label, legend, summary, details, dialog or meta changed
+  after load (VitaSurf): box construction reads none of them (a label's
+  for and a summary are read by the prelude when they are activated, a
+  meta's http-equiv as it is inserted), so each is
   restyled as for any attribute, where the page had been built again
   (Wikipedia's "for on <LABEL>", after 2093 ms of restyling on the Vita).
   A rule on the attribute still applies, and a dialog given open is shown
@@ -10,7 +11,7 @@
   say "need the layout rebuilt", and each line must say PASS, as the
   selectors give.
 -->
-<html><head><meta charset="utf-8"><title>Label and details attributes</title>
+<html><head><meta charset="utf-8"><meta id="m" name="x" content="y"><title>Label and details attributes</title>
 <style>
 body { margin: 0; font: 16px/20px sans-serif; }
 label, legend, summary { display: inline-block; width: 30px; height: 10px; }
@@ -46,6 +47,7 @@ addEventListener('load', function () {
     $('s').title = 'open it';
     $('d').open = true;
     $('dlg').setAttribute('open', '');
+    $('m').httpEquiv = 'x-ua-compatible';
     setTimeout(function () {
       ok('label for', $('l').offsetWidth, 50);
       ok('what follows moves along', $('after').offsetLeft, $('l').offsetLeft + 50);
@@ -58,6 +60,7 @@ addEventListener('load', function () {
       $('s').removeAttribute('title');
       $('d').open = false;
       $('dlg').removeAttribute('open');
+      $('m').removeAttribute('http-equiv');
       setTimeout(function () {
         ok('label taken back', $('l').offsetWidth, 30);
         ok('legend taken back', $('lg').offsetWidth, 30);
