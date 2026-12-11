@@ -1,0 +1,59 @@
+diff --git a/quickjs.c b/quickjs.c
+index 5b551b8..f82bf14 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -5337,6 +5337,38 @@ static JSValue js_linearize_string_rope(JSContext *ctx, JSValueConst rope)
+     return JS_EXCEPTION;
+ }
+ 
++/* VitaSurf: a string's characters for a native that reads them, eight or
++   sixteen bits wide; a rope is made flat into *hold, which the caller
++   frees (JS_UNDEFINED otherwise). false for a value that is no string. */
++bool JS_GetStringChars(JSContext *ctx, JSValueConst val, JSValue *hold,
++                       const uint8_t **p8, const uint16_t **p16,
++                       uint32_t *len)
++{
++    JSString *p;
++
++    *hold = JS_UNDEFINED;
++    *p8 = NULL;
++    *p16 = NULL;
++    *len = 0;
++    if (JS_VALUE_GET_TAG(val) == JS_TAG_STRING_ROPE) {
++        *hold = js_linearize_string_rope(ctx, val);
++        if (JS_IsException(*hold)) {
++            *hold = JS_UNDEFINED;
++            return false;
++        }
++        val = *hold;
++    }
++    if (JS_VALUE_GET_TAG(val) != JS_TAG_STRING)
++        return false;
++    p = JS_VALUE_GET_STRING(val);
++    *len = p->len;
++    if (p->is_wide_char)
++        *p16 = str16(p);
++    else
++        *p8 = str8(p);
++    return true;
++}
++
+ /* flat string concatenation - used by rope when concatenating short strings */
+ static JSValue JS_ConcatString2(JSContext *ctx, JSValue op1, JSValue op2);
+ 
+diff --git a/quickjs.h b/quickjs.h
+index a7da840..9105f0b 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -923,6 +923,11 @@ JS_EXTERN void JS_FreeCString(JSContext *ctx, const char *ptr);
+ JS_EXTERN void JS_FreeCStringRT(JSRuntime *rt, const char *ptr);
+ JS_EXTERN void JS_FreeCStringUTF16(JSContext *ctx, const uint16_t *ptr);
+ JS_EXTERN void JS_FreeCStringRT_UTF16(JSRuntime *rt, const uint16_t *ptr);
++/* VitaSurf: a string's characters, eight or sixteen bits wide, without a
++   copy; a rope is made flat into *hold, which the caller frees */
++JS_EXTERN bool JS_GetStringChars(JSContext *ctx, JSValueConst val,
++                                 JSValue *hold, const uint8_t **p8,
++                                 const uint16_t **p16, uint32_t *len);
+ 
+ JS_EXTERN JSValue JS_NewObjectProtoClass(JSContext *ctx, JSValueConst proto,
+                                          JSClassID class_id);

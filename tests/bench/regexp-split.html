@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Splitting on a regular expression</title></head>
+<body>
+<p>Splits strings on regular expressions as pages do with class names, attribute lists and text, long ones and many short ones, and logs the time and a checksum of the pieces.</p>
+<script>
+var long = '', i, short = [];
+for (i = 0; i < 4000; i++) long += 'word' + i + (i % 5 ? ' ' : ',  \n');
+for (i = 0; i < 200; i++) short.push('btn btn-primary  item-' + i + ' is-active');
+function sum(a) { var h = a.length; for (var k = 0; k < a.length; k++) h = (Math.imul(h, 31) + (a[k] === undefined ? 7 : a[k].length)) | 0; return h; }
+var t0 = performance.now(), h = 0, k;
+for (k = 0; k < 40; k++) h = (h + sum(long.split(/\s+/))) | 0;
+for (k = 0; k < 40; k++) h = (h + sum(long.split(/\s*(,)\s*/))) | 0;
+var t1 = performance.now();
+for (k = 0; k < 100; k++) for (i = 0; i < short.length; i++) h = (h + sum(short[i].split(/\s+/))) | 0;
+var t2 = performance.now();
+console.log('regexp-split: long strings ' + Math.round(t1 - t0) + ' ms, 20000 short ones ' + Math.round(t2 - t1) + ' ms, checksum ' + h);
+</script>
+</body></html>

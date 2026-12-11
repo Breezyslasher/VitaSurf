@@ -175,9 +175,118 @@ static JSValue js_pak(JSContext *ctx, JSValueConst this_val, int argc,
 	return r;
 }
 
+/* the characters a collation table covers, and the words each has: its
+ * state (0 not looked at yet, 1 fit, 2 not) with its primary's second
+ * part above, its primary's first part, its secondary, its tertiary */
+#define COLLATE_CHARS 0x3000
+#define COLLATE_WORDS 4
+
+static uint32_t collate_char(const uint8_t *s8, const uint16_t *s16,
+			     uint32_t i)
+{
+	return s8 != NULL ? s8[i] : s16[i];
+}
+
+/* one level of two strings, by the table: the first weight that differs,
+ * else the one with fewer; weights of 0 are not at that level */
+static int collate_level(const uint32_t *t, int level,
+			 const uint8_t *a8, const uint16_t *a16, uint32_t la,
+			 const uint8_t *b8, const uint16_t *b16, uint32_t lb)
+{
+	uint32_t i = 0, j = 0;
+	uint64_t x = 0, y = 0;
+
+	for (;;) {
+		while (i < la) {
+			const uint32_t *w = t + collate_char(a8, a16, i) *
+				COLLATE_WORDS;
+
+			x = level == 1 ? ((uint64_t) w[1] << 16) | (w[0] >> 16) :
+				w[level];
+			if (x != 0)
+				break;
+			i++;
+		}
+		while (j < lb) {
+			const uint32_t *w = t + collate_char(b8, b16, j) *
+				COLLATE_WORDS;
+
+			y = level == 1 ? ((uint64_t) w[1] << 16) | (w[0] >> 16) :
+				w[level];
+			if (y != 0)
+				break;
+			j++;
+		}
+		if (i >= la || j >= lb)
+			return i < la ? 1 : j < lb ? -1 : 0;
+		if (x != y)
+			return x < y ? -1 : 1;
+		i++;
+		j++;
+	}
+}
+
+/*
+ * collate(table, a, b, strength): a and b compared by a table of each
+ * character's weights (VitaSurf), as their sort keys would compare: -1, 0
+ * or 1; 2 where a character is outside the table or does not fit it;
+ * 16 + c where character c has not been looked at yet, for the caller to
+ * fill in and ask again. A page sorting with localeCompare had each
+ * comparison look both strings' keys up, hashing them whole.
+ */
+static JSValue js_collate(JSContext *ctx, JSValueConst this_val, int argc,
+			  JSValueConst *argv)
+{
+	JSValue ha = JS_UNDEFINED, hb = JS_UNDEFINED;
+	const uint8_t *a8 = NULL, *b8 = NULL;
+	const uint16_t *a16 = NULL, *b16 = NULL;
+	uint32_t la = 0, lb = 0, i, c;
+	const uint32_t *t;
+	uint8_t *buf;
+	size_t size = 0;
+	int32_t strength = 3;
+	int r = 2, level;
+
+	(void) this_val;
+	if (argc < 4)
+		return JS_NewInt32(ctx, 2);
+	buf = JS_GetArrayBuffer(ctx, &size, argv[0]);
+	if (buf == NULL ||
+	    size < (size_t) COLLATE_CHARS * COLLATE_WORDS * sizeof(uint32_t) ||
+	    JS_ToInt32(ctx, &strength, argv[3]) != 0)
+		return JS_NewInt32(ctx, 2);
+	t = (const void *) buf;
+	if (!JS_GetStringChars(ctx, argv[1], &ha, &a8, &a16, &la) ||
+	    !JS_GetStringChars(ctx, argv[2], &hb, &b8, &b16, &lb))
+		goto out;
+	for (i = 0; i < la + lb; i++) {
+		c = i < la ? collate_char(a8, a16, i) :
+			collate_char(b8, b16, i - la);
+		if (c >= COLLATE_CHARS)
+			goto out;
+		switch (t[c * COLLATE_WORDS] & 0xffff) {
+		case 0:
+			r = 16 + (int) c;
+			goto out;
+		case 1:
+			break;
+		default:
+			goto out;
+		}
+	}
+	r = 0;
+	for (level = 1; level <= strength && level <= 3 && r == 0; level++)
+		r = collate_level(t, level, a8, a16, la, b8, b16, lb);
+out:
+	JS_FreeValue(ctx, ha);
+	JS_FreeValue(ctx, hb);
+	return JS_NewInt32(ctx, r);
+}
+
 static const JSCFunctionListEntry intl_funcs[] = {
 	JS_CFUNC_DEF("pak", 1, js_pak),
 	JS_CFUNC_DEF("has", 1, js_pak_has),
+	JS_CFUNC_DEF("collate", 4, js_collate),
 };
 
 void vita_intl_register(JSContext *ctx, JSValueConst global)

@@ -898,7 +898,8 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		if (o.shifted || o.backwards || o.order || o.caseLevel)
 			return null;
 		F = { ok: new Uint8Array(128), l1: [], l2: [], l3: [],
-		      two: o.strength >= 2, three: o.strength >= 3 };
+		      two: o.strength >= 2, three: o.strength >= 3,
+		      buf: null, w: null };
 		for (cp = 0; cp < 128; cp++) {
 			F.l1.push('');
 			F.l2.push('');
@@ -951,13 +952,109 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 			(F.three ? '\u0001' + k3 : '');
 	}
 
+	/* the characters the native compare's table covers (COLLATE_CHARS
+	 * in intl.c), and whether a character can never be one that fits */
+	var WIDE = 0x3000;
+
+	function neverFits(c) {
+		var ch;
+
+		if (c >= WIDE || core.ccc(c) !== 0)
+			return true;
+		ch = String.fromCharCode(c);
+		return ch.normalize('NFD') !== ch;
+	}
+
+	/* whether no contraction or prefix of a list can match in text whose
+	 * characters all fit: each holds one that never does */
+	function unmatchedWide(list) {
+		var j, k, t;
+
+		if (!list)
+			return true;
+		for (j = 0; j < list.length; j++) {
+			t = list[j][0];
+			for (k = 0; k < t.length && !neverFits(t.charCodeAt(k));
+			     k++)
+				;
+			if (k === t.length)
+				return false;
+		}
+		return true;
+	}
+
+	/*
+	 * A character's weights for the native compare (VitaSurf): it fits
+	 * when it is its own NFD, has no combining class, has one element and
+	 * no contraction or prefix that text of fitting characters could
+	 * match, and no digit value under numeric, and each level's part of
+	 * its key begins above the separator, so that the levels compared
+	 * one at a time order as the keys do.
+	 */
+	function fastFill(s, F, c) {
+		var at = c * 4, w = F.w, e, f, ok = false, i;
+
+		if (!neverFits(c)) {
+			e = core.lookup(s.tail, c);
+			if (unmatchedWide(e.x) && unmatchedWide(e.c) &&
+			    !(s.numeric && e.d >= 0) && e.s && e.s.length === 3) {
+				f = core.levels(e.s, s.opts);
+				ok = (f[0].length === 0 || f[0].length === 3) &&
+					(f[1].length === 0 || f[1].length === 2) &&
+					(f[3].length === 0 || f[3].length === 2);
+				for (i = 0; ok && i < 4; i += i === 1 ? 2 : 1) {
+					if (f[i].length && f[i].charCodeAt(0) < 2)
+						ok = false;
+				}
+			}
+		}
+		if (!ok) {
+			w[at] = 2;
+			return;
+		}
+		w[at] = 1 | (f[0].length ? f[0].charCodeAt(2) * 65536 : 0);
+		w[at + 1] = f[0].length ?
+			(f[0].charCodeAt(0) * 65536 + f[0].charCodeAt(1)) : 0;
+		w[at + 2] = f[1].length ?
+			(f[1].charCodeAt(0) * 65536 + f[1].charCodeAt(1)) : 0;
+		w[at + 3] = f[3].length ?
+			(f[3].charCodeAt(0) * 65536 + f[3].charCodeAt(1)) : 0;
+	}
+
+	/* -1, 0 or 1 from the native compare, or 2 where it does not apply */
+	function fastCompare(s, F, a, b) {
+		var r;
+
+		if (F.w === null) {
+			F.buf = new ArrayBuffer(WIDE * 16);
+			F.w = new Uint32Array(F.buf);
+		}
+		for (;;) {
+			r = collate(F.buf, a, b, s.opts.strength);
+			if (r < 16)
+				return r;
+			fastFill(s, F, r - 16);
+		}
+	}
+
+	var collate = N.collate;
+
 	function compareWith(s, a, b) {
-		var x, y;
+		var x, y, F;
 
 		a = String(a);
 		b = String(b);
 		if (a === b)
 			return 0;
+		/* both strings compared by their characters' weights, with
+		 * no key made or looked up (VitaSurf) */
+		if (collate) {
+			F = s.keys.fast;
+			if (F === undefined)
+				F = fastTable(s);
+			if (F !== null && (x = fastCompare(s, F, a, b)) !== 2)
+				return x;
+		}
 		x = sortKey(s, a);
 		y = sortKey(s, b);
 		return x < y ? -1 : x > y ? 1 : 0;
@@ -1002,7 +1099,7 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 	var plain = null;
 
 	method(String.prototype, 'localeCompare',
-	       function localeCompare(that) {
+	       function localeCompare(that, locales, options) {
 		var c;
 
 		if (this === null || this === undefined)
@@ -1012,13 +1109,17 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 
 		/* the Collator the specification makes for each call is
 		 * not seen, so only its settings are made (VitaSurf); after
-		 * both strings, as ECMA-402 orders it */
-		if (arguments[1] === undefined && arguments[2] === undefined)
+		 * both strings, as ECMA-402 orders it. Its arguments are
+		 * named, where reading them through `arguments` made an
+		 * arguments object at every comparison */
+		if (locales === undefined && options === undefined)
 			c = plain || (plain = resolve(undefined, undefined));
 		else
-			c = resolve(arguments[1], arguments[2], true);
+			c = resolve(locales, options, true);
 		return compareWith(c, a, b);
 	});
+	Object.defineProperty(String.prototype.localeCompare, 'length',
+			      { value: 1 });
 
 	Intl.Collator = Collator;
 };
