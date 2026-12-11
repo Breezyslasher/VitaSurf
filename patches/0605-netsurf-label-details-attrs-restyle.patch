@@ -1,0 +1,28 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 94722d7..7b3a516 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6544,14 +6544,19 @@ static bool html_box_shows_attr(const struct box *box, dom_string *name)
+  * Elements box construction reads attributes of besides class, style, id
+  * and title: links, images, form controls, frames, tables, lists. On
+  * these only the attributes in html_attr_any count as restyling alone.
++ * A label, legend, summary, details or dialog is not one (VitaSurf): no
++ * box code reads their attributes (a label's for and a summary are the
++ * prelude's when activated, a dialog's open is the user agent's sheet),
++ * and Wikipedia's page was built again for a for on a label, after
++ * 2093 ms of restyling on the Vita in build 878's log.
+  */
+ static const char *const html_attr_special_tags[] = {
+ 	"A", "AREA", "AUDIO", "BASE", "BODY", "BUTTON", "CANVAS", "COL",
+-	"COLGROUP", "DETAILS", "DIALOG", "EMBED", "FIELDSET", "FORM",
+-	"FRAME", "FRAMESET", "HTML", "IFRAME", "IMG", "INPUT", "LABEL",
+-	"LEGEND", "LI", "LINK", "MAP", "META", "METER", "OBJECT", "OL",
++	"COLGROUP", "EMBED", "FIELDSET", "FORM",
++	"FRAME", "FRAMESET", "HTML", "IFRAME", "IMG", "INPUT",
++	"LI", "LINK", "MAP", "META", "METER", "OBJECT", "OL",
+ 	"OPTGROUP", "OPTION", "PARAM", "PICTURE", "PROGRESS", "SCRIPT",
+-	"SELECT", "SLOT", "SOURCE", "STYLE", "SUMMARY", "TABLE", "TBODY",
++	"SELECT", "SLOT", "SOURCE", "STYLE", "TABLE", "TBODY",
+ 	"TD", "TEXTAREA", "TFOOT", "TH", "THEAD", "TR", "TRACK", "UL",
+ 	"VIDEO", "NOSCRIPT", "PRE", "TEMPLATE", "SVG",
+ };

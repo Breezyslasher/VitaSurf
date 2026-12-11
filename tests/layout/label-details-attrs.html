@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<!--
+  Attributes of a label, legend, summary, details or dialog changed after
+  load (VitaSurf): box construction reads none of them (a label's for and
+  a summary are read by the prelude when they are activated), so each is
+  restyled as for any attribute, where the page had been built again
+  (Wikipedia's "for on <LABEL>", after 2093 ms of restyling on the Vita).
+  A rule on the attribute still applies, and a dialog given open is shown
+  and taken back is hidden, by the user agent's sheet. The log must not
+  say "need the layout rebuilt", and each line must say PASS, as the
+  selectors give.
+-->
+<html><head><meta charset="utf-8"><title>Label and details attributes</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+label, legend, summary { display: inline-block; width: 30px; height: 10px; }
+label[for=f2] { width: 50px; }
+legend[data-x], legend[align=right] { width: 44px; }
+summary[title] { width: 36px; }
+details { display: block; }
+details > p { margin: 0; height: 10px; }
+details[open] > p { height: 24px; }
+dialog { width: 70px; height: 12px; }
+dialog[open] { display: block; }
+</style></head>
+<body>
+<p><label id="l" for="f1">l</label><span id="after">y</span></p>
+<input id="f1"><input id="f2">
+<fieldset><legend id="lg">g</legend></fieldset>
+<details id="d"><summary id="s">s</summary><p id="dp">p</p></details>
+<dialog id="dlg">dialog</dialog>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('label-details-attrs: ' + l); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('label before', $('l').offsetWidth, 30);
+    ok('legend before', $('lg').offsetWidth, 30);
+    ok('summary before', $('s').offsetWidth, 30);
+    ok('details closed', $('dp').offsetHeight, 10);
+    ok('dialog hidden', $('dlg').offsetWidth, 0);
+    $('l').htmlFor = 'f2';
+    $('lg').setAttribute('align', 'right');
+    $('s').title = 'open it';
+    $('d').open = true;
+    $('dlg').setAttribute('open', '');
+    setTimeout(function () {
+      ok('label for', $('l').offsetWidth, 50);
+      ok('what follows moves along', $('after').offsetLeft, $('l').offsetLeft + 50);
+      ok('legend align', $('lg').offsetWidth, 44);
+      ok('summary title', $('s').offsetWidth, 36);
+      ok('details open', $('dp').offsetHeight, 24);
+      ok('dialog shown', $('dlg').offsetWidth > 0, true);
+      $('l').htmlFor = 'f1';
+      $('lg').removeAttribute('align');
+      $('s').removeAttribute('title');
+      $('d').open = false;
+      $('dlg').removeAttribute('open');
+      setTimeout(function () {
+        ok('label taken back', $('l').offsetWidth, 30);
+        ok('legend taken back', $('lg').offsetWidth, 30);
+        ok('summary taken back', $('s').offsetWidth, 30);
+        ok('details closed again', $('dp').offsetHeight, 10);
+        ok('dialog hidden again', $('dlg').offsetWidth, 0);
+        $('out').textContent = out.join('\n');
+        console.log('label-details-attrs: done');
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script>
+</body></html>

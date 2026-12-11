@@ -1042,8 +1042,10 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 	function compareWith(s, a, b) {
 		var x, y, F;
 
-		a = String(a);
-		b = String(b);
+		if (typeof a !== 'string')
+			a = String(a);
+		if (typeof b !== 'string')
+			b = String(b);
 		if (a === b)
 			return 0;
 		/* both strings compared by their characters' weights, with
@@ -1069,6 +1071,16 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 
 			if (!s.bound) {
 				s.bound = function (a, b) {
+					var F, r;
+
+					/* strings both ways weighed in C at once,
+					 * as in localeCompare below (VitaSurf) */
+					if (typeof a === 'string' &&
+					    typeof b === 'string' && collate &&
+					    (F = s.keys.fast) && F.w !== null &&
+					    (r = collate(F.buf, a, b,
+							 s.opts.strength)) < 2)
+						return r;
 					return compareWith(s, a, b);
 				};
 			}
@@ -1100,21 +1112,29 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 
 	method(String.prototype, 'localeCompare',
 	       function localeCompare(that, locales, options) {
-		var c;
+		var c, F, r;
 
 		if (this === null || this === undefined)
 			throw new TypeError('String.prototype.localeCompare called ' +
 					    'on null or undefined');
-		var a = String(this), b = String(that);
+		var a = typeof this === 'string' ? this : String(this);
+		var b = typeof that === 'string' ? that : String(that);
 
 		/* the Collator the specification makes for each call is
 		 * not seen, so only its settings are made (VitaSurf); after
 		 * both strings, as ECMA-402 orders it. Its arguments are
 		 * named, where reading them through `arguments` made an
 		 * arguments object at every comparison */
-		if (locales === undefined && options === undefined)
+		if (locales === undefined && options === undefined) {
 			c = plain || (plain = resolve(undefined, undefined));
-		else
+			/* with the characters' weights in, the answer is one
+			 * call into C (VitaSurf): cnn.com's sort spent a
+			 * fifth of its script in the calls and conversions
+			 * around it in build 878's log, the C compare 3% */
+			if (collate && (F = c.keys.fast) && F.w !== null &&
+			    (r = collate(F.buf, a, b, c.opts.strength)) < 2)
+				return r;
+		} else
 			c = resolve(locales, options, true);
 		return compareWith(c, a, b);
 	});
