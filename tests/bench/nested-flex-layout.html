@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!--
+  Layout of nested flex and grid containers (VitaSurf): a page of cards
+  in a grid, each card a flex column of flex rows holding text, as news
+  sites build them, laid out again forty times by a width set on the
+  page and read back. A container lays each item out more than once in
+  a pass, each nested container again for each of those, and the layout
+  memo of flex and grid items (layout.c) keeps an item laid out again
+  in a pass with the same inputs. The console says how long the forty
+  layouts took and a checksum of every card's size, which must not
+  change with the memo (VITASURF_NO_LAYOUT_MEMO turns it off natively).
+-->
+<html><head><meta charset="utf-8"><title>Nested flex layout</title>
+<style>
+body { margin: 0; font: 14px/18px sans-serif; }
+#page { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.card { display: flex; flex-direction: column; border: 1px solid #ccc; padding: 4px; }
+.row { display: flex; gap: 4px; align-items: center; }
+.row > .media { flex: 0 0 30%; height: 40px; background: #ddd; }
+.row > .text { flex: 1 1 auto; display: flex; flex-direction: column; min-width: 0; }
+.text > .t { font-weight: bold; }
+.text > .s { color: #555; }
+.tags { display: flex; flex-wrap: wrap; gap: 2px; }
+.tags > span { padding: 0 3px; border: 1px solid #999; }
+</style></head>
+<body><div id="page"></div>
+<script>
+var page = document.getElementById('page'), i, j, html = '';
+var words = 'news world politics business sport live update video opinion climate health markets tech style travel'.split(' ');
+function phrase(n, k) { var a = []; for (var q = 0; q < n; q++) a.push(words[(k * 7 + q * 3) % words.length]); return a.join(' '); }
+for (i = 0; i < 120; i++) {
+  html += '<div class="card">';
+  for (j = 0; j < 3; j++)
+    html += '<div class="row"><div class="media"></div><div class="text"><div class="t">' + phrase(3 + (i + j) % 4, i + j) +
+      '</div><div class="s">' + phrase(6 + (i * j) % 7, i * 3 + j) + '</div><div class="tags"><span>' + words[i % 15] +
+      '</span><span>' + words[(i + j) % 15] + '</span><span>' + words[(i * 2 + j) % 15] + '</span></div></div></div>';
+  html += '</div>';
+}
+page.innerHTML = html;
+addEventListener('load', function () {
+  /* one layout a timer, since a script entry may force only so much */
+  var k = 0, spent = 0, sum = 0;
+  function step() {
+    var t0 = performance.now();
+    page.style.width = (700 + (k % 5) * 40) + 'px';
+    sum = (sum + page.offsetHeight) | 0;
+    spent += performance.now() - t0;
+    if (++k < 40) { setTimeout(step, 0); return; }
+    var cards = page.children;
+    for (var q = 0; q < cards.length; q++) sum = (Math.imul(sum, 31) + cards[q].offsetWidth * 1000 + cards[q].offsetHeight) | 0;
+    console.log('nested-flex-layout: 40 layouts in ' + Math.round(spent) + ' ms, sizes ' + sum);
+  }
+  setTimeout(step, 50);
+});
+</script></body></html>

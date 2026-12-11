@@ -1,0 +1,295 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 9c4c18d..c80daaa 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -349,6 +349,16 @@ struct box {
+ 	 */
+ 	int last_max_width;
+ 
++	/**
++	 * What a flex or grid item was last laid out with, and what that
++	 * gave, for the layout pass memo_pass (VitaSurf): an item laid out
++	 * again in that pass with the same inputs, its results untouched
++	 * since, keeps them (layout_item_memo_hit in layout.c).
++	 */
++	uint32_t memo_pass;
++	int memo_in[7];
++	int memo_out[6];
++
+ 	/** where the box came in the painting order at the last hit
+ 	 * test, when z_gen is that test's (VitaSurf) */
+ 	uint32_t z_rank;
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index ca5246e..13e08ef 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -187,6 +187,7 @@ box_create(css_select_results *styles,
+ 	box->node = NULL;
+ 	/* not yet seen by a hit test (VitaSurf): a box made since the
+ 	 * last redraw read whatever its memory held */
++	box->memo_pass = 0;
+ 	box->z_rank = 0;
+ 	box->z_gen = 0;
+ 
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 5f5ee64..0b5d6fa 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -5216,6 +5216,87 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
+ struct box *layout_flex_given_box;
+ int layout_flex_given_height;
+ 
++/*
++ * The layout memo of flex and grid items (VitaSurf). A flex or grid item
++ * is its own formatting context, so what laying it out gives depends on
++ * the width it is given, its own width and height as its container set
++ * them, its container's size and whether its container stretched it;
++ * and a container lays an item out more than once in a pass (for its
++ * base size, at the size it resolved, stretched), each nested container
++ * again for each of those. cnn.com's every layout laid out some 28,900
++ * items in the native harness, 84% of them again with the inputs of the
++ * time before: 800 ms a pass on the Vita in build 880's log, eleven
++ * passes. An item laid out again in the same pass with the inputs its
++ * last layout had keeps that layout, its own size and margins put back
++ * as that layout left them. layout_pass moves at each layout, whole or partial,
++ * and the memo of any other pass counts for nothing.
++ */
++static uint32_t layout_pass = 1;
++static int layout_memo_mode = -1;	/* -1 unread, 0 off, 1 on */
++
++static bool layout_memo_on(void)
++{
++	if (layout_memo_mode < 0) {
++#ifndef __vita__
++		layout_memo_mode = getenv("VITASURF_NO_LAYOUT_MEMO") == NULL;
++#else
++		layout_memo_mode = 1;
++#endif
++	}
++	return layout_memo_mode == 1;
++}
++
++void layout_item_memo_inputs(const struct box *b, int available_width,
++		int in[7])
++{
++	bool given = b == layout_flex_given_box;
++
++	in[0] = available_width;
++	in[1] = b->width;
++	in[2] = b->height;
++	in[3] = b->parent != NULL ? b->parent->width : 0;
++	in[4] = b->parent != NULL ? b->parent->height : 0;
++	in[5] = given;
++	in[6] = given ? layout_flex_given_height : 0;
++}
++
++bool layout_item_memo_hit(struct box *b, int available_width)
++{
++	int in[7];
++
++	if (!layout_memo_on() || b->memo_pass != layout_pass)
++		return false;
++	layout_item_memo_inputs(b, available_width, in);
++	if (memcmp(in, b->memo_in, sizeof(in)) != 0)
++		return false;
++	/* what that layout gave the item itself, which its container may
++	 * have set otherwise since (its height back to auto as it finds
++	 * its items' sizes again, a stretch, an auto margin); what is
++	 * inside it only its own layout changes */
++	b->width = b->memo_out[0];
++	b->height = b->memo_out[1];
++	b->margin[TOP] = b->memo_out[2];
++	b->margin[RIGHT] = b->memo_out[3];
++	b->margin[BOTTOM] = b->memo_out[4];
++	b->margin[LEFT] = b->memo_out[5];
++	/* the stretch it was given is taken, as layout_flex takes it */
++	if (b == layout_flex_given_box)
++		layout_flex_given_box = NULL;
++	return true;
++}
++
++void layout_item_memo_note(struct box *b, const int in[7])
++{
++	memcpy(b->memo_in, in, sizeof(b->memo_in));
++	b->memo_out[0] = b->width;
++	b->memo_out[1] = b->height;
++	b->memo_out[2] = b->margin[TOP];
++	b->memo_out[3] = b->margin[RIGHT];
++	b->memo_out[4] = b->margin[BOTTOM];
++	b->memo_out[5] = b->margin[LEFT];
++	b->memo_pass = layout_pass;
++}
++
+ /**
+  * Layout and position an absolutely positioned box.
+  *
+@@ -6635,6 +6716,7 @@ bool layout_absolute_again(html_content *content, struct box *box)
+ 		unsigned bars;
+ 	} was[LAYOUT_AGAIN_DEPTH];
+ 
++	layout_pass++;
+ 	if (doc == NULL || box == NULL || box == doc || box->style == NULL ||
+ 			!(box->flags & ABS_STATIC) ||
+ 			box->list_marker != NULL ||
+@@ -6724,7 +6806,64 @@ static struct box *layout_body_box(struct box *doc)
+ 	return NULL;
+ }
+ 
++static bool layout_document_once(html_content *content, int width,
++		int height);
++
++#ifndef __vita__
++/* every box's place and size, for VITASURF_LAYOUT_MEMO_CHECK */
++static uint64_t layout_geometry_hash(const struct box *b, uint64_t h)
++{
++	const struct box *c;
++	int v[20], i;
++
++	v[0] = b->x; v[1] = b->y; v[2] = b->width; v[3] = b->height;
++	for (i = 0; i < 4; i++) {
++		v[4 + i] = b->margin[i];
++		v[8 + i] = b->padding[i];
++		v[12 + i] = b->border[i].width;
++	}
++	v[16] = b->descendant_x0; v[17] = b->descendant_y0;
++	v[18] = b->descendant_x1; v[19] = b->descendant_y1;
++	for (i = 0; i < 20; i++)
++		h = (h ^ (uint32_t) v[i]) * 1099511628211ull;
++	for (c = b->children; c != NULL; c = c->next)
++		h = layout_geometry_hash(c, h);
++	return h;
++}
++#endif
++
+ bool layout_document(html_content *content, int width, int height)
++{
++#ifndef __vita__
++	/* the memo against layouts without it, in the same state: a
++	 * layout without, one with, and one without again, so a layout
++	 * that does not come out the same twice is told apart */
++	if (getenv("VITASURF_LAYOUT_MEMO_CHECK") != NULL &&
++			content->layout != NULL) {
++		int was = layout_memo_mode;
++		uint64_t h0, h1, h2;
++		bool ok;
++
++		layout_memo_mode = 0;
++		ok = layout_document_once(content, width, height);
++		h0 = layout_geometry_hash(content->layout, 14695981039346656037ull);
++		layout_memo_mode = 1;
++		ok = layout_document_once(content, width, height) && ok;
++		h1 = layout_geometry_hash(content->layout, 14695981039346656037ull);
++		layout_memo_mode = 0;
++		ok = layout_document_once(content, width, height) && ok;
++		h2 = layout_geometry_hash(content->layout, 14695981039346656037ull);
++		fprintf(stderr, "memo-check: %s\n", h0 != h2 ? "unstable" :
++				h1 == h2 ? "same" : "DIFFERENT");
++		layout_memo_mode = was;
++		return ok;
++	}
++#endif
++	return layout_document_once(content, width, height);
++}
++
++static bool layout_document_once(html_content *content, int width,
++		int height)
+ {
+ 	bool ret;
+ 	struct box *doc = content->layout;
+@@ -6740,6 +6879,7 @@ bool layout_document(html_content *content, int width, int height)
+ 
+ 	/* the pieces of split blocks are noted again (VitaSurf) */
+ 	content->n_mc_pieces = 0;
++	layout_pass++;
+ 
+ 	layout_minmax_block(doc, font_func, content);
+ 
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 5a62b7a..411c4f0 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -251,6 +251,12 @@ static bool layout_flex_item(
+ {
+ 	bool success;
+ 	struct box *b = item->box;
++	int in[7];
++
++	/* laid out with these inputs already this pass (VitaSurf) */
++	if (layout_item_memo_hit(b, available_width))
++		return true;
++	layout_item_memo_inputs(b, available_width, in);
+ 
+ 	switch (b->type) {
+ 	case BOX_BLOCK:
+@@ -274,6 +280,8 @@ static bool layout_flex_item(
+ 
+ 	if (!success) {
+ 		NSLOG(flex, ERROR, "box %p: layout failed", b);
++	} else {
++		layout_item_memo_note(b, in);
+ 	}
+ 
+ 	return success;
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index d08dea5..3d93fb7 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -1562,7 +1562,8 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 		int area_w)
+ {
+ 	struct box *b = it->box;
+-	bool success;
++	bool success, memo;
++	int in[7];
+ 
+ 	/* an item's percentages are of its grid area, which is known only
+ 	 * now its tracks are sized: they had been of the whole grid, so
+@@ -1610,6 +1611,14 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 		b->width = 0;
+ 	}
+ 
++	/* laid out with these inputs already this pass (VitaSurf); not a
++	 * subgrid, whose tracks are its parent grid's and no input of the
++	 * memo */
++	memo = !grid_box_is_subgrid(b, 0) && !grid_box_is_subgrid(b, 1);
++	if (memo && layout_item_memo_hit(b, area_w))
++		return true;
++	layout_item_memo_inputs(b, area_w, in);
++
+ 	b->float_container = b->parent;
+ 	switch (b->type) {
+ 	case BOX_BLOCK:
+@@ -1630,6 +1639,8 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 
+ 	if (!success) {
+ 		NSLOG(layout, ERROR, "box %p: grid item layout failed", b);
++	} else if (memo) {
++		layout_item_memo_note(b, in);
+ 	}
+ 	return success;
+ }
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index ec60436..e4f9bf6 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -587,6 +587,20 @@ static inline void calculate_mbp_width(
+ extern struct box *layout_flex_given_box;
+ extern int layout_flex_given_height;
+ 
++/**
++ * Whether a flex or grid item about to be laid out at available_width
++ * may keep the layout it has (VitaSurf): see layout.c.
++ */
++bool layout_item_memo_hit(struct box *b, int available_width);
++
++/**
++ * Note what a flex or grid item was just laid out with and what that
++ * gave; in holds the inputs layout_item_memo_inputs took before it.
++ */
++void layout_item_memo_inputs(const struct box *b, int available_width,
++		int in[7]);
++void layout_item_memo_note(struct box *b, const int in[7]);
++
+ /**
+  * Adjust a specified width or height for the box-sizing property.
+  *
