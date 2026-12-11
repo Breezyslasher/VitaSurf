@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- document.activeElement read 50,000 times with a field twenty
+     elements deep focused, and inside a shadow root. Each read climbed
+     the focused element's ancestors through parentNode in script, a
+     crossing into C and a wrapper per ancestor (VitaSurf: treeRoot in
+     prelude.js asks __vitaTreeRoot). Reads the time from the log. -->
+<html><head><meta charset=utf-8></head><body>
+<script>
+var p=document.body;
+for(var i=0;i<20;i++){var d=document.createElement('div');p.appendChild(d);p=d;}
+var inp=document.createElement('input');p.appendChild(inp);
+var host=document.createElement('div');p.appendChild(host);
+var sr=host.attachShadow({mode:'open'}),inner=document.createElement('input');
+for(i=0,p=sr;i<10;i++){d=document.createElement('div');p.appendChild(d);p=d;}
+p.appendChild(inner);
+function run(label,el,root){
+ el.focus();
+ var t0=performance.now(),ok=0;
+ for(var i=0;i<50000;i++)if(root.activeElement===el)ok++;
+ console.log('active-element: '+label+' '+Math.round(performance.now()-t0)+' ms, '+ok+' found it');}
+run('document, field 21 deep',inp,document);
+inner.focus();
+var t0=performance.now(),ok=0;
+for(i=0;i<50000;i++){if(document.activeElement===host)ok++;if(sr.activeElement===inner)ok++;}
+console.log('active-element: shadow root and its host '+Math.round(performance.now()-t0)+' ms, '+ok+' found it');
+</script></body></html>

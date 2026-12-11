@@ -3369,6 +3369,42 @@ static JSValue target_snapshot(JSContext *ctx, struct dom_node *node)
 
 
 /*
+ * __vitaTreeRoot(node): the node at the top of node's tree, the one with
+ * no parentNode, as the prelude's treeRoot climbed it, or undefined for
+ * what is not a node wrapper (VitaSurf). document.activeElement asks it
+ * of the focused element at every read, a crossing into C and a wrapper
+ * per ancestor: reddit.com's script spent 3% of itself there in build
+ * 882's log.
+ */
+static JSValue win_vita_tree_root(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *n;
+	JSValue r;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsObject(argv[0]) ||
+	    (n = JS_GetOpaque(argv[0], node_class_id)) == NULL) {
+		return JS_UNDEFINED;
+	}
+	dom_node_ref(n);
+	for (;;) {
+		struct dom_node *up = NULL;
+
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR ||
+		    up == NULL) {
+			break;
+		}
+		dom_node_unref(n);
+		n = up;
+	}
+	r = wrap_node(ctx, n);
+	dom_node_unref(n);
+	return r;
+}
+
+/*
  * __vitaConnected(node): whether a node is in this page's document
  * (VitaSurf). The prelude's inDocument climbed parentNode in JavaScript,
  * a crossing into C and a wrapper per ancestor, on every querySelector
@@ -21587,6 +21623,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaConnected",
 			  JS_NewCFunction(ctx, win_vita_connected,
 					  "__vitaConnected", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaTreeRoot",
+			  JS_NewCFunction(ctx, win_vita_tree_root,
+					  "__vitaTreeRoot", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaIsAncestor",
 			  JS_NewCFunction(ctx, win_vita_is_ancestor,
 					  "__vitaIsAncestor", 2));

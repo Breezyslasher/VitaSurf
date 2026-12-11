@@ -7782,7 +7782,12 @@ Object.defineProperty(P,'mode',{configurable:true,get:function(){
 var focused=null;
 /* the DOM standard's retargeting: a, or the host of the shadow tree it
    is in, outwards until b is in the same tree or one inside it */
-function treeRoot(n){while(n&&n.parentNode)n=n.parentNode;return n;}
+/* the top of a node's tree, climbed in C for a node (VitaSurf): the
+   focused element's at every activeElement read */
+function treeRoot(n){
+ var r=n&&NV.__vitaTreeRoot(n);
+ if(r!==undefined&&n)return r;
+ while(n&&n.parentNode)n=n.parentNode;return n;}
 function retarget(a,b){
  var r,x;
  for(;;){
