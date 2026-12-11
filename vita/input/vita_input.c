@@ -2171,6 +2171,16 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 				 vitasurf_net_tls_chacha, vitasurf_net_tls_aes,
 				 vitasurf_net_tls_other);
 		}
+		if (vitasurf_net_polls > 0) {
+			vita_log("net: the fetcher was polled %u times for "
+				 "%u ms, %u ms of it in curl's pass over its "
+				 "transfers, %u running on average",
+				 vitasurf_net_polls,
+				 vitasurf_us_net_poll / 1000,
+				 vitasurf_us_net_perform / 1000,
+				 vitasurf_net_poll_running /
+				 vitasurf_net_polls);
+		}
 		if (vitasurf_net_queued > 0) {
 			vita_log("net: %u fetches waited for a free slot in "
 				 "NetSurf's queue, %u ms in all, longest %u ms",
