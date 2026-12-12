@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!--
+  Scripts compiled on the compile thread as they arrive (VitaSurf,
+  vita/js/precompile.c). The two scripts are preloaded, so their fetches
+  end, and the compile thread compiles them, before their elements are
+  put in half a second later; the page then reads the bytecode back. A
+  script read back so must be the script its own compile would have
+  made: its functions' text, its line numbers, its lazy functions inside
+  lazy functions with their closures, private names, case-blind classes,
+  a direct eval reaching a closure; and a script with a syntax error
+  must not run and must report its own error at its own line. The log
+  says "compiled on the other core" for big.js. Each line must say PASS;
+  the values are Node's, and the lines as Chrome gives them.
+-->
+<html><head><meta charset="utf-8"><title>Scripts compiled ahead</title>
+<link rel="preload" as="script" href="precompile/big.js">
+<link rel="preload" as="script" href="precompile/error.js">
+</head>
+<body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) {
+  var l = (got === want ? 'PASS ' : 'FAIL ') + name +
+    (got === want ? '' : ': ' + JSON.stringify(got) + ', want ' +
+     JSON.stringify(want));
+  out.push(l); console.log('precompiled-scripts: ' + l);
+  document.getElementById('out').textContent = out.join('\n');
+}
+var errors = [];
+window.onerror = function (msg, src, line) {
+  if (/error\.js$/.test(String(src))) errors.push(line);
+};
+function add(src) {
+  return new Promise(function (resolve) {
+    var s = document.createElement('script');
+    s.src = src;
+    s.onload = function () { resolve('load'); };
+    s.onerror = function () { resolve('error'); };
+    document.head.appendChild(s);
+  });
+}
+function checkBig() {
+  ok('ran', window.PC && PC.done, true);
+  ok('closures three deep', PC.outer(3)(4)(5), 51);
+  var c = new PC.Counter(); c.bump();
+  ok('private names and a static block',
+     [c.bump(), c.n, PC.Counter.made, c.has(c), c.has({})].join(','),
+     '2,2,10,true,false');
+  ok('case-blind classes', PC.caseless(), 'true,true,false,true');
+  ok('tagged template', PC.tagged(), 'a\\n|b7');
+  ok('generator', Array.from(PC.gen()).join(','), '1,2,3');
+  ok('direct eval in a closure', PC.closureEval(), 'kept');
+  ok('patterns, labels, optional chains', PC.shapes(), '1,2,de,none,0');
+  PC.accessor.v = 2;
+  ok('accessor', PC.accessor.v, 6);
+  ok('functions never called before', PC.padSum(), '8421100:pad200');
+  ok('a lazy function\'s text', PC.outer(1)(1).toString(),
+     'function inner(c) {\n      /* long enough to be left lazy: a comment that pads it out, so that\n         this body is skipped when the functions around it compile */\n      return more * c + arguments.length;\n    }');
+  ok('its line in a stack', /big\.js:42:/.test(PC.where()), true);
+  return PC.later().then(function (v) { ok('async function', v, 'awaited'); });
+}
+window.addEventListener('load', function () {
+  setTimeout(function () {
+    add('precompile/big.js').then(function (how) {
+      ok('big.js loaded', how, 'load');
+      return checkBig();
+    }).then(function () {
+      return add('precompile/error.js');
+    }).then(function () {
+      ok('the script with an error did not run', typeof PC_B, 'undefined');
+      ok('its error at its line', errors.join(','), '304');
+      /* the same script again: its own compile, or the runtime's */
+      delete window.PC;
+      return add('precompile/big.js');
+    }).then(function () {
+      return checkBig();
+    }).then(function () {
+      ok('finished', true, true);
+    });
+  }, 500);
+});
+</script>
+</body></html>

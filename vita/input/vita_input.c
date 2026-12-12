@@ -943,6 +943,9 @@ void vita_input_caret_removed(struct gui_window *gw)
 /* Page load timing                                                         */
 
 extern void vita_js_profile_before_load(void) __attribute__((weak));
+/* the compile thread's figures for the page (vita/js/precompile.c) */
+extern void precompile_stats_reset(void) __attribute__((weak));
+extern void precompile_stats_log(void) __attribute__((weak));
 
 void vita_input_load_started(struct gui_window *gw)
 {
@@ -953,6 +956,8 @@ void vita_input_load_started(struct gui_window *gw)
 	if (gw == the_gw && load_started_us == 0) {
 		load_started_us = sceKernelGetProcessTimeWide();
 		vitasurf_profile_reset();
+		if (precompile_stats_reset != NULL)
+			precompile_stats_reset();
 		if (vita_js_profile_before_load != NULL) {
 			vita_js_profile_before_load();
 		}
@@ -1924,6 +1929,8 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 					 vitasurf_js_reparse_kb,
 					 vitasurf_ms_js_reparse,
 					 vitasurf_js_module_first);
+			if (precompile_stats_log != NULL)
+				precompile_stats_log();
 			{
 				extern unsigned int css_select_us_setup;
 				extern unsigned int css_select_us_match;

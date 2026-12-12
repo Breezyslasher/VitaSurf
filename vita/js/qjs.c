@@ -70,6 +70,7 @@
 #include "websocket.h"
 #include "url.h"
 #include "ifaces.h"
+#include "precompile.h"
 
 /* JavaScript's share of the C stack: see js_newheap. */
 #define JS_STACK_DEFAULT (1024 * 1024)
@@ -113,6 +114,9 @@ struct heap_script {
 #define HEAP_SCRIPTS 16
 /* smaller ones compile in a few ms */
 #define HEAP_SCRIPT_MIN (16u * 1024)
+/* a script's text is hashed from here, for the compile thread
+   (precompile.c, PC_MIN_BYTES) and the shared compiles */
+#define PRECOMPILE_MIN_HASH (8u * 1024)
 /* the source the kept scripts may hold, which is most of their size:
  * a lazily compiled script's functions are only what making them needs
  * until each is called */
@@ -22054,6 +22058,9 @@ void js_initialise(void)
 	   kept by, the parser's included (VitaSurf) */
 	dom_vita_set_generations(&vita_dom_gen, &vita_tree_gen, &vita_id_gen);
 	dom_vita_set_id_gain_generation(&vita_id_gain);
+	/* each script fetched is compiled on another core as it arrives
+	   (precompile.c) */
+	vitasurf_script_fetched = precompile_offer;
 #ifdef QJS_VERSION_MAJOR
 	vita_log("qjs: QuickJS engine initialised (content handler %s), "
 		 "quickjs-ng %d.%d.%d%s, %s",
@@ -23212,15 +23219,8 @@ struct bc_header {
 /** FNV-1a over a buffer. Used to name an entry and to check its source. */
 static uint64_t bc_hash(const void *p, size_t len)
 {
-	const uint8_t *b = p;
-	uint64_t h = 1469598103934665603ull;
-	size_t i;
-
-	for (i = 0; i < len; i++) {
-		h ^= b[i];
-		h *= 1099511628211ull;
-	}
-	return h;
+	/* FNV-1a, as the compile thread knows a script by */
+	return precompile_hash(p, len);
 }
 
 /** Path of the entry for a URL, into buf. */
@@ -26084,6 +26084,9 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		 */
 		uint64_t t_start = now_ms(), t_compiled, t_done;
 		bool module = false, cached = false, shared = false;
+		bool ahead = false;
+		struct precompile_took ahead_took = { 0, 0, 0, false, false,
+						      false };
 		uint64_t src_hash;
 		size_t src_len;
 		/* taken now, so nothing this script runs inherits it */
@@ -26114,17 +26117,19 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		 * semantics, and the retry costs a parse only on source
 		 * that was not going to run at all.
 		 */
-		src_hash = txtlen >= HEAP_SCRIPT_MIN ?
+		src_hash = txtlen >= PRECOMPILE_MIN_HASH ?
 			bc_hash(src, txtlen) : 0;
 		src_len = txtlen;
 		fn = heap_script_take(thread, name, src_hash, src_len);
 		if (!JS_IsUndefined(fn)) {
 			shared = true;
+			precompile_forget(name, txtlen, src_hash);
 			goto compiled;
 		}
 		fn = bc_load(thread->ctx, name, src, txtlen);
 		if (!JS_IsUndefined(fn)) {
 			cached = true;
+			precompile_forget(name, txtlen, src_hash);
 			fn = heap_script_keep(thread, name, src_hash, src_len,
 					      fn);
 			goto compiled;
@@ -26157,9 +26162,24 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			fn = JS_ThrowSyntaxError(thread->ctx,
 						 "a module script");
 		} else {
-			fn = JS_Eval(thread->ctx, src, txtlen, name,
-				     JS_EVAL_TYPE_GLOBAL |
-				     JS_EVAL_FLAG_COMPILE_ONLY | QJS_LAZY);
+			/* compiled on the other core as it arrived, when
+			 * it was (precompile.c) */
+			fn = precompile_take(thread->ctx, name, txtlen,
+					     src_hash, &ahead_took);
+			if (!JS_IsUndefined(fn)) {
+				ahead = true;
+			} else {
+				uint64_t t_own = now_ms();
+
+				fn = JS_Eval(thread->ctx, src, txtlen, name,
+					     JS_EVAL_TYPE_GLOBAL |
+					     JS_EVAL_FLAG_COMPILE_ONLY |
+					     QJS_LAZY);
+				if (!JS_IsException(fn)) {
+					precompile_note_local(txtlen,
+						(unsigned)(now_ms() - t_own));
+				}
+			}
 		}
 		if (!JS_IsException(fn) && txtlen == src_len) {
 			fn = heap_script_keep(thread, name, src_hash, src_len,
@@ -26191,6 +26211,9 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			}
 
 			if (!JS_IsException(as_module)) {
+				/* a module after all: nothing will take
+				 * the compile thread's classic compile */
+				precompile_forget(name, txtlen, src_hash);
 				bc_store_module(thread->ctx, name, src,
 						txtlen, as_module);
 				if (hinted) {
@@ -26226,6 +26249,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 				 * original ran past its end whenever the
 				 * rewrite made it longer (VitaSurf).
 				 */
+				precompile_forget(name, txtlen, src_hash);
 				defer_module(thread, src, txtlen, name);
 				free(src);
 				thread->current_script = NULL;
@@ -26238,10 +26262,17 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 					     JS_GetException(thread->ctx));
 				JS_FreeValue(thread->ctx, as_module);
 				JS_FreeValue(thread->ctx, script_err);
-				fn = JS_Eval(thread->ctx, src, txtlen, name,
-					     JS_EVAL_TYPE_GLOBAL |
-					     JS_EVAL_FLAG_COMPILE_ONLY |
-					     QJS_LAZY);
+				fn = precompile_take(thread->ctx, name, txtlen,
+						     src_hash, &ahead_took);
+				if (!JS_IsUndefined(fn)) {
+					ahead = true;
+				} else {
+					fn = JS_Eval(thread->ctx, src, txtlen,
+						     name,
+						     JS_EVAL_TYPE_GLOBAL |
+						     JS_EVAL_FLAG_COMPILE_ONLY |
+						     QJS_LAZY);
+				}
 				if (!JS_IsException(fn)) {
 					bc_store(thread->ctx, name, src,
 						 txtlen, fn);
@@ -26333,12 +26364,30 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		 * memory, and not otherwise (VitaSurf): a line per script
 		 * was 26 on a YouTube page.
 		 */
-		if (txtlen > SCRIPT_LOG_BYTES || shared) {
+		if (ahead && (txtlen > SCRIPT_LOG_BYTES ||
+			      vita_verbose_requested())) {
+			vita_log("qjs: script %u KB compiled on the other core "
+				 "in %u ms, read here in %u ms after %u ms "
+				 "waiting for it, ran in %u ms, runtime memory "
+				 "now %u KB: %s",
+				 (unsigned)(txtlen / 1024),
+				 ahead_took.worker_ms, ahead_took.read_ms,
+				 ahead_took.waited_ms,
+				 (unsigned)(t_done - t_compiled),
+				 runtime_kb(thread->heap->rt), name);
+			vita_log_memory("after a large script");
+		} else if (txtlen > SCRIPT_LOG_BYTES || shared) {
 			vita_log("qjs: script %u KB %s in %u ms, "
 				 "ran in %u ms, runtime memory now %u KB: %s",
 				 (unsigned)(txtlen / 1024),
 				 shared ? "taken from an earlier compile" :
-				 cached ? "read from cache" : "compiled",
+				 cached ? "read from cache" :
+				 ahead_took.queued ? "compiled (the compile "
+				 "thread had not begun it)" :
+				 ahead_took.failed ? "compiled (the compile "
+				 "thread could not)" :
+				 ahead_took.raced ? "compiled (sooner than "
+				 "the compile thread would have)" : "compiled",
 				 (unsigned)(t_compiled - t_start),
 				 (unsigned)(t_done - t_compiled),
 				 runtime_kb(thread->heap->rt), name);

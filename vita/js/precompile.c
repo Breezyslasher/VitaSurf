@@ -1,0 +1,653 @@
+/*
+ * Scripts compiled on another core as they arrive (VitaSurf).
+ *
+ * This file is part of VitaSurf, and licensed under the GNU General
+ * Public License, version 2.
+ *
+ * Why: script is compiled on the main thread when its element runs it,
+ * and on a first visit a heavy site compiles several megabytes of it,
+ * seconds on the Vita, while the page waits. The Vita has three cores
+ * an app may use, and the main thread is on one of them. A script's text
+ * is known as soon as its fetch ends, often well before its element runs
+ * it: the preload scanner fetches scripts ahead of the parser, and an
+ * async or deferred script waits for its turn.
+ *
+ * How: the low-level cache offers each script whose fetch ends with a
+ * 2xx answer (precompile_offer). The text is copied and compiled as a
+ * classic script, with lazy functions as the page's own compile does, in
+ * a runtime of the worker's own on another core; the function is written
+ * as bytecode and the runtime let go once nothing is waiting. When the
+ * element runs the script, js_exec asks for it (precompile_take): the
+ * bytecode is read in the page's realm, some 45 times quicker than
+ * compiling it natively, or, if the worker is compiling it at that
+ * moment, waited for. One not yet begun is taken off the queue and
+ * compiled as before, and so is one the worker could not compile: a
+ * module, or a script with an error, whose error the page's own compile
+ * reports. The bytecode carries the skip memo of the script's lazy
+ * functions (patch 0612), so they compile on first call as quickly as
+ * they would have.
+ *
+ * Nothing the page can see changes: the bytecode is what the page's own
+ * compile would have made, its realm is the page's from the moment it
+ * is read, and it runs when it would have run.
+ *
+ * The worker uses malloc, which takes a lock: the page's runtimes use
+ * the pools of qjs_alloc.c, which belong to the main thread.
+ */
+
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <pthread.h>
+#include <semaphore.h>
+#include <time.h>
+#include <unistd.h>
+#endif
+
+#include "quickjs.h"
+#include "vita_platform.h"
+#include "precompile.h"
+
+void fetch_pump(void);
+
+/* smaller scripts compile in about as long as handing them over takes */
+#define PC_MIN_BYTES (8u * 1024)
+#define PC_MAX_BYTES (16u * 1024 * 1024)
+/* text and bytecode held at once, waiting or done */
+#define PC_MAX_HELD (24u * 1024 * 1024)
+#define PC_MAX_JOBS 96
+/* bytecode no element has asked for in this long is let go */
+#define PC_KEEP_MS (120u * 1000)
+/* what the newlib heap must keep beside what the worker takes */
+#define PC_HEAP_FLOOR_KB (64u * 1024)
+#define PC_STACK (1024 * 1024)
+#define PC_JS_STACK (768 * 1024)
+
+enum pc_state { PC_QUEUED, PC_RUNNING, PC_DONE, PC_FAILED };
+
+struct pc_job {
+	struct pc_job *next;
+	char *url;
+	char *src;		/* until compiled, with a NUL after it */
+	size_t len;
+	uint64_t hash;
+	uint8_t *bc;		/* when done */
+	size_t bc_len;
+	enum pc_state state;
+	bool abandoned;		/* forgotten while running: the worker frees it */
+	uint32_t offered_ms;
+	uint32_t started_ms;	/* the worker's compile began */
+	uint32_t took_ms;	/* the worker's compile */
+};
+
+static struct pc_job *pc_jobs;	/* oldest first */
+static size_t pc_held;		/* bytes of text and bytecode in pc_jobs */
+static int pc_count;
+static bool pc_started, pc_broken;
+
+/* a page's figures */
+static unsigned int st_offered, st_offered_kb, st_taken, st_taken_kb;
+static unsigned int st_worker_ms, st_read_ms, st_wait_ms, st_waits;
+static unsigned int st_failed, st_refused, st_unused, st_queued_own;
+static unsigned int st_saved_ms, st_raced;
+
+/*
+ * Microseconds of compiling a kilobyte, on the worker and here, each a
+ * running average over scripts of RATE_MIN_BYTES or more: the worker's
+ * malloc takes a lock that the page's pools do not, so it may compile
+ * slower than the main thread would, and a compile it began a moment
+ * ago is then sooner done here.
+ */
+#define RATE_MIN_BYTES (64u * 1024)
+static uint32_t rate_worker, rate_local;
+
+static void rate_note(uint32_t *rate, size_t len, uint32_t ms)
+{
+	uint32_t r;
+
+	if (len < RATE_MIN_BYTES)
+		return;
+	r = (uint32_t)(((uint64_t)ms * 1000u * 1024u) / len);
+	*rate = *rate == 0 ? r : (*rate * 3 + r) / 4;
+}
+
+void precompile_note_local(size_t len, unsigned int ms)
+{
+	rate_note(&rate_local, len, ms);
+}
+
+#ifdef __vita__
+static SceKernelLwMutexWork pc_mutex;
+static SceUID pc_sema = -1;
+
+static void pc_lock(void) { sceKernelLockLwMutex(&pc_mutex, 1, NULL); }
+static void pc_unlock(void) { sceKernelUnlockLwMutex(&pc_mutex, 1); }
+static void pc_signal(void) { sceKernelSignalSema(pc_sema, 1); }
+static void pc_wait(void) { sceKernelWaitSema(pc_sema, 1, NULL); }
+static void pc_nap(void) { sceKernelDelayThread(1000); }
+static uint32_t pc_now(void)
+{
+	return (uint32_t)(sceKernelGetProcessTimeWide() / 1000);
+}
+#else
+static pthread_mutex_t pc_mutex = PTHREAD_MUTEX_INITIALIZER;
+static sem_t pc_sema;
+
+static void pc_lock(void) { pthread_mutex_lock(&pc_mutex); }
+static void pc_unlock(void) { pthread_mutex_unlock(&pc_mutex); }
+static void pc_signal(void) { sem_post(&pc_sema); }
+static void pc_wait(void)
+{
+	while (sem_wait(&pc_sema) != 0)
+		;
+}
+static void pc_nap(void) { usleep(1000); }
+static uint32_t pc_now(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_MONOTONIC, &t);
+	return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000);
+}
+#endif
+
+uint64_t precompile_hash(const void *p, size_t len)
+{
+	const uint8_t *b = p;
+	uint64_t h = 1469598103934665603ull;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		h ^= b[i];
+		h *= 1099511628211ull;
+	}
+	return h;
+}
+
+/* with the lock held; the job is out of the list */
+static void job_free(struct pc_job *j)
+{
+	free(j->url);
+	free(j->src);
+	free(j->bc);
+	free(j);
+}
+
+/* take j out of the list, with the lock held */
+static void job_unlink(struct pc_job *j)
+{
+	struct pc_job **pp;
+
+	for (pp = &pc_jobs; *pp != NULL; pp = &(*pp)->next) {
+		if (*pp == j) {
+			*pp = j->next;
+			break;
+		}
+	}
+	pc_held -= (j->src != NULL ? j->len + 1 : 0) + j->bc_len;
+	pc_count--;
+}
+
+/*
+ * Whether the heap has room for a compile of len bytes beside the floor
+ * the page keeps: a lazy compile peaked at about four times its text
+ * natively (plotly's 4.4 MB at 16 MB). Asked at the offer, and again
+ * by the worker as it begins, since the page may have grown since.
+ */
+static bool heap_has_room(size_t len)
+{
+	return vita_heap_free_kb() >=
+		PC_HEAP_FLOOR_KB + (unsigned int)(len / 256);
+}
+
+/* the worker's runtime, made in its thread so its stack is the worker's */
+static JSRuntime *w_rt;
+static JSContext *w_ctx;
+
+static bool worker_runtime(void)
+{
+	if (w_ctx != NULL)
+		return true;
+	w_rt = JS_NewRuntime();
+	if (w_rt == NULL)
+		return false;
+	JS_SetMaxStackSize(w_rt, PC_JS_STACK);
+	w_ctx = JS_NewContext(w_rt);
+	if (w_ctx == NULL) {
+		JS_FreeRuntime(w_rt);
+		w_rt = NULL;
+		return false;
+	}
+	return true;
+}
+
+static void worker_runtime_free(void)
+{
+	if (w_ctx != NULL)
+		JS_FreeContext(w_ctx);
+	if (w_rt != NULL)
+		JS_FreeRuntime(w_rt);
+	w_ctx = NULL;
+	w_rt = NULL;
+}
+
+/* compile j's text; it is RUNNING, so nothing else touches its text */
+static void worker_compile(struct pc_job *j)
+{
+	uint32_t t0 = pc_now();
+	uint8_t *bc = NULL;
+	size_t bc_len = 0;
+	bool ok = false;
+
+	if (heap_has_room(j->len) && worker_runtime()) {
+		JSValue fn;
+
+		JS_UpdateStackTop(w_rt);
+		fn = JS_Eval(w_ctx, j->src, j->len, j->url,
+			     JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY |
+			     JS_EVAL_FLAG_LAZY_FUNCTIONS);
+		if (JS_IsException(fn)) {
+			JS_FreeValue(w_ctx, JS_GetException(w_ctx));
+		} else {
+			size_t n;
+			uint8_t *out = JS_WriteObject(w_ctx, &n, fn,
+						      JS_WRITE_OBJ_BYTECODE);
+
+			if (out != NULL) {
+				bc = malloc(n);
+				if (bc != NULL) {
+					memcpy(bc, out, n);
+					bc_len = n;
+					ok = true;
+				}
+				js_free(w_ctx, out);
+			} else {
+				JS_FreeValue(w_ctx, JS_GetException(w_ctx));
+			}
+			JS_FreeValue(w_ctx, fn);
+		}
+	}
+
+	pc_lock();
+	if (j->abandoned) {
+		/* already out of the list, and out of pc_held */
+		free(bc);
+		job_free(j);
+		pc_unlock();
+		return;
+	}
+	j->took_ms = pc_now() - t0;
+	if (ok)
+		rate_note(&rate_worker, j->len, j->took_ms);
+	pc_held -= j->len + 1;
+	free(j->src);
+	j->src = NULL;
+	j->bc = bc;
+	j->bc_len = bc_len;
+	pc_held += bc_len;
+	j->state = ok ? PC_DONE : PC_FAILED;
+	pc_unlock();
+}
+
+#ifdef __vita__
+static int worker_main(SceSize args, void *argp)
+#else
+static void *worker_main(void *argp)
+#endif
+{
+#ifdef __vita__
+	(void)args;
+#endif
+	(void)argp;
+	for (;;) {
+		struct pc_job *j, *next = NULL;
+		bool more = false;
+
+		pc_wait();
+		pc_lock();
+		for (j = pc_jobs; j != NULL; j = j->next) {
+			if (j->state == PC_QUEUED) {
+				if (next == NULL)
+					next = j;
+				else
+					more = true;
+			}
+		}
+		if (next != NULL) {
+			next->state = PC_RUNNING;
+			next->started_ms = pc_now();
+		}
+		pc_unlock();
+		if (next != NULL)
+			worker_compile(next);
+		/* nothing waiting: give back what the runtime holds, its
+		 * atoms and the memory of the compiles */
+		if (!more)
+			worker_runtime_free();
+	}
+#ifdef __vita__
+	return 0;
+#else
+	return NULL;
+#endif
+}
+
+static bool worker_start(void)
+{
+	if (pc_started)
+		return true;
+	if (pc_broken)
+		return false;
+	pc_broken = true;
+	/* the tables a compile builds once a process, made here before
+	 * another thread can reach them */
+	if (JS_PrepareCompileThreads() != 0)
+		return false;
+#ifdef __vita__
+	{
+		SceUID thid;
+
+		if (sceKernelCreateLwMutex(&pc_mutex, "vitasurf_compile",
+					   0, 0, NULL) < 0)
+			return false;
+		pc_sema = sceKernelCreateSema("vitasurf_compile", 0, 0,
+					      0x7fffffff, NULL);
+		if (pc_sema < 0) {
+			vita_log("qjs: no semaphore for the compile thread "
+				 "(0x%08x)", (unsigned int)pc_sema);
+			return false;
+		}
+		/* the second or third core, below the main thread, as the
+		 * image decoders are */
+		thid = sceKernelCreateThread("vitasurf_compile", worker_main,
+					     0x10000100 + 10, PC_STACK, 0,
+					     SCE_KERNEL_CPU_MASK_USER_1 |
+					     SCE_KERNEL_CPU_MASK_USER_2, NULL);
+		if (thid < 0) {
+			vita_log("qjs: no compile thread (0x%08x)",
+				 (unsigned int)thid);
+			return false;
+		}
+		if (sceKernelStartThread(thid, 0, NULL) < 0) {
+			sceKernelDeleteThread(thid);
+			vita_log("qjs: the compile thread did not start");
+			return false;
+		}
+	}
+#else
+	{
+		pthread_t t;
+		pthread_attr_t attr;
+		int ret;
+
+		if (sem_init(&pc_sema, 0, 0) != 0)
+			return false;
+		pthread_attr_init(&attr);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		pthread_attr_setstacksize(&attr, PC_STACK);
+		ret = pthread_create(&t, &attr, worker_main, NULL);
+		pthread_attr_destroy(&attr);
+		if (ret != 0)
+			return false;
+	}
+#endif
+	pc_started = true;
+	pc_broken = false;
+	vita_log("qjs: scripts are compiled on another core as they arrive");
+	return true;
+}
+
+/* with the lock held: let go of what has waited too long, and of the
+ * oldest finished jobs until need more bytes fit */
+static void jobs_trim(size_t need)
+{
+	uint32_t now = pc_now();
+	struct pc_job *j, *next;
+
+	for (j = pc_jobs; j != NULL; j = next) {
+		next = j->next;
+		if ((j->state == PC_DONE || j->state == PC_FAILED) &&
+		    (now - j->offered_ms > PC_KEEP_MS ||
+		     pc_held + need > PC_MAX_HELD ||
+		     pc_count >= PC_MAX_JOBS)) {
+			if (j->state == PC_DONE)
+				st_unused++;
+			job_unlink(j);
+			job_free(j);
+		}
+	}
+}
+
+void precompile_offer(const char *url, const uint8_t *data, size_t len)
+{
+	struct pc_job *j;
+
+	if (url == NULL || data == NULL)
+		return;
+	/* as js_exec reads it: a NUL at the end is no part of it */
+	while (len > 0 && data[len - 1] == '\0')
+		len--;
+	if (len < PC_MIN_BYTES || len > PC_MAX_BYTES)
+		return;
+	if (getenv("VITASURF_NO_PRECOMPILE") != NULL)
+		return;
+	if (!worker_start())
+		return;
+	if (!heap_has_room(len)) {
+		st_refused++;
+		return;
+	}
+	j = calloc(1, sizeof(*j));
+	if (j == NULL)
+		return;
+	j->url = strdup(url);
+	j->src = malloc(len + 1);
+	if (j->url == NULL || j->src == NULL) {
+		free(j->url);
+		free(j->src);
+		free(j);
+		return;
+	}
+	memcpy(j->src, data, len);
+	j->src[len] = '\0';
+	j->len = len;
+	j->hash = precompile_hash(j->src, len);
+	j->state = PC_QUEUED;
+	j->offered_ms = pc_now();
+
+	pc_lock();
+	/* the same text fetched again, by a preload and its element or by
+	 * two frames: one compile serves both */
+	{
+		struct pc_job *k;
+
+		for (k = pc_jobs; k != NULL; k = k->next) {
+			if (k->len == len && k->hash == j->hash &&
+			    strcmp(k->url, url) == 0 && !k->abandoned) {
+				pc_unlock();
+				free(j->url);
+				free(j->src);
+				free(j);
+				return;
+			}
+		}
+	}
+	jobs_trim(len + 1);
+	if (pc_held + len + 1 > PC_MAX_HELD || pc_count >= PC_MAX_JOBS) {
+		pc_unlock();
+		st_refused++;
+		free(j->url);
+		free(j->src);
+		free(j);
+		return;
+	}
+	/* at the end, so the worker takes them in the order they came */
+	{
+		struct pc_job **pp = &pc_jobs;
+
+		while (*pp != NULL)
+			pp = &(*pp)->next;
+		*pp = j;
+	}
+	pc_held += len + 1;
+	pc_count++;
+	pc_unlock();
+	st_offered++;
+	st_offered_kb += (unsigned int)(len / 1024);
+	pc_signal();
+}
+
+/* with the lock held */
+static struct pc_job *job_find(const char *url, size_t len, uint64_t hash)
+{
+	struct pc_job *j;
+
+	for (j = pc_jobs; j != NULL; j = j->next) {
+		if (j->len == len && j->hash == hash &&
+		    strcmp(j->url, url) == 0)
+			return j;
+	}
+	return NULL;
+}
+
+JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
+			uint64_t hash, struct precompile_took *took)
+{
+	struct pc_job *j;
+	uint32_t t0, t1;
+	JSValue fn;
+
+	if (!pc_started || url == NULL || len < PC_MIN_BYTES)
+		return JS_UNDEFINED;
+	t0 = pc_now();
+	pc_lock();
+	j = job_find(url, len, hash);
+	if (j == NULL) {
+		pc_unlock();
+		return JS_UNDEFINED;
+	}
+	if (j->state == PC_QUEUED) {
+		/* not begun: compiled here as before, and not twice */
+		job_unlink(j);
+		job_free(j);
+		pc_unlock();
+		st_queued_own++;
+		if (took != NULL)
+			took->queued = true;
+		return JS_UNDEFINED;
+	}
+	if (j->state == PC_RUNNING && rate_worker != 0 && rate_local != 0) {
+		/* begun: wait for what is left of it, unless compiling it
+		 * here would be done sooner */
+		uint64_t kb = len / 1024;
+		uint64_t worker = kb * rate_worker / 1000;
+		uint64_t local = kb * rate_local / 1000;
+		uint32_t elapsed = t0 - j->started_ms;
+
+		/* a quarter more, as a script's rate is not the average's
+		 * and a wait leaves the fetches pumped */
+		if (worker > elapsed && (worker - elapsed) * 4 > local * 5) {
+			job_unlink(j);
+			j->abandoned = true;
+			pc_unlock();
+			st_raced++;
+			if (took != NULL)
+				took->raced = true;
+			return JS_UNDEFINED;
+		}
+	}
+	if (j->state == PC_RUNNING) {
+		st_waits++;
+		while (j->state == PC_RUNNING) {
+			pc_unlock();
+			fetch_pump();
+			pc_nap();
+			pc_lock();
+		}
+	}
+	job_unlink(j);
+	pc_unlock();
+	t1 = pc_now();
+	st_wait_ms += t1 - t0;
+	st_worker_ms += j->took_ms;
+	if (j->state != PC_DONE) {
+		if (took != NULL)
+			took->failed = true;
+		st_failed++;
+		job_free(j);
+		return JS_UNDEFINED;
+	}
+	fn = JS_ReadObject(ctx, j->bc, j->bc_len, JS_READ_OBJ_BYTECODE);
+	if (JS_IsException(fn)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		st_failed++;
+		job_free(j);
+		return JS_UNDEFINED;
+	}
+	{
+		uint32_t read = pc_now() - t1;
+
+		if (took != NULL) {
+			took->waited_ms = t1 - t0;
+			took->worker_ms = j->took_ms;
+			took->read_ms = read;
+		}
+		st_read_ms += read;
+		st_taken++;
+		st_taken_kb += (unsigned int)(len / 1024);
+		if (j->took_ms > read + (t1 - t0))
+			st_saved_ms += j->took_ms - read - (t1 - t0);
+	}
+	job_free(j);
+	return fn;
+}
+
+void precompile_forget(const char *url, size_t len, uint64_t hash)
+{
+	struct pc_job *j;
+
+	if (!pc_started || url == NULL || len < PC_MIN_BYTES)
+		return;
+	pc_lock();
+	j = job_find(url, len, hash);
+	if (j != NULL) {
+		job_unlink(j);
+		if (j->state == PC_RUNNING)
+			j->abandoned = true;
+		else
+			job_free(j);
+	}
+	pc_unlock();
+}
+
+void precompile_stats_reset(void)
+{
+	st_offered = st_offered_kb = st_taken = st_taken_kb = 0;
+	st_worker_ms = st_read_ms = st_wait_ms = st_waits = 0;
+	st_failed = st_refused = st_unused = st_queued_own = 0;
+	st_saved_ms = st_raced = 0;
+}
+
+void precompile_stats_log(void)
+{
+	if (st_offered == 0 && st_taken == 0)
+		return;
+	vita_log("page: %u scripts (%u KB) went to the compile thread; %u "
+		 "(%u KB) were taken from it, compiled there in %u ms and "
+		 "read back in %u ms, %u ms of it spent waiting on %u still "
+		 "compiling, about %u ms of compiling the page did not do; "
+		 "%u had not been begun there and %u were sooner compiled "
+		 "here than waited for, %u could not be (modules, errors, room), "
+		 "%u went unused, %u were refused for room; a kilobyte took "
+		 "%u us there and %u us here",
+		 st_offered, st_offered_kb, st_taken, st_taken_kb,
+		 st_worker_ms, st_read_ms, st_wait_ms, st_waits, st_saved_ms,
+		 st_queued_own, st_raced, st_failed, st_unused, st_refused,
+		 rate_worker, rate_local);
+}
