@@ -1,0 +1,17 @@
+diff --git a/quickjs.c b/quickjs.c
+index 9b07750..f34ffb4 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -39122,6 +39122,12 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     }
+     js_free(ctx, fd->closure_var);
+     fd->closure_var = NULL;
++    /* and their index (VitaSurf), which only js_free_function_def let
++       go: each function compiled with one left it behind */
++    js_free(ctx, fd->cv_ref_tab);
++    js_free(ctx, fd->cv_name_tab);
++    fd->cv_ref_tab = NULL;
++    fd->cv_name_tab = NULL;
+ 
+     b->has_prototype = fd->has_prototype;
+     b->has_simple_parameter_list = fd->has_simple_parameter_list;
