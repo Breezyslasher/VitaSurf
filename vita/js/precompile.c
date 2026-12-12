@@ -31,8 +31,10 @@
  * compile would have made, its realm is the page's from the moment it
  * is read, and it runs when it would have run.
  *
- * The worker uses malloc, which takes a lock: the page's runtimes use
- * the pools of qjs_alloc.c, which belong to the main thread.
+ * The worker's runtime has pools of its own (precompile_alloc.c, a
+ * second copy of qjs_alloc.c), as the page's pools belong to the main
+ * thread; on malloc, whose lock newlib takes on every call, it compiled
+ * at two thirds of the main thread's speed in build 890's site test.
  */
 
 #include <stdbool.h>
@@ -210,18 +212,31 @@ static bool heap_has_room(size_t len)
 static JSRuntime *w_rt;
 static JSContext *w_ctx;
 
+/* its pools, a copy of qjs_alloc.c's of its own (precompile_alloc.c) */
+struct qjs_pool;
+struct qjs_pool *precompile_pool_create(void);
+const JSMallocFunctions *precompile_pool_functions(void);
+void precompile_pool_destroy(struct qjs_pool *pool);
+static struct qjs_pool *w_pool;
+
 static bool worker_runtime(void)
 {
 	if (w_ctx != NULL)
 		return true;
-	w_rt = JS_NewRuntime();
-	if (w_rt == NULL)
+	w_pool = precompile_pool_create();
+	w_rt = JS_NewRuntime2(precompile_pool_functions(), w_pool);
+	if (w_rt == NULL) {
+		precompile_pool_destroy(w_pool);
+		w_pool = NULL;
 		return false;
+	}
 	JS_SetMaxStackSize(w_rt, PC_JS_STACK);
 	w_ctx = JS_NewContext(w_rt);
 	if (w_ctx == NULL) {
 		JS_FreeRuntime(w_rt);
 		w_rt = NULL;
+		precompile_pool_destroy(w_pool);
+		w_pool = NULL;
 		return false;
 	}
 	return true;
@@ -233,8 +248,12 @@ static void worker_runtime_free(void)
 		JS_FreeContext(w_ctx);
 	if (w_rt != NULL)
 		JS_FreeRuntime(w_rt);
+	/* the last runtime on them: every batch goes back to malloc */
+	if (w_pool != NULL)
+		precompile_pool_destroy(w_pool);
 	w_ctx = NULL;
 	w_rt = NULL;
+	w_pool = NULL;
 }
 
 /* compile j's text; it is RUNNING, so nothing else touches its text */
