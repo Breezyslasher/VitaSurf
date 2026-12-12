@@ -2327,6 +2327,12 @@ function handlerSet(type,f){
   var w=function(e){
    var h=self[slot];
    if(typeof h!=='function')return;
+   /* the window's onerror is an OnErrorEventHandler: an ErrorEvent
+      reaches it as its five pieces, and true, not false, cancels it */
+   if(type==='error'&&self===W&&e&&(e instanceof ERROR_EVENT||e.__vsFive)){
+    var t=h.call(self,e.message,e.filename,e.lineno,e.colno,e.error);
+    if(t===true&&e.preventDefault)e.preventDefault();
+    return t;}
    var r=h.call(self,e);
    /* a handler property that returns false cancels the event, the
       same as an inline handler that does: form.onsubmit = () => false
@@ -7188,7 +7194,7 @@ function eventClass(name,fields,base){
  EVENT_FIELDS[name]=all;
  W[name]=C;
  return C;}
-eventClass('ErrorEvent',{message:'',filename:'',lineno:0,colno:0,error:null});
+var ERROR_EVENT=eventClass('ErrorEvent',{message:'',filename:'',lineno:0,colno:0,error:null});
 eventClass('ProgressEvent',{lengthComputable:false,loaded:0,total:0});
 eventClass('MessageEvent',{data:null,origin:'',lastEventId:'',source:null,ports:[]})
  .prototype.initMessageEvent=function(t,b,c,d,o,l,s,p){this.type=t;this.bubbles=!!b;
@@ -9480,29 +9486,31 @@ try{
  })(NV.__vitaWatchMisses);
  delete NV.__vitaMisses;delete NV.__vitaWatchMisses;
 }catch(e){}
+/* a stack frame's place, "(url:line:col)" or "at url:line:col" */
+var STACK_AT=/(?:\(|\bat )([^()\s]*):(\d+):(\d+)/;
 NV.__vitaReportError=function(err,where){
  var msg='';
  try{msg=(err&&err.message)?String(err.message):String(err);}catch(e){msg='Script error.';}
  var file=where?String(where):String(location.href),line=0,col=0;
- /* QuickJS puts "  at f (url:line:col)" in the stack; the first frame
-    with a position is the one the page wants. */
+ /* QuickJS puts "  at f (url:line:col)" in the stack, and for a
+    syntax error, which has no function, "  at url:line:col"; the first
+    frame with a position is the one the page wants */
  try{
-  var m=/\((.*):(\d+):(\d+)\)/.exec(String(err&&err.stack||''));
+  var m=STACK_AT.exec(String(err&&err.stack||''));
   if(m){file=m[1];line=Number(m[2])||0;col=Number(m[3])||0;}
  }catch(e2){}
  var ev;
  try{ev=new W.ErrorEvent('error',{message:msg,filename:file,lineno:line,
   colno:col,error:err,bubbles:false,cancelable:true});}
  catch(e3){ev={type:'error',message:msg,filename:file,lineno:line,colno:col,
-  error:err,defaultPrevented:false,preventDefault:function(){this.defaultPrevented=true;}};}
+  error:err,__vsFive:true,defaultPrevented:false,
+  preventDefault:function(){this.defaultPrevented=true;}};}
  uaEvent(ev);
  var handled=false;
- try{
-  if(typeof W.onerror==='function'){
-   /* onerror takes the pieces, not the event, and returning true means
-      the page has dealt with it. */
-   if(W.onerror(msg,file,line,col,err)===true)handled=true;}
- }catch(e4){}
+ /* window.onerror hears it from the event, with the pieces, not the
+    event, and returning true means the page has dealt with it
+    (handlerSet); it had been called here as well, so a page heard each
+    error twice, the second time with the event where the message is */
  try{NV.__vitaDispatch(null,ev);}catch(e5){}
  if(!handled&&!ev.defaultPrevented){
   /* Where the caller said it came from, when that is a description
@@ -10568,7 +10576,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   try{msg=(err&&err.message!==undefined)?String(err.message):String(err);}
   catch(e){msg='Script error.';}
   if(err&&err.name&&msg.indexOf(err.name)!==0)msg=err.name+': '+msg;
-  try{m=/\((.*):(\d+):(\d+)\)/.exec(String(err&&err.stack||''));
+  try{m=STACK_AT.exec(String(err&&err.stack||''));
    if(m){file=m[1];line=Number(m[2])||0;col=Number(m[3])||0;}}catch(e){}
   return {message:'Uncaught '+msg,filename:file,lineno:line,colno:col};}
 

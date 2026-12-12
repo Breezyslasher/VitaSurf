@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<!--
+  A script with a syntax error tells window.onerror and the error event
+  where the error is: its file, and the line, 4, as Chrome gives them.
+  QuickJS writes a syntax error's stack frame as "at url:line:col",
+  without the "f (...)" of a function's frame, and the reporter had read
+  only the second form, so it gave line 0. window.onerror hears each
+  error once, as its five pieces, as it does an ErrorEvent the page
+  dispatches, and returning true cancels that event. Each line must say
+  PASS, as in Chrome.
+-->
+<html><head><meta charset="utf-8"><title>A syntax error's line</title>
+<script>
+var out = [], seen = [], events = [];
+function ok(name, got, want) {
+  var l = (got === want ? 'PASS ' : 'FAIL ') + name +
+    (got === want ? '' : ': ' + JSON.stringify(got) + ', want ' +
+     JSON.stringify(want));
+  out.push(l); console.log('syntax-error-line: ' + l);
+}
+window.onerror = function (msg, src, line) {
+  seen.push([/bad\.js$/.test(String(src)), line, typeof msg]);
+};
+window.addEventListener('error', function (e) {
+  events.push([/bad\.js$/.test(e.filename), e.lineno, e.error instanceof SyntaxError]);
+});
+</script>
+<script src="syntax-error/bad.js"></script>
+</head>
+<body>
+<pre id="out"></pre>
+<script>
+ok('the script did not run', window.badRan, undefined);
+ok('onerror heard it once', seen.length, 1);
+ok('onerror: its file', seen[0] && seen[0][0], true);
+ok('onerror: its line', seen[0] && seen[0][1], 4);
+ok('the error event: its file', events[0] && events[0][0], true);
+ok('the error event: its line', events[0] && events[0][1], 4);
+ok('the error event: a SyntaxError', events[0] && events[0][2], true);
+ok('onerror: a message, not the event', seen[0] && seen[0][2], 'string');
+var args = null, thrown = {};
+window.onerror = function () {
+  args = Array.prototype.slice.call(arguments);
+  return true;
+};
+var ev = new ErrorEvent('error', { message: 'm', filename: 'f.js', lineno: 3,
+                                   colno: 4, error: thrown, cancelable: true });
+var notCancelled = window.dispatchEvent(ev);
+ok('a dispatched ErrorEvent: five pieces', args && args.length, 5);
+ok('a dispatched ErrorEvent: in order', args && [args[0], args[1], args[2],
+   args[3], args[4] === thrown].join(','), 'm,f.js,3,4,true');
+ok('returning true cancels it', notCancelled, false);
+window.onerror = function () { args = 'event:' + (arguments[0] instanceof Event); return false; };
+var plain = new Event('error', { cancelable: true });
+notCancelled = window.dispatchEvent(plain);
+ok('a plain Event: the event itself', args, 'event:true');
+ok('a plain Event: false cancels it, as any handler', notCancelled, false);
+document.getElementById('out').textContent = out.join('\n');
+</script>
+</body></html>
