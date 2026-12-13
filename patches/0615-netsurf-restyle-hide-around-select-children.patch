@@ -1,0 +1,48 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 8f3255b..822d7c1 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5615,7 +5615,19 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 
+ 		if (composed_parent(c, n, &parent) == DOM_NO_ERR &&
+ 				parent != NULL) {
+-			drawn = box_for_node(parent) != NULL;
++			struct box *pbox = box_for_node(parent);
++
++			drawn = pbox != NULL;
++			/* inside a <select> or <textarea>, drawn as its
++			 * control, or an <iframe>, drawn as its page: box
++			 * construction builds none of their children, so an
++			 * <option> shown builds nothing (nytimes.com's page
++			 * was built again for one, in build 891's log) */
++			if (drawn && (pbox->iframe != NULL ||
++					(pbox->gadget != NULL &&
++					 (pbox->gadget->type == GADGET_SELECT ||
++					  pbox->gadget->type == GADGET_TEXTAREA))))
++				drawn = false;
+ 			/* inside an inline <svg>, which is drawn from its
+ 			 * markup and its own style alone: what the sheets
+ 			 * say of a <g> or a <path> draws nothing more */
+@@ -5705,7 +5717,21 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		css_select_results_destroy(fresh);
+ 		if (box_hide_element(c, box))
+ 			return BOX_RESTYLE_REFLOW;
+-		restyle_why = "a shown element is hidden";
++		{
++			static char why[160];
++
++			snprintf(why, sizeof(why), "a shown element is "
++					"hidden, and its boxes could not be "
++					"taken out alone: %s", hide_why);
++			restyle_why = why;
++		}
++		/* else the block around it built again, which makes it
++		 * none (VitaSurf): a container query hiding an element
++		 * had nytimes.com's page built again, in build 891's log */
++		if (restyle_rebuild_around(c, n)) {
++			*changed = false;
++			return BOX_RESTYLE_REFLOW;
++		}
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 	/* a change of size or place lays the tree out again, but builds

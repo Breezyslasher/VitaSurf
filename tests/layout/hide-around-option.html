@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!--
+  A style change that hides an element whose boxes cannot be taken out
+  alone (a float, a table row) builds the block around it again, not the
+  page, and an <option> shown inside a <select> builds nothing, as the
+  select is drawn as its control (VitaSurf, patch 0615). Each line must
+  say PASS, and the harness log must give no container line saying "the
+  page is built again". A table row hidden, and an option's selected
+  attribute, still have the page built again: a table keeps what box
+  construction worked out of its rows, and a select what it read of its
+  options.
+-->
+<html><head><meta charset="utf-8"><title>Hidden in place</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+#wrap { container-type: inline-size; width: 600px; }
+.f { float: left; width: 100px; height: 40px; background: #c33; }
+@container (max-width: 300px) { .f { display: none; } }
+table { border-collapse: collapse; }
+td { height: 20px; padding: 0; }
+tr.gone { display: none; }
+option.gone { display: none; }
+</style></head>
+<body>
+<div id="wrap"><div id="c"><span class="f" id="fl"></span><span id="after">text after the float</span></div></div>
+<div id="tw"><table id="t"><tr id="r1"><td>one</td></tr><tr id="r2"><td>two</td></tr><tr id="r3"><td>three</td></tr></table></div>
+<select id="s"><option>a</option><option class="gone" id="o2">b</option></select>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) {
+  var l = (got === want ? 'PASS ' : 'FAIL ') + name +
+    (got === want ? '' : ': ' + JSON.stringify(got) + ', want ' + JSON.stringify(want));
+  out.push(l); console.log('hide-around-option: ' + l);
+  document.getElementById('out').textContent = out.join('\n');
+}
+window.addEventListener('load', function () {
+  var after = document.getElementById('after');
+  ok('the float is beside the text', after.getBoundingClientRect().left, 100);
+  setTimeout(function () {
+    document.getElementById('wrap').style.width = '200px';
+    setTimeout(function () {
+      ok('the container query hid the float', document.getElementById('fl').getBoundingClientRect().width, 0);
+      ok('the text took its place', after.getBoundingClientRect().left, 0);
+      var r3 = document.getElementById('r3');
+      var before = r3.getBoundingClientRect().top;
+      document.getElementById('r2').className = 'gone';
+      setTimeout(function () {
+        ok('the row hidden', document.getElementById('r2').getBoundingClientRect().height, 0);
+        ok('the row after moved up a row', before - r3.getBoundingClientRect().top, 20);
+        document.getElementById('o2').className = '';
+        setTimeout(function () {
+          var s = document.getElementById('s');
+          ok('the select still has both options', s.options.length, 2);
+          s.selectedIndex = 1;
+          ok('the shown option can be chosen', s.value, 'b');
+          ok('finished', true, true);
+        }, 300);
+      }, 300);
+    }, 300);
+  }, 300);
+});
+</script>
+</body></html>
