@@ -10674,6 +10674,8 @@ static void begin_script(jsthread *thread, enum script_why why)
 }
 
 static void schedule_relayout(jsthread *thread, int ms);
+/* below: a fixed piece of script timed in its parts (VitaSurf) */
+void vita_js_interpreter_check(void);
 
 /* a count since a job began, where the page's report may have set the
  * counter back to 0 while the job ran: then what it counted since, not
@@ -22121,7 +22123,6 @@ static const char interpreter_check_js[] =
 	"a.sort(function(x,y){return x-y});"
 	"return a.filter(function(v){return v&1}).map(function(v){return v*2}).length}})";
 
-void vita_js_interpreter_check(void);
 void vita_js_interpreter_check(void)
 {
 	static const char *const parts[] = {
