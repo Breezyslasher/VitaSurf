@@ -681,9 +681,16 @@ static uint64_t now_ms(void)
 static struct {
 	const char *name;
 	uint64_t us;
+	/* of us, what laying the page out for a geometry read took */
+	uint64_t layout_us;
 	unsigned int calls;
 } bind_time[BIND_SLOTS];
 static uint64_t bind_start[BIND_DEPTH_MAX];
+/* the time geometry reads have spent laying the page out, and where it
+ * stood as each binding on the stack began, so that a read which built
+ * the page's boxes is not taken for script (VitaSurf) */
+static uint64_t bind_layout_us;
+static uint64_t bind_layout_start[BIND_DEPTH_MAX];
 static unsigned int bind_depth;
 
 static uint64_t bind_now_us(void)
@@ -703,6 +710,7 @@ static const char *c_where_enter(const char *name)
 	c_where = name;
 	if (bind_depth < BIND_DEPTH_MAX) {
 		bind_start[bind_depth] = bind_now_us();
+		bind_layout_start[bind_depth] = bind_layout_us;
 	}
 	bind_depth++;
 	return name;
@@ -730,6 +738,8 @@ static void c_where_leave(const char *const *mark)
 		if (bind_time[i].name == name || bind_time[i].name == NULL) {
 			bind_time[i].name = name;
 			bind_time[i].us += took;
+			bind_time[i].layout_us += bind_layout_us -
+				bind_layout_start[bind_depth];
 			bind_time[i].calls++;
 			return;
 		}
@@ -757,10 +767,22 @@ static void bind_time_report(void)
 		if (best < 0 || bind_time[best].us < 50000) {
 			break;
 		}
-		w = snprintf(line + at, sizeof(line) - at, "%s%s %u ms in %u",
-			     at == 0 ? "" : ", ", bind_time[best].name,
-			     (unsigned int)(bind_time[best].us / 1000),
-			     bind_time[best].calls);
+		if (bind_time[best].layout_us >= 1000) {
+			w = snprintf(line + at, sizeof(line) - at,
+				     "%s%s %u ms in %u (%u of them laying "
+				     "the page out)",
+				     at == 0 ? "" : ", ", bind_time[best].name,
+				     (unsigned int)(bind_time[best].us / 1000),
+				     bind_time[best].calls,
+				     (unsigned int)(bind_time[best].layout_us /
+						    1000));
+		} else {
+			w = snprintf(line + at, sizeof(line) - at,
+				     "%s%s %u ms in %u",
+				     at == 0 ? "" : ", ", bind_time[best].name,
+				     (unsigned int)(bind_time[best].us / 1000),
+				     bind_time[best].calls);
+		}
 		bind_time[best].us = 0;
 		if (w < 0 || (size_t)w >= sizeof(line) - at) {
 			break;
@@ -11367,7 +11389,7 @@ rebuild:
 
 static void layout_flush(jsthread *thread)
 {
-	uint64_t t0;
+	uint64_t t0, u0;
 	unsigned took;
 
 	/*
@@ -11385,10 +11407,12 @@ static void layout_flush(jsthread *thread)
 		bool built;
 
 		t0 = now_ms();
+		u0 = bind_now_us();
 		thread->flushing = true;
 		built = html_layout_early(thread->htmlc);
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
+		bind_layout_us += bind_now_us() - u0;
 		thread->flush_ms += took;
 		thread->flush_total_ms += took;
 		if (built && thread->early_layouts++ == 0) {
@@ -11406,10 +11430,12 @@ static void layout_flush(jsthread *thread)
 		 * selected again with it, as a browser's style recalc does
 		 * before it measures */
 		t0 = now_ms();
+		u0 = bind_now_us();
 		thread->flushing = true;
 		html_containers_flush(thread->htmlc);
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
+		bind_layout_us += bind_now_us() - u0;
 		thread->flush_ms += took;
 		thread->flush_total_ms += took;
 		return;
@@ -11425,6 +11451,7 @@ static void layout_flush(jsthread *thread)
 		return;
 	}
 	t0 = now_ms();
+	u0 = bind_now_us();
 	thread->flushing = true;
 	guit->misc->schedule(-1, relayout_callback, thread);
 	thread->relayout_pending = false;
@@ -11433,6 +11460,7 @@ static void layout_flush(jsthread *thread)
 		html_containers_flush(thread->htmlc);
 	thread->flushing = false;
 	took = (unsigned)(now_ms() - t0);
+	bind_layout_us += bind_now_us() - u0;
 	thread->flush_ms += took;
 	thread->flush_total_ms += took;
 	if (thread->dom_dirty) {
