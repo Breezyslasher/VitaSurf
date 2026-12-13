@@ -468,6 +468,9 @@ static void site_limit(void *p)
 	framebuffer_schedule(1000, next_site, NULL);
 }
 
+/* vita/js/qjs.c: a fixed piece of script timed in its parts */
+extern void vita_js_interpreter_check(void) __attribute__((weak));
+
 void vita_sitetest_start(void)
 {
 	int from;
@@ -504,6 +507,9 @@ void vita_sitetest_start(void)
 		 (unsigned int)(SITE_SETTLE_MS / 1000),
 		 vitasurf_cache_disabled() ? "off" : "on",
 		 nsoption_bool(enable_javascript) ? "on" : "off");
+	if (vita_js_interpreter_check != NULL &&
+	    nsoption_bool(enable_javascript))
+		vita_js_interpreter_check();
 	run_started_ms = now_ms();
 	current = from;
 	start_site();

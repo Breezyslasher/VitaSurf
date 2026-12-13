@@ -50,6 +50,15 @@ cmake_args=(
 if [ "${VITASURF_NATIVE:-0}" != "1" ]; then
     cmake_args+=(-DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake")
 fi
+# VITASURF_QJS_ARM=1 compiles QuickJS as ARM code rather than the
+# toolchain's default (Thumb-2, if the log below says so): the interpreter
+# loop's dispatch and its prologue may run faster as ARM on the Cortex-A9,
+# which only a measurement on the Vita can say. CMake takes CFLAGS from the
+# environment before the toolchain's own flags.
+if [ "${VITASURF_QJS_ARM:-0}" = "1" ]; then
+    export CFLAGS="${CFLAGS:-} -marm"
+    echo "==== QuickJS compiled as ARM code (-marm)"
+fi
 
 echo "==== QuickJS $(git -C "$SRC" describe --tags 2>/dev/null || echo '?') (patched)"
 # Out of the tree, so the submodule holds only source and the patches.
@@ -60,6 +69,19 @@ lib="$work/build/libqjs.a"
 [ -f "$lib" ] || { echo "no libqjs.a was built" >&2; exit 1; }
 if [ "${VITASURF_NATIVE:-0}" != "1" ]; then
     no_pic_relocations "$lib"
+    # What the interpreter was built as, for comparing builds: the
+    # compiler's default instruction set, and how a call into the
+    # interpreter loop saves and restores registers.
+    echo "==== the compiler's instruction set by default"
+    echo | arm-vita-eabi-gcc -dM -E - | grep -E '__thumb2?__|__ARM_ARCH |__ARM_FP |__ARM_NEON__' || true
+    echo "==== JS_CallInternal as built: its first instructions"
+    arm-vita-eabi-objdump -d --no-show-raw-insn "$lib" > "$work/qjs.dis" || true
+    awk '/<JS_CallInternal>:/ { p = 1 } p { print; if (++n > 30) exit }' "$work/qjs.dis"
+    echo "==== JS_CallInternal as built: register saves and returns"
+    awk '/<JS_CallInternal>:/ { p = 1; next } p && /^[0-9a-f]+ </ { exit }
+         p && /push|vpush|vpop|stmdb|ldmia.*pc|pop.*pc|sub[ \t]+sp|add[ \t]+sp/ { print; if (++n > 24) exit }' "$work/qjs.dis"
+    awk '/<JS_CallInternal>:/ { p = 1; next } p && /^[0-9a-f]+ </ { exit }
+         p && NF > 1 { n++ } END { print "JS_CallInternal: " n " instructions" }' "$work/qjs.dis"
 fi
 install -d "$PREFIX/lib" "$PREFIX/include"
 install -m 644 "$lib" "$PREFIX/lib/libquickjs.a"

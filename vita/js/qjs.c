@@ -22061,6 +22061,11 @@ void js_initialise(void)
 	/* each script fetched is compiled on another core as it arrives
 	   (precompile.c) */
 	vitasurf_script_fetched = precompile_offer;
+	vita_log("qjs: QuickJS compiled as %s code",
+		 JS_InterpreterInstructionSet());
+	/* the native harness's way to the interpreter check */
+	if (getenv("VITASURF_JS_CHECK") != NULL)
+		vita_js_interpreter_check();
 #ifdef QJS_VERSION_MAJOR
 	vita_log("qjs: QuickJS engine initialised (content handler %s), "
 		 "quickjs-ng %d.%d.%d%s, %s",
@@ -22078,6 +22083,92 @@ void js_initialise(void)
 		 "version not reported by the headers",
 		 err == NSERROR_OK ? "registered" : "FAILED");
 #endif
+}
+
+/*
+ * The interpreter check (VitaSurf): a fixed piece of script, timed in its
+ * parts, so that what a build does to script speed on the Vita can be
+ * read off one line of the log whatever the network did. The site test
+ * runs it as it begins. A fresh runtime on the pools a page's runtime
+ * uses, so the allocator is the page's; the answers are logged too, so a
+ * part that went wrong shows.
+ */
+static const char interpreter_check_js[] =
+	"function fib(n){return n<2?n:fib(n-1)+fib(n-2)}"
+	"function P(x,y){this.x=x;this.y=y}"
+	"P.prototype.len=function(){return this.x*this.x+this.y*this.y};"
+	"({calls:function(){return fib(26)},"
+	"methods:function(){var s=0;for(var i=0;i<60000;i++){var p=new P(i,i+1);"
+	"s+=p.len()&1023}return s},"
+	"properties:function(){var o={a:1,b:2,c:3,d:4},s=0;"
+	"for(var i=0;i<150000;i++){o.a=o.b+o.c;o.d=o.a^i;s+=o.d&7}return s},"
+	"closures:function(){var f=[];for(var i=0;i<20000;i++)"
+	"f.push((function(k){return function(){return k*2}})(i));var s=0;"
+	"for(var j=0;j<f.length;j++)s+=f[j]();return s},"
+	"strings:function(){var s='';for(var i=0;i<20000;i++)"
+	"s+=String.fromCharCode(97+i%26);var n=0;"
+	"for(var j=0;j<8000;j++)n+=s.indexOf('xyz',j);"
+	"return n+s.split('a').length},"
+	"arrays:function(){var a=[];for(var i=0;i<30000;i++)a.push((i*7919)%30011);"
+	"a.sort(function(x,y){return x-y});"
+	"return a.filter(function(v){return v&1}).map(function(v){return v*2}).length}})";
+
+void vita_js_interpreter_check(void);
+void vita_js_interpreter_check(void)
+{
+	static const char *const parts[] = {
+		"calls", "methods", "properties", "closures", "strings",
+		"arrays",
+	};
+	struct qjs_pool *pool = qjs_pool_create();
+	JSRuntime *rt = JS_NewRuntime2(qjs_pool_functions(), pool);
+	JSContext *ctx = rt != NULL ? JS_NewContext(rt) : NULL;
+	JSValue set;
+	char line[400];
+	size_t used = 0;
+	uint64_t total = 0;
+	unsigned int i;
+
+	if (ctx == NULL) {
+		if (rt != NULL)
+			JS_FreeRuntime(rt);
+		qjs_pool_destroy(pool);
+		return;
+	}
+	set = JS_Eval(ctx, interpreter_check_js,
+		      sizeof(interpreter_check_js) - 1, "<check>",
+		      JS_EVAL_TYPE_GLOBAL);
+	line[0] = '\0';
+	for (i = 0; i < sizeof(parts) / sizeof(parts[0]) &&
+		    !JS_IsException(set); i++) {
+		JSValue fn = JS_GetPropertyStr(ctx, set, parts[i]);
+		uint64_t t0 = bind_now_us(), us;
+		JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL);
+		int64_t v = 0;
+
+		us = bind_now_us() - t0;
+		total += us;
+		if (JS_IsException(r))
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		else
+			JS_ToInt64(ctx, &v, r);
+		if (used < sizeof(line))
+			used += snprintf(line + used, sizeof(line) - used,
+					 "%s%s %u ms (%d)", i ? ", " : "",
+					 parts[i], (unsigned int)(us / 1000),
+					 (int)(v & 0x7fffffff));
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, fn);
+	}
+	if (JS_IsException(set))
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	JS_FreeValue(ctx, set);
+	vita_log("qjs: interpreter check, QuickJS as %s code: %s; %u ms in "
+		 "all", JS_InterpreterInstructionSet(), line,
+		 (unsigned int)(total / 1000));
+	JS_FreeContext(ctx);
+	JS_FreeRuntime(rt);
+	qjs_pool_destroy(pool);
 }
 
 void js_finalise(void)
