@@ -10675,6 +10675,14 @@ static void begin_script(jsthread *thread, enum script_why why)
 
 static void schedule_relayout(jsthread *thread, int ms);
 
+/* a count since a job began, where the page's report may have set the
+ * counter back to 0 while the job ran: then what it counted since, not
+ * an unsigned difference of some four billion (VitaSurf) */
+static unsigned count_since(unsigned now, unsigned before)
+{
+	return now >= before ? now - before : now;
+}
+
 /** What the longest job did, so a job of twenty seconds names its own
  * work rather than the work of whichever job ran before it. */
 static void job_max_deltas(unsigned b_finds, unsigned b_edits,
@@ -10683,17 +10691,17 @@ static void job_max_deltas(unsigned b_finds, unsigned b_edits,
 			   unsigned b_agets, unsigned b_cn, unsigned b_tr,
 			   unsigned b_bc, unsigned b_txt)
 {
-	vitasurf_job_max_finds = vitasurf_js_finds - b_finds;
-	vitasurf_job_max_edits = vitasurf_js_dom_edits - b_edits;
-	vitasurf_job_max_html = vitasurf_js_html_bytes - b_html;
-	vitasurf_job_max_attrs = vitasurf_js_attr_sets - b_attrs;
-	vitasurf_job_max_styles = vitasurf_js_style_reads - b_styles;
-	vitasurf_job_max_wraps = vitasurf_js_node_wraps - b_wraps;
-	vitasurf_job_max_attr_gets = vitasurf_js_attr_gets - b_agets;
-	vitasurf_job_max_childnodes = vitasurf_js_childnodes - b_cn;
-	vitasurf_job_max_tree_reads = vitasurf_js_tree_reads - b_tr;
-	vitasurf_job_max_bindings = vitasurf_js_binding_calls - b_bc;
-	vitasurf_job_max_text_reads = vitasurf_js_text_reads - b_txt;
+	vitasurf_job_max_finds = count_since(vitasurf_js_finds, b_finds);
+	vitasurf_job_max_edits = count_since(vitasurf_js_dom_edits, b_edits);
+	vitasurf_job_max_html = count_since(vitasurf_js_html_bytes, b_html);
+	vitasurf_job_max_attrs = count_since(vitasurf_js_attr_sets, b_attrs);
+	vitasurf_job_max_styles = count_since(vitasurf_js_style_reads, b_styles);
+	vitasurf_job_max_wraps = count_since(vitasurf_js_node_wraps, b_wraps);
+	vitasurf_job_max_attr_gets = count_since(vitasurf_js_attr_gets, b_agets);
+	vitasurf_job_max_childnodes = count_since(vitasurf_js_childnodes, b_cn);
+	vitasurf_job_max_tree_reads = count_since(vitasurf_js_tree_reads, b_tr);
+	vitasurf_job_max_bindings = count_since(vitasurf_js_binding_calls, b_bc);
+	vitasurf_job_max_text_reads = count_since(vitasurf_js_text_reads, b_txt);
 }
 
 /** Say what the budget stopped, since a job that is killed leaves no
@@ -10707,10 +10715,10 @@ static void drain_job_killed(unsigned took, unsigned nth, unsigned drain_ms,
 		 "attribute sets, was handed a node %u times and parsed %u "
 		 "bytes of HTML",
 		 nth, took, drain_ms,
-		 vitasurf_js_dom_edits - b_edits,
-		 vitasurf_js_attr_sets - b_attrs,
-		 vitasurf_js_node_wraps - b_wraps,
-		 vitasurf_js_html_bytes - b_html);
+		 count_since(vitasurf_js_dom_edits, b_edits),
+		 count_since(vitasurf_js_attr_sets, b_attrs),
+		 count_since(vitasurf_js_node_wraps, b_wraps),
+		 count_since(vitasurf_js_html_bytes, b_html));
 }
 
 static void end_script(jsthread *thread)

@@ -1,0 +1,193 @@
+diff --git a/content/llcache.c b/content/llcache.c
+index 0fd2c2d..a3397f8 100644
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -208,6 +208,11 @@ struct llcache_object {
+ 	nsurl *preload_url;
+ 	/** The fetch failed or was cut short: nobody may join it */
+ 	bool failed;
++	/** Fetched with the cache off for a page's subresource, so that
++	 * the page's later uses of the address join it: the page it was
++	 * for, as llcache_page_gen counted it (VitaSurf) */
++	bool page_share;
++	uint32_t page_gen;
+ 	/** The response's HTTP status, or 0 when there was none, or the
+ 	 * object came from the cache (VitaSurf) */
+ 	long http_code;
+@@ -2205,6 +2210,73 @@ static llcache_object *llcache_preload_find(nsurl *url, bool preload)
+ 	return NULL;
+ }
+ 
++/**
++ * The top-level navigations begun so far (VitaSurf): with the cache off,
++ * a subresource fetched since the last one is joined by the page's other
++ * uses of its address, as a browser fetches a subresource once a
++ * document whatever its cache says (Blink's ResourceFetcher), where each
++ * use had been a request of its own: Wikipedia's external-link icon,
++ * the background of every such link, 329 times in one load, six to the
++ * host at a time ahead of everything else it asked for.
++ */
++static uint32_t llcache_page_gen;
++
++/**
++ * Whether a retrieval with the cache off may share a fetch the page has
++ * made already: a GET for an image, sheet, script, font or object,
++ * neither streamed nor redirected. fetch(), XMLHttpRequest and what
++ * else asks with no destination may want a fresh answer, and a
++ * document or frame is a navigation, so each is fetched as asked.
++ */
++static bool llcache_page_shareable(uint32_t flags,
++				   const llcache_post_data *post)
++{
++	if (post != NULL || (flags & LLCACHE_RETRIEVE_STREAM_DATA) != 0) {
++		return false;
++	}
++	switch ((flags & LLCACHE_RETRIEVE_DEST_MASK) >>
++		LLCACHE_RETRIEVE_DEST_SHIFT) {
++	case FETCH_DEST_IMAGE:
++	case FETCH_DEST_STYLE:
++	case FETCH_DEST_SCRIPT:
++	case FETCH_DEST_FONT:
++	case FETCH_DEST_OBJECT:
++		return true;
++	default:
++		return false;
++	}
++}
++
++/**
++ * Find the page's fetch of an address to join (VitaSurf): one made for
++ * this page with the cache off, held by a user, not failed, for the
++ * same destination and error-page choice.
++ *
++ * \param url    URL asked for, without its fragment
++ * \param flags  The retrieval's flags
++ * \return the object, or NULL
++ */
++static llcache_object *llcache_page_find(nsurl *url, uint32_t flags)
++{
++	const uint32_t same = LLCACHE_RETRIEVE_DEST_MASK |
++		LLCACHE_RETRIEVE_NO_ERROR_PAGES |
++		LLCACHE_RETRIEVE_STREAM_DATA;
++	llcache_object *obj;
++
++	for (obj = llcache->uncached_objects; obj != NULL; obj = obj->next) {
++		if (!obj->page_share || obj->page_gen != llcache_page_gen ||
++		    obj->users == NULL || obj->failed ||
++		    obj->fetch.post != NULL ||
++		    (obj->fetch.flags & same) != (flags & same)) {
++			continue;
++		}
++		if (nsurl_compare(obj->url, url, NSURL_COMPLETE)) {
++			return obj;
++		}
++	}
++	return NULL;
++}
++
+ /**
+  * Retrieve an object from the cache, fetching it if necessary.
+  *
+@@ -4327,6 +4399,7 @@ llcache_handle_retrieve(nsurl *url,
+ 	llcache_object *object;
+ 	nsurl *hsts_url;
+ 	bool hsts_in_use;
++	bool page_share = false;
+ 
+ 	/*
+ 	 * The menu can turn the caches off, so that a raw load can be
+@@ -4336,6 +4409,12 @@ llcache_handle_retrieve(nsurl *url,
+ 	 * platform to ask. (VitaSurf)
+ 	 */
+ 	if (vitasurf_cache_disabled != NULL && vitasurf_cache_disabled()) {
++		if ((flags & LLCACHE_RETRIEVE_TOP_LEVEL) != 0 &&
++		    ((flags & LLCACHE_RETRIEVE_DEST_MASK) >>
++		     LLCACHE_RETRIEVE_DEST_SHIFT) == FETCH_DEST_DOCUMENT) {
++			llcache_page_gen++;
++		}
++		page_share = llcache_page_shareable(flags, post);
+ 		flags |= LLCACHE_RETRIEVE_FORCE_FETCH;
+ 	}
+ 
+@@ -4380,14 +4459,39 @@ llcache_handle_retrieve(nsurl *url,
+ 		return error;
+ 	}
+ 
++	/* with the cache off, the page's fetch of the address, if it has
++	 * made one, which the new user catches up with as with a cached
++	 * object (VitaSurf) */
++	object = NULL;
++	if (page_share && (flags & LLCACHE_RETRIEVE_PRELOAD) == 0) {
++		nsurl *defragmented;
++
++		if (nsurl_defragment(hsts_url, &defragmented) == NSERROR_OK) {
++			object = llcache_page_find(defragmented, flags);
++			nsurl_unref(defragmented);
++		}
++		if (object != NULL) {
++			vitasurf_fetches_shared++;
++			NSLOG(llcache, INFO, "sharing the page's fetch of %s",
++			      nsurl_access(object->url));
++		}
++	}
++
+ 	/* Retrieve a suitable object from the cache,
+ 	 * creating a new one if needed. */
+-	error = llcache_object_retrieve(hsts_url, flags, referer, post, 0,
+-			hsts_in_use, &object);
+-	if (error != NSERROR_OK) {
+-		llcache_object_user_destroy(user);
+-		nsurl_unref(hsts_url);
+-		return error;
++	if (object == NULL) {
++		error = llcache_object_retrieve(hsts_url, flags, referer,
++				post, 0, hsts_in_use, &object);
++		if (error != NSERROR_OK) {
++			llcache_object_user_destroy(user);
++			nsurl_unref(hsts_url);
++			return error;
++		}
++		if (page_share && !object->page_share &&
++		    object->users == NULL) {
++			object->page_share = true;
++			object->page_gen = llcache_page_gen;
++		}
+ 	}
+ 
+ 	/* Add user to object */
+diff --git a/utils/utils.c b/utils/utils.c
+index 5b2aa94..1ecd255 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -647,6 +647,9 @@ unsigned int vitasurf_ms_net_body;
+ unsigned int vitasurf_ms_net_body_max;
+ unsigned int vitasurf_net_kb;
+ unsigned int vitasurf_net_queued;
++/* retrievals with the cache off that joined the page's fetch of the same
++ * address (VitaSurf) */
++unsigned int vitasurf_fetches_shared;
+ /* the fetcher's polls (VitaSurf): how many, the microseconds in all and in
+  * curl_multi_perform, and the transfers curl had running, summed over them */
+ unsigned int vitasurf_net_polls;
+@@ -951,6 +954,7 @@ void vitasurf_profile_reset(void)
+ 	vitasurf_ms_net_body_max = 0;
+ 	vitasurf_net_kb = 0;
+ 	vitasurf_net_queued = 0;
++	vitasurf_fetches_shared = 0;
+ 	vitasurf_net_polls = 0;
+ 	vitasurf_us_net_poll = 0;
+ 	vitasurf_us_net_perform = 0;
+diff --git a/utils/utils.h b/utils/utils.h
+index 19f1455..236a23d 100644
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -241,6 +241,9 @@ void vitasurf_net_note(long connects, int64_t connect_us, int64_t tls_us,
+  * time they waited in all, and the longest wait.
+  */
+ extern unsigned int vitasurf_net_queued;
++/** Retrievals with the cache off that joined the page's fetch of the
++ * same address rather than fetching it again (VitaSurf) */
++extern unsigned int vitasurf_fetches_shared;
+ extern unsigned int vitasurf_net_polls;
+ extern unsigned int vitasurf_us_net_poll;
+ extern unsigned int vitasurf_us_net_perform;

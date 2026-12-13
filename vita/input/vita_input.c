@@ -2185,6 +2185,12 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 				 vitasurf_net_tls_chacha, vitasurf_net_tls_aes,
 				 vitasurf_net_tls_other);
 		}
+		if (vitasurf_fetches_shared > 0) {
+			vita_log("net: %u uses of an address the page had "
+				 "fetched already joined that fetch, the "
+				 "cache being off",
+				 vitasurf_fetches_shared);
+		}
 		if (vitasurf_net_polls > 0) {
 			vita_log("net: the fetcher was polled %u times for "
 				 "%u ms, %u ms of it in curl's pass over its "
