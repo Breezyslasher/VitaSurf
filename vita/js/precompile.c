@@ -113,6 +113,7 @@ static unsigned int st_worker_ms, st_read_ms, st_wait_ms, st_waits;
 static unsigned int st_failed, st_refused, st_unused, st_queued_own;
 static unsigned int st_saved_ms, st_raced;
 static unsigned int st_deepened, st_deep_funcs, st_deep_ms, st_deep_late;
+static unsigned int st_deep_no_room;
 
 /*
  * Microseconds of compiling a kilobyte, on the worker and here, each a
@@ -253,13 +254,19 @@ struct pc_worker {
 	struct pc_job *deep_list;	/* oldest first */
 	int deep_count;
 	size_t deep_bytes;
+	/* what the heap had free when this thread last asked, and when */
+	unsigned int room_kb;
+	uint32_t room_ms;
+	bool room_known;
 };
 
 static struct pc_worker pc_workers[PC_WORKERS] = {
 	{ 0, NULL, NULL, NULL, precompile_pool_create,
-	  precompile_pool_functions, precompile_pool_destroy, NULL, 0, 0 },
+	  precompile_pool_functions, precompile_pool_destroy, NULL, 0, 0,
+	  0, 0, false },
 	{ 1, NULL, NULL, NULL, precompile2_pool_create,
-	  precompile2_pool_functions, precompile2_pool_destroy, NULL, 0, 0 },
+	  precompile2_pool_functions, precompile2_pool_destroy, NULL, 0, 0,
+	  0, 0, false },
 };
 
 static bool worker_runtime(struct pc_worker *w)
@@ -355,13 +362,43 @@ static uint8_t *worker_write(struct pc_worker *w, JSValueConst fn,
 #define DEEP_MAX 8
 #define DEEP_MAX_BYTES (4u * 1024 * 1024)
 
-/* JS_CompileLazyChildren's stop: a script waits to be compiled */
+/*
+ * How often a pass asks the heap what it has free (VitaSurf). The stop
+ * is asked before every function, and newlib's mallinfo() holds the
+ * malloc lock while it walks every free chunk, so each function the
+ * pass compiled held up every allocation on the page's thread for that
+ * long: some 8400 chunks after CNN in build 913's log.
+ */
+#define DEEP_ROOM_EVERY_MS 100
+
+struct deep_halt {
+	struct pc_worker *w;
+	bool stopped;		/* the pass gave way */
+	bool no_room;		/* for want of memory, not another script */
+};
+
+/* JS_CompileLazyChildren's stop: a script waits to be compiled, or the
+ * heap is short */
 static bool deep_stop(void *opaque)
 {
-	bool *stopped = opaque;
+	struct deep_halt *h = opaque;
+	struct pc_worker *w = h->w;
+	uint32_t now;
 
-	if (jobs_queued(NULL) || !heap_has_room(PC_MIN_BYTES * 64)) {
-		*stopped = true;
+	if (jobs_queued(NULL)) {
+		h->stopped = true;
+		return true;
+	}
+	now = pc_now();
+	if (!w->room_known || now - w->room_ms >= DEEP_ROOM_EVERY_MS) {
+		w->room_kb = vita_heap_free_kb();
+		w->room_ms = now;
+		w->room_known = true;
+	}
+	if (w->room_kb < PC_HEAP_FLOOR_KB +
+			 (unsigned int)(PC_MIN_BYTES * 64 / 256)) {
+		h->stopped = true;
+		h->no_room = true;
 		return true;
 	}
 	return false;
@@ -428,7 +465,8 @@ static void deep_finish(struct pc_worker *w, struct pc_job *j,
 static void deep_step(struct pc_worker *w, struct pc_job *j)
 {
 	uint32_t t0 = pc_now();
-	bool stopped = false, gone;
+	struct deep_halt halt = { w, false, false };
+	bool gone;
 	int n;
 
 	pc_lock();
@@ -439,11 +477,26 @@ static void deep_step(struct pc_worker *w, struct pc_job *j)
 		return;
 	}
 	JS_UpdateStackTop(w->rt);
-	n = JS_CompileLazyChildren(w->ctx, j->deep_fn, deep_stop, &stopped);
+	n = JS_CompileLazyChildren(w->ctx, j->deep_fn, deep_stop, &halt);
 	j->deep_funcs += (unsigned int)n;
 	j->deep_ms += pc_now() - t0;
-	if (!stopped)
+	if (!halt.stopped) {
 		deep_finish(w, j, true);
+	} else if (halt.no_room) {
+		/*
+		 * The pass ends here, its first bytecode kept (VitaSurf).
+		 * It gave way and the worker, which waits for nothing
+		 * while a pass is on its list, asked again at once: with
+		 * the heap short after CNN, in build 913's log, both
+		 * threads went round so, each time through mallinfo()
+		 * and the malloc lock, and the Guardian's parse, which
+		 * allocates for every node, held the browser 33 s.
+		 */
+		pc_lock();
+		st_deep_no_room++;
+		pc_unlock();
+		deep_finish(w, j, false);
+	}
 }
 
 /* put j's pass on the list, letting the oldest go if it is full */
@@ -911,6 +964,7 @@ void precompile_stats_reset(void)
 	st_failed = st_refused = st_unused = st_queued_own = 0;
 	st_saved_ms = st_raced = 0;
 	st_deepened = st_deep_funcs = st_deep_ms = st_deep_late = 0;
+	st_deep_no_room = 0;
 }
 
 void precompile_stats_log(void)
@@ -929,11 +983,13 @@ void precompile_stats_log(void)
 		 st_worker_ms, st_read_ms, st_wait_ms, st_waits, st_saved_ms,
 		 st_queued_own, st_raced, st_failed, st_unused, st_refused,
 		 rate_worker, rate_local);
-	if (st_deepened + st_deep_late > 0)
+	if (st_deepened + st_deep_late + st_deep_no_room > 0)
 		vita_log("page: the compile thread then compiled the top-level "
 			 "functions (and a wrapper's) of %u of them, %u "
 			 "functions in %u ms, so "
 			 "their first calls here compile nothing; %u more were "
-			 "taken before it had",
-			 st_deepened, st_deep_funcs, st_deep_ms, st_deep_late);
+			 "taken before it had, and %u passes ended for want "
+			 "of room",
+			 st_deepened, st_deep_funcs, st_deep_ms, st_deep_late,
+			 st_deep_no_room);
 }

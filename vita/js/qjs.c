@@ -10898,6 +10898,12 @@ static void end_script(jsthread *thread)
 		uint32_t b_hits = thread->style_memo_hits;
 		uint32_t b_sel_ms = thread->style_memo_ms;
 
+		/* put back after the drain: left set, every frame of
+		 * the parse that went on after a parser's script was put
+		 * down to "promise jobs", 643 of the 658 in a 33 s stall
+		 * of the Guardian's in build 913's log (VitaSurf) */
+		const char *phase_was = vitasurf_phase;
+
 		vitasurf_js_drains++;
 		vitasurf_phase = "promise jobs";
 		for (;;) {
@@ -11027,6 +11033,7 @@ static void end_script(jsthread *thread)
 				vitasurf_js_drain_max_jobs = in_drain;
 			}
 		}
+		vitasurf_phase = phase_was;
 	}
 	thread->script_depth = 0;
 	thread->draining = false;
