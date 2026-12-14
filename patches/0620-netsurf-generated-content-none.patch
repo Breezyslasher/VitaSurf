@@ -1,0 +1,29 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 822d7c1..53a4f4e 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1227,7 +1227,7 @@ box_construct_generate(dom_node *n,
+ {
+ 	struct box *gen = NULL;
+ 	enum css_display_e computed_display;
+-	const css_computed_content_item *c_item;
++	const css_computed_content_item *c_item = NULL;
+ 
+ 	if (box_select_drawn_by_page(n))
+ 		return;
+@@ -1244,10 +1244,12 @@ box_construct_generate(dom_node *n,
+ 
+ 	/* To determine if an element has a pseudo element, we select
+ 	 * for it and test to see if the returned style's content
+-	 * property is set to normal. */
++	 * property is set to items: normal and none generate nothing,
++	 * and only for items is c_item given (VitaSurf; content: none
++	 * had gone on to build text from whatever c_item held) */
+ 	if (style == NULL ||
+-			css_computed_content(style, &c_item) ==
+-			CSS_CONTENT_NORMAL) {
++			css_computed_content(style, &c_item) !=
++			CSS_CONTENT_SET) {
+ 		/* No pseudo element */
+ 		return;
+ 	}

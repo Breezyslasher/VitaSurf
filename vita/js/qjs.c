@@ -26494,12 +26494,22 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		 */
 		if (ahead && (txtlen > SCRIPT_LOG_BYTES ||
 			      vita_verbose_requested())) {
+			char deep[80];
+
+			deep[0] = '\0';
+			if (ahead_took.deep_funcs > 0)
+				snprintf(deep, sizeof(deep), " with %u of its "
+					 "functions",
+					 ahead_took.deep_funcs);
+			else if (ahead_took.deep_early)
+				snprintf(deep, sizeof(deep), " before its "
+					 "functions were");
 			vita_log("qjs: script %u KB compiled on the other core "
-				 "in %u ms, read here in %u ms after %u ms "
+				 "in %u ms, read here%s in %u ms after %u ms "
 				 "waiting for it, ran in %u ms, runtime memory "
 				 "now %u KB: %s",
 				 (unsigned)(txtlen / 1024),
-				 ahead_took.worker_ms, ahead_took.read_ms,
+				 ahead_took.worker_ms, deep, ahead_took.read_ms,
 				 ahead_took.waited_ms,
 				 (unsigned)(t_done - t_compiled),
 				 runtime_kb(thread->heap->rt), name);

@@ -1,0 +1,69 @@
+diff --git a/quickjs.c b/quickjs.c
+index 25af6f5..3b5a715 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -41426,6 +41426,48 @@ static int js_lazy_compile(JSContext *ctx, JSFunctionBytecode *b)
+ }
+ #endif // QJS_DISABLE_PARSER
+ 
++/*
++ * Compile the bodies of a script's own functions, those declared at its
++ * top level, that were left for their first call (VitaSurf): a compile
++ * thread does it once it has handed over the script's lazy compile, so
++ * that bytecode written after it carries those bodies compiled. On the
++ * pages measured nearly all of them are called as the page loads (CNN's
++ * 1920 of 2207, Wikipedia's 89 of 90), where of those inside them less
++ * than a third are, and they were more than half of the time CNN's page
++ * spent compiling functions at their first call. 'stop' is asked before
++ * each, so a thread with other work waiting can leave the rest; a body
++ * that will not compile here is left to its call, which reports it.
++ * Returns how many were compiled.
++ */
++int JS_CompileLazyChildren(JSContext *ctx, JSValueConst obj,
++                           bool (*stop)(void *opaque), void *opaque)
++{
++    JSFunctionBytecode *b, *c;
++    int i, n = 0;
++
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_FUNCTION_BYTECODE)
++        return 0;
++    b = JS_VALUE_GET_PTR(obj);
++    for (i = 0; i < b->cpool_count; i++) {
++        JSValueConst v = b->cpool[i];
++
++        if (JS_VALUE_GET_TAG(v) != JS_TAG_FUNCTION_BYTECODE)
++            continue;
++        c = JS_VALUE_GET_PTR(v);
++        if (!c->lazy || c->lazy->real)
++            continue;
++        if (stop && stop(opaque))
++            break;
++#ifndef QJS_DISABLE_PARSER
++        if (js_lazy_compile(c->realm, c) == 0)
++            n++;
++        else
++            JS_FreeValue(ctx, JS_GetException(ctx));
++#endif
++    }
++    return n;
++}
++
+ void JS_GetLazyCompileStats(JSRuntime *rt, uint32_t *pcount, uint32_t *pms)
+ {
+     *pcount = rt->lazy_count;
+diff --git a/quickjs.h b/quickjs.h
+index bd52f35..dee27a3 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1511,6 +1511,11 @@ JS_EXTERN int JS_PrepareCompileThreads(void);
+ /* VitaSurf: the instruction set the interpreter was compiled for, for the
+    log: "ARM", "Thumb-2", or the host's */
+ JS_EXTERN const char *JS_InterpreterInstructionSet(void);
++/* compile a script's top-level functions left lazy (VitaSurf); see
++   quickjs.c */
++JS_EXTERN int JS_CompileLazyChildren(JSContext *ctx, JSValueConst obj,
++                                     bool (*stop)(void *opaque),
++                                     void *opaque);
+ 
+ /* VitaSurf: the live stack as Error.stack would show it, one
+    "    at name (file:line:col)" line a frame, innermost first, up to

@@ -36,6 +36,8 @@ struct precompile_took {
 	bool queued;		/* undefined: the worker had not begun it */
 	bool raced;		/* undefined: sooner compiled here than waited */
 	bool failed;		/* undefined: the worker could not compile it */
+	unsigned int deep_funcs;	/* of its functions compiled there too */
+	bool deep_early;	/* taken before the worker had compiled them */
 };
 JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 			uint64_t hash, struct precompile_took *took);

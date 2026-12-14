@@ -71,7 +71,12 @@ void fetch_pump(void);
 #define PC_STACK (1024 * 1024)
 #define PC_JS_STACK (768 * 1024)
 
-enum pc_state { PC_QUEUED, PC_RUNNING, PC_DONE, PC_FAILED };
+/*
+ * PC_DEEPENING: compiled, its bytecode there to be taken, while the
+ * worker compiles the script's own functions too and may put a fuller
+ * bytecode in its place (see deep_step)
+ */
+enum pc_state { PC_QUEUED, PC_RUNNING, PC_DEEPENING, PC_DONE, PC_FAILED };
 
 struct pc_job {
 	struct pc_job *next;
@@ -86,6 +91,13 @@ struct pc_job {
 	uint32_t offered_ms;
 	uint32_t started_ms;	/* the worker's compile began */
 	uint32_t took_ms;	/* the worker's compile */
+	unsigned int deep_funcs;	/* functions its second pass compiled */
+	/* the worker's own, while its second pass is not over: the script
+	 * compiled in the worker's runtime, its place in deep_list, and
+	 * what that pass has taken so far */
+	JSValue deep_fn;
+	struct pc_job *deep_next;
+	uint32_t deep_ms;
 };
 
 static struct pc_job *pc_jobs;	/* oldest first */
@@ -98,6 +110,7 @@ static unsigned int st_offered, st_offered_kb, st_taken, st_taken_kb;
 static unsigned int st_worker_ms, st_read_ms, st_wait_ms, st_waits;
 static unsigned int st_failed, st_refused, st_unused, st_queued_own;
 static unsigned int st_saved_ms, st_raced;
+static unsigned int st_deepened, st_deep_funcs, st_deep_ms, st_deep_late;
 
 /*
  * Microseconds of compiling a kilobyte, on the worker and here, each a
@@ -256,6 +269,172 @@ static void worker_runtime_free(void)
 	w_pool = NULL;
 }
 
+/* whether a script is waiting to be compiled, which the second pass of
+ * the one before it gives way to; with the lock held by no one */
+static bool jobs_queued(void *opaque)
+{
+	struct pc_job *j;
+	bool any = false;
+
+	(void)opaque;
+	pc_lock();
+	for (j = pc_jobs; j != NULL; j = j->next) {
+		if (j->state == PC_QUEUED) {
+			any = true;
+			break;
+		}
+	}
+	pc_unlock();
+	return any;
+}
+
+static uint8_t *worker_write(JSValueConst fn, size_t *plen)
+{
+	size_t n;
+	uint8_t *out = JS_WriteObject(w_ctx, &n, fn, JS_WRITE_OBJ_BYTECODE);
+	uint8_t *bc = NULL;
+
+	if (out == NULL) {
+		JS_FreeValue(w_ctx, JS_GetException(w_ctx));
+		return NULL;
+	}
+	bc = malloc(n);
+	if (bc != NULL) {
+		memcpy(bc, out, n);
+		*plen = n;
+	}
+	js_free(w_ctx, out);
+	return bc;
+}
+
+/*
+ * The second pass (VitaSurf): the script's lazy compile is handed over
+ * already, and now the functions it declares at its top level are
+ * compiled too, nearly all of which a page calls as it loads (see
+ * JS_CompileLazyChildren), and the bytecode written again with them.
+ * The page takes whichever bytecode is there when its element runs, and
+ * never waits for this pass: a script it took meanwhile keeps the first
+ * one. A script that comes in to be compiled comes first; the pass gives
+ * way to it and carries on once nothing is waiting. The scripts whose
+ * pass is not over are the worker's alone, in deep_list, each held
+ * compiled in the worker's runtime: at most DEEP_MAX of them and
+ * DEEP_MAX_BYTES of their text, the oldest finished as it is first.
+ */
+#define DEEP_MAX 12
+#define DEEP_MAX_BYTES (6u * 1024 * 1024)
+static struct pc_job *deep_list;	/* oldest first */
+static int deep_count;
+static size_t deep_bytes;
+
+/* JS_CompileLazyChildren's stop: a script waits to be compiled */
+static bool deep_stop(void *opaque)
+{
+	bool *stopped = opaque;
+
+	if (jobs_queued(NULL) || !heap_has_room(PC_MIN_BYTES * 64)) {
+		*stopped = true;
+		return true;
+	}
+	return false;
+}
+
+static void deep_unlist(struct pc_job *j)
+{
+	struct pc_job **pp;
+
+	for (pp = &deep_list; *pp != NULL; pp = &(*pp)->deep_next) {
+		if (*pp == j) {
+			*pp = j->deep_next;
+			deep_count--;
+			deep_bytes -= j->len;
+			break;
+		}
+	}
+	j->deep_next = NULL;
+}
+
+/* the pass is over for j, with fullness or not: write what it compiled,
+   if anything, in place of the first bytecode, unless the page has
+   taken j meanwhile */
+static void deep_finish(struct pc_job *j, bool write)
+{
+	uint8_t *bc = NULL;
+	size_t bc_len = 0;
+
+	deep_unlist(j);
+	if (write && j->deep_funcs > 0)
+		bc = worker_write(j->deep_fn, &bc_len);
+	JS_FreeValue(w_ctx, j->deep_fn);
+	j->deep_fn = JS_UNDEFINED;
+	pc_lock();
+	if (j->abandoned) {
+		/* taken or forgotten meanwhile: out of the list and out of
+		 * pc_held, the first bytecode already the page's or freed
+		 * with it */
+		if (bc != NULL)
+			st_deep_late++;
+		free(bc);
+		job_free(j);
+		pc_unlock();
+		return;
+	}
+	if (bc != NULL) {
+		pc_held += bc_len;
+		pc_held -= j->bc_len;
+		free(j->bc);
+		j->bc = bc;
+		j->bc_len = bc_len;
+		st_deepened++;
+		st_deep_funcs += j->deep_funcs;
+		st_deep_ms += j->deep_ms;
+	} else {
+		j->deep_funcs = 0;
+	}
+	j->state = PC_DONE;
+	pc_unlock();
+}
+
+/* carry j's pass on until it ends or gives way */
+static void deep_step(struct pc_job *j)
+{
+	uint32_t t0 = pc_now();
+	bool stopped = false, gone;
+	int n;
+
+	pc_lock();
+	gone = j->abandoned;
+	pc_unlock();
+	if (gone) {
+		deep_finish(j, false);
+		return;
+	}
+	JS_UpdateStackTop(w_rt);
+	n = JS_CompileLazyChildren(w_ctx, j->deep_fn, deep_stop, &stopped);
+	j->deep_funcs += (unsigned int)n;
+	j->deep_ms += pc_now() - t0;
+	if (!stopped)
+		deep_finish(j, true);
+}
+
+/* put j's pass on the list, letting the oldest go if it is full */
+static void deep_add(struct pc_job *j, JSValue fn)
+{
+	struct pc_job **pp = &deep_list;
+
+	while (deep_list != NULL && (deep_count >= DEEP_MAX ||
+				     deep_bytes + j->len > DEEP_MAX_BYTES))
+		deep_finish(deep_list, true);
+	j->deep_fn = fn;
+	j->deep_funcs = 0;
+	j->deep_ms = 0;
+	j->deep_next = NULL;
+	while (*pp != NULL)
+		pp = &(*pp)->deep_next;
+	*pp = j;
+	deep_count++;
+	deep_bytes += j->len;
+}
+
 /* compile j's text; it is RUNNING, so nothing else touches its text */
 static void worker_compile(struct pc_job *j)
 {
@@ -263,33 +442,19 @@ static void worker_compile(struct pc_job *j)
 	uint8_t *bc = NULL;
 	size_t bc_len = 0;
 	bool ok = false;
+	JSValue fn = JS_UNDEFINED;
 
 	if (heap_has_room(j->len) && worker_runtime()) {
-		JSValue fn;
-
 		JS_UpdateStackTop(w_rt);
 		fn = JS_Eval(w_ctx, j->src, j->len, j->url,
 			     JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY |
 			     JS_EVAL_FLAG_LAZY_FUNCTIONS);
 		if (JS_IsException(fn)) {
 			JS_FreeValue(w_ctx, JS_GetException(w_ctx));
+			fn = JS_UNDEFINED;
 		} else {
-			size_t n;
-			uint8_t *out = JS_WriteObject(w_ctx, &n, fn,
-						      JS_WRITE_OBJ_BYTECODE);
-
-			if (out != NULL) {
-				bc = malloc(n);
-				if (bc != NULL) {
-					memcpy(bc, out, n);
-					bc_len = n;
-					ok = true;
-				}
-				js_free(w_ctx, out);
-			} else {
-				JS_FreeValue(w_ctx, JS_GetException(w_ctx));
-			}
-			JS_FreeValue(w_ctx, fn);
+			bc = worker_write(fn, &bc_len);
+			ok = bc != NULL;
 		}
 	}
 
@@ -299,6 +464,7 @@ static void worker_compile(struct pc_job *j)
 		free(bc);
 		job_free(j);
 		pc_unlock();
+		JS_FreeValue(w_ctx, fn);
 		return;
 	}
 	j->took_ms = pc_now() - t0;
@@ -310,8 +476,12 @@ static void worker_compile(struct pc_job *j)
 	j->bc = bc;
 	j->bc_len = bc_len;
 	pc_held += bc_len;
-	j->state = ok ? PC_DONE : PC_FAILED;
+	j->state = ok ? PC_DEEPENING : PC_FAILED;
 	pc_unlock();
+	if (ok)
+		deep_add(j, fn);
+	else if (w_ctx != NULL)
+		JS_FreeValue(w_ctx, fn);
 }
 
 #ifdef __vita__
@@ -328,7 +498,9 @@ static void *worker_main(void *argp)
 		struct pc_job *j, *next = NULL;
 		bool more = false;
 
-		pc_wait();
+		/* a second pass waiting goes on without a new offer */
+		if (deep_list == NULL)
+			pc_wait();
 		pc_lock();
 		for (j = pc_jobs; j != NULL; j = j->next) {
 			if (j->state == PC_QUEUED) {
@@ -345,9 +517,11 @@ static void *worker_main(void *argp)
 		pc_unlock();
 		if (next != NULL)
 			worker_compile(next);
+		else if (deep_list != NULL)
+			deep_step(deep_list);
 		/* nothing waiting: give back what the runtime holds, its
 		 * atoms and the memory of the compiles */
-		if (!more)
+		if (!more && next == NULL && deep_list == NULL)
 			worker_runtime_free();
 	}
 #ifdef __vita__
@@ -591,6 +765,28 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 		}
 	}
 	job_unlink(j);
+	if (j->state == PC_DEEPENING) {
+		/* the worker is compiling its functions still: the page takes
+		 * the bytecode there now, and the worker frees the rest */
+		struct pc_job *k = calloc(1, sizeof(*k));
+
+		if (k == NULL) {
+			j->abandoned = true;
+			pc_unlock();
+			st_failed++;
+			return JS_UNDEFINED;
+		}
+		k->bc = j->bc;
+		k->bc_len = j->bc_len;
+		k->took_ms = j->took_ms;
+		k->state = PC_DONE;
+		if (took != NULL)
+			took->deep_early = true;
+		j->bc = NULL;
+		j->bc_len = 0;
+		j->abandoned = true;
+		j = k;
+	}
 	pc_unlock();
 	t1 = pc_now();
 	st_wait_ms += t1 - t0;
@@ -613,6 +809,7 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 		uint32_t read = pc_now() - t1;
 
 		if (took != NULL) {
+			took->deep_funcs = j->deep_funcs;
 			took->waited_ms = t1 - t0;
 			took->worker_ms = j->took_ms;
 			took->read_ms = read;
@@ -637,7 +834,7 @@ void precompile_forget(const char *url, size_t len, uint64_t hash)
 	j = job_find(url, len, hash);
 	if (j != NULL) {
 		job_unlink(j);
-		if (j->state == PC_RUNNING)
+		if (j->state == PC_RUNNING || j->state == PC_DEEPENING)
 			j->abandoned = true;
 		else
 			job_free(j);
@@ -651,6 +848,7 @@ void precompile_stats_reset(void)
 	st_worker_ms = st_read_ms = st_wait_ms = st_waits = 0;
 	st_failed = st_refused = st_unused = st_queued_own = 0;
 	st_saved_ms = st_raced = 0;
+	st_deepened = st_deep_funcs = st_deep_ms = st_deep_late = 0;
 }
 
 void precompile_stats_log(void)
@@ -669,4 +867,10 @@ void precompile_stats_log(void)
 		 st_worker_ms, st_read_ms, st_wait_ms, st_waits, st_saved_ms,
 		 st_queued_own, st_raced, st_failed, st_unused, st_refused,
 		 rate_worker, rate_local);
+	if (st_deepened + st_deep_late > 0)
+		vita_log("page: the compile thread then compiled the top-level "
+			 "functions of %u of them, %u functions in %u ms, so "
+			 "their first calls here compile nothing; %u more were "
+			 "taken before it had",
+			 st_deepened, st_deep_funcs, st_deep_ms, st_deep_late);
 }
