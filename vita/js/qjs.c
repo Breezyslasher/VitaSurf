@@ -23038,6 +23038,10 @@ nserror js_closethread(jsthread *thread)
 	struct js_listener *l;
 	uint64_t t0 = 0, t1 = 0;
 	uint32_t lazy_n, lazy_ms;
+	/* where a slow close went (VitaSurf): build 911's log had one of
+	 * 5522 ms between two lines, and nothing said which step it was */
+	uint64_t ph[8];
+	unsigned n_timers = 0, n_listeners = 0, n_workers = 0;
 
 	if (thread == NULL || thread->closed) {
 		return NSERROR_OK;
@@ -23052,6 +23056,7 @@ nserror js_closethread(jsthread *thread)
 	t0 = now_ms();
 	/* what its storage has waiting is saved as it goes */
 	store_flush_thread(thread);
+	ph[0] = now_ms();
 	thread->closed = true;
 	slot_map_free(&thread->slots);
 	vws_drop_owner(thread);
@@ -23089,8 +23094,10 @@ nserror js_closethread(jsthread *thread)
 
 		for (w = thread->workers; w != NULL; w = w->worker_next) {
 			js_closethread(w);
+			n_workers++;
 		}
 	}
+	ph[1] = now_ms();
 	/* drop module scripts still waiting on an import, and the
 	 * scheduler entry that would have retried them */
 	js_free_deferred(thread);
@@ -23104,7 +23111,9 @@ nserror js_closethread(jsthread *thread)
 		t->func = JS_UNDEFINED;
 		JS_FreeValue(thread->ctx, t->args);
 		t->args = JS_UNDEFINED;
+		n_timers++;
 	}
+	ph[2] = now_ms();
 	/*
 	 * Listener structs stay allocated: libdom still holds them as the
 	 * private word of registered listeners. With thread cleared the
@@ -23114,10 +23123,14 @@ nserror js_closethread(jsthread *thread)
 		JS_FreeValue(thread->ctx, l->func);
 		l->func = JS_UNDEFINED;
 		l->thread = NULL;
+		n_listeners++;
 	}
+	ph[3] = now_ms();
 	xhr_close_all(thread);
+	ph[4] = now_ms();
 	free_wrappers(thread);
 	native_events_free(thread);
+	ph[5] = now_ms();
 	if (!JS_IsUninitialized(thread->import_map)) {
 		JS_FreeValue(thread->ctx, thread->import_map);
 		thread->import_map = JS_UNINITIALIZED;
@@ -23146,11 +23159,13 @@ nserror js_closethread(jsthread *thread)
 	JS_SetContextOpaque(thread->ctx, NULL);
 	/* its scripts' cache entries, with what it compiled */
 	bc_serialise_context(thread->ctx);
+	ph[6] = now_ms();
 	/* the shapes QuickJS holds for the next objects hold prototypes,
 	   which may be this realm's */
 	JS_DropShapeCache(JS_GetRuntime(thread->ctx));
 	JS_FreeContext(thread->ctx);
 	thread->ctx = NULL;
+	ph[7] = now_ms();
 	/*
 	 * What it left is collected once every page closing with it has
 	 * closed (VitaSurf). A page and its frames share the top window's
@@ -23190,6 +23205,19 @@ nserror js_closethread(jsthread *thread)
 		 (unsigned)(t1 - t0), runtime_kb(thread->heap->rt),
 		 (unsigned)(lazy_n - thread->lazy_count0),
 		 (unsigned)(lazy_ms - thread->lazy_ms0));
+	if (t1 - t0 >= 250) {
+		vita_log("qjs: that close's %u ms went to saving its storage "
+			 "%u, its %u workers %u, its %u timers %u, its %u "
+			 "listeners %u, its requests %u, its node wrappers %u, "
+			 "its cache entries %u, freeing its realm %u and the "
+			 "rest %u", (unsigned)(t1 - t0),
+			 (unsigned)(ph[0] - t0), n_workers,
+			 (unsigned)(ph[1] - ph[0]), n_timers,
+			 (unsigned)(ph[2] - ph[1]), n_listeners,
+			 (unsigned)(ph[3] - ph[2]), (unsigned)(ph[4] - ph[3]),
+			 (unsigned)(ph[5] - ph[4]), (unsigned)(ph[6] - ph[5]),
+			 (unsigned)(ph[7] - ph[6]), (unsigned)(t1 - ph[7]));
+	}
 	return NSERROR_OK;
 }
 
