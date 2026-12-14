@@ -26504,12 +26504,14 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			else if (ahead_took.deep_early)
 				snprintf(deep, sizeof(deep), " before its "
 					 "functions were");
-			vita_log("qjs: script %u KB compiled on the other core "
-				 "in %u ms, read here%s in %u ms after %u ms "
+			vita_log("qjs: script %u KB compiled by compile "
+				 "thread %d in %u ms, begun %u ms after it "
+				 "came, read here%s in %u ms after %u ms "
 				 "waiting for it, ran in %u ms, runtime memory "
 				 "now %u KB: %s",
-				 (unsigned)(txtlen / 1024),
-				 ahead_took.worker_ms, deep, ahead_took.read_ms,
+				 (unsigned)(txtlen / 1024), ahead_took.worker,
+				 ahead_took.worker_ms, ahead_took.queued_ms,
+				 deep, ahead_took.read_ms,
 				 ahead_took.waited_ms,
 				 (unsigned)(t_done - t_compiled),
 				 runtime_kb(thread->heap->rt), name);

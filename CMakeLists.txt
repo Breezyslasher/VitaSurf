@@ -219,7 +219,8 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     target_sources(${PROJECT_NAME} PRIVATE vita/js/qjs.c vita/js/qjs_alloc.c
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
-        vita/js/precompile_alloc.c)
+        vita/js/precompile_alloc.c
+        vita/js/precompile2_alloc.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE

@@ -91,6 +91,7 @@ struct pc_job {
 	uint32_t offered_ms;
 	uint32_t started_ms;	/* the worker's compile began */
 	uint32_t took_ms;	/* the worker's compile */
+	int worker;		/* which thread compiled it, from 1 */
 	unsigned int deep_funcs;	/* functions its second pass compiled */
 	/* the worker's own, while its second pass is not over: the script
 	 * compiled in the worker's runtime, its place in deep_list, and
@@ -104,6 +105,7 @@ static struct pc_job *pc_jobs;	/* oldest first */
 static size_t pc_held;		/* bytes of text and bytecode in pc_jobs */
 static int pc_count;
 static bool pc_started, pc_broken;
+static int pc_threads;		/* compile threads that started */
 
 /* a page's figures */
 static unsigned int st_offered, st_offered_kb, st_taken, st_taken_kb;
@@ -221,52 +223,80 @@ static bool heap_has_room(size_t len)
 		PC_HEAP_FLOOR_KB + (unsigned int)(len / 256);
 }
 
-/* the worker's runtime, made in its thread so its stack is the worker's */
-static JSRuntime *w_rt;
-static JSContext *w_ctx;
+/*
+ * The compile threads (VitaSurf): two of them, one for each of the cores
+ * the page's thread is not on, as scripts often come in together and the
+ * page waited for ones a single thread had not got to. Each has its own
+ * runtime, made in its thread so its stack is its own, its own pools (a
+ * copy of qjs_alloc.c each: precompile_alloc.c, precompile2_alloc.c) and
+ * its own scripts whose second pass is not over; the jobs are shared,
+ * each taken by whichever thread is free.
+ */
+#define PC_WORKERS 2
 
-/* its pools, a copy of qjs_alloc.c's of its own (precompile_alloc.c) */
 struct qjs_pool;
 struct qjs_pool *precompile_pool_create(void);
 const JSMallocFunctions *precompile_pool_functions(void);
 void precompile_pool_destroy(struct qjs_pool *pool);
-static struct qjs_pool *w_pool;
+struct qjs_pool *precompile2_pool_create(void);
+const JSMallocFunctions *precompile2_pool_functions(void);
+void precompile2_pool_destroy(struct qjs_pool *pool);
 
-static bool worker_runtime(void)
+struct pc_worker {
+	int index;
+	JSRuntime *rt;
+	JSContext *ctx;
+	struct qjs_pool *pool;
+	struct qjs_pool *(*pool_create)(void);
+	const JSMallocFunctions *(*pool_functions)(void);
+	void (*pool_destroy)(struct qjs_pool *pool);
+	struct pc_job *deep_list;	/* oldest first */
+	int deep_count;
+	size_t deep_bytes;
+};
+
+static struct pc_worker pc_workers[PC_WORKERS] = {
+	{ 0, NULL, NULL, NULL, precompile_pool_create,
+	  precompile_pool_functions, precompile_pool_destroy, NULL, 0, 0 },
+	{ 1, NULL, NULL, NULL, precompile2_pool_create,
+	  precompile2_pool_functions, precompile2_pool_destroy, NULL, 0, 0 },
+};
+
+static bool worker_runtime(struct pc_worker *w)
 {
-	if (w_ctx != NULL)
+	if (w->ctx != NULL)
 		return true;
-	w_pool = precompile_pool_create();
-	w_rt = JS_NewRuntime2(precompile_pool_functions(), w_pool);
-	if (w_rt == NULL) {
-		precompile_pool_destroy(w_pool);
-		w_pool = NULL;
+	w->pool = w->pool_create();
+	w->rt = JS_NewRuntime2(w->pool_functions(), w->pool);
+	if (w->rt == NULL) {
+		w->pool_destroy(w->pool);
+		w->pool = NULL;
 		return false;
 	}
-	JS_SetMaxStackSize(w_rt, PC_JS_STACK);
-	w_ctx = JS_NewContext(w_rt);
-	if (w_ctx == NULL) {
-		JS_FreeRuntime(w_rt);
-		w_rt = NULL;
-		precompile_pool_destroy(w_pool);
-		w_pool = NULL;
+	JS_SetMaxStackSize(w->rt, PC_JS_STACK);
+	w->ctx = JS_NewContext(w->rt);
+	if (w->ctx == NULL) {
+		JS_FreeRuntime(w->rt);
+		w->rt = NULL;
+		w->pool_destroy(w->pool);
+		w->pool = NULL;
 		return false;
 	}
 	return true;
 }
 
-static void worker_runtime_free(void)
+static void worker_runtime_free(struct pc_worker *w)
 {
-	if (w_ctx != NULL)
-		JS_FreeContext(w_ctx);
-	if (w_rt != NULL)
-		JS_FreeRuntime(w_rt);
+	if (w->ctx != NULL)
+		JS_FreeContext(w->ctx);
+	if (w->rt != NULL)
+		JS_FreeRuntime(w->rt);
 	/* the last runtime on them: every batch goes back to malloc */
-	if (w_pool != NULL)
-		precompile_pool_destroy(w_pool);
-	w_ctx = NULL;
-	w_rt = NULL;
-	w_pool = NULL;
+	if (w->pool != NULL)
+		w->pool_destroy(w->pool);
+	w->ctx = NULL;
+	w->rt = NULL;
+	w->pool = NULL;
 }
 
 /* whether a script is waiting to be compiled, which the second pass of
@@ -288,14 +318,15 @@ static bool jobs_queued(void *opaque)
 	return any;
 }
 
-static uint8_t *worker_write(JSValueConst fn, size_t *plen)
+static uint8_t *worker_write(struct pc_worker *w, JSValueConst fn,
+			     size_t *plen)
 {
 	size_t n;
-	uint8_t *out = JS_WriteObject(w_ctx, &n, fn, JS_WRITE_OBJ_BYTECODE);
+	uint8_t *out = JS_WriteObject(w->ctx, &n, fn, JS_WRITE_OBJ_BYTECODE);
 	uint8_t *bc = NULL;
 
 	if (out == NULL) {
-		JS_FreeValue(w_ctx, JS_GetException(w_ctx));
+		JS_FreeValue(w->ctx, JS_GetException(w->ctx));
 		return NULL;
 	}
 	bc = malloc(n);
@@ -303,7 +334,7 @@ static uint8_t *worker_write(JSValueConst fn, size_t *plen)
 		memcpy(bc, out, n);
 		*plen = n;
 	}
-	js_free(w_ctx, out);
+	js_free(w->ctx, out);
 	return bc;
 }
 
@@ -316,15 +347,12 @@ static uint8_t *worker_write(JSValueConst fn, size_t *plen)
  * never waits for this pass: a script it took meanwhile keeps the first
  * one. A script that comes in to be compiled comes first; the pass gives
  * way to it and carries on once nothing is waiting. The scripts whose
- * pass is not over are the worker's alone, in deep_list, each held
+ * pass is not over are the worker's alone, in its w->deep_list, each held
  * compiled in the worker's runtime: at most DEEP_MAX of them and
  * DEEP_MAX_BYTES of their text, the oldest finished as it is first.
  */
-#define DEEP_MAX 12
-#define DEEP_MAX_BYTES (6u * 1024 * 1024)
-static struct pc_job *deep_list;	/* oldest first */
-static int deep_count;
-static size_t deep_bytes;
+#define DEEP_MAX 8
+#define DEEP_MAX_BYTES (4u * 1024 * 1024)
 
 /* JS_CompileLazyChildren's stop: a script waits to be compiled */
 static bool deep_stop(void *opaque)
@@ -338,15 +366,15 @@ static bool deep_stop(void *opaque)
 	return false;
 }
 
-static void deep_unlist(struct pc_job *j)
+static void deep_unlist(struct pc_worker *w, struct pc_job *j)
 {
 	struct pc_job **pp;
 
-	for (pp = &deep_list; *pp != NULL; pp = &(*pp)->deep_next) {
+	for (pp = &w->deep_list; *pp != NULL; pp = &(*pp)->deep_next) {
 		if (*pp == j) {
 			*pp = j->deep_next;
-			deep_count--;
-			deep_bytes -= j->len;
+			w->deep_count--;
+			w->deep_bytes -= j->len;
 			break;
 		}
 	}
@@ -356,15 +384,16 @@ static void deep_unlist(struct pc_job *j)
 /* the pass is over for j, with fullness or not: write what it compiled,
    if anything, in place of the first bytecode, unless the page has
    taken j meanwhile */
-static void deep_finish(struct pc_job *j, bool write)
+static void deep_finish(struct pc_worker *w, struct pc_job *j,
+			bool write)
 {
 	uint8_t *bc = NULL;
 	size_t bc_len = 0;
 
-	deep_unlist(j);
+	deep_unlist(w, j);
 	if (write && j->deep_funcs > 0)
-		bc = worker_write(j->deep_fn, &bc_len);
-	JS_FreeValue(w_ctx, j->deep_fn);
+		bc = worker_write(w, j->deep_fn, &bc_len);
+	JS_FreeValue(w->ctx, j->deep_fn);
 	j->deep_fn = JS_UNDEFINED;
 	pc_lock();
 	if (j->abandoned) {
@@ -395,7 +424,7 @@ static void deep_finish(struct pc_job *j, bool write)
 }
 
 /* carry j's pass on until it ends or gives way */
-static void deep_step(struct pc_job *j)
+static void deep_step(struct pc_worker *w, struct pc_job *j)
 {
 	uint32_t t0 = pc_now();
 	bool stopped = false, gone;
@@ -405,25 +434,25 @@ static void deep_step(struct pc_job *j)
 	gone = j->abandoned;
 	pc_unlock();
 	if (gone) {
-		deep_finish(j, false);
+		deep_finish(w, j, false);
 		return;
 	}
-	JS_UpdateStackTop(w_rt);
-	n = JS_CompileLazyChildren(w_ctx, j->deep_fn, deep_stop, &stopped);
+	JS_UpdateStackTop(w->rt);
+	n = JS_CompileLazyChildren(w->ctx, j->deep_fn, deep_stop, &stopped);
 	j->deep_funcs += (unsigned int)n;
 	j->deep_ms += pc_now() - t0;
 	if (!stopped)
-		deep_finish(j, true);
+		deep_finish(w, j, true);
 }
 
 /* put j's pass on the list, letting the oldest go if it is full */
-static void deep_add(struct pc_job *j, JSValue fn)
+static void deep_add(struct pc_worker *w, struct pc_job *j, JSValue fn)
 {
-	struct pc_job **pp = &deep_list;
+	struct pc_job **pp = &w->deep_list;
 
-	while (deep_list != NULL && (deep_count >= DEEP_MAX ||
-				     deep_bytes + j->len > DEEP_MAX_BYTES))
-		deep_finish(deep_list, true);
+	while (w->deep_list != NULL && (w->deep_count >= DEEP_MAX ||
+				     w->deep_bytes + j->len > DEEP_MAX_BYTES))
+		deep_finish(w, w->deep_list, true);
 	j->deep_fn = fn;
 	j->deep_funcs = 0;
 	j->deep_ms = 0;
@@ -431,12 +460,12 @@ static void deep_add(struct pc_job *j, JSValue fn)
 	while (*pp != NULL)
 		pp = &(*pp)->deep_next;
 	*pp = j;
-	deep_count++;
-	deep_bytes += j->len;
+	w->deep_count++;
+	w->deep_bytes += j->len;
 }
 
 /* compile j's text; it is RUNNING, so nothing else touches its text */
-static void worker_compile(struct pc_job *j)
+static void worker_compile(struct pc_worker *w, struct pc_job *j)
 {
 	uint32_t t0 = pc_now();
 	uint8_t *bc = NULL;
@@ -444,16 +473,16 @@ static void worker_compile(struct pc_job *j)
 	bool ok = false;
 	JSValue fn = JS_UNDEFINED;
 
-	if (heap_has_room(j->len) && worker_runtime()) {
-		JS_UpdateStackTop(w_rt);
-		fn = JS_Eval(w_ctx, j->src, j->len, j->url,
+	if (heap_has_room(j->len) && worker_runtime(w)) {
+		JS_UpdateStackTop(w->rt);
+		fn = JS_Eval(w->ctx, j->src, j->len, j->url,
 			     JS_EVAL_TYPE_GLOBAL | JS_EVAL_FLAG_COMPILE_ONLY |
 			     JS_EVAL_FLAG_LAZY_FUNCTIONS);
 		if (JS_IsException(fn)) {
-			JS_FreeValue(w_ctx, JS_GetException(w_ctx));
+			JS_FreeValue(w->ctx, JS_GetException(w->ctx));
 			fn = JS_UNDEFINED;
 		} else {
-			bc = worker_write(fn, &bc_len);
+			bc = worker_write(w, fn, &bc_len);
 			ok = bc != NULL;
 		}
 	}
@@ -464,7 +493,7 @@ static void worker_compile(struct pc_job *j)
 		free(bc);
 		job_free(j);
 		pc_unlock();
-		JS_FreeValue(w_ctx, fn);
+		JS_FreeValue(w->ctx, fn);
 		return;
 	}
 	j->took_ms = pc_now() - t0;
@@ -479,9 +508,9 @@ static void worker_compile(struct pc_job *j)
 	j->state = ok ? PC_DEEPENING : PC_FAILED;
 	pc_unlock();
 	if (ok)
-		deep_add(j, fn);
-	else if (w_ctx != NULL)
-		JS_FreeValue(w_ctx, fn);
+		deep_add(w, j, fn);
+	else if (w->ctx != NULL)
+		JS_FreeValue(w->ctx, fn);
 }
 
 #ifdef __vita__
@@ -491,15 +520,18 @@ static void *worker_main(void *argp)
 #endif
 {
 #ifdef __vita__
+	struct pc_worker *w = &pc_workers[*(const int *)argp];
+
 	(void)args;
+#else
+	struct pc_worker *w = argp;
 #endif
-	(void)argp;
 	for (;;) {
 		struct pc_job *j, *next = NULL;
 		bool more = false;
 
 		/* a second pass waiting goes on without a new offer */
-		if (deep_list == NULL)
+		if (w->deep_list == NULL)
 			pc_wait();
 		pc_lock();
 		for (j = pc_jobs; j != NULL; j = j->next) {
@@ -513,16 +545,17 @@ static void *worker_main(void *argp)
 		if (next != NULL) {
 			next->state = PC_RUNNING;
 			next->started_ms = pc_now();
+			next->worker = w->index + 1;
 		}
 		pc_unlock();
 		if (next != NULL)
-			worker_compile(next);
-		else if (deep_list != NULL)
-			deep_step(deep_list);
+			worker_compile(w, next);
+		else if (w->deep_list != NULL)
+			deep_step(w, w->deep_list);
 		/* nothing waiting: give back what the runtime holds, its
 		 * atoms and the memory of the compiles */
-		if (!more && next == NULL && deep_list == NULL)
-			worker_runtime_free();
+		if (!more && next == NULL && w->deep_list == NULL)
+			worker_runtime_free(w);
 	}
 #ifdef __vita__
 	return 0;
@@ -556,22 +589,36 @@ static bool worker_start(void)
 				 "(0x%08x)", (unsigned int)pc_sema);
 			return false;
 		}
-		/* the second or third core, below the main thread, as the
-		 * image decoders are */
-		thid = sceKernelCreateThread("vitasurf_compile", worker_main,
-					     0x10000100 + 10, PC_STACK, 0,
-					     SCE_KERNEL_CPU_MASK_USER_1 |
-					     SCE_KERNEL_CPU_MASK_USER_2, NULL);
-		if (thid < 0) {
-			vita_log("qjs: no compile thread (0x%08x)",
-				 (unsigned int)thid);
-			return false;
+		int i, started = 0;
+
+		/* the second and third cores, below the main thread, as the
+		 * image decoders are; a thread that will not start leaves
+		 * the other to do it all */
+		for (i = 0; i < PC_WORKERS; i++) {
+			thid = sceKernelCreateThread(i == 0 ? "vitasurf_compile" :
+						     "vitasurf_compile2",
+						     worker_main,
+						     0x10000100 + 10, PC_STACK, 0,
+						     SCE_KERNEL_CPU_MASK_USER_1 |
+						     SCE_KERNEL_CPU_MASK_USER_2,
+						     NULL);
+			if (thid < 0) {
+				vita_log("qjs: no compile thread %d (0x%08x)",
+					 i + 1, (unsigned int)thid);
+				continue;
+			}
+			if (sceKernelStartThread(thid, sizeof(int),
+						 &pc_workers[i].index) < 0) {
+				sceKernelDeleteThread(thid);
+				vita_log("qjs: compile thread %d did not start",
+					 i + 1);
+				continue;
+			}
+			started++;
 		}
-		if (sceKernelStartThread(thid, 0, NULL) < 0) {
-			sceKernelDeleteThread(thid);
-			vita_log("qjs: the compile thread did not start");
+		if (started == 0)
 			return false;
-		}
+		pc_threads = started;
 	}
 #else
 	{
@@ -581,18 +628,27 @@ static bool worker_start(void)
 
 		if (sem_init(&pc_sema, 0, 0) != 0)
 			return false;
+		int i, started = 0;
+
 		pthread_attr_init(&attr);
 		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 		pthread_attr_setstacksize(&attr, PC_STACK);
-		ret = pthread_create(&t, &attr, worker_main, NULL);
+		for (i = 0; i < PC_WORKERS; i++) {
+			ret = pthread_create(&t, &attr, worker_main,
+					     &pc_workers[i]);
+			if (ret == 0)
+				started++;
+		}
 		pthread_attr_destroy(&attr);
-		if (ret != 0)
+		if (started == 0)
 			return false;
+		pc_threads = started;
 	}
 #endif
 	pc_started = true;
 	pc_broken = false;
-	vita_log("qjs: scripts are compiled on another core as they arrive");
+	vita_log("qjs: scripts are compiled on other cores as they arrive, "
+		 "by %d threads", pc_threads);
 	return true;
 }
 
@@ -779,6 +835,9 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 		k->bc = j->bc;
 		k->bc_len = j->bc_len;
 		k->took_ms = j->took_ms;
+		k->offered_ms = j->offered_ms;
+		k->started_ms = j->started_ms;
+		k->worker = j->worker;
 		k->state = PC_DONE;
 		if (took != NULL)
 			took->deep_early = true;
@@ -810,6 +869,8 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 
 		if (took != NULL) {
 			took->deep_funcs = j->deep_funcs;
+			took->queued_ms = j->started_ms - j->offered_ms;
+			took->worker = j->worker;
 			took->waited_ms = t1 - t0;
 			took->worker_ms = j->took_ms;
 			took->read_ms = read;
