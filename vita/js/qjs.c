@@ -12955,6 +12955,41 @@ static void xhr_stream_cb(void *p)
 
 static bool xhr_start(struct js_xhr *x);
 
+/*
+ * A request's end, handed on from a task of its own (VitaSurf), as the
+ * HTML standard queues one for a fetch's and an XHR's end. The fetcher
+ * calls back from inside curl's poll, and the page's callback and the
+ * promise jobs after it had run there, where the pump that lets
+ * transfers read their sockets while script runs is refused: in build
+ * 901's log Twitch's fetch callback ran 8.1 s of promise jobs so, no
+ * transfer moving or ending meanwhile, and 23 fetches waited up to
+ * 6.5 s for slots that were free. The frozen page's wait is the same
+ * hand-over, so it goes through xhr_frozen_cb.
+ */
+static void xhr_complete_soon(struct js_xhr *x, const char *err)
+{
+	/* the fetcher frees its fetch after the final message */
+	x->fetch = NULL;
+	if (x->timer_set) {
+		guit->misc->schedule(-1, xhr_timeout_cb, x);
+		x->timer_set = false;
+	}
+	if (x->stream_sched) {
+		guit->misc->schedule(-1, xhr_stream_cb, x);
+		x->stream_sched = false;
+	}
+	if (x->frozen_wait) {
+		return;
+	}
+	/* counted among what waited for a frozen page, as it was */
+	if (x->thread != NULL && !x->thread->closed) {
+		(void)thread_frozen(x->thread, FROZEN_XHR);
+	}
+	x->frozen_wait = true;
+	x->frozen_err = err != NULL ? strdup(err) : NULL;
+	guit->misc->schedule(0, xhr_frozen_cb, x);
+}
+
 static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 {
 	struct js_xhr *x = p;
@@ -13017,14 +13052,14 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 		if (x->body_len + len > XHR_MAX_BODY) {
 			fetch_abort(x->fetch);
 			x->fetch = NULL;
-			xhr_complete(x, "response larger than 8 MB");
+			xhr_complete_soon(x, "response larger than 8 MB");
 			break;
 		}
 		grown = realloc(x->body, x->body_len + len + 1);
 		if (grown == NULL) {
 			fetch_abort(x->fetch);
 			x->fetch = NULL;
-			xhr_complete(x, "out of memory");
+			xhr_complete_soon(x, "out of memory");
 			break;
 		}
 		x->body = grown;
@@ -13042,12 +13077,12 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 
 		x->fetch = NULL;
 		if (++x->redirects > XHR_MAX_REDIRECTS) {
-			xhr_complete(x, "too many redirects");
+			xhr_complete_soon(x, "too many redirects");
 			break;
 		}
 		if (msg->data.redirect == NULL ||
 		    nsurl_join(x->url, msg->data.redirect, &next) != NSERROR_OK) {
-			xhr_complete(x, "bad redirect");
+			xhr_complete_soon(x, "bad redirect");
 			break;
 		}
 		nsurl_unref(x->url);
@@ -13064,23 +13099,23 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 		x->acao = NULL;
 		x->cross_origin = !same_origin(x->url, x->referer);
 		if (!xhr_start(x)) {
-			xhr_complete(x, "cannot start fetch");
+			xhr_complete_soon(x, "cannot start fetch");
 		}
 		break;
 	}
 	case FETCH_FINISHED:
 	case FETCH_NOTMODIFIED:
 	case FETCH_AUTH:
-		xhr_complete(x, NULL);
+		xhr_complete_soon(x, NULL);
 		break;
 	case FETCH_TIMEDOUT:
-		xhr_complete(x, "timeout");
+		xhr_complete_soon(x, "timeout");
 		break;
 	case FETCH_CERT_ERR:
-		xhr_complete(x, "certificate error");
+		xhr_complete_soon(x, "certificate error");
 		break;
 	case FETCH_ERROR:
-		xhr_complete(x, msg->data.error != NULL ? msg->data.error : "fetch error");
+		xhr_complete_soon(x, msg->data.error != NULL ? msg->data.error : "fetch error");
 		break;
 	default:
 		break;

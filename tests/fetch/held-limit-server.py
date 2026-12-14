@@ -3,10 +3,13 @@
 
     python3 -I tests/fetch/held-limit-server.py [port]
 
-Load http://127.0.0.1:PORT/ and read the console. The page asks for six
-files of 2 MB, which take the six connections a host has, and then six
-small ones, which wait for a slot; then a timer runs a loop of four
-seconds. The large files arrive during the loop, so they can only come
+Load http://127.0.0.1:PORT/?MODE and read the console, for each MODE:
+timer, job (a promise job a timer queues), fetch (a fetch()'s answer)
+and xhr (an XMLHttpRequest's load). The page asks for six files of 2 MB,
+which take the six connections a host has, and then six small ones,
+which wait for a slot; then the loop of four seconds runs, entered as
+the mode says (fetch and xhr ask for /tick first, answered after
+300 ms). The large files arrive during the loop, so they can only come
 through the pump that lets transfers read their sockets while script
 runs, and the small ones can only be asked for once a large one has
 ended there and given up its slot.
@@ -14,8 +17,11 @@ ended there and given up its slot.
 NetSurf held at most 2 MB of what came in while script ran, and a pump
 at that limit did nothing, so nothing ended and the small requests
 reached the server only after the loop: Twitch's fetches waited up to
-6.5 s for slots that were free in build 899's log. Each line must say
-PASS; Chrome, whose network does not wait for script, asks for the
+6.5 s for slots that were free in build 899's log. A fetch's or an
+XHR's answer was then handed to the page from inside curl's poll, where
+the pump does nothing, so the same 8.1 s of promise jobs after Twitch's
+fetch callback held every transfer still again in build 901's log.
+Each line must say PASS; Chrome, whose network does not wait for script, asks for the
 small files during the loop too.
 """
 import sys
@@ -36,6 +42,21 @@ function check(what, ok, detail) {
 }
 var sizes = [], loop0 = 0, loop1 = 0;
 var all = [];
+var mode = location.search.slice(1) || 'timer';
+function busy() {
+  loop0 = Date.now();
+  while (Date.now() - loop0 < 4000) { }
+  loop1 = Date.now();
+}
+// asked for first, so that it has a slot before the large files
+if (mode === 'fetch') {
+  fetch('/tick').then(function (r) { return r.text(); }).then(busy);
+} else if (mode === 'xhr') {
+  var xx = new XMLHttpRequest();
+  xx.open('GET', '/tick');
+  xx.onload = busy;
+  xx.send();
+}
 for (var i = 0; i < 6; i++) {
   all.push(fetch('/big?' + i).then(function (r) { return r.arrayBuffer(); })
     .then(function (b) { sizes.push(b.byteLength); }));
@@ -43,11 +64,11 @@ for (var i = 0; i < 6; i++) {
 for (var j = 0; j < 6; j++) {
   all.push(fetch('/small?' + j).then(function (r) { return r.text(); }));
 }
-setTimeout(function () {
-  loop0 = Date.now();
-  while (Date.now() - loop0 < 4000) { }
-  loop1 = Date.now();
-}, 300);
+if (mode === 'timer') {
+  setTimeout(busy, 300);
+} else if (mode === 'job') {
+  setTimeout(function () { Promise.resolve().then(busy); }, 300);
+}
 Promise.all(all).then(function () {
   return fetch('/arrived?' + Date.now());
 }).then(function (r) { return r.json(); }).then(function (a) {
@@ -98,6 +119,9 @@ class Handler(BaseHTTPRequestHandler):
             with LOCK:
                 ARRIVED[self.path] = now
             self.send(b'small', 'text/plain')
+        elif path == '/tick':
+            time.sleep(0.3)
+            self.send(b'tick', 'text/plain')
         elif path == '/arrived':
             with LOCK:
                 body = repr(ARRIVED).replace("'", '"').encode()
