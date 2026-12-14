@@ -172,6 +172,9 @@ struct jsheap {
 	bool retired;
 	uint64_t free_from;	/* when its last thread went */
 	struct jsheap *retired_next;
+	/* being freed a slice at a time (heap_free_slice_cb) */
+	uint64_t free_began, free_due;
+	unsigned int free_kb, free_ms, free_slices;
 };
 
 struct js_listener;
@@ -22893,17 +22896,108 @@ static bool any_page_loading(void)
 /* below this much of the heap free, a retired runtime goes at once */
 #define RETIRED_FREE_MIN_KB (48 * 1024)
 
+/* retired runtimes being freed a slice at a time (VitaSurf) */
+static jsheap *freeing_heaps;
+
+/* objects freed between looks at the clock */
+#define FREE_STEP_OBJECTS 256
+/* a slice when the loop came round on time, when it was late, and when
+   no page is loading; and how soon the next is asked for */
+#define FREE_SLICE_IDLE_MS 12
+#define FREE_SLICE_BUSY_MS 2
+#define FREE_SLICE_QUIET_MS 30
+#define FREE_SLICE_GAP_MS 20
+
+static void heap_free_finish(jsheap *heap)
+{
+	jsheap **pp;
+	uint64_t t0 = now_ms();
+	unsigned int ms;
+
+	for (pp = &freeing_heaps; *pp != NULL; pp = &(*pp)->retired_next) {
+		if (*pp == heap) {
+			*pp = heap->retired_next;
+			break;
+		}
+	}
+	JS_FreeRuntimeFinish(heap->rt);
+	qjs_pool_destroy(heap->pool);
+	heap->rt = NULL;
+	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms += ms;
+	vitasurf_ms_teardown += ms;
+	vita_log("qjs: freed the runtime the last pages had, %u KB, in %u ms "
+		 "over %u slices from %u ms after its last thread went to "
+		 "%u ms after", heap->free_kb, heap->free_ms,
+		 heap->free_slices,
+		 (unsigned int)(heap->free_began - heap->free_from),
+		 (unsigned int)(now_ms() - heap->free_from));
+	free(heap);
+}
+
+/*
+ * Free some of a retired runtime's objects (VitaSurf). Its free had been
+ * one call of one to three seconds on the Vita, 22 s over build 912's
+ * site test, landing on whatever page was loading. A slice is long when
+ * the loop came round to it on time, as it does while a page waits on
+ * the network, and short when it came late, the loop being busy.
+ */
+static void heap_free_slice_cb(void *p)
+{
+	jsheap *heap = p;
+	uint64_t t0 = now_ms();
+	unsigned int budget, ms;
+	bool done;
+
+	if (!any_page_loading())
+		budget = FREE_SLICE_QUIET_MS;
+	else if (t0 <= heap->free_due + 5)
+		budget = FREE_SLICE_IDLE_MS;
+	else
+		budget = FREE_SLICE_BUSY_MS;
+	do {
+		done = JS_FreeRuntimeStep(heap->rt, FREE_STEP_OBJECTS);
+	} while (!done && now_ms() - t0 < budget);
+	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms += ms;
+	heap->free_slices++;
+	vitasurf_ms_teardown += ms;
+	if (done) {
+		heap_free_finish(heap);
+		return;
+	}
+	heap->free_due = now_ms() + FREE_SLICE_GAP_MS;
+	guit->misc->schedule(FREE_SLICE_GAP_MS, heap_free_slice_cb, heap);
+}
+
+/* Free a runtime being freed by slices at once: the heap is short. */
+static void heap_free_now(jsheap *heap)
+{
+	uint64_t t0 = now_ms();
+	unsigned int ms;
+
+	guit->misc->schedule(-1, heap_free_slice_cb, heap);
+	while (!JS_FreeRuntimeStep(heap->rt, UINT32_MAX))
+		continue;
+	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms += ms;
+	heap->free_slices++;
+	vitasurf_ms_teardown += ms;
+	heap_free_finish(heap);
+}
+
 /*
  * Free a retired runtime whose last thread has gone (VitaSurf): every
  * object in it is garbage, so freeing it walks only what the pages it
  * held left. Not while the page that replaced them loads, as for the
- * collection after a close, unless the heap is short or 20 s have gone.
+ * collection after a close, unless the heap is short or 20 s have gone;
+ * then a slice at a time (heap_free_slice_cb).
  */
 static void heap_retired_free_cb(void *p)
 {
 	jsheap *heap = p, **pp;
 	uint64_t t0 = now_ms();
-	unsigned int kb, ms;
+	unsigned int ms;
 
 	if (heap->live_threads > 0) {
 		return;
@@ -22914,27 +23008,34 @@ static void heap_retired_free_cb(void *p)
 		return;
 	}
 	guit->misc->schedule(-1, heap_collect_cb, heap);
+	/* called at once when the heap is short, with a look 250 ms on
+	   still asked for, which would find the heap freed */
+	guit->misc->schedule(-1, heap_retired_free_cb, heap);
 	for (pp = &retired_heaps; *pp != NULL; pp = &(*pp)->retired_next) {
 		if (*pp == heap) {
 			*pp = heap->retired_next;
 			break;
 		}
 	}
-	kb = heap->rt != NULL ? runtime_kb(heap->rt) : 0;
-	if (heap->rt != NULL) {
-		if (qjs_memory_rt == heap->rt)
-			qjs_memory_rt = NULL;
-		qjs_miss_drop(heap->rt);
-		heap_drop_functions(heap);
-		JS_FreeRuntime(heap->rt);
-		qjs_pool_destroy(heap->pool);
+	if (heap->rt == NULL) {
+		free(heap);
+		return;
 	}
+	heap->free_kb = runtime_kb(heap->rt);
+	heap->free_began = t0;
+	if (qjs_memory_rt == heap->rt)
+		qjs_memory_rt = NULL;
+	qjs_miss_drop(heap->rt);
+	heap_drop_functions(heap);
+	JS_FreeRuntimeBegin(heap->rt);
 	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms = ms;
+	heap->free_slices = 0;
 	vitasurf_ms_teardown += ms;
-	vita_log("qjs: freed the runtime the last pages had, %u KB, in %u ms; "
-		 "%u ms after its last thread went",
-		 kb, ms, (unsigned int)(t0 - heap->free_from));
-	free(heap);
+	heap->retired_next = freeing_heaps;
+	freeing_heaps = heap;
+	heap->free_due = now_ms();
+	heap_free_slice_cb(heap);
 }
 
 /*
@@ -22961,6 +23062,10 @@ static void heap_retired_squeeze(jsheap *except)
 			heap_collect_now(r, "the heap is short and a new page "
 					 "wants room");
 		}
+	}
+	/* those being freed a slice at a time, at once */
+	while (freeing_heaps != NULL) {
+		heap_free_now(freeing_heaps);
 	}
 }
 
