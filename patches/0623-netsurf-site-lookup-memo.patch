@@ -1,0 +1,110 @@
+diff --git a/content/urldb.c b/content/urldb.c
+index fc4e6cf..b0f4580 100644
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -3133,11 +3133,15 @@ static void urldb_destroy_search_tree(struct search_node *root)
+ 
+ 
+ /* exported interface documented in content/urldb.h */
++static void urldb_site_memo_free(void);
++
+ void urldb_destroy(void)
+ {
+ 	struct host_part *a, *b;
+ 	int i;
+ 
++	urldb_site_memo_free();
++
+ 	/* Clean up search trees */
+ 	for (i = 0; i < NUM_SEARCH_TREES; i++) {
+ 		if (search_trees[i] != &empty) {
+@@ -4380,17 +4384,63 @@ bool urldb_set_cookie_from_script(const char *cookie, nsurl *url,
+ }
+ 
+ 
++/*
++ * The last few sites worked out, by the scheme and host they came from
++ * (VitaSurf). Both are interned, so a pointer compares them, and a site
++ * takes a public suffix lookup: every read of document.cookie asks for
++ * the page's site and the document's, and BBC's script read it 17,640
++ * times in a native load, the lookups 2% of its instructions.
++ */
++#define URLDB_SITE_MEMO 8
++#define URLDB_SITE_LEN 256
++static struct {
++	lwc_string *scheme, *host;
++	char site[URLDB_SITE_LEN];
++	bool ok;
++} urldb_site_memo[URLDB_SITE_MEMO];
++static unsigned int urldb_site_next;
++
++static void urldb_site_memo_free(void)
++{
++	unsigned int i;
++
++	for (i = 0; i < URLDB_SITE_MEMO; i++) {
++		if (urldb_site_memo[i].host != NULL)
++			lwc_string_unref(urldb_site_memo[i].host);
++		if (urldb_site_memo[i].scheme != NULL)
++			lwc_string_unref(urldb_site_memo[i].scheme);
++		urldb_site_memo[i].host = NULL;
++		urldb_site_memo[i].scheme = NULL;
++	}
++}
++
+ /* exported interface documented in content/urldb.h */
+ bool urldb_site(nsurl *url, char *buf, size_t len)
+ {
+ 	lwc_string *scheme, *host;
+ 	const char *s, *h, *reg;
++	unsigned int i, slot;
+ 	int n;
++	bool ok;
+ 
+ 	host = nsurl_get_component(url, NSURL_HOST);
+ 	if (host == NULL)
+ 		return false;
+ 	scheme = nsurl_get_component(url, NSURL_SCHEME);
++	for (i = 0; i < URLDB_SITE_MEMO; i++) {
++		if (urldb_site_memo[i].host == host &&
++		    urldb_site_memo[i].scheme == scheme) {
++			size_t sl = strlen(urldb_site_memo[i].site);
++
++			if (!urldb_site_memo[i].ok || sl >= len)
++				break;
++			memcpy(buf, urldb_site_memo[i].site, sl + 1);
++			if (scheme != NULL)
++				lwc_string_unref(scheme);
++			lwc_string_unref(host);
++			return true;
++		}
++	}
+ 	s = scheme != NULL ? lwc_string_data(scheme) : "";
+ 	if (strcasecmp(s, "wss") == 0)
+ 		s = "https";
+@@ -4403,10 +4453,24 @@ bool urldb_site(nsurl *url, char *buf, size_t len)
+ 		reg = nspsl_getpublicsuffix(h);
+ #endif
+ 	n = snprintf(buf, len, "%s://%s", s, reg != NULL ? reg : h);
++	ok = n > 0 && (size_t)n < len;
++	if (ok && (size_t)n < URLDB_SITE_LEN) {
++		/* kept, holding what it is keyed by */
++		slot = urldb_site_next++ % URLDB_SITE_MEMO;
++		if (urldb_site_memo[slot].host != NULL)
++			lwc_string_unref(urldb_site_memo[slot].host);
++		if (urldb_site_memo[slot].scheme != NULL)
++			lwc_string_unref(urldb_site_memo[slot].scheme);
++		urldb_site_memo[slot].host = host;
++		urldb_site_memo[slot].scheme = scheme;
++		memcpy(urldb_site_memo[slot].site, buf, (size_t)n + 1);
++		urldb_site_memo[slot].ok = true;
++		return true;
++	}
+ 	if (scheme != NULL)
+ 		lwc_string_unref(scheme);
+ 	lwc_string_unref(host);
+-	return n > 0 && (size_t)n < len;
++	return ok;
+ }
+ 
+ 
