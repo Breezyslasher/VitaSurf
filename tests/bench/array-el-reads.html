@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!--
+  obj[key] read in the interpreter (VitaSurf, patch 0631): a CRC over
+  150 KB built with +=, each name reached through an array as Amazon's
+  identity script does (r[_S2[4]](c), this[_S2[1]][t]), and a loop summing
+  a plain array and a typed array by index. Every a[i] had been a call to
+  JS_GetPropertyValue, and every name from a table the general lookup.
+  The CRC under the QuickJS driver (20 passes) went from 6.12 to 4.14
+  billion instructions natively and from 318 to 248 ms.
+-->
+<html><head><meta charset="utf-8"><title>array element reads</title></head>
+<body><script>
+(function () {
+  var _S2 = ['\x6c\x65\x6e\x67\x74\x68', '\x63\x72\x63\x54\x61\x62\x6c\x65', 255, 0, '\x63\x68\x61\x72\x43\x6f\x64\x65\x41\x74', 0, 8, 4294967295];
+  function C() { var t = []; for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } this.crcTable = t; }
+  C.prototype.calculate = function (r) { var t, e = _S2[7]; for (var c = _S2[3]; c < r[_S2[0]]; c++) t = _S2[2] & (e ^ r[_S2[4]](c)), e = e >>> _S2[6] ^ this[_S2[1]][t]; return _S2[7] ^ e; };
+  var s = '', i, j, h = 0, r = [], t, a = [], u = new Uint8Array(4096), sum = 0;
+  for (i = 0; i < 4000; i++) s += 'function f' + i + '(a,b){return a+b*' + i + ';}\n';
+  var x = new C();
+  t = performance.now(); for (j = 0; j < 5; j++) h ^= x.calculate(s); r.push('crc ' + (performance.now() - t).toFixed(1));
+  for (i = 0; i < 4096; i++) { a[i] = i; u[i] = i & 255; }
+  t = performance.now(); for (j = 0; j < 200; j++) for (i = 0; i < 4096; i++) sum += a[i]; r.push('array ' + (performance.now() - t).toFixed(1));
+  t = performance.now(); for (j = 0; j < 200; j++) for (i = 0; i < 4096; i++) sum += u[i]; r.push('typed ' + (performance.now() - t).toFixed(1));
+  console.log('array-el-reads: ' + r.join(' ms, ') + ' ms (' + h + ', ' + sum + ')');
+})();
+</script></body></html>
