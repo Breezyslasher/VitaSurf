@@ -1,0 +1,95 @@
+diff --git a/quickjs.c b/quickjs.c
+index d3f6c8a..b4d5ac7 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -41534,40 +41534,70 @@ static int js_lazy_compile(JSContext *ctx, JSFunctionBytecode *b)
+  * pages measured nearly all of them are called as the page loads (CNN's
+  * 1920 of 2207, Wikipedia's 89 of 90), where of those inside them less
+  * than a third are, and they were more than half of the time CNN's page
+- * spent compiling functions at their first call. 'stop' is asked before
+- * each, so a thread with other work waiting can leave the rest; a body
+- * that will not compile here is left to its call, which reports it.
+- * Returns how many were compiled.
++ * spent compiling functions at their first call.
++ *
++ * A function that holds most of its parent's text is a wrapper (a
++ * bundle's `(() => { ... })()`, a UMD factory, `!function(){...}()`),
++ * and what it declares is the script's top level in all but name, so
++ * its own functions are compiled the same way: a bundle so wrapped had
++ * one top-level function and every module of it compiled at its call.
++ * 'stop' is asked before each, so a thread with other work waiting can
++ * leave the rest; a body that will not compile here is left to its
++ * call, which reports it. Returns how many were compiled.
+  */
+-int JS_CompileLazyChildren(JSContext *ctx, JSValueConst obj,
+-                           bool (*stop)(void *opaque), void *opaque)
++static int js_compile_lazy_in(JSFunctionBytecode *b, int depth,
++                              bool (*stop)(void *opaque), void *opaque,
++                              bool *halted)
+ {
+-    JSFunctionBytecode *b, *c;
+-    int i, n = 0;
++    JSFunctionBytecode *c, *rc;
++    int i, n = 0, whole;
+ 
+-    if (JS_VALUE_GET_TAG(obj) != JS_TAG_FUNCTION_BYTECODE)
+-        return 0;
+-    b = JS_VALUE_GET_PTR(obj);
+-    for (i = 0; i < b->cpool_count; i++) {
++    for (i = 0; i < b->cpool_count && !*halted; i++) {
+         JSValueConst v = b->cpool[i];
+ 
+         if (JS_VALUE_GET_TAG(v) != JS_TAG_FUNCTION_BYTECODE)
+             continue;
+         c = JS_VALUE_GET_PTR(v);
+-        if (!c->lazy || c->lazy->real)
+-            continue;
+-        if (stop && stop(opaque))
+-            break;
++        if (c->lazy && !c->lazy->real) {
++            if (stop && stop(opaque)) {
++                *halted = true;
++                break;
++            }
+ #ifndef QJS_DISABLE_PARSER
+-        if (js_lazy_compile(c->realm, c) == 0)
+-            n++;
+-        else
+-            JS_FreeValue(ctx, JS_GetException(ctx));
++            if (js_lazy_compile(c->realm, c) == 0) {
++                n++;
++            } else {
++                JS_FreeValue(c->realm, JS_GetException(c->realm));
++                continue;
++            }
++#else
++            continue;
+ #endif
++        }
++        rc = c->lazy ? c->lazy->real : c;
++        /* a wrapper: more than half of what its parent holds, the
++           script's text at the top level, which keeps no source */
++        whole = b->source_len;
++        if (whole <= 0 && c->source_blob)
++            whole = (int)c->source_blob->len;
++        if (rc && depth < 4 && whole > 0 && c->source_len > whole / 2)
++            n += js_compile_lazy_in(rc, depth + 1, stop, opaque, halted);
+     }
+     return n;
+ }
+ 
++int JS_CompileLazyChildren(JSContext *ctx, JSValueConst obj,
++                           bool (*stop)(void *opaque), void *opaque)
++{
++    bool halted = false;
++
++    (void)ctx;
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_FUNCTION_BYTECODE)
++        return 0;
++    return js_compile_lazy_in(JS_VALUE_GET_PTR(obj), 0, stop, opaque,
++                              &halted);
++}
++
+ void JS_GetLazyCompileStats(JSRuntime *rt, uint32_t *pcount, uint32_t *pms)
+ {
+     *pcount = rt->lazy_count;

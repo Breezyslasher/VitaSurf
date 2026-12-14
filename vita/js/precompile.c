@@ -341,7 +341,8 @@ static uint8_t *worker_write(struct pc_worker *w, JSValueConst fn,
 /*
  * The second pass (VitaSurf): the script's lazy compile is handed over
  * already, and now the functions it declares at its top level are
- * compiled too, nearly all of which a page calls as it loads (see
+ * compiled too, nearly all of which a page calls as it loads, and those
+ * of a function holding most of the script, a bundle's wrapper (see
  * JS_CompileLazyChildren), and the bytecode written again with them.
  * The page takes whichever bytecode is there when its element runs, and
  * never waits for this pass: a script it took meanwhile keeps the first
@@ -930,7 +931,8 @@ void precompile_stats_log(void)
 		 rate_worker, rate_local);
 	if (st_deepened + st_deep_late > 0)
 		vita_log("page: the compile thread then compiled the top-level "
-			 "functions of %u of them, %u functions in %u ms, so "
+			 "functions (and a wrapper's) of %u of them, %u "
+			 "functions in %u ms, so "
 			 "their first calls here compile nothing; %u more were "
 			 "taken before it had",
 			 st_deepened, st_deep_funcs, st_deep_ms, st_deep_late);
