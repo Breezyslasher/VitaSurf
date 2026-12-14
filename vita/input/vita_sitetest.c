@@ -99,6 +99,9 @@ struct site {
 	bool done;
 	bool timed_out;
 	bool crashed;		/* the browser ended while it was loading */
+	/* the load ended on NetSurf's page for a fetch that failed (a name
+	   not found, a connection refused): no load of the site at all */
+	bool failed;
 	unsigned int load_ms;
 	unsigned int parse_ms, css_ms, image_ms, boxes_ms, layout_ms;
 	unsigned int script_ms, draw_ms, prelude_ms;
@@ -148,7 +151,8 @@ static void state_result(int i)
 	char line[160];
 
 	snprintf(line, sizeof(line), "%d %c %u %u %u %u %u %u %u %u %u %u\n",
-		 i, s->crashed ? 'c' : s->timed_out ? 't' : 'd', s->load_ms,
+		 i, s->crashed ? 'c' : s->timed_out ? 't' :
+		 s->failed ? 'f' : 'd', s->load_ms,
 		 s->script_ms, s->layout_ms, s->boxes_ms, s->parse_ms,
 		 s->css_ms, s->image_ms, s->draw_ms, s->prelude_ms, s->free_kb);
 	state_line(line);
@@ -188,7 +192,8 @@ static int state_resume(void)
 			   &v[7], &v[8], &v[9]) != 12 || i < 0 || i >= nsites) {
 			continue;
 		}
-		sites[i].done = c == 'd';
+		sites[i].done = c == 'd' || c == 'f';
+		sites[i].failed = c == 'f';
 		sites[i].timed_out = c == 't';
 		sites[i].crashed = c == 'c';
 		sites[i].load_ms = v[0];
@@ -326,6 +331,7 @@ static void finish(void)
 {
 	unsigned int times[MAX_SITES];
 	int i, loaded = 0, timed_out = 0, under_goal = 0, crashed = 0;
+	int failed = 0;
 	unsigned int median = 0;
 	FILE *f;
 
@@ -334,6 +340,8 @@ static void finish(void)
 			crashed++;
 		} else if (sites[i].timed_out) {
 			timed_out++;
+		} else if (sites[i].failed) {
+			failed++;
 		} else if (sites[i].done) {
 			times[loaded++] = sites[i].load_ms;
 			if (sites[i].load_ms <= 20000) {
@@ -347,10 +355,10 @@ static void finish(void)
 	}
 	vita_log("sitetest: finished %d sites in %u s: %d loaded (median %u "
 		 "ms, %d within 20 s), %d did not finish within %u s, %d "
-		 "crashed the browser",
+		 "could not be fetched, %d crashed the browser",
 		 nsites, (unsigned int)((now_ms() - run_started_ms) / 1000),
 		 loaded, median, under_goal, timed_out,
-		 (unsigned int)(SITE_LIMIT_MS / 1000), crashed);
+		 (unsigned int)(SITE_LIMIT_MS / 1000), failed, crashed);
 
 	f = fopen(SITETEST_PAGE, "w");
 	if (f != NULL) {
@@ -366,12 +374,12 @@ static void finish(void)
 		      "color:#e8e8e8}td,th{border-color:#444}.bad{color:#f77}}"
 		      "</style></head><body><h1>Site test</h1>", f);
 		fprintf(f, "<p>%d sites: %d loaded, median %u ms, %d within "
-			"20 s; %d did not finish within %u s; %d crashed the "
-			"browser. Cache %s. The "
+			"20 s; %d did not finish within %u s; %d could not be "
+			"fetched; %d crashed the browser. Cache %s. The "
 			"full figures for each are in log.txt (\"sitetest:\" "
 			"and the page report after each).</p>",
 			nsites, loaded, median, under_goal, timed_out,
-			(unsigned int)(SITE_LIMIT_MS / 1000), crashed,
+			(unsigned int)(SITE_LIMIT_MS / 1000), failed, crashed,
 			vitasurf_cache_disabled() ? "off" : "on");
 		fputs("<table><tr><th class=\"u\">site</th><th>load ms</th>"
 		      "<th>script</th><th>layout</th><th>styles</th>"
@@ -391,6 +399,10 @@ static void finish(void)
 					"<td>%u</td>",
 					(unsigned int)(SITE_LIMIT_MS / 1000),
 					s->free_kb);
+			} else if (s->failed) {
+				fprintf(f, "<td class=\"bad\">not fetched</td>"
+					"<td></td><td></td><td></td><td></td>"
+					"<td>%u</td>", s->free_kb);
 			} else if (s->done) {
 				fprintf(f, "<td%s>%u</td><td>%u</td><td>%u</td>"
 					"<td>%u</td><td>%u</td><td>%u</td>",
@@ -582,6 +594,24 @@ void vita_sitetest_load_finished(const char *url, unsigned int ms)
 	s->free_kb = vita_heap_free_kb();
 	free(s->final_url);
 	s->final_url = url != NULL ? strdup(url) : NULL;
+	/*
+	 * NetSurf's own page for a fetch that failed (VitaSurf): build
+	 * 901's reordered run had the network's DNS refuse Amazon, eBay,
+	 * YouTube, ESPN and Apple in a row, and each "loaded" in 177 to
+	 * 542 ms, so the summary's median and its count of sites within
+	 * 20 s took the error page for five quick sites.
+	 */
+	s->failed = url != NULL && strncmp(url, "about:query/", 12) == 0;
+	if (s->failed) {
+		vita_log("sitetest: %d/%d %s could not be fetched: the load "
+			 "ended at %s after %u ms (the reason is in the lines "
+			 "above, \"dns:\" or the fetcher's)", current + 1,
+			 nsites, s->url, url, ms);
+		state_result(current);
+		move_on_ms = now_ms() + SITE_SETTLE_MS;
+		framebuffer_schedule(SITE_SETTLE_MS, next_site, NULL);
+		return;
+	}
 	vita_log("sitetest: %d/%d %s loaded in %u ms (%u ms since asked): "
 		 "script %u, layout %u, styles %u, parse %u, css %u, images "
 		 "%u, drawing %u, prelude %u; %u KB free; ended at %s",
