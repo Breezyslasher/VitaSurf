@@ -29,7 +29,7 @@ index 9e8084f..e1acd89 100644
  #undef DEF
  #undef def
 diff --git a/quickjs.c b/quickjs.c
-index f216650..be1caa6 100644
+index f216650..816c9c9 100644
 --- a/quickjs.c
 +++ b/quickjs.c
 @@ -18981,6 +18981,36 @@ static bool needs_backtrace(JSValue exc)
@@ -82,7 +82,7 @@ index f216650..be1caa6 100644
  #define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
  #define CASE(op)        case_ ## op
  #define DEFAULT         case_default
-@@ -19720,6 +19753,70 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+@@ -19720,6 +19753,83 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                  *sp++ = ret_val;
              }
              BREAK;
@@ -128,11 +128,24 @@ index f216650..be1caa6 100644
 +                    JSValue *lit = sp - 3 - n;
 +                    int k;
 +
-+                    for (k = 0; k < n; k++) {
-+                        if (js_strict_eq2(ctx, call_argv[0], lit[k],
-+                                          inc ? JS_EQ_SAME_VALUE_ZERO :
-+                                          JS_EQ_STRICT))
-+                            break;
++                    if (JS_VALUE_GET_TAG(call_argv[0]) == JS_TAG_INT) {
++                        /* two ints are equal both ways when the same */
++                        for (k = 0; k < n; k++) {
++                            if (JS_VALUE_GET_TAG(lit[k]) == JS_TAG_INT ?
++                                JS_VALUE_GET_INT(lit[k]) ==
++                                JS_VALUE_GET_INT(call_argv[0]) :
++                                js_strict_eq2(ctx, call_argv[0], lit[k],
++                                              inc ? JS_EQ_SAME_VALUE_ZERO :
++                                              JS_EQ_STRICT))
++                                break;
++                        }
++                    } else {
++                        for (k = 0; k < n; k++) {
++                            if (js_strict_eq2(ctx, call_argv[0], lit[k],
++                                              inc ? JS_EQ_SAME_VALUE_ZERO :
++                                              JS_EQ_STRICT))
++                                break;
++                        }
 +                    }
 +                    ret_val = inc ? js_bool(k < n) :
 +                        js_int32(k < n ? k : -1);
@@ -153,7 +166,7 @@ index f216650..be1caa6 100644
          CASE(OP_array_from):
              {
                  call_argc = get_u16(pc);
-@@ -23731,6 +23828,10 @@ typedef struct JSFunctionDef {
+@@ -23731,6 +23841,10 @@ typedef struct JSFunctionDef {
  
      DynBuf byte_code;
      int last_opcode_pos; /* -1 if no last opcode */
@@ -164,7 +177,7 @@ index f216650..be1caa6 100644
  
      LabelSlot *label_slots;
      int label_size; /* allocated size for label_slots[] */
-@@ -28615,20 +28716,88 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
+@@ -28615,20 +28729,88 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
      return -1;
  }
  
@@ -253,7 +266,7 @@ index f216650..be1caa6 100644
          idx++;
          /* accept trailing comma */
          if (s->token.val == ',') {
-@@ -28640,6 +28809,11 @@ static __exception int js_parse_array_literal(JSParseState *s)
+@@ -28640,6 +28822,11 @@ static __exception int js_parse_array_literal(JSParseState *s)
      }
      emit_op(s, OP_array_from);
      emit_u16(s, idx);
@@ -265,7 +278,7 @@ index f216650..be1caa6 100644
  
      /* larger arrays and holes are handled with explicit indices */
      need_length = false;
-@@ -30053,14 +30227,33 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+@@ -30053,14 +30240,33 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
              goto parse_func_call2;
          } else if (s->token.val == '(' && accept_lparen) {
              int opcode, arg_count, drop_count;
@@ -299,7 +312,7 @@ index f216650..be1caa6 100644
                  emit_source_loc(s);
                  switch(opcode = get_prev_opcode(fd)) {
                  case OP_get_field:
-@@ -30277,6 +30470,25 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+@@ -30277,6 +30483,25 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
              emit_func_call:
                  switch(opcode) {
                  case OP_get_field:
@@ -325,7 +338,7 @@ index f216650..be1caa6 100644
                  case OP_scope_get_private_field:
                  case OP_get_array_el:
                  case OP_scope_get_ref:
-@@ -39215,6 +39427,13 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+@@ -39215,6 +39440,13 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
              }
              goto no_change;
  
@@ -339,7 +352,7 @@ index f216650..be1caa6 100644
          default:
          no_change:
              add_pc2line_info(s, bc_out.size, line_num, col_num);
-@@ -39431,18 +39650,31 @@ static __exception int compute_stack_size(JSContext *ctx,
+@@ -39431,18 +39663,31 @@ static __exception int compute_stack_size(JSContext *ctx,
              goto fail;
          }
          n_pop = oi->n_pop;
@@ -372,7 +385,7 @@ index f216650..be1caa6 100644
          if (stack_len > s->stack_len_max) {
              s->stack_len_max = stack_len;
              if (s->stack_len_max > JS_STACK_SIZE_MAX) {
-@@ -42671,7 +42903,9 @@ typedef enum BCTagEnum {
+@@ -42671,7 +42916,9 @@ typedef enum BCTagEnum {
  #define BC_VERSION_OPS (BC_VERSION_SHARED + 2)
  /* and one more for the skip memo written with each shared text, which
     an older build would take for the next function */
@@ -383,7 +396,7 @@ index f216650..be1caa6 100644
  
  typedef struct BCWriterState {
      JSContext *ctx;
-@@ -44987,14 +45221,15 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+@@ -44987,14 +45234,15 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
  
      if (bc_get_u8(s, &v8))
          return -1;
