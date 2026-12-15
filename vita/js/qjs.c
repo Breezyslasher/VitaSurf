@@ -139,6 +139,8 @@ struct jsheap {
 	/* pages closed since the runtime was last collected (VitaSurf):
 	 * heap_collect_cb runs once for all of them */
 	unsigned int closed_uncollected;
+	/* said once that it waits for the next page (heap_collect_cb) */
+	bool collect_left_said;
 	/* when the first of them closed, and how many collections the
 	 * runtime had run then (VitaSurf) */
 	uint64_t closed_at;
@@ -23101,6 +23103,20 @@ static bool heap_window_loading(jsheap *heap)
 	return false;
 }
 
+/* Whether a page, frame or worker still open has its realm in the
+ * runtime (VitaSurf); a closed one counts in live_threads until NetSurf
+ * lets its content go */
+static bool heap_has_open_thread(const jsheap *heap)
+{
+	const jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t->heap == heap && !t->closed)
+			return true;
+	}
+	return false;
+}
+
 static void heap_collect_cb(void *p)
 {
 	jsheap *heap = p;
@@ -23116,6 +23132,31 @@ static void heap_collect_cb(void *p)
 	 * 826's log (VitaSurf). Only a heap short of room collects it.
 	 */
 	if (heap->retired && vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		return;
+	}
+	/*
+	 * Nor a runtime no page is left in (VitaSurf): the next page
+	 * given a realm retires it (heap_for_page), and it is freed a
+	 * slice at a time from there. The collection had been only so
+	 * that page could have it again, and the Guardian's runtime,
+	 * stopped before it was shown in build 913's log, took 993 ms
+	 * to collect 25 MB down to 2 MB, all at once, as the next site
+	 * began; reading the prelude afresh for a new runtime is some
+	 * 60 ms. A heap short of room still collects it.
+	 */
+	if (!heap_has_open_thread(heap) &&
+	    vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		if (!heap->collect_left_said) {
+			heap->collect_left_said = true;
+			vita_log("qjs: what %u closed pages left is not "
+				 "collected, as no page is left in their "
+				 "runtime (%u KB); the next page's retires it",
+				 heap->closed_uncollected,
+				 runtime_kb(heap->rt));
+		}
+		/* looked at again, in case the heap runs short while
+		 * pages without script are shown */
+		guit->misc->schedule(5000, heap_collect_cb, heap);
 		return;
 	}
 
@@ -23138,9 +23179,11 @@ static void heap_collect_cb(void *p)
 	ms = (unsigned int)(now_ms() - t0);
 	vitasurf_ms_teardown += ms;
 	vita_log("qjs: collected what %u closed pages left in %u ms, "
-		 "runtime memory %u KB, was %u KB; %u ms after they closed",
+		 "runtime memory %u KB, was %u KB; %u ms after they closed, "
+		 "%s of its pages and frames still open",
 		 heap->closed_uncollected, ms, runtime_kb(heap->rt), before,
-		 (unsigned int)(t0 - heap->closed_at));
+		 (unsigned int)(t0 - heap->closed_at),
+		 heap_has_open_thread(heap) ? "some" : "none");
 	heap->closed_uncollected = 0;
 }
 
@@ -23289,6 +23332,7 @@ nserror js_closethread(jsthread *thread)
 	if (thread->heap->closed_uncollected++ == 0) {
 		uint64_t gc_ns = 0;
 
+		thread->heap->collect_left_said = false;
 		thread->heap->closed_at = now_ms();
 		JS_GetGCStats(thread->heap->rt, &thread->heap->closed_gc_runs,
 			      &gc_ns);
