@@ -23,6 +23,8 @@
 #include <errno.h>
 #include <iconv.h>
 #include <malloc.h>
+#include <reent.h>
+#include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -261,6 +263,156 @@ void vita_log_image_decoders(void)
 	}
 }
 
+/*
+ * A check of newlib's free lists (VitaSurf). Build 930 crashed inside
+ * newlib's free(), walking the large bin a chunk was being filed in and
+ * finding a free chunk whose forward link was 0: something had written
+ * into a block after freeing it, and the crash came only when malloc
+ * next read that block, with nothing to say what wrote it or when. This
+ * walks every bin under malloc's lock (the network and compile threads
+ * allocate too) and checks each free chunk against what dlmalloc keeps:
+ * inside the heap and aligned, a size that fits, a back link to the one
+ * before it, and the chunk after it marking it free and recording its
+ * size. It runs about once a second from the main loop, at each page
+ * load and around the frees of a runtime, and on the first damage it
+ * logs the chunk, the test it failed and its first bytes, with when the
+ * lists were last sound, then stops checking. Reads go through
+ * integers, as nothing here may be cast from a byte pointer to a chunk
+ * (the build's -Werror=cast-align).
+ */
+extern void *__malloc_av_[];
+extern char *__malloc_sbrk_base;
+extern void __malloc_lock(struct _reent *);
+extern void __malloc_unlock(struct _reent *);
+
+#define HC_BINS 128
+#define HC_MAX_STEPS 400000u
+
+static bool hc_broken;
+static unsigned int hc_checks;
+static unsigned long long hc_last_ok_us;
+static const char *hc_last_ok_what = "startup";
+
+static inline uint32_t hc_rd(uintptr_t a)
+{
+	return *(const volatile uint32_t *)a;
+}
+
+int vita_heap_check(const char *what)
+{
+	uintptr_t lo, hi, top, bin, p, prev, nx, bad = 0;
+	uint32_t sz = 0, dump[16];
+	unsigned int i, n = 0, steps = 0, bad_bin = 0, k;
+	const char *why = NULL;
+	bool have_dump = false;
+	unsigned long long now;
+
+	if (hc_broken)
+		return -1;
+	__malloc_lock(_REENT);
+	lo = (uintptr_t)__malloc_sbrk_base;
+	top = (uintptr_t)__malloc_av_[2];
+	if (lo == 0 || lo == (uintptr_t)-1 || top < lo || (top & 7) != 0) {
+		__malloc_unlock(_REENT);
+		return 0;
+	}
+	hi = top + (hc_rd(top + 4) & ~3u);
+	for (i = 1; i < HC_BINS && why == NULL; i++) {
+		bin = (uintptr_t)&__malloc_av_[2 * i + 2] - 8;
+		prev = bin;
+		p = hc_rd(bin + 8);
+		while (p != bin) {
+			if (++steps > HC_MAX_STEPS)
+				goto done;
+			if (p < lo || p + 16 > hi || (p & 7) != 0) {
+				why = "a forward link outside the heap";
+				bad = prev;
+				break;
+			}
+			sz = hc_rd(p + 4) & ~3u;
+			if (sz < 16 || sz > hi - p) {
+				why = "a size that does not fit the heap";
+				bad = p;
+				break;
+			}
+			if (hc_rd(p + 12) != prev) {
+				why = "a back link to another chunk than the one "
+				      "before it";
+				bad = p;
+				break;
+			}
+			nx = p + sz;
+			if (nx + 8 <= hi) {
+				if ((hc_rd(nx + 4) & 1) != 0) {
+					why = "a chunk after it that marks it in use";
+					bad = p;
+					break;
+				}
+				if (hc_rd(nx) != sz) {
+					why = "a chunk after it that records "
+					      "another size for it";
+					bad = p;
+					break;
+				}
+			}
+			n++;
+			prev = p;
+			p = hc_rd(p + 8);
+		}
+		if (why != NULL)
+			bad_bin = i;
+	}
+	if (why != NULL && bad >= lo && bad + sizeof(dump) <= hi) {
+		for (k = 0; k < 16; k++)
+			dump[k] = hc_rd(bad + 4 * k);
+		have_dump = true;
+	}
+done:
+	__malloc_unlock(_REENT);
+	hc_checks++;
+	now = (unsigned long long)sceKernelGetProcessTimeWide();
+	if (why == NULL) {
+		hc_last_ok_us = now;
+		hc_last_ok_what = what;
+		return (int)n;
+	}
+	hc_broken = true;
+	vita_log("heap: newlib's free lists are damaged (%s): bin %u, chunk "
+		 "0x%08x, %s; size field 0x%08x; they were sound %u ms before, "
+		 "at the check %s; %u checks so far",
+		 what, bad_bin, (unsigned int)bad, why,
+		 have_dump ? (unsigned int)dump[1] : 0u,
+		 (unsigned int)((now - hc_last_ok_us) / 1000),
+		 hc_last_ok_what, hc_checks);
+	if (have_dump) {
+		char line[16 * 9 + 1];
+		char text[64 + 1];
+
+		for (k = 0; k < 16; k++)
+			snprintf(line + 9 * k, sizeof(line) - 9 * k, "%08x ",
+				 (unsigned int)dump[k]);
+		for (k = 0; k < 64; k++) {
+			unsigned char c = ((const unsigned char *)dump)[k];
+			text[k] = (c >= 32 && c < 127) ? (char)c : '.';
+		}
+		text[64] = '\0';
+		vita_log("heap: that chunk begins %s", line);
+		vita_log("heap: as text %s", text);
+	}
+	return -1;
+}
+
+void vita_heap_check_tick(void)
+{
+	static unsigned long long last_us;
+	unsigned long long now = (unsigned long long)sceKernelGetProcessTimeWide();
+
+	if (now - last_us < 1000000ULL)
+		return;
+	last_us = now;
+	(void)vita_heap_check("in the main loop");
+}
+
 unsigned int vita_heap_free_kb(void)
 {
 	struct mallinfo mi = mallinfo();
@@ -313,7 +465,18 @@ void vita_log_memory(const char *what)
 	/*
 	 * The newlib heap is one block taken at startup, so the kernel's
 	 * free figure never moves; mallinfo() shows what is used inside it.
+	 * Its free lists are looked at first, as mallinfo() walks them and
+	 * would fault on what the check reports (vita_heap_check).
 	 */
+	{
+		int chunks = vita_heap_check(what);
+
+		if (chunks >= 0)
+			vita_log("heap (%s): newlib's free lists are sound, "
+				 "%d free chunks", what, chunks);
+		else
+			return;
+	}
 	mi = mallinfo();
 	vita_log("memory (%s): heap used %u KB of %u KB, free user %u KB, cdram %u KB, phycont %u KB",
 		 what,

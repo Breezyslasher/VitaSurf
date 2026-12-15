@@ -153,6 +153,14 @@ extern const char *volatile vitasurf_phase __attribute__((weak));
 void vita_log_memory(const char *what);
 
 /**
+ * Check newlib's free lists (VitaSurf): the free chunks they hold, or -1
+ * once damage has been found and logged, after which it looks no more.
+ * vita_heap_check_tick() runs it about once a second.
+ */
+int vita_heap_check(const char *what);
+void vita_heap_check_tick(void);
+
+/**
  * KB left in the newlib heap (VitaSurf). The heap is one block taken at
  * startup, so this is what every allocation still has to share: a new
  * JavaScript realm is refused when it is low rather than left half made.

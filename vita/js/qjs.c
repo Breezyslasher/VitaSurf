@@ -23002,9 +23002,15 @@ static void heap_free_finish(jsheap *heap)
 			break;
 		}
 	}
+#ifdef __vita__
+	(void)vita_heap_check("before a runtime's last free");
+#endif
 	JS_FreeRuntimeFinish(heap->rt);
 	qjs_pool_destroy(heap->pool);
 	heap->rt = NULL;
+#ifdef __vita__
+	(void)vita_heap_check("after a runtime was freed");
+#endif
 	ms = (unsigned int)(now_ms() - t0);
 	heap->free_ms += ms;
 	vitasurf_ms_teardown += ms;

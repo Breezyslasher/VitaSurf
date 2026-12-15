@@ -1,0 +1,15 @@
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 5740324..79198f7 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1293,6 +1293,10 @@ static void framebuffer_run(void)
+ 		 * return immediately
+ 		 */
+ #ifdef __vita__
++		/* newlib's free lists looked at about once a second, so a
++		 * block written after it was freed is found near when it
++		 * happened (VitaSurf; vita_heap_check) */
++		vita_heap_check_tick();
+ 		b = vita_now_us();
+ 		sched_us += b - a;
+ 		if (fbtk_get_redraw_pending(fbtk)) {
