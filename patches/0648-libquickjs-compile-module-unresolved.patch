@@ -1,0 +1,53 @@
+diff --git a/quickjs.c b/quickjs.c
+index 816c9c9..c18ac8f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -42645,7 +42645,10 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+     /* Could add a flag to avoid resolution if necessary */
+     if (m) {
+         m->func_obj = fun_obj;
+-        if (js_resolve_module(ctx, m) < 0)
++        /* or not, with JS_EVAL_FLAG_NO_RESOLVE (VitaSurf) */
++        if (!((flags & JS_EVAL_FLAG_NO_RESOLVE) &&
++              (flags & JS_EVAL_FLAG_COMPILE_ONLY)) &&
++            js_resolve_module(ctx, m) < 0)
+             goto fail1;
+         fun_obj = JS_NewModuleValue(ctx, m);
+     }
+@@ -42756,6 +42759,12 @@ JSValue JS_Eval2(JSContext *ctx, const char *input, size_t input_len, JSEvalOpti
+     return JS_EvalThis2(ctx, ctx->global_obj, input, input_len, options);
+ }
+ 
++/* the modules a JS_EVAL_FLAG_NO_RESOLVE compile left (VitaSurf) */
++void JS_FreeUnresolvedModules(JSContext *ctx)
++{
++    js_free_modules(ctx, JS_FREE_MODULE_NOT_RESOLVED);
++}
++
+ int JS_ResolveModule(JSContext *ctx, JSValueConst obj)
+ {
+     if (JS_VALUE_GET_TAG(obj) == JS_TAG_MODULE) {
+diff --git a/quickjs.h b/quickjs.h
+index 5da66f6..98a006f 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -468,6 +468,11 @@ static inline bool JS_VALUE_IS_NAN(JSValue v)
+    as before; a function that is never called never gets bytecode. Only
+    for JS_EVAL_TYPE_GLOBAL and JS_EVAL_TYPE_MODULE. */
+ #define JS_EVAL_FLAG_LAZY_FUNCTIONS (1 << 8)
++/* a module is compiled without loading what it imports (VitaSurf): for a
++   compile whose bytecode is written and read back elsewhere, where
++   JS_ResolveModule loads them. JS_FreeUnresolvedModules lets such modules
++   go. Only with JS_EVAL_FLAG_COMPILE_ONLY. */
++#define JS_EVAL_FLAG_NO_RESOLVE (1 << 9)
+ 
+ typedef JSValue JSCFunction(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv);
+ typedef JSValue JSCFunctionMagic(JSContext *ctx, JSValueConst this_val, int argc, JSValueConst *argv, int magic);
+@@ -1325,6 +1330,7 @@ JS_EXTERN JSValue JS_EvalFunction(JSContext *ctx, JSValue fun_obj);
+ /* load the dependencies of the module 'obj'. Useful when JS_ReadObject()
+    returns a module. */
+ JS_EXTERN int JS_ResolveModule(JSContext *ctx, JSValueConst obj);
++JS_EXTERN void JS_FreeUnresolvedModules(JSContext *ctx);
+ 
+ /* only exported for os.Worker() */
+ JS_EXTERN JSAtom JS_GetScriptOrModuleName(JSContext *ctx, int n_stack_levels);

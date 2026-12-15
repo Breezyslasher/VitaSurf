@@ -25847,6 +25847,49 @@ static JSModuleDef *local_module(JSContext *ctx, jsthread *thread,
 	return m;
 }
 
+/*
+ * The module this text is, as a compile thread compiled it (VitaSurf):
+ * its bytecode read back and what it imports loaded, as an entry the
+ * cache has is, or JS_UNDEFINED to compile it here. Not unless all it
+ * imports can be had now, as for the cache's: what is still arriving
+ * is the compile's to wait for and log.
+ */
+static JSValue precompiled_module(JSContext *ctx, const char *name,
+				  const char *src, size_t len)
+{
+	struct precompile_took took = { 0, 0, 0, false, false, false, 0,
+					false, 0, 0 };
+	uint64_t t0;
+	JSValue m;
+
+	while (len > 0 && src[len - 1] == '\0')
+		len--;
+	if (len < PRECOMPILE_MIN_HASH || name == NULL || name[0] == '<' ||
+	    !bc_module_deps_ready(ctx, name, src, len))
+		return JS_UNDEFINED;
+	t0 = now_ms();
+	m = precompile_take(ctx, name, len, bc_hash(src, len), &took, true);
+	if (JS_IsUndefined(m))
+		return m;
+	if (JS_VALUE_GET_TAG(m) != JS_TAG_MODULE) {
+		JS_FreeValue(ctx, m);
+		return JS_UNDEFINED;
+	}
+	if (JS_ResolveModule(ctx, m) < 0) {
+		/* JS_ResolveModule has let it go */
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		vita_log("qjs: module '%s' from the compile thread did not "
+			 "resolve; compiling it here", name);
+		return JS_UNDEFINED;
+	}
+	vita_log("qjs: module %u KB compiled by compile thread %d in %u ms, "
+		 "read here in %u ms after %u ms waiting for it, %u ms in "
+		 "all with its imports: %s", (unsigned)(len / 1024),
+		 took.worker, took.worker_ms, took.read_ms, took.waited_ms,
+		 (unsigned)(now_ms() - t0), name);
+	return m;
+}
+
 static JSModuleDef *qjs_module_loader(JSContext *ctx, const char *name,
 				      void *opaque)
 {
@@ -25948,6 +25991,21 @@ static JSModuleDef *qjs_module_loader(JSContext *ctx, const char *name,
 					JS_ThrowReferenceError(ctx, "could not "
 						"load module '%s'", waiting);
 					return NULL;
+				}
+			}
+			/* compiled on a compile thread as it came, if it
+			   was (VitaSurf) */
+			if (strcmp(name, want) == 0) {
+				fn = precompiled_module(ctx, name, src, size);
+				if (!JS_IsUndefined(fn)) {
+					bc_store_module(ctx, name, src, size,
+							fn);
+					free(src);
+					set_import_meta(ctx, fn, name);
+					m = JS_VALUE_GET_PTR(fn);
+					JS_FreeValue(ctx, fn);
+					thread->js_modules++;
+					return m;
 				}
 			}
 			{
@@ -26161,9 +26219,14 @@ static void module_retry_callback(void *p)
 			fn = JS_ThrowReferenceError(thread->ctx,
 						    "imports still arriving");
 		} else if (JS_IsUndefined(fn)) {
-			fn = JS_Eval(thread->ctx, d->src, d->len, d->name,
-				     JS_EVAL_TYPE_MODULE |
-				     JS_EVAL_FLAG_COMPILE_ONLY | QJS_LAZY);
+			/* a compile thread's, if it compiled it (VitaSurf) */
+			fn = precompiled_module(thread->ctx, d->name, d->src,
+						d->len);
+			if (JS_IsUndefined(fn))
+				fn = JS_Eval(thread->ctx, d->src, d->len,
+					     d->name, JS_EVAL_TYPE_MODULE |
+					     JS_EVAL_FLAG_COMPILE_ONLY |
+					     QJS_LAZY);
 			if (!JS_IsException(fn)) {
 				bc_store_module(thread->ctx, d->name, d->src,
 						d->len, fn);
@@ -26598,7 +26661,7 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			/* compiled on the other core as it arrived, when
 			 * it was (precompile.c) */
 			fn = precompile_take(thread->ctx, name, txtlen,
-					     src_hash, &ahead_took);
+					     src_hash, &ahead_took, false);
 			if (!JS_IsUndefined(fn)) {
 				ahead = true;
 			} else {
@@ -26633,11 +26696,17 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			/* not while anything it imports is on its way;
 			 * see module_graph_check (VitaSurf) */
 			if (!module_graph_wait(thread, name, src, txtlen)) {
-				as_module = JS_Eval(thread->ctx, src, txtlen,
-						    name,
-						    JS_EVAL_TYPE_MODULE |
-						    JS_EVAL_FLAG_COMPILE_ONLY |
-						    QJS_LAZY);
+				/* compiled on a compile thread as it came,
+				   if it was (VitaSurf) */
+				as_module = precompiled_module(thread->ctx,
+							       name, src,
+							       txtlen);
+				if (JS_IsUndefined(as_module))
+					as_module = JS_Eval(thread->ctx, src,
+						txtlen, name,
+						JS_EVAL_TYPE_MODULE |
+						JS_EVAL_FLAG_COMPILE_ONLY |
+						QJS_LAZY);
 			} else {
 				as_module = JS_ThrowReferenceError(
 					thread->ctx, "imports still arriving");
@@ -26682,7 +26751,8 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 				 * original ran past its end whenever the
 				 * rewrite made it longer (VitaSurf).
 				 */
-				precompile_forget(name, txtlen, src_hash);
+				/* not let go of: a compile thread's module
+				   serves the retry (VitaSurf) */
 				defer_module(thread, src, txtlen, name);
 				free(src);
 				thread->current_script = NULL;
@@ -26696,7 +26766,8 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 				JS_FreeValue(thread->ctx, as_module);
 				JS_FreeValue(thread->ctx, script_err);
 				fn = precompile_take(thread->ctx, name, txtlen,
-						     src_hash, &ahead_took);
+						     src_hash, &ahead_took,
+						     false);
 				if (!JS_IsUndefined(fn)) {
 					ahead = true;
 				} else {

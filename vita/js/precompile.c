@@ -88,6 +88,7 @@ struct pc_job {
 	size_t bc_len;
 	enum pc_state state;
 	bool abandoned;		/* forgotten while running: the worker frees it */
+	bool module;		/* bc is a module's, its imports not resolved */
 	uint32_t offered_ms;
 	uint32_t started_ms;	/* the worker's compile began */
 	uint32_t took_ms;	/* the worker's compile */
@@ -114,6 +115,7 @@ static int pc_threads;		/* compile threads that started */
 static unsigned int st_offered, st_offered_kb, st_taken, st_taken_kb;
 static unsigned int st_worker_ms, st_read_ms, st_wait_ms, st_waits;
 static unsigned int st_failed, st_refused, st_unused, st_queued_own;
+static unsigned int st_modules, st_modules_taken;
 static unsigned int st_saved_ms, st_raced;
 static unsigned int st_deepened, st_deep_funcs, st_deep_ms, st_deep_late;
 static unsigned int st_deep_no_room, st_deep_inner;
@@ -600,7 +602,7 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 	uint32_t t0 = pc_now();
 	uint8_t *bc = NULL;
 	size_t bc_len = 0;
-	bool ok = false;
+	bool ok = false, module = false;
 	JSValue fn = JS_UNDEFINED;
 
 	if (heap_has_room(j->len) && worker_runtime(w)) {
@@ -610,6 +612,25 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 			     JS_EVAL_FLAG_LAZY_FUNCTIONS);
 		if (JS_IsException(fn)) {
 			JS_FreeValue(w->ctx, JS_GetException(w->ctx));
+			/*
+			 * A module, most likely: compiled as one, with what
+			 * it imports left for the page's JS_ResolveModule
+			 * to load as it reads the bytecode back (VitaSurf).
+			 * The modules it leaves in the worker's runtime are
+			 * let go at once; there is no deep pass for it.
+			 */
+			fn = JS_Eval(w->ctx, j->src, j->len, j->url,
+				     JS_EVAL_TYPE_MODULE |
+				     JS_EVAL_FLAG_COMPILE_ONLY |
+				     JS_EVAL_FLAG_LAZY_FUNCTIONS |
+				     JS_EVAL_FLAG_NO_RESOLVE);
+			if (JS_IsException(fn)) {
+				JS_FreeValue(w->ctx, JS_GetException(w->ctx));
+			} else {
+				bc = worker_write(w, fn, &bc_len);
+				module = bc != NULL;
+			}
+			JS_FreeUnresolvedModules(w->ctx);
 			fn = JS_UNDEFINED;
 		} else {
 			bc = worker_write(w, fn, &bc_len);
@@ -635,7 +656,10 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 	j->bc = bc;
 	j->bc_len = bc_len;
 	pc_held += bc_len;
-	j->state = ok ? PC_DEEPENING : PC_FAILED;
+	j->module = module;
+	j->state = ok ? PC_DEEPENING : module ? PC_DONE : PC_FAILED;
+	if (module)
+		st_modules++;
 	pc_unlock();
 	if (ok)
 		deep_add(w, j, fn);
@@ -896,7 +920,8 @@ static struct pc_job *job_find(const char *url, size_t len, uint64_t hash)
 }
 
 JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
-			uint64_t hash, struct precompile_took *took)
+			uint64_t hash, struct precompile_took *took,
+			bool module)
 {
 	struct pc_job *j;
 	uint32_t t0, t1;
@@ -908,6 +933,13 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 	pc_lock();
 	j = job_find(url, len, hash);
 	if (j == NULL) {
+		pc_unlock();
+		return JS_UNDEFINED;
+	}
+	/* compiled as the other kind: left for the other kind's ask, the
+	   page's module compile after its classic one failed (VitaSurf) */
+	if ((j->state == PC_DONE && j->module != module) ||
+	    (module && j->state == PC_DEEPENING)) {
 		pc_unlock();
 		return JS_UNDEFINED;
 	}
@@ -948,6 +980,12 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 			fetch_pump();
 			pc_nap();
 			pc_lock();
+		}
+		/* and it may have turned out the other kind */
+		if ((j->state == PC_DONE && j->module != module) ||
+		    (module && j->state == PC_DEEPENING)) {
+			pc_unlock();
+			return JS_UNDEFINED;
 		}
 	}
 	job_unlink(j);
@@ -1016,6 +1054,8 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 		}
 		st_read_ms += read;
 		st_taken++;
+		if (module)
+			st_modules_taken++;
 		st_taken_kb += (unsigned int)(len / 1024);
 		if (j->took_ms > read + (t1 - t0))
 			st_saved_ms += j->took_ms - read - (t1 - t0);
@@ -1050,6 +1090,7 @@ void precompile_stats_reset(void)
 	st_saved_ms = st_raced = 0;
 	st_deepened = st_deep_funcs = st_deep_ms = st_deep_late = 0;
 	st_deep_no_room = st_deep_inner = 0;
+	st_modules = st_modules_taken = 0;
 }
 
 void precompile_stats_log(void)
@@ -1078,4 +1119,8 @@ void precompile_stats_log(void)
 			 "of room",
 			 st_deepened, st_deep_inner, st_deep_funcs, st_deep_ms,
 			 st_deep_late, st_deep_no_room);
+	if (st_modules > 0)
+		vita_log("page: %u of the scripts were compiled there as "
+			 "modules, which they are, and %u of those were taken "
+			 "as modules", st_modules, st_modules_taken);
 }

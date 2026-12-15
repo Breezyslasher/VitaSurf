@@ -41,8 +41,12 @@ struct precompile_took {
 	unsigned int queued_ms;	/* from its fetch's end to its compile's start */
 	int worker;		/* the compile thread that compiled it, from 1 */
 };
+/* module: a module the worker compiled as one, as its text would not
+   compile as a classic script; a job of the other kind is left where it
+   is, and undefined given */
 JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
-			uint64_t hash, struct precompile_took *took);
+			uint64_t hash, struct precompile_took *took,
+			bool module);
 
 /* a classic script of len bytes compiled here in ms, for the rate
    precompile_take weighs waiting against */
