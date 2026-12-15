@@ -50,18 +50,6 @@ cmake_args=(
 if [ "${VITASURF_NATIVE:-0}" != "1" ]; then
     cmake_args+=(-DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake")
 fi
-# VITASURF_QJS_ARM=1 compiles QuickJS as ARM code rather than the
-# compiler's default, Thumb-2: the interpreter loop's dispatch and its
-# prologue may run faster as ARM on the Cortex-A9, which only a measurement
-# on the Vita can say. Through the Release flags, which come after the
-# toolchain's own on every compile line: given as CFLAGS it was never read,
-# as the toolchain file sets the C flags itself, and build 896's "ARM" VPK
-# was Thumb-2 throughout. The disassembly below is checked for it.
-if [ "${VITASURF_QJS_ARM:-0}" = "1" ]; then
-    cmake_args+=(-DCMAKE_C_FLAGS_RELEASE="-O3 -DNDEBUG -marm")
-    echo "==== QuickJS compiled as ARM code (-marm)"
-fi
-
 echo "==== QuickJS $(git -C "$SRC" describe --tags 2>/dev/null || echo '?') (patched)"
 # Out of the tree, so the submodule holds only source and the patches.
 cmake -S "$SRC" -B "$work/build" "${cmake_args[@]}"
@@ -88,10 +76,6 @@ if [ "${VITASURF_NATIVE:-0}" != "1" ]; then
     wide=$(awk '/<JS_CallInternal>:/ { p = 1; next } p && /^[0-9a-f]+ </ { exit }
          p && /\.w[ \t]/ { n++ } END { print n + 0 }' "$work/qjs.dis")
     echo "JS_CallInternal: $wide Thumb-2 wide instructions"
-    if [ "${VITASURF_QJS_ARM:-0}" = "1" ] && [ "$wide" != "0" ]; then
-        echo "QuickJS was asked for ARM code and is Thumb-2" >&2
-        exit 1
-    fi
 fi
 install -d "$PREFIX/lib" "$PREFIX/include"
 install -m 644 "$lib" "$PREFIX/lib/libquickjs.a"

@@ -169,28 +169,6 @@ jobs:
           name: VitaSurf-anim-${{ github.run_number }}
           path: build-anim/VitaSurf.vpk
 
-      - name: Build the ARM interpreter VPK
-        # The same build with QuickJS compiled as ARM code rather than the
-        # toolchain's default, while which runs script faster on the Vita
-        # is measured: the site test begins with an interpreter check
-        # ("qjs: interpreter check"), and the startup log says which
-        # instruction set QuickJS was built for. It replaces the installed
-        # libquickjs.a, so it comes after every other link.
-        run: |
-          VITASURF_QJS_ARM=1 ./scripts/build-quickjs.sh
-          cmake -B build-arm -G Ninja \
-            -DCMAKE_TOOLCHAIN_FILE="$VITASDK/share/vita.toolchain.cmake" \
-            -DCMAKE_BUILD_TYPE=Release \
-            -DVITASURF_BUILD_ID="${GITHUB_RUN_NUMBER}" \
-            -DVITASURF_BUILD_SHA="$(echo "$GITHUB_SHA" | cut -c1-7)"
-          cmake --build build-arm
-
-      - name: Upload the ARM interpreter VPK
-        uses: actions/upload-artifact@v4
-        with:
-          name: VitaSurf-arm-${{ github.run_number }}
-          path: build-arm/VitaSurf.vpk
-
       - name: Upload ELF for debugging
         uses: actions/upload-artifact@v4
         with:
