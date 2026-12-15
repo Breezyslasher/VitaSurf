@@ -1,0 +1,222 @@
+diff --git a/content/content.c b/content/content.c
+index 6508a1f..c86b7df 100644
+--- a/content/content.c
++++ b/content/content.c
+@@ -41,6 +41,7 @@
+ #include "content/content_debug.h"
+ #include "content/hlcache.h"
+ #include "content/urldb.h"
++#include "content/handlers/image/image_cache.h"
+ 
+ #define URL_FMT_SPC "%.140s"
+ 
+@@ -769,8 +770,11 @@ content_scaled_redraw(struct hlcache_handle *h,
+ 		data.scale = 1.0;
+ 	}
+ 
+-	/* Render the content */
++	/* Render the content, with only the images decoded already: a
++	 * thumbnail is not worth a decode (VitaSurf) */
++	image_cache_decode_none(true);
+ 	plot_ok &= c->handler->redraw(c, &data, &clip, &new_ctx);
++	image_cache_decode_none(false);
+ 
+ 	if (ctx->plot->option_knockout) {
+ 		knockout_plot_end(ctx);
+diff --git a/content/handlers/image/image_cache.c b/content/handlers/image/image_cache.c
+index c074cec..27e67ea 100644
+--- a/content/handlers/image/image_cache.c
++++ b/content/handlers/image/image_cache.c
+@@ -1024,6 +1024,8 @@ void *image_cache_shrink(void *bitmap, int dest_width, int dest_height)
+ #define IMAGE_CACHE_SLOW_DECODE_MS 40
+ 
+ static bool decode_hold;
++/* draw only what is decoded already, see image_cache_decode_none() */
++static bool decode_none;
+ static unsigned int decode_budget_us;
+ static uint64_t decode_frame_us;
+ static unsigned int decode_frame_n;
+@@ -1054,6 +1056,12 @@ void image_cache_frame(bool hold, unsigned int budget_us)
+ 	decode_frame_n = 0;
+ }
+ 
++/* exported interface documented in image_cache.h */
++void image_cache_decode_none(bool none)
++{
++	decode_none = none;
++}
++
+ /* painting aside, see image_cache_raster_enter() */
+ static struct image_cache_raster_state raster;
+ 
+@@ -1675,6 +1683,12 @@ bool image_cache_redraw(struct content *c,
+ 			return false;
+ 		}
+ 		if (centry->convert != NULL) {
++			/* not decoded, and this redraw decodes nothing: it
++			 * is drawn as nothing, as it is not broken
++			 * (VitaSurf) */
++			if (decode_none) {
++				return true;
++			}
+ 			/* a large one the decode thread can take goes
+ 			 * there, and is drawn as nothing until it is
+ 			 * back (VitaSurf) */
+diff --git a/content/handlers/image/image_cache.h b/content/handlers/image/image_cache.h
+index b41b17b..4025ddd 100644
+--- a/content/handlers/image/image_cache.h
++++ b/content/handlers/image/image_cache.h
+@@ -250,6 +250,15 @@ void *image_cache_shrink(void *bitmap, int dest_width, int dest_height);
+  */
+ void image_cache_frame(bool hold, unsigned int budget_us);
+ 
++/**
++ * Have redraws draw only images decoded already, and decode none, until
++ * called again with false (VitaSurf). For a picture of a page that is not
++ * the screen, the history's thumbnail, which had decoded every image in
++ * the top of the page as the page became ready: eBay's eight WebP
++ * pictures, 3.3 s on the Vita in build 913's log.
++ */
++void image_cache_decode_none(bool none);
++
+ /**
+  * Where images were drawn as nothing since this was last asked, in the
+  * coordinates of the redraws that skipped them: a rectangle each, the
+diff --git a/desktop/browser_history.c b/desktop/browser_history.c
+index fc9af24..1467884 100644
+--- a/desktop/browser_history.c
++++ b/desktop/browser_history.c
+@@ -27,6 +27,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <nsutils/time.h>
+ 
+ #include "utils/log.h"
+ #include "utils/utils.h"
+@@ -352,7 +353,6 @@ browser_window_history_add(struct browser_window *bw,
+ 	struct history *history;
+ 	struct history_entry *entry;
+ 	char *title;
+-	nserror ret;
+ 
+ 	assert(bw);
+ 	assert(bw->history);
+@@ -385,13 +385,8 @@ browser_window_history_add(struct browser_window *bw,
+ 	entry->page.bitmap = guit->bitmap->create(
+ 			LOCAL_HISTORY_WIDTH, LOCAL_HISTORY_HEIGHT,
+ 			BITMAP_CLEAR | BITMAP_OPAQUE);
+-	if (entry->page.bitmap != NULL) {
+-		ret = guit->bitmap->render(entry->page.bitmap, content);
+-		if (ret != NSERROR_OK) {
+-			/* Thumbnail render failed */
+-			NSLOG(netsurf, WARNING, "Thumbnail render failed");
+-		}
+-	}
++	/* drawn as the page is left, or when the local history is
++	 * shown, not now (browser_window_history_thumbnail, VitaSurf) */
+ 
+ 	/* insert into tree */
+ 	entry->back = history->current;
+@@ -443,6 +438,36 @@ nserror browser_window_history_set_url(struct browser_window *bw,
+ }
+ 
+ 
++/*
++ * The current entry's thumbnail, drawn from its page as it is now
++ * (VitaSurf). Only the local history shows it, and it had been drawn as
++ * the page became ready, when it was done and when it was left, each a
++ * redraw of the top of the page that decoded every image there: eBay's
++ * eight WebP pictures, 3.3 s on the Vita in build 913's log, in the
++ * middle of its load. It is drawn as the page is left and when the local
++ * history is shown, with the images decoded by then.
++ */
++nserror browser_window_history_thumbnail(struct browser_window *bw,
++		struct hlcache_handle *content)
++{
++	struct history *history;
++	uint64_t t0, t1;
++
++	if (bw == NULL || content == NULL)
++		return NSERROR_BAD_PARAMETER;
++	history = bw->history;
++	if (history == NULL || history->current == NULL ||
++	    history->current->page.bitmap == NULL)
++		return NSERROR_OK;
++	nsu_getmonotonic_ms(&t0);
++	guit->bitmap->render(history->current->page.bitmap, content);
++	nsu_getmonotonic_ms(&t1);
++	if (t1 - t0 >= 100)
++		vita_log("history: a page's thumbnail took %u ms",
++			 (unsigned int)(t1 - t0));
++	return NSERROR_OK;
++}
++
+ nserror browser_window_history_update(struct browser_window *bw,
+ 		struct hlcache_handle *content)
+ {
+@@ -469,10 +494,6 @@ nserror browser_window_history_update(struct browser_window *bw,
+ 	free(history->current->page.title);
+ 	history->current->page.title = title;
+ 
+-	if (history->current->page.bitmap != NULL) {
+-		guit->bitmap->render(history->current->page.bitmap, content);
+-	}
+-
+ 	if ((bw->window != NULL) &&
+ 	    guit->window->get_scroll(bw->window, &sx, &sy)) {
+ 		int content_height = content_get_height(content);
+@@ -647,6 +668,8 @@ nserror browser_window_history_go(struct browser_window *bw,
+ 	} else {
+ 		if (bw->current_content != NULL) {
+ 			browser_window_history_update(bw, bw->current_content);
++			browser_window_history_thumbnail(bw,
++					bw->current_content);
+ 		}
+ 		history->current = entry;
+ 		error = browser_window_navigate(bw, url, NULL,
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index 79c2800..6b06b4d 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -430,6 +430,13 @@ nserror browser_window_history_set_url(struct browser_window *bw,
+ nserror browser_window_history_update(struct browser_window *bw,
+ 		struct hlcache_handle *content);
+ 
++/**
++ * Draw the current history entry's thumbnail from its page (VitaSurf),
++ * as the page is left and when the local history is shown.
++ */
++nserror browser_window_history_thumbnail(struct browser_window *bw,
++		struct hlcache_handle *content);
++
+ /**
+  * Retrieve the stored scroll offsets for the current history entry
+  *
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 8c860f5..8155249 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -3798,6 +3798,7 @@ browser_window_navigate_body(struct browser_window *bw,
+ 	    !is_internal &&
+ 	    !(flags & BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE)) {
+ 		browser_window_history_update(bw, bw->current_content);
++		browser_window_history_thumbnail(bw, bw->current_content);
+ 	}
+ 
+ 	/* don't allow massively nested framesets */
+diff --git a/desktop/local_history.c b/desktop/local_history.c
+index fa82e4b..3a024df 100644
+--- a/desktop/local_history.c
++++ b/desktop/local_history.c
+@@ -548,6 +548,10 @@ local_history_set(struct local_history_session *session,
+ 	if (bw != NULL) {
+ 		assert(session->bw->history != NULL);
+ 		session->cursor = bw->history->current;
++		/* the page shown, as it is now (VitaSurf) */
++		if (bw->current_content != NULL)
++			browser_window_history_thumbnail(bw,
++					bw->current_content);
+ 
+ 		guit->corewindow->set_extent(session->core_window_handle,
+ 					     session->bw->history->width,
