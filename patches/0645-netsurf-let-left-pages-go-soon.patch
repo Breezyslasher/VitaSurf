@@ -1,0 +1,22 @@
+diff --git a/content/hlcache.c b/content/hlcache.c
+index 7286634..f10577f 100644
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -920,8 +920,16 @@ nserror hlcache_handle_release(hlcache_handle *handle)
+ 		/* nothing uses it and it is still loading: let it go in a
+ 		 * second rather than at the next clean, up to 20 s on, its
+ 		 * fetch running all the while (VitaSurf) */
++		/* and a page nothing shows any more, as one left is once the
++		 * next has taken its place: it held its documents, its frames
++		 * and its script heap until the clean, and the runtime that
++		 * holds them is freed only once they go; BBC's, 49 MB, was
++		 * kept 30 s into CNN's load in build 925's log, whose compile
++		 * thread then refused six scripts for room, 2.6 MB compiled on
++		 * the page's thread instead (VitaSurf) */
+ 		if (content_count_users(c) == 0 &&
+-		    content__get_status(c) == CONTENT_STATUS_LOADING)
++		    (content__get_status(c) == CONTENT_STATUS_LOADING ||
++		     c->handler->type() == CONTENT_HTML))
+ 			guit->misc->schedule(1000, hlcache_clean, NULL);
+ 	} else {
+ 		RING_ITERATE_START(struct hlcache_retrieval_ctx,
