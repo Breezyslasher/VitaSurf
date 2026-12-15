@@ -1,0 +1,1774 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 14a6db6..9d02148 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -72,6 +72,15 @@
+ #define FETCH_CURL_RESOLVE 1
+ #endif
+ 
++/*
++ * curl on a thread of its own (VitaSurf): see fetch_curl_net_main.
++ */
++#ifdef __vita__
++#include <psp2/kernel/threadmgr.h>
++#else
++#include <pthread.h>
++#endif
++
+ /**
+  * maximum number of progress notifications per second
+  */
+@@ -242,6 +251,28 @@ struct cert_info {
+ #define NSCURL_POSTDATA_FREE(x) curl_formfree(x)
+ #endif
+ 
++/*
++ * What curl says of a response once its headers are in (VitaSurf),
++ * read on the thread that runs curl and handed on with them, so that
++ * nothing asks curl about a transfer from the main thread.
++ */
++struct curl_cap {
++	bool set;
++	long code;		/**< the HTTP status */
++	long version;		/**< CURLINFO_HTTP_VERSION */
++	long connects;		/**< new connections it made */
++	int cipher;		/**< vita_tls_cipher_kind, or -1 */
++	char method[16];	/**< the request's method */
++	char cfm[64];		/**< a cf-mitigated header, or "" */
++};
++
++/* what curl says of a transfer that ended (VitaSurf), read likewise */
++struct curl_done_info {
++	bool set;
++	long connects;
++	curl_off_t dns, connect, tls, request, first, total, bytes;
++};
++
+ /** Information for a single fetch. */
+ struct curl_fetch_info {
+ 	struct fetch *fetch_handle; /**< The fetch handle we're parented by. */
+@@ -285,6 +316,31 @@ struct curl_fetch_info {
+ 	struct curl_fetch_info *resolve_next; /**< in resolving_fetches */
+ 	struct curl_slist *resolve; /**< the address, for CURLOPT_RESOLVE */
+ #endif
++	struct curl_cap cap;	/**< the latest response's, as handed on */
++	struct curl_done_info done_info;
++	char errbuf[CURL_ERROR_SIZE];	/**< curl's word on a failure */
++	bool certs_unstored;	/**< a chain checked, not yet cached */
++	/*
++	 * The network thread's side (VitaSurf): the requests made of it,
++	 * under net_lock, and what it alone touches.
++	 */
++	CURL *net_handle;	/**< the handle the thread adds and removes */
++	unsigned int net_cmd;	/**< NET_ADD, NET_REMOVE and NET_UNPAUSE */
++	bool net_listed;	/**< on net_cmds */
++	bool net_owned;		/**< the thread may still use the handle */
++	bool net_removing;	/**< its handle is to go: report no end */
++	bool net_stop;		/**< hold nothing more for it */
++	bool free_wanted;	/**< freed once the thread lets go of it */
++	bool net_in_multi;	/**< the thread's own: in the multi handle */
++	bool net_headers;	/**< the thread's own: headers came */
++	struct curl_fetch_info *net_next; /**< in net_cmds or net_released */
++	/* the main thread's own: taken from the thread, to hand on */
++	unsigned char done_where; /**< 0, 1 in done_fetches, 2 in ready */
++	bool transport_said;	/**< a pump told fetch.c it ended */
++	bool deliver_listed;	/**< on deliver_fetches */
++	bool deliver_paused;	/**< the thread paused it for room */
++	struct curl_held *deliver;	/**< taken from held, to hand on */
++	struct curl_fetch_info *deliver_next;
+ };
+ 
+ /*
+@@ -303,6 +359,7 @@ struct curl_fetch_info {
+  */
+ struct curl_held {
+ 	struct curl_held *next;
++	struct curl_cap *cap;	/**< for the line that ends the headers */
+ 	size_t len;
+ 	bool header;
+ 	char data[];
+@@ -331,13 +388,80 @@ static struct curl_fetch_info *held_fetches;
+ #ifdef FETCH_CURL_RESOLVE
+ /** fetches waiting for their host's address (VitaSurf) */
+ static struct curl_fetch_info *resolving_fetches;
+-static void fetch_curl_done(CURL *curl_handle, CURLcode result);
++static void fetch_curl_done(struct curl_fetch_info *f, CURLcode result);
+ static void fetch_curl_stop(struct curl_fetch_info *f);
+ #endif
+ /* transfers the pump saw end, oldest first, for the next poll */
+ static struct curl_fetch_info *done_fetches, *done_fetches_tail;
+ static size_t curl_held_bytes;
+ 
++/*
++ * curl on a thread of its own (VitaSurf).
++ *
++ * Everything curl does was done on the main thread, between and inside
++ * the rest of NetSurf's work: its passes over its transfers, and the
++ * pumps that keep them moving through a script or a style sheet's
++ * parse, came to 3 to 10 s of each heavy site's load in build 920's
++ * log, mostly TLS (mbedTLS in plain C: a handshake's key exchange and
++ * signature checks, and every record's decryption), and a 3 KB style
++ * sheet's parse took 1.3 s as a pump inside it did a handshake's work.
++ * The network thread now owns the multi handle: it adds and removes
++ * handles, runs curl and reads what ended. Headers and data are held on
++ * the fetch as the pump held them, with what curl says of a response
++ * (struct curl_cap) and of its end (struct curl_done_info) read there,
++ * and the main thread's poll hands them on in order. The main thread
++ * asks for a handle to be added, removed or let go on (net_cmds), and a
++ * fetch whose handle the thread still holds is freed once it has let go
++ * (net_released). net_lock guards the lists and the fields marked so.
++ */
++static bool net_threaded;	/* set before the thread starts */
++static bool net_quit;		/* under net_lock */
++#define NET_ADD 1u
++#define NET_REMOVE 2u
++#define NET_UNPAUSE 4u
++static struct curl_fetch_info *net_cmds, *net_cmds_tail;
++static struct curl_fetch_info *net_released;
++/* main thread only: fetches with data taken from the thread to hand on,
++ * and transfers that ended, taken with it */
++static struct curl_fetch_info *deliver_fetches, *deliver_fetches_tail;
++static struct curl_fetch_info *ready_fetches, *ready_fetches_tail;
++/* the thread's figures, under net_lock, taken by each poll */
++static uint64_t net_us_perform;
++static unsigned int net_running;
++static unsigned int net_passes;
++unsigned int vitasurf_net_thread_passes;
++bool vitasurf_net_threaded;
++#ifdef __vita__
++static SceKernelLwMutexWork net_mutex;
++static SceUID net_thid = -1;
++static void net_lock(void)
++{
++	if (net_threaded)
++		sceKernelLockLwMutex(&net_mutex, 1, NULL);
++}
++static void net_unlock(void)
++{
++	if (net_threaded)
++		sceKernelUnlockLwMutex(&net_mutex, 1);
++}
++#else
++static pthread_mutex_t net_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_t net_pthread;
++static void net_lock(void)
++{
++	if (net_threaded)
++		pthread_mutex_lock(&net_mutex);
++}
++static void net_unlock(void)
++{
++	if (net_threaded)
++		pthread_mutex_unlock(&net_mutex);
++}
++#endif
++static void fetch_curl_net_ask(struct curl_fetch_info *f, unsigned int cmd);
++static void fetch_curl_free_now(struct curl_fetch_info *f);
++static void fetch_curl_net_stop(void);
++
+ /* for the page profile */
+ unsigned int vitasurf_curl_pumps;
+ unsigned int vitasurf_curl_pump_ms;
+@@ -395,33 +519,82 @@ static bool curl_ca_shared;
+  * whole list of suites instead (VitaSurf); see vita_tls_lean_suites().
+  */
+ #define TLS_FULL_HOSTS 8
+-static lwc_string *tls_full_hosts[TLS_FULL_HOSTS];
++#define TLS_FULL_NAME 128
++/* plain names under net_lock, as the network thread reads and adds them
++ * (VitaSurf); interned strings may not be touched off the main thread */
++static char tls_full_hosts[TLS_FULL_HOSTS][TLS_FULL_NAME];
+ static unsigned int tls_full_next;
+ 
+-static bool fetch_curl_tls_full(lwc_string *host)
++static bool fetch_curl_tls_full_name(const char *host, size_t len)
+ {
+ 	unsigned int i;
+-	bool match;
++	bool found = false;
++
++	if (host == NULL || len == 0 || len >= TLS_FULL_NAME)
++		return false;
++	net_lock();
++	for (i = 0; i < TLS_FULL_HOSTS && !found; i++) {
++		if (strlen(tls_full_hosts[i]) == len &&
++		    strncasecmp(tls_full_hosts[i], host, len) == 0)
++			found = true;
++	}
++	net_unlock();
++	return found;
++}
+ 
++static bool fetch_curl_tls_full(lwc_string *host)
++{
+ 	if (host == NULL)
+ 		return false;
+-	for (i = 0; i < TLS_FULL_HOSTS; i++) {
+-		if (tls_full_hosts[i] != NULL &&
+-		    lwc_string_caseless_isequal(tls_full_hosts[i], host,
+-						&match) == lwc_error_ok && match)
+-			return true;
+-	}
+-	return false;
++	return fetch_curl_tls_full_name(lwc_string_data(host),
++					lwc_string_length(host));
+ }
+ 
+ static void fetch_curl_tls_full_add(lwc_string *host)
+ {
++	size_t len;
++
+ 	if (host == NULL || fetch_curl_tls_full(host))
+ 		return;
+-	if (tls_full_hosts[tls_full_next] != NULL)
+-		lwc_string_unref(tls_full_hosts[tls_full_next]);
+-	tls_full_hosts[tls_full_next] = lwc_string_ref(host);
++	len = lwc_string_length(host);
++	if (len >= TLS_FULL_NAME)
++		return;
++	net_lock();
++	memcpy(tls_full_hosts[tls_full_next], lwc_string_data(host), len);
++	tls_full_hosts[tls_full_next][len] = '\0';
+ 	tls_full_next = (tls_full_next + 1) % TLS_FULL_HOSTS;
++	net_unlock();
++}
++
++/* the host part of a URL, without making an nsurl, which the network
++ * thread may not (VitaSurf) */
++static bool fetch_curl_url_host(const char *url, const char **host,
++				size_t *len)
++{
++	const char *p = strstr(url, "://"), *e, *at;
++
++	if (p == NULL)
++		return false;
++	p += 3;
++	e = p + strcspn(p, "/?#");
++	at = memchr(p, '@', (size_t)(e - p));
++	if (at != NULL)
++		p = at + 1;
++	if (*p == '[') {
++		const char *close = memchr(p, ']', (size_t)(e - p));
++
++		if (close == NULL)
++			return false;
++		e = close + 1;
++	} else {
++		const char *colon = memchr(p, ':', (size_t)(e - p));
++
++		if (colon != NULL)
++			e = colon;
++	}
++	*host = p;
++	*len = (size_t)(e - p);
++	return true;
+ }
+ 
+ /**
+@@ -440,16 +613,11 @@ fetch_curl_vita_sslctx(CURL *curl_handle, void *ssl_config, void *parm)
+ 	vita_tls_ca_attach(ssl_config);
+ 	if (curl_easy_getinfo(curl_handle, CURLINFO_EFFECTIVE_URL, &url) ==
+ 	    CURLE_OK && url != NULL) {
+-		nsurl *u;
++		const char *host;
++		size_t len;
+ 
+-		if (nsurl_create(url, &u) == NSERROR_OK) {
+-			lwc_string *host = nsurl_get_component(u, NSURL_HOST);
+-
+-			full = fetch_curl_tls_full(host);
+-			if (host != NULL)
+-				lwc_string_unref(host);
+-			nsurl_unref(u);
+-		}
++		if (fetch_curl_url_host(url, &host, &len))
++			full = fetch_curl_tls_full_name(host, len);
+ 	}
+ 	if (!full)
+ 		vita_tls_lean_suites(ssl_config);
+@@ -497,6 +665,7 @@ static void fetch_curl_finalise(lwc_string *scheme)
+ 		NSLOG(netsurf, INFO,
+ 		      "All cURL fetchers finalised, closing down cURL");
+ 
++		fetch_curl_net_stop();
+ 		curl_easy_cleanup(fetch_blank_curl);
+ 
+ 		codem = curl_multi_cleanup(fetch_curl_multi);
+@@ -650,6 +819,26 @@ static struct curl_fetch_info *fetch_alloc(void)
+ 	fetch->resolve_next = NULL;
+ 	fetch->resolve = NULL;
+ #endif
++	memset(&fetch->cap, 0, sizeof(fetch->cap));
++	memset(&fetch->done_info, 0, sizeof(fetch->done_info));
++	fetch->errbuf[0] = '\0';
++	fetch->certs_unstored = false;
++	fetch->net_handle = NULL;
++	fetch->net_cmd = 0;
++	fetch->net_listed = false;
++	fetch->net_owned = false;
++	fetch->net_removing = false;
++	fetch->net_stop = false;
++	fetch->free_wanted = false;
++	fetch->net_in_multi = false;
++	fetch->net_headers = false;
++	fetch->net_next = NULL;
++	fetch->done_where = 0;
++	fetch->transport_said = false;
++	fetch->deliver_listed = false;
++	fetch->deliver_paused = false;
++	fetch->deliver = NULL;
++	fetch->deliver_next = NULL;
+ 
+ 	return fetch;
+ }
+@@ -1047,7 +1236,9 @@ static int fetch_curl_cert_verify_callback(X509_STORE_CTX *x509_ctx, void *parm)
+ 		ok = X509_verify_cert(x509_ctx);
+ 	}
+ 
+-	fetch_curl_store_certs_in_cache(f);
++	/* cached by the main thread as the chain is reported, since this
++	 * may run on the network thread (VitaSurf) */
++	f->certs_unstored = true;
+ 
+ 	return ok;
+ }
+@@ -1110,6 +1301,12 @@ fetch_curl_report_certs_upstream(struct curl_fetch_info *f)
+ 	fetch_msg msg;
+ 	struct cert_chain *chain;
+ 
++#ifdef WITH_OPENSSL
++	if (f->certs_unstored) {
++		f->certs_unstored = false;
++		fetch_curl_store_certs_in_cache(f);
++	}
++#endif
+ 	chain = hashmap_lookup(curl_fetch_ssl_hashmap, f->url);
+ 
+ 	if (chain != NULL) {
+@@ -1463,6 +1660,9 @@ static CURLcode fetch_curl_set_options(struct curl_fetch_info *f)
+ 				NSURL_SCHEME_HTTPS ? 1L : 0L);
+ 	}
+ 	SETOPT(CURLOPT_PRIVATE, f);
++	/* each fetch's own, as curl may write it on another thread */
++	f->errbuf[0] = '\0';
++	SETOPT(CURLOPT_ERRORBUFFER, f->errbuf);
+ #ifdef __vita__
+ 	SETOPT(CURLOPT_SOCKOPTFUNCTION, fetch_curl_vita_sockopt);
+ #endif
+@@ -1629,7 +1829,7 @@ static int fetch_curl_resolve_try(struct curl_fetch_info *f)
+ 	case VITA_RESOLVE_PENDING:
+ 		return 0;
+ 	case VITA_RESOLVE_FAILED:
+-		snprintf(fetch_error_buffer, sizeof fetch_error_buffer,
++		snprintf(f->errbuf, sizeof f->errbuf,
+ 			 "Could not resolve host: %s (%s)", host, why);
+ 		return -1;
+ 	default:
+@@ -1649,9 +1849,14 @@ static int fetch_curl_resolve_try(struct curl_fetch_info *f)
+ 	if (f->resolve != NULL) {
+ 		curl_easy_setopt(f->curl_handle, CURLOPT_RESOLVE, f->resolve);
+ 	}
++	f->outside_curl = false;
++	if (net_threaded) {
++		fetch_curl_net_ask(f, NET_ADD);
++		return 1;
++	}
+ 	codem = curl_multi_add_handle(fetch_curl_multi, f->curl_handle);
+ 	assert(codem == CURLM_OK || codem == CURLM_CALL_MULTI_PERFORM);
+-	f->outside_curl = false;
++	(void)codem;
+ 	return 1;
+ }
+ 
+@@ -1699,8 +1904,7 @@ again:
+ 		if (r < 0) {
+ 			/* as curl would have said it; the callbacks this
+ 			 * makes may change the list, so start again */
+-			fetch_curl_done(f->curl_handle,
+-					CURLE_COULDNT_RESOLVE_HOST);
++			fetch_curl_done(f, CURLE_COULDNT_RESOLVE_HOST);
+ 			goto again;
+ 		}
+ 	}
+@@ -1747,8 +1951,13 @@ fetch_curl_initiate_fetch(struct curl_fetch_info *fetch, CURL *handle)
+ #endif
+ 
+ 	/* add to the global curl multi handle */
++	if (net_threaded) {
++		fetch_curl_net_ask(fetch, NET_ADD);
++		return true;
++	}
+ 	codem = curl_multi_add_handle(fetch_curl_multi, fetch->curl_handle);
+ 	assert(codem == CURLM_OK || codem == CURLM_CALL_MULTI_PERFORM);
++	(void)codem;
+ 
+ 	return true;
+ }
+@@ -1860,9 +2069,17 @@ static void fetch_curl_stop(struct curl_fetch_info *f)
+ 			codem = CURLM_OK;
+ 		} else
+ #endif
++		if (f->net_owned) {
++			/* the network thread removes it and lets it go */
++			fetch_curl_net_ask(f, NET_REMOVE);
++			f->curl_handle = 0;
++			fetch_remove_from_queues(f->fetch_handle);
++			return;
++		} else
+ 		codem = curl_multi_remove_handle(fetch_curl_multi,
+ 				f->curl_handle);
+ 		assert(codem == CURLM_OK);
++		(void)codem;
+ 		/* Put this curl handle into the cache if wanted. */
+ 		fetch_curl_cache_handle(f->curl_handle, f->host);
+ 		f->curl_handle = 0;
+@@ -1884,6 +2101,9 @@ static void fetch_curl_abort(void *vf)
+ 		if (inside_curl) {
+ 			NSLOG(netsurf, DEBUG, "Deferring cleanup");
+ 			f->abort = true;
++			net_lock();
++			f->net_stop = true;
++			net_unlock();
+ 		} else {
+ 			NSLOG(netsurf, DEBUG, "Immediate abort");
+ 			fetch_curl_stop(f);
+@@ -1899,18 +2119,100 @@ static void fetch_curl_abort(void *vf)
+ /**
+  * Free a fetch structure and associated resources.
+  */
++/* take a fetch off the main thread's lists of what to hand on (VitaSurf) */
++static void fetch_curl_unlist_main(struct curl_fetch_info *f)
++{
++	struct curl_fetch_info **pp, *prev = NULL;
++
++	if (f->deliver_listed) {
++		for (pp = &deliver_fetches; *pp != NULL;
++		     prev = *pp, pp = &(*pp)->deliver_next) {
++			if (*pp == f) {
++				*pp = f->deliver_next;
++				if (deliver_fetches_tail == f)
++					deliver_fetches_tail = prev;
++				break;
++			}
++		}
++		f->deliver_listed = false;
++	}
++	while (f->deliver != NULL) {
++		struct curl_held *h = f->deliver;
++
++		f->deliver = h->next;
++		free(h->cap);
++		free(h);
++	}
++	if (f->done_where == 2) {
++		prev = NULL;
++		for (pp = &ready_fetches; *pp != NULL;
++		     prev = *pp, pp = &(*pp)->done_next) {
++			if (*pp == f) {
++				*pp = f->done_next;
++				if (ready_fetches_tail == f)
++					ready_fetches_tail = prev;
++				break;
++			}
++		}
++		f->done_where = 0;
++	}
++}
++
+ static void fetch_curl_free(void *vf)
+ {
+ 	struct curl_fetch_info *f = (struct curl_fetch_info *)vf;
++
++	if (net_threaded) {
++		bool later;
++
++		/* the thread may still hold the handle, and write what it
++		 * holds and its end onto the fetch until it lets go */
++		net_lock();
++		fetch_curl_drop_held(f);
++		if (f->done_where == 1) {
++			struct curl_fetch_info **pp, *prev = NULL;
++
++			for (pp = &done_fetches; *pp != NULL;
++			     prev = *pp, pp = &(*pp)->done_next) {
++				if (*pp == f) {
++					*pp = f->done_next;
++					if (done_fetches_tail == f)
++						done_fetches_tail = prev;
++					break;
++				}
++			}
++			f->done_where = 0;
++			f->done_pending = false;
++		}
++		later = f->net_owned;
++		if (later)
++			f->free_wanted = true;
++		net_unlock();
++		fetch_curl_unlist_main(f);
++		if (later) {
++			if (!f->net_removing)
++				fetch_curl_net_ask(f, NET_REMOVE);
++			return;
++		}
++	}
++	fetch_curl_free_now(f);
++}
++
++/* free a fetch the network thread has nothing more of (VitaSurf) */
++static void fetch_curl_free_now(struct curl_fetch_info *f)
++{
+ 	int i;
+ 
++	net_lock();
+ 	fetch_curl_drop_held(f);
++	net_unlock();
++	fetch_curl_unlist_main(f);
+ #ifdef FETCH_CURL_RESOLVE
+ 	if (f->resolving) {
+ 		fetch_curl_resolve_unlink(f);
+ 	}
+ #endif
+-	if (f->done_pending) {
++	if (!net_threaded && f->done_pending) {
+ 		struct curl_fetch_info **pp, *prev = NULL;
+ 
+ 		for (pp = &done_fetches; *pp != NULL;
+@@ -1966,7 +2268,6 @@ static void fetch_curl_log_refused(struct curl_fetch_info *f, long code)
+ 	char line[1024];
+ 	size_t at = 0;
+ 	struct curl_slist *h;
+-	struct curl_header *ch = NULL;
+ 
+ 	line[0] = '\0';
+ 	for (h = f->headers; h != NULL && at + 4 < sizeof line; h = h->next) {
+@@ -1998,12 +2299,10 @@ static void fetch_curl_log_refused(struct curl_fetch_info *f, long code)
+ 			at = sizeof line - 1;
+ 	}
+ 	{
+-		char *method = NULL;
++		const char *method = f->cap.method[0] != '\0' ?
++				f->cap.method : "a request";
+ 		char body[96];
+ 
+-		if (curl_easy_getinfo(f->curl_handle, CURLINFO_EFFECTIVE_METHOD,
+-				      &method) != CURLE_OK || method == NULL)
+-			method = (char *)"a request";
+ 		/* and the body it carried, and as what: a refusal of a POST
+ 		 * is as often about its body as its headers (VitaSurf) */
+ 		body[0] = '\0';
+@@ -2032,9 +2331,8 @@ static void fetch_curl_log_refused(struct curl_fetch_info *f, long code)
+ 		NSLOG(netsurf, INFO, "refused: the %li answer to %s, which "
+ 		      "sent %s%s", code, method, line, body);
+ 	}
+-	if (curl_easy_header(f->curl_handle, "cf-mitigated", 0, CURLH_HEADER,
+-			     -1, &ch) == CURLHE_OK && ch != NULL) {
+-		NSLOG(netsurf, INFO, "refused: cf-mitigated: %s", ch->value);
++	if (f->cap.cfm[0] != '\0') {
++		NSLOG(netsurf, INFO, "refused: cf-mitigated: %s", f->cap.cfm);
+ 	}
+ }
+ 
+@@ -2047,15 +2345,12 @@ static void fetch_curl_log_refused(struct curl_fetch_info *f, long code)
+ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
+ {
+ 	long http_code;
+-	CURLcode code;
+ 	fetch_msg msg;
+ 
+ 	f->had_headers = true;
+ 
+ 	if (!f->http_code) {
+-		code = curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_CODE,
+-					 &f->http_code);
+-		assert(code == CURLE_OK);
++		f->http_code = f->cap.code;
+ 		fetch_set_http_code(f->fetch_handle, f->http_code);
+ 	}
+ 	http_code = f->http_code;
+@@ -2095,36 +2390,17 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
+ 		fetch_curl_log_refused(f, http_code);
+ 	}
+ 	/* the host's queued fetches can share this connection now */
+-	{
+-		long version = 0;
+-
+-		if (curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_VERSION,
+-				      &version) == CURLE_OK &&
+-		    version == CURL_HTTP_VERSION_2_0) {
+-			fetch_host_multiplexes(f->host);
+-			vitasurf_net_h2++;
+-		}
++	if (f->cap.version == CURL_HTTP_VERSION_2_0) {
++		fetch_host_multiplexes(f->host);
++		vitasurf_net_h2++;
+ 	}
+-#ifdef __vita__
+ 	/* the cipher a new TLS connection agreed, for the page summary */
+-	{
+-		long connects = 0;
+-		struct curl_tlssessioninfo *tls = NULL;
+-
+-		if (curl_easy_getinfo(f->curl_handle, CURLINFO_NUM_CONNECTS,
+-				      &connects) == CURLE_OK && connects > 0 &&
+-		    curl_easy_getinfo(f->curl_handle, CURLINFO_TLS_SSL_PTR,
+-				      &tls) == CURLE_OK &&
+-		    tls != NULL && tls->backend == CURLSSLBACKEND_MBEDTLS &&
+-		    tls->internals != NULL) {
+-			switch (vita_tls_cipher_kind(tls->internals)) {
+-			case 0: vitasurf_net_tls_chacha++; break;
+-			case 1: vitasurf_net_tls_aes++; break;
+-			default: vitasurf_net_tls_other++; break;
+-			}
+-		}
++	switch (f->cap.cipher) {
++	case 0: vitasurf_net_tls_chacha++; break;
++	case 1: vitasurf_net_tls_aes++; break;
++	case 2: vitasurf_net_tls_other++; break;
++	default: break;
+ 	}
+-#endif
+ 
+ 	if ((http_code == HTTP_RESPONSE_NOT_MODIFIED) &&
+ 	    (f->postdata->type==FETCH_POSTDATA_NONE)) {
+@@ -2169,20 +2445,16 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
+ 
+ 
+ /* add a finished transfer to the page's network figures (VitaSurf) */
+-static void fetch_curl_note_times(CURL *curl_handle)
++static void fetch_curl_note_times(struct curl_fetch_info *f)
+ {
+ #if LIBCURL_VERSION_NUM >= 0x073d00
+-	long connects = 0;
+-	curl_off_t connect = 0, tls = 0, request = 0, first = 0, total = 0;
+-	curl_off_t bytes = 0;
+-
+-	curl_easy_getinfo(curl_handle, CURLINFO_NUM_CONNECTS, &connects);
+-	curl_easy_getinfo(curl_handle, CURLINFO_CONNECT_TIME_T, &connect);
+-	curl_easy_getinfo(curl_handle, CURLINFO_APPCONNECT_TIME_T, &tls);
+-	curl_easy_getinfo(curl_handle, CURLINFO_PRETRANSFER_TIME_T, &request);
+-	curl_easy_getinfo(curl_handle, CURLINFO_STARTTRANSFER_TIME_T, &first);
+-	curl_easy_getinfo(curl_handle, CURLINFO_TOTAL_TIME_T, &total);
+-	curl_easy_getinfo(curl_handle, CURLINFO_SIZE_DOWNLOAD_T, &bytes);
++	const struct curl_done_info *d = &f->done_info;
++	long connects = d->connects;
++	curl_off_t connect = d->connect, tls = d->tls, request = d->request;
++	curl_off_t first = d->first, total = d->total, bytes = d->bytes;
++
++	if (!d->set)
++		return;
+ 	vitasurf_net_note(connects, connect, tls, request, first, total, bytes);
+ 	/*
+ 	 * Where a slow transfer's time went (VitaSurf). The page's figures
+@@ -2192,17 +2464,9 @@ static void fetch_curl_note_times(CURL *curl_handle)
+ 	 * server or the download was slow.
+ 	 */
+ 	if (total >= 3000000) {
+-		curl_off_t dns = 0;
+-		char **urlp = NULL;
+-		struct curl_fetch_info *f = NULL;
++		curl_off_t dns = d->dns;
+ 		unsigned int body_ms;
+ 
+-		curl_easy_getinfo(curl_handle, CURLINFO_NAMELOOKUP_TIME_T, &dns);
+-		urlp = (char **) (void *) &f;
+-		if (curl_easy_getinfo(curl_handle, CURLINFO_PRIVATE, urlp) !=
+-		    CURLE_OK) {
+-			f = NULL;
+-		}
+ 		body_ms = (unsigned int) ((total - first) / 1000);
+ 		NSLOG(netsurf, INFO,
+ 		      "slow transfer: %u KB in %u ms (name lookup %u, "
+@@ -2218,11 +2482,65 @@ static void fetch_curl_note_times(CURL *curl_handle)
+ 		      (unsigned int) (body_ms > 0 ?
+ 				      (bytes / 1024) * 1000 / body_ms : 0),
+ 		      (unsigned int) connects,
+-		      f != NULL ? nsurl_access(f->url) : "?");
++		      nsurl_access(f->url));
+ 	}
+ #else
+-	(void)curl_handle;
++	(void)f;
++#endif
++}
++
++/* what curl says of a transfer that ended, read on the thread it ran on
++ * (VitaSurf) */
++static void fetch_curl_capture_done(CURL *h, struct curl_done_info *d)
++{
++	memset(d, 0, sizeof(*d));
++	d->set = true;
++#if LIBCURL_VERSION_NUM >= 0x073d00
++	curl_easy_getinfo(h, CURLINFO_NUM_CONNECTS, &d->connects);
++	curl_easy_getinfo(h, CURLINFO_NAMELOOKUP_TIME_T, &d->dns);
++	curl_easy_getinfo(h, CURLINFO_CONNECT_TIME_T, &d->connect);
++	curl_easy_getinfo(h, CURLINFO_APPCONNECT_TIME_T, &d->tls);
++	curl_easy_getinfo(h, CURLINFO_PRETRANSFER_TIME_T, &d->request);
++	curl_easy_getinfo(h, CURLINFO_STARTTRANSFER_TIME_T, &d->first);
++	curl_easy_getinfo(h, CURLINFO_TOTAL_TIME_T, &d->total);
++	curl_easy_getinfo(h, CURLINFO_SIZE_DOWNLOAD_T, &d->bytes);
++#else
++	(void)h;
++#endif
++}
++
++/* what curl says of a response once its headers are in, likewise */
++static void fetch_curl_capture(CURL *h, struct curl_cap *c)
++{
++	char *method = NULL;
++	struct curl_header *ch = NULL;
++
++	memset(c, 0, sizeof(*c));
++	c->set = true;
++	c->cipher = -1;
++	curl_easy_getinfo(h, CURLINFO_HTTP_CODE, &c->code);
++	curl_easy_getinfo(h, CURLINFO_HTTP_VERSION, &c->version);
++	curl_easy_getinfo(h, CURLINFO_NUM_CONNECTS, &c->connects);
++#ifdef __vita__
++	{
++		struct curl_tlssessioninfo *tls = NULL;
++
++		if (c->connects > 0 &&
++		    curl_easy_getinfo(h, CURLINFO_TLS_SSL_PTR, &tls) ==
++		    CURLE_OK && tls != NULL &&
++		    tls->backend == CURLSSLBACKEND_MBEDTLS &&
++		    tls->internals != NULL)
++			c->cipher = vita_tls_cipher_kind(tls->internals);
++	}
+ #endif
++	if (curl_easy_getinfo(h, CURLINFO_EFFECTIVE_METHOD, &method) ==
++	    CURLE_OK && method != NULL)
++		snprintf(c->method, sizeof(c->method), "%s", method);
++	if ((c->code == 400 || c->code == 401 || c->code == 403 ||
++	     c->code == 429 || c->code == 503) &&
++	    curl_easy_header(h, "cf-mitigated", 0, CURLH_HEADER, -1, &ch) ==
++	    CURLHE_OK && ch != NULL && ch->value != NULL)
++		snprintf(c->cfm, sizeof(c->cfm), "%s", ch->value);
+ }
+ 
+ /**
+@@ -2231,35 +2549,37 @@ static void fetch_curl_note_times(CURL *curl_handle)
+  * \param curl_handle curl easy handle of fetch
+  * \param result The result code of the completed fetch.
+  */
+-static void fetch_curl_done(CURL *curl_handle, CURLcode result)
++static void fetch_curl_done(struct curl_fetch_info *f, CURLcode result)
+ {
+ 	bool finished = false;
+ 	bool error = false;
+ 	bool cert = false;
+ 	bool abort_fetch;
+-	struct curl_fetch_info *f;
+-	char **_hideous_hack = (char **) (void *) &f;
+-	CURLcode code;
+-
+-	/* find the structure associated with this fetch */
+-	/* For some reason, cURL thinks CURLINFO_PRIVATE should be a string?! */
+-	code = curl_easy_getinfo(curl_handle, CURLINFO_PRIVATE, _hideous_hack);
+-	assert(code == CURLE_OK);
++	CURL *curl_handle = f->curl_handle;
+ 
+ 	abort_fetch = f->abort;
++	/* a response whose headers never came still has its status */
++	if (!net_threaded && curl_handle != NULL) {
++		if (!f->cap.set)
++			fetch_curl_capture(curl_handle, &f->cap);
++		if (!f->done_info.set)
++			fetch_curl_capture_done(curl_handle, &f->done_info);
++	}
+ #ifdef __vita__
+ 	/*
+ 	 * A handshake that failed before any reply, to a server that may
+ 	 * have refused the lean TLS offer: once more, with mbedTLS's whole
+-	 * list, which the host keeps from now on (VitaSurf).
++	 * list, which the host keeps from now on (VitaSurf). The network
++	 * thread does this itself; see fetch_curl_net_read.
+ 	 */
+-	if (result == CURLE_SSL_CONNECT_ERROR && !abort_fetch &&
++	if (!net_threaded &&
++	    result == CURLE_SSL_CONNECT_ERROR && !abort_fetch &&
+ 	    !f->stopped && !f->had_headers && curl_ca_shared &&
+ 	    !fetch_curl_tls_full(f->host)) {
+ 		fetch_curl_tls_full_add(f->host);
+ 		NSLOG(netsurf, INFO, "TLS handshake failed (%s); again with "
+ 		      "every cipher suite: %s",
+-		      fetch_error_buffer[0] != '\0' ? fetch_error_buffer :
++		      f->errbuf[0] != '\0' ? f->errbuf :
+ 		      "no detail", nsurl_access(f->url));
+ 		vita_log("tls: %s refused the lean cipher offer; trying "
+ 			 "again with every suite", lwc_string_data(f->host));
+@@ -2270,7 +2590,7 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
+ 	}
+ #endif
+ 	NSLOG(netsurf, INFO, "done %s", nsurl_access(f->url));
+-	fetch_curl_note_times(curl_handle);
++	fetch_curl_note_times(f);
+ 
+ 	if ((abort_fetch == false) &&
+ 	    (result == CURLE_OK ||
+@@ -2317,8 +2637,7 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
+ 		 * which part of the handshake failed (VitaSurf) */
+ 		NSLOG(netsurf, INFO, "Unknown cURL response code %d: %s (%s)",
+ 		      result, curl_easy_strerror(result),
+-		      fetch_error_buffer[0] != '\0' ? fetch_error_buffer :
+-		      "no detail");
++		      f->errbuf[0] != '\0' ? f->errbuf : "no detail");
+ 		error = true;
+ 	}
+ 
+@@ -2387,6 +2706,34 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
+ 	CURLMcode codem;
+ 	CURLMsg *curl_msg;
+ 
++	if (net_threaded) {
++		/* curl runs on its own thread (VitaSurf): hand on what it
++		 * brought and what ended, after it */
++		uint64_t us0 = poll_now_us();
++
++		inside_curl = true;
++		fetch_curl_flush_held();
++#ifdef FETCH_CURL_RESOLVE
++		fetch_curl_resolve_poll(true);
++#endif
++		while (ready_fetches != NULL) {
++			struct curl_fetch_info *f = ready_fetches;
++
++			ready_fetches = f->done_next;
++			if (ready_fetches == NULL) {
++				ready_fetches_tail = NULL;
++			}
++			f->done_next = NULL;
++			f->done_where = 0;
++			f->done_pending = false;
++			fetch_curl_done(f, f->done_result);
++		}
++		inside_curl = false;
++		vitasurf_net_polls++;
++		vitasurf_us_net_poll += (unsigned int)(poll_now_us() - us0);
++		return;
++	}
++
+ 	if (nsoption_bool(suppress_curl_debug) == false) {
+ 		fd_set read_fd_set, write_fd_set, exc_fd_set;
+ 		int max_fd = -1;
+@@ -2445,7 +2792,7 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
+ 			done_fetches_tail = NULL;
+ 		}
+ 		f->done_pending = false;
+-		fetch_curl_done(f->curl_handle, f->done_result);
++		fetch_curl_done(f, f->done_result);
+ 	}
+ 	us_perform = poll_now_us();
+ 	do {
+@@ -2468,10 +2815,17 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
+ 	/* process curl results */
+ 	curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
+ 	while (curl_msg) {
++		struct curl_fetch_info *f = NULL;
++		char **hack = (char **) (void *) &f;
++
+ 		switch (curl_msg->msg) {
+ 			case CURLMSG_DONE:
+-				fetch_curl_done(curl_msg->easy_handle,
++				if (curl_easy_getinfo(curl_msg->easy_handle,
++						      CURLINFO_PRIVATE, hack) ==
++				    CURLE_OK && f != NULL) {
++					fetch_curl_done(f,
+ 						curl_msg->data.result);
++				}
+ 				break;
+ 			default:
+ 				break;
+@@ -2502,8 +2856,9 @@ fetch_curl_progress(void *clientp,
+ 	uint64_t time_now_ms;
+ 	fetch_msg msg;
+ 
+-	/* nothing reaches the rest of NetSurf from a pump (VitaSurf) */
+-	if (f->abort || curl_holding) {
++	/* nothing reaches the rest of NetSurf from a pump or the network
++	 * thread (VitaSurf); the fetch's flags are the main thread's */
++	if (net_threaded || curl_holding || f->abort) {
+ 		return 0;
+         }
+ 
+@@ -2589,7 +2944,6 @@ static size_t fetch_curl_data_deliver(char *data, size_t size, size_t nmemb,
+ 		void *_f)
+ {
+ 	struct curl_fetch_info *f = _f;
+-	CURLcode code;
+ 	fetch_msg msg;
+ 
+ 	if (f->stopped) {
+@@ -2598,9 +2952,7 @@ static size_t fetch_curl_data_deliver(char *data, size_t size, size_t nmemb,
+ 
+ 	/* ensure we only have to get this information once */
+ 	if (!f->http_code) {
+-		code = curl_easy_getinfo(f->curl_handle, CURLINFO_HTTP_CODE,
+-					 &f->http_code);
+-		assert(code == CURLE_OK);
++		f->http_code = f->cap.code;
+ 		fetch_set_http_code(f->fetch_handle, f->http_code);
+ 	}
+ 
+@@ -2720,9 +3072,30 @@ fetch_curl_header_deliver(char *data, size_t size, size_t nmemb, void *_f)
+ #undef SKIP_ST
+ }
+ 
+-/** Keep a header or a chunk of data to hand on later (VitaSurf). */
++/* what may be held, worked out at most twice a second (VitaSurf); at the
++ * limit curl still runs, so requests go out, connections are made and
++ * transfers with nothing more to bring end, and only a transfer that
++ * brings more is paused, by fetch_curl_data. On the thread that runs
++ * curl. */
++static void fetch_curl_held_limit(uint64_t now_ms)
++{
++	if (now_ms - curl_held_max_ms >= 500) {
++		/* mallinfo walks the heap's free lists, so not every pass */
++#ifdef __vita__
++		size_t room = (size_t)vita_heap_free_kb() * 1024 / 8;
++#else
++		size_t room = CURL_HELD_TOP;
++#endif
++		curl_held_max = room < CURL_HELD_MIN ? CURL_HELD_MIN :
++				room > CURL_HELD_TOP ? CURL_HELD_TOP : room;
++		curl_held_max_ms = now_ms;
++	}
++}
++
++/** Keep a header or a chunk of data to hand on later (VitaSurf); under
++ * net_lock where the network thread runs curl. */
+ static bool fetch_curl_hold(struct curl_fetch_info *f, const char *data,
+-		size_t len, bool header)
++		size_t len, bool header, struct curl_cap *cap)
+ {
+ 	struct curl_held *h = malloc(sizeof(*h) + len + 1);
+ 
+@@ -2730,6 +3103,7 @@ static bool fetch_curl_hold(struct curl_fetch_info *f, const char *data,
+ 		return false;
+ 	}
+ 	h->next = NULL;
++	h->cap = cap;
+ 	h->len = len;
+ 	h->header = header;
+ 	memcpy(h->data, data, len);
+@@ -2756,7 +3130,8 @@ static bool fetch_curl_hold(struct curl_fetch_info *f, const char *data,
+ 	return true;
+ }
+ 
+-/** Free what a fetch holds and take it off the list (VitaSurf). */
++/** Free what a fetch holds and take it off the list (VitaSurf); under
++ * net_lock where the network thread runs curl. */
+ static void fetch_curl_drop_held(struct curl_fetch_info *f)
+ {
+ 	struct curl_fetch_info **pp;
+@@ -2766,6 +3141,7 @@ static void fetch_curl_drop_held(struct curl_fetch_info *f)
+ 
+ 		f->held = h->next;
+ 		curl_held_bytes -= h->len;
++		free(h->cap);
+ 		free(h);
+ 	}
+ 	f->held_tail = NULL;
+@@ -2778,24 +3154,33 @@ static void fetch_curl_drop_held(struct curl_fetch_info *f)
+ 		}
+ 		f->held_listed = false;
+ 	}
++	f->held_paused = false;
++}
++
++/* whether nothing more is to be held for a fetch; under net_lock */
++static bool fetch_curl_hold_stopped(struct curl_fetch_info *f)
++{
++	return net_threaded ? f->net_stop : (f->abort || f->stopped);
+ }
+ 
+ /**
+  * Callback function for cURL: data (VitaSurf: held while a script
+- * runs; see fetch_curl_pump).
++ * runs, and always where curl has a thread of its own).
+  */
+ static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
+ {
+ 	struct curl_fetch_info *f = _f;
++	size_t n = size * nmemb;
++	size_t ret = n;
+ 
+-	if (!curl_holding) {
++	if (!net_threaded && !curl_holding) {
+ 		return fetch_curl_data_deliver(data, size, nmemb, _f);
+ 	}
+-	if (f->abort || f->stopped) {
+-		return 0;
+-	}
+-	if (curl_held_bytes + size * nmemb > CURL_HELD_MAX ||
+-	    !fetch_curl_hold(f, data, size * nmemb, false)) {
++	net_lock();
++	if (fetch_curl_hold_stopped(f)) {
++		ret = 0;
++	} else if (curl_held_bytes + n > CURL_HELD_MAX ||
++		   !fetch_curl_hold(f, data, n, false, NULL)) {
+ 		/* curl keeps this chunk and gives it again on resume */
+ 		f->held_paused = true;
+ 		vitasurf_curl_held_pauses++;
+@@ -2804,27 +3189,202 @@ static size_t fetch_curl_data(char *data, size_t size, size_t nmemb, void *_f)
+ 			held_fetches = f;
+ 			f->held_listed = true;
+ 		}
+-		return CURL_WRITEFUNC_PAUSE;
++		ret = CURL_WRITEFUNC_PAUSE;
+ 	}
+-	return size * nmemb;
++	net_unlock();
++	return ret;
+ }
+ 
+ /**
+- * Callback function for headers (VitaSurf: held while a script runs).
++ * Callback function for headers (VitaSurf: held as data is). The line
++ * that ends a response's headers carries what curl says of it.
+  */
+ static size_t
+ fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
+ {
+ 	struct curl_fetch_info *f = _f;
+-
+-	if (!curl_holding) {
++	size_t n = size * nmemb;
++	bool end = n > 0 && n <= 2 && (data[0] == '\r' || data[0] == '\n');
++	struct curl_cap *cap = NULL;
++	size_t ret = n;
++
++	if (!net_threaded && !curl_holding) {
++		if (end) {
++			fetch_curl_capture(f->curl_handle, &f->cap);
++		}
+ 		return fetch_curl_header_deliver(data, size, nmemb, _f);
+ 	}
+-	if (f->abort || f->stopped ||
+-	    !fetch_curl_hold(f, data, size * nmemb, true)) {
+-		return 0;
++	if (end) {
++		cap = malloc(sizeof(*cap));
++		if (cap != NULL) {
++			/* the thread's handle: the main thread may have
++			 * cleared curl_handle, asking for it to go */
++			fetch_curl_capture(net_threaded ? f->net_handle :
++					   f->curl_handle, cap);
++		}
++	}
++	net_lock();
++	if (fetch_curl_hold_stopped(f) ||
++	    !fetch_curl_hold(f, data, n, true, cap)) {
++		ret = 0;
++	} else {
++		cap = NULL;
++		if (net_threaded) {
++			f->net_headers = true;
++		}
++	}
++	net_unlock();
++	free(cap);
++	return ret;
++}
++
++/* hand on one held header or chunk; whether the fetch takes more */
++static bool fetch_curl_deliver_one(struct curl_fetch_info *f,
++		struct curl_held *h)
++{
++	size_t got;
++
++	if (f->abort || f->stopped) {
++		got = 0;
++	} else if (h->header) {
++		if (h->cap != NULL) {
++			f->cap = *h->cap;
++		}
++		got = fetch_curl_header_deliver(h->data, 1, h->len, f);
++	} else {
++		got = fetch_curl_data_deliver(h->data, 1, h->len, f);
++	}
++	if (got == 0) {
++		if (!f->abort) {
++			/* what a live callback returning 0 does: the
++			 * transfer ends as stopped */
++			f->stopped = true;
++		}
++		net_lock();
++		f->net_stop = true;
++		net_unlock();
++		return false;
++	}
++	return true;
++}
++
++/*
++ * Take from the network thread what it holds, the transfers that ended
++ * after it, and the fetches it has let go of (VitaSurf). Taken together,
++ * so a transfer's end is never handed on before what came before it.
++ */
++static void fetch_curl_net_take(void)
++{
++	struct curl_fetch_info *f, *rel;
++
++	net_lock();
++	while (held_fetches != NULL) {
++		f = held_fetches;
++		held_fetches = f->held_next;
++		f->held_next = NULL;
++		f->held_listed = false;
++		if (f->held != NULL) {
++			struct curl_held *h, *last = NULL;
++
++			for (h = f->held; h != NULL; h = h->next) {
++				curl_held_bytes -= h->len;
++			}
++			if (f->deliver == NULL) {
++				f->deliver = f->held;
++			} else {
++				for (last = f->deliver; last->next != NULL;
++				     last = last->next)
++					;
++				last->next = f->held;
++			}
++			f->held = NULL;
++			f->held_tail = NULL;
++		}
++		if (f->held_paused) {
++			f->held_paused = false;
++			f->deliver_paused = true;
++		}
++		if (!f->deliver_listed) {
++			f->deliver_listed = true;
++			f->deliver_next = NULL;
++			if (deliver_fetches_tail != NULL) {
++				deliver_fetches_tail->deliver_next = f;
++			} else {
++				deliver_fetches = f;
++			}
++			deliver_fetches_tail = f;
++		}
++	}
++	while (done_fetches != NULL) {
++		f = done_fetches;
++		done_fetches = f->done_next;
++		f->done_next = NULL;
++		f->done_where = 2;
++		if (ready_fetches_tail != NULL) {
++			ready_fetches_tail->done_next = f;
++		} else {
++			ready_fetches = f;
++		}
++		ready_fetches_tail = f;
++	}
++	done_fetches_tail = NULL;
++	rel = net_released;
++	net_released = NULL;
++	vitasurf_us_net_perform += (unsigned int)net_us_perform;
++	net_us_perform = 0;
++	vitasurf_net_poll_running += net_running;
++	vitasurf_net_thread_passes += net_passes;
++	net_passes = 0;
++	net_unlock();
++
++	while (rel != NULL) {
++		f = rel;
++		rel = f->net_next;
++		f->net_next = NULL;
++		fetch_curl_free_now(f);
++	}
++}
++
++/*
++ * Hand on what was taken from the network thread, then let the
++ * transfers it paused for room go on (VitaSurf).
++ */
++static void fetch_curl_net_deliver(void)
++{
++	while (deliver_fetches != NULL) {
++		struct curl_fetch_info *f = deliver_fetches;
++		bool paused = f->deliver_paused;
++
++		deliver_fetches = f->deliver_next;
++		if (deliver_fetches == NULL) {
++			deliver_fetches_tail = NULL;
++		}
++		f->deliver_next = NULL;
++		f->deliver_listed = false;
++		f->deliver_paused = false;
++		while (f->deliver != NULL) {
++			struct curl_held *h = f->deliver;
++
++			f->deliver = h->next;
++			if (!fetch_curl_deliver_one(f, h)) {
++				/* the rest is not wanted */
++				while (f->deliver != NULL) {
++					struct curl_held *x = f->deliver;
++
++					f->deliver = x->next;
++					free(x->cap);
++					free(x);
++				}
++			}
++			free(h->cap);
++			free(h);
++		}
++		if (paused) {
++			/* stopped or not: a stopped one is let go on to
++			 * end, as its next chunk is refused */
++			fetch_curl_net_ask(f, NET_UNPAUSE);
++		}
+ 	}
+-	return size * nmemb;
+ }
+ 
+ /**
+@@ -2835,6 +3395,11 @@ fetch_curl_header(char *data, size_t size, size_t nmemb, void *_f)
+  */
+ static void fetch_curl_flush_held(void)
+ {
++	if (net_threaded) {
++		fetch_curl_net_take();
++		fetch_curl_net_deliver();
++		return;
++	}
+ 	while (held_fetches != NULL) {
+ 		struct curl_fetch_info *f = held_fetches;
+ 		bool paused = f->held_paused;
+@@ -2844,28 +3409,15 @@ static void fetch_curl_flush_held(void)
+ 		f->held_paused = false;
+ 		while (f->held != NULL) {
+ 			struct curl_held *h = f->held;
+-			size_t got;
+ 
+ 			f->held = h->next;
+ 			if (f->held == NULL) {
+ 				f->held_tail = NULL;
+ 			}
+ 			curl_held_bytes -= h->len;
+-			if (f->abort || f->stopped) {
+-				got = 0;
+-			} else if (h->header) {
+-				got = fetch_curl_header_deliver(h->data, 1,
+-						h->len, f);
+-			} else {
+-				got = fetch_curl_data_deliver(h->data, 1,
+-						h->len, f);
+-			}
++			(void)fetch_curl_deliver_one(f, h);
++			free(h->cap);
+ 			free(h);
+-			if (got == 0 && !f->abort) {
+-				/* what a live callback returning 0 does:
+-				 * the transfer ends as stopped */
+-				f->stopped = true;
+-			}
+ 		}
+ 		if (paused && f->curl_handle != NULL && !f->abort &&
+ 		    !f->stopped) {
+@@ -2874,6 +3426,31 @@ static void fetch_curl_flush_held(void)
+ 	}
+ }
+ 
++/*
++ * Tell fetch.c of the transfers the network thread saw end, so that
++ * their slots go to queued fetches before the next poll hands on what
++ * they brought (VitaSurf). Only fetch.c's rings are touched.
++ */
++static bool fetch_curl_net_ended(void)
++{
++	struct curl_fetch_info *ended[32], *f;
++	unsigned int n = 0, i;
++
++	net_lock();
++	for (f = done_fetches; f != NULL && n < 32; f = f->done_next) {
++		if (!f->transport_said) {
++			f->transport_said = true;
++			ended[n++] = f;
++		}
++	}
++	net_unlock();
++	for (i = 0; i < n; i++) {
++		fetch_transport_done(ended[i]->fetch_handle);
++		vitasurf_curl_pump_ended++;
++	}
++	return n > 0;
++}
++
+ /* how often a long stretch of work lets transfers read their sockets */
+ #define PUMP_INTERVAL_MS 30
+ 
+@@ -2914,22 +3491,26 @@ bool fetch_curl_pump(void)
+ 	if (inside_curl || fetch_curl_multi == NULL) {
+ 		return false;
+ 	}
++	if (net_threaded) {
++		/* curl runs on its own thread: what is left to do here is
++		 * to hand it the fetches whose hosts have addresses, and
++		 * to free the slots of transfers that ended */
++		nsu_getmonotonic_ms(&t0);
++#ifdef FETCH_CURL_RESOLVE
++		fetch_curl_resolve_poll(false);
++#endif
++		ended = fetch_curl_net_ended();
++		nsu_getmonotonic_ms(&t1);
++		vitasurf_curl_pumps++;
++		vitasurf_curl_pump_ms += (unsigned int)(t1 - t0);
++		return ended;
++	}
+ 	/* what may be held this time (VitaSurf); at the limit curl still
+ 	 * runs, so requests go out, connections are made and transfers with
+ 	 * nothing more to bring end, and only a transfer that brings more
+ 	 * is paused, by fetch_curl_data */
+ 	nsu_getmonotonic_ms(&t0);
+-	if (t0 - curl_held_max_ms >= 500) {
+-		/* mallinfo walks the heap's free lists, so not every pump */
+-#ifdef __vita__
+-		size_t room = (size_t)vita_heap_free_kb() * 1024 / 8;
+-#else
+-		size_t room = CURL_HELD_TOP;
+-#endif
+-		curl_held_max = room < CURL_HELD_MIN ? CURL_HELD_MIN :
+-				room > CURL_HELD_TOP ? CURL_HELD_TOP : room;
+-		curl_held_max_ms = t0;
+-	}
++	fetch_curl_held_limit(t0);
+ #ifdef FETCH_CURL_RESOLVE
+ 	/* a fetch whose host's address came while a script ran starts
+ 	 * now; one whose host has none waits for the poll to say so */
+@@ -2977,12 +3558,384 @@ bool fetch_curl_pump(void)
+ 	return ended;
+ }
+ 
++/*
++ * The network thread (VitaSurf); see net_threaded.
++ */
++
++/* ask the network thread to do something with a fetch's handle */
++static void fetch_curl_net_ask(struct curl_fetch_info *f, unsigned int cmd)
++{
++	net_lock();
++	if (cmd & NET_ADD) {
++		f->net_owned = true;
++		f->net_handle = f->curl_handle;
++	}
++	if (cmd & NET_REMOVE) {
++		f->net_removing = true;
++		f->net_stop = true;
++	}
++	if (f->net_owned) {
++		f->net_cmd |= cmd;
++		if (!f->net_listed) {
++			f->net_listed = true;
++			f->net_next = NULL;
++			if (net_cmds_tail != NULL) {
++				net_cmds_tail->net_next = f;
++			} else {
++				net_cmds = f;
++			}
++			net_cmds_tail = f;
++		}
++	}
++	net_unlock();
++}
++
++/* on the network thread: do what the main thread asked */
++static bool fetch_curl_net_apply(void)
++{
++	struct {
++		struct curl_fetch_info *f;
++		CURL *h;
++		unsigned int cmd;
++	} todo[64];
++	unsigned int n, i;
++	bool any = false;
++
++	do {
++		n = 0;
++		net_lock();
++		while (net_cmds != NULL && n < 64) {
++			struct curl_fetch_info *f = net_cmds;
++
++			net_cmds = f->net_next;
++			if (net_cmds == NULL) {
++				net_cmds_tail = NULL;
++			}
++			f->net_next = NULL;
++			f->net_listed = false;
++			todo[n].f = f;
++			todo[n].h = f->net_handle;
++			todo[n].cmd = f->net_cmd;
++			f->net_cmd = 0;
++			n++;
++		}
++		net_unlock();
++		for (i = 0; i < n; i++) {
++			struct curl_fetch_info *f = todo[i].f;
++			CURL *h = todo[i].h;
++			unsigned int cmd = todo[i].cmd;
++
++			any = true;
++			if (cmd & NET_REMOVE) {
++				if (f->net_in_multi && h != NULL) {
++					curl_multi_remove_handle(
++						fetch_curl_multi, h);
++				}
++				f->net_in_multi = false;
++				if (h != NULL) {
++					curl_easy_cleanup(h);
++				}
++				net_lock();
++				f->net_owned = false;
++				f->net_handle = NULL;
++				if (f->free_wanted) {
++					/* the fetch is the main thread's
++					 * to free now; nothing here may
++					 * touch it after */
++					f->net_next = net_released;
++					net_released = f;
++				}
++				net_unlock();
++				continue;
++			}
++			if ((cmd & NET_ADD) && !f->net_in_multi && h != NULL &&
++			    curl_multi_add_handle(fetch_curl_multi, h) ==
++			    CURLM_OK) {
++				f->net_in_multi = true;
++			}
++			if ((cmd & NET_UNPAUSE) && f->net_in_multi) {
++				curl_easy_pause(h, CURLPAUSE_CONT);
++			}
++		}
++	} while (n == 64);
++	return any;
++}
++
++/* on the network thread: note the transfers that ended */
++static void fetch_curl_net_read(void)
++{
++	CURLMsg *m;
++	int queue;
++
++	while ((m = curl_multi_info_read(fetch_curl_multi, &queue)) != NULL) {
++		struct curl_fetch_info *f = NULL;
++		char **hack = (char **) (void *) &f;
++		CURL *h = m->easy_handle;
++		CURLcode result = m->data.result;
++		bool stop;
++
++		if (m->msg != CURLMSG_DONE ||
++		    curl_easy_getinfo(h, CURLINFO_PRIVATE, hack) != CURLE_OK ||
++		    f == NULL) {
++			continue;
++		}
++		net_lock();
++		stop = f->net_stop;
++		net_unlock();
++#ifdef __vita__
++		/*
++		 * A handshake that failed before any reply, to a server
++		 * that may have refused the lean TLS offer: once more, with
++		 * mbedTLS's whole list, which the host keeps from now on.
++		 */
++		if (result == CURLE_SSL_CONNECT_ERROR && !stop &&
++		    !f->net_headers && curl_ca_shared &&
++		    !fetch_curl_tls_full(f->host)) {
++			fetch_curl_tls_full_add(f->host);
++			vita_log("tls: %s refused the lean cipher offer (%s); "
++				 "trying again with every suite",
++				 lwc_string_data(f->host),
++				 f->errbuf[0] != '\0' ? f->errbuf :
++				 "no detail");
++			f->errbuf[0] = '\0';
++			curl_multi_remove_handle(fetch_curl_multi, h);
++			if (curl_multi_add_handle(fetch_curl_multi, h) ==
++			    CURLM_OK) {
++				continue;
++			}
++			f->net_in_multi = false;
++		}
++#else
++		(void)stop;
++#endif
++		fetch_curl_capture_done(h, &f->done_info);
++		net_lock();
++		if (!f->net_removing && f->done_where == 0) {
++			f->done_pending = true;
++			f->done_result = result;
++			f->done_next = NULL;
++			f->done_where = 1;
++			if (done_fetches_tail != NULL) {
++				done_fetches_tail->done_next = f;
++			} else {
++				done_fetches = f;
++			}
++			done_fetches_tail = f;
++		}
++		net_unlock();
++	}
++}
++
++static void fetch_curl_net_sleep_us(unsigned int us)
++{
++#ifdef __vita__
++	sceKernelDelayThread(us);
++#else
++	struct timespec ts;
++
++	ts.tv_sec = 0;
++	ts.tv_nsec = (long)us * 1000;
++	nanosleep(&ts, NULL);
++#endif
++}
++
++/*
++ * The network thread's loop: do what was asked, run curl, note what
++ * ended, then wait for a socket, curl's next timeout or 8 ms, whichever
++ * is first; with nothing running, 4 ms at a time for the next request.
++ */
++static void fetch_curl_net_main(void)
++{
++	for (;;) {
++		int running = 0, numfds = 0;
++		long timeout = -1;
++		uint64_t t0, t1;
++		bool quit, asked;
++		CURLMcode codem;
++
++		net_lock();
++		quit = net_quit;
++		net_unlock();
++		if (quit) {
++			break;
++		}
++		asked = fetch_curl_net_apply();
++		nsu_getmonotonic_ms(&t0);
++		fetch_curl_held_limit(t0);
++		t0 = poll_now_us();
++		do {
++			codem = curl_multi_perform(fetch_curl_multi, &running);
++		} while (codem == CURLM_CALL_MULTI_PERFORM);
++		fetch_curl_net_read();
++		t1 = poll_now_us();
++		net_lock();
++		net_us_perform += t1 - t0;
++		net_running = (unsigned int)running;
++		net_passes++;
++		asked = asked || net_cmds != NULL;
++		net_unlock();
++		if (running == 0) {
++			if (!asked) {
++				fetch_curl_net_sleep_us(4000);
++			}
++			continue;
++		}
++		if (curl_multi_timeout(fetch_curl_multi, &timeout) != CURLM_OK ||
++		    timeout < 0 || timeout > 8) {
++			timeout = 8;
++		}
++		if (timeout == 0) {
++			continue;
++		}
++		t0 = poll_now_us();
++		if (curl_multi_poll(fetch_curl_multi, NULL, 0, (int)timeout,
++				    &numfds) != CURLM_OK ||
++		    (numfds == 0 && poll_now_us() - t0 < 1000)) {
++			/* a wait that did not wait: never spin */
++			fetch_curl_net_sleep_us(2000);
++		}
++	}
++}
++
++#ifdef __vita__
++static int fetch_curl_net_entry(SceSize args, void *argp)
++{
++	(void)args;
++	(void)argp;
++	fetch_curl_net_main();
++	return 0;
++}
++#else
++static void *fetch_curl_net_entry(void *arg)
++{
++	(void)arg;
++	fetch_curl_net_main();
++	return NULL;
++}
++#endif
++
++#ifdef __vita__
++/* the share's locks, one for each kind of data it holds, as curl
++ * documents for a share used on two threads */
++static SceKernelLwMutexWork share_mutex[CURL_LOCK_DATA_LAST];
++static bool share_locks;
++
++static void fetch_curl_share_lock(CURL *h, curl_lock_data data,
++		curl_lock_access access, void *userptr)
++{
++	(void)h;
++	(void)access;
++	(void)userptr;
++	if (share_locks && (unsigned int)data < CURL_LOCK_DATA_LAST)
++		sceKernelLockLwMutex(&share_mutex[data], 1, NULL);
++}
++
++static void fetch_curl_share_unlock(CURL *h, curl_lock_data data,
++		void *userptr)
++{
++	(void)h;
++	(void)userptr;
++	if (share_locks && (unsigned int)data < CURL_LOCK_DATA_LAST)
++		sceKernelUnlockLwMutex(&share_mutex[data], 1);
++}
++#endif
++
++/* start the network thread, or leave curl on the main thread */
++static void fetch_curl_net_start(void)
++{
++#ifdef __vita__
++	unsigned int i;
++	SceUID thid;
++
++	if (!vita_net_thread_wanted())
++		return;
++	/* made here, before two threads may make it at once */
++	vita_tls_lean_suites(NULL);
++	if (sceKernelCreateLwMutex(&net_mutex, "vitasurf_net", 0, 0,
++				   NULL) < 0)
++		return;
++	for (i = 0; i < CURL_LOCK_DATA_LAST; i++) {
++		if (sceKernelCreateLwMutex(&share_mutex[i], "vitasurf_share",
++					   0, 0, NULL) < 0) {
++			vita_log("network: no lock for curl's share; curl "
++				 "stays on the main thread");
++			return;
++		}
++	}
++	share_locks = true;
++	net_threaded = true;
++	/* on the second and third cores, above the compile threads and
++	 * image decoders, as what it brings is what they work on */
++	thid = sceKernelCreateThread("vitasurf_net", fetch_curl_net_entry,
++				     0x10000100 + 5, 512 * 1024, 0,
++				     SCE_KERNEL_CPU_MASK_USER_1 |
++				     SCE_KERNEL_CPU_MASK_USER_2, NULL);
++	if (thid < 0 || sceKernelStartThread(thid, 0, NULL) < 0) {
++		if (thid >= 0)
++			sceKernelDeleteThread(thid);
++		net_threaded = false;
++		vita_log("network: no thread for curl (0x%08x); it stays on "
++			 "the main thread", (unsigned int)thid);
++		return;
++	}
++	net_thid = thid;
++	vita_log("network: curl runs on a thread of its own");
++#else
++	pthread_attr_t attr;
++
++	if (getenv("VITASURF_NET_UNTHREADED") != NULL)
++		return;
++	net_threaded = true;
++	pthread_attr_init(&attr);
++	pthread_attr_setstacksize(&attr, 512 * 1024);
++	if (pthread_create(&net_pthread, &attr, fetch_curl_net_entry,
++			   NULL) != 0) {
++		net_threaded = false;
++	}
++	pthread_attr_destroy(&attr);
++	if (!net_threaded)
++		return;
++#endif
++	vitasurf_net_threaded = true;
++	NSLOG(netsurf, INFO, "curl runs on a thread of its own");
++}
++
++/* stop the network thread; curl is the main thread's again */
++static void fetch_curl_net_stop(void)
++{
++	struct curl_fetch_info *f;
++
++	if (!net_threaded)
++		return;
++	net_lock();
++	net_quit = true;
++	net_unlock();
++#ifdef __vita__
++	sceKernelWaitThreadEnd(net_thid, NULL, NULL);
++	sceKernelDeleteThread(net_thid);
++	net_thid = -1;
++#else
++	pthread_join(net_pthread, NULL);
++#endif
++	while ((f = net_released) != NULL) {
++		net_released = f->net_next;
++		fetch_curl_free_now(f);
++	}
++	net_threaded = false;
++	vitasurf_net_threaded = false;
++}
++
+ static int fetch_curl_fdset(lwc_string *scheme, fd_set *read_set,
+ 			    fd_set *write_set, fd_set *error_set)
+ {
+ 	CURLMcode code;
+ 	int maxfd = -1;
+ 
++	if (net_threaded) {
++		/* its sockets are the network thread's (VitaSurf) */
++		return -1;
++	}
++
+ 	code = curl_multi_fdset(fetch_curl_multi,
+ 				read_set,
+ 				write_set,
+@@ -3224,6 +4177,14 @@ nserror fetch_curl_register(void)
+ 
+ #ifdef __vita__
+ 	fetch_curl_share = curl_share_init();
++	/* its locks first, as a share in use takes no lock functions; they
++	 * lock once the network thread is wanted (VitaSurf) */
++	if (fetch_curl_share != NULL) {
++		curl_share_setopt(fetch_curl_share, CURLSHOPT_LOCKFUNC,
++				  fetch_curl_share_lock);
++		curl_share_setopt(fetch_curl_share, CURLSHOPT_UNLOCKFUNC,
++				  fetch_curl_share_unlock);
++	}
+ 	if (fetch_curl_share != NULL &&
+ 	    (curl_share_setopt(fetch_curl_share, CURLSHOPT_SHARE,
+ 			       CURL_LOCK_DATA_SSL_SESSION) != CURLSHE_OK ||
+@@ -3272,6 +4233,9 @@ nserror fetch_curl_register(void)
+ 		}
+ 	}
+ 
++	/* curl on a thread of its own (VitaSurf) */
++	fetch_curl_net_start();
++
+ 	return NSERROR_OK;
+ 
+ curl_easy_setopt_failed:
+diff --git a/utils/utils.c b/utils/utils.c
+index 1ecd255..71b4ee9 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -913,6 +913,7 @@ void vitasurf_profile_reset(void)
+ 	css_compose_cache_hits = 0;
+ 	css_compose_cache_misses = 0;
+ 	vitasurf_curl_pumps = 0;
++	vitasurf_net_thread_passes = 0;
+ 	vitasurf_curl_pump_ms = 0;
+ 	vitasurf_curl_held_kb = 0;
+ 	vitasurf_curl_held_max_kb = 0;
+diff --git a/utils/utils.h b/utils/utils.h
+index 236a23d..bd49468 100644
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -535,6 +535,10 @@ extern unsigned int vitasurf_js_sel_recent_hits;
+ /* the fetcher's pump through long work, and what it held; defined in
+  * content/fetchers/curl.c (VitaSurf) */
+ extern unsigned int vitasurf_curl_pumps;
++/** Passes the network thread made over curl's transfers, and whether
++ * curl runs on that thread (VitaSurf; see fetch_curl_net_main) */
++extern unsigned int vitasurf_net_thread_passes;
++extern bool vitasurf_net_threaded;
+ extern unsigned int vitasurf_curl_pump_ms;
+ extern unsigned int vitasurf_curl_held_kb;
+ extern unsigned int vitasurf_curl_held_max_kb;

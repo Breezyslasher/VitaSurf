@@ -42,6 +42,7 @@
 /* drop a file of this name to keep image decoding on the main thread */
 #define VITASURF_NO_DECODE_THREAD_FLAG VITASURF_DATA_DIR "/nodecodethread"
 #define VITASURF_NO_PUMP_FLAG VITASURF_DATA_DIR "/nopump"
+#define VITASURF_NO_NET_THREAD_FLAG VITASURF_DATA_DIR "/nonetthread"
 /* drop a file of this name to leave sockets' receive buffers as SceNet
    makes them */
 #define VITASURF_NO_RCVBUF_FLAG VITASURF_DATA_DIR "/norcvbuf"
@@ -277,6 +278,13 @@ bool vita_decode_thread_wanted(void);
  * so a page can be timed with and without on the device.
  */
 bool vita_curl_pump_wanted(void);
+
+/**
+ * Whether curl runs on a thread of its own (VitaSurf; see
+ * fetch_curl_net_main): yes unless the nonetthread flag file is there,
+ * read once, so a page can be timed both ways on the device.
+ */
+bool vita_net_thread_wanted(void);
 
 /**
  * Give a fetch's socket, just made and not yet connected, a receive

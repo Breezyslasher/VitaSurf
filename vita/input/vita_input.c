@@ -2191,7 +2191,19 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 				 "cache being off",
 				 vitasurf_fetches_shared);
 		}
-		if (vitasurf_net_polls > 0) {
+		if (vitasurf_net_polls > 0 && vitasurf_net_threaded) {
+			vita_log("net: the fetcher was polled %u times for "
+				 "%u ms; curl, on a thread of its own, made %u "
+				 "passes over its transfers, %u ms of them "
+				 "running (not waiting on its sockets), %u "
+				 "running on average at the polls",
+				 vitasurf_net_polls,
+				 vitasurf_us_net_poll / 1000,
+				 vitasurf_net_thread_passes,
+				 vitasurf_us_net_perform / 1000,
+				 vitasurf_net_poll_running /
+				 vitasurf_net_polls);
+		} else if (vitasurf_net_polls > 0) {
 			vita_log("net: the fetcher was polled %u times for "
 				 "%u ms, %u ms of it in curl's pass over its "
 				 "transfers, %u running on average",

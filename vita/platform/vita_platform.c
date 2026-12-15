@@ -574,6 +574,20 @@ bool vita_decode_thread_wanted(void)
 }
 
 /* exported interface documented in vita_platform.h */
+bool vita_net_thread_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0) {
+		wanted = vita_flag_present(VITASURF_NO_NET_THREAD_FLAG) ? 0 : 1;
+		if (!wanted)
+			vita_log("network: curl stays on the main thread "
+				 "(nonetthread)");
+	}
+	return wanted != 0;
+}
+
+/* exported interface documented in vita_platform.h */
 bool vita_curl_pump_wanted(void)
 {
 	static int wanted = -1;
