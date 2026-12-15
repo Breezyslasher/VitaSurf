@@ -1,0 +1,60 @@
+diff --git a/libregexp.c b/libregexp.c
+index 18a3ffe..9a99104 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -3508,7 +3508,13 @@ static bool re_first_set(REFirstSet *fs, const uint8_t *pc, bool multi_line,
+  * is kept too, so its long inputs no longer read its code each time.
+  */
+ #define RE_FIRST_CACHE 256
+-#define RE_FIRST_MAX_CODE 4096
++/* a pattern's code is compared with the copy kept at every exec; those
++   over 4 KB, a long alternation of names (marked's blockquote and HTML
++   rules), may hold 1 MB of copies in all, so the cache stays small */
++#define RE_FIRST_MAX_CODE 65536
++#define RE_FIRST_SMALL_CODE 4096
++#define RE_FIRST_BIG_BYTES (1024 * 1024)
++static size_t re_first_big_bytes;
+ 
+ enum { RE_FIRST_SEEN = 1, RE_FIRST_NONE, RE_FIRST_SET };
+ 
+@@ -3583,13 +3589,22 @@ static REFirstEntry *re_first_lookup(REExecContext *s, const uint8_t *bc_buf,
+                          ((uintptr_t)bc_buf >> 12) ^ len) % RE_FIRST_CACHE];
+     if (e->bc != bc_buf || e->len != len || !e->copy ||
+         memcmp(e->copy, bc_buf, len + RE_HEADER_LEN) != 0) {
++        if (e->copy && e->len > RE_FIRST_SMALL_CODE)
++            re_first_big_bytes -= e->len + RE_HEADER_LEN;
+         free(e->copy);
++        e->copy = NULL;
++        e->bc = NULL;
++        if (len > RE_FIRST_SMALL_CODE &&
++            re_first_big_bytes + len + RE_HEADER_LEN > RE_FIRST_BIG_BYTES)
++            return NULL;
+         e->copy = malloc(len + RE_HEADER_LEN);
+         e->bc = bc_buf;
+         e->len = len;
+         e->state = 0;
+         if (!e->copy)
+             return NULL;
++        if (len > RE_FIRST_SMALL_CODE)
++            re_first_big_bytes += len + RE_HEADER_LEN;
+         memcpy(e->copy, bc_buf, len + RE_HEADER_LEN);
+         if (short_input) {
+             /* a short input is quicker searched than read for, unless
+diff --git a/quickjs.c b/quickjs.c
+index e28d797..f216650 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -19311,6 +19311,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                             break;
+                         }
+                     }
++                } else if (JS_VALUE_GET_TAG(obj) == JS_TAG_STRING) {
++                    /* a string's length is its own (VitaSurf): a loop over
++                       a string's characters, for(;i<s.length;), had each
++                       test go through JS_GetPropertyInternal */
++                    val = js_int32(JS_VALUE_GET_STRING(obj)->len);
++                } else if (JS_VALUE_GET_TAG(obj) == JS_TAG_STRING_ROPE) {
++                    val = js_int32(JS_VALUE_GET_STRING_ROPE(obj)->len);
+                 } else {
+                 get_length_slow_path:
+                     sf->cur_pc = pc;
