@@ -171,6 +171,7 @@ struct jsheap {
 	 * some 27 s over build 819's 27 sites, while the next page loaded.
 	 */
 	void *top_doc;
+	struct jsheap *all_next;	/* all_heaps */
 	bool retired;
 	uint64_t free_from;	/* when its last thread went */
 	struct jsheap *retired_next;
@@ -22335,6 +22336,45 @@ static void qjs_rejection_tracker(JSContext *ctx, JSValueConst promise,
 	JS_FreeValue(ctx, global);
 }
 
+/*
+ * Every heap there is, so that a page going away can be taken off the one
+ * that holds it as its top page (js_page_destroyed, VitaSurf).
+ */
+static jsheap *all_heaps;
+/* the top page a heap had, once that page has gone */
+static char heap_doc_gone;
+
+/* a heap leaves the list as it is freed */
+static void heap_forget(jsheap *heap)
+{
+	jsheap **pp;
+
+	for (pp = &all_heaps; *pp != NULL; pp = &(*pp)->all_next) {
+		if (*pp == heap) {
+			*pp = heap->all_next;
+			return;
+		}
+	}
+}
+
+/*
+ * A page is being freed (html_destroy). heap_for_page finds a page's heap
+ * by the page's address, and a page made later at the same address had
+ * been given the heap of the one freed there: in build 922's site test
+ * Medium's page was given The Verge's retired runtime, 65 MB of what The
+ * Verge left still in it and waiting to be freed, and ran out of memory.
+ */
+void js_page_destroyed(struct html_content *htmlc)
+{
+	jsheap *h;
+
+	for (h = all_heaps; h != NULL; h = h->all_next) {
+		if (h->top_doc == (void *)htmlc) {
+			h->top_doc = &heap_doc_gone;
+		}
+	}
+}
+
 nserror js_newheap(int timeout, jsheap **heap)
 {
 	jsheap *ret = calloc(1, sizeof(*ret));
@@ -22342,6 +22382,8 @@ nserror js_newheap(int timeout, jsheap **heap)
 	if (ret == NULL) {
 		return NSERROR_NOMEM;
 	}
+	ret->all_next = all_heaps;
+	all_heaps = ret;
 	/*
 	 * The timeout is NetSurf's script_timeout option, in seconds, and 0
 	 * means no limit. On the device there is none (VitaSurf): a browser
@@ -22503,6 +22545,7 @@ void js_destroyheap(jsheap *heap)
 		JS_FreeRuntime(heap->rt);
 		qjs_pool_destroy(heap->pool);
 	}
+	heap_forget(heap);
 	free(heap);
 }
 
@@ -22966,6 +23009,7 @@ static void heap_free_finish(jsheap *heap)
 		 heap->free_slices,
 		 (unsigned int)(heap->free_began - heap->free_from),
 		 (unsigned int)(now_ms() - heap->free_from));
+	heap_forget(heap);
 	free(heap);
 }
 
@@ -23052,6 +23096,7 @@ static void heap_retired_free_cb(void *p)
 		}
 	}
 	if (heap->rt == NULL) {
+		heap_forget(heap);
 		free(heap);
 		return;
 	}
@@ -23495,6 +23540,7 @@ void js_destroythread(jsthread *thread)
 		heap_drop_functions(heap);
 		JS_FreeRuntime(heap->rt);
 		qjs_pool_destroy(heap->pool);
+		heap_forget(heap);
 		free(heap);
 	}
 	free(thread);
