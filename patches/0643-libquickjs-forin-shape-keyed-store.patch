@@ -1,0 +1,306 @@
+diff --git a/quickjs.c b/quickjs.c
+index 3632db8..e28d797 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -1021,6 +1021,9 @@ typedef struct JSForInIterator {
+     bool is_array;
+     uint32_t array_length;
+     uint32_t idx;
++    /* the object's own shape, held, when its keys are read from it
++       (VitaSurf; see build_for_in_iterator) */
++    struct JSShape *sh;
+ } JSForInIterator;
+ 
+ typedef struct JSRegExp {
+@@ -7174,6 +7177,8 @@ static void js_for_in_iterator_finalizer(JSRuntime *rt, JSValueConst val)
+     JSObject *p = JS_VALUE_GET_OBJ(val);
+     JSForInIterator *it = p->u.for_in_iterator;
+     JS_FreeValueRT(rt, it->obj);
++    if (it->sh)
++        js_free_shape(rt, it->sh);
+     js_free_rt(rt, it);
+ }
+ 
+@@ -7183,6 +7188,8 @@ static void js_for_in_iterator_mark(JSRuntime *rt, JSValueConst val,
+     JSObject *p = JS_VALUE_GET_OBJ(val);
+     JSForInIterator *it = p->u.for_in_iterator;
+     JS_MarkValue(rt, it->obj, mark_func);
++    if (it->sh)
++        mark_func(rt, &it->sh->header);
+ }
+ 
+ static void free_object(JSRuntime *rt, JSObject *p)
+@@ -10539,6 +10546,35 @@ static bool js_get_fast_array_element(JSContext *ctx, JSObject *p,
+  * were for the general path, which answers anything a property holding
+  * that would: a getter, an exotic object, a miss, any other key.
+  */
++/* the atom a string key is, where it is one or keeps the atom it was
++   found as, and names no index (VitaSurf); JS_ATOM_NULL otherwise */
++static inline __attribute__((always_inline))
++JSAtom js_key_atom_peek(JSContext *ctx, JSString *ps)
++{
++    JSAtom atom;
++
++    if (ps->atom_type == 0 && ps->hash_next != 0) {
++        atom = ps->hash_next;
++    } else if (ps->atom_type == JS_ATOM_TYPE_STRING && ps->len != 0 &&
++               !is_digit(string_get(ps, 0))) {
++        JSRuntime *rt = ctx->rt;
++        unsigned int slot = atom_index_slot(ps);
++
++        if (rt->atom_index_cache[slot].p == ps) {
++            atom = rt->atom_index_cache[slot].atom;
++        } else {
++            atom = js_get_atom_index(rt, ps);
++            rt->atom_index_cache[slot].p = ps;
++            rt->atom_index_cache[slot].atom = atom;
++        }
++    } else {
++        return JS_ATOM_NULL;
++    }
++    if (__JS_AtomIsTaggedInt(atom))
++        return JS_ATOM_NULL;
++    return atom;
++}
++
+ static inline __attribute__((always_inline))
+ JSValue js_get_array_el_inl(JSContext *ctx, JSValueConst obj,
+                             JSValueConst prop)
+@@ -10584,24 +10620,8 @@ JSValue js_get_array_el_inl(JSContext *ctx, JSValueConst obj,
+     if (ptag != JS_TAG_STRING)
+         return JS_UNINITIALIZED;
+     ps = JS_VALUE_GET_STRING(prop);
+-    if (ps->atom_type == 0 && ps->hash_next != 0) {
+-        atom = ps->hash_next;
+-    } else if (ps->atom_type == JS_ATOM_TYPE_STRING && ps->len != 0 &&
+-               !is_digit(string_get(ps, 0))) {
+-        JSRuntime *rt = ctx->rt;
+-        unsigned int slot = atom_index_slot(ps);
+-
+-        if (rt->atom_index_cache[slot].p == ps) {
+-            atom = rt->atom_index_cache[slot].atom;
+-        } else {
+-            atom = js_get_atom_index(rt, ps);
+-            rt->atom_index_cache[slot].p = ps;
+-            rt->atom_index_cache[slot].atom = atom;
+-        }
+-    } else {
+-        return JS_UNINITIALIZED;
+-    }
+-    if (__JS_AtomIsTaggedInt(atom))
++    atom = js_key_atom_peek(ctx, ps);
++    if (atom == JS_ATOM_NULL)
+         return JS_UNINITIALIZED;
+     if (otag == JS_TAG_OBJECT) {
+         p = JS_VALUE_GET_OBJ(obj);
+@@ -10773,11 +10793,21 @@ static JSProperty *add_property(JSContext *ctx,
+         new_sh = find_hashed_shape_prop(ctx->rt, sh, prop, prop_flags);
+         if (new_sh) {
+             /* matching shape found: use it */
+-            /*  the property array may need to be resized */
+-            if (new_sh->prop_size != sh->prop_size) {
++            /* the property array may need to be larger: only when its
++               block cannot hold the new shape's properties (VitaSurf).
++               A shape found down a path has a prop_size of its own at
++               each step, and the array was reallocated to it at nearly
++               every property added, smaller or larger; a block grown
++               here is given a power of two, so the steps after it fit */
++            if (new_sh->prop_size > sh->prop_size &&
++                js_malloc_usable_size(ctx, p->prop) <
++                sizeof(p->prop[0]) * new_sh->prop_size) {
+                 JSProperty *new_prop;
+-                new_prop = js_realloc(ctx, p->prop, sizeof(p->prop[0]) *
+-                                      new_sh->prop_size);
++                uint32_t n = 4;
++
++                while (n < new_sh->prop_size)
++                    n *= 2;
++                new_prop = js_realloc(ctx, p->prop, sizeof(p->prop[0]) * n);
+                 if (!new_prop)
+                     return NULL;
+                 p->prop = new_prop;
+@@ -17619,6 +17649,62 @@ static JSValue js_build_mapped_arguments(JSContext *ctx, int argc,
+     return JS_EXCEPTION;
+ }
+ 
++/*
++ * Whether an object has an enumerable property keyed by a string or an
++ * index, read from its shape where its own properties are all there
++ * (VitaSurf): 1 or 0, or -1 when only JS_GetOwnPropertyNamesInternal
++ * can say (an exotic object, a fast array). for-in asks it of every
++ * prototype, Object.prototype at least, and each had its names listed
++ * into an array made and freed for it.
++ */
++static int js_shape_has_enum_keys(JSContext *ctx, JSObject *p)
++{
++    JSShape *sh;
++    JSShapeProperty *prs;
++    uint32_t i;
++
++    if (p->is_exotic || p->fast_array)
++        return -1;
++    sh = p->shape;
++    for (i = 0, prs = sh->prop; i < sh->prop_count; i++, prs++) {
++        if (prs->atom != JS_ATOM_NULL && (prs->flags & JS_PROP_ENUMERABLE) &&
++            JS_AtomGetKind(ctx, prs->atom) == JS_ATOM_KIND_STRING)
++            return 1;
++    }
++    return 0;
++}
++
++/*
++ * The keys of an ordinary object read from its shape, held (VitaSurf),
++ * where for-in had listed them into an array and given each to a new
++ * object of its own, one property at a time: React copies every
++ * element's props with for-in, and a copy of four cost some 5,000
++ * instructions there. Only for a shape that is hashed, which is copied
++ * before the object changes it once another holds it, and whose
++ * enumerable keys are all strings that are not indices, since indices
++ * come first in for-in's order and the shape keeps them in the order
++ * they were added; symbols and keys that are not enumerable are passed
++ * over as the list left them out.
++ */
++static bool js_for_in_hold_shape(JSContext *ctx, JSObject *p)
++{
++    JSShape *sh = p->shape;
++    JSShapeProperty *prs;
++    uint32_t i, idx;
++
++    if (p->is_exotic || p->fast_array || !sh->is_hashed)
++        return false;
++    for (i = 0, prs = sh->prop; i < sh->prop_count; i++, prs++) {
++        if (prs->atom == JS_ATOM_NULL || !(prs->flags & JS_PROP_ENUMERABLE))
++            continue;
++        if (JS_AtomGetKind(ctx, prs->atom) != JS_ATOM_KIND_STRING)
++            continue;
++        if (JS_AtomIsArrayIndex(ctx, &idx, prs->atom))
++            return false;
++    }
++    return true;
++}
++
+ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+ {
+     JSObject *p;
+@@ -17647,6 +17733,7 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+     it->is_array = false;
+     it->obj = obj;
+     it->idx = 0;
++    it->sh = NULL;
+     p = JS_VALUE_GET_OBJ(enum_obj);
+     p->u.for_in_iterator = it;
+ 
+@@ -17661,14 +17748,20 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+             break;
+         if (JS_IsException(obj1))
+             goto fail;
+-        if (JS_GetOwnPropertyNamesInternal(ctx, &tab_atom, &tab_atom_count,
+-                                           JS_VALUE_GET_OBJ(obj1),
+-                                           JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY)) {
+-            JS_FreeValue(ctx, obj1);
+-            goto fail;
++        i = js_shape_has_enum_keys(ctx, JS_VALUE_GET_OBJ(obj1));
++        if (i < 0) {
++            if (JS_GetOwnPropertyNamesInternal(ctx, &tab_atom,
++                                               &tab_atom_count,
++                                               JS_VALUE_GET_OBJ(obj1),
++                                               JS_GPN_STRING_MASK |
++                                               JS_GPN_ENUM_ONLY)) {
++                JS_FreeValue(ctx, obj1);
++                goto fail;
++            }
++            js_free_prop_enum(ctx, tab_atom, tab_atom_count);
++            i = tab_atom_count != 0;
+         }
+-        js_free_prop_enum(ctx, tab_atom, tab_atom_count);
+-        if (tab_atom_count != 0) {
++        if (i) {
+             JS_FreeValue(ctx, obj1);
+             goto slow_path;
+         }
+@@ -17693,6 +17786,8 @@ static JSValue build_for_in_iterator(JSContext *ctx, JSValue obj)
+         /* for fast arrays, we only store the number of elements */
+         it->is_array = true;
+         it->array_length = p->u.array.count;
++    } else if (js_for_in_hold_shape(ctx, p)) {
++        it->sh = js_dup_shape(p->shape);
+     } else {
+     normal_case:
+         if (JS_GetOwnPropertyNamesInternal(ctx, &tab_atom, &tab_atom_count, p,
+@@ -17773,6 +17868,19 @@ static __exception int js_for_in_next(JSContext *ctx, JSValue *sp)
+                 goto done;
+             prop = __JS_AtomFromUInt32(it->idx);
+             it->idx++;
++        } else if (it->sh) {
++            JSShapeProperty *prs;
++            if (it->idx >= it->sh->prop_count)
++                goto done;
++            prs = &it->sh->prop[it->idx];
++            prop = prs->atom;
++            it->idx++;
++            if (prop == JS_ATOM_NULL || !(prs->flags & JS_PROP_ENUMERABLE) ||
++                JS_AtomGetKind(ctx, prop) != JS_ATOM_KIND_STRING)
++                continue;
++            /* still the shape it had: the key is there */
++            if (JS_VALUE_GET_OBJ(it->obj)->shape == it->sh)
++                break;
+         } else {
+             JSShape *sh = p->shape;
+             JSShapeProperty *prs;
+@@ -21049,6 +21157,56 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                         }
+                     }
+                 }
++                /*
++                 * obj[name] = val with the name a string that is an atom
++                 * or keeps the atom it was found as (VitaSurf), as a key
++                 * from for-in or a table is: an own writable data
++                 * property is set, and a new one is added where the
++                 * object is ordinary and extensible and its ordinary
++                 * prototypes have none of that name, as put_field does;
++                 * anything else goes the general way. React copies each
++                 * element's props so (s[k] = f[k]), and each went through
++                 * ToPropertyKey and JS_SetPropertyInternal2.
++                 */
++                if (JS_VALUE_GET_TAG(sp[-2]) == JS_TAG_STRING &&
++                    JS_VALUE_GET_TAG(sp[-3]) == JS_TAG_OBJECT) {
++                    JSAtom atom = js_key_atom_peek(ctx,
++                                                   JS_VALUE_GET_STRING(sp[-2]));
++                    JSProperty *pr;
++                    JSShapeProperty *prs;
++                    JSObject *q;
++
++                    p = JS_VALUE_GET_OBJ(sp[-3]);
++                    if (atom != JS_ATOM_NULL && !p->fast_array) {
++                        prs = find_own_property_inl(&pr, p, atom);
++                        if (prs) {
++                            if ((prs->flags & (JS_PROP_TMASK | JS_PROP_WRITABLE |
++                                               JS_PROP_LENGTH)) ==
++                                JS_PROP_WRITABLE) {
++                                set_value(ctx, &pr->u.value, val);
++                                JS_FreeValue(ctx, sp[-2]);
++                                JS_FreeValue(ctx, sp[-3]);
++                                sp -= 3;
++                                BREAK;
++                            }
++                        } else if (!p->is_exotic && p->extensible) {
++                            for (q = p->shape->proto; q; q = q->shape->proto) {
++                                if (q->is_exotic || find_own_property1(q, atom))
++                                    break;
++                            }
++                            if (!q) {
++                                pr = add_property(ctx, p, atom, JS_PROP_C_W_E);
++                                if (unlikely(!pr))
++                                    goto exception;
++                                pr->u.value = val;
++                                JS_FreeValue(ctx, sp[-2]);
++                                JS_FreeValue(ctx, sp[-3]);
++                                sp -= 3;
++                                BREAK;
++                            }
++                        }
++                    }
++                }
+                 sf->cur_pc = pc;
+                 ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], JS_PROP_THROW_STRICT);
+                 JS_FreeValue(ctx, sp[-3]);
