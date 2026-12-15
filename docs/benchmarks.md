@@ -269,6 +269,70 @@ https://www.pinterest.com/
 https://open.spotify.com/
 ```
 
+## The site test, build 921 (hardware, 2026-12-15)
+
+The same run, the cache off and JavaScript on. 22 of 27 loaded, with a
+median of 21.8 s, and 11 inside the 20 s goal; 5 did not finish in 60 s;
+none crashed. The console's `sitetest.txt` still had x.com, so the run
+loaded it and not www.msn.com. Build 920, the build before, loaded 20 with
+a median of 20.8 s and 10 inside the goal; the median rose because NPR and
+ESPN, which did not finish in build 920, now finish at 52 s and 38 s.
+
+| Site | Load (s) | Script | Layout | Styles | HTML parse | CSS | Images | Drawing |
+|---|---|---|---|---|---|---|---|---|
+| x.com | 2.3 | 105 | 132 | 159 | 64 | 564 | 14 | 118 |
+| stackoverflow.com/questions | 3.5 | 2091 | 0 | 0 | 57 | 15 | 0 | 0 |
+| www.apple.com | 10.4 | 6613 | 647 | 541 | 263 | 852 | 22 | 1081 |
+| www.youtube.com | 12.0 | 965 | 628 | 172 | 175 | 3856 | 3 | 68 |
+| duckduckgo.com | 12.3 | 8912 | 380 | 392 | 41 | 250 | 16 | 15 |
+| www.yahoo.com | 12.3 | 5650 | 0 | 26 | 372 | 903 | 1 | 2 |
+| old.reddit.com/r/vita/ | 13.6 | 7926 | 37 | 253 | 166 | 1173 | 1 | 52 |
+| github.com/vitasdk | 13.8 | 4193 | 299 | 861 | 366 | 2549 | 82 | 0 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 15.3 | 5415 | 2304 | 4384 | 912 | 368 | 95 | 309 |
+| www.fandom.com | 18.8 | 12991 | 326 | 758 | 115 | 114 | 4 | 1987 |
+| open.spotify.com | 18.9 | 11846 | 865 | 460 | 331 | 416 | 60 | 1453 |
+| www.amazon.com | 21.8 | 10796 | 452 | 538 | 242 | 1356 | 18 | 1764 |
+| www.theguardian.com/international | 23.6 | 11031 | 884 | 53 | 872 | 738 | 30 | 156 |
+| www.reddit.com/r/vita/ | 27.5 | 20073 | 117 | 1064 | 465 | 1170 | 5 | 1 |
+| www.target.com | 28.3 | 21030 | 400 | 728 | 390 | 1127 | 18 | 121 |
+| www.washingtonpost.com | 30.9 | 13525 | 1299 | 3077 | 1099 | 1034 | 291 | 222 |
+| medium.com | 31.3 | 23531 | 36 | 120 | 151 | 487 | 1 | 83 |
+| www.pinterest.com | 31.5 | 21477 | 259 | 578 | 506 | 1144 | 31 | 91 |
+| www.nytimes.com | 34.8 | 17632 | 324 | 2817 | 1195 | 1158 | 2 | 28 |
+| www.espn.com | 37.5 | 25939 | 567 | 636 | 420 | 2969 | 8 | 163 |
+| www.npr.org | 52.5 | 33536 | 2008 | 1356 | 1056 | 1646 | 190 | 838 |
+| www.cnn.com | 52.7 | 24877 | 2955 | 2106 | 5577 | 3183 | 90 | 863 |
+| www.bbc.com/news | over 60 | | | | | | | |
+| www.ebay.com | over 60 | | | | | | | |
+| www.theverge.com | over 60 | | | | | | | |
+| www.twitch.tv | over 60 | | | | | | | |
+| weather.com | over 60 | | | | | | | |
+
+The parts are in milliseconds.
+
+Notes on the run:
+
+- Build 921 is the first with curl on a thread of its own (patch 0637).
+  The network work left on the main thread came to about 15 s over the
+  run, where build 920's had been about 106 s (the pumps inside script
+  and style sheet parses 69.7 s, the fetcher's polls 36.8 s). Against
+  build 920: old.reddit 19.2 to 13.6 s, reddit 32.2 to 27.5 s, the
+  Guardian 26.5 to 23.6 s, the New York Times 40.1 to 34.8 s, YouTube
+  17.4 to 12.0 s, the Washington Post 37.4 to 30.9 s, Yahoo 15.3 to
+  12.3 s and Pinterest 37.5 to 31.5 s. The small style sheets that had
+  taken over a second to parse, a pump inside each doing a TLS
+  handshake's work, are gone from the slow lines.
+- Fandom went from 8.5 to 18.8 s. Both runs were served Cloudflare's
+  challenge, and this time its script ran some 10 s. Pinterest and Stack
+  Overflow were served it too.
+- What holds the five that did not finish is script. BBC's 41 s is mostly
+  styled-components, 15% of it one string hash a character at a time.
+  Over half of eBay's is its sensor script, which hashes strings with a
+  state machine whose every step is a small method call.
+- Wikipedia ended at the desktop article, where the mobile address sends
+  it, and old.reddit at its login page, so their figures are those pages'.
+- x.com again served nine scripts of 16 KB in all, not its app.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
