@@ -64,6 +64,8 @@ void fetch_pump(void);
 /* text and bytecode held at once, waiting or done */
 #define PC_MAX_HELD (24u * 1024 * 1024)
 #define PC_MAX_JOBS 96
+/* the most a module's import specifiers may come to, kept for the page */
+#define PC_IMPORTS_MAX (16u * 1024)
 /* bytecode no element has asked for in this long is let go */
 #define PC_KEEP_MS (120u * 1000)
 /* what the newlib heap must keep beside what the worker takes */
@@ -89,6 +91,10 @@ struct pc_job {
 	enum pc_state state;
 	bool abandoned;		/* forgotten while running: the worker frees it */
 	bool module;		/* bc is a module's, its imports not resolved */
+	/* a module's: the specifiers its import and export-from statements
+	 * name, each followed by a NUL, as its compile read them */
+	char *imports;
+	int n_imports;
 	uint32_t offered_ms;
 	uint32_t started_ms;	/* the worker's compile began */
 	uint32_t took_ms;	/* the worker's compile */
@@ -196,6 +202,8 @@ uint64_t precompile_hash(const void *p, size_t len)
 /* with the lock held; the job is out of the list */
 static void job_free(struct pc_job *j)
 {
+	if (j != NULL)
+		free(j->imports);
 	free(j->url);
 	free(j->src);
 	free(j->bc);
@@ -604,6 +612,8 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 	size_t bc_len = 0;
 	bool ok = false, module = false;
 	JSValue fn = JS_UNDEFINED;
+	char *imp = NULL;
+	int n_imp = -1;
 
 	if (heap_has_room(j->len) && worker_runtime(w)) {
 		JS_UpdateStackTop(w->rt);
@@ -629,6 +639,18 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 			} else {
 				bc = worker_write(w, fn, &bc_len);
 				module = bc != NULL;
+				/* what it imports, for the page's walk of its
+				 * graph, which reading the text for import
+				 * statements gets wrong: a string such as
+				 * Medium's  from "react-router"  in an error
+				 * message read as an import nothing has */
+				if (module) {
+					imp = malloc(PC_IMPORTS_MAX);
+					n_imp = imp != NULL ?
+						JS_GetModuleRequests(w->ctx,
+							fn, imp,
+							PC_IMPORTS_MAX) : -1;
+				}
 			}
 			JS_FreeUnresolvedModules(w->ctx);
 			fn = JS_UNDEFINED;
@@ -642,10 +664,17 @@ static void worker_compile(struct pc_worker *w, struct pc_job *j)
 	if (j->abandoned) {
 		/* already out of the list, and out of pc_held */
 		free(bc);
+		free(imp);
 		job_free(j);
 		pc_unlock();
 		JS_FreeValue(w->ctx, fn);
 		return;
+	}
+	if (n_imp >= 0) {
+		j->imports = imp;
+		j->n_imports = n_imp;
+	} else {
+		free(imp);
 	}
 	j->took_ms = pc_now() - t0;
 	if (ok)
@@ -988,6 +1017,44 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 			return JS_UNDEFINED;
 		}
 	}
+	/*
+	 * A module's bytecode stays with its job until a page's take of it
+	 * resolves (VitaSurf): one taken while an import it names is still
+	 * arriving fails to resolve, and its retries would otherwise have
+	 * compiled it from its text. A copy is read here; the caller lets
+	 * the job go once it has resolved (precompile_forget).
+	 */
+	if (module && j->state == PC_DONE && j->module) {
+		uint8_t *copy = malloc(j->bc_len);
+		size_t copy_len = j->bc_len;
+		uint32_t worker_ms = j->took_ms;
+		int worker = j->worker;
+		uint32_t queued_ms = j->started_ms - j->offered_ms;
+
+		pc_unlock();
+		if (copy == NULL)
+			return JS_UNDEFINED;
+		pc_lock();
+		/* still there, as only this thread and the trim let a done
+		 * job go, and the trim runs under the lock from this one */
+		memcpy(copy, j->bc, copy_len);
+		pc_unlock();
+		t1 = pc_now();
+		fn = JS_ReadObject(ctx, copy, copy_len, JS_READ_OBJ_BYTECODE);
+		free(copy);
+		if (JS_IsException(fn)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			return JS_UNDEFINED;
+		}
+		if (took != NULL) {
+			took->queued_ms = queued_ms;
+			took->worker = worker;
+			took->waited_ms = t1 - t0;
+			took->worker_ms = worker_ms;
+			took->read_ms = pc_now() - t1;
+		}
+		return fn;
+	}
 	job_unlink(j);
 	if (j->state == PC_DEEPENING) {
 		/* the worker is compiling its functions still: the page takes
@@ -1062,6 +1129,57 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 	}
 	job_free(j);
 	return fn;
+}
+
+int precompile_module_imports(const char *url, size_t len, uint64_t hash,
+			      char *out, size_t outsz)
+{
+	struct pc_job *j;
+	int r = -1;
+
+	if (!pc_started || url == NULL || len < PC_MIN_BYTES)
+		return -1;
+	pc_lock();
+	j = job_find(url, len, hash);
+	if (j != NULL && (j->state == PC_QUEUED || j->state == PC_RUNNING)) {
+		r = -2;
+	} else if (j != NULL && j->state == PC_DONE && j->module &&
+		   j->imports != NULL) {
+		const char *p = j->imports;
+		size_t used = 0;
+		int i;
+
+		r = j->n_imports;
+		for (i = 0; i < j->n_imports; i++) {
+			size_t n = strlen(p);
+
+			/* as bc_scan_imports writes them: one
+			 * import "<spec>"; a line */
+			if (memchr(p, '"', n) != NULL ||
+			    memchr(p, '\n', n) != NULL ||
+			    used + n + 11 >= outsz) {
+				r = -1;
+				break;
+			}
+			memcpy(out + used, "import \"", 8);
+			memcpy(out + used + 8, p, n);
+			memcpy(out + used + 8 + n, "\";\n", 3);
+			used += n + 11;
+			p += n + 1;
+		}
+		if (r >= 0)
+			out[used] = '\0';
+	}
+	pc_unlock();
+	return r;
+}
+
+void precompile_module_resolved(const char *url, size_t len, uint64_t hash)
+{
+	st_taken++;
+	st_taken_kb += (unsigned int)(len / 1024);
+	st_modules_taken++;
+	precompile_forget(url, len, hash);
 }
 
 void precompile_forget(const char *url, size_t len, uint64_t hash)

@@ -25489,6 +25489,15 @@ static struct mod_deps *mod_deps_get(jsthread *thread, const char *url,
 	if (e != NULL && e->scanned) {
 		return e;
 	}
+	/* read as text while a compile thread still had it: again now */
+	if (e != NULL && e->deps != NULL) {
+		for (i = 0; i < e->n; i++) {
+			free(e->deps[i]);
+		}
+		free(e->deps);
+		e->deps = NULL;
+		e->n = -1;
+	}
 	if (e == NULL) {
 		e = calloc(1, sizeof(*e));
 		if (e == NULL) {
@@ -25503,7 +25512,27 @@ static struct mod_deps *mod_deps_get(jsthread *thread, const char *url,
 	}
 	e->scanned = true;
 	out = malloc(outsz);
-	n = out != NULL ? bc_scan_imports(src, len, out, outsz) : -1;
+	/*
+	 * What a compile thread found it imports, where it compiled it as
+	 * a module (VitaSurf): reading the text for import statements takes
+	 * a string that only looks like one for an import, and Medium's
+	 * chunks (an error message's  from "react-router" , a template's
+	 * ${...}) had their graphs wait on modules nothing would fetch, so
+	 * none of its 60 modules compiled there were taken, in build 936's
+	 * log. One still being compiled there is read as text for now and
+	 * looked at again next time.
+	 */
+	n = -1;
+	if (out != NULL && len >= PRECOMPILE_MIN_HASH) {
+		n = precompile_module_imports(url, len, bc_hash(src, len),
+					      out, outsz);
+		if (n == -2) {
+			e->scanned = false;
+			n = -1;
+		}
+	}
+	if (n < 0 && out != NULL)
+		n = bc_scan_imports(src, len, out, outsz);
 	e->n = -1;
 	if (n > 0) {
 		e->deps = calloc((size_t)n, sizeof(char *));
@@ -25885,17 +25914,23 @@ static JSModuleDef *local_module(JSContext *ctx, jsthread *thread,
 
 /*
  * The module this text is, as a compile thread compiled it (VitaSurf):
- * its bytecode read back and what it imports loaded, as an entry the
- * cache has is, or JS_UNDEFINED to compile it here. Not unless all it
- * imports can be had now, as for the cache's: what is still arriving
- * is the compile's to wait for and log.
+ * its bytecode read back and what it imports loaded as a compile of its
+ * text would load them, through the loader, or JS_UNDEFINED to compile
+ * it here. Not until every module of its graph is here, as for the
+ * cache's entries (bc_module_deps_ready): resolving one whose deep import
+ * was still arriving failed at the bottom of every way down to it, and
+ * each failure let its modules go to be read and tried again on the next
+ * way, 53,450 tries of one chunk for a graph of 30 in the native harness.
+ * An import that cannot be had all the same fails it as it fails a
+ * compile, JS_EXCEPTION with the loader's error, only this module let go
+ * (JS_ResolveModuleAlone), and the thread's bytecode kept for a retry.
  */
 static JSValue precompiled_module(JSContext *ctx, const char *name,
 				  const char *src, size_t len)
 {
 	struct precompile_took took = { 0, 0, 0, false, false, false, 0,
 					false, 0, 0 };
-	uint64_t t0;
+	uint64_t t0, hash;
 	JSValue m;
 
 	while (len > 0 && src[len - 1] == '\0')
@@ -25904,20 +25939,22 @@ static JSValue precompiled_module(JSContext *ctx, const char *name,
 	    !bc_module_deps_ready(ctx, name, src, len))
 		return JS_UNDEFINED;
 	t0 = now_ms();
-	m = precompile_take(ctx, name, len, bc_hash(src, len), &took, true);
+	hash = bc_hash(src, len);
+	m = precompile_take(ctx, name, len, hash, &took, true);
 	if (JS_IsUndefined(m))
 		return m;
 	if (JS_VALUE_GET_TAG(m) != JS_TAG_MODULE) {
 		JS_FreeValue(ctx, m);
 		return JS_UNDEFINED;
 	}
-	if (JS_ResolveModule(ctx, m) < 0) {
-		/* JS_ResolveModule has let it go */
-		JS_FreeValue(ctx, JS_GetException(ctx));
+	if (JS_ResolveModuleAlone(ctx, m) < 0) {
+		/* let go of, as a compile that failed lets go of its module;
+		   the exception is the caller's */
 		vita_log("qjs: module '%s' from the compile thread did not "
-			 "resolve; compiling it here", name);
-		return JS_UNDEFINED;
+			 "resolve, kept for a retry", name);
+		return JS_EXCEPTION;
 	}
+	precompile_module_resolved(name, len, hash);
 	vita_log("qjs: module %u KB compiled by compile thread %d in %u ms, "
 		 "read here in %u ms after %u ms waiting for it, %u ms in "
 		 "all with its imports: %s", (unsigned)(len / 1024),
@@ -26033,6 +26070,10 @@ static JSModuleDef *qjs_module_loader(JSContext *ctx, const char *name,
 			   was (VitaSurf) */
 			if (strcmp(name, want) == 0) {
 				fn = precompiled_module(ctx, name, src, size);
+				if (JS_IsException(fn)) {
+					free(src);
+					return NULL;
+				}
 				if (!JS_IsUndefined(fn)) {
 					bc_store_module(ctx, name, src, size,
 							fn);

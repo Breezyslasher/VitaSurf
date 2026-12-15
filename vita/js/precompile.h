@@ -52,6 +52,17 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
    precompile_take weighs waiting against */
 void precompile_note_local(size_t len, unsigned int ms);
 
+/* a module a compile thread compiled: what its import and export-from
+   statements name, one  import "<spec>";  a line in out as
+   bc_scan_imports writes them, and how many; -2 while it is still to be
+   compiled there, -1 when there is none or they do not fit */
+int precompile_module_imports(const char *url, size_t len, uint64_t hash,
+			      char *out, size_t outsz);
+
+/* a module precompile_take gave was resolved: count it and let its job
+   go, which a take of a module leaves for a retry until then */
+void precompile_module_resolved(const char *url, size_t len, uint64_t hash);
+
 /* the script will not be compiled from its text: let it go */
 void precompile_forget(const char *url, size_t len, uint64_t hash);
 

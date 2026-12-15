@@ -12,7 +12,14 @@ precompiled_module in qjs.c). The page preloads two modules of some
 the second, one whose own element names the second, a module with
 neither import nor export (compiled on the thread as a classic script,
 which a module must not take), one that will not compile at all, and,
-after a second, a module that imports one still arriving. The log says
+after a second, a module that imports one still arriving. The second
+module holds a string that reads as an import, from "react-router", in
+text, and the first a template that writes an import statement, as
+Medium's router does (`import * as x from "${m}";`), which reading the
+text for imports takes for an import of ${m} that no fetch can give, so
+that no module importing it was taken from the threads; a graph is walked
+by what the thread's compile found each module imports
+(precompile_module_imports). The log says
 "qjs: module N KB compiled by compile thread" for those taken. Each line
 must say PASS; the answers are Chrome's.
 """
@@ -27,11 +34,14 @@ PAD_H = "\n".join("function h%d(x){return x+%d;}" % (i, i)
                   for i in range(900))
 
 FILES = {
-    "/m1.js": "export const base = 41;\n" + PAD_F +
+    "/m1.js": "export const base = 41;\n" +
+              "export const gen = (m) => `import * as x from \"${m}\";`;\n" +
+              PAD_F +
               "\nexport function hello(){return 'm1:' + (base + 1);}\n",
     "/m2.js": "import {hello, base} from './m1.js';\n" + PAD_G +
               "\nexport function hi(){return hello() + ' m2:' + base;}\n" +
-              "globalThis.m2runs = (globalThis.m2runs || 0) + 1;\n",
+              "globalThis.m2runs = (globalThis.m2runs || 0) + 1;\n" +
+              "globalThis.m2text = 'use it from \"react-router\" instead';\n",
     "/plain.js": PAD_H + "\nglobalThis.plainThis = (this === undefined);\n",
     "/bad.js": "import {hello} from './m1.js';\n" + PAD_H +
                "\nexport const y = ;\n",
