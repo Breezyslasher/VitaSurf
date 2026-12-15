@@ -11183,6 +11183,10 @@ static unsigned restyle_cap_ms(jsthread *thread)
 		cap = (per_element_us * thread->dom_elements) / 1000u;
 		if (cap > RELAYOUT_MAX_MS)
 			return 0;
+		/* a rebuild lays the page out too: CNN's batch was stopped
+		 * at the 250 ms floor, the boxes alone being estimated
+		 * under it, and the rebuild then took 2523 ms */
+		cap += vitasurf_ms_layout_max;
 	} else {
 		return 0;
 	}
@@ -27182,6 +27186,14 @@ static void deferred_load_check(void *p)
 	if (thread == NULL || thread->closed || !thread->load_deferred) {
 		return;
 	}
+	/* a page frozen while another loads in its window hears its load
+	 * when it thaws, as its timers do: its frames being closed for
+	 * the next page is no reason to run its load handlers now */
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		guit->misc->schedule(FROZEN_POLL_MS, deferred_load_check,
+				     thread);
+		return;
+	}
 	waited = now_ms() - thread->load_deferred_ms;
 	if (frames_pending(thread) && waited < LOAD_WAIT_MAX_MS) {
 		guit->misc->schedule(LOAD_WAIT_POLL_MS, deferred_load_check,
@@ -27278,7 +27290,8 @@ static bool fire_event(jsthread *thread, const char *type,
 		if (thread->load_deferred) {
 			return true;
 		}
-		if (frames_pending(thread)) {
+		if (frames_pending(thread) ||
+		    thread_frozen(thread, FROZEN_ASK)) {
 			thread->load_deferred = true;
 			thread->load_deferred_ms = now_ms();
 			thread->load_doc = doc;

@@ -47,6 +47,17 @@ never "freeze: async ran". Stop the load to /slow instead, and the script
 runs a quarter of a second later: the log says "freeze: async ran" and
 the server "async ran". One of eBay's, arriving just after the site test
 went on, had run 37.9 s of the next site's 60.
+
+/a-load has an iframe whose page the server keeps five seconds, so the
+window's load waits for it, and a load handler that pings /tick?load.
+Go to it, then within the five seconds to /slow: the page is frozen
+from that load's start, and its load, which the frame's going no longer
+holds back, waits as its timers do, so the server prints no "load ran"
+(and /a-load is closed once /slow is ready). Stop the load to /slow
+instead, and the load handler runs once the page thaws: "load ran".
+ESPN's frames were closed as the site test went on to Apple, its load
+fired there and then, and its handlers ran an ad scanner through all
+of Apple's 60 s.
 """
 import http.server, socketserver, sys, time
 
@@ -77,6 +88,12 @@ FRAME = b'<!DOCTYPE html><title>Frame</title><p>frame<script src="/frame.js"></s
 
 FRAME_JS = b"fetch('/tick?frame=ran').catch(function () {});"
 
+A_LOAD = (b'<!DOCTYPE html><title>A load</title><p>page A waiting on a frame'
+          b'<iframe src="/frame-hang"></iframe>'
+          b'<script>addEventListener("load", function () {'
+          b'  fetch("/tick?load=ran").catch(function () {});'
+          b'});</script>')
+
 
 A_ASYNC = (b'<!DOCTYPE html><title>A async</title><p>page A with an async '
            b'script<script>addEventListener("load", function () {'
@@ -104,6 +121,7 @@ class H(http.server.BaseHTTPRequestHandler):
             print('%.2f %s %s' % (time.time() - T0,
                                   'frame ran' if 'frame' in self.path else
                                   'async ran' if 'async' in self.path else
+                                  'load ran' if 'load' in self.path else
                                   'tick',
                                   self.path), flush=True)
             self.send_response(204)
@@ -128,6 +146,24 @@ class H(http.server.BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        elif path == '/a-load':
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(A_LOAD)))
+            self.end_headers()
+            self.wfile.write(A_LOAD)
+        elif path == '/frame-hang':
+            print('%.2f hanging frame asked' % (time.time() - T0), flush=True)
+            time.sleep(5)
+            body = b'<!DOCTYPE html><title>Late frame</title><p>late'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
         elif path == '/a-async':
             self.send_response(200)
             self.send_header('Content-Type', 'text/html')
