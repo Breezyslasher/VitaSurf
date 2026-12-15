@@ -93,6 +93,9 @@ struct pc_job {
 	uint32_t took_ms;	/* the worker's compile */
 	int worker;		/* which thread compiled it, from 1 */
 	unsigned int deep_funcs;	/* functions its second pass compiled */
+	unsigned int deep_written;	/* of those, in bc */
+	int deep_inner;		/* the levels under the top one it is on */
+	bool deep_inner_written;	/* bc has some of those levels */
 	/* the worker's own, while its second pass is not over: the script
 	 * compiled in the worker's runtime, its place in deep_list, and
 	 * what that pass has taken so far */
@@ -113,7 +116,7 @@ static unsigned int st_worker_ms, st_read_ms, st_wait_ms, st_waits;
 static unsigned int st_failed, st_refused, st_unused, st_queued_own;
 static unsigned int st_saved_ms, st_raced;
 static unsigned int st_deepened, st_deep_funcs, st_deep_ms, st_deep_late;
-static unsigned int st_deep_no_room;
+static unsigned int st_deep_no_room, st_deep_inner;
 
 /*
  * Microseconds of compiling a kilobyte, on the worker and here, each a
@@ -371,32 +374,51 @@ static uint8_t *worker_write(struct pc_worker *w, JSValueConst fn,
  */
 #define DEEP_ROOM_EVERY_MS 100
 
+/*
+ * The levels a pass goes under a script's top level, once that is
+ * written (VitaSurf): the functions declared in its top-level functions,
+ * a bundle's modules' own. Natively, of the functions still compiled at
+ * their first call once the top level was, those a level down were the
+ * most (CNN's 1865 of 5307, BBC's 1455 of 4215, reddit's 1409 of 3143)
+ * and from a quarter to a half of that level was called (CNN 27%,
+ * reddit 31%, BBC 43%). It is only taken with room to spare: compiled,
+ * CNN's seven bundles hold 6.5 MB more in the page's runtime than with
+ * the top level alone (28 MB to 35 MB natively), and their bytecode
+ * reads back in 66 ms where 44 ms.
+ */
+#define DEEP_INNER 1
+#define DEEP_INNER_FLOOR_KB (128u * 1024)
+
 struct deep_halt {
 	struct pc_worker *w;
+	unsigned int floor_kb;	/* stop with less of the heap free */
 	bool stopped;		/* the pass gave way */
 	bool no_room;		/* for want of memory, not another script */
 };
+
+static unsigned int deep_room_kb(struct pc_worker *w)
+{
+	uint32_t now = pc_now();
+
+	if (!w->room_known || now - w->room_ms >= DEEP_ROOM_EVERY_MS) {
+		w->room_kb = vita_heap_free_kb();
+		w->room_ms = now;
+		w->room_known = true;
+	}
+	return w->room_kb;
+}
 
 /* JS_CompileLazyChildren's stop: a script waits to be compiled, or the
  * heap is short */
 static bool deep_stop(void *opaque)
 {
 	struct deep_halt *h = opaque;
-	struct pc_worker *w = h->w;
-	uint32_t now;
 
 	if (jobs_queued(NULL)) {
 		h->stopped = true;
 		return true;
 	}
-	now = pc_now();
-	if (!w->room_known || now - w->room_ms >= DEEP_ROOM_EVERY_MS) {
-		w->room_kb = vita_heap_free_kb();
-		w->room_ms = now;
-		w->room_known = true;
-	}
-	if (w->room_kb < PC_HEAP_FLOOR_KB +
-			 (unsigned int)(PC_MIN_BYTES * 64 / 256)) {
+	if (deep_room_kb(h->w) < h->floor_kb) {
 		h->stopped = true;
 		h->no_room = true;
 		return true;
@@ -419,9 +441,9 @@ static void deep_unlist(struct pc_worker *w, struct pc_job *j)
 	j->deep_next = NULL;
 }
 
-/* the pass is over for j, with fullness or not: write what it compiled,
-   if anything, in place of the first bytecode, unless the page has
-   taken j meanwhile */
+/* the pass is over for j, with fullness or not: write what it compiled
+   since the bytecode was last written, if anything, in place of it,
+   unless the page has taken j meanwhile */
 static void deep_finish(struct pc_worker *w, struct pc_job *j,
 			bool write)
 {
@@ -429,16 +451,16 @@ static void deep_finish(struct pc_worker *w, struct pc_job *j,
 	size_t bc_len = 0;
 
 	deep_unlist(w, j);
-	if (write && j->deep_funcs > 0)
+	if (write && j->deep_funcs > j->deep_written)
 		bc = worker_write(w, j->deep_fn, &bc_len);
 	JS_FreeValue(w->ctx, j->deep_fn);
 	j->deep_fn = JS_UNDEFINED;
 	pc_lock();
 	if (j->abandoned) {
 		/* taken or forgotten meanwhile: out of the list and out of
-		 * pc_held, the first bytecode already the page's or freed
-		 * with it */
-		if (bc != NULL)
+		 * pc_held, the bytecode written before already the page's
+		 * (and counted as it was taken) or freed with it */
+		if (bc != NULL && j->deep_written == 0)
 			st_deep_late++;
 		free(bc);
 		job_free(j);
@@ -451,21 +473,62 @@ static void deep_finish(struct pc_worker *w, struct pc_job *j,
 		free(j->bc);
 		j->bc = bc;
 		j->bc_len = bc_len;
-		st_deepened++;
-		st_deep_funcs += j->deep_funcs;
-		st_deep_ms += j->deep_ms;
-	} else {
-		j->deep_funcs = 0;
+		j->deep_written = j->deep_funcs;
+		if (j->deep_inner > 0)
+			j->deep_inner_written = true;
 	}
+	if (j->deep_written > 0) {
+		st_deepened++;
+		st_deep_funcs += j->deep_written;
+		st_deep_ms += j->deep_ms;
+		if (j->deep_inner_written)
+			st_deep_inner++;
+	}
+	j->deep_funcs = j->deep_written;
 	j->state = PC_DONE;
 	pc_unlock();
+}
+
+/* a level of j's pass is over and another follows: put what it has
+   compiled in the bytecode the page takes, so a page that takes j
+   before the next level is done still has this one. False when j
+   turned out to be the page's already, and is gone. */
+static bool deep_publish(struct pc_worker *w, struct pc_job *j)
+{
+	uint8_t *bc;
+	size_t bc_len = 0;
+
+	if (j->deep_funcs <= j->deep_written)
+		return true;
+	bc = worker_write(w, j->deep_fn, &bc_len);
+	if (bc == NULL)
+		return true;
+	pc_lock();
+	if (j->abandoned) {
+		if (j->deep_written == 0)
+			st_deep_late++;
+		pc_unlock();
+		free(bc);
+		deep_finish(w, j, false);
+		return false;
+	}
+	pc_held += bc_len;
+	pc_held -= j->bc_len;
+	free(j->bc);
+	j->bc = bc;
+	j->bc_len = bc_len;
+	j->deep_written = j->deep_funcs;
+	if (j->deep_inner > 0)
+		j->deep_inner_written = true;
+	pc_unlock();
+	return true;
 }
 
 /* carry j's pass on until it ends or gives way */
 static void deep_step(struct pc_worker *w, struct pc_job *j)
 {
 	uint32_t t0 = pc_now();
-	struct deep_halt halt = { w, false, false };
+	struct deep_halt halt = { w, 0, false, false };
 	bool gone;
 	int n;
 
@@ -476,12 +539,22 @@ static void deep_step(struct pc_worker *w, struct pc_job *j)
 		deep_finish(w, j, false);
 		return;
 	}
+	halt.floor_kb = j->deep_inner > 0 ? DEEP_INNER_FLOOR_KB :
+		PC_HEAP_FLOOR_KB + (unsigned int)(PC_MIN_BYTES * 64 / 256);
 	JS_UpdateStackTop(w->rt);
-	n = JS_CompileLazyChildren(w->ctx, j->deep_fn, deep_stop, &halt);
+	n = JS_CompileLazyLevels(w->ctx, j->deep_fn, j->deep_inner,
+				 deep_stop, &halt);
 	j->deep_funcs += (unsigned int)n;
 	j->deep_ms += pc_now() - t0;
 	if (!halt.stopped) {
-		deep_finish(w, j, true);
+		if (j->deep_inner < DEEP_INNER &&
+		    deep_room_kb(w) >= DEEP_INNER_FLOOR_KB) {
+			/* the next level, after writing this one */
+			if (deep_publish(w, j))
+				j->deep_inner++;
+		} else {
+			deep_finish(w, j, true);
+		}
 	} else if (halt.no_room) {
 		/*
 		 * The pass ends here, its first bytecode kept (VitaSurf).
@@ -509,6 +582,9 @@ static void deep_add(struct pc_worker *w, struct pc_job *j, JSValue fn)
 		deep_finish(w, w->deep_list, true);
 	j->deep_fn = fn;
 	j->deep_funcs = 0;
+	j->deep_written = 0;
+	j->deep_inner = 0;
+	j->deep_inner_written = false;
 	j->deep_ms = 0;
 	j->deep_next = NULL;
 	while (*pp != NULL)
@@ -893,8 +969,17 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 		k->started_ms = j->started_ms;
 		k->worker = j->worker;
 		k->state = PC_DONE;
-		if (took != NULL)
+		/* with what a level written so far holds */
+		k->deep_funcs = j->deep_written;
+		if (j->deep_written > 0) {
+			st_deepened++;
+			st_deep_funcs += j->deep_written;
+			st_deep_ms += j->deep_ms;
+			if (j->deep_inner_written)
+				st_deep_inner++;
+		} else if (took != NULL) {
 			took->deep_early = true;
+		}
 		j->bc = NULL;
 		j->bc_len = 0;
 		j->abandoned = true;
@@ -964,7 +1049,7 @@ void precompile_stats_reset(void)
 	st_failed = st_refused = st_unused = st_queued_own = 0;
 	st_saved_ms = st_raced = 0;
 	st_deepened = st_deep_funcs = st_deep_ms = st_deep_late = 0;
-	st_deep_no_room = 0;
+	st_deep_no_room = st_deep_inner = 0;
 }
 
 void precompile_stats_log(void)
@@ -985,11 +1070,12 @@ void precompile_stats_log(void)
 		 rate_worker, rate_local);
 	if (st_deepened + st_deep_late + st_deep_no_room > 0)
 		vita_log("page: the compile thread then compiled the top-level "
-			 "functions (and a wrapper's) of %u of them, %u "
+			 "functions (and a wrapper's) of %u of them, and of %u "
+			 "the functions inside those too, %u "
 			 "functions in %u ms, so "
 			 "their first calls here compile nothing; %u more were "
 			 "taken before it had, and %u passes ended for want "
 			 "of room",
-			 st_deepened, st_deep_funcs, st_deep_ms, st_deep_late,
-			 st_deep_no_room);
+			 st_deepened, st_deep_inner, st_deep_funcs, st_deep_ms,
+			 st_deep_late, st_deep_no_room);
 }
