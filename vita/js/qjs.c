@@ -26891,7 +26891,13 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 				 ahead_took.waited_ms,
 				 (unsigned)(t_done - t_compiled),
 				 runtime_kb(thread->heap->rt), name);
-			vita_log_memory("after a large script");
+			/* the memory only after one large enough to move it
+			   (VitaSurf): with verbose logging every script the
+			   threads compiled logged it, mallinfo's walk and a
+			   thousand allocations each, 736 times and 2.9 s of
+			   the probe alone over build 930's site test */
+			if (txtlen > SCRIPT_LOG_BYTES)
+				vita_log_memory("after a large script");
 		} else if (txtlen > SCRIPT_LOG_BYTES || shared) {
 			vita_log("qjs: script %u KB %s in %u ms, "
 				 "ran in %u ms, runtime memory now %u KB: %s",
@@ -26907,7 +26913,10 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 				 (unsigned)(t_compiled - t_start),
 				 (unsigned)(t_done - t_compiled),
 				 runtime_kb(thread->heap->rt), name);
-			vita_log_memory("after a large script");
+			/* not for each script of 8 KB taken from another
+			   realm's compile */
+			if (txtlen > SCRIPT_LOG_BYTES)
+				vita_log_memory("after a large script");
 		} else if (vita_verbose_requested()) {
 			vita_log("qjs: script %u KB %s in %u ms, "
 				 "ran in %u ms: %s",
