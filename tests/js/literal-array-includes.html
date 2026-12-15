@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<!--
+  [literals].includes(x) and [literals].indexOf(x) answered without the
+  array (libquickjs patch 0647, lit_array_call): the parser marks an
+  array of number, string, boolean and null literals followed by one of
+  those calls with one argument, and the interpreter checks, before the
+  argument as the get it stands for does, that Array.prototype's method
+  is the built-in. Anything else makes the array and calls what its get
+  gives. Each line must say PASS; the values are the ones Node gives.
+-->
+<html><head><meta charset="utf-8"><title>Literal array includes</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) {
+  var same = got === want || (got !== got && want !== want);
+  out.push((same ? "PASS " : "FAIL ") + name + (same ? "" : ": got " + got + ", want " + want));
+}
+function ws(c) { return [10, 13, 32].includes(c); }
+function at(s) { return ["a", "b", "c"].indexOf(s); }
+ok("an int found", ws(13), true);
+ok("an int not found", ws(11), false);
+ok("a string is not its number", ws("10"), false);
+ok("a double equal to an int", ws(32.0), true);
+ok("a string found", at("c"), 2);
+ok("a string not found", at("d"), -1);
+ok("a number among strings", at(1), -1);
+ok("the first of two", ["x", "y", "x"].indexOf("x"), 0);
+ok("includes NaN", [1, NaN].includes(NaN), true);
+ok("indexOf NaN", [1, NaN].indexOf(NaN), -1);
+ok("includes -0 for 0", [0].includes(-0), true);
+ok("indexOf 0 for -0", [-0].indexOf(0), 0);
+ok("a double", [1.5, 2.5, -3.25].indexOf(-3.25), 2);
+ok("a large number", [4294967296, 1e21].includes(1e21), true);
+ok("booleans and null", [true, null, false].indexOf(null), 1);
+ok("undefined is not null", [null].includes(undefined), false);
+ok("the empty string", ["", "a"].indexOf(""), 0);
+ok("a non-ASCII string", ["été", "日本"].indexOf("日本"), 1);
+ok("an object argument", [1, 2].includes({ valueOf: function () { return 1; } }), false);
+ok("a fromIndex is a call", [1, 2].indexOf(1, 1), -1);
+ok("includes with a fromIndex", [1, 2, 1].includes(1, 1), true);
+ok("a spread argument", [1, 2].includes(...[2]), true);
+ok("optional chaining", [1, 2]?.includes(2), true);
+ok("an optional call", [1, 2].includes?.(3), false);
+ok("a hole is not literal", [1, , 3].includes(undefined), true);
+ok("a variable element", (function () { var v = 7; return [1, v].indexOf(7); })(), 1);
+ok("a nested call", [true, false].indexOf([1, 2].includes(2)), 0);
+ok("in a loop", (function () { var n = 0; for (var i = 0; i < 100; i++) if ([3, 5, 7].includes(i % 10)) n++; return n; })(), 30);
+ok("the argument runs once", (function () { var k = 0; [1, 2].includes(++k); return k; })(), 1);
+ok("the argument throws", (function () { try { [1].includes((function () { throw 9; })()); return "no"; } catch (e) { return e; } })(), 9);
+ok("a replaced includes runs on a new array", (function () {
+  var o = Array.prototype.includes;
+  Array.prototype.includes = function (x) { return this.length + ":" + x + ":" + Array.isArray(this) + ":" + (this[1] === "q"); };
+  try { return ["p", "q"].includes(5); } finally { Array.prototype.includes = o; }
+})(), "2:5:true:true");
+ok("the array is new each time", (function () {
+  var o = Array.prototype.indexOf, seen = [];
+  Array.prototype.indexOf = function () { seen.push(this); this.push(0); return this.length; };
+  try { var a = [1].indexOf(0), b = [1].indexOf(0); return a + "," + b + "," + (seen[0] !== seen[1]); } finally { Array.prototype.indexOf = o; }
+})(), "2,2,true");
+ok("replaced while the argument runs: the built-in still answers", (function () {
+  var o = Array.prototype.includes;
+  try { return [1, 2, 3].includes((Array.prototype.includes = function () { return "late"; }, 2)); } finally { Array.prototype.includes = o; }
+})(), true);
+ok("restored while the argument runs: the replacement answers", (function () {
+  var o = Array.prototype.includes;
+  Array.prototype.includes = function () { return "mine"; };
+  return [1, 2, 3].includes((Array.prototype.includes = o, 2));
+})(), "mine");
+ok("a getter runs before the argument", (function () {
+  var o = Object.getOwnPropertyDescriptor(Array.prototype, "indexOf"), log = [];
+  Object.defineProperty(Array.prototype, "indexOf", { configurable: true, get: function () { log.push("get"); return function (x) { return "got " + x; }; } });
+  try { var r = ["b"].indexOf((log.push("arg"), "b")); return r + " " + log.join(","); } finally { Object.defineProperty(Array.prototype, "indexOf", o); }
+})(), "got b get,arg");
+ok("one deleted is looked for on Object.prototype", (function () {
+  var o = Object.getOwnPropertyDescriptor(Array.prototype, "includes");
+  delete Array.prototype.includes;
+  Object.prototype.includes = function (x) { return "object " + x; };
+  try { return [1].includes(4); } finally { delete Object.prototype.includes; Object.defineProperty(Array.prototype, "includes", o); }
+})(), "object 4");
+ok("one deleted throws", (function () {
+  var o = Object.getOwnPropertyDescriptor(Array.prototype, "includes");
+  delete Array.prototype.includes;
+  try { [1].includes(1); return "no"; } catch (e) { return e.constructor.name; } finally { Object.defineProperty(Array.prototype, "includes", o); }
+})(), "TypeError");
+ok("includes swapped for indexOf answers as indexOf", (function () {
+  var o = Array.prototype.includes;
+  Array.prototype.includes = Array.prototype.indexOf;
+  try { return [5, 6].includes(6); } finally { Array.prototype.includes = o; }
+})(), 1);
+ok("lastIndexOf is a call as before", [1, 2, 1].lastIndexOf(1), 2);
+ok("a frame's own built-in", (function () {
+  var f = document.createElement("iframe");
+  document.body.appendChild(f);
+  var w = f.contentWindow;
+  if (!w || !w.eval) return true;
+  var r = w.eval("[1,2].includes(2) && [1,2].indexOf(9) === -1");
+  f.parentNode.removeChild(f);
+  return r;
+})(), true);
+document.getElementById("out").textContent = out.join("\n");
+for (var i = 0; i < out.length; i++) console.log("literal-array-includes: " + out[i]);
+</script>
+</body></html>
