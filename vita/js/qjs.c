@@ -721,6 +721,17 @@ static const char *c_where_enter(const char *name)
 	return name;
 }
 
+/*
+ * The last outermost binding that ran 100 ms or more, and whether most of
+ * it was laying the page out, for the end of a script (prof_tail): a
+ * binding gone by the time the script ends left the silence it made put
+ * down to "a built-in or a compile", 17.6 s over build 913's site test, of
+ * which Wikipedia's geometry reads laying its page out were 2.8 s
+ * (VitaSurf).
+ */
+static const char *bind_long_name;
+static bool bind_long_layout;
+
 static void c_where_leave(const char *const *mark)
 {
 	const char *name = *mark;
@@ -735,6 +746,11 @@ static void c_where_leave(const char *const *mark)
 		return;
 	}
 	took = bind_now_us() - bind_start[bind_depth];
+	if (bind_depth == 0 && took >= 100000) {
+		bind_long_name = name;
+		bind_long_layout = (bind_layout_us -
+				    bind_layout_start[0]) * 2 > took;
+	}
 	/* by the name's address, which is a constant string */
 	h = (unsigned int)(((uintptr_t)name >> 3) * 2654435761u) % BIND_SLOTS;
 	for (k = 0; k < BIND_SLOTS; k++) {
@@ -1137,13 +1153,21 @@ static void prof_tail(const char *what)
 		char key[160];
 		uint64_t slices = (t - prof_last_ms) / PROF_INTERVAL_MS;
 
-		snprintf(key, sizeof(key), "%s [ended in %s]", what,
-			 c_where != NULL ? c_where : "a built-in or a compile");
+		if (c_where == NULL && bind_long_name != NULL) {
+			snprintf(key, sizeof(key), "%s [ended in %s%s]", what,
+				 bind_long_name, bind_long_layout ?
+					", laying the page out" : "");
+		} else {
+			snprintf(key, sizeof(key), "%s [ended in %s]", what,
+				 c_where != NULL ? c_where :
+					"a built-in or a compile");
+		}
 		prof_samples += slices > 600 ? 600u : (unsigned int)slices;
 		prof_add(key, slices > 600 ? 600u : (unsigned int)slices, NULL);
 	}
 	prof_last_ms = prof_last_call_ms = t;
 	c_where = NULL;
+	bind_long_name = NULL;
 }
 
 /* exported for the page report in vita/input/vita_input.c */
@@ -1572,6 +1596,7 @@ static int qjs_interrupt_body(jsthread *thread)
 			last_binding = c_where;
 		}
 		c_where = NULL;
+		bind_long_name = NULL;
 	}
 	if (vita_busy_take_cancel()) {
 		vita_log("qjs: Circle stopped the running script: %s",
