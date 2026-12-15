@@ -111,16 +111,20 @@ struct heap_script {
 	uint32_t stamp;		/* when last taken, for the oldest to go */
 	JSValue tmpl;
 };
-#define HEAP_SCRIPTS 16
-/* smaller ones compile in a few ms */
-#define HEAP_SCRIPT_MIN (16u * 1024)
+/* a page of chunks, as a Next.js site's is, run again when its
+ * elements are made again or by its frames: 16 had all gone by the
+ * time the first came round again */
+#define HEAP_SCRIPTS 64
+/* smaller ones compile in a few ms; as the compile thread's least,
+ * which the text is hashed from */
+#define HEAP_SCRIPT_MIN (8u * 1024)
 /* a script's text is hashed from here, for the compile thread
    (precompile.c, PC_MIN_BYTES) and the shared compiles */
 #define PRECOMPILE_MIN_HASH (8u * 1024)
 /* the source the kept scripts may hold, which is most of their size:
  * a lazily compiled script's functions are only what making them needs
  * until each is called */
-#define HEAP_SCRIPT_BUDGET (3u * 1024 * 1024)
+#define HEAP_SCRIPT_BUDGET (6u * 1024 * 1024)
 
 struct jsheap {
 	JSRuntime *rt;
