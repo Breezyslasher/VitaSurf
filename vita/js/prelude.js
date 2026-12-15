@@ -3495,41 +3495,98 @@ W.TextEncoder.prototype.encode=function(s){
  * length, so the caller got the rest of the file as well -- and on
  * invalid input returned the bytes as Latin-1 instead of substituting
  * U+FFFD. three.js reads the JSON chunk of a .glb through this. */
-W.TextDecoder=function(label){
- this.encoding=String(label===undefined?'utf-8':label).toLowerCase();
- this.fatal=false;this.ignoreBOM=false;};
-W.TextDecoder.prototype.decode=function(b){
- if(b===undefined||b===null)return '';
- var v,out=[],i=0,n,c,cp,need;
- if(b instanceof Uint8Array)v=b;
+/* TextDecoder as the Encoding standard has it (VitaSurf): decode(input,
+   {stream: true}) holds back what ends a chunk part way through a
+   character (an incomplete UTF-8 sequence, an odd UTF-16 byte, a lead
+   surrogate) and puts it before the next chunk, a byte order mark is
+   dropped only where the stream starts and never with ignoreBOM, and
+   fatal throws where the replacement character would go. The options
+   had been ignored: a character cut between two chunks became two
+   U+FFFD, and React's server component reader, which decodes its text
+   rows so, read text that was not the server's. */
+var TD_STATE=new WeakMap();
+var TD_UTF8={'utf-8':1,'utf8':1,'unicode-1-1-utf-8':1,'unicode11utf8':1,
+ 'unicode20utf8':1,'x-unicode20utf8':1};
+var TD_UTF16LE={'utf-16':1,'utf-16le':1,'csunicode':1,'iso-10646-ucs-2':1,
+ 'ucs-2':1,'unicode':1,'unicodefeff':1};
+W.TextDecoder=function(label,options){
+ var l=label===undefined?'utf-8':String(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'').toLowerCase();
+ if(TD_UTF8[l])l='utf-8';
+ else if(TD_UTF16LE[l])l='utf-16le';
+ else if(l==='unicodefffe')l='utf-16be';
+ this.encoding=l;
+ this.fatal=!!(options&&options.fatal);
+ this.ignoreBOM=!!(options&&options.ignoreBOM);
+ TD_STATE.set(this,{pend:null,started:false});};
+/* where a stream's UTF-8 may be cut: the start of an incomplete but so
+   far valid sequence at the end, or n */
+function utf8Cut(v){
+ var n=v.length,k=n-1,stop=n>3?n-3:0,c,len,lo,hi,j;
+ for(;k>=stop;k--)if((v[k]&0xc0)!==0x80)break;
+ if(k<stop)return n;
+ c=v[k];lo=0x80;hi=0xbf;
+ if(c>=0xc2&&c<=0xdf)len=2;
+ else if(c>=0xe0&&c<=0xef){len=3;if(c===0xe0)lo=0xa0;if(c===0xed)hi=0x9f;}
+ else if(c>=0xf0&&c<=0xf4){len=4;if(c===0xf0)lo=0x90;if(c===0xf4)hi=0x8f;}
+ else return n;
+ if(n-k>=len)return n;
+ for(j=k+1;j<n;j++)
+  if(v[j]<(j===k+1?lo:0x80)||v[j]>(j===k+1?hi:0xbf))return n;
+ return k;}
+W.TextDecoder.prototype.decode=function(b,options){
+ var st=TD_STATE.get(this);
+ if(!st){st={pend:null,started:false};TD_STATE.set(this,st);}
+ var stream=!!(options&&options.stream);
+ var v,out=[],i=0,n,c,cp,need,m;
+ if(b===undefined||b===null)v=new Uint8Array(0);
+ else if(b instanceof Uint8Array)v=b;
  else if(b&&b.buffer instanceof ArrayBuffer)
   /* any other view: keep the window it describes */
   v=new Uint8Array(b.buffer,b.byteOffset,b.byteLength);
  else if(b instanceof ArrayBuffer)v=new Uint8Array(b);
  else return String(b);
+ if(st.pend){
+  m=new Uint8Array(st.pend.length+v.length);
+  m.set(st.pend);m.set(v,st.pend.length);v=m;st.pend=null;}
  n=v.length;
- if(this.encoding==='utf-16le'||this.encoding==='utf-16'){
-  for(;i+1<n;i+=2)out.push(v[i]|(v[i+1]<<8));
-  return joinCodes(out);}
- if(this.encoding==='utf-16be'){
-  for(;i+1<n;i+=2)out.push((v[i]<<8)|v[i+1]);
+ var bom=!this.ignoreBOM&&!st.started;
+ if(!stream){st.started=false;}
+ if(this.encoding==='utf-16le'||this.encoding==='utf-16be'){
+  var be=this.encoding==='utf-16be',e=n-(n&1),u;
+  if(stream&&e>=2){
+   u=be?(v[e-2]<<8)|v[e-1]:v[e-2]|(v[e-1]<<8);
+   if(u>=0xd800&&u<=0xdbff)e-=2;}
+  if(stream){if(e<n)st.pend=v.slice(e);if(e>0)st.started=true;}
+  for(;i+1<n&&i<e;i+=2){
+   u=be?(v[i]<<8)|v[i+1]:v[i]|(v[i+1]<<8);
+   if(i===0&&bom&&u===0xfeff)continue;
+   out.push(u);}
+  if(!stream&&(n&1))out.push(0xfffd);
   return joinCodes(out);}
  if(this.encoding==='iso-8859-1'||this.encoding==='latin1'||
     this.encoding==='windows-1252'){
   for(;i<n;i++)out.push(v[i]);
   return joinCodes(out);}
+ if(stream){
+  var cut=utf8Cut(v);
+  if(cut<n){st.pend=v.slice(cut);v=v.subarray(0,cut);n=cut;}
+  if(n>0)st.started=true;
+  else if(st.pend)return '';}
  /* valid utf-8 is decoded in C in one go (VitaSurf); anything else
     comes back undefined and is decoded here */
- if(typeof NV.__vitaUtf8Decode==='function'&&v instanceof Uint8Array){
-  var fast=NV.__vitaUtf8Decode(v);if(fast!==undefined)return fast;}
+ if(typeof NV.__vitaUtf8Decode==='function'){
+  var fast=NV.__vitaUtf8Decode(v,bom);if(fast!==undefined)return fast;}
  /* utf-8, with a leading byte order mark dropped */
- if(n>=3&&v[0]===0xef&&v[1]===0xbb&&v[2]===0xbf)i=3;
+ if(bom&&n>=3&&v[0]===0xef&&v[1]===0xbb&&v[2]===0xbf)i=3;
  /* One U+FFFD per maximal subpart, as the encoding standard puts it:
     a sequence that goes wrong at its second byte gives one for the
     lead and then reconsiders the rest, rather than swallowing them.
     The bounds on the first continuation byte are what rule out an
     overlong form and a surrogate. */
- var lo,hi,j;
+ var lo,hi,j,fatal=this.fatal;
+ function bad(){
+  if(fatal)throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+  out.push(0xfffd);}
  for(;i<n;i++){
   c=v[i];
   if(c<0x80){out.push(c);continue;}
@@ -3538,11 +3595,11 @@ W.TextDecoder.prototype.decode=function(b){
    lo=c===0xe0?0xa0:0x80;hi=c===0xed?0x9f:0xbf;}
   else if(c>=0xf0&&c<=0xf4){cp=c&0x07;need=3;
    lo=c===0xf0?0x90:0x80;hi=c===0xf4?0x8f:0xbf;}
-  else{out.push(0xfffd);continue;}
+  else{bad();continue;}
   for(j=1;j<=need;j++){
    if(i+j>=n||v[i+j]<(j===1?lo:0x80)||v[i+j]>(j===1?hi:0xbf))break;
    cp=(cp<<6)|(v[i+j]&0x3f);}
-  if(j<=need){out.push(0xfffd);i+=j-1;continue;}
+  if(j<=need){bad();i+=j-1;continue;}
   i+=need;
   if(cp>0xffff){cp-=0x10000;out.push(0xd800|(cp>>10),0xdc00|(cp&0x3ff));}
   else out.push(cp);}

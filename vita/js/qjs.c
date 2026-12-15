@@ -15897,8 +15897,9 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 }
 
 /*
- * __vitaUtf8Decode(u8): the text of a Uint8Array that is strictly valid
- * UTF-8, with a leading byte order mark dropped, or undefined for
+ * __vitaUtf8Decode(u8, dropBom): the text of a Uint8Array that is strictly
+ * valid UTF-8, with a leading byte order mark dropped unless dropBom is
+ * false, or undefined for
  * anything else, which the prelude's own decoder then handles with its
  * replacement-character rules (VitaSurf). The prelude decoded every
  * fetched body a byte at a time in script: 5 % of GitHub's profile.
@@ -15917,7 +15918,11 @@ static JSValue win_vita_utf8_decode(JSContext *ctx, JSValueConst this_val,
 		JS_FreeValue(ctx, JS_GetException(ctx));
 		return JS_UNDEFINED;
 	}
-	if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) i = 3;
+	/* a second argument of false keeps a byte order mark: in a stream
+	   only its first chunk may begin with one */
+	if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF &&
+	    (argc < 2 || JS_ToBool(ctx, argv[1])))
+		i = 3;
 	start = i;
 	while (i < n) {
 		uint8_t c = p[i];
