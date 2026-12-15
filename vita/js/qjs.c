@@ -11154,6 +11154,41 @@ static void relayout_forget(jsthread *thread)
 
 static void slot_pass(jsthread *thread);
 
+/*
+ * How long a batch of changes may be restyled in place before it is
+ * given up for a rebuild of the tree (VitaSurf): what this page's last
+ * rebuild took, or what its first build would make one, at least
+ * 250 ms. An element selected again alone costs some four times what a
+ * rebuild pays for it, and CNN's batch of 90 changes ran 12.4 s on the
+ * Vita in build 936's log before its element budget ran out and the
+ * page was built again in 2.7 s. No limit where the page will not be
+ * built again, as the restyle is then all it gets.
+ */
+static unsigned restyle_cap_ms(jsthread *thread)
+{
+	unsigned cap = 0;
+
+	/* off for the harness's profiles, where the clock runs slow */
+	if (getenv("VITASURF_NO_RESTYLE_CAP") != NULL)
+		return 0;
+	if (thread->relayout_off ||
+	    thread->dom_elements > RELAYOUT_MAX_ELEMENTS)
+		return 0;
+	if (thread->relayout_ms != 0) {
+		cap = thread->relayout_ms;
+	} else if (vitasurf_box_elements >= RELAYOUT_MIN_SAMPLE) {
+		unsigned per_element_us = (vitasurf_ms_boxes * 1000u) /
+					  vitasurf_box_elements;
+
+		cap = (per_element_us * thread->dom_elements) / 1000u;
+		if (cap > RELAYOUT_MAX_MS)
+			return 0;
+	} else {
+		return 0;
+	}
+	return cap < 250 ? 250 : cap;
+}
+
 static void relayout_callback(void *p)
 {
 	jsthread *thread = p;
@@ -11260,7 +11295,8 @@ static void relayout_callback(void *p)
 			}
 		}
 		if (!html_restyle_attrs(htmlc, thread->attr_changes, n, &res,
-					why, sizeof(why))) {
+					why, sizeof(why),
+					restyle_cap_ms(thread))) {
 			/* busy: being laid out, dragged or still built */
 			guit->misc->schedule(RELAYOUT_RETRY_MS,
 					     relayout_callback, thread);

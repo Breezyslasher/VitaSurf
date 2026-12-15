@@ -1,0 +1,131 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 415b73e..4396bdf 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -7399,6 +7399,15 @@ enum box_restyle box_restyle_keyed_under(html_content *c, dom_node *from,
+ 	return result;
+ }
+ 
++/* see box_restyle_deadline (VitaSurf) */
++static uint64_t restyle_deadline;
++
++/* exported interface documented in html/box_construct.h */
++void box_restyle_deadline(uint64_t ms)
++{
++	restyle_deadline = ms;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		unsigned *budget)
+@@ -7412,6 +7421,17 @@ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 	(*budget)--;
++	/* the clock asked every 16 elements (VitaSurf) */
++	if (restyle_deadline != 0 && (*budget & 15) == 0) {
++		uint64_t now;
++
++		nsu_getmonotonic_ms(&now);
++		if (now > restyle_deadline) {
++			restyle_why = "longer than building the page again "
++					"took";
++			return BOX_RESTYLE_LAYOUT;
++		}
++	}
+ 
+ 	result = restyle_element(c, n, &changed);
+ 	if (result == BOX_RESTYLE_LAYOUT)
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 1769299..f6b7d56 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -266,6 +266,14 @@ const char *box_child_build_why(void);
+ enum box_restyle box_restyle(struct html_content *c, struct dom_node *n,
+ 		bool subtree, unsigned *budget);
+ 
++/**
++ * When a restyle in place stops being worth it (VitaSurf): past this
++ * monotonic time box_restyle gives up as at the end of its budget, so a
++ * batch that would cost more than building the page again does not run
++ * on to its budget first. 0 for none.
++ */
++void box_restyle_deadline(uint64_t ms);
++
+ /**
+  * Select again, in place, the elements a sheet's rules can style, for a
+  * sheet that joined or left the cascade once the page was built
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index d20a858..463d239 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7073,7 +7073,7 @@ static void html_restyle_summary(const struct html_attr_change *changes,
+ /* exported interface documented in html/private.h */
+ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+-		int *result, char *why, size_t why_len)
++		int *result, char *why, size_t why_len, unsigned max_ms)
+ {
+ 	unsigned budget, budget_start, i, n_built = 0;
+ 	enum box_restyle res = BOX_RESTYLE_SAME, r;
+@@ -7103,6 +7103,11 @@ bool html_restyle_attrs(html_content *c,
+ 		return false;
+ 	nsu_getmonotonic_ms(&t_start);
+ 	budget = budget_start = html_restyle_budget(c);
++	/* CNN's batch of 90 changes restyled for 12.4 s on the Vita in
++	 * build 936's log before its budget ran out and the page was
++	 * built again, in 2.7 s: an element selected again alone costs
++	 * some four times what a rebuild pays for it (VitaSurf) */
++	box_restyle_deadline(max_ms != 0 ? t_start + max_ms : 0);
+ 
+ #define ATTR_WHY(...) snprintf(why, why_len, __VA_ARGS__)
+ 
+@@ -7143,6 +7148,20 @@ bool html_restyle_attrs(html_content *c,
+ 		size_t t;
+ 		const char *relink_why = NULL;
+ 
++		/* and between changes, for what box_restyle does not
++		 * count: boxes built for new content (VitaSurf) */
++		if (max_ms != 0 && i > 0) {
++			uint64_t t_now;
++
++			nsu_getmonotonic_ms(&t_now);
++			if (t_now > t_start + max_ms) {
++				ATTR_WHY("past %u ms, what building the page "
++						"again took, at change %u of %u",
++						max_ms, i, n);
++				res = BOX_RESTYLE_LAYOUT;
++				break;
++			}
++		}
+ 		if (ch->name == NULL) {
+ 			abs_only = false;
+ 			has_hit = ch->child != NULL &&
+@@ -7956,6 +7975,7 @@ content_done:
+ 				html_reflow_ms_last : 0,
+ 				(unsigned) (t_built - t_start),
+ 				(unsigned) (t_settled - t_built), why, why_len);
++	box_restyle_deadline(0);
+ 	free(has_cache.hk);
+ 	*result = (int) res;
+ 	return true;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index fd8e16e..3c80fc0 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -741,11 +741,14 @@ unsigned html_restyle_budget(html_content *c);
+  *                 was done
+  * \param why      set to why it has to, for the log
+  * \param why_len  the size of why
++ * \param max_ms   past this long the batch gives up and the tree is built
++ *                 again, as building it costs no more (VitaSurf); 0 for
++ *                 no limit
+  * \return false if the content cannot be restyled now; try later
+  */
+ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+-		int *result, char *why, size_t why_len);
++		int *result, char *why, size_t why_len, unsigned max_ms);
+ 
+ /**
+  * Put a restyle in place on the page (VitaSurf): a redraw for
