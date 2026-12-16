@@ -22974,6 +22974,87 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	return arr;
 }
 
+/*
+ * __vitaImageState(img): [natural width, natural height, complete] as the
+ * HTML standard has them (VitaSurf): the picture's own size once it is
+ * in, 0 by 0 until then or when it failed, and complete true once there
+ * is nothing more to wait for. They had been the box's laid out size, so
+ * a 400 by 600 cover drawn in a 192 pixel square read as square, and
+ * Audiobookshelf, which puts a blurred backdrop behind a cover of
+ * another shape, put none.
+ */
+static JSValue win_vita_image_state(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	struct box *box;
+	JSValue arr;
+	int w = 0, h = 0;
+	bool complete = true;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL) {
+		return JS_NULL;
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_NULL;
+	}
+	box = layout_current(thread) ? box_for_node(node) : NULL;
+	if (box != NULL && box->object != NULL) {
+		content_status st = content_get_status(box->object);
+
+		if (st == CONTENT_STATUS_READY || st == CONTENT_STATUS_DONE) {
+			w = content_get_width(box->object);
+			h = content_get_height(box->object);
+		} else if (st != CONTENT_STATUS_ERROR) {
+			complete = false;
+		}
+	} else {
+		/* no picture to show: one with no address, or one that
+		 * failed, is complete; a lazy one not yet asked for is not */
+		static const char *const names[2] = { "src", "srcset" };
+		bool has = false;
+		int k;
+
+		for (k = 0; k < 2 && !has; k++) {
+			dom_string *name = to_dom_string(names[k]);
+			dom_string *v = NULL;
+
+			if (name == NULL)
+				continue;
+			if (dom_element_get_attribute(node, name, &v) ==
+					DOM_NO_ERR && v != NULL) {
+				has = dom_string_length(v) > 0;
+				dom_string_unref(v);
+			}
+			dom_string_unref(name);
+		}
+		/* with a box and no picture, it failed, or it is a lazy
+		 * image not yet asked for */
+		if (has && box != NULL) {
+			dom_string *name = to_dom_string("loading");
+			dom_string *v = NULL;
+
+			if (name != NULL && dom_element_get_attribute(node,
+					name, &v) == DOM_NO_ERR && v != NULL) {
+				if (strcasecmp(dom_string_data(v), "lazy") == 0)
+					complete = false;
+				dom_string_unref(v);
+			}
+			if (name != NULL)
+				dom_string_unref(name);
+		}
+	}
+	arr = JS_NewArray(ctx);
+	set_index(ctx, arr, 0, w);
+	set_index(ctx, arr, 1, h);
+	JS_SetPropertyUint32(ctx, arr, 2, JS_NewBool(ctx, complete));
+	return arr;
+}
+
 /** Which of the names offsetParent cares about an element has: 1 body,
  * 2 html, 3 td, th or table, 0 another. */
 static int offset_kind(struct dom_node *n)
@@ -23958,6 +24039,9 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaPopover", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaBox",
 			  JS_NewCFunction(ctx, win_vita_box, "__vitaBox", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaImageState",
+			  JS_NewCFunction(ctx, win_vita_image_state,
+					  "__vitaImageState", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaOffset",
 			  JS_NewCFunction(ctx, win_vita_offset,
 					  "__vitaOffset", 1));

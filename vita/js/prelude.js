@@ -122,6 +122,17 @@ var NUMERIC_SIZE=' CANVAS IMG VIDEO ';
  var numeric=(a==='width'||a==='height');
  Object.defineProperty(P,a,{configurable:true,get:function(){
   if(numeric&&NUMERIC_SIZE.indexOf(' '+this.tagName+' ')>=0){
+   /* an image being rendered gives its drawn content size, as the
+      HTML standard has it, else the attribute, else its picture's own
+      (VitaSurf); the attribute alone had read 0 for an image sized
+      by CSS */
+   if(this.tagName==='IMG'){
+    var ib=NV.__vitaBox(this);
+    if(ib)return Math.max(0,ib[4+(a==='width'?0:1)]-
+     (a==='width'?(ib[13]||0)+(ib[15]||0):(ib[14]||0)+(ib[16]||0)));
+    var iv=this.getAttribute(a);
+    if(iv!==null&&iv!==''){var ii=parseInt(iv,10);return isNaN(ii)?0:ii;}
+    var st=NV.__vitaImageState(this);return st?st[a==='width'?0:1]:0;}
    var nv=this.getAttribute(a);
    if(nv===null||nv==='')return this.tagName==='CANVAS'?(a==='width'?300:150):0;
    var nn=parseInt(nv,10);return isNaN(nn)?0:nn;}
@@ -5582,10 +5593,14 @@ P.reset=function(){
  * dimensions, which is what lazy-loading code branches on; one that has
  * laid out reports its box.
  */
+/* the picture's own size and whether it is in, from the image itself
+   (VitaSurf): they had been the box's laid out size */
 Object.defineProperty(P,'complete',{configurable:true,get:function(){
- return this.tagName!=='IMG'||!!NV.__vitaBox(this);}});
+ if(this.tagName!=='IMG')return true;
+ var s=NV.__vitaImageState(this);return s?s[2]:true;}});
 ['naturalWidth','naturalHeight'].forEach(function(k,n){Object.defineProperty(P,k,{configurable:true,
- get:function(){var b=NV.__vitaBox(this);return b?b[2+n]:0;}});});
+ get:function(){if(this.tagName!=='IMG')return 0;
+  var s=NV.__vitaImageState(this);return s?s[n]:0;}});});
 /* the image srcset, sizes and a <picture> chose (VitaSurf); a media
    element, or a node of another document, keeps its src */
 Object.defineProperty(P,'currentSrc',{configurable:true,get:function(){

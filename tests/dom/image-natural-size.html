@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- An image's naturalWidth and naturalHeight are the picture's own size
+     and complete says whether it is in, as the HTML standard has them
+     (VitaSurf): they had been the box's laid out size, so a 400 by 600
+     cover drawn in a square read as square, and Audiobookshelf put no
+     backdrop behind it. Expected: every line PASS, each answer Chrome's. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<img id=a src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACgAAAA8CAYAAAAUufjgAAAAV0lEQVR4nO3OMREAIAAAIeMYx9i20hTeOzCwM/aa52ejDggK1gFBwTogKFgHBAXrgKBgHRAUrAOCgnVAULAOCArWAUHBOiAoWAcEBeuAoGAdEBSsA4KvXRMdD9xxZB/eAAAAAElFTkSuQmCC" style="width:20px;height:20px">
+<img id=b style="width:30px;height:30px">
+<img id=c src="data:image/png;base64,AAAA" style="width:30px;height:30px">
+<script>
+function t(label, got, want) { console.log('image-natural-size: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var a = document.getElementById('a');
+var loads = 0;
+a.addEventListener('load', function () { loads++; t('natural size at its load event', a.naturalWidth + 'x' + a.naturalHeight, '40x60'); });
+addEventListener('load', function () {
+  setTimeout(function () {
+    t('natural width, not the drawn width', a.naturalWidth, 40);
+    t('natural height, not the drawn height', a.naturalHeight, 60);
+    t('the drawn size is the box', a.width + 'x' + a.height, '20x20');
+    t('complete once in', a.complete, true);
+    var b = document.getElementById('b'), c = document.getElementById('c');
+    t('no address: complete', b.complete, true);
+    t('no address: no size', b.naturalWidth + 'x' + b.naturalHeight, '0x0');
+    t('broken: complete', c.complete, true);
+    t('broken: no size', c.naturalWidth + 'x' + c.naturalHeight, '0x0');
+    t('load heard once', loads, 1);
+  }, 300);
+});
+</script></body></html>
