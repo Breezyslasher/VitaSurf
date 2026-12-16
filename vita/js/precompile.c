@@ -135,6 +135,9 @@ static unsigned int st_deep_no_room, st_deep_inner;
  */
 #define RATE_MIN_BYTES (64u * 1024)
 static uint32_t rate_worker, rate_local;
+#ifndef __vita__
+static int pc_delay_ms;	/* VITASURF_PRECOMPILE_DELAY_MS, the harness's */
+#endif
 
 static void rate_note(uint32_t *rate, size_t len, uint32_t ms)
 {
@@ -731,6 +734,16 @@ static void *worker_main(void *argp)
 			next->worker = w->index + 1;
 		}
 		pc_unlock();
+#ifndef __vita__
+		/* the harness's compile threads made as slow as the Vita's
+		 * against its network, for the tests of the page waiting */
+		if (next != NULL && pc_delay_ms > 0) {
+			int n;
+
+			for (n = 0; n < pc_delay_ms; n++)
+				pc_nap();
+		}
+#endif
 		if (next != NULL)
 			worker_compile(w, next);
 		else if (w->deep_list != NULL)
@@ -869,6 +882,10 @@ void precompile_offer(const char *url, const uint8_t *data, size_t len)
 		return;
 	if (getenv("VITASURF_NO_PRECOMPILE") != NULL)
 		return;
+#ifndef __vita__
+	if (getenv("VITASURF_PRECOMPILE_DELAY_MS") != NULL)
+		pc_delay_ms = atoi(getenv("VITASURF_PRECOMPILE_DELAY_MS"));
+#endif
 	if (!worker_start())
 		return;
 	if (!heap_has_room(len)) {
@@ -946,6 +963,33 @@ static struct pc_job *job_find(const char *url, size_t len, uint64_t hash)
 			return j;
 	}
 	return NULL;
+}
+
+/*
+ * Whether a compile thread is compiling the script url of len bytes now
+ * (VitaSurf): the page waits for it from its scheduler, drawing, taking
+ * input and converting what else has come, where precompile_take would
+ * hold the page's thread until it is done or compile it a second time
+ * there. Matched by address and length alone, as it is asked every few
+ * milliseconds; precompile_take checks the text's hash.
+ */
+bool precompile_busy(const char *url, size_t len)
+{
+	struct pc_job *j;
+	bool busy = false;
+
+	if (!pc_started || url == NULL || len < PC_MIN_BYTES)
+		return false;
+	pc_lock();
+	for (j = pc_jobs; j != NULL; j = j->next) {
+		if (j->len == len && j->state == PC_RUNNING &&
+		    strcmp(j->url, url) == 0) {
+			busy = true;
+			break;
+		}
+	}
+	pc_unlock();
+	return busy;
 }
 
 JSValue precompile_take(JSContext *ctx, const char *url, size_t len,

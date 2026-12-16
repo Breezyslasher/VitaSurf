@@ -52,20 +52,26 @@ struct memblock {
 	SceUID uid;
 	void *base;
 	uint32_t size;
+	bool cdram;	/* video memory, or main memory if not */
 };
 
-static bool block_alloc(struct memblock *b, uint32_t size, const char *what)
+static bool block_alloc_in(struct memblock *b, uint32_t size,
+			   const char *what, bool main_first)
 {
-	/* CDRAM first, which needs 256 KB granules; then main memory,
-	 * physically contiguous, in 1 MB granules */
-	b->size = ALIGN(size, 256u * 1024);
-	b->uid = sceKernelAllocMemBlock(what, SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW,
-					b->size, NULL);
-	if (b->uid < 0) {
-		b->size = ALIGN(size, 1024u * 1024);
-		b->uid = sceKernelAllocMemBlock(what,
+	int k;
+
+	/* CDRAM needs 256 KB granules, main memory, physically
+	 * contiguous, 1 MB ones */
+	b->uid = -1;
+	for (k = 0; k < 2 && b->uid < 0; k++) {
+		bool cdram = (k == 0) != main_first;
+
+		b->size = ALIGN(size, cdram ? 256u * 1024 : 1024u * 1024);
+		b->uid = sceKernelAllocMemBlock(what, cdram ?
+				SCE_KERNEL_MEMBLOCK_TYPE_USER_CDRAM_RW :
 				SCE_KERNEL_MEMBLOCK_TYPE_USER_MAIN_PHYCONT_NC_RW,
 				b->size, NULL);
+		b->cdram = cdram;
 	}
 	if (b->uid < 0) {
 		vita_log("media: no %u KB for the %s (0x%08x)",
@@ -232,11 +238,19 @@ struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
 	q.numOfRefFrames = (uint32_t)refs;
 	memset(&di, 0, sizeof(di));
 	ret = sceAvcdecQueryDecoderMemSize(SCE_VIDEODEC_TYPE_HW_AVCDEC, &q, &di);
+	/*
+	 * The decoder's working memory, its input and its picture in main
+	 * memory,
+	 * physically contiguous: given CDRAM, sceAvcdecCreateDecoder
+	 * refused it as SCE_AVCDEC_ERROR_INVALID_POINTER (0x80620009),
+	 * every YouTube video in build 965's log (VitaSurf).
+	 */
 	if (ret < 0 ||
-	    !block_alloc(&v->frame_mem, di.frameMemSize, "video decoder") ||
-	    !block_alloc(&v->es, ES_SIZE, "video input") ||
-	    !block_alloc(&v->pic, (uint32_t)(v->pitch * v->h * 4),
-			 "video picture")) {
+	    !block_alloc_in(&v->frame_mem, di.frameMemSize, "video decoder",
+			    true) ||
+	    !block_alloc_in(&v->es, ES_SIZE, "video input", true) ||
+	    !block_alloc_in(&v->pic, (uint32_t)(v->pitch * v->h * 4),
+			    "video picture", true)) {
 		vita_log("media: video decoder memory (0x%08x, %u KB)",
 			 (unsigned int)ret, (unsigned int)(di.frameMemSize / 1024));
 		snprintf(why, why_len, "no memory for the video decoder");
@@ -248,8 +262,10 @@ struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
 	ret = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &v->ctrl, &q);
 	if (ret < 0) {
 		vita_log("media: the video decoder would not open for %dx%d, "
-			 "%d reference frames (0x%08x)", v->w, v->h, refs,
-			 (unsigned int)ret);
+			 "%d reference frames (0x%08x), its %u KB in %s",
+			 v->w, v->h, refs, (unsigned int)ret,
+			 (unsigned int)(v->frame_mem.size / 1024),
+			 v->frame_mem.cdram ? "CDRAM" : "main memory");
 		snprintf(why, why_len, "the video decoder would not open");
 		v->ctrl.handle = 0;
 		backend_vdec_close(v);

@@ -48,6 +48,10 @@ JSValue precompile_take(JSContext *ctx, const char *url, size_t len,
 			uint64_t hash, struct precompile_took *took,
 			bool module);
 
+/* a compile thread is compiling the script url of len bytes now, so the
+   page may wait for it from its scheduler rather than in precompile_take */
+bool precompile_busy(const char *url, size_t len);
+
 /* a classic script of len bytes compiled here in ms, for the rate
    precompile_take weighs waiting against */
 void precompile_note_local(size_t len, unsigned int ms);

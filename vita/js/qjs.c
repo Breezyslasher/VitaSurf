@@ -21916,9 +21916,12 @@ static JSValue win_vita_mse_append(JSContext *ctx, JSValueConst this_val,
 	if (b == NULL || argc < 3) {
 		return JS_NULL;
 	}
-	data = JS_GetArrayBuffer(ctx, &len, argv[2]);
-	if (data == NULL) {
-		JS_FreeValue(ctx, JS_GetException(ctx));
+	/* a view is asked for its buffer without an ArrayBuffer's read
+	   throwing first, which the log reported as an error for every
+	   segment YouTube appends (VitaSurf) */
+	data = JS_IsArrayBuffer(argv[2]) ?
+		JS_GetArrayBuffer(ctx, &len, argv[2]) : NULL;
+	if (data == NULL && JS_GetTypedArrayType(argv[2]) >= 0) {
 		ab = JS_GetTypedArrayBuffer(ctx, argv[2], &off, &len, &bpe);
 		if (JS_IsException(ab)) {
 			JS_FreeValue(ctx, JS_GetException(ctx));
@@ -28779,6 +28782,14 @@ static JSValue heap_script_keep(jsthread *thread, const char *url,
 	h->tmpl = fn;
 	heap->script_bytes += len;
 	return run;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+bool js_script_compiling(jsthread *thread, size_t txtlen, const char *name)
+{
+	if (thread == NULL || thread->closed || name == NULL)
+		return false;
+	return precompile_busy(name, txtlen);
 }
 
 /* exported interface documented in js.h (VitaSurf) */

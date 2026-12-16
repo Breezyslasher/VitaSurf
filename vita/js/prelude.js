@@ -8610,6 +8610,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(s.ms.__m.state==='closed')throw stateErr("Failed to execute "+
    "'appendBuffer' on 'SourceBuffer': The MediaSource's readyState is closed.");
   reopen(s.ms);
+  if(data instanceof DataView)
+   data=new Uint8Array(data.buffer,data.byteOffset,data.byteLength);
   var r=NV.__vitaMseAppend(s.ms.__m.id,s.h,data)||[1,''];
   if(r[0]===2)throw new DOMException("Failed to execute 'appendBuffer' on "+
    "'SourceBuffer': The SourceBuffer is full, and cannot free space to "+

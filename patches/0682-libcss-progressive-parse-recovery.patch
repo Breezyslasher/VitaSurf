@@ -1,0 +1,533 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 211ebb6..0c232ff 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -585,6 +585,23 @@ css_error css_set_root_hints(const char *element,
+  */
+ uint32_t css_root_hints_signature(void);
+ 
++/**
++ * Parse a sheet's source as it comes (VitaSurf).
++ *
++ * Once the sheet has had data appended more than once, each run of whole
++ * top-level rules of 64 KB or more is handed to the parser as it arrives,
++ * where all of it waited for css_stylesheet_data_done. A sheet whose text
++ * comes at once, an inline one, is parsed at data_done as before.
++ */
++css_error css_stylesheet_set_progressive(css_stylesheet *sheet, bool on);
++
++/**
++ * How much of a sheet's source was parsed as it came, in bytes, and in
++ * how many pieces (VitaSurf).
++ */
++css_error css_stylesheet_progress(const css_stylesheet *sheet,
++		size_t *fed, uint32_t *pieces);
++
+ /**
+  * The root hints this sheet's parse depended on (VitaSurf).
+  *
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index 7f8a182..d14c105 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -121,6 +121,13 @@ static size_t nest_step(const char *s, size_t n, size_t i)
+ 			if (s[j] == c) {
+ 				return j + 1;
+ 			}
++			/* an unescaped newline ends a string, as CSS Syntax
++			 * has it (a bad string), so a quote left open does not
++			 * run on to the next one and take the sheet's
++			 * structure with it (VitaSurf) */
++			if (s[j] == '\n' || s[j] == '\r' || s[j] == '\f') {
++				return j;
++			}
+ 			j++;
+ 		}
+ 		return n;
+@@ -489,6 +496,26 @@ static bool at_rule_holds_decls(const char *pre, size_t pren)
+ }
+ 
+ /** Trim whitespace from both ends of a prelude. */
++/*
++ * A declaration written out again with its ';' (VitaSurf). The newline
++ * that ended a bad string, trimmed off with the white space after it,
++ * is kept, or the string would run on through the ';' and the rules
++ * after it.
++ */
++static void put_decl(nbuf *b, const char *d, size_t dn, const char *end)
++{
++	nbuf_append(b, d, dn);
++	for (; d + dn < end; dn++) {
++		char c = d[dn];
++
++		if (c == '\n' || c == '\r' || c == '\f') {
++			nbuf_lit(b, "\n");
++			break;
++		}
++	}
++	nbuf_lit(b, ";");
++}
++
+ static void trim(const char **p, size_t *n)
+ {
+ 	nest_skip_leading(p, n);
+@@ -591,6 +618,14 @@ static void flatten_block(nscan *sc, const char *par, size_t parn,
+ 
+ 		if (c == '}') {
+ 			sc->i++;
++			/*
++			 * At the top a '}' closes nothing: as CSS Syntax has
++			 * it, it is part of the next rule's prelude, which the
++			 * parser then refuses, where ending here dropped the
++			 * rest of the sheet (VitaSurf).
++			 */
++			if (depth == 0)
++				continue;
+ 			break;
+ 		}
+ 
+@@ -605,8 +640,8 @@ static void flatten_block(nscan *sc, const char *par, size_t parn,
+ 					nbuf_append(&kids, d, dn);
+ 					nbuf_lit(&kids, ";");
+ 				} else {
+-					nbuf_append(&decls, d, dn);
+-					nbuf_lit(&decls, ";");
++					put_decl(&decls, d, dn,
++						 sc->s + sc->i);
+ 				}
+ 			}
+ 			sc->i++;
+@@ -634,10 +669,11 @@ static void flatten_block(nscan *sc, const char *par, size_t parn,
+ 		size_t dn = (sc->i > 0 && sc->s[sc->i - 1] == '}') ?
+ 				(sc->i - 1 - start) : (sc->i - start);
+ 
++		const char *e = d + dn;
++
+ 		trim(&d, &dn);
+ 		if (dn > 0 && d[0] != '@') {
+-			nbuf_append(&decls, d, dn);
+-			nbuf_lit(&decls, ";");
++			put_decl(&decls, d, dn, e);
+ 		}
+ 	}
+ 
+@@ -1090,7 +1126,9 @@ css_error css__rewrite_selectors(const char *src, size_t len,
+ 			continue;
+ 		}
+ 		if (c == '"' || c == '\'') {
+-			for (i++; i < len && src[i] != c; i++)
++			/* to its quote, or a newline, which ends it */
++			for (i++; i < len && src[i] != c && src[i] != '\n' &&
++					src[i] != '\r' && src[i] != '\f'; i++)
+ 				if (src[i] == '\\')
+ 					i++;
+ 			i++;
+@@ -1323,7 +1361,9 @@ css_error css__rewrite_scope(const char *src, size_t len,
+ 		if (c == '"' || c == '\'') {
+ 			char q = c;
+ 
+-			for (i++; i < len && src[i] != q; i++)
++			/* to its quote, or a newline, which ends it */
++			for (i++; i < len && src[i] != q && src[i] != '\n' &&
++					src[i] != '\r' && src[i] != '\f'; i++)
+ 				if (src[i] == '\\')
+ 					i++;
+ 			i++;
+diff --git a/src/parse/parse.c b/src/parse/parse.c
+index 9a75b44..c9396f6 100644
+--- a/src/parse/parse.c
++++ b/src/parse/parse.c
+@@ -2351,7 +2351,7 @@ css_error parseMalformedDeclaration(css_parser *parser)
+ 
+ css_error parseMalformedSelector(css_parser *parser)
+ {
+-	enum { Initial = 0, Go = 1 };
++	enum { Initial = 0, Go = 1, WS = 2 };
+ 	parser_state *state = parserutils_stack_get_current(parser->states);
+ 	const css_token *token;
+ 	css_error error;
+@@ -2431,6 +2431,17 @@ css_error parseMalformedSelector(css_parser *parser)
+ 					parser->open_items) == NULL)
+ 				break;
+ 		}
++
++		/*
++		 * The rule is over (VitaSurf): if its trailing white
++		 * space runs to the end of a chunk, the parse resumes
++		 * here, not in the loop above, which took the next
++		 * rule for more of this one and dropped it.
++		 */
++		state->substate = WS;
++		/* Fall through */
++	case WS:
++		break;
+ 	}
+ 
+ 	/* Consume any trailing whitespace after the ruleset */
+@@ -2446,7 +2457,7 @@ css_error parseMalformedSelector(css_parser *parser)
+ 
+ css_error parseMalformedAtRule(css_parser *parser)
+ {
+-	enum { Initial = 0, Go = 1 };
++	enum { Initial = 0, Go = 1, WS = 2 };
+ 	parser_state *state = parserutils_stack_get_current(parser->states);
+ 	const css_token *token = NULL;
+ 	css_error error;
+@@ -2539,6 +2550,17 @@ css_error parseMalformedAtRule(css_parser *parser)
+ 					parser->open_items) == NULL)
+ 				break;
+ 		}
++
++		/*
++		 * The rule is over (VitaSurf): if its trailing white
++		 * space runs to the end of a chunk, the parse resumes
++		 * here, not in the loop above, which took the next
++		 * rule for more of this one and dropped it.
++		 */
++		state->substate = WS;
++		/* Fall through */
++	case WS:
++		break;
+ 	}
+ 
+ 	/* Consume any trailing whitespace after the at-rule */
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 01af766..a2fb781 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -368,6 +368,196 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+  * \param len	 Length, in bytes, of data to append
+  * \return CSS_OK on success, appropriate error otherwise
+  */
++/*
++ * Hand source to the parser, rewriting nested rules, @scope and the
++ * selector forms the parser does not take first (VitaSurf). The source
++ * is the caller's and is left as it was.
++ */
++static css_error stylesheet_feed(css_stylesheet *sheet, const char *src,
++		size_t len)
++{
++	css_error error;
++	char *flat = NULL;
++	size_t flat_len = 0;
++	char *scoped = NULL;
++	size_t scoped_len = 0;
++	char *sel = NULL;
++	size_t sel_len = 0;
++
++	/* the @position-try rules, which the client reads */
++	css__note_position_try(src, len);
++
++	/* @scope first, into nesting the next pass flattens */
++	error = css__rewrite_scope(src, len, &scoped, &scoped_len);
++	if (error != CSS_OK)
++		return error;
++	if (scoped != NULL) {
++		src = scoped;
++		len = scoped_len;
++	}
++
++	error = css__flatten_nesting(src, len, &flat, &flat_len);
++	if (error != CSS_OK) {
++		free(scoped);
++		return error;
++	}
++	if (flat != NULL) {
++		src = flat;
++		len = flat_len;
++	}
++
++	/* and the selector forms the parser does not take */
++	error = css__rewrite_selectors(src, len, &sel, &sel_len);
++	if (error != CSS_OK) {
++		free(flat);
++		free(scoped);
++		return error;
++	}
++	if (sel != NULL) {
++		src = sel;
++		len = sel_len;
++	}
++
++	error = css__parser_parse_chunk(sheet->parser,
++			(const uint8_t *) src, len);
++
++	free(sel);
++	free(flat);
++	free(scoped);
++
++	/*
++	 * The parser answers a chunk with CSS_NEEDDATA to say it wants
++	 * more, which is what append_data used to hand back to the caller.
++	 */
++	if (error == CSS_NEEDDATA)
++		error = CSS_OK;
++	return error;
++}
++
++/* the least run of whole top-level rules handed over as it comes */
++#define PROG_MIN (64u * 1024)
++
++/*
++ * Scan what has come since the last piece for where top-level rules end
++ * (VitaSurf): a '}' that closes a block at the top, outside comments,
++ * strings and brackets. Escapes are stepped over; a piece that ends in
++ * the middle of one, or of a comment's opening or close, is scanned
++ * again from there with the next.
++ */
++static void stylesheet_scan(css_stylesheet *sheet)
++{
++	const char *s = sheet->src;
++	size_t n = sheet->src_len;
++	size_t i = sheet->prog_pos;
++	int depth = sheet->prog_depth, paren = sheet->prog_paren;
++	uint8_t mode = sheet->prog_mode;
++
++	while (i < n) {
++		char c = s[i];
++
++		if (mode == 1) {
++			/* a comment: to its close */
++			const char *e = memchr(s + i, '*', n - i);
++
++			if (e == NULL) {
++				i = n;
++				break;
++			}
++			i = (size_t) (e - s);
++			if (i + 1 >= n)
++				break;
++			if (s[i + 1] == '/') {
++				mode = 0;
++				i += 2;
++			} else {
++				i++;
++			}
++			continue;
++		}
++		if (mode == 2 || mode == 3) {
++			char q = (mode == 2) ? '"' : '\'';
++
++			if (c == '\\') {
++				if (i + 1 >= n)
++					break;
++				i += 2;
++				continue;
++			}
++			if (c == q || c == '\n')
++				mode = 0;
++			i++;
++			continue;
++		}
++		switch (c) {
++		case '/':
++			if (i + 1 >= n)
++				goto out;
++			if (s[i + 1] == '*') {
++				mode = 1;
++				i += 2;
++				continue;
++			}
++			break;
++		case '\\':
++			if (i + 1 >= n)
++				goto out;
++			i += 2;
++			continue;
++		case '"':
++			mode = 2;
++			break;
++		case '\'':
++			mode = 3;
++			break;
++		case '(':
++			paren++;
++			break;
++		case ')':
++			if (paren > 0)
++				paren--;
++			break;
++		case '{':
++			if (paren == 0)
++				depth++;
++			break;
++		case '}':
++			if (paren == 0 && depth > 0 && --depth == 0)
++				sheet->prog_cut = i + 1;
++			break;
++		default:
++			break;
++		}
++		i++;
++	}
++out:
++	sheet->prog_pos = i;
++	sheet->prog_depth = depth;
++	sheet->prog_paren = paren;
++	sheet->prog_mode = mode;
++}
++
++/* exported interface documented in libcss/stylesheet.h */
++css_error css_stylesheet_set_progressive(css_stylesheet *sheet, bool on)
++{
++	if (sheet == NULL)
++		return CSS_BADPARM;
++	sheet->progressive = on;
++	return CSS_OK;
++}
++
++/* exported interface documented in libcss/stylesheet.h */
++css_error css_stylesheet_progress(const css_stylesheet *sheet,
++		size_t *fed, uint32_t *pieces)
++{
++	if (sheet == NULL)
++		return CSS_BADPARM;
++	if (fed != NULL)
++		*fed = sheet->prog_fed;
++	if (pieces != NULL)
++		*pieces = sheet->prog_pieces;
++	return CSS_OK;
++}
++
+ css_error css_stylesheet_append_data(css_stylesheet *sheet,
+ 		const uint8_t *data, size_t len)
+ {
+@@ -394,6 +584,28 @@ css_error css_stylesheet_append_data(css_stylesheet *sheet,
+ 	}
+ 	memcpy(sheet->src + sheet->src_len, data, len);
+ 	sheet->src_len += len;
++	sheet->appends++;
++
++	/* the whole top-level rules that have come, parsed now (VitaSurf) */
++	if (sheet->progressive && sheet->appends >= 2) {
++		css_error error;
++		size_t cut;
++
++		stylesheet_scan(sheet);
++		cut = sheet->prog_cut;
++		if (cut >= PROG_MIN) {
++			error = stylesheet_feed(sheet, sheet->src, cut);
++			if (error != CSS_OK)
++				return error;
++			memmove(sheet->src, sheet->src + cut,
++					sheet->src_len - cut);
++			sheet->src_len -= cut;
++			sheet->prog_pos -= cut;
++			sheet->prog_cut = 0;
++			sheet->prog_fed += cut;
++			sheet->prog_pieces++;
++		}
++	}
+ 
+ 	return CSS_OK;
+ }
+@@ -420,74 +632,20 @@ css_error css_stylesheet_data_done(css_stylesheet *sheet)
+ 	/*
+ 	 * Hand the collected source to the parser, rewriting nested rules
+ 	 * into ordinary ones first if there are any (VitaSurf). A sheet
+-	 * with none is given to the parser exactly as it arrived.
++	 * with none is given to the parser exactly as it arrived; one
++	 * parsed as it came has only its last part left.
+ 	 */
+ 	if (sheet->src != NULL) {
+-		char *flat = NULL;
+-		size_t flat_len = 0;
+-		char *scoped = NULL;
+-		size_t scoped_len = 0;
+-
+-		/* the @position-try rules, which the client reads */
+-		css__note_position_try(sheet->src, sheet->src_len);
+-
+-		/* @scope first, into nesting the next pass flattens */
+-		error = css__rewrite_scope(sheet->src, sheet->src_len,
+-					   &scoped, &scoped_len);
+-		if (error != CSS_OK) {
+-			return error;
+-		}
+-		if (scoped != NULL) {
+-			free(sheet->src);
+-			sheet->src = scoped;
+-			sheet->src_len = scoped_len;
+-			sheet->src_alloc = scoped_len;
+-		}
+-
+-		error = css__flatten_nesting(sheet->src, sheet->src_len,
+-					     &flat, &flat_len);
+-		if (error != CSS_OK) {
+-			return error;
+-		}
++		error = (sheet->src_len > 0) ?
++			stylesheet_feed(sheet, sheet->src, sheet->src_len) :
++			CSS_OK;
+ 
+-		/* and the selector forms the parser does not take */
+-		{
+-			char *sel = NULL;
+-			size_t sel_len = 0;
+-
+-			error = css__rewrite_selectors(
+-					flat ? flat : sheet->src,
+-					flat ? flat_len : sheet->src_len,
+-					&sel, &sel_len);
+-			if (error != CSS_OK) {
+-				free(flat);
+-				return error;
+-			}
+-			if (sel != NULL) {
+-				free(flat);
+-				flat = sel;
+-				flat_len = sel_len;
+-			}
+-		}
+-
+-		error = css__parser_parse_chunk(sheet->parser,
+-				(const uint8_t *)(flat ? flat : sheet->src),
+-				flat ? flat_len : sheet->src_len);
+-
+-		free(flat);
+ 		free(sheet->src);
+ 		sheet->src = NULL;
+ 		sheet->src_len = sheet->src_alloc = 0;
+ 
+-		/*
+-		 * The parser answers a chunk with CSS_NEEDDATA to say it
+-		 * wants more, which is what append_data used to hand back
+-		 * to the caller. There is no more; completing it below is
+-		 * what says so.
+-		 */
+-		if (error != CSS_OK && error != CSS_NEEDDATA) {
++		if (error != CSS_OK)
+ 			return error;
+-		}
+ 	}
+ 
+ 	error = css__parser_completed(sheet->parser);
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 68cd468..dbdc486 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -404,6 +404,24 @@ struct css_stylesheet {
+ 	char *src;
+ 	size_t src_len;
+ 	size_t src_alloc;
++	/**
++	 * Parsing the source as it comes (VitaSurf), once asked to and
++	 * once it has come in more than one piece: each run of whole
++	 * top-level rules of PROG_MIN bytes or more is rewritten and
++	 * handed to the parser at once, rather than all of it at
++	 * data_done. prog_pos is how far the source has been scanned for
++	 * where top-level rules end, prog_cut the last such end found,
++	 * and the scanner's state is kept between pieces.
++	 */
++	bool progressive;
++	uint32_t appends;
++	size_t prog_pos;
++	size_t prog_cut;
++	int prog_depth;
++	int prog_paren;
++	uint8_t prog_mode;
++	size_t prog_fed;
++	uint32_t prog_pieces;
+ 	void *parser_frontend;			/**< Frontend parser */
+ 	lwc_string **propstrings;		/**< Property strings, for parser */
+ 
