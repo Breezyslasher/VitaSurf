@@ -30,6 +30,17 @@ old order and this one both had 24 HTTP/1.1 and 48 HTTP/2 requests in
 flight at most and took about 2.1 s; what it does on the Vita, where a
 transfer holds its slot for seconds while script runs, is for its log,
 whose "net: a fetch to ... waited" lines say what held the slots.
+
+https://h2.test:8443/?busy=3000 asks for the same images, the HTTP/2
+ones from h2i.test (the same server under another name), and then runs
+a script for three seconds. h2i.test is not yet known to answer over
+HTTP/2 when the images are asked for, so five of them go out (six on
+the Vita) and the rest queue. Their first answer comes 400 ms in, while
+the script still runs; the pump inside it notes the host as one that
+multiplexes from the headers curl holds, and the queued images go out
+there and then (fetch_curl_note_mux_held in curl.c, VitaSurf), where
+they had waited for the script to end: the log had "net: a fetch to
+h2i.test waited 3... ms for a slot" for each of them, and now has none.
 """
 import asyncio, os, ssl, subprocess, sys
 
@@ -45,11 +56,16 @@ GIF = (b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!'
        b'\x00\x02\x02D\x01\x00;')
 
 
-def page():
-    imgs = ['https://h2.test:%d/i/%d' % (PORT, i) for i in range(H2N)]
+def page(busy=0):
+    # a busy page's HTTP/2 images come from a name not yet seen to
+    # answer over HTTP/2, as the page's own host already has
+    h2host = 'h2i.test' if busy else 'h2.test'
+    imgs = ['https://%s:%d/i/%d' % (h2host, PORT, i) for i in range(H2N)]
     for h in H1HOSTS:
         imgs += ['https://%s:%d/i/%d' % (h, PORT + 1, i)
                  for i in range(H1N)]
+    spin = ('var e = Date.now() + %d; while (Date.now() < e) {}'
+            ' console.log("h2-slots: busy done");' % busy) if busy else ''
     return ('<!DOCTYPE html><meta charset="utf-8"><title>h2 slots</title>'
             '<body><script>var t0 = performance.now(), left = %d, bad = 0;'
             'function one(ok) { if (!ok) bad++; if (--left) return;'
@@ -61,16 +77,19 @@ def page():
             ' i.onload = function () { one(true); };'
             ' i.onerror = function () { one(false); };'
             ' i.src = u; document.body.appendChild(i); });'
+            '%s'
             'setTimeout(function () { console.log("h2-slots: " + left +'
             ' " still waiting after 10 s"); }, 10000);</script>'
-            % (len(imgs), len(imgs), repr(imgs).replace("'", '"'))).encode()
+            % (len(imgs), len(imgs), repr(imgs).replace("'", '"'),
+               spin)).encode()
 
 
 def make_cert():
     os.makedirs(DIR, exist_ok=True)
     cert, key = os.path.join(DIR, 'cert.pem'), os.path.join(DIR, 'key.pem')
     if not os.path.exists(cert):
-        san = ','.join('DNS:' + h for h in ['h2.test'] + H1HOSTS)
+        san = ','.join('DNS:' + h for h in ['h2.test', 'h2i.test'] +
+                       H1HOSTS)
         subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048',
                         '-nodes', '-keyout', key, '-out', cert, '-days',
                         '2', '-subj', '/CN=localhost', '-addext',
@@ -91,7 +110,9 @@ async def h2_conn(reader, writer):
             await asyncio.sleep(DELAY)
             body, ctype = GIF, 'image/gif'
         else:
-            body, ctype = page(), 'text/html'
+            busy = path.split('busy=')[1] if 'busy=' in path else '0'
+            body, ctype = page(int(busy) if busy.isdigit() else 0), \
+                'text/html'
         conn.send_headers(sid, [(':status', '200'),
                                 ('content-type', ctype),
                                 ('content-length', str(len(body)))])
