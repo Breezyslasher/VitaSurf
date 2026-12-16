@@ -11364,8 +11364,17 @@ rebuild:
 	 * one throws away work still arriving and holds up everything the
 	 * user is waiting for.
 	 */
-	if (htmlc->base.status != CONTENT_STATUS_DONE ||
-	    htmlc->base.active > 0) {
+	/* a geometry read wants the layout its changes make now, as a
+	 * browser lays out for it, once the page has its boxes (VitaSurf):
+	 * one made while an image or an API call was still out read the
+	 * last layout, and Audiobookshelf's log view, scrolling its list
+	 * to the end as it fills, read the empty list's height and stayed
+	 * at the top; the read's budget and the rebuild cap still hold */
+	if ((htmlc->base.status != CONTENT_STATUS_DONE ||
+	     htmlc->base.active > 0) &&
+	    !(thread->flushing &&
+	      (htmlc->base.status == CONTENT_STATUS_READY ||
+	       htmlc->base.status == CONTENT_STATUS_DONE))) {
 		/* a fetch that never ends would hold the rebuild off for
 		 * good, and the page would look blank with nothing said */
 		if (++thread->relayout_waits == 20) {
@@ -23031,6 +23040,33 @@ static JSValue win_vita_image_state(JSContext *ctx, JSValueConst this_val,
 				dom_string_unref(v);
 			}
 			dom_string_unref(name);
+		}
+		/* with a box and no picture yet, it is still coming while
+		 * its fetch is (VitaSurf): NetSurf gives the box its picture
+		 * only once that has arrived, and an image still loading
+		 * read as complete */
+		if (has && box != NULL && thread->htmlc != NULL) {
+			struct content_html_object *o;
+
+			for (o = thread->htmlc->object_list; o != NULL;
+			     o = o->next) {
+				content_status ost;
+
+				if (o->box != box || o->background ||
+				    o->mask || o->content == NULL)
+					continue;
+				/* a handle a failed fetch let go of is NULL;
+				 * one with no content yet is still waiting
+				 * for its answer */
+				ost = hlcache_handle_get_content(o->content) ==
+					NULL ? CONTENT_STATUS_LOADING :
+					content_get_status(o->content);
+				if (ost != CONTENT_STATUS_ERROR &&
+				    ost != CONTENT_STATUS_READY &&
+				    ost != CONTENT_STATUS_DONE)
+					complete = false;
+				break;
+			}
 		}
 		/* with a box and no picture, it failed, or it is a lazy
 		 * image not yet asked for */

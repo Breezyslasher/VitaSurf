@@ -1,0 +1,192 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 794f934..ff02169 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -669,6 +669,33 @@ static void fetch_curl_finalise(lwc_string *scheme)
+ 		fetch_curl_net_stop();
+ 		curl_easy_cleanup(fetch_blank_curl);
+ 
++#if LIBCURL_VERSION_NUM >= 0x080400
++		/* transfers the network thread had not let go of when it
++		 * stopped belong to fetches freed by now, as a window closed
++		 * with a fetch out frees it: taken out without their progress
++		 * callback, which curl_multi_cleanup otherwise calls with
++		 * that fetch (VitaSurf) */
++		{
++			CURL **left = curl_multi_get_handles(fetch_curl_multi);
++
++			if (left != NULL) {
++				int i;
++
++				for (i = 0; left[i] != NULL; i++) {
++					curl_easy_setopt(left[i],
++							 CURLOPT_NOPROGRESS,
++							 1L);
++					curl_easy_setopt(left[i],
++							 CURLOPT_XFERINFOFUNCTION,
++							 NULL);
++					curl_multi_remove_handle(
++						fetch_curl_multi, left[i]);
++				}
++				curl_free(left);
++			}
++		}
++#endif
++
+ 		codem = curl_multi_cleanup(fetch_curl_multi);
+ 		if (codem != CURLM_OK)
+ 			NSLOG(netsurf, INFO,
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 358a3f7..a006341 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1955,7 +1955,7 @@ struct svg_buf {
+ 	 * stroke="currentColor" attribute anywhere inside (VitaSurf):
+ 	 * libsvgtiny does not know the keyword and painted it black. */
+ 	bool have_current;
+-	char current[8];
++	char current[40];
+ 	/* for the stylesheet's stroke lengths in em or calc() (VitaSurf) */
+ 	const css_unit_ctx *unit_len_ctx;
+ };
+@@ -2144,7 +2144,7 @@ static void svg_serialise_close(struct svg_buf *b, dom_node *node);
+  */
+ static bool svg_paint_value(uint8_t type, css_color colour,
+ 			    const css_computed_style *style,
+-			    char out[8])
++			    char out[40])
+ {
+ 	css_color current = 0;
+ 
+@@ -2171,10 +2171,19 @@ static bool svg_paint_value(uint8_t type, css_color colour,
+ 		return true;
+ 	}
+ 
+-	snprintf(out, 8, "#%02x%02x%02x",
+-		 (unsigned)((colour >> 16) & 0xff),
+-		 (unsigned)((colour >> 8) & 0xff),
+-		 (unsigned)(colour & 0xff));
++	if ((colour >> 24) == 0xff) {
++		snprintf(out, 40, "#%02x%02x%02x",
++			 (unsigned)((colour >> 16) & 0xff),
++			 (unsigned)((colour >> 8) & 0xff),
++			 (unsigned)(colour & 0xff));
++	} else {
++		/* with its alpha, which libsvgtiny now reads (VitaSurf) */
++		snprintf(out, 40, "rgba(%u,%u,%u,%.3f)",
++			 (unsigned)((colour >> 16) & 0xff),
++			 (unsigned)((colour >> 8) & 0xff),
++			 (unsigned)(colour & 0xff),
++			 (colour >> 24) / 255.0);
++	}
+ 
+ 	return true;
+ }
+@@ -2265,7 +2274,7 @@ static void svg_paint_attributes(struct svg_buf *b,
+ 				 bool *wrote_stroke_width)
+ {
+ 	css_color colour = 0;
+-	char value[8];
++	char value[40];
+ 	uint8_t type;
+ 
+ 	*wrote_fill = false;
+@@ -2906,10 +2915,23 @@ box_svg(dom_node *n,
+ 			css_color current = 0;
+ 
+ 			css_computed_color(box->style, &current);
+-			snprintf(buf.current, sizeof(buf.current), "#%02x%02x%02x",
+-				 (unsigned)(current >> 16) & 0xff,
+-				 (unsigned)(current >> 8) & 0xff,
+-				 (unsigned)current & 0xff);
++			if (((current >> 24) & 0xff) == 0xff) {
++				snprintf(buf.current, sizeof(buf.current),
++					 "#%02x%02x%02x",
++					 (unsigned)(current >> 16) & 0xff,
++					 (unsigned)(current >> 8) & 0xff,
++					 (unsigned)current & 0xff);
++			} else {
++				/* with its alpha, which libsvgtiny now
++				 * reads (VitaSurf): a dot in 20% white
++				 * drew solid white */
++				snprintf(buf.current, sizeof(buf.current),
++					 "rgba(%u,%u,%u,%.3f)",
++					 (unsigned)(current >> 16) & 0xff,
++					 (unsigned)(current >> 8) & 0xff,
++					 (unsigned)current & 0xff,
++					 ((current >> 24) & 0xff) / 255.0);
++			}
+ 			buf.have_current = true;
+ 		}
+ 
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index d413874..2a4e123 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -491,6 +491,26 @@ static void svg_reformat(struct content *c, int width, int height)
+  * Redraw a CONTENT_SVG.
+  */
+ 
++/**
++ * A colour with a shape's opacity, 0 to 1 (VitaSurf). NetSurf keeps a
++ * colour's alpha inverted in its top byte, 0 being opaque, which the
++ * framebuffer's path plotter draws with.
++ */
++static colour svg_with_alpha(colour c, float opacity)
++{
++	int a;
++
++	if (!(opacity < 1.0f))
++		return c & 0x00ffffff;
++	a = (int)(opacity * 255.0f + 0.5f);
++	/* 254 would be black's 0x01000000, NetSurf's NS_TRANSPARENT */
++	if (a >= 254)
++		return c & 0x00ffffff;
++	if (a < 1)
++		a = 1;
++	return (c & 0x00ffffff) | ((colour)(255 - a) << 24);
++}
++
+ static bool
+ svg_redraw_internal(svg_content *svg,
+ 		    int x,
+@@ -556,13 +576,16 @@ svg_redraw_internal(svg_content *svg,
+ 	for (i = 0; i != diagram->shape_count; i++) {
+ 		if (diagram->shape[i].path) {
+ 			/* stroke style */
+-			if (diagram->shape[i].stroke == svgtiny_TRANSPARENT) {
++			if (diagram->shape[i].stroke == svgtiny_TRANSPARENT ||
++			    !(diagram->shape[i].stroke_opacity > 0.002f)) {
+ 				pstyle.stroke_type = PLOT_OP_TYPE_NONE;
+ 				pstyle.stroke_colour = NS_TRANSPARENT;
+ 			} else {
+ 				pstyle.stroke_type = PLOT_OP_TYPE_SOLID;
+-				pstyle.stroke_colour = mask ? mask_colour :
+-					BGR(diagram->shape[i].stroke);
++				pstyle.stroke_colour = svg_with_alpha(mask ?
++					mask_colour :
++					BGR(diagram->shape[i].stroke),
++					diagram->shape[i].stroke_opacity);
+ 			}
+ 			/* the width as drawn, fractions and all, which a
+ 			 * frontend that strokes smoothly can use
+@@ -572,13 +595,16 @@ svg_redraw_internal(svg_content *svg,
+ 				 PLOT_STYLE_SCALE + 0.5f);
+ 
+ 			/* fill style */
+-			if (diagram->shape[i].fill == svgtiny_TRANSPARENT) {
++			if (diagram->shape[i].fill == svgtiny_TRANSPARENT ||
++			    !(diagram->shape[i].fill_opacity > 0.002f)) {
+ 				pstyle.fill_type = PLOT_OP_TYPE_NONE;
+ 				pstyle.fill_colour = NS_TRANSPARENT;
+ 			} else {
+ 				pstyle.fill_type = PLOT_OP_TYPE_SOLID;
+-				pstyle.fill_colour = mask ? mask_colour :
+-					BGR(diagram->shape[i].fill);
++				pstyle.fill_colour = svg_with_alpha(mask ?
++					mask_colour :
++					BGR(diagram->shape[i].fill),
++					diagram->shape[i].fill_opacity);
+ 			}
+ 
+ 			/* draw the path */
