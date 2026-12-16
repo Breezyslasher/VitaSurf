@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- line-height: normal is the font's own (VitaSurf): its ascent,
+     descent and line gap, each rounded to the pixel and added, as
+     Blink has them, where every normal line had been 1.3 em and the
+     default sheet gave the body 1.33. Set in DejaVu Sans; run by
+     line-height-normal-test.sh, which gives the harness that font.
+     Expected: every line PASS, the heights Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font-family: "DejaVu Sans"; } p { margin: 0; }
+</style></head><body>
+<p id=a style="font-size:16px">Line</p>
+<p id=b style="font-size:24px">Line</p>
+<p id=c style="font-size:13px">Line<br>two</p>
+<div id=d style="font-size:16px;line-height:2"><span>x</span></div>
+<p id=e style="font-size:16px"><input value=x style="font:inherit"></p>
+<script>
+function t(label, got, want) { console.log('line-height-normal: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+window.addEventListener('load', function () {
+  function h(id) { return document.getElementById(id).getBoundingClientRect().height; }
+  t('16px', h('a'), 19);
+  t('24px', h('b'), 28);
+  t('two lines of 13px', h('c'), 30);
+  t('a number still wins', h('d'), 32);
+  t('the body has no line-height of its own', getComputedStyle(document.body).lineHeight, 'normal');
+});
+</script></body></html>
