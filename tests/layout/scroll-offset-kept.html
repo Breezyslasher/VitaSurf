@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- A scroll box keeps its scroll offset when it or its content changes
+     size, held to how far it can now scroll, as browsers keep scrollTop
+     (VitaSurf): NetSurf scaled the offset by the change in that distance,
+     so a box made shorter jumped down its content (Audiobookshelf's book
+     page went from 300 to 433 when its player bar opened), and a change of
+     size alone is no scroll. Expected: every line PASS, each answer
+     Chrome's. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<div id=w style="height:400px"><div id=b style="height:100%;overflow-y:auto"><div id=c style="height:3000px">x</div></div></div>
+<script>
+function t(label, got, want) { console.log('scroll-offset-kept: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var w = document.getElementById('w'), b = document.getElementById('b'), c = document.getElementById('c'), events = 0;
+b.addEventListener('scroll', function () { events++; });
+function step(f, then) { f(); setTimeout(then, 300); }
+setTimeout(function () {
+  step(function () { b.scrollTop = 300; }, function () {
+    events = 0;
+    step(function () { w.style.height = '235px'; }, function () {
+      t('the box made shorter keeps it', b.scrollTop, 300);
+      step(function () { w.style.height = '500px'; }, function () {
+        t('the box made taller keeps it', b.scrollTop, 300);
+        step(function () { c.style.height = '6000px'; }, function () {
+          t('more content keeps it', b.scrollTop, 300);
+          t('no scroll event for a change of size', events, 0);
+          step(function () { c.style.height = '600px'; }, function () {
+            t('too little content holds it to the end', b.scrollTop, 100);
+            t('and that is a scroll', events, 1);
+            step(function () { c.style.height = '3000px'; }, function () {
+              t('it stays there when the content grows back', b.scrollTop, 100);
+            });
+          });
+        });
+      });
+    });
+  });
+}, 300);
+</script></body></html>

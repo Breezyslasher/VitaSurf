@@ -1,0 +1,153 @@
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 13e08ef..a45c6b9 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -337,6 +337,7 @@ box_handle_scrollbars(struct content *c,
+ 			}
+ 			data->c = c;
+ 			data->box = box;
++			data->last_offset = 0;
+ 			res = scrollbar_create(false,
+ 					       visible_height,
+ 					       full_height,
+@@ -362,6 +363,7 @@ box_handle_scrollbars(struct content *c,
+ 			}
+ 			data->c = c;
+ 			data->box = box;
++			data->last_offset = 0;
+ 			res = scrollbar_create(true,
+ 					       visible_width - (right && !box_scrollbars_hidden(box) ?
+ 				 SCROLLBAR_WIDTH : 0),
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index be2c4af..f7ba778 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -75,6 +75,7 @@
+ #include "netsurf/url_db.h"
+ #include "html/box_construct.h"
+ #include "html/box_inspect.h"
++#include "html/box_manipulate.h"
+ #include "html/form_internal.h"
+ #include "html/imagemap.h"
+ #include "html/layout.h"
+@@ -2372,6 +2373,35 @@ static bool html_containers_measure_in(html_content *c, struct box *root)
+  * Reformat a CONTENT_HTML to a new width.
+  */
+ 
++/**
++ * Give every box that has scrollbars its new extents once layout has sized
++ * it (VitaSurf), which holds its offset to how far it can now scroll, as
++ * a browser does at layout. Only the redraw had, so a script reading
++ * scrollTop after the content got shorter read where it had been. Whether
++ * a box has scrollbars at all is still the redraw's to decide.
++ */
++static void html_scrollbars_settle(html_content *htmlc, struct box *top)
++{
++	struct box *b = top;
++
++	while (b != NULL) {
++		if (b->scroll_x != NULL || b->scroll_y != NULL) {
++			box_handle_scrollbars(&htmlc->base, b,
++					b->scroll_x != NULL,
++					b->scroll_y != NULL);
++		}
++		if (b->children != NULL) {
++			b = b->children;
++			continue;
++		}
++		while (b != NULL && b != top && b->next == NULL)
++			b = b->parent;
++		if (b == NULL || b == top)
++			break;
++		b = b->next;
++	}
++}
++
+ static void html_reformat(struct content *c, int width, int height)
+ {
+ 	html_content *htmlc = (html_content *) c;
+@@ -2435,6 +2465,8 @@ static void html_reformat(struct content *c, int width, int height)
+ 	htmlc->reflowing = false;
+ 	htmlc->had_initial_layout = true;
+ 
++	html_scrollbars_settle(htmlc, layout);
++
+ 	/* what size each container came out, for @container (VitaSurf) */
+ 	html_containers_measure(htmlc);
+ 
+@@ -4588,6 +4620,7 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 	ok = layout_absolute_again(c, box);
+ 	c->reflowing = false;
+ 	if (ok) {
++		html_scrollbars_settle(c, box);
+ 		/* the page's extent, as html_reformat() measures it */
+ 		base->width = layout->x + layout->padding[LEFT] +
+ 			layout->width + layout->padding[RIGHT] +
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 54ae4f6..0058e07 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2577,6 +2577,14 @@ void html_overflow_scroll_callback(void *client_data,
+ 
+ 	switch(scrollbar_data->msg) {
+ 	case SCROLLBAR_MSG_MOVED:
++		/* its element hears a scroll event when it moved, not when
++		 * only its extents changed; a layout holding it to a shorter
++		 * content moves it too, and only queues the event (VitaSurf) */
++		if (scrollbar_data->scroll_offset != data->last_offset) {
++			data->last_offset = scrollbar_data->scroll_offset;
++			if (html->jsthread != NULL && box->node != NULL)
++				js_box_scrolled(html->jsthread, box->node);
++		}
+ 
+ 		if (html->reflowing == true) {
+ 			/* Can't redraw during layout, and it will
+@@ -2586,9 +2594,6 @@ void html_overflow_scroll_callback(void *client_data,
+ 
+ 		html__redraw_a_box(html, box);
+ 
+-		/* its element hears a scroll event (VitaSurf) */
+-		if (html->jsthread != NULL && box->node != NULL)
+-			js_box_scrolled(html->jsthread, box->node);
+ 
+ 		/* a box placed against an anchor in what scrolled goes
+ 		 * with it (VitaSurf) */
+diff --git a/content/handlers/html/interaction.h b/content/handlers/html/interaction.h
+index f92e3ad..3ad995f 100644
+--- a/content/handlers/html/interaction.h
++++ b/content/handlers/html/interaction.h
+@@ -32,6 +32,7 @@
+ struct html_scrollbar_data {
+ 	struct content *c;
+ 	struct box *box;
++	int last_offset; /**< where its element last heard it was (VitaSurf) */
+ };
+ 
+ /**
+diff --git a/desktop/scrollbar.c b/desktop/scrollbar.c
+index 35daef1..6fe910f 100644
+--- a/desktop/scrollbar.c
++++ b/desktop/scrollbar.c
+@@ -665,11 +665,18 @@ void scrollbar_set_extents(struct scrollbar *s, int length,
+ 		s->full_size = s->visible_size;
+ 	}
+ 
+-	/* Update scroll offset (scaled in proportion with change in excess) */
+-	if (cur_excess <= 0) {
++	/* The offset stays where it is, held to how far the content can
++	 * now scroll, as a browser keeps scrollTop (VitaSurf). It had been
++	 * scaled by the change in that distance, so a scroll box made
++	 * shorter jumped down its content: Audiobookshelf's book page
++	 * moved from 300 to 433 when the player bar took 165 pixels of
++	 * it. And it read the arguments, -1 for those left as they were. */
++	(void) cur_excess;
++	if (s->offset > s->full_size - s->visible_size) {
++		s->offset = s->full_size - s->visible_size;
++	}
++	if (s->offset < 0) {
+ 		s->offset = 0;
+-	} else {
+-		s->offset = (full_size - visible_size) * s->offset / cur_excess;
+ 	}
+ 
+ 	well_length = s->length - 2 * SCROLLBAR_WIDTH;
