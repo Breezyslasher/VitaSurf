@@ -79,6 +79,7 @@ enum item {
 	ITEM_ZOOM_OUT,
 	ITEM_ZOOM_RESET,
 	ITEM_PHONE_LAYOUT,
+	ITEM_MOBILE_SITES,
 	ITEM_JAVASCRIPT,
 	ITEM_IMAGES,
 	ITEM_DARK_MODE,
@@ -1014,6 +1015,24 @@ static void activate(enum item item)
 			 nsoption_int(device_scale) != 100 ? "on" : "off");
 		update_labels();
 		break;
+	case ITEM_MOBILE_SITES:
+		/*
+		 * Whether requests and navigator.userAgent carry Chrome for
+		 * Android's user agent in place of this browser's own
+		 * (useragent.c), so that sites choosing their mobile site
+		 * from a list of phone browsers, as YouTube does, serve it.
+		 * Off by default: the user chooses to be taken for another
+		 * browser. Every fetch from now on carries it; a page has it
+		 * once loaded again.
+		 */
+		nsoption_set_bool(request_mobile_sites,
+				  !nsoption_bool(request_mobile_sites));
+		save_choices();
+		vita_log("menu: mobile sites %s",
+			 nsoption_bool(request_mobile_sites) ?
+			 "on, sending a phone browser's user agent" : "off");
+		update_labels();
+		break;
 	case ITEM_DARK_MODE:
 		/*
 		 * What prefers-color-scheme answers, to the stylesheets
@@ -1155,6 +1174,10 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_PHONE_LAYOUT:
 		snprintf(buf, len, "Phone layouts: %s (new pages)",
 			 nsoption_int(device_scale) != 100 ? "on" : "off");
+		break;
+	case ITEM_MOBILE_SITES:
+		snprintf(buf, len, "Ask for mobile sites: %s (reload)",
+			 nsoption_bool(request_mobile_sites) ? "on" : "off");
 		break;
 	case ITEM_DARK_MODE:
 		snprintf(buf, len, "Dark mode: %s (new pages)",

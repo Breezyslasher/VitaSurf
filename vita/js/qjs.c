@@ -10356,13 +10356,22 @@ static JSValue nav_get_user_agent(JSContext *ctx, JSValueConst this_val)
 	return JS_NewString(ctx, user_agent_string());
 }
 
+/* the platform the user agent names: Chrome for Android's while the
+ * request_mobile_sites option sends its string (VitaSurf) */
+static JSValue nav_get_platform(JSContext *ctx, JSValueConst this_val)
+{
+	(void)this_val;
+	return JS_NewString(ctx, nsoption_bool(request_mobile_sites) ?
+			    "Linux armv8l" : "PlayStation Vita");
+}
+
 static const JSCFunctionListEntry navigator_proto[] = {
 	JS_CGETSET_DEF("userAgent", nav_get_user_agent, NULL),
 	/* configurable, so vita/js/singletons.js can move them to
 	   Navigator.prototype, where a browser has them */
 	JS_PROP_STRING_DEF("appName", "Netscape", JS_PROP_CONFIGURABLE),
 	JS_PROP_STRING_DEF("appCodeName", "Mozilla", JS_PROP_CONFIGURABLE),
-	JS_PROP_STRING_DEF("platform", "PlayStation Vita", JS_PROP_CONFIGURABLE),
+	JS_CGETSET_DEF("platform", nav_get_platform, NULL),
 	JS_PROP_STRING_DEF("product", "Gecko", JS_PROP_CONFIGURABLE),
 };
 
