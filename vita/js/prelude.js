@@ -34,6 +34,15 @@ function shadowProp(o,k,v){
  Object.defineProperty(o,k,{configurable:true,writable:true,enumerable:true,value:v});
  return v;}
 function isOwnState(v){return typeof v==='function'||(v!==null&&typeof v==='object');}
+/* That stands only where the property is still the shared one's: one
+   nodes.js has placed on its interface (a script's src, an input's
+   value), or a global attribute, is the element's own, and WebIDL makes
+   the object a string, as a TrustedScriptURL is made its URL (VitaSurf;
+   youtube.com sets every script's src so, and the script it loads next
+   was given no src and never fetched) */
+function ownStateFor(p,v){
+ return isOwnState(v)&&Object.prototype.hasOwnProperty.call(P,p)&&
+  GLOBAL_ATTRS.indexOf(' '+p+' ')<0;}
 /*
  * The other half of the same problem. A reflected property belongs to
  * the elements the specification gives it to, and a custom element is
@@ -136,7 +145,7 @@ var NUMERIC_SIZE=' CANVAS IMG VIDEO ';
    var nv=this.getAttribute(a);
    if(nv===null||nv==='')return this.tagName==='CANVAS'?(a==='width'?300:150):0;
    var nn=parseInt(nv,10);return isNaN(nn)?0:nn;}
-  if(!reflectsOn(this,a))return undefined;var v=this.getAttribute(attr);return v===null?'':v;},set:function(v){if(isOwnState(v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(attr,String(v));}});});
+  if(!reflectsOn(this,a))return undefined;var v=this.getAttribute(attr);return v===null?'':v;},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(attr,String(v));}});});
 /* The URL-valued attributes reflect as resolved absolute URLs, not as
  * written. getAttribute still gives what the document said. Code tests
  * these against a scheme -- webpack decides its public path by matching
@@ -148,8 +157,8 @@ var NUMERIC_SIZE=' CANVAS IMG VIDEO ';
   var v=this.getAttribute(a);
   if(v===null||v==='')return '';
   return resolveURL(v);
- },set:function(v){if(isOwnState(v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(a,String(v));}});});
-['disabled','checked','hidden','readOnly','selected','multiple','required'].forEach(function(a){var attr=a.toLowerCase();Object.defineProperty(P,a,{configurable:true,get:function(){if(!reflectsOn(this,a))return undefined;return this.hasAttribute(attr);},set:function(v){if(isOwnState(v)||!reflectsOn(this,a))return shadowProp(this,a,v);if(v)this.setAttribute(attr,'');else this.removeAttribute(attr);}});});
+ },set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(a,String(v));}});});
+['disabled','checked','hidden','readOnly','selected','multiple','required'].forEach(function(a){var attr=a.toLowerCase();Object.defineProperty(P,a,{configurable:true,get:function(){if(!reflectsOn(this,a))return undefined;return this.hasAttribute(attr);},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);if(v)this.setAttribute(attr,'');else this.removeAttribute(attr);}});});
 /* Layout geometry. NV.__vitaBox(node) (qjs.c) returns the element's laid-out
    box as [x,y,width,height,clientWidth,clientHeight,clientLeft,clientTop,
    scrollWidth,scrollHeight,scrollLeft,scrollTop] in CSS px, document
@@ -3710,12 +3719,18 @@ function ceInDoc(n){
  if(ceConn&&n.nodeType!==undefined)return ceConn(n);
  var r=D.documentElement;while(n){if(n===r)return true;n=n.parentNode;}return false;}
 
-/* The definition an element would upgrade to, or null. */
+/* The definition an element would upgrade to, or null: an autonomous
+   one for its own name, or for a built-in element with an is, one that
+   extends that element (VitaSurf). An autonomous definition had been
+   taken for <template is="dom-if">, which Polymer then turns into a
+   <dom-if> around the template, so the template became a dom-if, with no
+   content, and youtube.com's app stopped there. */
 function ceDefOf(el){
  if(!el||el.nodeType!==1)return null;
- var t=el.tagName;if(!t)return null;t=t.toLowerCase();
- if(t.indexOf('-')<0){var is=el.getAttribute('is');if(!is)return null;t=String(is).toLowerCase();}
- return CE[t]||null;
+ var t=el.tagName,d;if(!t)return null;t=t.toLowerCase();
+ if(t.indexOf('-')<0){var is=el.getAttribute('is');if(!is)return null;
+  d=CE[String(is).toLowerCase()];return d&&d.ext===t?d:null;}
+ d=CE[t];return d&&!d.ext?d:null;
 }
 
 function ceSet(el,k,v){Object.defineProperty(el,k,{value:v,writable:true,enumerable:false,configurable:true});}
@@ -3753,8 +3768,23 @@ function ceUpgrade(el,inDoc){
 }
 
 /* Upgrade and connect every custom element in a subtree just inserted. */
+/* Whether a node is in a template's content, whose node document the
+   HTML standard makes an inert one with no custom element registry, so
+   that nothing there is upgraded until it is imported or connected
+   (VitaSurf). Polymer reads its bindings from the attributes of its
+   template's elements and then takes them away; upgraded in the content,
+   each element had heard [[data.items]] as its attribute's value. */
+var ceImporting=0;
+function ceInert(n){
+ var r=n,p;
+ while(r&&(p=r.parentNode)){
+  /* a template's children here are its content until content is read */
+  if(p.tagName==='TEMPLATE'&&p.nodeType===1)return true;
+  r=p;}
+ return !!(r&&r.__tplContent);}
 function ceConnectTree(n,inDoc,skipSelf){
  if(!n)return;
+ if(!inDoc&&ceInert(n))return;
  /* Only an element with a hyphen in its name or an is attribute can be
     a custom element, and C finds those without the walk wrapping every
     node of the subtree (VitaSurf). A callback that moves the tree about
@@ -3767,6 +3797,7 @@ function ceConnectTree(n,inDoc,skipSelf){
    if(domGen()!==g){
     for(up=e;up&&up!==n;up=treeUp(up));
     if(!up)continue;}
+   if(ceInert(e))continue;
    if(!e.__ceState)ceUpgrade(e,inDoc);
    else if(e.__ceState===2&&!e.__ceConn&&inDoc){ceSet(e,'__ceConn',true);ceCall(e,'connectedCallback');}}
   return;}
@@ -3774,6 +3805,7 @@ function ceConnectTree(n,inDoc,skipSelf){
   if(!n.__ceState)ceUpgrade(n,inDoc);
   else if(n.__ceState===2&&!n.__ceConn&&inDoc){ceSet(n,'__ceConn',true);ceCall(n,'connectedCallback');}
  }
+ if(n.tagName==='TEMPLATE')return;
  var c=n.childNodes;if(!c)return;
  for(var i=0;i<c.length;i++)ceConnectTree(c[i],inDoc,false);
 }
@@ -4666,6 +4698,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){return c
      * lookup came back undefined. */
     var f=(this.ownerDocument||D).createDocumentFragment(),
      c=this.childNodes.slice(),i;
+    Object.defineProperty(f,'__tplContent',{value:true});
     for(i=0;i<c.length;i++)f.appendChild(c[i]);
     Object.defineProperty(this,'__content',
      {configurable:true,writable:true,value:f});
@@ -4684,6 +4717,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){return c
      Object.prototype.hasOwnProperty.call(this,'__content')){
    var f=(c.ownerDocument||D).createDocumentFragment(),
     src=this.__content.childNodes,i;
+   Object.defineProperty(f,'__tplContent',{value:true});
    for(i=0;i<src.length;i++)f.appendChild(src[i].cloneNode(true));
    Object.defineProperty(c,'__content',
     {configurable:true,writable:true,value:f});
@@ -4692,7 +4726,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){return c
    * the specification has it, so a property set on it before it is
    * inserted (Lit binds its template's values that way) reaches the
    * class's accessor. It is connected later, when it is inserted. */
-  if(CEn&&c)ceConnectTree(c,false,false);
+  if(CEn&&c&&(ceImporting||!ceInert(this)))ceConnectTree(c,false,false);
   return c;};
 })();
 /* A shadow root is the one kind of fragment an element holds. Only those
@@ -4727,25 +4761,25 @@ function each(list,f){list.forEach(function(e){var p=typeof e==='string'?e:e[0];
 function reflectString(list){each(list,function(p,a){defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
   var v=this.getAttribute(a);return v===null?'':v;},
- set:function(v){if(isOwnState(v)||!reflectsOn(this,p))return shadowProp(this,p,v);
+ set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
   this.setAttribute(a,String(v));}});});}
 function reflectBool(list){each(list,function(p,a){defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
   return this.hasAttribute(a);},
- set:function(v){if(isOwnState(v)||!reflectsOn(this,p))return shadowProp(this,p,v);
+ set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
   if(v)this.setAttribute(a,'');else this.removeAttribute(a);}});});}
 /* [property, attribute, default] */
 function reflectLong(list){list.forEach(function(e){var p=e[0],a=e[1],d=e[2];defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
   var v=this.getAttribute(a);if(v===null||v==='')return d;v=parseInt(v,10);return isNaN(v)?d:v;},
- set:function(v){if(isOwnState(v)||!reflectsOn(this,p))return shadowProp(this,p,v);
+ set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
   this.setAttribute(a,String(parseInt(v,10)||0));}});});}
 /* [property, attribute, keywords, default]. An absent or unrecognised
  * value reports the default, which is what the keyword tables say. */
 function reflectEnum(list){list.forEach(function(e){var p=e[0],a=e[1],k=e[2],d=e[3];defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
   var v=this.getAttribute(a);if(v===null)return d;v=String(v).toLowerCase();return k.indexOf(v)>=0?v:d;},
- set:function(v){if(isOwnState(v)||!reflectsOn(this,p))return shadowProp(this,p,v);
+ set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
   this.setAttribute(a,String(v));}});});}
 
 reflectString(['accessKey','autocapitalize','autocorrect','nonce','popover','slot',
@@ -7607,12 +7641,19 @@ function adoptInto(doc,n){
  if(!f||!f.appendChild)return n;
  try{f.appendChild(n);f.removeChild(n);}catch(e){}
  return n;}
+/* a copy made for the page's document is upgraded, from a template's
+   content too */
+function importCopy(n,deep,into){
+ if(!n||!n.cloneNode)return null;
+ if(into!==D)return n.cloneNode(!!deep);
+ ceImporting++;
+ try{return n.cloneNode(!!deep);}finally{ceImporting--;}}
 P.importNode=function(n,deep){
- var c=n&&n.cloneNode?n.cloneNode(!!deep):null;
+ var c=importCopy(n,deep,this);
  return isDoc(this)?adoptInto(this,c):c;};
 P.adoptNode=function(n){return isDoc(this)?adoptInto(this,n):n;};
 D.importNode=function(n,deep){
- return adoptInto(D,n&&n.cloneNode?n.cloneNode(!!deep):n);};
+ return adoptInto(D,n&&n.cloneNode?importCopy(n,deep,D):n);};
 D.adoptNode=function(n){return adoptInto(D,n);};
 /* A copy of a document: one of its kind, with copies of its children
    when deep. There was no cloneNode on the page's document, and a parsed
@@ -10438,7 +10479,7 @@ Object.defineProperty(P,'tabIndex',{configurable:true,
   if(this.isContentEditable)return 0;
   return -1;},
  set:function(v){
-  if(isOwnState(v))return shadowProp(this,'tabIndex',v);
+  if(ownStateFor('tabIndex',v))return shadowProp(this,'tabIndex',v);
   this.setAttribute('tabindex',String(parseInt(v,10)||0));}});
 
 /* --- the defaults a control reports ------------------------------------
@@ -10466,7 +10507,7 @@ Object.defineProperty(P,'tabIndex',{configurable:true,
  var d=Object.getOwnPropertyDescriptor(P,'value');
  Object.defineProperty(P,'value',{configurable:true,get:d.get,
   set:function(v){
-   if(!isOwnState(v)&&(this.tagName==='INPUT'||this.tagName==='TEXTAREA')&&
+   if(!ownStateFor('value',v)&&(this.tagName==='INPUT'||this.tagName==='TEXTAREA')&&
       !Object.prototype.hasOwnProperty.call(this,'__defaultValue')){
     Object.defineProperty(this,'__defaultValue',{configurable:true,
      writable:true,value:this.tagName==='TEXTAREA'?

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Custom elements and templates</title></head>
+<body>
+<!--
+ Which elements a custom element definition upgrades, as the HTML
+ standard has it and Chrome gives it: an autonomous definition only for
+ its own name, never for <template is="...">; a customized built-in for
+ its element with is; nothing in a template's content until it is
+ imported or connected. And a reflected URL attribute takes an object as
+ its string, a TrustedScriptURL as its URL. Chrome gives each line below
+ as PASS, then "done".
+-->
+<pre id="out"></pre>
+<template id="t"><x-a v="1"></x-a><div><template><x-a></x-a></template></div></template>
+<template id="u"><template is="x-b"><i></i></template></template>
+<script>
+var out=[];
+function check(name,ok,extra){out.push((ok?'PASS ':'FAIL ')+name+(ok?'':' '+(extra||'')));}
+var made=0,attrs=[];
+customElements.define('x-a',class extends HTMLElement{
+ static get observedAttributes(){return ['v'];}
+ constructor(){super();made++;}
+ attributeChangedCallback(n,o,v){attrs.push(v);}});
+customElements.define('x-b',class extends HTMLElement{});
+customElements.define('x-c',class extends HTMLTemplateElement{},{extends:'template'});
+var A=customElements.get('x-a'),t=document.getElementById('t');
+check('nothing in a template\'s content is upgraded by define',made===0&&!(t.content.firstChild instanceof A));
+check('nor in a copy of the content',!(t.content.cloneNode(true).firstChild instanceof A));
+var im=document.importNode(t.content,true);
+check('an imported copy is upgraded',im.firstChild instanceof A&&attrs.join()==='1');
+check('a nested template keeps its content when imported',im.querySelector('template').content.childNodes.length===1);
+check('and when its template is cloned',t.cloneNode(true).content.querySelector('template').content.childNodes.length===1);
+var tt=document.createElement('template');tt.innerHTML='<x-a v="[[b]]"></x-a>';
+check('a template filled by innerHTML is not upgraded',!(tt.content.firstChild instanceof A)&&attrs.join()==='1');
+tt.content.firstChild.removeAttribute('v');
+check('and its import is, as it is then',document.importNode(tt.content,true).firstChild instanceof A&&attrs.join()==='1');
+var d=document.createElement('div');d.innerHTML='<x-a></x-a>';
+check('innerHTML on a detached element upgrades',d.firstChild instanceof A);
+document.body.appendChild(d);
+check('still upgraded once connected',d.firstChild instanceof A);
+var ub=document.getElementById('u').content.firstChild;
+check('an autonomous definition does not take template is=',!(ub instanceof customElements.get('x-b'))&&
+ ub instanceof HTMLTemplateElement&&typeof ub.content==='object');
+var tb=document.createElement('template');tb.setAttribute('is','x-b');document.body.appendChild(tb);
+check('nor one in the document',!(tb instanceof customElements.get('x-b'))&&typeof tb.content==='object');
+check('a customized built-in takes its element',document.createElement('template',{is:'x-c'}) instanceof customElements.get('x-c'));
+var e=document.createElement('x-a');
+check('a detached element made by createElement is upgraded',e instanceof A&&e.cloneNode(true) instanceof A);
+var p=trustedTypes.createPolicy('t',{createScriptURL:function(u){return u;}});
+var s=document.createElement('script');s.src=p.createScriptURL('/a.js');
+check('a script\'s src takes a TrustedScriptURL',typeof s.src==='string'&&s.getAttribute('src')==='/a.js'&&/\/a\.js$/.test(s.src));
+var i=document.createElement('img');i.src={toString:function(){return '/b.png';}};
+check('an image\'s src takes an object as its string',i.getAttribute('src')==='/b.png');
+var a=document.createElement('a');a.title={toString:function(){return 'tip';}};
+check('a global attribute takes an object as its string',a.getAttribute('title')==='tip');
+var x=document.createElement('x-y');var o={};x.src=o;
+check('an element without the attribute keeps the object',x.src===o&&!x.hasAttribute('src'));
+out.push('done');
+document.getElementById('out').textContent=out.join('\n');
+out.forEach(function(l){console.log('custom-element-templates: '+l);});
+</script>
+</body></html>

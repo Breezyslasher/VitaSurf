@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!--
+  A link whose text wraps over several lines is given other addresses,
+  in place, again and again (VitaSurf). Layout splits a text box at each
+  line, and its copies share the box's hold on the address; giving each
+  copy its own release of the old one freed it while boxes still held it,
+  and youtube.com's search results crashed. Run it under valgrind: no
+  error, and every line PASS.
+-->
+<html><head><meta charset="utf-8"><title>Wrapped link address change</title>
+<style>
+body { margin: 0; font: 16px sans-serif; }
+#w { width: 120px; }
+</style></head>
+<body>
+<div id="w"><a id="l" href="#a0">The Deepest Gold Mine's Air Heats Itself on the Way Down #engineering #mponeng #goldmine #physics</a></div>
+<pre id="out"></pre>
+<script>
+var out = [], n = 0, l = document.getElementById('l');
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function step() {
+  n++;
+  l.setAttribute('href', '#a' + n);
+  /* a layout between changes, so each finds the text split again */
+  void l.getBoundingClientRect().height;
+  if (n < 12) { setTimeout(step, 20); return; }
+  ok('the link wraps', l.getClientRects().length > 1 || l.getBoundingClientRect().height > 40, true);
+  ok('the last address is kept', l.getAttribute('href'), '#a12');
+  ok('and reflected', /#a12$/.test(l.href), true);
+  l.parentNode.removeChild(l);
+  ok('the link goes', document.getElementById('l'), null);
+  document.getElementById('out').textContent = out.join('\n');
+  out.forEach(function (s) { console.log('link-href-wrapped: ' + s); });
+  console.log('link-href-wrapped: done');
+}
+addEventListener('load', function () { setTimeout(step, 50); });
+</script>
+</body></html>
