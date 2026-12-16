@@ -97,6 +97,7 @@
 #include "content/handlers/html/object.h"
 #include "content/handlers/html/box_construct.h"
 #include "content/handlers/html/box_inspect.h"
+#include "content/handlers/html/layout.h"
 #include "content/handlers/html/box_manipulate.h"
 #include "content/handlers/html/css.h"
 #include "content/handlers/html/frame_doc.h"
@@ -22628,8 +22629,18 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	}
 	cw = box->padding[LEFT] + box->width + box->padding[RIGHT];
 	ch = box->padding[TOP] + box->height + box->padding[BOTTOM];
-	sw = box->descendant_x1 > cw ? box->descendant_x1 : cw;
-	sh = box->descendant_y1 > ch ? box->descendant_y1 : ch;
+	/* a fixed box below it is no part of its scrolling area
+	 * (VitaSurf) */
+	{
+		int ex1 = box->descendant_x1, ey1 = box->descendant_y1;
+
+		if (thread->htmlc != NULL) {
+			layout_scroll_extent(&thread->htmlc->unit_len_ctx, box,
+					     &ex1, &ey1);
+		}
+		sw = ex1 > cw ? ex1 : cw;
+		sh = ey1 > ch ? ey1 : ch;
+	}
 	arr = JS_NewArray(ctx);
 	if (box->type == BOX_INLINE && box->inline_end != NULL) {
 		int ix, iy, iw, ih;
@@ -22849,6 +22860,18 @@ static JSValue win_vita_scroll_to(JSContext *ctx, JSValueConst this_val,
 	scale = browser_window_get_scale(thread->win);
 	if (scale <= 0.0f) {
 		scale = 1.0f;
+	}
+	/* no further than the page's scrolling area reaches, as CSSOM
+	 * View clamps it, whatever the frontend does (VitaSurf) */
+	if (thread->htmlc != NULL && layout_current(thread)) {
+		int vw = 0, vh = 0;
+		double mx, my;
+
+		guit->window->get_dimensions(gw, &vw, &vh);
+		mx = thread->htmlc->base.width - vw / scale;
+		my = thread->htmlc->base.height - vh / scale;
+		if (x > mx) x = mx > 0 ? mx : 0;
+		if (y > my) y = my > 0 ? my : 0;
 	}
 	r.x0 = r.x1 = (int)(x * scale);
 	r.y0 = r.y1 = (int)(y * scale);

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- A position: fixed box stays where it is on the screen as the page
+     scrolls, so what overflows it is no room to scroll to: Chrome's page
+     does not grow for a fixed side rail taller than the window, or for a
+     fixed box reaching past its right side, though what is in it may be
+     clipped. NetSurf counted fixed boxes in the page's size, and a side
+     rail of seven links on a short screen gave the page scroll bars both
+     ways (VitaSurf). A fixed box's own content is still drawn and still
+     takes a tap. Expected: every line PASS. -->
+<html><head><style>
+html, body { margin: 0; height: 100% }
+.rail { position: fixed; left: 0; top: 0; width: 80px; height: 100% }
+.rail a { display: block; height: 400px }
+.wide { position: fixed; right: 0; bottom: 0; width: 50px; height: 20px }
+.wide span { display: block; width: 3000px; height: 10px; margin-left: -1500px }
+.inner { position: absolute; left: 100px; top: 0; width: 100px; height: 50px }
+.inner div { position: fixed; left: 0; top: 0; width: 10px; height: 5000px }
+</style></head><body>
+<div class=rail><a id=first href="#a">one</a><a href="#b">two</a><a href="#c">three</a></div>
+<div class=wide><span></span></div>
+<div class=inner><div></div></div>
+<p style="margin:0 0 0 120px">short</p>
+<script>
+function t(label, got, want) { console.log('fixed-overflow-scroll: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () {
+  var de = document.documentElement;
+  t('the page is no taller than the window', de.scrollHeight, de.clientHeight);
+  t('nor wider', de.scrollWidth, de.clientWidth);
+  window.scrollTo(0, 2000);
+  t('so it does not scroll down', window.scrollY, 0);
+  window.scrollTo(2000, 0);
+  t('nor right', window.scrollX, 0);
+  t('the rail still has its links', document.elementFromPoint(40, 10).id, 'first');
+});
+</script></body></html>
