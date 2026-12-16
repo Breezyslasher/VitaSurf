@@ -1,0 +1,358 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index edd0e7f..fd076f1 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -5085,6 +5085,22 @@ bool layout_block_context_single(
+ 		layout_apply_minmax_height(&content->unit_len_ctx, block, NULL);
+ 	}
+ 
++	/* a button's content is centred in it from top to bottom when the
++	 * button is taller (VitaSurf), as the HTML standard's anonymous
++	 * button content box is: Audiobookshelf's filter and sort buttons,
++	 * 36 pixels tall round a line of text, had it at their top */
++	if (block->gadget != NULL && (block->type == BOX_BLOCK ||
++			block->type == BOX_INLINE_BLOCK) &&
++			(block->gadget->type == GADGET_SUBMIT ||
++			 block->gadget->type == GADGET_RESET ||
++			 block->gadget->type == GADGET_BUTTON) &&
++			block->height > cy - block->padding[TOP]) {
++		int shift = (block->height - (cy - block->padding[TOP])) / 2;
++
++		for (box = block->children; box != NULL; box = box->next)
++			box->y += shift;
++	}
++
+ 	if (block->gadget &&
+ 			(block->gadget->type == GADGET_TEXTAREA ||
+ 			block->gadget->type == GADGET_PASSWORD ||
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index d656f5e..9df8c53 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -3172,12 +3172,11 @@ int html_sticky_shift_at(const html_content *html, struct box *box,
+  * blur would fade across, from half the radius inside the shadow's edge
+  * to half outside, is painted as a few concentric rings of falling
+  * alpha, each ring being four strips. That is a handful of small blended
+- * fills per box rather than a pass over every pixel, which is what the
+- * Vita can afford. Without blur the shadow is one rectangle. The box's
+- * own background is painted afterwards and covers whatever fell inside
+- * its border box, which is where the specification says a shadow does
+- * not show; a box with no background shows a little of the inner half
+- * of the blur, which is the approximation's one visible seam.
++ * fills per box rather than a pass over every pixel. Without blur the
++ * shadow is one rectangle. A box's outer shadow is cut out where the box
++ * is (cut), as the specification has it, and its solid middle drawn
++ * outside the box; it is the fallback for a shadow too big for the
++ * Gaussian bitmap html_redraw_rounded_shadow makes.
+  *
+  * Inset shadows are stored and not drawn.
+  *
+@@ -3193,7 +3192,8 @@ int html_sticky_shift_at(const html_content *html, struct box *box,
+  */
+ static bool html_redraw_shadow_rings(int bx0, int by0, int bx1, int by1,
+ 		int ox, int oy, int blur, int spread, css_color colour,
+-		bool inward, const struct redraw_context *ctx);
++		bool inward, const struct rect *cut,
++		const struct redraw_context *ctx);
+ 
+ /**
+  * Draw an inset box-shadow (VitaSurf): the padding box is the hole,
+@@ -3296,7 +3296,7 @@ static bool html_redraw_inset_shadow_one(const html_content *html,
+ 
+ 		if (!html_redraw_shadow_rings(hole.x0 + reach, hole.y0 + reach,
+ 				hole.x1 - reach, hole.y1 - reach, 0, 0, blur,
+-				0, colour, true, ctx))
++				0, colour, true, NULL, ctx))
+ 			return false;
+ 	}
+ 
+@@ -3673,8 +3673,25 @@ static bool html_redraw_box_shadow_one(const html_content *html,
+ 		}
+ 	}
+ 
+-	return html_redraw_shadow_rings(bx0, by0, bx1, by1, ox, oy, blur,
+-			spread, colour, false, ctx);
++	/* a square box's blurred shadow, exactly and not under the box
++	 * (VitaSurf): Audiobookshelf's toolbar, which has no background,
++	 * showed the blur's inner half across its top, and the shadow's
++	 * solid middle below it, which the rings leave to the box's own
++	 * background, was not drawn */
++	if (blur > 0) {
++		static const struct html_corner_radii square;
++
++		if (html_redraw_rounded_shadow(bx0, by0, bx1, by1, &square,
++				ox, oy, blur, spread, colour, true, ctx))
++			return true;
++	}
++
++	{
++		struct rect cut = { bx0, by0, bx1, by1 };
++
++		return html_redraw_shadow_rings(bx0, by0, bx1, by1, ox, oy,
++				blur, spread, colour, false, &cut, ctx);
++	}
+ }
+ 
+ /**
+@@ -3696,9 +3713,44 @@ static bool html_redraw_box_shadow(const html_content *html,
+  * rectangle offset by (ox, oy) and grown by the spread, softened over
+  * the blur radius by drawing it in four bands of falling alpha.
+  */
++/**
++ * Fill a rectangle less another (VitaSurf): up to four strips round the
++ * part of the hole inside it.
++ */
++static bool html_plot_rect_less(const struct redraw_context *ctx,
++		const plot_style_t *pstyle, const struct rect *r,
++		const struct rect *hole)
++{
++	struct rect h, strip[4];
++	int k;
++
++	if (r->x1 <= r->x0 || r->y1 <= r->y0)
++		return true;
++	if (hole == NULL || hole->x1 <= r->x0 || hole->x0 >= r->x1 ||
++			hole->y1 <= r->y0 || hole->y0 >= r->y1)
++		return ctx->plot->rectangle(ctx, pstyle, r) == NSERROR_OK;
++	h.x0 = hole->x0 > r->x0 ? hole->x0 : r->x0;
++	h.y0 = hole->y0 > r->y0 ? hole->y0 : r->y0;
++	h.x1 = hole->x1 < r->x1 ? hole->x1 : r->x1;
++	h.y1 = hole->y1 < r->y1 ? hole->y1 : r->y1;
++	strip[0] = (struct rect) { r->x0, r->y0, r->x1, h.y0 };
++	strip[1] = (struct rect) { r->x0, h.y1, r->x1, r->y1 };
++	strip[2] = (struct rect) { r->x0, h.y0, h.x0, h.y1 };
++	strip[3] = (struct rect) { h.x1, h.y0, r->x1, h.y1 };
++	for (k = 0; k < 4; k++) {
++		if (strip[k].x1 <= strip[k].x0 || strip[k].y1 <= strip[k].y0)
++			continue;
++		if (ctx->plot->rectangle(ctx, pstyle, &strip[k]) !=
++				NSERROR_OK)
++			return false;
++	}
++	return true;
++}
++
+ static bool html_redraw_shadow_rings(int bx0, int by0, int bx1, int by1,
+ 		int ox, int oy, int blur, int spread, css_color colour,
+-		bool inward, const struct redraw_context *ctx)
++		bool inward, const struct rect *cut,
++		const struct redraw_context *ctx)
+ {
+ 	plot_style_t pstyle = { .fill_type = PLOT_OP_TYPE_SOLID,
+ 			.stroke_type = PLOT_OP_TYPE_NONE };
+@@ -3783,7 +3835,8 @@ static bool html_redraw_shadow_rings(int bx0, int by0, int bx1, int by1,
+ 		in.x1 = bx1 + ox + spread + inner;
+ 		in.y1 = by1 + oy + spread + inner;
+ 
+-		/* four strips make the ring between the two rectangles */
++		/* four strips make the ring between the two rectangles,
++		 * less what lies under the box when it is cut out */
+ 		{
+ 			struct rect strip[4] = {
+ 				{ o.x0, o.y0, o.x1, in.y0 },	/* top */
+@@ -3794,14 +3847,19 @@ static bool html_redraw_shadow_rings(int bx0, int by0, int bx1, int by1,
+ 			int k;
+ 
+ 			for (k = 0; k < 4; k++) {
+-				if (strip[k].x1 <= strip[k].x0 ||
+-						strip[k].y1 <= strip[k].y0)
+-					continue;
+-				if (ctx->plot->rectangle(ctx, &pstyle,
+-						&strip[k]) != NSERROR_OK)
++				if (!html_plot_rect_less(ctx, &pstyle,
++						&strip[k], cut))
+ 					return false;
+ 			}
+ 		}
++		/* the solid middle the rings go round, where the box does
++		 * not cover it: below a box whose shadow is offset down, the
++		 * shadow is full strength between the blur's two edges */
++		if (i == 0 && cut != NULL && !inward) {
++			pstyle.fill_colour = nscss_color_to_ns(colour);
++			if (!html_plot_rect_less(ctx, &pstyle, &in, cut))
++				return false;
++		}
+ 	}
+ 
+ 	return true;
+@@ -3995,7 +4053,7 @@ static nserror html_filter_soft_rect(const struct html_filter_level *lv,
+ 		/* the rings run from blur inside the edge to blur outside:
+ 		 * the painter's band is half its blur argument each side */
+ 		if (!html_redraw_shadow_rings(r->x0, r->y0, r->x1, r->y1,
+-				0, 0, 2 * blur, 0, css, false, &rctx))
++				0, 0, 2 * blur, 0, css, false, NULL, &rctx))
+ 			res = NSERROR_UNKNOWN;
+ 	}
+ 
+@@ -4511,7 +4569,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 		int px, py, i;
+ 		bool opaque = guit->bitmap->get_opaque(bitmap);
+ 		uint32_t hash[2] = { 0, 0 };
+-		uint8_t *small = NULL;
++		uint8_t *shrunk = NULL;
+ 
+ 		src = guit->bitmap->get_buffer(bitmap);
+ 		ss = guit->bitmap->get_rowstride(bitmap);
+@@ -4530,8 +4588,8 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 			int dw = width < bw ? width : bw;
+ 			int dh = height < bh ? height : bh;
+ 
+-			small = malloc((size_t) dw * dh * 4);
+-			if (small != NULL) {
++			shrunk = malloc((size_t) dw * dh * 4);
++			if (shrunk != NULL) {
+ 				for (py = 0; py < dh; py++) {
+ 					int sy0 = py * bh / dh;
+ 					int sy1 = (py + 1) * bh / dh;
+@@ -4543,7 +4601,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 						int sx1 = (px + 1) * bw / dw;
+ 						uint32_t acc[4] = { 0, 0, 0, 0 };
+ 						int n = 0, sx, sy, k;
+-						uint8_t *o = small +
++						uint8_t *o = shrunk +
+ 							((size_t) py * dw + px) * 4;
+ 
+ 						if (sx1 <= sx0)
+@@ -4564,7 +4622,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 								(acc[k] / n);
+ 					}
+ 				}
+-				src = small;
++				src = shrunk;
+ 				ss = (size_t) dw * 4;
+ 				bw = dw;
+ 				bh = dh;
+@@ -4728,7 +4786,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 				height += 2 * my;
+ 			}
+ 		}
+-		free(small);
++		free(shrunk);
+ 		vitasurf_redraw_copies++;
+ 		vitasurf_us_redraw_copies += vitasurf_clock_us() - copy_t0;
+ 	}
+@@ -8775,7 +8833,12 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 					box->filter->shadow_x * scale,
+ 					box->filter->shadow_y * scale,
+ 					box->filter->shadow_blur * scale, 0,
+-					box->filter->shadow_colour, false, ctx))
++					box->filter->shadow_colour, false,
++					&(struct rect) { x - border_left,
++						y - border_top,
++						x + padding_width + border_right,
++						y + padding_height +
++						border_bottom }, ctx))
+ 		return false;
+ 
+ 	bg_box = html_redraw_find_bg_box(box);
+diff --git a/frontends/monkey/plot.c b/frontends/monkey/plot.c
+index 323e9eb..b4165dc 100644
+--- a/frontends/monkey/plot.c
++++ b/frontends/monkey/plot.c
+@@ -23,6 +23,10 @@
+ #include "netsurf/plotters.h"
+ 
+ #include "monkey/output.h"
++#include "monkey/bitmap.h"
++#include "netsurf/bitmap.h"
++#include "desktop/bitmap.h"
++#include <stdint.h>
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -296,14 +300,26 @@ monkey_plot_bitmap(const struct redraw_context *ctx,
+ {
+ 	if (plot_style_on()) {
+ 		const char *dir = getenv("VITASURF_PLOT_BITMAPS");
+-		moutf(MOUT_PLOT, "BITMAPSRC %dx%d-%p FLAGS %d",
++		uint32_t hash = 2166136261u;
++
++		/* named by its contents too: a bitmap freed and another
++		 * made at its address is another file */
++		for (int r = 0; r < bitmap->height; r++) {
++			const unsigned char *p = (const unsigned char *)
++				bitmap->ptr + (size_t)r * bitmap->width * 4;
++			for (int i = 0; i < bitmap->width * 4; i++)
++				hash = (hash ^ p[i]) * 16777619u;
++		}
++		moutf(MOUT_PLOT, "BITMAPSRC %dx%d-%p-%08x FLAGS %d",
+ 		      bitmap->width, bitmap->height, (void *)bitmap,
+-		      (int)flags);
++		      (unsigned)hash, (int)flags);
+ 		if (dir != NULL) {
+ 			char path[1024];
+ 			FILE *f;
+-			snprintf(path, sizeof(path), "%s/%dx%d-%p.rgba", dir,
+-				 bitmap->width, bitmap->height, (void *)bitmap);
++
++			snprintf(path, sizeof(path), "%s/%dx%d-%p-%08x.rgba",
++				 dir, bitmap->width, bitmap->height,
++				 (void *)bitmap, (unsigned)hash);
+ 			f = fopen(path, "wb");
+ 			if (f != NULL) {
+ 				for (int r = 0; r < bitmap->height; r++) {
+@@ -366,3 +382,64 @@ static const struct plotter_table plotters = {
+ };
+ 
+ const struct plotter_table* monkey_plotters = &plotters;
++
++
++/*
++ * vitasurf_raster() for the harness (VitaSurf), with VITASURF_PLOT_RASTER
++ * set: what is painted aside is logged between RASTER BEGIN and RASTER
++ * END lines, in the bitmap's own coordinates, and the bitmap returned is
++ * opaque with every pixel's colour the raster's number (0xa5, then its
++ * number's two bytes), which copies and cuts keep while they scale its
++ * alpha; a script drawing the log paints the logged plots into a layer
++ * and takes each pixel's alpha from the bitmap where it is plotted.
++ * Without the variable it fails, and callers paint as they would with no
++ * raster at all.
++ */
++nserror vitasurf_raster(int width, int height,
++		bool (*draw)(const struct redraw_context *ctx, void *pw),
++		void *pw, struct bitmap **out)
++{
++	static unsigned int seq;
++	struct redraw_context ctx = {
++		.interactive = false,
++		.background_images = true,
++		.plot = &plotters
++	};
++	struct rect clip = { 0, 0, width, height };
++	struct bitmap *bm;
++	unsigned char *buf;
++	size_t stride;
++	unsigned int id;
++	bool ok;
++
++	*out = NULL;
++	if (!plot_style_on() || getenv("VITASURF_PLOT_RASTER") == NULL ||
++			width <= 0 || height <= 0)
++		return NSERROR_NOT_IMPLEMENTED;
++	bm = monkey_bitmap_table->create(width, height, BITMAP_NONE);
++	if (bm == NULL)
++		return NSERROR_NOMEM;
++	id = ++seq & 0xffff;
++	moutf(MOUT_PLOT, "RASTER BEGIN %d %d %u", width, height, id);
++	plotters.clip(&ctx, &clip);
++	ok = draw(&ctx, pw);
++	moutf(MOUT_PLOT, "RASTER END %u", id);
++	if (!ok) {
++		monkey_bitmap_table->destroy(bm);
++		return NSERROR_INVALID;
++	}
++	buf = monkey_bitmap_table->get_buffer(bm);
++	stride = monkey_bitmap_table->get_rowstride(bm);
++	for (int y = 0; y < height; y++) {
++		unsigned char *p = buf + (size_t)y * stride;
++		for (int x = 0; x < width; x++, p += 4) {
++			p[0] = 0xa5;
++			p[1] = (unsigned char)(id >> 8);
++			p[2] = (unsigned char)id;
++			p[3] = 0xff;
++		}
++	}
++	monkey_bitmap_table->modified(bm);
++	*out = bm;
++	return NSERROR_OK;
++}
