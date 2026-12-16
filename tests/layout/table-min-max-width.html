@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- A table's min-width and max-width hold its width as they hold a
+     block's, border included as its width is (VitaSurf): NetSurf ignored
+     both, so Audiobookshelf's narrator table, width: 100% with
+     max-width: 42rem and margin: 0 auto, ran the screen's width.
+     Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font: 16px sans-serif; }
+td { padding: 0; }
+</style></head><body><div style="width:900px">
+<table id=t1 style="width:100%;max-width:672px;margin:0 auto;border-collapse:collapse;border:1px solid #444"><tr><td>Name</td><td style="width:96px">Books</td></tr></table>
+<table id=t2 style="width:100%;max-width:50%"><tr><td>x</td></tr></table>
+<table id=t3 style="width:200px;min-width:300px"><tr><td>x</td></tr></table>
+<table id=t4 style="max-width:100px"><tr><td>a long line of words that would be wider</td></tr></table>
+<table id=t5 style="min-width:400px"><tr><td>x</td></tr></table>
+<table id=t6 style="width:500px;max-width:300px;min-width:400px"><tr><td>x</td></tr></table>
+<table id=t7 style="width:600px;max-width:200px;border:10px solid #888"><tr><td>x</td></tr></table>
+</div>
+<script>
+function t(label, got, want) { console.log('table-min-max-width: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function box(id) { var r = document.getElementById(id).getBoundingClientRect(); return Math.round(r.left) + ',' + Math.round(r.width); }
+addEventListener('load', function () { setTimeout(function () {
+  t('max-width under width: 100%, centred', box('t1'), '114,672');
+  t('a percentage max-width', box('t2'), '0,450');
+  t('min-width over width', box('t3'), '0,300');
+  t('max-width on an auto table', box('t4'), '0,100');
+  t('min-width on an auto table', box('t5'), '0,400');
+  t('min-width wins over max-width', box('t6'), '0,400');
+  t('the border counts in max-width', box('t7'), '0,200');
+}, 0); });
+</script></body></html>
