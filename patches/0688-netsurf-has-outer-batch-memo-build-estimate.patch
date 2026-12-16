@@ -1,0 +1,332 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index dac9a0a..03c051a 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2957,6 +2957,7 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ 	uint32_t num_processed = 0;
+ 	const uint32_t max_processed_before_yield = 10;
+ 	uint64_t vs_t0 = 0, vs_t1 = 0, vs_e0 = 0, vs_e1 = 0;
++	html_content *vc = ctx->content;
+ 
+ 	/* for the busy sampling; the scheduler clears it after each
+ 	 * callback, so the returns below need not (VitaSurf) */
+@@ -3069,12 +3070,15 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ 			free(ctx);
+ 			nsu_getmonotonic_ms(&vs_t1);
+ 			vitasurf_ms_boxes += (unsigned int)(vs_t1 - vs_t0);
++			vc->build_ms += (unsigned int)(vs_t1 - vs_t0);
++			vc->build_ms_last = vc->build_ms;
+ 			return;
+ 		}
+ 	} while (++num_processed < max_processed_before_yield || ctx->sync);
+ 
+ 	nsu_getmonotonic_ms(&vs_t1);
+ 	vitasurf_ms_boxes += (unsigned int)(vs_t1 - vs_t0);
++	vc->build_ms += (unsigned int)(vs_t1 - vs_t0);
+ 	/* More work to do: schedule a continuation */
+ 	guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
+ }
+@@ -3115,6 +3119,7 @@ dom_to_box(dom_node *n,
+ 	/* counting starts again with the document (VitaSurf) */
+ 	html_counters_clear(c);
+ 	c->build_styled = 0;
++	c->build_ms = 0;
+ 
+ 	*box_conversion_context = ctx;
+ 
+@@ -3156,6 +3161,7 @@ dom_to_box_sync(dom_node *n, html_content *c, box_construct_complete_cb cb)
+ 	/* counting starts again with the document (VitaSurf) */
+ 	html_counters_clear(c);
+ 	c->build_styled = 0;
++	c->build_ms = 0;
+ 
+ 	if (vitasurf_composed != NULL)
+ 		vitasurf_composed(c, VITASURF_COMPOSED_PREPARE, n, NULL);
+@@ -5524,6 +5530,12 @@ const char *box_restyle_why(void)
+ 	return restyle_why;
+ }
+ 
++/* exported interface documented in html/box_construct.h */
++void box_restyle_set_why(const char *why)
++{
++	restyle_why = why;
++}
++
+ /** Whether a node is an element in the SVG namespace. */
+ static bool restyle_in_svg(dom_node *n)
+ {
+@@ -7460,8 +7472,14 @@ unsigned box_restyle_keyed_reach(html_content *c, dom_node *from,
+ 	ok = keyed_under_gather(c, from, keys, n_keys, children, cap, &found,
+ 			&deep, &n_found, &visited);
+ 	count = ok ? n_found : cap + 1;
+-	for (i = 0; i < n_found; i++)
++	for (i = 0; i < n_found; i++) {
++		/* one found by a key of what is under it is restyled with
++		 * all of that (VitaSurf) */
++		if (deep[i] && count <= cap)
++			count += box_restyle_reach(c, found[i],
++					cap + 1 - count) - 1;
+ 		dom_node_unref(found[i]);
++	}
+ 	free(found);
+ 	free(deep);
+ 	return count;
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index f6b7d56..3220337 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -259,6 +259,12 @@ enum box_restyle box_rebuild_content(struct html_content *c,
+ /** Why the last restyle asked for the layout, for the log (VitaSurf). */
+ const char *box_restyle_why(void);
+ 
++/**
++ * Say why a restyle in place could not be done, for box_restyle_why(),
++ * where the caller decided it (VitaSurf). \a why must be static.
++ */
++void box_restyle_set_why(const char *why);
++
+ /** Which child box_child_build last left to the block around it, and
+  * why, for the log (VitaSurf). */
+ const char *box_child_build_why(void);
+@@ -320,7 +326,8 @@ enum box_restyle box_restyle_keyed_under(struct html_content *c,
+ 		unsigned n_keys, bool children, unsigned *budget);
+ 
+ /** How many elements box_restyle_keyed_under() would restyle, up to
+- * cap + 1, without inheritance (VitaSurf). */
++ * cap + 1, without inheritance: those its keys find, and what is under
++ * each found by a key of what is under it (VitaSurf). */
+ unsigned box_restyle_keyed_reach(struct html_content *c,
+ 		struct dom_node *from, const struct css_dynamic_key *keys,
+ 		unsigned n_keys, bool children, unsigned cap);
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 41ddf1f..1227118 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6489,6 +6489,117 @@ static bool html_has_outer_subjects(html_content *c,
+ 	return !any;
+ }
+ 
++/*
++ * What html_restyle_has_outer() has restyled in this batch of changes
++ * (VitaSurf). A batch is put on the page once the script has made all of
++ * its changes, so a :has() left of a combinator answers as the tree is now
++ * for each of them, and what was restyled for one need not be for the
++ * next: CNN put four children into elements a :has() was asked of in each
++ * batch, every ten seconds, and each restyled the same 800 elements under
++ * .zone__items again, until the fourth ran past the budget and the page
++ * was built anyway. Only during html_restyle_attrs(), and cleared at its
++ * start and end.
++ */
++static struct {
++	bool on;
++	dom_node *top;		/* the element restyled from, with a ref */
++	bool all;		/* its whole subtree and its later siblings' */
++	css_dynamic_key *keys;	/* else what these find under them */
++	uint32_t n_keys;
++} ho_memo;
++
++static void ho_memo_clear(void)
++{
++	uint32_t i;
++
++	if (ho_memo.top != NULL)
++		dom_node_unref(ho_memo.top);
++	for (i = 0; i < ho_memo.n_keys; i++)
++		lwc_string_unref(ho_memo.keys[i].name);
++	free(ho_memo.keys);
++	memset(&ho_memo, 0, sizeof(ho_memo));
++}
++
++/** Whether this batch has restyled from top what these keys find. */
++static bool ho_memo_covers(dom_node *top, bool keyed,
++		const css_dynamic_key *keys, uint32_t n_keys)
++{
++	uint32_t i, j;
++
++	if (!ho_memo.on || ho_memo.top != top)
++		return false;
++	if (ho_memo.all)
++		return true;
++	if (!keyed)
++		return false;
++	for (i = 0; i < n_keys; i++) {
++		for (j = 0; j < ho_memo.n_keys; j++) {
++			if (ho_memo.keys[j].kind == keys[i].kind &&
++					ho_memo.keys[j].name == keys[i].name)
++				break;
++		}
++		if (j == ho_memo.n_keys)
++			return false;
++	}
++	return true;
++}
++
++/** Leave in keys only those the batch has not restyled from its
++ * noted top; how many are left. */
++static uint32_t ho_memo_new_keys(css_dynamic_key *keys, uint32_t n_keys)
++{
++	uint32_t i, j, k = 0;
++
++	for (i = 0; i < n_keys; i++) {
++		for (j = 0; j < ho_memo.n_keys; j++) {
++			if (ho_memo.keys[j].kind == keys[i].kind &&
++					ho_memo.keys[j].name == keys[i].name)
++				break;
++		}
++		if (j == ho_memo.n_keys)
++			keys[k++] = keys[i];
++	}
++	return k;
++}
++
++/** Note what was restyled from top; its keys are added to the ones
++ * noted for the same top. */
++static void ho_memo_note(dom_node *top, bool keyed,
++		const css_dynamic_key *keys, uint32_t n_keys)
++{
++	css_dynamic_key *k;
++	uint32_t i;
++
++	if (!ho_memo.on)
++		return;
++	if (ho_memo.top != top) {
++		bool on = ho_memo.on;
++
++		ho_memo_clear();
++		ho_memo.on = on;
++		ho_memo.top = dom_node_ref(top);
++	}
++	if (!keyed) {
++		ho_memo.all = true;
++		return;
++	}
++	if (ho_memo.all || n_keys == 0)
++		return;
++	k = realloc(ho_memo.keys, (ho_memo.n_keys + n_keys) * sizeof(*k));
++	if (k == NULL) {
++		/* forgotten: a later change restyles again */
++		dom_node_unref(ho_memo.top);
++		ho_memo.top = NULL;
++		return;
++	}
++	ho_memo.keys = k;
++	for (i = 0; i < n_keys; i++) {
++		k[ho_memo.n_keys].kind = keys[i].kind;
++		k[ho_memo.n_keys].name = lwc_string_ref(keys[i].name);
++		ho_memo.n_keys++;
++	}
++}
++
+ /**
+  * Restyle what a :has() left of a combinator can answer differently for
+  * a change to an element (VitaSurf). libcss tells NetSurf each element a
+@@ -6550,12 +6661,54 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 		return BOX_RESTYLE_SAME;
+ 	}
+ 
++	/* restyled already in this batch, for the tree as it is now; of
++	   keys, only those not yet restyled from top are restyled */
++	if (ho_memo_covers(top, keyed, keys, n_keys)) {
++		free(keys);
++		dom_node_unref(top);
++		return BOX_RESTYLE_SAME;
++	}
++	if (keyed && ho_memo.on && ho_memo.top == top && !ho_memo.all)
++		n_keys = ho_memo_new_keys(keys, n_keys);
++
+ 	/* the root's subtree is the whole page, which is built again */
+ 	if (!keyed && box_for_node(top) == c->layout) {
++		box_restyle_set_why("a rule a :has() on the root reaches "
++				"styles elements no key of its finds");
+ 		dom_node_unref(top);
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+-	at = top;
++	/* what the keys find, with the subtrees under what they say, may
++	   be more than may be restyled: built again at once, as it would
++	   be once that many had been selected (VitaSurf); CNN's rules
++	   under .zone__items reach most of its page, and their restyle ran
++	   out after 100 ms natively for a child put in every ten seconds */
++	if (keyed && n_keys > 0) {
++		unsigned est = 0;
++
++		for (at = dom_node_ref(top); at != NULL && est <= *budget;
++				at = next) {
++			if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
++					type == DOM_ELEMENT_NODE)
++				est += 1 + box_restyle_keyed_reach(c, at,
++						keys, n_keys, false,
++						*budget - est);
++			if (dom_node_get_next_sibling(at, &next) !=
++					DOM_NO_ERR)
++				next = NULL;
++			dom_node_unref(at);
++		}
++		if (at != NULL)
++			dom_node_unref(at);
++		if (est > *budget) {
++			box_restyle_set_why("more than may be restyled in "
++					"place");
++			free(keys);
++			dom_node_unref(top);
++			return BOX_RESTYLE_LAYOUT;
++		}
++	}
++	at = dom_node_ref(top);
+ 	while (at != NULL && result != BOX_RESTYLE_LAYOUT) {
+ 		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
+ 				type == DOM_ELEMENT_NODE) {
+@@ -6577,6 +6730,9 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 	}
+ 	if (at != NULL)
+ 		dom_node_unref(at);
++	if (result != BOX_RESTYLE_LAYOUT)
++		ho_memo_note(top, keyed, keys, n_keys);
++	dom_node_unref(top);
+ 	free(keys);
+ 	return result;
+ }
+@@ -7332,10 +7488,28 @@ static void html_restyle_summary(const struct html_attr_change *changes,
+ 				settle_ms);
+ }
+ 
++static bool html_restyle_attrs_batch(html_content *c,
++		const struct html_attr_change *changes, unsigned n,
++		int *result, char *why, size_t why_len, unsigned max_ms);
++
+ /* exported interface documented in html/private.h */
+ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+ 		int *result, char *why, size_t why_len, unsigned max_ms)
++{
++	bool ok;
++
++	ho_memo_clear();
++	ho_memo.on = true;
++	ok = html_restyle_attrs_batch(c, changes, n, result, why, why_len,
++			max_ms);
++	ho_memo_clear();
++	return ok;
++}
++
++static bool html_restyle_attrs_batch(html_content *c,
++		const struct html_attr_change *changes, unsigned n,
++		int *result, char *why, size_t why_len, unsigned max_ms)
+ {
+ 	unsigned budget, budget_start, i, n_built = 0;
+ 	enum box_restyle res = BOX_RESTYLE_SAME, r;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 6656ffb..9eee92a 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -459,6 +459,10 @@ typedef struct html_content {
+ 	unsigned budget_count;
+ 	unsigned build_styled;
+ 	bool budget_known;
++	/** how long the build under way has taken in box construction,
++	 * and how long the last full build took, in ms (VitaSurf) */
++	unsigned build_ms;
++	unsigned build_ms_last;
+ 	int anchor_view_x, anchor_view_y;
+ 	/** The element in view picked before a layout, where it was, and
+ 	 * how far the layout moved it, for scroll anchoring (VitaSurf) */

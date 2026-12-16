@@ -11185,6 +11185,37 @@ static void slot_pass(jsthread *thread);
  * page was built again in 2.7 s. No limit where the page will not be
  * built again, as the restyle is then all it gets.
  */
+/*
+ * What building this page's boxes again would take, in ms, or 0 if
+ * nothing says (VitaSurf): its own last full build, else the browser's
+ * average an element over what it has built since a page last
+ * started. The average takes in every frame's small documents, and on
+ * nytimes.com in build 964's log it put the page's build, with its
+ * longest layout, at 272 ms where its first build had taken 2.6 s: a
+ * batch was stopped there for a rebuild that took 3049 ms.
+ */
+static unsigned page_build_estimate(jsthread *thread)
+{
+	html_content *htmlc = thread->htmlc;
+
+	if (htmlc != NULL && htmlc->build_ms_last > 0 &&
+	    htmlc->budget_known &&
+	    htmlc->budget_count >= RELAYOUT_MIN_SAMPLE) {
+		/* not scaled by the elements the document has now, which
+		 * counts what the build never selects (what is not
+		 * displayed), and an estimate past RELAYOUT_MAX_MS keeps
+		 * the page from being built again at all */
+		return htmlc->build_ms_last;
+	}
+	if (vitasurf_box_elements >= RELAYOUT_MIN_SAMPLE) {
+		unsigned per_element_us = (vitasurf_ms_boxes * 1000u) /
+					  vitasurf_box_elements;
+
+		return (per_element_us * thread->dom_elements) / 1000u;
+	}
+	return 0;
+}
+
 static unsigned restyle_cap_ms(jsthread *thread)
 {
 	unsigned cap = 0;
@@ -11197,11 +11228,7 @@ static unsigned restyle_cap_ms(jsthread *thread)
 		return 0;
 	if (thread->relayout_ms != 0) {
 		cap = thread->relayout_ms;
-	} else if (vitasurf_box_elements >= RELAYOUT_MIN_SAMPLE) {
-		unsigned per_element_us = (vitasurf_ms_boxes * 1000u) /
-					  vitasurf_box_elements;
-
-		cap = (per_element_us * thread->dom_elements) / 1000u;
+	} else if ((cap = page_build_estimate(thread)) != 0) {
 		if (cap > RELAYOUT_MAX_MS)
 			return 0;
 		/* a rebuild lays the page out too: CNN's batch was stopped
@@ -11431,19 +11458,14 @@ rebuild:
 	 * estimate came to 345 s, and the page was never laid out again:
 	 * nothing it did after that reached the screen.
 	 */
-	if (vitasurf_box_elements >= RELAYOUT_MIN_SAMPLE &&
-	    thread->relayout_ms == 0) {
-		unsigned per_element_us = (vitasurf_ms_boxes * 1000u) /
-					  vitasurf_box_elements;
-		unsigned estimate = (per_element_us *
-				     thread->dom_elements) / 1000u;
+	if (thread->relayout_ms == 0) {
+		unsigned estimate = page_build_estimate(thread);
 
 		if (estimate > RELAYOUT_MAX_MS) {
 			vita_log("qjs: not rebuilding the layout, %u "
-				 "elements at %u us each is about %u ms "
+				 "elements are about %u ms to build "
 				 "and the browser is stopped for all of it",
-				 thread->dom_elements, per_element_us,
-				 estimate);
+				 thread->dom_elements, estimate);
 			thread->relayout_off = true;
 			relayout_forget(thread);
 			return;
