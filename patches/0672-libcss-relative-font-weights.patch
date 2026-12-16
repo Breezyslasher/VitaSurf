@@ -1,0 +1,43 @@
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 4cc23d2..6599a3e 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -2855,6 +2855,38 @@ css_error css__compute_absolute_values(const css_computed_style *parent,
+ 	size.data.length.value = 0;
+ 	size.data.length.unit = CSS_UNIT_PX;
+ 
++	/* bolder and lighter are a weight relative to the parent's, which
++	 * CSS Fonts 4 makes a number as the style is computed (VitaSurf):
++	 * kept as the keyword, the font code drew them at 400, so
++	 * Tailwind's "strong { font-weight: bolder }" was never bold */
++	{
++		uint8_t w = get_font_weight(style);
++
++		if (w == CSS_FONT_WEIGHT_BOLDER ||
++				w == CSS_FONT_WEIGHT_LIGHTER) {
++			int pw = 400;
++
++			if (parent != NULL) {
++				uint8_t p = get_font_weight(parent);
++
++				if (p == CSS_FONT_WEIGHT_BOLD)
++					pw = 700;
++				else if (p >= CSS_FONT_WEIGHT_100 &&
++						p <= CSS_FONT_WEIGHT_900)
++					pw = 100 * (p - CSS_FONT_WEIGHT_100 + 1);
++			}
++			if (w == CSS_FONT_WEIGHT_BOLDER)
++				w = pw < 350 ? CSS_FONT_WEIGHT_400 :
++					pw < 550 ? CSS_FONT_WEIGHT_700 :
++					CSS_FONT_WEIGHT_900;
++			else
++				w = pw < 550 ? CSS_FONT_WEIGHT_100 :
++					pw < 750 ? CSS_FONT_WEIGHT_400 :
++					CSS_FONT_WEIGHT_700;
++			set_font_weight(style, w);
++		}
++	}
++
+ 	/* Get reference font-size for relative sizes. */
+ 	if (parent != NULL) {
+ 		css_fixed_or_calc pvalue = { .value = 0 };

@@ -1,0 +1,422 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 6aeceb7..0589114 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -43,7 +43,10 @@
+ #include "css/select.h"
+ #include "desktop/gui_internal.h"
+ 
++#include "netsurf/mouse.h"
++#include "desktop/scrollbar.h"
+ #include "html/private.h"
++#include "html/interaction.h"
+ #include "html/html.h"
+ #include "html/object.h"
+ #include "html/box.h"
+@@ -4213,9 +4216,30 @@ static void hide_unlink_iframes(html_content *c, struct box *from,
+  * so any block with a control in it had the whole tree built instead:
+  * ten times in one site test, the Guardian's 3.3 s and Stack Overflow's
+  * three of 1.3 to 2.3 s among them. */
++/** Note where a box leaving the tree is scrolled to, for the next box of
++ * its element (VitaSurf): a hidden element's boxes are freed later, after
++ * the box made when it is shown again has begun at its top */
++static void hide_note_scroll(const struct box *b)
++{
++	struct scrollbar *any;
++	struct html_scrollbar_data *data;
++
++	if (b->node == NULL || (b->scroll_x == NULL && b->scroll_y == NULL))
++		return;
++	any = b->scroll_y != NULL ? b->scroll_y : b->scroll_x;
++	data = scrollbar_get_data(any);
++	if (data != NULL && data->c != NULL)
++		html_kept_scroll_note((html_content *) data->c, b->node,
++				b->scroll_x != NULL ?
++					scrollbar_get_offset(b->scroll_x) : 0,
++				b->scroll_y != NULL ?
++					scrollbar_get_offset(b->scroll_y) : 0);
++}
++
+ static void hide_unlink_gadgets(struct box *b)
+ {
+ 	for (; b != NULL; b = b->next) {
++		hide_note_scroll(b);
+ 		if (b->gadget != NULL && b->gadget->box == b)
+ 			b->gadget->box = NULL;
+ 		if (b->children != NULL)
+@@ -4271,6 +4295,7 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 			break;
+ 	}
+ 	for (b = box; ; b = b->next) {
++		hide_note_scroll(b);
+ 		if (b->gadget != NULL && b->gadget->box == b)
+ 			b->gadget->box = NULL;
+ 		if (b->children != NULL)
+@@ -4360,6 +4385,7 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 				"it holds a frame or object";
+ 		return false;
+ 	}
++	hide_note_scroll(box);
+ 	if (box->gadget != NULL && box->gadget->box == box)
+ 		box->gadget->box = NULL;
+ 	if (box->children != NULL)
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index f785484..ea80239 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -68,6 +68,22 @@ static int box_talloc_destructor(struct box *b)
+ 
+ 	lwc_string_unref(b->id);
+ 
++	/* where it was scrolled to, for the next box of its element
++	 * (VitaSurf) */
++	if (b->node != NULL && (b->scroll_x != NULL || b->scroll_y != NULL)) {
++		struct scrollbar *any = b->scroll_y != NULL ? b->scroll_y :
++				b->scroll_x;
++
++		data = scrollbar_get_data(any);
++		if (data != NULL && data->c != NULL)
++			html_kept_scroll_note((html_content *) data->c,
++					b->node,
++					b->scroll_x != NULL ? scrollbar_get_offset(
++						b->scroll_x) : 0,
++					b->scroll_y != NULL ? scrollbar_get_offset(
++						b->scroll_y) : 0);
++	}
++
+ 	if (b->node != NULL) {
+ 		/*
+ 		 * A node must not go on naming a box that is gone
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 56f2b03..96ae259 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2380,6 +2380,121 @@ static bool html_containers_measure_in(html_content *c, struct box *root)
+  * scrollTop after the content got shorter read where it had been. Whether
+  * a box has scrollbars at all is still the redraw's to decide.
+  */
++/** Most scrolled boxes kept across a rebuild (VitaSurf) */
++#define HTML_KEPT_SCROLL_MAX 64
++
++/** Let go of the scroll offsets kept for a rebuild (VitaSurf) */
++static void html_kept_scroll_free(html_content *htmlc)
++{
++	unsigned int i;
++
++	for (i = 0; i < htmlc->n_kept_scroll; i++)
++		dom_node_unref(htmlc->kept_scroll[i].node);
++	free(htmlc->kept_scroll);
++	htmlc->kept_scroll = NULL;
++	htmlc->n_kept_scroll = 0;
++}
++
++/* exported interface documented in html/private.h */
++void html_kept_scroll_note(html_content *htmlc, struct dom_node *node,
++		int x, int y)
++{
++	struct html_kept_scroll *k;
++	unsigned int i;
++
++	if (htmlc == NULL || node == NULL || htmlc->kept_scroll_off ||
++			(x == 0 && y == 0))
++		return;
++	for (i = 0; i < htmlc->n_kept_scroll; i++) {
++		if (htmlc->kept_scroll[i].node == node) {
++			htmlc->kept_scroll[i].x = x;
++			htmlc->kept_scroll[i].y = y;
++			return;
++		}
++	}
++	if (htmlc->kept_scroll == NULL) {
++		htmlc->kept_scroll = malloc(HTML_KEPT_SCROLL_MAX *
++				sizeof(*htmlc->kept_scroll));
++		if (htmlc->kept_scroll == NULL)
++			return;
++	}
++	if (htmlc->n_kept_scroll == HTML_KEPT_SCROLL_MAX) {
++		/* the oldest goes */
++		dom_node_unref(htmlc->kept_scroll[0].node);
++		memmove(&htmlc->kept_scroll[0], &htmlc->kept_scroll[1],
++				(HTML_KEPT_SCROLL_MAX - 1) *
++				sizeof(*htmlc->kept_scroll));
++		htmlc->n_kept_scroll--;
++	}
++	k = &htmlc->kept_scroll[htmlc->n_kept_scroll++];
++	k->node = dom_node_ref(node);
++	k->x = x;
++	k->y = y;
++}
++
++/**
++ * Put the kept offsets back on the boxes made since for those elements,
++ * once they are laid out (VitaSurf); one with no box now is kept. A box that is no longer a
++ * scroll container, or has no box, is let be; each offset is held to how
++ * far the box can now scroll, as the scrollbar holds it. The element
++ * hears no scroll event, as it has not moved.
++ */
++static void html_kept_scroll_restore(html_content *htmlc)
++{
++	unsigned int i;
++
++	unsigned int kept = 0;
++
++	for (i = 0; i < htmlc->n_kept_scroll; i++) {
++		struct html_kept_scroll *k = &htmlc->kept_scroll[i];
++		struct box *box = box_for_node(k->node);
++		uint8_t ox, oy;
++		bool hx, hy;
++
++		if (box == NULL || box->style == NULL) {
++			/* not shown now; kept for when it is */
++			htmlc->kept_scroll[kept++] = *k;
++			continue;
++		}
++		ox = css_computed_overflow_x(box->style);
++		oy = css_computed_overflow_y(box->style);
++		hx = ox == CSS_OVERFLOW_SCROLL || (ox == CSS_OVERFLOW_AUTO &&
++				box_hscrollbar_present(box));
++		hy = oy == CSS_OVERFLOW_SCROLL || (oy == CSS_OVERFLOW_AUTO &&
++				box_vscrollbar_present(box));
++		if (box->scroll_x == NULL && box->scroll_y == NULL &&
++				(hx || hy) && box_handle_scrollbars(
++					&htmlc->base, box, hx, hy) != NSERROR_OK)
++			continue;
++		if (k->x != 0 && box->scroll_x != NULL) {
++			struct html_scrollbar_data *d =
++					scrollbar_get_data(box->scroll_x);
++
++			/* heard as where it was, not as a move */
++			if (d != NULL)
++				d->last_offset = k->x;
++			scrollbar_set(box->scroll_x, k->x, false);
++			if (d != NULL)
++				d->last_offset =
++					scrollbar_get_offset(box->scroll_x);
++		}
++		if (k->y != 0 && box->scroll_y != NULL) {
++			struct html_scrollbar_data *d =
++					scrollbar_get_data(box->scroll_y);
++
++			/* heard as where it was, not as a move */
++			if (d != NULL)
++				d->last_offset = k->y;
++			scrollbar_set(box->scroll_y, k->y, false);
++			if (d != NULL)
++				d->last_offset =
++					scrollbar_get_offset(box->scroll_y);
++		}
++		dom_node_unref(k->node);
++	}
++	htmlc->n_kept_scroll = kept;
++}
++
+ static void html_scrollbars_settle(html_content *htmlc, struct box *top)
+ {
+ 	struct box *b = top;
+@@ -2467,6 +2582,11 @@ static void html_reformat(struct content *c, int width, int height)
+ 
+ 	html_scrollbars_settle(htmlc, layout);
+ 
++	/* where the scrolled boxes of the tree built again stood
++	 * (VitaSurf) */
++	if (htmlc->n_kept_scroll > 0)
++		html_kept_scroll_restore(htmlc);
++
+ 	/* what size each container came out, for @container (VitaSurf) */
+ 	html_containers_measure(htmlc);
+ 
+@@ -2823,6 +2943,9 @@ static void html_destroy(struct content *c)
+ 
+ 	/* the element it was keeping in view */
+ 	html_scroll_anchor_free(html);
++	/* the boxes freed from here on note no scroll offsets */
++	html->kept_scroll_off = true;
++	html_kept_scroll_free(html);
+ 
+ 	/* the sizes its containers came out */
+ 	html_containers_free(html->csizes, html->n_csizes);
+@@ -4630,6 +4753,8 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 	c->reflowing = false;
+ 	if (ok) {
+ 		html_scrollbars_settle(c, box);
++		if (c->n_kept_scroll > 0)
++			html_kept_scroll_restore(c);
+ 		/* the page's extent, as html_reformat() measures it */
+ 		base->width = layout->x + layout->padding[LEFT] +
+ 			layout->width + layout->padding[RIGHT] +
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 5076583..4252184 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -4145,8 +4145,15 @@ layout_line(struct box *first,
+ 		move_y = true;
+ 	}
+ 
+-	/* set positions */
+-	switch (css_computed_text_align(first->parent->parent->style)) {
++	/* set positions: a line too long for its box is start-aligned and
++	 * overflows at its end, as CSS Text 3 has it, whatever the
++	 * text-align (VitaSurf): centred or right-aligned, it had run off
++	 * the box's start, where nothing can scroll to it */
++	if (x > x1 - x0) {
++		if (css_computed_direction(first->parent->parent->style) ==
++				CSS_DIRECTION_RTL)
++			x0 = x1 - x;
++	} else switch (css_computed_text_align(first->parent->parent->style)) {
+ 	case CSS_TEXT_ALIGN_RIGHT:
+ 	case CSS_TEXT_ALIGN_LIBCSS_RIGHT:
+ 		x0 = x1 - x;
+@@ -6862,6 +6869,15 @@ static bool layout_unfixed_bbox(const css_unit_ctx *unit_len_ctx,
+ 	layout_get_border_bbox(box, &acc.descendant_x0,
+ 			&acc.descendant_y0, &acc.descendant_x1,
+ 			&acc.descendant_y1);
++	if (element) {
++		/* an element's scrolling area is its padding box and what
++		 * overflows it; its own border is no room to scroll to, and
++		 * a box with one had scrolled by its width (VitaSurf) */
++		acc.descendant_x0 = 0;
++		acc.descendant_y0 = 0;
++		acc.descendant_x1 -= box->border[RIGHT].width;
++		acc.descendant_y1 -= box->border[BOTTOM].width;
++	}
+ 	/* what an element's own overflow: hidden cuts off is still its
+ 	 * scrolling area, which script may scroll to (VitaSurf): a
+ 	 * carousel reads its track's scrollWidth so; overflow: clip makes
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index fc983e6..9707632 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -1131,6 +1131,27 @@ static bool layout_flex__place_line_items_main(
+ 			free_main -= ctx->main_gap * (in_flow - 1);
+ 		}
+ 		if (free_main < 0) {
++			/* items that overflow the line are placed as their
++			 * alignment asks, the overflow on both sides for
++			 * center and at the start for flex-end, as CSS Box
++			 * Alignment's unsafe alignment is the default
++			 * (VitaSurf): every overflowing line had sat at its
++			 * start, so Audiobookshelf's icon buttons, centring a
++			 * glyph wider than themselves, held it to one side;
++			 * auto margins and the space- values keep the start */
++			if (line->main_auto_margin_count == 0) {
++				switch (css_computed_justify_content(
++						ctx->flex->style)) {
++				case CSS_JUSTIFY_CONTENT_FLEX_END:
++					main_pos += dir * free_main;
++					break;
++				case CSS_JUSTIFY_CONTENT_CENTER:
++					main_pos += dir * (free_main / 2);
++					break;
++				default:
++					break;
++				}
++			}
+ 			free_main = 0;
+ 		}
+ 	}
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 1abed08..2439066 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -24,6 +24,8 @@
+ #ifndef NETSURF_HTML_LAYOUT_INTERNAL_H
+ #define NETSURF_HTML_LAYOUT_INTERNAL_H
+ 
++#include "html/form_internal.h"
++
+ #define AUTO INT_MIN
+ 
+ /**
+@@ -285,10 +287,17 @@ static inline bool lh__box_is_multicol(const struct box *b)
+  */
+ static inline bool lh__box_is_flow_root(const struct box *b)
+ {
++	/* a button's anonymous content box establishes a formatting
++	 * context of its own, as the HTML standard renders one, whatever
++	 * its overflow (VitaSurf) */
+ 	return b->type == BOX_BLOCK && b->style != NULL &&
+ 			(css_computed_display_static(b->style) ==
+ 			 CSS_DISPLAY_FLOW_ROOT ||
+-			 box_contains_layout(b));
++			 box_contains_layout(b) ||
++			 (b->gadget != NULL &&
++			  (b->gadget->type == GADGET_SUBMIT ||
++			   b->gadget->type == GADGET_RESET ||
++			   b->gadget->type == GADGET_BUTTON)));
+ }
+ 
+ /** Layout helper: Check whether box is a grid container (VitaSurf). */
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 28042b8..b339c57 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -92,6 +92,12 @@ union html_focus_owner {
+ /**
+  * Data specific to CONTENT_HTML.
+  */
++/** A scrolled box's offsets kept across a rebuild (VitaSurf) */
++struct html_kept_scroll {
++	struct dom_node *node;
++	int x, y;
++};
++
+ typedef struct html_content {
+ 	struct content base;
+ 
+@@ -331,6 +337,14 @@ typedef struct html_content {
+ 	int viewport_w;
+ 	int viewport_h;
+ 
++	/** Where each scrolled box stood when it was freed, by its
++	 * element, to be put back on the box made for it next once that is
++	 * laid out (VitaSurf): kept_scroll holds n_kept_scroll of them,
++	 * each with a reference to its node. */
++	struct html_kept_scroll *kept_scroll;
++	unsigned int n_kept_scroll;
++	bool kept_scroll_off;	/**< being destroyed: none noted */
++
+ 	/** How many boxes in the tree are sticky or fixed (VitaSurf).
+ 	 * A frontend that pans the framebuffer on scroll must redraw
+ 	 * instead while this is non-zero. */
+@@ -1014,6 +1028,16 @@ void html_scroll_anchor_settle(html_content *htmlc);
+  */
+ void html_scroll_anchor_free(html_content *htmlc);
+ 
++/**
++ * Note a scrolled box's offsets as the box is freed, by its element, to
++ * put back on the next box made for the element (VitaSurf): a block
++ * built again in place, or the whole tree, made new boxes that began at
++ * their top, and Audiobookshelf's book page jumped back to its start
++ * behind every dialog it opened.
++ */
++void html_kept_scroll_note(html_content *htmlc, struct dom_node *node,
++		int x, int y);
++
+ /**
+  * The selection context to select a style with before the document is
+  * converted (VitaSurf): the real one once it exists, else one built from
+diff --git a/resources/default.css b/resources/default.css
+index 98ed5b7..9c275ea 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -113,13 +113,19 @@ iframe { width: 19em; height: 10em; }
+ form { display: block; }
+ 
+ input, button { background-color: #fff; color: #000; text-align: left;
+-	font-family: sans-serif; width: auto; height: auto; overflow: hidden;
++	font-family: sans-serif; width: auto; height: auto;
+ 	border: 1px solid #444; padding: 2px 3px; line-height: 1.33;
+ 	margin: 0; box-sizing: border-box; }
++/* a button's content may overflow it, as in browsers; a field's is cut
++ * off (VitaSurf) */
++input { overflow: hidden; }
+ input[disabled] { background-color: #ddd; color: #333; }
+ input[type=button], input[type=reset], input[type=submit], button {
+ 	background-color: #d9d9d9; color: #000; text-align: center;
+ 	border: 2px outset #d9d9d9; padding: 1px 0.5em; }
++/* an input button's value is one line, as browsers set it (VitaSurf) */
++input[type=button], input[type=reset], input[type=submit] {
++	white-space: pre; }
+ input[type=image] { background-color: transparent; color: #000;
+ 	border: none; padding: 0 2px; box-sizing: content-box; }
+ input[type=checkbox], input[type=radio] { background-color: transparent;
