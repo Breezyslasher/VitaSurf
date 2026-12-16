@@ -1,0 +1,443 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 7f682ab..1c6a0dd 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2628,13 +2628,14 @@ static bool layout_apply_minmax_height(
+ 
+ 	if (box->style) {
+ 		enum css_height_e htype = CSS_HEIGHT_AUTO;
+-		css_fixed value = 0;
+-		css_unit unit = CSS_UNIT_PX;
+ 		int basis = -1;
+ 
+ 		if (containing_block && containing_block->style != NULL) {
+-			htype = css_computed_height(containing_block->style,
+-					&value, &unit);
++			int px;
++
++			/* a calc() height is a set height (VitaSurf) */
++			htype = css_computed_height_px(containing_block->style,
++					unit_len_ctx, 0, &px);
+ 		}
+ 
+ 		/* What a percentage -- or a calc() expression holding one --
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index e4f9bf6..f9dd3fe 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -818,11 +818,17 @@ static inline void layout_find_dimensions(
+ 		}
+ 
+ 		if (containing_block && containing_block->style != NULL) {
+-			css_fixed f = 0;
+-			css_unit u = CSS_UNIT_PX;
+-
+-			cbhtype = css_computed_height(
+-					containing_block->style, &f, &u);
++			int px;
++
++			/* through the px accessor, which counts a calc()
++			 * height as set where the plain one reads it as
++			 * auto (VitaSurf): a box of height 100% inside
++			 * one of calc(100% - 64px), as Audiobookshelf's
++			 * pages are, took its content's height and did
++			 * not scroll. */
++			cbhtype = css_computed_height_px(
++					containing_block->style, unit_len_ctx,
++					0, &px);
+ 		}
+ 
+ 		if (containing_block &&
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index 54a17e3..af95451 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -85,6 +85,15 @@ gui_window_create(struct browser_window *bw,
+ 
+ 	ret->width = 800;
+ 	ret->height = 600;
++	/* VITASURF_WIN_SIZE=WxH sizes new windows (VitaSurf) */
++	if (getenv("VITASURF_WIN_SIZE") != NULL) {
++		int w = 0, h = 0;
++		if (sscanf(getenv("VITASURF_WIN_SIZE"), "%dx%d", &w, &h) == 2 &&
++		    w > 0 && h > 0) {
++			ret->width = w;
++			ret->height = h;
++		}
++	}
+ 
+ 	moutf(MOUT_WINDOW,
+ 	      "NEW WIN %u FOR %p EXISTING %p NEWTAB %s CLONE %s",
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index 8be51f1..1073cc6 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -31,10 +31,131 @@
+ 
+ #include "monkey/layout.h"
+ 
++#ifdef VITASURF_MONKEY_FREETYPE
++#include <ft2build.h>
++#include FT_FREETYPE_H
++
++/* VitaSurf: with VITASURF_MONKEY_FONT naming a directory that holds
++ * DejaVuSans.ttf and DejaVuSans-Bold.ttf, text is measured with their
++ * advances at the font size in pixels (96 dpi), so a page laid out in
++ * the harness can be drawn by a script and compared with a browser.
++ * Without it every character is a font size wide, as upstream has it. */
++static FT_Library ft_lib;
++static FT_Face ft_face[2];
++static int ft_state; /* 0 not tried, 1 ready, -1 off */
++
++#define FT_CACHE_SIZES 64
++static struct ft_cache {
++	int px, bold;
++	unsigned short adv[128];
++	bool have[128];
++} ft_cache[FT_CACHE_SIZES];
++
++static bool ft_ready(void)
++{
++	const char *dir;
++	char path[1024];
++
++	if (ft_state != 0)
++		return ft_state > 0;
++	ft_state = -1;
++	dir = getenv("VITASURF_MONKEY_FONT");
++	if (dir == NULL || FT_Init_FreeType(&ft_lib) != 0)
++		return false;
++	snprintf(path, sizeof(path), "%s/DejaVuSans.ttf", dir);
++	if (FT_New_Face(ft_lib, path, 0, &ft_face[0]) != 0)
++		return false;
++	snprintf(path, sizeof(path), "%s/DejaVuSans-Bold.ttf", dir);
++	if (FT_New_Face(ft_lib, path, 0, &ft_face[1]) != 0)
++		ft_face[1] = ft_face[0];
++	ft_state = 1;
++	return true;
++}
++
++static int ft_px(const plot_font_style_t *fstyle)
++{
++	return (int)((fstyle->size * 96.0 / 72.0) / PLOT_STYLE_SCALE + 0.5);
++}
++
++static int ft_advance(const plot_font_style_t *fstyle, uint32_t ucs4)
++{
++	int px = ft_px(fstyle);
++	int bold = fstyle->weight >= 600;
++	FT_Face face = ft_face[bold];
++	struct ft_cache *c = NULL;
++	int adv;
++
++	if (px <= 0)
++		return 0;
++	if (ucs4 < 128) {
++		for (int i = 0; i < FT_CACHE_SIZES; i++) {
++			if (ft_cache[i].px == px && ft_cache[i].bold == bold) {
++				c = &ft_cache[i];
++				break;
++			}
++			if (ft_cache[i].px == 0) {
++				c = &ft_cache[i];
++				c->px = px;
++				c->bold = bold;
++				break;
++			}
++		}
++		if (c != NULL && c->have[ucs4])
++			return c->adv[ucs4];
++	}
++	FT_Set_Pixel_Sizes(face, 0, px);
++	if (FT_Load_Char(face, ucs4, FT_LOAD_DEFAULT) != 0)
++		adv = px / 2;
++	else
++		adv = (int)((face->glyph->advance.x + 32) >> 6);
++	if (c != NULL && ucs4 < 128) {
++		c->adv[ucs4] = adv;
++		c->have[ucs4] = true;
++	}
++	return adv;
++}
++
++/* the x of each character boundary up to length, calling back */
++static int ft_measure(const plot_font_style_t *fstyle, const char *string,
++		      size_t length, size_t upto)
++{
++	size_t o = 0;
++	int x = 0;
++
++	while (o < length && o < upto) {
++		uint32_t u = utf8_to_ucs4(string + o, length - o);
++		x += ft_advance(fstyle, u);
++		o = utf8_next(string, length, o);
++	}
++	return x;
++}
++#else
++static bool ft_ready(void) { return false; }
++static int ft_advance(const plot_font_style_t *fstyle, uint32_t ucs4)
++{
++	(void) fstyle;
++	(void) ucs4;
++	return 0;
++}
++static int ft_measure(const plot_font_style_t *fstyle, const char *string,
++		      size_t length, size_t upto)
++{
++	(void) fstyle;
++	(void) string;
++	(void) length;
++	(void) upto;
++	return 0;
++}
++#endif
++
+ static nserror nsfont_width(const plot_font_style_t *fstyle,
+ 			    const char *string, size_t length,
+ 			    int *width)
+ {
++	if (ft_ready()) {
++		*width = ft_measure(fstyle, string, length, length);
++		return NSERROR_OK;
++	}
+ 	*width = (fstyle->size * utf8_bounded_length(string, length)) / PLOT_STYLE_SCALE;
+ 	return NSERROR_OK;
+ }
+@@ -55,6 +176,22 @@ static nserror nsfont_position_in_string(const plot_font_style_t *fstyle,
+ 					 const char *string, size_t length,
+ 					 int x, size_t *char_offset, int *actual_x)
+ {
++	if (ft_ready()) {
++		size_t o = 0;
++		int cx = 0;
++
++		while (o < length) {
++			uint32_t u = utf8_to_ucs4(string + o, length - o);
++			int a = ft_advance(fstyle, u);
++			if (cx + a / 2 > x)
++				break;
++			cx += a;
++			o = utf8_next(string, length, o);
++		}
++		*char_offset = o;
++		*actual_x = cx;
++		return NSERROR_OK;
++	}
+ 	/* a font size under one pixel sets nothing (VitaSurf) */
+ 	if (fstyle->size / PLOT_STYLE_SCALE <= 0) {
+ 		*char_offset = 0;
+@@ -98,6 +235,45 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ {
+ 	int c_off;
+ 
++	if (ft_ready()) {
++		/* the last space at which the text before fits, else the
++		 * first space after x */
++		size_t o = 0, last = 0;
++		int cx = 0, last_x = 0;
++
++		while (o < length) {
++			uint32_t u = utf8_to_ucs4(string + o, length - o);
++			if (string[o] == ' ' && o > 0) {
++				if (cx <= x) {
++					last = o;
++					last_x = cx;
++				} else {
++					break;
++				}
++			}
++			cx += ft_advance(fstyle, u);
++			o = utf8_next(string, length, o);
++		}
++		if (o >= length && cx <= x) {
++			*char_offset = length;
++			*actual_x = cx;
++		} else if (last > 0) {
++			*char_offset = last;
++			*actual_x = last_x;
++		} else {
++			/* no space fits: the first space after x, or all */
++			o = 0;
++			cx = 0;
++			while (o < length && !(string[o] == ' ' && o > 0)) {
++				cx += ft_advance(fstyle,
++					utf8_to_ucs4(string + o, length - o));
++				o = utf8_next(string, length, o);
++			}
++			*char_offset = o;
++			*actual_x = cx;
++		}
++		return NSERROR_OK;
++	}
+ 	if (fstyle->size / PLOT_STYLE_SCALE <= 0) {
+ 		*char_offset = length;
+ 		*actual_x = 0;
+diff --git a/frontends/monkey/plot.c b/frontends/monkey/plot.c
+index a8f0d61..323e9eb 100644
+--- a/frontends/monkey/plot.c
++++ b/frontends/monkey/plot.c
+@@ -24,6 +24,43 @@
+ 
+ #include "monkey/output.h"
+ 
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++/* VitaSurf: with VITASURF_PLOT_STYLE set, each plot is preceded by a
++ * STYLE line (colours, font, vertices) so a script can draw the page;
++ * with VITASURF_PLOT_BITMAPS naming a directory, each bitmap plotted is
++ * written there once as WxH-ADDRESS.rgba. Off by default, so the plot
++ * stream is upstream's. */
++struct bitmap {
++	void *ptr;
++	size_t rowstride;
++	int width;
++	int height;
++	bool opaque;
++};
++
++static int plot_style_on(void)
++{
++	static int on = -1;
++	if (on < 0) {
++		on = getenv("VITASURF_PLOT_STYLE") != NULL;
++	}
++	return on;
++}
++
++static void plot_style_line(const plot_style_t *style)
++{
++	if (!plot_style_on() || style == NULL) {
++		return;
++	}
++	moutf(MOUT_PLOT, "STYLE FILL %08x FTYPE %d STROKE %08x STYPE %d WIDTH %f",
++	      (unsigned)style->fill_colour, (int)style->fill_type,
++	      (unsigned)style->stroke_colour, (int)style->stroke_type,
++	      plot_style_fixed_to_float(style->stroke_width));
++}
++
+ /**
+  * \brief Sets a clip rectangle for subsequent plot operations.
+  *
+@@ -62,6 +99,7 @@ monkey_plot_arc(const struct redraw_context *ctx,
+ 		const plot_style_t *style,
+ 		int x, int y, int radius, int angle1, int angle2)
+ {
++	plot_style_line(style);
+ 	moutf(MOUT_PLOT, "ARC X %d Y %d RADIUS %d ANGLE1 %d ANGLE2 %d",
+ 	      x, y, radius, angle1, angle2);
+ 	return NSERROR_OK;
+@@ -85,6 +123,7 @@ monkey_plot_disc(const struct redraw_context *ctx,
+ 		 const plot_style_t *style,
+ 		 int x, int y, int radius)
+ {
++	plot_style_line(style);
+ 	moutf(MOUT_PLOT, "DISC X %d Y %d RADIUS %d", x, y, radius);
+ 	return NSERROR_OK;
+ }
+@@ -106,6 +145,7 @@ monkey_plot_line(const struct redraw_context *ctx,
+ 		 const plot_style_t *style,
+ 		 const struct rect *line)
+ {
++	plot_style_line(style);
+ 	moutf(MOUT_PLOT, "LINE X0 %d Y0 %d X1 %d Y1 %d",
+ 		line->x0, line->y0, line->x1, line->y1);
+ 	return NSERROR_OK;
+@@ -130,6 +170,7 @@ monkey_plot_rectangle(const struct redraw_context *ctx,
+ 		      const plot_style_t *style,
+ 		      const struct rect *rect)
+ {
++	plot_style_line(style);
+ 	moutf(MOUT_PLOT, "RECT X0 %d Y0 %d X1 %d Y1 %d",
+ 		rect->x0, rect->y0, rect->x1, rect->y1);
+ 	return NSERROR_OK;
+@@ -156,6 +197,16 @@ monkey_plot_polygon(const struct redraw_context *ctx,
+ 		    const int *p,
+ 		    unsigned int n)
+ {
++	plot_style_line(style);
++	if (plot_style_on()) {
++		char buf[4096];
++		int o = 0;
++		for (unsigned int k = 0; k < n && o < (int)sizeof(buf) - 32; k++) {
++			o += snprintf(buf + o, sizeof(buf) - o, " %d %d",
++				      p[k * 2], p[k * 2 + 1]);
++		}
++		moutf(MOUT_PLOT, "POINTS%s", buf);
++	}
+ 	moutf(MOUT_PLOT, "POLYGON VERTICIES %d", n);
+ 	return NSERROR_OK;
+ }
+@@ -181,6 +232,29 @@ monkey_plot_path(const struct redraw_context *ctx,
+ 		 unsigned int n,
+ 		 const float transform[6])
+ {
++	plot_style_line(pstyle);
++	if (plot_style_on()) {
++		static char buf[16384];
++		int o = 0;
++		unsigned int k = 0;
++		while (k < n && o < (int)sizeof(buf) - 96) {
++			int op = (int)p[k++];
++			int cnt = op == PLOTTER_PATH_BEZIER ? 3 :
++				(op == PLOTTER_PATH_CLOSE ? 0 : 1);
++			o += snprintf(buf + o, sizeof(buf) - o, " %c",
++				      "MCLB"[op & 3]);
++			for (int c = 0; c < cnt && k + 1 < n; c++, k += 2) {
++				float x = p[k], y = p[k + 1];
++				float tx = transform[0] * x + transform[2] * y +
++					transform[4];
++				float ty = transform[1] * x + transform[3] * y +
++					transform[5];
++				o += snprintf(buf + o, sizeof(buf) - o,
++					      " %.1f %.1f", tx, ty);
++			}
++		}
++		moutf(MOUT_PLOT, "PATHDATA%s", buf);
++	}
+ 	moutf(MOUT_PLOT, "PATH VERTICIES %d WIDTH %f",
+ 		n, plot_style_fixed_to_float(pstyle->stroke_width));
+ 	return NSERROR_OK;
+@@ -220,6 +294,27 @@ monkey_plot_bitmap(const struct redraw_context *ctx,
+ 		   colour bg,
+ 		   bitmap_flags_t flags)
+ {
++	if (plot_style_on()) {
++		const char *dir = getenv("VITASURF_PLOT_BITMAPS");
++		moutf(MOUT_PLOT, "BITMAPSRC %dx%d-%p FLAGS %d",
++		      bitmap->width, bitmap->height, (void *)bitmap,
++		      (int)flags);
++		if (dir != NULL) {
++			char path[1024];
++			FILE *f;
++			snprintf(path, sizeof(path), "%s/%dx%d-%p.rgba", dir,
++				 bitmap->width, bitmap->height, (void *)bitmap);
++			f = fopen(path, "wb");
++			if (f != NULL) {
++				for (int r = 0; r < bitmap->height; r++) {
++					fwrite((char *)bitmap->ptr +
++					       (size_t)r * bitmap->width * 4, 4,
++					       bitmap->width, f);
++				}
++				fclose(f);
++			}
++		}
++	}
+ 	moutf(MOUT_PLOT, "BITMAP X %d Y %d WIDTH %d HEIGHT %d",
+ 	      x, y, width, height);
+ 	return NSERROR_OK;
+@@ -245,6 +340,12 @@ monkey_plot_text(const struct redraw_context *ctx,
+ 		 const char *text,
+ 		 size_t length)
+ {
++	if (plot_style_on() && fstyle != NULL) {
++		moutf(MOUT_PLOT, "FONT FG %08x SIZE %f WEIGHT %d FAMILY %d FLAGS %d",
++		      (unsigned)fstyle->foreground,
++		      plot_style_fixed_to_float(fstyle->size),
++		      fstyle->weight, (int)fstyle->family, (int)fstyle->flags);
++	}
+ 	moutf(MOUT_PLOT, "TEXT X %d Y %d STR %.*s", x, y, (int)length, text);
+ 	return NSERROR_OK;
+ }
