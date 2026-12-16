@@ -1,0 +1,74 @@
+diff --git a/frontends/framebuffer/scale_smooth.h b/frontends/framebuffer/scale_smooth.h
+index 290d483..68d55df 100644
+--- a/frontends/framebuffer/scale_smooth.h
++++ b/frontends/framebuffer/scale_smooth.h
+@@ -79,6 +79,12 @@ static void scale_axis(struct scale_taps *t, int i, int dst, int src)
+ 	}
+ }
+ 
++/** x / 255 rounded down, for x up to 255 * 255, with no divide */
++static inline uint32_t scale_div255(uint32_t x)
++{
++	return (x + 1 + (x >> 8)) >> 8;
++}
++
+ /**
+  * A bitmap drawn smooth at w by h (VitaSurf). With alpha the colours
+  * are averaged by it, so a transparent pixel's colour does not bleed
+@@ -115,26 +121,44 @@ static bool scale_smooth(const uint8_t *bptr, int bw, int bh, int bstride,
+ 					uint32_t wt = (uint32_t) yt.weight[j] *
+ 							t->weight[k];
+ 					uint32_t a = alpha ? p >> 24 : 255;
++					uint32_t r = p & 0xff;
++					uint32_t g = (p >> 8) & 0xff;
++					uint32_t b = (p >> 16) & 0xff;
+ 
+ 					/* premultiplied to 8 bits, so the
+-					 * sums stay within 32 */
++					 * sums stay within 32; an opaque
++					 * pixel is its own, and another is
++					 * divided by 255 without a divide,
++					 * which the Cortex-A9 has none of
++					 * (VitaSurf) */
++					if (a != 255) {
++						r = scale_div255(r * a);
++						g = scale_div255(g * a);
++						b = scale_div255(b * a);
++					}
+ 					sa += a * wt;
+-					sr += ((p & 0xff) * a / 255) * wt;
+-					sg += (((p >> 8) & 0xff) * a / 255) *
+-							wt;
+-					sb += (((p >> 16) & 0xff) * a / 255) *
+-							wt;
++					sr += r * wt;
++					sg += g * wt;
++					sb += b * wt;
+ 				}
+ 			}
+ 			if (sa == 0) {
+ 				dp[x] = 0;
++			} else if (sa == 255u << 16) {
++				/* an opaque footprint: the weights come
++				 * to 65536, so the divide by sa is a shift,
++				 * the same rounding */
++				dp[x] = ((sr + 32768) >> 16) |
++					(((sg + 32768) >> 16) << 8) |
++					(((sb + 32768) >> 16) << 16) |
++					0xff000000u;
+ 			} else {
+-				uint32_t r = (uint32_t) (((uint64_t) sr * 255 +
+-						sa / 2) / sa);
+-				uint32_t g = (uint32_t) (((uint64_t) sg * 255 +
+-						sa / 2) / sa);
+-				uint32_t b = (uint32_t) (((uint64_t) sb * 255 +
+-						sa / 2) / sa);
++				/* each sum is within 255 * 65536, so this
++				 * is done in 32 bits, as the Vita's 64-bit
++				 * divide is a long call */
++				uint32_t r = (sr * 255 + sa / 2) / sa;
++				uint32_t g = (sg * 255 + sa / 2) / sa;
++				uint32_t b = (sb * 255 + sa / 2) / sa;
+ 				uint32_t a = (sa + 32768) >> 16;
+ 
+ 				if (r > 255) r = 255;
