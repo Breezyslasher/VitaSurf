@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- A flex item held by its max-width or min-width is held at that size
+     with its padding as box-sizing has it (VitaSurf): the flexible
+     lengths compared the item's outer size, padding and margins
+     included, with its content box's max, so it came out short by its
+     padding, 16 pixels of Audiobookshelf's queue row, whose text column
+     is max-width: calc(100% - 48px - 128px). Expected: every line PASS,
+     the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+* { box-sizing: border-box; }
+body { margin: 0; }
+.r { display: flex; width: 800px; padding: 0 16px; }
+.a { width: 48px; flex-shrink: 0; height: 10px; }
+.g { flex-grow: 1; padding: 0 8px; height: 10px; }
+.w { width: 112px; height: 10px; }
+</style></head><body>
+<div class=r><div class=a></div><div class=g id=g1 style="max-width:calc(100% - 176px)"></div><div class=w></div></div>
+<div class=r><div class=a></div><div class=g id=g2 style="max-width:592px"></div><div class=w></div></div>
+<div class=r><div class=a></div><div class=g id=g3 style="max-width:592px;box-sizing:content-box"></div><div class=w></div></div>
+<div class=r><div class=a></div><div class=g id=g4 style="max-width:300px;margin:0 10px"></div><div class=w></div></div>
+<div class=r style="width:300px"><div class=g id=g5 style="flex:0 1 50px;min-width:200px;padding:0 20px"></div><div class=g style="flex:1"></div></div>
+<div class=r style="width:300px"><div class=g id=g6 style="flex:0 1 50px;min-width:200px;padding:0 20px;box-sizing:content-box"></div><div class=g style="flex:1"></div></div>
+<script>
+function t(label, got, want) { console.log('flex-max-width-padding: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function w(id) { return Math.round(document.getElementById(id).getBoundingClientRect().width); }
+addEventListener('load', function () { setTimeout(function () {
+  t('calc() max-width, border-box', w('g1'), 592);
+  t('pixel max-width, border-box', w('g2'), 592);
+  t('pixel max-width, content-box', w('g3'), 608);
+  t('max-width with margins', w('g4'), 300);
+  t('min-width, border-box', w('g5'), 200);
+  t('min-width, content-box', w('g6'), 240);
+}, 0); });
+</script></body></html>

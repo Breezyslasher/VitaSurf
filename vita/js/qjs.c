@@ -22920,7 +22920,7 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		int ex1 = box->descendant_x1, ey1 = box->descendant_y1;
 
 		if (thread->htmlc != NULL) {
-			layout_scroll_extent(&thread->htmlc->unit_len_ctx, box,
+			layout_element_scroll_extent(&thread->htmlc->unit_len_ctx, box,
 					     &ex1, &ey1);
 		}
 		sw = ex1 > cw ? ex1 : cw;

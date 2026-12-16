@@ -1,0 +1,72 @@
+diff --git a/src/select/calc.c b/src/select/calc.c
+index 5f11db5..1a85ccc 100644
+--- a/src/select/calc.c
++++ b/src/select/calc.c
+@@ -80,6 +80,38 @@ void css_calculator_unref(css_calculator *calc)
+ 	}
+ }
+ 
++/*
++ * A product or quotient rounded to the nearest 1/1024 (VitaSurf), where
++ * css_multiply_fixed() and css_divide_fixed() cut it towards nothing:
++ * Tailwind's text-sm line height, calc(1.25 / 0.875), came to 19.988
++ * pixels at 14px and a line of 19, where it is 20.
++ */
++static inline css_fixed calc_round_shifted(int64_t v, int64_t d)
++{
++	int64_t q;
++
++	if ((v < 0) != (d < 0))
++		q = (v - d / 2) / d;
++	else
++		q = (v + d / 2) / d;
++	if (q < INT_MIN)
++		q = INT_MIN;
++	if (q > INT_MAX)
++		q = INT_MAX;
++	return (css_fixed) q;
++}
++
++static inline css_fixed calc_multiply_round(css_fixed x, css_fixed y)
++{
++	return calc_round_shifted((int64_t) x * (int64_t) y,
++			1 << CSS_RADIX_POINT);
++}
++
++static inline css_fixed calc_divide_round(css_fixed x, css_fixed y)
++{
++	return calc_round_shifted((int64_t) x * (1 << CSS_RADIX_POINT), y);
++}
++
+ /****************************** Helpers ************************************/
+ 
+ static css_error css__calculator_push(css_calculator *calc, unit unit,
+@@ -277,9 +309,9 @@ css_error css_calculator_calculate(css_calculator *calc,
+ 			}
+ 
+ 			if (op == CALC_MULTIPLY) {
+-				v_left = css_multiply_fixed(v_left, v_right);
++				v_left = calc_multiply_round(v_left, v_right);
+ 			} else {
+-				v_left = css_divide_fixed(v_left, v_right);
++				v_left = calc_divide_round(v_left, v_right);
+ 			}
+ 
+ 			CALC_PUSH(u_left, v_left);
+diff --git a/src/select/computed.c b/src/select/computed.c
+index bf4bc69..4cc23d2 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -1965,7 +1965,11 @@ uint8_t css_computed_line_height_px(
+ 			v = css_unit_len2device_px(style, unit_ctx, v,
+ 					CSS_UNIT_PX);
+ 		}
+-		*px_out = FIXTOINT(v);
++		/* an 1/128 of a pixel over, so a ratio that fixed point
++		 * leaves a hair short of a whole pixel is that pixel
++		 * (VitaSurf): Tailwind's text-xs, calc(1 / 0.75) at 12px,
++		 * came to 15.996 and a line of 15 where it is 16 */
++		*px_out = FIXTOINT(v + (1 << (CSS_RADIX_POINT - 7)));
+ 		if (*px_out < 0) {
+ 			*px_out = 0;
+ 		}
