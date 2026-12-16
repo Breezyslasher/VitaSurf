@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!--
+  A box with visibility: hidden takes no hit, though a visible box inside
+  it does (VitaSurf). youtube.com keeps its closed guide drawer hidden
+  over the whole page at z-index 2030, and every tap and elementFromPoint
+  on the page found it, so no video could be opened. Chrome gives each
+  line below as PASS, then "done"; hidden-overlay-hit-test.sh taps the
+  link through the overlay in the harness.
+-->
+<html><head><meta charset="utf-8"><title>Hidden overlay hit test</title>
+<style>
+body { margin: 0; font: 16px sans-serif; }
+#link { position: absolute; left: 20px; top: 20px; width: 200px; height: 60px; background: #8c8; display: block; }
+#over { position: fixed; left: 0; top: 0; right: 0; bottom: 0; z-index: 2030; visibility: hidden; background: #f00; }
+#scrim { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+#shown { position: absolute; left: 300px; top: 20px; width: 100px; height: 60px; visibility: visible; background: #88c; }
+#plain { position: absolute; left: 20px; top: 120px; width: 200px; height: 40px; visibility: hidden; background: #f00; z-index: 2; }
+#under { position: absolute; left: 20px; top: 110px; width: 260px; height: 60px; background: #cc8; z-index: 1; }
+</style></head>
+<body>
+<a id="link" href="#went">a video</a>
+<div id="under">under</div>
+<div id="plain">hidden on top</div>
+<div id="over"><div id="scrim"></div><div id="shown">shown</div></div>
+<pre id="out" style="position:absolute;top:200px"></pre>
+<script>
+var out = [];
+function check(name, ok, extra) { out.push((ok ? 'PASS ' : 'FAIL ') + name + (ok ? '' : ' ' + (extra || ''))); }
+function at(x, y) { var e = document.elementFromPoint(x, y); return e ? e.id || e.nodeName : 'null'; }
+addEventListener('load', function () {
+  check('a hidden overlay on top lets the link be found', at(60, 40) === 'link', at(60, 40));
+  check('a visible child of the hidden overlay is found', at(340, 40) === 'shown', at(340, 40));
+  check('a hidden box over another is passed by', at(60, 140) === 'under', at(60, 140));
+  check('an empty place finds neither the overlay nor its scrim', ['over', 'scrim', 'shown'].indexOf(at(600, 300)) < 0, at(600, 300));
+  out.push('done');
+  document.getElementById('out').textContent = out.join('\n');
+  out.forEach(function (l) { console.log('hidden-overlay-hit: ' + l); });
+});
+document.getElementById('link').addEventListener('click', function (e) {
+  e.preventDefault();
+  console.log('hidden-overlay-hit: TAP the link heard the tap');
+});
+</script>
+</body></html>

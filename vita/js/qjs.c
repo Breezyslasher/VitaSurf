@@ -20045,6 +20045,11 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 						 (int) y);
 	while ((box = box_at_point(&thread->htmlc->unit_len_ctx, box,
 			(int) x, (int) y, &bx, &by)) != NULL) {
+		/* a box with visibility: hidden is no hit, as a tap finds
+		 * none there (VitaSurf) */
+		if (box->style != NULL && css_computed_visibility(box->style)
+				== CSS_VISIBILITY_HIDDEN)
+			continue;
 		found = box;
 	}
 	box_at_point_limit = NULL;
