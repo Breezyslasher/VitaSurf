@@ -1626,13 +1626,19 @@ W.dispatchEvent=function(e){return NV.__vitaDispatch(null,e);};
    page's assignment puts its own value in their place. They could not
    be taken off a worker's global, which has none of them. */
 [['innerWidth',2],['outerWidth',2],['innerHeight',3],['outerHeight',3],['scrollX',0],['pageXOffset',0],['scrollY',1],['pageYOffset',1]].forEach(function(e){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,get:function(){return viewport()[e[1]];},set:function(v){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,writable:true,value:v});}});});
-W.devicePixelRatio=1;
+/* devicePixelRatio is what the page is laid out at: 1 at the window's
+   width, the device's ratio when its <meta name="viewport"> asked for
+   the device's width, as a phone browser has it; the screen is the
+   Vita's 960 by 544 in those CSS pixels (VitaSurf). Replaceable. */
+function deviceRatio(){var r=typeof NV.__vitaDeviceRatio==='function'?NV.__vitaDeviceRatio():1;return r>0?r:1;}
+Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,get:function(){return deviceRatio();},set:function(v){Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,writable:true,value:v});}});
 /* Frame relationships. Scripts test self !== top to find out whether they
    are framed, and a missing top is a ReferenceError that takes the script
    out: Google's page header does exactly that. */
 W.frames=W;W.opener=null;
 try{Object.defineProperty(W,'length',{configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
-W.screen={width:960,height:544,availWidth:960,availHeight:544,colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
+W.screen={colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
+[['width',960],['availWidth',960],['height',544],['availHeight',544]].forEach(function(e){Object.defineProperty(W.screen,e[0],{configurable:true,enumerable:true,get:function(){return Math.round(e[1]/deviceRatio());}});});
 W.focus=W.blur=W.stop=W.print=W.close=function(){};W.open=function(){return null;};
 function scrollArgs(a,b){if(a&&typeof a==='object')return [Number(a.left)||0,Number(a.top)||0];return [Number(a)||0,Number(b)||0];}
 W.scrollTo=W.scroll=function(a,b){var p=scrollArgs(a,b);NV.__vitaScrollTo(p[0],p[1]);};
@@ -2042,8 +2048,12 @@ function mediaFeature(name,value){var s=viewport(),w=s[2],h=s[3],n=parseFloat(va
  case 'pointer':case 'any-pointer':return value==='coarse';
  case 'hover':case 'any-hover':return value==='none';
  case 'display-mode':return value==='fullscreen'||value==='browser';
- case 'resolution':case 'min-resolution':return name==='min-resolution'?1>=n:n===1;
- case 'max-resolution':return 1<=n;
+ case 'resolution':case 'min-resolution':case 'max-resolution':{var r=deviceRatio(),v=String(value);
+  if(/dpi$/.test(v))n/=96;else if(/dpcm$/.test(v))n=n*2.54/96;
+  return name==='min-resolution'?r>=n-0.001:name==='max-resolution'?r<=n+0.001:Math.abs(r-n)<0.001;}
+ case '-webkit-device-pixel-ratio':return Math.abs(deviceRatio()-n)<0.001;
+ case '-webkit-min-device-pixel-ratio':case 'min--moz-device-pixel-ratio':return deviceRatio()>=n-0.001;
+ case '-webkit-max-device-pixel-ratio':case 'max--moz-device-pixel-ratio':return deviceRatio()<=n+0.001;
  case 'color':return true;case 'monochrome':return false;case 'grid':return false;
  case 'scripting':return value==='enabled';
  default:return false;}}
@@ -9254,7 +9264,9 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  var v=viewport();
  if(s.width===undefined)s.width=v[2];
  if(s.height===undefined)s.height=v[3];
- s.availWidth=s.width;s.availHeight=s.height;s.colorDepth=32;s.pixelDepth=32;
+ if(s.availWidth===undefined)s.availWidth=s.width;
+ if(s.availHeight===undefined)s.availHeight=s.height;
+ s.colorDepth=32;s.pixelDepth=32;
  s.orientation=s.orientation||{type:'landscape-primary',angle:0,
   addEventListener:function(){},removeEventListener:function(){}};})();
 (function(){

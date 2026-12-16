@@ -78,6 +78,7 @@ enum item {
 	ITEM_ZOOM_IN,
 	ITEM_ZOOM_OUT,
 	ITEM_ZOOM_RESET,
+	ITEM_PHONE_LAYOUT,
 	ITEM_JAVASCRIPT,
 	ITEM_IMAGES,
 	ITEM_DARK_MODE,
@@ -708,7 +709,8 @@ static int zoom_percent(void)
 	if (gw == NULL) {
 		return nsoption_int(scale);
 	}
-	return (int)(browser_window_get_scale(gw->bw) * 100.0f + 0.5f);
+	/* the user's zoom, not the page's own scale (VitaSurf) */
+	return (int)(browser_window_get_zoom(gw->bw) * 100.0f + 0.5f);
 }
 
 /** Change the page scale by delta percent (0 resets to 100). */
@@ -721,12 +723,12 @@ static void zoom(int delta)
 		return;
 	}
 	if (delta == 0) {
-		browser_window_set_scale(gw->bw, 1.0f, true);
+		browser_window_set_zoom(gw->bw, 1.0f);
 	} else {
 		pct = zoom_percent() + delta;
 		if (pct < 50) pct = 50;
 		if (pct > 300) pct = 300;
-		browser_window_set_scale(gw->bw, (float)pct / 100.0f, true);
+		browser_window_set_zoom(gw->bw, (float)pct / 100.0f);
 	}
 	/* new windows and the next start use the same scale */
 	nsoption_set_int(scale, zoom_percent());
@@ -997,6 +999,21 @@ static void activate(enum item item)
 		save_choices();
 		update_labels();
 		break;
+	case ITEM_PHONE_LAYOUT:
+		/*
+		 * Whether a page whose <meta name="viewport"> asks to be
+		 * laid out at the device's width is, as a phone browser
+		 * lays it out (640 CSS pixels, 1.5 device pixels each), or
+		 * at the window's width as a desktop browser does. A page
+		 * takes it as it is created.
+		 */
+		nsoption_set_int(device_scale,
+				 nsoption_int(device_scale) != 100 ? 100 : 150);
+		save_choices();
+		vita_log("menu: phone layouts %s",
+			 nsoption_int(device_scale) != 100 ? "on" : "off");
+		update_labels();
+		break;
 	case ITEM_DARK_MODE:
 		/*
 		 * What prefers-color-scheme answers, to the stylesheets
@@ -1134,6 +1151,10 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_IMAGES:
 		snprintf(buf, len, "Images: %s (new pages)",
 			 nsoption_bool(foreground_images) ? "on" : "off");
+		break;
+	case ITEM_PHONE_LAYOUT:
+		snprintf(buf, len, "Phone layouts: %s (new pages)",
+			 nsoption_int(device_scale) != 100 ? "on" : "off");
 		break;
 	case ITEM_DARK_MODE:
 		snprintf(buf, len, "Dark mode: %s (new pages)",

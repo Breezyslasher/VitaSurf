@@ -23270,7 +23270,9 @@ static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 			sy = scrollbar_get_offset(thread->win->scroll_y);
 		}
 	}
-	scale = browser_window_get_scale(thread->win);
+	/* a page being loaded is laid out at its own scale (VitaSurf) */
+	scale = browser_window_get_scale_for(thread->win,
+			thread->htmlc != NULL ? &thread->htmlc->base : NULL);
 	if (scale <= 0.0f) {
 		scale = 1.0f;
 	}
@@ -23280,6 +23282,34 @@ static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 	set_index(ctx, arr, 2, (int)(vw / scale));
 	set_index(ctx, arr, 3, (int)(vh / scale));
 	return arr;
+}
+
+/*
+ * __vitaDeviceRatio(): device pixels to a CSS pixel for this page,
+ * devicePixelRatio (VitaSurf): the scale it is laid out at less the
+ * user's zoom, so 1 for a page laid out at the window's width and the
+ * device_scale option's ratio for one whose <meta name="viewport">
+ * asked for the device's width.
+ */
+static JSValue win_vita_device_ratio(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	float scale, zoom;
+
+	(void)this_val; (void)argc; (void)argv;
+	if (thread == NULL || thread->win == NULL) {
+		return JS_NewFloat64(ctx, 1.0);
+	}
+	scale = browser_window_get_scale_for(thread->win,
+			thread->htmlc != NULL ? &thread->htmlc->base : NULL);
+	zoom = browser_window_get_zoom(thread->win);
+	if (scale <= 0.0f || zoom <= 0.0f) {
+		return JS_NewFloat64(ctx, 1.0);
+	}
+	/* to a hundredth, as 1.5 is not to come out 1.4999 */
+	return JS_NewFloat64(ctx, (double)(int)(scale / zoom * 100.0f + 0.5f)
+			/ 100.0);
 }
 
 /* __vitaScrollTo(x, y): scroll the window, CSS px */
@@ -24240,6 +24270,9 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaStyleMore", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaScroll",
 			  JS_NewCFunction(ctx, win_vita_scroll, "__vitaScroll", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaDeviceRatio",
+			  JS_NewCFunction(ctx, win_vita_device_ratio,
+					  "__vitaDeviceRatio", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaEncoding",
 			  JS_NewCFunction(ctx, win_vita_encoding, "__vitaEncoding", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaWatchMutations",

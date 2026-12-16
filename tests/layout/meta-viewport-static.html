@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- meta-viewport.html's checks with the meta written in the page, as
+     nearly every site writes it (VitaSurf). The harness runs it as
+       EXTRA=--device_scale=150 VITASURF_WIN_SIZE=960x486 run.sh
+         'file://.../meta-viewport-static.html?scale=150&win=960'
+     Expected: every line PASS. -->
+<html><head><meta charset=utf-8>
+<meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+<style>
+body { margin: 0; font: 16px/20px sans-serif }
+#full { height: 3px }
+#narrow { height: 1px }
+@media (max-width: 700px) { #narrow { height: 7px } }
+#hires { height: 1px }
+@media (min-resolution: 1.5dppx) { #hires { height: 9px } }
+</style></head><body>
+<div id=full></div><div id=narrow></div><div id=hires></div>
+<script>var TAG = 'meta-viewport-static';</script><script src="meta-viewport.js"></script></body></html>

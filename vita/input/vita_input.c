@@ -2524,6 +2524,17 @@ static bool pointer_at(int *x, int *y)
 #define PINCH_MIN          0.5f
 #define PINCH_MAX          3.0f
 
+/** The page's own factor, which the pinch's limits on the user's zoom
+ * are multiplied by: a page laid out at the device's width is drawn at
+ * 1.5 before any zoom (VitaSurf). */
+static float pinch_factor(void)
+{
+	float z = browser_window_get_zoom(the_gw->bw);
+	float s = browser_window_get_scale(the_gw->bw);
+
+	return (z > 0.0f && s > 0.0f) ? s / z : 1.0f;
+}
+
 enum touch_phase {
 	TOUCH_NONE,	/* no finger, or one already dealt with */
 	TOUCH_PRESSED,	/* down on the page, not yet moved or held */
@@ -2633,8 +2644,8 @@ static void pinch_end(void)
 	float s0 = touch.s0, s1 = touch.s, px, py;
 	struct rect want;
 
-	if (s1 < PINCH_MIN) s1 = PINCH_MIN;
-	if (s1 > PINCH_MAX) s1 = PINCH_MAX;
+	if (s1 < PINCH_MIN * pinch_factor()) s1 = PINCH_MIN * pinch_factor();
+	if (s1 > PINCH_MAX * pinch_factor()) s1 = PINCH_MAX * pinch_factor();
 	if (s1 / s0 > 0.95f && s1 / s0 < 1.05f) {
 		vita_surface_preview_zoom_end(true);
 		return;
@@ -2794,8 +2805,10 @@ static void touch_gestures(struct vita_input_state *st)
 			/* the picture follows the fingers at once; the page
 			 * is laid out at the new scale when they lift */
 			s = touch.s;
-			if (s < PINCH_MIN) s = PINCH_MIN;
-			if (s > PINCH_MAX) s = PINCH_MAX;
+			if (s < PINCH_MIN * pinch_factor())
+				s = PINCH_MIN * pinch_factor();
+			if (s > PINCH_MAX * pinch_factor())
+				s = PINCH_MAX * pinch_factor();
 			vita_surface_preview_zoom(s / touch.s0, touch.cx,
 					touch.cy, ax, ay,
 					ax + fbtk_get_width(the_gw->browser),
