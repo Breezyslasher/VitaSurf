@@ -20509,10 +20509,17 @@ static void media_paint(struct js_media *m)
 		media_frames++;
 	}
 	if (resized) {
-		/* its natural size is the picture's: lay the page out */
+		/* its natural size is the picture's: lay the page out, its
+		 * box and those around it sized again, as a picture that
+		 * comes sizes them (VitaSurf) */
 		m->bw = w;
 		m->bh = h;
 		if (m->thread->htmlc != NULL) {
+			struct box *b = box_for_node(m->node);
+
+			for (; b != NULL; b = b->parent) {
+				b->max_width = UNKNOWN_MAX_WIDTH;
+			}
 			html_object_schedule_reformat(m->thread->htmlc);
 		}
 	}
