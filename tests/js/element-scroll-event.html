@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- An element whose box scrolls hears a scroll event, as CSSOM View has
+     it (VitaSurf): one in the next rendering update however often it
+     moved, trusted, not bubbling and not cancelable. NetSurf told no one,
+     so a list that mounts its rows as its box scrolls showed empty
+     placeholders. A finger or the stick scrolling the box goes the same
+     way (in the harness: WINDOW SCROLLAT). Expected: every line PASS, each
+     answer Chrome's. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<div id=b style="height:200px;overflow-y:auto"><div style="height:3000px">x</div></div>
+<div id=c style="height:200px;overflow-y:auto"><div style="height:3000px">y</div></div>
+<script>
+function t(label, got, want) { console.log('element-scroll-event: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var b = document.getElementById('b'), c = document.getElementById('c');
+var ev = [], docSaw = 0, bubbled = 0, sync = true;
+b.addEventListener('scroll', function (e) { ev.push(e); t('not dispatched inside the setter', sync, false); });
+c.addEventListener('scroll', function (e) { ev.push(e); });
+document.addEventListener('scroll', function (e) { if (e.target !== document) docSaw++; }, true);
+document.addEventListener('scroll', function (e) { if (e.target !== document) bubbled++; });
+setTimeout(function () {
+  b.scrollTop = 100;
+  b.scrollTop = 200;
+  c.scrollTop = 50;
+  sync = false;
+  setTimeout(function () {
+    t('one event for each box', ev.length, 2);
+    var e = ev[0];
+    t('at the box', e && e.target, b);
+    t('the second box', ev[1] && ev[1].target, c);
+    t('a plain Event', e && e.constructor.name, 'Event');
+    t('type', e && e.type, 'scroll');
+    t('trusted', e && e.isTrusted, true);
+    t('not bubbling', e && e.bubbles, false);
+    t('not cancelable', e && e.cancelable, false);
+    t('the document sees it while capturing', docSaw, 2);
+    t('nor on the way back up', bubbled, 0);
+    t('where it went', b.scrollTop, 200);
+    ev.length = 0;
+    b.scrollTop = 200;
+    setTimeout(function () {
+      t('none where it did not move', ev.length, 0);
+    }, 300);
+  }, 300);
+}, 300);
+</script></body></html>

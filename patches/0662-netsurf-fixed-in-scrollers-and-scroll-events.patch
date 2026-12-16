@@ -1,0 +1,273 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index c80daaa..cf32b1c 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -124,9 +124,13 @@ typedef enum {
+ 	ANCHORED = 1 << 20,	/* placed against an anchor in the page, so
+ 				 * not pinned to the viewport if fixed
+ 				 * (VitaSurf) */
+-	ABS_STATIC = 1 << 21	/* absolutely positioned by the last layout,
++	ABS_STATIC = 1 << 21,	/* absolutely positioned by the last layout,
+ 				 * its static position kept in static_x and
+ 				 * static_y (VitaSurf) */
++	FIXED_INSIDE = 1 << 22	/* a position: fixed box is below it, which
++				 * a redraw culling it must still reach,
++				 * set with the descendant bboxes
++				 * (VitaSurf) */
+ } box_flags;
+ 
+ 
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index 3c33bd6..9949be7 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -622,7 +622,7 @@ static bool box_descendants_hold_point(const struct box *box, int x, int y)
+  * header ad, a fixed box shown through such a wrapper, took the taps
+  * meant for the page under it once the wrapper had scrolled away.
+  */
+-static bool box_clip_path_inside(const struct box *box)
++bool box_clip_path_inside(const struct box *box)
+ {
+ 	css_fixed v[4];
+ 	css_unit u[4];
+@@ -707,6 +707,22 @@ box_at_point(const css_unit_ctx *unit_len_ctx,
+ 			if (physically)
+ 				return box;
+ 
++			skip_children = false;
++		} else if ((box->flags & FIXED_INSIDE) &&
++				!box_clip_path_inside(box)) {
++			/*
++			 * A fixed box is below it, though the point is not
++			 * in it (VitaSurf): a fixed box inside a scrolling
++			 * box is drawn where the viewport has it, outside
++			 * its ancestor and its clip, and took no taps. Its
++			 * children are reached as they are drawn, moved by
++			 * its scroll, and those the point is not in are
++			 * passed over as ever. A clip-path that keeps all
++			 * inside the box cuts its fixed boxes too, as CSS
++			 * Masking clips every descendant.
++			 */
++			*box_x -= scrollbar_get_offset(box->scroll_x);
++			*box_y -= scrollbar_get_offset(box->scroll_y);
+ 			skip_children = false;
+ 		} else {
+ 			/*
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 1e77adc..bdf7e49 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -302,6 +302,13 @@ static inline unsigned box_count_children(const struct box *b)
+  */
+ bool box_holds(const struct box *a, const struct box *b);
+ 
++/**
++ * Whether a box's clip-path keeps all it and its descendants paint inside
++ * its border box, an inset() of no negative length, which cuts its fixed
++ * descendants too (VitaSurf).
++ */
++bool box_clip_path_inside(const struct box *box);
++
+ /**
+  * The box on top at the point box_at_point() is asked about, when
+  * painting order puts one there that tree order does not (VitaSurf).
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index fb0fa59..54ae4f6 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2586,6 +2586,10 @@ void html_overflow_scroll_callback(void *client_data,
+ 
+ 		html__redraw_a_box(html, box);
+ 
++		/* its element hears a scroll event (VitaSurf) */
++		if (html->jsthread != NULL && box->node != NULL)
++			js_box_scrolled(html->jsthread, box->node);
++
+ 		/* a box placed against an anchor in what scrolled goes
+ 		 * with it (VitaSurf) */
+ 		if (layout_anchor_again(html) && html->layout != NULL)
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 1c6a0dd..fc7a965 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -6506,6 +6506,15 @@ static void layout_calculate_descendant_bboxes_inner(
+ 		const css_unit_ctx *unit_len_ctx,
+ 		struct box *box);
+ 
++/** whether a box is position: fixed against the viewport, or holds one */
++static bool layout_box_fixed_or_holds(const struct box *b)
++{
++	if (b->flags & FIXED_INSIDE)
++		return true;
++	return b->style != NULL && !(b->flags & ANCHORED) &&
++			css_computed_position(b->style) == CSS_POSITION_FIXED;
++}
++
+ /**
+  * Recursively calculate the descendant_[xy][01] values for a laid-out box tree
+  * and inform iframe browser windows of their size and position.
+@@ -6619,6 +6628,23 @@ static void layout_calculate_descendant_bboxes_inner(
+ 
+ 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
+ 	}
++
++	/* whether a fixed box is below it (VitaSurf): a redraw that culls
++	 * this box, as a scrolling box is culled when what is redrawn
++	 * misses it, still sets those aside to draw against the viewport */
++	box->flags &= ~FIXED_INSIDE;
++	for (child = box->children; child; child = child->next) {
++		if (layout_box_fixed_or_holds(child)) {
++			box->flags |= FIXED_INSIDE;
++			break;
++		}
++	}
++	for (child = box->float_children; child != NULL &&
++			!(box->flags & FIXED_INSIDE);
++			child = child->next_float) {
++		if (layout_box_fixed_or_holds(child))
++			box->flags |= FIXED_INSIDE;
++	}
+ }
+ 
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 8275e7e..20fc695 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -7398,7 +7398,8 @@ static bool html_box_culled(const html_content *html, const struct box *box,
+ 	default:
+ 		return false;
+ 	}
+-	if (box->flags & (ANCHORED | MULTICOL_PIECES))
++	/* a fixed box below it is drawn wherever the viewport has it */
++	if (box->flags & (ANCHORED | MULTICOL_PIECES | FIXED_INSIDE))
+ 		return false;
+ 	if (box->style != NULL) {
+ 		uint8_t position = css_computed_position(box->style);
+@@ -7828,6 +7829,46 @@ static bool html_redraw_multicol_pieces(const html_content *html,
+ 	return ok;
+ }
+ 
++/**
++ * Reach the fixed boxes below a box a redraw culled (VitaSurf): each is
++ * drawn against the viewport, outside the box and its clip, and so is
++ * set aside as a full redraw would set it aside. xp and yp are where the
++ * box's children are drawn from, as html_redraw_box gives them.
++ */
++static void html_redraw_fixed_below(const html_content *html,
++		struct box *box, int xp, int yp, const struct rect *clip,
++		const float scale, colour bg,
++		const struct redraw_context *ctx)
++{
++	struct box *c;
++	int pass;
++
++	for (pass = 0; pass < 2; pass++) {
++		c = pass == 0 ? box->children : box->float_children;
++		for (; c != NULL; c = pass == 0 ? c->next : c->next_float) {
++			if (pass == 0 && (c->type == BOX_FLOAT_LEFT ||
++					c->type == BOX_FLOAT_RIGHT))
++				continue;
++			if (c->style != NULL && !(c->flags & ANCHORED) &&
++					css_computed_position(c->style) ==
++						CSS_POSITION_FIXED) {
++				html_redraw_box(html, c, xp, yp, clip, scale,
++						bg, ctx);
++			} else if ((c->flags & FIXED_INSIDE) &&
++					!box_clip_path_inside(c)) {
++				html_redraw_fixed_below(html, c,
++						xp + c->x + c->sticky_dx -
++						scrollbar_get_offset(
++							c->scroll_x),
++						yp + c->y + c->sticky_dy -
++						scrollbar_get_offset(
++							c->scroll_y),
++						clip, scale, bg, ctx);
++			}
++		}
++	}
++}
++
+ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, const float scale,
+@@ -7911,9 +7952,19 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 				const struct box *a;
+ 				int ady = 0, adx = 0;
+ 
++				/* and so is what a scrolling box above it
++				 * is scrolled by, which the boxes inside it
++				 * are drawn moved by (VitaSurf):
++				 * Audiobookshelf's cover size control, fixed
++				 * inside its scrolling shelf, went up the
++				 * screen and off it as the shelf scrolled */
+ 				for (a = box->parent; a != NULL; a = a->parent) {
+-					ady += a->sticky_dy;
+-					adx += a->sticky_dx;
++					ady += a->sticky_dy -
++						scrollbar_get_offset(
++							a->scroll_y);
++					adx += a->sticky_dx -
++						scrollbar_get_offset(
++							a->scroll_x);
+ 				}
+ 				box->sticky_dy = html->view_y - ady;
+ 				box->sticky_dx = html->view_x - adx;
+@@ -8100,10 +8151,23 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		box->pin_drawn = true;
+ 	}
+ 
+-	/* return if the rectangle is completely outside the clip rectangle */
++	/* return if the rectangle is completely outside the clip rectangle;
++	 * a fixed box below it is drawn against the viewport, wherever
++	 * this box is, and is still set aside to be (VitaSurf) */
+ 	if (clip->y1 < r.y0 || r.y1 < clip->y0 ||
+-			clip->x1 < r.x0 || r.x1 < clip->x0)
++			clip->x1 < r.x0 || r.x1 < clip->x0) {
++		if ((box->flags & FIXED_INSIDE) && !html_redraw_printing &&
++				html->view_h > 0 && !transformed &&
++				!box_clip_path_inside(box))
++			html_redraw_fixed_below(html, box,
++					x_parent + box->x -
++					scrollbar_get_offset(box->scroll_x),
++					y_parent + box->y -
++					scrollbar_get_offset(box->scroll_y),
++					clip, scale, current_background_color,
++					ctx);
+ 		return true;
++	}
+ 
+ 	/*if the rectangle is under the page bottom but it can fit in a page,
+ 	don't print it now*/
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index a693ee6..fb222d5 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -142,6 +142,12 @@ bool js_exec_local(jsthread *thread, const char *url);
+  */
+ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);
+ 
++/**
++ * An element's box scrolled (VitaSurf): its scroll event is queued for the
++ * next rendering update, once however often it moved.
++ */
++void js_box_scrolled(jsthread *thread, struct dom_node *node);
++
+ /**
+  * Run the activation behaviour of a click the browser sent and the page
+  * did not cancel, where the browser has none of its own: a label passes
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 45aadbf..4643a91 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -71,6 +71,10 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
+ 	return true;
+ }
+ 
++void js_box_scrolled(jsthread *thread, struct dom_node *node)
++{
++}
++
+ void js_fragment_navigated(jsthread *thread, const char *href)
+ {
+ }

@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- A fixed box inside a scrolling box stays where the viewport has it
+     when that box scrolls (VitaSurf): it had been drawn, measured and hit
+     moved up by the scroll, and Audiobookshelf's cover size control, fixed
+     inside its shelf, went off the screen as the shelf scrolled. Expected:
+     every line PASS, the values Chrome gives. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<div id=b style="height:300px;overflow-y:auto;background:#eee">
+ <div style="height:3000px">x</div>
+ <div id=f style="position:fixed;right:16px;bottom:16px;width:80px;height:30px;background:red"></div>
+ <div id=g style="position:fixed;left:10px;top:10px;width:40px;height:20px;background:blue"><span id=gi>in</span></div>
+</div>
+<script>
+function t(label, got, want) { console.log('fixed-in-scroller: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var b = document.getElementById('b'), f = document.getElementById('f'), g = document.getElementById('g');
+function at(e) { var q = e.getBoundingClientRect(); return Math.round(q.left) + ',' + Math.round(q.top); }
+setTimeout(function () {
+  var H = document.documentElement.clientHeight, W = document.documentElement.clientWidth;
+  var want = (W - 96) + ',' + (H - 46);
+  t('fixed before the scroll', at(f), want);
+  t('fixed at the top before', at(g), '10,10');
+  b.scrollTop = 400;
+  setTimeout(function () {
+    t('the box scrolled', b.scrollTop, 400);
+    t('fixed after the scroll', at(f), want);
+    t('fixed at the top after', at(g), '10,10');
+    t('hit at the fixed box', document.elementFromPoint(W - 56, H - 31), f);
+    t('hit inside the fixed box', document.elementFromPoint(20, 15) === g || document.elementFromPoint(20, 15) === document.getElementById('gi'), true);
+  }, 300);
+}, 300);
+</script></body></html>

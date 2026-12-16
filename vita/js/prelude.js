@@ -2597,10 +2597,10 @@ if(!W.queueMicrotask)W.queueMicrotask=function(f){Promise.resolve().then(f);};
 if(!W.structuredClone)W.structuredClone=function(v){try{return JSON.parse(JSON.stringify(v));}catch(e){return v;}};
 /* MutationObserver is implemented further down, against the mutations
    qjs.c reports. */
-W.ResizeObserver=W.PerformanceObserver=function(){};
-W.ResizeObserver.prototype.observe=W.ResizeObserver.prototype.unobserve=
- W.ResizeObserver.prototype.disconnect=function(){};
-W.PerformanceObserver.prototype=W.ResizeObserver.prototype;
+/* ResizeObserver is implemented further down, beside IntersectionObserver */
+W.PerformanceObserver=function(){};
+W.PerformanceObserver.prototype.observe=W.PerformanceObserver.prototype.unobserve=
+ W.PerformanceObserver.prototype.disconnect=function(){};
 /* IntersectionObserver is implemented further down, against the page's
    own geometry; it decides whether a lazily built list ever appears. */
 /* atob by the forgiving-base64 rules (VitaSurf): padding may be left
@@ -8999,6 +8999,170 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  W.IntersectionObserver=IntersectionObserver;
  W.addEventListener('scroll',function(){tick();},true);
  W.addEventListener('resize',function(){lastScroll='';tick();});
+
+ /* --- ResizeObserver ---------------------------------------------------
+    The Resize Observer specification, against the same layout the
+    IntersectionObserver reads (VitaSurf). It had been a stub whose
+    observe() did nothing: Audiobookshelf measures a hidden card with one
+    before it loads its shelf, and waited for good with 0 books. An
+    observation starts with a last reported size of -1 so every target is
+    reported once, as Chrome does (a hidden, inline or detached one as
+    0x0); after that a target is reported when the box it observes
+    (content-box, border-box or device-pixel-content-box) changes size.
+    Sizes are looked at after each layout, the page's own changes, a
+    scroll or a resize, and on a short poll while anything is observed,
+    the callback called with the entries and the observer, the observer
+    as this too, in the order
+    the targets were observed, the shallowest depth first. */
+ var RO_SLOT=new WeakMap(),RO_ENTRY=new WeakMap(),RO_SIZE=new WeakMap();
+ var roList=[],roTimer=null,roKey='',roFresh=false;
+ function roIllegal(){throw new TypeError('Illegal constructor');}
+ function ResizeObserverSize(){roIllegal();}
+ function ResizeObserverEntry(){roIllegal();}
+ function roSize(i,b){
+  var o=Object.create(ResizeObserverSize.prototype);
+  RO_SIZE.set(o,[i,b]);return o;}
+ function roGet(map,i){return function(){
+  var v=map.get(this);
+  if(v===undefined)throw new TypeError('Illegal invocation');
+  return v[i];};}
+ Object.defineProperties(ResizeObserverSize.prototype,{
+  inlineSize:{configurable:true,enumerable:true,get:roGet(RO_SIZE,0)},
+  blockSize:{configurable:true,enumerable:true,get:roGet(RO_SIZE,1)}});
+ ['target','contentRect','borderBoxSize','contentBoxSize',
+  'devicePixelContentBoxSize'].forEach(function(n,i){
+  Object.defineProperty(ResizeObserverEntry.prototype,n,
+   {configurable:true,enumerable:true,get:roGet(RO_ENTRY,i)});});
+ /* the target's boxes as [content w, h, border w, h, padding left, top],
+    from the layout as it is; nothing for one with no box */
+ function roMeasure(el){
+  var b=null;
+  if(el.isConnected){
+   try{
+    if(el.namespaceURI==='http://www.w3.org/2000/svg'&&
+       el.localName!=='svg'&&typeof el.getBBox==='function'){
+     var bb=el.getBBox();
+     return [bb.width,bb.height,bb.width,bb.height,0,0];}
+    b=NV.__vitaBox(el,true);}catch(e){b=null;}}
+  if(!b)return el.isConnected&&roRendered(el)?null:[0,0,0,0,0,0];
+  var cw=Math.max(0,b[4]-(b[13]||0)-(b[15]||0));
+  var ch=Math.max(0,b[5]-(b[14]||0)-(b[16]||0));
+  /* a non-replaced inline has no content box to report */
+  if(b[4]===0&&b[5]===0)return [0,0,0,0,0,0];
+  return [cw,ch,b[2],b[3],b[13]||0,b[14]||0];}
+ /* whether an element should have a box: no ancestor, it included, has
+    display none (read from the cascade without laying anything out) */
+ function roRendered(el){
+  for(var n=el;n&&n.nodeType===1;n=n.parentNode){
+   try{if(getComputedStyle(n).display==='none')return false;}catch(e){return false;}}
+  return true;}
+ function roBoxSize(m,box){
+  var d=W.devicePixelRatio||1;
+  if(box==='border-box')return [m[2],m[3]];
+  if(box==='device-pixel-content-box')
+   return [Math.round(m[0]*d),Math.round(m[1]*d)];
+  return [m[0],m[1]];}
+ function roDepth(el){
+  var d=0,n=el;
+  while(n){n=n.parentNode||(n.host?n.host:null);d++;}
+  return d;}
+ function roCheck(){
+  var i,j,o,ob,m,sz,active=[],shallow=Infinity;
+  var pending=layoutState()[0],now=Date.now();
+  for(i=0;i<roList.length;i++){
+   o=roList[i];
+   for(j=0;j<o.obs.length;j++){
+    ob=o.obs[j];m=roMeasure(ob.el);
+    /* a target with no box while its page is still being laid out
+       has none yet, not none at all: the sizes wait for that layout,
+       up to ten seconds, and are reported together as the rendering
+       update after it would report them */
+    if(m===null){
+     if(pending&&now-ob.t0<10000)return;
+     m=[0,0,0,0,0,0];}
+    sz=roBoxSize(m,ob.box);
+    if(sz[0]!==ob.last[0]||sz[1]!==ob.last[1]){
+     active.push({o:o,ob:ob,m:m,sz:sz});}}}
+  if(!active.length)return;
+  /* the shallowest depth first, as the specification gathers them;
+     the deeper ones are looked at again once the callbacks have run */
+  var depth=active.map(function(a){return roDepth(a.ob.el);});
+  for(i=0;i<depth.length;i++)if(depth[i]<shallow)shallow=depth[i];
+  var by=new Map();
+  for(i=0;i<active.length;i++){
+   if(depth[i]>shallow&&active.length>1&&roFresh)continue;
+   var a=active[i],d=W.devicePixelRatio||1,m2=a.m,e;
+   e=Object.create(ResizeObserverEntry.prototype);
+   RO_ENTRY.set(e,[a.ob.el,
+    new DOMRectReadOnly(m2[4],m2[5],m2[0],m2[1]),
+    Object.freeze([roSize(m2[2],m2[3])]),
+    Object.freeze([roSize(m2[0],m2[1])]),
+    Object.freeze([roSize(Math.round(m2[0]*d),Math.round(m2[1]*d))])]);
+   a.ob.last=a.sz;
+   if(!by.has(a.o))by.set(a.o,[]);
+   by.get(a.o).push(e);}
+  by.forEach(function(entries,o){
+   try{o.cb.call(o.self,entries,o.self);}catch(err){
+    try{reportError(err);}catch(e2){}}});}
+ function roTick(){
+  var live=0,i;
+  for(i=0;i<roList.length;i++)live+=roList[i].obs.length;
+  if(live===0){if(roTimer!==null){clearInterval(roTimer);roTimer=null;}return;}
+  var ls=layoutState();
+  /* a change still to be laid out is looked at once it has been, unless
+     no layout is coming (a page with nothing laid out yet still hears) */
+  if(ls[0]&&!roFresh)return;
+  var s=viewport(),key=s[2]+','+s[3]+','+domGen()+','+ls[1];
+  if(key===roKey&&!roFresh)return;
+  roKey=key;roFresh=false;
+  roCheck();}
+ function roWake(){
+  roFresh=true;
+  if(roTimer===null)roTimer=setInterval(roTick,100);
+  var t0=Date.now();
+  (function first(){
+   if(layoutState()[0]&&Date.now()-t0<FIRST_WAIT_MS){setTimeout(first,30);return;}
+   roTick();})();}
+ function ResizeObserver(cb){
+  if(!new.target)
+   throw new TypeError("Failed to construct 'ResizeObserver': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+  if(typeof cb!=='function')
+   throw new TypeError("Failed to construct 'ResizeObserver': parameter 1 is not of type 'ResizeObserverCallback'.");
+  RO_SLOT.set(this,{self:this,cb:cb,obs:[],listed:false});}
+ function roState(o){
+  var st=RO_SLOT.get(o);
+  if(!st)throw new TypeError('Illegal invocation');
+  return st;}
+ ResizeObserver.prototype.observe=function(el,opts){
+  var st=roState(this);
+  if(!el||typeof el!=='object'||el.nodeType!==1)
+   throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+  var box=opts&&opts.box!==undefined?String(opts.box):'content-box';
+  if(box!=='content-box'&&box!=='border-box'&&box!=='device-pixel-content-box')
+   throw new TypeError("Failed to execute 'observe' on 'ResizeObserver': The provided value '"+box+"' is not a valid enum value of type ResizeObserverBoxOptions.");
+  for(var i=0;i<st.obs.length;i++){
+   if(st.obs[i].el===el){st.obs.splice(i,1);break;}}
+  st.obs.push({el:el,box:box,last:[-1,-1],t0:Date.now()});
+  if(!st.listed){st.listed=true;roList.push(st);}
+  roWake();};
+ ResizeObserver.prototype.unobserve=function(el){
+  var st=roState(this);
+  if(!el||typeof el!=='object'||el.nodeType!==1)
+   throw new TypeError("Failed to execute 'unobserve' on 'ResizeObserver': parameter 1 is not of type 'Element'.");
+  for(var i=0;i<st.obs.length;i++){
+   if(st.obs[i].el===el){st.obs.splice(i,1);break;}}
+  if(!st.obs.length)roUnlist(st);};
+ ResizeObserver.prototype.disconnect=function(){
+  var st=roState(this);st.obs.length=0;roUnlist(st);};
+ function roUnlist(st){
+  if(!st.listed)return;
+  var i=roList.indexOf(st);
+  if(i>=0)roList.splice(i,1);
+  st.listed=false;}
+ W.ResizeObserver=ResizeObserver;
+ W.ResizeObserverEntry=ResizeObserverEntry;
+ W.ResizeObserverSize=ResizeObserverSize;
+ W.addEventListener('resize',function(){roKey='';roTick();});
 })();
 
 /* --- screen, fetch bodies and the rest ---------------------------------- */
@@ -9699,9 +9863,6 @@ iface('ElementInternals',{form:null,labels:[],shadowRoot:null,states:null,
  setFormValue:function(){},setValidity:function(){}});
 iface('IntersectionObserverEntry',{time:0,rootBounds:null,boundingClientRect:null,
  intersectionRect:null,isIntersecting:false,isVisible:false,intersectionRatio:0,target:null});
-iface('ResizeObserverSize',{inlineSize:0,blockSize:0});
-iface('ResizeObserverEntry',{target:null,contentRect:null,borderBoxSize:[],
- contentBoxSize:[],devicePixelContentBoxSize:[]});
 iface('CaretPosition',{offsetNode:null,offset:0,getClientRect:function(){return null;}});
 iface('DataTransferItem',{kind:'',type:'',getAsFile:function(){return null;},
  getAsString:function(cb){if(typeof cb==='function')setTimeout(function(){cb('');},0);}});

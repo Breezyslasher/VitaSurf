@@ -352,6 +352,11 @@ struct jsthread {
 	struct jsthread *worker_next;
 	/* The window's load, held until the page's frames have loaded */
 	bool load_deferred;
+	/* elements whose boxes scrolled, waiting for their scroll event
+	 * (js_box_scrolled), each held by a reference */
+	struct dom_node *scroll_pending[32];
+	int n_scroll_pending;
+	bool scroll_scheduled;
 	bool load_releasing;      /**< firing the held load: do not hold it */
 	uint64_t load_deferred_ms;
 	struct dom_document *load_doc;
@@ -1998,6 +2003,7 @@ static dom_string *to_dom_string_len(const char *s, size_t len)
 
 static const char *shown_url(const char *url);
 static void deferred_load_check(void *p);
+static void scroll_events_cb(void *p);
 static bool fire_event(jsthread *thread, const char *type,
 		       struct dom_document *doc, struct dom_node *target,
 		       bool catch_up);
@@ -7503,8 +7509,13 @@ static JSValue win_vita_layout_state(JSContext *ctx, JSValueConst this_val,
 	(void)this_val;
 	(void)argc;
 	(void)argv;
+	/* or its boxes are still being built a few elements at a time,
+	 * with some of the document yet to have any (VitaSurf): a
+	 * ResizeObserver read an element as having none, 0x0, and then
+	 * reported its real size as a resize */
 	pending = thread == NULL || thread->htmlc == NULL ||
-		  thread->htmlc->layout == NULL || thread->dom_dirty;
+		  thread->htmlc->layout == NULL || thread->dom_dirty ||
+		  thread->htmlc->box_conversion_context != NULL;
 	arr = JS_NewArray(ctx);
 	JS_SetPropertyUint32(ctx, arr, 0, JS_NewBool(ctx, pending));
 	JS_SetPropertyUint32(ctx, arr, 1,
@@ -22893,6 +22904,13 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 			x -= a->sticky_dx;
 			y -= a->sticky_dy;
 		}
+		/* nor is what a scrolling box above it is scrolled by: a
+		 * fixed box stays where the viewport has it (VitaSurf) */
+		for (a = f != NULL ? f->parent : NULL; a != NULL;
+		     a = a->parent) {
+			x += scrollbar_get_offset(a->scroll_x);
+			y += scrollbar_get_offset(a->scroll_y);
+		}
 	}
 	cw = box->padding[LEFT] + box->width + box->padding[RIGHT];
 	ch = box->padding[TOP] + box->height + box->padding[BOTTOM];
@@ -22948,6 +22966,11 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		}
 		set_index(ctx, arr, 12, pinned);
 	}
+	/* the padding, for a content box (ResizeObserver, VitaSurf) */
+	set_index(ctx, arr, 13, box->padding[LEFT]);
+	set_index(ctx, arr, 14, box->padding[TOP]);
+	set_index(ctx, arr, 15, box->padding[RIGHT]);
+	set_index(ctx, arr, 16, box->padding[BOTTOM]);
 	return arr;
 }
 
@@ -25473,6 +25496,12 @@ nserror js_closethread(jsthread *thread)
 	guit->misc->schedule(-1, close_removed_frames, thread);
 	guit->misc->schedule(-1, deferred_load_check, thread);
 	thread->load_deferred = false;
+	guit->misc->schedule(-1, scroll_events_cb, thread);
+	thread->scroll_scheduled = false;
+	while (thread->n_scroll_pending > 0) {
+		dom_node_unref(
+			thread->scroll_pending[--thread->n_scroll_pending]);
+	}
 	/* a page's workers stop with it */
 	{
 		jsthread *w;
@@ -29530,6 +29559,76 @@ bool js_fire_event(jsthread *thread, const char *type,
 		   struct dom_document *doc, struct dom_node *target)
 {
 	return fire_event(thread, type, doc, target, false);
+}
+
+/*
+ * An element's box scrolled (VitaSurf): by a finger, the stick, a
+ * scrollbar or script. CSSOM View has its element hear a scroll event in
+ * the next rendering update, one for each element however often it moved,
+ * not bubbling and not cancelable. NetSurf told no one, so a list that
+ * mounts its rows as its box scrolls (Audiobookshelf's shelf, any virtual
+ * scroller) showed empty placeholders below the first screen.
+ */
+void js_box_scrolled(jsthread *thread, struct dom_node *node)
+{
+	int i;
+
+	if (thread == NULL || thread->closed || node == NULL) {
+		return;
+	}
+	for (i = 0; i < thread->n_scroll_pending; i++) {
+		if (thread->scroll_pending[i] == node) {
+			return;
+		}
+	}
+	if (thread->n_scroll_pending <
+	    (int)(sizeof(thread->scroll_pending) /
+		  sizeof(thread->scroll_pending[0]))) {
+		thread->scroll_pending[thread->n_scroll_pending++] =
+				dom_node_ref(node);
+	}
+	if (!thread->scroll_scheduled) {
+		thread->scroll_scheduled = true;
+		guit->misc->schedule(16, scroll_events_cb, thread);
+	}
+}
+
+static void scroll_events_cb(void *p)
+{
+	jsthread *thread = p;
+	struct dom_node *nodes[32];
+	int n, i;
+
+	thread->scroll_scheduled = false;
+	if (thread->closed) {
+		return;
+	}
+	/* a frozen page hears it once it thaws */
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		thread->scroll_scheduled = true;
+		guit->misc->schedule(250, scroll_events_cb, thread);
+		return;
+	}
+	n = thread->n_scroll_pending;
+	memcpy(nodes, thread->scroll_pending, n * sizeof(nodes[0]));
+	thread->n_scroll_pending = 0;
+	for (i = 0; i < n; i++) {
+		struct dom_event *evt;
+		dom_string *type_dom = to_dom_string("scroll");
+		bool success = false;
+
+		if (type_dom != NULL && !thread->closed &&
+		    dom_event_create(&evt) == DOM_NO_ERR) {
+			dom_event_init(evt, type_dom, false, false);
+			dom_event_target_dispatch_event(nodes[i], evt,
+							&success);
+			dom_event_unref(evt);
+		}
+		if (type_dom != NULL) {
+			dom_string_unref(type_dom);
+		}
+		dom_node_unref(nodes[i]);
+	}
 }
 
 bool js_dom_event_add_listener(jsthread *thread,
