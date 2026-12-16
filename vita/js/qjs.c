@@ -68,6 +68,10 @@
 #include "intl.h"
 #include "wasm.h"
 #include "websocket.h"
+#include "player.h"
+#include "bytestore.h"
+#include "media_fetch.h"
+#include "codec.h"
 #include "url.h"
 #include "ifaces.h"
 #include "precompile.h"
@@ -88,6 +92,7 @@
 #include "content/handlers/html/html.h"
 #include "netsurf/content.h"
 #include "content/handlers/html/box.h"
+#include "content/handlers/html/object.h"
 #include "content/handlers/html/box_construct.h"
 #include "content/handlers/html/box_inspect.h"
 #include "content/handlers/html/box_manipulate.h"
@@ -13773,11 +13778,49 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
  * over (js_event_cleanup), holding a reference so the address cannot
  * come back as another event meanwhile.
  */
+/*
+ * When the user last did something that counts as activation, as the
+ * HTML standard lists them (VitaSurf): a key, a press, a tap. A media
+ * element may start with sound only within five seconds of one, as
+ * Chrome's autoplay policy has it.
+ */
+static uint64_t user_activation_ms;
+
+static void note_activation(struct dom_event *evt)
+{
+	dom_string *type = NULL;
+
+	if (dom_event_get_type(evt, &type) != DOM_NO_ERR || type == NULL) {
+		return;
+	}
+	if (dom_string_isequal(type, corestring_dom_keydown) ||
+	    dom_string_isequal(type, corestring_dom_mousedown) ||
+	    dom_string_isequal(type, corestring_dom_click) ||
+	    dom_string_isequal(type, corestring_dom_touchend)) {
+		user_activation_ms = now_ms();
+	}
+	dom_string_unref(type);
+}
+
+/* __vitaUserActive() -> whether the user activated the page in the
+ * last five seconds */
+static JSValue win_vita_user_active(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return JS_NewBool(ctx, user_activation_ms != 0 &&
+			  now_ms() - user_activation_ms < 5000);
+}
+
 static JSValue native_event(jsthread *thread, struct dom_event *evt)
 {
 	JSContext *ctx = thread->ctx;
 	JSValue obj, global, fn, r;
 	unsigned i;
+
+	note_activation(evt);
 
 	for (i = 0; i < NATIVE_EVENTS; i++) {
 		if (thread->native_evt[i] == evt) {
@@ -20154,6 +20197,598 @@ static JSValue win_vita_gap(JSContext *ctx, JSValueConst this_val,
 
 
 /* ------------------------------------------------------------------------ */
+/* Audio and video                                                           */
+
+/*
+ * A media element's player (VitaSurf): the prelude's HTMLMediaElement
+ * opens one for each resource it selects, by id. A tick on the
+ * scheduler, every 16 ms while one plays and every 250 ms while one
+ * only loads, keeps each one's fetch going, moves its picture into the
+ * element's bitmap (kept as a canvas's is, which the video box draws),
+ * and hands what happened to the prelude (__vitaMediaEvent), which
+ * fires the element's events.
+ */
+
+/* what the pictures of every video together may hold */
+#define MEDIA_BITMAP_BYTES (24u * 1024 * 1024)
+/* how far ahead of where it plays a resource is fetched */
+#define MEDIA_AHEAD_PLAYING (8u * 1024 * 1024)
+#define MEDIA_AHEAD_IDLE (1u * 1024 * 1024)
+
+struct js_media {
+	struct js_media *next;
+	jsthread *thread;
+	int id;
+	struct dom_node *node;
+	bool video;
+	int preload;		/* 0 none, 1 metadata, 2 auto */
+	nsurl *url;
+	nsurl *referer;
+	struct bytestore *store;
+	struct media_fetch *fetch;
+	struct mplayer *player;
+	bool playing;
+	bool started;
+	int fetch_error;
+	struct mplayer_status st;
+	int bw, bh;		/* the bitmap made, or 0 */
+	uint64_t last_update_ms;
+	uint64_t last_ui_ms;
+	int last_ready;
+	double last_buffered;
+	bool loaded_all;
+};
+
+static struct js_media *all_media;
+static int media_next_id;
+static bool media_tick_sched;
+static unsigned media_opened, media_frames;
+
+static void media_tick_cb(void *p);
+
+static void media_schedule(int ms)
+{
+	if (!media_tick_sched) {
+		media_tick_sched = true;
+		guit->misc->schedule(ms, media_tick_cb, NULL);
+	}
+}
+
+static struct js_media *media_by_id(jsthread *thread, int id)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->id == id && m->thread == thread) {
+			return m;
+		}
+	}
+	return NULL;
+}
+
+static void media_free(struct js_media *m)
+{
+	mplayer_free(m->player);
+	media_fetch_free(m->fetch);
+	bytestore_free(m->store);
+	if (m->url != NULL) {
+		nsurl_unref(m->url);
+	}
+	if (m->referer != NULL) {
+		nsurl_unref(m->referer);
+	}
+	if (m->node != NULL) {
+		dom_node_unref(m->node);
+	}
+	free(m);
+}
+
+static void media_unlink(struct js_media *m)
+{
+	struct js_media **pp;
+
+	for (pp = &all_media; *pp != NULL; pp = &(*pp)->next) {
+		if (*pp == m) {
+			*pp = m->next;
+			return;
+		}
+	}
+}
+
+/*
+ * Media elements put into a document, for the prelude to begin their
+ * resource selection (VitaSurf): the parser's do not go through the
+ * prelude's insertion, so NetSurf's insertion tells it here, and the
+ * prelude is called from a task of its own.
+ */
+#define MEDIA_NEW_MAX 64
+static struct {
+	jsthread *thread;
+	struct dom_node *node;
+} media_new[MEDIA_NEW_MAX];
+static int media_new_n;
+
+static void media_new_cb(void *p)
+{
+	int i, n = media_new_n;
+
+	(void)p;
+	media_new_n = 0;
+	for (i = 0; i < n; i++) {
+		jsthread *thread = media_new[i].thread;
+		struct dom_node *node = media_new[i].node;
+
+		if (thread != NULL && !thread->closed && thread->ctx != NULL) {
+			JSContext *ctx = thread->ctx;
+			JSValue global, fn, el, r;
+
+			begin_script(thread, SCRIPT_TIMER);
+			global = JS_GetGlobalObject(ctx);
+			fn = natives_get(ctx, "__vitaMediaNew");
+			if (JS_IsFunction(ctx, fn)) {
+				el = wrap_node(ctx, node);
+				r = JS_Call(ctx, fn, global, 1, &el);
+				if (JS_IsException(r)) {
+					qjs_report_exception(ctx);
+				}
+				JS_FreeValue(ctx, r);
+				JS_FreeValue(ctx, el);
+			}
+			JS_FreeValue(ctx, fn);
+			JS_FreeValue(ctx, global);
+			end_script(thread);
+		}
+		dom_node_unref(node);
+	}
+}
+
+static void media_note_new(jsthread *thread, struct dom_node *node)
+{
+	int i;
+
+	for (i = 0; i < media_new_n; i++) {
+		if (media_new[i].node == node) {
+			return;
+		}
+	}
+	if (media_new_n >= MEDIA_NEW_MAX) {
+		return;
+	}
+	dom_node_ref(node);
+	media_new[media_new_n].thread = thread;
+	media_new[media_new_n].node = node;
+	media_new_n++;
+	guit->misc->schedule(0, media_new_cb, NULL);
+}
+
+/* a page closing takes its players with it */
+static void media_drop_thread(jsthread *thread)
+{
+	struct js_media *m = all_media, *next;
+	int i;
+
+	for (i = 0; i < media_new_n; i++) {
+		if (media_new[i].thread == thread) {
+			media_new[i].thread = NULL;
+		}
+	}
+
+	for (; m != NULL; m = next) {
+		next = m->next;
+		if (m->thread == thread) {
+			media_unlink(m);
+			media_free(m);
+		}
+	}
+}
+
+/* exported function documented in javascript/js.h */
+bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->node == node && !m->thread->closed) {
+			ui->paused = !m->playing;
+			ui->ended = m->st.ended;
+			ui->waiting = m->st.waiting;
+			ui->muted = false;
+			ui->started = m->started;
+			ui->time = m->st.current_time;
+			ui->duration = m->st.duration;
+			ui->buffered = m->st.buffered_end;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void media_redraw(struct js_media *m)
+{
+	struct box *box;
+
+	if (m->thread->htmlc == NULL || !layout_current(m->thread)) {
+		return;
+	}
+	box = box_for_node(m->node);
+	if (box != NULL) {
+		html__redraw_a_box(m->thread->htmlc, box);
+	}
+}
+
+/* the picture into the element's bitmap, made at the picture's size */
+static void media_paint(struct js_media *m)
+{
+	struct vita_canvas *c;
+	unsigned char *px;
+	int stride, w = m->st.video_width, h = m->st.video_height;
+	bool resized;
+
+	if (!m->video || w <= 0 || h <= 0) {
+		return;
+	}
+	resized = w != m->bw || h != m->bh;
+	c = vita_canvas_get_limit(m->node, w, h, MEDIA_BITMAP_BYTES);
+	if (c == NULL) {
+		return;
+	}
+	px = vita_canvas_pixels(c, &stride);
+	if (mplayer_take_frame(m->player, px, stride, w, h,
+			       vita_canvas_bgra()) || resized) {
+		vita_canvas_finish(c);
+		media_frames++;
+	}
+	if (resized) {
+		/* its natural size is the picture's: lay the page out */
+		m->bw = w;
+		m->bh = h;
+		if (m->thread->htmlc != NULL) {
+			html_object_schedule_reformat(m->thread->htmlc);
+		}
+	}
+	media_redraw(m);
+}
+
+static void media_deliver(struct js_media *m, uint32_t bits)
+{
+	jsthread *thread = m->thread;
+	JSContext *ctx = thread->ctx;
+	JSValue global, fn, args[12], r;
+	int i;
+
+	if (ctx == NULL || thread->closed) {
+		return;
+	}
+	begin_script(thread, SCRIPT_TIMER);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, "__vitaMediaEvent");
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = JS_NewInt32(ctx, m->id);
+		args[1] = JS_NewInt32(ctx, (int32_t)bits);
+		args[2] = JS_NewInt32(ctx, m->st.ready_state);
+		args[3] = JS_NewFloat64(ctx, m->st.current_time);
+		args[4] = JS_NewFloat64(ctx, m->st.duration);
+		args[5] = JS_NewInt32(ctx, m->st.video_width);
+		args[6] = JS_NewInt32(ctx, m->st.video_height);
+		args[7] = JS_NewBool(ctx, m->st.ended);
+		args[8] = JS_NewBool(ctx, m->st.waiting);
+		args[9] = JS_NewInt32(ctx, m->st.error);
+		args[10] = JS_NewString(ctx, m->st.error_msg);
+		args[11] = JS_NewFloat64(ctx, m->st.buffered_end);
+		r = JS_Call(ctx, fn, global, 12, args);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		for (i = 0; i < 12; i++) {
+			JS_FreeValue(ctx, args[i]);
+		}
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
+}
+
+/* events the prelude is told of beyond the player's own */
+#define MEDIA_EV_TIMEUPDATE (1 << 16)
+#define MEDIA_EV_READY (1 << 17)
+#define MEDIA_EV_PROGRESS (1 << 18)
+#define MEDIA_EV_SUSPEND (1 << 19)
+
+static bool media_step(struct js_media *m, uint64_t now)
+{
+	uint32_t bits;
+	bool active;
+
+	if (m->thread->closed || thread_frozen(m->thread, FROZEN_ASK)) {
+		return false;
+	}
+	active = m->playing || m->preload > 0 || m->started;
+	if (active && m->fetch == NULL && m->fetch_error == 0) {
+		m->fetch = media_fetch_new(m->url, m->referer, m->video,
+					   m->store);
+	}
+	if (m->fetch != NULL) {
+		uint32_t ahead = m->playing ? MEDIA_AHEAD_PLAYING :
+			(m->preload == 2 ? MEDIA_AHEAD_PLAYING / 2 :
+			 MEDIA_AHEAD_IDLE);
+
+		media_fetch_pump(m->fetch, mplayer_read_offset(m->player),
+				 mplayer_wanted_offset(m->player), ahead);
+		if (m->fetch_error == 0 && media_fetch_error(m->fetch) != 0) {
+			m->fetch_error = media_fetch_error(m->fetch);
+		}
+	}
+	mplayer_status(m->player, &m->st);
+	bits = m->st.events;
+	if (m->fetch_error > 0 && (bits & MPE_ERROR)) {
+		/* the player failed for want of the fetch's bytes: the
+		 * fetch's failure is what happened */
+		m->st.error = 0;
+	}
+	if (m->fetch_error > 0 && m->st.error == 0) {
+		m->st.error = m->fetch_error;
+		snprintf(m->st.error_msg, sizeof(m->st.error_msg), "%s",
+			 m->fetch_error == MP_ERR_NETWORK ?
+			 "the network failed while fetching the media" :
+			 "the media could not be fetched");
+		bits |= MPE_ERROR;
+		m->fetch_error = -1;
+	}
+	if (bits & (MPE_FRAME | MPE_METADATA | MPE_RESIZE)) {
+		media_paint(m);
+	}
+	bits &= ~(uint32_t)MPE_FRAME;
+	if (m->st.ended) {
+		m->playing = false;
+	}
+	if (m->st.ready_state != m->last_ready) {
+		bits |= MEDIA_EV_READY;
+		m->last_ready = m->st.ready_state;
+	}
+	if (m->playing && !m->st.waiting && !m->st.seeking &&
+	    now - m->last_update_ms >= 250) {
+		bits |= MEDIA_EV_TIMEUPDATE;
+		m->last_update_ms = now;
+	}
+	if (m->fetch != NULL && m->st.buffered_end != m->last_buffered &&
+	    now - m->last_ui_ms >= 350) {
+		bits |= MEDIA_EV_PROGRESS;
+		m->last_buffered = m->st.buffered_end;
+	}
+	if (!m->loaded_all && m->fetch != NULL &&
+	    media_fetch_complete(m->fetch)) {
+		m->loaded_all = true;
+		bits |= MEDIA_EV_SUSPEND;
+	}
+	if (bits != 0) {
+		media_deliver(m, bits);
+	}
+	if (now - m->last_ui_ms >= 500) {
+		/* the controls' time */
+		m->last_ui_ms = now;
+		if (m->playing) {
+			media_redraw(m);
+		}
+	}
+	return m->playing || (active && !m->loaded_all &&
+			      m->st.ready_state < MP_HAVE_ENOUGH_DATA &&
+			      m->st.error == 0);
+}
+
+static void media_tick_cb(void *p)
+{
+	struct js_media *m, *next;
+	uint64_t now = now_ms();
+	bool busy = false;
+
+	(void)p;
+	media_tick_sched = false;
+	for (m = all_media; m != NULL; m = next) {
+		next = m->next;
+		busy |= media_step(m, now);
+	}
+	if (all_media != NULL) {
+		media_schedule(busy ? 16 : 250);
+	}
+}
+
+static jsthread *media_thread_of(JSContext *ctx)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	return thread != NULL && !thread->closed ? thread : NULL;
+}
+
+/* __vitaMediaOpen(el, url, isVideo, preload) -> id, or 0 */
+static JSValue win_vita_media_open(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct dom_node *node;
+	struct js_media *m;
+	const char *url_s;
+	nsurl *page = NULL, *url = NULL;
+	int32_t preload = 1;
+	const char *scheme;
+
+	(void)this_val;
+	if (argc < 4 || thread == NULL || thread->win == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	if (thread->htmlc != NULL && thread->htmlc->base_url != NULL) {
+		page = nsurl_ref(thread->htmlc->base_url);
+	} else if (browser_window_get_url(thread->win, false, &page) !=
+		   NSERROR_OK) {
+		page = NULL;
+	}
+	if (page == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	url_s = JS_ToCString(ctx, argv[1]);
+	if (url_s == NULL || nsurl_join(page, url_s, &url) != NSERROR_OK) {
+		if (url_s) JS_FreeCString(ctx, url_s);
+		nsurl_unref(page);
+		return JS_NewInt32(ctx, 0);
+	}
+	JS_FreeCString(ctx, url_s);
+	scheme = nsurl_access(url);
+	if (strncasecmp(scheme, "http:", 5) != 0 &&
+	    strncasecmp(scheme, "https:", 6) != 0) {
+		vita_log("media: %.60s is not fetched (only http and https)",
+			 scheme);
+		nsurl_unref(url);
+		nsurl_unref(page);
+		return JS_NewInt32(ctx, 0);
+	}
+	JS_ToInt32(ctx, &preload, argv[3]);
+	m = calloc(1, sizeof(*m));
+	if (m == NULL) {
+		nsurl_unref(url);
+		nsurl_unref(page);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->thread = thread;
+	m->id = ++media_next_id;
+	m->node = node;
+	dom_node_ref(node);
+	m->video = JS_ToBool(ctx, argv[2]);
+	m->preload = preload;
+	m->url = url;
+	m->referer = page;
+	m->store = bytestore_new(m->video ? 16u * 1024 * 1024 :
+				 4u * 1024 * 1024);
+	m->player = m->store != NULL ? mplayer_new(m->store) : NULL;
+	if (m->player == NULL) {
+		bytestore_free(m->store);
+		m->store = NULL;
+		media_free(m);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->last_ready = -1;
+	m->next = all_media;
+	all_media = m;
+	media_opened++;
+	vita_log("media: %s %.200s", m->video ? "video" : "audio",
+		 nsurl_access(url));
+	media_schedule(0);
+	return JS_NewInt32(ctx, m->id);
+}
+
+static struct js_media *media_arg(JSContext *ctx, int argc,
+				  JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	int32_t id = 0;
+
+	if (thread == NULL || argc < 1 ||
+	    JS_ToInt32(ctx, &id, argv[0]) != 0) {
+		return NULL;
+	}
+	return media_by_id(thread, id);
+}
+
+/* __vitaMediaClose(id) */
+static JSValue win_vita_media_close(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (m != NULL) {
+		media_unlink(m);
+		media_free(m);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaMediaControl(id, what, value[, muted]): 1 play, 2 pause, 3 seek
+ * to value seconds, 4 volume value (muted), 5 rate value, 6 preload */
+static JSValue win_vita_media_control(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	int32_t what = 0;
+	double v = 0;
+
+	(void)this_val;
+	if (m == NULL || argc < 3) {
+		return JS_UNDEFINED;
+	}
+	JS_ToInt32(ctx, &what, argv[1]);
+	JS_ToFloat64(ctx, &v, argv[2]);
+	switch (what) {
+	case 1:
+		m->playing = true;
+		m->started = true;
+		mplayer_play(m->player);
+		m->last_update_ms = now_ms();
+		break;
+	case 2:
+		m->playing = false;
+		mplayer_pause(m->player);
+		break;
+	case 3:
+		m->started = true;
+		mplayer_seek(m->player, v);
+		break;
+	case 4:
+		mplayer_volume(m->player, v,
+			       argc > 3 && JS_ToBool(ctx, argv[3]));
+		break;
+	case 5:
+		mplayer_rate(m->player, v);
+		break;
+	case 6:
+		m->preload = (int)v;
+		break;
+	default:
+		break;
+	}
+	media_redraw(m);
+	media_schedule(0);
+	return JS_UNDEFINED;
+}
+
+/* __vitaMediaTime(id) -> currentTime, from the player now */
+static JSValue win_vita_media_time(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (m == NULL) {
+		return JS_NewFloat64(ctx, 0);
+	}
+	return JS_NewFloat64(ctx, m->st.current_time);
+}
+
+/* __vitaMediaCanPlay(type, mse) -> 0, 1 or 2 */
+static JSValue win_vita_media_can_play(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	const char *type;
+	int v;
+
+	(void)this_val;
+	if (argc < 1) {
+		return JS_NewInt32(ctx, 0);
+	}
+	type = JS_ToCString(ctx, argv[0]);
+	if (type == NULL) {
+		return JS_EXCEPTION;
+	}
+	v = codec_can_play(type, argc > 1 && JS_ToBool(ctx, argv[1]));
+	JS_FreeCString(ctx, type);
+	return JS_NewInt32(ctx, v);
+}
+
+
+/* ------------------------------------------------------------------------ */
 /* Canvas                                                                    */
 
 /**
@@ -21894,6 +22529,24 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCurrentSrc",
 			  JS_NewCFunction(ctx, win_vita_current_src,
 					  "__vitaCurrentSrc", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaUserActive",
+			  JS_NewCFunction(ctx, win_vita_user_active,
+					  "__vitaUserActive", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaOpen",
+			  JS_NewCFunction(ctx, win_vita_media_open,
+					  "__vitaMediaOpen", 4));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaClose",
+			  JS_NewCFunction(ctx, win_vita_media_close,
+					  "__vitaMediaClose", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaControl",
+			  JS_NewCFunction(ctx, win_vita_media_control,
+					  "__vitaMediaControl", 4));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaTime",
+			  JS_NewCFunction(ctx, win_vita_media_time,
+					  "__vitaMediaTime", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaCanPlay",
+			  JS_NewCFunction(ctx, win_vita_media_can_play,
+					  "__vitaMediaCanPlay", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasPath",
 			  JS_NewCFunction(ctx, win_vita_canvas_path,
 					  "__vitaCanvasPath", 6));
@@ -23341,6 +23994,7 @@ nserror js_closethread(jsthread *thread)
 	slot_map_free(&thread->slots);
 	vws_drop_owner(thread);
 	ws_held_free(thread);
+	media_drop_thread(thread);
 	if (thread->frozen_ms != 0) {
 		vita_log("qjs: %.80s closed after %u ms frozen; %u timer runs, "
 			 "%u socket messages and %u answers waited and did not "
@@ -27461,6 +28115,16 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 
 	if (thread == NULL || thread->closed || node == NULL) {
 		return;
+	}
+	{
+		dom_html_element_type tt;
+
+		if (dom_html_element_get_tag_type(node, &tt) == DOM_NO_ERR &&
+		    (tt == DOM_HTML_ELEMENT_TYPE_VIDEO ||
+		     tt == DOM_HTML_ELEMENT_TYPE_AUDIO ||
+		     tt == DOM_HTML_ELEMENT_TYPE_SOURCE)) {
+			media_note_new(thread, (struct dom_node *)node);
+		}
 	}
 	/* called for every inserted element, so leave quickly when nothing to do */
 	if (dom_node_has_attributes(node, &has) != DOM_NO_ERR || !has) {

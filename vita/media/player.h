@@ -1,0 +1,116 @@
+/*
+ * Copyright 2026 VitaSurf contributors
+ *
+ * This file is part of VitaSurf, a port of NetSurf, http://www.netsurf-browser.org/
+ *
+ * VitaSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * Playing one media resource for one element: the bytes come through a
+ * bytestore that the caller fills; a media thread, shared by every
+ * player, demuxes and decodes ahead; the main thread asks for the
+ * player's state and the picture to show at each tick, which keeps
+ * time by the sound heard, or by the clock for video without sound.
+ */
+
+#ifndef VITASURF_MEDIA_PLAYER_H
+#define VITASURF_MEDIA_PLAYER_H
+
+#include "media.h"
+#include "bytestore.h"
+
+/* HTMLMediaElement's readyState */
+enum {
+	MP_HAVE_NOTHING = 0,
+	MP_HAVE_METADATA = 1,
+	MP_HAVE_CURRENT_DATA = 2,
+	MP_HAVE_FUTURE_DATA = 3,
+	MP_HAVE_ENOUGH_DATA = 4
+};
+
+/* MediaError's codes */
+enum {
+	MP_ERR_ABORTED = 1,
+	MP_ERR_NETWORK = 2,
+	MP_ERR_DECODE = 3,
+	MP_ERR_SRC_NOT_SUPPORTED = 4
+};
+
+/* what happened since the last status, for the element's events */
+enum {
+	MPE_METADATA = 1 << 0,	/* duration and size known */
+	MPE_DURATION = 1 << 1,
+	MPE_RESIZE = 1 << 2,
+	MPE_ENDED = 1 << 3,
+	MPE_ERROR = 1 << 4,
+	MPE_SEEKED = 1 << 5,
+	MPE_WAITING = 1 << 6,
+	MPE_PLAYING = 1 << 7,	/* playing again after waiting */
+	MPE_FRAME = 1 << 8	/* a new picture to show */
+};
+
+struct mplayer;
+
+struct mplayer_status {
+	int ready_state;
+	bool has_video;
+	bool has_audio;
+	int video_width, video_height;	/* the picture's size as shown */
+	double duration;		/* seconds, NaN not known */
+	double current_time;
+	double buffered_end;		/* seconds ahead are in hand to here */
+	bool ended;
+	bool waiting;
+	bool seeking;
+	int error;			/* an MP_ERR_*, or 0 */
+	char error_msg[96];
+	uint32_t events;
+	const char *format;		/* the container, for the log */
+};
+
+/** A player reading through store, which it does not own. */
+struct mplayer *mplayer_new(struct bytestore *store);
+
+/** Stop and free; the store is the caller's to free after. */
+void mplayer_free(struct mplayer *p);
+
+void mplayer_play(struct mplayer *p);
+
+void mplayer_pause(struct mplayer *p);
+
+void mplayer_seek(struct mplayer *p, double t);
+
+void mplayer_volume(struct mplayer *p, double volume, bool muted);
+
+void mplayer_rate(struct mplayer *p, double rate);
+
+/**
+ * The player's state now, with the events since the last call: called
+ * each tick on the main thread, which moves the clock on and chooses
+ * the picture.
+ */
+void mplayer_status(struct mplayer *p, struct mplayer_status *st);
+
+/**
+ * Copy the picture to show into dst, scaled to w by h, if it changed.
+ *
+ * \return true when dst was written
+ */
+bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
+			int w, int h, bool bgra);
+
+/** Where the player reads, and where it waits for bytes (or -1). */
+int64_t mplayer_read_offset(struct mplayer *p);
+int64_t mplayer_wanted_offset(struct mplayer *p);
+
+/** Whether the player is playing, or will be once it can. */
+bool mplayer_wants_data(struct mplayer *p);
+
+/** The bytes it holds, decoded pictures and tables. */
+uint32_t mplayer_bytes(struct mplayer *p);
+
+#endif

@@ -221,13 +221,20 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
         vita/js/precompile_alloc.c
         vita/js/precompile2_alloc.c)
+    # audio and video: containers, the system's decoders, the mixer and
+    # the player a media element drives (vita/media; codec_native.c is
+    # the test harness's)
+    target_sources(${PROJECT_NAME} PRIVATE vita/media/mp4.c
+        vita/media/audio_demux.c vita/media/demux.c vita/media/h264.c
+        vita/media/codec.c vita/media/codec_vita.c vita/media/audio_out.c
+        vita/media/bytestore.c vita/media/player.c vita/media/media_fetch.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE
         deps/monocypher/src/monocypher.c
         deps/monocypher/src/optional/monocypher-ed25519.c)
     target_include_directories(${PROJECT_NAME} PRIVATE
-        "${CMAKE_BINARY_DIR}/generated" vita/js
+        "${CMAKE_BINARY_DIR}/generated" vita/js vita/media
         deps/monocypher/src deps/monocypher/src/optional
         # WebAssembly: WAMR's interpreter and vita/wasm/glue.h, built by
         # scripts/build-wamr.sh
@@ -394,6 +401,11 @@ target_link_libraries(${PROJECT_NAME}
     SceAppMgr_stub
     # the system clipboard (vita/platform/vita_clipboard.c)
     SceClipboard_stub
+    # the hardware H.264, AAC and MP3 decoders and the sound output
+    # (vita/media)
+    SceVideodec_stub
+    SceAudiodec_stub
+    SceAudio_stub
 )
 
 # ---------------------------------------------------------------------------

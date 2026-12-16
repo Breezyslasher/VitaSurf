@@ -1,0 +1,1197 @@
+/*
+ * Copyright 2026 VitaSurf contributors
+ *
+ * This file is part of VitaSurf, a port of NetSurf, http://www.netsurf-browser.org/
+ *
+ * VitaSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * The player. The media thread finds the container, opens the decoders
+ * and keeps each player a few pictures and a quarter of a second of
+ * sound ahead; the main thread keeps the clock, chooses the picture,
+ * pauses and resumes the sound and says when the player is waiting or
+ * has ended. What both read is under the player's lock.
+ */
+
+#include <math.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <pthread.h>
+#include <unistd.h>
+#endif
+
+#include "player.h"
+#include "demux.h"
+#include "codec.h"
+#include "audio_out.h"
+#include "media_sys.h"
+#include "vita_platform.h"
+
+#define FRAME_SLOTS 4
+/* sound decoded ahead of what is heard */
+#define AUDIO_AHEAD_US 300000
+/* a packet larger than this is a broken file */
+#define PACKET_MAX (8u * 1024 * 1024)
+
+struct slot {
+	uint8_t *rgba;
+	size_t cap;
+	int w, h, stride;
+	int64_t pts;
+	bool full;
+};
+
+enum pstate { PS_SNIFF, PS_HEADER, PS_READY, PS_FAILED };
+
+struct pend {
+	struct media_packet pkt;
+	bool have;
+};
+
+struct mplayer {
+	struct mplayer *next;
+	bool busy;		/* the media thread is working on it */
+	bool dying;		/* freed while busy: the thread frees it */
+	media_mutex lock;
+	struct bytestore *store;
+	struct media_reader rd;
+
+	/* asked for by the main thread */
+	bool playing;
+	uint32_t seek_gen;
+	int64_t seek_us;
+	double volume;
+	bool muted;
+	double rate;
+
+	/* the media thread's */
+	enum pstate st;
+	enum demux_format fmt;
+	struct demux *dmx;
+	int vtrack, atrack;
+	struct vdec *vdec;
+	struct adec *adec;
+	bool adts;
+	uint32_t done_seek_gen;
+	int64_t drop_before;	/* pictures and sound before this go */
+	bool need_key;
+	bool v_eof, a_eof;
+	struct pend vp, ap;
+	uint8_t *pkt_buf;
+	uint32_t pkt_cap;
+	int16_t *pcm;
+	int pcm_n, pcm_off, pcm_rate;
+	int64_t pcm_pts;
+	int64_t last_read;
+	int64_t wanted;
+
+	/* shared, under the lock */
+	struct aout_voice *voice;
+	bool audio_base_set;
+	int64_t audio_base_us;
+	int audio_rate;
+	struct slot slots[FRAME_SLOTS];
+	int cur;		/* the slot shown, or -1 */
+	bool cur_new;
+	int64_t frame_dur;
+	int ready_data;		/* the thread's: has something decoded */
+	bool seek_done;		/* the thread finished the seek asked */
+	int vw, vh;
+	bool has_video, has_audio;
+	int64_t duration_us;
+	bool duration_exact;
+	int64_t end_seen;	/* the end of the last packet read */
+	int error;
+	char msg[96];
+	uint32_t events;
+
+	/* the main thread's clock */
+	bool running;
+	int64_t base_t, base_now;
+	int64_t now_us;		/* currentTime */
+	bool waiting, ended, seeking;
+	bool audio_done;
+	bool want_show;		/* show the next picture even if not due */
+	int64_t seek_target;
+};
+
+/* --- the media thread ------------------------------------------------ */
+
+static struct mplayer *players;
+static media_mutex list_lock;
+static bool thread_started;
+
+static void fail(struct mplayer *p, int code, const char *msg)
+{
+	media_lock(&p->lock);
+	p->st = PS_FAILED;
+	if (p->error == 0) {
+		p->error = code;
+		snprintf(p->msg, sizeof(p->msg), "%s", msg);
+		p->events |= MPE_ERROR;
+	}
+	media_unlock(&p->lock);
+	vita_log("media: %s", msg);
+}
+
+/* the bytes of a packet, read through the store */
+static int packet_bytes(struct mplayer *p, const struct media_packet *pkt)
+{
+	int ret;
+
+	if (pkt->size > PACKET_MAX) {
+		return MR_ERROR;
+	}
+	if (pkt->size + 16 > p->pkt_cap) {
+		uint8_t *n = realloc(p->pkt_buf, pkt->size + 16);
+
+		if (n == NULL) {
+			return MR_ERROR;
+		}
+		p->pkt_buf = n;
+		p->pkt_cap = pkt->size + 16;
+	}
+	ret = p->rd.read(p->rd.ctx, pkt->offset, p->pkt_buf, pkt->size);
+	if (ret == MR_WAIT) {
+		p->wanted = pkt->offset;
+	} else if (ret == MR_OK) {
+		media_lock(&p->lock);
+		p->last_read = pkt->offset + pkt->size;
+		media_unlock(&p->lock);
+		bytestore_reading_at(p->store, pkt->offset);
+	}
+	return ret;
+}
+
+/* the next packet of a track, held over a wait for its bytes */
+static int next_packet(struct mplayer *p, int track, struct pend *pd)
+{
+	int ret;
+
+	if (!pd->have) {
+		ret = demux_next(p->dmx, track, &p->rd, &pd->pkt);
+		if (ret == MR_WAIT) {
+			p->wanted = demux_wanted_offset(p->dmx);
+			return MR_WAIT;
+		}
+		if (ret != MR_OK) {
+			return ret;
+		}
+		pd->have = true;
+	}
+	ret = packet_bytes(p, &pd->pkt);
+	if (ret == MR_OK) {
+		int64_t end = pd->pkt.pts_us + pd->pkt.dur_us;
+
+		pd->have = false;
+		media_lock(&p->lock);
+		if (end > p->end_seen) {
+			p->end_seen = end;
+		}
+		media_unlock(&p->lock);
+	}
+	return ret;
+}
+
+static void frame_out(void *ctx, const struct media_frame *f)
+{
+	struct mplayer *p = ctx;
+	int i, best = -1;
+	size_t need = (size_t)f->width * f->height * 4;
+
+	if (f->pts_us < p->drop_before - 1000) {
+		return;
+	}
+	media_lock(&p->lock);
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		if (!p->slots[i].full && i != p->cur) {
+			best = i;
+			break;
+		}
+	}
+	media_unlock(&p->lock);
+	if (best < 0) {
+		/* the queue is full: a decoder gave out more at once than
+		 * there is room for */
+		return;
+	}
+	{
+		struct slot *s = &p->slots[best];
+		int y;
+
+		if (s->cap < need) {
+			free(s->rgba);
+			s->rgba = malloc(need);
+			s->cap = s->rgba ? need : 0;
+			if (s->rgba == NULL) {
+				return;
+			}
+		}
+		for (y = 0; y < f->height; y++) {
+			memcpy(s->rgba + (size_t)y * f->width * 4,
+			       f->rgba + (size_t)y * f->stride,
+			       (size_t)f->width * 4);
+		}
+		media_lock(&p->lock);
+		s->w = f->width;
+		s->h = f->height;
+		s->stride = f->width * 4;
+		s->pts = f->pts_us;
+		s->full = true;
+		p->ready_data = 1;
+		if (f->width != p->vw || f->height != p->vh) {
+			if (p->vw != 0) {
+				p->events |= MPE_RESIZE;
+			}
+			p->vw = f->width;
+			p->vh = f->height;
+		}
+		media_unlock(&p->lock);
+	}
+}
+
+static int full_slots_locked(struct mplayer *p)
+{
+	int i, n = 0;
+
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		if (p->slots[i].full && i != p->cur) {
+			n++;
+		}
+	}
+	return n;
+}
+
+static bool open_tracks(struct mplayer *p)
+{
+	int i, n = demux_track_count(p->dmx);
+	char why[96] = "";
+	const struct media_track_info *vt = NULL, *at = NULL;
+
+	p->vtrack = p->atrack = -1;
+	for (i = 0; i < n; i++) {
+		const struct media_track_info *t = demux_track(p->dmx, i);
+
+		if (t == NULL) {
+			continue;
+		}
+		if (t->kind == MK_VIDEO && p->vtrack < 0) {
+			p->vdec = vdec_open(t, why, sizeof(why));
+			if (p->vdec != NULL) {
+				p->vtrack = i;
+				vt = t;
+			} else {
+				vita_log("media: a video track of codec %d, "
+					 "%dx%d, cannot be played: %s",
+					 t->codec, t->width, t->height, why);
+			}
+		} else if (t->kind == MK_AUDIO && p->atrack < 0) {
+			p->adec = adec_open(t, p->adts, why, sizeof(why));
+			if (p->adec != NULL) {
+				p->atrack = i;
+				at = t;
+			} else {
+				vita_log("media: an audio track of codec %d "
+					 "cannot be played: %s", t->codec, why);
+			}
+		}
+	}
+	if (vt == NULL && at == NULL) {
+		fail(p, MP_ERR_SRC_NOT_SUPPORTED,
+		     "no track of this resource can be played here");
+		return false;
+	}
+	media_lock(&p->lock);
+	p->has_video = vt != NULL;
+	p->has_audio = at != NULL;
+	if (vt != NULL) {
+		p->vw = vt->display_width > 0 ? vt->display_width : vt->width;
+		p->vh = vt->display_height > 0 ? vt->display_height : vt->height;
+	}
+	p->duration_us = demux_duration_us(p->dmx);
+	p->duration_exact = demux_duration_exact(p->dmx) && p->duration_us > 0;
+	p->events |= MPE_METADATA | MPE_DURATION;
+	media_unlock(&p->lock);
+	if (at != NULL) {
+		p->pcm = malloc((size_t)ADEC_MAX_FRAMES * 4);
+		p->voice = aout_voice_new();
+		if (p->voice != NULL) {
+			aout_voice_volume(p->voice, (float)p->volume, p->muted);
+			aout_voice_speed(p->voice, p->rate);
+		}
+	}
+	p->need_key = true;
+	vita_log("media: %s, %s%s%s, %d ms", demux_format_name(p->fmt),
+		 vt ? "video" : "", vt && at ? " and " : "", at ? "audio" : "",
+		 (int)(p->duration_us / 1000));
+	return true;
+}
+
+static void do_seek(struct mplayer *p, int64_t t)
+{
+	int64_t v = -1;
+	int i;
+
+	if (p->vdec != NULL) {
+		vdec_flush(p->vdec);
+	}
+	if (p->adec != NULL) {
+		adec_flush(p->adec);
+	}
+	if (p->vtrack >= 0) {
+		v = demux_seek(p->dmx, p->vtrack, t, &p->rd);
+	}
+	if (p->atrack >= 0) {
+		/* for a format with one place for every track, the audio
+		 * goes from where the video does */
+		demux_seek(p->dmx, p->atrack, v >= 0 && p->fmt != DF_MP4 ? v : t,
+			   &p->rd);
+	}
+	p->vp.have = p->ap.have = false;
+	p->v_eof = p->a_eof = false;
+	p->pcm_n = p->pcm_off = 0;
+	p->drop_before = t;
+	p->need_key = true;
+	media_lock(&p->lock);
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		if (i != p->cur) {
+			p->slots[i].full = false;
+		}
+	}
+	p->audio_base_set = false;
+	if (p->voice != NULL) {
+		aout_voice_flush(p->voice);
+	}
+	p->ready_data = 0;
+	p->end_seen = t;
+	media_unlock(&p->lock);
+}
+
+/* decode sound until a quarter second or so is queued */
+static bool work_audio(struct mplayer *p)
+{
+	bool did = false;
+	int guard;
+
+	for (guard = 0; guard < 16; guard++) {
+		int ret, rate = 0, n;
+
+		if (p->pcm_off < p->pcm_n && p->voice != NULL) {
+			int room = aout_voice_room(p->voice, p->pcm_rate);
+			int want = p->pcm_n - p->pcm_off, took;
+
+			if (room <= 0) {
+				break;
+			}
+			if (want > room) {
+				want = room;
+			}
+			media_lock(&p->lock);
+			if (!p->audio_base_set) {
+				p->audio_base_us = p->pcm_pts +
+					media_rescale(p->pcm_off, 1000000,
+						      p->pcm_rate);
+				p->audio_rate = p->pcm_rate;
+				p->audio_base_set = true;
+			}
+			media_unlock(&p->lock);
+			took = aout_voice_push(p->voice, p->pcm + 2 * p->pcm_off,
+					       want, p->pcm_rate);
+			p->pcm_off += took;
+			did = true;
+			if (took < want) {
+				break;
+			}
+			continue;
+		}
+		if (p->a_eof) {
+			break;
+		}
+		if (p->voice != NULL &&
+		    (int64_t)aout_voice_queued(p->voice) * 1000000 / AOUT_RATE >
+		    AUDIO_AHEAD_US) {
+			break;
+		}
+		ret = next_packet(p, p->atrack, &p->ap);
+		if (ret == MR_WAIT) {
+			break;
+		}
+		if (ret == MR_END) {
+			p->a_eof = true;
+			did = true;
+			break;
+		}
+		if (ret != MR_OK) {
+			fail(p, MP_ERR_NETWORK, "the sound's data failed");
+			return true;
+		}
+		did = true;
+		if (p->pcm == NULL) {
+			continue;
+		}
+		n = adec_decode(p->adec, p->pkt_buf, p->ap.pkt.size, p->pcm,
+				&rate);
+		if (n <= 0 || rate <= 0) {
+			continue;
+		}
+		p->pcm_n = n;
+		p->pcm_off = 0;
+		p->pcm_rate = rate;
+		p->pcm_pts = p->ap.pkt.pts_us;
+		/* after a seek: what is before the place asked for goes */
+		if (p->pcm_pts < p->drop_before) {
+			int64_t skip = media_rescale(p->drop_before - p->pcm_pts,
+						     rate, 1000000);
+
+			p->pcm_off = skip >= n ? n : (int)skip;
+		}
+		if (p->voice == NULL) {
+			/* no sound to be had: the player keeps time by the
+			 * clock */
+			p->pcm_off = p->pcm_n;
+			media_lock(&p->lock);
+			p->ready_data = 1;
+			media_unlock(&p->lock);
+		}
+	}
+	if (did && p->voice != NULL && aout_voice_queued(p->voice) > 0) {
+		media_lock(&p->lock);
+		p->ready_data = 1;
+		media_unlock(&p->lock);
+	}
+	return did;
+}
+
+static bool work_video(struct mplayer *p)
+{
+	bool did = false;
+	int guard;
+
+	for (guard = 0; guard < 8; guard++) {
+		int full, ret;
+
+		media_lock(&p->lock);
+		full = full_slots_locked(p);
+		media_unlock(&p->lock);
+		if (full >= FRAME_SLOTS - 2 || p->v_eof) {
+			break;
+		}
+		ret = next_packet(p, p->vtrack, &p->vp);
+		if (ret == MR_WAIT) {
+			break;
+		}
+		if (ret == MR_END) {
+			vdec_drain(p->vdec, frame_out, p);
+			p->v_eof = true;
+			did = true;
+			break;
+		}
+		if (ret != MR_OK) {
+			fail(p, MP_ERR_NETWORK, "the video's data failed");
+			return true;
+		}
+		did = true;
+		if (p->need_key && !p->vp.pkt.key) {
+			continue;
+		}
+		p->need_key = false;
+		if (p->vp.pkt.dur_us > 0) {
+			p->frame_dur = p->vp.pkt.dur_us;
+		}
+		if (vdec_decode(p->vdec, p->pkt_buf, p->vp.pkt.size,
+				p->vp.pkt.pts_us, p->vp.pkt.key, frame_out,
+				p) < 0) {
+			/* one broken picture: the next key frame mends it */
+			p->need_key = true;
+		}
+	}
+	return did;
+}
+
+static bool work(struct mplayer *p)
+{
+	bool did = false;
+	uint32_t gen;
+	int64_t seek_us;
+
+	media_lock(&p->lock);
+	gen = p->seek_gen;
+	seek_us = p->seek_us;
+	media_unlock(&p->lock);
+
+	p->wanted = -1;
+	switch (p->st) {
+	case PS_SNIFF: {
+		uint8_t head[DEMUX_SNIFF_BYTES];
+		int64_t size = bytestore_size(p->store);
+		uint32_t n = DEMUX_SNIFF_BYTES;
+		int ret;
+
+		if (size >= 0 && size < n) {
+			n = (uint32_t)size;
+		}
+		if (n == 0) {
+			if (size == 0) {
+				fail(p, MP_ERR_SRC_NOT_SUPPORTED,
+				     "the resource is empty");
+			}
+			return false;
+		}
+		ret = p->rd.read(p->rd.ctx, 0, head, n);
+		if (ret == MR_WAIT) {
+			p->wanted = 0;
+			return false;
+		}
+		if (ret != MR_OK) {
+			fail(p, MP_ERR_NETWORK, "the resource could not be read");
+			return true;
+		}
+		p->fmt = demux_sniff(head, n);
+		p->adts = p->fmt == DF_ADTS;
+		p->dmx = demux_open(p->fmt);
+		if (p->dmx == NULL) {
+			char m[96];
+
+			snprintf(m, sizeof(m), "%s is not a format played here",
+				 demux_format_name(p->fmt));
+			fail(p, MP_ERR_SRC_NOT_SUPPORTED, m);
+			return true;
+		}
+		p->st = PS_HEADER;
+		did = true;
+	}
+		/* fall through */
+	case PS_HEADER: {
+		int ret;
+
+		p->rd.size = bytestore_size(p->store);
+		ret = demux_parse_header(p->dmx, &p->rd);
+		if (ret == MR_WAIT) {
+			p->wanted = demux_wanted_offset(p->dmx);
+			return did;
+		}
+		if (ret != MR_OK) {
+			fail(p, MP_ERR_SRC_NOT_SUPPORTED,
+			     "the resource's header could not be read");
+			return true;
+		}
+		if (!open_tracks(p)) {
+			return true;
+		}
+		p->st = PS_READY;
+		p->done_seek_gen = gen;
+		if (seek_us > 0) {
+			do_seek(p, seek_us);
+		}
+		did = true;
+		break;
+	}
+	case PS_READY:
+		break;
+	case PS_FAILED:
+		return false;
+	}
+	p->rd.size = bytestore_size(p->store);
+	if (gen != p->done_seek_gen) {
+		p->done_seek_gen = gen;
+		do_seek(p, seek_us);
+		did = true;
+	}
+	if (p->atrack >= 0) {
+		did |= work_audio(p);
+	}
+	if (p->vtrack >= 0 && p->st == PS_READY) {
+		did |= work_video(p);
+	}
+	media_lock(&p->lock);
+	if ((p->vtrack < 0 || p->v_eof) && (p->atrack < 0 || p->a_eof) &&
+	    !p->duration_exact && p->end_seen > 0 &&
+	    p->end_seen > p->duration_us) {
+		/* the end came later than the guess: the HTML standard
+		 * has the duration follow, with a durationchange */
+		p->duration_us = p->end_seen;
+		p->events |= MPE_DURATION;
+	} else if (!p->duration_exact && p->dmx != NULL &&
+		   p->st == PS_READY) {
+		int64_t d = demux_duration_us(p->dmx);
+
+		if (d > 0 && llabs(d - p->duration_us) > 500000 &&
+		    !(p->v_eof || p->a_eof)) {
+			p->duration_us = d;
+			p->events |= MPE_DURATION;
+		}
+	}
+	if (gen == p->seek_gen && !p->seek_done) {
+		bool v_ok = p->vtrack < 0 || p->v_eof || full_slots_locked(p) > 0;
+		bool a_ok = p->atrack < 0 || p->a_eof || p->audio_base_set ||
+			p->voice == NULL;
+
+		if (v_ok && a_ok) {
+			p->seek_done = true;
+		}
+	}
+	media_unlock(&p->lock);
+	return did;
+}
+
+#ifdef __vita__
+static int media_thread(SceSize args, void *argp)
+#else
+static void *media_thread(void *argp)
+#endif
+{
+#ifdef __vita__
+	(void)args;
+#endif
+	(void)argp;
+	for (;;) {
+		struct mplayer *p;
+		bool any = false;
+
+		media_lock(&list_lock);
+		p = players;
+		while (p != NULL) {
+			struct mplayer *next;
+			bool did;
+
+			if (p->dying) {
+				p = p->next;
+				continue;
+			}
+			p->busy = true;
+			media_unlock(&list_lock);
+			did = work(p);
+			media_lock(&list_lock);
+			p->busy = false;
+			next = p->next;
+			any |= did;
+			p = next;
+		}
+		media_unlock(&list_lock);
+		if (!any) {
+#ifdef __vita__
+			sceKernelDelayThread(5000);
+#else
+			usleep(5000);
+#endif
+		}
+	}
+#ifdef __vita__
+	return 0;
+#else
+	return NULL;
+#endif
+}
+
+static bool start_thread(void)
+{
+	if (thread_started) {
+		return true;
+	}
+	media_mutex_init(&list_lock, "vitasurf_media");
+#ifdef __vita__
+	{
+		/* on the second and third cores, above the compile threads:
+		 * a late picture is seen */
+		SceUID thid = sceKernelCreateThread("vitasurf_media",
+						    media_thread,
+						    0x10000100 + 2, 256 * 1024,
+						    0,
+						    SCE_KERNEL_CPU_MASK_USER_1 |
+						    SCE_KERNEL_CPU_MASK_USER_2,
+						    NULL);
+
+		if (thid < 0 || sceKernelStartThread(thid, 0, NULL) < 0) {
+			vita_log("media: no media thread (0x%08x)",
+				 (unsigned int)thid);
+			return false;
+		}
+	}
+#else
+	{
+		pthread_t t;
+		pthread_attr_t attr;
+
+		pthread_attr_init(&attr);
+		pthread_attr_setstacksize(&attr, 512 * 1024);
+		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+		if (pthread_create(&t, &attr, media_thread, NULL) != 0) {
+			pthread_attr_destroy(&attr);
+			return false;
+		}
+		pthread_attr_destroy(&attr);
+	}
+#endif
+	thread_started = true;
+	return true;
+}
+
+/* --- the main thread's side ------------------------------------------- */
+
+struct mplayer *mplayer_new(struct bytestore *store)
+{
+	struct mplayer *p;
+
+	if (!start_thread()) {
+		return NULL;
+	}
+	p = calloc(1, sizeof(*p));
+	if (p == NULL) {
+		return NULL;
+	}
+	media_mutex_init(&p->lock, "vitasurf_player");
+	p->store = store;
+	p->rd.read = bytestore_read;
+	p->rd.ctx = store;
+	p->rd.size = -1;
+	p->volume = 1.0;
+	p->rate = 1.0;
+	p->cur = -1;
+	p->vtrack = p->atrack = -1;
+	p->duration_us = -1;
+	p->wanted = -1;
+	p->seek_done = true;
+	media_lock(&list_lock);
+	p->next = players;
+	players = p;
+	media_unlock(&list_lock);
+	return p;
+}
+
+static void player_destroy(struct mplayer *p)
+{
+	int i;
+
+	vdec_close(p->vdec);
+	adec_close(p->adec);
+	aout_voice_free(p->voice);
+	demux_close(p->dmx);
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		free(p->slots[i].rgba);
+	}
+	free(p->pkt_buf);
+	free(p->pcm);
+	media_mutex_destroy(&p->lock);
+	free(p);
+}
+
+void mplayer_free(struct mplayer *p)
+{
+	struct mplayer **pp;
+
+	if (p == NULL) {
+		return;
+	}
+	if (p->voice != NULL) {
+		aout_voice_pause(p->voice, true);
+	}
+	for (;;) {
+		bool busy;
+
+		media_lock(&list_lock);
+		busy = p->busy;
+		if (!busy) {
+			for (pp = &players; *pp != NULL; pp = &(*pp)->next) {
+				if (*pp == p) {
+					*pp = p->next;
+					break;
+				}
+			}
+		} else {
+			p->dying = true;
+		}
+		media_unlock(&list_lock);
+		if (!busy) {
+			break;
+		}
+		/* the thread is in the middle of a decode: wait it out */
+#ifdef __vita__
+		sceKernelDelayThread(1000);
+#else
+		usleep(1000);
+#endif
+	}
+	player_destroy(p);
+}
+
+static void clock_rebase(struct mplayer *p)
+{
+	p->base_t = p->now_us;
+	p->base_now = media_now_us();
+}
+
+void mplayer_play(struct mplayer *p)
+{
+	media_lock(&p->lock);
+	if (p->ended) {
+		/* play() after the end starts again, as the HTML standard
+		 * seeks to the start */
+		p->ended = false;
+		p->now_us = 0;
+		p->seek_us = 0;
+		p->seek_gen++;
+		p->seek_done = false;
+		p->seeking = true;
+		p->seek_target = 0;
+	}
+	p->playing = true;
+	clock_rebase(p);
+	media_unlock(&p->lock);
+}
+
+void mplayer_pause(struct mplayer *p)
+{
+	media_lock(&p->lock);
+	p->playing = false;
+	p->running = false;
+	if (p->voice != NULL) {
+		aout_voice_pause(p->voice, true);
+	}
+	media_unlock(&p->lock);
+}
+
+void mplayer_seek(struct mplayer *p, double t)
+{
+	int64_t us = (int64_t)(t * 1000000.0);
+
+	if (us < 0) {
+		us = 0;
+	}
+	media_lock(&p->lock);
+	if (p->duration_us > 0 && us > p->duration_us) {
+		us = p->duration_us;
+	}
+	p->seek_us = us;
+	p->seek_gen++;
+	p->seek_done = false;
+	p->seeking = true;
+	p->seek_target = us;
+	p->now_us = us;
+	p->ended = false;
+	p->audio_done = false;
+	p->running = false;
+	if (p->voice != NULL) {
+		aout_voice_pause(p->voice, true);
+	}
+	media_unlock(&p->lock);
+}
+
+void mplayer_volume(struct mplayer *p, double volume, bool muted)
+{
+	media_lock(&p->lock);
+	p->volume = volume;
+	p->muted = muted;
+	if (p->voice != NULL) {
+		aout_voice_volume(p->voice, (float)volume, muted);
+	}
+	media_unlock(&p->lock);
+}
+
+void mplayer_rate(struct mplayer *p, double rate)
+{
+	media_lock(&p->lock);
+	if (rate > 0) {
+		p->rate = rate;
+		clock_rebase(p);
+		if (p->voice != NULL) {
+			aout_voice_speed(p->voice, rate);
+		}
+	}
+	media_unlock(&p->lock);
+}
+
+/* seconds of the resource in hand ahead of the clock: what is read and
+ * not yet played, and the bytes after it at the resource's bit rate,
+ * known from its size and length or else from what has been read */
+static double ahead_seconds_locked(struct mplayer *p)
+{
+	int64_t size = bytestore_size(p->store);
+	int64_t from = p->last_read;
+	int64_t until = bytestore_have_until(p->store, from);
+	double read_ahead = (double)(p->end_seen - p->now_us) / 1e6;
+	double bps = 0;
+
+	if (read_ahead < 0) {
+		read_ahead = 0;
+	}
+	if (size >= 0 && until >= size) {
+		return INFINITY;
+	}
+	if (size > 0 && p->duration_us > 0) {
+		bps = (double)size * 1e6 / (double)p->duration_us;
+	} else if (p->end_seen > 100000 && from > 0) {
+		bps = (double)from * 1e6 / (double)p->end_seen;
+	}
+	if (bps <= 0) {
+		return (until - from) > 1024 * 1024 ? INFINITY : read_ahead;
+	}
+	return read_ahead + (double)(until - from) / bps;
+}
+
+void mplayer_status(struct mplayer *p, struct mplayer_status *st)
+{
+	int64_t now = media_now_us();
+	double ahead;
+	bool have_frame_ahead;
+	int i, best;
+
+	memset(st, 0, sizeof(*st));
+	media_lock(&p->lock);
+	ahead = ahead_seconds_locked(p);
+
+	if (p->seeking && p->seek_done) {
+		p->seeking = false;
+		p->now_us = p->seek_target;
+		p->events |= MPE_SEEKED;
+		p->want_show = true;
+		clock_rebase(p);
+	}
+
+	/* the clock */
+	if (p->running) {
+		int64_t t;
+
+		if (p->voice != NULL && p->audio_base_set && !p->audio_done &&
+		    p->audio_rate > 0) {
+			t = p->audio_base_us + (int64_t)(aout_voice_heard(p->voice) *
+				1e6 / p->audio_rate);
+		} else {
+			t = p->base_t + (int64_t)((double)(now - p->base_now) *
+						  p->rate);
+		}
+		if (t > p->now_us) {
+			p->now_us = t;
+		}
+		if (p->duration_exact && p->now_us > p->duration_us) {
+			p->now_us = p->duration_us;
+		}
+	}
+
+	/* the picture: the latest due */
+	best = -1;
+	have_frame_ahead = false;
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		struct slot *s = &p->slots[i];
+
+		if (!s->full || i == p->cur) {
+			continue;
+		}
+		if (s->pts <= p->now_us + 5000) {
+			if (best < 0 || s->pts > p->slots[best].pts) {
+				best = i;
+			}
+		} else {
+			have_frame_ahead = true;
+		}
+	}
+	if (best < 0 && !p->seeking && (p->cur < 0 || p->want_show) &&
+	    !p->running) {
+		/* paused, or not yet started: the first picture there is,
+		 * at or after the place */
+		for (i = 0; i < FRAME_SLOTS; i++) {
+			if (p->slots[i].full && i != p->cur &&
+			    (best < 0 || p->slots[i].pts < p->slots[best].pts)) {
+				best = i;
+			}
+		}
+	}
+	if (best >= 0 && !p->seeking) {
+		p->want_show = false;
+		for (i = 0; i < FRAME_SLOTS; i++) {
+			if (i != best && p->slots[i].full &&
+			    p->slots[i].pts <= p->slots[best].pts) {
+				p->slots[i].full = false;
+			}
+		}
+		if (p->cur >= 0 && p->cur != best) {
+			p->slots[p->cur].full = false;
+		}
+		p->cur = best;
+		p->cur_new = true;
+		p->events |= MPE_FRAME;
+	}
+
+	/* the end, and waiting */
+	if (p->st == PS_READY && !p->seeking) {
+		bool v_done = p->vtrack < 0 ||
+			(p->v_eof && full_slots_locked(p) == 0);
+		bool a_drained = p->voice == NULL ||
+			(aout_voice_drained(p->voice) && p->pcm_off >= p->pcm_n);
+		bool a_done = p->atrack < 0 || (p->a_eof && a_drained);
+
+		if (p->atrack >= 0 && p->a_eof && a_drained && !p->audio_done) {
+			/* the sound ended first: time goes on by the clock */
+			p->audio_done = true;
+			clock_rebase(p);
+		}
+		if (p->playing && v_done && a_done && !p->ended) {
+			p->ended = true;
+			p->running = false;
+			p->events |= MPE_ENDED;
+			if (p->duration_exact) {
+				p->now_us = p->duration_us;
+			} else if (p->now_us > p->duration_us) {
+				p->duration_us = p->now_us;
+				p->events |= MPE_DURATION;
+			}
+		} else if (p->playing && !p->ended) {
+			bool starved_v = p->vtrack >= 0 && !p->v_eof &&
+				!have_frame_ahead && best < 0 &&
+				p->cur >= 0 &&
+				p->now_us > p->slots[p->cur].pts +
+				(p->frame_dur > 0 ? p->frame_dur : 40000) * 3;
+			bool starved_a = p->voice != NULL && !p->audio_done &&
+				!p->a_eof && p->audio_base_set &&
+				aout_voice_drained(p->voice);
+			bool fed = (p->vtrack < 0 || p->v_eof ||
+				    full_slots_locked(p) >= 1) &&
+				(p->voice == NULL || p->audio_done || p->a_eof ||
+				 aout_voice_queued(p->voice) > AOUT_RATE / 10);
+
+			if (p->running && (starved_v || starved_a)) {
+				p->waiting = true;
+				p->running = false;
+				p->events |= MPE_WAITING;
+			} else if (!p->running && p->ready_data && fed &&
+				   (ahead >= (p->waiting ? 2.0 : 0.5) ||
+				    ((p->v_eof || p->vtrack < 0) &&
+				     (p->a_eof || p->atrack < 0)))) {
+				if (p->waiting) {
+					p->events |= MPE_PLAYING;
+				}
+				p->waiting = false;
+				p->running = true;
+				clock_rebase(p);
+			}
+		}
+	}
+	if (p->voice != NULL) {
+		aout_voice_pause(p->voice, !p->running);
+	}
+
+	st->ended = p->ended;
+	st->waiting = p->waiting;
+	st->seeking = p->seeking;
+	st->has_video = p->has_video;
+	st->has_audio = p->has_audio;
+	st->video_width = p->vw;
+	st->video_height = p->vh;
+	st->duration = p->duration_us >= 0 ? p->duration_us / 1e6 : NAN;
+	st->current_time = p->now_us / 1e6;
+	st->error = p->error;
+	memcpy(st->error_msg, p->msg, sizeof(st->error_msg));
+	st->events = p->events;
+	p->events = 0;
+	st->format = demux_format_name(p->fmt);
+	if (p->error != 0 || p->st < PS_READY) {
+		st->ready_state = MP_HAVE_NOTHING;
+	} else if (!p->ready_data || p->seeking) {
+		st->ready_state = MP_HAVE_METADATA;
+	} else if (ahead >= 3.0 || p->ended || (p->v_eof && p->a_eof)) {
+		st->ready_state = MP_HAVE_ENOUGH_DATA;
+	} else if (ahead >= 0.5) {
+		st->ready_state = MP_HAVE_FUTURE_DATA;
+	} else {
+		st->ready_state = MP_HAVE_CURRENT_DATA;
+	}
+	st->buffered_end = st->current_time + (isinf(ahead) ?
+		(p->duration_us > 0 ? 1e9 : 0) : ahead);
+	if (p->duration_us > 0 && st->buffered_end > p->duration_us / 1e6) {
+		st->buffered_end = p->duration_us / 1e6;
+	}
+	media_unlock(&p->lock);
+}
+
+bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
+			int w, int h, bool bgra)
+{
+	struct slot *s;
+	int x, y;
+
+	media_lock(&p->lock);
+	if (p->cur < 0 || !p->cur_new || w <= 0 || h <= 0) {
+		media_unlock(&p->lock);
+		return false;
+	}
+	s = &p->slots[p->cur];
+	p->cur_new = false;
+	/* the slot stays full while it is cur: the thread leaves it be */
+	media_unlock(&p->lock);
+	for (y = 0; y < h; y++) {
+		const uint8_t *src = s->rgba + (size_t)(y * s->h / h) * s->stride;
+		uint8_t *o = dst + (size_t)y * dst_stride;
+
+		if (w == s->w && !bgra) {
+			memcpy(o, src, (size_t)w * 4);
+			continue;
+		}
+		for (x = 0; x < w; x++) {
+			const uint8_t *px = src + (size_t)(x * s->w / w) * 4;
+
+			if (bgra) {
+				o[4 * x] = px[2];
+				o[4 * x + 1] = px[1];
+				o[4 * x + 2] = px[0];
+			} else {
+				o[4 * x] = px[0];
+				o[4 * x + 1] = px[1];
+				o[4 * x + 2] = px[2];
+			}
+			o[4 * x + 3] = 255;
+		}
+	}
+	return true;
+}
+
+int64_t mplayer_read_offset(struct mplayer *p)
+{
+	int64_t v;
+
+	media_lock(&p->lock);
+	v = p->last_read;
+	media_unlock(&p->lock);
+	return v;
+}
+
+int64_t mplayer_wanted_offset(struct mplayer *p)
+{
+	int64_t w = p->wanted;
+
+	if (w < 0) {
+		w = bytestore_missed(p->store);
+	}
+	return w;
+}
+
+bool mplayer_wants_data(struct mplayer *p)
+{
+	bool v;
+
+	media_lock(&p->lock);
+	v = p->playing || p->st < PS_READY || !p->ready_data || p->seeking;
+	media_unlock(&p->lock);
+	return v;
+}
+
+uint32_t mplayer_bytes(struct mplayer *p)
+{
+	uint32_t n = 0;
+	int i;
+
+	media_lock(&p->lock);
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		n += (uint32_t)p->slots[i].cap;
+	}
+	media_unlock(&p->lock);
+	return n + p->pkt_cap + (p->dmx ? demux_bytes(p->dmx) : 0);
+}

@@ -140,6 +140,30 @@ static void canvas_user_data_handler(dom_node_operation op, dom_string *key,
 struct vita_canvas *vita_canvas_get(struct dom_node *node,
 				    int width, int height)
 {
+	return vita_canvas_get_limit(node, width, height, CANVAS_BYTES_MAX);
+}
+
+
+/* exported function documented in canvas.h */
+unsigned char *vita_canvas_pixels(struct vita_canvas *c, int *stride)
+{
+	*stride = c->stride;
+	return c->pixels;
+}
+
+
+/* exported function documented in canvas.h */
+bool vita_canvas_bgra(void)
+{
+	return bitmap_fmt.layout == BITMAP_LAYOUT_B8G8R8A8;
+}
+
+
+/* exported function documented in canvas.h */
+struct vita_canvas *vita_canvas_get_limit(struct dom_node *node,
+					  int width, int height,
+					  unsigned int limit)
+{
 	static struct vita_canvas canvas;
 	struct bitmap *bitmap = NULL;
 	struct bitmap *old = NULL;
@@ -167,7 +191,7 @@ struct vita_canvas *vita_canvas_get(struct dom_node *node,
 
 	if (bitmap == NULL) {
 		bytes = (unsigned int) (width * height * 4);
-		if (canvas_bytes + bytes > CANVAS_BYTES_MAX) {
+		if (canvas_bytes + bytes > limit) {
 			vita_log("canvas %dx%d refused, %u KB already taken",
 				 width, height, canvas_bytes / 1024);
 			return NULL;

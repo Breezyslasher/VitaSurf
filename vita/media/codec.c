@@ -1,0 +1,444 @@
+/*
+ * Copyright 2026 VitaSurf contributors
+ *
+ * This file is part of VitaSurf, a port of NetSurf, http://www.netsurf-browser.org/
+ *
+ * VitaSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * The decoders' common front: PCM, and every audio made stereo.
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+
+#include "codec.h"
+
+struct vdec {
+	struct backend_vdec *b;
+};
+
+struct adec {
+	struct backend_adec *b;
+	enum media_codec codec;
+	int rate, channels, bits;
+	int16_t *tmp;		/* the backend's output, before stereo */
+};
+
+bool codec_supported(enum media_codec c, int profile, int level,
+		     int width, int height)
+{
+	switch (c) {
+	case MC_PCM_S16LE:
+	case MC_PCM_U8:
+	case MC_PCM_S24LE:
+	case MC_PCM_F32LE:
+		return true;
+	case MC_H264:
+	case MC_HEVC:
+	case MC_VP8:
+	case MC_VP9:
+	case MC_AV1:
+		return backend_video_supported(c, profile, level, width, height);
+	default:
+		return backend_audio_supported(c);
+	}
+}
+
+struct vdec *vdec_open(const struct media_track_info *info, char *why,
+		       size_t why_len)
+{
+	struct vdec *v;
+
+	if (!codec_supported(info->codec, info->h264_profile,
+			     info->h264_level, info->width, info->height)) {
+		snprintf(why, why_len, "no decoder for this video");
+		return NULL;
+	}
+	v = calloc(1, sizeof(*v));
+	if (v == NULL) {
+		snprintf(why, why_len, "out of memory");
+		return NULL;
+	}
+	v->b = backend_vdec_open(info, why, why_len);
+	if (v->b == NULL) {
+		free(v);
+		return NULL;
+	}
+	return v;
+}
+
+int vdec_decode(struct vdec *v, const uint8_t *data, uint32_t len,
+		int64_t pts_us, bool key, vdec_out_fn out, void *ctx)
+{
+	return backend_vdec_decode(v->b, data, len, pts_us, key, out, ctx);
+}
+
+void vdec_drain(struct vdec *v, vdec_out_fn out, void *ctx)
+{
+	backend_vdec_drain(v->b, out, ctx);
+}
+
+void vdec_flush(struct vdec *v)
+{
+	backend_vdec_flush(v->b);
+}
+
+void vdec_close(struct vdec *v)
+{
+	if (v != NULL) {
+		backend_vdec_close(v->b);
+		free(v);
+	}
+}
+
+static bool is_pcm(enum media_codec c)
+{
+	return c == MC_PCM_S16LE || c == MC_PCM_U8 || c == MC_PCM_S24LE ||
+		c == MC_PCM_F32LE;
+}
+
+struct adec *adec_open(const struct media_track_info *info, bool adts,
+		       char *why, size_t why_len)
+{
+	struct adec *a;
+
+	if (!codec_supported(info->codec, 0, 0, 0, 0)) {
+		snprintf(why, why_len, "no decoder for this audio");
+		return NULL;
+	}
+	a = calloc(1, sizeof(*a));
+	if (a == NULL) {
+		snprintf(why, why_len, "out of memory");
+		return NULL;
+	}
+	a->codec = info->codec;
+	a->rate = info->sample_rate;
+	a->channels = info->channels > 0 ? info->channels : 2;
+	a->bits = info->bits;
+	a->tmp = malloc((size_t)ADEC_MAX_FRAMES * 8 * sizeof(int16_t));
+	if (a->tmp == NULL) {
+		free(a);
+		snprintf(why, why_len, "out of memory");
+		return NULL;
+	}
+	if (!is_pcm(info->codec)) {
+		a->b = backend_adec_open(info, adts, why, why_len);
+		if (a->b == NULL) {
+			free(a->tmp);
+			free(a);
+			return NULL;
+		}
+	}
+	return a;
+}
+
+static int clamp16(int v)
+{
+	return v > 32767 ? 32767 : (v < -32768 ? -32768 : v);
+}
+
+/* n frames of ch channels in tmp, to stereo in out */
+static void to_stereo(const int16_t *in, int n, int ch, int16_t *out)
+{
+	int i;
+
+	if (ch == 2) {
+		memcpy(out, in, (size_t)n * 4);
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		const int16_t *f = in + (size_t)i * ch;
+
+		if (ch == 1) {
+			out[2 * i] = out[2 * i + 1] = f[0];
+		} else {
+			/* front left and right, with the centre and the
+			 * rest at half, as ITU-R BS.775 folds them */
+			int l = f[0], r = f[1], c = ch > 2 ? f[2] : 0;
+			int sl = ch > 4 ? f[4] : 0, sr = ch > 5 ? f[5] : 0;
+
+			out[2 * i] = (int16_t)clamp16(l + (c * 7) / 10 +
+						      (sl * 7) / 10);
+			out[2 * i + 1] = (int16_t)clamp16(r + (c * 7) / 10 +
+							  (sr * 7) / 10);
+		}
+	}
+}
+
+static int pcm_decode(struct adec *a, const uint8_t *p, uint32_t len,
+		      int16_t *tmp)
+{
+	int ch = a->channels > 8 ? 8 : a->channels;
+	int bytes = a->codec == MC_PCM_U8 ? 1 :
+		(a->codec == MC_PCM_S16LE ? 2 :
+		 (a->codec == MC_PCM_S24LE ? 3 : 4));
+	int n = (int)(len / (uint32_t)(bytes * a->channels));
+	int i, c;
+
+	if (n > ADEC_MAX_FRAMES) {
+		n = ADEC_MAX_FRAMES;
+	}
+	for (i = 0; i < n; i++) {
+		const uint8_t *f = p + (size_t)i * bytes * a->channels;
+
+		for (c = 0; c < ch; c++) {
+			const uint8_t *s = f + c * bytes;
+			int v;
+
+			switch (a->codec) {
+			case MC_PCM_U8:
+				v = ((int)s[0] - 128) << 8;
+				break;
+			case MC_PCM_S16LE:
+				v = (int16_t)media_le16(s);
+				break;
+			case MC_PCM_S24LE:
+				v = (int16_t)media_le16(s + 1);
+				break;
+			default: {
+				float x;
+				uint32_t u = media_le32(s);
+
+				memcpy(&x, &u, 4);
+				v = clamp16((int)(x * 32767.0f));
+				break;
+			}
+			}
+			tmp[i * ch + c] = (int16_t)v;
+		}
+	}
+	return n;
+}
+
+int adec_decode(struct adec *a, const uint8_t *data, uint32_t len,
+		int16_t *out, int *rate)
+{
+	int n, ch = a->channels;
+
+	if (a->b == NULL) {
+		n = pcm_decode(a, data, len, a->tmp);
+		if (ch > 8) {
+			ch = 8;
+		}
+		*rate = a->rate;
+	} else {
+		n = backend_adec_decode(a->b, data, len, a->tmp,
+					ADEC_MAX_FRAMES, rate, &ch);
+	}
+	if (n <= 0) {
+		return n;
+	}
+	to_stereo(a->tmp, n, ch, out);
+	return n;
+}
+
+void adec_flush(struct adec *a)
+{
+	if (a->b != NULL) {
+		backend_adec_flush(a->b);
+	}
+}
+
+void adec_close(struct adec *a)
+{
+	if (a == NULL) {
+		return;
+	}
+	if (a->b != NULL) {
+		backend_adec_close(a->b);
+	}
+	free(a->tmp);
+	free(a);
+}
+
+/* --- canPlayType -------------------------------------------------------- */
+
+enum media_codec media_codec_from_rfc6381(const char *s, size_t len)
+{
+	char c[32];
+	size_t i;
+
+	while (len > 0 && (*s == ' ' || *s == '\t')) {
+		s++;
+		len--;
+	}
+	while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) {
+		len--;
+	}
+	if (len == 0 || len >= sizeof(c)) {
+		return MC_NONE;
+	}
+	for (i = 0; i < len; i++) {
+		c[i] = (char)tolower((unsigned char)s[i]);
+	}
+	c[len] = '\0';
+	if (strncmp(c, "avc1", 4) == 0 || strncmp(c, "avc3", 4) == 0) {
+		return MC_H264;
+	}
+	if (strcmp(c, "mp4a.40.2") == 0 || strcmp(c, "mp4a.40.5") == 0 ||
+	    strcmp(c, "mp4a.40.29") == 0 || strcmp(c, "mp4a.40") == 0 ||
+	    strcmp(c, "mp4a.67") == 0 || strcmp(c, "aac") == 0 ||
+	    strcmp(c, "mp4a.40.02") == 0 || strcmp(c, "mp4a.40.05") == 0) {
+		return MC_AAC;
+	}
+	if (strcmp(c, "mp4a.69") == 0 || strcmp(c, "mp4a.6b") == 0 ||
+	    strcmp(c, "mp3") == 0 || strcmp(c, "mp4a.40.34") == 0) {
+		return MC_MP3;
+	}
+	if (strcmp(c, "opus") == 0) return MC_OPUS;
+	if (strcmp(c, "vorbis") == 0) return MC_VORBIS;
+	if (strcmp(c, "flac") == 0 || strcmp(c, "flac.") == 0) return MC_FLAC;
+	if (strncmp(c, "hev1", 4) == 0 || strncmp(c, "hvc1", 4) == 0) return MC_HEVC;
+	if (strcmp(c, "vp8") == 0 || strncmp(c, "vp8.", 4) == 0) return MC_VP8;
+	if (strcmp(c, "vp9") == 0 || strncmp(c, "vp09", 4) == 0) return MC_VP9;
+	if (strncmp(c, "av01", 4) == 0) return MC_AV1;
+	if (strcmp(c, "1") == 0) return MC_PCM_S16LE;
+	return MC_OTHER;
+}
+
+/* an avc1.PPCCLL string's profile and level, as RFC 6381 writes them */
+static bool avc_profile_ok(const char *s, size_t len)
+{
+	unsigned int pp = 0, ll = 0;
+	char hex[8];
+
+	if (len < 11) {
+		/* "avc1" alone says nothing more */
+		return true;
+	}
+	memcpy(hex, s + 5, 2);
+	hex[2] = '\0';
+	pp = (unsigned int)strtoul(hex, NULL, 16);
+	memcpy(hex, s + 9, 2);
+	hex[2] = '\0';
+	ll = (unsigned int)strtoul(hex, NULL, 16);
+	if (pp != 66 && pp != 77 && pp != 88 && pp != 100) {
+		return false;
+	}
+	/* up to level 5.1, which a 1920 by 1088 picture needs at most */
+	return ll <= 51;
+}
+
+int codec_can_play(const char *type, bool mse)
+{
+	const char *semi = strchr(type, ';');
+	size_t tl = semi ? (size_t)(semi - type) : strlen(type);
+	const char *codecs = NULL;
+	bool mp4 = false, mpeg = false, aac = false, wav = false;
+	bool audio_only = false;
+	int any = 0;
+
+	while (tl > 0 && type[tl - 1] == ' ') {
+		tl--;
+	}
+#define IS(t) (tl == sizeof(t) - 1 && strncasecmp(type, t, tl) == 0)
+	if (IS("video/mp4") || IS("audio/mp4") || IS("video/x-m4v") ||
+	    IS("audio/x-m4a") || IS("video/quicktime")) {
+		mp4 = true;
+		audio_only = IS("audio/mp4") || IS("audio/x-m4a");
+	} else if (IS("audio/mpeg") || IS("audio/mp3") ||
+		   IS("audio/x-mp3") || IS("audio/mpeg3")) {
+		mpeg = true;
+	} else if (IS("audio/aac") || IS("audio/aacp") || IS("audio/x-aac")) {
+		aac = true;
+	} else if (IS("audio/wav") || IS("audio/x-wav") || IS("audio/wave") ||
+		   IS("audio/vnd.wave")) {
+		wav = true;
+	} else {
+		return 0;
+	}
+#undef IS
+	if (mse && !mp4) {
+		/* Media Source here takes ISO BMFF fragments, and MPEG
+		 * audio and ADTS byte streams */
+		if (!mpeg && !aac) {
+			return 0;
+		}
+	}
+	if (semi != NULL) {
+		const char *p = semi + 1;
+
+		while (*p != '\0') {
+			while (*p == ' ' || *p == ';') {
+				p++;
+			}
+			if (strncasecmp(p, "codecs=", 7) == 0) {
+				codecs = p + 7;
+				break;
+			}
+			p = strchr(p, ';');
+			if (p == NULL) {
+				break;
+			}
+		}
+	}
+	if (codecs == NULL) {
+		/* a container alone may hold what cannot be played; Media
+		 * Source asks for the codecs of video and audio in MP4 */
+		if (mse) {
+			return mp4 && !audio_only ? 0 : 2;
+		}
+		return 1;
+	}
+	{
+		char list[256];
+		size_t n = 0;
+		char *item, *save = NULL;
+		bool quoted = *codecs == '"';
+
+		if (quoted) {
+			codecs++;
+		}
+		while (codecs[n] != '\0' && n < sizeof(list) - 1 &&
+		       !(quoted ? codecs[n] == '"' : codecs[n] == ';')) {
+			list[n] = codecs[n];
+			n++;
+		}
+		list[n] = '\0';
+		for (item = strtok_r(list, ",", &save); item != NULL;
+		     item = strtok_r(NULL, ",", &save)) {
+			enum media_codec c;
+			size_t il;
+
+			while (*item == ' ') {
+				item++;
+			}
+			il = strlen(item);
+			c = media_codec_from_rfc6381(item, il);
+			any++;
+			switch (c) {
+			case MC_H264:
+				if (!mp4 || audio_only ||
+				    !avc_profile_ok(item, il) ||
+				    !codec_supported(MC_H264, 0, 0, 0, 0))
+					return 0;
+				break;
+			case MC_AAC:
+				if (!(mp4 || aac) ||
+				    !codec_supported(MC_AAC, 0, 0, 0, 0))
+					return 0;
+				break;
+			case MC_MP3:
+				if (!(mp4 || mpeg) ||
+				    !codec_supported(MC_MP3, 0, 0, 0, 0))
+					return 0;
+				break;
+			case MC_PCM_S16LE:
+				if (!wav)
+					return 0;
+				break;
+			default:
+				return 0;
+			}
+		}
+	}
+	return any > 0 ? 2 : (mse ? 0 : 1);
+}

@@ -7797,51 +7797,482 @@ P.assignedNodes=function(o){
  if(this.tagName!=='SLOT')return [];
  return o&&o.flatten?slotFlat(this,[]):slotAssigned(this);};
 P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){return n.nodeType===1;});};
-/* Media elements. There is no decoder here, so a play resolves and the
- * element reports that it ended: code that waits on a promise or on the
- * ended event keeps going rather than hanging on a video that never
- * starts. */
+/* Media elements (VitaSurf), as the HTML standard's media element has
+ * them: the resource selection algorithm over src and <source>, the
+ * network and ready states, the play promise and the events in the
+ * order it gives them. A player in C (NV.__vitaMediaOpen) fetches,
+ * demuxes and decodes; its tick tells this what happened
+ * (NV.__vitaMediaEvent). Sound may start without the user only muted,
+ * or within five seconds of their last key or tap, as Chrome's autoplay
+ * policy has it. */
 (function(){
- var num={currentTime:0,duration:NaN,playbackRate:1,defaultPlaybackRate:1,volume:1,
-  networkState:3,readyState:0};
- Object.keys(num).forEach(function(k){Object.defineProperty(P,k,{configurable:true,
-  get:function(){return this['__'+k]===undefined?num[k]:this['__'+k];},
-  set:function(v){this['__'+k]=v;}});});
- var flag={paused:true,ended:false,seeking:false,defaultMuted:false,preservesPitch:true};
- Object.keys(flag).forEach(function(k){Object.defineProperty(P,k,{configurable:true,
-  get:function(){return this['__'+k]===undefined?flag[k]:this['__'+k];},
-  set:function(v){this['__'+k]=!!v;}});});
- ['buffered','played','seekable'].forEach(function(k){Object.defineProperty(P,k,{configurable:true,
-  get:function(){return {length:0,start:function(){return 0;},end:function(){return 0;}};}});});
+ var MS=new WeakMap(),BYID=new Map();
+ var EMPTY=0,IDLE=1,LOADING=2,NO_SOURCE=3;
+ var NOTHING=0,METADATA=1,CURRENT=2,FUTURE=3,ENOUGH=4;
+ function isMedia(el){var t=el&&el.tagName;return t==='VIDEO'||t==='AUDIO';}
+ function st(el){
+  var s=MS.get(el);
+  if(!s){
+   s={id:0,net:EMPTY,ready:NOTHING,paused:true,ended:false,seeking:false,
+    time:0,dur:NaN,vw:0,vh:0,err:null,vol:1,muted:null,rate:1,drate:null,
+    autoplaying:true,promises:[],cur:'',gen:0,buf:0,pitch:true,
+    srcList:null,srcAt:0,obj:null,started:false,played:null,
+    sentLoaded:false,sentCanplay:false,sentThrough:false,blocked:false};
+   MS.set(el,s);}
+  return s;}
+ function fire(el,type){
+  var e=new Event(type);
+  el.dispatchEvent(uaEvent(e));}
+ function later(fn){setTimeout(fn,0);}
+ function mutedOf(el,s){return s.muted===null?el.hasAttribute('muted'):s.muted;}
+ function rateOf(s){return s.rate;}
+ function MediaErr(code,msg){
+  var e=Object.create(W.MediaError.prototype);
+  Object.defineProperty(e,'code',{value:code,enumerable:true});
+  Object.defineProperty(e,'message',{value:msg||'',enumerable:true});
+  return e;}
+ W.MediaError=function MediaError(){throw new TypeError('Illegal constructor');};
+ [['MEDIA_ERR_ABORTED',1],['MEDIA_ERR_NETWORK',2],['MEDIA_ERR_DECODE',3],
+  ['MEDIA_ERR_SRC_NOT_SUPPORTED',4]].forEach(function(c){
+  W.MediaError[c[0]]=c[1];W.MediaError.prototype[c[0]]=c[1];});
+ /* TimeRanges: a list of start and end times, read through start(i)
+    and end(i) */
+ function Ranges(list){
+  var r=Object.create(W.TimeRanges.prototype);
+  r.__r=list;return r;}
+ W.TimeRanges=function TimeRanges(){throw new TypeError('Illegal constructor');};
+ Object.defineProperty(W.TimeRanges.prototype,'length',{configurable:true,
+  get:function(){return this.__r.length;}});
+ function rangeIdx(r,i,fn){
+  i=Number(i);
+  if(!(i>=0&&i<r.__r.length))throw new DOMException("Failed to execute '"+fn+
+   "' on 'TimeRanges': The index provided ("+i+") is greater than or equal "+
+   "to the maximum bound ("+r.__r.length+").",'IndexSizeError');
+  return r.__r[i|0];}
+ W.TimeRanges.prototype.start=function(i){return rangeIdx(this,i,'start')[0];};
+ W.TimeRanges.prototype.end=function(i){return rangeIdx(this,i,'end')[1];};
+
+ /* the pending play promises, settled together */
+ function resolvePlay(s){
+  var l=s.promises;s.promises=[];
+  l.forEach(function(p){p.resolve();});}
+ function rejectPlay(s,err){
+  var l=s.promises;s.promises=[];
+  l.forEach(function(p){p.reject(err);});}
+
+ function closePlayer(s){
+  if(s.id){NV.__vitaMediaClose(s.id);BYID.delete(s.id);s.id=0;}}
+
+ /* the load algorithm */
+ function load(el){
+  var s=st(el);
+  s.gen++;
+  s.autoplaying=true;
+  if(s.promises.length)rejectPlay(s,new DOMException(
+   'The play() request was interrupted by a new load request.','AbortError'));
+  if(s.net===LOADING||s.net===IDLE){
+   (function(g){later(function(){fire(el,'abort');});})(s.gen);}
+  if(s.net!==EMPTY){
+   later(function(){fire(el,'emptied');});
+   closePlayer(s);
+   s.ready=NOTHING;
+   if(!s.paused)s.paused=true;
+   if(s.seeking)s.seeking=false;
+   s.time=0;
+   if(s.dur===s.dur){s.dur=NaN;later(function(){fire(el,'durationchange');});}
+   s.vw=s.vh=0;s.buf=0;
+  }
+  s.ended=false;s.started=false;
+  s.sentLoaded=s.sentCanplay=s.sentThrough=false;
+  s.rate=s.drate===null?1:s.drate;
+  s.err=null;
+  s.played=null;
+  select(el);}
+
+ /* the resource selection algorithm */
+ function select(el){
+  var s=st(el),g=s.gen;
+  s.net=NO_SOURCE;
+  later(function(){
+   if(s.gen!==g)return;
+   if(s.obj){s.net=LOADING;fire(el,'loadstart');
+    tryObject(el,s.obj);return;}
+   if(el.hasAttribute('src')){
+    var v=el.getAttribute('src');
+    s.net=LOADING;fire(el,'loadstart');
+    if(v===''){fail(el,4,'the src attribute is empty');return;}
+    tryURL(el,el.src,null);
+    return;}
+   s.srcList=[];
+   for(var c=el.firstElementChild;c;c=c.nextElementSibling)
+    if(c.tagName==='SOURCE')s.srcList.push(c);
+   s.srcAt=0;
+   if(!s.srcList.length){s.net=EMPTY;return;}
+   s.net=LOADING;fire(el,'loadstart');
+   nextSource(el);});}
+ function nextSource(el){
+  var s=st(el);
+  while(s.srcAt<s.srcList.length){
+   var c=s.srcList[s.srcAt++],src=c.getAttribute('src'),
+    type=c.getAttribute('type'),media=c.getAttribute('media');
+   if(src===null||src==='')continue;
+   if(type&&NV.__vitaMediaCanPlay(type,false)===0){
+    (function(c){later(function(){fire(c,'error');});})(c);continue;}
+   if(media&&W.matchMedia&&!W.matchMedia(media).matches)continue;
+   tryURL(el,c.src,c);
+   return;}
+  /* none would do: wait for another source */
+  s.net=NO_SOURCE;
+  s.cur='';}
+ function tryURL(el,url,source){
+  var s=st(el);
+  s.cur=url;
+  s.source=source;
+  var preload=el.getAttribute('preload'),pre=preload==='none'?0:
+   (preload==='auto'||preload===''?2:1);
+  if(el.autoplay||!s.paused)pre=2;
+  var id=NV.__vitaMediaOpen(el,url,el.tagName==='VIDEO',pre);
+  if(!id){failSource(el,'the resource could not be fetched');return;}
+  s.id=id;BYID.set(id,el);
+  NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
+  if(s.rate!==1)NV.__vitaMediaControl(id,5,s.rate);
+  if(!s.paused)NV.__vitaMediaControl(id,1,0);
+  if(pre===0)later(function(){if(st(el).id===id){s.net=IDLE;fire(el,'suspend');}});}
+ function tryObject(el,o){
+  var u=NV.__vitaObjectURLOf?NV.__vitaObjectURLOf(o):null;
+  if(u)tryURL(el,u,null);
+  else fail(el,4,'this kind of srcObject is not played here');}
+ /* a source failed: with <source> elements, the next is tried */
+ function failSource(el,msg){
+  var s=st(el);
+  closePlayer(s);
+  if(s.source){
+   var c=s.source;s.source=null;
+   later(function(){fire(c,'error');});
+   nextSource(el);return;}
+  fail(el,4,msg);}
+ function fail(el,code,msg){
+  var s=st(el);
+  closePlayer(s);
+  s.err=MediaErr(code,msg);
+  s.net=code===4?NO_SOURCE:IDLE;
+  if(code===4)rejectPlay(s,new DOMException(
+   'Failed to load because no supported source was found.','NotSupportedError'));
+  later(function(){fire(el,'error');});}
+
+ function setReady(el,s,r){
+  var was=s.ready;
+  if(r===was)return;
+  s.ready=r;
+  if(was<METADATA&&r>=METADATA){}
+  if(was<CURRENT&&r>=CURRENT&&!s.sentLoaded){
+   s.sentLoaded=true;fire(el,'loadeddata');}
+  if(r>=FUTURE&&was<FUTURE){
+   if(!s.sentCanplay||true)fire(el,'canplay');
+   s.sentCanplay=true;
+   if(!s.paused){fire(el,'playing');resolvePlay(s);}}
+  if(r===ENOUGH&&!s.sentThrough){
+   s.sentThrough=true;fire(el,'canplaythrough');}
+  if(r>=FUTURE&&s.paused&&s.autoplaying&&el.autoplay)autoplay(el,s);
+  if(r<FUTURE&&was>=FUTURE&&!s.paused&&!s.ended)fire(el,'waiting');}
+ function allowed(el,s){
+  return mutedOf(el,s)||s.vol===0||NV.__vitaUserActive();}
+ function autoplay(el,s){
+  if(!allowed(el,s)){
+   if(!s.blocked){s.blocked=true;
+    if(W.console&&console.debug)console.debug(
+     'Autoplay of a '+el.tagName.toLowerCase()+' with sound was not allowed');}
+   return;}
+  s.paused=false;
+  s.autoplaying=false;
+  s.started=true;
+  fire(el,'play');
+  if(s.id)NV.__vitaMediaControl(s.id,1,0);
+  fire(el,'playing');}
+
+ /* what the player's tick says happened */
+ NV.__vitaMediaEvent=function(id,bits,ready,time,dur,vw,vh,ended,waiting,
+                               err,msg,buffered){
+  var el=BYID.get(id);
+  if(!el)return;
+  var s=st(el);
+  if(bits&16){ /* error */
+   if(!s.sentLoaded&&ready<METADATA&&err===4){failSource(el,msg);return;}
+   s.err=MediaErr(err,msg);
+   s.net=IDLE;
+   fire(el,'error');
+   return;}
+  s.buf=buffered;
+  if(bits&1){ /* metadata */
+   s.dur=dur;s.vw=vw;s.vh=vh;s.net=LOADING;
+   fire(el,'durationchange');
+   if(el.tagName==='VIDEO'&&vw)fire(el,'resize');
+   s.ready=METADATA;
+   fire(el,'loadedmetadata');}
+  else if(bits&2){
+   if(!(dur===s.dur)){s.dur=dur;fire(el,'durationchange');}}
+  if(bits&4&&(vw!==s.vw||vh!==s.vh)){s.vw=vw;s.vh=vh;fire(el,'resize');}
+  if(!s.seeking||bits&32)s.time=time;
+  if(bits&32){ /* seeked */
+   s.seeking=false;
+   s.time=time;
+   fire(el,'timeupdate');
+   fire(el,'seeked');}
+  if(bits&(1<<17))setReady(el,s,ready);
+  if(bits&64&&!s.paused)fire(el,'waiting');
+  if(bits&128&&!s.paused){fire(el,'playing');}
+  if(bits&(1<<16))fire(el,'timeupdate');
+  if(bits&(1<<18))fire(el,'progress');
+  if(bits&(1<<19)){s.net=IDLE;fire(el,'suspend');}
+  if(bits&8){ /* ended */
+   s.time=time;
+   if(el.loop){
+    s.ended=false;seek(el,0,false);
+    NV.__vitaMediaControl(id,1,0);
+    return;}
+   s.ended=true;
+   fire(el,'timeupdate');
+   if(!s.paused){s.paused=true;fire(el,'pause');}
+   fire(el,'ended');}};
+
+ /* elements put into a document: the parser's, and <source>s */
+ NV.__vitaMediaNew=function(el){
+  if(el.tagName==='SOURCE'){
+   var m=el.parentNode;
+   if(isMedia(m)){var s=st(m);
+    if(s.net===EMPTY&&!m.hasAttribute('src'))load(m);
+    else if(s.net===NO_SOURCE&&s.srcList&&s.srcList.indexOf(el)<0){
+     s.srcList.push(el);s.net=LOADING;nextSource(m);}}
+   return;}
+  if(!isMedia(el))return;
+  var s=st(el);
+  if(s.net===EMPTY)load(el);};
+
+ /* an element the parser has just put in, read before the task that
+    begins its resource selection: it begins now, as the parser's
+    insertion begins it synchronously */
+ function ensure(el){
+  var s=st(el);
+  if(s.net===EMPTY&&el.isConnected&&
+     (el.hasAttribute('src')||el.querySelector('source')))load(el);
+  return s;}
+ function seek(el,t,fast){
+  var s=st(el);
+  if(s.ready===NOTHING||!s.id){s.pendingSeek=t;return;}
+  t=Number(t);
+  if(!(t>=0))t=0;
+  if(s.dur===s.dur&&t>s.dur)t=s.dur;
+  s.seeking=true;s.ended=false;s.time=t;s.started=true;
+  NV.__vitaMediaControl(s.id,3,t);
+  fire(el,'seeking');}
+
+ P.load=function(){if(isMedia(this))load(this);};
+ P.canPlayType=function(type){
+  var v=NV.__vitaMediaCanPlay(String(type),false);
+  return v===2?'probably':(v===1?'maybe':'');};
+ P.play=function(){
+  var el=this,s=st(el);
+  return new Promise(function(resolve,reject){
+   if(!isMedia(el)){resolve();return;}
+   if(s.err&&s.err.code===4){reject(new DOMException(
+    'Failed to load because no supported source was found.','NotSupportedError'));return;}
+   if(!allowed(el,s)){reject(new DOMException(
+    "play() failed because the user didn't interact with the document first.",
+    'NotAllowedError'));return;}
+   if(s.net===EMPTY)load(el);
+   if(s.ended){s.ended=false;seek(el,0,false);}
+   s.promises.push({resolve:resolve,reject:reject});
+   s.autoplaying=false;
+   if(s.paused){
+    s.paused=false;s.started=true;
+    later(function(){fire(el,'play');
+     if(s.ready<=CURRENT)fire(el,'waiting');
+     else{fire(el,'playing');resolvePlay(s);}});
+    if(s.id)NV.__vitaMediaControl(s.id,1,0);}
+   else if(s.ready>=FUTURE)later(function(){resolvePlay(s);});});};
+ P.pause=function(){
+  var el=this,s=st(el);
+  if(!isMedia(el))return;
+  if(s.net===EMPTY)load(el);
+  s.autoplaying=false;
+  if(!s.paused){
+   s.paused=true;
+   if(s.id)NV.__vitaMediaControl(s.id,2,0);
+   later(function(){fire(el,'timeupdate');fire(el,'pause');
+    rejectPlay(s,new DOMException(
+     'The play() request was interrupted by a call to pause().','AbortError'));});}};
+ P.fastSeek=function(t){seek(this,t,true);};
+ /* a member other elements have as well (an img's currentSrc, a
+    script's crossOrigin) keeps what they had */
+ function prop(n,get,set){
+  var was=Object.getOwnPropertyDescriptor(P,n);
+  if(was&&(was.get||was.set)){
+   var g=get,st2=set;
+   get=function(){return isMedia(this)||!was.get?g.call(this):was.get.call(this);};
+   set=function(v){if(isMedia(this)||!was.set){if(st2)st2.call(this,v);}
+    else was.set.call(this,v);};}
+  Object.defineProperty(P,n,{configurable:true,enumerable:true,get:get,set:set});}
+ prop('currentTime',function(){
+  if(!isMedia(this))return undefined;
+  var s=st(this);
+  if(s.id&&!s.paused&&!s.seeking)s.time=NV.__vitaMediaTime(s.id);
+  return s.time;},function(v){
+  if(!isMedia(this))return;
+  v=Number(v);
+  if(v!==v)throw new TypeError("Failed to set the 'currentTime' property on "+
+   "'HTMLMediaElement': The provided double value is non-finite.");
+  var s=st(this);
+  if(s.ready===NOTHING){s.pendingSeek=v;s.time=v;return;}
+  seek(this,v,false);});
+ prop('duration',function(){return isMedia(this)?st(this).dur:undefined;});
+ prop('paused',function(){return isMedia(this)?st(this).paused:undefined;});
+ prop('ended',function(){
+  if(!isMedia(this))return undefined;
+  var s=st(this);return s.ended&&!this.loop;});
+ prop('seeking',function(){return isMedia(this)?st(this).seeking:undefined;});
+ prop('readyState',function(){
+  if(this.tagName==='TRACK')return 0;
+  return isMedia(this)?ensure(this).ready:undefined;});
+ prop('networkState',function(){return isMedia(this)?ensure(this).net:undefined;});
+ prop('error',function(){return isMedia(this)?st(this).err:undefined;});
+ prop('currentSrc',function(){return isMedia(this)?st(this).cur:undefined;});
+ prop('srcObject',function(){return isMedia(this)?st(this).obj:undefined;},
+  function(v){if(!isMedia(this))return;st(this).obj=v||null;load(this);});
+ prop('volume',function(){return isMedia(this)?st(this).vol:undefined;},
+  function(v){
+  if(!isMedia(this))return;
+  v=Number(v);
+  if(!(v>=0&&v<=1))throw new DOMException("Failed to set the 'volume' "+
+   "property on 'HTMLMediaElement': The volume provided ("+v+
+   ") is outside the range [0, 1].",'IndexSizeError');
+  var s=st(this),el=this;
+  if(v===s.vol)return;
+  s.vol=v;
+  if(s.id)NV.__vitaMediaControl(s.id,4,v,mutedOf(el,s));
+  later(function(){fire(el,'volumechange');});});
+ prop('muted',function(){return isMedia(this)?mutedOf(this,st(this)):undefined;},
+  function(v){
+  if(!isMedia(this))return;
+  var s=st(this),el=this;v=!!v;
+  if(v===mutedOf(el,s)){s.muted=v;return;}
+  s.muted=v;
+  if(s.id)NV.__vitaMediaControl(s.id,4,s.vol,v);
+  later(function(){fire(el,'volumechange');});
+  /* unmuted with no activation: paused, as Chrome does */
+  if(!v&&!s.paused&&!allowed(el,s)){el.pause();}});
+ prop('defaultMuted',function(){return isMedia(this)?this.hasAttribute('muted'):undefined;},
+  function(v){if(v)this.setAttribute('muted','');else this.removeAttribute('muted');});
+ prop('playbackRate',function(){return isMedia(this)?st(this).rate:undefined;},
+  function(v){
+  if(!isMedia(this))return;
+  v=Number(v);
+  if(v!==0&&(v<0.0625||v>16))throw new DOMException("Failed to set the "+
+   "'playbackRate' property on 'HTMLMediaElement': The provided playback "+
+   "rate ("+v+") is not in the supported playback range.",'NotSupportedError');
+  var s=st(this),el=this;
+  if(v===s.rate)return;
+  s.rate=v;
+  if(s.id&&v>0)NV.__vitaMediaControl(s.id,5,v);
+  later(function(){fire(el,'ratechange');});});
+ prop('defaultPlaybackRate',function(){
+  if(!isMedia(this))return undefined;
+  var s=st(this);return s.drate===null?1:s.drate;},function(v){
+  if(!isMedia(this))return;
+  var s=st(this),el=this;s.drate=Number(v);
+  later(function(){fire(el,'ratechange');});});
+ prop('preservesPitch',function(){return isMedia(this)?st(this).pitch:undefined;},
+  function(v){if(isMedia(this))st(this).pitch=!!v;});
+ prop('buffered',function(){
+  if(!isMedia(this))return undefined;
+  var s=st(this);
+  return Ranges(s.ready>=METADATA&&s.buf>0?[[0,s.buf]]:[]);});
+ prop('seekable',function(){
+  if(!isMedia(this))return undefined;
+  var s=st(this);
+  return Ranges(s.ready>=METADATA&&s.dur===s.dur?[[0,s.dur]]:[]);});
+ prop('played',function(){
+  if(!isMedia(this))return undefined;
+  var s=st(this);
+  return Ranges(s.started?[[0,s.time]]:[]);});
+ ['autoplay','loop','controls','playsInline','disableRemotePlayback',
+  'disablePictureInPicture'].forEach(function(k){
+  var a=k==='playsInline'?'playsinline':k.toLowerCase();
+  prop(k,function(){return this.hasAttribute(a);},
+   function(v){if(v)this.setAttribute(a,'');else this.removeAttribute(a);});});
+ prop('preload',function(){
+  if(!isMedia(this))return undefined;
+  var v=(this.getAttribute('preload')||'').toLowerCase();
+  if(v==='none'||v==='metadata'||v==='auto')return v;
+  return v===''&&this.hasAttribute('preload')?'auto':'metadata';},
+  function(v){this.setAttribute('preload',String(v));});
+ prop('crossOrigin',function(){
+  var v=this.getAttribute('crossorigin');
+  if(v===null)return null;
+  return v.toLowerCase()==='use-credentials'?'use-credentials':'anonymous';},
+  function(v){if(v===null)this.removeAttribute('crossorigin');
+   else this.setAttribute('crossorigin',String(v));});
+ prop('videoWidth',function(){
+  return this.tagName==='VIDEO'?(st(this).ready>=METADATA?st(this).vw:0):undefined;});
+ prop('videoHeight',function(){
+  return this.tagName==='VIDEO'?(st(this).ready>=METADATA?st(this).vh:0):undefined;});
  ['audioTracks','videoTracks','textTracks'].forEach(function(k){
-  Object.defineProperty(P,k,{configurable:true,get:function(){
-   var l=[];l.item=function(i){return this[i]||null;};
-   l.addEventListener=l.removeEventListener=function(){};
-   l.getTrackById=function(){return null;};return l;}});});
- Object.defineProperty(P,'error',{configurable:true,get:function(){return this.__mediaError||null;}});
- Object.defineProperty(P,'srcObject',{configurable:true,
-  get:function(){return this.__srcObject||null;},set:function(v){this.__srcObject=v;}});
- Object.defineProperty(P,'autoplay',{configurable:true,
-  get:function(){return this.hasAttribute('autoplay');},
-  set:function(v){if(v)this.setAttribute('autoplay','');else this.removeAttribute('autoplay');}});
- Object.defineProperty(P,'preload',{configurable:true,
-  get:function(){return this.getAttribute('preload')||'metadata';},
-  set:function(v){this.setAttribute('preload',String(v));}});
- P.load=function(){this.__ended=false;this.__paused=true;};
- P.play=function(){var self=this;self.__paused=false;
-  setTimeout(function(){self.__paused=true;self.__ended=true;
-   self.dispatchEvent(uaEvent(new Event('ended')));},0);
-  return Promise.reject(new Error('NotSupportedError: no media decoder'));};
- P.pause=function(){this.__paused=true;this.dispatchEvent(uaEvent(new Event('pause')));};
- P.fastSeek=function(t){this.currentTime=t;};
- P.canPlayType=function(){return '';};
- P.getStartDate=function(){return new Date(NaN);};
+  prop(k,function(){
+   if(!isMedia(this))return undefined;
+   var s=st(this);
+   if(!s[k]){
+    var l=[];l.item=function(i){return this[i]||null;};
+    l.getTrackById=function(){return null;};
+    l.addEventListener=l.removeEventListener=function(){};
+    l.onchange=l.onaddtrack=l.onremovetrack=null;
+    s[k]=l;}
+   return s[k];});});
  P.addTextTrack=function(kind,label,lang){
-  return {kind:kind,label:label||'',language:lang||'',mode:'disabled',cues:[],activeCues:[],
-   addCue:function(){},removeCue:function(){},addEventListener:function(){},
-   removeEventListener:function(){}};};
- W.MediaError=function(code){this.code=code||4;this.message='';};
- W.TimeRanges=function(){this.length=0;};
+  var t={kind:String(kind),label:label===undefined?'':String(label),
+   language:lang===undefined?'':String(lang),mode:'hidden',cues:[],
+   activeCues:[],addCue:function(c){this.cues.push(c);},
+   removeCue:function(c){var i=this.cues.indexOf(c);if(i>=0)this.cues.splice(i,1);},
+   addEventListener:function(){},removeEventListener:function(){}};
+  this.textTracks.push(t);
+  return t;};
+ P.getStartDate=function(){return new Date(NaN);};
+ P.getVideoPlaybackQuality=function(){
+  return {creationTime:W.performance.now(),droppedVideoFrames:0,
+   totalVideoFrames:0,corruptedVideoFrames:0};};
+ /* requestVideoFrameCallback: called with the next picture shown */
+ P.requestVideoFrameCallback=function(cb){
+  var el=this,s=st(el),h=(s.rvfc=(s.rvfc||0)+1);
+  W.requestAnimationFrame(function(now){
+   cb(now,{presentationTime:now,expectedDisplayTime:now,width:s.vw,
+    height:s.vh,mediaTime:s.time,presentedFrames:0});});
+  return h;};
+ P.cancelVideoFrameCallback=function(){};
+ /* a new src, as the standard has it: the load algorithm again */
+ (function(){
+  var sa=P.setAttribute,ra=P.removeAttribute;
+  P.setAttribute=function(n,v){
+   var r=sa.apply(this,arguments);
+   if(isMedia(this)&&String(n).toLowerCase()==='src')load(this);
+   return r;};
+  P.removeAttribute=function(n){
+   var r=ra.apply(this,arguments);
+   if(isMedia(this)&&String(n).toLowerCase()==='src'&&st(this).net!==EMPTY)
+    load(this);
+   return r;};})();
+ /* taps on the controls: the button plays or pauses, the bar seeks, and
+    elsewhere on a video toggles as Chrome's controls do */
+ W.addEventListener('click',function(e){
+  var el=e.target;
+  if(!isMedia(el)||!el.controls||e.defaultPrevented)return;
+  var r=el.getBoundingClientRect(),y=e.clientY-r.top,x=e.clientX-r.left,
+   s=st(el),bar=32;
+  if(y>=r.height-bar){
+   var tx=bar/2+16+70;
+   if(x<bar&&x>=0){if(s.paused)el.play();else el.pause();}
+   else if(x>tx&&s.dur===s.dur&&s.dur>0){
+    var f=(x-tx)/Math.max(1,r.width-8-tx);
+    el.currentTime=Math.max(0,Math.min(1,f))*s.dur;}
+   return;}
+  if(s.paused)el.play();else el.pause();},false);
 })();
 
 /* --- the shadow root, the template and the observers -------------------- */
@@ -8694,8 +9125,6 @@ Object.defineProperty(P,'control',{configurable:true,get:function(){
  return this.querySelector('input,select,textarea,button');}});
 Object.defineProperty(P,'areas',{configurable:true,get:function(){
  return this.tagName==='MAP'?this.getElementsByTagName('area'):undefined;}});
-['videoWidth','videoHeight'].forEach(function(k,n){Object.defineProperty(P,k,{configurable:true,
- get:function(){var b=NV.__vitaBox(this);return b?b[2+n]:0;}});});
 Object.defineProperty(P,'track',{configurable:true,get:function(){
  if(this.tagName!=='TRACK')return undefined;
  return {kind:this.kind,label:this.label,language:this.srclang,mode:'disabled',
@@ -8747,8 +9176,6 @@ W.CSSStyleRule.prototype.styleMap=null;
  if(W[n]===undefined)eventClass(n,{});});
 W.CompositionEvent.prototype.initCompositionEvent=function(t,b,c,v,d){
  this.type=t;this.bubbles=!!b;this.cancelable=!!c;this.view=v;this.data=d||'';};
-(function(){var T=W.TimeRanges;if(T){T.prototype.start=function(){return 0;};
- T.prototype.end=function(){return 0;};}})();
 (function(){var d=W.DataTransfer;if(!d)return;
  d.prototype.dropEffect='none';d.prototype.effectAllowed='uninitialized';
  d.prototype.setDragImage=function(){};})();

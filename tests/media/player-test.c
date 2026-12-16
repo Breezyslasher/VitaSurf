@@ -1,0 +1,93 @@
+/*
+ * Native check of the player: feeds a file into a bytestore at a given
+ * rate, plays it, ticks every 10 ms as the main thread will, and prints
+ * each event and what the clock and pictures did.
+ *
+ *   player-test FILE [BYTES_PER_TICK [SEEK_AT_MS SEEK_TO_MS]]
+ *
+ * VITASURF_AUDIO_WAV=out.wav writes what was mixed.
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include "player.h"
+#include "media_sys.h"
+
+void vita_log(const char *fmt, ...)
+{
+	va_list ap;
+	va_start(ap, fmt);
+	fprintf(stderr, "log: ");
+	vfprintf(stderr, fmt, ap);
+	fputc('\n', stderr);
+	va_end(ap);
+}
+
+int main(int argc, char **argv)
+{
+	FILE *f = fopen(argv[1], "rb");
+	long rate = argc > 2 ? atol(argv[2]) : 1 << 30;
+	long seek_at = argc > 4 ? atol(argv[3]) : -1;
+	double seek_to = argc > 4 ? atol(argv[4]) / 1000.0 : 0;
+	uint8_t *data;
+	long len, fed = 0;
+	struct bytestore *bs;
+	struct mplayer *p;
+	int64_t start;
+	int frames = 0, ticks;
+	double max_lag = 0, last_t = -1;
+	uint8_t *pic = malloc(1920 * 1088 * 4);
+
+	if (!f) return 1;
+	fseek(f, 0, SEEK_END); len = ftell(f); fseek(f, 0, SEEK_SET);
+	data = malloc(len);
+	if (fread(data, 1, len, f) != (size_t)len) return 1;
+	fclose(f);
+	bs = bytestore_new(16 << 20);
+	p = mplayer_new(bs);
+	mplayer_play(p);
+	start = media_now_us();
+	for (ticks = 0; ticks < 6000; ticks++) {
+		struct mplayer_status st;
+		long n = len - fed < rate ? len - fed : rate;
+		double ms = (media_now_us() - start) / 1000.0;
+
+		if (n > 0) {
+			bytestore_write(bs, fed, data + fed, (uint32_t)n);
+			fed += n;
+			if (fed == len) bytestore_set_size(bs, len);
+		}
+		if (seek_at >= 0 && ms >= seek_at) {
+			printf("%8.1f seek to %.3f\n", ms, seek_to);
+			mplayer_seek(p, seek_to);
+			seek_at = -1;
+		}
+		mplayer_status(p, &st);
+		if (st.events & ~MPE_FRAME)
+			printf("%8.1f events %03x ready %d t %.3f dur %.3f %dx%d%s%s%s err %d %s\n",
+			       ms, st.events & ~MPE_FRAME, st.ready_state,
+			       st.current_time, st.duration, st.video_width,
+			       st.video_height, st.waiting ? " waiting" : "",
+			       st.seeking ? " seeking" : "",
+			       st.ended ? " ended" : "", st.error, st.error_msg);
+		if (getenv("PT_TRACE") && ticks % 100 == 0) printf("%8.1f t %.3f buffered_end %.3f ready %d%s\n", ms, st.current_time, st.buffered_end, st.ready_state, st.waiting ? " waiting" : "");
+		if (st.current_time < last_t - 0.001)
+			printf("%8.1f clock went back %.3f -> %.3f\n", ms, last_t, st.current_time);
+		last_t = st.current_time;
+		if ((st.events & MPE_FRAME) && st.video_width > 0 &&
+		    mplayer_take_frame(p, pic, st.video_width * 4,
+				       st.video_width, st.video_height, false)) {
+			frames++;
+		}
+		if (st.error || st.ended) break;
+		(void)max_lag;
+		usleep(10000);
+	}
+	printf("played to the end in %.0f ms, %d pictures shown\n",
+	       (media_now_us() - start) / 1000.0, frames);
+	mplayer_free(p);
+	bytestore_free(bs);
+	return 0;
+}
