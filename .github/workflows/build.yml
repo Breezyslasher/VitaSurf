@@ -28,10 +28,13 @@ jobs:
           elif command -v apt-get >/dev/null 2>&1; then
             # A mirror that has rotated a package out from under the index
             # answers 404 and takes the whole job with it. Re-reading the
-            # index picks up the version that is actually there.
+            # index picks up the version that is actually there. The index
+            # itself can fail to read while a mirror syncs ("File has
+            # unexpected size"), so its update is retried too, not left to
+            # set -e.
             for attempt in 1 2 3; do
-              apt-get update
-              if DEBIAN_FRONTEND=noninteractive apt-get install -y \
+              if apt-get update && \
+                 DEBIAN_FRONTEND=noninteractive apt-get install -y \
                       --no-install-recommends \
                       bash cmake ninja-build git make pkg-config perl gperf \
                       flex bison zlib1g-dev libpng-dev; then
