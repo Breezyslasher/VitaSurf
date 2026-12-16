@@ -332,6 +332,16 @@ t('isTypeSupported vp9', MediaSource.isTypeSupported('video/webm; codecs="vp9"')
 t('isTypeSupported hevc', MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"'), false);
 t('isTypeSupported mp4 without codecs', MediaSource.isTypeSupported('video/mp4'), false);
 t('isTypeSupported audio/mp4 without codecs', MediaSource.isTypeSupported('audio/mp4'), true);
+t('isTypeSupported 1080p', MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"; width=1920; height=1080; framerate=30'), true);
+t('isTypeSupported 1440p', MediaSource.isTypeSupported('video/mp4; codecs="avc1.640032"; width=2560; height=1440'), false);
+t('isTypeSupported 120 fps', MediaSource.isTypeSupported('video/mp4; codecs="avc1.4d401f"; framerate=120'), false);
+navigator.mediaCapabilities.decodingInfo({type: 'media-source', video: {contentType: 'video/mp4; codecs="avc1.4d401f"', width: 1280, height: 720, bitrate: 2000000, framerate: 30}}).then(function (r) {
+  t('decodingInfo 720p', r.supported + ',' + r.smooth + ',' + r.powerEfficient, 'true,true,true');
+});
+navigator.mediaCapabilities.decodingInfo({type: 'file', video: {contentType: 'video/webm; codecs="vp9"', width: 640, height: 360, bitrate: 1000000, framerate: 30}}).then(function (r) {
+  t('decodingInfo vp9', r.supported, false);
+});
+navigator.mediaCapabilities.decodingInfo({type: 'file'}).catch(function (e) { t('decodingInfo with neither', e.name, 'TypeError'); });
 var v = document.getElementById('v'), ms = new MediaSource();
 throws('addSourceBuffer while closed', function () { ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"'); }, 'InvalidStateError');
 throws('a new SourceBuffer', function () { new SourceBuffer(); }, 'TypeError');
