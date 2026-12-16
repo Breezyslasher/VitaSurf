@@ -182,8 +182,10 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
         vita/js/natives-close.js)
+    # the AudioWorkletGlobalScope's own script, run in its own runtime
+    set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
-        PRELUDE_WASM PRELUDE_WEBAUDIO)
+        PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})
@@ -221,6 +223,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     target_sources(${PROJECT_NAME} PRIVATE vita/js/qjs.c vita/js/qjs_alloc.c
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
+        vita/js/worklet.c
         vita/js/precompile_alloc.c
         vita/js/precompile2_alloc.c)
     # audio and video: containers, the system's decoders, the mixer and

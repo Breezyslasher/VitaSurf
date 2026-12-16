@@ -79,7 +79,8 @@ UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){
   'ChannelSplitterNode','ChannelMergerNode','AnalyserNode','WaveShaperNode',
   'DynamicsCompressorNode','ConvolverNode','ScriptProcessorNode',
   'MediaElementAudioSourceNode','AudioProcessingEvent',
-  'OfflineAudioCompletionEvent'],CW);}};
+  'OfflineAudioCompletionEvent','Worklet','AudioWorklet','AudioWorkletNode',
+  'AudioParamMap'],CW);}};
 
 var LAZY=[];
 Object.keys(UNITS).forEach(function(name){

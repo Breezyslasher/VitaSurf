@@ -2894,13 +2894,45 @@ static void tick(void *p)
 	}
 
 	/* stick: quadratic response so small deflections crawl */
-	if (st.lx != 0) {
-		dx += st.lx * abs(st.lx) * SCROLL_MAX / (127 * 127);
-		if (dx == 0) dx = st.lx > 0 ? 1 : -1;
-	}
-	if (st.ly != 0) {
-		dy += st.ly * abs(st.ly) * SCROLL_MAX / (127 * 127);
-		if (dy == 0) dy = st.ly > 0 ? 1 : -1;
+	{
+		int kx = 0, ky = 0;
+
+		if (st.lx != 0) {
+			kx = st.lx * abs(st.lx) * SCROLL_MAX / (127 * 127);
+			if (kx == 0) kx = st.lx > 0 ? 1 : -1;
+		}
+		if (st.ly != 0) {
+			ky = st.ly * abs(st.ly) * SCROLL_MAX / (127 * 127);
+			if (ky == 0) ky = st.ly > 0 ? 1 : -1;
+		}
+		/*
+		 * As a wheel does in Chrome (VitaSurf): the innermost box
+		 * that can scroll that way under the pointer, or under the
+		 * middle of the screen without one, and only then the page.
+		 * An app whose content scrolls in a box of its own, with a
+		 * window that does not scroll (Audiobookshelf's shelves),
+		 * could not be scrolled with the stick at all.
+		 */
+		if ((kx != 0 || ky != 0) && the_gw->bw != NULL) {
+			nsfb_bbox_t loc;
+			int sx, sy, vw, vh, px, py;
+
+			viewport(&sx, &sy, &vw, &vh);
+			if (pointer_mode && nsfb_cursor_loc_get(
+					fbtk_get_nsfb(the_gw->browser), &loc)) {
+				px = loc.x0 - fbtk_get_absx(the_gw->browser);
+				py = loc.y0 - fbtk_get_absy(the_gw->browser);
+			} else {
+				px = vw / 2;
+				py = vh / 2;
+			}
+			if (browser_window_scroll_at_point(the_gw->bw,
+					px + sx, py + sy, kx, ky)) {
+				kx = ky = 0;
+			}
+		}
+		dx += kx;
+		dy += ky;
 	}
 	/* touch drag: the page follows the finger */
 	dx -= st.drag_dx;

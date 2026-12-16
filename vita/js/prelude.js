@@ -1231,6 +1231,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
     composed:true,view:W,detail:0,touches:touchList(held),
     targetTouches:touchList(held.slice()),changedTouches:touchList([one])});
    if(p.target)e.target=p.target;
+   e.timeStamp=evNow();
    return uaEvent(e);}
   if(q&&(NATIVE_POINTER.indexOf(k)>=0||NATIVE_MOUSE.indexOf(k)>=0)){
    init=pointerInit(q.x,q.y,q.button,q.buttons,q.detail);
@@ -1255,6 +1256,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
    else C=Event;}
   if(typeof C!=='function')C=Event;
   e=new C(t,init);
+  e.timeStamp=evNow();
   if(q)pointerPlace(e,q.x,q.y);
   /* the legacy key numbers, which a KeyboardEvent built from a
      dictionary does not take */
@@ -2164,7 +2166,16 @@ var t0=Date.now();NV.__vitaT0=t0;NV.__vitaHr0=typeof NV.__vitaNow==='function'?N
 location.reload=function(){location.href=location.href;};
 ['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var m=location.href.match(/^([a-z][a-z0-9+.-]*:)\/\/(([^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i)||[];return {protocol:m[1]||'',host:m[2]||'',hostname:m[3]||'',port:m[4]||'',pathname:m[5]||'/',search:m[6]||'',hash:m[7]||'',origin:m[1]?m[1]+'//'+(m[2]||''):'null'}[k];}});});
 location.toString=function(){return location.href;};
-function Event(type,init){ownTrust(this);this.type=String(type);this.bubbles=!!(init&&init.bubbles);this.cancelable=!!(init&&init.cancelable);this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.timeStamp=Date.now();
+/* an event's timeStamp is a DOMHighResTimeStamp, on performance.now()'s
+   clock as Chrome has it (VitaSurf): it had been Date.now() for an Event
+   and nothing at all for the other kinds, a click included, and Vue 2,
+   which calls a listener only for an event stamped after the listener
+   was attached on the clock it found events on, called none of a tapped
+   element's ancestors' click handlers */
+var HR_NOW=NV.__vitaNow,HR_0=NV.__vitaHr0||0;
+function evNow(){return typeof HR_NOW==='function'?
+ Math.max(0,Math.round((HR_NOW()-HR_0)*10)/10):Date.now();}
+function Event(type,init){ownTrust(this);this.type=String(type);this.bubbles=!!(init&&init.bubbles);this.cancelable=!!(init&&init.cancelable);this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.timeStamp=evNow();
  /* whether it leaves a shadow tree for the host (VitaSurf) */
  Object.defineProperty(this,'__vsComposed',{configurable:true,value:!!(init&&init.composed)});}
 /* A passive listener cannot cancel: preventDefault from inside one does
@@ -7319,7 +7330,12 @@ function eventSlots(proto,names,shown){
   Object.defineProperty(proto,n,{configurable:true,enumerable:shown,
    get:function(){return this[k];},set:function(v){this[k]=v;}});});}
 eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
- 'target','currentTarget','timeStamp'],true);
+ 'target','currentTarget'],true);
+/* an event a constructor did not stamp is stamped when first read */
+(function(){var TS=Symbol('timeStamp');
+ Object.defineProperty(Event.prototype,'timeStamp',{configurable:true,enumerable:true,
+  get:function(){var v=this[TS];if(v===undefined){v=evNow();try{this[TS]=v;}catch(e){}}return v;},
+  set:function(v){this[TS]=v;}});})();
 eventSlots(Event.prototype,['_phase','__vsOrigin','__vitaPassive','__stopNow','__vitaActivated',
  '__cancelBubble'],false);
 eventSlots(CustomEvent.prototype,['detail'],true);

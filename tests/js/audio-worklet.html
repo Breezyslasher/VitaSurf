@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!-- AudioWorklet (VitaSurf): the scope is a QuickJS runtime of its own
+     and its processors run in the render thread's quanta. Every answer
+     is Chrome's, but that Chrome's processorerror event says its type
+     is "error". Expected: every line PASS. -->
+<html><head><meta charset="utf-8"></head><body><script>
+function t(l, g, w) { console.log('audio-worklet: ' + l + (g === w ? ' PASS' : ' FAIL ' + g + ' want ' + w)); }
+function err(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+function mod(src) { return 'data:text/javascript,' + encodeURIComponent(src); }
+var SRC = `
+class Gain extends AudioWorkletProcessor {
+  static get parameterDescriptors() { return [{name: 'gain', defaultValue: 0.5, minValue: 0, maxValue: 1}]; }
+  constructor(o) {
+    super(); this.opt = o.processorOptions;
+    this.port.onmessage = e => this.port.postMessage({echo: e.data, sr: sampleRate, opt: this.opt,
+      frame: currentFrame >= 0, tag: Object.prototype.toString.call(globalThis)});
+  }
+  process(inputs, outputs, params) {
+    const out = outputs[0], g = params.gain;
+    for (let c = 0; c < out.length; c++)
+      for (let i = 0; i < out[c].length; i++)
+        out[c][i] = (inputs[0][c] ? inputs[0][c][i] : 0) * (g.length > 1 ? g[i] : g[0]);
+    return true;
+  }
+}
+registerProcessor('gain-proc', Gain);
+class Shape extends AudioWorkletProcessor {
+  process(inputs, outputs) {
+    this.port.postMessage([inputs.length, inputs[0].length, outputs.length, outputs[0].length,
+      outputs[0][0].length, Object.isFrozen(inputs)]);
+    return false;
+  }
+}
+registerProcessor('shape', Shape);
+class Bad extends AudioWorkletProcessor { process() { throw new Error('boom'); } }
+registerProcessor('bad', Bad);
+`;
+var oc = new OfflineAudioContext(1, 256, 8000);
+t('audioWorklet', Object.prototype.toString.call(oc.audioWorklet), '[object AudioWorklet]');
+t('unregistered name', err(function () { new AudioWorkletNode(oc, 'gain-proc'); }), 'InvalidStateError');
+t('illegal processor', err(function () { new AudioWorkletProcessor(); }), 'ReferenceError');
+var checks = [
+  oc.audioWorklet.addModule(mod('class {')).then(function () { return 'resolved'; }, function (e) { return e.name; })
+    .then(function (r) { t('a syntax error', r, 'SyntaxError'); }),
+  oc.audioWorklet.addModule(mod('throw new Error("x")')).then(function () { return 'resolved'; }, function (e) { return e.name; })
+    .then(function (r) { t('a module that throws still loads', r, 'resolved'); }),
+  oc.audioWorklet.addModule(mod('import x from "./nope.js";')).then(function () { return 'resolved'; }, function (e) { return e.name; })
+    .then(function (r) { t('an import that does not load', r, 'TypeError'); })
+];
+oc.audioWorklet.addModule(mod(SRC)).then(function () {
+  t('zero inputs and outputs', err(function () { new AudioWorkletNode(oc, 'gain-proc', {numberOfInputs: 0, numberOfOutputs: 0}); }), 'NotSupportedError');
+  t('outputChannelCount length', err(function () { new AudioWorkletNode(oc, 'gain-proc', {outputChannelCount: [1, 2]}); }), 'IndexSizeError');
+  t('outputChannelCount zero', err(function () { new AudioWorkletNode(oc, 'gain-proc', {outputChannelCount: [0]}); }), 'NotSupportedError');
+  var n = new AudioWorkletNode(oc, 'gain-proc', {processorOptions: {a: 1}, parameterData: {gain: 0.25}});
+  t('node', [n.numberOfInputs, n.numberOfOutputs, n.channelCount, n.channelCountMode, n.port instanceof MessagePort].join(' '), '1 1 2 max true');
+  t('parameters', Object.prototype.toString.call(n.parameters) + ' ' + n.parameters.size + ' ' +
+    Array.from(n.parameters.keys()).join(), '[object AudioParamMap] 1 gain');
+  var g = n.parameters.get('gain');
+  t('parameterData', g.value, 0.25);
+  t('descriptor range', g.minValue + ' ' + g.maxValue + ' ' + g.defaultValue, '0 1 0.5');
+  g.value = 0.5;
+  var k = oc.createConstantSource(); k.offset.value = 0.8; k.connect(n); n.connect(oc.destination); k.start();
+  checks.push(new Promise(function (res) {
+    n.port.onmessage = function (e) {
+      t('a message there and back', JSON.stringify(e.data),
+        '{"echo":{"x":[1,2]},"sr":8000,"opt":{"a":1},"frame":true,"tag":"[object AudioWorkletGlobalScope]"}');
+      res(); };
+  }));
+  n.port.postMessage({x: [1, 2]});
+  var sh = new AudioWorkletNode(oc, 'shape', {numberOfInputs: 2, outputChannelCount: [3]});
+  checks.push(new Promise(function (res) {
+    sh.port.onmessage = function (e) { t('what process() is handed', e.data.join(' '), '2 0 1 3 128 true'); res(); };
+  }));
+  sh.connect(oc.destination);
+  var b = new AudioWorkletNode(oc, 'bad');
+  checks.push(new Promise(function (res) {
+    b.onprocessorerror = function (e) { t('processorerror', e instanceof ErrorEvent, true); res(); };
+  }));
+  b.connect(oc.destination);
+  return oc.startRendering();
+}).then(function (buf) {
+  t('rendered through the processor', Math.round(buf.getChannelData(0)[200] * 1000) / 1000, 0.4);
+  return Promise.all(checks);
+}).then(function () { console.log('audio-worklet: done'); },
+  function (e) { console.log('audio-worklet: FAIL ' + e.name + ' ' + e.message); });
+</script></body></html>

@@ -47,6 +47,7 @@ enum wa_type {
 	WA_CONVOLVER,
 	WA_SCRIPT,		/* ScriptProcessorNode and AudioWorkletNode */
 	WA_MEDIA_SOURCE,	/* MediaElementAudioSourceNode */
+	WA_WORKLET,		/* AudioWorkletNode */
 	WA_TYPES
 };
 
@@ -179,6 +180,48 @@ void wa_media_push(struct wa_ctx *c, int node, const int16_t *pcm,
 
 /** Room in a media source node's queue, in frames at rate. */
 int wa_media_room(struct wa_ctx *c, int node, int rate);
+
+/* --- AudioWorklet ------------------------------------------------------ */
+
+/** What an AudioWorkletProcessor's process() is given for a quantum. */
+struct wa_worklet_io {
+	int n_in;
+	const int *in_ch;	/**< each input's channels, 0 unconnected */
+	float *const *in;	/**< every input's channels in turn */
+	int n_out;
+	const int *out_ch;
+	float *const *out;	/**< every output's channels, zeroed */
+	int n_params;
+	const int *param_len;	/**< WA_QUANTUM, or 1 when constant */
+	float *const *param;
+};
+
+/**
+ * A context's AudioWorkletGlobalScope, called with the context's lock
+ * held, on whatever thread renders it: begin and end around each
+ * quantum, process for each AudioWorkletNode with a processor, false
+ * when it is no longer active.
+ */
+struct wa_worklet_hooks {
+	void (*begin)(void *scope, uint64_t frame, double time);
+	bool (*process)(void *scope, void *proc,
+			const struct wa_worklet_io *io);
+	void (*end)(void *scope);
+};
+
+void wa_set_worklet(struct wa_ctx *c, const struct wa_worklet_hooks *h,
+		    void *scope);
+
+/** A WA_WORKLET node's parameters and its outputs' channels (0: as its
+ * first input's). */
+bool wa_node_worklet(struct wa_ctx *c, int node, int params,
+		     const int *out_ch, int n_out);
+
+void wa_node_processor(struct wa_ctx *c, int node, void *proc);
+
+/** The context's lock, for using its worklet scope from another thread. */
+void wa_ctx_lock(struct wa_ctx *c);
+void wa_ctx_unlock(struct wa_ctx *c);
 
 /* --- decoding --------------------------------------------------------- */
 

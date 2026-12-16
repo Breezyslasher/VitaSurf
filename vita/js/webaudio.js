@@ -20,7 +20,8 @@ var nNew=NV.__vitaWaNew,nClose=NV.__vitaWaClose,nRun=NV.__vitaWaRun,
  nSet=NV.__vitaWaSet,nData=NV.__vitaWaData,nStart=NV.__vitaWaStart,
  nStop=NV.__vitaWaStop,nRead=NV.__vitaWaRead,nResp=NV.__vitaWaResponse,
  nRender=NV.__vitaWaRender,nDecode=NV.__vitaWaDecode,nScript=NV.__vitaWaScript,
- nMedia=NV.__vitaWaMedia,nActive=NV.__vitaUserActive;
+ nMedia=NV.__vitaWaMedia,nActive=NV.__vitaUserActive,
+ nWkAdd=NV.__vitaWkAddModule,nWkNode=NV.__vitaWkNode,nWkPost=NV.__vitaWkPost;
 var ua=NV.__vitaUaEvent||function(e){return e;};
 var defH=NV.__vitaDefineHandlers||function(){};
 var task=NV.__vitaQueueTask||function(f){Promise.resolve().then(f);};
@@ -797,7 +798,7 @@ var LISTENER=['positionX','positionY','positionZ','forwardX','forwardY','forward
 var BaseAudioContext=iface('BaseAudioContext',ET);
 function ctxInit(o,rate,offline,chans,len){
  var c={is:{BaseAudioContext:1},rate:Math.fround(rate),offline:offline,state:'suspended',time:0,
-  sched:new Map(),scripts:new Set(),pending:[]};
+  sched:new Map(),scripts:new Set(),pending:[],registry:new Map(),wkNodes:new Map()};
  c.is[offline?'OfflineAudioContext':'AudioContext']=1;
  c.id=nNew(rate,offline,chans,len)||0;
  S.set(o,c);
@@ -1019,9 +1020,12 @@ function renderStep(c){
   var r=c.suspends.get(stop);c.suspends.delete(stop);
   setStateNow(c,'suspended');r.resolve();return;}
  if(c.at>=c.len){
-  var buf=bufferFrom(c.out,c.len,c.rate);
+  var buf=bufferFrom(c.out,c.len,c.rate),sent=c.worklet&&c.id?nOp(c.id,8):null;
   c.time=c.len/c.rate;
   if(c.id){nClose(c.id);CTX.delete(c.id);c.id=0;}
+  /* what its processors sent before it closed still arrives */
+  if(sent&&sent.length)task(function(){
+   sent.forEach(function(m){wkMessage(c,m[0],m[1],m[2]);});});
   setStateNow(c,'closed');
   c.done.resolve(buf);
   var ev=new OfflineAudioCompletionEvent('complete',{renderedBuffer:buf});
@@ -1074,6 +1078,167 @@ OfflineAudioCompletionEvent.prototype=Object.create(EV.prototype,{constructor:{v
 members(OfflineAudioCompletionEvent.prototype,{
  get renderedBuffer(){return self(this,'OfflineAudioCompletionEvent').rb;}});
 
+/* ---- AudioWorklet ----
+   The scope is a runtime of its own (worklet.c): addModule fetches the
+   module and what it imports here, hands their text over and has the
+   scope evaluate it; what it registered comes back with the parameter
+   descriptors, which an AudioWorkletNode's parameters are made from. */
+var Worklet=iface('Worklet',Object.prototype);
+var AudioWorklet=iface('AudioWorklet',Worklet.prototype);
+function workletOf(c){
+ if(!c.worklet){
+  var w=Object.create(AudioWorklet.prototype);
+  S.set(w,{is:{Worklet:1,AudioWorklet:1},c:c,chain:Promise.resolve()});
+  c.worklet=w;}
+ return c.worklet;}
+members(BaseAudioContext.prototype,{
+ get audioWorklet(){return workletOf(bctx(this));}});
+function moduleText(u){
+ var local=typeof NV.__vitaLocalModule==='function'?NV.__vitaLocalModule(u):null;
+ if(local!==null&&local!==undefined)return Promise.resolve(String(local));
+ return W.fetch(u,{credentials:'same-origin'}).then(function(r){
+  if(!r.ok)throw new TypeError('the module answered '+r.status);
+  return r.text();});}
+/* the specifiers a module imports statically, or names to import() */
+var IMPORTS=/(?:^|[;}\n])\s*(?:import|export)\s*(?:[\w$*{}\s,]*?\bfrom\s*)?(['"])([^'"\n]+)\1|\bimport\s*\(\s*(['"])([^'"\n]+)\3\s*\)/g;
+function specifiers(src){
+ var out=[],m;
+ IMPORTS.lastIndex=0;
+ while((m=IMPORTS.exec(src)))out.push(m[2]||m[4]);
+ return out;}
+function relative(spec){return /^(\.{0,2}\/|[a-z][a-z0-9+.-]*:)/i.test(spec);}
+function moduleGraph(root){
+ var srcs=new Map(),links=[];
+ function visit(u,isRoot){
+  if(srcs.has(u))return Promise.resolve();
+  srcs.set(u,null);
+  return moduleText(u).then(function(t){
+   srcs.set(u,t);
+   return Promise.all(specifiers(t).filter(relative).map(function(sp){
+    var to;
+    try{to=new URL(sp,u).href;}catch(e){return null;}
+    links.push([u,sp,to]);
+    return visit(to,false).catch(function(){});}));},
+   function(e){srcs.delete(u);if(isRoot)throw e;});}
+ return visit(root,true).then(function(){
+  var list=[];
+  srcs.forEach(function(t,u){if(t!==null)list.push([u,t]);});
+  return {srcs:list,links:links};});}
+members(Worklet.prototype,{
+ addModule:function(moduleURL,options){
+  var w=self(this,'Worklet'),c=w.c,url;
+  if(arguments.length<1)return Promise.reject(fail('Worklet','addModule','1 argument required, but only 0 present.'));
+  try{url=new URL(String(moduleURL),document.baseURI).href;}
+  catch(e){return Promise.reject(ex('SyntaxError',"Failed to execute 'addModule' on 'Worklet': '"+moduleURL+"' is not a valid URL."));}
+  /* modules go in the order they were asked for */
+  var p=w.chain.then(function(){return moduleGraph(url);}).then(function(g){
+   if(!c.id)throw ex('InvalidStateError',"Failed to execute 'addModule' on 'Worklet': The context has been closed.");
+   var r=nWkAdd(c.id,url,g.srcs,g.links);
+   if(!r)throw ex('AbortError',"Unable to load a worklet's module.");
+   try{JSON.parse(r[1]).forEach(function(e){c.registry.set(e[0],e[1]);});}catch(x){}
+   if(r[0]!==null){
+    var kind=r[0].charAt(0),msg=r[0].slice(1).split(' | ')[0].replace(/^\w*Error: /,'');
+    try{console.error(r[0].slice(1));}catch(x){}
+    /* as Chrome has them: a syntax error rejects with it, an import
+       that would not load with a TypeError, and an error as the module
+       ran is reported while the promise resolves */
+    if(kind==='S')throw new SyntaxError(msg);
+    if(kind==='T')throw new TypeError(msg);}},
+   function(e){
+    if(e instanceof DOMException)throw e;
+    throw ex('AbortError',"Unable to load a worklet's module.");});
+  w.chain=p.catch(function(){});
+  return p;}});
+
+/* AudioParamMap: maplike, read-only, in the descriptors' order */
+var AudioParamMap=iface('AudioParamMap',Object.prototype);
+function mkParamMap(map){
+ var m=Object.create(AudioParamMap.prototype);
+ S.set(m,{is:{AudioParamMap:1},map:map});
+ return m;}
+function pm(t){return self(t,'AudioParamMap').map;}
+members(AudioParamMap.prototype,{
+ get size(){return pm(this).size;},
+ get:function(k){return pm(this).get(String(k));},
+ has:function(k){return pm(this).has(String(k));},
+ keys:function(){return pm(this).keys();},
+ values:function(){return pm(this).values();},
+ entries:function(){return pm(this).entries();},
+ forEach:function(cb,thisArg){var me=this;
+  if(typeof cb!=='function')throw fail('AudioParamMap','forEach',"The callback provided as parameter 1 is not a function.");
+  pm(this).forEach(function(v,k){cb.call(thisArg,v,k,me);});}});
+Object.defineProperty(AudioParamMap.prototype,Symbol.iterator,{value:AudioParamMap.prototype.entries,
+ writable:true,configurable:true});
+
+function AudioWorkletNode(context,name,options){
+ if(arguments.length<2)throw new TypeError("Failed to construct 'AudioWorkletNode': 2 arguments required, but only "+arguments.length+" present.");
+ var c=ctxOf(context,'AudioWorkletNode'),n=String(name),o=dict(options,'AudioWorkletNode');
+ var nIn=o.numberOfInputs===undefined?1:ulong(o.numberOfInputs);
+ var nOut=o.numberOfOutputs===undefined?1:ulong(o.numberOfOutputs);
+ var where="Failed to construct 'AudioWorkletNode': ";
+ if(nIn===0&&nOut===0)throw ex('NotSupportedError',where+'AudioWorkletNode cannot be created: Number of inputs and outputs cannot be both zero.');
+ if(nIn>32||nOut>32)throw ex('NotSupportedError',where+'AudioWorkletNode cannot be created: The number of inputs or outputs is greater than 32.');
+ var occ=null;
+ if(o.outputChannelCount!==undefined){
+  occ=Array.from(o.outputChannelCount,ulong);
+  occ.forEach(function(k){if(k<1||k>32)throw ex('NotSupportedError',where+
+   'AudioWorkletNode cannot be created: Invalid channel count requested: '+k);});
+  if(occ.length!==nOut)throw ex('IndexSizeError',where+"AudioWorkletNode cannot be created: Length of specified 'outputChannelCount' ("+
+   occ.length+") does not match the given number of outputs ("+nOut+").");}
+ var desc=c.registry.get(n);
+ if(!desc)throw ex('InvalidStateError',where+"AudioWorkletNode cannot be created: The node name '"+n+
+  "' is not defined in AudioWorkletGlobalScope.");
+ var pd=o.parameterData===undefined?{}:o.parameterData;
+ if(pd===null||typeof pd!=='object')throw new TypeError(where+"Failed to read the 'parameterData' property from 'AudioWorkletNodeOptions': The provided value is not of type 'record<DOMString, double>'.");
+ var popts={numberOfInputs:nIn,numberOfOutputs:nOut,parameterData:{},channelCount:2,
+  channelCountMode:'max',channelInterpretation:'speakers'};
+ Object.keys(pd).forEach(function(k){popts.parameterData[k]=finite(pd[k],'AudioWorkletNode','parameterData');});
+ if(occ)popts.outputChannelCount=occ;
+ if(o.processorOptions!==undefined){
+  try{popts.processorOptions=W.structuredClone(o.processorOptions);}
+  catch(e){throw ex('DataCloneError',where+(e&&e.message||'the processorOptions could not be cloned.'));}}
+ var s=nodeInit(this,context,'AudioWorkletNode',18,nIn,nOut,2,'max','speakers');
+ var outCh=occ||(nIn===1&&nOut===1?[0]:new Array(nOut).fill(1));
+ var me=this,map=new Map();
+ s.events=[];
+ var err=s.id?nWkNode(c.id,s.id,n,popts,desc.map(function(d){return d.name;}),outCh):null;
+ desc.forEach(function(d,i){
+  var p=mkParam(me,s.id,i,d.defaultValue,d.minValue,d.maxValue,d.automationRate,false);
+  if(Object.prototype.hasOwnProperty.call(popts.parameterData,d.name))p.value=popts.parameterData[d.name];
+  map.set(d.name,p);});
+ s.paramMap=mkParamMap(map);
+ /* the node's end of the port: a page MessagePort whose messages go to
+    the processor, cloned into the scope's runtime */
+ var port=new W.MessageChannel().port1;
+ Object.defineProperty(port,'postMessage',{configurable:true,writable:true,value:function(message){
+  if(arguments.length<1)throw fail('MessagePort','postMessage','1 argument required, but only 0 present.');
+  if(s.id&&c.id&&!nWkPost(c.id,s.id,message))
+   throw ex('DataCloneError',"Failed to execute 'postMessage' on 'MessagePort': The object could not be cloned.");}});
+ s.port=port;
+ if(s.id)c.wkNodes.set(s.id,this);
+ nodeOpts(this,o);
+ if(err!==null&&err!==undefined)task(function(){processorError(me,err);});}
+AudioWorkletNode.prototype=Object.create(AudioNode.prototype,{constructor:{value:AudioWorkletNode,writable:true,configurable:true}});
+members(AudioWorkletNode.prototype,{
+ get parameters(){return self(this,'AudioWorkletNode').paramMap;},
+ get port(){return self(this,'AudioWorkletNode').port;}});
+defH(AudioWorkletNode.prototype,['processorerror']);
+function processorError(node,text){
+ try{console.error(String(text));}catch(x){}
+ var e=W.ErrorEvent?new W.ErrorEvent('processorerror',{message:String(text).split(' | ')[0]}):new EV('processorerror');
+ ua(e);
+ try{node.dispatchEvent(e);}catch(x){}}
+Object.defineProperty(NV,'__vitaWkMessage',{configurable:true,value:function(id,port,kind,value){
+ var c=CTX.get(id);
+ if(c)wkMessage(c,port,kind,value);}});
+function wkMessage(c,port,kind,value){
+ var node=c.wkNodes.get(port);
+ if(!node)return;
+ if(kind===1){processorError(node,value);return;}
+ var p=S.get(node).port;
+ p._q.push({data:value,ports:[]});
+ p._flush();}
+
 /* ---- the interface objects, which interfaces.js shapes ---- */
 var ALL={BaseAudioContext:BaseAudioContext,AudioContext:AudioContext,OfflineAudioContext:OfflineAudioContext,
  AudioNode:AudioNode,AudioScheduledSourceNode:AudioScheduledSourceNode,AudioDestinationNode:AudioDestinationNode,
@@ -1084,7 +1249,8 @@ var ALL={BaseAudioContext:BaseAudioContext,AudioContext:AudioContext,OfflineAudi
  ChannelMergerNode:ChannelMergerNode,AnalyserNode:AnalyserNode,WaveShaperNode:WaveShaperNode,
  DynamicsCompressorNode:DynamicsCompressorNode,ConvolverNode:ConvolverNode,ScriptProcessorNode:ScriptProcessorNode,
  MediaElementAudioSourceNode:MediaElementAudioSourceNode,AudioProcessingEvent:AudioProcessingEvent,
- OfflineAudioCompletionEvent:OfflineAudioCompletionEvent};
+ OfflineAudioCompletionEvent:OfflineAudioCompletionEvent,Worklet:Worklet,AudioWorklet:AudioWorklet,
+ AudioWorkletNode:AudioWorkletNode,AudioParamMap:AudioParamMap};
 Object.keys(ALL).forEach(function(k){
  if(!ALL[k].prototype.constructor||ALL[k].prototype.constructor!==ALL[k])
   Object.defineProperty(ALL[k].prototype,'constructor',{value:ALL[k],writable:true,configurable:true});

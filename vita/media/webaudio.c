@@ -40,7 +40,6 @@
 #include "vita_platform.h"
 
 #define Q WA_QUANTUM
-#define PARAMS_MAX 9
 #define ENDED_MAX 256
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -144,7 +143,7 @@ struct node {
 	struct bus *inb;	/* each input, mixed */
 	struct bus *out;
 	int ch_count, ch_mode, ch_interp;
-	struct param p[PARAMS_MAX];
+	struct param *p;	/* its parameters, n_p of them */
 	int n_p;
 	uint64_t done_q;
 	bool visiting;
@@ -206,6 +205,11 @@ struct node {
 	int block;
 	/* the media element source's resampler */
 	double mfrac;
+	/* an AudioWorkletNode: its processor, its outputs' channels (0 as
+	 * its first input's) and whether process() still wants calling */
+	void *proc;
+	int *out_ch;
+	bool proc_done;
 };
 
 struct wa_ctx {
@@ -224,6 +228,8 @@ struct wa_ctx {
 	int ended[ENDED_MAX];
 	int n_ended;
 	struct node *listener;	/* the AudioListener's nine parameters */
+	const struct wa_worklet_hooks *wk;	/* its AudioWorkletGlobalScope */
+	void *wk_scope;
 	float (*hold)[Q];	/* offline: a quantum rendered, not yet taken */
 	uint32_t held;
 	int16_t mix[Q * 2];
@@ -309,6 +315,8 @@ static void node_free(struct node *n)
 		free(n->p[i].ev);
 		free(n->p[i].in);
 	}
+	free(n->p);
+	free(n->out_ch);
 	free(n->in);
 	free(n->inb);
 	free(n->out);
@@ -1771,6 +1779,73 @@ static void k_media(struct wa_ctx *c, struct node *n)
 	}
 }
 
+/* --- an AudioWorkletNode ---------------------------------------------- */
+
+/* its process() through the worklet scope's hooks, with each input as
+ * mixed (none for an input nothing is connected to), each output zeroed
+ * at its channel count, and each parameter's values for the quantum (one
+ * value when they do not change in it, as AudioWorkletProcessor's
+ * parameters have it) */
+static void k_worklet(struct wa_ctx *c, struct node *n)
+{
+	int in_ch[WA_MAX_CHANNELS], out_ch[WA_MAX_CHANNELS];
+	float *in[WA_MAX_CHANNELS * 4], *out[WA_MAX_CHANNELS * 4];
+	int plen[64];
+	float *pv[64];
+	struct wa_worklet_io io;
+	int i, k, ni = 0, no = 0;
+
+	for (i = 0; i < n->n_out; i++) {
+		int ch = n->out_ch != NULL ? n->out_ch[i] : 0;
+
+		if (ch <= 0) {
+			ch = n->n_in > 0 && n->in[0].n > 0 ? n->inb[0].ch : 1;
+		}
+		bus_size(&n->out[i], ch);
+		bus_zero(&n->out[i]);
+	}
+	if (n->proc == NULL || n->proc_done || c->wk == NULL) {
+		return;
+	}
+	for (i = 0; i < n->n_in && i < WA_MAX_CHANNELS; i++) {
+		in_ch[i] = n->in[i].n > 0 ? n->inb[i].ch : 0;
+		for (k = 0; k < in_ch[i] && ni < WA_MAX_CHANNELS * 4; k++) {
+			in[ni++] = bus_ch(&n->inb[i], k);
+		}
+	}
+	for (i = 0; i < n->n_out && i < WA_MAX_CHANNELS; i++) {
+		out_ch[i] = n->out[i].ch;
+		for (k = 0; k < out_ch[i] && no < WA_MAX_CHANNELS * 4; k++) {
+			out[no++] = bus_ch(&n->out[i], k);
+		}
+	}
+	for (i = 0; i < n->n_p && i < 64; i++) {
+		plen[i] = n->p[i].varies ? Q : 1;
+		pv[i] = n->p[i].buf;
+	}
+	io.n_in = n->n_in < WA_MAX_CHANNELS ? n->n_in : WA_MAX_CHANNELS;
+	io.in_ch = in_ch;
+	io.in = in;
+	io.n_out = n->n_out < WA_MAX_CHANNELS ? n->n_out : WA_MAX_CHANNELS;
+	io.out_ch = out_ch;
+	io.out = out;
+	io.n_params = n->n_p < 64 ? n->n_p : 64;
+	io.param_len = plen;
+	io.param = pv;
+	if (!c->wk->process(c->wk_scope, n->proc, &io)) {
+		/* no longer active: once nothing comes in, it is not called
+		 * again */
+		bool fed = false;
+
+		for (i = 0; i < n->n_in; i++) {
+			fed |= n->in[i].n > 0;
+		}
+		if (!fed) {
+			n->proc_done = true;
+		}
+	}
+}
+
 /* --- processing ---------------------------------------------------- */
 
 static void process(struct wa_ctx *c, struct node *n)
@@ -1846,6 +1921,7 @@ static void process(struct wa_ctx *c, struct node *n)
 	case WA_CONVOLVER: k_convolver(c, n); break;
 	case WA_SCRIPT: k_script(c, n); break;
 	case WA_MEDIA_SOURCE: k_media(c, n); break;
+	case WA_WORKLET: k_worklet(c, n); break;
 	case WA_SPLITTER:
 		for (i = 0; i < n->n_out; i++) {
 			bus_size(&n->out[i], 1);
@@ -1879,6 +1955,9 @@ static void render_quantum(struct wa_ctx *c, float *const *out)
 	int i, ch;
 
 	c->q++;
+	if (c->wk != NULL) {
+		c->wk->begin(c->wk_scope, c->frame, (double)c->frame / c->rate);
+	}
 	c->listener->done_q = 0;
 	for (i = 0; i < c->listener->n_p; i++) {
 		param_compute(c, &c->listener->p[i]);
@@ -1891,6 +1970,7 @@ static void render_quantum(struct wa_ctx *c, float *const *out)
 
 		if (n != NULL && n->done_q != c->q &&
 		    (n->type == WA_ANALYSER || n->type == WA_SCRIPT ||
+		     n->type == WA_WORKLET ||
 		     ((n->type == WA_BUFFER_SOURCE ||
 		       n->type == WA_OSCILLATOR ||
 		       n->type == WA_CONSTANT_SOURCE) && n->sched == 2))) {
@@ -1905,13 +1985,17 @@ static void render_quantum(struct wa_ctx *c, float *const *out)
 		}
 	}
 	c->frame += Q;
+	if (c->wk != NULL) {
+		c->wk->end(c->wk_scope);
+	}
 	/* nodes the page let go of that have nothing left to say */
 	for (i = 2; i < c->n_nodes; i++) {
 		struct node *n = c->nodes[i];
 
 		if (n != NULL && n->released &&
 		    (n->sched == 3 || n->sched == 0) &&
-		    n->type != WA_SCRIPT && n->type != WA_MEDIA_SOURCE) {
+		    n->type != WA_SCRIPT && n->type != WA_MEDIA_SOURCE &&
+		    n->type != WA_WORKLET) {
 			bool sourcey = n->type == WA_BUFFER_SOURCE ||
 				n->type == WA_OSCILLATOR ||
 				n->type == WA_CONSTANT_SOURCE;
@@ -2040,10 +2124,11 @@ static bool start_thread(void)
 	media_mutex_init(&live_lock, "vitasurf_webaudio");
 #ifdef __vita__
 	{
-		/* above the media thread: what it renders is heard at once */
+		/* above the media thread: what it renders is heard at once;
+		 * an AudioWorklet's processors run on it, in QuickJS */
 		SceUID thid = sceKernelCreateThread("vitasurf_webaudio",
 						    wa_thread, 0x10000100 - 5,
-						    128 * 1024, 0,
+						    512 * 1024, 0,
 						    SCE_KERNEL_CPU_MASK_USER_1 |
 						    SCE_KERNEL_CPU_MASK_USER_2,
 						    NULL);
@@ -2060,7 +2145,7 @@ static bool start_thread(void)
 		pthread_attr_t attr;
 
 		pthread_attr_init(&attr);
-		pthread_attr_setstacksize(&attr, 256 * 1024);
+		pthread_attr_setstacksize(&attr, 1024 * 1024);
 		pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
 		if (pthread_create(&t, &attr, wa_thread, NULL) != 0) {
 			pthread_attr_destroy(&attr);
@@ -2174,6 +2259,12 @@ struct wa_ctx *wa_ctx_new(float rate, bool offline, int channels,
 	d->id = 1;
 	c->nodes[1] = d;
 	/* the listener: position, forward, up */
+	c->listener = l;
+	l->p = calloc(9, sizeof(*l->p));
+	if (l->p == NULL) {
+		wa_ctx_free(c);
+		return NULL;
+	}
 	l->n_p = 9;
 	for (i = 0; i < 9; i++) {
 		float def = (i == 5) ? -1.0f : (i == 7 ? 1.0f : 0.0f);
@@ -2289,6 +2380,13 @@ int wa_node_new(struct wa_ctx *c, enum wa_type type, int inputs, int outputs,
 	case WA_PANNER: n->n_p = 6; break;		/* position, orientation */
 	case WA_COMPRESSOR: n->n_p = 5; break;		/* threshold knee ratio attack release */
 	default: n->n_p = 0; break;
+	}
+	if (n->n_p > 0) {
+		n->p = calloc((size_t)n->n_p, sizeof(*n->p));
+		if (n->p == NULL) {
+			node_free(n);
+			return 0;
+		}
 	}
 	for (i = 0; i < n->n_p; i++) {
 		param_init(&n->p[i], 0, -3.4028235e38f, 3.4028235e38f, true);
@@ -3045,6 +3143,79 @@ int wa_media_room(struct wa_ctx *c, int id, int rate)
 	}
 	media_unlock(&c->lock);
 	return room;
+}
+
+/* --- AudioWorklet ------------------------------------------------------- */
+
+void wa_ctx_lock(struct wa_ctx *c)
+{
+	media_lock(&c->lock);
+}
+
+void wa_ctx_unlock(struct wa_ctx *c)
+{
+	media_unlock(&c->lock);
+}
+
+void wa_set_worklet(struct wa_ctx *c, const struct wa_worklet_hooks *h,
+		    void *scope)
+{
+	media_lock(&c->lock);
+	c->wk = h;
+	c->wk_scope = scope;
+	media_unlock(&c->lock);
+}
+
+bool wa_node_worklet(struct wa_ctx *c, int id, int params,
+		     const int *out_ch, int n_out)
+{
+	struct node *n;
+	struct param *p = NULL;
+	int *oc = NULL, i;
+
+	if (params > 0) {
+		p = calloc((size_t)params, sizeof(*p));
+		if (p == NULL) {
+			return false;
+		}
+		for (i = 0; i < params; i++) {
+			param_init(&p[i], 0, -3.4028235e38f, 3.4028235e38f, true);
+		}
+	}
+	if (n_out > 0) {
+		oc = malloc((size_t)n_out * sizeof(int));
+		if (oc == NULL) {
+			free(p);
+			return false;
+		}
+		memcpy(oc, out_ch, (size_t)n_out * sizeof(int));
+	}
+	media_lock(&c->lock);
+	n = node_of(c, id);
+	if (n == NULL || n->type != WA_WORKLET || n->n_p != 0) {
+		media_unlock(&c->lock);
+		free(p);
+		free(oc);
+		return false;
+	}
+	n->p = p;
+	n->n_p = params;
+	n->out_ch = oc;
+	media_unlock(&c->lock);
+	return true;
+}
+
+void wa_node_processor(struct wa_ctx *c, int id, void *proc)
+{
+	struct node *n;
+
+	media_lock(&c->lock);
+	n = node_of(c, id);
+	if (n != NULL && n->type == WA_WORKLET) {
+		n->proc = proc;
+		n->proc_done = false;
+	}
+	media_unlock(&c->lock);
 }
 
 /* --- decodeAudioData --------------------------------------------------- */

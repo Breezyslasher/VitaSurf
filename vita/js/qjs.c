@@ -71,6 +71,7 @@
 #include "player.h"
 #include "mse.h"
 #include "webaudio.h"
+#include "worklet.h"
 #include "bytestore.h"
 #include "media_fetch.h"
 #include "codec.h"
@@ -20731,6 +20732,8 @@ struct js_wactx {
 	struct wa_ctx *c;
 	bool offline;
 	bool running;
+	float rate;
+	struct wk_scope *wk;	/* its AudioWorkletGlobalScope, once used */
 };
 
 struct js_wadecode {
@@ -20868,6 +20871,7 @@ static void wa_free(struct js_wactx *w)
 			m->sink = NULL;
 		}
 	}
+	wk_scope_free(w->wk);
 	wa_ctx_free(w->c);
 	free(w);
 }
@@ -20922,6 +20926,45 @@ static void wa_call(jsthread *thread, const char *name, int argc,
 	end_script(thread);
 }
 
+/*
+ * A context's worklet scope at the tick: what the page posted is
+ * delivered while the context does not render, and what processors sent
+ * the page, messages and errors, goes to the unit
+ * (NV.__vitaWkMessage). True when it called into the page.
+ */
+static bool wk_worklet_tick(struct js_wactx *w)
+{
+	jsthread *thread = w->thread;
+	JSContext *ctx = thread->ctx;
+	int port, kind, id = w->id, n = 0;
+	JSValue v;
+	char *text;
+	bool called = false;
+
+	if (!w->running || w->offline) {
+		wk_pump(w->wk);
+	}
+	while (n++ < 256 && w->wk != NULL &&
+	       (kind = wk_take(w->wk, ctx, &port, &v, &text)) >= 0) {
+		JSValue args[4];
+
+		args[0] = JS_NewInt32(ctx, id);
+		args[1] = JS_NewInt32(ctx, port);
+		args[2] = JS_NewInt32(ctx, kind);
+		args[3] = kind == 1 ? JS_NewString(ctx, text ? text : "") : v;
+		free(text);
+		wa_call(thread, "__vitaWkMessage", 4, args);
+		called = true;
+		/* the handler may have closed the context */
+		for (w = all_wactx; w != NULL && w->id != id; w = w->next) {
+		}
+		if (w == NULL) {
+			break;
+		}
+	}
+	return called;
+}
+
 static void wa_tick_cb(void *p)
 {
 	struct js_wactx *w, *wn;
@@ -20935,8 +20978,25 @@ static void wa_tick_cb(void *p)
 		jsthread *thread = w->thread;
 
 		wn = w->next;
-		if (w->offline || thread->closed || thread->ctx == NULL ||
+		if (thread->closed || thread->ctx == NULL ||
 		    thread_frozen(thread, FROZEN_ASK)) {
+			continue;
+		}
+		if (w->wk != NULL) {
+			busy = true;
+			if (wk_worklet_tick(w)) {
+				/* the list may have changed in the page's
+				 * handlers */
+				for (wn = all_wactx; wn != NULL && wn != w;
+				     wn = wn->next) {
+				}
+				if (wn == NULL) {
+					break;
+				}
+				wn = wn->next;
+			}
+		}
+		if (w->offline) {
 			continue;
 		}
 		busy |= w->running;
@@ -21034,6 +21094,7 @@ static JSValue win_vita_wa_new(JSContext *ctx, JSValueConst this_val,
 	w->thread = thread;
 	w->id = ++wa_next_id;
 	w->offline = offline;
+	w->rate = (float)wa_num(ctx, argc, argv, 0);
 	w->next = all_wactx;
 	all_wactx = w;
 	if (wa_made++ == 0 || !offline) {
@@ -21139,6 +21200,25 @@ static JSValue win_vita_wa_op(JSContext *ctx, JSValueConst this_val,
 	case 6: /* parameter b of a is a-rate (c) */
 		wa_param_rate(w->c, a, b, c != 0);
 		break;
+	case 8: { /* what the worklet's processors sent, as [port, kind,
+		   * value]: an offline context's, before it closes */
+		JSValue list = JS_NewArray(ctx), v;
+		int port, kind, n = 0;
+		char *text;
+
+		while (w->wk != NULL && n < 256 &&
+		       (kind = wk_take(w->wk, ctx, &port, &v, &text)) >= 0) {
+			JSValue e = JS_NewArray(ctx);
+
+			JS_SetPropertyUint32(ctx, e, 0, JS_NewInt32(ctx, port));
+			JS_SetPropertyUint32(ctx, e, 1, JS_NewInt32(ctx, kind));
+			JS_SetPropertyUint32(ctx, e, 2, kind == 1 ?
+				JS_NewString(ctx, text ? text : "") : v);
+			free(text);
+			JS_SetPropertyUint32(ctx, list, (uint32_t)n++, e);
+		}
+		return list;
+	}
 	case 7: { /* the sources that ended since last asked */
 		int ended[64], n = wa_ended(w->c, ended, 64), i;
 		JSValue list = JS_NewArray(ctx);
@@ -21468,11 +21548,188 @@ static JSValue win_vita_wa_media(JSContext *ctx, JSValueConst this_val,
 	return JS_TRUE;
 }
 
+static void wk_source_init(void);
+
+/* the context's worklet scope, made at its first module */
+static struct wk_scope *wk_of(struct js_wactx *w)
+{
+	if (w->wk == NULL) {
+		wk_source_init();
+		w->wk = wk_scope_new(w->c, w->rate);
+		if (w->wk != NULL) {
+			vita_log("webaudio: an AudioWorkletGlobalScope at %d Hz",
+				 (int)w->rate);
+		}
+	}
+	return w->wk;
+}
+
+/* __vitaWkAddModule(id, url, [[url, text]...], [[base, spec, url]...])
+ * -> [null or why it failed, the JSON of what it registered] */
+static JSValue win_vita_wk_add_module(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	struct wk_scope *s;
+	const char *url;
+	char *err = NULL, *reg = NULL;
+	int64_t n = 0, i;
+	JSValue out;
+
+	(void)this_val;
+	if (w == NULL || argc < 4 || (s = wk_of(w)) == NULL) {
+		return JS_NULL;
+	}
+	if (JS_GetLength(ctx, argv[2], &n) == 0) {
+		for (i = 0; i < n; i++) {
+			JSValue e = JS_GetPropertyInt64(ctx, argv[2], i);
+			JSValue u = JS_GetPropertyUint32(ctx, e, 0);
+			JSValue t = JS_GetPropertyUint32(ctx, e, 1);
+			const char *us = JS_ToCString(ctx, u);
+			size_t tl = 0;
+			const char *ts = JS_ToCStringLen(ctx, &tl, t);
+
+			if (us != NULL && ts != NULL) {
+				wk_add_source(s, us, ts, tl);
+			}
+			if (us) JS_FreeCString(ctx, us);
+			if (ts) JS_FreeCString(ctx, ts);
+			JS_FreeValue(ctx, u);
+			JS_FreeValue(ctx, t);
+			JS_FreeValue(ctx, e);
+		}
+	}
+	if (JS_GetLength(ctx, argv[3], &n) == 0) {
+		for (i = 0; i < n; i++) {
+			JSValue e = JS_GetPropertyInt64(ctx, argv[3], i);
+			const char *b, *sp, *u;
+			JSValue vb = JS_GetPropertyUint32(ctx, e, 0);
+			JSValue vs = JS_GetPropertyUint32(ctx, e, 1);
+			JSValue vu = JS_GetPropertyUint32(ctx, e, 2);
+
+			b = JS_ToCString(ctx, vb);
+			sp = JS_ToCString(ctx, vs);
+			u = JS_ToCString(ctx, vu);
+			if (b != NULL && sp != NULL && u != NULL) {
+				wk_add_link(s, b, sp, u);
+			}
+			if (b) JS_FreeCString(ctx, b);
+			if (sp) JS_FreeCString(ctx, sp);
+			if (u) JS_FreeCString(ctx, u);
+			JS_FreeValue(ctx, vb);
+			JS_FreeValue(ctx, vs);
+			JS_FreeValue(ctx, vu);
+			JS_FreeValue(ctx, e);
+		}
+	}
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	url = JS_ToCString(ctx, argv[1]);
+	if (url == NULL) {
+		return JS_EXCEPTION;
+	}
+	err = wk_run_module(s, url, &reg);
+	if (err != NULL) {
+		vita_log("webaudio: the worklet module %.200s failed: %.300s",
+			 url, err);
+	}
+	JS_FreeCString(ctx, url);
+	out = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, out, 0, err != NULL ?
+			     JS_NewString(ctx, err) : JS_NULL);
+	JS_SetPropertyUint32(ctx, out, 1, reg != NULL ?
+			     JS_NewString(ctx, reg) : JS_NewString(ctx, "[]"));
+	free(err);
+	free(reg);
+	wa_schedule(20);
+	return out;
+}
+
+/* __vitaWkNode(id, node, name, options, [param names], [output channels])
+ * -> null, or why the processor was not made */
+static JSValue win_vita_wk_node(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	int32_t node = wa_int(ctx, argc, argv, 1);
+	const char *name, *names[64];
+	int out_ch[WA_MAX_CHANNELS], n_names = 0, n_out = 0, i;
+	int64_t n = 0;
+	struct wk_proc *proc;
+	char *err = NULL;
+	JSValue r;
+
+	(void)this_val;
+	if (w == NULL || argc < 6 || w->wk == NULL) {
+		return JS_NewString(ctx, "no worklet scope");
+	}
+	if (JS_GetLength(ctx, argv[4], &n) == 0) {
+		for (i = 0; i < n && i < 64; i++) {
+			JSValue v = JS_GetPropertyUint32(ctx, argv[4], (uint32_t)i);
+
+			names[n_names] = JS_ToCString(ctx, v);
+			JS_FreeValue(ctx, v);
+			if (names[n_names] != NULL) {
+				n_names++;
+			}
+		}
+	}
+	if (JS_GetLength(ctx, argv[5], &n) == 0) {
+		for (i = 0; i < n && i < WA_MAX_CHANNELS; i++) {
+			JSValue v = JS_GetPropertyUint32(ctx, argv[5], (uint32_t)i);
+			int32_t k = 0;
+
+			JS_ToInt32(ctx, &k, v);
+			JS_FreeValue(ctx, v);
+			out_ch[n_out++] = k;
+		}
+	}
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	name = JS_ToCString(ctx, argv[2]);
+	if (name == NULL || !wa_node_worklet(w->c, node, n_names, out_ch,
+					     n_out)) {
+		if (name) JS_FreeCString(ctx, name);
+		for (i = 0; i < n_names; i++) JS_FreeCString(ctx, names[i]);
+		return JS_NewString(ctx, "the node could not be made");
+	}
+	proc = wk_processor_new(w->wk, ctx, argv[3], node, name, names,
+				n_names, &err);
+	JS_FreeCString(ctx, name);
+	for (i = 0; i < n_names; i++) JS_FreeCString(ctx, names[i]);
+	if (proc != NULL) {
+		wa_node_processor(w->c, node, proc);
+	}
+	r = err != NULL ? JS_NewString(ctx, err) : JS_NULL;
+	free(err);
+	wa_schedule(20);
+	return r;
+}
+
+/* __vitaWkPost(id, port, value) -> whether it cloned */
+static JSValue win_vita_wk_post(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL || w->wk == NULL || argc < 3) {
+		return JS_TRUE;
+	}
+	if (!wk_post(w->wk, ctx, argv[2], wa_int(ctx, argc, argv, 1))) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_FALSE;
+	}
+	wa_schedule(0);
+	return JS_TRUE;
+}
+
 static const struct {
 	const char *name;
 	JSCFunction *fn;
 	int len;
 } wa_natives[] = {
+	{ "__vitaWkAddModule", win_vita_wk_add_module, 4 },
+	{ "__vitaWkNode", win_vita_wk_node, 6 },
+	{ "__vitaWkPost", win_vita_wk_post, 3 },
 	{ "__vitaWaNew", win_vita_wa_new, 4 },
 	{ "__vitaWaClose", win_vita_wa_close, 1 },
 	{ "__vitaWaRun", win_vita_wa_run, 2 },
@@ -23046,6 +23303,13 @@ static JSValue node_ctor(JSContext *ctx, JSValueConst new_target,
  */
 #include "prelude_js.h"
 
+/* the AudioWorkletGlobalScope's script (vita/js/worklet.js) */
+static void wk_source_init(void)
+{
+	wk_set_source((const char *)prelude_worklet_js,
+		      sizeof(prelude_worklet_js) - 1);
+}
+
 /*
  * The prelude compiled once, kept for the life of the process. Freed
  * nowhere on purpose: it is wanted until the browser exits, and the
@@ -24311,6 +24575,9 @@ static nserror heap_start(jsheap *ret)
 	ret->pool = qjs_pool_create();
 	ret->rt = JS_NewRuntime2(qjs_pool_functions(), ret->pool);
 	if (ret->rt != NULL) {
+		/* a SharedArrayBuffer may be shared with an audio worklet's
+		 * runtime, so all of them are counted blocks (worklet.c) */
+		JS_SetSharedArrayBufferFunctions(ret->rt, wk_sab_functions());
 		JS_SetPropertyMissHook(ret->rt, qjs_miss_hook);
 		JS_SetEngineThrowHook(ret->rt, qjs_throw_hook);
 	}

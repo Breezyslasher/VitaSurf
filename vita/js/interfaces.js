@@ -36,7 +36,7 @@
  */
 (function(){
 var W=window;
-/* 330 interfaces, parents first */
+/* 334 interfaces, parents first */
 var TABLE=`AbortController|Object|c|0|1|
 EventTarget|Object|c|0|1|
 AbortSignal|EventTarget|i|0|1|
@@ -468,6 +468,10 @@ DynamicsCompressorNode|AudioNode|r|1|1|
 ConvolverNode|AudioNode|r|1|1|
 ScriptProcessorNode|AudioNode|i|0|1|
 MediaElementAudioSourceNode|AudioNode|r|2|1|
+Worklet|Object|i|0|1|
+AudioWorklet|Worklet|i|0|1|
+AudioWorkletNode|AudioNode|r|2|1|
+AudioParamMap|Object|i|0|1|
 AudioProcessingEvent|Event|r|2|1|
 OfflineAudioCompletionEvent|Event|r|2|1|`;
 var NODEP=W.Node&&W.Node.prototype;

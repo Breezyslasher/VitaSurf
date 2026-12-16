@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- An AudioWorklet in a running context (VitaSurf): after a tap, a
+     processor on the render thread makes a 440 Hz tone at half loudness
+     until the page tells it to stop, 0.5 s later, and says how many
+     quanta it was called for by then. In the harness, tap the button (WINDOW CLICK at 20,20) and
+     write the mix with VITASURF_AUDIO_WAV: the tone is in it. Expected:
+     every line PASS. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<button id=b style="position:absolute;left:0;top:0;width:100px;height:50px">tap</button>
+<script>
+function t(label, got, want) { console.log('audio-worklet-live: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var SRC = `
+class Tone extends AudioWorkletProcessor {
+  constructor() {
+    super(); this.ph = 0; this.on = true; this.n = 0;
+    this.port.onmessage = e => {
+      if (e.data.stop) { this.on = false; this.port.postMessage(this.n); }
+    };
+  }
+  process(inputs, outputs) {
+    const o = outputs[0][0];
+    this.n++;
+    if (!this.on) return true;
+    for (let i = 0; i < o.length; i++) { o[i] = 0.5 * Math.sin(this.ph); this.ph += 2 * Math.PI * 440 / sampleRate; }
+    return true;
+  }
+}
+registerProcessor('tone', Tone);
+`;
+document.getElementById('b').addEventListener('click', function () {
+  var ac = new AudioContext();
+  ac.audioWorklet.addModule('data:text/javascript,' + encodeURIComponent(SRC)).then(function () {
+    var n = new AudioWorkletNode(ac, 'tone', {numberOfInputs: 0, outputChannelCount: [1]});
+    n.connect(ac.destination);
+    var t0 = ac.currentTime;
+    n.port.onmessage = function (e) {
+      var expect = (ac.currentTime - t0) * ac.sampleRate / 128;
+      t('process() was called for each quantum', Math.abs(e.data - expect) < expect * 0.3 + 4, true);
+      ac.close().then(function () { console.log('audio-worklet-live: done'); });
+    };
+    setTimeout(function () { n.port.postMessage({stop: true}); }, 500);
+  });
+});
+</script></body></html>
