@@ -75,6 +75,11 @@ struct mplayer_status {
 /** A player reading through store, which it does not own. */
 struct mplayer *mplayer_new(struct bytestore *store);
 
+struct mse_source;
+
+/** A player of a MediaSource's buffers, which it holds a reference to. */
+struct mplayer *mplayer_new_mse(struct mse_source *src);
+
 /** Stop and free; the store is the caller's to free after. */
 void mplayer_free(struct mplayer *p);
 

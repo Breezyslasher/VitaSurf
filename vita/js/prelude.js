@@ -7807,6 +7807,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  * policy has it. */
 (function(){
  var MS=new WeakMap(),BYID=new Map();
+ var attachObjectURL=function(){return false;},detachHook=function(){},
+  sourceRanges=function(){return [];};
  var EMPTY=0,IDLE=1,LOADING=2,NO_SOURCE=3;
  var NOTHING=0,METADATA=1,CURRENT=2,FUTURE=3,ENOUGH=4;
  function isMedia(el){var t=el&&el.tagName;return t==='VIDEO'||t==='AUDIO';}
@@ -7861,7 +7863,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   l.forEach(function(p){p.reject(err);});}
 
  function closePlayer(s){
-  if(s.id){NV.__vitaMediaClose(s.id);BYID.delete(s.id);s.id=0;}}
+  if(s.id){NV.__vitaMediaClose(s.id);BYID.delete(s.id);s.id=0;}
+  detachHook(s);}
 
  /* the load algorithm */
  function load(el){
@@ -7931,6 +7934,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   var preload=el.getAttribute('preload'),pre=preload==='none'?0:
    (preload==='auto'||preload===''?2:1);
   if(el.autoplay||!s.paused)pre=2;
+  if(String(url).indexOf('blob:')===0&&attachObjectURL(el,String(url)))return;
   var id=NV.__vitaMediaOpen(el,url,el.tagName==='VIDEO',pre);
   if(!id){failSource(el,'the resource could not be fetched');return;}
   s.id=id;BYID.set(id,el);
@@ -7939,9 +7943,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(!s.paused)NV.__vitaMediaControl(id,1,0);
   if(pre===0)later(function(){if(st(el).id===id){s.net=IDLE;fire(el,'suspend');}});}
  function tryObject(el,o){
-  var u=NV.__vitaObjectURLOf?NV.__vitaObjectURLOf(o):null;
-  if(u)tryURL(el,u,null);
-  else fail(el,4,'this kind of srcObject is not played here');}
+  if(o instanceof W.MediaSource){st(el).cur='';attachSource(el,o);return;}
+  fail(el,4,'this kind of srcObject is not played here');}
  /* a source failed: with <source> elements, the next is tried */
  function failSource(el,msg){
   var s=st(el);
@@ -8003,11 +8006,11 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    fire(el,'error');
    return;}
   s.buf=buffered;
-  if(bits&1){ /* metadata */
+  if(bits&1){ /* metadata: the state first, as the standard has it */
    s.dur=dur;s.vw=vw;s.vh=vh;s.net=LOADING;
+   s.ready=METADATA;
    fire(el,'durationchange');
    if(el.tagName==='VIDEO'&&vw)fire(el,'resize');
-   s.ready=METADATA;
    fire(el,'loadedmetadata');}
   else if(bits&2){
    if(!(dur===s.dur)){s.dur=dur;fire(el,'durationchange');}}
@@ -8185,10 +8188,15 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  prop('buffered',function(){
   if(!isMedia(this))return undefined;
   var s=st(this);
+  if(s.ms)return Ranges(sourceRanges(s));
   return Ranges(s.ready>=METADATA&&s.buf>0?[[0,s.buf]]:[]);});
  prop('seekable',function(){
   if(!isMedia(this))return undefined;
   var s=st(this);
+  if(s.ms&&s.dur===Infinity){
+   var live=s.ms.__m.live,b=sourceRanges(s);
+   if(live)return Ranges([live]);
+   return Ranges(b.length?[[b[0][0],b[b.length-1][1]]]:[]);}
   return Ranges(s.ready>=METADATA&&s.dur===s.dur?[[0,s.dur]]:[]);});
  prop('played',function(){
   if(!isMedia(this))return undefined;
@@ -8258,6 +8266,353 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    if(isMedia(this)&&String(n).toLowerCase()==='src'&&st(this).net!==EMPTY)
     load(this);
    return r;};})();
+ /* --- Media Source Extensions --------------------------------------
+  * MediaSource, SourceBuffer and SourceBufferList as the W3C
+  * specification has them, over the buffers in C (vita/media/mse.c):
+  * an append is parsed as it is made, so a full buffer throws
+  * QuotaExceededError from appendBuffer itself, as the prepare append
+  * algorithm does, and updatestart, update and updateend follow as
+  * tasks. ISO BMFF byte streams only, which isTypeSupported says. */
+ var MSE_OPEN=new WeakSet();
+ function evtFire(t,type){
+  var e=uaEvent(new Event(type));
+  t.dispatchEvent(e);
+  var h=t['__on'+type];
+  if(typeof h==='function')try{h.call(t,e);}catch(x){
+   try{console.log('uncaught in on'+type+': '+x);}catch(y){}}}
+ function handlers(proto,list){
+  list.forEach(function(n){
+   Object.defineProperty(proto,'on'+n,{configurable:true,enumerable:true,
+    get:function(){return this['__on'+n]||null;},
+    set:function(v){this['__on'+n]=typeof v==='function'?v:null;}});});}
+ function stateErr(msg){return new DOMException(msg,'InvalidStateError');}
+ function SourceBufferList(){
+  EventTarget.call(this);
+  Object.defineProperty(this,'__l',{value:[],writable:true});}
+ SourceBufferList.prototype=Object.create(EventTarget.prototype);
+ SourceBufferList.prototype.constructor=SourceBufferList;
+ Object.defineProperty(SourceBufferList.prototype,'length',{configurable:true,
+  get:function(){return this.__l.length;}});
+ handlers(SourceBufferList.prototype,['addsourcebuffer','removesourcebuffer']);
+ SourceBufferList.prototype[Symbol.iterator]=function(){return this.__l[Symbol.iterator]();};
+ function listSync(l){
+  var i;
+  for(i=0;i<l.__l.length;i++)l[i]=l.__l[i];
+  for(;l.hasOwnProperty(i);i++)delete l[i];}
+ function listAdd(l,sb){l.__l.push(sb);listSync(l);
+  later(function(){evtFire(l,'addsourcebuffer');});}
+ function listRemove(l,sb){var i=l.__l.indexOf(sb);
+  if(i<0)return;l.__l.splice(i,1);listSync(l);
+  later(function(){evtFire(l,'removesourcebuffer');});}
+ Object.defineProperty(SourceBufferList.prototype,Symbol.toStringTag,
+  {configurable:true,value:'SourceBufferList'});
+
+ function MediaSource(){
+  if(!(this instanceof MediaSource))throw new TypeError(
+   "Failed to construct 'MediaSource': Please use the 'new' operator, this "+
+   "DOM object constructor cannot be called as a function.");
+  EventTarget.call(this);
+  Object.defineProperty(this,'__m',{value:{state:'closed',id:0,el:null,
+   dur:NaN,live:null,sbs:new SourceBufferList(),active:new SourceBufferList()}});}
+ MediaSource.prototype=Object.create(EventTarget.prototype);
+ MediaSource.prototype.constructor=MediaSource;
+ handlers(MediaSource.prototype,['sourceopen','sourceended','sourceclose']);
+ MediaSource.isTypeSupported=function(type){
+  if(arguments.length<1)throw new TypeError("Failed to execute 'isTypeSupported' "+
+   "on 'MediaSource': 1 argument required, but only 0 present.");
+  return NV.__vitaMediaCanPlay(String(type),true)===2;};
+ MediaSource.canConstructInDedicatedWorker=false;
+ ['readyState','sourceBuffers','activeSourceBuffers'].forEach(function(k){
+  Object.defineProperty(MediaSource.prototype,k,{configurable:true,enumerable:true,
+   get:function(){var m=this.__m;
+    return k==='readyState'?m.state:(k==='sourceBuffers'?m.sbs:m.active);}});});
+ function anyUpdating(m){
+  return m.sbs.__l.some(function(sb){return sb.__s.updating;});}
+ Object.defineProperty(MediaSource.prototype,'duration',{configurable:true,
+  enumerable:true,get:function(){
+   var m=this.__m;
+   if(m.state==='closed')return NaN;
+   var d=NV.__vitaMseGet(m.id,0,5);
+   return d===undefined?m.dur:d;},
+  set:function(v){
+   var m=this.__m;
+   v=Number(v);
+   if(v!==v||v<0)throw new TypeError("Failed to set the 'duration' property "+
+    "on 'MediaSource': The value provided ("+v+") is outside the range [0, Infinity].");
+   if(m.state!=='open')throw stateErr("Failed to set the 'duration' property "+
+    "on 'MediaSource': The MediaSource's readyState is not 'open'.");
+   if(anyUpdating(m))throw stateErr("Failed to set the 'duration' property on "+
+    "'MediaSource': The 'updating' attribute is true on one or more of this "+
+    "MediaSource's SourceBuffers.");
+   durationChange(this,v);}});
+ function durationChange(ms,v){
+  var m=ms.__m;
+  if(v===m.dur)return;
+  var hi=NV.__vitaMseGet(m.id,0,3)||0;
+  if(v<hi)throw stateErr("Failed to set the 'duration' property on "+
+   "'MediaSource': Setting duration below highest presentation timestamp of "+
+   "any buffered coded frames is disallowed.");
+  m.dur=v;
+  NV.__vitaMseOp(m.id,0,6,v);}
+ MediaSource.prototype.addSourceBuffer=function(type){
+  var m=this.__m;
+  if(arguments.length<1)throw new TypeError("Failed to execute 'addSourceBuffer' "+
+   "on 'MediaSource': 1 argument required, but only 0 present.");
+  type=String(type);
+  if(type==='')throw new TypeError("Failed to execute 'addSourceBuffer' on "+
+   "'MediaSource': The type provided is empty.");
+  if(!MediaSource.isTypeSupported(type))throw new DOMException(
+   "Failed to execute 'addSourceBuffer' on 'MediaSource': The type provided ('"+
+   type+"') is unsupported.",'NotSupportedError');
+  if(m.state!=='open')throw stateErr("Failed to execute 'addSourceBuffer' on "+
+   "'MediaSource': The MediaSource's readyState is not 'open'.");
+  var h=NV.__vitaMseAddBuffer(m.id,type);
+  if(!h)throw new DOMException("Failed to execute 'addSourceBuffer' on "+
+   "'MediaSource': This MediaSource has reached the limit of SourceBuffer "+
+   "objects it can handle. No additional SourceBuffer objects may be added.",
+   'QuotaExceededError');
+  var sb=new SourceBuffer(MSE_KEY,this,h,type);
+  listAdd(m.sbs,sb);
+  listAdd(m.active,sb);
+  return sb;};
+ MediaSource.prototype.removeSourceBuffer=function(sb){
+  var m=this.__m;
+  if(!(sb instanceof SourceBuffer))throw new TypeError("Failed to execute "+
+   "'removeSourceBuffer' on 'MediaSource': parameter 1 is not of type 'SourceBuffer'.");
+  if(m.sbs.__l.indexOf(sb)<0)throw new DOMException("Failed to execute "+
+   "'removeSourceBuffer' on 'MediaSource': The SourceBuffer provided is not "+
+   "contained in this MediaSource.",'NotFoundError');
+  var st2=sb.__s;
+  if(st2.updating){st2.updating=false;
+   later(function(){evtFire(sb,'abort');evtFire(sb,'updateend');});}
+  NV.__vitaMseRemoveBuffer(m.id,st2.h);
+  st2.removed=true;
+  listRemove(m.active,sb);
+  listRemove(m.sbs,sb);};
+ MediaSource.prototype.endOfStream=function(error){
+  var m=this.__m,ms=this;
+  if(m.state!=='open')throw stateErr("Failed to execute 'endOfStream' on "+
+   "'MediaSource': The MediaSource's readyState is not 'open'.");
+  if(anyUpdating(m))throw stateErr("Failed to execute 'endOfStream' on "+
+   "'MediaSource': The 'updating' attribute is true on one or more of this "+
+   "MediaSource's SourceBuffers.");
+  if(error!==undefined&&error!=='network'&&error!=='decode')
+   throw new TypeError("Failed to execute 'endOfStream' on 'MediaSource': "+
+    "The provided value '"+error+"' is not a valid enum value of type EndOfStreamError.");
+  m.state='ended';
+  later(function(){evtFire(ms,'sourceended');});
+  if(error===undefined){
+   var hi=NV.__vitaMseGet(m.id,0,3)||0;
+   if(hi>0&&(m.dur!==m.dur||hi!==m.dur)){m.dur=hi;NV.__vitaMseOp(m.id,0,6,hi);}
+   NV.__vitaMseOp(m.id,0,7,1);}
+  else if(m.el){
+   var el=m.el;
+   later(function(){fail(el,error==='network'?2:3,'endOfStream('+error+')');});}};
+ MediaSource.prototype.setLiveSeekableRange=function(a,b){
+  var m=this.__m;
+  if(m.state!=='open')throw stateErr("Failed to execute 'setLiveSeekableRange' "+
+   "on 'MediaSource': The MediaSource's readyState is not 'open'.");
+  a=Number(a);b=Number(b);
+  if(a<0||a>b)throw new TypeError("Failed to execute 'setLiveSeekableRange' "+
+   "on 'MediaSource': The start provided ("+a+") is outside the range (0, "+b+").");
+  m.live=[a,b];};
+ MediaSource.prototype.clearLiveSeekableRange=function(){
+  var m=this.__m;
+  if(m.state!=='open')throw stateErr("Failed to execute 'clearLiveSeekableRange' "+
+   "on 'MediaSource': The MediaSource's readyState is not 'open'.");
+  m.live=null;};
+ Object.defineProperty(MediaSource.prototype,Symbol.toStringTag,
+  {configurable:true,value:'MediaSource'});
+ /* an append to an ended source opens it again */
+ function reopen(ms){
+  var m=ms.__m;
+  if(m.state==='ended'){
+   m.state='open';
+   NV.__vitaMseOp(m.id,0,7,0);
+   later(function(){evtFire(ms,'sourceopen');});}}
+
+ var MSE_KEY={};
+ function SourceBuffer(key,ms,h,type){
+  if(key!==MSE_KEY)throw new TypeError('Illegal constructor');
+  EventTarget.call(this);
+  Object.defineProperty(this,'__s',{value:{ms:ms,h:h,type:type,updating:false,
+   removed:false,mode:'segments',ws:0,we:Infinity,
+   at:{length:0},vt:{length:0},tt:{length:0}}});}
+ SourceBuffer.prototype=Object.create(EventTarget.prototype);
+ SourceBuffer.prototype.constructor=SourceBuffer;
+ handlers(SourceBuffer.prototype,['updatestart','update','updateend','error','abort']);
+ function sbCheck(sb,fn){
+  var s=sb.__s;
+  if(s.removed)throw stateErr("Failed to execute '"+fn+"' on 'SourceBuffer': "+
+   "This SourceBuffer has been removed from the parent media source.");
+  return s;}
+ function sbProp(n,get,set){
+  Object.defineProperty(SourceBuffer.prototype,n,{configurable:true,
+   enumerable:true,get:get,set:set});}
+ sbProp('updating',function(){return this.__s.updating;});
+ sbProp('mode',function(){return this.__s.mode;},function(v){
+  var s=sbCheck(this,'mode');
+  v=String(v);
+  if(v!=='segments'&&v!=='sequence')return;
+  if(s.updating)throw stateErr("Failed to set the 'mode' property on "+
+   "'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' "+
+   "or 'remove' operation.");
+  reopen(s.ms);
+  s.mode=v;
+  NV.__vitaMseOp(s.ms.__m.id,s.h,4,v==='sequence'?1:0);});
+ sbProp('timestampOffset',function(){
+  var s=this.__s;
+  return s.removed?0:NV.__vitaMseGet(s.ms.__m.id,s.h,1);},function(v){
+  var s=sbCheck(this,'timestampOffset');
+  v=Number(v);
+  if(s.updating)throw stateErr("Failed to set the 'timestampOffset' property "+
+   "on 'SourceBuffer': This SourceBuffer is still processing an "+
+   "'appendBuffer' or 'remove' operation.");
+  reopen(s.ms);
+  NV.__vitaMseOp(s.ms.__m.id,s.h,3,v);});
+ sbProp('appendWindowStart',function(){return this.__s.ws;},function(v){
+  var s=sbCheck(this,'appendWindowStart');
+  v=Number(v);
+  if(s.updating)throw stateErr('This SourceBuffer is still processing.');
+  if(v<0||v>=s.we)throw new TypeError("Failed to set the 'appendWindowStart' "+
+   "property on 'SourceBuffer': The value provided ("+v+") is outside the "+
+   "range [0, "+s.we+").");
+  s.ws=v;NV.__vitaMseOp(s.ms.__m.id,s.h,5,s.ws,s.we);});
+ sbProp('appendWindowEnd',function(){return this.__s.we;},function(v){
+  var s=sbCheck(this,'appendWindowEnd');
+  v=Number(v);
+  if(s.updating)throw stateErr('This SourceBuffer is still processing.');
+  if(v!==v)throw new TypeError("Failed to set the 'appendWindowEnd' property "+
+   "on 'SourceBuffer': The value provided is NaN.");
+  if(v<=s.ws)throw new TypeError("Failed to set the 'appendWindowEnd' "+
+   "property on 'SourceBuffer': The value provided ("+v+") is less than or "+
+   "equal to the minimum value ("+s.ws+").");
+  s.we=v;NV.__vitaMseOp(s.ms.__m.id,s.h,5,s.ws,s.we);});
+ sbProp('buffered',function(){
+  var s=sbCheck(this,'buffered'),r=NV.__vitaMseGet(s.ms.__m.id,s.h,2)||[],
+   l=[],i;
+  for(i=0;i+1<r.length;i+=2)l.push([r[i],r[i+1]]);
+  return Ranges(l);});
+ sbProp('audioTracks',function(){return this.__s.at;});
+ sbProp('videoTracks',function(){return this.__s.vt;});
+ sbProp('textTracks',function(){return this.__s.tt;});
+ SourceBuffer.prototype.appendBuffer=function(data){
+  var s=sbCheck(this,'appendBuffer'),sb=this;
+  if(arguments.length<1)throw new TypeError("Failed to execute 'appendBuffer' "+
+   "on 'SourceBuffer': 1 argument required, but only 0 present.");
+  if(!(data instanceof ArrayBuffer)&&!ArrayBuffer.isView(data))
+   throw new TypeError("Failed to execute 'appendBuffer' on 'SourceBuffer': "+
+    "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+  if(s.updating)throw stateErr("Failed to execute 'appendBuffer' on "+
+   "'SourceBuffer': This SourceBuffer is still processing an 'appendBuffer' "+
+   "or 'remove' operation.");
+  if(s.ms.__m.state==='closed')throw stateErr("Failed to execute "+
+   "'appendBuffer' on 'SourceBuffer': The MediaSource's readyState is closed.");
+  reopen(s.ms);
+  var r=NV.__vitaMseAppend(s.ms.__m.id,s.h,data)||[1,''];
+  if(r[0]===2)throw new DOMException("Failed to execute 'appendBuffer' on "+
+   "'SourceBuffer': The SourceBuffer is full, and cannot free space to "+
+   "append additional buffers.",'QuotaExceededError');
+  s.updating=true;
+  later(function(){
+   evtFire(sb,'updatestart');
+   if(r[0]===1){
+    /* the append error algorithm: the stream ends before the events */
+    s.updating=false;
+    try{if(s.ms.__m.state==='open')s.ms.endOfStream('decode');}catch(e){}
+    evtFire(sb,'error');
+    evtFire(sb,'updateend');
+    return;}
+   s.updating=false;
+   evtFire(sb,'update');
+   evtFire(sb,'updateend');});};
+ SourceBuffer.prototype.abort=function(){
+  var s=sbCheck(this,'abort'),sb=this;
+  if(s.ms.__m.state!=='open')throw stateErr("Failed to execute 'abort' on "+
+   "'SourceBuffer': The MediaSource's readyState is not 'open'.");
+  if(s.updating){s.updating=false;
+   later(function(){evtFire(sb,'abort');evtFire(sb,'updateend');});}
+  NV.__vitaMseOp(s.ms.__m.id,s.h,1);
+  s.ws=0;s.we=Infinity;NV.__vitaMseOp(s.ms.__m.id,s.h,5,0,Infinity);};
+ SourceBuffer.prototype.remove=function(a,b){
+  var s=sbCheck(this,'remove'),sb=this,m=s.ms.__m;
+  a=Number(a);b=Number(b);
+  if(s.updating)throw stateErr("Failed to execute 'remove' on 'SourceBuffer': "+
+   "This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.");
+  if(m.dur!==m.dur||a<0||a>m.dur)throw new TypeError("Failed to execute "+
+   "'remove' on 'SourceBuffer': The start provided ("+a+") is outside the range (0, "+
+   m.dur+").");
+  if(!(b>a))throw new TypeError("Failed to execute 'remove' on 'SourceBuffer': "+
+   "The end value provided ("+b+") must be greater than the start value provided ("+a+").");
+  reopen(s.ms);
+  s.updating=true;
+  later(function(){
+   evtFire(sb,'updatestart');
+   NV.__vitaMseOp(m.id,s.h,2,a,b);
+   s.updating=false;
+   evtFire(sb,'update');
+   evtFire(sb,'updateend');});};
+ SourceBuffer.prototype.changeType=function(type){
+  var s=sbCheck(this,'changeType');
+  type=String(type);
+  if(type==='')throw new TypeError("Failed to execute 'changeType' on "+
+   "'SourceBuffer': The type provided is empty.");
+  if(s.updating)throw stateErr("Failed to execute 'changeType' on 'SourceBuffer': "+
+   "This SourceBuffer is still processing an 'appendBuffer' or 'remove' operation.");
+  if(!MediaSource.isTypeSupported(type))throw new DOMException("Failed to "+
+   "execute 'changeType' on 'SourceBuffer': Changing to the type provided ('"+
+   type+"') is not supported.",'NotSupportedError');
+  reopen(s.ms);
+  NV.__vitaMseOp(s.ms.__m.id,s.h,1);
+  s.type=type;};
+ Object.defineProperty(SourceBuffer.prototype,Symbol.toStringTag,
+  {configurable:true,value:'SourceBuffer'});
+ W.MediaSource=MediaSource;
+ W.SourceBuffer=SourceBuffer;
+ W.SourceBufferList=SourceBufferList;
+ /* attaching: the resource selection algorithm found a MediaSource */
+ function attachSource(el,ms){
+  var m=ms.__m,s=st(el);
+  if(m.state!=='closed'){fail(el,4,'the MediaSource is already attached');return true;}
+  var id=NV.__vitaMseOpen(el,el.tagName==='VIDEO');
+  if(!id){fail(el,4,'the MediaSource could not be attached');return true;}
+  s.id=id;s.ms=ms;BYID.set(id,el);
+  m.id=id;m.el=el;m.state='open';m.dur=NaN;
+  NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
+  if(!s.paused)NV.__vitaMediaControl(id,1,0);
+  later(function(){evtFire(ms,'sourceopen');});
+  return true;}
+ function detachSource(s){
+  var ms=s.ms;
+  if(!ms)return;
+  s.ms=null;
+  var m=ms.__m;
+  m.state='closed';m.dur=NaN;m.el=null;m.id=0;
+  m.active.__l.slice().forEach(function(sb){listRemove(m.active,sb);});
+  m.sbs.__l.slice().forEach(function(sb){sb.__s.removed=true;listRemove(m.sbs,sb);});
+  later(function(){evtFire(ms,'sourceclose');});}
+ /* the object an object URL stands for: a MediaSource is attached, a
+    Blob's bytes are played as they are */
+ attachObjectURL=function(el,url){
+  var o;
+  try{o=blobTable()[url];}catch(e){o=null;}
+  if(!o)return false;
+  if(o instanceof MediaSource)return attachSource(el,o);
+  if(o._u instanceof Uint8Array){
+   var s=st(el),u=o._u,
+    id=NV.__vitaMediaOpenBytes(el,u.buffer.slice(u.byteOffset,u.byteOffset+u.length),
+     el.tagName==='VIDEO');
+   if(!id){fail(el,4,'the blob could not be played');return true;}
+   s.id=id;BYID.set(id,el);
+   NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
+   if(!s.paused)NV.__vitaMediaControl(id,1,0);
+   return true;}
+  return false;};
+ detachHook=detachSource;
+ sourceRanges=function(s){
+  var r=NV.__vitaMseGet(s.id,0,2)||[],l=[],i;
+  for(i=0;i+1<r.length;i+=2)l.push([r[i],r[i+1]]);
+  return l;};
  /* taps on the controls: the button plays or pauses, the bar seeks, and
     elsewhere on a video toggles as Chrome's controls do */
  W.addEventListener('click',function(e){

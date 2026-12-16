@@ -29,6 +29,21 @@ def make_media():
             '-t', '4', '-c:v', 'libx264', '-profile:v', 'main',
             '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart',
             v])
+    frag = ['-movflags', 'frag_keyframe+empty_moov+default_base_moof']
+    for name, size in (('v180.mp4', '320x180'), ('v360.mp4', '640x360')):
+        f = os.path.join(DIR, name)
+        if not os.path.exists(f):
+            subprocess.check_call(ff + [
+                '-f', 'lavfi', '-i', 'testsrc2=size=%s:rate=25' % size,
+                '-t', '6', '-c:v', 'libx264', '-profile:v', 'main',
+                '-g', '25', '-bf', '2', '-pix_fmt', 'yuv420p', '-an'] +
+                frag + [f])
+    f = os.path.join(DIR, 'a.m4a')
+    if not os.path.exists(f):
+        subprocess.check_call(ff + [
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
+            '-t', '6', '-c:a', 'aac', '-frag_duration', '1000000'] + frag +
+            [f])
     a = os.path.join(DIR, 'a.mp3')
     if not os.path.exists(a):
         subprocess.check_call(ff + [
@@ -223,6 +238,173 @@ setTimeout(function () {
 </script>''',
 }
 
+MSE_COMMON = COMMON + r"""<script>
+/* the boxes of a fragmented MP4: [type, start, size] */
+function boxes(u8) {
+  var out = [], i = 0;
+  while (i + 8 <= u8.length) {
+    var size = ((u8[i] << 24) >>> 0) + (u8[i+1] << 16) + (u8[i+2] << 8) + u8[i+3];
+    var type = String.fromCharCode(u8[i+4], u8[i+5], u8[i+6], u8[i+7]);
+    out.push([type, i, size]); if (size < 8) break; i += size;
+  }
+  return out;
+}
+/* the init segment and each moof+mdat, as a DASH player has them */
+function segments(buf) {
+  var u8 = new Uint8Array(buf), b = boxes(u8), init = null, segs = [], i;
+  for (i = 0; i < b.length; i++) {
+    if (b[i][0] === 'moov') init = u8.slice(0, b[i][1] + b[i][2]);
+    if (b[i][0] === 'moof' && b[i + 1] && b[i + 1][0] === 'mdat')
+      segs.push(u8.slice(b[i][1], b[i + 1][1] + b[i + 1][2]));
+  }
+  return { init: init, segs: segs };
+}
+function get(u) { return fetch(u).then(function (r) { return r.arrayBuffer(); }); }
+function appendAll(sb, list) {
+  return new Promise(function (resolve, reject) {
+    var i = 0;
+    function next() {
+      if (i >= list.length) { sb.removeEventListener('updateend', next); resolve(); return; }
+      try { sb.appendBuffer(list[i++]); } catch (e) { reject(e); }
+    }
+    sb.addEventListener('updateend', next);
+    next();
+  });
+}
+function rangesOf(r) { var o = [], i; for (i = 0; i < r.length; i++) o.push(r.start(i).toFixed(2) + '-' + r.end(i).toFixed(2)); return o.join(','); }
+</script>
+"""
+
+PAGES['/mse'] = MSE_COMMON + r"""<video id=v muted></video>
+<script>
+var v = document.getElementById('v'), ms = new MediaSource(), mlog = [], sizes = [];
+watch(v, 'v');
+['sourceopen','sourceended','sourceclose'].forEach(function (e) { ms.addEventListener(e, function () { mlog.push(e); }); });
+v.addEventListener('resize', function () { sizes.push(v.videoWidth + 'x' + v.videoHeight); });
+t('readyState before', ms.readyState, 'closed');
+v.src = URL.createObjectURL(ms);
+ms.addEventListener('sourceopen', function () {
+  t('readyState on sourceopen', ms.readyState, 'open');
+  var vb = ms.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+  var ab = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+  t('two source buffers', ms.sourceBuffers.length, 2);
+  Promise.all([get('/v180.mp4'), get('/v360.mp4'), get('/a.m4a')]).then(function (r) {
+    var lo = segments(r[0]), hi = segments(r[1]), au = segments(r[2]);
+    t('segments', lo.segs.length + ',' + hi.segs.length + ',' + au.segs.length, '6,6,6');
+    return Promise.all([
+      appendAll(vb, [lo.init].concat(lo.segs.slice(0, 3), [hi.init], hi.segs.slice(3))),
+      appendAll(ab, [au.init].concat(au.segs))
+    ]).then(function () {
+      t('video buffered', rangesOf(vb.buffered), '0.08-6.08');
+      t('audio buffered', rangesOf(ab.buffered), '0.00-6.02');
+      t('the element buffered', rangesOf(v.buffered), '0.08-6.02');
+      ms.endOfStream();
+      t('readyState after endOfStream', ms.readyState, 'ended');
+      near('duration after endOfStream', ms.duration, 6.08, 0.01);
+      v.play();
+    });
+  }).catch(function (e) { console.log('media: FAIL ' + e); });
+});
+v.addEventListener('ended', function () {
+  near('ended at', v.currentTime, 6.08, 0.15);
+  t('the quality switch resized the picture', sizes.join(' '), '320x180 640x360');
+  t('MediaSource events', mlog.join(','), 'sourceopen,sourceended');
+  t('element events in order', before(log, 'v:loadedmetadata', 'v:loadeddata') &&
+    before(log, 'v:loadeddata', 'v:canplay') && before(log, 'v:play', 'v:playing') &&
+    before(log, 'v:pause', 'v:ended'), true);
+  v.removeAttribute('src'); v.load();
+  setTimeout(function () {
+    t('closed after detaching', ms.readyState + ',' + ms.sourceBuffers.length, 'closed,0');
+    t('sourceclose', mlog[mlog.length - 1], 'sourceclose');
+    console.log('media: done');
+  }, 50);
+});
+</script>"""
+
+PAGES['/mse-api'] = MSE_COMMON + r"""<video id=v></video>
+<script>
+function throws(label, fn, name) {
+  try { fn(); t(label, 'no exception', name); } catch (e) { t(label, e.name, name); }
+}
+t('isTypeSupported avc1', MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'), true);
+t('isTypeSupported aac', MediaSource.isTypeSupported('audio/mp4; codecs="mp4a.40.2"'), true);
+t('isTypeSupported vp9', MediaSource.isTypeSupported('video/webm; codecs="vp9"'), false);
+t('isTypeSupported hevc', MediaSource.isTypeSupported('video/mp4; codecs="hev1.1.6.L93.B0"'), false);
+t('isTypeSupported mp4 without codecs', MediaSource.isTypeSupported('video/mp4'), false);
+t('isTypeSupported audio/mp4 without codecs', MediaSource.isTypeSupported('audio/mp4'), true);
+var v = document.getElementById('v'), ms = new MediaSource();
+throws('addSourceBuffer while closed', function () { ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"'); }, 'InvalidStateError');
+throws('a new SourceBuffer', function () { new SourceBuffer(); }, 'TypeError');
+t('duration while closed', isNaN(ms.duration), true);
+v.src = URL.createObjectURL(ms);
+ms.addEventListener('sourceopen', function () {
+  throws('an unsupported type', function () { ms.addSourceBuffer('video/webm; codecs="vp8"'); }, 'NotSupportedError');
+  throws('an empty type', function () { ms.addSourceBuffer(''); }, 'TypeError');
+  var sb = ms.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+  t('mode', sb.mode, 'segments');
+  t('appendWindowEnd', sb.appendWindowEnd, Infinity);
+  throws('appendWindowEnd below its start', function () { sb.appendWindowEnd = 0; }, 'TypeError');
+  throws('a negative duration', function () { ms.duration = -1; }, 'TypeError');
+  get('/v180.mp4').then(function (buf) {
+    var lo = segments(buf);
+    sb.appendBuffer(lo.init);
+    t('updating after appendBuffer', sb.updating, true);
+    throws('appendBuffer while updating', function () { sb.appendBuffer(lo.segs[0]); }, 'InvalidStateError');
+    return new Promise(function (res) { sb.addEventListener('updateend', res, { once: true }); }).then(function () {
+      sb.timestampOffset = 10;
+      return appendAll(sb, lo.segs.slice(0, 2));
+    }).then(function () {
+      t('timestampOffset moves the frames', rangesOf(sb.buffered), '10.08-12.08');
+      throws('duration below what is buffered', function () { ms.duration = 5; }, 'InvalidStateError');
+      ms.duration = 20;
+      t('duration set', ms.duration, 20);
+      sb.timestampOffset = 0;
+      sb.appendWindowStart = 0; sb.appendWindowEnd = 1.5;
+      return appendAll(sb, lo.segs.slice(0, 3));
+    }).then(function () {
+      /* a frame ending past the window goes, and the frames after it in
+         decode order up to the next key frame, B-frames shown before it
+         among them */
+      t('the append window keeps what is in it', rangesOf(sb.buffered), '0.08-1.44,10.08-12.08');
+      sb.appendWindowEnd = Infinity;
+      return new Promise(function (res) { sb.addEventListener('updateend', res, { once: true }); sb.remove(10, 11); });
+    }).then(function () {
+      t('remove() takes out what it covers, to the next key frame', rangesOf(sb.buffered), '0.08-1.44,11.08-12.08');
+      sb.mode = 'sequence';
+      sb.timestampOffset = 3;
+      return appendAll(sb, lo.segs.slice(4, 6));
+    }).then(function () {
+      t('sequence mode puts them at the offset', rangesOf(sb.buffered), '0.08-1.44,3.00-5.00,11.08-12.08');
+      near('and moves the offset', sb.timestampOffset, -1.08, 0.01);
+      var bad = new Uint8Array([0, 0, 0, 16, 120, 120, 120, 120, 0, 0, 0, 0, 0, 0, 0, 0]);
+      var errs = [];
+      sb.addEventListener('error', function () { errs.push('error'); });
+      sb.addEventListener('updateend', function () {
+        errs.push('updateend');
+        t('a bad append fires error then updateend', errs.join(','), 'error,updateend');
+        t('and ends the stream', ms.readyState, 'ended');
+        console.log('media: done');
+      }, { once: true });
+      sb.appendBuffer(bad);
+    });
+  }).catch(function (e) { console.log('media: FAIL ' + e); });
+});
+</script>"""
+
+PAGES['/blob'] = COMMON + r"""<video id=v muted></video>
+<script>
+var v = document.getElementById('v');
+fetch('/v.mp4').then(function (r) { return r.blob(); }).then(function (b) {
+  v.src = URL.createObjectURL(b);
+  v.play();
+});
+v.addEventListener('ended', function () {
+  near('a blob played to its end', v.currentTime, 4, 0.1);
+  t('its picture size', v.videoWidth + 'x' + v.videoHeight, '320x180');
+  console.log('media: done');
+});
+</script>"""
+
 
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a):
@@ -267,6 +449,8 @@ class H(BaseHTTPRequestHandler):
         elif p in ('/v.mp4', '/norange/v.mp4'):
             self.send_file(os.path.join(DIR, 'v.mp4'), 'video/mp4',
                            not p.startswith('/norange/'))
+        elif p in ('/v180.mp4', '/v360.mp4', '/a.m4a'):
+            self.send_file(os.path.join(DIR, p[1:]), 'video/mp4', True)
         elif p == '/a.mp3':
             self.send_file(os.path.join(DIR, 'a.mp3'), 'audio/mpeg', True)
         elif p == '/notmedia':

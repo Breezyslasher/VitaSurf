@@ -98,6 +98,12 @@ int mp4_parse_moof(struct mp4_demux *d, const uint8_t *buf, uint32_t len,
 		   void (*cb)(void *ctx, const struct mp4_frag_sample *s),
 		   void *ctx);
 
+/**
+ * Leave the edit lists unapplied, as Media Source Extensions' byte
+ * stream format has the timestamps as they are.
+ */
+void mp4_drop_edits(struct mp4_demux *d);
+
 /** Parse an AudioSpecificConfig into the info's AAC fields. */
 bool mp4_parse_asc(const uint8_t *p, uint32_t len,
 		   struct media_track_info *info);

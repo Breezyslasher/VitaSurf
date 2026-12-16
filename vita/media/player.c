@@ -36,6 +36,7 @@
 #include "audio_out.h"
 #include "media_sys.h"
 #include "vita_platform.h"
+#include "mse.h"
 
 #define FRAME_SLOTS 4
 /* sound decoded ahead of what is heard */
@@ -60,6 +61,8 @@ struct pend {
 
 struct mplayer {
 	struct mplayer *next;
+	struct mse_source *mse;	/* a MediaSource's, instead of a store */
+	struct mse_cursor vcur, acur;
 	bool busy;		/* the media thread is working on it */
 	bool dying;		/* freed while busy: the thread frees it */
 	media_mutex lock;
@@ -127,6 +130,9 @@ struct mplayer {
 
 /* --- the media thread ------------------------------------------------ */
 
+static void reconfigure(struct mplayer *p, bool video,
+			const struct media_track_info *cfg);
+
 static struct mplayer *players;
 static media_mutex list_lock;
 static bool thread_started;
@@ -177,6 +183,28 @@ static int packet_bytes(struct mplayer *p, const struct media_packet *pkt)
 static int next_packet(struct mplayer *p, int track, struct pend *pd)
 {
 	int ret;
+
+	if (p->mse != NULL) {
+		const struct media_track_info *cfg = NULL;
+		bool video = track == p->vtrack;
+
+		ret = mse_next(p->mse, video ? MK_VIDEO : MK_AUDIO,
+			       video ? &p->vcur : &p->acur, &pd->pkt,
+			       &p->pkt_buf, &p->pkt_cap, &cfg);
+		if (ret == MR_OK) {
+			int64_t end = pd->pkt.pts_us + pd->pkt.dur_us;
+
+			if (cfg != NULL) {
+				reconfigure(p, video, cfg);
+			}
+			media_lock(&p->lock);
+			if (end > p->end_seen) {
+				p->end_seen = end;
+			}
+			media_unlock(&p->lock);
+		}
+		return ret;
+	}
 
 	if (!pd->have) {
 		ret = demux_next(p->dmx, track, &p->rd, &pd->pkt);
@@ -272,15 +300,16 @@ static int full_slots_locked(struct mplayer *p)
 	return n;
 }
 
-static bool open_tracks(struct mplayer *p)
+static bool open_with(struct mplayer *p, const struct media_track_info **list,
+		      int n)
 {
-	int i, n = demux_track_count(p->dmx);
+	int i;
 	char why[96] = "";
 	const struct media_track_info *vt = NULL, *at = NULL;
 
 	p->vtrack = p->atrack = -1;
 	for (i = 0; i < n; i++) {
-		const struct media_track_info *t = demux_track(p->dmx, i);
+		const struct media_track_info *t = list[i];
 
 		if (t == NULL) {
 			continue;
@@ -318,8 +347,16 @@ static bool open_tracks(struct mplayer *p)
 		p->vw = vt->display_width > 0 ? vt->display_width : vt->width;
 		p->vh = vt->display_height > 0 ? vt->display_height : vt->height;
 	}
-	p->duration_us = demux_duration_us(p->dmx);
-	p->duration_exact = demux_duration_exact(p->dmx) && p->duration_us > 0;
+	if (p->mse != NULL) {
+		int64_t d = mse_duration(p->mse);
+
+		p->duration_us = d == INT64_MAX ? -1 : d;
+		p->duration_exact = d >= 0 && d != INT64_MAX;
+	} else {
+		p->duration_us = demux_duration_us(p->dmx);
+		p->duration_exact = demux_duration_exact(p->dmx) &&
+			p->duration_us > 0;
+	}
 	p->events |= MPE_METADATA | MPE_DURATION;
 	media_unlock(&p->lock);
 	if (at != NULL) {
@@ -331,10 +368,76 @@ static bool open_tracks(struct mplayer *p)
 		}
 	}
 	p->need_key = true;
-	vita_log("media: %s, %s%s%s, %d ms", demux_format_name(p->fmt),
+	vita_log("media: %s, %s%s%s, %d ms", p->mse ? "Media Source" :
+		 demux_format_name(p->fmt),
 		 vt ? "video" : "", vt && at ? " and " : "", at ? "audio" : "",
 		 (int)(p->duration_us / 1000));
 	return true;
+}
+
+static bool open_tracks(struct mplayer *p)
+{
+	const struct media_track_info *list[16];
+	int i, n = demux_track_count(p->dmx);
+
+	if (n > 16) {
+		n = 16;
+	}
+	for (i = 0; i < n; i++) {
+		list[i] = demux_track(p->dmx, i);
+	}
+	return open_with(p, list, n);
+}
+
+/* a Media Source's tracks, once every buffer has its first
+ * initialization segment */
+static bool open_mse_tracks(struct mplayer *p)
+{
+	const struct media_track_info *v = NULL, *a = NULL;
+	const struct media_track_info *list[2];
+	int n = 0;
+
+	if (!mse_tracks(p->mse, &v, &a)) {
+		return false;
+	}
+	if (v != NULL) list[n++] = v;
+	if (a != NULL) list[n++] = a;
+	if (n == 0 || !open_with(p, list, n)) {
+		if (n == 0) {
+			fail(p, MP_ERR_SRC_NOT_SUPPORTED,
+			     "the Media Source has no tracks");
+		}
+		return false;
+	}
+	return true;
+}
+
+/* a new initialization segment's configuration: the decoder is made
+ * again for it (a Media Source switching quality) */
+static void reconfigure(struct mplayer *p, bool video,
+			const struct media_track_info *cfg)
+{
+	char why[96] = "";
+
+	if (video) {
+		if (p->vdec != NULL) {
+			vdec_drain(p->vdec, frame_out, p);
+			vdec_close(p->vdec);
+		}
+		p->vdec = vdec_open(cfg, why, sizeof(why));
+		p->need_key = true;
+		if (p->vdec == NULL) {
+			fail(p, MP_ERR_DECODE, "the new video configuration "
+			     "cannot be played");
+		}
+	} else {
+		adec_close(p->adec);
+		p->adec = adec_open(cfg, false, why, sizeof(why));
+		if (p->adec == NULL) {
+			fail(p, MP_ERR_DECODE, "the new audio configuration "
+			     "cannot be played");
+		}
+	}
 }
 
 static void do_seek(struct mplayer *p, int64_t t)
@@ -348,10 +451,13 @@ static void do_seek(struct mplayer *p, int64_t t)
 	if (p->adec != NULL) {
 		adec_flush(p->adec);
 	}
-	if (p->vtrack >= 0) {
+	if (p->mse != NULL) {
+		mse_seek(p->mse, &p->vcur, t);
+		mse_seek(p->mse, &p->acur, t);
+	} else if (p->vtrack >= 0) {
 		v = demux_seek(p->dmx, p->vtrack, t, &p->rd);
 	}
-	if (p->atrack >= 0) {
+	if (p->atrack >= 0 && p->mse == NULL) {
 		/* for a format with one place for every track, the audio
 		 * goes from where the video does */
 		demux_seek(p->dmx, p->atrack, v >= 0 && p->fmt != DF_MP4 ? v : t,
@@ -530,6 +636,17 @@ static bool work(struct mplayer *p)
 	media_unlock(&p->lock);
 
 	p->wanted = -1;
+	if (p->mse != NULL && p->st == PS_SNIFF) {
+		if (!open_mse_tracks(p)) {
+			return false;
+		}
+		p->st = PS_READY;
+		p->done_seek_gen = gen;
+		if (seek_us > 0) {
+			do_seek(p, seek_us);
+		}
+		did = true;
+	}
 	switch (p->st) {
 	case PS_SNIFF: {
 		uint8_t head[DEMUX_SNIFF_BYTES];
@@ -601,7 +718,9 @@ static bool work(struct mplayer *p)
 	case PS_FAILED:
 		return false;
 	}
-	p->rd.size = bytestore_size(p->store);
+	if (p->store != NULL) {
+		p->rd.size = bytestore_size(p->store);
+	}
 	if (gen != p->done_seek_gen) {
 		p->done_seek_gen = gen;
 		do_seek(p, seek_us);
@@ -768,6 +887,36 @@ struct mplayer *mplayer_new(struct bytestore *store)
 	return p;
 }
 
+struct mplayer *mplayer_new_mse(struct mse_source *src)
+{
+	struct mplayer *p;
+
+	if (!start_thread()) {
+		return NULL;
+	}
+	p = calloc(1, sizeof(*p));
+	if (p == NULL) {
+		return NULL;
+	}
+	media_mutex_init(&p->lock, "vitasurf_player");
+	mse_source_ref(src);
+	p->mse = src;
+	p->vcur.cfg = p->acur.cfg = 0;
+	p->rd.size = -1;
+	p->volume = 1.0;
+	p->rate = 1.0;
+	p->cur = -1;
+	p->vtrack = p->atrack = -1;
+	p->duration_us = -1;
+	p->wanted = -1;
+	p->seek_done = true;
+	media_lock(&list_lock);
+	p->next = players;
+	players = p;
+	media_unlock(&list_lock);
+	return p;
+}
+
 static void player_destroy(struct mplayer *p)
 {
 	int i;
@@ -776,6 +925,7 @@ static void player_destroy(struct mplayer *p)
 	adec_close(p->adec);
 	aout_voice_free(p->voice);
 	demux_close(p->dmx);
+	mse_source_unref(p->mse);
 	for (i = 0; i < FRAME_SLOTS; i++) {
 		free(p->slots[i].rgba);
 	}
@@ -915,15 +1065,21 @@ void mplayer_rate(struct mplayer *p, double rate)
  * known from its size and length or else from what has been read */
 static double ahead_seconds_locked(struct mplayer *p)
 {
-	int64_t size = bytestore_size(p->store);
+	int64_t size;
+
+	if (p->mse != NULL) {
+		return mse_ahead(p->mse, p->now_us);
+	}
+	size = bytestore_size(p->store);
 	int64_t from = p->last_read;
-	int64_t until = bytestore_have_until(p->store, from);
+	int64_t until;
 	double read_ahead = (double)(p->end_seen - p->now_us) / 1e6;
 	double bps = 0;
 
 	if (read_ahead < 0) {
 		read_ahead = 0;
 	}
+	until = bytestore_have_until(p->store, from);
 	if (size >= 0 && until >= size) {
 		return INFINITY;
 	}
@@ -949,6 +1105,16 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 	media_lock(&p->lock);
 	ahead = ahead_seconds_locked(p);
 
+	if (p->mse != NULL && p->st == PS_READY) {
+		int64_t d = mse_duration(p->mse);
+
+		d = d == INT64_MAX ? -1 : d;
+		if (d != p->duration_us) {
+			p->duration_us = d;
+			p->duration_exact = d >= 0;
+			p->events |= MPE_DURATION;
+		}
+	}
 	if (p->seeking && p->seek_done) {
 		p->seeking = false;
 		p->now_us = p->seek_target;
@@ -1167,7 +1333,7 @@ int64_t mplayer_wanted_offset(struct mplayer *p)
 {
 	int64_t w = p->wanted;
 
-	if (w < 0) {
+	if (w < 0 && p->store != NULL) {
 		w = bytestore_missed(p->store);
 	}
 	return w;

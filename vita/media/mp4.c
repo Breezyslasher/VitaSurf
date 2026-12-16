@@ -1646,3 +1646,12 @@ int64_t mp4_seek(struct mp4_demux *d, int track, int64_t t_us,
 		return i > 0 ? d->fidx[i - 1].t_us : 0;
 	}
 }
+
+void mp4_drop_edits(struct mp4_demux *d)
+{
+	int i;
+
+	for (i = 0; i < d->n_trk; i++) {
+		d->trk[i].edit_shift = 0;
+	}
+}

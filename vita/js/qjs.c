@@ -69,6 +69,7 @@
 #include "wasm.h"
 #include "websocket.h"
 #include "player.h"
+#include "mse.h"
 #include "bytestore.h"
 #include "media_fetch.h"
 #include "codec.h"
@@ -20227,6 +20228,8 @@ struct js_media {
 	struct bytestore *store;
 	struct media_fetch *fetch;
 	struct mplayer *player;
+	struct mse_source *mse;		/* a MediaSource attached */
+	struct mse_buffer *bufs[4];	/* its SourceBuffers, by handle */
 	bool playing;
 	bool started;
 	int fetch_error;
@@ -20268,7 +20271,13 @@ static struct js_media *media_by_id(jsthread *thread, int id)
 
 static void media_free(struct js_media *m)
 {
+	int i;
+
 	mplayer_free(m->player);
+	for (i = 0; i < 4; i++) {
+		mse_buffer_free(m->bufs[i]);
+	}
+	mse_source_unref(m->mse);
 	media_fetch_free(m->fetch);
 	bytestore_free(m->store);
 	if (m->url != NULL) {
@@ -20504,7 +20513,8 @@ static bool media_step(struct js_media *m, uint64_t now)
 		return false;
 	}
 	active = m->playing || m->preload > 0 || m->started;
-	if (active && m->fetch == NULL && m->fetch_error == 0) {
+	if (active && m->fetch == NULL && m->fetch_error == 0 &&
+	    m->mse == NULL && m->url != NULL) {
 		m->fetch = media_fetch_new(m->url, m->referer, m->video,
 					   m->store);
 	}
@@ -20571,7 +20581,8 @@ static bool media_step(struct js_media *m, uint64_t now)
 			media_redraw(m);
 		}
 	}
-	return m->playing || (active && !m->loaded_all &&
+	return m->playing || (m->mse != NULL && m->st.ready_state <
+			       MP_HAVE_METADATA) || (active && !m->loaded_all &&
 			      m->st.ready_state < MP_HAVE_ENOUGH_DATA &&
 			      m->st.error == 0);
 }
@@ -20690,6 +20701,331 @@ static struct js_media *media_arg(JSContext *ctx, int argc,
 		return NULL;
 	}
 	return media_by_id(thread, id);
+}
+
+/* __vitaMseOpen(el, isVideo) -> id, or 0: a player for a MediaSource
+ * the element's resource selection found at an object URL */
+static JSValue win_vita_mse_open(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct dom_node *node;
+	struct js_media *m;
+
+	(void)this_val;
+	if (argc < 2 || thread == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	m = calloc(1, sizeof(*m));
+	if (m == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	m->thread = thread;
+	m->id = ++media_next_id;
+	m->node = node;
+	dom_node_ref(node);
+	m->video = JS_ToBool(ctx, argv[1]);
+	m->preload = 2;
+	m->mse = mse_source_new();
+	m->player = m->mse != NULL ? mplayer_new_mse(m->mse) : NULL;
+	if (m->player == NULL) {
+		media_free(m);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->last_ready = -1;
+	m->next = all_media;
+	all_media = m;
+	media_opened++;
+	vita_log("media: a Media Source attached to a%s", m->video ?
+		 " video" : "n audio element");
+	media_schedule(0);
+	return JS_NewInt32(ctx, m->id);
+}
+
+static struct mse_buffer *mse_buf_arg(JSContext *ctx, struct js_media *m,
+				      int argc, JSValueConst *argv)
+{
+	int32_t h = 0;
+
+	if (m == NULL || m->mse == NULL || argc < 2 ||
+	    JS_ToInt32(ctx, &h, argv[1]) != 0 || h < 1 || h > 4) {
+		return NULL;
+	}
+	return m->bufs[h - 1];
+}
+
+static int64_t secs_to_us(double v)
+{
+	if (v != v) {
+		return -1;
+	}
+	if (v >= 9.2e12) {
+		return INT64_MAX;
+	}
+	if (v <= -9.2e12) {
+		return INT64_MIN;
+	}
+	return (int64_t)(v * 1e6 + (v >= 0 ? 0.5 : -0.5));
+}
+
+/* __vitaMseAddBuffer(id, type) -> handle, or 0 */
+static JSValue win_vita_mse_add(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	const char *type;
+	int i;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 2) {
+		return JS_NewInt32(ctx, 0);
+	}
+	type = JS_ToCString(ctx, argv[1]);
+	if (type == NULL) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; i < 4; i++) {
+		if (m->bufs[i] == NULL) {
+			/* Chrome's quotas for a device with little memory:
+			 * video 24 MB, audio 4 MB */
+			bool audio = strncasecmp(type, "audio/", 6) == 0;
+
+			m->bufs[i] = mse_buffer_new(m->mse, type, audio ?
+						    4u * 1024 * 1024 :
+						    24u * 1024 * 1024);
+			JS_FreeCString(ctx, type);
+			return JS_NewInt32(ctx, m->bufs[i] != NULL ? i + 1 : 0);
+		}
+	}
+	JS_FreeCString(ctx, type);
+	return JS_NewInt32(ctx, 0);
+}
+
+/* __vitaMseRemoveBuffer(id, handle) */
+static JSValue win_vita_mse_remove_buffer(JSContext *ctx,
+					  JSValueConst this_val, int argc,
+					  JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	int i;
+
+	(void)this_val;
+	if (b != NULL) {
+		for (i = 0; i < 4; i++) {
+			if (m->bufs[i] == b) {
+				m->bufs[i] = NULL;
+			}
+		}
+		mse_buffer_free(b);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaMseAppend(id, handle, buffer) -> [0 ok, 1 decode error, 2 quota
+ * exceeded, why] */
+static JSValue win_vita_mse_append(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	uint8_t *data;
+	size_t len = 0, off = 0, bpe = 0;
+	JSValue ab = JS_UNDEFINED, r;
+	char why[96] = "";
+	enum mse_result res = MSE_DECODE_ERROR;
+
+	(void)this_val;
+	if (b == NULL || argc < 3) {
+		return JS_NULL;
+	}
+	data = JS_GetArrayBuffer(ctx, &len, argv[2]);
+	if (data == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		ab = JS_GetTypedArrayBuffer(ctx, argv[2], &off, &len, &bpe);
+		if (JS_IsException(ab)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			ab = JS_UNDEFINED;
+		} else {
+			size_t whole = 0;
+
+			data = JS_GetArrayBuffer(ctx, &whole, ab);
+			if (data != NULL) {
+				data += off;
+			}
+		}
+	}
+	if (data != NULL || len == 0) {
+		uint64_t t0 = now_ms();
+
+		res = mse_append(b, data, (uint32_t)len,
+				 (int64_t)(m->st.current_time * 1e6), why,
+				 sizeof(why));
+		if (now_ms() - t0 > 50) {
+			vita_log("media: an append of %u KB took %u ms",
+				 (unsigned int)(len / 1024),
+				 (unsigned int)(now_ms() - t0));
+		}
+	}
+	JS_FreeValue(ctx, ab);
+	if (res == MSE_DECODE_ERROR) {
+		vita_log("media: an append failed: %s", why);
+	}
+	media_schedule(0);
+	r = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, r, 0, JS_NewInt32(ctx, (int)res));
+	JS_SetPropertyUint32(ctx, r, 1, JS_NewString(ctx, why));
+	return r;
+}
+
+/* __vitaMseOp(id, handle, what, a, b): 1 abort, 2 remove a..b,
+ * 3 timestampOffset a, 4 sequence a, 5 append window a..b, 6 duration a
+ * (handle 0), 7 ended a (handle 0) */
+static JSValue win_vita_mse_op(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	int32_t what = 0;
+	double a = 0, z = 0;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 3) {
+		return JS_UNDEFINED;
+	}
+	JS_ToInt32(ctx, &what, argv[2]);
+	if (argc > 3) JS_ToFloat64(ctx, &a, argv[3]);
+	if (argc > 4) JS_ToFloat64(ctx, &z, argv[4]);
+	switch (what) {
+	case 1:
+		if (b) mse_reset_parser(b);
+		break;
+	case 2:
+		if (b) mse_remove(b, secs_to_us(a), secs_to_us(z));
+		break;
+	case 3:
+		if (b) mse_set_offset(b, secs_to_us(a));
+		break;
+	case 4:
+		if (b) mse_set_sequence(b, a != 0);
+		break;
+	case 5:
+		if (b) mse_set_window(b, secs_to_us(a), secs_to_us(z));
+		break;
+	case 6:
+		mse_set_duration(m->mse, secs_to_us(a));
+		break;
+	case 7:
+		mse_set_ended(m->mse, a != 0);
+		break;
+	default:
+		break;
+	}
+	media_schedule(0);
+	return JS_UNDEFINED;
+}
+
+/* __vitaMseGet(id, handle, what): 1 timestampOffset, 2 the buffer's
+ * ranges (the source's with handle 0) as [start, end, ...], 3 the
+ * highest end, 4 whether it has had its first initialization segment */
+static JSValue win_vita_mse_get(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	int32_t what = 0;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 3) {
+		return JS_UNDEFINED;
+	}
+	JS_ToInt32(ctx, &what, argv[2]);
+	switch (what) {
+	case 1:
+		return JS_NewFloat64(ctx, b ? mse_get_offset(b) / 1e6 : 0);
+	case 2: {
+		int64_t r[2 * 64];
+		int n = b ? mse_buffer_ranges(b, r, 64) :
+			mse_source_ranges(m->mse, r, 64), i;
+		JSValue arr = JS_NewArray(ctx);
+
+		for (i = 0; i < 2 * n; i++) {
+			JS_SetPropertyUint32(ctx, arr, (uint32_t)i,
+					     JS_NewFloat64(ctx, r[i] / 1e6));
+		}
+		return arr;
+	}
+	case 3:
+		return JS_NewFloat64(ctx, mse_highest_end(m->mse) / 1e6);
+	case 4:
+		return JS_NewBool(ctx, b != NULL && mse_buffer_initialised(b));
+	case 5: {
+		int64_t d = mse_duration(m->mse);
+
+		if (d < 0) {
+			return JS_NewFloat64(ctx, NAN);
+		}
+		return JS_NewFloat64(ctx, d == INT64_MAX ? INFINITY : d / 1e6);
+	}
+	default:
+		return JS_UNDEFINED;
+	}
+}
+
+/* __vitaMediaOpenBytes(el, arrayBuffer, isVideo) -> id: a Blob's bytes,
+ * played as a fetched resource is, with nothing to fetch */
+static JSValue win_vita_media_open_bytes(JSContext *ctx, JSValueConst this_val,
+					 int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct dom_node *node;
+	struct js_media *m;
+	uint8_t *data;
+	size_t len = 0;
+
+	(void)this_val;
+	if (argc < 3 || thread == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	data = JS_GetArrayBuffer(ctx, &len, argv[1]);
+	if (node == NULL || data == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_NewInt32(ctx, 0);
+	}
+	m = calloc(1, sizeof(*m));
+	if (m == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	m->thread = thread;
+	m->id = ++media_next_id;
+	m->node = node;
+	dom_node_ref(node);
+	m->video = JS_ToBool(ctx, argv[2]);
+	m->preload = 2;
+	/* the whole of it, held as it is */
+	m->store = bytestore_new((uint32_t)len + 2 * BYTESTORE_BLOCK);
+	if (m->store != NULL) {
+		bytestore_write(m->store, 0, data, (uint32_t)len);
+		bytestore_set_size(m->store, (int64_t)len);
+		m->player = mplayer_new(m->store);
+	}
+	if (m->player == NULL) {
+		media_free(m);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->loaded_all = true;
+	m->last_ready = -1;
+	m->next = all_media;
+	all_media = m;
+	media_opened++;
+	vita_log("media: a blob of %u KB", (unsigned int)(len / 1024));
+	media_schedule(0);
+	return JS_NewInt32(ctx, m->id);
 }
 
 /* __vitaMediaClose(id) */
@@ -22532,6 +22868,27 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaUserActive",
 			  JS_NewCFunction(ctx, win_vita_user_active,
 					  "__vitaUserActive", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaMseOpen",
+			  JS_NewCFunction(ctx, win_vita_mse_open,
+					  "__vitaMseOpen", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMseAddBuffer",
+			  JS_NewCFunction(ctx, win_vita_mse_add,
+					  "__vitaMseAddBuffer", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMseRemoveBuffer",
+			  JS_NewCFunction(ctx, win_vita_mse_remove_buffer,
+					  "__vitaMseRemoveBuffer", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMseAppend",
+			  JS_NewCFunction(ctx, win_vita_mse_append,
+					  "__vitaMseAppend", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaMseOp",
+			  JS_NewCFunction(ctx, win_vita_mse_op,
+					  "__vitaMseOp", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaMseGet",
+			  JS_NewCFunction(ctx, win_vita_mse_get,
+					  "__vitaMseGet", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaOpenBytes",
+			  JS_NewCFunction(ctx, win_vita_media_open_bytes,
+					  "__vitaMediaOpenBytes", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaMediaOpen",
 			  JS_NewCFunction(ctx, win_vita_media_open,
 					  "__vitaMediaOpen", 4));

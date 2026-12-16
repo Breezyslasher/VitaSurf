@@ -1,0 +1,1335 @@
+/*
+ * Copyright 2026 VitaSurf contributors
+ *
+ * This file is part of VitaSurf, a port of NetSurf, http://www.netsurf-browser.org/
+ *
+ * VitaSurf is free software; you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation; version 2 of the License.
+ */
+
+/**
+ * \file
+ * Media Source Extensions' source buffers. The section numbers are the
+ * W3C Media Source Extensions specification's: 3.5.1 the segment parser
+ * loop, 3.5.7 the initialization segment received algorithm, 3.5.8 the
+ * coded frame processing algorithm, 3.5.9 coded frame removal, 3.5.10
+ * coded frame eviction.
+ */
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <stdio.h>
+
+#include "mse.h"
+#include "mp4.h"
+#include "media_sys.h"
+
+#define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | \
+			    ((uint32_t)(c) << 8) | (uint32_t)(d))
+
+#define MSE_BUFFERS_MAX 4
+#define MSE_TRACKS_MAX 4	/* a buffer's track buffers */
+#define MSE_CFGS_MAX 32		/* initialization segments a track keeps */
+#define MSE_INPUT_MAX (64u * 1024 * 1024)
+#define MSE_RANGES_MAX 64
+/* gaps between frames up to this are no gap in buffered, as Chrome
+ * allows for timestamps that do not quite meet */
+#define MSE_FUDGE_US 100000
+/* what eviction keeps behind the current time */
+#define MSE_KEEP_BEHIND_US 10000000
+
+struct mse_frame {
+	int64_t pts, dts;
+	int32_t dur;
+	uint32_t size;
+	uint8_t *data;
+	uint16_t cfg;
+	bool key;
+};
+
+struct mse_cfg {
+	struct media_track_info info;
+	uint8_t *config;
+};
+
+struct mse_track {
+	enum media_kind kind;
+	uint32_t id;			/* the init segment's track_ID */
+	struct mse_cfg cfgs[MSE_CFGS_MAX];
+	int n_cfgs;
+	int cur_cfg;
+	struct mse_frame *f;		/* in decode order */
+	uint32_t n, cap;
+	uint32_t bytes;
+	/* 3.5.8's per-track state */
+	int64_t last_dts;
+	bool last_dts_set;
+	int64_t last_dur;
+	int64_t highest_end;
+	bool highest_set;
+	bool need_rap;
+};
+
+struct mse_buffer {
+	struct mse_source *src;
+	bool used;
+	struct mp4_demux *init;		/* the last initialization segment */
+	bool first_init;
+	struct mse_track tracks[MSE_TRACKS_MAX];
+	int n_tracks;
+	uint8_t *in;			/* the input buffer */
+	uint32_t in_len, in_cap;
+	int64_t offset;			/* timestampOffset */
+	bool sequence;
+	int64_t group_start;		/* sequence mode's */
+	bool group_start_set;
+	int64_t group_end;
+	int64_t win_start, win_end;
+	uint32_t quota;
+	int64_t now_us;			/* for eviction, as appended */
+	bool error;
+	char why[96];
+};
+
+struct mse_source {
+	media_mutex lock;
+	int refs;
+	struct mse_buffer *bufs[MSE_BUFFERS_MAX];
+	int64_t duration;		/* -1 NaN */
+	bool ended;
+	struct mse_track *video;	/* the tracks played */
+	struct mse_track *audio;
+};
+
+/* --- the source --------------------------------------------------------- */
+
+struct mse_source *mse_source_new(void)
+{
+	struct mse_source *s = calloc(1, sizeof(*s));
+
+	if (s != NULL) {
+		media_mutex_init(&s->lock, "vitasurf_mse");
+		s->refs = 1;
+		s->duration = -1;
+	}
+	return s;
+}
+
+void mse_source_ref(struct mse_source *s)
+{
+	media_lock(&s->lock);
+	s->refs++;
+	media_unlock(&s->lock);
+}
+
+static void track_free(struct mse_track *t)
+{
+	uint32_t i;
+	int k;
+
+	for (i = 0; i < t->n; i++) {
+		free(t->f[i].data);
+	}
+	free(t->f);
+	for (k = 0; k < t->n_cfgs; k++) {
+		free(t->cfgs[k].config);
+	}
+	memset(t, 0, sizeof(*t));
+}
+
+static void buffer_destroy(struct mse_buffer *b)
+{
+	int i;
+
+	for (i = 0; i < b->n_tracks; i++) {
+		track_free(&b->tracks[i]);
+	}
+	mp4_close(b->init);
+	free(b->in);
+	free(b);
+}
+
+void mse_source_unref(struct mse_source *s)
+{
+	int i, left;
+
+	if (s == NULL) {
+		return;
+	}
+	media_lock(&s->lock);
+	left = --s->refs;
+	media_unlock(&s->lock);
+	if (left > 0) {
+		return;
+	}
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		if (s->bufs[i] != NULL) {
+			buffer_destroy(s->bufs[i]);
+		}
+	}
+	media_mutex_destroy(&s->lock);
+	free(s);
+}
+
+/* the tracks played: the first video and the first audio track of
+ * any buffer, in the order the buffers were added */
+static void choose_tracks_locked(struct mse_source *s)
+{
+	int i, k;
+
+	s->video = s->audio = NULL;
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		struct mse_buffer *b = s->bufs[i];
+
+		if (b == NULL) {
+			continue;
+		}
+		for (k = 0; k < b->n_tracks; k++) {
+			struct mse_track *t = &b->tracks[k];
+
+			if (t->kind == MK_VIDEO && s->video == NULL) {
+				s->video = t;
+			} else if (t->kind == MK_AUDIO && s->audio == NULL) {
+				s->audio = t;
+			}
+		}
+	}
+}
+
+struct mse_buffer *mse_buffer_new(struct mse_source *s, const char *type,
+				  uint32_t quota)
+{
+	struct mse_buffer *b;
+	int i;
+
+	if (strncasecmp(type, "video/mp4", 9) != 0 &&
+	    strncasecmp(type, "audio/mp4", 9) != 0) {
+		return NULL;
+	}
+	b = calloc(1, sizeof(*b));
+	if (b == NULL) {
+		return NULL;
+	}
+	b->src = s;
+	b->quota = quota;
+	b->win_start = 0;
+	b->win_end = INT64_MAX;
+	media_lock(&s->lock);
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		if (s->bufs[i] == NULL) {
+			s->bufs[i] = b;
+			b->used = true;
+			break;
+		}
+	}
+	media_unlock(&s->lock);
+	if (!b->used) {
+		free(b);
+		return NULL;
+	}
+	return b;
+}
+
+void mse_buffer_free(struct mse_buffer *b)
+{
+	struct mse_source *s;
+	int i;
+
+	if (b == NULL) {
+		return;
+	}
+	s = b->src;
+	media_lock(&s->lock);
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		if (s->bufs[i] == b) {
+			s->bufs[i] = NULL;
+		}
+	}
+	choose_tracks_locked(s);
+	media_unlock(&s->lock);
+	buffer_destroy(b);
+}
+
+/* --- 3.5.7 the initialization segment received algorithm ---------------- */
+
+static int add_cfg(struct mse_track *t, const struct media_track_info *in)
+{
+	struct mse_cfg *c;
+
+	if (t->n_cfgs > 0) {
+		struct mse_cfg *last = &t->cfgs[t->cur_cfg];
+
+		if (last->info.codec == in->codec &&
+		    last->info.config_len == in->config_len &&
+		    (in->config_len == 0 ||
+		     memcmp(last->config, in->config, in->config_len) == 0) &&
+		    last->info.width == in->width &&
+		    last->info.height == in->height &&
+		    last->info.sample_rate == in->sample_rate &&
+		    last->info.channels == in->channels) {
+			return t->cur_cfg;
+		}
+	}
+	if (t->n_cfgs >= MSE_CFGS_MAX) {
+		/* the oldest no frame may still name: reuse the slot the
+		 * least recent configuration had, which a page switching
+		 * qualities for long rarely still holds frames of */
+		free(t->cfgs[0].config);
+		memmove(&t->cfgs[0], &t->cfgs[1],
+			(MSE_CFGS_MAX - 1) * sizeof(t->cfgs[0]));
+		t->n_cfgs--;
+		{
+			uint32_t i;
+
+			for (i = 0; i < t->n; i++) {
+				if (t->f[i].cfg > 0) {
+					t->f[i].cfg--;
+				}
+			}
+		}
+	}
+	c = &t->cfgs[t->n_cfgs];
+	c->info = *in;
+	c->config = NULL;
+	c->info.config = NULL;
+	c->info.duration_us = -1;
+	if (in->config_len > 0 && in->config != NULL) {
+		c->config = malloc(in->config_len);
+		if (c->config != NULL) {
+			memcpy(c->config, in->config, in->config_len);
+			c->info.config = c->config;
+		} else {
+			c->info.config_len = 0;
+		}
+	}
+	t->cur_cfg = t->n_cfgs++;
+	return t->cur_cfg;
+}
+
+static bool init_received(struct mse_buffer *b, const uint8_t *box,
+			  uint32_t len)
+{
+	struct mse_source *s = b->src;
+	struct mp4_demux *d = mp4_open();
+	int i, n;
+
+	if (d == NULL || mp4_parse_init(d, box, len) != MR_OK) {
+		mp4_close(d);
+		snprintf(b->why, sizeof(b->why),
+			 "the initialization segment could not be read");
+		return false;
+	}
+	mp4_drop_edits(d);
+	n = mp4_track_count(d);
+	media_lock(&s->lock);
+	if (b->first_init) {
+		/* every later one must have the tracks the first had */
+		int v = 0, a = 0, have_v = 0, have_a = 0;
+
+		for (i = 0; i < n; i++) {
+			const struct media_track_info *t = mp4_track(d, i);
+
+			v += t->kind == MK_VIDEO;
+			a += t->kind == MK_AUDIO;
+		}
+		for (i = 0; i < b->n_tracks; i++) {
+			have_v += b->tracks[i].kind == MK_VIDEO;
+			have_a += b->tracks[i].kind == MK_AUDIO;
+		}
+		if (v != have_v || a != have_a) {
+			media_unlock(&s->lock);
+			mp4_close(d);
+			snprintf(b->why, sizeof(b->why), "an initialization "
+				 "segment with other tracks than the first");
+			return false;
+		}
+	}
+	for (i = 0; i < n; i++) {
+		const struct media_track_info *ti = mp4_track(d, i);
+		struct mse_track *t = NULL;
+		int k;
+
+		if (ti->kind != MK_VIDEO && ti->kind != MK_AUDIO) {
+			continue;
+		}
+		/* the track buffer of that kind, the nth of its kind */
+		{
+			int nth = 0, j, seen = 0;
+
+			for (j = 0; j < i; j++) {
+				nth += mp4_track(d, j)->kind == ti->kind;
+			}
+			for (k = 0; k < b->n_tracks; k++) {
+				if (b->tracks[k].kind == ti->kind &&
+				    seen++ == nth) {
+					t = &b->tracks[k];
+					break;
+				}
+			}
+		}
+		if (t == NULL) {
+			if (b->n_tracks >= MSE_TRACKS_MAX) {
+				continue;
+			}
+			t = &b->tracks[b->n_tracks++];
+			memset(t, 0, sizeof(*t));
+			t->kind = ti->kind;
+			t->need_rap = true;
+		}
+		t->id = ti->id;
+		add_cfg(t, ti);
+	}
+	b->first_init = true;
+	choose_tracks_locked(s);
+	media_unlock(&s->lock);
+	mp4_close(b->init);
+	b->init = d;
+	return true;
+}
+
+/* --- 3.5.9 coded frame removal ------------------------------------------ */
+
+/* remove frames i..j-1 of a track */
+static void drop_frames(struct mse_track *t, uint32_t i, uint32_t j)
+{
+	uint32_t k;
+
+	if (j <= i) {
+		return;
+	}
+	for (k = i; k < j; k++) {
+		t->bytes -= t->f[k].size;
+		free(t->f[k].data);
+	}
+	memmove(t->f + i, t->f + j, (t->n - j) * sizeof(*t->f));
+	t->n -= j - i;
+}
+
+/*
+ * Remove the frames whose presentation starts in [start, end), and those
+ * after each that depend on it, up to the next random access point.
+ */
+static void remove_range(struct mse_track *t, int64_t start, int64_t end)
+{
+	uint32_t i = 0;
+
+	while (i < t->n) {
+		if (t->f[i].pts >= start && t->f[i].pts < end) {
+			uint32_t j = i + 1;
+
+			while (j < t->n && !t->f[j].key) {
+				j++;
+			}
+			drop_frames(t, i, j);
+			continue;
+		}
+		i++;
+	}
+}
+
+/* --- 3.5.8 the coded frame processing algorithm ------------------------- */
+
+static bool add_frame(struct mse_buffer *b, struct mse_track *t,
+		      int64_t pts, int64_t dts, int64_t dur, bool key,
+		      const uint8_t *data, uint32_t size)
+{
+	struct mse_source *s = b->src;
+	int64_t end;
+	uint32_t at;
+	struct mse_frame *f;
+
+	if (dur <= 0) {
+		dur = t->last_dur > 0 ? t->last_dur : 1;
+	}
+	{
+		int64_t pts0 = pts, dts0 = dts;
+		int round;
+
+		for (round = 0; round < 2; round++) {
+			/* 1. sequence mode: a group's first frame sets the
+			 * offset that puts it at the group's start */
+			if (b->sequence && b->group_start_set) {
+				int k;
+
+				b->offset = b->group_start - pts0;
+				b->group_end = b->group_start;
+				for (k = 0; k < b->n_tracks; k++) {
+					b->tracks[k].need_rap = true;
+				}
+				b->group_start_set = false;
+			}
+			/* 2. the offset */
+			pts = pts0 + b->offset;
+			dts = dts0 + b->offset;
+			/* 3. a discontinuity: back in time, or a gap of
+			 * more than two frames */
+			if (t->last_dts_set &&
+			    (dts < t->last_dts ||
+			     dts - t->last_dts > 2 * t->last_dur)) {
+				int k;
+
+				if (b->sequence) {
+					b->group_start = b->group_end;
+					b->group_start_set = true;
+				} else {
+					b->group_end = pts;
+				}
+				for (k = 0; k < b->n_tracks; k++) {
+					b->tracks[k].last_dts_set = false;
+					b->tracks[k].highest_set = false;
+					b->tracks[k].need_rap = true;
+				}
+				/* and the frame is taken again from 1 */
+				continue;
+			}
+			break;
+		}
+	}
+	end = pts + dur;
+	/* the append window */
+	if (pts < b->win_start || end > b->win_end) {
+		t->need_rap = true;
+		return true;
+	}
+	if (t->need_rap) {
+		if (!key) {
+			return true;
+		}
+		t->need_rap = false;
+	}
+	media_lock(&s->lock);
+	/* what the new frame overlaps goes */
+	if (!t->last_dts_set) {
+		uint32_t i;
+
+		for (i = 0; i < t->n; i++) {
+			if (t->f[i].pts < pts &&
+			    t->f[i].pts + t->f[i].dur > pts) {
+				/* the frame it starts inside of */
+				remove_range(t, t->f[i].pts, t->f[i].pts + 1);
+				break;
+			}
+		}
+		remove_range(t, pts, end);
+	} else if (t->highest_set && t->highest_end <= pts) {
+		remove_range(t, t->highest_end, end);
+	}
+	/* in decode order */
+	if (t->n >= t->cap) {
+		uint32_t cap = t->cap ? t->cap * 2 : 1024;
+		struct mse_frame *g = realloc(t->f, cap * sizeof(*g));
+
+		if (g == NULL) {
+			media_unlock(&s->lock);
+			return false;
+		}
+		t->f = g;
+		t->cap = cap;
+	}
+	at = t->n;
+	while (at > 0 && t->f[at - 1].dts > dts) {
+		at--;
+	}
+	f = &t->f[at];
+	if (at < t->n) {
+		memmove(f + 1, f, (t->n - at) * sizeof(*f));
+	}
+	f->data = malloc(size > 0 ? size : 1);
+	if (f->data == NULL) {
+		memmove(f, f + 1, (t->n - at) * sizeof(*f));
+		media_unlock(&s->lock);
+		return false;
+	}
+	memcpy(f->data, data, size);
+	f->size = size;
+	f->pts = pts;
+	f->dts = dts;
+	f->dur = (int32_t)(dur > INT32_MAX ? INT32_MAX : dur);
+	f->key = key;
+	f->cfg = (uint16_t)t->cur_cfg;
+	t->n++;
+	t->bytes += size;
+	t->last_dts = dts;
+	t->last_dts_set = true;
+	t->last_dur = dur;
+	if (!t->highest_set || end > t->highest_end) {
+		t->highest_end = end;
+		t->highest_set = true;
+	}
+	if (end > b->group_end) {
+		b->group_end = end;
+	}
+	/* the duration grows to cover what was appended */
+	if (s->duration < 0 || end > s->duration) {
+		if (s->duration != INT64_MAX) {
+			s->duration = end;
+		}
+	}
+	media_unlock(&s->lock);
+	return true;
+}
+
+/* --- 3.5.10 coded frame eviction ---------------------------------------- */
+
+static uint32_t buffer_bytes(struct mse_buffer *b)
+{
+	uint32_t n = 0;
+	int i;
+
+	for (i = 0; i < b->n_tracks; i++) {
+		n += b->tracks[i].bytes;
+	}
+	return n;
+}
+
+/* room for more: what is well behind the current time goes, a group of
+ * pictures at a time, then what is far ahead of it */
+static void evict(struct mse_buffer *b, uint32_t want)
+{
+	struct mse_source *s = b->src;
+	int64_t behind = b->now_us - MSE_KEEP_BEHIND_US;
+	int i;
+
+	if (buffer_bytes(b) + want <= b->quota) {
+		return;
+	}
+	media_lock(&s->lock);
+	for (i = 0; i < b->n_tracks; i++) {
+		struct mse_track *t = &b->tracks[i];
+		uint32_t j = 0, cut = 0;
+
+		/* up to the last random access point before the line */
+		for (j = 0; j < t->n; j++) {
+			if (t->f[j].key && t->f[j].pts <= behind) {
+				cut = j;
+			}
+		}
+		if (cut > 0) {
+			drop_frames(t, 0, cut);
+		}
+	}
+	/* then from the far end, back to 30 s ahead of now */
+	for (i = 0; i < b->n_tracks && buffer_bytes(b) + want > b->quota; i++) {
+		struct mse_track *t = &b->tracks[i];
+
+		while (t->n > 0 && buffer_bytes(b) + want > b->quota &&
+		       t->f[t->n - 1].pts > b->now_us + 30000000) {
+			uint32_t j = t->n - 1;
+
+			while (j > 0 && !t->f[j].key) {
+				j--;
+			}
+			drop_frames(t, j, t->n);
+			t->last_dts_set = false;
+			t->need_rap = true;
+		}
+	}
+	media_unlock(&s->lock);
+}
+
+/* --- 3.5.1 the segment parser loop ---------------------------------------- */
+
+struct moof_ctx {
+	struct mse_buffer *b;
+	const uint8_t *buf;
+	bool ok;
+};
+
+static void on_sample(void *ctx, const struct mp4_frag_sample *smp)
+{
+	struct moof_ctx *m = ctx;
+	struct mse_buffer *b = m->b;
+	const struct media_track_info *ti = mp4_track(b->init, smp->track);
+	int k;
+
+	if (!m->ok || ti == NULL) {
+		return;
+	}
+	for (k = 0; k < b->n_tracks; k++) {
+		if (b->tracks[k].id == ti->id &&
+		    b->tracks[k].kind == ti->kind) {
+			if (!add_frame(b, &b->tracks[k], smp->pkt.pts_us,
+				       smp->pkt.dts_us, smp->pkt.dur_us,
+				       smp->pkt.key, m->buf + smp->pkt.offset,
+				       smp->pkt.size)) {
+				m->ok = false;
+			}
+			return;
+		}
+	}
+}
+
+/* a box's header at at: its type, its whole size (0 when its header is
+ * not all here) */
+static uint64_t box_at(const uint8_t *p, uint32_t len, uint32_t at,
+		       uint32_t *type)
+{
+	uint64_t size;
+
+	if (len - at < 8) {
+		return 0;
+	}
+	size = media_be32(p + at);
+	*type = media_be32(p + at + 4);
+	if (size == 1) {
+		if (len - at < 16) {
+			return 0;
+		}
+		size = media_be64(p + at + 8);
+	} else if (size == 0) {
+		/* to the end of the stream, which an append does not end */
+		return UINT64_MAX;
+	}
+	return size < 8 ? UINT64_MAX - 1 : size;
+}
+
+static enum mse_result parse_loop(struct mse_buffer *b)
+{
+	uint32_t at = 0;
+
+	for (;;) {
+		uint32_t type, type2;
+		uint64_t size;
+
+		size = box_at(b->in, b->in_len, at, &type);
+		if (size == 0) {
+			break;
+		}
+		if (size >= UINT64_MAX - 1) {
+			snprintf(b->why, sizeof(b->why), "a box with no size");
+			return MSE_DECODE_ERROR;
+		}
+		if (size > MSE_INPUT_MAX) {
+			snprintf(b->why, sizeof(b->why), "a box of %u MB",
+				 (unsigned int)(size >> 20));
+			return MSE_DECODE_ERROR;
+		}
+		if ((uint64_t)(b->in_len - at) < size) {
+			break;
+		}
+		if (type == FOURCC('m', 'o', 'o', 'v')) {
+			if (!init_received(b, b->in + at, (uint32_t)size)) {
+				return MSE_DECODE_ERROR;
+			}
+			at += (uint32_t)size;
+			continue;
+		}
+		if (type == FOURCC('m', 'o', 'o', 'f')) {
+			/* a media segment: the moof and the mdat after it */
+			uint32_t next = at + (uint32_t)size;
+			uint64_t size2;
+			struct moof_ctx m;
+
+			if (!b->first_init) {
+				snprintf(b->why, sizeof(b->why), "a media "
+					 "segment before any initialization "
+					 "segment");
+				return MSE_DECODE_ERROR;
+			}
+			size2 = box_at(b->in, b->in_len, next, &type2);
+			if (size2 == 0 ||
+			    (size2 < UINT64_MAX - 1 &&
+			     (uint64_t)(b->in_len - next) < size2)) {
+				/* the mdat is still coming */
+				break;
+			}
+			if (size2 >= UINT64_MAX - 1) {
+				snprintf(b->why, sizeof(b->why),
+					 "a media segment with no size");
+				return MSE_DECODE_ERROR;
+			}
+			evict(b, (uint32_t)size2);
+			m.b = b;
+			m.buf = b->in;
+			m.ok = true;
+			if (mp4_parse_moof(b->init, b->in, b->in_len, at,
+					   on_sample, &m) != MR_OK) {
+				snprintf(b->why, sizeof(b->why),
+					 "a moof that could not be read");
+				return MSE_DECODE_ERROR;
+			}
+			if (!m.ok) {
+				return MSE_QUOTA;
+			}
+			at = type2 == FOURCC('m', 'd', 'a', 't') ?
+				next + (uint32_t)size2 : next;
+			continue;
+		}
+		if (type != FOURCC('f', 't', 'y', 'p') &&
+		    type != FOURCC('s', 't', 'y', 'p') &&
+		    type != FOURCC('s', 'i', 'd', 'x') &&
+		    type != FOURCC('s', 's', 'i', 'x') &&
+		    type != FOURCC('f', 'r', 'e', 'e') &&
+		    type != FOURCC('s', 'k', 'i', 'p') &&
+		    type != FOURCC('e', 'm', 's', 'g') &&
+		    type != FOURCC('p', 'r', 'f', 't') &&
+		    type != FOURCC('m', 'd', 'a', 't') &&
+		    type != FOURCC('u', 'd', 't', 'a') &&
+		    type != FOURCC('m', 'f', 'r', 'a') &&
+		    type != FOURCC('u', 'u', 'i', 'd')) {
+			snprintf(b->why, sizeof(b->why), "an unknown box");
+			return MSE_DECODE_ERROR;
+		}
+		at += (uint32_t)size;
+	}
+	if (at > 0) {
+		memmove(b->in, b->in + at, b->in_len - at);
+		b->in_len -= at;
+	}
+	return MSE_OK;
+}
+
+enum mse_result mse_append(struct mse_buffer *b, const uint8_t *data,
+			   uint32_t len, int64_t now_us, char *why,
+			   size_t why_len)
+{
+	enum mse_result r;
+
+	b->now_us = now_us;
+	if (b->in_len + (uint64_t)len > MSE_INPUT_MAX) {
+		snprintf(why, why_len, "too much appended at once");
+		return MSE_QUOTA;
+	}
+	/* the prepare append algorithm's eviction, before the bytes go in */
+	evict(b, len);
+	if (buffer_bytes(b) + len > b->quota) {
+		snprintf(why, why_len, "the buffer is full");
+		return MSE_QUOTA;
+	}
+	if (b->in_len + len > b->in_cap) {
+		uint32_t cap = b->in_cap ? b->in_cap : 65536;
+		uint8_t *n;
+
+		while (cap < b->in_len + len) {
+			cap *= 2;
+		}
+		n = realloc(b->in, cap);
+		if (n == NULL) {
+			snprintf(why, why_len, "out of memory");
+			return MSE_QUOTA;
+		}
+		b->in = n;
+		b->in_cap = cap;
+	}
+	memcpy(b->in + b->in_len, data, len);
+	b->in_len += len;
+	b->why[0] = '\0';
+	r = parse_loop(b);
+	if (r != MSE_OK) {
+		snprintf(why, why_len, "%s", b->why[0] ? b->why :
+			 "the buffer is full");
+		if (r == MSE_DECODE_ERROR) {
+			mse_reset_parser(b);
+		}
+	}
+	return r;
+}
+
+void mse_reset_parser(struct mse_buffer *b)
+{
+	int i;
+
+	b->in_len = 0;
+	if (b->sequence) {
+		b->group_start = b->group_end;
+		b->group_start_set = true;
+	}
+	for (i = 0; i < b->n_tracks; i++) {
+		b->tracks[i].last_dts_set = false;
+		b->tracks[i].highest_set = false;
+		b->tracks[i].need_rap = true;
+	}
+}
+
+void mse_remove(struct mse_buffer *b, int64_t start, int64_t end)
+{
+	struct mse_source *s = b->src;
+	int i;
+
+	media_lock(&s->lock);
+	for (i = 0; i < b->n_tracks; i++) {
+		remove_range(&b->tracks[i], start, end);
+		b->tracks[i].need_rap = true;
+	}
+	media_unlock(&s->lock);
+}
+
+void mse_set_offset(struct mse_buffer *b, int64_t offset_us)
+{
+	b->offset = offset_us;
+	/* in sequence mode the next frame is put at the new offset */
+	if (b->sequence) {
+		b->group_start = offset_us;
+		b->group_start_set = true;
+	}
+}
+
+int64_t mse_get_offset(struct mse_buffer *b)
+{
+	return b->offset;
+}
+
+void mse_set_sequence(struct mse_buffer *b, bool sequence)
+{
+	b->sequence = sequence;
+	if (sequence) {
+		/* frames follow on from the last group */
+		b->group_start = b->group_end;
+		b->group_start_set = true;
+	}
+}
+
+void mse_set_window(struct mse_buffer *b, int64_t start, int64_t end)
+{
+	b->win_start = start;
+	b->win_end = end;
+}
+
+bool mse_buffer_initialised(struct mse_buffer *b)
+{
+	return b->first_init;
+}
+
+/* --- ranges ------------------------------------------------------------- */
+
+static int cmp_i64pair(const void *a, const void *b)
+{
+	const int64_t *x = a, *y = b;
+
+	return x[0] < y[0] ? -1 : (x[0] > y[0] ? 1 : 0);
+}
+
+/* a track's ranges, frames meeting within the fudge merged */
+static int track_ranges(const struct mse_track *t, int64_t *out, int max)
+{
+	int64_t *pairs;
+	uint32_t i;
+	int n = 0;
+
+	if (t->n == 0) {
+		return 0;
+	}
+	pairs = malloc((size_t)t->n * 2 * sizeof(int64_t));
+	if (pairs == NULL) {
+		return 0;
+	}
+	for (i = 0; i < t->n; i++) {
+		pairs[2 * i] = t->f[i].pts;
+		pairs[2 * i + 1] = t->f[i].pts + t->f[i].dur;
+	}
+	qsort(pairs, t->n, 2 * sizeof(int64_t), cmp_i64pair);
+	for (i = 0; i < t->n; i++) {
+		int64_t a = pairs[2 * i], e = pairs[2 * i + 1];
+
+		if (n > 0 && a <= out[2 * n - 1] + MSE_FUDGE_US) {
+			if (e > out[2 * n - 1]) {
+				out[2 * n - 1] = e;
+			}
+		} else if (n < max) {
+			out[2 * n] = a;
+			out[2 * n + 1] = e;
+			n++;
+		} else {
+			if (e > out[2 * n - 1]) {
+				out[2 * n - 1] = e;
+			}
+		}
+	}
+	free(pairs);
+	return n;
+}
+
+/* the intersection of two lists of ranges */
+static int intersect(const int64_t *a, int na, const int64_t *b, int nb,
+		     int64_t *out, int max)
+{
+	int i = 0, j = 0, n = 0;
+
+	while (i < na && j < nb && n < max) {
+		int64_t s = a[2 * i] > b[2 * j] ? a[2 * i] : b[2 * j];
+		int64_t e = a[2 * i + 1] < b[2 * j + 1] ? a[2 * i + 1] :
+			b[2 * j + 1];
+
+		if (s < e) {
+			out[2 * n] = s;
+			out[2 * n + 1] = e;
+			n++;
+		}
+		if (a[2 * i + 1] < b[2 * j + 1]) {
+			i++;
+		} else {
+			j++;
+		}
+	}
+	return n;
+}
+
+static int buffer_ranges_locked(struct mse_buffer *b, int64_t *out, int max)
+{
+	int64_t tmp[2 * MSE_RANGES_MAX], acc[2 * MSE_RANGES_MAX];
+	int i, n = -1;
+
+	if (max > MSE_RANGES_MAX) {
+		max = MSE_RANGES_MAX;
+	}
+	for (i = 0; i < b->n_tracks; i++) {
+		int m = track_ranges(&b->tracks[i], tmp, MSE_RANGES_MAX);
+
+		if (n < 0) {
+			memcpy(acc, tmp, sizeof(int64_t) * 2 * m);
+			n = m;
+		} else {
+			int64_t res[2 * MSE_RANGES_MAX];
+
+			n = intersect(acc, n, tmp, m, res, MSE_RANGES_MAX);
+			memcpy(acc, res, sizeof(int64_t) * 2 * n);
+		}
+	}
+	if (n < 0) {
+		n = 0;
+	}
+	if (b->src->ended && n > 0) {
+		/* ended: each track's last range runs to the highest end,
+		 * as the specification has buffered then */
+		int64_t hi = 0;
+
+		for (i = 0; i < b->n_tracks; i++) {
+			if (b->tracks[i].n > 0) {
+				int m = track_ranges(&b->tracks[i], tmp,
+						     MSE_RANGES_MAX);
+
+				if (m > 0 && tmp[2 * m - 1] > hi) {
+					hi = tmp[2 * m - 1];
+				}
+			}
+		}
+		if (hi > acc[2 * n - 1]) {
+			acc[2 * n - 1] = hi;
+		}
+	}
+	if (n > max) {
+		n = max;
+	}
+	memcpy(out, acc, sizeof(int64_t) * 2 * n);
+	return n;
+}
+
+int mse_buffer_ranges(struct mse_buffer *b, int64_t *out, int max)
+{
+	int n;
+
+	media_lock(&b->src->lock);
+	n = buffer_ranges_locked(b, out, max);
+	media_unlock(&b->src->lock);
+	return n;
+}
+
+int mse_source_ranges(struct mse_source *s, int64_t *out, int max)
+{
+	int64_t acc[2 * MSE_RANGES_MAX], tmp[2 * MSE_RANGES_MAX];
+	int i, n = -1;
+
+	if (max > MSE_RANGES_MAX) {
+		max = MSE_RANGES_MAX;
+	}
+	media_lock(&s->lock);
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		int m;
+
+		if (s->bufs[i] == NULL) {
+			continue;
+		}
+		m = buffer_ranges_locked(s->bufs[i], tmp, MSE_RANGES_MAX);
+		if (n < 0) {
+			memcpy(acc, tmp, sizeof(int64_t) * 2 * m);
+			n = m;
+		} else {
+			int64_t res[2 * MSE_RANGES_MAX];
+
+			n = intersect(acc, n, tmp, m, res, MSE_RANGES_MAX);
+			memcpy(acc, res, sizeof(int64_t) * 2 * n);
+		}
+	}
+	media_unlock(&s->lock);
+	if (n < 0) {
+		n = 0;
+	}
+	if (n > max) {
+		n = max;
+	}
+	memcpy(out, acc, sizeof(int64_t) * 2 * n);
+	return n;
+}
+
+int64_t mse_highest_end(struct mse_source *s)
+{
+	int64_t hi = 0;
+	int i, k;
+	uint32_t j;
+
+	media_lock(&s->lock);
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		struct mse_buffer *b = s->bufs[i];
+
+		if (b == NULL) {
+			continue;
+		}
+		for (k = 0; k < b->n_tracks; k++) {
+			struct mse_track *t = &b->tracks[k];
+
+			for (j = 0; j < t->n; j++) {
+				if (t->f[j].pts + t->f[j].dur > hi) {
+					hi = t->f[j].pts + t->f[j].dur;
+				}
+			}
+		}
+	}
+	media_unlock(&s->lock);
+	return hi;
+}
+
+void mse_set_duration(struct mse_source *s, int64_t us)
+{
+	media_lock(&s->lock);
+	s->duration = us;
+	media_unlock(&s->lock);
+}
+
+int64_t mse_duration(struct mse_source *s)
+{
+	int64_t d;
+
+	media_lock(&s->lock);
+	d = s->duration;
+	media_unlock(&s->lock);
+	return d;
+}
+
+void mse_set_ended(struct mse_source *s, bool ended)
+{
+	media_lock(&s->lock);
+	s->ended = ended;
+	media_unlock(&s->lock);
+}
+
+bool mse_ended(struct mse_source *s)
+{
+	bool e;
+
+	media_lock(&s->lock);
+	e = s->ended;
+	media_unlock(&s->lock);
+	return e;
+}
+
+uint32_t mse_bytes(struct mse_source *s)
+{
+	uint32_t n = 0;
+	int i;
+
+	media_lock(&s->lock);
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		if (s->bufs[i] != NULL) {
+			n += buffer_bytes(s->bufs[i]);
+		}
+	}
+	media_unlock(&s->lock);
+	return n;
+}
+
+/* --- the player's side ---------------------------------------------------- */
+
+bool mse_tracks(struct mse_source *s, const struct media_track_info **video,
+		const struct media_track_info **audio)
+{
+	bool ready = true, any = false;
+	int i;
+
+	media_lock(&s->lock);
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		if (s->bufs[i] != NULL) {
+			any = true;
+			ready &= s->bufs[i]->first_init;
+		}
+	}
+	ready &= any;
+	*video = s->video != NULL && s->video->n_cfgs > 0 ?
+		&s->video->cfgs[s->video->cur_cfg].info : NULL;
+	*audio = s->audio != NULL && s->audio->n_cfgs > 0 ?
+		&s->audio->cfgs[s->audio->cur_cfg].info : NULL;
+	if (ready) {
+		/* the configuration the first frame has, if there is one */
+		if (s->video != NULL && s->video->n > 0) {
+			*video = &s->video->cfgs[s->video->f[0].cfg].info;
+		}
+		if (s->audio != NULL && s->audio->n > 0) {
+			*audio = &s->audio->cfgs[s->audio->f[0].cfg].info;
+		}
+	}
+	media_unlock(&s->lock);
+	return ready;
+}
+
+/* the first frame with a decode time after dts */
+static uint32_t after_dts(const struct mse_track *t, int64_t dts)
+{
+	uint32_t lo = 0, hi = t->n;
+
+	while (lo < hi) {
+		uint32_t mid = (lo + hi) / 2;
+
+		if (t->f[mid].dts <= dts) {
+			lo = mid + 1;
+		} else {
+			hi = mid;
+		}
+	}
+	return lo;
+}
+
+/* the random access point to start a seek to t from: the last one at
+ * or before t, or one just after it, as a seek into the very start of
+ * what was appended lands */
+static int64_t seek_index(const struct mse_track *t, int64_t at, uint32_t *idx)
+{
+	uint32_t i;
+	int64_t best = -1;
+
+	for (i = 0; i < t->n; i++) {
+		if (!t->f[i].key) {
+			continue;
+		}
+		if (t->f[i].pts <= at + 1000) {
+			best = i;
+		} else {
+			if (best < 0 && t->f[i].pts - at <= MSE_FUDGE_US * 5) {
+				best = i;
+			}
+			break;
+		}
+	}
+	if (best < 0) {
+		return -1;
+	}
+	/* the frames from it must reach t */
+	{
+		uint32_t j;
+		int64_t reach = 0;
+
+		for (j = (uint32_t)best; j < t->n; j++) {
+			if (j > (uint32_t)best && t->f[j].key &&
+			    t->f[j].pts > at) {
+				break;
+			}
+			if (t->f[j].pts + t->f[j].dur > reach) {
+				reach = t->f[j].pts + t->f[j].dur;
+			}
+		}
+		if (reach < at && !(t->n > 0 && reach >= t->f[t->n - 1].pts)) {
+			return -1;
+		}
+	}
+	*idx = (uint32_t)best;
+	return t->f[best].pts;
+}
+
+int mse_next(struct mse_source *s, enum media_kind kind,
+	     struct mse_cursor *cur, struct media_packet *pkt, uint8_t **buf,
+	     uint32_t *cap, const struct media_track_info **cfg)
+{
+	struct mse_track *t;
+	struct mse_frame *f;
+	uint32_t i;
+
+	media_lock(&s->lock);
+	t = kind == MK_VIDEO ? s->video : s->audio;
+	if (t == NULL) {
+		media_unlock(&s->lock);
+		return MR_END;
+	}
+	if (cur->seeking || !cur->started) {
+		int64_t at = cur->seeking ? cur->seek_us : 0;
+
+		if (!cur->started && !cur->seeking) {
+			/* from the first frame there is */
+			if (t->n == 0) {
+				media_unlock(&s->lock);
+				return s->ended ? MR_END : MR_WAIT;
+			}
+			at = t->f[0].pts;
+		}
+		if (seek_index(t, at, &i) < 0) {
+			int ret = s->ended && (t->n == 0 ||
+					       t->f[t->n - 1].pts < at) ?
+				MR_END : MR_WAIT;
+
+			media_unlock(&s->lock);
+			return ret;
+		}
+		cur->seeking = false;
+		cur->started = true;
+	} else {
+		i = after_dts(t, cur->last_dts);
+	}
+	if (i >= t->n) {
+		bool ended = s->ended;
+
+		media_unlock(&s->lock);
+		return ended ? MR_END : MR_WAIT;
+	}
+	f = &t->f[i];
+	if (f->size + 16 > *cap) {
+		uint8_t *n = realloc(*buf, f->size + 16);
+
+		if (n == NULL) {
+			media_unlock(&s->lock);
+			return MR_ERROR;
+		}
+		*buf = n;
+		*cap = f->size + 16;
+	}
+	memcpy(*buf, f->data, f->size);
+	pkt->pts_us = f->pts;
+	pkt->dts_us = f->dts;
+	pkt->dur_us = f->dur;
+	pkt->size = f->size;
+	pkt->offset = 0;
+	pkt->key = f->key;
+	cur->last_dts = f->dts;
+	*cfg = NULL;
+	if (f->cfg != cur->cfg) {
+		cur->cfg = f->cfg;
+		*cfg = &t->cfgs[f->cfg].info;
+	}
+	media_unlock(&s->lock);
+	return MR_OK;
+}
+
+void mse_seek(struct mse_source *s, struct mse_cursor *cur, int64_t t)
+{
+	media_lock(&s->lock);
+	cur->seeking = true;
+	cur->seek_us = t;
+	media_unlock(&s->lock);
+}
+
+double mse_ahead(struct mse_source *s, int64_t now_us)
+{
+	int64_t r[2 * MSE_RANGES_MAX];
+	int n = mse_source_ranges(s, r, MSE_RANGES_MAX), i;
+	bool ended = mse_ended(s);
+
+	for (i = 0; i < n; i++) {
+		if (r[2 * i] <= now_us + MSE_FUDGE_US && r[2 * i + 1] > now_us) {
+			if (ended && i == n - 1) {
+				return 1e9;
+			}
+			return (double)(r[2 * i + 1] - now_us) / 1e6;
+		}
+	}
+	return ended && (n == 0 || now_us >= r[2 * n - 1] - MSE_FUDGE_US) ?
+		1e9 : 0;
+}
