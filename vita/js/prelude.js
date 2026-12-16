@@ -7570,14 +7570,35 @@ docOverride('documentElement',function(){return docElement(this);});
 docOverride('head',function(){return docChild(this,'HEAD');});
 docOverride('body',function(){
  return docChild(this,'BODY')||docChild(this,'FRAMESET');});
-docOverride('title',function(){
- var t=docChild(this,'HEAD');
- t=t&&t.querySelector?t.querySelector('title'):null;
- return t?String(t.textContent):'';},
- function(v){
-  var h=docChild(this,'HEAD'),t=h&&h.querySelector?h.querySelector('title'):null;
-  if(!t&&h){t=D.createElement('title');h.appendChild(t);}
-  if(t)t.textContent=String(v);});
+/* document.title as the HTML standard has it (VitaSurf): the first HTML
+   title element in the document, its text stripped and collapsed; set,
+   that element's text, made in the head if there is none. The page's own
+   document had libdom's, which kept the string apart from any element,
+   so the window's title never changed: youtube.com sets each page's
+   title so. */
+function titleElement(d){
+ var l=d.getElementsByTagName('title'),i,e,ns;
+ for(i=0;i<l.length;i++){e=l[i];ns=e.namespaceURI;
+  if(ns===null||ns===undefined||ns===HTML_NS)return e;}
+ return null;}
+function titleGet(){
+ var t=titleElement(this);
+ return t?String(t.textContent).replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,''):'';}
+function titleSet(v){
+ v=String(v);
+ var t=titleElement(this);
+ if(!t){var h=docChild(this,'HEAD');if(!h)return;
+  t=this.createElement('title');h.appendChild(t);}
+ t.textContent=v;}
+docOverride('title',titleGet,titleSet);
+(function(){
+ var o=D,dd;
+ while(o&&!(dd=Object.getOwnPropertyDescriptor(o,'title')))o=Object.getPrototypeOf(o);
+ if(o&&o!==P&&dd&&dd.configurable)
+  Object.defineProperty(o,'title',{configurable:true,enumerable:dd.enumerable,
+   get:function(){return titleGet.call(this);},
+   set:function(v){titleSet.call(this,v);}});
+})();
 /* A document delegates the search methods to its element, which is what
    the document's own tree amounts to. */
 ['querySelector','querySelectorAll','getElementsByTagName',
@@ -8936,17 +8957,22 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
       rendered: an empty one */
    if(!t.el.isConnected)rb_=null;
    else if(!r)rb_=box({left:0,top:0,width:0,height:0});
+   var shown=!!r&&t.el.isConnected;
    if(!r){ r={left:0,top:0,width:0,height:0}; }
    var ix=Math.max(r.left,rl),iy=Math.max(r.top,rt);
    var ax=Math.min(r.left+r.width,rr),ay=Math.min(r.top+r.height,rb);
-   var iw=Math.max(0,ax-ix),ih=Math.max(0,ay-iy);
+   /* edge-inclusive, as the specification has it: a target of no
+      height or width that touches the root is in it, its ratio 1
+      (VitaSurf; youtube.com's avatars, empty until they are seen,
+      were never seen) */
+   var hit=shown&&ax>=ix&&ay>=iy;
+   var iw=hit?ax-ix:0,ih=hit?ay-iy:0;
    var area=r.width*r.height;
-   var ratio=area>0?(iw*ih)/area:(iw>0&&ih>0?1:0);
-   var hit=iw>0&&ih>0;
+   var ratio=!hit?0:area>0?(iw*ih)/area:1;
    /* report only when a threshold has actually been crossed, so a
       scroll does not call the page back on every frame */
    var step=0,k;
-   for(k=0;k<o.thresholds.length;k++){
+   if(hit)for(k=0;k<o.thresholds.length;k++){
     if(ratio>=o.thresholds[k])step=k+1;}
    if(!force&&t.step===step&&t.hit===hit)continue;
    t.step=step;t.hit=hit;
