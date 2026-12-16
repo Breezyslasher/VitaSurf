@@ -59,4 +59,10 @@ uint32_t bytestore_bytes(struct bytestore *s);
 
 uint32_t bytestore_budget(struct bytestore *s);
 
+/**
+ * How far ahead of where the player reads the store can hold: its budget
+ * less what it keeps behind and the block being read.
+ */
+uint32_t bytestore_room_ahead(struct bytestore *s);
+
 #endif

@@ -352,10 +352,20 @@ void media_fetch_pump(struct media_fetch *mf, int64_t read_off,
 		      int64_t wanted_off, uint32_t ahead)
 {
 	int64_t size = bytestore_size(mf->store);
+	uint32_t room = bytestore_room_ahead(mf->store);
 	int64_t need;
 
 	if (mf->error != 0) {
 		return;
+	}
+	/* a fetch stops at ahead and a little more: no further than the
+	 * store holds, or what comes evicts what is next to be read, and
+	 * the fetch goes back for it (an audio store of 4 MB, asked 8 MB
+	 * ahead, sent a request every 30 ms) */
+	room = room > MF_NEAR + BYTESTORE_BLOCK ?
+		room - MF_NEAR - BYTESTORE_BLOCK : BYTESTORE_BLOCK;
+	if (ahead > room) {
+		ahead = room;
 	}
 	if (read_off < 0) {
 		read_off = 0;

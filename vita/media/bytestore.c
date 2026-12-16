@@ -101,10 +101,20 @@ void bytestore_fail(struct bytestore *s)
 
 /* let go of one block, the farthest from where the player reads,
  * behind first; false when none may go */
+static uint32_t keep_behind_blocks(const struct bytestore *s)
+{
+	uint32_t behind = KEEP_BEHIND / BYTESTORE_BLOCK;
+
+	return behind < s->budget / 4 ? behind : s->budget / 4;
+}
+
+/* a block ahead goes only when it is farther ahead than the one written,
+ * which needs the room more: the one before it had gone, leaving a hole
+ * the fetch went back for, and that refill took the next block in turn */
 static bool evict_one(struct bytestore *s, uint32_t keep)
 {
 	uint32_t at = (uint32_t)(s->reading / BYTESTORE_BLOCK);
-	uint32_t behind = KEEP_BEHIND / BYTESTORE_BLOCK;
+	uint32_t behind = keep_behind_blocks(s);
 	uint32_t i;
 
 	for (i = 0; i + behind < at && i < s->n_blocks; i++) {
@@ -115,7 +125,7 @@ static bool evict_one(struct bytestore *s, uint32_t keep)
 			return true;
 		}
 	}
-	for (i = s->n_blocks; i > at + 1; i--) {
+	for (i = s->n_blocks; i > at + 1 && i - 1 > keep; i--) {
 		if (s->blocks[i - 1] != NULL && i - 1 != keep) {
 			free(s->blocks[i - 1]);
 			s->blocks[i - 1] = NULL;
@@ -286,4 +296,9 @@ uint32_t bytestore_bytes(struct bytestore *s)
 uint32_t bytestore_budget(struct bytestore *s)
 {
 	return s->budget * BYTESTORE_BLOCK;
+}
+
+uint32_t bytestore_room_ahead(struct bytestore *s)
+{
+	return (s->budget - keep_behind_blocks(s) - 1) * BYTESTORE_BLOCK;
 }

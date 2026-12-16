@@ -4,7 +4,8 @@ r"""Media elements (vita/media, the prelude's HTMLMediaElement, VitaSurf).
     python3 -I tests/media/media-server.py 8790 [DIR]
 
 DIR holds the media served (made with ffmpeg if missing): v.mp4, a 4 s
-320x180 H.264 and AAC video, and a.mp3, a 3 s tone. Then open
+320x180 H.264 and AAC video, a.mp3, a 3 s tone, and long.mp3, 300 s of
+it. Then open
 http://127.0.0.1:8790/ and the pages it links. Each page logs its events
 in order and PASS or FAIL lines, as Chrome gives them, then "media:
 done". The server answers Range requests with 206, as a web server does,
@@ -49,6 +50,11 @@ def make_media():
         subprocess.check_call(ff + [
             '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
             '-t', '3', '-c:a', 'libmp3lame', '-b:a', '128k', a])
+    a = os.path.join(DIR, 'long.mp3')
+    if not os.path.exists(a):
+        subprocess.check_call(ff + [
+            '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
+            '-t', '300', '-c:a', 'libmp3lame', '-b:a', '128k', a])
 
 
 COMMON = r'''<!DOCTYPE html><meta charset="utf-8">
@@ -401,6 +407,22 @@ ms.addEventListener('sourceopen', function () {
 });
 </script>"""
 
+# an audiobook's length: 4.8 MB of MP3, more than an audio element's
+# store holds, so playing it must not evict what is next to be read and
+# go back for it (VitaSurf sent a request every 30 ms so)
+PAGES['/long-audio'] = COMMON + r"""<audio id=a src="/long.mp3" muted></audio>
+<script>
+var a = document.getElementById('a');
+a.play();
+setTimeout(function () {
+  t('it plays', a.currentTime > 4, true);
+  fetch('/long-requests').then(function (r) { return r.text(); }).then(function (n) {
+    t('a few requests for 6 s of it', +n <= 3, true);
+    console.log('media: done');
+  });
+}, 6000);
+</script>"""
+
 PAGES['/blob'] = COMMON + r"""<video id=v muted></video>
 <script>
 var v = document.getElementById('v');
@@ -414,6 +436,9 @@ v.addEventListener('ended', function () {
   console.log('media: done');
 });
 </script>"""
+
+
+LONG_REQUESTS = 0
 
 
 class H(BaseHTTPRequestHandler):
@@ -463,6 +488,17 @@ class H(BaseHTTPRequestHandler):
             self.send_file(os.path.join(DIR, p[1:]), 'video/mp4', True)
         elif p == '/a.mp3':
             self.send_file(os.path.join(DIR, 'a.mp3'), 'audio/mpeg', True)
+        elif p == '/long.mp3':
+            global LONG_REQUESTS
+            LONG_REQUESTS += 1
+            self.send_file(os.path.join(DIR, 'long.mp3'), 'audio/mpeg', True)
+        elif p == '/long-requests':
+            body = str(LONG_REQUESTS).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif p == '/notmedia':
             body = b'<!DOCTYPE html><p>not media'
             self.send_response(200)

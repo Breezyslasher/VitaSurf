@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- Module scripts the parser meets run once the document is parsed
+     (VitaSurf), with the deferred scripts in document order, unless
+     async, readyState "interactive" with a readystatechange first and
+     "complete" with another just before load: a Vite app's entry in the head mounts React on a root in the
+     body. Expected: every line PASS, the order Chrome's. -->
+<html><head><meta charset="utf-8">
+<script>var order = []; function t(label, got, want) { console.log('module-script-defer: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }</script>
+<script type="module" src="module-script-defer.js"></script>
+<script type="module">order.push('inline module, root ' + !!document.getElementById('root') + ', ' + document.readyState);</script>
+<script>order.push('classic in head');</script>
+</head><body><div id="root"></div>
+<script defer src="module-script-defer-classic.js"></script>
+<script>
+order.push('classic in body');
+document.addEventListener('readystatechange', function () {
+  order.push('readystatechange ' + document.readyState);
+});
+document.addEventListener('DOMContentLoaded', function () {
+  order.push('DOMContentLoaded');
+  t('order', order.join(' | '), 'classic in head | classic in body | readystatechange interactive | external module, root true, interactive | inline module, root true, interactive | deferred classic | DOMContentLoaded');
+});
+window.addEventListener('load', function () {
+  t('complete before load', order[order.length - 1], 'readystatechange complete');
+  t('load sees complete', document.readyState, 'complete');
+});
+</script>
+</body></html>

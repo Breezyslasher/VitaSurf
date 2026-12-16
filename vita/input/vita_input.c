@@ -61,6 +61,7 @@
 #include "netsurf/window.h"
 #include "desktop/browser_history.h"
 #include "desktop/browser_private.h"
+#include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
 #include "content/handlers/html/box.h"
 #include "content/handlers/html/box_inspect.h"
@@ -113,6 +114,7 @@ struct target {
 	struct rect r;
 	const void *key;   /**< href or gadget pointer; boxes of one link share it */
 	struct form_control *gadget; /**< set for form controls */
+	struct box *box;   /**< the box, valid until the boxes change */
 };
 
 /** What the open IME dialog is for. */
@@ -232,6 +234,7 @@ static void add_target(struct box *b, const void *key, struct form_control *gadg
 	t->r.y1 = y + h;
 	t->key = key;
 	t->gadget = gadget;
+	t->box = b;
 }
 
 /**
@@ -402,6 +405,115 @@ static void refresh_overlay(void)
 	}
 }
 
+static void set_focus_to(int index, struct hlcache_handle *content);
+
+/** The index of the focused element's first box in a target list
+ * gathered now, or -1 when it has gone. */
+static int focus_index(void)
+{
+	struct hlcache_handle *h;
+	int i;
+
+	if (!focus.valid || !gather_targets(&h) || h != focus.content) {
+		return -1;
+	}
+	for (i = 0; i < ntargets; i++) {
+		if (targets[i].key == focus.key) {
+			return i;
+		}
+	}
+	return -1;
+}
+
+/**
+ * Scroll the boxes around a focused element so that it shows in each,
+ * innermost first, as Chrome scrolls a focused element into view
+ * (VitaSurf): the D-pad moved focus to links scrolled out of a box,
+ * such as the lower items of Audiobookshelf's side rail, and only the
+ * page was scrolled to show them, which could not.
+ */
+static bool reveal_in_boxes(struct box *b)
+{
+	struct box *a;
+	bool moved = false;
+	int ew = b->padding[LEFT] + b->width + b->padding[RIGHT];
+	int eh = b->padding[TOP] + b->height + b->padding[BOTTOM];
+
+	for (a = b->parent; a != NULL; a = a->parent) {
+		int ex, ey, ax, ay, aw, ah, d;
+
+		if (a->scroll_x == NULL && a->scroll_y == NULL) {
+			continue;
+		}
+		box_coords(b, &ex, &ey);
+		box_coords(a, &ax, &ay);
+		aw = a->padding[LEFT] + a->width + a->padding[RIGHT];
+		ah = a->padding[TOP] + a->height + a->padding[BOTTOM];
+		if (a->scroll_y != NULL) {
+			int m = eh + 2 * REVEAL_MARGIN <= ah ? REVEAL_MARGIN : 0;
+
+			d = 0;
+			if (ey < ay + m || eh > ah) {
+				d = ey - ay - m;
+			} else if (ey + eh > ay + ah - m) {
+				d = ey + eh - (ay + ah) + m;
+			}
+			if (d != 0 && scrollbar_scroll(a->scroll_y, d)) {
+				moved = true;
+			}
+		}
+		if (a->scroll_x != NULL) {
+			int m = ew + 2 * REVEAL_MARGIN <= aw ? REVEAL_MARGIN : 0;
+
+			d = 0;
+			if (ex < ax + m || ew > aw) {
+				d = ex - ax - m;
+			} else if (ex + ew > ax + aw - m) {
+				d = ex + ew - (ax + aw) + m;
+			}
+			if (d != 0 && scrollbar_scroll(a->scroll_x, d)) {
+				moved = true;
+			}
+		}
+	}
+	return moved;
+}
+
+/**
+ * The stick scrolls the box around the focused element first, the
+ * innermost that can move that way, as arrow keys scroll the focused
+ * element's box in Chrome (VitaSurf): it scrolled only the box under
+ * the screen's middle, and Audiobookshelf's side rail could be scrolled
+ * by a finger alone.
+ */
+static bool scroll_focus_boxes(int dx, int dy)
+{
+	struct box *a;
+	bool moved = false;
+	int i = focus_index();
+
+	if (i < 0) {
+		return false;
+	}
+	for (a = targets[i].box->parent; a != NULL && (dx != 0 || dy != 0);
+	     a = a->parent) {
+		if (dy != 0 && a->scroll_y != NULL &&
+		    scrollbar_scroll(a->scroll_y, dy)) {
+			dy = 0;
+			moved = true;
+		}
+		if (dx != 0 && a->scroll_x != NULL &&
+		    scrollbar_scroll(a->scroll_x, dx)) {
+			dx = 0;
+			moved = true;
+		}
+	}
+	if (moved && (i = focus_index()) >= 0) {
+		set_focus_to(i, focus.content);
+	}
+	return moved;
+}
+
 /** Scroll so the focused element is on screen with a margin. */
 static void reveal_focus(void)
 {
@@ -409,6 +521,12 @@ static void reveal_focus(void)
 	int nsx, nsy;
 	float scale;
 	struct rect r;
+	int i = focus_index();
+
+	if (i >= 0 && reveal_in_boxes(targets[i].box) &&
+	    (i = focus_index()) >= 0) {
+		set_focus_to(i, focus.content);
+	}
 
 	viewport(&sx, &sy, &vw, &vh);
 	scale = page_scale();
@@ -555,11 +673,12 @@ static void move_focus(enum direction dir)
 	}
 
 	set_focus_to(best, content);
-	/* the page's own focus styles follow the D-pad (VitaSurf) */
+	reveal_focus();
+	/* the page's own focus styles follow the D-pad (VitaSurf), at
+	 * where the element is once a box around it has scrolled */
 	html_focus_at_point(hlcache_handle_get_content(content),
 			    (focus.r.x0 + focus.r.x1) / 2,
 			    (focus.r.y0 + focus.r.y1) / 2);
-	reveal_focus();
 	refresh_overlay();
 }
 
@@ -2915,10 +3034,14 @@ static void tick(void *p)
 		 */
 		if ((kx != 0 || ky != 0) && the_gw->bw != NULL) {
 			nsfb_bbox_t loc;
-			int sx, sy, vw, vh, px, py;
+			int sx, sy, vw, vh, px = 0, py = 0;
 
 			viewport(&sx, &sy, &vw, &vh);
-			if (pointer_mode && nsfb_cursor_loc_get(
+			if (!pointer_mode && focus.valid &&
+			    scroll_focus_boxes(kx, ky)) {
+				kx = ky = 0;
+				refresh_overlay();
+			} else if (pointer_mode && nsfb_cursor_loc_get(
 					fbtk_get_nsfb(the_gw->browser), &loc)) {
 				px = loc.x0 - fbtk_get_absx(the_gw->browser);
 				py = loc.y0 - fbtk_get_absy(the_gw->browser);
@@ -2926,7 +3049,8 @@ static void tick(void *p)
 				px = vw / 2;
 				py = vh / 2;
 			}
-			if (browser_window_scroll_at_point(the_gw->bw,
+			if ((kx != 0 || ky != 0) &&
+			    browser_window_scroll_at_point(the_gw->bw,
 					px + sx, py + sy, kx, ky)) {
 				kx = ky = 0;
 			}

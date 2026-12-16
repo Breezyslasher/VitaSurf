@@ -1,0 +1,308 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 0589114..c494833 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4956,8 +4956,14 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 	 * Apple's footer buttons fill their icons as it loads, and the page
+ 	 * had been built again for each */
+ 	if (rebuild_text_special(e) && !rebuild_is_button(e)) {
++		static char why[160];
++
++		/* which element, for the log (VitaSurf) */
++		rebuild_label(e, where, sizeof(where));
++		snprintf(why, sizeof(why), "content that is more than boxes, "
++				"in %s", where);
+ 		dom_node_unref(e);
+-		restyle_why = "content that is more than boxes";
++		restyle_why = why;
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 	/* an element with no box draws nothing inside it (VitaSurf builds
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 96ae259..ef7bb63 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1796,6 +1796,14 @@ html_begin_conversion_inner(html_content *htmlc)
+ 	/* Conversion begins proper at this point */
+ 	htmlc->conversion_begun = true;
+ 
++	/* the document is interactive before its deferred scripts run, as
++	 * the HTML standard's "the end" has it (VitaSurf) */
++	if (htmlc->jsthread != NULL) {
++		js_fire_event(htmlc->jsthread, "readystatechange",
++			      htmlc->document,
++			      (struct dom_node *) htmlc->document);
++	}
++
+ 	/* complete script execution, including deferred scripts */
+ 	html_script_exec(htmlc, true);
+ 
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index d922d51..6f10c79 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -62,6 +62,14 @@ static void script_loaded(html_content *c, unsigned int i);
+  */
+ static dom_node *running_script = NULL;
+ 
++/** Whether the script being processed is one the parser met, which a
++ * module without async waits for the end of the parse as (VitaSurf);
++ * one a script inserted runs when it is ready. */
++static bool script_from_parser;
++/** script_from_parser, as html_process_script took it for the script
++ * it is processing, read before that script can run another (VitaSurf) */
++static bool this_from_parser;
++
+ 
+ /**
+  * Whether a script element's type is "module" (VitaSurf). The engine is
+@@ -123,6 +131,30 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 			continue;
+ 		}
+ 
++		/* an inline module, deferred to here (VitaSurf) */
++		if (allow_defer && s->type == HTML_SCRIPT_INLINE && s->defer &&
++		    s->data.string != NULL) {
++			script_handler = select_script_handler(
++					CONTENT_JS);
++			s->already_started = true;
++			if (script_handler != NULL) {
++				dom_node *outer = running_script;
++
++				running_script = NULL;
++				vitasurf_js_module_hint = true;
++				script_handler(c->jsthread,
++					(const uint8_t *)
++					dom_string_data(s->data.string),
++					dom_string_byte_length(s->data.string),
++					"?inline script?");
++				vitasurf_js_module_hint = false;
++				running_script = outer;
++				have_run_something = true;
++				s = &(c->scripts[i]);
++			}
++			continue;
++		}
++
+ 		if ((s->type == HTML_SCRIPT_ASYNC) ||
+ 		    (allow_defer && (s->type == HTML_SCRIPT_DEFER))) {
+ 			/* ensure script content is present */
+@@ -1124,6 +1156,14 @@ exec_src_script(html_content *c,
+ 		if (exc != DOM_NO_ERR) {
+ 			return DOM_HUBBUB_OK; /* dom error */
+ 		}
++		/* a module script without async runs once the document is
++		 * parsed, as a deferred one does, whatever its defer, as the
++		 * HTML standard has it (VitaSurf): it had run as soon as it
++		 * came, and a Vite app's entry in the head, which mounts
++		 * React on a <div id="root"> in the body, found no root
++		 * (React's error #299) and showed a blank page */
++		if (this_from_parser && script_type_is_module(mimetype))
++			defer = true;
+ 
+ 		if (defer) {
+ 			/* defered script */
+@@ -1261,6 +1301,21 @@ exec_inline_script(html_content *c, dom_node *node, dom_string *mimetype)
+ 		mimetype = corestring_dom_text_javascript;
+ 	}
+ 
++	/* an inline module without async the parser meets waits for the
++	 * document to be parsed, with the deferred scripts, in order, as
++	 * the HTML standard has it (VitaSurf): it had run at once */
++	if (is_module && this_from_parser && !c->parse_completed &&
++	    node != NULL) {
++		bool async = false;
++
++		if (dom_element_has_attribute(node, corestring_dom_async,
++				&async) == DOM_NO_ERR && !async) {
++			nscript->already_started = false;
++			nscript->defer = true;
++			return DOM_HUBBUB_OK;
++		}
++	}
++
+ 	/* ensure script handler for content type */
+ 	exc = dom_string_intern(mimetype, &lwcmimetype);
+ 	if (exc != DOM_NO_ERR) {
+@@ -1474,6 +1529,11 @@ html_process_script(void *ctx, dom_node *node)
+ 			 "%u was still running", c->script_depth);
+ 	}
+ 
++	/* the parser's script alone: a script it runs inserts one of its
++	 * own through here before the flag is set back */
++	this_from_parser = script_from_parser;
++	script_from_parser = false;
++
+ 	exc = dom_element_get_attribute(node, corestring_dom_src, &src);
+ 	if (exc != DOM_NO_ERR || src == NULL) {
+ 		err = exec_inline_script(c, node, mimetype);
+@@ -1590,7 +1650,9 @@ dom_hubbub_error html_process_script_parser(void *ctx, dom_node *node)
+ 		html_preload_scan(c, true);
+ 		return DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED;
+ 	}
++	script_from_parser = true;
+ 	err = html_process_script(ctx, node);
++	script_from_parser = false;
+ 	if (err == (DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED)) {
+ 		/* a script being fetched: fetch what follows it too */
+ 		c->parser_paused = true;
+diff --git a/content/handlers/html/webfont.c b/content/handlers/html/webfont.c
+index 5826668..8457a52 100644
+--- a/content/handlers/html/webfont.c
++++ b/content/handlers/html/webfont.c
+@@ -314,6 +314,64 @@ static int webfont_src_rank(const css_font_face_src *src, const char *url)
+  * page out at once, and Spotify's eleven faces, which came in one fetch
+  * poll, were eleven passes of 280 ms back to back in build 787's log.
+  */
++/** Whether a style's font-family list names the family (lower case). */
++static bool webfont_style_names(const css_computed_style *style,
++		const char *family)
++{
++	lwc_string **families = NULL;
++
++	css_computed_font_family(style, &families);
++	for (; families != NULL && *families != NULL; families++) {
++		if (strcasecmp(lwc_string_data(*families), family) == 0)
++			return true;
++	}
++	return false;
++}
++
++/**
++ * Text set in the family is measured again, and every box above it
++ * sized again around it (VitaSurf). A text box keeps the width it was
++ * first measured at, so text laid out before its face came kept the
++ * fallback's width: Audiobookshelf's side rail icons, Material Symbols
++ * ligatures, were measured as their names in DejaVu, "view_column" 156
++ * pixels wide in an 80 pixel rail, and the icon drawn at that box's
++ * start was off the rail's left edge.
++ */
++static void webfont_unmeasure_one(struct box *b, const char *family)
++{
++	struct box *p;
++
++	if (b->text == NULL || b->object != NULL || b->style == NULL ||
++			b->width == UNKNOWN_WIDTH ||
++			!webfont_style_names(b->style, family))
++		return;
++	b->width = UNKNOWN_WIDTH;
++	b->max_width = UNKNOWN_MAX_WIDTH;
++	if (b->space != 0)
++		b->space = UNKNOWN_WIDTH;
++	b->flags &= ~MEASURED;
++	for (p = b->parent; p != NULL; p = p->parent)
++		p->max_width = UNKNOWN_MAX_WIDTH;
++}
++
++static void webfont_unmeasure(struct box *root, const char *family)
++{
++	struct box *b = root;
++
++	while (b != NULL) {
++		webfont_unmeasure_one(b, family);
++		if (b->list_marker != NULL)
++			webfont_unmeasure_one(b->list_marker, family);
++		if (b->children != NULL) {
++			b = b->children;
++			continue;
++		}
++		while (b != root && b->next == NULL)
++			b = b->parent;
++		b = b == root ? NULL : b->next;
++	}
++}
++
+ static void webfont_reformat(struct webfont *wf)
+ {
+ 	unsigned i;
+@@ -324,6 +382,8 @@ static void webfont_reformat(struct webfont *wf)
+ 		if (html->base.status != CONTENT_STATUS_READY &&
+ 				html->base.status != CONTENT_STATUS_DONE)
+ 			continue;
++		if (html->layout != NULL)
++			webfont_unmeasure(html->layout, wf->family);
+ 		html_object_schedule_reformat(html);
+ 	}
+ }
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index 1073cc6..68f80f5 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -24,6 +24,10 @@
+ #include <stddef.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <stdbool.h>
++#include <libwapcaplet/libwapcaplet.h>
+ 
+ #include "utils/utf8.h"
+ #include "netsurf/plot_style.h"
+@@ -148,15 +152,43 @@ static int ft_measure(const plot_font_style_t *fstyle, const char *string,
+ }
+ #endif
+ 
++/* The families of the web fonts taken, when MONKEY_WEBFONTS is set
++ * (VitaSurf): text set in one of them is measured half as wide, so a
++ * test can see a face that arrives after its text was laid out change
++ * the text's width, as a real face does. */
++#define MONKEY_FACES 32
++static char *monkey_faces[MONKEY_FACES];
++
++static bool monkey_face_held(const plot_font_style_t *fstyle)
++{
++	int i, j;
++
++	if (fstyle->families == NULL)
++		return false;
++	for (i = 0; fstyle->families[i] != NULL && i < 8; i++) {
++		const char *name = lwc_string_data(fstyle->families[i]);
++
++		for (j = 0; j < MONKEY_FACES; j++) {
++			if (monkey_faces[j] != NULL &&
++					strcasecmp(monkey_faces[j], name) == 0)
++				return true;
++		}
++	}
++	return false;
++}
++
+ static nserror nsfont_width(const plot_font_style_t *fstyle,
+ 			    const char *string, size_t length,
+ 			    int *width)
+ {
+ 	if (ft_ready()) {
+ 		*width = ft_measure(fstyle, string, length, length);
+-		return NSERROR_OK;
++	} else {
++		*width = (fstyle->size * utf8_bounded_length(string, length)) /
++				PLOT_STYLE_SCALE;
+ 	}
+-	*width = (fstyle->size * utf8_bounded_length(string, length)) / PLOT_STYLE_SCALE;
++	if (monkey_face_held(fstyle))
++		*width /= 2;
+ 	return NSERROR_OK;
+ }
+ 
+@@ -321,7 +353,20 @@ static nserror nsfont_aspect(const plot_font_style_t *fstyle, int metric,
+ static nserror nsfont_add_face(const char *family, int weight, bool italic,
+ 			       uint8_t *data, size_t len)
+ {
++	int i;
++
+ 	free(data);
++	for (i = 0; i < MONKEY_FACES; i++) {
++		if (monkey_faces[i] != NULL &&
++				strcasecmp(monkey_faces[i], family) == 0)
++			break;
++	}
++	for (i = i < MONKEY_FACES ? MONKEY_FACES : 0; i < MONKEY_FACES; i++) {
++		if (monkey_faces[i] == NULL) {
++			monkey_faces[i] = strdup(family);
++			break;
++		}
++	}
+ 	fprintf(stdout, "FONT ADD %s %d%s %u\n", family, weight,
+ 		italic ? " italic" : "", (unsigned) len);
+ 	return NSERROR_OK;

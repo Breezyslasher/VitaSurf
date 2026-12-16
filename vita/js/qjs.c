@@ -29518,9 +29518,29 @@ static bool fire_event(jsthread *thread, const char *type,
 			return true;
 		}
 	}
-	if (strcmp(type, "DOMContentLoaded") == 0) {
-		thread->ready_state = "interactive";
+	/* readyState moves with a readystatechange at the document, to
+	 * "interactive" before the deferred scripts run (html.c fires it)
+	 * and to "complete" just before load, as the HTML standard's "the
+	 * end" has it (VitaSurf): it moved with DOMContentLoaded and load
+	 * alone, and no readystatechange was ever sent, so a deferred
+	 * script or module read "loading" */
+	if (strcmp(type, "readystatechange") == 0) {
+		thread->ready_state = thread->ready_state == NULL ||
+				strcmp(thread->ready_state, "loading") == 0 ?
+				"interactive" : "complete";
+	} else if (strcmp(type, "DOMContentLoaded") == 0) {
+		if (thread->ready_state == NULL ||
+		    strcmp(thread->ready_state, "loading") == 0) {
+			thread->ready_state = "interactive";
+		}
 	} else if (strcmp(type, "load") == 0) {
+		if ((thread->ready_state == NULL ||
+		     strcmp(thread->ready_state, "complete") != 0) &&
+		    doc != NULL) {
+			thread->ready_state = "complete";
+			fire_event(thread, "readystatechange", doc,
+				   (struct dom_node *) doc, catch_up);
+		}
 		thread->ready_state = "complete";
 	}
 	if (strcmp(type, "load") == 0 && !catch_up) {
