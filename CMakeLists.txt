@@ -180,8 +180,10 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_WASM_PARTS vita/js/natives-open.js vita/js/wasm.js
         vita/js/natives-close.js)
+    set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
+        vita/js/natives-close.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
-        PRELUDE_WASM)
+        PRELUDE_WASM PRELUDE_WEBAUDIO)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})

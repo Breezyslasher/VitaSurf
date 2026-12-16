@@ -108,8 +108,8 @@
 /* ------------------------------------------------------------------------ */
 /* Heap and thread                                                          */
 
-/* the prelude and its four units */
-#define HEAP_TEMPLATES 5
+/* the prelude and its five units */
+#define HEAP_TEMPLATES 6
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -21139,6 +21139,16 @@ static JSValue win_vita_wa_op(JSContext *ctx, JSValueConst this_val,
 	case 6: /* parameter b of a is a-rate (c) */
 		wa_param_rate(w->c, a, b, c != 0);
 		break;
+	case 7: { /* the sources that ended since last asked */
+		int ended[64], n = wa_ended(w->c, ended, 64), i;
+		JSValue list = JS_NewArray(ctx);
+
+		for (i = 0; i < n; i++) {
+			JS_SetPropertyUint32(ctx, list, (uint32_t)i,
+					     JS_NewInt32(ctx, ended[i]));
+		}
+		return list;
+	}
 	default:
 		break;
 	}
@@ -23140,6 +23150,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_idb_js, sizeof(prelude_idb_js) - 1, NULL, 0 },
 	{ "wasm", "vitasurf:wasm-nosrc", "<prelude-wasm>",
 	  prelude_wasm_js, sizeof(prelude_wasm_js) - 1, NULL, 0 },
+	{ "webaudio", "vitasurf:webaudio-nosrc", "<prelude-webaudio>",
+	  prelude_webaudio_js, sizeof(prelude_webaudio_js) - 1, NULL, 0 },
 };
 
 /*

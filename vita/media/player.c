@@ -124,6 +124,7 @@ struct mplayer {
 	bool running;
 	int64_t base_t, base_now;
 	int64_t now_us;		/* currentTime */
+	bool quiet_seek;	/* a seek of the player's own: no seeked */
 	bool waiting, ended, seeking;
 	bool audio_done;
 	bool want_show;		/* show the next picture even if not due */
@@ -1074,6 +1075,8 @@ void mplayer_volume(struct mplayer *p, double volume, bool muted)
 
 void mplayer_set_sink(struct mplayer *p, mplayer_sink_fn fn, void *ctx)
 {
+	bool again;
+
 	media_lock(&p->lock);
 	p->sink = fn;
 	p->sink_ctx = ctx;
@@ -1081,7 +1084,23 @@ void mplayer_set_sink(struct mplayer *p, mplayer_sink_fn fn, void *ctx)
 		aout_voice_volume(p->voice, (float)p->volume,
 				  fn != NULL || p->muted);
 	}
+	/* the sound already queued in the voice went the other way: it is
+	 * decoded again from where the player is, for where it goes now,
+	 * and the page hears no seek */
+	again = p->voice != NULL && aout_voice_queued(p->voice) > 0 &&
+		!p->seeking && !p->ended;
 	media_unlock(&p->lock);
+	if (again) {
+		int64_t at;
+
+		media_lock(&p->lock);
+		at = p->now_us;
+		media_unlock(&p->lock);
+		mplayer_seek(p, (double)at / 1000000.0);
+		media_lock(&p->lock);
+		p->quiet_seek = true;
+		media_unlock(&p->lock);
+	}
 }
 
 void mplayer_rate(struct mplayer *p, double rate)
@@ -1155,7 +1174,10 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 	if (p->seeking && p->seek_done) {
 		p->seeking = false;
 		p->now_us = p->seek_target;
-		p->events |= MPE_SEEKED;
+		if (!p->quiet_seek) {
+			p->events |= MPE_SEEKED;
+		}
+		p->quiet_seek = false;
 		p->want_show = true;
 		clock_rebase(p);
 	}

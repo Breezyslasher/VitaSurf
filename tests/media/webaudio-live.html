@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<!-- A running AudioContext (VitaSurf): made before any tap it is
+     suspended and resume() waits, as Chrome's autoplay policy has it;
+     after a tap it runs, its time moves with what is heard, a tone of
+     440 Hz at half loudness for 0.5 s plays and its source hears ended,
+     and a ScriptProcessorNode is handed blocks. In the harness, tap the
+     button (WINDOW CLICK at 20,20) and write the mix with
+     VITASURF_AUDIO_WAV: the tone is in it. Expected: every line PASS. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<button id=b style="position:absolute;left:0;top:0;width:100px;height:50px">tap</button>
+<script>
+function t(label, got, want) { console.log('webaudio-live: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var early = new AudioContext(), waited = 'pending';
+t('made before a tap', early.state, 'suspended');
+early.resume().then(function () { waited = 'resolved'; });
+setTimeout(function () { t('resume() before a tap waits', waited, 'pending'); }, 300);
+document.getElementById('b').addEventListener('click', function () {
+  var ac = new AudioContext();
+  t('made after a tap', ac.state, 'running');
+  early.resume().then(function () {
+    t('the early one resumes after a tap', early.state, 'running');
+    early.close();
+  });
+  var o = ac.createOscillator(), g = ac.createGain(), n = 0, ended = false;
+  o.frequency.value = 440; g.gain.value = 0.5;
+  o.connect(g); g.connect(ac.destination);
+  o.onended = function () { ended = true; };
+  var start = ac.currentTime + 0.1;
+  o.start(start); o.stop(start + 0.5);
+  var sp = ac.createScriptProcessor(1024, 1, 1);
+  sp.onaudioprocess = function (e) {
+    n++;
+    var out = e.outputBuffer.getChannelData(0);
+    for (var i = 0; i < out.length; i++) out[i] = 0;
+  };
+  g.connect(sp); sp.connect(ac.destination);
+  var t0 = ac.currentTime, w0 = Date.now();
+  setTimeout(function () {
+    var dt = ac.currentTime - t0, dw = (Date.now() - w0) / 1000;
+    t('its time moves with the clock', Math.abs(dt - dw) < 0.15, true);
+    t('the oscillator ended', ended, true);
+    t('the script processor was handed blocks', n > 20, true);
+    ac.close().then(function () {
+      t('closed', ac.state, 'closed');
+      console.log('webaudio-live: done');
+    });
+  }, 1200);
+});
+</script></body></html>

@@ -2669,6 +2669,11 @@ void wa_node_set(struct wa_ctx *c, int id, int what, double v)
 	case 19:
 		n->normalize = v != 0;
 		break;
+	case 20: /* a script node's output channels, before it runs */
+		if (n->rout == NULL) {
+			n->r_ch_out = (int)v;
+		}
+		break;
 	default:
 		break;
 	}
@@ -2927,12 +2932,15 @@ int wa_script_take(struct wa_ctx *c, int id, float **in, int in_ch,
 		/* rings of eight blocks: what came in, what goes out */
 		n->r_len = frames * 8;
 		n->r_ch_in = in_ch > 0 ? in_ch : 1;
-		n->r_ch_out = n->ch_count > 0 ? n->ch_count : 2;
+		if (n->r_ch_out <= 0) {
+			n->r_ch_out = n->ch_count > 0 ? n->ch_count : 2;
+		}
 		n->block = frames;
 		n->rin = calloc((size_t)n->r_ch_in * n->r_len, sizeof(float));
 		n->rout = calloc((size_t)n->r_ch_out * n->r_len, sizeof(float));
-		/* a block of silence goes out first, the handler's latency */
-		n->out_w = (uint32_t)frames;
+		/* two blocks of silence go out first, the handler's latency:
+		 * the page's thread hands blocks over at its tick */
+		n->out_w = 2u * (uint32_t)frames;
 	}
 	if (n->rin != NULL && n->in_w - n->in_r >= (uint32_t)frames) {
 		for (i = 0; i < frames; i++) {

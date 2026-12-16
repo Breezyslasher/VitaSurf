@@ -36,7 +36,7 @@
  */
 (function(){
 var W=window;
-/* 301 interfaces, parents first */
+/* 330 interfaces, parents first */
 var TABLE=`AbortController|Object|c|0|1|
 EventTarget|Object|c|0|1|
 AbortSignal|EventTarget|i|0|1|
@@ -440,7 +440,36 @@ TrustedTypePolicyFactory|Object|i|0|1|
 Permissions|Object|i|0|1|
 PermissionStatus|EventTarget|i|0|1|
 Clipboard|EventTarget|i|0|1|
-ClipboardItem|Object|r|1|1|`;
+ClipboardItem|Object|r|1|1|
+BaseAudioContext|EventTarget|i|0|1|
+AudioContext|BaseAudioContext|c|0|1|
+OfflineAudioContext|BaseAudioContext|r|1|1|
+AudioNode|EventTarget|i|0|1|
+AudioScheduledSourceNode|AudioNode|i|0|1|
+AudioDestinationNode|AudioNode|i|0|1|
+AudioParam|Object|i|0|1|
+AudioListener|Object|i|0|1|
+AudioBuffer|Object|r|1|1|
+PeriodicWave|Object|r|1|1|
+AudioBufferSourceNode|AudioScheduledSourceNode|r|1|1|
+OscillatorNode|AudioScheduledSourceNode|r|1|1|
+ConstantSourceNode|AudioScheduledSourceNode|r|1|1|
+GainNode|AudioNode|r|1|1|
+DelayNode|AudioNode|r|1|1|
+BiquadFilterNode|AudioNode|r|1|1|
+IIRFilterNode|AudioNode|r|2|1|
+StereoPannerNode|AudioNode|r|1|1|
+PannerNode|AudioNode|r|1|1|
+ChannelSplitterNode|AudioNode|r|1|1|
+ChannelMergerNode|AudioNode|r|1|1|
+AnalyserNode|AudioNode|r|1|1|
+WaveShaperNode|AudioNode|r|1|1|
+DynamicsCompressorNode|AudioNode|r|1|1|
+ConvolverNode|AudioNode|r|1|1|
+ScriptProcessorNode|AudioNode|i|0|1|
+MediaElementAudioSourceNode|AudioNode|r|2|1|
+AudioProcessingEvent|Event|r|2|1|
+OfflineAudioCompletionEvent|Event|r|2|1|`;
 var NODEP=W.Node&&W.Node.prototype;
 var fromPrelude=NV.__vitaFromPrelude||function(){return false;};
 var SHAPE=NV.__vitaShapeInterfaces;

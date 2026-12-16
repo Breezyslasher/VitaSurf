@@ -2350,6 +2350,8 @@ function defineHandlers(obj,types){
  var keys=types.map(function(t){HANDLER_NAMES['on'+t]=true;return 'on'+t;});
  NV.__vitaAccessors(obj,keys,types,handlerGet,handlerSet,5);}
 function defineHandler(obj,type){defineHandlers(obj,[type]);}
+/* for the units: trusted events and event handler attributes */
+NV.__vitaUaEvent=uaEvent;NV.__vitaDefineHandlers=defineHandlers;
 defineHandlers(P,EVENT_HANDLERS);defineHandlers(D,EVENT_HANDLERS);
 defineHandlers(W,EVENT_HANDLERS);
 defineHandlers(W,WINDOW_HANDLERS);defineHandlers(P,WINDOW_HANDLERS);
@@ -7807,6 +7809,12 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  * policy has it. */
 (function(){
  var MS=new WeakMap(),BYID=new Map();
+ /* a MediaElementAudioSourceNode follows its element's player as it is
+    made again (webaudio.js) */
+ var ROUTE=new WeakMap();
+ function routed(el,id){var f=ROUTE.get(el);if(f)try{f(id);}catch(e){}}
+ NV.__vitaMediaRoute=function(el,f){
+  ROUTE.set(el,f);var s=MS.get(el);if(s&&s.id)f(s.id);};
  var attachObjectURL=function(){return false;},detachHook=function(){},
   sourceRanges=function(){return [];};
  var EMPTY=0,IDLE=1,LOADING=2,NO_SOURCE=3;
@@ -7937,7 +7945,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(String(url).indexOf('blob:')===0&&attachObjectURL(el,String(url)))return;
   var id=NV.__vitaMediaOpen(el,url,el.tagName==='VIDEO',pre);
   if(!id){failSource(el,'the resource could not be fetched');return;}
-  s.id=id;BYID.set(id,el);
+  s.id=id;BYID.set(id,el);routed(el,id);
   NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
   if(s.rate!==1)NV.__vitaMediaControl(id,5,s.rate);
   if(!s.paused)NV.__vitaMediaControl(id,1,0);
@@ -8618,7 +8626,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(m.state!=='closed'){fail(el,4,'the MediaSource is already attached');return true;}
   var id=NV.__vitaMseOpen(el,el.tagName==='VIDEO');
   if(!id){fail(el,4,'the MediaSource could not be attached');return true;}
-  s.id=id;s.ms=ms;BYID.set(id,el);
+  s.id=id;s.ms=ms;BYID.set(id,el);routed(el,id);
   m.id=id;m.el=el;m.state='open';m.dur=NaN;
   NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
   if(!s.paused)NV.__vitaMediaControl(id,1,0);
@@ -8645,7 +8653,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
     id=NV.__vitaMediaOpenBytes(el,u.buffer.slice(u.byteOffset,u.byteOffset+u.length),
      el.tagName==='VIDEO');
    if(!id){fail(el,4,'the blob could not be played');return true;}
-   s.id=id;BYID.set(id,el);
+   s.id=id;BYID.set(id,el);routed(el,id);
    NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
    if(!s.paused)NV.__vitaMediaControl(id,1,0);
    return true;}
