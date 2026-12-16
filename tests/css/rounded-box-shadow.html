@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- A box with rounded corners casts a shadow with those corners, grown
+     by its spread, moved by its offset, softened by its blur, and none
+     under the box itself (CSS Backgrounds 3, VitaSurf). NetSurf drew a
+     square shadow under every box, so a pill sat on a dark rectangle. To
+     look at beside Chrome: each shadow follows its box's shape. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; background: #2e2e2e; font: 16px sans-serif; color: #fff; }
+.b { position: absolute; background: #3a3a3a; border: 1px solid #555; }
+#pill { left: 40px; top: 30px; width: 80px; height: 32px; border-radius: 9999px; box-shadow: 2px 8px 6px #111111aa; }
+#card { left: 180px; top: 30px; width: 160px; height: 100px; border-radius: 12px; box-shadow: 0 10px 15px -3px rgba(0,0,0,.6), 0 4px 6px -4px rgba(0,0,0,.6); }
+#circle { left: 400px; top: 30px; width: 80px; height: 80px; border-radius: 50%; box-shadow: 0 0 20px 4px rgba(255,200,0,.7); }
+#ring { left: 540px; top: 30px; width: 60px; height: 60px; border-radius: 50%; box-shadow: 0 0 0 3px #e33; }
+#light { left: 40px; top: 170px; width: 300px; height: 120px; border-radius: 24px; background: #fff; box-shadow: 0 25px 50px -12px rgba(0,0,0,.9); }
+#sq { left: 420px; top: 170px; width: 120px; height: 80px; box-shadow: 4px 4px 8px #000; }
+</style></head><body>
+<div class=b id=pill></div><div class=b id=card></div><div class=b id=circle></div>
+<div class=b id=ring></div><div class=b id=light></div><div class=b id=sq></div>
+</body></html>

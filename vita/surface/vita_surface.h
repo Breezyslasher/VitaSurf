@@ -137,6 +137,12 @@ void vita_surface_take_copy_times(unsigned int *copy_ms,
 void vita_surface_set_focus_rect(const nsfb_bbox_t *rect);
 
 /**
+ * Set where the page's scroll thumb is drawn over the page, in screen
+ * coordinates, or NULL for none (VitaSurf).
+ */
+void vita_surface_set_page_thumb(const nsfb_bbox_t *rect);
+
+/**
  * Move the part of the screen in view by (dx, dy) (VitaSurf). The
  * surface moves its picture by reading the view's part of the screen
  * texture, and of the shadow buffer NetSurf draws into, from an offset:

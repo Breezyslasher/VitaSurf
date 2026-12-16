@@ -105,6 +105,8 @@
 /* Focus rectangle overlay: outline thickness and colour (A8B8G8R8). */
 #define FOCUS_THICKNESS  3
 #define FOCUS_COLOUR     0xFFFF862Eu
+/* light grey at 70%, ABGR as vita2d takes it */
+#define THUMB_COLOUR     0xB3A0A0A0u
 
 #define EVENT_QUEUE_LEN  64
 
@@ -191,6 +193,9 @@ struct vita_surface {
 	/* focus rectangle overlay, screen coordinates, valid when set */
 	bool focus_valid;
 	nsfb_bbox_t focus;
+	/* the page's own scroll thumb, drawn over it (VitaSurf) */
+	bool thumb_valid;
+	nsfb_bbox_t thumb;
 
 	/*
 	 * The scrolling view as a ring (VitaSurf). Scrolling used to copy
@@ -664,6 +669,28 @@ static void draw_focus(const struct vita_surface *vs)
 			      FOCUS_COLOUR);
 }
 
+/**
+ * Draw the page's scroll thumb over its right edge, on the GPU: thin and
+ * half transparent, as a phone browser's, taking none of the page's
+ * width. Drawn at present time, as the focus outline is, so it does not
+ * move with the page held in the texture.
+ */
+static void draw_thumb(const struct vita_surface *vs)
+{
+	float w, h;
+
+	if (!vs->thumb_valid) {
+		return;
+	}
+	w = (float)(vs->thumb.x1 - vs->thumb.x0);
+	h = (float)(vs->thumb.y1 - vs->thumb.y0);
+	if (w <= 0.0f || h <= 0.0f) {
+		return;
+	}
+	vita2d_draw_rectangle((float)vs->thumb.x0, (float)vs->thumb.y0,
+			      w, h, THUMB_COLOUR);
+}
+
 /** Draw the pointer over the page, on the GPU (see cursor_shown). */
 static void draw_cursor(const struct vita_surface *vs)
 {
@@ -977,6 +1004,7 @@ static void draw_page(struct vita_surface *vs)
 		return;
 	}
 	draw_focus(vs);
+	draw_thumb(vs);
 	draw_cursor(vs);
 }
 
@@ -1805,6 +1833,30 @@ void vita_surface_set_focus_rect(const nsfb_bbox_t *rect)
 	} else {
 		vs->focus = *rect;
 		vs->focus_valid = true;
+	}
+	vs->dirty = true;
+	gpu_unlock(vs);
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_set_page_thumb(const nsfb_bbox_t *rect)
+{
+	struct vita_surface *vs;
+	bool valid = rect != NULL;
+
+	if (the_nsfb == NULL || the_nsfb->surface_priv == NULL) {
+		return;
+	}
+	vs = the_nsfb->surface_priv;
+	if (valid == vs->thumb_valid && (!valid ||
+	    (rect->x0 == vs->thumb.x0 && rect->y0 == vs->thumb.y0 &&
+	     rect->x1 == vs->thumb.x1 && rect->y1 == vs->thumb.y1))) {
+		return;
+	}
+	gpu_lock(vs);
+	vs->thumb_valid = valid;
+	if (valid) {
+		vs->thumb = *rect;
 	}
 	vs->dirty = true;
 	gpu_unlock(vs);

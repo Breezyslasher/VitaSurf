@@ -1,0 +1,655 @@
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index bdf7e49..639b8d5 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -99,6 +99,20 @@ static inline bool box_scrollbars_hidden(const struct box *box)
+ 			box->style) == CSS_SCROLLBAR_WIDTH_NONE;
+ }
+ 
++/**
++ * Whether a box's scrollbars lie over its content (VitaSurf), as a phone
++ * browser's do: they take no room in layout and no taps, and are drawn as
++ * a thin thumb at the box's edge. Every box's are, so a page is laid out
++ * at the width its author gave the box; NetSurf's took 16 pixels of it,
++ * which pushed the labels of Audiobookshelf's 80 pixel sidebar off
++ * centre. The box still scrolls by touch, stick and script.
++ */
++static inline bool box_scrollbars_overlay(const struct box *box)
++{
++	(void) box;
++	return true;
++}
++
+ static inline enum css_overflow_e box_overflow_x(const struct box *box)
+ {
+ 	enum css_overflow_e overflow;
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index a45c6b9..c64e0c3 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -365,7 +365,8 @@ box_handle_scrollbars(struct content *c,
+ 			data->box = box;
+ 			data->last_offset = 0;
+ 			res = scrollbar_create(true,
+-					       visible_width - (right && !box_scrollbars_hidden(box) ?
++					       visible_width - (right && !box_scrollbars_hidden(box) &&
++				 !box_scrollbars_overlay(box) ?
+ 				 SCROLLBAR_WIDTH : 0),
+ 					       full_width,
+ 					       visible_width,
+@@ -378,7 +379,8 @@ box_handle_scrollbars(struct content *c,
+ 		} else {
+ 			scrollbar_set_extents(box->scroll_x,
+ 					visible_width -
+-					(right && !box_scrollbars_hidden(box) ?
++					(right && !box_scrollbars_hidden(box) &&
++				 !box_scrollbars_overlay(box) ?
+ 				 SCROLLBAR_WIDTH : 0),
+ 					visible_width, full_width);
+ 		}
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 0058e07..bbdb337 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -831,6 +831,7 @@ get_mouse_action_node(html_content *html,
+ 
+ 				if ((box->scroll_y != NULL) &&
+ 				    !box_scrollbars_hidden(box) &&
++				    !box_scrollbars_overlay(box) &&
+ 				    (x > (padding_right - SCROLLBAR_WIDTH))) {
+ 					/* mouse above vertical box scroll */
+ 
+@@ -841,6 +842,7 @@ get_mouse_action_node(html_content *html,
+ 
+ 				} else if ((box->scroll_x != NULL) &&
+ 					   !box_scrollbars_hidden(box) &&
++				    !box_scrollbars_overlay(box) &&
+ 					   (y > (padding_bottom -
+ 							SCROLLBAR_WIDTH))) {
+ 					/* mouse above horizontal box scroll */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index fc7a965..229c7c7 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1973,7 +1973,8 @@ static void layout_block_add_scrollbar(struct box *box, int which)
+ 
+ 	assert(box->type == BOX_BLOCK && (which == RIGHT || which == BOTTOM));
+ 
+-	if (box->style == NULL || box_scrollbars_hidden(box))
++	if (box->style == NULL || box_scrollbars_hidden(box) ||
++			box_scrollbars_overlay(box))
+ 		return;
+ 
+ 	overflow_x = box_overflow_x(box);
+@@ -2108,14 +2109,16 @@ bool layout_table(
+ 				overflow_x = box_overflow_x(c);
+ 				overflow_y = box_overflow_y(c);
+ 
+-				if (overflow_x == CSS_OVERFLOW_SCROLL ||
++				if ((overflow_x == CSS_OVERFLOW_SCROLL ||
+ 						overflow_x ==
+-						CSS_OVERFLOW_AUTO) {
++						CSS_OVERFLOW_AUTO) &&
++						!box_scrollbars_overlay(c)) {
+ 					c->padding[BOTTOM] += SCROLLBAR_WIDTH;
+ 				}
+-				if (overflow_y == CSS_OVERFLOW_SCROLL ||
++				if ((overflow_y == CSS_OVERFLOW_SCROLL ||
+ 						overflow_y ==
+-						CSS_OVERFLOW_AUTO) {
++						CSS_OVERFLOW_AUTO) &&
++						!box_scrollbars_overlay(c)) {
+ 					c->padding[RIGHT] += SCROLLBAR_WIDTH;
+ 				}
+ 			}
+@@ -2925,11 +2928,13 @@ layout_float_find_dimensions(
+ 	enum css_overflow_e overflow_y = box_overflow_y(box);
+ 	int scrollbar_width_x =
+ 			(overflow_x == CSS_OVERFLOW_SCROLL ||
+-			 overflow_x == CSS_OVERFLOW_AUTO) ?
++			 overflow_x == CSS_OVERFLOW_AUTO) &&
++			!box_scrollbars_overlay(box) ?
+ 			SCROLLBAR_WIDTH : 0;
+ 	int scrollbar_width_y =
+ 			(overflow_y == CSS_OVERFLOW_SCROLL ||
+-			 overflow_y == CSS_OVERFLOW_AUTO) ?
++			 overflow_y == CSS_OVERFLOW_AUTO) &&
++			!box_scrollbars_overlay(box) ?
+ 			SCROLLBAR_WIDTH : 0;
+ 
+ 	layout_find_dimensions(unit_len_ctx, available_width, -1, box, style,
+@@ -6243,8 +6248,12 @@ layout_get_box_bbox(
+ 					unit_len_ctx, len[0], unit[0]));
+ 			oy = FIXTOINT(css_unit_len2device_px(box->style,
+ 					unit_len_ctx, len[1], unit[1]));
+-			reach = FIXTOINT(css_unit_len2device_px(box->style,
+-					unit_len_ctx, len[2], unit[2])) / 2 +
++			/* a blur reaches three of its standard deviations,
++			 * half its radius each, as the shadow is drawn
++			 * (VitaSurf) */
++			reach = (3 * FIXTOINT(css_unit_len2device_px(
++					box->style, unit_len_ctx, len[2],
++					unit[2])) + 1) / 2 + 2 +
+ 				FIXTOINT(css_unit_len2device_px(box->style,
+ 					unit_len_ctx, len[3], unit[3]));
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 20fc695..e5be09e 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -3300,6 +3300,261 @@ static bool html_redraw_inset_shadow(const html_content *html,
+ 				scale, clip, false, ctx);
+ }
+ 
++/*
++ * A shadow under a box with rounded corners (VitaSurf): the box's shape,
++ * its corners grown or shrunk by the spread, moved by the offset and
++ * softened by the blur, as CSS Backgrounds 3 has it, and not painted
++ * under the box itself. Each pixel's alpha comes from its distance to that
++ * shape, through a Gaussian of standard deviation half the blur radius
++ * (a table of erfc), and less the box's own coverage. It is drawn as a
++ * bitmap, kept for the next redraws by everything it is made from. The
++ * rings drawn for a square box gave a pill or a card with rounded corners
++ * a square shadow: Audiobookshelf's round cover size control sat on a
++ * dark rectangle.
++ */
++#define HTML_SHADOW_CACHE 24
++#define HTML_SHADOW_CACHE_BYTES (4 * 1024 * 1024)
++#define HTML_SHADOW_MAX_PIXELS (400 * 1024)
++
++static struct html_shadow_cached {
++	int key[18];
++	struct bitmap *bm;
++	size_t bytes;
++	unsigned int used;
++} html_shadow_cache[HTML_SHADOW_CACHE];
++static size_t html_shadow_cache_bytes;
++static unsigned int html_shadow_cache_clock;
++
++static void html_shadow_cache_free(struct html_shadow_cached *e)
++{
++	if (e->bm != NULL) {
++		guit->bitmap->destroy(e->bm);
++		html_shadow_cache_bytes -= e->bytes;
++	}
++	memset(e, 0, sizeof(*e));
++}
++
++static void html_shadow_cache_drop(void)
++{
++	int i;
++
++	for (i = 0; i < HTML_SHADOW_CACHE; i++)
++		html_shadow_cache_free(&html_shadow_cache[i]);
++}
++
++/** 0.5 erfc(t / sqrt 2) for t from -4 to 4, a Gaussian's tail */
++static float html_shadow_tail[257];
++
++static float html_shadow_cover(float d, float sigma)
++{
++	float t, f;
++	int i;
++
++	if (sigma <= 0.0f) {
++		/* a sharp edge, smoothed over a pixel */
++		f = 0.5f - d;
++		return f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
++	}
++	if (html_shadow_tail[0] == 0.0f) {
++		for (i = 0; i <= 256; i++)
++			html_shadow_tail[i] = 0.5f * erfcf(
++					(-4.0f + i / 32.0f) / 1.41421356f);
++	}
++	t = d / sigma;
++	if (t <= -4.0f)
++		return 1.0f;
++	if (t >= 4.0f)
++		return 0.0f;
++	f = (t + 4.0f) * 32.0f;
++	i = (int) f;
++	f -= i;
++	return html_shadow_tail[i] + (html_shadow_tail[i + 1] -
++			html_shadow_tail[i]) * f;
++}
++
++/**
++ * Signed distance from (px, py) to a rectangle with rounded corners,
++ * negative inside; an elliptical corner is taken as a circle of its
++ * horizontal radius over coordinates squeezed to it.
++ */
++static float html_shadow_distance(float px, float py, float x0, float y0,
++		float x1, float y1, const struct html_corner_radii *r)
++{
++	float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
++	float hw = (x1 - x0) * 0.5f, hh = (y1 - y0) * 0.5f;
++	float dx = px - cx, dy = py - cy, rh, rv, qx, qy, ox, oy, out;
++
++	if (dx < 0) {
++		rh = dy < 0 ? r->tl_h : r->bl_h;
++		rv = dy < 0 ? r->tl_v : r->bl_v;
++	} else {
++		rh = dy < 0 ? r->tr_h : r->br_h;
++		rv = dy < 0 ? r->tr_v : r->br_v;
++	}
++	if (rh > hw) rh = hw;
++	if (rv > hh) rv = hh;
++	if (rh < 0) rh = 0;
++	if (rv < 0) rv = 0;
++	dx = fabsf(dx);
++	dy = fabsf(dy);
++	if (rh > 0 && rv > 0) {
++		/* squeeze the corner's ellipse to a circle of radius rh */
++		float k = rh / rv;
++
++		qx = dx - (hw - rh);
++		qy = (dy - (hh - rv)) * k;
++		ox = qx > 0 ? qx : 0;
++		oy = qy > 0 ? qy : 0;
++		out = sqrtf(ox * ox + oy * oy);
++		if (qx > 0 && qy > 0)
++			return out - rh;
++		/* outside along a side, or inside */
++		qx = dx - hw;
++		qy = dy - hh;
++		return qx > qy ? qx : qy;
++	}
++	qx = dx - hw;
++	qy = dy - hh;
++	ox = qx > 0 ? qx : 0;
++	oy = qy > 0 ? qy : 0;
++	out = sqrtf(ox * ox + oy * oy);
++	return out + (qx > qy ? (qx < 0 ? qx : 0) : (qy < 0 ? qy : 0));
++}
++
++static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
++		const struct html_corner_radii *radii, int ox, int oy,
++		int blur, int spread, css_color colour,
++		const struct redraw_context *ctx)
++{
++	struct html_corner_radii sr = *radii;
++	struct html_shadow_cached *e = NULL, *lru = NULL;
++	int key[18], reach, rx0, ry0, w, h, i, px, py;
++	float sigma = blur / 2.0f;
++	struct bitmap *bm;
++
++#define GROW(v) do { if ((v) > 0) { (v) += spread; \
++		if ((v) < 0) (v) = 0; } } while (0)
++	GROW(sr.tl_h); GROW(sr.tl_v); GROW(sr.tr_h); GROW(sr.tr_v);
++	GROW(sr.br_h); GROW(sr.br_v); GROW(sr.bl_h); GROW(sr.bl_v);
++#undef GROW
++	/* three standard deviations, past which nothing shows */
++	reach = (3 * blur + 1) / 2 + 1;
++	rx0 = bx0 + ox - spread - reach;
++	ry0 = by0 + oy - spread - reach;
++	w = (bx1 - bx0) + 2 * spread + 2 * reach;
++	h = (by1 - by0) + 2 * spread + 2 * reach;
++	if (w <= 0 || h <= 0)
++		return true;
++	if ((long long) w * h > HTML_SHADOW_MAX_PIXELS)
++		return false;
++
++	key[0] = w; key[1] = h; key[2] = bx1 - bx0; key[3] = by1 - by0;
++	key[4] = ox; key[5] = oy; key[6] = blur; key[7] = spread;
++	key[8] = (int) colour;
++	key[9] = radii->tl_h; key[10] = radii->tl_v;
++	key[11] = radii->tr_h; key[12] = radii->tr_v;
++	key[13] = radii->br_h; key[14] = radii->br_v;
++	key[15] = radii->bl_h; key[16] = radii->bl_v;
++	key[17] = 1;
++	for (i = 0; i < HTML_SHADOW_CACHE; i++) {
++		struct html_shadow_cached *c = &html_shadow_cache[i];
++
++		if (c->bm != NULL && memcmp(c->key, key, sizeof(key)) == 0) {
++			e = c;
++			break;
++		}
++		if (lru == NULL || c->bm == NULL ||
++				(lru->bm != NULL && c->used < lru->used))
++			lru = c;
++	}
++	if (e == NULL) {
++		uint8_t *buf;
++		size_t stride;
++		float sx0 = bx0 + ox - spread - rx0;
++		float sy0 = by0 + oy - spread - ry0;
++		float sx1 = bx1 + ox + spread - rx0;
++		float sy1 = by1 + oy + spread - ry0;
++		float kx0 = bx0 - rx0, ky0 = by0 - ry0;
++		float kx1 = bx1 - rx0, ky1 = by1 - ry0;
++		int alpha = colour >> 24;
++
++		bm = guit->bitmap->create(w, h, BITMAP_NONE);
++		if (bm == NULL)
++			return false;
++		buf = guit->bitmap->get_buffer(bm);
++		stride = guit->bitmap->get_rowstride(bm);
++		if (buf == NULL) {
++			guit->bitmap->destroy(bm);
++			return false;
++		}
++		for (py = 0; py < h; py++) {
++			uint8_t *row = buf + py * stride;
++			float fy = py + 0.5f;
++
++			for (px = 0; px < w; px++) {
++				uint8_t *d = row + px * 4;
++				float fx = px + 0.5f, a;
++
++				a = html_shadow_cover(html_shadow_distance(fx,
++						fy, sx0, sy0, sx1, sy1, &sr),
++						sigma);
++				if (a > 0.0f)
++					a *= 1.0f - html_shadow_cover(
++						html_shadow_distance(fx, fy,
++						kx0, ky0, kx1, ky1, radii),
++						0.0f);
++				d[bitmap_layout.r] = (colour >> 16) & 0xff;
++				d[bitmap_layout.g] = (colour >> 8) & 0xff;
++				d[bitmap_layout.b] = colour & 0xff;
++				d[bitmap_layout.a] = (uint8_t)
++						(alpha * a + 0.5f);
++			}
++		}
++		guit->bitmap->set_opaque(bm, false);
++		guit->bitmap->modified(bm);
++		/* kept, if there is room once the least used has gone */
++		if (lru != NULL) {
++			size_t bytes = (size_t) w * h * 4;
++
++			html_shadow_cache_free(lru);
++			while (html_shadow_cache_bytes + bytes >
++					HTML_SHADOW_CACHE_BYTES) {
++				struct html_shadow_cached *o = NULL;
++
++				for (i = 0; i < HTML_SHADOW_CACHE; i++) {
++					struct html_shadow_cached *c =
++							&html_shadow_cache[i];
++
++					if (c->bm != NULL && (o == NULL ||
++							c->used < o->used))
++						o = c;
++				}
++				if (o == NULL)
++					break;
++				html_shadow_cache_free(o);
++			}
++			if (html_shadow_cache_bytes + bytes <=
++					HTML_SHADOW_CACHE_BYTES) {
++				memcpy(lru->key, key, sizeof(key));
++				lru->bm = bm;
++				lru->bytes = bytes;
++				html_shadow_cache_bytes += bytes;
++				e = lru;
++			}
++		}
++		if (e == NULL) {
++			nserror res = ctx->plot->bitmap(ctx, bm, rx0, ry0,
++					w, h, 0, BITMAPF_NONE);
++
++			guit->bitmap->destroy(bm);
++			return res == NSERROR_OK;
++		}
++	}
++	e->used = ++html_shadow_cache_clock;
++	return ctx->plot->bitmap(ctx, e->bm, rx0, ry0, w, h, 0,
++			BITMAPF_NONE) == NSERROR_OK;
++}
++
+ static bool html_redraw_box_shadow_one(const html_content *html,
+ 		struct box *box, int bx0, int by0, int bx1, int by1,
+ 		float scale, bool second, const struct redraw_context *ctx)
+@@ -3358,6 +3613,16 @@ static bool html_redraw_box_shadow_one(const html_content *html,
+ 	 * painted as showed through the avatar's translucent background:
+ 	 * a grey square round the circle.
+ 	 */
++	{
++		struct rect bb = { bx0, by0, bx1, by1 };
++		struct html_corner_radii radii;
++
++		if (html_box_corner_radii(box, &bb, &html->unit_len_ctx,
++				scale, &radii) &&
++		    html_redraw_rounded_shadow(bx0, by0, bx1, by1, &radii,
++				ox, oy, blur, spread, colour, ctx))
++			return true;
++	}
+ 	if (blur == 0 && spread > 0 && ox == 0 && oy == 0) {
+ 		struct rect bb = { bx0, by0, bx1, by1 };
+ 		struct html_corner_radii radii;
+@@ -4031,6 +4296,8 @@ void html_filter_cache_drop(void)
+ 
+ 	for (i = 0; i < HTML_FILTER_CACHE; i++)
+ 		html_filter_cache_free(&html_filter_cache[i]);
++	/* and the shadows drawn for rounded boxes */
++	html_shadow_cache_drop();
+ }
+ 
+ /** Two lanes of a multiplicative hash over a bitmap's pixels. */
+@@ -9223,13 +9490,33 @@ outline_done:
+ 			return false;
+ 		}
+ 
+-		if (box->scroll_x != NULL && !box_scrollbars_hidden(box))
++		if (box_scrollbars_overlay(box) &&
++				!box_scrollbars_hidden(box)) {
++			/* thin thumbs over the content, inside the padding
++			 * box's right and bottom edges (VitaSurf) */
++			int ex = x_parent + box->x + box->padding[LEFT] +
++					box->width + box->padding[RIGHT];
++			int ey = y_parent + box->y + box->padding[TOP] +
++					box->height + box->padding[BOTTOM];
++			int t = SCROLLBAR_OVERLAY_WIDTH +
++					SCROLLBAR_OVERLAY_GAP;
++
++			if (box->scroll_x != NULL)
++				scrollbar_redraw_overlay(box->scroll_x,
++						x_parent + box->x, ey - t,
++						clip, scale, ctx);
++			if (box->scroll_y != NULL)
++				scrollbar_redraw_overlay(box->scroll_y,
++						ex - t, y_parent + box->y,
++						clip, scale, ctx);
++		} else if (box->scroll_x != NULL && !box_scrollbars_hidden(box))
+ 			scrollbar_redraw(box->scroll_x,
+ 					x_parent + box->x,
+ 					y_parent + box->y + box->padding[TOP] +
+ 					box->height + box->padding[BOTTOM] -
+ 					SCROLLBAR_WIDTH, clip, scale, ctx);
+-		if (box->scroll_y != NULL && !box_scrollbars_hidden(box))
++		if (box->scroll_y != NULL && !box_scrollbars_hidden(box) &&
++				!box_scrollbars_overlay(box))
+ 			scrollbar_redraw(box->scroll_y,
+ 					x_parent + box->x + box->padding[LEFT] +
+ 					box->width + box->padding[RIGHT] -
+diff --git a/desktop/scrollbar.c b/desktop/scrollbar.c
+index 6fe910f..19fb0d1 100644
+--- a/desktop/scrollbar.c
++++ b/desktop/scrollbar.c
+@@ -506,6 +506,54 @@ scrollbar_redraw(struct scrollbar *s,
+ }
+ 
+ 
++/*
++ * Exported interface.  Documented in scrollbar.h
++ */
++nserror scrollbar_redraw_overlay(struct scrollbar *s, int x, int y,
++		const struct rect *clip, float scale,
++		const struct redraw_context *ctx)
++{
++	/* light grey at 70%, which shows on light and dark pages alike */
++	plot_style_t style = {
++		.fill_type = PLOT_OP_TYPE_SOLID,
++		.fill_colour = 0x4ca0a0a0,
++	};
++	int len = s->length, excess = s->full_size - s->visible_size;
++	int thumb, pos, w = SCROLLBAR_OVERLAY_WIDTH;
++	struct rect r;
++
++	if (excess <= 0 || len <= 0 || s->full_size <= 0)
++		return NSERROR_OK;
++	thumb = (int)((long long)len * s->visible_size / s->full_size);
++	if (thumb < 16)
++		thumb = len < 16 ? len : 16;
++	pos = (int)((long long)(len - thumb) * s->offset / excess);
++	if (s->horizontal) {
++		r.x0 = x + pos + 2;
++		r.x1 = x + pos + thumb - 2;
++		r.y0 = y;
++		r.y1 = y + w;
++	} else {
++		r.x0 = x;
++		r.x1 = x + w;
++		r.y0 = y + pos + 2;
++		r.y1 = y + pos + thumb - 2;
++	}
++	if (scale != 1.0f) {
++		r.x0 *= scale;
++		r.y0 *= scale;
++		r.x1 *= scale;
++		r.y1 *= scale;
++	}
++	if (r.x1 <= r.x0 || r.y1 <= r.y0 || r.x1 <= clip->x0 ||
++	    r.x0 >= clip->x1 || r.y1 <= clip->y0 || r.y0 >= clip->y1)
++		return NSERROR_OK;
++	if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
++		return NSERROR_INVALID;
++	return ctx->plot->rectangle(ctx, &style, &r);
++}
++
++
+ /*
+  * Exported interface.  Documented in scrollbar.h
+  */
+diff --git a/desktop/scrollbar.h b/desktop/scrollbar.h
+index 7965207..4be71e9 100644
+--- a/desktop/scrollbar.h
++++ b/desktop/scrollbar.h
+@@ -134,6 +134,29 @@ nserror scrollbar_redraw(struct scrollbar *s, int x, int y,
+ 		const struct rect *clip, float scale,
+ 		const struct redraw_context *ctx);
+ 
++/** How thick an overlay scrollbar's thumb is, and its gap from the edge */
++#define SCROLLBAR_OVERLAY_WIDTH 4
++#define SCROLLBAR_OVERLAY_GAP 2
++
++/**
++ * Draw a scrollbar as a phone browser does (VitaSurf): a thin thumb over
++ * the content at the box's edge, with no track or arrows, and nothing
++ * when there is nothing to scroll.
++ *
++ * \param s	the scrollbar
++ * \param x	the X coordinate of the thumb's left edge (vertical) or of
++ *		the scrollbar's start (horizontal)
++ * \param y	the Y coordinate of the scrollbar's start (vertical) or of
++ *		the thumb's top edge (horizontal)
++ * \param clip	the clipping rectangle
++ * \param scale	scale for the redraw
++ * \param ctx	current redraw context
++ * eturn	NSERROR_OK on success otherwise error code
++ */
++nserror scrollbar_redraw_overlay(struct scrollbar *s, int x, int y,
++		const struct rect *clip, float scale,
++		const struct redraw_context *ctx);
++
+ /**
+  * Set the scroll value of the scrollbar.
+  *
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 79198f7..020df47 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -980,6 +980,46 @@ fb_redraw(fbtk_widget_t *widget,
+ 	bwidget->redraw_required = false;
+ }
+ 
++#ifdef __vita__
++/**
++ * The page's scroll thumb (VitaSurf): thin, over the page's right edge,
++ * drawn by the surface at present time, as a phone browser's. The
++ * vertical scrollbar widget took 22 pixels of the page's width.
++ */
++static void fb_page_thumb(fbtk_widget_t *widget,
++		struct browser_widget_s *bwidget, struct browser_window *bw)
++{
++	int cw = 0, ch = 0, h, w, thumb, pos, x, y;
++	nsfb_bbox_t r;
++
++	if (browser_window_get_extents(bw, true, &cw, &ch) != NSERROR_OK) {
++		vita_surface_set_page_thumb(NULL);
++		return;
++	}
++	h = fbtk_get_height(widget);
++	w = fbtk_get_width(widget);
++	if (ch <= h || h <= 0) {
++		vita_surface_set_page_thumb(NULL);
++		return;
++	}
++	thumb = (int)((long long)h * h / ch);
++	if (thumb < 24)
++		thumb = 24;
++	pos = (int)((long long)(h - thumb) * bwidget->scrolly / (ch - h));
++	if (pos < 0)
++		pos = 0;
++	if (pos > h - thumb)
++		pos = h - thumb;
++	x = fbtk_get_absx(widget);
++	y = fbtk_get_absy(widget);
++	r.x0 = x + w - 6;
++	r.x1 = x + w - 2;
++	r.y0 = y + pos + 2;
++	r.y1 = y + pos + thumb - 2;
++	vita_surface_set_page_thumb(&r);
++}
++
++#endif
+ static int
+ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+@@ -996,6 +1036,9 @@ fb_browser_window_redraw(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ 	if (bwidget->pan_required) {
+ 		fb_pan(widget, bwidget, gw->bw);
+ 	}
++#ifdef __vita__
++	fb_page_thumb(widget, bwidget, gw->bw);
++#endif
+ 
+ 	if (bwidget->redraw_required) {
+ 		fb_redraw(widget, bwidget, gw->bw);
+@@ -2493,7 +2536,13 @@ create_browser_widget(struct gui_window *gw, int toolbar_height, int furniture_w
+ 	gw->browser = fbtk_create_user(gw->window,
+ 				       0,
+ 				       toolbar_height,
++#ifdef __vita__
++				       /* the whole width: the page's scroll
++					* thumb lies over it (VitaSurf) */
++				       0,
++#else
+ 				       -furniture_width,
++#endif
+ 				       -furniture_width,
+ 				       browser_widget);
+ 
+@@ -2610,6 +2659,11 @@ create_normal_browser_window(struct gui_window *gw, int furniture_width)
+ 					  fb_scroll_callback,
+ 					  gw);
+ 
++#ifdef __vita__
++	/* drawn as a thin thumb over the page instead (VitaSurf) */
++	fbtk_set_mapping(gw->vscroll, false);
++#endif
++
+ 	/* browser widget */
+ 	create_browser_widget(gw, toolbar_height, nsoption_int(fb_furniture_size));
+ 
+@@ -2652,7 +2706,11 @@ resize_normal_browser_window(struct gui_window *gw, int furniture_width)
+ 			height - toolbar_height - furniture_width);
+ 	resize_browser_widget(gw,
+ 			0, toolbar_height,
++#ifdef __vita__
++			width,
++#else
+ 			width - furniture_width,
++#endif
+ 			height - furniture_width - toolbar_height);
+ }
+ 
