@@ -1,0 +1,741 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 88c10b2..99f70b3 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -52,6 +52,7 @@
+ #include "content/content.h"
+ #include "content/content_protected.h"
+ #include "content/textsearch.h"
++#include "content/hlcache.h"
+ #include "css/utils.h"
+ #include "desktop/selection.h"
+ #include "desktop/print.h"
+@@ -4527,6 +4528,78 @@ static inline unsigned int html_filter_unpremul(unsigned int v,
+ 	return (v * html_filter_unmul[a]) >> 16;
+ }
+ 
++/**
++ * Average a picture down to a smaller size, each pixel the mean of the
++ * source pixels under it (VitaSurf). The columns' spans are worked out
++ * once, and the mean is taken by a reciprocal, as the Cortex-A9 has no
++ * divide instruction: (sum * ((1 << 32) / n + 1)) >> 32 is sum / n
++ * rounded down for every sum of n bytes with n up to 4096, the error
++ * being under 255 * n * n / 2^32 < 1 / n (checked natively over every
++ * such n and sum).
++ */
++static void html_filter_shrink(const uint8_t *src, int sw, int sh,
++		size_t ss, uint8_t *dst, int dw, int dh)
++{
++	int *x0 = malloc(sizeof(int) * 2 * (size_t) dw);
++	int px, py, k;
++
++	if (x0 == NULL) {
++		memset(dst, 0, (size_t) dw * dh * 4);
++		return;
++	}
++	for (px = 0; px < dw; px++) {
++		int a = px * sw / dw;
++		int b = (px + 1) * sw / dw;
++
++		if (b <= a)
++			b = a + 1;
++		x0[2 * px] = a;
++		x0[2 * px + 1] = b;
++	}
++	for (py = 0; py < dh; py++) {
++		int sy0 = py * sh / dh;
++		int sy1 = (py + 1) * sh / dh;
++		uint8_t *o = dst + (size_t) py * dw * 4;
++
++		if (sy1 <= sy0)
++			sy1 = sy0 + 1;
++		for (px = 0; px < dw; px++, o += 4) {
++			int sx0 = x0[2 * px], sx1 = x0[2 * px + 1];
++			uint32_t acc[4] = { 0, 0, 0, 0 };
++			uint32_t n = (uint32_t) (sx1 - sx0) * (sy1 - sy0);
++			uint64_t inv;
++			int sx, sy;
++
++			for (sy = sy0; sy < sy1; sy++) {
++				const uint8_t *q = src + sy * ss + sx0 * 4;
++
++				for (sx = sx0; sx < sx1; sx++, q += 4) {
++					acc[0] += q[0];
++					acc[1] += q[1];
++					acc[2] += q[2];
++					acc[3] += q[3];
++				}
++			}
++			if (n == 1) {
++				for (k = 0; k < 4; k++)
++					o[k] = (uint8_t) acc[k];
++				continue;
++			}
++			if (n > 4096) {
++				for (k = 0; k < 4; k++)
++					o[k] = (uint8_t) (acc[k] / n);
++				continue;
++			}
++			/* floor(2^32 / n) + 1, or for a power of two
++			 * 2^32 / n itself, which is exact */
++			inv = (uint32_t) (0xffffffffu / n) + 1;
++			for (k = 0; k < 4; k++)
++				o[k] = (uint8_t) (((uint64_t) acc[k] * inv) >> 32);
++		}
++	}
++	free(x0);
++}
++
+ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 		struct bitmap *bitmap, int x, int y, int width, int height,
+ 		colour bg, bitmap_flags_t flags)
+@@ -4575,74 +4648,56 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 
+ 		src = guit->bitmap->get_buffer(bitmap);
+ 		ss = guit->bitmap->get_rowstride(bitmap);
+-		if (src != NULL)
+-			html_filter_hash(src, bw, bh, ss, hash);
++		if (src != NULL) {
++			/* a picture the image cache holds does not change,
++			 * and its serial stands for its pixels; anything
++			 * else (a frame, a canvas, a painted raster) is
++			 * hashed (VitaSurf): hashing a 2 megapixel cover at
++			 * every call, as a redraw cut into many rectangles
++			 * makes, was most of Audiobookshelf's 1950 ms
++			 * blurred backdrop on the Vita */
++			uint32_t serial = image_cache_bitmap_serial(bitmap);
++
++			if (serial != 0) {
++				hash[0] = serial;
++				hash[1] = 0x5e71a1u ^ (uint32_t) bw << 16 ^
++						(uint32_t) bh;
++			} else {
++				html_filter_hash(src, bw, bh, ss, hash);
++			}
++		}
+ 
+ 		/* a picture blurred needs no more detail than it is drawn
+ 		 * with: one larger is averaged down to its drawn size first,
+ 		 * so its copy, its margin and its blur are in the pixels it
+ 		 * is shown in (VitaSurf); the margin a blur's tail needs had
+-		 * put a 400 pixel cover past what may be blurred at all */
+-		if (src != NULL && margin > 0 && width > 0 && height > 0 &&
++		 * put a 400 pixel cover past what may be blurred at all.
++		 * What it comes to is worked out first, and the kept copies
++		 * looked through before any of it is done */
++		bool shrink = src != NULL && margin > 0 && width > 0 &&
++				height > 0 &&
+ 				(bw > width + 1 || bh > height + 1) &&
+ 				(long long) width * height <=
+-					HTML_FILTER_BITMAP_MAX) {
+-			int dw = width < bw ? width : bw;
+-			int dh = height < bh ? height : bh;
+-
+-			shrunk = malloc((size_t) dw * dh * 4);
+-			if (shrunk != NULL) {
+-				for (py = 0; py < dh; py++) {
+-					int sy0 = py * bh / dh;
+-					int sy1 = (py + 1) * bh / dh;
+-
+-					if (sy1 <= sy0)
+-						sy1 = sy0 + 1;
+-					for (px = 0; px < dw; px++) {
+-						int sx0 = px * bw / dw;
+-						int sx1 = (px + 1) * bw / dw;
+-						uint32_t acc[4] = { 0, 0, 0, 0 };
+-						int n = 0, sx, sy, k;
+-						uint8_t *o = shrunk +
+-							((size_t) py * dw + px) * 4;
+-
+-						if (sx1 <= sx0)
+-							sx1 = sx0 + 1;
+-						for (sy = sy0; sy < sy1; sy++) {
+-							const uint8_t *q = src +
+-								sy * ss + sx0 * 4;
+-
+-							for (sx = sx0; sx < sx1;
+-									sx++, q += 4) {
+-								for (k = 0; k < 4; k++)
+-									acc[k] += q[k];
+-								n++;
+-							}
+-						}
+-						for (k = 0; k < 4; k++)
+-							o[k] = (uint8_t)
+-								(acc[k] / n);
+-					}
+-				}
+-				src = shrunk;
+-				ss = (size_t) dw * 4;
+-				bw = dw;
+-				bh = dh;
+-				radius = lv->blur;
+-				if (radius < 1)
+-					radius = 1;
+-				if (radius > 128)
+-					radius = 128;
+-				margin = 3 * radius;
+-				cw = bw + 2 * margin;
+-				ch = bh + 2 * margin;
+-			}
+-		}
+-
+-		if (margin > 0 && cw * ch > HTML_FILTER_BITMAP_MAX) {
++					HTML_FILTER_BITMAP_MAX;
++		int sw = bw, sh = bh;	/* the source's own size */
++		int kr = radius, km = margin;
++
++		if (shrink) {
++			bw = width < sw ? width : sw;
++			bh = height < sh ? height : sh;
++			kr = lv->blur;
++			if (kr < 1)
++				kr = 1;
++			if (kr > 128)
++				kr = 128;
++			km = 3 * kr;
++		}
++		cw = bw + 2 * km;
++		ch = bh + 2 * km;
++		if (km > 0 && cw * ch > HTML_FILTER_BITMAP_MAX) {
+ 			/* too big to blur: the colour part still applies */
+-			margin = 0;
+-			radius = 0;
++			km = 0;
++			kr = 0;
+ 			cw = bw;
+ 			ch = bh;
+ 		}
+@@ -4653,7 +4708,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 						&html_filter_cache[i];
+ 
+ 				if (html_filter_cache_match(e, lv, bitmap,
+-						hash, bw, bh, radius, margin,
++						hash, bw, bh, kr, km,
+ 						opaque)) {
+ 					e->used = ++html_filter_cache_clock;
+ 					copy = e->copy;
+@@ -4663,6 +4718,35 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 			}
+ 		}
+ 
++		if (!kept && shrink) {
++			int dw = bw, dh = bh;
++
++			shrunk = malloc((size_t) dw * dh * 4);
++			if (shrunk != NULL) {
++				html_filter_shrink(src, sw, sh, ss, shrunk,
++						dw, dh);
++				src = shrunk;
++				ss = (size_t) dw * 4;
++			} else {
++				/* as it would have been without shrinking */
++				bw = sw;
++				bh = sh;
++				cw = bw + 2 * margin;
++				ch = bh + 2 * margin;
++				if (margin > 0 &&
++				    cw * ch > HTML_FILTER_BITMAP_MAX) {
++					margin = 0;
++					radius = 0;
++					cw = bw;
++					ch = bh;
++				}
++				kr = radius;
++				km = margin;
++			}
++		}
++		radius = kr;
++		margin = km;
++
+ 		if (copy == NULL)
+ 			copy = guit->bitmap->create(cw, ch, BITMAP_NONE);
+ 		if (copy != NULL && !kept) {
+@@ -6189,6 +6273,13 @@ static bool html_composite_object_kept(const struct redraw_context *ctx,
+ 	if (!ctx->interactive || scale != 1.0f || w <= 0 || h <= 0 ||
+ 			need > HTML_CUT_CACHE_BYTES / 2)
+ 		return false;
++	/* a picture not decoded yet is left to the painted way, whose
++	 * redraw hands it to the decode thread and draws it once back:
++	 * asking for its bitmap here decoded it on the page's thread,
++	 * Audiobookshelf's rounded covers 400 to 800 ms each on the Vita
++	 * (VitaSurf) */
++	if (!image_cache_decoded(hlcache_handle_get_content(obj)))
++		return false;
+ 	src = content_get_bitmap(obj);
+ 	url = hlcache_handle_get_url(obj);
+ 	if (src == NULL || url == NULL)
+diff --git a/content/handlers/image/image_cache.c b/content/handlers/image/image_cache.c
+index 27e67ea..2a5158f 100644
+--- a/content/handlers/image/image_cache.c
++++ b/content/handlers/image/image_cache.c
+@@ -86,8 +86,21 @@ struct image_cache_entry_s {
+ 	bool threadsafe; /**< convert may run on the decode thread */
+ 	bool queued;     /**< a decode job for it is outstanding */
+ 	bool decode_failed; /**< the thread's decode came back empty */
++	/** which bitmap this is, never 0 and never given twice, so a
++	 * picture made at a freed one's address is not taken for it */
++	uint32_t serial;
+ };
+ 
++static uint32_t image_cache_serials;
++
++/** Give an entry's new bitmap its serial (VitaSurf). */
++static inline void image_cache_new_serial(struct image_cache_entry_s *centry)
++{
++	if (++image_cache_serials == 0)
++		image_cache_serials = 1;
++	centry->serial = image_cache_serials;
++}
++
+ /**
+  * Current state of the cache.
+  *
+@@ -419,6 +432,35 @@ struct bitmap *image_cache_get_bitmap(const struct content *c)
+ 	return centry->bitmap;
+ }
+ 
++/* exported interface documented in image_cache.h */
++uint32_t image_cache_bitmap_serial(const struct bitmap *bitmap)
++{
++	struct image_cache_entry_s *centry;
++
++	if (image_cache == NULL || bitmap == NULL) {
++		return 0;
++	}
++	for (centry = image_cache->entries; centry != NULL;
++			centry = centry->next) {
++		if (centry->bitmap == bitmap) {
++			return centry->serial;
++		}
++	}
++	return 0;
++}
++
++/* exported interface documented in image_cache.h */
++bool image_cache_decoded(const struct content *c)
++{
++	struct image_cache_entry_s *centry;
++
++	if (image_cache == NULL) {
++		return true;
++	}
++	centry = image_cache__find(c);
++	return centry == NULL || centry->bitmap != NULL;
++}
++
+ /* exported interface documented in image_cache.h */
+ bool image_cache_speculate(struct content *c)
+ {
+@@ -592,6 +634,7 @@ nserror image_cache_add(struct content *content,
+ 			image_cache_stats_bitmap_add(centry, bitmap);
+ 		}
+ 		centry->bitmap = bitmap;
++		image_cache_new_serial(centry);
+ 	} else {
+ 		/* no bitmap, check to see if we should speculatively convert */
+ 		if ((centry->convert != NULL) &&
+@@ -1236,6 +1279,7 @@ static void image_cache_decode(struct image_cache_entry_s *centry)
+ 	unsigned int kpx;
+ 
+ 	centry->bitmap = centry->convert(centry->content);
++	image_cache_new_serial(centry);
+ 	us = vitasurf_clock_us() - t0;
+ 	decode_frame_us += us;
+ 	decode_frame_n++;
+@@ -1578,6 +1622,7 @@ static void image_cache_decoder_collect(void)
+ 		} else if (job->upgrade && centry->bitmap != NULL) {
+ 			image_cache__free_bitmap(centry);
+ 			centry->bitmap = job->result;
++			image_cache_new_serial(centry);
+ 			image_cache_stats_bitmap_add(centry, centry->bitmap);
+ 			decode_stats.upgraded++;
+ 		} else if (centry->bitmap != NULL) {
+@@ -1585,6 +1630,7 @@ static void image_cache_decoder_collect(void)
+ 			guit->bitmap->destroy(job->result);
+ 		} else {
+ 			centry->bitmap = job->result;
++			image_cache_new_serial(centry);
+ 			image_cache_stats_bitmap_add(centry, centry->bitmap);
+ 			image_cache->miss_count++;
+ 			image_cache->miss_size += centry->bitmap_size;
+@@ -1775,6 +1821,15 @@ void *image_cache_get_internal(const struct content *c, void *context)
+ bool image_cache_is_opaque(struct content *c)
+ {
+ 	struct bitmap *bmp;
++	struct image_cache_entry_s *centry = image_cache__find(c);
++
++	/* not decoded yet: taken as not opaque, so the colour under it is
++	 * plotted too, rather than decoding it here on the page's thread,
++	 * past the decode thread and the frame's budget; a background's
++	 * redraw asked this before drawing it (VitaSurf) */
++	if (centry != NULL && centry->bitmap == NULL) {
++		return false;
++	}
+ 	bmp = image_cache_get_bitmap(c);
+ 	if (bmp != NULL) {
+ 		return guit->bitmap->get_opaque(bmp);
+diff --git a/content/handlers/image/image_cache.h b/content/handlers/image/image_cache.h
+index 4025ddd..3a62860 100644
+--- a/content/handlers/image/image_cache.h
++++ b/content/handlers/image/image_cache.h
+@@ -37,6 +37,8 @@
+ #ifndef NETSURF_IMAGE_IMAGE_CACHE_H_
+ #define NETSURF_IMAGE_IMAGE_CACHE_H_
+ 
++#include <stdint.h>
++
+ #include "utils/errors.h"
+ #include "netsurf/content_type.h"
+ 
+@@ -380,6 +382,19 @@ void *image_cache_get_internal(const struct content *c, void *context);
+ 
+ bool image_cache_is_opaque(struct content *c);
+ 
++/**
++ * Whether a content's picture can be had without decoding it: it is
++ * decoded already, or the cache does not hold it (VitaSurf).
++ */
++bool image_cache_decoded(const struct content *c);
++
++/**
++ * A number for a bitmap the cache holds, which stands for its pixels:
++ * the cache's pictures do not change once made, and each new one has a
++ * new number. 0 for a bitmap the cache does not hold (VitaSurf).
++ */
++uint32_t image_cache_bitmap_serial(const struct bitmap *bitmap);
++
+ content_type image_cache_content_type(void);
+ 
+ #endif
+diff --git a/frontends/framebuffer/bitmap.c b/frontends/framebuffer/bitmap.c
+index 52c984b..cf7f093 100644
+--- a/frontends/framebuffer/bitmap.c
++++ b/frontends/framebuffer/bitmap.c
+@@ -124,7 +124,7 @@ static void bitmap_destroy(void *bitmap)
+ 
+ 	assert(bm != NULL);
+ 
+-	framebuffer_scaled_forget(bm);
++	framebuffer_scaled_forget(bm, true);
+ 	nsfb_free(bm);
+ }
+ 
+@@ -135,7 +135,7 @@ static void bitmap_destroy(void *bitmap)
+  * \param  bitmap  a bitmap, as returned by bitmap_create()
+  */
+ static void bitmap_modified(void *bitmap) {
+-	framebuffer_scaled_forget(bitmap);
++	framebuffer_scaled_forget(bitmap, false);
+ }
+ 
+ /**
+@@ -150,7 +150,7 @@ static void bitmap_set_opaque(void *bitmap, bool opaque)
+ 
+ 	assert(bm != NULL);
+ 
+-	framebuffer_scaled_forget(bm);
++	framebuffer_scaled_forget(bm, false);
+ 	if (opaque) {
+ 		nsfb_set_geometry(bm, 0, 0, NSFB_FMT_XBGR8888);
+ 	} else {
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 9d5f7bf..ff64290 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -1034,7 +1034,62 @@ static struct fb_scaled {
+ } fb_scaled[SCALED_SLOTS];
+ static size_t fb_scaled_bytes;
+ static unsigned int fb_scaled_clock;
+-static unsigned int fb_scaled_hits, fb_scaled_made;
++static unsigned int fb_scaled_hits, fb_scaled_made, fb_scaled_parts;
++
++/*
++ * Bitmaps whose scaled copies a change of their pixels has thrown away
++ * twice or more: an animation's frames, a video's pictures (VitaSurf).
++ * A copy of one goes with its next frame, so only what a plot shows of
++ * it is scaled, and nothing kept: nytimes.com redrew a 378x7 strip
++ * across an animated picture every half second in build 964's log,
++ * scaling the whole of it each time, 210 ms a redraw.
++ */
++#define LIVELY_SLOTS 16
++static struct fb_lively {
++	nsfb_t *src;
++	unsigned int drops;
++	unsigned int used;
++} fb_lively[LIVELY_SLOTS];
++static unsigned int fb_lively_clock;
++
++static struct fb_lively *lively_find(nsfb_t *src)
++{
++	int i;
++
++	for (i = 0; i < LIVELY_SLOTS; i++) {
++		if (fb_lively[i].src == src) {
++			return &fb_lively[i];
++		}
++	}
++	return NULL;
++}
++
++/** A change of a bitmap threw a scaled copy of it away. */
++static void lively_note(nsfb_t *src)
++{
++	struct fb_lively *e = lively_find(src);
++	int i;
++
++	if (e == NULL) {
++		e = &fb_lively[0];
++		for (i = 1; i < LIVELY_SLOTS; i++) {
++			if (fb_lively[i].used < e->used) {
++				e = &fb_lively[i];
++			}
++		}
++		e->src = src;
++		e->drops = 0;
++	}
++	e->drops++;
++	e->used = ++fb_lively_clock;
++}
++
++static bool lively(nsfb_t *src)
++{
++	struct fb_lively *e = lively_find(src);
++
++	return e != NULL && e->drops >= 2;
++}
+ 
+ static void scaled_drop(struct fb_scaled *e)
+ {
+@@ -1043,15 +1098,83 @@ static void scaled_drop(struct fb_scaled *e)
+ 	memset(e, 0, sizeof(*e));
+ }
+ 
+-void framebuffer_scaled_forget(nsfb_t *src)
++void framebuffer_scaled_forget(nsfb_t *src, bool going)
+ {
++	bool dropped = false;
+ 	int i;
+ 
+ 	for (i = 0; i < SCALED_SLOTS; i++) {
+ 		if (fb_scaled[i].src == src) {
+ 			scaled_drop(&fb_scaled[i]);
++			dropped = true;
++		}
++	}
++	if (going) {
++		struct fb_lively *e = lively_find(src);
++
++		if (e != NULL) {
++			memset(e, 0, sizeof(*e));
+ 		}
++	} else if (dropped) {
++		lively_note(src);
++	}
++}
++
++/**
++ * Plot what the clip shows of a bitmap scaled smooth to width by height
++ * at x, y, scaling only that (VitaSurf).
++ *
++ * eturn true if it was plotted so; false to plot it another way
++ */
++static bool scaled_part_plot(nsfb_t *bm, int x, int y, int width,
++		int height)
++{
++	nsfb_bbox_t clip, vis;
++	enum nsfb_format_e fmt;
++	int bw, bh, bstride, tstride;
++	uint8_t *bptr, *tptr;
++	nsfb_t *part;
++	bool ok;
++
++	nsfb_get_geometry(bm, &bw, &bh, &fmt);
++	if (bw <= 0 || bh <= 0 ||
++	    (fmt != NSFB_FMT_ABGR8888 && fmt != NSFB_FMT_XBGR8888)) {
++		return false;
++	}
++	nsfb_plot_get_clip(nsfb, &clip);
++	vis.x0 = x > clip.x0 ? x : clip.x0;
++	vis.y0 = y > clip.y0 ? y : clip.y0;
++	vis.x1 = x + width < clip.x1 ? x + width : clip.x1;
++	vis.y1 = y + height < clip.y1 ? y + height : clip.y1;
++	if (vis.x1 <= vis.x0 || vis.y1 <= vis.y0) {
++		return true;
++	}
++	/* most of it shown: scaled whole, as it may be drawn again
++	 * before it changes */
++	if ((long long) (vis.x1 - vis.x0) * (vis.y1 - vis.y0) * 2 >
++			(long long) width * height) {
++		return false;
++	}
++	part = nsfb_new(NSFB_SURFACE_RAM);
++	if (part == NULL) {
++		return false;
+ 	}
++	if (nsfb_set_geometry(part, vis.x1 - vis.x0, vis.y1 - vis.y0,
++			fmt) == -1 || nsfb_init(part) == -1) {
++		nsfb_free(part);
++		return false;
++	}
++	nsfb_get_buffer(bm, &bptr, &bstride);
++	nsfb_get_buffer(part, &tptr, &tstride);
++	ok = scale_smooth_part(bptr, bw, bh, bstride, tptr, width, height,
++			tstride, fmt == NSFB_FMT_ABGR8888, vis.x0 - x,
++			vis.y0 - y, vis.x1 - x, vis.y1 - y);
++	if (ok) {
++		ok = nsfb_plot_copy(part, NULL, nsfb, &vis);
++		fb_scaled_parts++;
++	}
++	nsfb_free(part);
++	return ok;
+ }
+ 
+ static nsfb_t *scaled_copy(nsfb_t *bm, int w, int h, bool smooth)
+@@ -1192,7 +1315,13 @@ framebuffer_plot_bitmap(const struct redraw_context *ctx,
+ 		 * once where the size differs (VitaSurf) */
+ 		nsfb_get_geometry(bm, &bmwidth, &bmheight, &bmformat);
+ 		if (width != bmwidth || height != bmheight) {
+-			nsfb_t *scaled = scaled_copy(bm, width, height,
++			nsfb_t *scaled;
++
++			if ((flags & BITMAPF_PIXELATED) == 0 && lively(bm) &&
++			    scaled_part_plot(bm, x, y, width, height)) {
++				return NSERROR_OK;
++			}
++			scaled = scaled_copy(bm, width, height,
+ 					(flags & BITMAPF_PIXELATED) == 0);
+ 
+ 			if (scaled != NULL) {
+@@ -1652,12 +1781,16 @@ void fb_plot_take_stats(char *buf, size_t len)
+ 		vitasurf_redraw_copies = 0;
+ 		vitasurf_us_redraw_copies = 0;
+ 	}
+-	if (fb_scaled_hits + fb_scaled_made > 0 && at < len) {
++	if (fb_scaled_hits + fb_scaled_made + fb_scaled_parts > 0 &&
++	    at < len) {
+ 		snprintf(buf + at, len - at, "; scaled copies %u reused, %u "
+-			 "made, %u KB held", fb_scaled_hits, fb_scaled_made,
+-			 (unsigned int)(fb_scaled_bytes / 1024));
++			 "made, %u KB held, and %u parts of changing pictures "
++			 "scaled alone", fb_scaled_hits, fb_scaled_made,
++			 (unsigned int)(fb_scaled_bytes / 1024),
++			 fb_scaled_parts);
+ 		fb_scaled_hits = 0;
+ 		fb_scaled_made = 0;
++		fb_scaled_parts = 0;
+ 	}
+ }
+ #endif
+diff --git a/frontends/framebuffer/framebuffer.h b/frontends/framebuffer/framebuffer.h
+index 7659ac5..cabb2e6 100644
+--- a/frontends/framebuffer/framebuffer.h
++++ b/frontends/framebuffer/framebuffer.h
+@@ -45,8 +45,9 @@ nsfb_t *framebuffer_set_surface(nsfb_t *new_nsfb);
+ void framebuffer_limit_clip(const nsfb_bbox_t *limit);
+ #endif
+ 
+-/** Drop the scaled copies made of a bitmap: it changed or is going. */
+-void framebuffer_scaled_forget(nsfb_t *src);
++/** Drop the scaled copies made of a bitmap: it changed, or with going
++ * it is being destroyed. */
++void framebuffer_scaled_forget(nsfb_t *src, bool going);
+ 
+ #ifdef __vita__
+ /**
+diff --git a/frontends/framebuffer/scale_smooth.h b/frontends/framebuffer/scale_smooth.h
+index 68d55df..b6c4cca 100644
+--- a/frontends/framebuffer/scale_smooth.h
++++ b/frontends/framebuffer/scale_smooth.h
+@@ -86,28 +86,39 @@ static inline uint32_t scale_div255(uint32_t x)
+ }
+ 
+ /**
+- * A bitmap drawn smooth at w by h (VitaSurf). With alpha the colours
+- * are averaged by it, so a transparent pixel's colour does not bleed
+- * into the edge of what is next to it.
++ * Part of a bitmap drawn smooth at w by h (VitaSurf): the pixels from
++ * x0, y0 up to x1, y1 of that size, written from dptr on, each pixel as
++ * the whole would have it. With alpha the colours are averaged by it,
++ * so a transparent pixel's colour does not bleed into the edge of what
++ * is next to it.
+  */
+-static bool scale_smooth(const uint8_t *bptr, int bw, int bh, int bstride,
+-		uint8_t *dptr, int w, int h, int dstride, bool alpha)
++static bool scale_smooth_part(const uint8_t *bptr, int bw, int bh,
++		int bstride, uint8_t *dptr, int w, int h, int dstride,
++		bool alpha, int x0, int y0, int x1, int y1)
+ {
+-	struct scale_taps *xt = malloc(sizeof(*xt) * (size_t) w);
++	struct scale_taps *xt;
+ 	struct scale_taps yt;
+ 	int x, y;
+ 
++	if (x0 < 0) x0 = 0;
++	if (y0 < 0) y0 = 0;
++	if (x1 > w) x1 = w;
++	if (y1 > h) y1 = h;
++	if (x1 <= x0 || y1 <= y0)
++		return true;
++	xt = malloc(sizeof(*xt) * (size_t) (x1 - x0));
+ 	if (xt == NULL)
+ 		return false;
+-	for (x = 0; x < w; x++)
+-		scale_axis(&xt[x], x, w, bw);
+-	for (y = 0; y < h; y++) {
++	/* the taps are kept from x0, and the row from dptr */
++	for (x = x0; x < x1; x++)
++		scale_axis(&xt[x - x0], x, w, bw);
++	for (y = y0; y < y1; y++) {
+ 		uint32_t *dp = (uint32_t *)(void *)
+-			(dptr + (size_t) y * (size_t) dstride);
++			(dptr + (size_t) (y - y0) * (size_t) dstride);
+ 
+ 		scale_axis(&yt, y, h, bh);
+-		for (x = 0; x < w; x++) {
+-			const struct scale_taps *t = &xt[x];
++		for (x = x0; x < x1; x++) {
++			const struct scale_taps *t = &xt[x - x0];
+ 			uint32_t sa = 0, sr = 0, sg = 0, sb = 0;
+ 			int j, k;
+ 
+@@ -143,12 +154,12 @@ static bool scale_smooth(const uint8_t *bptr, int bw, int bh, int bstride,
+ 				}
+ 			}
+ 			if (sa == 0) {
+-				dp[x] = 0;
++				dp[x - x0] = 0;
+ 			} else if (sa == 255u << 16) {
+ 				/* an opaque footprint: the weights come
+ 				 * to 65536, so the divide by sa is a shift,
+ 				 * the same rounding */
+-				dp[x] = ((sr + 32768) >> 16) |
++				dp[x - x0] = ((sr + 32768) >> 16) |
+ 					(((sg + 32768) >> 16) << 8) |
+ 					(((sb + 32768) >> 16) << 16) |
+ 					0xff000000u;
+@@ -165,7 +176,7 @@ static bool scale_smooth(const uint8_t *bptr, int bw, int bh, int bstride,
+ 				if (g > 255) g = 255;
+ 				if (b > 255) b = 255;
+ 				if (a > 255) a = 255;
+-				dp[x] = r | (g << 8) | (b << 16) |
++				dp[x - x0] = r | (g << 8) | (b << 16) |
+ 						((alpha ? a : 255u) << 24);
+ 			}
+ 		}
+@@ -174,4 +185,15 @@ static bool scale_smooth(const uint8_t *bptr, int bw, int bh, int bstride,
+ 	return true;
+ }
+ 
++/**
++ * A bitmap drawn smooth at w by h (VitaSurf); see scale_smooth_part().
++ */
++static inline bool scale_smooth(const uint8_t *bptr, int bw, int bh,
++		int bstride, uint8_t *dptr, int w, int h, int dstride,
++		bool alpha)
++{
++	return scale_smooth_part(bptr, bw, bh, bstride, dptr, w, h, dstride,
++			alpha, 0, 0, w, h);
++}
++
+ #endif
