@@ -118,7 +118,9 @@ struct backend_vdec {
 	int pitch;			/* pixels */
 	int show_w, show_h;
 	int length_size;
+	int refs;
 	const uint8_t *config;
+	uint8_t *config_copy;
 	uint32_t config_len;
 	bool sent_config;
 	bool logged;
@@ -208,8 +210,16 @@ struct backend_vdec *backend_vdec_open(const struct media_track_info *info,
 	v->show_h = sps.height;
 	refs = sps.max_ref_frames < 1 ? 1 :
 		(sps.max_ref_frames > 16 ? 16 : sps.max_ref_frames);
+	v->refs = refs;
 	v->length_size = h264_avcc_length_size(info->config, info->config_len);
-	v->config = info->config;
+	v->config_copy = malloc(info->config_len);
+	if (v->config_copy == NULL) {
+		free(v);
+		snprintf(why, why_len, "out of memory");
+		return NULL;
+	}
+	memcpy(v->config_copy, info->config, info->config_len);
+	v->config = v->config_copy;
 	v->config_len = info->config_len;
 	if (!lib_init(v->w, v->h, refs)) {
 		snprintf(why, why_len, "the video decoder would not start");
@@ -312,6 +322,9 @@ int backend_vdec_decode(struct backend_vdec *v, const uint8_t *data,
 	uint32_t n = 0, m;
 	int ret;
 
+	if (v->ctrl.handle == 0) {
+		return -1;
+	}
 	if (key || !v->sent_config) {
 		n = h264_avcc_to_annexb(v->config, v->config_len, es, ES_SIZE);
 		v->sent_config = true;
@@ -345,38 +358,37 @@ int backend_vdec_decode(struct backend_vdec *v, const uint8_t *data,
 
 void backend_vdec_drain(struct backend_vdec *v, vdec_out_fn out, void *ctx)
 {
-	int guard;
-
-	/* the pictures held for reordering, one a call */
-	for (guard = 0; guard < 16; guard++) {
-		SceAvcdecPicture pic;
-		SceAvcdecPicture *list[1];
-		SceAvcdecArrayPicture arr;
-
-		setup_picture(v, &pic, list, &arr);
-		if (sceAvcdecDecodeStop(&v->ctrl, &arr) < 0 ||
-		    arr.numOfOutput == 0) {
-			break;
-		}
-		give_picture(v, &pic, out, ctx);
-	}
+	/* the SDK's headers do not all have sceAvcdecDecodeStop, which
+	 * gives the pictures held for reordering: without it the last
+	 * one or two of a stream with B-frames are not shown */
+	(void)out;
+	(void)ctx;
 	v->sent_config = false;
 }
 
 void backend_vdec_flush(struct backend_vdec *v)
 {
-	int guard;
+	SceAvcdecQueryDecoderInfo q;
+	int ret;
 
-	for (guard = 0; guard < 16; guard++) {
-		SceAvcdecPicture pic;
-		SceAvcdecPicture *list[1];
-		SceAvcdecArrayPicture arr;
-
-		setup_picture(v, &pic, list, &arr);
-		if (sceAvcdecDecodeStop(&v->ctrl, &arr) < 0 ||
-		    arr.numOfOutput == 0) {
-			break;
-		}
+	/* a seek: the decoder is made again in its own memory, which
+	 * drops what it held */
+	if (v->ctrl.handle != 0) {
+		sceAvcdecDeleteDecoder(&v->ctrl);
+		v->ctrl.handle = 0;
+	}
+	memset(&q, 0, sizeof(q));
+	q.horizontal = (uint32_t)v->w;
+	q.vertical = (uint32_t)v->h;
+	q.numOfRefFrames = (uint32_t)v->refs;
+	v->ctrl.frameBuf.pBuf = v->frame_mem.base;
+	v->ctrl.frameBuf.size = v->frame_mem.size;
+	ret = sceAvcdecCreateDecoder(SCE_VIDEODEC_TYPE_HW_AVCDEC, &v->ctrl, &q);
+	if (ret < 0) {
+		vita_log("media: the video decoder would not open again after "
+			 "a seek (0x%08x)", (unsigned int)ret);
+		v->ctrl.handle = 0;
+		avc_open--;
 	}
 	v->sent_config = false;
 }
@@ -393,6 +405,7 @@ void backend_vdec_close(struct backend_vdec *v)
 	block_free(&v->frame_mem);
 	block_free(&v->es);
 	block_free(&v->pic);
+	free(v->config_copy);
 	free(v);
 }
 
