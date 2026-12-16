@@ -100,6 +100,8 @@ struct mplayer {
 
 	/* shared, under the lock */
 	struct aout_voice *voice;
+	mplayer_sink_fn sink;	/* a Web Audio graph its sound goes to */
+	void *sink_ctx;
 	bool audio_base_set;
 	int64_t audio_base_us;
 	int audio_rate;
@@ -363,7 +365,8 @@ static bool open_with(struct mplayer *p, const struct media_track_info **list,
 		p->pcm = malloc((size_t)ADEC_MAX_FRAMES * 4);
 		p->voice = aout_voice_new();
 		if (p->voice != NULL) {
-			aout_voice_volume(p->voice, (float)p->volume, p->muted);
+			aout_voice_volume(p->voice, (float)p->volume,
+					  p->muted || p->sink != NULL);
 			aout_voice_speed(p->voice, p->rate);
 		}
 	}
@@ -511,6 +514,27 @@ static bool work_audio(struct mplayer *p)
 				p->audio_base_set = true;
 			}
 			media_unlock(&p->lock);
+			media_lock(&p->lock);
+			if (p->sink != NULL) {
+				/* the graph hears it, the voice only keeps
+				 * time, muted */
+				int sroom = p->sink(p->sink_ctx, NULL, 0,
+						    p->pcm_rate, p->volume,
+						    p->muted);
+
+				if (sroom < want) {
+					want = sroom;
+				}
+				if (want > 0) {
+					p->sink(p->sink_ctx,
+						p->pcm + 2 * p->pcm_off, want,
+						p->pcm_rate, p->volume, p->muted);
+				}
+			}
+			media_unlock(&p->lock);
+			if (want <= 0) {
+				break;
+			}
 			took = aout_voice_push(p->voice, p->pcm + 2 * p->pcm_off,
 					       want, p->pcm_rate);
 			p->pcm_off += took;
@@ -1042,7 +1066,20 @@ void mplayer_volume(struct mplayer *p, double volume, bool muted)
 	p->volume = volume;
 	p->muted = muted;
 	if (p->voice != NULL) {
-		aout_voice_volume(p->voice, (float)volume, muted);
+		aout_voice_volume(p->voice, (float)volume,
+				  muted || p->sink != NULL);
+	}
+	media_unlock(&p->lock);
+}
+
+void mplayer_set_sink(struct mplayer *p, mplayer_sink_fn fn, void *ctx)
+{
+	media_lock(&p->lock);
+	p->sink = fn;
+	p->sink_ctx = ctx;
+	if (p->voice != NULL) {
+		aout_voice_volume(p->voice, (float)p->volume,
+				  fn != NULL || p->muted);
 	}
 	media_unlock(&p->lock);
 }

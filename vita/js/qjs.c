@@ -70,6 +70,7 @@
 #include "websocket.h"
 #include "player.h"
 #include "mse.h"
+#include "webaudio.h"
 #include "bytestore.h"
 #include "media_fetch.h"
 #include "codec.h"
@@ -446,6 +447,7 @@ struct jsthread {
 	unsigned frozen_timers, frozen_msgs, frozen_xhrs;
 	int next_xhr_id;
 	bool closed;
+	bool activated;		/* the user has activated it, ever */
 	bool dom_dirty;           /**< scripts changed the DOM since the last layout */
 	/** the outermost entry into script came from the scheduler, where no
 	 * NetSurf code holds box pointers, so a geometry read may lay the
@@ -13787,7 +13789,7 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
  */
 static uint64_t user_activation_ms;
 
-static void note_activation(struct dom_event *evt)
+static void note_activation(jsthread *thread, struct dom_event *evt)
 {
 	dom_string *type = NULL;
 
@@ -13799,18 +13801,23 @@ static void note_activation(struct dom_event *evt)
 	    dom_string_isequal(type, corestring_dom_click) ||
 	    dom_string_isequal(type, corestring_dom_touchend)) {
 		user_activation_ms = now_ms();
+		thread->activated = true;
 	}
 	dom_string_unref(type);
 }
 
-/* __vitaUserActive() -> whether the user activated the page in the
- * last five seconds */
+/* __vitaUserActive(sticky) -> whether the user activated the page in the
+ * last five seconds, or with sticky ever (an AudioContext starts
+ * running only so, as Chrome's autoplay policy has it) */
 static JSValue win_vita_user_active(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
 {
 	(void)this_val;
-	(void)argc;
-	(void)argv;
+	if (argc > 0 && JS_ToBool(ctx, argv[0])) {
+		jsthread *thread = JS_GetContextOpaque(ctx);
+
+		return JS_NewBool(ctx, thread != NULL && thread->activated);
+	}
 	return JS_NewBool(ctx, user_activation_ms != 0 &&
 			  now_ms() - user_activation_ms < 5000);
 }
@@ -13821,7 +13828,7 @@ static JSValue native_event(jsthread *thread, struct dom_event *evt)
 	JSValue obj, global, fn, r;
 	unsigned i;
 
-	note_activation(evt);
+	note_activation(thread, evt);
 
 	for (i = 0; i < NATIVE_EVENTS; i++) {
 		if (thread->native_evt[i] == evt) {
@@ -20240,6 +20247,7 @@ struct js_media {
 	int last_ready;
 	double last_buffered;
 	bool loaded_all;
+	struct js_wasink *sink;	/* its sound goes to a Web Audio graph */
 };
 
 static struct js_media *all_media;
@@ -20273,6 +20281,10 @@ static void media_free(struct js_media *m)
 {
 	int i;
 
+	if (m->player != NULL && m->sink != NULL) {
+		mplayer_set_sink(m->player, NULL, NULL);
+	}
+	free(m->sink);
 	mplayer_free(m->player);
 	for (i = 0; i < 4; i++) {
 		mse_buffer_free(m->bufs[i]);
@@ -20702,6 +20714,774 @@ static struct js_media *media_arg(JSContext *ctx, int argc,
 	}
 	return media_by_id(thread, id);
 }
+
+/*
+ * Web Audio (VitaSurf): vita/js/webaudio.js keeps the API's objects and
+ * checks their arguments, and these natives drive vita/media/webaudio.c,
+ * which renders each context's graph on a thread of its own. A tick
+ * every 20 ms while a context runs or a decode is under way tells the
+ * unit which sources ended, feeds its ScriptProcessorNodes and hands
+ * over what decodeAudioData decoded.
+ */
+struct js_wactx {
+	struct js_wactx *next;
+	jsthread *thread;
+	int id;
+	struct wa_ctx *c;
+	bool offline;
+	bool running;
+};
+
+struct js_wadecode {
+	struct js_wadecode *next;
+	jsthread *thread;
+	int id;
+	struct wa_decode_job *job;
+};
+
+/* where a media element's sound goes: a node of a context */
+struct js_wasink {
+	struct wa_ctx *c;
+	int node;
+};
+
+static struct js_wactx *all_wactx;
+static struct js_wadecode *all_wadecode;
+static int wa_next_id;
+static bool wa_tick_sched;
+static unsigned wa_made;
+
+static void wa_tick_cb(void *p);
+
+static void wa_schedule(int ms)
+{
+	if (!wa_tick_sched) {
+		wa_tick_sched = true;
+		guit->misc->schedule(ms, wa_tick_cb, NULL);
+	}
+}
+
+static struct js_wactx *wa_arg(JSContext *ctx, int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct js_wactx *w;
+	int32_t id = 0;
+
+	if (thread == NULL || argc < 1 || JS_ToInt32(ctx, &id, argv[0]) != 0) {
+		return NULL;
+	}
+	for (w = all_wactx; w != NULL; w = w->next) {
+		if (w->id == id && w->thread == thread) {
+			return w;
+		}
+	}
+	return NULL;
+}
+
+static int32_t wa_int(JSContext *ctx, int argc, JSValueConst *argv, int i)
+{
+	int32_t v = 0;
+
+	if (i < argc) {
+		JS_ToInt32(ctx, &v, argv[i]);
+	}
+	return v;
+}
+
+static double wa_num(JSContext *ctx, int argc, JSValueConst *argv, int i)
+{
+	double v = 0;
+
+	if (i < argc) {
+		JS_ToFloat64(ctx, &v, argv[i]);
+	}
+	return v;
+}
+
+/* a typed array's bytes, of the type asked for (-1 any), or NULL */
+static void *wa_view(JSContext *ctx, JSValueConst v, int type, uint32_t *n)
+{
+	size_t off = 0, len = 0, bpe = 0, total = 0;
+	JSValue ab;
+	uint8_t *base;
+	int t = JS_GetTypedArrayType(v);
+
+	if (t < 0 || (type >= 0 && t != type)) {
+		return NULL;
+	}
+	ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &bpe);
+	if (JS_IsException(ab)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return NULL;
+	}
+	base = JS_GetArrayBuffer(ctx, &total, ab);
+	JS_FreeValue(ctx, ab);
+	if (base == NULL || off + len > total || bpe == 0) {
+		return NULL;
+	}
+	*n = (uint32_t)(len / bpe);
+	return base + off;
+}
+
+/* an array of Float32Arrays, at most max */
+static int wa_channels(JSContext *ctx, JSValueConst arr, float **out, int max,
+		       uint32_t *least)
+{
+	int64_t n = 0;
+	int i, got = 0;
+
+	*least = UINT32_MAX;
+	if (JS_GetLength(ctx, arr, &n) != 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return 0;
+	}
+	for (i = 0; i < n && i < max; i++) {
+		JSValue v = JS_GetPropertyUint32(ctx, arr, (uint32_t)i);
+		uint32_t len = 0;
+		float *f = wa_view(ctx, v, JS_TYPED_ARRAY_FLOAT32, &len);
+
+		JS_FreeValue(ctx, v);
+		if (f == NULL) {
+			return 0;
+		}
+		out[got++] = f;
+		if (len < *least) {
+			*least = len;
+		}
+	}
+	if (got == 0) {
+		*least = 0;
+	}
+	return got;
+}
+
+static void wa_free(struct js_wactx *w)
+{
+	struct js_media *m;
+
+	/* a media element routed into it plays out again */
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->sink != NULL && m->sink->c == w->c) {
+			mplayer_set_sink(m->player, NULL, NULL);
+			free(m->sink);
+			m->sink = NULL;
+		}
+	}
+	wa_ctx_free(w->c);
+	free(w);
+}
+
+static void wa_drop_thread(jsthread *thread)
+{
+	struct js_wactx **pp = &all_wactx, *w;
+	struct js_wadecode **dp = &all_wadecode, *d;
+
+	while ((w = *pp) != NULL) {
+		if (w->thread == thread) {
+			*pp = w->next;
+			wa_free(w);
+		} else {
+			pp = &w->next;
+		}
+	}
+	while ((d = *dp) != NULL) {
+		if (d->thread == thread) {
+			*dp = d->next;
+			wa_decode_abandon(d->job);
+			free(d);
+		} else {
+			dp = &d->next;
+		}
+	}
+}
+
+/* the unit's function name, called with args, in a script entry */
+static void wa_call(jsthread *thread, const char *name, int argc,
+		    JSValue *args)
+{
+	JSContext *ctx = thread->ctx;
+	JSValue global, fn, r;
+	int i;
+
+	begin_script(thread, SCRIPT_TIMER);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, name);
+	if (JS_IsFunction(ctx, fn)) {
+		r = JS_Call(ctx, fn, global, argc, (JSValueConst *)args);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+	}
+	for (i = 0; i < argc; i++) {
+		JS_FreeValue(ctx, args[i]);
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
+}
+
+static void wa_tick_cb(void *p)
+{
+	struct js_wactx *w, *wn;
+	struct js_wadecode **dp, *d;
+	bool busy = false;
+
+	(void)p;
+	wa_tick_sched = false;
+	for (w = all_wactx; w != NULL; w = wn) {
+		int ended[64], n, i;
+		jsthread *thread = w->thread;
+
+		wn = w->next;
+		if (w->offline || thread->closed || thread->ctx == NULL ||
+		    thread_frozen(thread, FROZEN_ASK)) {
+			continue;
+		}
+		busy |= w->running;
+		n = wa_ended(w->c, ended, 64);
+		if (n > 0 || w->running) {
+			JSContext *ctx = thread->ctx;
+			JSValue args[3], list = JS_NewArray(ctx);
+
+			for (i = 0; i < n; i++) {
+				JS_SetPropertyUint32(ctx, list, (uint32_t)i,
+						     JS_NewInt32(ctx, ended[i]));
+			}
+			args[0] = JS_NewInt32(ctx, w->id);
+			args[1] = list;
+			args[2] = JS_NewFloat64(ctx, wa_ctx_time(w->c));
+			/* the list may change in the call: wn is looked for
+			 * again */
+			wa_call(thread, "__vitaWaTick", 3, args);
+			for (wn = all_wactx; wn != NULL && wn != w; wn = wn->next) {
+			}
+			wn = wn != NULL ? wn->next : NULL;
+		}
+	}
+	for (dp = &all_wadecode; (d = *dp) != NULL;) {
+		float **out = NULL;
+		uint32_t frames = 0;
+		char why[128] = "";
+		int ch = wa_decode_poll(d->job, &out, &frames, why, sizeof(why));
+		jsthread *thread = d->thread;
+
+		if (ch < 0) {
+			busy = true;
+			dp = &d->next;
+			continue;
+		}
+		*dp = d->next;
+		if (!thread->closed && thread->ctx != NULL) {
+			JSContext *ctx = thread->ctx;
+			JSValue args[3];
+			int i;
+
+			args[0] = JS_NewInt32(ctx, d->id);
+			if (ch > 0) {
+				args[1] = JS_NewArray(ctx);
+				for (i = 0; i < ch; i++) {
+					JS_SetPropertyUint32(ctx, args[1], (uint32_t)i,
+						JS_NewArrayBufferCopy(ctx,
+							(const uint8_t *)out[i],
+							(size_t)frames * sizeof(float)));
+				}
+			} else {
+				args[1] = JS_NULL;
+			}
+			args[2] = JS_NewString(ctx, why);
+			wa_call(thread, "__vitaWaDecoded", 3, args);
+		}
+		if (out != NULL) {
+			int i;
+
+			for (i = 0; i < ch; i++) {
+				free(out[i]);
+			}
+			free(out);
+		}
+		free(d);
+	}
+	if (busy) {
+		wa_schedule(20);
+	}
+}
+
+/* __vitaWaNew(rate, offline, channels, length) -> id, or 0 */
+static JSValue win_vita_wa_new(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct js_wactx *w;
+	bool offline = argc > 1 && JS_ToBool(ctx, argv[1]);
+
+	(void)this_val;
+	if (thread == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	w = calloc(1, sizeof(*w));
+	if (w == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	w->c = wa_ctx_new((float)wa_num(ctx, argc, argv, 0), offline,
+			  wa_int(ctx, argc, argv, 2),
+			  (uint32_t)wa_num(ctx, argc, argv, 3));
+	if (w->c == NULL) {
+		free(w);
+		return JS_NewInt32(ctx, 0);
+	}
+	w->thread = thread;
+	w->id = ++wa_next_id;
+	w->offline = offline;
+	w->next = all_wactx;
+	all_wactx = w;
+	if (wa_made++ == 0 || !offline) {
+		vita_log("webaudio: %s context at %d Hz",
+			 offline ? "an offline" : "a", (int)wa_num(ctx, argc, argv, 0));
+	}
+	return JS_NewInt32(ctx, w->id);
+}
+
+/* __vitaWaClose(id) */
+static JSValue win_vita_wa_close(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv), **pp;
+
+	(void)this_val;
+	if (w != NULL) {
+		for (pp = &all_wactx; *pp != NULL; pp = &(*pp)->next) {
+			if (*pp == w) {
+				*pp = w->next;
+				break;
+			}
+		}
+		wa_free(w);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaRun(id, running) */
+static JSValue win_vita_wa_run(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL && argc > 1) {
+		w->running = JS_ToBool(ctx, argv[1]);
+		wa_ctx_run(w->c, w->running);
+		if (w->running) {
+			wa_schedule(20);
+		}
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaTime(id, what): 0 currentTime, 1 the output's latency */
+static JSValue win_vita_wa_time(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewFloat64(ctx, 0);
+	}
+	return JS_NewFloat64(ctx, wa_int(ctx, argc, argv, 1) == 1 ?
+			     wa_ctx_latency(w->c) : wa_ctx_time(w->c));
+}
+
+/* __vitaWaNode(id, type, inputs, outputs, channels) -> node, or 0 */
+static JSValue win_vita_wa_node(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	return JS_NewInt32(ctx, wa_node_new(w->c,
+		(enum wa_type)wa_int(ctx, argc, argv, 1),
+		wa_int(ctx, argc, argv, 2), wa_int(ctx, argc, argv, 3),
+		wa_int(ctx, argc, argv, 4)));
+}
+
+/* __vitaWaOp(id, what, a, b, c, d, e): the graph's changes, by number */
+static JSValue win_vita_wa_op(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	int32_t a = wa_int(ctx, argc, argv, 2), b = wa_int(ctx, argc, argv, 3);
+	int32_t c = wa_int(ctx, argc, argv, 4), d = wa_int(ctx, argc, argv, 5);
+	int32_t e = wa_int(ctx, argc, argv, 6);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_FALSE;
+	}
+	switch (wa_int(ctx, argc, argv, 1)) {
+	case 1: /* release a */
+		wa_node_release(w->c, a);
+		break;
+	case 2: /* connect a's output b to c's input d */
+		return JS_NewBool(ctx, wa_connect(w->c, a, b, c, d));
+	case 3: /* connect a's output b to c's parameter d */
+		return JS_NewBool(ctx, wa_connect_param(w->c, a, b, c, d));
+	case 4: /* disconnect a's output b from c's input d or parameter e */
+		wa_disconnect(w->c, a, b, c, d, e);
+		break;
+	case 5: /* a's channel count b, mode c, interpretation d */
+		wa_node_channels(w->c, a, b, c, d);
+		break;
+	case 6: /* parameter b of a is a-rate (c) */
+		wa_param_rate(w->c, a, b, c != 0);
+		break;
+	default:
+		break;
+	}
+	return JS_TRUE;
+}
+
+/* __vitaWaParam(id, node, param, default, min, max, arate) */
+static JSValue win_vita_wa_param(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_param_range(w->c, wa_int(ctx, argc, argv, 1),
+			       wa_int(ctx, argc, argv, 2),
+			       (float)wa_num(ctx, argc, argv, 3),
+			       (float)wa_num(ctx, argc, argv, 4),
+			       (float)wa_num(ctx, argc, argv, 5),
+			       argc > 6 && JS_ToBool(ctx, argv[6]));
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaEvent(id, node, param, type, time, value, tau, curve) */
+static JSValue win_vita_wa_event(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	const float *curve = NULL;
+	uint32_t n = 0;
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_UNDEFINED;
+	}
+	if (argc > 7) {
+		curve = wa_view(ctx, argv[7], JS_TYPED_ARRAY_FLOAT32, &n);
+	}
+	wa_param_event(w->c, wa_int(ctx, argc, argv, 1),
+		       wa_int(ctx, argc, argv, 2),
+		       (enum wa_event)wa_int(ctx, argc, argv, 3),
+		       wa_num(ctx, argc, argv, 4),
+		       (float)wa_num(ctx, argc, argv, 5),
+		       wa_num(ctx, argc, argv, 6), curve,
+		       curve != NULL ? (int)n : 0);
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaValue(id, node, param) -> its value now */
+static JSValue win_vita_wa_value(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewFloat64(ctx, 0);
+	}
+	return JS_NewFloat64(ctx, wa_param_value(w->c,
+		wa_int(ctx, argc, argv, 1), wa_int(ctx, argc, argv, 2)));
+}
+
+/* __vitaWaSet(id, node, what, value) */
+static JSValue win_vita_wa_set(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_node_set(w->c, wa_int(ctx, argc, argv, 1),
+			    wa_int(ctx, argc, argv, 2),
+			    wa_num(ctx, argc, argv, 3));
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaData(id, node, what, [Float32Array], length, rate) */
+static JSValue win_vita_wa_data(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	float *chs[WA_MAX_CHANNELS];
+	uint32_t least = 0, len;
+	int n = 0;
+
+	(void)this_val;
+	if (w == NULL || argc < 6) {
+		return JS_UNDEFINED;
+	}
+	if (JS_IsArray(argv[3])) {
+		n = wa_channels(ctx, argv[3], chs, WA_MAX_CHANNELS, &least);
+	}
+	len = (uint32_t)wa_num(ctx, argc, argv, 4);
+	if (n > 0 && len > least) {
+		len = least;
+	}
+	wa_node_data(w->c, wa_int(ctx, argc, argv, 1),
+		     wa_int(ctx, argc, argv, 2), (const float *const *)chs, n,
+		     n > 0 ? len : 0, (float)wa_num(ctx, argc, argv, 5));
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaStart(id, node, when, offset, duration), duration < 0 none;
+ * __vitaWaStop(id, node, when) */
+static JSValue win_vita_wa_start(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_node_start(w->c, wa_int(ctx, argc, argv, 1),
+			      wa_num(ctx, argc, argv, 2),
+			      wa_num(ctx, argc, argv, 3),
+			      wa_num(ctx, argc, argv, 4));
+	}
+	return JS_UNDEFINED;
+}
+
+static JSValue win_vita_wa_stop(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_node_stop(w->c, wa_int(ctx, argc, argv, 1),
+			     wa_num(ctx, argc, argv, 2));
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaRead(id, node, what, array) -> the values written: an
+ * analyser's float or byte time domain or frequency data (0 to 3), or a
+ * compressor's reduction (4, returned) */
+static JSValue win_vita_wa_read(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	int32_t what = wa_int(ctx, argc, argv, 2);
+	uint32_t n = 0;
+	void *buf;
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	if (what == 4) {
+		return JS_NewFloat64(ctx, wa_compressor_reduction(w->c,
+					wa_int(ctx, argc, argv, 1)));
+	}
+	if (argc < 4) {
+		return JS_NewInt32(ctx, 0);
+	}
+	buf = wa_view(ctx, argv[3], (what & 2) ? JS_TYPED_ARRAY_UINT8 :
+		      JS_TYPED_ARRAY_FLOAT32, &n);
+	if (buf == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	return JS_NewInt32(ctx, wa_analyser(w->c, wa_int(ctx, argc, argv, 1),
+		/* 0 float time, 1 float frequency, 2 byte time, 3 byte
+		 * frequency: wa_analyser's 0 time, 1 dB, 2 byte time, 3 bytes */
+		what, buf, (int)n));
+}
+
+/* __vitaWaResponse(id, node, frequencies, magnitudes, phases) */
+static JSValue win_vita_wa_response(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	uint32_t a = 0, b = 0, c = 0;
+	float *f, *m, *p;
+
+	(void)this_val;
+	if (w == NULL || argc < 5) {
+		return JS_UNDEFINED;
+	}
+	f = wa_view(ctx, argv[2], JS_TYPED_ARRAY_FLOAT32, &a);
+	m = wa_view(ctx, argv[3], JS_TYPED_ARRAY_FLOAT32, &b);
+	p = wa_view(ctx, argv[4], JS_TYPED_ARRAY_FLOAT32, &c);
+	if (f != NULL && m != NULL && p != NULL) {
+		uint32_t n = a < b ? a : b;
+
+		n = n < c ? n : c;
+		wa_frequency_response(w->c, wa_int(ctx, argc, argv, 1), f, m, p,
+				      (int)n);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaRender(id, [Float32Array]): an offline context's next frames,
+ * as many as the arrays hold */
+static JSValue win_vita_wa_render(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	float *chs[WA_MAX_CHANNELS];
+	uint32_t least = 0;
+	int n;
+
+	(void)this_val;
+	if (w == NULL || !w->offline || argc < 2) {
+		return JS_FALSE;
+	}
+	n = wa_channels(ctx, argv[1], chs, WA_MAX_CHANNELS, &least);
+	if (n == 0) {
+		return JS_FALSE;
+	}
+	return JS_NewBool(ctx, wa_render_offline(w->c, chs, least));
+}
+
+/* __vitaWaDecode(arraybuffer, rate) -> a job id; NV.__vitaWaDecoded(id,
+ * [ArrayBuffer] or null, why) when it is done */
+static JSValue win_vita_wa_decode(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct js_wadecode *d;
+	size_t len = 0;
+	uint8_t *data;
+
+	(void)this_val;
+	if (thread == NULL || argc < 2) {
+		return JS_NewInt32(ctx, 0);
+	}
+	data = JS_GetArrayBuffer(ctx, &len, argv[0]);
+	if (data == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_NewInt32(ctx, 0);
+	}
+	d = calloc(1, sizeof(*d));
+	if (d == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	d->job = wa_decode_start(data, (uint32_t)len,
+				 (float)wa_num(ctx, argc, argv, 1));
+	if (d->job == NULL) {
+		free(d);
+		return JS_NewInt32(ctx, 0);
+	}
+	d->thread = thread;
+	d->id = ++wa_next_id;
+	d->next = all_wadecode;
+	all_wadecode = d;
+	wa_schedule(0);
+	return JS_NewInt32(ctx, d->id);
+}
+
+/* __vitaWaScript(id, node, what, [Float32Array]): 1 takes a block of
+ * what came in, if one has (true), 2 gives a block to go out */
+static JSValue win_vita_wa_script(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	float *chs[WA_MAX_CHANNELS];
+	uint32_t least = 0;
+	int n;
+
+	(void)this_val;
+	if (w == NULL || argc < 4) {
+		return JS_FALSE;
+	}
+	n = wa_channels(ctx, argv[3], chs, WA_MAX_CHANNELS, &least);
+	if (n == 0 || least == 0) {
+		return JS_FALSE;
+	}
+	if (wa_int(ctx, argc, argv, 2) == 1) {
+		return JS_NewBool(ctx, wa_script_take(w->c,
+			wa_int(ctx, argc, argv, 1), chs, n, (int)least) > 0);
+	}
+	wa_script_give(w->c, wa_int(ctx, argc, argv, 1),
+		       (const float *const *)chs, n, (int)least);
+	return JS_TRUE;
+}
+
+static int wa_sink(void *p, const int16_t *pcm, int frames, int rate,
+		   double volume, bool muted)
+{
+	struct js_wasink *s = p;
+
+	if (pcm == NULL) {
+		return wa_media_room(s->c, s->node, rate);
+	}
+	wa_media_push(s->c, s->node, pcm, frames, rate,
+		      muted ? 0.0f : (float)volume);
+	return frames;
+}
+
+/* __vitaWaMedia(id, node, mediaId): a media element's sound to node */
+static JSValue win_vita_wa_media(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	jsthread *thread = media_thread_of(ctx);
+	struct js_media *m;
+	struct js_wasink *s;
+
+	(void)this_val;
+	if (w == NULL || thread == NULL) {
+		return JS_FALSE;
+	}
+	m = media_by_id(thread, wa_int(ctx, argc, argv, 2));
+	if (m == NULL || m->player == NULL) {
+		return JS_FALSE;
+	}
+	s = calloc(1, sizeof(*s));
+	if (s == NULL) {
+		return JS_FALSE;
+	}
+	s->c = w->c;
+	s->node = wa_int(ctx, argc, argv, 1);
+	mplayer_set_sink(m->player, wa_sink, s);
+	free(m->sink);
+	m->sink = s;
+	return JS_TRUE;
+}
+
+static const struct {
+	const char *name;
+	JSCFunction *fn;
+	int len;
+} wa_natives[] = {
+	{ "__vitaWaNew", win_vita_wa_new, 4 },
+	{ "__vitaWaClose", win_vita_wa_close, 1 },
+	{ "__vitaWaRun", win_vita_wa_run, 2 },
+	{ "__vitaWaTime", win_vita_wa_time, 2 },
+	{ "__vitaWaNode", win_vita_wa_node, 5 },
+	{ "__vitaWaOp", win_vita_wa_op, 7 },
+	{ "__vitaWaParam", win_vita_wa_param, 7 },
+	{ "__vitaWaEvent", win_vita_wa_event, 8 },
+	{ "__vitaWaValue", win_vita_wa_value, 3 },
+	{ "__vitaWaSet", win_vita_wa_set, 4 },
+	{ "__vitaWaData", win_vita_wa_data, 6 },
+	{ "__vitaWaStart", win_vita_wa_start, 5 },
+	{ "__vitaWaStop", win_vita_wa_stop, 3 },
+	{ "__vitaWaRead", win_vita_wa_read, 4 },
+	{ "__vitaWaResponse", win_vita_wa_response, 5 },
+	{ "__vitaWaRender", win_vita_wa_render, 2 },
+	{ "__vitaWaDecode", win_vita_wa_decode, 2 },
+	{ "__vitaWaScript", win_vita_wa_script, 4 },
+	{ "__vitaWaMedia", win_vita_wa_media, 3 },
+};
 
 /* __vitaMseOpen(el, isVideo) -> id, or 0: a player for a MediaSource
  * the element's resource selection found at an object URL */
@@ -22868,6 +23648,17 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaUserActive",
 			  JS_NewCFunction(ctx, win_vita_user_active,
 					  "__vitaUserActive", 0));
+	{
+		size_t w;
+
+		for (w = 0; w < sizeof(wa_natives) / sizeof(wa_natives[0]);
+		     w++) {
+			JS_SetPropertyStr(ctx, global, wa_natives[w].name,
+				JS_NewCFunction(ctx, wa_natives[w].fn,
+						wa_natives[w].name,
+						wa_natives[w].len));
+		}
+	}
 	JS_SetPropertyStr(ctx, global, "__vitaMseOpen",
 			  JS_NewCFunction(ctx, win_vita_mse_open,
 					  "__vitaMseOpen", 2));
@@ -24352,6 +25143,7 @@ nserror js_closethread(jsthread *thread)
 	vws_drop_owner(thread);
 	ws_held_free(thread);
 	media_drop_thread(thread);
+	wa_drop_thread(thread);
 	if (thread->frozen_ms != 0) {
 		vita_log("qjs: %.80s closed after %u ms frozen; %u timer runs, "
 			 "%u socket messages and %u answers waited and did not "

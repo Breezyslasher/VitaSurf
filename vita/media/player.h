@@ -94,6 +94,16 @@ void mplayer_volume(struct mplayer *p, double volume, bool muted);
 void mplayer_rate(struct mplayer *p, double rate);
 
 /**
+ * Where its sound goes instead of the output (a MediaElementAudioSourceNode),
+ * or NULL for the output again. fn is called on the media thread with the
+ * player's lock held: with pcm NULL for the frames it has room for, else
+ * with interleaved stereo frames at rate, and the element's volume.
+ */
+typedef int (*mplayer_sink_fn)(void *ctx, const int16_t *pcm, int frames,
+			       int rate, double volume, bool muted);
+void mplayer_set_sink(struct mplayer *p, mplayer_sink_fn fn, void *ctx);
+
+/**
  * The player's state now, with the events since the last call: called
  * each tick on the main thread, which moves the clock on and chooses
  * the picture.

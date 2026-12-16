@@ -228,7 +228,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/media/audio_demux.c vita/media/demux.c vita/media/h264.c
         vita/media/codec.c vita/media/codec_vita.c vita/media/audio_out.c
         vita/media/bytestore.c vita/media/player.c vita/media/media_fetch.c
-        vita/media/mse.c)
+        vita/media/mse.c vita/media/webaudio.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE
