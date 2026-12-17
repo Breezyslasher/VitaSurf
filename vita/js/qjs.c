@@ -11232,6 +11232,10 @@ static unsigned restyle_cap_ms(jsthread *thread)
 	/* off for the harness's profiles, where the clock runs slow */
 	if (getenv("VITASURF_NO_RESTYLE_CAP") != NULL)
 		return 0;
+	/* set, for the harness, whose restyles run under the floor the
+	 * Vita's reach (VitaSurf) */
+	if (getenv("VITASURF_RESTYLE_CAP_MS") != NULL)
+		return (unsigned) atoi(getenv("VITASURF_RESTYLE_CAP_MS"));
 	if (thread->relayout_off ||
 	    thread->dom_elements > RELAYOUT_MAX_ELEMENTS)
 		return 0;
