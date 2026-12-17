@@ -804,14 +804,19 @@ void vita_socket_tune(int fd)
 
 /*
  * The decode threads' places (VitaSurf). The main thread runs NetSurf
- * on the first core. The first decoder gets the second core to itself;
- * the second shares the third with the busy overlay, which sleeps but
- * for a check every 50 ms and outranks it when it wakes. A large JPEG
- * then costs the page nothing but the memory bandwidth it shares.
- * Below the main thread's priority, so that if the system puts one
- * beside it the page still wins.
+ * on the first core. The first decoder is on the second core, the second
+ * on the third with the busy overlay, which sleeps but for a check every
+ * 50 ms and outranks it when it wakes. Below the main thread's priority,
+ * so that if the system puts one beside it the page still wins, and
+ * below curl's thread (+5), whose data is what they decode, but above
+ * the compile threads (+10, precompile.c), which share those cores and
+ * run a script's compile and its second pass for a second or more: at
+ * their priority a JPEG of 855x1368 took 518 to 1440 ms and 320x180
+ * ones 70 to 97 ms on build 975's site test, and a page's load waits for
+ * its pictures' conversions, where a compile is mostly ahead of its
+ * script's turn.
  */
-#define DECODE_THREAD_PRIORITY (0x10000100 + 10)
+#define DECODE_THREAD_PRIORITY (0x10000100 + 8)
 
 /* exported interface documented in vita_platform.h */
 void vita_decode_thread_started(int index)
