@@ -1,0 +1,38 @@
+diff --git a/include/dom/core/node.h b/include/dom/core/node.h
+index 3b53b4d..ec4d1a8 100644
+--- a/include/dom/core/node.h
++++ b/include/dom/core/node.h
+@@ -364,6 +364,14 @@ dom_string *dom_node_vita_local_name(struct dom_node *node);
+  */
+ void dom_vita_set_generations(uint32_t *any, uint32_t *tree, uint32_t *id);
+ 
++/**
++ * The client's `tree` counter as it stands (VitaSurf), for a cache that
++ * holds while no node has gone in, out or moved: NetSurf's count of an
++ * element's siblings, which a selector's position tests ask for at every
++ * element. False with no counter set, when nothing may be kept.
++ */
++bool dom_vita_tree_generation(uint32_t *gen);
++
+ /**
+  * A counter of the client's that moves only when an element carrying an
+  * id may have entered a tree, or an element's id was set or taken away
+diff --git a/src/core/node.c b/src/core/node.c
+index bb6d8bc..d0857b4 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -1335,6 +1335,14 @@ void dom_vita_set_generations(uint32_t *any, uint32_t *tree, uint32_t *id)
+ 	vita_gen_id = id;
+ }
+ 
++bool dom_vita_tree_generation(uint32_t *gen)
++{
++	if (vita_gen_tree == NULL)
++		return false;
++	*gen = *vita_gen_tree;
++	return true;
++}
++
+ /*
+  * When an attribute of each name last changed (VitaSurf): the value of
+  * `any` just after the change, for the names that hash to each bucket,
