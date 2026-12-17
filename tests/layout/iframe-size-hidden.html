@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- An iframe that is not displayed, given another width or height, builds
+     nothing: it has no box, and its size only sets its own style's hints,
+     which select it again in place (html.c, VitaSurf). NPR's page resizes
+     hidden embeds this way, and each such change had the page built again,
+     1.2 to 1.4 s on the Vita in build 975's log. Expected: every line PASS,
+     and in the log no "need the layout rebuilt" between "start" and "end". -->
+<html><head><meta charset=utf-8><style>body { margin: 0 } iframe { border: 0; display: block } p { margin: 0 } .off { display: none }</style></head><body>
+<div class=off><iframe id=a srcdoc="<p>a" width=100 height=50></iframe></div>
+<iframe id=b class=off srcdoc="<p>b" width=100 height=50></iframe>
+<p id=p>after</p>
+<script>
+function t(label, got, want) { console.log('iframe-size-hidden: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  var a = document.getElementById('a'), b = document.getElementById('b'), p = document.getElementById('p');
+  t('hidden before', a.offsetHeight + 'x' + b.offsetHeight, '0x0');
+  console.log('iframe-size-hidden: start');
+  a.setAttribute('height', '250'); b.setAttribute('height', '300'); a.setAttribute('width', '320');
+  setTimeout(function () {
+    console.log('iframe-size-hidden: end');
+    t('still hidden', a.offsetHeight + 'x' + b.offsetHeight, '0x0');
+    t('what follows stays at the top', p.offsetTop, 0);
+    a.parentNode.className = ''; b.className = '';
+    setTimeout(function () {
+      t('shown, the first takes its new size', a.offsetHeight + 'x' + a.offsetWidth, '250x320');
+      t('shown, the second too', b.offsetHeight, 300);
+      t('what follows moves down', p.offsetTop, 550);
+      console.log('iframe-size-hidden: done');
+    }, 200);
+  }, 200); }, 100); });
+</script></body></html>

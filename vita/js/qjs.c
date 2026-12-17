@@ -2918,7 +2918,7 @@ static void attr_change_drop_child(struct html_attr_change *c)
 }
 
 /* the most attribute changes kept for one layout; past it, a rebuild */
-#define ATTR_JOURNAL_MAX 512
+#define ATTR_JOURNAL_MAX 2048
 
 static void attr_journal_clear(jsthread *thread)
 {
