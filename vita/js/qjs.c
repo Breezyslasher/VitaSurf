@@ -1147,9 +1147,22 @@ static void prof_sample(JSContext *ctx, unsigned int weight, bool in_c)
 	if (in_c) {
 		const char *w = c_where;
 
-		snprintf(key + strlen(key), sizeof(key) - strlen(key),
-			 " [after %s]", w != NULL ? w :
-			 "a built-in or a compile");
+		/* a binding of 100 ms or more since the interrupt last came
+		   round, rather than the last one entered (VitaSurf): build
+		   975's log put Wikipedia's 2.3 s geometry read laying its
+		   page out down to "win_vita_connected", a test of whether a
+		   node is in the document that ran after it, at the first
+		   line of script the interrupt reached */
+		if (bind_long_name != NULL) {
+			snprintf(key + strlen(key), sizeof(key) - strlen(key),
+				 " [after %s%s]", bind_long_name,
+				 bind_long_layout ?
+				 ", laying the page out" : "");
+		} else {
+			snprintf(key + strlen(key), sizeof(key) - strlen(key),
+				 " [after %s]", w != NULL ? w :
+				 "a built-in or a compile");
+		}
 	}
 	/* the code at a place seen for the first time */
 	code[0] = '\0';
