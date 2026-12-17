@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- String(s) with s a string, String itself called as a function, is s
+     without the call (js_string_call_inline in quickjs.c, VitaSurf);
+     anything else takes the call. Each answer is the one Node gives;
+     each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function t(n, g, w) { console.log('string-call-inline: ' + (g === w ? 'PASS ' : 'FAIL ') + n + (g === w ? '' : ': ' + g + ' want ' + w)); }
+var s = 'abc';
+t('a string', String(s), 'abc');
+t('the same string', Object.is(String(s), s), true);
+t('a number', String(12), '12');
+t('a symbol', String(Symbol('q')), 'Symbol(q)');
+t('undefined', String(undefined), 'undefined');
+t('no argument', String(), '');
+t('an object', String({ toString: function () { return 'obj'; } }), 'obj');
+t('new', typeof new String(s), 'object');
+var S = String; t('an alias', S(s), 'abc');
+function tc(x) { return String(x); } t('a tail call', tc('tt'), 'tt'); t('a tail call of a number', tc(5), '5');
+var saved = String; String = function (x) { return 'replaced:' + x; }; t('String replaced', String('z'), 'replaced:z'); String = saved;
+t('two arguments', String('a', 'b'), 'a');
+t('a long string', String('x'.repeat(300) + 'y'.repeat(300)).length, 600);
+var arr = []; for (var i = 0; i < 1000; i++) arr.push(String('k' + i)); t('in a loop', arr[999], 'k999');
+t('another realm\'s String', typeof (function () { var f = document.createElement('iframe'); document.body.appendChild(f); var r = f.contentWindow.String('w'); f.remove(); return r; })(), 'string');
+t('a comparator', ['b', 'a', 'c'].map(function (n) { return { n: n }; }).sort(function (e, n) { return String(e.n).localeCompare(String(n.n)); }).map(function (o) { return o.n; }).join(''), 'abc');
+console.log('string-call-inline: done');
+</script></body></html>

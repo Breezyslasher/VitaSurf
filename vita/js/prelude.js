@@ -5161,17 +5161,23 @@ function splitWS(v){
    of each token wins. Kept with the text it came from (VitaSurf): every
    contains(), add() and remove() read the attribute and split it again,
    and that was a fifth of cnn.com's script. _tok() is the kept list,
-   not to be changed; _t() a copy the caller may change. */
+   not to be changed; _t() a copy the caller may change. While the
+   document is as it was when the list was last read (domGen, which any
+   attribute write moves), the attribute is not read either (VitaSurf):
+   each read made a string of it to compare with the kept text, and
+   contains() was still a tenth of cnn.com's script in build 975's log. */
 TokenList.prototype._tok=function(){
  if(!this._e)return this._own||(this._own=[]);
+ var g=GEN?GEN[0]:-1;
+ if(g>=0&&this._kg===g&&this._kt)return this._kt;
  var v=this._e.getAttribute(this._a);
- if(this._ks===v&&this._kt)return this._kt;
+ if(this._ks===v&&this._kt){this._kg=g;return this._kt;}
  var out=[],seen=new Set(),parts=v?splitWS(String(v)):[],i;
  for(i=0;i<parts.length;i++){
   if(parts[i]===''||seen.has(parts[i]))continue;
   seen.add(parts[i]);out.push(parts[i]);}
- if(this._kt===undefined){hide(this,'_ks',v);hide(this,'_kt',out);}
- else{this._ks=v;this._kt=out;}
+ if(this._kt===undefined){hide(this,'_ks',v);hide(this,'_kt',out);hide(this,'_kg',g);}
+ else{this._ks=v;this._kt=out;this._kg=g;}
  return out;};
 TokenList.prototype._t=function(){
  var t=this._tok();return this._e?t.slice():t;};
@@ -5198,7 +5204,7 @@ TokenList.prototype._w=function(t){
     own copy, unique and without empty tokens. */
  var now=this._e?this._e.getAttribute(this._a):null;
  if(this._e&&this._kt!==undefined&&now===next){
-  this._ks=next;this._kt=t;
+  this._ks=next;this._kt=t;this._kg=domGen();
   if(this._v!==undefined)this._v=next;}
  /* a callback the write ran wrote it again: the indices follow what is
     there, as a list held across the write reads them */
@@ -5292,13 +5298,23 @@ TokenList.prototype._sync=function(){
 hide(TokenList.prototype,'_sync',TokenList.prototype._sync);
 Object.defineProperty(P,'classList',{configurable:true,
  get:function(){
-  var v=this.getAttribute('class'),tl=this.__vsClassList;
+  /* the attribute is read only when the document has changed since the
+     list's indices were last brought up to date (VitaSurf): every read
+     made a string of it, as contains() did */
+  var tl=this.__vsClassList,g=GEN?GEN[0]:-1,v;
+  if(tl!==undefined&&g>=0&&tl._vg===g)return tl;
+  v=this.getAttribute('class');
   if(tl===undefined){
    tl=new TokenList(this,'class');
    hide(tl,'_v',v);
+   hide(tl,'_vg',g);
    hide(this,'__vsClassList',tl);
    return tl;}
   if(tl._v!==v){tl._sync();tl._v=v;}
+  /* reading neither changes the document: the tokens kept for the text
+     just read hold at g too, so the method after needs no read */
+  tl._vg=g;
+  if(tl._kt!==undefined&&tl._ks===v)tl._kg=g;
   return tl;},
  set:function(v){this.setAttribute('class',String(v));}});
 /* output.htmlFor is a token list; label.htmlFor is a string. Only
