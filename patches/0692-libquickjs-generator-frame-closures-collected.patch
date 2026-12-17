@@ -1,0 +1,262 @@
+diff --git a/quickjs.c b/quickjs.c
+index 58d4bcf..1ce4297 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -438,6 +438,9 @@ typedef struct JSStackFrame {
+     /* only used in generators. Current stack pointer value. NULL if
+        the function is running. */
+     JSValue *cur_sp;
++    /* the GC object a generator's or async function's frame lives in,
++       NULL for a frame on the C stack (VitaSurf): see JSVarRef.owner */
++    struct JSGCObjectHeader *owner;
+ } JSStackFrame;
+ 
+ typedef enum {
+@@ -482,6 +485,19 @@ typedef struct JSVarRef {
+             JSStackFrame *stack_frame;
+         }; /* used when is_detached = false */
+     };
++    /*
++     * The generator or async function whose frame the variable is in,
++     * held (VitaSurf), or NULL. A closure made in such a frame keeps
++     * its variables there while the frame is suspended, and quickjs-ng
++     * gave the collector no edge from the closure to the frame: a
++     * generator or async function reachable only through closures it
++     * had made was collected as garbage, and its variables' values with
++     * it, though the closures still read them (weather.com's New Relic
++     * timers, an AbortController freed under them). Such a variable is
++     * a GC object from the start, holds its frame's owner and marks it,
++     * so a live closure keeps the frame and its values alive.
++     */
++    struct JSGCObjectHeader *owner;
+ } JSVarRef;
+ 
+ typedef struct JSRefCountHeader {
+@@ -6771,6 +6787,7 @@ static JSValue js_call_c_function_data(JSContext *ctx, JSValueConst func_obj,
+     // TODO(bnoordhuis) switch realms like js_call_c_function does
+     sf->is_strict_mode = false;
+     sf->cur_func = unsafe_unconst(func_obj);
++    sf->owner = NULL; /* a frame on the C stack (VitaSurf) */
+     sf->arg_count = argc;
+     ret = s->func(ctx, this_val, argc, arg_buf, s->magic, vc(s->data));
+     rt->current_stack_frame = sf->prev_frame;
+@@ -6903,6 +6920,7 @@ static JSValue js_call_c_closure(JSContext *ctx, JSValueConst func_obj,
+     // TODO(bnoordhuis) switch realms like js_call_c_function does
+     sf->is_strict_mode = false;
+     sf->cur_func = unsafe_unconst(func_obj);
++    sf->owner = NULL; /* a frame on the C stack (VitaSurf) */
+     sf->arg_count = argc;
+     ret = s->func(ctx, this_val, argc, arg_buf, s->magic, s->opaque);
+     rt->current_stack_frame = sf->prev_frame;
+@@ -7018,11 +7036,59 @@ static inline JSShapeProperty *find_own_property(JSProperty **ppr,
+     return find_own_property_inl(ppr, p, atom);
+ }
+ 
++/* Whether the collector sees the variable: a detached one, or one in a
++   generator's or async function's frame, which holds its owner
++   (VitaSurf) */
++static inline bool var_ref_is_gc(const JSVarRef *var_ref)
++{
++    return var_ref->is_detached || var_ref->owner != NULL;
++}
++
++static void js_async_function_free(JSRuntime *rt, JSAsyncFunctionData *s);
++
++/* the variable holds its frame's owner and becomes a GC object, whose
++   mark marks the owner (VitaSurf) */
++static void var_ref_take_owner(JSRuntime *rt, JSVarRef *var_ref,
++                               JSGCObjectHeader *owner)
++{
++    owner->ref_count++;
++    var_ref->owner = owner;
++    add_gc_object(rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
++}
++
++static void var_ref_release_owner(JSRuntime *rt, JSGCObjectHeader *owner)
++{
++    if (owner->gc_obj_type == JS_GC_OBJ_TYPE_ASYNC_FUNCTION)
++        js_async_function_free(rt, (JSAsyncFunctionData *)owner);
++    else
++        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, owner));
++}
++
++/* A generator's or async function's frame is given its owner once that
++   exists, and the variables already made in it, by its parameters'
++   initialisers, take it too (VitaSurf) */
++static void async_frame_set_owner(JSRuntime *rt, JSStackFrame *sf,
++                                  JSGCObjectHeader *owner)
++{
++    int i;
++
++    sf->owner = owner;
++    if (!sf->var_refs)
++        return;
++    for (i = 0; i < sf->var_ref_count; i++) {
++        JSVarRef *var_ref = sf->var_refs[i];
++        if (var_ref && !var_ref->is_detached && !var_ref->owner)
++            var_ref_take_owner(rt, var_ref, owner);
++    }
++}
++
+ static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+ {
+     if (var_ref) {
+         assert(var_ref->header.ref_count > 0);
+         if (--var_ref->header.ref_count == 0) {
++            JSGCObjectHeader *owner = var_ref->owner;
++
+             if (var_ref->is_detached) {
+                 JS_FreeValueRT(rt, var_ref->value);
+                 remove_gc_object(&var_ref->header);
+@@ -7030,8 +7096,12 @@ static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+                 JSStackFrame *sf = var_ref->stack_frame;
+                 assert(sf->var_refs[var_ref->var_ref_idx] == var_ref);
+                 sf->var_refs[var_ref->var_ref_idx] = NULL;
++                if (owner)
++                    remove_gc_object(&var_ref->header);
+             }
+             js_free_rt(rt, var_ref);
++            if (owner)
++                var_ref_release_owner(rt, owner);
+         }
+     }
+ }
+@@ -7128,7 +7198,7 @@ static void js_bytecode_function_mark(JSRuntime *rt, JSValueConst val,
+         if (var_refs) {
+             for(i = 0; i < b->closure_var_count; i++) {
+                 JSVarRef *var_ref = var_refs[i];
+-                if (var_ref && var_ref->is_detached) {
++                if (var_ref && var_ref_is_gc(var_ref)) {
+                     mark_func(rt, &var_ref->header);
+                 }
+             }
+@@ -7421,7 +7491,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+                             if (pr->u.getset.setter)
+                                 mark_func(rt, &pr->u.getset.setter->header);
+                         } else if ((prs->flags & JS_PROP_TMASK) == JS_PROP_VARREF) {
+-                            if (pr->u.var_ref->is_detached) {
++                            if (var_ref_is_gc(pr->u.var_ref)) {
+                                 /* Note: the tag does not matter
+                                    provided it is a GC object */
+                                 mark_func(rt, &pr->u.var_ref->header);
+@@ -7467,9 +7537,13 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
+     case JS_GC_OBJ_TYPE_VAR_REF:
+         {
+             JSVarRef *var_ref = (JSVarRef *)gp;
+-            /* only detached variable referenced are taken into account */
+-            assert(var_ref->is_detached);
+-            JS_MarkValue(rt, *var_ref->pvalue, mark_func);
++            /* a detached variable holds its value; one in a suspended
++               frame holds the frame's owner, whose mark marks the frame
++               (VitaSurf) */
++            if (var_ref->is_detached)
++                JS_MarkValue(rt, *var_ref->pvalue, mark_func);
++            if (var_ref->owner)
++                mark_func(rt, var_ref->owner);
+         }
+         break;
+     case JS_GC_OBJ_TYPE_ASYNC_FUNCTION:
+@@ -17605,7 +17679,7 @@ static void js_mapped_arguments_mark(JSRuntime *rt, JSValueConst val,
+         int i;
+         if (var_refs) {
+             for(i = 0; i < p->u.array.count; i++) {
+-                if (var_refs[i] && var_refs[i]->is_detached)
++                if (var_refs[i] && var_ref_is_gc(var_refs[i]))
+                     mark_func(rt, &var_refs[i]->header);
+             }
+         }
+@@ -18417,6 +18491,7 @@ static JSVarRef *js_create_var_ref(JSContext *ctx, bool is_gc_object)
+     var_ref->is_detached = true;
+     var_ref->value = JS_UNDEFINED;
+     var_ref->pvalue = &var_ref->value;
++    var_ref->owner = NULL;
+     if (is_gc_object)
+         add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+     return var_ref;
+@@ -18465,6 +18540,9 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
+         var_ref->stack_frame = sf;
+         sf->var_refs[var_ref_idx] = var_ref;
+         var_ref->pvalue = pvalue;
++        var_ref->owner = NULL;
++        if (sf->owner)
++            var_ref_take_owner(ctx->rt, var_ref, sf->owner);
+         return var_ref;
+     } else {
+         /* Variable is not captured (e.g., from eval closures on uncaptured vars).
+@@ -18476,6 +18554,7 @@ static JSVarRef *get_var_ref(JSContext *ctx, JSStackFrame *sf, int var_idx,
+         var_ref->is_detached = true;
+         var_ref->value = js_dup(*pvalue);
+         var_ref->pvalue = &var_ref->value;
++        var_ref->owner = NULL;
+         add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+         return var_ref;
+     }
+@@ -18767,7 +18846,9 @@ static void close_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+     var_ref->pvalue = &var_ref->value;
+     /* the reference is no longer to a local variable */
+     var_ref->is_detached = true;
+-    add_gc_object(rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
++    /* one with an owner is a GC object already (VitaSurf) */
++    if (!var_ref->owner)
++        add_gc_object(rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+ }
+ 
+ static void close_var_refs(JSRuntime *rt, JSStackFrame *sf)
+@@ -18827,6 +18908,7 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
+ 
+     sf->is_strict_mode = false;
+     sf->cur_func = unsafe_unconst(func_obj);
++    sf->owner = NULL; /* a frame on the C stack (VitaSurf) */
+     sf->arg_count = argc;
+     arg_buf = argv;
+ 
+@@ -19241,6 +19323,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+     arg_buf = (JSValue *)argv;
+     sf->arg_count = argc;
+     sf->cur_func = unsafe_unconst(func_obj);
++    sf->owner = NULL; /* a frame on the C stack (VitaSurf) */
+     var_refs = p->u.func.var_refs;
+ 
+     local_buf = alloca(alloca_size);
+@@ -22694,6 +22777,7 @@ static __exception int async_func_init(JSContext *ctx, JSAsyncFunctionState *s,
+     }
+     sf->is_strict_mode = b->is_strict_mode;
+     sf->cur_pc = b->byte_code_buf;
++    sf->owner = NULL; /* async_frame_set_owner (VitaSurf) */
+     arg_buf_len = max_int(b->arg_count, argc);
+     local_count = arg_buf_len + b->var_count + b->stack_size;
+     alloc_size = sizeof(JSValue) * max_int(local_count, 1) +
+@@ -22944,6 +23028,8 @@ static JSValue js_call_generator_function(JSContext *ctx, JSValueConst func_obj,
+     if (JS_IsException(obj))
+         goto fail;
+     JS_SetOpaqueInternal(obj, s);
++    async_frame_set_owner(ctx->rt, &s->func_state.frame,
++                          &JS_VALUE_GET_OBJ(obj)->header);
+     return obj;
+  fail:
+     free_generator_stack_rt(ctx->rt, s);
+@@ -23142,6 +23228,7 @@ static JSValue js_async_function_call(JSContext *ctx, JSValueConst func_obj,
+         return JS_EXCEPTION;
+     }
+     s->is_active = true;
++    async_frame_set_owner(ctx->rt, &s->func_state.frame, &s->header);
+ 
+     if (!js_async_function_resume(ctx, s))
+         goto fail;
+@@ -23589,6 +23676,8 @@ static JSValue js_async_generator_function_call(JSContext *ctx,
+         goto fail;
+     s->generator = JS_VALUE_GET_OBJ(obj);
+     JS_SetOpaqueInternal(obj, s);
++    async_frame_set_owner(ctx->rt, &s->func_state.frame,
++                          &s->generator->header);
+     return obj;
+  fail:
+     js_async_generator_free(ctx->rt, s);
+@@ -33793,6 +33882,7 @@ static JSVarRef *js_create_module_var(JSContext *ctx, bool is_lexical)
+         var_ref->value = JS_UNDEFINED;
+     var_ref->pvalue = &var_ref->value;
+     var_ref->is_detached = true;
++    var_ref->owner = NULL;
+     add_gc_object(ctx->rt, &var_ref->header, JS_GC_OBJ_TYPE_VAR_REF);
+     return var_ref;
+ }
