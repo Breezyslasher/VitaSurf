@@ -198,4 +198,67 @@ void vita_surface_unring(void);
 void vita_surface_take_moves(unsigned int *moves, unsigned int *kpixels,
 			     unsigned int *resets);
 
+/*
+ * Video drawn by the GPU over the page (VitaSurf). The player's pictures
+ * are textures (vita_surface_video_alloc, given to the player as its
+ * picture memory); the page's redraw places each video where its picture
+ * goes and gives what it paints over the picture as an overlay; the
+ * surface draws the picture, then the overlay, over the page at present
+ * time. A video is known by an id above 0 its element chooses.
+ */
+
+/** Whether video is drawn so: the surface is up and nogpuvideo absent. */
+bool vita_surface_video_on(void);
+
+/**
+ * A picture w by h the GPU can draw: its first byte and row stride in
+ * bytes, and the handle it is known by, or NULL. Any thread.
+ */
+void *vita_surface_video_alloc(int w, int h, uint8_t **pixels, int *stride);
+
+/** Let a picture go, freed once no frame in flight reads it. Any thread. */
+void vita_surface_video_release(void *handle);
+
+/**
+ * Show handle, the player's slot slot, a picture w by h, for video id.
+ * The picture shown before it is given back (vita_surface_video_take_
+ * released) once no frame in flight reads it.
+ */
+void vita_surface_video_show(int id, void *handle, int slot, int w, int h);
+
+/** The slots of video id the GPU has done with, at most max of them. */
+int vita_surface_video_take_released(int id, int *slots, int max);
+
+/** Video id has gone: its placing, overlay and slots are forgotten. */
+void vita_surface_video_close(int id);
+
+/**
+ * Where video id's picture goes, pic, and what of it shows, clip, in
+ * screen coordinates, from the page's redraw.
+ */
+void vita_surface_video_place(int id, const nsfb_bbox_t *pic,
+			      const nsfb_bbox_t *clip);
+
+/** Whether video id is placed, and where, and what of it shows. */
+bool vita_surface_video_placed(int id, nsfb_bbox_t *pic, nsfb_bbox_t *clip);
+
+/**
+ * What the page paints over video id's picture in area (screen
+ * coordinates): px rows of straight alpha pixels, R, G, B, A in memory,
+ * stride_px pixels apart, or NULL for nothing.
+ */
+void vita_surface_video_overlay(int id, const nsfb_bbox_t *area,
+				const uint32_t *px, int stride_px);
+
+/**
+ * Around a redraw of area: a video placed over it that the redraw does
+ * not place again is no longer drawn.
+ */
+void vita_surface_video_redraw_begin(const nsfb_bbox_t *area);
+void vita_surface_video_redraw_end(void);
+
+/** Pictures drawn and overlay areas written since this was last asked. */
+void vita_surface_take_video_counts(unsigned int *draws,
+				    unsigned int *overlays);
+
 #endif

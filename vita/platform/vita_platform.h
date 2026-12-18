@@ -43,6 +43,8 @@
 #define VITASURF_NO_DECODE_THREAD_FLAG VITASURF_DATA_DIR "/nodecodethread"
 #define VITASURF_NO_PUMP_FLAG VITASURF_DATA_DIR "/nopump"
 #define VITASURF_NO_NET_THREAD_FLAG VITASURF_DATA_DIR "/nonetthread"
+/* video drawn by the CPU into the page, as before the GPU drew it */
+#define VITASURF_NO_GPU_VIDEO_FLAG VITASURF_DATA_DIR "/nogpuvideo"
 /* drop a file of this name to leave sockets' receive buffers as SceNet
    makes them */
 #define VITASURF_NO_RCVBUF_FLAG VITASURF_DATA_DIR "/norcvbuf"
@@ -293,6 +295,9 @@ bool vita_curl_pump_wanted(void);
  * read once, so a page can be timed both ways on the device.
  */
 bool vita_net_thread_wanted(void);
+
+/** Whether video is drawn by the GPU over the page (no nogpuvideo flag). */
+bool vita_gpu_video_wanted(void);
 
 /**
  * Give a fetch's socket, just made and not yet connected, a receive

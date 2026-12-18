@@ -9,8 +9,14 @@
 #include <psp2/kernel/threadmgr.h>
 #include <vita2d.h>
 #include <stdint.h>
+#include <stdbool.h>
 
-struct vita2d_texture { int w, h, stride; uint32_t *data; SceGxmTextureFilter f; };
+struct vita2d_texture { int w, h, stride; uint32_t *data; SceGxmTextureFilter f; int opaque; };
+static int clip_on, clip_x0, clip_y0, clip_x1, clip_y1;
+static int textures_live;
+/* what the GPU does with a source pixel over a screen pixel: vita2d blends by the source's alpha */
+static uint32_t gpu_px(uint32_t s, uint32_t d) { unsigned a = s >> 24, r, g, b; if (a == 255) return s; if (a == 0) return d; r = ((s & 255) * a + (d & 255) * (255 - a)) / 255; g = (((s >> 8) & 255) * a + ((d >> 8) & 255) * (255 - a)) / 255; b = (((s >> 16) & 255) * a + ((d >> 16) & 255) * (255 - a)) / 255; return 0xFF000000u | (b << 16) | (g << 8) | r; }
+static int in_clip(int x, int y) { return !clip_on || (x >= clip_x0 && x < clip_x1 && y >= clip_y0 && y < clip_y1); }
 static uint32_t fake_screen[544][960];
 static int parts_drawn, frames;
 static unsigned long long fake_time;
@@ -45,14 +51,24 @@ void vita2d_end_drawing(void) { frames++; }
 void vita2d_swap_buffers(void) {}
 void vita2d_wait_rendering_done(void) {}
 int vita2d_common_dialog_update(void) { return 0; }
-void vita2d_draw_texture_part_scale(const vita2d_texture *t, float x, float y, float tx, float ty, float tw, float th, float sx, float sy) { (void)t; (void)x; (void)y; (void)tx; (void)ty; (void)tw; (void)th; (void)sx; (void)sy; }
-void vita2d_enable_clipping(void) {}
-void vita2d_disable_clipping(void) {}
-void vita2d_set_clip_rectangle(int a, int b, int c, int d) { (void)a; (void)b; (void)c; (void)d; }
+void vita2d_draw_texture_part_scale(const vita2d_texture *t, float x, float y, float tx, float ty, float tw, float th, float sx, float sy)
+{ /* nearest sampling of the scaled part, as a check of where it lands */
+	int i, j, W = (int)(tw * sx + 0.5f), H = (int)(th * sy + 0.5f);
+	for (j = 0; j < H; j++) for (i = 0; i < W; i++) {
+		int X = (int)x + i, Y = (int)y + j, u = (int)tx + (int)(i / sx), v = (int)ty + (int)(j / sy);
+		uint32_t s;
+		if (X < 0 || X >= 960 || Y < 0 || Y >= 544 || !in_clip(X, Y) || u >= t->w || v >= t->h) continue;
+		s = t->data[v * t->stride + u]; if (t->opaque) s |= 0xFF000000u;
+		fake_screen[Y][X] = gpu_px(s, fake_screen[Y][X]);
+	}
+}
+void vita2d_enable_clipping(void) { clip_on = 1; }
+void vita2d_disable_clipping(void) { clip_on = 0; }
+void vita2d_set_clip_rectangle(int a, int b, int c, int d) { clip_x0 = a; clip_y0 = b; clip_x1 = c; clip_y1 = d; }
 void vita2d_texture_set_alloc_memblock_type(SceKernelMemBlockType t) { (void)t; }
 vita2d_texture *vita2d_create_empty_texture_format(unsigned int w, unsigned int h, SceGxmTextureFormat f)
-{ vita2d_texture *t = calloc(1, sizeof(*t)); (void)f; t->w = (int)w; t->h = (int)h; t->stride = (int)((w + 7) & ~7u) + 8; t->data = calloc((size_t)t->stride * h, 4); t->f = SCE_GXM_TEXTURE_FILTER_LINEAR; return t; }
-void vita2d_free_texture(vita2d_texture *t) { free(t->data); free(t); }
+{ vita2d_texture *t = calloc(1, sizeof(*t)); t->opaque = f == SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1BGR; textures_live++; t->w = (int)w; t->h = (int)h; t->stride = (int)((w + 7) & ~7u) + 8; t->data = calloc((size_t)t->stride * h, 4); t->f = SCE_GXM_TEXTURE_FILTER_LINEAR; return t; }
+void vita2d_free_texture(vita2d_texture *t) { textures_live--; free(t->data); free(t); }
 void *vita2d_texture_get_datap(const vita2d_texture *t) { return t->data; }
 unsigned int vita2d_texture_get_stride(const vita2d_texture *t) { return (unsigned)t->stride * 4; }
 void vita2d_texture_set_filters(vita2d_texture *t, SceGxmTextureFilter a, SceGxmTextureFilter b) { (void)b; t->f = a; }
@@ -65,7 +81,7 @@ void vita2d_draw_texture_part(const vita2d_texture *t, float x, float y, float t
 	parts_drawn++;
 	for (j = 0; j < H; j++) for (i = 0; i < W; i++)
 		if (Y + j >= 0 && Y + j < 544 && X + i >= 0 && X + i < 960)
-			fake_screen[Y + j][X + i] = t->data[(TY + j) * t->stride + TX + i];
+			if (in_clip(X + i, Y + j)) fake_screen[Y + j][X + i] = gpu_px(t->data[(TY + j) * t->stride + TX + i] | (t->opaque ? 0xFF000000u : 0), fake_screen[Y + j][X + i]);
 }
 void vita2d_draw_texture(const vita2d_texture *t, float x, float y) { vita2d_draw_texture_part(t, x, y, 0, 0, (float)t->w, (float)t->h); }
 void vita2d_draw_rectangle(float x, float y, float w, float h, unsigned int c)
@@ -75,6 +91,7 @@ void vita2d_draw_fill_circle(float x, float y, float r, unsigned int c) { (void)
 /* ---- platform stubs ---- */
 void vita_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n'); }
 int vita_verbose_requested(void) { return 0; }
+bool vita_gpu_video_wanted(void) { return true; }
 
 #include "../../vita/surface/vita.c"
 
@@ -158,6 +175,8 @@ static int check(const char *what, int step)
 	present(vs);
 	for (y = 0; y < 544; y++) for (x = 0; x < 960; x++) {
 		uint32_t want;
+		/* the pointer, drawn by the GPU over the page at present time */
+		if (vs->cursor_shown && x >= vs->cursor_x && x < vs->cursor_x + 12 && y >= vs->cursor_y && y < vs->cursor_y + 12) continue;
 		if (vs->focus_valid && x >= vs->focus.x0 && x < vs->focus.x1 && y >= vs->focus.y0 && y < vs->focus.y1 &&
 		    (x < vs->focus.x0 + 3 || x >= vs->focus.x1 - 3 || y < vs->focus.y0 + 3 || y >= vs->focus.y1 - 3))
 			want = FOCUS_COLOUR;
@@ -184,6 +203,96 @@ static int check(const char *what, int step)
 	}
 	return bad;
 }
+
+/* the picture a video shows at screen point x,y, or 0 for none, with
+ * the overlay over it */
+#ifndef NO_VIDEO_TEST
+static int vt_bad;
+static void vt_expect(const char *what, const nsfb_bbox_t *clip, uint32_t pic, const nsfb_bbox_t *ov, uint32_t ovpx)
+{
+	struct vita_surface *vs = fb.surface_priv;
+	int x, y, bad = 0;
+	vs->dirty = true;
+	present(vs);
+	for (y = view.y0; y < view.y1; y++) for (x = view.x0; x < view.x1; x++) {
+		uint32_t want = page(sx + x - view.x0, sy + y - view.y0) | 0xFF000000u;
+		if (vs->focus_valid && x >= vs->focus.x0 && x < vs->focus.x1 && y >= vs->focus.y0 && y < vs->focus.y1) continue;
+		if (vs->cursor_shown && x >= vs->cursor_x && x < vs->cursor_x + 12 && y >= vs->cursor_y && y < vs->cursor_y + 12) continue;
+		if (fb.cursor != NULL && fb.cursor->plotted && x >= fb.cursor->loc.x0 - 20 && x < fb.cursor->loc.x1 + 20 && y >= fb.cursor->loc.y0 - 20 && y < fb.cursor->loc.y1 + 20) continue;
+		if (clip != NULL && x >= clip->x0 && x < clip->x1 && y >= clip->y0 && y < clip->y1) {
+			want = pic | 0xFF000000u;
+			if (ov != NULL && x >= ov->x0 && x < ov->x1 && y >= ov->y0 && y < ov->y1) want = gpu_px(ovpx, want);
+		}
+		if (fake_screen[y][x] != want) { if (bad < 3) printf("video %s: %d,%d is %08x, want %08x\n", what, x, y, fake_screen[y][x], want); bad++; }
+	}
+	if (bad) vt_bad++;
+}
+
+static vita2d_texture *vt_pic(uint32_t c)
+{
+	uint8_t *px; int st, i, j;
+	vita2d_texture *t = vita_surface_video_alloc(64, 36, &px, &st);
+	/* the decoder's fourth byte is no alpha: 0 here, drawn opaque */
+	for (j = 0; j < 36; j++) for (i = 0; i < 64; i++) ((uint32_t *)(void *)(px + j * st))[i] = c & 0x00FFFFFFu;
+	return t;
+}
+
+static int video_test(void)
+{
+	nsfb_bbox_t all = { 0, 0, 960, 544 };
+	nsfb_bbox_t pic = { 200, 100, 520, 280 }, clip = { 200, 140, 520, 280 }, ov = { 300, 200, 400, 240 };
+	vita2d_texture *a, *b, *c;
+	uint32_t ovbuf[100 * 40];
+	int slots[8], n, i, live0;
+	struct vita_surface *vs = fb.surface_priv;
+
+	vita_surface_set_focus_rect(NULL);
+	view.x0 = 0; view.y0 = 40; view.x1 = 944; view.y1 = 530;
+	paint(&all);
+	live0 = textures_live;
+	a = vt_pic(0x0000FF); b = vt_pic(0x00FF00); c = vt_pic(0xFF0000);
+	/* shown before it is placed: the page alone */
+	vita_surface_video_show(1, a, 0, 64, 36);
+	vt_expect("unplaced", NULL, 0, NULL, 0);
+	vita_surface_video_redraw_begin(&pic);
+	vita_surface_video_place(1, &pic, &clip);
+	vita_surface_video_redraw_end();
+	vt_expect("placed", &clip, 0x0000FF, NULL, 0);
+	/* a half transparent overlay over part of it */
+	for (i = 0; i < 100 * 40; i++) ovbuf[i] = 0x80FFFFFFu;
+	vita_surface_video_overlay(1, &ov, ovbuf, 100);
+	vt_expect("overlay", &clip, 0x0000FF, &ov, 0x80FFFFFFu);
+	/* the next picture; the first comes back once a frame after it has rendered */
+	vita_surface_video_show(1, b, 1, 64, 36);
+	vt_expect("second", &clip, 0x00FF00, &ov, 0x80FFFFFFu);
+	vita_surface_video_show(1, c, 2, 64, 36);
+	vt_expect("third", &clip, 0xFF0000, &ov, 0x80FFFFFFu);
+	vs->dirty = true; present(vs);
+	n = vita_surface_video_take_released(1, slots, 8);
+	if (n != 2 || slots[0] != 0 || slots[1] != 1) { printf("video: released %d slots (%d, %d)\n", n, n > 0 ? slots[0] : -1, n > 1 ? slots[1] : -1); vt_bad++; }
+	/* the overlay cleared where nothing is painted over it */
+	vita_surface_video_overlay(1, &ov, NULL, 0);
+	vt_expect("cleared", &clip, 0xFF0000, NULL, 0);
+	/* the page scrolls: the video goes with it */
+	pan(0, 30);
+	clip.y0 -= 30; clip.y1 -= 30;
+	vt_expect("scrolled", &clip, 0xFF0000, NULL, 0);
+	/* a redraw over it that draws no video takes it away */
+	vita_surface_video_redraw_begin(&all);
+	vita_surface_video_redraw_end();
+	vt_expect("gone", NULL, 0, NULL, 0);
+	/* placed again, then closed: its pictures freed once nothing reads them */
+	vita_surface_video_place(1, &pic, &pic);
+	vt_expect("again", &pic, 0xFF0000, NULL, 0);
+	vita_surface_video_close(1);
+	vita_surface_video_release(a); vita_surface_video_release(b); vita_surface_video_release(c);
+	vt_expect("closed", NULL, 0, NULL, 0);
+	vs->dirty = true; present(vs);
+	if (textures_live != live0) { printf("video: %d textures still live\n", textures_live - live0); vt_bad++; }
+	printf("video: %s\n", vt_bad ? "FAIL" : "PASS");
+	return vt_bad != 0;
+}
+#endif
 
 int main(void)
 {
@@ -221,6 +330,9 @@ int main(void)
 		else pan(0, rand() % 21 - 10);
 		if (check("run", step) != 0 || over_copied) { fails++; printf("over copied %d\n", over_copied); break; }
 	}
+#ifndef NO_VIDEO_TEST
+	fails += video_test();
+#endif
 	vita_surface_take_moves(&m, &k, &r);
 	printf("%d frames, %d parts, %u GPU moves, %u kpx not copied, %u resets; %s\n", frames, parts_drawn, m, k, r, fails ? "FAIL" : "PASS");
 	nsfb_free(fbp);

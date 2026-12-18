@@ -737,6 +737,20 @@ bool vita_decode_thread_wanted(void)
 }
 
 /* exported interface documented in vita_platform.h */
+bool vita_gpu_video_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0) {
+		wanted = vita_flag_present(VITASURF_NO_GPU_VIDEO_FLAG) ? 0 : 1;
+		vita_log("media: video is drawn by the %s",
+			 wanted ? "GPU over the page" :
+			 "CPU into the page (nogpuvideo)");
+	}
+	return wanted != 0;
+}
+
+/* exported interface documented in vita_platform.h */
 bool vita_net_thread_wanted(void)
 {
 	static int wanted = -1;

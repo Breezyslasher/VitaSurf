@@ -5,9 +5,14 @@
  *
  *   player-test FILE [BYTES_PER_TICK [SEEK_AT_MS SEEK_TO_MS]]
  *
- * VITASURF_AUDIO_WAV=out.wav writes what was mixed.
+ * VITASURF_AUDIO_WAV=out.wav writes what was mixed. PT_GPU=1 gives the
+ * player memory as the Vita's GPU drawing does (mplayer_set_frame_mem):
+ * each picture is taken by its handle and its slot let go two ticks
+ * later, as the GPU lets go of a texture, and every picture is checked
+ * to be the size it says and every handle to be let go exactly once.
  */
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,6 +29,38 @@ void vita_log(const char *fmt, ...)
 	fputc('\n', stderr);
 	va_end(ap);
 }
+
+/* the Vita GPU memory's stand-in: a block with a header to check */
+#define GPU_MAGIC 0x56495441u
+struct gpu_pic { unsigned magic; int w, h, stride; int live; uint8_t px[]; };
+static int gpu_allocs, gpu_releases;
+
+static void *gpu_alloc(int w, int h, uint8_t **pixels, int *stride)
+{
+	int st = ((w + 7) & ~7) * 4;	/* rows padded, as a texture's */
+	struct gpu_pic *g = malloc(sizeof(*g) + (size_t)st * h);
+
+	if (g == NULL) return NULL;
+	g->magic = GPU_MAGIC; g->w = w; g->h = h; g->stride = st; g->live = 1;
+	*pixels = g->px; *stride = st;
+	gpu_allocs++;
+	return g;
+}
+
+static void gpu_release(void *handle)
+{
+	struct gpu_pic *g = handle;
+
+	if (g->magic != GPU_MAGIC || g->live != 1) {
+		printf("gpu: a handle let go twice or not one of ours\n");
+		exit(1);
+	}
+	g->live = 0;
+	gpu_releases++;
+	free(g);
+}
+
+static const struct mplayer_frame_mem gpu_mem = { gpu_alloc, gpu_release };
 
 int main(int argc, char **argv)
 {
@@ -45,6 +82,11 @@ int main(int argc, char **argv)
 	data = malloc(len);
 	if (fread(data, 1, len, f) != (size_t)len) return 1;
 	fclose(f);
+	bool gpu = getenv("PT_GPU") != NULL;
+	int held[2] = { -1, -1 }, gpu_shown = 0;
+
+	if (gpu)
+		mplayer_set_frame_mem(&gpu_mem);
 	bs = bytestore_new(16 << 20);
 	p = mplayer_new(bs);
 	mplayer_play(p);
@@ -76,7 +118,26 @@ int main(int argc, char **argv)
 		if (st.current_time < last_t - 0.001)
 			printf("%8.1f clock went back %.3f -> %.3f\n", ms, last_t, st.current_time);
 		last_t = st.current_time;
-		if ((st.events & MPE_FRAME) && st.video_width > 0 &&
+		if (gpu) {
+			void *hd; int w, h, slot;
+
+			/* the slot shown two ticks ago is let go */
+			if (held[1] >= 0) mplayer_release_slot(p, held[1]);
+			held[1] = held[0]; held[0] = -1;
+			if ((st.events & MPE_FRAME) &&
+			    mplayer_take_handle(p, &hd, &w, &h, &slot)) {
+				struct gpu_pic *g = hd;
+
+				if (g->magic != GPU_MAGIC || g->live != 1 ||
+				    g->w != w || g->h != h || w != st.video_width) {
+					printf("gpu: a picture is not what it says\n");
+					return 1;
+				}
+				held[0] = slot;
+				frames++;
+				gpu_shown++;
+			}
+		} else if ((st.events & MPE_FRAME) && st.video_width > 0 &&
 		    mplayer_take_frame(p, pic, st.video_width * 4,
 				       st.video_width, st.video_height, false)) {
 			frames++;
@@ -89,5 +150,11 @@ int main(int argc, char **argv)
 	       (media_now_us() - start) / 1000.0, frames);
 	mplayer_free(p);
 	bytestore_free(bs);
+	if (gpu) {
+		/* the player's thread lets a freed player go */
+		usleep(300000);
+		printf("gpu: %d pictures by handle, %d blocks made, %d let go\n",
+		       gpu_shown, gpu_allocs, gpu_releases);
+	}
 	return 0;
 }

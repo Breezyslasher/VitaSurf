@@ -69,6 +69,15 @@
 #include "wasm.h"
 #include "websocket.h"
 #include "player.h"
+/* video drawn by the GPU over the page (VitaSurf): the Vita's surface, or
+ * in the harness a stand-in (tests/media/fake-gpu-surface.c) built with
+ * VITASURF_GPU_VIDEO */
+#if defined(__vita__) && !defined(VITASURF_GPU_VIDEO)
+#define VITASURF_GPU_VIDEO 1
+#endif
+#ifdef VITASURF_GPU_VIDEO
+#include "vita_surface.h"
+#endif
 #include "mse.h"
 #include "webaudio.h"
 #include "worklet.h"
@@ -20466,6 +20475,10 @@ struct js_media {
 	 * once the walk is over (VitaSurf) */
 	bool gone;
 	struct js_media *gone_next;
+	/* its picture drawn by the GPU over the page, by its id
+	 * (VitaSurf): gpu_live while the picture shown is a texture */
+	bool gpu_used, gpu_live;
+	uint64_t gpu_place_ms;	/* when a redraw was last asked to place it */
 };
 
 static struct js_media *all_media;
@@ -20515,6 +20528,12 @@ static void media_free(struct js_media *m)
 		mplayer_set_sink(m->player, NULL, NULL);
 	}
 	free(m->sink);
+#ifdef VITASURF_GPU_VIDEO
+	/* the surface forgets it before its pictures go with the player */
+	if (m->gpu_used) {
+		vita_surface_video_close(m->id);
+	}
+#endif
 	mplayer_free(m->player);
 	for (i = 0; i < 4; i++) {
 		mse_buffer_free(m->bufs[i]);
@@ -20673,6 +20692,7 @@ bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
 			ui->buffered = m->st.buffered_end;
 			ui->video_w = m->video ? m->bw : 0;
 			ui->video_h = m->video ? m->bh : 0;
+			ui->gpu_id = m->video && m->gpu_live ? m->id : 0;
 			return true;
 		}
 	}
@@ -20718,6 +20738,87 @@ void js_media_drawn(struct dom_node *node, int w, int h)
  * picture is copied out does the same work once. A size the bitmap
  * changes to waits for a new picture, as a new bitmap starts blank.
  */
+#ifdef VITASURF_GPU_VIDEO
+static const struct mplayer_frame_mem media_gpu_mem = {
+	vita_surface_video_alloc, vita_surface_video_release
+};
+
+/* the players' pictures in memory the GPU draws from, once the surface
+ * is up and the nogpuvideo flag is not there (VitaSurf) */
+static void media_gpu_setup(void)
+{
+	static bool done;
+
+	if (!done && vita_surface_video_on()) {
+		mplayer_set_frame_mem(&media_gpu_mem);
+		done = true;
+	}
+}
+
+/* the slots the GPU has done with go back to the player */
+static void media_gpu_release(struct js_media *m)
+{
+	int slots[8], n, i;
+
+	if (!m->gpu_used || m->player == NULL) {
+		return;
+	}
+	n = vita_surface_video_take_released(m->id, slots, 8);
+	for (i = 0; i < n; i++) {
+		mplayer_release_slot(m->player, slots[i]);
+	}
+}
+
+/*
+ * The picture to show, handed to the surface as the texture it is
+ * (VitaSurf): nothing is copied or drawn on the main thread, where each
+ * of youtube.com's pictures had been copied into the page's bitmap,
+ * drawn into the screen buffer and copied into the screen's texture,
+ * some 50 ms each in build 1006's log. A video not yet placed has its
+ * box drawn so that its redraw places it. False when the picture is in
+ * ordinary memory, to be painted into the page as before.
+ */
+static bool media_paint_gpu(struct js_media *m)
+{
+	void *handle;
+	int w, h, slot;
+	uint64_t now;
+
+	media_gpu_release(m);
+	if (!mplayer_take_handle(m->player, &handle, &w, &h, &slot)) {
+		/* nothing new, while its pictures are the GPU's */
+		return m->gpu_live && !mplayer_frame_waiting(m->player);
+	}
+	m->gpu_used = true;
+	m->gpu_live = true;
+	vita_surface_video_show(m->id, handle, slot, w, h);
+	media_frames++;
+	m->painted++;
+	if (w != m->bw || h != m->bh) {
+		/* its natural size is the picture's, as in media_paint */
+		m->bw = w;
+		m->bh = h;
+		if (m->thread->htmlc != NULL) {
+			struct box *b = box_for_node(m->node);
+
+			for (; b != NULL; b = b->parent) {
+				b->max_width = UNKNOWN_MAX_WIDTH;
+			}
+			html_object_schedule_reformat(m->thread->htmlc);
+		}
+		media_redraw(m);
+		return true;
+	}
+	now = now_ms();
+	if (!vita_surface_video_placed(m->id, NULL, NULL) &&
+	    now - m->gpu_place_ms >= 250) {
+		m->gpu_place_ms = now;
+		media_redraw(m);
+	}
+	return true;
+}
+#endif
+
 static void media_paint(struct js_media *m)
 {
 	struct vita_canvas *c;
@@ -20729,6 +20830,16 @@ static void media_paint(struct js_media *m)
 	if (!m->video || w <= 0 || h <= 0) {
 		return;
 	}
+#ifdef VITASURF_GPU_VIDEO
+	if (media_paint_gpu(m)) {
+		return;
+	}
+	/* a picture in ordinary memory: the page paints it */
+	if (m->gpu_live) {
+		m->gpu_live = false;
+		vita_surface_video_close(m->id);
+	}
+#endif
 	resized = w != m->bw || h != m->bh;
 	/* larger too, up to twice the picture: the Vita draws the page at
 	 * 1.5 device pixels a CSS pixel, so youtube.com's 640x360 picture
@@ -20868,6 +20979,9 @@ static bool media_step(struct js_media *m, uint64_t now)
 		bits |= MPE_ERROR;
 		m->fetch_error = -1;
 	}
+#ifdef VITASURF_GPU_VIDEO
+	media_gpu_release(m);
+#endif
 	if (bits & (MPE_FRAME | MPE_METADATA | MPE_RESIZE)) {
 		media_paint(m);
 	}
@@ -21056,6 +21170,9 @@ static JSValue win_vita_media_open(JSContext *ctx, JSValueConst this_val,
 	m->referer = page;
 	m->store = bytestore_new(m->video ? 16u * 1024 * 1024 :
 				 4u * 1024 * 1024);
+#ifdef VITASURF_GPU_VIDEO
+	media_gpu_setup();
+#endif
 	m->player = m->store != NULL ? mplayer_new(m->store) : NULL;
 	if (m->player == NULL) {
 		bytestore_free(m->store);
@@ -22148,6 +22265,9 @@ static JSValue win_vita_mse_open(JSContext *ctx, JSValueConst this_val,
 	m->video = JS_ToBool(ctx, argv[1]);
 	m->preload = 2;
 	m->mse = mse_source_new();
+#ifdef VITASURF_GPU_VIDEO
+	media_gpu_setup();
+#endif
 	m->player = m->mse != NULL ? mplayer_new_mse(m->mse) : NULL;
 	if (m->player == NULL) {
 		media_free(m);
@@ -22432,6 +22552,9 @@ static JSValue win_vita_media_open_bytes(JSContext *ctx, JSValueConst this_val,
 	if (m->store != NULL) {
 		bytestore_write(m->store, 0, data, (uint32_t)len);
 		bytestore_set_size(m->store, (int64_t)len);
+#ifdef VITASURF_GPU_VIDEO
+		media_gpu_setup();
+#endif
 		m->player = mplayer_new(m->store);
 	}
 	if (m->player == NULL) {

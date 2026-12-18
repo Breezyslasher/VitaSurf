@@ -39,7 +39,11 @@
 #include "vita_platform.h"
 #include "mse.h"
 
-#define FRAME_SLOTS 4
+/* six, where four had been: the GPU may still read the two pictures
+ * shown before the one it shows (mplayer_take_handle), which the media
+ * thread may not write (VitaSurf); ordinary memory uses the first four,
+ * slots being taken lowest first */
+#define FRAME_SLOTS 6
 /* sound decoded ahead of what is heard */
 #define AUDIO_AHEAD_US 300000
 /* a packet larger than this is a broken file */
@@ -51,7 +55,22 @@ struct slot {
 	int w, h, stride;
 	int64_t pts;
 	bool full;
+	/* GPU memory (VitaSurf): the frontend's handle, the size it was
+	 * made for, and whether the GPU may still read it */
+	void *handle;
+	uint8_t *rgba_gpu;
+	int hw, hh, hstride;
+	bool held;
+	bool in_gpu;	/* the picture now in it is in handle's memory */
 };
+
+/* the frontend's memory for pictures, or NULL (VitaSurf) */
+static const struct mplayer_frame_mem *frame_mem;
+
+void mplayer_set_frame_mem(const struct mplayer_frame_mem *mem)
+{
+	frame_mem = mem;
+}
 
 enum pstate { PS_SNIFF, PS_HEADER, PS_READY, PS_FAILED };
 
@@ -262,7 +281,7 @@ static void frame_out(void *ctx, const struct media_frame *f)
 	t0 = media_now_us();
 	media_lock(&p->lock);
 	for (i = 0; i < FRAME_SLOTS; i++) {
-		if (!p->slots[i].full && i != p->cur) {
+		if (!p->slots[i].full && i != p->cur && !p->slots[i].held) {
 			best = i;
 			break;
 		}
@@ -276,9 +295,38 @@ static void frame_out(void *ctx, const struct media_frame *f)
 	}
 	{
 		struct slot *s = &p->slots[best];
+		uint8_t *dst = NULL;
+		int dstride = f->width * 4;
 		int y;
 
-		if (s->cap < need) {
+		/* into memory the GPU draws from, where the frontend has it
+		 * (VitaSurf): the copy out of the decoder is made anyway,
+		 * and the main thread then copies nothing */
+		if (frame_mem != NULL) {
+			if (s->handle != NULL &&
+			    (s->hw != f->width || s->hh != f->height)) {
+				frame_mem->release(s->handle);
+				s->handle = NULL;
+			}
+			if (s->handle == NULL) {
+				uint8_t *px = NULL;
+				int st = 0;
+
+				s->handle = frame_mem->alloc(f->width,
+						f->height, &px, &st);
+				if (s->handle != NULL) {
+					s->rgba_gpu = px;
+					s->hw = f->width;
+					s->hh = f->height;
+					s->hstride = st;
+				}
+			}
+			if (s->handle != NULL) {
+				dst = s->rgba_gpu;
+				dstride = s->hstride;
+			}
+		}
+		if (dst == NULL && s->cap < need) {
 			free(s->rgba);
 			s->rgba = malloc(need);
 			s->cap = s->rgba ? need : 0;
@@ -286,15 +334,20 @@ static void frame_out(void *ctx, const struct media_frame *f)
 				return;
 			}
 		}
+		if (dst == NULL) {
+			dst = s->rgba;
+			dstride = f->width * 4;
+		}
 		for (y = 0; y < f->height; y++) {
-			memcpy(s->rgba + (size_t)y * f->width * 4,
+			memcpy(dst + (size_t)y * dstride,
 			       f->rgba + (size_t)y * f->stride,
 			       (size_t)f->width * 4);
 		}
 		media_lock(&p->lock);
+		s->in_gpu = dst != s->rgba;
 		s->w = f->width;
 		s->h = f->height;
-		s->stride = f->width * 4;
+		s->stride = dstride;
 		s->pts = f->pts_us;
 		s->full = true;
 		p->ready_data = 1;
@@ -312,6 +365,20 @@ static void frame_out(void *ctx, const struct media_frame *f)
 		}
 		media_unlock(&p->lock);
 	}
+}
+
+/* slots the media thread may write into: not full, not shown and not
+ * held for the GPU (VitaSurf) */
+static int free_slots_locked(struct mplayer *p)
+{
+	int i, n = 0;
+
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		if (!p->slots[i].full && i != p->cur && !p->slots[i].held) {
+			n++;
+		}
+	}
+	return n;
 }
 
 static int full_slots_locked(struct mplayer *p)
@@ -654,10 +721,14 @@ static bool work_video(struct mplayer *p)
 
 		media_lock(&p->lock);
 		full = full_slots_locked(p);
+		/* two decoded ahead and one free for the decoder, as with
+		 * four slots; held ones are no room (VitaSurf) */
+		if (free_slots_locked(p) < 2)
+			full = 2;
 		clock = p->now_us;
 		run = p->running && !p->seeking;
 		media_unlock(&p->lock);
-		if (full >= FRAME_SLOTS - 2 || p->v_eof) {
+		if (full >= 2 || p->v_eof) {
 			break;
 		}
 		ret = next_packet(p, p->vtrack, &p->vp);
@@ -1012,6 +1083,9 @@ static void player_destroy(struct mplayer *p)
 	mse_source_unref(p->mse);
 	for (i = 0; i < FRAME_SLOTS; i++) {
 		free(p->slots[i].rgba);
+		/* the frontend frees it once the GPU has done with it */
+		if (p->slots[i].handle != NULL && frame_mem != NULL)
+			frame_mem->release(p->slots[i].handle);
 	}
 	free(p->pkt_buf);
 	free(p->pcm);
@@ -1454,8 +1528,9 @@ bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 		uint32_t fy = 0;
 
 		for (y = 0; y < h; y++, fy += sy) {
-			const uint8_t *src = s->rgba +
-					(size_t)(fy >> 16) * s->stride;
+			const uint8_t *src = (s->in_gpu ? s->rgba_gpu :
+					s->rgba) + (size_t)(fy >> 16) *
+					s->stride;
 			uint8_t *o = dst + (size_t)y * dst_stride;
 
 			if (w == s->w && !bgra) {
@@ -1500,6 +1575,38 @@ bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 		}
 	}
 	return true;
+}
+
+bool mplayer_take_handle(struct mplayer *p, void **handle, int *w, int *h,
+			 int *slot)
+{
+	struct slot *s;
+
+	media_lock(&p->lock);
+	if (p->cur < 0 || !p->cur_new || !p->slots[p->cur].in_gpu ||
+	    p->slots[p->cur].handle == NULL) {
+		media_unlock(&p->lock);
+		return false;
+	}
+	s = &p->slots[p->cur];
+	p->cur_new = false;
+	s->held = true;
+	*handle = s->handle;
+	*w = s->w;
+	*h = s->h;
+	*slot = p->cur;
+	media_unlock(&p->lock);
+	return true;
+}
+
+void mplayer_release_slot(struct mplayer *p, int slot)
+{
+	if (slot < 0 || slot >= FRAME_SLOTS) {
+		return;
+	}
+	media_lock(&p->lock);
+	p->slots[slot].held = false;
+	media_unlock(&p->lock);
 }
 
 int64_t mplayer_read_offset(struct mplayer *p)

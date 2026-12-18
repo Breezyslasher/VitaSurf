@@ -121,6 +121,37 @@ bool mplayer_frame_waiting(struct mplayer *p);
 bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 			int w, int h, bool bgra);
 
+/**
+ * Memory for decoded pictures that the GPU can draw from (VitaSurf): set
+ * once, before any player is made, by a frontend that composites video
+ * on the GPU. alloc gives a picture w by h, its first byte and its row
+ * stride, and a handle the frontend knows it by, or NULL, when the
+ * picture goes to ordinary memory; release lets a handle go, from any
+ * thread, the frontend freeing it once the GPU no longer reads it.
+ * Without them every picture is in ordinary memory, as in the harness.
+ */
+struct mplayer_frame_mem {
+	void *(*alloc)(int w, int h, uint8_t **pixels, int *stride);
+	void (*release)(void *handle);
+};
+void mplayer_set_frame_mem(const struct mplayer_frame_mem *mem);
+
+/**
+ * The picture to show, if it changed, as the handle its memory has
+ * (mplayer_frame_mem), without copying it (VitaSurf). The slot is held,
+ * neither written nor given out again, until mplayer_release_slot(),
+ * since the GPU may read it after another is shown.
+ *
+ * eturn true with *handle, its size and *slot set; false when no new
+ *         picture waits, or it is in ordinary memory (take it with
+ *         mplayer_take_frame instead)
+ */
+bool mplayer_take_handle(struct mplayer *p, void **handle, int *w, int *h,
+			 int *slot);
+
+/** The GPU has done with a slot mplayer_take_handle gave out. */
+void mplayer_release_slot(struct mplayer *p, int slot);
+
 /** Where the player reads, and where it waits for bytes (or -1). */
 int64_t mplayer_read_offset(struct mplayer *p);
 int64_t mplayer_wanted_offset(struct mplayer *p);
