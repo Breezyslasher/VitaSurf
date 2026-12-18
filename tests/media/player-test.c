@@ -195,6 +195,12 @@ int main(int argc, char **argv)
 		printf("gpu: the presenting thread put up %d pictures, %d not "
 		       "what they said\n", pt_presented, pt_bad);
 	}
+	{
+		char how[320];
+
+		mplayer_describe(p, how, sizeof(how));
+		printf("at the end: %s\n", how);
+	}
 	printf("played to the end in %.0f ms, %d pictures shown\n",
 	       (media_now_us() - start) / 1000.0, frames);
 	mplayer_free(p);

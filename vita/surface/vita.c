@@ -2619,6 +2619,55 @@ bool vita_surface_video_placed(int id, nsfb_bbox_t *pic, nsfb_bbox_t *clip)
 }
 
 /* exported interface documented in vita_surface.h */
+bool vita_surface_video_probe(int i, char *buf, size_t len)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+	uint32_t px = 0, ov = 0;
+	int n = 0, k;
+
+	if (vs == NULL || len == 0) {
+		return false;
+	}
+	/* the i-th video in use */
+	for (k = 0; k < VS_VIDEO_MAX; k++) {
+		if (vs->videos[k].id != 0 && n++ == i) {
+			break;
+		}
+	}
+	if (k == VS_VIDEO_MAX) {
+		return false;
+	}
+	gpu_lock(vs);
+	v = &vs->videos[k];
+	if (v->tex != NULL && v->tw > 0 && v->th > 0) {
+		const uint8_t *d = vita2d_texture_get_datap(v->tex);
+		unsigned int st = vita2d_texture_get_stride(v->tex);
+
+		memcpy(&px, d + (size_t)(v->th / 2) * st +
+		       (size_t)(v->tw / 2) * 4, 4);
+	}
+	if (v->ov != NULL && v->ow > 0 && v->oh > 0) {
+		const uint8_t *d = vita2d_texture_get_datap(v->ov);
+		unsigned int st = vita2d_texture_get_stride(v->ov);
+
+		memcpy(&ov, d + (size_t)(v->oh / 2) * st +
+		       (size_t)(v->ow / 2) * 4, 4);
+	}
+	snprintf(buf, len, "video %d %s at %d,%d-%d,%d cut to %d,%d-%d,%d; "
+		 "its picture %dx%d, 0x%08x at its centre (bytes R G B "
+		 "from the low one); the overlay %s, 0x%08x there",
+		 v->id, v->placed ? "placed" : "not placed",
+		 v->pic.x0, v->pic.y0, v->pic.x1, v->pic.y1,
+		 v->clip.x0, v->clip.y0, v->clip.x1, v->clip.y1,
+		 v->tw, v->th, (unsigned int)px,
+		 v->ov == NULL ? "none" : v->ov_any ? "in use" : "empty",
+		 (unsigned int)ov);
+	gpu_unlock(vs);
+	return true;
+}
+
+/* exported interface documented in vita_surface.h */
 void vita_surface_take_video_counts(unsigned int *draws,
 				    unsigned int *overlays,
 				    unsigned int *presents)

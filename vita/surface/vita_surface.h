@@ -275,6 +275,13 @@ void vita_surface_video_redraw_begin(const nsfb_bbox_t *area);
 void vita_surface_video_redraw_end(void);
 
 /**
+ * Video i of those the surface knows, described for the log: where it is
+ * placed and cut, its picture's size and the colour at its centre, and
+ * the overlay's colour there; false past the last (VitaSurf).
+ */
+bool vita_surface_video_probe(int i, char *buf, size_t len);
+
+/**
  * Pictures drawn and overlay areas written since this was last asked,
  * and the screens the surface's own thread put up for new pictures.
  */

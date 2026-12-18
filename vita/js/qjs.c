@@ -20471,6 +20471,7 @@ struct js_media {
 	/* its pictures and their way to the screen, for the log */
 	unsigned painted, no_layout, no_box;
 	bool told_playing;
+	uint64_t told_at_ms;	/* when how it plays was last logged */
 	/* taken off the list while the tick was walking it, and freed
 	 * once the walk is over (VitaSurf) */
 	bool gone;
@@ -21012,6 +21013,19 @@ static bool media_step(struct js_media *m, uint64_t now)
 		bits |= MEDIA_EV_READY;
 		m->last_ready = m->st.ready_state;
 	}
+	if (m->video && m->playing && m->told_playing && m->player != NULL &&
+	    now_ms() - m->told_at_ms >= 10000) {
+		/* and every ten seconds after, how it plays (VitaSurf):
+		 * build 1008's video stopped after a while with nothing in
+		 * the log to say whether it was waiting, paused or out of
+		 * slots */
+		char how[320];
+
+		m->told_at_ms = now_ms();
+		mplayer_describe(m->player, how, sizeof(how));
+		vita_log("media: a video playing: %s; %u pictures painted",
+			 how, m->painted);
+	}
 	if (m->video && m->playing && !m->told_playing &&
 	    m->st.current_time >= 5.0) {
 		/* five seconds in, how its pictures are getting on, as
@@ -21019,6 +21033,7 @@ static bool media_step(struct js_media *m, uint64_t now)
 		struct box *b = box_for_node(m->node);
 
 		m->told_playing = true;
+		m->told_at_ms = now_ms();
 		vita_log("media: 5 s into a video, %u pictures painted, %u "
 			 "redraws waiting on a layout, %u with no box; its box "
 			 "%dx%d, its picture %dx%d",

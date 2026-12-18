@@ -165,6 +165,9 @@ bool mplayer_take_handle(struct mplayer *p, void **handle, int *w, int *h,
 bool mplayer_take_due_handle(struct mplayer *p, void **handle, int *w,
 			     int *h, int *slot);
 
+/** How it plays, for the log (VitaSurf). */
+void mplayer_describe(struct mplayer *p, char *buf, size_t len);
+
 /** The GPU has done with a slot mplayer_take_handle gave out. */
 void mplayer_release_slot(struct mplayer *p, int slot);
 

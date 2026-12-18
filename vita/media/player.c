@@ -1661,6 +1661,31 @@ bool mplayer_take_due_handle(struct mplayer *p, void **handle, int *w,
 	return true;
 }
 
+void mplayer_describe(struct mplayer *p, char *buf, size_t len)
+{
+	int i, full = 0, held = 0, freeslots;
+	double ahead;
+
+	media_lock(&p->lock);
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		if (p->slots[i].full) full++;
+		if (p->slots[i].held) held++;
+	}
+	freeslots = free_slots_locked(p);
+	ahead = ahead_seconds_locked(p);
+	snprintf(buf, len, "its clock at %d ms (%s%s), the picture shown at "
+		 "%d ms, %.1f s in hand; slots %d full, %d held for the GPU, "
+		 "%d free; %u pictures given, %u shown, %u of them by the "
+		 "surface's thread",
+		 (int)(p->now_us / 1000),
+		 p->running ? "running" : p->playing ? "waiting" : "paused",
+		 p->seeking ? ", seeking" : "",
+		 p->cur >= 0 ? (int)(p->slots[p->cur].pts / 1000) : -1,
+		 ahead, full, held, freeslots, p->n_given, p->n_shown,
+		 p->n_presented);
+	media_unlock(&p->lock);
+}
+
 void mplayer_release_slot(struct mplayer *p, int slot)
 {
 	if (slot < 0 || slot >= FRAME_SLOTS) {
