@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Block layouts a differential fuzz against Chromium found laid out
+     otherwise, each cut down to what still differed (VitaSurf). Every
+     box's place and size is reported against its case's wrapper, text-
+     free, so fonts play no part, and may be a pixel off, as Chromium lays
+     out in fractions of one. Expected: every line PASS, the values
+     Chromium gives. -->
+<html><head><meta charset="utf-8"><style>body{margin:0;font-size:0;line-height:0} .case{position:relative;margin:0 0 30px 0}</style></head><body>
+<div class=case id=c0 style="width:160px"><div id=c0e0 style=""><div id=c0e1 style="margin:0 0 30px;height:5px"></div><div id=c0e2 style=""><div id=c0e3 style="padding-top:28px"></div></div></div></div>
+<div class=case id=c1 style="width:160px"><div id=c1e0 style=""><div id=c1e1 style="margin:0 0 30px;height:5px"></div><div id=c1e2 style=""><div id=c1e3 style="border-top:4px solid"></div></div></div></div>
+<div class=case id=c2 style="width:160px"><div id=c2e0 style="margin-top:10px"><div id=c2e1 style="margin-top:20px;padding-bottom:8px"></div><div id=c2e2 style="margin-top:15px;height:5px"></div></div></div>
+<div class=case id=c3 style="width:160px"><div id=c3e0 style=""><div id=c3e1 style="border-bottom:4px solid;margin:12px 0"></div><div id=c3e2 style="margin-top:20px;height:4px"></div></div></div>
+<div class=case id=c4 style="width:160px"><div id=c4e0 style=""><div id=c4e1 style="margin:0 0 30px;height:5px"></div><div id=c4e2 style=""><div id=c4e3 style=""><div id=c4e4 style="margin-bottom:14px;padding-bottom:2px"></div></div><div id=c4e5 style="margin-top:9px;height:3px"></div></div></div></div>
+<div class=case id=c5 style="width:160px"><div id=c5e0 style=""><div id=c5e1 style="margin:-10px 0 0"><div id=c5e2 style="margin:14px 0;padding-top:5%"></div></div><div id=c5e3 style="margin-top:9px;height:3px"></div></div></div>
+<script>
+var LABELS = ["a margin before a block whose first child has top padding goes above the block", "and so it does for a top border", "a box with bottom padding does not let margins collapse through it", "nor does one with a bottom border", "a nested box with bottom padding keeps the margins after it apart", "a percentage top padding stops the collapse though its width is not yet known"];
+var WANT = {"c0": {"c0e0": "0,0 160x63", "c0e1": "0,0 160x5", "c0e2": "0,35 160x28", "c0e3": "0,35 160x28"}, "c1": {"c1e0": "0,0 160x39", "c1e1": "0,0 160x5", "c1e2": "0,35 160x4", "c1e3": "0,35 160x4"}, "c2": {"c2e0": "0,0 160x28", "c2e1": "0,0 160x8", "c2e2": "0,23 160x5"}, "c3": {"c3e0": "0,0 160x28", "c3e1": "0,0 160x4", "c3e2": "0,24 160x4"}, "c4": {"c4e0": "0,0 160x54", "c4e1": "0,0 160x5", "c4e2": "0,35 160x19", "c4e3": "0,35 160x2", "c4e4": "0,35 160x2", "c4e5": "0,51 160x3"}, "c5": {"c5e0": "0,0 160x25", "c5e1": "0,0 160x8", "c5e2": "0,0 160x8", "c5e3": "0,22 160x3"}};
+function t(label, got, want) { console.log('block-margin-collapse-chrome: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  for (var i = 0; i < LABELS.length; i++) {
+    var c = document.getElementById('c' + i), cr = c.getBoundingClientRect(), w = WANT['c' + i], got = [], exp = [];
+    Object.keys(w).sort().forEach(function (id) {
+      var r = document.getElementById(id).getBoundingClientRect();
+      got.push(id + ' ' + Math.round(r.left - cr.left) + ',' + Math.round(r.top - cr.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+      exp.push(id + ' ' + w[id]);
+    });
+    var g = got.join('; '), e = exp.join('; '), gn = g.match(/-?[0-9]+/g), en = e.match(/-?[0-9]+/g), near = gn.length === en.length;
+    for (var k = 0; near && k < gn.length; k++) if (Math.abs(gn[k] - en[k]) > 1) near = false;
+    t(LABELS[i], near ? e : g, e);
+  }
+}, 0); });
+</script></body></html>
