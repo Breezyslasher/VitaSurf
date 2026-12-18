@@ -259,3 +259,37 @@ uint32_t h264_au_to_annexb(const uint8_t *in, uint32_t len, int length_size,
 	}
 	return at == len ? w : 0;
 }
+
+bool h264_au_disposable(const uint8_t *in, uint32_t len, int length_size)
+{
+	uint32_t at = 0;
+	bool slice = false;
+
+	if (in == NULL || length_size < 1 || length_size > 4) {
+		return false;
+	}
+	while (at + (uint32_t)length_size < len) {
+		uint32_t n = 0;
+		int i, type;
+
+		for (i = 0; i < length_size; i++) {
+			n = (n << 8) | in[at + i];
+		}
+		at += (uint32_t)length_size;
+		if (n == 0 || n > len - at) {
+			return false;
+		}
+		type = in[at] & 0x1f;
+		if (type == 5) {
+			return false;
+		}
+		if (type == 1 || type == 2) {
+			if ((in[at] & 0x60) != 0) {
+				return false;
+			}
+			slice = true;
+		}
+		at += n;
+	}
+	return slice && at == len;
+}

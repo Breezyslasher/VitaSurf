@@ -32,6 +32,7 @@
 
 #include "player.h"
 #include "demux.h"
+#include "h264.h"
 #include "codec.h"
 #include "audio_out.h"
 #include "media_sys.h"
@@ -132,6 +133,14 @@ struct mplayer {
 
 	/* what became of the pictures, for the log (VitaSurf) */
 	unsigned n_given, n_early, n_noroom, n_shown;
+
+	/* catching up (VitaSurf): the H.264 length size, or 0 for a
+	 * codec whose pictures are not looked into; how many pictures
+	 * nothing refers to were left out, and how many times the
+	 * decoder skipped to a key frame; the time copying pictures out */
+	int v_len_size;
+	unsigned n_disposed, n_keyskip;
+	int64_t copy_us, copy_max_us;
 };
 
 /* --- the media thread ------------------------------------------------ */
@@ -243,11 +252,14 @@ static void frame_out(void *ctx, const struct media_frame *f)
 	int i, best = -1;
 	size_t need = (size_t)f->width * f->height * 4;
 
+	int64_t t0;
+
 	p->n_given++;
 	if (f->pts_us < p->drop_before - 1000) {
 		p->n_early++;
 		return;
 	}
+	t0 = media_now_us();
 	media_lock(&p->lock);
 	for (i = 0; i < FRAME_SLOTS; i++) {
 		if (!p->slots[i].full && i != p->cur) {
@@ -286,6 +298,11 @@ static void frame_out(void *ctx, const struct media_frame *f)
 		s->pts = f->pts_us;
 		s->full = true;
 		p->ready_data = 1;
+		t0 = media_now_us() - t0;
+		p->copy_us += t0;
+		if (t0 > p->copy_max_us) {
+			p->copy_max_us = t0;
+		}
 		if (f->width != p->vw || f->height != p->vh) {
 			if (p->vw != 0) {
 				p->events |= MPE_RESIZE;
@@ -328,6 +345,9 @@ static bool open_with(struct mplayer *p, const struct media_track_info **list,
 			if (p->vdec != NULL) {
 				p->vtrack = i;
 				vt = t;
+				p->v_len_size = t->codec == MC_H264 ?
+					h264_avcc_length_size(t->config,
+							      t->config_len) : 0;
 			} else {
 				vita_log("media: a video track of codec %d, "
 					 "%dx%d, cannot be played: %s",
@@ -436,6 +456,8 @@ static void reconfigure(struct mplayer *p, bool video,
 		}
 		p->vdec = vdec_open(cfg, why, sizeof(why));
 		p->need_key = true;
+		p->v_len_size = cfg->codec == MC_H264 ?
+			h264_avcc_length_size(cfg->config, cfg->config_len) : 0;
 		if (p->vdec == NULL) {
 			fail(p, MP_ERR_DECODE, "the new video configuration "
 			     "cannot be played");
@@ -609,6 +631,17 @@ static bool work_audio(struct mplayer *p)
 	return did;
 }
 
+/*
+ * How far behind the clock the decoder may fall before it leaves out
+ * pictures nothing refers to, and before it skips to the next key
+ * frame (VitaSurf), as ExoPlayer drops to a key frame half a second
+ * late: build 984's log had YouTube's picture 4.6 s behind its sound
+ * after a minute, the lag of each stretch the page's script held the
+ * main thread never made up.
+ */
+#define BEHIND_DISPOSE_US 100000
+#define BEHIND_KEY_US 500000
+
 static bool work_video(struct mplayer *p)
 {
 	bool did = false;
@@ -616,9 +649,13 @@ static bool work_video(struct mplayer *p)
 
 	for (guard = 0; guard < 8; guard++) {
 		int full, ret;
+		int64_t clock;
+		bool run;
 
 		media_lock(&p->lock);
 		full = full_slots_locked(p);
+		clock = p->now_us;
+		run = p->running && !p->seeking;
 		media_unlock(&p->lock);
 		if (full >= FRAME_SLOTS - 2 || p->v_eof) {
 			break;
@@ -638,6 +675,22 @@ static bool work_video(struct mplayer *p)
 			return true;
 		}
 		did = true;
+		if (run && !p->vp.pkt.key && !p->need_key) {
+			int64_t behind = clock - p->vp.pkt.pts_us;
+
+			if (behind > BEHIND_KEY_US) {
+				vdec_flush(p->vdec);
+				p->need_key = true;
+				p->n_keyskip++;
+			} else if (behind > BEHIND_DISPOSE_US &&
+				   p->v_len_size > 0 &&
+				   h264_au_disposable(p->pkt_buf,
+						      p->vp.pkt.size,
+						      p->v_len_size)) {
+				p->n_disposed++;
+				continue;
+			}
+		}
 		if (p->need_key && !p->vp.pkt.key) {
 			continue;
 		}
@@ -984,6 +1037,14 @@ void mplayer_free(struct mplayer *p)
 			 p->n_given, p->n_shown, p->n_early, p->n_noroom,
 			 (int)(p->now_us / 1000), p->cur >= 0 ?
 			 (int)(p->slots[p->cur].pts / 1000) : -1);
+		vita_log("media: behind its clock it left out %u pictures "
+			 "nothing refers to and skipped to a key frame %u "
+			 "times; copying a picture out took %u us on average, "
+			 "%u us at most",
+			 p->n_disposed, p->n_keyskip,
+			 (unsigned int)(p->n_given > p->n_early ?
+				p->copy_us / (p->n_given - p->n_early) : 0),
+			 (unsigned int)p->copy_max_us);
 		media_unlock(&p->lock);
 	}
 	if (p->voice != NULL) {

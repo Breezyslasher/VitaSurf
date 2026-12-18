@@ -20,6 +20,7 @@
 #include <ctype.h>
 
 #include "codec.h"
+#include "media_sys.h"
 
 void vita_log(const char *fmt, ...);
 
@@ -41,6 +42,7 @@ struct vdec {
 	int64_t pend[VDEC_PENDING];
 	int n_pend;
 	unsigned fed, given, own_time, lost;
+	int64_t dec_us, dec_max_us;	/* in the backend's decode */
 	bool told;
 	vdec_out_fn out;
 	void *out_ctx;
@@ -168,7 +170,17 @@ int vdec_decode(struct vdec *v, const uint8_t *data, uint32_t len,
 	v->fed++;
 	v->out = out;
 	v->out_ctx = ctx;
-	ret = backend_vdec_decode(v->b, data, len, pts_us, key, vdec_give, v);
+	{
+		int64_t t0 = media_now_us();
+
+		ret = backend_vdec_decode(v->b, data, len, pts_us, key,
+					  vdec_give, v);
+		t0 = media_now_us() - t0;
+		v->dec_us += t0;
+		if (t0 > v->dec_max_us) {
+			v->dec_max_us = t0;
+		}
+	}
 	if (ret < 0) {
 		/* a unit refused gives no picture */
 		int i;
@@ -203,7 +215,11 @@ void vdec_close(struct vdec *v)
 		/* what the decoder did, for the log (VitaSurf) */
 		vita_log("media: the video decoder took %u units and gave %u "
 			 "pictures, %u with a time of its own, %u units given "
-			 "no picture", v->fed, v->given, v->own_time, v->lost);
+			 "no picture; a unit took %u us to decode on "
+			 "average, %u us at most", v->fed, v->given, v->own_time,
+			 v->lost, (unsigned int)(v->fed > 0 ?
+				v->dec_us / v->fed : 0),
+			 (unsigned int)v->dec_max_us);
 		backend_vdec_close(v->b);
 		free(v);
 	}

@@ -147,6 +147,12 @@ int main(int argc, char **argv)
 			}
 		}
 		if (st.error || st.ended) break;
+		/* MSE_TEST_STALL_MS holds the loop that long three seconds
+		 * in, as a page's script holds the main thread, while the
+		 * sound's clock goes on; the player is to catch up after
+		 * (VitaSurf) */
+		if (ticks == 300 && getenv("MSE_TEST_STALL_MS") != NULL)
+			usleep(atoi(getenv("MSE_TEST_STALL_MS")) * 1000);
 		usleep(10000);
 	}
 	printf("played in %.0f ms, %d pictures, %d sizes\n",

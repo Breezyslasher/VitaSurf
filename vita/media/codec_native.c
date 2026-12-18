@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
@@ -201,7 +202,13 @@ int backend_vdec_decode(struct backend_vdec *v, const uint8_t *data,
 			vdec_out_fn out, void *ctx)
 {
 	int ret;
+	/* a decoder slower than real time, to check that the player
+	 * catches up (VitaSurf): VITASURF_VDEC_DELAY_US a unit */
+	const char *slow = getenv("VITASURF_VDEC_DELAY_US");
 
+	if (slow != NULL && atoi(slow) > 0) {
+		usleep((useconds_t)atoi(slow));
+	}
 	if (av_new_packet(v->pkt, (int)len) < 0) {
 		return -1;
 	}

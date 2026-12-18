@@ -44,6 +44,13 @@ uint32_t h264_avcc_to_annexb(const uint8_t *avcc, uint32_t len,
 			     uint8_t *out, uint32_t room);
 
 /**
+ * Whether an access unit in length-prefixed form is a picture nothing
+ * else refers to (ITU-T H.264 7.4.1: every slice has nal_ref_idc 0 and
+ * none is an IDR), so a decoder that is behind may leave it out.
+ */
+bool h264_au_disposable(const uint8_t *in, uint32_t len, int length_size);
+
+/**
  * One access unit from AVCC to Annex B.
  *
  * \return the bytes written, or 0 if broken or they do not fit
