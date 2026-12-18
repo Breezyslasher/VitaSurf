@@ -234,6 +234,20 @@ struct vita_surface {
 	 */
 	uint8_t *shadow;
 	bool page_drawing;        /**< inside page_begin/page_end */
+	/*
+	 * The texture and the videos' places do not agree until the main
+	 * thread's redraw ends or it puts up a screen (VitaSurf): a scroll
+	 * moved the view before the strip it uncovered is drawn, or the
+	 * redraw under way placed a video elsewhere or took it away while
+	 * the texture keeps the page as it was. The page is drawn into the
+	 * shadow buffer and copied into the texture only as the redraw
+	 * ends, so otherwise the video thread puts pictures up while the
+	 * page is drawn: YouTube's redraws, three to six a second of some
+	 * 120 ms each, had kept it off two thirds of the time in build
+	 * 1012's log, and a third of the pictures never reached the
+	 * screen.
+	 */
+	bool tex_stale;
 
 	/*
 	 * The pointer, drawn by the GPU over the page at present time as
@@ -1417,6 +1431,7 @@ static bool present(struct vita_surface *vs)
 	vs->busy_shown = false;
 	vs->presents++;
 	vs->last_present_us = sceKernelGetProcessTimeWide();
+	vs->tex_stale = false;
 	gpu_unlock(vs);
 
 	return true;
@@ -1651,10 +1666,12 @@ static void busy_resumed(struct vita_surface *vs)
  * main thread does not use, asks each video with a source for the
  * picture due now and, where one is new, draws the page as the main
  * thread last put it in the texture with the new picture over it. It
- * keeps off while the main thread is drawing the page into the texture
- * or moving it (a piece half put in, a scroll's strip not yet drawn),
- * while a dialog, the busy overlay or a pinch is up, and while the main
- * thread has put up a screen of its own in the last frame or so. It
+ * keeps off while the texture and the videos' places do not agree
+ * (tex_stale: a scroll's strip not yet drawn, a video the redraw under
+ * way moved), while a dialog, the busy overlay or a pinch is up, and
+ * while the main thread has put up a screen of its own in the last
+ * frame or so; not merely while the page is drawn, which goes into the
+ * shadow buffer and reaches the texture only as the redraw ends. It
  * only ever tries for the GPU lock, so the main thread never waits on
  * it for long.
  */
@@ -1686,7 +1703,7 @@ static int vpres_thread_main(SceSize args, void *argp)
 		}
 		now = sceKernelGetProcessTimeWide();
 		if (vs->tex == NULL || vs->dialog || vs->busy_shown ||
-		    vs->moving || vs->page_drawing || vs->zoom != 1.0f ||
+		    vs->moving || vs->tex_stale || vs->zoom != 1.0f ||
 		    vs->zoom_release ||
 		    now - vs->last_present_us < VPRES_AFTER_US) {
 			continue;
@@ -1696,7 +1713,7 @@ static int vpres_thread_main(SceSize args, void *argp)
 		}
 		/* looked at again, now that nothing else draws */
 		if (vs->tex != NULL && !vs->dialog && !vs->busy_shown &&
-		    !vs->moving && !vs->page_drawing && vs->zoom == 1.0f &&
+		    !vs->moving && !vs->tex_stale && vs->zoom == 1.0f &&
 		    !vs->zoom_release) {
 			for (i = 0; i < VS_VIDEO_MAX; i++) {
 				struct vs_video *v = &vs->videos[i];
@@ -2194,6 +2211,7 @@ bool vita_surface_scroll(const nsfb_bbox_t *view, int dx, int dy)
 	vs->ring_ox = ((vs->ring_ox - dx) % w + w) % w;
 	vs->ring_oy = ((vs->ring_oy - dy) % h + h) % h;
 	vs->moving = true;
+	vs->tex_stale = true;
 	vs->move_dx = dx;
 	vs->move_dy = dy;
 	video_scrolled(vs, view, dx, dy);
@@ -2464,6 +2482,8 @@ void vita_surface_video_place(int id, const nsfb_bbox_t *pic,
 	    v->clip.x0 != c.x0 || v->clip.y0 != c.y0 ||
 	    v->clip.x1 != c.x1 || v->clip.y1 != c.y1) {
 		vs->dirty = true;
+		if (vs->page_drawing)
+			vs->tex_stale = true;
 	}
 	if (v->ov != NULL && (v->ow != pw || v->oh != ph)) {
 		video_free_later(vs, v->ov);
@@ -2594,6 +2614,8 @@ void vita_surface_video_redraw_end(void)
 		if (v->id != 0 && v->placed && !v->confirmed) {
 			v->placed = false;
 			vs->dirty = true;
+			if (vs->page_drawing)
+				vs->tex_stale = true;
 		}
 		v->confirmed = true;
 	}
@@ -2821,6 +2843,7 @@ void vita_surface_page_end(void)
 
 		the_nsfb->ptr = vs->shadow;
 		vs->page_drawing = false;
+		vs->tex_stale = false;
 	}
 }
 
