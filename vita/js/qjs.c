@@ -467,6 +467,9 @@ struct jsthread {
 	unsigned flush_ms;        /**< forced layout time in this entry */
 	unsigned flushes;         /**< forced layouts on this page */
 	unsigned early_layouts;   /**< of them, before the first (VitaSurf) */
+	unsigned parse_layouts;   /**< laid out during the parse (VitaSurf) */
+	unsigned parse_layout_ms; /**< and their time (VitaSurf) */
+	uint32_t parse_layout_gen; /**< the document's generation at the last */
 	unsigned flush_total_ms;  /**< and what they cost */
 	unsigned flush_waited;    /**< ones that found the page still loading */
 	unsigned flush_refused;   /**< geometry reads answered stale */
@@ -11287,6 +11290,12 @@ static void relayout_callback(void *p)
 		relayout_forget(thread);
 		return;
 	}
+	/* boxes laid out during the parse: the page's own, built when it
+	 * ends, see the changes (VitaSurf) */
+	if (htmlc->layout_provisional) {
+		relayout_forget(thread);
+		return;
+	}
 	if (htmlc->layout == NULL) {
 		if (htmlc->box_conversion_context != NULL) {
 			/* being built from a document that just changed */
@@ -11550,10 +11559,61 @@ rebuild:
    coalesced (Home Assistant's take hundreds of ms on the Vita) */
 #define FLUSH_REBUILD_MAX_MS 60
 
-static void layout_flush(jsthread *thread)
+/*
+ * Laying the document out during its parse (VitaSurf): at most this many
+ * times a page, and this long in all, as each builds every box of what
+ * is parsed so far; past them a read answers from the last such layout.
+ */
+#define layout_flush(t) layout_flush_node((t), NULL)
+#define PARSE_LAYOUT_MAX 12
+#define PARSE_LAYOUT_BUDGET_MS 2000
+
+static void layout_flush_node(jsthread *thread, struct dom_node *node)
 {
 	uint64_t t0, u0;
 	unsigned took;
+	html_content *pc = thread->htmlc;
+
+	/*
+	 * A geometry read during the parse (VitaSurf): what is parsed so
+	 * far is laid out, as a browser does, where it had read 0 for
+	 * every element; built again when an element is read that has no
+	 * box in that layout and the document has changed since.
+	 * html_layout_during_parse.
+	 */
+	if (pc != NULL && !thread->closed && !thread->flushing &&
+	    !pc->conversion_begun && pc->parser != NULL && !pc->aborted &&
+	    (pc->layout == NULL ||
+	     (pc->layout_provisional && node != NULL &&
+	      box_for_node(node) == NULL &&
+	      thread->parse_layout_gen != vita_dom_gen))) {
+		bool built;
+
+		if (thread->parse_layouts >= PARSE_LAYOUT_MAX ||
+		    thread->parse_layout_ms >= PARSE_LAYOUT_BUDGET_MS ||
+		    thread->flush_ms >= FLUSH_BUDGET_MS)
+			return;
+		t0 = now_ms();
+		u0 = bind_now_us();
+		thread->flushing = true;
+		built = html_layout_during_parse(pc);
+		thread->flushing = false;
+		took = (unsigned)(now_ms() - t0);
+		bind_layout_us += bind_now_us() - u0;
+		thread->flush_ms += took;
+		thread->flush_total_ms += took;
+		thread->parse_layout_ms += took;
+		thread->parse_layout_gen = vita_dom_gen;
+		if (built && thread->parse_layouts++ < 3) {
+			vita_log("qjs: a geometry read during the parse laid "
+				 "out what was parsed so far, in %u ms", took);
+		}
+		return;
+	}
+	/* boxes of the document as it was parsed are not restyled; the
+	 * page's own are built when the parse ends */
+	if (pc != NULL && pc->layout_provisional)
+		return;
 
 	/*
 	 * No boxes yet (VitaSurf): the page is read from DOMContentLoaded,
@@ -11561,8 +11621,8 @@ static void layout_flush(jsthread *thread)
 	 * by 0, where a browser lays the document out there and then. Once
 	 * the parse is over and the style sheets are in, the boxes are
 	 * built now and the page laid out; nothing can hold a box when
-	 * there are none, so any entry may. Still parsing, a page's own
-	 * inline script reads 0 as before. tests/js/geometry-early.html.
+	 * there are none, so any entry may. Still parsing, the document
+	 * as parsed so far is laid out above. tests/js/geometry-early.html.
 	 */
 	if (thread->htmlc != NULL && thread->htmlc->layout == NULL &&
 	    !thread->closed && !thread->flushing &&
@@ -18537,7 +18597,7 @@ static JSValue win_vita_scroll_element(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return JS_FALSE;
-	layout_flush(thread);
+	layout_flush_node(thread, node);
 	if (!layout_current(thread))
 		return JS_FALSE;
 	box = box_for_node(node);
@@ -23032,7 +23092,7 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	/* a second argument that is true reads the layout as it is: the
 	 * IntersectionObserver's own polling, which must not force one */
 	if (argc < 2 || !JS_ToBool(ctx, argv[1])) {
-		layout_flush(thread);
+		layout_flush_node(thread, node);
 	}
 	if (!layout_current(thread)) {
 		return JS_NULL;
@@ -23286,7 +23346,7 @@ static JSValue win_vita_offset(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return JS_NULL;
-	layout_flush(thread);
+	layout_flush_node(thread, node);
 	if (!layout_current(thread))
 		return JS_NULL;
 	box = box_for_node(node);

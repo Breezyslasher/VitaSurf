@@ -1,0 +1,276 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 26b62db..19e6c00 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -520,7 +520,9 @@ static void html_css_late_rebuild(void *pw)
+ 	bool in_place;
+ 	nserror err;
+ 
+-	if (c->select_ctx == NULL || c->aborted) {
++	/* boxes laid out during the parse are built again from the sheets
++	 * there are when next asked for (VitaSurf) */
++	if (c->select_ctx == NULL || c->aborted || c->layout_provisional) {
+ 		return;
+ 	}
+ 	/* other late sheets still arriving: the last one's arrival
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index cd34190..a7705b5 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -566,7 +566,8 @@ static void html_process_viewport_meta(html_content *c, dom_string *content)
+ 	    min == base->viewport_min && max == base->viewport_max) {
+ 		return;
+ 	}
+-	if (c->layout != NULL || c->box_conversion_context != NULL) {
++	if ((c->layout != NULL && !c->layout_provisional) ||
++	    c->box_conversion_context != NULL) {
+ 		NSLOG(netsurf, INFO, "viewport: a meta viewport (width %d, "
+ 		      "initial-scale %d%%) came after the page's boxes were "
+ 		      "begun and is not applied", width,
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index db162d0..ed7ed2b 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -293,6 +293,8 @@ bool fire_dom_keyboard_event(dom_string *type, dom_node *target,
+  * \param success  Whether box tree construction was successful
+  */
+ static void html_reformat(struct content *c, int width, int height);
++static void html_clear_node_boxes(dom_node *root);
++static void html_provisional_drop(html_content *htmlc);
+ 
+ /**
+  * Fire the window's load, or tell the frame's parent there is none to
+@@ -398,6 +400,11 @@ static void html_box_convert_done(html_content *c, bool success)
+ 
+ 	c->box_conversion_context = NULL;
+ 
++	/* what boxes laid out during the parse held and this tree did not
++	 * take back (VitaSurf) */
++	if (c->reuse_slots != NULL)
++		html_object_free_list(c, html_object_reuse_end(c));
++
+ 	/* Clean up and report error if unsuccessful or aborted */
+ 	if ((success == false) || (c->aborted)) {
+ 		html_object_free_objects(c);
+@@ -706,6 +713,10 @@ void html_finish_conversion(html_content *htmlc)
+ 		return;
+ 	}
+ 
++	/* boxes laid out during the parse go; the page's own are built
++	 * now (VitaSurf) */
++	html_provisional_drop(htmlc);
++
+ 	/* If we already have a selection context, then we have already
+ 	 * "finished" conversion.  We can get here twice if e.g. some JS
+ 	 * adds a new stylesheet, and the stylesheet gets added after
+@@ -977,6 +988,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	c->parser = NULL;
+ 	c->parse_completed = false;
+ 	c->style_open = NULL;
++	c->layout_provisional = false;
+ 	c->conversion_begun = false;
+ 	c->document = NULL;
+ 	c->quirks = DOM_DOCUMENT_QUIRKS_MODE_NONE;
+@@ -1648,6 +1660,136 @@ bool html_script_realm(html_content *c)
+ 	return c->jsthread != NULL;
+ }
+ 
++/**
++ * Let go of boxes laid out during the parse (VitaSurf): the tree and
++ * its forms; its objects are set aside for the next
++ * tree to take back, and those it does not are released when that
++ * conversion is done.
++ */
++static void html_provisional_drop(html_content *htmlc)
++{
++	struct content_html_object *old_objects;
++	struct form *f, *g;
++	dom_node *html = NULL;
++
++	if (!htmlc->layout_provisional)
++		return;
++	htmlc->layout_provisional = false;
++
++	old_objects = htmlc->object_list;
++	htmlc->object_list = NULL;
++	htmlc->num_objects = 0;
++	if (htmlc->reuse_slots != NULL) {
++		/* set aside by an earlier drop and not yet taken */
++		html_object_free_list(htmlc, html_object_reuse_end(htmlc));
++	}
++	html_object_reuse_begin(htmlc, old_objects);
++
++	for (f = htmlc->forms; f != NULL; f = g) {
++		g = f->prev;
++		form_free(f);
++	}
++	htmlc->forms = NULL;
++	htmlc->conversion_prepared = false;
++
++	imagemap_destroy(htmlc);
++	htmlc->imagemaps = NULL;
++
++	if (dom_document_get_document_element(htmlc->document,
++			(void *) &html) == DOM_NO_ERR && html != NULL) {
++		html_clear_node_boxes(html);
++		dom_node_unref(html);
++	}
++
++	talloc_free(htmlc->bctx);
++	htmlc->bctx = NULL;
++	htmlc->layout = NULL;
++	htmlc->unit_len_ctx.root_style = NULL;
++	htmlc->pinned_boxes = 0;
++	htmlc->iframe = NULL;
++
++}
++
++/* the boxes of what is parsed so far are built (VitaSurf) */
++static void html_provisional_done(html_content *c, bool success)
++{
++	if (success && c->layout != NULL)
++		c->layout_provisional = true;
++}
++
++/*
++ * A geometry read during the parse (VitaSurf). NetSurf builds no boxes
++ * until the parse ends, so such a read answered 0, where a browser lays
++ * the document as parsed so far out there and then: YouTube's player is
++ * made by a script the parser runs, measures itself once to size its
++ * video, and only on a window resize again, so its video was 640 by 0
++ * and nothing was drawn. The boxes are built and laid out now from what
++ * there is, with the sheets that are in, and marked provisional: they
++ * are not shown, a script's changes do not restyle them, a read whose
++ * element has none builds them again, and the conversion at the end of
++ * the parse lets them go and builds the page's own.
++ */
++bool html_layout_during_parse(html_content *htmlc)
++{
++	dom_node *html = NULL;
++	unsigned w = 0, h = 0;
++	union content_msg_data dims = {
++		.getdims = {
++			.viewport_width = &w,
++			.viewport_height = &h,
++		},
++	};
++
++	if (htmlc->aborted || htmlc->conversion_begun ||
++	    htmlc->parser == NULL || htmlc->box_conversion_context != NULL ||
++	    htmlc->ready_deferred)
++		return false;
++	if (htmlc->layout != NULL && !htmlc->layout_provisional)
++		return true;
++
++	html_provisional_drop(htmlc);
++
++	if (html_conversion_prepare(htmlc) == false)
++		return false;
++
++	/* no selection context of its own: the early one, the sheets in so
++	 * far and every STYLE's text as it is, as a style read during the
++	 * parse selects with, is lent to the construction */
++	if (dom_document_get_document_element(htmlc->document,
++			(void *) &html) != DOM_NO_ERR || html == NULL)
++		return false;
++	htmlc->select_ctx = html_select_ctx_now(htmlc);
++	if (htmlc->select_ctx == NULL) {
++		dom_node_unref(html);
++		return false;
++	}
++
++	html_get_dimensions(htmlc);
++	htmlc->pinned_boxes = 0;
++	(void) dom_to_box_sync(html, htmlc, html_provisional_done);
++	dom_node_unref(html);
++	htmlc->select_ctx = NULL;
++
++	/* the objects the last provisional tree held and this one did not
++	 * take back */
++	if (htmlc->reuse_slots != NULL)
++		html_object_free_list(htmlc, html_object_reuse_end(htmlc));
++
++	if (!htmlc->layout_provisional) {
++		/* not built: leave nothing half made */
++		htmlc->layout_provisional = true;
++		html_provisional_drop(htmlc);
++		if (htmlc->reuse_slots != NULL)
++			html_object_free_list(htmlc,
++					html_object_reuse_end(htmlc));
++		return false;
++	}
++
++	content_broadcast(&htmlc->base, CONTENT_MSG_GETDIMS, &dims);
++	html_reformat(&htmlc->base, (int) w, (int) h);
++	return htmlc->layout != NULL;
++}
++
+ bool html_layout_early(html_content *htmlc)
+ {
+ 	if (htmlc->layout != NULL) {
+@@ -1831,6 +1973,10 @@ html_begin_conversion_inner(html_content *htmlc)
+ 		return true;
+ 	}
+ 
++	/* boxes laid out during the parse go before the page's own are
++	 * prepared (VitaSurf) */
++	html_provisional_drop(htmlc);
++
+ 	/* Conversion begins proper at this point */
+ 	htmlc->conversion_begun = true;
+ 
+@@ -3161,6 +3307,8 @@ static void html_destroy(struct content *c)
+ 	html_script_free(html);
+ 
+ 	/* Free objects */
++	if (html->reuse_slots != NULL)
++		html_object_free_list(html, html_object_reuse_end(html));
+ 	html_object_free_objects(html);
+ 
+ 	/* free layout */
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 835f633..d3f89cc 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -1205,7 +1205,8 @@ static void html_object_lazy_check(void *p)
+ 	int bottom = c->lazy_bottom + LAZY_MARGIN;
+ 
+ 	c->lazy_sched = false;
+-	if (c->lazy_pending == 0 || c->layout == NULL || c->aborted)
++	if (c->lazy_pending == 0 || c->layout == NULL || c->aborted ||
++	    c->layout_provisional)
+ 		return;
+ 	for (o = c->object_list; o != NULL && c->lazy_pending > 0;
+ 	     o = o->next) {
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index f1ec2dd..8334acc 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -117,6 +117,10 @@ typedef struct html_content {
+ 	 * content is laid out at once, and made ready from the scheduler
+ 	 * (VitaSurf) */
+ 	bool layout_early;
++	/** the boxes are of the document as parsed so far, laid out for a
++	 * geometry read during the parse, and go when the parse ends
++	 * (VitaSurf) */
++	bool layout_provisional;
+ 	/** Device pixels to a CSS pixel, from the window when the
+ 	 * page's dimensions were read: devicePixelRatio (VitaSurf). */
+ 	float device_ratio;
+@@ -826,6 +830,16 @@ eturn true if the content now has a layout
+  */
+ bool html_layout_early(html_content *htmlc);
+ 
++/**
++ * Lay out the document as parsed so far for a script's geometry read
++ * during the parse (VitaSurf). The boxes are marked provisional, built
++ * again if called again, and let go when the parse ends and the page's
++ * own conversion begins.
++ *
++ * \return true if the page has boxes laid out
++ */
++bool html_layout_during_parse(html_content *htmlc);
++
+ /**
+  * Tell the window that the page commits, once (VitaSurf): the page it
+  * replaces is frozen from here.
