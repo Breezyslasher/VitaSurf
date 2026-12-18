@@ -9,7 +9,8 @@
      padding and its content hung out below it.
      Expected: an empty grey bar 60 tall, another the same from a
      viewport height, a blue box 60 tall that asked for 20, and a green
-     pane holding a 200 tall box, all of it inside the parent. -->
+     pane holding a 200 tall box and its bottom margin, all of it inside
+     the parent, 236 tall as in Chrome. -->
 <html><head><style>
 body { margin: 0; font: 16px/1 sans-serif }
 div { width: 300px; margin-bottom: 4px }
@@ -38,7 +39,7 @@ setTimeout(function(){
            parent: h('#parent'), pane: h('#pane'),
            capped: h('.capped'), uncapped: h('.uncapped') };
  var ok = r.a === 60 && Math.abs(r.b - tenth) <= 1 && r.c === 60 &&
-          r.pct === 0 && r.pane === 232 && r.parent === 232 &&
+          r.pct === 0 && r.pane === 236 && r.parent === 236 &&
           r.capped === 50 && r.uncapped === 200;
  console.log((ok ? 'PASS' : 'FAIL') + ' height resolution ' + JSON.stringify(r));
 },600);

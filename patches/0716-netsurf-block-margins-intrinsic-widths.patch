@@ -1,0 +1,438 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 77af382..4a6e3a8 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -44,6 +44,7 @@ struct rect;
+ 
+ #define UNKNOWN_WIDTH INT_MAX
+ #define UNKNOWN_MAX_WIDTH INT_MAX
++#define BOX_COLLAPSE_UNSET (-0x3fffffff)
+ 
+ 
+ typedef void (*box_construct_complete_cb)(struct html_content *c, bool success);
+@@ -502,6 +503,13 @@ struct box {
+ 	 */
+ 	int min_width_content;
+ 
++	/**
++	 * The margin collapsed before this box's own bottom margin, as the
++	 * margin walk last found it, or BOX_COLLAPSE_UNSET (VitaSurf): an
++	 * empty box margins collapse through is placed by it.
++	 */
++	int collapse_pre;
++
+ 	/**
+ 	 * Text, or NULL if none. Unterminated.
+ 	 */
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 1a16d51..fad8e99 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -170,6 +170,7 @@ box_create(css_select_results *styles,
+ 	box->max_width = UNKNOWN_MAX_WIDTH;
+ 	box->max_width_content = -1;
+ 	box->min_width_content = -1;
++	box->collapse_pre = BOX_COLLAPSE_UNSET;
+ 	box->measure_pass = 0;
+ 	box->byte_offset = 0;
+ 	box->text = NULL;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index d83ce09..83838d8 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1693,6 +1693,18 @@ static void layout_minmax_block(
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+ 
++	/* a min-height is height margins do not collapse through
++	 * (VitaSurf) */
++	if (block->style != NULL) {
++		css_fixed mh = 0;
++		css_unit mu = CSS_UNIT_PX;
++
++		if (css_computed_min_height(block->style, &mh, &mu) ==
++				CSS_MIN_HEIGHT_SET && mu != CSS_UNIT_PCT &&
++				mh > 0)
++			block->flags |= HAS_HEIGHT;
++	}
++
+ 	/* A box that makes a formatting context of its own, a flex or grid
+ 	 * container, a flow root or a box whose overflow is not visible,
+ 	 * is one margins never collapse through, as CSS 2.1's 8.3.1 has it,
+@@ -1760,12 +1772,21 @@ static void layout_minmax_block(
+ 	calculate_mbp_width(&content->unit_len_ctx, block->style, RIGHT,
+ 			true, false, false, &extra_fixed, &extra_frac);
+ 
+-	if (extra_fixed < 0)
+-		extra_fixed = 0;
+-	if (extra_frac < 0)
+-		extra_frac = 0;
+-	if (1.0 <= extra_frac)
+-		extra_frac = 0.9;
++	/* percentage margins and padding count as nothing in a box's
++	 * intrinsic widths, and negative margins take from them, the
++	 * result no less than nothing, as Chromium has it (VitaSurf): a
++	 * float round a block of min-width: 104px and margin: 0 6% had
++	 * been 118 wide, and one round a block of margin: -10px holding
++	 * 116 pixels 116 where Chromium's is 96 */
++	extra_frac = 0;
++	if (min + extra_fixed < 0)
++		min = -extra_fixed;
++	if (max + extra_fixed < 0)
++		max = -extra_fixed;
++	if (raw_min >= 0 && raw_min + extra_fixed < 0)
++		raw_min = -extra_fixed;
++	if (raw_max >= 0 && raw_max + extra_fixed < 0)
++		raw_max = -extra_fixed;
+ 	if (block->style != NULL &&
+ 			(css_computed_float(block->style) == CSS_FLOAT_LEFT ||
+ 			css_computed_float(block->style) == CSS_FLOAT_RIGHT)) {
+@@ -1803,6 +1824,20 @@ static inline bool layout_out_of_flow(const struct box *box)
+ 		 css_computed_position(box->style) == CSS_POSITION_FIXED);
+ }
+ 
++/** Whether box is outer or inside it (VitaSurf). */
++static bool layout_box_within(const struct box *box, const struct box *outer)
++{
++	for (; outer != NULL && box != NULL; box = box->parent)
++		if (box == outer)
++			return true;
++	return false;
++}
++
++static int layout_clear(struct box *fl, enum css_clear_e clear);
++static void layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
++		int available_width, int viewport_height, int lm, int rm,
++		struct box *box);
++
+ /**
+  * Whether a box's style gives it padding on a side (VitaSurf), whatever
+  * the width a percentage is of: the margin walk resolves padding against
+@@ -1819,6 +1854,21 @@ static bool layout_box_pads(const struct box *box, enum box_side side)
+ 	return v > 0;
+ }
+ 
++/**
++ * Whether the margins of a block's last children end in it (VitaSurf):
++ * an in-flow block with padding or a border below, or a height, whose
++ * bottom margin they do not adjoin.
++ */
++static bool layout_margins_end_in(const struct box *box)
++{
++	if (box->type != BOX_BLOCK || box->style == NULL ||
++			layout_out_of_flow(box))
++		return false;
++	return (box->flags & MAKE_HEIGHT) || box->padding[BOTTOM] ||
++			box->border[BOTTOM].width ||
++			layout_box_pads(box, BOTTOM);
++}
++
+ /**
+  * Find next block that current margin collapses to.
+  *
+@@ -1835,18 +1885,24 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 			 struct box *box,
+ 			 struct box *block,
+ 			 int viewport_height,
++			 int cy,
+ 			 int *max_pos_margin,
+-			 int *max_neg_margin)
++			 int *max_neg_margin,
++			 struct box **entered_end)
+ {
+-	/* whether a float has been passed, or placed above, which a box
+-	 * with clear then has clearance from (VitaSurf) */
+-	bool floats;
++	struct box *start = box;
++
++	/* whether a float has been passed, which a box with clear then
++	 * has clearance from (VitaSurf) */
++	bool floats = false;
+ 
+ 	assert(block != NULL);
+-	floats = block->float_children != NULL;
++	*entered_end = NULL;
+ 
+ 	while (box != NULL) {
+ 
++		box->collapse_pre = BOX_COLLAPSE_UNSET;
++
+ 		if (box->type == BOX_INLINE_CONTAINER && !floats) {
+ 			struct box *c;
+ 
+@@ -1890,11 +1946,26 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 			/* A box with clearance ends the collapsing too: the
+ 			 * margins after it do not reach above it (CSS 2.1
+ 			 * 8.3.1) (VitaSurf). */
+-			if (box->flags & MAKE_HEIGHT ||
+-					(floats && box->style != NULL &&
++			/* a height keeps the margins below its content
++			 * apart, not those above it: a block with children
++			 * is gone into (VitaSurf) */
++			if ((box->flags & MAKE_HEIGHT &&
++					!(box->type == BOX_BLOCK &&
++					  !box->object && box->children)) ||
++					(box->style != NULL &&
+ 					 box->type != BOX_INLINE_CONTAINER &&
+ 					 css_computed_clear(box->style) !=
+-						CSS_CLEAR_NONE) ||
++						CSS_CLEAR_NONE &&
++					 /* a float placed already is cleared
++					  * only where the box would be above
++					  * its end, as clearance is then
++					  * needed (CSS 2.1 9.5.2) */
++					 (floats || layout_clear(
++						block->float_children,
++						css_computed_clear(
++							box->style)) >
++					  cy + *max_pos_margin -
++						*max_neg_margin)) ||
+ 					box->type == BOX_FLEX ||
+ 					box->border[TOP].width ||
+ 					box->padding[TOP] ||
+@@ -1908,7 +1979,9 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 					 * margin was lost after a block of
+ 					 * border-bottom alone */
+ 					(box->type == BOX_BLOCK &&
+-					 (box->border[BOTTOM].width ||
++					 box->children == NULL &&
++					 (box->flags & HAS_HEIGHT ||
++					  box->border[BOTTOM].width ||
+ 					  box->padding[BOTTOM] ||
+ 					  layout_box_pads(box, BOTTOM))) ||
+ 					(box->style &&
+@@ -1932,7 +2005,13 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 				!box_overflow_contains(
+ 					box_overflow_y(box)) &&
+ 				!lh__box_is_flow_root(box)) {
+-			/* Down into children. */
++			/* Down into children, its width found first, which
++			 * their percentage margins and padding are of
++			 * (VitaSurf): it was not known yet, and 6% read as
++			 * -1 */
++			layout_block_find_dimensions(unit_len_ctx,
++					box->parent->width, viewport_height,
++					0, 0, box);
+ 			box = box->children;
+ 		} else {
+ 			if (!box->next) {
+@@ -1940,6 +2019,8 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 				 * Go up to first ancestor with a sibling. */
+ 				do {
+ 					/* Apply bottom margin */
++					box->collapse_pre = *max_pos_margin -
++							*max_neg_margin;
+ 					if (layout_out_of_flow(box))
+ 						;
+ 					else if (*max_pos_margin <
+@@ -1952,6 +2033,20 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 							-box->margin[BOTTOM];
+ 
+ 					box = box->parent;
++
++					/* the margins inside a block with
++					 * padding or a border below, or a
++					 * height, end in it (VitaSurf) */
++					if (box != block &&
++							layout_margins_end_in(box)) {
++						/* one the walk went into
++						 * itself, whose children's
++						 * margins it has taken */
++						if (!layout_box_within(start,
++								box))
++							*entered_end = box;
++						return box;
++					}
+ 				} while (box != block && !box->next);
+ 
+ 				if (box == block) {
+@@ -1963,6 +2058,7 @@ layout_next_margin_block(const css_unit_ctx *unit_len_ctx,
+ 			}
+ 
+ 			/* Apply bottom margin */
++			box->collapse_pre = *max_pos_margin - *max_neg_margin;
+ 			if (layout_out_of_flow(box))
+ 				;
+ 			else if (*max_pos_margin < box->margin[BOTTOM])
+@@ -3405,9 +3501,8 @@ layout_float_find_dimensions(
+ 					true, true, true, &fixed, &frac);
+ 			calculate_mbp_width(unit_len_ctx, box->style, RIGHT,
+ 					true, true, true, &fixed, &frac);
+-			if (fixed < 0)
+-				fixed = 0;
+-
++			/* a negative margin counts, as it did there
++			 * (VitaSurf) */
+ 			width -= fixed;
+ 		}
+ 
+@@ -4999,6 +5094,28 @@ bool layout_block_context(
+ }
+ 
+ 
++/** Empty boxes a block's layout places by their collapsed margins. */
++#define LAYOUT_COLLAPSE_SHIFTS 32
++
++
++/**
++ * Whether a block and everything in it are blocks of no height (VitaSurf),
++ * which its margins collapse through and nothing in it is placed by.
++ */
++static bool layout_box_all_empty(const struct box *box, int depth)
++{
++	const struct box *c;
++
++	if (box->type != BOX_BLOCK || (box->flags & HAS_HEIGHT) ||
++			box->object != NULL || (box->flags & IFRAME) ||
++			box->float_children != NULL || depth > 8)
++		return false;
++	for (c = box->children; c != NULL; c = c->next)
++		if (!layout_box_all_empty(c, depth + 1))
++			return false;
++	return true;
++}
++
+ /* Documented in layout_internal.h */
+ bool layout_block_context_single(
+ 		struct box *block,
+@@ -5012,6 +5129,13 @@ bool layout_block_context_single(
+ 	int y = 0;
+ 	int lm, rm;
+ 	struct box *margin_collapse = NULL;
++	struct box *shift_box[LAYOUT_COLLAPSE_SHIFTS];
++	int shift_by[LAYOUT_COLLAPSE_SHIFTS];
++	unsigned n_shifted = 0, si;
++	const struct box *shifted = NULL;
++	/* a block the margin walk went into and came out of at its end,
++	 * whose children's margins are taken already (VitaSurf) */
++	struct box *consumed = NULL;
+ 	bool in_margin = false;
+ 	css_fixed gadget_size;
+ 	css_unit gadget_unit; /* Checkbox / radio buttons */
+@@ -5119,8 +5243,9 @@ bool layout_block_context_single(
+ 		if (margin_collapse == NULL) {
+ 			margin_collapse = layout_next_margin_block(
+ 					&content->unit_len_ctx, box, block,
+-					viewport_height,
+-					&max_pos_margin, &max_neg_margin);
++					viewport_height, cy,
++					&max_pos_margin, &max_neg_margin,
++					&consumed);
+ 			/* We have a margin that has not yet been applied. */
+ 			in_margin = true;
+ 		}
+@@ -5246,6 +5371,23 @@ bool layout_block_context_single(
+ 			/* Current margin has been applied. */
+ 			in_margin = false;
+ 			max_pos_margin = max_neg_margin = 0;
++		} else if (in_margin && box->type == BOX_BLOCK &&
++				box != margin_collapse &&
++				!(box->flags & HAS_HEIGHT) &&
++				box->collapse_pre != BOX_COLLAPSE_UNSET &&
++				n_shifted < LAYOUT_COLLAPSE_SHIFTS &&
++				(y == 0 || y <= cy) && box->style != NULL &&
++				!layout_box_within(box, shifted) &&
++				layout_box_all_empty(box, 0)) {
++			/* an empty box whose margins collapse through it, and
++			 * not with its parent's top margin, has its top border
++			 * edge where it would be with a bottom border (CSS 2.1
++			 * 8.3.1), past the margins so far and its own; what is
++			 * in it is where it is. Moved once the block is laid
++			 * out, as its place is no part of anything's height. */
++			shift_box[n_shifted] = box;
++			shift_by[n_shifted++] = box->collapse_pre;
++			shifted = box;
+ 		}
+ 
+ 		/* Handle clearance */
+@@ -5354,7 +5496,7 @@ bool layout_block_context_single(
+ 				box->children) {
+ 			/* Down into children. */
+ 
+-			if (box == margin_collapse) {
++			if (box == margin_collapse && box != consumed) {
+ 				/* Current margin collapsed though to this box.
+ 				 * Unset margin_collapse. */
+ 				margin_collapse = NULL;
+@@ -5422,11 +5564,32 @@ bool layout_block_context_single(
+ 
+ 				/* Margin is invalidated if this is a box
+ 				 * margins can't collapse through. */
+-				if (box->type == BOX_BLOCK &&
++				if (box == consumed) {
++					/* its children's margins went above
++					 * it with its own (VitaSurf) */
++					consumed = NULL;
++					margin_collapse = NULL;
++					in_margin = false;
++					max_pos_margin = max_neg_margin = 0;
++				} else if (box->type == BOX_BLOCK &&
+ 						box->flags & MAKE_HEIGHT) {
+ 					margin_collapse = NULL;
+ 					in_margin = false;
+ 					max_pos_margin = max_neg_margin = 0;
++				} else if (layout_margins_end_in(box)) {
++					/* the last child's bottom margin is
++					 * inside a block with padding or a
++					 * border below, as CSS 2.1 8.3.1 has
++					 * it (VitaSurf): it had gone on past
++					 * it, so a card of padding: 10px was
++					 * 16 pixels short of the margin of the
++					 * paragraph it ended with, which
++					 * opened below it instead */
++					y += max_pos_margin - max_neg_margin;
++					cy += max_pos_margin - max_neg_margin;
++					margin_collapse = NULL;
++					in_margin = false;
++					max_pos_margin = max_neg_margin = 0;
+ 				}
+ 
+ 				if (box->height == AUTO) {
+@@ -5491,6 +5654,9 @@ bool layout_block_context_single(
+ 	/* Account for bottom margin of last contained block */
+ 	cy += max_pos_margin - max_neg_margin;
+ 
++	for (si = 0; si < n_shifted; si++)
++		shift_box[si]->y += shift_by[si];
++
+ 	/* Increase height to contain any floats inside (CSS 2.1 10.6.7). */
+ 	for (box = block->float_children; box; box = box->next_float) {
+ 		y = box->y + box->height + box->padding[BOTTOM] +
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 7e17572..e476921 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -325,29 +325,10 @@ static inline bool layout_flex__base_and_main_sizes(
+ 	int delta_outer_main = lh__delta_outer_main(ctx->flex, b);
+ 	int content_h = -1;	/* a container's height laid out at auto */
+ 
+-	/*
+-	 * An item's min and max widths are its content plus its margins,
+-	 * borders and padding, and layout_minmax_block counts those as
+-	 * nothing when they add up to less than nothing (VitaSurf). The
+-	 * item's outer size is then its content plus the real sum, as
+-	 * CSS Flexbox has it: stackoverflow.com's sidebar icons sit in a
+-	 * 32px circle with -8px margins either side, which came out 2px
+-	 * too wide, and 16px with calc() margins.
+-	 */
+-	if (ctx->horizontal) {
+-		int fixed = 0;
+-		float frac = 0;
+-
+-		calculate_mbp_width(ctx->unit_len_ctx, b->style, LEFT,
+-				true, true, true, &fixed, &frac);
+-		calculate_mbp_width(ctx->unit_len_ctx, b->style, RIGHT,
+-				true, true, true, &fixed, &frac);
+-		if (fixed < 0) {
+-			content_min_width = max(content_min_width + fixed, 0);
+-			content_max_width = max(content_max_width + fixed, 0);
+-			basis_max_width = max(basis_max_width + fixed, 0);
+-		}
+-	}
++	/* An item's min and max widths are its content plus its margins,
++	 * borders and padding, a negative sum included, as CSS Flexbox
++	 * has it (VitaSurf): stackoverflow.com's sidebar icons sit in a
++	 * 32px circle with -8px margins either side. */
+ 
+ 	NSLOG(flex, DEEPDEBUG, "box %p: delta_outer_main: %i",
+ 			b, delta_outer_main);
