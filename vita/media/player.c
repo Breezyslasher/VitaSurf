@@ -129,6 +129,9 @@ struct mplayer {
 	bool audio_done;
 	bool want_show;		/* show the next picture even if not due */
 	int64_t seek_target;
+
+	/* what became of the pictures, for the log (VitaSurf) */
+	unsigned n_given, n_early, n_noroom, n_shown;
 };
 
 /* --- the media thread ------------------------------------------------ */
@@ -240,7 +243,9 @@ static void frame_out(void *ctx, const struct media_frame *f)
 	int i, best = -1;
 	size_t need = (size_t)f->width * f->height * 4;
 
+	p->n_given++;
 	if (f->pts_us < p->drop_before - 1000) {
+		p->n_early++;
 		return;
 	}
 	media_lock(&p->lock);
@@ -254,6 +259,7 @@ static void frame_out(void *ctx, const struct media_frame *f)
 	if (best < 0) {
 		/* the queue is full: a decoder gave out more at once than
 		 * there is room for */
+		p->n_noroom++;
 		return;
 	}
 	{
@@ -967,6 +973,19 @@ void mplayer_free(struct mplayer *p)
 	if (p == NULL) {
 		return;
 	}
+	if (p->has_video) {
+		/* where its pictures went (VitaSurf): build 975's log had
+		 * YouTube's player playing with nothing to say whether any
+		 * picture was decoded or shown */
+		media_lock(&p->lock);
+		vita_log("media: the player was given %u pictures and showed "
+			 "%u (%u before the place it played from, %u with no "
+			 "room); its clock at %d ms, the picture shown at %d ms",
+			 p->n_given, p->n_shown, p->n_early, p->n_noroom,
+			 (int)(p->now_us / 1000), p->cur >= 0 ?
+			 (int)(p->slots[p->cur].pts / 1000) : -1);
+		media_unlock(&p->lock);
+	}
 	if (p->voice != NULL) {
 		aout_voice_pause(p->voice, true);
 	}
@@ -1244,6 +1263,7 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 		p->cur = best;
 		p->cur_new = true;
 		p->events |= MPE_FRAME;
+		p->n_shown++;
 	}
 
 	/* the end, and waiting */

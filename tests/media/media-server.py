@@ -83,6 +83,15 @@ function before(list, a, b) { return list.indexOf(a) >= 0 && list.indexOf(a) < l
 </script>
 '''
 
+
+# A page tapped, and the page its link leads to asking for sound six
+# seconds later, past the five a tap counts for (VitaSurf): Chrome lets it
+# play when the page before was of its origin and had been activated
+# ("had sticky activation before navigation"), as YouTube's watch page is
+# reached from a tapped thumbnail, and refuses it from another origin.
+TAP_GO = COMMON + r"""<a id=go href="%s" style="display:block;width:300px;height:200px;background:#ccc">go</a>
+<script>document.getElementById('go').addEventListener('click', function () {});</script>"""
+
 PAGES = {
     '/': COMMON + r'''<video id=v src="/v.mp4" controls muted autoplay></video>
 <script>
@@ -232,6 +241,18 @@ a.addEventListener('loadeddata', check);
 b.addEventListener('loadeddata', check);
 </script>''',
 
+    '/tap-go': TAP_GO % '/sound-later?want=resolved',
+    '/tap-go-x': TAP_GO % ('http://localhost:%d/sound-later?want=rejected' % PORT),
+    '/sound-later': COMMON + r'''<video id=v src="/v.mp4"></video>
+<script>
+var v = document.getElementById('v'), want = /want=(\w+)/.exec(location.search)[1];
+setTimeout(function () {
+  v.play().then(function () { t('play() with sound six seconds after a tap on the page before', 'resolved', want);
+      v.pause(); console.log('media: done'); },
+    function (e) { t('play() with sound six seconds after a tap on the page before', 'rejected', want);
+      console.log('media: done'); });
+}, 6000);
+</script>''',
     '/sound': COMMON + r'''<video id=v src="/v.mp4"></video>
 <script>
 var v = document.getElementById('v');

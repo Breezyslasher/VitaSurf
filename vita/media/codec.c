@@ -21,9 +21,87 @@
 
 #include "codec.h"
 
+void vita_log(const char *fmt, ...);
+
+/*
+ * The times of the units handed to a decoder and not yet given back as
+ * pictures (VitaSurf). A decoder gives its pictures in display order, so
+ * each takes the earliest time still waiting, or the one it says where
+ * that is waiting: the Vita's hardware decoder is given each unit's time
+ * and hands back what its picture carries, and if that is not what it
+ * was given every picture is due at a time the clock never reaches, the
+ * player's queue fills, decoding stops and nothing is shown while the
+ * sound plays on; YouTube's player reported itself playing with no
+ * picture drawn in build 975's log.
+ */
+#define VDEC_PENDING 32
+
 struct vdec {
 	struct backend_vdec *b;
+	int64_t pend[VDEC_PENDING];
+	int n_pend;
+	unsigned fed, given, own_time, lost;
+	bool told;
+	vdec_out_fn out;
+	void *out_ctx;
 };
+
+static int pend_min(const struct vdec *v)
+{
+	int i, m = 0;
+
+	for (i = 1; i < v->n_pend; i++) {
+		if (v->pend[i] < v->pend[m]) {
+			m = i;
+		}
+	}
+	return m;
+}
+
+static void pend_drop(struct vdec *v, int i)
+{
+	v->pend[i] = v->pend[--v->n_pend];
+}
+
+/* the picture's time: what the decoder said where that was waiting, else
+ * the earliest waiting */
+static int64_t pend_take(struct vdec *v, int64_t said)
+{
+	int i, m;
+	int64_t t;
+
+	if (v->n_pend == 0) {
+		return said;
+	}
+	for (i = 0; i < v->n_pend; i++) {
+		if (v->pend[i] == said) {
+			pend_drop(v, i);
+			return said;
+		}
+	}
+	m = pend_min(v);
+	t = v->pend[m];
+	pend_drop(v, m);
+	v->own_time++;
+	if (!v->told) {
+		v->told = true;
+		vita_log("media: the video decoder gave a picture the time "
+			 "%d ms where %d ms was waiting; the times it was given "
+			 "are used, in display order",
+			 (int)(said / 1000), (int)(t / 1000));
+	}
+	return t;
+}
+
+static void vdec_give(void *ctx, const struct media_frame *f)
+{
+	struct vdec *v = ctx;
+	struct media_frame g = *f;
+
+	g.pts_us = pend_take(v, f->pts_us);
+	v->given++;
+	v->out(v->out_ctx, &g);
+}
 
 struct adec {
 	struct backend_adec *b;
@@ -78,22 +156,54 @@ struct vdec *vdec_open(const struct media_track_info *info, char *why,
 int vdec_decode(struct vdec *v, const uint8_t *data, uint32_t len,
 		int64_t pts_us, bool key, vdec_out_fn out, void *ctx)
 {
-	return backend_vdec_decode(v->b, data, len, pts_us, key, out, ctx);
+	int ret;
+
+	if (v->n_pend == VDEC_PENDING) {
+		/* the decoder kept units it never gave pictures for: the
+		 * earliest waiting is one of them */
+		pend_drop(v, pend_min(v));
+		v->lost++;
+	}
+	v->pend[v->n_pend++] = pts_us;
+	v->fed++;
+	v->out = out;
+	v->out_ctx = ctx;
+	ret = backend_vdec_decode(v->b, data, len, pts_us, key, vdec_give, v);
+	if (ret < 0) {
+		/* a unit refused gives no picture */
+		int i;
+
+		for (i = v->n_pend - 1; i >= 0; i--) {
+			if (v->pend[i] == pts_us) {
+				pend_drop(v, i);
+				break;
+			}
+		}
+	}
+	return ret;
 }
 
 void vdec_drain(struct vdec *v, vdec_out_fn out, void *ctx)
 {
-	backend_vdec_drain(v->b, out, ctx);
+	v->out = out;
+	v->out_ctx = ctx;
+	backend_vdec_drain(v->b, vdec_give, v);
+	v->n_pend = 0;
 }
 
 void vdec_flush(struct vdec *v)
 {
 	backend_vdec_flush(v->b);
+	v->n_pend = 0;
 }
 
 void vdec_close(struct vdec *v)
 {
 	if (v != NULL) {
+		/* what the decoder did, for the log (VitaSurf) */
+		vita_log("media: the video decoder took %u units and gave %u "
+			 "pictures, %u with a time of its own, %u units given "
+			 "no picture", v->fed, v->given, v->own_time, v->lost);
 		backend_vdec_close(v->b);
 		free(v);
 	}

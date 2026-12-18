@@ -183,6 +183,13 @@ static void give_frames(struct backend_vdec *v, vdec_out_fn out, void *cbctx)
 			mf.pts_us = v->frame->best_effort_timestamp !=
 				AV_NOPTS_VALUE ? v->frame->best_effort_timestamp :
 				v->frame->pts;
+			/* a decoder that hands back times of its own, as the
+			 * Vita's may (VitaSurf): VITASURF_VDEC_OWN_TIMES makes
+			 * every picture's time far past the stream's, to check
+			 * that codec.c takes the times it gave instead */
+			if (getenv("VITASURF_VDEC_OWN_TIMES") != NULL) {
+				mf.pts_us = mf.pts_us * 1000 + 4000000000LL;
+			}
 			out(cbctx, &mf);
 		}
 		av_frame_unref(v->frame);

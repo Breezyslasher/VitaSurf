@@ -455,6 +455,9 @@ struct jsthread {
 	int next_xhr_id;
 	bool closed;
 	bool activated;		/* the user has activated it, ever */
+	/* a top page reached from one of its origin the user had activated
+	 * (VitaSurf): Chrome's "sticky activation before navigation" */
+	bool activated_before;
 	bool dom_dirty;           /**< scripts changed the DOM since the last layout */
 	/** the outermost entry into script came from the scheduler, where no
 	 * NetSurf code holds box pointers, so a geometry read may lay the
@@ -13853,11 +13856,38 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
  */
 /*
  * When the user last did something that counts as activation, as the
- * HTML standard lists them (VitaSurf): a key, a press, a tap. A media
- * element may start with sound only within five seconds of one, as
- * Chrome's autoplay policy has it.
+ * HTML standard lists them (VitaSurf): a key, a press, a tap. Media with
+ * sound, and an AudioContext, may start on a page the user has activated
+ * at any time, or on one a navigation reached from a page of its origin
+ * the user had activated, as Chrome's autoplay policy has it (sticky
+ * activation, and "had sticky activation before navigation"); and within
+ * five seconds of any activation, as one in a frame counts for the page
+ * around it. A media element had been allowed sound only within five
+ * seconds of one, so YouTube's watch page, reached by tapping a
+ * thumbnail and asking to play some eight seconds later in build 975's
+ * log, was refused and played muted.
  */
 static uint64_t user_activation_ms;
+/* the origin of the last top page the user activated, and its window */
+static char activated_origin[256];
+static struct browser_window *activated_win;
+
+/* a top page's origin, as scheme://host:port */
+static bool thread_origin(jsthread *thread, char *buf, size_t len)
+{
+	nsurl *u = thread->htmlc != NULL ?
+		content_get_url(&thread->htmlc->base) : NULL;
+	char *o = NULL;
+	size_t n = 0;
+
+	if (u == NULL || nsurl_get(u, NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+				   &o, &n) != NSERROR_OK) {
+		return false;
+	}
+	snprintf(buf, len, "%s", o);
+	free(o);
+	return true;
+}
 
 static void note_activation(jsthread *thread, struct dom_event *evt)
 {
@@ -13872,24 +13902,52 @@ static void note_activation(jsthread *thread, struct dom_event *evt)
 	    dom_string_isequal(type, corestring_dom_touchend)) {
 		user_activation_ms = now_ms();
 		thread->activated = true;
+		if (thread->win != NULL && thread->win->parent == NULL &&
+		    thread_origin(thread, activated_origin,
+				  sizeof(activated_origin))) {
+			activated_win = thread->win;
+		}
 	}
 	dom_string_unref(type);
 }
 
-/* __vitaUserActive(sticky) -> whether the user activated the page in the
- * last five seconds, or with sticky ever (an AudioContext starts
- * running only so, as Chrome's autoplay policy has it) */
+/* a new top page's realm: had the page before it, of its origin, been
+ * activated (VitaSurf) */
+static void activation_before(jsthread *thread)
+{
+	char o[256];
+
+	if (thread->win == NULL || thread->win->parent != NULL) {
+		return;
+	}
+	if (activated_win == thread->win && activated_origin[0] != '\0' &&
+	    thread_origin(thread, o, sizeof(o)) &&
+	    strcmp(o, activated_origin) == 0) {
+		thread->activated_before = true;
+	}
+	/* it is the page before this one that counts, not one further back */
+	activated_origin[0] = '\0';
+	activated_win = NULL;
+}
+
+/* __vitaUserActive(sticky) -> whether media may start with sound on this
+ * page: the user activated it, or the page of its origin before it, or
+ * anything in the last five seconds; with sticky, the first two alone
+ * (an AudioContext starts running only so, as Chrome's autoplay policy
+ * has it) */
 static JSValue win_vita_user_active(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
 {
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	bool sticky = thread != NULL &&
+		(thread->activated || thread->activated_before);
+
 	(void)this_val;
 	if (argc > 0 && JS_ToBool(ctx, argv[0])) {
-		jsthread *thread = JS_GetContextOpaque(ctx);
-
-		return JS_NewBool(ctx, thread != NULL && thread->activated);
+		return JS_NewBool(ctx, sticky);
 	}
-	return JS_NewBool(ctx, user_activation_ms != 0 &&
-			  now_ms() - user_activation_ms < 5000);
+	return JS_NewBool(ctx, sticky || (user_activation_ms != 0 &&
+			  now_ms() - user_activation_ms < 5000));
 }
 
 static JSValue native_event(jsthread *thread, struct dom_event *evt)
@@ -20323,6 +20381,9 @@ struct js_media {
 	double last_buffered;
 	bool loaded_all;
 	struct js_wasink *sink;	/* its sound goes to a Web Audio graph */
+	/* its pictures and their way to the screen, for the log */
+	unsigned painted, no_layout, no_box;
+	bool told_playing;
 };
 
 static struct js_media *all_media;
@@ -20355,6 +20416,12 @@ static struct js_media *media_by_id(jsthread *thread, int id)
 static void media_free(struct js_media *m)
 {
 	int i;
+
+	if (m->video) {
+		vita_log("media: a video element painted %u pictures, %u "
+			 "waiting on a layout and %u with no box",
+			 m->painted, m->no_layout, m->no_box);
+	}
 
 	if (m->player != NULL && m->sink != NULL) {
 		mplayer_set_sink(m->player, NULL, NULL);
@@ -20504,11 +20571,14 @@ static void media_redraw(struct js_media *m)
 	struct box *box;
 
 	if (m->thread->htmlc == NULL || !layout_current(m->thread)) {
+		m->no_layout++;
 		return;
 	}
 	box = box_for_node(m->node);
 	if (box != NULL) {
 		html__redraw_a_box(m->thread->htmlc, box);
+	} else {
+		m->no_box++;
 	}
 }
 
@@ -20533,6 +20603,7 @@ static void media_paint(struct js_media *m)
 			       vita_canvas_bgra()) || resized) {
 		vita_canvas_finish(c);
 		media_frames++;
+		m->painted++;
 	}
 	if (resized) {
 		/* its natural size is the picture's: lay the page out, its
@@ -20649,6 +20720,20 @@ static bool media_step(struct js_media *m, uint64_t now)
 	if (m->st.ready_state != m->last_ready) {
 		bits |= MEDIA_EV_READY;
 		m->last_ready = m->st.ready_state;
+	}
+	if (m->video && m->playing && !m->told_playing &&
+	    m->st.current_time >= 5.0) {
+		/* five seconds in, how its pictures are getting on, as
+		 * the page may stay open long after (VitaSurf) */
+		struct box *b = box_for_node(m->node);
+
+		m->told_playing = true;
+		vita_log("media: 5 s into a video, %u pictures painted, %u "
+			 "redraws waiting on a layout, %u with no box; its box "
+			 "%dx%d, its picture %dx%d",
+			 m->painted, m->no_layout, m->no_box,
+			 b != NULL ? b->width : -1, b != NULL ? b->height : -1,
+			 m->st.video_width, m->st.video_height);
 	}
 	if (m->playing && !m->st.waiting && !m->st.seeking &&
 	    now - m->last_update_ms >= 250) {
@@ -25289,6 +25374,7 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
 			fire_event(ret, "load", htmlc->document, NULL, true);
 		}
 	}
+	activation_before(ret);
 	*thread = ret;
 	vita_log("qjs: new thread win=%p doc=%p", win_priv, doc_priv);
 	return NSERROR_OK;
