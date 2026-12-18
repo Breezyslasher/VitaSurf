@@ -8062,6 +8062,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    (preload==='auto'||preload===''?2:1);
   if(el.autoplay||!s.paused)pre=2;
   if(String(url).indexOf('blob:')===0&&attachObjectURL(el,String(url)))return;
+  if(/^data:/i.test(String(url))){openDataURL(el,String(url));return;}
   var id=NV.__vitaMediaOpen(el,url,el.tagName==='VIDEO',pre);
   if(!id){failSource(el,'the resource could not be fetched');return;}
   s.id=id;BYID.set(id,el);routed(el,id);
@@ -8069,6 +8070,27 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(s.rate!==1)NV.__vitaMediaControl(id,5,s.rate);
   if(!s.paused)NV.__vitaMediaControl(id,1,0);
   if(pre===0)later(function(){if(st(el).id===id){s.net=IDLE;fire(el,'suspend');}});}
+ /* a data: URL's bytes are played as they are, as a Blob's are
+    (VitaSurf): the fetcher takes http and https alone, and the libraries
+    that test whether a video may start, can-autoplay among them, play
+    a tiny MP4 written into a data: URL, which had failed to load */
+ function openDataURL(el,url){
+  var s=st(el),c=url.indexOf(','),head,body,txt=null,u,i,id;
+  if(c<0){failSource(el,'the data: URL has no data');return;}
+  head=url.slice(5,c);body=url.slice(c+1);
+  try{body=unescape(body);}catch(e){}
+  if(/;[\t\n\f\r ]*base64[\t\n\f\r ]*$/i.test(head)){
+   if(typeof ATOB==='function')txt=ATOB(body);}
+  else txt=body;
+  if(txt===null){failSource(el,'the data: URL could not be decoded');return;}
+  u=new Uint8Array(txt.length);
+  for(i=0;i<txt.length;i++)u[i]=txt.charCodeAt(i)&255;
+  id=NV.__vitaMediaOpenBytes(el,u.buffer,el.tagName==='VIDEO');
+  if(!id){failSource(el,'the data: URL could not be played');return;}
+  s.id=id;BYID.set(id,el);routed(el,id);
+  NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
+  if(s.rate!==1)NV.__vitaMediaControl(id,5,s.rate);
+  if(!s.paused)NV.__vitaMediaControl(id,1,0);}
  function tryObject(el,o){
   if(o instanceof W.MediaSource){st(el).cur='';attachSource(el,o);return;}
   fail(el,4,'this kind of srcObject is not played here');}

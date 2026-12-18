@@ -174,7 +174,8 @@ static bool lib_init(int w, int h, int refs)
 	ret = sceVideodecInitLibrary(SCE_VIDEODEC_TYPE_HW_AVCDEC, &init);
 	if (ret < 0) {
 		vita_log("media: the video decoder library would not start for "
-			 "%dx%d (0x%08x)", w, h, (unsigned int)ret);
+			 "%dx%d with %d reference frames (0x%08x)", w, h, refs,
+			 (unsigned int)ret);
 		return false;
 	}
 	avc_lib_w = w;

@@ -11,6 +11,7 @@ in order and PASS or FAIL lines, as Chrome gives them, then "media:
 done". The server answers Range requests with 206, as a web server does,
 and /norange/ paths with the whole file and 200.
 """
+import base64
 import os, re, subprocess, sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -459,6 +460,26 @@ v.addEventListener('ended', function () {
 </script>"""
 
 
+# a video in a data: URL, played from its bytes as a Blob's are, and one
+# whose data is not base64 that cannot be decoded, which fails
+DATA_PAGE = COMMON + r"""<video id=v muted src="%s"></video>
+<video id=bad muted src="data:video/mp4;base64,%%%%"></video>
+<script>
+var v = document.getElementById('v'), bad = document.getElementById('bad');
+v.play().then(function () { t('play() of a data: URL resolves', 'ok', 'ok'); },
+  function (e) { t('play() of a data: URL resolves', e.name, 'ok'); });
+bad.addEventListener('error', function () {
+  t('a data: URL that cannot be decoded fails',
+    bad.error && bad.error.code, 4);
+});
+v.addEventListener('ended', function () {
+  near('a data: URL played to its end', v.currentTime, 4, 0.1);
+  t('its picture size', v.videoWidth + 'x' + v.videoHeight, '320x180');
+  console.log('media: done');
+});
+</script>"""
+
+
 LONG_REQUESTS = 0
 
 
@@ -495,7 +516,16 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         p = self.path.split('?')[0]
-        if p in PAGES:
+        if p == '/data':
+            v = open(os.path.join(DIR, 'v.mp4'), 'rb').read()
+            body = (DATA_PAGE % ('data:video/mp4;base64,' +
+                                 base64.b64encode(v).decode())).encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif p in PAGES:
             body = PAGES[p].encode()
             self.send_response(200)
             self.send_header('Content-Type', 'text/html; charset=utf-8')
