@@ -1433,27 +1433,59 @@ bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 	p->cur_new = false;
 	/* the slot stays full while it is cur: the thread leaves it be */
 	media_unlock(&p->lock);
-	for (y = 0; y < h; y++) {
-		const uint8_t *src = s->rgba + (size_t)(y * s->h / h) * s->stride;
-		uint8_t *o = dst + (size_t)y * dst_stride;
+	/* on the main thread, every picture: no division a pixel, which
+	 * the Cortex-A9 does in software, two of them for each of 230,400
+	 * pixels a 640x360 picture (VitaSurf); the source is stepped
+	 * through in 16.16 fixed point, and a picture at its own width
+	 * has its red and blue swapped a word at a time */
+	{
+		uint32_t sx = (uint32_t)(((uint64_t)s->w << 16) / (uint32_t)w);
+		uint32_t sy = (uint32_t)(((uint64_t)s->h << 16) / (uint32_t)h);
+		uint32_t fy = 0;
 
-		if (w == s->w && !bgra) {
-			memcpy(o, src, (size_t)w * 4);
-			continue;
-		}
-		for (x = 0; x < w; x++) {
-			const uint8_t *px = src + (size_t)(x * s->w / w) * 4;
+		for (y = 0; y < h; y++, fy += sy) {
+			const uint8_t *src = s->rgba +
+					(size_t)(fy >> 16) * s->stride;
+			uint8_t *o = dst + (size_t)y * dst_stride;
 
-			if (bgra) {
-				o[4 * x] = px[2];
-				o[4 * x + 1] = px[1];
-				o[4 * x + 2] = px[0];
-			} else {
-				o[4 * x] = px[0];
-				o[4 * x + 1] = px[1];
-				o[4 * x + 2] = px[2];
+			if (w == s->w && !bgra) {
+				memcpy(o, src, (size_t)w * 4);
+				continue;
 			}
-			o[4 * x + 3] = 255;
+			if (w == s->w) {
+				for (x = 0; x < w; x++) {
+					uint32_t v;
+
+					memcpy(&v, src + 4 * x, 4);
+					/* bytes r g b a in memory, little
+					 * endian: swap the low and third */
+					v = (v & 0x0000ff00u) |
+						((v & 0x000000ffu) << 16) |
+						((v >> 16) & 0x000000ffu) |
+						0xff000000u;
+					memcpy(o + 4 * x, &v, 4);
+				}
+				continue;
+			}
+			{
+				uint32_t fx = 0;
+
+				for (x = 0; x < w; x++, fx += sx) {
+					const uint8_t *px = src +
+						(size_t)(fx >> 16) * 4;
+
+					if (bgra) {
+						o[4 * x] = px[2];
+						o[4 * x + 1] = px[1];
+						o[4 * x + 2] = px[0];
+					} else {
+						o[4 * x] = px[0];
+						o[4 * x + 1] = px[1];
+						o[4 * x + 2] = px[2];
+					}
+					o[4 * x + 3] = 255;
+				}
+			}
 		}
 	}
 	return true;

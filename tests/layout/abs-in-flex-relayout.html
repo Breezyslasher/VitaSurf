@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- A change inside an absolutely positioned box whose offsets place it
+     both ways, in a flex container, lays out that box alone, as one in a
+     block does (VitaSurf): every box under a flex container had been
+     ruled out, so youtube.com's player, top, right, bottom and left 0 in
+     a flex box, had the whole page laid out for each tick of its clock.
+     The answers must be those of the whole layout; the log says
+     "without rebuilding it (laid out again)" with a short layout for
+     each step. Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+#wrap { width: 400px }
+.pa { position: relative; display: flex; align-items: center; justify-content: center;
+      width: 100%; padding-bottom: 56.25% }
+.player { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+.ctl { position: absolute; left: 0; right: 0; bottom: 0; display: flex }
+#bar { width: 50px; height: 10px }
+#grow { flex: 1; height: 4px }
+.after { height: 20px }
+.centred { position: absolute; width: 40px; height: 20px }
+</style></head><body><div id="wrap">
+<div class="pa" id="pa"><div class="player" id="pl"><div class="ctl" id="ctl"><div id="bar"></div><div id="grow"></div></div></div><div class="centred" id="cen"></div></div>
+<div class="after" id="after"></div>
+</div>
+<script>
+function t(label, got, want) { console.log('abs-in-flex-relayout: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function r(id) { var b = document.getElementById(id).getBoundingClientRect(); return b.left + ',' + b.top + ' ' + b.width + 'x' + b.height; }
+var step = 0, bad = 0, seen = [];
+function next() {
+  var h = 10 + step * 7, w = 50 + step * 5;
+  document.getElementById('bar').style.height = h + 'px';
+  document.getElementById('bar').style.width = w + 'px';
+  var got = r('bar') + ' ' + r('ctl') + ' ' + r('grow') + ' ' + r('after') + ' ' + r('cen');
+  var want = '0,' + (225 - h) + ' ' + w + 'x' + h + ' 0,' + (225 - h) + ' 400x' + h + ' ' + w + ',' + (225 - h) + ' ' + (400 - w) + 'x4 0,225 400x20 180,-10 40x20';
+  if (got !== want) { bad++; seen.push(step + ': ' + got + ' want ' + want); }
+  if (++step < 10) setTimeout(next, 30);
+  else {
+    t('ten steps inside the player, each read after it', bad === 0 ? 'ok' : seen[0], 'ok');
+    t('the player fills its flex box', r('pl'), '0,0 400x225');
+  }
+}
+addEventListener('load', function () { setTimeout(next, 0); });
+</script>
+</body></html>

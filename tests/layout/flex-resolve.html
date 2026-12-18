@@ -51,7 +51,7 @@ addEventListener('load', function () {
   ok('margin: 0 auto centres across a column', kids('t6', 'x'), '100,200');
   ok('margin: auto 0 centres across a row', kids('t7', 'y'), '40,80');
   ok('a percentage basis in a column is of its height', kids('t8', 'h'), '50,100');
-  ok('and of nothing when the height is not known', kids('t9', 'h'), '20');
+  ok('and of the content when the height is not known, not the item\'s height', kids('t9', 'h'), '0');
   ok('an item taller than its row overflows it evenly when centred', kids('t10', 'y'), '-13,5');
   ok('a stretched item is as tall as the row, not its tallest item', kids('t11', 'h'), '46,20');
   ok('a row with a min-height is that tall at least', kids('t12', 'y'), '30');
