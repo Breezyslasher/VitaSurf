@@ -470,6 +470,8 @@ struct jsthread {
 	unsigned parse_layouts;   /**< laid out during the parse (VitaSurf) */
 	unsigned parse_layout_ms; /**< and their time (VitaSurf) */
 	uint32_t parse_layout_gen; /**< the document's generation at the last */
+	unsigned parse_layout_css; /**< and the sheets' (css_generation) */
+	unsigned parse_layout_refused; /**< reads that found the limits spent */
 	unsigned flush_total_ms;  /**< and what they cost */
 	unsigned flush_waited;    /**< ones that found the page still loading */
 	unsigned flush_refused;   /**< geometry reads answered stale */
@@ -11565,7 +11567,7 @@ rebuild:
  * is parsed so far; past them a read answers from the last such layout.
  */
 #define layout_flush(t) layout_flush_node((t), NULL)
-#define PARSE_LAYOUT_MAX 12
+#define PARSE_LAYOUT_MAX 32
 #define PARSE_LAYOUT_BUDGET_MS 2000
 
 static void layout_flush_node(jsthread *thread, struct dom_node *node)
@@ -11584,15 +11586,29 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 	if (pc != NULL && !thread->closed && !thread->flushing &&
 	    !pc->conversion_begun && pc->parser != NULL && !pc->aborted &&
 	    (pc->layout == NULL ||
-	     (pc->layout_provisional && node != NULL &&
-	      box_for_node(node) == NULL &&
-	      thread->parse_layout_gen != vita_dom_gen))) {
+	     (pc->layout_provisional &&
+	      ((node != NULL && box_for_node(node) == NULL &&
+		thread->parse_layout_gen != vita_dom_gen) ||
+	       thread->parse_layout_css != pc->css_generation)))) {
 		bool built;
 
+		/* their own limits, not an entry's: YouTube's app, a
+		 * deferred script, builds its player and measures it in
+		 * one entry after laying out what was parsed several
+		 * times, and an entry's 400 ms left the player's read the
+		 * layout before it, where it had no box */
 		if (thread->parse_layouts >= PARSE_LAYOUT_MAX ||
-		    thread->parse_layout_ms >= PARSE_LAYOUT_BUDGET_MS ||
-		    thread->flush_ms >= FLUSH_BUDGET_MS)
+		    thread->parse_layout_ms >= PARSE_LAYOUT_BUDGET_MS) {
+			if (thread->parse_layout_refused++ == 0) {
+				vita_log("qjs: a geometry read during the "
+					 "parse was answered from the layout "
+					 "before it, as %u layouts of what "
+					 "was parsed so far had taken %u ms",
+					 thread->parse_layouts,
+					 thread->parse_layout_ms);
+			}
 			return;
+		}
 		t0 = now_ms();
 		u0 = bind_now_us();
 		thread->flushing = true;
@@ -11600,10 +11616,10 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
 		bind_layout_us += bind_now_us() - u0;
-		thread->flush_ms += took;
 		thread->flush_total_ms += took;
 		thread->parse_layout_ms += took;
 		thread->parse_layout_gen = vita_dom_gen;
+		thread->parse_layout_css = pc->css_generation;
 		if (built && thread->parse_layouts++ < 3) {
 			vita_log("qjs: a geometry read during the parse laid "
 				 "out what was parsed so far, in %u ms", took);
@@ -20827,6 +20843,40 @@ static bool media_step(struct js_media *m, uint64_t now)
 			 m->painted, m->no_layout, m->no_box,
 			 b != NULL ? b->width : -1, b != NULL ? b->height : -1,
 			 m->st.video_width, m->st.video_height);
+		if (b != NULL) {
+			/* and the boxes it is in, and what the page set on
+			 * it, so a box of no height says where it came from */
+			char line[480], name[64];
+			size_t used = 0;
+			struct box *a = b;
+			dom_string *st = NULL;
+			int k;
+
+			line[0] = '\0';
+			for (k = 0; a != NULL && k < 6; a = a->parent) {
+				if (a->node == NULL || used + 2 >= sizeof(line))
+					continue;
+				tree_name(a->node, name, sizeof(name));
+				used += (size_t)snprintf(line + used,
+						sizeof(line) - used, "%s%s %dx%d",
+						k > 0 ? " < " : "", name,
+						a->width, a->height +
+						a->padding[TOP] +
+						a->padding[BOTTOM]);
+				if (used >= sizeof(line))
+					used = sizeof(line) - 1;
+				k++;
+			}
+			if (dom_element_get_attribute(m->node,
+					corestring_dom_style, &st) !=
+					DOM_NO_ERR)
+				st = NULL;
+			vita_log("media: its boxes (height with padding): %s; "
+				 "its style \"%.160s\"", line,
+				 st != NULL ? dom_string_data(st) : "");
+			if (st != NULL)
+				dom_string_unref(st);
+		}
 	}
 	if (m->playing && !m->st.waiting && !m->st.seeking &&
 	    now - m->last_update_ms >= 250) {
@@ -26018,6 +26068,13 @@ nserror js_closethread(jsthread *thread)
 			 "on a page whose rebuild costs too much)",
 			 thread->flushes, thread->flush_waited,
 			 thread->flush_total_ms, thread->flush_refused);
+	}
+	if (thread->parse_layouts > 0 || thread->parse_layout_refused > 0) {
+		vita_log("qjs: geometry reads during the parse laid out what "
+			 "was parsed so far %u times, %u ms in all; %u found "
+			 "the limits spent", thread->parse_layouts,
+			 thread->parse_layout_ms,
+			 thread->parse_layout_refused);
 	}
 	vita_log("qjs: page closed in %u ms, runtime memory %u KB before "
 		 "it is collected; "
