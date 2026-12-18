@@ -115,6 +115,9 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st);
  *
  * \return true when dst was written
  */
+/** Whether a picture is waiting for mplayer_take_frame (VitaSurf). */
+bool mplayer_frame_waiting(struct mplayer *p);
+
 bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 			int w, int h, bool bgra);
 

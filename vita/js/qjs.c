@@ -20450,7 +20450,9 @@ struct js_media {
 	bool started;
 	int fetch_error;
 	struct mplayer_status st;
-	int bw, bh;		/* the bitmap made, or 0 */
+	int bw, bh;		/* the picture's size the bitmap was made for, or 0 */
+	int dw, dh;		/* the size it was last drawn at, or 0 */
+	int cw, ch;		/* the bitmap's own size, or 0 */
 	uint64_t last_update_ms;
 	uint64_t last_ui_ms;
 	int last_ready;
@@ -20669,6 +20671,8 @@ bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
 			ui->time = m->st.current_time;
 			ui->duration = m->st.duration;
 			ui->buffered = m->st.buffered_end;
+			ui->video_w = m->video ? m->bw : 0;
+			ui->video_h = m->video ? m->bh : 0;
 			return true;
 		}
 	}
@@ -20691,24 +20695,63 @@ static void media_redraw(struct js_media *m)
 	}
 }
 
-/* the picture into the element's bitmap, made at the picture's size */
+/* exported interface documented in javascript/js.h */
+void js_media_drawn(struct dom_node *node, int w, int h)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->node == node && !m->thread->closed) {
+			m->dw = w;
+			m->dh = h;
+			return;
+		}
+	}
+}
+
+/*
+ * the picture into the element's bitmap, made at the size it is drawn at
+ * where that is smaller than the picture, else at the picture's (VitaSurf):
+ * each redraw had scaled youtube.com's 640x360 pictures to its 469x264
+ * box, some 19 ms a picture on the Vita and 130 to 170 ms a second of the
+ * main thread in build 1004's log; stepping through the source as the
+ * picture is copied out does the same work once. A size the bitmap
+ * changes to waits for a new picture, as a new bitmap starts blank.
+ */
 static void media_paint(struct js_media *m)
 {
 	struct vita_canvas *c;
 	unsigned char *px;
 	int stride, w = m->st.video_width, h = m->st.video_height;
+	int tw = w, th = h;
 	bool resized;
 
 	if (!m->video || w <= 0 || h <= 0) {
 		return;
 	}
 	resized = w != m->bw || h != m->bh;
-	c = vita_canvas_get_limit(m->node, w, h, MEDIA_BITMAP_BYTES);
+	if (!resized && m->dw > 0 && m->dh > 0 && m->dw <= w && m->dh <= h &&
+			(m->dw < w || m->dh < h)) {
+		tw = m->dw;
+		th = m->dh;
+	}
+	if ((tw != m->cw || th != m->ch) && !resized &&
+			!mplayer_frame_waiting(m->player)) {
+		tw = m->cw;
+		th = m->ch;
+	}
+	if (tw <= 0 || th <= 0) {
+		tw = w;
+		th = h;
+	}
+	c = vita_canvas_get_limit(m->node, tw, th, MEDIA_BITMAP_BYTES);
 	if (c == NULL) {
 		return;
 	}
+	m->cw = tw;
+	m->ch = th;
 	px = vita_canvas_pixels(c, &stride);
-	if (mplayer_take_frame(m->player, px, stride, w, h,
+	if (mplayer_take_frame(m->player, px, stride, tw, th,
 			       vita_canvas_bgra()) || resized) {
 		vita_canvas_finish(c);
 		media_frames++;

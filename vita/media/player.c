@@ -1418,6 +1418,16 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 	media_unlock(&p->lock);
 }
 
+bool mplayer_frame_waiting(struct mplayer *p)
+{
+	bool r;
+
+	media_lock(&p->lock);
+	r = p->cur >= 0 && p->cur_new;
+	media_unlock(&p->lock);
+	return r;
+}
+
 bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 			int w, int h, bool bgra)
 {
