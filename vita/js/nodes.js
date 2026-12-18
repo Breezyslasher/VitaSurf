@@ -349,6 +349,68 @@ ROWS.forEach(function(r){
    Done in C (vita/js/ifaces.c): it was a tenth of the prelude's time */
 placeMembers(P,DOCP,PLACE,ROWS.map(function(r){return PROTO[r[0]];}),
  AT.HTMLElement,AT.Document,[[E,AT.Element],[N,AT.Node],[T,AT.EventTarget]]);
+/* an attribute is an accessor on its interface's prototype, as WebIDL has
+   it: what the prelude gave the document, an element or HTMLElement as a
+   value (defaultView, implementation, hidden, visibilityState, referrer,
+   designMode, the colours, handlers) is made a getter, with a setter where
+   the attribute is not read-only, each value kept for its object. A page
+   that takes a getter from the prototype and calls it on the document, as
+   Transcend's consent script does on vimeo.com for implementation, called
+   undefined. documentMode is Internet Explorer's alone, and domain is the
+   document's host, where it was '' (VitaSurf) */
+(function(){
+ var acc=NV.__vitaAccessors,WM=W.WeakMap,wmGet=WM.prototype.get,
+  wmSet=WM.prototype.set,
+  RO={defaultView:1,nodeType:1,nodeName:1,hidden:1,visibilityState:1,
+   implementation:1,referrer:1,timeline:1,compatMode:1,characterSet:1,
+   charset:1,inputEncoding:1};
+ if(typeof acc!=='function')return;
+ /* the window's document's own chain, up to Node */
+ var DPS=[],q;
+ for(q=Object.getPrototypeOf(W.document);q&&q!==N&&q!==E&&q!==T&&
+   q!==Object.prototype;q=Object.getPrototypeOf(q))DPS.push(q);
+ var DP=DPS[DPS.length-1];
+ DPS.concat([DOCP,E,P]).forEach(function(o){
+  if(!o)return;
+  var ro=[],rw=[],vals={},store=new WM();
+  Object.getOwnPropertyNames(o).forEach(function(k){
+   var d=Object.getOwnPropertyDescriptor(o,k);
+   if(!d||!('value' in d)||typeof d.value==='function'||
+     k==='constructor'||/^[A-Z][A-Z0-9_]*$/.test(k))return;
+   if(k==='documentMode'){delete o[k];return;}
+   if((DPS.indexOf(o)>=0||o===DOCP)&&k==='domain'){delete o[k];return;}
+   /* Node's textContent is null for a document, and setting it does
+      nothing */
+   if(DPS.indexOf(o)>=0&&k==='textContent'&&N&&
+     (Object.getOwnPropertyDescriptor(N,k)||{}).get){delete o[k];return;}
+   vals[k]=d.value;
+   (RO[k]?ro:rw).push(k);});
+  function get(k){
+   var m=wmGet.call(store,this);
+   return m&&k in m?m[k]:vals[k];}
+  function set(k,v){
+   if(this===null||typeof this!=='object'&&typeof this!=='function')
+    throw new TypeError('Illegal invocation');
+   var m=wmGet.call(store,this);
+   if(!m){m=Object.create(null);wmSet.call(store,this,m);}
+   m[k]=v;}
+  if(ro.length)acc(o,ro,null,get,null,5);
+  if(rw.length)acc(o,rw,null,get,set,5);});
+ var host=function(){
+  try{var l=W.location;return l&&l.hostname?String(l.hostname):'';}
+  catch(e){return '';}};
+ [DP,DOCP].forEach(function(o){
+  if(!o||Object.prototype.hasOwnProperty.call(o,'domain'))return;
+  acc(o,['domain'],null,function(){return host();},function(k,v){
+   var h=host(),s=String(v);
+   /* setting it is allowed to the host or a suffix of it, and changes
+      nothing, origins being kept apart as Chrome keeps them */
+   if(h===''||!(s===h||s.length<h.length&&
+     h.slice(h.length-s.length-1)==='.'+s&&s.indexOf('.')>0))
+    throw new DOMException("Failed to set the 'domain' property on "+
+     "'Document': '"+s+"' is not a suffix of '"+h+"'.",'SecurityError');},
+   5);});
+})();
 /* EventTarget's methods serve every kind of target: a node through the
    bindings, and anything else (new EventTarget(), a class that extends
    it, screen, visualViewport) through the prelude's own listeners. They
