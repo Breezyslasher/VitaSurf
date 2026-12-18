@@ -1,0 +1,116 @@
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 022f3f6..3e1dcfd 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2066,6 +2066,82 @@ unsigned int html_page_drag(struct browser_window *bw,
+ 	return out;
+ }
+ 
++/**
++ * Log the elements a click landed in, from the one hit outwards, with
++ * each one's box (VitaSurf): a tap that does nothing on a page whose
++ * own controls should have taken it says, in a hardware log, what was
++ * over them, or that they had no box.
++ */
++static void html_click_note_ancestors(struct dom_node *node)
++{
++	char line[600];
++	size_t used = 0;
++	int k = 0;
++	struct dom_node *n = node;
++
++	line[0] = '\0';
++	if (n != NULL)
++		dom_node_ref(n);
++	while (n != NULL && k < 8 && used + 80 < sizeof(line)) {
++		dom_node_type type;
++		struct dom_node *up = NULL;
++
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			dom_string *tag = NULL, *id = NULL, *cls = NULL;
++			struct box *b = box_for_node(n);
++			int x = 0, y = 0;
++			const char *c;
++			size_t cl = 0;
++
++			dom_node_get_node_name(n, &tag);
++			dom_element_get_attribute(n, corestring_dom_id, &id);
++			dom_element_get_attribute(n, corestring_dom_class, &cls);
++			c = cls != NULL ? dom_string_data(cls) : "";
++			while (c[cl] != '\0' && c[cl] != ' ' && cl < 30)
++				cl++;
++			if (b != NULL)
++				box_coords(b, &x, &y);
++			used += (size_t) snprintf(line + used,
++					sizeof(line) - used,
++					"%s%.*s%s%.*s%s%.*s %s",
++					k > 0 ? " < " : "",
++					tag ? (int) dom_string_byte_length(tag) : 0,
++					tag ? dom_string_data(tag) : "",
++					id ? "#" : "",
++					id ? (int) (dom_string_byte_length(id) > 30 ?
++						30 : dom_string_byte_length(id)) : 0,
++					id ? dom_string_data(id) : "",
++					cl > 0 ? "." : "", (int) cl, c,
++					b != NULL ? "" : "(no box)");
++			if (used >= sizeof(line))
++				used = sizeof(line) - 1;
++			if (b != NULL) {
++				used += (size_t) snprintf(line + used,
++						sizeof(line) - used,
++						"%d,%d %dx%d", x, y,
++						b->padding[LEFT] + b->width +
++						b->padding[RIGHT],
++						b->padding[TOP] + b->height +
++						b->padding[BOTTOM]);
++				if (used >= sizeof(line))
++					used = sizeof(line) - 1;
++			}
++			if (tag != NULL) dom_string_unref(tag);
++			if (id != NULL) dom_string_unref(id);
++			if (cls != NULL) dom_string_unref(cls);
++			k++;
++		}
++		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(n);
++		n = up;
++	}
++	if (n != NULL)
++		dom_node_unref(n);
++	NSLOG(netsurf, INFO, "click: in %s", line);
++}
++
+ static nserror
+ mouse_action_drag_none(html_content *html,
+ 		       struct browser_window *bw,
+@@ -2195,6 +2271,7 @@ mouse_action_drag_none(html_content *html,
+ 			      cls ? dom_string_data(cls) : "");
+ 			if (tag != NULL) dom_string_unref(tag);
+ 			if (cls != NULL) dom_string_unref(cls);
++			html_click_note_ancestors(mas.node);
+ 		}
+ 		/* the button coming up, then the click, from where the
+ 		 * pointer is: a click with no press before it (the monkey's)
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 99f70b3..519b08b 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -8179,6 +8179,16 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 		}
+ 	}
+ 
++	/* a box of opacity 0 paints nothing but still takes a hit, as
++	 * Chromium has it (VitaSurf): the hit test's pass ranks it and
++	 * what is in it as if it were opaque, where it had passed over
++	 * them, and a tap on youtube.com's transparent control overlay,
++	 * which shows the controls, went to the player under it */
++	if (alpha <= 0 && html_probe_active) {
++		alpha = 256;
++		m = NULL;
++		blur = 0;
++	}
+ 	if (alpha <= 0)
+ 		return true;
+ 
