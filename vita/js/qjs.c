@@ -20755,6 +20755,19 @@ static void media_gpu_setup(void)
 	}
 }
 
+/* the picture due now, for the surface's video thread; the GPU lock is
+ * held, and the surface forgets this source before the player goes */
+static bool media_gpu_take(void *ctx, void **handle, int *w, int *h,
+			   int *slot)
+{
+	return mplayer_take_due_handle(ctx, handle, w, h, slot);
+}
+
+static void media_gpu_back(void *ctx, int slot)
+{
+	mplayer_release_slot(ctx, slot);
+}
+
 /* the slots the GPU has done with go back to the player */
 static void media_gpu_release(struct js_media *m)
 {
@@ -20790,6 +20803,12 @@ static bool media_paint_gpu(struct js_media *m)
 		return m->gpu_live && !mplayer_frame_waiting(m->player);
 	}
 	m->gpu_used = true;
+	if (!m->gpu_live) {
+		/* its later pictures put up as they fall due, by the
+		 * surface's own thread, while the main thread is busy */
+		vita_surface_video_source(m->id, media_gpu_take,
+					  media_gpu_back, m->player);
+	}
 	m->gpu_live = true;
 	vita_surface_video_show(m->id, handle, slot, w, h);
 	media_frames++;

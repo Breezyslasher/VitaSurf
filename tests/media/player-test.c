@@ -10,6 +10,10 @@
  * each picture is taken by its handle and its slot let go two ticks
  * later, as the GPU lets go of a texture, and every picture is checked
  * to be the size it says and every handle to be let go exactly once.
+ * PT_PRESENT=1 with it also runs a thread that takes the picture due
+ * every 4 ms (mplayer_take_due_handle), as the Vita surface's video
+ * thread does, giving each slot back at its next take, while the main
+ * loop ticks every 40 ms as a busy main thread would.
  */
 #include <stdarg.h>
 #include <stdbool.h>
@@ -17,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <pthread.h>
 #include "player.h"
 #include "media_sys.h"
 
@@ -62,6 +67,37 @@ static void gpu_release(void *handle)
 
 static const struct mplayer_frame_mem gpu_mem = { gpu_alloc, gpu_release };
 
+static struct mplayer *pt_player;
+static volatile int pt_quit;
+static int pt_presented, pt_bad;
+
+static void *pt_present_main(void *arg)
+{
+	int prev = -1;
+
+	(void)arg;
+	while (!pt_quit) {
+		void *hd;
+		int w, h, slot;
+
+		usleep(4000);
+		if (mplayer_take_due_handle(pt_player, &hd, &w, &h, &slot)) {
+			struct gpu_pic *g = hd;
+
+			if (g->magic != GPU_MAGIC || g->live != 1 ||
+			    g->w != w || g->h != h)
+				pt_bad++;
+			if (prev >= 0 && prev != slot)
+				mplayer_release_slot(pt_player, prev);
+			prev = slot;
+			pt_presented++;
+		}
+	}
+	if (prev >= 0)
+		mplayer_release_slot(pt_player, prev);
+	return NULL;
+}
+
 int main(int argc, char **argv)
 {
 	FILE *f = fopen(argv[1], "rb");
@@ -85,11 +121,18 @@ int main(int argc, char **argv)
 	bool gpu = getenv("PT_GPU") != NULL;
 	int held[2] = { -1, -1 }, gpu_shown = 0;
 
+	bool present = gpu && getenv("PT_PRESENT") != NULL;
+	pthread_t pres;
+
 	if (gpu)
 		mplayer_set_frame_mem(&gpu_mem);
 	bs = bytestore_new(16 << 20);
 	p = mplayer_new(bs);
 	mplayer_play(p);
+	if (present) {
+		pt_player = p;
+		pthread_create(&pres, NULL, pt_present_main, NULL);
+	}
 	start = media_now_us();
 	for (ticks = 0; ticks < 6000; ticks++) {
 		struct mplayer_status st;
@@ -144,7 +187,13 @@ int main(int argc, char **argv)
 		}
 		if (st.error || st.ended) break;
 		(void)max_lag;
-		usleep(10000);
+		usleep(present ? 40000 : 10000);
+	}
+	if (present) {
+		pt_quit = 1;
+		pthread_join(pres, NULL);
+		printf("gpu: the presenting thread put up %d pictures, %d not "
+		       "what they said\n", pt_presented, pt_bad);
 	}
 	printf("played to the end in %.0f ms, %d pictures shown\n",
 	       (media_now_us() - start) / 1000.0, frames);

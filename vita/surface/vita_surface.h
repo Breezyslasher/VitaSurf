@@ -226,6 +226,23 @@ void vita_surface_video_release(void *handle);
  */
 void vita_surface_video_show(int id, void *handle, int slot, int w, int h);
 
+/**
+ * Where video id's next picture comes from while it plays (VitaSurf): a
+ * thread of the surface's own asks take() as each picture falls due and
+ * puts it up over the page as it last was, without waiting for the
+ * main thread's next screen, and gives each slot the GPU has done with
+ * straight back with back(), not through vita_surface_video_take_
+ * released(). Both are called with the surface's GPU lock held, from
+ * any thread; take() gives a picture as mplayer_take_due_handle() does,
+ * or false. A NULL take stops it. vita_surface_video_close() forgets
+ * them, so ctx may go once that returns.
+ */
+void vita_surface_video_source(int id,
+		bool (*take)(void *ctx, void **handle, int *w, int *h,
+			     int *slot),
+		void (*back)(void *ctx, int slot),
+		void *ctx);
+
 /** The slots of video id the GPU has done with, at most max of them. */
 int vita_surface_video_take_released(int id, int *slots, int max);
 
@@ -257,8 +274,12 @@ void vita_surface_video_overlay(int id, const nsfb_bbox_t *area,
 void vita_surface_video_redraw_begin(const nsfb_bbox_t *area);
 void vita_surface_video_redraw_end(void);
 
-/** Pictures drawn and overlay areas written since this was last asked. */
+/**
+ * Pictures drawn and overlay areas written since this was last asked,
+ * and the screens the surface's own thread put up for new pictures.
+ */
 void vita_surface_take_video_counts(unsigned int *draws,
-				    unsigned int *overlays);
+				    unsigned int *overlays,
+				    unsigned int *presents);
 
 #endif

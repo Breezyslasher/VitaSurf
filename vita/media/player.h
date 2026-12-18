@@ -142,12 +142,28 @@ void mplayer_set_frame_mem(const struct mplayer_frame_mem *mem);
  * neither written nor given out again, until mplayer_release_slot(),
  * since the GPU may read it after another is shown.
  *
- * eturn true with *handle, its size and *slot set; false when no new
+ * 
+eturn true with *handle, its size and *slot set; false when no new
  *         picture waits, or it is in ordinary memory (take it with
  *         mplayer_take_frame instead)
  */
 bool mplayer_take_handle(struct mplayer *p, void **handle, int *w, int *h,
 			 int *slot);
+
+/**
+ * The picture due now by the clock while it plays, taken as
+ * mplayer_take_handle() takes one (VitaSurf), for a thread other than
+ * the main one: the surface puts video pictures up at their own times
+ * while the main thread is busy, where they had waited for its next
+ * screen, ten a second while youtube.com's controls showed in build
+ * 1007's log. A seek, a pause, the first picture and the events stay
+ * with mplayer_status() on the main thread.
+ *
+ * \return true with *handle, its size and *slot set; false when none
+ *         is due, it is not playing, or the picture is not the GPU's
+ */
+bool mplayer_take_due_handle(struct mplayer *p, void **handle, int *w,
+			     int *h, int *slot);
 
 /** The GPU has done with a slot mplayer_take_handle gave out. */
 void mplayer_release_slot(struct mplayer *p, int slot);

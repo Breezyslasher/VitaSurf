@@ -152,6 +152,8 @@ struct mplayer {
 
 	/* what became of the pictures, for the log (VitaSurf) */
 	unsigned n_given, n_early, n_noroom, n_shown;
+	/* of n_shown, those another thread put up (mplayer_take_due_handle) */
+	unsigned n_presented;
 
 	/* catching up (VitaSurf): the H.264 length size, or 0 for a
 	 * codec whose pictures are not looked into; how many pictures
@@ -1106,9 +1108,11 @@ void mplayer_free(struct mplayer *p)
 		 * picture was decoded or shown */
 		media_lock(&p->lock);
 		vita_log("media: the player was given %u pictures and showed "
-			 "%u (%u before the place it played from, %u with no "
+			 "%u (%u of them put up by the surface's own thread, "
+			 "%u before the place it played from, %u with no "
 			 "room); its clock at %d ms, the picture shown at %d ms",
-			 p->n_given, p->n_shown, p->n_early, p->n_noroom,
+			 p->n_given, p->n_shown, p->n_presented, p->n_early,
+			 p->n_noroom,
 			 (int)(p->now_us / 1000), p->cur >= 0 ?
 			 (int)(p->slots[p->cur].pts / 1000) : -1);
 		vita_log("media: behind its clock it left out %u pictures "
@@ -1304,6 +1308,75 @@ static double ahead_seconds_locked(struct mplayer *p)
 	return read_ahead + (double)(until - from) / bps;
 }
 
+/* the clock moved on to now: by the sound heard, else by the time */
+static void clock_advance_locked(struct mplayer *p, int64_t now)
+{
+	int64_t t;
+
+	if (!p->running) {
+		return;
+	}
+	if (p->voice != NULL && p->audio_base_set && !p->audio_done &&
+	    p->audio_rate > 0) {
+		t = p->audio_base_us + (int64_t)(aout_voice_heard(p->voice) *
+			1e6 / p->audio_rate);
+	} else {
+		t = p->base_t + (int64_t)((double)(now - p->base_now) *
+					  p->rate);
+	}
+	if (t > p->now_us) {
+		p->now_us = t;
+	}
+	if (p->duration_exact && p->now_us > p->duration_us) {
+		p->now_us = p->duration_us;
+	}
+}
+
+/* the slot of the latest picture due by the clock, or -1; *ahead says
+ * whether one waits beyond it */
+static int due_slot_locked(struct mplayer *p, bool *ahead)
+{
+	int i, best = -1;
+
+	*ahead = false;
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		struct slot *s = &p->slots[i];
+
+		if (!s->full || i == p->cur) {
+			continue;
+		}
+		if (s->pts <= p->now_us + 5000) {
+			if (best < 0 || s->pts > p->slots[best].pts) {
+				best = i;
+			}
+		} else {
+			*ahead = true;
+		}
+	}
+	return best;
+}
+
+/* slot best is the picture shown now; the ones before it go */
+static void show_slot_locked(struct mplayer *p, int best)
+{
+	int i;
+
+	p->want_show = false;
+	for (i = 0; i < FRAME_SLOTS; i++) {
+		if (i != best && p->slots[i].full &&
+		    p->slots[i].pts <= p->slots[best].pts) {
+			p->slots[i].full = false;
+		}
+	}
+	if (p->cur >= 0 && p->cur != best) {
+		p->slots[p->cur].full = false;
+	}
+	p->cur = best;
+	p->cur_new = true;
+	p->events |= MPE_FRAME;
+	p->n_shown++;
+}
+
 void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 {
 	int64_t now = media_now_us();
@@ -1337,42 +1410,10 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 	}
 
 	/* the clock */
-	if (p->running) {
-		int64_t t;
-
-		if (p->voice != NULL && p->audio_base_set && !p->audio_done &&
-		    p->audio_rate > 0) {
-			t = p->audio_base_us + (int64_t)(aout_voice_heard(p->voice) *
-				1e6 / p->audio_rate);
-		} else {
-			t = p->base_t + (int64_t)((double)(now - p->base_now) *
-						  p->rate);
-		}
-		if (t > p->now_us) {
-			p->now_us = t;
-		}
-		if (p->duration_exact && p->now_us > p->duration_us) {
-			p->now_us = p->duration_us;
-		}
-	}
+	clock_advance_locked(p, now);
 
 	/* the picture: the latest due */
-	best = -1;
-	have_frame_ahead = false;
-	for (i = 0; i < FRAME_SLOTS; i++) {
-		struct slot *s = &p->slots[i];
-
-		if (!s->full || i == p->cur) {
-			continue;
-		}
-		if (s->pts <= p->now_us + 5000) {
-			if (best < 0 || s->pts > p->slots[best].pts) {
-				best = i;
-			}
-		} else {
-			have_frame_ahead = true;
-		}
-	}
+	best = due_slot_locked(p, &have_frame_ahead);
 	if (best < 0 && !p->seeking && (p->cur < 0 || p->want_show) &&
 	    !p->running) {
 		/* paused, or not yet started: the first picture there is,
@@ -1385,20 +1426,7 @@ void mplayer_status(struct mplayer *p, struct mplayer_status *st)
 		}
 	}
 	if (best >= 0 && !p->seeking) {
-		p->want_show = false;
-		for (i = 0; i < FRAME_SLOTS; i++) {
-			if (i != best && p->slots[i].full &&
-			    p->slots[i].pts <= p->slots[best].pts) {
-				p->slots[i].full = false;
-			}
-		}
-		if (p->cur >= 0 && p->cur != best) {
-			p->slots[p->cur].full = false;
-		}
-		p->cur = best;
-		p->cur_new = true;
-		p->events |= MPE_FRAME;
-		p->n_shown++;
+		show_slot_locked(p, best);
 	}
 
 	/* the end, and waiting */
@@ -1595,6 +1623,40 @@ bool mplayer_take_handle(struct mplayer *p, void **handle, int *w, int *h,
 	*w = s->w;
 	*h = s->h;
 	*slot = p->cur;
+	media_unlock(&p->lock);
+	return true;
+}
+
+bool mplayer_take_due_handle(struct mplayer *p, void **handle, int *w,
+			     int *h, int *slot)
+{
+	struct slot *s;
+	bool ahead;
+	int best;
+
+	media_lock(&p->lock);
+	/* only while it plays: a seek, a pause and the first picture are
+	 * the main thread's, with their events */
+	if (!p->running || p->seeking || p->st != PS_READY) {
+		media_unlock(&p->lock);
+		return false;
+	}
+	clock_advance_locked(p, media_now_us());
+	best = due_slot_locked(p, &ahead);
+	if (best < 0 || !p->slots[best].in_gpu ||
+	    p->slots[best].handle == NULL) {
+		media_unlock(&p->lock);
+		return false;
+	}
+	show_slot_locked(p, best);
+	s = &p->slots[best];
+	p->cur_new = false;
+	p->n_presented++;
+	s->held = true;
+	*handle = s->handle;
+	*w = s->w;
+	*h = s->h;
+	*slot = best;
 	media_unlock(&p->lock);
 	return true;
 }
