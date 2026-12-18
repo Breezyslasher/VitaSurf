@@ -462,6 +462,38 @@ v.addEventListener('ended', function () {
 
 # a video in a data: URL, played from its bytes as a Blob's are, and one
 # whose data is not base64 that cannot be decoded, which fails
+# Players closed from their own events (VitaSurf): an element's events
+# run inside the tick that walks the players, and a listener that closes
+# another player, the next one walked, or its own (a new src, load()),
+# left the walk on a freed player. Build 987 crashed so on YouTube.
+PAGES['/close-in-events'] = COMMON + r"""<video id=a src="/v.mp4" muted autoplay></video>
+<video id=b src="/v.mp4" muted autoplay></video>
+<video id=c src="/v.mp4" muted autoplay></video>
+<script>
+var a = document.getElementById('a'), b = document.getElementById('b'),
+    c = document.getElementById('c'), n = 0, closed = 0;
+function closeAll(ev) {
+  if (closed++ >= 6) return;
+  [a, b, c].forEach(function (el) {
+    el.removeAttribute('src');
+    el.load();
+    el.src = '/v.mp4?' + (++n);
+    el.play();
+  });
+}
+[a, b, c].forEach(function (el) {
+  el.addEventListener('playing', closeAll);
+  el.addEventListener('timeupdate', closeAll);
+  el.addEventListener('loadedmetadata', closeAll);
+});
+setTimeout(function () {
+  t('closed and opened again from their events', closed >= 6, true);
+  t('they play after it', !a.paused && !b.paused && !c.paused, true);
+  console.log('media: done');
+}, 4000);
+</script>"""
+
+
 DATA_PAGE = COMMON + r"""<video id=v muted src="%s"></video>
 <video id=bad muted src="data:video/mp4;base64,%%%%"></video>
 <script>

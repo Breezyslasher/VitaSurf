@@ -20444,9 +20444,19 @@ struct js_media {
 	/* its pictures and their way to the screen, for the log */
 	unsigned painted, no_layout, no_box;
 	bool told_playing;
+	/* taken off the list while the tick was walking it, and freed
+	 * once the walk is over (VitaSurf) */
+	bool gone;
+	struct js_media *gone_next;
 };
 
 static struct js_media *all_media;
+/* the tick is walking all_media: a player taken off it then is freed
+ * at the walk's end, as the walk and the player's own step still hold
+ * it (VitaSurf: the page's media events run script, which may close a
+ * player, and the walk went on through the freed one) */
+static bool media_walking;
+static struct js_media *media_gone;
 static int media_next_id;
 static bool media_tick_sched;
 static unsigned media_opened, media_frames;
@@ -20518,6 +20528,20 @@ static void media_unlink(struct js_media *m)
 	}
 }
 
+/* off the list and freed, or freed once the tick's walk is over; its
+ * own next is left as it was, so a walk standing on it goes on */
+static void media_remove(struct js_media *m)
+{
+	media_unlink(m);
+	if (media_walking) {
+		m->gone = true;
+		m->gone_next = media_gone;
+		media_gone = m;
+		return;
+	}
+	media_free(m);
+}
+
 /*
  * Media elements put into a document, for the prelude to begin their
  * resource selection (VitaSurf): the parser's do not go through the
@@ -20528,18 +20552,22 @@ static void media_unlink(struct js_media *m)
 static struct {
 	jsthread *thread;
 	struct dom_node *node;
-} media_new[MEDIA_NEW_MAX];
-static int media_new_n;
+} media_new[MEDIA_NEW_MAX], media_todo[MEDIA_NEW_MAX];
+static int media_new_n, media_todo_n;
 
 static void media_new_cb(void *p)
 {
 	int i, n = media_new_n;
 
 	(void)p;
+	/* taken off the list first: the script each one runs may put more
+	 * on it, which go from the next task */
+	memcpy(media_todo, media_new, (size_t)n * sizeof(media_todo[0]));
+	media_todo_n = n;
 	media_new_n = 0;
 	for (i = 0; i < n; i++) {
-		jsthread *thread = media_new[i].thread;
-		struct dom_node *node = media_new[i].node;
+		jsthread *thread = media_todo[i].thread;
+		struct dom_node *node = media_todo[i].node;
 
 		if (thread != NULL && !thread->closed && thread->ctx != NULL) {
 			JSContext *ctx = thread->ctx;
@@ -20563,6 +20591,7 @@ static void media_new_cb(void *p)
 		}
 		dom_node_unref(node);
 	}
+	media_todo_n = 0;
 }
 
 static void media_note_new(jsthread *thread, struct dom_node *node)
@@ -20595,12 +20624,16 @@ static void media_drop_thread(jsthread *thread)
 			media_new[i].thread = NULL;
 		}
 	}
+	for (i = 0; i < media_todo_n; i++) {
+		if (media_todo[i].thread == thread) {
+			media_todo[i].thread = NULL;
+		}
+	}
 
 	for (; m != NULL; m = next) {
 		next = m->next;
 		if (m->thread == thread) {
-			media_unlink(m);
-			media_free(m);
+			media_remove(m);
 		}
 	}
 }
@@ -20812,6 +20845,10 @@ static bool media_step(struct js_media *m, uint64_t now)
 	}
 	if (bits != 0) {
 		media_deliver(m, bits);
+		if (m->gone) {
+			/* its events closed it */
+			return false;
+		}
 	}
 	if (now - m->last_ui_ms >= 500) {
 		/* the controls' time */
@@ -20834,9 +20871,17 @@ static void media_tick_cb(void *p)
 
 	(void)p;
 	media_tick_sched = false;
-	for (m = all_media; m != NULL; m = next) {
-		next = m->next;
-		busy |= media_step(m, now);
+	media_walking = true;
+	for (m = all_media; m != NULL; m = m->next) {
+		if (!m->gone) {
+			busy |= media_step(m, now);
+		}
+	}
+	media_walking = false;
+	while (media_gone != NULL) {
+		next = media_gone->gone_next;
+		media_free(media_gone);
+		media_gone = next;
 	}
 	if (all_media != NULL) {
 		media_schedule(busy ? 16 : 250);
@@ -22312,8 +22357,7 @@ static JSValue win_vita_media_close(JSContext *ctx, JSValueConst this_val,
 
 	(void)this_val;
 	if (m != NULL) {
-		media_unlink(m);
-		media_free(m);
+		media_remove(m);
 	}
 	return JS_UNDEFINED;
 }
