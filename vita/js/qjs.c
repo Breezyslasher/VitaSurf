@@ -20710,8 +20710,8 @@ void js_media_drawn(struct dom_node *node, int w, int h)
 }
 
 /*
- * the picture into the element's bitmap, made at the size it is drawn at
- * where that is smaller than the picture, else at the picture's (VitaSurf):
+ * the picture into the element's bitmap, made at the size it is drawn at,
+ * up to twice the picture's, else at the picture's (VitaSurf):
  * each redraw had scaled youtube.com's 640x360 pictures to its 469x264
  * box, some 19 ms a picture on the Vita and 130 to 170 ms a second of the
  * main thread in build 1004's log; stepping through the source as the
@@ -20730,8 +20730,14 @@ static void media_paint(struct js_media *m)
 		return;
 	}
 	resized = w != m->bw || h != m->bh;
-	if (!resized && m->dw > 0 && m->dh > 0 && m->dw <= w && m->dh <= h &&
-			(m->dw < w || m->dh < h)) {
+	/* larger too, up to twice the picture: the Vita draws the page at
+	 * 1.5 device pixels a CSS pixel, so youtube.com's 640x360 picture
+	 * in its 469x264 box is drawn 704x396, and the framebuffer scaled
+	 * it up at every picture, 19 ms each and 130 to 190 ms a second
+	 * of the main thread in build 1005's log; stepped through as it
+	 * is copied, it is 2 to 3 ms */
+	if (!resized && m->dw > 0 && m->dh > 0 && m->dw <= 2 * w &&
+			m->dh <= 2 * h && (m->dw != w || m->dh != h)) {
 		tw = m->dw;
 		th = m->dh;
 	}

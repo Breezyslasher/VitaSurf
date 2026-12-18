@@ -1480,20 +1480,21 @@ bool mplayer_take_frame(struct mplayer *p, uint8_t *dst, int dst_stride,
 			{
 				uint32_t fx = 0;
 
+				/* a word a pixel, as at the picture's own
+				 * width, where it was a byte at a time */
 				for (x = 0; x < w; x++, fx += sx) {
-					const uint8_t *px = src +
-						(size_t)(fx >> 16) * 4;
+					uint32_t v;
 
-					if (bgra) {
-						o[4 * x] = px[2];
-						o[4 * x + 1] = px[1];
-						o[4 * x + 2] = px[0];
-					} else {
-						o[4 * x] = px[0];
-						o[4 * x + 1] = px[1];
-						o[4 * x + 2] = px[2];
-					}
-					o[4 * x + 3] = 255;
+					memcpy(&v, src + (size_t)(fx >> 16) * 4,
+							4);
+					if (bgra)
+						v = (v & 0x0000ff00u) |
+							((v & 0x000000ffu) <<
+							 16) |
+							((v >> 16) &
+							 0x000000ffu);
+					v |= 0xff000000u;
+					memcpy(o + 4 * x, &v, 4);
 				}
 			}
 		}
