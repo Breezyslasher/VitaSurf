@@ -17069,7 +17069,7 @@ static const char *const sm_flex_wrap[] = { NULL, "nowrap", "wrap",
 	"wrap-reverse" };
 static const char *const sm_justify_content[] = { NULL, "flex-start",
 	"flex-end", "center", "space-between", "space-around",
-	"space-evenly" };
+	"space-evenly", "normal", "start", "end", "stretch" };
 static const char *const sm_align_items[] = { NULL, "stretch",
 	"flex-start", "flex-end", "center", "baseline", "auto",
 	"anchor-center" };
@@ -17087,7 +17087,7 @@ static const char *const sm_grid_auto_flow[] = { NULL, "row", "column",
 	"row dense", "column dense" };
 static const char *const sm_align_content[] = { NULL, "stretch",
 	"flex-start", "flex-end", "center", "space-between",
-	"space-around", "space-evenly" };
+	"space-around", "space-evenly", "normal", "start", "end" };
 static const char *const sm_text_transform[] = { NULL, "capitalize",
 	"uppercase", "lowercase", "none" };
 static const char *const sm_vertical_align[] = { NULL, "baseline", "sub",

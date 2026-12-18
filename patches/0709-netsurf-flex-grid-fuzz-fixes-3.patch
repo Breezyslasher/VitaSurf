@@ -1,0 +1,297 @@
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index d335182..bc8eb5a 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -761,6 +761,59 @@ static bool layout_flex_ctx__ensure_line(struct flex_ctx *ctx)
+ 	return true;
+ }
+ 
++/**
++ * justify-content as flex layout reads it (VitaSurf): normal and stretch
++ * are flex-start in a flex container, and start and end are the writing
++ * mode's, the other way round from flex-start and flex-end under
++ * row-reverse or column-reverse (CSS Box Alignment 5.1).
++ */
++static uint8_t layout_flex__justify(const struct flex_ctx *ctx)
++{
++	uint8_t v = css_computed_justify_content(ctx->flex->style);
++	bool rev = lh__flex_direction_reversed(ctx->flex);
++
++	switch (v) {
++	case CSS_JUSTIFY_CONTENT_NORMAL:
++	case CSS_JUSTIFY_CONTENT_STRETCH:
++		return CSS_JUSTIFY_CONTENT_FLEX_START;
++	case CSS_JUSTIFY_CONTENT_START:
++		return rev ? CSS_JUSTIFY_CONTENT_FLEX_END :
++				CSS_JUSTIFY_CONTENT_FLEX_START;
++	case CSS_JUSTIFY_CONTENT_END:
++		return rev ? CSS_JUSTIFY_CONTENT_FLEX_START :
++				CSS_JUSTIFY_CONTENT_FLEX_END;
++	default:
++		return v;
++	}
++}
++
++/**
++ * align-content as flex layout reads it (VitaSurf): normal is stretch,
++ * and start and end are the other way round from flex-start and flex-end
++ * under wrap-reverse.
++ */
++static uint8_t layout_flex__align_content(const struct flex_ctx *ctx)
++{
++	uint8_t v = css_computed_align_content(ctx->flex->style);
++	bool rev = (ctx->wrap == CSS_FLEX_WRAP_WRAP_REVERSE);
++
++	switch (v) {
++	case CSS_ALIGN_CONTENT_NORMAL:
++		return CSS_ALIGN_CONTENT_STRETCH;
++	case CSS_ALIGN_CONTENT_START:
++		return rev ? CSS_ALIGN_CONTENT_FLEX_END :
++				CSS_ALIGN_CONTENT_FLEX_START;
++	case CSS_ALIGN_CONTENT_END:
++		return rev ? CSS_ALIGN_CONTENT_FLEX_START :
++				CSS_ALIGN_CONTENT_FLEX_END;
++	default:
++		return v;
++	}
++}
++
++static int layout_flex__hypothetical(const struct flex_ctx *ctx,
++		const struct flex_item_data *item);
++
+ /**
+  * Assigns flex items to the line and returns the line
+  *
+@@ -796,9 +849,11 @@ static struct flex_line_data *layout_flex__build_line(struct flex_ctx *ctx,
+ 				lh__box_is_absolute(item->box) == false) ?
+ 				ctx->main_gap : 0;
+ 
+-		pos_main = ctx->horizontal ?
+-				item->main_size :
+-				b->height + lh__delta_outer_main(ctx->flex, b);
++		/* the item's outer hypothetical main size (Flexbox 9.3),
++		 * where a column took its height as laid out, so an empty
++		 * item of flex-basis 0 and height 100px began a line of its
++		 * own in a column 60px high (VitaSurf) */
++		pos_main = layout_flex__hypothetical(ctx, item);
+ 
+ 		if (ctx->wrap == CSS_FLEX_WRAP_NOWRAP ||
+ 		    pos_main + gap_before + used_main <= ctx->available_main ||
+@@ -1385,8 +1440,7 @@ static bool layout_flex__place_line_items_main(
+ 			 * the space- values keep the start. Auto margins are
+ 			 * 0 then and justify-content applies (Flexbox 9.5)
+ 			 * (VitaSurf), where they had kept the start too */
+-			switch (css_computed_justify_content(
+-					ctx->flex->style)) {
++			switch (layout_flex__justify(ctx)) {
+ 			case CSS_JUSTIFY_CONTENT_FLEX_END:
+ 				main_pos += dir * free_main;
+ 				break;
+@@ -1420,7 +1474,7 @@ static bool layout_flex__place_line_items_main(
+ 		 * at the end, around the middle, or shared out between,
+ 		 * around or evenly about the items.
+ 		 */
+-		switch (css_computed_justify_content(ctx->flex->style)) {
++		switch (layout_flex__justify(ctx)) {
+ 		default:
+ 		case CSS_JUSTIFY_CONTENT_FLEX_START:
+ 			break;
+@@ -1583,8 +1637,7 @@ static bool layout_flex__place_line_items_main(
+ 			if (size == AUTO || size < 0)
+ 				size = line->used_main_size;
+ 			room = size - outer;
+-			switch (css_computed_justify_content(
+-					ctx->flex->style)) {
++			switch (layout_flex__justify(ctx)) {
+ 			case CSS_JUSTIFY_CONTENT_FLEX_END:
+ 				off = room;
+ 				break;
+@@ -1848,7 +1901,7 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
+ 		 * with its icon at the top.
+ 		 */
+ 		if (ctx->wrap != CSS_FLEX_WRAP_NOWRAP) {
+-			switch (css_computed_align_content(ctx->flex->style)) {
++			switch (layout_flex__align_content(ctx)) {
+ 			case CSS_ALIGN_CONTENT_FLEX_START:
+ 				extra = 0;
+ 				break;
+@@ -1892,7 +1945,7 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
+ 		 * to the start. They had always started at the start. */
+ 		int total = ctx->available_cross - ctx->cross_size;
+ 
+-		switch (css_computed_align_content(ctx->flex->style)) {
++		switch (layout_flex__align_content(ctx)) {
+ 		case CSS_ALIGN_CONTENT_FLEX_END:
+ 			lead = total;
+ 			break;
+@@ -2010,7 +2063,14 @@ bool layout_flex(struct box *flex, int available_width,
+ 			NULL, NULL, &max_height, &min_height,
+ 			flex->margin, flex->padding, flex->border);
+ 
+-	available_width = min(available_width, flex->width);
++	/* what is inside it is laid out in its own width, wider than the
++	 * room it was given or not (VitaSurf): it had been the less of the
++	 * two, so a flex item of width 120px in a grid column of 51 gave its
++	 * child of width 40% 20 pixels where Chrome gives it 48 */
++	if (flex->width >= 0)
++		available_width = flex->width;
++	else
++		available_width = min(available_width, flex->width);
+ 
+ 	/* a height given from outside its style (VitaSurf) */
+ 	if (flex == layout_flex_given_box) {
+@@ -2069,10 +2129,12 @@ bool layout_flex(struct box *flex, int available_width,
+ 	 * items' hypothetical sizes, held to its min-height and
+ 	 * max-height, and that is the room they are resolved in (Flexbox
+ 	 * 9.2, 9.3) (VitaSurf): the min-height alone had been taken as the
+-	 * room, so items taller than it shrank into it.
++	 * room, so items taller than it shrank into it. With a max-height
++	 * alone too: the room had been unknown, so an item of height 150px
++	 * did not shrink into a column of max-height 20px.
+ 	 */
+ 	if (!ctx->horizontal && flex->height == AUTO &&
+-			ctx->available_main != AUTO) {
++			(ctx->available_main != AUTO || max_height >= 0)) {
+ 		int sum = 0, in_flow = 0;
+ 
+ 		for (size_t i = 0; i < ctx->item.count; i++) {
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index c6a75fc..ffff276 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -1907,13 +1907,18 @@ static bool grid_size_axis_mode(struct grid_ctx *ctx, bool horizontal,
+ 		uint8_t dist = horizontal ?
+ 				css_computed_justify_content(ctx->grid->style) :
+ 				css_computed_align_content(ctx->grid->style);
++		/* normal and stretch stretch the auto tracks, and start,
++		 * flex-start and the rest leave them as they are (VitaSurf):
++		 * libcss had read normal and start as flex-start, and
++		 * flex-start stood in for normal, so justify-content: start
++		 * stretched them */
+ 		bool stretch = horizontal ?
+-				(dist == CSS_JUSTIFY_CONTENT_FLEX_START) :
+-				(dist == CSS_ALIGN_CONTENT_STRETCH);
++				(dist == CSS_JUSTIFY_CONTENT_NORMAL ||
++				 dist == CSS_JUSTIFY_CONTENT_STRETCH) :
++				(dist == CSS_ALIGN_CONTENT_STRETCH ||
++				 dist == CSS_ALIGN_CONTENT_NORMAL);
+ 		unsigned count = 0;
+ 
+-		/* justify-content has no stretch keyword in libcss, so its
+-		 * initial value (flex-start) stands in for normal */
+ 		if (stretch) {
+ 			for (i = 0; i < n; i++) {
+ 				if (tracks[i].max_type == GS_AUTO &&
+@@ -1967,11 +1972,25 @@ static void grid_position_tracks(struct grid_ctx *ctx, bool horizontal)
+ 	}
+ 	if (avail != AUTO) {
+ 		free_space = avail - used;
++	} else if (!horizontal) {
++		/* rows of a grid of auto height are aligned in the height
++		 * it will have, its rows' held to its max-height and
++		 * min-height (VitaSurf): three rows of 110px under
++		 * max-height: 60px and align-content: end had stayed at
++		 * its top, where Chrome has them end at its bottom */
++		int h = used;
++
++		if (ctx->max_h >= 0 && h > ctx->max_h)
++			h = ctx->max_h;
++		if (ctx->min_h > 0 && h < ctx->min_h)
++			h = ctx->min_h;
++		free_space = h - used;
+ 	}
+ 
+ 	if (horizontal) {
+ 		switch (css_computed_justify_content(ctx->grid->style)) {
+-		case CSS_JUSTIFY_CONTENT_FLEX_END: mode = 1; break;
++		case CSS_JUSTIFY_CONTENT_FLEX_END:
++		case CSS_JUSTIFY_CONTENT_END: mode = 1; break;
+ 		case CSS_JUSTIFY_CONTENT_CENTER: mode = 2; break;
+ 		case CSS_JUSTIFY_CONTENT_SPACE_BETWEEN: mode = 3; break;
+ 		case CSS_JUSTIFY_CONTENT_SPACE_AROUND: mode = 4; break;
+@@ -1980,7 +1999,8 @@ static void grid_position_tracks(struct grid_ctx *ctx, bool horizontal)
+ 		}
+ 	} else {
+ 		switch (css_computed_align_content(ctx->grid->style)) {
+-		case CSS_ALIGN_CONTENT_FLEX_END: mode = 1; break;
++		case CSS_ALIGN_CONTENT_FLEX_END:
++		case CSS_ALIGN_CONTENT_END: mode = 1; break;
+ 		case CSS_ALIGN_CONTENT_CENTER: mode = 2; break;
+ 		case CSS_ALIGN_CONTENT_SPACE_BETWEEN: mode = 3; break;
+ 		case CSS_ALIGN_CONTENT_SPACE_AROUND: mode = 4; break;
+@@ -2034,25 +2054,30 @@ static void grid_position_tracks(struct grid_ctx *ctx, bool horizontal)
+ }
+ 
+ /**
+- * Size of the area spanned by tracks [start, start + span).
++ * Size of the area spanned by tracks [start, start + span) once they are
++ * placed: the space justify-content or align-content puts between tracks
++ * widens the gutters it spans, as CSS Grid 11.1 and Box Alignment 5.1
++ * have it (VitaSurf). The tracks and gaps alone had been taken, so an
++ * empty item across two auto columns spread by space-around was 0 wide
++ * where Chrome makes it 71.
+  */
+-static int grid_span_size(const struct grid_track *tracks, unsigned n,
+-		int gap, int start, int span)
++static int grid_area_size(const struct grid_track *tracks, unsigned n,
++		int start, int span)
+ {
+-	int size = 0, k, visible = 0;
++	int first = -1, last = -1, k;
+ 
+ 	for (k = 0; k < span && (unsigned) (start + k) < n; k++) {
+-		const struct grid_track *t = &tracks[start + k];
+-
+-		if (!t->collapsed) {
+-			size += t->base;
+-			visible++;
++		if (!tracks[start + k].collapsed) {
++			if (first < 0)
++				first = start + k;
++			last = start + k;
+ 		}
+ 	}
+-	if (visible > 1) {
+-		size += gap * (visible - 1);
+-	}
+-	return size;
++	if (first < 0)
++		return 0;
++	if (first == last)
++		return tracks[first].base;
++	return tracks[last].pos + tracks[last].base - tracks[first].pos;
+ }
+ 
+ /* ------------------------------------------------------------------------ */
+@@ -2837,7 +2862,7 @@ bool layout_grid(struct box *grid, int available_width,
+ 	/* lay the items out at their column widths */
+ 	for (i = 0; i < ctx.n_items; i++) {
+ 		struct grid_item *it = &ctx.items[i];
+-		int area_w = grid_span_size(ctx.cols, ctx.n_cols, ctx.col_gap,
++		int area_w = grid_area_size(ctx.cols, ctx.n_cols,
+ 				it->col, it->col_span);
+ 
+ 		if (!grid_layout_subgrid_item(&ctx, it, area_w, false)) {
+@@ -2863,8 +2888,8 @@ bool layout_grid(struct box *grid, int available_width,
+ 		struct grid_item *it = &ctx.items[i];
+ 
+ 		if (grid_box_is_subgrid(it->box, 1)) {
+-			int area_w = grid_span_size(ctx.cols, ctx.n_cols,
+-					ctx.col_gap, it->col, it->col_span);
++			int area_w = grid_area_size(ctx.cols, ctx.n_cols,
++				it->col, it->col_span);
+ 
+ 			if (!grid_layout_subgrid_item(&ctx, it, area_w, true))
+ 				goto cleanup;
+@@ -2875,9 +2900,9 @@ bool layout_grid(struct box *grid, int available_width,
+ 	for (i = 0; i < ctx.n_items; i++) {
+ 		struct grid_item *it = &ctx.items[i];
+ 		struct box *b = it->box;
+-		int area_w = grid_span_size(ctx.cols, ctx.n_cols, ctx.col_gap,
++		int area_w = grid_area_size(ctx.cols, ctx.n_cols,
+ 				it->col, it->col_span);
+-		int area_h = grid_span_size(ctx.rows, ctx.n_rows, ctx.row_gap,
++		int area_h = grid_area_size(ctx.rows, ctx.n_rows,
+ 				it->row, it->row_span);
+ 		int outer_w, outer_h, free_w, free_h;
+ 		enum css_align_self_e align;
