@@ -1,0 +1,181 @@
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index bc8eb5a..5c4299f 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -554,18 +554,47 @@ static inline bool layout_flex__base_and_main_sizes(
+ 							b->style) ==
+ 						CSS_FLEX_WRAP_NOWRAP;
+ 
++					int kids = 0, cgap = 0;
++
+ 					for (const struct box *c = b->children;
+ 							c != NULL; c = c->next) {
+ 						if (c->style != NULL &&
+ 						     lh__box_is_absolute(c))
+ 							continue;
++						kids++;
+ 						if (sum)
+ 							least += c->min_width;
+ 						else if (c->min_width > least)
+ 							least = c->min_width;
+ 					}
++					/* with the gaps between them (VitaSurf):
++					 * a row of two items with gap 6px could
++					 * shrink 6 pixels past them */
++					if (sum && kids > 1 &&
++							css_computed_column_gap_px(
++							b->style, ctx->unit_len_ctx,
++							-1, &cgap) ==
++							CSS_COLUMN_GAP_SET &&
++							cgap > 0)
++						least += cgap * (kids - 1);
+ 					item->auto_min = least +
+ 							delta_outer_main;
++					/* a grid's is its columns' at its
++					 * min-content size, not its items'
++					 * widest (VitaSurf): an item spanning a
++					 * flexible column has no automatic
++					 * minimum there (CSS Grid 6.6), and a
++					 * grid of width 70% around one 110px
++					 * wide would not shrink below it */
++					if (b->flags & GRID_CONTAINER) {
++						int gmin, gmax;
++
++						if (layout_grid_minmax(b,
++								ctx->content,
++								&gmin, &gmax))
++							item->auto_min = gmin +
++							delta_outer_main;
++					}
+ 				}
+ 				item->auto_min = min(item->auto_min,
+ 						b->width + delta_outer_main);
+@@ -1418,6 +1447,17 @@ static bool layout_flex__place_line_items_main(
+ 			if (ctx->available_main != AUTO &&
+ 					ctx->available_main > size)
+ 				size = ctx->available_main;
++			/* and down to its max-height (VitaSurf): what
++			 * overflows a column-reverse container held by one
++			 * overflows at its top */
++			if (!ctx->horizontal && ctx->available_main != AUTO)
++				size = ctx->available_main;
++		} else if (!ctx->horizontal && ctx->available_main != AUTO) {
++			/* a column's height held to its max-height and
++			 * min-height, as it is drawn (VitaSurf): height 130px
++			 * under max-height 100px put a column-reverse
++			 * container's items 30 pixels below its bottom */
++			size = ctx->available_main;
+ 		}
+ 		main_pos = ctx->flex->padding[ctx->horizontal ? LEFT : TOP] +
+ 				size;
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index ffff276..d1770a6 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -1585,12 +1585,19 @@ static bool grid_size_axis_mode(struct grid_ctx *ctx, bool horizontal,
+ 	if (mode != GM_LAYOUT)
+ 		avail = AUTO;
+ 	definite = mode == GM_LAYOUT && avail != AUTO;
+-	/* rows sized while the grid's height is not known still keep to
+-	 * its max-height and fill its min-height (CSS Grid 12.6 to 12.8)
+-	 * (VitaSurf): a grid of max-height 20px grew a minmax(auto, 110px)
+-	 * row to 110 */
++	/* rows sized while the grid's height is not known fill its
++	 * min-height and, with a flexible row, keep to its max-height (CSS
++	 * Grid 12.6 to 12.8) (VitaSurf): a grid of max-height 20px grew
++	 * rows of minmax(auto, 110px) 1fr to 110 */
+ 	if (mode == GM_LAYOUT && !definite && !horizontal) {
+-		cap = ctx->max_h;
++		/* the max-height only where there are flexible rows, which
++		 * Chromium sizes again in the height the grid comes to; a
++		 * row of minmax(auto, 110px) alone is 110 under max-height
++		 * 20px there, and an item's content-sized row grows past it
++		 * (VitaSurf) */
++		for (i = 0; i < n; i++)
++			if (tracks[i].max_type == GS_FR && !tracks[i].collapsed)
++				cap = ctx->max_h;
+ 		floor_h = ctx->min_h;
+ 	}
+ 
+@@ -1644,6 +1651,15 @@ static bool grid_size_axis_mode(struct grid_ctx *ctx, bool horizontal,
+ 		if (t->collapsed) {
+ 			continue;
+ 		}
++		/* an item in a flexible track is sized with the items
++		 * crossing flexible tracks, all spans together, each track
++		 * taking the most any of them asks of it (CSS Grid 12.5,
++		 * step 4) (VitaSurf): sized here first, a 2fr row held 20px
++		 * of content before an item spanning it and the row before
++		 * shared its 16 between them, so the row before had none */
++		if (t->max_type == GS_FR) {
++			continue;
++		}
+ 		grid_item_contribution(it, horizontal, &minc, &maxc);
+ 		least = grid_item_min_contribution(ctx, it, horizontal, minc,
+ 				tracks, start, 1, gap);
+@@ -2250,6 +2266,25 @@ static bool grid_item_pct_height(const struct grid_ctx *ctx,
+ 	return true;
+ }
+ 
++/** Whether a grid item's rows repeat to fill its height (VitaSurf):
++ * repeat(auto-fill) or repeat(auto-fit), whose count a definite height
++ * decides. */
++static bool grid_rows_auto_repeat(const struct box *b)
++{
++	const css_computed_grid_track *tmpl = NULL;
++
++	if (b->type != BOX_FLEX || !(b->flags & GRID_CONTAINER) ||
++			b->style == NULL ||
++			css_computed_grid_template_rows(b->style, &tmpl) !=
++			CSS_GRID_TEMPLATE_SET || tmpl == NULL)
++		return false;
++	for (unsigned n = 0; tmpl[n].min_type != CSS_GRID_TRACK_NONE; n++)
++		if (tmpl[n].flags & (CSS_GRID_TRACK_FLAG_AUTO_FILL |
++				CSS_GRID_TRACK_FLAG_AUTO_FIT))
++			return true;
++	return false;
++}
++
+ /** Whether a flex or grid item has a child whose height is a share of
+  * the item's (VitaSurf). */
+ static bool grid_child_pct_height(const struct grid_ctx *ctx,
+@@ -2905,6 +2940,7 @@ bool layout_grid(struct box *grid, int available_width,
+ 		int area_h = grid_area_size(ctx.rows, ctx.n_rows,
+ 				it->row, it->row_span);
+ 		int outer_w, outer_h, free_w, free_h;
++		bool v_auto_margin;
+ 		enum css_align_self_e align;
+ 		enum css_justify_self_e justify;
+ 
+@@ -2971,6 +3007,10 @@ bool layout_grid(struct box *grid, int available_width,
+ 		align = lh__box_align_self(grid, b);
+ 		outer_h = b->height + lh__delta_outer_height(b);
+ 		free_h = area_h - outer_h;
++		/* an item with an auto margin is not stretched (CSS Box
++		 * Alignment 6.1) */
++		v_auto_margin = (b->margin[TOP] == AUTO ||
++				b->margin[BOTTOM] == AUTO);
+ 		if (free_h < 0 && (b->margin[TOP] == AUTO ||
+ 				b->margin[BOTTOM] == AUTO)) {
+ 			free_h = 0;
+@@ -3023,9 +3063,19 @@ bool layout_grid(struct box *grid, int available_width,
+ 			 * percentage height definite though it did not
+ 			 * change (VitaSurf): a child of height 90% had stayed
+ 			 * auto in an item stretched to its own height */
++			/* and a grid whose rows repeat to fill its height,
++			 * which the stretch makes definite, as Chromium has
++			 * it (VitaSurf): repeat(auto-fill, minmax(100px, 1fr))
++			 * had made one row where Chromium makes two. Not
++			 * where an auto margin took the space
++			 * (VitaSurf): a grid of max-height 90px with a
++			 * margin-bottom of auto was laid out again at 90, and
++			 * its rows kept to that where Chromium lets them grow */
+ 			if (lh__box_size_cross_is_auto(true, b) &&
+ 					(free_h != 0 ||
+-					 grid_child_pct_height(&ctx, b))) {
++					 (!v_auto_margin &&
++					  (grid_child_pct_height(&ctx, b) ||
++					   grid_rows_auto_repeat(b))))) {
+ 				int h = b->height + free_h;
+ 
+ 				if (it->max_height >= 0 && h > it->max_height) {
