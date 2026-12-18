@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- Line layouts a differential fuzz against Chromium found laid out
+     otherwise, each cut down to what still differed (VitaSurf). Every
+     box's place and size is reported against its case's wrapper, text-
+     free, so fonts play no part, and may be a pixel off, as Chromium lays
+     out in fractions of one. Expected: every line PASS, the values
+     Chromium gives. -->
+<html><head><meta charset="utf-8"><style>body{margin:0;font-size:0;line-height:0} .case{position:relative;margin:0 0 30px 0}</style></head><body>
+<div class=case id=c0 style="width:200px"><div id=c0e0 style="display:flow-root"><div id=c0e1 style="display:inline-block;width:50px"></div><div id=c0e2 style="display:inline-block;width:40px;height:10px"></div></div></div>
+<div class=case id=c1 style="width:200px"><div id=c1e0 style="display:flow-root"><div id=c1e1 style="display:inline-block"><div id=c1e2 style="width:50px;height:6px"></div></div><div id=c1e3 style="display:inline-block;width:40px;height:10px"></div></div></div>
+<div class=case id=c2 style="width:200px"><div id=c2e0 style="display:flow-root"><div id=c2e1 style="display:inline-block;margin-bottom:5px"><div id=c2e2 style="width:50px;height:6px"></div></div><div id=c2e3 style="display:inline-block;width:40px;height:10px"></div></div></div>
+<div class=case id=c3 style="width:200px"><div id=c3e0 style="display:flow-root"><div id=c3e1 style="display:inline-block;width:20px;height:30px;vertical-align:top"></div><div id=c3e2 style="display:inline-block;width:20px;height:10px"></div><div id=c3e3 style="display:inline-block;width:20px;height:50px"></div></div></div>
+<div class=case id=c4 style="width:200px"><div id=c4e0 style="display:flow-root"><div id=c4e1 style="display:inline-block;width:20px;height:30px"></div><div id=c4e2 style="display:inline-block;width:20px;height:10px;vertical-align:bottom"></div><div id=c4e3 style="display:inline-block;width:20px;height:50px;vertical-align:top"></div></div></div>
+<div class=case id=c5 style="width:200px"><div id=c5e0 style="display:flow-root"><div id=c5e1 style="display:inline-block;width:20px;height:30px"></div><div id=c5e2 style="display:inline-block;width:20px;height:10px;vertical-align:middle"></div></div></div>
+<div class=case id=c6 style="width:200px"><div id=c6e0 style="display:flow-root"><div id=c6e1 style="display:inline-block;width:20px;height:30px"></div><div id=c6e2 style="display:inline-block;width:20px;height:10px;vertical-align:-7px"></div><div id=c6e3 style="display:inline-block;width:20px;height:10px;vertical-align:12px"></div></div></div>
+<div class=case id=c7 style="width:200px"><div id=c7e0 style="display:flow-root"><div id=c7e1 style="display:inline-block;width:20px;height:30px"></div><div id=c7e2 style="display:inline-block;overflow:hidden"><div id=c7e3 style="width:20px;height:6px"></div></div></div></div>
+<div class=case id=c8 style="width:200px"><div id=c8e0 style="display:flow-root"><div id=c8e1 style="display:inline-block;padding:3px"><div id=c8e2 style="display:inline-block;width:20px;height:6px"></div></div><div id=c8e3 style="display:inline-block;width:40px;height:10px"></div></div></div>
+<div class=case id=c9 style="width:200px"><div id=c9e0 style="display:flow-root"><div id=c9e1 style="display:inline-block;margin-top:-8px"><div id=c9e2 style="display:inline-block;width:20px;height:16px"></div></div><div id=c9e3 style="display:inline-block;width:40px;height:10px"></div></div></div>
+<script>
+var LABELS = ["an empty inline-block sits on the baseline by its bottom", "so does one holding only a block", "its bottom margin edge is its baseline", "vertical-align: top", "vertical-align: bottom", "vertical-align: middle", "vertical-align by a length", "a scroll container sits by its bottom margin edge", "an inline-block takes the baseline of an inline-block in it", "a negative top margin does not lift an inline-block with a line"];
+var WANT = {"c0": {"c0e0": "0,0 200x10", "c0e1": "0,10 50x0", "c0e2": "50,0 40x10"}, "c1": {"c1e0": "0,0 200x10", "c1e1": "0,4 50x6", "c1e2": "0,4 50x6", "c1e3": "50,0 40x10"}, "c2": {"c2e0": "0,0 200x11", "c2e1": "0,0 50x6", "c2e2": "0,0 50x6", "c2e3": "50,1 40x10"}, "c3": {"c3e0": "0,0 200x50", "c3e1": "0,0 20x30", "c3e2": "20,40 20x10", "c3e3": "40,0 20x50"}, "c4": {"c4e0": "0,0 200x50", "c4e1": "0,0 20x30", "c4e2": "20,40 20x10", "c4e3": "40,0 20x50"}, "c5": {"c5e0": "0,0 200x35", "c5e1": "0,0 20x30", "c5e2": "20,25 20x10"}, "c6": {"c6e0": "0,0 200x37", "c6e1": "0,0 20x30", "c6e2": "20,27 20x10", "c6e3": "40,8 20x10"}, "c7": {"c7e0": "0,0 200x30", "c7e1": "0,0 20x30", "c7e2": "20,24 20x6", "c7e3": "20,24 20x6"}, "c8": {"c8e0": "0,0 200x13", "c8e1": "0,1 26x12", "c8e2": "3,4 20x6", "c8e3": "26,0 40x10"}, "c9": {"c9e0": "0,0 200x10", "c9e1": "0,-6 20x16", "c9e2": "0,-6 20x16", "c9e3": "20,0 40x10"}};
+function t(label, got, want) { console.log('inline-baseline-chrome: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  for (var i = 0; i < LABELS.length; i++) {
+    var c = document.getElementById('c' + i), cr = c.getBoundingClientRect(), w = WANT['c' + i], got = [], exp = [];
+    Object.keys(w).sort().forEach(function (id) {
+      var r = document.getElementById(id).getBoundingClientRect();
+      got.push(id + ' ' + Math.round(r.left - cr.left) + ',' + Math.round(r.top - cr.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+      exp.push(id + ' ' + w[id]);
+    });
+    var g = got.join('; '), e = exp.join('; '), gn = g.match(/-?[0-9]+/g), en = e.match(/-?[0-9]+/g), near = gn.length === en.length;
+    for (var k = 0; near && k < gn.length; k++) if (Math.abs(gn[k] - en[k]) > 1) near = false;
+    t(LABELS[i], near ? e : g, e);
+  }
+}, 0); });
+</script></body></html>
