@@ -1,0 +1,79 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index d68dbdb..b4ca198 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -5647,6 +5647,20 @@ void layout_item_memo_note(struct box *b, const int in[7])
+ 	b->memo_pass = layout_pass;
+ }
+ 
++/**
++ * Whether an absolutely positioned box's containing block is the padding
++ * box of this one, as CSS 2.1's 10.1 has it for a block container
++ * (VitaSurf): a flex container is one too, and had been taken at its
++ * content size, so youtube.com's player, top: 0 and bottom: 0 in a flex
++ * box whose height is all padding-bottom, was laid out 0 high.
++ */
++static inline bool layout_abs_cb_padded(const struct box *cb)
++{
++	return cb->type == BOX_BLOCK || cb->type == BOX_INLINE_BLOCK ||
++		cb->type == BOX_TABLE_CELL || cb->type == BOX_FLEX ||
++		cb->type == BOX_INLINE_FLEX;
++}
++
+ /**
+  * Layout and position an absolutely positioned box.
+  *
+@@ -5669,7 +5683,7 @@ layout_absolute(struct box *box,
+ 	int *margin = box->margin;
+ 	int *padding = box->padding;
+ 	struct box_border *border = box->border;
+-	int available_width = containing_block->width;
++	int available_width;
+ 	int space;
+ 
+ 	assert(box->type == BOX_BLOCK || box->type == BOX_TABLE ||
+@@ -5687,9 +5701,7 @@ layout_absolute(struct box *box,
+ 	box->static_y = box->y;
+ 	box->flags |= ABS_STATIC;
+ 
+-	if (containing_block->type == BOX_BLOCK ||
+-			containing_block->type == BOX_INLINE_BLOCK ||
+-			containing_block->type == BOX_TABLE_CELL) {
++	if (layout_abs_cb_padded(containing_block)) {
+ 		/* Block level container => temporarily increase containing
+ 		 * block dimensions to include padding (we restore this
+ 		 * again at the end) */
+@@ -5698,6 +5710,11 @@ layout_absolute(struct box *box,
+ 		containing_block->height += containing_block->padding[TOP] +
+ 				containing_block->padding[BOTTOM];
+ 	}
++	/* the padding box's width, of which its percentages and its
++	 * shrink-to-fit width are taken, as CSS 2.1's 10.3.7 has it
++	 * (VitaSurf): width: 50% in a box of 300px and 60px of padding was
++	 * 150px, where it is 180px */
++	available_width = containing_block->width;
+ 
+ 	layout_compute_offsets(&content->unit_len_ctx, box, containing_block,
+ 			&top, &right, &bottom, &left);
+@@ -5888,9 +5905,7 @@ layout_absolute(struct box *box,
+ 	      containing_block->width);
+ 
+ 	box->x = left + margin[LEFT] + border[LEFT].width - cx;
+-	if (containing_block->type == BOX_BLOCK ||
+-			containing_block->type == BOX_INLINE_BLOCK ||
+-			containing_block->type == BOX_TABLE_CELL) {
++	if (layout_abs_cb_padded(containing_block)) {
+ 		/* Block-level ancestor => reset container's width */
+ 		containing_block->width -= containing_block->padding[LEFT] +
+ 				containing_block->padding[RIGHT];
+@@ -6044,9 +6059,7 @@ layout_absolute(struct box *box,
+ 	      containing_block->height);
+ 
+ 	box->y = top + margin[TOP] + border[TOP].width - cy;
+-	if (containing_block->type == BOX_BLOCK ||
+-			containing_block->type == BOX_INLINE_BLOCK ||
+-			containing_block->type == BOX_TABLE_CELL) {
++	if (layout_abs_cb_padded(containing_block)) {
+ 		/* Block-level ancestor => reset container's height */
+ 		containing_block->height -= containing_block->padding[TOP] +
+ 				containing_block->padding[BOTTOM];
