@@ -1,0 +1,16 @@
+diff --git a/quickjs.c b/quickjs.c
+index fc3df4f..ff21e5c 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -34780,6 +34780,11 @@ static JSValue js_async_module_execution_fulfilled(JSContext *ctx, JSValueConst
+                 JS_FreeValue(ctx, m_obj);
+                 JS_FreeValue(ctx, error);
+             } else {
++                /* its asynchronous evaluation is over: a module that
++                   imports it later must not wait for it, which would
++                   never come (ECMA-262's [[AsyncEvaluationOrder]] set to
++                   done, VitaSurf) */
++                m->async_evaluation = false;
+                 js_set_module_evaluated(ctx, m);
+             }
+         }

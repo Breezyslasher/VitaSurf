@@ -8,9 +8,9 @@
   (set_locs_uninitialized), x === "literal" (strict_eq_atom) and
   strict_eq before a branch (if_strict_neq8). A page must not be able to
   tell. Each answer is the one the engine gave before them, eager and
-  lazy; Node gives each but the three store orders, where QuickJS
-  converts an object's key before the value is evaluated, as test262
-  expects of it. Each line must say PASS.
+  lazy, and Node's; the three store orders are the specification's since
+  a store converts its key after the value (patch 0734), where QuickJS
+  had converted an object's key first. Each line must say PASS.
 -->
 <html><head><meta charset="utf-8"><title>Fused opcodes</title></head>
 <body>
@@ -72,9 +72,9 @@ function cases() {
   return out;
 }
 var WANT = {
-"index store order, object": "string:obj,key,val|1",
-"index store order, null": "string:val,key,TypeError",
-"index store order, undefined": "string:val,key,TypeError",
+"index store order, object": "string:obj,val,key|1",
+"index store order, null": "string:val,TypeError",
+"index store order, undefined": "string:val,TypeError",
 "index store keeps the value": "string:7,7,7",
 "index store with a symbol and a number": "string:1,2,3,4,2 3 1.5",
 "index store key converted once": "string:2,2",

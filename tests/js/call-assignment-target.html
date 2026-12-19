@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- Annex B: in sloppy code a call (CallExpression Arguments) may stand
+     where =, a compound assignment, ++, -- or for-in/of want a target,
+     and throws a ReferenceError once the call is made, before the right
+     side or a valueOf runs (get_lvalue in quickjs.c, VitaSurf); QuickJS
+     refused it as a SyntaxError. Strict code, super(), new, a tagged
+     template, an optional chain, a logical assignment and a destructuring
+     target stay early SyntaxErrors, as the specification has them. Each
+     sloppy answer is Node's; Node also takes the strict and super() forms,
+     where test262 holds to the specification's early error. Each line
+     must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function t(n, g, w) { console.log('call-assignment-target: ' + (g === w ? 'PASS ' : 'FAIL ') + n + (g === w ? '' : ': ' + g + ' want ' + w)); }
+var log = [];
+function f() { log.push('f'); return { valueOf: function () { log.push('valueOf'); return 1; } }; }
+function g() { log.push('g'); return 1; }
+var o = { m: function () { log.push('m'); return 1; } };
+function B() {}
+function run(src) {
+  log = [];
+  var fn;
+  try { fn = Function(src); } catch (e) { return 'early ' + e.name; }
+  var r;
+  try { fn(); r = 'ran'; } catch (e) { r = 'threw ' + e.name; }
+  return r + ' [' + log.join(',') + ']';
+}
+var cases = [
+  ['f() = g()', 'threw ReferenceError [f]'],
+  ['f() += g()', 'threw ReferenceError [f]'],
+  ['f() **= g()', 'threw ReferenceError [f]'],
+  ['f() >>>= g()', 'threw ReferenceError [f]'],
+  ['f()++', 'threw ReferenceError [f]'],
+  ['f()--', 'threw ReferenceError [f]'],
+  ['++f()', 'threw ReferenceError [f]'],
+  ['--f()', 'threw ReferenceError [f]'],
+  ['o.m() = g()', 'threw ReferenceError [m]'],
+  ['o["m"]() = g()', 'threw ReferenceError [m]'],
+  ['(f()) = g()', 'threw ReferenceError [f]'],
+  ['f(...[1]) = g()', 'threw ReferenceError [f]'],
+  ['for (f() in {a: 1}) g();', 'threw ReferenceError [f]'],
+  ['for (f() of [1]) g();', 'threw ReferenceError [f]'],
+  ['for (f() in {}) g();', 'ran []'],
+  ['g(); 1 ? f() = g() : 0', 'threw ReferenceError [g,f]'],
+  ['var r = (f() = g(), 5)', 'threw ReferenceError [f]'],
+  ['f`x` = g()', 'early SyntaxError'],
+  ['new f() = g()', 'early SyntaxError'],
+  ['o?.m() = g()', 'early SyntaxError'],
+  ['f() &&= g()', 'early SyntaxError'],
+  ['f() ??= g()', 'early SyntaxError'],
+  ['[f()] = [g()]', 'early SyntaxError'],
+  ['({a: f()} = {a: g()})', 'early SyntaxError'],
+  ['import("x") = g()', 'early SyntaxError'],
+  ['async () => { await f() = g(); }', 'early SyntaxError'],
+  ['"use strict"; f() = g()', 'early SyntaxError'],
+  ['(function () { "use strict"; f()++; })()', 'early SyntaxError'],
+  ['class A extends B { constructor() { super() = g(); } } new A()', 'early SyntaxError']
+];
+var strictish = /use strict|super\(\)/;
+for (var i = 0; i < cases.length; i++) {
+  if (strictish.test(cases[i][0]) && navigator.userAgent.indexOf('Chrome') >= 0) continue;
+  t(cases[i][0], run(cases[i][0]), cases[i][1]);
+}
+console.log('call-assignment-target: done');
+</script></body></html>

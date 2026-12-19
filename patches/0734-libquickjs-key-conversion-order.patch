@@ -1,0 +1,93 @@
+diff --git a/quickjs.c b/quickjs.c
+index b5dabe7..833dceb 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -11694,6 +11694,16 @@ static int JS_SetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+         JSAtom atom;
+         int ret;
+     slow_path:
++        /* PutValue makes the base an object before it converts the key
++           (VitaSurf): null[k] = v never calls k's toString */
++        if (unlikely(JS_VALUE_GET_TAG(prop) == JS_TAG_OBJECT &&
++                     (JS_IsNull(this_obj) || JS_IsUndefined(this_obj)))) {
++            JS_FreeValue(ctx, prop);
++            JS_FreeValue(ctx, val);
++            JS_ThrowTypeError(ctx, "cannot set property of %s",
++                              JS_IsNull(this_obj) ? "null" : "undefined");
++            return -1;
++        }
+         atom = JS_ValueToAtom(ctx, prop);
+         JS_FreeValue(ctx, prop);
+         if (unlikely(atom == JS_ATOM_NULL)) {
+@@ -28136,6 +28146,10 @@ static __exception int js_parse_object_literal(JSParseState *s)
+                 s->literal_cover = true;
+             if (js_parse_expect(s, ':'))
+                 goto fail;
++            /* a computed name is a property key before the value is
++               evaluated (VitaSurf) */
++            if (name == JS_ATOM_NULL)
++                emit_op(s, OP_to_propkey);
+             if (js_parse_assign_expr(s))
+                 goto fail;
+             if (name == JS_ATOM_NULL) {
+@@ -29223,12 +29237,9 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
+                 opcode = OP_get_ref_value;
+             }
+             break;
+-        case OP_get_array_el:
+-            emit_op(s, OP_to_propkey2);
+-            break;
+-        case OP_get_super_value:
+-            emit_op(s, OP_to_propkey);
+-            break;
++        /* a reference only stored to keeps its key as it is: PutValue
++           converts it, after the value and after the base is found to
++           be an object (VitaSurf) */
+         }
+     }
+ 
+@@ -31545,40 +31556,15 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
+         if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, (op != '='), op) < 0)
+             return -1;
+ 
+-        // comply with rather obtuse evaluation order of computed properties:
+-        // obj[key]=val evaluates val->obj->key when obj is null/undefined
+-        // but key->obj->val when an object
+-        // FIXME(bnoordhuis) less stack shuffling; don't to_propkey twice in
+-        // happy path; replace `dup is_undefined_or_null if_true` with new
+-        // opcode if_undefined_or_null? replace `swap dup` with over?
+-        if (op == '=' && opcode == OP_get_array_el) {
+-            int label_next = -1;
+-            JSFunctionDef *fd = s->cur_func;
+-            assert(OP_to_propkey2 == fd->byte_code.buf[fd->last_opcode_pos]);
+-            fd->byte_code.size = fd->last_opcode_pos;
+-            fd->last_opcode_pos = -1;
+-            emit_op(s, OP_swap); // obj key -> key obj
+-            emit_op(s, OP_dup);
+-            emit_op(s, OP_is_undefined_or_null);
+-            label_next = emit_goto(s, OP_if_true, -1);
+-            emit_op(s, OP_swap);
+-            emit_op(s, OP_to_propkey);
+-            emit_op(s, OP_swap);
+-            emit_label(s, label_next);
+-            emit_op(s, OP_swap);
+-        }
+-
++        /* obj[key] = val and super[key] = val: the key is converted by
++           PutValue, after val (ECMA-262's
++           EvaluatePropertyAccessWithExpressionKey no longer converts
++           it), and get_lvalue leaves it as it is (VitaSurf) */
+         if (js_parse_assign_expr2(s, parse_flags)) {
+             JS_FreeAtom(s->ctx, name);
+             return -1;
+         }
+ 
+-        if (op == '=' && opcode == OP_get_array_el) {
+-            emit_op(s, OP_swap); // obj key val -> obj val key
+-            emit_op(s, OP_to_propkey);
+-            emit_op(s, OP_swap);
+-        }
+-
+         if (op == '=') {
+             if ((opcode == OP_get_ref_value || opcode == OP_scope_get_var) && name == name0) {
+                 set_object_name(s, name);

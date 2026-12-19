@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<!-- Two parser rules (VitaSurf). An object or array literal followed by =
+     is a destructuring pattern only as the whole left side of an
+     assignment, never an operand: x + {} = 0, !{} = 0 and #f in {} = 0 are
+     early SyntaxErrors (patch 0733), where QuickJS took the literal as a
+     pattern wherever = followed it. And in a class, get or set ending a
+     line before a '*' is a field named get or set, the line ended by ASI,
+     as an accessor is never a generator (patch 0732). Each answer is
+     Node's; each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function t(n, g, w) { console.log('assignment-targets: ' + (g === w ? 'PASS ' : 'FAIL ') + JSON.stringify(n) + (g === w ? '' : ': ' + g + ' want ' + w)); }
+function compiles(src) { try { Function(src); return 'compiles'; } catch (e) { return e.name; } }
+function result(src) { try { return String(Function(src)()); } catch (e) { return e.name; } }
+var PATTERNS = [
+[
+"class C { #f; m() { #f in {} = 0; } }",
+"SyntaxError"
+],
+[
+"class C { #f; m() { #f in [] = 0; } }",
+"SyntaxError"
+],
+[
+"class C { #f; m(x) { #f in x = 0; } }",
+"SyntaxError"
+],
+[
+"x in {} = 0",
+"SyntaxError"
+],
+[
+"x + {} = 0",
+"SyntaxError"
+],
+[
+"x + [] = 0",
+"SyntaxError"
+],
+[
+"x * [a] = 0",
+"SyntaxError"
+],
+[
+"x, {} = 0",
+"compiles"
+],
+[
+"x = {} = 0",
+"compiles"
+],
+[
+"!{} = 0",
+"SyntaxError"
+],
+[
+"typeof [] = 0",
+"SyntaxError"
+],
+[
+"x ? {} = 0 : 1",
+"compiles"
+],
+[
+"x || {} = 0",
+"SyntaxError"
+],
+[
+"x ?? [a] = 0",
+"SyntaxError"
+],
+[
+"new {} = 0",
+"SyntaxError"
+],
+[
+"void {a} = {}",
+"SyntaxError"
+],
+[
+"x => {} = 0",
+"SyntaxError"
+],
+[
+"[{} = 0]",
+"compiles"
+],
+[
+"({a: {} = 0})",
+"compiles"
+],
+[
+"f({} = 0)",
+"compiles"
+],
+[
+"x += {} = 0",
+"compiles"
+],
+[
+"await {} = 0",
+"SyntaxError"
+]
+];
+PATTERNS.forEach(function (c) { t(c[0], compiles(c[0]), c[1]); });
+var FIELDS = [
+[
+"class A { get\n*a() {} } return Object.getOwnPropertyNames(new A()) + \"|\" + Object.getOwnPropertyNames(A.prototype)",
+"get|constructor,a"
+],
+[
+"class A { set\n*a() {} } return Object.getOwnPropertyNames(new A()) + \"|\" + Object.getOwnPropertyNames(A.prototype)",
+"set|constructor,a"
+],
+[
+"class A { static get\n*a() {} } return Object.getOwnPropertyNames(A).sort() + \"|\" + Object.getOwnPropertyNames(A.prototype)",
+"get,length,name,prototype|constructor,a"
+],
+[
+"class A { get *a() {} } return 1",
+"SyntaxError"
+],
+[
+"class A { get\na() { return 5 } } return new A().a",
+"5"
+],
+[
+"class A { get\n[1]() { return 5 } } return new A()[1]",
+"5"
+],
+[
+"var o = { get\n*a() {} }; return 1",
+"SyntaxError"
+],
+[
+"class A { async\n*a() {} } return Object.getOwnPropertyNames(new A()) + \"|\" + Object.getOwnPropertyNames(A.prototype)",
+"async|constructor,a"
+],
+[
+"class A { get\n= 3\n*a(){} } return new A().get",
+"SyntaxError"
+]
+];
+FIELDS.forEach(function (c) { t(c[0], result(c[0]), c[1]); });
+console.log('assignment-targets: done');
+</script></body></html>
