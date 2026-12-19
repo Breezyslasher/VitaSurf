@@ -118,7 +118,10 @@ struct target {
 };
 
 /** What the open IME dialog is for. */
-enum ime_target { IME_NONE, IME_URL, IME_FIELD };
+enum ime_target { IME_NONE, IME_URL, IME_FIELD, IME_GADGET };
+
+/* the control a dialog of ours gives a value to: a colour input */
+static void *ime_gadget_node;
 
 static struct gui_window *the_gw;
 static bool pointer_mode;
@@ -682,14 +685,38 @@ static void move_focus(enum direction dir)
 	refresh_overlay();
 }
 
+/** The form control that has the focus, or NULL (VitaSurf). */
+static struct form_control *focused_gadget(void)
+{
+	struct hlcache_handle *h = NULL;
+	int i;
+
+	if (!focus.valid || !gather_targets(&h) || h != focus.content) {
+		return NULL;
+	}
+	for (i = 0; i < ntargets; i++) {
+		if (targets[i].key == focus.key && targets[i].gadget != NULL) {
+			return targets[i].gadget;
+		}
+	}
+	return NULL;
+}
+
 /** Click the focused element: hover the pointer over it, then click. */
 static void activate_focus(void)
 {
 	int sx, sy, vw, vh;
 	int cx, cy;
 	float scale;
+	struct form_control *g;
 
 	if (!focus.valid) {
+		return;
+	}
+	/* a slider is moved by left and right, and a click in its middle
+	 * would only put it there */
+	g = focused_gadget();
+	if (g != NULL && g->type == GADGET_RANGE) {
 		return;
 	}
 	viewport(&sx, &sy, &vw, &vh);
@@ -973,6 +1000,108 @@ static void type_into_field(const char *text)
 	}
 }
 
+/* An attribute of a control's element, lower-cased into buf, or "". */
+static const char *gadget_attr(struct form_control *g, const char *name,
+			       char *buf, size_t size)
+{
+	dom_string *n = NULL, *v = NULL;
+	size_t i, len;
+	void *node = form_control_vita_node(g);
+
+	buf[0] = '\0';
+	if (node == NULL || dom_string_create((const uint8_t *)name,
+				strlen(name), &n) != DOM_NO_ERR) {
+		return buf;
+	}
+	if (dom_element_get_attribute(node, n, &v) == DOM_NO_ERR &&
+	    v != NULL) {
+		len = dom_string_byte_length(v);
+		if (len < size) {
+			for (i = 0; i < len; i++) {
+				buf[i] = (char)tolower(
+					(unsigned char)dom_string_data(v)[i]);
+			}
+			buf[len] = '\0';
+		}
+		dom_string_unref(v);
+	}
+	dom_string_unref(n);
+	return buf;
+}
+
+/*
+ * The keyboard a field asks for (VitaSurf): its inputmode, else its
+ * type, as a phone browser chooses its keyboard; and for a date or time
+ * the form its text takes, in the dialog's title.
+ */
+static enum vita_ime_kind field_kind(struct form_control *g,
+				     const char **title)
+{
+	char mode[16], type[24];
+
+	gadget_attr(g, "inputmode", mode, sizeof(mode));
+	gadget_attr(g, "type", type, sizeof(type));
+	if (strcmp(type, "date") == 0) {
+		*title = "Date (yyyy-mm-dd)";
+	} else if (strcmp(type, "time") == 0) {
+		*title = "Time (hh:mm)";
+	} else if (strcmp(type, "month") == 0) {
+		*title = "Month (yyyy-mm)";
+	} else if (strcmp(type, "week") == 0) {
+		*title = "Week (yyyy-Www)";
+	} else if (strcmp(type, "datetime-local") == 0) {
+		*title = "Date and time (yyyy-mm-ddThh:mm)";
+	} else if (strcmp(type, "number") == 0) {
+		*title = "Enter a number";
+	}
+	if (strcmp(mode, "numeric") == 0) return VITA_IME_DIGITS;
+	if (strcmp(mode, "decimal") == 0 || strcmp(mode, "tel") == 0)
+		return VITA_IME_NUMBER;
+	if (strcmp(mode, "email") == 0) return VITA_IME_MAIL;
+	if (strcmp(mode, "url") == 0) return VITA_IME_URL;
+	if (strcmp(mode, "text") == 0 || strcmp(mode, "search") == 0)
+		return VITA_IME_TEXT;
+	if (strcmp(type, "number") == 0 || strcmp(type, "tel") == 0)
+		return VITA_IME_NUMBER;
+	if (strcmp(type, "email") == 0) return VITA_IME_MAIL;
+	if (strcmp(type, "url") == 0) return VITA_IME_URL;
+	if (strcmp(type, "date") == 0 || strcmp(type, "time") == 0 ||
+	    strcmp(type, "month") == 0 || strcmp(type, "week") == 0 ||
+	    strcmp(type, "datetime-local") == 0)
+		return VITA_IME_LATIN;
+	return VITA_IME_TEXT;
+}
+
+/*
+ * A control asked for a value (VitaSurf): a colour input, given any CSS
+ * colour through the keyboard, as no colour picker is drawn.
+ */
+void vita_input_gadget_open(struct gui_window *gw, struct form_control *g)
+{
+	void *node = form_control_vita_node(g);
+	char initial[64] = "";
+
+	if (gw != the_gw || node == NULL || g->type != GADGET_COLOR ||
+	    vita_ime_running()) {
+		return;
+	}
+	if (g->value != NULL && strlen(g->value) < sizeof(initial)) {
+		strcpy(initial, g->value);
+	}
+	if (ime_gadget_node != NULL) {
+		dom_node_unref(ime_gadget_node);
+	}
+	ime_gadget_node = dom_node_ref(node);
+	if (vita_ime_start_kind("Colour (#rrggbb or a CSS colour)", initial,
+				false, VITA_IME_LATIN) == 0) {
+		ime_for = IME_GADGET;
+	} else {
+		dom_node_unref(ime_gadget_node);
+		ime_gadget_node = NULL;
+		vita_log("input: IME unavailable for the colour");
+	}
+}
+
 /** Find the form control whose box contains a content point. */
 static struct form_control *gadget_at(int x, int y)
 {
@@ -1001,6 +1130,7 @@ void vita_input_caret(struct gui_window *gw, int x, int y, int height)
 	const char *initial = "";
 	const char *title = "Enter text";
 	float scale;
+	enum vita_ime_kind kind;
 
 	(void)height;
 	if (gw != the_gw || vita_ime_running()) {
@@ -1026,6 +1156,7 @@ void vita_input_caret(struct gui_window *gw, int x, int y, int height)
 	scale = page_scale();
 	gadget = gadget_at((int)(x / scale), (int)(y / scale));
 	ime_field_multiline = false;
+	kind = gadget != NULL ? field_kind(gadget, &title) : VITA_IME_TEXT;
 	if (gadget != NULL) {
 		switch (gadget->type) {
 		case GADGET_TEXTAREA:
@@ -1044,7 +1175,8 @@ void vita_input_caret(struct gui_window *gw, int x, int y, int height)
 
 	/* the tap and its caret land in the same poll; consume the tap */
 	last_activation_us = 0;
-	if (vita_ime_start(title, initial, ime_field_multiline) == 0) {
+	if (vita_ime_start_kind(title, initial, ime_field_multiline,
+				kind) == 0) {
 		ime_for = IME_FIELD;
 	} else {
 		vita_log("input: IME unavailable for the form field");
@@ -3130,6 +3262,13 @@ static void tick(void *p)
 	case VITA_IME_DONE:
 		if (ime_for == IME_FIELD) {
 			type_into_field(text);
+		} else if (ime_for == IME_GADGET) {
+			if (ime_gadget_node != NULL &&
+			    !html_gadget_give_text(
+				    browser_window_get_content(the_gw->bw),
+				    ime_gadget_node, text)) {
+				vita_log("input: the colour was not taken");
+			}
 		} else {
 			navigate_text(text);
 		}
@@ -3140,6 +3279,10 @@ static void tick(void *p)
 		break;
 	default:
 		break;
+	}
+	if (ime_for != IME_GADGET && ime_gadget_node != NULL) {
+		dom_node_unref(ime_gadget_node);
+		ime_gadget_node = NULL;
 	}
 
 	/* a new page invalidates the focus */
@@ -3200,6 +3343,18 @@ bool vita_input_key(struct gui_window *gw, const nsfb_event_t *event)
 
 			fbtk_warp_pointer(fbtk, dx, dy, true);
 			return true;
+		}
+		/* a focused slider takes left and right, as arrow keys
+		   step it in a browser */
+		if (key == VITA_KEY_LEFT || key == VITA_KEY_RIGHT) {
+			struct form_control *g = focused_gadget();
+
+			if (g != NULL && g->type == GADGET_RANGE &&
+			    html_gadget_step(focus.content,
+					     form_control_vita_node(g),
+					     key == VITA_KEY_LEFT ? -1 : 1)) {
+				return true;
+			}
 		}
 		/* a text field with the caret takes left and right first */
 		if ((key == VITA_KEY_LEFT || key == VITA_KEY_RIGHT) &&
