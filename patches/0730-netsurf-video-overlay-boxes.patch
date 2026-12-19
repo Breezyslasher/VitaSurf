@@ -1,0 +1,380 @@
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 4b36a09..8d52aad 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -1637,8 +1637,12 @@ extern const void *vitasurf_redraw_box_now;
+ /* the box that plotted the most over each watched picture, for the log */
+ static const void *fb_watch_box[FB_WATCH_MAX];
+ static int fb_watch_area[FB_WATCH_MAX];
+-/* the bounding box of everything plotted over each watched picture */
+-static nsfb_bbox_t fb_watch_u[FB_WATCH_MAX];
++/* what was plotted over each watched picture, as up to FB_WATCH_RECTS
++ * boxes, those that meet merged, so that an icon at the top and a bar at
++ * the foot are two small areas rather than the picture between them */
++#define FB_WATCH_RECTS 4
++static nsfb_bbox_t fb_watch_u[FB_WATCH_MAX][FB_WATCH_RECTS];
++static int fb_watch_un[FB_WATCH_MAX];
+ 
+ /* exported interface documented in framebuffer/framebuffer.h */
+ void framebuffer_video_suppress(bool off)
+@@ -1685,13 +1689,64 @@ const void *framebuffer_video_watch_box(int i, int *area)
+ }
+ 
+ /* exported interface documented in framebuffer/framebuffer.h */
+-bool framebuffer_video_watch_union(int i, nsfb_bbox_t *u)
++int framebuffer_video_watch_rects(int i, nsfb_bbox_t *u, int max)
+ {
++	int k;
++
+ 	if (i < 0 || i >= fb_watch_n || (fb_watch_hit & (1u << i)) == 0) {
+-		return false;
++		return 0;
+ 	}
+-	*u = fb_watch_u[i];
+-	return true;
++	for (k = 0; k < fb_watch_un[i] && k < max; k++) {
++		u[k] = fb_watch_u[i][k];
++	}
++	return k;
++}
++
++/* box r added to watch i's boxes: merged with any it meets, and with
++ * what that merge then meets, else kept apart while there is room, else
++ * merged with the one it grows least and that result added again */
++static void fb_watch_add_rect(int i, nsfb_bbox_t r)
++{
++	nsfb_bbox_t *u = fb_watch_u[i];
++	int n = fb_watch_un[i], k, best;
++	long grow, g;
++
++	for (;;) {
++		for (k = 0; k < n; k++) {
++			if (r.x0 <= u[k].x1 && u[k].x0 <= r.x1 &&
++			    r.y0 <= u[k].y1 && u[k].y0 <= r.y1)
++				break;
++		}
++		if (k == n) {
++			if (n < FB_WATCH_RECTS)
++				break;
++			/* full: the box it grows least takes it */
++			best = 0;
++			grow = 0;
++			for (k = 0; k < n; k++) {
++				int x0 = u[k].x0 < r.x0 ? u[k].x0 : r.x0;
++				int y0 = u[k].y0 < r.y0 ? u[k].y0 : r.y0;
++				int x1 = u[k].x1 > r.x1 ? u[k].x1 : r.x1;
++				int y1 = u[k].y1 > r.y1 ? u[k].y1 : r.y1;
++
++				g = (long)(x1 - x0) * (y1 - y0) -
++					(long)(u[k].x1 - u[k].x0) *
++					(u[k].y1 - u[k].y0);
++				if (k == 0 || g < grow) {
++					best = k;
++					grow = g;
++				}
++			}
++			k = best;
++		}
++		if (u[k].x0 < r.x0) r.x0 = u[k].x0;
++		if (u[k].y0 < r.y0) r.y0 = u[k].y0;
++		if (u[k].x1 > r.x1) r.x1 = u[k].x1;
++		if (u[k].y1 > r.y1) r.y1 = u[k].y1;
++		u[k] = u[--n];
++	}
++	u[n++] = r;
++	fb_watch_un[i] = n;
+ }
+ 
+ /* something plotted within x0, y0 to x1, y1, as the clip cuts it */
+@@ -1720,20 +1775,12 @@ static void fb_watch_note(int x0, int y0, int x1, int y1)
+ 			int iy1 = y1 < fb_watch[i].y1 ? y1 : fb_watch[i].y1;
+ 			int a = (ix1 - ix0) * (iy1 - iy0);
+ 
+-			if ((fb_watch_hit & (1u << i)) == 0) {
+-				fb_watch_u[i].x0 = ix0;
+-				fb_watch_u[i].y0 = iy0;
+-				fb_watch_u[i].x1 = ix1;
+-				fb_watch_u[i].y1 = iy1;
+-			} else {
+-				if (ix0 < fb_watch_u[i].x0)
+-					fb_watch_u[i].x0 = ix0;
+-				if (iy0 < fb_watch_u[i].y0)
+-					fb_watch_u[i].y0 = iy0;
+-				if (ix1 > fb_watch_u[i].x1)
+-					fb_watch_u[i].x1 = ix1;
+-				if (iy1 > fb_watch_u[i].y1)
+-					fb_watch_u[i].y1 = iy1;
++			{
++				nsfb_bbox_t r = { ix0, iy0, ix1, iy1 };
++
++				if ((fb_watch_hit & (1u << i)) == 0)
++					fb_watch_un[i] = 0;
++				fb_watch_add_rect(i, r);
+ 			}
+ 			fb_watch_hit |= 1u << i;
+ 			if (a > fb_watch_area[i]) {
+@@ -1836,11 +1883,70 @@ static nserror timed_polygon(const struct redraw_context *ctx,
+ 	FBP_TIMED(FBP_PATH, framebuffer_plot_polygon(ctx, style, p, n));
+ }
+ 
++/* a path's bounds through its transform, its control points included,
++ * which hold its curves (VitaSurf); false for one it cannot read */
++static bool fb_path_bounds(const float *p, unsigned int n,
++		const float t[6], int *bx0, int *by0, int *bx1, int *by1)
++{
++	unsigned int i = 0, k, pts;
++	float x0 = 1e9f, y0 = 1e9f, x1 = -1e9f, y1 = -1e9f;
++
++	while (i < n) {
++		switch ((int)p[i]) {
++		case PLOTTER_PATH_MOVE:
++		case PLOTTER_PATH_LINE:
++			pts = 1;
++			break;
++		case PLOTTER_PATH_BEZIER:
++			pts = 3;
++			break;
++		case PLOTTER_PATH_CLOSE:
++			pts = 0;
++			break;
++		default:
++			return false;
++		}
++		if (i + 2 * pts >= n && pts > 0)
++			return false;
++		for (k = 0; k < pts; k++) {
++			float px = p[i + 1 + 2 * k], py = p[i + 2 + 2 * k];
++			float x = t[0] * px + t[2] * py + t[4];
++			float y = t[1] * px + t[3] * py + t[5];
++
++			if (x < x0) x0 = x;
++			if (x > x1) x1 = x;
++			if (y < y0) y0 = y;
++			if (y > y1) y1 = y;
++		}
++		i += 1 + 2 * pts;
++	}
++	if (x1 < x0 || x0 < -1e8f || x1 > 1e8f || y0 < -1e8f || y1 > 1e8f)
++		return false;
++	*bx0 = (int)x0 - 1;
++	*by0 = (int)y0 - 1;
++	*bx1 = (int)x1 + 2;
++	*by1 = (int)y1 + 2;
++	return true;
++}
++
+ static nserror timed_path(const struct redraw_context *ctx,
+ 			  const plot_style_t *pstyle, const float *p,
+ 			  unsigned int n, const float transform[6])
+ {
+-	FBP_GATE(-0x3fffffff, -0x3fffffff, 0x3fffffff, 0x3fffffff);
++	{
++		/* where it can be drawn, and its stroke's reach beyond: an
++		 * icon over a video had counted as covering the picture */
++		int x0, y0, x1, y1, w = pstyle != NULL &&
++			pstyle->stroke_type != PLOT_OP_TYPE_NONE ?
++			plot_style_fixed_to_int(pstyle->stroke_width) + 2 : 0;
++
++		if (fb_path_bounds(p, n, transform, &x0, &y0, &x1, &y1)) {
++			FBP_GATE(x0 - w, y0 - w, x1 + w, y1 + w);
++		} else {
++			FBP_GATE(-0x3fffffff, -0x3fffffff, 0x3fffffff,
++				 0x3fffffff);
++		}
++	}
+ 	FBP_TIMED(FBP_PATH, framebuffer_plot_path(ctx, pstyle, p, n,
+ 						  transform));
+ }
+@@ -1877,11 +1983,20 @@ static nserror timed_text(const struct redraw_context *ctx,
+ 			  const char *text, size_t length)
+ {
+ 	{
+-		/* the line the text sits on, to the clip's right */
++		/* the line the text sits on, as far as the text reaches, a
++		 * font size spare for an overhang; to the clip's right only
++		 * where it cannot be measured */
+ 		int sz = fstyle != NULL ? plot_style_fixed_to_int(
+ 				fstyle->size) * 2 + 4 : 64;
++		int w = 0;
+ 
+-		FBP_GATE(x - 2, y - sz, 0x3fffffff, y + sz / 2);
++		if (!fb_plot_off && fstyle != NULL && fb_watch_n > 0 &&
++		    fb_font_width(fstyle, text, length, &w) == NSERROR_OK &&
++		    w >= 0) {
++			FBP_GATE(x - 2, y - sz, x + w + sz / 2, y + sz / 2);
++		} else {
++			FBP_GATE(x - 2, y - sz, 0x3fffffff, y + sz / 2);
++		}
+ 	}
+ 	FBP_TIMED(FBP_TEXT, framebuffer_plot_text(ctx, fstyle, x, y, text,
+ 						  length));
+diff --git a/frontends/framebuffer/framebuffer.h b/frontends/framebuffer/framebuffer.h
+index 9a9d622..dbe96fc 100644
+--- a/frontends/framebuffer/framebuffer.h
++++ b/frontends/framebuffer/framebuffer.h
+@@ -70,9 +70,9 @@ unsigned int framebuffer_video_watch_hits(void);
+ /** The box that plotted the largest area over watched picture i, and
+  * that area, since the reset (VitaSurf). */
+ const void *framebuffer_video_watch_box(int i, int *area);
+-/* the bounding box of what was plotted over watched picture i, false if
+- * nothing was (VitaSurf) */
+-bool framebuffer_video_watch_union(int i, nsfb_bbox_t *u);
++/* what was plotted over watched picture i, as up to max boxes put in u,
++ * those that meet merged; 0 if nothing was (VitaSurf) */
++int framebuffer_video_watch_rects(int i, nsfb_bbox_t *u, int max);
+ 
+ /** The plot calls' time so far, in microseconds, without taking it
+  * (VitaSurf). */
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 510711b..14bd262 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -919,7 +919,8 @@ void vitasurf_video_reached(int id)
+ static uint32_t fbv_recip[256];
+ 
+ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+-		int oy, const nsfb_bbox_t *area)
++		int oy, const nsfb_bbox_t *area, uint32_t *into,
++		const nsfb_bbox_t *into_area)
+ {
+ 	int w = area->x1 - area->x0, h = area->y1 - area->y0, k, x, y;
+ 	struct redraw_context ctx = {
+@@ -970,16 +971,24 @@ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 		framebuffer_set_surface(prev);
+ 		nsfb_get_buffer(surf[k], &src[k], &stride[k]);
+ 	}
+-	if (ok) {
++	if (ok && into == NULL) {
+ 		out = malloc((size_t)w * (size_t)h * 4);
++	} else if (ok) {
++		/* written where the area sits in the caller's buffer */
++		out = into + (size_t)(area->y0 - into_area->y0) *
++			(size_t)(into_area->x1 - into_area->x0) +
++			(area->x0 - into_area->x0);
+ 	}
+ 	if (out != NULL) {
++		int ostride = into == NULL ? w :
++			into_area->x1 - into_area->x0;
++
+ 		for (y = 0; y < h; y++) {
+ 			const uint32_t *pb = (const uint32_t *)(void *)
+ 				(src[0] + (size_t)y * (size_t)stride[0]);
+ 			const uint32_t *pw = (const uint32_t *)(void *)
+ 				(src[1] + (size_t)y * (size_t)stride[1]);
+-			uint32_t *o = out + (size_t)y * (size_t)w;
++			uint32_t *o = out + (size_t)y * (size_t)ostride;
+ 
+ 			for (x = 0; x < w; x++) {
+ 				uint32_t b = pb[x], wh = pw[x], v = 0;
+@@ -1018,8 +1027,10 @@ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 				o[x] = v | ((uint32_t)a << 24);
+ 			}
+ 		}
+-		vita_surface_video_overlay(id, area, out, w);
+-		free(out);
++		if (into == NULL) {
++			vita_surface_video_overlay(id, area, out, w);
++			free(out);
++		}
+ 	}
+ 	for (k = 0; k < 2; k++) {
+ 		if (surf[k] != NULL) {
+@@ -1073,55 +1084,56 @@ static void fbv_overlays(struct browser_window *bw, int ox, int oy)
+ 		}
+ 		/*
+ 		 * Only what was plotted over the picture is painted again,
+-		 * and the overlay is cleared around it (VitaSurf): the whole
+-		 * picture had been painted twice for a strip across its
+-		 * foot, youtube.com's playlist bar, some 78 ms a redraw of
+-		 * a 704x396 video on the Vita. Each plotter notes a box
+-		 * that holds all it draws, cut by its clip.
++		 * up to four separate boxes of it, into one buffer of the
++		 * area that is then given to the surface whole, cleared
++		 * between them (VitaSurf): the whole picture had been
++		 * painted twice for a strip across its foot, youtube.com's
++		 * playlist bar, and an icon or a line of text had counted
++		 * as reaching across it, some 130 to 290 ms a second of
++		 * redraws over a 704x396 video in build 1015's log.
+ 		 */
+-		nsfb_bbox_t u;
+-
+-		if (fbv_placed[i].watch >= 0 &&
+-		    framebuffer_video_watch_union(fbv_placed[i].watch, &u)) {
+-			nsfb_bbox_t s;
+-
+-			if (u.x0 < a.x0) u.x0 = a.x0;
+-			if (u.y0 < a.y0) u.y0 = a.y0;
+-			if (u.x1 > a.x1) u.x1 = a.x1;
+-			if (u.y1 > a.y1) u.y1 = a.y1;
+-			if (u.x1 <= u.x0 || u.y1 <= u.y0) {
++		{
++			nsfb_bbox_t u[4];
++			int nu = fbv_placed[i].watch >= 0 ?
++				framebuffer_video_watch_rects(
++					fbv_placed[i].watch, u, 4) : 0;
++			int k, kept = 0;
++			long cover = 0, whole = (long)(a.x1 - a.x0) *
++				(a.y1 - a.y0);
++			uint32_t *buf;
++
++			for (k = 0; k < nu; k++) {
++				if (u[k].x0 < a.x0) u[k].x0 = a.x0;
++				if (u[k].y0 < a.y0) u[k].y0 = a.y0;
++				if (u[k].x1 > a.x1) u[k].x1 = a.x1;
++				if (u[k].y1 > a.y1) u[k].y1 = a.y1;
++				if (u[k].x1 > u[k].x0 && u[k].y1 > u[k].y0) {
++					u[kept++] = u[k];
++					cover += (long)(u[k].x1 - u[k].x0) *
++						(u[k].y1 - u[k].y0);
++				}
++			}
++			if (nu > 0 && kept == 0) {
+ 				vita_surface_video_overlay(fbv_placed[i].id,
+ 							   &a, NULL, 0);
+ 				continue;
+ 			}
+-			fbv_overlay_pass(bw, fbv_placed[i].id, ox, oy, &u);
+-			/* what is left of the area: above, below, then
+-			 * either side of what was painted */
+-			s = a;
+-			s.y1 = u.y0;
+-			if (s.y1 > s.y0)
++			if (kept > 0 && cover * 10 < whole * 9 &&
++			    (buf = calloc((size_t)(a.x1 - a.x0) *
++					  (size_t)(a.y1 - a.y0), 4)) != NULL) {
++				for (k = 0; k < kept; k++)
++					fbv_overlay_pass(bw, fbv_placed[i].id,
++							 ox, oy, &u[k], buf,
++							 &a);
+ 				vita_surface_video_overlay(fbv_placed[i].id,
+-							   &s, NULL, 0);
+-			s = a;
+-			s.y0 = u.y1;
+-			if (s.y1 > s.y0)
+-				vita_surface_video_overlay(fbv_placed[i].id,
+-							   &s, NULL, 0);
+-			s.y0 = u.y0;
+-			s.y1 = u.y1;
+-			s.x0 = a.x0;
+-			s.x1 = u.x0;
+-			if (s.x1 > s.x0)
+-				vita_surface_video_overlay(fbv_placed[i].id,
+-							   &s, NULL, 0);
+-			s.x0 = u.x1;
+-			s.x1 = a.x1;
+-			if (s.x1 > s.x0)
+-				vita_surface_video_overlay(fbv_placed[i].id,
+-							   &s, NULL, 0);
+-			continue;
++							   &a, buf,
++							   a.x1 - a.x0);
++				free(buf);
++				continue;
++			}
+ 		}
+-		fbv_overlay_pass(bw, fbv_placed[i].id, ox, oy, &a);
++		fbv_overlay_pass(bw, fbv_placed[i].id, ox, oy, &a, NULL,
++				 NULL);
+ 	}
+ 	fbv_n = 0;
+ 	framebuffer_video_watch_reset();
