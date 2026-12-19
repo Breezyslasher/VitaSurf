@@ -1225,6 +1225,8 @@ static void prof_tail(const char *what)
 /* getElementById, for the page report */
 static unsigned int id_calls, id_hits, id_exact, id_builds, id_build_ms;
 static unsigned int id_misses_kept;
+/* the realm whose editing host last asked for text (VitaSurf) */
+static jsthread *edit_thread;
 /* every live thread, newest first; see vita_js_scrolled */
 static struct jsthread *all_threads;
 /* image sources scripts set, for the scroll log line */
@@ -14071,6 +14073,12 @@ static JSValue win_vita_user_active(JSContext *ctx, JSValueConst this_val,
 		(thread->activated || thread->activated_before);
 
 	(void)this_val;
+	if (argc > 0 && JS_IsString(argv[0])) {
+		/* "transient": the last five seconds alone, as copying to
+		 * the clipboard asks (VitaSurf) */
+		return JS_NewBool(ctx, user_activation_ms != 0 &&
+				  now_ms() - user_activation_ms < 5000);
+	}
 	if (argc > 0 && JS_ToBool(ctx, argv[0])) {
 		return JS_NewBool(ctx, sticky);
 	}
@@ -23535,6 +23543,76 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
+ * Editing (VitaSurf): an editing host the user tapped asks the frontend
+ * for text, __vitaEditStart(text it holds, multiline), and the frontend
+ * gives back what the keyboard brought, vita_js_edit_text(), which goes to
+ * that host's realm. A frontend without a keyboard dialog (the harness)
+ * leaves vita_input_edit_start undefined and the request is logged.
+ */
+extern void vita_input_edit_start(const char *initial, bool multiline)
+	__attribute__((weak));
+
+static JSValue win_vita_edit_start(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *s = NULL;
+
+	(void)this_val;
+	if (thread == NULL || thread->closed) {
+		return JS_UNDEFINED;
+	}
+	edit_thread = thread;
+	if (argc > 0) {
+		s = JS_ToCString(ctx, argv[0]);
+	}
+	if (vita_input_edit_start != NULL) {
+		vita_input_edit_start(s != NULL ? s : "",
+				      argc > 1 && JS_ToBool(ctx, argv[1]));
+	} else {
+		vita_log("edit: the page asks for text (%u held)",
+			 (unsigned int)(s != NULL ? strlen(s) : 0));
+	}
+	if (s != NULL) {
+		JS_FreeCString(ctx, s);
+	}
+	return JS_UNDEFINED;
+}
+
+bool vita_js_edit_text(const char *text);
+bool vita_js_edit_text(const char *text)
+{
+	jsthread *t;
+	JSValue fn, arg, r;
+	bool ok = false;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t == edit_thread) {
+			break;
+		}
+	}
+	if (t == NULL || t->closed || t->ctx == NULL || text == NULL) {
+		return false;
+	}
+	begin_script(t, SCRIPT_EVENT);
+	fn = natives_get(t->ctx, "__vitaEditText");
+	if (JS_IsFunction(t->ctx, fn)) {
+		arg = JS_NewString(t->ctx, text);
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 1, &arg);
+		JS_FreeValue(t->ctx, arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(t->ctx);
+		} else {
+			ok = JS_ToBool(t->ctx, r);
+		}
+		JS_FreeValue(t->ctx, r);
+	}
+	JS_FreeValue(t->ctx, fn);
+	end_script(t);
+	return ok;
+}
+
+/*
  * __vitaCssColour(text) (VitaSurf): a CSS colour as the color property
  * reads it, as 0xRRGGBB, or -1 for anything else; an input of type color
  * takes any CSS colour.
@@ -24754,6 +24832,9 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaPopover", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaBox",
 			  JS_NewCFunction(ctx, win_vita_box, "__vitaBox", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaEditStart",
+			  JS_NewCFunction(ctx, win_vita_edit_start,
+					  "__vitaEditStart", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCssColour",
 			  JS_NewCFunction(ctx, win_vita_css_colour,
 					  "__vitaCssColour", 1));
@@ -26260,6 +26341,9 @@ nserror js_closethread(jsthread *thread)
 
 	if (thread == NULL || thread->closed) {
 		return NSERROR_OK;
+	}
+	if (edit_thread == thread) {
+		edit_thread = NULL;
 	}
 	/*
 	 * Freeing the last page's context and collecting what it left

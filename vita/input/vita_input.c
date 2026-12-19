@@ -118,7 +118,7 @@ struct target {
 };
 
 /** What the open IME dialog is for. */
-enum ime_target { IME_NONE, IME_URL, IME_FIELD, IME_GADGET };
+enum ime_target { IME_NONE, IME_URL, IME_FIELD, IME_GADGET, IME_EDIT };
 
 /* the control a dialog of ours gives a value to: a colour input */
 static void *ime_gadget_node;
@@ -1099,6 +1099,40 @@ void vita_input_gadget_open(struct gui_window *gw, struct form_control *g)
 		dom_node_unref(ime_gadget_node);
 		ime_gadget_node = NULL;
 		vita_log("input: IME unavailable for the colour");
+	}
+}
+
+/*
+ * A page's editing host (contenteditable) asks for text (VitaSurf): the
+ * keyboard opens when a tap or an activation led to it, offering the
+ * host's text when it holds only text, and what comes back goes to the
+ * host's realm (vita_js_edit_text), which inserts it with the page's
+ * beforeinput and input events.
+ */
+extern bool vita_js_edit_text(const char *text);
+
+void vita_input_edit_start(const char *initial, bool multiline)
+{
+	struct vita_input_state st;
+	uint64_t now = sceKernelGetProcessTimeWide();
+	bool activated;
+
+	if (the_gw == NULL || vita_ime_running()) {
+		return;
+	}
+	vita_surface_read_input(&st);
+	activated = (now - last_activation_us < ACTIVATION_WINDOW_US) ||
+		    (st.last_tap_us != 0 &&
+		     now - st.last_tap_us < ACTIVATION_WINDOW_US);
+	if (!activated) {
+		return;
+	}
+	last_activation_us = 0;
+	if (vita_ime_start_kind("Enter text", initial != NULL ? initial : "",
+				multiline, VITA_IME_TEXT) == 0) {
+		ime_for = IME_EDIT;
+	} else {
+		vita_log("input: IME unavailable for the editable text");
 	}
 }
 
@@ -3262,6 +3296,10 @@ static void tick(void *p)
 	case VITA_IME_DONE:
 		if (ime_for == IME_FIELD) {
 			type_into_field(text);
+		} else if (ime_for == IME_EDIT) {
+			if (!vita_js_edit_text(text)) {
+				vita_log("input: the editable text was not taken");
+			}
 		} else if (ime_for == IME_GADGET) {
 			if (ime_gadget_node != NULL &&
 			    !html_gadget_give_text(

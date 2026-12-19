@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<!-- Editing (VitaSurf, prelude.js): isContentEditable, and execCommand
+     and the query commands in an editing host and outside one:
+     insertText, delete, forwardDelete, selectAll, insertHTML,
+     insertLineBreak, bold, italic, createLink, copy without the user, and
+     the input events they send. Each answer is Chrome's; each line must
+     say PASS. -->
+<html><head><meta charset=utf-8></head><body>
+<div id=host contenteditable>hello</div>
+<div id=plain contenteditable=plaintext-only>abc</div>
+<div id=empty contenteditable=""></div>
+<div id=off contenteditable=false>x<span id=inner contenteditable=true>y</span></div>
+<p id=static>static text</p>
+<script>
+var WANT = [
+"isContentEditable: [true,true,true,false,true,false]",
+"contentEditable: [\"true\",\"plaintext-only\",\"true\",\"false\",\"inherit\"]",
+"supported: [true,true,true,true,true,true,true,true,true,true,true,true,true,false,true,false]",
+"insertText outside: [false,\"static text\"]",
+"insertText: [true,\"heXYllo\",true,4,[\"input:insertText:XY:host:InputEvent:false\"]]",
+"insertText over selection: [true,\"hio\"]",
+"delete: [true,\"helo\",2,[\"input:deleteContentBackward:null:host:InputEvent:false\"]]",
+"forwardDelete: [true,\"hllo\",[\"input:deleteContentForward:null:host:InputEvent:false\"]]",
+"delete selection: [true,\"ho\"]",
+"selectAll: [\"abcd\"]",
+"insertHTML: [true,\"hello<i>x</i>\",[\"input::null:host:InputEvent:false\"]]",
+"insertLineBreak: [true,\"a<br>b\",[\"input:insertLineBreak:null:host:InputEvent:false\"]]",
+"bold: [true,\"h<b>el</b>lo\",[\"input:formatBold:null:host:InputEvent:false\"]]",
+"italic: [true,\"<i>hello</i>\"]",
+"queryCommandState bold: [true,false]",
+"createLink: [true,\"<a href=\\\"https://example.com/\\\">hello</a>\"]",
+"copy without the user: false",
+"undo: true",
+"unknown: false",
+"plaintext-only insertText: [true,\"abcd\"]",
+"queryCommandEnabled: [true,false,true]"
+];
+var r = [];
+function t(name, f) { var v; try { v = JSON.stringify(f()); } catch (e) { v = e.name; } r.push(name + ': ' + v); }
+var host = document.getElementById('host'), log = [];
+['beforeinput', 'input'].forEach(function (ty) {
+  document.addEventListener(ty, function (e) {
+    log.push(ty + ':' + (e.inputType || '') + ':' + (e.data === null ? 'null' : e.data) + ':' + e.target.id + ':' + (e.constructor && e.constructor.name) + ':' + e.cancelable);
+  }, true);
+});
+function caret(node, off) { var s = getSelection(); s.removeAllRanges(); var rg = document.createRange(); rg.setStart(node, off); rg.collapse(true); s.addRange(rg); }
+function sel(node, a, b) { var s = getSelection(); s.removeAllRanges(); var rg = document.createRange(); rg.setStart(node, a); rg.setEnd(node, b); s.addRange(rg); }
+function reset(h) { host.innerHTML = h; log = []; }
+
+t('isContentEditable', function () {
+  return ['host', 'plain', 'empty', 'off', 'inner', 'static'].map(function (id) { return document.getElementById(id).isContentEditable; });
+});
+t('contentEditable', function () {
+  return ['host', 'plain', 'empty', 'off', 'static'].map(function (id) { return document.getElementById(id).contentEditable; });
+});
+t('supported', function () {
+  return ['insertText', 'delete', 'forwardDelete', 'selectAll', 'insertHTML', 'insertLineBreak', 'insertParagraph', 'bold', 'italic', 'underline', 'createLink', 'copy', 'cut', 'paste', 'undo', 'nonsense'].map(function (c) { return document.queryCommandSupported(c); });
+});
+t('insertText outside', function () { caret(document.getElementById('static').firstChild, 3); return [document.execCommand('insertText', false, 'X'), document.getElementById('static').textContent]; });
+t('insertText', function () {
+  reset('hello'); host.focus(); caret(host.firstChild, 2);
+  var ok = document.execCommand('insertText', false, 'XY');
+  var s = getSelection();
+  return [ok, host.innerHTML, s.anchorNode === host.firstChild, s.anchorOffset, log];
+});
+t('insertText over selection', function () {
+  reset('hello'); host.focus(); sel(host.firstChild, 1, 4);
+  return [document.execCommand('insertText', false, 'i'), host.innerHTML];
+});
+t('delete', function () {
+  reset('hello'); host.focus(); caret(host.firstChild, 3);
+  var ok = document.execCommand('delete');
+  return [ok, host.innerHTML, getSelection().anchorOffset, log];
+});
+t('forwardDelete', function () {
+  reset('hello'); host.focus(); caret(host.firstChild, 1);
+  return [document.execCommand('forwardDelete'), host.innerHTML, log];
+});
+t('delete selection', function () {
+  reset('hello'); host.focus(); sel(host.firstChild, 1, 4);
+  return [document.execCommand('delete'), host.innerHTML];
+});
+t('selectAll', function () {
+  reset('ab<b>cd</b>'); host.focus(); caret(host.firstChild, 1);
+  document.execCommand('selectAll');
+  return [getSelection().toString()];
+});
+t('insertHTML', function () {
+  reset('hello'); host.focus(); caret(host.firstChild, 5);
+  return [document.execCommand('insertHTML', false, '<i>x</i>'), host.innerHTML, log];
+});
+t('insertLineBreak', function () {
+  reset('ab'); host.focus(); caret(host.firstChild, 1);
+  return [document.execCommand('insertLineBreak'), host.innerHTML, log];
+});
+t('bold', function () {
+  reset('hello'); host.focus(); sel(host.firstChild, 1, 3);
+  var ok = document.execCommand('bold');
+  return [ok, host.innerHTML, log];
+});
+t('italic', function () {
+  reset('hello'); host.focus(); sel(host.firstChild, 0, 5);
+  return [document.execCommand('italic'), host.innerHTML];
+});
+t('queryCommandState bold', function () {
+  reset('a<b>bc</b>d'); host.focus(); caret(host.childNodes[1].firstChild, 1);
+  var inB = document.queryCommandState('bold');
+  caret(host.firstChild, 1);
+  return [inB, document.queryCommandState('bold')];
+});
+t('createLink', function () {
+  reset('hello'); host.focus(); sel(host.firstChild, 0, 5);
+  return [document.execCommand('createLink', false, 'https://example.com/'), host.innerHTML];
+});
+t('copy without the user', function () { reset('hello'); host.focus(); sel(host.firstChild, 0, 5); return document.execCommand('copy'); });
+t('undo', function () { return document.execCommand('undo'); });
+t('unknown', function () { return document.execCommand('nonsense'); });
+t('plaintext-only insertText', function () {
+  var p = document.getElementById('plain'); p.focus(); caret(p.firstChild, 3); log = [];
+  return [document.execCommand('insertText', false, 'd'), p.innerHTML];
+});
+t('queryCommandEnabled', function () {
+  host.focus(); caret(host.firstChild, 0);
+  var a = document.queryCommandEnabled('insertText');
+  caret(document.getElementById('static').firstChild, 0);
+  return [a, document.queryCommandEnabled('insertText'), document.queryCommandEnabled('selectAll')];
+});
+
+r.forEach(function (l, i) {
+  if (WANT === null) { console.log('content-editable: GOT ' + JSON.stringify(l)); return; }
+  console.log('content-editable: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('content-editable: done');
+</script></body></html>

@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- Typing into editing hosts (VitaSurf): a tap focuses a host and asks
+     for text, and what the keyboard brings back goes in at the caret with
+     beforeinput and input; run by tests/forms/edit-test.sh, which says what
+     each step must log. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; }
+div { height: 30px; border: 1px solid #000; }
+</style></head><body>
+<div id=a contenteditable></div>
+<div id=b contenteditable>old text</div>
+<div id=c contenteditable><b>rich</b> text</div>
+<div id=d contenteditable></div>
+<script>
+['a', 'b', 'c', 'd'].forEach(function (id) {
+  var e = document.getElementById(id);
+  e.addEventListener('beforeinput', function (ev) {
+    var t = ev.getTargetRanges();
+    console.log('edit: ' + id + ' beforeinput ' + ev.inputType + ' ' + JSON.stringify(ev.data) + ' ' + ev.isTrusted + ' ' + ev.cancelable + ' ranges ' + t.length);
+    if (id === 'd') ev.preventDefault();
+  });
+  e.addEventListener('input', function (ev) {
+    console.log('edit: ' + id + ' input ' + ev.inputType + ' ' + JSON.stringify(ev.data) + ' ' + JSON.stringify(e.innerHTML));
+  });
+  e.addEventListener('focus', function () { console.log('edit: ' + id + ' focus, active ' + document.activeElement.id); });
+});
+function show() { console.log('edit: html ' + ['a', 'b', 'c', 'd'].map(function (id) { return JSON.stringify(document.getElementById(id).innerHTML); }).join(' ')); }
+</script></body></html>

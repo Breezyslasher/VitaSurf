@@ -6453,7 +6453,10 @@ if(W.HTMLScriptElement)W.HTMLScriptElement.supports=function(t){
  */
 function Range(){this.startContainer=D.body||D.documentElement;this.startOffset=0;
  this.endContainer=this.startContainer;this.endOffset=0;}
-function nodeLen(n){return n.nodeType===3?String(n.textContent||'').length:n.childNodes.length;}
+/* a node's length: its data's for text, a comment or a processing
+   instruction, else its children's count */
+function nodeLen(n){var t=n.nodeType;
+ return t===3||t===4||t===7||t===8?String(n.data||'').length:t===10?0:n.childNodes.length;}
 function ancestors(n){var a=[];for(;n;n=n.parentNode)a.unshift(n);return a;}
 /* -1, 0 or 1 for (a,ao) against (b,bo) in tree order. */
 function cmpPoint(a,ao,b,bo){
@@ -6541,6 +6544,108 @@ Range.prototype.toString=function(){
  if(!s&&this.startContainer===this.endContainer&&this.startContainer.nodeType===3)
   s=String(this.startContainer.textContent).slice(this.startOffset,this.endOffset);
  return s;};
+/* The DOM standard's extract, clone and delete (VitaSurf): a range that
+   starts or ends inside a text node takes that part of it, and an element
+   the range only partly holds is cloned with the part inside; they had
+   moved whole nodes alone, so a range within one text node did nothing,
+   and an editor's selection could not be cut, deleted or wrapped. */
+function isCharData(n){var t=n.nodeType;return t===3||t===4||t===7||t===8;}
+function inclAncestor(a,b){for(;b;b=b.parentNode)if(b===a)return true;return false;}
+function rangeContains(r,n){
+ return cmpPoint(n,0,r.startContainer,r.startOffset)>0&&
+  cmpPoint(n,nodeLen(n),r.endContainer,r.endOffset)<0;}
+function rangePartial(r,n){
+ return inclAncestor(n,r.startContainer)!==inclAncestor(n,r.endContainer);}
+/* the point a delete or extract leaves the range at */
+function rangeCollapsePoint(r){
+ var s=r.startContainer,e=r.endContainer,ref;
+ if(inclAncestor(s,e))return [s,r.startOffset];
+ ref=s;while(ref.parentNode&&!inclAncestor(ref.parentNode,e))ref=ref.parentNode;
+ return [ref.parentNode,indexOfNode(ref)+1];}
+function rangeCut(r,clone){
+ var f=D.createDocumentFragment(),s=r.startContainer,so=r.startOffset,
+  e=r.endContainer,eo=r.endOffset,c,k,common,first=null,last=null,kids=[],at,sub,x;
+ if(r.collapsed)return f;
+ if(s===e&&isCharData(s)){
+  c=s.cloneNode(false);c.data=s.data.substring(so,eo);f.appendChild(c);
+  if(!clone){s.deleteData(so,eo-so);r.endContainer=s;r.endOffset=so;}
+  return f;}
+ common=s;while(!inclAncestor(common,e))common=common.parentNode;
+ if(!inclAncestor(s,e))for(k=common.firstChild;k;k=k.nextSibling)if(rangePartial(r,k)){first=k;break;}
+ if(!inclAncestor(e,s))for(k=common.lastChild;k;k=k.previousSibling)if(rangePartial(r,k)){last=k;break;}
+ for(k=common.firstChild;k;k=k.nextSibling)if(rangeContains(r,k)){
+  if(k.nodeType===10)throw new DOMException('A DocumentType node cannot be extracted.','HierarchyRequestError');
+  kids.push(k);}
+ at=clone?null:rangeCollapsePoint(r);
+ if(first&&isCharData(first)){
+  c=s.cloneNode(false);c.data=s.data.substring(so);f.appendChild(c);
+  if(!clone)s.deleteData(so,s.data.length-so);}
+ else if(first){
+  c=first.cloneNode(false);f.appendChild(c);
+  sub=new Range();sub.setStart(s,so);sub.setEnd(first,nodeLen(first));
+  c.appendChild(rangeCut(sub,clone));}
+ kids.forEach(function(n){f.appendChild(clone?n.cloneNode(true):n);});
+ if(last&&isCharData(last)){
+  c=e.cloneNode(false);c.data=e.data.substring(0,eo);f.appendChild(c);
+  if(!clone)e.deleteData(0,eo);}
+ else if(last){
+  c=last.cloneNode(false);f.appendChild(c);
+  sub=new Range();sub.setStart(last,0);sub.setEnd(e,eo);
+  c.appendChild(rangeCut(sub,clone));}
+ if(at){r.startContainer=r.endContainer=at[0];r.startOffset=r.endOffset=at[1];}
+ return f;}
+Range.prototype.extractContents=function(){return rangeCut(this,false);};
+Range.prototype.cloneContents=function(){return rangeCut(this,true);};
+Range.prototype.deleteContents=function(){
+ var s=this.startContainer,so=this.startOffset,e=this.endContainer,eo=this.endOffset,
+  self=this,gone=[],k,common,at;
+ if(this.collapsed)return;
+ if(s===e&&isCharData(s)){s.deleteData(so,eo-so);this.endOffset=so;return;}
+ common=s;while(!inclAncestor(common,e))common=common.parentNode;
+ (function walk(n){for(var c=n.firstChild;c;c=c.nextSibling){
+  if(rangeContains(self,c))gone.push(c);else if(rangePartial(self,c))walk(c);}})(common);
+ at=rangeCollapsePoint(this);
+ if(isCharData(s))s.deleteData(so,s.data.length-so);
+ gone.forEach(function(n){if(n.parentNode)n.parentNode.removeChild(n);});
+ if(isCharData(e))e.deleteData(0,eo);
+ this.startContainer=this.endContainer=at[0];this.startOffset=this.endOffset=at[1];};
+Range.prototype.insertNode=function(node){
+ var s=this.startContainer,ref,parent,off,collapsed=this.collapsed;
+ if(s.nodeType===7||s.nodeType===8||(s.nodeType===3&&!s.parentNode)||s===node)
+  throw new DOMException("Failed to execute 'insertNode' on 'Range': The node to be inserted cannot be inserted here.",'HierarchyRequestError');
+ ref=s.nodeType===3?s:(s.childNodes[this.startOffset]||null);
+ parent=ref?ref.parentNode:s;
+ if(s.nodeType===3){
+  var at=this.startOffset,si=indexOfNode(s);
+  ref=s.splitText(at);
+  /* as a live range follows a split: an end past the cut goes into
+     the new node, and an end after the old node in its parent moves on */
+  if(this.endContainer===s&&this.endOffset>at){this.endContainer=ref;this.endOffset-=at;}
+  else if(this.endContainer===parent&&this.endOffset>si)this.endOffset++;}
+ if(node===ref)ref=ref.nextSibling;
+ if(node.parentNode)node.parentNode.removeChild(node);
+ off=ref?indexOfNode(ref):parent.childNodes.length;
+ var count=node.nodeType===11?node.childNodes.length:1;
+ /* and an end after where the node goes moves past it */
+ if(!collapsed&&this.endContainer===parent&&this.endOffset>off)this.endOffset+=count;
+ off+=count;
+ parent.insertBefore(node,ref);
+ if(collapsed){this.endContainer=parent;this.endOffset=off;}};
+Range.prototype.surroundContents=function(wrap){
+ var self=this,k,common=this.commonAncestorContainer;
+ for(k=common.firstChild;k;k=k.nextSibling)if(k.nodeType!==3&&rangePartial(self,k))
+  throw new DOMException("Failed to execute 'surroundContents' on 'Range': The Range has partially selected a non-Text node.",'InvalidStateError');
+ var f=this.extractContents();
+ while(wrap.firstChild)wrap.removeChild(wrap.firstChild);
+ this.insertNode(wrap);wrap.appendChild(f);this.selectNode(wrap);};
+Range.prototype.toString=function(){
+ var s=this.startContainer,e=this.endContainer,out='',self=this;
+ if(s===e&&s.nodeType===3)return s.data.substring(this.startOffset,this.endOffset);
+ if(s.nodeType===3)out+=s.data.substring(this.startOffset);
+ (function walk(n){for(var c=n.firstChild;c;c=c.nextSibling){
+  if(c.nodeType===3&&rangeContains(self,c))out+=c.data;else if(c.firstChild)walk(c);}})(this.commonAncestorContainer);
+ if(e.nodeType===3)out+=e.data.substring(0,this.endOffset);
+ return out;};
 Range.START_TO_START=0;Range.START_TO_END=1;Range.END_TO_END=2;Range.END_TO_START=3;
 W.Range=Range;W.AbstractRange=Range;
 W.StaticRange=function(init){init=init||{};this.startContainer=init.startContainer||null;
@@ -9301,6 +9406,266 @@ W.addEventListener('click',function(e){
  if(n&&n.nodeType===1&&delegates(n)&&!focusable(n)){
   n.focus();return;}
  if(n&&n.nodeType===1&&focused!==n)moveFocus(n,false);},true);
+/* --- editing (VitaSurf) ---------------------------------------------------
+ * An editing host (contenteditable) takes text the user gives it, and
+ * execCommand works in one, as the Input Events and execCommand
+ * specifications have them. A tap in a host focuses it, puts the caret at
+ * its end unless the selection is in it already, and asks the frontend for
+ * text (__vitaEditStart): the Vita's keyboard, which comes back whole
+ * (__vitaEditText), each line as insertText and each line break as
+ * insertParagraph, with beforeinput, which may cancel it, and input after.
+ * A host of plain text has its text offered to the keyboard and replaced
+ * by what comes back, as the keyboard cannot move a caret. execCommand
+ * sends input alone, as Chrome does. Editing had not been possible at all:
+ * execCommand returned false and nothing took the keyboard's text.
+ */
+(function(){
+ var RANGES_OF=new WeakMap();
+ function ceState(el){
+  var v=el.getAttribute('contenteditable');
+  if(v===null)return null;
+  v=asciiLower(String(v));
+  if(v===''||v==='true')return 'true';
+  if(v==='plaintext-only')return 'plaintext-only';
+  if(v==='false')return 'false';
+  return null;}
+ /* the editing host a node is in, or null */
+ function editHost(n){
+  var h=null,s;
+  for(;n;n=n.parentNode){
+   if(n.nodeType!==1)continue;
+   s=ceState(n);
+   if(s==='true'||s==='plaintext-only')h=n;
+   else if(s==='false')return h;}
+  if(!h&&D.designMode==='on'&&D.body)return D.body;
+  return h;}
+ function within(h,n){return !!(h&&n&&(h===n||h.contains(n)));}
+ /* the selection's range when it is in host, else null */
+ function rangeIn(h){
+  var r=theSelection._r[0];
+  return r&&within(h,r.startContainer)&&within(h,r.endContainer)?r:null;}
+ function caretAt(node,off){
+  var r=new Range();r.setStart(node,off);r.collapse(true);theSelection._r=[r];return r;}
+ function hostOfSelection(){var r=theSelection._r[0];return r?editHost(r.startContainer):null;}
+ function inputEvent(type,inputType,data,cancelable,ranges){
+  var e=uaEvent(new W.InputEvent(type,{bubbles:true,cancelable:!!cancelable,composed:true,
+   inputType:inputType,data:data===undefined?null:data}));
+  if(ranges)RANGES_OF.set(e,ranges);
+  return e;}
+ /* a lone <br> keeping an empty host open goes when text comes */
+ function dropPlaceholder(c){
+  if(c.nodeType===1&&c.childNodes.length===1&&c.firstChild.nodeName==='BR')c.removeChild(c.firstChild);}
+ function insertText(r,text){
+  if(!r.collapsed)r.deleteContents();
+  var c=r.startContainer,o=r.startOffset,t;
+  if(c.nodeType===3){c.insertData(o,text);return caretAt(c,o+text.length);}
+  dropPlaceholder(c);
+  if(o>c.childNodes.length)o=c.childNodes.length;
+  var prev=c.childNodes[o-1];
+  if(prev&&prev.nodeType===3){var l=prev.data.length;prev.appendData(text);return caretAt(prev,l+text.length);}
+  t=D.createTextNode(text);c.insertBefore(t,c.childNodes[o]||null);
+  return caretAt(t,text.length);}
+ function insertNodeAt(r,node){
+  if(!r.collapsed)r.deleteContents();
+  var c=r.startContainer,o=r.startOffset,last;
+  if(c.nodeType===3){
+   var after=o<c.data.length?c.splitText(o):null;
+   c.parentNode.insertBefore(node,after||c.nextSibling);}
+  else{dropPlaceholder(c);c.insertBefore(node,c.childNodes[o]||null);}
+  last=node.nodeType===11?null:node;
+  return last;}
+ function caretAfter(n){var p=n.parentNode,i=Array.prototype.indexOf.call(p.childNodes,n);return caretAt(p,i+1);}
+ /* the leaf before or after a place in host: a text node and an offset,
+    or a <br> */
+ function leafNext(h,n,back){
+  for(;;){
+   var s=back?n.previousSibling:n.nextSibling;
+   while(!s){n=n.parentNode;if(!n||n===h)return null;s=back?n.previousSibling:n.nextSibling;}
+   n=s;
+   while(n.firstChild)n=back?n.lastChild:n.firstChild;
+   if(n.nodeType===3&&n.data.length)return n;
+   if(n.nodeName==='BR'||n.nodeName==='IMG')return n;}}
+ function deleteOne(h,r,back){
+  if(!r.collapsed){r.deleteContents();return caretAt(r.startContainer,r.startOffset);}
+  var c=r.startContainer,o=r.startOffset,n;
+  if(c.nodeType===3&&(back?o>0:o<c.data.length)){
+   var k=1,ch=c.data.charCodeAt(back?o-1:o);
+   if(back&&o>1&&(ch&0xfc00)===0xdc00)k=2;
+   if(!back&&(ch&0xfc00)===0xd800&&o+1<c.data.length)k=2;
+   c.deleteData(back?o-k:o,k);return caretAt(c,back?o-k:o);}
+  /* across into the leaf before or after */
+  if(c.nodeType===3)n=leafNext(h,c,back);
+  else{var at=back?c.childNodes[o-1]:c.childNodes[o];
+   if(at){n=at;while(n.firstChild)n=back?n.lastChild:n.firstChild;
+    if(!(n.nodeType===3&&n.data.length)&&n.nodeName!=='BR'&&n.nodeName!=='IMG')n=leafNext(h,n,back);}
+   else n=leafNext(h,c,back);}
+  if(!n)return r;
+  if(n.nodeType===3){var l=n.data.length;
+   if(back){n.deleteData(l-1,1);return caretAt(n,l-1);}
+   n.deleteData(0,1);return caretAt(n,0);}
+  var p=n.parentNode,i=Array.prototype.indexOf.call(p.childNodes,n);
+  p.removeChild(n);return caretAt(p,i);}
+ var FORMAT={bold:['B','formatBold',/^(B|STRONG)$/],italic:['I','formatItalic',/^(I|EM)$/],
+  underline:['U','formatUnderline',/^U$/],strikethrough:['STRIKE','formatStrikeThrough',/^(S|STRIKE|DEL)$/]};
+ function formatAncestor(n,re,h){
+  for(;n&&n!==h;n=n.parentNode)if(n.nodeType===1&&re.test(n.tagName))return n;return null;}
+ function unwrap(el){var p=el.parentNode;while(el.firstChild)p.insertBefore(el.firstChild,el);p.removeChild(el);}
+ function wrapRange(r,tag,attrs){
+  var el=D.createElement(tag),k;
+  for(k in attrs||{})el.setAttribute(k,attrs[k]);
+  el.appendChild(r.extractContents());
+  insertNodeAt(r,el);
+  var nr=new Range();nr.selectNodeContents(el);theSelection._r=[nr];
+  return el;}
+ function selectionText(){
+  var a=focused;
+  if(a&&(a.tagName==='TEXTAREA'||(a.tagName==='INPUT'&&a.selectionStart!==null))){
+   var v=String(a.value||'');return v.slice(a.selectionStart,a.selectionEnd);}
+  return theSelection.toString();}
+ function clipboardEvent(type,target){
+  var store={},dt={types:[],getData:function(t){return store[String(t).toLowerCase()]||'';},
+   setData:function(t,v){t=String(t).toLowerCase();store[t]=String(v);if(this.types.indexOf(t)<0)this.types.push(t);},
+   clearData:function(){store={};this.types.length=0;},items:[],files:[]};
+  var e=uaEvent(new W.ClipboardEvent(type,{bubbles:true,cancelable:true,composed:true}));
+  try{Object.defineProperty(e,'clipboardData',{configurable:true,value:dt});}catch(x){}
+  return {e:e,dt:dt,go:target.dispatchEvent(e)};}
+ var SUPPORTED={inserttext:1,'delete':1,forwarddelete:1,selectall:1,inserthtml:1,
+  insertlinebreak:1,insertparagraph:1,bold:1,italic:1,underline:1,strikethrough:1,
+  createlink:1,unlink:1,copy:1,cut:1,undo:1,redo:1};
+ var NEEDS_HOST={inserttext:1,'delete':1,forwarddelete:1,inserthtml:1,insertlinebreak:1,
+  insertparagraph:1,bold:1,italic:1,underline:1,strikethrough:1,createlink:1,unlink:1,cut:1};
+ /* one command on the selection in host, the input event after */
+ function run(h,cmd,value){
+  var r=rangeIn(h),type=null,data=null;
+  if(!r)r=caretAt(h,h.childNodes.length);
+  switch(cmd){
+  case 'inserttext':value=value===undefined?'':String(value);
+   insertText(r,value);type='insertText';data=value;break;
+  case 'delete':deleteOne(h,r,true);type='deleteContentBackward';break;
+  case 'forwarddelete':deleteOne(h,r,false);type='deleteContentForward';break;
+  case 'inserthtml':{
+   var tpl=D.createElement('template');tpl.innerHTML=String(value===undefined?'':value);
+   var frag=tpl.content||tpl,last=frag.lastChild;
+   insertNodeAt(r,frag);if(last&&last.parentNode)caretAfter(last);
+   type='';break;}
+  case 'insertlinebreak':case 'insertparagraph':{
+   var br=D.createElement('br');insertNodeAt(r,br);caretAfter(br);
+   type=cmd==='insertlinebreak'?'insertLineBreak':'insertParagraph';break;}
+  case 'createlink':
+   if(r.collapsed)return true;
+   wrapRange(r,'A',{href:String(value)});type='insertLink';data=String(value);break;
+  case 'unlink':{var a=formatAncestor(r.startContainer,/^A$/,h);if(a)unwrap(a);type='';break;}
+  default:{var f=FORMAT[cmd];
+   if(!f)return false;
+   var on=formatAncestor(r.commonAncestorContainer,f[2],h);
+   if(on)unwrap(on);else if(!r.collapsed)wrapRange(r,f[0]);else return true;
+   type=f[1];}}
+  if(type!==null)h.dispatchEvent(inputEvent('input',type,data,false));
+  return true;}
+ D.execCommand=function(cmd,ui,value){
+  cmd=asciiLower(String(cmd));
+  if(SUPPORTED[cmd]!==1)return false;
+  if(cmd==='undo'||cmd==='redo')return true;
+  if(cmd==='selectall'){
+   var sh=hostOfSelection(),sr=new Range();
+   sr.selectNodeContents(sh||D.body||D.documentElement);theSelection._r=[sr];return true;}
+  if(cmd==='copy'||cmd==='cut'){
+   if(!NV.__vitaUserActive('transient'))return false;
+   var tgt=focused&&ceInDoc(focused)?focused:(D.body||D.documentElement);
+   var ev=clipboardEvent(cmd,tgt),text=ev.go?selectionText():ev.dt.getData('text/plain');
+   if(text&&NV.__vitaClipboardWrite)try{NV.__vitaClipboardWrite(text);}catch(x){}
+   if(cmd==='cut'&&ev.go){var ch=hostOfSelection();if(ch)run(ch,'delete');}
+   return true;}
+  var h=hostOfSelection();
+  if(!h||(NEEDS_HOST[cmd]===1&&!within(h,theSelection._r[0].endContainer)))return false;
+  return run(h,cmd,value);};
+ D.queryCommandSupported=function(cmd){return SUPPORTED[asciiLower(String(cmd))]===1;};
+ D.queryCommandEnabled=function(cmd){
+  cmd=asciiLower(String(cmd));
+  if(SUPPORTED[cmd]!==1)return false;
+  if(cmd==='selectall'||cmd==='undo'||cmd==='redo')return true;
+  if(cmd==='copy')return !theSelection.isCollapsed||!!(focused&&focused.selectionStart!==focused.selectionEnd);
+  return !!hostOfSelection();};
+ D.queryCommandState=function(cmd){
+  var f=FORMAT[asciiLower(String(cmd))],r=theSelection._r[0],h=hostOfSelection();
+  return !!(f&&r&&h&&formatAncestor(r.startContainer,f[2],h));};
+ D.queryCommandIndeterm=function(){return false;};
+ D.queryCommandValue=function(cmd){
+  return asciiLower(String(cmd))==='defaultparagraphseparator'?'div':'';};
+
+ /* the user's text: what the keyboard brought back for the host that
+    asked, in its pieces */
+ var EDIT={host:null,offered:false};
+ function userStep(h,type,data,act){
+  var r=rangeIn(h)||caretAt(h,h.childNodes.length);
+  var sr=new Range();sr.setStart(r.startContainer,r.startOffset);sr.setEnd(r.endContainer,r.endOffset);
+  if(!h.dispatchEvent(inputEvent('beforeinput',type,data,true,[sr])))return;
+  if(!within(h,(rangeIn(h)||r).startContainer))return;
+  act(rangeIn(h)||caretAt(h,h.childNodes.length));
+  h.dispatchEvent(inputEvent('input',type,data,false));}
+ /* a host's text as one string, when it holds nothing but text and line
+    breaks; else null, and the keyboard is offered nothing */
+ function plainText(h){
+  var out='',w=[h],n,c;
+  for(c=h.firstChild;c;c=c.nextSibling){
+   if(c.nodeType===3)out+=c.data;
+   else if(c.nodeName==='BR'){if(c.nextSibling)out+='\n';}
+   else if(c.nodeType!==8)return null;}
+  return out.length<=1000?out:null;}
+ function startEdit(h){
+  if(!h||!NV.__vitaEditStart)return;
+  var t=plainText(h);
+  EDIT.host=h;EDIT.offered=!!t;
+  try{NV.__vitaEditStart(t||'',true);}catch(x){}}
+ NV.__vitaEditText=function(text){
+  var h=EDIT.host;
+  if(!h||!ceInDoc(h)||!editHost(h))return false;
+  text=String(text);
+  if(EDIT.offered){
+   if(text===plainText(h))return true;
+   var all=new Range();all.selectNodeContents(h);theSelection._r=[all];}
+  EDIT.offered=false;
+  var lines=text.split(/\r\n|\r|\n/),i;
+  if(text===''&&!theSelection.isCollapsed)
+   userStep(h,'deleteContentBackward',null,function(r){deleteOne(h,r,true);});
+  for(i=0;i<lines.length;i++){
+   if(i>0)userStep(h,'insertParagraph',null,function(r){var br=D.createElement('br');insertNodeAt(r,br);caretAfter(br);});
+   if(lines[i]!=='')(function(s){userStep(h,'insertText',s,function(r){insertText(r,s);});})(lines[i]);}
+  return true;};
+ /* a tap in a host focuses it and asks for the keyboard */
+ W.addEventListener('click',function(e){
+  if(!e||!e.isTrusted)return;
+  var p=e.composedPath?e.composedPath():[],n=p.length?p[0]:e.target,h=editHost(n);
+  if(!h)return;
+  if(focused!==h)moveFocus(h,false);
+  if(!rangeIn(h))caretAt(h,h.childNodes.length);
+  startEdit(h);},true);
+ /* focus() on a host puts the caret at its start, as Chrome does */
+ var focusWas=P.focus;
+ P.focus=function(){
+  var r=focusWas.apply(this,arguments),h=this.nodeType===1?editHost(this):null;
+  if(h===this&&focused===this){
+   if(!rangeIn(h))caretAt(h,0);
+   startEdit(h);}
+  return r;};
+ /* the target ranges of the user's beforeinput */
+ var IP=W.InputEvent&&W.InputEvent.prototype;
+ if(IP)IP.getTargetRanges=function(){return (RANGES_OF.get(this)||[]).slice();};
+ /* contentEditable: an empty attribute is true, and a value that is no
+    state is refused */
+ Object.defineProperty(P,'contentEditable',{configurable:true,
+  get:function(){if(this.nodeType!==1)return undefined;return ceState(this)||'inherit';},
+  set:function(v){
+   if(this.nodeType!==1)return shadowProp(this,'contentEditable',v);
+   var l=asciiLower(String(v));
+   if(l==='inherit'){this.removeAttribute('contenteditable');return;}
+   if(l!=='true'&&l!=='false'&&l!=='plaintext-only')
+    throw new DOMException("Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('"+String(v)+"') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.",'SyntaxError');
+   this.setAttribute('contenteditable',l);}});
+ /* isContentEditable: "" is true too */
+ Object.defineProperty(P,'isContentEditable',{configurable:true,get:function(){
+  return this.nodeType===1&&!!editHost(this);}});
+})();
 /* what a shadow root was made with */
 ['delegatesFocus','slotAssignment','clonable','serializable'].forEach(function(k){
  Object.defineProperty(P,k,{configurable:true,get:function(){
