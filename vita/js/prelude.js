@@ -1799,7 +1799,9 @@ function computedStyle(el,pseudo){
 var CS_SLOT=Symbol('computed');
 /* every name NV.__vitaStyleMore can give */
 var CS_MORE={};
-('alignContent alignItems alignSelf anchorName appearance backfaceVisibility '+
+('alignContent alignItems alignSelf anchorName animationDelay animationDuration '+
+ 'animationIterationCount animationName appearance backfaceVisibility '+
+ 'transitionDelay transitionDuration transitionProperty transitionTimingFunction '+
  'backgroundBlendMode backgroundClip backgroundColor backgroundImage backgroundOrigin '+
  'backgroundPosition backgroundPositionX backgroundPositionY backgroundRepeat '+
  'borderBottomColor borderBottomLeftRadius borderBottomRightRadius borderBottomStyle '+
@@ -2352,7 +2354,8 @@ var EVENT_HANDLERS=('abort auxclick beforeinput beforematch beforetoggle blur ca
 'pointerleave pointermove pointerout pointerover pointerrawupdate pointerup progress ratechange '+
 'reset resize scroll scrollend securitypolicyviolation seeked seeking select selectionchange '+
 'selectstart slotchange stalled submit suspend timeupdate toggle touchcancel touchend touchmove '+
-'touchstart volumechange waiting wheel').split(' ');
+'touchstart volumechange waiting wheel animationcancel animationend animationiteration '+
+'animationstart transitioncancel transitionend transitionrun transitionstart').split(' ');
 var WINDOW_HANDLERS=('afterprint beforeprint beforeunload hashchange languagechange message '+
 'messageerror offline online pagehide pagereveal pageshow pageswap popstate rejectionhandled '+
 'storage unhandledrejection unload').split(' ');
@@ -9665,6 +9668,91 @@ W.addEventListener('click',function(e){
  /* isContentEditable: "" is true too */
  Object.defineProperty(P,'isContentEditable',{configurable:true,get:function(){
   return this.nodeType===1&&!!editHost(this);}});
+})();
+/* --- CSS transitions' and animations' events (VitaSurf) --------------
+ * A restyle that changed a property an element's transition-property
+ * covers, or an animation starting on it, comes here
+ * (__vitaCssMotion, from js_css_motion in qjs.c), and the element hears
+ * the events CSS Transitions and CSS Animations give it, each on time:
+ * transitionrun at once, transitionstart after the delay and
+ * transitionend after the duration, or transitioncancel instead if a new
+ * transition of that property comes first or the element has left the
+ * document or stopped being displayed; animationstart after the delay,
+ * animationiteration at each repeat and animationend at the end. The
+ * value is drawn at its end at once, as no frames between are drawn.
+ */
+(function(){
+ var RUN=new WeakMap(),LIVE=new Set();
+ /* an element no longer displayed: its transitions and those of what is
+    in it are cancelled at once */
+ function cancelUnder(el){
+  LIVE.forEach(function(x){
+   if(x!==el&&!(el.contains&&el.contains(x)))return;
+   var map=RUN.get(x),k,r,now=W.performance.now();
+   if(!map){LIVE.delete(x);return;}
+   for(k in map){r=map[k];
+    if(k.charAt(0)!=='t'||r.over)continue;
+    r.timers.forEach(clearTimeout);r.timers=[];r.over=true;
+    fire(x,'transitioncancel',W.TransitionEvent,k.slice(2),'propertyName',
+     Math.max(0,(now-r.t0)-Math.max(r.delay,0))/1000);}
+   LIVE.delete(x);});}
+ function fire(el,type,C,name,key,elapsed){
+  var init={bubbles:true,cancelable:false,composed:false,elapsedTime:elapsed,pseudoElement:''};
+  init[key]=name;
+  try{el.dispatchEvent(uaEvent(new C(type,init)));}catch(x){}}
+ function shown(el){
+  if(!el.isConnected)return false;
+  try{return NV.__vitaBox(el)!==null;}catch(x){return true;}}
+ NV.__vitaCssMotion=function(el,name,dur,delay,iters){
+  if(!el||el.nodeType!==1)return;
+  if(dur<0){cancelUnder(el);return;}
+  if(!el.isConnected)return;
+  var map=RUN.get(el);if(!map){map={};RUN.set(el,map);}
+  LIVE.add(el);
+  var tr=iters===0,k=(tr?'t:':'a:')+name,prev=map[k],t0=W.performance.now();
+  if(prev){
+   prev.timers.forEach(clearTimeout);
+   if(tr&&!prev.over)fire(el,'transitioncancel',W.TransitionEvent,name,'propertyName',
+    Math.max(0,(t0-prev.t0)-Math.max(prev.delay,0))/1000);}
+  var rec={timers:[],over:false,t0:t0,delay:delay};map[k]=rec;
+  function later(ms,f){
+   var id=setTimeout(function(){
+    var i=rec.timers.indexOf(id);if(i>=0)rec.timers.splice(i,1);
+    if(map[k]===rec)f();},Math.max(0,ms));
+   rec.timers.push(id);}
+  /* an animation goes on while the element still names it */
+  function still(){
+   if(!el.isConnected)return false;
+   try{return String(W.getComputedStyle(el).animationName||'').split(/\s*,\s*/).indexOf(name)>=0;}
+   catch(x){return true;}}
+  var lead=delay<0?-delay/1000:0;
+  if(tr){
+   fire(el,'transitionrun',W.TransitionEvent,name,'propertyName',lead);
+   later(delay,function(){fire(el,'transitionstart',W.TransitionEvent,name,'propertyName',lead);});
+   later(delay+dur,function(){
+    rec.over=true;
+    if(shown(el))fire(el,'transitionend',W.TransitionEvent,name,'propertyName',dur/1000);
+    else fire(el,'transitioncancel',W.TransitionEvent,name,'propertyName',dur/1000);});
+   return;}
+  later(delay,function(){fire(el,'animationstart',W.AnimationEvent,name,'animationName',lead);});
+  if(!(dur>0)){
+   if(iters>=0)later(delay,function(){rec.over=true;
+    if(el.isConnected)fire(el,'animationend',W.AnimationEvent,name,'animationName',0);});
+   return;}
+  var n=1;
+  (function step(){
+   if(iters>=0&&n>=iters){
+    later(delay+iters*dur-(W.performance.now()-t0),function(){
+     rec.over=true;
+     if(el.isConnected)fire(el,'animationend',W.AnimationEvent,name,'animationName',iters*dur/1000);});
+    return;}
+   later(delay+n*dur-(W.performance.now()-t0),function(){
+    if(!still()){
+     rec.over=true;
+     if(el.isConnected)fire(el,'animationcancel',W.AnimationEvent,name,'animationName',n*dur/1000);
+     return;}
+    fire(el,'animationiteration',W.AnimationEvent,name,'animationName',n*dur/1000);
+    n++;step();});})();};
 })();
 /* what a shadow root was made with */
 ['delegatesFocus','slotAssignment','clonable','serializable'].forEach(function(k){

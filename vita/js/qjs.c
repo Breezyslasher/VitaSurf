@@ -366,6 +366,19 @@ struct jsthread {
 	struct dom_node *scroll_pending[32];
 	int n_scroll_pending;
 	bool scroll_scheduled;
+	/* CSS transitions and animations a restyle started, waiting for the
+	 * prelude to time their events (js_css_transition), each element
+	 * held by a reference (VitaSurf) */
+	struct css_motion {
+		struct dom_node *node;
+		char name[48];
+		int duration, delay;
+		int iterations;		/**< -1 an animation without end, 0 a
+					 * transition */
+	} motion_pending[32];
+	int n_motion_pending;
+	bool motion_scheduled;
+	bool motion_seen;	/**< a transition has run: a cancel may matter */
 	bool load_releasing;      /**< firing the held load: do not hold it */
 	uint64_t load_deferred_ms;
 	struct dom_document *load_doc;
@@ -1225,6 +1238,7 @@ static void prof_tail(const char *what)
 /* getElementById, for the page report */
 static unsigned int id_calls, id_hits, id_exact, id_builds, id_build_ms;
 static unsigned int id_misses_kept;
+static void motion_events_cb(void *p);
 /* the realm whose editing host last asked for text (VitaSurf) */
 static jsthread *edit_thread;
 /* every live thread, newest first; see vita_js_scrolled */
@@ -16980,6 +16994,109 @@ static void sm_number(char *buf, size_t len, css_fixed v)
 	}
 }
 
+/* Milliseconds as a browser reports a time: seconds, as short as they go */
+static void sm_secs(char *buf, size_t len, int ms)
+{
+	unsigned a = ms < 0 ? (unsigned) -ms : (unsigned) ms;
+	char f[4];
+	int n = 3;
+
+	if (a % 1000 == 0) {
+		snprintf(buf, len, "%s%u", ms < 0 ? "-" : "", a / 1000);
+		return;
+	}
+	snprintf(f, sizeof(f), "%03u", a % 1000);
+	while (n > 1 && f[n - 1] == '0')
+		f[--n] = '\0';
+	snprintf(buf, len, "%s%u.%s", ms < 0 ? "-" : "", a / 1000, f);
+}
+
+/*
+ * A timing function as libcss's parser keeps it ("b,x1,y1,x2,y2" in
+ * thousandths, "s,steps,start") written as Chrome reads it back: a named
+ * curve by its name, step-start and step-end as steps() (VitaSurf).
+ */
+static void sm_timing(char *item, size_t size)
+{
+	static const struct {
+		const char *name;
+		int x1, y1, x2, y2;
+	} named[] = {
+		{ "ease", 250, 100, 250, 1000 },
+		{ "linear", 0, 0, 1000, 1000 },
+		{ "ease-in", 420, 0, 1000, 1000 },
+		{ "ease-out", 0, 0, 580, 1000 },
+		{ "ease-in-out", 420, 0, 580, 1000 },
+	};
+	int v[4];
+	size_t i;
+
+	if (sscanf(item, "b,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]) == 4) {
+		char a[4][32];
+
+		for (i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+			if (named[i].x1 == v[0] && named[i].y1 == v[1] &&
+					named[i].x2 == v[2] &&
+					named[i].y2 == v[3]) {
+				snprintf(item, size, "%s", named[i].name);
+				return;
+			}
+		}
+		for (i = 0; i < 4; i++)
+			sm_secs(a[i], sizeof(a[i]), v[i]);
+		snprintf(item, size, "cubic-bezier(%s, %s, %s, %s)",
+				a[0], a[1], a[2], a[3]);
+	} else if (sscanf(item, "s,%d,%d", &v[0], &v[1]) == 2) {
+		snprintf(item, size, v[1] ? "steps(%d, start)" : "steps(%d)",
+				v[0]);
+	}
+}
+
+/*
+ * A transition list's text as getComputedStyle gives it (VitaSurf):
+ * the times in milliseconds as seconds, every item joined by ", ", or
+ * the value of its initial default.
+ */
+static void sm_motion_list(char *buf, size_t len, lwc_string *text,
+		char sep, bool times, const char *dflt)
+{
+	const char *p, *end;
+	size_t o = 0;
+
+	if (text == NULL) {
+		snprintf(buf, len, "%s", dflt);
+		return;
+	}
+	p = lwc_string_data(text);
+	end = p + lwc_string_length(text);
+	buf[0] = '\0';
+	while (p < end && o + 1 < len) {
+		const char *e = memchr(p, sep, (size_t) (end - p));
+		char item[64];
+		size_t n;
+
+		if (e == NULL)
+			e = end;
+		n = (size_t) (e - p) < sizeof(item) - 1 ?
+				(size_t) (e - p) : sizeof(item) - 1;
+		memcpy(item, p, n);
+		item[n] = '\0';
+		if (times) {
+			char t[32];
+
+			sm_secs(t, sizeof(t) - 1, atoi(item));
+			snprintf(item, sizeof(item), "%ss", t);
+		} else if (sep == ';') {
+			sm_timing(item, sizeof(item));
+		}
+		o += (size_t) snprintf(buf + o, len - o, "%s%s",
+				o > 0 ? ", " : "", item);
+		if (o >= len)
+			o = len - 1;
+		p = e + 1;
+	}
+}
+
 /** A length as a browser reports it: px, or a percentage kept as one. */
 static void sm_length(char *buf, size_t len, const css_computed_style *s,
 		const css_unit_ctx *uctx, css_fixed v, css_unit unit)
@@ -17775,6 +17892,68 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		sm_set(ctx, obj, "zIndex", buf);
 	} else {
 		sm_set(ctx, obj, "zIndex", "auto");
+	}
+	/* animations and transitions (VitaSurf): the first animation of a
+	 * list is the one kept */
+	{
+		lwc_string *an = NULL, *tt = NULL;
+		css_fixed t = 0;
+		char ts[32];
+
+		if (css_computed_animation_name(s, &an) ==
+				CSS_ANIMATION_NAME_SET && an != NULL)
+			sm_set(ctx, obj, "animationName", lwc_string_data(an));
+		else
+			sm_set(ctx, obj, "animationName", "none");
+		if (css_computed_animation_duration(s, &t) !=
+				CSS_ANIMATION_DURATION_SET)
+			t = 0;
+		sm_secs(ts, sizeof(ts) - 1, FIXTOINT(t + (1 << 9)));
+		snprintf(buf, sizeof(buf), "%ss", ts);
+		sm_set(ctx, obj, "animationDuration", buf);
+		if (css_computed_animation_delay(s, &t) !=
+				CSS_ANIMATION_DELAY_SET)
+			t = 0;
+		sm_secs(ts, sizeof(ts) - 1, t < 0 ? -FIXTOINT(-t + (1 << 9)) :
+				FIXTOINT(t + (1 << 9)));
+		snprintf(buf, sizeof(buf), "%ss", ts);
+		sm_set(ctx, obj, "animationDelay", buf);
+		t = INTTOFIX(1);
+		if (css_computed_animation_iteration_count(s, &t) ==
+				CSS_ANIMATION_ITERATION_COUNT_INFINITE) {
+			sm_set(ctx, obj, "animationIterationCount",
+					"infinite");
+		} else {
+			sm_number(buf, sizeof(buf), t);
+			sm_set(ctx, obj, "animationIterationCount", buf);
+		}
+		tt = NULL;
+		if (css_computed_transition_property(s, &tt) ==
+				CSS_TRANSITION_PROPERTY_NONE)
+			sm_set(ctx, obj, "transitionProperty", "none");
+		else {
+			sm_motion_list(buf, sizeof(buf), tt, ',', false,
+					"all");
+			sm_set(ctx, obj, "transitionProperty", buf);
+		}
+		tt = NULL;
+		if (css_computed_transition_duration(s, &tt) !=
+				CSS_TRANSITION_DURATION_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ',', true, "0s");
+		sm_set(ctx, obj, "transitionDuration", buf);
+		tt = NULL;
+		if (css_computed_transition_delay(s, &tt) !=
+				CSS_TRANSITION_DELAY_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ',', true, "0s");
+		sm_set(ctx, obj, "transitionDelay", buf);
+		tt = NULL;
+		if (css_computed_transition_timing_function(s, &tt) !=
+				CSS_TRANSITION_TIMING_FUNCTION_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ';', false, "ease");
+		sm_set(ctx, obj, "transitionTimingFunction", buf);
 	}
 	v = INTTOFIX(1);
 	if (css_computed_opacity(s, &v) == CSS_OPACITY_SET) {
@@ -26397,6 +26576,12 @@ nserror js_closethread(jsthread *thread)
 		dom_node_unref(
 			thread->scroll_pending[--thread->n_scroll_pending]);
 	}
+	guit->misc->schedule(-1, motion_events_cb, thread);
+	thread->motion_scheduled = false;
+	while (thread->n_motion_pending > 0) {
+		dom_node_unref(thread->motion_pending[
+				--thread->n_motion_pending].node);
+	}
 	/* a page's workers stop with it */
 	{
 		jsthread *w;
@@ -30559,6 +30744,89 @@ static void scroll_events_cb(void *p)
 		}
 		dom_node_unref(nodes[i]);
 	}
+}
+
+/*
+ * A CSS transition or animation started on an element (VitaSurf): the
+ * restyle that started it may be inside a script's geometry read, so it
+ * waits for a task of its own, and the prelude sends the events
+ * (__vitaCssMotion): transitionrun, transitionstart and transitionend, or
+ * animationstart, animationiteration and animationend, each on time.
+ */
+static void motion_events_cb(void *p);
+
+void js_css_motion(jsthread *thread, struct dom_node *node,
+		   const char *name, int duration, int delay, int iterations)
+{
+	struct css_motion *m;
+
+	if (thread == NULL || thread->closed || node == NULL || name == NULL) {
+		return;
+	}
+	if (thread->n_motion_pending >=
+	    (int)(sizeof(thread->motion_pending) /
+		  sizeof(thread->motion_pending[0]))) {
+		return;
+	}
+	/* a cancel (a duration under 0) matters only once a transition ran */
+	if (duration < 0 && !thread->motion_seen)
+		return;
+	if (duration >= 0 && iterations == 0)
+		thread->motion_seen = true;
+	m = &thread->motion_pending[thread->n_motion_pending++];
+	m->node = dom_node_ref(node);
+	snprintf(m->name, sizeof(m->name), "%s", name);
+	m->duration = duration;
+	m->delay = delay;
+	m->iterations = iterations;
+	if (!thread->motion_scheduled) {
+		thread->motion_scheduled = true;
+		guit->misc->schedule(0, motion_events_cb, thread);
+	}
+}
+
+static void motion_events_cb(void *p)
+{
+	jsthread *thread = p;
+	struct css_motion list[32];
+	JSValue fn;
+	int n, i;
+
+	thread->motion_scheduled = false;
+	if (thread->closed) {
+		return;
+	}
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		thread->motion_scheduled = true;
+		guit->misc->schedule(250, motion_events_cb, thread);
+		return;
+	}
+	n = thread->n_motion_pending;
+	memcpy(list, thread->motion_pending, n * sizeof(list[0]));
+	thread->n_motion_pending = 0;
+	begin_script(thread, SCRIPT_TIMER);
+	fn = natives_get(thread->ctx, "__vitaCssMotion");
+	for (i = 0; i < n; i++) {
+		if (JS_IsFunction(thread->ctx, fn) && !thread->closed) {
+			JSValue argv[5], r;
+
+			argv[0] = wrap_node(thread->ctx, list[i].node);
+			argv[1] = JS_NewString(thread->ctx, list[i].name);
+			argv[2] = JS_NewInt32(thread->ctx, list[i].duration);
+			argv[3] = JS_NewInt32(thread->ctx, list[i].delay);
+			argv[4] = JS_NewInt32(thread->ctx, list[i].iterations);
+			r = JS_Call(thread->ctx, fn, JS_UNDEFINED, 5, argv);
+			if (JS_IsException(r)) {
+				qjs_report_exception(thread->ctx);
+			}
+			JS_FreeValue(thread->ctx, r);
+			JS_FreeValue(thread->ctx, argv[0]);
+			JS_FreeValue(thread->ctx, argv[1]);
+		}
+		dom_node_unref(list[i].node);
+	}
+	JS_FreeValue(thread->ctx, fn);
+	end_script(thread);
 }
 
 bool js_dom_event_add_listener(jsthread *thread,
