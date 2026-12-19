@@ -4940,9 +4940,9 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
     !(el.closest&&el.closest('datalist'));}},
   validity:{configurable:true,get:function(){
    needForm(this,'validity');
-   var f=state(this).flags,v=Object.create(ValidityState.prototype),ok=true;
-   FLAGS.forEach(function(k){v[k]=!!f[k];if(f[k])ok=false;});
-   v.valid=ok;return v;}},
+   var st=state(this);
+   if(!st.validity)st.validity=makeValidity(function(){return st.flags;});
+   return st.validity;}},
   validationMessage:{configurable:true,get:function(){
    needForm(this,'validationMessage');return state(this).message;}},
   states:{configurable:true,get:function(){return state(this).states;}},
@@ -5389,52 +5389,426 @@ Object.defineProperty(P,'labels',{configurable:true,get:function(){
  for(n=this.parentNode;n&&n.nodeType===1;n=n.parentNode)
   if(n.tagName==='LABEL'&&out.indexOf(n)<0)out.push(n);
  return out;}});
-function ValidityState(el){
- var missing=el.hasAttribute('required')&&!el.value;
- this.valueMissing=missing;this.typeMismatch=false;this.patternMismatch=false;
- this.tooLong=false;this.tooShort=false;this.rangeUnderflow=false;this.rangeOverflow=false;
- this.stepMismatch=false;this.badInput=false;
- this.customError=!!el.__customError;
- this.valid=!missing&&!el.__customError;}
+/* --- the input element's types (VitaSurf, the HTML standard) ------------
+ * Each type's value mode and value sanitization, its conversions between
+ * a string and a number or a Date, min, max and step, stepUp and
+ * stepDown, and the validity flags. An input's value stands apart from
+ * its value attribute once set (libdom's dirty value flag), read and set
+ * through __vitaInputValue; the attribute is its default value. Every
+ * type but the button kinds had been a text field whose value was the
+ * attribute: a range read "", a number held any text, and stepUp added
+ * to whatever parseFloat found.
+ */
+var INPUT_TYPES={hidden:1,text:1,search:1,tel:1,url:1,email:1,password:1,
+ date:1,month:1,week:1,time:1,'datetime-local':1,number:1,range:1,color:1,
+ checkbox:1,radio:1,file:1,submit:1,image:1,reset:1,button:1};
+function inputType(e){
+ var v=e.getAttribute('type');if(v===null)return 'text';
+ v=asciiLower(String(v));return INPUT_TYPES[v]===1?v:'text';}
+function valueMode(ty){
+ switch(ty){case 'hidden':case 'submit':case 'image':case 'reset':case 'button':return 'default';
+  case 'checkbox':case 'radio':return 'on';case 'file':return 'filename';}
+ return 'value';}
+var NUMERIC_TYPES={date:1,month:1,week:1,time:1,'datetime-local':1,number:1,range:1};
+var SELECTION_TYPES={text:1,search:1,url:1,tel:1,password:1};
+var REQUIRED_TYPES={text:1,search:1,url:1,tel:1,email:1,password:1,date:1,month:1,
+ week:1,time:1,'datetime-local':1,number:1,checkbox:1,radio:1,file:1};
+var PATTERN_TYPES={text:1,search:1,url:1,tel:1,email:1,password:1};
+/* a valid floating-point number, which min, max and step are read as too */
+var FLOAT_RE=/^-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][-+]?[0-9]+)?$/;
+function floatOf(s){
+ s=String(s);if(!FLOAT_RE.test(s))return NaN;
+ var n=Number(s);return isFinite(n)?n:NaN;}
+function pad(n,w){var s=String(n);while(s.length<w)s='0'+s;return s;}
+function daysIn(y,m){return m===2?((y%4===0&&y%100!==0)||y%400===0?29:28):
+ (m===4||m===6||m===9||m===11?30:31);}
+function utcDay(y,m,d){var t=new Date(0);t.setUTCFullYear(y,m-1,d);return t.getTime();}
+var MAX_MS=8.64e15;
+function parseDate(s){
+ var m=/^([0-9]{4,})-([0-9]{2})-([0-9]{2})$/.exec(s);if(!m)return NaN;
+ var y=+m[1],mo=+m[2],d=+m[3];
+ if(y<1||mo<1||mo>12||d<1||d>daysIn(y,mo))return NaN;
+ var t=utcDay(y,mo,d);return t>MAX_MS?NaN:t;}
+function parseMonth(s){
+ var m=/^([0-9]{4,})-([0-9]{2})$/.exec(s);if(!m)return NaN;
+ var y=+m[1],mo=+m[2];if(y<1||mo<1||mo>12)return NaN;
+ if(utcDay(y,mo,1)>MAX_MS)return NaN;
+ return (y-1970)*12+mo-1;}
+/* the ISO weeks a year has: 53 when it begins on a Thursday, or on a
+   Wednesday in a leap year */
+function weeksIn(y){var d=new Date(utcDay(y,1,1)).getUTCDay();
+ return d===4||(d===3&&daysIn(y,2)===29)?53:52;}
+function weekStart(y){/* the Monday of week 1 */
+ var t=utcDay(y,1,4),d=new Date(t).getUTCDay();return t-((d+6)%7)*864e5;}
+function parseWeek(s){
+ var m=/^([0-9]{4,})-W([0-9]{2})$/.exec(s);if(!m)return NaN;
+ var y=+m[1],w=+m[2];if(y<1||w<1||w>weeksIn(y))return NaN;
+ var t=weekStart(y)+(w-1)*6048e5;return t>MAX_MS?NaN:t;}
+var TIME_RE=/^([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,3}))?)?$/;
+function parseTime(s){
+ var m=TIME_RE.exec(s);if(!m)return NaN;
+ var h=+m[1],mi=+m[2],se=m[3]?+m[3]:0;
+ if(h>23||mi>59||se>59)return NaN;
+ return ((h*60+mi)*60+se)*1000+(m[4]?Math.round(+('0.'+m[4])*1000):0);}
+function parseLocal(s){
+ var m=/^([0-9]{4,}-[0-9]{2}-[0-9]{2})[T ](.*)$/.exec(s);if(!m)return NaN;
+ var d=parseDate(m[1]),t=parseTime(m[2]);
+ if(isNaN(d)||isNaN(t))return NaN;
+ return d+t>MAX_MS?NaN:d+t;}
+function fmtDate(t){var d=new Date(t);
+ return pad(d.getUTCFullYear(),4)+'-'+pad(d.getUTCMonth()+1,2)+'-'+pad(d.getUTCDate(),2);}
+function fmtTime(ms,shortest){
+ ms=((ms%864e5)+864e5)%864e5;
+ var h=Math.floor(ms/36e5),mi=Math.floor(ms/6e4)%60,se=Math.floor(ms/1000)%60,f=Math.round(ms%1000);
+ var s=pad(h,2)+':'+pad(mi,2);
+ if(se||f)s+=':'+pad(se,2);
+ if(f){var fs=pad(f,3);if(shortest)fs=fs.replace(/0+$/,'');s+='.'+fs;}
+ return s;}
+function fmtWeek(t){
+ var d=new Date(t),y=d.getUTCFullYear(),day=Math.floor(t/864e5)*864e5;
+ var thu=day+(3-((d.getUTCDay()+6)%7))*864e5,ty=new Date(thu).getUTCFullYear();
+ return pad(ty,4)+'-W'+pad(Math.floor((thu-weekStart(ty))/6048e5)+1,2);}
+/* a string to a number, for each type (NaN for an error) */
+function typeNumber(ty,s){
+ switch(ty){case 'number':case 'range':return floatOf(s);
+  case 'date':return parseDate(s);case 'month':return parseMonth(s);
+  case 'week':return parseWeek(s);case 'time':return parseTime(s);
+  case 'datetime-local':return parseLocal(s);}
+ return NaN;}
+/* a number to a string, for each type ('' for one out of range) */
+function typeString(ty,n){
+ if(!isFinite(n))return '';
+ switch(ty){
+  case 'number':case 'range':return String(n);
+  case 'date':n=Math.floor(n/864e5)*864e5;return Math.abs(n)>MAX_MS||n<utcDay(1,1,1)?'':fmtDate(n);
+  case 'month':{n=Math.floor(n);var y=1970+Math.floor(n/12),mo=((n%12)+12)%12+1;
+   return y<1||utcDay(y,mo,1)>MAX_MS?'':pad(y,4)+'-'+pad(mo,2);}
+  case 'week':return Math.abs(n)>MAX_MS||n<utcDay(1,1,1)?'':fmtWeek(n);
+  case 'time':return fmtTime(Math.round(n),false);
+  case 'datetime-local':{n=Math.round(n);var day=Math.floor(n/864e5)*864e5;
+   return Math.abs(n)>MAX_MS||n<utcDay(1,1,1)?'':fmtDate(day)+'T'+fmtTime(n-day,true);}}
+ return '';}
+var STEP_SCALE={date:864e5,month:1,week:6048e5,time:1000,'datetime-local':1000,number:1,range:1};
+var STEP_DEFAULT={date:1,month:1,week:1,time:60,'datetime-local':60,number:1,range:1};
+function inMin(e,ty){
+ var a=e.getAttribute('min'),n=a===null?NaN:typeNumber(ty,a);
+ return isNaN(n)?(ty==='range'?0:null):n;}
+function inMax(e,ty){
+ var a=e.getAttribute('max'),n=a===null?NaN:typeNumber(ty,a);
+ if(isNaN(n))n=ty==='range'?100:null;
+ if(ty==='range'&&n<inMin(e,ty))n=inMin(e,ty);
+ return n;}
+/* the allowed value step, scaled; null for step="any" */
+function inStep(e,ty){
+ var a=e.getAttribute('step'),n;
+ if(a!==null&&asciiLower(String(a))==='any')return null;
+ n=a===null?NaN:floatOf(a);
+ if(!(n>0))n=STEP_DEFAULT[ty];
+ else if(ty==='date'||ty==='month'||ty==='week')n=Math.max(1,Math.round(n));
+ return n*STEP_SCALE[ty];}
+function inStepBase(e,ty){
+ var a=e.getAttribute('min'),n=a===null?NaN:typeNumber(ty,a);
+ if(!isNaN(n))return n;
+ a=e.getAttribute('value');n=a===null?NaN:typeNumber(ty,a);
+ if(!isNaN(n))return n;
+ return ty==='week'?-2592e5:0;}
+/* exact step arithmetic for decimal steps: 0.1+0.2 is not 0.3 */
+function decimals(n){
+ var s=String(n),e=s.indexOf('e'),k=s.indexOf('.'),d;
+ if(e>=0){d=-Number(s.slice(e+1));s=s.slice(0,e);}else d=0;
+ return Math.max(0,d+(k>=0?s.length-k-1:0));}
+function stepFix(n,base,step){
+ var d=Math.max(decimals(base),decimals(step));
+ return d>0&&d<=15?Number(n.toFixed(d)):n;}
+function stepAligned(v,base,step){
+ var d=Math.max(decimals(v),decimals(base),decimals(step)),k;
+ if(d>15)return Math.abs((v-base)/step-Math.round((v-base)/step))<1e-9;
+ k=Math.pow(10,d);
+ return (Math.round(v*k)-Math.round(base*k))%Math.round(step*k)===0;}
+/* the step-aligned value nearest n, the greater on a tie; dir 1 or -1 for
+   the nearest above or below */
+function stepRound(n,base,step,dir){
+ var q=(n-base)/step,i=dir>0?Math.ceil(q-1e-9):dir<0?Math.floor(q+1e-9):Math.floor(q+0.5+1e-9);
+ return stepFix(base+i*step,base,step);}
+function emailList(v){return v.split(',').map(function(p){return p.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'');});}
+function colourHex(s){
+ var c=NV.__vitaCssColour(String(s));
+ return c<0?'#000000':'#'+pad((c&0xffffff).toString(16),6);}
+/* value sanitization */
+function sanitize(e,ty,v){
+ v=String(v);
+ switch(ty){
+  case 'text':case 'search':case 'tel':case 'password':return v.replace(/[\r\n]/g,'');
+  case 'url':return v.replace(/[\r\n]/g,'').replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'');
+  case 'email':v=v.replace(/[\r\n]/g,'');
+   return e.hasAttribute('multiple')?emailList(v).join(','):v.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'');
+  case 'number':return isNaN(floatOf(v))?'':v;
+  case 'range':{
+   var mn=inMin(e,ty),mx=inMax(e,ty),n=floatOf(v),st=inStep(e,ty),b;
+   if(isNaN(n))n=mx<mn?mn:mn+(mx-mn)/2;
+   if(n<mn)n=mn;if(n>mx)n=mx;
+   if(st!==null){b=inStepBase(e,ty);
+    if(!stepAligned(n,b,st)){n=stepRound(n,b,st,0);
+     if(n>mx)n=stepRound(mx,b,st,-1);if(n<mn)n=stepRound(mn,b,st,1);}}
+   return String(n);}
+  case 'color':return colourHex(v);
+  case 'date':case 'month':case 'week':case 'time':
+   return isNaN(typeNumber(ty,v))?'':v;
+  case 'datetime-local':{var t=parseLocal(v);return isNaN(t)?'':typeString(ty,t);}}
+ return v;}
+/* the raw value: the attribute, or the value set apart from it */
+function rawValue(e){
+ var v=RANGE_V.get(e);
+ if(v!==undefined&&!NV.__vitaInputValue(e,undefined))return v;
+ v=NV.__vitaInputValue(e);return v===undefined?String(e.getAttribute('value')||''):v;}
+var VALUE_TYPE=new WeakMap();
+/* A range's value is kept as min, max and step change, clamped and
+   stepped then, as browsers keep it: a range made with max 20 and then
+   given max 200 stays at 20. One the parser makes has its attributes all
+   at once, and starts from them. */
+var RANGE_V=new WeakMap(),RANGE_ATTRS={min:1,max:1,step:1,value:1,type:1};
+function rangeBefore(e){return inputType(e)==='range'?inputValueGet(e):null;}
+function rangeAfter(e,n,was){
+ if(inputType(e)!=='range'||was===null||n==='value'||n==='type'){RANGE_V.delete(e);return;}
+ var nv=sanitize(e,'range',was);
+ if(NV.__vitaInputValue(e,undefined))NV.__vitaInputValue(e,nv);
+ else RANGE_V.set(e,nv);}
+function inputValueGet(e){
+ var ty=inputType(e),mode=valueMode(ty);
+ if(mode==='default')return String(e.getAttribute('value')||'');
+ if(mode==='on'){var a=e.getAttribute('value');return a===null?'on':a;}
+ if(mode==='filename'){var fl=e.files;return fl&&fl.length?'C:\\fakepath\\'+fl[0].name:'';}
+ var raw=rawValue(e),v=sanitize(e,ty,raw),was=VALUE_TYPE.get(e);
+ /* a value script set under another type is sanitized for this one for
+    good, as a change of type does */
+ if(was!==undefined&&was!==ty&&v!==raw){VALUE_TYPE.set(e,ty);NV.__vitaInputValue(e,v);}
+ return v;}
+function inputValueSet(e,v){
+ var ty=inputType(e),mode=valueMode(ty);
+ if(mode==='default'||mode==='on'){e.setAttribute('value',String(v));return;}
+ if(mode==='filename'){
+  if(String(v)!=='')throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.",'InvalidStateError');
+  e.__vsFiles=null;return;}
+ VALUE_TYPE.set(e,ty);
+ NV.__vitaInputValue(e,sanitize(e,ty,v));}
+NV.__vitaInputSanitized=function(e){return inputValueGet(e);};
+
+function notNumeric(what){
+ return new DOMException("Failed to set the '"+what+"' property on 'HTMLInputElement': This input element does not support "+(what==='valueAsDate'?'Date':'Number')+' values.','InvalidStateError');}
+Object.defineProperty(P,'valueAsNumber',{configurable:true,
+ get:function(){
+  if(this.tagName!=='INPUT')return shadowProp(this,'valueAsNumber',undefined);
+  var ty=inputType(this);return NUMERIC_TYPES[ty]===1?typeNumber(ty,this.value):NaN;},
+ set:function(v){
+  if(this.tagName!=='INPUT')return shadowProp(this,'valueAsNumber',v);
+  var ty=inputType(this);v=Number(v);
+  if(NUMERIC_TYPES[ty]!==1)throw notNumeric('valueAsNumber');
+  if(v===Infinity||v===-Infinity)throw new TypeError("Failed to set the 'valueAsNumber' property on 'HTMLInputElement': The value provided is infinite.");
+  this.value=isNaN(v)?'':typeString(ty,v);}});
+var DATE_TYPES={date:1,month:1,week:1,time:1};
+Object.defineProperty(P,'valueAsDate',{configurable:true,
+ get:function(){
+  if(this.tagName!=='INPUT')return shadowProp(this,'valueAsDate',undefined);
+  var ty=inputType(this);if(DATE_TYPES[ty]!==1)return null;
+  var n=typeNumber(ty,this.value);if(isNaN(n))return null;
+  if(ty==='month'){var y=1970+Math.floor(n/12);n=utcDay(y,(n%12+12)%12+1,1);}
+  return new Date(n);},
+ set:function(v){
+  if(this.tagName!=='INPUT')return shadowProp(this,'valueAsDate',v);
+  var ty=inputType(this);
+  if(DATE_TYPES[ty]!==1)throw notNumeric('valueAsDate');
+  if(v!==null&&!(v instanceof Date))throw new TypeError("Failed to set the 'valueAsDate' property on 'HTMLInputElement': The provided value is not a Date.");
+  var t=v===null?NaN:v.getTime();
+  if(isNaN(t)){this.value='';return;}
+  if(ty==='month'){var d=new Date(t);t=(d.getUTCFullYear()-1970)*12+d.getUTCMonth();}
+  this.value=typeString(ty,t);}});
+function stepBy(e,n,dir,name){
+ var ty=e.tagName==='INPUT'?inputType(e):'';
+ if(NUMERIC_TYPES[ty]!==1)throw new DOMException("Failed to execute '"+name+"' on 'HTMLInputElement': This form element is not steppable.",'InvalidStateError');
+ var st=inStep(e,ty);
+ if(st===null)throw new DOMException("Failed to execute '"+name+"' on 'HTMLInputElement': This form element does not have an allowed value step.",'InvalidStateError');
+ n=n===undefined?1:Math.trunc(Number(n))||0;
+ var mn=inMin(e,ty),mx=inMax(e,ty),b=inStepBase(e,ty);
+ if(mn!==null&&mx!==null){
+  if(mn>mx)return;
+  if(stepRound(mn,b,st,1)>mx)return;}
+ var v=typeNumber(ty,e.value);if(isNaN(v))v=0;
+ var before=v;
+ if(!stepAligned(v,b,st))v=stepRound(v,b,st,dir*n>=0?1:-1);
+ else v=stepFix(v+st*n*dir,b,st);
+ if(mn!==null&&v<mn)v=stepRound(mn,b,st,1);
+ if(mx!==null&&v>mx)v=stepRound(mx,b,st,-1);
+ if((dir>0&&v<before)||(dir<0&&v>before))return;
+ e.value=typeString(ty,v);}
+P.stepUp=function(n){return stepBy(this,n,1,'stepUp');};
+P.stepDown=function(n){return stepBy(this,n,-1,'stepDown');};
+['min','max','step'].forEach(function(a){Object.defineProperty(P,a,{configurable:true,
+ get:function(){if(this.tagName!=='INPUT')return shadowProp(this,a,undefined);
+  var v=this.getAttribute(a);return v===null?'':v;},
+ set:function(v){if(this.tagName!=='INPUT')return shadowProp(this,a,v);
+  this.setAttribute(a,String(v));}});});
+
+/* --- constraint validation ------------------------------------------- */
+var EMAIL_RE=/^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+function radioGroup(e){
+ var n=e.getAttribute('name'),f=e.form,root,out=[],all,i;
+ if(!n)return [e];
+ root=f||(e.getRootNode?e.getRootNode():D);
+ all=root.querySelectorAll?root.querySelectorAll('input'):[];
+ for(i=0;i<all.length;i++){var r=all[i];
+  if(r.getAttribute('name')===n&&inputType(r)==='radio'&&r.form===f)out.push(r);}
+ if(out.indexOf(e)<0)out.push(e);
+ return out;}
+function patternOk(e,v){
+ var p=e.getAttribute('pattern'),re;
+ if(p===null)return true;
+ try{re=new RegExp('^(?:'+p+')$','v');}catch(x){return true;}
+ return re.test(v);}
+function selectMissing(s){
+ var o=s.options,i,sel=[];
+ for(i=0;i<o.length;i++)if(o[i].selected)sel.push(o[i]);
+ if(!sel.length)return true;
+ if(s.multiple||(s.size|0)>1)return false;
+ var first=o[0];
+ return sel.length===1&&sel[0]===first&&first.value===''&&first.parentNode===s;}
+/* the flags, worked out as they are read */
+function validityFlags(e){
+ var f={},tag=e.tagName,ty,v,n,mn,mx,st;
+ if(tag==='INPUT'){
+  ty=inputType(e);v=e.value;
+  var mutable=!controlDisabled(e)&&!e.hasAttribute('readonly');
+  if(REQUIRED_TYPES[ty]===1&&(e.hasAttribute('required')||
+     (ty==='radio'&&radioGroup(e).some(function(r){return r.hasAttribute('required');})))&&
+     (mutable||ty==='checkbox'||ty==='radio'||ty==='file')&&!controlDisabled(e)){
+   if(ty==='checkbox')f.valueMissing=!e.checked;
+   else if(ty==='radio'){var g=radioGroup(e);f.valueMissing=!g.some(function(r){return r.checked;});}
+   else if(ty==='file')f.valueMissing=!(e.files&&e.files.length);
+   else f.valueMissing=mutable&&v==='';}
+  if(v!==''&&(ty==='email'||ty==='url')){
+   if(ty==='email')f.typeMismatch=(e.hasAttribute('multiple')?emailList(v):[v]).some(function(x){return !EMAIL_RE.test(x);});
+   else{try{new URL(v);}catch(x){f.typeMismatch=true;}}}
+  if(v!==''&&PATTERN_TYPES[ty]===1)
+   f.patternMismatch=(ty==='email'&&e.hasAttribute('multiple')?emailList(v):[v]).some(function(x){return !patternOk(e,x);});
+  if(NUMERIC_TYPES[ty]===1&&v!==''&&!isNaN(n=typeNumber(ty,v))){
+   mn=inMin(e,ty);mx=inMax(e,ty);
+   if(ty==='time'&&mn!==null&&mx!==null&&mn>mx){
+    if(n>mx&&n<mn)f.rangeUnderflow=f.rangeOverflow=true;}
+   else{if(mn!==null&&n<mn)f.rangeUnderflow=true;if(mx!==null&&n>mx)f.rangeOverflow=true;}
+   st=inStep(e,ty);
+   if(st!==null&&!stepAligned(n,inStepBase(e,ty),st))f.stepMismatch=true;}}
+ else if(tag==='TEXTAREA'){
+  if(e.hasAttribute('required')&&!controlDisabled(e)&&!e.hasAttribute('readonly'))f.valueMissing=e.value==='';}
+ else if(tag==='SELECT'){
+  if(e.hasAttribute('required')&&!controlDisabled(e))f.valueMissing=selectMissing(e);}
+ if(e.__customError)f.customError=true;
+ return f;}
+var VS_FLAGS=['valueMissing','typeMismatch','patternMismatch','tooLong','tooShort',
+ 'rangeUnderflow','rangeOverflow','stepMismatch','badInput','customError'];
+var VS_OF=new WeakMap();
+function ValidityState(){throw new TypeError('Illegal constructor');}
+function makeValidity(fn){var v=Object.create(ValidityState.prototype);VS_OF.set(v,fn);return v;}
+function vsFlags(v){var fn=VS_OF.get(v);if(!fn)throw new TypeError('Illegal invocation');return fn();}
+VS_FLAGS.forEach(function(k){Object.defineProperty(ValidityState.prototype,k,{configurable:true,enumerable:true,
+ get:function(){return !!vsFlags(this)[k];}});});
+Object.defineProperty(ValidityState.prototype,'valid',{configurable:true,enumerable:true,get:function(){
+ var f=vsFlags(this);for(var i=0;i<VS_FLAGS.length;i++)if(f[VS_FLAGS[i]])return false;return true;}});
+Object.defineProperty(ValidityState.prototype,Symbol.toStringTag,{configurable:true,value:'ValidityState'});
 W.ValidityState=ValidityState;
-Object.defineProperty(P,'validity',{configurable:true,get:function(){return new ValidityState(this);}});
+var VALIDITY=new WeakMap();
+Object.defineProperty(P,'validity',{configurable:true,get:function(){
+ var v=VALIDITY.get(this),el=this;
+ if(!v){v=makeValidity(function(){return validityFlags(el);});VALIDITY.set(this,v);}
+ return v;}});
+function barred(e){
+ var t=e.tagName;
+ if(t!=='INPUT'&&t!=='SELECT'&&t!=='TEXTAREA'&&t!=='BUTTON')return true;
+ if(t==='INPUT'){var ty=inputType(e);if(ty==='hidden'||ty==='reset'||ty==='button')return true;}
+ if(t==='BUTTON'){var bt=asciiLower(String(e.getAttribute('type')||'submit'));if(bt==='reset'||bt==='button')return true;}
+ if(controlDisabled(e))return true;
+ if((t==='INPUT'||t==='TEXTAREA')&&e.hasAttribute('readonly'))return true;
+ return !!closestTag(e,'DATALIST');}
 Object.defineProperty(P,'willValidate',{configurable:true,get:function(){
- return CONTROLS.indexOf(this.tagName)>=0&&this.tagName!=='FIELDSET'&&this.tagName!=='OBJECT'&&
-  !this.disabled&&!this.readOnly&&this.type!=='hidden';}});
+ if(CONTROLS.indexOf(this.tagName)<0)return shadowProp(this,'willValidate',undefined);
+ return !barred(this);}});
+function validityMessage(e,f){
+ if(f.customError)return e.__customError;
+ var ty=e.tagName==='INPUT'?inputType(e):'';
+ if(f.valueMissing){
+  if(ty==='checkbox')return 'Please check this box if you want to proceed.';
+  if(ty==='radio')return 'Please select one of these options.';
+  if(ty==='file')return 'Please select a file.';
+  if(e.tagName==='SELECT')return 'Please select an item in the list.';
+  return 'Please fill out this field.';}
+ if(f.typeMismatch)return ty==='email'?'Please enter an email address.':'Please enter a URL.';
+ if(f.patternMismatch)return 'Please match the requested format.';
+ if(f.rangeUnderflow)return 'Value must be greater than or equal to '+e.getAttribute('min')+'.';
+ if(f.rangeOverflow)return 'Value must be less than or equal to '+e.getAttribute('max')+'.';
+ if(f.stepMismatch)return 'Please enter a valid value.';
+ return '';}
 Object.defineProperty(P,'validationMessage',{configurable:true,get:function(){
- return this.__customError||(this.validity.valueMissing?'Please fill out this field.':'');}});
-P.setCustomValidity=function(m){Object.defineProperty(this,'__customError',
- {configurable:true,writable:true,enumerable:false,value:String(m||'')});};
+ if(CONTROLS.indexOf(this.tagName)<0)return shadowProp(this,'validationMessage',undefined);
+ if(barred(this))return '';
+ return validityMessage(this,validityFlags(this));}});
+P.setCustomValidity=function(m){
+ needArgs(arguments.length,1,'setCustomValidity');
+ Object.defineProperty(this,'__customError',
+ {configurable:true,writable:true,enumerable:false,value:String(m)});};
+/* each control that is a candidate and invalid hears invalid; a form
+   asks every one of them */
+function checkOne(e){
+ if(barred(e)||e.validity.valid)return true;
+ e.dispatchEvent(uaEvent(new Event('invalid',{bubbles:false,cancelable:true})));
+ return false;}
+function checkAll(form,report){
+ var ok=true,first=null;
+ listOf(form.elements).forEach(function(c){
+  if(c.tagName==='FIELDSET'||c.tagName==='OUTPUT'||c.tagName==='OBJECT')return;
+  if(!checkOne(c)){ok=false;if(!first)first=c;}});
+ if(report&&first&&first.focus)try{first.focus();}catch(x){}
+ return ok;}
 P.checkValidity=function(){
- if(this.tagName==='FORM')return listOf(this.elements).every(function(c){return c.checkValidity();});
- if(!this.willValidate)return true;
- if(this.validity.valid)return true;
- this.dispatchEvent(uaEvent(new Event('invalid',{bubbles:false,cancelable:true})));
- return false;};
-P.reportValidity=function(){return this.checkValidity();};
-/* Text selection inside a control. Nothing here has a caret, so the
- * selection is whatever a script last set, over the value it can see. */
+ if(this.tagName==='FORM')return checkAll(this,false);
+ if(CONTROLS.indexOf(this.tagName)<0)return shadowProp(this,'checkValidity',undefined);
+ return checkOne(this);};
+P.reportValidity=function(){
+ if(this.tagName==='FORM')return checkAll(this,true);
+ var ok=this.checkValidity();
+ if(!ok&&this.focus)try{this.focus();}catch(x){}
+ return ok;};
+/* Text selection inside a control: what a script last set, over the
+ * value it can see. The types that have no selection give null and
+ * refuse to set one. */
+function selectionApplies(e){
+ return e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&SELECTION_TYPES[inputType(e)]===1);}
+function noSelection(e,what){
+ return new DOMException("Failed to "+what+" on 'HTMLInputElement': The input element's type ('"+inputType(e)+"') does not support selection.",'InvalidStateError');}
 ['selectionStart','selectionEnd'].forEach(function(k){Object.defineProperty(P,k,{configurable:true,
- get:function(){return this['__'+k]===undefined?String(this.value||'').length:this['__'+k];},
- set:function(v){this['__'+k]=Number(v)||0;}});});
+ get:function(){
+  if(this.tagName==='INPUT'&&!selectionApplies(this))return null;
+  return this['__'+k]===undefined?String(this.value||'').length:Math.min(this['__'+k],String(this.value||'').length);},
+ set:function(v){
+  if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"set the '"+k+"' property");
+  this['__'+k]=Number(v)>>>0;}});});
 Object.defineProperty(P,'selectionDirection',{configurable:true,
- get:function(){return this.__selectionDirection||'none';},
- set:function(v){this.__selectionDirection=String(v);}});
-P.setSelectionRange=function(s,e,d){this.selectionStart=s;this.selectionEnd=e;
+ get:function(){
+  if(this.tagName==='INPUT'&&!selectionApplies(this))return null;
+  return this.__selectionDirection||'none';},
+ set:function(v){
+  if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"set the 'selectionDirection' property");
+  this.__selectionDirection=String(v);}});
+P.setSelectionRange=function(s,e,d){
+ if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"execute 'setSelectionRange'");
+ this.selectionStart=s;this.selectionEnd=e;
  this.selectionDirection=d||'none';this.dispatchEvent(uaEvent(new Event('select')));};
-P.setRangeText=function(rep,s,e){var v=String(this.value||'');
+P.setRangeText=function(rep,s,e){
+ if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"execute 'setRangeText'");
+ var v=String(this.value||'');
  if(s===undefined){s=this.selectionStart;e=this.selectionEnd;}
  this.value=v.slice(0,s)+String(rep)+v.slice(e);};
-P.select=function(){this.setSelectionRange(0,String(this.value||'').length);};
+P.select=function(){
+ if(this.tagName==='INPUT'&&!selectionApplies(this))return;
+ this.setSelectionRange(0,String(this.value||'').length);};
 P.showPicker=GAP('input.showPicker');
-P.stepUp=function(n){this.value=(Number(this.value)||0)+(n===undefined?1:Number(n));};
-P.stepDown=function(n){this.stepUp(-(n===undefined?1:Number(n)));};
-Object.defineProperty(P,'valueAsNumber',{configurable:true,
- get:function(){var v=parseFloat(this.value);return isNaN(v)?NaN:v;},
- set:function(v){this.value=String(v);}});
-Object.defineProperty(P,'valueAsDate',{configurable:true,
- get:function(){var d=new Date(this.value);return isNaN(d.getTime())?null:d;},
- set:function(v){this.value=v?new Date(v).toISOString().slice(0,10):'';}});
 Object.defineProperty(P,'files',{configurable:true,get:function(){
  if(this.tagName!=='INPUT'||this.type!=='file')return null;
  var l=[];l.item=function(i){return this[i]||null;};return l;}});
@@ -5522,18 +5896,12 @@ Object.defineProperty(P,'index',{configurable:true,get:function(){
    if(t==='SELECT'){var i=this.selectedIndex,o=this.options;return i>=0&&o[i]?o[i].value:'';}
    if(t==='OPTION'){var v=this.getAttribute('value');return v===null?this.textContent:v;}
    if(t==='TEXTAREA')return this.textContent;
+   if(t==='INPUT')return inputValueGet(this);
    return d.get.call(this);},
   set:function(v){var t=this.tagName;
    if(t==='SELECT'){var o=this.options;for(var i=0;i<o.length;i++)o[i].selected=(o[i].value===String(v));return;}
    if(t==='TEXTAREA'){this.textContent=String(v);return;}
-   if(t==='INPUT'){
-    /* value sanitization: a one-line field holds no line breaks, and an
-       address none around it either (HTML standard) */
-    var ty=String(this.getAttribute('type')||'text').toLowerCase();
-    if(/^(text|search|tel|password|url|email)$/.test(ty)||
-       !/^(hidden|checkbox|radio|file|submit|image|reset|button|number|range|color|date|month|week|time|datetime-local)$/.test(ty)){
-     v=String(v).replace(/[\r\n]/g,'');
-     if(ty==='url'||ty==='email')v=v.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'');}}
+   if(t==='INPUT'){inputValueSet(this,v);return;}
    d.set.call(this,v);}});})();
 /* requestSubmit fires submit (a SubmitEvent naming its submitter) and
    goes on unless it is cancelled; submit() does neither */
@@ -5584,7 +5952,7 @@ NV.__vitaImplicitSubmit=function(form){
  var els=listOf(form.elements),def=null,blocking=0,i,e;
  for(i=0;i<els.length;i++){e=els[i];
   if(!def&&isSubmitButton(e))def=e;
-  if(e.tagName==='INPUT'&&/^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/.test(String(e.getAttribute('type')||'text').toLowerCase()))blocking++;}
+  if(e.tagName==='INPUT'&&/^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/.test(inputType(e)))blocking++;}
  if(def){if(!controlDisabled(def))def.click();return true;}
  if(blocking<=1)formSubmit(form,null,false);
  return true;};
@@ -5646,6 +6014,10 @@ P.reset=function(){
  listOf(this.elements).forEach(function(c){
   if(c.tagName==='SELECT'){c.selectedIndex=0;return;}
   if(c.type==='checkbox'||c.type==='radio'){c.checked=c.defaultChecked;return;}
+  if(c.tagName==='INPUT'){
+   if(valueMode(inputType(c))==='value'){RANGE_V.delete(c);NV.__vitaInputValue(c,null);}
+   else if(inputType(c)==='file')c.__vsFiles=null;
+   return;}
   c.value=c.defaultValue;});};
 
 /* --- image, script and link ---------------------------------------------
@@ -8415,6 +8787,18 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    if(isMedia(this)&&String(n).toLowerCase()==='src'&&st(this).net!==EMPTY)
     load(this);
    return r;};})();
+ /* a range's kept value follows min, max and step (above) */
+ (function(){
+  var sa=P.setAttribute,ra=P.removeAttribute;
+  function watched(e,n){return e.tagName==='INPUT'&&typeof n==='string'&&RANGE_ATTRS[asciiLower(n)]===1;}
+  P.setAttribute=function(n,v){
+   if(!watched(this,n))return sa.apply(this,arguments);
+   var was=rangeBefore(this),r=sa.apply(this,arguments);
+   rangeAfter(this,asciiLower(n),was);return r;};
+  P.removeAttribute=function(n){
+   if(!watched(this,n))return ra.apply(this,arguments);
+   var was=rangeBefore(this),r=ra.apply(this,arguments);
+   rangeAfter(this,asciiLower(n),was);return r;};})();
  /* --- Media Source Extensions --------------------------------------
   * MediaSource, SourceBuffer and SourceBufferList as the W3C
   * specification has them, over the buffers in C (vita/media/mse.c):
@@ -10569,8 +10953,8 @@ Object.defineProperty(P,'tabIndex',{configurable:true,
  Object.defineProperty(P,'type',{configurable:true,
   get:function(){
    var v=this.getAttribute('type');
-   if(v!==null&&v!=='')return this.tagName==='INPUT'?String(v).toLowerCase():v;
-   if(this.tagName==='INPUT')return 'text';
+   if(this.tagName==='INPUT')return inputType(this);
+   if(v!==null&&v!=='')return v;
    if(this.tagName==='BUTTON')return 'submit';
    if(this.tagName==='OL')return '1';
    return '';},
@@ -10585,7 +10969,7 @@ Object.defineProperty(P,'tabIndex',{configurable:true,
  var d=Object.getOwnPropertyDescriptor(P,'value');
  Object.defineProperty(P,'value',{configurable:true,get:d.get,
   set:function(v){
-   if(!ownStateFor('value',v)&&(this.tagName==='INPUT'||this.tagName==='TEXTAREA')&&
+   if(!ownStateFor('value',v)&&this.tagName==='TEXTAREA'&&
       !Object.prototype.hasOwnProperty.call(this,'__defaultValue')){
     Object.defineProperty(this,'__defaultValue',{configurable:true,
      writable:true,value:this.tagName==='TEXTAREA'?

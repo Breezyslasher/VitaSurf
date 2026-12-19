@@ -1,0 +1,34 @@
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index a7705b5..7b17b81 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -931,6 +931,16 @@ static void html_texty_element_update(html_content *htmlc, dom_node *node)
+ }
+ 
+ 
++/* A control's value set by script (VitaSurf): an input's value stands
++ * apart from its value attribute once set, so no attribute change tells
++ * the gadget; the binding calls this instead. */
++void html_control_value_changed(html_content *htmlc, dom_node *node)
++{
++	if (htmlc != NULL && node != NULL)
++		html_texty_element_update(htmlc, node);
++}
++
++
+ /**
+  * callback for DOMNodeInserted end type
+  */
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 8334acc..ebc85de 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1149,4 +1149,8 @@ void html_parse_end(html_content *html);
+ /** Whether a node is no longer in its document (VitaSurf). */
+ bool html_node_detached(dom_node *node);
+ 
++/* a control's value set by script, which no attribute change carries
++ * to its gadget (VitaSurf) */
++void html_control_value_changed(html_content *htmlc, dom_node *node);
++
+ #endif

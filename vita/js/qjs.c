@@ -23535,6 +23535,104 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
+ * __vitaCssColour(text) (VitaSurf): a CSS colour as the color property
+ * reads it, as 0xRRGGBB, or -1 for anything else; an input of type color
+ * takes any CSS colour.
+ */
+static JSValue win_vita_css_colour(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	size_t len = 0;
+	const char *s;
+	css_color c = 0;
+	bool ok = false;
+
+	(void)this_val;
+	if (argc < 1) {
+		return JS_NewInt32(ctx, -1);
+	}
+	s = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (len > 4096 || css_parse_colour(s, len, &c, &ok) != CSS_OK) {
+		ok = false;
+	}
+	JS_FreeCString(ctx, s);
+	return JS_NewInt32(ctx, ok ? (int32_t)(c & 0xffffff) : -1);
+}
+
+/*
+ * __vitaInputValue(input[, value]) (VitaSurf): an input's value, which
+ * stands apart from its value attribute once set (libdom's dirty value
+ * flag), or with a second argument sets it and tells the page's gadget,
+ * as no attribute change carries it there; with null as the second
+ * argument the value goes back to following the attribute (form
+ * reset), and with undefined it says whether the value stands apart.
+ * Gives the raw value, the prelude sanitizing it for its type.
+ */
+static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	dom_html_element_type tt;
+	dom_string *v = NULL;
+	jsthread *home;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL) {
+		return JS_UNDEFINED;
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL ||
+	    dom_html_element_get_tag_type(node, &tt) != DOM_NO_ERR ||
+	    tt != DOM_HTML_ELEMENT_TYPE_INPUT) {
+		return JS_UNDEFINED;
+	}
+	if (argc < 2) {
+		if (dom_html_input_element_get_value(
+			    (dom_html_input_element *)node, &v) != DOM_NO_ERR) {
+			v = NULL;
+		}
+		return str_result(ctx, v);
+	}
+	if (JS_IsUndefined(argv[1])) {
+		bool dirty = false;
+
+		dom_html_input_element_vita_value_dirty(
+			(dom_html_input_element *)node, &dirty);
+		return JS_NewBool(ctx, dirty);
+	}
+	if (JS_IsNull(argv[1])) {
+		dom_html_input_element_vita_reset_value(
+			(dom_html_input_element *)node);
+	} else {
+		size_t len = 0;
+		const char *s = JS_ToCStringLen(ctx, &len, argv[1]);
+
+		if (s == NULL) {
+			return JS_EXCEPTION;
+		}
+		v = to_dom_string_len(s, len);
+		JS_FreeCString(ctx, s);
+		if (v == NULL) {
+			return JS_ThrowOutOfMemory(ctx);
+		}
+		dom_html_input_element_set_value(
+			(dom_html_input_element *)node, v);
+		dom_string_unref(v);
+	}
+	vita_dom_gen++;
+	home = node_home(thread, node);
+	if (home != NULL && home->htmlc != NULL && !home->closed) {
+		html_control_value_changed(home->htmlc, node);
+	}
+	return JS_UNDEFINED;
+}
+
+/*
  * __vitaImageState(img): [natural width, natural height, complete] as the
  * HTML standard has them (VitaSurf): the picture's own size once it is
  * in, 0 by 0 until then or when it failed, and complete true once there
@@ -24656,6 +24754,12 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaPopover", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaBox",
 			  JS_NewCFunction(ctx, win_vita_box, "__vitaBox", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCssColour",
+			  JS_NewCFunction(ctx, win_vita_css_colour,
+					  "__vitaCssColour", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaInputValue",
+			  JS_NewCFunction(ctx, win_vita_input_value,
+					  "__vitaInputValue", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaImageState",
 			  JS_NewCFunction(ctx, win_vita_image_state,
 					  "__vitaImageState", 1));
