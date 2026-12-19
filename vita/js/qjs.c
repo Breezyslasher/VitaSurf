@@ -381,6 +381,7 @@ struct jsthread {
 	 */
 	unsigned script_depth;    /**< nested entries from C into script */
 	bool draining;            /**< end_script is running promise jobs */
+	bool atomics_poll;        /**< atomics_poll_cb is scheduled */
 	/** this entry came from another realm's running script: a frame's
 	 * listener the page dispatched to (see begin_script) */
 	bool entered_inside;
@@ -10731,6 +10732,47 @@ static bool next_event_safe;
  */
 static uint64_t bc_last_activity_ms;
 
+/*
+ * Atomics.waitAsync (VitaSurf): a promise a notify from another thread
+ * (an AudioWorklet's) or a timeout settles is settled by the runtime's
+ * next JS_ExecutePendingJob, so while one waits a poll runs the jobs
+ * again, when the earliest is due and at least every 50 ms.
+ */
+static void begin_script(jsthread *thread, enum script_why why);
+static void end_script(jsthread *thread);
+
+static void atomics_poll_cb(void *p)
+{
+	jsthread *thread = p;
+
+	thread->atomics_poll = false;
+	if (thread->closed) {
+		return;
+	}
+	if (thread_frozen(thread, FROZEN_TIMER)) {
+		thread->atomics_poll = true;
+		guit->misc->schedule(FROZEN_POLL_MS, atomics_poll_cb, thread);
+		return;
+	}
+	begin_script(thread, SCRIPT_TIMER);
+	end_script(thread);
+}
+
+static void atomics_poll_arm(jsthread *thread)
+{
+	int ms;
+
+	if (thread->atomics_poll || thread->closed) {
+		return;
+	}
+	ms = JS_AtomicsAsyncWaiting(thread->heap->rt);
+	if (ms < 0) {
+		return;
+	}
+	thread->atomics_poll = true;
+	guit->misc->schedule(ms < 50 ? ms : 50, atomics_poll_cb, thread);
+}
+
 static void begin_script(jsthread *thread, enum script_why why)
 {
 	jsthread *outer;
@@ -11129,6 +11171,7 @@ static void end_script(jsthread *thread)
 	}
 	thread->script_depth = 0;
 	thread->draining = false;
+	atomics_poll_arm(thread);
 	if (thread->overrun_count > 0) {
 		thread->scripts_killed++;
 		if (budget_secs(thread) != 0) {
@@ -26159,6 +26202,8 @@ nserror js_closethread(jsthread *thread)
 	guit->misc->schedule(-1, deferred_load_check, thread);
 	thread->load_deferred = false;
 	guit->misc->schedule(-1, scroll_events_cb, thread);
+	guit->misc->schedule(-1, atomics_poll_cb, thread);
+	thread->atomics_poll = false;
 	thread->scroll_scheduled = false;
 	while (thread->n_scroll_pending > 0) {
 		dom_node_unref(

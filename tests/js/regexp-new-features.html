@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<!-- RegExp features Chrome has that QuickJS lacked (VitaSurf, libregexp.c
+     and quickjs.c): modifiers, (?ims-ims:...), an op whose meaning
+     depends on i or m given its group's flags by a prefix; duplicate
+     named groups in different alternatives, a backreference to each and
+     the group that took part giving the name its value; the captures
+     of a quantified atom cleared each time it runs (RepeatMatcher), which
+     QuickJS had done once before a quantifier that may run no times; and
+     RegExp's legacy static properties ($1 to $9, input, lastMatch,
+     lastParen, leftContext, rightContext). Each answer is Chrome's but the
+     one SPEC_ONLY names, test262's; each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var WANT = [
+"i on: [true,false]",
+"i off: [true,false]",
+"m on: [true,false]",
+"m off: false",
+"s on: [true,false]",
+"s off: false",
+"class: [true,false]",
+"backref: [true,false]",
+"property: [true,true,true]",
+"boundary: [true,true,false]",
+"nested: [true,false]",
+"quantified: \"AaAb\"",
+"lookbehind: [true,false]",
+"alternatives: \"x__\"",
+"several flags: true",
+"remove several: false",
+"syntax (?ii:a): SyntaxError",
+"syntax (?i-i:a): SyntaxError",
+"syntax (?-:a): SyntaxError",
+"syntax (?i)a: SyntaxError",
+"syntax (?x:a): SyntaxError",
+"syntax (?i-m-s:a): SyntaxError",
+"syntax (?I:a): SyntaxError",
+"syntax (?i-:a): \"ok\"",
+"syntax (?-i:a) u: \"ok\"",
+"dup exec b: [\"b\",null,\"b\"]",
+"dup exec a: {\"y\":\"a\"}",
+"dup order: [\"x\",\"y\",\"z\"]",
+"dup values: [\"b\",\"a\",\"c\"]",
+"dup backref: [true,false]",
+"dup forward backref: [\"b\",null,\"b\"]",
+"dup repeated: [[\"aabb\",null,\"b\"],\"b\"]",
+"dup repeated no: false",
+"dup indices: {\"y\":[0,1]}",
+"dup replace: \"[a][b]\"",
+"dup replace fn: \"ab\"",
+"dup nested ok: \"b\"",
+"dup same alternative: SyntaxError",
+"dup across nesting: SyntaxError",
+"dup in lookahead: \"ok\"",
+"dup in lookbehind: true",
+"dup three: \"c\"",
+"dup match all: [\"a\",\"b\"]",
+"reset (?:(a)|b)*: [\"ab\",null]",
+"reset (?:(a)|b)+: [\"ab\",null]",
+"reset (?:(a)|b){2}: [\"ab\",null]",
+"reset (?:(a)|b){1,3}: [\"ab\",null]",
+"reset (?:(a)|b){2,}: [\"abb\",null]",
+"reset (z)((a+)?(b+)?(c))*: [\"zaacbbbcac\",\"z\",\"ac\",\"a\",null,\"c\"]",
+"reset (?:(a)|b)*?c: [\"abc\",null]",
+"reset (?:(a)|b)??: [\"\",null]",
+"reset (?:(a)|(b))+: [\"aab\",null,\"b\"]",
+"reset ((a)|b)+: [\"ab\",\"b\",null]",
+"reset (?:(a)|b)*\\1: [\"ab\",null]",
+"legacy exec: [\"b\",\"\",\"\",\"b\",\"\",\"a\",\"d\",\"abd\",\"abd\",\"b\",\"a\",\"d\",\"\"]",
+"legacy lastParen: \"b\"",
+"legacy replace: [\"2\",\"2\",\"x1y\"]",
+"legacy replace fn: [[\"2\",\"2\"],\"2\"]",
+"legacy split: [\";\",\";\"]",
+"legacy test: [\"o\",\"f\",\"o\"]",
+"legacy failure keeps: \"o\"",
+"legacy match g: [\"b\",\"abc\",\"\"]",
+"legacy matchAll: \"2\"",
+"legacy search: \"y\"",
+"legacy wide: [\"\u00e9\u00e9\",\"\u4e2d\"]",
+"legacy set input: [\"42\",\"string\",\"42\"]",
+"legacy descriptors: [\"$1:functionundefinedfalsetrue\",\"$9:functionundefinedfalsetrue\",\"input:functionfunctionfalsetrue\",\"$_:functionfunctionfalsetrue\",\"lastMatch:functionundefinedfalsetrue\",\"$&:functionundefinedfalsetrue\",\"lastParen:functionundefinedfalsetrue\",\"$+:functionundefinedfalsetrue\",\"leftContext:functionundefinedfalsetrue\",\"$`:functionundefinedfalsetrue\",\"rightContext:functionundefinedfalsetrue\",\"$':functionundefinedfalsetrue\"]",
+"legacy not $0: [null,null]",
+"compile: [true,\"/b/i\",0]"
+];
+/* Chrome gives each legacy property a setter that does nothing; the
+   legacy RegExp features proposal, and test262, give input and $_ alone
+   one */
+var SPEC_ONLY = {"legacy descriptors": 1};
+var chrome = navigator.userAgent.indexOf("Chrome") >= 0;
+var r = [];
+function t(name, f) {
+  var v;
+  try { v = JSON.stringify(f()); } catch (e) { v = e.name; }
+  r.push(name + ': ' + v);
+}
+function R(s, f) { return new RegExp(s, f); }
+
+/* modifiers */
+t('i on', function () { return [R('(?i:a)b').test('Ab'), R('(?i:a)b').test('AB')]; });
+t('i off', function () { return [R('(?-i:a)b', 'i').test('aB'), R('(?-i:a)b', 'i').test('AB')]; });
+t('m on', function () { return [R('(?m:^b)').test('a\nb'), R('^b').test('a\nb')]; });
+t('m off', function () { return R('(?-m:^b)', 'm').test('a\nb'); });
+t('s on', function () { return [R('(?s:a.b)').test('a\nb'), R('a.b').test('a\nb')]; });
+t('s off', function () { return R('(?-s:a.b)', 's').test('a\nb'); });
+t('class', function () { return [R('(?i:[a-c])').test('B'), R('(?-i:[a-c])', 'i').test('B')]; });
+t('backref', function () { return [R('(a)(?i:\\1)').test('aA'), R('(a)(?-i:\\1)', 'i').test('aA')]; });
+t('property', function () { return [R('(?i:\\p{Lu})', 'u').test('a'), /\p{Lu}/ui.test('a'), /\P{Lu}/ui.test('A')]; });
+t('boundary', function () { return [R('(?i:\\b)', 'u').test('\u017f'), /\b/ui.test('\u212a'), /\b/u.test('\u017f')]; });
+t('nested', function () { return [R('(?i:a(?-i:b)c)').test('AbC'), R('(?i:a(?-i:b)c)').test('ABC')]; });
+t('quantified', function () { return 'xAaAbz'.match(R('(?i:a)+b'))[0]; });
+t('lookbehind', function () { return [R('(?<=(?i:A))b').test('ab'), R('(?<=(?-i:A))b', 'i').test('ab')]; });
+t('alternatives', function () { return 'xBy'.replace(R('(?i:b)|y', 'g'), '_'); });
+t('several flags', function () { return R('(?ims:^a.b$)').test('x\nA\nB\ny'); });
+t('remove several', function () { return R('(?-ims:^a.b$)', 'ims').test('x\nA\nB\ny'); });
+['(?ii:a)', '(?i-i:a)', '(?-:a)', '(?i)a', '(?x:a)', '(?i-m-s:a)', '(?I:a)'].forEach(function (p) {
+  t('syntax ' + p, function () { R(p); return 'ok'; });
+});
+t('syntax (?i-:a)', function () { R('(?i-:a)'); return 'ok'; });
+t('syntax (?-i:a) u', function () { R('(?-i:a)', 'u'); return 'ok'; });
+
+/* duplicate named groups */
+t('dup exec b', function () { return R('(?<y>a)|(?<y>b)').exec('b'); });
+t('dup exec a', function () { return R('(?<y>a)|(?<y>b)').exec('a').groups; });
+t('dup order', function () { return Object.keys(R('(?:(?<x>a)|(?<y>a)(?<x>b))(?:(?<z>c)|(?<z>d))').exec('abc').groups); });
+t('dup values', function () { var g = R('(?:(?<x>a)|(?<y>a)(?<x>b))(?:(?<z>c)|(?<z>d))').exec('abc').groups; return [g.x, g.y, g.z]; });
+t('dup backref', function () { return [R('(?:(?<y>a)|(?<y>b))\\k<y>').test('bb'), R('(?:(?<y>a)|(?<y>b))\\k<y>').test('ba')]; });
+t('dup forward backref', function () { return R('\\k<y>(?:(?<y>a)|(?<y>b))', 'u').exec('b'); });
+t('dup repeated', function () { var m = R('(?:(?:(?<x>a)|(?<x>b))\\k<x>){2}').exec('aabb'); return [m, m.groups.x]; });
+t('dup repeated no', function () { return R('(?:(?:(?<x>a)|(?<x>b))\\k<x>){2}').test('abab'); });
+t('dup indices', function () { return R('(?<y>a)|(?<y>b)', 'd').exec('b').indices.groups; });
+t('dup replace', function () { return 'ab'.replace(R('(?<y>a)|(?<y>b)', 'g'), '[$<y>]'); });
+t('dup replace fn', function () { return 'ab'.replace(R('(?<y>a)|(?<y>b)', 'g'), function () { return arguments[arguments.length - 1].y; }); });
+t('dup nested ok', function () { return R('(?:(?<y>a)|x(?<y>b))').exec('xb').groups.y; });
+t('dup same alternative', function () { R('(?<y>a)(?<y>b)'); return 'ok'; });
+t('dup across nesting', function () { R('(?<y>a)(?:x|(?<y>b))'); return 'ok'; });
+t('dup in lookahead', function () { R('(?=(?<y>a))|(?<y>b)'); return 'ok'; });
+t('dup in lookbehind', function () { return R('(?<=(?:(?<y>a)|(?<y>b))\\k<y>)c').test('bbc'); });
+t('dup three', function () { return R('(?<y>a)|(?<y>b)|(?<y>c)').exec('c').groups.y; });
+t('dup match all', function () { return Array.from('abc'.matchAll(R('(?<y>a)|(?<y>b)', 'g')), function (m) { return m.groups.y; }); });
+
+/* each iteration of a quantifier starts with its captures cleared */
+[['(?:(a)|b)*', 'ab'], ['(?:(a)|b)+', 'ab'], ['(?:(a)|b){2}', 'ab'], ['(?:(a)|b){1,3}', 'ab'],
+ ['(?:(a)|b){2,}', 'abb'], ['(z)((a+)?(b+)?(c))*', 'zaacbbbcac'], ['(?:(a)|b)*?c', 'abc'],
+ ['(?:(a)|b)??', 'a'], ['(?:(a)|(b))+', 'aab'], ['((a)|b)+', 'ab'], ['(?:(a)|b)*\\1', 'aba']].forEach(function (c) {
+  t('reset ' + c[0], function () { return R(c[0]).exec(c[1]); });
+});
+
+/* legacy static properties */
+t('legacy exec', function () {
+  /(b)(c)?/.exec('abd');
+  return [RegExp.$1, RegExp.$2, RegExp.$9, RegExp.lastMatch, RegExp.lastParen, RegExp.leftContext,
+          RegExp.rightContext, RegExp.input, RegExp['$_'], RegExp['$&'], RegExp['$`'], RegExp["$'"], RegExp['$+']];
+});
+t('legacy lastParen', function () { /(a)(b)/.exec('xab'); return RegExp.lastParen; });
+t('legacy replace', function () { 'x1y2'.replace(/(\d)/g, ''); return [RegExp.$1, RegExp.lastMatch, RegExp.leftContext]; });
+t('legacy replace fn', function () { var seen = []; 'x1y2'.replace(/(\d)/g, function (m) { seen.push(RegExp.$1); return m; }); return [seen, RegExp.$1]; });
+t('legacy split', function () { 'a,b;c'.split(/([,;])/); return [RegExp.$1, RegExp.lastMatch]; });
+t('legacy test', function () { /(o)/.test('foo'); return [RegExp.$1, RegExp.leftContext, RegExp.rightContext]; });
+t('legacy failure keeps', function () { /(o)/.test('foo'); /(q)/.test('zzz'); return RegExp.$1; });
+t('legacy match g', function () { 'abcb'.match(/b/g); return [RegExp.lastMatch, RegExp.leftContext, RegExp.rightContext]; });
+t('legacy matchAll', function () { Array.from('a1b2'.matchAll(/(\d)/g)); return RegExp.$1; });
+t('legacy search', function () { 'xyz'.search(/(y)/); return RegExp.$1; });
+t('legacy wide', function () { /(\u00e9+)/.exec('ab\u00e9\u00e9\u4e2d'); return [RegExp.$1, RegExp.rightContext]; });
+t('legacy set input', function () { RegExp.input = 42; return [RegExp.input, typeof RegExp.input, RegExp['$_']]; });
+t('legacy descriptors', function () {
+  return ['$1', '$9', 'input', '$_', 'lastMatch', '$&', 'lastParen', '$+', 'leftContext', '$`', 'rightContext', "$'"].map(function (n) {
+    var d = Object.getOwnPropertyDescriptor(RegExp, n);
+    return n + ':' + typeof d.get + typeof d.set + d.enumerable + d.configurable;
+  });
+});
+t('legacy not $0', function () { return [RegExp.$0, RegExp.$10]; });
+t('compile', function () { var re = /a/g; re.lastIndex = 3; var x = re.compile('b', 'i'); return [x === re, String(re), re.lastIndex]; });
+
+r.forEach(function (l, i) {
+  if (chrome && SPEC_ONLY[WANT[i].split(':')[0]]) return;
+  if (WANT === null) { console.log('regexp-new-features: GOT ' + JSON.stringify(l)); return; }
+  console.log('regexp-new-features: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('regexp-new-features: done');
+</script></body></html>

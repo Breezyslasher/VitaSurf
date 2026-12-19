@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<!-- Uint8Array's base64 and hex encodings (VitaSurf, quickjs.c:
+     fromBase64, fromHex, toBase64, toHex, setFromBase64, setFromHex), as
+     the specification's FromBase64 and FromHex have them: whitespace,
+     padding, the three ways of handling a last chunk, base64url, and the
+     bytes of every whole chunk before an error written by the set
+     methods before they throw. Each answer is Chrome's; each line must
+     say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var WANT = [
+"toBase64: [\"\",\"Zg==\",\"Zm8=\",\"Zm9v\",\"Zm9vYg==\",\"Zm9vYmE=\",\"Zm9vYmFy\"]",
+"toBase64 url: \"-_-_\"",
+"toBase64 std: \"+/+/\"",
+"toBase64 omit: [\"AQ\",\"AQI\"]",
+"toBase64 bad alphabet: TypeError",
+"toBase64 alphabet object: TypeError",
+"toBase64 options primitive: TypeError",
+"toBase64 options null: TypeError",
+"toBase64 not Uint8Array: TypeError",
+"toBase64 subarray: \"AgME\"",
+"toBase64 detached: TypeError",
+"toHex: \"00010f10abff\"",
+"fromHex: \"0,255,16,171,205\"",
+"fromHex odd: SyntaxError",
+"fromHex bad: SyntaxError",
+"fromHex not string: TypeError",
+"fromHex wide: SyntaxError",
+"fromHex space: SyntaxError",
+"fromBase64: \"102,111,111,98,97,114\"",
+"fromBase64 padded: [\"102\",\"102,111\"]",
+"fromBase64 unpadded: [\"102\",\"102,111\"]",
+"fromBase64 whitespace: \"102,111,111,98,97,114\"",
+"fromBase64 space in padding: \"102\"",
+"fromBase64 one char: SyntaxError",
+"fromBase64 five chars: SyntaxError",
+"fromBase64 one pad: SyntaxError",
+"fromBase64 after pad: SyntaxError",
+"fromBase64 three pads: SyntaxError",
+"fromBase64 url chars: [\"251,255,191\",\"251,255,191\"]",
+"fromBase64 url refuses +: SyntaxError",
+"fromBase64 std refuses -: SyntaxError",
+"fromBase64 extra bits loose: [\"102\",\"102\"]",
+"fromBase64 extra bits strict: SyntaxError",
+"fromBase64 strict unpadded: SyntaxError",
+"fromBase64 strict ok: \"102\"",
+"fromBase64 stop partial: [\"102,111,111\",\"102,111,111\"]",
+"fromBase64 stop bad: SyntaxError",
+"fromBase64 bad handling: TypeError",
+"fromBase64 option order: [\"alphabet\",\"last\"]",
+"fromBase64 not string: TypeError",
+"fromBase64 wide: SyntaxError",
+"fromBase64 nbsp: SyntaxError",
+"fromBase64 result: [true,3,0,3]",
+"setFromBase64: [{\"read\":8,\"written\":6},\"102,111,111,98,97,114,9,9\",[\"read\",\"written\"]]",
+"setFromBase64 short: [{\"read\":4,\"written\":3},\"102,111,111,9\",[\"read\",\"written\"]]",
+"setFromBase64 exact: [{\"read\":8,\"written\":6},\"102,111,111,98,97,114\",[\"read\",\"written\"]]",
+"setFromBase64 room for 1: [{\"read\":8,\"written\":4},\"102,111,111,98\",[\"read\",\"written\"]]",
+"setFromBase64 partial room: [{\"read\":4,\"written\":3},\"102,111,111,9\",[\"read\",\"written\"]]",
+"setFromBase64 error after chunk: [\"SyntaxError\",\"102,111,111,9,9,9,9,9\"]",
+"setFromBase64 error in last: [\"SyntaxError\",\"102,111,111,9,9,9,9,9\"]",
+"setFromBase64 zero: [{\"read\":0,\"written\":0},\"\",[\"read\",\"written\"]]",
+"setFromBase64 stop: [{\"read\":4,\"written\":3},\"102,111,111,9,9,9,9,9\",[\"read\",\"written\"]]",
+"setFromBase64 strict: [\"SyntaxError\",\"102,111,111,9,9,9,9,9\"]",
+"setFromBase64 whitespace read: [{\"read\":4,\"written\":3},\"102,111,111\",[\"read\",\"written\"]]",
+"setFromBase64 subarray: [{\"read\":4,\"written\":3},\"0,0,1,2,3,0\"]",
+"setFromBase64 detached: TypeError",
+"setFromHex: [{\"read\":10,\"written\":5},\"1,2,3,4,5,9,9,9\"]",
+"setFromHex short: [{\"read\":4,\"written\":2},\"1,2\"]",
+"setFromHex error: [\"SyntaxError\",\"1,2,9,9,9,9,9,9\"]",
+"setFromHex odd: [\"SyntaxError\",\"9,9,9,9,9,9,9,9\"]",
+"lengths: [1,1,0,0,1,1]",
+"not on TypedArray: [\"undefined\",\"undefined\",false]",
+"round trip: [true,true,true,1336,1334,true]"
+];
+var r = [];
+function t(name, f) {
+  var v;
+  try { v = JSON.stringify(f()); } catch (e) { v = e.name; }
+  r.push(name + ': ' + v);
+}
+function A(x) { return Array.from(x).join(','); }
+
+t('toBase64', function () { return ['', 'f', 'fo', 'foo', 'foob', 'fooba', 'foobar'].map(function (s) { return new TextEncoder().encode(s).toBase64(); }); });
+t('toBase64 url', function () { return new Uint8Array([251, 255, 191]).toBase64({ alphabet: 'base64url' }); });
+t('toBase64 std', function () { return new Uint8Array([251, 255, 191]).toBase64(); });
+t('toBase64 omit', function () { return [new Uint8Array([1]).toBase64({ omitPadding: true }), new Uint8Array([1, 2]).toBase64({ omitPadding: 1 })]; });
+t('toBase64 bad alphabet', function () { return new Uint8Array([1]).toBase64({ alphabet: 'other' }); });
+t('toBase64 alphabet object', function () { return new Uint8Array([1]).toBase64({ alphabet: { toString: function () { return 'base64'; } } }); });
+t('toBase64 options primitive', function () { return new Uint8Array([1]).toBase64(1); });
+t('toBase64 options null', function () { return new Uint8Array([1]).toBase64(null); });
+t('toBase64 not Uint8Array', function () { return Uint8Array.prototype.toBase64.call(new Int8Array(2)); });
+t('toBase64 subarray', function () { return new Uint8Array([1, 2, 3, 4, 5]).subarray(1, 4).toBase64(); });
+t('toBase64 detached', function () { var u = new Uint8Array(4); u.buffer.transfer(); return u.toBase64(); });
+t('toHex', function () { return new Uint8Array([0, 1, 15, 16, 171, 255]).toHex(); });
+t('fromHex', function () { return A(Uint8Array.fromHex('00ff10AbcD')); });
+t('fromHex odd', function () { return Uint8Array.fromHex('abc'); });
+t('fromHex bad', function () { return Uint8Array.fromHex('zz'); });
+t('fromHex not string', function () { return Uint8Array.fromHex(12); });
+t('fromHex wide', function () { return Uint8Array.fromHex('a\u0100'); });
+t('fromHex space', function () { return Uint8Array.fromHex('ab cd'); });
+t('fromBase64', function () { return A(Uint8Array.fromBase64('Zm9vYmFy')); });
+t('fromBase64 padded', function () { return [A(Uint8Array.fromBase64('Zg==')), A(Uint8Array.fromBase64('Zm8='))]; });
+t('fromBase64 unpadded', function () { return [A(Uint8Array.fromBase64('Zg')), A(Uint8Array.fromBase64('Zm8'))]; });
+t('fromBase64 whitespace', function () { return A(Uint8Array.fromBase64(' Zm\n9v\tYm\fFy\r ')); });
+t('fromBase64 space in padding', function () { return A(Uint8Array.fromBase64('Zg= =')); });
+t('fromBase64 one char', function () { return Uint8Array.fromBase64('Z'); });
+t('fromBase64 five chars', function () { return Uint8Array.fromBase64('Zm9vY'); });
+t('fromBase64 one pad', function () { return Uint8Array.fromBase64('Zg='); });
+t('fromBase64 after pad', function () { return Uint8Array.fromBase64('Zg==Zg=='); });
+t('fromBase64 three pads', function () { return Uint8Array.fromBase64('Z==='); });
+t('fromBase64 url chars', function () { return [A(Uint8Array.fromBase64('-_-_', { alphabet: 'base64url' })), A(Uint8Array.fromBase64('+/+/'))]; });
+t('fromBase64 url refuses +', function () { return Uint8Array.fromBase64('+/+/', { alphabet: 'base64url' }); });
+t('fromBase64 std refuses -', function () { return Uint8Array.fromBase64('-_-_'); });
+t('fromBase64 extra bits loose', function () { return [A(Uint8Array.fromBase64('Zh==')), A(Uint8Array.fromBase64('Zh'))]; });
+t('fromBase64 extra bits strict', function () { return Uint8Array.fromBase64('Zh==', { lastChunkHandling: 'strict' }); });
+t('fromBase64 strict unpadded', function () { return Uint8Array.fromBase64('Zg', { lastChunkHandling: 'strict' }); });
+t('fromBase64 strict ok', function () { return A(Uint8Array.fromBase64('Zg==', { lastChunkHandling: 'strict' })); });
+t('fromBase64 stop partial', function () { return [A(Uint8Array.fromBase64('Zm9vYg', { lastChunkHandling: 'stop-before-partial' })), A(Uint8Array.fromBase64('Zm9vYg=', { lastChunkHandling: 'stop-before-partial' }))]; });
+t('fromBase64 stop bad', function () { return Uint8Array.fromBase64('Zm9vY!', { lastChunkHandling: 'stop-before-partial' }); });
+t('fromBase64 bad handling', function () { return Uint8Array.fromBase64('Zg==', { lastChunkHandling: 'lax' }); });
+t('fromBase64 option order', function () {
+  var seen = [];
+  var o = { get alphabet() { seen.push('alphabet'); return 'base64'; }, get lastChunkHandling() { seen.push('last'); return 'loose'; } };
+  Uint8Array.fromBase64('Zg==', o);
+  return seen;
+});
+t('fromBase64 not string', function () { return Uint8Array.fromBase64({ toString: function () { return 'Zg=='; } }); });
+t('fromBase64 wide', function () { return Uint8Array.fromBase64('Zg\u2028='); });
+t('fromBase64 nbsp', function () { return Uint8Array.fromBase64('Zg\u00a0=='); });
+t('fromBase64 result', function () { var u = Uint8Array.fromBase64('AAEC'); return [Object.getPrototypeOf(u) === Uint8Array.prototype, u.length, u.byteOffset, u.buffer.byteLength]; });
+
+function setB(src, size, opts) {
+  var u = new Uint8Array(size).fill(9);
+  try { var res = u.setFromBase64(src, opts); return [res, A(u), Object.keys(res)]; } catch (e) { return [e.name, A(u)]; }
+}
+function setH(src, size) {
+  var u = new Uint8Array(size).fill(9);
+  try { var res = u.setFromHex(src); return [res, A(u)]; } catch (e) { return [e.name, A(u)]; }
+}
+t('setFromBase64', function () { return setB('Zm9vYmFy', 8); });
+t('setFromBase64 short', function () { return setB('Zm9vYmFy', 4); });
+t('setFromBase64 exact', function () { return setB('Zm9vYmFy', 6); });
+t('setFromBase64 room for 1', function () { return setB('Zm9vYg==', 4); });
+t('setFromBase64 partial room', function () { return setB('Zm9vYmE=', 4); });
+t('setFromBase64 error after chunk', function () { return setB('Zm9v!mFy', 8); });
+t('setFromBase64 error in last', function () { return setB('Zm9vYm!=', 8); });
+t('setFromBase64 zero', function () { return setB('Zm9v', 0); });
+t('setFromBase64 stop', function () { return setB('Zm9vYmF', 8, { lastChunkHandling: 'stop-before-partial' }); });
+t('setFromBase64 strict', function () { return setB('Zm9vYh==', 8, { lastChunkHandling: 'strict' }); });
+t('setFromBase64 whitespace read', function () { return setB('Zm9v  YmFy  ', 3); });
+t('setFromBase64 subarray', function () { var u = new Uint8Array(6); var res = u.subarray(2, 5).setFromBase64('AQID'); return [res, A(u)]; });
+t('setFromBase64 detached', function () { var u = new Uint8Array(4); u.buffer.transfer(); return u.setFromBase64('AA=='); });
+t('setFromHex', function () { return setH('0102030405', 8); });
+t('setFromHex short', function () { return setH('0102030405', 2); });
+t('setFromHex error', function () { return setH('0102zz04', 8); });
+t('setFromHex odd', function () { return setH('01020', 8); });
+t('lengths', function () { return [Uint8Array.fromBase64.length, Uint8Array.fromHex.length, Uint8Array.prototype.toBase64.length, Uint8Array.prototype.toHex.length, Uint8Array.prototype.setFromBase64.length, Uint8Array.prototype.setFromHex.length]; });
+t('not on TypedArray', function () { return [typeof Int8Array.fromBase64, typeof Int8Array.prototype.toHex, Object.getPrototypeOf(Uint8Array).hasOwnProperty('fromHex')]; });
+t('round trip', function () {
+  var u = new Uint8Array(1000);
+  for (var i = 0; i < u.length; i++) u[i] = (i * 73 + 11) & 255;
+  var b = u.toBase64(), h = u.toHex(), b2 = u.toBase64({ alphabet: 'base64url', omitPadding: true });
+  return [A(Uint8Array.fromBase64(b)) === A(u), A(Uint8Array.fromHex(h)) === A(u), A(Uint8Array.fromBase64(b2, { alphabet: 'base64url' })) === A(u), b.length, b2.length, b === btoa(String.fromCharCode.apply(null, u))];
+});
+
+r.forEach(function (l, i) {
+  if (WANT === null) { console.log('uint8array-base64: GOT ' + JSON.stringify(l)); return; }
+  console.log('uint8array-base64: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('uint8array-base64: done');
+</script></body></html>
