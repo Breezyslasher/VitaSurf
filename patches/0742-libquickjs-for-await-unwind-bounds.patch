@@ -1,0 +1,42 @@
+diff --git a/quickjs.c b/quickjs.c
+index bbdaa06..871f85d 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -22614,10 +22614,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+            iterator_get_value_done is emitted): the iterator is done and
+            is not closed, as ECMA-262's ForIn/OfBodyEvaluation has it
+            (VitaSurf) */
+-        bool await_next = pc && pc > b->byte_code_buf + 1 &&
+-            ((pc[0] == OP_await && pc[1] == OP_iterator_get_value_done) ||
+-             (pc[0] == OP_iterator_get_value_done && pc[-1] == OP_await) ||
+-             (pc[-1] == OP_iterator_get_value_done && pc[-2] == OP_await));
++        bool await_next = false, await_seen = false;
+         while (sp > stack_buf) {
+             JSValue val = *--sp;
+             JS_FreeValue(ctx, val);
+@@ -22627,9 +22624,24 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     /* enumerator: close it with a throw */
+                     JS_FreeValue(ctx, sp[-1]); /* drop the next method */
+                     sp--;
++                    if (!await_seen) {
++                        /* only the innermost enumerator can be the for
++                           await whose next step threw */
++                        const uint8_t *bc = b->byte_code_buf;
++                        const uint8_t *end = bc + b->byte_code_len;
++                        await_seen = true;
++                        await_next = pc && pc >= bc + 2 && pc < end &&
++                            ((pc + 1 < end && pc[0] == OP_await &&
++                              pc[1] == OP_iterator_get_value_done) ||
++                             (pc[0] == OP_iterator_get_value_done &&
++                              pc[-1] == OP_await) ||
++                             (pc[-1] == OP_iterator_get_value_done &&
++                              pc[-2] == OP_await));
++                    } else {
++                        await_next = false;
++                    }
+                     if (!await_next && !JS_IsUndefined(sp[-1]))
+                         JS_IteratorClose(ctx, sp[-1], true);
+-                    await_next = false;
+                 } else {
+                     *sp++ = rt->current_exception;
+                     rt->current_exception = JS_UNINITIALIZED;

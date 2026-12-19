@@ -6,10 +6,10 @@
      undefined past the end, where QuickJS answered -1 or false; and slice
      into a species array over the same buffer further on copies a byte at
      a time from the start, repeating what it copied, where QuickJS used
-     memmove. Each answer is Node's but includes(undefined, 4) on four
-     elements made fewer, false by the specification (k = 4 is not below
-     the length read first) and true in V8; those are not run in Chrome.
-     Each line must say PASS. -->
+     memmove. Each answer is Chrome's, and Node's but includes(undefined,
+     4) on four elements made fewer, false by the specification (k = 4 is
+     not below the length read first) and true in Node 22. Each line must
+     say PASS. -->
 <html><head><meta charset=utf-8></head><body><script>
 var out = [];
 [Uint16Array, BigInt64Array].forEach(function (TA) {
@@ -34,7 +34,7 @@ var out = [];
     out.push([TA.name + ' slice(' + st + ', ' + en + ') into the buffer at ' + off, r]);
   }
 });
-var V8_DIFFERS = ["Uint16Array includes(undefined, 4) shrunk to 0", "Uint16Array includes(undefined, 4) shrunk to 1", "Uint16Array includes(undefined, 4) shrunk to 3", "BigInt64Array includes(undefined, 4) shrunk to 0", "BigInt64Array includes(undefined, 4) shrunk to 1", "BigInt64Array includes(undefined, 4) shrunk to 3"];
+var V8_DIFFERS = [];
 var WANT = {
 "Uint16Array indexOf(7, -5) shrunk to 0": "-1",
 "Uint16Array indexOf(undefined, -5) shrunk to 0": "-1",

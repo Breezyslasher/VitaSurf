@@ -1,0 +1,233 @@
+diff --git a/quickjs.c b/quickjs.c
+index 6a87311..2a71eb1 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -20765,6 +20765,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             if (js_iterator_get_value_done(ctx, sp))
+                 goto exception;
+             sp += 1;
++            /* for await's iterator, done: not closed at the loop's end,
++               as for_of_next leaves a sync one (VitaSurf) */
++            if (JS_VALUE_GET_TAG(sp[-1]) == JS_TAG_BOOL &&
++                JS_VALUE_GET_INT(sp[-1])) {
++                JS_FreeValue(ctx, sp[-5]);
++                sp[-5] = JS_UNDEFINED;
++            }
+             BREAK;
+         CASE(OP_iterator_check_object):
+             if (unlikely(!JS_IsObject(sp[-1]))) {
+@@ -22595,6 +22602,15 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             rt->throw_hook(ctx, rt->current_exception);
+     }
+     if (!JS_IsUncatchableError(rt->current_exception)) {
++        /* thrown by a for await's next step, its call of next, the await
++           of what it gave or the check of the result (the only place
++           iterator_get_value_done is emitted): the iterator is done and
++           is not closed, as ECMA-262's ForIn/OfBodyEvaluation has it
++           (VitaSurf) */
++        bool await_next = pc && pc > b->byte_code_buf + 1 &&
++            ((pc[0] == OP_await && pc[1] == OP_iterator_get_value_done) ||
++             (pc[0] == OP_iterator_get_value_done && pc[-1] == OP_await) ||
++             (pc[-1] == OP_iterator_get_value_done && pc[-2] == OP_await));
+         while (sp > stack_buf) {
+             JSValue val = *--sp;
+             JS_FreeValue(ctx, val);
+@@ -22604,7 +22620,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     /* enumerator: close it with a throw */
+                     JS_FreeValue(ctx, sp[-1]); /* drop the next method */
+                     sp--;
+-                    JS_IteratorClose(ctx, sp[-1], true);
++                    if (!await_next && !JS_IsUndefined(sp[-1]))
++                        JS_IteratorClose(ctx, sp[-1], true);
++                    await_next = false;
+                 } else {
+                     *sp++ = rt->current_exception;
+                     rt->current_exception = JS_UNINITIALIZED;
+@@ -23865,6 +23883,8 @@ typedef struct BlockEnv {
+     int scope_level;
+     uint8_t has_iterator : 1;
+     uint8_t is_regular_stmt : 1; // i.e. not a loop statement
++    uint8_t is_async_iter : 1; /* for await: its iterator is closed by
++                                  AsyncIteratorClose (VitaSurf) */
+ } BlockEnv;
+ 
+ typedef struct JSGlobalVar {
+@@ -31695,6 +31715,43 @@ static void push_break_entry(JSFunctionDef *fd, BlockEnv *be,
+     be->scope_level = fd->scope_level;
+     be->has_iterator = false;
+     be->is_regular_stmt = false;
++    be->is_async_iter = false;
++}
++
++/* ECMA-262's AsyncIteratorClose with a normal completion, for the
++   iterator on the top of the stack, which it takes: its return method
++   called, what that gives awaited and then required to be an object; an
++   iterator already done (undefined) is let be (VitaSurf) */
++static void emit_async_iterator_close(JSParseState *s, bool may_be_done)
++{
++    int label_noret, label_skip, label_end;
++
++    label_noret = new_label(s);
++    label_skip = new_label(s);
++    label_end = new_label(s);
++    /* iter */
++    if (may_be_done) {
++        emit_op(s, OP_dup);
++        emit_op(s, OP_is_undefined);
++        emit_goto(s, OP_if_true, label_skip);
++    }
++    emit_op(s, OP_get_field2);
++    emit_atom(s, JS_ATOM_return);
++    /* iter return */
++    emit_op(s, OP_dup);
++    emit_op(s, OP_is_undefined_or_null);
++    emit_goto(s, OP_if_true, label_noret);
++    emit_op(s, OP_call_method);
++    emit_u16(s, 0);
++    emit_op(s, OP_await);
++    emit_op(s, OP_iterator_check_object);
++    emit_op(s, OP_drop);
++    emit_goto(s, OP_goto, label_end);
++    emit_label(s, label_noret);
++    emit_op(s, OP_drop);
++    emit_label(s, label_skip);
++    emit_op(s, OP_drop);
++    emit_label(s, label_end);
+ }
+ 
+ static void pop_break_entry(JSFunctionDef *fd)
+@@ -31729,7 +31786,12 @@ static __exception int emit_break(JSParseState *s, JSAtom name, int is_cont)
+             }
+         }
+         i = 0;
+-        if (top->has_iterator) {
++        if (top->has_iterator && top->is_async_iter) {
++            emit_op(s, OP_drop); /* catch offset */
++            emit_op(s, OP_drop); /* next */
++            emit_async_iterator_close(s, false);
++            i += 3;
++        } else if (top->has_iterator) {
+             emit_op(s, OP_iterator_close);
+             i += 3;
+         }
+@@ -31783,7 +31845,12 @@ static void emit_return(JSParseState *s, bool hasval)
+                instruction instead. */
+             emit_op(s, OP_nip_catch);
+             /* stack: iter_obj next ret_val */
+-            if (top->has_iterator) {
++            if (top->has_iterator && top->is_async_iter) {
++                /* stack: iter_obj next ret_val */
++                emit_op(s, OP_nip); /* next */
++                emit_op(s, OP_swap);
++                emit_async_iterator_close(s, false);
++            } else if (top->has_iterator) {
+                 if (s->cur_func->func_kind == JS_FUNC_ASYNC_GENERATOR) {
+                     int label_next, label_next2;
+                     emit_op(s, OP_nip); /* next */
+@@ -32171,6 +32238,7 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+            that a yield in the expression does not try to close a
+            not-yet-created iterator */
+         break_entry.has_iterator = true;
++        break_entry.is_async_iter = is_async;
+         break_entry.drop_count += 2;
+         if (is_async)
+             emit_op(s, OP_for_await_of_start);
+@@ -32212,10 +32280,81 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+     }
+ 
+     emit_label(s, label_body);
+-    if (js_parse_statement(s))
+-        return -1;
++    if (is_for_of && is_async) {
++        /* the body throwing closes the iterator with AsyncIteratorClose,
++           its return awaited and what it does ignored, and the error
++           thrown again (VitaSurf): a catch handler round the body, with
++           an empty finally as try has, so that break, continue and
++           return leave it as they leave a try */
++        BlockEnv body_env;
++        int label_exc, label_fin, label_ign, label_rethrow, label_nr, label_done;
++        int tmp_idx;
++
++        label_exc = new_label(s);
++        label_fin = new_label(s);
++        emit_goto(s, OP_catch, label_exc);
++        push_break_entry(s->cur_func, &body_env, JS_ATOM_NULL, -1, -1, 1);
++        body_env.label_finally = label_fin;
++        if (js_parse_statement(s))
++            return -1;
++        close_scopes(s, s->cur_func->scope_level, block_scope_level);
++        pop_break_entry(s->cur_func);
++        if (js_is_live_code(s)) {
++            emit_op(s, OP_drop); /* the body's catch offset */
++            emit_goto(s, OP_goto, label_cont);
++        }
++        emit_label(s, label_fin);
++        emit_op(s, OP_ret);
+ 
+-    close_scopes(s, s->cur_func->scope_level, block_scope_level);
++        emit_label(s, label_exc);
++        /* iter next catch_offset exc -> undefined next catch_offset exc,
++           the iterator held in a local: the loop's own catch offset then
++           finds no iterator to close when the error goes on, and the
++           catch offset round the close stays where it is pushed */
++        tmp_idx = add_var(s->ctx, s->cur_func, JS_ATOM__ret_);
++        if (tmp_idx < 0)
++            return -1;
++        emit_op(s, OP_rot4l);
++        emit_op(s, OP_put_loc);
++        emit_u16(s, tmp_idx);
++        emit_op(s, OP_undefined);
++        emit_op(s, OP_rot4l);
++        emit_op(s, OP_rot4l);
++        emit_op(s, OP_rot4l);
++        label_ign = new_label(s);
++        label_rethrow = new_label(s);
++        label_nr = new_label(s);
++        label_done = new_label(s);
++        emit_goto(s, OP_catch, label_ign);
++        emit_op(s, OP_get_loc);
++        emit_u16(s, tmp_idx);
++        /* ... catch_offset iter */
++        emit_op(s, OP_get_field2);
++        emit_atom(s, JS_ATOM_return);
++        emit_op(s, OP_dup);
++        emit_op(s, OP_is_undefined_or_null);
++        emit_goto(s, OP_if_true, label_nr);
++        emit_op(s, OP_call_method);
++        emit_u16(s, 0);
++        emit_op(s, OP_await);
++        emit_op(s, OP_drop);
++        emit_goto(s, OP_goto, label_done);
++        emit_label(s, label_nr);
++        emit_op(s, OP_drop);
++        emit_op(s, OP_drop);
++        emit_label(s, label_done);
++        emit_op(s, OP_drop); /* catch offset */
++        emit_goto(s, OP_goto, label_rethrow);
++        emit_label(s, label_ign);
++        emit_op(s, OP_drop); /* what closing threw */
++        emit_label(s, label_rethrow);
++        emit_op(s, OP_throw);
++    } else {
++        if (js_parse_statement(s))
++            return -1;
++
++        close_scopes(s, s->cur_func->scope_level, block_scope_level);
++    }
+ 
+     emit_label(s, label_cont);
+     if (is_for_of) {
+@@ -32243,7 +32382,12 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+     emit_op(s, OP_drop);
+ 
+     emit_label(s, label_break);
+-    if (is_for_of) {
++    if (is_for_of && is_async) {
++        /* close and drop enum_rec, awaiting the close (VitaSurf) */
++        emit_op(s, OP_drop); /* catch offset */
++        emit_op(s, OP_drop); /* next */
++        emit_async_iterator_close(s, true);
++    } else if (is_for_of) {
+         /* close and drop enum_rec */
+         emit_op(s, OP_iterator_close);
+     } else {
