@@ -1,0 +1,123 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 65259b2..89792c0 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -271,6 +271,7 @@ struct curl_done_info {
+ 	bool set;
+ 	long connects;
+ 	curl_off_t dns, connect, tls, request, first, total, bytes;
++	curl_off_t up;		/**< bytes of request body sent */
+ };
+ 
+ /** Information for a single fetch. */
+@@ -2526,6 +2527,94 @@ static void fetch_curl_note_times(struct curl_fetch_info *f)
+ #endif
+ }
+ 
++/* whether every request is logged as it ends (VitaSurf) */
++static bool fetch_curl_netlog_wanted(void)
++{
++	static int wanted = -1;
++
++	if (wanted < 0) {
++#ifdef __vita__
++		wanted = vita_netlog_wanted() ? 1 : 0;
++#else
++		wanted = getenv("VITASURF_NETLOG") != NULL ? 1 : 0;
++#endif
++	}
++	return wanted != 0;
++}
++
++/**
++ * One line for a request that ended (VitaSurf), when the user asked for
++ * them with the netlog flag file: what a browser's network panel lists,
++ * its method, address, status, protocol, the request body's type and the
++ * bytes sent and received, and its time. The address is left without its
++ * query, and nothing of the headers' values or the bodies is logged, as
++ * Chrome's net-export leaves cookies and credentials out unless asked.
++ */
++static void fetch_curl_netlog(struct curl_fetch_info *f, CURLcode result)
++{
++	const struct curl_done_info *d = &f->done_info;
++	const char *version = "";
++	const char *ctype = "";
++	size_t ctype_len = 0;
++	char *where = NULL;
++	size_t where_len = 0;
++	char end[64];
++	struct curl_slist *h;
++	long code = f->http_code != 0 ? f->http_code : f->cap.code;
++	bool body = f->postdata != NULL &&
++		f->postdata->type != FETCH_POSTDATA_NONE;
++
++	if (!fetch_curl_netlog_wanted())
++		return;
++	switch (f->cap.version) {
++	case 1: version = " HTTP/1.0"; break;
++	case 2: version = " HTTP/1.1"; break;
++	case 3: version = " HTTP/2"; break;
++	case 30: version = " HTTP/3"; break;
++	default: break;
++	}
++	if (body) {
++		for (h = f->headers; h != NULL; h = h->next) {
++			if (strncasecmp(h->data, "Content-Type:", 13) == 0) {
++				ctype = h->data + 13;
++				while (*ctype == ' ')
++					ctype++;
++				ctype_len = strcspn(ctype, ";");
++			}
++		}
++		if (ctype_len == 0) {
++			ctype = f->postdata->type ==
++				FETCH_POSTDATA_MULTIPART ?
++				"multipart/form-data" : "no type";
++			ctype_len = strlen(ctype);
++		}
++	}
++	if (nsurl_get(f->url, NSURL_SCHEME | NSURL_HOST | NSURL_PORT |
++		      NSURL_PATH, &where, &where_len) != NSERROR_OK)
++		where = NULL;
++	if (f->abort)
++		snprintf(end, sizeof end, ", given up");
++	else if (f->stopped)
++		snprintf(end, sizeof end, ", stopped");
++	else if (result != CURLE_OK)
++		snprintf(end, sizeof end, ", curl error %d", (int)result);
++	else
++		end[0] = '\0';
++	NSLOG(netsurf, INFO, "netlog: %s %s%s %li%s, %s%.*s%s%u bytes sent, "
++	      "%u received, %u ms%s",
++	      f->cap.method[0] != '\0' ? f->cap.method :
++	      (body ? "POST" : "GET"),
++	      where != NULL ? where : "(an address)",
++	      nsurl_has_component(f->url, NSURL_QUERY) ? "?..." : "",
++	      code, version,
++	      ctype_len > 0 ? "a body of " : "", (int)ctype_len, ctype,
++	      ctype_len > 0 ? ", " : "",
++	      (unsigned int)(d->set ? d->up : 0),
++	      (unsigned int)(d->set ? d->bytes : 0),
++	      (unsigned int)(d->set ? d->total / 1000 : 0), end);
++	free(where);
++}
++
+ /* what curl says of a transfer that ended, read on the thread it ran on
+  * (VitaSurf) */
+ static void fetch_curl_capture_done(CURL *h, struct curl_done_info *d)
+@@ -2541,6 +2630,7 @@ static void fetch_curl_capture_done(CURL *h, struct curl_done_info *d)
+ 	curl_easy_getinfo(h, CURLINFO_STARTTRANSFER_TIME_T, &d->first);
+ 	curl_easy_getinfo(h, CURLINFO_TOTAL_TIME_T, &d->total);
+ 	curl_easy_getinfo(h, CURLINFO_SIZE_DOWNLOAD_T, &d->bytes);
++	curl_easy_getinfo(h, CURLINFO_SIZE_UPLOAD_T, &d->up);
+ #else
+ 	(void)h;
+ #endif
+@@ -2628,6 +2718,7 @@ static void fetch_curl_done(struct curl_fetch_info *f, CURLcode result)
+ #endif
+ 	NSLOG(netsurf, INFO, "done %s", nsurl_access(f->url));
+ 	fetch_curl_note_times(f);
++	fetch_curl_netlog(f, result);
+ 
+ 	if ((abort_fetch == false) &&
+ 	    (result == CURLE_OK ||

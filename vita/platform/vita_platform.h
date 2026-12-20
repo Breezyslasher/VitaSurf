@@ -48,6 +48,9 @@
 /* drop a file of this name to leave sockets' receive buffers as SceNet
    makes them */
 #define VITASURF_NO_RCVBUF_FLAG VITASURF_DATA_DIR "/norcvbuf"
+/* drop a file of this name to have every request logged as it ends, as
+   a browser's network panel lists them */
+#define VITASURF_NETLOG_FLAG VITASURF_DATA_DIR "/netlog"
 #define VITASURF_CA_BUNDLE    VITASURF_RES_DIR "/cacert.pem"
 /* Intl.NumberFormat's locale data, from scripts/gen-intl-numbers.mjs */
 #define VITASURF_INTL_PAK     VITASURF_RES_DIR "/intl.pak"
@@ -295,6 +298,13 @@ bool vita_curl_pump_wanted(void);
  * read once, so a page can be timed both ways on the device.
  */
 bool vita_net_thread_wanted(void);
+
+/**
+ * Whether every request is logged as it ends (VitaSurf; see
+ * fetch_curl_netlog): only when the netlog flag file is there, read once,
+ * as a browser's network panel or net-export is opened by the user.
+ */
+bool vita_netlog_wanted(void);
 
 /** Whether video is drawn by the GPU over the page (no nogpuvideo flag). */
 bool vita_gpu_video_wanted(void);
