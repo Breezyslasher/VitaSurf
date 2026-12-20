@@ -42,15 +42,13 @@
 
 extern fbtk_widget_t *fbtk;
 
-#define SET_WIDTH      660
+#define SET_WIDTH      900
 #define SET_HEADER     36
 #define SET_TAB_H      34
 #define SET_ROW_H      32
 #define SET_ABOUT_H    22
 #define SET_ABOUT_ROWS 4
 #define SET_PAD        8
-/* characters on a line of the description, at fbtk's font */
-#define SET_ABOUT_CHARS 78
 
 #define COLOUR_BG        0xFF303030
 #define COLOUR_ROW       0xFFF0F0F0
@@ -74,6 +72,14 @@ static const char *const category_names[CAT_COUNT] = {
 	"Pages",
 	"Network",
 	"Images and video",
+	"Log",
+};
+
+/* what a tab shows where its name does not fit */
+static const char *const category_short[CAT_COUNT] = {
+	"Pages",
+	"Network",
+	"Video",
 	"Log",
 };
 
@@ -200,6 +206,7 @@ static const struct setting_info settings[SET_COUNT] = {
 static fbtk_widget_t *window;
 static fbtk_widget_t *tabs[CAT_COUNT];
 static fbtk_widget_t *rows[SET_ROWS_MAX];
+static bool row_shown[SET_ROWS_MAX];
 static fbtk_widget_t *about[SET_ABOUT_ROWS];
 static bool open_now;
 static enum category category;
@@ -352,29 +359,62 @@ static int tab_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 	return 1;
 }
 
-/** Split text into the description's lines, at spaces. */
+/** Whether text fits in a text widget as drawn there. */
+static bool fits(fbtk_widget_t *w, const char *text, size_t len)
+{
+	int room;
+	int width = fbtk_text_width(w, text, len, &room);
+
+	return width <= room;
+}
+
+/**
+ * Split text into the description's lines at spaces, each as long as the
+ * widget shows it at its font: a guess of how many characters fit had
+ * cut each line's end off on the Vita, whose font is wider than it took.
+ */
 static void set_about(const char *text)
 {
 	int line;
 	size_t at = 0, len = strlen(text);
 
 	for (line = 0; line < SET_ABOUT_ROWS; line++) {
-		char buf[SET_ABOUT_CHARS + 1];
-		size_t n = len - at;
+		char buf[256];
+		size_t n = 0, next;
 
 		while (at < len && text[at] == ' ')
 			at++;
-		n = len - at;
-		if (n > SET_ABOUT_CHARS) {
-			n = SET_ABOUT_CHARS;
-			while (n > 0 && text[at + n] != ' ')
-				n--;
-			if (n == 0)
-				n = SET_ABOUT_CHARS;
+		/* take words while the line still fits */
+		for (;;) {
+			next = n;
+			while (at + next < len && text[at + next] == ' ')
+				next++;
+			while (at + next < len && text[at + next] != ' ')
+				next++;
+			if (next == n || next >= sizeof(buf) - 4)
+				break;
+			if (!fits(about[line], text + at, next))
+				break;
+			n = next;
+		}
+		if (n == 0 && at < len) {
+			/* one word too long for the line: as much as fits */
+			n = 1;
+			while (at + n < len && n < sizeof(buf) - 4 &&
+			       fits(about[line], text + at, n + 1))
+				n++;
 		}
 		memcpy(buf, text + at, n);
 		buf[n] = '\0';
 		at += n;
+		if (line == SET_ABOUT_ROWS - 1 && at < len) {
+			/* more than the lines hold: end on an ellipsis */
+			memcpy(buf + n, "...", 4);
+			while (n > 0 && !fits(about[line], buf, n + 3)) {
+				n--;
+				memcpy(buf + n, "...", 4);
+			}
+		}
 		fbtk_set_text(about[line], buf);
 	}
 }
@@ -388,8 +428,11 @@ static void update(void)
 	if (window == NULL)
 		return;
 	for (i = 0; i < CAT_COUNT; i++) {
-		snprintf(text, sizeof(text), i == (int)category ? "[ %s ]" :
-			 "%s", category_names[i]);
+		const char *form = i == (int)category ? "[ %s ]" : "%s";
+
+		snprintf(text, sizeof(text), form, category_names[i]);
+		if (!fits(tabs[i], text, strlen(text)))
+			snprintf(text, sizeof(text), form, category_short[i]);
 		fbtk_set_text(tabs[i], text);
 	}
 	for (i = 0; i < SET_ROWS_MAX; i++) {
@@ -414,6 +457,11 @@ static void update(void)
 			text[0] = '\0';
 		}
 		fbtk_set_text(rows[i], text);
+		/* a category with fewer settings shows no empty bars */
+		if (row_shown[i] != (i <= nshown)) {
+			row_shown[i] = i <= nshown;
+			fbtk_set_mapping(rows[i], row_shown[i]);
+		}
 	}
 	if (selected < nshown) {
 		const struct setting_info *s = &settings[shown[selected]];
@@ -477,6 +525,7 @@ static bool build(void)
 						  SET_ROW_H - 4, row, row_text,
 						  row_click,
 						  (void *)(intptr_t)i);
+		row_shown[i] = true;
 	}
 	top += SET_ROWS_MAX * SET_ROW_H + SET_PAD;
 	for (i = 0; i < SET_ABOUT_ROWS; i++) {
