@@ -403,6 +403,61 @@ static bool waits(struct shape_state *s, const char *name)
 	return lazy;
 }
 
+/*
+ * An interface's members are enumerable, as WebIDL has its attributes
+ * and operations (VitaSurf): the prelude defined most of them with
+ * Object.defineProperty's default of not enumerable, so for (k in
+ * document) found 103 fewer names than in Chrome. The prototype's own
+ * string keys and, on the interface object, its statics; not the
+ * constructor, length, name or prototype, nothing that cannot be
+ * changed, and none of the prelude's own names (a leading _).
+ */
+static void enumerate_members(JSContext *ctx, JSValueConst o, bool statics)
+{
+	JSPropertyEnum *tab = NULL;
+	uint32_t n = 0, i;
+
+	if (!JS_IsObject(o)) {
+		return;
+	}
+	if (JS_GetOwnPropertyNames(ctx, &tab, &n, o, JS_GPN_STRING_MASK) < 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		JSAtom k = tab[i].atom;
+		const char *name;
+		bool skip;
+
+		/* most already are, and cost nothing more */
+		if (tab[i].is_enumerable) {
+			continue;
+		}
+		name = JS_AtomToCString(ctx, k);
+		if (name == NULL) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			continue;
+		}
+		skip = name[0] == '_' || strcmp(name, "constructor") == 0 ||
+			(statics && (strcmp(name, "length") == 0 ||
+				     strcmp(name, "name") == 0 ||
+				     strcmp(name, "prototype") == 0 ||
+				     strcmp(name, "caller") == 0 ||
+				     strcmp(name, "arguments") == 0));
+		JS_FreeCString(ctx, name);
+		if (skip) {
+			continue;
+		}
+		/* one that cannot be changed is left as it is: without
+		 * JS_PROP_THROW the define says no and throws nothing */
+		swallow(ctx, JS_DefineProperty(ctx, o, k, JS_UNDEFINED,
+					       JS_UNDEFINED, JS_UNDEFINED,
+					       JS_PROP_HAS_ENUMERABLE |
+					       JS_PROP_ENUMERABLE));
+	}
+	JS_FreePropertyEnum(ctx, tab, n);
+}
+
 static void shape_row(struct shape_state *s, int ri)
 {
 	JSContext *ctx = s->ctx;
@@ -553,19 +608,25 @@ static void shape_row(struct shape_state *s, int ri)
 				ak = JS_NewAtom(ctx, key);
 				define_value(ctx, F, ak, JS_NewFloat64(ctx, v),
 					     JS_PROP_ENUMERABLE);
-				/* a node prototype has the ones nodes.js
-				 * placed there; the rest (HTMLMediaElement's
-				 * readyState values, HTMLTrackElement's)
-				 * go there too (VitaSurf) */
-				if (!fp_node || !has_own(ctx, FP, ak)) {
-					define_value(ctx, FP, ak,
-						     JS_NewFloat64(ctx, v),
-						     JS_PROP_ENUMERABLE);
-				}
+				/* on the prototype too, a node prototype's
+				 * included (HTMLMediaElement's readyState
+				 * values, HTMLTrackElement's); one nodes.js
+				 * placed there is made fixed, as WebIDL has a
+				 * constant (VitaSurf) */
+				(void)fp_node;
+				define_value(ctx, FP, ak, JS_NewFloat64(ctx, v),
+					     JS_PROP_ENUMERABLE);
 				JS_FreeAtom(ctx, ak);
 			}
 			c = comma != NULL ? comma + 1 : NULL;
 		}
+		JS_FreeValue(ctx, FP);
+	}
+	{
+		JSValue FP = get_str(ctx, F, "prototype");
+
+		enumerate_members(ctx, FP, false);
+		enumerate_members(ctx, F, true);
 		JS_FreeValue(ctx, FP);
 	}
 	define_value(ctx, s->win, a_self, JS_DupValue(ctx, F),

@@ -199,10 +199,21 @@ var SVGNumberList=listIface('SVGNumberList',function(s,l,i){
  function(s){return numbers(s.el.getAttribute(s.a));},
  function(s,l){s.el.setAttribute(s.a,l.map(function(x){
   return fmt(x&&x[S]?st(x).v:+x);}).join(' '));});
+/* one of an attribute's two numbers (stdDeviation, radius, order...),
+   the second being the first where it is left out; s.i says which */
+function pairAttr(s){
+ var l=numbers(s.el.getAttribute(s.a));
+ if(!l.length)return s.i&&s.dy!==undefined?s.dy:s.d;
+ return s.i<l.length?l[s.i]:l[0];}
+function pairSet(s,v){
+ var o=s.i?0:1,l=[0,0];
+ l[s.i]=v;l[o]=pairAttr({el:s.el,a:s.a,i:o,d:s.d,dy:s.dy});
+ s.el.setAttribute(s.a,fmt(l[0])+' '+fmt(l[1]));}
+function numberOf(s){return s.i!==undefined?pairAttr(s):numberAttr(s.el,s.a,s.d);}
 var SVGAnimatedNumber=iface('SVGAnimatedNumber',{
- get baseVal(){var s=st(this);return F(numberAttr(s.el,s.a,s.d));},
- set baseVal(v){var s=st(this);s.el.setAttribute(s.a,fmt(+v));},
- get animVal(){var s=st(this);return F(numberAttr(s.el,s.a,s.d));}});
+ get baseVal(){return F(numberOf(st(this)));},
+ set baseVal(v){var s=st(this);if(s.i!==undefined)pairSet(s,+v);else s.el.setAttribute(s.a,fmt(+v));},
+ get animVal(){return F(numberOf(st(this)));}});
 var SVGAnimatedNumberList=iface('SVGAnimatedNumberList',{
  get baseVal(){var s=st(this);return s.b||(s.b=make(SVGNumberList,{el:s.el,a:s.a}));},
  get animVal(){var s=st(this);return s.n||(s.n=make(SVGNumberList,{el:s.el,a:s.a,ro:true}));}});
@@ -211,9 +222,9 @@ function numberProp(p,name,d,attr){
   return animated(el,'N'+name,function(){
    return make(SVGAnimatedNumber,{el:el,a:attr||name,d:d});});});}
 var SVGAnimatedInteger=iface('SVGAnimatedInteger',{
- get baseVal(){var s=st(this);return numberAttr(s.el,s.a,s.d)|0;},
- set baseVal(v){var s=st(this);s.el.setAttribute(s.a,String(v|0));},
- get animVal(){var s=st(this);return numberAttr(s.el,s.a,s.d)|0;}});
+ get baseVal(){return numberOf(st(this))|0;},
+ set baseVal(v){var s=st(this);if(s.i!==undefined)pairSet(s,v|0);else s.el.setAttribute(s.a,String(v|0));},
+ get animVal(){return numberOf(st(this))|0;}});
 var SVGAnimatedBoolean=iface('SVGAnimatedBoolean',{
  get baseVal(){var s=st(this);return s.el.getAttribute(s.a)==='true';},
  set baseVal(v){var s=st(this);s.el.setAttribute(s.a,v?'true':'false');},
@@ -950,6 +961,14 @@ var IMG=proto('SVGImageElement'),FEI=proto('SVGFEImageElement');
  var p=proto(n);if(p)stringProp(p,'href','href',true);});
 var A=proto('SVGAElement');
 if(A)stringProp(A,'target','target');
+/* an SVG link's other attributes, reflected as HTML's are */
+if(A)['download','hreflang','ping','rel','type'].forEach(function(k){
+ def(A,k,{get:function(){var v=this.getAttribute(k);return v===null?'':v;},
+  set:function(v){this.setAttribute(k,String(v));}});});
+if(A)def(A,'referrerPolicy',{get:function(){
+  var v=String(this.getAttribute('referrerpolicy')||'').toLowerCase();
+  return /^(no-referrer|no-referrer-when-downgrade|same-origin|origin|strict-origin|origin-when-cross-origin|strict-origin-when-cross-origin|unsafe-url)$/.test(v)?v:'';},
+ set:function(v){this.setAttribute('referrerpolicy',String(v));}});
 ['SVGPolylineElement','SVGPolygonElement'].forEach(function(n){
  var p=proto(n);
  if(!p)return;
@@ -977,6 +996,75 @@ if(GRAD){
 ['SVGFilterElement'].forEach(function(n){var p=proto(n);
  if(p){enumProp(p,'filterUnits',['userSpaceOnUse','objectBoundingBox'],2);
   enumProp(p,'primitiveUnits',['userSpaceOnUse','objectBoundingBox'],1);}});
+/* the filter primitives, as Filter Effects 1 has them: each with the
+   standard attributes' x, y, width, height and result, and its own */
+(function(){
+ function ival(p,name,d,attr,i,dy,kind){
+  getter(p,name,function(){var el=this;
+   return animated(el,(kind===SVGAnimatedInteger?'I':'N')+name,function(){
+    return make(kind||SVGAnimatedNumber,{el:el,a:attr||name,d:d,i:i,dy:dy});});});}
+ function intProp(p,name,d,attr){ival(p,name,d,attr,undefined,undefined,SVGAnimatedInteger);}
+ function boolProp(p,name){
+  getter(p,name,function(){var el=this;
+   return animated(el,'B'+name,function(){return make(SVGAnimatedBoolean,{el:el,a:name});});});}
+ function listProp(p,name){
+  getter(p,name,function(){var el=this;
+   return animated(el,'NL'+name,function(){return make(SVGAnimatedNumberList,{el:el,a:name});});});}
+ function pair(p,x,y,attr,d,kind){ival(p,x,d,attr,0,undefined,kind);ival(p,y,d,attr,1,undefined,kind);}
+ function prim(n){var p=proto(n);
+  if(!p)return null;
+  ['x','y','width','height'].forEach(function(k){
+   lengthProp(p,k,LEN[k],{x:'0%',y:'0%',width:'100%',height:'100%'}[k],k);});
+  stringProp(p,'result','result');
+  return p;}
+ function in1(p){if(p)stringProp(p,'in1','in');}
+ function in2(p){if(p)stringProp(p,'in2','in2');}
+ var p;
+ p=prim('SVGFEBlendElement');if(p){in1(p);in2(p);enumProp(p,'mode',['normal','multiply','screen',
+  'darken','lighten','overlay','color-dodge','color-burn','hard-light','soft-light','difference',
+  'exclusion','hue','saturation','color','luminosity'],1);}
+ p=prim('SVGFEColorMatrixElement');if(p){in1(p);
+  enumProp(p,'type',['matrix','saturate','hueRotate','luminanceToAlpha'],1);listProp(p,'values');}
+ p=prim('SVGFEComponentTransferElement');in1(p);
+ p=proto('SVGComponentTransferFunctionElement');if(p){
+  enumProp(p,'type',['identity','table','discrete','linear','gamma'],1);
+  listProp(p,'tableValues');numberProp(p,'slope',1);numberProp(p,'intercept',0);
+  numberProp(p,'amplitude',1);numberProp(p,'exponent',1);numberProp(p,'offset',0);}
+ p=prim('SVGFECompositeElement');if(p){in1(p);in2(p);
+  enumProp(p,'operator',['over','in','out','atop','xor','arithmetic'],1);
+  ['k1','k2','k3','k4'].forEach(function(k){numberProp(p,k,0);});}
+ p=prim('SVGFEConvolveMatrixElement');if(p){in1(p);
+  pair(p,'orderX','orderY','order',3,SVGAnimatedInteger);listProp(p,'kernelMatrix');
+  numberProp(p,'divisor',0);numberProp(p,'bias',0);intProp(p,'targetX',0);intProp(p,'targetY',0);
+  enumProp(p,'edgeMode',['duplicate','wrap','none'],1);
+  pair(p,'kernelUnitLengthX','kernelUnitLengthY','kernelUnitLength',0);
+  boolProp(p,'preserveAlpha');}
+ p=prim('SVGFEDiffuseLightingElement');if(p){in1(p);numberProp(p,'surfaceScale',1);
+  numberProp(p,'diffuseConstant',1);pair(p,'kernelUnitLengthX','kernelUnitLengthY','kernelUnitLength',0);}
+ p=prim('SVGFEDisplacementMapElement');if(p){in1(p);in2(p);numberProp(p,'scale',0);
+  enumProp(p,'xChannelSelector',['R','G','B','A'],4);enumProp(p,'yChannelSelector',['R','G','B','A'],4);}
+ ['SVGFEDropShadowElement','SVGFEGaussianBlurElement'].forEach(function(n){
+  var q=prim(n),dd=n==='SVGFEDropShadowElement'?2:0;if(!q)return;in1(q);
+  if(dd){numberProp(q,'dx',2);numberProp(q,'dy',2);}
+  pair(q,'stdDeviationX','stdDeviationY','stdDeviation',dd);
+  method(q,'setStdDeviation',function(x,y){this.setAttribute('stdDeviation',fmt(+x)+' '+fmt(+y));});});
+ prim('SVGFEFloodElement');prim('SVGFEImageElement');prim('SVGFEMergeElement');
+ in1(proto('SVGFEMergeNodeElement'));
+ p=prim('SVGFEMorphologyElement');if(p){in1(p);enumProp(p,'operator',['erode','dilate'],1);
+  pair(p,'radiusX','radiusY','radius',0);}
+ p=prim('SVGFEOffsetElement');if(p){in1(p);numberProp(p,'dx',0);numberProp(p,'dy',0);}
+ p=prim('SVGFESpecularLightingElement');if(p){in1(p);numberProp(p,'surfaceScale',1);
+  numberProp(p,'specularConstant',1);numberProp(p,'specularExponent',1);
+  pair(p,'kernelUnitLengthX','kernelUnitLengthY','kernelUnitLength',0);}
+ p=prim('SVGFETileElement');in1(p);
+ p=prim('SVGFETurbulenceElement');if(p){pair(p,'baseFrequencyX','baseFrequencyY','baseFrequency',0);
+  intProp(p,'numOctaves',1);numberProp(p,'seed',0);
+  enumProp(p,'stitchTiles',['stitch','noStitch'],2);enumProp(p,'type',['fractalNoise','turbulence'],2);}
+ p=proto('SVGFEDistantLightElement');if(p){numberProp(p,'azimuth',0);numberProp(p,'elevation',0);}
+ p=proto('SVGFEPointLightElement');if(p)['x','y','z'].forEach(function(k){numberProp(p,k,0);});
+ p=proto('SVGFESpotLightElement');if(p){['x','y','z','pointsAtX','pointsAtY','pointsAtZ'].forEach(
+  function(k){numberProp(p,k,0);});numberProp(p,'specularExponent',1);numberProp(p,'limitingConeAngle',0);}
+})();
 /* text */
 if(TC){
  method(TC,'getNumberOfChars',function(){return textOf(this).length;});

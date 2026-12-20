@@ -366,6 +366,7 @@ struct jsthread {
 	struct dom_node *scroll_pending[32];
 	int n_scroll_pending;
 	bool scroll_scheduled;
+	bool resize_scheduled;	/* the window's resize is on its way */
 	/* CSS transitions and animations a restyle started, waiting for the
 	 * prelude to time their events (js_css_transition), each element
 	 * held by a reference (VitaSurf) */
@@ -1245,6 +1246,7 @@ static void prof_tail(const char *what)
 static unsigned int id_calls, id_hits, id_exact, id_builds, id_build_ms;
 static unsigned int id_misses_kept;
 static void motion_events_cb(void *p);
+static void resize_event_cb(void *p);
 /* the realm whose editing host last asked for text (VitaSurf) */
 static jsthread *edit_thread;
 /* every live thread, newest first; see vita_js_scrolled */
@@ -26631,6 +26633,8 @@ nserror js_closethread(jsthread *thread)
 			thread->scroll_pending[--thread->n_scroll_pending]);
 	}
 	guit->misc->schedule(-1, motion_events_cb, thread);
+	guit->misc->schedule(-1, resize_event_cb, thread);
+	thread->resize_scheduled = false;
 	thread->motion_scheduled = false;
 	while (thread->n_motion_pending > 0) {
 		dom_node_unref(thread->motion_pending[
@@ -30878,6 +30882,49 @@ static void motion_events_cb(void *p)
 			JS_FreeValue(thread->ctx, argv[1]);
 		}
 		dom_node_unref(list[i].node);
+	}
+	JS_FreeValue(thread->ctx, fn);
+	end_script(thread);
+}
+
+/*
+ * The document's viewport changed size in CSS pixels (VitaSurf): the
+ * window hears resize from a task, once for any number of changes before
+ * it runs, as CSSOM View's resize steps fire it once a rendering update;
+ * the prelude dispatches it (__vitaWindowResized) and MediaQueryLists
+ * are evaluated after it. NetSurf had never sent it.
+ */
+void js_viewport_resized(jsthread *thread)
+{
+	if (thread == NULL || thread->closed || thread->resize_scheduled) {
+		return;
+	}
+	thread->resize_scheduled = true;
+	guit->misc->schedule(16, resize_event_cb, thread);
+}
+
+static void resize_event_cb(void *p)
+{
+	jsthread *thread = p;
+	JSValue fn, r;
+
+	thread->resize_scheduled = false;
+	if (thread->closed) {
+		return;
+	}
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		thread->resize_scheduled = true;
+		guit->misc->schedule(250, resize_event_cb, thread);
+		return;
+	}
+	begin_script(thread, SCRIPT_TIMER);
+	fn = natives_get(thread->ctx, "__vitaWindowResized");
+	if (JS_IsFunction(thread->ctx, fn)) {
+		r = JS_Call(thread->ctx, fn, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(r)) {
+			qjs_report_exception(thread->ctx);
+		}
+		JS_FreeValue(thread->ctx, r);
 	}
 	JS_FreeValue(thread->ctx, fn);
 	end_script(thread);

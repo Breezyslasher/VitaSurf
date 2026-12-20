@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<!-- MediaQueryList as CSSOM View has it (VitaSurf, the matchMedia block
+     in prelude.js): an EventTarget whose media and matches are getters
+     on its prototype, addListener and removeListener, onchange, and a
+     change event after the window's resize when a frame is given another
+     width (js_viewport_resized, NV.__vitaWindowResized). Each answer is
+     Chrome's; each line must say PASS. -->
+<html><body><iframe id=f style="width:300px;height:150px;border:0" srcdoc="<script>
+var log = [];
+var mq = matchMedia('(min-width: 400px)');
+log.push('start ' + mq.matches);
+mq.addListener(function (e) { log.push('listener ' + e.matches + ' ' + e.media + ' ' + (e instanceof MediaQueryListEvent) + ' ' + (this === mq)); });
+mq.onchange = function (e) { log.push('onchange ' + e.matches + ' ' + e.type + ' ' + e.isTrusted); };
+var mq2 = matchMedia('(max-width: 350px)');
+mq2.addEventListener('change', function (e) { log.push('mq2 ' + e.matches); });
+var gone = matchMedia('(min-width: 400px)');
+var g = function () { log.push('removed listener ran'); };
+gone.addListener(g); gone.removeListener(g);
+addEventListener('resize', function (e) { log.push('resize ' + innerWidth + ' ' + e.isTrusted + ' ' + mq.matches + ' ' + e.bubbles + ' ' + e.cancelable); });
+</script>"></iframe><script>
+var WANT = [
+"instanceof: true,true",
+"media: (min-width: 1px) (min-width: 1px) screen and (color)",
+"matches: true,false,false,true",
+"onchange: null",
+"onchange set: true,null",
+"own keys: 0",
+"toString: [object MediaQueryList]",
+"no argument: threw TypeError",
+"new MediaQueryList: threw TypeError",
+"getter on another: threw TypeError",
+"MediaQueryList.media: true,true,true,false,undefined",
+"MediaQueryList.matches: true,true,true,false,undefined",
+"MediaQueryList.onchange: true,true,true,true,undefined",
+"MediaQueryList.addListener: true,true,false,false,function",
+"MediaQueryList.removeListener: true,true,false,false,function",
+"addListener null: undefined",
+"event: x,true,change,true",
+"event bare: \"\",false",
+"frame 0: start false",
+"frame 1: resize 500 true true false false",
+"frame 2: listener true (min-width: 400px) true true",
+"frame 3: onchange true change true",
+"frame 4: mq2 false"
+];
+var lines = [];
+function run(name, f) {
+  var r;
+  try { r = f(); } catch (e) { r = 'threw ' + e.name; }
+  lines.push(name + ': ' + r);
+}
+var m = matchMedia('(min-width: 1px)');
+run('instanceof', function () { return [m instanceof MediaQueryList, m instanceof EventTarget].join(','); });
+run('media', function () { return m.media + ' ' + matchMedia('(MIN-WIDTH:  1px)').media + ' ' + matchMedia('screen and (color)').media; });
+run('matches', function () { return [m.matches, matchMedia('(max-width: 1px)').matches, matchMedia('not all').matches, matchMedia('').matches].join(','); });
+run('onchange', function () { return String(m.onchange); });
+run('onchange set', function () { var f = function () {}; m.onchange = f; var ok = m.onchange === f; m.onchange = 5; return ok + ',' + m.onchange; });
+run('own keys', function () { return Object.keys(m).length; });
+run('toString', function () { return Object.prototype.toString.call(m); });
+run('no argument', function () { return matchMedia(); });
+run('new MediaQueryList', function () { return new MediaQueryList(); });
+run('getter on another', function () { return Object.getOwnPropertyDescriptor(MediaQueryList.prototype, 'matches').get.call({}); });
+['media', 'matches', 'onchange', 'addListener', 'removeListener'].forEach(function (k) {
+  run('MediaQueryList.' + k, function () { var d = Object.getOwnPropertyDescriptor(MediaQueryList.prototype, k); return d ? [d.enumerable, d.configurable, !!d.get, !!d.set, typeof d.value].join(',') : 'absent'; });
+});
+run('addListener null', function () { return String(m.addListener(null)); });
+run('event', function () { var e = new MediaQueryListEvent('change', { media: 'x', matches: true }); return [e.media, e.matches, e.type, e instanceof Event].join(','); });
+run('event bare', function () { var e = new MediaQueryListEvent('change'); return JSON.stringify(e.media) + ',' + e.matches; });
+var F = document.getElementById('f');
+function finish() {
+  lines.forEach(function (l, i) {
+    if (WANT === null) { console.log('media-query-list: GOT ' + JSON.stringify(l)); return; }
+    console.log('media-query-list: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+  });
+  console.log('media-query-list: done');
+}
+window.addEventListener('load', function () {
+  setTimeout(function () {
+    F.style.width = '500px';
+    F.offsetWidth;
+    var t0 = Date.now();
+    (function wait() {
+      var w = F.contentWindow, log = w && w.log;
+      if (log && log.length >= 5 || Date.now() - t0 > 3000) {
+        setTimeout(function () {
+          (F.contentWindow.log || []).forEach(function (l, i) { lines.push('frame ' + i + ': ' + l); });
+          finish();
+        }, 200);
+        return;
+      }
+      setTimeout(wait, 20);
+    })();
+  }, 100);
+});
+</script></body></html>

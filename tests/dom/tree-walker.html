@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<!-- TreeWalker and NodeIterator as the DOM standard has them (VitaSurf,
+     travFilter and the traversal block in prelude.js): every method
+     over a small tree under filters that accept, skip and reject, the
+     masks, a filter that throws or calls back into its own walker, and
+     where each member is. Each answer is Chrome's; each line must say
+     PASS. -->
+<html><body><div id=t><p id=a>x<b id=b>y</b><!--c--></p><i id=i><u id=u>z</u></i><s id=s></s></div><script>
+var WANT = [
+"walk none all: a,#x,b,#y,!c,i,u,#z,s | back #z,u,i,!c,#y,b,#x,a,t",
+"iter none all: t,a,#x,b,#y,!c,i,u,#z,s | back s,#z,u,i,!c,#y,b,#x,a,t | t true",
+"walk none el: a,b,i,u,s | back u,i,b,a,t",
+"iter none el: t,a,b,i,u,s | back s,u,i,b,a,t | t true",
+"walk none text: #x,#y,#z | back #y,#x",
+"iter none text: #x,#y,#z | back #z,#y,#x | #x true",
+"walk none elcom: a,b,!c,i,u,s | back u,i,!c,b,a,t",
+"iter none elcom: t,a,b,!c,i,u,s | back s,u,i,!c,b,a,t | t true",
+"walk skipB all: a,#x,#y,!c,u,#z,s | back #z,u,!c,#y,#x,a,t",
+"iter skipB all: t,a,#x,#y,!c,u,#z,s | back s,#z,u,!c,#y,#x,a,t | t true",
+"walk skipB el: a,u,s | back u,a,t",
+"iter skipB el: t,a,u,s | back s,u,a,t | t true",
+"walk skipB text: #x,#y,#z | back #y,#x",
+"iter skipB text: #x,#y,#z | back #z,#y,#x | #x true",
+"walk skipB elcom: a,!c,u,s | back u,!c,a,t",
+"iter skipB elcom: t,a,!c,u,s | back s,u,!c,a,t | t true",
+"walk rejectI all: a,#x,b,#y,!c,s | back !c,#y,b,#x,a,t",
+"iter rejectI all: t,a,#x,b,#y,!c,u,#z,s | back s,#z,u,!c,#y,b,#x,a,t | t true",
+"walk rejectI el: a,b,s | back b,a,t",
+"iter rejectI el: t,a,b,u,s | back s,u,b,a,t | t true",
+"walk rejectI text: #x,#y,#z | back #y,#x",
+"iter rejectI text: #x,#y,#z | back #z,#y,#x | #x true",
+"walk rejectI elcom: a,b,!c,s | back !c,b,a,t",
+"iter rejectI elcom: t,a,b,!c,u,s | back s,u,!c,b,a,t | t true",
+"walk rejectP all: i,u,#z,s | back #z,u,i,t",
+"iter rejectP all: t,#x,b,#y,!c,i,u,#z,s | back s,#z,u,i,!c,#y,b,#x,t | t true",
+"walk rejectP el: i,u,s | back u,i,t",
+"iter rejectP el: t,b,i,u,s | back s,u,i,b,t | t true",
+"walk rejectP text: #x,#y,#z | back #y,#x",
+"iter rejectP text: #x,#y,#z | back #z,#y,#x | #x true",
+"walk rejectP elcom: i,u,s | back u,i,t",
+"iter rejectP elcom: t,b,!c,i,u,s | back s,u,i,!c,b,t | t true",
+"steps none: a,i,u,i,u,null,#z,u,i,!c,a,#x",
+"steps skipB: a,u,#z,u,#z,null,null,u,t,!c,a,#x",
+"steps rejectI: a,s,null,t,s,a,!c,a,t,!c,a,#x",
+"outside the root: i,u,i,i",
+"defaults: 4294967295,,t,t",
+"whatToShow -1: 4294967295",
+"whatToShow 1.9: 1",
+"root not a node: threw TypeError",
+"no root: threw TypeError",
+"currentNode null: threw TypeError",
+"filter throws: threw RangeError",
+"filter throws then works: a",
+"filter re-enters: threw InvalidStateError",
+"acceptNode not a function: threw TypeError",
+"filter value 7: null",
+"filter value \"1\": a",
+"filter this: true",
+"function filter this: window",
+"detach: t",
+"new TreeWalker: threw TypeError",
+"new NodeIterator: threw TypeError",
+"instanceof: true,true",
+"own keys: 0,0",
+"getter on another: threw TypeError",
+"TreeWalker.root: true,true,false,undefined",
+"TreeWalker.whatToShow: true,true,false,undefined",
+"TreeWalker.filter: true,true,false,undefined",
+"TreeWalker.currentNode: true,true,true,undefined",
+"TreeWalker.nextNode: true,false,false,function",
+"TreeWalker.parentNode: true,false,false,function",
+"NodeIterator.referenceNode: true,true,false,undefined",
+"NodeIterator.pointerBeforeReferenceNode: true,true,false,undefined",
+"NodeIterator.nextNode: true,false,false,function",
+"NodeIterator.detach: true,false,false,function",
+"toString: [object TreeWalker][object NodeIterator]"
+];
+var lines = [];
+function nm(n) { return n === null ? 'null' : n.nodeType === 1 ? n.id : n.nodeType === 3 ? '#' + n.data : n.nodeType === 8 ? '!' + n.data : '?' + n.nodeType; }
+function run(label, f) { try { lines.push(label + ': ' + f()); } catch (e) { lines.push(label + ': threw ' + e.name); } }
+var T = document.getElementById('t');
+var filters = {
+  none: null,
+  skipB: function (n) { return n.id === 'b' || n.id === 'i' ? NodeFilter.FILTER_SKIP : NodeFilter.FILTER_ACCEPT; },
+  rejectI: { acceptNode: function (n) { return n.id === 'i' ? 2 : 1; } },
+  rejectP: function (n) { return n.id === 'a' ? 2 : 1; }
+};
+var masks = { all: 0xFFFFFFFF, el: NodeFilter.SHOW_ELEMENT, text: NodeFilter.SHOW_TEXT, elcom: 1 | 128 };
+Object.keys(filters).forEach(function (fk) {
+  Object.keys(masks).forEach(function (mk) {
+    var w = document.createTreeWalker(T, masks[mk], filters[fk]), out = [], n;
+    while ((n = w.nextNode())) out.push(nm(n));
+    var back = [];
+    while ((n = w.previousNode())) back.push(nm(n));
+    lines.push('walk ' + fk + ' ' + mk + ': ' + out.join(',') + ' | back ' + back.join(','));
+    var it = document.createNodeIterator(T, masks[mk], filters[fk]), o2 = [];
+    while ((n = it.nextNode())) o2.push(nm(n));
+    var b2 = [];
+    while ((n = it.previousNode())) b2.push(nm(n));
+    lines.push('iter ' + fk + ' ' + mk + ': ' + o2.join(',') + ' | back ' + b2.join(',') + ' | ' + nm(it.referenceNode) + ' ' + it.pointerBeforeReferenceNode);
+  });
+});
+['none', 'skipB', 'rejectI'].forEach(function (fk) {
+  var w = document.createTreeWalker(T, NodeFilter.SHOW_ALL, filters[fk]), seq = [];
+  seq.push(nm(w.firstChild())); seq.push(nm(w.nextSibling())); seq.push(nm(w.firstChild()));
+  seq.push(nm(w.parentNode())); seq.push(nm(w.lastChild())); seq.push(nm(w.previousSibling()));
+  seq.push(nm(w.lastChild())); seq.push(nm(w.parentNode())); seq.push(nm(w.parentNode()));
+  w.currentNode = document.getElementById('b');
+  seq.push(nm(w.nextSibling())); seq.push(nm(w.parentNode())); seq.push(nm(w.nextNode()));
+  lines.push('steps ' + fk + ': ' + seq.join(','));
+});
+run('outside the root', function () {
+  var w = document.createTreeWalker(document.getElementById('a'));
+  w.currentNode = document.getElementById('u');
+  return [nm(w.parentNode()), nm(w.nextNode()), nm(w.previousNode()), nm(w.currentNode)].join(',');
+});
+run('defaults', function () { var w = document.createTreeWalker(T); return [w.whatToShow, w.filter, nm(w.root), nm(w.currentNode)].join(','); });
+run('whatToShow -1', function () { return document.createTreeWalker(T, -1).whatToShow; });
+run('whatToShow 1.9', function () { return document.createNodeIterator(T, 1.9).whatToShow; });
+run('root not a node', function () { return document.createTreeWalker({}); });
+run('no root', function () { return document.createTreeWalker(); });
+run('currentNode null', function () { var w = document.createTreeWalker(T); w.currentNode = null; return 'no'; });
+run('filter throws', function () { var w = document.createTreeWalker(T, 1, function () { throw new RangeError('x'); }); return w.nextNode(); });
+run('filter throws then works', function () { var c = 0, w = document.createTreeWalker(T, 1, function () { if (c++ === 0) throw 1; return 1; }); try { w.nextNode(); } catch (e) {} return nm(w.nextNode()); });
+run('filter re-enters', function () { var w = document.createTreeWalker(T, 1, function () { w.nextNode(); return 1; }); return w.nextNode(); });
+run('acceptNode not a function', function () { return document.createTreeWalker(T, 1, { acceptNode: 5 }).nextNode(); });
+run('filter value 7', function () { return nm(document.createTreeWalker(T, 1, function () { return 7; }).nextNode()); });
+run('filter value "1"', function () { return nm(document.createTreeWalker(T, 1, function () { return '1'; }).nextNode()); });
+run('filter this', function () { var t; var f = { acceptNode: function () { t = this; return 1; } }; document.createTreeWalker(T, 1, f).nextNode(); return t === f; });
+run('function filter this', function () { var t = 'unset'; document.createTreeWalker(T, 1, function () { t = this; return 1; }).nextNode(); return t === undefined ? 'undefined' : t === window ? 'window' : typeof t; });
+run('detach', function () { var it = document.createNodeIterator(T); it.detach(); return nm(it.nextNode()); });
+run('new TreeWalker', function () { return new TreeWalker(); });
+run('new NodeIterator', function () { return new NodeIterator(); });
+run('instanceof', function () { return [document.createTreeWalker(T) instanceof TreeWalker, document.createNodeIterator(T) instanceof NodeIterator].join(','); });
+run('own keys', function () { return Object.keys(document.createTreeWalker(T)).length + ',' + Object.keys(document.createNodeIterator(T)).length; });
+run('getter on another', function () { return Object.getOwnPropertyDescriptor(TreeWalker.prototype, 'root').get.call({}); });
+['root', 'whatToShow', 'filter', 'currentNode', 'nextNode', 'parentNode'].forEach(function (k) {
+  run('TreeWalker.' + k, function () { var d = Object.getOwnPropertyDescriptor(TreeWalker.prototype, k); return d ? [d.enumerable, !!d.get, !!d.set, typeof d.value].join(',') : 'absent'; });
+});
+['referenceNode', 'pointerBeforeReferenceNode', 'nextNode', 'detach'].forEach(function (k) {
+  run('NodeIterator.' + k, function () { var d = Object.getOwnPropertyDescriptor(NodeIterator.prototype, k); return d ? [d.enumerable, !!d.get, !!d.set, typeof d.value].join(',') : 'absent'; });
+});
+run('toString', function () { return Object.prototype.toString.call(document.createTreeWalker(T)) + Object.prototype.toString.call(document.createNodeIterator(T)); });
+lines.forEach(function (l, i) {
+  if (WANT === null) { console.log('tree-walker: GOT ' + JSON.stringify(l)); return; }
+  console.log('tree-walker: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('tree-walker: done');
+</script></body></html>

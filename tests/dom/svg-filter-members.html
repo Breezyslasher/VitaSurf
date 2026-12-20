@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<!-- The SVG filter primitives' DOM, as Filter Effects 1 has it (VitaSurf,
+     the filter block in svg.js): each primitive's x, y, width, height and
+     result, its in1 and in2, its numbers (one of a pair such as
+     stdDeviation taken from the first number where the second is left
+     out), integers, booleans, number lists and enumerations, with their
+     defaults and their values from attributes, and what setting a base
+     value writes. And an SVG link's reflected attributes. Each answer is
+     Chrome's; each line must say PASS. -->
+<html><body><svg id=s width=100 height=100><filter id=f>
+<feBlend id=blend in="SourceGraphic" in2="BackgroundImage" mode="screen" result="r1"/>
+<feColorMatrix id=cm type="saturate" values="0.5"/>
+<feComponentTransfer id=ct><feFuncR id=fr type="table" tableValues="0 0.5 1" slope="2"/><feFuncG id="fg"/></feComponentTransfer>
+<feComposite id=comp operator="arithmetic" k1="1" k2="0.5" k3="-1" k4="0.25"/>
+<feConvolveMatrix id=conv order="3 2" kernelMatrix="1 0 1 0 1 0" divisor="4" bias="0.1" targetX="1" edgeMode="wrap" preserveAlpha="true"/>
+<feDiffuseLighting id=diff surfaceScale="3" diffuseConstant="2" kernelUnitLength="0.5"><feDistantLight id=dl azimuth="45" elevation="30"/></feDiffuseLighting>
+<feDisplacementMap id=disp scale="10" xChannelSelector="R" yChannelSelector="G"/>
+<feDropShadow id=drop dx="4" stdDeviation="3"/>
+<feFlood id=flood x="10%" width="50"/>
+<feGaussianBlur id=blur stdDeviation="2 5"/>
+<feGaussianBlur id="blur2"/>
+<feMerge id=merge><feMergeNode id=mn in="a"/></feMerge>
+<feMorphology id=morph operator="dilate" radius="2"/>
+<feOffset id=off dx="5" dy="-3"/>
+<feSpecularLighting id=spec specularExponent="20"><fePointLight id=pl x="1" y="2" z="3"/><feSpotLight id=sl pointsAtZ="5" limitingConeAngle="30"/></feSpecularLighting>
+<feTile id=tile in="b"/>
+<feTurbulence id=turb baseFrequency="0.25 0.1" numOctaves="3" seed="7" stitchTiles="stitch" type="fractalNoise"/>
+</filter><a id=a download="x.png" rel="noopener" referrerpolicy="ORIGIN" hreflang="fr"><text>t</text></a></svg><script>
+var WANT = [
+"blend: in1 SourceGraphic, in2 BackgroundImage, mode 3, result r1, x 0%=0, y 0%=0, width 100%=100, height 100%=100",
+"cm: in1 , type 2, values [0.5]",
+"ct: in1 ",
+"fr: type 2, tableValues [0 0.5 1], slope 2, intercept 0, amplitude 1, exponent 1, offset 0",
+"fg: type 1, tableValues [], slope 1, amplitude 1",
+"comp: operator 6, k1 1, k2 0.5, k3 -1, k4 0.25, in2 ",
+"conv: orderX 3, orderY 2, kernelMatrix [1 0 1 0 1 0], divisor 4, bias 0.10000000149011612, targetX 1, targetY 0, edgeMode 2, kernelUnitLengthX 0, kernelUnitLengthY 0, preserveAlpha true",
+"diff: surfaceScale 3, diffuseConstant 2, kernelUnitLengthX 0.5, kernelUnitLengthY 0.5",
+"dl: azimuth 45, elevation 30",
+"disp: scale 10, xChannelSelector 1, yChannelSelector 2, in2 ",
+"drop: dx 4, dy 2, stdDeviationX 3, stdDeviationY 3",
+"flood: x 10%=10, y 0%=0, width 50=50, height 100%=100, result ",
+"blur: stdDeviationX 2, stdDeviationY 5, in1 ",
+"blur2: stdDeviationX 0, stdDeviationY 0",
+"mn: in1 a",
+"morph: operator 2, radiusX 2, radiusY 2",
+"off: dx 5, dy -3",
+"spec: surfaceScale 1, specularConstant 1, specularExponent 20",
+"pl: x 1, y 2, z 3",
+"sl: x 0, pointsAtZ 5, specularExponent 1, limitingConeAngle 30",
+"tile: in1 b",
+"turb: baseFrequencyX 0.25, baseFrequencyY 0.10000000149011612, numOctaves 3, seed 7, stitchTiles 1, type 1",
+"set number: 2.5 2.5",
+"set pair: 2 7 2",
+"setStdDeviation: 1 2",
+"set enum: multiply",
+"set enum bad: threw TypeError",
+"set integer: 5",
+"set boolean: false",
+"same object: true",
+"kinds: [object SVGAnimatedInteger] [object SVGAnimatedNumberList] [object SVGAnimatedBoolean] [object SVGAnimatedEnumeration] [object SVGAnimatedNumber] [object SVGAnimatedString] [object SVGAnimatedLength]",
+"where: in1 true,x true,result true,mode true",
+"link: x.png,noopener,origin,fr,\"\",\"\"",
+"link set: next bogus \"\""
+];
+var lines = [];
+function $(i) { return document.getElementById(i); }
+function run(name, f) {
+  var r;
+  try { r = f(); } catch (e) { r = 'threw ' + e.name; }
+  lines.push(name + ': ' + r);
+}
+function v(o) {
+  if (o === undefined) return 'undefined';
+  var b = o.baseVal;
+  if (b && typeof b === 'object' && 'numberOfItems' in b) { var a = []; for (var i = 0; i < b.numberOfItems; i++) a.push(b.getItem(i).value); return '[' + a.join(' ') + ']'; }
+  if (b && typeof b === 'object' && 'valueAsString' in b) return b.valueAsString + '=' + b.value;
+  return String(b);
+}
+function show(id, names) {
+  run(id, function () { var e = $(id); return names.map(function (n) { return n + ' ' + v(e[n]); }).join(', '); });
+}
+show('blend', ['in1', 'in2', 'mode', 'result', 'x', 'y', 'width', 'height']);
+show('cm', ['in1', 'type', 'values']);
+show('ct', ['in1']);
+show('fr', ['type', 'tableValues', 'slope', 'intercept', 'amplitude', 'exponent', 'offset']);
+show('fg', ['type', 'tableValues', 'slope', 'amplitude']);
+show('comp', ['operator', 'k1', 'k2', 'k3', 'k4', 'in2']);
+show('conv', ['orderX', 'orderY', 'kernelMatrix', 'divisor', 'bias', 'targetX', 'targetY', 'edgeMode', 'kernelUnitLengthX', 'kernelUnitLengthY', 'preserveAlpha']);
+show('diff', ['surfaceScale', 'diffuseConstant', 'kernelUnitLengthX', 'kernelUnitLengthY']);
+show('dl', ['azimuth', 'elevation']);
+show('disp', ['scale', 'xChannelSelector', 'yChannelSelector', 'in2']);
+show('drop', ['dx', 'dy', 'stdDeviationX', 'stdDeviationY']);
+show('flood', ['x', 'y', 'width', 'height', 'result']);
+show('blur', ['stdDeviationX', 'stdDeviationY', 'in1']);
+show('blur2', ['stdDeviationX', 'stdDeviationY']);
+show('mn', ['in1']);
+show('morph', ['operator', 'radiusX', 'radiusY']);
+show('off', ['dx', 'dy']);
+show('spec', ['surfaceScale', 'specularConstant', 'specularExponent']);
+show('pl', ['x', 'y', 'z']);
+show('sl', ['x', 'pointsAtZ', 'specularExponent', 'limitingConeAngle']);
+show('tile', ['in1']);
+show('turb', ['baseFrequencyX', 'baseFrequencyY', 'numOctaves', 'seed', 'stitchTiles', 'type']);
+run('set number', function () { var e = $('off'); e.dx.baseVal = 2.5; return e.getAttribute('dx') + ' ' + e.dx.animVal; });
+run('set pair', function () { var e = $('blur'); e.stdDeviationY.baseVal = 7; return e.getAttribute('stdDeviation') + ' ' + v(e.stdDeviationX); });
+/* Chrome leaves the attribute as it was, where the specification has
+   setStdDeviation set it; only the values are compared */
+run('setStdDeviation', function () { var e = $('drop'); e.setStdDeviation(1, 2); return v(e.stdDeviationX) + ' ' + v(e.stdDeviationY); });
+run('set enum', function () { var e = $('blend'); e.mode.baseVal = 2; return e.getAttribute('mode'); });
+run('set enum bad', function () { var e = $('blend'); e.mode.baseVal = 99; return e.getAttribute('mode'); });
+run('set integer', function () { var e = $('turb'); e.numOctaves.baseVal = 5.7; return e.getAttribute('numOctaves'); });
+run('set boolean', function () { var e = $('conv'); e.preserveAlpha.baseVal = false; return e.getAttribute('preserveAlpha'); });
+run('same object', function () { var e = $('blend'); return e.in1 === e.in1 && e.x === e.x; });
+run('kinds', function () { var e = $('conv'); return [e.orderX, e.kernelMatrix, e.preserveAlpha, e.edgeMode, e.divisor, $('blend').in1, $('blend').x].map(function (o) { return Object.prototype.toString.call(o); }).join(' '); });
+run('where', function () { return ['in1', 'x', 'result', 'mode'].map(function (k) { return k + ' ' + Object.prototype.hasOwnProperty.call(SVGFEBlendElement.prototype, k); }).join(','); });
+run('link', function () { var a = $('a'); return [a.download, a.rel, a.referrerPolicy, a.hreflang, JSON.stringify(a.ping), JSON.stringify(a.type)].join(','); });
+run('link set', function () { var a = $('a'); a.rel = 'next'; a.referrerPolicy = 'bogus'; return a.getAttribute('rel') + ' ' + a.getAttribute('referrerpolicy') + ' ' + JSON.stringify(a.referrerPolicy); });
+lines.forEach(function (l, i) {
+  if (WANT === null) { console.log('svg-filter-members: GOT ' + JSON.stringify(l)); return; }
+  console.log('svg-filter-members: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('svg-filter-members: done');
+</script></body></html>
