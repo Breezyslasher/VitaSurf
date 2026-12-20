@@ -3,7 +3,9 @@
      :has() asking about a child's attribute, a sibling selector) draws
      again the boxes that took a new style, not the whole page; a wide
      box draws again its own rows, not a square about it, and a box
-     turned or scaled draws where its old and new transforms put it
+     turned or scaled draws where its old and new transforms put it, and
+     an absolutely positioned box laid out alone, as a player's clock is,
+     draws again only where it was and is
      (html_restyle_area_note, VitaSurf). Run by
      tests/layout/restyle-redraw-area-test.sh, which reads the harness's
      INVALIDATE_AREA lines after each step. -->
@@ -26,6 +28,8 @@ body { margin: 0; }
 #outer { margin-top: 200px; margin-left: 100px; width: 200px; height: 40px; transform: scale(2); }
 #inner { width: 20px; height: 10px; background: #888; }
 #inner.on { background: #f00; }
+#clock { position: absolute; left: 50px; top: 2400px; width: 200px; height: 30px; background: #888; }
+#clock.short { width: 80px; }
 </style></head><body>
 <div class=pad></div>
 <div id=card><span id=c>x</span></div>
@@ -34,6 +38,7 @@ body { margin: 0; }
 <div id=scaled></div>
 <div id=turned></div>
 <div id=outer><div id=inner></div></div>
+<div id=clock>0:00</div>
 <script>
 setTimeout(function () {
   console.log('STEP has');
@@ -51,7 +56,16 @@ setTimeout(function () {
         step('scaled', 'scaled', function () {
           step('turned', 'turned', function () {
             step('inner', 'inner', function () {
-              console.log('STEP done');
+              console.log('STEP clock');
+              document.getElementById('clock').firstChild.data = '0:01';
+              setTimeout(function () {
+                var k = document.getElementById('clock');
+                console.log('STEP shrunk');
+                k.firstChild.data = '0:02';
+                k.className = 'short';
+                k.offsetWidth;
+                setTimeout(function () { console.log('STEP done'); }, 300);
+              }, 300);
             });
           });
         });

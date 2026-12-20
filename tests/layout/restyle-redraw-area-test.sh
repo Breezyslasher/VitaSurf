@@ -1,8 +1,8 @@
 #!/bin/sh
 # A paint-only restyle through a :has() or a sibling selector draws again
 # what took a new style, not the whole page, and a wide box only its own
-# rows, a transformed one where its old and new transforms put it
-# (VitaSurf).
+# rows, a transformed one where its old and new transforms put it, and an
+# absolutely positioned box laid out alone where it was and is (VitaSurf).
 # Usage: tests/layout/restyle-redraw-area-test.sh path/to/nsmonkey
 here=$(cd "$(dirname "$0")" && pwd)
 bin=$(cd "$(dirname "${1:?usage: restyle-redraw-area-test.sh nsmonkey}")" && pwd)/$(basename "$1")
@@ -22,6 +22,9 @@ area() {
 # whole page and, given MAXH, is no taller than that
 want() {
 	a=$(area "$1")
+	case "$a" in *ALL*)
+		echo "FAIL $1: the whole window drawn again"; return;;
+	esac
 	maxh=${6:-100000}
 	set -- "$1" $a "$2" "$3" "$4" "$5"
 	if [ $# -lt 9 ]; then echo "FAIL $1: nothing drawn again"; return; fi
@@ -47,3 +50,8 @@ want turned 300 1808 500 2008 260
 # #inner at 100,2138 20x10, inside #outer (200x40, scaled 2 about its
 # centre): drawn at 0,2118 40x20, inside 0,2118-400,2198
 want inner 0 2118 40 2138 200
+# #clock at 50,2400 200x30, absolutely positioned, its text changed: laid
+# out alone and drawn again there, not the whole window
+want clock 50 2400 250 2430 100
+# and made 80 wide with new text: where it was is drawn again too
+want shrunk 50 2400 250 2430 100
