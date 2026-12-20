@@ -1823,7 +1823,55 @@ W.confirm=function(){return false;};W.prompt=function(){return null;};
   return id;};
  W.cancelAnimationFrame=function cancelAnimationFrame(id){delete live[id];};
 })();
-W.requestIdleCallback=function(f){return setTimeout(function(){f({didTimeout:false,timeRemaining:function(){return 10;}});},50);};W.cancelIdleCallback=function(h){clearTimeout(h);};
+/* requestIdleCallback as its specification has it (VitaSurf): callbacks
+   run when the event loop has nothing due (NV.__vitaIdleMs, the time to
+   the scheduler's next callback, at most 50 ms), given an IdleDeadline
+   whose timeRemaining() counts down to it, in order, those asked for
+   meanwhile waiting for the next idle period; one whose timeout has
+   passed runs with didTimeout true though nothing is idle. It had been
+   a 50 ms timer whatever was going on, told it had 10 ms left. */
+(function(){
+ var IDLE=[],LIVE={},next=1,armed=false,DL=new WeakMap();
+ function now(){return typeof NV.__vitaNow==='function'?NV.__vitaNow():Date.now();}
+ function IdleDeadline(){throw new TypeError('Illegal constructor');}
+ function dl(o){var d=DL.get(o);if(!d)throw new TypeError('Illegal invocation');return d;}
+ Object.defineProperty(IdleDeadline.prototype,'didTimeout',{configurable:true,
+  enumerable:true,get:function(){return dl(this).t;}});
+ Object.defineProperty(IdleDeadline.prototype,'timeRemaining',{configurable:true,
+  enumerable:true,writable:true,value:function timeRemaining(){
+   var d=dl(this);if(d.t)return 0;
+   return Math.max(0,Math.floor((d.end-now())*10)/10);}});
+ Object.defineProperty(IdleDeadline.prototype,Symbol.toStringTag,
+  {configurable:true,value:'IdleDeadline'});
+ W.IdleDeadline=IdleDeadline;
+ function deadline(end,t){var o=Object.create(IdleDeadline.prototype);DL.set(o,{end:end,t:t});return o;}
+ function arm(ms){if(armed)return;armed=true;setTimeout(pump,ms);}
+ function call(c,d){
+  delete LIVE[c.id];
+  try{c.f.call(undefined,d);}
+  catch(e){if(NV.__vitaReportError)NV.__vitaReportError(e);}}
+ function pump(){
+  armed=false;
+  var list=IDLE,keep=[],i,c,t=now(),
+   free=typeof NV.__vitaIdleMs==='function'?NV.__vitaIdleMs():50,
+   end=t+Math.min(50,free),soonest=Infinity;
+  IDLE=[];
+  for(i=0;i<list.length;i++){
+   c=list[i];
+   if(!LIVE[c.id])continue;
+   if(free>=1&&now()<end)call(c,deadline(end,false));
+   else if(c.due!==undefined&&now()>=c.due)call(c,deadline(0,true));
+   else{keep.push(c);if(c.due!==undefined&&c.due<soonest)soonest=c.due;}}
+  IDLE=keep.concat(IDLE);
+  if(IDLE.length)arm(Math.max(1,Math.min(16,soonest-now())));}
+ W.requestIdleCallback=function requestIdleCallback(f,opts){
+  if(typeof f!=='function')throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");
+  var id=next++,c={id:id,f:f},to=opts&&opts.timeout!==undefined?Number(opts.timeout):0;
+  if(to>0)c.due=now()+to;
+  IDLE.push(c);LIVE[id]=true;arm(1);
+  return id;};
+ W.cancelIdleCallback=function cancelIdleCallback(id){delete LIVE[id];};
+})();
 /* getComputedStyle. The values are mostly defaults -- there is no style
  * resolution exposed here beyond what NV.__vitaStyle reports and what the
  * box geometry says -- but the shape is the point: a real declaration

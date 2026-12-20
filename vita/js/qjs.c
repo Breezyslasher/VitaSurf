@@ -10250,6 +10250,22 @@ static JSValue win_vita_script_force_async(JSContext *ctx,
 			(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING) != 0);
 }
 
+/* the time to the scheduler's next callback, in ms, at most 50, which
+ * each frontend's scheduler gives (VitaSurf) */
+int vitasurf_schedule_free_ms(void) __attribute__((weak));
+
+/* __vitaIdleMs(): how long the event loop has nothing due, for
+ * requestIdleCallback's idle periods (VitaSurf) */
+static JSValue win_vita_idle_ms(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return JS_NewInt32(ctx, vitasurf_schedule_free_ms != NULL ?
+			vitasurf_schedule_free_ms() : 50);
+}
+
 /* __vitaIsNode(v): whether v is a node wrapper (VitaSurf) */
 static JSValue win_vita_is_node(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -25115,6 +25131,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaImageState",
 			  JS_NewCFunction(ctx, win_vita_image_state,
 					  "__vitaImageState", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaIdleMs",
+			  JS_NewCFunction(ctx, win_vita_idle_ms,
+					  "__vitaIdleMs", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaScriptForceAsync",
 			  JS_NewCFunction(ctx, win_vita_script_force_async,
 					  "__vitaScriptForceAsync", 2));

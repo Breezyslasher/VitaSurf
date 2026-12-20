@@ -1,0 +1,93 @@
+diff --git a/frontends/framebuffer/schedule.c b/frontends/framebuffer/schedule.c
+index a819ab6..c0e0da2 100644
+--- a/frontends/framebuffer/schedule.c
++++ b/frontends/framebuffer/schedule.c
+@@ -354,6 +354,26 @@ void schedule_take_top(char *buf, size_t len)
+ #endif
+ 
+ /* exported function documented in framebuffer/schedule.h */
++/*
++ * How long until the next scheduled callback is due, in milliseconds, at
++ * most 50 and 0 when one is due now (VitaSurf): the idle period a page's
++ * requestIdleCallback is given, as the event loop has nothing to do until
++ * then.
++ */
++int vitasurf_schedule_free_ms(void)
++{
++	uint64_t now;
++
++	if (heap_n == 0)
++		return 50;
++	now = sched_now_us();
++	if (heap[0]->due <= now)
++		return 0;
++	if (heap[0]->due - now >= 50000)
++		return 50;
++	return (int) ((heap[0]->due - now) / 1000);
++}
++
+ int schedule_run(void)
+ {
+ 	uint64_t now, start, wait;
+diff --git a/frontends/framebuffer/schedule.h b/frontends/framebuffer/schedule.h
+index b04cd28..692ddc2 100644
+--- a/frontends/framebuffer/schedule.h
++++ b/frontends/framebuffer/schedule.h
+@@ -53,4 +53,11 @@ void list_schedule(void);
+ void schedule_take_top(char *buf, size_t len);
+ #endif
+ 
++/**
++ * How long until the next scheduled callback is due, in milliseconds, at
++ * most 50 and 0 when one is due now, for a page's requestIdleCallback
++ * (VitaSurf).
++ */
++int vitasurf_schedule_free_ms(void);
++
+ #endif
+diff --git a/frontends/monkey/schedule.c b/frontends/monkey/schedule.c
+index 717e46d..76b1827 100644
+--- a/frontends/monkey/schedule.c
++++ b/frontends/monkey/schedule.c
+@@ -151,6 +151,25 @@ earliest_due(const struct timeval *now, struct nscallback **prev_out)
+ 	return best;
+ }
+ 
++/* How long until the next scheduled callback is due, in milliseconds, at
++ * most 50, for a page's requestIdleCallback (VitaSurf) */
++int vitasurf_schedule_free_ms(void)
++{
++	struct timeval now;
++	struct nscallback *cb;
++	long best = 50000;
++
++	gettimeofday(&now, NULL);
++	for (cb = schedule_list; cb != NULL; cb = cb->next) {
++		long us = (long) (cb->tv.tv_sec - now.tv_sec) * 1000000L +
++			(long) (cb->tv.tv_usec - now.tv_usec);
++
++		if (us < best)
++			best = us;
++	}
++	return best <= 0 ? 0 : (int) (best / 1000);
++}
++
+ /* exported function documented in monkey/schedule.h */
+ int monkey_schedule_run(void)
+ {
+diff --git a/frontends/monkey/schedule.h b/frontends/monkey/schedule.h
+index 14fad82..6bfe470 100644
+--- a/frontends/monkey/schedule.h
++++ b/frontends/monkey/schedule.h
+@@ -45,4 +45,11 @@ int monkey_schedule_run(void);
+  */
+ void monkey_schedule_list(void);
+ 
++/**
++ * How long until the next scheduled callback is due, in milliseconds, at
++ * most 50 and 0 when one is due now, for a page's requestIdleCallback
++ * (VitaSurf).
++ */
++int vitasurf_schedule_free_ms(void);
++
+ #endif

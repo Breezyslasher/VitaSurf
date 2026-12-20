@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- requestIdleCallback as its specification has it (VitaSurf): each
+     callback is given an IdleDeadline (its timeRemaining() at most 50 and
+     not below 0, didTimeout false in an idle period), callbacks run in
+     the order asked for, one asked for during a callback waits for a
+     later idle period, cancelIdleCallback takes one back, and the
+     IdleDeadline interface cannot be constructed. Every answer is
+     Chrome's. -->
+<html><head><meta charset=utf-8><title>requestIdleCallback</title></head><body><script>
+var WANT = [
+"typeof: function,function,function",
+"new IdleDeadline: threw TypeError",
+"not a function: threw TypeError",
+"ids are numbers: number,true",
+"deadline: [object IdleDeadline],true,false",
+"timeRemaining: number,true",
+"own keys: 0",
+"getter on another: threw TypeError",
+"members: didTimeout:true:get timeRemaining:true:function",
+"order: a,b,c,new deadline"
+];
+var out = [];
+function run(label, f) { try { out.push(label + ': ' + f()); } catch (e) { out.push(label + ': threw ' + e.name); } }
+run('typeof', function () { return typeof requestIdleCallback + ',' + typeof cancelIdleCallback + ',' + typeof IdleDeadline; });
+run('new IdleDeadline', function () { return new IdleDeadline(); });
+run('not a function', function () { return requestIdleCallback(5); });
+run('ids are numbers', function () { var a = requestIdleCallback(function () {}), b = requestIdleCallback(function () {}); cancelIdleCallback(a); cancelIdleCallback(b); return typeof a + ',' + (b > a); });
+var seq = [], first;
+var cancelled = requestIdleCallback(function () { seq.push('cancelled'); });
+requestIdleCallback(function (d) {
+  first = d;
+  seq.push('a');
+  requestIdleCallback(function (d2) { seq.push('c'); seq.push(d2 === first ? 'same deadline' : 'new deadline'); });
+});
+requestIdleCallback(function (d) { seq.push('b'); });
+cancelIdleCallback(cancelled);
+requestIdleCallback(function (d) {
+  run('deadline', function () { return Object.prototype.toString.call(d) + ',' + (d instanceof IdleDeadline) + ',' + d.didTimeout; });
+  run('timeRemaining', function () { var t = d.timeRemaining(); return typeof t + ',' + (t >= 0 && t <= 50); });
+  run('own keys', function () { return Object.keys(d).length; });
+  run('getter on another', function () { return Object.getOwnPropertyDescriptor(IdleDeadline.prototype, 'didTimeout').get.call({}); });
+  run('members', function () { return ['didTimeout', 'timeRemaining'].map(function (k) { var x = Object.getOwnPropertyDescriptor(IdleDeadline.prototype, k); return k + ':' + x.enumerable + ':' + (x.get ? 'get' : typeof x.value); }).join(' '); });
+}, { timeout: 2000 });
+setTimeout(function () {
+  run('order', function () { return seq.join(','); });
+  out.forEach(function (l, i) {
+    if (WANT === null) { console.log('idle-callback: GOT ' + JSON.stringify(l)); return; }
+    console.log('idle-callback: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+  });
+  console.log('idle-callback: done');
+}, 1500);
+</script></body></html>
