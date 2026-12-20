@@ -379,6 +379,12 @@ struct jsthread {
 	int n_motion_pending;
 	bool motion_scheduled;
 	bool motion_seen;	/**< a transition has run: a cancel may matter */
+	/* the page's requests ended since a playing video last said how
+	 * it plays (VitaSurf): build 1015's YouTube video ran out of what
+	 * it had while its player asked every few seconds, answered fast,
+	 * and nothing said whether those answers held any bytes */
+	unsigned net_done, net_small, net_failed;
+	uint64_t net_rx, net_tx;
 	bool load_releasing;      /**< firing the held load: do not hold it */
 	uint64_t load_deferred_ms;
 	struct dom_document *load_doc;
@@ -12983,6 +12989,7 @@ struct js_xhr {
 	bool stream;
 	bool stream_sched;    /**< xhr_stream_cb is scheduled */
 	bool headers_done;    /**< a 2xx response's headers have all come */
+	size_t streamed;      /**< bytes already handed on as progress */
 	int busy;             /**< calls into script under way with it */
 	bool doomed;          /**< freed while busy: free when they end */
 	bool release_pending; /**< its script values, likewise */
@@ -13161,6 +13168,18 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 				x->body != NULL ? x->body_len : 0);
 		args[3] = err != NULL ? JS_NewString(ctx, err) : JS_NULL;
 		args[4] = JS_NewString(ctx, nsurl_access(x->url));
+		thread->net_done++;
+		thread->net_tx += x->post_len;
+		if (err != NULL) {
+			thread->net_failed++;
+		} else {
+			size_t got = x->body != NULL ? x->body_len : 0;
+
+			thread->net_rx += got;
+			if (got + x->streamed < 1024) {
+				thread->net_small++;
+			}
+		}
 		x->busy++;
 		ret = JS_Call(ctx, x->callback, JS_UNDEFINED, 5, args);
 		x->busy--;
@@ -13240,6 +13259,9 @@ static void xhr_stream_cb(void *p)
 	args[2] = JS_NewArrayBufferCopy(ctx,
 			(const uint8_t *)(x->body != NULL ? x->body : ""),
 			x->body != NULL ? x->body_len : 0);
+	/* a streamed answer's bytes count as they are handed on */
+	thread->net_rx += x->body != NULL ? x->body_len : 0;
+	x->streamed += x->body != NULL ? x->body_len : 0;
 	x->body_len = 0;
 	x->busy++;
 	ret = JS_Call(ctx, x->progress, JS_UNDEFINED, 3, args);
@@ -20702,6 +20724,8 @@ struct js_media {
 	unsigned painted, no_layout, no_box;
 	bool told_playing;
 	uint64_t told_at_ms;	/* when how it plays was last logged */
+	/* appends to its Media Source since then, and how they went */
+	unsigned appends, append_kb, append_failed, append_full;
 	/* taken off the list while the tick was walking it, and freed
 	 * once the walk is over (VitaSurf) */
 	bool gone;
@@ -21255,6 +21279,29 @@ static bool media_step(struct js_media *m, uint64_t now)
 		mplayer_describe(m->player, how, sizeof(how));
 		vita_log("media: a video playing: %s; %u pictures painted",
 			 how, m->painted);
+		/* what came for it meanwhile: its appends, and the page's
+		 * requests that ended (one with under a kilobyte counted as
+		 * small) */
+		vita_log("media: in those ten seconds %u appends, %u KB "
+			 "(%u failed, %u with no room); the page's requests: "
+			 "%u ended, %u KB sent, %u KB received, %u of them "
+			 "small, %u failed",
+			 m->appends, m->append_kb, m->append_failed,
+			 m->append_full,
+			 m->thread != NULL ? m->thread->net_done : 0,
+			 m->thread != NULL ? (unsigned int)
+				 (m->thread->net_tx / 1024) : 0,
+			 m->thread != NULL ? (unsigned int)
+				 (m->thread->net_rx / 1024) : 0,
+			 m->thread != NULL ? m->thread->net_small : 0,
+			 m->thread != NULL ? m->thread->net_failed : 0);
+		m->appends = m->append_kb = 0;
+		m->append_failed = m->append_full = 0;
+		if (m->thread != NULL) {
+			m->thread->net_done = m->thread->net_small = 0;
+			m->thread->net_failed = 0;
+			m->thread->net_rx = m->thread->net_tx = 0;
+		}
 	}
 	if (m->video && m->playing && !m->told_playing &&
 	    m->st.current_time >= 5.0) {
@@ -22669,6 +22716,13 @@ static JSValue win_vita_mse_append(JSContext *ctx, JSValueConst this_val,
 		res = mse_append(b, data, (uint32_t)len,
 				 (int64_t)(m->st.current_time * 1e6), why,
 				 sizeof(why));
+		m->appends++;
+		m->append_kb += (unsigned int)((len + 1023) / 1024);
+		if (res == MSE_DECODE_ERROR) {
+			m->append_failed++;
+		} else if (res == MSE_QUOTA) {
+			m->append_full++;
+		}
 		if (now_ms() - t0 > 50) {
 			vita_log("media: an append of %u KB took %u ms",
 				 (unsigned int)(len / 1024),
