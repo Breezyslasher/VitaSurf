@@ -24510,8 +24510,26 @@ static size_t prelude_bc_len;
  * URL of its own, which is what the prelude used to count as. The
  * name changed when the source text left the prelude's bytecode
  * (prelude_strip_source), so a copy that still carries it is not read.
+ *
+ * The browser's own entries, the prelude and its units, are kept on the
+ * card whether or not the cache of pages' scripts is on (VitaSurf): they
+ * are this build's code, not anything fetched, and with the cache off
+ * every run's first page with script compiled the prelude, 835 ms of
+ * youtube.com's load in build 1031's log, and Intl's unit 344 ms more.
+ * Their names carry the build, as a source unchanged since an older
+ * build would otherwise be read back as that build's compiler left it;
+ * an older build's entries leave the card by the cache's own eviction.
  */
-#define PRELUDE_URL "vitasurf:prelude-nosrc"
+#ifndef VITASURF_BUILD_ID
+#define VITASURF_BUILD_ID "local"
+#endif
+#ifndef VITASURF_BUILD_SHA
+#define VITASURF_BUILD_SHA ""
+#endif
+#define BC_OWN_PREFIX "vitasurf:"
+#define BC_OWN_URL(part) BC_OWN_PREFIX part "-nosrc@" VITASURF_BUILD_ID \
+	"." VITASURF_BUILD_SHA
+#define PRELUDE_URL BC_OWN_URL("prelude")
 static bool qjs_dynamic_import_hook(JSContext *ctx, const char *base,
 				    const char *spec,
 				    JSValueConst *resolving_funcs,
@@ -24590,15 +24608,15 @@ struct prelude_unit {
 };
 
 static struct prelude_unit prelude_units[] = {
-	{ "intl", "vitasurf:intl-nosrc", "<intl>", prelude_intl_js,
+	{ "intl", BC_OWN_URL("intl"), "<intl>", prelude_intl_js,
 	  sizeof(prelude_intl_js) - 1, NULL, 0 },
-	{ "streams", "vitasurf:streams-nosrc", "<prelude-streams>",
+	{ "streams", BC_OWN_URL("streams"), "<prelude-streams>",
 	  prelude_streams_js, sizeof(prelude_streams_js) - 1, NULL, 0 },
-	{ "idb", "vitasurf:idb-nosrc", "<prelude-idb>",
+	{ "idb", BC_OWN_URL("idb"), "<prelude-idb>",
 	  prelude_idb_js, sizeof(prelude_idb_js) - 1, NULL, 0 },
-	{ "wasm", "vitasurf:wasm-nosrc", "<prelude-wasm>",
+	{ "wasm", BC_OWN_URL("wasm"), "<prelude-wasm>",
 	  prelude_wasm_js, sizeof(prelude_wasm_js) - 1, NULL, 0 },
-	{ "webaudio", "vitasurf:webaudio-nosrc", "<prelude-webaudio>",
+	{ "webaudio", BC_OWN_URL("webaudio"), "<prelude-webaudio>",
 	  prelude_webaudio_js, sizeof(prelude_webaudio_js) - 1, NULL, 0 },
 };
 
@@ -27026,6 +27044,13 @@ struct bc_header {
 	uint32_t bc_len;
 };
 
+/* the browser's own code, which no page can name: no fetcher has this
+ * scheme (see PRELUDE_URL) */
+static bool bc_own_url(const char *url)
+{
+	return strncmp(url, BC_OWN_PREFIX, sizeof(BC_OWN_PREFIX) - 1) == 0;
+}
+
 /** FNV-1a over a buffer. Used to name an entry and to check its source. */
 static uint64_t bc_hash(const void *p, size_t len)
 {
@@ -27199,7 +27224,8 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 	uint64_t t_read0 = 0, t_read1 = 0, t_decode = 0;
 
 	if (srclen < (module ? BC_MIN_MODULE_SRC : BC_MIN_SRC) ||
-	    url == NULL || url[0] == '<' || vitasurf_cache_disabled()) {
+	    url == NULL || url[0] == '<' ||
+	    (vitasurf_cache_disabled() && !bc_own_url(url))) {
 		return JS_UNDEFINED;
 	}
 	bc_path(path, sizeof(path), url);
@@ -27529,7 +27555,8 @@ static void bc_store_kind(JSContext *ctx, const char *url,
 	uint64_t hash;
 
 	if (srclen < (module ? BC_MIN_MODULE_SRC : BC_MIN_SRC) ||
-	    url == NULL || url[0] == '<' || vitasurf_cache_disabled()) {
+	    url == NULL || url[0] == '<' ||
+	    (vitasurf_cache_disabled() && !bc_own_url(url))) {
 		return;
 	}
 	q = calloc(1, sizeof(*q));

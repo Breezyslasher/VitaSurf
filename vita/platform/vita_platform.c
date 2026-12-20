@@ -1313,8 +1313,9 @@ int vita_platform_init(void)
 	 */
 	vita_log("cache: %s (Start menu, Cache row)",
 		 vitasurf_cache_disabled() ?
-		 "off, every fetch goes to the network and nothing is "
-		 "compiled from the card" :
+		 "off, every fetch goes to the network and no page's "
+		 "script is compiled from the card (the browser's own "
+		 "still is)" :
 		 "on, fetches and compiled scripts are kept under "
 		 VITASURF_DATA_DIR);
 	vita_log_memory("startup");
