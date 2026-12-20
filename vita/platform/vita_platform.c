@@ -36,6 +36,7 @@
 #include <sys/socket.h>
 
 #include "utils/nsoption.h"
+#include "vita_cdm.h"
 #include "content/content_factory.h"
 #include "netsurf/content_type.h"
 
@@ -407,6 +408,7 @@ void vita_heap_check_tick(void)
 	static unsigned long long last_us;
 	unsigned long long now = (unsigned long long)sceKernelGetProcessTimeWide();
 
+	vita_cdm_tick();
 	if (now - last_us < 1000000ULL)
 		return;
 	last_us = now;
@@ -643,6 +645,7 @@ static const char *const flag_paths[VITA_FLAG_COUNT] = {
 	VITASURF_NO_RCVBUF_FLAG,
 	VITASURF_NETLOG_FLAG,
 	VITASURF_NOCACHE_FLAG,
+	VITASURF_CDM_TEST_FLAG,
 };
 static signed char flag_start[VITA_FLAG_COUNT];
 static signed char flag_now[VITA_FLAG_COUNT];
@@ -1390,6 +1393,7 @@ int vita_platform_init(void)
 		 "on, fetches and compiled scripts are kept under "
 		 VITASURF_DATA_DIR);
 	vita_log_memory("startup");
+	vita_cdm_startup();
 
 	return logf != NULL ? 0 : -1;
 }

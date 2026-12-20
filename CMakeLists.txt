@@ -21,7 +21,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     endif()
 endif()
 
-project(VitaSurf VERSION 0.1.0 LANGUAGES C)
+project(VitaSurf VERSION 0.1.0 LANGUAGES C CXX)
 
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
@@ -263,8 +263,18 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         "${VITASURF_FREETYPE_INCLUDE}")
 endif()
 
+# a content decryption module the user puts on the card, loaded and
+# run through the CDM interface (vita/cdm/api, Chromium's, BSD); the
+# host is C++ for the interface's virtual classes alone
+target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
+    vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_host.cpp
+    vita/cdm/vita_cdm.c)
+set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
+    COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
+
 target_include_directories(${PROJECT_NAME} PRIVATE
     vita/platform
+    vita/cdm
     vita/surface
     vita/input
     # vita_input.c uses the framebuffer frontend's headers and NetSurf's
@@ -282,7 +292,8 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 # -g keeps line tables in the ELF artifact (they are not loadable, so the
 # VPK does not grow) so crash offsets resolve to file:line in CI.
 target_compile_options(${PROJECT_NAME} PRIVATE
-    -std=gnu99 -Wall -Wextra -Wmissing-prototypes -O2 -g
+    $<$<COMPILE_LANGUAGE:C>:-std=gnu99> -Wall -Wextra
+    $<$<COMPILE_LANGUAGE:C>:-Wmissing-prototypes> -O2 -g
     -ffunction-sections -fdata-sections
 )
 target_compile_definitions(${PROJECT_NAME} PRIVATE

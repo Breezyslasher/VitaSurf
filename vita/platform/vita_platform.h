@@ -51,6 +51,10 @@
 /* drop a file of this name to have every request logged as it ends, as
    a browser's network panel lists them */
 #define VITASURF_NETLOG_FLAG VITASURF_DATA_DIR "/netlog"
+/* a file of this name has the browser try a content decryption module the
+   user has put in cdm/ as it starts (vita/cdm/vita_cdm.c) */
+#define VITASURF_CDM_TEST_FLAG VITASURF_DATA_DIR "/cdmtest"
+#define VITASURF_CDM_DIR VITASURF_DATA_DIR "/cdm"
 #define VITASURF_CA_BUNDLE    VITASURF_RES_DIR "/cacert.pem"
 /* Intl.NumberFormat's locale data, from scripts/gen-intl-numbers.mjs */
 #define VITASURF_INTL_PAK     VITASURF_RES_DIR "/intl.pak"
@@ -316,6 +320,7 @@ enum vita_flag {
 	VITA_FLAG_NO_RCVBUF,		/**< norcvbuf */
 	VITA_FLAG_NETLOG,		/**< netlog: every request logged */
 	VITA_FLAG_NOCACHE,		/**< nocache: the caches off */
+	VITA_FLAG_CDM_TEST,		/**< cdmtest: try the user's CDM */
 	VITA_FLAG_COUNT
 };
 

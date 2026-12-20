@@ -113,6 +113,7 @@ enum setting {
 	SET_NET_THREAD,
 	SET_GPU_VIDEO,
 	SET_DECODE_THREAD,
+	SET_CDM_TEST,
 	SET_VERBOSE,
 	SET_NETLOG,
 	SET_DUMP_LAYOUT,
@@ -182,6 +183,12 @@ static const struct setting_info settings[SET_COUNT] = {
 		WHEN_RESTART, VITA_FLAG_NO_DECODE_THREAD, true,
 		"Decode large JPEG, PNG and WebP pictures on threads of their "
 		"own. Off decodes them on the page's thread." },
+	[SET_CDM_TEST] = { CAT_MEDIA, "Test a content decryption module",
+		WHEN_RESTART, VITA_FLAG_CDM_TEST, false,
+		"Load the module you put at ux0:data/VitaSurf/cdm/"
+		"libwidevinecdm.so as VitaSurf starts, and write to the log "
+		"what it needed and whether it answered. None comes with "
+		"VitaSurf. Its use is yours." },
 	[SET_VERBOSE] = { CAT_LOG, "Detailed log", WHEN_RESTART,
 		VITA_FLAG_VERBOSE, false,
 		"Write much more to ux0:data/VitaSurf/log.txt: every fetch, "

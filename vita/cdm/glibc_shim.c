@@ -1,0 +1,2030 @@
+/*
+ * Copyright 2026 VitaSurf contributors
+ *
+ * This file is part of VitaSurf, a PS Vita port of NetSurf.
+ * Licensed under the GNU General Public License version 2.
+ */
+
+/*
+ * glibc for a Linux ARM module (VitaSurf); see glibc_shim.h.
+ *
+ * Each function takes and gives glibc's types for 32-bit ARM with hard
+ * floats (EABI): an int and a pointer are 32 bits, time_t is 32 bits but
+ * for the *64 functions, struct timespec two 32-bit words. Where this
+ * system's newlib has a function of the same ABI (memcpy, strlen, the
+ * maths), the resolver gives it as it is; everything else is a g_
+ * function here. errno is glibc's numbers, kept a thread at a time
+ * (__errno_location). pthread objects are glibc's sizes, zero when made
+ * by a static initialiser, so each holds a pointer to this system's own
+ * object in its first word, made at first use.
+ */
+
+#include <ctype.h>
+#include <errno.h>
+#include <math.h>
+#include <pthread.h>
+#include <sched.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifdef __vita__
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/rng.h>
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <sys/random.h>
+#include <sys/syscall.h>
+#endif
+
+#include "cdm_log.h"
+#include "elf_arm.h"
+#include "glibc_shim.h"
+
+/* glibc's errno numbers on Linux */
+#define G_EPERM 1
+#define G_ENOENT 2
+#define G_EINTR 4
+#define G_EBADF 9
+#define G_EAGAIN 11
+#define G_ENOMEM 12
+#define G_EACCES 13
+#define G_EBUSY 16
+#define G_EINVAL 22
+#define G_ENOTTY 25
+#define G_EDEADLK 35
+#define G_ENOSYS 38
+#define G_ETIMEDOUT 110
+
+static void (*fatal_cb)(const char *why);
+static unsigned int refusals;
+
+void glibc_shim_set_fatal(void (*fatal)(const char *why))
+{
+	fatal_cb = fatal;
+}
+
+unsigned int glibc_shim_refusals(void)
+{
+	return refusals;
+}
+
+static void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+static void die(const char *fmt, ...)
+{
+	char buf[160];
+	va_list ap;
+
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	if (fatal_cb != NULL)
+		fatal_cb(buf);
+	abort();
+}
+
+/* a refusal, logged the first few times for each kind */
+static void refused(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void refused(const char *fmt, ...)
+{
+	char buf[120];
+	va_list ap;
+
+	refusals++;
+	if (refusals > 200)
+		return;
+	va_start(ap, fmt);
+	vsnprintf(buf, sizeof(buf), fmt, ap);
+	va_end(ap);
+	cdm_log("cdm: refused: %s", buf);
+}
+
+/* ---- errno ---- */
+static pthread_key_t errno_key;
+static pthread_once_t errno_once = PTHREAD_ONCE_INIT;
+
+static void errno_key_make(void)
+{
+	pthread_key_create(&errno_key, free);
+}
+
+static int *g___errno_location(void)
+{
+	int *e;
+
+	pthread_once(&errno_once, errno_key_make);
+	e = pthread_getspecific(errno_key);
+	if (e == NULL) {
+		e = calloc(1, sizeof(int));
+		if (e == NULL) {
+			static int spare;
+			return &spare;
+		}
+		pthread_setspecific(errno_key, e);
+	}
+	return e;
+}
+
+static void set_errno(int e)
+{
+	*g___errno_location() = e;
+}
+
+/* this system's error number as glibc's */
+static int gerr(int e)
+{
+	switch (e) {
+	case 0: return 0;
+	case EPERM: return G_EPERM;
+	case ENOENT: return G_ENOENT;
+	case EINTR: return G_EINTR;
+	case EBADF: return G_EBADF;
+	case EAGAIN: return G_EAGAIN;
+	case ENOMEM: return G_ENOMEM;
+	case EACCES: return G_EACCES;
+	case EBUSY: return G_EBUSY;
+	case EINVAL: return G_EINVAL;
+	case EDEADLK: return G_EDEADLK;
+	case ENOSYS: return G_ENOSYS;
+	case ETIMEDOUT: return G_ETIMEDOUT;
+	default: return e;
+	}
+}
+
+/* ---- time ---- */
+struct g_timespec32 { int32_t sec; int32_t nsec; };
+struct g_timespec64 { int64_t sec; int32_t nsec; int32_t pad; };
+struct g_timeval32 { int32_t sec; int32_t usec; };
+struct g_tm {
+	int32_t sec, min, hour, mday, mon, year, wday, yday, isdst;
+	int32_t gmtoff;
+	const char *zone;
+};
+
+static int64_t mono_ns(void)
+{
+#ifdef __vita__
+	return (int64_t)sceKernelGetProcessTimeWide() * 1000;
+#else
+	struct timespec ts;
+
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+#endif
+}
+
+static int64_t real_ns(void)
+{
+	struct timeval tv;
+
+	gettimeofday(&tv, NULL);
+	return (int64_t)tv.tv_sec * 1000000000 + (int64_t)tv.tv_usec * 1000;
+}
+
+/* glibc's clock ids */
+static bool clock_ns(int32_t id, int64_t *ns)
+{
+	switch (id) {
+	case 0: case 5:		/* REALTIME, REALTIME_COARSE */
+		*ns = real_ns();
+		return true;
+	case 1: case 4: case 6: case 7:	/* MONOTONIC, _RAW, _COARSE, BOOTTIME */
+		*ns = mono_ns();
+		return true;
+	case 2: case 3:		/* the process's and the thread's time */
+		*ns = mono_ns();
+		return true;
+	default:
+		return false;
+	}
+}
+
+static int g_clock_gettime(int32_t id, struct g_timespec32 *ts)
+{
+	int64_t ns;
+
+	if (!clock_ns(id, &ns)) {
+		set_errno(G_EINVAL);
+		return -1;
+	}
+	ts->sec = (int32_t)(ns / 1000000000);
+	ts->nsec = (int32_t)(ns % 1000000000);
+	return 0;
+}
+
+static int g_clock_gettime64(int32_t id, struct g_timespec64 *ts)
+{
+	int64_t ns;
+
+	if (!clock_ns(id, &ns)) {
+		set_errno(G_EINVAL);
+		return -1;
+	}
+	ts->sec = ns / 1000000000;
+	ts->nsec = (int32_t)(ns % 1000000000);
+	ts->pad = 0;
+	return 0;
+}
+
+static int g_clock_getres(int32_t id, struct g_timespec32 *ts)
+{
+	(void)id;
+	if (ts != NULL) {
+		ts->sec = 0;
+		ts->nsec = 1000;
+	}
+	return 0;
+}
+
+static int g_gettimeofday(struct g_timeval32 *tv, void *tz)
+{
+	int64_t ns = real_ns();
+
+	(void)tz;
+	if (tv != NULL) {
+		tv->sec = (int32_t)(ns / 1000000000);
+		tv->usec = (int32_t)((ns % 1000000000) / 1000);
+	}
+	return 0;
+}
+
+static int32_t g_time(int32_t *t)
+{
+	int32_t v = (int32_t)(real_ns() / 1000000000);
+
+	if (t != NULL)
+		*t = v;
+	return v;
+}
+
+static int64_t g_time64(int64_t *t)
+{
+	int64_t v = real_ns() / 1000000000;
+
+	if (t != NULL)
+		*t = v;
+	return v;
+}
+
+static int32_t g_clock(void)
+{
+	return (int32_t)(mono_ns() / 1000);	/* CLOCKS_PER_SEC is a million */
+}
+
+/* the civil date of a count of seconds, in UTC: the device's zone is
+ * not known here */
+static struct g_tm *civil(int64_t t, struct g_tm *tm)
+{
+	int64_t days = t / 86400, secs = t % 86400, y, era, doe, yoe, doy, mp;
+	static const int cum[12] = { 0, 31, 59, 90, 120, 151, 181, 212, 243,
+				     273, 304, 334 };
+
+	if (secs < 0) {
+		secs += 86400;
+		days--;
+	}
+	tm->hour = (int32_t)(secs / 3600);
+	tm->min = (int32_t)(secs / 60 % 60);
+	tm->sec = (int32_t)(secs % 60);
+	tm->wday = (int32_t)((days % 7 + 11) % 7);	/* 1970-01-01 a Thursday */
+	days += 719468;
+	era = (days >= 0 ? days : days - 146096) / 146097;
+	doe = days - era * 146097;
+	yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+	y = yoe + era * 400;
+	doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+	mp = (5 * doy + 2) / 153;
+	tm->mday = (int32_t)(doy - (153 * mp + 2) / 5 + 1);
+	tm->mon = (int32_t)(mp < 10 ? mp + 2 : mp - 10);
+	if (tm->mon <= 1)
+		y++;
+	tm->year = (int32_t)(y - 1900);
+	tm->yday = cum[tm->mon] + tm->mday - 1;
+	if (tm->mon > 1 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0))
+		tm->yday++;
+	tm->isdst = 0;
+	tm->gmtoff = 0;
+	tm->zone = "UTC";
+	return tm;
+}
+
+static struct g_tm *g_gmtime_r(const int32_t *t, struct g_tm *tm)
+{
+	return civil(*t, tm);
+}
+
+static struct g_tm *g_gmtime64_r(const int64_t *t, struct g_tm *tm)
+{
+	return civil(*t, tm);
+}
+
+static struct g_tm *g_gmtime(const int32_t *t)
+{
+	static struct g_tm tm;
+
+	return civil(*t, &tm);
+}
+
+static int64_t days_from_civil(int64_t y, int64_t m, int64_t d)
+{
+	int64_t era, yoe, doy, doe;
+
+	y -= m <= 2;
+	era = (y >= 0 ? y : y - 399) / 400;
+	yoe = y - era * 400;
+	doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+	doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+	return era * 146097 + doe - 719468;
+}
+
+static int32_t g_timegm(struct g_tm *tm)
+{
+	int64_t mon = tm->mon, year = (int64_t)tm->year + 1900;
+
+	year += mon / 12;
+	mon %= 12;
+	if (mon < 0) {
+		mon += 12;
+		year--;
+	}
+	return (int32_t)(days_from_civil(year, mon + 1, tm->mday) * 86400 +
+			 (int64_t)tm->hour * 3600 + (int64_t)tm->min * 60 + tm->sec);
+}
+
+static void sleep_ns(int64_t ns)
+{
+	if (ns <= 0)
+		return;
+#ifdef __vita__
+	sceKernelDelayThread((SceUInt)(ns / 1000));
+#else
+	{
+		struct timespec ts = { (time_t)(ns / 1000000000),
+				       (long)(ns % 1000000000) };
+		nanosleep(&ts, NULL);
+	}
+#endif
+}
+
+static int g_nanosleep(const struct g_timespec32 *req, struct g_timespec32 *rem)
+{
+	sleep_ns((int64_t)req->sec * 1000000000 + req->nsec);
+	if (rem != NULL)
+		rem->sec = rem->nsec = 0;
+	return 0;
+}
+
+static int g_usleep(uint32_t us)
+{
+	sleep_ns((int64_t)us * 1000);
+	return 0;
+}
+
+static uint32_t g_sleep(uint32_t s)
+{
+	sleep_ns((int64_t)s * 1000000000);
+	return 0;
+}
+
+static int g_sched_yield(void)
+{
+#ifdef __vita__
+	sceKernelDelayThread(0);
+#else
+	sched_yield();
+#endif
+	return 0;
+}
+
+/* ---- randomness ---- */
+static bool random_fill(void *buf, size_t len)
+{
+	uint8_t *p = buf;
+
+	while (len > 0) {
+		size_t n = len > 64 ? 64 : len;
+#ifdef __vita__
+		if (sceKernelGetRandomNumber(p, n) < 0)
+			return false;
+#else
+		if (getrandom(p, n, 0) != (ssize_t)n)
+			return false;
+#endif
+		p += n;
+		len -= n;
+	}
+	return true;
+}
+
+static int32_t g_getrandom(void *buf, uint32_t len, uint32_t flags)
+{
+	(void)flags;
+	if (!random_fill(buf, len)) {
+		set_errno(G_EAGAIN);
+		return -1;
+	}
+	return (int32_t)len;
+}
+
+static int g_getentropy(void *buf, uint32_t len)
+{
+	if (len > 256 || !random_fill(buf, len)) {
+		set_errno(G_EINVAL);
+		return -1;
+	}
+	return 0;
+}
+
+/* ---- threads ---- */
+struct gthread {
+	pthread_t host;
+	void *(*fn)(void *);
+	void *arg;
+	bool ours;
+};
+
+static pthread_key_t self_key;
+static pthread_once_t self_once = PTHREAD_ONCE_INIT;
+
+static void self_key_make(void)
+{
+	pthread_key_create(&self_key, NULL);
+}
+
+static struct gthread *thread_self(void)
+{
+	struct gthread *t;
+
+	pthread_once(&self_once, self_key_make);
+	t = pthread_getspecific(self_key);
+	if (t == NULL) {
+		t = calloc(1, sizeof(*t));
+		if (t == NULL)
+			die("no memory for a thread's record");
+		t->host = pthread_self();
+		pthread_setspecific(self_key, t);
+	}
+	return t;
+}
+
+static void *thread_start(void *p)
+{
+	struct gthread *t = p;
+
+	pthread_once(&self_once, self_key_make);
+	pthread_setspecific(self_key, t);
+	elf_thread_enter();
+	return t->fn(t->arg);
+}
+
+/* glibc's pthread_attr_t is 36 bytes: ours, in its first words */
+struct gattr { uint32_t magic, stack, detached; };
+#define GATTR_MAGIC 0x56544154u
+
+static int g_pthread_attr_init(struct gattr *a)
+{
+	memset(a, 0, 36);
+	a->magic = GATTR_MAGIC;
+	return 0;
+}
+
+static int g_pthread_attr_destroy(struct gattr *a)
+{
+	(void)a;
+	return 0;
+}
+
+static int g_pthread_attr_setstacksize(struct gattr *a, uint32_t size)
+{
+	a->stack = size;
+	return 0;
+}
+
+static int g_pthread_attr_getstacksize(const struct gattr *a, uint32_t *size)
+{
+	*size = a->stack ? a->stack : (1u << 20);
+	return 0;
+}
+
+static int g_pthread_attr_setdetachstate(struct gattr *a, int state)
+{
+	a->detached = state == 1;	/* PTHREAD_CREATE_DETACHED */
+	return 0;
+}
+
+static int g_pthread_attr_ignore(void *a, int v)
+{
+	(void)a;
+	(void)v;
+	return 0;
+}
+
+static int g_pthread_create(uint32_t *out, const struct gattr *a,
+			    void *(*fn)(void *), void *arg)
+{
+	pthread_attr_t ha;
+	struct gthread *t = calloc(1, sizeof(*t));
+	size_t stack = 1u << 20;
+	int r;
+
+	if (t == NULL)
+		return G_EAGAIN;
+	t->fn = fn;
+	t->arg = arg;
+	t->ours = true;
+	if (a != NULL && a->magic == GATTR_MAGIC && a->stack > stack)
+		stack = a->stack;
+	pthread_attr_init(&ha);
+	pthread_attr_setstacksize(&ha, stack);
+	if (a != NULL && a->magic == GATTR_MAGIC && a->detached)
+		pthread_attr_setdetachstate(&ha, PTHREAD_CREATE_DETACHED);
+	r = pthread_create(&t->host, &ha, thread_start, t);
+	pthread_attr_destroy(&ha);
+	if (r != 0) {
+		free(t);
+		return gerr(r);
+	}
+	cdm_log("cdm: the module made a thread with a %u KB stack",
+		(unsigned int)(stack >> 10));
+	*out = (uint32_t)(uintptr_t)t;
+	return 0;
+}
+
+static int g_pthread_join(uint32_t th, void **ret)
+{
+	struct gthread *t = (struct gthread *)(uintptr_t)th;
+
+	return gerr(pthread_join(t->host, ret));
+}
+
+static int g_pthread_detach(uint32_t th)
+{
+	struct gthread *t = (struct gthread *)(uintptr_t)th;
+
+	return gerr(pthread_detach(t->host));
+}
+
+static uint32_t g_pthread_self(void)
+{
+	return (uint32_t)(uintptr_t)thread_self();
+}
+
+static int g_pthread_equal(uint32_t a, uint32_t b)
+{
+	return a == b;
+}
+
+static int g_pthread_setname_np(uint32_t th, const char *name)
+{
+	(void)th;
+	cdm_log("cdm: the module named a thread %s", name);
+	return 0;
+}
+
+static void g_pthread_exit(void *ret)
+{
+	pthread_exit(ret);
+}
+
+/* a lazily made object in a glibc pthread object's first word */
+static void *lazy_get(void *g, void *(*make)(void *g), void (*drop)(void *))
+{
+	void **slot = g;
+	void *p = __atomic_load_n(slot, __ATOMIC_ACQUIRE), *expect = NULL;
+
+	if (p != NULL)
+		return p;
+	p = make(g);
+	if (p == NULL)
+		die("no memory for a lock");
+	if (!__atomic_compare_exchange_n(slot, &expect, p, false,
+					 __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		drop(p);
+		return expect;
+	}
+	return p;
+}
+
+/* mutexes: 24 bytes; glibc's static initialisers keep the kind at 12 */
+struct gmutex { pthread_mutex_t m; };
+
+static struct gmutex *gmutex_new(int kind)
+{
+	struct gmutex *p = malloc(sizeof(*p));
+	pthread_mutexattr_t at;
+
+	if (p == NULL)
+		return NULL;
+	pthread_mutexattr_init(&at);
+	pthread_mutexattr_settype(&at, kind == 1 ? PTHREAD_MUTEX_RECURSIVE :
+				  kind == 2 ? PTHREAD_MUTEX_ERRORCHECK :
+				  PTHREAD_MUTEX_NORMAL);
+	pthread_mutex_init(&p->m, &at);
+	pthread_mutexattr_destroy(&at);
+	return p;
+}
+
+static void *mutex_make(void *g)
+{
+	int32_t kind;
+
+	memcpy(&kind, (uint8_t *)g + 12, 4);
+	return gmutex_new(kind & 3);
+}
+
+static void mutex_drop(void *p)
+{
+	pthread_mutex_destroy(&((struct gmutex *)p)->m);
+	free(p);
+}
+
+static pthread_mutex_t *gm(void *g)
+{
+	return &((struct gmutex *)lazy_get(g, mutex_make, mutex_drop))->m;
+}
+
+static int g_pthread_mutexattr_init(int32_t *a) { *a = 0; return 0; }
+static int g_pthread_mutexattr_destroy(int32_t *a) { (void)a; return 0; }
+static int g_pthread_mutexattr_settype(int32_t *a, int t) { *a = t & 3; return 0; }
+
+static int g_pthread_mutex_init(void *g, const int32_t *a)
+{
+	struct gmutex *p = gmutex_new(a ? *a & 3 : 0);
+
+	if (p == NULL)
+		return G_ENOMEM;
+	memset(g, 0, 24);
+	memcpy(g, &p, sizeof(p));
+	return 0;
+}
+
+static int g_pthread_mutex_destroy(void *g)
+{
+	void *p;
+
+	memcpy(&p, g, sizeof(p));
+	if (p != NULL)
+		mutex_drop(p);
+	memset(g, 0, 24);
+	return 0;
+}
+
+static int g_pthread_mutex_lock(void *g) { return gerr(pthread_mutex_lock(gm(g))); }
+static int g_pthread_mutex_unlock(void *g) { return gerr(pthread_mutex_unlock(gm(g))); }
+static int g_pthread_mutex_trylock(void *g) { return gerr(pthread_mutex_trylock(gm(g))); }
+
+/* condition variables: 48 bytes, and the clock their waits count by */
+struct gcond { pthread_cond_t c; int32_t clock; };
+
+static void *cond_make(void *g)
+{
+	struct gcond *p = malloc(sizeof(*p));
+
+	(void)g;
+	if (p == NULL)
+		return NULL;
+	pthread_cond_init(&p->c, NULL);
+	p->clock = 0;
+	return p;
+}
+
+static void cond_drop(void *p)
+{
+	pthread_cond_destroy(&((struct gcond *)p)->c);
+	free(p);
+}
+
+static struct gcond *gc(void *g)
+{
+	return lazy_get(g, cond_make, cond_drop);
+}
+
+static int g_pthread_condattr_init(int32_t *a) { *a = 0; return 0; }
+static int g_pthread_condattr_destroy(int32_t *a) { (void)a; return 0; }
+static int g_pthread_condattr_setclock(int32_t *a, int32_t c) { *a = c; return 0; }
+
+static int g_pthread_cond_init(void *g, const int32_t *a)
+{
+	struct gcond *p = cond_make(g);
+
+	if (p == NULL)
+		return G_ENOMEM;
+	p->clock = a ? *a : 0;
+	memset(g, 0, 48);
+	memcpy(g, &p, sizeof(p));
+	return 0;
+}
+
+static int g_pthread_cond_destroy(void *g)
+{
+	void *p;
+
+	memcpy(&p, g, sizeof(p));
+	if (p != NULL)
+		cond_drop(p);
+	memset(g, 0, 48);
+	return 0;
+}
+
+static int g_pthread_cond_wait(void *g, void *mu)
+{
+	return gerr(pthread_cond_wait(&gc(g)->c, gm(mu)));
+}
+
+static int cond_wait_until(struct gcond *c, pthread_mutex_t *m, int64_t abs_ns)
+{
+	int64_t now, left, host;
+	struct timespec ts;
+
+	if (!clock_ns(c->clock, &now))
+		now = real_ns();
+	left = abs_ns - now;
+	if (left < 0)
+		left = 0;
+	host = real_ns() + left;
+	ts.tv_sec = (time_t)(host / 1000000000);
+	ts.tv_nsec = (long)(host % 1000000000);
+	return gerr(pthread_cond_timedwait(&c->c, m, &ts));
+}
+
+static int g_pthread_cond_timedwait(void *g, void *mu,
+				    const struct g_timespec32 *abs)
+{
+	return cond_wait_until(gc(g), gm(mu),
+			       (int64_t)abs->sec * 1000000000 + abs->nsec);
+}
+
+static int g_pthread_cond_timedwait64(void *g, void *mu,
+				      const struct g_timespec64 *abs)
+{
+	return cond_wait_until(gc(g), gm(mu), abs->sec * 1000000000 + abs->nsec);
+}
+
+static int g_pthread_cond_signal(void *g) { return gerr(pthread_cond_signal(&gc(g)->c)); }
+static int g_pthread_cond_broadcast(void *g) { return gerr(pthread_cond_broadcast(&gc(g)->c)); }
+
+/* read-write locks: 32 bytes */
+static void *rw_make(void *g)
+{
+	pthread_rwlock_t *p = malloc(sizeof(*p));
+
+	(void)g;
+	if (p != NULL)
+		pthread_rwlock_init(p, NULL);
+	return p;
+}
+
+static void rw_drop(void *p)
+{
+	pthread_rwlock_destroy(p);
+	free(p);
+}
+
+static pthread_rwlock_t *grw(void *g)
+{
+	return lazy_get(g, rw_make, rw_drop);
+}
+
+static int g_pthread_rwlock_init(void *g, const void *a)
+{
+	void *p = rw_make(g);
+
+	(void)a;
+	if (p == NULL)
+		return G_ENOMEM;
+	memset(g, 0, 32);
+	memcpy(g, &p, sizeof(p));
+	return 0;
+}
+
+static int g_pthread_rwlock_destroy(void *g)
+{
+	void *p;
+
+	memcpy(&p, g, sizeof(p));
+	if (p != NULL)
+		rw_drop(p);
+	memset(g, 0, 32);
+	return 0;
+}
+
+static int g_pthread_rwlock_rdlock(void *g) { return gerr(pthread_rwlock_rdlock(grw(g))); }
+static int g_pthread_rwlock_wrlock(void *g) { return gerr(pthread_rwlock_wrlock(grw(g))); }
+static int g_pthread_rwlock_unlock(void *g) { return gerr(pthread_rwlock_unlock(grw(g))); }
+static int g_pthread_rwlock_tryrdlock(void *g) { return gerr(pthread_rwlock_tryrdlock(grw(g))); }
+static int g_pthread_rwlock_trywrlock(void *g) { return gerr(pthread_rwlock_trywrlock(grw(g))); }
+
+/* pthread_once: 0 not run, 1 running, 2 done; one lock for them all,
+ * recursive, as one initialiser may run another */
+static pthread_mutex_t once_lock;
+static pthread_once_t once_lock_once = PTHREAD_ONCE_INIT;
+
+static void once_lock_make(void)
+{
+	pthread_mutexattr_t at;
+
+	pthread_mutexattr_init(&at);
+	pthread_mutexattr_settype(&at, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init(&once_lock, &at);
+	pthread_mutexattr_destroy(&at);
+}
+
+static int g_pthread_once(int32_t *ctl, void (*fn)(void))
+{
+	if (__atomic_load_n(ctl, __ATOMIC_ACQUIRE) == 2)
+		return 0;
+	pthread_once(&once_lock_once, once_lock_make);
+	pthread_mutex_lock(&once_lock);
+	if (*ctl == 0) {
+		*ctl = 1;
+		fn();
+		__atomic_store_n(ctl, 2, __ATOMIC_RELEASE);
+	}
+	pthread_mutex_unlock(&once_lock);
+	return 0;
+}
+
+/* keys: glibc's is a number, this system's whatever it is */
+#define KEYS_MAX 256
+static pthread_key_t keys[KEYS_MAX];
+static bool key_used[KEYS_MAX];
+static pthread_mutex_t keys_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int g_pthread_key_create(uint32_t *key, void (*dtor)(void *))
+{
+	unsigned int i;
+
+	pthread_mutex_lock(&keys_lock);
+	for (i = 0; i < KEYS_MAX; i++) {
+		if (!key_used[i]) {
+			if (pthread_key_create(&keys[i], dtor) != 0)
+				break;
+			key_used[i] = true;
+			pthread_mutex_unlock(&keys_lock);
+			*key = i;
+			return 0;
+		}
+	}
+	pthread_mutex_unlock(&keys_lock);
+	return G_EAGAIN;
+}
+
+static int g_pthread_key_delete(uint32_t key)
+{
+	if (key >= KEYS_MAX || !key_used[key])
+		return G_EINVAL;
+	pthread_mutex_lock(&keys_lock);
+	pthread_key_delete(keys[key]);
+	key_used[key] = false;
+	pthread_mutex_unlock(&keys_lock);
+	return 0;
+}
+
+static void *g_pthread_getspecific(uint32_t key)
+{
+	return key < KEYS_MAX && key_used[key] ? pthread_getspecific(keys[key]) : NULL;
+}
+
+static int g_pthread_setspecific(uint32_t key, const void *v)
+{
+	if (key >= KEYS_MAX || !key_used[key])
+		return G_EINVAL;
+	return gerr(pthread_setspecific(keys[key], v));
+}
+
+/* ---- futex, which code built on Linux may call through syscall() ---- */
+#define FUTEX_BUCKETS 64
+static pthread_mutex_t futex_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t futex_cond[FUTEX_BUCKETS];
+static pthread_once_t futex_once = PTHREAD_ONCE_INIT;
+
+static void futex_make(void)
+{
+	unsigned int i;
+
+	for (i = 0; i < FUTEX_BUCKETS; i++)
+		pthread_cond_init(&futex_cond[i], NULL);
+}
+
+static int32_t futex(int32_t *addr, int32_t op, int32_t val,
+		     const struct g_timespec32 *ts)
+{
+	unsigned int b = (unsigned int)(((uintptr_t)addr >> 2) % FUTEX_BUCKETS);
+	int cmd = op & 127;
+
+	pthread_once(&futex_once, futex_make);
+	switch (cmd) {
+	case 0:	/* FUTEX_WAIT, a relative timeout */
+	case 9: { /* FUTEX_WAIT_BITSET, an absolute one */
+		int r = 0;
+
+		pthread_mutex_lock(&futex_lock);
+		if (__atomic_load_n(addr, __ATOMIC_SEQ_CST) != val) {
+			pthread_mutex_unlock(&futex_lock);
+			set_errno(G_EAGAIN);
+			return -1;
+		}
+		if (ts == NULL) {
+			pthread_cond_wait(&futex_cond[b], &futex_lock);
+		} else {
+			int64_t ns = (int64_t)ts->sec * 1000000000 + ts->nsec, host;
+			struct timespec h;
+
+			if (cmd == 9) {
+				int64_t now;
+
+				clock_ns((op & 256) ? 0 : 1, &now);
+				ns -= now;
+			}
+			host = real_ns() + (ns > 0 ? ns : 0);
+			h.tv_sec = (time_t)(host / 1000000000);
+			h.tv_nsec = (long)(host % 1000000000);
+			r = pthread_cond_timedwait(&futex_cond[b], &futex_lock, &h);
+		}
+		pthread_mutex_unlock(&futex_lock);
+		if (r == ETIMEDOUT) {
+			set_errno(G_ETIMEDOUT);
+			return -1;
+		}
+		return 0;
+	}
+	case 1:	/* FUTEX_WAKE: every waiter of the bucket, which re-checks */
+	case 10:
+		pthread_mutex_lock(&futex_lock);
+		pthread_cond_broadcast(&futex_cond[b]);
+		pthread_mutex_unlock(&futex_lock);
+		return val;
+	default:
+		refused("futex operation %d", (int)op);
+		set_errno(G_ENOSYS);
+		return -1;
+	}
+}
+
+static int32_t g_gettid(void)
+{
+#ifdef __vita__
+	return sceKernelGetThreadId();
+#else
+	return (int32_t)syscall(SYS_gettid);
+#endif
+}
+
+static int32_t g_getpid(void)
+{
+#ifdef __vita__
+	return sceKernelGetProcessId();
+#else
+	return (int32_t)getpid();
+#endif
+}
+
+/* syscall(): ARM EABI's numbers */
+static int32_t g_syscall(int32_t n, ...)
+{
+	va_list ap;
+	uint32_t a1, a2, a3, a4;
+
+	va_start(ap, n);
+	a1 = va_arg(ap, uint32_t);
+	a2 = va_arg(ap, uint32_t);
+	a3 = va_arg(ap, uint32_t);
+	a4 = va_arg(ap, uint32_t);
+	va_end(ap);
+	switch (n) {
+	case 20:
+		return g_getpid();
+	case 224:
+		return g_gettid();
+	case 240:
+		return futex((int32_t *)(uintptr_t)a1, (int32_t)a2, (int32_t)a3,
+			     (const struct g_timespec32 *)(uintptr_t)a4);
+	case 384:
+		return g_getrandom((void *)(uintptr_t)a1, a2, a3);
+	default:
+		refused("system call %d", (int)n);
+		set_errno(G_ENOSYS);
+		return -1;
+	}
+}
+
+/* ---- memory ---- */
+static int g_posix_memalign(void **p, uint32_t align, uint32_t size)
+{
+	return gerr(posix_memalign(p, align < sizeof(void *) ? sizeof(void *) :
+				   align, size));
+}
+
+static void *g_memalign(uint32_t align, uint32_t size)
+{
+	void *p = NULL;
+
+	if (posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align,
+			   size) != 0)
+		return NULL;
+	return p;
+}
+
+static void *g_valloc(uint32_t size)
+{
+	return g_memalign(4096, size);
+}
+
+extern size_t malloc_usable_size(void *);
+
+static void *g_new(uint32_t n) { void *p = malloc(n ? n : 1); if (!p) die("operator new: no memory for %u bytes", (unsigned int)n); return p; }
+static void *g_new_nothrow(uint32_t n, const void *t) { (void)t; return malloc(n ? n : 1); }
+static void *g_new_aligned(uint32_t n, uint32_t a) { void *p = g_memalign(a, n ? n : 1); if (!p) die("operator new: no memory"); return p; }
+static void g_delete(void *p) { free(p); }
+static void g_delete_sized(void *p, uint32_t n) { (void)n; free(p); }
+
+/* mmap: anonymous private memory only, as aligned allocations */
+#define MAPS_MAX 1024
+static struct { void *p; uint32_t len; } maps[MAPS_MAX];
+static pthread_mutex_t maps_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void *g_mmap(void *addr, uint32_t len, int32_t prot, int32_t flags,
+		    int32_t fd, int32_t off)
+{
+	void *p = NULL;
+	unsigned int i;
+
+	(void)off;
+	if (fd != -1 || !(flags & 0x20) || (flags & 0x10) || (prot & 4)) {
+		refused("mmap of %u bytes (prot %d, flags 0x%x, fd %d)",
+			(unsigned int)len, (int)prot, (unsigned int)flags,
+			(int)fd);
+		set_errno(G_EACCES);
+		return (void *)-1;
+	}
+	(void)addr;
+	if (posix_memalign(&p, 4096, len) != 0) {
+		refused("mmap of %u bytes: no memory", (unsigned int)len);
+		set_errno(G_ENOMEM);
+		return (void *)-1;
+	}
+	memset(p, 0, len);
+	pthread_mutex_lock(&maps_lock);
+	for (i = 0; i < MAPS_MAX; i++) {
+		if (maps[i].p == NULL) {
+			maps[i].p = p;
+			maps[i].len = len;
+			break;
+		}
+	}
+	pthread_mutex_unlock(&maps_lock);
+	if (i == MAPS_MAX)
+		cdm_log("cdm: more than %d mappings; this one is never "
+			"unmapped", MAPS_MAX);
+	return p;
+}
+
+static int g_munmap(void *p, uint32_t len)
+{
+	unsigned int i;
+
+	pthread_mutex_lock(&maps_lock);
+	for (i = 0; i < MAPS_MAX; i++) {
+		if (maps[i].p == p) {
+			if (len != maps[i].len)
+				cdm_log("cdm: a part of a mapping unmapped "
+					"(%u of %u bytes); the whole kept",
+					(unsigned int)len,
+					(unsigned int)maps[i].len);
+			else {
+				free(p);
+				maps[i].p = NULL;
+			}
+			break;
+		}
+	}
+	pthread_mutex_unlock(&maps_lock);
+	return 0;
+}
+
+static int g_mprotect(void *p, uint32_t len, int32_t prot)
+{
+	if (prot & 4) {
+		refused("mprotect of %u bytes to run code", (unsigned int)len);
+		set_errno(G_EACCES);
+		return -1;
+	}
+	(void)p;
+	return 0;
+}
+
+static int g_madvise(void *p, uint32_t len, int32_t advice)
+{
+	(void)p;
+	(void)len;
+	(void)advice;
+	return 0;
+}
+
+/* ---- files: the random devices, and nothing else ---- */
+#define FD_RANDOM 1000
+
+static int g_open(const char *path, int32_t flags, ...)
+{
+	if (strcmp(path, "/dev/urandom") == 0 || strcmp(path, "/dev/random") == 0)
+		return FD_RANDOM;
+	refused("open %s (flags 0x%x)", path, (unsigned int)flags);
+	set_errno(G_ENOENT);
+	return -1;
+}
+
+static int g_openat(int32_t dirfd, const char *path, int32_t flags, ...)
+{
+	(void)dirfd;
+	return g_open(path, flags);
+}
+
+static int32_t g_read(int fd, void *buf, uint32_t n)
+{
+	if (fd == FD_RANDOM)
+		return random_fill(buf, n) ? (int32_t)n : -1;
+	set_errno(G_EBADF);
+	return -1;
+}
+
+static int32_t g_write(int fd, const void *buf, uint32_t n)
+{
+	if (fd == 1 || fd == 2) {
+		cdm_log("cdm: the module wrote: %.*s", (int)(n > 100 ? 100 : n),
+			(const char *)buf);
+		return (int32_t)n;
+	}
+	set_errno(G_EBADF);
+	return -1;
+}
+
+static int g_close(int fd)
+{
+	(void)fd;
+	return 0;
+}
+
+static int g_access(const char *path, int32_t mode)
+{
+	refused("access %s (mode %d)", path, (int)mode);
+	set_errno(G_ENOENT);
+	return -1;
+}
+
+/* stat64's layout: st_mode at 16, st_size at 48, 104 bytes */
+static int fill_stat_random(void *st)
+{
+	uint32_t mode = 0020666;	/* a character device */
+
+	memset(st, 0, 104);
+	memcpy((uint8_t *)st + 16, &mode, 4);
+	return 0;
+}
+
+static int g_stat(const char *path, void *st)
+{
+	if (strcmp(path, "/dev/urandom") == 0)
+		return fill_stat_random(st);
+	refused("stat %s", path);
+	set_errno(G_ENOENT);
+	return -1;
+}
+
+static int g_fstat(int fd, void *st)
+{
+	if (fd == FD_RANDOM)
+		return fill_stat_random(st);
+	set_errno(G_EBADF);
+	return -1;
+}
+
+static int g_xstat(int ver, const char *path, void *st) { (void)ver; return g_stat(path, st); }
+static int g_fxstat(int ver, int fd, void *st) { (void)ver; return g_fstat(fd, st); }
+
+/* stdio: stdout and stderr go to the log; no file is opened */
+struct gfile { const char *what; char line[160]; size_t at; };
+static struct gfile file_stdin = { "stdin", { 0 }, 0 };
+static struct gfile file_stdout = { "stdout", { 0 }, 0 };
+static struct gfile file_stderr = { "stderr", { 0 }, 0 };
+static struct gfile file_random = { "/dev/urandom", { 0 }, 0 };
+static struct gfile *g_stdin = &file_stdin;
+static struct gfile *g_stdout = &file_stdout;
+static struct gfile *g_stderr = &file_stderr;
+static pthread_mutex_t out_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static void out_text(struct gfile *f, const char *s, size_t n)
+{
+	size_t i;
+
+	if (f != &file_stdout && f != &file_stderr)
+		return;
+	pthread_mutex_lock(&out_lock);
+	for (i = 0; i < n; i++) {
+		if (s[i] == '\n' || f->at == sizeof(f->line) - 1) {
+			f->line[f->at] = '\0';
+			cdm_log("cdm: the module's %s: %s", f->what, f->line);
+			f->at = 0;
+			if (s[i] == '\n')
+				continue;
+		}
+		f->line[f->at++] = s[i];
+	}
+	pthread_mutex_unlock(&out_lock);
+}
+
+static int g_vfprintf(struct gfile *f, const char *fmt, va_list ap)
+{
+	char buf[512];
+	int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+
+	if (n > 0)
+		out_text(f, buf, (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1);
+	return n;
+}
+
+static int g_fprintf(struct gfile *f, const char *fmt, ...)
+{
+	va_list ap;
+	int n;
+
+	va_start(ap, fmt);
+	n = g_vfprintf(f, fmt, ap);
+	va_end(ap);
+	return n;
+}
+
+static int g_fprintf_chk(struct gfile *f, int flag, const char *fmt, ...)
+{
+	va_list ap;
+	int n;
+
+	(void)flag;
+	va_start(ap, fmt);
+	n = g_vfprintf(f, fmt, ap);
+	va_end(ap);
+	return n;
+}
+
+static int g_vfprintf_chk(struct gfile *f, int flag, const char *fmt, va_list ap)
+{
+	(void)flag;
+	return g_vfprintf(f, fmt, ap);
+}
+
+static int g_printf(const char *fmt, ...)
+{
+	va_list ap;
+	int n;
+
+	va_start(ap, fmt);
+	n = g_vfprintf(&file_stdout, fmt, ap);
+	va_end(ap);
+	return n;
+}
+
+static int g_printf_chk(int flag, const char *fmt, ...)
+{
+	va_list ap;
+	int n;
+
+	(void)flag;
+	va_start(ap, fmt);
+	n = g_vfprintf(&file_stdout, fmt, ap);
+	va_end(ap);
+	return n;
+}
+
+static int g_fputs(const char *s, struct gfile *f) { out_text(f, s, strlen(s)); return 0; }
+static int g_puts(const char *s) { out_text(&file_stdout, s, strlen(s)); out_text(&file_stdout, "\n", 1); return 0; }
+static int g_fputc(int c, struct gfile *f) { char ch = (char)c; out_text(f, &ch, 1); return c; }
+static int g_putchar(int c) { return g_fputc(c, &file_stdout); }
+static int g_fflush(struct gfile *f) { (void)f; return 0; }
+
+static uint32_t g_fwrite(const void *p, uint32_t size, uint32_t n, struct gfile *f)
+{
+	out_text(f, p, (size_t)size * n);
+	return n;
+}
+
+static struct gfile *g_fopen(const char *path, const char *mode)
+{
+	if (strcmp(path, "/dev/urandom") == 0 && mode[0] == 'r')
+		return &file_random;
+	refused("fopen %s (%s)", path, mode);
+	set_errno(G_ENOENT);
+	return NULL;
+}
+
+static uint32_t g_fread(void *p, uint32_t size, uint32_t n, struct gfile *f)
+{
+	if (f == &file_random && random_fill(p, (size_t)size * n))
+		return n;
+	return 0;
+}
+
+static int g_fclose(struct gfile *f) { (void)f; return 0; }
+static int g_setvbuf(struct gfile *f, char *b, int m, uint32_t s) { (void)f; (void)b; (void)m; (void)s; return 0; }
+static int g_fileno(struct gfile *f) { return f == &file_random ? FD_RANDOM : f == &file_stderr ? 2 : 1; }
+
+/* the fortified forms, their sizes checked as glibc checks them */
+static void *g_memcpy_chk(void *d, const void *s, uint32_t n, uint32_t dn)
+{
+	if (n > dn)
+		die("__memcpy_chk: %u bytes into %u", (unsigned int)n, (unsigned int)dn);
+	return memcpy(d, s, n);
+}
+
+static void *g_memmove_chk(void *d, const void *s, uint32_t n, uint32_t dn)
+{
+	if (n > dn)
+		die("__memmove_chk: %u bytes into %u", (unsigned int)n, (unsigned int)dn);
+	return memmove(d, s, n);
+}
+
+static void *g_memset_chk(void *d, int c, uint32_t n, uint32_t dn)
+{
+	if (n > dn)
+		die("__memset_chk: %u bytes into %u", (unsigned int)n, (unsigned int)dn);
+	return memset(d, c, n);
+}
+
+static char *g_strcpy_chk(char *d, const char *s, uint32_t dn)
+{
+	if (strlen(s) >= dn)
+		die("__strcpy_chk: overflow");
+	return strcpy(d, s);
+}
+
+static char *g_strcat_chk(char *d, const char *s, uint32_t dn)
+{
+	if (strlen(d) + strlen(s) >= dn)
+		die("__strcat_chk: overflow");
+	return strcat(d, s);
+}
+
+static char *g_strncpy_chk(char *d, const char *s, uint32_t n, uint32_t dn)
+{
+	if (n > dn)
+		die("__strncpy_chk: overflow");
+	return strncpy(d, s, n);
+}
+
+static int g_vsnprintf_chk(char *s, uint32_t n, int flag, uint32_t sn,
+			   const char *fmt, va_list ap)
+{
+	(void)flag;
+	if (n > sn)
+		die("__vsnprintf_chk: %u bytes into %u", (unsigned int)n, (unsigned int)sn);
+	return vsnprintf(s, n, fmt, ap);
+}
+
+static int g_snprintf_chk(char *s, uint32_t n, int flag, uint32_t sn,
+			  const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+
+	va_start(ap, fmt);
+	r = g_vsnprintf_chk(s, n, flag, sn, fmt, ap);
+	va_end(ap);
+	return r;
+}
+
+static int g_vsprintf_chk(char *s, int flag, uint32_t sn, const char *fmt,
+			  va_list ap)
+{
+	(void)flag;
+	return vsnprintf(s, sn, fmt, ap);
+}
+
+static int g_sprintf_chk(char *s, int flag, uint32_t sn, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+
+	va_start(ap, fmt);
+	r = g_vsprintf_chk(s, flag, sn, fmt, ap);
+	va_end(ap);
+	return r;
+}
+
+static int32_t g_read_chk(int fd, void *buf, uint32_t n, uint32_t bn)
+{
+	if (n > bn)
+		die("__read_chk: overflow");
+	return g_read(fd, buf, n);
+}
+
+static void g_chk_fail(void)
+{
+	die("the module found a buffer overflow (__chk_fail)");
+}
+
+static void g_stack_chk_fail(void)
+{
+	die("the module's stack check failed (__stack_chk_fail)");
+}
+
+static void g_abort(void)
+{
+	die("the module called abort()");
+}
+
+static void g_assert_fail(const char *what, const char *file, uint32_t line,
+			  const char *fn)
+{
+	die("the module's assertion %s failed at %s:%u (%s)", what, file,
+	    (unsigned int)line, fn ? fn : "");
+}
+
+static void g_exit(int code)
+{
+	die("the module called exit(%d)", code);
+}
+
+static void g_cxa_pure_virtual(void)
+{
+	die("the module called a pure virtual function");
+}
+
+/* ---- atexit ---- */
+#define ATEXIT_MAX 256
+static struct { void (*fn)(void *); void *arg; } exits[ATEXIT_MAX];
+static unsigned int n_exits;
+static pthread_mutex_t exit_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int g_cxa_atexit(void (*fn)(void *), void *arg, void *dso)
+{
+	(void)dso;
+	pthread_mutex_lock(&exit_lock);
+	if (n_exits < ATEXIT_MAX) {
+		exits[n_exits].fn = fn;
+		exits[n_exits].arg = arg;
+		n_exits++;
+	}
+	pthread_mutex_unlock(&exit_lock);
+	return 0;
+}
+
+static int g_aeabi_atexit(void *arg, void (*fn)(void *), void *dso)
+{
+	return g_cxa_atexit(fn, arg, dso);
+}
+
+static void call_plain(void *fn)
+{
+	((void (*)(void))fn)();
+}
+
+static int g_atexit(void (*fn)(void))
+{
+	pthread_mutex_lock(&exit_lock);
+	if (n_exits < ATEXIT_MAX) {
+		exits[n_exits].fn = call_plain;
+		exits[n_exits].arg = (void *)fn;
+		n_exits++;
+	}
+	pthread_mutex_unlock(&exit_lock);
+	return 0;
+}
+
+static void g_cxa_finalize(void *dso)
+{
+	(void)dso;
+}
+
+static int g_cxa_thread_atexit_impl(void (*fn)(void *), void *arg, void *dso)
+{
+	(void)fn;
+	(void)arg;
+	(void)dso;
+	return 0;
+}
+
+void glibc_shim_run_atexit(void)
+{
+	while (n_exits > 0) {
+		n_exits--;
+		exits[n_exits].fn(exits[n_exits].arg);
+	}
+}
+
+/* C++ static locals' guards: a byte that says done */
+static int g_cxa_guard_acquire(int32_t *g)
+{
+	if (__atomic_load_n((uint8_t *)g, __ATOMIC_ACQUIRE))
+		return 0;
+	pthread_once(&once_lock_once, once_lock_make);
+	pthread_mutex_lock(&once_lock);
+	if (*(uint8_t *)g) {
+		pthread_mutex_unlock(&once_lock);
+		return 0;
+	}
+	return 1;
+}
+
+static void g_cxa_guard_release(int32_t *g)
+{
+	__atomic_store_n((uint8_t *)g, 1, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&once_lock);
+}
+
+static void g_cxa_guard_abort(int32_t *g)
+{
+	(void)g;
+	pthread_mutex_unlock(&once_lock);
+}
+
+/* ---- the run-time ABI's memory functions ---- */
+static void g_aeabi_memcpy(void *d, const void *s, uint32_t n) { memcpy(d, s, n); }
+static void g_aeabi_memmove(void *d, const void *s, uint32_t n) { memmove(d, s, n); }
+static void g_aeabi_memset(void *d, uint32_t n, int c) { memset(d, c, n); }
+static void g_aeabi_memclr(void *d, uint32_t n) { memset(d, 0, n); }
+
+/* ---- the system, as it is ---- */
+#define HWCAP_ARM (2u | 4u | 16u | 64u | 128u | 4096u | 8192u | 32768u | (1u << 19))
+
+static uint32_t g_getauxval(uint32_t type)
+{
+	switch (type) {
+	case 16: return HWCAP_ARM;	/* AT_HWCAP */
+	case 26: return 0;		/* AT_HWCAP2: no ARMv8 crypto */
+	case 6: return 4096;		/* AT_PAGESZ */
+	default:
+		refused("getauxval %u", (unsigned int)type);
+		return 0;
+	}
+}
+
+static int32_t g_sysconf(int32_t name)
+{
+	switch (name) {
+	case 30: return 4096;		/* _SC_PAGESIZE */
+	case 83: case 84: return 3;	/* processors configured, online */
+	case 2: return 100;		/* _SC_CLK_TCK */
+	default:
+		refused("sysconf %d", (int)name);
+		set_errno(G_EINVAL);
+		return -1;
+	}
+}
+
+static int g_getpagesize(void) { return 4096; }
+static int g_get_nprocs(void) { return 3; }
+
+/* struct utsname: six fields of 65 bytes */
+static int g_uname(char *u)
+{
+	static const char *f[6] = { "PlayStation Vita", "vita", "3.73",
+				    "VitaSurf", "armv7l", "" };
+	unsigned int i;
+
+	memset(u, 0, 6 * 65);
+	for (i = 0; i < 6; i++)
+		snprintf(u + i * 65, 65, "%s", f[i]);
+	cdm_log("cdm: the module asked what system this is");
+	return 0;
+}
+
+static char *g_getenv(const char *name)
+{
+	cdm_log("cdm: the module asked for the environment variable %s, "
+		"which is not set", name);
+	return NULL;
+}
+
+static char *g_secure_getenv(const char *name) { return g_getenv(name); }
+static int g_setenv(const char *n, const char *v, int o) { (void)n; (void)v; (void)o; return 0; }
+
+static uint32_t g_getuid(void) { return 0; }
+
+static int g_sched_getaffinity(int32_t pid, uint32_t size, uint8_t *mask)
+{
+	(void)pid;
+	if (size == 0)
+		return -1;
+	memset(mask, 0, size);
+	mask[0] = 7;	/* the application's three cores */
+	return 0;
+}
+
+static int g_prctl(int32_t op, ...)
+{
+	if (op == 15)	/* PR_SET_NAME */
+		return 0;
+	refused("prctl %d", (int)op);
+	set_errno(G_EINVAL);
+	return -1;
+}
+
+static int g_getrlimit(int32_t res, uint32_t *lim)
+{
+	refused("getrlimit %d", (int)res);
+	lim[0] = lim[1] = 0xffffffffu;
+	return 0;
+}
+
+static int g_isatty(int fd) { (void)fd; set_errno(G_ENOTTY); return 0; }
+
+/* signals: there are none to have */
+static int g_sigemptyset(void *s) { memset(s, 0, 128); return 0; }
+static int g_sigfillset(void *s) { memset(s, 0xff, 128); return 0; }
+static int g_sigaddset(void *s, int n) { (void)s; (void)n; return 0; }
+static int g_sigdelset(void *s, int n) { (void)s; (void)n; return 0; }
+
+static int g_sigaction(int n, const void *act, void *old)
+{
+	(void)act;
+	if (old != NULL)
+		memset(old, 0, 140);
+	cdm_log("cdm: the module set a handler for signal %d, which never "
+		"comes here", n);
+	return 0;
+}
+
+static int g_sigprocmask(int how, const void *s, void *old)
+{
+	(void)how;
+	(void)s;
+	if (old != NULL)
+		memset(old, 0, 128);
+	return 0;
+}
+
+static int g_raise(int sig)
+{
+	die("the module raised signal %d", sig);
+}
+
+/* dl*: the module, and the functions here */
+static char dl_main;
+
+static void *g_dlopen(const char *name, int flags)
+{
+	(void)flags;
+	if (name == NULL)
+		return &dl_main;
+	refused("dlopen %s", name);
+	return NULL;
+}
+
+static void *g_dlsym(void *h, const char *name)
+{
+	void *p = glibc_shim_resolve(name, NULL);
+
+	(void)h;
+	cdm_log("cdm: the module looked up %s: %s", name, p ? "had" : "not had");
+	return p;
+}
+
+static char *g_dlerror(void) { return NULL; }
+static int g_dlclose(void *h) { (void)h; return 0; }
+
+struct g_dl_info { const char *fname; void *fbase; const char *sname; void *saddr; };
+
+static int g_dladdr(const void *addr, struct g_dl_info *info)
+{
+	uintptr_t ex;
+	int n;
+
+	if (!elf_find_exidx((uintptr_t)addr, &ex, &n))
+		return 0;
+	memset(info, 0, sizeof(*info));
+	info->fname = "libwidevinecdm.so";
+	return 1;
+}
+
+/* struct dl_phdr_info, 40 bytes on 32-bit ARM */
+struct g_phdr_info {
+	uint32_t addr;
+	const char *name;
+	const void *phdr;
+	uint16_t phnum;
+	uint16_t pad;
+	uint32_t pad2;
+	uint64_t adds, subs;
+	uint32_t tls_modid;
+	void *tls_data;
+};
+
+struct phdr_walk { int (*cb)(struct g_phdr_info *, uint32_t, void *); void *data; };
+
+static int phdr_one(uintptr_t base, const char *name, const void *phdr,
+		    int phnum, void *ctx)
+{
+	struct phdr_walk *w = ctx;
+	struct g_phdr_info info;
+
+	memset(&info, 0, sizeof(info));
+	info.addr = (uint32_t)base;
+	info.name = name;
+	info.phdr = phdr;
+	info.phnum = (uint16_t)phnum;
+	info.adds = 1;
+	return w->cb(&info, sizeof(info), w->data);
+}
+
+static int g_dl_iterate_phdr(int (*cb)(struct g_phdr_info *, uint32_t, void *),
+			     void *data)
+{
+	struct phdr_walk w = { cb, data };
+
+	return elf_iterate_phdr(phdr_one, &w);
+}
+
+static uintptr_t g_gnu_unwind_find_exidx(uintptr_t pc, int *count)
+{
+	uintptr_t ex = 0;
+
+	if (!elf_find_exidx(pc, &ex, count)) {
+		*count = 0;
+		return 0;
+	}
+	return ex;
+}
+
+/* __tls_get_addr: { module, offset } */
+static void *g_tls_get_addr(const uint32_t *ti)
+{
+	void *p = elf_tls_get(ti[0], ti[1]);
+
+	if (p == NULL)
+		die("a thread-local variable of module %u is not had",
+		    (unsigned int)ti[0]);
+	return p;
+}
+
+/* ---- ctype tables, as glibc's macros read them ---- */
+static uint16_t ctype_b[384];
+static int32_t ctype_lower[384], ctype_upper[384];
+static const uint16_t *ctype_b_ptr = ctype_b + 128;
+static const int32_t *ctype_lower_ptr = ctype_lower + 128;
+static const int32_t *ctype_upper_ptr = ctype_upper + 128;
+static pthread_once_t ctype_once = PTHREAD_ONCE_INIT;
+
+#define GBIT(b) ((b) < 8 ? (uint16_t)((1u << (b)) << 8) : (uint16_t)((1u << (b)) >> 8))
+
+static void ctype_make(void)
+{
+	int c;
+
+	for (c = -128; c < 256; c++) {
+		uint16_t f = 0;
+		int u = c & 255;
+
+		if (c >= 0 && c < 128) {
+			if (isupper(u)) f |= GBIT(0);
+			if (islower(u)) f |= GBIT(1);
+			if (isalpha(u)) f |= GBIT(2);
+			if (isdigit(u)) f |= GBIT(3);
+			if (isxdigit(u)) f |= GBIT(4);
+			if (isspace(u)) f |= GBIT(5);
+			if (isprint(u)) f |= GBIT(6);
+			if (isgraph(u)) f |= GBIT(7);
+			if (u == ' ' || u == '\t') f |= GBIT(8);
+			if (iscntrl(u)) f |= GBIT(9);
+			if (ispunct(u)) f |= GBIT(10);
+			if (isalnum(u)) f |= GBIT(11);
+		}
+		ctype_b[c + 128] = f;
+		ctype_lower[c + 128] = c >= 'A' && c <= 'Z' ? c + 32 : c;
+		ctype_upper[c + 128] = c >= 'a' && c <= 'z' ? c - 32 : c;
+	}
+}
+
+static const uint16_t **g_ctype_b_loc(void) { pthread_once(&ctype_once, ctype_make); return &ctype_b_ptr; }
+static const int32_t **g_ctype_tolower_loc(void) { pthread_once(&ctype_once, ctype_make); return &ctype_lower_ptr; }
+static const int32_t **g_ctype_toupper_loc(void) { pthread_once(&ctype_once, ctype_make); return &ctype_upper_ptr; }
+
+static int g_isoc99_sscanf(const char *s, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+
+	va_start(ap, fmt);
+	r = vsscanf(s, fmt, ap);
+	va_end(ap);
+	return r;
+}
+
+static char *g_strerror(int e)
+{
+	static char buf[32];
+
+	snprintf(buf, sizeof(buf), "error %d", e);
+	return buf;
+}
+
+static int g_strerror_r(int e, char *buf, uint32_t n)
+{
+	snprintf(buf, n, "error %d", e);
+	return 0;
+}
+
+/* data the module may import */
+static uint32_t g_stack_chk_guard;
+static char g_single_threaded;
+static char *g_environ_list[1];
+static char **g_environ = g_environ_list;
+static char g_progname_text[] = "vitasurf";
+static char *g_progname = g_progname_text;
+static pthread_once_t guard_once = PTHREAD_ONCE_INIT;
+
+static void guard_make(void)
+{
+	if (!random_fill(&g_stack_chk_guard, sizeof(g_stack_chk_guard)))
+		g_stack_chk_guard = 0x5a17c0deu;
+	g_stack_chk_guard &= ~0xffu;	/* a zero byte, as glibc's has */
+}
+
+/* ---- the table ---- */
+struct entry { const char *name; void *addr; };
+
+#define F(n, f) { n, (void *)(uintptr_t)(f) }
+#define SAME(f) { #f, (void *)(uintptr_t)(f) }
+
+static const struct entry table[] = {
+	/* memory */
+	SAME(malloc), SAME(calloc), SAME(realloc), SAME(free),
+	F("posix_memalign", g_posix_memalign), F("memalign", g_memalign),
+	F("aligned_alloc", g_memalign), F("valloc", g_valloc),
+	SAME(malloc_usable_size),
+	F("_Znwj", g_new), F("_Znaj", g_new),
+	F("_ZnwjRKSt9nothrow_t", g_new_nothrow), F("_ZnajRKSt9nothrow_t", g_new_nothrow),
+	F("_ZnwjSt11align_val_t", g_new_aligned), F("_ZnajSt11align_val_t", g_new_aligned),
+	F("_ZdlPv", g_delete), F("_ZdaPv", g_delete),
+	F("_ZdlPvj", g_delete_sized), F("_ZdaPvj", g_delete_sized),
+	F("_ZdlPvRKSt9nothrow_t", g_delete), F("_ZdaPvRKSt9nothrow_t", g_delete),
+	F("_ZdlPvSt11align_val_t", g_delete), F("_ZdaPvSt11align_val_t", g_delete),
+	F("_ZdlPvjSt11align_val_t", g_delete), F("_ZdaPvjSt11align_val_t", g_delete),
+	F("mmap", g_mmap), F("mmap64", g_mmap), F("munmap", g_munmap),
+	F("mprotect", g_mprotect), F("madvise", g_madvise),
+	/* strings */
+	SAME(memcpy), SAME(memmove), SAME(memset), SAME(memcmp), SAME(memchr),
+	SAME(strlen), SAME(strnlen), SAME(strcmp), SAME(strncmp), SAME(strcpy),
+	SAME(strncpy), SAME(strcat), SAME(strncat), SAME(strchr), SAME(strrchr),
+	SAME(strstr), SAME(strdup), SAME(strndup), SAME(strcasecmp),
+	SAME(strncasecmp), SAME(strspn), SAME(strcspn), SAME(strpbrk),
+	SAME(strtok_r), SAME(strtol), SAME(strtoul), SAME(strtoll), SAME(strtoull),
+	SAME(strtod), SAME(strtof), SAME(atoi), SAME(atol), SAME(bsearch), SAME(qsort),
+	F("__isoc23_strtol", strtol), F("__isoc23_strtoul", strtoul),
+	F("__isoc23_strtoll", strtoll), F("__isoc23_strtoull", strtoull),
+	SAME(toupper), SAME(tolower), SAME(isalpha), SAME(isdigit), SAME(isspace),
+	SAME(isalnum), SAME(isxdigit), SAME(isupper), SAME(islower), SAME(isprint),
+	F("strerror", g_strerror), F("strerror_r", g_strerror_r),
+	F("__xpg_strerror_r", g_strerror_r),
+	F("__ctype_b_loc", g_ctype_b_loc), F("__ctype_tolower_loc", g_ctype_tolower_loc),
+	F("__ctype_toupper_loc", g_ctype_toupper_loc),
+	SAME(snprintf), SAME(vsnprintf), SAME(sprintf), SAME(vsprintf),
+	SAME(sscanf), SAME(vsscanf),
+	F("__isoc99_sscanf", g_isoc99_sscanf), F("__isoc99_vsscanf", vsscanf),
+	F("__isoc23_sscanf", g_isoc99_sscanf),
+	F("__memcpy_chk", g_memcpy_chk), F("__memmove_chk", g_memmove_chk),
+	F("__memset_chk", g_memset_chk), F("__strcpy_chk", g_strcpy_chk),
+	F("__strcat_chk", g_strcat_chk), F("__strncpy_chk", g_strncpy_chk),
+	F("__snprintf_chk", g_snprintf_chk), F("__vsnprintf_chk", g_vsnprintf_chk),
+	F("__sprintf_chk", g_sprintf_chk), F("__vsprintf_chk", g_vsprintf_chk),
+	F("__read_chk", g_read_chk), F("__chk_fail", g_chk_fail),
+	F("__fortify_fail", g_chk_fail),
+	F("__aeabi_memcpy", g_aeabi_memcpy), F("__aeabi_memcpy4", g_aeabi_memcpy),
+	F("__aeabi_memcpy8", g_aeabi_memcpy), F("__aeabi_memmove", g_aeabi_memmove),
+	F("__aeabi_memmove4", g_aeabi_memmove), F("__aeabi_memmove8", g_aeabi_memmove),
+	F("__aeabi_memset", g_aeabi_memset), F("__aeabi_memset4", g_aeabi_memset),
+	F("__aeabi_memset8", g_aeabi_memset), F("__aeabi_memclr", g_aeabi_memclr),
+	F("__aeabi_memclr4", g_aeabi_memclr), F("__aeabi_memclr8", g_aeabi_memclr),
+	/* maths, the same hard-float ABI */
+	SAME(sqrt), SAME(pow), SAME(exp), SAME(log), SAME(log10), SAME(log2),
+	SAME(floor), SAME(ceil), SAME(fabs), SAME(fmod), SAME(round), SAME(trunc),
+	SAME(sin), SAME(cos), SAME(tan), SAME(atan), SAME(atan2), SAME(lround),
+	SAME(floorf), SAME(ceilf), SAME(sqrtf), SAME(powf), SAME(roundf),
+	SAME(ldexp), SAME(frexp), SAME(modf),
+	/* stdio */
+	F("stdin", &g_stdin), F("stdout", &g_stdout), F("stderr", &g_stderr),
+	F("fprintf", g_fprintf), F("vfprintf", g_vfprintf), F("printf", g_printf),
+	F("__fprintf_chk", g_fprintf_chk), F("__vfprintf_chk", g_vfprintf_chk),
+	F("__printf_chk", g_printf_chk),
+	F("fputs", g_fputs), F("puts", g_puts), F("fputc", g_fputc),
+	F("putc", g_fputc), F("putchar", g_putchar), F("fflush", g_fflush),
+	F("fwrite", g_fwrite), F("fopen", g_fopen), F("fopen64", g_fopen),
+	F("fread", g_fread), F("fclose", g_fclose), F("setvbuf", g_setvbuf),
+	F("fileno", g_fileno),
+	/* files */
+	F("open", g_open), F("open64", g_open), F("openat", g_openat),
+	F("__open_2", g_open), F("__open64_2", g_open),
+	F("read", g_read), F("write", g_write), F("close", g_close),
+	F("access", g_access), F("stat", g_stat), F("stat64", g_stat),
+	F("fstat", g_fstat), F("fstat64", g_fstat), F("__xstat", g_xstat),
+	F("__xstat64", g_xstat), F("__fxstat", g_fxstat), F("__fxstat64", g_fxstat),
+	F("isatty", g_isatty),
+	/* time */
+	F("clock_gettime", g_clock_gettime), F("__clock_gettime64", g_clock_gettime64),
+	F("clock_getres", g_clock_getres), F("gettimeofday", g_gettimeofday),
+	F("time", g_time), F("__time64", g_time64), F("clock", g_clock),
+	F("gmtime_r", g_gmtime_r), F("gmtime", g_gmtime), F("localtime_r", g_gmtime_r),
+	F("__gmtime64_r", g_gmtime64_r), F("__localtime64_r", g_gmtime64_r),
+	F("timegm", g_timegm), F("mktime", g_timegm),
+	F("nanosleep", g_nanosleep), F("usleep", g_usleep), F("sleep", g_sleep),
+	F("sched_yield", g_sched_yield),
+	/* randomness */
+	F("getrandom", g_getrandom), F("getentropy", g_getentropy),
+	/* threads */
+	F("pthread_create", g_pthread_create), F("pthread_join", g_pthread_join),
+	F("pthread_detach", g_pthread_detach), F("pthread_self", g_pthread_self),
+	F("pthread_equal", g_pthread_equal), F("pthread_exit", g_pthread_exit),
+	F("pthread_setname_np", g_pthread_setname_np),
+	F("pthread_attr_init", g_pthread_attr_init),
+	F("pthread_attr_destroy", g_pthread_attr_destroy),
+	F("pthread_attr_setstacksize", g_pthread_attr_setstacksize),
+	F("pthread_attr_getstacksize", g_pthread_attr_getstacksize),
+	F("pthread_attr_setdetachstate", g_pthread_attr_setdetachstate),
+	F("pthread_attr_setschedpolicy", g_pthread_attr_ignore),
+	F("pthread_attr_setinheritsched", g_pthread_attr_ignore),
+	F("pthread_attr_setguardsize", g_pthread_attr_ignore),
+	F("pthread_mutexattr_init", g_pthread_mutexattr_init),
+	F("pthread_mutexattr_destroy", g_pthread_mutexattr_destroy),
+	F("pthread_mutexattr_settype", g_pthread_mutexattr_settype),
+	F("pthread_mutex_init", g_pthread_mutex_init),
+	F("pthread_mutex_destroy", g_pthread_mutex_destroy),
+	F("pthread_mutex_lock", g_pthread_mutex_lock),
+	F("pthread_mutex_unlock", g_pthread_mutex_unlock),
+	F("pthread_mutex_trylock", g_pthread_mutex_trylock),
+	F("pthread_condattr_init", g_pthread_condattr_init),
+	F("pthread_condattr_destroy", g_pthread_condattr_destroy),
+	F("pthread_condattr_setclock", g_pthread_condattr_setclock),
+	F("pthread_cond_init", g_pthread_cond_init),
+	F("pthread_cond_destroy", g_pthread_cond_destroy),
+	F("pthread_cond_wait", g_pthread_cond_wait),
+	F("pthread_cond_timedwait", g_pthread_cond_timedwait),
+	F("__pthread_cond_timedwait64", g_pthread_cond_timedwait64),
+	F("pthread_cond_signal", g_pthread_cond_signal),
+	F("pthread_cond_broadcast", g_pthread_cond_broadcast),
+	F("pthread_rwlock_init", g_pthread_rwlock_init),
+	F("pthread_rwlock_destroy", g_pthread_rwlock_destroy),
+	F("pthread_rwlock_rdlock", g_pthread_rwlock_rdlock),
+	F("pthread_rwlock_wrlock", g_pthread_rwlock_wrlock),
+	F("pthread_rwlock_unlock", g_pthread_rwlock_unlock),
+	F("pthread_rwlock_tryrdlock", g_pthread_rwlock_tryrdlock),
+	F("pthread_rwlock_trywrlock", g_pthread_rwlock_trywrlock),
+	F("pthread_once", g_pthread_once),
+	F("pthread_key_create", g_pthread_key_create),
+	F("pthread_key_delete", g_pthread_key_delete),
+	F("pthread_getspecific", g_pthread_getspecific),
+	F("pthread_setspecific", g_pthread_setspecific),
+	F("__errno_location", g___errno_location),
+	F("syscall", g_syscall), F("gettid", g_gettid), F("getpid", g_getpid),
+	F("getppid", g_getpid),
+	/* the process, and how it ends */
+	F("abort", g_abort), F("__assert_fail", g_assert_fail),
+	F("__stack_chk_fail", g_stack_chk_fail), F("exit", g_exit),
+	F("_exit", g_exit), F("__cxa_pure_virtual", g_cxa_pure_virtual),
+	F("__cxa_deleted_virtual", g_cxa_pure_virtual),
+	F("atexit", g_atexit), F("__cxa_atexit", g_cxa_atexit),
+	F("__aeabi_atexit", g_aeabi_atexit), F("__cxa_finalize", g_cxa_finalize),
+	F("__cxa_thread_atexit_impl", g_cxa_thread_atexit_impl),
+	F("__cxa_guard_acquire", g_cxa_guard_acquire),
+	F("__cxa_guard_release", g_cxa_guard_release),
+	F("__cxa_guard_abort", g_cxa_guard_abort),
+	/* the system */
+	F("getauxval", g_getauxval), F("__getauxval", g_getauxval),
+	F("sysconf", g_sysconf), F("getpagesize", g_getpagesize),
+	F("get_nprocs", g_get_nprocs), F("get_nprocs_conf", g_get_nprocs),
+	F("uname", g_uname), F("getenv", g_getenv), F("secure_getenv", g_secure_getenv),
+	F("setenv", g_setenv), F("getuid", g_getuid), F("geteuid", g_getuid),
+	F("getgid", g_getuid), F("getegid", g_getuid),
+	F("sched_getaffinity", g_sched_getaffinity), F("prctl", g_prctl),
+	F("getrlimit", g_getrlimit), F("getrlimit64", g_getrlimit),
+	F("sigemptyset", g_sigemptyset), F("sigfillset", g_sigfillset),
+	F("sigaddset", g_sigaddset), F("sigdelset", g_sigdelset),
+	F("sigaction", g_sigaction), F("sigprocmask", g_sigprocmask),
+	F("pthread_sigmask", g_sigprocmask), F("raise", g_raise),
+	F("dlopen", g_dlopen), F("dlsym", g_dlsym), F("dlerror", g_dlerror),
+	F("dlclose", g_dlclose), F("dladdr", g_dladdr),
+	F("dl_iterate_phdr", g_dl_iterate_phdr),
+	F("__gnu_Unwind_Find_exidx", g_gnu_unwind_find_exidx),
+	F("__tls_get_addr", g_tls_get_addr),
+	/* data */
+	F("__stack_chk_guard", &g_stack_chk_guard),
+	F("__libc_single_threaded", &g_single_threaded),
+	F("environ", &g_environ), F("__environ", &g_environ),
+	F("__progname", &g_progname), F("program_invocation_short_name", &g_progname),
+	F("program_invocation_name", &g_progname),
+};
+
+void *glibc_shim_resolve(const char *name, void *ctx)
+{
+	size_t i;
+
+	(void)ctx;
+	pthread_once(&guard_once, guard_make);
+	for (i = 0; i < sizeof(table) / sizeof(table[0]); i++)
+		if (strcmp(table[i].name, name) == 0)
+			return table[i].addr;
+	return NULL;
+}
