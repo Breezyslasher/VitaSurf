@@ -1,0 +1,41 @@
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index e7d82d0..12154b1 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -487,6 +487,11 @@ fb_pan(fbtk_widget_t *widget,
+ 	int dx, dy, i;
+ 	struct rect held, held_pin;
+ 	int hold = 0;	/* rows at the top that stay as they are */
++	/* a redraw asked for before the move and not yet done: the stale
++	 * pixels it was to cover move with the picture (VitaSurf) */
++	bool stale_queued = bwidget->redraw_required;
++	nsfb_bbox_t stale_box = bwidget->redraw_box;
++	int stale_dx = bwidget->panx, stale_dy = bwidget->pany;
+ #ifdef __vita__
+ 	unsigned long long move_t0 = vita_now_us();
+ 
+@@ -698,6 +703,24 @@ fb_pan(fbtk_widget_t *widget,
+ 				width, height);
+ 	}
+ 
++	/*
++	 * A redraw queued before this move is in the window's coordinates
++	 * as they were: what it was to cover has moved with the picture,
++	 * and only drawing the place it was left the old picture there
++	 * (VitaSurf). A change to the page is where the move carried it,
++	 * a fixed box both there and where it was, so both are drawn:
++	 * youtube.com's playlist bar, fixed at the foot of the screen,
++	 * changed just as a scroll began and was left as a copy over the
++	 * video, where the move had carried it, with no redraw to take
++	 * it away.
++	 */
++	if (stale_queued && (stale_dx != 0 || stale_dy != 0)) {
++		fb_queue_redraw(widget, stale_box.x0 - stale_dx,
++				stale_box.y0 - stale_dy,
++				stale_box.x1 - stale_dx,
++				stale_box.y1 - stale_dy);
++	}
++
+ 	/* the pinned boxes: where each was, and where the move put its
+ 	 * old picture, and everything between in case a sticky one has
+ 	 * just started or stopped sticking; each is drawn now, on its
