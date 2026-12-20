@@ -25,6 +25,7 @@
 #include <pthread.h>
 
 #ifdef __vita__
+#include <malloc.h>
 #include <psp2/kernel/sysmem.h>
 #else
 #include <sys/mman.h>
@@ -896,7 +897,13 @@ void *elf_tls_get(uint32_t module, uint32_t offset)
 			sizeof(void *) : m->tls_align;
 		void *p = NULL;
 
+#ifdef __vita__
+		p = memalign(align, m->tls_memsz + 1);
+#else
 		if (posix_memalign(&p, align, m->tls_memsz + 1) != 0)
+			p = NULL;
+#endif
+		if (p == NULL)
 			return NULL;
 		block = p;
 		memcpy(block, m->tls_image, m->tls_filesz);

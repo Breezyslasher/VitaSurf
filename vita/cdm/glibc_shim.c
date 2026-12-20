@@ -63,6 +63,21 @@
 #define G_ENOSYS 38
 #define G_ETIMEDOUT 110
 
+/* aligned memory: newlib on the Vita has memalign and no posix_memalign */
+#ifdef __vita__
+#include <malloc.h>
+static int host_memalign(void **p, size_t align, size_t size)
+{
+	*p = memalign(align, size);
+	return *p != NULL ? 0 : ENOMEM;
+}
+#else
+static int host_memalign(void **p, size_t align, size_t size)
+{
+	return posix_memalign(p, align, size);
+}
+#endif
+
 static void (*fatal_cb)(const char *why);
 static unsigned int refusals;
 
@@ -1018,7 +1033,7 @@ static int32_t g_syscall(int32_t n, ...)
 /* ---- memory ---- */
 static int g_posix_memalign(void **p, uint32_t align, uint32_t size)
 {
-	return gerr(posix_memalign(p, align < sizeof(void *) ? sizeof(void *) :
+	return gerr(host_memalign(p, align < sizeof(void *) ? sizeof(void *) :
 				   align, size));
 }
 
@@ -1026,7 +1041,7 @@ static void *g_memalign(uint32_t align, uint32_t size)
 {
 	void *p = NULL;
 
-	if (posix_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align,
+	if (host_memalign(&p, align < sizeof(void *) ? sizeof(void *) : align,
 			   size) != 0)
 		return NULL;
 	return p;
@@ -1065,7 +1080,7 @@ static void *g_mmap(void *addr, uint32_t len, int32_t prot, int32_t flags,
 		return (void *)-1;
 	}
 	(void)addr;
-	if (posix_memalign(&p, 4096, len) != 0) {
+	if (host_memalign(&p, 4096, len) != 0) {
 		refused("mmap of %u bytes: no memory", (unsigned int)len);
 		set_errno(G_ENOMEM);
 		return (void *)-1;
