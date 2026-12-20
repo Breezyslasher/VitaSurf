@@ -1,0 +1,359 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 95bbed4..20347fb 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6071,9 +6071,13 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		reflow = true;
+ 	}
+ 
+-	/* where it paints with its old style (VitaSurf) */
++	/* where it paints with its old style (VitaSurf); one laid out
++	 * again for it, for a layout of its positioned box alone, which
++	 * draws again only what changed (html_reflow_partial) */
+ 	if (!reflow)
+ 		html_restyle_area_before(c, box);
++	else
++		html_rebuilt_area_note(c, box);
+ 	/* the element's own box, then what it owns */
+ 	restyle_remap_one(box, old, fresh);
+ 	if (box->list_marker != NULL)
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 738aa37..c95a4d0 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5003,6 +5003,222 @@ static const char *html_partial_why = "";
+  */
+ static void html_animation_area_of(html_content *c, struct box *box,
+ 		struct rect *area);
++static void html_area_add(struct rect *area, int x0, int y0, int x1,
++		int y1);
++static struct box *html_turned_above(html_content *c, struct box *b);
++/* the area a batch of restyles has to draw again, while it gathers it
++ * (VitaSurf) */
++static struct rect *html_restyle_area;
++
++/*
++ * What a box laid out alone changed (VitaSurf): each box under it, with
++ * its place and size as the page has it, kept before the layout and
++ * compared after, so that only the boxes that moved, changed size or
++ * are new are drawn again, where it had been the whole box. youtube.com's
++ * clock and progress bar are in a control overlay the size of its player,
++ * laid out alone at each tick, and build 1031's log had the player's
++ * 704x396 drawn again twice a second, 70 ms each, with what lies over its
++ * video painted again each time, some 330 ms of every second.
++ *
++ * A box that moved or changed its own size has what it and all under it
++ * painted, before and after, drawn again; one whose own place is the same
++ * leaves that to the boxes under it that changed. A box with a transform
++ * paints where that puts it, so a change under one draws again all it
++ * paints, before and after. Text that changed is in boxes built again,
++ * which are new here, and whose old boxes noted what they painted as they
++ * went (html_rebuilt_area_note); a box given a new style that only
++ * paints noted its area in the batch's, and one given a style that lays
++ * it out its old area with the rebuilt ones (restyle_element).
++ */
++struct partial_shot {
++	const struct box *box;
++	const char *text;
++	size_t length;
++	int x, y, w, h, pad;
++	struct rect paint;	/**< what it and its descendants paint */
++	int turn;		/**< outermost transformed box above, or -1 */
++	bool seen;
++};
++
++struct partial_snap {
++	struct partial_shot *e;
++	int n, room;
++	int *hash;
++	int hash_size;
++	bool failed;
++};
++
++#define PARTIAL_SNAP_MAX 8192
++
++static void partial_shot_of(const struct box *b, struct partial_shot *s)
++{
++	int x, y;
++
++	box_coords((struct box *) b, &x, &y);
++	s->box = b;
++	s->text = b->text;
++	s->length = b->length;
++	s->x = x;
++	s->y = y;
++	s->w = b->width;
++	s->h = b->height;
++	s->pad = b->padding[TOP] + b->padding[RIGHT] * 3 +
++		b->padding[BOTTOM] * 7 + b->padding[LEFT] * 13 +
++		b->border[TOP].width * 17 + b->border[RIGHT].width * 19 +
++		b->border[BOTTOM].width * 23 + b->border[LEFT].width * 29;
++	s->paint.x0 = x + b->descendant_x0 - 2;
++	s->paint.y0 = y + b->descendant_y0 - 2;
++	s->paint.x1 = x + b->descendant_x1 + 2;
++	s->paint.y1 = y + b->descendant_y1 + 2;
++}
++
++static void partial_take(html_content *c, struct partial_snap *sn,
++		const struct box *b, int turn, bool siblings)
++{
++	float m[4];
++	int ox, oy;
++
++	for (; b != NULL && !sn->failed; b = siblings ? b->next : NULL) {
++		int me;
++
++		if (sn->n >= sn->room) {
++			int room = sn->room != 0 ? sn->room * 2 : 256;
++			struct partial_shot *e;
++
++			if (room > PARTIAL_SNAP_MAX) {
++				sn->failed = true;
++				return;
++			}
++			e = realloc(sn->e, room * sizeof(*e));
++			if (e == NULL) {
++				sn->failed = true;
++				return;
++			}
++			sn->e = e;
++			sn->room = room;
++		}
++		me = sn->n++;
++		/* a box built since the last layout has no place yet */
++		if (b->width == UNKNOWN_WIDTH) {
++			sn->e[me].box = NULL;
++		} else {
++			partial_shot_of(b, &sn->e[me]);
++		}
++		sn->e[me].turn = turn;
++		sn->e[me].seen = false;
++		if (b->children != NULL) {
++			int t = turn;
++
++			if (t < 0 && b->style != NULL &&
++					box_transform(&c->unit_len_ctx,
++						(struct box *) b, m, &ox, &oy))
++				t = me;
++			partial_take(c, sn, b->children, t, true);
++		}
++	}
++}
++
++static bool partial_hash(struct partial_snap *sn)
++{
++	int i, size = 16;
++
++	while (size < sn->n * 2)
++		size *= 2;
++	sn->hash = malloc(size * sizeof(int));
++	if (sn->hash == NULL)
++		return false;
++	sn->hash_size = size;
++	for (i = 0; i < size; i++)
++		sn->hash[i] = -1;
++	for (i = 0; i < sn->n; i++) {
++		unsigned int h;
++
++		if (sn->e[i].box == NULL)
++			continue;
++		h = (unsigned int) (((uintptr_t) sn->e[i].box >> 4) *
++				2654435761u) & (unsigned int) (size - 1);
++		while (sn->hash[h] >= 0)
++			h = (h + 1) & (unsigned int) (size - 1);
++		sn->hash[h] = i;
++	}
++	return true;
++}
++
++static int partial_find(const struct partial_snap *sn, const struct box *b)
++{
++	unsigned int h = (unsigned int) (((uintptr_t) b >> 4) *
++			2654435761u) & (unsigned int) (sn->hash_size - 1);
++
++	while (sn->hash[h] >= 0) {
++		if (sn->e[sn->hash[h]].box == b)
++			return sn->hash[h];
++		h = (h + 1) & (unsigned int) (sn->hash_size - 1);
++	}
++	return -1;
++}
++
++static void partial_area_add(struct rect *area, const struct rect *r)
++{
++	html_area_add(area, r->x0, r->y0, r->x1, r->y1);
++}
++
++/* what changed under b, compared with the snapshot, into area; the
++ * outermost transformed box above, as now laid out, is turn */
++static void partial_compare(html_content *c, struct partial_snap *sn,
++		const struct box *b, const struct box *turn,
++		struct rect *area, bool siblings)
++{
++	float m[4];
++	int ox, oy;
++
++	for (; b != NULL; b = siblings ? b->next : NULL) {
++		struct partial_shot now;
++		int i = partial_find(sn, b);
++		bool changed;
++
++		partial_shot_of(b, &now);
++		if (i >= 0) {
++			struct partial_shot *was = &sn->e[i];
++
++			was->seen = true;
++			changed = was->x != now.x || was->y != now.y ||
++				was->w != now.w || was->h != now.h ||
++				was->pad != now.pad ||
++				was->text != now.text ||
++				was->length != now.length;
++			if (changed) {
++				if (was->turn >= 0)
++					partial_area_add(area,
++						&sn->e[was->turn].paint);
++				else
++					partial_area_add(area, &was->paint);
++			}
++		} else {
++			changed = true;
++		}
++		if (changed) {
++			if (turn != NULL) {
++				struct partial_shot t;
++
++				partial_shot_of(turn, &t);
++				partial_area_add(area, &t.paint);
++			} else {
++				partial_area_add(area, &now.paint);
++			}
++			/* all under it is drawn with it */
++			continue;
++		}
++		if (b->children != NULL) {
++			const struct box *t = turn;
++
++			if (t == NULL && b->style != NULL &&
++					box_transform(&c->unit_len_ctx,
++						(struct box *) b, m, &ox, &oy))
++				t = b;
++			partial_compare(c, sn, b->children, t, area, true);
++		}
++	}
++}
+ 
+ static bool html_reflow_partial(html_content *c, struct box *box,
+ 		bool built_inside)
+@@ -5015,6 +5231,8 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	bool ok, sel_ok;
+ 	struct rect area = { 1, 1, 0, 0 };
+ 	int was_w = base->width, was_h = base->height;
++	struct partial_snap snap = { NULL, 0, 0, NULL, 0, false };
++	bool whole = true;
+ 
+ 	static int off = -1;
+ 
+@@ -5048,7 +5266,16 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	if (c->rebuilt_area.x0 < c->rebuilt_area.x1)
+ 		area = c->rebuilt_area;
+ 	c->rebuilt_area.x0 = c->rebuilt_area.x1 = 0;
+-	if (box->width != UNKNOWN_WIDTH)
++	/* and what is under it, to find what moved; under a transform
++	 * outside it, or with too many boxes, the whole box */
++	whole = box->width == UNKNOWN_WIDTH ||
++		html_turned_above(c, box) != NULL;
++	if (!whole) {
++		snap.e = NULL;
++		partial_take(c, &snap, box, -1, false);
++		whole = snap.failed || !partial_hash(&snap);
++	}
++	if (whole && box->width != UNKNOWN_WIDTH)
+ 		html_animation_area_of(c, box, &area);
+ 	base->locked = true;
+ 	c->reflowing = true;
+@@ -5084,6 +5311,8 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	}
+ 	base->locked = false;
+ 	if (!ok) {
++		free(snap.e);
++		free(snap.hash);
+ 		html_partial_why = layout_again_why;
+ 		return false;
+ 	}
+@@ -5103,8 +5332,28 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	 * 1027's log. A reformat in the background still has the window
+ 	 * place its frames, hide its caret and keep its scroll anchor.
+ 	 */
++	if (!whole) {
++		int i;
++
++		partial_compare(c, &snap, box, NULL, &area, false);
++
++		/* and what was there that is not now */
++		for (i = 0; i < snap.n; i++) {
++			if (snap.e[i].box != NULL && !snap.e[i].seen)
++				partial_area_add(&area, &snap.e[i].paint);
++		}
++	}
++	free(snap.e);
++	free(snap.hash);
++	/* the batch's own: what took a style that only paints */
++	if (html_restyle_area != NULL &&
++			html_restyle_area->x0 < html_restyle_area->x1) {
++		partial_area_add(&area, html_restyle_area);
++		html_restyle_area->x0 = html_restyle_area->x1 = 0;
++	}
+ 	if (base->width == was_w && base->height == was_h) {
+-		html_animation_area_of(c, box, &area);
++		if (whole)
++			html_animation_area_of(c, box, &area);
+ 		data.background = true;
+ 		content_broadcast(base, CONTENT_MSG_REFORMAT, &data);
+ 		if (area.x0 < area.x1)
+@@ -5612,6 +5861,10 @@ static void html_box_painted(struct box *b, struct rect *area)
+ {
+ 	int x, y;
+ 
++	/* built since the last layout: nowhere yet, and the layout that
++	 * places it draws it */
++	if (b->width == UNKNOWN_WIDTH)
++		return;
+ 	box_coords(b, &x, &y);
+ 	html_area_add(area, x + b->descendant_x0 - 2, y + b->descendant_y0 - 2,
+ 			x + b->descendant_x1 + 2, y + b->descendant_y1 + 2);
+@@ -5651,6 +5904,9 @@ void html_rebuilt_area_note(html_content *c, struct box *box)
+ {
+ 	struct rect area = { 1, 1, 0, 0 };
+ 
++	/* one built since the last layout paints nothing yet */
++	if (box->width == UNKNOWN_WIDTH)
++		return;
+ 	html_animation_area_of(c, box, &area);
+ 	if (area.x0 >= area.x1)
+ 		return;
+@@ -5672,9 +5928,6 @@ static void html_animation_area(html_content *c, dom_node *n,
+ 	html_animation_area_of(c, box, area);
+ }
+ 
+-/* the area a batch of restyles has to draw again, while it gathers it
+- * (VitaSurf) */
+-static struct rect *html_restyle_area;
+ 
+ /* what a box being restyled covered without its own transform, worked
+  * out from its old style, until its new style is on it (VitaSurf) */
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index c166e25..5ad44b4 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -962,8 +962,9 @@ void html_restyle_area_note(struct html_content *c, struct box *box);
+ void html_restyle_area_before(struct html_content *c, struct box *box);
+ 
+ /**
+- * Note where a box about to be built again in place paints, as it was
+- * last laid out (VitaSurf), for html_reflow_partial() to draw again.
++ * Note where a box about to be built again in place, or laid out again
++ * for a new style, paints, as it was last laid out (VitaSurf), for
++ * html_reflow_partial() to draw again.
+  */
+ void html_rebuilt_area_note(struct html_content *c, struct box *box);
+ 

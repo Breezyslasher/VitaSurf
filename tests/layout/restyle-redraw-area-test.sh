@@ -2,7 +2,8 @@
 # A paint-only restyle through a :has() or a sibling selector draws again
 # what took a new style, not the whole page, and a wide box only its own
 # rows, a transformed one where its old and new transforms put it, and an
-# absolutely positioned box laid out alone where it was and is (VitaSurf).
+# absolutely positioned box laid out alone where it was and is, and in a
+# large one only the boxes that changed (VitaSurf).
 # Usage: tests/layout/restyle-redraw-area-test.sh path/to/nsmonkey
 here=$(cd "$(dirname "$0")" && pwd)
 bin=$(cd "$(dirname "${1:?usage: restyle-redraw-area-test.sh nsmonkey}")" && pwd)/$(basename "$1")
@@ -55,3 +56,8 @@ want inner 0 2118 40 2138 200
 want clock 50 2400 250 2430 100
 # and made 80 wide with new text: where it was is drawn again too
 want shrunk 50 2400 250 2430 100
+# a clock and a progress bar in a static row at the foot of an overlay
+# of 700x390 at 0,2600 laid out alone: the row and the bar, not the
+# overlay
+want tick 0 2950 30 2990 60
+want fill 70 2946 350 2950 60

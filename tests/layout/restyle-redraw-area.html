@@ -5,7 +5,8 @@
      box draws again its own rows, not a square about it, and a box
      turned or scaled draws where its old and new transforms put it, and
      an absolutely positioned box laid out alone, as a player's clock is,
-     draws again only where it was and is
+     draws again only where it was and is, and within a large one, as a
+     player's control overlay is, only the boxes in it that changed
      (html_restyle_area_note, VitaSurf). Run by
      tests/layout/restyle-redraw-area-test.sh, which reads the harness's
      INVALIDATE_AREA lines after each step. -->
@@ -30,6 +31,12 @@ body { margin: 0; }
 #inner.on { background: #f00; }
 #clock { position: absolute; left: 50px; top: 2400px; width: 200px; height: 30px; background: #888; }
 #clock.short { width: 80px; }
+#player { position: absolute; left: 0; top: 2600px; width: 700px; height: 390px; background: #000; }
+#ovl { position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+  display: flex; flex-direction: column; justify-content: flex-end; }
+#row { height: 40px; background: #333; color: #fff; }
+#prog { height: 4px; background: #555; }
+#fill { width: 10%; height: 4px; background: #f00; }
 </style></head><body>
 <div class=pad></div>
 <div id=card><span id=c>x</span></div>
@@ -39,6 +46,8 @@ body { margin: 0; }
 <div id=turned></div>
 <div id=outer><div id=inner></div></div>
 <div id=clock>0:00</div>
+<div id=player><div id=ovl><div id=top>title</div><div id=prog><div id=fill></div></div>
+<div id=row><span id=time>0:00</span> / 3:45</div></div></div>
 <script>
 setTimeout(function () {
   console.log('STEP has');
@@ -64,7 +73,17 @@ setTimeout(function () {
                 k.firstChild.data = '0:02';
                 k.className = 'short';
                 k.offsetWidth;
-                setTimeout(function () { console.log('STEP done'); }, 300);
+                setTimeout(function () {
+                  console.log('STEP tick');
+                  document.getElementById('time').firstChild.data = '0:01';
+                  document.getElementById('time').offsetWidth;
+                  setTimeout(function () {
+                    console.log('STEP fill');
+                    document.getElementById('fill').style.width = '50%';
+                    document.getElementById('fill').offsetWidth;
+                    setTimeout(function () { console.log('STEP done'); }, 300);
+                  }, 300);
+                }, 300);
               }, 300);
             });
           });
