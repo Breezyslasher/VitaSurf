@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<!-- An Attr is a Node, as the DOM has it (VitaSurf): under Node.prototype
+     and EventTarget, with no parent, siblings or children, its own root,
+     its element's namespaces, and compareDocumentPosition putting it
+     after its element and before the element's children. Every answer
+     is Chrome's. YouTube's web components polyfill walks the document
+     with createTreeWalker, whose check for a node had refused the
+     window's document; an Attr failed it too. -->
+<html><head><meta charset=utf-8><title>Attr nodes</title></head><body><p id=p y=1 z=2><b id=q></b></p><script>
+var WANT = [
+"a.nodeType=number:2",
+"a.nodeName=string:x",
+"a.nodeValue=string:",
+"a.textContent=string:",
+"a.firstChild=null",
+"a.lastChild=null",
+"a.previousSibling=null",
+"a.nextSibling=null",
+"a.parentNode=null",
+"a.parentElement=null",
+"a.childNodes=list0",
+"a.isConnected=boolean:false",
+"a.ownerDocument=document",
+"a.baseURI=the base",
+"a.ownerElement=null",
+"a.name=string:x",
+"a.localName=string:x",
+"a.value=string:",
+"a.specified=boolean:true",
+"a.namespaceURI=null",
+"a.prefix=null",
+"a.hasChildNodes=boolean:false",
+"a.getRootNode=self-a",
+"a.contains self=boolean:true",
+"a.contains el=boolean:false",
+"a.isSameNode=boolean:true",
+"a.clone=string:2/x//false/",
+"a.appendChild=threw HierarchyRequestError",
+"a.cdp el=number:0",
+"a.el cdp=number:0",
+"a.normalize=undef",
+"a.lookupNamespaceURI=null",
+"a.isDefaultNamespace=boolean:true",
+"a.instanceof=string:true,true,true",
+"a.addEventListener=number:1",
+"a.toString=string:[object Attr]",
+"a.keys=string:",
+"c.nodeType=number:2",
+"c.nodeName=string:y",
+"c.nodeValue=string:1",
+"c.textContent=string:1",
+"c.firstChild=null",
+"c.lastChild=null",
+"c.previousSibling=null",
+"c.nextSibling=null",
+"c.parentNode=null",
+"c.parentElement=null",
+"c.childNodes=list0",
+"c.isConnected=boolean:false",
+"c.ownerDocument=document",
+"c.baseURI=the base",
+"c.ownerElement=el",
+"c.name=string:y",
+"c.localName=string:y",
+"c.value=string:1",
+"c.specified=boolean:true",
+"c.namespaceURI=null",
+"c.prefix=null",
+"c.hasChildNodes=boolean:false",
+"c.getRootNode=self-c",
+"c.contains self=boolean:true",
+"c.contains el=boolean:false",
+"c.isSameNode=boolean:true",
+"c.clone=string:2/y/1/false/",
+"c.appendChild=threw HierarchyRequestError",
+"c.cdp el=number:8",
+"c.el cdp=number:16",
+"c.normalize=undef",
+"c.lookupNamespaceURI=string:http://www.w3.org/1999/xhtml",
+"c.isDefaultNamespace=boolean:false",
+"c.instanceof=string:true,true,true",
+"c.addEventListener=number:1",
+"c.toString=string:[object Attr]",
+"c.keys=string:",
+"protochain=string:true,true",
+"textContent set=string:9",
+"y before z=number:4",
+"z after y=number:2",
+"child after attr=number:4",
+"attr before child=number:2"
+];
+var el=document.getElementById('p'), a=document.createAttribute('x'), c=el.getAttributeNode('y'), z=el.getAttributeNode('z'), q=document.getElementById('q');
+var out=[];
+function d(v){ if(v===null)return 'null'; if(v===undefined)return 'undef'; if(typeof v==='object'){ if(v===document)return 'document'; if(v===a)return 'self-a'; if(v===c)return 'self-c'; if(v===el) return 'el'; if(typeof v.length==='number')return 'list'+v.length; return 'obj'+(v.nodeType||''); } if(typeof v==='function')return 'fn'; if(v===document.baseURI)return 'the base'; return typeof v+':'+String(v).slice(0,40); }
+function t(k,f){ try{ out.push(k+'='+d(f())); }catch(e){ out.push(k+'=threw '+e.name); } }
+[['a',a],['c',c]].forEach(function(p){ var n=p[0], x=p[1];
+ ['nodeType','nodeName','nodeValue','textContent','firstChild','lastChild','previousSibling','nextSibling','parentNode','parentElement','childNodes','isConnected','ownerDocument','baseURI','ownerElement','name','localName','value','specified','namespaceURI','prefix'].forEach(function(k){ t(n+'.'+k,function(){return x[k];}); });
+ t(n+'.hasChildNodes',function(){return x.hasChildNodes();});
+ t(n+'.getRootNode',function(){return x.getRootNode();});
+ t(n+'.contains self',function(){return x.contains(x);});
+ t(n+'.contains el',function(){return x.contains(el);});
+ t(n+'.isSameNode',function(){return x.isSameNode(x);});
+ t(n+'.clone',function(){var k=x.cloneNode(); return [k.nodeType,k.name,k.value,k===x,k.ownerElement].join('/');});
+ t(n+'.appendChild',function(){return x.appendChild(document.createTextNode('q'));});
+ t(n+'.cdp el',function(){return x.compareDocumentPosition(el)&~(32|1|2|4);});
+ t(n+'.el cdp',function(){return el.compareDocumentPosition(x)&~(32|1|2|4);});
+ t(n+'.normalize',function(){return x.normalize();});
+ t(n+'.lookupNamespaceURI',function(){return x.lookupNamespaceURI(null);});
+ t(n+'.isDefaultNamespace',function(){return x.isDefaultNamespace(null);});
+ t(n+'.instanceof',function(){return [x instanceof Node, x instanceof EventTarget, x instanceof Attr].join();});
+ t(n+'.addEventListener',function(){var r=0; x.addEventListener('z',function(){r++}); x.dispatchEvent(new Event('z')); return r;});
+ t(n+'.toString',function(){return Object.prototype.toString.call(x);});
+ t(n+'.keys',function(){return Object.keys(x).join(' ');});
+});
+t('protochain',function(){return [Object.getPrototypeOf(Attr.prototype)===Node.prototype, Object.getPrototypeOf(Attr)===Node].join();});
+t('textContent set',function(){c.textContent='9'; return el.getAttribute('y');});
+t('y before z',function(){return c.compareDocumentPosition(z)&~32;});
+t('z after y',function(){return z.compareDocumentPosition(c)&~32;});
+t('child after attr',function(){return c.compareDocumentPosition(q);});
+t('attr before child',function(){return q.compareDocumentPosition(c);});
+out.forEach(function (l, i) {
+  if (WANT === null) { console.log('attr-node: GOT ' + JSON.stringify(l)); return; }
+  console.log('attr-node: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('attr-node: done');
+</script></body></html>

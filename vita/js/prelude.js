@@ -222,18 +222,28 @@ P.contains=function(n){
 P.compareDocumentPosition=function(other){
  if(other===this)return 0;
  if(!other||other.nodeType===undefined)return 1;
- var a=[],b=[],n,i;
- for(n=this;n;n=n.parentNode)a.unshift(n);
- for(n=other;n;n=n.parentNode)b.unshift(n);
- if(a[0]!==b[0])return 1+32;
- if(a.indexOf(other)>=0)return 8+2;
- if(b.indexOf(this)>=0)return 16+4;
- i=0;while(a[i]&&b[i]&&a[i]===b[i])i++;
- var pa=a[i],pb=b[i];
- if(!pa)return 16+4;
- if(!pb)return 8+2;
- for(n=pa;n;n=n.nextSibling)if(n===pb)return 4;
- return 2;};
+ /* the DOM standard's steps, an attribute standing at its element:
+    after it, and before its element's children (VitaSurf) */
+ var n1=other,n2=this,a1=null,a2=null,c1=[],c2=[],n,i;
+ if(n1.nodeType===2){a1=n1;n1=a1.ownerElement;}
+ if(n2.nodeType===2){a2=n2;n2=a2.ownerElement;
+  if(a1&&n1&&n2===n1){
+   var at=n2.attributes;
+   for(i=0;i<at.length;i++){
+    if(at[i]===a1)return 32+2;
+    if(at[i]===a2)return 32+4;}}}
+ if(!n1||!n2)return 1+32+(n1?2:4);
+ for(n=n1;n;n=n.parentNode)c1.unshift(n);
+ for(n=n2;n;n=n.parentNode)c2.unshift(n);
+ if(c1[0]!==c2[0])return 1+32;
+ if(n1===n2)return a2?8+2:16+4;
+ if(!a1&&c2.indexOf(n1)>=0)return 8+2;
+ if(!a2&&c1.indexOf(n2)>=0)return 16+4;
+ i=0;while(c1[i]&&c2[i]&&c1[i]===c2[i])i++;
+ if(!c1[i])return 2;
+ if(!c2[i])return 4;
+ for(n=c1[i];n;n=n.nextSibling)if(n===c2[i])return 2;
+ return 4;};
 P.hasChildNodes=function(){return this.firstChild!==null;};
 P.remove=function(){var p=this.parentNode;if(p)p.removeChild(this);};
 P.getElementsByClassName=function(c){return this.querySelectorAll('.'+c);};
@@ -1512,8 +1522,11 @@ function travFilter(st,node){
  finally{st.active=false;}
  return (Number(r)>>>0)&0xFFFF;}
 function travNode(x,who,what){
+ /* a node wrapper, or a node the prelude makes (the window's document,
+    an Attr): YouTube walks the document itself */
  if(!x||typeof x!=='object'||typeof x.nodeType!=='number'||
-  (NV.__vitaIsNode&&!NV.__vitaIsNode(x)))
+  (NV.__vitaIsNode&&!NV.__vitaIsNode(x)&&
+   !(W.Node&&W.Node.prototype.isPrototypeOf(x))))
   throw new TypeError("Failed to execute '"+who+"' on '"+what+"': parameter 1 is not of type 'Node'.");
  return x;}
 function travState(o,what){
@@ -6994,8 +7007,7 @@ function Attr(el,name,value){
  this._e=el;this._v=value===undefined?'':String(value);this._g=-1;
  this.name=String(name);this.localName=this.name;
  this.prefix=null;this.namespaceURI=null;this.specified=true;
- this.nodeType=2;this.nodeName=this.name;
- this.childNodes=[];this.parentNode=null;}
+ this.nodeType=2;this.nodeName=this.name;}
 /* Live, like the thing it stands for: reading gives what the element
    says now and writing puts it back, rather than a copy taken once. */
 (function(){
@@ -13170,6 +13182,53 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   'redirect','signal','bodyUsed'],['_body']);
  slots(W.Attr,['name','localName','prefix','namespaceURI','specified',
   'nodeType','nodeName'],['_e','_g','_v']);
+ /* an Attr is a Node, as the DOM has it, with no parent, siblings or
+    children, its own root, and its element's namespaces (VitaSurf):
+    YouTube's web components polyfill walks the document with
+    createTreeWalker, whose check for a node had refused it */
+ (function(){
+  var AP=W.Attr&&W.Attr.prototype,NP=W.Node&&W.Node.prototype,KIDS=new WeakMap();
+  if(!AP||!NP)return;
+  Object.setPrototypeOf(AP,NP);
+  function get(k,f){Object.defineProperty(AP,k,{configurable:true,enumerable:true,get:f});}
+  function val(k,f){Object.defineProperty(AP,k,{configurable:true,enumerable:true,writable:true,value:f});}
+  function none(){return null;}
+  ['parentNode','parentElement','firstChild','lastChild','previousSibling',
+   'nextSibling'].forEach(function(k){get(k,none);});
+  get('childNodes',function(){
+   var l=KIDS.get(this);
+   if(!l){l=liveNodeList(function(){return [];});KIDS.set(this,l);}
+   return l;});
+  get('isConnected',function(){return false;});
+  get('baseURI',function(){return D.baseURI;});
+  val('hasChildNodes',function(){return false;});
+  val('getRootNode',function(){return this;});
+  val('contains',function(o){return o===this;});
+  val('isSameNode',function(o){return o===this;});
+  val('normalize',function(){});
+  val('cloneNode',function(){
+   var a=new Attr(null,this.name,this.value);
+   a.namespaceURI=this.namespaceURI;a.localName=this.localName;
+   a.prefix=this.prefix;
+   return a;});
+  function refuse(){
+   throw new DOMException("Failed to execute 'appendChild' on 'Node': "+
+    "This node type does not support this method.",'HierarchyRequestError');}
+  val('appendChild',refuse);
+  val('insertBefore',function(){refuse();});
+  val('replaceChild',function(){refuse();});
+  val('removeChild',function(){
+   throw new DOMException("Failed to execute 'removeChild' on 'Node': The "+
+    "node to be removed is not a child of this node.",'NotFoundError');});
+  val('lookupNamespaceURI',function(p){
+   var e=this.ownerElement;return e?e.lookupNamespaceURI(p):null;});
+  val('lookupPrefix',function(ns){
+   var e=this.ownerElement;return e?e.lookupPrefix(ns):null;});
+  val('isDefaultNamespace',function(ns){
+   if(ns==='')ns=null;
+   return this.lookupNamespaceURI(null)===(ns===undefined?null:ns);});
+  Object.defineProperty(AP,Symbol.toStringTag,{configurable:true,value:'Attr'});
+ })();
  slots(W.CSSStyleDeclaration,null,['_d','_e']);
  slots(W.CSSRule,['parentRule','parentStyleSheet'],['_head','_sel']);
  slots(W.CSSStyleRule,['style'],null);

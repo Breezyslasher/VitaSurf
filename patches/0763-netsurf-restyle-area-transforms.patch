@@ -1,0 +1,443 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 2b90a93..6a3be0a 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6069,6 +6069,9 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		reflow = true;
+ 	}
+ 
++	/* where it paints with its old style (VitaSurf) */
++	if (!reflow)
++		html_restyle_area_before(c, box);
+ 	/* the element's own box, then what it owns */
+ 	restyle_remap_one(box, old, fresh);
+ 	if (box->list_marker != NULL)
+@@ -6136,7 +6139,7 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	restyle_keep(c, old);
+ 	/* what it paints is drawn again (VitaSurf) */
+ 	if (!reflow)
+-		html_restyle_area_note(n);
++		html_restyle_area_note(c, box);
+ 	return reflow ? BOX_RESTYLE_REFLOW : BOX_RESTYLE_PAINT;
+ }
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index d1bec27..cd112a2 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -82,6 +82,7 @@
+ #include "html/textselection.h"
+ #include "html/frame_doc.h"
+ #include "html/image_source.h"
++#include <math.h>
+ 
+ #define CHUNK 4096
+ 
+@@ -5535,55 +5536,249 @@ void html_animation_drop(html_content *c)
+ 	}
+ }
+ 
+-/** Add what an element's box covers to a rectangle, generously: a
+- * turned box reaches out past its own. */
+-static void html_animation_area(dom_node *n, struct rect *area)
++static void html_area_add(struct rect *area, int x0, int y0, int x1,
++		int y1)
++{
++	if (x1 <= x0 || y1 <= y0)
++		return;
++	if (area->x0 >= area->x1) {
++		area->x0 = x0;
++		area->y0 = y0;
++		area->x1 = x1;
++		area->y1 = y1;
++		return;
++	}
++	if (x0 < area->x0) area->x0 = x0;
++	if (y0 < area->y0) area->y0 = y0;
++	if (x1 > area->x1) area->x1 = x1;
++	if (y1 > area->y1) area->y1 = y1;
++}
++
++/** The outermost box above b painted through a transform, or NULL
++ * (VitaSurf). */
++static struct box *html_turned_above(html_content *c, struct box *b)
++{
++	struct box *t = NULL, *a;
++	float m[4];
++	int ox, oy;
++
++	for (a = b->parent; a != NULL; a = a->parent)
++		if (a->style != NULL &&
++				box_transform(&c->unit_len_ctx, a, m, &ox, &oy))
++			t = a;
++	return t;
++}
++
++/** Where a box and its descendants were laid out to paint, with a
++ * pixel's margin each way, in content coordinates (VitaSurf). */
++static void html_box_painted(struct box *b, struct rect *area)
++{
++	int x, y;
++
++	box_coords(b, &x, &y);
++	html_area_add(area, x + b->descendant_x0 - 2, y + b->descendant_y0 - 2,
++			x + b->descendant_x1 + 2, y + b->descendant_y1 + 2);
++}
++
++/**
++ * Add where an element's boxes paint to a rectangle, as they were last
++ * laid out (VitaSurf): the box and what descends from it, an inline's
++ * boxes to its end, or, below a box painted through a transform, all
++ * that the outermost such box paints, as its descendant bbox was grown
++ * at layout to where its transform puts it. It had been the box grown
++ * by half its own larger side all round, for a turn, so a progress bar
++ * 704 pixels wide drew the whole of YouTube's screen again at every
++ * tick, 150 ms each, two or three times a second, in build 1026's log.
++ */
++static void html_animation_area_of(html_content *c, struct box *box,
++		struct rect *area)
++{
++	struct box *t = html_turned_above(c, box);
++	struct box *b;
++
++	if (t != NULL) {
++		html_box_painted(t, area);
++		return;
++	}
++	html_box_painted(box, area);
++	if (box->type == BOX_INLINE && box->inline_end != NULL)
++		for (b = box->next; b != NULL; b = b->next) {
++			html_box_painted(b, area);
++			if (b == box->inline_end)
++				break;
++		}
++}
++
++static void html_animation_area(html_content *c, dom_node *n,
++		struct rect *area)
+ {
+ 	struct box *box = NULL;
+-	int x, y, w, h, reach;
+ 
+ 	if (dom_node_get_user_data(n, corestring_dom___ns_key_box_node_data,
+ 			(void *) &box) != DOM_NO_ERR || box == NULL)
+ 		return;
+-	box_coords(box, &x, &y);
+-	w = box->descendant_x1 - box->descendant_x0;
+-	h = box->descendant_y1 - box->descendant_y0;
+-	reach = (w > h ? w : h) / 2 + 8;
+-	x += box->descendant_x0 - reach;
+-	y += box->descendant_y0 - reach;
+-	w += 2 * reach;
+-	h += 2 * reach;
+-	if (area->x0 > area->x1) {
+-		area->x0 = x;
+-		area->y0 = y;
+-		area->x1 = x + w;
+-		area->y1 = y + h;
+-		return;
+-	}
+-	if (x < area->x0) area->x0 = x;
+-	if (y < area->y0) area->y0 = y;
+-	if (x + w > area->x1) area->x1 = x + w;
+-	if (y + h > area->y1) area->y1 = y + h;
++	html_animation_area_of(c, box, area);
+ }
+ 
+ /* the area a batch of restyles has to draw again, while it gathers it
+  * (VitaSurf) */
+ static struct rect *html_restyle_area;
+ 
++/* what a box being restyled covered without its own transform, worked
++ * out from its old style, until its new style is on it (VitaSurf) */
++static struct box *html_restyle_turned;
++static struct rect html_restyle_turned_base;
++static bool html_restyle_turned_known;
++
+ /* exported interface documented in html/private.h */
+ struct rect *html_restyle_area_begin(struct rect *area)
+ {
+ 	struct rect *was = html_restyle_area;
+ 
+ 	html_restyle_area = area;
++	html_restyle_turned = NULL;
+ 	return was;
+ }
+ 
++/**
++ * The corners of a rectangle given from a box's padding edge put
++ * through the box's matrix about its transform-origin, or back through
++ * it, into the rectangle around them (VitaSurf).
++ */
++static bool html_turn_rect(const float m[4], int ox, int oy,
++		const struct box *box, bool back, struct rect *r)
++{
++	float a = m[0], b = m[1], cc = m[2], d = m[3];
++	float cx = ox - box->border[LEFT].width;
++	float cy = oy - box->border[TOP].width;
++	float minx = 1e9f, miny = 1e9f, maxx = -1e9f, maxy = -1e9f;
++	int i;
++
++	if (back) {
++		float det = a * d - b * cc;
++
++		if (det > -1e-4f && det < 1e-4f)
++			return false;
++		a = m[3] / det;
++		b = -m[1] / det;
++		cc = -m[2] / det;
++		d = m[0] / det;
++	}
++	for (i = 0; i < 4; i++) {
++		float px = (i & 1) ? r->x1 : r->x0;
++		float py = (i & 2) ? r->y1 : r->y0;
++		float dx = px - cx, dy = py - cy;
++		float tx = cx + a * dx + cc * dy;
++		float ty = cy + b * dx + d * dy;
++
++		if (tx < minx) minx = tx;
++		if (tx > maxx) maxx = tx;
++		if (ty < miny) miny = ty;
++		if (ty > maxy) maxy = ty;
++	}
++	r->x0 = (int) floorf(minx) - 1;
++	r->y0 = (int) floorf(miny) - 1;
++	r->x1 = (int) ceilf(maxx) + 1;
++	r->y1 = (int) ceilf(maxy) + 1;
++	return true;
++}
++
++/* exported interface documented in html/private.h */
++void html_restyle_area_before(html_content *c, struct box *box)
++{
++	float m[4];
++	int ox, oy;
++	struct rect r;
++
++	if (html_restyle_area == NULL)
++		return;
++	/* where it paints now, its old transform included */
++	html_animation_area_of(c, box, html_restyle_area);
++	html_restyle_turned = NULL;
++	if (box->style == NULL ||
++			!box_transform(&c->unit_len_ctx, box, m, &ox, &oy))
++		return;
++	/* and what it covers without that transform, to put through the
++	 * new one: its descendant bbox was grown by the old one at layout,
++	 * and turned back it holds what was there before */
++	r.x0 = box->descendant_x0;
++	r.y0 = box->descendant_y0;
++	r.x1 = box->descendant_x1;
++	r.y1 = box->descendant_y1;
++	html_restyle_turned = box;
++	html_restyle_turned_known = html_turn_rect(m, ox, oy, box, true, &r);
++	html_restyle_turned_base = r;
++}
++
+ /* exported interface documented in html/private.h */
+-void html_restyle_area_note(dom_node *node)
++void html_restyle_area_note(html_content *c, struct box *box)
+ {
+-	if (html_restyle_area != NULL)
+-		html_animation_area(node, html_restyle_area);
++	struct rect *area = html_restyle_area;
++	struct rect r;
++	float m[4];
++	int ox, oy, x, y;
++	bool was_turned = (html_restyle_turned == box);
++
++	if (area == NULL)
++		return;
++	html_restyle_turned = NULL;
++	if (box->style == NULL ||
++			!box_transform(&c->unit_len_ctx, box, m, &ox, &oy)) {
++		if (!was_turned)
++			/* no transform before or now: where it was laid
++			 * out, which html_restyle_area_before added */
++			html_animation_area_of(c, box, area);
++		else if (html_restyle_turned_known) {
++			/* a transform gone: what it covered without it */
++			box_coords(box, &x, &y);
++			r = html_restyle_turned_base;
++			html_area_add(area, x + r.x0, y + r.y0, x + r.x1,
++					y + r.y1);
++		} else {
++			html_area_add(area, 0, 0, c->base.width,
++					c->base.height);
++		}
++		return;
++	}
++	if (html_turned_above(c, box) != NULL) {
++		/* a new transform under another: what that one paints was
++		 * worked out with the old one, so all of it */
++		html_area_add(area, 0, 0, c->base.width, c->base.height);
++		return;
++	}
++	if (was_turned && !html_restyle_turned_known) {
++		/* scaled to nothing before: from the box as laid out, its
++		 * border box and its descendants */
++		r.x0 = box->descendant_x0;
++		r.y0 = box->descendant_y0;
++		r.x1 = box->descendant_x1;
++		r.y1 = box->descendant_y1;
++		if (r.x0 > -box->border[LEFT].width)
++			r.x0 = -box->border[LEFT].width;
++		if (r.y0 > -box->border[TOP].width)
++			r.y0 = -box->border[TOP].width;
++		if (r.x1 < box->padding[LEFT] + box->width +
++				box->padding[RIGHT] + box->border[RIGHT].width)
++			r.x1 = box->padding[LEFT] + box->width +
++				box->padding[RIGHT] + box->border[RIGHT].width;
++		if (r.y1 < box->padding[TOP] + box->height +
++				box->padding[BOTTOM] +
++				box->border[BOTTOM].width)
++			r.y1 = box->padding[TOP] + box->height +
++				box->padding[BOTTOM] +
++				box->border[BOTTOM].width;
++	} else if (was_turned) {
++		r = html_restyle_turned_base;
++	} else {
++		/* no transform before: as laid out */
++		r.x0 = box->descendant_x0;
++		r.y0 = box->descendant_y0;
++		r.x1 = box->descendant_x1;
++		r.y1 = box->descendant_y1;
++	}
++	html_turn_rect(m, ox, oy, box, false, &r);
++	box_coords(box, &x, &y);
++	html_area_add(area, x + r.x0, y + r.y0, x + r.x1, y + r.y1);
+ }
+ 
+ static void html_animation_tick(void *p)
+@@ -5592,7 +5787,7 @@ static void html_animation_tick(void *p)
+ 	dom_node *list[HTML_ANIM_MAX];
+ 	unsigned n, i, budget = 600, ms;
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+-	struct rect area = { 1, 1, 0, 0 };
++	struct rect area = { 1, 1, 0, 0 }, *area_was;
+ 	uint64_t t0 = 0, t1 = 0;
+ 
+ 	c->anim_scheduled = false;
+@@ -5614,17 +5809,18 @@ static void html_animation_tick(void *p)
+ 
+ 	nsu_getmonotonic_ms(&t0);
+ 	c->anim_restyling = true;
++	area_was = html_restyle_area_begin(&area);
+ 	for (i = 0; i < n; i++) {
+ 		if (result != BOX_RESTYLE_LAYOUT) {
+ 			r = box_restyle(c, list[i], false, &budget);
+ 			if (r > result)
+ 				result = r;
+-			html_animation_area(list[i], &area);
+ 		} else {
+ 			/* the relayout selects it again */
+ 			html_animation_note(c, list[i]);
+ 		}
+ 	}
++	html_restyle_area_begin(area_was);
+ 	c->anim_restyling = false;
+ 	nsu_getmonotonic_ms(&t1);
+ 	for (i = 0; i < n; i++)
+@@ -7985,6 +8181,52 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+ 		int *result, char *why, size_t why_len, unsigned max_ms);
+ 
++/**
++ * Say in the log what a paint-only batch drew again when that was most
++ * of the screen or more (VitaSurf), at most every five seconds with how
++ * many such batches there were since: build 1026's log had YouTube's
++ * whole screen drawn again two or three times a second, and nothing
++ * said for what.
++ */
++static void html_restyle_large_note(html_content *c,
++		const struct rect *area, const struct html_attr_change *changes,
++		unsigned n)
++{
++	static uint64_t last;
++	static unsigned since;
++	uint64_t now;
++	int w, h;
++	dom_string *tag = NULL;
++
++	if (area->x0 >= area->x1) {
++		w = c->base.width;
++		h = c->base.height;
++	} else {
++		w = area->x1 - area->x0;
++		h = area->y1 - area->y0;
++	}
++	if ((int64_t) w * h < 300000 || n == 0)
++		return;
++	since++;
++	nsu_getmonotonic_ms(&now);
++	if (last != 0 && now - last < 5000)
++		return;
++	last = now;
++	if (dom_node_get_node_name(changes[0].node, &tag) != DOM_NO_ERR)
++		tag = NULL;
++	vita_log("restyle: %u batches of changes that only paint drew again "
++			"300 kpixels or more since the last such line, this one "
++			"%dx%d at %d,%d for %s on <%s> (change 1 of %u)", since,
++			w, h, area->x0 < area->x1 ? area->x0 : 0,
++			area->x0 < area->x1 ? area->y0 : 0,
++			changes[0].name != NULL ?
++			dom_string_data(changes[0].name) : "content",
++			tag != NULL ? dom_string_data(tag) : "?", n);
++	since = 0;
++	if (tag != NULL)
++		dom_string_unref(tag);
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+@@ -8838,7 +9080,7 @@ content_done:
+ 		/* what the box keeps of the attribute itself */
+ 		box = box_for_node(ch->node);
+ 		if (box != NULL)
+-			html_animation_area(ch->node, &area);
++			html_animation_area(c, ch->node, &area);
+ 		/* an empty field draws its placeholder from the attribute
+ 		   as it is drawn (html_redraw_placeholder): Spotify's
+ 		   search field was given one as it loaded, and the page had
+@@ -8972,6 +9214,7 @@ content_done:
+ 		else
+ 			content__request_redraw(&c->base, area.x0, area.y0,
+ 					area.x1 - area.x0, area.y1 - area.y0);
++		html_restyle_large_note(c, &area, changes, n);
+ 	}
+ 	if (res != BOX_RESTYLE_LAYOUT && why_len > 0)
+ 		html_restyle_summary(changes, n, budget_start - budget,
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index f3fa7af..1dc5d17 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -938,7 +938,15 @@ void html_animation_note(struct html_content *c, struct dom_node *node);
+  * :has(), siblings, :hover) draws again what changed rather than the
+  * whole page.
+  */
+-void html_restyle_area_note(struct dom_node *node);
++void html_restyle_area_note(struct html_content *c, struct box *box);
++
++/**
++ * Note, before a box takes a new style that changes only how it is
++ * painted, where it paints with its old one (VitaSurf); with its own
++ * transform, what it covers without that transform is kept for
++ * html_restyle_area_note() to put through the new one.
++ */
++void html_restyle_area_before(struct html_content *c, struct box *box);
+ 
+ /**
+  * Gather into \a area, or stop gathering with NULL, giving back what
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index f7da017..cba2301 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -693,6 +693,7 @@ monkey_window_handle_click(int argc, char **argv)
+ 	struct gui_window *gw;
+ 	if (argc != 12) {
+ 		moutf(MOUT_ERROR, "WINDOW CLICK ARGS BAD\n");
++		return;
+ 	}
+ 
+ 	gw = monkey_find_window_by_num(atoi(argv[2]));

@@ -73,6 +73,9 @@ var WANT = [
 "NodeIterator.pointerBeforeReferenceNode: true,true,false,undefined",
 "NodeIterator.nextNode: true,false,false,function",
 "NodeIterator.detach: true,false,false,function",
+"document root: ?9,,true",
+"document iterator: ?9,true",
+"attr root: 2,",
 "toString: [object TreeWalker][object NodeIterator]"
 ];
 var lines = [];
@@ -140,6 +143,9 @@ run('getter on another', function () { return Object.getOwnPropertyDescriptor(Tr
 ['referenceNode', 'pointerBeforeReferenceNode', 'nextNode', 'detach'].forEach(function (k) {
   run('NodeIterator.' + k, function () { var d = Object.getOwnPropertyDescriptor(NodeIterator.prototype, k); return d ? [d.enumerable, !!d.get, !!d.set, typeof d.value].join(',') : 'absent'; });
 });
+run('document root', function () { var w = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT), c = 0, first = w.nextNode(); while (w.nextNode()) c++; return [nm(w.root), nm(first), c + 1 === document.getElementsByTagName('*').length].join(','); });
+run('document iterator', function () { var it = document.createNodeIterator(document, NodeFilter.SHOW_ELEMENT), c = 0; while (it.nextNode()) c++; return [nm(it.root), c === document.getElementsByTagName('*').length].join(','); });
+run('attr root', function () { var w = document.createTreeWalker(document.createAttribute('x')); return [w.root.nodeType, w.nextNode()].join(','); });
 run('toString', function () { return Object.prototype.toString.call(document.createTreeWalker(T)) + Object.prototype.toString.call(document.createNodeIterator(T)); });
 lines.forEach(function (l, i) {
   if (WANT === null) { console.log('tree-walker: GOT ' + JSON.stringify(l)); return; }
