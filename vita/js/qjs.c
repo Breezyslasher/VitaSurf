@@ -10214,6 +10214,42 @@ static JSValue win_vita_plain_object(JSContext *ctx, JSValueConst this_val,
 	return JS_NewBool(ctx, plain);
 }
 
+/*
+ * __vitaScriptForceAsync(el[, false]): a script element's force async, as
+ * the HTML standard calls it (libdom's NON_BLOCKING flag), and with
+ * false, cleared, as the async IDL attribute's setter clears it
+ * (VitaSurf): a script a page inserts with async set to false runs in
+ * the order it was inserted, with the others so inserted, where every
+ * inserted script had run as soon as it came, and YouTube's module
+ * loader, which inserts its modules so, ran one before the module its
+ * class extends (build 1027's log, "parent class must be constructor").
+ */
+static JSValue win_vita_script_force_async(JSContext *ctx,
+		JSValueConst this_val, int argc, JSValueConst *argv)
+{
+	struct dom_node *node;
+	dom_html_element_type tag;
+	dom_html_script_element_flags flags;
+
+	(void)this_val;
+	if (argc < 1)
+		return JS_FALSE;
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL ||
+	    dom_html_element_get_tag_type(node, &tag) != DOM_NO_ERR ||
+	    tag != DOM_HTML_ELEMENT_TYPE_SCRIPT ||
+	    dom_html_script_element_get_flags(
+		    (dom_html_script_element *) node, &flags) != DOM_NO_ERR)
+		return JS_FALSE;
+	if (argc > 1 && !JS_ToBool(ctx, argv[1])) {
+		flags &= ~DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING;
+		(void) dom_html_script_element_set_flags(
+			(dom_html_script_element *) node, flags);
+	}
+	return JS_NewBool(ctx,
+			(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING) != 0);
+}
+
 /* __vitaIsNode(v): whether v is a node wrapper (VitaSurf) */
 static JSValue win_vita_is_node(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -25079,6 +25115,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaImageState",
 			  JS_NewCFunction(ctx, win_vita_image_state,
 					  "__vitaImageState", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaScriptForceAsync",
+			  JS_NewCFunction(ctx, win_vita_script_force_async,
+					  "__vitaScriptForceAsync", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaOffset",
 			  JS_NewCFunction(ctx, win_vita_offset,
 					  "__vitaOffset", 1));

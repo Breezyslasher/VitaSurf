@@ -5069,6 +5069,16 @@ reflectEnum([['contentEditable','contenteditable',['true','false','plaintext-onl
  ['decoding','decoding',['sync','async','auto'],'auto'],
  ['fetchPriority','fetchpriority',['high','low','auto'],'auto']]);
 
+/* A script's async is true while its force async is, or with the
+   attribute, and setting it clears force async, as the HTML standard has
+   it: an inserted script set to false runs in the order it was inserted
+   (NV.__vitaScriptForceAsync, VitaSurf) */
+Object.defineProperty(P,'async',{configurable:true,
+ get:function(){return this.hasAttribute('async')||
+  (this.tagName==='SCRIPT'&&NV.__vitaScriptForceAsync(this));},
+ set:function(v){
+  if(this.tagName==='SCRIPT')NV.__vitaScriptForceAsync(this,false);
+  if(v)this.setAttribute('async','');else this.removeAttribute('async');}});
 /* Three that reflect as booleans rather than as their keywords. */
 Object.defineProperty(P,'draggable',{configurable:true,
  get:function(){return this.getAttribute('draggable')==='true';},
