@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- A paint-only restyle that reached past the changed element (a
+     :has() asking about a child's attribute, a sibling selector) draws
+     again the boxes that took a new style, not the whole page
+     (html_restyle_area_note, VitaSurf). Run by
+     tests/layout/restyle-redraw-area-test.sh, which reads the harness's
+     INVALIDATE_AREA lines after each step. -->
+<html><head><style>
+body { margin: 0; }
+.pad { height: 300px; }
+#card { margin-top: 400px; width: 200px; height: 50px; background: #ddd; }
+#card:has(.on) { background: #f00; }
+#a { width: 100px; height: 20px; }
+#a.on + #b { color: #00f; }
+#b { margin-top: 600px; width: 100px; height: 20px; }
+</style></head><body>
+<div class=pad></div>
+<div id=card><span id=c>x</span></div>
+<div id=a>a</div><div id=b>b</div>
+<script>
+setTimeout(function () {
+  console.log('STEP has');
+  document.getElementById('c').className = 'on';
+  setTimeout(function () {
+    console.log('STEP sibling');
+    document.getElementById('a').className = 'on';
+    setTimeout(function () { console.log('STEP done'); }, 300);
+  }, 300);
+}, 500);
+</script></body></html>

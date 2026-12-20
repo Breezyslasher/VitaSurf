@@ -1,0 +1,197 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index b1b8d6e..2b90a93 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6134,6 +6134,9 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		html_webfont_request(c, box->style);
+ 	}
+ 	restyle_keep(c, old);
++	/* what it paints is drawn again (VitaSurf) */
++	if (!reflow)
++		html_restyle_area_note(n);
+ 	return reflow ? BOX_RESTYLE_REFLOW : BOX_RESTYLE_PAINT;
+ }
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 6237aaf..d1bec27 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5566,6 +5566,26 @@ static void html_animation_area(dom_node *n, struct rect *area)
+ 	if (y + h > area->y1) area->y1 = y + h;
+ }
+ 
++/* the area a batch of restyles has to draw again, while it gathers it
++ * (VitaSurf) */
++static struct rect *html_restyle_area;
++
++/* exported interface documented in html/private.h */
++struct rect *html_restyle_area_begin(struct rect *area)
++{
++	struct rect *was = html_restyle_area;
++
++	html_restyle_area = area;
++	return was;
++}
++
++/* exported interface documented in html/private.h */
++void html_restyle_area_note(dom_node *node)
++{
++	if (html_restyle_area != NULL)
++		html_animation_area(node, html_restyle_area);
++}
++
+ static void html_animation_tick(void *p)
+ {
+ 	html_content *c = p;
+@@ -5810,6 +5830,9 @@ void html_set_dynamic(html_content *c, enum nscss_dynamic which,
+ 	enum box_restyle result = BOX_RESTYLE_SAME, r;
+ 	bool subtree_wanted, sub;
+ 	int pass;
++	/* what took a new style, to be drawn again (VitaSurf): the whole
++	 * page had been for any change of colour a state made */
++	struct rect area = { 1, 1, 0, 0 }, *area_was;
+ 
+ 	/* the pointer moving within the same element */
+ 	if (which != NSCSS_FOCUS && node == nscss_dynamic_node(which))
+@@ -5830,6 +5853,7 @@ void html_set_dynamic(html_content *c, enum nscss_dynamic which,
+ 		n_old = 0;
+ 	}
+ 	n_new = nscss_dynamic_chain(which, &chain);
++	area_was = html_restyle_area_begin(&area);
+ 
+ 	if (c->layout == NULL || c->bctx == NULL || c->reflowing ||
+ 			c->box_conversion_context != NULL) {
+@@ -5941,12 +5965,16 @@ void html_set_dynamic(html_content *c, enum nscss_dynamic which,
+ 			c->dynamic_relayout_resting = false;
+ 			guit->misc->schedule(0, html_dynamic_relayout, c);
+ 		}
++	} else if (result == BOX_RESTYLE_PAINT && area.x0 < area.x1) {
++		content__request_redraw(&c->base, area.x0, area.y0,
++				area.x1 - area.x0, area.y1 - area.y0);
+ 	} else if (result == BOX_RESTYLE_PAINT) {
+ 		content__request_redraw(&c->base, 0, 0,
+ 				c->base.width, c->base.height);
+ 	}
+ 
+ out:
++	html_restyle_area_begin(area_was);
+ 	for (i = 0; i < n_old; i++)
+ 		dom_node_unref(old[i]);
+ }
+@@ -7981,9 +8009,14 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 	/* the blocks built again for new text, each once (VitaSurf) */
+ 	dom_node *built[16];
+ 	/* what a paint-only change has to draw again: the changed
+-	 * elements, unless a sibling selector reached past them */
+-	struct rect area = { 1, 1, 0, 0 };
+-	bool area_whole = false, frames = false;
++	 * elements, and every other box a restyle the changes reached
++	 * gave a new style, which restyle_element notes as it does
++	 * (VitaSurf): a sibling selector or a :has() had the whole page
++	 * drawn again; build 1025's log had youtube.com's whole screen
++	 * drawn again four times a second with its bottom sheet open,
++	 * its video's overlay with it, half the main thread */
++	struct rect area = { 1, 1, 0, 0 }, *area_was;
++	bool frames = false;
+ 	/* the one absolutely positioned box every change that lays the
+ 	 * page out again is inside, if there is one (VitaSurf) */
+ 	struct box *abs_root = NULL;
+@@ -8008,6 +8041,7 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			(c->base.status != CONTENT_STATUS_READY &&
+ 			 c->base.status != CONTENT_STATUS_DONE))
+ 		return false;
++	area_was = html_restyle_area_begin(&area);
+ 	nsu_getmonotonic_ms(&t_start);
+ 	budget = budget_start = html_restyle_budget(c);
+ 	/* CNN's batch of 90 changes restyled for 12.4 s on the Vita in
+@@ -8236,7 +8270,6 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 						if (r > res)
+ 							res = r;
+ 					}
+-					area_whole = true;
+ 				}
+ 				if (res == BOX_RESTYLE_LAYOUT)
+ 					ATTR_WHY("new content: %s",
+@@ -8311,8 +8344,6 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 					has_hit = false;
+ 					if (r > res)
+ 						res = r;
+-					if (r != BOX_RESTYLE_SAME)
+-						area_whole = true;
+ 					if (r == BOX_RESTYLE_LAYOUT) {
+ 						ATTR_WHY("new content in an "
+ 							"element with no box: "
+@@ -8350,8 +8381,6 @@ content_done:
+ 					res = r;
+ 				if (r >= BOX_RESTYLE_REFLOW)
+ 					abs_only = false;
+-				if (r != BOX_RESTYLE_SAME)
+-					area_whole = true;
+ 				if (r == BOX_RESTYLE_LAYOUT)
+ 					ATTR_WHY("new content under or beside "
+ 						"an element a :has() was "
+@@ -8754,8 +8783,6 @@ content_done:
+ 				own_sibs = r;
+ 				if (r > res)
+ 					res = r;
+-				if (r != BOX_RESTYLE_SAME)
+-					area_whole = true;
+ 			}
+ 			/* what the element, what is under it and its siblings
+ 			 * now need is all inside the positioned box around
+@@ -8775,8 +8802,6 @@ content_done:
+ 					res = r;
+ 				if (r >= BOX_RESTYLE_REFLOW)
+ 					abs_only = false;
+-				if (r != BOX_RESTYLE_SAME)
+-					area_whole = true;
+ 			}
+ 			if (has && (shape & CSS_HAS_SHAPE_OUTER) != 0 &&
+ 					res != BOX_RESTYLE_LAYOUT) {
+@@ -8792,8 +8817,6 @@ content_done:
+ 						"root asks about", name,
+ 						tag != NULL ?
+ 						dom_string_data(tag) : "?");
+-				if (r != BOX_RESTYLE_SAME)
+-					area_whole = true;
+ 			}
+ 			if (res == BOX_RESTYLE_LAYOUT && why[0] == '\0')
+ 				ATTR_WHY("%s on <%s>: %s", name,
+@@ -8941,8 +8964,9 @@ content_done:
+ 	}
+ 	if (res == BOX_RESTYLE_LAYOUT && c->restyle_built)
+ 		html_reflow_now(c);
++	html_restyle_area_begin(area_was);
+ 	if (res == BOX_RESTYLE_PAINT) {
+-		if (area_whole || area.x0 >= area.x1)
++		if (area.x0 >= area.x1)
+ 			content__request_redraw(&c->base, 0, 0,
+ 					c->base.width, c->base.height);
+ 		else
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 28c0858..f3fa7af 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -930,6 +930,22 @@ bool html_focus_control(struct html_content *html, struct dom_node *node);
+  */
+ void html_animation_note(struct html_content *c, struct dom_node *node);
+ 
++/**
++ * Note that an element's box took a new style that changes only how it
++ * is painted (VitaSurf): while a batch of restyles gathers what it has
++ * to draw again (html_restyle_area_begin), the box's painted area is
++ * added to it, so a restyle that reached past the changed elements (a
++ * :has(), siblings, :hover) draws again what changed rather than the
++ * whole page.
++ */
++void html_restyle_area_note(struct dom_node *node);
++
++/**
++ * Gather into \a area, or stop gathering with NULL, giving back what
++ * was being gathered into before, for the caller to put back.
++ */
++struct rect *html_restyle_area_begin(struct rect *area);
++
+ /** An animation started on an element: the page hears its events
+  * (VitaSurf). */
+ void html_animation_started(struct html_content *c, struct dom_node *node,
