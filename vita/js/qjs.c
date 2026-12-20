@@ -21024,6 +21024,41 @@ static void media_redraw(struct js_media *m)
 	}
 }
 
+/*
+ * The controls bar a media element with the controls attribute shows
+ * along its foot, drawn again as its time moves (VitaSurf): 32 pixels of
+ * the content box's foot (html_redraw_media), and nothing for an element
+ * without it, which draws no bar. The whole box had been drawn again
+ * twice a second for any video playing, youtube.com's, which draws its
+ * own controls, 70 ms each with what lies over its picture painted again
+ * in build 1032's log.
+ */
+static void media_redraw_controls(struct js_media *m)
+{
+	struct box *box;
+	bool controls = false;
+	int x, y, top;
+
+	if (m->thread->htmlc == NULL || !layout_current(m->thread)) {
+		return;
+	}
+	if (dom_element_has_attribute(m->node, corestring_dom_controls,
+				      &controls) != DOM_NO_ERR || !controls) {
+		return;
+	}
+	box = box_for_node(m->node);
+	if (box == NULL || box->width == UNKNOWN_WIDTH) {
+		return;
+	}
+	box_coords(box, &x, &y);
+	y += box->padding[TOP];
+	top = box->height > 34 ? box->height - 34 : 0;
+	content__request_redraw((struct content *)m->thread->htmlc,
+			x, y + top,
+			box->padding[LEFT] + box->width + box->padding[RIGHT],
+			box->height - top + 2);
+}
+
 /* exported interface documented in javascript/js.h */
 void js_media_drawn(struct dom_node *node, int w, int h)
 {
@@ -21432,7 +21467,7 @@ static bool media_step(struct js_media *m, uint64_t now)
 		/* the controls' time */
 		m->last_ui_ms = now;
 		if (m->playing) {
-			media_redraw(m);
+			media_redraw_controls(m);
 		}
 	}
 	return m->playing || (m->mse != NULL && m->st.ready_state <
