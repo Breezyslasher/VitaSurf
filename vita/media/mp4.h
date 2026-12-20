@@ -77,7 +77,23 @@ uint32_t mp4_bytes(const struct mp4_demux *d);
 struct mp4_frag_sample {
 	struct media_packet pkt;	/**< offset is into the buffer given */
 	int track;			/**< index among mp4_track */
+	/* Common Encryption: whether its bytes are encrypted, its IV
+	 * (iv_size 0: the track's constant IV), and its subsamples from
+	 * the senc, six bytes each (a clear count of two bytes and an
+	 * encrypted one of four, big-endian), in the buffer given */
+	bool encrypted;
+	uint8_t iv[16];
+	uint8_t iv_size;
+	uint16_t n_subs;
+	const uint8_t *subs;
 };
+
+/**
+ * The pssh boxes of the initialization segment, whole and one after
+ * another, as Encrypted Media Extensions give them to a page as 'cenc'
+ * init data; NULL if it had none.
+ */
+const uint8_t *mp4_pssh(const struct mp4_demux *d, uint32_t *len);
 
 /**
  * Read an initialization segment (ftyp and moov) from a buffer.

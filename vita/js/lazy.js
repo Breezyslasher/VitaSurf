@@ -81,6 +81,9 @@ UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){
   'MediaElementAudioSourceNode','AudioProcessingEvent',
   'OfflineAudioCompletionEvent','Worklet','AudioWorklet','AudioWorkletNode',
   'AudioParamMap'],CW);}};
+UNITS.eme={lazy:!!NV.__vitaMseKey&&!!NV.__vitaEmeEl,props:function(){
+ return onWindow(['MediaKeySystemAccess','MediaKeys','MediaKeySession',
+  'MediaKeyStatusMap','MediaKeyMessageEvent','MediaEncryptedEvent'],CW);}};
 
 var LAZY=[];
 Object.keys(UNITS).forEach(function(name){

@@ -7398,9 +7398,19 @@ function inheritsOrigin(){
 Object.defineProperty(W,'origin',{configurable:true,get:function(){
  if(inheritsOrigin()){try{return W.parent.origin;}catch(e){return 'null';}}
  try{return new URL(location.href).origin;}catch(e){return 'null';}}});
+/* a potentially trustworthy origin, as Secure Contexts has it: https,
+   wss and file, and the loopback addresses and localhost names */
+function trustworthy(href){
+ var u;
+ try{u=new URL(href);}catch(e){return false;}
+ var p=u.protocol,h=u.hostname;
+ if(p==='https:'||p==='wss:'||p==='file:')return true;
+ if(p!=='http:'&&p!=='ws:')return false;
+ return h==='localhost'||/\.localhost$/.test(h)||h==='[::1]'||
+  /^127\.\d+\.\d+\.\d+$/.test(h);}
 Object.defineProperty(W,'isSecureContext',{configurable:true,get:function(){
  if(inheritsOrigin()){try{return W.parent.isSecureContext;}catch(e){return false;}}
- return String(location.href).indexOf('https:')===0;}});
+ return trustworthy(String(location.href));}});
 W.crossOriginIsolated=false;
 W.originAgentCluster=false;
 W.clientInformation=navigator;
@@ -8935,6 +8945,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(bits&(1<<16))fire(el,'timeupdate');
   if(bits&(1<<18))fire(el,'progress');
   if(bits&(1<<19)){s.net=IDLE;fire(el,'suspend');}
+  if(bits&(1<<20))fire(el,'waitingforkey');
   if(bits&8){ /* ended */
    s.time=time;
    if(el.loop){
@@ -9049,6 +9060,26 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  prop('currentSrc',function(){return isMedia(this)?st(this).cur:undefined;});
  prop('srcObject',function(){return isMedia(this)?st(this).obj:undefined;},
   function(v){if(!isMedia(this))return;st(this).obj=v||null;load(this);});
+ /* Encrypted Media Extensions (vita/js/eme.js, a unit run the first time
+    a page asks for a key system or appends an encrypted stream): the
+    element's MediaKeys, which the unit's setMediaKeys sets, and what the
+    unit needs of the element */
+ var MKEYS=new WeakMap();
+ function emeRun(why){if(NV.__vitaRunUnit)NV.__vitaRunUnit('eme',why);}
+ NV.__vitaEmeEl={keys:MKEYS,isMedia:isMedia,
+  typeOk:function(t){return MediaSource.isTypeSupported(t);},
+  idOf:function(el){var s=MS.get(el);return s&&s.ms?s.id:0;}};
+ prop('mediaKeys',function(){return isMedia(this)?(MKEYS.get(this)||null):undefined;});
+ P.setMediaKeys=function setMediaKeys(mediaKeys){
+  if(!isMedia(this))return Promise.reject(new TypeError('Illegal invocation'));
+  if(arguments.length<1)return Promise.reject(new TypeError("Failed to execute "+
+   "'setMediaKeys' on 'HTMLMediaElement': 1 argument required, but only 0 present."));
+  if(mediaKeys===null&&!MKEYS.get(this))return Promise.resolve();
+  emeRun('setMediaKeys');
+  if(typeof NV.__vitaEmeSetKeys!=='function')return Promise.reject(new TypeError(
+   "Failed to execute 'setMediaKeys' on 'HTMLMediaElement': parameter 1 is not of type 'MediaKeys'."));
+  return NV.__vitaEmeSetKeys(this,mediaKeys);};
+ defineHandlers(P,['encrypted','waitingforkey']);
  prop('volume',function(){return isMedia(this)?st(this).vol:undefined;},
   function(v){
   if(!isMedia(this))return;
@@ -9438,6 +9469,12 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   s.updating=true;
   later(function(){
    evtFire(sb,'updatestart');
+   /* an initialization segment's protection system data: the element
+      hears encrypted, once for each segment that had it */
+   var init,el=s.ms.__m.el,id=s.ms.__m.id;
+   while(id&&(init=NV.__vitaMseGet(id,0,6))){
+    emeRun('an encrypted stream');
+    if(el&&NV.__vitaEmeEncrypted)NV.__vitaEmeEncrypted(el,'cenc',init);}
    if(r[0]===1){
     /* the append error algorithm: the stream ends before the events */
     s.updating=false;
@@ -9532,6 +9569,14 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  Object.defineProperty(MediaCapabilities.prototype,Symbol.toStringTag,
   {configurable:true,value:'MediaCapabilities'});
  W.MediaCapabilities=MediaCapabilities;
+ /* [SecureContext], as Chrome has it; the rest is the eme unit's */
+ if(W.isSecureContext)try{Object.defineProperty(navigator,'requestMediaKeySystemAccess',
+  {configurable:true,enumerable:true,writable:true,value:
+  function requestMediaKeySystemAccess(keySystem,supportedConfigurations){
+   emeRun('requestMediaKeySystemAccess');
+   if(typeof NV.__vitaEmeRequest!=='function')return Promise.reject(new DOMException(
+    'Unsupported keySystem or supportedConfigurations.','NotSupportedError'));
+   return NV.__vitaEmeRequest.apply(this,arguments);}});}catch(e){}
  try{Object.defineProperty(navigator,'mediaCapabilities',{configurable:true,
   enumerable:true,value:new MediaCapabilities()});}catch(e){}
  /* attaching: the resource selection algorithm found a MediaSource */
@@ -9542,6 +9587,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(!id){fail(el,4,'the MediaSource could not be attached');return true;}
   s.id=id;s.ms=ms;BYID.set(id,el);routed(el,id);
   m.id=id;m.el=el;m.state='open';m.dur=NaN;
+  if(MKEYS.get(el)&&NV.__vitaEmeAttached)NV.__vitaEmeAttached(el);
   NV.__vitaMediaControl(id,4,s.vol,mutedOf(el,s));
   if(!s.paused)NV.__vitaMediaControl(id,1,0);
   later(function(){evtFire(ms,'sourceopen');});

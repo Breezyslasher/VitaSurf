@@ -473,7 +473,13 @@ AudioWorklet|Worklet|i|0|1|
 AudioWorkletNode|AudioNode|r|2|1|
 AudioParamMap|Object|i|0|1|
 AudioProcessingEvent|Event|r|2|1|
-OfflineAudioCompletionEvent|Event|r|2|1|`;
+OfflineAudioCompletionEvent|Event|r|2|1|
+MediaKeySystemAccess|Object|i|0|1|
+MediaKeys|Object|i|0|1|
+MediaKeySession|EventTarget|i|0|1|
+MediaKeyStatusMap|Object|i|0|1|
+MediaKeyMessageEvent|Event|r|2|1|
+MediaEncryptedEvent|Event|r|1|1|`;
 var NODEP=W.Node&&W.Node.prototype;
 var fromPrelude=NV.__vitaFromPrelude||function(){return false;};
 var SHAPE=NV.__vitaShapeInterfaces;

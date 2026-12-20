@@ -409,6 +409,17 @@ static bool open_with(struct mplayer *p, const struct media_track_info **list,
 		if (t == NULL) {
 			continue;
 		}
+		if (t->crypt.scheme != 0 && t->crypt.is_protected &&
+		    p->mse == NULL) {
+			/* a file's encrypted track: Encrypted Media
+			 * Extensions decrypt only what a Media Source
+			 * is given here, and the decoder would be handed
+			 * noise */
+			vita_log("media: a track of codec %d is encrypted, "
+				 "outside a Media Source, and is not played",
+				 t->codec);
+			continue;
+		}
 		if (t->kind == MK_VIDEO && p->vtrack < 0) {
 			p->vdec = vdec_open(t, why, sizeof(why));
 			if (p->vdec != NULL) {

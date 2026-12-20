@@ -200,6 +200,9 @@ struct mp4_demux {
 	struct frag_index *fidx;
 	uint32_t n_fidx;
 	uint32_t bytes;
+	/* the moov's pssh boxes, whole, one after another */
+	uint8_t *pssh;
+	uint32_t pssh_len;
 };
 
 struct mp4_demux *mp4_open(void)
@@ -236,7 +239,104 @@ void mp4_close(struct mp4_demux *d)
 		trk_free(&d->trk[i]);
 	}
 	free(d->fidx);
+	free(d->pssh);
 	free(d);
+}
+
+const uint8_t *mp4_pssh(const struct mp4_demux *d, uint32_t *len)
+{
+	*len = d != NULL ? d->pssh_len : 0;
+	return d != NULL && d->pssh_len > 0 ? d->pssh : NULL;
+}
+
+/* a pssh box from its payload, kept whole as the page is given it */
+static void keep_pssh(struct mp4_demux *d, const struct bs *c)
+{
+	uint32_t whole = c->len + 8;
+	uint8_t *n;
+
+	if (c->len > 64 * 1024 || d->pssh_len + whole > 256 * 1024) {
+		return;
+	}
+	n = realloc(d->pssh, d->pssh_len + whole);
+	if (n == NULL) {
+		return;
+	}
+	d->pssh = n;
+	n += d->pssh_len;
+	n[0] = (uint8_t)(whole >> 24);
+	n[1] = (uint8_t)(whole >> 16);
+	n[2] = (uint8_t)(whole >> 8);
+	n[3] = (uint8_t)whole;
+	memcpy(n + 4, "pssh", 4);
+	memcpy(n + 8, c->p, c->len);
+	d->pssh_len += whole;
+}
+
+/*
+ * A protected sample entry's sinf (ISO/IEC 23001-7, 8.12 and 8.2): the
+ * format it stands for, the scheme and the tenc's defaults. Returns the
+ * original format, or 0 when there is no sinf.
+ */
+static uint32_t parse_sinf_in(struct trk *t, const struct bs *entry)
+{
+	struct bs e = *entry, sinf, c, d;
+	uint32_t type, ctype, dtype, fmt = 0;
+
+	while (!e.err && bs_box(&e, &type, &sinf)) {
+		if (type != FOURCC('s', 'i', 'n', 'f')) {
+			continue;
+		}
+		while (!sinf.err && bs_box(&sinf, &ctype, &c)) {
+			if (ctype == FOURCC('f', 'r', 'm', 'a')) {
+				fmt = bs_u32(&c);
+			} else if (ctype == FOURCC('s', 'c', 'h', 'm')) {
+				bs_skip(&c, 4);
+				t->info.crypt.scheme = bs_u32(&c);
+			} else if (ctype == FOURCC('s', 'c', 'h', 'i')) {
+				while (!c.err && bs_box(&c, &dtype, &d)) {
+					uint8_t v, pat;
+					struct media_crypt *k = &t->info.crypt;
+
+					if (dtype != FOURCC('t', 'e', 'n', 'c')) {
+						continue;
+					}
+					v = bs_u8(&d);
+					bs_skip(&d, 3 + 1);
+					pat = bs_u8(&d);
+					if (v >= 1) {
+						k->crypt = pat >> 4;
+						k->skip = pat & 15;
+					}
+					k->is_protected = bs_u8(&d) != 0;
+					k->iv_size = bs_u8(&d);
+					if (bs_need(&d, 16)) {
+						memcpy(k->kid, d.p + d.pos, 16);
+						d.pos += 16;
+					}
+					if (k->is_protected && k->iv_size == 0) {
+						uint8_t n = bs_u8(&d);
+
+						if (n <= 16 && bs_need(&d, n)) {
+							memcpy(k->const_iv,
+							       d.p + d.pos, n);
+							k->const_iv_size = n;
+						}
+					}
+					if (d.err || (k->iv_size != 0 &&
+						      k->iv_size != 8 &&
+						      k->iv_size != 16)) {
+						k->is_protected = false;
+					}
+				}
+			}
+		}
+		break;
+	}
+	if (fmt == 0) {
+		memset(&t->info.crypt, 0, sizeof(t->info.crypt));
+	}
+	return fmt;
 }
 
 uint32_t mp4_bytes(const struct mp4_demux *d)
@@ -496,6 +596,9 @@ static void parse_visual(struct trk *t, uint32_t fmt, struct bs *e)
 	t->info.width = bs_u16(e);
 	t->info.height = bs_u16(e);
 	bs_skip(e, 50);
+	if (fmt == FOURCC('e', 'n', 'c', 'v')) {
+		fmt = parse_sinf_in(t, e);
+	}
 	switch (fmt) {
 	case FOURCC('a', 'v', 'c', '1'):
 	case FOURCC('a', 'v', 'c', '3'):
@@ -551,6 +654,9 @@ static void parse_audio(struct trk *t, uint32_t fmt, struct bs *e)
 		bs_skip(e, 16);
 	} else if (version == 2) {
 		bs_skip(e, 36);
+	}
+	if (fmt == FOURCC('e', 'n', 'c', 'a')) {
+		fmt = parse_sinf_in(t, e);
 	}
 	switch (fmt) {
 	case FOURCC('m', 'p', '4', 'a'):
@@ -947,6 +1053,8 @@ static int parse_moov(struct mp4_demux *d, const uint8_t *p, uint32_t len)
 			parse_trak(d, &c);
 		} else if (type == FOURCC('m', 'v', 'e', 'x')) {
 			mvex = c;
+		} else if (type == FOURCC('p', 's', 's', 'h')) {
+			keep_pssh(d, &c);
 		}
 	}
 	if (!mvex.err) {
@@ -975,6 +1083,9 @@ int mp4_parse_init(struct mp4_demux *d, const uint8_t *buf, uint32_t len)
 				trk_free(&d->trk[i]);
 			}
 			d->n_trk = 0;
+			free(d->pssh);
+			d->pssh = NULL;
+			d->pssh_len = 0;
 			return parse_moov(d, c.p, c.len);
 		}
 	}
@@ -1314,6 +1425,15 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 	int ti = -1;
 	struct trk *t = NULL;
 	struct bs saved = *b;
+	/* Common Encryption's sample encryption box (or PIFF's uuid one):
+	 * each sample's IV and subsamples, read in step with the trun */
+	struct bs senc = { NULL, 0, 0, true };
+	uint32_t senc_flags = 0, senc_left = 0;
+	uint8_t senc_iv = 0;
+	static const uint8_t piff_senc[16] = {
+		0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14,
+		0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4
+	};
 
 	/* tfhd and tfdt first, wherever they are */
 	while (!b->err && bs_box(b, &type, &c)) {
@@ -1347,10 +1467,32 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 			bs_skip(&c, 3);
 			t->frag_dts = v == 1 ? bs_u64(&c) : bs_u32(&c);
 			t->frag_dts_known = true;
+		} else if (type == FOURCC('s', 'e', 'n', 'c')) {
+			senc = c;
+		} else if (type == FOURCC('u', 'u', 'i', 'd') &&
+			   c.len >= 16 && memcmp(c.p, piff_senc, 16) == 0 &&
+			   senc.err) {
+			senc = c;
+			senc.pos = 16;
 		}
 	}
 	if (t == NULL) {
 		return;
+	}
+	if (!senc.err && t->info.crypt.scheme != 0) {
+		senc_flags = bs_u32(&senc) & 0xffffff;
+		senc_iv = t->info.crypt.iv_size;
+		if (senc_flags & 1) {
+			/* PIFF's override: AlgorithmID, IV size, KID */
+			bs_skip(&senc, 3);
+			senc_iv = bs_u8(&senc);
+			bs_skip(&senc, 16);
+		}
+		senc_left = bs_u32(&senc);
+		if (senc.err || (senc_iv != 0 && senc_iv != 8 &&
+				 senc_iv != 16)) {
+			senc_left = 0;
+		}
 	}
 	*b = saved;
 	while (!b->err && bs_box(b, &type, &c)) {
@@ -1399,6 +1541,45 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 			s.pkt.key = !(sflags & 0x10000) &&
 				(t->info.kind != MK_VIDEO ||
 				 ((sflags >> 24) & 3) != 1);
+			if (t->info.crypt.scheme != 0 &&
+			    t->info.crypt.is_protected) {
+				/* encrypted: without its senc entry there
+				 * is no IV to decrypt it with, and it is
+				 * handed on as such for the error */
+				s.encrypted = true;
+				if (senc_left > 0) {
+					senc_left--;
+					s.iv_size = senc_iv;
+					if (senc_iv > 0 &&
+					    bs_need(&senc, senc_iv)) {
+						memcpy(s.iv, senc.p + senc.pos,
+						       senc_iv);
+						senc.pos += senc_iv;
+					}
+					if (senc_flags & 2) {
+						uint16_t ns = bs_u16(&senc);
+
+						if (bs_need(&senc,
+							    (uint32_t)ns * 6)) {
+							s.subs = senc.p +
+								senc.pos;
+							s.n_subs = ns;
+							senc.pos += (uint32_t)ns *
+								6;
+						}
+					}
+					if (senc.err) {
+						senc_left = 0;
+						s.iv_size = 0xff;
+					}
+				} else {
+					/* a constant IV needs no senc where
+					 * the whole sample is encrypted, as
+					 * cbcs audio is written */
+					s.iv_size = t->info.crypt.iv_size == 0 ?
+						0 : 0xff;
+				}
+			}
 			if (buf != NULL && (off < 0 ||
 			    (uint64_t)off + size > (uint64_t)len)) {
 				/* past what was given */

@@ -20,6 +20,10 @@ DIR = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
     os.path.dirname(os.path.abspath(__file__)), 'media-out')
 
 
+EME_KID = '00112233445566778899aabbccddeeff'
+EME_KEY = '000102030405060708090a0b0c0d0e0f'
+
+
 def make_media():
     os.makedirs(DIR, exist_ok=True)
     ff = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-y']
@@ -51,6 +55,17 @@ def make_media():
         subprocess.check_call(ff + [
             '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100',
             '-t', '3', '-c:a', 'libmp3lame', '-b:a', '128k', a])
+    # Clear Key fixtures: the fragmented video and audio encrypted with
+    # each Common Encryption scheme (cenc-pack.py), for the EME pages
+    pack = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        'cenc-pack.py')
+    for src, kind in (('v180.mp4', 'v'), ('a.m4a', 'a')):
+        for scheme in ('cenc', 'cbcs'):
+            f = os.path.join(DIR, 'e%s-%s.mp4' % (kind, scheme))
+            if not os.path.exists(f):
+                subprocess.check_call([sys.executable, '-I', pack,
+                                       os.path.join(DIR, src), f, scheme,
+                                       EME_KID, EME_KEY])
     a = os.path.join(DIR, 'long.mp3')
     if not os.path.exists(a):
         subprocess.check_call(ff + [
@@ -512,6 +527,194 @@ v.addEventListener('ended', function () {
 </script>"""
 
 
+EME_COMMON = MSE_COMMON + r"""<script>
+var KID = '00112233445566778899aabbccddeeff', KEY = '000102030405060708090a0b0c0d0e0f';
+function hexBytes(h) { var u = new Uint8Array(h.length / 2), i; for (i = 0; i < u.length; i++) u[i] = parseInt(h.substr(2 * i, 2), 16); return u; }
+function b64url(u) { var s = '', i; for (i = 0; i < u.length; i++) s += String.fromCharCode(u[i]); return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); }
+function jwk(kidHex, keyHex) { return new TextEncoder().encode(JSON.stringify({ keys: [{ kty: 'oct', kid: b64url(hexBytes(kidHex)), k: b64url(hexBytes(keyHex)) }], type: 'temporary' })); }
+function errName(p) { return p.then(function (v) { return 'resolved ' + v; }, function (e) { return e.name; }); }
+var VIDEO_CAPS = [{ contentType: 'video/mp4; codecs="avc1.4d401e"' }];
+var AUDIO_CAPS = [{ contentType: 'audio/mp4; codecs="mp4a.40.2"' }];
+</script>
+"""
+
+# the API's checks, written from the specification (not yet run in Chrome)
+PAGES['/eme-api'] = EME_COMMON + r"""<video id=v></video><video id=w></video>
+<script>
+var v = document.getElementById('v'), w = document.getElementById('w'), steps = [];
+t('requestMediaKeySystemAccess', typeof navigator.requestMediaKeySystemAccess, 'function');
+t('its length', navigator.requestMediaKeySystemAccess.length, 2);
+t('mediaKeys before', v.mediaKeys, null);
+t('onencrypted', v.onencrypted, null);
+t('MediaKeys is no constructor', (function () { try { new MediaKeys(); return 'made'; } catch (e) { return e.name; } })(), 'TypeError');
+var me = new MediaEncryptedEvent('encrypted');
+t('MediaEncryptedEvent defaults', me.initDataType + ',' + me.initData, ',null');
+t('MediaKeyMessageEvent needs its init', (function () { try { new MediaKeyMessageEvent('message'); return 'made'; } catch (e) { return e.name; } })(), 'TypeError');
+var mm = new MediaKeyMessageEvent('message', { messageType: 'license-request', message: new ArrayBuffer(3) });
+t('MediaKeyMessageEvent', mm.messageType + ',' + mm.message.byteLength, 'license-request,3');
+var rq = navigator.requestMediaKeySystemAccess.bind(navigator);
+Promise.all([
+  errName(rq('com.example.nothing', [{ videoCapabilities: VIDEO_CAPS }])),
+  errName(rq('org.w3.clearkey', [])),
+  errName(rq('', [{}])),
+  errName(rq('org.w3.clearkey', [{ videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.4d401e"', robustness: 'SW_SECURE_DECODE' }] }])),
+  errName(rq('org.w3.clearkey', [{ distinctiveIdentifier: 'required', videoCapabilities: VIDEO_CAPS }])),
+  errName(rq('org.w3.clearkey', [{ initDataTypes: ['nothing'], videoCapabilities: VIDEO_CAPS }])),
+  errName(rq('org.w3.clearkey', [{ videoCapabilities: [{ contentType: 'video/x-nothing' }] }])),
+  errName(rq('org.w3.clearkey', [{ sessionTypes: ['persistent-license'], videoCapabilities: VIDEO_CAPS }]))
+]).then(function (r) {
+  t('an unknown key system', r[0], 'NotSupportedError');
+  t('no configurations', r[1], 'TypeError');
+  t('an empty key system', r[2], 'TypeError');
+  t('a robustness Clear Key does not have', r[3], 'NotSupportedError');
+  t('a distinctive identifier required', r[4], 'NotSupportedError');
+  t('an init data type unknown', r[5], 'NotSupportedError');
+  t('a content type not played', r[6], 'NotSupportedError');
+  t('a persistent session', r[7], 'NotSupportedError');
+  return rq('org.w3.clearkey', [{ label: 'a', initDataTypes: ['nothing', 'cenc', 'keyids'],
+    videoCapabilities: [{ contentType: 'video/x-nothing' }, VIDEO_CAPS[0]], audioCapabilities: AUDIO_CAPS }]);
+}).then(function (access) {
+  t('keySystem', access.keySystem, 'org.w3.clearkey');
+  t('a MediaKeySystemAccess', Object.prototype.toString.call(access), '[object MediaKeySystemAccess]');
+  var c = access.getConfiguration();
+  t('the label', c.label, 'a');
+  t('the init data types granted', c.initDataTypes.join(), 'cenc,keyids');
+  t('the video capabilities granted', c.videoCapabilities.length + ' ' + c.videoCapabilities[0].contentType, '1 ' + VIDEO_CAPS[0].contentType);
+  t('the audio capabilities granted', c.audioCapabilities.length, 1);
+  t('no distinctive identifier', c.distinctiveIdentifier, 'not-allowed');
+  t('no persistent state', c.persistentState, 'not-allowed');
+  t('temporary sessions', c.sessionTypes.join(), 'temporary');
+  t('a copy each time', access.getConfiguration() !== c, true);
+  return access.createMediaKeys();
+}).then(function (mk) {
+  t('a MediaKeys', Object.prototype.toString.call(mk), '[object MediaKeys]');
+  t('createSession of an unknown type', (function () { try { mk.createSession('nothing'); return 'made'; } catch (e) { return e.name; } })(), 'TypeError');
+  t('createSession of a persistent type', (function () { try { mk.createSession('persistent-license'); return 'made'; } catch (e) { return e.name; } })(), 'NotSupportedError');
+  var s = mk.createSession(), statusEvents = 0, msg = null;
+  t('a session', s instanceof EventTarget && Object.prototype.toString.call(s), '[object MediaKeySession]');
+  t('its id before a request', s.sessionId, '');
+  t('its expiration', isNaN(s.expiration), true);
+  t('its key statuses', s.keyStatuses.size, 0);
+  s.addEventListener('keystatuseschange', function () { statusEvents++; });
+  s.onmessage = function (e) { msg = e; };
+  var ids = new TextEncoder().encode(JSON.stringify({ kids: [b64url(hexBytes(KID))] }));
+  return Promise.all([
+    errName(mk.setServerCertificate(new Uint8Array(4))),
+    errName(mk.setServerCertificate(new Uint8Array(0))),
+    errName(s.update(jwk(KID, KEY))),
+    errName(s.generateRequest('keyids', new Uint8Array(0))),
+    errName(s.generateRequest('nothing', ids)),
+    errName(s.generateRequest('cenc', new Uint8Array(40)))
+  ]).then(function (r) {
+    t('setServerCertificate', r[0], 'resolved false');
+    t('an empty certificate', r[1], 'TypeError');
+    t('update before a request', r[2], 'InvalidStateError');
+    t('empty init data', r[3], 'TypeError');
+    t('an unknown init data type', r[4], 'NotSupportedError');
+    t('cenc init data without a pssh box', r[5], 'NotSupportedError');
+    return s.generateRequest('keyids', ids);
+  }).then(function () {
+    t('a session id once requested', s.sessionId !== '', true);
+    return errName(s.generateRequest('keyids', ids));
+  }).then(function (again) {
+    t('a second request', again, 'InvalidStateError');
+    return new Promise(function (r) { setTimeout(r, 50); });
+  }).then(function () {
+    t('the message', msg && msg.type + ' ' + msg.messageType + ' ' + msg.isTrusted, 'message license-request true');
+    var req = JSON.parse(new TextDecoder().decode(msg.message));
+    t('the licence request', JSON.stringify(req), JSON.stringify({ kids: [b64url(hexBytes(KID))], type: 'temporary' }));
+    return Promise.all([errName(s.update(new TextEncoder().encode('{"keys":[]}'))),
+      errName(s.update(new Uint8Array(0)))]);
+  }).then(function (r) {
+    t('a licence of no keys', r[0], 'TypeError');
+    t('an empty licence', r[1], 'TypeError');
+    return s.update(jwk(KID, KEY));
+  }).then(function () {
+    return new Promise(function (r) { setTimeout(r, 50); });
+  }).then(function () {
+    t('keystatuseschange', statusEvents, 1);
+    t('the key usable', s.keyStatuses.get(hexBytes(KID)), 'usable');
+    t('has', s.keyStatuses.has(hexBytes(KID)) + ',' + s.keyStatuses.has(new Uint8Array(16)), 'true,false');
+    var seen = []; s.keyStatuses.forEach(function (st, kid) { seen.push(kid.byteLength + st); });
+    t('forEach', seen.join(), '16usable');
+    t('entries', Array.from(s.keyStatuses).length, 1);
+    return v.setMediaKeys(mk);
+  }).then(function () {
+    t('mediaKeys set', v.mediaKeys === mk, true);
+    return errName(w.setMediaKeys(mk));
+  }).then(function (r) {
+    t('the same MediaKeys on another element', r, 'QuotaExceededError');
+    return errName(w.setMediaKeys({}));
+  }).then(function (r) {
+    t('not a MediaKeys', r, 'TypeError');
+    return s.close();
+  }).then(function () {
+    return s.closed;
+  }).then(function (why) {
+    t('closed', why, 'closed-by-application');
+    t('no keys once closed', s.keyStatuses.size, 0);
+    return v.setMediaKeys(null);
+  }).then(function () {
+    t('mediaKeys cleared', v.mediaKeys, null);
+    console.log('media: done');
+  });
+}).catch(function (e) { console.log('media: FAIL ' + e); });
+</script>"""
+
+# an encrypted stream played: encrypted, the licence exchange,
+# waitingforkey while the key is held back, then to the end
+PAGES['/eme'] = EME_COMMON + r"""<video id=v muted></video>
+<script>
+var scheme = /s=cbcs/.test(location.search) ? 'cbcs' : 'cenc';
+var late = /late/.test(location.search), wrong = /wrong/.test(location.search);
+var v = document.getElementById('v'), ms, enc = [], waits = 0, session = null, licence = null;
+watch(v, 'v');
+v.addEventListener('waitingforkey', function () {
+  waits++;
+  if (late && licence) { var l = licence; licence = null; session.update(l); }
+});
+v.addEventListener('encrypted', function (e) {
+  enc.push(e.initDataType + ':' + e.initData.byteLength + ':' + e.isTrusted);
+  if (session) return;
+  session = v.mediaKeys.createSession();
+  session.addEventListener('message', function (m) {
+    var kids = JSON.parse(new TextDecoder().decode(m.message)).kids;
+    t('the request names the key', kids.join(), b64url(hexBytes(KID)));
+    var l = jwk(KID, wrong ? 'ffffffffffffffffffffffffffffffff' : KEY);
+    if (late) licence = l; else session.update(l);
+  });
+  session.generateRequest(e.initDataType, e.initData);
+});
+navigator.requestMediaKeySystemAccess('org.w3.clearkey', [{ initDataTypes: ['cenc'],
+  videoCapabilities: [{ contentType: 'video/mp4; codecs="avc1.4d401e"', encryptionScheme: scheme }],
+  audioCapabilities: [{ contentType: 'audio/mp4; codecs="mp4a.40.2"', encryptionScheme: scheme }] }])
+.then(function (a) { return a.createMediaKeys(); })
+.then(function (mk) { return v.setMediaKeys(mk); })
+.then(function () {
+  ms = new MediaSource();
+  v.src = URL.createObjectURL(ms);
+  ms.addEventListener('sourceopen', function () {
+    var vb = ms.addSourceBuffer('video/mp4; codecs="avc1.4d401e"');
+    var ab = ms.addSourceBuffer('audio/mp4; codecs="mp4a.40.2"');
+    Promise.all([get('/ev-' + scheme + '.mp4'), get('/ea-' + scheme + '.mp4')]).then(function (r) {
+      var vs = segments(r[0]), as = segments(r[1]);
+      return Promise.all([appendAll(vb, [vs.init].concat(vs.segs)), appendAll(ab, [as.init].concat(as.segs))]);
+    }).then(function () {
+      t('two encrypted events', enc.join(' '), 'cenc:' + enc[0].split(':')[1] + ':true cenc:' + enc[1].split(':')[1] + ':true');
+      t('buffered', rangesOf(v.buffered), '0.08-6.02');
+      ms.endOfStream();
+      v.play();
+      if (wrong) setTimeout(function () { console.log('media: wrong key played to ' + v.currentTime.toFixed(2) + ' error ' + (v.error && v.error.code)); console.log('media: done'); }, 4000);
+    }).catch(function (e) { console.log('media: FAIL ' + e); });
+  });
+}).catch(function (e) { console.log('media: FAIL ' + e); });
+v.addEventListener('ended', function () {
+  near('ended at', v.currentTime, 6.08, 0.15);
+  t('waitingforkey', late ? waits >= 1 : waits === 0, true);
+  console.log('media: done');
+});
+</script>"""
+
 LONG_REQUESTS = 0
 
 
@@ -568,6 +771,8 @@ class H(BaseHTTPRequestHandler):
             self.send_file(os.path.join(DIR, 'v.mp4'), 'video/mp4',
                            not p.startswith('/norange/'))
         elif p in ('/v180.mp4', '/v360.mp4', '/a.m4a'):
+            self.send_file(os.path.join(DIR, p[1:]), 'video/mp4', True)
+        elif re.match(r'^/e[va]-(cenc|cbcs)\.mp4$', p):
             self.send_file(os.path.join(DIR, p[1:]), 'video/mp4', True)
         elif p == '/a.mp3':
             self.send_file(os.path.join(DIR, 'a.mp3'), 'audio/mpeg', True)

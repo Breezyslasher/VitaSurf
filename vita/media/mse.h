@@ -138,4 +138,26 @@ double mse_ahead(struct mse_source *s, int64_t now_us);
 /** Whether the source has ended. */
 bool mse_ended(struct mse_source *s);
 
+/* --- Encrypted Media Extensions ----------------------------------------- */
+
+/**
+ * A content key for a key ID: frames waiting for it are decrypted, and
+ * those appended later decrypt as they come.
+ */
+void mse_add_key(struct mse_source *s, const uint8_t kid[16],
+		 const uint8_t key[16]);
+
+/**
+ * The next init data an initialization segment's pssh boxes gave, for
+ * the element's encrypted event; the caller frees *data.
+ */
+bool mse_take_init_data(struct mse_source *s, uint8_t **data, uint32_t *len);
+
+/** Whether the player waits at a frame whose key has not come. */
+bool mse_waiting_for_key(struct mse_source *s);
+
+/** The frames decrypted since last asked and the time it took. */
+void mse_decrypt_stats(struct mse_source *s, unsigned int *frames,
+		       unsigned int *us);
+
 #endif

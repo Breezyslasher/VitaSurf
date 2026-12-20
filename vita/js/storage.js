@@ -20,8 +20,9 @@
 var W = window;
 var load = NV.__vitaStoreLoad, save = NV.__vitaStoreSave;
 /* the events this file fires are the browser's, so trusted (VitaSurf) */
+/* left on NV for the units that run later (webaudio.js, eme.js), whose
+   events are the browser's too: NV is out of a page's reach */
 var uaEvent = NV.__vitaUaEvent || function(e){ return e; };
-try { delete NV.__vitaUaEvent; } catch (e) {}
 
 /* ------------------------------------------------------- the backing store */
 

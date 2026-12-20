@@ -20780,6 +20780,7 @@ struct js_media {
 	uint64_t told_at_ms;	/* when how it plays was last logged */
 	/* appends to its Media Source since then, and how they went */
 	unsigned appends, append_kb, append_failed, append_full;
+	bool key_waiting;	/* its player waits at a frame with no key */
 	/* taken off the list while the tick was walking it, and freed
 	 * once the walk is over (VitaSurf) */
 	bool gone;
@@ -21300,6 +21301,7 @@ static void media_deliver(struct js_media *m, uint32_t bits)
 #define MEDIA_EV_READY (1 << 17)
 #define MEDIA_EV_PROGRESS (1 << 18)
 #define MEDIA_EV_SUSPEND (1 << 19)
+#define MEDIA_EV_KEY_WAIT (1 << 20)	/* waitingforkey */
 
 static bool media_step(struct js_media *m, uint64_t now)
 {
@@ -21386,6 +21388,15 @@ static bool media_step(struct js_media *m, uint64_t now)
 			 m->thread != NULL ? m->thread->net_failed : 0);
 		m->appends = m->append_kb = 0;
 		m->append_failed = m->append_full = 0;
+		if (m->mse != NULL) {
+			unsigned int nf, us;
+
+			mse_decrypt_stats(m->mse, &nf, &us);
+			if (nf > 0) {
+				vita_log("drm: decrypted %u frames in %u ms",
+					 nf, us / 1000);
+			}
+		}
 		if (m->thread != NULL) {
 			m->thread->net_done = m->thread->net_small = 0;
 			m->thread->net_failed = 0;
@@ -21455,6 +21466,17 @@ static bool media_step(struct js_media *m, uint64_t now)
 	    media_fetch_complete(m->fetch)) {
 		m->loaded_all = true;
 		bits |= MEDIA_EV_SUSPEND;
+	}
+	if (m->mse != NULL) {
+		/* the player reached a frame whose key has not come: the
+		 * element hears waitingforkey once each time */
+		bool w = mse_waiting_for_key(m->mse);
+
+		if (w && !m->key_waiting) {
+			bits |= MEDIA_EV_KEY_WAIT;
+			vita_log("media: playback waits for a content key");
+		}
+		m->key_waiting = w;
 	}
 	if (bits != 0) {
 		media_deliver(m, bits);
@@ -22918,9 +22940,50 @@ static JSValue win_vita_mse_get(JSContext *ctx, JSValueConst this_val,
 		}
 		return JS_NewFloat64(ctx, d == INT64_MAX ? INFINITY : d / 1e6);
 	}
+	case 6: {
+		/* init data an initialization segment's pssh boxes gave,
+		 * for the element's encrypted event, or null */
+		uint8_t *data;
+		uint32_t len;
+		JSValue ab;
+
+		if (!mse_take_init_data(m->mse, &data, &len)) {
+			return JS_NULL;
+		}
+		ab = JS_NewArrayBufferCopy(ctx, data, len);
+		free(data);
+		return ab;
+	}
+	case 7:
+		return JS_NewBool(ctx, mse_waiting_for_key(m->mse));
 	default:
 		return JS_UNDEFINED;
 	}
+}
+
+/* __vitaMseKey(id, kid, key): a usable content key a MediaKeys has, for
+ * the source attached to the element (Encrypted Media Extensions); the
+ * key goes no further than the source's table */
+static JSValue win_vita_mse_key(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	uint8_t *kid, *key;
+	size_t kl = 0, ky = 0;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 3) {
+		return JS_FALSE;
+	}
+	kid = JS_GetArrayBuffer(ctx, &kl, argv[1]);
+	key = JS_GetArrayBuffer(ctx, &ky, argv[2]);
+	if (kid == NULL || key == NULL || kl != 16 || ky != 16) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_FALSE;
+	}
+	mse_add_key(m->mse, kid, key);
+	media_schedule(0);
+	return JS_TRUE;
 }
 
 /* __vitaMediaOpenBytes(el, arrayBuffer, isVideo) -> id: a Blob's bytes,
@@ -24653,6 +24716,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_wasm_js, sizeof(prelude_wasm_js) - 1, NULL, 0 },
 	{ "webaudio", BC_OWN_URL("webaudio"), "<prelude-webaudio>",
 	  prelude_webaudio_js, sizeof(prelude_webaudio_js) - 1, NULL, 0 },
+	{ "eme", BC_OWN_URL("eme"), "<prelude-eme>",
+	  prelude_eme_js, sizeof(prelude_eme_js) - 1, NULL, 0 },
 };
 
 /*
@@ -25228,6 +25293,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaMseOp",
 			  JS_NewCFunction(ctx, win_vita_mse_op,
 					  "__vitaMseOp", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaMseKey",
+			  JS_NewCFunction(ctx, win_vita_mse_key,
+					  "__vitaMseKey", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaMseGet",
 			  JS_NewCFunction(ctx, win_vita_mse_get,
 					  "__vitaMseGet", 3));

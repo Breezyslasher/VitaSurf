@@ -25,6 +25,7 @@
 
 #include "mse.h"
 #include "mp4.h"
+#include "cenc.h"
 #include "media_sys.h"
 
 #define FOURCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | \
@@ -35,11 +36,22 @@
 #define MSE_CFGS_MAX 32		/* initialization segments a track keeps */
 #define MSE_INPUT_MAX (64u * 1024 * 1024)
 #define MSE_RANGES_MAX 64
+#define MSE_KEYS_MAX 64		/* content keys a source holds */
+#define MSE_INITS_MAX 4		/* init data not yet taken by the page */
 /* gaps between frames up to this are no gap in buffered, as Chrome
  * allows for timestamps that do not quite meet */
 #define MSE_FUDGE_US 100000
 /* what eviction keeps behind the current time */
 #define MSE_KEEP_BEHIND_US 10000000
+
+/* a frame still encrypted, for want of its key: its IV and subsamples,
+ * the rest from its configuration's tenc */
+struct mse_locked {
+	uint8_t iv[16];
+	uint8_t iv_size;
+	uint16_t n_subs;
+	uint8_t subs[];
+};
 
 struct mse_frame {
 	int64_t pts, dts;
@@ -48,6 +60,7 @@ struct mse_frame {
 	uint8_t *data;
 	uint16_t cfg;
 	bool key;
+	struct mse_locked *locked;	/* NULL once in the clear */
 };
 
 struct mse_cfg {
@@ -102,6 +115,15 @@ struct mse_source {
 	bool ended;
 	struct mse_track *video;	/* the tracks played */
 	struct mse_track *audio;
+	/* Encrypted Media Extensions: the content keys its MediaKeys have
+	 * given it, the init data its pssh boxes give the page, and
+	 * whether the player waits at a frame whose key is not here */
+	struct { uint8_t kid[16], key[16]; } keys[MSE_KEYS_MAX];
+	int n_keys;
+	struct { uint8_t *data; uint32_t len; } inits[MSE_INITS_MAX];
+	int n_inits;
+	bool key_wait;
+	unsigned int decrypted, decrypt_us;	/* for the log */
 };
 
 /* --- the source --------------------------------------------------------- */
@@ -132,6 +154,7 @@ static void track_free(struct mse_track *t)
 
 	for (i = 0; i < t->n; i++) {
 		free(t->f[i].data);
+		free(t->f[i].locked);
 	}
 	free(t->f);
 	for (k = 0; k < t->n_cfgs; k++) {
@@ -170,6 +193,11 @@ void mse_source_unref(struct mse_source *s)
 			buffer_destroy(s->bufs[i]);
 		}
 	}
+	for (i = 0; i < s->n_inits; i++) {
+		free(s->inits[i].data);
+	}
+	/* the keys go with it */
+	memset(s->keys, 0, sizeof(s->keys));
 	media_mutex_destroy(&s->lock);
 	free(s);
 }
@@ -384,6 +412,23 @@ static bool init_received(struct mse_buffer *b, const uint8_t *box,
 	}
 	b->first_init = true;
 	choose_tracks_locked(s);
+	/* its pssh boxes are init data for the page's encrypted event,
+	 * as the ISO BMFF byte stream format has it */
+	{
+		uint32_t plen;
+		const uint8_t *pssh = mp4_pssh(d, &plen);
+
+		if (pssh != NULL && s->n_inits < MSE_INITS_MAX) {
+			uint8_t *copy = malloc(plen);
+
+			if (copy != NULL) {
+				memcpy(copy, pssh, plen);
+				s->inits[s->n_inits].data = copy;
+				s->inits[s->n_inits].len = plen;
+				s->n_inits++;
+			}
+		}
+	}
 	media_unlock(&s->lock);
 	mp4_close(b->init);
 	b->init = d;
@@ -403,6 +448,7 @@ static void drop_frames(struct mse_track *t, uint32_t i, uint32_t j)
 	for (k = i; k < j; k++) {
 		t->bytes -= t->f[k].size;
 		free(t->f[k].data);
+		free(t->f[k].locked);
 	}
 	memmove(t->f + i, t->f + j, (t->n - j) * sizeof(*t->f));
 	t->n -= j - i;
@@ -432,9 +478,43 @@ static void remove_range(struct mse_track *t, int64_t start, int64_t end)
 
 /* --- 3.5.8 the coded frame processing algorithm ------------------------- */
 
+/* the key for a key ID, under the source's lock */
+static const uint8_t *find_key(struct mse_source *s, const uint8_t kid[16])
+{
+	int i;
+
+	for (i = 0; i < s->n_keys; i++) {
+		if (memcmp(s->keys[i].kid, kid, 16) == 0) {
+			return s->keys[i].key;
+		}
+	}
+	return NULL;
+}
+
+/* decrypt a frame in place with its configuration's scheme */
+static bool unlock_frame(struct mse_source *s, const struct media_crypt *c,
+			 const uint8_t *key, uint8_t *data, uint32_t size,
+			 const uint8_t *iv, unsigned int iv_size,
+			 const uint8_t *subs, unsigned int n_subs)
+{
+	uint64_t t0 = media_now_us();
+	bool ok;
+
+	if (iv_size == 0) {
+		iv = c->const_iv;
+		iv_size = c->const_iv_size;
+	}
+	ok = cenc_decrypt(c->scheme, key, iv, iv_size, c->crypt, c->skip,
+			  data, size, subs, n_subs);
+	s->decrypted++;
+	s->decrypt_us += (unsigned int)(media_now_us() - t0);
+	return ok;
+}
+
 static bool add_frame(struct mse_buffer *b, struct mse_track *t,
 		      int64_t pts, int64_t dts, int64_t dur, bool key,
-		      const uint8_t *data, uint32_t size)
+		      const uint8_t *data, uint32_t size,
+		      const struct mp4_frag_sample *cs)
 {
 	struct mse_source *s = b->src;
 	int64_t end;
@@ -544,6 +624,48 @@ static bool add_frame(struct mse_buffer *b, struct mse_track *t,
 		return false;
 	}
 	memcpy(f->data, data, size);
+	f->locked = NULL;
+	if (cs != NULL && cs->encrypted) {
+		/* 3.5.8's frame, encrypted: decrypted now if its key is
+		 * here, else kept with what decrypts it until it comes */
+		const struct media_crypt *c = &t->cfgs[t->cur_cfg].info.crypt;
+		const uint8_t *k = find_key(s, c->kid);
+		const char *bad = NULL;
+
+		if (!cenc_scheme_supported(c->scheme)) {
+			bad = "a sample encrypted with a scheme this browser "
+				"does not decrypt";
+		} else if (cs->iv_size == 0xff) {
+			bad = "an encrypted sample with no IV for it";
+		} else if (k != NULL) {
+			if (!unlock_frame(s, c, k, f->data, size, cs->iv,
+					  cs->iv_size, cs->subs, cs->n_subs)) {
+				bad = "an encrypted sample whose subsamples "
+					"do not fit it";
+			}
+		} else {
+			f->locked = malloc(sizeof(*f->locked) +
+					   (size_t)cs->n_subs * 6);
+			if (f->locked == NULL) {
+				bad = "no memory for an encrypted sample";
+			} else {
+				memcpy(f->locked->iv, cs->iv, 16);
+				f->locked->iv_size = cs->iv_size;
+				f->locked->n_subs = cs->n_subs;
+				if (cs->n_subs > 0) {
+					memcpy(f->locked->subs, cs->subs,
+					       (size_t)cs->n_subs * 6);
+				}
+			}
+		}
+		if (bad != NULL) {
+			free(f->data);
+			memmove(f, f + 1, (t->n - at) * sizeof(*f));
+			media_unlock(&s->lock);
+			snprintf(b->why, sizeof(b->why), "%s", bad);
+			return false;
+		}
+	}
 	f->size = size;
 	f->pts = pts;
 	f->dts = dts;
@@ -654,7 +776,7 @@ static void on_sample(void *ctx, const struct mp4_frag_sample *smp)
 			if (!add_frame(b, &b->tracks[k], smp->pkt.pts_us,
 				       smp->pkt.dts_us, smp->pkt.dur_us,
 				       smp->pkt.key, m->buf + smp->pkt.offset,
-				       smp->pkt.size)) {
+				       smp->pkt.size, smp)) {
 				m->ok = false;
 			}
 			return;
@@ -752,7 +874,10 @@ static enum mse_result parse_loop(struct mse_buffer *b)
 				return MSE_DECODE_ERROR;
 			}
 			if (!m.ok) {
-				return MSE_QUOTA;
+				/* a frame that could not be decrypted said
+				 * why; any other was a want of room */
+				return b->why[0] ? MSE_DECODE_ERROR :
+					MSE_QUOTA;
 			}
 			at = type2 == FOURCC('m', 'd', 'a', 't') ?
 				next + (uint32_t)size2 : next;
@@ -1243,6 +1368,7 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 	struct mse_track *t;
 	struct mse_frame *f;
 	uint32_t i;
+	bool begun = false;
 
 	media_lock(&s->lock);
 	t = kind == MK_VIDEO ? s->video : s->audio;
@@ -1269,8 +1395,7 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 			media_unlock(&s->lock);
 			return ret;
 		}
-		cur->seeking = false;
-		cur->started = true;
+		begun = true;
 	} else {
 		i = after_dts(t, cur->last_dts);
 	}
@@ -1281,6 +1406,21 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 		return ended ? MR_END : MR_WAIT;
 	}
 	f = &t->f[i];
+	if (f->locked != NULL) {
+		/* its key has not come: the player waits, and the
+		 * element says so (waitingforkey) */
+		s->key_wait = true;
+		media_unlock(&s->lock);
+		return MR_WAIT;
+	}
+	s->key_wait = false;
+	if (begun) {
+		/* only now, so a start or seek that met a locked frame is
+		 * looked for again rather than read on from where it never
+		 * was */
+		cur->seeking = false;
+		cur->started = true;
+	}
 	if (f->size + 16 > *cap) {
 		uint8_t *n = realloc(*buf, f->size + 16);
 
@@ -1332,4 +1472,103 @@ double mse_ahead(struct mse_source *s, int64_t now_us)
 	}
 	return ended && (n == 0 || now_us >= r[2 * n - 1] - MSE_FUDGE_US) ?
 		1e9 : 0;
+}
+
+/* --- Encrypted Media Extensions ----------------------------------------- */
+
+void mse_add_key(struct mse_source *s, const uint8_t kid[16],
+		 const uint8_t key[16])
+{
+	int i, k;
+	uint32_t j;
+
+	media_lock(&s->lock);
+	for (i = 0; i < s->n_keys; i++) {
+		if (memcmp(s->keys[i].kid, kid, 16) == 0) {
+			break;
+		}
+	}
+	if (i == s->n_keys) {
+		if (s->n_keys >= MSE_KEYS_MAX) {
+			media_unlock(&s->lock);
+			return;
+		}
+		s->n_keys++;
+	}
+	memcpy(s->keys[i].kid, kid, 16);
+	memcpy(s->keys[i].key, key, 16);
+	/* the frames that waited for it */
+	for (i = 0; i < MSE_BUFFERS_MAX; i++) {
+		struct mse_buffer *b = s->bufs[i];
+
+		if (b == NULL) {
+			continue;
+		}
+		for (k = 0; k < b->n_tracks; k++) {
+			struct mse_track *t = &b->tracks[k];
+
+			for (j = 0; j < t->n; j++) {
+				struct mse_frame *f = &t->f[j];
+				const struct media_crypt *c;
+
+				if (f->locked == NULL) {
+					continue;
+				}
+				c = &t->cfgs[f->cfg].info.crypt;
+				if (memcmp(c->kid, kid, 16) != 0) {
+					continue;
+				}
+				/* one that will not decrypt is left
+				 * locked, and the player waits at it */
+				if (unlock_frame(s, c, key, f->data, f->size,
+						 f->locked->iv,
+						 f->locked->iv_size,
+						 f->locked->subs,
+						 f->locked->n_subs)) {
+					free(f->locked);
+					f->locked = NULL;
+				}
+			}
+		}
+	}
+	s->key_wait = false;
+	media_unlock(&s->lock);
+}
+
+bool mse_take_init_data(struct mse_source *s, uint8_t **data, uint32_t *len)
+{
+	bool got = false;
+
+	media_lock(&s->lock);
+	if (s->n_inits > 0) {
+		*data = s->inits[0].data;
+		*len = s->inits[0].len;
+		memmove(s->inits, s->inits + 1,
+			(size_t)(s->n_inits - 1) * sizeof(s->inits[0]));
+		s->n_inits--;
+		got = true;
+	}
+	media_unlock(&s->lock);
+	return got;
+}
+
+bool mse_waiting_for_key(struct mse_source *s)
+{
+	bool w;
+
+	media_lock(&s->lock);
+	w = s->key_wait;
+	media_unlock(&s->lock);
+	return w;
+}
+
+void mse_decrypt_stats(struct mse_source *s, unsigned int *frames,
+		       unsigned int *us)
+{
+	media_lock(&s->lock);
+	*frames = s->decrypted;
+	*us = s->decrypt_us;
+	s->decrypted = 0;
+	s->decrypt_us = 0;
+	media_unlock(&s->lock);
 }

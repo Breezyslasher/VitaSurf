@@ -76,6 +76,21 @@ struct media_packet {
 	bool key;		/**< a random access point */
 };
 
+/**
+ * A track's protection, as ISO/IEC 23001-7 (Common Encryption) writes it
+ * in its sample entry's sinf: the scheme and the defaults of its tenc.
+ * A scheme of 0 is a track in the clear.
+ */
+struct media_crypt {
+	uint32_t scheme;		/**< 'cenc', 'cbcs', 'cens', 'cbc1' */
+	bool is_protected;		/**< tenc's default_isProtected */
+	uint8_t kid[16];		/**< tenc's default_KID */
+	uint8_t iv_size;		/**< a sample's own IV: 0, 8 or 16 */
+	uint8_t const_iv[16];		/**< with iv_size 0 */
+	uint8_t const_iv_size;
+	uint8_t crypt, skip;		/**< the pattern, in 16-byte blocks */
+};
+
 /** What a track holds. */
 enum media_kind {
 	MK_OTHER = 0,
@@ -99,6 +114,7 @@ struct media_track_info {
 	const uint8_t *config;		/**< avcC, or AudioSpecificConfig */
 	uint32_t config_len;
 	int64_t duration_us;		/**< -1 not known */
+	struct media_crypt crypt;	/**< scheme 0 in the clear */
 };
 
 /** The name a codecs string gives a codec, as RFC 6381 writes it. */

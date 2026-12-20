@@ -183,10 +183,13 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
         vita/js/natives-close.js)
+    # Encrypted Media Extensions with Clear Key (vita/media/cenc.c decrypts)
+    set(PRELUDE_EME_PARTS vita/js/natives-open.js vita/js/eme.js
+        vita/js/natives-close.js)
     # the AudioWorkletGlobalScope's own script, run in its own runtime
     set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
-        PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_WORKLET)
+        PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})
@@ -234,7 +237,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/media/audio_demux.c vita/media/demux.c vita/media/h264.c
         vita/media/codec.c vita/media/codec_vita.c vita/media/audio_out.c
         vita/media/bytestore.c vita/media/player.c vita/media/media_fetch.c
-        vita/media/mse.c vita/media/webaudio.c)
+        vita/media/mse.c vita/media/cenc.c vita/media/webaudio.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE
