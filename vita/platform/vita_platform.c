@@ -627,9 +627,87 @@ static int vita_flag_present(const char *name)
 }
 
 
+/*
+ * The flag files, read once and kept (VitaSurf). Each had been looked for
+ * where it was used, some at every call (a stat of the memory card each
+ * time), and the only way to change one was to make or delete the file
+ * from a PC; the Start menu's Settings now does it.
+ */
+static const char *const flag_paths[VITA_FLAG_COUNT] = {
+	VITASURF_VERBOSE_FLAG,
+	VITASURF_LAYOUT_FLAG,
+	VITASURF_NO_DECODE_THREAD_FLAG,
+	VITASURF_NO_PUMP_FLAG,
+	VITASURF_NO_NET_THREAD_FLAG,
+	VITASURF_NO_GPU_VIDEO_FLAG,
+	VITASURF_NO_RCVBUF_FLAG,
+	VITASURF_NETLOG_FLAG,
+	VITASURF_NOCACHE_FLAG,
+};
+static signed char flag_start[VITA_FLAG_COUNT];
+static signed char flag_now[VITA_FLAG_COUNT];
+static bool flags_read;
+
+static void flags_read_all(void)
+{
+	unsigned int i;
+
+	if (flags_read)
+		return;
+	flags_read = true;
+	for (i = 0; i < VITA_FLAG_COUNT; i++) {
+		flag_start[i] = vita_flag_present(flag_paths[i]) ? 1 : 0;
+		flag_now[i] = flag_start[i];
+	}
+}
+
+/* exported interface documented in vita_platform.h */
+bool vita_flag_saved(enum vita_flag flag)
+{
+	if ((unsigned int)flag >= VITA_FLAG_COUNT)
+		return false;
+	flags_read_all();
+	return flag_now[flag] != 0;
+}
+
+/* exported interface documented in vita_platform.h */
+bool vita_flag_at_start(enum vita_flag flag)
+{
+	if ((unsigned int)flag >= VITA_FLAG_COUNT)
+		return false;
+	flags_read_all();
+	return flag_start[flag] != 0;
+}
+
+/* exported interface documented in vita_platform.h */
+void vita_flag_save(enum vita_flag flag, bool on)
+{
+	const char *path;
+	char with_txt[256];
+
+	if ((unsigned int)flag >= VITA_FLAG_COUNT)
+		return;
+	flags_read_all();
+	path = flag_paths[flag];
+	snprintf(with_txt, sizeof(with_txt), "%s.txt", path);
+	if (on) {
+		FILE *f = fopen(path, "wb");
+
+		if (f != NULL)
+			fclose(f);
+		else
+			vita_log("settings: could not make %s", path);
+	} else {
+		remove(path);
+		remove(with_txt);
+	}
+	flag_now[flag] = on ? 1 : 0;
+	vita_log("settings: %s %s", path, on ? "made" : "removed");
+}
+
 int vita_verbose_requested(void)
 {
-	return vita_flag_present(VITASURF_VERBOSE_FLAG);
+	return vita_flag_at_start(VITA_FLAG_VERBOSE);
 }
 
 
@@ -641,8 +719,6 @@ int vita_verbose_requested(void)
  * what makes the choice survive a restart, so a raw load and a cached
  * one can be timed against each other without reinstalling.
  */
-static int cache_off = -1;
-
 /*
  * The system language, as the languages a browser on this device says
  * it reads: Accept-Language and navigator.languages, and so the default
@@ -701,25 +777,12 @@ static void set_system_language(int lang)
 
 bool vitasurf_cache_disabled(void)
 {
-	if (cache_off < 0) {
-		cache_off = vita_flag_present(VITASURF_NOCACHE_FLAG) ? 1 : 0;
-	}
-	return cache_off != 0;
+	return vita_flag_saved(VITA_FLAG_NOCACHE);
 }
 
 void vitasurf_set_cache_disabled(bool off)
 {
-	cache_off = off ? 1 : 0;
-	if (off) {
-		FILE *f = fopen(VITASURF_NOCACHE_FLAG, "wb");
-
-		if (f != NULL) {
-			fclose(f);
-		}
-	} else {
-		remove(VITASURF_NOCACHE_FLAG);
-		remove(VITASURF_NOCACHE_FLAG ".txt");
-	}
+	vita_flag_save(VITA_FLAG_NOCACHE, off);
 	vita_log("cache: %s", off ? "off, every fetch goes to the network"
 				  : "on");
 }
@@ -727,13 +790,13 @@ void vitasurf_set_cache_disabled(bool off)
 
 int vita_layout_dump_requested(void)
 {
-	return vita_flag_present(VITASURF_LAYOUT_FLAG);
+	return vita_flag_saved(VITA_FLAG_DUMP_LAYOUT);
 }
 
 /* exported interface documented in vita_platform.h */
 bool vita_decode_thread_wanted(void)
 {
-	return !vita_flag_present(VITASURF_NO_DECODE_THREAD_FLAG);
+	return !vita_flag_at_start(VITA_FLAG_NO_DECODE_THREAD);
 }
 
 /* exported interface documented in vita_platform.h */
@@ -742,7 +805,7 @@ bool vita_gpu_video_wanted(void)
 	static int wanted = -1;
 
 	if (wanted < 0) {
-		wanted = vita_flag_present(VITASURF_NO_GPU_VIDEO_FLAG) ? 0 : 1;
+		wanted = vita_flag_at_start(VITA_FLAG_NO_GPU_VIDEO) ? 0 : 1;
 		vita_log("media: video is drawn by the %s",
 			 wanted ? "GPU over the page" :
 			 "CPU into the page (nogpuvideo)");
@@ -753,15 +816,7 @@ bool vita_gpu_video_wanted(void)
 /* exported interface documented in vita_platform.h */
 bool vita_netlog_wanted(void)
 {
-	static int wanted = -1;
-
-	if (wanted < 0) {
-		wanted = vita_flag_present(VITASURF_NETLOG_FLAG) ? 1 : 0;
-		if (wanted)
-			vita_log("network: every request is logged as it ends "
-				 "(netlog)");
-	}
-	return wanted != 0;
+	return vita_flag_saved(VITA_FLAG_NETLOG);
 }
 
 /* exported interface documented in vita_platform.h */
@@ -770,7 +825,7 @@ bool vita_net_thread_wanted(void)
 	static int wanted = -1;
 
 	if (wanted < 0) {
-		wanted = vita_flag_present(VITASURF_NO_NET_THREAD_FLAG) ? 0 : 1;
+		wanted = vita_flag_at_start(VITA_FLAG_NO_NET_THREAD) ? 0 : 1;
 		if (!wanted)
 			vita_log("network: curl stays on the main thread "
 				 "(nonetthread)");
@@ -781,10 +836,11 @@ bool vita_net_thread_wanted(void)
 /* exported interface documented in vita_platform.h */
 bool vita_curl_pump_wanted(void)
 {
-	static int wanted = -1;
+	static int logged = -1;
+	int wanted = vita_flag_saved(VITA_FLAG_NO_PUMP) ? 0 : 1;
 
-	if (wanted < 0) {
-		wanted = vita_flag_present(VITASURF_NO_PUMP_FLAG) ? 0 : 1;
+	if (logged != wanted) {
+		logged = wanted;
 		vita_log("network: transfers %s kept moving while a script "
 			 "runs", wanted ? "are" : "are not (nopump)");
 	}
@@ -807,13 +863,11 @@ bool vita_curl_pump_wanted(void)
 /* exported interface documented in vita_platform.h */
 void vita_socket_tune(int fd)
 {
-	static int wanted = -1;
 	static bool logged;
 	int had = -1, got = -1, want = VITA_SOCKET_RCVBUF;
+	int wanted = vita_flag_saved(VITA_FLAG_NO_RCVBUF) ? 0 : 1;
 	socklen_t len;
 
-	if (wanted < 0)
-		wanted = vita_flag_present(VITASURF_NO_RCVBUF_FLAG) ? 0 : 1;
 	len = sizeof(had);
 	if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &had, &len) != 0)
 		had = -1;
@@ -1316,6 +1370,9 @@ int vita_platform_init(void)
 	log_data_dir();
 	vita_log("verbose flag file %s: %s", VITASURF_VERBOSE_FLAG,
 		 vita_verbose_requested() ? "present" : "absent");
+	if (vita_netlog_wanted())
+		vita_log("network: every request is logged as it ends "
+			 "(netlog)");
 	vita_log("layout dump flag file %s: %s (the Start menu dumps "
 		 "a page's layout without it)", VITASURF_LAYOUT_FLAG,
 		 vita_layout_dump_requested() ? "present" : "absent");
@@ -1325,7 +1382,7 @@ int vita_platform_init(void)
 	 * only way to tell was to notice that scripts came back from the
 	 * card. The state is on every log from here.
 	 */
-	vita_log("cache: %s (Start menu, Cache row)",
+	vita_log("cache: %s (Start menu, Settings, Network)",
 		 vitasurf_cache_disabled() ?
 		 "off, every fetch goes to the network and no page's "
 		 "script is compiled from the card (the browser's own "

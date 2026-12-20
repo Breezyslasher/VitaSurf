@@ -300,6 +300,35 @@ bool vita_curl_pump_wanted(void);
 bool vita_net_thread_wanted(void);
 
 /**
+ * The switches kept as flag files in the data directory (VitaSurf), which
+ * the Start menu's Settings turns on and off. Each is read once, at its
+ * first use, which for those that take effect at a restart is startup:
+ * what this run uses is vita_flag_at_start(), what is saved for the next
+ * vita_flag_saved(). The rest follow vita_flag_saved() at once.
+ */
+enum vita_flag {
+	VITA_FLAG_VERBOSE,		/**< verbose: a detailed log */
+	VITA_FLAG_DUMP_LAYOUT,		/**< dumplayout: each page's boxes */
+	VITA_FLAG_NO_DECODE_THREAD,	/**< nodecodethread */
+	VITA_FLAG_NO_PUMP,		/**< nopump */
+	VITA_FLAG_NO_NET_THREAD,	/**< nonetthread */
+	VITA_FLAG_NO_GPU_VIDEO,		/**< nogpuvideo */
+	VITA_FLAG_NO_RCVBUF,		/**< norcvbuf */
+	VITA_FLAG_NETLOG,		/**< netlog: every request logged */
+	VITA_FLAG_NOCACHE,		/**< nocache: the caches off */
+	VITA_FLAG_COUNT
+};
+
+/** Whether a flag file is there now (as last saved). */
+bool vita_flag_saved(enum vita_flag flag);
+
+/** Whether a flag file was there when this run first looked. */
+bool vita_flag_at_start(enum vita_flag flag);
+
+/** Make or remove a flag file, and log it. */
+void vita_flag_save(enum vita_flag flag, bool on);
+
+/**
  * Whether every request is logged as it ends (VitaSurf; see
  * fetch_curl_netlog): only when the netlog flag file is there, read once,
  * as a browser's network panel or net-export is opened by the user.
