@@ -1242,6 +1242,28 @@ static int32_t cpuinfo_read(int fd, void *buf, uint32_t n)
 	return (int32_t)n;
 }
 
+/* the same at a place of the caller's, the descriptor's own left alone */
+static int32_t cpuinfo_pread(int fd, void *buf, uint32_t n, int64_t off)
+{
+	int i = cpuinfo_slot(fd);
+	uint32_t len = sizeof(cpuinfo_text) - 1;
+	bool open;
+
+	pthread_mutex_lock(&cpuinfo_lock);
+	open = i >= 0 && cpuinfo_fds[i].open;
+	pthread_mutex_unlock(&cpuinfo_lock);
+	if (!open || off < 0) {
+		set_errno(open ? G_EINVAL : G_EBADF);
+		return -1;
+	}
+	if (off >= (int64_t)len)
+		return 0;
+	if (n > len - (uint32_t)off)
+		n = len - (uint32_t)off;
+	memcpy(buf, cpuinfo_text + (uint32_t)off, n);
+	return (int32_t)n;
+}
+
 static int g_open(const char *path, int32_t flags, ...)
 {
 	if (strcmp(path, "/dev/urandom") == 0 || strcmp(path, "/dev/random") == 0)
@@ -1291,6 +1313,18 @@ static int g_close(int fd)
 
 static int g_access(const char *path, int32_t mode)
 {
+	int32_t may = -1;	/* 4 to read, 2 to write, 1 to run */
+
+	if (strcmp(path, "/dev/urandom") == 0 || strcmp(path, "/dev/random") == 0)
+		may = 6;
+	else if (strcmp(path, "/proc/cpuinfo") == 0)
+		may = 4;
+	if (may >= 0) {
+		if ((mode & ~7) == 0 && (mode & ~may) == 0)
+			return 0;
+		set_errno((mode & ~7) != 0 ? G_EINVAL : G_EACCES);
+		return -1;
+	}
 	refused("access %s (mode %d)", path, (int)mode);
 	set_errno(G_ENOENT);
 	return -1;
@@ -1340,12 +1374,16 @@ static int g_fstat(int fd, void *st)
 static int g_xstat(int ver, const char *path, void *st) { (void)ver; return g_stat(path, st); }
 static int g_fxstat(int ver, int fd, void *st) { (void)ver; return g_fstat(fd, st); }
 
-/* stdio: stdout and stderr go to the log; no file is opened */
+/* stdio: stdout and stderr go to the log; the random device and
+ * /proc/cpuinfo are the files that open */
 struct gfile { const char *what; char line[160]; size_t at; };
 static struct gfile file_stdin = { "stdin", { 0 }, 0 };
 static struct gfile file_stdout = { "stdout", { 0 }, 0 };
 static struct gfile file_stderr = { "stderr", { 0 }, 0 };
 static struct gfile file_random = { "/dev/urandom", { 0 }, 0 };
+/* /proc/cpuinfo's streams, one for each descriptor it can have */
+static struct gfile file_cpuinfo[CPUINFO_OPENS];
+static struct { int back; bool eof; } cpuinfo_stream[CPUINFO_OPENS];
 static struct gfile *g_stdin = &file_stdin;
 static struct gfile *g_stdout = &file_stdout;
 static struct gfile *g_stderr = &file_stderr;
@@ -1445,8 +1483,52 @@ static uint32_t g_fwrite(const void *p, uint32_t size, uint32_t n, struct gfile 
 	return n;
 }
 
+/* a stream's place among /proc/cpuinfo's, or -1 for any other stream */
+static int cpuinfo_stream_of(const struct gfile *f)
+{
+	int i;
+
+	for (i = 0; i < CPUINFO_OPENS; i++)
+		if (f == &file_cpuinfo[i])
+			return i;
+	return -1;
+}
+
+static uint32_t cpuinfo_stream_read(int i, void *p, uint32_t n)
+{
+	uint8_t *d = p;
+	uint32_t got = 0;
+	int32_t r;
+
+	if (n == 0)
+		return 0;
+	if (cpuinfo_stream[i].back >= 0) {
+		d[got++] = (uint8_t)cpuinfo_stream[i].back;
+		cpuinfo_stream[i].back = -1;
+	}
+	if (got < n) {
+		r = cpuinfo_read(FD_CPUINFO + i, d + got, n - got);
+		if (r > 0)
+			got += (uint32_t)r;
+	}
+	if (got < n)
+		cpuinfo_stream[i].eof = true;
+	return got;
+}
+
 static struct gfile *g_fopen(const char *path, const char *mode)
 {
+	if (strcmp(path, "/proc/cpuinfo") == 0) {
+		int fd = cpuinfo_open(mode[0] == 'r' &&
+				      strchr(mode, '+') == NULL ? 0 : 2);
+
+		if (fd < 0)
+			return NULL;
+		file_cpuinfo[fd - FD_CPUINFO].what = "/proc/cpuinfo";
+		cpuinfo_stream[fd - FD_CPUINFO].back = -1;
+		cpuinfo_stream[fd - FD_CPUINFO].eof = false;
+		return &file_cpuinfo[fd - FD_CPUINFO];
+	}
 	if (strcmp(path, "/dev/urandom") == 0 && mode[0] == 'r')
 		return &file_random;
 	refused("fopen %s (%s)", path, mode);
@@ -1456,14 +1538,40 @@ static struct gfile *g_fopen(const char *path, const char *mode)
 
 static uint32_t g_fread(void *p, uint32_t size, uint32_t n, struct gfile *f)
 {
+	int i = cpuinfo_stream_of(f);
+
 	if (f == &file_random && random_fill(p, (size_t)size * n))
 		return n;
+	if (i >= 0 && size != 0 && n <= UINT32_MAX / size)
+		return cpuinfo_stream_read(i, p, size * n) / size;
 	return 0;
 }
 
-static int g_fclose(struct gfile *f) { (void)f; return 0; }
+static int g_fclose(struct gfile *f)
+{
+	int i = cpuinfo_stream_of(f);
+
+	return i >= 0 ? g_close(FD_CPUINFO + i) : 0;
+}
+
+static int g_feof(struct gfile *f)
+{
+	int i = cpuinfo_stream_of(f);
+
+	return i >= 0 && cpuinfo_stream[i].eof;
+}
+
+static int g_ferror(struct gfile *f) { (void)f; return 0; }
+
 static int g_setvbuf(struct gfile *f, char *b, int m, uint32_t s) { (void)f; (void)b; (void)m; (void)s; return 0; }
-static int g_fileno(struct gfile *f) { return f == &file_random ? FD_RANDOM : f == &file_stderr ? 2 : 1; }
+static int g_fileno(struct gfile *f)
+{
+	int i = cpuinfo_stream_of(f);
+
+	if (i >= 0)
+		return FD_CPUINFO + i;
+	return f == &file_random ? FD_RANDOM : f == &file_stderr ? 2 : 1;
+}
 
 /* the fortified forms, their sizes checked as glibc checks them */
 static void *g_memcpy_chk(void *d, const void *s, uint32_t n, uint32_t dn)
@@ -2549,20 +2657,53 @@ static int g_fcntl(int fd, int cmd, ...)
 
 static int32_t g_pread64(int fd, void *buf, uint32_t n, int64_t off)
 {
-	(void)off;
 	if (fd == FD_RANDOM)
 		return random_fill(buf, n) ? (int32_t)n : -1;
-	set_errno(G_EBADF);
-	return -1;
+	return cpuinfo_pread(fd, buf, n, off);
 }
 
-static int g_getc(struct gfile *f) { (void)f; return -1; }
-static int g_ungetc(int c, struct gfile *f) { (void)c; (void)f; return -1; }
+static int g_getc(struct gfile *f)
+{
+	int i = cpuinfo_stream_of(f);
+	uint8_t c;
+
+	return i >= 0 && cpuinfo_stream_read(i, &c, 1) == 1 ? c : -1;
+}
+
+/* one character back, as C promises */
+static int g_ungetc(int c, struct gfile *f)
+{
+	int i = cpuinfo_stream_of(f);
+
+	if (i < 0 || c == -1 || cpuinfo_stream[i].back >= 0)
+		return -1;
+	cpuinfo_stream[i].back = (uint8_t)c;
+	cpuinfo_stream[i].eof = false;
+	return (uint8_t)c;
+}
+
+static char *g_fgets(char *buf, int n, struct gfile *f)
+{
+	int at = 0, c;
+
+	if (n <= 0)
+		return NULL;
+	while (at < n - 1 && (c = g_getc(f)) != -1) {
+		buf[at++] = (char)c;
+		if (c == '\n')
+			break;
+	}
+	if (at == 0 && n > 1)
+		return NULL;
+	buf[at] = '\0';
+	return buf;
+}
 
 static char *g_fgets_chk(char *buf, uint32_t size, int n, struct gfile *f)
 {
-	(void)buf; (void)size; (void)n; (void)f;
-	return NULL;
+	if (n > 0 && (uint32_t)n > size)
+		die("__fgets_chk: %d bytes into %u", n, (unsigned int)size);
+	return g_fgets(buf, n, f);
 }
 
 static void g_perror(const char *s)
@@ -2781,6 +2922,8 @@ static const struct entry table[] = {
 	F("fcntl", g_fcntl), F("fcntl64", g_fcntl), F("__fcntl", g_fcntl),
 	F("pread", g_pread64), F("pread64", g_pread64), F("__close", g_close),
 	F("getc", g_getc), F("_IO_getc", g_getc), F("ungetc", g_ungetc),
+	F("fgetc", g_getc), F("fgets", g_fgets), F("feof", g_feof),
+	F("ferror", g_ferror),
 	F("__fgets_chk", g_fgets_chk), F("perror", g_perror),
 	F("__vasprintf_chk", g_vasprintf_chk),
 	F("catopen", g_catopen), F("catgets", g_catgets),
