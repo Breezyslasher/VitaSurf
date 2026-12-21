@@ -39,6 +39,8 @@
 #include "vita_surface.h"
 #include "vita_menu.h"
 #include "vita_settings.h"
+#include "vita_cdm.h"
+#include "cdm_fetch.h"
 
 extern fbtk_widget_t *fbtk;
 
@@ -114,6 +116,7 @@ enum setting {
 	SET_GPU_VIDEO,
 	SET_DECODE_THREAD,
 	SET_CDM_TEST,
+	SET_CDM_FETCH,
 	SET_VERBOSE,
 	SET_NETLOG,
 	SET_DUMP_LAYOUT,
@@ -189,6 +192,9 @@ static const struct setting_info settings[SET_COUNT] = {
 		"libwidevinecdm.so as VitaSurf starts, and write to the log "
 		"what it needed and whether it answered. None comes with "
 		"VitaSurf. Its use is yours." },
+	/* an action, not a switch: vita_cdm_fetch_describe says the rest */
+	[SET_CDM_FETCH] = { CAT_MEDIA, "Get the Widevine module", WHEN_NOW,
+		VITA_FLAG_COUNT, false, "" },
 	[SET_VERBOSE] = { CAT_LOG, "Detailed log", WHEN_RESTART,
 		VITA_FLAG_VERBOSE, false,
 		"Write much more to ux0:data/VitaSurf/log.txt: every fetch, "
@@ -221,6 +227,8 @@ static int selected;
 /* the settings of the category shown, in their order, and how many */
 static enum setting shown[SET_ROWS_MAX];
 static int nshown;
+/* the first press of "Get the Widevine module" asks; the second starts */
+static bool fetch_armed;
 
 static void update(void);
 
@@ -329,6 +337,16 @@ static void activate(int row)
 	selected = row;
 	if (row == nshown) {
 		back_to_menu();
+		return;
+	}
+	if (shown[row] == SET_CDM_FETCH) {
+		if (cdm_fetch_running() || fetch_armed) {
+			fetch_armed = false;
+			vita_cdm_fetch_toggle();
+		} else {
+			fetch_armed = true;
+		}
+		update();
 		return;
 	}
 	change(shown[row]);
@@ -445,7 +463,20 @@ static void update(void)
 	for (i = 0; i < SET_ROWS_MAX; i++) {
 		const char *mark = i == selected ? ">" : " ";
 
-		if (i < nshown) {
+		if (i < nshown && shown[i] == SET_CDM_FETCH) {
+			char label[112], about_unused[8];
+
+			if (i != selected)
+				fetch_armed = false;
+			if (fetch_armed)
+				snprintf(label, sizeof(label), "Press Cross again "
+					 "to download 1.2 GB from Google");
+			else
+				vita_cdm_fetch_describe(label, sizeof(label),
+							about_unused,
+							sizeof(about_unused));
+			snprintf(text, sizeof(text), "%s %s", mark, label);
+		} else if (i < nshown) {
 			enum setting s = shown[i];
 			bool v = value_of(s);
 
@@ -470,7 +501,12 @@ static void update(void)
 			fbtk_set_mapping(rows[i], row_shown[i]);
 		}
 	}
-	if (selected < nshown) {
+	if (selected < nshown && shown[selected] == SET_CDM_FETCH) {
+		char label_unused[112];
+
+		vita_cdm_fetch_describe(label_unused, sizeof(label_unused),
+					about_text, sizeof(about_text));
+	} else if (selected < nshown) {
 		const struct setting_info *s = &settings[shown[selected]];
 
 		snprintf(about_text, sizeof(about_text), "%s %s", s->about,

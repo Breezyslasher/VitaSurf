@@ -6,12 +6,16 @@
  */
 
 #include <stdbool.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 
+#include "libnsfb.h"
 #include "vita_platform.h"
+#include "vita_settings.h"
 
+#include "cdm_fetch.h"
 #include "cdm_host.h"
 #include "cdm_log.h"
 #include "glibc_shim.h"
@@ -19,6 +23,10 @@
 
 #define CDM_MODULE VITASURF_CDM_DIR "/libwidevinecdm.so"
 #define CDM_STORE VITASURF_CDM_DIR "/store"
+/* Google's list of Chrome OS recovery images, which Chrome OS Recovery
+   and InputStream Helper read */
+#define CDM_RECOVERY_LIST \
+	"https://dl.google.com/dl/edgedl/chromeos/recovery/recovery.json"
 
 static bool started, reported;
 static uint8_t pssh[64];
@@ -64,11 +72,102 @@ void vita_cdm_startup(void)
 		vita_log("cdm: the module test's thread could not be made");
 }
 
+static bool fetching;
+
+void vita_cdm_fetch_toggle(void)
+{
+	struct cdm_fetch_config c;
+
+	if (cdm_fetch_running()) {
+		vita_log("cdm: getting the module: asked to stop");
+		cdm_fetch_cancel();
+		return;
+	}
+	c.dir = VITASURF_CDM_DIR;
+	c.list_url = CDM_RECOVERY_LIST;
+	c.ca_bundle = VITASURF_CA_BUNDLE;
+	c.boards = NULL;
+	vita_log("cdm: getting Google's Widevine module from a Chrome OS "
+		 "recovery image, as the user asked");
+	fetching = cdm_fetch_start(&c);
+}
+
+void vita_cdm_fetch_describe(char *label, size_t llen, char *about,
+			     size_t alen)
+{
+	struct cdm_fetch_status s;
+	struct stat st;
+	bool have = stat(VITASURF_CDM_DIR "/libwidevinecdm.so", &st) == 0;
+
+	cdm_fetch_get_status(&s);
+	switch (s.phase) {
+	case CDM_FETCH_LIST:
+		snprintf(label, llen, "Getting the module: reading Google's list");
+		break;
+	case CDM_FETCH_DOWNLOAD:
+		snprintf(label, llen, "Getting the module: downloading, %u of %u MB",
+			 (unsigned int)(s.done >> 20), (unsigned int)(s.total >> 20));
+		break;
+	case CDM_FETCH_VERIFY:
+		snprintf(label, llen, "Getting the module: checking, %u of %u MB",
+			 (unsigned int)(s.done >> 20), (unsigned int)(s.total >> 20));
+		break;
+	case CDM_FETCH_UNPACK:
+		snprintf(label, llen, "Getting the module: unpacking (pass %u), "
+			 "%u of %u MB", s.pass, (unsigned int)(s.done >> 20),
+			 (unsigned int)(s.total >> 20));
+		break;
+	case CDM_FETCH_DONE:
+		snprintf(label, llen, "Got the Widevine module (%s)", s.why);
+		break;
+	case CDM_FETCH_FAILED:
+		snprintf(label, llen, "Getting the module failed: Cross tries again");
+		break;
+	case CDM_FETCH_CANCELLED:
+		snprintf(label, llen, "Getting the module stopped: Cross carries on");
+		break;
+	default:
+		snprintf(label, llen, "Get the Widevine module from Google%s",
+			 have ? " (there is one)" : "");
+		break;
+	}
+	if (cdm_fetch_running())
+		snprintf(about, alen, "Cross stops it. What was downloaded is "
+			 "kept, and getting the module again carries on from "
+			 "there. The download is %s's Chrome OS %s.",
+			 s.board[0] ? s.board : "a Chromebook",
+			 s.version[0] ? s.version : "image");
+	else if (s.phase == CDM_FETCH_FAILED || s.phase == CDM_FETCH_CANCELLED)
+		snprintf(about, alen, "%s. The log says more.", s.why);
+	else
+		snprintf(about, alen, "Downloads Google's Chrome OS recovery "
+			 "image for a 32-bit ARM Chromebook (1.2 GB: the card "
+			 "needs that free), takes Google's Widevine module out "
+			 "of it into ux0:data/VitaSurf/cdm and deletes the "
+			 "image, as Kodi's InputStream Helper does. It is "
+			 "Google's software, under Google's terms. Press Cross "
+			 "twice to start.");
+}
+
 void vita_cdm_tick(void)
 {
 	bool passed = false;
 	unsigned int lost;
 
+	if (fetching) {
+		static unsigned long long last;
+		unsigned long long now = vita_now_us();
+
+		cdm_log_drain(emit);
+		if (!cdm_fetch_running())
+			fetching = false;
+		/* the row's progress, while Settings is open */
+		if (now - last > 500000 || !fetching) {
+			last = now;
+			if (vita_settings_is_open())
+				vita_settings_refresh();
+		}
+	}
 	if (!started || reported)
 		return;
 	lost = cdm_log_drain(emit);

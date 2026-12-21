@@ -15,10 +15,24 @@
 #ifndef VITASURF_VITA_CDM_H
 #define VITASURF_VITA_CDM_H
 
+#include <stddef.h>
+
 /** From vita_platform_init(): begin the test where it is asked for. */
 void vita_cdm_startup(void);
 
 /** From the main loop: the module's log lines into the log. */
 void vita_cdm_tick(void);
+
+/**
+ * Settings' "Get the Widevine module": begin getting it from Google, or
+ * stop it where it is under way.
+ */
+void vita_cdm_fetch_toggle(void);
+
+/**
+ * What the Settings row says: its label, and the lines under it.
+ */
+void vita_cdm_fetch_describe(char *label, size_t llen, char *about,
+			     size_t alen);
 
 #endif
