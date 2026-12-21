@@ -9561,6 +9561,14 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
     var a=cfg.audio,ta=mcType(a,'audio');
     ok=ok&&NV.__vitaMediaCanPlay(ta,mse)>0&&!/^video\//i.test(ta);
     if(a.channels&&parseFloat(a.channels)>8)ok=false;}
+   /* protected playback: honest only for Clear Key, the one key system
+      this build has (eme.js). A keySystemConfiguration naming any other
+      (Widevine, FairPlay, PlayReady) is reported unsupported, so a
+      player falls back rather than attempting DRM this browser cannot
+      do; decodingInfo had answered by codec alone and claimed support. */
+   var ksc=cfg.keySystemConfiguration;
+   if(ksc&&typeof ksc==='object'&&String(ksc.keySystem)!=='org.w3.clearkey')
+    ok=false;
    resolve({supported:ok,smooth:ok&&smooth,powerEfficient:ok,
     keySystemAccess:null,configuration:cfg});});};
  MediaCapabilities.prototype.encodingInfo=function(cfg){

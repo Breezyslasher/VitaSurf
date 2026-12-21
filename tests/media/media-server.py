@@ -385,6 +385,14 @@ navigator.mediaCapabilities.decodingInfo({type: 'file', video: {contentType: 'vi
   t('decodingInfo vp9', r.supported, false);
 });
 navigator.mediaCapabilities.decodingInfo({type: 'file'}).catch(function (e) { t('decodingInfo with neither', e.name, 'TypeError'); });
+/* protected playback: only Clear Key, so a Widevine (or FairPlay,
+   PlayReady) keySystemConfiguration is unsupported though the codec is */
+navigator.mediaCapabilities.decodingInfo({type: 'media-source', video: {contentType: 'video/mp4; codecs="avc1.4d401f"', width: 1280, height: 720, bitrate: 2000000, framerate: 30}, keySystemConfiguration: {keySystem: 'com.widevine.alpha'}}).then(function (r) {
+  t('decodingInfo widevine', r.supported, false);
+});
+navigator.mediaCapabilities.decodingInfo({type: 'media-source', video: {contentType: 'video/mp4; codecs="avc1.4d401f"', width: 1280, height: 720, bitrate: 2000000, framerate: 30}, keySystemConfiguration: {keySystem: 'org.w3.clearkey'}}).then(function (r) {
+  t('decodingInfo clearkey', r.supported, true);
+});
 var v = document.getElementById('v'), ms = new MediaSource();
 throws('addSourceBuffer while closed', function () { ms.addSourceBuffer('video/mp4; codecs="avc1.42E01E"'); }, 'InvalidStateError');
 throws('a new SourceBuffer', function () { new SourceBuffer(); }, 'TypeError');
