@@ -13,6 +13,7 @@ CXX=arm-linux-gnueabihf-g++
 CF="-O1 -g -Wall -Wextra -m${MODE:-arm}"
 $CXX $CF -std=c++17 -fPIC -shared -fvisibility=hidden -fno-exceptions \
   -fno-rtti -static-libstdc++ -static-libgcc -I"$R/vita/cdm/api" \
+  -Wl,-z,separate-code -Wl,-z,max-page-size=0x10000 \
   -o "$OUT/libfakecdm.so" "$R/tests/cdm/fake-cdm.cpp" -lpthread
 for f in elf_arm glibc_shim cdm_log; do
   $CC $CF -std=gnu99 -Wmissing-prototypes -c "$R/vita/cdm/$f.c" -o "$OUT/$f.o"

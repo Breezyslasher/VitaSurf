@@ -81,6 +81,10 @@ jobs:
           # CMakeLists.txt), so a toolchain that loses the package
           # still builds -- without that format.
           VDPM_NONINTERACTIVE=1 vdpm libwebp || echo "note: vdpm has no libwebp; WebP images will not decode"
+          # kubridge's weak stubs, for a content decryption module of more
+          # than 16 MB (vita/cdm/elf_arm.c); detected, not required.
+          VDPM_NONINTERACTIVE=1 vdpm kubridge || echo "note: vdpm has no kubridge; a module over 16 MB will not load"
+          ls "$VITASDK/arm-vita-eabi/lib/libkubridge_stub_weak.a" || true
           for lib in libwebp libjxl; do
             if PKG_CONFIG_PATH="$VITASDK/arm-vita-eabi/lib/pkgconfig" pkg-config --exists "$lib" 2>/dev/null; then
               echo "image decoder available: $lib"

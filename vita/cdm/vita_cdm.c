@@ -21,7 +21,7 @@
 #include "glibc_shim.h"
 #include "vita_cdm.h"
 
-#define CDM_MODULE VITASURF_CDM_DIR "/libwidevinecdm.so"
+#define CDM_MODULE VITASURF_CDM_MODULE
 #define CDM_STORE VITASURF_CDM_DIR "/store"
 /* Google's list of Chrome OS recovery images, which Chrome OS Recovery
    and InputStream Helper read */
@@ -60,6 +60,22 @@ void vita_cdm_startup(void)
 	}
 	vita_log("cdm: testing the module at %s (%u KB), on a thread of "
 		 "its own", CDM_MODULE, (unsigned int)(st.st_size >> 10));
+	{
+		unsigned int kb;
+		int e;
+
+		vita_heap_cdm_info(&kb, &e);
+		if (kb != 0)
+			vita_log("cdm: %u KB were set aside before the heap "
+				 "was taken, for the module to run from", kb);
+		else if (e == -1)
+			vita_log("cdm: nothing was set aside for the module, "
+				 "as it could not be read as a 32-bit ARM ELF "
+				 "file");
+		else if (e != 0)
+			vita_log("cdm: the memory for the module could not "
+				 "be set aside (0x%08x)", (unsigned int)e);
+	}
 	glibc_shim_set_fatal(fatal);
 	memset(&test, 0, sizeof(test));
 	test.module = CDM_MODULE;

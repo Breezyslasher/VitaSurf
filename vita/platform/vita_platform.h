@@ -55,6 +55,7 @@
    user has put in cdm/ as it starts (vita/cdm/vita_cdm.c) */
 #define VITASURF_CDM_TEST_FLAG VITASURF_DATA_DIR "/cdmtest"
 #define VITASURF_CDM_DIR VITASURF_DATA_DIR "/cdm"
+#define VITASURF_CDM_MODULE VITASURF_CDM_DIR "/libwidevinecdm.so"
 #define VITASURF_CA_BUNDLE    VITASURF_RES_DIR "/cacert.pem"
 /* Intl.NumberFormat's locale data, from scripts/gen-intl-numbers.mjs */
 #define VITASURF_INTL_PAK     VITASURF_RES_DIR "/intl.pak"
@@ -183,6 +184,21 @@ unsigned int vita_heap_free_kb(void);
  */
 unsigned int vita_heap_size_kb(void);
 unsigned int vita_heap_free_at_start_kb(void);
+
+/*
+ * Memory for a content decryption module (vita_heap.c). The module runs
+ * from blocks that are no part of the heap, and once the heap has taken
+ * what is free at startup there is too little left for them, so while the
+ * module test is on a block the module's span and a megabyte more is set
+ * aside before the heap is taken: its memory, and a stretch of addresses
+ * the loader lays the module out in (vita/cdm/elf_arm.c).
+ * vita_heap_cdm_take() hands that block over once: its id, or 0 when none
+ * is left. vita_heap_cdm_info() says what was set aside (0 KB for none),
+ * and *error why not: 0 when none was asked for, -1 when the module could
+ * not be read, else the kernel's error.
+ */
+int vita_heap_cdm_take(void **base, unsigned int *size);
+void vita_heap_cdm_info(unsigned int *kb, int *error);
 
 /**
  * Log which image formats registered a content handler. Call after

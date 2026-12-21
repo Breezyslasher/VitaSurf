@@ -271,6 +271,19 @@ target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
     vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
 set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
     COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
+# kubridge (vdpm's kubridge package), a kernel plugin the user installs,
+# runs a module too big for a block an application may run code from
+# (vita/cdm/elf_arm.c). Its weak stubs leave VitaSurf starting without it,
+# a call then returning -1; a toolchain without them builds without it.
+set(VITASURF_KUBRIDGE_LIBS "")
+if(EXISTS "${SYSROOT}/lib/libkubridge_stub_weak.a")
+    list(APPEND VITASURF_KUBRIDGE_LIBS kubridge_stub_weak)
+    set_source_files_properties(vita/cdm/elf_arm.c PROPERTIES
+        COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1")
+    message(STATUS "kubridge: its weak stubs are linked")
+else()
+    message(STATUS "kubridge: no weak stubs; a module over 16 MB will not load")
+endif()
 
 target_include_directories(${PROJECT_NAME} PRIVATE
     vita/platform
@@ -405,6 +418,7 @@ target_link_libraries(${PROJECT_NAME}
     vita2d png jpeg freetype z bz2 pthread m
     ${VITASURF_FONT_LIBS}
     ${VITASURF_IMAGE_LIBS}
+    ${VITASURF_KUBRIDGE_LIBS}
     -Wl,--end-group
     SceGxm_stub
     SceDisplay_stub

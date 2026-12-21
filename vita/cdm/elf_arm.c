@@ -27,6 +27,7 @@
 #ifdef __vita__
 #include <malloc.h>
 #include <psp2/kernel/sysmem.h>
+#include "vita_platform.h"
 #else
 #include <sys/mman.h>
 #endif
@@ -104,6 +105,18 @@ struct missing {
 	unsigned int calls;
 };
 
+/* a run of whole pages of the module, or its stubs, in a block of its own:
+   writable while it is filled and relocated, then run-only if it is code */
+#define SEGS_MAX 10
+struct seg {
+	uintptr_t addr;
+	size_t size;
+	bool exec;
+#ifdef __vita__
+	SceUID uid;
+#endif
+};
+
 struct elf_module {
 	char name[64];
 	uint8_t *mem;		/* the block the segments are in */
@@ -114,6 +127,10 @@ struct elf_module {
 	SceUID block;
 	SceUID stub_block;
 #endif
+	/* laid out a segment at a time, where one block cannot hold it */
+	bool segmented;
+	int nsegs;
+	struct seg segs[SEGS_MAX];
 	struct elf_phdr *phdr;
 	int phnum;
 	const char *strtab;
@@ -147,6 +164,7 @@ static pthread_mutex_t loaded_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---- memory that may run code ---- */
 #ifdef __vita__
+static uintptr_t set_aside_release(size_t want);
 /* sceKernelAllocMemBlockForVM's limit */
 #define VM_BLOCK_MAX (16u * 1024u * 1024u)
 #endif
@@ -160,6 +178,8 @@ static void *exec_alloc(struct elf_module *m, size_t size, size_t align,
 	(void)align;
 	/* a whole megabyte, as the kernel hands these out */
 	size = (size + 0xFFFFFu) & ~(size_t)0xFFFFFu;
+	if (!stubs)
+		set_aside_release(0);
 	uid = sceKernelAllocMemBlockForVM(stubs ? "cdm-stubs" : "cdm-module",
 					  size);
 	if (uid < 0) {
@@ -212,6 +232,299 @@ static void exec_sync(struct elf_module *m, void *p, size_t size, bool stubs)
 	(void)stubs;
 	__builtin___clear_cache((char *)p, (char *)p + size);
 #endif
+}
+
+#ifdef __vita__
+/* The block set aside for the module as the browser started (vita_heap.c),
+   let go so that the blocks it runs from can have its memory. */
+static uintptr_t set_aside_release(size_t want)
+{
+	void *base;
+	unsigned int size;
+	SceUID uid = vita_heap_cdm_take(&base, &size);
+
+	if (uid <= 0)
+		return 0;
+	sceKernelFreeMemBlock(uid);
+	return size >= want ? (uintptr_t)base : 0;
+}
+
+/*
+ * kubridge (github.com/bythos14/kubridge), a kernel plugin the user
+ * installs, which the Android ports run their libraries with: a block of
+ * memory placed where it is asked for, and made to run code. Only its three
+ * oldest calls, which every version of it has; VitaSurf links its weak
+ * stubs, so that it starts without kubridge, and then a call returns -1.
+ */
+struct ku_alloc_opt {
+	uint32_t size, field_4, attr, vbase;
+	uint32_t rest[18];
+};
+typedef char ku_alloc_opt_is_0x58[sizeof(struct ku_alloc_opt) == 0x58 ? 1 : -1];
+SceUID kuKernelAllocMemBlock(const char *name, SceKernelMemBlockType type,
+			     SceSize size, void *opt);
+void kuKernelFlushCaches(const void *ptr, SceSize len);
+int kuKernelCpuUnrestrictedMemcpy(void *dst, const void *src, SceSize len);
+
+#define MEMBLOCK_USER_RW 0x0C20D060u
+#define MEMBLOCK_USER_RX 0x0C20D050u
+#define KU_ABSENT ((SceUID)-1)
+
+#ifndef VITASURF_KUBRIDGE
+/* this build has no kubridge stubs */
+SceUID kuKernelAllocMemBlock(const char *name, SceKernelMemBlockType type,
+			     SceSize size, void *opt)
+{
+	(void)name;
+	(void)type;
+	(void)size;
+	(void)opt;
+	cdm_log("cdm: this build was made without kubridge's stubs");
+	return KU_ABSENT;
+}
+
+void kuKernelFlushCaches(const void *ptr, SceSize len)
+{
+	(void)ptr;
+	(void)len;
+}
+
+int kuKernelCpuUnrestrictedMemcpy(void *dst, const void *src, SceSize len)
+{
+	(void)dst;
+	(void)src;
+	(void)len;
+	return -1;
+}
+#endif
+
+static SceUID ku_alloc_at(const char *name, uint32_t type, uintptr_t addr,
+			  size_t size)
+{
+	struct ku_alloc_opt o;
+	SceUID uid;
+
+	memset(&o, 0, sizeof(o));
+	o.size = sizeof(o);
+	o.attr = 1;		/* SCE_KERNEL_ALLOC_MEMBLOCK_ATTR_HAS_VBASE */
+	o.vbase = (uint32_t)addr;
+	uid = kuKernelAllocMemBlock(name, type, size, &o);
+	if (uid == KU_ABSENT)
+		cdm_log("cdm: kubridge is not loaded: a module of more than "
+			"16 MB runs only with kubridge.skprx under *KERNEL in "
+			"ux0:tai/config.txt");
+	else if (uid < 0)
+		cdm_log("cdm: kubridge gave no %s block of %u KB at 0x%08x "
+			"(0x%08x)", type == MEMBLOCK_USER_RX ? "code" : "data",
+			(unsigned int)(size >> 10), (unsigned int)addr,
+			(unsigned int)uid);
+	return uid;
+}
+#endif
+
+/* A stretch of addresses `size` long that nothing holds, for the segments
+   to go at their places in; 0 if there is none. */
+static uintptr_t seg_reserve(struct elf_module *m, size_t size)
+{
+#ifdef __vita__
+	SceUID uid;
+	void *p = NULL;
+	uintptr_t at = set_aside_release(size);
+
+	(void)m;
+	if (at != 0) {
+		cdm_log("cdm: laid out where it was set aside at startup");
+		return at;
+	}
+	/* the kernel's choice of where a block that size goes, let go */
+	uid = sceKernelAllocMemBlock("cdm-span", MEMBLOCK_USER_RW, size, NULL);
+	if (uid < 0) {
+		cdm_log("cdm: no %u KB of addresses for the module (0x%08x)",
+			(unsigned int)(size >> 10), (unsigned int)uid);
+		return 0;
+	}
+	if (sceKernelGetMemBlockBase(uid, &p) < 0)
+		p = NULL;
+	sceKernelFreeMemBlock(uid);
+	return (uintptr_t)p;
+#else
+	void *p = mmap(NULL, size, PROT_NONE,
+		       MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+
+	if (p == MAP_FAILED)
+		return 0;
+	m->size = size;
+	return (uintptr_t)p;
+#endif
+}
+
+/* Writable memory for a segment at its place, or for the stubs where the
+   system likes (addr 0). */
+static bool seg_map(struct elf_module *m, struct seg *g, const char *name)
+{
+#ifdef __vita__
+	if (g->addr != 0) {
+		g->uid = ku_alloc_at(name, MEMBLOCK_USER_RW, g->addr, g->size);
+	} else {
+		void *p = NULL;
+
+		g->uid = sceKernelAllocMemBlock(name, MEMBLOCK_USER_RW, g->size,
+						NULL);
+		if (g->uid >= 0 && sceKernelGetMemBlockBase(g->uid, &p) < 0) {
+			sceKernelFreeMemBlock(g->uid);
+			g->uid = -1;
+		}
+		g->addr = (uintptr_t)p;
+	}
+	if (g->uid < 0) {
+		g->uid = 0;
+		return false;
+	}
+#else
+	void *p;
+
+	(void)name;
+	p = mmap(g->addr ? (void *)g->addr : NULL, g->size,
+		 PROT_READ | PROT_WRITE,
+		 MAP_PRIVATE | MAP_ANONYMOUS | (g->addr ? MAP_FIXED : 0), -1, 0);
+	if (p == MAP_FAILED)
+		return false;
+	g->addr = (uintptr_t)p;
+#endif
+	(void)m;
+	memset((void *)g->addr, 0, g->size);
+	return true;
+}
+
+/* A code segment, filled and relocated, made run-only where it is. */
+static bool seg_make_exec(struct seg *g)
+{
+#ifdef __vita__
+	/* kubridge writes into run-only memory; the copy is what was
+	   relocated, which goes back unchanged */
+	void *copy = malloc(g->size);
+
+	if (copy == NULL) {
+		cdm_log("cdm: no %u KB to hold code while its block is made "
+			"to run", (unsigned int)(g->size >> 10));
+		return false;
+	}
+	memcpy(copy, (const void *)g->addr, g->size);
+	sceKernelFreeMemBlock(g->uid);
+	g->uid = ku_alloc_at("cdm-code", MEMBLOCK_USER_RX, g->addr, g->size);
+	if (g->uid < 0) {
+		g->uid = 0;
+		free(copy);
+		return false;
+	}
+	kuKernelCpuUnrestrictedMemcpy((void *)g->addr, copy, g->size);
+	kuKernelFlushCaches((const void *)g->addr, g->size);
+	free(copy);
+	return true;
+#else
+	if (mprotect((void *)g->addr, g->size, PROT_READ | PROT_EXEC) != 0)
+		return false;
+	__builtin___clear_cache((char *)g->addr, (char *)g->addr + g->size);
+	return true;
+#endif
+}
+
+/* The module's PT_LOAD segments as runs of whole pages, each at its place
+   from `base`, code and data apart: a page cannot be both. */
+static bool seg_layout(struct elf_module *m, uint32_t lo, size_t need,
+		       char *err, size_t errlen)
+{
+	uintptr_t base = seg_reserve(m, need);
+	int i;
+
+	if (base == 0) {
+		snprintf(err, errlen, "no %u KB of addresses to lay it out in",
+			 (unsigned int)(need >> 10));
+		return false;
+	}
+	m->segmented = true;
+	m->mem = (uint8_t *)base;
+	for (i = 0; i < m->phnum; i++) {
+		const struct elf_phdr *ph = &m->phdr[i];
+		uintptr_t s, e;
+		bool exec;
+		struct seg *last = m->nsegs ? &m->segs[m->nsegs - 1] : NULL;
+
+		if (ph->type != PT_LOAD || ph->memsz == 0)
+			continue;
+		s = base + ((ph->vaddr & ~0xfffu) - lo);
+		e = base + (((ph->vaddr + ph->memsz + 0xfffu) & ~0xfffu) - lo);
+		exec = (ph->flags & 1u) != 0;
+		if (last != NULL && s < last->addr) {
+			snprintf(err, errlen, "its segments are not in order");
+			return false;
+		}
+		if (last != NULL && s < last->addr + last->size) {
+			if (last->exec != exec) {
+				snprintf(err, errlen, "a page at 0x%08x holds "
+					 "both code and data",
+					 (unsigned int)(s - base + lo));
+				return false;
+			}
+			if (e > last->addr + last->size)
+				last->size = e - last->addr;
+			continue;
+		}
+		if (last != NULL && s == last->addr + last->size &&
+		    last->exec == exec) {
+			last->size = e - last->addr;
+			continue;
+		}
+		if (m->nsegs == SEGS_MAX - 1) {
+			snprintf(err, errlen, "it has too many segments");
+			return false;
+		}
+		m->segs[m->nsegs].addr = s;
+		m->segs[m->nsegs].size = e - s;
+		m->segs[m->nsegs].exec = exec;
+		m->nsegs++;
+	}
+	for (i = 0; i < m->nsegs; i++) {
+		struct seg *g = &m->segs[i];
+
+		if (!seg_map(m, g, g->exec ? "cdm-code" : "cdm-data")) {
+			snprintf(err, errlen, "no %u KB at 0x%08x for a segment",
+				 (unsigned int)(g->size >> 10),
+				 (unsigned int)(g->addr - base + lo));
+			return false;
+		}
+		cdm_log("cdm: %u KB of %s at 0x%08x", (unsigned int)(g->size >> 10),
+			g->exec ? "code" : "data", (unsigned int)g->addr);
+	}
+	return true;
+}
+
+/* The stubs, in a block of their own where the system likes. */
+static void *seg_stubs(struct elf_module *m, size_t size)
+{
+	struct seg *g = &m->segs[m->nsegs];
+
+	g->addr = 0;
+	g->size = (size + 0xfffu) & ~(size_t)0xfffu;
+	g->exec = true;
+	if (!seg_map(m, g, "cdm-stubs"))
+		return NULL;
+	m->nsegs++;
+	return (void *)g->addr;
+}
+
+static bool seg_finish(struct elf_module *m, char *err, size_t errlen)
+{
+	int i;
+
+	for (i = 0; i < m->nsegs; i++) {
+		if (m->segs[i].exec && !seg_make_exec(&m->segs[i])) {
+			snprintf(err, errlen, "its code at 0x%08x could not be "
+				 "made to run", (unsigned int)m->segs[i].addr);
+			return false;
+		}
+	}
+	return true;
 }
 
 void elf_thread_enter(void)
@@ -509,6 +822,9 @@ static void free_module(struct elf_module *m)
 		sceKernelFreeMemBlock(m->block);
 	if (m->stub_block > 0)
 		sceKernelFreeMemBlock(m->stub_block);
+	for (i = 0; i < (unsigned int)m->nsegs; i++)
+		if (m->segs[i].uid > 0)
+			sceKernelFreeMemBlock(m->segs[i].uid);
 #endif
 	free(m);
 }
@@ -520,6 +836,7 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	struct elf_ehdr eh;
 	uint8_t *file;
 	size_t len, got = 0, maxalign = 4096, need;
+	bool segmented;
 	uint32_t lo = 0xffffffffu, hi = 0, i;
 	uintptr_t dyn = 0, rel = 0, jmprel = 0, relr = 0, hash = 0, gnuhash = 0;
 	uint32_t relsz = 0, pltrelsz = 0, relrsz = 0, pltrel = DT_REL;
@@ -600,32 +917,36 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	lo &= ~0xfffu;
 	hi = (hi + 0xfffu) & ~0xfffu;
 	need = hi - lo;
+	/* The segments keep their places relative to one another, as the code
+	   reaches its data by offsets fixed when it was linked. A block an
+	   application may run code from is 16 MB at most, so a module that
+	   spans more is laid out a segment at a time through kubridge; the
+	   harness does that too with CDM_SEGMENTED set. */
 #ifdef __vita__
-	if (need > VM_BLOCK_MAX) {
-		/* the segments keep their places relative to one another, as
-		   the code reaches its data by offsets fixed when it was
-		   linked, so they are one block or none */
-		snprintf(err, errlen, "it spans %u KB, and a block an "
-			 "application may run code from is %u KB at most",
-			 (unsigned int)(need >> 10),
-			 (unsigned int)(VM_BLOCK_MAX >> 10));
-		goto fail;
-	}
+	segmented = need > VM_BLOCK_MAX;
+#else
+	segmented = getenv("CDM_SEGMENTED") != NULL;
 #endif
-	m->mem = exec_alloc(m, need, maxalign, false, &got);
-	if (m->mem == NULL) {
-		snprintf(err, errlen, "no memory to run %u KB of code from",
-			 (unsigned int)(need >> 10));
-		goto fail;
-	}
+	if (segmented) {
+		if (!seg_layout(m, lo, need, err, errlen))
+			goto fail;
+	} else {
+		m->mem = exec_alloc(m, need, maxalign, false, &got);
+		if (m->mem == NULL) {
+			snprintf(err, errlen, "no memory to run %u KB of code "
+				 "from", (unsigned int)(need >> 10));
+			goto fail;
+		}
 #ifdef __vita__
-	m->size = got;
+		m->size = got;
 #endif
+	}
 	m->base = (uintptr_t)m->mem - lo;
 	m->lo = (uintptr_t)m->mem;
 	m->hi = (uintptr_t)m->mem + need;
 	elf_thread_enter();
-	memset(m->mem, 0, need);
+	if (!segmented)
+		memset(m->mem, 0, need);
 	for (i = 0; i < eh.phnum; i++) {
 		struct elf_phdr *ph = &m->phdr[i];
 
@@ -749,7 +1070,8 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	m->missing = calloc(m->nsyms, sizeof(*m->missing));
 	m->stub_of = calloc(m->nsyms, sizeof(*m->stub_of));
 	m->data_of = calloc(m->nsyms, sizeof(*m->data_of));
-	m->stubs = exec_alloc(m, (size_t)m->nsyms * 16, 4096, true, &got);
+	m->stubs = segmented ? seg_stubs(m, (size_t)m->nsyms * 16) :
+		exec_alloc(m, (size_t)m->nsyms * 16, 4096, true, &got);
 	if (m->missing == NULL || m->stub_of == NULL || m->data_of == NULL ||
 	    m->stubs == NULL) {
 		snprintf(err, errlen, "no memory for its symbols");
@@ -790,8 +1112,13 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		"%u KB at 0x%08x", (unsigned int)m->nsyms, m->unresolved,
 		m->tpoff_relocs, (unsigned int)(need >> 10),
 		(unsigned int)m->lo);
-	exec_sync(m, m->mem, need, false);
-	exec_sync(m, m->stubs, (size_t)m->nsyms * 16, true);
+	if (segmented) {
+		if (!seg_finish(m, err, errlen))
+			goto fail_slot;
+	} else {
+		exec_sync(m, m->mem, need, false);
+		exec_sync(m, m->stubs, (size_t)m->nsyms * 16, true);
+	}
 	{
 		static char arg0[] = "vitasurf";
 		static char *argv[] = { arg0, NULL };

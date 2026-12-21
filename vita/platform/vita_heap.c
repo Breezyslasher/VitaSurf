@@ -32,6 +32,8 @@
 #include <stddef.h>
 #include <string.h>
 
+#include <psp2/io/fcntl.h>
+#include <psp2/io/stat.h>
 #include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 
@@ -113,6 +115,122 @@ static int heap_take(unsigned int size)
 	return 0;
 }
 
+/* ---- memory set aside for a content decryption module ---- */
+static SceUID cdm_block;
+static void *cdm_base;
+static unsigned int cdm_size;
+static int cdm_error;
+
+static int read_at(SceUID fd, unsigned int at, void *buf, unsigned int n)
+{
+	if (sceIoLseek(fd, at, SCE_SEEK_SET) != (SceOff)at)
+		return -1;
+	return sceIoRead(fd, buf, n) == (int)n ? 0 : -1;
+}
+
+static unsigned int le16(const unsigned char *p)
+{
+	return p[0] | (unsigned int)p[1] << 8;
+}
+
+static unsigned int le32(const unsigned char *p)
+{
+	return p[0] | (unsigned int)p[1] << 8 | (unsigned int)p[2] << 16 |
+		(unsigned int)p[3] << 24;
+}
+
+/* The bytes the module's PT_LOAD segments span, as the loader lays them
+   out (elf_arm.c); 0 if the file is not a 32-bit ARM ELF it can read.
+   No newlib here: the heap is not there yet. */
+static unsigned int module_span(const char *path)
+{
+	unsigned char eh[52], ph[32];
+	unsigned int lo = 0xffffffffu, hi = 0, phoff, phnum, i;
+	SceUID fd = sceIoOpen(path, SCE_O_RDONLY, 0);
+
+	if (fd < 0)
+		return 0;
+	if (read_at(fd, 0, eh, sizeof(eh)) != 0 ||
+	    eh[0] != 0x7f || eh[1] != 'E' || eh[2] != 'L' || eh[3] != 'F' ||
+	    eh[4] != 1 || le16(eh + 18) != 40 || le16(eh + 42) != 32)
+		goto none;
+	phoff = le32(eh + 28);
+	phnum = le16(eh + 44);
+	if (phnum == 0 || phnum > 64)
+		goto none;
+	for (i = 0; i < phnum; i++) {
+		unsigned int vaddr, memsz;
+
+		if (read_at(fd, phoff + i * 32, ph, sizeof(ph)) != 0)
+			goto none;
+		if (le32(ph) != 1)	/* PT_LOAD */
+			continue;
+		vaddr = le32(ph + 8);
+		memsz = le32(ph + 20);
+		if (memsz > 0x10000000u || vaddr > 0x10000000u)
+			goto none;
+		if (vaddr < lo)
+			lo = vaddr;
+		if (vaddr + memsz > hi)
+			hi = vaddr + memsz;
+	}
+	sceIoClose(fd);
+	if (hi <= lo)
+		return 0;
+	lo &= ~0xfffu;
+	hi = (hi + 0xfffu) & ~0xfffu;
+	return hi - lo;
+none:
+	sceIoClose(fd);
+	return 0;
+}
+
+static void cdm_set_aside(void)
+{
+	SceIoStat st;
+	unsigned int span;
+
+	if (sceIoGetstat(VITASURF_CDM_TEST_FLAG, &st) < 0 ||
+	    sceIoGetstat(VITASURF_CDM_MODULE, &st) < 0)
+		return;
+	span = module_span(VITASURF_CDM_MODULE);
+	if (span == 0 || span > 128 * MB) {
+		cdm_error = -1;
+		return;
+	}
+	/* whole megabytes, and one more for the stubs of its imports */
+	cdm_size = ((span + MB - 1) & ~(MB - 1)) + MB;
+	cdm_block = sceKernelAllocMemBlock("cdm-set-aside",
+					   SCE_KERNEL_MEMBLOCK_TYPE_USER_RW,
+					   cdm_size, NULL);
+	if (cdm_block < 0) {
+		cdm_error = cdm_block;
+		cdm_block = 0;
+		return;
+	}
+	if (sceKernelGetMemBlockBase(cdm_block, &cdm_base) < 0) {
+		sceKernelFreeMemBlock(cdm_block);
+		cdm_block = 0;
+		cdm_error = -1;
+	}
+}
+
+int vita_heap_cdm_take(void **base, unsigned int *size)
+{
+	SceUID uid = cdm_block;
+
+	cdm_block = 0;
+	*base = uid > 0 ? cdm_base : NULL;
+	*size = uid > 0 ? cdm_size : 0;
+	return uid > 0 ? uid : 0;
+}
+
+void vita_heap_cdm_info(unsigned int *kb, int *error)
+{
+	*kb = cdm_block > 0 ? cdm_size / 1024 : 0;
+	*error = cdm_error;
+}
+
 void _init_vita_heap(void)
 {
 	unsigned int fallback = (unsigned int)_newlib_heap_size_user;
@@ -121,6 +239,8 @@ void _init_vita_heap(void)
 	if (sceKernelCreateLwMutex(&sbrk_mutex, "sbrk mutex", 0, 0, 0) < 0) {
 		return;
 	}
+	/* before the heap takes what is free */
+	cdm_set_aside();
 	size = heap_from_free_memory();
 	if (size != 0 && heap_take(size) == 0) {
 		return;

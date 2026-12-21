@@ -41,6 +41,11 @@ pthread_mutex_t rlock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 thread_local int calls_here = 0;
 int worker_ran = 0;
 
+/* zeroed data larger than a block a Vita application may run code from,
+   as Widevine's 14 MB is, with a pointer to it its loader relocates */
+unsigned char large[24u << 20];
+unsigned char *large_at[2] = { large, large + sizeof(large) - 1 };
+
 struct Seen {
 	Seen() { snprintf(text, sizeof(text), "made %d", 42); }
 	char text[16];
@@ -92,6 +97,13 @@ public:
 		calls_here++;
 		if (strcmp(seen().text, "made 42") != 0)
 			fail_ = "a static";
+		if (large_at[0] != large || *large_at[0] != 0 ||
+		    *large_at[1] != 0 || large[sizeof(large) / 2] != 0)
+			fail_ = "zeroed data";
+		large[sizeof(large) / 2] = 1;
+		*large_at[1] = 2;
+		if (large[sizeof(large) - 1] != 2)
+			fail_ = "zeroed data written";
 		double load[1];
 
 		getloadavg(load, 1);
