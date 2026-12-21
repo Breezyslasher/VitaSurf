@@ -12,9 +12,9 @@
 
 #include "cdm_log.h"
 
-/* a ring of lines, oldest first; 64 KB at most */
+/* a ring of lines, oldest first; 128 KB at most */
 #define LOG_LINES 512
-#define LOG_LINE 128
+#define LOG_LINE 256
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char lines[LOG_LINES][LOG_LINE];
