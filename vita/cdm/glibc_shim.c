@@ -48,6 +48,7 @@
 #include "cdm_log.h"
 #include "elf_arm.h"
 #include "glibc_shim.h"
+#include "vproc.h"
 
 /* glibc's errno numbers on Linux */
 #define G_EPERM 1
@@ -1167,8 +1168,42 @@ static int g_madvise(void *p, uint32_t len, int32_t advice)
 	return 0;
 }
 
-/* ---- files: the random devices and /proc/cpuinfo, nothing else ---- */
+/* ---- files: the random devices, /proc/cpuinfo, and vproc's /proc ---- */
 #define FD_RANDOM 1000
+
+/* vita/vproc answers /proc/self/maps (this process's modules, the
+ * module's own segments and the thread's stack, as the Vita has them) and
+ * /proc/net/unix (no AF_UNIX sockets: the header alone); any other /proc
+ * path is refused, as is every other file */
+static int proc_open(const char *path, int32_t flags)
+{
+	int fd;
+
+	if (strncmp(path, "/proc/", 6) != 0)
+		return -2;
+	if ((flags & 3) != 0) {
+		refused("open %s for writing (flags 0x%x)", path,
+			(unsigned int)flags);
+		set_errno(G_EACCES);
+		return -1;
+	}
+	fd = vproc_open(path, 0);
+	if (fd >= 0 && !vproc_is_virtual_fd(fd)) {
+		vproc_close(fd);
+		fd = -1;
+		errno = ENOENT;
+	}
+	if (fd < 0) {
+		int e = errno;
+
+		refused("open %s (flags 0x%x)", path, (unsigned int)flags);
+		set_errno(e == EMFILE ? G_EMFILE : e == ENOMEM ? G_ENOMEM :
+			  e == EACCES ? G_EACCES : G_ENOENT);
+		return -1;
+	}
+	cdm_log("cdm: the module opened %s", path);
+	return fd;
+}
 
 /* /proc/cpuinfo as Linux writes it for this CPU on 32-bit ARM: a Cortex-A9
  * (implementer 0x41, part 0xc09), the features getauxval's AT_HWCAP gives,
@@ -1266,10 +1301,15 @@ static int32_t cpuinfo_pread(int fd, void *buf, uint32_t n, int64_t off)
 
 static int g_open(const char *path, int32_t flags, ...)
 {
+	int fd;
+
 	if (strcmp(path, "/dev/urandom") == 0 || strcmp(path, "/dev/random") == 0)
 		return FD_RANDOM;
 	if (strcmp(path, "/proc/cpuinfo") == 0)
 		return cpuinfo_open(flags);
+	fd = proc_open(path, flags);
+	if (fd != -2)
+		return fd;
 	refused("open %s (flags 0x%x)", path, (unsigned int)flags);
 	set_errno(G_ENOENT);
 	return -1;
@@ -1285,7 +1325,32 @@ static int32_t g_read(int fd, void *buf, uint32_t n)
 {
 	if (fd == FD_RANDOM)
 		return random_fill(buf, n) ? (int32_t)n : -1;
+	if (vproc_is_virtual_fd(fd))
+		return (int32_t)vproc_read(fd, buf, n);
 	return cpuinfo_read(fd, buf, n);
+}
+
+static int32_t g_lseek(int fd, int32_t off, int whence)
+{
+	off_t r;
+
+	if (!vproc_is_virtual_fd(fd)) {
+		set_errno(fd == FD_RANDOM ? G_EINVAL : G_EBADF);
+		return -1;
+	}
+	r = vproc_lseek(fd, off, whence);
+	if (r < 0)
+		set_errno(G_EINVAL);
+	return (int32_t)r;
+}
+
+static int64_t g_lseek64(int fd, int64_t off, int whence)
+{
+	if (off < INT32_MIN || off > INT32_MAX) {
+		set_errno(G_EINVAL);
+		return -1;
+	}
+	return g_lseek(fd, (int32_t)off, whence);
 }
 
 static int32_t g_write(int fd, const void *buf, uint32_t n)
@@ -1303,6 +1368,8 @@ static int g_close(int fd)
 {
 	int i = cpuinfo_slot(fd);
 
+	if (vproc_is_virtual_fd(fd))
+		return vproc_close(fd);
 	if (i >= 0) {
 		pthread_mutex_lock(&cpuinfo_lock);
 		cpuinfo_fds[i].open = false;
@@ -1365,7 +1432,8 @@ static int g_fstat(int fd, void *st)
 {
 	if (fd == FD_RANDOM)
 		return fill_stat_random(st);
-	if (cpuinfo_slot(fd) >= 0 && cpuinfo_fds[cpuinfo_slot(fd)].open)
+	if (vproc_is_virtual_fd(fd) ||
+	    (cpuinfo_slot(fd) >= 0 && cpuinfo_fds[cpuinfo_slot(fd)].open))
 		return fill_stat_proc(st);
 	set_errno(G_EBADF);
 	return -1;
@@ -2659,6 +2727,13 @@ static int32_t g_pread64(int fd, void *buf, uint32_t n, int64_t off)
 {
 	if (fd == FD_RANDOM)
 		return random_fill(buf, n) ? (int32_t)n : -1;
+	if (vproc_is_virtual_fd(fd)) {
+		if (off < 0 || off > INT32_MAX) {
+			set_errno(G_EINVAL);
+			return -1;
+		}
+		return (int32_t)vproc_pread(fd, buf, n, (off_t)off);
+	}
 	return cpuinfo_pread(fd, buf, n, off);
 }
 
@@ -2972,6 +3047,7 @@ static const struct entry table[] = {
 	F("open", g_open), F("open64", g_open), F("openat", g_openat),
 	F("__open_2", g_open), F("__open64_2", g_open),
 	F("read", g_read), F("write", g_write), F("close", g_close),
+	F("lseek", g_lseek), F("lseek64", g_lseek64),
 	F("access", g_access), F("stat", g_stat), F("stat64", g_stat),
 	F("fstat", g_fstat), F("fstat64", g_fstat), F("__xstat", g_xstat),
 	F("__xstat64", g_xstat), F("__fxstat", g_fxstat), F("__fxstat64", g_fxstat),

@@ -131,9 +131,10 @@ add_executable(${PROJECT_NAME}
     vita/input/vita_settings.c
     vita/input/vita_sitetest.c
 )
+# vproc itself is always built: a decryption module's opens of
+# /proc/self/maps and /proc/net/unix (vita/cdm/glibc_shim.c) call it.
+target_sources(${PROJECT_NAME} PRIVATE vita/vproc/vproc.c)
 if(VITASURF_VPROC)
-    target_sources(${PROJECT_NAME} PRIVATE vita/vproc/vproc.c)
-    target_include_directories(${PROJECT_NAME} PRIVATE vita/vproc)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
         VITASURF_VPROC=1
         VPROC_WRAP VPROC_WRAP_PREAD VPROC_WRAP_STAT VPROC_WRAP_STDIO)
@@ -305,6 +306,7 @@ endif()
 target_include_directories(${PROJECT_NAME} PRIVATE
     vita/platform
     vita/cdm
+    vita/vproc
     vita/surface
     vita/input
     # vita_input.c uses the framebuffer frontend's headers and NetSurf's
