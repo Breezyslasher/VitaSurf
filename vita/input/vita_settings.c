@@ -618,8 +618,12 @@ void vita_settings_close(void)
 
 void vita_settings_refresh(void)
 {
-	if (open_now && window != NULL)
-		fbtk_request_redraw(window);
+	if (!open_now || window == NULL)
+		return;
+	/* the rows' text first: a redraw alone draws what they held, so a
+	 * download's progress showed only once Settings was opened again */
+	update();
+	fbtk_request_redraw(window);
 }
 
 bool vita_settings_key(enum nsfb_key_code_e key, bool down)
