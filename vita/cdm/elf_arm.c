@@ -652,6 +652,32 @@ static uintptr_t symbol_value(struct elf_module *m, uint32_t i,
 	return (uintptr_t)m->data_of[i];
 }
 
+/* what the module calls in place of each function it imports
+ * (elf_set_call_hook), or none */
+static elf_call_hook call_hook;
+
+void elf_set_call_hook(elf_call_hook hook)
+{
+	call_hook = hook;
+}
+
+/* an import's slot for calls: every PLT slot, and a GOT entry of a
+ * function; the module's own symbols and imported data keep theirs */
+static uintptr_t hook_import(struct elf_module *m, uint32_t i, uint32_t type,
+			     uintptr_t v)
+{
+	struct elf_sym s;
+
+	if (i == 0 || i >= m->nsyms)
+		return v;
+	sym_at(m, i, &s);
+	if (s.shndx != 0)
+		return v;
+	if (type == R_ARM_GLOB_DAT && (s.info & 15) != STT_FUNC)
+		return v;
+	return call_hook(sym_name(m, &s), v);
+}
+
 static bool relocate(struct elf_module *m, uintptr_t rel, uint32_t size,
 		     elf_resolver resolve, void *ctx, char *err, size_t errlen)
 {
@@ -686,6 +712,8 @@ static bool relocate(struct elf_module *m, uintptr_t rel, uint32_t size,
 		case R_ARM_GLOB_DAT:
 		case R_ARM_JUMP_SLOT:
 			v = symbol_value(m, sym, resolve, ctx, &ok);
+			if (call_hook != NULL && v != 0)
+				v = hook_import(m, sym, type, v);
 			wr32(p, (uint32_t)v);
 			break;
 		case R_ARM_IRELATIVE: {

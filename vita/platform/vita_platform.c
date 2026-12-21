@@ -646,6 +646,7 @@ static const char *const flag_paths[VITA_FLAG_COUNT] = {
 	VITASURF_NETLOG_FLAG,
 	VITASURF_NOCACHE_FLAG,
 	VITASURF_CDM_TEST_FLAG,
+	VITASURF_CDM_TRACE_FLAG,
 };
 static signed char flag_start[VITA_FLAG_COUNT];
 static signed char flag_now[VITA_FLAG_COUNT];

@@ -4,6 +4,7 @@
 # a glibc-built ARM shared object as the Vita loads a real module.
 # Needs gcc-arm-linux-gnueabihf, g++-arm-linux-gnueabihf and qemu-user.
 #   tests/cdm/run.sh [OUT_DIR]
+# TRACE=FILE writes the module's calls into VitaSurf there (cdm_trace.c)
 set -e
 R=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-$(mktemp -d)}
@@ -15,7 +16,7 @@ $CXX $CF -std=c++17 -fPIC -shared -fvisibility=hidden -fno-exceptions \
   -fno-rtti -static-libstdc++ -static-libgcc -I"$R/vita/cdm/api" \
   -Wl,-z,separate-code -Wl,-z,max-page-size=0x10000 \
   -o "$OUT/libfakecdm.so" "$R/tests/cdm/fake-cdm.cpp" -lpthread
-for f in elf_arm glibc_shim cdm_log; do
+for f in elf_arm glibc_shim cdm_log cdm_trace; do
   $CC $CF -std=gnu99 -Wmissing-prototypes -c "$R/vita/cdm/$f.c" -o "$OUT/$f.o"
 done
 $CXX $CF -std=c++17 -fno-exceptions -fno-rtti -I"$R/vita/cdm" \
@@ -23,10 +24,11 @@ $CXX $CF -std=c++17 -fno-exceptions -fno-rtti -I"$R/vita/cdm" \
 $CC $CF -std=gnu99 -I"$R/vita/cdm" -c "$R/tests/cdm/cdm-load-test.c" \
   -o "$OUT/cdm-load-test.o"
 $CXX -o "$OUT/cdm-load-test" "$OUT"/cdm-load-test.o "$OUT"/elf_arm.o \
-  "$OUT"/glibc_shim.o "$OUT"/cdm_log.o "$OUT"/cdm_host.o -lpthread -lm
+  "$OUT"/glibc_shim.o "$OUT"/cdm_log.o "$OUT"/cdm_trace.o "$OUT"/cdm_host.o \
+  -lpthread -lm
 echo "imports the stand-in module has:"
 arm-linux-gnueabihf-nm -D --undefined-only "$OUT/libfakecdm.so" | awk '{print $2}' | tr '\n' ' '
 echo
 mkdir -p "$OUT/store"
 qemu-arm -L /usr/arm-linux-gnueabihf "$OUT/cdm-load-test" \
-  "$OUT/libfakecdm.so" "$OUT/store"
+  "$OUT/libfakecdm.so" "$OUT/store" ${TRACE:+"$TRACE"}

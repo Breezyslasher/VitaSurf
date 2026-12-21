@@ -155,6 +155,11 @@ static void set_errno(int e)
 	*g___errno_location() = e;
 }
 
+int glibc_shim_errno(void)
+{
+	return *g___errno_location();
+}
+
 /* this system's error number as glibc's */
 static int gerr(int e)
 {

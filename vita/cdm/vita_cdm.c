@@ -18,6 +18,8 @@
 #include "cdm_fetch.h"
 #include "cdm_host.h"
 #include "cdm_log.h"
+#include "cdm_trace.h"
+#include "elf_arm.h"
 #include "glibc_shim.h"
 #include "vita_cdm.h"
 
@@ -77,6 +79,16 @@ void vita_cdm_startup(void)
 				 "be set aside (0x%08x)", (unsigned int)e);
 	}
 	glibc_shim_set_fatal(fatal);
+	if (vita_flag_at_start(VITA_FLAG_CDM_TRACE)) {
+		if (cdm_trace_start(VITASURF_CDM_TRACE)) {
+			elf_set_call_hook(cdm_trace_wrap);
+			vita_log("cdm: every call the module makes into VitaSurf "
+				 "goes to %s as it is made", VITASURF_CDM_TRACE);
+		} else {
+			vita_log("cdm: the trace of the module's calls could "
+				 "not be made at %s", VITASURF_CDM_TRACE);
+		}
+	}
 	memset(&test, 0, sizeof(test));
 	test.module = CDM_MODULE;
 	test.store = CDM_STORE;

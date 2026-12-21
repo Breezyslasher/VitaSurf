@@ -54,7 +54,11 @@
 /* a file of this name has the browser try a content decryption module the
    user has put in cdm/ as it starts (vita/cdm/vita_cdm.c) */
 #define VITASURF_CDM_TEST_FLAG VITASURF_DATA_DIR "/cdmtest"
+/* a file of this name has that test write every call the module makes into
+   VitaSurf, and what each returned, to cdm/trace.txt (vita/cdm/cdm_trace.c) */
+#define VITASURF_CDM_TRACE_FLAG VITASURF_DATA_DIR "/cdmtrace"
 #define VITASURF_CDM_DIR VITASURF_DATA_DIR "/cdm"
+#define VITASURF_CDM_TRACE VITASURF_CDM_DIR "/trace.txt"
 #define VITASURF_CDM_MODULE VITASURF_CDM_DIR "/libwidevinecdm.so"
 #define VITASURF_CA_BUNDLE    VITASURF_RES_DIR "/cacert.pem"
 /* Intl.NumberFormat's locale data, from scripts/gen-intl-numbers.mjs */
@@ -337,6 +341,7 @@ enum vita_flag {
 	VITA_FLAG_NETLOG,		/**< netlog: every request logged */
 	VITA_FLAG_NOCACHE,		/**< nocache: the caches off */
 	VITA_FLAG_CDM_TEST,		/**< cdmtest: try the user's CDM */
+	VITA_FLAG_CDM_TRACE,		/**< cdmtrace: trace its calls */
 	VITA_FLAG_COUNT
 };
 

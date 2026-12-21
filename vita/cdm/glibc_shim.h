@@ -33,4 +33,7 @@ void glibc_shim_run_atexit(void);
 /** How many calls the module made that were refused, since loading. */
 unsigned int glibc_shim_refusals(void);
 
+/** The module's errno on this thread, as the stand-ins set it. */
+int glibc_shim_errno(void);
+
 #endif

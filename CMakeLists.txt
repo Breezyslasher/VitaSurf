@@ -284,8 +284,8 @@ endif()
 # run through the CDM interface (vita/cdm/api, Chromium's, BSD); the
 # host is C++ for the interface's virtual classes alone
 target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
-    vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_host.cpp
-    vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
+    vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_trace.c
+    vita/cdm/cdm_host.cpp vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
 set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
     COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
 # kubridge (vdpm's kubridge package), a kernel plugin the user installs,

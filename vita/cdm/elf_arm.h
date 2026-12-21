@@ -52,6 +52,15 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 /** An exported symbol's address, or NULL. */
 void *elf_symbol(struct elf_module *m, const char *name);
 
+/**
+ * A function the loader asks, for each function a module imports, what
+ * the module should call in its place (given the import's name and the
+ * address it resolved to). NULL, as it starts, keeps the addresses as
+ * they are. Set before elf_load; cdm_trace_wrap is one.
+ */
+typedef uintptr_t (*elf_call_hook)(const char *name, uintptr_t addr);
+void elf_set_call_hook(elf_call_hook hook);
+
 /** Run the finalisers and let the module's memory go. */
 void elf_unload(struct elf_module *m);
 
