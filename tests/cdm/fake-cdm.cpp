@@ -25,6 +25,8 @@
 #include <locale.h>
 #include <langinfo.h>
 #include <sstream>
+#include <semaphore.h>
+#include <setjmp.h>
 #include <sys/auxv.h>
 #include <time.h>
 #include <unistd.h>
@@ -34,6 +36,8 @@
 /* a glibc function nothing stands in for, so the loader's stub for it
    is called and logs its name */
 extern "C" int getloadavg(double *, int);
+extern "C" void *__libc_malloc(size_t);
+extern "C" void __libc_free(void *);
 
 #include "content_decryption_module.h"
 
@@ -122,6 +126,28 @@ public:
 				fail_ = "a locale this system has not";
 			if (c != (locale_t)0)
 				freelocale(c);
+		}
+		/* glibc's allocator by its own names, semaphores, and a
+		   jump back through setjmp, as Widevine imports them */
+		{
+			sem_t sem;
+			jmp_buf jb;
+			volatile int jumped = 0;
+			void *p = __libc_malloc(64);
+
+			if (p == nullptr)
+				fail_ = "__libc_malloc";
+			__libc_free(p);
+			if (sem_init(&sem, 0, 1) != 0 || sem_trywait(&sem) != 0 ||
+			    sem_trywait(&sem) == 0 || sem_post(&sem) != 0 ||
+			    sem_wait(&sem) != 0 || sem_destroy(&sem) != 0)
+				fail_ = "a semaphore";
+			if (setjmp(jb) == 0) {
+				jumped = 1;
+				longjmp(jb, 5);
+			}
+			if (jumped != 1)
+				fail_ = "setjmp";
 		}
 		if (large_at[0] != large || *large_at[0] != 0 ||
 		    *large_at[1] != 0 || large[sizeof(large) / 2] != 0)

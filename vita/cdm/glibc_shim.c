@@ -24,6 +24,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <sched.h>
+#include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -2331,6 +2332,193 @@ static void g_arc4random_buf(void *p, size_t n)
 		die("no random numbers for arc4random_buf");
 }
 
+/* ---- libgcc's run-time helpers, which return in registers of their own,
+   so only libgcc's own will do; this binary links them ---- */
+extern void __aeabi_uidiv(void), __aeabi_uidivmod(void), __aeabi_idiv(void),
+	__aeabi_idivmod(void), __aeabi_uldivmod(void), __aeabi_ldivmod(void),
+	__udivsi3(void), __divsi3(void);
+
+/* ---- semaphores: 16 bytes, this system's counter in the first word ---- */
+struct gsem { pthread_mutex_t m; pthread_cond_t c; uint32_t v; };
+
+static struct gsem *gsem_of(void *g)
+{
+	struct gsem *p;
+
+	memcpy(&p, g, sizeof(p));
+	if (p == NULL)
+		die("a semaphore used before sem_init");
+	return p;
+}
+
+static int g_sem_init(void *g, int pshared, uint32_t value)
+{
+	struct gsem *p = malloc(sizeof(*p));
+
+	(void)pshared;
+	if (p == NULL) {
+		set_errno(G_ENOMEM);
+		return -1;
+	}
+	pthread_mutex_init(&p->m, NULL);
+	pthread_cond_init(&p->c, NULL);
+	p->v = value;
+	memset(g, 0, 16);
+	memcpy(g, &p, sizeof(p));
+	return 0;
+}
+
+static int g_sem_destroy(void *g)
+{
+	struct gsem *p;
+
+	memcpy(&p, g, sizeof(p));
+	if (p != NULL) {
+		pthread_cond_destroy(&p->c);
+		pthread_mutex_destroy(&p->m);
+		free(p);
+	}
+	memset(g, 0, 16);
+	return 0;
+}
+
+static int g_sem_wait(void *g)
+{
+	struct gsem *p = gsem_of(g);
+
+	pthread_mutex_lock(&p->m);
+	while (p->v == 0)
+		pthread_cond_wait(&p->c, &p->m);
+	p->v--;
+	pthread_mutex_unlock(&p->m);
+	return 0;
+}
+
+static int g_sem_trywait(void *g)
+{
+	struct gsem *p = gsem_of(g);
+	int r = 0;
+
+	pthread_mutex_lock(&p->m);
+	if (p->v == 0)
+		r = -1;
+	else
+		p->v--;
+	pthread_mutex_unlock(&p->m);
+	if (r != 0)
+		set_errno(G_EAGAIN);
+	return r;
+}
+
+static int g_sem_post(void *g)
+{
+	struct gsem *p = gsem_of(g);
+
+	pthread_mutex_lock(&p->m);
+	p->v++;
+	pthread_cond_signal(&p->c);
+	pthread_mutex_unlock(&p->m);
+	return 0;
+}
+
+/* ---- the rest of what a module asks of glibc ---- */
+static int g_fcntl(int fd, int cmd, ...)
+{
+	/* F_GETFD, F_SETFD, F_GETFL, F_SETFL: nothing to say or change */
+	if (cmd >= 1 && cmd <= 4)
+		return 0;
+	refused("fcntl %d on descriptor %d", cmd, fd);
+	set_errno(G_EINVAL);
+	return -1;
+}
+
+static int32_t g_pread64(int fd, void *buf, uint32_t n, int64_t off)
+{
+	(void)off;
+	if (fd == FD_RANDOM)
+		return random_fill(buf, n) ? (int32_t)n : -1;
+	set_errno(G_EBADF);
+	return -1;
+}
+
+static int g_getc(struct gfile *f) { (void)f; return -1; }
+static int g_ungetc(int c, struct gfile *f) { (void)c; (void)f; return -1; }
+
+static char *g_fgets_chk(char *buf, uint32_t size, int n, struct gfile *f)
+{
+	(void)buf; (void)size; (void)n; (void)f;
+	return NULL;
+}
+
+static void g_perror(const char *s)
+{
+	int e = *g___errno_location();
+
+	cdm_log("cdm: the module's perror: %s%serror %d", s ? s : "",
+		s && *s ? ": " : "", e);
+}
+
+static int g_vasprintf_chk(char **out, int flag, const char *fmt, va_list ap)
+{
+	va_list again;
+	int n;
+
+	(void)flag;
+	va_copy(again, ap);
+	n = vsnprintf(NULL, 0, fmt, ap);
+	if (n < 0 || (*out = malloc((size_t)n + 1)) == NULL) {
+		va_end(again);
+		*out = NULL;
+		return -1;
+	}
+	vsnprintf(*out, (size_t)n + 1, fmt, again);
+	va_end(again);
+	return n;
+}
+
+static void *g_catopen(const char *name, int flag)
+{
+	(void)name;
+	(void)flag;
+	set_errno(G_ENOENT);
+	return (void *)-1;
+}
+
+static const char *g_catgets(void *cat, int set, int num, const char *def)
+{
+	(void)cat; (void)set; (void)num;
+	return def;
+}
+
+static int g_catclose(void *cat) { (void)cat; return 0; }
+
+static int g_mbtowc(g_wchar *pwc, const char *s, size_t n)
+{
+	size_t r;
+
+	if (s == NULL)
+		return 0;
+	r = g_mbrtowc(pwc, s, n, NULL);
+	return r == (size_t)-1 || r == (size_t)-2 ? -1 : (int)r;
+}
+
+static long long g_strtoll_l(const char *s, char **e, int b, struct g_locale *l) { (void)l; return strtoll(s, e, b); }
+static unsigned long long g_strtoull_l(const char *s, char **e, int b, struct g_locale *l) { (void)l; return strtoull(s, e, b); }
+static int g_backtrace(void **buf, int n) { (void)buf; (void)n; return 0; }
+
+/* no fork here, so nothing a fork would run */
+static int g_register_atfork(void (*pre)(void), void (*parent)(void),
+			     void (*child)(void), void *dso)
+{
+	(void)pre; (void)parent; (void)child; (void)dso;
+	return 0;
+}
+
+static void g_longjmp_chk(jmp_buf env, int val)
+{
+	longjmp(env, val);
+}
+
 static int g_ioctl(int fd, unsigned long req, ...)
 {
 	refused("ioctl 0x%lx on descriptor %d", req, fd);
@@ -2462,6 +2650,33 @@ static const struct entry table[] = {
 	F("iconv_close", g_iconv_close),
 	F("arc4random", g_arc4random), F("arc4random_buf", g_arc4random_buf),
 	F("ioctl", g_ioctl), F("__ioctl_time64", g_ioctl),
+	/* libgcc's helpers, glibc's allocator names, and the rest */
+	F("__aeabi_uidiv", __aeabi_uidiv), F("__aeabi_uidivmod", __aeabi_uidivmod),
+	F("__aeabi_idiv", __aeabi_idiv), F("__aeabi_idivmod", __aeabi_idivmod),
+	F("__aeabi_uldivmod", __aeabi_uldivmod),
+	F("__aeabi_ldivmod", __aeabi_ldivmod),
+	F("__udivsi3", __udivsi3), F("__divsi3", __divsi3),
+	F("__libc_malloc", malloc), F("__libc_calloc", calloc),
+	F("__libc_realloc", realloc), F("__libc_free", free),
+	F("__libc_memalign", g_memalign),
+	F("bcmp", memcmp), SAME(rand),
+	F("sem_init", g_sem_init), F("sem_destroy", g_sem_destroy),
+	F("sem_wait", g_sem_wait), F("sem_trywait", g_sem_trywait),
+	F("sem_post", g_sem_post),
+	F("fcntl", g_fcntl), F("fcntl64", g_fcntl), F("__fcntl", g_fcntl),
+	F("pread", g_pread64), F("pread64", g_pread64), F("__close", g_close),
+	F("getc", g_getc), F("_IO_getc", g_getc), F("ungetc", g_ungetc),
+	F("__fgets_chk", g_fgets_chk), F("perror", g_perror),
+	F("__vasprintf_chk", g_vasprintf_chk),
+	F("catopen", g_catopen), F("catgets", g_catgets),
+	F("catclose", g_catclose), F("mbtowc", g_mbtowc),
+	F("strtoll_l", g_strtoll_l), F("__strtoll_l", g_strtoll_l),
+	F("strtoull_l", g_strtoull_l), F("__strtoull_l", g_strtoull_l),
+	F("backtrace", g_backtrace),
+	F("__register_atfork", g_register_atfork),
+	/* setjmp must be the routine itself, which keeps its caller's frame */
+	F("_setjmp", (setjmp)), F("setjmp", (setjmp)),
+	F("__longjmp_chk", g_longjmp_chk), F("longjmp", g_longjmp_chk),
 	SAME(snprintf), SAME(vsnprintf), SAME(sprintf), SAME(vsprintf),
 	SAME(sscanf), SAME(vsscanf),
 	F("__isoc99_sscanf", g_isoc99_sscanf), F("__isoc99_vsscanf", vsscanf),

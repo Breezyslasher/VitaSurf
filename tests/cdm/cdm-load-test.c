@@ -69,6 +69,8 @@ int main(int argc, char **argv)
 	}
 	while (!vita_cdm_test_done(&passed) && waited < 40000) {
 		cdm_log_drain(emit);
+		fflush(stdout);
+		cdm_log_written();
 		usleep(20000);
 		waited += 20;
 	}

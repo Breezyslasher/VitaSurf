@@ -24,6 +24,8 @@
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static char lines[LOG_LINES][LOG_LINE];
 static unsigned int head, count, dropped;
+/* lines logged, taken by the drain, and known written where they go */
+static unsigned int logged, drained, written;
 
 void cdm_log(const char *fmt, ...)
 {
@@ -39,6 +41,7 @@ void cdm_log(const char *fmt, ...)
 	} else {
 		memcpy(lines[(head + count) % LOG_LINES], buf, LOG_LINE);
 		count++;
+		logged++;
 	}
 	pthread_mutex_unlock(&lock);
 }
@@ -59,20 +62,41 @@ unsigned int cdm_log_drain(void (*emit)(const char *line))
 		memcpy(buf, lines[head], LOG_LINE);
 		head = (head + 1) % LOG_LINES;
 		count--;
+		drained++;
 		pthread_mutex_unlock(&lock);
 		emit(buf);
 	}
 }
 
+unsigned int cdm_log_unwritten(void)
+{
+	unsigned int n;
+
+	pthread_mutex_lock(&lock);
+	n = drained - written;
+	pthread_mutex_unlock(&lock);
+	return n;
+}
+
+void cdm_log_written(void)
+{
+	pthread_mutex_lock(&lock);
+	written = drained;
+	pthread_mutex_unlock(&lock);
+}
+
 bool cdm_log_settle(unsigned int ms)
 {
-	unsigned int waited = 0, left;
+	unsigned int waited = 0, target, have;
 
+	pthread_mutex_lock(&lock);
+	target = logged;
+	pthread_mutex_unlock(&lock);
 	for (;;) {
 		pthread_mutex_lock(&lock);
-		left = count;
+		have = written;
 		pthread_mutex_unlock(&lock);
-		if (left == 0)
+		if ((int)(have - target) >= 0)
 			return true;
 		if (waited >= ms)
 			return false;

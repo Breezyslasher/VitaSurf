@@ -185,7 +185,7 @@ void vita_cdm_tick(void)
 		}
 	}
 	if (!started || reported)
-		return;
+		goto written;
 	lost = cdm_log_drain(emit);
 	if (lost != 0)
 		vita_log("cdm: %u of the module's log lines were lost", lost);
@@ -194,5 +194,11 @@ void vita_cdm_tick(void)
 		vita_log("cdm: the module test %s", passed ? "passed" :
 			 "did not pass");
 		reported = true;
+	}
+written:
+	/* on the card before the module's code runs (cdm_log_settle) */
+	if (cdm_log_unwritten() != 0) {
+		vita_log_flush();
+		cdm_log_written();
 	}
 }

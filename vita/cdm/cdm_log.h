@@ -28,9 +28,18 @@ void cdm_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 unsigned int cdm_log_drain(void (*emit)(const char *line));
 
 /**
- * Wait up to `ms` for every line to be drained (true when they were). The
- * module's code runs on the thread that logs, and a crash in it takes the
- * lines still queued with it, so the loader waits before running any.
+ * The drain's side: how many lines it has taken that are not yet known to
+ * be written where they go, and that they now are (after the log file is
+ * flushed, as a crash loses what its buffer holds).
+ */
+unsigned int cdm_log_unwritten(void);
+void cdm_log_written(void);
+
+/**
+ * Wait up to `ms` for every line logged so far to be drained and written
+ * (true when they were). The module's code runs on the thread that logs,
+ * and a crash in it takes the lines still queued, or still in the log
+ * file's buffer, with it, so the loader waits before running any.
  */
 bool cdm_log_settle(unsigned int ms);
 
