@@ -90,8 +90,31 @@ public:
 		if (fd < 0 || read(fd, r, sizeof(r)) != (int)sizeof(r))
 			fail_ = "random";
 		close(fd);
-		if (open("/proc/self/maps", O_RDONLY) >= 0)
+		if (open("/proc/self/status", O_RDONLY) >= 0)
 			fail_ = "a file it should not have";
+		/* /proc/self/maps lists this module's own code by its path,
+		   as Linux does; /proc/net/unix is its header alone */
+		{
+			char m[16384];
+			size_t got = 0;
+			ssize_t k;
+
+			fd = open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+			while (fd >= 0 && got < sizeof(m) - 1 &&
+			       (k = read(fd, m + got, 100)) > 0)
+				got += (size_t)k;
+			m[got] = 0;
+			if (fd < 0 || close(fd) != 0 ||
+			    strstr(m, "r-xp") == nullptr ||
+			    strstr(m, "libfakecdm.so\n") == nullptr)
+				fail_ = "its maps";
+			fd = open("/proc/net/unix", O_RDONLY);
+			got = fd < 0 ? 0 : (size_t)read(fd, m, sizeof(m) - 1);
+			m[got] = 0;
+			if (fd < 0 || strncmp(m, "Num       RefCount", 18) != 0)
+				fail_ = "its sockets";
+			close(fd);
+		}
 		if (!(getauxval(AT_HWCAP) & 4096))
 			fail_ = "no NEON";
 		pthread_mutex_lock(&rlock);

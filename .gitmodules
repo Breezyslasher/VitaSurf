@@ -74,3 +74,7 @@
 	path = deps/wamr
 	url = https://github.com/bytecodealliance/wasm-micro-runtime.git
 	ignore = dirty
+[submodule "deps/vita-procfs"]
+	path = deps/vita-procfs
+	url = https://github.com/Breezyslasher/vita-procfs
+	ignore = dirty

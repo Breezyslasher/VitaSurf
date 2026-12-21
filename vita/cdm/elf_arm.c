@@ -34,6 +34,7 @@
 
 #include "cdm_log.h"
 #include "elf_arm.h"
+#include "vproc.h"
 
 /* ---- ELF32, as much of it as is read here ---- */
 #define EI_NIDENT 16
@@ -119,6 +120,7 @@ struct seg {
 
 struct elf_module {
 	char name[64];
+	char path[256];	/* as /proc/self/maps names it */
 	uint8_t *mem;		/* the block the segments are in */
 	size_t size;
 	uintptr_t base;		/* what each address in the object is added to */
@@ -829,6 +831,33 @@ static void free_module(struct elf_module *m)
 	free(m);
 }
 
+/* /proc/self/maps (deps/vita-procfs) lists each loaded module's segments
+ * under its path, as Linux lists a mapped library; called with
+ * loaded_lock held whenever the loaded modules change. */
+static void maps_note_modules(void)
+{
+	unsigned int i;
+	int j;
+
+	vproc_clear_regions();
+	for (i = 0; i < MODULES_MAX; i++) {
+		struct elf_module *m = loaded[i];
+
+		if (m == NULL || m->phdr == NULL)
+			continue;
+		for (j = 0; j < m->phnum; j++) {
+			const struct elf_phdr *ph = &m->phdr[j];
+
+			if (ph->type != PT_LOAD || ph->memsz == 0)
+				continue;
+			vproc_add_region(m->base + ph->vaddr,
+					 m->base + ph->vaddr + ph->memsz,
+					 ph->flags & 7u, ph->offset & ~0xfffu,
+					 m->path);
+		}
+	}
+}
+
 struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			    void *ctx, char *err, size_t errlen)
 {
@@ -854,6 +883,7 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	}
 	base_name = strrchr(path, '/');
 	snprintf(m->name, sizeof(m->name), "%s", base_name ? base_name + 1 : path);
+	snprintf(m->path, sizeof(m->path), "%s", path);
 	if (len < sizeof(eh)) {
 		snprintf(err, errlen, "it is too short to be an ELF file");
 		goto fail;
@@ -1085,6 +1115,8 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			break;
 		}
 	}
+	if (slot >= 0)
+		maps_note_modules();
 	pthread_mutex_unlock(&loaded_lock);
 	if (slot < 0) {
 		snprintf(err, errlen, "too many modules are loaded");
@@ -1145,6 +1177,7 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 fail_slot:
 	pthread_mutex_lock(&loaded_lock);
 	loaded[slot] = NULL;
+	maps_note_modules();
 	pthread_mutex_unlock(&loaded_lock);
 fail:
 	free(file);
@@ -1184,6 +1217,7 @@ void elf_unload(struct elf_module *m)
 	for (i = 0; i < MODULES_MAX; i++)
 		if (loaded[i] == m)
 			loaded[i] = NULL;
+	maps_note_modules();
 	pthread_mutex_unlock(&loaded_lock);
 	if (m->tls_keyed)
 		pthread_key_delete(m->tls_key);

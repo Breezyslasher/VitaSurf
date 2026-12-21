@@ -16,14 +16,16 @@ $CXX $CF -std=c++17 -fPIC -shared -fvisibility=hidden -fno-exceptions \
   -Wl,-z,separate-code -Wl,-z,max-page-size=0x10000 \
   -o "$OUT/libfakecdm.so" "$R/tests/cdm/fake-cdm.cpp" -lpthread
 for f in elf_arm glibc_shim cdm_log; do
-  $CC $CF -std=gnu99 -Wmissing-prototypes -c "$R/vita/cdm/$f.c" -o "$OUT/$f.o"
+  $CC $CF -std=gnu99 -Wmissing-prototypes -I"$R/deps/vita-procfs" \
+    -c "$R/vita/cdm/$f.c" -o "$OUT/$f.o"
 done
+$CC $CF -std=gnu99 -c "$R/deps/vita-procfs/vproc.c" -o "$OUT/vproc.o"
 $CXX $CF -std=c++17 -fno-exceptions -fno-rtti -I"$R/vita/cdm" \
   -c "$R/vita/cdm/cdm_host.cpp" -o "$OUT/cdm_host.o"
 $CC $CF -std=gnu99 -I"$R/vita/cdm" -c "$R/tests/cdm/cdm-load-test.c" \
   -o "$OUT/cdm-load-test.o"
 $CXX -o "$OUT/cdm-load-test" "$OUT"/cdm-load-test.o "$OUT"/elf_arm.o \
-  "$OUT"/glibc_shim.o "$OUT"/cdm_log.o "$OUT"/cdm_host.o -lpthread -lm
+  "$OUT"/glibc_shim.o "$OUT"/cdm_log.o "$OUT"/vproc.o "$OUT"/cdm_host.o -lpthread -lm
 echo "imports the stand-in module has:"
 arm-linux-gnueabihf-nm -D --undefined-only "$OUT/libfakecdm.so" | awk '{print $2}' | tr '\n' ' '
 echo
