@@ -146,6 +146,10 @@ static pthread_mutex_t loaded_lock = PTHREAD_MUTEX_INITIALIZER;
 #define HWCAP_ARM (2u | 4u | 16u | 64u | 128u | 4096u | 8192u | 32768u | (1u << 19))
 
 /* ---- memory that may run code ---- */
+#ifdef __vita__
+/* sceKernelAllocMemBlockForVM's limit */
+#define VM_BLOCK_MAX (16u * 1024u * 1024u)
+#endif
 static void *exec_alloc(struct elf_module *m, size_t size, size_t align,
 			bool stubs, size_t *got)
 {
@@ -576,6 +580,12 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 			snprintf(err, errlen, "a segment runs past the file");
 			goto fail;
 		}
+		cdm_log("cdm: a segment at 0x%08x, %u KB in memory, %u KB "
+			"in the file, %s%s%s", (unsigned int)ph->vaddr,
+			(unsigned int)(ph->memsz >> 10),
+			(unsigned int)(ph->filesz >> 10),
+			(ph->flags & 4) ? "r" : "-", (ph->flags & 2) ? "w" : "-",
+			(ph->flags & 1) ? "x" : "-");
 		if (ph->vaddr < lo)
 			lo = ph->vaddr;
 		if (ph->vaddr + ph->memsz > hi)
@@ -590,6 +600,18 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 	lo &= ~0xfffu;
 	hi = (hi + 0xfffu) & ~0xfffu;
 	need = hi - lo;
+#ifdef __vita__
+	if (need > VM_BLOCK_MAX) {
+		/* the segments keep their places relative to one another, as
+		   the code reaches its data by offsets fixed when it was
+		   linked, so they are one block or none */
+		snprintf(err, errlen, "it spans %u KB, and a block an "
+			 "application may run code from is %u KB at most",
+			 (unsigned int)(need >> 10),
+			 (unsigned int)(VM_BLOCK_MAX >> 10));
+		goto fail;
+	}
+#endif
 	m->mem = exec_alloc(m, need, maxalign, false, &got);
 	if (m->mem == NULL) {
 		snprintf(err, errlen, "no memory to run %u KB of code from",
