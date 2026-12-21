@@ -1,0 +1,50 @@
+diff --git a/content/hlcache.c b/content/hlcache.c
+index de2dff3..7286634 100644
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -26,6 +26,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
++#include <nsutils/time.h>
+ 
+ #include "utils/http.h"
+ #include "utils/log.h"
+@@ -111,10 +112,22 @@ static struct hlcache_s *hlcache = NULL;
+ /**
+  * Attempt to clean the cache
+  */
++/*
++ * How long one clean may spend letting contents go before it gives the
++ * rest a turn of their own (VitaSurf): a page's sheets, scripts and images
++ * went in one call, a parsed sheet taking up to 300 ms to free, and
++ * GitHub's came to 1187 ms on the Vita in build 913's log.
++ */
++#define HLCACHE_CLEAN_SLICE_MS 30
++#define HLCACHE_CLEAN_AGAIN_MS 10
++
+ static void hlcache_clean(void *force_clean_flag)
+ {
+ 	hlcache_entry *entry, *next;
+ 	bool force_clean = (force_clean_flag != NULL);
++	uint64_t t0, now;
++
++	nsu_getmonotonic_ms(&t0);
+ 
+ again:
+ 	for (entry = hlcache->content_list; entry != NULL; entry = next) {
+@@ -173,6 +186,14 @@ again:
+ 		/* Destroy entry */
+ 		free(entry);
+ 
++		/* the rest in a turn of their own (VitaSurf) */
++		nsu_getmonotonic_ms(&now);
++		if (!force_clean && now - t0 >= HLCACHE_CLEAN_SLICE_MS) {
++			guit->misc->schedule(HLCACHE_CLEAN_AGAIN_MS,
++					     hlcache_clean, NULL);
++			return;
++		}
++
+ 		/* a page let go lets go of what it was loading: those are
+ 		 * looked at again now, not at the next clean (VitaSurf) */
+ 		goto again;

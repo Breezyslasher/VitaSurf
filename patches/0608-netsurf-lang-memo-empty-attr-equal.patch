@@ -1,0 +1,172 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index d2bb68e..e4cb7fc 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -359,6 +359,51 @@ static void nscss_dom_user_data_handler(dom_node_operation operation,
+  * \return Pointer to selection results (containing computed styles),
+  *         or NULL on failure
+  */
++/*
++ * The languages node_is_lang found in the selection under way (VitaSurf):
++ * an element's, or that it has none (len -1), for a few elements, kept
++ * only while lang_epoch is the one they were found in, which each
++ * selection moves on, as the tree cannot change during one.
++ */
++#define LANG_SEEN 16
++#define LANG_SEEN_TEXT 48
++struct lang_seen {
++	void *node;
++	uint32_t epoch;
++	int len;
++	char text[LANG_SEEN_TEXT];
++};
++static struct lang_seen lang_seen[LANG_SEEN];
++static uint32_t lang_epoch = 1;
++
++static unsigned lang_seen_slot(const void *node)
++{
++	return (unsigned) (((uintptr_t) node >> 4) ^
++			   ((uintptr_t) node >> 9)) & (LANG_SEEN - 1);
++}
++
++static struct lang_seen *lang_seen_get(void *node)
++{
++	struct lang_seen *e = &lang_seen[lang_seen_slot(node)];
++
++	return e->node == node && e->epoch == lang_epoch ? e : NULL;
++}
++
++static void lang_seen_put(void *node, bool found, const char *v, size_t vl)
++{
++	struct lang_seen *e = &lang_seen[lang_seen_slot(node)];
++
++	if (found && vl >= LANG_SEEN_TEXT) {
++		return;	/* a language that long is not kept */
++	}
++	e->node = node;
++	e->epoch = lang_epoch;
++	e->len = found ? (int) vl : -1;
++	if (found && vl > 0) {
++		memmove(e->text, v, vl);
++	}
++}
++
+ /* libcss's phase clock (VitaSurf); see css_select_style */
+ extern uint64_t (*css_select_clock_us)(void);
+ 
+@@ -386,6 +431,8 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 		css_select_ctx_set_clock(ctx->ctx, false, 0);
+ 	/* libcss times its phases with our clock (VitaSurf) */
+ 	css_select_clock_us = vitasurf_clock_us;
++	/* the languages node_is_lang found hold for this selection alone */
++	lang_epoch++;
+ 
+ 	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
+ 			&selection_handler, ctx, &styles);
+@@ -1504,11 +1551,6 @@ css_error node_has_attribute_equal(void *pw, void *node,
+ 
+ 	size_t vlen = lwc_string_length(value);
+ 
+-	if (vlen == 0) {
+-		*match = false;
+-		return CSS_OK;
+-	}
+-
+ 	name = qname_interned(qname);
+ 	if (name == NULL)
+ 		return CSS_NOMEM;
+@@ -1519,8 +1561,14 @@ css_error node_has_attribute_equal(void *pw, void *node,
+ 		return CSS_OK;
+ 	}
+ 
+-
+-	*match = dom_string_caseless_lwc_isequal(atr_val, value);
++	/* [att=""] is an attribute whose value is empty, as Selectors has
++	   it; only ~=, ^=, $= and *= with an empty value match nothing
++	   (VitaSurf: every [att=""] had been refused) */
++	if (vlen == 0) {
++		*match = dom_string_byte_length(atr_val) == 0;
++	} else {
++		*match = dom_string_caseless_lwc_isequal(atr_val, value);
++	}
+ 
+ 	dom_string_unref(atr_val);
+ 
+@@ -2561,12 +2609,23 @@ css_error node_is_lang(void *pw, void *node,
+ 	 * above it; :lang(en) matches "en" and "en-US" alike (VitaSurf).
+ 	 * Home Assistant keeps its sidebar off the dashboard with a rule
+ 	 * that asks whether the page is in a right-to-left language.
++	 *
++	 * What a walk found is kept for the selection it was asked in, by
++	 * the element asked and the one the walk ended at (lang_seen), as
++	 * libcss asks every :lang() rule of a sheet about each element and
++	 * the walk read every ancestor's attributes each time: apple.com
++	 * has 41 rules that begin with :lang(), and they were refused
++	 * 179,112 times in build 882's log.
+ 	 */
+ 	dom_node *n = node, *parent;
+ 	dom_string *value = NULL;
+ 	dom_exception err;
+ 	const char *want = lwc_string_data(lang);
+ 	size_t wl = lwc_string_length(lang);
++	const char *v = NULL;
++	size_t vl = 0;
++	bool found = false;
++	struct lang_seen *hit = NULL;
+ 	unsigned depth = 0;
+ 
+ 	(void)pw;
+@@ -2575,18 +2634,17 @@ css_error node_is_lang(void *pw, void *node,
+ 	while (n != NULL && depth++ < 256) {
+ 		dom_node_type type;
+ 
++		hit = lang_seen_get(n);
++		if (hit != NULL) {
++			break;
++		}
+ 		if (dom_node_get_node_type(n, &type) != DOM_NO_ERR ||
+ 		    type != DOM_ELEMENT_NODE) {
+ 			break;
+ 		}
+ 		err = dom_element_get_attribute(n, corestring_dom_lang, &value);
+ 		if (err == DOM_NO_ERR && value != NULL) {
+-			const char *v = dom_string_data(value);
+-			size_t vl = dom_string_byte_length(value);
+-
+-			*match = (vl >= wl && strncasecmp(v, want, wl) == 0 &&
+-				  (vl == wl || v[wl] == '-'));
+-			dom_string_unref(value);
++			found = true;
+ 			break;
+ 		}
+ 		if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR) {
+@@ -2595,6 +2653,29 @@ css_error node_is_lang(void *pw, void *node,
+ 		dom_node_unref(n);
+ 		n = parent;
+ 	}
++	if (hit != NULL) {
++		found = hit->len >= 0;
++		v = hit->text;
++		vl = found ? (size_t) hit->len : 0;
++	} else if (found) {
++		v = dom_string_data(value);
++		vl = dom_string_byte_length(value);
++	}
++	if (found) {
++		*match = (vl >= wl && strncasecmp(v, want, wl) == 0 &&
++			  (vl == wl || v[wl] == '-'));
++	}
++	/* kept for the element asked, and for the one that held the
++	   attribute, which its descendants' walks end at */
++	if (hit == NULL || n != node) {
++		lang_seen_put(node, found, v, vl);
++	}
++	if (hit == NULL && n != NULL && n != node && found) {
++		lang_seen_put(n, found, v, vl);
++	}
++	if (value != NULL) {
++		dom_string_unref(value);
++	}
+ 	if (n != NULL) {
+ 		dom_node_unref(n);
+ 	}

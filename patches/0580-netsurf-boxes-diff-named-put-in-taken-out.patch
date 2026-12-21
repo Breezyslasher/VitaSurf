@@ -1,0 +1,46 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 82edd7b..3051d87 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5225,8 +5225,17 @@ static const char *restyle_boxes_detail(const struct box *box,
+ 		else if (css_computed_list_style_type(sa) !=
+ 				css_computed_list_style_type(sb))
+ 			what = "list-style-type";
+-		else if (!css_computed_style_same_boxes(sa, sb))
+-			what = "another property the boxes are built from";
++		else if (!css_computed_style_same_boxes(sa, sb)) {
++			/* which, by its name (VitaSurf) */
++			static char other[64];
++
++			snprintf(other, sizeof(other), "%s, which the boxes "
++					"are built from",
++					css_computed_style_boxes_diff(sa, sb) ?
++					css_computed_style_boxes_diff(sa, sb) :
++					"another property");
++			what = other;
++		}
+ 		else if ((box->flags & IS_REPLACED) != 0 &&
+ 				box->iframe == NULL &&
+ 				!restyle_is_image(box, box->node))
+@@ -6073,10 +6082,17 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		/* put in and taken out again since the last layout:
+ 		 * nothing of it was drawn, and its siblings are as they
+ 		 * were */
+-		if (b != NULL)
+-			return false;
+-		*result = BOX_RESTYLE_SAME;
+-		return true;
++		if (b == NULL) {
++			*result = BOX_RESTYLE_SAME;
++			return true;
++		}
++		/* unless its boxes were built since, earlier in this batch
++		 * or before it moved: they are taken out as a child's taken
++		 * out are, and where a selector reads the order of e's
++		 * children, all of them settled, the place it had being
++		 * gone (VitaSurf; the Guardian's loader) */
++		whole = order != 0;
++		after = NULL;
+ 	}
+ 	/* where it was matters only to a selector reading the order of
+ 	 * e's children (VitaSurf): The Verge takes out an advert and what

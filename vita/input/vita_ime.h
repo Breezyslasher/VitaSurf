@@ -31,6 +31,23 @@ enum vita_ime_status {
  */
 int vita_ime_start(const char *title, const char *initial, bool multiline);
 
+/* The keyboard a field asks for, by its type or inputmode (VitaSurf). */
+enum vita_ime_kind {
+	VITA_IME_TEXT,     /**< the default keyboard */
+	VITA_IME_DIGITS,   /**< digits alone: inputmode numeric */
+	VITA_IME_NUMBER,   /**< digits with signs and points: number, tel */
+	VITA_IME_URL,      /**< a web address */
+	VITA_IME_MAIL,     /**< an e-mail address */
+	VITA_IME_LATIN     /**< plain Latin letters: dates, times, colours */
+};
+
+/**
+ * As vita_ime_start, with the keyboard a field asks for; a keyboard the
+ * system refuses falls back to the default one.
+ */
+int vita_ime_start_kind(const char *title, const char *initial,
+		bool multiline, enum vita_ime_kind kind);
+
 /**
  * Poll the dialog. When it returns VITA_IME_DONE the entered text has been
  * written to out as UTF-8. Any other value leaves out untouched.

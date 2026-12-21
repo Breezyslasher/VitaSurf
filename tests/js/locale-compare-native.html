@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- String.prototype.localeCompare and a Collator's compare are C
+     functions that answer two strings of characters the default
+     collator's table holds at once and pass everything else to the
+     script's own implementation (VitaSurf, intl.c): a page must not be
+     able to tell. Their names, lengths and property flags, that neither
+     is a constructor, the TypeError for null or a Symbol, the order of
+     the conversions, locales and options still honoured, wide, astral
+     and combining characters, and long sorts. Every answer is Node's.
+     Expected: every line PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function cases(){
+ var out=[],e;
+ function t(n,f){try{out.push([n,String(f())]);}catch(x){out.push([n,'threw '+x.name]);}}
+ var lc=String.prototype.localeCompare;
+ t('name and length',function(){return lc.name+' '+lc.length;});
+ t('descriptor',function(){var d=Object.getOwnPropertyDescriptor(String.prototype,'localeCompare');return d.writable+' '+d.enumerable+' '+d.configurable;});
+ t('not a constructor',function(){try{new lc('a');return 'made';}catch(x){return x.name;}});
+ t('no prototype',function(){return lc.hasOwnProperty('prototype');});
+ t('toString names it',function(){return /localeCompare/.test(Function.prototype.toString.call(lc))&&/native code/.test(Function.prototype.toString.call(lc));});
+ t('null this',function(){return lc.call(null,'a');});
+ t('undefined this',function(){return lc.call(undefined,'a');});
+ t('symbol that',function(){return 'a'.localeCompare(Symbol('x'));});
+ t('number this',function(){return lc.call(10,'9');});
+ t('no argument',function(){return 'undefined'.localeCompare()+' '+'a'.localeCompare();});
+ t('plain',function(){return ['a'.localeCompare('B'),'B'.localeCompare('a'),'a'.localeCompare('a'),'a'.localeCompare('A'),'resume'.localeCompare('résumé'),'x'.localeCompare('')].join(' ');});
+ t('wide and astral',function(){return ['é'.localeCompare('f'),'一'.localeCompare('丁'),'😀'.localeCompare('a'),'á'.localeCompare('á')].join(' ');});
+ var M=[];var a={toString:function(){M.push('this');return 'a';}},b={toString:function(){M.push('that');return 'B';}};
+ t('conversion order',function(){var r=lc.call(a,b);return r+' '+M.join(',');});
+ t('explicit undefineds',function(){return 'a'.localeCompare('B',undefined,undefined)+' '+'a'.localeCompare('B',undefined);});
+ t('locales given',function(){return 'ä'.localeCompare('z','sv')+' '+'ä'.localeCompare('z','de');});
+ t('options given',function(){return 'a'.localeCompare('A',undefined,{sensitivity:'base'});});
+ t('bad locale throws',function(){return 'a'.localeCompare('b','x-1234567890');});
+ t('throwing toString',function(){var o={toString:function(){throw new RangeError('no');}};return 'a'.localeCompare(o);});
+ var c=new Intl.Collator('en');
+ t('compare name and length',function(){return JSON.stringify(c.compare.name)+' '+c.compare.length;});
+ t('compare same object',function(){return c.compare===c.compare;});
+ t('compare converts',function(){return c.compare(1,2)+' '+c.compare(null,undefined)+' '+c.compare()+' '+c.compare('a');});
+ t('compare this ignored',function(){return c.compare.call(null,'a','b');});
+ t('compare symbol',function(){return c.compare(Symbol('q'),'a');});
+ var N=[],o1={toString:function(){N.push(1);return 'b';}},o2={toString:function(){N.push(2);return 'a';}};
+ t('compare order',function(){return c.compare(o1,o2)+' '+N.join(',');});
+ t('compare not a constructor',function(){try{new c.compare('a','b');return 'made';}catch(x){return x.name;}});
+ var words=[];for(var i=0;i<3000;i++)words.push(String.fromCharCode(97+(i*7)%26)+(i%3?'X':'x')+((i*31)%997));
+ t('a sort',function(){var s=words.slice().sort(function(x,y){return x.localeCompare(y);});return s.slice(0,4).join(',')+' '+s.slice(-3).join(',');});
+ t('a sort by compare',function(){var s=words.slice().sort(new Intl.Collator().compare);return s.slice(0,4).join(',')+' '+s.slice(-3).join(',');});
+ t('mixed sort',function(){return ['zebra','Äpfel','apple','Zoo','éclair','eclair','Eclair','10','9',' x','-a','a'].sort(function(x,y){return x.localeCompare(y);}).join('|');});
+ return out;}
+var WANT=[["name and length","localeCompare 1"],["descriptor","true false true"],["not a constructor","TypeError"],["no prototype","false"],["toString names it","true"],["null this","threw TypeError"],["undefined this","threw TypeError"],["symbol that","threw TypeError"],["number this","-1"],["no argument","0 -1"],["plain","-1 1 0 -1 -1 1"],["wide and astral","-1 -1 -1 0"],["conversion order","-1 this,that"],["explicit undefineds","-1 -1"],["locales given","1 -1"],["options given","0"],["bad locale throws","threw RangeError"],["throwing toString","threw RangeError"],["compare name and length","\"\" 2"],["compare same object","true"],["compare converts","-1 -1 0 -1"],["compare this ignored","-1"],["compare symbol","threw TypeError"],["compare order","1 1,2"],["compare not a constructor","TypeError"],["a sort","ax0,ax103,aX118,aX122 zX975,zx990,zX994"],["a sort by compare","ax0,ax103,aX118,aX122 zX975,zx990,zX994"],["mixed sort"," x|-a|10|9|a|Äpfel|apple|eclair|Eclair|éclair|zebra|Zoo"]];
+var got=cases(),bad=0;
+got.forEach(function(g,i){var ok=WANT[i]&&g[0]===WANT[i][0]&&g[1]===WANT[i][1];if(!ok)bad++;
+ console.log('locale-compare-native: '+g[0]+(ok?' PASS':' FAIL '+g[1]+' want '+(WANT[i]&&WANT[i][1])));});
+console.log('locale-compare-native: '+got.length+' cases, '+bad+' failed');
+</script></body></html>

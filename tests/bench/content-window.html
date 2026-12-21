@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- Reading iframes' contentWindow over and over, as an ad library
+     polling its slots does (yahoo.com in build 835's log, where the
+     origin check behind it was a fifth of its script). Five same-origin
+     frames and one srcdoc frame, 20,000 reads. Logs "bench: ...". -->
+<html><head><meta charset=utf-8></head><body>
+<iframe id=f0 src="about:blank"></iframe><iframe id=f1 src="about:blank"></iframe>
+<iframe id=f2 srcdoc="<p>x</p>"></iframe><iframe id=f3 src="data:text/html,<p>d</p>"></iframe>
+<script>
+addEventListener('load', function () {
+  var fs = document.querySelectorAll('iframe'), n = 0, t0 = performance.now(), i, w;
+  for (i = 0; i < 20000; i++) { w = fs[i % fs.length].contentWindow; if (w) n++; }
+  console.log('bench: ' + n + ' contentWindow reads in ' + Math.round(performance.now() - t0) + ' ms');
+});
+</script></body></html>

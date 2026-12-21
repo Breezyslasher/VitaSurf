@@ -1,0 +1,187 @@
+diff --git a/quickjs.c b/quickjs.c
+index 3b5a715..d3f6c8a 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -8380,6 +8380,103 @@ static bool can_add_backtrace(JSValueConst obj)
+ 
+ /* if filename != NULL, an additional level is added with the filename
+    and line number information (used for parse error). */
++/*
++ * A stack trace's text without printf (VitaSurf). build_backtrace wrote
++ * each frame through dbuf_printf, which formats into a buffer with
++ * vsnprintf, and made a C string of the frame's file name and function
++ * name to do it: 26,000 to 27,000 instructions for an Error, and a page
++ * pays for every one, its own `new Error()`, every exception the engine
++ * throws and every JSON.parse that fails, whether the stack is read or
++ * not. BBC's load threw 52,574 and failed 26,280 parses natively, and
++ * the stacks were 11% of its instructions. The text is the same.
++ */
++static void bt_put_int(DynBuf *d, int v)
++{
++    char tmp[12];
++    int n = 0;
++    unsigned int u;
++
++    if (v < 0) {
++        dbuf_putc(d, '-');
++        u = 0u - (unsigned int)v;
++    } else {
++        u = (unsigned int)v;
++    }
++    do {
++        tmp[n++] = (char)('0' + u % 10);
++        u /= 10;
++    } while (u != 0);
++    while (n > 0)
++        dbuf_putc(d, tmp[--n]);
++}
++
++/* a flat string's text as UTF-8: one of Latin-1 bytes below 0x80 goes as
++   it is, anything else through the C string conversion, as before */
++static void bt_put_string(JSContext *ctx, DynBuf *d, JSString *p,
++                          const char *if_empty)
++{
++    uint32_t i, len = p->len;
++
++    if (len == 0) {
++        dbuf_putstr(d, if_empty);
++        return;
++    }
++    if (!p->is_wide_char) {
++        for (i = 0; i < len; i++) {
++            if (str8(p)[i] >= 0x80)
++                break;
++        }
++        if (i == len) {
++            dbuf_put(d, str8(p), len);
++            return;
++        }
++    }
++    {
++        const char *c = JS_ToCString(ctx, JS_MKPTR(JS_TAG_STRING, p));
++
++        dbuf_putstr(d, c ? c : if_empty);
++        JS_FreeCString(ctx, c);
++    }
++}
++
++/* a function's name as get_func_name reads it, or "<anonymous>" */
++static void bt_put_func_name(JSContext *ctx, DynBuf *d, JSValueConst func)
++{
++    JSProperty *pr;
++    JSShapeProperty *prs;
++    JSValue val;
++
++    if (JS_VALUE_GET_TAG(func) == JS_TAG_OBJECT &&
++        (prs = find_own_property(&pr, JS_VALUE_GET_OBJ(func),
++                                 JS_ATOM_name)) != NULL &&
++        (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL) {
++        val = pr->u.value;
++        if (JS_VALUE_GET_TAG(val) == JS_TAG_STRING) {
++            bt_put_string(ctx, d, JS_VALUE_GET_STRING(val), "<anonymous>");
++            return;
++        }
++    }
++    dbuf_putstr(d, "<anonymous>");
++}
++
++/* a file name atom, "<null>" for none */
++static void bt_put_atom(JSContext *ctx, DynBuf *d, JSAtom atom)
++{
++    const char *c;
++
++    if (atom != JS_ATOM_NULL && !__JS_AtomIsTaggedInt(atom)) {
++        JSAtomStruct *p = ctx->rt->atom_array[atom];
++
++        if (!atom_is_free(p)) {
++            bt_put_string(ctx, d, p, "");
++            return;
++        }
++    }
++    c = atom != JS_ATOM_NULL ? JS_AtomToCString(ctx, atom) : NULL;
++    dbuf_putstr(d, c ? c : "<null>");
++    JS_FreeCString(ctx, c);
++}
++
+ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                             JSValueConst filter_func, const char *filename,
+                             int line_num, int col_num, int backtrace_flags)
+@@ -8387,8 +8484,6 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     JSStackFrame *sf, *sf_start;
+     JSValue stack, prepare, saved_exception;
+     DynBuf dbuf;
+-    const char *func_name_str;
+-    const char *str1;
+     JSObject *p;
+     JSFunctionBytecode *b;
+     bool backtrace_barrier, has_prepare, has_filter_func;
+@@ -8444,9 +8539,14 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+             goto done;
+         if (filename) {
+             i++;
+-            dbuf_printf(&dbuf, "    at %s", filename);
+-            if (line_num != -1)
+-                dbuf_printf(&dbuf, ":%d:%d", line_num, col_num);
++            dbuf_putstr(&dbuf, "    at ");
++            dbuf_putstr(&dbuf, filename);
++            if (line_num != -1) {
++                dbuf_putc(&dbuf, ':');
++                bt_put_int(&dbuf, line_num);
++                dbuf_putc(&dbuf, ':');
++                bt_put_int(&dbuf, col_num);
++            }
+             dbuf_putc(&dbuf, '\n');
+         }
+     }
+@@ -8485,35 +8585,35 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+         if (has_prepare) {
+             js_new_callsite_data(ctx, &csd[i], sf);
+         } else {
+-            /* func_name_str is UTF-8 encoded if needed */
+-            func_name_str = get_func_name(ctx, sf->cur_func);
+-            if (!func_name_str || func_name_str[0] == '\0')
+-                str1 = "<anonymous>";
+-            else
+-                str1 = func_name_str;
+-            dbuf_printf(&dbuf, "    at %s", str1);
+-            JS_FreeCString(ctx, func_name_str);
++            /* the name is written as UTF-8 if it needs to be */
++            dbuf_putstr(&dbuf, "    at ");
++            bt_put_func_name(ctx, &dbuf, sf->cur_func);
+ 
+             if (b && sf->cur_pc) {
+-                const char *atom_str;
+                 int line_num1, col_num1;
+                 uint32_t pc;
+ 
+                 pc = sf->cur_pc - b->byte_code_buf - 1;
+                 line_num1 = find_line_num(ctx, b, pc, &col_num1);
+-                atom_str = b->filename ? JS_AtomToCString(ctx, b->filename) : NULL;
+-                dbuf_printf(&dbuf, " (%s", atom_str ? atom_str : "<null>");
+-                JS_FreeCString(ctx, atom_str);
+-                if (line_num1 != -1)
+-                    dbuf_printf(&dbuf, ":%d:%d", line_num1, col_num1);
++                dbuf_putstr(&dbuf, " (");
++                if (b->filename)
++                    bt_put_atom(ctx, &dbuf, b->filename);
++                else
++                    dbuf_putstr(&dbuf, "<null>");
++                if (line_num1 != -1) {
++                    dbuf_putc(&dbuf, ':');
++                    bt_put_int(&dbuf, line_num1);
++                    dbuf_putc(&dbuf, ':');
++                    bt_put_int(&dbuf, col_num1);
++                }
+                 dbuf_putc(&dbuf, ')');
+             } else if (b) {
+                 // FIXME(bnoordhuis) Missing `sf->cur_pc = pc` in bytecode
+                 // handler in JS_CallInternal. Almost never user observable
+                 // except with intercepting JS proxies that throw exceptions.
+-                dbuf_printf(&dbuf, " (missing)");
++                dbuf_putstr(&dbuf, " (missing)");
+             } else {
+-                dbuf_printf(&dbuf, " (native)");
++                dbuf_putstr(&dbuf, " (native)");
+             }
+             dbuf_putc(&dbuf, '\n');
+         }

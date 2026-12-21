@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- <meta name="viewport"> as a phone browser reads it (VitaSurf): a
+     page that asks for width=device-width is laid out at the device's
+     width in CSS pixels, its devicePixelRatio the device's, and its
+     screen, CSS media queries and matchMedia agree with that; a page
+     without one is laid out at the window's width, a pixel to a pixel.
+     The device_scale option decides the device (150 on the Vita, so its
+     960 pixels are 640 CSS pixels; 100, the harness's default, reads no
+     meta, as a desktop browser).
+
+     Query: meta=<content of the meta, or none>, scale=<device_scale>,
+     win=<window width in device pixels>. The query's meta is made by script in the head. The harness runs it as
+       EXTRA=--device_scale=150 VITASURF_WIN_SIZE=960x486 run.sh
+         'file://.../meta-viewport.html?scale=150&win=960&meta=width%3Ddevice-width'
+     Expected: every line PASS, the widths those Chrome's device mode
+     gives for a device 640 CSS pixels wide at a ratio of 1.5. -->
+<html><head><meta charset=utf-8>
+<script>
+/* the query's meta, made by script as the head is parsed */
+(function () {
+  var m = /[?&]meta=([^&]*)/.exec(location.search), v = m ? decodeURIComponent(m[1]) : 'none';
+  if (v !== 'none') {
+    var e = document.createElement('meta');
+    e.name = 'viewport'; e.content = v;
+    document.head.appendChild(e);
+  }
+})();
+</script>
+<style>
+body { margin: 0; font: 16px/20px sans-serif }
+#full { height: 3px }
+#narrow { height: 1px }
+@media (max-width: 700px) { #narrow { height: 7px } }
+#hires { height: 1px }
+@media (min-resolution: 1.5dppx) { #hires { height: 9px } }
+</style></head><body>
+<div id=full></div><div id=narrow></div><div id=hires></div>
+<script src="meta-viewport.js"></script></body></html>

@@ -45,6 +45,10 @@ void vita_input_caret(struct gui_window *gw, int x, int y, int height);
 /** NetSurf removed the caret from the page. */
 void vita_input_caret_removed(struct gui_window *gw);
 
+struct form_control;
+/** A control asked for a value: a colour input opens the keyboard. */
+void vita_input_gadget_open(struct gui_window *gw, struct form_control *g);
+
 /** The browser window the input layer is attached to, or NULL. */
 struct gui_window *vita_input_window(void);
 

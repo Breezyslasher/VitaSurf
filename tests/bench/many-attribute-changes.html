@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- A batch of more than 512 attribute changes (VitaSurf, ATTR_JOURNAL_MAX
+     in qjs.c): a tracking script marking each element it has seen, as
+     eBay's page did twice in build 975's log, each batch building the page
+     again (1.5 s on the Vita). Five batches of 800 changes to elements of a
+     page of 4000, each followed by a geometry read; the log's
+     "many-attribute-changes: N ms" is the time of the batches and reads. -->
+<html><head><meta charset=utf-8><style>
+.card { display: flex; padding: 2px; border: 1px solid #ccc } .card span { flex: 1 } .card.on { background: #eef }
+</style></head><body><div id=root></div>
+<script>
+var root = document.getElementById('root'), html = '';
+for (var i = 0; i < 1000; i++) html += '<div class=card><span>item ' + i + '</span><span>two</span><b>three</b></div>';
+root.innerHTML = html;
+addEventListener('load', function () { setTimeout(function () {
+  var cards = root.children, t0 = performance.now(), round = 0;
+  (function step() {
+    for (var i = 0; i < 800; i++) cards[(i * 7 + round * 131) % cards.length].setAttribute('data-seen', round + ':' + i);
+    var h = root.offsetHeight;
+    if (++round < 5) { setTimeout(step, 0); return; }
+    console.log('many-attribute-changes: ' + Math.round(performance.now() - t0) + ' ms, height ' + h);
+  })();
+}, 100); });
+</script></body></html>

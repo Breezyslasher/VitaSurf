@@ -1,0 +1,386 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 83838d8..36dabe4 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -3917,6 +3917,343 @@ static bool layout_break_forbidden(const struct box *b)
+ }
+ 
+ 
++/** How a box on a line is aligned (VitaSurf). */
++enum line_align {
++	LINE_ALIGN_NONE,	/**< not placed by the line's baseline */
++	LINE_ALIGN_TEXT,	/**< text, a br, an inline's start or end */
++	LINE_ALIGN_ATOMIC,	/**< an inline-block, inline flex or image */
++};
++
++static int layout_atomic_baseline(const struct box *d, html_content *content,
++		int depth);
++
++/** The baseline of a text box from its top (VitaSurf). */
++static int layout_text_baseline(const struct box *d, html_content *content)
++{
++	plot_font_style_t fs;
++
++	if (d->style == NULL)
++		return (int) (d->height * 0.75f);
++	font_plot_style_from_css(&content->unit_len_ctx, d->style, &fs);
++	return (int) lroundf(html_text_baseline(&fs, d->height));
++}
++
++/**
++ * The baseline of the first or last line in a box, from its padding box's
++ * top, or false where it has none in flow (VitaSurf).
++ */
++static bool layout_line_baseline_in(const struct box *box, bool last,
++		html_content *content, int depth, int *out)
++{
++	const struct box *c;
++
++	if (depth > 24)
++		return false;
++	for (c = last ? box->last : box->children; c != NULL;
++			c = last ? c->prev : c->next) {
++		if (c->style != NULL && (css_computed_position(c->style) ==
++				CSS_POSITION_ABSOLUTE ||
++				css_computed_position(c->style) ==
++				CSS_POSITION_FIXED))
++			continue;
++		if (c->type == BOX_FLOAT_LEFT || c->type == BOX_FLOAT_RIGHT)
++			continue;
++		if (c->type == BOX_INLINE_CONTAINER) {
++			const struct box *t;
++
++			for (t = last ? c->last : c->children; t != NULL;
++					t = last ? t->prev : t->next) {
++				if (t->type == BOX_TEXT || t->type == BOX_BR) {
++					*out = c->y + t->y +
++						layout_text_baseline(t,
++								content);
++					return true;
++				}
++				if ((t->type == BOX_INLINE_BLOCK ||
++				     t->type == BOX_INLINE_FLEX ||
++				     (t->type == BOX_INLINE &&
++				      lh__box_is_replace(t))) &&
++				    t->style != NULL &&
++				    css_computed_position(t->style) !=
++					CSS_POSITION_ABSOLUTE &&
++				    css_computed_position(t->style) !=
++					CSS_POSITION_FIXED) {
++					*out = c->y + t->y - t->margin[TOP] -
++						t->border[TOP].width +
++						layout_atomic_baseline(t,
++							content, depth + 1);
++					return true;
++				}
++			}
++			continue;
++		}
++		if ((c->type == BOX_BLOCK || c->type == BOX_FLEX) &&
++				c->object == NULL && c->style != NULL &&
++				!box_overflow_contains(box_overflow_y(c))) {
++			int r;
++
++			if (layout_line_baseline_in(c, last, content,
++					depth + 1, &r)) {
++				*out = c->y + r;
++				return true;
++			}
++		}
++	}
++	return false;
++}
++
++/**
++ * The baseline of an atomic inline from its margin box's top (VitaSurf):
++ * an inline-block's last line's, an inline flex container's first line's,
++ * or the bottom margin edge for a replaced box, a scroll container or a
++ * box with no line in flow (CSS 2.1 10.8.1).
++ */
++static int layout_atomic_baseline(const struct box *d, html_content *content,
++		int depth)
++{
++	int outer = d->margin[TOP] + d->border[TOP].width + d->padding[TOP] +
++			d->height + d->padding[BOTTOM] +
++			d->border[BOTTOM].width + d->margin[BOTTOM];
++	int r;
++
++	if (d->type == BOX_INLINE || d->object != NULL ||
++			(d->style != NULL &&
++			 box_overflow_contains(box_overflow_y(d))))
++		return outer;
++	if (layout_line_baseline_in(d, d->type != BOX_INLINE_FLEX, content,
++			depth, &r))
++		return d->margin[TOP] + d->border[TOP].width + r;
++	return outer;
++}
++
++/** How a box on a line is placed by vertical-align (VitaSurf). */
++static enum line_align layout_line_kind(const struct box *d)
++{
++	if (d->type == BOX_TEXT || d->type == BOX_BR ||
++			d->type == BOX_INLINE_END ||
++			(d->type == BOX_INLINE && !lh__box_is_replace(d)))
++		return LINE_ALIGN_TEXT;
++	if ((d->type == BOX_INLINE || d->type == BOX_INLINE_BLOCK ||
++			d->type == BOX_INLINE_FLEX) && d->style != NULL &&
++			css_computed_position(d->style) !=
++				CSS_POSITION_ABSOLUTE &&
++			css_computed_position(d->style) !=
++				CSS_POSITION_FIXED)
++		return LINE_ALIGN_ATOMIC;
++	return LINE_ALIGN_NONE;
++}
++
++/**
++ * Place the boxes of a line by their baselines, as CSS 2.1 10.8 has it,
++ * and give the line its height (VitaSurf). Every inline-block, inline flex
++ * container and image had been put at the line's top and text a fixed
++ * three quarters down, so a short inline-block beside a tall one, or an
++ * image in a line of text, sat high: each box's ascent and descent about
++ * the baseline are taken now, a text's from its font, an atomic inline's
++ * from its last line or its bottom margin edge, with the block's strut
++ * where the line has text or, outside quirks mode, an atomic inline.
++ *
++ * \return the line's height
++ */
++static int layout_line_align(struct box *first, struct box *b, int y0,
++		int used_height, html_content *content)
++{
++	const css_computed_style *block_style =
++			first->parent != NULL && first->parent->parent != NULL ?
++			first->parent->parent->style : NULL;
++	int asc = 0, desc = 0, tall = 0;
++	int em = 0;
++	bool text = false, atomic = false;
++	struct box *d;
++
++	/* turned lines keep the placement they had: text three quarters
++	 * down, the rest at the top */
++	if (first->parent != NULL && first->parent->parent != NULL &&
++			box_vertical(first->parent->parent) != 0) {
++		for (d = first; d != b; d = d->next) {
++			if ((d->type == BOX_INLINE && d->inline_end) ||
++					d->type == BOX_BR ||
++					d->type == BOX_TEXT ||
++					d->type == BOX_INLINE_END) {
++				css_fixed value = 0;
++				css_unit unit = CSS_UNIT_PX;
++
++				switch (css_computed_vertical_align(d->style,
++						&value, &unit)) {
++				case CSS_VERTICAL_ALIGN_SUPER:
++				case CSS_VERTICAL_ALIGN_TOP:
++				case CSS_VERTICAL_ALIGN_TEXT_TOP:
++					break;
++				case CSS_VERTICAL_ALIGN_SUB:
++				case CSS_VERTICAL_ALIGN_BOTTOM:
++				case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
++					d->y += used_height - d->height;
++					break;
++				default:
++					d->y += 0.75 * (used_height -
++							d->height);
++					break;
++				}
++			}
++		}
++		return used_height;
++	}
++
++	if (block_style != NULL)
++		em = FIXTOINT(css_unit_len2device_px(block_style,
++				&content->unit_len_ctx, F_1, CSS_UNIT_EM));
++
++	for (d = first; d != b; d = d->next) {
++		enum line_align kind = layout_line_kind(d);
++		css_fixed value = 0;
++		css_unit unit = CSS_UNIT_PX;
++		int h, a, va;
++
++		if (kind == LINE_ALIGN_NONE)
++			continue;
++		if (kind == LINE_ALIGN_TEXT) {
++			if (d->type == BOX_TEXT || d->type == BOX_BR)
++				text = true;
++			if (d->type != BOX_TEXT && d->type != BOX_BR)
++				continue;
++			h = d->height;
++			a = layout_text_baseline(d, content);
++		} else {
++			atomic = true;
++			h = d->margin[TOP] + d->border[TOP].width +
++					d->padding[TOP] + d->height +
++					d->padding[BOTTOM] +
++					d->border[BOTTOM].width +
++					d->margin[BOTTOM];
++			a = layout_atomic_baseline(d, content, 0);
++		}
++		/* text straight in the block has the block's style, whose
++		 * vertical-align is for the block itself (a table cell's
++		 * middle) */
++		va = d->style != NULL && d->style != block_style ?
++				css_computed_vertical_align(d->style,
++				&value, &unit) : CSS_VERTICAL_ALIGN_BASELINE;
++		switch (va) {
++		case CSS_VERTICAL_ALIGN_TOP:
++		case CSS_VERTICAL_ALIGN_BOTTOM:
++			if (tall < h)
++				tall = h;
++			continue;
++		case CSS_VERTICAL_ALIGN_SUB:
++			a -= em / 5 + 1;
++			break;
++		case CSS_VERTICAL_ALIGN_SUPER:
++			a += em / 3 + 1;
++			break;
++		case CSS_VERTICAL_ALIGN_MIDDLE:
++			a = h / 2 + em / 4;
++			break;
++		case CSS_VERTICAL_ALIGN_SET:
++			a += FIXTOINT(unit == CSS_UNIT_PCT ?
++					FDIV(FMUL(value, INTTOFIX(
++						line_height(
++						&content->unit_len_ctx,
++						d->style))), F_100) :
++					css_unit_len2device_px(d->style,
++						&content->unit_len_ctx,
++						value, unit));
++			break;
++		default:
++			break;
++		}
++		if (asc < a)
++			asc = a;
++		if (desc < h - a)
++			desc = h - a;
++	}
++
++	if (!text && !atomic)
++		return used_height;
++
++	/* the strut, the block's own font and line height (CSS 2.1
++	 * 10.8.1); quirks mode leaves it out of a line of no text */
++	if (block_style != NULL && (text ||
++			content->quirks == DOM_DOCUMENT_QUIRKS_MODE_NONE)) {
++		plot_font_style_t fs;
++		int lh = line_height(&content->unit_len_ctx, block_style);
++		int sa;
++
++		font_plot_style_from_css(&content->unit_len_ctx, block_style,
++				&fs);
++		sa = (int) lroundf(html_text_baseline(&fs, lh));
++		if (asc < sa)
++			asc = sa;
++		if (desc < lh - sa)
++			desc = lh - sa;
++	}
++
++	used_height = asc + desc;
++	if (used_height < tall)
++		used_height = tall;
++
++	for (d = first; d != b; d = d->next) {
++		enum line_align kind = layout_line_kind(d);
++		css_fixed value = 0;
++		css_unit unit = CSS_UNIT_PX;
++		int h, a, va, top_off;
++
++		if (kind == LINE_ALIGN_NONE)
++			continue;
++		if (kind == LINE_ALIGN_TEXT) {
++			h = d->height;
++			a = layout_text_baseline(d, content);
++			/* an inline's box is placed by its content */
++			top_off = -d->padding[TOP];
++		} else {
++			h = d->margin[TOP] + d->border[TOP].width +
++					d->padding[TOP] + d->height +
++					d->padding[BOTTOM] +
++					d->border[BOTTOM].width +
++					d->margin[BOTTOM];
++			a = layout_atomic_baseline(d, content, 0);
++			top_off = d->margin[TOP] + d->border[TOP].width;
++		}
++		/* text straight in the block has the block's style, whose
++		 * vertical-align is for the block itself (a table cell's
++		 * middle) */
++		va = d->style != NULL && d->style != block_style ?
++				css_computed_vertical_align(d->style,
++				&value, &unit) : CSS_VERTICAL_ALIGN_BASELINE;
++		switch (va) {
++		case CSS_VERTICAL_ALIGN_TOP:
++			d->y = y0 + top_off;
++			continue;
++		case CSS_VERTICAL_ALIGN_BOTTOM:
++			d->y = y0 + used_height - h + top_off;
++			continue;
++		case CSS_VERTICAL_ALIGN_SUB:
++			a -= em / 5 + 1;
++			break;
++		case CSS_VERTICAL_ALIGN_SUPER:
++			a += em / 3 + 1;
++			break;
++		case CSS_VERTICAL_ALIGN_MIDDLE:
++			a = h / 2 + em / 4;
++			break;
++		case CSS_VERTICAL_ALIGN_SET:
++			a += FIXTOINT(unit == CSS_UNIT_PCT ?
++					FDIV(FMUL(value, INTTOFIX(
++						line_height(
++						&content->unit_len_ctx,
++						d->style))), F_100) :
++					css_unit_len2device_px(d->style,
++						&content->unit_len_ctx,
++						value, unit));
++			break;
++		default:
++			break;
++		}
++		d->y = y0 + asc - a + top_off;
++	}
++
++	return used_height;
++}
++
+ /**
+  * Position a line of boxes in inline formatting context.
+  *
+@@ -4772,34 +5109,9 @@ layout_line(struct box *first,
+ 
+ 	assert(b != first || (move_y && 0 < used_height && (left || right)));
+ 
+-	/* handle vertical-align by adjusting box y values */
+-	/** \todo  proper vertical alignment handling */
+-	for (d = first; d != b; d = d->next) {
+-		if ((d->type == BOX_INLINE && d->inline_end) ||
+-				d->type == BOX_BR ||
+-				d->type == BOX_TEXT ||
+-				d->type == BOX_INLINE_END) {
+-			css_fixed value = 0;
+-			css_unit unit = CSS_UNIT_PX;
+-			switch (css_computed_vertical_align(d->style, &value,
+-					&unit)) {
+-			case CSS_VERTICAL_ALIGN_SUPER:
+-			case CSS_VERTICAL_ALIGN_TOP:
+-			case CSS_VERTICAL_ALIGN_TEXT_TOP:
+-				/* already at top */
+-				break;
+-			case CSS_VERTICAL_ALIGN_SUB:
+-			case CSS_VERTICAL_ALIGN_BOTTOM:
+-			case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
+-				d->y += used_height - d->height;
+-				break;
+-			default:
+-			case CSS_VERTICAL_ALIGN_BASELINE:
+-				d->y += 0.75 * (used_height - d->height);
+-				break;
+-			}
+-		}
+-	}
++	/* vertical-align: the boxes on the line by their baselines
++	 * (VitaSurf) */
++	used_height = layout_line_align(first, b, *y, used_height, content);
+ 
+ 	/*
+ 	 * A line that came out of nothing -- no text, no replaced box,

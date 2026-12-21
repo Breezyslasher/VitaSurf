@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!-- A line too long for its box is start-aligned and overflows at its
+     end, as CSS Text 3 has it, whatever the text-align (VitaSurf):
+     centred or right-aligned it had run off the box's start, where
+     nothing can scroll to it (a flex container's centring still spills an
+     item out both sides), and a button is overflow: visible, where NetSurf's sheet cut its content
+     off. And an input button's value stays on one
+     line, as browsers' white-space: pre for it has it, where it had
+     wrapped and made the button tall. Expected: every line PASS, the
+     answers Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 20px; font: 16px sans-serif; }
+.b { width: 40px; border: 1px solid; margin: 4px 0; }
+</style></head><body>
+<div class=b id=c style="text-align:center;white-space:nowrap"><span>a long label</span></div>
+<div class=b id=r style="text-align:right;white-space:nowrap"><span>a long label</span></div>
+<div class=b id=w style="text-align:center"><span>abcdefghijklmnop</span></div>
+<div class=b id=e style="text-align:end;white-space:nowrap"><span>a long label</span></div>
+<div class=b id=rtl style="text-align:center;direction:rtl"><span>abcdefghijklmnop</span></div>
+<div class=b id=fit style="width:200px;text-align:center"><span>fits</span></div>
+<button id=bt style="width:40px;padding:0;border:0;white-space:nowrap"><span>a long label</span></button>
+<button id=bf style="display:flex;justify-content:center;align-items:center;width:40px;padding:0;border:0;white-space:nowrap"><span>a long label</span></button>
+<div id=fe style="display:flex;justify-content:flex-end;width:40px;white-space:nowrap"><span>a long label</span></div>
+<input id=i1 type=submit value="a long label for a narrow button" style="width:40px">
+<input id=i2 type=submit value="x" style="width:40px">
+<input id=i3 type=button value="two  spaces" style="width:200px">
+<input id=i4 type=button value="tw" style="width:200px">
+<script>
+function t(label, got, want) { console.log('overflow-line-start: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function r(el) { return el.getBoundingClientRect(); }
+function span(id) { var d = document.getElementById(id); return [r(d), r(d.firstElementChild)]; }
+addEventListener('load', function () { setTimeout(function () {
+  var a;
+  a = span('c'); t('centred, overflowing: at the start', Math.round(a[1].left - a[0].left), 1);
+  a = span('r'); t('right-aligned, overflowing: at the start', Math.round(a[1].left - a[0].left), 1);
+  a = span('w'); t('a word too long, centred', Math.round(a[1].left - a[0].left), 1);
+  a = span('e'); t('text-align: end, overflowing', Math.round(a[1].left - a[0].left), 1);
+  a = span('rtl'); t('right to left: at its start, the right', Math.round(a[0].right - a[1].right), 1);
+  a = span('fit'); t('a line that fits is still centred', Math.round((a[1].left - a[0].left) - (a[0].right - a[1].right)) <= 1, true);
+  var bt = document.getElementById('bt'), bs = r(bt.firstElementChild), bb = r(bt);
+  t('a button\'s long label starts at its start', Math.round(bs.left - bb.left), 0);
+  bt = document.getElementById('bf'); bs = r(bt.firstElementChild); bb = r(bt);
+  t('a flex button centres it, spilling out both sides', Math.abs((bs.left - bb.left) - (bb.right - bs.right)) <= 1 && bs.left < bb.left, true);
+  bt = document.getElementById('fe'); bs = r(bt.firstElementChild); bb = r(bt);
+  t('flex-end spills an item out at the start', Math.round(bs.right - bb.right), 0);
+  t('a button is overflow: visible', getComputedStyle(bt).overflow, 'visible');
+  t('an input is overflow: clip or hidden', /clip|hidden/.test(getComputedStyle(document.getElementById('i1')).overflow), true);
+  t('an input button\'s long value is one line', Math.round(r(document.getElementById('i1')).height), Math.round(r(document.getElementById('i2')).height));
+  t('its spaces are kept', r(document.getElementById('i3')).height === r(document.getElementById('i4')).height, true);
+}, 0); });
+</script></body></html>

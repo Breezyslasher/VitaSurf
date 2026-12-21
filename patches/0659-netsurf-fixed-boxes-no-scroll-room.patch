@@ -1,0 +1,192 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 056d3ee..be2c4af 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2418,11 +2418,17 @@ static void html_reformat(struct content *c, int width, int height)
+ 		layout->padding[BOTTOM] + layout->border[BOTTOM].width +
+ 		layout->margin[BOTTOM];
+ 
+-	/* if boxes overflow right or bottom edge, expand to contain it */
+-	if (c->width < layout->x + layout->descendant_x1)
+-		c->width = layout->x + layout->descendant_x1;
+-	if (c->height < layout->y + layout->descendant_y1)
+-		c->height = layout->y + layout->descendant_y1;
++	/* if boxes overflow right or bottom edge, expand to contain it;
++	 * not for what overflows a fixed box (VitaSurf) */
++	{
++		int ex1, ey1;
++
++		layout_scroll_extent(&htmlc->unit_len_ctx, layout, &ex1, &ey1);
++		if (c->width < layout->x + ex1)
++			c->width = layout->x + ex1;
++		if (c->height < layout->y + ey1)
++			c->height = layout->y + ey1;
++	}
+ 
+ 	selection_reinit(htmlc->sel);
+ 
+@@ -4589,10 +4595,16 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 		base->height = layout->y + layout->padding[TOP] +
+ 			layout->height + layout->padding[BOTTOM] +
+ 			layout->border[BOTTOM].width + layout->margin[BOTTOM];
+-		if (base->width < layout->x + layout->descendant_x1)
+-			base->width = layout->x + layout->descendant_x1;
+-		if (base->height < layout->y + layout->descendant_y1)
+-			base->height = layout->y + layout->descendant_y1;
++		{
++			int ex1, ey1;
++
++			layout_scroll_extent(&c->unit_len_ctx, layout,
++					&ex1, &ey1);
++			if (base->width < layout->x + ex1)
++				base->width = layout->x + ex1;
++			if (base->height < layout->y + ey1)
++				base->height = layout->y + ey1;
++		}
+ 		/* only the box's own text can have been split another way,
+ 		 * and only its containers sized another way */
+ 		if (!sel_ok || html_textselection_label_box(box) != sel_end)
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index f0c7940..7f682ab 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -6621,6 +6621,123 @@ static void layout_calculate_descendant_bboxes_inner(
+ }
+ 
+ 
++/**
++ * A box's descendant bbox leaving out every position: fixed box below it
++ * and what is in those (VitaSurf). A fixed box stays where it is on the
++ * screen as the page scrolls, so what overflows it is no room to scroll
++ * to: Chrome's page does not grow for a fixed side rail taller than the
++ * window, and NetSurf's had, both ways. The bboxes layout keeps still
++ * cover fixed boxes, as drawing and hit testing need them to.
++ *
++ * \return false when there is no fixed box below box, and the bbox is
++ *         the descendant bbox layout worked out
++ */
++static bool layout_unfixed_bbox(const css_unit_ctx *unit_len_ctx,
++		struct box *box, int *x0, int *y0, int *x1, int *y1)
++{
++	struct box acc, *child;
++	bool fixed = false, clipped;
++	int pass;
++
++	*x0 = box->descendant_x0;
++	*y0 = box->descendant_y0;
++	*x1 = box->descendant_x1;
++	*y1 = box->descendant_y1;
++	if (box->type == BOX_INLINE || box->type == BOX_TEXT ||
++			box->type == BOX_INLINE_END ||
++			(box->flags & REPLACE_DIM) ||
++			(box->object != NULL &&
++			 content_get_type(box->object) == CONTENT_HTML))
++		return false;
++
++	layout_get_box_bbox(unit_len_ctx, box, &acc.descendant_x0,
++			&acc.descendant_y0, &acc.descendant_x1,
++			&acc.descendant_y1);
++	clipped = box->style &&
++			(box_overflow_x(box) == CSS_OVERFLOW_HIDDEN ||
++			 box_overflow_x(box) == CSS_OVERFLOW_CLIP) &&
++			(box_overflow_y(box) == CSS_OVERFLOW_HIDDEN ||
++			 box_overflow_y(box) == CSS_OVERFLOW_CLIP);
++
++	/* the children, the floats and the marker, as
++	 * layout_calculate_descendant_bboxes_inner() walks them */
++	for (pass = 0; pass < 3; pass++) {
++		child = pass == 0 ? box->children :
++			(pass == 1 ? box->float_children : box->list_marker);
++		for (; child != NULL; child = pass == 0 ? child->next :
++				(pass == 1 ? child->next_float : NULL)) {
++			int cx0, cy0, cx1, cy1, bx0, by0, bx1, by1;
++
++			if (pass == 0 && (child->type == BOX_FLOAT_LEFT ||
++					child->type == BOX_FLOAT_RIGHT))
++				continue;
++			if (child->style != NULL &&
++					css_computed_position(child->style) ==
++					CSS_POSITION_FIXED) {
++				fixed = true;
++				continue;
++			}
++			if (!layout_unfixed_bbox(unit_len_ctx, child,
++					&cx0, &cy0, &cx1, &cy1)) {
++				if (pass != 0 || !clipped)
++					layout_update_descendant_bbox(
++							unit_len_ctx, &acc,
++							child, 0, 0);
++				continue;
++			}
++			fixed = true;
++			if (pass == 0 && clipped)
++				continue;
++			/* as layout_update_descendant_bbox() takes it, from
++			 * the bbox without the fixed boxes */
++			layout_get_box_bbox(unit_len_ctx, child,
++					&bx0, &by0, &bx1, &by1);
++			if (child->style == NULL || box_overflow_x(child) ==
++					CSS_OVERFLOW_VISIBLE) {
++				bx0 = cx0;
++				bx1 = cx1;
++			}
++			if (child->style == NULL || box_overflow_y(child) ==
++					CSS_OVERFLOW_VISIBLE) {
++				by0 = cy0;
++				by1 = cy1;
++			}
++			if (child->style != NULL)
++				layout_transform_bbox(unit_len_ctx, child,
++						&bx0, &by0, &bx1, &by1);
++			bx0 += child->x;
++			bx1 += child->x;
++			by0 += child->y;
++			by1 += child->y;
++			if (bx0 < acc.descendant_x0)
++				acc.descendant_x0 = bx0;
++			if (by0 < acc.descendant_y0)
++				acc.descendant_y0 = by0;
++			if (acc.descendant_x1 < bx1)
++				acc.descendant_x1 = bx1;
++			if (acc.descendant_y1 < by1)
++				acc.descendant_y1 = by1;
++		}
++	}
++	if (!fixed)
++		return false;
++	*x0 = acc.descendant_x0;
++	*y0 = acc.descendant_y0;
++	*x1 = acc.descendant_x1;
++	*y1 = acc.descendant_y1;
++	return true;
++}
++
++/* exported function documented in html/layout.h */
++void layout_scroll_extent(const css_unit_ctx *unit_len_ctx, struct box *box,
++		int *x1, int *y1)
++{
++	int x0, y0;
++
++	layout_unfixed_bbox(unit_len_ctx, box, &x0, &y0, x1, y1);
++}
++
++
+ /**
+  * One box's descendant bbox from its children's as they stand, with its
+  * own transform applied, as layout_calculate_descendant_bboxes() gives it
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index 23ff43d..4752691 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -73,4 +73,11 @@ bool layout_multicol_columns(const struct css_unit_ctx *unit_len_ctx,
+ 		const struct box *box, int available_width,
+ 		int *n_out, int *width_out, int *gap_out);
+ 
++/**
++ * How far the page reaches right and down for scrolling: the box's
++ * descendant bbox, less what position: fixed boxes in it reach (VitaSurf).
++ */
++void layout_scroll_extent(const css_unit_ctx *unit_len_ctx, struct box *box,
++		int *x1, int *y1);
++
+ #endif

@@ -1,0 +1,80 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 36dabe4..70383ed 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -743,7 +743,14 @@ layout_minmax_line(struct box *first,
+ 			if (no_wrap)
+ 				min = max;
+ 
+-			if (b->flags & HAS_HEIGHT)
++			/* an inline-block in flow makes a line box, which
++			 * margins do not collapse through, empty or not
++			 * (CSS 2.1 8.3.1) (VitaSurf) */
++			if ((b->flags & HAS_HEIGHT) || (b->style != NULL &&
++					css_computed_position(b->style) !=
++						CSS_POSITION_ABSOLUTE &&
++					css_computed_position(b->style) !=
++						CSS_POSITION_FIXED))
+ 				*line_has_height = true;
+ 			continue;
+ 		}
+@@ -5441,6 +5448,7 @@ bool layout_block_context_single(
+ 	int y = 0;
+ 	int lm, rm;
+ 	struct box *margin_collapse = NULL;
++	int h_before;
+ 	struct box *shift_box[LAYOUT_COLLAPSE_SHIFTS];
+ 	int shift_by[LAYOUT_COLLAPSE_SHIFTS];
+ 	unsigned n_shifted = 0, si;
+@@ -5862,8 +5870,12 @@ bool layout_block_context_single(
+ 
+ 				/* Apply bottom margin: not an absolutely
+ 				 * positioned box's, which is outside the flow
+-				 * and left from the last layout (VitaSurf) */
+-				if (layout_out_of_flow(box))
++				 * and left from the last layout, nor one the
++				 * margin walk took on its way to a box still
++				 * ahead, which may have gone above a box
++				 * already (VitaSurf) */
++				if (layout_out_of_flow(box) ||
++						margin_collapse != NULL)
+ 					;
+ 				else if (max_pos_margin < box->margin[BOTTOM])
+ 					max_pos_margin = box->margin[BOTTOM];
+@@ -5918,6 +5930,7 @@ bool layout_block_context_single(
+ 				} else
+ 					cy += box->height -
+ 							(y - box->padding[TOP]);
++				h_before = box->height;
+ 
+ 				/* Apply any min-height and max-height to
+ 				 * boxes in normal flow */
+@@ -5926,10 +5939,11 @@ bool layout_block_context_single(
+ 						layout_apply_minmax_height(
+ 							&content->unit_len_ctx,
+ 							box, NULL)) {
+-					/* Height altered */
+-					/* Set current cy */
+-					cy += box->height -
+-							(y - box->padding[TOP]);
++					/* Height altered: cy by the change, as
++					 * cy has the height it had (VitaSurf):
++					 * a block of height: 52px and
++					 * min-height: 60px had added both */
++					cy += box->height - h_before;
+ 				}
+ 
+ 				cy += box->padding[BOTTOM] +
+@@ -5952,7 +5966,11 @@ bool layout_block_context_single(
+ 			margin_collapse = NULL;
+ 		}
+ 
+-		if (layout_out_of_flow(box))
++		/* an empty box's bottom margin went with the walk to the box
++		 * ahead, where it may have been put already: an empty div of
++		 * margin-bottom: 14px before a block of 36 had made their
++		 * parent 64 tall where it is 50 (VitaSurf) */
++		if (layout_out_of_flow(box) || margin_collapse != NULL)
+ 			;
+ 		else if (max_pos_margin < box->margin[BOTTOM])
+ 			max_pos_margin = box->margin[BOTTOM];

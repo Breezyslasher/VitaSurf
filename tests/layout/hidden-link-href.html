@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- A link with no box given another href builds nothing, though another
+     link holds the address it had (html.c, VitaSurf): a link of display:
+     contents has a box of its own, so one with none is not displayed and
+     nothing under it was built. It had looked for any box holding the old
+     address, and a visible link to the same address had the page built
+     again (the Guardian's). Expected: every line PASS, the change put on
+     the page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+a { display: block; height: 5px }
+a[href$="#new"] { height: 9px }
+.hide { display: none }
+</style></head><body>
+<a id=seen href="#same">seen</a>
+<div class=hide><a id=hidden href="#same">hidden</a></div>
+<script>
+function t(label, got, want) { console.log('hidden-link-href: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', document.getElementById('seen').offsetHeight, 5);
+  document.getElementById('hidden').href = '#new';
+  setTimeout(function () {
+    t('the hidden link takes it', document.getElementById('hidden').getAttribute('href'), '#new');
+    t('the visible one is as it was', document.getElementById('seen').offsetHeight, 5);
+    document.querySelector('.hide').className = '';
+    setTimeout(function () {
+      t('shown, it is styled by its new address', document.getElementById('hidden').offsetHeight, 9);
+      console.log('hidden-link-href: done');
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

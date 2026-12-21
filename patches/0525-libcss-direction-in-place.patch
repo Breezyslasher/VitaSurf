@@ -1,0 +1,18 @@
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 42b80ed..5ffc236 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -525,6 +525,13 @@ bool css_computed_style_same_boxes(const css_computed_style *a,
+ 	   on a span every second and the page was built again for each,
+ 	   970 ms on the Vita (VitaSurf) */
+ 	overlay_font_family(&tmp, b);
++	/* direction is read by layout and redraw alone, and unicode-bidi,
++	   which the user agent's [dir] rule sets, by redraw alone; the side
++	   a float of inline-start or inline-end goes to, which makes its
++	   box, the caller compares as css_computed_float resolves it
++	   (VitaSurf) */
++	overlay_direction(&tmp, b);
++	overlay_unicode_bidi(&tmp, b);
+ 	overlay_font_size(&tmp, b);
+ 	overlay_font_style(&tmp, b);
+ 	overlay_font_variant(&tmp, b);

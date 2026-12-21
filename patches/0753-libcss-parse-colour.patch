@@ -1,0 +1,100 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 0c232ff..a976ca8 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -147,6 +147,15 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet);
+  */
+ css_error css_supports(const char *condition, size_t len, bool *result);
+ 
++/**
++ * A CSS colour value as the color property reads it (VitaSurf): what
++ * an input of type color takes from any CSS colour. \a ok is false for
++ * anything that is not one, or that is not a colour of its own
++ * (currentcolor, a colour that depends on another).
++ */
++css_error css_parse_colour(const char *text, size_t len, css_color *colour,
++		bool *ok);
++
+ /**
+  * The declarations of the @position-try rule of a name (VitaSurf), as
+  * written in the last sheet that gave one, or NULL.
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 04ff390..4505347 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -5041,6 +5041,75 @@ static css_error supports_resolve(void *pw, const char *base,
+ }
+ 
+ /* exported function documented in include/libcss/stylesheet.h */
++/* exported interface documented in libcss/stylesheet.h (VitaSurf) */
++css_error css_parse_colour(const char *text, size_t len, css_color *colour,
++		bool *ok)
++{
++	static const char head[] = "a{color:";
++	static const char tail[] = "}";
++	css_stylesheet_params params;
++	css_stylesheet *sheet = NULL;
++	css_rule_selector *rule;
++	css_error error;
++	uint8_t *buf;
++	size_t n, i;
++
++	if (text == NULL || colour == NULL || ok == NULL)
++		return CSS_BADPARM;
++	*ok = false;
++	/* the value alone: nothing that would end it or the rule, nor a
++	 * comment that would swallow the end */
++	for (i = 0; i < len; i++) {
++		if (text[i] == ';' || text[i] == '{' || text[i] == '}' ||
++				text[i] == '!' || text[i] == '\\' ||
++				(text[i] == '/' && i + 1 < len &&
++				 text[i + 1] == '*'))
++			return CSS_OK;
++	}
++
++	n = sizeof(head) - 1 + len + sizeof(tail) - 1;
++	buf = malloc(n);
++	if (buf == NULL)
++		return CSS_NOMEM;
++	memcpy(buf, head, sizeof(head) - 1);
++	memcpy(buf + sizeof(head) - 1, text, len);
++	memcpy(buf + sizeof(head) - 1 + len, tail, sizeof(tail) - 1);
++
++	memset(&params, 0, sizeof(params));
++	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
++	params.level = CSS_LEVEL_DEFAULT;
++	params.charset = "UTF-8";
++	params.url = "about:blank";
++	params.resolve = supports_resolve;
++
++	error = css_stylesheet_create(&params, &sheet);
++	if (error == CSS_OK) {
++		error = css_stylesheet_append_data(sheet, buf, n);
++		if (error == CSS_NEEDDATA)
++			error = CSS_OK;
++	}
++	if (error == CSS_OK)
++		error = css_stylesheet_data_done(sheet);
++	free(buf);
++
++	if (error == CSS_OK) {
++		rule = (css_rule_selector *) sheet->rule_list;
++		if (rule != NULL && rule->base.type == CSS_RULE_SELECTOR &&
++				rule->style != NULL &&
++				rule->style->used == 2 &&
++				getOpcode(rule->style->bytecode[0]) ==
++					CSS_PROP_COLOR &&
++				!hasFlagValue(rule->style->bytecode[0]) &&
++				getValue(rule->style->bytecode[0]) == COLOR_SET) {
++			*colour = (css_color) rule->style->bytecode[1];
++			*ok = true;
++		}
++	}
++	if (sheet != NULL)
++		css_stylesheet_destroy(sheet);
++	return error;
++}
++
+ css_error css_supports(const char *condition, size_t len, bool *result)
+ {
+ 	static const char head[] = "@supports ";

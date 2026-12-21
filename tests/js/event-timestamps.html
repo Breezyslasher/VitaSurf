@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- Event timeStamp is on performance.now()'s clock, for events a page
+     makes and events the browser dispatches (DOM Standard, "event
+     timeStamp"; HR Time). Expected: every line PASS. -->
+<html><head><meta charset="utf-8"></head><body>
+<div id=outer style="width:100px;height:40px"><span id=inner>x</span></div>
+<script>
+function t(label, got, want) { console.log('event-timestamps: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function near(v) { var n = performance.now(); return typeof v === 'number' && v >= 0 && v <= n + 1 && v > n - 1000; }
+t('new Event', near(new Event('x').timeStamp), true);
+t('new MouseEvent', near(new MouseEvent('click').timeStamp), true);
+t('new CustomEvent', near(new CustomEvent('c').timeStamp), true);
+t('createEvent', near(document.createEvent('Event').timeStamp), true);
+t('createEvent MouseEvents', near(document.createEvent('MouseEvents').timeStamp), true);
+t('not Date.now()', document.createEvent('Event').timeStamp < Date.now() - 1e9, true);
+var e1 = new Event('x'), s1 = e1.timeStamp;
+t('stays as made', e1.timeStamp === s1, true);
+t('not an own property', Object.prototype.hasOwnProperty.call(e1, 'timeStamp'), false);
+t('on Event.prototype', typeof Object.getOwnPropertyDescriptor(Event.prototype, 'timeStamp').get, 'function');
+var attached = performance.now(), seen = null;
+document.getElementById('outer').addEventListener('click', function (e) {
+  seen = e;
+});
+setTimeout(function () {
+  document.getElementById('inner').click();
+  t('click() event', seen !== null && near(seen.timeStamp), true);
+  t('later than its listener', seen !== null && seen.timeStamp >= attached, true);
+  t('target is the child', seen !== null && seen.target.id, 'inner');
+  var f = null;
+  window.addEventListener('focus', function (e) { f = e; });
+  window.dispatchEvent(new FocusEvent('focus'));
+  t('dispatched FocusEvent', f !== null && near(f.timeStamp), true);
+}, 50);
+</script></body></html>

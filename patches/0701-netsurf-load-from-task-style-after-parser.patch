@@ -1,0 +1,329 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 8d6aeea..049fec5 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -35,6 +35,7 @@
+ #include "utils/nsoption.h"
+ #include "utils/corestrings.h"
+ #include "utils/talloc.h"
++#include "utils/log.h"
+ #include "utils/string.h"
+ #include "utils/ascii.h"
+ #include "utils/nsurl.h"
+@@ -79,6 +80,9 @@ struct box_construct_ctx {
+ 	bool sync;			/**< run to completion without yielding (VitaSurf) */
+ 
+ 	int32_t list_value;		/**< the list-item counter at the last list item (VitaSurf) */
++
++	bool busy;			/**< convert_xml_to_box is running it (VitaSurf) */
++	bool cancelled;			/**< cancelled while busy: the run frees it (VitaSurf) */
+ };
+ 
+ /**
+@@ -2963,6 +2967,7 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ 	 * callback, so the returns below need not (VitaSurf) */
+ 	vitasurf_phase = "boxes and styles";
+ 	nsu_getmonotonic_ms(&vs_t0);
++	ctx->busy = true;
+ 
+ 	do {
+ 		convert_children = true;
+@@ -2987,6 +2992,13 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ 			 */
+ 			vs_t0 += (p1 - p0);
+ 		}
++		/* the page was closed from inside the pump: its conversion
++		 * goes here, not under the pump (VitaSurf) */
++		if (ctx->cancelled) {
++			dom_node_unref(ctx->n);
++			free(ctx);
++			return;
++		}
+ 		nsu_getmonotonic_ms(&vs_e0);
+ 		if (box_construct_element(ctx, &convert_children) == false) {
+ 			ctx->cb(ctx->content, false);
+@@ -3079,6 +3091,7 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ 	nsu_getmonotonic_ms(&vs_t1);
+ 	vitasurf_ms_boxes += (unsigned int)(vs_t1 - vs_t0);
+ 	vc->build_ms += (unsigned int)(vs_t1 - vs_t0);
++	ctx->busy = false;
+ 	/* More work to do: schedule a continuation */
+ 	guit->misc->schedule(0, (void *)convert_xml_to_box, ctx);
+ }
+@@ -3115,6 +3128,8 @@ dom_to_box(dom_node *n,
+ 	ctx->bctx = c->bctx;
+ 	ctx->sync = false;
+ 	ctx->list_value = 1;
++	ctx->busy = false;
++	ctx->cancelled = false;
+ 
+ 	/* counting starts again with the document (VitaSurf) */
+ 	html_counters_clear(c);
+@@ -3157,6 +3172,8 @@ dom_to_box_sync(dom_node *n, html_content *c, box_construct_complete_cb cb)
+ 	ctx->bctx = c->bctx;
+ 	ctx->sync = true;
+ 	ctx->list_value = 1;
++	ctx->busy = false;
++	ctx->cancelled = false;
+ 
+ 	/* counting starts again with the document (VitaSurf) */
+ 	html_counters_clear(c);
+@@ -3178,6 +3195,21 @@ void finish_dom_to_box(void *box_conversion_context)
+ {
+ 	struct box_construct_ctx *ctx = box_conversion_context;
+ 
++	/*
++	 * Not from inside the conversion itself (VitaSurf): it pumps the
++	 * fetches between elements, a script that finishes there may read
++	 * the page's geometry, and that read finished the conversion and
++	 * freed its context under the run that was still using it.
++	 * YouTube's watch page crashed so in build 985, the page pointer
++	 * read from the freed context being a class name's text. The read
++	 * answers from no layout, as one during the parse does.
++	 */
++	if (ctx->busy) {
++		NSLOG(netsurf, INFO, "boxes asked for from inside their "
++				"construction; they come when it ends");
++		return;
++	}
++
+ 	/* the rest of the document now, in one go, and the callback */
+ 	guit->misc->schedule(-1, (void *)convert_xml_to_box, ctx);
+ 	ctx->sync = true;
+@@ -3196,6 +3228,12 @@ nserror cancel_dom_to_box(void *box_conversion_context)
+ 		return err;
+ 	}
+ 
++	/* the run under way frees it when it next looks (VitaSurf) */
++	if (ctx->busy) {
++		ctx->cancelled = true;
++		return NSERROR_OK;
++	}
++
+ 	dom_node_unref(ctx->n);
+ 	free(ctx);
+ 
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index b768302..26b62db 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -1038,6 +1038,100 @@ static void html_css_process_modified_styles(void *pw)
+ }
+ 
+ 
++/**
++ * Whether nothing follows a node in its document yet, as nothing does
++ * an element the parser has open (VitaSurf). A node outside the
++ * document, in a shadow root or a fragment, is no parser's.
++ */
++static bool html_css_nothing_after(dom_node *node)
++{
++	dom_node *n = node;
++
++	dom_node_ref(n);
++	while (n != NULL) {
++		dom_node *next = NULL, *parent = NULL;
++		dom_node_type type = DOM_ELEMENT_NODE;
++
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
++				type == DOM_DOCUMENT_NODE) {
++			dom_node_unref(n);
++			return true;
++		}
++
++		if (dom_node_get_next_sibling(n, &next) != DOM_NO_ERR) {
++			dom_node_unref(n);
++			return false;
++		}
++		if (next != NULL) {
++			dom_node_unref(next);
++			dom_node_unref(n);
++			return false;
++		}
++		if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR)
++			parent = NULL;
++		dom_node_unref(n);
++		n = parent;
++	}
++	return false;
++}
++
++/*
++ * The parser adds a STYLE's text as it comes, a run at the end of each
++ * piece of the document, and each addition had the whole sheet parsed
++ * again: cnn.com's inline STYLE, 2.7 MB, came in six pieces in build
++ * 984's log and was parsed six times, 9.1 s, where build 975, given it
++ * in one piece, parsed it once in 3.0 s. While the parse is under way
++ * and nothing follows the STYLE in the document, the parser may still
++ * be inside it, and its parse waits for the next node to go in
++ * elsewhere or for the end of the parse. A script's change to a STYLE
++ * that has something after it is parsed at once, as before; a
++ * computed style read in the meantime reads the text as it is
++ * (early_sheet).
++ */
++/* exported function documented in html/css.h */
++void html_css_style_text_changed(html_content *c, dom_node *style)
++{
++	if (!c->parse_completed && html_css_nothing_after(style)) {
++		if (c->style_open != style) {
++			html_css_style_settle(c, NULL);
++			dom_node_ref(style);
++			c->style_open = style;
++		}
++		return;
++	}
++	if (c->style_open == style) {
++		c->style_open = NULL;
++		dom_node_unref(style);
++	}
++	html_css_update_style(c, style);
++}
++
++/* exported function documented in html/css.h */
++void html_css_style_settle(html_content *c, dom_node *inserted)
++{
++	dom_node *style = c->style_open;
++
++	if (style == NULL)
++		return;
++	if (inserted != NULL) {
++		dom_node *parent = NULL;
++
++		/* more of its own text */
++		if (inserted == style)
++			return;
++		if (dom_node_get_parent_node(inserted, &parent) ==
++				DOM_NO_ERR && parent != NULL) {
++			dom_node_unref(parent);
++			if (parent == style)
++				return;
++		}
++	}
++	c->style_open = NULL;
++	html_css_update_style(c, style);
++	dom_node_unref(style);
++}
++
++
+ /* exported function documented in html/css.h */
+ bool html_css_update_style(html_content *c, dom_node *style)
+ {
+diff --git a/content/handlers/html/css.h b/content/handlers/html/css.h
+index 1c4b852..49e730c 100644
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -160,6 +160,20 @@ bool html_css_process_style(struct html_content *htmlc, dom_node *node);
+  */
+ bool html_css_update_style(struct html_content *htmlc, dom_node *node);
+ 
++/**
++ * A STYLE's text changed (VitaSurf): parse it now, or, while the parser
++ * may still be adding to it, once the parser has gone past it.
++ */
++void html_css_style_text_changed(struct html_content *htmlc, dom_node *node);
++
++/**
++ * Parse a STYLE whose parse waited for the parser, now that something
++ * else has gone into the document or the parse is over (VitaSurf).
++ *
++ * \param inserted  the node put in, or NULL when the parse has ended
++ */
++void html_css_style_settle(struct html_content *htmlc, dom_node *inserted);
++
+ /**
+  * Note that the tree changed (VitaSurf): an element whose sheet is in the
+  * cascade may have left the document, or come back to it. Cheap; the
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index 4ef5682..cd34190 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -1108,6 +1108,11 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
+ 		return;
+ 	}
+ 
++	/* a STYLE the parser was filling is closed once anything else
++	 * goes in (VitaSurf) */
++	if (htmlc->style_open != NULL)
++		html_css_style_settle(htmlc, (dom_node *)node);
++
+ 	exc = dom_node_get_node_type(node, &type);
+ 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
+ 		/* for the busy sampling: what an element put in sets
+@@ -1199,7 +1204,7 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
+ 			switch (tag_type) {
+ 			case DOM_HTML_ELEMENT_TYPE_STYLE:
+ 				if (nsoption_bool(author_level_css)) {
+-					html_css_update_style(htmlc,
++					html_css_style_text_changed(htmlc,
+ 							(dom_node *)node);
+ 				}
+ 				break;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 7802ca9..db162d0 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -354,11 +354,17 @@ static void html_load_or_wait(html_content *c)
+ 	if (c->aborted) {
+ 		return;
+ 	}
+-	if (c->base.active == 0) {
+-		html_fire_load(c);
+-	} else {
+-		c->load_waiting = true;
+-	}
++	/*
++	 * Always from a task of its own, as the HTML standard queues it,
++	 * which html_proceed_to_done asks for once nothing is still being
++	 * fetched (VitaSurf). It had been fired here when nothing was, and
++	 * this is reached from the end of box construction: the page's
++	 * load listeners ran inside convert_xml_to_box, and what they did
++	 * to the page (a geometry read, a change that builds its boxes
++	 * again) ran under the box builder still using its context and
++	 * tree. YouTube's watch page crashed there in build 985.
++	 */
++	c->load_waiting = true;
+ }
+ 
+ /**
+@@ -970,6 +976,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	html_live_add(c);
+ 	c->parser = NULL;
+ 	c->parse_completed = false;
++	c->style_open = NULL;
+ 	c->conversion_begun = false;
+ 	c->document = NULL;
+ 	c->quirks = DOM_DOCUMENT_QUIRKS_MODE_NONE;
+@@ -1783,6 +1790,7 @@ html_begin_conversion_inner(html_content *htmlc)
+ 			return false;
+ 		}
+ 		htmlc->parse_completed = true;
++		html_css_style_settle(htmlc, NULL);
+ 
+ 		/*
+ 		 * A document that ends inside a script element leaves it
+@@ -3102,6 +3110,11 @@ static void html_destroy(struct content *c)
+ 		html->title = NULL;
+ 	}
+ 
++	if (html->style_open != NULL) {
++		dom_node_unref(html->style_open);
++		html->style_open = NULL;
++	}
++
+ 	/* Free encoding */
+ 	if (html->encoding != NULL) {
+ 		free(html->encoding);
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 8f403c3..f1ec2dd 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -106,6 +106,9 @@ typedef struct html_content {
+ 
+ 	dom_hubbub_parser *parser; /**< Parser object handle */
+ 	bool parse_completed; /**< Whether the parse has been completed */
++	/** a STYLE the parser may still be filling, whose parse waits
++	 * until it has closed it (VitaSurf) */
++	dom_node *style_open;
+ 	bool conversion_begun; /**< Whether or not the conversion has begun */
+ 	/** the encoding and forms are taken, before the boxes are built
+ 	 * (VitaSurf) */

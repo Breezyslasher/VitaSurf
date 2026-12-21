@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- An absolutely positioned box in a flex container is placed against
+     the container's padding box, as CSS 2.1's 10.1 has it for every
+     block container (VitaSurf): a flex container had been taken at its
+     content size, so youtube.com's player, top: 0 and bottom: 0 in a
+     flex box whose height is all padding-bottom, was laid out 0 high and
+     its video with it. A percentage width there, and in a block, was of
+     the content width. Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+#wrap { width: 400px }
+.box { position: relative; display: flex; align-items: center; justify-content: center;
+       width: 300px; height: 50px; padding: 10px 20px 30px 40px; border: 2px solid #000 }
+.ib { display: inline-flex }
+.fill { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+.tl { position: absolute; left: 5px; top: 7px; width: 20px; height: 10px }
+.br { position: absolute; right: 5px; bottom: 3px; width: 20px; height: 10px }
+.pct { position: absolute; top: 0; left: 0; width: 50%; height: 50% }
+.player-size { position: relative; display: flex; align-items: center; justify-content: center;
+               width: 100%; padding-bottom: 56.25%; overflow: hidden }
+.player { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+.blk { position: relative; width: 300px; height: 50px; padding: 10px 20px 30px 40px }
+</style></head><body><div id="wrap">
+<div class="box" id="f"><div class="fill" id="f1"></div><div class="tl" id="f2"></div><div class="br" id="f3"></div><div class="pct" id="f4"></div></div>
+<div><span class="box ib" id="g"><span class="fill" id="g1"></span></span></div>
+<div class="player-size" id="ps"><div class="player" id="pl"></div></div>
+<div class="blk" id="k"><div class="pct" id="k1"></div></div>
+</div>
+<script>
+function t(label, got, want) { console.log('abs-in-flex-padding: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+addEventListener('load', function () { setTimeout(function () {
+  var f = r('f'), g = r('g');
+  var a = r('f1'), b = r('f2'), c = r('f3'), d = r('f4'), e = r('g1');
+  t('inset 0 fills the padding box', (a.left - f.left) + ' ' + (a.top - f.top) + ' ' + a.width + 'x' + a.height, '2 2 360x90');
+  t('left and top from the padding edge', (b.left - f.left) + ' ' + (b.top - f.top), '7 9');
+  t('right and bottom from the padding edge', (c.left - f.left) + ' ' + (c.top - f.top), '337 79');
+  t('percentages of the padding box', d.width + 'x' + d.height, '180x45');
+  t('in an inline flex container', (e.left - g.left) + ' ' + (e.top - g.top) + ' ' + e.width + 'x' + e.height, '2 2 360x90');
+  t('a player in a box of padding alone', r('pl').width + 'x' + r('pl').height, '400x225');
+  t('percentages of a block\'s padding box too', r('k1').width + 'x' + r('k1').height, '180x45');
+}, 0); });
+</script>
+</body></html>

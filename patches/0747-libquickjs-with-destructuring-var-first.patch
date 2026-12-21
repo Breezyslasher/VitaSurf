@@ -1,0 +1,24 @@
+diff --git a/quickjs.c b/quickjs.c
+index 8f6f672..e3d860f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -29771,6 +29771,19 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
+                     var_name = js_parse_destructuring_var(s, tok, is_arg);
+                     if (var_name == JS_ATOM_NULL)
+                         goto prop_error;
++                    /* a var inside a with is resolved before the property
++                       is read, as KeyedBindingInitialization's
++                       ResolveBinding comes before its GetV: a reference,
++                       as the shorthand form makes (VitaSurf) */
++                    if (tok == TOK_VAR && !is_arg &&
++                        has_with_scope(s->cur_func, s->cur_func->scope_level)) {
++                        emit_op(s, OP_scope_get_var);
++                        emit_atom(s, var_name);
++                        emit_u16(s, s->cur_func->scope_level);
++                        JS_FreeAtom(s->ctx, var_name);
++                        var_name = JS_ATOM_NULL;
++                        goto lvalue;
++                    }
+                 } else {
+                     if (js_parse_left_hand_side_expr(s))
+                         goto prop_error;

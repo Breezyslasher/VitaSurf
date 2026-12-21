@@ -1,0 +1,507 @@
+diff --git a/libregexp.c b/libregexp.c
+index fd73dbc..cffb4f4 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -3346,66 +3346,254 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+ }
+ 
+ /*
+- * VitaSurf: a search whose pattern must begin with one particular
+- * character. A pattern that is not sticky starts with a loop that tries
+- * it at every position in turn; when the first thing it matches is a
+- * single character, no other position can match, so look for that
+- * character and try the pattern only there, in the same order. Home
+- * Assistant's error log runs /\/\/[#@] ?sourceMappingURL=.../gm over
+- * each of its bundles, megabytes on the Vita, where every position cost
+- * a trip through the interpreter. Returns false when the pattern is not
+- * of that kind and the ordinary search should run.
++ * VitaSurf: a search that tries the pattern only where a match can
++ * begin. A pattern that is not sticky starts with a loop that tries it
++ * at every position in turn, each a trip through the interpreter. The
++ * set of characters a match can begin with is read from the pattern's
++ * code (`re_first_set`): its characters and classes, both ways of each
++ * alternative and of each quantifier that may be skipped, past what
++ * matches nothing (captures, \b, lookarounds, $); a `^` means only the
++ * start, or with m the start and after a line terminator. The input is
++ * then scanned for those and the pattern tried at each, in the same
++ * order, so the answer is the same. A pattern that can match nothing at
++ * all, or begins with `.` or a back reference, is searched as before.
++ * Home Assistant's error log runs /\/\/[#@] ?sourceMappingURL=.../gm
++ * over each of its bundles, megabytes on the Vita, and an ad scanner on
++ * ESPN tested case-blind and alternating patterns over its creatives,
++ * where every position cost the interpreter's loop (/adsrvr\.org\/bid/i
++ * over 40 KB, 860 us to 80 us natively).
+  */
+-static bool lre_first_char_search(REExecContext *s, uint8_t **capture,
+-                                  StackInt *stack_buf, const uint8_t *bc_buf,
+-                                  int cindex, int clen, int *pret)
++typedef struct {
++    uint8_t map[256];   /* a character below 256 can begin a match */
++    bool high;          /* so can one at 256 or above */
++    bool at_start;      /* a match can begin at the input's start */
++    bool after_line;    /* and after a line terminator (^ with m) */
++    int steps;
++} REFirstSet;
++
++static void re_first_add(REFirstSet *fs, uint32_t low, uint32_t high)
++{
++    uint32_t c;
++    for (c = low; c <= high && c < 256; c++)
++        fs->map[c] = 1;
++    if (high >= 256)
++        fs->high = true;
++}
++
++/* true when every way through the code from pc takes a character or
++   meets a ^ first, with what it may take added to fs */
++static bool re_first_set(REFirstSet *fs, const uint8_t *pc, bool multi_line,
++                         int depth)
+ {
+-    const uint8_t *pc = bc_buf + RE_HEADER_LEN, *body, *first;
++    uint32_t val, n, i;
++
++    if (depth > 32)
++        return false;
++    for (;;) {
++        if (++fs->steps > 4096)
++            return false;
++        switch (pc[0]) {
++        case REOP_char8:
++            re_first_add(fs, pc[1], pc[1]);
++            return true;
++        case REOP_char16:
++            val = get_u16(pc + 1);
++            re_first_add(fs, val, val);
++            return true;
++        case REOP_char32:
++            val = get_u32(pc + 1);
++            re_first_add(fs, val, val);
++            return true;
++        case REOP_range:
++            n = get_u16(pc + 1);
++            for (i = 0; i < n; i++) {
++                uint32_t high = get_u16(pc + 3 + i * 4 + 2);
++                re_first_add(fs, get_u16(pc + 3 + i * 4),
++                             high == 0xffff ? 0x10ffff : high);
++            }
++            return n > 0;
++        case REOP_range32:
++            n = get_u16(pc + 1);
++            for (i = 0; i < n; i++)
++                re_first_add(fs, get_u32(pc + 3 + i * 8),
++                             get_u32(pc + 3 + i * 8 + 4));
++            return n > 0;
++        case REOP_line_start:
++            fs->at_start = true;
++            if (multi_line)
++                fs->after_line = true;
++            return true;
++        case REOP_save_start:
++        case REOP_save_end:
++            pc += 2;
++            break;
++        case REOP_save_reset:
++            pc += 3;
++            break;
++        case REOP_push_i32:
++            pc += 5;
++            break;
++        case REOP_push_char_pos:
++        case REOP_drop:
++        case REOP_word_boundary:
++        case REOP_not_word_boundary:
++        case REOP_line_end:
++            pc += 1;
++            break;
++        case REOP_lookahead:
++        case REOP_negative_lookahead:
++            /* matches nothing: what follows it begins the match */
++            val = get_u32(pc + 1);
++            if ((int)val < 0)
++                return false;
++            pc += 5 + (int)val;
++            break;
++        case REOP_goto:
++            val = get_u32(pc + 1);
++            if ((int)val < 0)
++                return false;
++            pc += 5 + (int)val;
++            break;
++        case REOP_split_goto_first:
++        case REOP_split_next_first:
++            val = get_u32(pc + 1);
++            if ((int)val < 0)
++                return false;
++            /* the way that runs on, then the one it jumps to: in a
++               chain of alternatives the jump is the next one */
++            if (!re_first_set(fs, pc + 5, multi_line, depth + 1))
++                return false;
++            pc += 5 + (int)val;
++            break;
++        case REOP_simple_greedy_quant:
++            val = get_u32(pc + 1);
++            if (!re_first_set(fs, pc + 17, multi_line, depth + 1))
++                return false;
++            if (get_u32(pc + 5) > 0)
++                return true;
++            pc += 17 + (int)val;
++            break;
++        default:
++            /* ., a back reference, a match, or anything that may match
++               nothing or depends on what came before */
++            return false;
++        }
++    }
++}
++
++static bool lre_first_set_search(REExecContext *s, uint8_t **capture,
++                                 StackInt *stack_buf, const uint8_t *bc_buf,
++                                 int cindex, int clen, int *pret)
++{
++    const uint8_t *pc = bc_buf + RE_HEADER_LEN, *body;
+     int re_flags = lre_get_flags(bc_buf);
+-    uint32_t ch;
+-    int pos, i, ret;
++    REFirstSet fs;
++    uint8_t raw[256];
++    int pos, i, ret, shift, single = -1, count, last;
++    bool anchored;
+ 
+-    if ((re_flags & LRE_FLAG_STICKY) || s->ignore_case)
++    if (re_flags & LRE_FLAG_STICKY)
+         return false;
+     /* split_goto_first, any, goto: the loop lre_compile puts first */
+     if (pc[0] != REOP_split_goto_first || pc[5] != REOP_any ||
+         pc[6] != REOP_goto || pc[11] != REOP_save_start)
+         return false;
+-    body = pc + 11;
+-    first = body + 2;
+-    if (first[0] == REOP_char8)
+-        ch = first[1];
+-    else if (first[0] == REOP_char16)
+-        ch = get_u16(first + 1);
+-    else
++    /* a short input is quicker searched than read for */
++    if (clen - cindex < (s->ignore_case ? 128 : 16))
+         return false;
+-    if (ch >= 0xD800 && ch <= 0xDFFF)
++    body = pc + 11;
++    memset(&fs, 0, sizeof(fs));
++    if (!re_first_set(&fs, body + 2, s->multi_line, 0))
+         return false;
+-    if (s->cbuf_type == 0 && ch > 0xff) {
+-        *pret = 0;  /* a Latin-1 string cannot hold it */
+-        return true;
++    /* the set is of characters as compared, folded under i; read it
++       for the characters of the input */
++    if (s->ignore_case) {
++        for (i = 0; i < 256; i++) {
++            uint32_t c = lre_canonicalize(i, s->is_unicode);
++            raw[i] = c < 256 ? fs.map[c] : fs.high;
++        }
++        /* a character above 255 may fold to one below it */
++        fs.high = true;
++    } else {
++        memcpy(raw, fs.map, sizeof(raw));
+     }
++    count = 0;
++    for (i = 0; i < 256; i++) {
++        if (raw[i]) {
++            count++;
++            single = i;
++        }
++    }
++    anchored = fs.at_start || fs.after_line;
++    shift = s->cbuf_type == 0 ? 0 : 1;
++    /* past the last character only a ^ can begin a match, and with
++       no m and nothing else only the start */
++    last = anchored ? clen : clen - 1;
++    if (fs.at_start && !fs.after_line && count == 0 && !fs.high)
++        last = 0;
+     ret = 0;
+-    for (pos = cindex; pos < clen; pos++) {
++    for (pos = cindex; pos <= last; ) {
++        bool try = false;
++        uint32_t c = 0;
+         if (s->cbuf_type == 0) {
+-            const uint8_t *p = memchr(s->cbuf + pos, (int)ch, clen - pos);
+-            if (!p)
+-                break;
+-            pos = p - s->cbuf;
++            if (count == 1 && !anchored) {
++                const uint8_t *p = memchr(s->cbuf + pos, single, clen - pos);
++                if (!p)
++                    break;
++                pos = p - s->cbuf;
++                try = true;
++            } else {
++                const uint8_t *p = s->cbuf;
++                if (!anchored) {
++                    while (pos < clen && !raw[p[pos]])
++                        pos++;
++                    if (pos >= clen)
++                        break;
++                    try = true;
++                } else if (pos < clen) {
++                    c = p[pos];
++                    try = raw[c];
++                }
++            }
+         } else {
+             const uint16_t *p = (const uint16_t *)s->cbuf;
+-            while (pos < clen && p[pos] != ch)
+-                pos++;
+-            if (pos >= clen)
++            if (!anchored && !fs.high) {
++                /* a character a pair begins with is not in the set,
++                   so no try lands inside a pair */
++                while (pos < clen && (p[pos] >= 256 || !raw[p[pos]]))
++                    pos++;
++                if (pos >= clen)
++                    break;
++                try = true;
++            } else if (pos < clen) {
++                c = p[pos];
++                try = c < 256 ? raw[c] : fs.high;
++            }
++        }
++        if (!try && anchored) {
++            if (pos == 0)
++                try = true;
++            else if (fs.after_line) {
++                uint32_t prev = s->cbuf_type == 0 ? s->cbuf[pos - 1] :
++                    ((const uint16_t *)s->cbuf)[pos - 1];
++                try = is_line_terminator(prev);
++            }
++        }
++        if (try) {
++            for (i = 0; i < s->capture_count * 2; i++)
++                capture[i] = NULL;
++            ret = lre_exec_backtrack(s, capture, stack_buf, 0, body,
++                                     s->cbuf + (pos << shift), false);
++            if (ret != 0)
+                 break;
+         }
+-        for (i = 0; i < s->capture_count * 2; i++)
+-            capture[i] = NULL;
+-        ret = lre_exec_backtrack(s, capture, stack_buf, 0, body,
+-                                 s->cbuf + (pos << (s->cbuf_type == 0 ? 0 : 1)),
+-                                 false);
+-        if (ret != 0)
+-            break;
++        /* step a whole character, as the loop's `any` does */
++        if (s->cbuf_type == 2 && pos + 1 < clen) {
++            const uint16_t *p = (const uint16_t *)s->cbuf;
++            if (is_hi_surrogate(p[pos]) && is_lo_surrogate(p[pos + 1]))
++                pos++;
++        }
++        pos++;
+     }
+     *pret = ret;
+     return true;
+@@ -3448,8 +3636,8 @@ int lre_exec(uint8_t **capture,
+         capture[i] = NULL;
+     alloca_size = s->stack_size_max * sizeof(stack_buf[0]);
+     stack_buf = alloca(alloca_size);
+-    if (lre_first_char_search(s, capture, stack_buf, bc_buf, cindex, clen,
+-                              &ret)) {
++    if (lre_first_set_search(s, capture, stack_buf, bc_buf, cindex, clen,
++                             &ret)) {
+         lre_realloc(s->opaque, s->state_stack, 0);
+         return ret;
+     }
+diff --git a/quickjs.c b/quickjs.c
+index 40ddeae..203add5 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -9994,6 +9994,13 @@ static JSAtom JS_ValueToAtomInternal(JSContext *ctx, JSValueConst val,
+         JSString *p = JS_VALUE_GET_STRING(val);
+         if (p->atom_type == 0 && p->hash_next != 0)
+             atom = JS_DupAtom(ctx, p->hash_next);
++        else if (p->atom_type == JS_ATOM_TYPE_STRING &&
++                 (p->len == 0 || !is_digit(string_get(p, 0))))
++            /* VitaSurf: the string is the atom (a literal, or a name an
++               obfuscator's table gives back), and one that cannot be an
++               index: its own atom, without reading it for digits and
++               taking a reference to give back */
++            atom = JS_DupAtom(ctx, js_get_atom_index(ctx->rt, p));
+         else
+             atom = JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(js_dup(val)));
+     } else {
+@@ -14050,6 +14057,40 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
+             const char *p;
+             size_t len;
+ 
++            /* VitaSurf: a short string of decimal digits, or 0x and hex
++               digits, is read here. The obfuscators' string table look-up,
++               `function a(c){c=c-0x0;...}` called with '0xe6' at every
++               property name, made each a C string and a call to the
++               number parser, a fifth of an ad scanner's loop. */
++            if (tag == JS_TAG_STRING) {
++                JSString *ps = JS_VALUE_GET_STRING(val);
++                uint32_t n = ps->len, i = 0, v = 0, d;
++                const uint8_t *s8;
++                if (!ps->is_wide_char && n > 0 && n <= 9) {
++                    s8 = str8(ps);
++                    if (n > 2 && s8[0] == '0' && (s8[1] | 0x20) == 'x') {
++                        for (i = 2; i < n; i++) {
++                            d = s8[i];
++                            if (d >= '0' && d <= '9')
++                                d -= '0';
++                            else if ((d | 0x20) >= 'a' && (d | 0x20) <= 'f')
++                                d = (d | 0x20) - 'a' + 10;
++                            else
++                                break;
++                            v = v * 16 + d;
++                        }
++                    } else {
++                        for (i = 0; i < n && s8[i] >= '0' && s8[i] <= '9'; i++)
++                            v = v * 10 + (s8[i] - '0');
++                    }
++                    /* at most 9 digits or 7 hex digits: an int32 */
++                    if (i == n) {
++                        JS_FreeValue(ctx, val);
++                        ret = js_int32(v);
++                        break;
++                    }
++                }
++            }
+             str = JS_ToCStringLen(ctx, &len, val);
+             JS_FreeValue(ctx, val);
+             if (!str)
+@@ -49436,22 +49477,91 @@ static int string_indexof_char(JSString *p, int c, int from)
+     return -1;
+ }
+ 
+-static int string_indexof(JSString *p1, JSString *p2, int from)
+-{
+-    /* assuming 0 <= from <= p1->len */
+-    int c, i, j, len1 = p1->len, len2 = p2->len;
++/*
++ * VitaSurf: the first place in [from, last] where p2 is found in p1,
++ * or -1 (last at most p1->len - p2->len). indexOf, includes, split and
++ * replace each compared the needle at every place through string_cmp,
++ * a call and a width test for each character; an ad scanner on ESPN
++ * looked for a block list's hundreds of addresses in each creative it
++ * saw, and one of its timers ran 256 s. The first character is found
++ * with memchr where both are Latin-1; a longer search shifts by the
++ * window's last character as Horspool's does, a character a wide
++ * string holds above 255 sharing the table entry of its low byte, so a
++ * shift is never more than it may be. 400 addresses over 40 KB, 20
++ * times: 842 ms to 78 ms natively.
++ */
++#define STRING_FIND_HORSPOOL(HT, NT, LOOKUP, SAME)                          \
++    do {                                                                    \
++        const HT *h = (const HT *)hay;                                      \
++        const NT *n = (const NT *)ndl;                                      \
++        uint8_t skip[256];                                                  \
++        int k, d = len2 < 255 ? len2 : 255;                                 \
++        uint32_t c, lastc = n[len2 - 1], c0 = n[0];                         \
++        memset(skip, d, sizeof(skip));                                      \
++        for (k = 0; k < len2 - 1; k++) {                                    \
++            d = len2 - 1 - k;                                               \
++            skip[n[k] & 0xff] = d < 255 ? d : 255;                          \
++        }                                                                   \
++        for (i = from; i <= last; i += LOOKUP) {                            \
++            c = h[i + len2 - 1];                                            \
++            if (c == lastc && h[i] == c0 && SAME)                           \
++                return i;                                                   \
++        }                                                                   \
++        return -1;                                                          \
++    } while (0)
++
++static int string_find(JSString *p1, JSString *p2, int from, int last)
++{
++    int i, j, len2 = p2->len;
++    const void *hay, *ndl;
++
++    if (from > last)
++        return -1;
+     if (len2 == 0)
+         return from;
+-    for (i = from, c = string_get(p2, 0); i + len2 <= len1; i = j + 1) {
+-        j = string_indexof_char(p1, c, i);
+-        if (j < 0 || j + len2 > len1)
+-            break;
++    hay = strv(p1);
++    ndl = strv(p2);
++    if (!p1->is_wide_char && !p2->is_wide_char) {
++        const uint8_t *h = hay, *n = ndl, *q;
++        if (len2 < 4 || last - from < 64) {
++            for (i = from; i <= last; i = j + 1) {
++                q = memchr(h + i, n[0], last - i + 1);
++                if (!q)
++                    return -1;
++                j = q - h;
++                if (!memcmp(h + j + 1, n + 1, len2 - 1))
++                    return j;
++            }
++            return -1;
++        }
++        STRING_FIND_HORSPOOL(uint8_t, uint8_t, skip[c],
++                             !memcmp(h + i + 1, n + 1, len2 - 2));
++    }
++    if (len2 >= 2 && last - from >= 64) {
++        if (p1->is_wide_char && !p2->is_wide_char)
++            STRING_FIND_HORSPOOL(uint16_t, uint8_t,
++                                 (c < 256 ? skip[c] : (len2 < 255 ? len2 : 255)),
++                                 !string_cmp(p1, p2, i + 1, 1, len2 - 2));
++        if (p1->is_wide_char && p2->is_wide_char)
++            STRING_FIND_HORSPOOL(uint16_t, uint16_t, skip[c & 0xff],
++                                 !memcmp(h + i + 1, n + 1, (len2 - 2) * 2));
++    }
++    for (i = from; i <= last; i = j + 1) {
++        j = string_indexof_char(p1, string_get(p2, 0), i);
++        if (j < 0 || j > last)
++            return -1;
+         if (!string_cmp(p1, p2, j + 1, 1, len2 - 1))
+             return j;
+     }
+     return -1;
+ }
+ 
++static int string_indexof(JSString *p1, JSString *p2, int from)
++{
++    /* assuming 0 <= from <= p1->len */
++    return string_find(p1, p2, from, (int)p1->len - (int)p2->len);
++}
++
+ static int64_t string_advance_index(JSString *p, int64_t index, bool unicode)
+ {
+     if (!unicode || index >= p->len || !p->is_wide_char) {
+@@ -49584,7 +49694,10 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+         inc = 1;
+     }
+     ret = -1;
+-    if (len >= v_len && inc * (stop - start) >= 0) {
++    if (!lastIndexOf) {
++        if (len >= v_len && start <= stop)
++            ret = string_find(p, p1, start, stop);
++    } else if (len >= v_len && inc * (stop - start) >= 0) {
+         for (i = start;; i += inc) {
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+                 ret = i;
+@@ -49651,13 +49764,17 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+         start = stop = pos;
+     }
+     if (start >= 0 && start <= stop) {
+-        for (i = start;; i++) {
+-            if (!string_cmp(p, p1, i, 0, v_len)) {
+-                ret = 1;
+-                break;
++        if (magic == 0) {
++            ret = string_find(p, p1, start, stop) >= 0;
++        } else {
++            for (i = start;; i++) {
++                if (!string_cmp(p, p1, i, 0, v_len)) {
++                    ret = 1;
++                    break;
++                }
++                if (i == stop)
++                    break;
+             }
+-            if (i == stop)
+-                break;
+         }
+     }
+  done:

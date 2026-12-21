@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Moving subtrees</title>
+<style>.c .x { color: red; }</style></head>
+<body>
+<p>Takes out and puts back forty subtrees of sixty elements 2,000 times, as a list that a page reorders does, and logs the time.</p>
+<div id="host"></div>
+<script>
+var host = document.getElementById('host'), items = [], i, j;
+for (i = 0; i < 40; i++) {
+  var d = document.createElement('div'), h = '';
+  d.className = 'item';
+  for (j = 0; j < 30; j++) h += '<span class="x">t' + j + '</span><a href="#">l</a>';
+  d.innerHTML = h;
+  host.appendChild(d);
+  items.push(d);
+}
+setTimeout(function () {
+  var t0 = performance.now();
+  for (var k = 0; k < 2000; k++) {
+    var it = items[k % 40];
+    host.removeChild(it);
+    host.insertBefore(it, host.firstChild);
+  }
+  console.log('subtree-moves: 2000 removes and inserts of 60-element subtrees in ' +
+    Math.round(performance.now() - t0) + ' ms, first ' + host.firstChild.firstChild.textContent);
+}, 300);
+</script>
+</body></html>

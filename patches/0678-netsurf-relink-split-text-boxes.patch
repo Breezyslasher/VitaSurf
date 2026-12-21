@@ -1,0 +1,19 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ef0aeb7..c40f60a 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7046,7 +7046,13 @@ void html_fragment_navigated(struct hlcache_handle *h, nsurl *url)
+ static void html_relink_boxes(struct box *b, nsurl *was, nsurl *now)
+ {
+ 	for (; b != NULL; b = b->next) {
+-		if (b->href == was) {
++		/* a clone layout split off a text box holds no reference of
++		 * its own, nor frees one, and shares the box's: a link
++		 * wrapped over lines had its address let go of once a line,
++		 * and youtube.com's results crashed (VitaSurf) */
++		if (b->href == was && (b->flags & CLONE)) {
++			b->href = now;
++		} else if (b->href == was) {
+ 			nsurl_unref(b->href);
+ 			b->href = nsurl_ref(now);
+ 		}

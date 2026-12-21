@@ -1,0 +1,18 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index b31820e..d230398 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2868,6 +2868,13 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 					ctx->plot->rectangle(ctx, &black, &hole) !=
+ 					NSERROR_OK)
+ 				return false;
++			/* the plotters may hold what is plotted until a
++			 * flush (knockout): what came before the picture
++			 * is plotted now, so that the frontend can tell it
++			 * from what lies over it */
++			if (ctx->plot->flush != NULL &&
++					ctx->plot->flush(ctx) != NSERROR_OK)
++				return false;
+ 			if (vitasurf_video_reached != NULL)
+ 				vitasurf_video_reached(ui.gpu_id);
+ 			bitmap = NULL;

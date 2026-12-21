@@ -1,0 +1,621 @@
+diff --git a/content/content.c b/content/content.c
+index c86b7df..2ef6069 100644
+--- a/content/content.c
++++ b/content/content.c
+@@ -31,6 +31,7 @@
+ #include "utils/utils.h"
+ #include "utils/messages.h"
+ #include "utils/corestrings.h"
++#include "utils/nsoption.h"
+ #include "netsurf/browser_window.h"
+ #include "netsurf/bitmap.h"
+ #include "netsurf/content.h"
+@@ -351,6 +352,10 @@ content__init(struct content *c,
+ 	c->handler = handler;
+ 	c->status = CONTENT_STATUS_LOADING;
+ 	c->width = 0;
++	c->viewport_width = 0;
++	c->viewport_initial = 0;
++	c->viewport_min = 0;
++	c->viewport_max = 0;
+ 	c->height = 0;
+ 	c->available_width = 0;
+ 	c->available_height = 0;
+@@ -1282,6 +1287,51 @@ const char *content__get_status_message(struct content *c)
+ 
+ 
+ /* exported interface documented in content/content.h */
++/* exported interface documented in content/content.h */
++float content_viewport_factor(struct content *c, int window_width)
++{
++	int pct = nsoption_int(device_scale);
++	float d, dw, lw, s, f;
++
++	/* at 100 the meta is not read, as a desktop browser does not;
++	 * a page without one is laid out at the window's width, a pixel
++	 * to a pixel, as a phone browser lays it out at its fallback
++	 * width and shows it whole */
++	if (c == NULL || pct <= 0 || pct == 100 || window_width <= 0 ||
++	    (c->viewport_width == 0 && c->viewport_initial <= 0)) {
++		return 1.0f;
++	}
++	d = (float) pct / 100.0f;
++	dw = (float) window_width / d;
++
++	s = c->viewport_initial;
++	if (s > 0) {
++		if (c->viewport_min > 0 && s < c->viewport_min)
++			s = c->viewport_min;
++		if (c->viewport_max > 0 && s > c->viewport_max)
++			s = c->viewport_max;
++	}
++
++	if (c->viewport_width < 0) {
++		lw = dw;
++	} else if (c->viewport_width > 0) {
++		lw = (float) c->viewport_width;
++	} else {
++		lw = dw / s;
++	}
++	/* the layout is at least as wide as what the initial scale
++	 * shows, as browsers extend it */
++	if (c->viewport_width != 0 && s > 0 && lw < dw / s) {
++		lw = dw / s;
++	}
++
++	f = (float) window_width / lw;
++	if (f < 0.25f) f = 0.25f;
++	if (f > 5.0f) f = 5.0f;
++	return f;
++}
++
++
+ int content_get_width(hlcache_handle *h)
+ {
+ 	return content__get_width(hlcache_handle_get_content(h));
+diff --git a/content/content.h b/content/content.h
+index 8d012ab..6f127ea 100644
+--- a/content/content.h
++++ b/content/content.h
+@@ -149,6 +149,9 @@ union content_msg_data {
+ 		/** \todo Consider getting screen_width, screen_height too. */
+ 		unsigned *viewport_width;
+ 		unsigned *viewport_height;
++		/** device pixels to a CSS pixel, set by a window that
++		 * knows them, or NULL (VitaSurf) */
++		float *device_ratio;
+ 	} getdims;
+ 
+ 	/**
+@@ -543,4 +546,16 @@ bool content_exec(struct hlcache_handle *h, const char *src, size_t srclen);
+  */
+ bool content_saw_insecure_objects(struct hlcache_handle *h);
+ 
++/**
++ * Device pixels to a CSS pixel for laying a document out in a top-level
++ * window of the given width, from what its <meta name="viewport">
++ * asked for and the device_scale option (VitaSurf): 1 for a document
++ * without one, or with device_scale at 100.
++ *
++ * \param c             The content, or NULL.
++ * \param window_width  The window's width in device pixels.
++ * \return the factor, between 0.25 and 5.
++ */
++float content_viewport_factor(struct content *c, int window_width);
++
+ #endif
+diff --git a/content/content_protected.h b/content/content_protected.h
+index 27bf8e6..41f2c43 100644
+--- a/content/content_protected.h
++++ b/content/content_protected.h
+@@ -202,6 +202,18 @@ struct content {
+ 	 * (VitaSurf). */
+ 	bool aborted;
+ 
++	/**
++	 * What the document's <meta name="viewport"> asked for
++	 * (VitaSurf): a layout width in CSS px, -1 for device-width, 0
++	 * for none; and its initial-scale, minimum-scale and
++	 * maximum-scale, 0 where not given. html_process_inserted_meta
++	 * sets them; content_viewport_factor reads them.
++	 */
++	int viewport_width;
++	float viewport_initial;
++	float viewport_min;
++	float viewport_max;
++
+ 	/**
+ 	 * Width dimension, if applicable.
+ 	 */
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index a42c65e..4ef5682 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -460,6 +460,131 @@ dom_SCRIPT_showed_up(html_content *htmlc, dom_html_script_element *script)
+  * \param n The DOM node being inserted
+  * \return NSERROR_OK on success else appropriate error code
+  */
++/**
++ * A number of the viewport meta's grammar (css-viewport's parsing
++ * algorithm): its leading decimal, or for a value that is not one,
++ * what the keywords stand for (VitaSurf).
++ *
++ * \param v      The value.
++ * \param len    Its length.
++ * \param width  Whether it is a width, where device-width is -1.
++ * \return the number, or 0 for one not understood.
++ */
++static float viewport_meta_number(const char *v, size_t len, bool width)
++{
++	char buf[32];
++	char *end;
++	double d;
++
++	if (len == 0 || len >= sizeof(buf)) {
++		return 0;
++	}
++	memcpy(buf, v, len);
++	buf[len] = '\0';
++	if (strcasecmp(buf, "device-width") == 0 ||
++	    strcasecmp(buf, "device-height") == 0) {
++		return width ? -1 : 10;
++	}
++	if (strcasecmp(buf, "yes") == 0) {
++		return 1;
++	}
++	if (strcasecmp(buf, "no") == 0) {
++		return width ? 1 : 0.1f;
++	}
++	if (!((buf[0] >= '0' && buf[0] <= '9') || buf[0] == '.' ||
++	      buf[0] == '-' || buf[0] == '+')) {
++		return 0;
++	}
++	d = strtod(buf, &end);
++	if (end == buf || d != d) {
++		return 0;
++	}
++	if (width) {
++		if (d < 1) d = 1;
++		if (d > 10000) d = 10000;
++		return (float) (int) d;
++	}
++	if (d < 0.1) d = 0.1;
++	if (d > 10) d = 10;
++	return (float) d;
++}
++
++
++/**
++ * Read a <meta name="viewport"> (VitaSurf): its width, initial-scale,
++ * minimum-scale and maximum-scale, as the CSS Viewport module's
++ * parsing algorithm reads them, onto the content, where the window
++ * finds what to lay the page out at (content_viewport_factor). The
++ * last such meta decides, as in browsers. One that comes once the
++ * boxes are built is noted and not applied: the styles were chosen for
++ * the width the page has.
++ */
++static void html_process_viewport_meta(html_content *c, dom_string *content)
++{
++	const char *p = dom_string_data(content);
++	const char *end = p + dom_string_byte_length(content);
++	struct content *base = &c->base;
++	int width = 0;
++	float initial = 0, min = 0, max = 0;
++
++#define VP_SEP(ch) ((ch) == ' ' || (ch) == '\t' || (ch) == '\n' || \
++		(ch) == '\r' || (ch) == '\f' || (ch) == ',' || (ch) == ';')
++#define VP_WS(ch) ((ch) == ' ' || (ch) == '\t' || (ch) == '\n' || \
++		(ch) == '\r' || (ch) == '\f')
++	while (p < end) {
++		const char *k, *v;
++		size_t kl, vl = 0;
++
++		while (p < end && (VP_SEP(*p) || *p == '=')) p++;
++		k = p;
++		while (p < end && !VP_SEP(*p) && *p != '=') p++;
++		kl = p - k;
++		while (p < end && VP_WS(*p)) p++;
++		v = p;
++		if (p < end && *p == '=') {
++			p++;
++			while (p < end && VP_WS(*p)) p++;
++			v = p;
++			while (p < end && !VP_SEP(*p) && *p != '=') p++;
++			vl = p - v;
++		}
++		if (kl == 5 && strncasecmp(k, "width", 5) == 0) {
++			width = (int) viewport_meta_number(v, vl, true);
++		} else if (kl == 13 && strncasecmp(k, "initial-scale", 13) == 0) {
++			initial = viewport_meta_number(v, vl, false);
++		} else if (kl == 13 && strncasecmp(k, "minimum-scale", 13) == 0) {
++			min = viewport_meta_number(v, vl, false);
++		} else if (kl == 13 && strncasecmp(k, "maximum-scale", 13) == 0) {
++			max = viewport_meta_number(v, vl, false);
++		}
++	}
++#undef VP_SEP
++#undef VP_WS
++
++	if (width == base->viewport_width &&
++	    initial == base->viewport_initial &&
++	    min == base->viewport_min && max == base->viewport_max) {
++		return;
++	}
++	if (c->layout != NULL || c->box_conversion_context != NULL) {
++		NSLOG(netsurf, INFO, "viewport: a meta viewport (width %d, "
++		      "initial-scale %d%%) came after the page's boxes were "
++		      "begun and is not applied", width,
++		      (int)(initial * 100.0f + 0.5f));
++		return;
++	}
++	base->viewport_width = width;
++	base->viewport_initial = initial;
++	base->viewport_min = min;
++	base->viewport_max = max;
++	/* lengths and media read before it was in are read again */
++	if (c->unit_len_ctx.device_dpi != 0) {
++		c->unit_len_ctx.device_dpi = 0;
++		html_media_ready(c);
++	}
++}
++
++
+ static nserror html_process_inserted_meta(html_content *c, dom_node *n)
+ {
+ 	union content_msg_data msg_data;
+@@ -471,6 +596,29 @@ static nserror html_process_inserted_meta(html_content *c, dom_node *n)
+ 	nsurl *nsurl;
+ 	nserror error = NSERROR_OK;
+ 
++	/* <meta name="viewport"> (VitaSurf) */
++	{
++		dom_string *name = NULL;
++
++		exc = dom_element_get_attribute(n, corestring_dom_name, &name);
++		if (exc == DOM_NO_ERR && name != NULL) {
++			bool vp = dom_string_byte_length(name) == 8 &&
++				strncasecmp(dom_string_data(name),
++					    "viewport", 8) == 0;
++			dom_string_unref(name);
++			if (vp) {
++				exc = dom_element_get_attribute(n,
++						corestring_dom_content,
++						&content);
++				if (exc == DOM_NO_ERR && content != NULL) {
++					html_process_viewport_meta(c, content);
++					dom_string_unref(content);
++				}
++				return NSERROR_OK;
++			}
++		}
++	}
++
+ 	if (c->refresh) {
+ 		/* refresh already delt with */
+ 		return NSERROR_OK;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 1227118..d3773cb 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -520,15 +520,25 @@ static void html_get_dimensions(html_content *htmlc)
+ 	unsigned f_min;
+ 	unsigned w = 0;
+ 	unsigned h = 0;
++	float ratio = 1.0f;
+ 	union content_msg_data msg_data = {
+ 		.getdims = {
+ 			.viewport_width = &w,
+ 			.viewport_height = &h,
++			.device_ratio = &ratio,
+ 		},
+ 	};
+ 
+ 	content_broadcast(&htmlc->base, CONTENT_MSG_GETDIMS, &msg_data);
+ 
++	/* the resolution media feature is devicePixelRatio in dots per
++	 * inch, 96 to a dppx (VitaSurf) */
++	if (ratio < 0.25f || ratio > 10.0f) {
++		ratio = 1.0f;
++	}
++	htmlc->device_ratio = ratio;
++	htmlc->media.resolution.value = FLTTOFIX(96.0f * ratio);
++
+ 
+ 	w = css_unit_device2css_px(INTTOFIX(w), device_dpi);
+ 	h = css_unit_device2css_px(INTTOFIX(h), device_dpi);
+@@ -1003,6 +1013,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	/* dots per inch; css_unit has no resolution unit to name it */
+ 	c->media.resolution.value = INTTOFIX(96);
+ 	c->media.resolution.unit = CSS_UNIT_PX;
++	c->device_ratio = 1.0f;
+ 	c->universal = NULL;
+ 	c->num_objects = 0;
+ 	c->object_list = NULL;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index b1452af..8f403c3 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -114,6 +114,9 @@ typedef struct html_content {
+ 	 * content is laid out at once, and made ready from the scheduler
+ 	 * (VitaSurf) */
+ 	bool layout_early;
++	/** Device pixels to a CSS pixel, from the window when the
++	 * page's dimensions were read: devicePixelRatio (VitaSurf). */
++	float device_ratio;
+ 	/** html_ready_deferred is scheduled (VitaSurf) */
+ 	bool ready_deferred;
+ 
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index 6b06b4d..532ee3b 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -236,6 +236,10 @@ struct browser_window {
+ 	/** scale of window contents */
+ 	float scale;
+ 
++	/** The user's zoom, which a top-level window's scale is, times
++	 * what its page's <meta name="viewport"> asks for (VitaSurf). */
++	float zoom;
++
+ 	/** Window characteristics */
+ 	enum {
+ 		BROWSER_WINDOW_NORMAL,
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index f39fa02..54000ec 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -971,6 +971,90 @@ static void browser_window_update(struct browser_window *bw, bool scroll_to_top)
+ }
+ 
+ 
++static nserror
++browser_window_set_scale_internal(struct browser_window *bw, float scale);
++
++/**
++ * The scale a top-level window lays a content out and draws it at: the
++ * user's zoom times what the content's <meta name="viewport"> asks for
++ * (VitaSurf). A frame has its parent's scale, as phone browsers read
++ * the meta of the top-level page alone; the page shown keeps the scale
++ * the window has.
++ */
++static float
++browser_window_scale_of(struct browser_window *bw, hlcache_handle *h)
++{
++	int width = 0, height = 0;
++	float s;
++
++	if (bw->parent != NULL || h == NULL || h == bw->current_content ||
++	    bw->zoom <= 0) {
++		return bw->scale;
++	}
++	browser_window_get_dimensions(bw, &width, &height);
++	s = bw->zoom * content_viewport_factor(
++			hlcache_handle_get_content(h), width);
++	if (s < SCALE_MINIMUM) {
++		s = SCALE_MINIMUM;
++	} else if (s > SCALE_MAXIMUM) {
++		s = SCALE_MAXIMUM;
++	}
++	return s;
++}
++
++
++/**
++ * Device pixels to a CSS pixel for a page drawn at the given scale: the
++ * scale less the user's zoom, which is the page's own factor, as a
++ * phone browser's pinch leaves devicePixelRatio as it is (VitaSurf).
++ */
++static float browser_window_device_ratio(struct browser_window *bw,
++		float scale)
++{
++	struct browser_window *top = bw;
++
++	while (top->parent) {
++		top = top->parent;
++	}
++	if (top->zoom <= 0) {
++		return 1.0f;
++	}
++	return scale / top->zoom;
++}
++
++
++/**
++ * A top-level window takes the scale its new page asks for, and its
++ * frames with it (VitaSurf). The page itself is formatted after this.
++ */
++static void browser_window_take_page_scale(struct browser_window *bw)
++{
++	hlcache_handle *h = bw->current_content;
++	float s;
++	int i;
++
++	if (bw->parent != NULL || h == NULL || bw->zoom <= 0) {
++		return;
++	}
++	/* as for a page being loaded: scale_of keeps the current one's */
++	bw->current_content = NULL;
++	s = browser_window_scale_of(bw, h);
++	bw->current_content = h;
++	if (fabs(bw->scale - s) < 0.0001) {
++		return;
++	}
++	NSLOG(netsurf, INFO, "page scale %d%% (zoom %d%%)",
++	      (int)(s * 100.0f + 0.5f), (int)(bw->zoom * 100.0f + 0.5f));
++	bw->scale = s;
++	for (i = 0; i < (bw->cols * bw->rows); i++) {
++		browser_window_set_scale_internal(&bw->children[i], s);
++	}
++	for (i = 0; i < bw->iframe_count; i++) {
++		browser_window_set_scale_internal(bw->iframes[i], s);
++	}
++}
++
++
+ /**
+  * handle message for content ready on browser window
+  */
+@@ -990,6 +1074,9 @@ static nserror browser_window_content_ready(struct browser_window *bw)
+ 	bw->loading_content = NULL;
+ 	bw->frozen_current = NULL;
+ 
++	/* the new page's own scale, from its viewport meta (VitaSurf) */
++	browser_window_take_page_scale(bw);
++
+ 	/* a new page has its own address (VitaSurf) */
+ 	if (bw->script_url != NULL) {
+ 		nsurl_unref(bw->script_url);
+@@ -1841,10 +1928,18 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
+ 			int width;
+ 			int height;
+ 
++			float scale = browser_window_scale_of(bw, c);
++
+ 			browser_window_get_dimensions(bw, &width, &height);
+ 
+-			*(event->data.getdims.viewport_width) = width / bw->scale;
+-			*(event->data.getdims.viewport_height) = height / bw->scale;
++			/* a page being loaded is laid out at its own scale,
++			 * not the one the page shown has (VitaSurf) */
++			*(event->data.getdims.viewport_width) = width / scale;
++			*(event->data.getdims.viewport_height) = height / scale;
++			if (event->data.getdims.device_ratio != NULL) {
++				*(event->data.getdims.device_ratio) =
++					browser_window_device_ratio(bw, scale);
++			}
+ 			break;
+ 		}
+ 
+@@ -3623,12 +3718,14 @@ browser_window_initialise_common(enum browser_window_create_flags flags,
+ 
+ 		/* copy the scale */
+ 		bw->scale = existing->scale;
++		bw->zoom = existing->zoom;
+ 	} else {
+ 		/* create history */
+ 		err = browser_window_history_create(bw);
+ 
+ 		/* default scale */
+ 		bw->scale = (float) nsoption_int(scale) / 100.0;
++		bw->zoom = bw->scale;
+ 	}
+ 
+ 	if (err != NSERROR_OK)
+@@ -4908,6 +5005,14 @@ browser_window_set_scale(struct browser_window *bw, float scale, bool absolute)
+ 		scale = SCALE_MAXIMUM;
+ 	}
+ 
++	/* the user's zoom is what is left of the scale once the page's
++	 * own factor is taken out (VitaSurf) */
++	if (bw->zoom > 0 && bw->scale > 0) {
++		bw->zoom = scale * bw->zoom / bw->scale;
++	} else {
++		bw->zoom = scale;
++	}
++
+ 	res = browser_window_set_scale_internal(bw, scale);
+ 	if (res == NSERROR_OK) {
+ 		browser_window_recalculate_frameset(bw);
+@@ -4917,6 +5022,47 @@ browser_window_set_scale(struct browser_window *bw, float scale, bool absolute)
+ }
+ 
+ 
++/* exported interface documented in netsurf/browser_window.h */
++float browser_window_get_zoom(struct browser_window *bw)
++{
++	if (bw == NULL) {
++		return 1.0;
++	}
++	while (bw->parent) {
++		bw = bw->parent;
++	}
++	return (bw->zoom > 0) ? bw->zoom : bw->scale;
++}
++
++
++/* exported interface documented in netsurf/browser_window.h */
++nserror browser_window_set_zoom(struct browser_window *bw, float zoom)
++{
++	float f;
++
++	while (bw->parent) {
++		bw = bw->parent;
++	}
++	f = (bw->zoom > 0) ? bw->scale / bw->zoom : 1.0f;
++	return browser_window_set_scale(bw, zoom * f, true);
++}
++
++
++/* exported interface documented in netsurf/browser_window.h */
++float browser_window_get_scale_for(struct browser_window *bw,
++		struct content *c)
++{
++	if (bw == NULL) {
++		return 1.0;
++	}
++	if (c != NULL && bw->loading_content != NULL &&
++	    hlcache_handle_get_content(bw->loading_content) == c) {
++		return browser_window_scale_of(bw, bw->loading_content);
++	}
++	return bw->scale;
++}
++
++
+ /* exported interface documented in netsurf/browser_window.h */
+ float browser_window_get_scale(struct browser_window *bw)
+ {
+diff --git a/desktop/options.h b/desktop/options.h
+index 0bb4a39..e599f9a 100644
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -210,6 +210,19 @@ NSOPTION_INTEGER(toolbar_status_size, 6667)
+ /** default window scale */
+ NSOPTION_INTEGER(scale, 100)
+ 
++/** Device pixels to a CSS pixel, in percent, for pages that ask with
++ * <meta name="viewport"> to be laid out at the device's width, as a
++ * phone browser lays them out (VitaSurf). 100 leaves the meta unread,
++ * as a desktop browser does; the Vita's 5 inch screen of 960 by 544 is
++ * 150, which makes a CSS pixel there the size of one on a phone, and
++ * the device 640 CSS pixels wide. */
++#ifdef __vita__
++#define NSOPTION_DEVICE_SCALE_DEFAULT 150
++#else
++#define NSOPTION_DEVICE_SCALE_DEFAULT 100
++#endif
++NSOPTION_INTEGER(device_scale, NSOPTION_DEVICE_SCALE_DEFAULT)
++
+ /* Whether to reflow web pages while objects are fetching */
+ NSOPTION_BOOL(incremental_reflow, true)
+ 
+diff --git a/include/netsurf/browser_window.h b/include/netsurf/browser_window.h
+index 7d00b51..e080a54 100644
+--- a/include/netsurf/browser_window.h
++++ b/include/netsurf/browser_window.h
+@@ -394,6 +394,26 @@ void browser_window_reformat(struct browser_window *bw, bool background, int wid
+  */
+ nserror browser_window_set_scale(struct browser_window *bw, float scale, bool absolute);
+ 
++/**
++ * The user's zoom of a window's top-level page, which its scale is
++ * once what the page's <meta name="viewport"> asks for is taken out
++ * (VitaSurf).
++ */
++float browser_window_get_zoom(struct browser_window *bw);
++
++/**
++ * Set the user's zoom of a window's top-level page (VitaSurf).
++ */
++nserror browser_window_set_zoom(struct browser_window *bw, float zoom);
++
++/**
++ * The scale a content of this window is laid out at: the page being
++ * loaded into it has its own until it is shown (VitaSurf).
++ */
++struct content;
++float browser_window_get_scale_for(struct browser_window *bw,
++		struct content *c);
++
+ 
+ /**
+  * Gets the scale of a browser window

@@ -61,14 +61,32 @@
 
 #include "vita_platform.h"
 #include "vita_input.h"
+#include "vita_sitetest.h"
 #include "canvas.h"
 #include "qjs_alloc.h"
 #include "subtle.h"
 #include "intl.h"
 #include "wasm.h"
 #include "websocket.h"
+#include "player.h"
+/* video drawn by the GPU over the page (VitaSurf): the Vita's surface, or
+ * in the harness a stand-in (tests/media/fake-gpu-surface.c) built with
+ * VITASURF_GPU_VIDEO */
+#if defined(__vita__) && !defined(VITASURF_GPU_VIDEO)
+#define VITASURF_GPU_VIDEO 1
+#endif
+#ifdef VITASURF_GPU_VIDEO
+#include "vita_surface.h"
+#endif
+#include "mse.h"
+#include "webaudio.h"
+#include "worklet.h"
+#include "bytestore.h"
+#include "media_fetch.h"
+#include "codec.h"
 #include "url.h"
 #include "ifaces.h"
+#include "precompile.h"
 
 /* JavaScript's share of the C stack: see js_newheap. */
 #define JS_STACK_DEFAULT (1024 * 1024)
@@ -86,16 +104,45 @@
 #include "content/handlers/html/html.h"
 #include "netsurf/content.h"
 #include "content/handlers/html/box.h"
+#include "content/handlers/html/object.h"
 #include "content/handlers/html/box_construct.h"
 #include "content/handlers/html/box_inspect.h"
+#include "content/handlers/html/layout.h"
 #include "content/handlers/html/box_manipulate.h"
 #include "content/handlers/html/css.h"
 #include "content/handlers/html/frame_doc.h"
+#include "content/handlers/html/image_source.h"
 #include "desktop/browser_private.h"
 #include "desktop/scrollbar.h"
 
 /* ------------------------------------------------------------------------ */
 /* Heap and thread                                                          */
+
+/* the prelude and its five units */
+#define HEAP_TEMPLATES 6
+
+/* a script compiled in one of a runtime's realms, kept for the others */
+struct heap_script {
+	char *url;
+	uint64_t hash;
+	uint32_t len;
+	uint32_t stamp;		/* when last taken, for the oldest to go */
+	JSValue tmpl;
+};
+/* a page of chunks, as a Next.js site's is, run again when its
+ * elements are made again or by its frames: 16 had all gone by the
+ * time the first came round again */
+#define HEAP_SCRIPTS 64
+/* smaller ones compile in a few ms; as the compile thread's least,
+ * which the text is hashed from */
+#define HEAP_SCRIPT_MIN (8u * 1024)
+/* a script's text is hashed from here, for the compile thread
+   (precompile.c, PC_MIN_BYTES) and the shared compiles */
+#define PRECOMPILE_MIN_HASH (8u * 1024)
+/* the source the kept scripts may hold, which is most of their size:
+ * a lazily compiled script's functions are only what making them needs
+ * until each is called */
+#define HEAP_SCRIPT_BUDGET (6u * 1024 * 1024)
 
 struct jsheap {
 	JSRuntime *rt;
@@ -114,6 +161,45 @@ struct jsheap {
 	/* pages closed since the runtime was last collected (VitaSurf):
 	 * heap_collect_cb runs once for all of them */
 	unsigned int closed_uncollected;
+	/* said once that it waits for the next page (heap_collect_cb) */
+	bool collect_left_said;
+	/* when the first of them closed, and how many collections the
+	 * runtime had run then (VitaSurf) */
+	uint64_t closed_at;
+	uint32_t closed_gc_runs;
+	/* the runtime's memory limit, in KB */
+	unsigned int limit_kb;
+	/*
+	 * The prelude's function tree, and each unit's once one has run,
+	 * as templates for this runtime's realms (VitaSurf): see
+	 * heap_function.
+	 */
+	JSValue tmpl[HEAP_TEMPLATES];
+	bool has_tmpl[HEAP_TEMPLATES];
+	/* the large scripts its realms have compiled, as templates for
+	 * the next realm to run the same one (VitaSurf): see
+	 * heap_script_take */
+	struct heap_script scripts[HEAP_SCRIPTS];
+	unsigned n_scripts;
+	size_t script_bytes;	/* their source */
+	uint32_t script_stamp;
+	/*
+	 * The top page whose realms, and its frames', this runtime holds
+	 * (VitaSurf): a later top page is given a runtime of its own
+	 * (heap_for_page) and this one is retired, to be freed whole once
+	 * its last thread goes. One runtime had served the window for the
+	 * session, and the collection after a page closed walked the next
+	 * page's objects with what the closed one left: 1 to 3 s each,
+	 * some 27 s over build 819's 27 sites, while the next page loaded.
+	 */
+	void *top_doc;
+	struct jsheap *all_next;	/* all_heaps */
+	bool retired;
+	uint64_t free_from;	/* when its last thread went */
+	struct jsheap *retired_next;
+	/* being freed a slice at a time (heap_free_slice_cb) */
+	uint64_t free_began, free_due;
+	unsigned int free_kb, free_ms, free_slices;
 };
 
 struct js_listener;
@@ -171,6 +257,7 @@ enum {
 struct js_wrapper {
 	struct dom_node *node;
 	JSValue obj;
+	JSValue dataset;	/**< its el.dataset once asked for, or undefined */
 	struct js_wrapper *next;
 };
 
@@ -260,6 +347,13 @@ struct jsthread {
 	/** what window.location and document.location give (VitaSurf);
 	 * kept here rather than under a property a page could see */
 	JSValue location_obj;
+	/** location.href as last read, and the page address it was made
+	 * from, held (VitaSurf): document.baseURI reads it at every href
+	 * and src a page reads, and each read made the string again */
+	JSValue href_val;
+	nsurl *href_url;
+	/* the fragment href_val was made with, held (VitaSurf) */
+	lwc_string *href_frag;
 	/** what each kind of node inherits from, or JS_UNDEFINED */
 	JSValue node_protos[NP_COUNT];
 	struct jsthread *owner;   /**< the page's thread, for a worker */
@@ -267,6 +361,31 @@ struct jsthread {
 	struct jsthread *worker_next;
 	/* The window's load, held until the page's frames have loaded */
 	bool load_deferred;
+	/* elements whose boxes scrolled, waiting for their scroll event
+	 * (js_box_scrolled), each held by a reference */
+	struct dom_node *scroll_pending[32];
+	int n_scroll_pending;
+	bool scroll_scheduled;
+	bool resize_scheduled;	/* the window's resize is on its way */
+	/* CSS transitions and animations a restyle started, waiting for the
+	 * prelude to time their events (js_css_transition), each element
+	 * held by a reference (VitaSurf) */
+	struct css_motion {
+		struct dom_node *node;
+		char name[48];
+		int duration, delay;
+		int iterations;		/**< -1 an animation without end, 0 a
+					 * transition */
+	} motion_pending[32];
+	int n_motion_pending;
+	bool motion_scheduled;
+	bool motion_seen;	/**< a transition has run: a cancel may matter */
+	/* the page's requests ended since a playing video last said how
+	 * it plays (VitaSurf): build 1015's YouTube video ran out of what
+	 * it had while its player asked every few seconds, answered fast,
+	 * and nothing said whether those answers held any bytes */
+	unsigned net_done, net_small, net_failed;
+	uint64_t net_rx, net_tx;
 	bool load_releasing;      /**< firing the held load: do not hold it */
 	uint64_t load_deferred_ms;
 	struct dom_document *load_doc;
@@ -282,6 +401,7 @@ struct jsthread {
 	 */
 	unsigned script_depth;    /**< nested entries from C into script */
 	bool draining;            /**< end_script is running promise jobs */
+	bool atomics_poll;        /**< atomics_poll_cb is scheduled */
 	/** this entry came from another realm's running script: a frame's
 	 * listener the page dispatched to (see begin_script) */
 	bool entered_inside;
@@ -364,6 +484,10 @@ struct jsthread {
 	unsigned frozen_timers, frozen_msgs, frozen_xhrs;
 	int next_xhr_id;
 	bool closed;
+	bool activated;		/* the user has activated it, ever */
+	/* a top page reached from one of its origin the user had activated
+	 * (VitaSurf): Chrome's "sticky activation before navigation" */
+	bool activated_before;
 	bool dom_dirty;           /**< scripts changed the DOM since the last layout */
 	/** the outermost entry into script came from the scheduler, where no
 	 * NetSurf code holds box pointers, so a geometry read may lay the
@@ -373,6 +497,11 @@ struct jsthread {
 	unsigned flush_ms;        /**< forced layout time in this entry */
 	unsigned flushes;         /**< forced layouts on this page */
 	unsigned early_layouts;   /**< of them, before the first (VitaSurf) */
+	unsigned parse_layouts;   /**< laid out during the parse (VitaSurf) */
+	unsigned parse_layout_ms; /**< and their time (VitaSurf) */
+	uint32_t parse_layout_gen; /**< the document's generation at the last */
+	unsigned parse_layout_css; /**< and the sheets' (css_generation) */
+	unsigned parse_layout_refused; /**< reads that found the limits spent */
 	unsigned flush_total_ms;  /**< and what they cost */
 	unsigned flush_waited;    /**< ones that found the page still loading */
 	unsigned flush_refused;   /**< geometry reads answered stale */
@@ -411,6 +540,9 @@ struct jsthread {
 	unsigned js_run_ms;       /**< time spent running them */
 	unsigned js_modules;      /**< of those, compiled as ES modules */
 	unsigned js_imports_missed; /**< imports that resolved to nothing */
+	/** scripts taken from a compile another realm of the runtime made
+	 * (heap_script_take), and their size (VitaSurf) */
+	unsigned js_shared, js_shared_bytes;
 	/** the runtime's functions compiled on their first call, and the
 	 * ms that took, when this page began (QJS_LAZY) */
 	uint32_t lazy_count0, lazy_ms0;
@@ -419,6 +551,23 @@ struct jsthread {
 	struct js_deferred *deferred; /**< module scripts waiting on imports */
 	struct mod_deps *mod_deps[64]; /**< each module's imports, by URL */
 	struct sel_compiled *sel_cache[128]; /**< selectors answered in C */
+	/** queries of a root that found nothing, kept while the document is
+	 * as it was (VitaSurf): see sel_native */
+	struct sel_miss {
+		struct dom_node *root;
+		const struct sel_compiled *s;
+		uint32_t gen;
+	} sel_miss[16];
+	/** the last answers of queries, kept while the tree has its shape
+	 * and no attribute they read has changed (VitaSurf): see sel_native */
+	struct sel_kept {
+		struct dom_node *root;	/**< a reference */
+		const struct sel_compiled *s;
+		int magic;
+		uint32_t gen, tree_gen;
+		struct dom_node **nodes;	/**< references, in tree order */
+		uint32_t n;
+	} sel_kept[16];
 	unsigned int sel_cache_n;
 	/*
 	 * The selectors last asked for, by the script's string itself
@@ -453,6 +602,7 @@ struct jsthread {
 	struct id_entry **id_idx;  /**< getElementById answers, by id */
 	uint32_t id_idx_nb, id_idx_n; /**< buckets (a power of two), entries */
 	uint32_t id_idx_gen;      /**< vita_id_gen the index is exact for */
+	uint32_t id_idx_gain;     /**< vita_id_gain when it was built */
 	/*
 	 * Styles selected for elements without a box, kept while nothing
 	 * that selection reads has changed (VitaSurf); see
@@ -461,7 +611,7 @@ struct jsthread {
 	struct style_memo *style_memo;
 	uint16_t *style_memo_slots; /**< open addressing, 0 is empty */
 	uint32_t style_memo_n;
-	uint32_t style_memo_dom_gen, style_memo_css_gen;
+	uint32_t style_memo_dom_gen, style_memo_css_gen, style_memo_entry_gen;
 	uint32_t style_memo_sheets, style_memo_done;
 	const void *style_memo_ctx, *style_memo_layout;
 	uint32_t style_memo_hits, style_memo_selected, style_memo_ms;
@@ -594,9 +744,16 @@ static uint64_t now_ms(void)
 static struct {
 	const char *name;
 	uint64_t us;
+	/* of us, what laying the page out for a geometry read took */
+	uint64_t layout_us;
 	unsigned int calls;
 } bind_time[BIND_SLOTS];
 static uint64_t bind_start[BIND_DEPTH_MAX];
+/* the time geometry reads have spent laying the page out, and where it
+ * stood as each binding on the stack began, so that a read which built
+ * the page's boxes is not taken for script (VitaSurf) */
+static uint64_t bind_layout_us;
+static uint64_t bind_layout_start[BIND_DEPTH_MAX];
 static unsigned int bind_depth;
 
 static uint64_t bind_now_us(void)
@@ -616,10 +773,22 @@ static const char *c_where_enter(const char *name)
 	c_where = name;
 	if (bind_depth < BIND_DEPTH_MAX) {
 		bind_start[bind_depth] = bind_now_us();
+		bind_layout_start[bind_depth] = bind_layout_us;
 	}
 	bind_depth++;
 	return name;
 }
+
+/*
+ * The last outermost binding that ran 100 ms or more, and whether most of
+ * it was laying the page out, for the end of a script (prof_tail): a
+ * binding gone by the time the script ends left the silence it made put
+ * down to "a built-in or a compile", 17.6 s over build 913's site test, of
+ * which Wikipedia's geometry reads laying its page out were 2.8 s
+ * (VitaSurf).
+ */
+static const char *bind_long_name;
+static bool bind_long_layout;
 
 static void c_where_leave(const char *const *mark)
 {
@@ -635,6 +804,11 @@ static void c_where_leave(const char *const *mark)
 		return;
 	}
 	took = bind_now_us() - bind_start[bind_depth];
+	if (bind_depth == 0 && took >= 100000) {
+		bind_long_name = name;
+		bind_long_layout = (bind_layout_us -
+				    bind_layout_start[0]) * 2 > took;
+	}
 	/* by the name's address, which is a constant string */
 	h = (unsigned int)(((uintptr_t)name >> 3) * 2654435761u) % BIND_SLOTS;
 	for (k = 0; k < BIND_SLOTS; k++) {
@@ -643,6 +817,8 @@ static void c_where_leave(const char *const *mark)
 		if (bind_time[i].name == name || bind_time[i].name == NULL) {
 			bind_time[i].name = name;
 			bind_time[i].us += took;
+			bind_time[i].layout_us += bind_layout_us -
+				bind_layout_start[bind_depth];
 			bind_time[i].calls++;
 			return;
 		}
@@ -670,10 +846,22 @@ static void bind_time_report(void)
 		if (best < 0 || bind_time[best].us < 50000) {
 			break;
 		}
-		w = snprintf(line + at, sizeof(line) - at, "%s%s %u ms in %u",
-			     at == 0 ? "" : ", ", bind_time[best].name,
-			     (unsigned int)(bind_time[best].us / 1000),
-			     bind_time[best].calls);
+		if (bind_time[best].layout_us >= 1000) {
+			w = snprintf(line + at, sizeof(line) - at,
+				     "%s%s %u ms in %u (%u of them laying "
+				     "the page out)",
+				     at == 0 ? "" : ", ", bind_time[best].name,
+				     (unsigned int)(bind_time[best].us / 1000),
+				     bind_time[best].calls,
+				     (unsigned int)(bind_time[best].layout_us /
+						    1000));
+		} else {
+			w = snprintf(line + at, sizeof(line) - at,
+				     "%s%s %u ms in %u",
+				     at == 0 ? "" : ", ", bind_time[best].name,
+				     (unsigned int)(bind_time[best].us / 1000),
+				     bind_time[best].calls);
+		}
 		bind_time[best].us = 0;
 		if (w < 0 || (size_t)w >= sizeof(line) - at) {
 			break;
@@ -913,12 +1101,52 @@ static void prof_note_script(const char *st, unsigned int weight)
 	prof_add_script("(no page script on the stack)", 29, weight);
 }
 
+/*
+ * The collector's time since the last sample, in whole slices (VitaSurf).
+ * A collection runs inside an allocation, where no interrupt check comes
+ * round, so its pause was weighted onto whatever line allocated, marked
+ * [after] the binding called last: build 876's log had 1.6 s of the
+ * Guardian's script "after node_get_tag_name" in a two-line test of a
+ * node's name. Such slices are counted as a collection of their own.
+ */
+static JSRuntime *prof_gc_rt;
+static uint64_t prof_gc_ns;
+
+static unsigned int prof_gc_slices(JSContext *ctx)
+{
+	JSRuntime *rt = JS_GetRuntime(ctx);
+	uint32_t runs = 0;
+	uint64_t ns = 0, d;
+
+	JS_GetGCStats(rt, &runs, &ns);
+	if (rt != prof_gc_rt || ns < prof_gc_ns) {
+		prof_gc_rt = rt;
+		prof_gc_ns = ns;
+		return 0;
+	}
+	d = (ns - prof_gc_ns) / ((uint64_t)PROF_INTERVAL_MS * 1000000u);
+	/* the slices counted; what is left of a slice waits for the next */
+	prof_gc_ns += d * (uint64_t)PROF_INTERVAL_MS * 1000000u;
+	return d > 600 ? 600u : (unsigned int)d;
+}
+
 static void prof_sample(JSContext *ctx, unsigned int weight, bool in_c)
 {
 	char *st, key[300], f2[100], code[100];
 	const char *l2;
+	unsigned int gc;
 
 	if (prof_busy) return;
+	gc = prof_gc_slices(ctx);
+	if (gc > 0) {
+		if (gc > weight)
+			gc = weight;
+		prof_samples += gc;
+		prof_add("a garbage collection", gc, NULL);
+		weight -= gc;
+		if (weight == 0)
+			return;
+	}
 	prof_busy = true;
 	st = capture_stack(ctx);
 	prof_busy = false;
@@ -957,9 +1185,22 @@ static void prof_sample(JSContext *ctx, unsigned int weight, bool in_c)
 	if (in_c) {
 		const char *w = c_where;
 
-		snprintf(key + strlen(key), sizeof(key) - strlen(key),
-			 " [after %s]", w != NULL ? w :
-			 "a built-in or a compile");
+		/* a binding of 100 ms or more since the interrupt last came
+		   round, rather than the last one entered (VitaSurf): build
+		   975's log put Wikipedia's 2.3 s geometry read laying its
+		   page out down to "win_vita_connected", a test of whether a
+		   node is in the document that ran after it, at the first
+		   line of script the interrupt reached */
+		if (bind_long_name != NULL) {
+			snprintf(key + strlen(key), sizeof(key) - strlen(key),
+				 " [after %s%s]", bind_long_name,
+				 bind_long_layout ?
+				 ", laying the page out" : "");
+		} else {
+			snprintf(key + strlen(key), sizeof(key) - strlen(key),
+				 " [after %s]", w != NULL ? w :
+				 "a built-in or a compile");
+		}
 	}
 	/* the code at a place seen for the first time */
 	code[0] = '\0';
@@ -983,18 +1224,31 @@ static void prof_tail(const char *what)
 		char key[160];
 		uint64_t slices = (t - prof_last_ms) / PROF_INTERVAL_MS;
 
-		snprintf(key, sizeof(key), "%s [ended in %s]", what,
-			 c_where != NULL ? c_where : "a built-in or a compile");
+		if (c_where == NULL && bind_long_name != NULL) {
+			snprintf(key, sizeof(key), "%s [ended in %s%s]", what,
+				 bind_long_name, bind_long_layout ?
+					", laying the page out" : "");
+		} else {
+			snprintf(key, sizeof(key), "%s [ended in %s]", what,
+				 c_where != NULL ? c_where :
+					"a built-in or a compile");
+		}
 		prof_samples += slices > 600 ? 600u : (unsigned int)slices;
 		prof_add(key, slices > 600 ? 600u : (unsigned int)slices, NULL);
 	}
 	prof_last_ms = prof_last_call_ms = t;
 	c_where = NULL;
+	bind_long_name = NULL;
 }
 
 /* exported for the page report in vita/input/vita_input.c */
 /* getElementById, for the page report */
 static unsigned int id_calls, id_hits, id_exact, id_builds, id_build_ms;
+static unsigned int id_misses_kept;
+static void motion_events_cb(void *p);
+static void resize_event_cb(void *p);
+/* the realm whose editing host last asked for text (VitaSurf) */
+static jsthread *edit_thread;
 /* every live thread, newest first; see vita_js_scrolled */
 static struct jsthread *all_threads;
 /* image sources scripts set, for the scroll log line */
@@ -1123,6 +1377,8 @@ static const char *thread_url(jsthread *thread);
 static JSRuntime *qjs_memory_rt;
 static unsigned runtime_kb(JSRuntime *rt);
 static void heap_collect_cb(void *p);
+static void heap_retired_squeeze(struct jsheap *except);
+static void heap_collect_now(jsheap *heap, const char *why);
 
 /** Whether a walk began at the document or its root element. */
 static bool walk_from_top(jsthread *thread, struct dom_node *root)
@@ -1145,6 +1401,9 @@ static int walk_cost_cmp(const void *a, const void *b)
 	return x->visits < y->visits ? 1 : x->visits > y->visits ? -1 : 0;
 }
 
+/* queries answered from a kept answer, and the nodes kept (VitaSurf) */
+static unsigned int sel_kept_hits, sel_kept_nodes;
+
 static void walk_cost_report(void)
 {
 	unsigned i;
@@ -1161,9 +1420,42 @@ static void walk_cost_report(void)
 			 walk_costs[i].from_top);
 	}
 	memset(walk_costs, 0, sizeof(walk_costs));
+	if (sel_kept_hits > 0) {
+		vita_log("qjs: %u queries were answered from their last "
+			 "answer, the tree and the attributes they read as "
+			 "they were; %u nodes were kept for them",
+			 sel_kept_hits, sel_kept_nodes);
+	}
+	sel_kept_hits = sel_kept_nodes = 0;
 }
 
 void vita_js_report_profile(void);
+void vita_js_profile_before_load(void);
+
+/*
+ * A load begins (VitaSurf): what script ran since the last report was
+ * the page before's, after its own report, and is said to be so, or let
+ * go if it was little, so the new page's profile is its own. It had been
+ * kept until the next report: Stack Overflow's Cloudflare script ran on
+ * for 6.4 s after its page had loaded, in the site test's watch, and
+ * build 881's log put it at 28% of Amazon's script.
+ */
+void vita_js_profile_before_load(void)
+{
+	if (prof_samples >= 5) {
+		vita_log("profile: the page before ran on after its last "
+			 "report, before this load began:");
+		vita_js_report_profile();
+		return;
+	}
+	prof_script_n = 0;
+	prof_n = 0;
+	prof_samples = 0;
+	prof_other = 0;
+	memset(bind_time, 0, sizeof(bind_time));
+	memset(walk_costs, 0, sizeof(walk_costs));
+}
+
 void vita_js_report_profile(void)
 {
 	unsigned int shown;
@@ -1199,9 +1491,16 @@ void vita_js_report_profile(void)
 	if (qjs_memory_rt != NULL) {
 		static uint32_t gc_runs_seen;
 		static uint64_t gc_ns_seen;
+		static JSRuntime *gc_rt_seen;
 		uint32_t runs;
 		uint64_t ns;
 
+		/* a page's own runtime counts from its start */
+		if (gc_rt_seen != qjs_memory_rt) {
+			gc_rt_seen = qjs_memory_rt;
+			gc_runs_seen = 0;
+			gc_ns_seen = 0;
+		}
 		JS_GetGCStats(qjs_memory_rt, &runs, &ns);
 		if (runs >= gc_runs_seen && runs != gc_runs_seen) {
 			vita_log("qjs: %u garbage collections took %u ms",
@@ -1214,10 +1513,12 @@ void vita_js_report_profile(void)
 
 	if (id_calls > 0) {
 		vita_log("getElementById: %u calls, %u answered from the index, "
-			 "%u by it being current, %u walks of the document in "
-			 "%u ms", id_calls, id_hits, id_exact, id_builds,
-			 id_build_ms);
+			 "%u by it being current, %u misses by no id having "
+			 "come since, %u walks of the document in %u ms",
+			 id_calls, id_hits, id_exact, id_misses_kept,
+			 id_builds, id_build_ms);
 		id_calls = id_hits = id_exact = id_builds = id_build_ms = 0;
+		id_misses_kept = 0;
 	}
 	if (jobs_reentered > 0) {
 		vita_log("qjs: promise jobs called back into script from C %u "
@@ -1370,9 +1671,16 @@ static int qjs_interrupt_body(jsthread *thread)
 			last_binding = c_where;
 		}
 		c_where = NULL;
+		bind_long_name = NULL;
 	}
 	if (vita_busy_take_cancel()) {
 		vita_log("qjs: Circle stopped the running script: %s",
+			 thread->current_script != NULL ?
+			 thread->current_script : "?");
+		thread->deadline_ms = 1;
+	} else if (thread->deadline_ms > 1 && vita_sitetest_overdue()) {
+		/* the site test, past its time, presses Circle */
+		vita_log("qjs: the site test stopped the running script: %s",
 			 thread->current_script != NULL ?
 			 thread->current_script : "?");
 		thread->deadline_ms = 1;
@@ -1520,6 +1828,7 @@ static void log_source_excerpt(const char *stack, const char *name,
 static void js_free_deferred(jsthread *thread);
 static void style_memo_free(jsthread *thread);
 /* Persistent storage, defined with the rest of the on-disk code below. */
+static void store_flush_thread(jsthread *t);
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
 static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
@@ -1749,6 +2058,10 @@ static dom_string *to_dom_string_len(const char *s, size_t len)
 
 static const char *shown_url(const char *url);
 static void deferred_load_check(void *p);
+static void scroll_events_cb(void *p);
+static bool fire_event(jsthread *thread, const char *type,
+		       struct dom_document *doc, struct dom_node *target,
+		       bool catch_up);
 static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 			     bool whole);
 static bool realm_room(const char *what);
@@ -2029,6 +2342,7 @@ static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 		if (w != NULL) {
 			w->node = node;
 			w->obj = JS_DupValue(ctx, obj);
+			w->dataset = JS_UNDEFINED;
 			w->next = thread->wrappers[h];
 			thread->wrappers[h] = w;
 		}
@@ -2045,6 +2359,7 @@ static void free_wrappers(jsthread *thread)
 		while (w != NULL) {
 			struct js_wrapper *next = w->next;
 			JS_FreeValue(thread->ctx, w->obj);
+			JS_FreeValue(thread->ctx, w->dataset);
 			free(w);
 			w = next;
 		}
@@ -2129,6 +2444,9 @@ struct find_key {
 	char *id;         /**< id attribute to match, or NULL */
 	char **classes;   /**< class names that must all be present */
 	int nclasses;
+	/* the same, interned, as the element keeps its class list, or NULL
+	 * if they could not all be (VitaSurf) */
+	lwc_string **classes_lwc;
 	/*
 	 * Attribute names that must be present (VitaSurf). A selector of
 	 * nothing but [data-action] used to hand JavaScript every element
@@ -2180,6 +2498,17 @@ static uint32_t vita_gens[2];
  * classes between lookups keeps its id index.
  */
 static uint32_t vita_id_gen;
+/* moved by libdom only when an element with an id may have entered a
+ * tree or an id was set (dom_vita_set_id_gain_generation, VitaSurf) */
+static uint32_t vita_id_gain;
+
+/*
+ * The script entries so far (VitaSurf). The tree's counters above move
+ * only when the tree does, libdom counting the parser's additions as it
+ * makes them; a selected style can also change with a layout or :hover
+ * between scripts, so the style memo is let go at each entry too.
+ */
+static uint32_t vita_entry_gen;
 
 /*
  * When each element's attributes last changed (VitaSurf). The prelude
@@ -2332,7 +2661,9 @@ static void tree_name(struct dom_node *n, char *out, size_t size)
 }
 
 static void attr_journal_add(jsthread *thread, struct dom_node *node,
-			     dom_string *name, dom_string *old, bool slots);
+			     dom_string *name, dom_string *old, bool slots,
+			     struct dom_node *child, struct dom_node *after,
+			     bool out);
 
 /* Whether a node is in the thread's document. */
 /* A shadow root's host, referenced, or NULL (VitaSurf). */
@@ -2407,8 +2738,17 @@ static bool node_in_page(jsthread *thread, struct dom_node *node)
 /* Whether a subtree is or holds a <slot>; a very big one is taken to. */
 static bool subtree_has_slot(struct dom_node *root)
 {
-	struct dom_node *n = dom_node_ref(root), *next;
+	struct dom_node *n, *next;
 	unsigned count = 0;
+
+	/* none can hold one before a <slot> has been made at all
+	 * (VitaSurf): every child moved or taken out had its subtree
+	 * walked and each element's name compared, a fifth of a remove
+	 * and insert of a subtree natively */
+	if (!dom_vita_slot_made()) {
+		return false;
+	}
+	n = dom_node_ref(root);
 
 	while (n != NULL) {
 		dom_node_type type = DOM_TEXT_NODE;
@@ -2474,6 +2814,55 @@ static bool node_is_host(JSContext *ctx, struct dom_node *node)
 	return true;
 }
 
+/* A document fragment about to go into parent: its children noted as
+   going in, each a change of its own; false if child is no fragment, or
+   has more children than are noted one by one, for the caller to note
+   it whole (VitaSurf). */
+static bool fragment_children_journal(jsthread *thread,
+				      struct dom_node *parent,
+				      struct dom_node *child, bool slots)
+{
+	struct dom_node *fc = NULL, *next;
+	dom_node_type type;
+	unsigned count = 0;
+
+	if (child == NULL ||
+	    dom_node_get_node_type(child, &type) != DOM_NO_ERR ||
+	    type != DOM_DOCUMENT_FRAGMENT_NODE ||
+	    dom_node_get_first_child(child, &fc) != DOM_NO_ERR) {
+		return false;
+	}
+	while (fc != NULL) {
+		if (++count > 16) {
+			dom_node_unref(fc);
+			return false;
+		}
+		next = NULL;
+		if (dom_node_get_next_sibling(fc, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(fc);
+		fc = next;
+	}
+	if (count == 0) {
+		return true;	/* nothing goes in */
+	}
+	if (dom_node_get_first_child(child, &fc) != DOM_NO_ERR) {
+		return false;
+	}
+	while (fc != NULL) {
+		attr_journal_add(thread, parent, NULL, NULL, slots, fc, NULL,
+				 false);
+		next = NULL;
+		if (dom_node_get_next_sibling(fc, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(fc);
+		fc = next;
+	}
+	return true;
+}
+
 /*
  * mark_dirty for the children of parent about to change (VitaSurf):
  * child going in or out, or, with child NULL, all of them replaced. When
@@ -2486,7 +2875,7 @@ static void mark_tree_dirty(JSContext *ctx, const char *what,
 			    bool new_slots)
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
-	struct dom_node *from = NULL;
+	struct dom_node *from = NULL, *after = NULL;
 
 	if (thread != NULL && !thread->tree_dirty && !thread->closed &&
 	    parent != NULL) {
@@ -2498,6 +2887,12 @@ static void mark_tree_dirty(JSContext *ctx, const char *what,
 		    from != NULL) {
 			from_in = from != parent &&
 				  node_in_page(thread, from);
+			/* where it is taken from, for the siblings a selector
+			 * reads there */
+			if (dom_node_get_next_sibling(child, &after) !=
+			    DOM_NO_ERR) {
+				after = NULL;
+			}
 		}
 		if (in || from_in) {
 			/* slots may take other children now */
@@ -2510,11 +2905,30 @@ static void mark_tree_dirty(JSContext *ctx, const char *what,
 		vita_tree_gen++;
 		vita_id_gen++;
 		thread->dom_dirty = true;
-		if (in) {
-			attr_journal_add(thread, parent, NULL, NULL, slots);
-		}
+		/* where it is taken from first (VitaSurf): that change takes
+		 * its boxes out as a child taken out, with the siblings a
+		 * selector reads there settled after, and then it is built
+		 * where it went. Noted the other way round, it came to its
+		 * new place with its boxes, which could not be taken out
+		 * where a selector read its old siblings: Apple's page was
+		 * built again for a div moved into <html>, 1.45 s on the
+		 * Vita in build 841's log */
 		if (from_in) {
-			attr_journal_add(thread, from, NULL, NULL, slots);
+			attr_journal_add(thread, from, NULL, NULL, slots,
+					 child, after, true);
+		}
+		if (in && fragment_children_journal(thread, parent, child,
+				slots)) {
+			/* each of a fragment's children, which are what go in
+			 * (VitaSurf): the fragment itself, empty once they
+			 * have, was no child to build, and Wikipedia's page
+			 * was built again for one put into its references */
+		} else if (in) {
+			attr_journal_add(thread, parent, NULL, NULL, slots,
+					 child, after, from == parent);
+		}
+		if (after != NULL) {
+			dom_node_unref(after);
 		}
 		if (from != NULL) {
 			dom_node_unref(from);
@@ -2544,8 +2958,22 @@ static void mark_tree_dirty(JSContext *ctx, const char *what,
 	mark_dirty(ctx);
 }
 
+/* A change of children that is no longer of one child (VitaSurf). */
+static void attr_change_drop_child(struct html_attr_change *c)
+{
+	if (c->child != NULL) {
+		dom_node_unref(c->child);
+		c->child = NULL;
+	}
+	if (c->after != NULL) {
+		dom_node_unref(c->after);
+		c->after = NULL;
+	}
+	c->out = false;
+}
+
 /* the most attribute changes kept for one layout; past it, a rebuild */
-#define ATTR_JOURNAL_MAX 512
+#define ATTR_JOURNAL_MAX 2048
 
 static void attr_journal_clear(jsthread *thread)
 {
@@ -2555,6 +2983,7 @@ static void attr_journal_clear(jsthread *thread)
 		struct html_attr_change *c = &thread->attr_changes[i];
 
 		dom_node_unref(c->node);
+		attr_change_drop_child(c);
 		if (c->name != NULL) {
 			dom_string_unref(c->name);
 		}
@@ -2569,9 +2998,13 @@ static void attr_journal_clear(jsthread *thread)
 /* Note an attribute change for html_restyle_attrs (VitaSurf). The first
    change to an element's attribute since the last layout keeps the value
    it had then, which is what a changed class list is worked out from.
-   A NULL name notes new text in the text node node. */
+   A NULL name notes new text in the text node node, or new children of
+   the element node: child, when it is one child put in or taken out,
+   and NULL when more than one has changed (VitaSurf). */
 static void attr_journal_add(jsthread *thread, struct dom_node *node,
-			     dom_string *name, dom_string *old, bool slots)
+			     dom_string *name, dom_string *old, bool slots,
+			     struct dom_node *child, struct dom_node *after,
+			     bool out)
 {
 	struct html_attr_change *c;
 	unsigned i;
@@ -2579,13 +3012,38 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	if (thread->tree_dirty || thread->closed || node == NULL) {
 		return;
 	}
+	unsigned kids = 0;
+	struct html_attr_change *first_kid = NULL;
+
 	for (i = thread->attr_n; i-- > 0 && i + 64 >= thread->attr_n; ) {
 		c = &thread->attr_changes[i];
 		if (c->node == node && (name == NULL ? c->name == NULL :
 		    c->name != NULL && dom_string_isequal(c->name, name))) {
 			thread->attr_slots = thread->attr_slots || slots;
+			/*
+			 * Each child put in or taken out is a change of its
+			 * own, up to a few for an element, so that each can be
+			 * built on its own (VitaSurf): two put into the body
+			 * together had been one change with no child, and the
+			 * whole page was built again for it.
+			 */
+			if (name == NULL && c->child != NULL &&
+			    child != NULL && c->child != child && !slots) {
+				kids++;
+				first_kid = c;
+				continue;
+			}
+			if (c->child != NULL && c->child != child) {
+				/* more than one */
+				attr_change_drop_child(c);
+			}
 			return;
 		}
+	}
+	if (kids >= 16 && first_kid != NULL) {
+		/* so many that they are one change of the element's */
+		attr_change_drop_child(first_kid);
+		return;
 	}
 	if (thread->attr_n == ATTR_JOURNAL_MAX) {
 		snprintf(thread->tree_why, sizeof(thread->tree_why),
@@ -2609,6 +3067,9 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	c->node = dom_node_ref(node);
 	c->name = name != NULL ? dom_string_ref(name) : NULL;
 	c->old = old != NULL ? dom_string_ref(old) : NULL;
+	c->child = child != NULL && !slots ? dom_node_ref(child) : NULL;
+	c->out = c->child != NULL && out;
+	c->after = c->out && after != NULL ? dom_node_ref(after) : NULL;
 	thread->attr_slots = thread->attr_slots || slots;
 }
 
@@ -2624,10 +3085,39 @@ static void mark_attr_dirty(JSContext *ctx, struct dom_node *node,
 	if (name == NULL || strcasecmp(name, "id") == 0) {
 		vita_id_gen++;
 	}
+	/* an element out of the page has no boxes, and is noted as new
+	   content when it goes in: a loader setting a new iframe's srcdoc
+	   before putting it in had the page built again (VitaSurf) */
 	if (thread != NULL) {
 		thread->dom_dirty = true;
-		attr_journal_add(thread, node, key, old, false);
+		if (node_in_page(thread, node)) {
+			attr_journal_add(thread, node, key, old, false, NULL,
+					 NULL, false);
+		}
 	}
+}
+
+/* mark_dirty for setAttributeNS and removeAttributeNS (VitaSurf): an
+   attribute in no namespace is journalled as setAttribute's is, and so is
+   any attribute of an element out of the page, which has no boxes; one in
+   a namespace on an element in the page still has the page built again,
+   as the journal reads an attribute by its name alone. An icon library
+   making an SVG <use> with xlink:href before putting it in had the whole
+   page built for each icon. */
+static void mark_attr_ns_dirty(JSContext *ctx, struct dom_node *node,
+			       dom_string *ns, const char *local,
+			       dom_string *old)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	dom_string *lk;
+
+	if (ns != NULL && thread != NULL && node_in_page(thread, node)) {
+		mark_dirty(ctx);
+		return;
+	}
+	lk = to_dom_string(local != NULL ? local : "");
+	mark_attr_dirty(ctx, node, lk, old);
+	if (lk != NULL) dom_string_unref(lk);
 }
 
 /* mark_dirty for new text in a text node (VitaSurf): the boxes around it
@@ -2639,14 +3129,19 @@ static void mark_text_dirty(JSContext *ctx, struct dom_node *node,
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
-	if (blank_changed) {
-		mark_dirty(ctx);
-		return;
-	}
+	/* text that becomes or stops being blank, and so makes boxes or
+	 * none, is new content as any text is: the block around it is
+	 * built again (box_rebuild_content), where the whole page had
+	 * been, three times on cnn.com in the harness for a text set
+	 * every ten seconds (VitaSurf) */
+	(void)blank_changed;
 	vita_dom_gen++;
 	if (thread != NULL) {
 		thread->dom_dirty = true;
-		attr_journal_add(thread, node, NULL, NULL, false);
+		if (node_in_page(thread, node)) {
+			attr_journal_add(thread, node, NULL, NULL, false,
+					 NULL, NULL, false);
+		}
 	}
 }
 
@@ -3004,6 +3499,42 @@ static JSValue target_snapshot(JSContext *ctx, struct dom_node *node)
 	return children_snapshot(ctx, node);
 }
 
+
+/*
+ * __vitaTreeRoot(node): the node at the top of node's tree, the one with
+ * no parentNode, as the prelude's treeRoot climbed it, or undefined for
+ * what is not a node wrapper (VitaSurf). document.activeElement asks it
+ * of the focused element at every read, a crossing into C and a wrapper
+ * per ancestor: reddit.com's script spent 3% of itself there in build
+ * 882's log.
+ */
+static JSValue win_vita_tree_root(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *n;
+	JSValue r;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsObject(argv[0]) ||
+	    (n = JS_GetOpaque(argv[0], node_class_id)) == NULL) {
+		return JS_UNDEFINED;
+	}
+	dom_node_ref(n);
+	for (;;) {
+		struct dom_node *up = NULL;
+
+		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR ||
+		    up == NULL) {
+			break;
+		}
+		dom_node_unref(n);
+		n = up;
+	}
+	r = wrap_node(ctx, n);
+	dom_node_unref(n);
+	return r;
+}
 
 /*
  * __vitaConnected(node): whether a node is in this page's document
@@ -4062,22 +4593,21 @@ static JSValue node_set_attribute_ns(JSContext *ctx, JSValueConst this_val,
 	key = to_dom_string(qname);
 	val = to_dom_string(value != NULL ? value : "");
 	if (key != NULL && val != NULL) {
-		dom_string *old = NULL;
-		jsthread *th = JS_GetContextOpaque(ctx);
+		dom_string *old = NULL, *lk;
 		const char *local = qname != NULL ? strchr(qname, ':') : NULL;
 
 		local = local != NULL ? local + 1 : qname;
-		if (th != NULL && th->watch_mutations) {
-			dom_string *lk = to_dom_string(local);
-
-			if (lk != NULL) {
-				dom_element_get_attribute_ns(node, ns, lk, &old);
-				dom_string_unref(lk);
-			}
+		lk = to_dom_string(local);
+		if (lk != NULL) {
+			dom_element_get_attribute_ns(node, ns, lk, &old);
+			dom_string_unref(lk);
 		}
 		dom_element_set_attribute_ns(node, ns, key, val);
-		attr_stamp_touch(node);
-		mark_dirty(ctx);
+		/* the value it had changes nothing, as for setAttribute */
+		if (old == NULL || !dom_string_isequal(old, val)) {
+			attr_stamp_touch(node);
+			mark_attr_ns_dirty(ctx, node, ns, local, old);
+		}
 		notify_mutation_ns(ctx, "attributes", node,
 				   JS_NewString(ctx, local != NULL ? local : ""),
 				   old != NULL ?
@@ -4140,7 +4670,8 @@ static JSValue node_remove_attribute_ns(JSContext *ctx, JSValueConst this_val,
 		dom_element_get_attribute_ns(node, ns, key, &old);
 		dom_element_remove_attribute_ns(node, ns, key);
 		attr_stamp_touch(node);
-		mark_dirty(ctx);
+		if (had)
+			mark_attr_ns_dirty(ctx, node, ns, local, old);
 		if (had) {
 			notify_mutation_ns(ctx, "attributes", node,
 					   JS_NewString(ctx, local != NULL ? local : ""),
@@ -4438,6 +4969,10 @@ static JSValue node_replace_child(JSContext *ctx, JSValueConst this_val,
 	child = JS_GetOpaque(argv[0], node_class_id);
 	old = JS_GetOpaque(argv[1], node_class_id);
 	if (child == NULL || old == NULL) return JS_UNDEFINED;
+	/* the child it replaces is taken out (VitaSurf): only the new one
+	 * had been noted, and the old one's boxes stayed on the page */
+	mark_tree_dirty(ctx, "replaceChild", node, old,
+			subtree_has_slot(old));
 	mark_tree_dirty(ctx, "replaceChild", node, child,
 			subtree_has_slot(old));
 	notify_left_parent(ctx, child, node);
@@ -5113,6 +5648,203 @@ static JSValue node_remove_child(JSContext *ctx, JSValueConst this_val,
 }
 
 /* Replace the element's children with parsed HTML (innerHTML setter). */
+/*
+ * How the HTML standard's fragment parser reads markup set on an element
+ * (VitaSurf): with an HTML script, style, xmp, iframe, noembed, noframes,
+ * noscript (script being on) or plaintext as its context, the whole
+ * string is one text, as written; with a title or textarea, the same with
+ * its character references decoded. No tag is made in either.
+ */
+enum { INNER_MARKUP, INNER_RAWTEXT, INNER_RCDATA };
+
+static int inner_html_kind(struct dom_node *node)
+{
+	static const char html_ns[] = "http://www.w3.org/1999/xhtml";
+	static const char *const raw[] = { "script", "style", "xmp", "iframe",
+		"noembed", "noframes", "noscript", "plaintext" };
+	dom_string *ns = NULL, *local = NULL;
+	char name[16];
+	int kind = INNER_MARKUP;
+	unsigned int i;
+
+	if (!node_is_element(node)) {
+		return INNER_MARKUP;
+	}
+	dom_node_get_namespace(node, &ns);
+	if (ns == NULL || dom_string_is(ns, html_ns, sizeof(html_ns) - 1)) {
+		dom_node_get_local_name(node, &local);
+		if (name_copy(local, name, sizeof(name), false)) {
+			for (i = 0; i < sizeof(raw) / sizeof(raw[0]); i++) {
+				if (strcasecmp(name, raw[i]) == 0) {
+					kind = INNER_RAWTEXT;
+				}
+			}
+			if (strcasecmp(name, "title") == 0 ||
+			    strcasecmp(name, "textarea") == 0) {
+				kind = INNER_RCDATA;
+			}
+		}
+	}
+	if (ns != NULL) dom_string_unref(ns);
+	if (local != NULL) dom_string_unref(local);
+	return kind;
+}
+
+/*
+ * RCDATA's text: hubbub's own tokenizer decodes the references inside a
+ * textarea, given every "<" as "&lt;" so nothing can end it, and a line
+ * feed first for the one the tree builder drops after a textarea's tag.
+ * Returns a buffer to free, or NULL.
+ */
+static char *inner_rcdata_decode(struct dom_document *doc, const char *html,
+				 size_t len, size_t *out_len)
+{
+	dom_hubbub_parser_params params;
+	dom_hubbub_parser *parser = NULL;
+	struct dom_document_fragment *fragment = NULL;
+	struct dom_node *n = NULL, *next = NULL;
+	dom_string *text = NULL;
+	char *buf, *out = NULL;
+	size_t i, j = 0, lt = 0;
+	int depth;
+
+	for (i = 0; i < len; i++) {
+		if (html[i] == '<') lt++;
+	}
+	buf = malloc(len + lt * 3 + 1);
+	if (buf == NULL) {
+		return NULL;
+	}
+	for (i = 0; i < len; i++) {
+		if (html[i] == '<') {
+			memcpy(buf + j, "&lt;", 4);
+			j += 4;
+		} else {
+			buf[j++] = html[i];
+		}
+	}
+	memset(&params, 0, sizeof(params));
+	params.enc = "UTF-8";
+	params.fix_enc = true;
+	params.enable_script = false;
+	dom_document_quiet_mutations(doc, +1);
+	if (dom_hubbub_fragment_parser_create(&params, doc, &parser,
+					      &fragment) != DOM_HUBBUB_OK ||
+	    dom_hubbub_parser_parse_chunk(parser,
+			(const uint8_t *)"<body><textarea>\n", 17) !=
+	    DOM_HUBBUB_OK ||
+	    dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)buf, j) !=
+	    DOM_HUBBUB_OK ||
+	    dom_hubbub_parser_completed(parser) != DOM_HUBBUB_OK) {
+		goto done;
+	}
+	/* the fragment's html, its body, the textarea */
+	dom_node_get_first_child(fragment, &n);
+	for (depth = 0; depth < 3 && n != NULL; depth++) {
+		next = NULL;
+		if (depth == 1) {
+			/* past the head */
+			while (n != NULL && !node_is_element(n)) {
+				dom_node_get_next_sibling(n, &next);
+				dom_node_unref(n);
+				n = next;
+				next = NULL;
+			}
+			if (n == NULL) break;
+			dom_node_get_next_sibling(n, &next);
+			dom_node_unref(n);
+			n = next;
+			next = NULL;
+			if (n == NULL) break;
+		}
+		if (depth < 2) {
+			dom_node_get_first_child(n, &next);
+			dom_node_unref(n);
+			n = next;
+		}
+	}
+	if (n != NULL && dom_node_get_text_content(n, &text) == DOM_NO_ERR) {
+		size_t tl = text != NULL ? dom_string_byte_length(text) : 0;
+
+		out = malloc(tl + 1);
+		if (out != NULL) {
+			if (tl > 0) memcpy(out, dom_string_data(text), tl);
+			out[tl] = '\0';
+			*out_len = tl;
+		}
+	}
+done:
+	dom_document_quiet_mutations(doc, -1);
+	if (text != NULL) dom_string_unref(text);
+	if (n != NULL) dom_node_unref(n);
+	if (parser != NULL) dom_hubbub_parser_destroy(parser);
+	if (fragment != NULL) dom_node_unref(fragment);
+	free(buf);
+	return out;
+}
+
+/* innerHTML on a raw text or RCDATA element: its children become the one
+   text, newlines normalised and a NUL the replacement character as the
+   parser's input stream has them */
+static void set_inner_text(struct dom_node *node, struct dom_document *doc,
+			   const char *html, size_t len, int kind)
+{
+	struct dom_node *child = NULL, *cref = NULL;
+	struct dom_text *text = NULL;
+	char *decoded = NULL, *buf;
+	const char *src = html;
+	size_t n = len, i, j = 0;
+	dom_string *d;
+
+	if (kind == INNER_RCDATA && len > 0) {
+		decoded = inner_rcdata_decode(doc, html, len, &n);
+		if (decoded == NULL) {
+			return;
+		}
+		src = decoded;
+	}
+	buf = malloc(n * 3 + 1);
+	if (buf == NULL) {
+		free(decoded);
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		if (src[i] == '\r') {
+			buf[j++] = '\n';
+			if (i + 1 < n && src[i + 1] == '\n') i++;
+		} else if (src[i] == '\0') {
+			memcpy(buf + j, "\xef\xbf\xbd", 3);
+			j += 3;
+		} else {
+			buf[j++] = src[i];
+		}
+	}
+	free(decoded);
+	dom_node_get_first_child(node, &child);
+	while (child != NULL) {
+		cref = NULL;
+		dom_node_remove_child(node, child, &cref);
+		dom_node_unref(child);
+		if (cref) dom_node_unref(cref);
+		child = NULL;
+		dom_node_get_first_child(node, &child);
+	}
+	if (j > 0) {
+		d = to_dom_string_len(buf, j);
+		if (d != NULL &&
+		    dom_document_create_text_node(doc, d, &text) == DOM_NO_ERR &&
+		    text != NULL) {
+			cref = NULL;
+			dom_node_append_child(node, (struct dom_node *)text,
+					      &cref);
+			if (cref) dom_node_unref(cref);
+			dom_node_unref((struct dom_node *)text);
+		}
+		if (d != NULL) dom_string_unref(d);
+	}
+	free(buf);
+}
+
 static void set_inner_html(struct dom_node *node, const char *html, size_t len)
 {
 	dom_hubbub_parser_params params;
@@ -5142,6 +5874,19 @@ static void set_inner_html(struct dom_node *node, const char *html, size_t len)
 		}
 		doc = (struct dom_document *)node;
 		dom_node_ref(node);
+	}
+	/*
+	 * A script built with innerHTML lost what followed each "<" in its
+	 * code, parsed as the inside of a body: BBC's and Yahoo's consent
+	 * stubs ("for(...;r<t;r++)") would not compile (VitaSurf).
+	 */
+	{
+		int kind = inner_html_kind(node);
+
+		if (kind != INNER_MARKUP) {
+			set_inner_text(node, doc, html, len, kind);
+			goto out;
+		}
 	}
 	memset(&params, 0, sizeof(params));
 	params.enc = "UTF-8";
@@ -5285,6 +6030,22 @@ out:
 	if (body) dom_node_unref(body);
 }
 
+/* Whether markup holds a <slot tag, in any case: each '<' found with
+   memchr, where strcasestr compared at every byte: 2% of the
+   instructions of Wikipedia's fundraising banner's text replacements,
+   which set innerHTML 98 times, natively (VitaSurf). */
+static bool markup_has_slot(const char *s, size_t len)
+{
+	const char *p = s, *end = s + len;
+
+	while ((p = memchr(p, '<', (size_t)(end - p))) != NULL) {
+		if (end - p >= 5 && strncasecmp(p + 1, "slot", 4) == 0)
+			return true;
+		p++;
+	}
+	return false;
+}
+
 static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 				   JSValueConst val)
 {
@@ -5308,7 +6069,7 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 	if (s != NULL) {
 		vitasurf_js_html_bytes += (unsigned) len;
 		mark_tree_dirty(ctx, "innerHTML", node, NULL,
-				strcasestr(s, "<slot") != NULL);
+				markup_has_slot(s, len));
 		set_inner_html(node, s, len);
 		JS_FreeCString(ctx, s);
 		notify_mutation(ctx, "childList", node,
@@ -5319,12 +6080,410 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 	return ret_or_abort(ctx, JS_UNDEFINED);
 }
 
-static JSValue node_get_inner_html(JSContext *ctx, JSValueConst this_val)
+/*
+ * The HTML fragment serialisation algorithm, in C (VitaSurf): innerHTML
+ * and outerHTML had been written out by the prelude, a node at a time
+ * through childNodes and an Attr object for every attribute, each text
+ * escaped by three regular expressions; MediaWiki's code and an
+ * analytics script on eBay read the markup of large subtrees, 10 s in
+ * one of Wikipedia's timers in build 826's log. A template's contents
+ * are its content fragment's, which the prelude keeps on its wrapper
+ * (__content). Shadow roots are written out only by getHTML(), which
+ * the prelude still does.
+ */
+struct ser_buf {
+	char *p;
+	size_t len, size;
+	bool failed;
+};
+
+static void ser_put(struct ser_buf *b, const char *s, size_t n)
+{
+	if (b->failed || n == 0)
+		return;
+	if (b->len + n > b->size) {
+		size_t ns = b->size ? b->size * 2 : 1024;
+		char *np;
+
+		while (ns < b->len + n)
+			ns *= 2;
+		np = realloc(b->p, ns);
+		if (np == NULL) {
+			b->failed = true;
+			return;
+		}
+		b->p = np;
+		b->size = ns;
+	}
+	memcpy(b->p + b->len, s, n);
+	b->len += n;
+}
+
+#define SER_LIT(b, s) ser_put((b), (s), sizeof(s) - 1)
+
+/* text escaped as the standard has it: & and no-break space always, <
+   and > in text, " in an attribute value (and < and > there too, as
+   Chrome writes them since the standard's 2025 change) */
+static void ser_escape(struct ser_buf *b, dom_string *d, bool attr)
+{
+	const char *p, *run;
+	size_t n, i;
+
+	if (d == NULL)
+		return;
+	p = dom_string_data(d);
+	n = dom_string_byte_length(d);
+	run = p;
+	for (i = 0; i < n; i++) {
+		const char *rep = NULL;
+		size_t skip = 1;
+		unsigned char c = (unsigned char)p[i];
+
+		if (c == '&')
+			rep = "&amp;";
+		else if (c == '<')
+			rep = "&lt;";
+		else if (c == '>')
+			rep = "&gt;";
+		else if (c == '"' && attr)
+			rep = "&quot;";
+		else if (c == 0xc2 && i + 1 < n &&
+			 (unsigned char)p[i + 1] == 0xa0) {
+			rep = "&nbsp;";
+			skip = 2;
+		}
+		if (rep != NULL) {
+			ser_put(b, run, (size_t)(p + i - run));
+			ser_put(b, rep, strlen(rep));
+			i += skip - 1;
+			run = p + i + 1;
+		}
+	}
+	ser_put(b, run, (size_t)(p + n - run));
+}
+
+static const char ser_html_ns[] = "http://www.w3.org/1999/xhtml";
+
+/* an element the standard treats as HTML here: in its namespace, or
+   made by createElement, which gives none in this libdom */
+static bool ser_is_html(dom_string *ns)
+{
+	return ns == NULL ||
+		dom_string_is(ns, ser_html_ns, sizeof(ser_html_ns) - 1);
+}
+
+static bool ser_name_in(const char *name, const char *const *list)
+{
+	for (; *list != NULL; list++)
+		if (strcmp(name, *list) == 0)
+			return true;
+	return false;
+}
+
+static const char *const ser_void[] = { "area", "base", "basefont",
+	"bgsound", "br", "col", "embed", "frame", "hr", "img", "input",
+	"keygen", "link", "meta", "param", "source", "track", "wbr", NULL };
+static const char *const ser_raw[] = { "style", "script", "xmp",
+	"iframe", "noembed", "noframes", "plaintext", "noscript", NULL };
+
+static bool ser_children(JSContext *ctx, struct ser_buf *b,
+			 struct dom_node *parent, bool raw, int depth);
+
+/* an attribute's serialised name, as the standard derives it */
+static void ser_attr_name(struct ser_buf *b, struct dom_node *a)
+{
+	static const char xml_ns[] = "http://www.w3.org/XML/1998/namespace";
+	static const char xmlns_ns[] = "http://www.w3.org/2000/xmlns/";
+	static const char xlink_ns[] = "http://www.w3.org/1999/xlink";
+	dom_string *ns = NULL, *local = NULL, *name = NULL;
+
+	dom_node_get_namespace(a, &ns);
+	if (ns == NULL) {
+		dom_node_get_node_name(a, &name);
+	} else {
+		dom_node_get_local_name(a, &local);
+		if (dom_string_is(ns, xml_ns, sizeof(xml_ns) - 1)) {
+			SER_LIT(b, "xml:");
+		} else if (dom_string_is(ns, xmlns_ns, sizeof(xmlns_ns) - 1)) {
+			if (!(local != NULL && dom_string_is(local, "xmlns", 5)))
+				SER_LIT(b, "xmlns:");
+		} else if (dom_string_is(ns, xlink_ns, sizeof(xlink_ns) - 1)) {
+			SER_LIT(b, "xlink:");
+		} else {
+			dom_node_get_node_name(a, &name);
+		}
+	}
+	if (name != NULL) {
+		ser_put(b, dom_string_data(name), dom_string_byte_length(name));
+	} else if (local != NULL) {
+		ser_put(b, dom_string_data(local), dom_string_byte_length(local));
+	}
+	if (name != NULL) dom_string_unref(name);
+	if (local != NULL) dom_string_unref(local);
+	if (ns != NULL) dom_string_unref(ns);
+}
+
+/* the node a template's contents are in: its content fragment, once the
+   prelude has made one, else the template itself */
+static struct dom_node *ser_template_content(JSContext *ctx,
+					     struct dom_node *el)
+{
+	JSValue w = wrap_node(ctx, el), f = JS_UNDEFINED;
+	struct dom_node *n = NULL;
+	JSPropertyDescriptor desc;
+	JSAtom at;
+	int has;
+
+	if (!JS_IsObject(w)) {
+		JS_FreeValue(ctx, w);
+		return NULL;
+	}
+	at = JS_NewAtom(ctx, "__content");
+	has = JS_GetOwnProperty(ctx, &desc, w, at);
+	JS_FreeAtom(ctx, at);
+	if (has > 0) {
+		f = desc.value;
+		JS_FreeValue(ctx, desc.getter);
+		JS_FreeValue(ctx, desc.setter);
+		if (JS_IsObject(f))
+			n = this_node(ctx, f);
+		JS_FreeValue(ctx, f);
+	} else if (has < 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	}
+	JS_FreeValue(ctx, w);
+	return n;
+}
+
+/* one node, the element's tags with its contents between */
+static bool ser_node(JSContext *ctx, struct ser_buf *b, struct dom_node *n,
+		     bool raw, int depth)
+{
+	dom_node_type type;
+
+	if (depth > 1500 || dom_node_get_node_type(n, &type) != DOM_NO_ERR)
+		return false;
+	switch (type) {
+	case DOM_TEXT_NODE:
+	case DOM_CDATA_SECTION_NODE: {
+		dom_string *d = NULL;
+
+		dom_characterdata_get_data((struct dom_characterdata *)n, &d);
+		if (raw) {
+			if (d != NULL)
+				ser_put(b, dom_string_data(d),
+					dom_string_byte_length(d));
+		} else {
+			ser_escape(b, d, false);
+		}
+		if (d != NULL) dom_string_unref(d);
+		return true;
+	}
+	case DOM_COMMENT_NODE: {
+		dom_string *d = NULL;
+
+		dom_characterdata_get_data((struct dom_characterdata *)n, &d);
+		SER_LIT(b, "<!--");
+		if (d != NULL)
+			ser_put(b, dom_string_data(d), dom_string_byte_length(d));
+		SER_LIT(b, "-->");
+		if (d != NULL) dom_string_unref(d);
+		return true;
+	}
+	case DOM_PROCESSING_INSTRUCTION_NODE: {
+		dom_string *t = NULL, *d = NULL;
+
+		dom_node_get_node_name(n, &t);
+		dom_node_get_node_value(n, &d);
+		SER_LIT(b, "<?");
+		if (t != NULL)
+			ser_put(b, dom_string_data(t), dom_string_byte_length(t));
+		SER_LIT(b, " ");
+		if (d != NULL)
+			ser_put(b, dom_string_data(d), dom_string_byte_length(d));
+		SER_LIT(b, ">");
+		if (t != NULL) dom_string_unref(t);
+		if (d != NULL) dom_string_unref(d);
+		return true;
+	}
+	case DOM_DOCUMENT_TYPE_NODE: {
+		dom_string *t = NULL;
+
+		dom_node_get_node_name(n, &t);
+		SER_LIT(b, "<!DOCTYPE ");
+		if (t != NULL)
+			ser_put(b, dom_string_data(t), dom_string_byte_length(t));
+		SER_LIT(b, ">");
+		if (t != NULL) dom_string_unref(t);
+		return true;
+	}
+	case DOM_ELEMENT_NODE:
+		break;
+	default:
+		/* a document or fragment: its children */
+		return ser_children(ctx, b, n, false, depth + 1);
+	}
+	{
+		dom_string *ns = NULL, *local = NULL, *qname = NULL;
+		struct dom_namednodemap *map = NULL;
+		char name[64];
+		bool html, ok = true, is_void = false, is_raw = false;
+		bool is_template = false;
+		uint32_t len = 0, i;
+		const char *tag;
+		size_t tag_len, k;
+
+		dom_node_get_namespace(n, &ns);
+		html = ser_is_html(ns);
+		if (html || dom_string_is(ns, "http://www.w3.org/2000/svg", 26) ||
+		    dom_string_is(ns, "http://www.w3.org/1998/Math/MathML", 34))
+			dom_node_get_local_name(n, &qname);
+		else
+			dom_node_get_node_name(n, &qname);
+		if (qname == NULL) {
+			if (ns != NULL) dom_string_unref(ns);
+			return false;
+		}
+		tag = dom_string_data(qname);
+		tag_len = dom_string_byte_length(qname);
+		/* an HTML name in lower case, as the parser gives it */
+		name[0] = '\0';
+		if (html && tag_len < sizeof(name)) {
+			for (k = 0; k < tag_len; k++) {
+				char c = tag[k];
+				name[k] = (c >= 'A' && c <= 'Z') ?
+					(char)(c + 32) : c;
+			}
+			name[tag_len] = '\0';
+			tag = name;
+			is_void = ser_name_in(name, ser_void);
+			is_raw = ser_name_in(name, ser_raw);
+			is_template = strcmp(name, "template") == 0;
+		}
+		SER_LIT(b, "<");
+		ser_put(b, tag, tag_len);
+		if (dom_node_get_attributes(n, &map) == DOM_NO_ERR &&
+		    map != NULL) {
+			dom_namednodemap_get_length(map, &len);
+			for (i = 0; i < len; i++) {
+				struct dom_node *a = NULL;
+				dom_string *v = NULL;
+
+				if (dom_namednodemap_item(map, i, &a) !=
+				    DOM_NO_ERR || a == NULL)
+					continue;
+				SER_LIT(b, " ");
+				ser_attr_name(b, a);
+				SER_LIT(b, "=\"");
+				dom_node_get_node_value(a, &v);
+				ser_escape(b, v, true);
+				SER_LIT(b, "\"");
+				if (v != NULL) dom_string_unref(v);
+				dom_node_unref(a);
+			}
+			dom_namednodemap_unref(map);
+		}
+		SER_LIT(b, ">");
+		if (!is_void) {
+			struct dom_node *c = is_template ?
+				ser_template_content(ctx, n) : NULL;
+
+			ok = ser_children(ctx, b, c != NULL ? c : n, is_raw,
+					  depth + 1);
+			SER_LIT(b, "</");
+			ser_put(b, tag, tag_len);
+			SER_LIT(b, ">");
+		}
+		dom_string_unref(qname);
+		if (ns != NULL) dom_string_unref(ns);
+		return ok;
+	}
+}
+
+static bool ser_children(JSContext *ctx, struct ser_buf *b,
+			 struct dom_node *parent, bool raw, int depth)
+{
+	struct dom_node *c = NULL, *next;
+	bool ok = true;
+
+	if (dom_node_get_first_child(parent, &c) != DOM_NO_ERR)
+		return false;
+	while (c != NULL && ok) {
+		ok = ser_node(ctx, b, c, raw, depth);
+		next = NULL;
+		dom_node_get_next_sibling(c, &next);
+		dom_node_unref(c);
+		c = next;
+	}
+	if (c != NULL)
+		dom_node_unref(c);
+	return ok && !b->failed;
+}
+
+/*
+ * __vitaSerialize(node, outer): the node's markup, or its children's,
+ * as innerHTML and outerHTML give it; undefined where this cannot (a
+ * tree too deep, or no memory), for the prelude's own serialiser.
+ */
+static JSValue win_vita_serialize(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
 {
 	C_WHERE;
-	/* Serialising the DOM back to HTML is not implemented; report empty. */
+	struct dom_node *node;
+	struct ser_buf b = { NULL, 0, 0, false };
+	bool ok, outer;
+	JSValue r;
+
 	(void)this_val;
-	return JS_NewString(ctx, "");
+	if (argc < 1 || !JS_IsObject(argv[0]))
+		return JS_UNDEFINED;
+	node = this_node(ctx, argv[0]);
+	if (node == NULL)
+		return JS_UNDEFINED;
+	outer = argc > 1 && JS_ToBool(ctx, argv[1]);
+	if (outer) {
+		ok = ser_node(ctx, &b, node, false, 0);
+	} else {
+		bool raw = false;
+		dom_node_type type;
+
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			dom_string *ns = NULL, *local = NULL;
+			char name[16];
+
+			dom_node_get_namespace(node, &ns);
+			if (ser_is_html(ns)) {
+				dom_node_get_local_name(node, &local);
+				if (name_copy(local, name, sizeof(name), false)) {
+					size_t k;
+
+					for (k = 0; name[k]; k++)
+						if (name[k] >= 'A' && name[k] <= 'Z')
+							name[k] += 32;
+					raw = ser_name_in(name, ser_raw);
+				}
+				if (local != NULL) dom_string_unref(local);
+			}
+			if (ns != NULL) dom_string_unref(ns);
+		}
+		ok = ser_children(ctx, &b, node, raw, 0);
+	}
+	if (!ok || b.failed) {
+		free(b.p);
+		return JS_UNDEFINED;
+	}
+	r = JS_NewStringLen(ctx, b.p != NULL ? b.p : "", b.len);
+	free(b.p);
+	return r;
+}
+
+static JSValue node_get_inner_html(JSContext *ctx, JSValueConst this_val)
+{
+	JSValueConst arg[1];
+
+	arg[0] = this_val;
+	return win_vita_serialize(ctx, JS_UNDEFINED, 1, arg);
 }
 
 /* --- addEventListener --- */
@@ -5696,6 +6855,8 @@ static JSValue add_listener_to(JSContext *ctx, struct dom_node *node,
 		thread->win_listeners = l;
 		if (type_is_mutation(type_dom)) {
 			thread->win_mutation++;
+			/* libdom sends some of these only once asked */
+			dom_event_vita_note_listener_type(type_dom);
 		}
 	}
 	listener_hash_add(thread, l);
@@ -5837,13 +6998,61 @@ static jsthread *window_thread(struct browser_window *bw)
 }
 
 /*
+ * A page's thread, its realm made now if it has none (VitaSurf): a page
+ * gets one when something first needs it (html_script_realm), and
+ * another realm reaching its window is such a thing. Only a page that
+ * has committed, its first element parsed, is given one; until then
+ * the window is the page it shows.
+ */
+static jsthread *content_thread_make(struct hlcache_handle *h)
+{
+	jsthread *t = content_thread(h);
+	html_content *htmlc;
+
+	if (t != NULL || h == NULL || content_get_type(h) != CONTENT_HTML) {
+		return t;
+	}
+	htmlc = (html_content *)hlcache_handle_get_content(h);
+	if (htmlc == NULL || htmlc->jsthread != NULL ||
+	    !htmlc->realm_committed || !html_script_realm(htmlc)) {
+		return NULL;
+	}
+	return content_thread(h);
+}
+
+/* window_thread, making the page's realm if it has none */
+static jsthread *window_thread_make(struct browser_window *bw)
+{
+	jsthread *t;
+
+	if (bw == NULL) {
+		return NULL;
+	}
+	t = content_thread_make(bw->loading_content);
+	return t != NULL ? t : content_thread_make(bw->current_content);
+}
+
+/*
  * The page a frame's iframe element is in (VitaSurf). Its parent window
  * can hold two pages while a new one loads over the one on screen, and
  * picking by window gave a frame of either page the other as its parent:
  * claude.ai's frames and the Cloudflare page loading over it held each
  * other's objects, and a closed page's 70 MB stayed in use.
  */
-static jsthread *frame_parent_thread(struct browser_window *bw)
+/* the page a handle holds, if it is HTML and its document is doc */
+static bool content_has_document(struct hlcache_handle *h,
+				 struct dom_document *doc)
+{
+	struct content *c;
+
+	if (h == NULL || content_get_type(h) != CONTENT_HTML) {
+		return false;
+	}
+	c = hlcache_handle_get_content(h);
+	return c != NULL && ((html_content *)c)->document == doc;
+}
+
+static jsthread *frame_parent_lookup(struct browser_window *bw, bool make)
 {
 	struct dom_document *doc = NULL;
 	jsthread *t = NULL;
@@ -5854,24 +7063,36 @@ static jsthread *frame_parent_thread(struct browser_window *bw)
 	if (bw->frame_node != NULL &&
 	    dom_node_get_owner_document(bw->frame_node, &doc) == DOM_NO_ERR &&
 	    doc != NULL) {
-		jsthread *a = content_thread(bw->parent->loading_content);
-		jsthread *b = content_thread(bw->parent->current_content);
+		struct hlcache_handle *a = bw->parent->loading_content;
+		struct hlcache_handle *b = bw->parent->current_content;
 
-		if (a != NULL && thread_document(a) == doc) {
-			t = a;
-		} else if (b != NULL && thread_document(b) == doc) {
-			t = b;
+		if (content_has_document(a, doc)) {
+			t = make ? content_thread_make(a) : content_thread(a);
+		} else if (content_has_document(b, doc)) {
+			t = make ? content_thread_make(b) : content_thread(b);
 		}
 		dom_node_unref(doc);
 		/* the element's page is neither: it is going */
 		return t;
 	}
-	return window_thread(bw->parent);
+	return make ? window_thread_make(bw->parent) : window_thread(bw->parent);
+}
+
+static jsthread *frame_parent_thread(struct browser_window *bw)
+{
+	return frame_parent_lookup(bw, false);
+}
+
+/* the page around a frame, its realm made if it has none: what the
+   frame's script reaches as parent, top or frameElement */
+static jsthread *frame_parent_thread_make(struct browser_window *bw)
+{
+	return frame_parent_lookup(bw, true);
 }
 
 static JSValue window_global(struct browser_window *bw)
 {
-	jsthread *t = window_thread(bw);
+	jsthread *t = window_thread_make(bw);
 
 	return t != NULL ? JS_GetGlobalObject(t->ctx) : JS_NULL;
 }
@@ -5972,14 +7193,19 @@ static JSValue win_vita_frame_start(JSContext *ctx, JSValueConst this_val,
 	/* A frame's page is a whole realm with the prelude run in it: say
 	 * what one cost, for the first few a page makes. Counting the
 	 * runtime walks the heap, so not for every one. */
-	if (bw->iframe_count > before && window_thread(frame) != NULL &&
-	    thread->frames_logged < 8) {
-		thread->frames_logged++;
-		vita_log("qjs: an iframe's blank page, made for script in %u ms;"
-			 " runtime now %u KB",
-			 (unsigned)(now_ms() - t0), runtime_kb(thread->heap->rt));
+	{
+		JSValue g = window_global(frame);
+
+		if (bw->iframe_count > before && !JS_IsNull(g) &&
+		    thread->frames_logged < 8) {
+			thread->frames_logged++;
+			vita_log("qjs: an iframe's blank page, made for script "
+				 "in %u ms; runtime now %u KB",
+				 (unsigned)(now_ms() - t0),
+				 runtime_kb(thread->heap->rt));
+		}
+		return g;
 	}
-	return window_global(frame);
 }
 
 /*
@@ -6247,7 +7473,7 @@ static JSValue win_vita_parent_global(JSContext *ctx, JSValueConst this_val,
 	(void)argc;
 	(void)argv;
 	{
-		jsthread *t = frame_parent_thread(bw);
+		jsthread *t = frame_parent_thread_make(bw);
 
 		return t != NULL ? JS_GetGlobalObject(t->ctx) : JS_NULL;
 	}
@@ -6271,7 +7497,7 @@ static JSValue win_vita_top_global(JSContext *ctx, JSValueConst this_val,
 
 		/* page by page up the iframe elements, as parent does */
 		while (bw->parent != NULL) {
-			t = frame_parent_thread(bw);
+			t = frame_parent_thread_make(bw);
 			bw = bw->parent;
 		}
 		return t != NULL ? JS_GetGlobalObject(t->ctx) : JS_NULL;
@@ -6338,8 +7564,13 @@ static JSValue win_vita_layout_state(JSContext *ctx, JSValueConst this_val,
 	(void)this_val;
 	(void)argc;
 	(void)argv;
+	/* or its boxes are still being built a few elements at a time,
+	 * with some of the document yet to have any (VitaSurf): a
+	 * ResizeObserver read an element as having none, 0x0, and then
+	 * reported its real size as a resize */
 	pending = thread == NULL || thread->htmlc == NULL ||
-		  thread->htmlc->layout == NULL || thread->dom_dirty;
+		  thread->htmlc->layout == NULL || thread->dom_dirty ||
+		  thread->htmlc->box_conversion_context != NULL;
 	arr = JS_NewArray(ctx);
 	JS_SetPropertyUint32(ctx, arr, 0, JS_NewBool(ctx, pending));
 	JS_SetPropertyUint32(ctx, arr, 1,
@@ -6361,7 +7592,7 @@ static JSValue win_vita_frame_element(JSContext *ctx, JSValueConst this_val,
 	if (bw == NULL || bw->parent == NULL || bw->frame_node == NULL) {
 		return JS_NULL;
 	}
-	t = frame_parent_thread(bw);
+	t = frame_parent_thread_make(bw);
 	return t != NULL ? wrap_node(t->ctx, bw->frame_node) : JS_NULL;
 }
 
@@ -6712,6 +7943,7 @@ static void id_index_build(jsthread *thread, struct dom_node *root)
 	}
 	thread->id_idx_built = true;
 	thread->id_idx_gen = vita_id_gen;
+	thread->id_idx_gain = vita_id_gain;
 	id_builds++;
 	id_build_ms += (unsigned int)(now_ms() - t0);
 }
@@ -6780,6 +8012,14 @@ static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 		id_exact++;
 	} else if (e != NULL && id_entry_holds(e, (struct dom_node *)doc)) {
 		id_hits++;
+	} else if (e == NULL && thread->id_idx_built &&
+		   thread->id_idx_gain == vita_id_gain) {
+		/* no element had it, and none with an id has come in nor
+		 * been given one since (VitaSurf): a page asking for one
+		 * that is not there yet walked the document each time,
+		 * 22 walks and 256 ms of nytimes.com's load in build 867's
+		 * log */
+		id_misses_kept++;
 	} else {
 		id_index_build(thread, (struct dom_node *)doc);
 		e = id_index_find(thread, key, h);
@@ -7093,9 +8333,10 @@ static JSValue doc_create_document_fragment(JSContext *ctx, JSValueConst this_va
 }
 
 /*
- * document.currentScript: the inline script element NetSurf is running,
- * or the <script src> whose URL matches the script being executed.
- * SvelteKit's bootstrap reads its parent element from it.
+ * document.currentScript: the script element NetSurf is running, inline
+ * or external, when it is this document's; else the <script src> whose
+ * URL matches the script being executed, for a script run some other
+ * way. SvelteKit's bootstrap reads its parent element from it.
  */
 static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 {
@@ -7107,9 +8348,15 @@ static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 	JSValue r = JS_NULL;
 
 	(void)this_val;
-	/* an inline script: NetSurf keeps the element while it runs */
+	/* NetSurf keeps the element while it runs */
 	if (html_script_running() != NULL) {
-		return wrap_node(ctx, html_script_running());
+		struct dom_document *owner = NULL;
+
+		dom_node_get_owner_document(html_script_running(), &owner);
+		if (owner != NULL)
+			dom_node_unref(owner);
+		if (owner == doc || doc == NULL)
+			return wrap_node(ctx, html_script_running());
 	}
 	if (doc == NULL || thread->current_script == NULL ||
 	    thread->htmlc->base_url == NULL ||
@@ -7745,6 +8992,30 @@ static const char *shown_url(const char *url)
 	return url;
 }
 
+/*
+ * The fragment the page was loaded with (VitaSurf). NetSurf fetches and
+ * keeps a page by its address without one, and holds the fragment on
+ * the window, for the page loading in it if there is one, else for the
+ * one it shows: location.href had none, so a page opened at #section, or
+ * a hash router's first route, read an empty location.hash.
+ */
+static lwc_string *page_fragment(jsthread *thread)
+{
+	struct browser_window *bw = thread->win;
+	struct hlcache_handle *h;
+
+	if (bw == NULL || bw->frag_id == NULL || thread->htmlc == NULL) {
+		return NULL;
+	}
+	h = bw->loading_content != NULL ? bw->loading_content :
+		bw->current_content;
+	if (h == NULL || hlcache_handle_get_content(h) !=
+	    (struct content *) thread->htmlc) {
+		return NULL;
+	}
+	return bw->frag_id;
+}
+
 static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
@@ -7755,7 +9026,34 @@ static JSValue loc_get_href(JSContext *ctx, JSValueConst this_val)
 
 	(void)this_val;
 	if (page != NULL) {
-		return JS_NewString(ctx, shown_url(nsurl_access(page)));
+		lwc_string *frag = page_fragment(thread);
+		nsurl *with = NULL;
+
+		/* the same address gives the same string (VitaSurf) */
+		if (page == thread->href_url && frag == thread->href_frag &&
+		    !JS_IsUndefined(thread->href_val))
+			return JS_DupValue(ctx, thread->href_val);
+		if (frag != NULL &&
+		    nsurl_refragment(page, frag, &with) != NSERROR_OK) {
+			with = NULL;
+		}
+		r = JS_NewString(ctx, shown_url(nsurl_access(
+			with != NULL ? with : page)));
+		if (with != NULL) {
+			nsurl_unref(with);
+		}
+		if (!JS_IsException(r)) {
+			JS_FreeValue(ctx, thread->href_val);
+			if (thread->href_url != NULL)
+				nsurl_unref(thread->href_url);
+			if (thread->href_frag != NULL)
+				lwc_string_unref(thread->href_frag);
+			thread->href_val = JS_DupValue(ctx, r);
+			thread->href_url = nsurl_ref(page);
+			thread->href_frag = frag != NULL ?
+				lwc_string_ref(frag) : NULL;
+		}
+		return r;
 	}
 
 	if (thread == NULL || thread->win == NULL) return JS_NewString(ctx, "");
@@ -8028,6 +9326,946 @@ static JSValue win_vita_url_form_string(JSContext *ctx, JSValueConst this_val,
 	return r;
 }
 
+/*
+ * __vitaHTMLDDA(obj): marks obj as document.all is (VitaSurf): typeof
+ * gives "undefined", it is false as a condition and == null, as the HTML
+ * standard's [[IsHTMLDDA]] has it, so a page's "if (document.all)" does
+ * not take a path written for Internet Explorer. Returns obj.
+ */
+static JSValue win_vita_html_dda(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	if (argc < 1 || !JS_IsObject(argv[0])) {
+		return JS_UNDEFINED;
+	}
+	JS_SetIsHTMLDDA(ctx, argv[0]);
+	return JS_DupValue(ctx, argv[0]);
+}
+
+/*
+ * el.dataset, a DOMStringMap (VitaSurf): its named properties are the
+ * element's data-* attributes, as the HTML standard has them, answered
+ * here from libdom. It had been a Proxy whose traps ran in script, a
+ * call into the prelude and a getAttribute for every read, and
+ * Object.keys() walked the attributes in script and took a descriptor
+ * of each through another trap: cnn.com's analytics read every
+ * element's dataset so, 18% of its profile in build 787's log. Writes
+ * and deletes go through the prelude's own setAttribute and
+ * removeAttribute (__vitaDatasetWrite, __vitaDatasetRemove), which
+ * keep what attribute changes owe custom elements and observers.
+ */
+static JSClassID dataset_class_id;
+
+static void dataset_finalizer(JSRuntime *rt, JSValue val)
+{
+	JSValue *el = JS_GetOpaque(val, dataset_class_id);
+
+	if (el != NULL) {
+		JS_FreeValueRT(rt, *el);
+		js_free_rt(rt, el);
+	}
+}
+
+static void dataset_mark(JSRuntime *rt, JSValueConst val,
+			 JS_MarkFunc *mark_func)
+{
+	JSValue *el = JS_GetOpaque(val, dataset_class_id);
+
+	if (el != NULL) {
+		JS_MarkValue(rt, *el, mark_func);
+	}
+}
+
+/*
+ * A property name's attribute, "fooBar" to "data-foo-bar", in buf
+ * (a new allocation when it does not fit, which the caller frees), or
+ * NULL when no data attribute gives that name: a hyphen before an
+ * ASCII lower-case letter is not in one.
+ */
+static char *dataset_attr_name(const char *name, size_t len, char *buf,
+			       size_t size)
+{
+	size_t i, n = 5, need = 6;
+	char *out = buf;
+
+	for (i = 0; i < len; i++) {
+		char c = name[i];
+
+		if (c == '-' && i + 1 < len &&
+		    name[i + 1] >= 'a' && name[i + 1] <= 'z') {
+			return NULL;
+		}
+		need += (c >= 'A' && c <= 'Z') ? 2 : 1;
+	}
+	if (need > size) {
+		out = malloc(need);
+		if (out == NULL) {
+			return NULL;
+		}
+	}
+	memcpy(out, "data-", 5);
+	for (i = 0; i < len; i++) {
+		char c = name[i];
+
+		if (c >= 'A' && c <= 'Z') {
+			out[n++] = '-';
+			out[n++] = (char)(c + 32);
+		} else {
+			out[n++] = c;
+		}
+	}
+	out[n] = '\0';
+	return out;
+}
+
+/* The element and the attribute a string-keyed property names. Returns
+   the attribute's name (free with dataset_name_free), or NULL for a
+   symbol, a name no data attribute gives, or no element. */
+static char *dataset_lookup(JSContext *ctx, JSValueConst obj, JSAtom atom,
+			    char *buf, size_t size, struct dom_node **node)
+{
+	JSValue *el = JS_GetOpaque(obj, dataset_class_id);
+	JSValue key;
+	const char *s;
+	size_t len = 0;
+	char *attr;
+
+	*node = NULL;
+	if (el == NULL) {
+		return NULL;
+	}
+	key = JS_AtomToValue(ctx, atom);
+	if (!JS_IsString(key)) {
+		JS_FreeValue(ctx, key);
+		return NULL;
+	}
+	s = JS_ToCStringLen(ctx, &len, key);
+	JS_FreeValue(ctx, key);
+	if (s == NULL) {
+		return NULL;
+	}
+	attr = dataset_attr_name(s, len, buf, size);
+	JS_FreeCString(ctx, s);
+	if (attr == NULL) {
+		return NULL;
+	}
+	*node = JS_GetOpaque(*el, node_class_id);
+	if (!node_is_element(*node)) {
+		*node = NULL;
+		if (attr != buf) free(attr);
+		return NULL;
+	}
+	return attr;
+}
+
+static void dataset_name_free(char *attr, char *buf)
+{
+	if (attr != NULL && attr != buf) {
+		free(attr);
+	}
+}
+
+static int dataset_get_own_property(JSContext *ctx, JSPropertyDescriptor *desc,
+				    JSValueConst obj, JSAtom atom)
+{
+	char buf[128], *attr;
+	struct dom_node *node;
+	dom_string *key, *val = NULL;
+
+	attr = dataset_lookup(ctx, obj, atom, buf, sizeof(buf), &node);
+	if (attr == NULL) {
+		return 0;
+	}
+	vitasurf_js_attr_gets++;
+	key = to_dom_string(attr);
+	dataset_name_free(attr, buf);
+	if (key == NULL) {
+		return 0;
+	}
+	dom_element_get_attribute(node, key, &val);
+	dom_string_unref(key);
+	if (val == NULL) {
+		return 0;
+	}
+	if (desc != NULL) {
+		desc->flags = JS_PROP_C_W_E;
+		desc->getter = JS_UNDEFINED;
+		desc->setter = JS_UNDEFINED;
+		desc->value = JS_NewStringLen(ctx, dom_string_data(val),
+					      dom_string_byte_length(val));
+	}
+	dom_string_unref(val);
+	return 1;
+}
+
+/* The supported property names: each data-* attribute in order whose
+   name past "data-" has no ASCII capital, a hyphen and the lower-case
+   letter after it made that letter's capital. */
+static int dataset_get_own_property_names(JSContext *ctx,
+					  JSPropertyEnum **ptab,
+					  uint32_t *plen, JSValueConst obj)
+{
+	JSValue *el = JS_GetOpaque(obj, dataset_class_id);
+	struct dom_node *node = el != NULL ?
+		JS_GetOpaque(*el, node_class_id) : NULL;
+	struct dom_namednodemap *map = NULL;
+	JSPropertyEnum *tab;
+	uint32_t len = 0, i, n = 0;
+
+	*ptab = NULL;
+	*plen = 0;
+	if (!node_is_element(node) ||
+	    dom_node_get_attributes(node, &map) != DOM_NO_ERR || map == NULL) {
+		return 0;
+	}
+	dom_namednodemap_get_length(map, &len);
+	tab = js_malloc(ctx, sizeof(*tab) * (len > 0 ? len : 1));
+	if (tab == NULL) {
+		dom_namednodemap_unref(map);
+		return -1;
+	}
+	for (i = 0; i < len; i++) {
+		struct dom_node *a = NULL;
+		dom_string *name = NULL;
+		const char *s;
+		size_t sl, j, k;
+		char sbuf[128], *out;
+		bool ok = true;
+
+		if (dom_namednodemap_item(map, i, &a) != DOM_NO_ERR ||
+		    a == NULL) {
+			continue;
+		}
+		dom_node_get_node_name(a, &name);
+		dom_node_unref(a);
+		if (name == NULL) {
+			continue;
+		}
+		s = dom_string_data(name);
+		sl = dom_string_byte_length(name);
+		if (sl < 5 || memcmp(s, "data-", 5) != 0) {
+			dom_string_unref(name);
+			continue;
+		}
+		for (j = 5; j < sl; j++) {
+			if (s[j] >= 'A' && s[j] <= 'Z') {
+				ok = false;
+				break;
+			}
+		}
+		out = sl - 5 < sizeof(sbuf) ? sbuf : malloc(sl - 4);
+		if (!ok || out == NULL) {
+			if (out != NULL && out != sbuf) free(out);
+			dom_string_unref(name);
+			continue;
+		}
+		for (j = 5, k = 0; j < sl; j++) {
+			if (s[j] == '-' && j + 1 < sl &&
+			    s[j + 1] >= 'a' && s[j + 1] <= 'z') {
+				out[k++] = (char)(s[++j] - 32);
+			} else {
+				out[k++] = s[j];
+			}
+		}
+		tab[n].atom = JS_NewAtomLen(ctx, out, k);
+		tab[n].is_enumerable = true;
+		if (out != sbuf) free(out);
+		dom_string_unref(name);
+		if (tab[n].atom == JS_ATOM_NULL) {
+			break;
+		}
+		n++;
+	}
+	dom_namednodemap_unref(map);
+	*ptab = tab;
+	*plen = n;
+	return 0;
+}
+
+/* calls the prelude's writer or remover with the element, the property
+   name and, for a write, the value */
+static int dataset_call(JSContext *ctx, const char *fn, JSValueConst obj,
+			JSAtom atom, JSValueConst val, int argc)
+{
+	JSValue *el = JS_GetOpaque(obj, dataset_class_id);
+	JSValue f, r, argv[3];
+
+	if (el == NULL) {
+		return 0;
+	}
+	f = natives_get(ctx, fn);
+	if (!JS_IsFunction(ctx, f)) {
+		JS_FreeValue(ctx, f);
+		return 0;
+	}
+	argv[0] = *el;
+	argv[1] = JS_AtomToString(ctx, atom);
+	argv[2] = val;
+	r = JS_Call(ctx, f, JS_UNDEFINED, argc, argv);
+	JS_FreeValue(ctx, argv[1]);
+	JS_FreeValue(ctx, f);
+	if (JS_IsException(r)) {
+		return -1;
+	}
+	JS_FreeValue(ctx, r);
+	return 1;
+}
+
+static bool atom_is_string(JSContext *ctx, JSAtom atom)
+{
+	JSValue v = JS_AtomToValue(ctx, atom);
+	bool s = JS_IsString(v);
+
+	JS_FreeValue(ctx, v);
+	return s;
+}
+
+/* WebIDL's [[DefineOwnProperty]] for a named setter: a data descriptor
+   sets the attribute, an accessor is refused; a symbol is ordinary */
+static int dataset_define_own_property(JSContext *ctx, JSValueConst obj,
+				       JSAtom atom, JSValueConst val,
+				       JSValueConst getter, JSValueConst setter,
+				       int flags)
+{
+	if (!atom_is_string(ctx, atom)) {
+		return JS_DefineProperty(ctx, obj, atom, val, getter, setter,
+					 flags | JS_PROP_NO_EXOTIC);
+	}
+	if ((flags & (JS_PROP_HAS_GET | JS_PROP_HAS_SET)) ||
+	    !(flags & (JS_PROP_HAS_VALUE | JS_PROP_HAS_WRITABLE))) {
+		if (flags & JS_PROP_THROW) {
+			JS_ThrowTypeError(ctx, "Failed to set a named property "
+					  "on 'DOMStringMap': not a data "
+					  "descriptor");
+			return -1;
+		}
+		return 0;
+	}
+	return dataset_call(ctx, "__vitaDatasetWrite", obj, atom,
+			    (flags & JS_PROP_HAS_VALUE) ? val : JS_UNDEFINED,
+			    3) < 0 ? -1 : 1;
+}
+
+/* [[Set]]: the named setter for any string when the map is the
+   receiver; otherwise, and for a symbol, a property of the receiver */
+static int dataset_set_property(JSContext *ctx, JSValueConst obj, JSAtom atom,
+				JSValueConst value, JSValueConst receiver,
+				int flags)
+{
+	(void)flags;
+	if (atom_is_string(ctx, atom) && JS_IsObject(receiver) &&
+	    JS_VALUE_GET_PTR(receiver) == JS_VALUE_GET_PTR(obj)) {
+		return dataset_call(ctx, "__vitaDatasetWrite", obj, atom,
+				    value, 3) < 0 ? -1 : 1;
+	}
+	if (!JS_IsObject(receiver)) {
+		return 0;
+	}
+	return JS_DefinePropertyValue(ctx, receiver, atom,
+				      JS_DupValue(ctx, value),
+				      JS_PROP_C_W_E | JS_PROP_THROW);
+}
+
+static int dataset_delete_property(JSContext *ctx, JSValueConst obj,
+				   JSAtom atom)
+{
+	if (dataset_get_own_property(ctx, NULL, obj, atom) <= 0) {
+		return 1;
+	}
+	return dataset_call(ctx, "__vitaDatasetRemove", obj, atom,
+			    JS_UNDEFINED, 2) < 0 ? -1 : 1;
+}
+
+static JSClassExoticMethods dataset_exotic = {
+	.get_own_property = dataset_get_own_property,
+	.get_own_property_names = dataset_get_own_property_names,
+	.delete_property = dataset_delete_property,
+	.define_own_property = dataset_define_own_property,
+	.set_property = dataset_set_property,
+};
+
+static JSClassDef dataset_class = {
+	"DOMStringMap",
+	.finalizer = dataset_finalizer,
+	.gc_mark = dataset_mark,
+	.exotic = &dataset_exotic,
+};
+
+/*
+ * el.dataset's getter (VitaSurf): one DOMStringMap an element, kept
+ * with its wrapper, made with the prototype interfaces.js leaves in
+ * __vitaDatasetProto. The script getter it replaced made a closure and
+ * looked the map up in a property of the element at every read, a
+ * microsecond natively, twice what reading the map then cost.
+ */
+static JSValue node_get_dataset(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node = this_element(ctx, this_val);
+	struct js_wrapper *w = NULL;
+	JSValue obj, proto, *el;
+	unsigned h;
+
+	(void)argc;
+	(void)argv;
+	if (node == NULL) {
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
+	}
+	h = (unsigned)(((uintptr_t)node) >> 4) % WRAPPER_BUCKETS;
+	if (thread != NULL) {
+		jsthread *t;
+
+		w = wrapper_of(thread, node, h);
+		for (t = all_threads; w == NULL && t != NULL; t = t->all_next) {
+			if (t != thread && t->ctx != NULL && !t->closed &&
+			    t->heap == thread->heap) {
+				w = wrapper_of(t, node, h);
+			}
+		}
+	}
+	if (w != NULL && JS_IsObject(w->dataset)) {
+		return JS_DupValue(ctx, w->dataset);
+	}
+	proto = natives_get(ctx, "__vitaDatasetProto");
+	obj = JS_IsObject(proto) ?
+		JS_NewObjectProtoClass(ctx, proto, dataset_class_id) :
+		JS_NewObjectClass(ctx, dataset_class_id);
+	JS_FreeValue(ctx, proto);
+	if (JS_IsException(obj)) {
+		return obj;
+	}
+	el = js_malloc(ctx, sizeof(*el));
+	if (el == NULL) {
+		JS_FreeValue(ctx, obj);
+		return JS_EXCEPTION;
+	}
+	*el = JS_DupValue(ctx, this_val);
+	JS_SetOpaque(obj, el);
+	if (w != NULL) {
+		w->dataset = JS_DupValue(ctx, obj);
+	}
+	return obj;
+}
+
+/*
+ * A live collection, an HTMLCollection or NodeList (VitaSurf): its
+ * indexed properties are the items the prelude's function for it gives,
+ * kept until the tree changes (the counters the prelude reads as
+ * domGen() and treeGen()), and read here; a name the prototype chain
+ * does not have is the collection's namedItem(), as WebIDL's named
+ * properties are. It had been a Proxy whose get trap ran in script for
+ * every read, with the index made a string and read back: a loop over
+ * one read 13 times slower than over a static list, and Amazon's
+ * jQuery cleanData, walking every element of a subtree so, had it a
+ * tenth of its profile in build 793's log.
+ */
+static JSClassID live_coll_class_id;
+
+struct live_coll {
+	JSValue items;		/**< the prelude's function giving the items */
+	JSValue cache;		/**< what it last gave, or undefined */
+	JSValue getter;		/**< __vitaItems, for the prelude's own use */
+	JSAtom getter_atom;	/**< its name */
+	uint32_t gen;		/**< the counter when it gave them */
+	bool shape;		/**< kept by the tree's shape alone */
+};
+
+static void live_coll_finalizer(JSRuntime *rt, JSValue val)
+{
+	struct live_coll *lc = JS_GetOpaque(val, live_coll_class_id);
+
+	if (lc != NULL) {
+		JS_FreeValueRT(rt, lc->items);
+		JS_FreeValueRT(rt, lc->cache);
+		JS_FreeValueRT(rt, lc->getter);
+		JS_FreeAtomRT(rt, lc->getter_atom);
+		js_free_rt(rt, lc);
+	}
+}
+
+static void live_coll_mark(JSRuntime *rt, JSValueConst val,
+			   JS_MarkFunc *mark_func)
+{
+	struct live_coll *lc = JS_GetOpaque(val, live_coll_class_id);
+
+	if (lc != NULL) {
+		JS_MarkValue(rt, lc->items, mark_func);
+		JS_MarkValue(rt, lc->cache, mark_func);
+		JS_MarkValue(rt, lc->getter, mark_func);
+	}
+}
+
+/* the items as they are now, a new reference, or an exception */
+static JSValue live_coll_items(JSContext *ctx, struct live_coll *lc)
+{
+	uint32_t g = lc->shape ? vita_tree_gen : vita_dom_gen;
+	JSValue v;
+
+	if (JS_IsUndefined(lc->cache) || lc->gen != g) {
+		v = JS_Call(ctx, lc->items, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(v)) {
+			return v;
+		}
+		JS_FreeValue(ctx, lc->cache);
+		lc->cache = v;
+		lc->gen = g;
+	}
+	return JS_DupValue(ctx, lc->cache);
+}
+
+/* how QuickJS marks an atom that is an integer below 2^31
+   (JS_ATOM_TAG_INT in quickjs.c) */
+#define LIVE_ATOM_TAG_INT (1U << 31)
+
+/*
+ * Whether a property key is an array index, and which: 1, 0, or -1 for
+ * an exception. An index below 2^31 is an integer atom, read from the
+ * atom itself (JS_AtomToValue would make it a string); a larger one,
+ * to 2^32 - 2, is its canonical decimal string, ten digits.
+ */
+static int live_coll_index(JSContext *ctx, JSAtom atom, uint32_t *idx)
+{
+	JSValue v;
+	const char *s;
+	size_t len = 0, i;
+	uint64_t n = 0;
+	int ret = 0;
+
+	if (atom & LIVE_ATOM_TAG_INT) {
+		*idx = atom & ~LIVE_ATOM_TAG_INT;
+		return 1;
+	}
+	v = JS_AtomToValue(ctx, atom);
+	if (!JS_IsString(v)) {
+		JS_FreeValue(ctx, v);
+		return JS_IsException(v) ? -1 : 0;
+	}
+	s = JS_ToCStringLen(ctx, &len, v);
+	JS_FreeValue(ctx, v);
+	if (s == NULL) {
+		return -1;
+	}
+	if (len == 10 && s[0] >= '1' && s[0] <= '9') {
+		for (i = 0; i < len && s[i] >= '0' && s[i] <= '9'; i++) {
+			n = n * 10 + (uint64_t)(s[i] - '0');
+		}
+		if (i == len && n <= 0xfffffffeu) {
+			*idx = (uint32_t)n;
+			ret = 1;
+		}
+	}
+	JS_FreeCString(ctx, s);
+	return ret;
+}
+
+/* the item at an index, a new reference, or undefined past the end */
+static JSValue live_coll_item(JSContext *ctx, struct live_coll *lc,
+			      uint32_t idx)
+{
+	JSValue a = live_coll_items(ctx, lc), v;
+
+	if (JS_IsException(a)) {
+		return a;
+	}
+	v = JS_GetPropertyUint32(ctx, a, idx);
+	JS_FreeValue(ctx, a);
+	return v;
+}
+
+/* namedItem(name) for a name the prototype chain does not have: a new
+   reference to the element, or null when the collection has none */
+static JSValue live_coll_named(JSContext *ctx, JSValueConst obj, JSAtom atom)
+{
+	JSValue proto, f, name, r;
+	int has;
+
+	if (!atom_is_string(ctx, atom)) {
+		return JS_NULL;
+	}
+	proto = JS_GetPrototype(ctx, obj);
+	if (JS_IsException(proto)) {
+		return proto;
+	}
+	has = JS_IsObject(proto) ? JS_HasProperty(ctx, proto, atom) : 0;
+	if (has != 0) {
+		JS_FreeValue(ctx, proto);
+		return has < 0 ? JS_EXCEPTION : JS_NULL;
+	}
+	f = JS_IsObject(proto) ? JS_GetPropertyStr(ctx, proto, "namedItem") :
+		JS_UNDEFINED;
+	JS_FreeValue(ctx, proto);
+	if (JS_IsException(f)) {
+		return f;
+	}
+	if (!JS_IsFunction(ctx, f)) {
+		JS_FreeValue(ctx, f);
+		return JS_NULL;
+	}
+	name = JS_AtomToString(ctx, atom);
+	r = JS_Call(ctx, f, obj, 1, &name);
+	JS_FreeValue(ctx, name);
+	JS_FreeValue(ctx, f);
+	if (!JS_IsException(r) && !JS_IsObject(r)) {
+		JS_FreeValue(ctx, r);
+		return JS_NULL;
+	}
+	return r;
+}
+
+static int live_coll_get_own_property(JSContext *ctx,
+				      JSPropertyDescriptor *desc,
+				      JSValueConst obj, JSAtom atom)
+{
+	struct live_coll *lc = JS_GetOpaque(obj, live_coll_class_id);
+	uint32_t idx;
+	JSValue v;
+	int k;
+
+	if (lc == NULL) {
+		return 0;
+	}
+	k = live_coll_index(ctx, atom, &idx);
+	if (k < 0) {
+		return -1;
+	}
+	if (k > 0) {
+		v = live_coll_item(ctx, lc, idx);
+		if (JS_IsException(v)) {
+			return -1;
+		}
+		if (JS_IsUndefined(v)) {
+			return 0;
+		}
+		if (desc != NULL) {
+			desc->flags = JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE;
+			desc->value = v;
+			desc->getter = JS_UNDEFINED;
+			desc->setter = JS_UNDEFINED;
+		} else {
+			JS_FreeValue(ctx, v);
+		}
+		return 1;
+	}
+	/* the prelude's own way in, which a key listing leaves out */
+	if (atom == lc->getter_atom) {
+		if (desc != NULL) {
+			desc->flags = JS_PROP_CONFIGURABLE;
+			desc->value = JS_DupValue(ctx, lc->getter);
+			desc->getter = JS_UNDEFINED;
+			desc->setter = JS_UNDEFINED;
+		}
+		return 1;
+	}
+	v = live_coll_named(ctx, obj, atom);
+	if (JS_IsException(v)) {
+		return -1;
+	}
+	if (JS_IsNull(v)) {
+		return 0;
+	}
+	if (desc != NULL) {
+		desc->flags = JS_PROP_CONFIGURABLE;
+		desc->value = v;
+		desc->getter = JS_UNDEFINED;
+		desc->setter = JS_UNDEFINED;
+	} else {
+		JS_FreeValue(ctx, v);
+	}
+	return 1;
+}
+
+/* the indices, then the names (the prelude's __vitaCollectionNames
+   lists the ids and names the items answer to) */
+static int live_coll_get_own_property_names(JSContext *ctx,
+					    JSPropertyEnum **ptab,
+					    uint32_t *plen, JSValueConst obj)
+{
+	struct live_coll *lc = JS_GetOpaque(obj, live_coll_class_id);
+	JSPropertyEnum *tab;
+	JSValue a, f, names = JS_UNDEFINED;
+	int64_t n = 0, m = 0;
+	uint32_t i, k = 0;
+
+	*ptab = NULL;
+	*plen = 0;
+	if (lc == NULL) {
+		return 0;
+	}
+	a = live_coll_items(ctx, lc);
+	if (JS_IsException(a) || JS_GetLength(ctx, a, &n) < 0) {
+		JS_FreeValue(ctx, a);
+		return -1;
+	}
+	f = natives_get(ctx, "__vitaCollectionNames");
+	if (JS_IsFunction(ctx, f)) {
+		names = JS_Call(ctx, f, JS_UNDEFINED, 1, (JSValueConst *)&a);
+		if (JS_IsException(names) ||
+		    JS_GetLength(ctx, names, &m) < 0) {
+			JS_FreeValue(ctx, f);
+			JS_FreeValue(ctx, a);
+			JS_FreeValue(ctx, names);
+			return -1;
+		}
+	}
+	JS_FreeValue(ctx, f);
+	JS_FreeValue(ctx, a);
+	tab = js_malloc(ctx, sizeof(*tab) * (size_t)(n + m > 0 ? n + m : 1));
+	if (tab == NULL) {
+		JS_FreeValue(ctx, names);
+		return -1;
+	}
+	for (i = 0; i < (uint32_t)n; i++) {
+		tab[k].atom = JS_NewAtomUInt32(ctx, i);
+		tab[k].is_enumerable = true;
+		if (tab[k].atom == JS_ATOM_NULL) {
+			break;
+		}
+		k++;
+	}
+	for (i = 0; i < (uint32_t)m && k == (uint32_t)n + i; i++) {
+		JSValue s = JS_GetPropertyUint32(ctx, names, i);
+
+		tab[k].atom = JS_ValueToAtom(ctx, s);
+		tab[k].is_enumerable = false;
+		JS_FreeValue(ctx, s);
+		if (tab[k].atom == JS_ATOM_NULL) {
+			break;
+		}
+		k++;
+	}
+	JS_FreeValue(ctx, names);
+	*ptab = tab;
+	*plen = k;
+	return 0;
+}
+
+/* an index is not defined on it; anything else is an ordinary
+   property, as the Proxy's defineProperty trap had it */
+static int live_coll_define_own_property(JSContext *ctx, JSValueConst obj,
+					 JSAtom atom, JSValueConst val,
+					 JSValueConst getter,
+					 JSValueConst setter, int flags)
+{
+	uint32_t idx;
+	int k = live_coll_index(ctx, atom, &idx);
+
+	if (k < 0) {
+		return -1;
+	}
+	if (k > 0) {
+		if (flags & JS_PROP_THROW) {
+			JS_ThrowTypeError(ctx, "Failed to set an indexed "
+					  "property on a collection: Indexed "
+					  "property setter is not supported.");
+			return -1;
+		}
+		return 0;
+	}
+	return JS_DefineProperty(ctx, obj, atom, val, getter, setter,
+				 flags | JS_PROP_NO_EXOTIC);
+}
+
+/* [[Delete]]: an index or name it has is not deleted */
+static int live_coll_delete_property(JSContext *ctx, JSValueConst obj,
+				     JSAtom atom)
+{
+	int k = live_coll_get_own_property(ctx, NULL, obj, atom);
+
+	return k < 0 ? -1 : !k;
+}
+
+static JSClassExoticMethods live_coll_exotic = {
+	.get_own_property = live_coll_get_own_property,
+	.get_own_property_names = live_coll_get_own_property_names,
+	.delete_property = live_coll_delete_property,
+	.define_own_property = live_coll_define_own_property,
+};
+
+static JSClassDef live_coll_class = {
+	"LiveCollection",
+	.finalizer = live_coll_finalizer,
+	.gc_mark = live_coll_mark,
+	.exotic = &live_coll_exotic,
+};
+
+/*
+ * this.__vitaItems(): the collection's items as they are now. this can
+ * be a Proxy over the collection (document.all is one) or an object
+ * made from it, as the closure this was found it for either.
+ */
+static JSValue win_vita_live_items(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct live_coll *lc = JS_GetOpaque(this_val, live_coll_class_id);
+	JSValue o = JS_DupValue(ctx, this_val), next;
+	int steps;
+
+	(void)argc;
+	(void)argv;
+	for (steps = 0; lc == NULL && steps < 32 && JS_IsObject(o); steps++) {
+		next = JS_IsProxy(o) ? JS_GetProxyTarget(ctx, o) :
+			JS_GetPrototype(ctx, o);
+		JS_FreeValue(ctx, o);
+		if (JS_IsException(next)) {
+			return next;
+		}
+		o = next;
+		lc = JS_GetOpaque(o, live_coll_class_id);
+	}
+	JS_FreeValue(ctx, o);
+	if (lc == NULL) {
+		return JS_ThrowTypeError(ctx, "Illegal invocation");
+	}
+	return live_coll_items(ctx, lc);
+}
+
+/* __vitaLiveCollection(proto, items, shapeOnly) */
+static JSValue win_vita_live_collection(JSContext *ctx, JSValueConst this_val,
+					int argc, JSValueConst *argv)
+{
+	struct live_coll *lc;
+	JSValue obj;
+
+	(void)this_val;
+	if (argc < 2 || !JS_IsObject(argv[0]) ||
+	    !JS_IsFunction(ctx, argv[1])) {
+		return JS_ThrowTypeError(ctx, "a prototype and a function "
+					 "expected");
+	}
+	obj = JS_NewObjectProtoClass(ctx, argv[0], live_coll_class_id);
+	if (JS_IsException(obj)) {
+		return obj;
+	}
+	lc = js_malloc(ctx, sizeof(*lc));
+	if (lc == NULL) {
+		JS_FreeValue(ctx, obj);
+		return JS_EXCEPTION;
+	}
+	lc->items = JS_DupValue(ctx, argv[1]);
+	lc->cache = JS_UNDEFINED;
+	lc->getter = natives_get(ctx, "__vitaLiveItems");
+	lc->getter_atom = JS_NewAtom(ctx, "__vitaItems");
+	lc->gen = 0;
+	lc->shape = argc > 2 && JS_ToBool(ctx, argv[2]);
+	JS_SetOpaque(obj, lc);
+	return obj;
+}
+
+/*
+ * __vitaOwnKeyCount(a): how many own enumerable string-keyed properties
+ * an Array has, indices included, or -1 for anything but an Array
+ * (VitaSurf). The structured clone copies an array's indices in a loop
+ * and its other properties only when this says it has more than the
+ * indices it found: for-in made a string of every index and read the
+ * element back by it, three times as long, and was 6% of the Guardian's
+ * script in build 835's log. The engine's index keys are numbers, not
+ * strings, so counting them makes none.
+ */
+static JSValue win_vita_own_key_count(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	JSPropertyEnum *tab = NULL;
+	uint32_t len = 0;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsArray(argv[0]))
+		return JS_NewInt32(ctx, -1);
+	if (JS_GetOwnPropertyNames(ctx, &tab, &len, argv[0],
+			JS_GPN_STRING_MASK | JS_GPN_ENUM_ONLY) < 0)
+		return JS_EXCEPTION;
+	JS_FreePropertyEnum(ctx, tab, len);
+	return JS_NewUint32(ctx, len);
+}
+
+/*
+ * __vitaPlainObject(v): whether v is an ordinary object (no proxy, array,
+ * function or platform object) whose prototype is null or an object whose
+ * own prototype is null, a realm's Object.prototype (VitaSurf). The
+ * structured clone copies such an object's own enumerable properties
+ * without asking what it is: it had made the object's toString tag a
+ * string and compared it with thirty names, then tested it against every
+ * interface, for each object of an ad library's messages. An interface's
+ * instance has a longer chain, its interface's prototype first.
+ */
+#define VITA_CLASS_OBJECT 1	/* JS_CLASS_OBJECT in quickjs.c */
+static JSValue win_vita_plain_object(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	JSValue p, pp;
+	bool plain;
+
+	(void)this_val;
+	if (argc < 1 || JS_GetClassID(argv[0]) != VITA_CLASS_OBJECT)
+		return JS_FALSE;
+	p = JS_GetPrototype(ctx, argv[0]);
+	if (JS_IsException(p))
+		return p;
+	if (JS_IsNull(p))
+		return JS_TRUE;
+	plain = false;
+	if (JS_GetClassID(p) == VITA_CLASS_OBJECT) {
+		pp = JS_GetPrototype(ctx, p);
+		plain = JS_IsNull(pp);
+		JS_FreeValue(ctx, pp);
+	}
+	JS_FreeValue(ctx, p);
+	return JS_NewBool(ctx, plain);
+}
+
+/*
+ * __vitaScriptForceAsync(el[, false]): a script element's force async, as
+ * the HTML standard calls it (libdom's NON_BLOCKING flag), and with
+ * false, cleared, as the async IDL attribute's setter clears it
+ * (VitaSurf): a script a page inserts with async set to false runs in
+ * the order it was inserted, with the others so inserted, where every
+ * inserted script had run as soon as it came, and YouTube's module
+ * loader, which inserts its modules so, ran one before the module its
+ * class extends (build 1027's log, "parent class must be constructor").
+ */
+static JSValue win_vita_script_force_async(JSContext *ctx,
+		JSValueConst this_val, int argc, JSValueConst *argv)
+{
+	struct dom_node *node;
+	dom_html_element_type tag;
+	dom_html_script_element_flags flags;
+
+	(void)this_val;
+	if (argc < 1)
+		return JS_FALSE;
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL ||
+	    dom_html_element_get_tag_type(node, &tag) != DOM_NO_ERR ||
+	    tag != DOM_HTML_ELEMENT_TYPE_SCRIPT ||
+	    dom_html_script_element_get_flags(
+		    (dom_html_script_element *) node, &flags) != DOM_NO_ERR)
+		return JS_FALSE;
+	if (argc > 1 && !JS_ToBool(ctx, argv[1])) {
+		flags &= ~DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING;
+		(void) dom_html_script_element_set_flags(
+			(dom_html_script_element *) node, flags);
+	}
+	return JS_NewBool(ctx,
+			(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING) != 0);
+}
+
+/* the time to the scheduler's next callback, in ms, at most 50, which
+ * each frontend's scheduler gives (VitaSurf) */
+int vitasurf_schedule_free_ms(void) __attribute__((weak));
+
+/* __vitaIdleMs(): how long the event loop has nothing due, for
+ * requestIdleCallback's idle periods (VitaSurf) */
+static JSValue win_vita_idle_ms(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return JS_NewInt32(ctx, vitasurf_schedule_free_ms != NULL ?
+			vitasurf_schedule_free_ms() : 50);
+}
+
 /* __vitaIsNode(v): whether v is a node wrapper (VitaSurf) */
 static JSValue win_vita_is_node(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -8225,13 +10463,22 @@ static JSValue nav_get_user_agent(JSContext *ctx, JSValueConst this_val)
 	return JS_NewString(ctx, user_agent_string());
 }
 
+/* the platform the user agent names: Chrome for Android's while the
+ * request_mobile_sites option sends its string (VitaSurf) */
+static JSValue nav_get_platform(JSContext *ctx, JSValueConst this_val)
+{
+	(void)this_val;
+	return JS_NewString(ctx, nsoption_bool(request_mobile_sites) ?
+			    "Linux armv8l" : "PlayStation Vita");
+}
+
 static const JSCFunctionListEntry navigator_proto[] = {
 	JS_CGETSET_DEF("userAgent", nav_get_user_agent, NULL),
 	/* configurable, so vita/js/singletons.js can move them to
 	   Navigator.prototype, where a browser has them */
 	JS_PROP_STRING_DEF("appName", "Netscape", JS_PROP_CONFIGURABLE),
 	JS_PROP_STRING_DEF("appCodeName", "Mozilla", JS_PROP_CONFIGURABLE),
-	JS_PROP_STRING_DEF("platform", "PlayStation Vita", JS_PROP_CONFIGURABLE),
+	JS_CGETSET_DEF("platform", nav_get_platform, NULL),
 	JS_PROP_STRING_DEF("product", "Gecko", JS_PROP_CONFIGURABLE),
 };
 
@@ -8561,6 +10808,47 @@ static bool next_event_safe;
  */
 static uint64_t bc_last_activity_ms;
 
+/*
+ * Atomics.waitAsync (VitaSurf): a promise a notify from another thread
+ * (an AudioWorklet's) or a timeout settles is settled by the runtime's
+ * next JS_ExecutePendingJob, so while one waits a poll runs the jobs
+ * again, when the earliest is due and at least every 50 ms.
+ */
+static void begin_script(jsthread *thread, enum script_why why);
+static void end_script(jsthread *thread);
+
+static void atomics_poll_cb(void *p)
+{
+	jsthread *thread = p;
+
+	thread->atomics_poll = false;
+	if (thread->closed) {
+		return;
+	}
+	if (thread_frozen(thread, FROZEN_TIMER)) {
+		thread->atomics_poll = true;
+		guit->misc->schedule(FROZEN_POLL_MS, atomics_poll_cb, thread);
+		return;
+	}
+	begin_script(thread, SCRIPT_TIMER);
+	end_script(thread);
+}
+
+static void atomics_poll_arm(jsthread *thread)
+{
+	int ms;
+
+	if (thread->atomics_poll || thread->closed) {
+		return;
+	}
+	ms = JS_AtomicsAsyncWaiting(thread->heap->rt);
+	if (ms < 0) {
+		return;
+	}
+	thread->atomics_poll = true;
+	guit->misc->schedule(ms < 50 ? ms : 50, atomics_poll_cb, thread);
+}
+
 static void begin_script(jsthread *thread, enum script_why why)
 {
 	jsthread *outer;
@@ -8611,15 +10899,26 @@ static void begin_script(jsthread *thread, enum script_why why)
 			 why == SCRIPT_EVENT ? "script: an event" :
 			 why == SCRIPT_XHR ? "script: a fetch callback" :
 			 "script: a script element";
-	vita_dom_gen++;	/* the parser may have added nodes since */
-	vita_tree_gen++;
-	vita_id_gen++;
+	/* what the parser added since is counted by libdom as it adds
+	   it (dom_vita_set_generations); only what is not the tree, a
+	   layout or :hover, is counted here, for the style memo (VitaSurf) */
+	vita_entry_gen++;
 	script_entered_ms = now_ms();
 	bc_last_activity_ms = script_entered_ms;
 	rearm_deadline(thread);
 }
 
 static void schedule_relayout(jsthread *thread, int ms);
+/* below: a fixed piece of script timed in its parts (VitaSurf) */
+void vita_js_interpreter_check(void);
+
+/* a count since a job began, where the page's report may have set the
+ * counter back to 0 while the job ran: then what it counted since, not
+ * an unsigned difference of some four billion (VitaSurf) */
+static unsigned count_since(unsigned now, unsigned before)
+{
+	return now >= before ? now - before : now;
+}
 
 /** What the longest job did, so a job of twenty seconds names its own
  * work rather than the work of whichever job ran before it. */
@@ -8629,17 +10928,17 @@ static void job_max_deltas(unsigned b_finds, unsigned b_edits,
 			   unsigned b_agets, unsigned b_cn, unsigned b_tr,
 			   unsigned b_bc, unsigned b_txt)
 {
-	vitasurf_job_max_finds = vitasurf_js_finds - b_finds;
-	vitasurf_job_max_edits = vitasurf_js_dom_edits - b_edits;
-	vitasurf_job_max_html = vitasurf_js_html_bytes - b_html;
-	vitasurf_job_max_attrs = vitasurf_js_attr_sets - b_attrs;
-	vitasurf_job_max_styles = vitasurf_js_style_reads - b_styles;
-	vitasurf_job_max_wraps = vitasurf_js_node_wraps - b_wraps;
-	vitasurf_job_max_attr_gets = vitasurf_js_attr_gets - b_agets;
-	vitasurf_job_max_childnodes = vitasurf_js_childnodes - b_cn;
-	vitasurf_job_max_tree_reads = vitasurf_js_tree_reads - b_tr;
-	vitasurf_job_max_bindings = vitasurf_js_binding_calls - b_bc;
-	vitasurf_job_max_text_reads = vitasurf_js_text_reads - b_txt;
+	vitasurf_job_max_finds = count_since(vitasurf_js_finds, b_finds);
+	vitasurf_job_max_edits = count_since(vitasurf_js_dom_edits, b_edits);
+	vitasurf_job_max_html = count_since(vitasurf_js_html_bytes, b_html);
+	vitasurf_job_max_attrs = count_since(vitasurf_js_attr_sets, b_attrs);
+	vitasurf_job_max_styles = count_since(vitasurf_js_style_reads, b_styles);
+	vitasurf_job_max_wraps = count_since(vitasurf_js_node_wraps, b_wraps);
+	vitasurf_job_max_attr_gets = count_since(vitasurf_js_attr_gets, b_agets);
+	vitasurf_job_max_childnodes = count_since(vitasurf_js_childnodes, b_cn);
+	vitasurf_job_max_tree_reads = count_since(vitasurf_js_tree_reads, b_tr);
+	vitasurf_job_max_bindings = count_since(vitasurf_js_binding_calls, b_bc);
+	vitasurf_job_max_text_reads = count_since(vitasurf_js_text_reads, b_txt);
 }
 
 /** Say what the budget stopped, since a job that is killed leaves no
@@ -8653,10 +10952,10 @@ static void drain_job_killed(unsigned took, unsigned nth, unsigned drain_ms,
 		 "attribute sets, was handed a node %u times and parsed %u "
 		 "bytes of HTML",
 		 nth, took, drain_ms,
-		 vitasurf_js_dom_edits - b_edits,
-		 vitasurf_js_attr_sets - b_attrs,
-		 vitasurf_js_node_wraps - b_wraps,
-		 vitasurf_js_html_bytes - b_html);
+		 count_since(vitasurf_js_dom_edits, b_edits),
+		 count_since(vitasurf_js_attr_sets, b_attrs),
+		 count_since(vitasurf_js_node_wraps, b_wraps),
+		 count_since(vitasurf_js_html_bytes, b_html));
 }
 
 static void end_script(jsthread *thread)
@@ -8809,6 +11108,12 @@ static void end_script(jsthread *thread)
 		uint32_t b_hits = thread->style_memo_hits;
 		uint32_t b_sel_ms = thread->style_memo_ms;
 
+		/* put back after the drain: left set, every frame of
+		 * the parse that went on after a parser's script was put
+		 * down to "promise jobs", 643 of the 658 in a 33 s stall
+		 * of the Guardian's in build 913's log (VitaSurf) */
+		const char *phase_was = vitasurf_phase;
+
 		vitasurf_js_drains++;
 		vitasurf_phase = "promise jobs";
 		for (;;) {
@@ -8938,9 +11243,11 @@ static void end_script(jsthread *thread)
 				vitasurf_js_drain_max_jobs = in_drain;
 			}
 		}
+		vitasurf_phase = phase_was;
 	}
 	thread->script_depth = 0;
 	thread->draining = false;
+	atomics_poll_arm(thread);
 	if (thread->overrun_count > 0) {
 		thread->scripts_killed++;
 		if (budget_secs(thread) != 0) {
@@ -9026,6 +11333,76 @@ static void relayout_forget(jsthread *thread)
 
 static void slot_pass(jsthread *thread);
 
+/*
+ * How long a batch of changes may be restyled in place before it is
+ * given up for a rebuild of the tree (VitaSurf): what this page's last
+ * rebuild took, or what its first build would make one, at least
+ * 250 ms. An element selected again alone costs some four times what a
+ * rebuild pays for it, and CNN's batch of 90 changes ran 12.4 s on the
+ * Vita in build 936's log before its element budget ran out and the
+ * page was built again in 2.7 s. No limit where the page will not be
+ * built again, as the restyle is then all it gets.
+ */
+/*
+ * What building this page's boxes again would take, in ms, or 0 if
+ * nothing says (VitaSurf): its own last full build, else the browser's
+ * average an element over what it has built since a page last
+ * started. The average takes in every frame's small documents, and on
+ * nytimes.com in build 964's log it put the page's build, with its
+ * longest layout, at 272 ms where its first build had taken 2.6 s: a
+ * batch was stopped there for a rebuild that took 3049 ms.
+ */
+static unsigned page_build_estimate(jsthread *thread)
+{
+	html_content *htmlc = thread->htmlc;
+
+	if (htmlc != NULL && htmlc->build_ms_last > 0 &&
+	    htmlc->budget_known &&
+	    htmlc->budget_count >= RELAYOUT_MIN_SAMPLE) {
+		/* not scaled by the elements the document has now, which
+		 * counts what the build never selects (what is not
+		 * displayed), and an estimate past RELAYOUT_MAX_MS keeps
+		 * the page from being built again at all */
+		return htmlc->build_ms_last;
+	}
+	if (vitasurf_box_elements >= RELAYOUT_MIN_SAMPLE) {
+		unsigned per_element_us = (vitasurf_ms_boxes * 1000u) /
+					  vitasurf_box_elements;
+
+		return (per_element_us * thread->dom_elements) / 1000u;
+	}
+	return 0;
+}
+
+static unsigned restyle_cap_ms(jsthread *thread)
+{
+	unsigned cap = 0;
+
+	/* off for the harness's profiles, where the clock runs slow */
+	if (getenv("VITASURF_NO_RESTYLE_CAP") != NULL)
+		return 0;
+	/* set, for the harness, whose restyles run under the floor the
+	 * Vita's reach (VitaSurf) */
+	if (getenv("VITASURF_RESTYLE_CAP_MS") != NULL)
+		return (unsigned) atoi(getenv("VITASURF_RESTYLE_CAP_MS"));
+	if (thread->relayout_off ||
+	    thread->dom_elements > RELAYOUT_MAX_ELEMENTS)
+		return 0;
+	if (thread->relayout_ms != 0) {
+		cap = thread->relayout_ms;
+	} else if ((cap = page_build_estimate(thread)) != 0) {
+		if (cap > RELAYOUT_MAX_MS)
+			return 0;
+		/* a rebuild lays the page out too: CNN's batch was stopped
+		 * at the 250 ms floor, the boxes alone being estimated
+		 * under it, and the rebuild then took 2523 ms */
+		cap += vitasurf_ms_layout_max;
+	} else {
+		return 0;
+	}
+	return cap < 250 ? 250 : cap;
+}
+
 static void relayout_callback(void *p)
 {
 	jsthread *thread = p;
@@ -9040,6 +11417,12 @@ static void relayout_callback(void *p)
 	}
 	htmlc = thread->htmlc;
 	if (htmlc == NULL) {
+		relayout_forget(thread);
+		return;
+	}
+	/* boxes laid out during the parse: the page's own, built when it
+	 * ends, see the changes (VitaSurf) */
+	if (htmlc->layout_provisional) {
 		relayout_forget(thread);
 		return;
 	}
@@ -9064,7 +11447,26 @@ static void relayout_callback(void *p)
 	 */
 	if (thread->win != NULL) {
 		struct hlcache_handle *h = browser_window_get_content(thread->win);
+		struct hlcache_handle *l = thread->win->loading_content;
 
+		/*
+		 * The page still on its way to the screen keeps its changes
+		 * (VitaSurf): a geometry read lays a loading page out before
+		 * the window takes it, and what its script changed after
+		 * that and before the window did had been forgotten, so its
+		 * boxes kept their old styles for good. On the Vita that is
+		 * most of a second; tests/layout/abs-relayout.html run under
+		 * valgrind lost a font-size so.
+		 */
+		if (l != NULL &&
+		    hlcache_handle_get_content(l) == (struct content *)htmlc) {
+			guit->misc->schedule(RELAYOUT_RETRY_MS,
+					     relayout_callback, thread);
+			thread->relayout_pending = true;
+			thread->relayout_due = (uint32_t)now_ms() +
+					       RELAYOUT_RETRY_MS;
+			return;
+		}
 		if (h == NULL ||
 		    hlcache_handle_get_content(h) != (struct content *)htmlc) {
 			relayout_forget(thread);
@@ -9091,7 +11493,7 @@ static void relayout_callback(void *p)
 	 */
 	if (!thread->tree_dirty) {
 		int res = BOX_RESTYLE_SAME;
-		char why[160];
+		char why[320];
 		unsigned n = thread->attr_n, ms;
 
 		if (n == 0) {
@@ -9113,7 +11515,8 @@ static void relayout_callback(void *p)
 			}
 		}
 		if (!html_restyle_attrs(htmlc, thread->attr_changes, n, &res,
-					why, sizeof(why))) {
+					why, sizeof(why),
+					restyle_cap_ms(thread))) {
 			/* busy: being laid out, dragged or still built */
 			guit->misc->schedule(RELAYOUT_RETRY_MS,
 					     relayout_callback, thread);
@@ -9129,11 +11532,12 @@ static void relayout_callback(void *p)
 			if (thread->attr_restyles <= 10 || ms >= 100) {
 				vita_log("qjs: %u attribute and text changes "
 					 "put on the page in %u ms without "
-					 "rebuilding it (%s)", n, ms,
+					 "rebuilding it (%s): %s", n, ms,
 					 res == BOX_RESTYLE_REFLOW ?
 					 "laid out again" :
 					 res == BOX_RESTYLE_PAINT ?
-					 "drawn again" : "nothing to draw");
+					 "drawn again" : "nothing to draw",
+					 why);
 			}
 			return;
 		}
@@ -9155,8 +11559,17 @@ rebuild:
 	 * one throws away work still arriving and holds up everything the
 	 * user is waiting for.
 	 */
-	if (htmlc->base.status != CONTENT_STATUS_DONE ||
-	    htmlc->base.active > 0) {
+	/* a geometry read wants the layout its changes make now, as a
+	 * browser lays out for it, once the page has its boxes (VitaSurf):
+	 * one made while an image or an API call was still out read the
+	 * last layout, and Audiobookshelf's log view, scrolling its list
+	 * to the end as it fills, read the empty list's height and stayed
+	 * at the top; the read's budget and the rebuild cap still hold */
+	if ((htmlc->base.status != CONTENT_STATUS_DONE ||
+	     htmlc->base.active > 0) &&
+	    !(thread->flushing &&
+	      (htmlc->base.status == CONTENT_STATUS_READY ||
+	       htmlc->base.status == CONTENT_STATUS_DONE))) {
 		/* a fetch that never ends would hold the rebuild off for
 		 * good, and the page would look blank with nothing said */
 		if (++thread->relayout_waits == 20) {
@@ -9213,19 +11626,14 @@ rebuild:
 	 * estimate came to 345 s, and the page was never laid out again:
 	 * nothing it did after that reached the screen.
 	 */
-	if (vitasurf_box_elements >= RELAYOUT_MIN_SAMPLE &&
-	    thread->relayout_ms == 0) {
-		unsigned per_element_us = (vitasurf_ms_boxes * 1000u) /
-					  vitasurf_box_elements;
-		unsigned estimate = (per_element_us *
-				     thread->dom_elements) / 1000u;
+	if (thread->relayout_ms == 0) {
+		unsigned estimate = page_build_estimate(thread);
 
 		if (estimate > RELAYOUT_MAX_MS) {
 			vita_log("qjs: not rebuilding the layout, %u "
-				 "elements at %u us each is about %u ms "
+				 "elements are about %u ms to build "
 				 "and the browser is stopped for all of it",
-				 thread->dom_elements, per_element_us,
-				 estimate);
+				 thread->dom_elements, estimate);
 			thread->relayout_off = true;
 			relayout_forget(thread);
 			return;
@@ -9281,10 +11689,75 @@ rebuild:
    coalesced (Home Assistant's take hundreds of ms on the Vita) */
 #define FLUSH_REBUILD_MAX_MS 60
 
-static void layout_flush(jsthread *thread)
+/*
+ * Laying the document out during its parse (VitaSurf): at most this many
+ * times a page, and this long in all, as each builds every box of what
+ * is parsed so far; past them a read answers from the last such layout.
+ */
+#define layout_flush(t) layout_flush_node((t), NULL)
+#define PARSE_LAYOUT_MAX 32
+#define PARSE_LAYOUT_BUDGET_MS 2000
+
+static void layout_flush_node(jsthread *thread, struct dom_node *node)
 {
-	uint64_t t0;
+	uint64_t t0, u0;
 	unsigned took;
+	html_content *pc = thread->htmlc;
+
+	/*
+	 * A geometry read during the parse (VitaSurf): what is parsed so
+	 * far is laid out, as a browser does, where it had read 0 for
+	 * every element; built again when an element is read that has no
+	 * box in that layout and the document has changed since.
+	 * html_layout_during_parse.
+	 */
+	if (pc != NULL && !thread->closed && !thread->flushing &&
+	    !pc->conversion_begun && pc->parser != NULL && !pc->aborted &&
+	    (pc->layout == NULL ||
+	     (pc->layout_provisional &&
+	      ((node != NULL && box_for_node(node) == NULL &&
+		thread->parse_layout_gen != vita_dom_gen) ||
+	       thread->parse_layout_css != pc->css_generation)))) {
+		bool built;
+
+		/* their own limits, not an entry's: YouTube's app, a
+		 * deferred script, builds its player and measures it in
+		 * one entry after laying out what was parsed several
+		 * times, and an entry's 400 ms left the player's read the
+		 * layout before it, where it had no box */
+		if (thread->parse_layouts >= PARSE_LAYOUT_MAX ||
+		    thread->parse_layout_ms >= PARSE_LAYOUT_BUDGET_MS) {
+			if (thread->parse_layout_refused++ == 0) {
+				vita_log("qjs: a geometry read during the "
+					 "parse was answered from the layout "
+					 "before it, as %u layouts of what "
+					 "was parsed so far had taken %u ms",
+					 thread->parse_layouts,
+					 thread->parse_layout_ms);
+			}
+			return;
+		}
+		t0 = now_ms();
+		u0 = bind_now_us();
+		thread->flushing = true;
+		built = html_layout_during_parse(pc);
+		thread->flushing = false;
+		took = (unsigned)(now_ms() - t0);
+		bind_layout_us += bind_now_us() - u0;
+		thread->flush_total_ms += took;
+		thread->parse_layout_ms += took;
+		thread->parse_layout_gen = vita_dom_gen;
+		thread->parse_layout_css = pc->css_generation;
+		if (built && thread->parse_layouts++ < 3) {
+			vita_log("qjs: a geometry read during the parse laid "
+				 "out what was parsed so far, in %u ms", took);
+		}
+		return;
+	}
+	/* boxes of the document as it was parsed are not restyled; the
+	 * page's own are built when the parse ends */
+	if (pc != NULL && pc->layout_provisional)
+		return;
 
 	/*
 	 * No boxes yet (VitaSurf): the page is read from DOMContentLoaded,
@@ -9292,8 +11765,8 @@ static void layout_flush(jsthread *thread)
 	 * by 0, where a browser lays the document out there and then. Once
 	 * the parse is over and the style sheets are in, the boxes are
 	 * built now and the page laid out; nothing can hold a box when
-	 * there are none, so any entry may. Still parsing, a page's own
-	 * inline script reads 0 as before. tests/js/geometry-early.html.
+	 * there are none, so any entry may. Still parsing, the document
+	 * as parsed so far is laid out above. tests/js/geometry-early.html.
 	 */
 	if (thread->htmlc != NULL && thread->htmlc->layout == NULL &&
 	    !thread->closed && !thread->flushing &&
@@ -9301,10 +11774,12 @@ static void layout_flush(jsthread *thread)
 		bool built;
 
 		t0 = now_ms();
+		u0 = bind_now_us();
 		thread->flushing = true;
 		built = html_layout_early(thread->htmlc);
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
+		bind_layout_us += bind_now_us() - u0;
 		thread->flush_ms += took;
 		thread->flush_total_ms += took;
 		if (built && thread->early_layouts++ == 0) {
@@ -9312,6 +11787,24 @@ static void layout_flush(jsthread *thread)
 				 "built the boxes and laid the page out, in "
 				 "%u ms", took);
 		}
+		return;
+	}
+	if (!thread->dom_dirty && !thread->closed && !thread->flushing &&
+	    thread->htmlc != NULL && thread->htmlc->layout != NULL &&
+	    thread->htmlc->container_restyle_pending && thread->entry_safe &&
+	    thread->flush_ms < FLUSH_BUDGET_MS) {
+		/* what is inside a container that came out another size,
+		 * selected again with it, as a browser's style recalc does
+		 * before it measures */
+		t0 = now_ms();
+		u0 = bind_now_us();
+		thread->flushing = true;
+		html_containers_flush(thread->htmlc);
+		thread->flushing = false;
+		took = (unsigned)(now_ms() - t0);
+		bind_layout_us += bind_now_us() - u0;
+		thread->flush_ms += took;
+		thread->flush_total_ms += took;
 		return;
 	}
 	if (!thread->dom_dirty || thread->closed || thread->flushing ||
@@ -9325,12 +11818,16 @@ static void layout_flush(jsthread *thread)
 		return;
 	}
 	t0 = now_ms();
+	u0 = bind_now_us();
 	thread->flushing = true;
 	guit->misc->schedule(-1, relayout_callback, thread);
 	thread->relayout_pending = false;
 	relayout_callback(thread);
+	if (thread->htmlc != NULL && thread->htmlc->layout != NULL)
+		html_containers_flush(thread->htmlc);
 	thread->flushing = false;
 	took = (unsigned)(now_ms() - t0);
+	bind_layout_us += bind_now_us() - u0;
 	thread->flush_ms += took;
 	thread->flush_total_ms += took;
 	if (thread->dom_dirty) {
@@ -10303,7 +12800,10 @@ static bool style_stale(jsthread *thread)
 
 	if (htmlc == NULL || htmlc->select_ctx == NULL)
 		return false;
-	return thread->dom_dirty || !html_select_ctx_current(htmlc);
+	/* or a container came out another size, and what is inside it is
+	 * yet to be selected again with it */
+	return thread->dom_dirty || !html_select_ctx_current(htmlc) ||
+		htmlc->container_restyle_pending;
 }
 
 static const char *thread_url(jsthread *thread)
@@ -10543,6 +13043,7 @@ struct js_xhr {
 	bool stream;
 	bool stream_sched;    /**< xhr_stream_cb is scheduled */
 	bool headers_done;    /**< a 2xx response's headers have all come */
+	size_t streamed;      /**< bytes already handed on as progress */
 	int busy;             /**< calls into script under way with it */
 	bool doomed;          /**< freed while busy: free when they end */
 	bool release_pending; /**< its script values, likewise */
@@ -10721,6 +13222,18 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 				x->body != NULL ? x->body_len : 0);
 		args[3] = err != NULL ? JS_NewString(ctx, err) : JS_NULL;
 		args[4] = JS_NewString(ctx, nsurl_access(x->url));
+		thread->net_done++;
+		thread->net_tx += x->post_len;
+		if (err != NULL) {
+			thread->net_failed++;
+		} else {
+			size_t got = x->body != NULL ? x->body_len : 0;
+
+			thread->net_rx += got;
+			if (got + x->streamed < 1024) {
+				thread->net_small++;
+			}
+		}
 		x->busy++;
 		ret = JS_Call(ctx, x->callback, JS_UNDEFINED, 5, args);
 		x->busy--;
@@ -10800,6 +13313,9 @@ static void xhr_stream_cb(void *p)
 	args[2] = JS_NewArrayBufferCopy(ctx,
 			(const uint8_t *)(x->body != NULL ? x->body : ""),
 			x->body != NULL ? x->body_len : 0);
+	/* a streamed answer's bytes count as they are handed on */
+	thread->net_rx += x->body != NULL ? x->body_len : 0;
+	x->streamed += x->body != NULL ? x->body_len : 0;
 	x->body_len = 0;
 	x->busy++;
 	ret = JS_Call(ctx, x->progress, JS_UNDEFINED, 3, args);
@@ -10821,6 +13337,41 @@ static void xhr_stream_cb(void *p)
 }
 
 static bool xhr_start(struct js_xhr *x);
+
+/*
+ * A request's end, handed on from a task of its own (VitaSurf), as the
+ * HTML standard queues one for a fetch's and an XHR's end. The fetcher
+ * calls back from inside curl's poll, and the page's callback and the
+ * promise jobs after it had run there, where the pump that lets
+ * transfers read their sockets while script runs is refused: in build
+ * 901's log Twitch's fetch callback ran 8.1 s of promise jobs so, no
+ * transfer moving or ending meanwhile, and 23 fetches waited up to
+ * 6.5 s for slots that were free. The frozen page's wait is the same
+ * hand-over, so it goes through xhr_frozen_cb.
+ */
+static void xhr_complete_soon(struct js_xhr *x, const char *err)
+{
+	/* the fetcher frees its fetch after the final message */
+	x->fetch = NULL;
+	if (x->timer_set) {
+		guit->misc->schedule(-1, xhr_timeout_cb, x);
+		x->timer_set = false;
+	}
+	if (x->stream_sched) {
+		guit->misc->schedule(-1, xhr_stream_cb, x);
+		x->stream_sched = false;
+	}
+	if (x->frozen_wait) {
+		return;
+	}
+	/* counted among what waited for a frozen page, as it was */
+	if (x->thread != NULL && !x->thread->closed) {
+		(void)thread_frozen(x->thread, FROZEN_XHR);
+	}
+	x->frozen_wait = true;
+	x->frozen_err = err != NULL ? strdup(err) : NULL;
+	guit->misc->schedule(0, xhr_frozen_cb, x);
+}
 
 static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 {
@@ -10884,14 +13435,14 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 		if (x->body_len + len > XHR_MAX_BODY) {
 			fetch_abort(x->fetch);
 			x->fetch = NULL;
-			xhr_complete(x, "response larger than 8 MB");
+			xhr_complete_soon(x, "response larger than 8 MB");
 			break;
 		}
 		grown = realloc(x->body, x->body_len + len + 1);
 		if (grown == NULL) {
 			fetch_abort(x->fetch);
 			x->fetch = NULL;
-			xhr_complete(x, "out of memory");
+			xhr_complete_soon(x, "out of memory");
 			break;
 		}
 		x->body = grown;
@@ -10909,12 +13460,12 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 
 		x->fetch = NULL;
 		if (++x->redirects > XHR_MAX_REDIRECTS) {
-			xhr_complete(x, "too many redirects");
+			xhr_complete_soon(x, "too many redirects");
 			break;
 		}
 		if (msg->data.redirect == NULL ||
 		    nsurl_join(x->url, msg->data.redirect, &next) != NSERROR_OK) {
-			xhr_complete(x, "bad redirect");
+			xhr_complete_soon(x, "bad redirect");
 			break;
 		}
 		nsurl_unref(x->url);
@@ -10931,23 +13482,23 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 		x->acao = NULL;
 		x->cross_origin = !same_origin(x->url, x->referer);
 		if (!xhr_start(x)) {
-			xhr_complete(x, "cannot start fetch");
+			xhr_complete_soon(x, "cannot start fetch");
 		}
 		break;
 	}
 	case FETCH_FINISHED:
 	case FETCH_NOTMODIFIED:
 	case FETCH_AUTH:
-		xhr_complete(x, NULL);
+		xhr_complete_soon(x, NULL);
 		break;
 	case FETCH_TIMEDOUT:
-		xhr_complete(x, "timeout");
+		xhr_complete_soon(x, "timeout");
 		break;
 	case FETCH_CERT_ERR:
-		xhr_complete(x, "certificate error");
+		xhr_complete_soon(x, "certificate error");
 		break;
 	case FETCH_ERROR:
-		xhr_complete(x, msg->data.error != NULL ? msg->data.error : "fetch error");
+		xhr_complete_soon(x, msg->data.error != NULL ? msg->data.error : "fetch error");
 		break;
 	default:
 		break;
@@ -11318,6 +13869,70 @@ static bool event_is_keyboard(struct dom_event *evt)
 }
 
 
+/* A mutation event's own fields (VitaSurf): relatedNode, prevValue,
+   newValue, attrName and attrChange, as DOM Level 3 Events gives them,
+   which __vitaNativeEvent puts on the page's event. */
+static void wrap_mutation_fields(JSContext *ctx, JSValue obj,
+				 struct dom_event *evt)
+{
+	static const char *const names[] = {
+		"DOMNodeInserted", "DOMNodeRemoved",
+		"DOMNodeInsertedIntoDocument", "DOMNodeRemovedFromDocument",
+		"DOMAttrModified", "DOMCharacterDataModified",
+		"DOMSubtreeModified"
+	};
+	dom_string *type = NULL, *str = NULL;
+	struct dom_node *related = NULL;
+	dom_mutation_type change;
+	JSValue m;
+	size_t i, len;
+	bool found = false;
+
+	if (dom_event_get_type(evt, &type) != DOM_NO_ERR || type == NULL)
+		return;
+	len = dom_string_byte_length(type);
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strlen(names[i]) == len &&
+		    memcmp(names[i], dom_string_data(type), len) == 0) {
+			found = true;
+			break;
+		}
+	}
+	dom_string_unref(type);
+	if (!found)
+		return;
+	m = JS_NewObject(ctx);
+	if (dom_mutation_event_get_related_node(evt, &related) ==
+	    DOM_NO_ERR && related != NULL) {
+		JS_SetPropertyStr(ctx, m, "relatedNode",
+				  wrap_node(ctx, related));
+		dom_node_unref(related);
+	} else {
+		JS_SetPropertyStr(ctx, m, "relatedNode", JS_NULL);
+	}
+#define MUT_STR(getter, name) \
+	str = NULL; \
+	JS_SetPropertyStr(ctx, m, name, \
+		getter(evt, &str) == DOM_NO_ERR && str != NULL ? \
+		JS_NewStringLen(ctx, dom_string_data(str), \
+				dom_string_byte_length(str)) : \
+		JS_NewString(ctx, "")); \
+	if (str != NULL) dom_string_unref(str);
+	MUT_STR(dom_mutation_event_get_prev_value, "prevValue")
+	MUT_STR(dom_mutation_event_get_new_value, "newValue")
+	MUT_STR(dom_mutation_event_get_attr_name, "attrName")
+#undef MUT_STR
+	if (dom_mutation_event_get_attr_change(evt, &change) != DOM_NO_ERR)
+		change = 0;
+	/* the kind of change, for an attribute's event alone */
+	JS_SetPropertyStr(ctx, m, "attrChange", JS_NewInt32(ctx,
+		i != 4 ? 0 :
+		change == DOM_MUTATION_MODIFICATION ? 1 :
+		change == DOM_MUTATION_ADDITION ? 2 :
+		change == DOM_MUTATION_REMOVAL ? 3 : 0));
+	JS_SetPropertyStr(ctx, obj, "__vsMutation", m);
+}
+
 static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
 {
 	JSValue obj = JS_NewObject(ctx);
@@ -11433,8 +14048,11 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
 				  JS_NewInt32(ctx, html_pointer_current.buttons));
 		JS_SetPropertyStr(ctx, p, "detail",
 				  JS_NewInt32(ctx, html_pointer_current.detail));
+		JS_SetPropertyStr(ctx, p, "touch",
+				  JS_NewBool(ctx, html_pointer_current.touch));
 		JS_SetPropertyStr(ctx, obj, "__vsPointer", p);
 	}
+	wrap_mutation_fields(ctx, obj, evt);
 	JS_SetPropertyStr(ctx, obj, "defaultPrevented", JS_NewBool(ctx, false));
 	JS_SetPropertyStr(ctx, obj, "cancelBubble", JS_NewBool(ctx, false));
 	JS_SetPropertyStr(ctx, obj, "preventDefault",
@@ -11456,11 +14074,115 @@ static JSValue wrap_event(JSContext *ctx, struct dom_event *evt)
  * over (js_event_cleanup), holding a reference so the address cannot
  * come back as another event meanwhile.
  */
+/*
+ * When the user last did something that counts as activation, as the
+ * HTML standard lists them (VitaSurf): a key, a press, a tap. Media with
+ * sound, and an AudioContext, may start on a page the user has activated
+ * at any time, or on one a navigation reached from a page of its origin
+ * the user had activated, as Chrome's autoplay policy has it (sticky
+ * activation, and "had sticky activation before navigation"); and within
+ * five seconds of any activation, as one in a frame counts for the page
+ * around it. A media element had been allowed sound only within five
+ * seconds of one, so YouTube's watch page, reached by tapping a
+ * thumbnail and asking to play some eight seconds later in build 975's
+ * log, was refused and played muted.
+ */
+static uint64_t user_activation_ms;
+/* the origin of the last top page the user activated, and its window */
+static char activated_origin[256];
+static struct browser_window *activated_win;
+
+/* a top page's origin, as scheme://host:port */
+static bool thread_origin(jsthread *thread, char *buf, size_t len)
+{
+	nsurl *u = thread->htmlc != NULL ?
+		content_get_url(&thread->htmlc->base) : NULL;
+	char *o = NULL;
+	size_t n = 0;
+
+	if (u == NULL || nsurl_get(u, NSURL_SCHEME | NSURL_HOST | NSURL_PORT,
+				   &o, &n) != NSERROR_OK) {
+		return false;
+	}
+	snprintf(buf, len, "%s", o);
+	free(o);
+	return true;
+}
+
+static void note_activation(jsthread *thread, struct dom_event *evt)
+{
+	dom_string *type = NULL;
+
+	if (dom_event_get_type(evt, &type) != DOM_NO_ERR || type == NULL) {
+		return;
+	}
+	if (dom_string_isequal(type, corestring_dom_keydown) ||
+	    dom_string_isequal(type, corestring_dom_mousedown) ||
+	    dom_string_isequal(type, corestring_dom_click) ||
+	    dom_string_isequal(type, corestring_dom_touchend)) {
+		user_activation_ms = now_ms();
+		thread->activated = true;
+		if (thread->win != NULL && thread->win->parent == NULL &&
+		    thread_origin(thread, activated_origin,
+				  sizeof(activated_origin))) {
+			activated_win = thread->win;
+		}
+	}
+	dom_string_unref(type);
+}
+
+/* a new top page's realm: had the page before it, of its origin, been
+ * activated (VitaSurf) */
+static void activation_before(jsthread *thread)
+{
+	char o[256];
+
+	if (thread->win == NULL || thread->win->parent != NULL) {
+		return;
+	}
+	if (activated_win == thread->win && activated_origin[0] != '\0' &&
+	    thread_origin(thread, o, sizeof(o)) &&
+	    strcmp(o, activated_origin) == 0) {
+		thread->activated_before = true;
+	}
+	/* it is the page before this one that counts, not one further back */
+	activated_origin[0] = '\0';
+	activated_win = NULL;
+}
+
+/* __vitaUserActive(sticky) -> whether media may start with sound on this
+ * page: the user activated it, or the page of its origin before it, or
+ * anything in the last five seconds; with sticky, the first two alone
+ * (an AudioContext starts running only so, as Chrome's autoplay policy
+ * has it) */
+static JSValue win_vita_user_active(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	bool sticky = thread != NULL &&
+		(thread->activated || thread->activated_before);
+
+	(void)this_val;
+	if (argc > 0 && JS_IsString(argv[0])) {
+		/* "transient": the last five seconds alone, as copying to
+		 * the clipboard asks (VitaSurf) */
+		return JS_NewBool(ctx, user_activation_ms != 0 &&
+				  now_ms() - user_activation_ms < 5000);
+	}
+	if (argc > 0 && JS_ToBool(ctx, argv[0])) {
+		return JS_NewBool(ctx, sticky);
+	}
+	return JS_NewBool(ctx, sticky || (user_activation_ms != 0 &&
+			  now_ms() - user_activation_ms < 5000));
+}
+
 static JSValue native_event(jsthread *thread, struct dom_event *evt)
 {
 	JSContext *ctx = thread->ctx;
 	JSValue obj, global, fn, r;
 	unsigned i;
+
+	note_activation(thread, evt);
 
 	for (i = 0; i < NATIVE_EVENTS; i++) {
 		if (thread->native_evt[i] == evt) {
@@ -11618,15 +14340,14 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 					  wrap_node(ctx, (struct dom_node *)target));
 			dom_node_unref((struct dom_node *)target);
 		}
-		JS_SetPropertyStr(ctx, event_obj, "currentTarget",
-				  JS_DupValue(ctx, global));
 	} else {
 		event_obj = native_event(thread, evt);
 	}
-	if (l->on_window) {
-		JS_SetPropertyStr(ctx, event_obj, "currentTarget",
-				  JS_DupValue(ctx, global));
-	}
+	/* the node or window whose listener this is (VitaSurf): an event
+	 * the browser sends is one object for all its listeners, and
+	 * kept the currentTarget it was made with, null, at every one */
+	JS_SetPropertyStr(ctx, event_obj, "currentTarget",
+			  JS_DupValue(ctx, global));
 	/* the node it was sent to, which composedPath starts from when the
 	 * target this listener sees is a shadow host */
 	{
@@ -11683,6 +14404,10 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	}
 	if (l->passive) {
 		JS_SetPropertyStr(ctx, event_obj, "__vitaPassive", JS_FALSE);
+	}
+	/* and none once the listener is done, as after a dispatch */
+	if (d == NULL) {
+		JS_SetPropertyStr(ctx, event_obj, "currentTarget", JS_NULL);
 	}
 	if (JS_IsException(ret)) {
 		qjs_report_exception(ctx);
@@ -11816,6 +14541,11 @@ static void free_keys(struct find_key *keys, int n)
 			free(keys[i].classes[j]);
 		}
 		free(keys[i].classes);
+		if (keys[i].classes_lwc != NULL) {
+			for (j = 0; j < keys[i].nclasses; j++)
+				lwc_string_unref(keys[i].classes_lwc[j]);
+			free(keys[i].classes_lwc);
+		}
 		for (j = 0; j < keys[i].nattrs; j++) {
 			if (keys[i].attrs[j] != NULL)
 				dom_string_unref(keys[i].attrs[j]);
@@ -11899,6 +14629,23 @@ static struct find_key *build_keys(JSContext *ctx, JSValueConst arr, int *count)
 			}
 		}
 		JS_FreeValue(ctx, cls);
+		/* interned, to be found in the element's own list by address
+		 * (VitaSurf) */
+		if (keys[i].nclasses > 0) {
+			lwc_string **l = calloc(keys[i].nclasses, sizeof(*l));
+
+			for (j = 0; l != NULL && j < (uint32_t)keys[i].nclasses;
+			     j++) {
+				if (lwc_intern_string(keys[i].classes[j],
+						strlen(keys[i].classes[j]),
+						&l[j]) != lwc_error_ok) {
+					while (j-- > 0) lwc_string_unref(l[j]);
+					free(l);
+					l = NULL;
+				}
+			}
+			keys[i].classes_lwc = l;
+		}
 		/* the attribute names the compound needs (VitaSurf) */
 		{
 			JSValue at = JS_GetPropertyStr(ctx, k, "attrs");
@@ -11976,7 +14723,8 @@ static bool class_present(const char *list, size_t len, const char *name)
 }
 
 static bool key_matches(struct dom_node *n, const struct find_key *k,
-			dom_string *tag, dom_string *id, dom_string *cls)
+			dom_string *tag, dom_string *id, dom_string *cls,
+			lwc_string **cl, uint32_t ncl)
 {
 	int i;
 
@@ -11998,6 +14746,15 @@ static bool key_matches(struct dom_node *n, const struct find_key *k,
 		}
 	}
 	for (i = 0; i < k->nclasses; i++) {
+		if (k->classes_lwc != NULL) {
+			uint32_t j;
+
+			for (j = 0; j < ncl; j++) {
+				if (cl[j] == k->classes_lwc[i]) break;
+			}
+			if (j == ncl) return false;
+			continue;
+		}
 		if (cls == NULL ||
 		    !class_present(dom_string_data(cls),
 				   dom_string_byte_length(cls),
@@ -12087,81 +14844,69 @@ static JSValue find_in_subtree(JSContext *ctx, struct dom_node *root,
 {
 	struct dom_node *n = NULL;
 	uint32_t out_n = 0;
-	bool want_id = false, want_cls = false;
+	bool want_id = false, want_cls = false, want_tag = false;
+	bool want_list = false;
 	JSValue out = JS_NewArray(ctx);
 	int i;
 
+	/* what the keys read, and only that (VitaSurf): every element's
+	 * name and class attribute had been fetched, and its classes read
+	 * a character at a time, where the element keeps them interned;
+	 * Wikipedia's fundraising banner asked getElementsByClassName of
+	 * its document 78 times, 23 ms a walk on the Vita */
 	for (i = 0; i < nkeys; i++) {
 		if (keys[i].id != NULL) want_id = true;
-		if (keys[i].nclasses > 0) want_cls = true;
+		if (keys[i].tag != NULL) want_tag = true;
+		if (keys[i].nclasses > 0 && keys[i].classes_lwc == NULL)
+			want_cls = true;
+		if (keys[i].classes_lwc != NULL) want_list = true;
 	}
-	/* iterative pre-order walk; root itself is not a candidate */
-	if (dom_node_get_first_child(root, &n) != DOM_NO_ERR) {
-		n = NULL;
-	}
-	while (n != NULL) {
-		struct dom_node *next = NULL;
-		dom_node_type type = DOM_ELEMENT_NODE;
+	/* pre-order through libdom's own links, root itself not a
+	 * candidate (VitaSurf): the nodes are borrowed, as tag_walk's are,
+	 * since nothing here runs script or changes the tree; each step
+	 * had been four calls through the node's function table and a
+	 * reference taken and given back */
+	for (n = dom_node_vita_next_element(root, NULL); n != NULL;
+	     n = dom_node_vita_next_element(root, n)) {
+		dom_string *tag = NULL, *id = NULL, *cls = NULL;
+		lwc_string **cl = NULL;
+		uint32_t ncl = 0, j;
 
-		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
-		    type == DOM_ELEMENT_NODE) {
-			dom_string *tag = NULL, *id = NULL, *cls = NULL;
-
-			find_visits++;
-			/* The local name, as libdom's own tag lookup matched
-			 * it: getElementsByTagNameNS("ns", "body") finds the
-			 * element made as createElementNS("ns", "te:body"),
-			 * and comparing the qualified name lost that. */
+		find_visits++;
+		/* The local name, as libdom's own tag lookup matched
+		 * it: getElementsByTagNameNS("ns", "body") finds the
+		 * element made as createElementNS("ns", "te:body"),
+		 * and comparing the qualified name lost that. */
+		if (want_tag) {
 			dom_node_get_local_name(n, &tag);
 			if (tag == NULL) {
 				dom_element_get_tag_name(n, &tag);
 			}
-			if (want_id) {
-				dom_element_get_attribute(n, corestring_dom_id, &id);
-			}
-			if (want_cls) {
-				dom_element_get_attribute(n, corestring_dom_class, &cls);
-			}
-			for (i = 0; i < nkeys; i++) {
-				if (key_matches(n, &keys[i], tag, id, cls)) {
-					JS_SetPropertyUint32(ctx, out, out_n++,
-							     wrap_node(ctx, n));
-					break;
-				}
-			}
-			if (tag != NULL) dom_string_unref(tag);
-			if (id != NULL) dom_string_unref(id);
-			if (cls != NULL) dom_string_unref(cls);
 		}
-
-		if (dom_node_get_first_child(n, &next) != DOM_NO_ERR) {
-			next = NULL;
+		if (want_list &&
+		    dom_element_get_classes((struct dom_element *) n,
+					    &cl, &ncl) != DOM_NO_ERR) {
+			cl = NULL;
+			ncl = 0;
 		}
-		if (next == NULL) {
-			struct dom_node *cur = dom_node_ref(n);
-
-			while (cur != NULL) {
-				struct dom_node *sib = NULL, *parent = NULL;
-
-				if (cur == root) {
-					dom_node_unref(cur);
-					break;
-				}
-				if (dom_node_get_next_sibling(cur, &sib) == DOM_NO_ERR &&
-				    sib != NULL) {
-					next = sib;
-					dom_node_unref(cur);
-					break;
-				}
-				if (dom_node_get_parent_node(cur, &parent) != DOM_NO_ERR) {
-					parent = NULL;
-				}
-				dom_node_unref(cur);
-				cur = parent;
+		if (want_id) {
+			dom_element_get_attribute(n, corestring_dom_id, &id);
+		}
+		if (want_cls) {
+			dom_element_get_attribute(n, corestring_dom_class, &cls);
+		}
+		for (i = 0; i < nkeys; i++) {
+			if (key_matches(n, &keys[i], tag, id, cls, cl,
+					ncl)) {
+				JS_SetPropertyUint32(ctx, out, out_n++,
+						     wrap_node(ctx, n));
+				break;
 			}
 		}
-		dom_node_unref(n);
-		n = next;
+		for (j = 0; j < ncl; j++) lwc_string_unref(cl[j]);
+		if (tag != NULL) dom_string_unref(tag);
+		if (id != NULL) dom_string_unref(id);
+		if (cls != NULL) dom_string_unref(cls);
 	}
 	return out;
 }
@@ -12200,6 +14945,28 @@ struct sel_attr {
 	size_t vlen;
 };
 
+/*
+ * A structural pseudo-class (VitaSurf): :first-child, :last-child,
+ * :only-child, their -of-type forms, :root and :nth-child() and its
+ * relatives, which read only the tree. Each had sent its whole query to
+ * the prelude's matcher: The Verge's '.duet--navigation--footer >
+ * *:first-child' took 150 ms a call there in build 807's log.
+ */
+enum sel_pos_kind {
+	SPOS_ROOT,
+	SPOS_NTH,		/**< an + b counted from the start */
+	SPOS_NTH_LAST,		/**< from the end */
+	SPOS_NTH_TYPE,		/**< among siblings of its name */
+	SPOS_NTH_LAST_TYPE,
+	SPOS_ONLY,		/**< :only-child */
+	SPOS_ONLY_TYPE		/**< :only-of-type */
+};
+
+struct sel_pos {
+	enum sel_pos_kind kind;
+	int a, b;
+};
+
 struct sel_compound {
 	char *tag;		/**< type selector, NULL for none or * */
 	size_t tag_len;
@@ -12218,6 +14985,10 @@ struct sel_compound {
 	int nnots;
 	/* :scope, the element the query was asked of (VitaSurf) */
 	bool scope;
+	/* the structural pseudo-classes, as the prelude's pseudoOk reads
+	   them (VitaSurf) */
+	struct sel_pos *pos;
+	int npos;
 	char comb;		/**< joins it to the one before: ' ' > + ~ */
 };
 
@@ -12232,6 +15003,11 @@ struct sel_compiled {
 	struct sel_group *groups;
 	int ngroups;		/**< -1: not one of ours */
 	bool uses_scope;	/**< some compound is :scope */
+	/* the buckets of the attribute names its answer reads, id and
+	   class among them (dom_vita_attr_bucket), once worked out */
+	bool deps_done, deps_many;
+	unsigned char ndeps;
+	unsigned char deps[8];
 };
 
 /*
@@ -12265,6 +15041,7 @@ static void sel_free_compound(struct sel_compound *c)
 	free(c->attrs);
 	for (i = 0; i < c->nnots; i++) sel_free_compound(&c->nots[i]);
 	free(c->nots);
+	free(c->pos);
 }
 
 static void sel_free(struct sel_compiled *s)
@@ -12301,11 +15078,93 @@ static void sel_recent_free(jsthread *thread)
 	}
 }
 
+/* Let a kept answer go, with the nodes it holds. */
+static void sel_kept_drop(struct sel_kept *k)
+{
+	uint32_t i;
+
+	for (i = 0; i < k->n; i++) dom_node_unref(k->nodes[i]);
+	free(k->nodes);
+	if (k->root != NULL) dom_node_unref(k->root);
+	memset(k, 0, sizeof(*k));
+}
+
+static void sel_deps_add(struct sel_compiled *s, const char *name, size_t len)
+{
+	unsigned char b = (unsigned char) dom_vita_attr_bucket(name, len);
+	unsigned i;
+
+	for (i = 0; i < s->ndeps; i++) {
+		if (s->deps[i] == b) return;
+	}
+	if (s->ndeps >= sizeof(s->deps)) {
+		s->deps_many = true;
+		return;
+	}
+	s->deps[s->ndeps++] = b;
+}
+
+static void sel_deps_compound(struct sel_compiled *s,
+			      const struct sel_compound *c)
+{
+	int i;
+
+	if (c->id != NULL) sel_deps_add(s, "id", 2);
+	if (c->nclasses > 0) sel_deps_add(s, "class", 5);
+	for (i = 0; i < c->nattrs; i++) {
+		if (c->attrs[i].name == NULL) {
+			s->deps_many = true;
+			continue;
+		}
+		sel_deps_add(s, dom_string_data(c->attrs[i].name),
+			     dom_string_byte_length(c->attrs[i].name));
+	}
+	for (i = 0; i < c->nnots; i++) sel_deps_compound(s, &c->nots[i]);
+}
+
+/*
+ * Whether k's answer still holds (VitaSurf). What sel_native answers
+ * reads the tree, the elements' names and the attributes the selector
+ * names, nothing else: so it holds while nodes have not gone in, out or
+ * moved and no attribute of those names has changed since it was found.
+ */
+static bool sel_kept_holds(const struct sel_kept *k, struct sel_compiled *s)
+{
+	unsigned i;
+
+	if (k->tree_gen != vita_tree_gen) return false;
+	if (k->gen == vita_dom_gen) return true;
+	if (!s->deps_done) {
+		int g, j;
+
+		for (g = 0; g < s->ngroups; g++) {
+			for (j = 0; j < s->groups[g].n; j++) {
+				sel_deps_compound(s, &s->groups[g].parts[j]);
+			}
+		}
+		s->deps_done = true;
+	}
+	if (s->deps_many) return false;
+	for (i = 0; i < s->ndeps; i++) {
+		if ((int32_t) (dom_vita_attr_changed_at(s->deps[i]) -
+			       k->gen) > 0) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static void sel_cache_free(jsthread *thread)
 {
 	unsigned b;
 
 	sel_recent_free(thread);
+	/* a selector freed here could be another's address next */
+	memset(thread->sel_miss, 0, sizeof(thread->sel_miss));
+	for (b = 0; b < sizeof(thread->sel_kept) /
+		     sizeof(thread->sel_kept[0]); b++) {
+		sel_kept_drop(&thread->sel_kept[b]);
+	}
 
 	for (b = 0; b < 128; b++) {
 		while (thread->sel_cache[b] != NULL) {
@@ -12347,6 +15206,143 @@ static size_t sel_ident(const char *p, const char *end)
 
 	while (q < end && sel_ident_char(*q)) q++;
 	return (size_t)(q - p);
+}
+
+/*
+ * an + b as the prelude's nthOk reads it: odd, even, an integer, or
+ * [+-]?\d*n([+-]\d+)?, spaces anywhere. false for anything else, such
+ * as "of S", which is left to the prelude.
+ */
+static bool sel_parse_nth(const char *p, const char *end, int *pa, int *pb)
+{
+	char buf[40];
+	size_t n = 0;
+	const char *q;
+	long a = 0, b = 0;
+	bool digits = false;
+
+	for (q = p; q < end; q++) {
+		if (sel_ws(*q)) continue;
+		if (n + 1 >= sizeof(buf)) return false;
+		buf[n++] = (*q >= 'A' && *q <= 'Z') ? (char)(*q + 32) : *q;
+	}
+	buf[n] = '\0';
+	if (strcmp(buf, "odd") == 0) {
+		*pa = 2; *pb = 1;
+		return true;
+	}
+	if (strcmp(buf, "even") == 0) {
+		*pa = 2; *pb = 0;
+		return true;
+	}
+	q = buf;
+	if (strchr(buf, 'n') == NULL) {
+		/* an integer, sign and all */
+		if (*q == '+' || *q == '-') q++;
+		if (*q == '\0') return false;
+		for (; *q; q++) {
+			if (*q < '0' || *q > '9') return false;
+			b = b * 10 + (*q - '0');
+			if (b > 1000000000L) return false;
+		}
+		*pa = 0;
+		*pb = buf[0] == '-' ? -(int)b : (int)b;
+		return true;
+	}
+	{
+		int sign = 1;
+
+		if (*q == '+' || *q == '-') {
+			sign = *q == '-' ? -1 : 1;
+			q++;
+		}
+		while (*q >= '0' && *q <= '9') {
+			a = a * 10 + (*q - '0');
+			if (a > 1000000000L) return false;
+			digits = true;
+			q++;
+		}
+		if (*q != 'n') return false;
+		q++;
+		*pa = sign * (digits ? (int)a : 1);
+	}
+	if (*q == '\0') {
+		*pb = 0;
+		return true;
+	}
+	if (*q != '+' && *q != '-') return false;
+	{
+		int sign = *q == '-' ? -1 : 1;
+
+		q++;
+		if (*q == '\0') return false;
+		for (; *q; q++) {
+			if (*q < '0' || *q > '9') return false;
+			b = b * 10 + (*q - '0');
+			if (b > 1000000000L) return false;
+		}
+		*pb = sign * (int)b;
+	}
+	return true;
+}
+
+/* One structural pseudo-class at *pp (VitaSurf); false if not one. */
+static bool sel_parse_pos(const char **pp, const char *end,
+			  struct sel_compound *c)
+{
+	static const struct {
+		const char *name;
+		enum sel_pos_kind kind;
+		int a, b;	/**< for the fixed ones */
+		bool arg;
+	} names[] = {
+		{ "first-child", SPOS_NTH, 0, 1, false },
+		{ "last-child", SPOS_NTH_LAST, 0, 1, false },
+		{ "only-child", SPOS_ONLY, 0, 0, false },
+		{ "first-of-type", SPOS_NTH_TYPE, 0, 1, false },
+		{ "last-of-type", SPOS_NTH_LAST_TYPE, 0, 1, false },
+		{ "only-of-type", SPOS_ONLY_TYPE, 0, 0, false },
+		{ "root", SPOS_ROOT, 0, 0, false },
+		{ "nth-child", SPOS_NTH, 0, 0, true },
+		{ "nth-last-child", SPOS_NTH_LAST, 0, 0, true },
+		{ "nth-of-type", SPOS_NTH_TYPE, 0, 0, true },
+		{ "nth-last-of-type", SPOS_NTH_LAST_TYPE, 0, 0, true },
+	};
+	const char *p = *pp + 1, *close = NULL;
+	size_t n = sel_ident(p, end), k;
+	struct sel_pos pos, *grown;
+
+	if (n == 0) return false;
+	for (k = 0; k < sizeof(names) / sizeof(names[0]); k++) {
+		if (strlen(names[k].name) == n &&
+		    memcmp(names[k].name, p, n) == 0)
+			break;
+	}
+	if (k == sizeof(names) / sizeof(names[0])) return false;
+	pos.kind = names[k].kind;
+	pos.a = names[k].a;
+	pos.b = names[k].b;
+	p += n;
+	if (names[k].arg) {
+		if (p >= end || *p != '(') return false;
+		close = p + 1;
+		while (close < end && *close != ')') {
+			if (*close == '(') return false;
+			close++;
+		}
+		if (close >= end ||
+		    !sel_parse_nth(p + 1, close, &pos.a, &pos.b))
+			return false;
+		p = close + 1;
+	} else if (p < end && *p == '(') {
+		return false;
+	}
+	grown = realloc(c->pos, (size_t)(c->npos + 1) * sizeof(*grown));
+	if (grown == NULL) return false;
+	c->pos = grown;
+	c->pos[c->npos++] = pos;
+	*pp = p;
+	return true;
 }
 
 /*
@@ -12505,52 +15501,57 @@ static bool sel_parse_compound(const char **pp, const char *end,
 		c->attrs = grown;
 		c->attrs[c->nattrs++] = a;
 	}
-	/*
-	 * :scope (VitaSurf). jQuery from 3.6 asks an element's own find()
-	 * with ":scope " before the selector, and every such query went to
-	 * the prelude's matcher: one of Wikipedia's took 3.6 s there.
-	 */
-	while (end - p >= 6 && strncmp(p, ":scope", 6) == 0 &&
-	       (end - p == 6 || !((p[6] >= 'a' && p[6] <= 'z') ||
-				  (p[6] >= 'A' && p[6] <= 'Z') ||
-				  (p[6] >= '0' && p[6] <= '9') ||
-				  p[6] == '-' || p[6] == '_' || p[6] == '('))) {
-		c->scope = true;
-		p += 6;
-	}
-	/*
-	 * :not() of one compound (VitaSurf). GitHub asks
-	 * '[data-deferred-details-content-url]:not([data-details-no-preload-
-	 * on-hover])' of every element its selector observer sees, over
-	 * 3,000 times a load, and each went through the prelude. A list,
-	 * a combinator or anything else inside is left to it.
-	 */
-	while (end - p > 5 && strncmp(p, ":not(", 5) == 0) {
-		const char *in = p + 5, *close = in, *q;
-		struct sel_compound inner, *grown;
+	while (p < end && *p == ':') {
+		/*
+		 * :scope (VitaSurf). jQuery from 3.6 asks an element's own
+		 * find() with ":scope " before the selector, and every such
+		 * query went to the prelude's matcher: one of Wikipedia's
+		 * took 3.6 s there.
+		 */
+		if (end - p >= 6 && strncmp(p, ":scope", 6) == 0 &&
+		    (end - p == 6 || !(sel_ident_char(p[6]) || p[6] == '('))) {
+			c->scope = true;
+			p += 6;
+			continue;
+		}
+		/*
+		 * :not() of one compound (VitaSurf). GitHub asks
+		 * '[data-deferred-details-content-url]:not([data-details-no-
+		 * preload-on-hover])' of every element its selector observer
+		 * sees, over 3,000 times a load, and each went through the
+		 * prelude. A list, a combinator or anything else inside is
+		 * left to it.
+		 */
+		if (end - p > 5 && strncmp(p, ":not(", 5) == 0) {
+			const char *in = p + 5, *close = in, *q;
+			struct sel_compound inner, *grown;
 
-		while (close < end && *close != ')') {
-			if (*close == '(' || *close == ',') return false;
-			close++;
+			while (close < end && *close != ')') {
+				if (*close == '(' || *close == ',') return false;
+				close++;
+			}
+			if (close >= end) return false;
+			while (in < close && sel_ws(*in)) in++;
+			q = close;
+			while (q > in && sel_ws(q[-1])) q--;
+			memset(&inner, 0, sizeof(inner));
+			if (in == q || !sel_parse_compound(&in, q, &inner) ||
+			    in != q) {
+				sel_free_compound(&inner);
+				return false;
+			}
+			grown = realloc(c->nots, (size_t)(c->nnots + 1) *
+					sizeof(*grown));
+			if (grown == NULL) {
+				sel_free_compound(&inner);
+				return false;
+			}
+			c->nots = grown;
+			c->nots[c->nnots++] = inner;
+			p = close + 1;
+			continue;
 		}
-		if (close >= end) return false;
-		while (in < close && sel_ws(*in)) in++;
-		q = close;
-		while (q > in && sel_ws(q[-1])) q--;
-		memset(&inner, 0, sizeof(inner));
-		if (in == q || !sel_parse_compound(&in, q, &inner) || in != q) {
-			sel_free_compound(&inner);
-			return false;
-		}
-		grown = realloc(c->nots, (size_t)(c->nnots + 1) *
-				sizeof(*grown));
-		if (grown == NULL) {
-			sel_free_compound(&inner);
-			return false;
-		}
-		c->nots = grown;
-		c->nots[c->nnots++] = inner;
-		p = close + 1;
+		if (!sel_parse_pos(&p, end, c)) return false;
 	}
 	/* a compound ends at white space, a combinator, a comma or the end */
 	if (p < end && !sel_ws(*p) && *p != '>' && *p != '+' && *p != '~' &&
@@ -12697,6 +15698,140 @@ static bool sel_is_element(struct dom_node *n)
 		type == DOM_ELEMENT_NODE;
 }
 
+static struct dom_node *sel_prev_element(struct dom_node *n);
+
+static struct dom_node *sel_next_element(struct dom_node *n)
+{
+	struct dom_node *p = NULL;
+
+	if (dom_node_get_next_sibling(n, &p) != DOM_NO_ERR) return NULL;
+	while (p != NULL && !sel_is_element(p)) {
+		struct dom_node *q = NULL;
+
+		dom_node_get_next_sibling(p, &q);
+		dom_node_unref(p);
+		p = q;
+	}
+	return p;
+}
+
+/* Whether two elements have one name, as the prelude's sameType has it:
+   their tagName */
+static bool sel_same_type(struct dom_node *a, struct dom_node *b)
+{
+	dom_string *x = NULL, *y = NULL;
+	bool same;
+
+	dom_node_get_node_name(a, &x);
+	dom_node_get_node_name(b, &y);
+	same = x != NULL && y != NULL && dom_string_isequal(x, y);
+	if (x != NULL) dom_string_unref(x);
+	if (y != NULL) dom_string_unref(y);
+	return same;
+}
+
+/*
+ * n's place among its element siblings, from the start or the end, of
+ * its own name or of any (VitaSurf). A query walks the document in
+ * order, so the place last found, while the tree keeps its shape, is
+ * usually the sibling before: counting stops there.
+ */
+static int sel_place(struct dom_node *n, bool from_end, bool of_type)
+{
+	static struct {
+		struct dom_node *node;
+		uint32_t gen;
+		int place;
+	} last[4];
+	int slot = (from_end ? 1 : 0) + (of_type ? 2 : 0);
+	int count = 1;
+	struct dom_node *m, *next;
+
+	for (m = from_end ? sel_next_element(n) : sel_prev_element(n);
+	     m != NULL; m = next) {
+		bool same = !of_type || sel_same_type(m, n);
+
+		if (m == last[slot].node && last[slot].gen == vita_tree_gen &&
+		    same) {
+			count += last[slot].place;
+			dom_node_unref(m);
+			break;
+		}
+		if (same) count++;
+		next = from_end ? sel_next_element(m) : sel_prev_element(m);
+		dom_node_unref(m);
+	}
+	last[slot].node = n;
+	last[slot].gen = vita_tree_gen;
+	last[slot].place = count;
+	return count;
+}
+
+/* the prelude's nthOk */
+static bool sel_nth_ok(int a, int b, int i)
+{
+	if (a == 0) return i == b;
+	if ((i - b) % a != 0) return false;
+	return (i - b) / a >= 0;
+}
+
+static bool sel_match_pos(struct dom_node *n, const struct sel_pos *p)
+{
+	struct dom_node *m;
+
+	switch (p->kind) {
+	case SPOS_ROOT: {
+		struct dom_document *doc = NULL;
+		struct dom_element *root = NULL;
+		bool hit;
+
+		if (dom_node_get_owner_document(n, &doc) != DOM_NO_ERR ||
+		    doc == NULL)
+			return false;
+		dom_document_get_document_element(doc, &root);
+		hit = (struct dom_node *) root == n;
+		if (root != NULL) dom_node_unref(root);
+		dom_node_unref(doc);
+		return hit;
+	}
+	case SPOS_ONLY:
+		m = sel_prev_element(n);
+		if (m != NULL) {
+			dom_node_unref(m);
+			return false;
+		}
+		m = sel_next_element(n);
+		if (m != NULL) {
+			dom_node_unref(m);
+			return false;
+		}
+		return true;
+	case SPOS_ONLY_TYPE:
+		return sel_place(n, false, true) == 1 &&
+			sel_place(n, true, true) == 1;
+	case SPOS_NTH:
+		if (p->a == 0 && p->b == 1) {
+			/* :first-child: no element before it */
+			m = sel_prev_element(n);
+			if (m != NULL) dom_node_unref(m);
+			return m == NULL;
+		}
+		return sel_nth_ok(p->a, p->b, sel_place(n, false, false));
+	case SPOS_NTH_LAST:
+		if (p->a == 0 && p->b == 1) {
+			m = sel_next_element(n);
+			if (m != NULL) dom_node_unref(m);
+			return m == NULL;
+		}
+		return sel_nth_ok(p->a, p->b, sel_place(n, true, false));
+	case SPOS_NTH_TYPE:
+		return sel_nth_ok(p->a, p->b, sel_place(n, false, true));
+	case SPOS_NTH_LAST_TYPE:
+		return sel_nth_ok(p->a, p->b, sel_place(n, true, true));
+	}
+	return false;
+}
+
 /* The prelude's matchSimple, for the parts this side handles. */
 /* Whether every class of a compound has its interned name. */
 static bool sel_classes_interned(const struct sel_compound *c)
@@ -12831,6 +15966,9 @@ static bool sel_match_compound(struct dom_node *n, const struct sel_compound *c)
 		dom_string_unref(v);
 		if (!hit) return false;
 	}
+	for (i = 0; i < c->npos; i++) {
+		if (!sel_match_pos(n, &c->pos[i])) return false;
+	}
 	for (i = 0; i < c->nnots; i++) {
 		if (sel_match_compound(n, &c->nots[i])) return false;
 	}
@@ -12959,7 +16097,7 @@ static const struct sel_compound *sel_bare_tag(const struct sel_compiled *s)
 	if (s->ngroups != 1 || s->groups[0].n != 1) return NULL;
 	c = &s->groups[0].parts[0];
 	if (c->tag == NULL || c->id != NULL || c->nclasses != 0 ||
-	    c->nattrs != 0 || c->nnots != 0) {
+	    c->nattrs != 0 || c->nnots != 0 || c->npos != 0 || c->scope) {
 		return NULL;
 	}
 	return c;
@@ -12979,6 +16117,11 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 	struct dom_node *root, *n = NULL;
 	struct sel_compiled *s = NULL;
 	const struct sel_compound *bare;
+	struct sel_miss *miss;
+	struct sel_kept *kept;
+	struct dom_node **keep = NULL;
+	uint32_t keep_n = 0, keep_cap = 0, gen0, tree_gen0;
+	bool keep_ok = true;
 	bool failed = false;
 	JSValue out = JS_NULL;
 	uint32_t out_n = 0, visits0;
@@ -13064,6 +16207,51 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 	if (bare != NULL && tags_absent(thread, root, bare->tag_hash)) {
 		return out;
 	}
+	/*
+	 * A query of this root that found nothing, asked again with the
+	 * document as it was (VitaSurf). What is answered here reads only
+	 * the tree, names and attributes, never :hover or a form's state,
+	 * so nothing else can change the answer. cnn.com asked the whole
+	 * document for one class nothing had 132 times, 667,260 elements
+	 * walked, among 4.7 s of queries.
+	 */
+	miss = &thread->sel_miss[(((uintptr_t) root >> 4) ^
+				   ((uintptr_t) s >> 4)) &
+				  (sizeof(thread->sel_miss) /
+				   sizeof(thread->sel_miss[0]) - 1)];
+	if (miss->root == root && miss->s == s &&
+	    miss->gen == vita_dom_gen) {
+		vitasurf_js_sel_tag_absent++;
+		return out;
+	}
+	/*
+	 * The last answer to this query of this root, while the tree has
+	 * its shape and no attribute the selector reads has changed since
+	 * (VitaSurf). cnn.com set 9333 attributes while it loaded and asked
+	 * the document 230 times for [data-uri*="/container/"], 502,704
+	 * elements walked: every write of any name had let the answer go.
+	 */
+	kept = &thread->sel_kept[(((uintptr_t) root >> 4) ^
+				  ((uintptr_t) s >> 4) ^ (unsigned) magic) &
+				 (sizeof(thread->sel_kept) /
+				  sizeof(thread->sel_kept[0]) - 1)];
+	if (kept->root == root && kept->s == s && kept->magic == magic &&
+	    sel_kept_holds(kept, s)) {
+		uint32_t i;
+
+		sel_kept_hits++;
+		if (magic == 1) {
+			return kept->n > 0 ? wrap_node(ctx, kept->nodes[0]) :
+				JS_NULL;
+		}
+		for (i = 0; i < kept->n; i++) {
+			JS_SetPropertyUint32(ctx, out, i,
+					     wrap_node(ctx, kept->nodes[i]));
+		}
+		return out;
+	}
+	gen0 = vita_dom_gen;
+	tree_gen0 = vita_tree_gen;
 	visits0 = vitasurf_js_sel_tag_visits;
 	/*
 	 * Tree order, root itself not a candidate, on borrowed nodes:
@@ -13095,6 +16283,22 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 			if (tag == NULL && !sel_matches(n, s)) {
 				continue;
 			}
+			if (keep_ok) {
+				if (keep_n == keep_cap) {
+					uint32_t cap = keep_cap ? keep_cap * 2 : 16;
+					struct dom_node **k2 = cap <= 4096 ?
+						realloc(keep, cap * sizeof(*k2)) :
+						NULL;
+
+					if (k2 == NULL) {
+						keep_ok = false;
+					} else {
+						keep = k2;
+						keep_cap = cap;
+					}
+				}
+				if (keep_ok) keep[keep_n++] = n;
+			}
 			if (magic == 1) {
 				out = wrap_node(ctx, n);
 				break;
@@ -13110,6 +16314,27 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 		    JS_IsNull(out) == (magic != 2)) {
 			tags_missed(thread, root);
 		}
+		if (out_n == 0 && JS_IsNull(out) == (magic != 2)) {
+			miss->root = root;
+			miss->s = s;
+			miss->gen = vita_dom_gen;
+		}
+		if (keep_ok) {
+			uint32_t i;
+
+			sel_kept_drop(kept);
+			kept->root = dom_node_ref(root);
+			kept->s = s;
+			kept->magic = magic;
+			kept->gen = gen0;
+			kept->tree_gen = tree_gen0;
+			for (i = 0; i < keep_n; i++) dom_node_ref(keep[i]);
+			kept->nodes = keep;
+			kept->n = keep_n;
+			sel_kept_nodes += keep_n;
+			keep = NULL;
+		}
+		free(keep);
 	}
 	if (s->text != NULL) {
 		walk_cost_note(magic == 2 ? "querySelectorAll" :
@@ -13121,8 +16346,9 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 }
 
 /*
- * __vitaUtf8Decode(u8): the text of a Uint8Array that is strictly valid
- * UTF-8, with a leading byte order mark dropped, or undefined for
+ * __vitaUtf8Decode(u8, dropBom): the text of a Uint8Array that is strictly
+ * valid UTF-8, with a leading byte order mark dropped unless dropBom is
+ * false, or undefined for
  * anything else, which the prelude's own decoder then handles with its
  * replacement-character rules (VitaSurf). The prelude decoded every
  * fetched body a byte at a time in script: 5 % of GitHub's profile.
@@ -13141,7 +16367,11 @@ static JSValue win_vita_utf8_decode(JSContext *ctx, JSValueConst this_val,
 		JS_FreeValue(ctx, JS_GetException(ctx));
 		return JS_UNDEFINED;
 	}
-	if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF) i = 3;
+	/* a second argument of false keeps a byte order mark: in a stream
+	   only its first chunk may begin with one */
+	if (n >= 3 && p[0] == 0xEF && p[1] == 0xBB && p[2] == 0xBF &&
+	    (argc < 2 || JS_ToBool(ctx, argv[1])))
+		i = 3;
 	start = i;
 	while (i < n) {
 		uint8_t c = p[i];
@@ -13173,6 +16403,43 @@ static JSValue win_vita_utf8_decode(JSContext *ctx, JSValueConst this_val,
 		i += need + 1;
 	}
 	return JS_NewStringLen(ctx, (const char *)p + start, n - start);
+}
+
+/*
+ * __vitaUtf8Encode(str): TextEncoder's encode, the string's UTF-8 in a
+ * Uint8Array (VitaSurf). QuickJS writes a lone surrogate as its own three
+ * bytes, ED A0..BF xx, where the Encoding standard writes the
+ * replacement character, EF BF BD, also three; a pair it has already
+ * joined into one code point. The prelude had made the bytes with
+ * encodeURIComponent and copied them a byte at a time in script: half
+ * of the Washington Post's script profile, its request bodies.
+ */
+static JSValue win_vita_utf8_encode(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	size_t len = 0, n = 0, i;
+	const char *str;
+	JSValue out;
+	uint8_t *p;
+
+	(void)this_val;
+	if (argc < 1) return JS_NewUint8ArrayCopy(ctx, NULL, 0);
+	str = JS_ToCStringLen2(ctx, &len, argv[0], false);
+	if (str == NULL) return JS_EXCEPTION;
+	out = JS_NewUint8ArrayCopy(ctx, (const uint8_t *)str, len);
+	JS_FreeCString(ctx, str);
+	if (JS_IsException(out)) return out;
+	p = JS_GetUint8Array(ctx, &n, out);
+	for (i = 0; p != NULL && i + 2 < n; i++) {
+		if (p[i] == 0xED && p[i + 1] >= 0xA0 && p[i + 1] <= 0xBF) {
+			p[i] = 0xEF;
+			p[i + 1] = 0xBF;
+			p[i + 2] = 0xBD;
+			i += 2;
+		}
+	}
+	return out;
 }
 
 /*
@@ -13803,6 +17070,109 @@ static void sm_number(char *buf, size_t len, css_fixed v)
 	}
 }
 
+/* Milliseconds as a browser reports a time: seconds, as short as they go */
+static void sm_secs(char *buf, size_t len, int ms)
+{
+	unsigned a = ms < 0 ? (unsigned) -ms : (unsigned) ms;
+	char f[4];
+	int n = 3;
+
+	if (a % 1000 == 0) {
+		snprintf(buf, len, "%s%u", ms < 0 ? "-" : "", a / 1000);
+		return;
+	}
+	snprintf(f, sizeof(f), "%03u", a % 1000);
+	while (n > 1 && f[n - 1] == '0')
+		f[--n] = '\0';
+	snprintf(buf, len, "%s%u.%s", ms < 0 ? "-" : "", a / 1000, f);
+}
+
+/*
+ * A timing function as libcss's parser keeps it ("b,x1,y1,x2,y2" in
+ * thousandths, "s,steps,start") written as Chrome reads it back: a named
+ * curve by its name, step-start and step-end as steps() (VitaSurf).
+ */
+static void sm_timing(char *item, size_t size)
+{
+	static const struct {
+		const char *name;
+		int x1, y1, x2, y2;
+	} named[] = {
+		{ "ease", 250, 100, 250, 1000 },
+		{ "linear", 0, 0, 1000, 1000 },
+		{ "ease-in", 420, 0, 1000, 1000 },
+		{ "ease-out", 0, 0, 580, 1000 },
+		{ "ease-in-out", 420, 0, 580, 1000 },
+	};
+	int v[4];
+	size_t i;
+
+	if (sscanf(item, "b,%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]) == 4) {
+		char a[4][32];
+
+		for (i = 0; i < sizeof(named) / sizeof(named[0]); i++) {
+			if (named[i].x1 == v[0] && named[i].y1 == v[1] &&
+					named[i].x2 == v[2] &&
+					named[i].y2 == v[3]) {
+				snprintf(item, size, "%s", named[i].name);
+				return;
+			}
+		}
+		for (i = 0; i < 4; i++)
+			sm_secs(a[i], sizeof(a[i]), v[i]);
+		snprintf(item, size, "cubic-bezier(%s, %s, %s, %s)",
+				a[0], a[1], a[2], a[3]);
+	} else if (sscanf(item, "s,%d,%d", &v[0], &v[1]) == 2) {
+		snprintf(item, size, v[1] ? "steps(%d, start)" : "steps(%d)",
+				v[0]);
+	}
+}
+
+/*
+ * A transition list's text as getComputedStyle gives it (VitaSurf):
+ * the times in milliseconds as seconds, every item joined by ", ", or
+ * the value of its initial default.
+ */
+static void sm_motion_list(char *buf, size_t len, lwc_string *text,
+		char sep, bool times, const char *dflt)
+{
+	const char *p, *end;
+	size_t o = 0;
+
+	if (text == NULL) {
+		snprintf(buf, len, "%s", dflt);
+		return;
+	}
+	p = lwc_string_data(text);
+	end = p + lwc_string_length(text);
+	buf[0] = '\0';
+	while (p < end && o + 1 < len) {
+		const char *e = memchr(p, sep, (size_t) (end - p));
+		char item[64];
+		size_t n;
+
+		if (e == NULL)
+			e = end;
+		n = (size_t) (e - p) < sizeof(item) - 1 ?
+				(size_t) (e - p) : sizeof(item) - 1;
+		memcpy(item, p, n);
+		item[n] = '\0';
+		if (times) {
+			char t[32];
+
+			sm_secs(t, sizeof(t) - 1, atoi(item));
+			snprintf(item, sizeof(item), "%ss", t);
+		} else if (sep == ';') {
+			sm_timing(item, sizeof(item));
+		}
+		o += (size_t) snprintf(buf + o, len - o, "%s%s",
+				o > 0 ? ", " : "", item);
+		if (o >= len)
+			o = len - 1;
+		p = e + 1;
+	}
+}
+
 /** A length as a browser reports it: px, or a percentage kept as one. */
 static void sm_length(char *buf, size_t len, const css_computed_style *s,
 		const css_unit_ctx *uctx, css_fixed v, css_unit unit)
@@ -13883,9 +17253,26 @@ static void sm_colour(char *buf, size_t len, css_color c)
 	snprintf(buf, len, "rgba(%u, %u, %u, %s)", r, g, b, fs);
 }
 
+/*
+ * One property wanted of __vitaStyleMore (VitaSurf): getComputedStyle
+ * reads a property at a time, and each read had every property written
+ * out as a string into an object of its own, 70 us a call natively,
+ * where Amazon's script spent a fifth of its time. With a name wanted,
+ * only its value is made, the last written winning as in the object.
+ */
+static const char *sm_want;
+static JSValue sm_got;
+
 static void sm_set(JSContext *ctx, JSValue obj, const char *name,
 		const char *value)
 {
+	if (sm_want != NULL) {
+		if (strcmp(name, sm_want) == 0) {
+			JS_FreeValue(ctx, sm_got);
+			sm_got = JS_NewString(ctx, value);
+		}
+		return;
+	}
 	JS_SetPropertyStr(ctx, obj, name, JS_NewString(ctx, value));
 }
 
@@ -13935,13 +17322,25 @@ static const char *const sm_flex_wrap[] = { NULL, "nowrap", "wrap",
 	"wrap-reverse" };
 static const char *const sm_justify_content[] = { NULL, "flex-start",
 	"flex-end", "center", "space-between", "space-around",
-	"space-evenly" };
+	"space-evenly", "normal", "start", "end", "stretch" };
 static const char *const sm_align_items[] = { NULL, "stretch",
 	"flex-start", "flex-end", "center", "baseline", "auto",
 	"anchor-center" };
+static const char *const sm_background_box[] = { NULL, "padding-box",
+	"border-box", "content-box" };
+static const char *const sm_background_clip[] = { NULL, "border-box",
+	"padding-box", "content-box", "text" };
+static const char *const sm_blend_mode[] = { NULL, "normal", "multiply",
+	"screen", "overlay", "darken", "lighten", "color-dodge",
+	"color-burn", "hard-light", "soft-light", "difference", "exclusion",
+	"hue", "saturation", "color", "luminosity", "plus-lighter" };
+static const char *const sm_variant_numeric[] = { NULL, "normal",
+	"tabular-nums" };
+static const char *const sm_grid_auto_flow[] = { NULL, "row", "column",
+	"row dense", "column dense" };
 static const char *const sm_align_content[] = { NULL, "stretch",
 	"flex-start", "flex-end", "center", "space-between",
-	"space-around", "space-evenly" };
+	"space-around", "space-evenly", "normal", "start", "end" };
 static const char *const sm_text_transform[] = { NULL, "capitalize",
 	"uppercase", "lowercase", "none" };
 static const char *const sm_vertical_align[] = { NULL, "baseline", "sub",
@@ -14019,8 +17418,8 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
  *
  * What was selected is kept, the element's and each ancestor's, until
  * anything selection reads changes: the tree or an attribute
- * (vita_dom_gen, which the start of every script bumps too, so a
- * layout or a :hover between scripts is seen), the sheets, or the box
+ * (vita_dom_gen), a script entry (vita_entry_gen, so a layout or a
+ * :hover between scripts is seen), the sheets, or the box
  * tree. Home Assistant's cards read theme colours from elements their
  * script has just made, getComputedStyle and then one getPropertyValue
  * per colour, and every read selected the whole chain again from the
@@ -14131,6 +17530,7 @@ static bool style_memo_check(jsthread *thread)
 			done++;
 	}
 	if (thread->style_memo_dom_gen != vita_dom_gen ||
+	    thread->style_memo_entry_gen != vita_entry_gen ||
 	    thread->style_memo_css_gen != htmlc->css_generation ||
 	    thread->style_memo_sheets != htmlc->stylesheet_count ||
 	    thread->style_memo_done != done ||
@@ -14139,6 +17539,7 @@ static bool style_memo_check(jsthread *thread)
 	    thread->style_memo_n + STYLE_MEMO_CHAIN > STYLE_MEMO_MAX) {
 		style_memo_free(thread);
 		thread->style_memo_dom_gen = vita_dom_gen;
+		thread->style_memo_entry_gen = vita_entry_gen;
 		thread->style_memo_css_gen = htmlc->css_generation;
 		thread->style_memo_sheets = htmlc->stylesheet_count;
 		thread->style_memo_done = done;
@@ -14399,6 +17800,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	uint8_t t;
 	const css_select_results *owned = NULL;
 	css_unit_ctx local_uctx;
+	const char *want = NULL;
 
 	(void)this_val;
 	if (argc < 1 || thread == NULL || thread->htmlc == NULL)
@@ -14450,6 +17852,16 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			const css_select_results *r = box != NULL ?
 					box->styles : owned;
 
+			/* a ::before or ::after with no content is left out
+			 * of what boxes are built from, and selected here
+			 * with the rest (VitaSurf) */
+			if (r != NULL && r == (box != NULL ? box->styles :
+					NULL) && r->styles[which] == NULL &&
+					(which == CSS_PSEUDO_ELEMENT_BEFORE ||
+					 which == CSS_PSEUDO_ELEMENT_AFTER)) {
+				owned = select_without_box(thread, node);
+				r = owned;
+			}
 			if (r == NULL || r->styles[which] == NULL) {
 				return JS_NULL;
 			}
@@ -14458,7 +17870,16 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	}
 	uctx = owned != NULL ? fresh_uctx(thread, node, &local_uctx) :
 			&thread->htmlc->unit_len_ctx;
-	obj = JS_NewObject(ctx);
+	if (argc > 2 && JS_IsString(argv[2])) {
+		want = JS_ToCString(ctx, argv[2]);
+	}
+	if (want != NULL) {
+		sm_want = want;
+		sm_got = JS_UNDEFINED;
+		obj = JS_UNDEFINED;
+	} else {
+		obj = JS_NewObject(ctx);
+	}
 
 	/* the font, which em and line-height resolve against */
 	css_computed_font_size(s, &v, &u);
@@ -14548,6 +17969,68 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	} else {
 		sm_set(ctx, obj, "zIndex", "auto");
 	}
+	/* animations and transitions (VitaSurf): the first animation of a
+	 * list is the one kept */
+	{
+		lwc_string *an = NULL, *tt = NULL;
+		css_fixed t = 0;
+		char ts[32];
+
+		if (css_computed_animation_name(s, &an) ==
+				CSS_ANIMATION_NAME_SET && an != NULL)
+			sm_set(ctx, obj, "animationName", lwc_string_data(an));
+		else
+			sm_set(ctx, obj, "animationName", "none");
+		if (css_computed_animation_duration(s, &t) !=
+				CSS_ANIMATION_DURATION_SET)
+			t = 0;
+		sm_secs(ts, sizeof(ts) - 1, FIXTOINT(t + (1 << 9)));
+		snprintf(buf, sizeof(buf), "%ss", ts);
+		sm_set(ctx, obj, "animationDuration", buf);
+		if (css_computed_animation_delay(s, &t) !=
+				CSS_ANIMATION_DELAY_SET)
+			t = 0;
+		sm_secs(ts, sizeof(ts) - 1, t < 0 ? -FIXTOINT(-t + (1 << 9)) :
+				FIXTOINT(t + (1 << 9)));
+		snprintf(buf, sizeof(buf), "%ss", ts);
+		sm_set(ctx, obj, "animationDelay", buf);
+		t = INTTOFIX(1);
+		if (css_computed_animation_iteration_count(s, &t) ==
+				CSS_ANIMATION_ITERATION_COUNT_INFINITE) {
+			sm_set(ctx, obj, "animationIterationCount",
+					"infinite");
+		} else {
+			sm_number(buf, sizeof(buf), t);
+			sm_set(ctx, obj, "animationIterationCount", buf);
+		}
+		tt = NULL;
+		if (css_computed_transition_property(s, &tt) ==
+				CSS_TRANSITION_PROPERTY_NONE)
+			sm_set(ctx, obj, "transitionProperty", "none");
+		else {
+			sm_motion_list(buf, sizeof(buf), tt, ',', false,
+					"all");
+			sm_set(ctx, obj, "transitionProperty", buf);
+		}
+		tt = NULL;
+		if (css_computed_transition_duration(s, &tt) !=
+				CSS_TRANSITION_DURATION_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ',', true, "0s");
+		sm_set(ctx, obj, "transitionDuration", buf);
+		tt = NULL;
+		if (css_computed_transition_delay(s, &tt) !=
+				CSS_TRANSITION_DELAY_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ',', true, "0s");
+		sm_set(ctx, obj, "transitionDelay", buf);
+		tt = NULL;
+		if (css_computed_transition_timing_function(s, &tt) !=
+				CSS_TRANSITION_TIMING_FUNCTION_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ';', false, "ease");
+		sm_set(ctx, obj, "transitionTimingFunction", buf);
+	}
 	v = INTTOFIX(1);
 	if (css_computed_opacity(s, &v) == CSS_OPACITY_SET) {
 		sm_number(buf, sizeof(buf), v);
@@ -14603,6 +18086,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	SM_ENUM("alignItems", sm_align_items, css_computed_align_items(s));
 	SM_ENUM("alignSelf", sm_align_items, css_computed_align_self(s));
 	SM_ENUM("justifySelf", sm_align_items, css_computed_justify_self(s));
+	SM_ENUM("gridAutoFlow", sm_grid_auto_flow,
+			css_computed_grid_auto_flow(s));
 	SM_ENUM("alignContent", sm_align_content,
 			css_computed_align_content(s));
 	v = 0;
@@ -14649,8 +18134,24 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			"normal");
 	sm_len_prop(ctx, obj, "wordSpacing", s, uctx,
 			css_computed_word_spacing, CSS_WORD_SPACING_SET, "0px");
-	sm_len_prop(ctx, obj, "textIndent", s, uctx, css_computed_text_indent,
-			CSS_TEXT_INDENT_SET, "0px");
+	{
+		/* the length, then its hanging and each-line */
+		uint8_t mode = css_computed_text_indent_mode(s);
+		size_t n;
+
+		if (css_computed_text_indent(s, &v, &u) ==
+				CSS_TEXT_INDENT_SET)
+			sm_length(buf, sizeof(buf), s, uctx, v, u);
+		else
+			snprintf(buf, sizeof(buf), "0px");
+		n = strlen(buf);
+		snprintf(buf + n, sizeof(buf) - n, "%s%s",
+				(mode & CSS_TEXT_INDENT_HANGING) ?
+				" hanging" : "",
+				(mode & CSS_TEXT_INDENT_EACH_LINE) ?
+				" each-line" : "");
+		sm_set(ctx, obj, "textIndent", buf);
+	}
 	t = css_computed_vertical_align(s, &v, &u);
 	if (t == CSS_VERTICAL_ALIGN_SET) {
 		sm_length(buf, sizeof(buf), s, uctx, v, u);
@@ -14686,6 +18187,153 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			css_computed_list_style_type(s));
 
 	/* the box's paint */
+	{
+		/* one word when the axes say it in one, as Chrome writes
+		 * it: repeat-x, repeat-y, or both the same */
+		static const char *const axis[] = { "repeat", "no-repeat",
+			"space", "round" };
+		uint8_t rx = 0, ry = 0;
+
+		css_computed_background_repeat_axes(s, &rx, &ry);
+		if (rx > 3 || ry > 3)
+			rx = ry = 0;
+		if (rx == ry)
+			snprintf(buf, sizeof(buf), "%s", axis[rx]);
+		else if (rx == 0 && ry == 1)
+			snprintf(buf, sizeof(buf), "repeat-x");
+		else if (rx == 1 && ry == 0)
+			snprintf(buf, sizeof(buf), "repeat-y");
+		else
+			snprintf(buf, sizeof(buf), "%s %s", axis[rx],
+					axis[ry]);
+		sm_set(ctx, obj, "backgroundRepeat", buf);
+	}
+	SM_ENUM("backgroundOrigin", sm_background_box,
+			css_computed_background_origin(s));
+	SM_ENUM("backgroundClip", sm_background_clip,
+			css_computed_background_clip(s));
+	SM_ENUM("backgroundBlendMode", sm_blend_mode,
+			css_computed_background_blend_mode(s));
+	SM_ENUM("fontVariantNumeric", sm_variant_numeric,
+			css_computed_font_variant_numeric(s));
+	c = 0;
+	css_computed_caret_color(s, &c);
+	sm_colour(buf, sizeof(buf), c);
+	sm_set(ctx, obj, "caretColor", buf);
+	{
+		/* the last of what the census found dropped */
+		static const char *const metric[] = { "ex-height",
+			"cap-height", "ch-width", "ic-width", "ic-height" };
+		static const char *const mark[] = { "dot", "circle",
+			"double-circle", "triangle", "sesame" };
+		static const char *const position[] = { "over", "over",
+			"over left", "under", "under left" };
+		static const char *const rendering[] = { "auto", "auto",
+			"smooth", "high-quality", "pixelated",
+			"crisp-edges" };
+		lwc_string *str = NULL;
+		uint8_t features = 0, m = 0;
+		bool flag = false;
+		css_fixed n = 0, n2 = 0;
+		css_unit un = CSS_UNIT_PX;
+		uint8_t k;
+
+		if (css_computed_font_feature_settings(s, &features, &str) ==
+				CSS_FONT_FEATURE_SETTINGS_SET && str != NULL)
+			snprintf(buf, sizeof(buf), "%.*s",
+					(int) lwc_string_length(str),
+					lwc_string_data(str));
+		else
+			snprintf(buf, sizeof(buf), "normal");
+		sm_set(ctx, obj, "fontFeatureSettings", buf);
+
+		if (css_computed_font_size_adjust(s, &n, &m, &flag) ==
+				CSS_FONT_SIZE_ADJUST_SET && m < 5) {
+			char num[32];
+
+			if (flag)
+				snprintf(num, sizeof(num), "from-font");
+			else
+				sm_number(num, sizeof(num), n);
+			snprintf(buf, sizeof(buf), "%s%s%s",
+					m ? metric[m] : "", m ? " " : "", num);
+		} else {
+			snprintf(buf, sizeof(buf), "none");
+		}
+		sm_set(ctx, obj, "fontSizeAdjust", buf);
+
+		str = NULL;
+		k = css_computed_text_emphasis_style(s, &str, &flag, &m);
+		if (k == CSS_TEXT_EMPHASIS_STYLE_STRING && str != NULL)
+			snprintf(buf, sizeof(buf), "\"%.*s\"",
+					(int) lwc_string_length(str),
+					lwc_string_data(str));
+		else if (k == CSS_TEXT_EMPHASIS_STYLE_MARK && m < 5)
+			snprintf(buf, sizeof(buf), "%s %s",
+					flag ? "open" : "filled", mark[m]);
+		else
+			snprintf(buf, sizeof(buf), "none");
+		sm_set(ctx, obj, "textEmphasisStyle", buf);
+		c = 0;
+		css_computed_text_emphasis_color(s, &c);
+		sm_colour(buf, sizeof(buf), c);
+		sm_set(ctx, obj, "textEmphasisColor", buf);
+		k = css_computed_text_emphasis_position(s);
+		sm_set(ctx, obj, "textEmphasisPosition",
+				position[k < 5 ? k : 0]);
+
+		k = css_computed_image_rendering(s);
+		sm_set(ctx, obj, "imageRendering", rendering[k < 6 ? k : 0]);
+
+		str = NULL;
+		if (css_computed_shape_outside(s, &str) ==
+				CSS_SHAPE_OUTSIDE_SET && str != NULL) {
+			const char *d = lwc_string_data(str);
+			size_t l = lwc_string_length(str), bar = 0;
+
+			while (bar < l && d[bar] != '|')
+				bar++;
+			if (strncmp(d, "image|", 6) == 0)
+				snprintf(buf, sizeof(buf), "none");
+			else if (bar == 0)
+				snprintf(buf, sizeof(buf), "%.*s",
+						(int) (l - 1), d + 1);
+			else if (bar + 1 >= l)
+				snprintf(buf, sizeof(buf), "%.*s",
+						(int) bar, d);
+			else
+				snprintf(buf, sizeof(buf), "%.*s %.*s",
+						(int) bar, d,
+						(int) (l - bar - 1),
+						d + bar + 1);
+		} else {
+			snprintf(buf, sizeof(buf), "none");
+		}
+		sm_set(ctx, obj, "shapeOutside", buf);
+		n = 0;
+		un = CSS_UNIT_PX;
+		css_computed_shape_margin(s, &n, &un);
+		sm_length(buf, sizeof(buf), s, uctx, n, un);
+		sm_set(ctx, obj, "shapeMargin", buf);
+
+		if (css_computed_initial_letter(s, &n, &n2) ==
+				CSS_INITIAL_LETTER_SET) {
+			char num[32];
+
+			sm_number(num, sizeof(num), n);
+			if (FIXTOINT(n2) == (FIXTOINT(n) < 1 ? 1 :
+					FIXTOINT(n)))
+				snprintf(buf, sizeof(buf), "%s", num);
+			else if (FIXTOINT(n2) == 1)
+				snprintf(buf, sizeof(buf), "%s raise", num);
+			else
+				snprintf(buf, sizeof(buf), "%s %d", num,
+						(int) FIXTOINT(n2));
+		} else {
+			snprintf(buf, sizeof(buf), "normal");
+		}
+		sm_set(ctx, obj, "initialLetter", buf);
+	}
 	c = 0;
 	if (css_computed_background_color(s, &c) ==
 			CSS_BACKGROUND_COLOR_COLOR) {
@@ -14817,6 +18465,17 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		sm_length(vb, sizeof(vb), s, uctx, vv, vu);
 		snprintf(buf, sizeof(buf), "%s %s", hb, vb);
 		sm_set(ctx, obj, "backgroundPosition", buf);
+		sm_set(ctx, obj, "backgroundPositionX", hb);
+		sm_set(ctx, obj, "backgroundPositionY", vb);
+
+		/* tab-size: a number of spaces or a length (VitaSurf) */
+		h = INTTOFIX(8);
+		hu = CSS_UNIT_PX;
+		if (css_computed_tab_size(s, &h, &hu) == CSS_TAB_SIZE_SET)
+			sm_length(hb, sizeof(hb), s, uctx, h, hu);
+		else
+			sm_number(hb, sizeof(hb), h);
+		sm_set(ctx, obj, "tabSize", hb);
 
 		h = vv = 0;
 		hu = vu = CSS_UNIT_PX;
@@ -14883,6 +18542,24 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			c = colour;
 		sm_colour(buf, sizeof(buf), c);
 		sm_set(ctx, obj, "outlineColor", buf);
+		/* the underline's colour, the text's unless given one */
+		c = colour;
+		if (css_computed_text_decoration_color(s, &c) !=
+				CSS_TEXT_DECORATION_COLOR_COLOR)
+			c = colour;
+		sm_colour(buf, sizeof(buf), c);
+		sm_set(ctx, obj, "textDecorationColor", buf);
+	}
+	{
+		const char *ap = css_computed_appearance(s) ==
+				CSS_APPEARANCE_NONE ? "none" : "auto";
+		uint8_t sw = css_computed_scrollbar_width(s);
+
+		sm_set(ctx, obj, "appearance", ap);
+		sm_set(ctx, obj, "webkitAppearance", ap);
+		sm_set(ctx, obj, "scrollbarWidth",
+				sw == CSS_SCROLLBAR_WIDTH_NONE ? "none" :
+				sw == CSS_SCROLLBAR_WIDTH_THIN ? "thin" : "auto");
 	}
 	SM_ENUM("objectFit", sm_object_fit, css_computed_object_fit(s));
 	{
@@ -14916,6 +18593,42 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 
 		SM_ENUM("contentVisibility", cv,
 				css_computed_content_visibility(s));
+	}
+	{
+		/* contain, as Chrome writes it: strict and content by
+		 * name, any other set of kinds in this order */
+		static const struct {
+			uint8_t bit;
+			const char *name;
+		} ck[] = {
+			{ CSS_CONTAIN_SIZE, "size" },
+			{ CSS_CONTAIN_INLINE_SIZE, "inline-size" },
+			{ CSS_CONTAIN_LAYOUT, "layout" },
+			{ CSS_CONTAIN_STYLE, "style" },
+			{ CSS_CONTAIN_PAINT, "paint" },
+		};
+		uint8_t cm = css_computed_contain(s) & ~CSS_CONTAIN_NONE;
+		const uint8_t lps = CSS_CONTAIN_LAYOUT | CSS_CONTAIN_PAINT |
+				CSS_CONTAIN_STYLE;
+		size_t ci;
+
+		if (cm == (lps | CSS_CONTAIN_SIZE)) {
+			sm_set(ctx, obj, "contain", "strict");
+		} else if (cm == lps) {
+			sm_set(ctx, obj, "contain", "content");
+		} else if (cm == 0) {
+			sm_set(ctx, obj, "contain", "none");
+		} else {
+			buf[0] = '\0';
+			for (ci = 0; ci < sizeof(ck) / sizeof(ck[0]); ci++) {
+				if ((cm & ck[ci].bit) == 0)
+					continue;
+				if (buf[0] != '\0')
+					strcat(buf, " ");
+				strcat(buf, ck[ci].name);
+			}
+			sm_set(ctx, obj, "contain", buf);
+		}
 	}
 	SM_ENUM("pointerEvents", sm_pointer_events,
 			css_computed_pointer_events(s));
@@ -15001,6 +18714,14 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			}
 			sm_set(ctx, obj, "content", buf);
 		}
+	}
+	if (want != NULL) {
+		JSValue got = sm_got;
+
+		sm_want = NULL;
+		sm_got = JS_UNDEFINED;
+		JS_FreeCString(ctx, want);
+		return got;
 	}
 	return obj;
 }
@@ -15120,6 +18841,47 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 			goto out;
 		style = owned->styles[CSS_PSEUDO_ELEMENT_NONE];
 	}
+	/* a pseudo-element's, which may declare its own (VitaSurf) */
+	if (argc > 2 && JS_IsString(argv[2])) {
+		const char *p = JS_ToCString(ctx, argv[2]);
+		int which = -1;
+
+		if (p != NULL) {
+			const char *q = p;
+
+			while (*q == ':')
+				q++;
+			if (strcasecmp(q, "before") == 0)
+				which = CSS_PSEUDO_ELEMENT_BEFORE;
+			else if (strcasecmp(q, "after") == 0)
+				which = CSS_PSEUDO_ELEMENT_AFTER;
+			else if (strcasecmp(q, "marker") == 0)
+				which = CSS_PSEUDO_ELEMENT_MARKER;
+			else if (strcasecmp(q, "first-line") == 0)
+				which = CSS_PSEUDO_ELEMENT_FIRST_LINE;
+			else if (strcasecmp(q, "first-letter") == 0)
+				which = CSS_PSEUDO_ELEMENT_FIRST_LETTER;
+			else if (strcasecmp(q, "placeholder") == 0)
+				which = CSS_PSEUDO_ELEMENT_PLACEHOLDER;
+			JS_FreeCString(ctx, p);
+		}
+		if (which >= 0) {
+			const css_select_results *r = owned != NULL ? owned :
+					box != NULL ? box->styles : NULL;
+
+			/* left out of the boxes' results when it has no
+			 * content: selected with the rest (VitaSurf) */
+			if (owned == NULL && r != NULL &&
+					r->styles[which] == NULL &&
+					(which == CSS_PSEUDO_ELEMENT_BEFORE ||
+					 which == CSS_PSEUDO_ELEMENT_AFTER)) {
+				owned = select_without_box(thread, node);
+				r = owned;
+			}
+			if (r != NULL && r->styles[which] != NULL)
+				style = r->styles[which];
+		}
+	}
 	if (css_computed_custom_property(style, lname, buf,
 			sizeof(small), &len) == CSS_OK) {
 		if (len >= sizeof(small)) {
@@ -15166,7 +18928,7 @@ static JSValue win_vita_scroll_element(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return JS_FALSE;
-	layout_flush(thread);
+	layout_flush_node(thread, node);
 	if (!layout_current(thread))
 		return JS_FALSE;
 	box = box_for_node(node);
@@ -15286,6 +19048,22 @@ static JSValue win_vita_shadow_templates(JSContext *ctx,
 	return JS_NewUint32(ctx, dom_hubbub_shadow_templates);
 }
 
+/*
+ * __vitaParsedTemplates(): how many <template> elements the parsers have
+ * made (VitaSurf). The prelude empties every template into its content
+ * before each script the parser runs, and walked the whole document for
+ * them each time: Stack Overflow's 80 scripts walked 118,110 elements.
+ */
+static JSValue win_vita_parsed_templates(JSContext *ctx,
+					 JSValueConst this_val,
+					 int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return JS_NewUint32(ctx, dom_hubbub_templates);
+}
+
 static JSValue win_vita_set_focus(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
 {
@@ -15335,6 +19113,19 @@ static JSValue win_vita_set_focus(JSContext *ctx, JSValueConst this_val,
 #define MISS_WATCH 48
 #define MISS_RING 24
 static void *miss_watch_obj[MISS_WATCH];
+/* a bit for each watched object's hash, so a miss on any other object,
+   nearly every one, is told so without reading the list: the list was
+   read twice for every miss, some 650 instructions each, 4% of an
+   Apollo cache write in the harness (VitaSurf) */
+#define MISS_WATCH_BITS 1024u
+static uint32_t miss_watch_map[MISS_WATCH_BITS / 32];
+
+static unsigned miss_watch_hash(const void *p)
+{
+	uintptr_t v = (uintptr_t)p;
+
+	return (unsigned)((v >> 4) ^ (v >> 14)) & (MISS_WATCH_BITS - 1);
+}
 static char miss_watch_label[MISS_WATCH][16];
 static unsigned miss_watch_next;
 static char miss_ring[MISS_RING][64];
@@ -16110,18 +19901,23 @@ static void qjs_miss_hook(JSContext *ctx, JSValueConst obj, JSAtom prop)
 		return;
 	}
 	p = JS_VALUE_GET_PTR(obj);
-	for (i = 0; i < MISS_WATCH; i++) {
-		if (miss_watch_obj[i] == p && p != NULL)
-			break;
+	i = MISS_WATCH;
+	if (p != NULL) {
+		unsigned h = miss_watch_hash(p);
+
+		if ((miss_watch_map[h / 32] >> (h % 32)) & 1u) {
+			for (i = 0; i < MISS_WATCH; i++) {
+				if (miss_watch_obj[i] == p)
+					break;
+			}
+		}
 	}
 	qjs_miss_any_add(ctx, obj, prop, i < MISS_WATCH ? (int)i : -1);
 
-	for (i = 0; i < MISS_WATCH; i++) {
+	if (i < MISS_WATCH) {
 		const char *name;
 		char entry[64];
 
-		if (miss_watch_obj[i] != p || p == NULL)
-			continue;
 		name = JS_AtomToCString(ctx, prop);
 		if (name == NULL)
 			return;
@@ -16150,7 +19946,7 @@ static JSValue win_vita_watch_misses(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv)
 {
 	const char *label;
-	unsigned slot;
+	unsigned slot, j;
 
 	(void)this_val;
 	if (argc < 2 || !JS_IsObject(argv[0])) {
@@ -16162,6 +19958,15 @@ static JSValue win_vita_watch_misses(JSContext *ctx, JSValueConst this_val,
 	}
 	slot = miss_watch_next++ % MISS_WATCH;
 	miss_watch_obj[slot] = JS_VALUE_GET_PTR(argv[0]);
+	/* the oldest may have given way: the bits are made again */
+	memset(miss_watch_map, 0, sizeof(miss_watch_map));
+	for (j = 0; j < MISS_WATCH; j++) {
+		if (miss_watch_obj[j] != NULL) {
+			unsigned h = miss_watch_hash(miss_watch_obj[j]);
+
+			miss_watch_map[h / 32] |= 1u << (h % 32);
+		}
+	}
 	snprintf(miss_watch_label[slot], sizeof(miss_watch_label[slot]),
 		 "%s", label);
 	JS_FreeCString(ctx, label);
@@ -16307,7 +20112,8 @@ static JSValue win_vita_popover(JSContext *ctx, JSValueConst this_val,
 				value = NULL;
 			}
 			thread->dom_dirty = true;
-			attr_journal_add(thread, node, attr, value, false);
+			attr_journal_add(thread, node, attr, value, false,
+					 NULL, NULL, false);
 			if (value != NULL) {
 				dom_string_unref(value);
 			}
@@ -16736,6 +20542,11 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 						 (int) y);
 	while ((box = box_at_point(&thread->htmlc->unit_len_ctx, box,
 			(int) x, (int) y, &bx, &by)) != NULL) {
+		/* a box with visibility: hidden is no hit, as a tap finds
+		 * none there (VitaSurf) */
+		if (box->style != NULL && css_computed_visibility(box->style)
+				== CSS_VISIBILITY_HIDDEN)
+			continue;
 		found = box;
 	}
 	box_at_point_limit = NULL;
@@ -16914,6 +20725,2414 @@ static JSValue win_vita_gap(JSContext *ctx, JSValueConst this_val,
 	JS_FreeCString(ctx, name);
 
 	return JS_UNDEFINED;
+}
+
+
+/* ------------------------------------------------------------------------ */
+/* Audio and video                                                           */
+
+/*
+ * A media element's player (VitaSurf): the prelude's HTMLMediaElement
+ * opens one for each resource it selects, by id. A tick on the
+ * scheduler, every 16 ms while one plays and every 250 ms while one
+ * only loads, keeps each one's fetch going, moves its picture into the
+ * element's bitmap (kept as a canvas's is, which the video box draws),
+ * and hands what happened to the prelude (__vitaMediaEvent), which
+ * fires the element's events.
+ */
+
+/* what the pictures of every video together may hold */
+#define MEDIA_BITMAP_BYTES (24u * 1024 * 1024)
+/* how far ahead of where it plays a resource is fetched */
+#define MEDIA_AHEAD_PLAYING (8u * 1024 * 1024)
+#define MEDIA_AHEAD_IDLE (1u * 1024 * 1024)
+
+struct js_media {
+	struct js_media *next;
+	jsthread *thread;
+	int id;
+	struct dom_node *node;
+	bool video;
+	int preload;		/* 0 none, 1 metadata, 2 auto */
+	nsurl *url;
+	nsurl *referer;
+	struct bytestore *store;
+	struct media_fetch *fetch;
+	struct mplayer *player;
+	struct mse_source *mse;		/* a MediaSource attached */
+	struct mse_buffer *bufs[4];	/* its SourceBuffers, by handle */
+	bool playing;
+	bool started;
+	int fetch_error;
+	struct mplayer_status st;
+	int bw, bh;		/* the picture's size the bitmap was made for, or 0 */
+	int dw, dh;		/* the size it was last drawn at, or 0 */
+	int cw, ch;		/* the bitmap's own size, or 0 */
+	uint64_t last_update_ms;
+	uint64_t last_ui_ms;
+	int last_ready;
+	double last_buffered;
+	bool loaded_all;
+	struct js_wasink *sink;	/* its sound goes to a Web Audio graph */
+	/* its pictures and their way to the screen, for the log */
+	unsigned painted, no_layout, no_box;
+	bool told_playing;
+	uint64_t told_at_ms;	/* when how it plays was last logged */
+	/* appends to its Media Source since then, and how they went */
+	unsigned appends, append_kb, append_failed, append_full;
+	bool key_waiting;	/* its player waits at a frame with no key */
+	/* taken off the list while the tick was walking it, and freed
+	 * once the walk is over (VitaSurf) */
+	bool gone;
+	struct js_media *gone_next;
+	/* its picture drawn by the GPU over the page, by its id
+	 * (VitaSurf): gpu_live while the picture shown is a texture */
+	bool gpu_used, gpu_live;
+	uint64_t gpu_place_ms;	/* when a redraw was last asked to place it */
+};
+
+static struct js_media *all_media;
+/* the tick is walking all_media: a player taken off it then is freed
+ * at the walk's end, as the walk and the player's own step still hold
+ * it (VitaSurf: the page's media events run script, which may close a
+ * player, and the walk went on through the freed one) */
+static bool media_walking;
+static struct js_media *media_gone;
+static int media_next_id;
+static bool media_tick_sched;
+static unsigned media_opened, media_frames;
+
+static void media_tick_cb(void *p);
+
+static void media_schedule(int ms)
+{
+	if (!media_tick_sched) {
+		media_tick_sched = true;
+		guit->misc->schedule(ms, media_tick_cb, NULL);
+	}
+}
+
+static struct js_media *media_by_id(jsthread *thread, int id)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->id == id && m->thread == thread) {
+			return m;
+		}
+	}
+	return NULL;
+}
+
+static void media_free(struct js_media *m)
+{
+	int i;
+
+	if (m->video) {
+		vita_log("media: a video element painted %u pictures, %u "
+			 "waiting on a layout and %u with no box",
+			 m->painted, m->no_layout, m->no_box);
+	}
+
+	if (m->player != NULL && m->sink != NULL) {
+		mplayer_set_sink(m->player, NULL, NULL);
+	}
+	free(m->sink);
+#ifdef VITASURF_GPU_VIDEO
+	/* the surface forgets it before its pictures go with the player */
+	if (m->gpu_used) {
+		vita_surface_video_close(m->id);
+	}
+#endif
+	mplayer_free(m->player);
+	for (i = 0; i < 4; i++) {
+		mse_buffer_free(m->bufs[i]);
+	}
+	mse_source_unref(m->mse);
+	media_fetch_free(m->fetch);
+	bytestore_free(m->store);
+	if (m->url != NULL) {
+		nsurl_unref(m->url);
+	}
+	if (m->referer != NULL) {
+		nsurl_unref(m->referer);
+	}
+	if (m->node != NULL) {
+		dom_node_unref(m->node);
+	}
+	free(m);
+}
+
+static void media_unlink(struct js_media *m)
+{
+	struct js_media **pp;
+
+	for (pp = &all_media; *pp != NULL; pp = &(*pp)->next) {
+		if (*pp == m) {
+			*pp = m->next;
+			return;
+		}
+	}
+}
+
+/* off the list and freed, or freed once the tick's walk is over; its
+ * own next is left as it was, so a walk standing on it goes on */
+static void media_remove(struct js_media *m)
+{
+	media_unlink(m);
+	if (media_walking) {
+		m->gone = true;
+		m->gone_next = media_gone;
+		media_gone = m;
+		return;
+	}
+	media_free(m);
+}
+
+/*
+ * Media elements put into a document, for the prelude to begin their
+ * resource selection (VitaSurf): the parser's do not go through the
+ * prelude's insertion, so NetSurf's insertion tells it here, and the
+ * prelude is called from a task of its own.
+ */
+#define MEDIA_NEW_MAX 64
+static struct {
+	jsthread *thread;
+	struct dom_node *node;
+} media_new[MEDIA_NEW_MAX], media_todo[MEDIA_NEW_MAX];
+static int media_new_n, media_todo_n;
+
+static void media_new_cb(void *p)
+{
+	int i, n = media_new_n;
+
+	(void)p;
+	/* taken off the list first: the script each one runs may put more
+	 * on it, which go from the next task */
+	memcpy(media_todo, media_new, (size_t)n * sizeof(media_todo[0]));
+	media_todo_n = n;
+	media_new_n = 0;
+	for (i = 0; i < n; i++) {
+		jsthread *thread = media_todo[i].thread;
+		struct dom_node *node = media_todo[i].node;
+
+		if (thread != NULL && !thread->closed && thread->ctx != NULL) {
+			JSContext *ctx = thread->ctx;
+			JSValue global, fn, el, r;
+
+			begin_script(thread, SCRIPT_TIMER);
+			global = JS_GetGlobalObject(ctx);
+			fn = natives_get(ctx, "__vitaMediaNew");
+			if (JS_IsFunction(ctx, fn)) {
+				el = wrap_node(ctx, node);
+				r = JS_Call(ctx, fn, global, 1, &el);
+				if (JS_IsException(r)) {
+					qjs_report_exception(ctx);
+				}
+				JS_FreeValue(ctx, r);
+				JS_FreeValue(ctx, el);
+			}
+			JS_FreeValue(ctx, fn);
+			JS_FreeValue(ctx, global);
+			end_script(thread);
+		}
+		dom_node_unref(node);
+	}
+	media_todo_n = 0;
+}
+
+static void media_note_new(jsthread *thread, struct dom_node *node)
+{
+	int i;
+
+	for (i = 0; i < media_new_n; i++) {
+		if (media_new[i].node == node) {
+			return;
+		}
+	}
+	if (media_new_n >= MEDIA_NEW_MAX) {
+		return;
+	}
+	dom_node_ref(node);
+	media_new[media_new_n].thread = thread;
+	media_new[media_new_n].node = node;
+	media_new_n++;
+	guit->misc->schedule(0, media_new_cb, NULL);
+}
+
+/* a page closing takes its players with it */
+static void media_drop_thread(jsthread *thread)
+{
+	struct js_media *m = all_media, *next;
+	int i;
+
+	for (i = 0; i < media_new_n; i++) {
+		if (media_new[i].thread == thread) {
+			media_new[i].thread = NULL;
+		}
+	}
+	for (i = 0; i < media_todo_n; i++) {
+		if (media_todo[i].thread == thread) {
+			media_todo[i].thread = NULL;
+		}
+	}
+
+	for (; m != NULL; m = next) {
+		next = m->next;
+		if (m->thread == thread) {
+			media_remove(m);
+		}
+	}
+}
+
+/* exported function documented in javascript/js.h */
+bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->node == node && !m->thread->closed) {
+			ui->paused = !m->playing;
+			ui->ended = m->st.ended;
+			ui->waiting = m->st.waiting;
+			ui->muted = false;
+			ui->started = m->started;
+			ui->time = m->st.current_time;
+			ui->duration = m->st.duration;
+			ui->buffered = m->st.buffered_end;
+			ui->video_w = m->video ? m->bw : 0;
+			ui->video_h = m->video ? m->bh : 0;
+			ui->gpu_id = m->video && m->gpu_live ? m->id : 0;
+			return true;
+		}
+	}
+	return false;
+}
+
+static void media_redraw(struct js_media *m)
+{
+	struct box *box;
+
+	if (m->thread->htmlc == NULL || !layout_current(m->thread)) {
+		m->no_layout++;
+		return;
+	}
+	box = box_for_node(m->node);
+	if (box != NULL) {
+		html__redraw_a_box(m->thread->htmlc, box);
+	} else {
+		m->no_box++;
+	}
+}
+
+/*
+ * The controls bar a media element with the controls attribute shows
+ * along its foot, drawn again as its time moves (VitaSurf): 32 pixels of
+ * the content box's foot (html_redraw_media), and nothing for an element
+ * without it, which draws no bar. The whole box had been drawn again
+ * twice a second for any video playing, youtube.com's, which draws its
+ * own controls, 70 ms each with what lies over its picture painted again
+ * in build 1032's log.
+ */
+static void media_redraw_controls(struct js_media *m)
+{
+	struct box *box;
+	bool controls = false;
+	int x, y, top;
+
+	if (m->thread->htmlc == NULL || !layout_current(m->thread)) {
+		return;
+	}
+	if (dom_element_has_attribute(m->node, corestring_dom_controls,
+				      &controls) != DOM_NO_ERR || !controls) {
+		return;
+	}
+	box = box_for_node(m->node);
+	if (box == NULL || box->width == UNKNOWN_WIDTH) {
+		return;
+	}
+	box_coords(box, &x, &y);
+	y += box->padding[TOP];
+	top = box->height > 34 ? box->height - 34 : 0;
+	content__request_redraw((struct content *)m->thread->htmlc,
+			x, y + top,
+			box->padding[LEFT] + box->width + box->padding[RIGHT],
+			box->height - top + 2);
+}
+
+/* exported interface documented in javascript/js.h */
+void js_media_drawn(struct dom_node *node, int w, int h)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->node == node && !m->thread->closed) {
+			m->dw = w;
+			m->dh = h;
+			return;
+		}
+	}
+}
+
+/*
+ * the picture into the element's bitmap, made at the size it is drawn at,
+ * up to twice the picture's, else at the picture's (VitaSurf):
+ * each redraw had scaled youtube.com's 640x360 pictures to its 469x264
+ * box, some 19 ms a picture on the Vita and 130 to 170 ms a second of the
+ * main thread in build 1004's log; stepping through the source as the
+ * picture is copied out does the same work once. A size the bitmap
+ * changes to waits for a new picture, as a new bitmap starts blank.
+ */
+#ifdef VITASURF_GPU_VIDEO
+static const struct mplayer_frame_mem media_gpu_mem = {
+	vita_surface_video_alloc, vita_surface_video_release
+};
+
+/* the players' pictures in memory the GPU draws from, once the surface
+ * is up and the nogpuvideo flag is not there (VitaSurf) */
+static void media_gpu_setup(void)
+{
+	static bool done;
+
+	if (!done && vita_surface_video_on()) {
+		mplayer_set_frame_mem(&media_gpu_mem);
+		done = true;
+	}
+}
+
+/* the picture due now, for the surface's video thread; the GPU lock is
+ * held, and the surface forgets this source before the player goes */
+static bool media_gpu_take(void *ctx, void **handle, int *w, int *h,
+			   int *slot)
+{
+	return mplayer_take_due_handle(ctx, handle, w, h, slot);
+}
+
+static void media_gpu_back(void *ctx, int slot)
+{
+	mplayer_release_slot(ctx, slot);
+}
+
+/* the slots the GPU has done with go back to the player */
+static void media_gpu_release(struct js_media *m)
+{
+	int slots[8], n, i;
+
+	if (!m->gpu_used || m->player == NULL) {
+		return;
+	}
+	n = vita_surface_video_take_released(m->id, slots, 8);
+	for (i = 0; i < n; i++) {
+		mplayer_release_slot(m->player, slots[i]);
+	}
+}
+
+/*
+ * The picture to show, handed to the surface as the texture it is
+ * (VitaSurf): nothing is copied or drawn on the main thread, where each
+ * of youtube.com's pictures had been copied into the page's bitmap,
+ * drawn into the screen buffer and copied into the screen's texture,
+ * some 50 ms each in build 1006's log. A video not yet placed has its
+ * box drawn so that its redraw places it. False when the picture is in
+ * ordinary memory, to be painted into the page as before.
+ */
+static bool media_paint_gpu(struct js_media *m)
+{
+	void *handle;
+	int w, h, slot;
+	uint64_t now;
+
+	media_gpu_release(m);
+	if (!mplayer_take_handle(m->player, &handle, &w, &h, &slot)) {
+		/* nothing new, while its pictures are the GPU's */
+		return m->gpu_live && !mplayer_frame_waiting(m->player);
+	}
+	m->gpu_used = true;
+	if (!m->gpu_live) {
+		/* its later pictures put up as they fall due, by the
+		 * surface's own thread, while the main thread is busy */
+		vita_surface_video_source(m->id, media_gpu_take,
+					  media_gpu_back, m->player);
+	}
+	m->gpu_live = true;
+	vita_surface_video_show(m->id, handle, slot, w, h);
+	media_frames++;
+	m->painted++;
+	if (w != m->bw || h != m->bh) {
+		/* its natural size is the picture's, as in media_paint */
+		m->bw = w;
+		m->bh = h;
+		if (m->thread->htmlc != NULL) {
+			struct box *b = box_for_node(m->node);
+
+			for (; b != NULL; b = b->parent) {
+				b->max_width = UNKNOWN_MAX_WIDTH;
+			}
+			html_object_schedule_reformat(m->thread->htmlc);
+		}
+		media_redraw(m);
+		return true;
+	}
+	now = now_ms();
+	if (!vita_surface_video_placed(m->id, NULL, NULL) &&
+	    now - m->gpu_place_ms >= 250) {
+		m->gpu_place_ms = now;
+		media_redraw(m);
+	}
+	return true;
+}
+#endif
+
+static void media_paint(struct js_media *m)
+{
+	struct vita_canvas *c;
+	unsigned char *px;
+	int stride, w = m->st.video_width, h = m->st.video_height;
+	int tw = w, th = h;
+	bool resized;
+
+	if (!m->video || w <= 0 || h <= 0) {
+		return;
+	}
+#ifdef VITASURF_GPU_VIDEO
+	if (media_paint_gpu(m)) {
+		return;
+	}
+	/* a picture in ordinary memory: the page paints it */
+	if (m->gpu_live) {
+		m->gpu_live = false;
+		vita_surface_video_close(m->id);
+	}
+#endif
+	resized = w != m->bw || h != m->bh;
+	/* larger too, up to twice the picture: the Vita draws the page at
+	 * 1.5 device pixels a CSS pixel, so youtube.com's 640x360 picture
+	 * in its 469x264 box is drawn 704x396, and the framebuffer scaled
+	 * it up at every picture, 19 ms each and 130 to 190 ms a second
+	 * of the main thread in build 1005's log; stepped through as it
+	 * is copied, it is 2 to 3 ms */
+	if (!resized && m->dw > 0 && m->dh > 0 && m->dw <= 2 * w &&
+			m->dh <= 2 * h && (m->dw != w || m->dh != h)) {
+		tw = m->dw;
+		th = m->dh;
+	}
+	if ((tw != m->cw || th != m->ch) && !resized &&
+			!mplayer_frame_waiting(m->player)) {
+		tw = m->cw;
+		th = m->ch;
+	}
+	if (tw <= 0 || th <= 0) {
+		tw = w;
+		th = h;
+	}
+	c = vita_canvas_get_limit(m->node, tw, th, MEDIA_BITMAP_BYTES);
+	if (c == NULL) {
+		return;
+	}
+	m->cw = tw;
+	m->ch = th;
+	px = vita_canvas_pixels(c, &stride);
+	if (mplayer_take_frame(m->player, px, stride, tw, th,
+			       vita_canvas_bgra()) || resized) {
+		vita_canvas_finish(c);
+		media_frames++;
+		m->painted++;
+	}
+	if (resized) {
+		/* its natural size is the picture's: lay the page out, its
+		 * box and those around it sized again, as a picture that
+		 * comes sizes them (VitaSurf) */
+		m->bw = w;
+		m->bh = h;
+		if (m->thread->htmlc != NULL) {
+			struct box *b = box_for_node(m->node);
+
+			for (; b != NULL; b = b->parent) {
+				b->max_width = UNKNOWN_MAX_WIDTH;
+			}
+			html_object_schedule_reformat(m->thread->htmlc);
+		}
+	}
+	media_redraw(m);
+}
+
+static void media_deliver(struct js_media *m, uint32_t bits)
+{
+	jsthread *thread = m->thread;
+	JSContext *ctx = thread->ctx;
+	JSValue global, fn, args[12], r;
+	int i;
+
+	if (ctx == NULL || thread->closed) {
+		return;
+	}
+	begin_script(thread, SCRIPT_TIMER);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, "__vitaMediaEvent");
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = JS_NewInt32(ctx, m->id);
+		args[1] = JS_NewInt32(ctx, (int32_t)bits);
+		args[2] = JS_NewInt32(ctx, m->st.ready_state);
+		args[3] = JS_NewFloat64(ctx, m->st.current_time);
+		args[4] = JS_NewFloat64(ctx, m->st.duration);
+		args[5] = JS_NewInt32(ctx, m->st.video_width);
+		args[6] = JS_NewInt32(ctx, m->st.video_height);
+		args[7] = JS_NewBool(ctx, m->st.ended);
+		args[8] = JS_NewBool(ctx, m->st.waiting);
+		args[9] = JS_NewInt32(ctx, m->st.error);
+		args[10] = JS_NewString(ctx, m->st.error_msg);
+		args[11] = JS_NewFloat64(ctx, m->st.buffered_end);
+		r = JS_Call(ctx, fn, global, 12, args);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		for (i = 0; i < 12; i++) {
+			JS_FreeValue(ctx, args[i]);
+		}
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
+}
+
+/* events the prelude is told of beyond the player's own */
+#define MEDIA_EV_TIMEUPDATE (1 << 16)
+#define MEDIA_EV_READY (1 << 17)
+#define MEDIA_EV_PROGRESS (1 << 18)
+#define MEDIA_EV_SUSPEND (1 << 19)
+#define MEDIA_EV_KEY_WAIT (1 << 20)	/* waitingforkey */
+
+static bool media_step(struct js_media *m, uint64_t now)
+{
+	uint32_t bits;
+	bool active;
+
+	if (m->thread->closed || thread_frozen(m->thread, FROZEN_ASK)) {
+		return false;
+	}
+	active = m->playing || m->preload > 0 || m->started;
+	if (active && m->fetch == NULL && m->fetch_error == 0 &&
+	    m->mse == NULL && m->url != NULL) {
+		m->fetch = media_fetch_new(m->url, m->referer, m->video,
+					   m->store);
+	}
+	if (m->fetch != NULL) {
+		uint32_t ahead = m->playing ? MEDIA_AHEAD_PLAYING :
+			(m->preload == 2 ? MEDIA_AHEAD_PLAYING / 2 :
+			 MEDIA_AHEAD_IDLE);
+
+		media_fetch_pump(m->fetch, mplayer_read_offset(m->player),
+				 mplayer_wanted_offset(m->player), ahead);
+		if (m->fetch_error == 0 && media_fetch_error(m->fetch) != 0) {
+			m->fetch_error = media_fetch_error(m->fetch);
+		}
+	}
+	mplayer_status(m->player, &m->st);
+	bits = m->st.events;
+	if (m->fetch_error > 0 && (bits & MPE_ERROR)) {
+		/* the player failed for want of the fetch's bytes: the
+		 * fetch's failure is what happened */
+		m->st.error = 0;
+	}
+	if (m->fetch_error > 0 && m->st.error == 0) {
+		m->st.error = m->fetch_error;
+		snprintf(m->st.error_msg, sizeof(m->st.error_msg), "%s",
+			 m->fetch_error == MP_ERR_NETWORK ?
+			 "the network failed while fetching the media" :
+			 "the media could not be fetched");
+		bits |= MPE_ERROR;
+		m->fetch_error = -1;
+	}
+#ifdef VITASURF_GPU_VIDEO
+	media_gpu_release(m);
+#endif
+	if (bits & (MPE_FRAME | MPE_METADATA | MPE_RESIZE)) {
+		media_paint(m);
+	}
+	bits &= ~(uint32_t)MPE_FRAME;
+	if (m->st.ended) {
+		m->playing = false;
+	}
+	if (m->st.ready_state != m->last_ready) {
+		bits |= MEDIA_EV_READY;
+		m->last_ready = m->st.ready_state;
+	}
+	if (m->video && m->playing && m->told_playing && m->player != NULL &&
+	    now_ms() - m->told_at_ms >= 10000) {
+		/* and every ten seconds after, how it plays (VitaSurf):
+		 * build 1008's video stopped after a while with nothing in
+		 * the log to say whether it was waiting, paused or out of
+		 * slots */
+		char how[320];
+
+		m->told_at_ms = now_ms();
+		mplayer_describe(m->player, how, sizeof(how));
+		vita_log("media: a video playing: %s; %u pictures painted",
+			 how, m->painted);
+		/* what came for it meanwhile: its appends, and the page's
+		 * requests that ended (one with under a kilobyte counted as
+		 * small) */
+		vita_log("media: in those ten seconds %u appends, %u KB "
+			 "(%u failed, %u with no room); the page's requests: "
+			 "%u ended, %u KB sent, %u KB received, %u of them "
+			 "small, %u failed",
+			 m->appends, m->append_kb, m->append_failed,
+			 m->append_full,
+			 m->thread != NULL ? m->thread->net_done : 0,
+			 m->thread != NULL ? (unsigned int)
+				 (m->thread->net_tx / 1024) : 0,
+			 m->thread != NULL ? (unsigned int)
+				 (m->thread->net_rx / 1024) : 0,
+			 m->thread != NULL ? m->thread->net_small : 0,
+			 m->thread != NULL ? m->thread->net_failed : 0);
+		m->appends = m->append_kb = 0;
+		m->append_failed = m->append_full = 0;
+		if (m->mse != NULL) {
+			unsigned int nf, us;
+
+			mse_decrypt_stats(m->mse, &nf, &us);
+			if (nf > 0) {
+				vita_log("drm: decrypted %u frames in %u ms",
+					 nf, us / 1000);
+			}
+		}
+		if (m->thread != NULL) {
+			m->thread->net_done = m->thread->net_small = 0;
+			m->thread->net_failed = 0;
+			m->thread->net_rx = m->thread->net_tx = 0;
+		}
+	}
+	if (m->video && m->playing && !m->told_playing &&
+	    m->st.current_time >= 5.0) {
+		/* five seconds in, how its pictures are getting on, as
+		 * the page may stay open long after (VitaSurf) */
+		struct box *b = box_for_node(m->node);
+
+		m->told_playing = true;
+		m->told_at_ms = now_ms();
+		vita_log("media: 5 s into a video, %u pictures painted, %u "
+			 "redraws waiting on a layout, %u with no box; its box "
+			 "%dx%d, its picture %dx%d",
+			 m->painted, m->no_layout, m->no_box,
+			 b != NULL ? b->width : -1, b != NULL ? b->height : -1,
+			 m->st.video_width, m->st.video_height);
+		if (b != NULL) {
+			/* and the boxes it is in, and what the page set on
+			 * it, so a box of no height says where it came from */
+			char line[480], name[64];
+			size_t used = 0;
+			struct box *a = b;
+			dom_string *st = NULL;
+			int k;
+
+			line[0] = '\0';
+			for (k = 0; a != NULL && k < 6; a = a->parent) {
+				if (a->node == NULL || used + 2 >= sizeof(line))
+					continue;
+				tree_name(a->node, name, sizeof(name));
+				used += (size_t)snprintf(line + used,
+						sizeof(line) - used, "%s%s %dx%d",
+						k > 0 ? " < " : "", name,
+						a->width, a->height +
+						a->padding[TOP] +
+						a->padding[BOTTOM]);
+				if (used >= sizeof(line))
+					used = sizeof(line) - 1;
+				k++;
+			}
+			if (dom_element_get_attribute(m->node,
+					corestring_dom_style, &st) !=
+					DOM_NO_ERR)
+				st = NULL;
+			vita_log("media: its boxes (height with padding): %s; "
+				 "its style \"%.160s\"", line,
+				 st != NULL ? dom_string_data(st) : "");
+			if (st != NULL)
+				dom_string_unref(st);
+		}
+	}
+	if (m->playing && !m->st.waiting && !m->st.seeking &&
+	    now - m->last_update_ms >= 250) {
+		bits |= MEDIA_EV_TIMEUPDATE;
+		m->last_update_ms = now;
+	}
+	if (m->fetch != NULL && m->st.buffered_end != m->last_buffered &&
+	    now - m->last_ui_ms >= 350) {
+		bits |= MEDIA_EV_PROGRESS;
+		m->last_buffered = m->st.buffered_end;
+	}
+	if (!m->loaded_all && m->fetch != NULL &&
+	    media_fetch_complete(m->fetch)) {
+		m->loaded_all = true;
+		bits |= MEDIA_EV_SUSPEND;
+	}
+	if (m->mse != NULL) {
+		/* the player reached a frame whose key has not come: the
+		 * element hears waitingforkey once each time */
+		bool w = mse_waiting_for_key(m->mse);
+
+		if (w && !m->key_waiting) {
+			bits |= MEDIA_EV_KEY_WAIT;
+			vita_log("media: playback waits for a content key");
+		}
+		m->key_waiting = w;
+	}
+	if (bits != 0) {
+		media_deliver(m, bits);
+		if (m->gone) {
+			/* its events closed it */
+			return false;
+		}
+	}
+	if (now - m->last_ui_ms >= 500) {
+		/* the controls' time */
+		m->last_ui_ms = now;
+		if (m->playing) {
+			media_redraw_controls(m);
+		}
+	}
+	return m->playing || (m->mse != NULL && m->st.ready_state <
+			       MP_HAVE_METADATA) || (active && !m->loaded_all &&
+			      m->st.ready_state < MP_HAVE_ENOUGH_DATA &&
+			      m->st.error == 0);
+}
+
+static void media_tick_cb(void *p)
+{
+	struct js_media *m, *next;
+	uint64_t now = now_ms();
+	bool busy = false;
+
+	(void)p;
+	media_tick_sched = false;
+	media_walking = true;
+	for (m = all_media; m != NULL; m = m->next) {
+		if (!m->gone) {
+			busy |= media_step(m, now);
+		}
+	}
+	media_walking = false;
+	while (media_gone != NULL) {
+		next = media_gone->gone_next;
+		media_free(media_gone);
+		media_gone = next;
+	}
+	if (all_media != NULL) {
+		media_schedule(busy ? 16 : 250);
+	}
+}
+
+static jsthread *media_thread_of(JSContext *ctx)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	return thread != NULL && !thread->closed ? thread : NULL;
+}
+
+/* __vitaMediaOpen(el, url, isVideo, preload) -> id, or 0 */
+static JSValue win_vita_media_open(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct dom_node *node;
+	struct js_media *m;
+	const char *url_s;
+	nsurl *page = NULL, *url = NULL;
+	int32_t preload = 1;
+	const char *scheme;
+
+	(void)this_val;
+	if (argc < 4 || thread == NULL || thread->win == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	if (thread->htmlc != NULL && thread->htmlc->base_url != NULL) {
+		page = nsurl_ref(thread->htmlc->base_url);
+	} else if (browser_window_get_url(thread->win, false, &page) !=
+		   NSERROR_OK) {
+		page = NULL;
+	}
+	if (page == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	url_s = JS_ToCString(ctx, argv[1]);
+	if (url_s == NULL || nsurl_join(page, url_s, &url) != NSERROR_OK) {
+		if (url_s) JS_FreeCString(ctx, url_s);
+		nsurl_unref(page);
+		return JS_NewInt32(ctx, 0);
+	}
+	JS_FreeCString(ctx, url_s);
+	scheme = nsurl_access(url);
+	if (strncasecmp(scheme, "http:", 5) != 0 &&
+	    strncasecmp(scheme, "https:", 6) != 0) {
+		vita_log("media: %.60s is not fetched (only http and https)",
+			 scheme);
+		nsurl_unref(url);
+		nsurl_unref(page);
+		return JS_NewInt32(ctx, 0);
+	}
+	JS_ToInt32(ctx, &preload, argv[3]);
+	m = calloc(1, sizeof(*m));
+	if (m == NULL) {
+		nsurl_unref(url);
+		nsurl_unref(page);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->thread = thread;
+	m->id = ++media_next_id;
+	m->node = node;
+	dom_node_ref(node);
+	m->video = JS_ToBool(ctx, argv[2]);
+	m->preload = preload;
+	m->url = url;
+	m->referer = page;
+	m->store = bytestore_new(m->video ? 16u * 1024 * 1024 :
+				 4u * 1024 * 1024);
+#ifdef VITASURF_GPU_VIDEO
+	media_gpu_setup();
+#endif
+	m->player = m->store != NULL ? mplayer_new(m->store) : NULL;
+	if (m->player == NULL) {
+		bytestore_free(m->store);
+		m->store = NULL;
+		media_free(m);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->last_ready = -1;
+	m->next = all_media;
+	all_media = m;
+	media_opened++;
+	vita_log("media: %s %.200s", m->video ? "video" : "audio",
+		 nsurl_access(url));
+	media_schedule(0);
+	return JS_NewInt32(ctx, m->id);
+}
+
+static struct js_media *media_arg(JSContext *ctx, int argc,
+				  JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	int32_t id = 0;
+
+	if (thread == NULL || argc < 1 ||
+	    JS_ToInt32(ctx, &id, argv[0]) != 0) {
+		return NULL;
+	}
+	return media_by_id(thread, id);
+}
+
+/*
+ * Web Audio (VitaSurf): vita/js/webaudio.js keeps the API's objects and
+ * checks their arguments, and these natives drive vita/media/webaudio.c,
+ * which renders each context's graph on a thread of its own. A tick
+ * every 20 ms while a context runs or a decode is under way tells the
+ * unit which sources ended, feeds its ScriptProcessorNodes and hands
+ * over what decodeAudioData decoded.
+ */
+struct js_wactx {
+	struct js_wactx *next;
+	jsthread *thread;
+	int id;
+	struct wa_ctx *c;
+	bool offline;
+	bool running;
+	float rate;
+	struct wk_scope *wk;	/* its AudioWorkletGlobalScope, once used */
+};
+
+struct js_wadecode {
+	struct js_wadecode *next;
+	jsthread *thread;
+	int id;
+	struct wa_decode_job *job;
+};
+
+/* where a media element's sound goes: a node of a context */
+struct js_wasink {
+	struct wa_ctx *c;
+	int node;
+};
+
+static struct js_wactx *all_wactx;
+static struct js_wadecode *all_wadecode;
+static int wa_next_id;
+static bool wa_tick_sched;
+static unsigned wa_made;
+
+static void wa_tick_cb(void *p);
+
+static void wa_schedule(int ms)
+{
+	if (!wa_tick_sched) {
+		wa_tick_sched = true;
+		guit->misc->schedule(ms, wa_tick_cb, NULL);
+	}
+}
+
+static struct js_wactx *wa_arg(JSContext *ctx, int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct js_wactx *w;
+	int32_t id = 0;
+
+	if (thread == NULL || argc < 1 || JS_ToInt32(ctx, &id, argv[0]) != 0) {
+		return NULL;
+	}
+	for (w = all_wactx; w != NULL; w = w->next) {
+		if (w->id == id && w->thread == thread) {
+			return w;
+		}
+	}
+	return NULL;
+}
+
+static int32_t wa_int(JSContext *ctx, int argc, JSValueConst *argv, int i)
+{
+	int32_t v = 0;
+
+	if (i < argc) {
+		JS_ToInt32(ctx, &v, argv[i]);
+	}
+	return v;
+}
+
+static double wa_num(JSContext *ctx, int argc, JSValueConst *argv, int i)
+{
+	double v = 0;
+
+	if (i < argc) {
+		JS_ToFloat64(ctx, &v, argv[i]);
+	}
+	return v;
+}
+
+/* a typed array's bytes, of the type asked for (-1 any), or NULL */
+static void *wa_view(JSContext *ctx, JSValueConst v, int type, uint32_t *n)
+{
+	size_t off = 0, len = 0, bpe = 0, total = 0;
+	JSValue ab;
+	uint8_t *base;
+	int t = JS_GetTypedArrayType(v);
+
+	if (t < 0 || (type >= 0 && t != type)) {
+		return NULL;
+	}
+	ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &bpe);
+	if (JS_IsException(ab)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return NULL;
+	}
+	base = JS_GetArrayBuffer(ctx, &total, ab);
+	JS_FreeValue(ctx, ab);
+	if (base == NULL || off + len > total || bpe == 0) {
+		return NULL;
+	}
+	*n = (uint32_t)(len / bpe);
+	return base + off;
+}
+
+/* an array of Float32Arrays, at most max */
+static int wa_channels(JSContext *ctx, JSValueConst arr, float **out, int max,
+		       uint32_t *least)
+{
+	int64_t n = 0;
+	int i, got = 0;
+
+	*least = UINT32_MAX;
+	if (JS_GetLength(ctx, arr, &n) != 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return 0;
+	}
+	for (i = 0; i < n && i < max; i++) {
+		JSValue v = JS_GetPropertyUint32(ctx, arr, (uint32_t)i);
+		uint32_t len = 0;
+		float *f = wa_view(ctx, v, JS_TYPED_ARRAY_FLOAT32, &len);
+
+		JS_FreeValue(ctx, v);
+		if (f == NULL) {
+			return 0;
+		}
+		out[got++] = f;
+		if (len < *least) {
+			*least = len;
+		}
+	}
+	if (got == 0) {
+		*least = 0;
+	}
+	return got;
+}
+
+static void wa_free(struct js_wactx *w)
+{
+	struct js_media *m;
+
+	/* a media element routed into it plays out again */
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->sink != NULL && m->sink->c == w->c) {
+			mplayer_set_sink(m->player, NULL, NULL);
+			free(m->sink);
+			m->sink = NULL;
+		}
+	}
+	wk_scope_free(w->wk);
+	wa_ctx_free(w->c);
+	free(w);
+}
+
+static void wa_drop_thread(jsthread *thread)
+{
+	struct js_wactx **pp = &all_wactx, *w;
+	struct js_wadecode **dp = &all_wadecode, *d;
+
+	while ((w = *pp) != NULL) {
+		if (w->thread == thread) {
+			*pp = w->next;
+			wa_free(w);
+		} else {
+			pp = &w->next;
+		}
+	}
+	while ((d = *dp) != NULL) {
+		if (d->thread == thread) {
+			*dp = d->next;
+			wa_decode_abandon(d->job);
+			free(d);
+		} else {
+			dp = &d->next;
+		}
+	}
+}
+
+/* the unit's function name, called with args, in a script entry */
+static void wa_call(jsthread *thread, const char *name, int argc,
+		    JSValue *args)
+{
+	JSContext *ctx = thread->ctx;
+	JSValue global, fn, r;
+	int i;
+
+	begin_script(thread, SCRIPT_TIMER);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, name);
+	if (JS_IsFunction(ctx, fn)) {
+		r = JS_Call(ctx, fn, global, argc, (JSValueConst *)args);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+	}
+	for (i = 0; i < argc; i++) {
+		JS_FreeValue(ctx, args[i]);
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
+}
+
+/*
+ * A context's worklet scope at the tick: what the page posted is
+ * delivered while the context does not render, and what processors sent
+ * the page, messages and errors, goes to the unit
+ * (NV.__vitaWkMessage). True when it called into the page.
+ */
+static bool wk_worklet_tick(struct js_wactx *w)
+{
+	jsthread *thread = w->thread;
+	JSContext *ctx = thread->ctx;
+	int port, kind, id = w->id, n = 0;
+	JSValue v;
+	char *text;
+	bool called = false;
+
+	if (!w->running || w->offline) {
+		wk_pump(w->wk);
+	}
+	while (n++ < 256 && w->wk != NULL &&
+	       (kind = wk_take(w->wk, ctx, &port, &v, &text)) >= 0) {
+		JSValue args[4];
+
+		args[0] = JS_NewInt32(ctx, id);
+		args[1] = JS_NewInt32(ctx, port);
+		args[2] = JS_NewInt32(ctx, kind);
+		args[3] = kind == 1 ? JS_NewString(ctx, text ? text : "") : v;
+		free(text);
+		wa_call(thread, "__vitaWkMessage", 4, args);
+		called = true;
+		/* the handler may have closed the context */
+		for (w = all_wactx; w != NULL && w->id != id; w = w->next) {
+		}
+		if (w == NULL) {
+			break;
+		}
+	}
+	return called;
+}
+
+static void wa_tick_cb(void *p)
+{
+	struct js_wactx *w, *wn;
+	struct js_wadecode **dp, *d;
+	bool busy = false;
+
+	(void)p;
+	wa_tick_sched = false;
+	for (w = all_wactx; w != NULL; w = wn) {
+		int ended[64], n, i;
+		jsthread *thread = w->thread;
+
+		wn = w->next;
+		if (thread->closed || thread->ctx == NULL ||
+		    thread_frozen(thread, FROZEN_ASK)) {
+			continue;
+		}
+		if (w->wk != NULL) {
+			busy = true;
+			if (wk_worklet_tick(w)) {
+				/* the list may have changed in the page's
+				 * handlers */
+				for (wn = all_wactx; wn != NULL && wn != w;
+				     wn = wn->next) {
+				}
+				if (wn == NULL) {
+					break;
+				}
+				wn = wn->next;
+			}
+		}
+		if (w->offline) {
+			continue;
+		}
+		busy |= w->running;
+		n = wa_ended(w->c, ended, 64);
+		if (n > 0 || w->running) {
+			JSContext *ctx = thread->ctx;
+			JSValue args[3], list = JS_NewArray(ctx);
+
+			for (i = 0; i < n; i++) {
+				JS_SetPropertyUint32(ctx, list, (uint32_t)i,
+						     JS_NewInt32(ctx, ended[i]));
+			}
+			args[0] = JS_NewInt32(ctx, w->id);
+			args[1] = list;
+			args[2] = JS_NewFloat64(ctx, wa_ctx_time(w->c));
+			/* the list may change in the call: wn is looked for
+			 * again */
+			wa_call(thread, "__vitaWaTick", 3, args);
+			for (wn = all_wactx; wn != NULL && wn != w; wn = wn->next) {
+			}
+			wn = wn != NULL ? wn->next : NULL;
+		}
+	}
+	for (dp = &all_wadecode; (d = *dp) != NULL;) {
+		float **out = NULL;
+		uint32_t frames = 0;
+		char why[128] = "";
+		int ch = wa_decode_poll(d->job, &out, &frames, why, sizeof(why));
+		jsthread *thread = d->thread;
+
+		if (ch < 0) {
+			busy = true;
+			dp = &d->next;
+			continue;
+		}
+		*dp = d->next;
+		if (!thread->closed && thread->ctx != NULL) {
+			JSContext *ctx = thread->ctx;
+			JSValue args[3];
+			int i;
+
+			args[0] = JS_NewInt32(ctx, d->id);
+			if (ch > 0) {
+				args[1] = JS_NewArray(ctx);
+				for (i = 0; i < ch; i++) {
+					JS_SetPropertyUint32(ctx, args[1], (uint32_t)i,
+						JS_NewArrayBufferCopy(ctx,
+							(const uint8_t *)out[i],
+							(size_t)frames * sizeof(float)));
+				}
+			} else {
+				args[1] = JS_NULL;
+			}
+			args[2] = JS_NewString(ctx, why);
+			wa_call(thread, "__vitaWaDecoded", 3, args);
+		}
+		if (out != NULL) {
+			int i;
+
+			for (i = 0; i < ch; i++) {
+				free(out[i]);
+			}
+			free(out);
+		}
+		free(d);
+	}
+	if (busy) {
+		wa_schedule(20);
+	}
+}
+
+/* __vitaWaNew(rate, offline, channels, length) -> id, or 0 */
+static JSValue win_vita_wa_new(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct js_wactx *w;
+	bool offline = argc > 1 && JS_ToBool(ctx, argv[1]);
+
+	(void)this_val;
+	if (thread == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	w = calloc(1, sizeof(*w));
+	if (w == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	w->c = wa_ctx_new((float)wa_num(ctx, argc, argv, 0), offline,
+			  wa_int(ctx, argc, argv, 2),
+			  (uint32_t)wa_num(ctx, argc, argv, 3));
+	if (w->c == NULL) {
+		free(w);
+		return JS_NewInt32(ctx, 0);
+	}
+	w->thread = thread;
+	w->id = ++wa_next_id;
+	w->offline = offline;
+	w->rate = (float)wa_num(ctx, argc, argv, 0);
+	w->next = all_wactx;
+	all_wactx = w;
+	if (wa_made++ == 0 || !offline) {
+		vita_log("webaudio: %s context at %d Hz",
+			 offline ? "an offline" : "a", (int)wa_num(ctx, argc, argv, 0));
+	}
+	return JS_NewInt32(ctx, w->id);
+}
+
+/* __vitaWaClose(id) */
+static JSValue win_vita_wa_close(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv), **pp;
+
+	(void)this_val;
+	if (w != NULL) {
+		for (pp = &all_wactx; *pp != NULL; pp = &(*pp)->next) {
+			if (*pp == w) {
+				*pp = w->next;
+				break;
+			}
+		}
+		wa_free(w);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaRun(id, running) */
+static JSValue win_vita_wa_run(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL && argc > 1) {
+		w->running = JS_ToBool(ctx, argv[1]);
+		wa_ctx_run(w->c, w->running);
+		if (w->running) {
+			wa_schedule(20);
+		}
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaTime(id, what): 0 currentTime, 1 the output's latency */
+static JSValue win_vita_wa_time(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewFloat64(ctx, 0);
+	}
+	return JS_NewFloat64(ctx, wa_int(ctx, argc, argv, 1) == 1 ?
+			     wa_ctx_latency(w->c) : wa_ctx_time(w->c));
+}
+
+/* __vitaWaNode(id, type, inputs, outputs, channels) -> node, or 0 */
+static JSValue win_vita_wa_node(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	return JS_NewInt32(ctx, wa_node_new(w->c,
+		(enum wa_type)wa_int(ctx, argc, argv, 1),
+		wa_int(ctx, argc, argv, 2), wa_int(ctx, argc, argv, 3),
+		wa_int(ctx, argc, argv, 4)));
+}
+
+/* __vitaWaOp(id, what, a, b, c, d, e): the graph's changes, by number */
+static JSValue win_vita_wa_op(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	int32_t a = wa_int(ctx, argc, argv, 2), b = wa_int(ctx, argc, argv, 3);
+	int32_t c = wa_int(ctx, argc, argv, 4), d = wa_int(ctx, argc, argv, 5);
+	int32_t e = wa_int(ctx, argc, argv, 6);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_FALSE;
+	}
+	switch (wa_int(ctx, argc, argv, 1)) {
+	case 1: /* release a */
+		wa_node_release(w->c, a);
+		break;
+	case 2: /* connect a's output b to c's input d */
+		return JS_NewBool(ctx, wa_connect(w->c, a, b, c, d));
+	case 3: /* connect a's output b to c's parameter d */
+		return JS_NewBool(ctx, wa_connect_param(w->c, a, b, c, d));
+	case 4: /* disconnect a's output b from c's input d or parameter e */
+		wa_disconnect(w->c, a, b, c, d, e);
+		break;
+	case 5: /* a's channel count b, mode c, interpretation d */
+		wa_node_channels(w->c, a, b, c, d);
+		break;
+	case 6: /* parameter b of a is a-rate (c) */
+		wa_param_rate(w->c, a, b, c != 0);
+		break;
+	case 8: { /* what the worklet's processors sent, as [port, kind,
+		   * value]: an offline context's, before it closes */
+		JSValue list = JS_NewArray(ctx), v;
+		int port, kind, n = 0;
+		char *text;
+
+		while (w->wk != NULL && n < 256 &&
+		       (kind = wk_take(w->wk, ctx, &port, &v, &text)) >= 0) {
+			JSValue e = JS_NewArray(ctx);
+
+			JS_SetPropertyUint32(ctx, e, 0, JS_NewInt32(ctx, port));
+			JS_SetPropertyUint32(ctx, e, 1, JS_NewInt32(ctx, kind));
+			JS_SetPropertyUint32(ctx, e, 2, kind == 1 ?
+				JS_NewString(ctx, text ? text : "") : v);
+			free(text);
+			JS_SetPropertyUint32(ctx, list, (uint32_t)n++, e);
+		}
+		return list;
+	}
+	case 7: { /* the sources that ended since last asked */
+		int ended[64], n = wa_ended(w->c, ended, 64), i;
+		JSValue list = JS_NewArray(ctx);
+
+		for (i = 0; i < n; i++) {
+			JS_SetPropertyUint32(ctx, list, (uint32_t)i,
+					     JS_NewInt32(ctx, ended[i]));
+		}
+		return list;
+	}
+	default:
+		break;
+	}
+	return JS_TRUE;
+}
+
+/* __vitaWaParam(id, node, param, default, min, max, arate) */
+static JSValue win_vita_wa_param(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_param_range(w->c, wa_int(ctx, argc, argv, 1),
+			       wa_int(ctx, argc, argv, 2),
+			       (float)wa_num(ctx, argc, argv, 3),
+			       (float)wa_num(ctx, argc, argv, 4),
+			       (float)wa_num(ctx, argc, argv, 5),
+			       argc > 6 && JS_ToBool(ctx, argv[6]));
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaEvent(id, node, param, type, time, value, tau, curve) */
+static JSValue win_vita_wa_event(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	const float *curve = NULL;
+	uint32_t n = 0;
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_UNDEFINED;
+	}
+	if (argc > 7) {
+		curve = wa_view(ctx, argv[7], JS_TYPED_ARRAY_FLOAT32, &n);
+	}
+	wa_param_event(w->c, wa_int(ctx, argc, argv, 1),
+		       wa_int(ctx, argc, argv, 2),
+		       (enum wa_event)wa_int(ctx, argc, argv, 3),
+		       wa_num(ctx, argc, argv, 4),
+		       (float)wa_num(ctx, argc, argv, 5),
+		       wa_num(ctx, argc, argv, 6), curve,
+		       curve != NULL ? (int)n : 0);
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaValue(id, node, param) -> its value now */
+static JSValue win_vita_wa_value(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewFloat64(ctx, 0);
+	}
+	return JS_NewFloat64(ctx, wa_param_value(w->c,
+		wa_int(ctx, argc, argv, 1), wa_int(ctx, argc, argv, 2)));
+}
+
+/* __vitaWaSet(id, node, what, value) */
+static JSValue win_vita_wa_set(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_node_set(w->c, wa_int(ctx, argc, argv, 1),
+			    wa_int(ctx, argc, argv, 2),
+			    wa_num(ctx, argc, argv, 3));
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaData(id, node, what, [Float32Array], length, rate) */
+static JSValue win_vita_wa_data(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	float *chs[WA_MAX_CHANNELS];
+	uint32_t least = 0, len;
+	int n = 0;
+
+	(void)this_val;
+	if (w == NULL || argc < 6) {
+		return JS_UNDEFINED;
+	}
+	if (JS_IsArray(argv[3])) {
+		n = wa_channels(ctx, argv[3], chs, WA_MAX_CHANNELS, &least);
+	}
+	len = (uint32_t)wa_num(ctx, argc, argv, 4);
+	if (n > 0 && len > least) {
+		len = least;
+	}
+	wa_node_data(w->c, wa_int(ctx, argc, argv, 1),
+		     wa_int(ctx, argc, argv, 2), (const float *const *)chs, n,
+		     n > 0 ? len : 0, (float)wa_num(ctx, argc, argv, 5));
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaStart(id, node, when, offset, duration), duration < 0 none;
+ * __vitaWaStop(id, node, when) */
+static JSValue win_vita_wa_start(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_node_start(w->c, wa_int(ctx, argc, argv, 1),
+			      wa_num(ctx, argc, argv, 2),
+			      wa_num(ctx, argc, argv, 3),
+			      wa_num(ctx, argc, argv, 4));
+	}
+	return JS_UNDEFINED;
+}
+
+static JSValue win_vita_wa_stop(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w != NULL) {
+		wa_node_stop(w->c, wa_int(ctx, argc, argv, 1),
+			     wa_num(ctx, argc, argv, 2));
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaRead(id, node, what, array) -> the values written: an
+ * analyser's float or byte time domain or frequency data (0 to 3), or a
+ * compressor's reduction (4, returned) */
+static JSValue win_vita_wa_read(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	int32_t what = wa_int(ctx, argc, argv, 2);
+	uint32_t n = 0;
+	void *buf;
+
+	(void)this_val;
+	if (w == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	if (what == 4) {
+		return JS_NewFloat64(ctx, wa_compressor_reduction(w->c,
+					wa_int(ctx, argc, argv, 1)));
+	}
+	if (argc < 4) {
+		return JS_NewInt32(ctx, 0);
+	}
+	buf = wa_view(ctx, argv[3], (what & 2) ? JS_TYPED_ARRAY_UINT8 :
+		      JS_TYPED_ARRAY_FLOAT32, &n);
+	if (buf == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	return JS_NewInt32(ctx, wa_analyser(w->c, wa_int(ctx, argc, argv, 1),
+		/* 0 float time, 1 float frequency, 2 byte time, 3 byte
+		 * frequency: wa_analyser's 0 time, 1 dB, 2 byte time, 3 bytes */
+		what, buf, (int)n));
+}
+
+/* __vitaWaResponse(id, node, frequencies, magnitudes, phases) */
+static JSValue win_vita_wa_response(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	uint32_t a = 0, b = 0, c = 0;
+	float *f, *m, *p;
+
+	(void)this_val;
+	if (w == NULL || argc < 5) {
+		return JS_UNDEFINED;
+	}
+	f = wa_view(ctx, argv[2], JS_TYPED_ARRAY_FLOAT32, &a);
+	m = wa_view(ctx, argv[3], JS_TYPED_ARRAY_FLOAT32, &b);
+	p = wa_view(ctx, argv[4], JS_TYPED_ARRAY_FLOAT32, &c);
+	if (f != NULL && m != NULL && p != NULL) {
+		uint32_t n = a < b ? a : b;
+
+		n = n < c ? n : c;
+		wa_frequency_response(w->c, wa_int(ctx, argc, argv, 1), f, m, p,
+				      (int)n);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaWaRender(id, [Float32Array]): an offline context's next frames,
+ * as many as the arrays hold */
+static JSValue win_vita_wa_render(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	float *chs[WA_MAX_CHANNELS];
+	uint32_t least = 0;
+	int n;
+
+	(void)this_val;
+	if (w == NULL || !w->offline || argc < 2) {
+		return JS_FALSE;
+	}
+	n = wa_channels(ctx, argv[1], chs, WA_MAX_CHANNELS, &least);
+	if (n == 0) {
+		return JS_FALSE;
+	}
+	return JS_NewBool(ctx, wa_render_offline(w->c, chs, least));
+}
+
+/* __vitaWaDecode(arraybuffer, rate) -> a job id; NV.__vitaWaDecoded(id,
+ * [ArrayBuffer] or null, why) when it is done */
+static JSValue win_vita_wa_decode(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct js_wadecode *d;
+	size_t len = 0;
+	uint8_t *data;
+
+	(void)this_val;
+	if (thread == NULL || argc < 2) {
+		return JS_NewInt32(ctx, 0);
+	}
+	data = JS_GetArrayBuffer(ctx, &len, argv[0]);
+	if (data == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_NewInt32(ctx, 0);
+	}
+	d = calloc(1, sizeof(*d));
+	if (d == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	d->job = wa_decode_start(data, (uint32_t)len,
+				 (float)wa_num(ctx, argc, argv, 1));
+	if (d->job == NULL) {
+		free(d);
+		return JS_NewInt32(ctx, 0);
+	}
+	d->thread = thread;
+	d->id = ++wa_next_id;
+	d->next = all_wadecode;
+	all_wadecode = d;
+	wa_schedule(0);
+	return JS_NewInt32(ctx, d->id);
+}
+
+/* __vitaWaScript(id, node, what, [Float32Array]): 1 takes a block of
+ * what came in, if one has (true), 2 gives a block to go out */
+static JSValue win_vita_wa_script(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	float *chs[WA_MAX_CHANNELS];
+	uint32_t least = 0;
+	int n;
+
+	(void)this_val;
+	if (w == NULL || argc < 4) {
+		return JS_FALSE;
+	}
+	n = wa_channels(ctx, argv[3], chs, WA_MAX_CHANNELS, &least);
+	if (n == 0 || least == 0) {
+		return JS_FALSE;
+	}
+	if (wa_int(ctx, argc, argv, 2) == 1) {
+		return JS_NewBool(ctx, wa_script_take(w->c,
+			wa_int(ctx, argc, argv, 1), chs, n, (int)least) > 0);
+	}
+	wa_script_give(w->c, wa_int(ctx, argc, argv, 1),
+		       (const float *const *)chs, n, (int)least);
+	return JS_TRUE;
+}
+
+static int wa_sink(void *p, const int16_t *pcm, int frames, int rate,
+		   double volume, bool muted)
+{
+	struct js_wasink *s = p;
+
+	if (pcm == NULL) {
+		return wa_media_room(s->c, s->node, rate);
+	}
+	wa_media_push(s->c, s->node, pcm, frames, rate,
+		      muted ? 0.0f : (float)volume);
+	return frames;
+}
+
+/* __vitaWaMedia(id, node, mediaId): a media element's sound to node */
+static JSValue win_vita_wa_media(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	jsthread *thread = media_thread_of(ctx);
+	struct js_media *m;
+	struct js_wasink *s;
+
+	(void)this_val;
+	if (w == NULL || thread == NULL) {
+		return JS_FALSE;
+	}
+	m = media_by_id(thread, wa_int(ctx, argc, argv, 2));
+	if (m == NULL || m->player == NULL) {
+		return JS_FALSE;
+	}
+	s = calloc(1, sizeof(*s));
+	if (s == NULL) {
+		return JS_FALSE;
+	}
+	s->c = w->c;
+	s->node = wa_int(ctx, argc, argv, 1);
+	mplayer_set_sink(m->player, wa_sink, s);
+	free(m->sink);
+	m->sink = s;
+	return JS_TRUE;
+}
+
+static void wk_source_init(void);
+
+/* the context's worklet scope, made at its first module */
+static struct wk_scope *wk_of(struct js_wactx *w)
+{
+	if (w->wk == NULL) {
+		wk_source_init();
+		w->wk = wk_scope_new(w->c, w->rate);
+		if (w->wk != NULL) {
+			vita_log("webaudio: an AudioWorkletGlobalScope at %d Hz",
+				 (int)w->rate);
+		}
+	}
+	return w->wk;
+}
+
+/* __vitaWkAddModule(id, url, [[url, text]...], [[base, spec, url]...])
+ * -> [null or why it failed, the JSON of what it registered] */
+static JSValue win_vita_wk_add_module(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	struct wk_scope *s;
+	const char *url;
+	char *err = NULL, *reg = NULL;
+	int64_t n = 0, i;
+	JSValue out;
+
+	(void)this_val;
+	if (w == NULL || argc < 4 || (s = wk_of(w)) == NULL) {
+		return JS_NULL;
+	}
+	if (JS_GetLength(ctx, argv[2], &n) == 0) {
+		for (i = 0; i < n; i++) {
+			JSValue e = JS_GetPropertyInt64(ctx, argv[2], i);
+			JSValue u = JS_GetPropertyUint32(ctx, e, 0);
+			JSValue t = JS_GetPropertyUint32(ctx, e, 1);
+			const char *us = JS_ToCString(ctx, u);
+			size_t tl = 0;
+			const char *ts = JS_ToCStringLen(ctx, &tl, t);
+
+			if (us != NULL && ts != NULL) {
+				wk_add_source(s, us, ts, tl);
+			}
+			if (us) JS_FreeCString(ctx, us);
+			if (ts) JS_FreeCString(ctx, ts);
+			JS_FreeValue(ctx, u);
+			JS_FreeValue(ctx, t);
+			JS_FreeValue(ctx, e);
+		}
+	}
+	if (JS_GetLength(ctx, argv[3], &n) == 0) {
+		for (i = 0; i < n; i++) {
+			JSValue e = JS_GetPropertyInt64(ctx, argv[3], i);
+			const char *b, *sp, *u;
+			JSValue vb = JS_GetPropertyUint32(ctx, e, 0);
+			JSValue vs = JS_GetPropertyUint32(ctx, e, 1);
+			JSValue vu = JS_GetPropertyUint32(ctx, e, 2);
+
+			b = JS_ToCString(ctx, vb);
+			sp = JS_ToCString(ctx, vs);
+			u = JS_ToCString(ctx, vu);
+			if (b != NULL && sp != NULL && u != NULL) {
+				wk_add_link(s, b, sp, u);
+			}
+			if (b) JS_FreeCString(ctx, b);
+			if (sp) JS_FreeCString(ctx, sp);
+			if (u) JS_FreeCString(ctx, u);
+			JS_FreeValue(ctx, vb);
+			JS_FreeValue(ctx, vs);
+			JS_FreeValue(ctx, vu);
+			JS_FreeValue(ctx, e);
+		}
+	}
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	url = JS_ToCString(ctx, argv[1]);
+	if (url == NULL) {
+		return JS_EXCEPTION;
+	}
+	err = wk_run_module(s, url, &reg);
+	if (err != NULL) {
+		vita_log("webaudio: the worklet module %.200s failed: %.300s",
+			 url, err);
+	}
+	JS_FreeCString(ctx, url);
+	out = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, out, 0, err != NULL ?
+			     JS_NewString(ctx, err) : JS_NULL);
+	JS_SetPropertyUint32(ctx, out, 1, reg != NULL ?
+			     JS_NewString(ctx, reg) : JS_NewString(ctx, "[]"));
+	free(err);
+	free(reg);
+	wa_schedule(20);
+	return out;
+}
+
+/* __vitaWkNode(id, node, name, options, [param names], [output channels])
+ * -> null, or why the processor was not made */
+static JSValue win_vita_wk_node(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+	int32_t node = wa_int(ctx, argc, argv, 1);
+	const char *name, *names[64];
+	int out_ch[WA_MAX_CHANNELS], n_names = 0, n_out = 0, i;
+	int64_t n = 0;
+	struct wk_proc *proc;
+	char *err = NULL;
+	JSValue r;
+
+	(void)this_val;
+	if (w == NULL || argc < 6 || w->wk == NULL) {
+		return JS_NewString(ctx, "no worklet scope");
+	}
+	if (JS_GetLength(ctx, argv[4], &n) == 0) {
+		for (i = 0; i < n && i < 64; i++) {
+			JSValue v = JS_GetPropertyUint32(ctx, argv[4], (uint32_t)i);
+
+			names[n_names] = JS_ToCString(ctx, v);
+			JS_FreeValue(ctx, v);
+			if (names[n_names] != NULL) {
+				n_names++;
+			}
+		}
+	}
+	if (JS_GetLength(ctx, argv[5], &n) == 0) {
+		for (i = 0; i < n && i < WA_MAX_CHANNELS; i++) {
+			JSValue v = JS_GetPropertyUint32(ctx, argv[5], (uint32_t)i);
+			int32_t k = 0;
+
+			JS_ToInt32(ctx, &k, v);
+			JS_FreeValue(ctx, v);
+			out_ch[n_out++] = k;
+		}
+	}
+	JS_FreeValue(ctx, JS_GetException(ctx));
+	name = JS_ToCString(ctx, argv[2]);
+	if (name == NULL || !wa_node_worklet(w->c, node, n_names, out_ch,
+					     n_out)) {
+		if (name) JS_FreeCString(ctx, name);
+		for (i = 0; i < n_names; i++) JS_FreeCString(ctx, names[i]);
+		return JS_NewString(ctx, "the node could not be made");
+	}
+	proc = wk_processor_new(w->wk, ctx, argv[3], node, name, names,
+				n_names, &err);
+	JS_FreeCString(ctx, name);
+	for (i = 0; i < n_names; i++) JS_FreeCString(ctx, names[i]);
+	if (proc != NULL) {
+		wa_node_processor(w->c, node, proc);
+	}
+	r = err != NULL ? JS_NewString(ctx, err) : JS_NULL;
+	free(err);
+	wa_schedule(20);
+	return r;
+}
+
+/* __vitaWkPost(id, port, value) -> whether it cloned */
+static JSValue win_vita_wk_post(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_wactx *w = wa_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (w == NULL || w->wk == NULL || argc < 3) {
+		return JS_TRUE;
+	}
+	if (!wk_post(w->wk, ctx, argv[2], wa_int(ctx, argc, argv, 1))) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_FALSE;
+	}
+	wa_schedule(0);
+	return JS_TRUE;
+}
+
+static const struct {
+	const char *name;
+	JSCFunction *fn;
+	int len;
+} wa_natives[] = {
+	{ "__vitaWkAddModule", win_vita_wk_add_module, 4 },
+	{ "__vitaWkNode", win_vita_wk_node, 6 },
+	{ "__vitaWkPost", win_vita_wk_post, 3 },
+	{ "__vitaWaNew", win_vita_wa_new, 4 },
+	{ "__vitaWaClose", win_vita_wa_close, 1 },
+	{ "__vitaWaRun", win_vita_wa_run, 2 },
+	{ "__vitaWaTime", win_vita_wa_time, 2 },
+	{ "__vitaWaNode", win_vita_wa_node, 5 },
+	{ "__vitaWaOp", win_vita_wa_op, 7 },
+	{ "__vitaWaParam", win_vita_wa_param, 7 },
+	{ "__vitaWaEvent", win_vita_wa_event, 8 },
+	{ "__vitaWaValue", win_vita_wa_value, 3 },
+	{ "__vitaWaSet", win_vita_wa_set, 4 },
+	{ "__vitaWaData", win_vita_wa_data, 6 },
+	{ "__vitaWaStart", win_vita_wa_start, 5 },
+	{ "__vitaWaStop", win_vita_wa_stop, 3 },
+	{ "__vitaWaRead", win_vita_wa_read, 4 },
+	{ "__vitaWaResponse", win_vita_wa_response, 5 },
+	{ "__vitaWaRender", win_vita_wa_render, 2 },
+	{ "__vitaWaDecode", win_vita_wa_decode, 2 },
+	{ "__vitaWaScript", win_vita_wa_script, 4 },
+	{ "__vitaWaMedia", win_vita_wa_media, 3 },
+};
+
+/* __vitaMseOpen(el, isVideo) -> id, or 0: a player for a MediaSource
+ * the element's resource selection found at an object URL */
+static JSValue win_vita_mse_open(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct dom_node *node;
+	struct js_media *m;
+
+	(void)this_val;
+	if (argc < 2 || thread == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	m = calloc(1, sizeof(*m));
+	if (m == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	m->thread = thread;
+	m->id = ++media_next_id;
+	m->node = node;
+	dom_node_ref(node);
+	m->video = JS_ToBool(ctx, argv[1]);
+	m->preload = 2;
+	m->mse = mse_source_new();
+#ifdef VITASURF_GPU_VIDEO
+	media_gpu_setup();
+#endif
+	m->player = m->mse != NULL ? mplayer_new_mse(m->mse) : NULL;
+	if (m->player == NULL) {
+		media_free(m);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->last_ready = -1;
+	m->next = all_media;
+	all_media = m;
+	media_opened++;
+	vita_log("media: a Media Source attached to a%s", m->video ?
+		 " video" : "n audio element");
+	media_schedule(0);
+	return JS_NewInt32(ctx, m->id);
+}
+
+static struct mse_buffer *mse_buf_arg(JSContext *ctx, struct js_media *m,
+				      int argc, JSValueConst *argv)
+{
+	int32_t h = 0;
+
+	if (m == NULL || m->mse == NULL || argc < 2 ||
+	    JS_ToInt32(ctx, &h, argv[1]) != 0 || h < 1 || h > 4) {
+		return NULL;
+	}
+	return m->bufs[h - 1];
+}
+
+static int64_t secs_to_us(double v)
+{
+	if (v != v) {
+		return -1;
+	}
+	if (v >= 9.2e12) {
+		return INT64_MAX;
+	}
+	if (v <= -9.2e12) {
+		return INT64_MIN;
+	}
+	return (int64_t)(v * 1e6 + (v >= 0 ? 0.5 : -0.5));
+}
+
+/* __vitaMseAddBuffer(id, type) -> handle, or 0 */
+static JSValue win_vita_mse_add(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	const char *type;
+	int i;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 2) {
+		return JS_NewInt32(ctx, 0);
+	}
+	type = JS_ToCString(ctx, argv[1]);
+	if (type == NULL) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; i < 4; i++) {
+		if (m->bufs[i] == NULL) {
+			/* Chrome's quotas for a device with little memory:
+			 * video 24 MB, audio 4 MB */
+			bool audio = strncasecmp(type, "audio/", 6) == 0;
+
+			m->bufs[i] = mse_buffer_new(m->mse, type, audio ?
+						    4u * 1024 * 1024 :
+						    24u * 1024 * 1024);
+			JS_FreeCString(ctx, type);
+			return JS_NewInt32(ctx, m->bufs[i] != NULL ? i + 1 : 0);
+		}
+	}
+	JS_FreeCString(ctx, type);
+	return JS_NewInt32(ctx, 0);
+}
+
+/* __vitaMseRemoveBuffer(id, handle) */
+static JSValue win_vita_mse_remove_buffer(JSContext *ctx,
+					  JSValueConst this_val, int argc,
+					  JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	int i;
+
+	(void)this_val;
+	if (b != NULL) {
+		for (i = 0; i < 4; i++) {
+			if (m->bufs[i] == b) {
+				m->bufs[i] = NULL;
+			}
+		}
+		mse_buffer_free(b);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaMseAppend(id, handle, buffer) -> [0 ok, 1 decode error, 2 quota
+ * exceeded, why] */
+static JSValue win_vita_mse_append(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	uint8_t *data;
+	size_t len = 0, off = 0, bpe = 0;
+	JSValue ab = JS_UNDEFINED, r;
+	char why[96] = "";
+	enum mse_result res = MSE_DECODE_ERROR;
+
+	(void)this_val;
+	if (b == NULL || argc < 3) {
+		return JS_NULL;
+	}
+	/* a view is asked for its buffer without an ArrayBuffer's read
+	   throwing first, which the log reported as an error for every
+	   segment YouTube appends (VitaSurf) */
+	data = JS_IsArrayBuffer(argv[2]) ?
+		JS_GetArrayBuffer(ctx, &len, argv[2]) : NULL;
+	if (data == NULL && JS_GetTypedArrayType(argv[2]) >= 0) {
+		ab = JS_GetTypedArrayBuffer(ctx, argv[2], &off, &len, &bpe);
+		if (JS_IsException(ab)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			ab = JS_UNDEFINED;
+		} else {
+			size_t whole = 0;
+
+			data = JS_GetArrayBuffer(ctx, &whole, ab);
+			if (data != NULL) {
+				data += off;
+			}
+		}
+	}
+	if (data != NULL || len == 0) {
+		uint64_t t0 = now_ms();
+
+		res = mse_append(b, data, (uint32_t)len,
+				 (int64_t)(m->st.current_time * 1e6), why,
+				 sizeof(why));
+		m->appends++;
+		m->append_kb += (unsigned int)((len + 1023) / 1024);
+		if (res == MSE_DECODE_ERROR) {
+			m->append_failed++;
+		} else if (res == MSE_QUOTA) {
+			m->append_full++;
+		}
+		if (now_ms() - t0 > 50) {
+			vita_log("media: an append of %u KB took %u ms",
+				 (unsigned int)(len / 1024),
+				 (unsigned int)(now_ms() - t0));
+		}
+	}
+	JS_FreeValue(ctx, ab);
+	if (res == MSE_DECODE_ERROR) {
+		vita_log("media: an append failed: %s", why);
+	}
+	media_schedule(0);
+	r = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, r, 0, JS_NewInt32(ctx, (int)res));
+	JS_SetPropertyUint32(ctx, r, 1, JS_NewString(ctx, why));
+	return r;
+}
+
+/* __vitaMseOp(id, handle, what, a, b): 1 abort, 2 remove a..b,
+ * 3 timestampOffset a, 4 sequence a, 5 append window a..b, 6 duration a
+ * (handle 0), 7 ended a (handle 0) */
+static JSValue win_vita_mse_op(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	int32_t what = 0;
+	double a = 0, z = 0;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 3) {
+		return JS_UNDEFINED;
+	}
+	JS_ToInt32(ctx, &what, argv[2]);
+	if (argc > 3) JS_ToFloat64(ctx, &a, argv[3]);
+	if (argc > 4) JS_ToFloat64(ctx, &z, argv[4]);
+	switch (what) {
+	case 1:
+		if (b) mse_reset_parser(b);
+		break;
+	case 2:
+		if (b) mse_remove(b, secs_to_us(a), secs_to_us(z));
+		break;
+	case 3:
+		if (b) mse_set_offset(b, secs_to_us(a));
+		break;
+	case 4:
+		if (b) mse_set_sequence(b, a != 0);
+		break;
+	case 5:
+		if (b) mse_set_window(b, secs_to_us(a), secs_to_us(z));
+		break;
+	case 6:
+		mse_set_duration(m->mse, secs_to_us(a));
+		break;
+	case 7:
+		mse_set_ended(m->mse, a != 0);
+		break;
+	default:
+		break;
+	}
+	media_schedule(0);
+	return JS_UNDEFINED;
+}
+
+/* __vitaMseGet(id, handle, what): 1 timestampOffset, 2 the buffer's
+ * ranges (the source's with handle 0) as [start, end, ...], 3 the
+ * highest end, 4 whether it has had its first initialization segment */
+static JSValue win_vita_mse_get(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	struct mse_buffer *b = mse_buf_arg(ctx, m, argc, argv);
+	int32_t what = 0;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 3) {
+		return JS_UNDEFINED;
+	}
+	JS_ToInt32(ctx, &what, argv[2]);
+	switch (what) {
+	case 1:
+		return JS_NewFloat64(ctx, b ? mse_get_offset(b) / 1e6 : 0);
+	case 2: {
+		int64_t r[2 * 64];
+		int n = b ? mse_buffer_ranges(b, r, 64) :
+			mse_source_ranges(m->mse, r, 64), i;
+		JSValue arr = JS_NewArray(ctx);
+
+		for (i = 0; i < 2 * n; i++) {
+			JS_SetPropertyUint32(ctx, arr, (uint32_t)i,
+					     JS_NewFloat64(ctx, r[i] / 1e6));
+		}
+		return arr;
+	}
+	case 3:
+		return JS_NewFloat64(ctx, mse_highest_end(m->mse) / 1e6);
+	case 4:
+		return JS_NewBool(ctx, b != NULL && mse_buffer_initialised(b));
+	case 5: {
+		int64_t d = mse_duration(m->mse);
+
+		if (d < 0) {
+			return JS_NewFloat64(ctx, NAN);
+		}
+		return JS_NewFloat64(ctx, d == INT64_MAX ? INFINITY : d / 1e6);
+	}
+	case 6: {
+		/* init data an initialization segment's pssh boxes gave,
+		 * for the element's encrypted event, or null */
+		uint8_t *data;
+		uint32_t len;
+		JSValue ab;
+
+		if (!mse_take_init_data(m->mse, &data, &len)) {
+			return JS_NULL;
+		}
+		ab = JS_NewArrayBufferCopy(ctx, data, len);
+		free(data);
+		return ab;
+	}
+	case 7:
+		return JS_NewBool(ctx, mse_waiting_for_key(m->mse));
+	default:
+		return JS_UNDEFINED;
+	}
+}
+
+/* __vitaMseKey(id, kid, key): a usable content key a MediaKeys has, for
+ * the source attached to the element (Encrypted Media Extensions); the
+ * key goes no further than the source's table */
+static JSValue win_vita_mse_key(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	uint8_t *kid, *key;
+	size_t kl = 0, ky = 0;
+
+	(void)this_val;
+	if (m == NULL || m->mse == NULL || argc < 3) {
+		return JS_FALSE;
+	}
+	kid = JS_GetArrayBuffer(ctx, &kl, argv[1]);
+	key = JS_GetArrayBuffer(ctx, &ky, argv[2]);
+	if (kid == NULL || key == NULL || kl != 16 || ky != 16) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_FALSE;
+	}
+	mse_add_key(m->mse, kid, key);
+	media_schedule(0);
+	return JS_TRUE;
+}
+
+/* __vitaMediaOpenBytes(el, arrayBuffer, isVideo) -> id: a Blob's bytes,
+ * played as a fetched resource is, with nothing to fetch */
+static JSValue win_vita_media_open_bytes(JSContext *ctx, JSValueConst this_val,
+					 int argc, JSValueConst *argv)
+{
+	jsthread *thread = media_thread_of(ctx);
+	struct dom_node *node;
+	struct js_media *m;
+	uint8_t *data;
+	size_t len = 0;
+
+	(void)this_val;
+	if (argc < 3 || thread == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	data = JS_GetArrayBuffer(ctx, &len, argv[1]);
+	if (node == NULL || data == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return JS_NewInt32(ctx, 0);
+	}
+	m = calloc(1, sizeof(*m));
+	if (m == NULL) {
+		return JS_NewInt32(ctx, 0);
+	}
+	m->thread = thread;
+	m->id = ++media_next_id;
+	m->node = node;
+	dom_node_ref(node);
+	m->video = JS_ToBool(ctx, argv[2]);
+	m->preload = 2;
+	/* the whole of it, held as it is */
+	m->store = bytestore_new((uint32_t)len + 2 * BYTESTORE_BLOCK);
+	if (m->store != NULL) {
+		bytestore_write(m->store, 0, data, (uint32_t)len);
+		bytestore_set_size(m->store, (int64_t)len);
+#ifdef VITASURF_GPU_VIDEO
+		media_gpu_setup();
+#endif
+		m->player = mplayer_new(m->store);
+	}
+	if (m->player == NULL) {
+		media_free(m);
+		return JS_NewInt32(ctx, 0);
+	}
+	m->loaded_all = true;
+	m->last_ready = -1;
+	m->next = all_media;
+	all_media = m;
+	media_opened++;
+	vita_log("media: a blob of %u KB", (unsigned int)(len / 1024));
+	media_schedule(0);
+	return JS_NewInt32(ctx, m->id);
+}
+
+/* __vitaMediaClose(id) */
+static JSValue win_vita_media_close(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (m != NULL) {
+		media_remove(m);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaMediaControl(id, what, value[, muted]): 1 play, 2 pause, 3 seek
+ * to value seconds, 4 volume value (muted), 5 rate value, 6 preload */
+static JSValue win_vita_media_control(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	int32_t what = 0;
+	double v = 0;
+
+	(void)this_val;
+	if (m == NULL || argc < 3) {
+		return JS_UNDEFINED;
+	}
+	JS_ToInt32(ctx, &what, argv[1]);
+	JS_ToFloat64(ctx, &v, argv[2]);
+	switch (what) {
+	case 1:
+		m->playing = true;
+		m->started = true;
+		mplayer_play(m->player);
+		m->last_update_ms = now_ms();
+		break;
+	case 2:
+		m->playing = false;
+		mplayer_pause(m->player);
+		break;
+	case 3:
+		m->started = true;
+		mplayer_seek(m->player, v);
+		break;
+	case 4:
+		mplayer_volume(m->player, v,
+			       argc > 3 && JS_ToBool(ctx, argv[3]));
+		break;
+	case 5:
+		mplayer_rate(m->player, v);
+		break;
+	case 6:
+		m->preload = (int)v;
+		break;
+	default:
+		break;
+	}
+	media_redraw(m);
+	media_schedule(0);
+	return JS_UNDEFINED;
+}
+
+/* __vitaMediaTime(id) -> currentTime, from the player now */
+static JSValue win_vita_media_time(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+
+	(void)this_val;
+	if (m == NULL) {
+		return JS_NewFloat64(ctx, 0);
+	}
+	return JS_NewFloat64(ctx, m->st.current_time);
+}
+
+/* __vitaMediaCanPlay(type, mse) -> 0, 1 or 2 */
+static JSValue win_vita_media_can_play(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	const char *type;
+	int v;
+
+	(void)this_val;
+	if (argc < 1) {
+		return JS_NewInt32(ctx, 0);
+	}
+	type = JS_ToCString(ctx, argv[0]);
+	if (type == NULL) {
+		return JS_EXCEPTION;
+	}
+	v = codec_can_play(type, argc > 1 && JS_ToBool(ctx, argv[1]));
+	JS_FreeCString(ctx, type);
+	return JS_NewInt32(ctx, v);
 }
 
 
@@ -17151,7 +23370,7 @@ static JSValue win_vita_canvas_path(JSContext *ctx, JSValueConst this_val,
 	struct vita_canvas_paint paint;
 	struct vita_canvas_stop *stops = NULL;
 	double *points;
-	int *counts = NULL;
+	int *counts = NULL, *owned = NULL;
 	int32_t mode = 0;
 	double line_width = 1;
 	int n_points = 0;
@@ -17182,35 +23401,64 @@ static JSValue win_vita_canvas_path(JSContext *ctx, JSValueConst this_val,
 		JS_ToFloat64(ctx, &line_width, argv[5]);
 	}
 
-	{
+	if (JS_GetTypedArrayType(argv[2]) == JS_TYPED_ARRAY_INT32) {
+		/* the context keeps its counts in an Int32Array, read in
+		   place */
+		size_t byte_offset = 0, byte_length = 0, bytes_per = 0;
+		size_t size = 0;
+		JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[2],
+				&byte_offset, &byte_length, &bytes_per);
+		uint8_t *bytes;
+
+		if (JS_IsException(buffer)) {
+			free(stops);
+			return JS_EXCEPTION;
+		}
+		bytes = JS_GetArrayBuffer(ctx, &size, buffer);
+		JS_FreeValue(ctx, buffer);
+		if (bytes == NULL || bytes_per != sizeof(int32_t)) {
+			free(stops);
+			return JS_UNDEFINED;
+		}
+		counts = (int *) (void *) (bytes + byte_offset);
+		n_sub = (uint32_t) (byte_length / sizeof(int32_t));
+	} else {
 		JSValue len = JS_GetPropertyStr(ctx, argv[2], "length");
 
 		if (JS_ToUint32(ctx, &n_sub, len) != 0) {
 			n_sub = 0;
 		}
 		JS_FreeValue(ctx, len);
-	}
-	if (n_sub == 0 || n_sub > 4096) {
-		free(stops);
-		return JS_UNDEFINED;
-	}
+		if (n_sub == 0 || n_sub > (uint32_t) n_points) {
+			free(stops);
+			return JS_UNDEFINED;
+		}
+		counts = owned = malloc(n_sub * sizeof(*counts));
+		if (counts == NULL) {
+			free(stops);
+			return JS_UNDEFINED;
+		}
+		for (i = 0; i < n_sub; i++) {
+			JSValue item = JS_GetPropertyUint32(ctx, argv[2], i);
+			int32_t count = 0;
 
-	counts = malloc(n_sub * sizeof(*counts));
-	if (counts == NULL) {
-		free(stops);
-		return JS_UNDEFINED;
+			JS_ToInt32(ctx, &count, item);
+			JS_FreeValue(ctx, item);
+			counts[i] = count;
+		}
 	}
 	for (i = 0; i < n_sub; i++) {
-		JSValue item = JS_GetPropertyUint32(ctx, argv[2], i);
-		int32_t count = 0;
-
-		JS_ToInt32(ctx, &count, item);
-		JS_FreeValue(ctx, item);
-		counts[i] = count;
-		total += count;
+		if (counts[i] < 0 || counts[i] > n_points) {
+			total = -1;
+			break;
+		}
+		total += counts[i];
+		if (total * 2 > n_points) {
+			break;
+		}
 	}
-	if (total * 2 > n_points) {
-		free(counts);
+	if (n_sub == 0 || total < 0 || total * 2 > n_points) {
+		free(owned);
 		free(stops);
 		return JS_UNDEFINED;
 	}
@@ -17223,7 +23471,7 @@ static JSValue win_vita_canvas_path(JSContext *ctx, JSValueConst this_val,
 				      &paint, mode == 1);
 	}
 	vita_canvas_finish(canvas);
-	free(counts);
+	free(owned);
 	free(stops);
 
 	return JS_UNDEFINED;
@@ -17518,6 +23766,47 @@ static JSValue win_vita_canvas_write(JSContext *ctx, JSValueConst this_val,
 }
 
 
+/*
+ * The address an <img> shows (VitaSurf), as its srcset, sizes and
+ * <picture> choose it, for currentSrc; null for an element of another
+ * document than the window's.
+ */
+static JSValue win_vita_current_src(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	struct dom_document *doc = NULL;
+	nsurl *url = NULL;
+	JSValue r;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL || thread->htmlc == NULL) {
+		return JS_NULL;
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_NULL;
+	}
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		return JS_NULL;
+	}
+	dom_node_unref(doc);
+	if ((struct dom_node *)doc != (struct dom_node *)thread->htmlc->document) {
+		return JS_NULL;
+	}
+	if (html_image_source(thread->htmlc, node, &url) != NSERROR_OK ||
+	    url == NULL) {
+		return JS_NewString(ctx, "");
+	}
+	r = JS_NewStringLen(ctx, nsurl_access(url), nsurl_length(url));
+	nsurl_unref(url);
+	return r;
+}
+
+
 static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 			    int argc, JSValueConst *argv)
 {
@@ -17539,7 +23828,7 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	/* a second argument that is true reads the layout as it is: the
 	 * IntersectionObserver's own polling, which must not force one */
 	if (argc < 2 || !JS_ToBool(ctx, argv[1])) {
-		layout_flush(thread);
+		layout_flush_node(thread, node);
 	}
 	if (!layout_current(thread)) {
 		return JS_NULL;
@@ -17550,10 +23839,46 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		return JS_NULL;
 	}
 	box_coords(box, &x, &y);
+	/* in a fixed box, where layout put it against the viewport: the
+	 * shifts the last redraw gave the fixed box and the sticky boxes
+	 * above it are not the page's to see (VitaSurf); CNN's header
+	 * ad, fixed inside a sticky header, read as far down as the page
+	 * had scrolled */
+	{
+		const struct box *f, *a;
+
+		for (f = box; f != NULL; f = f->parent) {
+			if (f->style != NULL && !(f->flags & ANCHORED) &&
+			    css_computed_position(f->style) ==
+					CSS_POSITION_FIXED)
+				break;
+		}
+		for (a = f; a != NULL; a = a->parent) {
+			x -= a->sticky_dx;
+			y -= a->sticky_dy;
+		}
+		/* nor is what a scrolling box above it is scrolled by: a
+		 * fixed box stays where the viewport has it (VitaSurf) */
+		for (a = f != NULL ? f->parent : NULL; a != NULL;
+		     a = a->parent) {
+			x += scrollbar_get_offset(a->scroll_x);
+			y += scrollbar_get_offset(a->scroll_y);
+		}
+	}
 	cw = box->padding[LEFT] + box->width + box->padding[RIGHT];
 	ch = box->padding[TOP] + box->height + box->padding[BOTTOM];
-	sw = box->descendant_x1 > cw ? box->descendant_x1 : cw;
-	sh = box->descendant_y1 > ch ? box->descendant_y1 : ch;
+	/* a fixed box below it is no part of its scrolling area
+	 * (VitaSurf) */
+	{
+		int ex1 = box->descendant_x1, ey1 = box->descendant_y1;
+
+		if (thread->htmlc != NULL) {
+			layout_element_scroll_extent(&thread->htmlc->unit_len_ctx, box,
+					     &ex1, &ey1);
+		}
+		sw = ex1 > cw ? ex1 : cw;
+		sh = ey1 > ch ? ey1 : ch;
+	}
 	arr = JS_NewArray(ctx);
 	if (box->type == BOX_INLINE && box->inline_end != NULL) {
 		int ix, iy, iw, ih;
@@ -17594,6 +23919,391 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		}
 		set_index(ctx, arr, 12, pinned);
 	}
+	/* the padding, for a content box (ResizeObserver, VitaSurf) */
+	set_index(ctx, arr, 13, box->padding[LEFT]);
+	set_index(ctx, arr, 14, box->padding[TOP]);
+	set_index(ctx, arr, 15, box->padding[RIGHT]);
+	set_index(ctx, arr, 16, box->padding[BOTTOM]);
+	return arr;
+}
+
+/*
+ * Editing (VitaSurf): an editing host the user tapped asks the frontend
+ * for text, __vitaEditStart(text it holds, multiline), and the frontend
+ * gives back what the keyboard brought, vita_js_edit_text(), which goes to
+ * that host's realm. A frontend without a keyboard dialog (the harness)
+ * leaves vita_input_edit_start undefined and the request is logged.
+ */
+extern void vita_input_edit_start(const char *initial, bool multiline)
+	__attribute__((weak));
+
+static JSValue win_vita_edit_start(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *s = NULL;
+
+	(void)this_val;
+	if (thread == NULL || thread->closed) {
+		return JS_UNDEFINED;
+	}
+	edit_thread = thread;
+	if (argc > 0) {
+		s = JS_ToCString(ctx, argv[0]);
+	}
+	if (vita_input_edit_start != NULL) {
+		vita_input_edit_start(s != NULL ? s : "",
+				      argc > 1 && JS_ToBool(ctx, argv[1]));
+	} else {
+		vita_log("edit: the page asks for text (%u held)",
+			 (unsigned int)(s != NULL ? strlen(s) : 0));
+	}
+	if (s != NULL) {
+		JS_FreeCString(ctx, s);
+	}
+	return JS_UNDEFINED;
+}
+
+bool vita_js_edit_text(const char *text);
+bool vita_js_edit_text(const char *text)
+{
+	jsthread *t;
+	JSValue fn, arg, r;
+	bool ok = false;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t == edit_thread) {
+			break;
+		}
+	}
+	if (t == NULL || t->closed || t->ctx == NULL || text == NULL) {
+		return false;
+	}
+	begin_script(t, SCRIPT_EVENT);
+	fn = natives_get(t->ctx, "__vitaEditText");
+	if (JS_IsFunction(t->ctx, fn)) {
+		arg = JS_NewString(t->ctx, text);
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 1, &arg);
+		JS_FreeValue(t->ctx, arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(t->ctx);
+		} else {
+			ok = JS_ToBool(t->ctx, r);
+		}
+		JS_FreeValue(t->ctx, r);
+	}
+	JS_FreeValue(t->ctx, fn);
+	end_script(t);
+	return ok;
+}
+
+/*
+ * __vitaCssColour(text) (VitaSurf): a CSS colour as the color property
+ * reads it, as 0xRRGGBB, or -1 for anything else; an input of type color
+ * takes any CSS colour.
+ */
+static JSValue win_vita_css_colour(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	size_t len = 0;
+	const char *s;
+	css_color c = 0;
+	bool ok = false;
+
+	(void)this_val;
+	if (argc < 1) {
+		return JS_NewInt32(ctx, -1);
+	}
+	s = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (s == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (len > 4096 || css_parse_colour(s, len, &c, &ok) != CSS_OK) {
+		ok = false;
+	}
+	JS_FreeCString(ctx, s);
+	return JS_NewInt32(ctx, ok ? (int32_t)(c & 0xffffff) : -1);
+}
+
+/*
+ * __vitaInputValue(input[, value]) (VitaSurf): an input's value, which
+ * stands apart from its value attribute once set (libdom's dirty value
+ * flag), or with a second argument sets it and tells the page's gadget,
+ * as no attribute change carries it there; with null as the second
+ * argument the value goes back to following the attribute (form
+ * reset), and with undefined it says whether the value stands apart.
+ * Gives the raw value, the prelude sanitizing it for its type.
+ */
+static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	dom_html_element_type tt;
+	dom_string *v = NULL;
+	jsthread *home;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL) {
+		return JS_UNDEFINED;
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL ||
+	    dom_html_element_get_tag_type(node, &tt) != DOM_NO_ERR ||
+	    tt != DOM_HTML_ELEMENT_TYPE_INPUT) {
+		return JS_UNDEFINED;
+	}
+	if (argc < 2) {
+		if (dom_html_input_element_get_value(
+			    (dom_html_input_element *)node, &v) != DOM_NO_ERR) {
+			v = NULL;
+		}
+		return str_result(ctx, v);
+	}
+	if (JS_IsUndefined(argv[1])) {
+		bool dirty = false;
+
+		dom_html_input_element_vita_value_dirty(
+			(dom_html_input_element *)node, &dirty);
+		return JS_NewBool(ctx, dirty);
+	}
+	if (JS_IsNull(argv[1])) {
+		dom_html_input_element_vita_reset_value(
+			(dom_html_input_element *)node);
+	} else {
+		size_t len = 0;
+		const char *s = JS_ToCStringLen(ctx, &len, argv[1]);
+
+		if (s == NULL) {
+			return JS_EXCEPTION;
+		}
+		v = to_dom_string_len(s, len);
+		JS_FreeCString(ctx, s);
+		if (v == NULL) {
+			return JS_ThrowOutOfMemory(ctx);
+		}
+		dom_html_input_element_set_value(
+			(dom_html_input_element *)node, v);
+		dom_string_unref(v);
+	}
+	vita_dom_gen++;
+	home = node_home(thread, node);
+	if (home != NULL && home->htmlc != NULL && !home->closed) {
+		html_control_value_changed(home->htmlc, node);
+	}
+	return JS_UNDEFINED;
+}
+
+/*
+ * __vitaImageState(img): [natural width, natural height, complete] as the
+ * HTML standard has them (VitaSurf): the picture's own size once it is
+ * in, 0 by 0 until then or when it failed, and complete true once there
+ * is nothing more to wait for. They had been the box's laid out size, so
+ * a 400 by 600 cover drawn in a 192 pixel square read as square, and
+ * Audiobookshelf, which puts a blurred backdrop behind a cover of
+ * another shape, put none.
+ */
+static JSValue win_vita_image_state(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	struct box *box;
+	JSValue arr;
+	int w = 0, h = 0;
+	bool complete = true;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL) {
+		return JS_NULL;
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_NULL;
+	}
+	box = layout_current(thread) ? box_for_node(node) : NULL;
+	if (box != NULL && box->object != NULL) {
+		content_status st = content_get_status(box->object);
+
+		if (st == CONTENT_STATUS_READY || st == CONTENT_STATUS_DONE) {
+			w = content_get_width(box->object);
+			h = content_get_height(box->object);
+		} else if (st != CONTENT_STATUS_ERROR) {
+			complete = false;
+		}
+	} else {
+		/* no picture to show: one with no address, or one that
+		 * failed, is complete; a lazy one not yet asked for is not */
+		static const char *const names[2] = { "src", "srcset" };
+		bool has = false;
+		int k;
+
+		for (k = 0; k < 2 && !has; k++) {
+			dom_string *name = to_dom_string(names[k]);
+			dom_string *v = NULL;
+
+			if (name == NULL)
+				continue;
+			if (dom_element_get_attribute(node, name, &v) ==
+					DOM_NO_ERR && v != NULL) {
+				has = dom_string_length(v) > 0;
+				dom_string_unref(v);
+			}
+			dom_string_unref(name);
+		}
+		/* with a box and no picture yet, it is still coming while
+		 * its fetch is (VitaSurf): NetSurf gives the box its picture
+		 * only once that has arrived, and an image still loading
+		 * read as complete */
+		if (has && box != NULL && thread->htmlc != NULL) {
+			struct content_html_object *o;
+
+			for (o = thread->htmlc->object_list; o != NULL;
+			     o = o->next) {
+				content_status ost;
+
+				if (o->box != box || o->background ||
+				    o->mask || o->content == NULL)
+					continue;
+				/* a handle a failed fetch let go of is NULL;
+				 * one with no content yet is still waiting
+				 * for its answer */
+				ost = hlcache_handle_get_content(o->content) ==
+					NULL ? CONTENT_STATUS_LOADING :
+					content_get_status(o->content);
+				if (ost != CONTENT_STATUS_ERROR &&
+				    ost != CONTENT_STATUS_READY &&
+				    ost != CONTENT_STATUS_DONE)
+					complete = false;
+				break;
+			}
+		}
+		/* with a box and no picture, it failed, or it is a lazy
+		 * image not yet asked for */
+		if (has && box != NULL) {
+			dom_string *name = to_dom_string("loading");
+			dom_string *v = NULL;
+
+			if (name != NULL && dom_element_get_attribute(node,
+					name, &v) == DOM_NO_ERR && v != NULL) {
+				if (strcasecmp(dom_string_data(v), "lazy") == 0)
+					complete = false;
+				dom_string_unref(v);
+			}
+			if (name != NULL)
+				dom_string_unref(name);
+		}
+	}
+	arr = JS_NewArray(ctx);
+	set_index(ctx, arr, 0, w);
+	set_index(ctx, arr, 1, h);
+	JS_SetPropertyUint32(ctx, arr, 2, JS_NewBool(ctx, complete));
+	return arr;
+}
+
+/** Which of the names offsetParent cares about an element has: 1 body,
+ * 2 html, 3 td, th or table, 0 another. */
+static int offset_kind(struct dom_node *n)
+{
+	dom_string *name = NULL;
+	const char *d;
+	int kind = 0;
+
+	if (dom_node_get_node_name(n, &name) != DOM_NO_ERR || name == NULL)
+		return 0;
+	d = dom_string_data(name);
+	if (strcmp(d, "BODY") == 0) kind = 1;
+	else if (strcmp(d, "HTML") == 0) kind = 2;
+	else if (strcmp(d, "TD") == 0 || strcmp(d, "TH") == 0 ||
+		 strcmp(d, "TABLE") == 0) kind = 3;
+	dom_string_unref(name);
+	return kind;
+}
+
+/*
+ * __vitaOffset(el): [offsetParent, offsetTop, offsetLeft] as CSSOM View
+ * has them, or null for an element with no box (VitaSurf). The parent
+ * is the nearest ancestor that is positioned, or a td, th or table
+ * while the element itself is not, or the body; none for the root, the
+ * body, or a fixed element. The offsets are from its padding edge, or
+ * from the document's origin when it is the body or there is none. The
+ * prelude had taken the body as every element's offsetParent and read
+ * two boxes in script for each offset: Apple's gallery measured its
+ * items so, a quarter of its script.
+ */
+static JSValue win_vita_offset(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node, *cur, *up, *parent = NULL;
+	struct box *box, *pbox = NULL;
+	uint8_t pos;
+	int x, y, ex, ey, px = 0, py = 0, kind;
+	JSValue arr;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL)
+		return JS_NULL;
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL)
+		return JS_NULL;
+	layout_flush_node(thread, node);
+	if (!layout_current(thread))
+		return JS_NULL;
+	box = box_for_node(node);
+	if (box == NULL || box->style == NULL ||
+	    (box->flags & DISPLAY_CONTENTS))
+		return JS_NULL;
+
+	if (box->type == BOX_INLINE && box->inline_end != NULL) {
+		int iw, ih;
+
+		inline_border_box(box, &ex, &ey, &iw, &ih);
+	} else {
+		box_coords(box, &x, &y);
+		ex = x - box->border[LEFT].width;
+		ey = y - box->border[TOP].width;
+	}
+
+	pos = css_computed_position(box->style);
+	kind = offset_kind(node);
+	if (kind != 1 && kind != 2 && pos != CSS_POSITION_FIXED) {
+		/* each step's node is referenced, and let go once past */
+		for (up = tree_up(node); up != NULL; up = cur) {
+			struct box *ab;
+			int ak = offset_kind(up);
+
+			if (ak == 1) {
+				parent = up;
+				break;
+			}
+			ab = box_for_node(up);
+			if ((ab != NULL && ab->style != NULL &&
+			     css_computed_position(ab->style) !=
+					CSS_POSITION_STATIC) ||
+			    (ak == 3 && pos == CSS_POSITION_STATIC)) {
+				parent = up;
+				pbox = ab;
+				break;
+			}
+			cur = tree_up(up);
+			dom_node_unref(up);
+		}
+	}
+
+	if (pbox != NULL) {
+		box_coords(pbox, &px, &py);
+	}
+	arr = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, arr, 0, parent != NULL ?
+			     wrap_node(ctx, parent) : JS_NULL);
+	set_index(ctx, arr, 1, ey - py);
+	set_index(ctx, arr, 2, ex - px);
+	if (parent != NULL)
+		dom_node_unref(parent);
 	return arr;
 }
 
@@ -17635,7 +24345,9 @@ static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 			sy = scrollbar_get_offset(thread->win->scroll_y);
 		}
 	}
-	scale = browser_window_get_scale(thread->win);
+	/* a page being loaded is laid out at its own scale (VitaSurf) */
+	scale = browser_window_get_scale_for(thread->win,
+			thread->htmlc != NULL ? &thread->htmlc->base : NULL);
 	if (scale <= 0.0f) {
 		scale = 1.0f;
 	}
@@ -17645,6 +24357,34 @@ static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 	set_index(ctx, arr, 2, (int)(vw / scale));
 	set_index(ctx, arr, 3, (int)(vh / scale));
 	return arr;
+}
+
+/*
+ * __vitaDeviceRatio(): device pixels to a CSS pixel for this page,
+ * devicePixelRatio (VitaSurf): the scale it is laid out at less the
+ * user's zoom, so 1 for a page laid out at the window's width and the
+ * device_scale option's ratio for one whose <meta name="viewport">
+ * asked for the device's width.
+ */
+static JSValue win_vita_device_ratio(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	float scale, zoom;
+
+	(void)this_val; (void)argc; (void)argv;
+	if (thread == NULL || thread->win == NULL) {
+		return JS_NewFloat64(ctx, 1.0);
+	}
+	scale = browser_window_get_scale_for(thread->win,
+			thread->htmlc != NULL ? &thread->htmlc->base : NULL);
+	zoom = browser_window_get_zoom(thread->win);
+	if (scale <= 0.0f || zoom <= 0.0f) {
+		return JS_NewFloat64(ctx, 1.0);
+	}
+	/* to a hundredth, as 1.5 is not to come out 1.4999 */
+	return JS_NewFloat64(ctx, (double)(int)(scale / zoom * 100.0f + 0.5f)
+			/ 100.0);
 }
 
 /* __vitaScrollTo(x, y): scroll the window, CSS px */
@@ -17669,6 +24409,18 @@ static JSValue win_vita_scroll_to(JSContext *ctx, JSValueConst this_val,
 	scale = browser_window_get_scale(thread->win);
 	if (scale <= 0.0f) {
 		scale = 1.0f;
+	}
+	/* no further than the page's scrolling area reaches, as CSSOM
+	 * View clamps it, whatever the frontend does (VitaSurf) */
+	if (thread->htmlc != NULL && layout_current(thread)) {
+		int vw = 0, vh = 0;
+		double mx, my;
+
+		guit->window->get_dimensions(gw, &vw, &vh);
+		mx = thread->htmlc->base.width - vw / scale;
+		my = thread->htmlc->base.height - vh / scale;
+		if (x > mx) x = mx > 0 ? mx : 0;
+		if (y > my) y = my > 0 ? my : 0;
 	}
 	r.x0 = r.x1 = (int)(x * scale);
 	r.y0 = r.y1 = (int)(y * scale);
@@ -17745,7 +24497,53 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 	thread->dispatches = &d;
 	thread->js_dispatch_depth++;
 	if (node != NULL) {
+		struct dom_node *at = dom_node_ref(node), *root, *up, *host;
+		bool cleared = false;
+
 		dom_event_target_dispatch_event(node, evt, &success);
+		/* afterwards the event names its target, which only a
+		 * listener's call had set: for a target in a shadow tree,
+		 * the host it was retargeted to when it left the tree
+		 * (composed), or nothing when it stayed in, as the DOM
+		 * standard's clearTargets has it (VitaSurf) */
+		for (;;) {
+			root = dom_node_ref(at);
+			up = NULL;
+			while (dom_node_get_parent_node(root, &up) ==
+			       DOM_NO_ERR && up != NULL) {
+				dom_node_unref(root);
+				root = up;
+				up = NULL;
+			}
+			host = shadow_host_of(root);
+			dom_node_unref(root);
+			if (host == NULL) {
+				break;
+			}
+			if (!composed) {
+				dom_node_unref(host);
+				cleared = true;
+				break;
+			}
+			dom_node_unref(at);
+			at = host;
+		}
+		if (cleared) {
+			JSAtom rel = JS_NewAtom(ctx, "relatedTarget");
+
+			JS_SetPropertyStr(ctx, argv[1], "target", JS_NULL);
+			if (JS_HasProperty(ctx, argv[1], rel) > 0) {
+				JS_SetProperty(ctx, argv[1], rel, JS_NULL);
+			}
+			JS_FreeAtom(ctx, rel);
+		} else if (at == node) {
+			JS_SetPropertyStr(ctx, argv[1], "target",
+					  JS_DupValue(ctx, argv[0]));
+		} else {
+			JS_SetPropertyStr(ctx, argv[1], "target",
+					  wrap_node(ctx, at));
+		}
+		dom_node_unref(at);
 	} else {
 		/* the window is the target: its listeners only (VitaSurf),
 		 * where the document's used to hear it as well */
@@ -17787,6 +24585,13 @@ static JSValue node_ctor(JSContext *ctx, JSValueConst new_target,
  */
 #include "prelude_js.h"
 
+/* the AudioWorkletGlobalScope's script (vita/js/worklet.js) */
+static void wk_source_init(void)
+{
+	wk_set_source((const char *)prelude_worklet_js,
+		      sizeof(prelude_worklet_js) - 1);
+}
+
 /*
  * The prelude compiled once, kept for the life of the process. Freed
  * nowhere on purpose: it is wanted until the browser exits, and the
@@ -17803,8 +24608,26 @@ static size_t prelude_bc_len;
  * URL of its own, which is what the prelude used to count as. The
  * name changed when the source text left the prelude's bytecode
  * (prelude_strip_source), so a copy that still carries it is not read.
+ *
+ * The browser's own entries, the prelude and its units, are kept on the
+ * card whether or not the cache of pages' scripts is on (VitaSurf): they
+ * are this build's code, not anything fetched, and with the cache off
+ * every run's first page with script compiled the prelude, 835 ms of
+ * youtube.com's load in build 1031's log, and Intl's unit 344 ms more.
+ * Their names carry the build, as a source unchanged since an older
+ * build would otherwise be read back as that build's compiler left it;
+ * an older build's entries leave the card by the cache's own eviction.
  */
-#define PRELUDE_URL "vitasurf:prelude-nosrc"
+#ifndef VITASURF_BUILD_ID
+#define VITASURF_BUILD_ID "local"
+#endif
+#ifndef VITASURF_BUILD_SHA
+#define VITASURF_BUILD_SHA ""
+#endif
+#define BC_OWN_PREFIX "vitasurf:"
+#define BC_OWN_URL(part) BC_OWN_PREFIX part "-nosrc@" VITASURF_BUILD_ID \
+	"." VITASURF_BUILD_SHA
+#define PRELUDE_URL BC_OWN_URL("prelude")
 static bool qjs_dynamic_import_hook(JSContext *ctx, const char *base,
 				    const char *spec,
 				    JSValueConst *resolving_funcs,
@@ -17883,15 +24706,74 @@ struct prelude_unit {
 };
 
 static struct prelude_unit prelude_units[] = {
-	{ "intl", "vitasurf:intl-nosrc", "<intl>", prelude_intl_js,
+	{ "intl", BC_OWN_URL("intl"), "<intl>", prelude_intl_js,
 	  sizeof(prelude_intl_js) - 1, NULL, 0 },
-	{ "streams", "vitasurf:streams-nosrc", "<prelude-streams>",
+	{ "streams", BC_OWN_URL("streams"), "<prelude-streams>",
 	  prelude_streams_js, sizeof(prelude_streams_js) - 1, NULL, 0 },
-	{ "idb", "vitasurf:idb-nosrc", "<prelude-idb>",
+	{ "idb", BC_OWN_URL("idb"), "<prelude-idb>",
 	  prelude_idb_js, sizeof(prelude_idb_js) - 1, NULL, 0 },
-	{ "wasm", "vitasurf:wasm-nosrc", "<prelude-wasm>",
+	{ "wasm", BC_OWN_URL("wasm"), "<prelude-wasm>",
 	  prelude_wasm_js, sizeof(prelude_wasm_js) - 1, NULL, 0 },
+	{ "webaudio", BC_OWN_URL("webaudio"), "<prelude-webaudio>",
+	  prelude_webaudio_js, sizeof(prelude_webaudio_js) - 1, NULL, 0 },
+	{ "eme", BC_OWN_URL("eme"), "<prelude-eme>",
+	  prelude_eme_js, sizeof(prelude_eme_js) - 1, NULL, 0 },
 };
+
+/*
+ * A realm's copy of the prelude or a unit (VitaSurf). Reading the
+ * prelude's bytecode back was 50 ms of every realm's 280 ms on the
+ * device, for a tree that is the same in every realm of a runtime but
+ * for the realm its functions run in. The first realm of a runtime
+ * reads it and makes it the runtime's template, and each realm then
+ * gets a clone, which shares the template's code, names and positions
+ * (JS_CloneFunctionTemplate). fn is what was read or compiled, or
+ * JS_UNDEFINED to ask for the template alone; a tree that cannot be a
+ * template is handed back as it was.
+ */
+static JSValue heap_function(JSContext *ctx, int slot, JSValue fn)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	jsheap *heap = thread != NULL ? thread->heap : NULL;
+
+	if (heap == NULL)
+		return fn;
+	if (heap->has_tmpl[slot]) {
+		JS_FreeValue(ctx, fn);
+		return JS_CloneFunctionTemplate(ctx, heap->tmpl[slot]);
+	}
+	if (JS_IsException(fn) || JS_IsUndefined(fn) ||
+	    JS_MakeFunctionTemplate(ctx, fn) != 0)
+		return fn;
+	heap->tmpl[slot] = fn;
+	heap->has_tmpl[slot] = true;
+	return JS_CloneFunctionTemplate(ctx, fn);
+}
+
+/* whether this runtime has the template of slot */
+static bool heap_has_function(JSContext *ctx, int slot)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	return thread != NULL && thread->heap != NULL &&
+		thread->heap->has_tmpl[slot];
+}
+
+static void heap_drop_scripts(jsheap *heap);
+
+/* let go of a runtime's templates, before it is freed */
+static void heap_drop_functions(jsheap *heap)
+{
+	int i;
+
+	heap_drop_scripts(heap);
+	for (i = 0; i < HEAP_TEMPLATES; i++) {
+		if (heap->has_tmpl[i]) {
+			JS_FreeValueRT(heap->rt, heap->tmpl[i]);
+			heap->has_tmpl[i] = false;
+		}
+	}
+}
 
 /* run a unit in this context; reason is what the page touched */
 static bool prelude_unit_run(JSContext *ctx, struct prelude_unit *u,
@@ -17902,9 +24784,14 @@ static bool prelude_unit_run(JSContext *ctx, struct prelude_unit *u,
 	uint64_t t0 = now_ms(), t1;
 	JSValue fn, r;
 	bool ok = true;
+	int slot = 1 + (int)(u - prelude_units);
 
-	if (u->bc != NULL) {
+	if (heap_has_function(ctx, slot)) {
+		fn = heap_function(ctx, slot, JS_UNDEFINED);
+		how = "template";
+	} else if (u->bc != NULL) {
 		fn = JS_ReadObject(ctx, u->bc, u->bc_len, JS_READ_OBJ_BYTECODE);
+		fn = heap_function(ctx, slot, fn);
 	} else {
 		fn = bc_load(ctx, u->url, src, u->len);
 		if (JS_IsUndefined(fn)) {
@@ -17933,6 +24820,7 @@ static bool prelude_unit_run(JSContext *ctx, struct prelude_unit *u,
 				}
 				js_free(ctx, out);
 			}
+			fn = heap_function(ctx, slot, fn);
 		}
 	}
 	if (JS_IsException(fn)) {
@@ -18211,6 +25099,25 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaIsNode",
 			  JS_NewCFunction(ctx, win_vita_is_node,
 					  "__vitaIsNode", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaPlainObject",
+			  JS_NewCFunction(ctx, win_vita_plain_object,
+					  "__vitaPlainObject", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaOwnKeyCount",
+			  JS_NewCFunction(ctx, win_vita_own_key_count,
+					  "__vitaOwnKeyCount", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaHTMLDDA",
+			  JS_NewCFunction(ctx, win_vita_html_dda,
+					  "__vitaHTMLDDA", 1));
+	/* named as a getter is, being one (prelude.js) */
+	JS_SetPropertyStr(ctx, global, "__vitaLiveCollection",
+			  JS_NewCFunction(ctx, win_vita_live_collection,
+					  "__vitaLiveCollection", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaLiveItems",
+			  JS_NewCFunction(ctx, win_vita_live_items,
+					  "__vitaItems", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaDatasetGet",
+			  JS_NewCFunction(ctx, node_get_dataset,
+					  "get dataset", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaNodeProtos",
 			  JS_NewCFunction(ctx, win_vita_node_protos,
 					  "__vitaNodeProtos", 1));
@@ -18232,6 +25139,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaConnected",
 			  JS_NewCFunction(ctx, win_vita_connected,
 					  "__vitaConnected", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaTreeRoot",
+			  JS_NewCFunction(ctx, win_vita_tree_root,
+					  "__vitaTreeRoot", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaIsAncestor",
 			  JS_NewCFunction(ctx, win_vita_is_ancestor,
 					  "__vitaIsAncestor", 2));
@@ -18241,6 +25151,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaMOUnwatch",
 			  JS_NewCFunction(ctx, win_vita_mo_unwatch,
 					  "__vitaMOUnwatch", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaUtf8Encode",
+			  JS_NewCFunction(ctx, win_vita_utf8_encode,
+					  "__vitaUtf8Encode", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaUtf8Decode",
 			  JS_NewCFunction(ctx, win_vita_utf8_decode,
 					  "__vitaUtf8Decode", 1));
@@ -18298,6 +25211,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaShadowTemplates",
 			  JS_NewCFunction(ctx, win_vita_shadow_templates,
 					  "__vitaShadowTemplates", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaParsedTemplates",
+			  JS_NewCFunction(ctx, win_vita_parsed_templates,
+					  "__vitaParsedTemplates", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaSetFocus",
 			  JS_NewCFunction(ctx, win_vita_set_focus,
 					  "__vitaSetFocus", 1));
@@ -18321,6 +25237,86 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaPopover", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaBox",
 			  JS_NewCFunction(ctx, win_vita_box, "__vitaBox", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaEditStart",
+			  JS_NewCFunction(ctx, win_vita_edit_start,
+					  "__vitaEditStart", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCssColour",
+			  JS_NewCFunction(ctx, win_vita_css_colour,
+					  "__vitaCssColour", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaInputValue",
+			  JS_NewCFunction(ctx, win_vita_input_value,
+					  "__vitaInputValue", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaImageState",
+			  JS_NewCFunction(ctx, win_vita_image_state,
+					  "__vitaImageState", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaIdleMs",
+			  JS_NewCFunction(ctx, win_vita_idle_ms,
+					  "__vitaIdleMs", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaScriptForceAsync",
+			  JS_NewCFunction(ctx, win_vita_script_force_async,
+					  "__vitaScriptForceAsync", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaOffset",
+			  JS_NewCFunction(ctx, win_vita_offset,
+					  "__vitaOffset", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaSerialize",
+			  JS_NewCFunction(ctx, win_vita_serialize,
+					  "__vitaSerialize", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaCurrentSrc",
+			  JS_NewCFunction(ctx, win_vita_current_src,
+					  "__vitaCurrentSrc", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaUserActive",
+			  JS_NewCFunction(ctx, win_vita_user_active,
+					  "__vitaUserActive", 0));
+	{
+		size_t w;
+
+		for (w = 0; w < sizeof(wa_natives) / sizeof(wa_natives[0]);
+		     w++) {
+			JS_SetPropertyStr(ctx, global, wa_natives[w].name,
+				JS_NewCFunction(ctx, wa_natives[w].fn,
+						wa_natives[w].name,
+						wa_natives[w].len));
+		}
+	}
+	JS_SetPropertyStr(ctx, global, "__vitaMseOpen",
+			  JS_NewCFunction(ctx, win_vita_mse_open,
+					  "__vitaMseOpen", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMseAddBuffer",
+			  JS_NewCFunction(ctx, win_vita_mse_add,
+					  "__vitaMseAddBuffer", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMseRemoveBuffer",
+			  JS_NewCFunction(ctx, win_vita_mse_remove_buffer,
+					  "__vitaMseRemoveBuffer", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMseAppend",
+			  JS_NewCFunction(ctx, win_vita_mse_append,
+					  "__vitaMseAppend", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaMseOp",
+			  JS_NewCFunction(ctx, win_vita_mse_op,
+					  "__vitaMseOp", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaMseKey",
+			  JS_NewCFunction(ctx, win_vita_mse_key,
+					  "__vitaMseKey", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaMseGet",
+			  JS_NewCFunction(ctx, win_vita_mse_get,
+					  "__vitaMseGet", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaOpenBytes",
+			  JS_NewCFunction(ctx, win_vita_media_open_bytes,
+					  "__vitaMediaOpenBytes", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaOpen",
+			  JS_NewCFunction(ctx, win_vita_media_open,
+					  "__vitaMediaOpen", 4));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaClose",
+			  JS_NewCFunction(ctx, win_vita_media_close,
+					  "__vitaMediaClose", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaControl",
+			  JS_NewCFunction(ctx, win_vita_media_control,
+					  "__vitaMediaControl", 4));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaTime",
+			  JS_NewCFunction(ctx, win_vita_media_time,
+					  "__vitaMediaTime", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaCanPlay",
+			  JS_NewCFunction(ctx, win_vita_media_can_play,
+					  "__vitaMediaCanPlay", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasPath",
 			  JS_NewCFunction(ctx, win_vita_canvas_path,
 					  "__vitaCanvasPath", 6));
@@ -18387,6 +25383,9 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaStyleMore", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaScroll",
 			  JS_NewCFunction(ctx, win_vita_scroll, "__vitaScroll", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaDeviceRatio",
+			  JS_NewCFunction(ctx, win_vita_device_ratio,
+					  "__vitaDeviceRatio", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaEncoding",
 			  JS_NewCFunction(ctx, win_vita_encoding, "__vitaEncoding", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaWatchMutations",
@@ -18531,9 +25530,13 @@ static bool setup_globals(jsthread *thread)
 		 * rather than once per boot.
 		 */
 		nsu_getmonotonic_ms(&t0);
-		if (prelude_bc != NULL) {
+		if (heap_has_function(ctx, 0)) {
+			fn = heap_function(ctx, 0, JS_UNDEFINED);
+			how = "template";
+		} else if (prelude_bc != NULL) {
 			fn = JS_ReadObject(ctx, prelude_bc, prelude_bc_len,
 					   JS_READ_OBJ_BYTECODE);
+			fn = heap_function(ctx, 0, fn);
 		} else {
 			fn = bc_load(ctx, PRELUDE_URL, src, len);
 			if (JS_IsUndefined(fn)) {
@@ -18560,6 +25563,7 @@ static bool setup_globals(jsthread *thread)
 					prelude_bc_len = out_len;
 				}
 			}
+			fn = heap_function(ctx, 0, fn);
 		}
 		/* reading or compiling it, apart from running it */
 		nsu_getmonotonic_ms(&tr);
@@ -18636,6 +25640,18 @@ void js_initialise(void)
 	 */
 	dom_event_set_window_hook(window_hook, NULL);
 	vitasurf_composed = composed_hook;
+	/* libdom counts its own changes into the counters the caches are
+	   kept by, the parser's included (VitaSurf) */
+	dom_vita_set_generations(&vita_dom_gen, &vita_tree_gen, &vita_id_gen);
+	dom_vita_set_id_gain_generation(&vita_id_gain);
+	/* each script fetched is compiled on another core as it arrives
+	   (precompile.c) */
+	vitasurf_script_fetched = precompile_offer;
+	vita_log("qjs: QuickJS compiled as %s code",
+		 JS_InterpreterInstructionSet());
+	/* the native harness's way to the interpreter check */
+	if (getenv("VITASURF_JS_CHECK") != NULL)
+		vita_js_interpreter_check();
 #ifdef QJS_VERSION_MAJOR
 	vita_log("qjs: QuickJS engine initialised (content handler %s), "
 		 "quickjs-ng %d.%d.%d%s, %s",
@@ -18653,6 +25669,91 @@ void js_initialise(void)
 		 "version not reported by the headers",
 		 err == NSERROR_OK ? "registered" : "FAILED");
 #endif
+}
+
+/*
+ * The interpreter check (VitaSurf): a fixed piece of script, timed in its
+ * parts, so that what a build does to script speed on the Vita can be
+ * read off one line of the log whatever the network did. The site test
+ * runs it as it begins. A fresh runtime on the pools a page's runtime
+ * uses, so the allocator is the page's; the answers are logged too, so a
+ * part that went wrong shows.
+ */
+static const char interpreter_check_js[] =
+	"function fib(n){return n<2?n:fib(n-1)+fib(n-2)}"
+	"function P(x,y){this.x=x;this.y=y}"
+	"P.prototype.len=function(){return this.x*this.x+this.y*this.y};"
+	"({calls:function(){return fib(26)},"
+	"methods:function(){var s=0;for(var i=0;i<60000;i++){var p=new P(i,i+1);"
+	"s+=p.len()&1023}return s},"
+	"properties:function(){var o={a:1,b:2,c:3,d:4},s=0;"
+	"for(var i=0;i<150000;i++){o.a=o.b+o.c;o.d=o.a^i;s+=o.d&7}return s},"
+	"closures:function(){var f=[];for(var i=0;i<20000;i++)"
+	"f.push((function(k){return function(){return k*2}})(i));var s=0;"
+	"for(var j=0;j<f.length;j++)s+=f[j]();return s},"
+	"strings:function(){var s='';for(var i=0;i<20000;i++)"
+	"s+=String.fromCharCode(97+i%26);var n=0;"
+	"for(var j=0;j<8000;j++)n+=s.indexOf('xyz',j);"
+	"return n+s.split('a').length},"
+	"arrays:function(){var a=[];for(var i=0;i<30000;i++)a.push((i*7919)%30011);"
+	"a.sort(function(x,y){return x-y});"
+	"return a.filter(function(v){return v&1}).map(function(v){return v*2}).length}})";
+
+void vita_js_interpreter_check(void)
+{
+	static const char *const parts[] = {
+		"calls", "methods", "properties", "closures", "strings",
+		"arrays",
+	};
+	struct qjs_pool *pool = qjs_pool_create();
+	JSRuntime *rt = JS_NewRuntime2(qjs_pool_functions(), pool);
+	JSContext *ctx = rt != NULL ? JS_NewContext(rt) : NULL;
+	JSValue set;
+	char line[400];
+	size_t used = 0;
+	uint64_t total = 0;
+	unsigned int i;
+
+	if (ctx == NULL) {
+		if (rt != NULL)
+			JS_FreeRuntime(rt);
+		qjs_pool_destroy(pool);
+		return;
+	}
+	set = JS_Eval(ctx, interpreter_check_js,
+		      sizeof(interpreter_check_js) - 1, "<check>",
+		      JS_EVAL_TYPE_GLOBAL);
+	line[0] = '\0';
+	for (i = 0; i < sizeof(parts) / sizeof(parts[0]) &&
+		    !JS_IsException(set); i++) {
+		JSValue fn = JS_GetPropertyStr(ctx, set, parts[i]);
+		uint64_t t0 = bind_now_us(), us;
+		JSValue r = JS_Call(ctx, fn, JS_UNDEFINED, 0, NULL);
+		int64_t v = 0;
+
+		us = bind_now_us() - t0;
+		total += us;
+		if (JS_IsException(r))
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		else
+			JS_ToInt64(ctx, &v, r);
+		if (used < sizeof(line))
+			used += snprintf(line + used, sizeof(line) - used,
+					 "%s%s %u ms (%d)", i ? ", " : "",
+					 parts[i], (unsigned int)(us / 1000),
+					 (int)(v & 0x7fffffff));
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, fn);
+	}
+	if (JS_IsException(set))
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	JS_FreeValue(ctx, set);
+	vita_log("qjs: interpreter check, QuickJS as %s code: %s; %u ms in "
+		 "all", JS_InterpreterInstructionSet(), line,
+		 (unsigned int)(total / 1000));
+	JS_FreeContext(ctx);
+	JS_FreeRuntime(rt);
+	qjs_pool_destroy(pool);
 }
 
 void js_finalise(void)
@@ -18710,6 +25811,45 @@ static void qjs_rejection_tracker(JSContext *ctx, JSValueConst promise,
 	JS_FreeValue(ctx, global);
 }
 
+/*
+ * Every heap there is, so that a page going away can be taken off the one
+ * that holds it as its top page (js_page_destroyed, VitaSurf).
+ */
+static jsheap *all_heaps;
+/* the top page a heap had, once that page has gone */
+static char heap_doc_gone;
+
+/* a heap leaves the list as it is freed */
+static void heap_forget(jsheap *heap)
+{
+	jsheap **pp;
+
+	for (pp = &all_heaps; *pp != NULL; pp = &(*pp)->all_next) {
+		if (*pp == heap) {
+			*pp = heap->all_next;
+			return;
+		}
+	}
+}
+
+/*
+ * A page is being freed (html_destroy). heap_for_page finds a page's heap
+ * by the page's address, and a page made later at the same address had
+ * been given the heap of the one freed there: in build 922's site test
+ * Medium's page was given The Verge's retired runtime, 65 MB of what The
+ * Verge left still in it and waiting to be freed, and ran out of memory.
+ */
+void js_page_destroyed(struct html_content *htmlc)
+{
+	jsheap *h;
+
+	for (h = all_heaps; h != NULL; h = h->all_next) {
+		if (h->top_doc == (void *)htmlc) {
+			h->top_doc = &heap_doc_gone;
+		}
+	}
+}
+
 nserror js_newheap(int timeout, jsheap **heap)
 {
 	jsheap *ret = calloc(1, sizeof(*ret));
@@ -18717,6 +25857,8 @@ nserror js_newheap(int timeout, jsheap **heap)
 	if (ret == NULL) {
 		return NSERROR_NOMEM;
 	}
+	ret->all_next = all_heaps;
+	all_heaps = ret;
 	/*
 	 * The timeout is NetSurf's script_timeout option, in seconds, and 0
 	 * means no limit. On the device there is none (VitaSurf): a browser
@@ -18759,6 +25901,9 @@ static nserror heap_start(jsheap *ret)
 	ret->pool = qjs_pool_create();
 	ret->rt = JS_NewRuntime2(qjs_pool_functions(), ret->pool);
 	if (ret->rt != NULL) {
+		/* a SharedArrayBuffer may be shared with an audio worklet's
+		 * runtime, so all of them are counted blocks (worklet.c) */
+		JS_SetSharedArrayBufferFunctions(ret->rt, wk_sab_functions());
 		JS_SetPropertyMissHook(ret->rt, qjs_miss_hook);
 		JS_SetEngineThrowHook(ret->rt, qjs_throw_hook);
 	}
@@ -18767,8 +25912,8 @@ static nserror heap_start(jsheap *ret)
 		ret->pool = NULL;
 		return NSERROR_NOMEM;
 	}
-	if (qjs_memory_rt == NULL)
-		qjs_memory_rt = ret->rt;
+	/* the report follows the newest runtime, a page's own */
+	qjs_memory_rt = ret->rt;
 	/* the first touch of a lazy property runs its unit (lazy.js) */
 	JS_SetLazyPropertyHandler(ret->rt, qjs_lazy_handler);
 	/* transfers keep moving through a long compile */
@@ -18798,20 +25943,26 @@ static nserror heap_start(jsheap *ret)
 			limit = (size_t)96 * 1024 * 1024;
 		}
 		JS_SetMemoryLimit(ret->rt, limit);
+		ret->limit_kb = (unsigned int)(limit / 1024);
 		/*
 		 * A cycle collection walks everything live, and QuickJS
 		 * ran the next once the heap was half again what the last
 		 * left, from 256 KB: script that makes cyclic garbage fast,
 		 * as an obfuscated virtual machine does, paid for a walk of
 		 * the whole heap every few megabytes (VitaSurf). Three times
-		 * what is left, at least 8 MB more and at most 32 MB more,
-		 * and short of the limit, which also keeps at least the old
-		 * half: tests/bench/gc-churn.html?live=30000 ran 9
+		 * what is left, at least 8 MB more and at most 32 MB more
+		 * as first set, and short of the limit, which also keeps at
+		 * least the old half: tests/bench/gc-churn.html?live=30000 ran 9
 		 * collections in 210 ms where it ran 28 in 330, and with
 		 * 150000 objects live 9 where it ran 14, in the same time.
+		 * At least 24 MB more and at most 48 MB: a collection took
+		 * 0.5 to 1.3 s on the Vita over script heaps of 7 to 35 MB,
+		 * and in build 751's site test most pages ran two while
+		 * loading, the first with nearly everything still live
+		 * (GitHub 1.8 s of 14.7, Apple 1.6 s of 12.3, CNN 2.2 s).
 		 */
-		JS_SetGCGrowth(ret->rt, 200, (size_t)8 * 1024 * 1024,
-			       (size_t)32 * 1024 * 1024);		vita_log("qjs: script memory limit %u MB of a %u MB heap",
+		JS_SetGCGrowth(ret->rt, 200, (size_t)24 * 1024 * 1024,
+			       (size_t)48 * 1024 * 1024);		vita_log("qjs: script memory limit %u MB of a %u MB heap",
 			 (unsigned int)(limit / (1024 * 1024)),
 			 vita_heap_size_kb() / 1024);
 	}
@@ -18845,6 +25996,10 @@ static nserror heap_start(jsheap *ret)
 	/* register the shared node class once per runtime */
 	JS_NewClassID(ret->rt, &node_class_id);
 	JS_NewClass(ret->rt, node_class_id, &node_class);
+	JS_NewClassID(ret->rt, &dataset_class_id);
+	JS_NewClass(ret->rt, dataset_class_id, &dataset_class);
+	JS_NewClassID(ret->rt, &live_coll_class_id);
+	JS_NewClass(ret->rt, live_coll_class_id, &live_coll_class);
 	return NSERROR_OK;
 }
 
@@ -18864,9 +26019,11 @@ void js_destroyheap(jsheap *heap)
 		if (qjs_memory_rt == heap->rt)
 			qjs_memory_rt = NULL;
 		qjs_miss_drop(heap->rt);
+		heap_drop_functions(heap);
 		JS_FreeRuntime(heap->rt);
 		qjs_pool_destroy(heap->pool);
 	}
+	heap_forget(heap);
 	free(heap);
 }
 
@@ -18967,7 +26124,27 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	if (ret == NULL) {
 		return NULL;
 	}
+	/*
+	 * What closed pages left is collected after the next page has
+	 * loaded (heap_collect_cb), but not when it would crowd the new
+	 * page out (VitaSurf): past three quarters of the runtime's limit
+	 * it goes now, and a context that cannot be made for want of
+	 * memory is made again after it. A page left at the limit had
+	 * left the next with no room for its context, and the context
+	 * QuickJS gave up on stayed on its collector's list (patch 0490).
+	 * Below that QuickJS collects by itself before 7/8 of the limit.
+	 */
+	if (heap->closed_uncollected > 0 &&
+	    runtime_kb(heap->rt) > heap->limit_kb / 4 * 3) {
+		heap_collect_now(heap, "before a new page, past three "
+				 "quarters of the runtime's limit");
+	}
+	heap_retired_squeeze(heap);
 	ret->ctx = JS_NewContext(heap->rt);
+	if (ret->ctx == NULL && heap->closed_uncollected > 0) {
+		heap_collect_now(heap, "a new page's context did not fit");
+		ret->ctx = JS_NewContext(heap->rt);
+	}
 	JS_GetLazyCompileStats(heap->rt, &ret->lazy_count0, &ret->lazy_ms0);
 	if (ret->ctx == NULL) {
 		free(ret);
@@ -18981,6 +26158,9 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	ret->import_map = JS_UNINITIALIZED;
 	ret->natives = JS_UNDEFINED;
 	ret->location_obj = JS_UNDEFINED;
+	ret->href_val = JS_UNDEFINED;
+	ret->href_url = NULL;
+	ret->href_frag = NULL;
 	{
 		int i;
 
@@ -19014,7 +26194,13 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 			 "thrown away");
 		JS_FreeValue(ret->ctx, ret->natives);
 		JS_FreeValue(ret->ctx, ret->location_obj);
+		JS_FreeValue(ret->ctx, ret->href_val);
+		if (ret->href_url != NULL)
+			nsurl_unref(ret->href_url);
+		if (ret->href_frag != NULL)
+			lwc_string_unref(ret->href_frag);
 		node_protos_free(ret);
+		JS_DropShapeCache(JS_GetRuntime(ret->ctx));
 		JS_FreeContext(ret->ctx);
 		free(ret);
 		return NULL;
@@ -19023,6 +26209,108 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	ret->all_next = all_threads;
 	all_threads = ret;
 	return ret;
+}
+
+/* runtimes left for a later page's, waiting for their last thread */
+static jsheap *retired_heaps;
+
+static void heap_retired_free_cb(void *p);
+
+/* the page an iframe's window is in (VitaSurf): which of its parent
+   window's two pages holds the element, as frame_parent_lookup finds */
+static html_content *frame_owner(struct browser_window *bw)
+{
+	struct dom_document *doc = NULL;
+	struct hlcache_handle *a, *b;
+	html_content *r = NULL;
+
+	if (bw == NULL || bw->parent == NULL) {
+		return NULL;
+	}
+	a = bw->parent->loading_content;
+	b = bw->parent->current_content;
+	if (bw->frame_node != NULL &&
+	    dom_node_get_owner_document(bw->frame_node, &doc) == DOM_NO_ERR &&
+	    doc != NULL) {
+		if (content_has_document(a, doc)) {
+			r = (html_content *)hlcache_handle_get_content(a);
+		} else if (content_has_document(b, doc)) {
+			r = (html_content *)hlcache_handle_get_content(b);
+		}
+		dom_node_unref(doc);
+		return r;
+	}
+	if (a != NULL && content_get_type(a) == CONTENT_HTML) {
+		return (html_content *)hlcache_handle_get_content(a);
+	}
+	if (b != NULL && content_get_type(b) == CONTENT_HTML) {
+		return (html_content *)hlcache_handle_get_content(b);
+	}
+	return NULL;
+}
+
+/*
+ * The runtime a page's realm, or a frame's in it, goes in (VitaSurf):
+ * the one its top page was given. A top page the window's runtime has
+ * not served, while that runtime still holds another page's threads or
+ * what closed ones left, is given a new one, and the old is retired:
+ * it holds only those pages, so its collection after they close walks
+ * nothing of the new page's, and once its last thread goes it is freed
+ * whole (heap_retired_free_cb). A frame finds its top page through the
+ * pages its iframe elements are in, so a frame of the page being left
+ * stays with that page's runtime and one of the new page with the new.
+ */
+static jsheap *heap_for_page(struct browser_window *top, html_content *doc)
+{
+	jsheap *heap, *r, *n = NULL;
+
+	if (top == NULL || top->jsheap == NULL || doc == NULL) {
+		return top != NULL ? top->jsheap : NULL;
+	}
+	heap = top->jsheap;
+	if (heap->top_doc == doc) {
+		return heap;
+	}
+	for (r = retired_heaps; r != NULL; r = r->retired_next) {
+		if (r->top_doc == doc) {
+			return r;
+		}
+	}
+	if (heap->rt == NULL || heap->top_doc == NULL ||
+	    (heap->live_threads == 0 && heap->closed_uncollected == 0)) {
+		heap->top_doc = doc;
+		return heap;
+	}
+	if (js_newheap(heap->timeout, &n) != NSERROR_OK || n == NULL) {
+		heap->top_doc = doc;
+		return heap;
+	}
+	n->top_doc = doc;
+	heap->retired = true;
+	heap->pending_destroy = true;
+	heap->retired_next = retired_heaps;
+	retired_heaps = heap;
+	top->jsheap = n;
+	vita_log("qjs: a new page gets a runtime of its own; the last "
+		 "one's, %u KB with %d threads, is freed once they go",
+		 runtime_kb(heap->rt), heap->live_threads);
+	if (heap->live_threads == 0) {
+		heap->free_from = now_ms();
+		guit->misc->schedule(0, heap_retired_free_cb, heap);
+	}
+	return n;
+}
+
+/* the top page a window's page or frame belongs to */
+static html_content *top_page_of(struct browser_window *bw, void *doc_priv)
+{
+	html_content *doc = doc_priv;
+
+	while (bw != NULL && bw->parent != NULL) {
+		doc = frame_owner(bw);
+		bw = bw->parent;
+	}
+	return doc;
 }
 
 nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
@@ -19045,13 +26333,16 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
 		return NSERROR_PERMISSION;
 	}
 
-	/* an iframe's scripts run in its top window's runtime */
-	if (frame) {
+	/* an iframe's scripts run in its top page's runtime, and a top
+	   page's in its own (heap_for_page) */
+	if (bw != NULL) {
+		html_content *top_doc = top_page_of(bw, doc_priv);
+
 		while (bw->parent != NULL) {
 			bw = bw->parent;
 		}
 		if (bw->jsheap != NULL) {
-			heap = bw->jsheap;
+			heap = heap_for_page(bw, top_doc);
 		}
 	}
 	ret = thread_make(heap, win_priv, doc_priv, frame);
@@ -19061,6 +26352,31 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
 		}
 		return NSERROR_NOMEM;
 	}
+	/* a realm made once the page was under way starts where it is
+	   (VitaSurf): see html_script_realm */
+	if (doc_priv != NULL) {
+		html_content *htmlc = doc_priv;
+
+		if (htmlc->load_fired) {
+			ret->ready_state = "complete";
+		} else if (htmlc->dcl_fired) {
+			ret->ready_state = "interactive";
+		}
+		/* the page holds it from here, as the window's answer
+		   will have it, so that what the prelude's listeners do to
+		   the document finds it */
+		htmlc->jsthread = ret;
+		if (htmlc->dcl_fired) {
+			vita_log("qjs: a realm for a page already %s",
+				 ret->ready_state);
+			fire_event(ret, "DOMContentLoaded", htmlc->document,
+				   NULL, true);
+		}
+		if (htmlc->load_fired) {
+			fire_event(ret, "load", htmlc->document, NULL, true);
+		}
+	}
+	activation_before(ret);
 	*thread = ret;
 	vita_log("qjs: new thread win=%p doc=%p", win_priv, doc_priv);
 	return NSERROR_OK;
@@ -19073,19 +26389,356 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
  * page's scripts can hold tens of MB and the runtime's memory limit is
  * shared by every page in the window.
  */
-/** Collect what the pages closed since the last collection left. */
+/* How long the collection of closed pages waits for the next page */
+#define HEAP_COLLECT_WAIT_MS 20000u
+
+/** Whether a page with script in this runtime is still loading. */
+static bool heap_page_loading(jsheap *heap)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t->heap == heap && !t->closed && t->htmlc != NULL &&
+		    t->htmlc->base.status != CONTENT_STATUS_DONE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/**
+ * Collect what the pages closed since the last collection left.
+ *
+ * Not while the page that replaced them is loading (VitaSurf): the
+ * collection is mostly freeing the closed page's objects, one at a
+ * time, and it held the main loop just as the next page's fetches and
+ * parse began, 54 s over build 765's 27 sites, Medium's 3.5 s for
+ * 88 MB. It waits until that page is done or 20 s have passed, and is
+ * not run at all if QuickJS has collected meanwhile, as it does by
+ * itself when the heap grows (JS_SetGCGrowth), which frees the same.
+ */
+static void heap_collect_now(jsheap *heap, const char *why)
+{
+	uint64_t t0 = now_ms();
+	unsigned int before = runtime_kb(heap->rt), ms;
+
+	guit->misc->schedule(-1, heap_collect_cb, heap);
+	/* what the scripts kept for later realms hold goes first */
+	heap_drop_scripts(heap);
+	JS_RunGC(heap->rt);
+	ms = (unsigned int)(now_ms() - t0);
+	vitasurf_ms_teardown += ms;
+	vita_log("qjs: collected what %u closed pages left in %u ms, "
+		 "runtime memory %u KB, was %u KB; %s",
+		 heap->closed_uncollected, ms, runtime_kb(heap->rt), before,
+		 why);
+	heap->closed_uncollected = 0;
+}
+
+/** Whether any page with script, in any runtime, is still loading. */
+static bool any_page_loading(void)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (!t->closed && t->htmlc != NULL &&
+		    t->htmlc->base.status != CONTENT_STATUS_DONE) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* below this much of the heap free, a retired runtime goes at once */
+#define RETIRED_FREE_MIN_KB (48 * 1024)
+
+/* retired runtimes being freed a slice at a time (VitaSurf) */
+static jsheap *freeing_heaps;
+
+/* objects freed between looks at the clock */
+#define FREE_STEP_OBJECTS 256
+/* a slice when the loop came round on time, when it was late, and when
+   no page is loading; and how soon the next is asked for */
+#define FREE_SLICE_IDLE_MS 12
+#define FREE_SLICE_BUSY_MS 2
+#define FREE_SLICE_QUIET_MS 30
+#define FREE_SLICE_GAP_MS 20
+
+static void heap_free_finish(jsheap *heap)
+{
+	jsheap **pp;
+	uint64_t t0 = now_ms();
+	unsigned int ms;
+
+	for (pp = &freeing_heaps; *pp != NULL; pp = &(*pp)->retired_next) {
+		if (*pp == heap) {
+			*pp = heap->retired_next;
+			break;
+		}
+	}
+#ifdef __vita__
+	(void)vita_heap_check("before a runtime's last free");
+#endif
+	JS_FreeRuntimeFinish(heap->rt);
+	qjs_pool_destroy(heap->pool);
+	heap->rt = NULL;
+#ifdef __vita__
+	(void)vita_heap_check("after a runtime was freed");
+#endif
+	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms += ms;
+	vitasurf_ms_teardown += ms;
+	vita_log("qjs: freed the runtime the last pages had, %u KB, in %u ms "
+		 "over %u slices from %u ms after its last thread went to "
+		 "%u ms after", heap->free_kb, heap->free_ms,
+		 heap->free_slices,
+		 (unsigned int)(heap->free_began - heap->free_from),
+		 (unsigned int)(now_ms() - heap->free_from));
+	heap_forget(heap);
+	free(heap);
+}
+
+/*
+ * Free some of a retired runtime's objects (VitaSurf). Its free had been
+ * one call of one to three seconds on the Vita, 22 s over build 912's
+ * site test, landing on whatever page was loading. A slice is long when
+ * the loop came round to it on time, as it does while a page waits on
+ * the network, and short when it came late, the loop being busy.
+ */
+static void heap_free_slice_cb(void *p)
+{
+	jsheap *heap = p;
+	uint64_t t0 = now_ms();
+	unsigned int budget, ms;
+	bool done;
+
+	if (!any_page_loading())
+		budget = FREE_SLICE_QUIET_MS;
+	else if (t0 <= heap->free_due + 5)
+		budget = FREE_SLICE_IDLE_MS;
+	else
+		budget = FREE_SLICE_BUSY_MS;
+	do {
+		done = JS_FreeRuntimeStep(heap->rt, FREE_STEP_OBJECTS);
+	} while (!done && now_ms() - t0 < budget);
+	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms += ms;
+	heap->free_slices++;
+	vitasurf_ms_teardown += ms;
+	if (done) {
+		heap_free_finish(heap);
+		return;
+	}
+	heap->free_due = now_ms() + FREE_SLICE_GAP_MS;
+	guit->misc->schedule(FREE_SLICE_GAP_MS, heap_free_slice_cb, heap);
+}
+
+/* Free a runtime being freed by slices at once: the heap is short. */
+static void heap_free_now(jsheap *heap)
+{
+	uint64_t t0 = now_ms();
+	unsigned int ms;
+
+	guit->misc->schedule(-1, heap_free_slice_cb, heap);
+	while (!JS_FreeRuntimeStep(heap->rt, UINT32_MAX))
+		continue;
+	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms += ms;
+	heap->free_slices++;
+	vitasurf_ms_teardown += ms;
+	heap_free_finish(heap);
+}
+
+/*
+ * Free a retired runtime whose last thread has gone (VitaSurf): every
+ * object in it is garbage, so freeing it walks only what the pages it
+ * held left. Not while the page that replaced them loads, as for the
+ * collection after a close, unless the heap is short or 20 s have gone;
+ * then a slice at a time (heap_free_slice_cb).
+ */
+static void heap_retired_free_cb(void *p)
+{
+	jsheap *heap = p, **pp;
+	uint64_t t0 = now_ms();
+	unsigned int ms;
+
+	if (heap->live_threads > 0) {
+		return;
+	}
+	if (t0 - heap->free_from < HEAP_COLLECT_WAIT_MS &&
+	    any_page_loading() && vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		guit->misc->schedule(250, heap_retired_free_cb, heap);
+		return;
+	}
+	guit->misc->schedule(-1, heap_collect_cb, heap);
+	/* called at once when the heap is short, with a look 250 ms on
+	   still asked for, which would find the heap freed */
+	guit->misc->schedule(-1, heap_retired_free_cb, heap);
+	for (pp = &retired_heaps; *pp != NULL; pp = &(*pp)->retired_next) {
+		if (*pp == heap) {
+			*pp = heap->retired_next;
+			break;
+		}
+	}
+	if (heap->rt == NULL) {
+		heap_forget(heap);
+		free(heap);
+		return;
+	}
+	heap->free_kb = runtime_kb(heap->rt);
+	heap->free_began = t0;
+	if (qjs_memory_rt == heap->rt)
+		qjs_memory_rt = NULL;
+	qjs_miss_drop(heap->rt);
+	heap_drop_functions(heap);
+	JS_FreeRuntimeBegin(heap->rt);
+	ms = (unsigned int)(now_ms() - t0);
+	heap->free_ms = ms;
+	heap->free_slices = 0;
+	vitasurf_ms_teardown += ms;
+	heap->retired_next = freeing_heaps;
+	freeing_heaps = heap;
+	heap->free_due = now_ms();
+	heap_free_slice_cb(heap);
+}
+
+/*
+ * A new runtime's context finds the heap short while retired ones still
+ * hold closed pages (VitaSurf): collect them now, freeing any whose
+ * threads have all gone.
+ */
+static void heap_retired_squeeze(jsheap *except)
+{
+	jsheap *r, *next;
+
+	if (vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		return;
+	}
+	for (r = retired_heaps; r != NULL; r = next) {
+		next = r->retired_next;
+		if (r == except || r->rt == NULL) {
+			continue;
+		}
+		if (r->live_threads == 0) {
+			r->free_from = 0;
+			heap_retired_free_cb(r);
+		} else if (r->closed_uncollected > 0) {
+			heap_collect_now(r, "the heap is short and a new page "
+					 "wants room");
+		}
+	}
+	/* those being freed a slice at a time, at once */
+	while (freeing_heaps != NULL) {
+		heap_free_now(freeing_heaps);
+	}
+}
+
+/*
+ * Whether a window whose pages have realms in this runtime is loading
+ * (VitaSurf): a page being left has its frames closed at the next one's
+ * commit, before the next has a realm to be counted as loading, and
+ * their collection had then walked the page still on screen at once,
+ * 400 to 640 ms each time in build 826's log.
+ */
+static bool heap_window_loading(jsheap *heap)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		struct browser_window *bw = t->win;
+
+		/* a closed thread's window may be gone */
+		if (t->heap != heap || t->closed || bw == NULL)
+			continue;
+		while (bw->parent != NULL)
+			bw = bw->parent;
+		if (bw->loading_content != NULL)
+			return true;
+	}
+	return false;
+}
+
+/* Whether a page, frame or worker still open has its realm in the
+ * runtime (VitaSurf); a closed one counts in live_threads until NetSurf
+ * lets its content go */
+static bool heap_has_open_thread(const jsheap *heap)
+{
+	const jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t->heap == heap && !t->closed)
+			return true;
+	}
+	return false;
+}
+
 static void heap_collect_cb(void *p)
 {
 	jsheap *heap = p;
 	uint64_t t0 = now_ms();
 	unsigned int before = runtime_kb(heap->rt), ms;
+	uint32_t runs = 0;
+	uint64_t gc_ns = 0;
 
+	/*
+	 * A retired runtime is freed whole once its last thread goes,
+	 * which walks what it holds once; collecting it first walked the
+	 * same twice, 6.9 s of frees after 40 s of collections in build
+	 * 826's log (VitaSurf). Only a heap short of room collects it.
+	 */
+	if (heap->retired && vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		return;
+	}
+	/*
+	 * Nor a runtime no page is left in (VitaSurf): the next page
+	 * given a realm retires it (heap_for_page), and it is freed a
+	 * slice at a time from there. The collection had been only so
+	 * that page could have it again, and the Guardian's runtime,
+	 * stopped before it was shown in build 913's log, took 993 ms
+	 * to collect 25 MB down to 2 MB, all at once, as the next site
+	 * began; reading the prelude afresh for a new runtime is some
+	 * 60 ms. A heap short of room still collects it.
+	 */
+	if (!heap_has_open_thread(heap) &&
+	    vita_heap_free_kb() >= RETIRED_FREE_MIN_KB) {
+		if (!heap->collect_left_said) {
+			heap->collect_left_said = true;
+			vita_log("qjs: what %u closed pages left is not "
+				 "collected, as no page is left in their "
+				 "runtime (%u KB); the next page's retires it",
+				 heap->closed_uncollected,
+				 runtime_kb(heap->rt));
+		}
+		/* looked at again, in case the heap runs short while
+		 * pages without script are shown */
+		guit->misc->schedule(5000, heap_collect_cb, heap);
+		return;
+	}
+
+	JS_GetGCStats(heap->rt, &runs, &gc_ns);
+	if (runs != heap->closed_gc_runs) {
+		vita_log("qjs: what %u closed pages left was collected with "
+			 "the runtime's own collection, %u ms after they "
+			 "closed", heap->closed_uncollected,
+			 (unsigned int)(t0 - heap->closed_at));
+		heap->closed_uncollected = 0;
+		return;
+	}
+	if (t0 - heap->closed_at < HEAP_COLLECT_WAIT_MS &&
+	    (heap->retired ? any_page_loading() :
+	     (heap_page_loading(heap) || heap_window_loading(heap)))) {
+		guit->misc->schedule(250, heap_collect_cb, heap);
+		return;
+	}
 	JS_RunGC(heap->rt);
 	ms = (unsigned int)(now_ms() - t0);
 	vitasurf_ms_teardown += ms;
 	vita_log("qjs: collected what %u closed pages left in %u ms, "
-		 "runtime memory %u KB, was %u KB",
-		 heap->closed_uncollected, ms, runtime_kb(heap->rt), before);
+		 "runtime memory %u KB, was %u KB; %u ms after they closed, "
+		 "%s of its pages and frames still open",
+		 heap->closed_uncollected, ms, runtime_kb(heap->rt), before,
+		 (unsigned int)(t0 - heap->closed_at),
+		 heap_has_open_thread(heap) ? "some" : "none");
 	heap->closed_uncollected = 0;
 }
 
@@ -19095,9 +26748,16 @@ nserror js_closethread(jsthread *thread)
 	struct js_listener *l;
 	uint64_t t0 = 0, t1 = 0;
 	uint32_t lazy_n, lazy_ms;
+	/* where a slow close went (VitaSurf): build 911's log had one of
+	 * 5522 ms between two lines, and nothing said which step it was */
+	uint64_t ph[8];
+	unsigned n_timers = 0, n_listeners = 0, n_workers = 0;
 
 	if (thread == NULL || thread->closed) {
 		return NSERROR_OK;
+	}
+	if (edit_thread == thread) {
+		edit_thread = NULL;
 	}
 	/*
 	 * Freeing the last page's context and collecting what it left
@@ -19107,10 +26767,15 @@ nserror js_closethread(jsthread *thread)
 	 * one of the places the rest could be.
 	 */
 	t0 = now_ms();
+	/* what its storage has waiting is saved as it goes */
+	store_flush_thread(thread);
+	ph[0] = now_ms();
 	thread->closed = true;
 	slot_map_free(&thread->slots);
 	vws_drop_owner(thread);
 	ws_held_free(thread);
+	media_drop_thread(thread);
+	wa_drop_thread(thread);
 	if (thread->frozen_ms != 0) {
 		vita_log("qjs: %.80s closed after %u ms frozen; %u timer runs, "
 			 "%u socket messages and %u answers waited and did not "
@@ -19138,14 +26803,32 @@ nserror js_closethread(jsthread *thread)
 	guit->misc->schedule(-1, close_removed_frames, thread);
 	guit->misc->schedule(-1, deferred_load_check, thread);
 	thread->load_deferred = false;
+	guit->misc->schedule(-1, scroll_events_cb, thread);
+	guit->misc->schedule(-1, atomics_poll_cb, thread);
+	thread->atomics_poll = false;
+	thread->scroll_scheduled = false;
+	while (thread->n_scroll_pending > 0) {
+		dom_node_unref(
+			thread->scroll_pending[--thread->n_scroll_pending]);
+	}
+	guit->misc->schedule(-1, motion_events_cb, thread);
+	guit->misc->schedule(-1, resize_event_cb, thread);
+	thread->resize_scheduled = false;
+	thread->motion_scheduled = false;
+	while (thread->n_motion_pending > 0) {
+		dom_node_unref(thread->motion_pending[
+				--thread->n_motion_pending].node);
+	}
 	/* a page's workers stop with it */
 	{
 		jsthread *w;
 
 		for (w = thread->workers; w != NULL; w = w->worker_next) {
 			js_closethread(w);
+			n_workers++;
 		}
 	}
+	ph[1] = now_ms();
 	/* drop module scripts still waiting on an import, and the
 	 * scheduler entry that would have retried them */
 	js_free_deferred(thread);
@@ -19159,7 +26842,9 @@ nserror js_closethread(jsthread *thread)
 		t->func = JS_UNDEFINED;
 		JS_FreeValue(thread->ctx, t->args);
 		t->args = JS_UNDEFINED;
+		n_timers++;
 	}
+	ph[2] = now_ms();
 	/*
 	 * Listener structs stay allocated: libdom still holds them as the
 	 * private word of registered listeners. With thread cleared the
@@ -19169,10 +26854,14 @@ nserror js_closethread(jsthread *thread)
 		JS_FreeValue(thread->ctx, l->func);
 		l->func = JS_UNDEFINED;
 		l->thread = NULL;
+		n_listeners++;
 	}
+	ph[3] = now_ms();
 	xhr_close_all(thread);
+	ph[4] = now_ms();
 	free_wrappers(thread);
 	native_events_free(thread);
+	ph[5] = now_ms();
 	if (!JS_IsUninitialized(thread->import_map)) {
 		JS_FreeValue(thread->ctx, thread->import_map);
 		thread->import_map = JS_UNINITIALIZED;
@@ -19180,6 +26869,16 @@ nserror js_closethread(jsthread *thread)
 	JS_FreeValue(thread->ctx, thread->natives);
 	thread->natives = JS_UNDEFINED;
 	JS_FreeValue(thread->ctx, thread->location_obj);
+	JS_FreeValue(thread->ctx, thread->href_val);
+	thread->href_val = JS_UNDEFINED;
+	if (thread->href_url != NULL) {
+		nsurl_unref(thread->href_url);
+		thread->href_url = NULL;
+	}
+	if (thread->href_frag != NULL) {
+		lwc_string_unref(thread->href_frag);
+		thread->href_frag = NULL;
+	}
 	thread->location_obj = JS_UNDEFINED;
 	node_protos_free(thread);
 	/*
@@ -19191,8 +26890,13 @@ nserror js_closethread(jsthread *thread)
 	JS_SetContextOpaque(thread->ctx, NULL);
 	/* its scripts' cache entries, with what it compiled */
 	bc_serialise_context(thread->ctx);
+	ph[6] = now_ms();
+	/* the shapes QuickJS holds for the next objects hold prototypes,
+	   which may be this realm's */
+	JS_DropShapeCache(JS_GetRuntime(thread->ctx));
 	JS_FreeContext(thread->ctx);
 	thread->ctx = NULL;
+	ph[7] = now_ms();
 	/*
 	 * What it left is collected once every page closing with it has
 	 * closed (VitaSurf). A page and its frames share the top window's
@@ -19202,6 +26906,12 @@ nserror js_closethread(jsthread *thread)
 	 * collections, 2761 ms, the first three freeing almost nothing.
 	 */
 	if (thread->heap->closed_uncollected++ == 0) {
+		uint64_t gc_ns = 0;
+
+		thread->heap->collect_left_said = false;
+		thread->heap->closed_at = now_ms();
+		JS_GetGCStats(thread->heap->rt, &thread->heap->closed_gc_runs,
+			      &gc_ns);
 		guit->misc->schedule(0, heap_collect_cb, thread->heap);
 	}
 	t1 = now_ms();
@@ -19220,6 +26930,13 @@ nserror js_closethread(jsthread *thread)
 			 thread->flushes, thread->flush_waited,
 			 thread->flush_total_ms, thread->flush_refused);
 	}
+	if (thread->parse_layouts > 0 || thread->parse_layout_refused > 0) {
+		vita_log("qjs: geometry reads during the parse laid out what "
+			 "was parsed so far %u times, %u ms in all; %u found "
+			 "the limits spent", thread->parse_layouts,
+			 thread->parse_layout_ms,
+			 thread->parse_layout_refused);
+	}
 	vita_log("qjs: page closed in %u ms, runtime memory %u KB before "
 		 "it is collected; "
 		 "%u functions compiled when first called while it was "
@@ -19227,6 +26944,19 @@ nserror js_closethread(jsthread *thread)
 		 (unsigned)(t1 - t0), runtime_kb(thread->heap->rt),
 		 (unsigned)(lazy_n - thread->lazy_count0),
 		 (unsigned)(lazy_ms - thread->lazy_ms0));
+	if (t1 - t0 >= 250) {
+		vita_log("qjs: that close's %u ms went to saving its storage "
+			 "%u, its %u workers %u, its %u timers %u, its %u "
+			 "listeners %u, its requests %u, its node wrappers %u, "
+			 "its cache entries %u, freeing its realm %u and the "
+			 "rest %u", (unsigned)(t1 - t0),
+			 (unsigned)(ph[0] - t0), n_workers,
+			 (unsigned)(ph[1] - ph[0]), n_timers,
+			 (unsigned)(ph[2] - ph[1]), n_listeners,
+			 (unsigned)(ph[3] - ph[2]), (unsigned)(ph[4] - ph[3]),
+			 (unsigned)(ph[5] - ph[4]), (unsigned)(ph[6] - ph[5]),
+			 (unsigned)(ph[7] - ph[6]), (unsigned)(t1 - ph[7]));
+	}
 	return NSERROR_OK;
 }
 
@@ -19310,13 +27040,20 @@ void js_destroythread(jsthread *thread)
 		while (*pp != NULL && *pp != thread) pp = &(*pp)->all_next;
 		if (*pp != NULL) *pp = thread->all_next;
 	}
-	if (thread->heap->pending_destroy && thread->heap->live_threads == 0) {
+	if (thread->heap->retired && thread->heap->live_threads == 0) {
+		/* freed once the page loading now has loaded */
+		thread->heap->free_from = now_ms();
+		guit->misc->schedule(0, heap_retired_free_cb, thread->heap);
+	} else if (thread->heap->pending_destroy &&
+		   thread->heap->live_threads == 0) {
 		jsheap *heap = thread->heap;
 		if (qjs_memory_rt == heap->rt)
 			qjs_memory_rt = NULL;
 		qjs_miss_drop(heap->rt);
+		heap_drop_functions(heap);
 		JS_FreeRuntime(heap->rt);
 		qjs_pool_destroy(heap->pool);
+		heap_forget(heap);
 		free(heap);
 	}
 	free(thread);
@@ -19410,18 +27147,18 @@ struct bc_header {
 	uint32_t bc_len;
 };
 
+/* the browser's own code, which no page can name: no fetcher has this
+ * scheme (see PRELUDE_URL) */
+static bool bc_own_url(const char *url)
+{
+	return strncmp(url, BC_OWN_PREFIX, sizeof(BC_OWN_PREFIX) - 1) == 0;
+}
+
 /** FNV-1a over a buffer. Used to name an entry and to check its source. */
 static uint64_t bc_hash(const void *p, size_t len)
 {
-	const uint8_t *b = p;
-	uint64_t h = 1469598103934665603ull;
-	size_t i;
-
-	for (i = 0; i < len; i++) {
-		h ^= b[i];
-		h *= 1099511628211ull;
-	}
-	return h;
+	/* FNV-1a, as the compile thread knows a script by */
+	return precompile_hash(p, len);
 }
 
 /** Path of the entry for a URL, into buf. */
@@ -19590,7 +27327,8 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 	uint64_t t_read0 = 0, t_read1 = 0, t_decode = 0;
 
 	if (srclen < (module ? BC_MIN_MODULE_SRC : BC_MIN_SRC) ||
-	    url == NULL || url[0] == '<' || vitasurf_cache_disabled()) {
+	    url == NULL || url[0] == '<' ||
+	    (vitasurf_cache_disabled() && !bc_own_url(url))) {
 		return JS_UNDEFINED;
 	}
 	bc_path(path, sizeof(path), url);
@@ -19920,7 +27658,8 @@ static void bc_store_kind(JSContext *ctx, const char *url,
 	uint64_t hash;
 
 	if (srclen < (module ? BC_MIN_MODULE_SRC : BC_MIN_SRC) ||
-	    url == NULL || url[0] == '<' || vitasurf_cache_disabled()) {
+	    url == NULL || url[0] == '<' ||
+	    (vitasurf_cache_disabled() && !bc_own_url(url))) {
 		return;
 	}
 	q = calloc(1, sizeof(*q));
@@ -20272,6 +28011,14 @@ static void store_index_load(void)
 	fclose(f);
 }
 
+/* what was last written for each origin, see win_vita_store_save */
+#define STORE_LAST_SLOTS 8
+static struct store_last {
+	char origin[128];
+	uint32_t len, h_lo, h_hi;
+} store_last[STORE_LAST_SLOTS];
+static unsigned store_last_next;
+
 static void store_index_save(void)
 {
 	char path[256];
@@ -20325,6 +28072,8 @@ static void store_index_note(const char *name, uint32_t bytes)
 			snprintf(path, sizeof(path), "%s/%s",
 				 VITASURF_STORAGE_DIR, store_index[oldest].name);
 			remove(path);
+			/* a file dropped is no longer what was written */
+			memset(store_last, 0, sizeof(store_last));
 			vita_log("storage: full, dropping %s (%u KB)",
 				 store_index[oldest].name,
 				 (unsigned)(store_index[oldest].bytes / 1024));
@@ -20345,6 +28094,50 @@ static void store_index_note(const char *name, uint32_t bytes)
 }
 
 /** __vitaStoreLoad(): everything this origin has stored, or null. */
+/*
+ * Save what a realm's storage has waiting (VitaSurf): storage.js holds a
+ * document's writes while it loads, so a realm of the same origin that
+ * reads the store first has each other's saved here, and a realm that
+ * closes saves its own, as nothing fires its pagehide or unload.
+ */
+static void store_flush_thread(jsthread *t)
+{
+	JSValue fn, r;
+
+	if (t == NULL || t->closed || t->ctx == NULL) {
+		return;
+	}
+	fn = natives_get(t->ctx, "__vitaStoreFlush");
+	if (JS_IsFunction(t->ctx, fn)) {
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(r)) {
+			JS_FreeValue(t->ctx, JS_GetException(t->ctx));
+		}
+		JS_FreeValue(t->ctx, r);
+	}
+	JS_FreeValue(t->ctx, fn);
+}
+
+/* every other open realm of this one's origin saves what it has waiting */
+static void store_flush_origin(jsthread *thread, const char *origin)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		char *o;
+
+		if (t == thread || t->closed || t->ctx == NULL ||
+		    t->htmlc == NULL) {
+			continue;
+		}
+		o = origin_of(t->htmlc->base_url);
+		if (o != NULL && strcmp(o, origin) == 0) {
+			store_flush_thread(t);
+		}
+		free(o);
+	}
+}
+
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -20365,9 +28158,10 @@ static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 	if (origin == NULL) {
 		return JS_NULL;
 	}
+	store_flush_origin(thread, origin);
 	store_path(path, sizeof(path), origin);
 	free(origin);
-	f = fopen(path, "rb");
+	f = vita_fopen_buffered(path, "rb");
 	if (f == NULL) {
 		return JS_NULL;
 	}
@@ -20411,6 +28205,41 @@ static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 	return out;
 }
 
+/*
+ * What was last written for an origin, by length and a 64-bit hash of the
+ * text in two halves (VitaSurf). A save writes a new file, renames it over
+ * the old and writes the index again, some 60 ms on a memory card, and a
+ * page saves its whole store a few hundred milliseconds after each change
+ * however little changed: Stack Overflow's nine saves came to 536 ms. One
+ * that would write what is there already is skipped.
+ */
+
+static void store_text_hash(const char *text, size_t len, uint32_t *lo,
+			    uint32_t *hi)
+{
+	uint32_t a = 2166136261u, b = 0x9747b28cu;
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		a = (a ^ (unsigned char)text[i]) * 16777619u;
+		b = (b ^ (unsigned char)text[i]) * 0x5bd1e995u;
+		b ^= b >> 15;
+	}
+	*lo = a;
+	*hi = b;
+}
+
+static struct store_last *store_last_find(const char *origin)
+{
+	unsigned i;
+
+	for (i = 0; i < STORE_LAST_SLOTS; i++) {
+		if (strcmp(store_last[i].origin, origin) == 0)
+			return &store_last[i];
+	}
+	return NULL;
+}
+
 /** __vitaStoreSave(text): replace everything this origin has stored. */
 static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
@@ -20422,6 +28251,9 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 	size_t len = 0;
 	FILE *f;
 	bool ok = false;
+	uint32_t h_lo = 0, h_hi = 0;
+	struct store_last *last;
+	uint64_t t0;
 
 	(void)this_val;
 	if (thread == NULL || thread->htmlc == NULL || argc < 1) {
@@ -20444,11 +28276,21 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 		free(origin);
 		return JS_FALSE;
 	}
+	store_text_hash(text, len, &h_lo, &h_hi);
+	last = strlen(origin) < sizeof(store_last[0].origin) ?
+			store_last_find(origin) : NULL;
+	if (last != NULL && last->len == (uint32_t)len &&
+	    last->h_lo == h_lo && last->h_hi == h_hi) {
+		/* the file holds this already */
+		JS_FreeCString(ctx, text);
+		free(origin);
+		return JS_TRUE;
+	}
 	store_path(path, sizeof(path), origin);
-	free(origin);
+	t0 = now_ms();
 	/* beside its own name and renamed over it, as for the script cache */
 	snprintf(tmp, sizeof(tmp), "%s.new", path);
-	f = fopen(tmp, "wb");
+	f = vita_fopen_buffered(tmp, "wb");
 	if (f != NULL) {
 		ok = fwrite(text, 1, len, f) == len;
 		fclose(f);
@@ -20460,9 +28302,28 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 			remove(tmp);
 		}
 	}
+	/* how often a page saves, and what each costs (VitaSurf) */
+	vita_log("storage: %u KB written in %u ms%s", (unsigned)(len / 1024),
+		 (unsigned)(now_ms() - t0), ok ? "" : ", and failed");
 	if (ok) {
 		store_index_note(strrchr(path, '/') + 1, (uint32_t)len);
+		if (strlen(origin) < sizeof(store_last[0].origin)) {
+			if (last == NULL) {
+				last = &store_last[store_last_next];
+				store_last_next = (store_last_next + 1) %
+						STORE_LAST_SLOTS;
+				snprintf(last->origin, sizeof(last->origin),
+					 "%s", origin);
+			}
+			last->len = (uint32_t)len;
+			last->h_lo = h_lo;
+			last->h_hi = h_hi;
+		}
+	} else if (last != NULL) {
+		/* what is there now is not known */
+		last->origin[0] = '\0';
 	}
+	free(origin);
 	JS_FreeCString(ctx, text);
 	return ok ? JS_TRUE : JS_FALSE;
 }
@@ -21099,6 +28960,15 @@ static struct mod_deps *mod_deps_get(jsthread *thread, const char *url,
 	if (e != NULL && e->scanned) {
 		return e;
 	}
+	/* read as text while a compile thread still had it: again now */
+	if (e != NULL && e->deps != NULL) {
+		for (i = 0; i < e->n; i++) {
+			free(e->deps[i]);
+		}
+		free(e->deps);
+		e->deps = NULL;
+		e->n = -1;
+	}
 	if (e == NULL) {
 		e = calloc(1, sizeof(*e));
 		if (e == NULL) {
@@ -21113,7 +28983,27 @@ static struct mod_deps *mod_deps_get(jsthread *thread, const char *url,
 	}
 	e->scanned = true;
 	out = malloc(outsz);
-	n = out != NULL ? bc_scan_imports(src, len, out, outsz) : -1;
+	/*
+	 * What a compile thread found it imports, where it compiled it as
+	 * a module (VitaSurf): reading the text for import statements takes
+	 * a string that only looks like one for an import, and Medium's
+	 * chunks (an error message's  from "react-router" , a template's
+	 * ${...}) had their graphs wait on modules nothing would fetch, so
+	 * none of its 60 modules compiled there were taken, in build 936's
+	 * log. One still being compiled there is read as text for now and
+	 * looked at again next time.
+	 */
+	n = -1;
+	if (out != NULL && len >= PRECOMPILE_MIN_HASH) {
+		n = precompile_module_imports(url, len, bc_hash(src, len),
+					      out, outsz);
+		if (n == -2) {
+			e->scanned = false;
+			n = -1;
+		}
+	}
+	if (n < 0 && out != NULL)
+		n = bc_scan_imports(src, len, out, outsz);
 	e->n = -1;
 	if (n > 0) {
 		e->deps = calloc((size_t)n, sizeof(char *));
@@ -21493,6 +29383,57 @@ static JSModuleDef *local_module(JSContext *ctx, jsthread *thread,
 	return m;
 }
 
+/*
+ * The module this text is, as a compile thread compiled it (VitaSurf):
+ * its bytecode read back and what it imports loaded as a compile of its
+ * text would load them, through the loader, or JS_UNDEFINED to compile
+ * it here. Not until every module of its graph is here, as for the
+ * cache's entries (bc_module_deps_ready): resolving one whose deep import
+ * was still arriving failed at the bottom of every way down to it, and
+ * each failure let its modules go to be read and tried again on the next
+ * way, 53,450 tries of one chunk for a graph of 30 in the native harness.
+ * An import that cannot be had all the same fails it as it fails a
+ * compile, JS_EXCEPTION with the loader's error, only this module let go
+ * (JS_ResolveModuleAlone), and the thread's bytecode kept for a retry.
+ */
+static JSValue precompiled_module(JSContext *ctx, const char *name,
+				  const char *src, size_t len)
+{
+	struct precompile_took took = { 0, 0, 0, false, false, false, 0,
+					false, 0, 0 };
+	uint64_t t0, hash;
+	JSValue m;
+
+	while (len > 0 && src[len - 1] == '\0')
+		len--;
+	if (len < PRECOMPILE_MIN_HASH || name == NULL || name[0] == '<' ||
+	    !bc_module_deps_ready(ctx, name, src, len))
+		return JS_UNDEFINED;
+	t0 = now_ms();
+	hash = bc_hash(src, len);
+	m = precompile_take(ctx, name, len, hash, &took, true);
+	if (JS_IsUndefined(m))
+		return m;
+	if (JS_VALUE_GET_TAG(m) != JS_TAG_MODULE) {
+		JS_FreeValue(ctx, m);
+		return JS_UNDEFINED;
+	}
+	if (JS_ResolveModuleAlone(ctx, m) < 0) {
+		/* let go of, as a compile that failed lets go of its module;
+		   the exception is the caller's */
+		vita_log("qjs: module '%s' from the compile thread did not "
+			 "resolve, kept for a retry", name);
+		return JS_EXCEPTION;
+	}
+	precompile_module_resolved(name, len, hash);
+	vita_log("qjs: module %u KB compiled by compile thread %d in %u ms, "
+		 "read here in %u ms after %u ms waiting for it, %u ms in "
+		 "all with its imports: %s", (unsigned)(len / 1024),
+		 took.worker, took.worker_ms, took.read_ms, took.waited_ms,
+		 (unsigned)(now_ms() - t0), name);
+	return m;
+}
+
 static JSModuleDef *qjs_module_loader(JSContext *ctx, const char *name,
 				      void *opaque)
 {
@@ -21594,6 +29535,25 @@ static JSModuleDef *qjs_module_loader(JSContext *ctx, const char *name,
 					JS_ThrowReferenceError(ctx, "could not "
 						"load module '%s'", waiting);
 					return NULL;
+				}
+			}
+			/* compiled on a compile thread as it came, if it
+			   was (VitaSurf) */
+			if (strcmp(name, want) == 0) {
+				fn = precompiled_module(ctx, name, src, size);
+				if (JS_IsException(fn)) {
+					free(src);
+					return NULL;
+				}
+				if (!JS_IsUndefined(fn)) {
+					bc_store_module(ctx, name, src, size,
+							fn);
+					free(src);
+					set_import_meta(ctx, fn, name);
+					m = JS_VALUE_GET_PTR(fn);
+					JS_FreeValue(ctx, fn);
+					thread->js_modules++;
+					return m;
 				}
 			}
 			{
@@ -21807,9 +29767,14 @@ static void module_retry_callback(void *p)
 			fn = JS_ThrowReferenceError(thread->ctx,
 						    "imports still arriving");
 		} else if (JS_IsUndefined(fn)) {
-			fn = JS_Eval(thread->ctx, d->src, d->len, d->name,
-				     JS_EVAL_TYPE_MODULE |
-				     JS_EVAL_FLAG_COMPILE_ONLY | QJS_LAZY);
+			/* a compile thread's, if it compiled it (VitaSurf) */
+			fn = precompiled_module(thread->ctx, d->name, d->src,
+						d->len);
+			if (JS_IsUndefined(fn))
+				fn = JS_Eval(thread->ctx, d->src, d->len,
+					     d->name, JS_EVAL_TYPE_MODULE |
+					     JS_EVAL_FLAG_COMPILE_ONLY |
+					     QJS_LAZY);
 			if (!JS_IsException(fn)) {
 				bc_store_module(thread->ctx, d->name, d->src,
 						d->len, fn);
@@ -21897,6 +29862,184 @@ static void module_retry_callback(void *p)
 		guit->misc->schedule((int)thread->retry_delay_ms,
 				     module_retry_callback, thread);
 	}
+}
+
+/*
+ * Large scripts compiled once for every realm of a runtime (VitaSurf).
+ * A page and its frames, and the pages the window goes to next, share
+ * a runtime, and the same script in two of them was compiled twice:
+ * reCAPTCHA's 826 KB, which each of its two frames runs, ten times
+ * over build 800's site test at a second each, Google's ad scripts and
+ * OneTrust's on each site that had them. The first compile is made a
+ * template (JS_MakeFunctionTemplate, which takes the realm out of it)
+ * and run as a clone; a realm that runs the same text from the same
+ * address runs another clone, its functions compiled in that realm
+ * when first called, as the first realm's were. Only classic scripts;
+ * a module's record is of its realm.
+ */
+static struct heap_script *heap_script_find(jsheap *heap, const char *url,
+					    uint64_t hash, size_t len)
+{
+	unsigned i;
+
+	for (i = 0; i < heap->n_scripts; i++) {
+		struct heap_script *h = &heap->scripts[i];
+
+		if (h->hash == hash && h->len == len &&
+		    strcmp(h->url, url) == 0) {
+			return h;
+		}
+	}
+	return NULL;
+}
+
+static void heap_script_drop(jsheap *heap, unsigned i)
+{
+	struct heap_script *h = &heap->scripts[i];
+
+	JS_FreeValueRT(heap->rt, h->tmpl);
+	free(h->url);
+	heap->script_bytes -= h->len;
+	heap->scripts[i] = heap->scripts[--heap->n_scripts];
+}
+
+static void heap_drop_scripts(jsheap *heap)
+{
+	while (heap->n_scripts > 0) {
+		heap_script_drop(heap, heap->n_scripts - 1);
+	}
+}
+
+/* this script as another realm compiled it, or JS_UNDEFINED */
+static JSValue heap_script_take(jsthread *thread, const char *url,
+				uint64_t hash, size_t len)
+{
+	jsheap *heap = thread->heap;
+	struct heap_script *h;
+	JSValue fn;
+
+	if (len < HEAP_SCRIPT_MIN || heap == NULL ||
+	    (h = heap_script_find(heap, url, hash, len)) == NULL) {
+		return JS_UNDEFINED;
+	}
+	fn = JS_CloneFunctionTemplate(thread->ctx, h->tmpl);
+	if (JS_IsException(fn)) {
+		JS_FreeValue(thread->ctx, JS_GetException(thread->ctx));
+		return JS_UNDEFINED;
+	}
+	h->stamp = ++heap->script_stamp;
+	thread->js_shared++;
+	thread->js_shared_bytes += (unsigned)len;
+	return fn;
+}
+
+/*
+ * Keep fn, just compiled or read, for the runtime's other realms when
+ * it can be a template: what this realm runs is then a clone of it.
+ */
+static JSValue heap_script_keep(jsthread *thread, const char *url,
+				uint64_t hash, size_t len, JSValue fn)
+{
+	jsheap *heap = thread->heap;
+	struct heap_script *h;
+	JSValue run;
+	char *u;
+
+	if (len < HEAP_SCRIPT_MIN || len > HEAP_SCRIPT_BUDGET ||
+	    heap == NULL || url[0] == '<' ||
+	    heap_script_find(heap, url, hash, len) != NULL) {
+		return fn;
+	}
+	u = strdup(url);
+	if (u == NULL) {
+		return fn;
+	}
+	if (JS_MakeFunctionTemplate(thread->ctx, fn) != 0) {
+		free(u);
+		return fn;
+	}
+	run = JS_CloneFunctionTemplate(thread->ctx, fn);
+	if (JS_IsException(run)) {
+		/* fn has no realm now: it cannot run */
+		free(u);
+		JS_FreeValue(thread->ctx, fn);
+		return run;
+	}
+	/* room, the least lately taken going first */
+	while (heap->n_scripts > 0 &&
+	       (heap->n_scripts == HEAP_SCRIPTS ||
+		heap->script_bytes + len > HEAP_SCRIPT_BUDGET)) {
+		unsigned i, oldest = 0;
+
+		for (i = 1; i < heap->n_scripts; i++) {
+			if (heap->scripts[i].stamp <
+			    heap->scripts[oldest].stamp) {
+				oldest = i;
+			}
+		}
+		heap_script_drop(heap, oldest);
+	}
+	h = &heap->scripts[heap->n_scripts++];
+	h->url = u;
+	h->hash = hash;
+	h->len = (uint32_t)len;
+	h->stamp = ++heap->script_stamp;
+	h->tmpl = fn;
+	heap->script_bytes += len;
+	return run;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+bool js_script_compiling(jsthread *thread, size_t txtlen, const char *name)
+{
+	if (thread == NULL || thread->closed || name == NULL)
+		return false;
+	return precompile_busy(name, txtlen);
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+bool js_exec_local(jsthread *thread, const char *url)
+{
+	JSContext *ctx;
+	JSValue global, get, text = JS_UNDEFINED;
+	const char *src;
+	size_t len;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL) {
+		return false;
+	}
+	ctx = thread->ctx;
+	global = JS_GetGlobalObject(ctx);
+	get = natives_get(ctx, "__vitaLocalModule");
+	if (JS_IsFunction(ctx, get)) {
+		JSValue arg = JS_NewString(ctx, url);
+
+		text = JS_Call(ctx, get, global, 1, &arg);
+		JS_FreeValue(ctx, arg);
+	}
+	JS_FreeValue(ctx, get);
+	JS_FreeValue(ctx, global);
+	if (JS_IsException(text)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return false;
+	}
+	if (!JS_IsString(text)) {
+		JS_FreeValue(ctx, text);
+		return false;
+	}
+	src = JS_ToCStringLen(ctx, &len, text);
+	JS_FreeValue(ctx, text);
+	if (src == NULL) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return false;
+	}
+	/* it ran whatever came of it, as a fetched script that throws
+	 * has; an empty Blob is a script with nothing in it */
+	if (len > 0) {
+		(void)js_exec(thread, (const uint8_t *)src, len, url);
+	}
+	JS_FreeCString(ctx, src);
+	return true;
 }
 
 bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
@@ -21992,7 +30135,12 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		 * the same two steps internally, so this costs nothing.
 		 */
 		uint64_t t_start = now_ms(), t_compiled, t_done;
-		bool module = false, cached = false;
+		bool module = false, cached = false, shared = false;
+		bool ahead = false;
+		struct precompile_took ahead_took = { 0, 0, 0, false, false,
+						      false };
+		uint64_t src_hash;
+		size_t src_len;
 		/* taken now, so nothing this script runs inherits it */
 		bool hinted = vitasurf_js_module_hint;
 		JSValue fn;
@@ -22021,9 +30169,21 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		 * semantics, and the retry costs a parse only on source
 		 * that was not going to run at all.
 		 */
+		src_hash = txtlen >= PRECOMPILE_MIN_HASH ?
+			bc_hash(src, txtlen) : 0;
+		src_len = txtlen;
+		fn = heap_script_take(thread, name, src_hash, src_len);
+		if (!JS_IsUndefined(fn)) {
+			shared = true;
+			precompile_forget(name, txtlen, src_hash);
+			goto compiled;
+		}
 		fn = bc_load(thread->ctx, name, src, txtlen);
 		if (!JS_IsUndefined(fn)) {
 			cached = true;
+			precompile_forget(name, txtlen, src_hash);
+			fn = heap_script_keep(thread, name, src_hash, src_len,
+					      fn);
 			goto compiled;
 		}
 		/*
@@ -22054,9 +30214,28 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			fn = JS_ThrowSyntaxError(thread->ctx,
 						 "a module script");
 		} else {
-			fn = JS_Eval(thread->ctx, src, txtlen, name,
-				     JS_EVAL_TYPE_GLOBAL |
-				     JS_EVAL_FLAG_COMPILE_ONLY | QJS_LAZY);
+			/* compiled on the other core as it arrived, when
+			 * it was (precompile.c) */
+			fn = precompile_take(thread->ctx, name, txtlen,
+					     src_hash, &ahead_took, false);
+			if (!JS_IsUndefined(fn)) {
+				ahead = true;
+			} else {
+				uint64_t t_own = now_ms();
+
+				fn = JS_Eval(thread->ctx, src, txtlen, name,
+					     JS_EVAL_TYPE_GLOBAL |
+					     JS_EVAL_FLAG_COMPILE_ONLY |
+					     QJS_LAZY);
+				if (!JS_IsException(fn)) {
+					precompile_note_local(txtlen,
+						(unsigned)(now_ms() - t_own));
+				}
+			}
+		}
+		if (!JS_IsException(fn) && txtlen == src_len) {
+			fn = heap_script_keep(thread, name, src_hash, src_len,
+					      fn);
 		}
 		if (!JS_IsException(fn)) {
 			bc_store(thread->ctx, name, src, txtlen, fn);
@@ -22073,17 +30252,26 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 			/* not while anything it imports is on its way;
 			 * see module_graph_check (VitaSurf) */
 			if (!module_graph_wait(thread, name, src, txtlen)) {
-				as_module = JS_Eval(thread->ctx, src, txtlen,
-						    name,
-						    JS_EVAL_TYPE_MODULE |
-						    JS_EVAL_FLAG_COMPILE_ONLY |
-						    QJS_LAZY);
+				/* compiled on a compile thread as it came,
+				   if it was (VitaSurf) */
+				as_module = precompiled_module(thread->ctx,
+							       name, src,
+							       txtlen);
+				if (JS_IsUndefined(as_module))
+					as_module = JS_Eval(thread->ctx, src,
+						txtlen, name,
+						JS_EVAL_TYPE_MODULE |
+						JS_EVAL_FLAG_COMPILE_ONLY |
+						QJS_LAZY);
 			} else {
 				as_module = JS_ThrowReferenceError(
 					thread->ctx, "imports still arriving");
 			}
 
 			if (!JS_IsException(as_module)) {
+				/* a module after all: nothing will take
+				 * the compile thread's classic compile */
+				precompile_forget(name, txtlen, src_hash);
 				bc_store_module(thread->ctx, name, src,
 						txtlen, as_module);
 				if (hinted) {
@@ -22119,6 +30307,8 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 				 * original ran past its end whenever the
 				 * rewrite made it longer (VitaSurf).
 				 */
+				/* not let go of: a compile thread's module
+				   serves the retry (VitaSurf) */
 				defer_module(thread, src, txtlen, name);
 				free(src);
 				thread->current_script = NULL;
@@ -22131,10 +30321,18 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 					     JS_GetException(thread->ctx));
 				JS_FreeValue(thread->ctx, as_module);
 				JS_FreeValue(thread->ctx, script_err);
-				fn = JS_Eval(thread->ctx, src, txtlen, name,
-					     JS_EVAL_TYPE_GLOBAL |
-					     JS_EVAL_FLAG_COMPILE_ONLY |
-					     QJS_LAZY);
+				fn = precompile_take(thread->ctx, name, txtlen,
+						     src_hash, &ahead_took,
+						     false);
+				if (!JS_IsUndefined(fn)) {
+					ahead = true;
+				} else {
+					fn = JS_Eval(thread->ctx, src, txtlen,
+						     name,
+						     JS_EVAL_TYPE_GLOBAL |
+						     JS_EVAL_FLAG_COMPILE_ONLY |
+						     QJS_LAZY);
+				}
 				if (!JS_IsException(fn)) {
 					bc_store(thread->ctx, name, src,
 						 txtlen, fn);
@@ -22226,19 +30424,60 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
 		 * memory, and not otherwise (VitaSurf): a line per script
 		 * was 26 on a YouTube page.
 		 */
-		if (txtlen > SCRIPT_LOG_BYTES) {
+		if (ahead && (txtlen > SCRIPT_LOG_BYTES ||
+			      vita_verbose_requested())) {
+			char deep[80];
+
+			deep[0] = '\0';
+			if (ahead_took.deep_funcs > 0)
+				snprintf(deep, sizeof(deep), " with %u of its "
+					 "functions",
+					 ahead_took.deep_funcs);
+			else if (ahead_took.deep_early)
+				snprintf(deep, sizeof(deep), " before its "
+					 "functions were");
+			vita_log("qjs: script %u KB compiled by compile "
+				 "thread %d in %u ms, begun %u ms after it "
+				 "came, read here%s in %u ms after %u ms "
+				 "waiting for it, ran in %u ms, runtime memory "
+				 "now %u KB: %s",
+				 (unsigned)(txtlen / 1024), ahead_took.worker,
+				 ahead_took.worker_ms, ahead_took.queued_ms,
+				 deep, ahead_took.read_ms,
+				 ahead_took.waited_ms,
+				 (unsigned)(t_done - t_compiled),
+				 runtime_kb(thread->heap->rt), name);
+			/* the memory only after one large enough to move it
+			   (VitaSurf): with verbose logging every script the
+			   threads compiled logged it, mallinfo's walk and a
+			   thousand allocations each, 736 times and 2.9 s of
+			   the probe alone over build 930's site test */
+			if (txtlen > SCRIPT_LOG_BYTES)
+				vita_log_memory("after a large script");
+		} else if (txtlen > SCRIPT_LOG_BYTES || shared) {
 			vita_log("qjs: script %u KB %s in %u ms, "
 				 "ran in %u ms, runtime memory now %u KB: %s",
 				 (unsigned)(txtlen / 1024),
-				 cached ? "read from cache" : "compiled",
+				 shared ? "taken from an earlier compile" :
+				 cached ? "read from cache" :
+				 ahead_took.queued ? "compiled (the compile "
+				 "thread had not begun it)" :
+				 ahead_took.failed ? "compiled (the compile "
+				 "thread could not)" :
+				 ahead_took.raced ? "compiled (sooner than "
+				 "the compile thread would have)" : "compiled",
 				 (unsigned)(t_compiled - t_start),
 				 (unsigned)(t_done - t_compiled),
 				 runtime_kb(thread->heap->rt), name);
-			vita_log_memory("after a large script");
+			/* not for each script of 8 KB taken from another
+			   realm's compile */
+			if (txtlen > SCRIPT_LOG_BYTES)
+				vita_log_memory("after a large script");
 		} else if (vita_verbose_requested()) {
 			vita_log("qjs: script %u KB %s in %u ms, "
 				 "ran in %u ms: %s",
 				 (unsigned)(txtlen / 1024),
+				 shared ? "taken from an earlier compile" :
 				 cached ? "read from cache" : "compiled",
 				 (unsigned)(t_compiled - t_start),
 				 (unsigned)(t_done - t_compiled),
@@ -22323,16 +30562,41 @@ void vita_js_scrolled(struct browser_window *bw)
 #define LOAD_WAIT_MAX_MS 20000
 
 /** Whether a frame window's page has fired its load event. */
+/* a script page with no realm yet: whether its load has come
+   (VitaSurf), or -1 for a page that is not one */
+static int frame_unrealmed_loaded(struct hlcache_handle *h)
+{
+	html_content *htmlc;
+
+	if (h == NULL || content_get_type(h) != CONTENT_HTML) {
+		return -1;
+	}
+	htmlc = (html_content *)hlcache_handle_get_content(h);
+	if (htmlc == NULL || htmlc->jsthread != NULL ||
+	    !htmlc->enable_scripting || htmlc->aborted) {
+		return -1;
+	}
+	return htmlc->load_fired ? 1 : 0;
+}
+
 static bool frame_loaded(struct browser_window *w)
 {
 	jsthread *t;
+	int unrealmed;
 
 	if (w->loading_content != NULL) {
 		t = content_thread(w->loading_content);
-		return t != NULL && t->ready_state != NULL &&
+		if (t == NULL) {
+			return frame_unrealmed_loaded(w->loading_content) == 1;
+		}
+		return t->ready_state != NULL &&
 			strcmp(t->ready_state, "complete") == 0;
 	}
 	t = content_thread(w->current_content);
+	if (t == NULL &&
+	    (unrealmed = frame_unrealmed_loaded(w->current_content)) >= 0) {
+		return unrealmed == 1;
+	}
 	/* a page without script (sandboxed, or not HTML) is loaded once
 	 * it is what the frame shows */
 	return t == NULL || (t->ready_state != NULL &&
@@ -22395,6 +30659,14 @@ static void deferred_load_check(void *p)
 	uint64_t waited;
 
 	if (thread == NULL || thread->closed || !thread->load_deferred) {
+		return;
+	}
+	/* a page frozen while another loads in its window hears its load
+	 * when it thaws, as its timers do: its frames being closed for
+	 * the next page is no reason to run its load handlers now */
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		guit->misc->schedule(FROZEN_POLL_MS, deferred_load_check,
+				     thread);
 		return;
 	}
 	waited = now_ms() - thread->load_deferred_ms;
@@ -22471,8 +30743,15 @@ static void log_inline_session(JSContext *ctx)
 	}
 }
 
-bool js_fire_event(jsthread *thread, const char *type,
-		   struct dom_document *doc, struct dom_node *target)
+/*
+ * catch_up is a realm made after the page's DOMContentLoaded or load
+ * (VitaSurf): the prelude's own listeners hear the event, which no page
+ * code can yet have heard, and nothing else happens again: no waiting
+ * for frames, no report, and no load event for the iframe element.
+ */
+static bool fire_event(jsthread *thread, const char *type,
+		       struct dom_document *doc, struct dom_node *target,
+		       bool catch_up)
 {
 	struct dom_event *evt;
 	dom_string *type_dom;
@@ -22482,11 +30761,12 @@ bool js_fire_event(jsthread *thread, const char *type,
 		return true;
 	}
 	if (target == NULL && strcmp(type, "load") == 0 &&
-	    !thread->load_releasing) {
+	    !thread->load_releasing && !catch_up) {
 		if (thread->load_deferred) {
 			return true;
 		}
-		if (frames_pending(thread)) {
+		if (frames_pending(thread) ||
+		    thread_frozen(thread, FROZEN_ASK)) {
 			thread->load_deferred = true;
 			thread->load_deferred_ms = now_ms();
 			thread->load_doc = doc;
@@ -22495,23 +30775,46 @@ bool js_fire_event(jsthread *thread, const char *type,
 			return true;
 		}
 	}
-	if (strcmp(type, "DOMContentLoaded") == 0) {
-		thread->ready_state = "interactive";
+	/* readyState moves with a readystatechange at the document, to
+	 * "interactive" before the deferred scripts run (html.c fires it)
+	 * and to "complete" just before load, as the HTML standard's "the
+	 * end" has it (VitaSurf): it moved with DOMContentLoaded and load
+	 * alone, and no readystatechange was ever sent, so a deferred
+	 * script or module read "loading" */
+	if (strcmp(type, "readystatechange") == 0) {
+		thread->ready_state = thread->ready_state == NULL ||
+				strcmp(thread->ready_state, "loading") == 0 ?
+				"interactive" : "complete";
+	} else if (strcmp(type, "DOMContentLoaded") == 0) {
+		if (thread->ready_state == NULL ||
+		    strcmp(thread->ready_state, "loading") == 0) {
+			thread->ready_state = "interactive";
+		}
 	} else if (strcmp(type, "load") == 0) {
+		if ((thread->ready_state == NULL ||
+		     strcmp(thread->ready_state, "complete") != 0) &&
+		    doc != NULL) {
+			thread->ready_state = "complete";
+			fire_event(thread, "readystatechange", doc,
+				   (struct dom_node *) doc, catch_up);
+		}
 		thread->ready_state = "complete";
 	}
-	if (strcmp(type, "load") == 0) {
+	if (strcmp(type, "load") == 0 && !catch_up) {
 		uint32_t lazy_n, lazy_ms;
 
 		bc_index_flush();
 		JS_GetLazyCompileStats(thread->heap->rt, &lazy_n, &lazy_ms);
 		vita_log("qjs: load event, runtime memory %u KB; "
 			 "%u scripts of %u KB compiled in %u ms, ran in %u ms"
+			 ", %u of them, %u KB, taken from the runtime's "
+			 "earlier compiles"
 			 "; %u modules, %u import misses; %u functions "
 			 "compiled when first called, in %u ms",
 			 runtime_kb(thread->heap->rt),
 			 thread->js_scripts, thread->js_bytes / 1024,
 			 thread->js_compile_ms, thread->js_run_ms,
+			 thread->js_shared, thread->js_shared_bytes / 1024,
 			 thread->js_modules, thread->js_imports_missed,
 			 (unsigned)(lazy_n - thread->lazy_count0),
 			 (unsigned)(lazy_ms - thread->lazy_ms0));
@@ -22585,7 +30888,7 @@ bool js_fire_event(jsthread *thread, const char *type,
 	 * around it gets a load event too, which is how that page learns
 	 * the frame is ready (VitaSurf).
 	 */
-	if (target == NULL && strcmp(type, "load") == 0) {
+	if (target == NULL && strcmp(type, "load") == 0 && !catch_up) {
 		struct browser_window *bw = thread->win;
 
 		if (bw != NULL && bw->parent != NULL &&
@@ -22611,6 +30914,208 @@ bool js_fire_event(jsthread *thread, const char *type,
 		}
 	}
 	return true;
+}
+
+bool js_fire_event(jsthread *thread, const char *type,
+		   struct dom_document *doc, struct dom_node *target)
+{
+	return fire_event(thread, type, doc, target, false);
+}
+
+/*
+ * An element's box scrolled (VitaSurf): by a finger, the stick, a
+ * scrollbar or script. CSSOM View has its element hear a scroll event in
+ * the next rendering update, one for each element however often it moved,
+ * not bubbling and not cancelable. NetSurf told no one, so a list that
+ * mounts its rows as its box scrolls (Audiobookshelf's shelf, any virtual
+ * scroller) showed empty placeholders below the first screen.
+ */
+void js_box_scrolled(jsthread *thread, struct dom_node *node)
+{
+	int i;
+
+	if (thread == NULL || thread->closed || node == NULL) {
+		return;
+	}
+	for (i = 0; i < thread->n_scroll_pending; i++) {
+		if (thread->scroll_pending[i] == node) {
+			return;
+		}
+	}
+	if (thread->n_scroll_pending <
+	    (int)(sizeof(thread->scroll_pending) /
+		  sizeof(thread->scroll_pending[0]))) {
+		thread->scroll_pending[thread->n_scroll_pending++] =
+				dom_node_ref(node);
+	}
+	if (!thread->scroll_scheduled) {
+		thread->scroll_scheduled = true;
+		guit->misc->schedule(16, scroll_events_cb, thread);
+	}
+}
+
+static void scroll_events_cb(void *p)
+{
+	jsthread *thread = p;
+	struct dom_node *nodes[32];
+	int n, i;
+
+	thread->scroll_scheduled = false;
+	if (thread->closed) {
+		return;
+	}
+	/* a frozen page hears it once it thaws */
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		thread->scroll_scheduled = true;
+		guit->misc->schedule(250, scroll_events_cb, thread);
+		return;
+	}
+	n = thread->n_scroll_pending;
+	memcpy(nodes, thread->scroll_pending, n * sizeof(nodes[0]));
+	thread->n_scroll_pending = 0;
+	for (i = 0; i < n; i++) {
+		struct dom_event *evt;
+		dom_string *type_dom = to_dom_string("scroll");
+		bool success = false;
+
+		if (type_dom != NULL && !thread->closed &&
+		    dom_event_create(&evt) == DOM_NO_ERR) {
+			dom_event_init(evt, type_dom, false, false);
+			dom_event_target_dispatch_event(nodes[i], evt,
+							&success);
+			dom_event_unref(evt);
+		}
+		if (type_dom != NULL) {
+			dom_string_unref(type_dom);
+		}
+		dom_node_unref(nodes[i]);
+	}
+}
+
+/*
+ * A CSS transition or animation started on an element (VitaSurf): the
+ * restyle that started it may be inside a script's geometry read, so it
+ * waits for a task of its own, and the prelude sends the events
+ * (__vitaCssMotion): transitionrun, transitionstart and transitionend, or
+ * animationstart, animationiteration and animationend, each on time.
+ */
+static void motion_events_cb(void *p);
+
+void js_css_motion(jsthread *thread, struct dom_node *node,
+		   const char *name, int duration, int delay, int iterations)
+{
+	struct css_motion *m;
+
+	if (thread == NULL || thread->closed || node == NULL || name == NULL) {
+		return;
+	}
+	if (thread->n_motion_pending >=
+	    (int)(sizeof(thread->motion_pending) /
+		  sizeof(thread->motion_pending[0]))) {
+		return;
+	}
+	/* a cancel (a duration under 0) matters only once a transition ran */
+	if (duration < 0 && !thread->motion_seen)
+		return;
+	if (duration >= 0 && iterations == 0)
+		thread->motion_seen = true;
+	m = &thread->motion_pending[thread->n_motion_pending++];
+	m->node = dom_node_ref(node);
+	snprintf(m->name, sizeof(m->name), "%s", name);
+	m->duration = duration;
+	m->delay = delay;
+	m->iterations = iterations;
+	if (!thread->motion_scheduled) {
+		thread->motion_scheduled = true;
+		guit->misc->schedule(0, motion_events_cb, thread);
+	}
+}
+
+static void motion_events_cb(void *p)
+{
+	jsthread *thread = p;
+	struct css_motion list[32];
+	JSValue fn;
+	int n, i;
+
+	thread->motion_scheduled = false;
+	if (thread->closed) {
+		return;
+	}
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		thread->motion_scheduled = true;
+		guit->misc->schedule(250, motion_events_cb, thread);
+		return;
+	}
+	n = thread->n_motion_pending;
+	memcpy(list, thread->motion_pending, n * sizeof(list[0]));
+	thread->n_motion_pending = 0;
+	begin_script(thread, SCRIPT_TIMER);
+	fn = natives_get(thread->ctx, "__vitaCssMotion");
+	for (i = 0; i < n; i++) {
+		if (JS_IsFunction(thread->ctx, fn) && !thread->closed) {
+			JSValue argv[5], r;
+
+			argv[0] = wrap_node(thread->ctx, list[i].node);
+			argv[1] = JS_NewString(thread->ctx, list[i].name);
+			argv[2] = JS_NewInt32(thread->ctx, list[i].duration);
+			argv[3] = JS_NewInt32(thread->ctx, list[i].delay);
+			argv[4] = JS_NewInt32(thread->ctx, list[i].iterations);
+			r = JS_Call(thread->ctx, fn, JS_UNDEFINED, 5, argv);
+			if (JS_IsException(r)) {
+				qjs_report_exception(thread->ctx);
+			}
+			JS_FreeValue(thread->ctx, r);
+			JS_FreeValue(thread->ctx, argv[0]);
+			JS_FreeValue(thread->ctx, argv[1]);
+		}
+		dom_node_unref(list[i].node);
+	}
+	JS_FreeValue(thread->ctx, fn);
+	end_script(thread);
+}
+
+/*
+ * The document's viewport changed size in CSS pixels (VitaSurf): the
+ * window hears resize from a task, once for any number of changes before
+ * it runs, as CSSOM View's resize steps fire it once a rendering update;
+ * the prelude dispatches it (__vitaWindowResized) and MediaQueryLists
+ * are evaluated after it. NetSurf had never sent it.
+ */
+void js_viewport_resized(jsthread *thread)
+{
+	if (thread == NULL || thread->closed || thread->resize_scheduled) {
+		return;
+	}
+	thread->resize_scheduled = true;
+	guit->misc->schedule(16, resize_event_cb, thread);
+}
+
+static void resize_event_cb(void *p)
+{
+	jsthread *thread = p;
+	JSValue fn, r;
+
+	thread->resize_scheduled = false;
+	if (thread->closed) {
+		return;
+	}
+	if (thread_frozen(thread, FROZEN_ASK)) {
+		thread->resize_scheduled = true;
+		guit->misc->schedule(250, resize_event_cb, thread);
+		return;
+	}
+	begin_script(thread, SCRIPT_TIMER);
+	fn = natives_get(thread->ctx, "__vitaWindowResized");
+	if (JS_IsFunction(thread->ctx, fn)) {
+		r = JS_Call(thread->ctx, fn, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(r)) {
+			qjs_report_exception(thread->ctx);
+		}
+		JS_FreeValue(thread->ctx, r);
+	}
+	JS_FreeValue(thread->ctx, fn);
+	end_script(thread);
 }
 
 bool js_dom_event_add_listener(jsthread *thread,
@@ -22647,6 +31152,16 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 
 	if (thread == NULL || thread->closed || node == NULL) {
 		return;
+	}
+	{
+		dom_html_element_type tt;
+
+		if (dom_html_element_get_tag_type(node, &tt) == DOM_NO_ERR &&
+		    (tt == DOM_HTML_ELEMENT_TYPE_VIDEO ||
+		     tt == DOM_HTML_ELEMENT_TYPE_AUDIO ||
+		     tt == DOM_HTML_ELEMENT_TYPE_SOURCE)) {
+			media_note_new(thread, (struct dom_node *)node);
+		}
 	}
 	/* called for every inserted element, so leave quickly when nothing to do */
 	if (dom_node_has_attributes(node, &has) != DOM_NO_ERR || !has) {
@@ -22796,6 +31311,87 @@ bool js_implicit_submit(jsthread *thread, struct dom_node *form)
 {
 	return js_call_input_hook(thread, "__vitaImplicitSubmit", form, NULL,
 				  0, 0, 1);
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+/*
+ * A page with no realm has loaded (VitaSurf). Its iframe element in the
+ * page around it gets the load event that a page with a realm sends
+ * from its own load (js_fire_event), and that page, if its load waits
+ * on its frames, looks again.
+ */
+void js_loaded_without_realm(struct html_content *htmlc)
+{
+	jsthread *t;
+
+	if (htmlc == NULL) {
+		return;
+	}
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		struct browser_window *bw = t->win;
+		int i;
+
+		if (t->closed || t->is_worker || t->ctx == NULL || bw == NULL) {
+			continue;
+		}
+		for (i = 0; i < bw->iframe_count; i++) {
+			struct browser_window *f = bw->iframes[i];
+			struct dom_event *evt;
+			dom_string *type_dom;
+			bool success = false;
+
+			if (f == NULL || f->frame_node == NULL ||
+			    (hlcache_handle_get_content(f->current_content) !=
+			     (struct content *)htmlc &&
+			     hlcache_handle_get_content(f->loading_content) !=
+			     (struct content *)htmlc) ||
+			    frame_parent_thread(f) != t) {
+				continue;
+			}
+			if (dom_event_create(&evt) == DOM_NO_ERR) {
+				type_dom = to_dom_string("load");
+				if (type_dom != NULL) {
+					dom_event_init(evt, type_dom, false,
+						       false);
+					dom_string_unref(type_dom);
+					dom_event_target_dispatch_event(
+						f->frame_node, evt, &success);
+				}
+				dom_event_unref(evt);
+			}
+			if (t->load_deferred) {
+				guit->misc->schedule(0, deferred_load_check, t);
+			}
+			return;
+		}
+	}
+}
+
+void js_fragment_navigated(jsthread *thread, const char *href)
+{
+	JSContext *ctx;
+	JSValue global, fn, arg, r;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    href == NULL) {
+		return;
+	}
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_EVENT);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, "__vitaFragmentNavigated");
+	if (JS_IsFunction(ctx, fn)) {
+		arg = JS_NewString(ctx, shown_url(href));
+		r = JS_Call(ctx, fn, global, 1, &arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, arg);
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
 }
 
 /* exported interface documented in js.h (VitaSurf) */

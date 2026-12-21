@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<!--
+  JSON.stringify's strings (VitaSurf, patch 0518): a run of characters
+  that needs no escape goes into the result at once, a wide string's run
+  stopping at a surrogate that is not the first of a pair. Each answer
+  must be the one Node gives, which is written here; each line must say
+  PASS.
+-->
+<html><head><meta charset="utf-8"><title>JSON quoting</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function add(name, v) { out.push([name, v]); }
+  function rep(s, n) { var r = ''; while (n-- > 0) r += s; return r; }
+  add('plain Latin-1', JSON.stringify('café crème brûlée ' + rep('abc', 30)));
+  add('quotes and backslashes', JSON.stringify('a"b\\c"' + rep('x', 40) + '"\\'));
+  add('control characters', JSON.stringify('\u0000\u0001\b\t\n\u000b\f\r\u001f\u007f end'));
+  add('wide text', JSON.stringify('Ā— 中文 ' + rep('ж', 20)));
+  add('a pair kept', JSON.stringify('x😀y'));
+  add('a lone high surrogate', JSON.stringify('x\ud83dy'));
+  add('a lone low surrogate', JSON.stringify('x\ude00y'));
+  add('a high surrogate at the end', JSON.stringify('abc\ud83d'));
+  add('two highs then a low', JSON.stringify('\ud83d😀'));
+  add('in objects and keys', JSON.stringify({ 'k"1': 'v\n', '\ud800': [' ', 'plain'] }));
+  add('a long run', JSON.stringify(rep('module.name:function(){return 1;}', 300)).length);
+  add('runs between escapes', JSON.stringify(rep('ab"cd\\ef\n', 50)));
+  add('with a replacer and indent', JSON.stringify({ a: 'x"y', b: ['\t'] }, null, 2));
+  return out;
+}
+var WANT = {
+  "plain Latin-1": "\"caf\u00e9 cr\u00e8me br\u00fbl\u00e9e abcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabcabc\"",
+  "quotes and backslashes": "\"a\\\"b\\\\c\\\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\\\"\\\\\"",
+  "control characters": "\"\\u0000\\u0001\\b\\t\\n\\u000b\\f\\r\\u001f\u007f end\"",
+  "wide text": "\"\u0100\u2014 \u4e2d\u6587 \u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\u0436\"",
+  "a pair kept": "\"x\ud83d\ude00y\"",
+  "a lone high surrogate": "\"x\\ud83dy\"",
+  "a lone low surrogate": "\"x\\ude00y\"",
+  "a high surrogate at the end": "\"abc\\ud83d\"",
+  "two highs then a low": "\"\\ud83d\ud83d\ude00\"",
+  "in objects and keys": "{\"k\\\"1\":\"v\\n\",\"\\ud800\":[\"\u2028\",\"plain\"]}",
+  "a long run": 9902,
+  "runs between escapes": "\"ab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\nab\\\"cd\\\\ef\\n\"",
+  "with a replacer and indent": "{\n  \"a\": \"x\\\"y\",\n  \"b\": [\n    \"\\t\"\n  ]\n}"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + JSON.stringify(c[1]) + ', want ' + JSON.stringify(WANT[c[0]]));
+  lines.push(l);
+  console.log('json-quoting: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('json-quoting: done');
+</script>
+</body></html>

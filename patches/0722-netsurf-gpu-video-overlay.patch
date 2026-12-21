@@ -1,0 +1,661 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 6f13486..dba4495 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2816,6 +2816,63 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 			bitmap = NULL;
+ 		}
+ 	}
++	/* a picture the frontend draws over the page by the GPU
++	 * (VitaSurf): the page paints it black, and what it paints after
++	 * lies over it */
++	if (have_ui && ui.gpu_id > 0 && ui.video_w > 0 && ui.video_h > 0 &&
++			vitasurf_video_place != NULL) {
++		uint8_t fit = box->style != NULL ?
++			css_computed_object_fit(box->style) :
++			CSS_OBJECT_FIT_CONTAIN;
++		int nw = width, nh = height;
++		struct rect pic, c = *clip;
++
++		if (fit != CSS_OBJECT_FIT_FILL) {
++			float sx = (float)width / ui.video_w;
++			float sy = (float)height / ui.video_h;
++			float f = sx < sy ? sx : sy;
++
++			if (fit == CSS_OBJECT_FIT_COVER) {
++				f = sx > sy ? sx : sy;
++			} else if (fit == CSS_OBJECT_FIT_NONE) {
++				f = scale;
++			} else if (fit == CSS_OBJECT_FIT_SCALE_DOWN &&
++				   f > scale) {
++				f = scale;
++			}
++			nw = (int)(ui.video_w * f + 0.5f);
++			nh = (int)(ui.video_h * f + 0.5f);
++		}
++		pic.x0 = x + (width - nw) / 2;
++		pic.y0 = y + (height - nh) / 2;
++		pic.x1 = pic.x0 + nw;
++		pic.y1 = pic.y0 + nh;
++		/* the box cuts it, as the bitmap would be */
++		if (c.x0 < x) c.x0 = x;
++		if (c.y0 < y) c.y0 = y;
++		if (c.x1 > x + width) c.x1 = x + width;
++		if (c.y1 > y + height) c.y1 = y + height;
++		if (vitasurf_video_place(ui.gpu_id, &pic, &c)) {
++			plot_style_t black = {
++				.stroke_type = PLOT_OP_TYPE_NONE,
++				.fill_type = PLOT_OP_TYPE_SOLID,
++				.fill_colour = 0x000000
++			};
++			struct rect hole = pic;
++
++			if (hole.x0 < c.x0) hole.x0 = c.x0;
++			if (hole.y0 < c.y0) hole.y0 = c.y0;
++			if (hole.x1 > c.x1) hole.x1 = c.x1;
++			if (hole.y1 > c.y1) hole.y1 = c.y1;
++			if (hole.x0 < hole.x1 && hole.y0 < hole.y1 &&
++					ctx->plot->rectangle(ctx, &black, &hole) !=
++					NSERROR_OK)
++				return false;
++			if (vitasurf_video_reached != NULL)
++				vitasurf_video_reached(ui.gpu_id);
++			bitmap = NULL;
++		}
++	}
+ 	if (bitmap != NULL) {
+ 		/* fitted by the picture's own size: the bitmap may be the
+ 		 * size it was last drawn at (VitaSurf) */
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 17bc2dc..638e451 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -261,6 +261,9 @@ struct js_media_ui {
+ 	double buffered;	/**< seconds in hand from the start */
+ 	int video_w;		/**< the picture's own size, or 0 */
+ 	int video_h;
++	/** the id the frontend draws its picture by, over the page, or 0
++	 * when the page draws it (VitaSurf) */
++	int gpu_id;
+ };
+ 
+ /** A media element's player state, or false when it has none. */
+diff --git a/desktop/bitmap.h b/desktop/bitmap.h
+index 4271990..fdf12ca 100644
+--- a/desktop/bitmap.h
++++ b/desktop/bitmap.h
+@@ -76,6 +76,23 @@ struct rect;
+ nserror vitasurf_backdrop(const struct rect *area, struct bitmap **out)
+ 		__attribute__((weak));
+ 
++/**
++ * Video drawn by the frontend over the page (VitaSurf): the page asks,
++ * as it draws a video whose picture the frontend has (js_media_ui's
++ * gpu_id), whether the frontend will draw the picture at pic, cut to
++ * clip, in the plotters' coordinates. On true the page paints the
++ * picture black and calls vitasurf_video_reached(); on false, or where
++ * the frontend defines neither, it plots the picture itself.
++ */
++bool vitasurf_video_place(int id, const struct rect *pic,
++		const struct rect *clip) __attribute__((weak));
++
++/**
++ * The page has painted video id: what it paints from here on lies over
++ * the picture (VitaSurf).
++ */
++void vitasurf_video_reached(int id) __attribute__((weak));
++
+ /**
+  * Convert a bitmap pixel to a NetSurf colour (0xAARRGGBB).
+  *
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index ff64290..5fd5a21 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -1124,7 +1124,8 @@ void framebuffer_scaled_forget(nsfb_t *src, bool going)
+  * Plot what the clip shows of a bitmap scaled smooth to width by height
+  * at x, y, scaling only that (VitaSurf).
+  *
+- * eturn true if it was plotted so; false to plot it another way
++ * 
++eturn true if it was plotted so; false to plot it another way
+  */
+ static bool scaled_part_plot(nsfb_t *bm, int x, int y, int width,
+ 		int height)
+@@ -1618,6 +1619,85 @@ static unsigned int fbp_calls[FBP_KINDS];
+ static uint64_t fbp_us[FBP_KINDS];
+ static uint64_t fbp_px[FBP_KINDS];
+ 
++/*
++ * Video the GPU draws over the page (VitaSurf). While an overlay pass
++ * paints what lies over a video, nothing is drawn until the video is
++ * reached (fb_plot_off); and on the screen, once a video is painted,
++ * whatever is plotted over its picture is noted (fb_watch), so that a
++ * redraw with nothing over the picture needs no overlay pass at all.
++ */
++static bool fb_plot_off;
++#define FB_WATCH_MAX 4
++static nsfb_bbox_t fb_watch[FB_WATCH_MAX];
++static int fb_watch_n;
++static unsigned int fb_watch_hit;
++static nsfb_t *fb_watch_surf;
++
++/* exported interface documented in framebuffer/framebuffer.h */
++void framebuffer_video_suppress(bool off)
++{
++	fb_plot_off = off;
++}
++
++/* exported interface documented in framebuffer/framebuffer.h */
++void framebuffer_video_watch_reset(void)
++{
++	fb_watch_n = 0;
++	fb_watch_hit = 0;
++	fb_watch_surf = NULL;
++}
++
++/* exported interface documented in framebuffer/framebuffer.h */
++int framebuffer_video_watch_add(const nsfb_bbox_t *r)
++{
++	if (fb_watch_n >= FB_WATCH_MAX) {
++		return -1;
++	}
++	fb_watch[fb_watch_n] = *r;
++	fb_watch_surf = nsfb;
++	return fb_watch_n++;
++}
++
++/* exported interface documented in framebuffer/framebuffer.h */
++unsigned int framebuffer_video_watch_hits(void)
++{
++	return fb_watch_hit;
++}
++
++/* something plotted within x0, y0 to x1, y1, as the clip cuts it */
++static void fb_watch_note(int x0, int y0, int x1, int y1)
++{
++	nsfb_bbox_t c;
++	int i;
++
++	if (fb_watch_n == 0 || nsfb != fb_watch_surf) {
++		return;
++	}
++	nsfb_plot_get_clip(nsfb, &c);
++	if (x0 < c.x0) x0 = c.x0;
++	if (y0 < c.y0) y0 = c.y0;
++	if (x1 > c.x1) x1 = c.x1;
++	if (y1 > c.y1) y1 = c.y1;
++	if (x1 <= x0 || y1 <= y0) {
++		return;
++	}
++	for (i = 0; i < fb_watch_n; i++) {
++		if (x0 < fb_watch[i].x1 && fb_watch[i].x0 < x1 &&
++		    y0 < fb_watch[i].y1 && fb_watch[i].y0 < y1) {
++			fb_watch_hit |= 1u << i;
++		}
++	}
++}
++
++/* each plotter's first word: nothing before an overlay pass's video, and
++ * what is over a watched picture noted */
++#define FBP_GATE(x0, y0, x1, y1) do {					\
++		if (fb_plot_off)					\
++			return NSERROR_OK;				\
++		fb_watch_note((x0), (y0), (x1), (y1));			\
++	} while (0)
++
++
+ #define FBP_TIMED(kind, call) do {					\
+ 		uint64_t fbp_t0 = vitasurf_clock_us();			\
+ 		nserror fbp_r = (call);					\
+@@ -1636,6 +1716,7 @@ static nserror timed_arc(const struct redraw_context *ctx,
+ 			 const plot_style_t *style, int x, int y, int radius,
+ 			 int angle1, int angle2)
+ {
++	FBP_GATE(x - radius, y - radius, x + radius + 1, y + radius + 1);
+ 	FBP_TIMED(FBP_PATH, framebuffer_plot_arc(ctx, style, x, y, radius,
+ 						 angle1, angle2));
+ }
+@@ -1643,12 +1724,22 @@ static nserror timed_arc(const struct redraw_context *ctx,
+ static nserror timed_disc(const struct redraw_context *ctx,
+ 			  const plot_style_t *style, int x, int y, int radius)
+ {
++	FBP_GATE(x - radius, y - radius, x + radius + 1, y + radius + 1);
+ 	FBP_TIMED(FBP_PATH, framebuffer_plot_disc(ctx, style, x, y, radius));
+ }
+ 
+ static nserror timed_line(const struct redraw_context *ctx,
+ 			  const plot_style_t *style, const struct rect *line)
+ {
++	{
++		int w = style != NULL ? plot_style_fixed_to_int(
++				style->stroke_width) + 2 : 2;
++
++		FBP_GATE((line->x0 < line->x1 ? line->x0 : line->x1) - w,
++			 (line->y0 < line->y1 ? line->y0 : line->y1) - w,
++			 (line->x0 > line->x1 ? line->x0 : line->x1) + w,
++			 (line->y0 > line->y1 ? line->y0 : line->y1) + w);
++	}
+ 	FBP_TIMED(FBP_LINE, framebuffer_plot_line(ctx, style, line));
+ }
+ 
+@@ -1656,6 +1747,14 @@ static nserror timed_rectangle(const struct redraw_context *ctx,
+ 			       const plot_style_t *style,
+ 			       const struct rect *rect)
+ {
++	{
++		int w = style != NULL && style->stroke_type !=
++				PLOT_OP_TYPE_NONE ? plot_style_fixed_to_int(
++				style->stroke_width) + 1 : 0;
++
++		FBP_GATE(rect->x0 - w, rect->y0 - w, rect->x1 + w,
++			 rect->y1 + w);
++	}
+ 	fbp_px[FBP_RECT] += (uint64_t)(rect->x1 - rect->x0 > 0 ?
+ 				       rect->x1 - rect->x0 : 0) *
+ 		(uint64_t)(rect->y1 - rect->y0 > 0 ? rect->y1 - rect->y0 : 0);
+@@ -1666,6 +1765,19 @@ static nserror timed_polygon(const struct redraw_context *ctx,
+ 			     const plot_style_t *style, const int *p,
+ 			     unsigned int n)
+ {
++	{
++		int x0 = 0x3fffffff, y0 = 0x3fffffff, x1 = -0x3fffffff;
++		int y1 = -0x3fffffff;
++		unsigned int i;
++
++		for (i = 0; i < n; i++) {
++			if (p[2 * i] < x0) x0 = p[2 * i];
++			if (p[2 * i] > x1) x1 = p[2 * i];
++			if (p[2 * i + 1] < y0) y0 = p[2 * i + 1];
++			if (p[2 * i + 1] > y1) y1 = p[2 * i + 1];
++		}
++		FBP_GATE(x0 - 1, y0 - 1, x1 + 2, y1 + 2);
++	}
+ 	FBP_TIMED(FBP_PATH, framebuffer_plot_polygon(ctx, style, p, n));
+ }
+ 
+@@ -1673,6 +1785,7 @@ static nserror timed_path(const struct redraw_context *ctx,
+ 			  const plot_style_t *pstyle, const float *p,
+ 			  unsigned int n, const float transform[6])
+ {
++	FBP_GATE(-0x3fffffff, -0x3fffffff, 0x3fffffff, 0x3fffffff);
+ 	FBP_TIMED(FBP_PATH, framebuffer_plot_path(ctx, pstyle, p, n,
+ 						  transform));
+ }
+@@ -1685,6 +1798,11 @@ static nserror timed_bitmap(const struct redraw_context *ctx,
+ 	enum nsfb_format_e fmt;
+ 	enum fb_plot_kind kind;
+ 
++	if (flags & (BITMAPF_REPEAT_X | BITMAPF_REPEAT_Y)) {
++		FBP_GATE(-0x3fffffff, -0x3fffffff, 0x3fffffff, 0x3fffffff);
++	} else {
++		FBP_GATE(x, y, x + width, y + height);
++	}
+ 	nsfb_get_geometry((nsfb_t *)bitmap, &bw, &bh, &fmt);
+ 	if (flags & (BITMAPF_REPEAT_X | BITMAPF_REPEAT_Y)) {
+ 		kind = FBP_BMP_TILED;
+@@ -1703,6 +1821,13 @@ static nserror timed_text(const struct redraw_context *ctx,
+ 			  const struct plot_font_style *fstyle, int x, int y,
+ 			  const char *text, size_t length)
+ {
++	{
++		/* the line the text sits on, to the clip's right */
++		int sz = fstyle != NULL ? plot_style_fixed_to_int(
++				fstyle->size) * 2 + 4 : 64;
++
++		FBP_GATE(x - 2, y - sz, 0x3fffffff, y + sz / 2);
++	}
+ 	FBP_TIMED(FBP_TEXT, framebuffer_plot_text(ctx, fstyle, x, y, text,
+ 						  length));
+ }
+diff --git a/frontends/framebuffer/framebuffer.h b/frontends/framebuffer/framebuffer.h
+index cabb2e6..dddf125 100644
+--- a/frontends/framebuffer/framebuffer.h
++++ b/frontends/framebuffer/framebuffer.h
+@@ -56,6 +56,18 @@ void framebuffer_scaled_forget(nsfb_t *src, bool going);
+  */
+ void fb_plot_take_stats(char *buf, size_t len);
+ 
++/**
++ * Video drawn by the GPU over the page (VitaSurf). While suppressed the
++ * plotters draw nothing (an overlay pass, until its video is reached).
++ * A watch notes whatever is plotted over a rectangle of the surface the
++ * plotters draw to when it is added: add gives its bit in the hits, or
++ * -1 when there is no room.
++ */
++void framebuffer_video_suppress(bool off);
++void framebuffer_video_watch_reset(void);
++int framebuffer_video_watch_add(const nsfb_bbox_t *r);
++unsigned int framebuffer_video_watch_hits(void);
++
+ /** The plot calls' time so far, in microseconds, without taking it
+  * (VitaSurf). */
+ uint64_t fb_plot_us_now(void);
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 020df47..5b5d8c1 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -64,6 +64,7 @@
+ #include "framebuffer/clipboard.h"
+ #include "framebuffer/fetch.h"
+ #include "framebuffer/bitmap.h"
++#include "desktop/bitmap.h"
+ #include "framebuffer/local_history.h"
+ #include "framebuffer/corewindow.h"
+ 
+@@ -809,6 +810,253 @@ fb_pan(fbtk_widget_t *widget,
+ 	bwidget->pany = 0;
+ }
+ 
++#ifdef __vita__
++/*
++ * Video drawn by the GPU over the page (VitaSurf). The page's redraw asks
++ * vitasurf_video_place() as it draws a video whose picture is a texture;
++ * the picture is placed with the surface and the page paints it black.
++ * Whatever the page then plots over the picture is noted; where there
++ * is any, that area is painted again twice, over black and over white,
++ * drawing nothing until the video is reached (vitasurf_video_reached),
++ * and the two give what lies over the picture with its alpha, which the
++ * surface draws on top of the picture. A redraw with nothing over the
++ * picture costs nothing more.
++ */
++#define FBV_MAX 4
++static struct {
++	int id;
++	nsfb_bbox_t pic, clip;
++	int watch;
++} fbv_placed[FBV_MAX];
++static int fbv_n;
++static bool fbv_drawing;	/* the page draws to the screen */
++static nsfb_t *fbv_screen;
++static nsfb_bbox_t fbv_piece;	/* the piece of the screen drawn */
++static int fbv_pass;		/* the video an overlay pass is for */
++static unsigned int fbv_passes, fbv_pass_kpx;
++static uint64_t fbv_pass_us;
++
++/* exported interface documented in desktop/bitmap.h */
++bool vitasurf_video_place(int id, const struct rect *pic,
++		const struct rect *clip)
++{
++	nsfb_t *cur;
++	nsfb_bbox_t p, c, pp, pc;
++	bool had;
++
++	if (fbv_pass != 0) {
++		return true;
++	}
++	if (!fbv_drawing || fbv_n >= FBV_MAX || !vita_surface_video_on()) {
++		return false;
++	}
++	/* the screen alone: a picture of the page (a history thumbnail,
++	 * a box painted aside) has the page draw what it has */
++	cur = framebuffer_set_surface(NULL);
++	framebuffer_set_surface(cur);
++	if (cur != fbv_screen) {
++		return false;
++	}
++	p.x0 = pic->x0; p.y0 = pic->y0; p.x1 = pic->x1; p.y1 = pic->y1;
++	c.x0 = clip->x0; c.y0 = clip->y0; c.x1 = clip->x1; c.y1 = clip->y1;
++	/* a side the piece drawn cut rather than the page: as it was
++	 * placed before, or the picture's own */
++	had = vita_surface_video_placed(id, &pp, &pc) &&
++		pp.x0 == p.x0 && pp.y0 == p.y0 && pp.x1 == p.x1 &&
++		pp.y1 == p.y1;
++	if (c.x0 <= fbv_piece.x0 && p.x0 < c.x0)
++		c.x0 = had ? pc.x0 : p.x0;
++	if (c.y0 <= fbv_piece.y0 && p.y0 < c.y0)
++		c.y0 = had ? pc.y0 : p.y0;
++	if (c.x1 >= fbv_piece.x1 && p.x1 > c.x1)
++		c.x1 = had ? pc.x1 : p.x1;
++	if (c.y1 >= fbv_piece.y1 && p.y1 > c.y1)
++		c.y1 = had ? pc.y1 : p.y1;
++	fbv_placed[fbv_n].id = id;
++	fbv_placed[fbv_n].pic = p;
++	fbv_placed[fbv_n].clip = c;
++	fbv_placed[fbv_n].watch = -1;
++	fbv_n++;
++	vita_surface_video_place(id, &p, &c);
++	return true;
++}
++
++/* exported interface documented in desktop/bitmap.h */
++void vitasurf_video_reached(int id)
++{
++	int i;
++
++	if (fbv_pass != 0) {
++		if (fbv_pass == id) {
++			framebuffer_video_suppress(false);
++		}
++		return;
++	}
++	for (i = fbv_n - 1; i >= 0; i--) {
++		if (fbv_placed[i].id == id) {
++			nsfb_bbox_t a = fbv_placed[i].pic;
++
++			if (a.x0 < fbv_piece.x0) a.x0 = fbv_piece.x0;
++			if (a.y0 < fbv_piece.y0) a.y0 = fbv_piece.y0;
++			if (a.x1 > fbv_piece.x1) a.x1 = fbv_piece.x1;
++			if (a.y1 > fbv_piece.y1) a.y1 = fbv_piece.y1;
++			fbv_placed[i].watch = framebuffer_video_watch_add(&a);
++			return;
++		}
++	}
++}
++
++/* what the page paints over video id's picture in area, given to the
++ * surface with its alpha: painted over black and over white, a pixel's
++ * alpha is how little the two differ (as vitasurf_raster finds it) */
++static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
++		int oy, const nsfb_bbox_t *area)
++{
++	int w = area->x1 - area->x0, h = area->y1 - area->y0, k, x, y;
++	struct redraw_context ctx = {
++		.interactive = true,
++		.background_images = true,
++		.plot = &fb_plotters
++	};
++	struct rect clip = { 0, 0, w, h };
++	nsfb_t *surf[2] = { NULL, NULL };
++	uint8_t *src[2];
++	int stride[2];
++	uint32_t *out = NULL;
++	uint64_t t0 = vita_now_us();
++	bool ok = true;
++
++	if (w <= 0 || h <= 0) {
++		return;
++	}
++	for (k = 0; k < 2 && ok; k++) {
++		plot_style_t bg = {
++			.stroke_type = PLOT_OP_TYPE_NONE,
++			.fill_type = PLOT_OP_TYPE_SOLID,
++			.fill_colour = k == 0 ? 0x000000 : 0xffffff
++		};
++		nsfb_t *prev;
++
++		surf[k] = nsfb_new(NSFB_SURFACE_RAM);
++		if (surf[k] == NULL ||
++		    nsfb_set_geometry(surf[k], w, h, NSFB_FMT_XBGR8888) == -1 ||
++		    nsfb_init(surf[k]) == -1) {
++			ok = false;
++			break;
++		}
++		prev = framebuffer_set_surface(surf[k]);
++		fb_plotters.clip(&ctx, &clip);
++		fb_plotters.rectangle(&ctx, &bg, &clip);
++		framebuffer_video_suppress(true);
++		fbv_pass = id;
++		browser_window_redraw(bw, ox - area->x0, oy - area->y0,
++				&clip, &ctx);
++		fbv_pass = 0;
++		framebuffer_video_suppress(false);
++		framebuffer_set_surface(prev);
++		nsfb_get_buffer(surf[k], &src[k], &stride[k]);
++	}
++	if (ok) {
++		out = malloc((size_t)w * (size_t)h * 4);
++	}
++	if (out != NULL) {
++		for (y = 0; y < h; y++) {
++			const uint32_t *pb = (const uint32_t *)(void *)
++				(src[0] + (size_t)y * (size_t)stride[0]);
++			const uint32_t *pw = (const uint32_t *)(void *)
++				(src[1] + (size_t)y * (size_t)stride[1]);
++			uint32_t *o = out + (size_t)y * (size_t)w;
++
++			for (x = 0; x < w; x++) {
++				uint32_t b = pb[x], wh = pw[x], v = 0;
++				int d = 0, i, a;
++
++				if ((b & 0xffffff) == (wh & 0xffffff)) {
++					/* opaque, or the same over both */
++					o[x] = b | 0xff000000u;
++					continue;
++				}
++				for (i = 0; i < 3; i++) {
++					int vd = (int)((wh >> (8 * i)) & 0xff) -
++						(int)((b >> (8 * i)) & 0xff);
++
++					if (vd > d) d = vd;
++				}
++				a = 255 - d;
++				if (a > 0) {
++					/* the colour, undone from its blend
++					 * onto black */
++					for (i = 0; i < 3; i++) {
++						int cb = (int)((b >> (8 * i)) &
++							       0xff) * 255 / a;
++
++						if (cb > 255) cb = 255;
++						v |= (uint32_t)cb << (8 * i);
++					}
++				}
++				o[x] = v | ((uint32_t)a << 24);
++			}
++		}
++		vita_surface_video_overlay(id, area, out, w);
++		free(out);
++	}
++	for (k = 0; k < 2; k++) {
++		if (surf[k] != NULL) {
++			nsfb_free(surf[k]);
++		}
++	}
++	fbv_passes++;
++	fbv_pass_kpx += (unsigned int)(w * h / 1000);
++	fbv_pass_us += vita_now_us() - t0;
++}
++
++/* after the page drew a piece: each video placed in it has what lies
++ * over it painted, or its overlay there cleared */
++static void fbv_overlays(struct browser_window *bw, int ox, int oy)
++{
++	unsigned int hits = framebuffer_video_watch_hits();
++	int i, n = fbv_n;
++
++	for (i = 0; i < n; i++) {
++		nsfb_bbox_t a = fbv_placed[i].pic;
++		const nsfb_bbox_t *c = &fbv_placed[i].clip;
++
++		if (a.x0 < c->x0) a.x0 = c->x0;
++		if (a.y0 < c->y0) a.y0 = c->y0;
++		if (a.x1 > c->x1) a.x1 = c->x1;
++		if (a.y1 > c->y1) a.y1 = c->y1;
++		if (a.x0 < fbv_piece.x0) a.x0 = fbv_piece.x0;
++		if (a.y0 < fbv_piece.y0) a.y0 = fbv_piece.y0;
++		if (a.x1 > fbv_piece.x1) a.x1 = fbv_piece.x1;
++		if (a.y1 > fbv_piece.y1) a.y1 = fbv_piece.y1;
++		if (a.x1 <= a.x0 || a.y1 <= a.y0) {
++			continue;
++		}
++		if (fbv_placed[i].watch >= 0 &&
++		    (hits & (1u << fbv_placed[i].watch)) == 0) {
++			vita_surface_video_overlay(fbv_placed[i].id, &a,
++						   NULL, 0);
++			continue;
++		}
++		fbv_overlay_pass(bw, fbv_placed[i].id, ox, oy, &a);
++	}
++	fbv_n = 0;
++	framebuffer_video_watch_reset();
++}
++
++/* the overlay passes since the last call, for the log */
++static void fb_video_take_stats(unsigned int *passes, unsigned int *kpx,
++		unsigned int *ms)
++{
++	*passes = fbv_passes;
++	*kpx = fbv_pass_kpx;
++	*ms = (unsigned int)(fbv_pass_us / 1000);
++	fbv_passes = 0;
++	fbv_pass_kpx = 0;
++	fbv_pass_us = 0;
++}
++#endif
++
+ static void
+ fb_redraw(fbtk_widget_t *widget,
+ 	  struct browser_widget_s *bwidget,
+@@ -873,8 +1121,15 @@ fb_redraw(fbtk_widget_t *widget,
+ 		nsfb_bbox_t piece[8];
+ 		int pieces, pi;
+ 
++		/* videos over the area are placed again as it is drawn */
++		fbv_screen = nsfb;
++		fbv_drawing = true;
++		vita_surface_video_redraw_begin(&bwidget->redraw_box);
+ 		pieces = vita_surface_pieces(&bwidget->redraw_box, piece, 8);
+ 		for (pi = 0; pi < pieces; pi++) {
++		fbv_piece = piece[pi];
++		fbv_n = 0;
++		framebuffer_video_watch_reset();
+ 		clip.x0 = piece[pi].x0;
+ 		clip.y0 = piece[pi].y0;
+ 		clip.x1 = piece[pi].x1;
+@@ -899,6 +1154,10 @@ fb_redraw(fbtk_widget_t *widget,
+ 				x - bwidget->scrollx,
+ 				y - bwidget->scrolly,
+ 				&clip, &ctx);
++#ifdef __vita__
++		/* what the page painted over its videos (VitaSurf) */
++		fbv_overlays(bw, x - bwidget->scrollx, y - bwidget->scrolly);
++#endif
+ 		nsu_getmonotonic_ms(&vs_t1);
+ 		VITASURF_PHASE_END();
+ 		vitasurf_ms_draw += (unsigned int)(vs_t1 - vs_t0);
+@@ -941,6 +1200,8 @@ fb_redraw(fbtk_widget_t *widget,
+ 		}
+ 		framebuffer_limit_clip(NULL);
+ 		vita_surface_aim(NULL);
++		fbv_drawing = false;
++		vita_surface_video_redraw_end();
+ 	}
+ #endif
+ 
+@@ -1396,6 +1657,25 @@ static void framebuffer_run(void)
+ 				unsigned int gpu_moves, gpu_kpx, gpu_resets;
+ 
+ 				fb_plot_take_stats(stats, sizeof(stats));
++				/* videos drawn by the GPU, and what the
++				 * page painted over them (VitaSurf) */
++				{
++					unsigned int vd, vo, op, okpx, oms;
++
++					vita_surface_take_video_counts(&vd,
++								       &vo);
++					fb_video_take_stats(&op, &okpx, &oms);
++					if (vd > 0 || op > 0)
++						vita_log("draw: the GPU drew %u "
++							 "video pictures; %u "
++							 "areas over them were "
++							 "painted again for "
++							 "what lies over them, "
++							 "%u kpixels in %u ms, "
++							 "and %u overlay areas "
++							 "written", vd, op,
++							 okpx, oms, vo);
++				}
+ 				vita_surface_take_copy_times(&copy_ms,
+ 							     &present_ms);
+ 				vita_surface_take_moves(&gpu_moves, &gpu_kpx,

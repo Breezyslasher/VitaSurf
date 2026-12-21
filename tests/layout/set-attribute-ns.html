@@ -1,0 +1,60 @@
+<!DOCTYPE html>
+<!--
+  setAttributeNS and removeAttributeNS restyle in place as setAttribute
+  does (VitaSurf, mark_attr_ns_dirty in qjs.c): an attribute in no
+  namespace is journalled by its name, and any attribute of an element
+  out of the page asks for nothing, since it has no boxes. Both had the
+  whole page built again; cnn.com's did once for a page of 5466
+  elements in the native harness. An attribute in a namespace on an
+  element in the page still has the page built again. Each line must
+  say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>setAttributeNS restyle</title>
+<style>
+.w { width: 200px; }
+.n { width: 100px; }
+[data-x="1"] { height: 30px; }
+</style>
+</head>
+<body>
+<div class="n" id="a">a</div>
+<div class="n" id="b" style="background: #ccc">b</div>
+<div id="c">c</div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+var XL = 'http://www.w3.org/1999/xlink', SVG = 'http://www.w3.org/2000/svg';
+addEventListener('load', function () {
+  setTimeout(function () {
+    var a = document.getElementById('a'), b = document.getElementById('b');
+    a.setAttributeNS(null, 'class', 'w');
+    ok('a class set in no namespace restyles', r('a').width, 200);
+    b.setAttributeNS(null, 'data-x', '1');
+    ok('an attribute a selector reads restyles', r('b').height, 30);
+    b.removeAttributeNS(null, 'data-x');
+    ok('and taken out, restyles back', r('b').height, r('c').height);
+    a.setAttributeNS(null, 'class', 'w');
+    ok('the value it had changes nothing', r('a').width, 200);
+    var svg = document.createElementNS(SVG, 'svg');
+    svg.setAttribute('width', '24'); svg.setAttribute('height', '24');
+    var use = document.createElementNS(SVG, 'use');
+    use.setAttributeNS(XL, 'xlink:href', '#nothing');
+    svg.appendChild(use);
+    ok('an attribute in a namespace is kept', use.getAttributeNS(XL, 'href'), '#nothing');
+    document.getElementById('c').appendChild(svg);
+    a.setAttributeNS('http://example.com/ns', 'p:class', 'n');
+    ok('a class in another namespace is not the class', r('a').width, 200);
+    ok('and is its own attribute', a.getAttributeNS('http://example.com/ns', 'class'), 'n');
+    a.removeAttributeNS('http://example.com/ns', 'class');
+    ok('taken out, it is gone', a.hasAttributeNS('http://example.com/ns', 'class'), false);
+    setTimeout(function () {
+    ok('the svg put in is laid out', Math.round(svg.getBoundingClientRect().width), 24);
+    document.title = out.join('\n');
+    out.forEach(function (l) { console.log('set-attribute-ns: ' + l); });
+    console.log('set-attribute-ns: done');
+    }, 300);
+  }, 100);
+});
+</script>
+</body></html>

@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<!-- for await closes its iterator as ECMA-262's AsyncIteratorClose has it
+     (patches 0739, 0740, 0742; VitaSurf): break, continue to an outer
+     label, return and a throw from the body await what the iterator's
+     return gives, the first three requiring an object and passing on a
+     rejection, a throw passing on its own error whatever return does; a
+     loop run to its end, or whose next step threw, rejected or gave no
+     object, does not call return; and a sync iterator whose value is a
+     rejected promise, or one that cannot be resolved, is closed before
+     the loop hears of it. QuickJS awaited no return, called it after a
+     loop's end and after a failed next step. Every answer is Chrome's (Node
+     22 does not close the sync iterator in the last two). Each line must
+     say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var OUT = [];
+function later(n) { var p = Promise.resolve(); for (var i = 0; i < n; i++) p = p.then(function () {}); return p; }
+function mk(log, mode) {
+  var n = 0;
+  return { [Symbol.asyncIterator]() { return {
+    next() {
+      log.push('next'); n++;
+      if (mode === 'throw' && n === 2) throw new Error('t');
+      if (mode === 'reject' && n === 2) return Promise.reject(new Error('r'));
+      if (mode === 'nonobj' && n === 2) return Promise.resolve(5);
+      if (mode === 'donegetter' && n === 2) return Promise.resolve({ get done() { throw new Error('d'); } });
+      if (n > 3) return Promise.resolve({ done: true });
+      return Promise.resolve({ value: n, done: false });
+    },
+    return() { log.push('return'); return Promise.resolve({ done: true }); }
+  }; } };
+}
+async function run(name, mode, body) {
+  var log = [];
+  try { for await (var v of mk(log, mode)) { log.push('v' + v); if (body === 'throw' && v === 1) throw new Error('b'); if (body === 'break' && v === 1) break; } log.push('end'); }
+  catch (e) { log.push('caught ' + e.constructor.name + ' ' + (mode === 'nonobj' ? '' : e.message)); }
+  OUT.push([name, log.join(',')]);
+}
+async function cases() {
+  await run('runs to its end', '', '');
+  await run('body throws', '', 'throw');
+  await run('break', '', 'break');
+  await run('next throws', 'throw', '');
+  await run('next rejects', 'reject', '');
+  await run('next gives no object', 'nonobj', '');
+  await run('done getter throws', 'donegetter', '');
+  var order = [];
+  async function* g(tag) { try { yield 1; yield 2; } finally { order.push(tag + ' finally'); } }
+  function slowReturn(tag) { var n = 0; return { [Symbol.asyncIterator]() { return { next() { return Promise.resolve({ value: ++n, done: false }); }, return() { order.push(tag + ' return called'); return later(20).then(function () { order.push(tag + ' return settled'); return { done: true }; }); } }; } }; }
+  for await (var x of g('break')) break;
+  order.push('after break');
+  try { for await (var x of g('throw')) throw 1; } catch (e) { order.push('after throw'); }
+  await (async function () { for await (var x of g('return')) return; })();
+  order.push('after return');
+  outer: for (var i = 0; i < 1; i++) { for await (var x of g('continue')) continue outer; }
+  order.push('after continue');
+  for await (var x of slowReturn('slow break')) break;
+  order.push('after slow break');
+  try { for await (var x of slowReturn('slow throw')) throw 1; } catch (e) { order.push('after slow throw'); }
+  OUT.push(['closing awaits return', order.join(',')]);
+  var r2 = { [Symbol.asyncIterator]() { return { next() { return Promise.resolve({ value: 1, done: false }); }, return() { return 5; } }; } };
+  try { for await (var x of r2) break; OUT.push(['break, return gives no object', 'ok']); } catch (e) { OUT.push(['break, return gives no object', e.constructor.name]); }
+  try { for await (var x of r2) throw new Error('body'); } catch (e) { OUT.push(['throw, return gives no object', e.message]); }
+  var r3 = { [Symbol.asyncIterator]() { return { next() { return Promise.resolve({ value: 1, done: false }); }, return() { return Promise.reject(new Error('ret rejects')); } }; } };
+  try { for await (var x of r3) break; OUT.push(['break, return rejects', 'ok']); } catch (e) { OUT.push(['break, return rejects', e.message]); }
+  try { for await (var x of r3) throw new Error('body'); } catch (e) { OUT.push(['throw, return rejects', e.message]); }
+  /* a sync iterator: its values' promises */
+  var rc = 0;
+  var sync = { [Symbol.iterator]() { return { next() { return { value: Promise.reject('rej'), done: false }; }, return() { rc++; return {}; } }; } };
+  try { for await (var x of sync); } catch (e) { OUT.push(['sync iterator, value rejects', e + ' return calls ' + rc]); }
+  rc = 0;
+  var sync2 = { [Symbol.iterator]() { return { next() { var p = Promise.resolve(1); Object.defineProperty(p, 'constructor', { get() { throw new Error('ctor'); } }); return { value: p, done: false }; }, return() { rc++; return {}; } }; } };
+  try { for await (var x of sync2); } catch (e) { OUT.push(['sync iterator, value poisoned', e.message + ' return calls ' + rc]); }
+  rc = 0;
+  var sync3 = { [Symbol.iterator]() { return { next() { return { value: Promise.reject('done-rej'), done: true }; }, return() { rc++; return {}; } }; } };
+  try { for await (var x of sync3); OUT.push(['sync iterator, done value rejects', 'ok']); } catch (e) { OUT.push(['sync iterator, done value rejects', e + ' return calls ' + rc]); }
+  return OUT;
+}
+var WANT = {
+"runs to its end": "next,v1,next,v2,next,v3,next,end",
+"body throws": "next,v1,return,caught Error b",
+"break": "next,v1,return,end",
+"next throws": "next,v1,next,caught Error t",
+"next rejects": "next,v1,next,caught Error r",
+"next gives no object": "next,v1,next,caught TypeError ",
+"done getter throws": "next,v1,next,caught Error d",
+"closing awaits return": "break finally,after break,throw finally,after throw,return finally,after return,continue finally,after continue,slow break return called,slow break return settled,after slow break,slow throw return called,slow throw return settled,after slow throw",
+"break, return gives no object": "TypeError",
+"throw, return gives no object": "body",
+"break, return rejects": "ret rejects",
+"throw, return rejects": "body",
+"sync iterator, value rejects": "rej return calls 1",
+"sync iterator, value poisoned": "ctor return calls 1",
+"sync iterator, done value rejects": "done-rej return calls 0"
+};
+var V8_DIFFERS = [];
+var chrome = navigator.userAgent.indexOf('Chrome') >= 0;
+cases().then(function (out) {
+  out.forEach(function (c) {
+    if (chrome && V8_DIFFERS.indexOf(c[0]) >= 0) return;
+    var ok = WANT[c[0]] === c[1];
+    console.log('for-await-close: ' + (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ' want ' + WANT[c[0]]));
+  });
+  console.log('for-await-close: done');
+});
+</script></body></html>

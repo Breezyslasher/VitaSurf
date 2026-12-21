@@ -1,0 +1,125 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 39cf45e..6237aaf 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2739,6 +2739,42 @@ static void html_reformat(struct content *c, int width, int height)
+ 	htmlc->viewport_w = width;
+ 	htmlc->viewport_h = height;
+ 
++	/* the viewport in CSS pixels changed (a zoom, the page's scale, a
++	 * frame given another size): the window hears resize, as CSSOM
++	 * View's resize steps have it, once it had a size before
++	 * (VitaSurf); NetSurf had never sent it */
++	{
++		int vw = FIXTOINT(htmlc->unit_len_ctx.viewport_width);
++		int vh = FIXTOINT(htmlc->unit_len_ctx.viewport_height);
++
++		if (htmlc->resize_seen &&
++		    (vw != htmlc->resize_w || vh != htmlc->resize_h) &&
++		    htmlc->jsthread != NULL) {
++			js_viewport_resized(htmlc->jsthread);
++		}
++		htmlc->resize_seen = true;
++		htmlc->resize_w = vw;
++		htmlc->resize_h = vh;
++	}
++
++	/* the viewport in CSS pixels changed (a zoom, the page's scale, a
++	 * frame given another size): the window hears resize, as CSSOM
++	 * View's resize steps have it, once it had a size before
++	 * (VitaSurf); VitaSurf had never sent it */
++	{
++		int vw = FIXTOINT(htmlc->unit_len_ctx.viewport_width);
++		int vh = FIXTOINT(htmlc->unit_len_ctx.viewport_height);
++
++		if (htmlc->resize_seen &&
++		    (vw != htmlc->resize_w || vh != htmlc->resize_h) &&
++		    htmlc->jsthread != NULL) {
++			js_viewport_resized(htmlc->jsthread);
++		}
++		htmlc->resize_seen = true;
++		htmlc->resize_w = vw;
++		htmlc->resize_h = vh;
++	}
++
+ 	/* what is in view now, to keep it there (VitaSurf) */
+ 	html_scroll_anchor_pick(htmlc);
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 5f3e0da..28c0858 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -449,6 +449,10 @@ typedef struct html_content {
+ 		lwc_string *name;
+ 	} anim_started[16];
+ 	unsigned n_anim_started;
++	/** the viewport in CSS pixels at the last layout, for resize
++	 * (VitaSurf) */
++	bool resize_seen;
++	int resize_w, resize_h;
+ 	bool anim_started_scheduled;
+ 	/** a frame's restyles are under way: the results they replace are
+ 	 * held in anim_held, and freed two frames on, not kept with the
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 36e4ad4..c8edd65 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -162,6 +162,12 @@ void js_box_scrolled(jsthread *thread, struct dom_node *node);
+  * Durations and delays are in milliseconds. A duration under 0 says the
+  * element stopped being displayed: what runs on it and in it is cancelled.
+  */
++/**
++ * The viewport of a thread's document changed size in CSS pixels
++ * (VitaSurf): its window hears resize in a task of its own.
++ */
++void js_viewport_resized(jsthread *thread);
++
+ void js_css_motion(jsthread *thread, struct dom_node *node,
+ 		const char *name, int duration, int delay, int iterations);
+ 
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 9ca6be0..e0f7519 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -120,3 +120,8 @@ void js_media_drawn(struct dom_node *node, int w, int h)
+ 	(void)w;
+ 	(void)h;
+ }
++
++void js_viewport_resized(jsthread *thread)
++{
++	(void)thread;
++}
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index e460723..f7da017 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -918,6 +918,28 @@ monkey_window_handle_command(int argc, char **argv)
+ 				atoi(argv[7]), atoi(argv[9]), atoi(argv[10]));
+ 		moutf(MOUT_WINDOW, "SCROLLAT WIN %s MOVED %d", argv[3],
+ 				moved ? 1 : 0);
++	} else if (strcmp(argv[1], "SIZE") == 0) {
++		/* `WINDOW SIZE WIN` _%id%_ _%w%_ _%h%_: the window is
++		 * given another size and its page laid out again, as a
++		 * frontend's resize does (VitaSurf) */
++		struct gui_window *gw;
++
++		if (argc != 6) {
++			moutf(MOUT_ERROR, "WINDOW SIZE ARGS BAD\n");
++			return;
++		}
++		gw = monkey_find_window_by_num(atoi(argv[3]));
++		if (gw == NULL) {
++			moutf(MOUT_ERROR, "WINDOW NUM BAD");
++			return;
++		}
++		if (atoi(argv[4]) > 0 && atoi(argv[5]) > 0) {
++			gw->width = atoi(argv[4]);
++			gw->height = atoi(argv[5]);
++		}
++		moutf(MOUT_WINDOW, "SIZE WIN %u WIDTH %d HEIGHT %d",
++		      gw->win_num, gw->width, gw->height);
++		browser_window_schedule_reformat(gw->bw);
+ 	} else if (strcmp(argv[1], "PINS") == 0) {
+ 		/* `WINDOW PINS WIN` _%id%_: where the pinned boxes were
+ 		 * last drawn (VitaSurf) */

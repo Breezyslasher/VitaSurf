@@ -1,0 +1,109 @@
+diff --git a/quickjs.c b/quickjs.c
+index b4d5ac7..011e468 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -769,6 +769,9 @@ typedef struct JSClosureVar {
+ typedef struct JSVarScope {
+     int parent;  /* index into fd->scopes of the enclosing scope */
+     int first;   /* index into fd->vars of the last variable in this scope */
++    /* a switch statement's block, whose case labels jump past what is
++       declared in it (VitaSurf; see JSVarDef.init_seen) */
++    bool is_switch;
+ } JSVarScope;
+ 
+ typedef enum {
+@@ -806,6 +809,18 @@ typedef struct JSVarDef {
+     uint8_t is_captured : 1;
+     uint8_t is_static_private : 1; /* only used during private class field parsing */
+     uint8_t var_kind : 4; /* see JSVarKindEnum */
++    /*
++     * Its declaration's initialisation has been resolved (VitaSurf).
++     * resolve_variables reads the code in source order, and a lexical
++     * variable's declaration is a statement of the block it belongs to,
++     * which every way into the block passes through before anything
++     * after it (a case label in a switch's block excepted, and 'this',
++     * which super() initialises in any expression), so what this
++     * function reads or writes of it after that cannot find it
++     * uninitialised and needs no check: get_loc rather than
++     * get_loc_check, which also lets the peephole passes fuse it.
++     */
++    uint8_t init_seen : 1;
+     /* if is_captured = true, provides the index of the corresponding
+        JSVarRef on stack */
+     uint16_t var_ref_idx;
+@@ -25541,6 +25556,7 @@ static int push_scope(JSParseState *s) {
+         fd->scope_count++;
+         fd->scopes[scope].parent = fd->scope_level;
+         fd->scopes[scope].first = fd->scope_first;
++        fd->scopes[scope].is_switch = false;
+         emit_op(s, OP_enter_scope);
+         emit_u16(s, scope);
+         return fd->scope_level = scope;
+@@ -31746,6 +31762,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                 goto fail;
+ 
+             push_scope(s);
++            s->cur_func->scopes[s->cur_func->scope_level].is_switch = true;
+             label_break = new_label(s);
+             push_break_entry(s->cur_func, &break_entry,
+                              label_name, label_break, -1, 1);
+@@ -34660,6 +34677,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
+     fd->scope_count = 1;
+     fd->scopes[0].first = -1;
+     fd->scopes[0].parent = -1;
++    fd->scopes[0].is_switch = false;
+     fd->scope_level = 0;  /* 0: var/arg scope */
+     fd->scope_first = -1;
+     fd->body_scope = -1;
+@@ -35877,7 +35895,8 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+                     get_op = OP_get_arg;
+                     var_idx -= ARGUMENT_VAR_OFFSET;
+                 } else {
+-                    if (s->vars[var_idx].is_lexical)
++                    if (s->vars[var_idx].is_lexical &&
++                        !s->vars[var_idx].init_seen)
+                         get_op = OP_get_loc_check;
+                     else
+                         get_op = OP_get_loc;
+@@ -35920,14 +35939,21 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+                 dbuf_putc(bc, OP_get_arg + is_put);
+                 dbuf_put_u16(bc, var_idx - ARGUMENT_VAR_OFFSET);
+             } else {
++                JSVarDef *vd1 = &s->vars[var_idx];
++
+                 if (is_put) {
+-                    if (s->vars[var_idx].is_lexical) {
++                    if (vd1->is_lexical) {
+                         if (op == OP_scope_put_var_init) {
+                             /* 'this' can only be initialized once */
+-                            if (var_name == JS_ATOM_this)
++                            if (var_name == JS_ATOM_this) {
+                                 dbuf_putc(bc, OP_put_loc_check_init);
+-                            else
++                            } else {
+                                 dbuf_putc(bc, OP_put_loc);
++                                if (!s->scopes[vd1->scope_level].is_switch)
++                                    vd1->init_seen = 1;
++                            }
++                        } else if (vd1->init_seen) {
++                            dbuf_putc(bc, OP_put_loc);
+                         } else {
+                             dbuf_putc(bc, OP_put_loc_check);
+                         }
+@@ -35935,7 +35961,7 @@ static int resolve_scope_var(JSContext *ctx, JSFunctionDef *s,
+                         dbuf_putc(bc, OP_put_loc);
+                     }
+                 } else {
+-                    if (s->vars[var_idx].is_lexical) {
++                    if (vd1->is_lexical && !vd1->init_seen) {
+                         dbuf_putc(bc, OP_get_loc_check);
+                     } else {
+                         dbuf_putc(bc, OP_get_loc);
+@@ -40408,6 +40434,7 @@ static int js_lazy_collapse(JSParseState *s, JSFunctionDef *fd)
+     fd->scope_count = 1;
+     fd->scopes[0].first = -1;
+     fd->scopes[0].parent = -1;
++    fd->scopes[0].is_switch = false;
+     fd->scope_level = 0;
+     fd->scope_first = -1;
+     fd->has_parameter_expressions = false;

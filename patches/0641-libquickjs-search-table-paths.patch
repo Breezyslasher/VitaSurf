@@ -1,0 +1,248 @@
+diff --git a/quickjs.c b/quickjs.c
+index c94d29f..3b0b3ce 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -339,6 +339,12 @@ struct JSRuntime {
+     /* the strings of one Latin-1 character, made on first use and kept
+        for the runtime's life (VitaSurf) */
+     JSString *char_strings[256];
++    /* one string searched over and over (VitaSurf; string_find_many):
++       held, with a bit for each pair of characters it holds */
++    JSString *find_hay;
++    uint32_t *find_pairs;
++    JSString *find_last;    /* the last string searched, not held */
++    uint32_t find_count;
+     /* Object.prototype.toString's answer for each built-in tag, an atom
+        made on first use (VitaSurf; js_object_tostring_atom) */
+     JSAtom tostring_key[16];
+@@ -2553,6 +2559,12 @@ void JS_FreeRuntimeBegin(JSRuntime *rt)
+ 
+     rt->in_free = true;
+     JS_FreeValueRT(rt, rt->current_exception);
++    if (rt->find_hay) {
++        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, rt->find_hay));
++        rt->find_hay = NULL;
++    }
++    js_free_rt(rt, rt->find_pairs);
++    rt->find_pairs = NULL;
+     for(i = 0; i < 256; i++) {
+         if (rt->char_strings[i]) {
+             JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING, rt->char_strings[i]));
+@@ -10545,9 +10557,16 @@ JSValue js_get_array_el_inl(JSContext *ctx, JSValueConst obj,
+         if (otag != JS_TAG_OBJECT)
+             return JS_UNINITIALIZED;
+         p = JS_VALUE_GET_OBJ(obj);
+-        if (!p->fast_array)
+-            return JS_UNINITIALIZED;
+         idx = JS_VALUE_GET_INT(prop);
++        if (!p->fast_array) {
++            /* an index on an ordinary object, a table kept by number
++               (an obfuscator's string cache, t[c]), is a tagged atom
++               looked for as a name is (VitaSurf) */
++            if (idx > JS_ATOM_MAX_INT || p->is_exotic)
++                return JS_UNINITIALIZED;
++            atom = __JS_AtomFromUInt32(idx);
++            goto walk;
++        }
+         if (p->class_id == JS_CLASS_ARRAY ||
+             p->class_id == JS_CLASS_ARGUMENTS) {
+             if (unlikely(idx >= p->u.array.count))
+@@ -10597,6 +10616,7 @@ JSValue js_get_array_el_inl(JSContext *ctx, JSValueConst obj,
+     } else {
+         return JS_UNINITIALIZED;
+     }
++ walk:
+     for(;;) {
+         prs = find_own_property_inl(&pr, p, atom);
+         if (prs) {
+@@ -14622,6 +14642,39 @@ typedef enum JSToNumberHintEnum {
+     TON_FLAG_NUMERIC,
+ } JSToNumberHintEnum;
+ 
++/* a short string of decimal digits, or 0x and hex digits, as the number
++   ToNumber gives it: at most 9 digits or 7 hex digits, so an int32
++   (VitaSurf) */
++static bool js_short_number_string(JSString *ps, int32_t *pv)
++{
++    uint32_t n = ps->len, i = 0, v = 0, d;
++    const uint8_t *s8;
++
++    if (ps->is_wide_char || n == 0 || n > 9)
++        return false;
++    s8 = str8(ps);
++    if (n > 2 && s8[0] == '0' && (s8[1] | 0x20) == 'x') {
++        for (i = 2; i < n; i++) {
++            d = s8[i];
++            if (d >= '0' && d <= '9')
++                d -= '0';
++            else if ((d | 0x20) >= 'a' && (d | 0x20) <= 'f')
++                d = (d | 0x20) - 'a' + 10;
++            else
++                return false;
++            v = v * 16 + d;
++        }
++    } else {
++        for (i = 0; i < n; i++) {
++            if (s8[i] < '0' || s8[i] > '9')
++                return false;
++            v = v * 10 + (s8[i] - '0');
++        }
++    }
++    *pv = (int32_t)v;
++    return true;
++}
++
+ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
+                                    JSToNumberHintEnum flag)
+ {
+@@ -14669,32 +14722,11 @@ static JSValue JS_ToNumberHintFree(JSContext *ctx, JSValue val,
+                property name, made each a C string and a call to the
+                number parser, a fifth of an ad scanner's loop. */
+             if (tag == JS_TAG_STRING) {
+-                JSString *ps = JS_VALUE_GET_STRING(val);
+-                uint32_t n = ps->len, i = 0, v = 0, d;
+-                const uint8_t *s8;
+-                if (!ps->is_wide_char && n > 0 && n <= 9) {
+-                    s8 = str8(ps);
+-                    if (n > 2 && s8[0] == '0' && (s8[1] | 0x20) == 'x') {
+-                        for (i = 2; i < n; i++) {
+-                            d = s8[i];
+-                            if (d >= '0' && d <= '9')
+-                                d -= '0';
+-                            else if ((d | 0x20) >= 'a' && (d | 0x20) <= 'f')
+-                                d = (d | 0x20) - 'a' + 10;
+-                            else
+-                                break;
+-                            v = v * 16 + d;
+-                        }
+-                    } else {
+-                        for (i = 0; i < n && s8[i] >= '0' && s8[i] <= '9'; i++)
+-                            v = v * 10 + (s8[i] - '0');
+-                    }
+-                    /* at most 9 digits or 7 hex digits: an int32 */
+-                    if (i == n) {
+-                        JS_FreeValue(ctx, val);
+-                        ret = js_int32(v);
+-                        break;
+-                    }
++                int32_t v;
++                if (js_short_number_string(JS_VALUE_GET_STRING(val), &v)) {
++                    JS_FreeValue(ctx, val);
++                    ret = js_int32(v);
++                    break;
+                 }
+             }
+             str = JS_ToCStringLen(ctx, &len, val);
+@@ -16223,6 +16255,25 @@ static no_inline __exception int js_binary_arith_slow(JSContext *ctx, JSValue *s
+         }
+         return 0;
+     }
++    /* a short numeric string with an int, as an obfuscator's string
++       table look-up begins (`c=c-0x0` with c '0x5cc'), is read here and
++       taken on as two ints (VitaSurf): ToNumeric on each, through
++       ToNumber's general switch, was some 150 instructions of each */
++    if ((tag1 == JS_TAG_STRING && tag2 == JS_TAG_INT) ||
++        (tag1 == JS_TAG_INT && tag2 == JS_TAG_STRING)) {
++        int32_t sv;
++        JSValue sval = tag1 == JS_TAG_STRING ? op1 : op2;
++
++        if (js_short_number_string(JS_VALUE_GET_STRING(sval), &sv)) {
++            JS_FreeValue(ctx, sval);
++            if (tag1 == JS_TAG_STRING)
++                op1 = js_int32(sv);
++            else
++                op2 = js_int32(sv);
++            tag1 = tag2 = JS_TAG_INT;
++            goto int_ops;
++        }
++    }
+     op1 = JS_ToNumericFree(ctx, op1);
+     if (JS_IsException(op1)) {
+         JS_FreeValue(ctx, op2);
+@@ -16236,6 +16287,7 @@ static no_inline __exception int js_binary_arith_slow(JSContext *ctx, JSValue *s
+     tag1 = JS_VALUE_GET_NORM_TAG(op1);
+     tag2 = JS_VALUE_GET_NORM_TAG(op2);
+ 
++ int_ops:
+     if (tag1 == JS_TAG_INT && tag2 == JS_TAG_INT) {
+         int32_t v1, v2;
+         int64_t v;
+@@ -51331,6 +51383,60 @@ static int string_find(JSString *p1, JSString *p2, int from, int last)
+     return -1;
+ }
+ 
++/*
++ * string_find for includes and indexOf (VitaSurf): a Latin-1 string
++ * searched for the fourth time running has a bit noted for each pair of
++ * characters it holds, and a needle with a pair it does not hold cannot
++ * be in it, so is answered without a search. An ad scanner looks for each
++ * of a block list's 1,586 addresses in a creative's HTML, and on ESPN in
++ * build 925's log that was 61% of 40 s of script, each search some 1,470
++ * instructions over 3 KB. The string is held while its pairs are kept,
++ * so it cannot be freed and another made at its address, nor appended to
++ * in place, which takes only a string nothing else holds.
++ */
++static int string_find_many(JSRuntime *rt, JSString *p1, JSString *p2,
++                            int from, int last)
++{
++    if (p2->len >= 3 && !p1->is_wide_char && !p2->is_wide_char &&
++        p1->len >= 256 && p1->len <= 256 * 1024 && from <= last) {
++        if (rt->find_hay != p1) {
++            if (rt->find_last != p1) {
++                rt->find_last = p1;
++                rt->find_count = 1;
++            } else if (++rt->find_count >= 4) {
++                const uint8_t *h = strv(p1);
++                uint32_t k, b;
++
++                if (!rt->find_pairs)
++                    rt->find_pairs = js_malloc_rt(rt, 8192);
++                if (rt->find_pairs) {
++                    if (rt->find_hay)
++                        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_STRING,
++                                                    rt->find_hay));
++                    p1->header.ref_count++;
++                    rt->find_hay = p1;
++                    memset(rt->find_pairs, 0, 8192);
++                    for (k = 0; k + 1 < p1->len; k++) {
++                        b = (uint32_t)h[k] << 8 | h[k + 1];
++                        rt->find_pairs[b >> 5] |= 1u << (b & 31);
++                    }
++                }
++            }
++        }
++        if (rt->find_hay == p1) {
++            const uint8_t *n = strv(p2);
++            uint32_t k, b;
++
++            for (k = 0; k + 1 < p2->len; k++) {
++                b = (uint32_t)n[k] << 8 | n[k + 1];
++                if (!(rt->find_pairs[b >> 5] & (1u << (b & 31))))
++                    return -1;
++            }
++        }
++    }
++    return string_find(p1, p2, from, last);
++}
++
+ static int string_indexof(JSString *p1, JSString *p2, int from)
+ {
+     /* assuming 0 <= from <= p1->len */
+@@ -51471,7 +51577,7 @@ static JSValue js_string_indexOf(JSContext *ctx, JSValueConst this_val,
+     ret = -1;
+     if (!lastIndexOf) {
+         if (len >= v_len && start <= stop)
+-            ret = string_find(p, p1, start, stop);
++            ret = string_find_many(ctx->rt, p, p1, start, stop);
+     } else if (len >= v_len && inc * (stop - start) >= 0) {
+         for (i = start;; i += inc) {
+             if (!string_cmp(p, p1, i, 0, v_len)) {
+@@ -51540,7 +51646,7 @@ static JSValue js_string_includes(JSContext *ctx, JSValueConst this_val,
+     }
+     if (start >= 0 && start <= stop) {
+         if (magic == 0) {
+-            ret = string_find(p, p1, start, stop) >= 0;
++            ret = string_find_many(ctx->rt, p, p1, start, stop) >= 0;
+         } else {
+             for (i = start;; i++) {
+                 if (!string_cmp(p, p1, i, 0, v_len)) {

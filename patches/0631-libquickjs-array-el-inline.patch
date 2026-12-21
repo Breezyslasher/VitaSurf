@@ -1,0 +1,137 @@
+diff --git a/quickjs.c b/quickjs.c
+index 1749103..9442ed0 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -10434,6 +10434,104 @@ static bool js_get_fast_array_element(JSContext *ctx, JSObject *p,
+     }
+ }
+ 
++/*
++ * obj[prop] read in the interpreter (VitaSurf), for get_array_el and
++ * get_array_el2: an integer index into an array, an arguments object or
++ * a typed array, and a name held as a string that is an atom (or keeps
++ * the atom it was found as) on an object or a string, looked for along
++ * the chain as get_field2 does. JS_GetPropertyValue was a call of some
++ * 90 instructions for every a[i], and a name from an obfuscator's table
++ * (this[_S2[1]], r[_S2[4]](c)) went through ToPropertyKey and the
++ * general lookup. The value is returned, not stored through a pointer
++ * the caller reads back. JS_UNINITIALIZED leaves obj and prop as they
++ * were for the general path, which answers anything a property holding
++ * that would: a getter, an exotic object, a miss, any other key.
++ */
++static inline __attribute__((always_inline))
++JSValue js_get_array_el_inl(JSContext *ctx, JSValueConst obj,
++                            JSValueConst prop)
++{
++    uint32_t otag = JS_VALUE_GET_TAG(obj);
++    uint32_t ptag = JS_VALUE_GET_TAG(prop);
++    JSObject *p;
++    JSProperty *pr;
++    JSShapeProperty *prs;
++    JSString *ps;
++    JSAtom atom;
++
++    if (ptag == JS_TAG_INT) {
++        uint32_t idx;
++
++        if (otag != JS_TAG_OBJECT)
++            return JS_UNINITIALIZED;
++        p = JS_VALUE_GET_OBJ(obj);
++        if (!p->fast_array)
++            return JS_UNINITIALIZED;
++        idx = JS_VALUE_GET_INT(prop);
++        if (p->class_id == JS_CLASS_ARRAY ||
++            p->class_id == JS_CLASS_ARGUMENTS) {
++            if (unlikely(idx >= p->u.array.count))
++                return JS_UNINITIALIZED;
++            return js_dup(p->u.array.u.values[idx]);
++        }
++        {
++            JSValue v;
++
++            if (js_get_fast_array_element(ctx, p, idx, &v))
++                return v;
++            return JS_UNINITIALIZED;
++        }
++    }
++    if (ptag != JS_TAG_STRING)
++        return JS_UNINITIALIZED;
++    ps = JS_VALUE_GET_STRING(prop);
++    if (ps->atom_type == 0 && ps->hash_next != 0) {
++        atom = ps->hash_next;
++    } else if (ps->atom_type == JS_ATOM_TYPE_STRING && ps->len != 0 &&
++               !is_digit(string_get(ps, 0))) {
++        JSRuntime *rt = ctx->rt;
++        unsigned int slot = atom_index_slot(ps);
++
++        if (rt->atom_index_cache[slot].p == ps) {
++            atom = rt->atom_index_cache[slot].atom;
++        } else {
++            atom = js_get_atom_index(rt, ps);
++            rt->atom_index_cache[slot].p = ps;
++            rt->atom_index_cache[slot].atom = atom;
++        }
++    } else {
++        return JS_UNINITIALIZED;
++    }
++    if (__JS_AtomIsTaggedInt(atom))
++        return JS_UNINITIALIZED;
++    if (otag == JS_TAG_OBJECT) {
++        p = JS_VALUE_GET_OBJ(obj);
++    } else if (otag == JS_TAG_STRING || otag == JS_TAG_STRING_ROPE) {
++        if (atom == JS_ATOM_length) {
++            return js_int32(otag == JS_TAG_STRING ?
++                            JS_VALUE_GET_STRING(obj)->len :
++                            JS_VALUE_GET_STRING_ROPE(obj)->len);
++        }
++        /* a string's own properties are its length and indices */
++        p = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
++    } else {
++        return JS_UNINITIALIZED;
++    }
++    for(;;) {
++        prs = find_own_property_inl(&pr, p, atom);
++        if (prs) {
++            if (unlikely(prs->flags & JS_PROP_TMASK))
++                return JS_UNINITIALIZED;
++            return js_dup(pr->u.value);
++        }
++        if (unlikely(p->is_exotic))
++            return JS_UNINITIALIZED;
++        p = p->shape->proto;
++        if (!p || unlikely(p->is_exotic))
++            return JS_UNINITIALIZED;
++    }
++}
++
+ static JSValue JS_GetPropertyValue(JSContext *ctx, JSValueConst this_obj,
+                                    JSValue prop)
+ {
+@@ -20683,6 +20781,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             {
+                 JSValue val;
+ 
++                val = js_get_array_el_inl(ctx, sp[-2], sp[-1]);
++                if (likely(JS_VALUE_GET_TAG(val) != JS_TAG_UNINITIALIZED)) {
++                    js_free_value_inl(ctx, sp[-1]);
++                    js_free_value_inl(ctx, sp[-2]);
++                    sp[-2] = val;
++                    sp--;
++                    BREAK;
++                }
+                 sf->cur_pc = pc;
+                 val = JS_GetPropertyValue(ctx, sp[-2], sp[-1]);
+                 JS_FreeValue(ctx, sp[-2]);
+@@ -20697,6 +20803,12 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             {
+                 JSValue val;
+ 
++                val = js_get_array_el_inl(ctx, sp[-2], sp[-1]);
++                if (likely(JS_VALUE_GET_TAG(val) != JS_TAG_UNINITIALIZED)) {
++                    js_free_value_inl(ctx, sp[-1]);
++                    sp[-1] = val;
++                    BREAK;
++                }
+                 sf->cur_pc = pc;
+                 val = JS_GetPropertyValue(ctx, sp[-2], sp[-1]);
+                 sp[-1] = val;

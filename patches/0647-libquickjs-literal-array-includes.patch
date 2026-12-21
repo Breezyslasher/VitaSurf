@@ -1,0 +1,417 @@
+diff --git a/quickjs-opcode.h b/quickjs-opcode.h
+index 9e8084f..e1acd89 100644
+--- a/quickjs-opcode.h
++++ b/quickjs-opcode.h
+@@ -289,6 +289,9 @@ def(get_array_el_opt_chain, 1, 2, 1, none) /* emitted in phase 1, removed in pha
+ def( set_class_name, 5, 1, 1, u32) /* emitted in phase 1, removed in phase 2 */
+ 
+ def(     source_loc, 9, 0, 0, u32x2) /* emitted in phase 1, removed in phase 3 */
++/* [literals].includes(x) or .indexOf(x), as the parser marks it
++   (VitaSurf): made lit_array_call by resolve_labels */
++def(lit_array_mark, 7, 0, 0, atom_u16) /* emitted in phase 1, removed in phase 3 */
+ 
+ DEF(    push_minus1, 1, 0, 1, none_int)
+ DEF(         push_0, 1, 0, 1, none_int)
+@@ -383,6 +386,15 @@ DEF(set_locs_uninitialized, 5, 0, 0, u32)
+ DEF(strict_eq_atom, 5, 1, 1, atom)
+ /* strict_eq if_false8: jump when not strictly equal (VitaSurf) */
+ DEF(if_strict_neq8, 2, 2, 0, label8)
++/* [literals].includes(x) and .indexOf(x), the array never made while
++   Array.prototype's method is the built-in (VitaSurf): with the high bit
++   of the u16 clear, after the n literals, it checks the method before
++   the argument, as the get it stands for does, and pushes undefined and
++   the method (or, when it is not the built-in, undefined n times, the
++   array and what its get gave); with the bit set, after the argument,
++   it answers or calls. Its stack effect is worked out in
++   compute_stack_size. The last opcode number. */
++DEF(lit_array_call, 7, 0, 0, atom_u16)
+ 
+ #undef DEF
+ #undef def
+diff --git a/quickjs.c b/quickjs.c
+index f216650..816c9c9 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -18981,6 +18981,36 @@ static bool needs_backtrace(JSValue exc)
+ 
+ static JSValue js_string_charCodeAt(JSContext *ctx, JSValueConst this_val,
+                                      int argc, JSValueConst *argv);
++static JSValue js_array_includes(JSContext *ctx, JSValueConst this_val,
++                                 int argc, JSValueConst *argv);
++static JSValue js_array_indexOf(JSContext *ctx, JSValueConst this_val,
++                                int argc, JSValueConst *argv);
++
++/*
++ * [literals].includes(x) or .indexOf(x) (VitaSurf): Array.prototype's own
++ * property m, when it is a plain value that is the built-in includes or
++ * indexOf, which is what a get of m on a new array finds; else
++ * JS_UNDEFINED. The array is then never made: nothing but the built-in
++ * would see it, and the built-in only reads it.
++ */
++static JSValue js_lit_array_builtin(JSContext *ctx, JSAtom m)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]);
++    JSShapeProperty *prs;
++    JSProperty *pr;
++    JSObject *f;
++
++    prs = find_own_property(&pr, p, m);
++    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
++        JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT)
++        return JS_UNDEFINED;
++    f = JS_VALUE_GET_OBJ(pr->u.value);
++    if (f->class_id != JS_CLASS_C_FUNCTION ||
++        (f->u.cfunc.c_function.generic != (JSCFunction *)js_array_includes &&
++         f->u.cfunc.c_function.generic != (JSCFunction *)js_array_indexOf))
++        return JS_UNDEFINED;
++    return js_dup(pr->u.value);
++}
+ 
+ /*
+  * (VitaSurf) The interpreter drops a reference at nearly every opcode,
+@@ -19121,8 +19151,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+ #define DEF(id, size, n_pop, n_push, f) && case_OP_ ## id,
+ #define def(id, size, n_pop, n_push, f)
+ #include "quickjs-opcode.h"
+-        [ OP_COUNT ... 255 ] = &&case_default
++        /* every number is an opcode now (VitaSurf: lit_array_call) */
+     };
++    /* so the default case, which no entry reaches now, is still used */
++    __extension__ static const void * const dispatch_default
++        __attribute__((unused)) = &&case_default;
+ #define SWITCH(pc)      DUMP_BYTECODE_OR_DONT(pc) __extension__ ({ goto *dispatch_table[opcode = *pc++]; });
+ #define CASE(op)        case_ ## op
+ #define DEFAULT         case_default
+@@ -19720,6 +19753,83 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 *sp++ = ret_val;
+             }
+             BREAK;
++        CASE(OP_lit_array_call):
++            /* [literals].includes(x) and .indexOf(x) (VitaSurf; see
++               js_lit_array_builtin and quickjs-opcode.h) */
++            {
++                JSAtom m = get_u32(pc);
++                int n = get_u16(pc + 4);
++
++                pc += 6;
++                if (!(n & 0x8000)) {
++                    /* before the argument: the get it stands for */
++                    JSValue f = js_lit_array_builtin(ctx, m), arr;
++
++                    if (!JS_IsUndefined(f)) {
++                        *sp++ = JS_UNDEFINED;
++                        *sp++ = f;
++                        BREAK;
++                    }
++                    call_argv = sp - n;
++                    arr = JS_NewArrayFrom(ctx, n, call_argv);
++                    sp -= n;
++                    if (unlikely(JS_IsException(arr)))
++                        goto exception;
++                    for (i = 0; i < n; i++)
++                        *sp++ = JS_UNDEFINED;
++                    *sp++ = arr;
++                    sf->cur_pc = pc;
++                    f = JS_GetPropertyInternal(ctx, arr, m, arr, false);
++                    if (unlikely(JS_IsException(f)))
++                        goto exception;
++                    *sp++ = f;
++                    BREAK;
++                }
++                /* after it: lits... this func arg */
++                n &= 0x7fff;
++                call_argv = sp - 1;
++                if (JS_IsUndefined(call_argv[-2])) {
++                    JSObject *fo = JS_VALUE_GET_OBJ(call_argv[-1]);
++                    bool inc = fo->u.cfunc.c_function.generic ==
++                        (JSCFunction *)js_array_includes;
++                    JSValue *lit = sp - 3 - n;
++                    int k;
++
++                    if (JS_VALUE_GET_TAG(call_argv[0]) == JS_TAG_INT) {
++                        /* two ints are equal both ways when the same */
++                        for (k = 0; k < n; k++) {
++                            if (JS_VALUE_GET_TAG(lit[k]) == JS_TAG_INT ?
++                                JS_VALUE_GET_INT(lit[k]) ==
++                                JS_VALUE_GET_INT(call_argv[0]) :
++                                js_strict_eq2(ctx, call_argv[0], lit[k],
++                                              inc ? JS_EQ_SAME_VALUE_ZERO :
++                                              JS_EQ_STRICT))
++                                break;
++                        }
++                    } else {
++                        for (k = 0; k < n; k++) {
++                            if (js_strict_eq2(ctx, call_argv[0], lit[k],
++                                              inc ? JS_EQ_SAME_VALUE_ZERO :
++                                              JS_EQ_STRICT))
++                                break;
++                        }
++                    }
++                    ret_val = inc ? js_bool(k < n) :
++                        js_int32(k < n ? k : -1);
++                } else {
++                    sf->cur_pc = pc;
++                    ret_val = JS_CallInternal(ctx, call_argv[-1],
++                                              call_argv[-2], JS_UNDEFINED,
++                                              1, vc(call_argv), 0);
++                    if (unlikely(JS_IsException(ret_val)))
++                        goto exception;
++                }
++                for (i = -3 - n; i < 0; i++)
++                    JS_FreeValue(ctx, sp[i]);
++                sp -= n + 3;
++                *sp++ = ret_val;
++            }
++            BREAK;
+         CASE(OP_array_from):
+             {
+                 call_argc = get_u16(pc);
+@@ -23731,6 +23841,10 @@ typedef struct JSFunctionDef {
+ 
+     DynBuf byte_code;
+     int last_opcode_pos; /* -1 if no last opcode */
++    /* an array literal of literals just parsed, where its first push
++       begins and where its array_from ends; 0 if none (VitaSurf) */
++    int lit_arr_start;
++    int lit_arr_end;
+ 
+     LabelSlot *label_slots;
+     int label_size; /* allocated size for label_slots[] */
+@@ -28615,20 +28729,88 @@ static __exception int js_parse_class(JSParseState *s, bool is_class_expr,
+     return -1;
+ }
+ 
++/* the opcode at pos pushes a literal: a number, a string, a boolean or
++   null, nothing a comparison could run code for (VitaSurf) */
++static bool js_lit_push_at(JSFunctionDef *fd, int pos, int *plen)
++{
++    const uint8_t *p = fd->byte_code.buf + pos;
++    int op = p[0];
++
++    switch(op) {
++    case OP_push_i32:
++    case OP_push_atom_value:
++    case OP_null:
++    case OP_push_false:
++    case OP_push_true:
++    case OP_push_empty_string:
++        break;
++    case OP_push_const:
++        {
++            uint32_t idx = get_u32(p + 1);
++            int tag;
++
++            if (idx >= fd->cpool_count)
++                return false;
++            tag = JS_VALUE_GET_NORM_TAG(fd->cpool[idx]);
++            if (tag != JS_TAG_INT && tag != JS_TAG_FLOAT64 &&
++                tag != JS_TAG_STRING)
++                return false;
++        }
++        break;
++    default:
++        return false;
++    }
++    *plen = opcode_info[op].size;
++    return true;
++}
++
++/* the code from start to end is n literal pushes and array_from n
++   (VitaSurf) */
++static bool js_lit_array_at(JSFunctionDef *fd, int start, int end, int *pn)
++{
++    int pos = start, n = 0, len;
++
++    if (end <= 0)
++        return false;
++    if (end - 3 < start || end > fd->byte_code.size)
++        return false;
++    while (pos < end - 3) {
++        if (!js_lit_push_at(fd, pos, &len))
++            return false;
++        pos += len;
++        n++;
++    }
++    if (pos != end - 3 || fd->byte_code.buf[pos] != OP_array_from ||
++        get_u16(fd->byte_code.buf + pos + 1) != n || n == 0)
++        return false;
++    *pn = n;
++    return true;
++}
++
+ static __exception int js_parse_array_literal(JSParseState *s)
+ {
++    JSFunctionDef *fd = s->cur_func;
+     uint32_t idx;
+     bool need_length;
++    /* all literals so far, and where they begin (VitaSurf) */
++    bool lits = true;
++    int lit_start = fd->byte_code.size;
+ 
+     if (next_token(s))
+         return -1;
+     /* small regular arrays are created on the stack */
+     idx = 0;
+     while (s->token.val != ']' && idx < 32) {
++        int pos = fd->byte_code.size, len;
++
+         if (s->token.val == ',' || s->token.val == TOK_ELLIPSIS)
+             break;
+         if (js_parse_assign_expr(s))
+             return -1;
++        if (lits && !(fd->last_opcode_pos == pos &&
++                      js_lit_push_at(fd, pos, &len) &&
++                      fd->byte_code.size == pos + len))
++            lits = false;
+         idx++;
+         /* accept trailing comma */
+         if (s->token.val == ',') {
+@@ -28640,6 +28822,11 @@ static __exception int js_parse_array_literal(JSParseState *s)
+     }
+     emit_op(s, OP_array_from);
+     emit_u16(s, idx);
++    /* followed by .includes( or .indexOf(, perhaps (VitaSurf) */
++    if (lits && idx > 0 && s->token.val == ']') {
++        fd->lit_arr_start = lit_start;
++        fd->lit_arr_end = fd->byte_code.size;
++    }
+ 
+     /* larger arrays and holes are handled with explicit indices */
+     need_length = false;
+@@ -30053,14 +30240,33 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             goto parse_func_call2;
+         } else if (s->token.val == '(' && accept_lparen) {
+             int opcode, arg_count, drop_count;
++            /* [literals].includes( or .indexOf(: where its array_from
++               is and how many literals (VitaSurf) */
++            int lit_pos = -1, lit_n = 0;
+ 
+             /* function call */
+         parse_func_call:
++            lit_pos = -1;
++            lit_n = 0;
+             if (next_token(s))
+                 return -1;
+ 
+             if (call_type == FUNC_CALL_NORMAL) {
+             parse_func_call2:
++                lit_pos = -1;
++                if (call_type == FUNC_CALL_NORMAL && !has_optional_chain &&
++                    get_prev_opcode(fd) == OP_get_field &&
++                    fd->last_opcode_pos == fd->lit_arr_end &&
++                    js_lit_array_at(fd, fd->lit_arr_start, fd->lit_arr_end,
++                                    &lit_n)) {
++                    char buf[ATOM_GET_STR_BUF_SIZE];
++                    const char *name = JS_AtomGetStr(
++                        s->ctx, buf, sizeof(buf),
++                        get_u32(fd->byte_code.buf + fd->last_opcode_pos + 1));
++
++                    if (!strcmp(name, "includes") || !strcmp(name, "indexOf"))
++                        lit_pos = fd->lit_arr_end - 3;
++                }
+                 emit_source_loc(s);
+                 switch(opcode = get_prev_opcode(fd)) {
+                 case OP_get_field:
+@@ -30277,6 +30483,25 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             emit_func_call:
+                 switch(opcode) {
+                 case OP_get_field:
++                    /* array_from n get_field2 m, then the argument, then
++                       call_method 1: the mark and the call (VitaSurf) */
++                    if (lit_pos >= 0 && arg_count == 1 &&
++                        call_type == FUNC_CALL_NORMAL &&
++                        fd->byte_code.buf[lit_pos] == OP_array_from &&
++                        fd->byte_code.buf[lit_pos + 3] == OP_get_field2) {
++                        uint8_t *b = fd->byte_code.buf + lit_pos;
++                        JSAtom m = get_u32(b + 4);
++
++                        b[0] = OP_lit_array_mark;
++                        put_u32(b + 1, m);
++                        put_u16(b + 5, lit_n);
++                        b[7] = OP_nop;
++                        emit_op(s, OP_lit_array_mark);
++                        emit_u32(s, JS_ATOM_NULL);
++                        emit_u16(s, 0x8000 | lit_n);
++                        break;
++                    }
++                    /* fall through */
+                 case OP_scope_get_private_field:
+                 case OP_get_array_el:
+                 case OP_scope_get_ref:
+@@ -39215,6 +39440,13 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
+             }
+             goto no_change;
+ 
++        case OP_lit_array_mark:
++            /* the parser's mark (VitaSurf) */
++            add_pc2line_info(s, bc_out.size, line_num, col_num);
++            dbuf_putc(&bc_out, OP_lit_array_call);
++            dbuf_put(&bc_out, bc_buf + pos + 1, 6);
++            break;
++
+         default:
+         no_change:
+             add_pc2line_info(s, bc_out.size, line_num, col_num);
+@@ -39431,18 +39663,31 @@ static __exception int compute_stack_size(JSContext *ctx,
+             goto fail;
+         }
+         n_pop = oi->n_pop;
++        diff = oi->n_push;
+         /* call pops a variable number of arguments */
+         if (oi->fmt == OP_FMT_npop || oi->fmt == OP_FMT_npop_u16) {
+             n_pop += get_u16(bc_buf + pos + 1);
+         } else if (oi->fmt == OP_FMT_npopx) {
+             n_pop += op - OP_call0;
++        } else if (op == OP_lit_array_call) {
++            /* VitaSurf: the check pushes two over its n literals, the
++               call pops them, the two and the argument and pushes one */
++            int lit = get_u16(bc_buf + pos + 1 + 4);
++
++            if (lit & 0x8000) {
++                n_pop = (lit & 0x7fff) + 3;
++                diff = 1;
++            } else {
++                n_pop = 0;
++                diff = 2;
++            }
+         }
+ 
+         if (stack_len < n_pop) {
+             JS_ThrowInternalError(ctx, "stack underflow (op=%d, pc=%d)", op, pos);
+             goto fail;
+         }
+-        stack_len += oi->n_push - n_pop;
++        stack_len += diff - n_pop;
+         if (stack_len > s->stack_len_max) {
+             s->stack_len_max = stack_len;
+             if (s->stack_len_max > JS_STACK_SIZE_MAX) {
+@@ -42671,7 +42916,9 @@ typedef enum BCTagEnum {
+ #define BC_VERSION_OPS (BC_VERSION_SHARED + 2)
+ /* and one more for the skip memo written with each shared text, which
+    an older build would take for the next function */
+-#define BC_VERSION (BC_VERSION_SHARED + 3)
++#define BC_VERSION_MEMO (BC_VERSION_SHARED + 3)
++/* and one more for lit_array_call, the last opcode number */
++#define BC_VERSION (BC_VERSION_SHARED + 4)
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
+@@ -44987,14 +45234,15 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+ 
+     if (bc_get_u8(s, &v8))
+         return -1;
+-    if (v8 != BC_VERSION && v8 != BC_VERSION_OPS && v8 != BC_VERSION_LAZY &&
+-        v8 != BC_VERSION_SHARED && v8 != BC_VERSION_STOCK) {
++    if (v8 != BC_VERSION && v8 != BC_VERSION_MEMO && v8 != BC_VERSION_OPS &&
++        v8 != BC_VERSION_LAZY && v8 != BC_VERSION_SHARED &&
++        v8 != BC_VERSION_STOCK) {
+         JS_ThrowSyntaxError(s->ctx, "invalid version (%d expected=%d)",
+                             v8, BC_VERSION);
+         return -1;
+     }
+     s->stock_layout = (v8 == BC_VERSION_STOCK);
+-    s->has_memo = (v8 == BC_VERSION);
++    s->has_memo = (v8 == BC_VERSION || v8 == BC_VERSION_MEMO);
+     if (bc_get_u32(s, &h))
+         return -1;
+     // allow UINT32_MAX as an escape hatch, otherwise updating

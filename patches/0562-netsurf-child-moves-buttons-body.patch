@@ -1,0 +1,156 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 5f4eae5..60faad0 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4219,6 +4219,21 @@ static bool rebuild_text_unshown(dom_node *n)
+ 	return quiet;
+ }
+ 
++/** Whether an element is a <button> (VitaSurf): its children are boxes
++ * like any others, and only its own box is a control, which a block
++ * built again around it finds again by its element. */
++static bool rebuild_is_button(dom_node *n)
++{
++	dom_string *name = NULL;
++	bool button = false;
++
++	if (dom_node_get_node_name(n, &name) == DOM_NO_ERR && name != NULL) {
++		button = strcasecmp(dom_string_data(name), "BUTTON") == 0;
++		dom_string_unref(name);
++	}
++	return button;
++}
++
+ /** Elements whose text is more than boxes: a sheet, a script, a title,
+  * a form control's value or options, markup parsed elsewhere. */
+ static bool rebuild_text_special(dom_node *n)
+@@ -4430,7 +4445,10 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 		dom_node_unref(e);
+ 		return BOX_RESTYLE_SAME;
+ 	}
+-	if (rebuild_text_special(e)) {
++	/* new content in a <button> builds the block around it (VitaSurf):
++	 * Apple's footer buttons fill their icons as it loads, and the page
++	 * had been built again for each */
++	if (rebuild_text_special(e) && !rebuild_is_button(e)) {
+ 		dom_node_unref(e);
+ 		restyle_why = "content that is more than boxes";
+ 		return BOX_RESTYLE_LAYOUT;
+@@ -4459,7 +4477,8 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 				&give_up))
+ 			break;
+ 		b = NULL;
+-		if (depth > 0 && rebuild_text_special(e))
++		if (depth > 0 && rebuild_text_special(e) &&
++				!rebuild_is_button(e))
+ 			break;
+ 		up = NULL;
+ 		if (composed_parent(c, e, &up) != DOM_NO_ERR)
+@@ -5781,6 +5800,24 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 				return true;
+ 			}
+ 		}
++		/* put in before its parent's boxes were built, which
++		 * built it in its place (VitaSurf): only a child moved
++		 * within its parent is noted as taken out, so one put in
++		 * whose box is under its parent's already is there. Apple
++		 * appends a div to <html> before its first layout, and the
++		 * page was built again for it, 1.45 s on the Vita in build
++		 * 841's log */
++		if (!out) {
++			struct box *b = box_for_node(child), *op;
++
++			for (op = b->parent; op != NULL && op->node == NULL;
++					op = op->parent)
++				;
++			if (op != NULL && op == box_for_node(e)) {
++				*result = BOX_RESTYLE_SAME;
++				return true;
++			}
++		}
+ 		/* moved here, with its boxes where it was */
+ 		if (!box_child_unplace(c, child)) {
+ 			child_why_set(child, "has boxes already, where it was "
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c553814..5b39015 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7007,6 +7007,18 @@ content_done:
+ 				 box->gadget->type == GADGET_PASSWORD ||
+ 				 box->gadget->type == GADGET_HIDDEN))
+ 			special = false;
++		/* A control's disabled or readonly, which box construction
++		 * reads only to make a text field read-only, and which
++		 * :disabled and :read-only restyle: Apple's page set its
++		 * buttons' disabled as it loaded, and was built again for
++		 * each batch (VitaSurf). A text field's still builds. */
++		if (box != NULL && box->gadget != NULL &&
++				box->gadget->type != GADGET_TEXTAREA &&
++				box->gadget->type != GADGET_TEXTBOX &&
++				box->gadget->type != GADGET_PASSWORD &&
++				(strcasecmp(name, "disabled") == 0 ||
++				 strcasecmp(name, "readonly") == 0))
++			special = false;
+ 		/* nor does the value of one with no box, a hidden field or
+ 		 * one not displayed, which draws nothing: reddit.com's
+ 		 * pages set such values as they start, and each had the
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index bb63bdb..4bc8bbf 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -6624,6 +6624,27 @@ bool layout_absolute_again(html_content *content, struct box *box)
+ 	return true;
+ }
+ 
++/** The body's box among the root's children, or NULL (VitaSurf). */
++static struct box *layout_body_box(struct box *doc)
++{
++	struct box *b;
++
++	for (b = doc->children; b != NULL; b = b->next) {
++		dom_string *name = NULL;
++		bool body = false;
++
++		if (b->node == NULL || dom_node_get_node_name(b->node,
++				&name) != DOM_NO_ERR || name == NULL)
++			continue;
++		body = dom_string_caseless_lwc_isequal(name,
++				corestring_lwc_body);
++		dom_string_unref(name);
++		if (body)
++			return b;
++	}
++	return NULL;
++}
++
+ bool layout_document(html_content *content, int width, int height)
+ {
+ 	bool ret;
+@@ -6665,14 +6686,19 @@ bool layout_document(html_content *content, int width, int height)
+ 				doc->padding[BOTTOM] +
+ 				doc->border[BOTTOM].width +
+ 				doc->margin[BOTTOM]);
+-		if (doc->children)
+-			doc->children->height = doc->height -
+-					(doc->children->margin[TOP] +
+-					 doc->children->border[TOP].width +
+-					 doc->children->padding[TOP] +
+-					 doc->children->padding[BOTTOM] +
+-					 doc->children->border[BOTTOM].width +
+-					 doc->children->margin[BOTTOM]);
++		struct box *body = layout_body_box(doc);
++
++		/* the body's box, not whatever comes first: a div a script
++		 * put into <html> before the body was made as tall as the
++		 * viewport (VitaSurf) */
++		if (body != NULL)
++			body->height = doc->height -
++					(body->margin[TOP] +
++					 body->border[TOP].width +
++					 body->padding[TOP] +
++					 body->padding[BOTTOM] +
++					 body->border[BOTTOM].width +
++					 body->margin[BOTTOM]);
+ 	}
+ 
+ 	layout_lists(content, doc);

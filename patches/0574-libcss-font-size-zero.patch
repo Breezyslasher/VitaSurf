@@ -1,0 +1,16 @@
+diff --git a/src/select/unit.c b/src/select/unit.c
+index 87e0d32..0a9eb96 100644
+--- a/src/select/unit.c
++++ b/src/select/unit.c
+@@ -176,8 +176,9 @@ static inline css_fixed css_unit__font_size_px(
+ 		font_length = FDIV(FMUL(font_length, F_96), F_72);
+ 	}
+ 
+-	/* Clamp to configured minimum */
+-	if (font_length < font_size_minimum) {
++	/* Clamp to configured minimum; a font size of 0, which hides text,
++	 * stays 0, as Blink keeps it outside its minimum (VitaSurf) */
++	if (font_length != 0 && font_length < font_size_minimum) {
+ 		font_length = font_size_minimum;
+ 	}
+ 

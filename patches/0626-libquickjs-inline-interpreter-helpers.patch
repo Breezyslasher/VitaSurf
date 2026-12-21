@@ -1,0 +1,130 @@
+diff --git a/quickjs.c b/quickjs.c
+index 011e468..c86e043 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -2061,7 +2061,16 @@ static inline int is_digit(int c) {
+     return c >= '0' && c <= '9';
+ }
+ 
+-static inline int string_get(JSString *p, int idx) {
++/* inline, and a plain string's characters read where they are without
++   strv's switch, which gcc kept out of line (VitaSurf): str.charCodeAt(i)
++   in the interpreter is read through this */
++static inline __attribute__((always_inline))
++int string_get(JSString *p, int idx) {
++    if (likely(p->kind == JS_STRING_KIND_NORMAL)) {
++        const void *d = &p[1];
++        return p->is_wide_char ? ((const uint16_t *)d)[idx] :
++            ((const uint8_t *)d)[idx];
++    }
+     return p->is_wide_char ? str16(p)[idx] : str8(p)[idx];
+ }
+ 
+@@ -6924,9 +6933,13 @@ static inline JSShapeProperty *find_own_property1(JSObject *p, JSAtom atom)
+     return NULL;
+ }
+ 
+-static inline JSShapeProperty *find_own_property(JSProperty **ppr,
+-                                                 JSObject *p,
+-                                                 JSAtom atom)
++/* find_own_property, always inline (VitaSurf): gcc kept it out of line
++   in the interpreter, a call at every property read and store of
++   get_field, get_field2, get_loc_field and put_field, which are an eighth
++   of the opcodes a workload of ten libraries dispatches */
++static inline __attribute__((always_inline))
++JSShapeProperty *find_own_property_inl(JSProperty **ppr, JSObject *p,
++                                       JSAtom atom)
+ {
+     JSShape *sh;
+     JSShapeProperty *pr, *prop;
+@@ -6948,6 +6961,13 @@ static inline JSShapeProperty *find_own_property(JSProperty **ppr,
+     return NULL;
+ }
+ 
++static inline JSShapeProperty *find_own_property(JSProperty **ppr,
++                                                 JSObject *p,
++                                                 JSAtom atom)
++{
++    return find_own_property_inl(ppr, p, atom);
++}
++
+ static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref)
+ {
+     if (var_ref) {
+@@ -18626,6 +18646,23 @@ void js_free_value_inl(JSContext *ctx, JSValue v)
+ }
+ #define JS_FreeValue(ctx, v) js_free_value_inl(ctx, v)
+ 
++/*
++ * The same for a store (VitaSurf): set_value, which put_loc, put_arg,
++ * set_loc and their kin call for every store to a variable, was a call
++ * gcc left out of line, and it called JS_FreeValue, a second; a loop
++ * hashing a string a character at a time made two such calls each time
++ * round. Here both are inline.
++ */
++static inline __attribute__((always_inline))
++void set_value_inl(JSContext *ctx, JSValue *pval, JSValue new_val)
++{
++    JSValue old_val = *pval;
++
++    *pval = new_val;
++    js_free_value_inl(ctx, old_val);
++}
++#define set_value(ctx, pval, v) set_value_inl(ctx, pval, v)
++
+ /*
+  * Whether the instruction at pc stores the top of the stack, without
+  * reading it, in a variable that now holds v (VitaSurf): OP_add's
+@@ -20211,7 +20248,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+                     p = JS_VALUE_GET_OBJ(obj);
+                     for(;;) {
+-                        prs = find_own_property(&pr, p, atom);
++                        prs = find_own_property_inl(&pr, p, atom);
+                         if (prs) {
+                             /* found */
+                             if (unlikely(prs->flags & JS_PROP_TMASK))
+@@ -20267,7 +20304,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+                     p = JS_VALUE_GET_OBJ(obj);
+                     for(;;) {
+-                        prs = find_own_property(&pr, p, atom);
++                        prs = find_own_property_inl(&pr, p, atom);
+                         if (prs) {
+                             if (unlikely(prs->flags & JS_PROP_TMASK)) {
+                                 p = NULL; /* from obj again, as get_field */
+@@ -20317,7 +20354,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+                     p = JS_VALUE_GET_OBJ(obj);
+                     for(;;) {
+-                        prs = find_own_property(&pr, p, atom);
++                        prs = find_own_property_inl(&pr, p, atom);
+                         if (prs) {
+                             /* found */
+                             if (unlikely(prs->flags & JS_PROP_TMASK))
+@@ -20358,7 +20395,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                      */
+                     p = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_STRING]);
+                     for(;;) {
+-                        prs = find_own_property(&pr, p, atom);
++                        prs = find_own_property_inl(&pr, p, atom);
+                         if (prs) {
+                             if (unlikely(prs->flags & JS_PROP_TMASK))
+                                 goto get_field2_slow_path;
+@@ -20395,7 +20432,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 obj = sp[-2];
+                 if (likely(JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)) {
+                     p = JS_VALUE_GET_OBJ(obj);
+-                    prs = find_own_property(&pr, p, atom);
++                    prs = find_own_property_inl(&pr, p, atom);
+                     if (!prs) {
+                         /* a new property of an ordinary extensible object
+                            whose ordinary prototypes have none of that name,
+@@ -21905,6 +21942,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+     return ret_val;
+ }
+ #undef JS_FreeValue
++#undef set_value
+ 
+ JSValue JS_Call(JSContext *ctx, JSValueConst func_obj, JSValueConst this_obj,
+                 int argc, JSValueConst *argv)

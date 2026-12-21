@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!--
+  A clamped block laid out again wider (VitaSurf). -webkit-line-clamp
+  marks the last text run of the last line shown to end in an ellipsis;
+  laid out narrow, the title below runs past two lines and a run in its
+  middle is marked, and laid out again at full width it fits on one. The
+  mark had stayed, and that run was drawn as an ellipsis in the middle of
+  the line: youtube.com's titles showed ".-." for " - ". Run with
+  line-clamp-relayout-test.sh: no ellipsis is drawn once it is wide.
+-->
+<html><head><meta charset="utf-8"><title>Line clamp laid out again</title>
+<style>
+body { margin: 0; font: 16px sans-serif; }
+#t { width: 60px; display: -webkit-box; -webkit-box-orient: vertical;
+     -webkit-line-clamp: 2; overflow: hidden; }
+</style></head>
+<body>
+<div id="t"><span>"Down in the Mines"</span> <span>- Island 1 Band</span></div>
+<script>
+addEventListener('load', function () {
+  setTimeout(function () {
+    var t = document.getElementById('t');
+    void t.offsetHeight;
+    t.style.width = '900px';
+    void t.offsetHeight;
+    console.log('line-clamp-relayout: wide, ' + t.getClientRects().length + ' box');
+  }, 50);
+});
+</script>
+</body></html>

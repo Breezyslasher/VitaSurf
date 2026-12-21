@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!--
+  A lexer written as a state machine (VitaSurf): each state is a method
+  that stores the next one on the object, a loop calls it until one says
+  it is done, and every field is named in brackets, o["name"], as
+  obfuscators write them. eBay's sensor runs such a loop for most of its
+  30 s on the Vita in build 808's log. The console says how long the
+  runs took.
+-->
+<html><head><meta charset="utf-8"><title>State machine</title></head>
+<body><script>
+function Lexer(src) { this["src"] = src; this["pos"] = 0; this["ch"] = 0; this["tok"] = 0; this["n"] = 0; this["done"] = 0; this.step = sRead; }
+function sRead() { if (this["pos"] < lenOf(this["src"])) { this["ch"] = this["src"].charCodeAt(this["pos"]++); this.step = sClass; } else this.step = sEnd; }
+function sClass() { if ([10, 13, 32].includes(this["ch"])) this.step = sSpace; else this.step = sWord; }
+function sSpace() { this["n"]++; this.step = sRead; }
+function sWord() { this["tok"] = (this["tok"] * 31 + this["ch"]) >>> 0; this.step = sRead; }
+function sEnd() { this["done"] = 1; return true; }
+function lenOf(s) { return s.length; }
+function run(src) { var L = new Lexer(src); while (!L.step()); return L["tok"] + L["n"]; }
+var src = '', i, k, r = 0, t0;
+for (i = 0; i < 20000; i++) src += 'abc def\nghi ';
+t0 = performance.now();
+for (k = 0; k < 10; k++) r += run(src);
+console.log('state-machine: ' + (performance.now() - t0).toFixed(0) + ' ms, ' + r);
+</script></body></html>

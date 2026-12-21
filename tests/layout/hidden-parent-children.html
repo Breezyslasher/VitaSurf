@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- What a script puts into, or takes out of, an element in a part of
+     the page that is not displayed is drawn nowhere and builds nothing
+     (html_restyle_unboxed in html.c, VitaSurf): a script or a
+     style put into the <head>, content put into a hidden panel and
+     shown later, unless something reads that element's children
+     (:empty) or a :has() above it. Each case reads the page as it
+     should be in a browser; the log should have no "need the layout
+     rebuilt" for the head and the hidden panel. Expected: every line
+     PASS. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.hid { display: none }
+.box:empty { display: none }
+.wrap:has(.flag) .x { display: block }
+.x { display: none; height: 30px }
+.line { height: 20px }
+</style></head><body>
+<div id=panel class=hid></div>
+<div id=outer class=hid><div id=inner></div></div>
+<div id=box class=box></div>
+<div class=wrap><div id=x class=x></div><div class=hid><div id=deep></div></div></div>
+<div id=keep class=hid><div id=gone class=line>gone</div></div>
+<p id=end>end</p>
+<script>
+function t(label, got, want) { console.log('hidden-parent-children: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var s = document.createElement('script'); s.type = 'text/x-none'; s.text = 'x'; document.head.appendChild(s);
+    var st = document.createElement('style'); st.textContent = '#end { height: 40px }'; document.head.appendChild(st);
+    for (var i = 0; i < 3; i++) { var d = document.createElement('div'); d.className = 'line'; d.textContent = 'p' + i; document.getElementById('panel').appendChild(d); }
+    var e = document.createElement('div'); e.className = 'line'; e.textContent = 'in'; document.getElementById('inner').appendChild(e);
+    var b = document.createElement('div'); b.className = 'line'; b.textContent = 'b'; document.getElementById('box').appendChild(b);
+    var f = document.createElement('span'); f.className = 'flag'; document.getElementById('deep').appendChild(f);
+    document.getElementById('keep').removeChild(document.getElementById('gone'));
+    setTimeout(function () {
+      t('a style put in the head applies', h('end'), 40);
+      t('the hidden panel is still not drawn', h('panel'), 0);
+      t('an element hidden by :empty shows its new child', h('box'), 20);
+      t('a :has() reading into a hidden part', h('x'), 30);
+      document.getElementById('panel').className = '';
+      document.getElementById('outer').className = '';
+      document.getElementById('keep').className = '';
+      setTimeout(function () {
+        t('the panel shown has what was put in it', h('panel'), 60);
+        t('a nested hidden part shown has its child', h('inner'), 20);
+        t('what was taken out of a hidden part stays out', h('keep'), 0);
+        console.log('hidden-parent-children: done');
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script></body></html>

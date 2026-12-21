@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- A font size of 0 stays 0, outside the browser's least font size, as
+     Blink keeps it (css_unit__font_size_px in libcss, font_plot_style_
+     from_css in html/font.c, the framebuffer's font code, VitaSurf):
+     pages set it to hide a label or close the gaps between inline-blocks,
+     and its text had been set at the least size, about 11px. A size above
+     0 and under the least is still raised to it. Expected: every line
+     PASS. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/normal sans-serif }
+.ib { display: inline-block; vertical-align: top }
+</style></head><body>
+<div id=d style="font-size:0"><span class=ib id=a>hidden text</span></div>
+<div style="font-size:0"><b id=b style="display:block;width:10em;height:1px"></b></div>
+<div><span class=ib id=c1 style="font-size:1px">abc</span></div>
+<div><span class=ib id=c2 style="font-size:8.5pt">abc</span></div>
+<div><span class=ib id=e style="font-size:16px">abc</span></div>
+<script>
+function t(label, got, want) { console.log('font-size-zero: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () { setTimeout(function () {
+  t('text of font size 0 takes no width', $('a').offsetWidth, 0);
+  t('and its block no height', $('d').offsetHeight, 0);
+  t('an em under it is 0', $('b').offsetWidth, 0);
+  t('1px is raised to the least size', $('c1').offsetWidth, $('c2').offsetWidth);
+  t('which is some width', $('c1').offsetWidth > 0 && $('c1').offsetWidth < $('e').offsetWidth, true);
+  t('the computed size reads 0px', getComputedStyle($('a')).fontSize, '0px');
+  console.log('font-size-zero: done');
+}, 50); });
+</script></body></html>

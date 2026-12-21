@@ -1,0 +1,229 @@
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 3e1dcfd..df1bb50 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -2142,6 +2142,101 @@ static void html_click_note_ancestors(struct dom_node *node)
+ 	NSLOG(netsurf, INFO, "click: in %s", line);
+ }
+ 
++/**
++ * Log the elements whose boxes hold a click's point, the innermost last,
++ * each with its place in the painting order the hit test goes by, its
++ * position and z-index (VitaSurf): a tap that reaches the wrong element
++ * on hardware says whether what should have taken it was at the point at
++ * all, and where it stood. A box with pointer-events: none is passed
++ * over by the walk, as by the hit test, and is not listed.
++ */
++static void html_click_note_stack(html_content *html, int x, int y)
++{
++	enum { KEEP = 12 };
++	char ring[KEEP][96], line[KEEP * 96 + 64];
++	struct box *b = html->layout;
++	struct box *was_limit = box_at_point_limit;
++	struct dom_node *last = NULL;
++	int bx, by, kept = 0, i, total = 0;
++	unsigned n = 0;
++	uint32_t gen;
++	size_t used = 0;
++
++	if (b == NULL)
++		return;
++	gen = html_redraw_rank(html, x, y);
++	bx = b->margin[LEFT];
++	by = b->margin[TOP];
++	box_at_point_limit = NULL;
++	while ((b = box_at_point(&html->unit_len_ctx, b, x, y, &bx, &by)) !=
++			NULL && n++ < 100000) {
++		dom_string *tag = NULL, *id = NULL, *cls = NULL;
++		const char *c, *pos = "";
++		size_t cl = 0;
++		int32_t z = 0;
++		bool zset = false;
++		char zs[16];
++
++		if (b->node == NULL || b->node == last)
++			continue;
++		last = b->node;
++		if (b->style != NULL) {
++			switch (css_computed_position(b->style)) {
++			case CSS_POSITION_ABSOLUTE: pos = " abs"; break;
++			case CSS_POSITION_FIXED: pos = " fixed"; break;
++			case CSS_POSITION_RELATIVE: pos = " rel"; break;
++			case CSS_POSITION_STICKY: pos = " sticky"; break;
++			default: break;
++			}
++			zset = css_computed_z_index(b->style, &z) ==
++					CSS_Z_INDEX_SET;
++		}
++		dom_node_get_node_name(b->node, &tag);
++		dom_element_get_attribute(b->node, corestring_dom_id, &id);
++		dom_element_get_attribute(b->node, corestring_dom_class, &cls);
++		c = cls != NULL ? dom_string_data(cls) : "";
++		while (c[cl] != '\0' && c[cl] != ' ' && cl < 24)
++			cl++;
++		zs[0] = '\0';
++		if (zset)
++			snprintf(zs, sizeof(zs), " z%d", (int) FIXTOINT(z));
++		snprintf(ring[kept % KEEP], sizeof(ring[0]),
++				"%.*s%s%.*s%s%.*s r%u%s%s%s %dx%d",
++				tag ? (int) (dom_string_byte_length(tag) > 24 ?
++					24 : dom_string_byte_length(tag)) : 0,
++				tag ? dom_string_data(tag) : "",
++				id ? "#" : "",
++				id ? (int) (dom_string_byte_length(id) > 24 ?
++					24 : dom_string_byte_length(id)) : 0,
++				id ? dom_string_data(id) : "",
++				cl > 0 ? "." : "", (int) cl, c,
++				b->z_gen == gen ? (unsigned) b->z_rank : 0u,
++				pos, zs,
++				(b->style != NULL &&
++				 css_computed_visibility(b->style) ==
++					CSS_VISIBILITY_HIDDEN) ? " hidden" : "",
++				b->padding[LEFT] + b->width + b->padding[RIGHT],
++				b->padding[TOP] + b->height + b->padding[BOTTOM]);
++		if (tag != NULL) dom_string_unref(tag);
++		if (id != NULL) dom_string_unref(id);
++		if (cls != NULL) dom_string_unref(cls);
++		kept++;
++		total++;
++	}
++	box_at_point_limit = was_limit;
++	for (i = kept > KEEP ? kept - KEEP : 0; i < kept &&
++			used + 100 < sizeof(line); i++) {
++		used += (size_t) snprintf(line + used, sizeof(line) - used,
++				"%s%s", used > 0 ? " > " : "",
++				ring[i % KEEP]);
++		if (used >= sizeof(line))
++			used = sizeof(line) - 1;
++	}
++	NSLOG(netsurf, INFO, "click: at %d,%d the boxes, in tree order, "
++	      "the last %d of %d (r: place in the painting order): %s",
++	      x, y, kept > KEEP ? KEEP : kept, total, line);
++}
++
+ static nserror
+ mouse_action_drag_none(html_content *html,
+ 		       struct browser_window *bw,
+@@ -2272,6 +2367,7 @@ mouse_action_drag_none(html_content *html,
+ 			if (tag != NULL) dom_string_unref(tag);
+ 			if (cls != NULL) dom_string_unref(cls);
+ 			html_click_note_ancestors(mas.node);
++			html_click_note_stack(html, x, y);
+ 		}
+ 		/* the button coming up, then the click, from where the
+ 		 * pointer is: a click with no press before it (the monkey's)
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index d230398..0b29755 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -5740,6 +5740,7 @@ static int html_sticky_offset_x(const html_content *html, struct box *box,
+  * the plotters starts a stacking context of its own, as CSS says it
+  * does, which also keeps what it set aside inside those levels.
+  */
++#define HTML_Z_PATH 24
+ struct html_z_entry {
+ 	struct box *box;
+ 	int x_parent, y_parent;
+@@ -5748,6 +5749,15 @@ struct html_z_entry {
+ 	struct redraw_context ctx;
+ 	int32_t z;
+ 	uint32_t seq;
++	/** where it stands in tree order among the boxes its stacking
++	 * context set aside (VitaSurf): the places, from the context down,
++	 * of each set-aside box it was found under, as a box with
++	 * z-index auto sets its positioned descendants aside only when it
++	 * is painted, after its later siblings were set aside; \a kids
++	 * counts what it sets aside itself as it is painted */
++	uint32_t path[HTML_Z_PATH];
++	uint8_t plen;
++	uint32_t kids;
+ 	/** a negative one found inside a box that clips: \a clip is
+ 	 * the padding boxes it is inside, in CSS px from where they were
+ 	 * found (VitaSurf) */
+@@ -5780,6 +5790,8 @@ static int html_mc_padding_bottom, html_mc_border_bottom;
+ 
+ /** the set-aside box being painted now, which is not set aside again */
+ static struct box *html_z_painting;
++/** its entry, whose path what it sets aside goes on from (VitaSurf) */
++static struct html_z_entry *html_z_painting_entry;
+ 
+ /* the hit test's painting order (VitaSurf): see html_redraw_rank() */
+ static bool html_probe_active;
+@@ -7653,6 +7665,28 @@ static bool html_z_defer(struct box *box, int x_parent, int y_parent,
+ 	e->ctx = *ctx;
+ 	e->z = html_z_index(box);
+ 	e->seq = l->seq++;
++	/* its place in tree order: under the set-aside box being
++	 * painted, after what that one set aside before it, or among the
++	 * context's own in the order they were found (VitaSurf) */
++	if (html_z_painting_entry != NULL &&
++			html_z_painting_entry->plen < HTML_Z_PATH) {
++		struct html_z_entry *p = html_z_painting_entry;
++
++		memcpy(e->path, p->path, p->plen * sizeof(e->path[0]));
++		e->plen = p->plen + 1;
++		e->path[p->plen] = p->kids++;
++	} else if (html_z_painting_entry != NULL) {
++		struct html_z_entry *p = html_z_painting_entry;
++
++		memcpy(e->path, p->path, sizeof(e->path));
++		e->plen = HTML_Z_PATH;
++		e->path[HTML_Z_PATH - 1] = p->path[HTML_Z_PATH - 1] +
++				++p->kids;
++	} else {
++		e->path[0] = e->seq;
++		e->plen = 1;
++	}
++	e->kids = 0;
+ 	return true;
+ }
+ 
+@@ -7660,8 +7694,24 @@ static int html_z_cmp(const void *a, const void *b)
+ {
+ 	const struct html_z_entry *x = a, *y = b;
+ 
++	unsigned i, n;
++
+ 	if (x->z != y->z)
+ 		return x->z < y->z ? -1 : 1;
++	/* in tree order (VitaSurf): z-index auto and 0 are painted
++	 * together in the order of the tree, as CSS 2.1's appendix E has
++	 * them, where they were in the order they were set aside, and a
++	 * positioned box under one of z-index auto came after the later
++	 * siblings of its parent: youtube.com's player, z-index 0 under
++	 * an auto, ranked above the controls' overlay after it, and took
++	 * every tap meant to show the controls */
++	n = x->plen < y->plen ? x->plen : y->plen;
++	for (i = 0; i < n; i++) {
++		if (x->path[i] != y->path[i])
++			return x->path[i] < y->path[i] ? -1 : 1;
++	}
++	if (x->plen != y->plen)
++		return x->plen < y->plen ? -1 : 1;
+ 	return x->seq < y->seq ? -1 : (x->seq > y->seq ? 1 : 0);
+ }
+ 
+@@ -7718,11 +7768,15 @@ static bool html_z_flush(const html_content *html, struct html_z_list *l,
+ 			html_z_merge(l, i, sorted > i ? sorted : i);
+ 			sorted = l->n;
+ 		}
++		struct html_z_entry *was_entry = html_z_painting_entry;
++
+ 		e = l->e[i++];
+ 		html_z_painting = e.box;
++		html_z_painting_entry = &e;
+ 		ok &= html_redraw_box(html, e.box, e.x_parent, e.y_parent,
+ 				&e.clip, scale, e.bg, &e.ctx);
+ 		html_z_painting = was;
++		html_z_painting_entry = was_entry;
+ 	}
+ 	return ok;
+ }
+@@ -7814,6 +7868,7 @@ static void html_z_scan_one(const html_content *html, struct html_z_list *l,
+ 			e->y_parent = by;
+ 			e->z = z;
+ 			e->seq = l->n_neg++;
++			e->plen = 0;	/* in the order found */
+ 			e->clipped = clip != NULL;
+ 			if (clip != NULL)
+ 				e->clip = *clip;

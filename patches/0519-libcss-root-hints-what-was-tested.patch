@@ -1,0 +1,291 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 725cf9b..7f9de8f 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -357,10 +357,32 @@ static bool detailMatchesRoot(css_language *c,
+ 	bool match = false;
+ 
+ 	/*
+-	 * Everything below this line except :root reads the hints, so
+-	 * from here the sheet's parse depends on which document it was
+-	 * parsed for, and a cache must not hand it to another one.
++	 * Everything below but :root reads the hints, so the sheet's
++	 * parse depends on the document it was parsed for, and a cache
++	 * must not hand it to another one. What was read is noted first,
++	 * as the signature covers only that.
+ 	 */
++	switch (detail->type) {
++	case CSS_SELECTOR_ELEMENT:
++		break;
++	case CSS_SELECTOR_CLASS:
++		css__root_hint_note_class(detail->qname.name);
++		break;
++	case CSS_SELECTOR_ID:
++		css__root_hint_note_id();
++		break;
++	case CSS_SELECTOR_ATTRIBUTE:
++	case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++	case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++	case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++	case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++	case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++	case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++		css__root_hint_note_attr(detail->qname.name);
++		break;
++	default:
++		break;
++	}
+ 	if (detail->type != CSS_SELECTOR_PSEUDO_CLASS) {
+ 		c->used_root_hints = css__root_hints_sig;
+ 		c->sheet->used_root_hints = css__root_hints_sig;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index b81990b..ef5fbc2 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -784,19 +784,6 @@ static void css__clear_root_hints(void)
+ 	css__root_hints_sig = 0;
+ }
+ 
+-/** FNV-1a over one string, folded into a running signature. */
+-static uint32_t css__hint_hash(uint32_t h, const char *s)
+-{
+-	while (*s != '\0') {
+-		h ^= (uint32_t) (unsigned char) *s++;
+-		h *= 0x01000193u;
+-	}
+-	/* A separator, so ("ab","c") and ("a","bc") differ. */
+-	h ^= 0xffu;
+-	h *= 0x01000193u;
+-	return h;
+-}
+-
+ /** Intern a string, lowercasing ASCII letters if asked. */
+ static lwc_string *css__intern_hint(const char *s, bool lower)
+ {
+@@ -825,11 +812,184 @@ static lwc_string *css__intern_hint(const char *s, bool lower)
+ 	return out;
+ }
+ 
++/*
++ * What the parser has asked of the root (VitaSurf): the attributes a
++ * root selector tested, and the class names, each kept once for the
++ * life of the library. The signature covers these alone. It had covered
++ * every attribute of <html>, so a script adding a class nothing tests,
++ * or setting a property in its style attribute, as cnn.com does as it
++ * loads, made the document a new one: the custom property table was
++ * emptied, and an early style read's parse of a 2.9 MB STYLE could not
++ * be handed to its content, which parsed it again (2.9 s on the Vita).
++ * Past ROOT_HINT_SEEN_MAX of either, every attribute counts, as before.
++ */
++#define ROOT_HINT_SEEN_MAX 64
++static lwc_string *seen_attr[ROOT_HINT_SEEN_MAX];
++static uint32_t n_seen_attr;
++static lwc_string *seen_class[ROOT_HINT_SEEN_MAX];
++static uint32_t n_seen_class;
++static bool seen_all;
++static lwc_string *hint_name_id;
++static lwc_string *hint_name_class;
++
++/** FNV-1a over len bytes, folded into a running signature, with a
++    separator so ("ab","c") and ("a","bc") differ. */
++static uint32_t css__hint_hash_n(uint32_t h, const char *s, size_t len)
++{
++	size_t i;
++
++	for (i = 0; i < len; i++) {
++		h ^= (uint32_t) (unsigned char) s[i];
++		h *= 0x01000193u;
++	}
++	h ^= 0xffu;
++	h *= 0x01000193u;
++	return h;
++}
++
++static uint32_t css__hint_hash_lwc(uint32_t h, lwc_string *s)
++{
++	return css__hint_hash_n(h, lwc_string_data(s), lwc_string_length(s));
++}
++
++/** The root's value for an attribute name, or NULL. */
++static lwc_string *css__root_hint_get(lwc_string *name)
++{
++	uint32_t i;
++	bool match;
++
++	for (i = 0; i < css__n_root_hints; i++) {
++		match = false;
++		if (lwc_string_isequal(css__root_hints[i].name, name,
++				&match) == lwc_error_ok && match)
++			return css__root_hints[i].value;
++	}
++	return NULL;
++}
++
++/** Whether word is one of the space-separated words of list. */
++static bool css__hint_has_word(lwc_string *list, lwc_string *word)
++{
++	const char *l, *w;
++	size_t llen, wlen, i = 0, start;
++
++	if (list == NULL)
++		return false;
++	l = lwc_string_data(list);
++	w = lwc_string_data(word);
++	llen = lwc_string_length(list);
++	wlen = lwc_string_length(word);
++	while (i < llen) {
++		while (i < llen && (l[i] == ' ' || l[i] == '\t' ||
++				l[i] == '\n' || l[i] == '\r' || l[i] == '\f'))
++			i++;
++		start = i;
++		while (i < llen && !(l[i] == ' ' || l[i] == '\t' ||
++				l[i] == '\n' || l[i] == '\r' || l[i] == '\f'))
++			i++;
++		if (i - start == wlen && wlen > 0 &&
++				memcmp(l + start, w, wlen) == 0)
++			return true;
++	}
++	return false;
++}
++
++/** The signature of the hints as set, over what has been asked. */
++static uint32_t css__root_hints_compute(void)
++{
++	uint32_t sig = 0x811c9dc5u;
++	lwc_string *v;
++	uint32_t i;
++
++	if (css__root_hint_element == NULL)
++		return 0;
++	sig = css__hint_hash_lwc(sig, css__root_hint_element);
++	if (seen_all) {
++		for (i = 0; i < css__n_root_hints; i++) {
++			sig = css__hint_hash_lwc(sig, css__root_hints[i].name);
++			sig = css__hint_hash_lwc(sig,
++					css__root_hints[i].value);
++		}
++	} else {
++		for (i = 0; i < n_seen_attr; i++) {
++			v = css__root_hint_get(seen_attr[i]);
++			sig = css__hint_hash_lwc(sig, seen_attr[i]);
++			sig = (v != NULL) ? css__hint_hash_lwc(sig, v) :
++					css__hint_hash_n(sig, "\x01", 1);
++		}
++		v = (n_seen_class > 0 && hint_name_class != NULL) ?
++				css__root_hint_get(hint_name_class) : NULL;
++		for (i = 0; i < n_seen_class; i++) {
++			sig = css__hint_hash_lwc(sig, seen_class[i]);
++			sig = css__hint_hash_n(sig,
++					css__hint_has_word(v, seen_class[i]) ?
++					"\x02" : "\x03", 1);
++		}
++	}
++	/* Zero means "no hints", so never let a real set land on it. */
++	return sig != 0 ? sig : 1;
++}
++
++/** Add a key to a seen list, recomputing the signature if it is new. */
++static void css__root_hint_note(lwc_string **list, uint32_t *n,
++		lwc_string *key)
++{
++	uint32_t i;
++
++	if (seen_all || key == NULL)
++		return;
++	for (i = 0; i < *n; i++) {
++		if (list[i] == key)
++			return;
++	}
++	if (*n == ROOT_HINT_SEEN_MAX) {
++		seen_all = true;
++	} else {
++		list[(*n)++] = lwc_string_ref(key);
++	}
++	/*
++	 * A key asked about for the first time: the hints are the same,
++	 * so the custom property table stays, but the signature now
++	 * covers the key. A sheet parsed under the old one is not
++	 * handed on, which is safe.
++	 */
++	css__root_hints_sig = css__root_hints_compute();
++}
++
++/* exported internal interface documented in stylesheet.h */
++void css__root_hint_note_attr(lwc_string *name)
++{
++	css__root_hint_note(seen_attr, &n_seen_attr, name);
++}
++
++/* exported internal interface documented in stylesheet.h */
++void css__root_hint_note_id(void)
++{
++	if (hint_name_id == NULL &&
++			lwc_intern_string("id", 2, &hint_name_id) !=
++			lwc_error_ok)
++		hint_name_id = NULL;
++	if (hint_name_id == NULL)
++		seen_all = true;
++	css__root_hint_note(seen_attr, &n_seen_attr, hint_name_id);
++}
++
++/* exported internal interface documented in stylesheet.h */
++void css__root_hint_note_class(lwc_string *word)
++{
++	if (hint_name_class == NULL &&
++			lwc_intern_string("class", 5, &hint_name_class) !=
++			lwc_error_ok)
++		hint_name_class = NULL;
++	if (hint_name_class == NULL)
++		seen_all = true;
++	css__root_hint_note(seen_class, &n_seen_class, word);
++}
++
+ /* exported interface documented in libcss/stylesheet.h */
+ css_error css_set_root_hints(const char *element,
+ 		const css_root_hint_attr *attrs, uint32_t n_attrs)
+ {
+-	uint32_t sig = 0x811c9dc5u;
+ 	uint32_t old_sig;
+ 	uint32_t i;
+ 
+@@ -852,7 +1012,6 @@ css_error css_set_root_hints(const char *element,
+ 	css__root_hint_element = css__intern_hint(element, true);
+ 	if (css__root_hint_element == NULL)
+ 		return CSS_NOMEM;
+-	sig = css__hint_hash(sig, element);
+ 
+ 	if (n_attrs > 0) {
+ 		css__root_hints = calloc(n_attrs, sizeof(*css__root_hints));
+@@ -880,12 +1039,9 @@ css_error css_set_root_hints(const char *element,
+ 			return CSS_NOMEM;
+ 		}
+ 		css__n_root_hints++;
+-		sig = css__hint_hash(sig, attrs[i].name);
+-		sig = css__hint_hash(sig, attrs[i].value);
+ 	}
+ 
+-	/* Zero means "no hints", so never let a real set land on it. */
+-	css__root_hints_sig = sig != 0 ? sig : 1;
++	css__root_hints_sig = css__root_hints_compute();
+ 
+ 	if (css__root_hints_sig != old_sig)
+ 		css__free_custom_props();
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index e50afb0..b8a44d4 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -561,5 +561,14 @@ extern css_root_hint *css__root_hints;
+ extern uint32_t css__n_root_hints;
+ extern uint32_t css__root_hints_sig;
+ 
++/**
++ * Note that a root selector tested an attribute, the id or a class
++ * name (VitaSurf): the hints' signature covers only what was tested,
++ * so a change to anything else on the root leaves sheets reusable.
++ */
++void css__root_hint_note_attr(lwc_string *name);
++void css__root_hint_note_id(void);
++void css__root_hint_note_class(lwc_string *word);
++
+ #endif
+ 

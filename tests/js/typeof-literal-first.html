@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<!--
+  "function" == typeof x and "undefined" == typeof x, the literal first as
+  minifiers write them, are compiled as typeof x == "function" is (VitaSurf,
+  typeof_fold_at in resolve_labels): the literal pushed first has no effect,
+  so it is dropped and the read, the typeof and the compare become the read
+  and typeof_is_function or typeof_is_undefined, a not-equal one inverted.
+  styled-components tests every value it flattens so. Each answer must be
+  the one Node gives, which is written here; each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Typeof literal first</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+var g1 = function () {}, g2;
+function cases() {
+  var out = [];
+  function add(n, f) { var v; try { v = f(); v = typeof v + ':' + String(v); } catch (e) { v = 'E:' + e.name; } out.push([n, v]); }
+  add('arg function eq', function () { return (function (e) { return "function" == typeof e; })(function () {}); });
+  add('arg string eq', function () { return (function (e) { return "function" == typeof e; })('x'); });
+  add('arg strict', function () { return (function (e) { return "function" === typeof e; })(Math.max); });
+  add('arg neq', function () { return (function (e) { return "function" != typeof e; })(1); });
+  add('arg strict neq', function () { return (function (e) { return "function" !== typeof e; })(g1); });
+  add('undefined eq', function () { return (function (e) { return "undefined" == typeof e; })(); });
+  add('undefined neq', function () { return (function (e) { return "undefined" != typeof e; })(0); });
+  add('in if', function () { return (function (e) { if ("function" == typeof e) return 'yes'; return 'no'; })(g1); });
+  add('in if neq', function () { return (function (e) { if ("function" != typeof e) return 'yes'; return 'no'; })(g1); });
+  add('in if neq 2', function () { return (function (e) { if ("undefined" !== typeof e) return 'yes'; return 'no'; })(undefined); });
+  add('local', function () { var x = g1; return "function" == typeof x; });
+  add('let', function () { let x = 5; return "undefined" == typeof x; });
+  add('let tdz', function () { return "undefined" == typeof x; let x = 1; });
+  add('closure', function () { var y = g1; return (function () { return "function" == typeof y; })(); });
+  add('global', function () { return "function" == typeof g1; });
+  add('global undefined', function () { return "undefined" == typeof g2; });
+  add('undeclared', function () { return "undefined" == typeof notDeclaredAnywhere; });
+  add('undeclared neq', function () { return "undefined" != typeof notDeclaredAnywhere2; });
+  add('ternary', function () { return (function (e) { return "function" == typeof e ? 1 : 2; })(g1); });
+  add('and', function () { return (function (e) { return e && "function" == typeof e.x; })({ x: g1 }); });
+  add('or chain', function () { return (function (a, b) { return "function" == typeof a || "undefined" == typeof b; })(1); });
+  add('class', function () { class C {} return "function" == typeof C; });
+  add('object literal string', function () { return "object" == typeof null; });
+  add('document.all-like', function () { return "undefined" == typeof void 0; });
+  add('negated value', function () { var r = (function (e) { return "function" !== typeof e; })(1); return r; });
+  add('loop', function () { var n = 0; for (var i = 0; i < 10; i++) if ("function" == typeof (i % 2 ? g1 : i)) n++; return n; });
+  add('with', function () { var o = { q: g1 }; with (o) { return "function" == typeof q; } });
+  return out;
+}
+var WANT = {
+"arg function eq": "boolean:true",
+"arg string eq": "boolean:false",
+"arg strict": "boolean:true",
+"arg neq": "boolean:true",
+"arg strict neq": "boolean:false",
+"undefined eq": "boolean:true",
+"undefined neq": "boolean:true",
+"in if": "string:yes",
+"in if neq": "string:no",
+"in if neq 2": "string:no",
+"local": "boolean:true",
+"let": "boolean:false",
+"let tdz": "E:ReferenceError",
+"closure": "boolean:true",
+"global": "boolean:true",
+"global undefined": "boolean:true",
+"undeclared": "boolean:true",
+"undeclared neq": "boolean:false",
+"ternary": "number:1",
+"and": "boolean:true",
+"or chain": "boolean:true",
+"class": "boolean:true",
+"object literal string": "boolean:true",
+"document.all-like": "boolean:true",
+"negated value": "boolean:true",
+"loop": "number:5",
+"with": "boolean:true"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('typeof-literal-first: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('typeof-literal-first: done');
+</script>
+</body></html>

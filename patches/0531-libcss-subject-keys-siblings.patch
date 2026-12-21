@@ -1,0 +1,75 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index f398769..1439419 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -235,6 +235,10 @@ enum css_dynamic_key_kind {
+ /** With a subject key's kind: the rule styles what is under an element
+  * with that key, not the element (".a *"; subject keys only). */
+ #define CSS_DYNAMIC_KEY_UNDER 0x10u
++/** With CSS_DYNAMIC_KEY_UNDER: what is under the element's parent, for a
++ * subject reached across a sibling combinator (".a + *", ".a ~ * b";
++ * subject keys only). */
++#define CSS_DYNAMIC_KEY_PARENT 0x20u
+ typedef struct css_dynamic_key {
+ 	uint32_t kind;		/**< a css_dynamic_key_kind */
+ 	lwc_string *name;
+@@ -295,9 +299,10 @@ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+  * when that does not hold: a rule whose subject has none of those, nor
+  * an attribute (keyed by its name), :root (keyed as html), a state
+  * (CSS_DYNAMIC_KEY_STATE), or an :is() or :where() whose every compound
+- * is keyed, and is not under a compound with an id, class or element
+- * name across descendant or child combinators (that key with
+- * CSS_DYNAMIC_KEY_UNDER, ".a *"); or one that acts on the
++ * is keyed, and is not under a compound with an id, class, element name
++ * or attribute across descendant or child combinators (that key with
++ * CSS_DYNAMIC_KEY_UNDER, ".a *"), or across a sibling combinator too
++ * (with CSS_DYNAMIC_KEY_PARENT as well, ".a + *"); or one that acts on the
+  * whole cascade (@layer, @property); css_stylesheet_subject_any_why()
+  * says which, describing such a subject. The sheets a sheet imports
+  * (css_stylesheet_get_import) have keys of their own.
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index bcd8576..e7a73d0 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2788,10 +2788,10 @@ static bool subject_key_of(css_stylesheet *sheet, const css_selector *sel,
+ 			lwc_string_data(sel->data.qname.name)[0] != '*')
+ 		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ELEMENT | under,
+ 				sel->data.qname.name);
++	else if (attr != NULL)
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ATTRIBUTE | under, attr);
+ 	else if (under != 0)
+ 		return false;
+-	else if (attr != NULL)
+-		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ATTRIBUTE, attr);
+ 	else if (root) {
+ 		lwc_string *html = NULL;
+ 
+@@ -2823,15 +2823,22 @@ static void subject_note(css_stylesheet *sheet, const css_selector *selector)
+ 	   other key; else what is under a compound with an element name */
+ 	for (pass = 0; pass < 2; pass++) {
+ 		bool classy = pass == 0;
++		uint32_t flags = CSS_DYNAMIC_KEY_UNDER;
+ 
+ 		if (subject_key_of(sheet, selector, 0, 0, classy))
+ 			return;
+-		for (l = selector; l->combinator != NULL &&
+-				(l->data.comb == CSS_COMBINATOR_ANCESTOR ||
+-				 l->data.comb == CSS_COMBINATOR_PARENT);
+-				l = l->combinator) {
+-			if (subject_key_of(sheet, l->combinator, 0,
+-					CSS_DYNAMIC_KEY_UNDER, classy))
++		/* across a sibling combinator, what is under the parent of
++		   the element keyed: ".a + *", ".a ~ * b" */
++		for (l = selector; l->combinator != NULL; l = l->combinator) {
++			if (l->data.comb == CSS_COMBINATOR_SIBLING ||
++					l->data.comb ==
++					CSS_COMBINATOR_GENERIC_SIBLING)
++				flags |= CSS_DYNAMIC_KEY_PARENT;
++			else if (l->data.comb != CSS_COMBINATOR_ANCESTOR &&
++					l->data.comb != CSS_COMBINATOR_PARENT)
++				break;
++			if (subject_key_of(sheet, l->combinator, 0, flags,
++					classy))
+ 				return;
+ 		}
+ 	}

@@ -1,0 +1,76 @@
+diff --git a/quickjs.c b/quickjs.c
+index 3b0b3ce..3632db8 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -41981,7 +41981,7 @@ static int js_lazy_compile(JSContext *ctx, JSFunctionBytecode *b)
+  * leave the rest; a body that will not compile here is left to its
+  * call, which reports it. Returns how many were compiled.
+  */
+-static int js_compile_lazy_in(JSFunctionBytecode *b, int depth,
++static int js_compile_lazy_in(JSFunctionBytecode *b, int depth, int inner,
+                               bool (*stop)(void *opaque), void *opaque,
+                               bool *halted)
+ {
+@@ -42016,8 +42016,14 @@ static int js_compile_lazy_in(JSFunctionBytecode *b, int depth,
+         whole = b->source_len;
+         if (whole <= 0 && c->source_blob)
+             whole = (int)c->source_blob->len;
+-        if (rc && depth < 4 && whole > 0 && c->source_len > whole / 2)
+-            n += js_compile_lazy_in(rc, depth + 1, stop, opaque, halted);
++        if (!rc)
++            continue;
++        if (depth < 4 && whole > 0 && c->source_len > whole / 2)
++            n += js_compile_lazy_in(rc, depth + 1, inner, stop, opaque,
++                                    halted);
++        else if (inner > 0 && depth < 8)
++            n += js_compile_lazy_in(rc, depth + 1, inner - 1, stop, opaque,
++                                    halted);
+     }
+     return n;
+ }
+@@ -42030,7 +42036,29 @@ int JS_CompileLazyChildren(JSContext *ctx, JSValueConst obj,
+     (void)ctx;
+     if (JS_VALUE_GET_TAG(obj) != JS_TAG_FUNCTION_BYTECODE)
+         return 0;
+-    return js_compile_lazy_in(JS_VALUE_GET_PTR(obj), 0, stop, opaque,
++    return js_compile_lazy_in(JS_VALUE_GET_PTR(obj), 0, 0, stop, opaque,
++                              &halted);
++}
++
++/*
++ * The same pass, then 'inner' levels further (VitaSurf): the functions
++ * declared inside each one it compiles, a module's own functions in a
++ * bundle whose modules are its top-level functions. A script's top
++ * level is nearly all called as a page loads, and the level under it
++ * from a quarter to a half (CNN 27%, reddit 31%, BBC 43%, natively), so
++ * a thread compiles a level at a time and its caller writes what it has
++ * between them. Already compiled functions are passed through, so a
++ * pass that gave way is taken up again by calling it again.
++ */
++int JS_CompileLazyLevels(JSContext *ctx, JSValueConst obj, int inner,
++                         bool (*stop)(void *opaque), void *opaque)
++{
++    bool halted = false;
++
++    (void)ctx;
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_FUNCTION_BYTECODE || inner < 0)
++        return 0;
++    return js_compile_lazy_in(JS_VALUE_GET_PTR(obj), 0, inner, stop, opaque,
+                               &halted);
+ }
+ 
+diff --git a/quickjs.h b/quickjs.h
+index 7104e0b..5da66f6 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1522,6 +1522,10 @@ JS_EXTERN const char *JS_InterpreterInstructionSet(void);
+ JS_EXTERN int JS_CompileLazyChildren(JSContext *ctx, JSValueConst obj,
+                                      bool (*stop)(void *opaque),
+                                      void *opaque);
++/* the same, and 'inner' levels of the functions inside those (VitaSurf) */
++JS_EXTERN int JS_CompileLazyLevels(JSContext *ctx, JSValueConst obj,
++                                   int inner, bool (*stop)(void *opaque),
++                                   void *opaque);
+ 
+ /* VitaSurf: the live stack as Error.stack would show it, one
+    "    at name (file:line:col)" line a frame, innermost first, up to

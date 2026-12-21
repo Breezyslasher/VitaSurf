@@ -1,0 +1,19 @@
+diff --git a/quickjs.c b/quickjs.c
+index 721ce19..64bebf2 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -26815,9 +26815,13 @@ static int __exception js_parse_property_name(JSParseState *s,
+             name = JS_DupAtom(s->ctx, s->token.u.ident.atom);
+             if (next_token(s))
+                 goto fail1;
++            /* an accessor is never a generator, so a get or set ending a
++               line before a '*' is a field, the line ended by ASI
++               (VitaSurf) */
+             if (s->token.val == ':' || s->token.val == ',' ||
+                 s->token.val == '}' || s->token.val == '(' ||
+-                s->token.val == '=' || s->token.val == ';') {
++                s->token.val == '=' || s->token.val == ';' ||
++                (s->token.val == '*' && s->got_lf && allow_private)) {
+                 is_non_reserved_ident = true;
+                 goto ident_found;
+             }

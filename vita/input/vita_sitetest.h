@@ -30,4 +30,8 @@ void vita_sitetest_load_started(void);
 /** The window's page has finished loading, in ms, at url (may be NULL). */
 void vita_sitetest_load_finished(const char *url, unsigned int ms);
 
+/** Whether a running script should be stopped because the run is past
+ * the time it meant to go on to the next site. */
+bool vita_sitetest_overdue(void);
+
 #endif

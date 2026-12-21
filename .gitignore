@@ -31,3 +31,4 @@ psp2core-*
 *.vitaprobe.html
 *.probe.html
 __pycache__/
+tests/media/media-out/

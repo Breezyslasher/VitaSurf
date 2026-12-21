@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- classList.contains() over and over with the document unchanged
+     (VitaSurf, TokenList._tok in prelude.js): each call read the class
+     attribute, a new string, to compare with the text the list was split
+     from; contains() was a tenth of cnn.com's script in build 975's log.
+     300 elements, 200,000 calls; then the same with a class written on
+     another element every 50 calls. The log's "class-contains:" lines
+     give the times and the counts found, which must not change. -->
+<html><head><meta charset=utf-8></head><body><div id=root></div>
+<script>
+var root = document.getElementById('root'), els = [], i;
+for (i = 0; i < 300; i++) { var d = document.createElement('div'); d.className = 'card c' + (i % 7) + (i % 3 ? ' wide' : '') + ' item'; root.appendChild(d); els.push(d); }
+var other = document.createElement('span'); root.appendChild(other);
+addEventListener('load', function () { setTimeout(function () {
+  var t0 = performance.now(), n = 0;
+  for (i = 0; i < 200000; i++) if (els[i % 300].classList.contains(i & 1 ? 'wide' : 'c3')) n++;
+  var t1 = performance.now(), m = 0;
+  for (i = 0; i < 200000; i++) { if (i % 50 === 0) other.className = 'x' + i; if (els[i % 300].classList.contains(i & 1 ? 'wide' : 'c3')) m++; }
+  var t2 = performance.now();
+  els[5].classList.add('c3'); var after = els[5].classList.contains('c3'); els[5].setAttribute('class', 'gone'); var gone = els[5].classList.contains('c3');
+  console.log('class-contains: unchanged ' + Math.round(t1 - t0) + ' ms, found ' + n + '; with writes ' + Math.round(t2 - t1) + ' ms, found ' + m + '; ' + after + ' ' + gone);
+}, 100); });
+</script></body></html>

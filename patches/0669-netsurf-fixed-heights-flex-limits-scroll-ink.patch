@@ -1,0 +1,521 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index cf32b1c..2479c4f 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -127,10 +127,15 @@ typedef enum {
+ 	ABS_STATIC = 1 << 21,	/* absolutely positioned by the last layout,
+ 				 * its static position kept in static_x and
+ 				 * static_y (VitaSurf) */
+-	FIXED_INSIDE = 1 << 22	/* a position: fixed box is below it, which
++	FIXED_INSIDE = 1 << 22,	/* a position: fixed box is below it, which
+ 				 * a redraw culling it must still reach,
+ 				 * set with the descendant bboxes
+ 				 * (VitaSurf) */
++	INK_INSIDE = 1 << 23	/* it or a box below it paints past its
++				 * border box (a shadow, an outline, a
++				 * blur), which is no room to scroll to;
++				 * set with the descendant bboxes
++				 * (VitaSurf) */
+ } box_flags;
+ 
+ 
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index c64e0c3..f785484 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -40,6 +40,7 @@
+ #include "html/box.h"
+ #include "html/box_manipulate.h"
+ #include "html/box_inspect.h"
++#include "html/layout.h"
+ 
+ 
+ /**
+@@ -320,14 +321,18 @@ box_handle_scrollbars(struct content *c,
+ 	visible_width = box->width + box->padding[RIGHT] + box->padding[LEFT];
+ 	visible_height = box->height + box->padding[TOP] + box->padding[BOTTOM];
+ 
+-	full_width = ((box->descendant_x1 - box->border[RIGHT].width) >
+-			visible_width) ?
+-			box->descendant_x1 + box->padding[RIGHT] :
+-			visible_width;
+-	full_height = ((box->descendant_y1 - box->border[BOTTOM].width) >
+-			visible_height) ?
+-			box->descendant_y1 + box->padding[BOTTOM] :
+-			visible_height;
++	/* what scrollWidth and scrollHeight give (VitaSurf): no shadow,
++	 * outline, blur or fixed box, which are no room to scroll to, and
++	 * the end padding after the content's margin boxes, as Chrome has
++	 * it; the descendant bbox counts what is painted, and
++	 * Audiobookshelf's player settings dialog scrolled by its own
++	 * box-shadow */
++	layout_element_scroll_extent(&((html_content *) c)->unit_len_ctx,
++			box, &full_width, &full_height);
++	if (full_width < visible_width)
++		full_width = visible_width;
++	if (full_height < visible_height)
++		full_height = visible_height;
+ 
+ 	if (right) {
+ 		if (box->scroll_y == NULL) {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index f7ba778..56f2b03 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -4604,6 +4604,15 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 	unsigned sel_end;
+ 	bool ok, sel_ok;
+ 
++	static int off = -1;
++
++	/* VITASURF_NO_PARTIAL_LAYOUT lays the whole page out for every such
++	 * change, to make the values a partial layout must give (VitaSurf:
++	 * tests/layout/abs-relayout.html) */
++	if (off < 0)
++		off = getenv("VITASURF_NO_PARTIAL_LAYOUT") != NULL;
++	if (off)
++		return false;
+ 	if (layout == NULL || c->reflowing || base->locked ||
+ 			c->box_conversion_context != NULL ||
+ 			c->restyle_built || c->anchored_any ||
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 1c7367e..5076583 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2647,9 +2647,9 @@ static bool layout_apply_minmax_height(
+ 	bool updated = false;
+ 
+ 	/* Find containing block for percentage heights */
+-	if (box->style != NULL && css_computed_position(box->style) ==
+-			CSS_POSITION_ABSOLUTE) {
+-		/* Box is absolutely positioned */
++	if (box->style != NULL && lh__box_is_absolute(box)) {
++		/* Box is absolutely positioned, or fixed, whose container
++		 * is the viewport (VitaSurf) */
+ 		assert(container);
+ 		containing_block = container;
+ 	} else if (box->float_container && lh__box_floats(box)) {
+@@ -2683,8 +2683,7 @@ static bool layout_apply_minmax_height(
+ 		 * against and such a value is simply not applied. */
+ 		if (containing_block &&
+ 			containing_block->height != AUTO &&
+-			(css_computed_position(box->style) ==
+-					CSS_POSITION_ABSOLUTE ||
++			(lh__box_is_absolute(box) ||
+ 				htype == CSS_HEIGHT_SET ||
+ 				lh__box_is_flex_item(containing_block))) {
+ 			/* Box is absolutely positioned or its containing
+@@ -3226,7 +3225,10 @@ static int line_height(
+ 				lhvalue, lhunit);
+ 	}
+ 
+-	return FIXTOINT(line_height);
++	/* an 1/128 of a pixel over, as libcss's px accessor takes a calc()
++	 * line height, so a ratio fixed point leaves a hair short of a
++	 * whole pixel is that pixel (VitaSurf) */
++	return FIXTOINT(line_height + (1 << (CSS_RADIX_POINT - 7)));
+ }
+ 
+ 
+@@ -4995,9 +4997,7 @@ bool layout_block_context_single(
+ 		 * its content squashed at the top of an empty screen
+ 		 * (VitaSurf).
+ 		 */
+-		if (box->style != NULL &&
+-		    css_computed_position(box->style) !=
+-				CSS_POSITION_ABSOLUTE) {
++		if (box->style != NULL && !lh__box_is_absolute(box)) {
+ 			layout_apply_minmax_height(&content->unit_len_ctx,
+ 					box, NULL);
+ 		}
+@@ -5057,8 +5057,7 @@ bool layout_block_context_single(
+ 				/* Apply any min-height and max-height to
+ 				 * boxes in normal flow */
+ 				if (box->style &&
+-					css_computed_position(box->style) !=
+-						CSS_POSITION_ABSOLUTE &&
++						!lh__box_is_absolute(box) &&
+ 						layout_apply_minmax_height(
+ 							&content->unit_len_ctx,
+ 							box, NULL)) {
+@@ -5116,8 +5115,7 @@ bool layout_block_context_single(
+ 			layout_block_add_scrollbar(block, BOTTOM);
+ 	}
+ 
+-	if (block->style && css_computed_position(block->style) !=
+-			CSS_POSITION_ABSOLUTE) {
++	if (block->style && !lh__box_is_absolute(block)) {
+ 		/* Block is in normal flow */
+ 		layout_apply_minmax_height(&content->unit_len_ctx, block, NULL);
+ 	}
+@@ -5901,7 +5899,9 @@ layout_position_absolute(struct box *box,
+ 				 css_computed_position(c->style) ==
+ 						CSS_POSITION_FIXED)) {
+ 			struct box *cb = containing_block;
+-			struct box viewport;
++			/* static, as a fixed box keeps it as its
++			 * float_container after this returns (VitaSurf) */
++			static struct box viewport;
+ 
+ 			/*
+ 			 * A fixed box is positioned against the viewport,
+@@ -6244,6 +6244,30 @@ layout_position_relative(
+ }
+ 
+ 
++/** A box's border box relative to itself, with nothing it paints past
++ * it (VitaSurf) */
++static inline void layout_get_border_bbox(const struct box *box,
++		int *x0, int *y0, int *x1, int *y1)
++{
++	*x0 = -box->border[LEFT].width;
++	*y0 = -box->border[TOP].width;
++	*x1 = box->padding[LEFT] + box->width + box->padding[RIGHT] +
++			box->border[RIGHT].width;
++	*y1 = box->padding[TOP] + box->height + box->padding[BOTTOM] +
++			box->border[BOTTOM].width;
++}
++
++/** Whether a box's bbox, as layout_get_box_bbox() gave it, reaches past
++ * its border box (VitaSurf) */
++static inline bool layout_bbox_has_ink(const struct box *box,
++		int x0, int y0, int x1, int y1)
++{
++	int bx0, by0, bx1, by1;
++
++	layout_get_border_bbox(box, &bx0, &by0, &bx1, &by1);
++	return x0 < bx0 || y0 < by0 || x1 > bx1 || y1 > by1;
++}
++
+ /**
+  * Find a box's bounding box relative to itself, i.e. the box's border edge box
+  *
+@@ -6568,6 +6592,41 @@ static void layout_calculate_descendant_bboxes_inner(
+ 		const css_unit_ctx *unit_len_ctx,
+ 		struct box *box);
+ 
++/** Add INK_INSIDE to a box whose children, floats or marker have it, as
++ * its descendant bbox takes them (VitaSurf); its own ink is noted where
++ * that bbox is begun */
++static void layout_note_ink_inside(struct box *box)
++{
++	struct box *child;
++	bool clipped = box->style &&
++			(box_overflow_x(box) == CSS_OVERFLOW_HIDDEN ||
++			 box_overflow_x(box) == CSS_OVERFLOW_CLIP) &&
++			(box_overflow_y(box) == CSS_OVERFLOW_HIDDEN ||
++			 box_overflow_y(box) == CSS_OVERFLOW_CLIP);
++
++	if (box->flags & INK_INSIDE)
++		return;
++	for (child = clipped ? NULL : box->children; child != NULL;
++			child = child->next) {
++		if (child->type != BOX_FLOAT_LEFT &&
++				child->type != BOX_FLOAT_RIGHT &&
++				(child->flags & INK_INSIDE)) {
++			box->flags |= INK_INSIDE;
++			return;
++		}
++	}
++	for (child = box->float_children; child != NULL;
++			child = child->next_float) {
++		if (child->flags & INK_INSIDE) {
++			box->flags |= INK_INSIDE;
++			return;
++		}
++	}
++	if (box->list_marker != NULL &&
++			(box->list_marker->flags & INK_INSIDE))
++		box->flags |= INK_INSIDE;
++}
++
+ /** whether a box is position: fixed against the viewport, or holds one */
+ static bool layout_box_fixed_or_holds(const struct box *b)
+ {
+@@ -6614,6 +6673,10 @@ static void layout_calculate_descendant_bboxes_inner(
+ 	layout_get_box_bbox(unit_len_ctx, box,
+ 			&box->descendant_x0, &box->descendant_y0,
+ 			&box->descendant_x1, &box->descendant_y1);
++	box->flags &= ~INK_INSIDE;
++	if (layout_bbox_has_ink(box, box->descendant_x0, box->descendant_y0,
++			box->descendant_x1, box->descendant_y1))
++		box->flags |= INK_INSIDE;
+ 
+ 	/* Extend it to contain HTML contents if box is replaced */
+ 	if (box->object && content_get_type(box->object) == CONTENT_HTML) {
+@@ -6691,6 +6754,10 @@ static void layout_calculate_descendant_bboxes_inner(
+ 		layout_update_descendant_bbox(unit_len_ctx, box, child, 0, 0);
+ 	}
+ 
++	/* whether a box below it paints past its border box (VitaSurf),
++	 * which layout_scroll_extent() leaves out */
++	layout_note_ink_inside(box);
++
+ 	/* whether a fixed box is below it (VitaSurf): a redraw that culls
+ 	 * this box, as a scrolling box is culled when what is redrawn
+ 	 * misses it, still sets those aside to draw against the viewport */
+@@ -6710,6 +6777,50 @@ static void layout_calculate_descendant_bboxes_inner(
+ }
+ 
+ 
++/**
++ * Extend an element's scrolling area by an in-flow child's end margins
++ * and its own end padding, as Chrome's scrollable overflow takes them
++ * (VitaSurf): a list scrolled to its end shows its last item's margin
++ * and the padding after it.
++ */
++static void layout_end_margin(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, const struct box *child,
++		struct box *acc)
++{
++	css_fixed len = 0;
++	css_unit unit = CSS_UNIT_PX;
++	int x1, y1, mr = 0;
++
++	if (child->style == NULL || lh__box_is_absolute(child) ||
++			child->type == BOX_FLOAT_LEFT ||
++			child->type == BOX_FLOAT_RIGHT ||
++			child->type == BOX_TEXT || child->type == BOX_INLINE ||
++			child->type == BOX_INLINE_END)
++		return;
++	/* the margin written, not the one a block's width used up: that
++	 * fills what is left of the line, or goes below nothing when the
++	 * child is wider than the box */
++	if (css_computed_margin_right(child->style, &len, &unit) ==
++			CSS_MARGIN_SET && unit != CSS_UNIT_PCT &&
++			unit != CSS_UNIT_CALC) {
++		mr = FIXTOINT(css_unit_len2device_px(child->style,
++				unit_len_ctx, len, unit));
++		if (mr < 0)
++			mr = 0;
++	}
++	x1 = child->x + child->padding[LEFT] + child->width +
++			child->padding[RIGHT] + child->border[RIGHT].width +
++			mr + box->padding[RIGHT];
++	y1 = child->y + child->padding[TOP] + child->height +
++			child->padding[BOTTOM] + child->border[BOTTOM].width +
++			(child->margin[BOTTOM] > 0 ? child->margin[BOTTOM] : 0) +
++			box->padding[BOTTOM];
++	if (acc->descendant_x1 < x1)
++		acc->descendant_x1 = x1;
++	if (acc->descendant_y1 < y1)
++		acc->descendant_y1 = y1;
++}
++
+ /**
+  * A box's descendant bbox leaving out every position: fixed box below it
+  * and what is in those (VitaSurf). A fixed box stays where it is on the
+@@ -6722,7 +6833,8 @@ static void layout_calculate_descendant_bboxes_inner(
+  *         the descendant bbox layout worked out
+  */
+ static bool layout_unfixed_bbox(const css_unit_ctx *unit_len_ctx,
+-		struct box *box, int *x0, int *y0, int *x1, int *y1)
++		struct box *box, bool element, int *x0, int *y0, int *x1,
++		int *y1)
+ {
+ 	struct box acc, *child;
+ 	bool fixed = false, clipped;
+@@ -6738,14 +6850,28 @@ static bool layout_unfixed_bbox(const css_unit_ctx *unit_len_ctx,
+ 			(box->object != NULL &&
+ 			 content_get_type(box->object) == CONTENT_HTML))
+ 		return false;
++	/* nothing fixed and nothing painted past a border box below it:
++	 * the descendant bbox is the scrolling area (VitaSurf) */
++	if (!element && !(box->flags & (FIXED_INSIDE | INK_INSIDE)))
++		return false;
+ 
+-	layout_get_box_bbox(unit_len_ctx, box, &acc.descendant_x0,
++	/* a box's shadow, outline and blur are no room to scroll to, as
++	 * CSSOM View's scrollable overflow leaves ink out (VitaSurf):
++	 * Audiobookshelf's player settings dialog, whose box-shadow
++	 * reached 19 pixels past it, scrolled by that much */
++	layout_get_border_bbox(box, &acc.descendant_x0,
+ 			&acc.descendant_y0, &acc.descendant_x1,
+ 			&acc.descendant_y1);
++	/* what an element's own overflow: hidden cuts off is still its
++	 * scrolling area, which script may scroll to (VitaSurf): a
++	 * carousel reads its track's scrollWidth so; overflow: clip makes
++	 * no scroll container */
+ 	clipped = box->style &&
+-			(box_overflow_x(box) == CSS_OVERFLOW_HIDDEN ||
++			((box_overflow_x(box) == CSS_OVERFLOW_HIDDEN &&
++			  !element) ||
+ 			 box_overflow_x(box) == CSS_OVERFLOW_CLIP) &&
+-			(box_overflow_y(box) == CSS_OVERFLOW_HIDDEN ||
++			((box_overflow_y(box) == CSS_OVERFLOW_HIDDEN &&
++			  !element) ||
+ 			 box_overflow_y(box) == CSS_OVERFLOW_CLIP);
+ 
+ 	/* the children, the floats and the marker, as
+@@ -6766,21 +6892,25 @@ static bool layout_unfixed_bbox(const css_unit_ctx *unit_len_ctx,
+ 				fixed = true;
+ 				continue;
+ 			}
+-			if (!layout_unfixed_bbox(unit_len_ctx, child,
++			if (!layout_unfixed_bbox(unit_len_ctx, child, false,
+ 					&cx0, &cy0, &cx1, &cy1)) {
+-				if (pass != 0 || !clipped)
++				if (pass != 0 || !clipped) {
+ 					layout_update_descendant_bbox(
+ 							unit_len_ctx, &acc,
+ 							child, 0, 0);
++					if (element && pass == 0)
++						layout_end_margin(unit_len_ctx,
++								box, child,
++								&acc);
++				}
+ 				continue;
+ 			}
+ 			fixed = true;
+ 			if (pass == 0 && clipped)
+ 				continue;
+ 			/* as layout_update_descendant_bbox() takes it, from
+-			 * the bbox without the fixed boxes */
+-			layout_get_box_bbox(unit_len_ctx, child,
+-					&bx0, &by0, &bx1, &by1);
++			 * the bbox without the fixed boxes and the ink */
++			layout_get_border_bbox(child, &bx0, &by0, &bx1, &by1);
+ 			if (child->style == NULL || box_overflow_x(child) ==
+ 					CSS_OVERFLOW_VISIBLE) {
+ 				bx0 = cx0;
+@@ -6806,10 +6936,12 @@ static bool layout_unfixed_bbox(const css_unit_ctx *unit_len_ctx,
+ 				acc.descendant_x1 = bx1;
+ 			if (acc.descendant_y1 < by1)
+ 				acc.descendant_y1 = by1;
++			if (element && pass == 0)
++				layout_end_margin(unit_len_ctx, box, child,
++						&acc);
+ 		}
+ 	}
+-	if (!fixed)
+-		return false;
++	(void) fixed;
+ 	*x0 = acc.descendant_x0;
+ 	*y0 = acc.descendant_y0;
+ 	*x1 = acc.descendant_x1;
+@@ -6823,7 +6955,16 @@ void layout_scroll_extent(const css_unit_ctx *unit_len_ctx, struct box *box,
+ {
+ 	int x0, y0;
+ 
+-	layout_unfixed_bbox(unit_len_ctx, box, &x0, &y0, x1, y1);
++	layout_unfixed_bbox(unit_len_ctx, box, false, &x0, &y0, x1, y1);
++}
++
++/* exported function documented in html/layout.h */
++void layout_element_scroll_extent(const css_unit_ctx *unit_len_ctx,
++		struct box *box, int *x1, int *y1)
++{
++	int x0, y0;
++
++	layout_unfixed_bbox(unit_len_ctx, box, true, &x0, &y0, x1, y1);
+ }
+ 
+ 
+@@ -6843,6 +6984,10 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 	layout_get_box_bbox(unit_len_ctx, box,
+ 			&box->descendant_x0, &box->descendant_y0,
+ 			&box->descendant_x1, &box->descendant_y1);
++	box->flags &= ~INK_INSIDE;
++	if (layout_bbox_has_ink(box, box->descendant_x0, box->descendant_y0,
++			box->descendant_x1, box->descendant_y1))
++		box->flags |= INK_INSIDE;
+ 
+ 	if (box->type != BOX_INLINE && box->type != BOX_TEXT &&
+ 			box->type != BOX_INLINE_END &&
+@@ -6872,6 +7017,7 @@ static void layout_descendant_bbox_shallow(const css_unit_ctx *unit_len_ctx,
+ 		if (box->list_marker)
+ 			layout_update_descendant_bbox(unit_len_ctx, box,
+ 					box->list_marker, 0, 0);
++		layout_note_ink_inside(box);
+ 	}
+ 
+ 	if (box->style != NULL) {
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index 4752691..ccf7e91 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -80,4 +80,13 @@ bool layout_multicol_columns(const struct css_unit_ctx *unit_len_ctx,
+ void layout_scroll_extent(const css_unit_ctx *unit_len_ctx, struct box *box,
+ 		int *x1, int *y1);
+ 
++/**
++ * An element's scrolling area, its scrollWidth and scrollHeight, from its
++ * padding box's top left (VitaSurf): as layout_scroll_extent(), with what
++ * its own overflow: hidden cuts off, and its in-flow children's end
++ * margins and its end padding, as Chrome takes them.
++ */
++void layout_element_scroll_extent(const css_unit_ctx *unit_len_ctx,
++		struct box *box, int *x1, int *y1);
++
+ #endif
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 411c4f0..fc983e6 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -790,6 +790,7 @@ static inline int layout_flex__get_min_max_violations(
+ 	for (size_t i = line->first; i < item_count; i++) {
+ 		struct flex_item_data *item = &ctx->item.data[i];
+ 		int target_main_size = item->target_main_size;
++		int delta;
+ 
+ 		NSLOG(flex, DEEPDEBUG, "item %p: target_main_size: %i",
+ 					item->box, target_main_size);
+@@ -798,16 +799,23 @@ static inline int layout_flex__get_min_max_violations(
+ 			continue;
+ 		}
+ 
++		/* the target is an outer size, with the item's padding,
++		 * border and margins, as its base size is, and its min and
++		 * max are of its content box (VitaSurf): compared as they
++		 * were, an item held by max-width came out short by its
++		 * padding, 16 pixels of Audiobookshelf's queue row */
++		delta = lh__delta_outer_main(ctx->flex, item->box);
++
+ 		if (item->max_main > 0 &&
+-		    target_main_size > item->max_main) {
+-			target_main_size = item->max_main;
++		    target_main_size > item->max_main + delta) {
++			target_main_size = item->max_main + delta;
+ 			item->max_violation = true;
+ 			NSLOG(flex, DEEPDEBUG, "Violation: max_main: %i",
+ 					item->max_main);
+ 		}
+ 
+-		if (target_main_size < item->min_main) {
+-			target_main_size = item->min_main;
++		if (target_main_size < item->min_main + delta) {
++			target_main_size = item->min_main + delta;
+ 			item->min_violation = true;
+ 			NSLOG(flex, DEEPDEBUG, "Violation: min_main: %i",
+ 					item->min_main);
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index f9dd3fe..1abed08 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -796,6 +796,16 @@ static inline void layout_find_dimensions(
+ 			/* Box is absolutely positioned */
+ 			assert(box->float_container);
+ 			containing_block = box->float_container;
++		} else if (css_computed_position(box->style) ==
++				CSS_POSITION_FIXED && box->parent &&
++				box->float_container != NULL) {
++			/* a fixed box's containing block is the viewport,
++			 * which layout_absolute passes as for an absolute
++			 * one (VitaSurf): its percentage height had been of
++			 * its parent's, so Audiobookshelf's full-screen
++			 * dialog backdrop, height: 100%, stopped short of
++			 * the screen's bottom */
++			containing_block = box->float_container;
+ 		} else if (box->float_container &&
+ 			css_computed_position(box->style) !=
+ 				CSS_POSITION_ABSOLUTE &&
+@@ -833,8 +843,7 @@ static inline void layout_find_dimensions(
+ 
+ 		if (containing_block &&
+ 			containing_block->height != AUTO &&
+-			(css_computed_position(box->style) ==
+-					CSS_POSITION_ABSOLUTE ||
++			(lh__box_is_absolute(box) ||
+ 				cbhtype == CSS_HEIGHT_SET ||
+ 				lh__box_is_flex_item(containing_block))) {
+ 			/* Box is absolutely positioned or its containing

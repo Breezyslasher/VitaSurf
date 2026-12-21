@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- calc() multiplies and divides to the nearest 1/1024 (VitaSurf),
+     where libcss cut each result towards zero: Tailwind writes its
+     line heights as ratios, calc(1.25 / 0.875) for text-sm, which came
+     to 19.988 pixels at 14px and a line of 19 where it is 20, every
+     row of Audiobookshelf's dialogs a pixel short. Expected: every line
+     PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font-family: sans-serif; }
+p { margin: 0; }
+</style></head><body>
+<p id=xs style="font-size:12px;line-height:calc(1 / 0.75)">x</p>
+<p id=sm style="font-size:14px;line-height:calc(1.25 / 0.875)">x</p>
+<p id=base style="font-size:16px;line-height:calc(1.5 / 1)">x</p>
+<p id=lg style="font-size:18px;line-height:calc(1.75 / 1.125)">x</p>
+<p id=xl style="font-size:20px;line-height:calc(1.75 / 1.25)">x</p>
+<p id=x2 style="font-size:24px;line-height:calc(2 / 1.5)">x</p>
+<p id=x3 style="font-size:30px;line-height:calc(2.25 / 1.875)">x</p>
+<div id=w1 style="width:calc(0.25rem * 24);height:1px"></div>
+<div id=w2 style="width:calc(300px / 3);height:1px"></div>
+<script>
+function t(label, got, want) { console.log('calc-division-rounding: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height); }
+function w(id) { return Math.round(document.getElementById(id).getBoundingClientRect().width); }
+addEventListener('load', function () { setTimeout(function () {
+  t('text-xs', h('xs'), 16);
+  t('text-sm', h('sm'), 20);
+  t('text-base', h('base'), 24);
+  t('text-lg', h('lg'), 28);
+  t('text-xl', h('xl'), 28);
+  t('text-2xl', h('x2'), 32);
+  t('text-3xl', h('x3'), 36);
+  t('a spacing multiple', w('w1'), 96);
+  t('a third of 300px', w('w2'), 100);
+}, 0); });
+</script></body></html>

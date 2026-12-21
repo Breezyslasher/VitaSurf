@@ -1,0 +1,12 @@
+diff --git a/src/treebuilder/in_foreign_content.c b/src/treebuilder/in_foreign_content.c
+index d53be1f..d6cbdcd 100644
+--- a/src/treebuilder/in_foreign_content.c
++++ b/src/treebuilder/in_foreign_content.c
+@@ -110,6 +110,7 @@ static const case_changes svg_tagnames[] = {
+ 	{ S("fediffuselighting"),	"feDiffuseLighting" },
+ 	{ S("fedisplacementmap"),	"feDisplacementMap" },
+ 	{ S("fedistantlight"),		"feDistantLight" },
++	{ S("fedropshadow"),		"feDropShadow" },
+ 	{ S("feflood"),			"feFlood" },
+ 	{ S("fefunca"),			"feFuncA" },
+ 	{ S("fefuncb"),			"feFuncB" },

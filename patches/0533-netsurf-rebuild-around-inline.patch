@@ -1,0 +1,66 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 8765be8..0261f47 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4884,6 +4884,39 @@ static bool restyle_rebuild_one(html_content *c, dom_node *n,
+ 	return built && box_for_node(n) != NULL;
+ }
+ 
++/**
++ * Build the nearest block around an element again, as for new content
++ * in its parent (box_rebuild_content), for a change that cannot be built
++ * in the element's own place (VitaSurf): an inline shown in the middle
++ * of a line or before a block, or an inline whose new display changes
++ * its boxes. Box construction settles the line, its white space and any
++ * block the element splits it with; the element's own boxes, if it had
++ * any, go with the block's. Wikipedia's collapsible sections show a
++ * toggle button among the heading's blocks, and the page was built
++ * again for it, 2.7 s on the Vita in build 817's log. Keeps restyle_why
++ * as it was when it cannot be done; false then, with the tree for the
++ * caller's BOX_RESTYLE_LAYOUT to build.
++ */
++static bool restyle_rebuild_around(html_content *c, dom_node *n)
++{
++	dom_node *parent = NULL, *done[4];
++	unsigned n_done = 0;
++	enum box_restyle r;
++	const char *why = restyle_why;
++
++	if (composed_parent(c, n, &parent) != DOM_NO_ERR || parent == NULL)
++		return false;
++	r = box_rebuild_content(c, parent, done, &n_done, 4);
++	dom_node_unref(parent);
++	while (n_done > 0)
++		dom_node_unref(done[--n_done]);
++	if (r == BOX_RESTYLE_LAYOUT) {
++		restyle_why = why;
++		return false;
++	}
++	return true;
++}
++
+ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		bool *changed)
+ {
+@@ -4954,6 +4987,10 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 				return BOX_RESTYLE_REFLOW;
+ 			}
+ 			restyle_show_why(n);
++			/* else the block around it, built again: an inline
++			   shown in the middle of a line, or before a block */
++			if (restyle_rebuild_around(c, n))
++				return BOX_RESTYLE_REFLOW;
+ 			return BOX_RESTYLE_LAYOUT;
+ 		}
+ 		css_select_results_destroy(fresh);
+@@ -5005,6 +5042,10 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 				return BOX_RESTYLE_REFLOW;
+ 			}
+ 			css_select_results_destroy(fresh);
++			/* else the block around it: an inline whose new
++			   display changes its boxes */
++			if (restyle_rebuild_around(c, n))
++				return BOX_RESTYLE_REFLOW;
+ 			return BOX_RESTYLE_LAYOUT;
+ 		}
+ 		reflow = true;

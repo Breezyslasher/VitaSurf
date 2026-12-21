@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Position tests after nodes go in, out and move</title>
+<!--
+  NetSurf keeps the last sibling count asked for under each parent while
+  no node has gone in, out or moved (node_count_siblings in
+  css/select.c, by libdom's tree generation). Each step changes the list
+  and then reads every item's computed colour and its span's, which the
+  position tests below decide, against what the item's place gives.
+  Every answer is the one Chrome gives.
+-->
+<style>
+li { color: rgb(0, 0, 0); }
+li:nth-child(3n) { color: rgb(200, 0, 0); }
+li:first-child { color: rgb(0, 200, 0); }
+li:nth-last-child(2) { color: rgb(0, 0, 200); }
+li:last-of-type { color: rgb(200, 200, 0); }
+li span { color: rgb(1, 1, 1); }
+ul > li:nth-child(odd) span { color: rgb(9, 9, 9); }
+ul > li:nth-of-type(4n+2) span { color: rgb(7, 7, 7); }
+</style>
+</head>
+<body>
+<ul id="l"></ul>
+<script>
+var ul = document.getElementById('l'), serial = 0;
+function item() {
+  var li = document.createElement('li'), s = document.createElement('span');
+  s.textContent = 'x' + (serial++);
+  li.appendChild(s);
+  return li;
+}
+for (var i = 0; i < 30; i++) ul.appendChild(item());
+
+function want(li) {
+  var items = Array.prototype.filter.call(ul.children, function (e) { return e.tagName === 'LI'; });
+  var kids = Array.prototype.slice.call(ul.children);
+  var p = kids.indexOf(li) + 1, n = kids.length, t = items.indexOf(li) + 1;
+  var c = 'rgb(0, 0, 0)';
+  if (p % 3 === 0) c = 'rgb(200, 0, 0)';
+  if (p === 1) c = 'rgb(0, 200, 0)';
+  if (n - p + 1 === 2) c = 'rgb(0, 0, 200)';
+  if (t === items.length) c = 'rgb(200, 200, 0)';
+  var s = 'rgb(1, 1, 1)';
+  if (p % 2 === 1) s = 'rgb(9, 9, 9)';
+  if (t % 4 === 2) s = 'rgb(7, 7, 7)';
+  return [c, s];
+}
+function check(label) {
+  var bad = 0, first = '';
+  Array.prototype.forEach.call(ul.children, function (li) {
+    if (li.tagName !== 'LI') return;
+    var w = want(li), c = getComputedStyle(li).color,
+        s = getComputedStyle(li.firstChild).color;
+    if (c !== w[0] || s !== w[1]) {
+      if (!bad) first = li.firstChild.textContent + ' ' + c + '/' + s + ' want ' + w.join('/');
+      bad++;
+    }
+  });
+  console.log((bad ? 'FAIL ' : 'PASS ') + label + (bad ? ': ' + bad + ' wrong, ' + first : ''));
+}
+function step(label, f) { f(); check(label); }
+
+check('as made');
+step('one put first', function () { ul.insertBefore(item(), ul.firstChild); });
+step('one put in the middle', function () { ul.insertBefore(item(), ul.children[12]); });
+step('one taken from the middle', function () { ul.removeChild(ul.children[7]); });
+step('the first taken out', function () { ul.removeChild(ul.firstChild); });
+step('the last moved first', function () { ul.insertBefore(ul.lastChild, ul.firstChild); });
+step('one moved to the end', function () { ul.appendChild(ul.children[5]); });
+step('a paragraph put among them', function () {
+  ul.insertBefore(document.createElement('p'), ul.children[9]);
+});
+step('a fragment of three put in', function () {
+  var f = document.createDocumentFragment();
+  f.appendChild(item()); f.appendChild(item()); f.appendChild(item());
+  ul.insertBefore(f, ul.children[4]);
+});
+step('text and a comment put in', function () {
+  ul.insertBefore(document.createTextNode('t'), ul.children[2]);
+  ul.insertBefore(document.createComment('c'), ul.children[2]);
+});
+step('replaceChild in the middle', function () { ul.replaceChild(item(), ul.children[10]); });
+step('innerHTML of one item', function () { ul.children[3].innerHTML = '<span>y</span>'; });
+step('ten taken from the start', function () {
+  for (var i = 0; i < 10; i++) ul.removeChild(ul.children[0]);
+});
+</script>
+</body>
+</html>

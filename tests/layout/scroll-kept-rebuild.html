@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- A scrolled element keeps where it is scrolled to when its boxes are
+     built again (VitaSurf), as Chrome keeps the offset on the element
+     while it has no box: the new box's scrollbar had begun at its top,
+     so Audiobookshelf's book page jumped back to its start behind every
+     dialog it opened, as putting the dialog in built the page's block
+     again. The element hears no scroll event for it. Expected: every
+     line PASS, the answers Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; }
+.s { height: 100px; overflow-y: auto; width: 200px; }
+.tall { height: 1000px; }
+</style></head><body>
+<div id=w1><div class=s id=s1><div class=tall></div></div></div>
+<div id=w3><div class=s id=s3><div class=tall></div></div></div>
+<div id=w5><div class=s id=s5 style="overflow-x:auto"><div class=tall style="width:800px"></div></div></div>
+<script>
+function t(label, got, want) { console.log('scroll-kept-rebuild: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function e(id) { return document.getElementById(id); }
+var events = 0;
+addEventListener('load', function () { setTimeout(function () {
+  ['s1', 's3', 's5'].forEach(function (id) { e(id).scrollTop = 300; });
+  e('s5').scrollLeft = 120;
+  setTimeout(function () {
+    ['s1', 's3', 's5'].forEach(function (id) { e(id).addEventListener('scroll', function () { events++; }); });
+    /* new content beside it, in its block */
+    var p = document.createElement('p'); p.textContent = 'new'; e('w1').appendChild(p);
+    /* hidden and shown again */
+    e('s3').style.display = 'none'; e('s3').offsetHeight; e('s3').style.display = '';
+    /* both axes */
+    var q = document.createElement('p'); q.textContent = 'new'; e('w5').insertBefore(q, e('s5'));
+    e('s1').offsetHeight;
+    setTimeout(function () {
+      t('new content beside it', e('s1').scrollTop, 300);
+      t('hidden and shown again', e('s3').scrollTop, 300);
+      t('its top kept', e('s5').scrollTop, 300);
+      t('its left kept', e('s5').scrollLeft, 120);
+      t('no scroll event for it', events, 0);
+    }, 300);
+  }, 100);
+}, 0); });
+</script></body></html>

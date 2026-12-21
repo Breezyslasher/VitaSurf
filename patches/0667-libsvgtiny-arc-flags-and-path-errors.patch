@@ -1,0 +1,63 @@
+diff --git a/src/svgtiny_path.c b/src/svgtiny_path.c
+index 8498efe..2cb6153 100644
+--- a/src/svgtiny_path.c
++++ b/src/svgtiny_path.c
+@@ -1008,6 +1008,7 @@ generate_path_ellipticalarc(struct internal_path_state *state, int relative)
+ static inline svgtiny_code
+ parse_path_parameters(const char **cursor,
+ 		      const char *textend,
++		      char pathcommand,
+ 		      struct internal_points *cmdp)
+ {
+ 	const char *numend;
+@@ -1021,6 +1022,23 @@ parse_path_parameters(const char **cursor,
+ 			return res;
+ 		}
+ 
++		/* an arc's two flags are one character each, 0 or 1, and
++		 * need nothing after them (VitaSurf): "a1 1 0 01.707.293"
++		 * is flags 0 and 1, then .707 and .293, as minified icons
++		 * write them; read as numbers, "01.707" was one and the
++		 * whole path was dropped */
++		if (pathcommand == 'A' &&
++		    (cmdp->used % 7 == 3 || cmdp->used % 7 == 4)) {
++			if (*cursor >= textend ||
++			    (**cursor != '0' && **cursor != '1')) {
++				break;
++			}
++			cmdp->p[cmdp->used++] = (**cursor == '1') ? 1 : 0;
++			(*cursor)++;
++			advance_comma_whitespace(cursor, textend);
++			continue;
++		}
++
+ 		numend = textend;
+ 		res = svgtiny_parse_number(*cursor,
+ 					   &numend,
+@@ -1122,7 +1140,8 @@ svgtiny_parse_path_data(const char *text,
+ 			goto parse_path_data_error;
+ 		}
+ 
+-		res = parse_path_parameters(&cursor, textend, &pathstate.cmd);
++		res = parse_path_parameters(&cursor, textend, pathcmd,
++					    &pathstate.cmd);
+ 		if (res != svgtiny_OK) {
+ 			goto parse_path_data_error;
+ 		}
+@@ -1174,6 +1193,16 @@ svgtiny_parse_path_data(const char *text,
+ 	return svgtiny_OK;
+ 
+ parse_path_data_error:
++	/* a path is drawn up to the command with the first error, as SVG
++	 * has it (VitaSurf); it had been dropped whole */
++	if (res == svgtiny_SVG_ERROR && pathstate.path.used > 0) {
++		*pointv = pathstate.path.p;
++		*pointc = pathstate.path.used;
++		if (pathstate.cmd.alloc > 0) {
++			free(pathstate.cmd.p);
++		}
++		return svgtiny_OK;
++	}
+ 	/* free any local state */
+ 	if (pathstate.path.alloc > 0) {
+ 		free(pathstate.path.p);

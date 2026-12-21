@@ -1,0 +1,945 @@
+diff --git a/libregexp-opcode.h b/libregexp-opcode.h
+index 5c1714a..6150e8f 100644
+--- a/libregexp-opcode.h
++++ b/libregexp-opcode.h
+@@ -54,5 +54,6 @@ DEF(push_char_pos, 1) /* push the character position on the stack */
+ DEF(check_advance, 1) /* pop one stack element and check that it is different from the character position */
+ DEF(prev, 1) /* go to the previous char */
+ DEF(simple_greedy_quant, 17)
++DEF(modifier, 2) /* the flags of the next op: 0x80 | i | m << 1 (VitaSurf) */
+ 
+ #endif /* DEF */
+diff --git a/libregexp.c b/libregexp.c
+index 6c282e9..34882a5 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -79,11 +79,19 @@ typedef struct {
+     bool unicode_sets;
+     bool ignore_case;
+     bool dotall;
++    bool multi_line;
+     int capture_count;
+     int total_capture_count; /* -1 = not computed yet */
+     int has_named_captures; /* -1 = don't know, 0 = no, 1 = yes */
+     void *opaque;
+     DynBuf group_names;
++    /* duplicate named groups (VitaSurf): the disjunctions and the
++       alternative taken in each down to where the parse is, as pairs,
++       and for each named group its capture index, its pair count and
++       its pairs */
++    DynBuf alt_path;
++    DynBuf named_paths;
++    uint32_t disj_count;
+     union {
+         char error_msg[TMP_BUF_SIZE];
+         char tmp_buf[TMP_BUF_SIZE];
+@@ -346,8 +354,44 @@ static __maybe_unused void lre_dump_bytecode(const uint8_t *buf,
+ }
+ #endif
+ 
++/*
++ * VitaSurf: RegExp modifiers, (?ims-ims:...). An op whose meaning
++ * depends on i or m is given the flags of the group it is in by a
++ * prefix when they are not the pattern's own, which the matcher reads
++ * for that op alone; the pattern's characters and classes are folded,
++ * or not, as they are parsed under the group's flags.
++ */
++static void re_emit_prefix(REParseState *s, int op)
++{
++    bool ic = (s->re_flags & LRE_FLAG_IGNORECASE) != 0;
++    bool ml = (s->re_flags & LRE_FLAG_MULTILINE) != 0;
++
++    switch (op) {
++    case REOP_char8:
++    case REOP_char16:
++    case REOP_char32:
++    case REOP_range:
++    case REOP_range32:
++    case REOP_back_reference:
++    case REOP_backward_back_reference:
++    case REOP_line_start:
++    case REOP_line_end:
++    case REOP_word_boundary:
++    case REOP_not_word_boundary:
++        if (s->ignore_case != ic || s->multi_line != ml) {
++            dbuf_putc(&s->byte_code, REOP_modifier);
++            dbuf_putc(&s->byte_code, 0x80 | s->ignore_case |
++                      (s->multi_line << 1));
++        }
++        break;
++    default:
++        break;
++    }
++}
++
+ static void re_emit_op(REParseState *s, int op)
+ {
++    re_emit_prefix(s, op);
+     dbuf_putc(&s->byte_code, op);
+ }
+ 
+@@ -355,6 +399,7 @@ static void re_emit_op(REParseState *s, int op)
+ static int re_emit_op_u32(REParseState *s, int op, uint32_t val)
+ {
+     int pos;
++    re_emit_prefix(s, op);
+     dbuf_putc(&s->byte_code, op);
+     pos = s->byte_code.size;
+     dbuf_put_u32(&s->byte_code, val);
+@@ -372,12 +417,14 @@ static int re_emit_goto(REParseState *s, int op, uint32_t val)
+ 
+ static void re_emit_op_u8(REParseState *s, int op, uint32_t val)
+ {
++    re_emit_prefix(s, op);
+     dbuf_putc(&s->byte_code, op);
+     dbuf_putc(&s->byte_code, val);
+ }
+ 
+ static void re_emit_op_u16(REParseState *s, int op, uint32_t val)
+ {
++    re_emit_prefix(s, op);
+     dbuf_putc(&s->byte_code, op);
+     dbuf_put_u16(&s->byte_code, val);
+ }
+@@ -1813,6 +1860,7 @@ static bool re_need_check_advance(const uint8_t *bc_buf, int bc_buf_len)
+         case REOP_word_boundary:
+         case REOP_not_word_boundary:
+         case REOP_prev:
++        case REOP_modifier:
+             /* no effect */
+             break;
+         case REOP_save_start:
+@@ -1863,6 +1911,7 @@ static int re_is_simple_quantifier(const uint8_t *bc_buf, int bc_buf_len)
+         case REOP_line_end:
+         case REOP_word_boundary:
+         case REOP_not_word_boundary:
++        case REOP_modifier:
+             break;
+         default:
+             return -1;
+@@ -2019,6 +2068,103 @@ static int find_group_name(REParseState *s, const char *name)
+ 
+ static int re_parse_disjunction(REParseState *s, bool is_backward_dir);
+ 
++/* the named groups of the pattern called name, in order, at most max
++   (VitaSurf: a name may be given to groups in different alternatives) */
++static int re_named_captures(REParseState *s, const char *name, int *out,
++                             int max)
++{
++    const uint8_t *p;
++    int capture_index = 1, n = 0;
++    char buf[TMP_BUF_SIZE];
++
++    for (p = s->buf_start; p < s->buf_end; p++) {
++        switch (*p) {
++        case '(':
++            if (p[1] == '?') {
++                if (p[2] == '<' && p[3] != '=' && p[3] != '!') {
++                    const uint8_t *q = p + 3;
++                    if (re_parse_group_name(buf, sizeof(buf), &q) == 0 &&
++                        !strcmp(buf, name) && n < max)
++                        out[n++] = capture_index;
++                    capture_index++;
++                }
++            } else {
++                capture_index++;
++            }
++            if (capture_index >= CAPTURE_COUNT_MAX)
++                return n;
++            break;
++        case '\\':
++            p++;
++            break;
++        case '[':
++            for (p += 1 + (*p == ']'); p < s->buf_end && *p != ']'; p++) {
++                if (*p == '\\')
++                    p++;
++            }
++            break;
++        }
++    }
++    return n;
++}
++
++/* whether two groups whose paths these are might both take part in a
++   match: not when they are in different alternatives of a disjunction
++   (MightBothParticipate) */
++static bool re_might_both(const uint32_t *a, uint32_t na,
++                          const uint32_t *b, uint32_t nb)
++{
++    uint32_t i;
++
++    for (i = 0; i < na && i < nb; i++) {
++        if (a[2 * i] != b[2 * i])
++            return true;
++        if (a[2 * i + 1] != b[2 * i + 1])
++            return false;
++    }
++    return true;
++}
++
++/* refuse a group name given before to a group that might take part
++   with this one, and note this one's path */
++static int re_note_group_name(REParseState *s, const char *name)
++{
++    const char *p, *end;
++    int index = 1;
++    size_t len = strlen(name);
++    const uint32_t *cur = (const uint32_t *)s->alt_path.buf;
++    uint32_t ncur = s->alt_path.size / 8, hdr[2];
++
++    p = (const char *)s->group_names.buf;
++    end = p + s->group_names.size;
++    while (p && p < end) {
++        size_t l = strlen(p);
++        if (l == len && !memcmp(p, name, len)) {
++            /* find that group's path */
++            const uint32_t *e = (const uint32_t *)s->named_paths.buf;
++            const uint32_t *e_end = (const uint32_t *)(s->named_paths.buf +
++                                                       s->named_paths.size);
++            while (e && e < e_end) {
++                if (e[0] == (uint32_t)index) {
++                    if (re_might_both(e + 2, e[1], cur, ncur))
++                        return re_parse_error(s, "duplicate group name");
++                    break;
++                }
++                e += 2 + 2 * e[1];
++            }
++        }
++        p += l + 1;
++        index++;
++    }
++    hdr[0] = s->capture_count;
++    hdr[1] = ncur;
++    dbuf_put(&s->named_paths, (uint8_t *)hdr, sizeof(hdr));
++    dbuf_put(&s->named_paths, s->alt_path.buf, s->alt_path.size);
++    if (dbuf_error(&s->named_paths))
++        return re_parse_out_of_memory(s);
++    return 0;
++}
++
+ static int re_parse_term(REParseState *s, bool is_backward_dir)
+ {
+     const uint8_t *p;
+@@ -2126,14 +2272,61 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
+                                         &p)) {
+                     return re_parse_error(s, "invalid group name");
+                 }
+-                if (find_group_name(s, s->u.tmp_buf) > 0) {
+-                    return re_parse_error(s, "duplicate group name");
+-                }
++                if (re_note_group_name(s, s->u.tmp_buf))
++                    return -1;
+                 /* group name with a trailing zero */
+                 dbuf_put(&s->group_names, (uint8_t *)s->u.tmp_buf,
+                          strlen(s->u.tmp_buf) + 1);
+                 s->has_named_captures = 1;
+                 goto parse_capture;
++            } else if (p[2] == 'i' || p[2] == 'm' || p[2] == 's' ||
++                       p[2] == '-') {
++                /* modifiers: (?ims-ims:...) (VitaSurf) */
++                const uint8_t *q = p + 2;
++                int add = 0, rem = 0, bit;
++                bool neg = false, ic, ml, da;
++
++                for (;;) {
++                    if (*q == 'i')
++                        bit = 1;
++                    else if (*q == 'm')
++                        bit = 2;
++                    else if (*q == 's')
++                        bit = 4;
++                    else if (*q == '-' && !neg) {
++                        neg = true;
++                        q++;
++                        continue;
++                    } else
++                        break;
++                    if ((add | rem) & bit)
++                        return re_parse_error(s, "repeated flag in modifiers");
++                    if (neg)
++                        rem |= bit;
++                    else
++                        add |= bit;
++                    q++;
++                }
++                if (*q != ':' || (neg && !add && !rem))
++                    return re_parse_error(s, "invalid group");
++                p = q + 1;
++                ic = s->ignore_case;
++                ml = s->multi_line;
++                da = s->dotall;
++                s->ignore_case = ((ic && !(rem & 1)) || (add & 1));
++                s->multi_line = ((ml && !(rem & 2)) || (add & 2));
++                s->dotall = ((da && !(rem & 4)) || (add & 4));
++                last_atom_start = s->byte_code.size;
++                last_capture_count = s->capture_count;
++                s->buf_ptr = p;
++                if (re_parse_disjunction(s, is_backward_dir))
++                    return -1;
++                s->ignore_case = ic;
++                s->multi_line = ml;
++                s->dotall = da;
++                p = s->buf_ptr;
++                if (re_parse_expect(s, &p, ')'))
++                    return -1;
+             } else {
+                 return re_parse_error(s, "invalid group");
+             }
+@@ -2206,6 +2399,22 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
+                     }
+                 }
+                 p = p1;
++                {
++                    /* a name several groups have: a reference to each,
++                       as at most one of them took part and the others
++                       match nothing */
++                    int idx[CAPTURE_COUNT_MAX], n, k;
++                    n = re_named_captures(s, s->u.tmp_buf, idx,
++                                          CAPTURE_COUNT_MAX);
++                    if (n > 1) {
++                        last_atom_start = s->byte_code.size;
++                        last_capture_count = s->capture_count;
++                        for (k = 0; k < n; k++)
++                            re_emit_op_u8(s, REOP_back_reference +
++                                          is_backward_dir, idx[k]);
++                        break;
++                    }
++                }
+             }
+             goto emit_back_reference;
+         case '0':
+@@ -2295,9 +2504,19 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
+                 return -1;
+             break;
+         }
+-        c = get_class_atom(s, cr, &p, false);
+-        if ((int)c < 0)
+-            return -1;
++        {
++            bool prop = p[0] == '\\' && (p[1] == 'p' || p[1] == 'P');
++            c = get_class_atom(s, cr, &p, false);
++            if ((int)c < 0)
++                return -1;
++            /* a property is folded under i as a class holding it is
++               (\d, \s and \w are their own folds) */
++            if (prop && c >= CLASS_RANGE_BASE && s->ignore_case &&
++                cr_regexp_canonicalize(cr, s->is_unicode)) {
++                cr_free(cr);
++                return re_parse_out_of_memory(s);
++            }
++        }
+     normal_char:
+         last_atom_start = s->byte_code.size;
+         last_capture_count = s->capture_count;
+@@ -2427,17 +2646,21 @@ static int re_parse_term(REParseState *s, bool is_backward_dir)
+ 
+             {
+                 int len, pos;
++                /* the atom's captures are cleared at the start of each
++                   time it runs (RepeatMatcher, VitaSurf): they had been
++                   cleared once before a quantifier that may run no
++                   times, so /(?:(a)|b)+/ on "ab" kept the a */
++                if (last_capture_count != s->capture_count) {
++                    if (dbuf_insert(&s->byte_code, last_atom_start, 3))
++                        goto out_of_memory;
++                    s->byte_code.buf[last_atom_start] = REOP_save_reset;
++                    s->byte_code.buf[last_atom_start + 1] = last_capture_count;
++                    s->byte_code.buf[last_atom_start + 2] = s->capture_count - 1;
++                    add_zero_advance_check = re_need_check_advance(s->byte_code.buf + last_atom_start,
++                                                                   s->byte_code.size - last_atom_start);
++                }
+                 len = s->byte_code.size - last_atom_start;
+                 if (quant_min == 0) {
+-                    /* need to reset the capture in case the atom is
+-                       not executed */
+-                    if (last_capture_count != s->capture_count) {
+-                        if (dbuf_insert(&s->byte_code, last_atom_start, 3))
+-                            goto out_of_memory;
+-                        s->byte_code.buf[last_atom_start++] = REOP_save_reset;
+-                        s->byte_code.buf[last_atom_start++] = last_capture_count;
+-                        s->byte_code.buf[last_atom_start++] = s->capture_count - 1;
+-                    }
+                     if (quant_max == 0) {
+                         s->byte_code.size = last_atom_start;
+                     } else if (quant_max == 1 || quant_max == INT32_MAX) {
+@@ -2573,10 +2796,18 @@ static int re_parse_disjunction(REParseState *s, bool is_backward_dir)
+     if (lre_check_size(s))
+         return -1;
+     start = s->byte_code.size;
++    {
++        uint32_t pair[2] = { ++s->disj_count, 0 };
++        dbuf_put(&s->alt_path, (uint8_t *)pair, sizeof(pair));
++        if (dbuf_error(&s->alt_path))
++            return re_parse_out_of_memory(s);
++    }
+     if (re_parse_alternative(s, is_backward_dir))
+         return -1;
+     while (*s->buf_ptr == '|') {
+         s->buf_ptr++;
++        /* the next alternative of this disjunction */
++        ((uint32_t *)(s->alt_path.buf + s->alt_path.size))[-1]++;
+ 
+         len = s->byte_code.size - start;
+ 
+@@ -2596,6 +2827,7 @@ static int re_parse_disjunction(REParseState *s, bool is_backward_dir)
+         len = s->byte_code.size - (pos + 4);
+         put_u32(s->byte_code.buf + pos, len);
+     }
++    s->alt_path.size -= 8;
+     return 0;
+ }
+ 
+@@ -2668,6 +2900,7 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
+     is_sticky = ((re_flags & LRE_FLAG_STICKY) != 0);
+     s->ignore_case = ((re_flags & LRE_FLAG_IGNORECASE) != 0);
+     s->dotall = ((re_flags & LRE_FLAG_DOTALL) != 0);
++    s->multi_line = ((re_flags & LRE_FLAG_MULTILINE) != 0);
+     s->unicode_sets = ((re_flags & LRE_FLAG_UNICODE_SETS) != 0);
+     s->capture_count = 1;
+     s->total_capture_count = -1;
+@@ -2675,6 +2908,8 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
+ 
+     dbuf_init2(&s->byte_code, opaque, lre_realloc);
+     dbuf_init2(&s->group_names, opaque, lre_realloc);
++    dbuf_init2(&s->alt_path, opaque, lre_realloc);
++    dbuf_init2(&s->named_paths, opaque, lre_realloc);
+ 
+     dbuf_put_u16(&s->byte_code, re_flags); /* first element is the flags */
+     dbuf_putc(&s->byte_code, 0); /* second element is the number of captures */
+@@ -2696,6 +2931,8 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
+     error:
+         dbuf_free(&s->byte_code);
+         dbuf_free(&s->group_names);
++        dbuf_free(&s->alt_path);
++        dbuf_free(&s->named_paths);
+         js__pstrcpy(error_msg, error_msg_size, s->u.error_msg);
+         *plen = 0;
+         return NULL;
+@@ -2733,6 +2970,8 @@ uint8_t *lre_compile(int *plen, char *error_msg, int error_msg_size,
+                 LRE_FLAG_NAMED_GROUPS | lre_get_flags(s->byte_code.buf));
+     }
+     dbuf_free(&s->group_names);
++    dbuf_free(&s->alt_path);
++    dbuf_free(&s->named_paths);
+ 
+ #ifdef DUMP_REOP
+     lre_dump_bytecode(s->byte_code.buf, s->byte_code.size);
+@@ -2945,18 +3184,28 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+                                    const uint8_t *pc, const uint8_t *cptr,
+                                    bool no_recurse)
+ {
+-    int opcode, ret;
++    int opcode, ret, mod;
+     int cbuf_type;
+     uint32_t val, c;
+     const uint8_t *cbuf_end;
+ 
++/* the op's flags: its modifier's, else the pattern's */
++#define RE_IC (mod ? (mod & 1) : s->ignore_case)
++#define RE_ML (mod ? ((mod >> 1) & 1) : s->multi_line)
+     cbuf_type = s->cbuf_type;
+     cbuf_end = s->cbuf_end;
+ 
+     for(;;) {
+         //        printf("top=%p: pc=%d\n", th_list.top, (int)(pc - (bc_buf + RE_HEADER_LEN)));
++        mod = 0;
+         opcode = *pc++;
++    dispatch:
+         switch(opcode) {
++        case REOP_modifier:
++            /* the flags the next op runs under */
++            mod = *pc++;
++            opcode = *pc++;
++            goto dispatch;
+         case REOP_match:
+             {
+                 REExecState *rs;
+@@ -3043,7 +3292,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+             if (cptr >= cbuf_end)
+                 goto no_match;
+             GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+-            if (s->ignore_case) {
++            if (RE_IC) {
+                 c = lre_canonicalize(c, s->is_unicode);
+             }
+             if (val != c)
+@@ -3089,7 +3338,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+         case REOP_line_start:
+             if (cptr == s->cbuf)
+                 break;
+-            if (!s->multi_line)
++            if (!RE_ML)
+                 goto no_match;
+             PEEK_PREV_CHAR(c, cptr, s->cbuf, cbuf_type);
+             if (!is_line_terminator(c))
+@@ -3098,7 +3347,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+         case REOP_line_end:
+             if (cptr == cbuf_end)
+                 break;
+-            if (!s->multi_line)
++            if (!RE_ML)
+                 goto no_match;
+             PEEK_CHAR(c, cptr, cbuf_end, cbuf_type);
+             if (!is_line_terminator(c))
+@@ -3171,14 +3420,18 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+                     v1 = false;
+                 } else {
+                     PEEK_PREV_CHAR(c, cptr, s->cbuf, cbuf_type);
+-                    v1 = is_word_char(c);
++                    v1 = is_word_char(c) ||
++                        (RE_IC && s->is_unicode && (c == 0x17f || c == 0x212a));
+                 }
+                 /* current char */
+                 if (cptr >= cbuf_end) {
+                     v2 = false;
+                 } else {
+                     PEEK_CHAR(c, cptr, cbuf_end, cbuf_type);
+-                    v2 = is_word_char(c);
++                    /* with u and i, the characters that fold to a word
++                       character are word characters (WordCharacters) */
++                    v2 = is_word_char(c) ||
++                        (RE_IC && s->is_unicode && (c == 0x17f || c == 0x212a));
+                 }
+                 if (v1 ^ v2 ^ (REOP_not_word_boundary - opcode))
+                     goto no_match;
+@@ -3204,7 +3457,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+                             goto no_match;
+                         GET_CHAR(c1, cptr1, cptr1_end, cbuf_type);
+                         GET_CHAR(c2, cptr, cbuf_end, cbuf_type);
+-                        if (s->ignore_case) {
++                        if (RE_IC) {
+                             c1 = lre_canonicalize(c1, s->is_unicode);
+                             c2 = lre_canonicalize(c2, s->is_unicode);
+                         }
+@@ -3218,7 +3471,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+                             goto no_match;
+                         GET_PREV_CHAR(c1, cptr1, cptr1_start, cbuf_type);
+                         GET_PREV_CHAR(c2, cptr, s->cbuf, cbuf_type);
+-                        if (s->ignore_case) {
++                        if (RE_IC) {
+                             c1 = lre_canonicalize(c1, s->is_unicode);
+                             c2 = lre_canonicalize(c2, s->is_unicode);
+                         }
+@@ -3238,7 +3491,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+                 if (cptr >= cbuf_end)
+                     goto no_match;
+                 GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+-                if (s->ignore_case) {
++                if (RE_IC) {
+                     c = lre_canonicalize(c, s->is_unicode);
+                 }
+                 idx_min = 0;
+@@ -3278,7 +3531,7 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+                 if (cptr >= cbuf_end)
+                     goto no_match;
+                 GET_CHAR(c, cptr, cbuf_end, cbuf_type);
+-                if (s->ignore_case) {
++                if (RE_IC) {
+                     c = lre_canonicalize(c, s->is_unicode);
+                 }
+                 idx_min = 0;
+@@ -3358,6 +3611,8 @@ static intptr_t lre_exec_backtrack(REExecContext *s, uint8_t **capture,
+             abort();
+         }
+     }
++#undef RE_IC
++#undef RE_ML
+ }
+ 
+ /*
+@@ -3918,6 +4173,9 @@ static void re_need_compute(RENeedEntry *e, const uint8_t *code, int len,
+         int op = code[pos], size;
+         if (op <= REOP_invalid || op >= REOP_COUNT || g->n >= RE_NEED_NODES)
+             goto out;
++        /* a group's own flags: the runs are not worked out under them */
++        if (op == REOP_modifier)
++            goto out;
+         size = reopcode_info[op].size;
+         if (op == REOP_range)
+             size += get_u16(code + pos + 1) * 4;
+diff --git a/quickjs.c b/quickjs.c
+index e3d860f..ca46bc1 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -592,6 +592,15 @@ struct JSContext {
+     JSValue function_ctor;
+     JSValue array_ctor;
+     JSValue regexp_ctor;
++    /* the legacy static properties of RegExp (VitaSurf): RegExp.input,
++       a string or undefined once invalidated; the string the last
++       match was in; 0 before any match, 1 with one, 2 invalidated; the
++       start and end of the match, of $1 to $9 and of the last paren,
++       -1 for one that took no part */
++    JSValue legacy_input;
++    JSValue legacy_str;
++    int legacy_state;
++    int legacy_idx[22];
+     JSValue promise_ctor;
+     JSValue native_error_proto[JS_NATIVE_ERROR_COUNT];
+     JSValue error_ctor;
+@@ -1045,6 +1054,10 @@ typedef struct JSForInIterator {
+ typedef struct JSRegExp {
+     JSString *pattern;
+     JSString *bytecode; /* also contains the flags */
++    /* VitaSurf: the realm it was made in, never followed, | 1 when its
++       legacy features are enabled (made by that realm's RegExp itself,
++       not a subclass) */
++    uintptr_t realm;
+ } JSRegExp;
+ 
+ typedef struct JSProxyData {
+@@ -2844,6 +2857,8 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
+     ctx->iterator_ctor = JS_NULL;
+     ctx->iterator_ctor_getset = JS_NULL;
+     ctx->regexp_ctor = JS_NULL;
++    ctx->legacy_input = JS_UNDEFINED;
++    ctx->legacy_str = JS_UNDEFINED;
+     ctx->promise_ctor = JS_NULL;
+     ctx->error_ctor = JS_NULL;
+     ctx->error_back_trace = JS_UNDEFINED;
+@@ -3070,6 +3085,8 @@ void JS_FreeContext(JSContext *ctx)
+     JS_FreeValue(ctx, ctx->promise_ctor);
+     JS_FreeValue(ctx, ctx->array_ctor);
+     JS_FreeValue(ctx, ctx->regexp_ctor);
++    JS_FreeValue(ctx, ctx->legacy_input);
++    JS_FreeValue(ctx, ctx->legacy_str);
+     JS_FreeValue(ctx, ctx->function_ctor);
+     JS_FreeValue(ctx, ctx->function_proto);
+ 
+@@ -47924,6 +47941,30 @@ static JSValue js_function_bind(JSContext *ctx, JSValueConst this_val,
+     return JS_EXCEPTION;
+ }
+ 
++/* whether a built-in's name, after "get " or "set ", is an
++   IdentifierName or a computed key in brackets */
++static bool js_native_name_ok(JSString *s)
++{
++    uint32_t i = 0, len = s->len, c;
++
++    if (len >= 4 && (string_get(s, 0) == 'g' || string_get(s, 0) == 's') &&
++        string_get(s, 1) == 'e' && string_get(s, 2) == 't' &&
++        string_get(s, 3) == ' ')
++        i = 4;
++    if (i == len || string_get(s, i) == '[')
++        return true;
++    if ((uint32_t)string_get(s, i) - '0' < 10)
++        return false;
++    for (; i < len; i++) {
++        c = string_get(s, i);
++        if (c >= 128 || c == '$' || c == '_' || (c | 0x20) - 'a' < 26 ||
++            c - '0' < 10)
++            continue;
++        return false;
++    }
++    return true;
++}
++
+ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
+                                     int argc, JSValueConst *argv)
+ {
+@@ -47963,6 +48004,12 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
+         name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
+         if (JS_IsUndefined(name))
+             name = js_empty_string(ctx->rt);
++        /* a name that is no PropertyName (RegExp's legacy `$&` getter)
++           is left out, as NativeFunction allows (VitaSurf) */
++        if (JS_IsString(name) && !js_native_name_ok(JS_VALUE_GET_STRING(name))) {
++            JS_FreeValue(ctx, name);
++            name = js_empty_string(ctx->rt);
++        }
+         return JS_ConcatString3(ctx, pref, name, suff);
+     }
+ }
+@@ -54422,6 +54469,13 @@ static JSValue js_regexp_constructor_internal(JSContext *ctx, JSValueConst ctor,
+     re = &p->u.regexp;
+     re->pattern = JS_VALUE_GET_STRING(pattern);
+     re->bytecode = JS_VALUE_GET_STRING(bc);
++    /* its legacy features are on when the realm's own RegExp made it
++       (RegExpAlloc's [[LegacyFeaturesEnabled]]) */
++    re->realm = (uintptr_t)ctx |
++        (JS_IsUndefined(ctor) ||
++         (JS_VALUE_GET_TAG(ctor) == JS_TAG_OBJECT &&
++          JS_VALUE_GET_TAG(ctx->regexp_ctor) == JS_TAG_OBJECT &&
++          JS_VALUE_GET_OBJ(ctor) == JS_VALUE_GET_OBJ(ctx->regexp_ctor)));
+     return obj;
+ fail:
+     JS_FreeValue(ctx, bc);
+@@ -54546,6 +54600,12 @@ static JSValue js_regexp_compile(JSContext *ctx, JSValueConst this_val,
+     re = js_get_regexp(ctx, this_val, true);
+     if (!re)
+         return JS_EXCEPTION;
++    /* only a regexp of this realm's own RegExp (the legacy features
++       proposal) */
++    if ((re->realm & ~(uintptr_t)1) != (uintptr_t)ctx)
++        return JS_ThrowTypeError(ctx, "RegExp.prototype.compile of another realm's regexp");
++    if (!(re->realm & 1))
++        return JS_ThrowTypeError(ctx, "RegExp.prototype.compile of a subclass's regexp");
+     pattern1 = argv[0];
+     flags1 = argv[1];
+     re1 = js_get_regexp(ctx, pattern1, false);
+@@ -54676,6 +54736,148 @@ static JSValue js_regexp_get_flag(JSContext *ctx, JSValueConst this_val, int mas
+    js_regexp_exec directly. Anything a page has changed takes the spec's
+    path as before. */
+ static JSValue js_regexp_get_flags(JSContext *ctx, JSValueConst this_val);
++/*
++ * VitaSurf: RegExp's legacy static properties (RegExp.$1 to $9, input,
++ * lastMatch, lastParen, leftContext, rightContext and their $ names),
++ * as the legacy RegExp features proposal has them. A successful match
++ * by a regexp of this realm notes where it matched, if that realm's
++ * own RegExp made it, and invalidates them otherwise; a regexp of
++ * another realm changes nothing here.
++ */
++static void js_regexp_legacy_note(JSContext *ctx, const JSRegExp *re,
++                                  JSString *str, uint8_t **capture,
++                                  int capture_count, const uint8_t *str_buf,
++                                  int shift)
++{
++    int i, n;
++
++    if ((re->realm & ~(uintptr_t)1) != (uintptr_t)ctx)
++        return;
++    if (!(re->realm & 1)) {
++        ctx->legacy_state = 2;
++        JS_FreeValue(ctx, ctx->legacy_input);
++        ctx->legacy_input = JS_UNDEFINED;
++        return;
++    }
++    if (JS_VALUE_GET_TAG(ctx->legacy_str) != JS_TAG_STRING ||
++        JS_VALUE_GET_STRING(ctx->legacy_str) != str) {
++        JS_FreeValue(ctx, ctx->legacy_str);
++        ctx->legacy_str = js_dup(JS_MKPTR(JS_TAG_STRING, str));
++    }
++    if (JS_VALUE_GET_TAG(ctx->legacy_input) != JS_TAG_STRING ||
++        JS_VALUE_GET_STRING(ctx->legacy_input) != str) {
++        JS_FreeValue(ctx, ctx->legacy_input);
++        ctx->legacy_input = js_dup(JS_MKPTR(JS_TAG_STRING, str));
++    }
++    ctx->legacy_state = 1;
++    for (i = 0; i < 10; i++) {
++        if (i < capture_count && capture[2 * i] && capture[2 * i + 1]) {
++            ctx->legacy_idx[2 * i] = (capture[2 * i] - str_buf) >> shift;
++            ctx->legacy_idx[2 * i + 1] = (capture[2 * i + 1] - str_buf) >> shift;
++        } else {
++            ctx->legacy_idx[2 * i] = ctx->legacy_idx[2 * i + 1] = -1;
++        }
++    }
++    /* the last paren: the group with the highest index, or none */
++    n = capture_count - 1;
++    if (n > 0 && capture[2 * n] && capture[2 * n + 1]) {
++        ctx->legacy_idx[20] = (capture[2 * n] - str_buf) >> shift;
++        ctx->legacy_idx[21] = (capture[2 * n + 1] - str_buf) >> shift;
++    } else {
++        ctx->legacy_idx[20] = ctx->legacy_idx[21] = -1;
++    }
++}
++
++enum {
++    LEGACY_INPUT, LEGACY_LAST_MATCH, LEGACY_LAST_PAREN,
++    LEGACY_LEFT_CONTEXT, LEGACY_RIGHT_CONTEXT, LEGACY_PAREN1,
++};
++
++static bool js_regexp_legacy_this(JSContext *ctx, JSValueConst this_val)
++{
++    if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT &&
++        JS_VALUE_GET_TAG(ctx->regexp_ctor) == JS_TAG_OBJECT &&
++        JS_VALUE_GET_OBJ(this_val) == JS_VALUE_GET_OBJ(ctx->regexp_ctor))
++        return true;
++    JS_ThrowTypeError(ctx, "RegExp legacy static property of another receiver");
++    return false;
++}
++
++static JSValue js_regexp_legacy_get(JSContext *ctx, JSValueConst this_val,
++                                    int magic)
++{
++    JSString *str;
++    int start, end, len;
++
++    if (!js_regexp_legacy_this(ctx, this_val))
++        return JS_EXCEPTION;
++    if (magic == LEGACY_INPUT) {
++        if (JS_IsUndefined(ctx->legacy_input))
++            goto invalid;
++        return js_dup(ctx->legacy_input);
++    }
++    if (ctx->legacy_state == 2) {
++    invalid:
++        return JS_ThrowTypeError(ctx, "RegExp legacy static properties were invalidated by a subclass's match");
++    }
++    if (ctx->legacy_state == 0)
++        return js_empty_string(ctx->rt);
++    str = JS_VALUE_GET_STRING(ctx->legacy_str);
++    len = str->len;
++    switch (magic) {
++    case LEGACY_LAST_MATCH:
++        start = ctx->legacy_idx[0];
++        end = ctx->legacy_idx[1];
++        break;
++    case LEGACY_LAST_PAREN:
++        start = ctx->legacy_idx[20];
++        end = ctx->legacy_idx[21];
++        break;
++    case LEGACY_LEFT_CONTEXT:
++        start = 0;
++        end = ctx->legacy_idx[0];
++        break;
++    case LEGACY_RIGHT_CONTEXT:
++        start = ctx->legacy_idx[1];
++        end = len;
++        break;
++    default:
++        start = ctx->legacy_idx[2 * (magic - LEGACY_PAREN1 + 1)];
++        end = ctx->legacy_idx[2 * (magic - LEGACY_PAREN1 + 1) + 1];
++        break;
++    }
++    if (start < 0 || end < start || end > len)
++        return js_empty_string(ctx->rt);
++    return js_sub_string(ctx, str, start, end);
++}
++
++static JSValue js_regexp_legacy_set_input(JSContext *ctx,
++                                          JSValueConst this_val,
++                                          JSValueConst val, int magic)
++{
++    JSValue s;
++
++    if (!js_regexp_legacy_this(ctx, this_val))
++        return JS_EXCEPTION;
++    s = JS_ToString(ctx, val);
++    if (JS_IsException(s))
++        return s;
++    JS_FreeValue(ctx, ctx->legacy_input);
++    ctx->legacy_input = s;
++    return JS_UNDEFINED;
++}
++
++/* whether groups has name with a value already: a group of that name
++   took part in the match (VitaSurf) */
++static bool js_regexp_group_taken(JSContext *ctx, JSValueConst groups,
++                                  const char *name)
++{
++    JSValue v = JS_GetPropertyStr(ctx, groups, name);
++    bool taken = !JS_IsUndefined(v) && !JS_IsException(v);
++    JS_FreeValue(ctx, v);
++    return taken;
++}
++
+ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
+                               int argc, JSValueConst *argv);
+ 
+@@ -55065,6 +55267,8 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
+                                js_int32((capture[1] - str_buf) >> shift)) < 0)
+                 goto fail;
+         }
++        js_regexp_legacy_note(ctx, re, str, capture, capture_count,
++                              str_buf, shift);
+         group_name_ptr = lre_get_groupnames(re_bytecode);
+         if (group_name_ptr) {
+             groups = JS_NewObjectProto(ctx, JS_NULL);
+@@ -55127,7 +55331,9 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
+                         goto fail;
+                     }
+                 }
+-                if (name && !JS_IsUndefined(indices_groups)) {
++                if (name && !JS_IsUndefined(indices_groups) &&
++                    !(start == -1 &&
++                      js_regexp_group_taken(ctx, indices_groups, name))) {
+                     val = js_dup(val);
+                     if (JS_DefinePropertyValueStr(ctx, indices_groups,
+                                                   name, val, prop_flags) < 0) {
+@@ -55148,7 +55354,10 @@ static JSValue js_regexp_exec(JSContext *ctx, JSValueConst this_val,
+                     goto fail;
+             }
+ 
+-            if (name) {
++            /* a name another group took part under keeps its value
++               (duplicate named groups) */
++            if (name && !(start == -1 &&
++                          js_regexp_group_taken(ctx, groups, name))) {
+                 if (JS_DefinePropertyValueStr(ctx, groups, name,
+                                               js_dup(val),
+                                               prop_flags) < 0) {
+@@ -55259,6 +55468,8 @@ static JSValue JS_RegExpDelete(JSContext *ctx, JSValueConst this_val, JSValue ar
+             }
+             break;
+         }
++        js_regexp_legacy_note(ctx, re, str, capture, capture_count,
++                              str_buf, shift);
+         start = (capture[0] - str_buf) >> shift;
+         end = (capture[1] - str_buf) >> shift;
+         last_index = end;
+@@ -55355,6 +55566,8 @@ static JSValue JS_RegExpReplaceLiteral(JSContext *ctx, JSValueConst rx,
+             }
+             break;
+         }
++        js_regexp_legacy_note(ctx, re, str, capture, capture_count,
++                              str_buf, shift);
+         start = (capture[0] - str_buf) >> shift;
+         end = (capture[1] - str_buf) >> shift;
+         matched = true;
+@@ -56033,6 +56246,9 @@ static JSValue js_regexp_split_fast(JSContext *ctx, JSValueConst rx,
+     uint32_t size = str->len, p = 0, q = 0, start, e;
+     int64_t lengthA = 0;
+     JSValue A, sub;
++    /* the splitter the specification makes is this realm's RegExp's
++       own, so its matches note the legacy static properties */
++    JSRegExp splitter = { .realm = (uintptr_t)ctx | 1 };
+ 
+     A = JS_NewArray(ctx);
+     if (JS_IsException(A))
+@@ -56050,8 +56266,11 @@ static JSValue js_regexp_split_fast(JSContext *ctx, JSValueConst rx,
+         ret = lre_exec(capture, re_bytecode, str_buf, 0, 0, shift, ctx);
+         if (ret < 0)
+             goto exec_fail;
+-        if (ret == 1)
++        if (ret == 1) {
++            js_regexp_legacy_note(ctx, &splitter, str, capture,
++                                  capture_count, str_buf, shift);
+             goto done;
++        }
+         goto add_tail;
+     }
+     while (q < size) {
+@@ -56063,6 +56282,8 @@ static JSValue js_regexp_split_fast(JSContext *ctx, JSValueConst rx,
+         start = (capture[0] - str_buf) >> shift;
+         if (start >= size)
+             break;
++        js_regexp_legacy_note(ctx, &splitter, str, capture, capture_count,
++                              str_buf, shift);
+         e = (capture[1] - str_buf) >> shift;
+         if (e > size)
+             e = size;
+@@ -56278,6 +56499,25 @@ done:
+ static const JSCFunctionListEntry js_regexp_funcs[] = {
+     JS_CFUNC_DEF("escape", 1, js_regexp_escape ),
+     JS_CGETSET_DEF("[Symbol.species]", js_get_this, NULL ),
++    JS_CGETSET_MAGIC_DEF("input", js_regexp_legacy_get, js_regexp_legacy_set_input, LEGACY_INPUT ),
++    JS_CGETSET_MAGIC_DEF("$_", js_regexp_legacy_get, js_regexp_legacy_set_input, LEGACY_INPUT ),
++    JS_CGETSET_MAGIC_DEF("lastMatch", js_regexp_legacy_get, NULL, LEGACY_LAST_MATCH ),
++    JS_CGETSET_MAGIC_DEF("$&", js_regexp_legacy_get, NULL, LEGACY_LAST_MATCH ),
++    JS_CGETSET_MAGIC_DEF("lastParen", js_regexp_legacy_get, NULL, LEGACY_LAST_PAREN ),
++    JS_CGETSET_MAGIC_DEF("$+", js_regexp_legacy_get, NULL, LEGACY_LAST_PAREN ),
++    JS_CGETSET_MAGIC_DEF("leftContext", js_regexp_legacy_get, NULL, LEGACY_LEFT_CONTEXT ),
++    JS_CGETSET_MAGIC_DEF("$`", js_regexp_legacy_get, NULL, LEGACY_LEFT_CONTEXT ),
++    JS_CGETSET_MAGIC_DEF("rightContext", js_regexp_legacy_get, NULL, LEGACY_RIGHT_CONTEXT ),
++    JS_CGETSET_MAGIC_DEF("$'", js_regexp_legacy_get, NULL, LEGACY_RIGHT_CONTEXT ),
++    JS_CGETSET_MAGIC_DEF("$1", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 0 ),
++    JS_CGETSET_MAGIC_DEF("$2", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 1 ),
++    JS_CGETSET_MAGIC_DEF("$3", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 2 ),
++    JS_CGETSET_MAGIC_DEF("$4", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 3 ),
++    JS_CGETSET_MAGIC_DEF("$5", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 4 ),
++    JS_CGETSET_MAGIC_DEF("$6", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 5 ),
++    JS_CGETSET_MAGIC_DEF("$7", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 6 ),
++    JS_CGETSET_MAGIC_DEF("$8", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 7 ),
++    JS_CGETSET_MAGIC_DEF("$9", js_regexp_legacy_get, NULL, LEGACY_PAREN1 + 8 ),
+ };
+ 
+ static const JSCFunctionListEntry js_regexp_proto_funcs[] = {
+@@ -56328,6 +56568,7 @@ int JS_AddIntrinsicRegExp(JSContext *ctx)
+     if (JS_IsException(obj))
+         return -1;
+     ctx->regexp_ctor = js_dup(obj);
++    ctx->legacy_input = js_empty_string(ctx->rt);
+     if (JS_SetPropertyFunctionList(ctx, obj, js_regexp_funcs,
+                                    countof(js_regexp_funcs))) {
+         return -1;

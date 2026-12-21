@@ -1,0 +1,346 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index aff8909..068d141 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -222,7 +222,6 @@ static css_error node_animation_start(void *pw, void *node,
+ 	unsigned i;
+ 	bool match;
+ 
+-	(void) pw;
+ 	for (i = 0; i < NSCSS_ANIM_STARTS; i++) {
+ 		e = &nscss_anim_starts[i];
+ 		if (e->node == node && e->name != NULL &&
+@@ -242,6 +241,10 @@ static css_error node_animation_start(void *pw, void *node,
+ 	e->name = lwc_string_ref(name);
+ 	e->start = nscss_anim_now();
+ 	*start_ms = e->start;
++	/* the page hears it start, and end (VitaSurf) */
++	if (pw != NULL && ((nscss_select_ctx *) pw)->html != NULL)
++		html_animation_started(((nscss_select_ctx *) pw)->html,
++				(dom_node *) node, name);
+ 	return CSS_OK;
+ }
+ 
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 963577e..b1b8d6e 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -26,6 +26,7 @@
+  */
+ 
+ #include <stdio.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <dom/dom.h>
+ 
+@@ -61,6 +62,7 @@
+ #include "html/webfont.h"
+ #include "html/box_normalise.h"
+ #include "html/form_internal.h"
++#include "javascript/js.h"
+ #include "desktop/browser_private.h"
+ 
+ /**
+@@ -5391,6 +5393,126 @@ static void restyle_replace_dim(struct box *box, dom_node *n)
+ 		box->flags &= ~REPLACE_DIM;
+ }
+ 
++/* The idx'th item of a list kept as text, its items cycled as CSS
++ * Transitions repeats a shorter list; false for no list. */
++static bool transition_item(lwc_string *list, char sep, unsigned idx,
++		char *out, size_t size)
++{
++	const char *s, *e, *end;
++	unsigned count = 1, k;
++	size_t len;
++
++	if (list == NULL)
++		return false;
++	s = lwc_string_data(list);
++	end = s + lwc_string_length(list);
++	for (e = s; e < end; e++)
++		if (*e == sep)
++			count++;
++	idx %= count;
++	for (k = 0; k < idx; k++)
++		s = (const char *) memchr(s, sep, end - s) + 1;
++	e = memchr(s, sep, end - s);
++	if (e == NULL)
++		e = end;
++	len = (size_t) (e - s);
++	if (len >= size)
++		len = size - 1;
++	memcpy(out, s, len);
++	out[len] = '\0';
++	return true;
++}
++
++/* Whether a name in transition-property covers a property: itself, all,
++ * or a shorthand of it (margin for margin-top, border for
++ * border-top-color, inset for top). */
++static bool transition_covers(const char *name, const char *prop)
++{
++	size_t n = strlen(name);
++
++	if (strcmp(name, "all") == 0 || strcmp(name, prop) == 0)
++		return true;
++	if (strcmp(name, "inset") == 0)
++		return strcmp(prop, "top") == 0 || strcmp(prop, "right") == 0 ||
++			strcmp(prop, "bottom") == 0 || strcmp(prop, "left") == 0;
++	return strncmp(name, prop, n) == 0 && prop[n] == '-';
++}
++
++/*
++ * The CSS transitions a restyle starts on an element (VitaSurf): each
++ * property its transition-property covers whose value changed, with a
++ * duration and delay that add up to more than nothing, as CSS
++ * Transitions has it, the last name in the list that covers it deciding.
++ * The page hears transitionrun, transitionstart and transitionend on time
++ * (js_css_motion); the new value is drawn at once, as no frames between
++ * are drawn. A transition-property, -duration or -delay was accepted and
++ * ignored, and a page waiting for transitionend waited for good.
++ */
++static void restyle_transitions(html_content *c, dom_node *n,
++		const css_computed_style *old, const css_computed_style *fresh)
++{
++	lwc_string *props = NULL, *durs = NULL, *dels = NULL;
++	const char *changed[96];
++	char name[48], num[16];
++	size_t nc, k;
++	unsigned count, i;
++
++	if (c == NULL || c->jsthread == NULL || old == NULL || fresh == NULL)
++		return;
++	if (ns_computed_display(old, false) == CSS_DISPLAY_NONE)
++		return;
++	if (ns_computed_display(fresh, false) == CSS_DISPLAY_NONE) {
++		/* no longer displayed: what runs on it and in it is
++		 * cancelled, as CSS Transitions has it */
++		js_css_motion(c->jsthread, n, "", -1, 0, 0);
++		return;
++	}
++	if (css_computed_transition_property(fresh, &props) !=
++			CSS_TRANSITION_PROPERTY_SET)
++		return;
++	if (css_computed_transition_duration(fresh, &durs) !=
++			CSS_TRANSITION_DURATION_SET)
++		durs = NULL;
++	if (css_computed_transition_delay(fresh, &dels) !=
++			CSS_TRANSITION_DELAY_SET)
++		dels = NULL;
++	if (durs == NULL && dels == NULL)
++		return;
++	nc = css_computed_style_transition_changes(old, fresh, changed,
++			sizeof(changed) / sizeof(changed[0]));
++	if (nc > sizeof(changed) / sizeof(changed[0]))
++		nc = sizeof(changed) / sizeof(changed[0]);
++	/* no text is the initial value, all */
++	count = 1;
++	for (i = 0; props != NULL && i < lwc_string_length(props); i++)
++		if (lwc_string_data(props)[i] == ',')
++			count++;
++	for (k = 0; k < nc; k++) {
++		int idx = -1, dur = 0, delay = 0;
++
++		for (i = 0; i < count; i++) {
++			if (props == NULL)
++				idx = 0;
++			else if (transition_item(props, ',', i, name,
++					sizeof(name)) &&
++					transition_covers(name, changed[k]))
++				idx = (int) i;
++		}
++		if (idx < 0)
++			continue;
++		if (transition_item(durs, ',', (unsigned) idx, num,
++				sizeof(num)))
++			dur = atoi(num);
++		if (transition_item(dels, ',', (unsigned) idx, num,
++				sizeof(num)))
++			delay = atoi(num);
++		if ((dur > 0 ? dur : 0) + delay <= 0)
++			continue;
++		js_css_motion(c->jsthread, n, changed[k], dur > 0 ? dur : 0,
++				delay, 0);
++	}
++}
++
+ /*
+  * Whether new styles build the same boxes as the old (VitaSurf), so that
+  * laying the tree out again is all a change of size needs. Box
+@@ -5879,6 +6001,9 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		return BOX_RESTYLE_SAME;
+ 	}
+ 	*changed = true;
++	/* the transitions the change starts (VitaSurf) */
++	restyle_transitions(c, n, old->styles[CSS_PSEUDO_ELEMENT_NONE],
++			fresh->styles[CSS_PSEUDO_ELEMENT_NONE]);
+ 	/* display: contents puts what it owns in its ancestors' boxes,
+ 	 * where it cannot be told apart, so the block around it is built
+ 	 * again (VitaSurf): a late sheet styling one had cnn.com's page
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c950d9a..39cf45e 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5392,10 +5392,94 @@ bool html_animation_hold(html_content *c, css_select_results *old)
+ }
+ 
+ /* exported interface documented in html/private.h */
++/*
++ * An animation started on an element (VitaSurf): once its selection is
++ * done, its duration, delay and count are read from the element's box and
++ * the page hears animationstart, animationiteration and animationend on
++ * time (js_css_motion). A page waiting for animationend had waited for
++ * good.
++ */
++static void html_animation_started_cb(void *p);
++
++void html_animation_started(html_content *c, dom_node *node, lwc_string *name)
++{
++	struct html_anim_started *a;
++
++	if (c == NULL || node == NULL || name == NULL || c->jsthread == NULL ||
++			c->n_anim_started >= sizeof(c->anim_started) /
++				sizeof(c->anim_started[0]))
++		return;
++	a = &c->anim_started[c->n_anim_started++];
++	a->node = dom_node_ref(node);
++	a->name = lwc_string_ref(name);
++	if (!c->anim_started_scheduled) {
++		c->anim_started_scheduled = true;
++		guit->misc->schedule(0, html_animation_started_cb, c);
++	}
++}
++
++static void html_animation_started_cb(void *p)
++{
++	html_content *c = p;
++	unsigned i, n = c->n_anim_started;
++
++	c->anim_started_scheduled = false;
++	c->n_anim_started = 0;
++	for (i = 0; i < n; i++) {
++		struct html_anim_started *a = &c->anim_started[i];
++		struct box *b = box_for_node(a->node);
++		const css_computed_style *st = b != NULL ? b->style : NULL;
++		css_fixed dur = 0, delay = 0, count = INTTOFIX(1);
++		lwc_string *now = NULL;
++		bool match = false;
++		int iters = 1;
++
++		if (st != NULL && c->jsthread != NULL &&
++				css_computed_animation_name(st, &now) ==
++					CSS_ANIMATION_NAME_SET && now != NULL &&
++				lwc_string_isequal(now, a->name, &match) ==
++					lwc_error_ok && match) {
++			if (css_computed_animation_duration(st, &dur) !=
++					CSS_ANIMATION_DURATION_SET)
++				dur = 0;
++			if (css_computed_animation_delay(st, &delay) !=
++					CSS_ANIMATION_DELAY_SET)
++				delay = 0;
++			switch (css_computed_animation_iteration_count(st,
++					&count)) {
++			case CSS_ANIMATION_ITERATION_COUNT_INFINITE:
++				iters = -1;
++				break;
++			case CSS_ANIMATION_ITERATION_COUNT_SET:
++				iters = FIXTOINT(count) < 1 ? 1 :
++					FIXTOINT(count);
++				break;
++			default:
++				break;
++			}
++			js_css_motion(c->jsthread, a->node,
++					lwc_string_data(a->name),
++					FIXTOINT(dur) < 0 ? 0 : FIXTOINT(dur),
++					FIXTOINT(delay), iters);
++		}
++		dom_node_unref(a->node);
++		lwc_string_unref(a->name);
++	}
++}
++
+ void html_animation_drop(html_content *c)
+ {
+ 	unsigned i;
+ 
++	if (c->anim_started_scheduled) {
++		guit->misc->schedule(-1, html_animation_started_cb, c);
++		c->anim_started_scheduled = false;
++	}
++	for (i = 0; i < c->n_anim_started; i++) {
++		dom_node_unref(c->anim_started[i].node);
++		lwc_string_unref(c->anim_started[i].name);
++	}
++	c->n_anim_started = 0;
+ 	if (c->anim_scheduled) {
+ 		guit->misc->schedule(-1, html_animation_tick, c);
+ 		c->anim_scheduled = false;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index ab43f3b..5f3e0da 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -443,6 +443,13 @@ typedef struct html_content {
+ 	struct dom_node **anim;
+ 	unsigned n_anim;
+ 	bool anim_scheduled;
++	/* animations started and not yet told to the page (VitaSurf) */
++	struct html_anim_started {
++		struct dom_node *node;
++		lwc_string *name;
++	} anim_started[16];
++	unsigned n_anim_started;
++	bool anim_started_scheduled;
+ 	/** a frame's restyles are under way: the results they replace are
+ 	 * held in anim_held, and freed two frames on, not kept with the
+ 	 * tree, which would hold every frame's until the page is left */
+@@ -919,6 +926,11 @@ bool html_focus_control(struct html_content *html, struct dom_node *node);
+  */
+ void html_animation_note(struct html_content *c, struct dom_node *node);
+ 
++/** An animation started on an element: the page hears its events
++ * (VitaSurf). */
++void html_animation_started(struct html_content *c, struct dom_node *node,
++		lwc_string *name);
++
+ /**
+  * Select again now what is inside each container that came out another
+  * size at the last layout, where that waits for the scheduler (VitaSurf):
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 638e451..36e4ad4 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -155,6 +155,16 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
+  */
+ void js_box_scrolled(jsthread *thread, struct dom_node *node);
+ 
++/**
++ * A CSS transition (iterations 0, name the property) or animation
++ * (iterations its count, -1 for one without end, name the animation)
++ * started on an element (VitaSurf): the page hears its events on time.
++ * Durations and delays are in milliseconds. A duration under 0 says the
++ * element stopped being displayed: what runs on it and in it is cancelled.
++ */
++void js_css_motion(jsthread *thread, struct dom_node *node,
++		const char *name, int duration, int delay, int iterations);
++
+ /**
+  * Run the activation behaviour of a click the browser sent and the page
+  * did not cancel, where the browser has none of its own: a label passes
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 7cd9fc8..9ca6be0 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -71,6 +71,11 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
+ 	return true;
+ }
+ 
++void js_css_motion(jsthread *thread, struct dom_node *node,
++		const char *name, int duration, int delay, int iterations)
++{
++}
++
+ void js_box_scrolled(jsthread *thread, struct dom_node *node)
+ {
+ }

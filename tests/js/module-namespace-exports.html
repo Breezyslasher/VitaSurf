@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- A module's namespace exported (export * as ns from, or import * as ns
+     and export { ns }) resolves to that namespace, and an imported binding
+     exported (import { x } and export { x }) to the binding it imports, so
+     the same one reached through two export * is no ambiguity, where
+     QuickJS refused the importing module as ambiguous; two namespaces of
+     different modules under one name still are (js_resolve_export1 in
+     quickjs.c, patch 0745; ECMA-262's ResolveExport). Every answer is
+     Chrome's and test262's (Node 22 refuses the first two). Each line must
+     say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+function t(n, g, w) { console.log('module-namespace-exports: ' + (g === w ? 'PASS ' : 'FAIL ') + n + (g === w ? '' : ': ' + g + ' want ' + w)); }
+function name(e) { return e && e.constructor ? e.constructor.name : String(e); }
+Promise.all([
+  import('./module-exports/ns-star.mjs').then(function (m) { return typeof m.foo + ',' + m.foo.x; }, name),
+  import('./module-exports/re-star.mjs').then(function (m) { return String(m.x); }, name),
+  import('./module-exports/ns-clash.mjs').then(function (m) { return 'foo' in m ? 'has foo' : 'no foo'; }, name)
+]).then(function (r) {
+  t('one namespace through three exports', r[0], 'object,1');
+  t('one binding exported two ways', r[1], '1');
+  t('two namespaces under one name', r[2], 'no foo');
+  console.log('module-namespace-exports: done');
+});
+</script></body></html>

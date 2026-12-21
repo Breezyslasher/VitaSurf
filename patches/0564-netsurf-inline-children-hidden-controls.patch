@@ -1,0 +1,374 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 60faad0..e8c5c5b 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3396,6 +3396,9 @@ static bool show_place(html_content *c, dom_node *n, struct box *pb,
+ 	return true;
+ }
+ 
++static bool box_show_in_inline(html_content *c, dom_node *n,
++		const css_select_results *fresh, struct box *pinl);
++
+ /** Build the boxes of an element that has just been shown, in place.
+  * False, with nothing changed, if it cannot be done safely. */
+ static bool box_show_element(html_content *c, dom_node *n,
+@@ -3429,6 +3432,9 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	b = box_for_node(parent);
+ 	dom_node_unref(parent);
+ 	show_why = "its parent has no box of its own";
++	/* or an inline's, in the middle of its line (VitaSurf) */
++	if (b != NULL && b != pb && b->type == BOX_INLINE)
++		return box_show_in_inline(c, n, fresh, b);
+ 	if (b != pb)
+ 		return false;
+ 
+@@ -3646,6 +3652,268 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	return box_for_node(n) != NULL;
+ }
+ 
++/** Whether a text node is all white space that collapses (VitaSurf). */
++static bool show_text_collapses(dom_node *t, const css_computed_style *ps)
++{
++	dom_string *data = NULL;
++	const char *p;
++	bool blank = true;
++
++	if (ps == NULL || (css_computed_white_space(ps) !=
++			CSS_WHITE_SPACE_NORMAL &&
++			css_computed_white_space(ps) != CSS_WHITE_SPACE_NOWRAP))
++		return false;
++	if (dom_characterdata_get_data(t, &data) != DOM_NO_ERR ||
++			data == NULL)
++		return false;
++	for (p = dom_string_data(data); *p != '\0'; p++) {
++		if (*p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' &&
++				*p != '\f') {
++			blank = false;
++			break;
++		}
++	}
++	dom_string_unref(data);
++	return blank;
++}
++
++/*
++ * Build an inline-level element put into an inline, in the middle of the
++ * line that inline is in (VitaSurf): its boxes are built into a line that
++ * stands in for the containing block's last while they are made, as box
++ * construction puts inline content into the last line, and then go into
++ * the inline's line after the boxes of the element's previous sibling,
++ * or after the inline's own box when it is the first child, and the
++ * line is normalised again. Wikipedia puts a label into each reference's
++ * link as it starts, and the page, whose references count, was built
++ * again for them, 2.1 s on the Vita in build 841's log. False, with
++ * nothing changed, where its place cannot be found: text before it, a
++ * ::before of the inline's, an inline split by a block, a float, or a
++ * block inside what was built.
++ */
++static bool box_show_in_inline(html_content *c, dom_node *n,
++		const css_select_results *fresh, struct box *pinl)
++{
++	const css_computed_style *style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
++	struct box *line = pinl->parent, *cb, *anchor = NULL, *old_last;
++	struct box holder, *first, *last, *b;
++	struct box_construct_ctx ctx;
++	enum css_display_e display;
++	enum css_position_e position;
++	unsigned n_counters = c->n_counters, i;
++	int32_t *values = NULL;
++	int quote_depth = c->quote_depth;
++	bool convert_children = true, built = true;
++	dom_node *parent = NULL, *dparent = NULL, *sib = NULL, *prev;
++
++	show_why = "its parent is an inline that is not in a line";
++	if (line == NULL || line->type != BOX_INLINE_CONTAINER ||
++			pinl->inline_end == NULL ||
++			(pinl->flags & DISPLAY_CONTENTS) != 0 ||
++			(cb = line->parent) == NULL)
++		return false;
++	position = css_computed_position(style);
++	/* as box construction reads it: before an absolutely positioned
++	 * box is made block-level */
++	display = position == CSS_POSITION_ABSOLUTE ?
++			ns_computed_display_static(style) :
++			ns_computed_display(style, false);
++	/* an absolutely positioned inline is built as an inline-block in
++	 * the line, which layout places; Wikipedia's labels are hidden
++	 * that way */
++	show_why = "it is not inline-level in an inline";
++	if (css_computed_float(style) != CSS_FLOAT_NONE ||
++			position == CSS_POSITION_FIXED ||
++			(display != CSS_DISPLAY_INLINE &&
++			 display != CSS_DISPLAY_INLINE_BLOCK &&
++			 display != CSS_DISPLAY_INLINE_FLEX &&
++			 display != CSS_DISPLAY_INLINE_GRID))
++		return false;
++	/* its parent in the document, not a shadow host's slot */
++	show_why = "its parent's children are slotted";
++	if (composed_parent(c, n, &parent) != DOM_NO_ERR || parent == NULL)
++		return false;
++	if (dom_node_get_parent_node(n, &dparent) != DOM_NO_ERR)
++		dparent = NULL;
++	if (dparent != NULL)
++		dom_node_unref(dparent);
++	dom_node_unref(parent);
++	if (dparent != parent)
++		return false;
++
++	/* where its boxes go: after its previous sibling's last */
++	show_why = "it follows text in its parent";
++	if (dom_node_get_previous_sibling(n, &sib) != DOM_NO_ERR)
++		sib = NULL;
++	while (sib != NULL) {
++		dom_node_type t = DOM_COMMENT_NODE;
++		struct box *sb;
++
++		dom_node_get_node_type(sib, &t);
++		if (t == DOM_ELEMENT_NODE && (sb = box_for_node(sib)) != NULL) {
++			dom_node_unref(sib);
++			if ((sb->flags & DISPLAY_CONTENTS) != 0)
++				return false;
++			anchor = sb->type == BOX_INLINE ? sb->inline_end : sb;
++			if (anchor == NULL)
++				return false;
++			break;
++		}
++		if (t == DOM_TEXT_NODE && !show_text_collapses(sib,
++				pinl->style)) {
++			dom_node_unref(sib);
++			return false;
++		}
++		prev = NULL;
++		if (dom_node_get_previous_sibling(sib, &prev) != DOM_NO_ERR)
++			prev = NULL;
++		dom_node_unref(sib);
++		sib = prev;
++	}
++	if (anchor == NULL) {
++		/* the first child: after the inline's own box and its
++		 * ::before, whose boxes have no element and the pseudo
++		 * element's style (box_generated_add_items), where a text
++		 * child's have the inline's and an element child's its
++		 * element; MediaWiki's reference links make their
++		 * brackets so */
++		anchor = pinl;
++		if (pinl->styles != NULL && pseudo_generates(pinl->styles->
++				styles[CSS_PSEUDO_ELEMENT_BEFORE])) {
++			while (anchor->next != NULL &&
++					anchor->next != pinl->inline_end &&
++					anchor->next->node == NULL &&
++					anchor->next->style != pinl->style)
++				anchor = anchor->next;
++		}
++	}
++	show_why = "its place is not in its parent's line";
++	if (anchor->parent != line)
++		return false;
++	if (show_subtree_unsafe(c, n))
++		return false;
++
++	if (n_counters > 0) {
++		values = malloc(n_counters * sizeof(*values) * 2);
++		if (values == NULL)
++			return false;
++		for (i = 0; i < n_counters; i++) {
++			values[i * 2] = c->counters[i].value;
++			values[i * 2 + 1] = c->counters[i].step;
++		}
++	}
++
++	/* a line standing in for the containing block's last */
++	memset(&holder, 0, sizeof(holder));
++	holder.type = BOX_INLINE_CONTAINER;
++	holder.parent = cb;
++	old_last = cb->last;
++	cb->last = &holder;
++
++	memset(&ctx, 0, sizeof(ctx));
++	ctx.content = c;
++	ctx.n = dom_node_ref(n);
++	ctx.root_box = c->layout;
++	ctx.bctx = c->bctx;
++	ctx.sync = true;
++	ctx.list_value = 1;
++	if (box_construct_element(&ctx, &convert_children) == false) {
++		dom_node_unref(ctx.n);
++		built = false;
++	} else {
++		dom_node *next = next_node_within(ctx.n, n, c,
++				convert_children);
++
++		while (next != NULL) {
++			dom_node_type type = DOM_COMMENT_NODE;
++
++			dom_node_get_node_type(next, &type);
++			ctx.n = next;
++			convert_children = true;
++			if (type == DOM_ELEMENT_NODE) {
++				if (!box_construct_element(&ctx,
++						&convert_children)) {
++					built = false;
++					break;
++				}
++			} else if (type == DOM_TEXT_NODE) {
++				if (!box_construct_text(&ctx)) {
++					built = false;
++					break;
++				}
++			}
++			next = next_node_within(ctx.n, n, c,
++					convert_children);
++		}
++		if (next != NULL)
++			dom_node_unref(next);
++	}
++
++	while (c->n_counters > n_counters) {
++		c->n_counters--;
++		lwc_string_unref(c->counters[c->n_counters].name);
++	}
++	for (i = 0; i < c->n_counters; i++) {
++		c->counters[i].value = values[i * 2];
++		c->counters[i].step = values[i * 2 + 1];
++	}
++	free(values);
++	c->quote_depth = quote_depth;
++
++	/* a block made inside it went after the line: all of it is let
++	 * go, and the caller builds the tree */
++	if (cb->last != &holder) {
++		struct box *extra = holder.next;
++
++		cb->last = old_last;
++		html_clear_box_nodes(holder.children);
++		html_clear_box_nodes(extra);
++		show_why = "it holds a block";
++		return false;
++	}
++	cb->last = old_last;
++	first = holder.children;
++	last = holder.last;
++	show_why = "it could not be built";
++	if (!built || first == NULL) {
++		html_clear_box_nodes(first);
++		return false;
++	}
++	for (b = first; b != NULL; b = b->next) {
++		if (b->type == BOX_FLOAT_LEFT || b->type == BOX_FLOAT_RIGHT) {
++			html_clear_box_nodes(first);
++			show_why = "it holds a float";
++			return false;
++		}
++	}
++
++	/* into the line after its place, and the line normalised */
++	for (b = first; b != NULL; b = b->next)
++		b->parent = line;
++	last->next = anchor->next;
++	if (anchor->next != NULL)
++		anchor->next->prev = last;
++	else
++		line->last = last;
++	anchor->next = first;
++	first->prev = anchor;
++	if (!box_normalise_inline_container_vita(line, c->layout, c)) {
++		anchor->next = last->next;
++		if (last->next != NULL)
++			last->next->prev = anchor;
++		else
++			line->last = anchor;
++		last->next = NULL;
++		first->prev = NULL;
++		html_clear_box_nodes(first);
++		show_why = "it could not be built into the line";
++		return false;
++	}
++	for (b = line; b != NULL; b = b->parent)
++		b->max_width = UNKNOWN_MAX_WIDTH;
++	return box_for_node(n) != NULL;
++}
++
+ /** Whether box b is inside the subtree of box root. */
+ static bool box_within(const struct box *b, const struct box *root)
+ {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 5b39015..004b156 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6265,6 +6265,35 @@ static bool html_attr_any(const char *name)
+ 	return false;
+ }
+ 
++/** Give the control already made for an element, if any, the name the
++ * element has now (VitaSurf); none is made for it here. */
++static void html_control_rename(html_content *c, dom_node *node)
++{
++	struct form *f;
++	struct form_control *ctl;
++	dom_string *v = NULL;
++
++	for (f = c->forms; f != NULL; f = f->prev) {
++		for (ctl = f->controls; ctl != NULL; ctl = ctl->next) {
++			char *nv = NULL;
++
++			if (ctl->node != node)
++				continue;
++			if (dom_element_get_attribute(node,
++					corestring_dom_name, &v) == DOM_NO_ERR &&
++					v != NULL) {
++				nv = strdup(dom_string_data(v));
++				dom_string_unref(v);
++				if (nv == NULL)
++					return;
++			}
++			free(ctl->name);
++			ctl->name = nv;
++			return;
++		}
++	}
++}
++
+ /** An iframe's attributes that change nothing drawn (VitaSurf): its
+  * name, and what its page may do, which counts from its next load. */
+ static bool html_iframe_attr_quiet(const char *name)
+@@ -7057,6 +7086,40 @@ content_done:
+ 				 strcasecmp(name, "enterkeyhint") == 0 ||
+ 				 strcasecmp(name, "placeholder") == 0))
+ 			special = false;
++		/* nor a fieldset's disabled with no box, whose controls
++		 * have none either: Wikipedia's search form disables one it
++		 * has not shown (VitaSurf) */
++		if (box == NULL && tag != NULL &&
++				strcasecmp(dom_string_data(tag), "FIELDSET") ==
++				0 && strcasecmp(name, "disabled") == 0)
++			special = false;
++		/* A control with no box draws nothing, and box construction
++		 * reads its name, hints and state from the element when it
++		 * is shown; a control already made for it takes the new
++		 * name, which its radio group is found by. Wikipedia's search
++		 * form names a field it has not shown, and the page was built
++		 * again for it (VitaSurf). */
++		if (box == NULL && tag != NULL &&
++				(strcasecmp(dom_string_data(tag), "INPUT") == 0 ||
++				 strcasecmp(dom_string_data(tag), "SELECT") ==
++				 0 ||
++				 strcasecmp(dom_string_data(tag), "TEXTAREA") ==
++				 0 ||
++				 strcasecmp(dom_string_data(tag), "BUTTON") ==
++				 0) &&
++				(strcasecmp(name, "name") == 0 ||
++				 strcasecmp(name, "autocomplete") == 0 ||
++				 strcasecmp(name, "autocapitalize") == 0 ||
++				 strcasecmp(name, "autocorrect") == 0 ||
++				 strcasecmp(name, "inputmode") == 0 ||
++				 strcasecmp(name, "enterkeyhint") == 0 ||
++				 strcasecmp(name, "placeholder") == 0 ||
++				 strcasecmp(name, "disabled") == 0 ||
++				 strcasecmp(name, "readonly") == 0)) {
++			if (strcasecmp(name, "name") == 0)
++				html_control_rename(c, ch->node);
++			special = false;
++		}
+ 		/* An iframe's size and alignment are hints its style takes
+ 		 * as an image's are, and layout gives its window the box's
+ 		 * size: NPR's page was built again three times for an

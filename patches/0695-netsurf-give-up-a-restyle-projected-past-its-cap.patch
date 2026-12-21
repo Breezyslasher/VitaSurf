@@ -1,0 +1,167 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 1ee5cd9..4e851de 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -7644,19 +7644,63 @@ enum box_restyle box_restyle_keyed_under(html_content *c, dom_node *from,
+ 
+ /* see box_restyle_deadline (VitaSurf) */
+ static uint64_t restyle_deadline;
++/* see box_restyle_estimate: when the deadline was set, the elements the
++ * restyle will select at least, and those it has (VitaSurf) */
++static uint64_t restyle_began, restyle_sel_began;
++static unsigned restyle_est, restyle_done;
++/* inside a subtree whose elements are counted in restyle_est already */
++static bool restyle_counted;
++
++/* The elements with boxes under b, b's own included, as near as the box
++ * tree tells it, up to cap (VitaSurf): a box that has an element its
++ * parent's box does not is one more element. */
++static unsigned restyle_count_boxes(const struct box *b, unsigned cap)
++{
++	const struct box *root = b;
++	unsigned n = 0;
++
++	while (b != NULL && n < cap) {
++		if (b->node != NULL && (b->parent == NULL ||
++				b->parent->node != b->node))
++			n++;
++		if (b->children != NULL) {
++			b = b->children;
++			continue;
++		}
++		while (b != root && b->next == NULL)
++			b = b->parent;
++		if (b == root)
++			break;
++		b = b->next;
++	}
++	return n;
++}
+ 
+ /* exported interface documented in html/box_construct.h */
+ void box_restyle_deadline(uint64_t ms)
+ {
+ 	restyle_deadline = ms;
++	restyle_est = 0;
++	restyle_done = 0;
++	restyle_counted = false;
++	if (ms != 0)
++		nsu_getmonotonic_ms(&restyle_began);
+ }
+ 
++/* exported interface documented in html/box_construct.h */
++void box_restyle_estimate(unsigned elements)
++{
++	restyle_est = elements;
++}
++
++static enum box_restyle box_restyle_children(html_content *c, dom_node *n,
++		bool subtree, unsigned *budget, enum box_restyle result);
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		unsigned *budget)
+ {
+ 	enum box_restyle result;
+-	dom_node *child = NULL, *next;
+ 	bool changed = false;
+ 
+ 	if (*budget == 0) {
+@@ -7664,6 +7708,10 @@ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 	(*budget)--;
++	/* the rate is the selecting's own, from the first element, not
++	 * the counting before it (VitaSurf) */
++	if (restyle_done++ == 0 && restyle_deadline != 0)
++		nsu_getmonotonic_ms(&restyle_sel_began);
+ 	/* the clock asked every 16 elements (VitaSurf) */
+ 	if (restyle_deadline != 0 && (*budget & 15) == 0) {
+ 		uint64_t now;
+@@ -7674,6 +7722,25 @@ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 					"took";
+ 			return BOX_RESTYLE_LAYOUT;
+ 		}
++		/* what is left at the rate so far would take it past the
++		 * deadline: CNN's batches in build 975's log restyled for
++		 * about a second each, as long as a rebuild, before the
++		 * page was built again all the same (VitaSurf) */
++		if (restyle_est > restyle_done && restyle_done >= 256 &&
++				restyle_deadline > now &&
++				/* a rate over half the time: the first
++				 * elements of a kind cost several times what
++				 * the rest do, before their styles are
++				 * shared */
++				(now - restyle_sel_began) * 2 >=
++				restyle_deadline - restyle_began &&
++				(now - restyle_sel_began) *
++				(restyle_est - restyle_done) /
++				restyle_done > restyle_deadline - now) {
++			restyle_why = "longer than building the page again "
++					"takes, from the rate so far";
++			return BOX_RESTYLE_LAYOUT;
++		}
+ 	}
+ 
+ 	result = restyle_element(c, n, &changed);
+@@ -7684,6 +7751,25 @@ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 	if (!(subtree || changed) || box_for_node(n) == NULL)
+ 		return result;
+ 
++	/* a change inherited all the way down, which the batch's count of
++	 * what it will restyle could not see: what is under the element
++	 * joins the estimate box_restyle_estimate gave (VitaSurf) */
++	if (changed && !subtree && !restyle_counted && restyle_est != 0) {
++		restyle_est += restyle_count_boxes(box_for_node(n), 20000);
++		restyle_counted = true;
++		result = box_restyle_children(c, n, subtree, budget, result);
++		restyle_counted = false;
++		return result;
++	}
++	return box_restyle_children(c, n, subtree, budget, result);
++}
++
++/* box_restyle for each element child of n (VitaSurf) */
++static enum box_restyle box_restyle_children(html_content *c, dom_node *n,
++		bool subtree, unsigned *budget, enum box_restyle result)
++{
++	dom_node *child = NULL, *next;
++
+ 	if (composed_first_child(c, n, &child) != DOM_NO_ERR)
+ 		return BOX_RESTYLE_LAYOUT;
+ 	while (child != NULL) {
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 3220337..9e67a0c 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -280,6 +280,16 @@ enum box_restyle box_restyle(struct html_content *c, struct dom_node *n,
+  */
+ void box_restyle_deadline(uint64_t ms);
+ 
++/**
++ * How many elements a restyle in place under a deadline will select at
++ * least (VitaSurf): once 64 have been and an eighth of the time to the
++ * deadline has passed, box_restyle gives up as at the deadline when the
++ * time so far, carried over that many and the subtrees an inherited
++ * change reaches, is past it, rather than running on until the deadline
++ * comes. 0 for no estimate.
++ */
++void box_restyle_estimate(unsigned elements);
++
+ /**
+  * Select again, in place, the elements a sheet's rules can style, for a
+  * sheet that joined or left the cascade once the page was built
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 2570d76..8354b0d 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -7562,6 +7562,9 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 		unsigned at = 0;
+ 		unsigned est = html_restyle_reach(c, changes, n, budget, &at);
+ 
++		/* for a projection of the time it will take (VitaSurf) */
++		if (max_ms != 0)
++			box_restyle_estimate(est);
+ 		if (est > budget) {
+ 			dom_string *tag = NULL;
+ 

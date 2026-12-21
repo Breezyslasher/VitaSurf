@@ -1,0 +1,1567 @@
+diff --git a/quickjs.c b/quickjs.c
+index ccf94df..d00e7d5 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -191,6 +191,9 @@ enum {
+     JS_CLASS_DOM_EXCEPTION,
+     JS_CLASS_CALL_SITE,
+     JS_CLASS_RAWJSON,
++    JS_CLASS_DISPOSABLE_STACK,  /* u.opaque (VitaSurf) */
++    JS_CLASS_ASYNC_DISPOSABLE_STACK, /* u.opaque */
++    JS_CLASS_DISPOSE_ASYNC_STATE, /* u.opaque */
+ 
+     JS_CLASS_INIT_COUNT, /* last entry for predefined classes */
+ };
+@@ -209,6 +212,7 @@ typedef enum JSErrorEnum {
+     JS_URI_ERROR,
+     JS_INTERNAL_ERROR,
+     JS_AGGREGATE_ERROR,
++    JS_SUPPRESSED_ERROR,        /* VitaSurf */
+ 
+     JS_NATIVE_ERROR_COUNT, /* number of different NativeError objects */
+     JS_PLAIN_ERROR = JS_NATIVE_ERROR_COUNT
+@@ -266,6 +270,11 @@ typedef struct JSValueLink {
+ 
+ struct JSRuntime {
+     JSMallocFunctions mf;
++    /* Symbol.dispose and Symbol.asyncDispose, the runtime's own symbols
++       (VitaSurf), made with its first realm */
++    JSAtom atom_sym_dispose;
++    JSAtom atom_sym_async_dispose;
++    JSAtom atom_using;          /* "using", which the parser looks for */
+     /* the handler of lazy properties (VitaSurf), or NULL */
+     JSLazyPropertyHandler *lazy_handler;
+     /* told of a read that found nothing (VitaSurf), or NULL */
+@@ -611,6 +620,7 @@ struct JSContext {
+     JSValue iterator_ctor_getset;
+     JSValue iterator_proto;
+     JSValue async_iterator_proto;
++    JSValue using_proto;        /* a `using` block's list (VitaSurf) */
+     JSValue array_proto_values;
+     JSValue throw_type_error;
+     JSValue eval_obj;
+@@ -1608,9 +1618,17 @@ static JSValue js_import_meta(JSContext *ctx);
+ static JSValue js_dynamic_import(JSContext *ctx, JSValueConst specifier,
+                                  JSValueConst options);
+ static void free_var_ref(JSRuntime *rt, JSVarRef *var_ref);
++static void js_disposable_stack_finalizer(JSRuntime *rt, JSValueConst val);
++static void js_disposable_stack_mark(JSRuntime *rt, JSValueConst val,
++                                     JS_MarkFunc *mark_func);
++static void js_dispose_async_finalizer(JSRuntime *rt, JSValueConst val);
++static void js_dispose_async_mark(JSRuntime *rt, JSValueConst val,
++                                  JS_MarkFunc *mark_func);
++static JSValue js_using_list_new(JSContext *ctx);
+ static JSValue js_new_promise_capability(JSContext *ctx,
+                                          JSValue *resolving_funcs,
+                                          JSValueConst ctor);
++
+ static __exception int perform_promise_then(JSContext *ctx,
+                                             JSValueConst promise,
+                                             JSValueConst *resolve_reject,
+@@ -2683,6 +2701,13 @@ void JS_FreeRuntimeFinish(JSRuntime *rt)
+ 
+     assert(list_empty(&rt->gc_obj_list));
+ 
++    if (rt->atom_sym_dispose != JS_ATOM_NULL)
++        JS_FreeAtomRT(rt, rt->atom_sym_dispose);
++    if (rt->atom_sym_async_dispose != JS_ATOM_NULL)
++        JS_FreeAtomRT(rt, rt->atom_sym_async_dispose);
++    if (rt->atom_using != JS_ATOM_NULL)
++        JS_FreeAtomRT(rt, rt->atom_using);
++
+     /* free the classes */
+     for(i = 0; i < rt->class_count; i++) {
+         JSClass *cl = &rt->class_array[i];
+@@ -2857,6 +2882,7 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
+     ctx->iterator_ctor = JS_NULL;
+     ctx->iterator_ctor_getset = JS_NULL;
+     ctx->regexp_ctor = JS_NULL;
++    ctx->using_proto = JS_NULL;
+     ctx->legacy_input = JS_UNDEFINED;
+     ctx->legacy_str = JS_UNDEFINED;
+     ctx->promise_ctor = JS_NULL;
+@@ -2873,6 +2899,8 @@ JSContext *JS_NewContextRaw(JSRuntime *rt)
+     return ctx;
+ }
+ 
++static int JS_AddIntrinsicDisposable(JSContext *ctx);
++
+ JSContext *JS_NewContext(JSRuntime *rt)
+ {
+     JSContext *ctx;
+@@ -2890,6 +2918,7 @@ JSContext *JS_NewContext(JSRuntime *rt)
+         JS_AddIntrinsicMapSet(ctx) ||
+         JS_AddIntrinsicTypedArrays(ctx) ||
+         JS_AddIntrinsicPromise(ctx) ||
++        JS_AddIntrinsicDisposable(ctx) ||
+         JS_AddIntrinsicWeakRef(ctx) ||
+         JS_AddIntrinsicDOMException(ctx) ||
+         JS_AddPerformance(ctx)) {
+@@ -2998,6 +3027,7 @@ static void JS_MarkContext(JSRuntime *rt, JSContext *ctx,
+     JS_MarkValue(rt, ctx->promise_ctor, mark_func);
+     JS_MarkValue(rt, ctx->array_ctor, mark_func);
+     JS_MarkValue(rt, ctx->regexp_ctor, mark_func);
++    JS_MarkValue(rt, ctx->using_proto, mark_func);
+     JS_MarkValue(rt, ctx->function_ctor, mark_func);
+     JS_MarkValue(rt, ctx->function_proto, mark_func);
+ 
+@@ -3085,6 +3115,7 @@ void JS_FreeContext(JSContext *ctx)
+     JS_FreeValue(ctx, ctx->promise_ctor);
+     JS_FreeValue(ctx, ctx->array_ctor);
+     JS_FreeValue(ctx, ctx->regexp_ctor);
++    JS_FreeValue(ctx, ctx->using_proto);
+     JS_FreeValue(ctx, ctx->legacy_input);
+     JS_FreeValue(ctx, ctx->legacy_str);
+     JS_FreeValue(ctx, ctx->function_ctor);
+@@ -19099,6 +19130,7 @@ typedef enum {
+     OP_SPECIAL_OBJECT_VAR_OBJECT,
+     OP_SPECIAL_OBJECT_IMPORT_META,
+     OP_SPECIAL_OBJECT_NULL_PROTO,
++    OP_SPECIAL_OBJECT_USING_LIST,   /* a `using` block's list (VitaSurf) */
+ } OPSpecialObjectEnum;
+ 
+ #define FUNC_RET_AWAIT      0
+@@ -19621,6 +19653,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     if (unlikely(JS_IsException(sp[-1])))
+                         goto exception;
+                     break;
++                case OP_SPECIAL_OBJECT_USING_LIST:
++                    *sp++ = js_using_list_new(ctx);
++                    if (unlikely(JS_IsException(sp[-1])))
++                        goto exception;
++                    break;
+                 default:
+                     abort();
+                 }
+@@ -23971,6 +24008,18 @@ typedef struct BlockEnv {
+                                   AsyncIteratorClose (VitaSurf) */
+ } BlockEnv;
+ 
++/* a statement list's `using` declarations (VitaSurf): from the first one
++   to the list's end its resources are disposed of as a finally would
++   run, a hidden local holding their list */
++typedef struct UsingFrame {
++    struct UsingFrame *prev;
++    bool allowed;   /* not at a script's top level or in a case clause */
++    bool open;      /* the list is made and the catch pushed */
++    bool is_async;  /* it has an await using */
++    int list_idx, label_catch, label_finally;
++    BlockEnv env;
++} UsingFrame;
++
+ typedef struct JSGlobalVar {
+     int cpool_idx; /* if >= 0, index in the constant pool for hoisted
+                       function defintion*/
+@@ -24127,6 +24176,7 @@ typedef struct JSFunctionDef {
+     int label_size; /* allocated size for label_slots[] */
+     int label_count;
+     BlockEnv *top_break; /* break/continue label stack */
++    struct UsingFrame *using_frame; /* the statement list a `using` is in */
+ 
+     /* constant pool (strings, functions, numbers) */
+     JSValue *cpool;
+@@ -32021,18 +32071,26 @@ static __exception int js_parse_statement(JSParseState *s)
+     return js_parse_statement_or_decl(s, 0);
+ }
+ 
++static void using_frame_push(JSParseState *s, UsingFrame *uf, bool allowed);
++static int using_frame_close(JSParseState *s, UsingFrame *uf);
++
+ static __exception int js_parse_block(JSParseState *s)
+ {
+     if (js_parse_expect(s, '{'))
+         return -1;
+     if (s->token.val != '}') {
++        UsingFrame uf;
++
+         push_scope(s);
++        using_frame_push(s, &uf, true);
+         for(;;) {
+             if (js_parse_statement_or_decl(s, DECL_MASK_ALL))
+                 return -1;
+             if (s->token.val == '}')
+                 break;
+         }
++        if (using_frame_close(s, &uf))
++            return -1;
+         pop_scope(s);
+     }
+     if (next_token(s))
+@@ -32134,6 +32192,263 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
+     return -1;
+ }
+ 
++/*
++ * VitaSurf: `using` and `await using` declarations. The first one in a
++ * statement list makes the list's hidden DisposeCapability, a
++ * DisposableStack-class object (OP_special_object), and pushes a catch
++ * with a finally as try does; each declaration adds its value with
++ * use(value, async) before the binding is initialised, as
++ * InitializeBinding does; the list's end runs dispose() or, with an
++ * await using, awaits disposeAsync(), as its finally, and an error
++ * leaving the list is passed to them and thrown again or as what they
++ * throw (a SuppressedError).
++ */
++static void using_frame_push(JSParseState *s, UsingFrame *uf, bool allowed)
++{
++    memset(uf, 0, sizeof(*uf));
++    uf->allowed = allowed;
++    uf->prev = s->cur_func->using_frame;
++    s->cur_func->using_frame = uf;
++}
++
++static int using_emit_method(JSParseState *s, int list_idx, const char *name)
++{
++    JSAtom a = JS_NewAtom(s->ctx, name);
++
++    if (a == JS_ATOM_NULL)
++        return -1;
++    emit_op(s, OP_get_loc);
++    emit_u16(s, list_idx);
++    emit_op(s, OP_get_field2);
++    emit_atom(s, a);
++    JS_FreeAtom(s->ctx, a);
++    return 0;
++}
++
++static int using_frame_open(JSParseState *s, UsingFrame *uf)
++{
++    JSFunctionDef *fd = s->cur_func;
++
++    if (uf->open)
++        return 0;
++    uf->list_idx = add_var(s->ctx, fd, JS_ATOM__ret_);
++    if (uf->list_idx < 0)
++        return -1;
++    uf->label_catch = new_label(s);
++    uf->label_finally = new_label(s);
++    emit_op(s, OP_special_object);
++    emit_u8(s, OP_SPECIAL_OBJECT_USING_LIST);
++    emit_op(s, OP_put_loc);
++    emit_u16(s, uf->list_idx);
++    emit_goto(s, OP_catch, uf->label_catch);
++    push_break_entry(fd, &uf->env, JS_ATOM_NULL, -1, -1, 1);
++    uf->env.label_finally = uf->label_finally;
++    uf->open = true;
++    return 0;
++}
++
++static int using_frame_close(JSParseState *s, UsingFrame *uf)
++{
++    JSFunctionDef *fd = s->cur_func;
++    const char *m;
++    int label_end;
++
++    fd->using_frame = uf->prev;
++    if (!uf->open)
++        return 0;
++    pop_break_entry(fd);
++    m = uf->is_async ? "disposeAsync" : "dispose";
++    label_end = new_label(s);
++    if (js_is_live_code(s)) {
++        emit_op(s, OP_drop); /* the catch offset */
++        emit_op(s, OP_undefined);
++        emit_goto(s, OP_gosub, uf->label_finally);
++        emit_op(s, OP_drop);
++        emit_goto(s, OP_goto, label_end);
++    }
++    /* an error leaving the list: exc -> exc list.dispose(exc) */
++    emit_label(s, uf->label_catch);
++    emit_op(s, OP_dup);
++    if (using_emit_method(s, uf->list_idx, m))
++        return -1;
++    emit_op(s, OP_rot4l);
++    emit_op(s, OP_call_method);
++    emit_u16(s, 1);
++    if (uf->is_async)
++        emit_op(s, OP_await);
++    emit_op(s, OP_drop);
++    emit_op(s, OP_throw);
++    /* the list left any other way */
++    emit_label(s, uf->label_finally);
++    if (using_emit_method(s, uf->list_idx, m))
++        return -1;
++    emit_op(s, OP_call_method);
++    emit_u16(s, 0);
++    if (uf->is_async)
++        emit_op(s, OP_await);
++    emit_op(s, OP_drop);
++    emit_op(s, OP_ret);
++    emit_label(s, label_end);
++    return 0;
++}
++
++/* whether a using declaration begins here: 1 using, 2 await using, 0
++   neither, -1 an error; in a for-of head `using of` is the identifier
++   using */
++static int js_using_kind(JSParseState *s, bool for_of_head)
++{
++    JSAtom using_atom = s->ctx->rt->atom_using;
++    JSParsePos pos;
++    int res = 0, kind;
++
++    if (using_atom == JS_ATOM_NULL)
++        return 0;
++    if (token_is_pseudo_keyword(s, using_atom))
++        kind = 1;
++    else if (s->token.val == TOK_AWAIT &&
++             (s->cur_func->func_kind & JS_FUNC_ASYNC))
++        kind = 2;
++    else
++        return 0;
++    js_parse_get_pos(s, &pos);
++    if (kind == 2) {
++        if (next_token(s)) {
++            res = -1;
++            goto done;
++        }
++        if (s->got_lf || !token_is_pseudo_keyword(s, using_atom))
++            goto done;
++    }
++    if (next_token(s)) {
++        res = -1;
++        goto done;
++    }
++    if (s->got_lf)
++        goto done;
++    if ((s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved) ||
++        s->token.val == TOK_LET) {
++        if (for_of_head && kind == 1 && token_is_pseudo_keyword(s, JS_ATOM_of))
++            goto done;
++        res = kind;
++    }
++ done:
++    if (js_parse_seek_token(s, &pos))
++        res = -1;
++    return res;
++}
++
++/* the binding of a using declaration: the identifier, or an error */
++static JSAtom js_parse_using_binding(JSParseState *s)
++{
++    JSAtom name;
++
++    if (s->token.val == TOK_LET ||
++        (s->token.val == TOK_IDENT && s->token.u.ident.atom == JS_ATOM_let)) {
++        js_parse_error(s, "'let' is not a valid lexical identifier");
++        return JS_ATOM_NULL;
++    }
++    if (!(s->token.val == TOK_IDENT && !s->token.u.ident.is_reserved)) {
++        if (s->token.val == TOK_IDENT)
++            js_parse_error_reserved_identifier(s);
++        else
++            js_parse_error(s, "identifier expected");
++        return JS_ATOM_NULL;
++    }
++    name = JS_DupAtom(s->ctx, s->token.u.ident.atom);
++    if (next_token(s) || js_define_var(s, name, TOK_CONST)) {
++        JS_FreeAtom(s->ctx, name);
++        return JS_ATOM_NULL;
++    }
++    return name;
++}
++
++/* `using x = v, ...` or `await using x = v, ...`, the tokens before
++   the first binding still to be read */
++static __exception int js_parse_using(JSParseState *s, int kind,
++                                      int parse_flags)
++{
++    JSFunctionDef *fd = s->cur_func;
++    UsingFrame *uf = fd->using_frame;
++    JSAtom name;
++
++    if (!uf || !uf->allowed)
++        return js_parse_error(s, "a using declaration is not allowed here");
++    if (kind == 2) {
++        if (next_token(s))
++            return -1;
++        fd->has_await = true;
++        uf->is_async = true;
++    }
++    if (next_token(s))
++        return -1;
++    if (using_frame_open(s, uf))
++        return -1;
++    for (;;) {
++        name = js_parse_using_binding(s);
++        if (name == JS_ATOM_NULL)
++            return -1;
++        if (s->token.val != '=') {
++            JS_FreeAtom(s->ctx, name);
++            return js_parse_error(s, "missing initializer for using declaration");
++        }
++        if (next_token(s) || js_parse_assign_expr2(s, parse_flags)) {
++            JS_FreeAtom(s->ctx, name);
++            return -1;
++        }
++        set_object_name(s, name);
++        /* v -> v list.use(v, async) */
++        emit_op(s, OP_dup);
++        if (using_emit_method(s, uf->list_idx, "use")) {
++            JS_FreeAtom(s->ctx, name);
++            return -1;
++        }
++        emit_op(s, OP_rot4l);
++        emit_op(s, kind == 2 ? OP_push_true : OP_push_false);
++        emit_op(s, OP_call_method);
++        emit_u16(s, 2);
++        emit_op(s, OP_drop);
++        emit_op(s, OP_scope_put_var_init);
++        emit_atom(s, name);
++        emit_u16(s, fd->scope_level);
++        JS_FreeAtom(s->ctx, name);
++        if (s->token.val != ',')
++            break;
++        if (next_token(s))
++            return -1;
++    }
++    return 0;
++}
++
++/* a for-of body whose head declared `name` with using: the value of
++   each iteration disposed of when its body is left */
++static __exception int js_parse_for_using_body(JSParseState *s, int kind,
++                                               JSAtom name)
++{
++    UsingFrame uf;
++
++    if (!kind)
++        return js_parse_statement(s);
++    using_frame_push(s, &uf, true);
++    if (kind == 2) {
++        uf.is_async = true;
++        s->cur_func->has_await = true;
++    }
++    if (using_frame_open(s, &uf))
++        return -1;
++    if (using_emit_method(s, uf.list_idx, "use"))
++        return -1;
++    emit_op(s, OP_scope_get_var);
++    emit_atom(s, name);
++    emit_u16(s, s->cur_func->scope_level);
++    emit_op(s, kind == 2 ? OP_push_true : OP_push_false);
++    emit_op(s, OP_call_method);
++    emit_u16(s, 2);
++    emit_op(s, OP_drop);
++    if (js_parse_statement(s))
++        return -1;
++    return using_frame_close(s, &uf);
++}
++
+ /* test if the current token is a label. Use simplistic look-ahead scanner */
+ static bool is_label(JSParseState *s)
+ {
+@@ -32194,7 +32509,8 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+     bool has_initializer, is_for_of, has_destructuring;
+     int tok, tok1, opcode, scope, block_scope_level;
+     int label_next, label_expr, label_cont, label_body, label_break;
+-    int pos_next, pos_expr;
++    int pos_next, pos_expr, using_kind;
++    JSAtom using_name = JS_ATOM_NULL;
+     BlockEnv break_entry;
+ 
+     has_initializer = false;
+@@ -32223,7 +32539,10 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+     emit_label(s, label_next);
+ 
+     tok = s->token.val;
+-    switch (is_let(s, DECL_MASK_OTHER)) {
++    using_kind = js_using_kind(s, true);
++    if (using_kind < 0)
++        return -1;
++    switch (using_kind ? false : is_let(s, DECL_MASK_OTHER)) {
+     case true:
+         tok = TOK_LET;
+         break;
+@@ -32232,7 +32551,22 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+     default:
+         return -1;
+     }
+-    if (tok == TOK_VAR || tok == TOK_LET || tok == TOK_CONST) {
++    if (using_kind) {
++        /* for (using x of ...): x is bound as a const, and the body
++           disposes of each iteration's value */
++        if (using_kind == 2 && next_token(s))
++            return -1;
++        if (next_token(s))
++            return -1;
++        var_name = js_parse_using_binding(s);
++        if (var_name == JS_ATOM_NULL)
++            return -1;
++        using_name = JS_DupAtom(ctx, var_name);
++        tok = TOK_CONST;
++        emit_op(s, OP_scope_put_var_init);
++        emit_atom(s, var_name);
++        emit_u16(s, fd->scope_level);
++    } else if (tok == TOK_VAR || tok == TOK_LET || tok == TOK_CONST) {
+         if (next_token(s))
+             return -1;
+ 
+@@ -32309,6 +32643,10 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+     } else if (s->token.val == TOK_IN) {
+         if (is_async)
+             return js_parse_error(s, "'for await' loop should be used with 'of'");
++        if (using_kind) {
++            JS_FreeAtom(ctx, using_name);
++            return js_parse_error(s, "a using declaration cannot be in a for-in loop");
++        }
+         if (has_initializer &&
+             (tok != TOK_VAR || fd->is_strict_mode || has_destructuring)) {
+         initializer_error:
+@@ -32392,8 +32730,10 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+         emit_goto(s, OP_catch, label_exc);
+         push_break_entry(s->cur_func, &body_env, JS_ATOM_NULL, -1, -1, 1);
+         body_env.label_finally = label_fin;
+-        if (js_parse_statement(s))
++        if (js_parse_for_using_body(s, using_kind, using_name)) {
++            JS_FreeAtom(ctx, using_name);
+             return -1;
++        }
+         close_scopes(s, s->cur_func->scope_level, block_scope_level);
+         pop_break_entry(s->cur_func);
+         if (js_is_live_code(s)) {
+@@ -32447,11 +32787,14 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+         emit_label(s, label_rethrow);
+         emit_op(s, OP_throw);
+     } else {
+-        if (js_parse_statement(s))
++        if (js_parse_for_using_body(s, using_kind, using_name)) {
++            JS_FreeAtom(ctx, using_name);
+             return -1;
++        }
+ 
+         close_scopes(s, s->cur_func->scope_level, block_scope_level);
+     }
++    JS_FreeAtom(ctx, using_name);
+ 
+     emit_label(s, label_cont);
+     if (is_for_of) {
+@@ -32555,6 +32898,19 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+         }
+     }
+ 
++    if ((decl_mask & DECL_MASK_OTHER) &&
++        (s->token.val == TOK_IDENT || s->token.val == TOK_AWAIT)) {
++        int k = js_using_kind(s, false);
++        if (k < 0)
++            goto fail;
++        if (k > 0) {
++            if (js_parse_using(s, k, PF_IN_ACCEPTED) ||
++                js_parse_expect_semi(s))
++                goto fail;
++            goto done;
++        }
++    }
++
+     switch(tok = s->token.val) {
+     case '{':
+         if (js_parse_block(s))
+@@ -32719,8 +33075,9 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             int label_cont, label_break, label_body, label_test;
+             int pos_cont, pos_body, block_scope_level;
+             BlockEnv break_entry;
+-            int tok, bits;
++            int tok, bits, for_using;
+             bool is_async;
++            UsingFrame for_uf;
+ 
+             if (next_token(s))
+                 goto fail;
+@@ -32756,7 +33113,17 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             push_scope(s);
+             /* initial expression */
+             tok = s->token.val;
+-            if (tok != ';') {
++            for_using = js_using_kind(s, false);
++            if (for_using < 0)
++                goto fail;
++            if (for_using) {
++                /* for (using x = v; ...): disposed of when the loop
++                   is left */
++                using_frame_push(s, &for_uf, true);
++                if (js_parse_using(s, for_using, 0))
++                    goto fail;
++                close_scopes(s, s->cur_func->scope_level, block_scope_level);
++            } else if (tok != ';') {
+                 switch (is_let(s, DECL_MASK_OTHER)) {
+                 case true:
+                     tok = TOK_LET;
+@@ -32862,6 +33229,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             emit_label(s, label_break);
+ 
+             pop_break_entry(s->cur_func);
++            if (for_using && using_frame_close(s, &for_uf))
++                goto fail;
+             pop_scope(s);
+         }
+         break;
+@@ -32892,6 +33261,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             int label_case, label_break, label1;
+             int default_label_pos;
+             BlockEnv break_entry;
++            UsingFrame switch_uf;
+ 
+             if (next_token(s))
+                 goto fail;
+@@ -32909,6 +33279,8 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             if (js_parse_expect(s, '{'))
+                 goto fail;
+ 
++            /* a case clause's statements hold no using declaration */
++            using_frame_push(s, &switch_uf, false);
+             default_label_pos = -1;
+             label_case = -1;
+             while (s->token.val != '}') {
+@@ -32969,6 +33341,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                         goto fail;
+                 }
+             }
++            using_frame_close(s, &switch_uf);
+             if (js_parse_expect(s, '}'))
+                 goto fail;
+             if (dbuf_error(&s->cur_func->byte_code)) {
+@@ -42439,10 +42812,15 @@ header_done:
+             goto fail;
+     }
+     if (!skipped) {
++        UsingFrame uf;
++
++        using_frame_push(s, &uf, true);
+         while (s->token.val != '}') {
+             if (js_parse_source_element(s))
+                 goto fail;
+         }
++        if (using_frame_close(s, &uf))
++            goto fail;
+     }
+     /* where the body ends, for the script's skip memo (VitaSurf) */
+     if (s->lazy && !s->reparse) {
+@@ -42642,8 +43020,17 @@ static __exception int js_parse_program(JSParseState *s)
+             return -1;
+     }
+ 
+-    while (s->token.val != TOK_EOF) {
+-        if (js_parse_source_element(s))
++    {
++        /* a module's top level may hold using declarations, a script's
++           and eval code's not */
++        UsingFrame uf;
++
++        using_frame_push(s, &uf, s->is_module);
++        while (s->token.val != TOK_EOF) {
++            if (js_parse_source_element(s))
++                return -1;
++        }
++        if (using_frame_close(s, &uf))
+             return -1;
+     }
+ 
+@@ -48112,6 +48499,10 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+     if (magic == JS_AGGREGATE_ERROR) {
+         message = argv[1];
+         opts = 2;
++    } else if (magic == JS_SUPPRESSED_ERROR) {
++        /* SuppressedError(error, suppressed, message): no options */
++        message = argv[2];
++        opts = INT32_MAX;
+     } else {
+         message = argv[0];
+         opts = 1;
+@@ -48138,6 +48529,12 @@ static JSValue js_error_constructor(JSContext *ctx, JSValueConst new_target,
+         }
+     }
+ 
++    if (magic == JS_SUPPRESSED_ERROR) {
++        JS_DefinePropertyValueStr(ctx, obj, "error", js_dup(argv[0]),
++                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++        JS_DefinePropertyValueStr(ctx, obj, "suppressed", js_dup(argv[1]),
++                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++    }
+     if (magic == JS_AGGREGATE_ERROR) {
+         JSValue error_list = iterator_to_array(ctx, argv[0]);
+         if (JS_IsException(error_list))
+@@ -57618,6 +58015,9 @@ static const JSCFunctionListEntry js_json_obj[] = {
+ 
+ static const JSClassShortDef js_json_class_def[] = {
+     { JS_ATOM_Object, NULL, NULL }, /* JS_CLASS_RAWJSON */
++    { JS_ATOM_Object, js_disposable_stack_finalizer, js_disposable_stack_mark }, /* JS_CLASS_DISPOSABLE_STACK */
++    { JS_ATOM_Object, js_disposable_stack_finalizer, js_disposable_stack_mark }, /* JS_CLASS_ASYNC_DISPOSABLE_STACK */
++    { JS_ATOM_Object, js_dispose_async_finalizer, js_dispose_async_mark }, /* JS_CLASS_DISPOSE_ASYNC_STATE */
+ };
+ 
+ int JS_AddIntrinsicJSON(JSContext *ctx)
+@@ -63744,7 +64144,7 @@ int JS_AddIntrinsicBigInt(JSContext *ctx)
+ static const char * const native_error_name[JS_NATIVE_ERROR_COUNT] = {
+     "EvalError", "RangeError", "ReferenceError",
+     "SyntaxError", "TypeError", "URIError",
+-    "InternalError", "AggregateError",
++    "InternalError", "AggregateError", "SuppressedError",
+ };
+ 
+ /* Minimum amount of objects to be able to compile code and display
+@@ -63893,7 +64293,7 @@ int JS_AddIntrinsicBaseObjects(JSContext *ctx)
+     for(int i = 0; i < JS_NATIVE_ERROR_COUNT; i++) {
+         JSValue func_obj;
+         int n_args;
+-        n_args = 1 + (i == JS_AGGREGATE_ERROR);
++        n_args = 1 + (i == JS_AGGREGATE_ERROR) + 2 * (i == JS_SUPPRESSED_ERROR);
+         func_obj = JS_NewCFunction3(ctx, ft.generic,
+                                     native_error_name[i], n_args,
+                                     JS_CFUNC_constructor_or_func_magic, i,
+@@ -67819,6 +68219,856 @@ static int JS_AddIntrinsicAtomics(JSContext *ctx)
+ 
+ #endif /* CONFIG_ATOMICS */
+ 
++/*
++ * VitaSurf: explicit resource management (ES2026): Symbol.dispose and
++ * Symbol.asyncDispose, SuppressedError, DisposableStack,
++ * AsyncDisposableStack, Iterator.prototype[Symbol.dispose] and
++ * %AsyncIteratorPrototype%[Symbol.asyncDispose], and the disposal the
++ * compiler's `using` and `await using` blocks call. The two symbols are
++ * the runtime's own, made with its first realm, as a predefined atom
++ * would renumber those after it and so every script cache entry.
++ *
++ * A disposal list is a DisposeCapability: each resource its value, the
++ * method to call and how (sync, async, sync called for an await using,
++ * or a callback adopt and defer gave). The block a `using` is in holds
++ * one in a hidden local, made by OP_special_object, whose prototype has
++ * the three methods its code calls: use(value, async), dispose([error])
++ * and disposeAsync([error]).
++ */
++enum {
++    DISPOSE_SYNC = 0,
++    DISPOSE_ASYNC = 1,
++    /* await using of a value with only Symbol.dispose: called, its
++       result left, and the disposal awaits undefined */
++    DISPOSE_ASYNC_FROM_SYNC = 2,
++    /* adopt's callback, called with the value and no this */
++    DISPOSE_ADOPT = 4,
++};
++
++typedef struct JSDisposeResource {
++    JSValue value;
++    JSValue method;    /* undefined: an await using of null or undefined */
++    int kind;
++} JSDisposeResource;
++
++typedef struct JSDisposableStack {
++    JSDisposeResource *res;
++    uint32_t count, size;
++    bool disposed;
++} JSDisposableStack;
++
++static void js_disposable_stack_clear(JSRuntime *rt, JSDisposableStack *ds)
++{
++    uint32_t i;
++
++    for (i = 0; i < ds->count; i++) {
++        JS_FreeValueRT(rt, ds->res[i].value);
++        JS_FreeValueRT(rt, ds->res[i].method);
++    }
++    js_free_rt(rt, ds->res);
++    ds->res = NULL;
++    ds->count = ds->size = 0;
++}
++
++static void js_disposable_stack_finalizer(JSRuntime *rt, JSValueConst val)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(val);
++    JSDisposableStack *ds = p->u.opaque;
++
++    if (ds) {
++        js_disposable_stack_clear(rt, ds);
++        js_free_rt(rt, ds);
++    }
++}
++
++static void js_disposable_stack_mark(JSRuntime *rt, JSValueConst val,
++                                     JS_MarkFunc *mark_func)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(val);
++    JSDisposableStack *ds = p->u.opaque;
++    uint32_t i;
++
++    if (ds) {
++        for (i = 0; i < ds->count; i++) {
++            JS_MarkValue(rt, ds->res[i].value, mark_func);
++            JS_MarkValue(rt, ds->res[i].method, mark_func);
++        }
++    }
++}
++
++static JSValue js_disposable_stack_new(JSContext *ctx, JSValueConst new_target,
++                                       int class_id, JSValueConst proto)
++{
++    JSValue obj;
++    JSDisposableStack *ds;
++
++    if (JS_IsUndefined(proto))
++        obj = js_create_from_ctor(ctx, new_target, class_id);
++    else
++        obj = JS_NewObjectProtoClass(ctx, proto, class_id);
++    if (JS_IsException(obj))
++        return obj;
++    ds = js_mallocz(ctx, sizeof(*ds));
++    if (!ds) {
++        JS_FreeValue(ctx, obj);
++        return JS_EXCEPTION;
++    }
++    JS_VALUE_GET_OBJ(obj)->u.opaque = ds;
++    return obj;
++}
++
++/* the stack a method was called on, or a TypeError */
++static JSDisposableStack *js_disposable_stack_get(JSContext *ctx,
++                                                  JSValueConst this_val,
++                                                  int class_id)
++{
++    JSObject *p;
++
++    if (JS_VALUE_GET_TAG(this_val) == JS_TAG_OBJECT) {
++        p = JS_VALUE_GET_OBJ(this_val);
++        if (p->class_id == class_id && p->u.opaque)
++            return p->u.opaque;
++    }
++    JS_ThrowTypeError(ctx, "not a %s", class_id == JS_CLASS_DISPOSABLE_STACK ?
++                      "DisposableStack" : "AsyncDisposableStack");
++    return NULL;
++}
++
++static int js_dispose_push(JSContext *ctx, JSDisposableStack *ds,
++                           JSValueConst value, JSValueConst method, int kind)
++{
++    JSDisposeResource *r;
++
++    if (ds->count >= ds->size) {
++        uint32_t n = ds->size ? ds->size * 2 : 4;
++        r = js_realloc(ctx, ds->res, sizeof(*r) * n);
++        if (!r)
++            return -1;
++        ds->res = r;
++        ds->size = n;
++    }
++    r = &ds->res[ds->count++];
++    r->value = js_dup(value);
++    r->method = js_dup(method);
++    r->kind = kind;
++    return 0;
++}
++
++static JSAtom js_dispose_atom(JSContext *ctx, bool async)
++{
++    return async ? ctx->rt->atom_sym_async_dispose : ctx->rt->atom_sym_dispose;
++}
++
++/* AddDisposableResource for a value: its method looked up as
++   GetDisposeMethod does */
++static int js_dispose_add_value(JSContext *ctx, JSDisposableStack *ds,
++                                JSValueConst value, bool async)
++{
++    JSValue method;
++    int kind = async ? DISPOSE_ASYNC : DISPOSE_SYNC, ret;
++
++    if (JS_IsNull(value) || JS_IsUndefined(value)) {
++        if (!async)
++            return 0;
++        return js_dispose_push(ctx, ds, JS_UNDEFINED, JS_UNDEFINED, kind);
++    }
++    if (!JS_IsObject(value)) {
++        JS_ThrowTypeError(ctx, "a disposable resource must be an object");
++        return -1;
++    }
++    method = JS_UNDEFINED;
++    if (async) {
++        method = JS_GetProperty(ctx, value, js_dispose_atom(ctx, true));
++        if (JS_IsException(method))
++            return -1;
++        if (JS_IsNull(method))
++            method = JS_UNDEFINED;
++        if (JS_IsUndefined(method))
++            kind = DISPOSE_ASYNC_FROM_SYNC;
++    }
++    if (JS_IsUndefined(method)) {
++        method = JS_GetProperty(ctx, value, js_dispose_atom(ctx, false));
++        if (JS_IsException(method))
++            return -1;
++        if (JS_IsNull(method))
++            method = JS_UNDEFINED;
++    }
++    if (!JS_IsFunction(ctx, method)) {
++        JS_FreeValue(ctx, method);
++        JS_ThrowTypeError(ctx, JS_IsUndefined(method) ?
++                          "the resource has no dispose method" :
++                          "the resource's dispose method is not a function");
++        return -1;
++    }
++    ret = js_dispose_push(ctx, ds, value, method, kind);
++    JS_FreeValue(ctx, method);
++    return ret;
++}
++
++/* a SuppressedError of error and the error it suppressed */
++static JSValue js_suppressed_error_new(JSContext *ctx, JSValue error,
++                                       JSValue suppressed)
++{
++    JSValue obj;
++
++    obj = JS_NewObjectProtoClass(ctx, ctx->native_error_proto[JS_SUPPRESSED_ERROR],
++                                 JS_CLASS_ERROR);
++    if (JS_IsException(obj)) {
++        JS_FreeValue(ctx, error);
++        JS_FreeValue(ctx, suppressed);
++        return obj;
++    }
++    JS_DefinePropertyValueStr(ctx, obj, "error", error,
++                              JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++    JS_DefinePropertyValueStr(ctx, obj, "suppressed", suppressed,
++                              JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++    build_backtrace(ctx, obj, JS_UNDEFINED, NULL, 0, 0, 0);
++    return obj;
++}
++
++/* the error a disposal leaves: the new one, or one that suppresses
++   what was being thrown */
++static JSValue js_dispose_combine(JSContext *ctx, bool *has_err, JSValue err,
++                                  JSValue e)
++{
++    if (!*has_err) {
++        *has_err = true;
++        JS_FreeValue(ctx, err);
++        return e;
++    }
++    return js_suppressed_error_new(ctx, e, err);
++}
++
++static JSValue js_dispose_call(JSContext *ctx, JSDisposeResource *r)
++{
++    if (r->kind & DISPOSE_ADOPT)
++        return JS_Call(ctx, r->method, JS_UNDEFINED, 1, vc(&r->value));
++    return JS_Call(ctx, r->method, r->value, 0, NULL);
++}
++
++/* DisposeResources with no await: the resources in reverse order, each
++   error suppressing the one before; throws what is left */
++static JSValue js_dispose_sync(JSContext *ctx, JSDisposableStack *ds,
++                               bool has_err, JSValue err)
++{
++    JSDisposeResource *res = ds->res;
++    uint32_t n = ds->count, i;
++    JSValue ret;
++
++    /* the list is taken first: a method may reach the stack again */
++    ds->res = NULL;
++    ds->count = ds->size = 0;
++    for (i = n; i-- > 0;) {
++        if (!JS_IsUndefined(res[i].method)) {
++            ret = js_dispose_call(ctx, &res[i]);
++            if (JS_IsException(ret))
++                err = js_dispose_combine(ctx, &has_err, err,
++                                         JS_GetException(ctx));
++            else
++                JS_FreeValue(ctx, ret);
++        }
++        JS_FreeValue(ctx, res[i].value);
++        JS_FreeValue(ctx, res[i].method);
++    }
++    js_free(ctx, res);
++    if (has_err)
++        return JS_Throw(ctx, err);
++    JS_FreeValue(ctx, err);
++    return JS_UNDEFINED;
++}
++
++/*
++ * DisposeResources with awaits, as a promise: the state is an object
++ * holding the resources taken from the stack, and each await goes on
++ * from a reaction to the promise it awaits, as an async function's does.
++ */
++typedef struct JSDisposeAsyncState {
++    JSDisposableStack list;
++    uint32_t next;        /* resources left: list.res[0 .. next) */
++    bool has_err, needs_await, has_awaited;
++    JSValue err;
++    JSValue resolving[2];
++} JSDisposeAsyncState;
++
++static void js_dispose_async_finalizer(JSRuntime *rt, JSValueConst val)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(val);
++    JSDisposeAsyncState *st = p->u.opaque;
++
++    if (st) {
++        js_disposable_stack_clear(rt, &st->list);
++        JS_FreeValueRT(rt, st->err);
++        JS_FreeValueRT(rt, st->resolving[0]);
++        JS_FreeValueRT(rt, st->resolving[1]);
++        js_free_rt(rt, st);
++    }
++}
++
++static void js_dispose_async_mark(JSRuntime *rt, JSValueConst val,
++                                  JS_MarkFunc *mark_func)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(val);
++    JSDisposeAsyncState *st = p->u.opaque;
++    uint32_t i;
++
++    if (st) {
++        for (i = 0; i < st->list.count; i++) {
++            JS_MarkValue(rt, st->list.res[i].value, mark_func);
++            JS_MarkValue(rt, st->list.res[i].method, mark_func);
++        }
++        JS_MarkValue(rt, st->err, mark_func);
++        JS_MarkValue(rt, st->resolving[0], mark_func);
++        JS_MarkValue(rt, st->resolving[1], mark_func);
++    }
++}
++
++static void js_dispose_async_step(JSContext *ctx, JSValueConst state);
++
++static JSValue js_dispose_async_resume(JSContext *ctx, JSValueConst this_val,
++                                       int argc, JSValueConst *argv,
++                                       int magic, JSValueConst *func_data)
++{
++    JSDisposeAsyncState *st = JS_VALUE_GET_OBJ(func_data[0])->u.opaque;
++
++    /* 0: a resource's result fulfilled, 1: rejected, 2: an Await of
++       undefined, which awaits no resource */
++    if (magic < 2)
++        st->has_awaited = true;
++    if (magic == 1)
++        st->err = js_dispose_combine(ctx, &st->has_err, st->err,
++                                     js_dup(argc > 0 ? argv[0] : JS_UNDEFINED));
++    js_dispose_async_step(ctx, func_data[0]);
++    return JS_UNDEFINED;
++}
++
++/* Await(value) and go on with the next step */
++static int js_dispose_async_await(JSContext *ctx, JSValueConst state,
++                                  JSValueConst value, bool plain)
++{
++    JSValue promise, funcs[2], none[2] = { JS_UNDEFINED, JS_UNDEFINED };
++    int i, ret;
++
++    promise = js_promise_resolve(ctx, ctx->promise_ctor, 1, &value, 0);
++    if (JS_IsException(promise))
++        return -1;
++    for (i = 0; i < 2; i++) {
++        funcs[i] = JS_NewCFunctionData(ctx, js_dispose_async_resume, 1,
++                                       plain ? 2 : i, 1, &state);
++        if (JS_IsException(funcs[i])) {
++            if (i)
++                JS_FreeValue(ctx, funcs[0]);
++            JS_FreeValue(ctx, promise);
++            return -1;
++        }
++    }
++    ret = perform_promise_then(ctx, promise, vc(funcs), vc(none));
++    JS_FreeValue(ctx, promise);
++    JS_FreeValue(ctx, funcs[0]);
++    JS_FreeValue(ctx, funcs[1]);
++    return ret;
++}
++
++static void js_dispose_async_step(JSContext *ctx, JSValueConst state)
++{
++    JSDisposeAsyncState *st = JS_VALUE_GET_OBJ(state)->u.opaque;
++    JSDisposeResource *r;
++    JSValue ret, v;
++
++    while (st->next > 0) {
++        r = &st->list.res[st->next - 1];
++        if (r->kind == DISPOSE_SYNC && st->needs_await && !st->has_awaited) {
++            st->needs_await = false;
++            if (js_dispose_async_await(ctx, state, JS_UNDEFINED, true))
++                goto fail;
++            return;
++        }
++        st->next--;
++        if (JS_IsUndefined(r->method)) {
++            st->needs_await = true;
++            continue;
++        }
++        ret = js_dispose_call(ctx, r);
++        if (JS_IsException(ret)) {
++            st->err = js_dispose_combine(ctx, &st->has_err, st->err,
++                                         JS_GetException(ctx));
++            continue;
++        }
++        if ((r->kind & ~DISPOSE_ADOPT) == DISPOSE_SYNC) {
++            JS_FreeValue(ctx, ret);
++            continue;
++        }
++        /* an await using's result is awaited; one with only a sync
++           method awaits undefined */
++        if (r->kind == DISPOSE_ASYNC_FROM_SYNC) {
++            JS_FreeValue(ctx, ret);
++            ret = JS_UNDEFINED;
++        }
++        if (js_dispose_async_await(ctx, state, ret, false)) {
++            JS_FreeValue(ctx, ret);
++            goto fail;
++        }
++        JS_FreeValue(ctx, ret);
++        return;
++    }
++    if (st->needs_await && !st->has_awaited) {
++        st->needs_await = false;
++        if (js_dispose_async_await(ctx, state, JS_UNDEFINED, true))
++            goto fail;
++        return;
++    }
++    if (st->has_err) {
++        v = st->err;
++        st->err = JS_UNDEFINED;
++        ret = JS_Call(ctx, st->resolving[1], JS_UNDEFINED, 1, &v);
++        JS_FreeValue(ctx, v);
++    } else {
++        ret = JS_Call(ctx, st->resolving[0], JS_UNDEFINED, 0, NULL);
++    }
++    JS_FreeValue(ctx, ret);
++    return;
++ fail:
++    /* no memory to go on with: the promise is rejected with that */
++    v = JS_GetException(ctx);
++    ret = JS_Call(ctx, st->resolving[1], JS_UNDEFINED, 1, &v);
++    JS_FreeValue(ctx, v);
++    JS_FreeValue(ctx, ret);
++}
++
++/* DisposeResources with awaits: a promise of the disposal of the
++   stack's resources, after an error when has_err */
++static JSValue js_dispose_async(JSContext *ctx, JSDisposableStack *ds,
++                                bool has_err, JSValue err)
++{
++    JSValue promise, state;
++    JSDisposeAsyncState *st;
++
++    st = js_mallocz(ctx, sizeof(*st));
++    if (!st) {
++        JS_FreeValue(ctx, err);
++        return JS_EXCEPTION;
++    }
++    st->err = JS_UNDEFINED;
++    st->resolving[0] = st->resolving[1] = JS_UNDEFINED;
++    state = JS_NewObjectProtoClass(ctx, JS_NULL, JS_CLASS_DISPOSE_ASYNC_STATE);
++    if (JS_IsException(state)) {
++        js_free(ctx, st);
++        JS_FreeValue(ctx, err);
++        return state;
++    }
++    JS_VALUE_GET_OBJ(state)->u.opaque = st;
++    st->list = *ds;
++    ds->res = NULL;
++    ds->count = ds->size = 0;
++    st->next = st->list.count;
++    st->has_err = has_err;
++    st->err = err;
++    promise = js_new_promise_capability(ctx, st->resolving, JS_UNDEFINED);
++    if (JS_IsException(promise)) {
++        JS_FreeValue(ctx, state);
++        return promise;
++    }
++    js_dispose_async_step(ctx, state);
++    JS_FreeValue(ctx, state);
++    return promise;
++}
++
++/* DisposableStack (magic 0) and AsyncDisposableStack (magic 1) */
++static JSValue js_disposable_stack_constructor(JSContext *ctx,
++                                               JSValueConst new_target,
++                                               int argc, JSValueConst *argv,
++                                               int magic)
++{
++    if (JS_IsUndefined(new_target))
++        return JS_ThrowTypeError(ctx, "constructor requires 'new'");
++    return js_disposable_stack_new(ctx, new_target, magic ?
++                                   JS_CLASS_ASYNC_DISPOSABLE_STACK :
++                                   JS_CLASS_DISPOSABLE_STACK, JS_UNDEFINED);
++}
++
++#define DS_CLASS(magic) ((magic) & 1 ? JS_CLASS_ASYNC_DISPOSABLE_STACK : \
++                         JS_CLASS_DISPOSABLE_STACK)
++
++static JSValue js_disposable_stack_get_disposed(JSContext *ctx,
++                                                JSValueConst this_val,
++                                                int magic)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    DS_CLASS(magic));
++    if (!ds)
++        return JS_EXCEPTION;
++    return js_bool(ds->disposed);
++}
++
++static JSValue js_disposable_stack_dispose(JSContext *ctx,
++                                           JSValueConst this_val,
++                                           int argc, JSValueConst *argv)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    JS_CLASS_DISPOSABLE_STACK);
++    if (!ds)
++        return JS_EXCEPTION;
++    if (ds->disposed)
++        return JS_UNDEFINED;
++    ds->disposed = true;
++    return js_dispose_sync(ctx, ds, false, JS_UNDEFINED);
++}
++
++static JSValue js_async_disposable_stack_dispose(JSContext *ctx,
++                                                 JSValueConst this_val,
++                                                 int argc, JSValueConst *argv)
++{
++    JSDisposableStack *ds;
++    JSValue promise, funcs[2], v, ret;
++
++    if (JS_VALUE_GET_TAG(this_val) != JS_TAG_OBJECT ||
++        JS_VALUE_GET_OBJ(this_val)->class_id != JS_CLASS_ASYNC_DISPOSABLE_STACK) {
++        promise = js_new_promise_capability(ctx, funcs, JS_UNDEFINED);
++        if (JS_IsException(promise))
++            return promise;
++        JS_ThrowTypeError(ctx, "not an AsyncDisposableStack");
++        v = JS_GetException(ctx);
++        ret = JS_Call(ctx, funcs[1], JS_UNDEFINED, 1, &v);
++        goto done;
++    }
++    ds = JS_VALUE_GET_OBJ(this_val)->u.opaque;
++    if (ds->disposed) {
++        promise = js_new_promise_capability(ctx, funcs, JS_UNDEFINED);
++        if (JS_IsException(promise))
++            return promise;
++        v = JS_UNDEFINED;
++        ret = JS_Call(ctx, funcs[0], JS_UNDEFINED, 1, &v);
++        goto done;
++    }
++    ds->disposed = true;
++    return js_dispose_async(ctx, ds, false, JS_UNDEFINED);
++ done:
++    JS_FreeValue(ctx, v);
++    JS_FreeValue(ctx, ret);
++    JS_FreeValue(ctx, funcs[0]);
++    JS_FreeValue(ctx, funcs[1]);
++    return promise;
++}
++
++static JSValue js_disposable_stack_use(JSContext *ctx, JSValueConst this_val,
++                                       int argc, JSValueConst *argv, int magic)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    DS_CLASS(magic));
++    if (!ds)
++        return JS_EXCEPTION;
++    if (ds->disposed)
++        return JS_ThrowReferenceError(ctx, "the stack has been disposed");
++    if (js_dispose_add_value(ctx, ds, argv[0], magic & 1))
++        return JS_EXCEPTION;
++    return js_dup(argv[0]);
++}
++
++static JSValue js_disposable_stack_adopt(JSContext *ctx, JSValueConst this_val,
++                                         int argc, JSValueConst *argv,
++                                         int magic)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    DS_CLASS(magic));
++    if (!ds)
++        return JS_EXCEPTION;
++    if (ds->disposed)
++        return JS_ThrowReferenceError(ctx, "the stack has been disposed");
++    if (!JS_IsFunction(ctx, argv[1]))
++        return JS_ThrowTypeError(ctx, "onDispose is not a function");
++    if (js_dispose_push(ctx, ds, argv[0], argv[1], DISPOSE_ADOPT |
++                        ((magic & 1) ? DISPOSE_ASYNC : DISPOSE_SYNC)))
++        return JS_EXCEPTION;
++    return js_dup(argv[0]);
++}
++
++static JSValue js_disposable_stack_defer(JSContext *ctx, JSValueConst this_val,
++                                         int argc, JSValueConst *argv,
++                                         int magic)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    DS_CLASS(magic));
++    if (!ds)
++        return JS_EXCEPTION;
++    if (ds->disposed)
++        return JS_ThrowReferenceError(ctx, "the stack has been disposed");
++    if (!JS_IsFunction(ctx, argv[0]))
++        return JS_ThrowTypeError(ctx, "onDispose is not a function");
++    /* called with the value as this: undefined */
++    if (js_dispose_push(ctx, ds, JS_UNDEFINED, argv[0],
++                        (magic & 1) ? DISPOSE_ASYNC : DISPOSE_SYNC))
++        return JS_EXCEPTION;
++    return JS_UNDEFINED;
++}
++
++static JSValue js_disposable_stack_move(JSContext *ctx, JSValueConst this_val,
++                                        int argc, JSValueConst *argv,
++                                        int magic)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    DS_CLASS(magic)), *nds;
++    JSValue obj;
++
++    if (!ds)
++        return JS_EXCEPTION;
++    if (ds->disposed)
++        return JS_ThrowReferenceError(ctx, "the stack has been disposed");
++    obj = js_disposable_stack_new(ctx, JS_UNDEFINED, DS_CLASS(magic),
++                                  ctx->class_proto[DS_CLASS(magic)]);
++    if (JS_IsException(obj))
++        return obj;
++    nds = JS_VALUE_GET_OBJ(obj)->u.opaque;
++    nds->res = ds->res;
++    nds->count = ds->count;
++    nds->size = ds->size;
++    ds->res = NULL;
++    ds->count = ds->size = 0;
++    ds->disposed = true;
++    return obj;
++}
++
++/* the methods a `using` block's hidden list is called by: use(value,
++   async), dispose([error]) and disposeAsync([error]), an error given
++   when the block threw it */
++static JSValue js_using_use(JSContext *ctx, JSValueConst this_val,
++                            int argc, JSValueConst *argv)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    JS_CLASS_DISPOSABLE_STACK);
++    if (!ds)
++        return JS_EXCEPTION;
++    if (js_dispose_add_value(ctx, ds, argv[0], JS_ToBool(ctx, argv[1])))
++        return JS_EXCEPTION;
++    return JS_UNDEFINED;
++}
++
++static JSValue js_using_dispose(JSContext *ctx, JSValueConst this_val,
++                                int argc, JSValueConst *argv, int magic)
++{
++    JSDisposableStack *ds = js_disposable_stack_get(ctx, this_val,
++                                                    JS_CLASS_DISPOSABLE_STACK);
++    if (!ds)
++        return JS_EXCEPTION;
++    if (magic)
++        return js_dispose_async(ctx, ds, argc > 0, argc > 0 ?
++                                js_dup(argv[0]) : JS_UNDEFINED);
++    return js_dispose_sync(ctx, ds, argc > 0, argc > 0 ?
++                           js_dup(argv[0]) : JS_UNDEFINED);
++}
++
++/* %IteratorPrototype%[Symbol.dispose] */
++static JSValue js_iterator_proto_dispose(JSContext *ctx, JSValueConst this_val,
++                                         int argc, JSValueConst *argv)
++{
++    JSValue method, ret;
++
++    method = JS_GetProperty(ctx, this_val, JS_ATOM_return);
++    if (JS_IsException(method))
++        return method;
++    if (JS_IsUndefined(method) || JS_IsNull(method))
++        return JS_UNDEFINED;
++    ret = JS_CallFree(ctx, method, this_val, 0, NULL);
++    if (JS_IsException(ret))
++        return ret;
++    JS_FreeValue(ctx, ret);
++    return JS_UNDEFINED;
++}
++
++static JSValue js_async_iterator_dispose_done(JSContext *ctx,
++                                              JSValueConst this_val,
++                                              int argc, JSValueConst *argv,
++                                              int magic, JSValueConst *data)
++{
++    return JS_UNDEFINED;
++}
++
++/* %AsyncIteratorPrototype%[Symbol.asyncDispose]: the iterator's return
++   called, its result awaited and undefined given */
++static JSValue js_async_iterator_proto_dispose(JSContext *ctx,
++                                               JSValueConst this_val,
++                                               int argc, JSValueConst *argv)
++{
++    JSValue promise, funcs[2], method, ret, wrapped, then_funcs[2], v;
++    int r;
++
++    promise = js_new_promise_capability(ctx, funcs, JS_UNDEFINED);
++    if (JS_IsException(promise))
++        return promise;
++    method = JS_GetProperty(ctx, this_val, JS_ATOM_return);
++    if (JS_IsException(method))
++        goto reject;
++    if (JS_IsUndefined(method) || JS_IsNull(method)) {
++        ret = JS_Call(ctx, funcs[0], JS_UNDEFINED, 0, NULL);
++        JS_FreeValue(ctx, ret);
++        goto done;
++    }
++    if (!JS_IsFunction(ctx, method)) {
++        JS_FreeValue(ctx, method);
++        JS_ThrowTypeError(ctx, "return is not a function");
++        goto reject;
++    }
++    v = JS_UNDEFINED;
++    ret = JS_CallFree(ctx, method, this_val, 1, &v);
++    if (JS_IsException(ret))
++        goto reject;
++    wrapped = js_promise_resolve(ctx, ctx->promise_ctor, 1, &ret, 0);
++    JS_FreeValue(ctx, ret);
++    if (JS_IsException(wrapped))
++        goto reject;
++    then_funcs[0] = JS_NewCFunctionData(ctx, js_async_iterator_dispose_done,
++                                        0, 0, 0, NULL);
++    if (JS_IsException(then_funcs[0])) {
++        JS_FreeValue(ctx, wrapped);
++        goto reject;
++    }
++    then_funcs[1] = JS_UNDEFINED;
++    r = perform_promise_then(ctx, wrapped, vc(then_funcs), vc(funcs));
++    JS_FreeValue(ctx, wrapped);
++    JS_FreeValue(ctx, then_funcs[0]);
++    if (r)
++        goto reject;
++    goto done;
++ reject:
++    v = JS_GetException(ctx);
++    ret = JS_Call(ctx, funcs[1], JS_UNDEFINED, 1, &v);
++    JS_FreeValue(ctx, v);
++    JS_FreeValue(ctx, ret);
++ done:
++    JS_FreeValue(ctx, funcs[0]);
++    JS_FreeValue(ctx, funcs[1]);
++    return promise;
++}
++
++static const JSCFunctionListEntry js_disposable_stack_proto_funcs[] = {
++    JS_CGETSET_MAGIC_DEF("disposed", js_disposable_stack_get_disposed, NULL, 0 ),
++    JS_CFUNC_DEF("dispose", 0, js_disposable_stack_dispose ),
++    JS_CFUNC_MAGIC_DEF("use", 1, js_disposable_stack_use, 0 ),
++    JS_CFUNC_MAGIC_DEF("adopt", 2, js_disposable_stack_adopt, 0 ),
++    JS_CFUNC_MAGIC_DEF("defer", 1, js_disposable_stack_defer, 0 ),
++    JS_CFUNC_MAGIC_DEF("move", 0, js_disposable_stack_move, 0 ),
++    JS_PROP_STRING_DEF("[Symbol.toStringTag]", "DisposableStack", JS_PROP_CONFIGURABLE ),
++};
++
++static const JSCFunctionListEntry js_async_disposable_stack_proto_funcs[] = {
++    JS_CGETSET_MAGIC_DEF("disposed", js_disposable_stack_get_disposed, NULL, 1 ),
++    JS_CFUNC_DEF("disposeAsync", 0, js_async_disposable_stack_dispose ),
++    JS_CFUNC_MAGIC_DEF("use", 1, js_disposable_stack_use, 1 ),
++    JS_CFUNC_MAGIC_DEF("adopt", 2, js_disposable_stack_adopt, 1 ),
++    JS_CFUNC_MAGIC_DEF("defer", 1, js_disposable_stack_defer, 1 ),
++    JS_CFUNC_MAGIC_DEF("move", 0, js_disposable_stack_move, 1 ),
++    JS_PROP_STRING_DEF("[Symbol.toStringTag]", "AsyncDisposableStack", JS_PROP_CONFIGURABLE ),
++};
++
++static const JSCFunctionListEntry js_using_proto_funcs[] = {
++    JS_CFUNC_DEF("use", 2, js_using_use ),
++    JS_CFUNC_MAGIC_DEF("dispose", 1, js_using_dispose, 0 ),
++    JS_CFUNC_MAGIC_DEF("disposeAsync", 1, js_using_dispose, 1 ),
++};
++
++/* a key the runtime's own symbol names, as a method of obj: the same
++   function as the property `alias` names when it is given */
++static int js_define_dispose_key(JSContext *ctx, JSValueConst obj, bool async,
++                                 JSValue func)
++{
++    if (JS_IsException(func))
++        return -1;
++    return JS_DefinePropertyValue(ctx, obj, js_dispose_atom(ctx, async), func,
++                                  JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
++}
++
++static int JS_AddIntrinsicDisposable(JSContext *ctx)
++{
++    JSRuntime *rt = ctx->rt;
++    JSValue sym, global, symbol_ctor, obj, proto, f;
++    int i;
++
++    for (i = 0; i < 2; i++) {
++        JSAtom *pa = i ? &rt->atom_sym_async_dispose : &rt->atom_sym_dispose;
++        if (*pa == JS_ATOM_NULL) {
++            sym = JS_NewSymbol(ctx, i ? "Symbol.asyncDispose" :
++                               "Symbol.dispose", false);
++            if (JS_IsException(sym))
++                return -1;
++            *pa = JS_ValueToAtom(ctx, sym);
++            JS_FreeValue(ctx, sym);
++        }
++    }
++    if (rt->atom_using == JS_ATOM_NULL) {
++        rt->atom_using = JS_NewAtom(ctx, "using");
++        if (rt->atom_using == JS_ATOM_NULL)
++            return -1;
++    }
++    /* Symbol.dispose and Symbol.asyncDispose */
++    global = JS_GetGlobalObject(ctx);
++    symbol_ctor = JS_GetPropertyStr(ctx, global, "Symbol");
++    JS_FreeValue(ctx, global);
++    if (JS_IsException(symbol_ctor))
++        return -1;
++    for (i = 0; i < 2; i++) {
++        if (JS_DefinePropertyValueStr(ctx, symbol_ctor,
++                                      i ? "asyncDispose" : "dispose",
++                                      JS_AtomToValue(ctx, js_dispose_atom(ctx, i)),
++                                      0) < 0) {
++            JS_FreeValue(ctx, symbol_ctor);
++            return -1;
++        }
++    }
++    JS_FreeValue(ctx, symbol_ctor);
++
++    /* Iterator.prototype[Symbol.dispose] and
++       %AsyncIteratorPrototype%[Symbol.asyncDispose] */
++    f = JS_NewCFunction(ctx, js_iterator_proto_dispose, "[Symbol.dispose]", 0);
++    if (js_define_dispose_key(ctx, ctx->class_proto[JS_CLASS_ITERATOR], false, f) < 0)
++        return -1;
++    f = JS_NewCFunction(ctx, js_async_iterator_proto_dispose,
++                        "[Symbol.asyncDispose]", 0);
++    if (js_define_dispose_key(ctx, ctx->async_iterator_proto, true, f) < 0)
++        return -1;
++
++    /* DisposableStack and AsyncDisposableStack */
++    for (i = 0; i < 2; i++) {
++        int class_id = DS_CLASS(i);
++        JSCFunctionType ft = { .constructor_magic = js_disposable_stack_constructor };
++
++        proto = JS_NewObject(ctx);
++        if (JS_IsException(proto))
++            return -1;
++        ctx->class_proto[class_id] = proto;
++        if (JS_SetPropertyFunctionList(ctx, proto,
++                                       i ? js_async_disposable_stack_proto_funcs :
++                                       js_disposable_stack_proto_funcs,
++                                       i ? countof(js_async_disposable_stack_proto_funcs) :
++                                       countof(js_disposable_stack_proto_funcs)))
++            return -1;
++        /* [Symbol.dispose] is dispose itself, [Symbol.asyncDispose]
++           disposeAsync */
++        f = JS_GetPropertyStr(ctx, proto, i ? "disposeAsync" : "dispose");
++        if (js_define_dispose_key(ctx, proto, i, f) < 0)
++            return -1;
++        obj = JS_NewCFunction3(ctx, ft.generic,
++                               i ? "AsyncDisposableStack" : "DisposableStack", 0,
++                               JS_CFUNC_constructor_magic, i,
++                               ctx->function_proto, 0);
++        if (JS_IsException(obj))
++            return -1;
++        JS_NewGlobalCConstructor2(ctx, obj,
++                                  i ? "AsyncDisposableStack" : "DisposableStack",
++                                  proto);
++    }
++
++    /* the prototype of a `using` block's list */
++    ctx->using_proto = JS_NewObjectProtoList(ctx, JS_NULL, js_using_proto_funcs,
++                                             countof(js_using_proto_funcs));
++    if (JS_IsException(ctx->using_proto))
++        return -1;
++    return 0;
++}
++
++static JSValue js_using_list_new(JSContext *ctx)
++{
++    return js_disposable_stack_new(ctx, JS_UNDEFINED, JS_CLASS_DISPOSABLE_STACK,
++                                   ctx->using_proto);
++}
++
+ /*
+  * VitaSurf: Uint8Array's base64 and hex encodings (ES2026: fromBase64,
+  * fromHex, toBase64, toHex, setFromBase64, setFromHex), as the

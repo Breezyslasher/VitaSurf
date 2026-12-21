@@ -1,0 +1,46 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 10a54ae..c553814 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5127,6 +5127,7 @@ struct html_reach_change {
+ 	bool classes_lost;		/**< more than fit in classes */
+ 	dom_string *ids[2];		/**< the id before and after */
+ 	dom_string *attr;		/**< the attribute's name */
++	dom_string *was, *now;		/**< its values, or NULL (VitaSurf) */
+ };
+ 
+ static bool html_reach_sheet_hit(const css_stylesheet *sheet,
+@@ -5162,9 +5163,23 @@ static bool html_reach_sheet_hit(const css_stylesheet *sheet,
+ 			}
+ 			break;
+ 		case CSS_DYNAMIC_KEY_ATTRIBUTE:
++			/* a name tested only for values it neither had nor
++			 * has counts for nothing (VitaSurf): primer's
++			 * :has([role=treeitem]:focus-visible) had GitHub's
++			 * every role selected the ancestors again */
+ 			if (ch->attr != NULL &&
+ 			    dom_string_caseless_lwc_isequal(ch->attr,
+-					keys[i].name))
++					keys[i].name) &&
++			    css_stylesheet_reach_attr_counts(sheet, reach,
++					keys[i].name,
++					ch->was != NULL ?
++					dom_string_data(ch->was) : NULL,
++					ch->was != NULL ?
++					dom_string_byte_length(ch->was) : 0,
++					ch->now != NULL ?
++					dom_string_data(ch->now) : NULL,
++					ch->now != NULL ?
++					dom_string_byte_length(ch->now) : 0))
+ 				return true;
+ 			break;
+ 		default:
+@@ -6489,6 +6504,8 @@ static void html_reach_change_make(struct html_reach_change *rc,
+ 
+ 	memset(rc, 0, sizeof(*rc));
+ 	rc->attr = ch->name;
++	rc->was = ch->old;
++	rc->now = now;
+ 	if (strcasecmp(name, "class") == 0) {
+ 		const char *a = ch->old != NULL ?
+ 			dom_string_data(ch->old) : "";

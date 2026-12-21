@@ -1,0 +1,15 @@
+<!DOCTYPE html>
+<!-- filter: blur() as a Gaussian of its standard deviation, fading into
+     what is around the box (VitaSurf): a plain box blurred in steps, its
+     edge faded from its clip's edge where it is clipped, and an opaque
+     picture (a JPEG) drawn through any filter vanished. To look at beside
+     Chrome: a box blurred inside a clip, a free one, and a picture. -->
+<html><body style="margin:0;background:#222">
+<div style="position:absolute;left:40px;top:40px;width:192px;height:192px;overflow:hidden;background:#123">
+ <div style="position:absolute;left:-20px;top:-20px;width:calc(100% + 40px);height:calc(100% + 40px);background:#e87;filter:blur(20px)"></div>
+</div>
+<div style="position:absolute;left:300px;top:40px;width:150px;height:100px;background:#4af;filter:blur(10px)"></div>
+<div style="position:absolute;left:520px;top:40px;width:192px;height:192px;overflow:hidden;background:#123">
+ <div style="position:absolute;left:-20px;top:-20px;width:calc(100% + 40px);height:calc(100% + 40px);background-image:url(data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2240%22 height=%2240%22%3E%3Crect width=%2240%22 height=%2240%22 fill=%22%2351b4a0%22/%3E%3Ccircle cx=%2220%22 cy=%2220%22 r=%228%22 fill=%22white%22/%3E%3C/svg%3E);background-size:100% 100%;filter:blur(20px)"></div>
+</div>
+</body></html>

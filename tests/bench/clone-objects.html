@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- structuredClone of nested plain objects, as an ad library's messages
+     carry its configuration (storage.js clone, VitaSurf). Prints the time. -->
+<html><head><meta charset=utf-8></head><body><script>
+function make(d) {
+  var o = { id: 'slot' + d, sizes: [[300, 250], [728, 90]], on: true, n: d * 3, meta: null };
+  if (d > 0) { o.kids = []; for (var i = 0; i < 4; i++) o.kids.push(make(d - 1)); o.map = { a: make(d - 1), b: 'x', c: 1.5 }; }
+  return o;
+}
+var v = make(4), i, t = performance.now();
+for (i = 0; i < 100; i++) structuredClone(v);
+console.log('clone-objects bench: 100 clones in ' + Math.round(performance.now() - t) + ' ms');
+</script></body></html>

@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<!-- An interface's attributes and operations are enumerable, as WebIDL
+     has them, its constructor and Symbol.toStringTag not (VitaSurf,
+     enumerate_members in vita/js/ifaces.c): the prelude defined most
+     members with Object.defineProperty's default, so for (k in
+     document) found 103 fewer names than Chrome. Each answer is
+     Chrome's; each line must say PASS. -->
+<html><body><script>
+var WANT = [
+"Document.prototype.createElement: enum fn",
+"Document.prototype.body: enum get",
+"Document.prototype.title: enum get",
+"Document.prototype.querySelector: enum fn",
+"Node.prototype.appendChild: enum fn",
+"Node.prototype.firstChild: enum get",
+"Node.prototype.ELEMENT_NODE: enum value fixed",
+"Node.ELEMENT_NODE: enum value fixed",
+"Element.prototype.getAttribute: enum fn",
+"Element.prototype.id: enum get",
+"Element.prototype.innerHTML: enum get",
+"HTMLElement.prototype.click: enum fn",
+"HTMLElement.prototype.hidden: enum get",
+"HTMLElement.prototype.onclick: enum get",
+"EventTarget.prototype.addEventListener: enum fn",
+"Event.prototype.preventDefault: enum fn",
+"Event.prototype.type: enum get",
+"Event.prototype.AT_TARGET: enum value fixed",
+"URL.createObjectURL: enum fn",
+"URL.prototype.href: enum get",
+"URL.prototype.toJSON: enum fn",
+"HTMLInputElement.prototype.value: enum get",
+"HTMLAnchorElement.prototype.href: enum get",
+"Document.prototype.constructor: hidden fn",
+"Element.prototype.constructor: hidden fn",
+"URL.prototype.constructor: hidden fn",
+"Response.json: enum fn",
+"Response.prototype.ok: enum get",
+"Promise.resolve: hidden fn",
+"Array.prototype.map: hidden fn",
+"Document.prototype @@toStringTag: hidden value",
+"Element.prototype @@toStringTag: hidden value",
+"URL.prototype @@toStringTag: hidden value",
+"for-in document: createElement=true body=true querySelector=true addEventListener=true nodeType=true ELEMENT_NODE=true title=true cookie=true constructor=true",
+"for-in div: id=true className=true click=true appendChild=true getAttribute=true onclick=true style=true hidden=true constructor=true"
+];
+function en(o, k) {
+  var d = Object.getOwnPropertyDescriptor(o, k);
+  return d ? (d.enumerable ? 'enum' : 'hidden') + (d.get ? ' get' : typeof d.value === 'function' ? ' fn' : ' value') + (d.configurable ? '' : ' fixed') : 'absent';
+}
+var lines = [], checks = [
+  ['Document.prototype', 'createElement'], ['Document.prototype', 'body'], ['Document.prototype', 'title'],
+  ['Document.prototype', 'querySelector'], ['Node.prototype', 'appendChild'], ['Node.prototype', 'firstChild'],
+  ['Node.prototype', 'ELEMENT_NODE'], ['Node', 'ELEMENT_NODE'], ['Element.prototype', 'getAttribute'],
+  ['Element.prototype', 'id'], ['Element.prototype', 'innerHTML'], ['HTMLElement.prototype', 'click'],
+  ['HTMLElement.prototype', 'hidden'], ['HTMLElement.prototype', 'onclick'], ['EventTarget.prototype', 'addEventListener'],
+  ['Event.prototype', 'preventDefault'], ['Event.prototype', 'type'], ['Event.prototype', 'AT_TARGET'],
+  ['URL', 'createObjectURL'], ['URL.prototype', 'href'], ['URL.prototype', 'toJSON'],
+  ['HTMLInputElement.prototype', 'value'], ['HTMLAnchorElement.prototype', 'href'],
+  ['Document.prototype', 'constructor'], ['Element.prototype', 'constructor'], ['URL.prototype', 'constructor'],
+  ['Response', 'json'], ['Response.prototype', 'ok'], ['Promise', 'resolve'], ['Array.prototype', 'map']
+];
+checks.forEach(function (c) {
+  var o = c[0].split('.').reduce(function (a, k) { return a[k]; }, window);
+  lines.push(c[0] + '.' + c[1] + ': ' + en(o, c[1]));
+});
+['Document.prototype', 'Element.prototype', 'URL.prototype'].forEach(function (p) {
+  var o = p.split('.').reduce(function (a, k) { return a[k]; }, window);
+  lines.push(p + ' @@toStringTag: ' + en(o, Symbol.toStringTag));
+});
+var seen = {};
+for (var k in document) seen[k] = 1;
+lines.push('for-in document: ' + ['createElement', 'body', 'querySelector', 'addEventListener', 'nodeType', 'ELEMENT_NODE', 'title', 'cookie', 'constructor'].map(function (k) { return k + '=' + !!seen[k]; }).join(' '));
+var el = document.createElement('div'), es = {};
+for (var k2 in el) es[k2] = 1;
+lines.push('for-in div: ' + ['id', 'className', 'click', 'appendChild', 'getAttribute', 'onclick', 'style', 'hidden', 'constructor'].map(function (k) { return k + '=' + !!es[k]; }).join(' '));
+lines.forEach(function (l, i) {
+  if (WANT === null) { console.log('member-enumerable: GOT ' + JSON.stringify(l)); return; }
+  console.log('member-enumerable: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('member-enumerable: done');
+</script></body></html>

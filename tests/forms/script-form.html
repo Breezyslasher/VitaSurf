@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<!-- A form a script made, typed into and submitted by taps (VitaSurf),
+     as a React login form is: its controls are filed under no form the
+     content knows, and a tap on its submit button submitted nothing.
+     Results drawn under a focused field must show at once, and the form
+     replaced by the page once signed in must go from the screen, which
+     its focused field had held off. Run by script-form-test.sh. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font: 16px/20px sans-serif; }
+input, button { position: absolute; left: 100px; width: 200px; height: 30px; }
+</style></head><body>
+<div id=app></div>
+<script>
+function t(label, got, want) { console.log('script-form: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var app = document.getElementById('app');
+var form = document.createElement('form');
+var user = document.createElement('input');
+user.required = true; user.style.top = '40px';
+var pass = document.createElement('input');
+pass.type = 'password'; pass.required = true; pass.style.top = '90px';
+var go = document.createElement('button');
+go.type = 'submit'; go.textContent = 'Sign in'; go.style.top = '140px';
+var live = document.createElement('div');
+live.style.cssText = 'position:absolute;left:100px;top:190px';
+form.appendChild(user); form.appendChild(pass); form.appendChild(go);
+app.appendChild(form); app.appendChild(live);
+user.addEventListener('input', function () {
+  live.innerHTML = '<p style="margin:0">matches for ' + user.value + '</p>';
+});
+function check() {
+  t('results under the focused field are laid out', live.offsetHeight, 20);
+}
+form.addEventListener('submit', function (e) {
+  e.preventDefault();
+  t('submitted with the name typed', user.value, 'tester');
+  t('and the password typed', pass.value.length, 11);
+  setTimeout(function () {
+    app.innerHTML = '<p id=home style="margin:0">Signed in</p>';
+    setTimeout(function () {
+      t('the page that replaced the form is laid out',
+        document.getElementById('home').offsetHeight, 20);
+      console.log('script-form: done');
+    }, 500);
+  }, 100);
+});
+</script></body></html>

@@ -1,0 +1,167 @@
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index 3bf196b..a42c65e 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -668,11 +668,60 @@ static nserror html_process_inserted_meta(html_content *c, dom_node *n)
+  * \param node The DOM node being inserted
+  * \return NSERROR_OK on success else appropriate error code
+  */
++static bool html_process_title(html_content *c, dom_node *node);
++
++/**
++ * The document's title element taken again: the first HTML title in
++ * tree order, as the HTML standard has it, where the first one inserted
++ * had been kept for good, so a page that took it out and made another
++ * kept the old title (VitaSurf). With none, the content has no title.
++ */
++static void html_title_refresh(html_content *htmlc)
++{
++	dom_node *n = NULL, *found = NULL;
++	dom_string *ns = NULL;
++
++	if (htmlc->document == NULL)
++		return;
++	while ((n = dom_node_vita_find_tag((dom_node *)htmlc->document, n,
++			corestring_lwc_title, NULL)) != NULL) {
++		bool html = true;
++
++		if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR &&
++				ns != NULL) {
++			html = dom_string_isequal(ns, corestring_dom_html_namespace);
++			dom_string_unref(ns);
++		}
++		ns = NULL;
++		if (html) {
++			found = n;
++			break;
++		}
++	}
++	if (found != htmlc->title) {
++		if (htmlc->title != NULL)
++			dom_node_unref(htmlc->title);
++		htmlc->title = found != NULL ? dom_node_ref(found) : NULL;
++	}
++	if (found != NULL) {
++		html_process_title(htmlc, found);
++	} else if (htmlc->base.title != NULL) {
++		free(htmlc->base.title);
++		htmlc->base.title = NULL;
++		if (htmlc->base.status == CONTENT_STATUS_READY ||
++				htmlc->base.status == CONTENT_STATUS_DONE)
++			content_broadcast(&htmlc->base, CONTENT_MSG_TITLE, NULL);
++	}
++}
++
+ static nserror html_process_inserted_title(html_content *htmlc, dom_node *node)
+ {
+ 	if (htmlc->title == NULL) {
+-		/* only the first title is considered */
++		/* the parser's first title, as it reads the head */
+ 		htmlc->title = dom_node_ref(node);
++	} else if (htmlc->title != node) {
++		/* another, before it or after one taken out (VitaSurf) */
++		html_title_refresh(htmlc);
+ 	}
+ 	return NSERROR_OK;
+ }
+@@ -684,7 +733,7 @@ static bool html_process_title(html_content *c, dom_node *node)
+ 	dom_exception exc; /* returned by libdom functions */
+ 	dom_string *title;
+ 	char *title_str;
+-	bool success;
++	bool success, changed;
+ 
+ 	exc = dom_node_get_text_content(node, &title);
+ 	if ((exc != DOM_NO_ERR) || (title == NULL)) {
+@@ -698,10 +747,18 @@ static bool html_process_title(html_content *c, dom_node *node)
+ 		return false;
+ 	}
+ 
++	changed = c->base.title == NULL ||
++			strcmp(c->base.title, title_str) != 0;
+ 	success = content__set_title(&c->base, title_str);
+ 
+ 	free(title_str);
+ 
++	/* once the page is shown, its window hears of a new title, which
++	 * it had read only as the page became ready (VitaSurf) */
++	if (success && changed && (c->base.status == CONTENT_STATUS_READY ||
++			c->base.status == CONTENT_STATUS_DONE))
++		content_broadcast(&c->base, CONTENT_MSG_TITLE, NULL);
++
+ 	return success;
+ }
+ 
+@@ -977,6 +1034,9 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
+ 			dom_node_unref(node);
+ 			return;
+ 		}
++		/* our title taken out: the next one is the title (VitaSurf) */
++		if (htmlc->title != NULL && html_node_detached(htmlc->title))
++			html_title_refresh(htmlc);
+ 
+ 		exc = dom_node_get_node_type(node, &type);
+ 		if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c40f60a..b899628 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2714,8 +2714,7 @@ static void html_relayout_done(html_content *c, bool success)
+ 
+ 
+ /* exported interface documented in html/private.h */
+-/** Whether a node is no longer in its document (VitaSurf). */
+-static bool html_node_detached(dom_node *node)
++bool html_node_detached(dom_node *node)
+ {
+ 	dom_node *n = dom_node_ref(node), *up = NULL;
+ 	dom_node_type type = DOM_ELEMENT_NODE;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index b339c57..3b0e55a 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1111,4 +1111,7 @@ bool html_order_outer_subjects(html_content *c, css_dynamic_key **keys,
+ void html_parse_begin(html_content *html);
+ void html_parse_end(html_content *html);
+ 
++/** Whether a node is no longer in its document (VitaSurf). */
++bool html_node_detached(dom_node *node);
++
+ #endif
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 8155249..f39fa02 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -1997,6 +1997,16 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
+ 		break;
+ 
+ 
++	case CONTENT_MSG_TITLE:
++		/* a page's script gave it another title: the window shows
++		 * it, as browsers do (VitaSurf; youtube.com titles each
++		 * page so) */
++		if (c == bw->current_content &&
++				bw->browser_window_type == BROWSER_WINDOW_NORMAL)
++			guit->window->set_title(bw->window,
++					content_get_title(c));
++		break;
++
+ 	case CONTENT_MSG_TEXTSEARCH:
+ 		switch (event->data.textsearch.type) {
+ 		case CONTENT_TEXTSEARCH_FIND:
+diff --git a/include/netsurf/content_type.h b/include/netsurf/content_type.h
+index 0a6b830..9564233 100644
+--- a/include/netsurf/content_type.h
++++ b/include/netsurf/content_type.h
+@@ -176,7 +176,10 @@ typedef enum {
+ 	CONTENT_MSG_GADGETCLICK,
+ 
+ 	/** A free text search action has occurred */
+-	CONTENT_MSG_TEXTSEARCH
++	CONTENT_MSG_TEXTSEARCH,
++
++	/** The title changed after the content was shown (VitaSurf) */
++	CONTENT_MSG_TITLE
+ } content_msg;
+ 
+ 

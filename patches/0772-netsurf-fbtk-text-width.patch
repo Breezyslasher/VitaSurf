@@ -1,0 +1,58 @@
+diff --git a/frontends/framebuffer/fbtk.h b/frontends/framebuffer/fbtk.h
+index d18907b..dca0afd 100644
+--- a/frontends/framebuffer/fbtk.h
++++ b/frontends/framebuffer/fbtk.h
+@@ -587,6 +587,20 @@ void fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw);
+  */
+ void fbtk_set_text(fbtk_widget_t *widget, const char *text);
+ 
++/**
++ * How wide text would be drawn in a text widget, and the room the widget
++ * has for it (VitaSurf), so that a caller can wrap or shorten what it
++ * puts there rather than have its end cut off.
++ *
++ * @param widget Text widget.
++ * @param text UTF-8 text, not necessarily the widget's own.
++ * @param length Its length in bytes.
++ * @param room Set to the width the widget can show, if not NULL.
++ * @return The text's width in pixels, or 0 for a widget not of text.
++ */
++int fbtk_text_width(fbtk_widget_t *widget, const char *text, size_t length,
++		int *room);
++
+ 
+ /**
+  * Give widget input focus.
+diff --git a/frontends/framebuffer/fbtk/text.c b/frontends/framebuffer/fbtk/text.c
+index fc82c27..e794b71 100644
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -545,6 +545,28 @@ fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw)
+ 	fbtk_set_handler(widget, FBTK_CBT_INPUT, text_input, widget);
+ }
+ 
++/* exported function documented in fbtk.h */
++int
++fbtk_text_width(fbtk_widget_t *widget, const char *text, size_t length,
++		int *room)
++{
++	plot_font_style_t font_style;
++	int fh;
++	int padding;
++	int width = 0;
++
++	if (room != NULL)
++		*room = 0;
++	if ((widget == NULL) || (widget->type != FB_WIDGET_TYPE_TEXT))
++		return 0;
++	fb_text_font_style(widget, &fh, &padding, &font_style);
++	if (room != NULL)
++		*room = widget->width - padding - padding;
++	if (fb_font_width(&font_style, text, length, &width) != NSERROR_OK)
++		return 0;
++	return width;
++}
++
+ /* exported function documented in fbtk.h */
+ void
+ fbtk_set_text(fbtk_widget_t *widget, const char *text)

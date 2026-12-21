@@ -1,0 +1,124 @@
+diff --git a/include/dom/html/html_input_element.h b/include/dom/html/html_input_element.h
+index c73dca3..226439c 100644
+--- a/include/dom/html/html_input_element.h
++++ b/include/dom/html/html_input_element.h
+@@ -119,6 +119,13 @@ dom_exception dom_html_input_element_get_value(
+ dom_exception dom_html_input_element_set_value(
+ 	dom_html_input_element *input, dom_string *value);
+ 
++/* VitaSurf: the value stands apart from the attribute once set; these
++ * clear that and ask whether it is so */
++dom_exception dom_html_input_element_vita_reset_value(
++	dom_html_input_element *input);
++dom_exception dom_html_input_element_vita_value_dirty(
++	dom_html_input_element *input, bool *dirty);
++
+ dom_exception dom_html_input_element_blur(dom_html_input_element *ele);
+ dom_exception dom_html_input_element_focus(dom_html_input_element *ele);
+ dom_exception dom_html_input_element_select(dom_html_input_element *ele);
+diff --git a/src/html/html_input_element.c b/src/html/html_input_element.c
+index 07cdcc8..d6525c6 100644
+--- a/src/html/html_input_element.c
++++ b/src/html/html_input_element.c
+@@ -68,6 +68,8 @@ dom_exception _dom_html_input_element_initialise(
+ 	ele->default_value_set = false;
+ 	ele->checked = false;
+ 	ele->checked_set = false;
++	ele->value = NULL;
++	ele->value_dirty = false;
+ 
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+@@ -83,6 +85,10 @@ void _dom_html_input_element_finalise(struct dom_html_input_element *ele)
+ 		dom_string_unref(ele->default_value);
+ 		ele->default_value = NULL;
+ 	}
++	if (ele->value != NULL) {
++		dom_string_unref(ele->value);
++		ele->value = NULL;
++	}
+ 
+ 	_dom_html_element_finalise(&ele->base);
+ }
+@@ -347,6 +353,8 @@ dom_exception _dom_html_input_element_copy_internal(
+ 	new->default_value_set = old->default_value_set;
+ 	new->checked = old->checked;
+ 	new->checked_set = old->checked_set;
++	new->value = old->value == NULL ? NULL : dom_string_ref(old->value);
++	new->value_dirty = old->value_dirty;
+ 
+ 	return DOM_NO_ERR;
+ }
+@@ -399,7 +407,58 @@ SIMPLE_GET_SET(name);
+ SIMPLE_GET_SET(src);
+ SIMPLE_GET(type);
+ SIMPLE_GET_SET(use_map);
+-SIMPLE_GET_SET(value);
++
++/* The value (VitaSurf): the value attribute until the value is set, by
++ * script or by the user, and then a value of its own that the attribute
++ * no longer changes, as the HTML standard's dirty value flag has it. It
++ * had been the attribute itself, so typing into a field or setting
++ * input.value changed getAttribute('value'), [value] selectors and
++ * defaultValue. Form reset clears it again
++ * (dom_html_input_element_vita_reset_value). */
++dom_exception dom_html_input_element_get_value(
++		dom_html_input_element *element, dom_string **value)
++{
++	dom_string *memo;
++
++	if (element->value_dirty) {
++		*value = element->value == NULL ? NULL :
++				dom_string_ref(element->value);
++		return DOM_NO_ERR;
++	}
++	memo = ((struct dom_html_document *)
++		((struct dom_node_internal *)element)->owner)->
++		memoised[hds_value];
++	return dom_element_get_attribute(element, memo, value);
++}
++
++dom_exception dom_html_input_element_set_value(
++		dom_html_input_element *element, dom_string *value)
++{
++	if (value != NULL)
++		dom_string_ref(value);
++	if (element->value != NULL)
++		dom_string_unref(element->value);
++	element->value = value;
++	element->value_dirty = true;
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_input_element_vita_reset_value(
++		dom_html_input_element *element)
++{
++	if (element->value != NULL)
++		dom_string_unref(element->value);
++	element->value = NULL;
++	element->value_dirty = false;
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_input_element_vita_value_dirty(
++		dom_html_input_element *element, bool *dirty)
++{
++	*dirty = element->value_dirty;
++	return DOM_NO_ERR;
++}
+ 
+ dom_exception dom_html_input_element_get_size(
+ 	dom_html_input_element *input, dom_ulong *size)
+diff --git a/src/html/html_input_element.h b/src/html/html_input_element.h
+index 3600561..69d96e1 100644
+--- a/src/html/html_input_element.h
++++ b/src/html/html_input_element.h
+@@ -23,6 +23,8 @@ struct dom_html_input_element {
+ 	bool default_value_set; /**< Whether default_value has been set */
+ 	bool checked; /**< Whether the element has been checked by a click */
+ 	bool checked_set;
++	dom_string *value; /**< The value, once dirty (VitaSurf) */
++	bool value_dirty; /**< Whether value stands apart from the attribute */
+ };
+ 
+ /* Create a dom_html_input_element object */

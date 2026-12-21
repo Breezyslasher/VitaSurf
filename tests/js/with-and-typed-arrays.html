@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<!-- A with statement's object binding asks HasProperty again for each get
+     and set, as ECMA-262's Object Environment Records have it: a binding
+     gone since is undefined, a ReferenceError in strict code, and a set
+     after it creates the property again (patch 0744); a var target in a
+     destructuring binding inside a with is resolved before the property
+     is read; and a typed array's subarray gives a length-tracking species
+     constructor two arguments and keeps its byte offset when an argument
+     detaches its buffer, while [[Set]] on a key past its end, or NaN, for
+     another receiver is true with the value unconverted (patch 0741).
+     Each answer is test262's; the typed array ones are Chrome's too, and
+     the with ones, which V8 has not taken up, are not run in Chrome. Each
+     line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var OUT = [];
+function rec(name, f) { try { OUT.push([name, String(f())]); } catch (e) { OUT.push([name, 'threw ' + e.constructor.name]); } }
+function traps(log, target) {
+  return new Proxy(target, {
+    has: function (t, k) { log.push('has:' + String(k)); return Reflect.has(t, k); },
+    get: function (t, k, r) { log.push('get:' + String(k)); return Reflect.get(t, k, r); },
+    set: function (t, k, v, r) { log.push('set:' + String(k)); return Reflect.set(t, k, v, r); }
+  });
+}
+rec('with get through a proxy', function () { var log = []; var p = traps(log, { v: 1 }); with (p) { v; } return log.join(); });
+rec('with call through a proxy', function () { var log = []; var p = traps(log, { f: function () { return 2; } }); with (p) { f(); } return log.join(); });
+rec('with set through a proxy', function () { var log = []; var p = traps(log, { v: 1 }); with (p) { v = 3; } return log.join(); });
+rec('with compound set through a proxy', function () { var log = []; var p = traps(log, { v: 1 }); with (p) { v += 3; } return log.join(); });
+rec('with binding deleted by unscopables, sloppy', function () {
+  var env = { v: 1 }; env[Symbol.unscopables] = undefined;
+  Object.defineProperty(env, Symbol.unscopables, { get: function () { delete env.v; return undefined; } });
+  var r; with (env) { r = v; } return String(r);
+});
+rec('with binding deleted by unscopables, strict function', function () {
+  var env = { v: 1 };
+  Object.defineProperty(env, Symbol.unscopables, { get: function () { delete env.v; return undefined; } });
+  with (env) { return (function () { 'use strict'; return v; })(); }
+});
+rec('with binding deleted before a set, sloppy', function () { var env = { v: 1 }; with (env) { v = (delete env.v, 5); } return JSON.stringify(env); });
+rec('with var destructuring resolves first', function () {
+  var log = []; var env = new Proxy({}, { has: function (t, k) { log.push('has:' + String(k)); return false; } });
+  var src = { get p() { log.push('get p'); return undefined; } };
+  with (env) { var { p: wbTarget = 7 } = src; }
+  return log.filter(function (x) { return x !== 'has:Symbol(Symbol.unscopables)'; }).join() + '|' + wbTarget;
+});
+rec('typed array subarray, species gets two arguments when tracking', function () {
+  var rab = new ArrayBuffer(8, { maxByteLength: 16 }); var ta = new Uint8Array(rab); var got;
+  ta.constructor = {}; ta.constructor[Symbol.species] = function () { got = arguments.length; return new Uint8Array(arguments[0], arguments[1]); };
+  ta.subarray(2); return got;
+});
+rec('typed array subarray, three when not tracking', function () {
+  var ta = new Uint8Array(8); var got;
+  ta.constructor = {}; ta.constructor[Symbol.species] = function () { got = arguments.length + ':' + arguments[2]; return new Uint8Array(arguments[0], arguments[1], arguments[2]); };
+  ta.subarray(2); return got;
+});
+rec('typed array subarray, offset kept when detached by end', function () {
+  var ab = new ArrayBuffer(8); var ta = new Uint16Array(ab, 2, 1); var got;
+  ta.constructor = {}; ta.constructor[Symbol.species] = function (b, off, len) { got = off + ',' + len; return new Uint16Array(0); };
+  ta.subarray(1, { valueOf: function () { ab.transfer(); return 0; } }); return got;
+});
+rec('typed array set past the end, other receiver', function () {
+  var ta = new Uint8Array(2); var calls = 0; var o = {};
+  var r = Reflect.set(ta, '5', { valueOf: function () { calls++; return 1; } }, o); return r + ',' + calls + ',' + Object.keys(o).length;
+});
+rec('typed array set NaN key, other receiver', function () {
+  var ta = new Uint8Array(2); var calls = 0; var o = {};
+  var r = Reflect.set(ta, 'NaN', { valueOf: function () { calls++; return 1; } }, o); return r + ',' + calls + ',' + Object.keys(o).length;
+});
+rec('typed array set past the end, itself', function () {
+  var ta = new Uint8Array(2); var calls = 0;
+  var r = Reflect.set(ta, '5', { valueOf: function () { calls++; return 1; } }); return r + ',' + calls;
+});
+rec('typed array set through the prototype, valid index', function () {
+  var ta = new Uint8Array(2); var o = Object.create(ta); o[1] = 9; return ta[1] + ',' + Object.getOwnPropertyNames(o).join('');
+});
+var WANT = {
+"with get through a proxy": "has:v,get:Symbol(Symbol.unscopables),has:v,get:v",
+"with call through a proxy": "has:f,get:Symbol(Symbol.unscopables),has:f,get:f",
+"with set through a proxy": "has:v,get:Symbol(Symbol.unscopables),has:v,set:v",
+"with compound set through a proxy": "has:v,get:Symbol(Symbol.unscopables),has:v,get:v,has:v,set:v",
+"with binding deleted by unscopables, sloppy": "undefined",
+"with binding deleted by unscopables, strict function": "threw ReferenceError",
+"with binding deleted before a set, sloppy": "{\"v\":5}",
+"with var destructuring resolves first": "has:src,has:wbTarget,get p|7",
+"typed array subarray, species gets two arguments when tracking": "2",
+"typed array subarray, three when not tracking": "3:6",
+"typed array subarray, offset kept when detached by end": "4,0",
+"typed array set past the end, other receiver": "true,0,0",
+"typed array set NaN key, other receiver": "true,0,0",
+"typed array set past the end, itself": "true,1",
+"typed array set through the prototype, valid index": "0,1"
+};
+var V8_DIFFERS = ["with get through a proxy", "with call through a proxy", "with set through a proxy", "with compound set through a proxy", "with binding deleted by unscopables, strict function", "with binding deleted before a set, sloppy", "with var destructuring resolves first"];
+var chrome = navigator.userAgent.indexOf('Chrome') >= 0;
+OUT.forEach(function (c) {
+  if (chrome && V8_DIFFERS.indexOf(c[0]) >= 0) return;
+  var ok = WANT[c[0]] === c[1];
+  console.log('with-and-typed-arrays: ' + (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ' want ' + WANT[c[0]]));
+});
+console.log('with-and-typed-arrays: done');
+</script></body></html>

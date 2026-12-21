@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!-- aspect-ratio gives a box its height once its width is known, whatever
+     gave the width (VitaSurf): only a width asked for outright had been
+     used, so a block of width auto, which fills its container, was as tall
+     as its content. YouTube's mobile player box is such a block where
+     aspect-ratio is supported, with the old padding trick unset, and was
+     laid out 0 pixels high, its video with it. The ratio is of the box
+     box-sizing names, content taller than the ratio makes the box taller
+     unless it is a scroll container or has a min-height, and max-height
+     still holds it. Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+.w { width: 400px }
+.k { height: 300px }
+</style></head><body>
+<div class=w><div id=a style="aspect-ratio:16/9"></div></div>
+<div class=w><div id=b style="aspect-ratio:2;box-sizing:border-box;padding:20px"></div></div>
+<div class=w><div id=c style="aspect-ratio:2;padding:20px"></div></div>
+<div class=w><div id=d style="width:200px;aspect-ratio:1;box-sizing:border-box;padding:10px"></div></div>
+<div class=w><div id=e style="aspect-ratio:4"><div class=k></div></div></div>
+<div class=w><div id=f style="aspect-ratio:4;overflow:hidden"><div class=k></div></div></div>
+<div class=w><div id=g style="aspect-ratio:4;min-height:0"><div class=k></div></div></div>
+<div class=w><div id=h style="aspect-ratio:1;max-height:150px"></div></div>
+<div class=w style="display:flex;flex-direction:column"><div id=i style="aspect-ratio:2"></div></div>
+<div class=w style="display:flex;align-items:flex-start"><div id=j style="width:100px;aspect-ratio:1"></div></div>
+<div class=w style="display:flex;align-items:flex-start"><div id=k style="flex:1;aspect-ratio:2"></div></div>
+<div class=w><div id=l style="float:left;height:50px;aspect-ratio:2"></div></div>
+<div class=w style="clear:both"><div id=m style="display:inline-block;width:80px;aspect-ratio:2"></div></div>
+<div class=w><div id=n style="position:relative;aspect-ratio:16/9;max-height:calc(100vh - 48px)"><div id=n2 style="position:absolute;top:0;left:0;right:0;bottom:0"></div></div></div>
+<div class=w><div id=o style="height:60px;aspect-ratio:2"></div></div>
+<script>
+function t(label, got, want) { console.log('aspect-ratio-auto-width: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function r(id) { var b = document.getElementById(id).getBoundingClientRect(); return Math.round(b.width) + 'x' + Math.round(b.height); }
+addEventListener('load', function () { setTimeout(function () {
+  var nh = Math.min(225, window.innerHeight - 48);
+  t('a block of width auto takes its height from the ratio', r('a'), '400x225');
+  t('border-box: the ratio is of the border box', r('b'), '400x200');
+  t('content-box: the ratio is of the content box', r('c'), '400x220');
+  t('a width asked for, border-box', r('d'), '200x200');
+  t('content taller than the ratio makes the box taller', r('e'), '400x300');
+  t('not a scroll container', r('f'), '400x100');
+  t('nor with a min-height of its own', r('g'), '400x100');
+  t('max-height holds it', r('h'), '400x150');
+  t('an item stretched across a column', r('i'), '400x200');
+  t('an item of a width asked for in a row', r('j'), '100x100');
+  t('an item grown along a row', r('k'), '400x200');
+  t('a float takes its width from its height', r('l'), '100x50');
+  t('an inline block of a width asked for', r('m'), '80x40');
+  t('a player box and what fills it', r('n') + ' ' + r('n2'), '400x' + nh + ' 400x' + nh);
+  t('a height asked for wins', r('o'), '400x60');
+}, 0); });
+</script></body></html>

@@ -1,0 +1,558 @@
+/* --- Encrypted Media Extensions (VitaSurf) --------------------------------
+ *
+ * The W3C Encrypted Media Extensions with the one key system every
+ * implementation has, Clear Key (org.w3.clearkey), a unit of the prelude
+ * run the first time a page asks for a key system, sets a MediaKeys or
+ * appends an encrypted stream (lazy.js). A session's licence request is
+ * the key IDs of the init data, and its licence a JSON Web Key set, as
+ * the specification's Clear Key section has them; the keys go to the
+ * Media Source attached to each element that holds the MediaKeys
+ * (__vitaMseKey), which decrypts ISO Common Encryption's cenc and cbcs
+ * samples as they are appended or once the key comes (vita/media/cenc.c).
+ * A key goes nowhere else. Sessions are temporary: nothing is kept.
+ */
+(function(){
+var W=window;
+var EL=NV.__vitaEmeEl,mseKey=NV.__vitaMseKey;
+if(!EL||typeof mseKey!=='function')return;
+var ua=NV.__vitaUaEvent||function(e){return e;};
+var defH=NV.__vitaDefineHandlers||function(){};
+var task=NV.__vitaQueueTask||function(f){Promise.resolve().then(f);};
+var ET=W.EventTarget,EV=W.Event;
+var S=new WeakMap();		/* each object's own state */
+var CLEARKEY='org.w3.clearkey';
+var INIT_TYPES=['cenc','keyids'];
+var SCHEMES=['cenc','cbcs','cbcs-1-9'];
+/* the Common PSSH box's system ID (ISO/IEC 23001-7), whose version 1
+   lists the key IDs */
+var COMMON=[0x10,0x77,0xef,0xec,0xc0,0xb2,0x4d,0x02,0xac,0xe3,0x3c,0x1e,
+ 0x52,0xe2,0xfb,0x4b];
+
+/* ---- WebIDL ---- */
+function ex(name,msg){return new DOMException(msg,name);}
+function fail(iface,op,msg){
+ return new TypeError("Failed to execute '"+op+"' on '"+iface+"': "+msg);}
+function self(o,iface){
+ var s=S.get(o);
+ if(!s||!s.is[iface])throw new TypeError('Illegal invocation');
+ return s;}
+function members(proto,obj){
+ Object.getOwnPropertyNames(obj).forEach(function(k){
+  var d=Object.getOwnPropertyDescriptor(obj,k);
+  d.enumerable=true;d.configurable=true;
+  Object.defineProperty(proto,k,d);});}
+function iface(name,parent){
+ var F=function(){throw new TypeError('Illegal constructor');};
+ Object.defineProperty(F,'name',{value:name});
+ F.prototype=Object.create(parent,{constructor:{value:F,writable:true,configurable:true}});
+ return F;}
+/* a promise that runs its body as WebIDL's operation does: a throw is
+   its rejection */
+function attempt(f){
+ try{return Promise.resolve(f());}catch(e){return Promise.reject(e);}}
+/* a BufferSource's bytes, copied */
+function bytesOf(v){
+ if(v instanceof ArrayBuffer)return new Uint8Array(v.slice(0));
+ if(ArrayBuffer.isView(v))
+  return new Uint8Array(v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength));
+ return null;}
+function isBuffer(v){return v instanceof ArrayBuffer||ArrayBuffer.isView(v);}
+function seq(v,iface,op,what){
+ if(v===undefined)return undefined;
+ if(v===null||typeof v!=='object'||typeof v[Symbol.iterator]!=='function')
+  throw fail(iface,op,"Failed to read the '"+what+"' property: The provided value "+
+   "cannot be converted to a sequence.");
+ return Array.from(v);}
+
+/* ---- base64url, which Clear Key's JSON writes key IDs and keys in ---- */
+var B64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+function b64url(u){
+ var out='',i,n;
+ for(i=0;i+2<u.length;i+=3){
+  n=u[i]<<16|u[i+1]<<8|u[i+2];
+  out+=B64[n>>18&63]+B64[n>>12&63]+B64[n>>6&63]+B64[n&63];}
+ if(u.length-i===1){n=u[i]<<16;out+=B64[n>>18&63]+B64[n>>12&63];}
+ else if(u.length-i===2){n=u[i]<<16|u[i+1]<<8;
+  out+=B64[n>>18&63]+B64[n>>12&63]+B64[n>>6&63];}
+ return out;}
+/* base64url without padding, as RFC 7515 writes it; null for anything
+   else, as Chrome's Clear Key refuses it */
+function unb64url(t){
+ if(typeof t!=='string'||/[^A-Za-z0-9_-]/.test(t)||t.length%4===1)return null;
+ var out=[],bits=0,acc=0,i;
+ for(i=0;i<t.length;i++){
+  acc=acc<<6|B64.indexOf(t[i]);bits+=6;
+  if(bits>=8){bits-=8;out.push(acc>>bits&255);}}
+ return new Uint8Array(out);}
+function utf8(text){return new TextEncoder().encode(text);}
+function hex(u){
+ var s='',i;
+ for(i=0;i<u.length;i++)s+=(u[i]<16?'0':'')+u[i].toString(16);
+ return s;}
+function sameBytes(a,b){
+ if(a.length!==b.length)return false;
+ for(var i=0;i<a.length;i++)if(a[i]!==b[i])return false;
+ return true;}
+
+/* ---- init data: the key IDs a licence request asks for ---- */
+/* cenc: one or more pssh boxes; the key IDs of each version 1 box of
+   the common system, in order and without repeats */
+function kidsOfCenc(u){
+ var kids=[],at=0,seen={};
+ while(at+8<=u.length){
+  var size=(u[at]<<24|u[at+1]<<16|u[at+2]<<8|u[at+3])>>>0;
+  if(size<32||at+size>u.length)return null;
+  if(u[at+4]!==0x70||u[at+5]!==0x73||u[at+6]!==0x73||u[at+7]!==0x68)return null;
+  var ver=u[at+8],common=true,i;
+  for(i=0;i<16;i++)if(u[at+12+i]!==COMMON[i]){common=false;break;}
+  if(common&&ver>0){
+   if(size<32)return null;
+   var n=(u[at+28]<<24|u[at+29]<<16|u[at+30]<<8|u[at+31])>>>0;
+   if(32+16*n>size)return null;
+   for(i=0;i<n;i++){
+    var kid=u.slice(at+32+16*i,at+48+16*i),k=hex(kid);
+    if(!seen[k]){seen[k]=1;kids.push(kid);}}}
+  at+=size;}
+ if(at!==u.length)return null;
+ return kids;}
+/* keyids: {"kids":[...]} in UTF-8 */
+function kidsOfKeyids(u){
+ var o;
+ try{o=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){return null;}
+ if(!o||!Array.isArray(o.kids)||!o.kids.length)return null;
+ var kids=[],i;
+ for(i=0;i<o.kids.length;i++){
+  var k=unb64url(o.kids[i]);
+  if(!k||k.length<1||k.length>512)return null;
+  kids.push(k);}
+ return kids;}
+
+/* ---- navigator.requestMediaKeySystemAccess ---- */
+function enumIn(v,list,type){
+ var s=String(v);
+ if(list.indexOf(s)<0)throw new TypeError("Failed to execute "+
+  "'requestMediaKeySystemAccess' on 'Navigator': Failed to read the '"+type[1]+
+  "' property from 'MediaKeySystemConfiguration': The provided value '"+s+
+  "' is not a valid enum value of type "+type[0]+".");
+ return s;}
+var REQ=['required','optional','not-allowed'];
+/* a MediaKeySystemConfiguration dictionary, read in WebIDL's order */
+function readConfig(c){
+ if(c===undefined||c===null)c={};
+ if(typeof c!=='object'&&typeof c!=='function')throw fail('Navigator',
+  'requestMediaKeySystemAccess',"The provided value is not of type 'MediaKeySystemConfiguration'.");
+ var r={};
+ r.audioCapabilities=readCaps(c.audioCapabilities,'audioCapabilities');
+ r.distinctiveIdentifier=c.distinctiveIdentifier===undefined?'optional':
+  enumIn(c.distinctiveIdentifier,REQ,['MediaKeysRequirement','distinctiveIdentifier']);
+ var it=seq(c.initDataTypes,'Navigator','requestMediaKeySystemAccess','initDataTypes');
+ r.initDataTypes=it?it.map(String):[];
+ r.label=c.label===undefined?'':String(c.label);
+ r.persistentState=c.persistentState===undefined?'optional':
+  enumIn(c.persistentState,REQ,['MediaKeysRequirement','persistentState']);
+ var st=seq(c.sessionTypes,'Navigator','requestMediaKeySystemAccess','sessionTypes');
+ r.sessionTypes=st?st.map(String):undefined;
+ r.videoCapabilities=readCaps(c.videoCapabilities,'videoCapabilities');
+ return r;}
+function readCaps(v,what){
+ var l=seq(v,'Navigator','requestMediaKeySystemAccess',what);
+ if(!l)return [];
+ return l.map(function(c){
+  if(c===undefined||c===null)c={};
+  var e=c.encryptionScheme;
+  return {contentType:c.contentType===undefined?'':String(c.contentType),
+   encryptionScheme:e===undefined||e===null?null:String(e),
+   robustness:c.robustness===undefined?'':String(c.robustness)};});}
+/* the MIME type's own part and whether Media Source would take it,
+   which is what Clear Key plays here */
+function typeOk(t,kind){
+ var m=/^\s*([a-z]+)\/([a-z0-9.+-]+)/i.exec(t);
+ if(!m||m[1].toLowerCase()!==kind)return false;
+ try{return !!EL.typeOk(t);}catch(e){return false;}}
+/* Get Supported Capabilities for Audio/Video Type */
+function supportedCaps(list,kind){
+ var out=[];
+ for(var i=0;i<list.length;i++){
+  var c=list[i];
+  if(c.contentType==='')return null;
+  if(c.robustness!=='')continue;
+  if(c.encryptionScheme!==null&&SCHEMES.indexOf(c.encryptionScheme)<0)continue;
+  if(!typeOk(c.contentType,kind))continue;
+  out.push({contentType:c.contentType,encryptionScheme:c.encryptionScheme,
+   robustness:''});}
+ return out;}
+/* Get Supported Configuration: what the system grants, or null */
+function supportedConfig(c){
+ var acc={label:c.label,initDataTypes:[],audioCapabilities:[],videoCapabilities:[],
+  distinctiveIdentifier:'not-allowed',persistentState:'not-allowed',
+  sessionTypes:['temporary']};
+ if(c.initDataTypes.length){
+  acc.initDataTypes=c.initDataTypes.filter(function(t){
+   return INIT_TYPES.indexOf(t)>=0;});
+  if(!acc.initDataTypes.length)return null;}
+ /* Clear Key has no distinctive identifier, and keeps nothing */
+ if(c.distinctiveIdentifier==='required'||c.persistentState==='required')return null;
+ var types=c.sessionTypes||['temporary'];
+ for(var i=0;i<types.length;i++)if(types[i]!=='temporary')return null;
+ acc.sessionTypes=types.slice();
+ if(!c.videoCapabilities.length&&!c.audioCapabilities.length)return null;
+ if(c.videoCapabilities.length){
+  acc.videoCapabilities=supportedCaps(c.videoCapabilities,'video');
+  if(!acc.videoCapabilities||!acc.videoCapabilities.length)return null;}
+ if(c.audioCapabilities.length){
+  acc.audioCapabilities=supportedCaps(c.audioCapabilities,'audio');
+  if(!acc.audioCapabilities||!acc.audioCapabilities.length)return null;}
+ return acc;}
+function request(keySystem,supportedConfigurations){
+ if(arguments.length<2)return Promise.reject(fail('Navigator','requestMediaKeySystemAccess',
+  '2 arguments required, but only '+arguments.length+' present.'));
+ var ks,configs;
+ try{
+  ks=String(keySystem);
+  configs=seq(supportedConfigurations,'Navigator','requestMediaKeySystemAccess',
+   'supportedConfigurations');
+  if(configs===undefined)throw fail('Navigator','requestMediaKeySystemAccess',
+   'The provided value cannot be converted to a sequence.');
+  configs=configs.map(readConfig);
+ }catch(e){return Promise.reject(e);}
+ if(ks==='')return Promise.reject(fail('Navigator','requestMediaKeySystemAccess',
+  'The keySystem parameter is empty.'));
+ if(!configs.length)return Promise.reject(fail('Navigator','requestMediaKeySystemAccess',
+  'The supportedConfigurations parameter is empty.'));
+ return new Promise(function(resolve,reject){
+  task(function(){
+   if(ks!==CLEARKEY){reject(ex('NotSupportedError',
+    'Unsupported keySystem or supportedConfigurations.'));return;}
+   for(var i=0;i<configs.length;i++){
+    var got=supportedConfig(configs[i]);
+    if(got){
+     var a=Object.create(MediaKeySystemAccess.prototype);
+     S.set(a,{is:{MediaKeySystemAccess:1},ks:ks,config:got});
+     resolve(a);return;}}
+   reject(ex('NotSupportedError','Unsupported keySystem or supportedConfigurations.'));});});}
+
+/* ---- MediaKeySystemAccess ---- */
+var MediaKeySystemAccess=iface('MediaKeySystemAccess',Object.prototype);
+function copyConfig(c){
+ function caps(l){return l.map(function(x){
+  return {contentType:x.contentType,encryptionScheme:x.encryptionScheme,
+   robustness:x.robustness};});}
+ return {audioCapabilities:caps(c.audioCapabilities),
+  distinctiveIdentifier:c.distinctiveIdentifier,initDataTypes:c.initDataTypes.slice(),
+  label:c.label,persistentState:c.persistentState,sessionTypes:c.sessionTypes.slice(),
+  videoCapabilities:caps(c.videoCapabilities)};}
+members(MediaKeySystemAccess.prototype,{
+ get keySystem(){return self(this,'MediaKeySystemAccess').ks;},
+ getConfiguration:function(){
+  return copyConfig(self(this,'MediaKeySystemAccess').config);},
+ createMediaKeys:function(){
+  var me=this;
+  return attempt(function(){
+   var a=self(me,'MediaKeySystemAccess');
+   var k=Object.create(MediaKeys.prototype);
+   S.set(k,{is:{MediaKeys:1},config:a.config,keys:new Map(),els:new Set(),
+    sessions:new Set()});
+   return k;});}});
+
+/* ---- MediaKeys ---- */
+var MediaKeys=iface('MediaKeys',Object.prototype);
+var nextSession=1;
+members(MediaKeys.prototype,{
+ createSession:function(sessionType){
+  var k=self(this,'MediaKeys');
+  var t=sessionType===undefined?'temporary':String(sessionType);
+  if(t!=='temporary'&&t!=='persistent-license')throw new TypeError(
+   "Failed to execute 'createSession' on 'MediaKeys': The provided value '"+t+
+   "' is not a valid enum value of type MediaKeySessionType.");
+  if(k.config.sessionTypes.indexOf(t)<0)throw ex('NotSupportedError',
+   "Failed to execute 'createSession' on 'MediaKeys': Unsupported session type.");
+  var s=Reflect.construct(ET,[],MediaKeySession);
+  var resolveClosed,closed=new Promise(function(r){resolveClosed=r;});
+  var map=Object.create(MediaKeyStatusMap.prototype);
+  S.set(map,{is:{MediaKeyStatusMap:1},list:[]});
+  S.set(s,{is:{MediaKeySession:1},mk:this,type:t,id:'',callable:false,
+   closing:false,closed:false,closedP:closed,resolveClosed:resolveClosed,
+   statuses:map,kids:[]});
+  k.sessions.add(s);
+  return s;},
+ getStatusForPolicy:function(){
+  var me=this;
+  return attempt(function(){
+   self(me,'MediaKeys');
+   throw ex('NotSupportedError','Policy checks are not supported by this key system.');});},
+ setServerCertificate:function(serverCertificate){
+  var me=this,args=arguments.length;
+  return attempt(function(){
+   self(me,'MediaKeys');
+   if(args<1)throw fail('MediaKeys','setServerCertificate',
+    '1 argument required, but only 0 present.');
+   if(!isBuffer(serverCertificate))throw fail('MediaKeys','setServerCertificate',
+    "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+   if(!bytesOf(serverCertificate).length)throw fail('MediaKeys','setServerCertificate',
+    'The serverCertificate parameter is empty.');
+   /* Clear Key has no use for one */
+   return false;});}});
+/* every usable key, to each element that holds these MediaKeys */
+function pushKeys(k,only){
+ k.els.forEach(function(el){
+  var id=EL.idOf(el);
+  if(!id)return;
+  k.keys.forEach(function(v){
+   if(only&&only.indexOf(v)<0)return;
+   mseKey(id,v.kid.buffer,v.key.buffer);});});}
+
+/* ---- MediaKeyStatusMap ---- */
+var MediaKeyStatusMap=iface('MediaKeyStatusMap',Object.prototype);
+function statusFind(m,keyId){
+ var u=bytesOf(keyId);
+ if(!u)throw new TypeError("Failed to execute 'get' on 'MediaKeyStatusMap': "+
+  "The provided value is not of type '(ArrayBuffer or ArrayBufferView)'.");
+ for(var i=0;i<m.list.length;i++)if(sameBytes(m.list[i][0],u))return m.list[i];
+ return null;}
+function statusIter(m,kind){
+ var i=0,list=m.list.slice();
+ var it={next:function(){
+  if(i>=list.length)return {value:undefined,done:true};
+  var e=list[i++],k=e[0].slice().buffer;
+  return {value:kind===0?k:kind===1?e[1]:[k,e[1]],done:false};}};
+ it[Symbol.iterator]=function(){return this;};
+ return it;}
+members(MediaKeyStatusMap.prototype,{
+ get size(){return self(this,'MediaKeyStatusMap').list.length;},
+ has:function(keyId){
+  var m=self(this,'MediaKeyStatusMap');
+  if(arguments.length<1)throw fail('MediaKeyStatusMap','has','1 argument required, but only 0 present.');
+  return !!statusFind(m,keyId);},
+ get:function(keyId){
+  var m=self(this,'MediaKeyStatusMap');
+  if(arguments.length<1)throw fail('MediaKeyStatusMap','get','1 argument required, but only 0 present.');
+  var e=statusFind(m,keyId);
+  return e?e[1]:undefined;},
+ forEach:function(callback,thisArg){
+  var m=self(this,'MediaKeyStatusMap');
+  if(typeof callback!=='function')throw fail('MediaKeyStatusMap','forEach',
+   "The callback provided as parameter 1 is not a function.");
+  var list=m.list.slice();
+  for(var i=0;i<list.length;i++)callback.call(thisArg,list[i][1],list[i][0].slice().buffer,this);},
+ keys:function(){return statusIter(self(this,'MediaKeyStatusMap'),0);},
+ values:function(){return statusIter(self(this,'MediaKeyStatusMap'),1);},
+ entries:function(){return statusIter(self(this,'MediaKeyStatusMap'),2);}});
+Object.defineProperty(MediaKeyStatusMap.prototype,Symbol.iterator,{writable:true,
+ configurable:true,value:MediaKeyStatusMap.prototype.entries});
+
+/* ---- MediaKeySession ---- */
+var MediaKeySession=iface('MediaKeySession',ET.prototype);
+function sessionOf(o){return self(o,'MediaKeySession');}
+function fireOn(t,e){task(function(){try{t.dispatchEvent(ua(e));}catch(x){}});}
+/* Update Key Statuses: the session's map, and keystatuseschange */
+function setStatuses(target,s,list){
+ S.get(s.statuses).list=list;
+ fireOn(target,new EV('keystatuseschange'));}
+function sessionClose(target,s,reason){
+ if(s.closed)return;
+ s.closed=true;s.callable=false;
+ var k=S.get(s.mk);
+ s.kids.forEach(function(h){k.keys.delete(h);});
+ s.kids=[];
+ k.sessions.delete(target);
+ setStatuses(target,s,[]);
+ s.resolveClosed(reason);}
+members(MediaKeySession.prototype,{
+ get sessionId(){return sessionOf(this).id;},
+ get expiration(){sessionOf(this);return NaN;},
+ get closed(){return sessionOf(this).closedP;},
+ get keyStatuses(){return sessionOf(this).statuses;},
+ generateRequest:function(initDataType,initData){
+  var me=this,args=arguments.length;
+  return attempt(function(){
+   var s=sessionOf(me);
+   if(args<2)throw fail('MediaKeySession','generateRequest',
+    '2 arguments required, but only '+args+' present.');
+   var type=String(initDataType);
+   if(!isBuffer(initData))throw fail('MediaKeySession','generateRequest',
+    "parameter 2 is not of type '(ArrayBuffer or ArrayBufferView)'.");
+   if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'generateRequest' "+
+    "on 'MediaKeySession': The session is already closed.");
+   if(s.id!==''||s.requested)throw ex('InvalidStateError',"Failed to execute 'generateRequest' "+
+    "on 'MediaKeySession': The session is already initialized.");
+   if(type==='')throw fail('MediaKeySession','generateRequest','The initDataType parameter is empty.');
+   var data=bytesOf(initData);
+   if(!data.length)throw fail('MediaKeySession','generateRequest','The initData parameter is empty.');
+   if(INIT_TYPES.indexOf(type)<0||S.get(s.mk).config.initDataTypes.length&&
+      S.get(s.mk).config.initDataTypes.indexOf(type)<0)
+    throw ex('NotSupportedError',"Failed to execute 'generateRequest' on 'MediaKeySession': "+
+     "The initialization data type '"+type+"' is not supported.");
+   var kids=type==='cenc'?kidsOfCenc(data):kidsOfKeyids(data);
+   if(!kids||!kids.length)throw ex('NotSupportedError',"Failed to execute 'generateRequest' "+
+    "on 'MediaKeySession': "+(type==='cenc'?'No supported PSSH box found.':
+    'The initialization data is not a valid key ID list.'));
+   s.requested=true;
+   s.id=String(nextSession++);
+   s.callable=true;
+   var req=utf8(JSON.stringify({kids:kids.map(b64url),type:s.type}));
+   fireOn(me,new MediaKeyMessageEvent('message',{messageType:'license-request',
+    message:req.buffer}));
+   return undefined;});},
+ load:function(sessionId){
+  var me=this,args=arguments.length;
+  return attempt(function(){
+   var s=sessionOf(me);
+   if(args<1)throw fail('MediaKeySession','load','1 argument required, but only 0 present.');
+   if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'load' on "+
+    "'MediaKeySession': The session is already closed.");
+   if(s.id!==''||s.requested)throw ex('InvalidStateError',"Failed to execute 'load' on "+
+    "'MediaKeySession': The session is already initialized.");
+   if(String(sessionId)==='')throw fail('MediaKeySession','load','The sessionId parameter is empty.');
+   throw fail('MediaKeySession','load','The session type is not persistent.');});},
+ update:function(response){
+  var me=this,args=arguments.length;
+  return attempt(function(){
+   var s=sessionOf(me);
+   if(args<1)throw fail('MediaKeySession','update','1 argument required, but only 0 present.');
+   if(!isBuffer(response))throw fail('MediaKeySession','update',
+    "parameter 1 is not of type '(ArrayBuffer or ArrayBufferView)'.");
+   if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'update' on "+
+    "'MediaKeySession': The session is already closed.");
+   if(!s.callable)throw ex('InvalidStateError',"Failed to execute 'update' on "+
+    "'MediaKeySession': The session is not yet initialized.");
+   var u=bytesOf(response);
+   if(!u.length)throw fail('MediaKeySession','update','The response parameter is empty.');
+   var set=null;
+   try{set=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){}
+   var keys=set&&Array.isArray(set.keys)?set.keys:null,got=[];
+   if(keys&&keys.length)keys.every(function(j){
+    if(!j||j.kty!=='oct'){got=null;return false;}
+    var kid=unb64url(j.kid),key=unb64url(j.k);
+    if(!kid||!key||key.length!==16||!kid.length||kid.length>512){got=null;return false;}
+    got.push({kid:kid,key:key});return true;});
+   if(!keys||!keys.length||!got)throw fail('MediaKeySession','update',
+    'Response is not a valid JSON Web Key Set.');
+   var k=S.get(s.mk),added=[];
+   got.forEach(function(g){
+    var h=hex(g.kid),old=k.keys.get(h);
+    if(old&&sameBytes(old.key,g.key)&&s.kids.indexOf(h)>=0)return;
+    var v={kid:g.kid,key:g.key};
+    k.keys.set(h,v);added.push(v);
+    if(s.kids.indexOf(h)<0)s.kids.push(h);});
+   /* a key ID of other than 16 bytes is a key no stream here asks for */
+   pushKeys(k,added.filter(function(v){return v.kid.length===16;}));
+   setStatuses(me,s,s.kids.map(function(h){
+    return [k.keys.get(h).kid.slice(),'usable'];}));
+   return undefined;});},
+ close:function(){
+  var me=this;
+  return attempt(function(){
+   var s=sessionOf(me);
+   if(s.closing||s.closed)return undefined;
+   if(!s.callable){
+    /* a session never given a request closes as it is */
+    s.closed=true;S.get(s.mk).sessions.delete(me);
+    s.resolveClosed('closed-by-application');
+    return undefined;}
+   s.closing=true;
+   return new Promise(function(resolve){
+    task(function(){sessionClose(me,s,'closed-by-application');resolve();});});});},
+ remove:function(){
+  var me=this;
+  return attempt(function(){
+   var s=sessionOf(me);
+   if(s.closing||s.closed)throw ex('InvalidStateError',"Failed to execute 'remove' on "+
+    "'MediaKeySession': The session is already closed.");
+   if(!s.callable)throw ex('InvalidStateError',"Failed to execute 'remove' on "+
+    "'MediaKeySession': The session is not yet initialized.");
+   /* a temporary session's keys are released, and it stays open */
+   var k=S.get(s.mk),list=s.kids.map(function(h){
+    return [k.keys.get(h).kid.slice(),'released'];});
+   s.kids.forEach(function(h){k.keys.delete(h);});
+   s.kids=[];
+   setStatuses(me,s,list);
+   return undefined;});}});
+defH(MediaKeySession.prototype,['keystatuseschange','message']);
+
+/* ---- the events ---- */
+function MediaKeyMessageEvent(type,eventInitDict){
+ if(!new.target)throw new TypeError("Failed to construct 'MediaKeyMessageEvent': "+
+  "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ if(arguments.length<2)throw new TypeError("Failed to construct 'MediaKeyMessageEvent': "+
+  "2 arguments required, but only "+arguments.length+" present.");
+ var init=eventInitDict;
+ if(init===null||typeof init!=='object')throw new TypeError("Failed to construct "+
+  "'MediaKeyMessageEvent': The provided value is not of type 'MediaKeyMessageEventInit'.");
+ if(init.message===undefined)throw new TypeError("Failed to construct 'MediaKeyMessageEvent': "+
+  "Failed to read the 'message' property from 'MediaKeyMessageEventInit': Required member is undefined.");
+ if(!(init.message instanceof ArrayBuffer))throw new TypeError("Failed to construct "+
+  "'MediaKeyMessageEvent': Failed to read the 'message' property from 'MediaKeyMessageEventInit': "+
+  "The provided value is not of type 'ArrayBuffer'.");
+ if(init.messageType===undefined)throw new TypeError("Failed to construct 'MediaKeyMessageEvent': "+
+  "Failed to read the 'messageType' property from 'MediaKeyMessageEventInit': Required member is undefined.");
+ var mt=String(init.messageType);
+ if(['license-request','license-renewal','license-release','individualization-request']
+    .indexOf(mt)<0)throw new TypeError("Failed to construct 'MediaKeyMessageEvent': "+
+  "Failed to read the 'messageType' property from 'MediaKeyMessageEventInit': The provided value '"+
+  mt+"' is not a valid enum value of type MediaKeyMessageType.");
+ var e=Reflect.construct(EV,[type,init],new.target);
+ S.set(e,{is:{MediaKeyMessageEvent:1},mt:mt,msg:init.message});
+ return e;}
+MediaKeyMessageEvent.prototype=Object.create(EV.prototype,{constructor:{value:MediaKeyMessageEvent,
+ writable:true,configurable:true}});
+members(MediaKeyMessageEvent.prototype,{
+ get messageType(){return self(this,'MediaKeyMessageEvent').mt;},
+ get message(){return self(this,'MediaKeyMessageEvent').msg;}});
+function MediaEncryptedEvent(type,eventInitDict){
+ if(!new.target)throw new TypeError("Failed to construct 'MediaEncryptedEvent': "+
+  "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ if(arguments.length<1)throw new TypeError("Failed to construct 'MediaEncryptedEvent': "+
+  "1 argument required, but only 0 present.");
+ var init=eventInitDict===undefined||eventInitDict===null?{}:eventInitDict;
+ if(typeof init!=='object'&&typeof init!=='function')throw new TypeError("Failed to construct "+
+  "'MediaEncryptedEvent': The provided value is not of type 'MediaEncryptedEventInit'.");
+ var d=init.initData;
+ if(d!==undefined&&d!==null&&!(d instanceof ArrayBuffer))throw new TypeError("Failed to construct "+
+  "'MediaEncryptedEvent': Failed to read the 'initData' property from 'MediaEncryptedEventInit': "+
+  "The provided value is not of type 'ArrayBuffer'.");
+ var e=Reflect.construct(EV,[type,init],new.target);
+ S.set(e,{is:{MediaEncryptedEvent:1},
+  t:init.initDataType===undefined?'':String(init.initDataType),
+  d:d===undefined?null:d});
+ return e;}
+MediaEncryptedEvent.prototype=Object.create(EV.prototype,{constructor:{value:MediaEncryptedEvent,
+ writable:true,configurable:true}});
+members(MediaEncryptedEvent.prototype,{
+ get initDataType(){return self(this,'MediaEncryptedEvent').t;},
+ get initData(){return self(this,'MediaEncryptedEvent').d;}});
+
+/* ---- what the element's side asks of the unit ---- */
+/* HTMLMediaElement's setMediaKeys */
+Object.defineProperty(NV,'__vitaEmeSetKeys',{configurable:true,value:function(el,mk){
+ if(mk!==null&&!(S.get(mk)&&S.get(mk).is.MediaKeys))
+  return Promise.reject(new TypeError("Failed to execute 'setMediaKeys' on "+
+   "'HTMLMediaElement': parameter 1 is not of type 'MediaKeys'."));
+ var cur=EL.keys.get(el)||null;
+ if(cur===mk)return Promise.resolve();
+ if(mk&&S.get(mk).els.size&&!S.get(mk).els.has(el))
+  return Promise.reject(ex('QuotaExceededError',"Failed to execute 'setMediaKeys' on "+
+   "'HTMLMediaElement': The MediaKeys object is already in use by another media element."));
+ return new Promise(function(resolve){
+  task(function(){
+   if(cur)S.get(cur).els.delete(el);
+   if(mk){EL.keys.set(el,mk);S.get(mk).els.add(el);pushKeys(S.get(mk));}
+   else EL.keys.delete(el);
+   resolve();});});}});
+/* a Media Source attached to an element that holds MediaKeys */
+Object.defineProperty(NV,'__vitaEmeAttached',{configurable:true,value:function(el){
+ var mk=EL.keys.get(el);
+ if(mk)pushKeys(S.get(mk));}});
+/* initialization data an appended segment had */
+Object.defineProperty(NV,'__vitaEmeEncrypted',{configurable:true,value:function(el,type,data){
+ var e=new MediaEncryptedEvent('encrypted',{initDataType:type,initData:data});
+ ua(e);
+ try{el.dispatchEvent(e);}catch(x){}}});
+Object.defineProperty(NV,'__vitaEmeRequest',{configurable:true,value:request});
+
+/* ---- the interface objects, which interfaces.js shapes ---- */
+var ALL={MediaKeySystemAccess:MediaKeySystemAccess,MediaKeys:MediaKeys,
+ MediaKeySession:MediaKeySession,MediaKeyStatusMap:MediaKeyStatusMap,
+ MediaKeyMessageEvent:MediaKeyMessageEvent,MediaEncryptedEvent:MediaEncryptedEvent};
+Object.keys(ALL).forEach(function(k){
+ Object.defineProperty(W,k,{value:ALL[k],writable:true,configurable:true,enumerable:false});});
+})();

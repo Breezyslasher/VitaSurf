@@ -70,6 +70,20 @@ UNITS.idb={lazy:!!NV.__vitaIdbNeeds,props:function(){
   .concat(onWindow(['indexedDB'],CWE));}};
 UNITS.wasm={lazy:!!NV.__vitaWasm,props:function(){
  return onWindow(['WebAssembly'],CW);}};
+UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){
+ return onWindow(['BaseAudioContext','AudioContext','OfflineAudioContext',
+  'AudioNode','AudioScheduledSourceNode','AudioDestinationNode','AudioParam',
+  'AudioListener','AudioBuffer','PeriodicWave','AudioBufferSourceNode',
+  'OscillatorNode','ConstantSourceNode','GainNode','DelayNode',
+  'BiquadFilterNode','IIRFilterNode','StereoPannerNode','PannerNode',
+  'ChannelSplitterNode','ChannelMergerNode','AnalyserNode','WaveShaperNode',
+  'DynamicsCompressorNode','ConvolverNode','ScriptProcessorNode',
+  'MediaElementAudioSourceNode','AudioProcessingEvent',
+  'OfflineAudioCompletionEvent','Worklet','AudioWorklet','AudioWorkletNode',
+  'AudioParamMap'],CW);}};
+UNITS.eme={lazy:!!NV.__vitaMseKey&&!!NV.__vitaEmeEl,props:function(){
+ return onWindow(['MediaKeySystemAccess','MediaKeys','MediaKeySession',
+  'MediaKeyStatusMap','MediaKeyMessageEvent','MediaEncryptedEvent'],CW);}};
 
 var LAZY=[];
 Object.keys(UNITS).forEach(function(name){

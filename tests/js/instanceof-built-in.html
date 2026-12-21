@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!--
+  instanceof with Function.prototype[Symbol.hasInstance] (libquickjs patch
+  0590): when the right side finds the built-in, which every function does
+  unless it or its chain has one of its own, OrdinaryHasInstance is asked
+  directly instead of calling the built-in. Anything else, a method of its
+  own or an object with one, is called as before. Each line must say PASS;
+  the values are the ones Node gives.
+-->
+<html><head><meta charset="utf-8"><title>instanceof</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) {
+  var same = got === want;
+  out.push((same ? "PASS " : "FAIL ") + name + (same ? "" : ": got " + got + ", want " + want));
+}
+ok("a class instance", (function(){class A{}return new A() instanceof A})(), true);
+ok("a subclass instance", (function(){class A{}class B extends A{}return new B() instanceof A})(), true);
+ok("not an instance", (function(){class A{}return ({}) instanceof A})(), false);
+ok("a primitive is no instance", (function(){return 5 instanceof Number})(), false);
+ok("null is no instance", null instanceof Object, false);
+ok("an array is an Object", [] instanceof Object, true);
+ok("a function constructor", (function(){function F(){}return new F() instanceof F})(), true);
+ok("a static Symbol.hasInstance", (function(){class A{static [Symbol.hasInstance](v){return v===1}}return (1 instanceof A)+","+(2 instanceof A)})(), "true,false");
+ok("its result made a boolean", (function(){var o={[Symbol.hasInstance](){return "yes"}};return 0 instanceof o})(), true);
+ok("an object with Symbol.hasInstance", (function(){var o={[Symbol.hasInstance](v){return v==="x"}};return ("x" instanceof o)+","+("y" instanceof o)})(), "true,false");
+ok("a non-callable right side throws", (function(){try{({}) instanceof {};return "no"}catch(e){return e.constructor.name}})(), "TypeError");
+ok("a prototype that is not an object throws", (function(){function F(){}F.prototype=1;try{({}) instanceof F;return "no"}catch(e){return e.constructor.name}})(), "TypeError");
+ok("a primitive left side skips the prototype", (function(){function F(){}F.prototype=1;return 3 instanceof F})(), false);
+ok("a bound function", (function(){function F(){}var B=F.bind(null);return new F() instanceof B})(), true);
+ok("the built-in called directly", (function(){function F(){}return Function.prototype[Symbol.hasInstance].call(F,new F())})(), true);
+ok("the built-in on a non-function", Function.prototype[Symbol.hasInstance].call({}, {}), false);
+ok("a prototype changed between tests", (function(){function F(){}var o=new F();var a=o instanceof F;F.prototype={};return a+","+(o instanceof F)})(), "true,false");
+ok("a function without Function.prototype", (function(){function F(){}var o=new F();Object.setPrototypeOf(F,null);return o instanceof F})(), true);
+ok("a proxy right side asks its get trap", (function(){var log=[];function F(){}var P=new Proxy(F,{get(t,k){log.push(typeof k==="symbol"?k.description:k);return t[k]}});var r=new F() instanceof P;return r+":"+log.join(",")})(), "true:Symbol.hasInstance,prototype");
+ok("a hasInstance getter on Function.prototype is not there", (function(){var d=Object.getOwnPropertyDescriptor(Function.prototype,Symbol.hasInstance);return d.writable+","+d.configurable+","+typeof d.value})(), "false,false,function");
+ok("a subclass of Function", (function(){class G extends Function{}var g=new G("return 1");return g instanceof Function})(), true);
+ok("an Error", new TypeError() instanceof Error, true);
+ok("a Date", new Date(0) instanceof Date, true);
+ok("a loop", (function(){class A{}class B extends A{}var a=[new A(),new B(),{},[],null,0],n=0;for(var i=0;i<600;i++){if(a[i%6] instanceof A)n++;if(a[i%6] instanceof B)n+=10}return n})(), 1200);
+document.getElementById("out").textContent = out.join("\n");
+for (var i = 0; i < out.length; i++) console.log("instanceof-built-in: " + out[i]);
+</script>
+</body></html>

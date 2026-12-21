@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!-- An object literal's fields and a new property set on an ordinary object
+     take a direct path in the interpreter (OP_define_field and OP_put_field
+     in quickjs.c, VitaSurf): a literal defines, a set goes through any
+     setter, read-only property or exotic object up the chain, as before.
+     Every expected answer is the one Node gives. Each line must say PASS. -->
+<html><head><meta charset="utf-8"><title>Property add paths</title></head><body>
+<script>
+var CASES = [
+ ['duplicate keys', function(){ var o={a:1,b:2,a:3}; return JSON.stringify(o)+Object.keys(o).join(); }],
+ ['key order with indices', function(){ return Object.keys({b:1,2:2,a:3,1:4}).join(); }],
+ ['literal does not call a prototype setter', function(){ var log=[]; Object.defineProperty(Object.prototype,'zz1',{set:function(v){log.push(v);},configurable:true}); var o={zz1:5}; delete Object.prototype.zz1; return log.length+':'+o.zz1+':'+Object.getOwnPropertyDescriptor(o,'zz1').writable; }],
+ ['put calls a prototype setter', function(){ var log=[]; function P(){ this.x=5; } Object.defineProperty(P.prototype,'x',{set:function(v){log.push(v);},get:function(){return 'g';}}); var o=new P(); return log.join()+':'+o.x+':'+o.hasOwnProperty('x'); }],
+ ['put calls a setter two levels up', function(){ var log=[]; var A={}; Object.defineProperty(A,'y',{set:function(v){log.push(v);}}); var B=Object.create(A); var C=Object.create(B); C.y=7; return log.join()+':'+C.hasOwnProperty('y'); }],
+ ['read-only on prototype, sloppy', function(){ function P(){} Object.defineProperty(P.prototype,'r',{value:1,writable:false}); var o=new P(); o.r=2; return o.r+':'+o.hasOwnProperty('r'); }],
+ ['read-only on prototype, strict', function(){ 'use strict'; function P(){} Object.defineProperty(P.prototype,'r',{value:1,writable:false}); var o=new P(); try { o.r=2; return 'no throw'; } catch(e){ return e.name; } }],
+ ['getter only on prototype, strict', function(){ 'use strict'; var p={get g(){return 1;}}; var o=Object.create(p); try { o.g=2; return 'no throw'; } catch(e){ return e.name+':'+o.hasOwnProperty('g'); } }],
+ ['non-extensible, sloppy', function(){ var o={a:1}; Object.preventExtensions(o); o.b=2; return JSON.stringify(o); }],
+ ['non-extensible, strict', function(){ 'use strict'; var o={a:1}; Object.preventExtensions(o); try { o.b=2; return 'no throw'; } catch(e){ return e.name; } }],
+ ['frozen, strict', function(){ 'use strict'; var o=Object.freeze({a:1}); try { o.b=2; return 'no throw'; } catch(e){ return e.name; } }],
+ ['proxy prototype set trap', function(){ var log=[]; var pr=new Proxy({}, {set:function(t,k,v,r){ log.push(String(k)+'='+v); return true; }}); var o=Object.create(pr); o.k=3; return log.join()+':'+o.hasOwnProperty('k'); }],
+ ['proxy prototype has trap not asked for define', function(){ var log=[]; var pr=new Proxy({}, {has:function(){log.push('has');return false;}, getOwnPropertyDescriptor:function(){log.push('gopd');return undefined;}}); var o=Object.create(pr); o.k=3; return log.join()+':'+o.k; }],
+ ['class field define, setter on prototype not called', function(){ var log=[]; class A { x = 1; } Object.defineProperty(A.prototype,'x',{set:function(v){log.push(v);}}); var a=new A(); return log.length+':'+a.x+':'+a.hasOwnProperty('x'); }],
+ ['class field on array subclass', function(){ class A extends Array { f = 2; } var a=new A(); a.push(1); return a.f+':'+a.length+':'+Array.isArray(a); }],
+ ['array receiver new named property', function(){ var a=[1,2]; a.foo=3; return a.foo+':'+a.length+':'+Object.keys(a).join(); }],
+ ['array index put on array', function(){ var a=[1,2]; a[5]=6; return a.length+':'+a.join(); }],
+ ['null prototype object', function(){ var o=Object.create(null); o.k=1; o.k=2; return o.k+':'+Object.keys(o).join(); }],
+ ['symbol keys', function(){ var s=Symbol('s'); var o={[s]:1}; var p={}; p[s]=2; return o[s]+':'+p[s]+':'+Object.getOwnPropertySymbols(p).length; }],
+ ['global put', function(){ globalThis.__newGlobalForTest=4; var d=Object.getOwnPropertyDescriptor(globalThis,'__newGlobalForTest'); delete globalThis.__newGlobalForTest; return d.value+':'+d.writable+':'+d.enumerable+':'+d.configurable; }],
+ ['descriptor of a put', function(){ function P(){ this.a=1; } var d=Object.getOwnPropertyDescriptor(new P(),'a'); return [d.writable,d.enumerable,d.configurable].join(); }],
+ ['descriptor of a literal field', function(){ var d=Object.getOwnPropertyDescriptor({a:1},'a'); return [d.writable,d.enumerable,d.configurable].join(); }],
+ ['shapes shared, then grown apart', function(){ var a={x:1}, b={x:2}; a.y=3; b.z=4; return Object.keys(a).join()+'|'+Object.keys(b).join()+'|'+JSON.stringify({x:5}); }],
+ ['empty literal then keys', function(){ var r=[]; for (var i=0;i<3;i++){ var o={}; o['k'+i]=i; o.c=i; r.push(Object.keys(o).join()); } return r.join('|'); }],
+ ['delete then add back', function(){ var o={a:1,b:2}; delete o.a; o.a=3; return Object.keys(o).join()+':'+o.a; }],
+ ['prototype changed after use', function(){ function P(){ this.v=1; } var o1=new P(); var log=[]; Object.defineProperty(P.prototype,'v',{set:function(x){log.push(x);}}); var o2=new P(); return o1.hasOwnProperty('v')+':'+o2.hasOwnProperty('v')+':'+log.join(); }],
+ ['setPrototypeOf to a setter holder', function(){ var log=[]; var o={}; Object.setPrototypeOf(o,{set q(v){log.push(v);}}); o.q=9; return log.join()+':'+o.hasOwnProperty('q'); }],
+ ['arguments object put', function(){ function f(){ arguments.extra=1; return arguments.extra+':'+arguments.length; } return f(1,2); }],
+ ['string object put', function(){ var s=new String('ab'); s.extra=1; s[5]=2; return s.extra+':'+s[5]+':'+s.length; }],
+ ['typed array put', function(){ 'use strict'; var t=new Uint8Array(2); t.extra=1; t[5]=2; return t.extra+':'+t[5]+':'+t.length; }],
+ ['many properties on one object', function(){ var o={}; for (var i=0;i<100;i++) o['p'+i]=i; var p={}; for (var i=0;i<100;i++) p['p'+i]=i; return Object.keys(o).length+':'+o.p99+':'+(Object.keys(o).join()===Object.keys(p).join()); }],
+ ['JSON parse objects', function(){ var r=JSON.parse('[{"a":1,"b":2},{"a":3,"b":4},{"b":5,"a":6}]'); return r.map(function(o){return Object.keys(o).join();}).join('|'); }],
+];
+function runCases(out) { CASES.forEach(function (c) { var v; try { v = String(c[1]()); } catch (e) { v = 'threw ' + e.name; } out(c[0], v); }); }
+if (typeof module !== 'undefined') module.exports = { CASES: CASES, runCases: runCases };
+
+var EXPECT = [["duplicate keys","{\"a\":3,\"b\":2}a,b"],["key order with indices","1,2,b,a"],["literal does not call a prototype setter","0:5:true"],["put calls a prototype setter","5:g:false"],["put calls a setter two levels up","7:false"],["read-only on prototype, sloppy","1:false"],["read-only on prototype, strict","TypeError"],["getter only on prototype, strict","TypeError:false"],["non-extensible, sloppy","{\"a\":1}"],["non-extensible, strict","TypeError"],["frozen, strict","TypeError"],["proxy prototype set trap","k=3:false"],["proxy prototype has trap not asked for define",":3"],["class field define, setter on prototype not called","0:1:true"],["class field on array subclass","2:1:true"],["array receiver new named property","3:2:0,1,foo"],["array index put on array","6:1,2,,,,6"],["null prototype object","2:k"],["symbol keys","1:2:1"],["global put","4:true:true:true"],["descriptor of a put","true,true,true"],["descriptor of a literal field","true,true,true"],["shapes shared, then grown apart","x,y|x,z|{\"x\":5}"],["empty literal then keys","k0,c|k1,c|k2,c"],["delete then add back","b,a:3"],["prototype changed after use","true:false:1"],["setPrototypeOf to a setter holder","9:false"],["arguments object put","1:2"],["string object put","1:2:2"],["typed array put","1:undefined:2"],["many properties on one object","100:99:true"],["JSON parse objects","a,b|a,b|b,a"]];
+var i = 0;
+runCases(function (n, v) { var e = EXPECT[i++]; console.log("property-add-paths: " + (e[0] === n && e[1] === v ? "PASS " : "FAIL ") + n + (e[1] === v ? "" : ": " + v + ", want " + e[1])); });
+console.log("property-add-paths: done");
+</script></body></html>

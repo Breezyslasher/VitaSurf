@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<!--
+  An iframe put into the page, or shown, is built in place (VitaSurf,
+  show_subtree_unsafe and html_reformat's iframes_unplaced in NetSurf):
+  its box goes where building the tree would put it, and once laid out
+  its window is made, or the window script made for it before it had a
+  box is tied to it, so the page is not built again. A script putting
+  an iframe into the body had cnn.com's page built again, 186 ms
+  natively for 5479 elements. Each frame must load once, where layout
+  put it. Each line must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Iframe append</title>
+<style>
+body { margin: 8px; }
+iframe { border: 0; width: 120px; height: 40px; }
+#blk { display: block; }
+#hid { display: none; }
+</style>
+</head>
+<body>
+<p id="top">text before</p>
+<div id="hid" style="width: 200px"><iframe id="inhid" srcdoc="<body style=margin:0><p id=x>in hidden</p></body>"></iframe></div>
+<p id="after">a block after it</p>
+<script>
+var out = [], loads = {};
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function mk(id, text) {
+  var f = document.createElement('iframe');
+  f.id = id;
+  f.srcdoc = '<body style="margin:0"><p id=x>' + text + '</p></body>';
+  loads[id] = 0;
+  f.addEventListener('load', function () { loads[id]++; });
+  return f;
+}
+function frameText(f) {
+  try { var d = f.contentDocument; var x = d && d.getElementById('x'); return x ? x.textContent : null; }
+  catch (e) { return 'threw'; }
+}
+addEventListener('load', function () {
+  setTimeout(function () {
+    var n0 = frames.length;
+    var a = mk('inl', 'inline frame');
+    document.body.appendChild(a);
+    var b = mk('blk', 'block frame');
+    document.body.appendChild(b);
+    var c = mk('early', 'early frame');
+    document.body.appendChild(c);
+    var cw = c.contentWindow;
+    ok('the window is there at once', cw !== null, true);
+    var ra = a.getBoundingClientRect(), rb = b.getBoundingClientRect(), rt = document.getElementById('top').getBoundingClientRect();
+    ok('the inline frame is its size', Math.round(ra.width) + 'x' + Math.round(ra.height), '120x40');
+    ok('and below what came before', ra.top >= rt.bottom, true);
+    ok('the block frame is below the inline one', rb.top >= ra.bottom, true);
+    ok('and at the left', Math.round(rb.left), 8);
+    setTimeout(function () {
+      ok('frames counts them all, the hidden one from the start', frames.length, n0 + 3);
+      ok('the inline frame loaded its document', frameText(a), 'inline frame');
+      ok('the block frame loaded its document', frameText(b), 'block frame');
+      ok('the early frame loaded its document', frameText(c), 'early frame');
+      ok('each loaded once', loads.inl + ',' + loads.blk + ',' + loads.early, '1,1,1');
+      document.getElementById('hid').style.display = 'block';
+      var h = document.getElementById('inhid');
+      ok('the frame shown in a hidden div loaded', frameText(h), 'in hidden');
+      ok('and is its size', Math.round(h.getBoundingClientRect().width), 120);
+      rb = b.getBoundingClientRect();
+      var hit = document.elementFromPoint(rb.left + 10, rb.top + 10);
+      ok('the block frame takes a point inside it', hit === b, true);
+      document.body.removeChild(a);
+      setTimeout(function () {
+        ok('a frame taken out is gone', frames.length, n0 + 2);
+        ok('the others stay', frameText(b), 'block frame');
+        document.title = out.join('\n');
+        out.forEach(function (l) { console.log('iframe-append: ' + l); });
+        console.log('iframe-append: done');
+      }, 300);
+    }, 600);
+  }, 100);
+});
+</script>
+</body></html>

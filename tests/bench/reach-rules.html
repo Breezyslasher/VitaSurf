@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- A sheet of 21,000 rules that reach past an element (".s123 .t123",
+     ".p12 > .q12 a", ":not(.z) .w"), as cnn.com's sheets hold, and 60
+     class changes on an element, each restyled in place (VitaSurf:
+     css_stylesheet_reach_subjects in libcss walks only the selectors
+     whose filter the change's keys cover). Each change had compared
+     every rule's compounds with the change. Reads the time from the log,
+     and a width that must follow the rule. -->
+<html><head><meta charset=utf-8><style id=st></style></head><body>
+<div id=box><p class=t5><span id=x class=w>x</span></p></div>
+<script>
+var css=[];
+for(var i=0;i<7000;i++){css.push('.s'+i+' .t'+i+'{color:#'+(100+i%800)+'}');
+ css.push('.p'+i+' > .q'+i+' a{margin:1px}');
+ css.push('[data-k'+i+'] .r'+i+'{padding:1px}');}
+css.push('.on .t5 .w{display:inline-block;width:77px}');
+document.getElementById('st').textContent=css.join('\n');
+var n=0,t0;
+function step(){
+ var b=document.getElementById('box');
+ b.className=(n&1)?'on s'+n:'s'+n;
+ var w=document.getElementById('x').offsetWidth;
+ if(++n<60){setTimeout(step,0);return;}
+ console.log('reach-rules: 60 class changes in '+Math.round(performance.now()-t0)+' ms, width '+w);}
+addEventListener('load',function(){setTimeout(function(){t0=performance.now();step();},50);});
+</script></body></html>

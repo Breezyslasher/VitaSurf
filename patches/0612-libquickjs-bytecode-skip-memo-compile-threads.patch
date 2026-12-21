@@ -1,0 +1,239 @@
+diff --git a/libunicode.c b/libunicode.c
+index 8b7e41f..d574b6e 100644
+--- a/libunicode.c
++++ b/libunicode.c
+@@ -1410,6 +1410,20 @@ static int cr_case_masks(bool is_unicode, const CharRange **pmask,
+     return 0;
+ }
+ 
++/*
++ * Make both modes' masks now (VitaSurf), on the thread that will start
++ * others: they are made once a process at their first use, and a
++ * script compiled on another thread may use them first.
++ */
++int cr_case_masks_prepare(void)
++{
++    const CharRange *mask, *inv;
++
++    if (cr_case_masks(false, &mask, &inv) || cr_case_masks(true, &mask, &inv))
++        return -1;
++    return 0;
++}
++
+ /*
+  * cr = big & small, reading only the intervals of big that can meet
+  * small (VitaSurf): a class of a few ranges against the whole case
+diff --git a/libunicode.h b/libunicode.h
+index 8e6f2a0..160548e 100644
+--- a/libunicode.h
++++ b/libunicode.h
+@@ -102,6 +102,7 @@ int cr_op(CharRange *cr, const uint32_t *a_pt, int a_len,
+           const uint32_t *b_pt, int b_len, int op);
+ 
+ int cr_invert(CharRange *cr);
++int cr_case_masks_prepare(void); /* VitaSurf */
+ int cr_regexp_canonicalize(CharRange *cr, bool is_unicode);
+ 
+ bool lre_is_id_start(uint32_t c);
+diff --git a/quickjs.c b/quickjs.c
+index e96d9b9..9b07750 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -41861,7 +41861,10 @@ typedef enum BCTagEnum {
+ #define BC_VERSION_LAZY (BC_VERSION_SHARED + 1)
+ /* and one more for the opcodes after typeof_is_function, which only
+    resolve_labels makes; an older build would not know them */
+-#define BC_VERSION (BC_VERSION_SHARED + 2)
++#define BC_VERSION_OPS (BC_VERSION_SHARED + 2)
++/* and one more for the skip memo written with each shared text, which
++   an older build would take for the next function */
++#define BC_VERSION (BC_VERSION_SHARED + 3)
+ 
+ typedef struct BCWriterState {
+     JSContext *ctx;
+@@ -42015,6 +42018,42 @@ static int bc_put_atom(BCWriterState *s, JSAtom atom)
+     return 0;
+ }
+ 
++/*
++ * A shared text's skip memo (VitaSurf, JSLazyMemo), after the text: a
++ * script compiled in one runtime and read in another, or read from the
++ * cache, skips the functions inside a lazy one from it, as the runtime
++ * that parsed it would, rather than with the tokenizer.
++ */
++static int bc_put_memo(BCWriterState *s, JSSourceBlob *blob)
++{
++    int i;
++
++    bc_put_leb128(s, blob->memo_count);
++    for (i = 0; i < blob->memo_count; i++) {
++        const JSLazyMemo *m = &blob->memo[i];
++
++        bc_put_leb128(s, m->start);
++        bc_put_leb128(s, m->ptr);
++        bc_put_leb128(s, m->eol);
++        bc_put_leb128(s, m->mark);
++        bc_put_sleb128(s, m->line_num);
++        bc_put_sleb128(s, m->col_num);
++        bc_put_sleb128(s, m->last_line_num);
++        bc_put_sleb128(s, m->last_col_num);
++        bc_put_u8(s, m->got_lf != 0);
++        bc_put_sleb128(s, m->name_count);
++        if (m->name_count > 0)
++            bc_put_leb128(s, m->names);
++    }
++    bc_put_leb128(s, blob->memo_name_count);
++    for (i = 0; i < blob->memo_name_count; i++) {
++        if (bc_put_atom(s, blob->memo_names[i]))
++            return -1;
++        bc_put_u8(s, blob->memo_priv[i]);
++    }
++    return 0;
++}
++
+ static uint32_t bc_csum(const uint8_t *p, size_t n)
+ {
+     uint32_t a, b, c, h;
+@@ -42286,6 +42325,8 @@ static int JS_WriteFunctionTag(BCWriterState *s, JSValueConst obj)
+                     bc_put_leb128(s, blob->len);
+                     dbuf_put(&s->dbuf, (const uint8_t *)blob->data,
+                              blob->len);
++                    if (bc_put_memo(s, blob))
++                        goto fail;
+                 }
+                 bc_put_leb128(s, b->source - blob->data);
+             } else {
+@@ -42801,6 +42842,7 @@ typedef struct BCReaderState {
+     int src_tab_len;
+     int src_tab_size;
+     bool stock_layout; /* BC_VERSION_STOCK: each function its own text */
++    bool has_memo; /* BC_VERSION: a skip memo after each shared text */
+ } BCReaderState;
+ 
+ #ifdef ENABLE_DUMPS // JS_DUMP_READ_OBJECT
+@@ -42981,6 +43023,86 @@ static int bc_get_atom(BCReaderState *s, JSAtom *patom)
+     }
+ }
+ 
++int JS_PrepareCompileThreads(void)
++{
++    return cr_case_masks_prepare();
++}
++
++/* what bc_put_memo wrote, each place held to the text */
++static int bc_get_memo(BCReaderState *s, JSSourceBlob *blob)
++{
++    JSContext *ctx = s->ctx;
++    uint32_t count, n, i, len = blob->len;
++
++    if (bc_get_leb128(s, &count))
++        return -1;
++    if (count) {
++        if (count > len) {
++            JS_ThrowSyntaxError(ctx, "invalid skip memo");
++            return -1;
++        }
++        blob->memo = js_malloc(ctx, sizeof(blob->memo[0]) * count);
++        if (!blob->memo)
++            return -1;
++        blob->memo_size = count;
++    }
++    for (i = 0; i < count; i++) {
++        JSLazyMemo *m = &blob->memo[i];
++        uint8_t lf;
++
++        if (bc_get_leb128(s, &m->start) || bc_get_leb128(s, &m->ptr) ||
++            bc_get_leb128(s, &m->eol) || bc_get_leb128(s, &m->mark) ||
++            bc_get_sleb128(s, &m->line_num) ||
++            bc_get_sleb128(s, &m->col_num) ||
++            bc_get_sleb128(s, &m->last_line_num) ||
++            bc_get_sleb128(s, &m->last_col_num) ||
++            bc_get_u8(s, &lf) || bc_get_sleb128(s, &m->name_count))
++            return -1;
++        m->got_lf = lf;
++        m->pad = 0;
++        m->names = 0;
++        if (m->name_count > 0 && bc_get_leb128(s, &m->names))
++            return -1;
++        blob->memo_count = i + 1;
++        if (m->start > len || m->ptr > len || m->eol > len ||
++            m->mark > len || m->name_count < -1) {
++            JS_ThrowSyntaxError(ctx, "invalid skip memo");
++            return -1;
++        }
++    }
++    if (bc_get_leb128(s, &n))
++        return -1;
++    if (n) {
++        if (n > len) {
++            JS_ThrowSyntaxError(ctx, "invalid skip memo");
++            return -1;
++        }
++        blob->memo_names = js_malloc(ctx, sizeof(JSAtom) * n);
++        blob->memo_priv = js_malloc(ctx, n);
++        if (!blob->memo_names || !blob->memo_priv)
++            return -1;
++        blob->memo_name_size = n;
++    }
++    for (i = 0; i < n; i++) {
++        if (bc_get_atom(s, &blob->memo_names[i]))
++            return -1;
++        blob->memo_name_count = i + 1;
++        if (bc_get_u8(s, &blob->memo_priv[i]))
++            return -1;
++    }
++    for (i = 0; i < (uint32_t)blob->memo_count; i++) {
++        const JSLazyMemo *m = &blob->memo[i];
++
++        if (m->name_count > 0 &&
++            (m->names > n || (uint32_t)m->name_count > n - m->names)) {
++            JS_ThrowSyntaxError(ctx, "invalid skip memo");
++            return -1;
++        }
++    }
++    blob->memo_sorted = false;
++    return 0;
++}
++
+ static JSString *JS_ReadString(BCReaderState *s)
+ {
+     uint32_t len;
+@@ -43450,6 +43572,8 @@ static JSValue JS_ReadFunctionTag(BCReaderState *s)
+                 if (bc_get_buf(s, (uint8_t *)blob->data, blen))
+                     goto fail;
+                 blob->data[blen] = '\0';
++                if (s->has_memo && bc_get_memo(s, blob))
++                    goto fail;
+             } else if (where > s->src_tab_len) {
+                 JS_ThrowSyntaxError(ctx, "invalid source reference");
+                 goto fail;
+@@ -44041,13 +44165,14 @@ static int JS_ReadObjectAtoms(BCReaderState *s)
+ 
+     if (bc_get_u8(s, &v8))
+         return -1;
+-    if (v8 != BC_VERSION && v8 != BC_VERSION_LAZY &&
++    if (v8 != BC_VERSION && v8 != BC_VERSION_OPS && v8 != BC_VERSION_LAZY &&
+         v8 != BC_VERSION_SHARED && v8 != BC_VERSION_STOCK) {
+         JS_ThrowSyntaxError(s->ctx, "invalid version (%d expected=%d)",
+                             v8, BC_VERSION);
+         return -1;
+     }
+     s->stock_layout = (v8 == BC_VERSION_STOCK);
++    s->has_memo = (v8 == BC_VERSION);
+     if (bc_get_u32(s, &h))
+         return -1;
+     // allow UINT32_MAX as an escape hatch, otherwise updating
+diff --git a/quickjs.h b/quickjs.h
+index 9105f0b..4aaa3ba 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1505,6 +1505,9 @@ JS_EXTERN int JS_GetSourceExcerpt(JSContext *ctx, char *buf, int buf_len,
+ /* VitaSurf: how many cycle collections the runtime has run, and the
+    nanoseconds they took in all. */
+ JS_EXTERN void JS_GetGCStats(JSRuntime *rt, uint32_t *runs, uint64_t *ns);
++/* VitaSurf: make the process's shared tables a compile may build lazily,
++   before a thread other than this one compiles in a runtime of its own */
++JS_EXTERN int JS_PrepareCompileThreads(void);
+ 
+ /* VitaSurf: the live stack as Error.stack would show it, one
+    "    at name (file:line:col)" line a frame, innermost first, up to

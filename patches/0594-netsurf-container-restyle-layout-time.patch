@@ -1,0 +1,39 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ab7b4b2..d638c43 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2028,7 +2028,7 @@ static void html_containers_restyle(void *p)
+ 	html_content *c = p;
+ 	enum box_restyle res = BOX_RESTYLE_SAME, r;
+ 	unsigned budget = 3000, reach = 0, i, n_changed, n_restyled = 0;
+-	uint64_t t0 = 0, t1 = 0;
++	uint64_t t0 = 0, t1 = 0, t_sel = 0;
+ 	const char *why = NULL;
+ 	struct html_container_size *t;
+ 	bool all;
+@@ -2092,6 +2092,7 @@ static void html_containers_restyle(void *p)
+ 	} else {
+ 		/* the layout this sets off is this restyle's */
+ 		c->container_caused = true;
++		nsu_getmonotonic_ms(&t_sel);
+ 		if (!html_restyle_apply(c, (int) res)) {
+ 			why = "the page could not be laid out now";
+ 			res = BOX_RESTYLE_LAYOUT;
+@@ -2114,10 +2115,15 @@ done:
+ 		}
+ 		return;
+ 	}
++	/* the layout's share: cnn.com's 412 elements took 1082 ms in
++	 * build 867's log, and its layouts then were some 800 ms */
++	if (t_sel == 0)
++		t_sel = t1;
+ 	vita_log("container: %u containers a query asks about came out "
+ 		 "another size; %u elements inside them selected again in "
+-		 "place in %u ms", n_changed, n_restyled,
+-		 (unsigned) (t1 - t0));
++		 "place in %u ms, the layout after them %u ms", n_changed,
++		 n_restyled, (unsigned) (t_sel - t0),
++		 (unsigned) (t1 - t_sel));
+ }
+ 
+ /* exported interface documented in html/private.h */

@@ -1,0 +1,49 @@
+diff --git a/src/tokeniser/tokeniser.c b/src/tokeniser/tokeniser.c
+index ca9e52a..fe85119 100644
+--- a/src/tokeniser/tokeniser.c
++++ b/src/tokeniser/tokeniser.c
+@@ -3063,7 +3063,7 @@ hubbub_error hubbub_tokeniser_handle_numbered_entity(
+ 			break;
+ 		}
+ 
+-		if (ctx->match_entity.codepoint >= 0x10FFFF) {
++		if (ctx->match_entity.codepoint > 0x10FFFF) {
+ 			ctx->match_entity.overflow = true;
+ 		}
+ 	}
+@@ -3081,20 +3081,24 @@ hubbub_error hubbub_tokeniser_handle_numbered_entity(
+ 	if (ctx->match_entity.had_data) {
+ 		uint32_t cp = ctx->match_entity.codepoint;
+ 
+-		if (0x80 <= cp && cp <= 0x9F) {
+-			cp = cp1252Table[cp - 0x80];
+-		} else if (cp == 0x0D) {
+-			cp = 0x000A;
+-		} else if (ctx->match_entity.overflow || 
+-				cp <= 0x0008 || cp == 0x000B ||
+-				(0x000E <= cp && cp <= 0x001F) ||
+-				(0x007F <= cp && cp <= 0x009F) ||
+-				(0xD800 <= cp && cp <= 0xDFFF) ||
+-				(0xFDD0 <= cp && cp <= 0xFDEF) ||
+-				(cp & 0xFFFE) == 0xFFFE) {
++		/*
++		 * As the HTML standard's numeric character reference end
++		 * state has it (VitaSurf): NUL, a surrogate and a number
++		 * past U+10FFFF are U+FFFD; 0x80 to 0x9F take Windows-1252's
++		 * character where it has one; anything else, a carriage
++		 * return, another control or a noncharacter included, is a
++		 * parse error and stays itself. An earlier draft, which
++		 * this followed, made a carriage return a line feed and the
++		 * rest U+FFFD.
++		 */
++		if (cp == 0 || ctx->match_entity.overflow ||
++				(0xD800 <= cp && cp <= 0xDFFF)) {
+ 			/* the check for cp > 0x10FFFF per spec is performed
+ 			 * in the loop above to avoid overflow */
+ 			cp = 0xFFFD;
++		} else if (0x80 <= cp && cp <= 0x9F &&
++				cp1252Table[cp - 0x80] != 0xFFFD) {
++			cp = cp1252Table[cp - 0x80];
+ 		}
+ 
+ 		ctx->match_entity.codepoint = cp;

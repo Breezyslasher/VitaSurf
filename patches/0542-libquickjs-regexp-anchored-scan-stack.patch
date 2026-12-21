@@ -1,0 +1,151 @@
+diff --git a/libregexp.c b/libregexp.c
+index eff5b13..0a03c59 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -2874,8 +2874,15 @@ typedef struct {
+     uint8_t *state_stack;
+     size_t state_stack_size;
+     size_t state_stack_len;
++    /* the first states go on lre_exec's own stack, and only a match
++       that needs more takes memory: each exec had grown its stack from
++       nothing, three or four reallocations for each of acorn's token
++       tests (VitaSurf) */
++    uint8_t *state_stack0;
+ } REExecContext;
+ 
++#define RE_STATE_STACK0 1024
++
+ static int push_state(REExecContext *s,
+                       uint8_t **capture,
+                       StackInt *stack, size_t stack_len,
+@@ -2892,7 +2899,15 @@ static int push_state(REExecContext *s,
+         new_size = s->state_stack_size * 3 / 2;
+         if (new_size < 8)
+             new_size = 8;
+-        new_stack = lre_realloc(s->opaque, s->state_stack, new_size * s->state_size);
++        if (s->state_stack == s->state_stack0) {
++            new_stack = lre_realloc(s->opaque, NULL, new_size * s->state_size);
++            if (new_stack && s->state_stack_len)
++                memcpy(new_stack, s->state_stack,
++                       s->state_stack_len * s->state_size);
++        } else {
++            new_stack = lre_realloc(s->opaque, s->state_stack,
++                                    new_size * s->state_size);
++        }
+         if (!new_stack)
+             return -1;
+         s->state_stack_size = new_size;
+@@ -3535,33 +3550,49 @@ static bool lre_first_set_search(REExecContext *s, uint8_t **capture,
+     anchored = fs.at_start || fs.after_line;
+     shift = s->cbuf_type == 0 ? 0 : 1;
+     /* past the last character only a ^ can begin a match, and with
+-       no m and nothing else only the start */
++       no m and nothing else only the start; an 8-bit input has no
++       character at 256 or above, whatever the set allows */
+     last = anchored ? clen : clen - 1;
+-    if (fs.at_start && !fs.after_line && count == 0 && !fs.high)
++    if (fs.at_start && !fs.after_line && count == 0 &&
++        (!fs.high || s->cbuf_type == 0))
+         last = 0;
+     ret = 0;
+     for (pos = cindex; pos <= last; ) {
+         bool try = false;
+         uint32_t c = 0;
+         if (s->cbuf_type == 0) {
+-            if (count == 1 && !anchored) {
+-                const uint8_t *p = memchr(s->cbuf + pos, single, clen - pos);
+-                if (!p)
+-                    break;
+-                pos = p - s->cbuf;
++            /* decided here: a ^ without m tries the start alone, and
++               past it the scan runs to the next character in the set,
++               or with m to that or the next line's start, where the
++               anchored loop had looked at every character (marked's
++               case-blind HTML block rule, over each rest of the
++               document) */
++            const uint8_t *p = s->cbuf;
++            if (pos == 0 && fs.at_start) {
+                 try = true;
+-            } else {
+-                const uint8_t *p = s->cbuf;
+-                if (!anchored) {
++            } else if (!fs.after_line) {
++                if (count == 1) {
++                    const uint8_t *q = memchr(p + pos, single, clen - pos);
++                    if (!q)
++                        break;
++                    pos = q - p;
++                } else {
+                     while (pos < clen && !raw[p[pos]])
+                         pos++;
+                     if (pos >= clen)
+                         break;
+-                    try = true;
+-                } else if (pos < clen) {
+-                    c = p[pos];
+-                    try = raw[c];
+                 }
++                try = true;
++            } else {
++                while (pos < clen && !raw[p[pos]] &&
++                       !(pos > 0 && is_line_terminator(p[pos - 1])))
++                    pos++;
++                if (pos > clen)
++                    break;
++                try = pos < clen || (pos > 0 &&
++                                     is_line_terminator(p[pos - 1]));
++                if (!try)
++                    break;
+             }
+         } else {
+             const uint16_t *p = (const uint16_t *)s->cbuf;
+@@ -3578,7 +3609,7 @@ static bool lre_first_set_search(REExecContext *s, uint8_t **capture,
+                 try = c < 256 ? raw[c] : fs.high;
+             }
+         }
+-        if (!try && anchored) {
++        if (!try && anchored && s->cbuf_type != 0) {
+             if (pos == 0)
+                 try = true;
+             else if (fs.after_line) {
+@@ -3617,6 +3648,8 @@ int lre_exec(uint8_t **capture,
+     REExecContext s_s, *s = &s_s;
+     int re_flags, i, alloca_size, ret;
+     StackInt *stack_buf;
++    /* pointers inside: aligned as they are */
++    void *stack0[RE_STATE_STACK0 / sizeof(void *)];
+ 
+     re_flags = lre_get_flags(bc_buf);
+     s->multi_line = (re_flags & LRE_FLAG_MULTILINE) != 0;
+@@ -3639,19 +3672,24 @@ int lre_exec(uint8_t **capture,
+     s->state_stack = NULL;
+     s->state_stack_len = 0;
+     s->state_stack_size = 0;
++    s->state_stack0 = NULL;
++    if (s->state_size <= RE_STATE_STACK0) {
++        s->state_stack0 = (uint8_t *)stack0;
++        s->state_stack = s->state_stack0;
++        s->state_stack_size = RE_STATE_STACK0 / s->state_size;
++    }
+ 
+     for(i = 0; i < s->capture_count * 2; i++)
+         capture[i] = NULL;
+     alloca_size = s->stack_size_max * sizeof(stack_buf[0]);
+     stack_buf = alloca(alloca_size);
+-    if (lre_first_set_search(s, capture, stack_buf, bc_buf, cindex, clen,
+-                             &ret)) {
++    if (!lre_first_set_search(s, capture, stack_buf, bc_buf, cindex, clen,
++                              &ret))
++        ret = lre_exec_backtrack(s, capture, stack_buf, 0,
++                                 bc_buf + RE_HEADER_LEN,
++                                 cbuf + (cindex << cbuf_type), false);
++    if (s->state_stack != s->state_stack0)
+         lre_realloc(s->opaque, s->state_stack, 0);
+-        return ret;
+-    }
+-    ret = lre_exec_backtrack(s, capture, stack_buf, 0, bc_buf + RE_HEADER_LEN,
+-                             cbuf + (cindex << cbuf_type), false);
+-    lre_realloc(s->opaque, s->state_stack, 0);
+     return ret;
+ }
+ 

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Sorting ASCII text with localeCompare</title></head>
+<body>
+<p>Sorts arrays of ASCII titles with localeCompare and a Collator, as a page sorting headlines or names does, and logs the time of each and a checksum of the order.</p>
+<script>
+var seed = 7;
+function rnd(n) { seed = (Math.imul(seed, 1103515245) + 12345) & 0x7fffffff; return (seed >>> 8) % n; }
+var words = ['news', 'World', 'politics', 'Business', 'sport', 'Live', 'update', 'U.S.', 'video', 'Opinion',
+  'climate', 'Health', 'markets', 'tech', 'Style', 'travel', '2024', 'election', 'COVID-19', 'it\'s'];
+function title() { var n = 2 + rnd(6), a = []; for (var i = 0; i < n; i++) a.push(words[rnd(words.length)]); return a.join(' ') + ' ' + rnd(1000); }
+function make(n) { var a = []; for (var i = 0; i < n; i++) a.push({ t: title() }); return a; }
+function sum(a) { var h = 0; for (var i = 0; i < a.length; i++) h = (Math.imul(h, 31) + a[i].t.length + a[i].t.charCodeAt(0)) | 0; return h; }
+function run(name, n, times, cmp) {
+  var arrs = [], i, t0, h = 0;
+  for (i = 0; i < times; i++) arrs.push(make(n));
+  t0 = performance.now();
+  for (i = 0; i < times; i++) { arrs[i].sort(cmp); h = (h + sum(arrs[i])) | 0; }
+  console.log('locale-sort-ascii: ' + name + ' ' + times + ' sorts of ' + n + ' in ' + Math.round(performance.now() - t0) + ' ms, order ' + h);
+}
+var coll = new Intl.Collator();
+run('localeCompare()', 2000, 5, function (a, b) { return String(a.t).localeCompare(String(b.t)); });
+run('localeCompare()', 20000, 1, function (a, b) { return String(a.t).localeCompare(String(b.t)); });
+run('Collator compare', 20000, 1, function (a, b) { return coll.compare(a.t, b.t); });
+run('localeCompare(b, "en", {sensitivity: "base"})', 5000, 2, function (a, b) { return a.t.localeCompare(b.t, 'en', { sensitivity: 'base' }); });
+</script>
+</body></html>

@@ -1,0 +1,371 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 2479c4f..0f5dd37 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -368,6 +368,23 @@ struct box {
+ 	int memo_in[7];
+ 	int memo_out[6];
+ 
++	/**
++	 * The layout pass in which min_width and max_width were last worked
++	 * out (VitaSurf): a change anywhere under a box makes its widths
++	 * unknown, so widths worked out after the memo above was taken mean
++	 * the memo is not to be kept from one pass to the next.
++	 */
++	uint32_t minmax_pass;
++
++	/**
++	 * What the walk after layout (relative positions, translations,
++	 * float offsets) added to x and y, and in which pass (VitaSurf),
++	 * so a subtree a memo keeps from an earlier pass is put back as
++	 * layout left it before the walk runs again.
++	 */
++	uint32_t walk_pass;
++	int walk_dx, walk_dy;
++
+ 	/** where the box came in the painting order at the last hit
+ 	 * test, when z_gen is that test's (VitaSurf) */
+ 	uint32_t z_rank;
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index ea80239..bf27793 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -205,6 +205,9 @@ box_create(css_select_results *styles,
+ 	/* not yet seen by a hit test (VitaSurf): a box made since the
+ 	 * last redraw read whatever its memory held */
+ 	box->memo_pass = 0;
++	box->minmax_pass = 0;
++	box->walk_pass = 0;
++	box->walk_dx = box->walk_dy = 0;
+ 	box->z_rank = 0;
+ 	box->z_gen = 0;
+ 
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 5e577e1..300f563 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -76,6 +76,17 @@
+ #include "html/table.h"
+ #include "html/bidi.h"
+ 
++/* see layout_item_memo_hit (VitaSurf) */
++static uint32_t layout_pass;
++static bool layout_running;
++
++/** Note that a box's widths were worked out now: in this pass, or, out
++ * of one, before the next (VitaSurf). */
++static inline void layout_minmax_stamp(struct box *b)
++{
++	b->minmax_pass = layout_running ? layout_pass : layout_pass + 1;
++}
++
+ /** Array of per-side access functions for computed style margins. */
+ const css_len_func margin_funcs[4] = {
+ 	[TOP]    = css_computed_margin_top,
+@@ -467,6 +478,7 @@ static void layout_minmax_table(struct box *table,
+ 	/* check if the widths have already been calculated */
+ 	if (table->max_width != UNKNOWN_MAX_WIDTH)
+ 		return;
++	layout_minmax_stamp(table);
+ 
+ 	if (table_calculate_column_types(&content->unit_len_ctx, table) == false) {
+ 		NSLOG(netsurf, ERROR,
+@@ -1055,6 +1067,7 @@ layout_minmax_inline_container(struct box *inline_container,
+ 	/* check if the widths have already been calculated */
+ 	if (inline_container->max_width != UNKNOWN_MAX_WIDTH)
+ 		return;
++	layout_minmax_stamp(inline_container);
+ 
+ 	*has_height = false;
+ 
+@@ -1118,6 +1131,7 @@ static void layout_minmax_block(
+ 	/* check if the widths have already been calculated */
+ 	if (block->max_width != UNKNOWN_MAX_WIDTH)
+ 		return;
++	layout_minmax_stamp(block);
+ 
+ 	if (block->style != NULL) {
+ 		wtype = css_computed_width(block->style, &width, &wunit);
+@@ -5459,6 +5473,78 @@ int layout_flex_given_height;
+ static uint32_t layout_pass = 1;
+ static int layout_memo_mode = -1;	/* -1 unread, 0 off, 1 on */
+ 
++/*
++ * Memos kept from one pass to the next (VitaSurf). An item whose inputs
++ * are those of its latest layout, in an earlier pass, keeps that layout
++ * too when nothing under it has changed since: every change under a box
++ * (a restyle, boxes built, hidden or taken out, a picture or a face that
++ * came, text) makes the widths of the box and all above it unknown, and
++ * each pass works out the unknown ones before laying anything out
++ * (layout_minmax_block on the root), so an item whose widths were not
++ * worked out again since its memo was taken has the subtree it had. Not
++ * when what the whole page is laid out against has changed (its size,
++ * the root's style for rem, the viewport for vh), nor on a page whose
++ * last layout split blocks into columns or placed boxes against anchors,
++ * which are noted as the boxes are laid out. A subtree kept so is put
++ * back as its layout left it before the walks after layout run again:
++ * what the relative and translation walk added taken off, and an
++ * absolutely positioned box back at its static position. youtube.com's
++ * every batch of thumbnails was a whole layout, 550 ms on the Vita in
++ * build 964's log, and its geometry reads laid the page out for 9.7 s of
++ * one stretch of its script.
++ */
++static bool layout_memo_cross;
++unsigned int vitasurf_layout_memo_kept;
++
++/** Take off what the walks after layout added under a box, and put
++ * absolutely positioned boxes back where they would be laid out. */
++static void layout_memo_undo_walk(struct box *b)
++{
++	struct box *c;
++
++	for (c = b->children; c != NULL; c = c->next) {
++		if (c->walk_pass != 0) {
++			c->x -= c->walk_dx;
++			c->y -= c->walk_dy;
++		}
++		c->walk_dx = c->walk_dy = 0;
++		c->walk_pass = layout_pass;
++		if ((c->flags & ABS_STATIC) && c->style != NULL &&
++				(css_computed_position(c->style) ==
++						CSS_POSITION_ABSOLUTE ||
++				 css_computed_position(c->style) ==
++						CSS_POSITION_FIXED)) {
++			c->x = c->static_x;
++			c->y = c->static_y;
++		}
++		layout_memo_undo_walk(c);
++	}
++}
++
++/** What a page is laid out against, for keeping memos across passes. */
++static uint64_t layout_memo_epoch(const html_content *content, int width,
++		int height)
++{
++	const css_unit_ctx *u = &content->unit_len_ctx;
++	uint64_t h = 14695981039346656037ull;
++	uint64_t v[10];
++	int i;
++
++	v[0] = (uint32_t) width;
++	v[1] = (uint32_t) height;
++	v[2] = (uint32_t) u->viewport_width;
++	v[3] = (uint32_t) u->viewport_height;
++	v[4] = (uint32_t) u->font_size_default;
++	v[5] = (uint32_t) u->font_size_minimum;
++	v[6] = (uint32_t) u->device_dpi;
++	v[7] = (uint64_t) (uintptr_t) u->root_style;
++	v[8] = (uint32_t) content->viewport_w;
++	v[9] = (uint32_t) content->viewport_h;
++	for (i = 0; i < 10; i++)
++		h = (h ^ v[i]) * 1099511628211ull;
++	return h | 1;
++}
++
+ static bool layout_memo_on(void)
+ {
+ 	if (layout_memo_mode < 0) {
+@@ -5489,11 +5575,26 @@ bool layout_item_memo_hit(struct box *b, int available_width)
+ {
+ 	int in[7];
+ 
+-	if (!layout_memo_on() || b->memo_pass != layout_pass)
++	bool cross = false;
++
++	if (!layout_memo_on())
+ 		return false;
++	if (b->memo_pass != layout_pass) {
++		/* an earlier pass's, kept while nothing under it changed */
++		if (!layout_memo_cross || b->memo_pass == 0 ||
++				b->max_width == UNKNOWN_MAX_WIDTH ||
++				b->minmax_pass > b->memo_pass)
++			return false;
++		cross = true;
++	}
+ 	layout_item_memo_inputs(b, available_width, in);
+ 	if (memcmp(in, b->memo_in, sizeof(in)) != 0)
+ 		return false;
++	if (cross) {
++		layout_memo_undo_walk(b);
++		b->memo_pass = layout_pass;
++		vitasurf_layout_memo_kept++;
++	}
+ 	/* what that layout gave the item itself, which its container may
+ 	 * have set otherwise since (its height back to auto as it finds
+ 	 * its items' sizes again, a stretch, an auto margin); what is
+@@ -6184,6 +6285,25 @@ static void layout_compute_transform_offset(
+ }
+ 
+ 
++/** Start a box's record of what this pass's walk adds (VitaSurf). */
++static inline void layout_walk_touch(struct box *b)
++{
++	if (b->walk_pass != layout_pass) {
++		b->walk_pass = layout_pass;
++		b->walk_dx = b->walk_dy = 0;
++	}
++}
++
++/** Move a box in the walk after layout, keeping what it added. */
++static inline void layout_walk_add(struct box *b, int x, int y)
++{
++	layout_walk_touch(b);
++	b->walk_dx += x;
++	b->walk_dy += y;
++	b->x += x;
++	b->y += y;
++}
++
+ /**
+  * Adjust positions of relatively positioned boxes.
+  *
+@@ -6222,6 +6342,7 @@ layout_position_relative(
+ 	/* Normal children */
+ 	for (box = root->children; box; box = box->next) {
+ 
++		layout_walk_touch(box);
+ 		if (box->type == BOX_TEXT)
+ 			continue;
+ 
+@@ -6265,8 +6386,7 @@ layout_position_relative(
+ 					/* Box is floated in the block
+ 					 * formatting context block, fp.
+ 					 * Apply float offsets. */
+-					box->x += fx;
+-					box->y += fy;
++					layout_walk_add(box, fx, fy);
+ 					fx = fy = 0;
+ 				}
+ 			}
+@@ -6290,8 +6410,7 @@ layout_position_relative(
+ 		if (x == 0 && y == 0)
+ 			continue;
+ 
+-		box->x += x;
+-		box->y += y;
++		layout_walk_add(box, x, y);
+ 
+ 		/* Handle INLINEs - their "children" are in fact
+ 		 * the sibling boxes between the INLINE and
+@@ -6300,8 +6419,7 @@ layout_position_relative(
+ 			struct box *b;
+ 			for (b = box->next; b && b != box->inline_end;
+ 					b = b->next) {
+-				b->x += x;
+-				b->y += y;
++				layout_walk_add(b, x, y);
+ 			}
+ 		}
+ 	}
+@@ -7234,8 +7352,25 @@ static unsigned layout_again_bars(const struct box *b)
+ 	return bars;
+ }
+ 
++/* exported interface documented in html/layout.h */
++static bool layout_absolute_again_run(html_content *content,
++		struct box *box);
++
+ /* exported interface documented in html/layout.h */
+ bool layout_absolute_again(html_content *content, struct box *box)
++{
++	bool ok;
++
++	/* a pass of its own, with no memo kept from another (VitaSurf) */
++	layout_running = true;
++	layout_memo_cross = false;
++	ok = layout_absolute_again_run(content, box);
++	layout_running = false;
++	return ok;
++}
++
++static bool layout_absolute_again_run(html_content *content,
++		struct box *box)
+ {
+ 	struct box *doc = content->layout, *cb, *b;
+ 	int cx, cy, tx = 0, ty = 0, n;
+@@ -7365,25 +7500,31 @@ bool layout_document(html_content *content, int width, int height)
+ {
+ #ifndef __vita__
+ 	/* the memo against layouts without it, in the same state: a
+-	 * layout without, one with, and one without again, so a layout
+-	 * that does not come out the same twice is told apart */
++	 * layout with it, keeping what the last pass left as a real one
++	 * would (VitaSurf), then one without and one without again, so a
++	 * layout that does not come out the same twice is told apart */
+ 	if (getenv("VITASURF_LAYOUT_MEMO_CHECK") != NULL &&
+ 			content->layout != NULL) {
+ 		int was = layout_memo_mode;
++		unsigned kept = vitasurf_layout_memo_kept;
+ 		uint64_t h0, h1, h2;
+ 		bool ok;
+ 
+-		layout_memo_mode = 0;
++		/* VITASURF_MEMO_CHECK_PLAIN: the first without it too, to
++		 * tell what NetSurf lays out otherwise once from the memo */
++		layout_memo_mode = getenv("VITASURF_MEMO_CHECK_PLAIN") ==
++				NULL;
+ 		ok = layout_document_once(content, width, height);
+-		h0 = layout_geometry_hash(content->layout, 14695981039346656037ull);
+-		layout_memo_mode = 1;
+-		ok = layout_document_once(content, width, height) && ok;
+ 		h1 = layout_geometry_hash(content->layout, 14695981039346656037ull);
++		kept = vitasurf_layout_memo_kept - kept;
+ 		layout_memo_mode = 0;
+ 		ok = layout_document_once(content, width, height) && ok;
++		h0 = layout_geometry_hash(content->layout, 14695981039346656037ull);
++		ok = layout_document_once(content, width, height) && ok;
+ 		h2 = layout_geometry_hash(content->layout, 14695981039346656037ull);
+-		fprintf(stderr, "memo-check: %s\n", h0 != h2 ? "unstable" :
+-				h1 == h2 ? "same" : "DIFFERENT");
++		fprintf(stderr, "memo-check: %s (%u kept from an earlier "
++				"pass)\n", h0 != h2 ? "unstable" :
++				h1 == h2 ? "same" : "DIFFERENT", kept);
+ 		layout_memo_mode = was;
+ 		return ok;
+ 	}
+@@ -7409,6 +7550,19 @@ static bool layout_document_once(html_content *content, int width,
+ 	/* the pieces of split blocks are noted again (VitaSurf) */
+ 	content->n_mc_pieces = 0;
+ 	layout_pass++;
++	layout_running = true;
++	{
++		uint64_t epoch = layout_memo_epoch(content, width, height);
++
++		layout_memo_cross = epoch == content->memo_epoch &&
++				content->memo_pieces_last == 0 &&
++				!content->anchored_any;
++#ifndef __vita__
++		if (getenv("VITASURF_NO_CROSS_MEMO") != NULL)
++			layout_memo_cross = false;
++#endif
++		content->memo_epoch = epoch;
++	}
+ 
+ 	layout_minmax_block(doc, font_func, content);
+ 
+@@ -7457,6 +7611,9 @@ static bool layout_document_once(html_content *content, int width,
+ 	layout_anchor(content, doc);
+ 
+ 	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
++	content->memo_pieces_last = content->n_mc_pieces;
++	layout_memo_cross = false;
++	layout_running = false;
+ 
+ 	nsu_getmonotonic_ms(&vs_t1);
+ 	{
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 9eee92a..b1452af 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -471,6 +471,11 @@ typedef struct html_content {
+ 	bool sa_moved;
+ 	struct html_multicol_piece *mc_pieces;
+ 	unsigned int n_mc_pieces, mc_pieces_alloc;
++	/** what the last full layout was laid out against, and whether it
++	 * had column pieces, for keeping item memos across passes
++	 * (VitaSurf, layout_memo_epoch in layout.c) */
++	uint64_t memo_epoch;
++	unsigned int memo_pieces_last;
+ 	struct html_container_size *csizes;
+ 	unsigned n_csizes;
+ 	bool containers_asked;

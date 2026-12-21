@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<!--
+  A ::before or ::after that no rule gives content makes no box, and box
+  construction leaves its style out (VitaSurf, css_select_set_pseudo_boxes_only
+  in libcss, box_get_style in box_construct.c): "*, ::before, ::after
+  { box-sizing: border-box }" gives every element both, and finishing
+  them was a tenth of building CNN's page again. A script reading one
+  with getComputedStyle has it selected with the rest, so it reads what
+  a browser gives. Each line must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Pseudo read without content</title>
+<style>
+*, ::before, ::after { box-sizing: border-box; }
+.a::before { color: rgb(1, 2, 3); }
+.b::after { content: "x"; color: rgb(4, 5, 6); }
+.v::before { --pv: 7px; }
+</style>
+</head>
+<body>
+<p class="a" id="a">a</p>
+<p class="b" id="b">b</p>
+<p id="c">c</p>
+<p class="v" id="v">v</p>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var a = getComputedStyle($('a'), '::before');
+    var b = getComputedStyle($('b'), '::after');
+    var c = getComputedStyle($('c'), '::before');
+    var v = getComputedStyle($('v'), '::before');
+    ok('a ::before with no content: its colour', a.color, 'rgb(1, 2, 3)');
+    ok('and the universal rule', a.boxSizing, 'border-box');
+    ok('one with content', b.color, 'rgb(4, 5, 6)');
+    ok('its content', b.content, '"x"');
+    ok('one only the universal rule styles', c.boxSizing, 'border-box');
+    ok('a variable it declares', v.getPropertyValue('--pv').trim(), '7px');
+    ok('the element itself', getComputedStyle($('a')).boxSizing, 'border-box');
+    document.title = out.join('\n');
+    out.forEach(function (l) { console.log('pseudo-read-no-content: ' + l); });
+    console.log('pseudo-read-no-content: done');
+  }, 100);
+});
+</script>
+</body></html>

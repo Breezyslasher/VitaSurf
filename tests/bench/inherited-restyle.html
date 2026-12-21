@@ -1,0 +1,44 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Inherited restyle</title>
+<style>
+body { font: 14px sans-serif; }
+.wrap.dim { color: #777; }
+.wrap.big { font-size: 15px; }
+.row span { padding: 0 2px; }
+.row b { font-weight: bold; }
+</style></head>
+<body>
+<p id="out">waiting</p>
+<div id="w" class="wrap"></div>
+<div id="rest"></div>
+<script>
+// A class on an element that changes an inherited property (a colour, a
+// font size) restyles everything inside it. The wrapper holds 3600
+// elements and the page some 4200: over the restyle budget of 3000 the
+// page was built again, the restyle so far thrown away.
+var w = document.getElementById('w'), rest = document.getElementById('rest');
+function rows(into, n) {
+  var h = '';
+  for (var i = 0; i < n; i++)
+    h += '<div class="row"><span>item ' + i + '</span><span><b>' + (i * 7) +
+      '</b></span><span>note</span></div>';
+  into.innerHTML = h;
+}
+rows(w, 900);
+rows(rest, 150);
+var steps = ['dim', 'big', '', 'dim big', ''], k = 0, t0 = 0, times = [];
+function step() {
+  if (k > 0) times.push(Math.round(performance.now() - t0));
+  if (k === steps.length) {
+    document.getElementById('out').textContent = 'times ' + times.join(' ');
+    console.log('inherited-restyle: ' + times.join(' '));
+    return;
+  }
+  t0 = performance.now();
+  w.className = 'wrap ' + steps[k++];
+  void w.offsetHeight;
+  setTimeout(step, 300);
+}
+setTimeout(step, 1000);
+</script>
+</body></html>

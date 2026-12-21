@@ -1,0 +1,238 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index dba4495..b31820e 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -8135,6 +8135,19 @@ static void html_slow_describe(const struct box *box, char *buf, size_t len)
+ #undef SLOW_FLAG
+ }
+ 
++/* exported interface documented in desktop/bitmap.h */
++const void *vitasurf_redraw_box_now;
++
++/* exported interface documented in desktop/bitmap.h */
++void vitasurf_redraw_describe(const void *box, char *buf, size_t len)
++{
++	if (len == 0)
++		return;
++	buf[0] = '\0';
++	if (box != NULL)
++		html_slow_describe(box, buf, len);
++}
++
+ bool html_redraw_box(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, const float scale,
+@@ -8145,12 +8158,15 @@ bool html_redraw_box(const html_content *html, struct box *box,
+ 	struct rect cp = html_cp_rect;
+ 	bool cps = html_cp_set;
+ 	bool ok;
++	const void *was = vitasurf_redraw_box_now;
+ 
++	vitasurf_redraw_box_now = box;
+ 	if (!html_slow_timing) {
+ 		ok = html_redraw_box_work(html, box, x_parent, y_parent,
+ 				clip, scale, current_background_color, ctx);
+ 		html_cp_rect = cp;
+ 		html_cp_set = cps;
++		vitasurf_redraw_box_now = was;
+ 		return ok;
+ 	}
+ 	saved = html_slow_child_us;
+@@ -8164,6 +8180,7 @@ bool html_redraw_box(const html_content *html, struct box *box,
+ 	html_slow_child_us = saved + took;
+ 	html_cp_rect = cp;
+ 	html_cp_set = cps;
++	vitasurf_redraw_box_now = was;
+ 	return ok;
+ }
+ 
+diff --git a/desktop/bitmap.h b/desktop/bitmap.h
+index fdf12ca..2f0457b 100644
+--- a/desktop/bitmap.h
++++ b/desktop/bitmap.h
+@@ -93,6 +93,14 @@ bool vitasurf_video_place(int id, const struct rect *pic,
+  */
+ void vitasurf_video_reached(int id) __attribute__((weak));
+ 
++/**
++ * The box the page's redraw is drawing now, or NULL (VitaSurf), for a
++ * frontend to say what painted where; and that box described for the
++ * log, element, id, class and size.
++ */
++extern const void *vitasurf_redraw_box_now;
++void vitasurf_redraw_describe(const void *box, char *buf, size_t len);
++
+ /**
+  * Convert a bitmap pixel to a NetSurf colour (0xAARRGGBB).
+  *
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 5fd5a21..e2dfb04 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -1632,6 +1632,11 @@ static nsfb_bbox_t fb_watch[FB_WATCH_MAX];
+ static int fb_watch_n;
+ static unsigned int fb_watch_hit;
+ static nsfb_t *fb_watch_surf;
++/* desktop/bitmap.h, which this file does not include (VitaSurf) */
++extern const void *vitasurf_redraw_box_now;
++/* the box that plotted the most over each watched picture, for the log */
++static const void *fb_watch_box[FB_WATCH_MAX];
++static int fb_watch_area[FB_WATCH_MAX];
+ 
+ /* exported interface documented in framebuffer/framebuffer.h */
+ void framebuffer_video_suppress(bool off)
+@@ -1645,6 +1650,8 @@ void framebuffer_video_watch_reset(void)
+ 	fb_watch_n = 0;
+ 	fb_watch_hit = 0;
+ 	fb_watch_surf = NULL;
++	memset(fb_watch_box, 0, sizeof(fb_watch_box));
++	memset(fb_watch_area, 0, sizeof(fb_watch_area));
+ }
+ 
+ /* exported interface documented in framebuffer/framebuffer.h */
+@@ -1664,6 +1671,17 @@ unsigned int framebuffer_video_watch_hits(void)
+ 	return fb_watch_hit;
+ }
+ 
++/* exported interface documented in framebuffer/framebuffer.h */
++const void *framebuffer_video_watch_box(int i, int *area)
++{
++	if (i < 0 || i >= fb_watch_n) {
++		*area = 0;
++		return NULL;
++	}
++	*area = fb_watch_area[i];
++	return fb_watch_box[i];
++}
++
+ /* something plotted within x0, y0 to x1, y1, as the clip cuts it */
+ static void fb_watch_note(int x0, int y0, int x1, int y1)
+ {
+@@ -1684,7 +1702,17 @@ static void fb_watch_note(int x0, int y0, int x1, int y1)
+ 	for (i = 0; i < fb_watch_n; i++) {
+ 		if (x0 < fb_watch[i].x1 && fb_watch[i].x0 < x1 &&
+ 		    y0 < fb_watch[i].y1 && fb_watch[i].y0 < y1) {
++			int ix0 = x0 > fb_watch[i].x0 ? x0 : fb_watch[i].x0;
++			int iy0 = y0 > fb_watch[i].y0 ? y0 : fb_watch[i].y0;
++			int ix1 = x1 < fb_watch[i].x1 ? x1 : fb_watch[i].x1;
++			int iy1 = y1 < fb_watch[i].y1 ? y1 : fb_watch[i].y1;
++			int a = (ix1 - ix0) * (iy1 - iy0);
++
+ 			fb_watch_hit |= 1u << i;
++			if (a > fb_watch_area[i]) {
++				fb_watch_area[i] = a;
++				fb_watch_box[i] = vitasurf_redraw_box_now;
++			}
+ 		}
+ 	}
+ }
+diff --git a/frontends/framebuffer/framebuffer.h b/frontends/framebuffer/framebuffer.h
+index dddf125..d7080e9 100644
+--- a/frontends/framebuffer/framebuffer.h
++++ b/frontends/framebuffer/framebuffer.h
+@@ -67,6 +67,9 @@ void framebuffer_video_suppress(bool off);
+ void framebuffer_video_watch_reset(void);
+ int framebuffer_video_watch_add(const nsfb_bbox_t *r);
+ unsigned int framebuffer_video_watch_hits(void);
++/** The box that plotted the largest area over watched picture i, and
++ * that area, since the reset (VitaSurf). */
++const void *framebuffer_video_watch_box(int i, int *area);
+ 
+ /** The plot calls' time so far, in microseconds, without taking it
+  * (VitaSurf). */
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 83a06a0..d4db9e6 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -835,6 +835,11 @@ static nsfb_bbox_t fbv_piece;	/* the piece of the screen drawn */
+ static int fbv_pass;		/* the video an overlay pass is for */
+ static unsigned int fbv_passes, fbv_pass_kpx;
+ static uint64_t fbv_pass_us;
++/* for the log: how much of what was painted over the videos was opaque,
++ * and the element that painted most over one */
++static uint64_t fbv_opaque_px, fbv_all_px;
++static char fbv_cover[200];
++static int fbv_cover_area;
+ 
+ /* exported interface documented in desktop/bitmap.h */
+ bool vitasurf_video_place(int id, const struct rect *pic,
+@@ -983,6 +988,7 @@ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 				if ((b & 0xffffff) == (wh & 0xffffff)) {
+ 					/* opaque, or the same over both */
+ 					o[x] = b | 0xff000000u;
++					fbv_opaque_px++;
+ 					continue;
+ 				}
+ 				for (i = 0; i < 3; i++) {
+@@ -1021,6 +1027,7 @@ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 		}
+ 	}
+ 	fbv_passes++;
++	fbv_all_px += (uint64_t)w * (uint64_t)h;
+ 	fbv_pass_kpx += (unsigned int)(w * h / 1000);
+ 	fbv_pass_us += vita_now_us() - t0;
+ }
+@@ -1053,6 +1060,17 @@ static void fbv_overlays(struct browser_window *bw, int ox, int oy)
+ 						   NULL, 0);
+ 			continue;
+ 		}
++		if (fbv_placed[i].watch >= 0) {
++			int area = 0;
++			const void *bx = framebuffer_video_watch_box(
++					fbv_placed[i].watch, &area);
++
++			if (bx != NULL && area > fbv_cover_area) {
++				fbv_cover_area = area;
++				vitasurf_redraw_describe(bx, fbv_cover,
++							 sizeof(fbv_cover));
++			}
++		}
+ 		fbv_overlay_pass(bw, fbv_placed[i].id, ox, oy, &a);
+ 	}
+ 	fbv_n = 0;
+@@ -1070,6 +1088,36 @@ static void fb_video_take_stats(unsigned int *passes, unsigned int *kpx,
+ 	fbv_pass_kpx = 0;
+ 	fbv_pass_us = 0;
+ }
++
++/* where the videos were and what lay over them, for the log, at most
++ * every five seconds (VitaSurf): build 1008's video showed black on the
++ * Vita while the GPU drew it, and nothing said whether the picture was
++ * black, the page covered it or it was drawn elsewhere */
++static void fb_video_note(void)
++{
++	static uint64_t last;
++	uint64_t now = vita_now_us();
++	char where[400];
++	int i;
++
++	if (now - last < 5000000) {
++		return;
++	}
++	last = now;
++	for (i = 0; vita_surface_video_probe(i, where, sizeof(where)); i++) {
++		vita_log("draw: %s", where);
++	}
++	if (fbv_all_px > 0) {
++		vita_log("draw: of what was painted over videos since, %u%% "
++			 "was opaque; the most, %d pixels, by %s",
++			 (unsigned int)(fbv_opaque_px * 100 / fbv_all_px),
++			 fbv_cover_area, fbv_cover[0] != '\0' ? fbv_cover :
++			 "nothing known");
++	}
++	fbv_opaque_px = fbv_all_px = 0;
++	fbv_cover_area = 0;
++	fbv_cover[0] = '\0';
++}
+ #endif
+ 
+ static void
+@@ -1681,6 +1729,8 @@ static void framebuffer_run(void)
+ 								       &vo,
+ 								       &vp);
+ 					fb_video_take_stats(&op, &okpx, &oms);
++					if (vd > 0 || op > 0)
++						fb_video_note();
+ 					if (vd > 0 || op > 0)
+ 						vita_log("draw: the GPU drew %u "
+ 							 "video pictures, %u "

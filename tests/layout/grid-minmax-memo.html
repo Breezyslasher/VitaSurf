@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Grid widths and the layout memo</title>
+<style>
+body { margin: 0; font: 16px sans-serif; }
+.bar { position: absolute; left: 0; display: flex; width: 608px; }
+.grid { display: grid; }
+.item { position: relative; }
+.inner { position: absolute; top: 0; left: 0; display: flex; width: 100%; height: 16px; background: #c00; }
+</style></head>
+<body>
+<p id="log">running</p>
+<div class="bar" style="top: 40px"><div class="grid" style="flex: 1; max-width: 400px"><div class="item"><div class="inner"></div></div></div></div>
+<div class="bar" style="top: 70px"><div class="grid" style="width: 400px"><div class="item"><div class="inner"></div></div></div></div>
+<div class="bar" style="top: 100px; justify-content: center"><div class="grid" style="width: 400px; grid-template-columns: 1fr"><div class="item"><div class="inner"></div></div><div>Menu</div></div></div>
+<div style="position: fixed; top: 160px; left: 0; width: 640px; display: flex; flex-direction: column"><div style="display: flex; justify-content: center; padding: 0 16px"><div class="grid" style="max-width: 400px; flex: 1"><div class="item"><div class="inner"></div></div></div></div></div>
+<div style="position: fixed; top: 190px; left: 0; width: 640px; display: flex; flex-direction: column; align-items: center"><div class="grid" style="width: 100%; max-width: 400px"><div class="item"><div class="inner"></div></div></div></div>
+<div class="bar" style="top: 130px; flex-direction: column; align-items: center"><div class="grid" style="width: 400px"><div class="item"><div class="inner"></div></div></div></div>
+<script>
+/* A grid that is a flex item is asked for its widths, which sizes its
+ * items as at no width, and then kept from the layout before by the
+ * memo: its item must keep the width that layout gave it, as the
+ * absolutely positioned box inside it is placed against it. The build
+ * before failed an assertion here (vimeo.com, build 1007). */
+var out = [], n = 0;
+function step() {
+  var p = document.createElement('p');
+  p.textContent = 'step ' + n;
+  document.body.appendChild(p);
+  var its = document.querySelectorAll('.item'), r = [];
+  for (var i = 0; i < its.length; i++) {
+    var a = its[i].getBoundingClientRect(), b = its[i].firstChild.getBoundingClientRect();
+    r.push(Math.round(a.width) + ',' + Math.round(b.width) + ',' + Math.round(b.left - a.left));
+  }
+  out.push(r.join('/'));
+  if (++n < 6) setTimeout(step, 30);
+  else {
+    var want = '400,400,0/400,400,0/400,400,0/400,400,0/400,400,0/400,400,0';
+    var ok = out.every(function (s) { return s === want; });
+    document.getElementById('log').textContent = (ok ? 'PASS' : 'FAIL') + ' ' + out.join(' ');
+    console.log('grid-minmax-memo: ' + (ok ? 'PASS' : 'FAIL') + ' ' + out.join(' '));
+  }
+}
+addEventListener('load', function () { setTimeout(step, 30); });
+</script>
+</body></html>

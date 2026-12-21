@@ -1,0 +1,52 @@
+diff --git a/content/llcache.c b/content/llcache.c
+index 13ff723..0fd2c2d 100644
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -285,6 +285,10 @@ static struct llcache_s *llcache = NULL;
+ /* forward referenced callback function */
+ static void llcache_fetch_callback(const fetch_msg *msg, void *p);
+ 
++/* exported interface documented in llcache.h */
++void (*vitasurf_script_fetched)(const char *url, const uint8_t *data,
++		size_t len) = NULL;
++
+ /* forward referenced catch up function */
+ static void llcache_users_not_caught_up(void);
+ 
+@@ -3356,6 +3360,17 @@ static void llcache_fetch_callback(const fetch_msg *msg, void *p)
+ 
+ 		llcache_object_cache_update(object);
+ 
++		/* a script, to be compiled ahead of its element (VitaSurf) */
++		if (vitasurf_script_fetched != NULL &&
++		    object->source_len > 0 &&
++		    object->fetch.post == NULL &&
++		    object->http_code >= 200 && object->http_code < 300 &&
++		    ((object->fetch.flags & LLCACHE_RETRIEVE_DEST_MASK) >>
++		     LLCACHE_RETRIEVE_DEST_SHIFT) == FETCH_DEST_SCRIPT)
++			vitasurf_script_fetched(nsurl_access(object->url),
++					object->source_data,
++					object->source_len);
++
+ 		/* record when the fetch finished */
+ 		object->cache.fin_time = time(NULL);
+ 
+diff --git a/content/llcache.h b/content/llcache.h
+index 2aa67de..190b89d 100644
+--- a/content/llcache.h
++++ b/content/llcache.h
+@@ -86,6 +86,14 @@ enum llcache_retrieve_flag {
+ 	LLCACHE_RETRIEVE_DEST_MASK      = (0x0f << 7)
+ };
+ 
++/**
++ * Called with a script's text as its fetch ends with a 2xx answer, so
++ * that it may be compiled before its element runs it (VitaSurf): set by
++ * the JavaScript engine, NULL until then.
++ */
++extern void (*vitasurf_script_fetched)(const char *url,
++		const uint8_t *data, size_t len);
++
+ /** Low-level cache event types */
+ typedef enum {
+ 	LLCACHE_EVENT_GOT_CERTS,        /**< SSL certificates arrived */

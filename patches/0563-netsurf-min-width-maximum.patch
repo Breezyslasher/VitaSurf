@@ -1,0 +1,44 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 4bc8bbf..8a65d00 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1244,6 +1244,7 @@ static void layout_minmax_block(
+ 		 * min-width and max-width say otherwise, for the intrinsic
+ 		 * sizing keywords (VitaSurf) */
+ 		int content_min = min, content_max = max;
++		int min_set = -1;
+ 		enum css_width_e type;
+ 
+ 		type = css_computed_width_px(block->style,
+@@ -1267,6 +1268,15 @@ static void layout_minmax_block(
+ 				min = val;
+ 				using_min_border_box = border_box;
+ 			}
++			/* and the maximum with it (VitaSurf): left below the
++			 * minimum, the minimum was cut down to it, so an empty
++			 * icon sized by min-width counted for nothing in the
++			 * shrink-to-fit box around it, a button or a float */
++			if (max < val) {
++				max = val;
++				using_max_border_box = border_box;
++			}
++			min_set = val;
+ 		} else if (lh__is_intrinsic_size(min_type)) {
+ 			/* min-width wins over width, so the maximum rises
+ 			 * with it */
+@@ -1301,6 +1311,15 @@ static void layout_minmax_block(
+ 				using_max_border_box = false;
+ 			}
+ 		}
++		/* min-width wins over max-width (VitaSurf) */
++		if (min_set >= 0 && max < min_set) {
++			max = min_set;
++			using_max_border_box = border_box;
++		}
++		if (min_set >= 0 && min < min_set) {
++			min = min_set;
++			using_min_border_box = border_box;
++		}
+ 	}
+ 
+ 	if (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT &&

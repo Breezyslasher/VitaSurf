@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<!-- Where a rule reads a compound's siblings left of a descendant
+     combinator, a child put in among those siblings restyles each sibling
+     and, under it, only the elements that rule can style, by its
+     subject's id, class, element name or attribute (css_stylesheet_order_
+     outer_subjects in libcss, neighbour_restyle in box_construct.c,
+     VitaSurf); each sibling's whole subtree had been selected again, and
+     siblings with large subtrees came to more than may be restyled in
+     place. Expected: every line PASS, the changes put on the page without
+     rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.in { height: 1px }
+.mark ~ .s .in { height: 9px }
+</style></head><body>
+<div id=host></div>
+<script>
+var host = document.getElementById('host');
+for (var i = 0; i < 40; i++) {
+  var s = document.createElement('div'); s.className = 's'; s.id = 's' + i;
+  var at = s;
+  for (var k = 0; k < 80; k++) { var d = document.createElement('div'); at.appendChild(d); at = d; }
+  at.className = 'in'; at.id = 'in' + i;
+  host.appendChild(s);
+}
+function t(label, got, want) { console.log('sibling-settle-keyed: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', h('in4') + h('in39'), 2);
+  var m = document.createElement('div'); m.className = 'mark';
+  host.insertBefore(m, document.getElementById('s5'));
+  setTimeout(function () {
+    t('before the mark, as it was', h('in4'), 1);
+    t('deep inside a later sibling, the rule', h('in5') + ',' + h('in39'), '9,9');
+    m.remove();
+    setTimeout(function () {
+      t('taken out, as before', h('in5') + h('in39'), 2);
+      console.log('sibling-settle-keyed: done');
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

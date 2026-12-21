@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!--
+  A link given another rel or download after load (VitaSurf): box
+  construction reads none of them (box_a reads href, name and target),
+  so the link is restyled as for any attribute, where the page had been
+  built again (The Verge's rel). A rule on [rel] or [download] still
+  applies. The log must not say "need the layout rebuilt", and
+  each line must say PASS, as the selectors give.
+-->
+<html><head><meta charset="utf-8"><title>Link rel change</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; }
+a { display: inline-block; width: 30px; height: 10px; }
+a[rel~=external] { width: 50px; }
+a[download] { height: 14px; }
+</style></head>
+<body>
+<p><a id="a" href="#x">x</a><span id="after">y</span></p>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('link-rel-change: ' + l); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('before', $('a').offsetWidth + 'x' + $('a').offsetHeight, '30x10');
+    $('a').rel = 'noopener external';
+    $('a').download = 'f.txt';
+    setTimeout(function () {
+      ok('rel and download', $('a').offsetWidth + 'x' + $('a').offsetHeight, '50x14');
+      ok('what follows moves along', $('after').offsetLeft, $('a').offsetLeft + 50);
+      $('a').rel = 'noopener';
+      $('a').removeAttribute('download');
+      setTimeout(function () {
+        ok('taken back', $('a').offsetWidth + 'x' + $('a').offsetHeight, '30x10');
+        $('out').textContent = out.join('\n');
+        console.log('link-rel-change: done');
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script>
+</body></html>

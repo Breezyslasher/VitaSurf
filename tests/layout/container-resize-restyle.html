@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!--
+  A container that comes out another size has what is inside it
+  selected again in place, not the page built again (VitaSurf,
+  html_containers_restyle in html.c): only an element inside a container
+  can match an @container rule or take a size in its units from it.
+  cnn.com's page had been built twice so, 3.1 and 3.6 s on the Vita.
+  Each container resized here must style and lay out as the reference
+  given that size from the start, a query of a named outer container
+  included, and one made a container by a class too. The log should
+  say "container: ... selected again in place". Each line must say
+  PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Container resize restyle</title>
+<style>
+body { margin: 8px; font-size: 16px; }
+.box { container-type: inline-size; width: 200px; }
+.box.big, .ref { width: 500px; }
+.ref { container-type: inline-size; }
+.card { color: rgb(255, 0, 0); }
+.extra { display: none; height: 20px; background: #0a0; }
+.row { display: block; }
+.row span { display: inline-block; width: 40px; height: 10px; }
+.unit { font-size: 4cqw; line-height: 1; }
+@container (min-width: 300px) {
+  .card { color: rgb(0, 128, 0); }
+  .extra { display: block; }
+  .row { display: flex; }
+}
+#outer { container: outer / inline-size; width: 300px; }
+#outer.big, #router { width: 600px; }
+#router { container: outer / inline-size; }
+.inner { container-type: inline-size; width: 100px; }
+@container outer (min-width: 550px) { .named { color: rgb(0, 0, 255); } }
+.late { width: 400px; }
+.late.made { container-type: inline-size; }
+.outside { color: rgb(1, 2, 3); }
+</style>
+</head>
+<body>
+<div class="box" id="b1"><p class="card" id="c1">card</p><div class="extra" id="e1"></div><div class="row" id="w1"><span></span><span></span></div><p class="unit" id="u1">unit</p><p id="after1">after</p></div>
+<div class="ref" id="rb1"><p class="card" id="rc1">card</p><div class="extra" id="re1"></div><div class="row" id="rw1"><span></span><span></span></div><p class="unit" id="ru1">unit</p><p id="rafter1">after</p></div>
+<div id="outer"><div class="inner"><p class="named" id="n2">named</p></div></div>
+<div id="router"><div class="inner"><p class="named" id="rn2">named</p></div></div>
+<div class="late" id="l3"><p class="card" id="c3">card</p><p class="unit" id="u3">unit</p></div>
+<p class="outside" id="o4">outside</p>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+function r(id) { return $(id).getBoundingClientRect(); }
+function color(id) { return getComputedStyle($(id)).color; }
+function rel(id, base) { return Math.round(r(id).left - r(base).left) + ',' + Math.round(r(id).top - r(base).top); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('before: a card in a 200px container', color('c1'), 'rgb(255, 0, 0)');
+    ok('before: what the query shows is hidden', r('e1').height, 0);
+    $('b1').classList.add('big');
+    $('outer').classList.add('big');
+    $('l3').classList.add('made');
+    setTimeout(function () {
+      ok('the card in the container made 500px', color('c1'), color('rc1'));
+      ok('an element the query shows', Math.round(r('e1').height), Math.round(r('re1').height));
+      ok('a block the query makes flex', Math.round(r('w1').height), Math.round(r('rw1').height));
+      ok('a font size in cqw', getComputedStyle($('u1')).fontSize, getComputedStyle($('ru1')).fontSize);
+      ok('what follows, placed as in the reference', rel('after1', 'b1'), rel('rafter1', 'rb1'));
+      ok('a named outer container past a nearer one', color('n2'), color('rn2'));
+      ok('an element made a container by a class', color('c3'), 'rgb(0, 128, 0)');
+      ok('its cqw font size', getComputedStyle($('u3')).fontSize, '16px');
+      ok('an element in no container', color('o4'), 'rgb(1, 2, 3)');
+      $('b1').classList.remove('big');
+      setTimeout(function () {
+        ok('made 200px again, the card', color('c1'), 'rgb(255, 0, 0)');
+        ok('made 200px again, hidden again', r('e1').height, 0);
+        ok('made 200px again, the cqw size', getComputedStyle($('u1')).fontSize, '8px');
+        document.title = out.join('\n');
+        out.forEach(function (l) { console.log('container-resize-restyle: ' + l); });
+        console.log('container-resize-restyle: done');
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>

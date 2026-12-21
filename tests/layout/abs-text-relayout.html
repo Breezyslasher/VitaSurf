@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<!--
+  New text inside an absolutely positioned box lays out that box alone
+  (VitaSurf): a video player's clock is text in its control bar, placed
+  with left, right and bottom in the player, and each tick, followed by
+  a read of the player's geometry, had the whole page laid out,
+  youtube.com's 120 ms a second and 580 ms with its playlist open in
+  build 1004's log. The block around the text is built again as before,
+  and only the control bar is laid out. Each step changes the clock and
+  reads the control bar, the clock, the box beside the player and the
+  page's extent; every value must be what laying out the whole page gives
+  (VITASURF_NO_PARTIAL_LAYOUT gives it in the harness, and WANT = null
+  prints them). Expected: one line, PASS, and the harness log saying
+  "one positioned box laid out again" for the clock's changes.
+-->
+<html><head><meta charset="utf-8"><title>Clock text in a positioned bar</title>
+<style>
+body { margin: 8px; font: 16px sans-serif }
+.player { display: flex; position: relative; width: 480px; height: 270px; background: #222 }
+.bar { position: absolute; left: 12px; right: 78px; bottom: 30px; height: 44px;
+  display: flex; align-items: center; justify-content: space-between; color: #fff }
+.time { white-space: nowrap; padding: 0 4px }
+.side { width: 120px; height: 20px; background: #ccc }
+.row { padding: 4px; border-bottom: 1px solid #ddd }
+</style></head>
+<body>
+<div class="player" id="player"><div class="bar" id="bar"><div class="time" id="time"><span id="cur">0:00</span> / <span>3:02</span></div><div id="btn" style="width:30px;height:30px;background:#888"></div></div></div>
+<div class="side" id="side">after</div>
+<div id="list"></div>
+<pre id="out"></pre>
+<script>
+var list = document.getElementById('list');
+for (var i = 0; i < 300; i++) {
+  var d = document.createElement('div');
+  d.className = 'row';
+  d.textContent = 'row ' + i + ' with some text to lay out in it';
+  list.appendChild(d);
+}
+var WANT = [{"bar":"20,204,390,44","time":"20,216,140,20","cur":"24,216,48,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,140,20","cur":"24,216,48,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,140,20","cur":"24,216,48,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,140,20","cur":"24,216,48,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,152,20","cur":"24,216,60,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,176,20","cur":"24,216,84,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,128,20","cur":"24,216,36,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,92,20","cur":"24,216,0,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,140,20","cur":"24,216,48,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"},{"bar":"20,204,390,44","time":"20,216,140,20","cur":"24,216,48,20","btn":"380,211,30,30","side":"8,278,120,20","page":"800,9014"}], got = [], k = 0;
+var TEXTS = ['0:01', '0:02', '0:10', '1:05', '12:34', '1:02:03', '0:3', '', '9:59', '0:00'];
+function g(id) {
+  var r = document.getElementById(id).getBoundingClientRect();
+  return Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + ',' + Math.round(r.height);
+}
+function step() {
+  if (k >= TEXTS.length) { done(); return; }
+  document.getElementById('cur').firstChild.data = TEXTS[k];
+  var o = {};
+  ['bar', 'time', 'cur', 'btn', 'side'].forEach(function (id) { o[id] = g(id); });
+  o.page = document.documentElement.scrollWidth + ',' + document.documentElement.scrollHeight;
+  got.push(o);
+  k++;
+  setTimeout(step, 50);
+}
+function done() {
+  var bad = 0, n = 0;
+  for (var i = 0; i < got.length; i++)
+    for (var id in got[i]) {
+      n++;
+      if (WANT === null) { console.log('abs-text-relayout: WANT ' + i + ' ' + id + ' ' + got[i][id]); continue; }
+      if (got[i][id] !== WANT[i][id]) { bad++; console.log('abs-text-relayout: step ' + i + ' ' + id + ' FAIL ' + got[i][id] + ' want ' + WANT[i][id]); }
+    }
+  if (WANT !== null) console.log('abs-text-relayout: ' + n + ' values over ' + got.length + ' steps, ' + bad + ' failed' + (bad ? '' : ' PASS'));
+  document.getElementById('out').textContent = 'done';
+}
+addEventListener('load', function () { setTimeout(step, 100); });
+</script></body></html>

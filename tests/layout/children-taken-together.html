@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- A child taken out with the sibling that followed it, in one batch,
+     has its boxes taken out where no selector reads the order of its
+     parent's children (box_child_taken in box_construct.c, VitaSurf);
+     it had the page built again. Expected: every line PASS, the removal
+     put on the page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.ad { height: 30px } .row { height: 10px } #end { height: 1px }
+</style></head><body>
+<div class=row id=r1></div><div class=ad id=ad></div><div class=row id=r2></div><div class=row id=r3></div><div id=end></div>
+<script>
+function t(label, got, want) { console.log('children-taken-together: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  var end = document.getElementById('end');
+  t('before', end.offsetTop, 60);
+  document.getElementById('ad').remove();
+  document.getElementById('r2').remove();
+  setTimeout(function () {
+    t('both gone from the layout', end.offsetTop, 20);
+    t('what follows moved up', document.getElementById('r3').offsetTop, 10);
+    console.log('children-taken-together: done');
+  }, 100); }, 50); });
+</script></body></html>

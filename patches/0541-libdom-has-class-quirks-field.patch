@@ -1,0 +1,20 @@
+diff --git a/src/core/element.c b/src/core/element.c
+index ac1857d..ecc503c 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -1241,9 +1241,12 @@ dom_exception _dom_element_has_class(struct dom_element *element,
+ 		return DOM_NO_ERR;
+ 	}
+ 
+-	err = dom_document_get_quirks_mode(node->owner, &quirks_mode);
+-	if (err != DOM_NO_ERR)
+-		return err;
++	/* the owner's field, read here rather than through the document's
++	 * method table: selection asks this for every class a selector
++	 * names, millions of times in building a page (VitaSurf) */
++	(void) err;
++	quirks_mode = node->owner != NULL ? node->owner->quirks :
++			DOM_DOCUMENT_QUIRKS_MODE_NONE;
+ 
+ 	if (quirks_mode != DOM_DOCUMENT_QUIRKS_MODE_NONE) {
+ 		/* Quirks mode: case insensitively match */

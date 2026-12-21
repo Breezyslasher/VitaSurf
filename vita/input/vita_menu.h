@@ -22,7 +22,16 @@ void vita_menu_toggle(void);
 /** Close the menu if it is open. */
 void vita_menu_close(void);
 
-/** True while the menu is on screen. */
+/** Write the user's Choices file, after a setting has changed. */
+void vita_menu_save_choices(void);
+
+/** Let go of the menu's widgets, closed, to be made in new colours. */
+void vita_menu_restyle(void);
+
+/** Open the menu with its Settings row chosen, coming back from there. */
+void vita_menu_open_at_settings(void);
+
+/** True while the menu, or its settings screen, is on screen. */
 bool vita_menu_is_open(void);
 
 /**

@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<!-- A square box's blurred shadow is a Gaussian and is not drawn under
+     the box, as CSS Backgrounds 3 has it (VitaSurf): it had been drawn as
+     rings round the shadow's edge with nothing in the middle, so a box
+     with no background showed the blur's inner half across itself, and
+     below a box whose shadow is offset down the shadow's solid part was
+     missing. Audiobookshelf's toolbar, transparent with
+     "0 8px 6px #111a", showed a dark line across its top. To look at
+     beside Chrome. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; background: #444; }
+div { position: absolute; width: 200px; height: 40px; }
+</style></head><body>
+<div style="left:20px;top:20px;box-shadow:0 8px 6px #111111aa"></div>
+<div style="left:260px;top:20px;box-shadow:0 8px 6px #111111aa;background:#383838"></div>
+<div style="left:20px;top:110px;box-shadow:4px 4px 12px #000"></div>
+<div style="left:260px;top:110px;box-shadow:4px 4px 12px #000;background:rgba(255,255,255,.2)"></div>
+<div style="left:20px;top:200px;height:120px;box-shadow:0 0 20px 4px #c33"></div>
+<div style="left:260px;top:200px;height:120px;box-shadow:-10px 10px 0 #36c, 10px -10px 8px #3a3;background:#555"></div>
+</body></html>

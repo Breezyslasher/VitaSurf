@@ -1,0 +1,24 @@
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 6599a3e..d31a8ae 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -1745,14 +1745,17 @@ static bool css__length_to_px(
+ 			value.value = css_unit_len2device_px(style, unit_ctx,
+ 					value.value, CSS_UNIT_PX);
+ 		}
+-		*px_out = FIXTOINT(value.value);
++		/* to the nearest pixel, as a browser's boxes are drawn
++		 * (VitaSurf): 6% of 280, 16.8, had been 16 */
++		*px_out = FIXTOINT(value.value + (1 << (CSS_RADIX_POINT - 1)));
+ 		break;
+ 
+ 	case CSS_UNIT_PCT:
+ 		if (available_px < 0) {
+ 			return false;
+ 		}
+-		*px_out = FPCT_OF_INT_TOINT(value.value, available_px);
++		*px_out = FIXTOINT(FDIV((value.value * available_px), F_100) +
++				(1 << (CSS_RADIX_POINT - 1)));
+ 		break;
+ 
+ 	default:

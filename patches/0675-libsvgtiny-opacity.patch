@@ -1,0 +1,383 @@
+diff --git a/include/svgtiny.h b/include/svgtiny.h
+index 6d4e527..11e46ce 100644
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -36,6 +36,11 @@ struct svgtiny_shape {
+ 	 * (VitaSurf): a 2-unit line of a 24-unit icon drawn at 16 pixels
+ 	 * is 1.33 pixels, which a smooth stroke can draw */
+ 	float stroke_width_px;
++	/** how opaque the fill and the stroke are, 0 to 1 (VitaSurf):
++	 * fill-opacity or stroke-opacity, the paint colour's own alpha
++	 * and the opacity of the shape and every group around it */
++	float fill_opacity;
++	float stroke_opacity;
+ };
+ 
+ struct svgtiny_diagram {
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index de5a7b4..1ab17ee 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -241,14 +241,35 @@ svgtiny_parse_paint_attributes(dom_element *node,
+ 			SVGTIOP_LENGTH,
+ 			&state->viewport_width,
+ 			&state->dash_offset
++		}, {
++			/* opacity (VitaSurf): a number or a percentage,
++			 * held to 0..1 as an offset is */
++			state->interned_fill_opacity,
++			SVGTIOP_OFFSET,
++			NULL,
++			&state->fill_opacity
++		}, {
++			state->interned_stroke_opacity,
++			SVGTIOP_OFFSET,
++			NULL,
++			&state->stroke_opacity
++		}, {
++			state->interned_opacity,
++			SVGTIOP_OFFSET,
++			NULL,
++			&state->opacity_here
+ 		},{
+ 			NULL, SVGTIOP_NONE, NULL, NULL
+ 		},
+ 	};
+ 
++	state->opacity_here = 1;
+ 	svgtiny_parse_attributes(node, state, ops);
+ 	svgtiny_parse_stylesheet_rules(node, state, ops);
+ 	svgtiny_parse_inline_style(node, state, ops);
++	/* an element's opacity applies to it and all it holds */
++	state->opacity *= state->opacity_here;
++	state->opacity_here = 1;
+ }
+ 
+ 
+@@ -1508,6 +1529,12 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	state->stroke_width = 1;
+ 	state->dash_n = 0;
+ 	state->dash_offset = 0;
++	state->fill_opacity = 1;
++	state->stroke_opacity = 1;
++	state->fill_paint_alpha = 1;
++	state->stroke_paint_alpha = 1;
++	state->opacity = 1;
++	state->opacity_here = 1;
+ 	return svgtiny_OK;
+ }
+ 
+@@ -1625,6 +1652,10 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
+ 		shape->text = 0;
+ 		shape->fill = state->fill;
+ 		shape->stroke = state->stroke;
++		shape->fill_opacity = state->fill_opacity *
++				state->fill_paint_alpha * state->opacity;
++		shape->stroke_opacity = state->stroke_opacity *
++				state->stroke_paint_alpha * state->opacity;
+ 		shape->stroke_width_px = state->stroke_width *
+ 					      (state->ctm.a + state->ctm.d) / 2.0f;
+ 		shape->stroke_width = lroundf(shape->stroke_width_px);
+diff --git a/src/svgtiny_internal.h b/src/svgtiny_internal.h
+index e624436..cdc9617 100644
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -87,6 +87,20 @@ struct svgtiny_parse_state {
+ 	int dash_n;
+ 	float dash_offset;
+ 
++	/* opacity (VitaSurf): fill-opacity and stroke-opacity, which
++	 * inherit; the alpha of the fill and stroke colours, rgba() or
++	 * #rrggbbaa; the product of the opacity of this element and every
++	 * group around it, which multiplies into each shape's fill and
++	 * stroke (where shapes overlap this is not quite a group's
++	 * opacity, which composites the group first); and the element's
++	 * own opacity while its attributes are read */
++	float fill_opacity;
++	float stroke_opacity;
++	float fill_paint_alpha;
++	float stroke_paint_alpha;
++	float opacity;
++	float opacity_here;
++
+ 	/* gradients */
+ 	struct svgtiny_parse_state_gradient fill_grad;
+ 	struct svgtiny_parse_state_gradient stroke_grad;
+diff --git a/src/svgtiny_parse.c b/src/svgtiny_parse.c
+index 87e7836..b4987b8 100644
+--- a/src/svgtiny_parse.c
++++ b/src/svgtiny_parse.c
+@@ -710,7 +710,8 @@ static inline unsigned int hexdd_to_int(const char *digits)
+  * https://www.w3.org/TR/css-color-4/#typedef-hex-color
+  */
+ static inline svgtiny_code
+-parse_hex_color(const char **cursor, const char *textend, svgtiny_colour *c)
++parse_hex_color(const char **cursor, const char *textend, svgtiny_colour *c,
++		float *alpha)
+ {
+ 	unsigned int r, g, b, a=0xff;
+ 	const char *tokstart;
+@@ -739,6 +740,7 @@ parse_hex_color(const char **cursor, const char *textend, svgtiny_colour *c)
+ 		g = hexd_to_int(tokstart + 1);
+ 		b = hexd_to_int(tokstart + 2);
+ 		a = hexd_to_int(tokstart + 3);
++		a |= a << 4;
+ 		r |= r << 4;
+ 		g |= g << 4;
+ 		b |= b << 4;
+@@ -761,8 +763,9 @@ parse_hex_color(const char **cursor, const char *textend, svgtiny_colour *c)
+ 		return svgtiny_SVG_ERROR;
+ 	}
+ 
+-	/** \todo do something with the alpha */
+-	UNUSED(a);
++	/* the alpha of #rgba and #rrggbbaa (VitaSurf) */
++	if (alpha != NULL)
++		*alpha = a / 255.0f;
+ 
+ 	*c = svgtiny_RGB(r, g, b);
+ 	return svgtiny_OK;
+@@ -779,7 +782,8 @@ parse_hex_color(const char **cursor, const char *textend, svgtiny_colour *c)
+ static inline svgtiny_code
+ parse_color_function(const char **cursorout,
+ 		     const char *textend,
+-		     svgtiny_colour *c)
++		     svgtiny_colour *c,
++		     float *alpha)
+ {
+ 	const char *cursor = *cursorout;
+ 	const char *argend = cursor;
+@@ -787,57 +791,54 @@ parse_color_function(const char **cursorout,
+ 	float argf[4];
+ 	int idx; /* argument index */
+ 
+-	if ((textend - cursor) < 10) {
+-		/* must be at least ten characters to be a valid function */
+-		return svgtiny_SVG_ERROR;
+-	}
+-
+-	if (((cursor[0] != 'r') && (cursor[0] != 'R')) ||
+-	    ((cursor[1] != 'g') && (cursor[1] != 'G')) ||
+-	    ((cursor[2] != 'b') && (cursor[2] != 'B')) ||
+-	    (cursor[3] != '('))
+-	{
+-		/* only function currently supported is rgb */
++	/* rgb() and rgba(), commas or spaces between the channels and a
++	 * comma or a slash before the alpha, a number or a percentage
++	 * (VitaSurf: rgba() was refused, and an alpha was dropped) */
++	if ((textend - cursor) >= 5 &&
++	    (cursor[0] == 'r' || cursor[0] == 'R') &&
++	    (cursor[1] == 'g' || cursor[1] == 'G') &&
++	    (cursor[2] == 'b' || cursor[2] == 'B') &&
++	    (cursor[3] == 'a' || cursor[3] == 'A') && cursor[4] == '(') {
++		cursor += 5;
++	} else if ((textend - cursor) >= 4 &&
++	    (cursor[0] == 'r' || cursor[0] == 'R') &&
++	    (cursor[1] == 'g' || cursor[1] == 'G') &&
++	    (cursor[2] == 'b' || cursor[2] == 'B') &&
++	    cursor[3] == '(') {
++		cursor += 4;
++	} else {
+ 		return svgtiny_SVG_ERROR;
+ 	}
+-	cursor += 4;
+ 
++	argf[3] = 1;
+ 	for (idx = 0; idx < 4; idx++) {
++		advance_whitespace(&cursor, textend);
+ 		argend = textend;
+ 		res = svgtiny_parse_number(cursor, &argend, &argf[idx]);
+ 		if (res != svgtiny_OK) {
+-			break;
++			return svgtiny_SVG_ERROR;
+ 		}
+ 		cursor = argend;
+-		if (cursor >= textend) {
+-			/* no more input */
+-			break;
+-		}
+-		if (*cursor == '%') {
+-			/* percentage */
+-			argf[idx] = argf[idx] * 255 / 100;
++		if (cursor < textend && *cursor == '%') {
++			argf[idx] = idx == 3 ? argf[idx] / 100 :
++					argf[idx] * 255 / 100;
+ 			cursor++;
+ 		}
+-		/* value must be clamped */
+ 		if (argf[idx] < 0) {
+ 			argf[idx] = 0;
+ 		}
+-		if (argf[idx] > 255) {
+-			argf[idx] = 255;
++		if (argf[idx] > (idx == 3 ? 1 : 255)) {
++			argf[idx] = idx == 3 ? 1 : 255;
+ 		}
+-		/* advance cursor to next argument */
+ 		advance_whitespace(&cursor, textend);
+ 		if (cursor >= textend) {
+-			/* no more input */
+-			break;
++			return svgtiny_SVG_ERROR;
+ 		}
+ 		if (*cursor == ')') {
+-			/* close parenthesis, arguments are complete */
+ 			cursor++;
+ 			break;
+ 		}
+-		if (*cursor == ',') {
+-			/* skip optional comma */
++		if (*cursor == ',' || *cursor == '/') {
+ 			cursor++;
+ 		}
+ 	}
+@@ -846,9 +847,12 @@ parse_color_function(const char **cursorout,
+ 	}
+ 
+ 	*cursorout = cursor;
+-	*c = svgtiny_RGB((unsigned int)argf[0],
+-			 (unsigned int)argf[1],
+-			 (unsigned int)argf[2]);
++	if (alpha != NULL) {
++		*alpha = idx == 3 ? argf[3] : 1;
++	}
++	*c = svgtiny_RGB((unsigned int)(argf[0] + 0.5f),
++			 (unsigned int)(argf[1] + 0.5f),
++			 (unsigned int)(argf[2] + 0.5f));
+ 	return svgtiny_OK;
+ }
+ 
+@@ -954,16 +958,22 @@ svgtiny_code svgtiny_parse_none(const char *cursor, const char *textend)
+  *
+  */
+ static svgtiny_code
++svgtiny_parse_color_alpha(const char *text, size_t textlen, svgtiny_colour *c,
++		float *alpha);
++
++static svgtiny_code
+ svgtiny_parse_paint(const char *text,
+ 		    size_t textlen,
+ 		    struct svgtiny_parse_state_gradient *grad,
+ 		    struct svgtiny_parse_state *state,
+-		    svgtiny_colour *c)
++		    svgtiny_colour *c,
++		    float *alpha)
+ {
+ 	const char *cursor = text; /* cursor */
+ 	const char *textend = text + textlen;
+ 	svgtiny_code res;
+ 
++	*alpha = 1;
+ 	advance_whitespace(&cursor, textend);
+ 
+ 	res = svgtiny_parse_none(cursor, textend);
+@@ -978,7 +988,7 @@ svgtiny_parse_paint(const char *text,
+ 		return res;
+ 	}
+ 
+-	return svgtiny_parse_color(cursor, textend - cursor, c);
++	return svgtiny_parse_color_alpha(cursor, textend - cursor, c, alpha);
+ }
+ 
+ 
+@@ -1088,13 +1098,25 @@ dispatch_op(const char *value,
+ 		res = svgtiny_SVG_ERROR;
+ 		break;
+ 
+-	case SVGTIOP_PAINT:
++	case SVGTIOP_PAINT: {
++		float alpha = 1;
++
+ 		res = svgtiny_parse_paint(value,
+ 				    value_len,
+ 				    styleop->param,
+ 				    state,
+-				    styleop->value);
++				    styleop->value,
++				    &alpha);
++		/* the colour's own alpha goes with the paint it set
++		 * (VitaSurf) */
++		if (res == svgtiny_OK) {
++			if (styleop->value == &state->fill)
++				state->fill_paint_alpha = alpha;
++			else if (styleop->value == &state->stroke)
++				state->stroke_paint_alpha = alpha;
++		}
+ 		break;
++	}
+ 
+ 	case SVGTIOP_COLOR:
+ 		res = svgtiny_parse_color(value, value_len, styleop->value);
+@@ -1470,28 +1492,39 @@ transform_parse_complete:
+  * \todo this does not cope with currentColor or transparent and supports only
+  *       the rgb color function.
+  */
+-svgtiny_code
+-svgtiny_parse_color(const char *text, size_t textlen, svgtiny_colour *c)
++/** A colour and its alpha, 1 for one that has none (VitaSurf). */
++static svgtiny_code
++svgtiny_parse_color_alpha(const char *text, size_t textlen, svgtiny_colour *c,
++		float *alpha)
+ {
+ 	const struct svgtiny_named_color *named_color;
+ 	const char *cursor = text; /* cursor */
+ 	const char *textend = text + textlen;
+ 	svgtiny_code res;
+ 
++	*alpha = 1;
+ 	advance_whitespace(&cursor, textend);
+ 
+ 	/* attempt to parse element as a hex color */
+-	res = parse_hex_color(&cursor, textend, c);
++	res = parse_hex_color(&cursor, textend, c, alpha);
+ 	if (res == svgtiny_OK) {
+ 		return res;
+ 	}
+ 
+ 	/* attempt to parse element as a color function */
+-	res = parse_color_function(&cursor, textend, c);
++	res = parse_color_function(&cursor, textend, c, alpha);
+ 	if (res == svgtiny_OK) {
+ 		return res;
+ 	}
+ 
++	/* transparent is black with no alpha (VitaSurf) */
++	if (textend - cursor >= 11 &&
++	    strncasecmp(cursor, "transparent", 11) == 0) {
++		*c = svgtiny_TRANSPARENT;
++		*alpha = 0;
++		return svgtiny_OK;
++	}
++
+ 	named_color = svgtiny_color_lookup(cursor, textend - cursor);
+ 	if (named_color) {
+ 		*c = named_color->color;
+@@ -1503,6 +1536,14 @@ svgtiny_parse_color(const char *text, size_t textlen, svgtiny_colour *c)
+ 	return svgtiny_SVG_ERROR;
+ }
+ 
++svgtiny_code
++svgtiny_parse_color(const char *text, size_t textlen, svgtiny_colour *c)
++{
++	float alpha;
++
++	return svgtiny_parse_color_alpha(text, textlen, c, &alpha);
++}
++
+ /**
+  * parse a viewbox attribute
+  *
+diff --git a/src/svgtiny_strings.h b/src/svgtiny_strings.h
+index 84369cd..ed936b4 100644
+--- a/src/svgtiny_strings.h
++++ b/src/svgtiny_strings.h
+@@ -56,6 +56,9 @@ SVGTINY_STRING_ACTION(id)
+ SVGTINY_STRING_ACTION2(stroke_width,stroke-width)
+ SVGTINY_STRING_ACTION2(stroke_dasharray,stroke-dasharray)
+ SVGTINY_STRING_ACTION2(stroke_dashoffset,stroke-dashoffset)
++SVGTINY_STRING_ACTION(opacity)
++SVGTINY_STRING_ACTION2(fill_opacity,fill-opacity)
++SVGTINY_STRING_ACTION2(stroke_opacity,stroke-opacity)
+ SVGTINY_STRING_ACTION2(stop_color,stop-color)
+ SVGTINY_STRING_ACTION2(zero_percent,0%)
+ SVGTINY_STRING_ACTION2(hundred_percent,100%)

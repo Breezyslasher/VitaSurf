@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<!-- Own properties of the platform's objects (VitaSurf): their attributes
+     and operations are on their interfaces' prototypes, as WebIDL puts
+     them, and the prelude's own state is out of sight, so Object.keys,
+     for-in and JSON.stringify of one find what they find in Chrome:
+     slots, hideOwn and protoize in prelude.js, the shapes in idb.js and
+     streams.js. Then a few of the interfaces this moved: XMLHttpRequest's
+     upload, AbstractRange, DataTransfer's store, IDBVersionChangeEvent,
+     StorageEvent and Animation. Each answer is Chrome's; each line must
+     say PASS. -->
+<html><body><canvas id=c></canvas><script>
+var WANT = [
+"keys xhr: []",
+"json xhr: {}",
+"keys xhrUpload: []",
+"json xhrUpload: {}",
+"keys ws: []",
+"json ws: {}",
+"keys fr: []",
+"json fr: {}",
+"keys ctx: []",
+"json ctx: {}",
+"keys tm: []",
+"json tm: {}",
+"keys xpr: []",
+"json xpr: {}",
+"keys dt: []",
+"json dt: {}",
+"keys io: []",
+"json io: {}",
+"keys se: [isTrusted]",
+"json se: {\"isTrusted\":false}",
+"keys ce: []",
+"json ce: {}",
+"keys di: []",
+"json di: {}",
+"keys kr: []",
+"json kr: {}",
+"keys vce: [isTrusted]",
+"json vce: {\"isTrusted\":false}",
+"keys as: []",
+"json as: {}",
+"keys rg: []",
+"json rg: {}",
+"keys sr: []",
+"json sr: {}",
+"keys tds: []",
+"json tds: {}",
+"keys ff: []",
+"json ff: {}",
+"keys touch: []",
+"json touch: {}",
+"keys an: []",
+"json an: {}",
+"keys oc: []",
+"json oc: {}",
+"keys mc: []",
+"json mc: {}",
+"keys sel: []",
+"json sel: {}",
+"keys ac: []",
+"json ac: {}",
+"keys fd: []",
+"json fd: {}",
+"keys tdc: []",
+"json tdc: {}",
+"keys file: []",
+"json file: {}",
+"keys rs: []",
+"json rs: {}",
+"keys ws2: []",
+"json ws2: {}",
+"keys ctxg: []",
+"json ctxg: {}",
+"keys idbr: []",
+"json idbr: {}",
+"keys fl: []",
+"json fl: {}",
+"keys wo: []",
+"json wo: {}",
+"upload chain: true,true,true,true,",
+"xhr handler: true,0,true,true,false",
+"ranges: true,true,true,false,true,true,false",
+"data transfer: text/plain text/uri-list x/y|a,http://a/b,c,|text/uri-list x/y|0|none|none",
+"data transfer effects: none none none none",
+"version change: true,true,versionchange,2,3,false,",
+"storage event: true,null,\"\",,,",
+"storage event init: k,n,u,true,",
+"animation: true,true,function,true,true",
+"registry: true,function,true,function",
+"canvas attribute: 3,true,#000000"
+];
+var lines = [];
+function run(name, f) {
+  var r;
+  try { r = f(); } catch (e) { r = 'threw ' + e.name; }
+  lines.push(name + ': ' + r);
+}
+var mk = {
+ xhr: function(){return new XMLHttpRequest();},
+ xhrUpload: function(){return new XMLHttpRequest().upload;},
+ ws: function(){return new WebSocket('ws://127.0.0.1:1/');},
+ fr: function(){return new FileReader();},
+ ctx: function(){return document.getElementById('c').getContext('2d');},
+ tm: function(){return document.getElementById('c').getContext('2d').measureText('x');},
+ xpr: function(){return document.evaluate('//body',document,null,0,null);},
+ dt: function(){return new DataTransfer();},
+ io: function(){return new IntersectionObserver(function(){});},
+ se: function(){return new StorageEvent('storage');},
+ ce: function(){return customElements;},
+ di: function(){return document.implementation;},
+ kr: function(){return IDBKeyRange.bound(1,2);},
+ vce: function(){return new IDBVersionChangeEvent('x');},
+ as: function(){return new AbortController().signal;},
+ rg: function(){return document.createRange();},
+ sr: function(){return new StaticRange({startContainer:document.body,startOffset:0,endContainer:document.body,endOffset:0});},
+ tds: function(){return new TextDecoderStream();},
+ ff: function(){return new FontFace('x','url(x)');},
+ touch: function(){return new Touch({identifier:1,target:document.body});},
+ an: function(){return document.body.animate ? document.body.animate([],10) : null;},
+ oc: function(){return new OffscreenCanvas(2,2);},
+ mc: function(){return new MessageChannel().port1;},
+ sel: function(){return getSelection();},
+ ac: function(){return new AbortController();},
+ fd: function(){return new FormData();},
+ tdc: function(){return new TextDecoder();},
+ file: function(){return new File([],'a');},
+ rs: function(){return new ReadableStream();},
+ ws2: function(){return new WritableStream();},
+ ctxg: function(){return document.getElementById('c').getContext('2d').createLinearGradient(0,0,1,1);},
+ idbr: function(){return indexedDB.open('x');},
+ fl: function(){return document.fonts;},
+ wo: function(){return typeof Worker==='function'?new Worker('data:text/javascript,1'):null;}
+};
+
+Object.keys(mk).forEach(function (k) {
+  run('keys ' + k, function () { var o = mk[k](); return o === null || typeof o !== 'object' ? String(o) : '[' + Object.keys(o).join(' ') + ']'; });
+  run('json ' + k, function () { var o = mk[k](); try { return JSON.stringify(o).slice(0, 60); } catch (e) { return 'threw'; } });
+});
+var x = new XMLHttpRequest();
+run('upload chain', function () { return [x.upload instanceof XMLHttpRequestUpload, x.upload instanceof XMLHttpRequestEventTarget, x instanceof XMLHttpRequestEventTarget, x.upload instanceof EventTarget, x.upload.onload].join(','); });
+run('xhr handler', function () { var f = function () {}; x.onload = f; x.onreadystatechange = f; return [x.onload === f, Object.keys(x).length, 'onload' in XMLHttpRequestEventTarget.prototype, Object.prototype.hasOwnProperty.call(XMLHttpRequest.prototype, 'onreadystatechange'), Object.prototype.hasOwnProperty.call(XMLHttpRequest.prototype, 'onload')].join(','); });
+run('ranges', function () { var r = document.createRange(), s = new StaticRange({startContainer: document.body, startOffset: 0, endContainer: document.body, endOffset: 1}); return [r instanceof AbstractRange, s instanceof AbstractRange, r.collapsed, s.collapsed, 'collapsed' in AbstractRange.prototype, Object.prototype.hasOwnProperty.call(AbstractRange.prototype, 'startOffset'), Object.prototype.hasOwnProperty.call(Range.prototype, 'collapsed')].join(','); });
+run('data transfer', function () { var d = new DataTransfer(); d.setData('text', 'a'); d.setData('URL', '#c\nhttp://a/b\nhttp://c/'); d.setData('x/y', 'c'); var t = d.types.join(' '); var g = [d.getData('text/plain'), d.getData('url'), d.getData('X/Y'), d.getData('none')].join(','); d.clearData('text'); var t2 = d.types.join(' '); d.clearData(); return [t, g, t2, d.types.length, d.dropEffect, d.effectAllowed].join('|'); });
+run('data transfer effects', function () { var d = new DataTransfer(); d.dropEffect = 'copy'; d.effectAllowed = 'move'; var a = d.dropEffect + ' ' + d.effectAllowed; d.dropEffect = 'bogus'; d.effectAllowed = 'bogus'; return a + ' ' + d.dropEffect + ' ' + d.effectAllowed; });
+run('version change', function () { var e = new IDBVersionChangeEvent('versionchange', {oldVersion: 2, newVersion: 3}); return [e instanceof IDBVersionChangeEvent, e instanceof Event, e.type, e.oldVersion, e.newVersion, e.isTrusted, new IDBVersionChangeEvent('x').newVersion].join(','); });
+run('storage event', function () { var e = new StorageEvent('storage'); return [e instanceof Event, JSON.stringify(e.key), JSON.stringify(e.url), e.storageArea, e.oldValue, e.newValue].join(','); });
+run('storage event init', function () { var e = new StorageEvent('storage', {key: 'k', newValue: 'n', url: 'u', storageArea: localStorage}); return [e.key, e.newValue, e.url, e.storageArea === localStorage, e.oldValue].join(','); });
+run('animation', function () { var a = document.body.animate([], 10); return [a instanceof Animation, a instanceof EventTarget, typeof a.play, Object.prototype.hasOwnProperty.call(Animation.prototype, 'play'), Object.prototype.hasOwnProperty.call(Animation.prototype, 'playState')].join(','); });
+run('registry', function () { return [Object.getPrototypeOf(customElements) === CustomElementRegistry.prototype, typeof CustomElementRegistry.prototype.define, Object.getPrototypeOf(document.implementation) === DOMImplementation.prototype, typeof DOMImplementation.prototype.createHTMLDocument].join(','); });
+run('canvas attribute', function () { var c = document.getElementById('c').getContext('2d'); c.lineWidth = 3; return [c.lineWidth, Object.prototype.hasOwnProperty.call(CanvasRenderingContext2D.prototype, 'fillStyle'), c.fillStyle].join(','); });
+var done = 0;
+function finish() {
+  lines.forEach(function (l, i) {
+    if (WANT === null) { console.log('own-members: GOT ' + JSON.stringify(l)); return; }
+    console.log('own-members: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+  });
+  console.log('own-members: done');
+}
+finish();
+</script></body></html>

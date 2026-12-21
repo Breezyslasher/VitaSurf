@@ -105,6 +105,8 @@
 /* Focus rectangle overlay: outline thickness and colour (A8B8G8R8). */
 #define FOCUS_THICKNESS  3
 #define FOCUS_COLOUR     0xFFFF862Eu
+/* light grey at 70%, ABGR as vita2d takes it */
+#define THUMB_COLOUR     0xB3A0A0A0u
 
 #define EVENT_QUEUE_LEN  64
 
@@ -123,6 +125,10 @@
 
 /* Claims and updates logged when verbose, before going quiet. */
 #define DIAG_BOXES       200
+
+#define VS_VIDEO_MAX 4
+#define VS_RETIRED_MAX 32
+#define VS_FREES_MAX 64
 
 struct vita_surface {
 	vita2d_texture *tex;      /**< screen-sized texture the page is copied into */
@@ -164,6 +170,23 @@ struct vita_surface {
 	int touch_y;
 	int drag_dx;              /**< drag movement since the last read */
 	int drag_dy;
+	unsigned touch_id;        /**< touches so far, for the input layer */
+	/* a pinch under way: the page area drawn scaled by zoom about
+	 * zoom_cx, zoom_cy until the page is laid out at its new scale */
+	float zoom;
+	int zoom_cx, zoom_cy;
+	nsfb_bbox_t zoom_area;
+	bool zoom_release;        /**< ends once the page is drawn again */
+	SceUInt64 zoom_release_us;
+	unsigned zoom_redrawn_px; /**< of the page area, since it was asked */
+	SceUInt64 touch_down_us;  /**< when this touch began */
+	bool touch2;              /**< a second finger, and where */
+	int touch2_x;
+	int touch2_y;
+	unsigned tap_seq;         /**< taps so far, and the last one's */
+	unsigned tap_touch_id;
+	int tap_x;
+	int tap_y;
 
 	/* last pointer position handed to NetSurf */
 	int pointer_x;
@@ -174,6 +197,9 @@ struct vita_surface {
 	/* focus rectangle overlay, screen coordinates, valid when set */
 	bool focus_valid;
 	nsfb_bbox_t focus;
+	/* the page's own scroll thumb, drawn over it (VitaSurf) */
+	bool thumb_valid;
+	nsfb_bbox_t thumb;
 
 	/*
 	 * The scrolling view as a ring (VitaSurf). Scrolling used to copy
@@ -208,6 +234,20 @@ struct vita_surface {
 	 */
 	uint8_t *shadow;
 	bool page_drawing;        /**< inside page_begin/page_end */
+	/*
+	 * The texture and the videos' places do not agree until the main
+	 * thread's redraw ends or it puts up a screen (VitaSurf): a scroll
+	 * moved the view before the strip it uncovered is drawn, or the
+	 * redraw under way placed a video elsewhere or took it away while
+	 * the texture keeps the page as it was. The page is drawn into the
+	 * shadow buffer and copied into the texture only as the redraw
+	 * ends, so otherwise the video thread puts pictures up while the
+	 * page is drawn: YouTube's redraws, three to six a second of some
+	 * 120 ms each, had kept it off two thirds of the time in build
+	 * 1012's log, and a third of the pictures never reached the
+	 * screen.
+	 */
+	bool tex_stale;
 
 	/*
 	 * The pointer, drawn by the GPU over the page at present time as
@@ -249,12 +289,71 @@ struct vita_surface {
 	uint32_t busy_seen_frames;    /**< main thread: frames already told */
 	vita2d_texture *busy_label;
 
+	/*
+	 * Video drawn by the GPU over the page (VitaSurf): each video's
+	 * picture is a texture the media thread wrote, drawn at present
+	 * time where the page last placed it, with what the page paints
+	 * over it in an overlay texture on top. A texture shown before
+	 * the one shown now, or let go, may still be read by a frame in
+	 * flight: it is given back (retired) or freed once a frame drawn
+	 * after it has finished rendering.
+	 */
+	struct vs_video {
+		int id;               /**< 0: unused */
+		vita2d_texture *tex;  /**< the picture shown, or NULL */
+		int tw, th;           /**< its size */
+		int slot;             /**< the player's slot it is */
+		bool placed;
+		bool confirmed;       /**< placed again by this redraw */
+		nsfb_bbox_t pic;      /**< the picture's rectangle */
+		nsfb_bbox_t clip;     /**< what of it shows */
+		vita2d_texture *ov;   /**< what the page paints over it */
+		int ow, oh;
+		bool ov_any;          /**< the overlay has anything in it */
+		/** where its pictures come from while it plays, for the
+		 * presenting thread (vita_surface_video_source) */
+		bool (*src)(void *ctx, void **handle, int *w, int *h,
+			    int *slot);
+		void (*back)(void *ctx, int slot);
+		void *src_ctx;
+	} videos[VS_VIDEO_MAX];
+	struct {
+		int id, slot;
+		unsigned int at;      /**< presents_total when retired */
+	} retired[VS_RETIRED_MAX];
+	int n_retired;
+	struct {
+		int id, slot;
+	} released[VS_RETIRED_MAX];
+	int n_released;
+	unsigned int presents_total;  /**< presents made by present() */
+	unsigned int rendered_total;  /**< of them, known rendered */
+	SceUID video_lock;            /**< frees, from the media thread */
+	struct {
+		vita2d_texture *tex;
+		unsigned int at;
+	} frees[VS_FREES_MAX];
+	int n_frees;
+	unsigned int video_draws;     /**< pictures drawn by the GPU */
+	unsigned int overlay_writes;  /**< overlay areas written */
+	SceUID vpres_thread;          /**< puts up pictures as they fall due */
+	volatile bool vpres_quit;
+	unsigned int vpres_frames;    /**< screens it put up */
+
 	/* diagnostics: claim and update boxes are logged only when the
 	 * verbose flag file exists, and only the first DIAG_BOXES of each */
 	bool verbose;
 	unsigned int updates;
 	unsigned int claims;
 };
+
+static void video_scrolled(struct vita_surface *vs, const nsfb_bbox_t *view,
+			   int dx, int dy);
+static void video_settle(struct vita_surface *vs);
+static struct vs_video *video_find(struct vita_surface *vs, int id,
+				   bool make);
+static void video_show_locked(struct vita_surface *vs, struct vs_video *v,
+			      void *handle, int slot, int w, int h);
 
 /* Set by the overlay thread when Circle asks for the script to stop. */
 static volatile int busy_cancel;
@@ -530,10 +629,11 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 }
 
 /*
- * Touch: a tap (press and release without moving) is a click at the
- * touch point; moving the finger is a drag that scrolls the page, which
- * the input layer reads as deltas. Drags never reach NetSurf as mouse
- * movement, so they do not start text selections.
+ * Touch: a tap (press and release without moving) is noted for the
+ * input layer, which clicks or hands it to the page; moving the finger
+ * is a drag the input layer reads as deltas. Drags never reach NetSurf
+ * as mouse movement, so they do not start text selections. A second
+ * finger is reported for a pinch.
  */
 static void poll_touch(struct vita_surface *vs)
 {
@@ -549,8 +649,15 @@ static void poll_touch(struct vita_surface *vs)
 		int x = touch.report[0].x / 2;
 		int y = touch.report[0].y / 2;
 
+		vs->touch2 = touch.reportNum > 1;
+		if (vs->touch2) {
+			vs->touch2_x = touch.report[1].x / 2;
+			vs->touch2_y = touch.report[1].y / 2;
+		}
 		if (!vs->touch_down) {
 			vs->touch_down = true;
+			vs->touch_id++;
+			vs->touch_down_us = sceKernelGetProcessTimeWide();
 			vs->touch_dragging = false;
 			vs->touch_start_x = x;
 			vs->touch_start_y = y;
@@ -573,12 +680,14 @@ static void poll_touch(struct vita_surface *vs)
 		}
 	} else if (vs->touch_down) {
 		vs->touch_down = false;
+		vs->touch2 = false;
 		if (!vs->touch_dragging) {
-			/* a tap: move the pointer there and click */
+			/* a tap, for the input layer to act on */
 			vs->last_tap_us = sceKernelGetProcessTimeWide();
-			queue_move(vs, vs->touch_start_x, vs->touch_start_y);
-			queue_key(vs, NSFB_EVENT_KEY_DOWN, NSFB_KEY_MOUSE_1);
-			queue_key(vs, NSFB_EVENT_KEY_UP, NSFB_KEY_MOUSE_1);
+			vs->tap_seq++;
+			vs->tap_touch_id = vs->touch_id;
+			vs->tap_x = vs->touch_start_x;
+			vs->tap_y = vs->touch_start_y;
 		}
 		vs->touch_dragging = false;
 	}
@@ -637,6 +746,28 @@ static void draw_focus(const struct vita_surface *vs)
 			      FOCUS_COLOUR);
 }
 
+/**
+ * Draw the page's scroll thumb over its right edge, on the GPU: thin and
+ * half transparent, as a phone browser's, taking none of the page's
+ * width. Drawn at present time, as the focus outline is, so it does not
+ * move with the page held in the texture.
+ */
+static void draw_thumb(const struct vita_surface *vs)
+{
+	float w, h;
+
+	if (!vs->thumb_valid) {
+		return;
+	}
+	w = (float)(vs->thumb.x1 - vs->thumb.x0);
+	h = (float)(vs->thumb.y1 - vs->thumb.y0);
+	if (w <= 0.0f || h <= 0.0f) {
+		return;
+	}
+	vita2d_draw_rectangle((float)vs->thumb.x0, (float)vs->thumb.y0,
+			      w, h, THUMB_COLOUR);
+}
+
 /** Draw the pointer over the page, on the GPU (see cursor_shown). */
 static void draw_cursor(const struct vita_surface *vs)
 {
@@ -645,6 +776,45 @@ static void draw_cursor(const struct vita_surface *vs)
 	}
 	vita2d_draw_texture(vs->cursor_tex, (float)vs->cursor_x,
 			    (float)vs->cursor_y);
+}
+
+/**
+ * Draw each video the page placed, and over it what the page paints on
+ * it (VitaSurf): the picture scaled into its rectangle by the GPU, cut
+ * to what of it shows. On the CPU each picture had been copied into the
+ * page, drawn into the screen buffer and copied into the texture again,
+ * some 50 ms of the main thread for each of youtube.com's 704x396
+ * pictures in build 1006's log.
+ */
+static void draw_videos(struct vita_surface *vs)
+{
+	int i;
+
+	for (i = 0; i < VS_VIDEO_MAX; i++) {
+		struct vs_video *v = &vs->videos[i];
+		int pw = v->pic.x1 - v->pic.x0, ph = v->pic.y1 - v->pic.y0;
+
+		if (v->id == 0 || !v->placed || v->tex == NULL ||
+		    v->tw <= 0 || v->th <= 0 || pw <= 0 || ph <= 0 ||
+		    v->clip.x1 <= v->clip.x0 || v->clip.y1 <= v->clip.y0) {
+			continue;
+		}
+		vita2d_enable_clipping();
+		vita2d_set_clip_rectangle(v->clip.x0, v->clip.y0,
+					  v->clip.x1, v->clip.y1);
+		vita2d_draw_texture_part_scale(v->tex, (float)v->pic.x0,
+				(float)v->pic.y0, 0.0f, 0.0f,
+				(float)v->tw, (float)v->th,
+				(float)pw / (float)v->tw,
+				(float)ph / (float)v->th);
+		if (v->ov != NULL && v->ov_any) {
+			vita2d_draw_texture_part(v->ov, (float)v->pic.x0,
+					(float)v->pic.y0, 0.0f, 0.0f,
+					(float)v->ow, (float)v->oh);
+		}
+		vita2d_disable_clipping();
+		vs->video_draws++;
+	}
 }
 
 /* The GPU and the texture, between the main thread and the overlay. */
@@ -686,6 +856,8 @@ static void gpu_release_texture(struct vita_surface *vs)
 		vs->wait_us += sceKernelGetProcessTimeWide() - t0;
 		vs->gpu_reading = false;
 	}
+	/* every frame put up so far has rendered */
+	vs->rendered_total = vs->presents_total;
 }
 
 /**
@@ -907,6 +1079,21 @@ static void draw_part(struct vita_surface *vs, const nsfb_bbox_t *part,
 				 (float)(part->y1 - part->y0));
 }
 
+/** part_fn: the same, scaled about the pinch's centre (VitaSurf). */
+static void draw_part_zoomed(struct vita_surface *vs,
+			     const nsfb_bbox_t *part, int tx, int ty, void *pw)
+{
+	float k = vs->zoom;
+
+	(void)pw;
+	vita2d_draw_texture_part_scale(vs->tex,
+			vs->zoom_cx + (part->x0 - vs->zoom_cx) * k,
+			vs->zoom_cy + (part->y0 - vs->zoom_cy) * k,
+			(float)tx, (float)ty,
+			(float)(part->x1 - part->x0),
+			(float)(part->y1 - part->y0), k, k);
+}
+
 /**
  * Draw the page and the focus outline. Between vita2d_start_drawing()
  * and vita2d_end_drawing(), with the GPU lock held.
@@ -920,8 +1107,70 @@ static void draw_page(struct vita_surface *vs)
 	all.x1 = SCREEN_WIDTH;
 	all.y1 = SCREEN_HEIGHT;
 	screen_parts(vs, &all, draw_part, NULL);
+	if (vs->zoom != 1.0f) {
+		/* the page area as the fingers have it, over what it was:
+		 * a picture of the page until it is laid out again */
+		const nsfb_bbox_t *a = &vs->zoom_area;
+
+		vita2d_enable_clipping();
+		vita2d_set_clip_rectangle(a->x0, a->y0, a->x1, a->y1);
+		vita2d_draw_rectangle((float)a->x0, (float)a->y0,
+				(float)(a->x1 - a->x0), (float)(a->y1 - a->y0),
+				0xffffffffu);
+		screen_parts(vs, a, draw_part_zoomed, NULL);
+		vita2d_disable_clipping();
+		return;
+	}
+	draw_videos(vs);
 	draw_focus(vs);
+	draw_thumb(vs);
 	draw_cursor(vs);
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_preview_zoom_end(bool at_once)
+{
+	struct vita_surface *vs;
+
+	if (the_nsfb == NULL || the_nsfb->surface_priv == NULL) {
+		return;
+	}
+	vs = the_nsfb->surface_priv;
+	if (at_once) {
+		vs->zoom = 1.0f;
+		vs->zoom_release = false;
+		vs->dirty = true;
+		return;
+	}
+	vs->zoom_release = true;
+	vs->zoom_redrawn_px = 0;
+	vs->zoom_release_us = sceKernelGetProcessTimeWide();
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_preview_zoom(float zoom, int cx, int cy,
+			       int x0, int y0, int x1, int y1)
+{
+	struct vita_surface *vs;
+
+	if (the_nsfb == NULL || the_nsfb->surface_priv == NULL) {
+		return;
+	}
+	vs = the_nsfb->surface_priv;
+	if (zoom < 0.25f) zoom = 0.25f;
+	if (zoom > 4.0f) zoom = 4.0f;
+	if (zoom == vs->zoom && cx == vs->zoom_cx && cy == vs->zoom_cy) {
+		return;
+	}
+	vs->zoom = zoom;
+	vs->zoom_release = false;
+	vs->zoom_cx = cx;
+	vs->zoom_cy = cy;
+	vs->zoom_area.x0 = x0;
+	vs->zoom_area.y0 = y0;
+	vs->zoom_area.x1 = x1;
+	vs->zoom_area.y1 = y1;
+	vs->dirty = true;
 }
 
 /** Copy a rectangle of the shadow buffer to the display buffer. */
@@ -961,6 +1210,22 @@ static void blit_box(nsfb_t *nsfb, const nsfb_bbox_t *box)
 				(vs->shadow + area.y0 * nsfb->linelen + area.x0 * 4));
 	} else if (vs->verbose && vs->updates == DIAG_BOXES + 1) {
 		vita_log("surface: further updates not logged");
+	}
+
+	/* the page drawn again at its new scale, in one piece or many:
+	 * the pinch's picture has served (VitaSurf) */
+	if (vs->zoom_release) {
+		nsfb_bbox_t in = area;
+
+		if (nsfb_plot_clip(&vs->zoom_area, &in))
+			vs->zoom_redrawn_px += (unsigned)((in.x1 - in.x0) *
+					(in.y1 - in.y0));
+		if (vs->zoom_redrawn_px * 10u >= 9u * (unsigned)
+		    ((vs->zoom_area.x1 - vs->zoom_area.x0) *
+		     (vs->zoom_area.y1 - vs->zoom_area.y0))) {
+			vs->zoom = 1.0f;
+			vs->zoom_release = false;
+		}
 	}
 
 	gpu_lock(vs);
@@ -1081,6 +1346,50 @@ static void unring(struct vita_surface *vs)
  *
  * \return true if the screen was put up.
  */
+/**
+ * Give back the slots and free the textures that no frame in flight
+ * reads any more (VitaSurf): those retired or let go at or before the
+ * last present known to have rendered. Main thread, GPU lock held.
+ */
+static void video_settle(struct vita_surface *vs)
+{
+	int i, n;
+
+	for (i = 0, n = 0; i < vs->n_retired; i++) {
+		struct vs_video *v = vs->retired[i].at <= vs->rendered_total ?
+			video_find(vs, vs->retired[i].id, false) : NULL;
+
+		if (v != NULL && v->back != NULL) {
+			/* straight back to its player, as the main thread
+			 * may not come round to take it for a while */
+			v->back(v->src_ctx, vs->retired[i].slot);
+		} else if (vs->retired[i].at <= vs->rendered_total &&
+		    vs->n_released < VS_RETIRED_MAX) {
+			vs->released[vs->n_released].id = vs->retired[i].id;
+			vs->released[vs->n_released].slot =
+				vs->retired[i].slot;
+			vs->n_released++;
+		} else {
+			vs->retired[n++] = vs->retired[i];
+		}
+	}
+	vs->n_retired = n;
+	if (vs->video_lock >= 0) {
+		sceKernelLockMutex(vs->video_lock, 1, NULL);
+	}
+	for (i = 0, n = 0; i < vs->n_frees; i++) {
+		if (vs->frees[i].at <= vs->rendered_total) {
+			vita2d_free_texture(vs->frees[i].tex);
+		} else {
+			vs->frees[n++] = vs->frees[i];
+		}
+	}
+	vs->n_frees = n;
+	if (vs->video_lock >= 0) {
+		sceKernelUnlockMutex(vs->video_lock, 1);
+	}
+}
+
 static bool present(struct vita_surface *vs)
 {
 	SceUInt64 now;
@@ -1090,11 +1399,24 @@ static bool present(struct vita_surface *vs)
 	}
 	now = sceKernelGetProcessTimeWide();
 	vs->beat_ms = (uint32_t)(now / 1000);
+	/* a pinch's picture given up on after 5 s without a whole redraw */
+	if (vs->zoom_release && now - vs->zoom_release_us > 5000000) {
+		vs->zoom = 1.0f;
+		vs->zoom_release = false;
+		vs->dirty = true;
+	}
 	if (!vs->dirty && !vs->dialog &&
 	    now - vs->last_present_us < FRAME_INTERVAL_US) {
 		return false;
 	}
 	gpu_lock(vs);
+	/* pictures a finished frame no longer reads go back (VitaSurf);
+	 * a present comes some 16 ms after the last, so the wait for its
+	 * rendering is mostly over */
+	if (vs->n_retired > 0 || vs->n_frees > 0) {
+		gpu_release_texture(vs);
+		video_settle(vs);
+	}
 	vita2d_start_drawing();
 	draw_page(vs);
 	vita2d_end_drawing();
@@ -1102,12 +1424,14 @@ static bool present(struct vita_surface *vs)
 		vita2d_common_dialog_update();
 	}
 	vita2d_swap_buffers();
+	vs->presents_total++;
 	/* the GPU now reads the texture; the next write waits, not this */
 	vs->gpu_reading = true;
 	vs->dirty = false;
 	vs->busy_shown = false;
 	vs->presents++;
 	vs->last_present_us = sceKernelGetProcessTimeWide();
+	vs->tex_stale = false;
 	gpu_unlock(vs);
 
 	return true;
@@ -1333,6 +1657,139 @@ static void busy_resumed(struct vita_surface *vs)
 	}
 }
 
+/*
+ * Video pictures put up as they fall due (VitaSurf). A video's picture
+ * reached the screen only with the main thread's next screen, and with
+ * youtube.com's controls showing, its script and its redraws had that
+ * at ten a second in build 1007's log, so the video went at ten frames
+ * a second while the GPU had nothing to do. This thread, on a core the
+ * main thread does not use, asks each video with a source for the
+ * picture due now and, where one is new, draws the page as the main
+ * thread last put it in the texture with the new picture over it. It
+ * keeps off while the texture and the videos' places do not agree
+ * (tex_stale: a scroll's strip not yet drawn, a video the redraw under
+ * way moved), while a dialog, the busy overlay or a pinch is up, and
+ * while the main thread has put up a screen of its own in the last
+ * frame or so; not merely while the page is drawn, which goes into the
+ * shadow buffer and reaches the texture only as the redraw ends. It
+ * only ever tries for the GPU lock, so the main thread never waits on
+ * it for long.
+ */
+#define VPRES_STACK_SIZE (16 * 1024)
+#define VPRES_PRIORITY   (0x10000100 - 20)
+#define VPRES_POLL_US    4000
+#define VPRES_AFTER_US   12000
+
+static int vpres_thread_main(SceSize args, void *argp)
+{
+	struct vita_surface *vs = *(struct vita_surface **)argp;
+
+	(void)args;
+	while (!vs->vpres_quit) {
+		bool any = false, shown = false;
+		SceUInt64 now;
+		int i;
+
+		for (i = 0; i < VS_VIDEO_MAX; i++) {
+			if (vs->videos[i].id != 0 &&
+			    vs->videos[i].src != NULL &&
+			    vs->videos[i].placed) {
+				any = true;
+			}
+		}
+		sceKernelDelayThread(any ? VPRES_POLL_US : 20000);
+		if (!any) {
+			continue;
+		}
+		now = sceKernelGetProcessTimeWide();
+		if (vs->tex == NULL || vs->dialog || vs->busy_shown ||
+		    vs->moving || vs->tex_stale || vs->zoom != 1.0f ||
+		    vs->zoom_release ||
+		    now - vs->last_present_us < VPRES_AFTER_US) {
+			continue;
+		}
+		if (sceKernelTryLockMutex(vs->gpu_lock, 1) < 0) {
+			continue;
+		}
+		/* looked at again, now that nothing else draws */
+		if (vs->tex != NULL && !vs->dialog && !vs->busy_shown &&
+		    !vs->moving && !vs->tex_stale && vs->zoom == 1.0f &&
+		    !vs->zoom_release) {
+			for (i = 0; i < VS_VIDEO_MAX; i++) {
+				struct vs_video *v = &vs->videos[i];
+				void *handle;
+				int w, h, slot;
+
+				if (v->id == 0 || v->src == NULL ||
+				    !v->placed || v->tex == NULL ||
+				    vs->n_retired >= VS_RETIRED_MAX) {
+					continue;
+				}
+				if (v->src(v->src_ctx, &handle, &w, &h,
+					   &slot)) {
+					video_show_locked(vs, v, handle, slot,
+							  w, h);
+					shown = true;
+				}
+			}
+		}
+		if (shown) {
+			if (vs->n_retired > 0 || vs->n_frees > 0) {
+				gpu_release_texture(vs);
+				video_settle(vs);
+			}
+			vita2d_start_drawing();
+			draw_page(vs);
+			vita2d_end_drawing();
+			vita2d_swap_buffers();
+			vs->presents_total++;
+			vs->gpu_reading = true;
+			vs->last_present_us = sceKernelGetProcessTimeWide();
+			vs->vpres_frames++;
+		}
+		sceKernelUnlockMutex(vs->gpu_lock, 1);
+	}
+	return sceKernelExitDeleteThread(0);
+}
+
+static void vpres_start(struct vita_surface *vs)
+{
+	static struct vita_surface *arg;
+	int ret;
+
+	if (vs->gpu_lock < 0 || !vita_gpu_video_wanted()) {
+		return;
+	}
+	arg = vs;
+	vs->vpres_thread = sceKernelCreateThread("vitasurf_video",
+		vpres_thread_main, VPRES_PRIORITY, VPRES_STACK_SIZE, 0,
+		SCE_KERNEL_CPU_MASK_USER_1 | SCE_KERNEL_CPU_MASK_USER_2,
+		NULL);
+	if (vs->vpres_thread < 0) {
+		vita_log("surface: video thread not created (0x%08x)",
+			 (unsigned int)vs->vpres_thread);
+		return;
+	}
+	ret = sceKernelStartThread(vs->vpres_thread, sizeof(arg), &arg);
+	if (ret < 0) {
+		vita_log("surface: video thread not started (0x%08x)",
+			 (unsigned int)ret);
+		sceKernelDeleteThread(vs->vpres_thread);
+		vs->vpres_thread = -1;
+	}
+}
+
+static void vpres_stop(struct vita_surface *vs)
+{
+	if (vs->vpres_thread >= 0) {
+		SceUInt timeout = 500000;
+
+		vs->vpres_quit = true;
+		sceKernelWaitThreadEnd(vs->vpres_thread, NULL, &timeout);
+		vs->vpres_thread = -1;
+	}
+}
+
 static void busy_start(struct vita_surface *vs)
 {
 	static struct vita_surface *arg;
@@ -1497,6 +1954,9 @@ static int vita_initialise(nsfb_t *nsfb)
 	}
 	vs->gpu_lock = -1;
 	vs->busy_thread = -1;
+	vs->vpres_thread = -1;
+	vs->zoom = 1.0f;
+	vs->video_lock = sceKernelCreateMutex("vitasurf_video", 0, 0, NULL);
 
 	/* GPU: libvita2d owns the display, the page lives in a texture */
 	ret = vita2d_init();
@@ -1554,6 +2014,7 @@ static int vita_initialise(nsfb_t *nsfb)
 	present(vs);
 
 	busy_start(vs);
+	vpres_start(vs);
 
 	vita_log("surface: %dx%d, screen texture %u KB, stride %d px",
 		 SCREEN_WIDTH, SCREEN_HEIGHT, (unsigned int)size / 1024, vs->stride);
@@ -1571,6 +2032,7 @@ static int vita_finalise(nsfb_t *nsfb)
 
 	sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,
 				 SCE_TOUCH_SAMPLING_STATE_STOP);
+	vpres_stop(vs);
 	busy_stop(vs);
 
 	free(vs->shadow);
@@ -1618,6 +2080,20 @@ void vita_surface_read_input(struct vita_input_state *out)
 	out->drag_dy = vs->drag_dy;
 	out->dragging = vs->touch_dragging;
 	out->last_tap_us = vs->last_tap_us;
+	out->touching = vs->touch_down;
+	out->touch_id = vs->touch_id;
+	out->touch_x = vs->touch_x;
+	out->touch_y = vs->touch_y;
+	out->touch_start_x = vs->touch_start_x;
+	out->touch_start_y = vs->touch_start_y;
+	out->touch_down_us = vs->touch_down_us;
+	out->touch2 = vs->touch2;
+	out->touch2_x = vs->touch2_x;
+	out->touch2_y = vs->touch2_y;
+	out->tap_seq = vs->tap_seq;
+	out->tap_touch_id = vs->tap_touch_id;
+	out->tap_x = vs->tap_x;
+	out->tap_y = vs->tap_y;
 	vs->drag_dx = 0;
 	vs->drag_dy = 0;
 }
@@ -1672,6 +2148,30 @@ void vita_surface_set_focus_rect(const nsfb_bbox_t *rect)
 }
 
 /* exported interface documented in vita_surface.h */
+void vita_surface_set_page_thumb(const nsfb_bbox_t *rect)
+{
+	struct vita_surface *vs;
+	bool valid = rect != NULL;
+
+	if (the_nsfb == NULL || the_nsfb->surface_priv == NULL) {
+		return;
+	}
+	vs = the_nsfb->surface_priv;
+	if (valid == vs->thumb_valid && (!valid ||
+	    (rect->x0 == vs->thumb.x0 && rect->y0 == vs->thumb.y0 &&
+	     rect->x1 == vs->thumb.x1 && rect->y1 == vs->thumb.y1))) {
+		return;
+	}
+	gpu_lock(vs);
+	vs->thumb_valid = valid;
+	if (valid) {
+		vs->thumb = *rect;
+	}
+	vs->dirty = true;
+	gpu_unlock(vs);
+}
+
+/* exported interface documented in vita_surface.h */
 bool vita_surface_scroll(const nsfb_bbox_t *view, int dx, int dy)
 {
 	struct vita_surface *vs;
@@ -1711,8 +2211,10 @@ bool vita_surface_scroll(const nsfb_bbox_t *view, int dx, int dy)
 	vs->ring_ox = ((vs->ring_ox - dx) % w + w) % w;
 	vs->ring_oy = ((vs->ring_oy - dy) % h + h) % h;
 	vs->moving = true;
+	vs->tex_stale = true;
 	vs->move_dx = dx;
 	vs->move_dy = dy;
+	video_scrolled(vs, view, dx, dy);
 	vs->gpu_moves++;
 	vs->moved_px += (unsigned long long)(w - abs(dx)) *
 			(unsigned long long)(h - abs(dy));
@@ -1733,6 +2235,508 @@ void vita_surface_scroll_done(void)
 	/* the pointer is drawn over the page by the GPU, so nothing of
 	 * it moved with the picture */
 	vs->moving = false;
+}
+
+
+/* ------------------------------------------------------------------------ */
+/* Video drawn by the GPU (VitaSurf)                                        */
+
+static struct vita_surface *video_vs(void)
+{
+	if (the_nsfb == NULL || the_nsfb->surface_priv == NULL) {
+		return NULL;
+	}
+	return the_nsfb->surface_priv;
+}
+
+static struct vs_video *video_find(struct vita_surface *vs, int id,
+				   bool make)
+{
+	int i;
+
+	if (id <= 0) {
+		return NULL;
+	}
+	for (i = 0; i < VS_VIDEO_MAX; i++) {
+		if (vs->videos[i].id == id) {
+			return &vs->videos[i];
+		}
+	}
+	if (!make) {
+		return NULL;
+	}
+	for (i = 0; i < VS_VIDEO_MAX; i++) {
+		if (vs->videos[i].id == 0) {
+			memset(&vs->videos[i], 0, sizeof(vs->videos[i]));
+			vs->videos[i].id = id;
+			vs->videos[i].slot = -1;
+			return &vs->videos[i];
+		}
+	}
+	return NULL;
+}
+
+/* a texture freed once no frame in flight reads it; any thread */
+static void video_free_later(struct vita_surface *vs, vita2d_texture *tex)
+{
+	if (tex == NULL) {
+		return;
+	}
+	if (vs->video_lock >= 0) {
+		sceKernelLockMutex(vs->video_lock, 1, NULL);
+	}
+	if (vs->n_frees < VS_FREES_MAX) {
+		vs->frees[vs->n_frees].tex = tex;
+		vs->frees[vs->n_frees].at = vs->presents_total;
+		vs->n_frees++;
+		tex = NULL;
+	}
+	if (vs->video_lock >= 0) {
+		sceKernelUnlockMutex(vs->video_lock, 1);
+	}
+	if (tex != NULL) {
+		/* no room to wait: the GPU is let finish first */
+		vita2d_wait_rendering_done();
+		vita2d_free_texture(tex);
+	}
+}
+
+/* exported interface documented in vita_surface.h */
+bool vita_surface_video_on(void)
+{
+	return video_vs() != NULL && vita_gpu_video_wanted();
+}
+
+/* exported interface documented in vita_surface.h */
+void *vita_surface_video_alloc(int w, int h, uint8_t **pixels, int *stride)
+{
+	vita2d_texture *tex;
+
+	if (video_vs() == NULL || w <= 0 || h <= 0 || w > 2048 || h > 2048) {
+		return NULL;
+	}
+	/* the decoder's bytes are R, G, B and a fourth the GPU ignores */
+	tex = vita2d_create_empty_texture_format((unsigned int)w,
+			(unsigned int)h, SCE_GXM_TEXTURE_FORMAT_X8U8U8U8_1BGR);
+	if (tex == NULL) {
+		return NULL;
+	}
+	vita2d_texture_set_filters(tex, SCE_GXM_TEXTURE_FILTER_LINEAR,
+				   SCE_GXM_TEXTURE_FILTER_LINEAR);
+	*pixels = vita2d_texture_get_datap(tex);
+	*stride = (int)vita2d_texture_get_stride(tex);
+	return tex;
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_video_release(void *handle)
+{
+	struct vita_surface *vs = video_vs();
+
+	if (vs == NULL) {
+		return;
+	}
+	video_free_later(vs, handle);
+}
+
+/* exported interface documented in vita_surface.h */
+/* v shows handle, the player's slot slot, from now; the one it showed is
+ * retired. The GPU lock is held. */
+static void video_show_locked(struct vita_surface *vs, struct vs_video *v,
+			      void *handle, int slot, int w, int h)
+{
+	if (v->tex != NULL && v->slot >= 0 && v->slot != slot) {
+		if (vs->n_retired < VS_RETIRED_MAX) {
+			vs->retired[vs->n_retired].id = v->id;
+			vs->retired[vs->n_retired].slot = v->slot;
+			vs->retired[vs->n_retired].at = vs->presents_total;
+			vs->n_retired++;
+		}
+	}
+	v->tex = handle;
+	v->slot = slot;
+	v->tw = w;
+	v->th = h;
+}
+
+void vita_surface_video_show(int id, void *handle, int slot, int w, int h)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+
+	if (vs == NULL || (v = video_find(vs, id, true)) == NULL) {
+		return;
+	}
+	gpu_lock(vs);
+	video_show_locked(vs, v, handle, slot, w, h);
+	if (v->placed) {
+		vs->dirty = true;
+	}
+	gpu_unlock(vs);
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_video_source(int id,
+		bool (*take)(void *ctx, void **handle, int *w, int *h,
+			     int *slot),
+		void (*back)(void *ctx, int slot),
+		void *ctx)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+
+	if (vs == NULL || (v = video_find(vs, id, take != NULL)) == NULL) {
+		return;
+	}
+	gpu_lock(vs);
+	v->src = take;
+	v->back = take != NULL ? back : NULL;
+	v->src_ctx = ctx;
+	gpu_unlock(vs);
+}
+
+/* exported interface documented in vita_surface.h */
+int vita_surface_video_take_released(int id, int *slots, int max)
+{
+	struct vita_surface *vs = video_vs();
+	int i, n = 0, k = 0;
+
+	if (vs == NULL) {
+		return 0;
+	}
+	gpu_lock(vs);
+	/* nothing is being drawn: what is retired goes back now, as the
+	 * screen may not be put up again for a while */
+	if (vs->n_retired > 0 && (!vs->gpu_reading ||
+	    sceKernelGetProcessTimeWide() - vs->last_present_us > 50000)) {
+		gpu_release_texture(vs);
+		video_settle(vs);
+	}
+	for (i = 0; i < vs->n_released; i++) {
+		if (vs->released[i].id == id && n < max) {
+			slots[n++] = vs->released[i].slot;
+		} else {
+			vs->released[k++] = vs->released[i];
+		}
+	}
+	vs->n_released = k;
+	gpu_unlock(vs);
+	return n;
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_video_close(int id)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+	int i, k;
+
+	if (vs == NULL) {
+		return;
+	}
+	gpu_lock(vs);
+	v = video_find(vs, id, false);
+	if (v != NULL) {
+		if (v->placed) {
+			vs->dirty = true;
+		}
+		/* the picture's texture is the player's, which lets it go */
+		video_free_later(vs, v->ov);
+		memset(v, 0, sizeof(*v));
+	}
+	for (i = 0, k = 0; i < vs->n_retired; i++) {
+		if (vs->retired[i].id != id) {
+			vs->retired[k++] = vs->retired[i];
+		}
+	}
+	vs->n_retired = k;
+	for (i = 0, k = 0; i < vs->n_released; i++) {
+		if (vs->released[i].id != id) {
+			vs->released[k++] = vs->released[i];
+		}
+	}
+	vs->n_released = k;
+	gpu_unlock(vs);
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_video_place(int id, const nsfb_bbox_t *pic,
+			      const nsfb_bbox_t *clip)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+	nsfb_bbox_t c = *clip;
+	int pw = pic->x1 - pic->x0, ph = pic->y1 - pic->y0;
+
+	if (vs == NULL || (v = video_find(vs, id, true)) == NULL ||
+	    pw <= 0 || ph <= 0) {
+		return;
+	}
+	if (c.x0 < pic->x0) c.x0 = pic->x0;
+	if (c.y0 < pic->y0) c.y0 = pic->y0;
+	if (c.x1 > pic->x1) c.x1 = pic->x1;
+	if (c.y1 > pic->y1) c.y1 = pic->y1;
+	gpu_lock(vs);
+	if (!v->placed || v->pic.x0 != pic->x0 || v->pic.y0 != pic->y0 ||
+	    v->pic.x1 != pic->x1 || v->pic.y1 != pic->y1 ||
+	    v->clip.x0 != c.x0 || v->clip.y0 != c.y0 ||
+	    v->clip.x1 != c.x1 || v->clip.y1 != c.y1) {
+		vs->dirty = true;
+		if (vs->page_drawing)
+			vs->tex_stale = true;
+	}
+	if (v->ov != NULL && (v->ow != pw || v->oh != ph)) {
+		video_free_later(vs, v->ov);
+		v->ov = NULL;
+		v->ov_any = false;
+	}
+	v->pic = *pic;
+	v->clip = c;
+	v->placed = true;
+	v->confirmed = true;
+	gpu_unlock(vs);
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_video_overlay(int id, const nsfb_bbox_t *area,
+				const uint32_t *px, int stride_px)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+	int pw, ph, x0, y0, x1, y1, y, ostride;
+	uint32_t *dst;
+	bool any = false;
+
+	if (vs == NULL || (v = video_find(vs, id, false)) == NULL ||
+	    !v->placed) {
+		return;
+	}
+	pw = v->pic.x1 - v->pic.x0;
+	ph = v->pic.y1 - v->pic.y0;
+	x0 = area->x0 > v->pic.x0 ? area->x0 : v->pic.x0;
+	y0 = area->y0 > v->pic.y0 ? area->y0 : v->pic.y0;
+	x1 = area->x1 < v->pic.x1 ? area->x1 : v->pic.x1;
+	y1 = area->y1 < v->pic.y1 ? area->y1 : v->pic.y1;
+	if (x1 <= x0 || y1 <= y0) {
+		return;
+	}
+	if (px != NULL) {
+		for (y = y0; y < y1 && !any; y++) {
+			const uint32_t *s = px + (size_t)(y - area->y0) *
+					stride_px + (x0 - area->x0);
+			int x;
+
+			for (x = 0; x < x1 - x0; x++) {
+				if (s[x] >> 24) {
+					any = true;
+					break;
+				}
+			}
+		}
+	}
+	/* nothing over it, and nothing there before: nothing to write */
+	if (!any && (v->ov == NULL || !v->ov_any)) {
+		return;
+	}
+	gpu_lock(vs);
+	if (v->ov == NULL) {
+		v->ov = vita2d_create_empty_texture_format((unsigned int)pw,
+				(unsigned int)ph,
+				SCE_GXM_TEXTURE_FORMAT_A8B8G8R8);
+		if (v->ov == NULL) {
+			gpu_unlock(vs);
+			return;
+		}
+		vita2d_texture_set_filters(v->ov, SCE_GXM_TEXTURE_FILTER_POINT,
+					   SCE_GXM_TEXTURE_FILTER_POINT);
+		v->ow = pw;
+		v->oh = ph;
+		gpu_release_texture(vs);
+		ostride = (int)vita2d_texture_get_stride(v->ov) / 4;
+		memset(vita2d_texture_get_datap(v->ov), 0,
+		       (size_t)ostride * (size_t)ph * 4);
+		v->ov_any = false;
+	}
+	/* written while no frame reads it */
+	gpu_release_texture(vs);
+	ostride = (int)vita2d_texture_get_stride(v->ov) / 4;
+	dst = vita2d_texture_get_datap(v->ov);
+	for (y = y0; y < y1; y++) {
+		uint32_t *d = dst + (size_t)(y - v->pic.y0) * ostride +
+				(x0 - v->pic.x0);
+
+		if (px == NULL || !any) {
+			memset(d, 0, (size_t)(x1 - x0) * 4);
+		} else {
+			memcpy(d, px + (size_t)(y - area->y0) * stride_px +
+			       (x0 - area->x0), (size_t)(x1 - x0) * 4);
+		}
+	}
+	if (any) {
+		v->ov_any = true;
+	}
+	vs->overlay_writes++;
+	vs->dirty = true;
+	gpu_unlock(vs);
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_video_redraw_begin(const nsfb_bbox_t *area)
+{
+	struct vita_surface *vs = video_vs();
+	int i;
+
+	if (vs == NULL) {
+		return;
+	}
+	for (i = 0; i < VS_VIDEO_MAX; i++) {
+		struct vs_video *v = &vs->videos[i];
+
+		v->confirmed = !(v->id != 0 && v->placed &&
+				 v->pic.x0 < area->x1 && area->x0 < v->pic.x1 &&
+				 v->pic.y0 < area->y1 && area->y0 < v->pic.y1);
+	}
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_video_redraw_end(void)
+{
+	struct vita_surface *vs = video_vs();
+	int i;
+
+	if (vs == NULL) {
+		return;
+	}
+	for (i = 0; i < VS_VIDEO_MAX; i++) {
+		struct vs_video *v = &vs->videos[i];
+
+		/* a redraw over it that drew no video: gone or hidden */
+		if (v->id != 0 && v->placed && !v->confirmed) {
+			v->placed = false;
+			vs->dirty = true;
+			if (vs->page_drawing)
+				vs->tex_stale = true;
+		}
+		v->confirmed = true;
+	}
+}
+
+/* exported interface documented in vita_surface.h */
+bool vita_surface_video_placed(int id, nsfb_bbox_t *pic, nsfb_bbox_t *clip)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+
+	if (vs == NULL || (v = video_find(vs, id, false)) == NULL ||
+	    !v->placed) {
+		return false;
+	}
+	if (pic != NULL) {
+		*pic = v->pic;
+	}
+	if (clip != NULL) {
+		*clip = v->clip;
+	}
+	return true;
+}
+
+/* exported interface documented in vita_surface.h */
+bool vita_surface_video_probe(int i, char *buf, size_t len)
+{
+	struct vita_surface *vs = video_vs();
+	struct vs_video *v;
+	uint32_t px = 0, ov = 0;
+	int n = 0, k;
+
+	if (vs == NULL || len == 0) {
+		return false;
+	}
+	/* the i-th video in use */
+	for (k = 0; k < VS_VIDEO_MAX; k++) {
+		if (vs->videos[k].id != 0 && n++ == i) {
+			break;
+		}
+	}
+	if (k == VS_VIDEO_MAX) {
+		return false;
+	}
+	gpu_lock(vs);
+	v = &vs->videos[k];
+	if (v->tex != NULL && v->tw > 0 && v->th > 0) {
+		const uint8_t *d = vita2d_texture_get_datap(v->tex);
+		unsigned int st = vita2d_texture_get_stride(v->tex);
+
+		memcpy(&px, d + (size_t)(v->th / 2) * st +
+		       (size_t)(v->tw / 2) * 4, 4);
+	}
+	if (v->ov != NULL && v->ow > 0 && v->oh > 0) {
+		const uint8_t *d = vita2d_texture_get_datap(v->ov);
+		unsigned int st = vita2d_texture_get_stride(v->ov);
+
+		memcpy(&ov, d + (size_t)(v->oh / 2) * st +
+		       (size_t)(v->ow / 2) * 4, 4);
+	}
+	snprintf(buf, len, "video %d %s at %d,%d-%d,%d cut to %d,%d-%d,%d; "
+		 "its picture %dx%d, 0x%08x at its centre (bytes R G B "
+		 "from the low one); the overlay %s, 0x%08x there",
+		 v->id, v->placed ? "placed" : "not placed",
+		 v->pic.x0, v->pic.y0, v->pic.x1, v->pic.y1,
+		 v->clip.x0, v->clip.y0, v->clip.x1, v->clip.y1,
+		 v->tw, v->th, (unsigned int)px,
+		 v->ov == NULL ? "none" : v->ov_any ? "in use" : "empty",
+		 (unsigned int)ov);
+	gpu_unlock(vs);
+	return true;
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_take_video_counts(unsigned int *draws,
+				    unsigned int *overlays,
+				    unsigned int *presents)
+{
+	struct vita_surface *vs = video_vs();
+
+	*draws = *overlays = *presents = 0;
+	if (vs == NULL) {
+		return;
+	}
+	gpu_lock(vs);
+	*draws = vs->video_draws;
+	*overlays = vs->overlay_writes;
+	*presents = vs->vpres_frames;
+	vs->video_draws = 0;
+	vs->overlay_writes = 0;
+	vs->vpres_frames = 0;
+	gpu_unlock(vs);
+}
+
+/* a scroll moved the page under them: each placed in the view goes with
+ * it, cut to the view; one fixed on the page is placed again by the
+ * redraw of the pinned boxes that follows */
+static void video_scrolled(struct vita_surface *vs, const nsfb_bbox_t *view,
+			   int dx, int dy)
+{
+	int i;
+
+	for (i = 0; i < VS_VIDEO_MAX; i++) {
+		struct vs_video *v = &vs->videos[i];
+
+		if (v->id == 0 || !v->placed) {
+			continue;
+		}
+		if (!(v->clip.x0 >= view->x0 && v->clip.y0 >= view->y0 &&
+		      v->clip.x1 <= view->x1 && v->clip.y1 <= view->y1)) {
+			continue;
+		}
+		v->pic.x0 += dx; v->pic.x1 += dx;
+		v->pic.y0 += dy; v->pic.y1 += dy;
+		v->clip.x0 += dx; v->clip.x1 += dx;
+		v->clip.y0 += dy; v->clip.y1 += dy;
+		if (v->clip.x0 < view->x0) v->clip.x0 = view->x0;
+		if (v->clip.y0 < view->y0) v->clip.y0 = view->y0;
+		if (v->clip.x1 > view->x1) v->clip.x1 = view->x1;
+		if (v->clip.y1 > view->y1) v->clip.y1 = view->y1;
+	}
 }
 
 /** Each piece of area, with where the shadow holds it (part_fn). */
@@ -1839,6 +2843,7 @@ void vita_surface_page_end(void)
 
 		the_nsfb->ptr = vs->shadow;
 		vs->page_drawing = false;
+		vs->tex_stale = false;
 	}
 }
 

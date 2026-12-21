@@ -1,0 +1,142 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 214af09..77af382 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -495,6 +495,13 @@ struct box {
+ 	 */
+ 	int max_width_content;
+ 
++	/**
++	 * min_width of its content before its width, min-width and
++	 * max-width said otherwise, with its own padding, border and
++	 * margins, for a flex item's automatic minimum, or -1 (VitaSurf).
++	 */
++	int min_width_content;
++
+ 	/**
+ 	 * Text, or NULL if none. Unterminated.
+ 	 */
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 9689a01..1a16d51 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -169,6 +169,7 @@ box_create(css_select_results *styles,
+ 	box->min_width = 0;
+ 	box->max_width = UNKNOWN_MAX_WIDTH;
+ 	box->max_width_content = -1;
++	box->min_width_content = -1;
+ 	box->measure_pass = 0;
+ 	box->byte_offset = 0;
+ 	box->text = NULL;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index c31db68..35c1efe 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1176,7 +1176,7 @@ static void layout_minmax_flex_basis(const struct box *child,
+ 	const css_computed_style *st = child->style;
+ 	css_fixed len = 0, grow = 0, shrink = 0;
+ 	css_unit unit = CSS_UNIT_PX;
+-	int fixed = 0, px = 0;
++	int fixed = 0, px = 0, max_out = -1;
+ 	float frac = 0;
+ 
+ 	if (st == NULL || css_computed_flex_basis(st, &len, &unit) !=
+@@ -1214,12 +1214,38 @@ static void layout_minmax_flex_basis(const struct box *child,
+ 		if (*cmin < px)
+ 			*cmin = px;
+ 	}
++	/* held to its max-width, as its flexible length is (VitaSurf):
++	 * flex: 1 0 70px with max-width: 20px had given 70 */
++	{
++		css_fixed ml = 0;
++		css_unit mu = CSS_UNIT_PX;
++
++		if (css_computed_max_width(st, &ml, &mu) ==
++				CSS_MAX_WIDTH_SET && mu != CSS_UNIT_PCT) {
++			int mx = FIXTOINT(css_unit_len2device_px(st,
++					&content->unit_len_ctx, ml, mu)) +
++					fixed;
++
++			if (mx < 0)
++				mx = 0;
++			max_out = mx;
++			if (*cmax > mx)
++				*cmax = mx;
++			if (*cmin > mx)
++				*cmin = mx;
++		}
++	}
+ 	/* and never under the item's minimum size, its automatic one the
+-	 * least of its content's min-content width and its own width:
+-	 * flex: 0 1 0 around 50px of content still gives 50 */
++	 * least of its content's min-content width and its own width,
++	 * and no more than its max-width: flex: 0 1 0 around 50px of
++	 * content still gives 50 */
+ 	{
+ 		int least = layout_minmax_flex_least(child, content);
+ 
++		if (max_out >= 0 && least > max_out &&
++				css_computed_min_width_is_auto(st))
++			least = max_out;
++
+ 		if (*cmin < least)
+ 			*cmin = least;
+ 		if (*cmax < least)
+@@ -1248,6 +1274,7 @@ static void layout_minmax_block(
+ 	bool using_min_border_box = false;
+ 	bool using_max_border_box = false;
+ 	int raw_max = -1;	/* max before min-width, max-width (VitaSurf) */
++	int raw_min = -1;	/* the content's min, before width (VitaSurf) */
+ 	bool child_has_height = false;
+ 	int flex_items = 0;
+ 
+@@ -1529,6 +1556,8 @@ static void layout_minmax_block(
+ 		 * min-width and max-width say otherwise, for the intrinsic
+ 		 * sizing keywords (VitaSurf) */
+ 		int content_min = min, content_max = max;
++
++		raw_min = content_min;
+ 		int min_set = -1;
+ 		enum css_width_e type;
+ 
+@@ -1700,12 +1729,16 @@ static void layout_minmax_block(
+ 		block->max_width = max + extra_fixed;
+ 		block->max_width_content = (raw_max < 0 ? max : raw_max) +
+ 				extra_fixed;
++		block->min_width_content = raw_min < 0 ? -1 :
++				raw_min + extra_fixed;
+ 	} else {
+ 		/* not floated */
+ 		block->min_width = (min + extra_fixed) / (1.0 - extra_frac);
+ 		block->max_width = (max + extra_fixed) / (1.0 - extra_frac);
+ 		block->max_width_content = ((raw_max < 0 ? max : raw_max) +
+ 				extra_fixed) / (1.0 - extra_frac);
++		block->min_width_content = raw_min < 0 ? -1 :
++				(raw_min + extra_fixed) / (1.0 - extra_frac);
+ 	}
+ 
+ 	assert(0 <= block->min_width);
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 5553000..479b3f0 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -579,6 +579,19 @@ static inline bool layout_flex__base_and_main_sizes(
+ 						least += cgap * (kids - 1);
+ 					item->auto_min = least +
+ 							delta_outer_main;
++					/* its content's as its own minmax pass
++					 * worked it out, each item's contribution
++					 * as a flex item where it is a flex
++					 * container (VitaSurf): an item of
++					 * flex: 0 1 0 and width 170px gives it
++					 * nothing, where its own min width, its
++					 * width, had kept a 220px row from
++					 * shrinking below 170 */
++					if (b->min_width_content >= 0 &&
++							!(b->flags &
++							GRID_CONTAINER))
++						item->auto_min =
++							b->min_width_content;
+ 					/* a grid's is its columns' at its
+ 					 * min-content size, not its items'
+ 					 * widest (VitaSurf): an item spanning a

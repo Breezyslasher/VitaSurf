@@ -1,0 +1,208 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index fd20a29..894164b 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2534,6 +2534,9 @@ bool layout_table(
+ 	assert(table->children && table->children->children);
+ 	assert(columns);
+ 
++	/* its memo goes, as in layout_flex (VitaSurf) */
++	table->memo_pass = 0;
++
+ 	/* allocate working buffers */
+ 	col = malloc(columns * sizeof col[0]);
+ 	excess_y = malloc(columns * sizeof excess_y[0]);
+@@ -5417,6 +5420,8 @@ bool layout_block_context(
+ 		int viewport_height,
+ 		html_content *content)
+ {
++	/* its memo goes, as in layout_flex (VitaSurf) */
++	block->memo_pass = 0;
+ 	if (box_vertical(block) != 0)
+ 		return layout_vertical(block, viewport_height, content);
+ 	if (lh__box_is_multicol(block))
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index e476921..4be144c 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -2104,6 +2104,14 @@ bool layout_flex(struct box *flex, int available_width,
+ 	struct flex_ctx *ctx;
+ 	bool success = false;
+ 
++	/* what is in it laid out now: an item's memo of an earlier layout
++	 * no longer stands for its subtree, until the item path notes this
++	 * one (VitaSurf). A grid measured for its height left its items at
++	 * an automatic width, and its memo from the pass before, restored
++	 * after, kept them so: vimeo.com's menu then had an absolute box
++	 * whose containing block had no width (build 1007's assertion) */
++	flex->memo_pass = 0;
++
+ 	if (flex->flags & GRID_CONTAINER) {
+ 		return layout_grid(flex, available_width, content);
+ 	}
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index e16ab9a..5f68075 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -2695,6 +2695,15 @@ static int grid_gap(const struct grid_ctx *ctx, css_len_px_func get,
+ }
+ 
+ /* exported function, documented in html/layout_internal.h (VitaSurf) */
++/** What finding a grid's widths writes on an item, put back after
++ * (VitaSurf). */
++struct grid_item_kept {
++	struct box *box;
++	int width, height;
++	int margin[4], padding[4];
++	struct box_border border[4];
++};
++
+ bool layout_grid_minmax(struct box *grid, const html_content *content,
+ 		int *min, int *max)
+ {
+@@ -2703,6 +2712,38 @@ bool layout_grid_minmax(struct box *grid, const html_content *content,
+ 	uint8_t flow;
+ 	unsigned i;
+ 	bool ok = false;
++	struct grid_item_kept *kept = NULL;
++	unsigned n_kept = 0;
++	struct box *kb;
++
++	/*
++	 * Its widths are found without laying anything out, but collecting
++	 * its items sizes each as at no width: an item's width becomes
++	 * auto, its margins and padding a percentage of nothing. The laid
++	 * out tree is put back as it was, as a layout kept by the memo may
++	 * be all that lays it out this pass (VitaSurf): vimeo.com's menu
++	 * grid, asked for its widths as a flex item, was then restored by
++	 * its memo with an item of no width, and the absolute box inside
++	 * that item failed its assertion (build 1007's crash).
++	 */
++	for (kb = grid->children; kb != NULL; kb = kb->next)
++		n_kept++;
++	if (n_kept > 0) {
++		kept = malloc(n_kept * sizeof(*kept));
++		if (kept == NULL)
++			return false;
++		n_kept = 0;
++		for (kb = grid->children; kb != NULL; kb = kb->next) {
++			struct grid_item_kept *k = &kept[n_kept++];
++
++			k->box = kb;
++			k->width = kb->width;
++			k->height = kb->height;
++			memcpy(k->margin, kb->margin, sizeof(k->margin));
++			memcpy(k->padding, kb->padding, sizeof(k->padding));
++			memcpy(k->border, kb->border, sizeof(k->border));
++		}
++	}
+ 
+ 	memset(&ctx, 0, sizeof(ctx));
+ 	/* nothing is laid out here, so no content to lay out into */
+@@ -2808,6 +2849,16 @@ bool layout_grid_minmax(struct box *grid, const html_content *content,
+ 
+ cleanup:
+ 	grid_ctx_destroy(&ctx);
++	for (i = 0; i < n_kept; i++) {
++		struct grid_item_kept *k = &kept[i];
++
++		k->box->width = k->width;
++		k->box->height = k->height;
++		memcpy(k->box->margin, k->margin, sizeof(k->margin));
++		memcpy(k->box->padding, k->padding, sizeof(k->padding));
++		memcpy(k->box->border, k->border, sizeof(k->border));
++	}
++	free(kept);
+ 	return ok;
+ }
+ 
+@@ -2823,6 +2874,9 @@ bool layout_grid(struct box *grid, int available_width,
+ 	unsigned i;
+ 	bool success = false;
+ 
++	/* its memo goes, as in layout_flex (VitaSurf) */
++	grid->memo_pass = 0;
++
+ 	memset(&ctx, 0, sizeof(ctx));
+ 	ctx.content = content;
+ 	ctx.unit_len_ctx = &content->unit_len_ctx;
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 5b5d8c1..83a06a0 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -909,6 +909,10 @@ void vitasurf_video_reached(int id)
+ /* what the page paints over video id's picture in area, given to the
+  * surface with its alpha: painted over black and over white, a pixel's
+  * alpha is how little the two differ (as vitasurf_raster finds it) */
++/* 255 * 65536 / a, rounded up: c * 255 / a is (c * r) >> 16 for every
++ * colour c up to a, and at most one more above it, which is clamped */
++static uint32_t fbv_recip[256];
++
+ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 		int oy, const nsfb_bbox_t *area)
+ {
+@@ -929,6 +933,11 @@ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 	if (w <= 0 || h <= 0) {
+ 		return;
+ 	}
++	if (fbv_recip[1] == 0) {
++		for (k = 1; k < 256; k++)
++			fbv_recip[k] = (255u * 65536u + (uint32_t)k - 1) /
++				(uint32_t)k;
++	}
+ 	for (k = 0; k < 2 && ok; k++) {
+ 		plot_style_t bg = {
+ 			.stroke_type = PLOT_OP_TYPE_NONE,
+@@ -985,13 +994,19 @@ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 				a = 255 - d;
+ 				if (a > 0) {
+ 					/* the colour, undone from its blend
+-					 * onto black */
++					 * onto black, by a reciprocal: three
++					 * divisions a pixel, which the
++					 * Cortex-A9 does in software, over a
++					 * scrim across youtube.com's whole
++					 * picture */
++					uint32_t r = fbv_recip[a];
++
+ 					for (i = 0; i < 3; i++) {
+-						int cb = (int)((b >> (8 * i)) &
+-							       0xff) * 255 / a;
++						uint32_t cb = (((b >> (8 * i)) &
++							0xff) * r) >> 16;
+ 
+ 						if (cb > 255) cb = 255;
+-						v |= (uint32_t)cb << (8 * i);
++						v |= cb << (8 * i);
+ 					}
+ 				}
+ 				o[x] = v | ((uint32_t)a << 24);
+@@ -1660,20 +1675,24 @@ static void framebuffer_run(void)
+ 				/* videos drawn by the GPU, and what the
+ 				 * page painted over them (VitaSurf) */
+ 				{
+-					unsigned int vd, vo, op, okpx, oms;
++					unsigned int vd, vo, vp, op, okpx, oms;
+ 
+ 					vita_surface_take_video_counts(&vd,
+-								       &vo);
++								       &vo,
++								       &vp);
+ 					fb_video_take_stats(&op, &okpx, &oms);
+ 					if (vd > 0 || op > 0)
+ 						vita_log("draw: the GPU drew %u "
+-							 "video pictures; %u "
++							 "video pictures, %u "
++							 "of them on screens "
++							 "the video thread put "
++							 "up for a new one; %u "
+ 							 "areas over them were "
+ 							 "painted again for "
+ 							 "what lies over them, "
+ 							 "%u kpixels in %u ms, "
+ 							 "and %u overlay areas "
+-							 "written", vd, op,
++							 "written", vd, vp, op,
+ 							 okpx, oms, vo);
+ 				}
+ 				vita_surface_take_copy_times(&copy_ms,

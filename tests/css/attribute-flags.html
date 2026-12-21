@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  Selectors 4's attribute flags, [name="value" i] and [name="value" s]
+  (VitaSurf). libcss dropped a rule with either, and the prelude's
+  selector engine read the flag as part of the value, so neither CSS
+  nor querySelector matched. Each line must say PASS, as the selectors
+  give. NetSurf's CSS compares attribute values without case whatever
+  the flag, so the s flag is only checked here in script and with a
+  value of the same case.
+-->
+<html><head><meta charset="utf-8"><title>Attribute selector flags</title>
+<style>
+.t { display: block; height: 2px; width: 10px; }
+.t[data-k="abc" i] { width: 31px; }
+.t[data-s="Abc" s] { width: 32px; }
+.t[data-p^="ab" i] { width: 33px; }
+.wrap:has(> [data-h="x" i]) + .t { width: 34px; }
+</style></head>
+<body>
+<div class="t" id="a" data-k="ABC"></div>
+<div class="t" id="b" data-s="Abc"></div>
+<div class="t" id="c" data-p="ABcd"></div>
+<div class="wrap"><i data-h="X"></i></div><div class="t" id="d"></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('attribute-flags: ' + l); }
+function $(id) { return document.getElementById(id); }
+function n(sel) { try { return document.querySelectorAll(sel).length; } catch (e) { return e.name; } }
+addEventListener('load', function () {
+  ok('css: = with i', $('a').offsetWidth, 31);
+  ok('css: = with s, same case', $('b').offsetWidth, 32);
+  ok('css: ^= with i', $('c').offsetWidth, 33);
+  ok('css: in a :has() left of a combinator', $('d').offsetWidth, 34);
+  ok('script: = with i', n('[data-k="abc" i]'), 1);
+  ok('script: = with I', n('[data-k=abc I]'), 1);
+  ok('script: = without a flag keeps case', n('[data-k="abc"]'), 0);
+  ok('script: = with s keeps case', n('[data-s="abc" s]'), 0);
+  ok('script: = with s, same case', n('[data-s="Abc" s]'), 1);
+  ok('script: ^= with i', n('[data-p^="AB" i]'), 1);
+  ok('script: $= with i', n('[data-p$="CD" i]'), 1);
+  ok('script: *= with i', n('[data-p*="bC" i]'), 1);
+  ok('script: in a compound', n('div#a.t[data-k="abc" i]'), 1);
+  ok('script: matches()', $('a').matches('[data-k="aBc" i]'), true);
+  ok('script: closest()', $('a').closest('[data-k=ABC i]') === $('a'), true);
+  $('out').textContent = out.join('\n');
+  console.log('attribute-flags: done');
+});
+</script>
+</body></html>

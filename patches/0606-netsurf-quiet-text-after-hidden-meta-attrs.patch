@@ -1,0 +1,90 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 36d0c6d..c2f1399 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5727,9 +5727,37 @@ static bool text_blank(dom_node *n)
+  * line is open in the block, as there is none at its start or after a
+  * block-level sibling. Such a text put into nytimes.com's body had the
+  * page built again, 3.6 s on the Vita in build 874's log, for nothing.
+- * :empty, which counts it, is ruled out by the caller.
++ * :empty, which counts it, is ruled out by the caller. An element before
++ * it that is not displayed makes no box and opens no line, so it is
++ * looked past as a comment is (VitaSurf): a text after a script put into
++ * nytimes.com's body still had the page built again, 3.4 s on the Vita
++ * in build 878's log.
+  */
+-static bool text_child_quiet(dom_node *e, dom_node *child)
++static bool element_not_displayed(html_content *c, dom_node *n)
++{
++	struct box_construct_props props;
++	const css_computed_style *root_style, *style;
++	css_select_results *fresh;
++	bool none;
++
++	if (box_for_node(n) != NULL)
++		return false;
++	box_extract_properties(c, n, &props);
++	if (props.parent_style == NULL)
++		return false;
++	root_style = props.node_is_root ? NULL : c->layout->style;
++	nscss_clear_node_data(n);
++	fresh = box_get_style(c, props.parent_style, root_style, n);
++	if (fresh == NULL)
++		return false;
++	style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
++	none = style != NULL && ns_computed_display(style,
++			props.node_is_root) == CSS_DISPLAY_NONE;
++	css_select_results_destroy(fresh);
++	return none;
++}
++
++static bool text_child_quiet(html_content *c, dom_node *e, dom_node *child)
+ {
+ 	struct box *eb = box_for_node(e);
+ 	dom_node *sib = NULL, *prev;
+@@ -5756,8 +5784,11 @@ static bool text_child_quiet(dom_node *e, dom_node *child)
+ 			break;
+ 		if (type == DOM_COMMENT_NODE ||
+ 				type == DOM_PROCESSING_INSTRUCTION_NODE ||
+-				(type == DOM_TEXT_NODE && text_blank(sib))) {
+-			/* nothing, or white space dropped as this one is */
++				(type == DOM_TEXT_NODE && text_blank(sib)) ||
++				(type == DOM_ELEMENT_NODE &&
++				 element_not_displayed(c, sib))) {
++			/* nothing, white space dropped as this one is, or
++			 * an element with no box */
+ 			prev = NULL;
+ 			if (dom_node_get_previous_sibling(sib, &prev) !=
+ 					DOM_NO_ERR) {
+@@ -5809,7 +5840,7 @@ bool box_child_quiet(html_content *c, dom_node *e, dom_node *child)
+ 		in = parent == e;
+ 		if (parent != NULL)
+ 			dom_node_unref(parent);
+-		return in && text_child_quiet(e, child);
++		return in && text_child_quiet(c, e, child);
+ 	}
+ 	if (type != DOM_ELEMENT_NODE)
+ 		return false;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 7b3a516..9133871 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6548,13 +6548,16 @@ static bool html_box_shows_attr(const struct box *box, dom_string *name)
+  * box code reads their attributes (a label's for and a summary are the
+  * prelude's when activated, a dialog's open is the user agent's sheet),
+  * and Wikipedia's page was built again for a for on a label, after
+- * 2093 ms of restyling on the Vita in build 878's log.
++ * 2093 ms of restyling on the Vita in build 878's log. Nor is a meta,
++ * whose http-equiv is acted on as it is inserted, as the HTML standard
++ * has it (html_process_inserted_meta), and which has no box: BBC's and
++ * weather.com's pages were built again for one, 685 ms on the Vita.
+  */
+ static const char *const html_attr_special_tags[] = {
+ 	"A", "AREA", "AUDIO", "BASE", "BODY", "BUTTON", "CANVAS", "COL",
+ 	"COLGROUP", "EMBED", "FIELDSET", "FORM",
+ 	"FRAME", "FRAMESET", "HTML", "IFRAME", "IMG", "INPUT",
+-	"LI", "LINK", "MAP", "META", "METER", "OBJECT", "OL",
++	"LI", "LINK", "MAP", "METER", "OBJECT", "OL",
+ 	"OPTGROUP", "OPTION", "PARAM", "PICTURE", "PROGRESS", "SCRIPT",
+ 	"SELECT", "SLOT", "SOURCE", "STYLE", "TABLE", "TBODY",
+ 	"TD", "TEXTAREA", "TFOOT", "TH", "THEAD", "TR", "TRACK", "UL",

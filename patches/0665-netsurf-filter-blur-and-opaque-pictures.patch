@@ -1,0 +1,304 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 229c7c7..edd0e7f 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -6267,13 +6267,13 @@ layout_get_box_bbox(
+ 				*desc_y1 = by1 + oy + reach;
+ 		}
+ 
+-		/* a blur softens the box's edge outwards by its radius
+-		 * (VitaSurf) */
++		/* a blur softens the box's edge outwards by three of its
++		 * standard deviations, as it is drawn (VitaSurf) */
+ 		if (box->filter != NULL && box->filter->blur > 0) {
+-			*desc_x0 -= box->filter->blur;
+-			*desc_y0 -= box->filter->blur;
+-			*desc_x1 += box->filter->blur;
+-			*desc_y1 += box->filter->blur;
++			*desc_x0 -= 3 * box->filter->blur + 2;
++			*desc_y0 -= 3 * box->filter->blur + 2;
++			*desc_x1 += 3 * box->filter->blur + 2;
++			*desc_y1 += 3 * box->filter->blur + 2;
+ 		}
+ 
+ 		/* the outline is outside the border box by its width and
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index e5be09e..d656f5e 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -1556,6 +1556,8 @@ static bool html_redraw_background_spaced(struct box *background,
+ 		int ah, int iw, int ih, bool sx, bool sy, bool rx, bool ry,
+ 		float scale, colour bg, const struct redraw_context *ctx);
+ 
++static bool html_filter_blurring(void);
++
+ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 		const struct rect *clip, colour *background_colour,
+ 		struct box *background,
+@@ -1866,6 +1868,18 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 					res = html_plot_rounded_fill(ctx,
+ 							&pstyle_fill_bg,
+ 							border_box, &radii);
++				} else if (border_box != NULL &&
++						!clip_to_children &&
++						html_filter_blurring()) {
++					/* blurred, the whole box is: what is
++					 * past the clip still fades into what
++					 * shows, and the filter's own clip
++					 * keeps the rest away (VitaSurf); cut
++					 * first, its blur faded from the clip's
++					 * edge, as if the box ended there */
++					res = ctx->plot->rectangle(ctx,
++							&pstyle_fill_bg,
++							border_box);
+ 				} else {
+ 					res = ctx->plot->rectangle(ctx,
+ 							&pstyle_fill_bg, &r);
+@@ -3423,7 +3437,7 @@ static float html_shadow_distance(float px, float py, float x0, float y0,
+ 
+ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 		const struct html_corner_radii *radii, int ox, int oy,
+-		int blur, int spread, css_color colour,
++		int blur, int spread, css_color colour, bool cut,
+ 		const struct redraw_context *ctx)
+ {
+ 	struct html_corner_radii sr = *radii;
+@@ -3455,7 +3469,7 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 	key[11] = radii->tr_h; key[12] = radii->tr_v;
+ 	key[13] = radii->br_h; key[14] = radii->br_v;
+ 	key[15] = radii->bl_h; key[16] = radii->bl_v;
+-	key[17] = 1;
++	key[17] = cut ? 1 : 2;
+ 	for (i = 0; i < HTML_SHADOW_CACHE; i++) {
+ 		struct html_shadow_cached *c = &html_shadow_cache[i];
+ 
+@@ -3477,6 +3491,10 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 		float kx0 = bx0 - rx0, ky0 = by0 - ry0;
+ 		float kx1 = bx1 - rx0, ky1 = by1 - ry0;
+ 		int alpha = colour >> 24;
++		bool square = sr.tl_h <= 0 && sr.tl_v <= 0 &&
++				sr.tr_h <= 0 && sr.tr_v <= 0 &&
++				sr.br_h <= 0 && sr.br_v <= 0 &&
++				sr.bl_h <= 0 && sr.bl_v <= 0;
+ 
+ 		bm = guit->bitmap->create(w, h, BITMAP_NONE);
+ 		if (bm == NULL)
+@@ -3495,10 +3513,20 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 				uint8_t *d = row + px * 4;
+ 				float fx = px + 0.5f, a;
+ 
+-				a = html_shadow_cover(html_shadow_distance(fx,
+-						fy, sx0, sy0, sx1, sy1, &sr),
++				/* square corners: exactly the product of
++				 * the two edges' Gaussians, which the
++				 * distance would mitre */
++				if (square)
++					a = (html_shadow_cover(sx0 - fx, sigma) -
++					     html_shadow_cover(sx1 - fx, sigma)) *
++					    (html_shadow_cover(sy0 - fy, sigma) -
++					     html_shadow_cover(sy1 - fy, sigma));
++				else
++					a = html_shadow_cover(
++						html_shadow_distance(fx, fy,
++						sx0, sy0, sx1, sy1, &sr),
+ 						sigma);
+-				if (a > 0.0f)
++				if (a > 0.0f && cut)
+ 					a *= 1.0f - html_shadow_cover(
+ 						html_shadow_distance(fx, fy,
+ 						kx0, ky0, kx1, ky1, radii),
+@@ -3620,7 +3648,7 @@ static bool html_redraw_box_shadow_one(const html_content *html,
+ 		if (html_box_corner_radii(box, &bb, &html->unit_len_ctx,
+ 				scale, &radii) &&
+ 		    html_redraw_rounded_shadow(bx0, by0, bx1, by1, &radii,
+-				ox, oy, blur, spread, colour, ctx))
++				ox, oy, blur, spread, colour, true, ctx))
+ 			return true;
+ 	}
+ 	if (blur == 0 && spread > 0 && ox == 0 && oy == 0) {
+@@ -3806,6 +3834,13 @@ struct html_filter_level {
+ static struct html_filter_level html_filter_stack[HTML_FILTER_DEPTH];
+ static int html_filter_depth;
+ 
++/** Whether what is drawn now goes through a blur (VitaSurf). */
++static bool html_filter_blurring(void)
++{
++	return html_filter_depth > 0 &&
++			html_filter_stack[html_filter_depth - 1].blur > 0;
++}
++
+ static inline int html_filter_clamp(int v)
+ {
+ 	return v < 0 ? 0 : v > 255 ? 255 : v;
+@@ -3928,6 +3963,23 @@ static nserror html_filter_soft_rect(const struct html_filter_level *lv,
+ 	rctx.plot = lv->real;
+ 	html_filter_depth--;
+ 
++	/* the rectangle blurred as a Gaussian of the blur's standard
++	 * deviation, as the shadow of a box is drawn, where the rings
++	 * below stepped (VitaSurf); a very large one keeps the rings */
++	{
++		struct html_corner_radii none = { 0, 0, 0, 0, 0, 0, 0, 0 };
++		css_color full = ((css_color) (0xff - (fill >> 24)) << 24) |
++				((fill & 0xff) << 16) | (fill & 0xff00) |
++				((fill >> 16) & 0xff);
++
++		if (html_redraw_rounded_shadow(r->x0, r->y0, r->x1, r->y1,
++				&none, 0, 0, 2 * blur, 0, full, false,
++				&rctx)) {
++			html_filter_depth++;
++			return NSERROR_OK;
++		}
++	}
++
+ 	in.x0 = r->x0 + blur;
+ 	in.y0 = r->y0 + blur;
+ 	in.x1 = r->x1 - blur;
+@@ -4432,12 +4484,17 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 	if (lv->blur > 0 && width > 0 && height > 0) {
+ 		int bw = guit->bitmap->get_width(bitmap);
+ 
++		/* blur() is a standard deviation; three box passes of
++		 * that radius make a Gaussian of it, and its tail reaches
++		 * three of them past the picture, which fades into what
++		 * is around it there (VitaSurf): two passes and a margin
++		 * of one had given two thirds of the blur, its edge cut */
+ 		radius = lv->blur * bw / width;
+ 		if (radius < 1)
+ 			radius = 1;
+-		if (radius > 64)
+-			radius = 64;
+-		margin = radius;
++		if (radius > 128)
++			radius = 128;
++		margin = 3 * radius;
+ 		/* a tiled picture cannot be blurred tile by tile; the
+ 		 * first tile is drawn */
+ 		flags &= ~(BITMAPF_REPEAT_X | BITMAPF_REPEAT_Y);
+@@ -4454,6 +4511,73 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 		int px, py, i;
+ 		bool opaque = guit->bitmap->get_opaque(bitmap);
+ 		uint32_t hash[2] = { 0, 0 };
++		uint8_t *small = NULL;
++
++		src = guit->bitmap->get_buffer(bitmap);
++		ss = guit->bitmap->get_rowstride(bitmap);
++		if (src != NULL)
++			html_filter_hash(src, bw, bh, ss, hash);
++
++		/* a picture blurred needs no more detail than it is drawn
++		 * with: one larger is averaged down to its drawn size first,
++		 * so its copy, its margin and its blur are in the pixels it
++		 * is shown in (VitaSurf); the margin a blur's tail needs had
++		 * put a 400 pixel cover past what may be blurred at all */
++		if (src != NULL && margin > 0 && width > 0 && height > 0 &&
++				(bw > width + 1 || bh > height + 1) &&
++				(long long) width * height <=
++					HTML_FILTER_BITMAP_MAX) {
++			int dw = width < bw ? width : bw;
++			int dh = height < bh ? height : bh;
++
++			small = malloc((size_t) dw * dh * 4);
++			if (small != NULL) {
++				for (py = 0; py < dh; py++) {
++					int sy0 = py * bh / dh;
++					int sy1 = (py + 1) * bh / dh;
++
++					if (sy1 <= sy0)
++						sy1 = sy0 + 1;
++					for (px = 0; px < dw; px++) {
++						int sx0 = px * bw / dw;
++						int sx1 = (px + 1) * bw / dw;
++						uint32_t acc[4] = { 0, 0, 0, 0 };
++						int n = 0, sx, sy, k;
++						uint8_t *o = small +
++							((size_t) py * dw + px) * 4;
++
++						if (sx1 <= sx0)
++							sx1 = sx0 + 1;
++						for (sy = sy0; sy < sy1; sy++) {
++							const uint8_t *q = src +
++								sy * ss + sx0 * 4;
++
++							for (sx = sx0; sx < sx1;
++									sx++, q += 4) {
++								for (k = 0; k < 4; k++)
++									acc[k] += q[k];
++								n++;
++							}
++						}
++						for (k = 0; k < 4; k++)
++							o[k] = (uint8_t)
++								(acc[k] / n);
++					}
++				}
++				src = small;
++				ss = (size_t) dw * 4;
++				bw = dw;
++				bh = dh;
++				radius = lv->blur;
++				if (radius < 1)
++					radius = 1;
++				if (radius > 128)
++					radius = 128;
++				margin = 3 * radius;
++				cw = bw + 2 * margin;
++				ch = bh + 2 * margin;
++			}
++		}
+ 
+ 		if (margin > 0 && cw * ch > HTML_FILTER_BITMAP_MAX) {
+ 			/* too big to blur: the colour part still applies */
+@@ -4463,10 +4587,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 			ch = bh;
+ 		}
+ 
+-		src = guit->bitmap->get_buffer(bitmap);
+-		ss = guit->bitmap->get_rowstride(bitmap);
+ 		if (src != NULL) {
+-			html_filter_hash(src, bw, bh, ss, hash);
+ 			for (i = 0; i < HTML_FILTER_CACHE; i++) {
+ 				struct html_filter_cached *e =
+ 						&html_filter_cache[i];
+@@ -4506,8 +4627,14 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 					colour t;
+ 					int a;
+ 
++					/* an opaque picture's pixels are
++					 * wholly there, whatever the byte
++					 * holds; the alpha is straight here,
++					 * so that is 255, where it had been
++					 * made 0 and every JPEG drawn through
++					 * a filter vanished (VitaSurf) */
+ 					if (opaque)
+-						c &= 0x00ffffff;
++						c |= 0xff000000;
+ 					/* pixel alpha is stored straight,
+ 					 * not inverted as in a colour */
+ 					c ^= 0xff000000;
+@@ -4544,12 +4671,14 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 				uint8_t *tmp = malloc((size_t) span * 4);
+ 
+ 				if (tmp != NULL) {
+-					/* two passes each way: a box blur
+-					 * twice over is close to a bell */
++					/* three passes each way: a box blur
++					 * three times over is close to a bell */
+ 					html_filter_blur_pass(dst, cw, ch, ds,
+ 							radius, tmp);
+ 					html_filter_blur_pass(dst, cw, ch, ds,
+-							(radius + 1) / 2, tmp);
++							radius, tmp);
++					html_filter_blur_pass(dst, cw, ch, ds,
++							radius, tmp);
+ 					free(tmp);
+ 				}
+ 
+@@ -4599,6 +4728,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 				height += 2 * my;
+ 			}
+ 		}
++		free(small);
+ 		vitasurf_redraw_copies++;
+ 		vitasurf_us_redraw_copies += vitasurf_clock_us() - copy_t0;
+ 	}

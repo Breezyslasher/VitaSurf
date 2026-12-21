@@ -1,0 +1,67 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 7f62987..8d6aeea 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6179,6 +6179,12 @@ static void settle_keys_drop(void)
+  * natively */
+ static bool keyed_keep_data;
+ 
++/* exported interface documented in html/box_construct.h */
++void box_restyle_keep_data(bool keep)
++{
++	keyed_keep_data = keep;
++}
++
+ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 		unsigned *budget)
+ {
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index 9e67a0c..679e195 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -314,6 +314,17 @@ enum box_restyle box_restyle_keyed(struct html_content *c,
+ 		unsigned max, unsigned *budget, unsigned *n_matched,
+ 		unsigned *n_visited);
+ 
++/**
++ * Have box_restyle_keyed_under() keep the selection data libcss holds for
++ * the elements under the element it is given (VitaSurf), where nothing
++ * the restyle answers for changed a name in the filter of ancestor names
++ * that data holds: a sibling's place, or what a :has() left of a
++ * combinator finds. It lets that data go by default, for a class, id or
++ * attribute of the element itself, and the walk to do so had been 42% of
++ * cnn.com's batches natively.
++ */
++void box_restyle_keep_data(bool keep);
++
+ /**
+  * Select again, in place, the elements under from that have one of keys
+  * (VitaSurf), each with what inherits a change from it, in document
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 8354b0d..7802ca9 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6686,6 +6686,8 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 	if (!keyed && box_for_node(top) == c->layout) {
+ 		box_restyle_set_why("a rule a :has() on the root reaches "
+ 				"styles elements no key of its finds");
++		/* the keys gathered before one without any gave up */
++		free(keys);
+ 		dom_node_unref(top);
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+@@ -6728,8 +6730,14 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 				result = r;
+ 			if (keyed && result != BOX_RESTYLE_LAYOUT &&
+ 					n_keys > 0) {
++				/* what a :has() finds is no name in the
++				   filters the data under it holds; a name
++				   the batch changed has its own restyle
++				   letting them go (VitaSurf) */
++				box_restyle_keep_data(true);
+ 				r = box_restyle_keyed_under(c, at, keys,
+ 						n_keys, false, budget);
++				box_restyle_keep_data(false);
+ 				if (r > result)
+ 					result = r;
+ 			}

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Split on a regular expression</title></head>
+<body>
+<!-- each answer is the one Node v22.23.5 gives: QuickJS splits on a RegExp as
+     made in C, searching forward (js_regexp_split_fast), and the specification's way
+     for one whose species, exec, flags or Symbol.match was replaced, a y, u or v flag,
+     or a limit that is an object -->
+<script>
+var CASES = [
+  ['a, b,c ,  d', /\s*,\s*/], ['a1b22c333', /\d+/], ['abc', /(?:)/], ['', /x/], ['', /(?:)/],
+  ['a-b_c', /(-)|(_)/], ['aXbxc', /x/i], ['one\ntwo\r\nthree', /\r?\n/], ['  lead and trail  ', /\s+/],
+  ['abcabc', /(b)(c)?/], ['aaa', /a*/], ['aaa', /a*?/], ['x', /x/], ['xx', /x/], ['a,b,c,d', /,/, 2],
+  ['a,b,c,d', /,/, 0], ['caf\u00e9 cr\u00e8me', /\s/], ['\u4e00,\u4e01', /,/], ['a.b', /./], ['abc', /$/m],
+  ['a\nb', /^/m], ['ab', /(?=b)/], ['test', /(?<=t)/], ['a1b2', /(?<n>\d)/], ['aBc', /b/gi],
+  ['a,b,c', /,/, -1], ['a,b,c', /,/, 4294967297], ['a,b,c', /,/, 1.9]
+];
+function results() {
+  var out = [], i, c;
+  for (i = 0; i < CASES.length; i++) { c = CASES[i]; out.push(JSON.stringify(c[0].split(c[1], c[2]))); }
+  var r = /,/; r.constructor = function () {}; r.constructor[Symbol.species] = function (re, f) { return new RegExp(';', f); };
+  out.push(JSON.stringify('a,b;c'.split(r)));
+  out.push(JSON.stringify('abcb'.split(/b/y)));
+  out.push(JSON.stringify('a\u{1F600}b'.split(/(?:)/u)));
+  var re = /a/, lim = { valueOf: function () { re.compile('b'); return -1; } };
+  out.push(JSON.stringify(re[Symbol.split]('abba', lim)));
+  var r2 = /x/; r2.lastIndex = 3; 'axbxc'.split(r2); out.push('lastIndex ' + r2.lastIndex);
+  var seen = []; var r3 = /,/; Object.defineProperty(r3, 'flags', { get: function () { seen.push('flags'); return ''; } });
+  out.push(JSON.stringify('a,b'.split(r3)) + ' ' + seen.join());
+  var big = ''; for (var k = 0; k < 2000; k++) big += 'w' + k + (k % 3 ? ' ' : '  \t');
+  out.push(big.split(/\s+/).length + ' ' + big.split(/(\s)/).length);
+  return out;
+}
+var WANT = ["[\"a\",\"b\",\"c\",\"d\"]","[\"a\",\"b\",\"c\",\"\"]","[\"a\",\"b\",\"c\"]","[\"\"]","[]","[\"a\",\"-\",null,\"b\",null,\"_\",\"c\"]","[\"a\",\"b\",\"c\"]","[\"one\",\"two\",\"three\"]","[\"\",\"lead\",\"and\",\"trail\",\"\"]","[\"a\",\"b\",\"c\",\"a\",\"b\",\"c\",\"\"]","[\"\",\"\"]","[\"a\",\"a\",\"a\"]","[\"\",\"\"]","[\"\",\"\",\"\"]","[\"a\",\"b\"]","[]","[\"caf\u00e9\",\"cr\u00e8me\"]","[\"\u4e00\",\"\u4e01\"]","[\"\",\"\",\"\",\"\"]","[\"abc\"]","[\"a\\n\",\"b\"]","[\"a\",\"b\"]","[\"t\",\"est\"]","[\"a\",\"1\",\"b\",\"2\",\"\"]","[\"a\",\"c\"]","[\"a\",\"b\",\"c\"]","[\"a\"]","[\"a\"]","[\"a,b\",\"c\"]","[\"a\",\"c\",\"\"]","[\"a\",\"\ud83d\ude00\",\"b\"]","[\"\",\"bb\",\"\"]","lastIndex 3","[\"a\",\"b\"] flags","2001 6669"];
+var got = results(), bad = 0;
+for (var i = 0; i < WANT.length; i++) {
+  if (got[i] === WANT[i]) console.log('regexp-split-native: PASS ' + i);
+  else { bad++; console.log('regexp-split-native: FAIL ' + i + ': ' + got[i] + ', want ' + WANT[i]); }
+}
+console.log('regexp-split-native: ' + WANT.length + ' cases, ' + bad + ' failed ' + (bad ? 'FAIL' : 'PASS'));
+</script>
+</body></html>

@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<!-- The none keyword in a colour function's channels (VitaSurf): a
+     missing component, 0 when the colour is drawn, as CSS Color 4 has
+     it. Tailwind 4 writes every grey as oklch(14.5% 0 none), and each
+     declaration was dropped, the red before it kept. Expected: every
+     line PASS, in Chrome too. -->
+<html><head><meta charset="utf-8"><style>
+div { background-color: red; height: 4px; }
+#a { background-color: oklch(14.5% 0 none); }
+#b { --n: oklch(98.5% 0 none); background-color: var(--n); }
+#c { background-color: oklch(none 0.1 30); }
+#d { background-color: oklab(50% none none); }
+#e { background-color: lch(50% 0 none); }
+#f { background-color: lab(50% none 20); }
+#g { background-color: oklch(70% 0.15 30 / none); }
+</style></head><body>
+<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div>
+<script>
+function t(label, got, want) { console.log('colour-none-channels: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+window.addEventListener('load', function () {
+  ['a', 'b', 'c', 'd', 'e', 'f', 'g'].forEach(function (id) {
+    t(id + ' is not the red before it',
+      getComputedStyle(document.getElementById(id)).backgroundColor !== 'rgb(255, 0, 0)', true);
+  });
+});
+</script></body></html>

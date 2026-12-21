@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- 600 elements with style attributes of custom properties, as cnn.com
+     writes them, under a parent whose class changes 30 times: every
+     restyle in place selects them again, and each had its style attribute
+     parsed again though it had not changed (VitaSurf: inline_style_get in
+     box_construct.c keeps the parse by its text). Reads the time from the
+     log, and a size that must not change. -->
+<html><head><meta charset=utf-8><style>
+.on .c{padding:var(--pad)}
+.c{display:block;width:var(--w);height:2px;margin:var(--m)}
+</style></head><body><div id=box></div>
+<script>
+var h='';
+for(var i=0;i<600;i++)h+='<div class=c style="--w:'+(40+i%7)+'px;--m:1px 2px;--pad:'+(i%3)+'px;--accent:#123456;--radius:4px;--shadow:0 1px 2px rgba(0,0,0,.2);--font:16px/20px sans-serif;--gap:8px;--z:3;--border:1px solid #ccc"></div>';
+document.getElementById('box').innerHTML=h;
+var n=0,t0;
+function step(){
+ var b=document.getElementById('box');
+ b.className=n&1?'on':'';
+ var w=b.offsetHeight;
+ if(++n<30){setTimeout(step,0);return;}
+ console.log('inline-style-restyle: 30 restyles in '+Math.round(performance.now()-t0)+' ms, height '+w);}
+addEventListener('load',function(){setTimeout(function(){t0=performance.now();step();},50);});
+</script></body></html>

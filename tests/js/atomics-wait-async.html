@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<!-- Atomics.waitAsync (VitaSurf, quickjs.c and the page's poll in qjs.c):
+     a value that differs answers "not-equal" and a timeout of 0
+     "timed-out" at once; otherwise a promise that a notify settles with
+     "ok", in the waiters' order, or its timeout with "timed-out", the
+     browser running the runtime's jobs again while one waits. Also the
+     length an index is checked against being the one before its
+     valueOf ran. It needs a SharedArrayBuffer, which Chrome gives a
+     page only when it is cross-origin isolated. Each answer is
+     Chrome's; each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var WANT = [
+"not-equal: [false,\"not-equal\",[\"async\",\"value\"]]",
+"timeout 0: [false,\"timed-out\"]",
+"timeout negative: [false,\"timed-out\"]",
+"bigint not-equal: [false,\"not-equal\"]",
+"async: [true,true]",
+"not shared: TypeError",
+"wrong type: TypeError",
+"out of range: RangeError",
+"length: [4,\"waitAsync\"]",
+"index before length: \"RangeError\"",
+"notify two: 2",
+"timed: [\"timed-out\",true]",
+"notify the rest: 2",
+"order: [\"w1 ok\",\"w2 ok\",\"w3 ok\",\"w4 ok\"]"
+];
+var r = [];
+function done() {
+  r.forEach(function (l, i) {
+    if (WANT === null) { console.log('atomics-wait-async: GOT ' + JSON.stringify(l)); return; }
+    console.log('atomics-wait-async: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+  });
+  console.log('atomics-wait-async: done');
+}
+function t(name, f) {
+  var v;
+  try { v = JSON.stringify(f()); } catch (e) { v = e.name; }
+  r.push(name + ': ' + v);
+}
+if (typeof SharedArrayBuffer === 'undefined') {
+  /* VitaSurf isolates no page, so none has one */
+  console.log('atomics-wait-async: SKIP no SharedArrayBuffer: the page is not cross-origin isolated');
+  console.log('atomics-wait-async: done');
+  throw new Error('skipped');
+}
+var sab = new SharedArrayBuffer(16);
+var i32 = new Int32Array(sab);
+var b64 = new BigInt64Array(sab);
+
+t('not-equal', function () { var x = Atomics.waitAsync(i32, 0, 1); return [x.async, x.value, Object.keys(x)]; });
+t('timeout 0', function () { var x = Atomics.waitAsync(i32, 0, 0, 0); return [x.async, x.value]; });
+t('timeout negative', function () { var x = Atomics.waitAsync(i32, 0, 0, -5); return [x.async, x.value]; });
+t('bigint not-equal', function () { var x = Atomics.waitAsync(b64, 1, 1n); return [x.async, x.value]; });
+t('async', function () { var x = Atomics.waitAsync(i32, 2, 0, 10000); var ok = x.value instanceof Promise; Atomics.notify(i32, 2); return [x.async, ok]; });
+t('not shared', function () { return Atomics.waitAsync(new Int32Array(4), 0, 0); });
+t('wrong type', function () { return Atomics.waitAsync(new Uint32Array(sab), 0, 0); });
+t('out of range', function () { return Atomics.waitAsync(i32, 4, 0); });
+t('length', function () { return [Atomics.waitAsync.length, Atomics.waitAsync.name]; });
+t('index before length', function () {
+  var g = new SharedArrayBuffer(0, { maxByteLength: 8 });
+  var a = new Int32Array(g);
+  try { Atomics.waitAsync(a, { valueOf: function () { g.grow(8); return 0; } }, 0, 0); return 'no error'; } catch (e) { return e.name; }
+});
+
+var order = [];
+var w1 = Atomics.waitAsync(i32, 3, 0);
+var w2 = Atomics.waitAsync(i32, 3, 0);
+var w3 = Atomics.waitAsync(i32, 3, 0, 2000);
+var w4 = Atomics.waitAsync(i32, 3, 0);
+w1.value.then(function (v) { order.push('w1 ' + v); });
+w2.value.then(function (v) { order.push('w2 ' + v); });
+w3.value.then(function (v) { order.push('w3 ' + v); });
+w4.value.then(function (v) { order.push('w4 ' + v); });
+t('notify two', function () { return Atomics.notify(i32, 3, 2); });
+var t0 = performance.now();
+var timed = Atomics.waitAsync(i32, 1, 0, 30);
+timed.value.then(function (v) {
+  r.push('timed: ' + JSON.stringify([v, performance.now() - t0 >= 25]));
+  t('notify the rest', function () { return Atomics.notify(i32, 3); });
+  setTimeout(function () {
+    r.push('order: ' + JSON.stringify(order));
+    done();
+  }, 100);
+});
+</script></body></html>

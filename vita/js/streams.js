@@ -104,6 +104,7 @@ function ReadableStream(source, strategy){
   controllerError(c, e);
  }));
  void self;
+ NV.__vitaHideOwn(this);
 }
 
 ReadableStream.prototype = {
@@ -707,6 +708,7 @@ function WritableStream(sink, strategy){
   throw e;
  });
  ignore(this._startPromise);
+ NV.__vitaHideOwn(this);
 }
 WritableStream.prototype = {
  constructor: WritableStream,
@@ -1082,6 +1084,12 @@ W.CountQueuingStrategy = CountQueuingStrategy;
 W.ByteLengthQueuingStrategy = ByteLengthQueuingStrategy;
 W.TextDecoderStream = TextDecoderStream;
 W.TextEncoderStream = TextEncoderStream;
+/* their attributes are their interfaces', on the prototypes (VitaSurf) */
+NV.__vitaSlots(TransformStream, ['readable', 'writable'], null);
+NV.__vitaSlots(TextDecoderStream, ['encoding', 'fatal', 'ignoreBOM', 'readable', 'writable'], null);
+NV.__vitaSlots(TextEncoderStream, ['encoding', 'readable', 'writable'], null);
+NV.__vitaSlots(CountQueuingStrategy, ['highWaterMark'], null);
+NV.__vitaSlots(ByteLengthQueuingStrategy, ['highWaterMark'], null);
 
 /* what streams-use.js builds Blob.stream and response.body with, which
    a page that replaces the globals does not change */

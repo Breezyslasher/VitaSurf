@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<!--
+  A form control with no box given a name, hints or disabled (VitaSurf,
+  html_control_rename): it draws nothing, so nothing is built again, and
+  when it is shown its boxes are built with what it has then. Wikipedia's
+  search form names a field it has not shown, and the page was built
+  again for it. The log must not say "need the layout rebuilt", and
+  each line must say PASS, as the selectors and layout give.
+-->
+<html><head><meta charset="utf-8"><title>Hidden control attributes</title>
+<style>
+body { margin: 0; }
+input { box-sizing: border-box; width: 40px; height: 20px; border: 0; padding: 0; margin: 0; }
+input[name=q] { width: 60px; }
+input:disabled { height: 12px; }
+.hide { display: none; }
+</style></head>
+<body>
+<form><input id="f" class="hide"><select id="s" class="hide"><option>a</option></select></form>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('hidden-control-attrs: ' + l); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    $('f').name = 'q';
+    $('f').placeholder = 'Search';
+    $('f').autocomplete = 'off';
+    $('f').disabled = true;
+    $('s').name = 'kind';
+    setTimeout(function () {
+      ok('still not shown', $('f').offsetWidth, 0);
+      $('f').className = '';
+      setTimeout(function () {
+        ok('shown with its name', $('f').offsetWidth, 60);
+        ok('and disabled', $('f').offsetHeight, 12);
+        ok('the name in the DOM', $('f').name, 'q');
+        ok('the select\'s', $('s').name, 'kind');
+        $('out').textContent = out.join('\n');
+        console.log('hidden-control-attrs: done');
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script>
+</body></html>

@@ -846,13 +846,22 @@ IDBDatabase.prototype.deleteObjectStore = function(name){
 
 /* ---- the factory ---- */
 
+/* an Event of its own interface, as WebIDL has it; the database's own,
+   called without new, are trusted (VitaSurf) */
 function IDBVersionChangeEvent(type, init){
- init = init || {};
- var e = mkEvent(type);
- e.oldVersion = init.oldVersion || 0;
- e.newVersion = init.newVersion === undefined ? null : init.newVersion;
- return e;
+ var ours = !new.target, e;
+ init = init === undefined || init === null ? {} : init;
+ e = Reflect.construct(W.Event, [type, init], IDBVersionChangeEvent);
+ e.oldVersion = Number(init.oldVersion) || 0;
+ e.newVersion = init.newVersion === undefined || init.newVersion === null ?
+   null : Number(init.newVersion);
+ e.dataLoss = 'none';
+ e.dataLossMessage = '';
+ return ours ? uaEvent(e) : e;
 }
+IDBVersionChangeEvent.prototype = Object.create(W.Event.prototype);
+Object.defineProperty(IDBVersionChangeEvent.prototype, 'constructor',
+ { value: IDBVersionChangeEvent, writable: true, configurable: true });
 
 function IDBFactory(){}
 IDBFactory.prototype = {
@@ -969,11 +978,22 @@ IDBFactory.prototype = {
  * would show, they make the shape match without changing any answer.
  */
 (function(){
+ /* each attribute an accessor on the prototype over the instance's own
+    hidden value, as WebIDL puts them, so an instance's own keys are
+    Chrome's: none (VitaSurf) */
  function shape(Ctor, props){
   Object.keys(props).forEach(function(k){
-   if (!(k in Ctor.prototype)) Ctor.prototype[k] = props[k];
+   if (k in Ctor.prototype) return;
+   var sym = Symbol(k), d = props[k];
+   Object.defineProperty(Ctor.prototype, k, { configurable: true, enumerable: true,
+    get: function(){ return sym in this ? this[sym] : d; },
+    set: function(v){ this[sym] = v; } });
   });
  }
+ NV.__vitaSlots(Target, null, ['_l']);
+ NV.__vitaSlots(IDBKeyRange, ['lower', 'upper', 'lowerOpen', 'upperOpen'], null);
+ NV.__vitaSlots(IDBVersionChangeEvent, ['oldVersion', 'newVersion', 'dataLoss',
+                                        'dataLossMessage'], null);
  shape(IDBDatabase, { name: '', version: 0, objectStoreNames: stringList([]),
                       onabort: null, onclose: null, onerror: null,
                       onversionchange: null });

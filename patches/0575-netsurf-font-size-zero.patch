@@ -1,0 +1,131 @@
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index 07b7562..cfd0c85 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -153,8 +153,11 @@ void font_plot_style_from_css(
+ 				      unit_len_ctx, length, unit),
+ 				      INTTOFIX(PLOT_STYLE_SCALE)));
+ 
+-	/* Clamp font size to configured minimum */
+-	if (fstyle->size < (nsoption_int(font_min_size) * PLOT_STYLE_SCALE) / 10)
++	/* Clamp font size to configured minimum; a font size of 0, which
++	 * hides text, stays 0, as Blink keeps it outside its minimum, and
++	 * the font code measures and draws nothing for it (VitaSurf) */
++	if (fstyle->size != 0 && fstyle->size <
++			(nsoption_int(font_min_size) * PLOT_STYLE_SCALE) / 10)
+ 		fstyle->size = (nsoption_int(font_min_size) * PLOT_STYLE_SCALE) / 10;
+ 
+ 	fstyle->weight = plot_font_weight(css_computed_font_weight(css));
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index db9563c..15462c6 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -1794,6 +1794,11 @@ fb_font_width(const plot_font_style_t *fstyle,
+ 
+         unsigned int vs_us0 = fb_now_us();
+ 
++        /* a font size of 0 sets nothing (VitaSurf) */
++        if (fstyle->size <= 0) {
++                *width = 0;
++                return NSERROR_OK;
++        }
+         fb_fill_scalar(fstyle, &srec);
+         fb_face = (fb_faceid_t *)srec.face_id;
+         slot = fb_adv_slot(&srec);
+@@ -1850,6 +1855,11 @@ fb_font_position(const plot_font_style_t *fstyle,
+ 
+         unsigned int vs_us0 = fb_now_us();
+ 
++        if (fstyle->size <= 0) {
++                *char_offset = 0;
++                *actual_x = 0;
++                return NSERROR_OK;
++        }
+         fb_fill_scalar(fstyle, &srec);
+         fb_face = (fb_faceid_t *)srec.face_id;
+         slot = fb_adv_slot(&srec);
+@@ -1945,6 +1955,11 @@ fb_font_split(const plot_font_style_t *fstyle,
+ 
+         unsigned int vs_us0 = fb_now_us();
+ 
++        if (fstyle->size <= 0) {
++                *char_offset = length;
++                *actual_x = 0;
++                return NSERROR_OK;
++        }
+         fb_fill_scalar(fstyle, &srec);
+         fb_face = (fb_faceid_t *)srec.face_id;
+         slot = fb_adv_slot(&srec);
+diff --git a/frontends/framebuffer/font_internal.c b/frontends/framebuffer/font_internal.c
+index 4d28c61..bc28dc0 100644
+--- a/frontends/framebuffer/font_internal.c
++++ b/frontends/framebuffer/font_internal.c
+@@ -214,6 +214,9 @@ fb_get_font_size(const plot_font_style_t *fstyle)
+ 	int size = fstyle->size * 10 /
+ 			(((nsoption_int(font_min_size) * 3 +
+ 			   nsoption_int(font_size)) / 4) * PLOT_STYLE_SCALE);
++	/* a font size of 0 sets nothing (VitaSurf) */
++	if (fstyle->size <= 0)
++		return 0;
+ 	if (size > 2)
+ 		size = 2;
+ 	else if (size <= 0)
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index d03ed01..9d5f7bf 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -1348,7 +1348,8 @@ framebuffer_plot_text(const struct redraw_context *ctx,
+ 	 * had been opaque (VitaSurf) */
+ 	unsigned int alpha = 255 - ((fstyle->foreground >> 24) & 0xff);
+ 
+-	if (alpha == 0)
++	/* nor is text of font size 0 (VitaSurf) */
++	if (alpha == 0 || fstyle->size <= 0)
+ 		return NSERROR_OK;
+ 
+ 	while (nxtchr < length) {
+@@ -1434,8 +1435,9 @@ framebuffer_plot_text(const struct redraw_context *ctx,
+     int w = FB_FONT_WIDTH * size;
+     int h = FB_FONT_HEIGHT * size;
+ 
+-    /* transparent text is not drawn (VitaSurf) */
+-    if (((fstyle->foreground >> 24) & 0xff) == 0xff)
++    /* transparent text is not drawn, nor text of font size 0
++     * (VitaSurf) */
++    if (((fstyle->foreground >> 24) & 0xff) == 0xff || fstyle->size <= 0)
+ 	return NSERROR_OK;
+ 
+     y -= ((h * 3) / 4);
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index e57f377..8be51f1 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -55,6 +55,12 @@ static nserror nsfont_position_in_string(const plot_font_style_t *fstyle,
+ 					 const char *string, size_t length,
+ 					 int x, size_t *char_offset, int *actual_x)
+ {
++	/* a font size under one pixel sets nothing (VitaSurf) */
++	if (fstyle->size / PLOT_STYLE_SCALE <= 0) {
++		*char_offset = 0;
++		*actual_x = 0;
++		return NSERROR_OK;
++	}
+ 	*char_offset = x / (fstyle->size / PLOT_STYLE_SCALE);
+ 	if (*char_offset > length)
+ 		*char_offset = length;
+@@ -90,7 +96,14 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ 			    const char *string, size_t length,
+ 			    int x, size_t *char_offset, int *actual_x)
+ {
+-	int c_off = *char_offset = x / (fstyle->size / PLOT_STYLE_SCALE);
++	int c_off;
++
++	if (fstyle->size / PLOT_STYLE_SCALE <= 0) {
++		*char_offset = length;
++		*actual_x = 0;
++		return NSERROR_OK;
++	}
++	c_off = *char_offset = x / (fstyle->size / PLOT_STYLE_SCALE);
+ 	if (*char_offset > length) {
+ 		*char_offset = length;
+ 	} else {

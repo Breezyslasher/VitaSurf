@@ -172,6 +172,8 @@ NV.__vitaIntlTags = function (W, N, C, X) {
 	 * languages asked about only (VitaSurf): splitting and sorting
 	 * every alias in the table was 2% of a Home Assistant load's
 	 * script time, for the two or three languages a page uses. */
+	var BY_LANG = null;
+
 	function rulesFor(lang) {
 		var l, k, kl, p, r, list, out;
 
@@ -179,7 +181,20 @@ NV.__vitaIntlTags = function (W, N, C, X) {
 			return RULES[lang];
 		out = RULES[lang] = [];
 		l = data('aliases').l;
-		for (k in l) {
+		/* the table's keys by their language, read once (VitaSurf):
+		 * each language had walked and lowercased every key, and a
+		 * page listing languages asks about hundreds */
+		if (!BY_LANG) {
+			BY_LANG = Object.create(null);
+			for (k in l) {
+				kl = k.toLowerCase();
+				p = kl.split('-', 1)[0];
+				(BY_LANG[p] || (BY_LANG[p] = [])).push(k);
+			}
+		}
+		for (var ki = 0, keys = BY_LANG[lang.split('-', 1)[0]] || [];
+		     ki < keys.length; ki++) {
+			k = keys[ki];
 			kl = k.toLowerCase();
 			if (kl !== lang && kl.lastIndexOf(lang + '-', 0) !== 0)
 				continue;

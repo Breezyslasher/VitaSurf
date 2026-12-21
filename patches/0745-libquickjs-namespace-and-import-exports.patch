@@ -1,0 +1,73 @@
+diff --git a/quickjs.c b/quickjs.c
+index bc231fe..b5e43d6 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -33744,6 +33744,36 @@ typedef enum JSResolveResultEnum {
+     JS_RESOLVE_RES_AMBIGUOUS,
+ } JSResolveResultEnum;
+ 
++/* the module whose namespace a resolved export is (export * as ns
++   from, or an import * as ns exported), or NULL: ECMA-262 resolves it
++   to that module's namespace, so two such are the same binding where
++   their modules are (VitaSurf) */
++/* the import a local export exports, if its variable is an imported
++   binding (import { x } from ...; export { x }), or NULL (VitaSurf) */
++static JSImportEntry *js_export_of_import(JSModuleDef *m, JSExportEntry *me)
++{
++    int i;
++    if (me->export_type != JS_EXPORT_TYPE_LOCAL)
++        return NULL;
++    for(i = 0; i < m->import_entries_count; i++) {
++        if (m->import_entries[i].var_idx == me->u.local.var_idx)
++            return &m->import_entries[i];
++    }
++    return NULL;
++}
++
++static JSModuleDef *js_resolved_namespace(JSModuleDef *m, JSExportEntry *me)
++{
++    JSImportEntry *ie;
++    if (me->export_type != JS_EXPORT_TYPE_LOCAL &&
++        me->local_name == JS_ATOM__star_)
++        return m->req_module_entries[me->u.req_module_idx].module;
++    ie = js_export_of_import(m, me);
++    if (ie && ie->import_name == JS_ATOM__star_)
++        return m->req_module_entries[ie->req_module_idx].module;
++    return NULL;
++}
++
+ static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
+                                               JSModuleDef **pmodule,
+                                               JSExportEntry **pme,
+@@ -33762,6 +33792,17 @@ static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
+     me = find_export_entry(ctx, m, export_name);
+     if (me) {
+         if (me->export_type == JS_EXPORT_TYPE_LOCAL) {
++            /* an imported binding exported is the binding it imports,
++               as ECMA-262 makes it an indirect export (VitaSurf); an
++               imported namespace stays this module's, compared by its
++               module (js_resolved_namespace) */
++            JSImportEntry *ie = js_export_of_import(m, me);
++            if (ie && ie->import_name != JS_ATOM__star_) {
++                JSModuleDef *m1 = m->req_module_entries[ie->req_module_idx].module;
++                if (m1)
++                    return js_resolve_export1(ctx, pmodule, pme, m1,
++                                              ie->import_name, s);
++            }
+             /* local export */
+             *pmodule = m;
+             *pme = me;
+@@ -33799,8 +33840,11 @@ static JSResolveResultEnum js_resolve_export1(JSContext *ctx,
+                     return ret;
+                 } else if (ret == JS_RESOLVE_RES_FOUND) {
+                     if (*pme != NULL) {
+-                        if (*pmodule != res_m ||
+-                            res_me->local_name != (*pme)->local_name) {
++                        JSModuleDef *ns1 = js_resolved_namespace(*pmodule, *pme);
++                        JSModuleDef *ns2 = js_resolved_namespace(res_m, res_me);
++                        if ((ns1 || ns2) ? ns1 != ns2 :
++                            (*pmodule != res_m ||
++                             res_me->local_name != (*pme)->local_name)) {
+                             *pmodule = NULL;
+                             *pme = NULL;
+                             return JS_RESOLVE_RES_AMBIGUOUS;

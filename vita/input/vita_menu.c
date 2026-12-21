@@ -43,6 +43,7 @@
 #include "vita_input.h"
 #include "vita_menu.h"
 #include "vita_sitetest.h"
+#include "vita_settings.h"
 
 extern fbtk_widget_t *fbtk;
 
@@ -78,10 +79,7 @@ enum item {
 	ITEM_ZOOM_IN,
 	ITEM_ZOOM_OUT,
 	ITEM_ZOOM_RESET,
-	ITEM_JAVASCRIPT,
-	ITEM_IMAGES,
-	ITEM_DARK_MODE,
-	ITEM_CACHE,
+	ITEM_SETTINGS,
 	ITEM_CLEAR_COOKIES,
 	ITEM_SITE_TEST,
 	ITEM_LOG,
@@ -708,7 +706,8 @@ static int zoom_percent(void)
 	if (gw == NULL) {
 		return nsoption_int(scale);
 	}
-	return (int)(browser_window_get_scale(gw->bw) * 100.0f + 0.5f);
+	/* the user's zoom, not the page's own scale (VitaSurf) */
+	return (int)(browser_window_get_zoom(gw->bw) * 100.0f + 0.5f);
 }
 
 /** Change the page scale by delta percent (0 resets to 100). */
@@ -721,12 +720,12 @@ static void zoom(int delta)
 		return;
 	}
 	if (delta == 0) {
-		browser_window_set_scale(gw->bw, 1.0f, true);
+		browser_window_set_zoom(gw->bw, 1.0f);
 	} else {
 		pct = zoom_percent() + delta;
 		if (pct < 50) pct = 50;
 		if (pct > 300) pct = 300;
-		browser_window_set_scale(gw->bw, (float)pct / 100.0f, true);
+		browser_window_set_zoom(gw->bw, (float)pct / 100.0f);
 	}
 	/* new windows and the next start use the same scale */
 	nsoption_set_int(scale, zoom_percent());
@@ -771,6 +770,11 @@ static char *current_url(void)
 	}
 	nsurl_unref(url);
 	return out;
+}
+
+void vita_menu_save_choices(void)
+{
+	save_choices();
 }
 
 static void save_choices(void)
@@ -983,48 +987,12 @@ static void activate(enum item item)
 	case ITEM_ZOOM_RESET:
 		zoom(0);
 		break;
-	case ITEM_JAVASCRIPT:
-		nsoption_set_bool(enable_javascript,
-				  !nsoption_bool(enable_javascript));
-		save_choices();
-		update_labels();
-		break;
-	case ITEM_IMAGES:
-		nsoption_set_bool(foreground_images,
-				  !nsoption_bool(foreground_images));
-		nsoption_set_bool(background_images,
-				  nsoption_bool(foreground_images));
-		save_choices();
-		update_labels();
-		break;
-	case ITEM_DARK_MODE:
-		/*
-		 * What prefers-color-scheme answers, to the stylesheets
-		 * and to matchMedia alike. Both read it when a page is
-		 * created, so it takes effect on the next page rather
-		 * than on this one.
-		 */
-		nsoption_set_bool(prefer_dark_mode,
-				  !nsoption_bool(prefer_dark_mode));
-		save_choices();
-		/* the menu itself follows the option: rebuilt in the new
-		 * colours, and shown again where it was */
-		fbtk_destroy_widget(menu);
-		menu = NULL;
-		if (build()) {
-			fbtk_set_mapping(menu, true);
-			fbtk_request_redraw(fbtk);
-		}
-		update_labels();
-		break;
-	case ITEM_CACHE:
-		/*
-		 * Off means every fetch goes to the network, so a page
-		 * load can be timed without anything on disk helping it.
-		 * The choice is a flag file, so it survives a restart.
-		 */
-		vitasurf_set_cache_disabled(!vitasurf_cache_disabled());
-		update_labels();
+	case ITEM_SETTINGS:
+		/* the switches, by category (vita_settings.c): JavaScript,
+		 * images, dark mode, phone layouts, mobile sites, the cache
+		 * and what had been flag files */
+		vita_menu_close();
+		vita_settings_open();
 		break;
 	case ITEM_CLEAR_COOKIES:
 		clear_site_cookies();
@@ -1127,22 +1095,8 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_ZOOM_RESET:
 		snprintf(buf, len, "Reset zoom to 100%%");
 		break;
-	case ITEM_JAVASCRIPT:
-		snprintf(buf, len, "JavaScript: %s (new pages)",
-			 nsoption_bool(enable_javascript) ? "on" : "off");
-		break;
-	case ITEM_IMAGES:
-		snprintf(buf, len, "Images: %s (new pages)",
-			 nsoption_bool(foreground_images) ? "on" : "off");
-		break;
-	case ITEM_DARK_MODE:
-		snprintf(buf, len, "Dark mode: %s (new pages)",
-			 nsoption_bool(prefer_dark_mode) ? "on" : "off");
-		break;
-	case ITEM_CACHE:
-		snprintf(buf, len, "Cache: %s",
-			 vitasurf_cache_disabled() ?
-			 "off, every fetch goes to the network" : "on");
+	case ITEM_SETTINGS:
+		snprintf(buf, len, "Settings");
 		break;
 	case ITEM_CLEAR_COOKIES:
 		snprintf(buf, len, "Clear this site's cookies");
@@ -1250,7 +1204,9 @@ static bool menu_open;
 
 bool vita_menu_is_open(void)
 {
-	return menu_open;
+	/* the settings screen is the menu's too: it takes the buttons
+	 * and holds the page still while it is up */
+	return menu_open || vita_settings_is_open();
 }
 
 void vita_menu_refresh(void)
@@ -1258,10 +1214,29 @@ void vita_menu_refresh(void)
 	if (menu_open && menu != NULL) {
 		fbtk_request_redraw(menu);
 	}
+	vita_settings_refresh();
+}
+
+void vita_menu_restyle(void)
+{
+	if (menu != NULL && !menu_open) {
+		fbtk_destroy_widget(menu);
+		menu = NULL;
+	}
+}
+
+void vita_menu_open_at_settings(void)
+{
+	vita_menu_toggle();
+	if (menu_open) {
+		selected = ITEM_SETTINGS;
+		update_labels();
+	}
 }
 
 void vita_menu_close(void)
 {
+	vita_settings_close();
 	if (menu_open) {
 		menu_open = false;
 		vita_surface_hold_progress(false);
@@ -1272,6 +1247,10 @@ void vita_menu_close(void)
 
 void vita_menu_toggle(void)
 {
+	if (vita_settings_is_open()) {
+		vita_settings_close();
+		return;
+	}
 	if (menu_open) {
 		vita_menu_close();
 		return;
@@ -1289,6 +1268,9 @@ void vita_menu_toggle(void)
 
 bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 {
+	if (vita_settings_is_open()) {
+		return vita_settings_key(key, down);
+	}
 	if (!menu_open) {
 		return false;
 	}

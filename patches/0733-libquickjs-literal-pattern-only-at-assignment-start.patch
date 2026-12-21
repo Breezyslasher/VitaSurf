@@ -1,0 +1,50 @@
+diff --git a/quickjs.c b/quickjs.c
+index 64bebf2..b5dabe7 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -24141,6 +24141,10 @@ typedef struct JSParseState {
+        pattern may hold (VitaSurf): see JSLiteralMark */
+     int literal_depth;
+     bool literal_cover;
++    /* the first token of the assignment expression being parsed: only
++       a literal there may be a pattern, the whole of its left side
++       (VitaSurf) */
++    const uint8_t *assign_start;
+ } JSParseState;
+ 
+ typedef struct JSSkipMemo {
+@@ -30252,6 +30256,9 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             int skip_bits;
+             JSLiteralMark mark;
+             int r;
++            /* a pattern only as the whole left side of an assignment,
++               never an operand: x + {} = 0 is an early error (VitaSurf) */
++            bool at_lhs = s->token.ptr == s->assign_start;
+ 
+             /* a literal, unless '=' follows (VitaSurf): see
+                JSLiteralMark */
+@@ -30263,13 +30270,14 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+             else
+                 r = js_parse_array_literal(s);
+             s->literal_depth--;
+-            if (r == 0 && s->token.val != '=')
++            if (r == 0 && (s->token.val != '=' || !at_lhs))
+                 break;
+             /* an error is the literal's, unless it is one only a pattern
+                may hold; inside another literal being tried, that one
+                tries again, so nothing is parsed more than twice at a
+                level */
+-            if (r != 0 && (!s->literal_cover || s->literal_depth > 0))
++            if (r != 0 && (!s->literal_cover || s->literal_depth > 0 ||
++                           !at_lhs))
+                 return -1;
+             if (!js_literal_undo(s, &mark, r != 0)) {
+                 if (r == 0)
+@@ -31341,6 +31349,7 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
+     JSAtom name0 = JS_ATOM_NULL;
+     JSAtom name;
+ 
++    s->assign_start = s->token.ptr;
+     if (s->token.val == TOK_YIELD) {
+         bool is_star = false, is_async;
+ 

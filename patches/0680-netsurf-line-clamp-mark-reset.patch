@@ -1,0 +1,18 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 8f9accb..1cd4e4a 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -4479,6 +4479,13 @@ static bool layout_inline_container(struct box *inline_container, int width,
+ 			clamp = FIXTOINT(clamp);
+ 	}
+ 
++	/* the mark an earlier layout left goes: laid out narrower, the
++	 * run that ended its last line shown kept it once the text fit,
++	 * and youtube.com's titles had an ellipsis in the middle of the
++	 * line, where a space was (VitaSurf) */
++	for (c = inline_container->children; c != NULL; c = c->next)
++		c->flags &= ~CLAMP_ELLIPSIS;
++
+ 	/* the block's ::first-line style, raw, if it has one (VitaSurf) */
+ 	{
+ 		struct box *owner = inline_container->parent;

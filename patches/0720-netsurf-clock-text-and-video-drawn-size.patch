@@ -1,0 +1,198 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index afaaf24..5ac6a23 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -4957,7 +4957,8 @@ static bool html_reflow_was_partial;
+  * 485 times in the native harness, each read laying out the whole page
+  * first, 60 to 95 ms each on the Vita in build 832's log.
+  */
+-static bool html_reflow_partial(html_content *c, struct box *box)
++static bool html_reflow_partial(html_content *c, struct box *box,
++		bool built_inside)
+ {
+ 	struct content *base = &c->base;
+ 	struct box *layout = c->layout;
+@@ -4977,7 +4978,8 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 		return false;
+ 	if (layout == NULL || c->reflowing || base->locked ||
+ 			c->box_conversion_context != NULL ||
+-			c->restyle_built || c->anchored_any ||
++			(c->restyle_built && !built_inside) ||
++			c->anchored_any ||
+ 			c->n_mc_pieces > 0 ||
+ 			(base->status != CONTENT_STATUS_READY &&
+ 			 base->status != CONTENT_STATUS_DONE))
+@@ -5024,6 +5026,9 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ 	nsu_getmonotonic_ms(&t1);
+ 	html_reflow_ms_last = (unsigned) (t1 - t0);
+ 	html_reflow_was_partial = true;
++	/* what was built is laid out now */
++	if (built_inside)
++		c->restyle_built = false;
+ 	data.background = false;
+ 	content_broadcast(base, CONTENT_MSG_REFORMAT, &data);
+ 	return true;
+@@ -7729,6 +7734,10 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 	 * page out again is inside, if there is one (VitaSurf) */
+ 	struct box *abs_root = NULL;
+ 	bool abs_only = true;
++	/* boxes built for new text, all inside abs_root, and none built
++	 * before the batch (VitaSurf) */
++	bool text_built = false;
++	bool built_before = c->restyle_built;
+ 	/* the sheets' :has() keys, gathered when first wanted, and the
+ 	 * element whose ancestors a :has() was last asked again for
+ 	 * (VitaSurf) */
+@@ -7808,6 +7817,8 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			}
+ 		}
+ 		if (ch->name == NULL) {
++			bool was_abs = abs_only;
++
+ 			abs_only = false;
+ 			has_hit = ch->child != NULL &&
+ 					html_child_has_hit(c, &has_cache,
+@@ -7963,6 +7974,26 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 					sizeof(built) / sizeof(built[0]));
+ 			if (r > res)
+ 				res = r;
++			/* new text whose block is built again inside an
++			 * absolutely positioned box, not that box itself,
++			 * leaves the rest of the page as it was: a player's
++			 * clock, whose every tick had the whole page laid out,
++			 * youtube.com's 120 to 580 ms a second (VitaSurf) */
++			if (was_abs && ch->child == NULL &&
++					r == BOX_RESTYLE_REFLOW &&
++					n_built > 0 &&
++					n_built < sizeof(built) /
++						sizeof(built[0])) {
++				unsigned k;
++
++				abs_only = true;
++				for (k = 0; k < n_built && abs_only; k++)
++					abs_only = html_abs_root_merge(c,
++							built[k], NULL,
++							&abs_root);
++				if (abs_only)
++					text_built = true;
++			}
+ 			/* new content in an element with no box draws
+ 			 * nothing, but what reads its children may answer
+ 			 * otherwise (VitaSurf) */
+@@ -8601,7 +8632,8 @@ content_done:
+ 
+ 	html_reflow_was_partial = false;
+ 	if (res == BOX_RESTYLE_REFLOW && abs_only && abs_root != NULL &&
+-			html_reflow_partial(c, abs_root)) {
++			html_reflow_partial(c, abs_root,
++				text_built && !built_before)) {
+ 		/* only the positioned box the changes are in (VitaSurf) */
+ 	} else if (res == BOX_RESTYLE_REFLOW && !html_reflow_now(c)) {
+ 		snprintf(why, why_len, "the page could not be laid out now");
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 70383ed..8d36fee 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -69,6 +69,7 @@
+ #include "html/box.h"
+ #include "html/box_inspect.h"
+ #include "html/font.h"
++#include "javascript/js.h"
+ #include "html/form_internal.h"
+ #include "html/layout.h"
+ #include "html/layout_shape.h"
+@@ -222,9 +223,19 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 		return false;
+ 	}
+ 	switch (type) {
+-	case DOM_HTML_ELEMENT_TYPE_VIDEO:
++	case DOM_HTML_ELEMENT_TYPE_VIDEO: {
++		struct js_media_ui ui;
++
+ 		*w = 300;
+ 		*h = 150;
++		/* the picture's own size, which the bitmap need not be: it is
++		 * copied at the size it is drawn at (VitaSurf) */
++		if (js_media_ui(box->node, &ui) && ui.video_w > 0 &&
++				ui.video_h > 0) {
++			*w = ui.video_w;
++			*h = ui.video_h;
++			return true;
++		}
+ 		if (dom_node_get_user_data(box->node,
+ 				corestring_dom___ns_key_canvas_node_data,
+ 				&bitmap) == DOM_NO_ERR && bitmap != NULL) {
+@@ -232,6 +243,7 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 			*h = guit->bitmap->get_height(bitmap);
+ 		}
+ 		return true;
++	}
+ 	case DOM_HTML_ELEMENT_TYPE_AUDIO:
+ 		*w = 300;
+ 		*h = 54;
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 519b08b..6f13486 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2817,8 +2817,12 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 		}
+ 	}
+ 	if (bitmap != NULL) {
+-		int iw = guit->bitmap->get_width(bitmap);
+-		int ih = guit->bitmap->get_height(bitmap);
++		/* fitted by the picture's own size: the bitmap may be the
++		 * size it was last drawn at (VitaSurf) */
++		int iw = have_ui && ui.video_w > 0 ? ui.video_w :
++				guit->bitmap->get_width(bitmap);
++		int ih = have_ui && ui.video_h > 0 ? ui.video_h :
++				guit->bitmap->get_height(bitmap);
+ 		uint8_t fit = box->style != NULL ?
+ 			css_computed_object_fit(box->style) :
+ 			CSS_OBJECT_FIT_CONTAIN;
+@@ -2855,6 +2859,8 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 						y + (height - nh) / 2, nw, nh,
+ 						bg, BITMAPF_NONE) != NSERROR_OK)
+ 					return false;
++				if (have_ui && ui.video_w > 0)
++					js_media_drawn(box->node, nw, nh);
+ 				if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
+ 					return false;
+ 			}
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 7f5a043..17bc2dc 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -259,9 +259,18 @@ struct js_media_ui {
+ 	double time;		/**< seconds */
+ 	double duration;	/**< seconds, NaN when not known */
+ 	double buffered;	/**< seconds in hand from the start */
++	int video_w;		/**< the picture's own size, or 0 */
++	int video_h;
+ };
+ 
+ /** A media element's player state, or false when it has none. */
+ bool js_media_ui(struct dom_node *node, struct js_media_ui *ui);
+ 
++/**
++ * The size a video's picture was last drawn at, in pixels (VitaSurf): its
++ * player copies the next pictures at that size where it is smaller than
++ * theirs, so they are drawn as they are and not scaled at every redraw.
++ */
++void js_media_drawn(struct dom_node *node, int w, int h);
++
+ #endif /* NETSURF_JAVASCRIPT_JS_H_ */
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 4643a91..7cd9fc8 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -108,3 +108,10 @@ bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
+ 	(void)ui;
+ 	return false;
+ }
++
++void js_media_drawn(struct dom_node *node, int w, int h)
++{
++	(void)node;
++	(void)w;
++	(void)h;
++}

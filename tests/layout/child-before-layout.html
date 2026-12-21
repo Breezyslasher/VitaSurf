@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!--
+  Elements a script puts in while the page is parsed, before its boxes
+  are built (VitaSurf, box_child_build): box construction builds them in
+  their places, and the change noted for them then needs nothing, where
+  the child was taken for one moved with its boxes and the page was built
+  again. Apple's page appends a div to <html> as it parses. A div there
+  before the body is as tall as its style says (layout_body_box): the
+  root's first child had been stretched to the viewport as if it were
+  the body. The log must not say "need the layout rebuilt" after load,
+  and each line must say PASS, as layout gives.
+-->
+<html><head><meta charset="utf-8"><title>Children put in before layout</title>
+<style>
+body { margin: 0; }
+.early { display: block; height: 5px; width: 50px; }
+.early.wide { width: 70px; }
+#list > * { display: block; height: 4px; width: 10px; margin: 0; }
+#list > :first-child { width: 25px; }
+</style>
+<script>
+var root = document.createElement('div');
+root.className = 'early'; root.id = 'r';
+document.documentElement.appendChild(root);
+</script></head>
+<body>
+<div id="list"><p id="p1"></p></div>
+<script>
+var first = document.createElement('p'); first.id = 'p0';
+document.getElementById('list').insertBefore(first, document.getElementById('p1'));
+</script>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('child-before-layout: ' + l); }
+function $(id) { return document.getElementById(id); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('the div put into <html>', $('r').offsetWidth + 'x' + $('r').offsetHeight, '50x5');
+    ok('before the body, put in before it was parsed', $('r').offsetTop, 0);
+    ok('the body after it', document.body.offsetTop, 5);
+    ok('the child put first', $('p0').offsetWidth, 25);
+    ok('the old first child', $('p1').offsetWidth, 10);
+    ok('one box each', $('list').offsetHeight, 8);
+    $('r').classList.add('wide');
+    setTimeout(function () {
+      ok('and restyled later', $('r').offsetWidth, 70);
+      $('out').textContent = out.join('\n');
+      console.log('child-before-layout: done');
+    }, 100);
+  }, 100);
+});
+</script>
+</body></html>

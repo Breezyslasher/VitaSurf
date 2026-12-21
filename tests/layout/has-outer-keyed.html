@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- A :has() left of a combinator that may answer otherwise restyles only
+     what its rules can style, by their subjects' keys (html_restyle_has_
+     outer in html.c, css_stylesheet_has_outer_subjects in libcss,
+     VitaSurf): the subjects under the element it was asked of and under
+     its later siblings, each with what inherits from it. Expected: every
+     line PASS, the changes put on the page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.wrap:has(.on) .item { height: 21px }
+.item { height: 3px }
+.wrap:has(.on) .big { font-size: 30px; line-height: 1 }
+.wrap:has(.on) ~ .after2 .deep2 { height: 17px }
+.deep2 { height: 2px }
+</style></head><body>
+<div class=wrap><div><div class=item id=i1></div><section><div class=item id=i2></div></section></div>
+<div class=big><span id=inh>x</span></div><div><div id=slot></div></div></div>
+<div class=after2><div><div class=deep2 id=d2></div></div></div>
+<script>
+function t(label, got, want) { console.log('has-outer-keyed: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', h('i1') + h('i2') + h('d2'), 8);
+  var on = document.createElement('b'); on.className = 'on'; document.getElementById('slot').appendChild(on);
+  setTimeout(function () {
+    t('a subject under it takes the rule', h('i1'), 21);
+    t('a deeper subject takes the rule', h('i2'), 21);
+    t('a child inherits from a subject', h('inh'), 30);
+    t('a subject under a later sibling takes the rule', h('d2'), 17);
+    on.remove();
+    setTimeout(function () {
+      t('taken out, the subjects lose it', h('i1') + h('i2') + h('d2'), 8);
+      t('and the child inherits again', h('inh'), 20);
+      console.log('has-outer-keyed: done');
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

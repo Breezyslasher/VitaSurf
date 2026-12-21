@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<!-- Rules that begin with :lang(), which a sheet files as universal and
+     so tries on every element, as apple.com's 41 do, over 4000 elements
+     twelve deep (VitaSurf, node_is_lang in css/select.c). Each test had
+     walked up to the html element's lang. The geometry read builds the
+     boxes and lays the page out; its time is logged. -->
+<html lang="en-US"><head><meta charset=utf-8><style>
+:lang(ar){letter-spacing:0px}
+:lang(he){letter-spacing:1px}
+:lang(ja){letter-spacing:2px}
+:lang(ko){letter-spacing:3px}
+:lang(zh){letter-spacing:4px}
+:lang(th){letter-spacing:0px}
+:lang(vi){letter-spacing:1px}
+:lang(ru){letter-spacing:2px}
+:lang(uk){letter-spacing:3px}
+:lang(el){letter-spacing:4px}
+:lang(hi){letter-spacing:0px}
+:lang(bn){letter-spacing:1px}
+:lang(ta){letter-spacing:2px}
+:lang(te){letter-spacing:3px}
+:lang(ml){letter-spacing:4px}
+:lang(kn){letter-spacing:0px}
+:lang(gu){letter-spacing:1px}
+:lang(pa){letter-spacing:2px}
+:lang(mr){letter-spacing:3px}
+:lang(ur){letter-spacing:4px}
+:lang(fa){letter-spacing:0px}
+:lang(ps){letter-spacing:1px}
+:lang(ku){letter-spacing:2px}
+:lang(hy){letter-spacing:3px}
+:lang(ka){letter-spacing:4px}
+:lang(am){letter-spacing:0px}
+:lang(km){letter-spacing:1px}
+:lang(lo){letter-spacing:2px}
+:lang(my){letter-spacing:3px}
+:lang(si){letter-spacing:4px}
+:lang(ne){letter-spacing:0px}
+:lang(bo){letter-spacing:1px}
+:lang(mn){letter-spacing:2px}
+:lang(kk){letter-spacing:3px}
+:lang(uz){letter-spacing:4px}
+:lang(az){letter-spacing:0px}
+:lang(tr){letter-spacing:1px}
+:lang(pl){letter-spacing:2px}
+:lang(cs){letter-spacing:3px}
+:lang(hu){letter-spacing:4px}
+:lang(ro){letter-spacing:0px}
+.leaf{color:#333}
+</style></head><body>
+<script>
+var html='';
+for(var i=0;i<330;i++){var s='';for(var d=0;d<11;d++)s+='<div>';s+='<span class=leaf>'+i+'</span>';for(d=0;d<11;d++)s+='</div>';html+=s;}
+window.addEventListener('load',function(){
+setTimeout(function(){
+var box=document.createElement('div');box.innerHTML=html;document.body.appendChild(box);
+var t0=performance.now(),h=document.body.offsetHeight,t1=performance.now();
+console.log('lang-rules: boxes built and laid out in '+Math.round(t1-t0)+' ms, height '+h+', '+document.getElementsByTagName('*').length+' elements');
+},0);});
+</script>
+</body></html>

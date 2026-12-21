@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- When a computed key is converted (VitaSurf): obj[key] = val and
+     super[key] = val convert the key in PutValue, after the value and
+     after the base is found to be an object, as a destructuring target
+     does (ECMA-262's EvaluatePropertyAccessWithExpressionKey no longer
+     converts it); an object literal's [key]: val converts it before the
+     value; a compound assignment converts it once, before the value.
+     QuickJS had converted a store's key before the value and a literal's
+     after. Each answer is Node's but the three compound ones, where V8
+     converts the key a second time and the specification does not; they
+     are not run in Chrome. Each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var out = [];
+var SPEC_ONLY = {"obj[k] += v": 1, "obj[k] ??= v": 1, "obj[k]++": 1};
+var chrome = navigator.userAgent.indexOf("Chrome") >= 0;
+function run(name, fn) { var log = []; try { fn(log); out.push(name + ': ' + log.join(',')); } catch (e) { out.push(name + ': ' + log.join(',') + ' threw ' + e.constructor.name); } }
+function K(log, n) { return { toString: function () { log.push('key' + (n || '')); return 'p'; } }; }
+run('obj[k] = v', function (log) { var o = {}; o[K(log)] = (log.push('rhs'), 1); log.push(o.p); });
+run('null[k] = v', function (log) { var o = null; o[K(log)] = (log.push('rhs'), 1); });
+run('undefined[k] = v', function (log) { var o; o[K(log)] = (log.push('rhs'), 1); });
+run('obj[k] += v', function (log) { var o = {p: 1}; o[K(log)] += (log.push('rhs'), 1); log.push(o.p); });
+run('obj[k] ??= v', function (log) { var o = {}; o[K(log)] ??= (log.push('rhs'), 1); log.push(o.p); });
+run('obj[k]++', function (log) { var o = {p: 1}; o[K(log)]++; log.push(o.p); });
+run('{[k]: v}', function (log) { var o = {[K(log)]: (log.push('val'), 1)}; log.push(o.p); });
+run('{[k]: v, [k2]: v2}', function (log) { var o = {[K(log, 1)]: (log.push('v1'), 1), [K(log, 2)]: (log.push('v2'), 2)}; log.push(o.p); });
+run('[o[k]] = [v]', function (log) { var o = {}; [o[K(log)]] = [(log.push('rhs'), 1)]; log.push(o.p); });
+run('({a: o[k]} = {a: v})', function (log) { var o = {}; ({a: o[K(log)]} = {a: (log.push('rhs'), 1)}); log.push(o.p); });
+run('for (o[k] of [v])', function (log) { var o = {}; for (o[K(log)] of [1]) log.push('body'); log.push(o.p); });
+run('frozen obj[k] = v', function (log) { 'use strict'; var o = Object.freeze({}); o[K(log)] = (log.push('rhs'), 1); });
+run('getter base', function (log) { var o = {}; var b = function () { log.push('base'); return o; }; b()[K(log)] = (log.push('rhs'), 1); log.push(o.p); });
+run('class {[k] = v}', function (log) { class C { [K(log)] = (log.push('init'), 1); } log.push('made'); log.push(new C().p); });
+run('class {static [k] = v}', function (log) { class C { static [K(log)] = (log.push('init'), 1); } log.push(C.p); });
+run('super[k] = v', function (log) { var o = { m() { super[K(log)] = (log.push('rhs'), 1); } }; o.m(); log.push(o.p); });
+run('a.b[k] = v', function (log) { var o = {b: {}}; o.b[K(log)] = (log.push('rhs'), 1); log.push(o.b.p); });
+run('arr[k] = v int', function (log) { var a = []; var i = { valueOf: function () { log.push('vo'); return 0; }, toString: function () { log.push('ts'); return '0'; } }; a[i] = (log.push('rhs'), 1); log.push(a[0]); });
+run('symbol key', function (log) { var s = Symbol('q'); var o = {}; o[s] = (log.push('rhs'), 1); log.push(typeof o[s]); });
+var WANT = {
+  '{[k]: v}': 'key,val,1',
+  '{[k]: v, [k2]: v2}': 'key1,v1,key2,v2,2',
+  'obj[k] = v': 'rhs,key,1',
+  'null[k] = v': 'rhs threw TypeError',
+  'undefined[k] = v': 'rhs threw TypeError',
+  'obj[k] += v': 'key,rhs,2', /* V8 converts the key twice */
+  'obj[k] ??= v': 'key,rhs,1', /* V8 converts the key twice */
+  'obj[k]++': 'key,2', /* V8 converts the key twice */
+  '[o[k]] = [v]': 'rhs,key,1',
+  '({a: o[k]} = {a: v})': 'rhs,key,1',
+  'for (o[k] of [v])': 'key,body,1',
+  'frozen obj[k] = v': 'rhs,key threw TypeError',
+  'getter base': 'base,rhs,key,1',
+  'class {[k] = v}': 'key,made,init,1',
+  'class {static [k] = v}': 'key,init,1',
+  'super[k] = v': 'rhs,key,1',
+  'a.b[k] = v': 'rhs,key,1',
+  'arr[k] = v int': 'rhs,ts,1',
+  'symbol key': 'rhs,number',
+};
+out.forEach(function (l) {
+  var i = l.lastIndexOf(': '), n = l.slice(0, i), g = l.slice(i + 2);
+  if (chrome && SPEC_ONLY[n]) return;
+  console.log('key-conversion-order: ' + (g === WANT[n] ? 'PASS ' : 'FAIL ') + n + (g === WANT[n] ? '' : ': ' + g + ' want ' + WANT[n]));
+});
+console.log('key-conversion-order: done');
+</script></body></html>

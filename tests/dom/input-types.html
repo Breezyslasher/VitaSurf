@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<!-- The input element's types as the HTML standard has them (VitaSurf,
+     prelude.js): the type attribute's keywords, each type's value mode
+     and value sanitization, valueAsNumber and valueAsDate, stepUp and
+     stepDown, min, max and step, and the validity flags. Each answer is
+     Chrome's; each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><form id=f></form><input id=ra type=range min=10 max=20><input id=rb min=10 max=20 type=range><script>
+var WANT = [
+"type keywords: [\"text\",\"text\",\"date\",\"text\",\"datetime-local\",\"text\",\"range\",\"color\",\"week\",\"month\",\"time\",\"number\",\"email\",\"url\",\"tel\",\"search\",\"password\",\"hidden\",\"file\",\"image\",\"reset\",\"submit\",\"button\",\"checkbox\",\"radio\"]",
+"type no attribute: \"text\"",
+"type set: [\"number\",\"Number\"]",
+"text strips newlines: [\"ab\",\"ab\",\" x \",\"a\\tb\"]",
+"password strips newlines: [\"ab\"]",
+"search tel: [\"ab\",\" 12 \"]",
+"url trims: [\"http://a/\",\"http://b/\",\"x y\"]",
+"email trims: [\"a@b\",\"a@b\",\"a@b , c@d\"]",
+"email multiple: [\"a@b,c@d\",\"a@b,,c@d\",\",\"]",
+"number valid: [\"1\",\"-1\",\"1.5\",\".5\",\"1e3\",\"1E-2\",\"0\",\"-0\",\"01\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]",
+"range default: [\"50\",\"20\",\"20\",\"0\"]",
+"range clamps: [\"0\",\"100\",\"50\",\"51\",\"51\",\"50\",\"50\",\"33\"]",
+"range step: [\"5\",\"10\",\"10\",\"5\"]",
+"range step base: [\"5\",\"5\",\"8\",\"98\"]",
+"range step any: [\"50.25\",\"1.1\"]",
+"range attribute: [\"30\",\"50\",\"100\"]",
+"range markup: [\"15\",\"15\"]",
+"range kept as max changes: [\"20\",\"20\",\"100\"]",
+"range attributes then type: \"15\"",
+"range dirty kept: [\"20\",\"20\"]",
+"range attribute kept: [\"20\",\"20\"]",
+"range innerHTML: \"15\"",
+"value apart from attribute: [\"a\",\"a\",\"b\",\"b\",\"c\",\"d\",\"b\"]",
+"value follows attribute until set: [\"b\",\"\"]",
+"form reset: [\"a\",\"c\"]",
+"value selector: [1,0]",
+"clone keeps value: [\"b\",\"a\"]",
+"range fractional step: [\"0.3\",\"0.4\",\"0.7\"]",
+"color: [\"#abcdef\",\"#aabbcc\",\"#ff0000\",\"#000000\",\"#000000\",\"#000000\",\"#000000\",\"#00ff00\"]",
+"color default: [\"#000000\",\"#ff0000\",\"#0000ff\"]",
+"date: [\"2024-02-29\",\"\",\"\",\"\",\"\",\"0001-01-01\",\"275760-09-13\",\"\",\"12345-01-01\",\"\",\"\",\"\"]",
+"month: [\"2024-02\",\"\",\"\",\"\",\"1970-01\",\"\"]",
+"week: [\"2024-W01\",\"\",\"2020-W53\",\"\",\"\",\"\",\"\"]",
+"time: [\"12:30\",\"12:30:15\",\"12:30:15.5\",\"12:30:15.123\",\"\",\"\",\"\",\"\",\"12:30:00\",\"\"]",
+"datetime-local: [\"2024-01-01T12:30\",\"2024-01-01T12:30\",\"2024-01-01T12:30\",\"2024-01-01T12:30\",\"2024-01-01T12:30:05.5\",\"\",\"\",\"\"]",
+"hidden keeps: [\" a\\nb \",\"\"]",
+"checkbox default on: [\"on\",\"x\",\"x\"]",
+"button modes: [\"\",\"\",\"\",\"go\"]",
+"file value: [\"\",\"\",\"InvalidStateError\"]",
+"type change sanitizes: [\"\",\"\"]",
+"valueAsNumber number: [12.5,\"3\",null]",
+"valueAsNumber range: 50",
+"valueAsNumber date: [1709164800000,\"1970-01-01\"]",
+"valueAsNumber month: [649,\"1971-02\"]",
+"valueAsNumber week: [1704067200000,\"1970-W01\"]",
+"valueAsNumber time: [45015500,\"01:00\",\"01:01:01.001\"]",
+"valueAsNumber datetime-local: [1704112200000,\"1970-01-01T00:00:01\"]",
+"valueAsNumber text: [null,\"InvalidStateError\"]",
+"valueAsNumber NaN: \"\"",
+"valueAsNumber Infinity: \"TypeError\"",
+"valueAsDate date: [\"2024-02-29T00:00:00.000Z\",\"2000-06-15\"]",
+"valueAsDate time: [\"1970-01-01T01:02:00.000Z\",\"00:00:05\"]",
+"valueAsDate number: [null,\"InvalidStateError\"]",
+"valueAsDate datetime-local: [null,\"InvalidStateError\"]",
+"valueAsDate null: \"\"",
+"valueAsDate not date: \"TypeError\"",
+"stepUp number: [\"6\",\"9\",\"-1\"]",
+"stepUp empty: [\"1\",\"-1\"]",
+"stepUp misaligned: [\"6\",\"3\"]",
+"stepUp max: [\"10\",\"15\"]",
+"stepDown min: [\"2\",\"0\"]",
+"stepUp any: \"InvalidStateError\"",
+"stepUp text: \"InvalidStateError\"",
+"stepUp date: [\"2024-03-01\",\"2024-02-29\"]",
+"stepUp time: [\"12:01\",\"12:00:01\"]",
+"stepUp month week: [\"2025-01\",\"2025-W01\"]",
+"stepUp range: [\"60\",\"100\"]",
+"stepUp fraction: \"0.3\"",
+"stepUp min over max: \"7\"",
+"stepUp step base value attr: \"3\"",
+"stepUp datetime-local: \"2024-01-02T00:00\"",
+"min max step reflect: [\"1\",\"x\",\"any\",\"\"]",
+"min set: [\"5\",\"9\",\"2\"]",
+"valueMissing: [\"invalid valueMissing\",\"valid\",\"invalid valueMissing\",\"invalid valueMissing\",\"valid\",\"valid\",\"valid\",\"valid\",\"valid\"]",
+"checkbox required: [\"invalid valueMissing\",\"valid\"]",
+"radio required: [\"invalid valueMissing\",\"invalid valueMissing\",\"valid\",\"valid\"]",
+"textarea required: [\"invalid valueMissing\",\"valid\"]",
+"select required: [\"invalid valueMissing\",\"valid\"]",
+"typeMismatch email: [\"valid\",\"valid\",\"invalid typeMismatch\",\"invalid typeMismatch\",\"invalid typeMismatch\",\"invalid typeMismatch\",\"invalid typeMismatch\",\"invalid typeMismatch\",\"invalid typeMismatch\",\"valid\",\"invalid typeMismatch\",\"valid\"]",
+"typeMismatch email multiple: [\"valid\",\"valid\",\"invalid typeMismatch\",\"valid\"]",
+"typeMismatch url: [\"valid\",\"invalid typeMismatch\",\"valid\",\"invalid typeMismatch\",\"valid\",\"invalid typeMismatch\",\"valid\",\"valid\"]",
+"patternMismatch: [\"valid\",\"invalid patternMismatch\",\"valid\",\"valid\",\"valid\",\"valid\",\"valid\",\"valid\"]",
+"tooLong script set: [\"valid\",\"valid\"]",
+"range flags number: [\"invalid rangeUnderflow\",\"invalid rangeOverflow\",\"invalid stepMismatch\",\"valid\",\"valid\",\"valid\",\"invalid rangeUnderflow,rangeOverflow\"]",
+"range flags date: [\"invalid rangeUnderflow\",\"invalid rangeOverflow\",\"valid\",\"invalid stepMismatch\"]",
+"range flags time: [\"invalid stepMismatch\",\"valid\",\"valid\",\"valid\",\"invalid rangeUnderflow,rangeOverflow\",\"valid\"]",
+"range flags range: [\"valid\",\"valid\"]",
+"customError: [\"invalid customError\",\"no\",\"valid\",\"\"]",
+"validity same object: [true,true,0,\"function\"]",
+"willValidate: [true,false,false,false,true,false,false,false,false,false,false]",
+"validationMessage barred: [false,\"\"]",
+"checkValidity events: [false,[\"afalsetrue\",\"b\"]]",
+"selection on number: [null,null,null,\"InvalidStateError\",\"InvalidStateError\"]",
+"selection on email: [null]",
+"selection on text: [3,3]"
+];
+var r = [];
+function t(name, f) {
+  var v;
+  try { v = JSON.stringify(f()); } catch (e) { v = e.name; }
+  r.push(name + ': ' + v);
+}
+var F = document.getElementById('f');
+function inp(type, attrs) {
+  var e = document.createElement('input');
+  if (type !== null) e.setAttribute('type', type);
+  for (var k in attrs || {}) e.setAttribute(k, attrs[k]);
+  F.appendChild(e);
+  return e;
+}
+function val(type, v, attrs) { var e = inp(type, attrs); e.value = v; return e.value; }
+function vals(type, list, attrs) { return list.map(function (v) { return val(type, v, attrs); }); }
+function flags(e) {
+  var v = e.validity, o = [];
+  ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow',
+   'rangeOverflow', 'stepMismatch', 'badInput', 'customError'].forEach(function (k) { if (v[k]) o.push(k); });
+  return (v.valid ? 'valid' : 'invalid') + (o.length ? ' ' + o.join(',') : '');
+}
+function vflags(type, v, attrs) { var e = inp(type, attrs); e.value = v; return flags(e); }
+
+t('type keywords', function () {
+  return ['', 'TEXT', 'Date', 'datetime', 'datetime-local', 'foo', 'range', 'COLOR', 'week', 'month',
+          'time', 'number', 'email', 'url', 'tel', 'search', 'password', 'hidden', 'file', 'image',
+          'reset', 'submit', 'button', 'checkbox', 'radio'].map(function (ty) { return inp(ty).type; });
+});
+t('type no attribute', function () { return inp(null).type; });
+t('type set', function () { var e = inp(null); e.type = 'Number'; return [e.type, e.getAttribute('type')]; });
+
+t('text strips newlines', function () { return vals('text', ['a\nb', 'a\r\nb', ' x ', 'a\tb']); });
+t('password strips newlines', function () { return vals('password', ['a\nb']); });
+t('search tel', function () { return [val('search', 'a\rb'), val('tel', ' 1\n2 ')]; });
+t('url trims', function () { return vals('url', [' http://a/ ', '\thttp://b/\n', 'x y']); });
+t('email trims', function () { return vals('email', [' a@b ', 'a@b\n', ' a@b , c@d ']); });
+t('email multiple', function () { return vals('email', [' a@b , c@d ', 'a@b,,c@d', ' , '], { multiple: '' }); });
+t('number valid', function () { return vals('number', ['1', '-1', '1.5', '.5', '1e3', '1E-2', '0', '-0', '01', '+1', '1.', ' 1', '1 ', 'Infinity', 'NaN', 'abc', '0x10', '1e', '']); });
+t('range default', function () { return [inp('range').value, inp('range', { min: '10', max: '20' }).value, inp('range', { min: '20', max: '10' }).value, inp('range', { max: '-10' }).value]; });
+t('range clamps', function () { return vals('range', ['-5', '150', '50.4', '50.5', '50.6', 'abc', '', '33'], {}); });
+t('range step', function () { return vals('range', ['7', '8', '9', '3'], { step: '5' }); });
+t('range step base', function () { return vals('range', ['5', '6', '9', '100'], { min: '2', step: '3' }); });
+t('range step any', function () { return vals('range', ['50.25', '1.1'], { step: 'any' }); });
+t('range attribute', function () { return [inp('range', { value: '30' }).value, inp('range', { value: 'x' }).value, inp('range', { value: '200' }).value]; });
+t('range markup', function () { return [document.getElementById('ra').value, document.getElementById('rb').value]; });
+t('range kept as max changes', function () { var f = inp('range'); f.setAttribute('max', '20'); var a = f.value; f.setAttribute('max', '200'); var b = f.value; f.setAttribute('min', '100'); return [a, b, f.value]; });
+t('range attributes then type', function () { var e = document.createElement('input'); e.setAttribute('min', '10'); e.setAttribute('max', '20'); e.type = 'range'; return e.value; });
+t('range dirty kept', function () { var g = inp('range'); g.value = '30'; g.setAttribute('max', '20'); var a = g.value; g.setAttribute('max', '200'); return [a, g.value]; });
+t('range attribute kept', function () { var h = inp('range', { value: '40' }); h.setAttribute('max', '20'); var a = h.value; h.max = '200'; return [a, h.value]; });
+t('range innerHTML', function () { var d = document.createElement('div'); d.innerHTML = '<input type=range min=10 max=20>'; return d.firstChild.value; });
+t('value apart from attribute', function () { var e = inp('text', { value: 'a' }); e.value = 'b'; var x = [e.getAttribute('value'), e.defaultValue, e.value]; e.setAttribute('value', 'c'); x.push(e.value, e.defaultValue); e.defaultValue = 'd'; x.push(e.getAttribute('value'), e.value); return x; });
+t('value follows attribute until set', function () { var e = inp('text', { value: 'a' }); e.setAttribute('value', 'b'); var a = e.value; e.removeAttribute('value'); return [a, e.value]; });
+t('form reset', function () { var g = document.createElement('form'); var e = document.createElement('input'); e.setAttribute('value', 'a'); g.appendChild(e); document.body.appendChild(g); e.value = 'b'; g.reset(); var a = e.value; e.setAttribute('value', 'c'); return [a, e.value]; });
+t('value selector', function () { var e = inp('text', { value: 'a', id: 'vsel' }); e.value = 'b'; return [document.querySelectorAll('#vsel[value="a"]').length, document.querySelectorAll('#vsel[value="b"]').length]; });
+t('clone keeps value', function () { var e = inp('text', { value: 'a' }); e.value = 'b'; var c = e.cloneNode(); return [c.value, c.getAttribute('value')]; });
+t('range fractional step', function () { return vals('range', ['0.3', '0.35', '0.7'], { min: '0', max: '1', step: '0.1' }); });
+t('color', function () { return vals('color', ['#ABCDEF', '#abc', 'red', '', '#12345', '#1234567', 'abcdef', '#00ff00']); });
+t('color default', function () { return [inp('color').value, inp('color', { value: '#FF0000' }).value, inp('color', { value: 'blue' }).value]; });
+t('date', function () { return vals('date', ['2024-02-29', '2023-02-29', '2024-13-01', '2024-1-1', '0000-01-01', '0001-01-01', '275760-09-13', '275760-09-14', '12345-01-01', ' 2024-01-01', '2024-01-01T00:00', '']); });
+t('month', function () { return vals('month', ['2024-02', '2024-2', '2024-13', '0000-01', '1970-01', '']); });
+t('week', function () { return vals('week', ['2024-W01', '2024-W53', '2020-W53', '2024-w01', '2024-W1', '2024-W00', '']); });
+t('time', function () { return vals('time', ['12:30', '12:30:15', '12:30:15.5', '12:30:15.123', '12:30:15.1234', '24:00', '1:00', '12:60', '12:30:00', '']); });
+t('datetime-local', function () { return vals('datetime-local', ['2024-01-01T12:30', '2024-01-01 12:30', '2024-01-01T12:30:00', '2024-01-01T12:30:00.000', '2024-01-01T12:30:05.500', '2024-01-01t12:30', '2024-01-01', '']); });
+t('hidden keeps', function () { return [val('hidden', ' a\nb '), inp('hidden').value]; });
+t('checkbox default on', function () { var e = inp('checkbox'); var a = e.value; e.value = 'x'; return [a, e.value, e.getAttribute('value')]; });
+t('button modes', function () { return [inp('submit').value, inp('reset').value, inp('button').value, val('submit', 'go')]; });
+t('file value', function () { var e = inp('file'); var a = e.value; e.value = ''; var b; try { e.value = 'x'; b = 'set'; } catch (x) { b = x.name; } return [a, e.value, b]; });
+t('type change sanitizes', function () { var e = inp('text'); e.value = 'abc'; e.type = 'number'; var a = e.value; e.type = 'text'; return [a, e.value]; });
+
+t('valueAsNumber number', function () { var e = inp('number'); e.value = '12.5'; var a = e.valueAsNumber; e.valueAsNumber = 3; return [a, e.value, inp('number').valueAsNumber]; });
+t('valueAsNumber range', function () { return inp('range').valueAsNumber; });
+t('valueAsNumber date', function () { var e = inp('date'); e.value = '2024-02-29'; var a = e.valueAsNumber; e.valueAsNumber = 0; return [a, e.value]; });
+t('valueAsNumber month', function () { var e = inp('month'); e.value = '2024-02'; var a = e.valueAsNumber; e.valueAsNumber = 13; return [a, e.value]; });
+t('valueAsNumber week', function () { var e = inp('week'); e.value = '2024-W01'; var a = e.valueAsNumber; e.valueAsNumber = 0; return [a, e.value]; });
+t('valueAsNumber time', function () { var e = inp('time'); e.value = '12:30:15.5'; var a = e.valueAsNumber; e.valueAsNumber = 3600000; var b = e.value; e.valueAsNumber = 3661001; return [a, b, e.value]; });
+t('valueAsNumber datetime-local', function () { var e = inp('datetime-local'); e.value = '2024-01-01T12:30'; var a = e.valueAsNumber; e.valueAsNumber = 1000; return [a, e.value]; });
+t('valueAsNumber text', function () { var e = inp('text'); e.value = '5'; var a = e.valueAsNumber, b; try { e.valueAsNumber = 1; b = 'set'; } catch (x) { b = x.name; } return [a, b]; });
+t('valueAsNumber NaN', function () { var e = inp('number'); e.value = '5'; e.valueAsNumber = NaN; return e.value; });
+t('valueAsNumber Infinity', function () { var e = inp('number'); try { e.valueAsNumber = Infinity; return 'set'; } catch (x) { return x.name; } });
+t('valueAsDate date', function () { var e = inp('date'); e.value = '2024-02-29'; var a = e.valueAsDate; e.valueAsDate = new Date(Date.UTC(2000, 5, 15, 10)); return [a && a.toISOString(), e.value]; });
+t('valueAsDate time', function () { var e = inp('time'); e.value = '01:02'; var a = e.valueAsDate; e.valueAsDate = new Date(5000); return [a && a.toISOString(), e.value]; });
+t('valueAsDate number', function () { var e = inp('number'); var a = e.valueAsDate, b; try { e.valueAsDate = new Date(); b = 'set'; } catch (x) { b = x.name; } return [a, b]; });
+t('valueAsDate datetime-local', function () { var e = inp('datetime-local'); e.value = '2024-01-01T00:00'; var a = e.valueAsDate, b; try { e.valueAsDate = new Date(0); b = 'set'; } catch (x) { b = x.name; } return [a, b]; });
+t('valueAsDate null', function () { var e = inp('date'); e.value = '2024-01-01'; e.valueAsDate = null; return e.value; });
+t('valueAsDate not date', function () { var e = inp('date'); try { e.valueAsDate = 5; return 'set'; } catch (x) { return x.name; } });
+
+t('stepUp number', function () { var e = inp('number'); e.value = '5'; e.stepUp(); var a = e.value; e.stepUp(3); var b = e.value; e.stepDown(10); return [a, b, e.value]; });
+t('stepUp empty', function () { var e = inp('number'); e.stepUp(); var a = e.value; var g = inp('number'); g.stepDown(); return [a, g.value]; });
+t('stepUp misaligned', function () { var e = inp('number', { step: '3' }); e.value = '4'; e.stepUp(); var a = e.value; e.value = '4'; e.stepDown(); return [a, e.value]; });
+t('stepUp max', function () { var e = inp('number', { max: '10' }); e.value = '9'; e.stepUp(5); var a = e.value; e.value = '15'; e.stepUp(); return [a, e.value]; });
+t('stepDown min', function () { var e = inp('number', { min: '2' }); e.value = '3'; e.stepDown(5); var a = e.value; e.value = '0'; e.stepDown(); return [a, e.value]; });
+t('stepUp any', function () { var e = inp('number', { step: 'any' }); try { e.stepUp(); return 'stepped'; } catch (x) { return x.name; } });
+t('stepUp text', function () { var e = inp('text'); try { e.stepUp(); return 'stepped'; } catch (x) { return x.name; } });
+t('stepUp date', function () { var e = inp('date'); e.value = '2024-02-28'; e.stepUp(2); var a = e.value; e.stepDown(); return [a, e.value]; });
+t('stepUp time', function () { var e = inp('time'); e.value = '12:00'; e.stepUp(); var a = e.value; var g = inp('time', { step: '1' }); g.value = '12:00'; g.stepUp(); return [a, g.value]; });
+t('stepUp month week', function () { var e = inp('month'); e.value = '2024-12'; e.stepUp(); var g = inp('week'); g.value = '2024-W52'; g.stepUp(); return [e.value, g.value]; });
+t('stepUp range', function () { var e = inp('range', { step: '10' }); e.stepUp(); var a = e.value; e.stepUp(10); return [a, e.value]; });
+t('stepUp fraction', function () { var e = inp('number', { step: '0.1' }); e.value = '0.2'; e.stepUp(); return e.value; });
+t('stepUp min over max', function () { var e = inp('number', { min: '10', max: '5' }); e.value = '7'; e.stepUp(); return e.value; });
+t('stepUp step base value attr', function () { var e = inp('number', { value: '1', step: '2' }); e.value = '2'; e.stepUp(); return e.value; });
+t('stepUp datetime-local', function () { var e = inp('datetime-local'); e.value = '2024-01-01T23:59'; e.stepUp(); return e.value; });
+
+t('min max step reflect', function () { var e = inp('number', { min: '1', max: 'x', step: 'any' }); return [e.min, e.max, e.step, inp('text').min]; });
+t('min set', function () { var e = inp('number'); e.min = 5; e.max = '9'; e.step = 2; return [e.getAttribute('min'), e.getAttribute('max'), e.getAttribute('step')]; });
+
+t('valueMissing', function () {
+  return [vflags('text', '', { required: '' }), vflags('text', 'x', { required: '' }), vflags('number', '', { required: '' }),
+          vflags('date', 'bad', { required: '' }), vflags('range', '', { required: '' }), vflags('color', '', { required: '' }),
+          vflags('text', '', { required: '', readonly: '' }), vflags('text', '', { required: '', disabled: '' }),
+          vflags('hidden', '', { required: '' })];
+});
+t('checkbox required', function () { var e = inp('checkbox', { required: '' }); var a = flags(e); e.checked = true; return [a, flags(e)]; });
+t('radio required', function () {
+  var a = inp('radio', { name: 'rq', required: '' }), b = inp('radio', { name: 'rq' });
+  var x = [flags(a), flags(b)]; b.checked = true; return x.concat([flags(a), flags(b)]);
+});
+t('textarea required', function () { var e = document.createElement('textarea'); e.required = true; F.appendChild(e); var a = flags(e); e.value = 'x'; return [a, flags(e)]; });
+t('select required', function () {
+  var s = document.createElement('select'); s.required = true; s.innerHTML = '<option value="">Pick</option><option>A</option>'; F.appendChild(s);
+  var a = flags(s); s.selectedIndex = 1; return [a, flags(s)];
+});
+t('typeMismatch email', function () { return ['a@b', 'a@b.c', 'a', 'a@', '@b', 'a b@c', 'a@b..c', 'a@-b', 'a@b-', "a.b!#$%&'*+/=?^_`{|}~-@c", 'a@b,c@d', ''].map(function (v) { return vflags('email', v); }); });
+t('typeMismatch email multiple', function () { return ['a@b,c@d', 'a@b, c@d', 'a@b,x', ''].map(function (v) { return vflags('email', v, { multiple: '' }); }); });
+t('typeMismatch url', function () { return ['http://a', 'a', 'mailto:x', 'http://', 'javascript:1', '//a', 'x:y', ''].map(function (v) { return vflags('url', v); }); });
+t('patternMismatch', function () {
+  return [vflags('text', 'abc', { pattern: '[a-c]+' }), vflags('text', 'abcd', { pattern: '[a-c]+' }), vflags('text', 'x', { pattern: 'a|x' }),
+          vflags('text', '', { pattern: 'a' }), vflags('text', 'a', { pattern: '[' }), vflags('number', '5', { pattern: '6' }),
+          vflags('email', 'a@b,c@d', { multiple: '', pattern: 'a@b|c@d' }), vflags('text', 'A', { pattern: '[\\p{Lu}]' })];
+});
+t('tooLong script set', function () { return [vflags('text', 'abcdef', { maxlength: '3' }), vflags('text', 'a', { minlength: '3' })]; });
+t('range flags number', function () {
+  return [vflags('number', '5', { min: '6' }), vflags('number', '5', { max: '4' }), vflags('number', '5', { step: '2' }),
+          vflags('number', '5', { step: '2', min: '1' }), vflags('number', '0.3', { step: '0.1' }), vflags('number', '5', { step: 'any', min: '1' }),
+          vflags('number', '5', { min: '6', max: '4' })];
+});
+t('range flags date', function () {
+  return [vflags('date', '2024-01-01', { min: '2024-01-02' }), vflags('date', '2024-01-03', { max: '2024-01-02' }),
+          vflags('date', '2024-01-03', { step: '2', min: '2024-01-01' }), vflags('date', '2024-01-02', { step: '2', min: '2024-01-01' })];
+});
+t('range flags time', function () {
+  return [vflags('time', '12:00:30'), vflags('time', '12:00:30', { step: '1' }), vflags('time', '12:01'),
+          vflags('time', '23:00', { min: '22:00', max: '02:00' }), vflags('time', '12:00', { min: '22:00', max: '02:00' }),
+          vflags('time', '01:00', { min: '22:00', max: '02:00' })];
+});
+t('range flags range', function () { return [vflags('range', '50'), vflags('range', '50', { step: '7' })]; });
+t('customError', function () { var e = inp('text'); e.setCustomValidity('no'); var a = [flags(e), e.validationMessage]; e.setCustomValidity(''); return a.concat([flags(e), e.validationMessage]); });
+t('validity same object', function () { var e = inp('text'); var v = e.validity; e.required = true; return [v === e.validity, v.valueMissing, Object.keys(v).length, typeof Object.getOwnPropertyDescriptor(ValidityState.prototype, 'valid').get]; });
+t('willValidate', function () {
+  return [inp('text').willValidate, inp('hidden').willValidate, inp('button').willValidate, inp('reset').willValidate, inp('submit').willValidate,
+          inp('text', { readonly: '' }).willValidate, inp('text', { disabled: '' }).willValidate, inp('range', { readonly: '' }).willValidate,
+          inp('checkbox', { readonly: '' }).willValidate, document.createElement('output').willValidate, document.createElement('fieldset').willValidate];
+});
+t('validationMessage barred', function () { var e = inp('hidden', { required: '' }); e.setCustomValidity('x'); return [e.willValidate, e.validationMessage]; });
+t('checkValidity events', function () {
+  var g = document.createElement('form'); document.body.appendChild(g);
+  var a = document.createElement('input'), b = document.createElement('input'), n = [];
+  a.required = true; b.required = true; g.appendChild(a); g.appendChild(b);
+  a.addEventListener('invalid', function (e) { n.push('a' + e.bubbles + e.cancelable); });
+  b.addEventListener('invalid', function () { n.push('b'); });
+  g.addEventListener('invalid', function () { n.push('form'); });
+  var res = g.checkValidity();
+  return [res, n];
+});
+t('selection on number', function () {
+  var e = inp('number'); e.value = '5'; var s, x;
+  try { e.setSelectionRange(0, 1); x = 'ok'; } catch (er) { x = er.name; }
+  try { e.selectionStart = 0; s = 'ok'; } catch (er) { s = er.name; }
+  return [e.selectionStart, e.selectionEnd, e.selectionDirection, x, s];
+});
+t('selection on email', function () { var e = inp('email'); return [e.selectionStart]; });
+t('selection on text', function () { var e = inp('text'); e.value = 'abc'; return [e.selectionStart, e.selectionEnd]; });
+
+r.forEach(function (l, i) {
+  if (WANT === null) { console.log('input-types: GOT ' + JSON.stringify(l)); return; }
+  console.log('input-types: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+});
+console.log('input-types: done');
+</script></body></html>

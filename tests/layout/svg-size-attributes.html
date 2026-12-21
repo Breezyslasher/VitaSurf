@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- An outer <svg>'s width and height attributes size its box as the CSS
+     width and height properties do, as SVG 2 has them as presentation
+     attributes, and its viewport is that box (VitaSurf): NetSurf took
+     them only as the graphic's own size, so width="140%" made a box the
+     width of its container, and the graphic, parsed for the box, was
+     drawn at 1.4 times it and shrunk back off its centre: Audiobookshelf's
+     author placeholder. Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font-size: 16px; }
+.c { width: 100px; height: 100px; overflow: hidden; margin: 4px 0; }
+svg { display: block; }
+.w20 { width: 20px; }
+</style></head><body>
+<div style="width:300px">
+<svg id=s1 width="48" height="24"><rect width="10" height="10"/></svg>
+<div class=c><svg id=s2 width="140%" height="140%" style="margin-left:-20%;margin-top:-20%" viewBox="0 0 50 100"><rect width="10" height="10"/></svg></div>
+<svg id=s3 width="2em" height="1.5em"><rect width="10" height="10"/></svg>
+<svg id=s4 width=" 30px " height="10pt"><rect width="10" height="10"/></svg>
+<svg id=s5 width="64" viewBox="0 0 32 16"><rect width="10" height="10"/></svg>
+<svg id=s6><rect width="10" height="10"/></svg>
+<svg id=s8 class=w20 width="48" height="24"><rect width="10" height="10"/></svg>
+<svg id=s9 width="abc" height="-5" viewBox="0 0 20 10"><rect width="10" height="10"/></svg>
+</div>
+<script>
+function t(label, got, want) { console.log('svg-size-attributes: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function size(id) { var r = document.getElementById(id).getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); }
+addEventListener('load', function () { setTimeout(function () {
+  t('numbers are pixels', size('s1'), '48x24');
+  t('percentages of the container', size('s2'), '140x140');
+  t('percentage margins with them', Math.round(document.getElementById('s2').getBoundingClientRect().left), -20);
+  t('em lengths', size('s3'), '32x24');
+  t('spaces and units', size('s4'), '30x13');
+  t('a width and a viewBox', size('s5'), '64x32');
+  t('no size at all', size('s6'), '300x150');
+  t('a class over the attribute', size('s8'), '20x24');
+  t('values that are not lengths: the ratio fills the width', size('s9'), '300x150');
+}, 0); });
+</script></body></html>

@@ -1,0 +1,341 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index e4cb7fc..aff8909 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -31,6 +31,7 @@
+ #include "utils/ascii.h"
+ #include "netsurf/plot_style.h"
+ #include "netsurf/url_db.h"
++#include "content/urldb.h"
+ #include "desktop/system_colour.h"
+ 
+ #include "css/internal.h"
+@@ -2078,12 +2079,39 @@ node_count_siblings_check(dom_node *node,
+  *
+  * \post \a count will contain the number of siblings
+  */
++/*
++ * The last count asked for under each of a few parents (VitaSurf), kept
++ * while libdom's tree generation stands, so that no node has gone in,
++ * out or moved: a count from a later sibling stops at the one kept and
++ * adds its count. libcss asks for the count of every element a position
++ * test (:first-child, :nth-child(), :last-of-type) is tried on, and with
++ * such a test left of a descendant combinator for each ancestor of each
++ * element selected, and every count walked all the siblings before it:
++ * a row among 600 under the body's children was walked 600 times for
++ * each link in it, a third of NPR's sibling settles natively. Pointers
++ * are kept unreferenced: a node freed was taken out first, which moved
++ * the generation.
++ */
++#define SIB_KEPT 32
++static struct {
++	dom_node *parent, *node;
++	dom_string *name;	/**< referenced, for a count of the same name */
++	uint32_t gen;
++	int32_t count;
++	bool after, same_name, used;
++} sib_kept[SIB_KEPT];
++
+ css_error node_count_siblings(void *pw, void *n, bool same_name,
+ 		bool after, int32_t *count)
+ {
+ 	int32_t cnt = 0;
+ 	dom_exception exc;
+ 	dom_string *node_name = NULL;
++	dom_node *parent = NULL, *stop = NULL;
++	int32_t stop_count = 0;
++	uint32_t gen = 0;
++	unsigned slot = 0;
++	bool keep;
+ 
+ 	if (same_name) {
+ 		dom_node *node = n;
+@@ -2093,6 +2121,33 @@ css_error node_count_siblings(void *pw, void *n, bool same_name,
+ 		}
+ 	}
+ 
++	keep = dom_vita_tree_generation(&gen) &&
++			dom_node_get_parent_node(n, &parent) == DOM_NO_ERR &&
++			parent != NULL;
++	if (parent != NULL)
++		dom_node_unref(parent);
++	if (keep) {
++		uintptr_t h = (uintptr_t) parent;
++
++		slot = (unsigned) ((h >> 4) ^ (h >> 11) ^ (after ? 7 : 0) ^
++				(same_name ? 13 : 0)) % SIB_KEPT;
++		if (sib_kept[slot].used && sib_kept[slot].gen == gen &&
++				sib_kept[slot].parent == parent &&
++				sib_kept[slot].after == after &&
++				sib_kept[slot].same_name == same_name &&
++				(!same_name || dom_string_isequal(
++					sib_kept[slot].name, node_name))) {
++			if (sib_kept[slot].node == n) {
++				if (node_name != NULL)
++					dom_string_unref(node_name);
++				*count = sib_kept[slot].count;
++				return CSS_OK;
++			}
++			stop = sib_kept[slot].node;
++			stop_count = sib_kept[slot].count;
++		}
++	}
++
+ 	if (after) {
+ 		dom_node *node = dom_node_ref(n);
+ 		dom_node *next;
+@@ -2106,6 +2161,12 @@ css_error node_count_siblings(void *pw, void *n, bool same_name,
+ 			node = next;
+ 
+ 			cnt += node_count_siblings_check(node, same_name, node_name);
++			if (node != NULL && node == stop) {
++				/* a count kept from there on (VitaSurf) */
++				cnt += stop_count;
++				dom_node_unref(node);
++				node = NULL;
++			}
+ 		} while (node != NULL);
+ 	} else {
+ 		dom_node *node = dom_node_ref(n);
+@@ -2120,10 +2181,30 @@ css_error node_count_siblings(void *pw, void *n, bool same_name,
+ 			node = next;
+ 
+ 			cnt += node_count_siblings_check(node, same_name, node_name);
++			if (node != NULL && node == stop) {
++				/* a count kept from there back (VitaSurf) */
++				cnt += stop_count;
++				dom_node_unref(node);
++				node = NULL;
++			}
+ 
+ 		} while (node != NULL);
+ 	}
+ 
++	if (keep && exc == DOM_NO_ERR) {
++		if (sib_kept[slot].name != NULL)
++			dom_string_unref(sib_kept[slot].name);
++		sib_kept[slot].parent = parent;
++		sib_kept[slot].node = n;
++		sib_kept[slot].name = node_name != NULL ?
++				dom_string_ref(node_name) : NULL;
++		sib_kept[slot].gen = gen;
++		sib_kept[slot].count = cnt;
++		sib_kept[slot].after = after;
++		sib_kept[slot].same_name = same_name;
++		sib_kept[slot].used = true;
++	}
++
+ 	if (node_name != NULL) {
+ 		dom_string_unref(node_name);
+ 	}
+@@ -2230,12 +2311,30 @@ css_error node_is_link(void *pw, void *n, bool *match)
+  *
+  * \post \a match will contain true if the node matches and false otherwise.
+  */
++/*
++ * Answers of :visited kept by the href attribute's string, referenced so
++ * that it is not freed and another made at its address, and the base it
++ * was joined to, while urldb's visits are as they were (VitaSurf): each
++ * link selected joined its href to the base and looked the address up,
++ * a seventh of NPR's sibling settles natively, and a link is selected
++ * again at every restyle that reaches it.
++ */
++#define VISITED_KEPT 512
++static struct visited_kept {
++	dom_string *href;
++	nsurl *base;
++	unsigned gen;
++	bool visited;
++} visited_kept[VISITED_KEPT];
++
+ css_error node_is_visited(void *pw, void *node, bool *match)
+ {
+ 	nscss_select_ctx *ctx = pw;
+ 	nsurl *url;
+ 	nserror error;
+ 	const struct url_data *data;
++	struct visited_kept *slot = NULL;
++	dom_string *href_kept = NULL;
+ 
+ 	dom_exception exc;
+ 	dom_node *n = node;
+@@ -2264,16 +2363,31 @@ css_error node_is_visited(void *pw, void *node, bool *match)
+ 		return CSS_OK;
+ 	}
+ 
++	/* the answer kept for this href string and base (VitaSurf) */
++	{
++		uintptr_t h = (uintptr_t) s;
++		unsigned gen = urldb_visits_generation();
++
++		slot = &visited_kept[((h >> 4) ^ (h >> 13)) % VISITED_KEPT];
++		if (slot->href == s && slot->base == ctx->base_url &&
++				slot->gen == gen) {
++			*match = slot->visited;
++			dom_string_unref(s);
++			return CSS_OK;
++		}
++	}
++
+ 	/* Make href absolute */
+ 	/* TODO: this duplicates what we do for box->href
+ 	 *       should we put the absolute URL on the dom node? */
+ 	error = nsurl_join(ctx->base_url, dom_string_data(s), &url);
+ 
+-	/* Finished with href string */
+-	dom_string_unref(s);
++	/* Finished with href string, but for the answer kept with it */
++	href_kept = s;
+ 
+ 	if (error != NSERROR_OK) {
+ 		/* Couldn't make nsurl object */
++		dom_string_unref(href_kept);
+ 		return CSS_NOMEM;
+ 	}
+ 
+@@ -2286,6 +2400,19 @@ css_error node_is_visited(void *pw, void *node, bool *match)
+ 
+ 	nsurl_unref(url);
+ 
++	if (slot != NULL && ctx->base_url != NULL) {
++		if (slot->href != NULL)
++			dom_string_unref(slot->href);
++		if (slot->base != NULL)
++			nsurl_unref(slot->base);
++		slot->href = href_kept;
++		slot->base = nsurl_ref(ctx->base_url);
++		slot->gen = urldb_visits_generation();
++		slot->visited = *match;
++	} else if (href_kept != NULL) {
++		dom_string_unref(href_kept);
++	}
++
+ 	return CSS_OK;
+ }
+ 
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 4e851de..7f62987 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6170,6 +6170,15 @@ static void settle_keys_drop(void)
+ 	settle_keys_ready = false;
+ }
+ 
++/* box_restyle_keyed_under keeps the selection data libcss holds for the
++ * elements under the element it is given (VitaSurf): it lets it go where
++ * an ancestor's class, id or attribute changed, which the data's filter
++ * of ancestor names was made without, but a sibling's place is no part
++ * of that filter, and letting it go walked the whole of each sibling's
++ * subtree, the page under the body's children: a fifth of NPR's settles
++ * natively */
++static bool keyed_keep_data;
++
+ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 		unsigned *budget)
+ {
+@@ -6192,9 +6201,12 @@ static enum box_restyle neighbour_restyle(html_content *c, dom_node *n,
+ 		r = box_restyle(c, n, !settle_keyed, budget);
+ 		if (settle_keyed && settle_n_keys > 0 &&
+ 				r != BOX_RESTYLE_LAYOUT) {
+-			enum box_restyle u = box_restyle_keyed_under(c, n,
+-					settle_keys, settle_n_keys, false,
+-					budget);
++			enum box_restyle u;
++
++			keyed_keep_data = true;
++			u = box_restyle_keyed_under(c, n, settle_keys,
++					settle_n_keys, false, budget);
++			keyed_keep_data = false;
+ 
+ 			if (u > r)
+ 				r = u;
+@@ -7627,7 +7639,7 @@ enum box_restyle box_restyle_keyed_under(html_content *c, dom_node *from,
+ 			&found, &deep, &n_found, &visited)) {
+ 		restyle_why = "more than may be restyled in place";
+ 		result = BOX_RESTYLE_LAYOUT;
+-	} else {
++	} else if (!keyed_keep_data) {
+ 		keyed_forget_under(c, from);
+ 	}
+ 	/* in document order, so each parent has its new style first */
+diff --git a/content/urldb.c b/content/urldb.c
+index b0f4580..9c37eae 100644
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -2975,6 +2975,10 @@ static void urldb_save_cookie_hosts(FILE *fp, struct host_part *parent)
+ }
+ 
+ 
++/* moves whenever any address's visits may have (VitaSurf), for the
++ * answers NetSurf's :visited keeps (urldb_visits_generation) */
++static unsigned urldb_visits_gen;
++
+ /**
+  * Destroy a cookie node
+  *
+@@ -3141,6 +3145,7 @@ void urldb_destroy(void)
+ 	int i;
+ 
+ 	urldb_site_memo_free();
++	urldb_visits_gen++;
+ 
+ 	/* Clean up search trees */
+ 	for (i = 0; i < NUM_SEARCH_TREES; i++) {
+@@ -3343,8 +3348,10 @@ nserror urldb_load(const char *filename)
+ 
+ 			if (!fgets(s, MAXIMUM_URL_LENGTH, fp))
+ 				break;
+-			if (p)
++			if (p) {
+ 				p->urld.visits = (unsigned int)atoi(s);
++				urldb_visits_gen++;
++			}
+ 
+ 			/* entry last use time */
+ 			if (!fgets(s, MAXIMUM_URL_LENGTH, fp)) {
+@@ -3561,6 +3568,12 @@ nserror urldb_set_url_content_type(nsurl *url, content_type type)
+ }
+ 
+ 
++/* exported interface documented in content/urldb.h */
++unsigned urldb_visits_generation(void)
++{
++	return urldb_visits_gen;
++}
++
+ /* exported interface documented in content/urldb.h */
+ nserror urldb_update_url_visit_data(nsurl *url)
+ {
+@@ -3575,6 +3588,7 @@ nserror urldb_update_url_visit_data(nsurl *url)
+ 
+ 	p->urld.last_visit = time(NULL);
+ 	p->urld.visits++;
++	urldb_visits_gen++;
+ 
+ 	return NSERROR_OK;
+ }
+@@ -3593,6 +3607,7 @@ void urldb_reset_url_visit_data(nsurl *url)
+ 
+ 	p->urld.last_visit = (time_t)0;
+ 	p->urld.visits = 0;
++	urldb_visits_gen++;
+ }
+ 
+ 
+diff --git a/content/urldb.h b/content/urldb.h
+index fa15e61..800848b 100644
+--- a/content/urldb.h
++++ b/content/urldb.h
+@@ -111,6 +111,12 @@ nserror urldb_update_url_visit_data(struct nsurl *url);
+  */
+ void urldb_reset_url_visit_data(struct nsurl *url);
+ 
++/**
++ * A number that moves whenever any address's visit count may have
++ * (VitaSurf): an answer of :visited kept from before it moved is stale.
++ */
++unsigned urldb_visits_generation(void);
++
+ 
+ /**
+  * Extract an URL from the db

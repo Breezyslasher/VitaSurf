@@ -1,0 +1,4 @@
+The Content Decryption Module interface, from Chromium's CDM repository
+(https://chromium.googlesource.com/chromium/cdm), as it is: the classes and
+entry points a CDM such as Widevine's is built against. BSD-licensed (LICENSE),
+which GPLv2 allows. No module comes with VitaSurf.

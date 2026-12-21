@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- :lang() as the nearest lang attribute on the element or above it
+     gives it, a prefix matching up to a hyphen, without case; what a
+     walk found is kept only for the selection it was found in
+     (VitaSurf, node_is_lang in css/select.c), so a lang a script
+     changes between two reads is seen. [lang=""] matches an empty
+     attribute, as Selectors has it, where NetSurf refused it. Each
+     answer is the one Selectors 4 and HTML's language rules give.
+     Expected: every line PASS. -->
+<html lang="en-GB"><head><meta charset=utf-8>
+<style>
+.t:lang(en){color:rgb(1,0,0)}
+.t:lang(ja){color:rgb(2,0,0)}
+.t:lang(de-ch){color:rgb(3,0,0)}
+.t:lang(fr){color:rgb(4,0,0)}
+:lang(zh) .t:lang(zh){color:rgb(5,0,0)}
+[lang=""] > .t{color:rgb(6,0,0)}
+.u:lang(de){color:rgb(7,0,0)}
+:lang(pt) > b > .t{color:rgb(8,0,0)}
+:lang(es) > .t{color:rgb(9,0,0)}
+</style></head><body>
+<p><span class=t id=a>en from html</span></p>
+<div lang="ja"><div><div><span class=t id=b>ja three up</span></div></div></div>
+<div lang="DE-CH-1996"><span class=t id=c>de-CH prefix, any case</span><span class=u id=d>de prefix</span></div>
+<div lang="de"><span class=t id=e lang="fr">its own fr</span></div>
+<div lang="zh-Hant"><span class=t id=f>zh twice</span></div>
+<div lang=""><span class=t id=g>empty lang</span></div>
+<div lang="english"><span class=t id=h>english is not en</span></div>
+<div lang="pt-BR"><span class=t id=i>pt child</span><b><span class=t id=j>pt grandchild</span></b></div>
+<div lang="es"><span class=t id=m lang="ja">es parent, ja itself</span></div>
+<div id=k lang="ja"><span class=t id=l>changed later</span></div>
+<script>
+function col(id){return getComputedStyle(document.getElementById(id)).color;}
+var out=[];
+out.push(['en from html',col('a'),'rgb(1, 0, 0)']);
+out.push(['ja three up',col('b'),'rgb(2, 0, 0)']);
+out.push(['de-CH prefix, any case',col('c'),'rgb(3, 0, 0)']);
+out.push(['de prefix',col('d'),'rgb(7, 0, 0)']);
+out.push(['its own fr',col('e'),'rgb(4, 0, 0)']);
+out.push(['zh twice',col('f'),'rgb(5, 0, 0)']);
+out.push(['empty lang',col('g'),'rgb(6, 0, 0)']);
+out.push(['[lang=""] queried',String(document.querySelectorAll('[lang=""]').length)+' '+String(document.getElementById('g').parentNode.matches('[lang=""]')),'1 true']);
+out.push(['english is not en',col('h'),'rgb(0, 0, 0)']);
+out.push(['pt child',col('i'),'rgb(0, 0, 0)']);
+out.push(['pt grandchild',col('j'),'rgb(8, 0, 0)']);
+out.push(['es parent, ja itself',col('m'),'rgb(9, 0, 0)']);
+out.push(['before the change',col('l'),'rgb(2, 0, 0)']);
+document.getElementById('k').setAttribute('lang','de-ch');
+out.push(['after the change',col('l'),'rgb(3, 0, 0)']);
+document.getElementById('k').removeAttribute('lang');
+out.push(['lang taken away',col('l'),'rgb(1, 0, 0)']);
+document.documentElement.setAttribute('lang','ja');
+out.push(['html lang changed',col('l'),'rgb(2, 0, 0)']);
+var bad=0;
+out.forEach(function(r){var ok=r[1]===r[2];if(!ok)bad++;
+ console.log('lang-pseudo: '+r[0]+(ok?' PASS':' FAIL '+r[1]+' want '+r[2]));});
+console.log('lang-pseudo: '+out.length+' cases, '+bad+' failed');
+</script></body></html>

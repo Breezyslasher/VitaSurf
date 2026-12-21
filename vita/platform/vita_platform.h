@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 
 /* Screen geometry. The front touch panel reports 1920x1088 and is halved. */
 #ifndef VITASURF_BUILD_ID
@@ -41,6 +42,20 @@
 /* drop a file of this name to keep image decoding on the main thread */
 #define VITASURF_NO_DECODE_THREAD_FLAG VITASURF_DATA_DIR "/nodecodethread"
 #define VITASURF_NO_PUMP_FLAG VITASURF_DATA_DIR "/nopump"
+#define VITASURF_NO_NET_THREAD_FLAG VITASURF_DATA_DIR "/nonetthread"
+/* video drawn by the CPU into the page, as before the GPU drew it */
+#define VITASURF_NO_GPU_VIDEO_FLAG VITASURF_DATA_DIR "/nogpuvideo"
+/* drop a file of this name to leave sockets' receive buffers as SceNet
+   makes them */
+#define VITASURF_NO_RCVBUF_FLAG VITASURF_DATA_DIR "/norcvbuf"
+/* drop a file of this name to have every request logged as it ends, as
+   a browser's network panel lists them */
+#define VITASURF_NETLOG_FLAG VITASURF_DATA_DIR "/netlog"
+/* a file of this name has the browser try a content decryption module the
+   user has put in cdm/ as it starts (vita/cdm/vita_cdm.c) */
+#define VITASURF_CDM_TEST_FLAG VITASURF_DATA_DIR "/cdmtest"
+#define VITASURF_CDM_DIR VITASURF_DATA_DIR "/cdm"
+#define VITASURF_CDM_MODULE VITASURF_CDM_DIR "/libwidevinecdm.so"
 #define VITASURF_CA_BUNDLE    VITASURF_RES_DIR "/cacert.pem"
 /* Intl.NumberFormat's locale data, from scripts/gen-intl-numbers.mjs */
 #define VITASURF_INTL_PAK     VITASURF_RES_DIR "/intl.pak"
@@ -148,6 +163,14 @@ extern const char *volatile vitasurf_phase __attribute__((weak));
 void vita_log_memory(const char *what);
 
 /**
+ * Check newlib's free lists (VitaSurf): the free chunks they hold, or -1
+ * once damage has been found and logged, after which it looks no more.
+ * vita_heap_check_tick() runs it about once a second.
+ */
+int vita_heap_check(const char *what);
+void vita_heap_check_tick(void);
+
+/**
  * KB left in the newlib heap (VitaSurf). The heap is one block taken at
  * startup, so this is what every allocation still has to share: a new
  * JavaScript realm is refused when it is low rather than left half made.
@@ -161,6 +184,21 @@ unsigned int vita_heap_free_kb(void);
  */
 unsigned int vita_heap_size_kb(void);
 unsigned int vita_heap_free_at_start_kb(void);
+
+/*
+ * Memory for a content decryption module (vita_heap.c). The module runs
+ * from blocks that are no part of the heap, and once the heap has taken
+ * what is free at startup there is too little left for them, so while the
+ * module test is on a block the module's span and a megabyte more is set
+ * aside before the heap is taken: its memory, and a stretch of addresses
+ * the loader lays the module out in (vita/cdm/elf_arm.c).
+ * vita_heap_cdm_take() hands that block over once: its id, or 0 when none
+ * is left. vita_heap_cdm_info() says what was set aside (0 KB for none),
+ * and *error why not: 0 when none was asked for, -1 when the module could
+ * not be read, else the kernel's error.
+ */
+int vita_heap_cdm_take(void **base, unsigned int *size);
+void vita_heap_cdm_info(unsigned int *kb, int *error);
 
 /**
  * Log which image formats registered a content handler. Call after
@@ -186,6 +224,15 @@ void vita_net_fini(void);
  * not counted in len. Returns 0 on success, -1 on failure.
  */
 int vita_read_file(const char *path, char **data, size_t *len);
+
+/**
+ * fopen() with a buffer big enough to move a file in a few calls
+ * (VitaSurf). newlib's stdio never asks the system for more than the
+ * FILE's buffer holds, a kilobyte unless given one, and each request to
+ * the memory card costs about a quarter of a millisecond: a 1 MB
+ * localStorage file took 292 ms to read that way.
+ */
+FILE *vita_fopen_buffered(const char *path, const char *mode);
 
 /**
  * The CA bundle parsed once and shared by every TLS connection (VitaSurf).
@@ -264,6 +311,61 @@ bool vita_decode_thread_wanted(void);
  * so a page can be timed with and without on the device.
  */
 bool vita_curl_pump_wanted(void);
+
+/**
+ * Whether curl runs on a thread of its own (VitaSurf; see
+ * fetch_curl_net_main): yes unless the nonetthread flag file is there,
+ * read once, so a page can be timed both ways on the device.
+ */
+bool vita_net_thread_wanted(void);
+
+/**
+ * The switches kept as flag files in the data directory (VitaSurf), which
+ * the Start menu's Settings turns on and off. Each is read once, at its
+ * first use, which for those that take effect at a restart is startup:
+ * what this run uses is vita_flag_at_start(), what is saved for the next
+ * vita_flag_saved(). The rest follow vita_flag_saved() at once.
+ */
+enum vita_flag {
+	VITA_FLAG_VERBOSE,		/**< verbose: a detailed log */
+	VITA_FLAG_DUMP_LAYOUT,		/**< dumplayout: each page's boxes */
+	VITA_FLAG_NO_DECODE_THREAD,	/**< nodecodethread */
+	VITA_FLAG_NO_PUMP,		/**< nopump */
+	VITA_FLAG_NO_NET_THREAD,	/**< nonetthread */
+	VITA_FLAG_NO_GPU_VIDEO,		/**< nogpuvideo */
+	VITA_FLAG_NO_RCVBUF,		/**< norcvbuf */
+	VITA_FLAG_NETLOG,		/**< netlog: every request logged */
+	VITA_FLAG_NOCACHE,		/**< nocache: the caches off */
+	VITA_FLAG_CDM_TEST,		/**< cdmtest: try the user's CDM */
+	VITA_FLAG_COUNT
+};
+
+/** Whether a flag file is there now (as last saved). */
+bool vita_flag_saved(enum vita_flag flag);
+
+/** Whether a flag file was there when this run first looked. */
+bool vita_flag_at_start(enum vita_flag flag);
+
+/** Make or remove a flag file, and log it. */
+void vita_flag_save(enum vita_flag flag, bool on);
+
+/**
+ * Whether every request is logged as it ends (VitaSurf; see
+ * fetch_curl_netlog): only when the netlog flag file is there, read once,
+ * as a browser's network panel or net-export is opened by the user.
+ */
+bool vita_netlog_wanted(void);
+
+/** Whether video is drawn by the GPU over the page (no nogpuvideo flag). */
+bool vita_gpu_video_wanted(void);
+
+/**
+ * Give a fetch's socket, just made and not yet connected, a receive
+ * buffer of 128 KB where SceNet's own is smaller (VitaSurf), unless the
+ * norcvbuf flag file is there. The first socket logs what it had and
+ * what it was given.
+ */
+void vita_socket_tune(int fd);
 
 /**
  * Called on each decode thread as it starts: the first goes on the

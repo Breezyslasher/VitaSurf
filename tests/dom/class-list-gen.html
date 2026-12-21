@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- A class list read again while the document is unchanged keeps its
+     tokens without reading the attribute (TokenList._tok and the
+     classList getter in prelude.js, VitaSurf); any write to the attribute,
+     whichever way it is made, must be seen by the next read. Each answer
+     is the DOM standard's, as Chrome gives it; each line must say PASS.
+     A list held across a write has its length and indices brought up to
+     date when el.classList is read again, as before this change, where
+     Chrome's are live; the checks read them through el.classList. -->
+<html><head><meta charset=utf-8></head><body><div id=a class="x y"></div><div id=b></div>
+<script>
+var out = [];
+function t(name, got, want) { got = JSON.stringify(got); want = JSON.stringify(want); console.log('class-list-gen: ' + (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+var a = document.getElementById('a'), b = document.getElementById('b'), l = a.classList;
+t('read', [l.contains('x'), l.length, l[1]], [true, 2, 'y']);
+t('read again', [a.classList === l, l.contains('y')], [true, true]);
+a.setAttribute('class', 'z');
+t('setAttribute', [l.contains('x'), l.contains('z'), a.classList.length, a.classList[0], l.length], [false, true, 1, 'z', 1]);
+a.className = 'p q r';
+t('className', [a.classList.contains('q'), l.length, l.item(2)], [true, 3, 'r']);
+a.getAttributeNode('class').value = 'only';
+t('Attr value', [l.contains('only'), l.contains('p'), a.classList.length], [true, false, 1]);
+a.removeAttribute('class');
+t('removed', [l.contains('only'), a.classList.length, a.classList.value], [false, 0, '']);
+a.setAttributeNS(null, 'class', 'ns one');
+t('setAttributeNS', [l.contains('ns'), a.classList.length], [true, 2]);
+l.add('two'); t('add', [a.getAttribute('class'), l.contains('two'), l.length], ['ns one two', true, 3]);
+l.remove('ns'); t('remove', [a.className, l[0], l.length], ['one two', 'one', 2]);
+t('toggle', [l.toggle('three'), a.className, l.toggle('one'), a.className], [true, 'one two three', false, 'two three']);
+b.className = 'b1'; t('another element', [l.contains('b1'), b.classList.contains('b1'), l.length], [false, true, 2]);
+var c = a.cloneNode(true); t('clone', [c.classList.contains('two'), c.classList === l], [true, false]);
+document.body.appendChild(a); t('moved', [a.classList === l, l.contains('three')], [true, true]);
+a.setAttribute('class', 'two three'); t('same text again', [l.length, l[1]], [2, 'three']);
+a.className = 'a\tb\nc'; t('whitespace', [a.classList.length, a.classList.contains('b')], [3, true]);
+var d = document.createElement('div'); d.className = 'free'; var dl = d.classList; d.setAttribute('class', 'gone');
+t('detached', [dl.contains('free'), dl.contains('gone')], [false, true]);
+console.log('class-list-gen: done');
+</script></body></html>

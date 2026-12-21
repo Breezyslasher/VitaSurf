@@ -1,0 +1,129 @@
+diff --git a/libregexp.c b/libregexp.c
+index 9a99104..6c282e9 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -3530,6 +3530,24 @@ typedef struct {
+ 
+ static REFirstEntry re_first_cache[RE_FIRST_CACHE];
+ 
++/* The caches here are the process's, and a regular expression may run
++   on more than one thread (a page's, an AudioWorklet's render thread,
++   test262's runner): each is taken with a try-lock for as long as an
++   entry of it is used, and a thread that finds it taken searches the
++   plain way, as an input the cache cannot help (VitaSurf); two threads
++   had freed one entry's copy, or read one being replaced. */
++static int re_first_busy, re_need_busy;
++
++static bool re_cache_take(int *busy)
++{
++    return __atomic_exchange_n(busy, 1, __ATOMIC_ACQUIRE) == 0;
++}
++
++static void re_cache_give(int *busy)
++{
++    __atomic_store_n(busy, 0, __ATOMIC_RELEASE);
++}
++
+ static void re_first_compute(REFirstEntry *e, REExecContext *s,
+                              const uint8_t *body)
+ {
+@@ -3618,9 +3636,28 @@ static REFirstEntry *re_first_lookup(REExecContext *s, const uint8_t *bc_buf,
+     return e->state == RE_FIRST_SET ? e : NULL;
+ }
+ 
++static bool lre_first_set_search_held(REExecContext *s, uint8_t **capture,
++                                      StackInt *stack_buf,
++                                      const uint8_t *bc_buf,
++                                      int cindex, int clen, int *pret);
++
+ static bool lre_first_set_search(REExecContext *s, uint8_t **capture,
+                                  StackInt *stack_buf, const uint8_t *bc_buf,
+                                  int cindex, int clen, int *pret)
++{
++    bool r;
++    if (!re_cache_take(&re_first_busy))
++        return false;
++    r = lre_first_set_search_held(s, capture, stack_buf, bc_buf, cindex,
++                                  clen, pret);
++    re_cache_give(&re_first_busy);
++    return r;
++}
++
++static bool lre_first_set_search_held(REExecContext *s, uint8_t **capture,
++                                      StackInt *stack_buf,
++                                      const uint8_t *bc_buf,
++                                      int cindex, int clen, int *pret)
+ {
+     const uint8_t *pc = bc_buf + RE_HEADER_LEN, *body;
+     int re_flags = lre_get_flags(bc_buf);
+@@ -4057,9 +4094,26 @@ static bool re_need_found(const uint32_t *c, int n, const uint8_t *cbuf,
+ }
+ 
+ /* true when no match can begin at cindex or after it */
++static bool re_need_absent_held(const uint8_t *bc_buf, const uint8_t *cbuf,
++                                int cindex, int clen, int cbuf_type,
++                                bool ignore_case);
++
+ static bool re_need_absent(const uint8_t *bc_buf, const uint8_t *cbuf,
+                            int cindex, int clen, int cbuf_type,
+                            bool ignore_case)
++{
++    bool r;
++    if (clen - cindex < 64 || !re_cache_take(&re_need_busy))
++        return false;
++    r = re_need_absent_held(bc_buf, cbuf, cindex, clen, cbuf_type,
++                            ignore_case);
++    re_cache_give(&re_need_busy);
++    return r;
++}
++
++static bool re_need_absent_held(const uint8_t *bc_buf, const uint8_t *cbuf,
++                                int cindex, int clen, int cbuf_type,
++                                bool ignore_case)
+ {
+     uint32_t len, i;
+     const uint8_t *code = bc_buf + RE_HEADER_LEN;
+diff --git a/libunicode.c b/libunicode.c
+index 730cd96..0e933df 100644
+--- a/libunicode.c
++++ b/libunicode.c
+@@ -1402,19 +1402,29 @@ static int cr_case_masks(bool is_unicode, const CharRange **pmask,
+                          const CharRange **pinv)
+ {
+     static CharRange mask[2], inv[2];
+-    static bool made[2];
++    static int made[2];
++    static int making;
+     int k = is_unicode;
+ 
+-    if (!made[k]) {
+-        cr_init(&mask[k], NULL, NULL);
+-        cr_init(&inv[k], NULL, NULL);
+-        if (unicode_case1(&mask[k], is_unicode ? CASE_F : CASE_U) ||
+-            cr_copy(&inv[k], &mask[k]) || cr_invert(&inv[k])) {
+-            cr_free(&mask[k]);
+-            cr_free(&inv[k]);
+-            return -1;
++    /* made by one thread, the others waiting for it, where something
++       other than VitaSurf runs regular expressions on several threads
++       without cr_case_masks_prepare (test262's runner) */
++    if (!__atomic_load_n(&made[k], __ATOMIC_ACQUIRE)) {
++        while (__atomic_exchange_n(&making, 1, __ATOMIC_ACQUIRE))
++            ;
++        if (!made[k]) {
++            cr_init(&mask[k], NULL, NULL);
++            cr_init(&inv[k], NULL, NULL);
++            if (unicode_case1(&mask[k], is_unicode ? CASE_F : CASE_U) ||
++                cr_copy(&inv[k], &mask[k]) || cr_invert(&inv[k])) {
++                cr_free(&mask[k]);
++                cr_free(&inv[k]);
++                __atomic_store_n(&making, 0, __ATOMIC_RELEASE);
++                return -1;
++            }
++            __atomic_store_n(&made[k], 1, __ATOMIC_RELEASE);
+         }
+-        made[k] = true;
++        __atomic_store_n(&making, 0, __ATOMIC_RELEASE);
+     }
+     *pmask = &mask[k];
+     *pinv = &inv[k];

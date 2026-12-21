@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- A range input and a colour input take Chrome's sizes (VitaSurf,
+     default.css and layout.c): a slider 129 by 16 with a margin of 2, a
+     colour well 50 by 27, both kept when a page sets their width or
+     height to auto, and a page's own size wins. Each answer is Chrome's;
+     each line must say PASS. -->
+<html><head><meta charset=utf-8>
+<style>
+body { margin: 0; font: 16px sans-serif; }
+#auto input { width: auto; height: auto; }
+#sized input { width: 200px; height: 30px; }
+</style></head><body>
+<div><input id=r1 type=range><input id=c1 type=color></div>
+<div id=auto><input id=r2 type=range><input id=c2 type=color></div>
+<div id=sized><input id=r3 type=range><input id=c3 type=color></div>
+<div><input id=r4 type=range min=0 max=10 value=3 style="width:100px"></div>
+<script>
+var WANT = [
+"range: [129,16,129,16]",
+"color: [50,27,50,27]",
+"range auto: [129,16,129,16]",
+"color auto: [12,14,12,14]",
+"range sized: [200,30,200,30]",
+"color sized: [200,30,200,30]",
+"range margin: [\"2px\",\"2px\",\"0px\",\"0px\"]",
+"color box: [\"1px\",\"2px\",\"1px\",\"border-box\"]",
+"range value: [\"50\",\"3\"]"
+];
+function sz(id) { var e = document.getElementById(id), r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height), e.offsetWidth, e.offsetHeight]; }
+var r = [];
+function t(name, f) { var v; try { v = JSON.stringify(f()); } catch (e) { v = e.name; } r.push(name + ': ' + v); }
+window.onload = function () {
+  t('range', function () { return sz('r1'); });
+  t('color', function () { return sz('c1'); });
+  t('range auto', function () { return sz('r2'); });
+  t('color auto', function () { return sz('c2'); });
+  t('range sized', function () { return sz('r3'); });
+  t('color sized', function () { return sz('c3'); });
+  t('range margin', function () { var s = getComputedStyle(document.getElementById('r1')); return [s.marginLeft, s.marginTop, s.borderLeftWidth, s.paddingLeft]; });
+  t('color box', function () { var s = getComputedStyle(document.getElementById('c1')); return [s.borderLeftWidth, s.paddingLeft, s.paddingTop, s.boxSizing]; });
+  t('range value', function () { return [document.getElementById('r1').value, document.getElementById('r4').value]; });
+  r.forEach(function (l, i) {
+    if (WANT === null) { console.log('range-color-sizes: GOT ' + JSON.stringify(l)); return; }
+    console.log('range-color-sizes: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+  });
+  console.log('range-color-sizes: done');
+};
+</script></body></html>

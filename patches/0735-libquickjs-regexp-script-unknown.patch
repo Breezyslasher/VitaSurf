@@ -1,0 +1,48 @@
+diff --git a/libunicode.c b/libunicode.c
+index d574b6e..730cd96 100644
+--- a/libunicode.c
++++ b/libunicode.c
+@@ -1062,11 +1062,18 @@ int unicode_script(CharRange *cr,
+     CharRange cr2_s = { 0 }, *cr2 = &cr2_s;
+     bool is_common;
+ 
+-    script_idx = unicode_find_name(unicode_script_name_table, script_name);
+-    if (script_idx < 0)
+-        return -2;
+-    /* Note: we remove the "Unknown" Script */
+-    script_idx += UNICODE_SCRIPT_Unknown + 1;
++    /* Unknown (Zzzz) is not in the name table: it is every code point
++       no script has, the table's gaps and what is past its end
++       (VitaSurf) */
++    if (!strcmp(script_name, "Unknown") || !strcmp(script_name, "Zzzz")) {
++        script_idx = UNICODE_SCRIPT_Unknown;
++    } else {
++        script_idx = unicode_find_name(unicode_script_name_table, script_name);
++        if (script_idx < 0)
++            return -2;
++        /* Note: we remove the "Unknown" Script */
++        script_idx += UNICODE_SCRIPT_Unknown + 1;
++    }
+ 
+     is_common = (script_idx == UNICODE_SCRIPT_Common ||
+                  script_idx == UNICODE_SCRIPT_Inherited);
+@@ -1107,6 +1114,10 @@ int unicode_script(CharRange *cr,
+         }
+         c = c1;
+     }
++    if (script_idx == UNICODE_SCRIPT_Unknown && c < 0x110000) {
++        if (cr_add_interval(cr1, c, 0x110000))
++            goto fail;
++    }
+ 
+     if (is_ext) {
+         /* add the script extensions */
+@@ -1167,7 +1178,7 @@ int unicode_script(CharRange *cr,
+         cr_free(cr1);
+         cr_free(cr2);
+     }
+-    goto fail;
++    return -1;
+ }
+ 
+ #define M(id) (1U << UNICODE_GC_ ## id)

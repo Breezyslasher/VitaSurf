@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!--
+  Positioned boxes of z-index auto and 0 are painted together, in tree
+  order, as CSS 2.1's appendix E has them (VitaSurf): a positioned box
+  under one of z-index auto had been painted, and hit, after the later
+  siblings of its parent, as the parent set it aside only when it was
+  painted itself. youtube.com's player, z-index 0 inside an auto, so
+  ranked over the control overlay after it, which every tap meant to
+  show the controls went past. Each case asks elementFromPoint at the
+  middle of its area, and the hit test of a tap goes the same way.
+  Every expected value is what Chrome gives. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>z-index auto in tree order</title>
+<style>
+body { margin: 0 }
+.case { position: relative; width: 200px; height: 100px; margin: 10px; }
+.fill { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+</style></head><body>
+<!-- 1: a z-index 0 box under an auto parent, then an auto sibling -->
+<div class="case" id="c1">
+ <div id="c1p" style="position:relative;height:100%"><div id="c1a" class="fill" style="z-index:0;background:red"></div></div>
+ <div id="c1b" class="fill" style="background:green"></div>
+</div>
+<!-- 2: the same with the overlay painting nothing of its own -->
+<div class="case" id="c2">
+ <div id="c2p" style="position:relative;height:100%"><div id="c2a" class="fill" style="z-index:0"><div id="c2in" class="fill" style="background:red"></div></div></div>
+ <div><div id="c2b" class="fill"></div></div>
+</div>
+<!-- 3: an auto box nested two deep under autos, then a later auto -->
+<div class="case" id="c3">
+ <div style="position:relative;height:100%"><div style="position:absolute;inset:0"><div id="c3a" class="fill" style="background:red"></div></div></div>
+ <div id="c3b" class="fill" style="background:green"></div>
+</div>
+<!-- 4: a later z-index 0 does not go under an earlier auto's child -->
+<div class="case" id="c4">
+ <div id="c4b" class="fill" style="z-index:0;background:green"></div>
+ <div style="position:relative;height:100%"><div id="c4a" class="fill" style="background:red"></div></div>
+</div>
+<!-- 5: z-index 1 under an auto still beats a later auto -->
+<div class="case" id="c5">
+ <div style="position:relative;height:100%"><div id="c5a" class="fill" style="z-index:1;background:green"></div></div>
+ <div id="c5b" class="fill" style="background:red"></div>
+</div>
+<!-- 6: a z-index 0 context's own z-index 10 child stays inside it -->
+<div class="case" id="c6">
+ <div style="position:relative;height:100%"><div class="fill" style="z-index:0"><div id="c6a" class="fill" style="z-index:10;background:red"></div></div></div>
+ <div id="c6b" class="fill" style="background:green"></div>
+</div>
+<pre id="out"></pre>
+<script>
+function at(id) {
+  var r = document.getElementById(id).getBoundingClientRect();
+  var e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return e ? e.id : null;
+}
+var CASES = [
+  ['auto sibling over a z-index 0 under an auto parent', function () { return at('c1'); }],
+  ['an overlay that paints nothing still on top', function () { return at('c2'); }],
+  ['nested autos then a later auto', function () { return at('c3'); }],
+  ['a later auto over an earlier z-index 0', function () { return at('c4'); }],
+  ['z-index 1 under an auto over a later auto', function () { return at('c5'); }],
+  ['a z-index 0 context keeps its z-index 10 inside', function () { return at('c6'); }]
+];
+var WANT = {
+  "auto sibling over a z-index 0 under an auto parent": "c1b",
+  "an overlay that paints nothing still on top": "c2b",
+  "nested autos then a later auto": "c3b",
+  "a later auto over an earlier z-index 0": "c4a",
+  "z-index 1 under an auto over a later auto": "c5a",
+  "a z-index 0 context keeps its z-index 10 inside": "c6b"
+};
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('z-auto-tree-order: ' + l); }
+setTimeout(function () {
+  CASES.forEach(function (c) {
+    var v;
+    try { v = c[1](); } catch (e) { v = 'threw ' + e.name; }
+    ok(c[0], JSON.stringify(v === undefined ? 'undefined' : v), JSON.stringify(WANT[c[0]]));
+  });
+  document.getElementById('out').textContent = out.join('\n');
+  console.log('z-auto-tree-order: done');
+}, 100);
+</script>
+</body></html>

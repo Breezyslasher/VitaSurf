@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<!--
+  setAttribute, removeAttribute and the child insertions through the
+  prelude's layers (VitaSurf): each layer under the outermost calls on
+  with its arguments named, not apply(this, arguments), and the
+  outermost makes each argument a string once, as WebIDL's DOMString
+  has it, where a name given as an object had its toString called by
+  every layer. What each layer does must still happen: inline handlers
+  from on* attributes, a custom element's attributeChangedCallback, and
+  insertBefore with an undefined or null reference. Each line must say
+  PASS; every expected answer is the DOM standard's.
+-->
+<html><head><meta charset="utf-8"><title>Attribute call layers</title></head>
+<body>
+<div id="box"></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('attribute-call-layers: ' + l); }
+function throwsType(f) { try { f(); return 'no throw'; } catch (e) { return e instanceof TypeError ? 'TypeError' : String(e && e.name); } }
+var box = document.getElementById('box'), e = document.createElement('div');
+
+var nameCalls = 0, valueCalls = 0;
+e.setAttribute({ toString: function () { nameCalls++; return 'title'; } },
+               { toString: function () { valueCalls++; return 'hello'; } });
+ok('a name object is made a string once', nameCalls, 1);
+ok('a value object is made a string once', valueCalls, 1);
+ok('the attribute is set from them', e.getAttribute('title'), 'hello');
+var order = [];
+e.setAttribute({ toString: function () { order.push('name'); return 'lang'; } },
+               { toString: function () { order.push('value'); return 'en'; } });
+ok('the name before the value', order.join(','), 'name,value');
+var rmCalls = 0;
+e.removeAttribute({ toString: function () { rmCalls++; return 'title'; } });
+ok('removeAttribute makes its name a string once', rmCalls, 1);
+ok('and removes it', e.hasAttribute('title'), false);
+ok('setAttribute with a Symbol name', throwsType(function () { e.setAttribute(Symbol('a'), 'v'); }), 'TypeError');
+ok('setAttribute with one argument', throwsType(function () { e.setAttribute('a'); }), 'TypeError');
+ok('removeAttribute with none', throwsType(function () { e.removeAttribute(); }), 'TypeError');
+e.setAttribute('a', undefined);
+ok('an undefined value is "undefined"', e.getAttribute('a'), 'undefined');
+e.setAttribute('b', null);
+ok('a null value is "null"', e.getAttribute('b'), 'null');
+
+window.hits = 0;
+var btn = document.createElement('button');
+box.appendChild(btn);
+btn.setAttribute('onclick', 'window.hits++');
+btn.click();
+ok('an onclick attribute is a handler', window.hits, 1);
+btn.setAttribute('ONCLICK', 'window.hits += 10');
+btn.click();
+ok('in any case', window.hits, 11);
+btn.removeAttribute('onclick');
+btn.click();
+ok('and goes with the attribute', window.hits, 11);
+
+var seen = [];
+customElements.define('x-watch', class extends HTMLElement {
+  static get observedAttributes() { return ['mode']; }
+  attributeChangedCallback(n, was, now) { seen.push(n + ':' + was + '>' + now); }
+});
+var w = document.createElement('x-watch');
+w.setAttribute('mode', 'a');
+w.setAttribute('other', 'x');
+w.removeAttribute('mode');
+ok('attributeChangedCallback for the observed attribute alone', seen.join(' '), 'mode:null>a mode:a>null');
+
+var p = document.createElement('div'), a = document.createElement('i'), b = document.createElement('b'), c = document.createElement('u');
+p.appendChild(a);
+p.insertBefore(b, undefined);
+p.insertBefore(c, null);
+ok('insertBefore with undefined and null appends', p.innerHTML, '<i></i><b></b><u></u>');
+var d = document.createElement('s');
+ok('replaceChild gives back the old child', p.replaceChild(d, b), b);
+ok('and puts the new one in its place', p.innerHTML, '<i></i><s></s><u></u>');
+ok('removeChild gives back the child', p.removeChild(a), a);
+ok('appendChild gives back the child', p.appendChild(a), a);
+ok('what is left', p.innerHTML, '<s></s><u></u><i></i>');
+ok('appendChild of a non-node', throwsType(function () { p.appendChild({}); }), 'TypeError');
+
+document.getElementById('out').textContent = out.join('\n');
+console.log('attribute-call-layers: done');
+</script>
+</body></html>
