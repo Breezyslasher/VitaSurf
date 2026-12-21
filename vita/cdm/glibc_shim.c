@@ -1143,11 +1143,27 @@ static int g_mprotect(void *p, uint32_t len, int32_t prot)
 	return 0;
 }
 
+/* madvise: advice is only advice, and none is acted on here, but what
+ * Linux refuses is refused as Linux refuses it: an advice value it does
+ * not know (EINVAL; BoringSSL asks with -1 to learn whether madvise is
+ * real), the two that need CAP_SYS_ADMIN (EPERM), and an address not on
+ * a page (EINVAL), in that order */
 static int g_madvise(void *p, uint32_t len, int32_t advice)
 {
-	(void)p;
 	(void)len;
-	(void)advice;
+	if (advice == 100 || advice == 101) {	/* HWPOISON, SOFT_OFFLINE */
+		set_errno(G_EPERM);
+		return -1;
+	}
+	/* NORMAL 0 to DONTNEED 4, FREE 8 to COLLAPSE 25 (Linux 6.1) */
+	if (advice < 0 || (advice > 4 && advice < 8) || advice > 25) {
+		set_errno(G_EINVAL);
+		return -1;
+	}
+	if (((uintptr_t)p & 4095u) != 0) {
+		set_errno(G_EINVAL);
+		return -1;
+	}
 	return 0;
 }
 
