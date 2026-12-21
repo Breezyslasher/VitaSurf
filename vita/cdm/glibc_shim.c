@@ -59,6 +59,7 @@
 #define G_EACCES 13
 #define G_EBUSY 16
 #define G_EINVAL 22
+#define G_EMFILE 24
 #define G_ENOTTY 25
 #define G_EDEADLK 35
 #define G_ENOSYS 38
@@ -1145,13 +1146,87 @@ static int g_madvise(void *p, uint32_t len, int32_t advice)
 	return 0;
 }
 
-/* ---- files: the random devices, and nothing else ---- */
+/* ---- files: the random devices and /proc/cpuinfo, nothing else ---- */
 #define FD_RANDOM 1000
+
+/* /proc/cpuinfo as Linux writes it for this CPU on 32-bit ARM: a Cortex-A9
+ * (implementer 0x41, part 0xc09), the features getauxval's AT_HWCAP gives,
+ * and the three cores sysconf reports. The variant and revision are 0:
+ * MIDR cannot be read outside the kernel here, so they are not known. */
+#define CPUINFO_CORE(n) \
+	"processor\t: " #n "\n" \
+	"model name\t: ARMv7 Processor rev 0 (v7l)\n" \
+	"Features\t: half thumb fastmult vfp edsp neon vfpv3 tls vfpd32\n" \
+	"CPU implementer\t: 0x41\n" \
+	"CPU architecture: 7\n" \
+	"CPU variant\t: 0x0\n" \
+	"CPU part\t: 0xc09\n" \
+	"CPU revision\t: 0\n\n"
+static const char cpuinfo_text[] = CPUINFO_CORE(0) CPUINFO_CORE(1)
+	CPUINFO_CORE(2) "Hardware\t: PlayStation Vita\n";
+
+/* each open of /proc/cpuinfo is a descriptor of its own with its own place */
+#define FD_CPUINFO 1001
+#define CPUINFO_OPENS 8
+static struct { bool open; uint32_t at; } cpuinfo_fds[CPUINFO_OPENS];
+static pthread_mutex_t cpuinfo_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int cpuinfo_slot(int fd)
+{
+	return fd >= FD_CPUINFO && fd < FD_CPUINFO + CPUINFO_OPENS ?
+		fd - FD_CPUINFO : -1;
+}
+
+static int cpuinfo_open(int32_t flags)
+{
+	int i;
+
+	if ((flags & 3) != 0) {		/* O_WRONLY or O_RDWR */
+		set_errno(G_EACCES);
+		return -1;
+	}
+	pthread_mutex_lock(&cpuinfo_lock);
+	for (i = 0; i < CPUINFO_OPENS; i++)
+		if (!cpuinfo_fds[i].open) {
+			cpuinfo_fds[i].open = true;
+			cpuinfo_fds[i].at = 0;
+			break;
+		}
+	pthread_mutex_unlock(&cpuinfo_lock);
+	if (i == CPUINFO_OPENS) {
+		set_errno(G_EMFILE);
+		return -1;
+	}
+	return FD_CPUINFO + i;
+}
+
+/* -1 with errno for a descriptor that is not an open one of these */
+static int32_t cpuinfo_read(int fd, void *buf, uint32_t n)
+{
+	int i = cpuinfo_slot(fd);
+	uint32_t len = sizeof(cpuinfo_text) - 1, at;
+
+	pthread_mutex_lock(&cpuinfo_lock);
+	if (i < 0 || !cpuinfo_fds[i].open) {
+		pthread_mutex_unlock(&cpuinfo_lock);
+		set_errno(G_EBADF);
+		return -1;
+	}
+	at = cpuinfo_fds[i].at;
+	if (n > len - at)
+		n = len - at;
+	memcpy(buf, cpuinfo_text + at, n);
+	cpuinfo_fds[i].at = at + n;
+	pthread_mutex_unlock(&cpuinfo_lock);
+	return (int32_t)n;
+}
 
 static int g_open(const char *path, int32_t flags, ...)
 {
 	if (strcmp(path, "/dev/urandom") == 0 || strcmp(path, "/dev/random") == 0)
 		return FD_RANDOM;
+	if (strcmp(path, "/proc/cpuinfo") == 0)
+		return cpuinfo_open(flags);
 	refused("open %s (flags 0x%x)", path, (unsigned int)flags);
 	set_errno(G_ENOENT);
 	return -1;
@@ -1167,8 +1242,7 @@ static int32_t g_read(int fd, void *buf, uint32_t n)
 {
 	if (fd == FD_RANDOM)
 		return random_fill(buf, n) ? (int32_t)n : -1;
-	set_errno(G_EBADF);
-	return -1;
+	return cpuinfo_read(fd, buf, n);
 }
 
 static int32_t g_write(int fd, const void *buf, uint32_t n)
@@ -1184,7 +1258,13 @@ static int32_t g_write(int fd, const void *buf, uint32_t n)
 
 static int g_close(int fd)
 {
-	(void)fd;
+	int i = cpuinfo_slot(fd);
+
+	if (i >= 0) {
+		pthread_mutex_lock(&cpuinfo_lock);
+		cpuinfo_fds[i].open = false;
+		pthread_mutex_unlock(&cpuinfo_lock);
+	}
 	return 0;
 }
 
@@ -1205,10 +1285,22 @@ static int fill_stat_random(void *st)
 	return 0;
 }
 
+/* a file of /proc: regular, read-only, and of size 0 as Linux reports */
+static int fill_stat_proc(void *st)
+{
+	uint32_t mode = 0100444;
+
+	memset(st, 0, 104);
+	memcpy((uint8_t *)st + 16, &mode, 4);
+	return 0;
+}
+
 static int g_stat(const char *path, void *st)
 {
 	if (strcmp(path, "/dev/urandom") == 0)
 		return fill_stat_random(st);
+	if (strcmp(path, "/proc/cpuinfo") == 0)
+		return fill_stat_proc(st);
 	refused("stat %s", path);
 	set_errno(G_ENOENT);
 	return -1;
@@ -1218,6 +1310,8 @@ static int g_fstat(int fd, void *st)
 {
 	if (fd == FD_RANDOM)
 		return fill_stat_random(st);
+	if (cpuinfo_slot(fd) >= 0 && cpuinfo_fds[cpuinfo_slot(fd)].open)
+		return fill_stat_proc(st);
 	set_errno(G_EBADF);
 	return -1;
 }
