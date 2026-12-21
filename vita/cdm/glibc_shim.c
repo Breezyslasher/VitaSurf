@@ -61,6 +61,7 @@
 #define G_ENOTTY 25
 #define G_EDEADLK 35
 #define G_ENOSYS 38
+#define G_EILSEQ 84
 #define G_ETIMEDOUT 110
 
 /* aligned memory: newlib on the Vita has memalign and no posix_memalign */
@@ -1818,6 +1819,525 @@ static const uint16_t **g_ctype_b_loc(void) { pthread_once(&ctype_once, ctype_ma
 static const int32_t **g_ctype_tolower_loc(void) { pthread_once(&ctype_once, ctype_make); return &ctype_lower_ptr; }
 static const int32_t **g_ctype_toupper_loc(void) { pthread_once(&ctype_once, ctype_make); return &ctype_upper_ptr; }
 
+/* ---- the C locale, the one this system has ----
+ * glibc's locale_t points at a struct __locale_struct, and libstdc++'s
+ * ctype<char> reads its ctype tables from it; a locale is made only for
+ * "C" and "POSIX" (and "" and "C.UTF-8", what an empty environment and a
+ * newer glibc's default come to, as ASCII here), any other name refused
+ * as glibc refuses a locale it does not have. */
+struct g_locale {
+	const void *locales[13];
+	const uint16_t *ctype_b;
+	const int32_t *ctype_tolower, *ctype_toupper;
+	const char *names[13];
+};
+#define G_LC_GLOBAL_LOCALE ((struct g_locale *)-1)
+static const uint32_t locale_data_blank[64];
+static struct g_locale c_locale;
+static pthread_once_t c_locale_once = PTHREAD_ONCE_INIT;
+static pthread_key_t uselocale_key;
+
+static void c_locale_make(void)
+{
+	int i;
+
+	/* the ctype tables are made first (the_c_locale) */
+	for (i = 0; i < 13; i++) {
+		c_locale.locales[i] = locale_data_blank;
+		c_locale.names[i] = "C";
+	}
+	c_locale.ctype_b = ctype_b_ptr;
+	c_locale.ctype_tolower = ctype_lower_ptr;
+	c_locale.ctype_toupper = ctype_upper_ptr;
+	pthread_key_create(&uselocale_key, NULL);
+}
+
+static struct g_locale *the_c_locale(void)
+{
+	pthread_once(&ctype_once, ctype_make);
+	pthread_once(&c_locale_once, c_locale_make);
+	return &c_locale;
+}
+
+static bool locale_name_is_c(const char *name)
+{
+	return name[0] == '\0' || strcmp(name, "C") == 0 ||
+		strcmp(name, "POSIX") == 0 || strncmp(name, "C.", 2) == 0;
+}
+
+static struct g_locale *g_newlocale(int mask, const char *name,
+				    struct g_locale *base)
+{
+	(void)mask;
+	(void)base;
+	if (name == NULL) {
+		set_errno(G_EINVAL);
+		return NULL;
+	}
+	if (!locale_name_is_c(name)) {
+		refused("the locale %s (only C is here)", name);
+		set_errno(G_ENOENT);
+		return NULL;
+	}
+	return the_c_locale();
+}
+
+static void g_freelocale(struct g_locale *l)
+{
+	(void)l;
+}
+
+static struct g_locale *g_duplocale(struct g_locale *l)
+{
+	(void)l;
+	return the_c_locale();
+}
+
+static struct g_locale *g_uselocale(struct g_locale *l)
+{
+	struct g_locale *was;
+
+	the_c_locale();
+	was = pthread_getspecific(uselocale_key);
+	if (was == NULL)
+		was = G_LC_GLOBAL_LOCALE;
+	if (l != NULL)
+		pthread_setspecific(uselocale_key,
+				    l == G_LC_GLOBAL_LOCALE ? NULL : l);
+	return was;
+}
+
+static char *g_setlocale(int category, const char *name)
+{
+	static char c_name[] = "C";
+
+	(void)category;
+	if (name == NULL || locale_name_is_c(name))
+		return c_name;
+	refused("the locale %s (only C is here)", name);
+	return NULL;
+}
+
+/* glibc's struct lconv */
+struct g_lconv {
+	char *decimal_point, *thousands_sep, *grouping, *int_curr_symbol,
+		*currency_symbol, *mon_decimal_point, *mon_thousands_sep,
+		*mon_grouping, *positive_sign, *negative_sign;
+	char frac[14];
+};
+
+static struct g_lconv *g_localeconv(void)
+{
+	static char dot[] = ".", none[] = "";
+	static struct g_lconv lc = {
+		dot, none, none, none, none, none, none, none, none, none,
+		{ 127, 127, 127, 127, 127, 127, 127, 127,
+		  127, 127, 127, 127, 127, 127 }
+	};
+	return &lc;
+}
+
+/* nl_langinfo's items: the category in the high half, glibc's numbers */
+static const char *langinfo_c(uint32_t item)
+{
+	static const char *const day[] = { "Sunday", "Monday", "Tuesday",
+		"Wednesday", "Thursday", "Friday", "Saturday" };
+	static const char *const mon[] = { "January", "February", "March",
+		"April", "May", "June", "July", "August", "September",
+		"October", "November", "December" };
+	static char abday[7][4], abmon[12][4];
+	uint32_t cat = item >> 16, i = item & 0xffff;
+	int k;
+
+	if (abday[0][0] == 0) {
+		for (k = 0; k < 7; k++)
+			memcpy(abday[k], day[k], 3);
+		for (k = 0; k < 12; k++)
+			memcpy(abmon[k], mon[k], 3);
+	}
+	switch (cat) {
+	case 0:	/* LC_CTYPE */
+		return i == 14 ? "ANSI_X3.4-1968" : "";
+	case 1:	/* LC_NUMERIC: RADIXCHAR, THOUSEP, GROUPING */
+		return i == 0 ? "." : "";
+	case 2:	/* LC_TIME */
+		if (i < 7) return abday[i];
+		if (i < 14) return day[i - 7];
+		if (i < 26) return abmon[i - 14];
+		if (i < 38) return mon[i - 26];
+		switch (i) {
+		case 38: return "AM";
+		case 39: return "PM";
+		case 40: return "%a %b %e %H:%M:%S %Y";
+		case 41: return "%m/%d/%y";
+		case 42: return "%H:%M:%S";
+		case 43: return "%I:%M:%S %p";
+		default: return "";
+		}
+	case 4:	/* LC_MONETARY: the strings, then the CHAR_MAX values */
+		return i >= 7 && i <= 20 ? "\177" : "";
+	case 5:	/* LC_MESSAGES */
+		switch (i) {
+		case 0: return "^[yY]";
+		case 1: return "^[nN]";
+		default: return "";
+		}
+	default:
+		return "";
+	}
+}
+
+static const char *g_nl_langinfo(uint32_t item) { return langinfo_c(item); }
+static const char *g_nl_langinfo_l(uint32_t item, struct g_locale *l)
+{
+	(void)l;
+	return langinfo_c(item);
+}
+
+static int g_strcoll_l(const char *a, const char *b, struct g_locale *l)
+{
+	(void)l;
+	return strcmp(a, b);
+}
+
+static size_t g_strxfrm(char *d, const char *s, size_t n)
+{
+	size_t len = strlen(s);
+
+	if (n > 0) {
+		size_t k = len < n - 1 ? len : n - 1;
+
+		memcpy(d, s, k);
+		d[k] = '\0';
+	}
+	return len;
+}
+
+static size_t g_strxfrm_l(char *d, const char *s, size_t n, struct g_locale *l)
+{
+	(void)l;
+	return g_strxfrm(d, s, n);
+}
+
+static double g_strtod_l(const char *s, char **e, struct g_locale *l) { (void)l; return strtod(s, e); }
+static float g_strtof_l(const char *s, char **e, struct g_locale *l) { (void)l; return strtof(s, e); }
+/* long double is a double on 32-bit ARM */
+static double g_strtold(const char *s, char **e) { return strtod(s, e); }
+
+static size_t g_strftime_l(char *d, size_t n, const char *f,
+			   const struct tm *t, struct g_locale *l)
+{
+	(void)l;
+	return strftime(d, n, f, t);
+}
+
+/* ---- wide characters: glibc's wchar_t is 32 bits, the C locale ASCII ---- */
+typedef uint32_t g_wchar;
+#define G_WEOF 0xffffffffu
+
+static size_t g_wcslen(const g_wchar *s) { size_t n = 0; while (s[n]) n++; return n; }
+
+static int g_wcscmp(const g_wchar *a, const g_wchar *b)
+{
+	while (*a && *a == *b) {
+		a++;
+		b++;
+	}
+	return *a < *b ? -1 : *a > *b;
+}
+
+static int g_wcscoll_l(const g_wchar *a, const g_wchar *b, struct g_locale *l) { (void)l; return g_wcscmp(a, b); }
+
+static size_t g_wcsxfrm_l(g_wchar *d, const g_wchar *s, size_t n, struct g_locale *l)
+{
+	size_t len = g_wcslen(s);
+
+	(void)l;
+	if (n > 0) {
+		size_t k = len < n - 1 ? len : n - 1;
+
+		memcpy(d, s, k * sizeof(g_wchar));
+		d[k] = 0;
+	}
+	return len;
+}
+
+static g_wchar *g_wmemchr(const g_wchar *s, g_wchar c, size_t n)
+{
+	for (; n; n--, s++)
+		if (*s == c)
+			return (g_wchar *)s;
+	return NULL;
+}
+
+static int g_wmemcmp(const g_wchar *a, const g_wchar *b, size_t n)
+{
+	for (; n; n--, a++, b++)
+		if (*a != *b)
+			return *a < *b ? -1 : 1;
+	return 0;
+}
+
+static g_wchar *g_wmemcpy(g_wchar *d, const g_wchar *s, size_t n) { memcpy(d, s, n * sizeof(g_wchar)); return d; }
+static g_wchar *g_wmemmove(g_wchar *d, const g_wchar *s, size_t n) { memmove(d, s, n * sizeof(g_wchar)); return d; }
+
+static g_wchar *g_wmemset(g_wchar *d, g_wchar c, size_t n)
+{
+	size_t i;
+
+	for (i = 0; i < n; i++)
+		d[i] = c;
+	return d;
+}
+
+static g_wchar *g_wmemcpy_chk(g_wchar *d, const g_wchar *s, size_t n, size_t dn)
+{
+	if (n > dn)
+		g_chk_fail();
+	return g_wmemcpy(d, s, n);
+}
+
+static g_wchar *g_wmemset_chk(g_wchar *d, g_wchar c, size_t n, size_t dn)
+{
+	if (n > dn)
+		g_chk_fail();
+	return g_wmemset(d, c, n);
+}
+
+static uint32_t g_btowc(int c) { return c >= 0 && c < 128 ? (uint32_t)c : G_WEOF; }
+static int g_wctob(uint32_t c) { return c < 128 ? (int)c : -1; }
+static size_t g_mb_cur_max(void) { return 1; }
+
+static uint32_t g_towupper_l(uint32_t c, struct g_locale *l) { (void)l; return c >= 'a' && c <= 'z' ? c - 32 : c; }
+static uint32_t g_towlower_l(uint32_t c, struct g_locale *l) { (void)l; return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+
+/* wctype: a class's name to a number iswctype takes back (glibc's is a
+   table's address, which libstdc++ only keeps and hands back) */
+static const char *const wclass[] = { "alnum", "alpha", "blank", "cntrl",
+	"digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit" };
+
+static unsigned long g_wctype_l(const char *name, struct g_locale *l)
+{
+	unsigned long i;
+
+	(void)l;
+	for (i = 0; i < sizeof(wclass) / sizeof(wclass[0]); i++)
+		if (strcmp(name, wclass[i]) == 0)
+			return i + 1;
+	return 0;
+}
+
+static int g_iswctype_l(uint32_t c, unsigned long t, struct g_locale *l)
+{
+	int u = (int)c;
+
+	(void)l;
+	if (c >= 128)
+		return 0;
+	switch (t) {
+	case 1: return isalnum(u) != 0;
+	case 2: return isalpha(u) != 0;
+	case 3: return u == ' ' || u == '\t';
+	case 4: return iscntrl(u) != 0;
+	case 5: return isdigit(u) != 0;
+	case 6: return isgraph(u) != 0;
+	case 7: return islower(u) != 0;
+	case 8: return isprint(u) != 0;
+	case 9: return ispunct(u) != 0;
+	case 10: return isspace(u) != 0;
+	case 11: return isupper(u) != 0;
+	case 12: return isxdigit(u) != 0;
+	default: return 0;
+	}
+}
+
+/* multibyte conversion in the C locale: a byte is a character, past 127
+   none (EILSEQ), as glibc's ASCII C locale has it */
+static size_t g_mbrtowc(g_wchar *pwc, const char *s, size_t n, void *ps)
+{
+	unsigned char c;
+
+	(void)ps;
+	if (s == NULL)
+		return 0;
+	if (n == 0)
+		return (size_t)-2;
+	c = (unsigned char)*s;
+	if (c >= 128) {
+		set_errno(G_EILSEQ);
+		return (size_t)-1;
+	}
+	if (pwc != NULL)
+		*pwc = c;
+	return c != 0;
+}
+
+static size_t g_mbrlen(const char *s, size_t n, void *ps) { return g_mbrtowc(NULL, s, n, ps); }
+
+static size_t g_wcrtomb(char *s, g_wchar wc, void *ps)
+{
+	(void)ps;
+	if (s == NULL)
+		return 1;
+	if (wc >= 128) {
+		set_errno(G_EILSEQ);
+		return (size_t)-1;
+	}
+	*s = (char)wc;
+	return 1;
+}
+
+static size_t g_mbsnrtowcs(g_wchar *d, const char **src, size_t nms,
+			   size_t len, void *ps)
+{
+	const unsigned char *s = (const unsigned char *)*src;
+	size_t k = 0;
+
+	(void)ps;
+	while (nms > 0 && (d == NULL || k < len)) {
+		if (*s >= 128) {
+			if (d != NULL)
+				*src = (const char *)s;
+			set_errno(G_EILSEQ);
+			return (size_t)-1;
+		}
+		if (d != NULL)
+			d[k] = *s;
+		if (*s == 0) {
+			if (d != NULL)
+				*src = NULL;
+			return k;
+		}
+		k++;
+		s++;
+		nms--;
+	}
+	if (d != NULL)
+		*src = (const char *)s;
+	return k;
+}
+
+static size_t g_mbsrtowcs(g_wchar *d, const char **src, size_t len, void *ps)
+{
+	return g_mbsnrtowcs(d, src, (size_t)-1, len, ps);
+}
+
+static size_t g_mbsnrtowcs_chk(g_wchar *d, const char **src, size_t nms,
+			       size_t len, void *ps, size_t dn)
+{
+	if (d != NULL && len > dn)
+		g_chk_fail();
+	return g_mbsnrtowcs(d, src, nms, len, ps);
+}
+
+static size_t g_mbsrtowcs_chk(g_wchar *d, const char **src, size_t len,
+			      void *ps, size_t dn)
+{
+	if (d != NULL && len > dn)
+		g_chk_fail();
+	return g_mbsrtowcs(d, src, len, ps);
+}
+
+static size_t g_wcsnrtombs(char *d, const g_wchar **src, size_t nwc,
+			   size_t len, void *ps)
+{
+	const g_wchar *s = *src;
+	size_t k = 0;
+
+	(void)ps;
+	while (nwc > 0 && (d == NULL || k < len)) {
+		if (*s >= 128) {
+			if (d != NULL)
+				*src = s;
+			set_errno(G_EILSEQ);
+			return (size_t)-1;
+		}
+		if (d != NULL)
+			d[k] = (char)*s;
+		if (*s == 0) {
+			if (d != NULL)
+				*src = NULL;
+			return k;
+		}
+		k++;
+		s++;
+		nwc--;
+	}
+	if (d != NULL)
+		*src = s;
+	return k;
+}
+
+static size_t g_wcsrtombs(char *d, const g_wchar **src, size_t len, void *ps)
+{
+	return g_wcsnrtombs(d, src, (size_t)-1, len, ps);
+}
+
+/* wcsftime: strftime's text widened, which is ASCII in this locale */
+static size_t g_wcsftime_l(g_wchar *d, size_t n, const g_wchar *f,
+			   const struct tm *t, struct g_locale *l)
+{
+	char fmt[256], out[512];
+	size_t i, k;
+
+	(void)l;
+	for (i = 0; f[i] && i < sizeof(fmt) - 1; i++)
+		fmt[i] = f[i] < 128 ? (char)f[i] : '?';
+	fmt[i] = '\0';
+	k = strftime(out, sizeof(out), fmt, t);
+	if (k == 0 || k >= n)
+		return 0;
+	for (i = 0; i < k; i++)
+		d[i] = (unsigned char)out[i];
+	d[k] = 0;
+	return k;
+}
+
+/* ---- messages and character sets: no catalogues, no conversions ---- */
+static const char *g_gettext(const char *m) { return m; }
+static const char *g_dgettext(const char *d, const char *m) { (void)d; return m; }
+static const char *g_dcgettext(const char *d, const char *m, int c) { (void)d; (void)c; return m; }
+static const char *g_bindtextdomain(const char *d, const char *dir) { (void)d; return dir ? dir : "/usr/share/locale"; }
+static const char *g_bind_textdomain_codeset(const char *d, const char *cs) { (void)d; return cs; }
+
+static void *g_iconv_open(const char *to, const char *from)
+{
+	refused("a character set conversion from %s to %s", from, to);
+	set_errno(G_EINVAL);
+	return (void *)-1;
+}
+
+static size_t g_iconv(void *cd, char **in, size_t *inl, char **out, size_t *outl)
+{
+	(void)cd; (void)in; (void)inl; (void)out; (void)outl;
+	set_errno(G_EBADF);
+	return (size_t)-1;
+}
+
+static int g_iconv_close(void *cd) { (void)cd; return 0; }
+
+static uint32_t g_arc4random(void)
+{
+	uint32_t v = 0;
+
+	if (!random_fill(&v, sizeof(v)))
+		die("no random numbers for arc4random");
+	return v;
+}
+
+static void g_arc4random_buf(void *p, size_t n)
+{
+	if (!random_fill(p, n))
+		die("no random numbers for arc4random_buf");
+}
+
+static int g_ioctl(int fd, unsigned long req, ...)
+{
+	refused("ioctl 0x%lx on descriptor %d", req, fd);
+	set_errno(G_ENOTTY);
+	return -1;
+}
+
 static int g_isoc99_sscanf(const char *s, const char *fmt, ...)
 {
 	va_list ap;
@@ -1897,6 +2417,51 @@ static const struct entry table[] = {
 	F("__xpg_strerror_r", g_strerror_r),
 	F("__ctype_b_loc", g_ctype_b_loc), F("__ctype_tolower_loc", g_ctype_tolower_loc),
 	F("__ctype_toupper_loc", g_ctype_toupper_loc),
+	/* the C locale */
+	F("newlocale", g_newlocale), F("__newlocale", g_newlocale),
+	F("freelocale", g_freelocale), F("__freelocale", g_freelocale),
+	F("duplocale", g_duplocale), F("__duplocale", g_duplocale),
+	F("uselocale", g_uselocale), F("__uselocale", g_uselocale),
+	F("setlocale", g_setlocale), F("localeconv", g_localeconv),
+	F("nl_langinfo", g_nl_langinfo), F("nl_langinfo_l", g_nl_langinfo_l),
+	F("__nl_langinfo_l", g_nl_langinfo_l),
+	SAME(strcoll), F("strcoll_l", g_strcoll_l), F("__strcoll_l", g_strcoll_l),
+	F("strxfrm", g_strxfrm), F("strxfrm_l", g_strxfrm_l),
+	F("__strxfrm_l", g_strxfrm_l),
+	F("strtod_l", g_strtod_l), F("__strtod_l", g_strtod_l),
+	F("strtof_l", g_strtof_l), F("__strtof_l", g_strtof_l),
+	F("strtold", g_strtold), F("strtold_l", g_strtod_l),
+	F("__strtold_l", g_strtod_l),
+	SAME(strftime), F("strftime_l", g_strftime_l),
+	F("__strftime_l", g_strftime_l),
+	F("wcsftime_l", g_wcsftime_l), F("__wcsftime_l", g_wcsftime_l),
+	/* wide characters */
+	F("wcslen", g_wcslen), F("wcscmp", g_wcscmp),
+	F("wcscoll_l", g_wcscoll_l), F("__wcscoll_l", g_wcscoll_l),
+	F("wcsxfrm_l", g_wcsxfrm_l), F("__wcsxfrm_l", g_wcsxfrm_l),
+	F("wmemchr", g_wmemchr), F("wmemcmp", g_wmemcmp),
+	F("wmemcpy", g_wmemcpy), F("wmemmove", g_wmemmove),
+	F("wmemset", g_wmemset), F("__wmemcpy_chk", g_wmemcpy_chk),
+	F("__wmemset_chk", g_wmemset_chk),
+	F("btowc", g_btowc), F("wctob", g_wctob),
+	F("__ctype_get_mb_cur_max", g_mb_cur_max),
+	F("towupper_l", g_towupper_l), F("__towupper_l", g_towupper_l),
+	F("towlower_l", g_towlower_l), F("__towlower_l", g_towlower_l),
+	F("wctype_l", g_wctype_l), F("__wctype_l", g_wctype_l),
+	F("iswctype_l", g_iswctype_l), F("__iswctype_l", g_iswctype_l),
+	F("mbrtowc", g_mbrtowc), F("mbrlen", g_mbrlen), F("wcrtomb", g_wcrtomb),
+	F("mbsrtowcs", g_mbsrtowcs), F("mbsnrtowcs", g_mbsnrtowcs),
+	F("__mbsrtowcs_chk", g_mbsrtowcs_chk),
+	F("__mbsnrtowcs_chk", g_mbsnrtowcs_chk),
+	F("wcsrtombs", g_wcsrtombs), F("wcsnrtombs", g_wcsnrtombs),
+	/* messages, character sets, random numbers, devices */
+	F("gettext", g_gettext), F("dgettext", g_dgettext),
+	F("dcgettext", g_dcgettext), F("bindtextdomain", g_bindtextdomain),
+	F("bind_textdomain_codeset", g_bind_textdomain_codeset),
+	F("iconv_open", g_iconv_open), F("iconv", g_iconv),
+	F("iconv_close", g_iconv_close),
+	F("arc4random", g_arc4random), F("arc4random_buf", g_arc4random_buf),
+	F("ioctl", g_ioctl), F("__ioctl_time64", g_ioctl),
 	SAME(snprintf), SAME(vsnprintf), SAME(sprintf), SAME(vsprintf),
 	SAME(sscanf), SAME(vsscanf),
 	F("__isoc99_sscanf", g_isoc99_sscanf), F("__isoc99_vsscanf", vsscanf),

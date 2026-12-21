@@ -22,6 +22,9 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <locale.h>
+#include <langinfo.h>
+#include <sstream>
 #include <sys/auxv.h>
 #include <time.h>
 #include <unistd.h>
@@ -97,6 +100,29 @@ public:
 		calls_here++;
 		if (strcmp(seen().text, "made 42") != 0)
 			fail_ = "a static";
+		/* libstdc++'s locale machinery, as a module's static
+		   libstdc++ starts it: the C locale through newlocale, its
+		   ctype tables read from the locale itself */
+		{
+			std::ostringstream os;
+			std::wostringstream ws;
+			locale_t c = newlocale(LC_ALL_MASK, "C", (locale_t)0);
+
+			os << 42 << ' ' << 1.5;
+			ws << L"w" << 7;
+			if (os.str() != "42 1.5" || ws.str() != L"w7")
+				fail_ = "a string stream";
+			if (c == (locale_t)0 || c->__ctype_b == nullptr ||
+			    !(c->__ctype_b['a'] & _ISalpha) ||
+			    strcmp(nl_langinfo_l(RADIXCHAR, c), ".") != 0 ||
+			    uselocale((locale_t)0) != LC_GLOBAL_LOCALE)
+				fail_ = "the C locale";
+			if (newlocale(LC_ALL_MASK, "fr_FR.UTF-8",
+				      (locale_t)0) != (locale_t)0)
+				fail_ = "a locale this system has not";
+			if (c != (locale_t)0)
+				freelocale(c);
+		}
 		if (large_at[0] != large || *large_at[0] != 0 ||
 		    *large_at[1] != 0 || large[sizeof(large) / 2] != 0)
 			fail_ = "zeroed data";

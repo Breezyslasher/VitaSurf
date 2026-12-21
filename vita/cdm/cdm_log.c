@@ -9,6 +9,11 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "cdm_log.h"
 
@@ -56,5 +61,26 @@ unsigned int cdm_log_drain(void (*emit)(const char *line))
 		count--;
 		pthread_mutex_unlock(&lock);
 		emit(buf);
+	}
+}
+
+bool cdm_log_settle(unsigned int ms)
+{
+	unsigned int waited = 0, left;
+
+	for (;;) {
+		pthread_mutex_lock(&lock);
+		left = count;
+		pthread_mutex_unlock(&lock);
+		if (left == 0)
+			return true;
+		if (waited >= ms)
+			return false;
+#ifdef __vita__
+		sceKernelDelayThread(20000);
+#else
+		usleep(20000);
+#endif
+		waited += 20;
 	}
 }

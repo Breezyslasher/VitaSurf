@@ -667,6 +667,8 @@ void *thread_main(void *arg)
 		return NULL;
 	}
 	if (c->module.init) {
+		cdm_log("cdm: calling InitializeCdmModule_4");
+		cdm_log_settle(3000);
 		c->module.init();
 		cdm_log("cdm: InitializeCdmModule_4 returned");
 	}
@@ -674,6 +676,8 @@ void *thread_main(void *arg)
 		cdm_log("cdm: the module says it is version %s",
 			c->module.version());
 	for (v = 11; v >= 10 && inst == NULL; v--) {
+		cdm_log("cdm: asking for interface %d", v);
+		cdm_log_settle(3000);
 		inst = c->module.create(v, c->test.key_system,
 					(uint32_t)strlen(c->test.key_system),
 					get_host, c);
@@ -692,6 +696,8 @@ void *thread_main(void *arg)
 	c->cdm = (cdm::ContentDecryptionModule_11 *)inst;
 	/* no distinctive identifier; its own files kept, as a browser
 	 * keeps a CDM's for it */
+	cdm_log("cdm: initialising the instance");
+	cdm_log_settle(3000);
 	c->cdm->Initialize(false, true, false);
 	until = now_ms() + 30000;
 	while (!c->done && now_ms() < until)

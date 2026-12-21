@@ -1119,6 +1119,10 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		exec_sync(m, m->mem, need, false);
 		exec_sync(m, m->stubs, (size_t)m->nsyms * 16, true);
 	}
+	/* what the log has so far, written before any of its code runs */
+	cdm_log("cdm: running its initialisers");
+	if (!cdm_log_settle(3000))
+		cdm_log("cdm: the log was not written in 3 s; going on");
 	{
 		static char arg0[] = "vitasurf";
 		static char *argv[] = { arg0, NULL };
