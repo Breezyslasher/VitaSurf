@@ -62,6 +62,7 @@ log the first boxes of each page.
     vita/input/           focus, scrolling, buttons, IME
     vita/platform/        paths, logging, networking, heap, entry point
     vita/js/              QuickJS bindings and the JavaScript prelude
+    vita/vproc/           virtual filesystem behind the Linux file calls
     vita/netsurf/         NetSurf Makefile.config for the Vita
     resources/            default Choices, home page, CA bundle, fonts
     sce_sys/              LiveArea assets

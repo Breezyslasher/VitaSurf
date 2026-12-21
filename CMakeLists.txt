@@ -81,6 +81,11 @@ option(VITASURF_EXTENDED_MEMORY "Request the extended memory budget" ON)
 # builds it as a second VPK (VitaSurf-anim) while its cost is measured on
 # hardware; the log's "anim:" lines give the frame rate.
 option(VITASURF_ANIMATIONS "Run CSS animations" OFF)
+# Linux file calls through vproc's virtual filesystem (vita/vproc): open,
+# openat, read, close, lseek, fstat, pread, stat and fopen are wrapped at
+# the final link, and everything that is not a virtual path or fd goes to
+# newlib unchanged. OFF links the calls straight to newlib as before.
+option(VITASURF_VPROC "Virtual filesystem for Linux file calls (vita/vproc)" ON)
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1")
 if(VITASURF_EXTENDED_MEMORY)
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
@@ -125,6 +130,18 @@ add_executable(${PROJECT_NAME}
     vita/input/vita_menu.c
     vita/input/vita_sitetest.c
 )
+if(VITASURF_VPROC)
+    target_sources(${PROJECT_NAME} PRIVATE vita/vproc/vproc.c)
+    target_include_directories(${PROJECT_NAME} PRIVATE vita/vproc)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE
+        VITASURF_VPROC=1
+        VPROC_WRAP VPROC_WRAP_PREAD VPROC_WRAP_STAT VPROC_WRAP_STDIO)
+    # Every object in the link, NetSurf's libraries and newlib's own
+    # included, reaches these names through vproc.
+    target_link_options(${PROJECT_NAME} PRIVATE
+        -Wl,--wrap=open,--wrap=openat,--wrap=read,--wrap=close
+        -Wl,--wrap=lseek,--wrap=fstat,--wrap=pread,--wrap=stat,--wrap=fopen)
+endif()
 if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     if(NOT EXISTS "${VITASDK}/arm-vita-eabi/include/quickjs.h")
         message(FATAL_ERROR "quickjs.h not found: build it with scripts/build-quickjs.sh")
