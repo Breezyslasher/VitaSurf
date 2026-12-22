@@ -24712,6 +24712,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_streams_js, sizeof(prelude_streams_js) - 1, NULL, 0 },
 	{ "idb", BC_OWN_URL("idb"), "<prelude-idb>",
 	  prelude_idb_js, sizeof(prelude_idb_js) - 1, NULL, 0 },
+	{ "cache", BC_OWN_URL("cache"), "<prelude-cache>",
+	  prelude_cache_js, sizeof(prelude_cache_js) - 1, NULL, 0 },
 	{ "wasm", BC_OWN_URL("wasm"), "<prelude-wasm>",
 	  prelude_wasm_js, sizeof(prelude_wasm_js) - 1, NULL, 0 },
 	{ "webaudio", BC_OWN_URL("webaudio"), "<prelude-webaudio>",

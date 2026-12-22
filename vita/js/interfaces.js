@@ -76,6 +76,8 @@ CSSStyleRule|CSSRule|i|0|1|
 StyleSheet|Object|i|0|1|
 CSSStyleSheet|StyleSheet|c|0|1|
 CSSSupportsRule|CSSConditionRule|i|0|1|
+Cache|Object|i|0|1|
+CacheStorage|Object|i|0|1|
 CanvasGradient|Object|i|0|1|
 CanvasPattern|Object|i|0|1|
 CanvasRenderingContext2D|Object|i|0|1|

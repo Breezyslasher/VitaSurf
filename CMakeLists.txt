@@ -180,6 +180,8 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_IDB_PARTS vita/js/natives-open.js vita/js/idb.js
         vita/js/natives-close.js)
+    set(PRELUDE_CACHE_PARTS vita/js/natives-open.js vita/js/cache.js
+        vita/js/natives-close.js)
     set(PRELUDE_WASM_PARTS vita/js/natives-open.js vita/js/wasm.js
         vita/js/natives-close.js)
     set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
@@ -190,7 +192,8 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # the AudioWorkletGlobalScope's own script, run in its own runtime
     set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
-        PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME PRELUDE_WORKLET)
+        PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
+        PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})
