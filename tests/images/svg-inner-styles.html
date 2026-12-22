@@ -1,0 +1,18 @@
+<!doctype html><title>The page's rules inside a graphic</title>
+<!-- each path's last point names it; tests/images/svg-inner-styles-test.sh
+     reads the colours they are drawn in -->
+<style>.icon path{fill:#ff0000}.icon .s{stroke:#0000ff;stroke-width:3;fill:none}#g{fill:#00ff00}
+.on path{fill:#010203}.off{display:none}@media (min-width:1px){.m path{fill:#040506}}</style>
+<svg class=icon width=100 height=100><path d="M0 0L1 90L1 1"/><path class=s d="M0 0L1 90L2 2"/><path style="fill:#0a0b0c" d="M0 0L1 90L3 3"/>
+<path class=off d="M0 0L1 90L4 4"/></svg>
+<svg class=m width=100 height=100><path fill="pink" d="M0 0L1 90L5 5"/></svg>
+<svg width=100 height=100><g id=g><path d="M0 0L1 90L6 6"/><path fill="#0d0e0f" d="M0 0L1 90L7 7"/></g></svg>
+<svg id=dyn width=100 height=100><g><path d="M0 0L1 90L8 8"/></g><path id=attr fill="red" d="M0 0L1 90L9 9"/></svg>
+<svg id=inner class=on width=100 height=100></svg>
+<script>
+setTimeout(function(){
+ document.querySelector('#dyn g').setAttribute('class','on');
+ document.getElementById('attr').setAttribute('fill','#111213');
+ document.getElementById('inner').innerHTML='<path d="M0 0L1 90L10 10"/><path fill="none" stroke="#141516" d="M0 0L1 90L11 11"/>';
+ console.log('svg-inner-styles: changed');},500);
+</script>

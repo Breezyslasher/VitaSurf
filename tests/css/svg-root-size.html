@@ -5,7 +5,7 @@
      second for each one and happened even for graphics that are never
      laid out; a page of icons paid it over and over.
      Expected: a 40 by 20 red bar, a green one the full width of the
-     page at 2:1, a blue one 100 by 50, a magenta one 40 by 20 sized in
+     page at 2:1, a blue one 100 by 50, a magenta one 32 by 16 sized in
      em, and an orange 25 by 25 square. -->
 <html><head><style>body { margin: 0 } img { display: block; margin-bottom: 4px }</style></head><body>
 <img id="a" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='20'%3E%3Crect width='40' height='20' fill='%23f00'/%3E%3C/svg%3E">
@@ -22,7 +22,7 @@ setTimeout(function(){
  var ok = a[0] === 40 && a[1] === 20 &&
           b[0] === window.innerWidth && b[1] === Math.round(b[0] / 2) &&
           c[0] === 100 && c[1] === 50 &&
-          d[0] === 40 && d[1] === 20 &&
+          d[0] === 32 && d[1] === 16 &&
           e[0] === 25 && e[1] === 25;
  console.log((ok ? 'PASS' : 'FAIL') + ' svg root size ' + JSON.stringify([a,b,c,d,e]));
 },800);

@@ -5860,8 +5860,83 @@ static void set_inner_text(struct dom_node *node, struct dom_document *doc,
 	free(buf);
 }
 
+/**
+ * The foreign element a fragment is parsed inside of, "svg" or "math", or
+ * NULL for HTML content (VitaSurf): what an SVG or MathML element's
+ * innerHTML is, but for the elements that hold HTML (the HTML standard's
+ * HTML integration points).
+ */
+static const char *inner_html_foreign(struct dom_node *node)
+{
+	static const char svg_ns[] = "http://www.w3.org/2000/svg";
+	static const char math_ns[] = "http://www.w3.org/1998/Math/MathML";
+	dom_string *ns = NULL, *local = NULL;
+	const char *in = NULL;
+	char name[16];
+
+	if (!node_is_element(node))
+		return NULL;
+	dom_node_get_namespace(node, &ns);
+	if (ns == NULL)
+		return NULL;
+	if (dom_string_is(ns, svg_ns, sizeof(svg_ns) - 1)) {
+		in = "svg";
+		dom_node_get_local_name(node, &local);
+		if (name_copy(local, name, sizeof(name), false) &&
+		    (strcasecmp(name, "foreignObject") == 0 ||
+		     strcasecmp(name, "desc") == 0 ||
+		     strcasecmp(name, "title") == 0)) {
+			in = NULL;
+		}
+		if (local != NULL) dom_string_unref(local);
+	} else if (dom_string_is(ns, math_ns, sizeof(math_ns) - 1)) {
+		in = "math";
+	}
+	dom_string_unref(ns);
+	return in;
+}
+
+/** Put the children of the element a foreign fragment was parsed in, the
+ * section's first, in its place (VitaSurf). */
+static void inner_html_unwrap(struct dom_node *section, const char *name)
+{
+	struct dom_node *wrap = NULL, *child = NULL, *ref = NULL;
+	dom_string *local = NULL;
+	char is[16];
+	bool ours;
+
+	dom_node_get_first_child(section, &wrap);
+	if (wrap == NULL)
+		return;
+	if (node_is_element(wrap))
+		dom_node_get_local_name(wrap, &local);
+	ours = local != NULL && name_copy(local, is, sizeof(is), false) &&
+			strcasecmp(is, name) == 0;
+	if (local != NULL) dom_string_unref(local);
+	while (ours) {
+		child = NULL;
+		dom_node_get_first_child(wrap, &child);
+		if (child == NULL)
+			break;
+		ref = NULL;
+		dom_node_remove_child(wrap, child, &ref);
+		if (ref) dom_node_unref(ref);
+		ref = NULL;
+		dom_node_insert_before(section, child, wrap, &ref);
+		if (ref) dom_node_unref(ref);
+		dom_node_unref(child);
+	}
+	if (ours) {
+		ref = NULL;
+		dom_node_remove_child(section, wrap, &ref);
+		if (ref) dom_node_unref(ref);
+	}
+	dom_node_unref(wrap);
+}
+
 static void set_inner_html(struct dom_node *node, const char *html, size_t len)
 {
+	const char *foreign = inner_html_foreign(node);
 	dom_hubbub_parser_params params;
 	dom_hubbub_parser *parser = NULL;
 	struct dom_document *doc = NULL;
@@ -5939,6 +6014,18 @@ static void set_inner_html(struct dom_node *node, const char *html, size_t len)
 		dom_document_quiet_mutations(doc, -1);
 		goto out;
 	}
+	/* an SVG element's markup is SVG (VitaSurf): parsed as a body's, a
+	 * framework filling an <svg> made HTML elements named rect and path */
+	if (foreign != NULL &&
+	    (dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)"<", 1) !=
+			DOM_HUBBUB_OK ||
+	     dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)foreign,
+			strlen(foreign)) != DOM_HUBBUB_OK ||
+	     dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)">", 1) !=
+			DOM_HUBBUB_OK)) {
+		dom_document_quiet_mutations(doc, -1);
+		goto out;
+	}
 	if (dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)html,
 					  len) != DOM_HUBBUB_OK) {
 		dom_document_quiet_mutations(doc, -1);
@@ -5997,6 +6084,8 @@ static void set_inner_html(struct dom_node *node, const char *html, size_t len)
 			while (section != NULL) {
 				struct dom_node *next = NULL;
 
+				if (foreign != NULL)
+					inner_html_unwrap(section, foreign);
 				dom_node_get_first_child(section, &child);
 				while (child != NULL) {
 					cref = NULL;
@@ -18947,6 +19036,65 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			h = 0, hu = CSS_UNIT_PX;
 		sm_length(hb, sizeof(hb), s, uctx, h, hu);
 		sm_set(ctx, obj, "strokeDashoffset", hb);
+	}
+	/* how an SVG element is painted: its rules', else its attributes',
+	 * which are hints */
+	{
+		static const char *const caps[] = { NULL, "butt", "round",
+			"square" };
+		static const char *const joins[] = { NULL, "miter", "round",
+			"bevel", "miter-clip", "arcs" };
+		static const char *const anchors[] = { NULL, "start",
+			"middle", "end" };
+		static const char *const rules[] = { NULL, "nonzero",
+			"evenodd" };
+		static const char *const baselines[] = { NULL, "auto",
+			"alphabetic", "middle", "central", "hanging",
+			"mathematical", "ideographic", "text-before-edge",
+			"text-after-edge" };
+		uint8_t ft;
+		int side;
+
+		for (side = 0; side < 2; side++) {
+			c = side == 0 ? 0xff000000 : 0;
+			ft = side == 0 ? css_computed_fill(s, &c) :
+					css_computed_stroke(s, &c);
+			/* the two number their values alike; neither set is
+			 * a black fill and no stroke */
+			if (ft == CSS_FILL_NONE ||
+			    (ft != CSS_FILL_COLOR &&
+			     ft != CSS_FILL_CURRENT_COLOR && side == 1)) {
+				strcpy(buf, "none");
+			} else {
+				if (ft == CSS_FILL_CURRENT_COLOR)
+					c = colour;
+				else if (ft != CSS_FILL_COLOR)
+					c = 0xff000000;
+				sm_colour(buf, sizeof(buf), c);
+			}
+			sm_set(ctx, obj, side == 0 ? "fill" : "stroke", buf);
+			v = INTTOFIX(1);
+			if ((side == 0 ? css_computed_fill_opacity(s, &v) :
+					css_computed_stroke_opacity(s, &v)) !=
+					CSS_FILL_OPACITY_SET)
+				v = INTTOFIX(1);
+			sm_number(buf, sizeof(buf), v);
+			sm_set(ctx, obj, side == 0 ? "fillOpacity" :
+					"strokeOpacity", buf);
+		}
+		SM_ENUM("textAnchor", anchors, css_computed_text_anchor(s));
+		SM_ENUM("dominantBaseline", baselines,
+				css_computed_dominant_baseline(s));
+		SM_ENUM("fillRule", rules, css_computed_fill_rule(s));
+		SM_ENUM("strokeLinecap", caps, css_computed_stroke_linecap(s));
+		SM_ENUM("strokeLinejoin", joins,
+				css_computed_stroke_linejoin(s));
+		v = INTTOFIX(4);
+		if (css_computed_stroke_miterlimit(s, &v) !=
+				CSS_STROKE_MITERLIMIT_SET)
+			v = INTTOFIX(4);
+		sm_number(buf, sizeof(buf), v);
+		sm_set(ctx, obj, "strokeMiterlimit", buf);
 	}
 	{
 		uint8_t os = css_computed_outline_style(s);

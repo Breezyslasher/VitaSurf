@@ -711,17 +711,20 @@ function asciiLower(t){
    if(k==='namespaceURI')
     return this.nodeType===1?'http://www.w3.org/1999/xhtml':null;
    return null;}});});
- /* The local name comes from libdom, which strips a prefix correctly
-    but holds every element name upper-cased -- an SVG clipPath is
-    stored as CLIPPATH and its capital P cannot be recovered here. Take
-    the prefix stripping and lower-case the rest. */
+ /* The local name comes from libdom, which strips a prefix correctly but
+    holds an HTML element's name upper-cased; any other's is as written,
+    an SVG clipPath's with its capital P (VitaSurf), where every one had
+    been lower-cased and d3 and React's checks of an SVG element's name
+    missed the mixed-case ones. */
  var dl=Object.getOwnPropertyDescriptor(P,'localName');
  Object.defineProperty(P,'localName',{configurable:true,get:function(){
   var v=(dl&&dl.get)?dl.get.call(this):null;
   if(v===undefined||v===null){
    var t=this.tagName;
    return t?asciiLower(t):'';}
-  return this.nodeType===1?asciiLower(v):v;}});})();
+  if(this.nodeType!==1)return v;
+  var ns=this.namespaceURI;
+  return ns===null||ns==='http://www.w3.org/1999/xhtml'?asciiLower(v):v;}});})();
 Object.defineProperty(P,'baseURI',{configurable:true,get:function(){return D.baseURI;}});
 Object.defineProperty(P,'assignedSlot',{configurable:true,get:function(){return null;}});
 Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=this.getAttribute('slot');return v===null?'':v;},set:function(v){this.setAttribute('slot',String(v));}});
@@ -902,7 +905,11 @@ function parseInContext(host,html){
  else if(tag==='SELECT'||tag==='OPTGROUP')wrap='select';
  else if(tag==='COLGROUP')wrap='colgroup';
  f=HD.createDocumentFragment();
- if(wrap===null){
+ if(host&&host.nodeType===1&&host.namespaceURI!=='http://www.w3.org/1999/xhtml'){
+  /* SVG's markup is parsed as an SVG element's */
+  tmp=HD.createElementNS(host.namespaceURI,host.nodeName);
+  tmp.innerHTML=String(html);
+ }else if(wrap===null){
   tmp=HD.createElement(tag&&tag!=='HTML'?tag:'div');
   tmp.innerHTML=String(html);
  }else{
@@ -2013,7 +2020,8 @@ var CS_MORE={};
  'maxWidth minHeight minWidth objectFit objectPosition opacity order outlineColor '+
  'outlineOffset outlineStyle outlineWidth overflow overflowWrap overflowX overflowY '+
  'pointerEvents position positionAnchor positionArea right rowGap scrollbarWidth '+
- 'shapeMargin shapeOutside strokeDashoffset strokeWidth tabSize tableLayout textAlign '+
+ 'shapeMargin shapeOutside strokeDashoffset strokeWidth fill stroke fillOpacity '+
+ 'strokeOpacity textAnchor dominantBaseline fillRule strokeLinecap strokeLinejoin strokeMiterlimit tabSize tableLayout textAlign '+
  'textDecoration textDecorationColor textDecorationLine textDecorationThickness '+
  'textEmphasisColor textEmphasisPosition textEmphasisStyle textIndent textOverflow '+
  'textTransform textUnderlineOffset top unicodeBidi verticalAlign visibility '+
@@ -6955,9 +6963,21 @@ Range.prototype.insertNode=function(n){var c=this.startContainer;
 Range.prototype.surroundContents=function(wrap){var f=this.extractContents();
  wrap.appendChild(f);this.insertNode(wrap);};
 Range.prototype.createContextualFragment=function(html){
- var d=D.createElement('div');d.innerHTML=String(html);
- var f=D.createDocumentFragment();
- while(d.firstChild)f.appendChild(d.firstChild);
+ /* the DOM Parsing standard's: in the context of the range's start, an
+    <html> read as a body */
+ needArgs(arguments.length,1,'createContextualFragment');
+ var c=this.startContainer;
+ if(c&&c.nodeType!==1)c=c.parentNode;
+ var f=parseInContext(c&&c.nodeType===1?c:null,html),all,i,j,o,n,a;
+ /* its scripts run once it is inserted, where innerHTML's never do */
+ all=f.querySelectorAll('script');
+ for(i=0;i<all.length;i++){
+  o=all[i];
+  n=o.ownerDocument.createElementNS(o.namespaceURI,o.nodeName.toLowerCase());
+  a=o.attributes;
+  for(j=0;j<a.length;j++)n.setAttribute(a[j].name,a[j].value);
+  n.textContent=o.textContent;
+  o.parentNode.replaceChild(n,o);}
  return f;};
 Range.prototype.getBoundingClientRect=function(){
  var n=this.startContainer;

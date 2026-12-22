@@ -1,0 +1,48 @@
+<!doctype html><title>innerHTML in SVG</title>
+<body><svg id=s></svg><pre id=o></pre>
+<script>
+var SVG='http://www.w3.org/2000/svg',HTML='http://www.w3.org/1999/xhtml',out=[],fails=0;
+function is(n,g,w){g=String(g);w=String(w);var ok=g===w;if(!ok)fails++;
+ out.push((ok?'ok   ':'FAIL ')+n+(ok?'':' got '+g+' want '+w));}
+function shape(n){if(n.nodeType!==1)return n.nodeType===3?JSON.stringify(n.data):'#'+n.nodeType;
+ return (n.namespaceURI===SVG?'s:':n.namespaceURI===HTML?'h:':'m:')+n.localName+
+  (n.firstChild?'('+[].map.call(n.childNodes,shape).join(' ')+')':'');}
+function kids(n){return [].map.call(n.childNodes,shape).join(' ');}
+var s=document.getElementById('s'),g,f,d;
+s.innerHTML='<rect width="4" height="4"/><path d="M0 0"></path>';
+is('rect and path are SVG',kids(s),'s:rect s:path');
+is('their interface',s.firstChild instanceof SVGRectElement,true);
+is('read back',s.innerHTML,'<rect width="4" height="4"></rect><path d="M0 0"></path>');
+s.innerHTML=' <g><lineargradient id=q></lineargradient></g> text';
+is('text, nesting and names',kids(s),'" " s:g(s:linearGradient) " text"');
+g=s.querySelector('g');
+g.innerHTML='<circle r=2 /><title>t<b>x</b></title>';
+is('a group',kids(g),'s:circle s:title("t" h:b("x"))');
+s.innerHTML='<foreignobject><div>a</div></foreignobject>';
+f=s.firstChild;is('foreignObject',shape(f),'s:foreignObject(h:div("a"))');
+f.innerHTML='<p>b</p><rect></rect>';
+is('foreignObject holds HTML',kids(f),'h:p("b") h:rect');
+s.innerHTML='<svg><rect/></svg><g/>';
+is('an svg inside',kids(s),'s:svg(s:rect) s:g');
+s.innerHTML='';is('emptied',s.childNodes.length,0);
+s.insertAdjacentHTML('beforeend','<g/>');
+s.insertAdjacentHTML('afterbegin','<line/>');
+s.firstChild.insertAdjacentHTML('afterend','<use/>');
+is('insertAdjacentHTML',kids(s),'s:line s:use s:g');
+s.firstChild.outerHTML='<rect/><text>q</text>';
+is('outerHTML',kids(s),'s:rect s:text("q") s:use s:g');
+d=document.createElement('div');d.innerHTML='<rect></rect><svg viewbox="0 0 1 1"><rect/></svg>';
+is('a div is HTML',kids(d),'h:rect s:svg(s:rect)');
+is('viewBox',d.lastChild.hasAttribute('viewBox'),true);
+s.innerHTML='a<!--c--><![CDATA[b<c]]>';
+is('text, comment and CDATA',kids(s),'"a" #8 "b<c"');
+s.innerHTML='<style>.a>b{}</style>';
+is('style',kids(s),'s:style(".a>b{}")');
+var r=document.createRange();r.selectNodeContents(s);
+is('createContextualFragment',kids(r.createContextualFragment('<g><rect/></g>')),'s:g(s:rect)');
+var m=document.createElementNS('http://www.w3.org/1998/Math/MathML','math');
+m.innerHTML='<mi>x</mi>';is('MathML',m.firstChild.namespaceURI,'http://www.w3.org/1998/Math/MathML');
+s.innerHTML='<g></g></svg><p>z</p>';out.push('info '+kids(s));
+document.getElementById('o').textContent=out.join('\n')+'\n'+fails+' FAILED';
+out.forEach(function(l){console.log(l);});console.log(fails+' FAILED');
+</script>
