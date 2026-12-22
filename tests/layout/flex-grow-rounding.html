@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!--
+  Flex free space is shared by a rounded running total. Dividing each
+  item's grow factor by the sum in fixed point before multiplying lost
+  precision, so 860px of free space shared 1:2 came out 286 and 573
+  (leaving the fixed item a pixel short of the edge) where Chrome gives
+  287 and 573. The running total now multiplies the free space by the
+  cumulative grow factor before dividing by the sum, in 64 bits, so the
+  shares match Chrome and add up to the free space. (patch 0776)
+-->
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{width:960px}
+.row{display:flex;height:40px}
+.row>div{background:#ccc}
+.g1{flex:1}.g2{flex:2}.fix{width:100px;flex:none}
+</style>
+<div class=row><div class=g1 id=a></div><div class=g2 id=b></div><div class=fix id=c></div></div>
+<p id=log></p>
+<script>
+var out=[];
+function chk(n,got,want){out.push((got===want?'PASS ':'FAIL ')+n+' '+got+(got===want?'':'!='+want));}
+function rx(k){return Math.round(document.getElementById(k).getBoundingClientRect().left);}
+function rw(k){return Math.round(document.getElementById(k).getBoundingClientRect().width);}
+chk('a.width', rw('a'), 287);
+chk('b.left', rx('b'), 287);
+chk('b.width', rw('b'), 573);
+chk('c.left', rx('c'), 860);
+document.getElementById('log').textContent=out.join(' | ');
+console.log('RESULT '+out.join(' | '));
+</script>
