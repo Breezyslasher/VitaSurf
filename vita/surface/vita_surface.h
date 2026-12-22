@@ -70,6 +70,13 @@ struct vita_input_state {
 void vita_surface_read_input(struct vita_input_state *out);
 
 /**
+ * Put a finger on the screen, as the panel would report it, from x0,y0 to
+ * x1,y1 over ms and lift it there: a tap when they are the same place. For
+ * vita/input/vita_remote.c, on the main thread (VitaSurf).
+ */
+void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms);
+
+/**
  * While a pinch is under way, draw the area x0,y0 to x1,y1 (the page)
  * scaled by zoom about cx, cy, from the picture already on screen, so
  * the page follows the fingers before it is laid out again (VitaSurf).

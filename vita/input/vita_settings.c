@@ -120,6 +120,7 @@ enum setting {
 	SET_VERBOSE,
 	SET_NETLOG,
 	SET_DUMP_LAYOUT,
+	SET_REMOTE,
 	SET_COUNT
 };
 
@@ -207,6 +208,11 @@ static const struct setting_info settings[SET_COUNT] = {
 		"method, address without the query, status, bytes sent and "
 		"received and time, as a browser's network panel lists them. "
 		"No header values or bodies." },
+	[SET_REMOTE] = { CAT_LOG, "Take commands from a file", WHEN_RESTART,
+		VITA_FLAG_REMOTE, false,
+		"For testing from a PC: open an address, tap, or run the site "
+		"test when ux0:data/VitaSurf/remote.cmd says to. Anything that "
+		"can write that file can then drive the browser." },
 	[SET_DUMP_LAYOUT] = { CAT_LOG, "Log each page's layout",
 		WHEN_NEXT_LOAD, VITA_FLAG_DUMP_LAYOUT, false,
 		"Write every page's boxes to the log once it has loaded, to "

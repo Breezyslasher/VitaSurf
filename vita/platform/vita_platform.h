@@ -51,6 +51,10 @@
 /* drop a file of this name to have every request logged as it ends, as
    a browser's network panel lists them */
 #define VITASURF_NETLOG_FLAG VITASURF_DATA_DIR "/netlog"
+/* a file of this name has the browser take commands from remote.cmd
+   (vita/input/vita_remote.c) */
+#define VITASURF_REMOTE_FLAG VITASURF_DATA_DIR "/remote"
+#define VITASURF_REMOTE_CMD VITASURF_DATA_DIR "/remote.cmd"
 /* a file of this name has the browser try a content decryption module the
    user has put in cdm/ as it starts (vita/cdm/vita_cdm.c) */
 #define VITASURF_CDM_TEST_FLAG VITASURF_DATA_DIR "/cdmtest"
@@ -337,6 +341,7 @@ enum vita_flag {
 	VITA_FLAG_NETLOG,		/**< netlog: every request logged */
 	VITA_FLAG_NOCACHE,		/**< nocache: the caches off */
 	VITA_FLAG_CDM_TEST,		/**< cdmtest: try the user's CDM */
+	VITA_FLAG_REMOTE,		/**< remote: take commands from a file */
 	VITA_FLAG_COUNT
 };
 

@@ -628,6 +628,48 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 	}
 }
 
+/* a touch vita_surface_inject_touch() asked for, ms 0 when there is none */
+static struct {
+	int x0, y0, x1, y1, ms;
+	SceUInt64 from_us;
+} injected;
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms)
+{
+	injected.x0 = x0;
+	injected.y0 = y0;
+	injected.x1 = x1;
+	injected.y1 = y1;
+	injected.ms = ms > 0 ? ms : 1;
+	injected.from_us = sceKernelGetProcessTimeWide();
+}
+
+/* the injected finger where it is now, or lifted once it has been down for
+ * its time and seen at its end */
+static void injected_touch(SceTouchData *touch)
+{
+	int at = (int)((sceKernelGetProcessTimeWide() - injected.from_us) /
+		       1000);
+	static bool ended;
+
+	if (at >= injected.ms) {
+		if (ended) {
+			ended = false;
+			injected.ms = 0;
+			return;
+		}
+		ended = true;
+		at = injected.ms;
+	}
+	touch->reportNum = 1;
+	/* the front panel reports at twice the screen resolution */
+	touch->report[0].x = (int16_t)(2 * (injected.x0 +
+			(injected.x1 - injected.x0) * at / injected.ms));
+	touch->report[0].y = (int16_t)(2 * (injected.y0 +
+			(injected.y1 - injected.y0) * at / injected.ms));
+}
+
 /*
  * Touch: a tap (press and release without moving) is noted for the
  * input layer, which clicks or hands it to the page; moving the finger
@@ -640,7 +682,9 @@ static void poll_touch(struct vita_surface *vs)
 	SceTouchData touch;
 
 	memset(&touch, 0, sizeof(touch));
-	if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) < 0) {
+	if (injected.ms > 0) {
+		injected_touch(&touch);
+	} else if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) < 0) {
 		return;
 	}
 

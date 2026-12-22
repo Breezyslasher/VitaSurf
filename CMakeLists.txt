@@ -125,6 +125,7 @@ add_executable(${PROJECT_NAME}
     vita/input/vita_menu.c
     vita/input/vita_settings.c
     vita/input/vita_sitetest.c
+    vita/input/vita_remote.c
 )
 if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     if(NOT EXISTS "${VITASDK}/arm-vita-eabi/include/quickjs.h")

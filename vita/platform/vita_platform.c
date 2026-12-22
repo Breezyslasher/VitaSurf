@@ -47,6 +47,7 @@
 #include <mbedtls/x509_crt.h>
 
 #include "vita_platform.h"
+#include "vita_remote.h"
 
 /* Where vita_log() writes. stderr once it is redirected, else a plain file. */
 static FILE *logf = NULL;
@@ -412,6 +413,7 @@ void vita_heap_check_tick(void)
 	if (now - last_us < 1000000ULL)
 		return;
 	last_us = now;
+	vita_remote_tick();
 	(void)vita_heap_check("in the main loop");
 }
 
@@ -646,6 +648,7 @@ static const char *const flag_paths[VITA_FLAG_COUNT] = {
 	VITASURF_NETLOG_FLAG,
 	VITASURF_NOCACHE_FLAG,
 	VITASURF_CDM_TEST_FLAG,
+	VITASURF_REMOTE_FLAG,
 };
 static signed char flag_start[VITA_FLAG_COUNT];
 static signed char flag_now[VITA_FLAG_COUNT];
