@@ -271,6 +271,12 @@ target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
     vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
 set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
     COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
+# Linux's openat, read and close over the Vita's files (vita/linux):
+# compiled so that it is known to build here, and not linked, as nothing
+# in VitaSurf calls it.
+add_library(vitasurf_linux_files OBJECT vita/linux/linux_files.c)
+target_compile_options(vitasurf_linux_files PRIVATE
+    -std=gnu99 -Wall -Wextra -Werror -Wmissing-prototypes -Wcast-align -O2)
 # kubridge (vdpm's kubridge package), a kernel plugin the user installs,
 # runs a module too big for a block an application may run code from
 # (vita/cdm/elf_arm.c). Its weak stubs leave VitaSurf starting without it,
