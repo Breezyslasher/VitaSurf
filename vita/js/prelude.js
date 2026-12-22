@@ -121,11 +121,17 @@ Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';
  * these against a scheme -- webpack decides its public path by matching
  * a script's src against /^https?:/ -- and a relative one fails that
  * test where the browser it was written for would have passed. */
-['href','src','action','formaction','poster','cite','data','background','longdesc'].forEach(function(a){
- Object.defineProperty(P,a,{configurable:true,get:function(){
+['href','src','action','formaction','poster','cite','data','longDesc','lowsrc','codeBase'].forEach(function(p){
+ var a=p==='longDesc'||p==='codeBase'?p.toLowerCase():p;
+ Object.defineProperty(P,p,{configurable:true,get:function(){
   if(!reflectsOn(this,a))return undefined;
-  var v=this.getAttribute(a);
-  if(v===null||v==='')return '';
+  var v=this.getAttribute(a),t;
+  /* a form's address is the document's when it gives none */
+  if(v===null){
+   t=this.tagName;
+   return t==='FORM'&&a==='action'||t==='BASE'&&a==='href'?D.URL:'';}
+  /* a base's own is not resolved against itself */
+  if(this.tagName==='BASE')try{return new URL(v,D.URL).href;}catch(e){return v;}
   return resolveURL(v);
  },set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(a,String(v));}});});
 ['disabled','checked','hidden','readOnly','selected','multiple','required'].forEach(function(a){var attr=a.toLowerCase();Object.defineProperty(P,a,{configurable:true,get:function(){if(!reflectsOn(this,a))return undefined;return this.hasAttribute(attr);},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);if(v)this.setAttribute(attr,'');else this.removeAttribute(attr);}});});
@@ -5748,13 +5754,22 @@ Object.defineProperty(P,'classList',{configurable:true,
  var d=Object.getOwnPropertyDescriptor(P,'htmlFor');
  Object.defineProperty(P,'htmlFor',{configurable:true,
   get:function(){
-   if(this.tagName==='OUTPUT')return new TokenList(this,'for');
+   if(this.tagName==='OUTPUT')return tokenList(this,'for');
    return d.get.call(this);},
   set:function(v){d.set.call(this,v);}});
 })();
+/* one list for an element's attribute, the same each time it is asked for */
+var TOKEN_LISTS=new WeakMap();
+function tokenList(el,a){
+ var m=TOKEN_LISTS.get(el),l;
+ if(!m)TOKEN_LISTS.set(el,m=Object.create(null));
+ l=m[a];
+ if(l)l._sync();else l=m[a]=new TokenList(el,a);
+ return l;}
 [['relList','rel'],['sandbox','sandbox'],['part','part'],['blocking','blocking']]
  .forEach(function(e){var a=e[1];
-  Object.defineProperty(P,e[0],{configurable:true,get:function(){return new TokenList(this,a);}});});
+  Object.defineProperty(P,e[0],{configurable:true,get:function(){return tokenList(this,a);},
+   set:function(v){this.setAttribute(a,String(v));}});});
 
 /* --- the URL decomposition members --------------------------------------
  * a.hostname, a.pathname and the rest. Routers read them off a link
@@ -5762,16 +5777,18 @@ Object.defineProperty(P,'classList',{configurable:true,
  * the router. They come from the already-resolved href.
  */
 function isURLEl(el){var t=el.tagName;return t==='A'||t==='AREA';}
-function urlOf(el){try{return new URL(el.getAttribute('href')||'',D.baseURI);}catch(e){return null;}}
+function urlOf(el){
+ var h=el.getAttribute('href');if(h===null)return null;
+ try{return new URL(h,D.baseURI);}catch(e){return null;}}
 /* On anything that is not a link these are the page's own property to
  * use, so an assignment keeps what it was given rather than vanishing. */
 ['protocol','username','password','hostname','port','pathname','search','hash'].forEach(function(k){
  Object.defineProperty(P,k,{configurable:true,
-  get:function(){if(!isURLEl(this))return '';var u=urlOf(this);return u?u[k]:'';},
+  get:function(){if(!isURLEl(this))return '';var u=urlOf(this);return u?u[k]:k==='protocol'?':':'';},
   set:function(v){
    if(!isURLEl(this))return shadowProp(this,k,v);
    var u=urlOf(this);
-   if(!u)return shadowProp(this,k,v);
+   if(!u)return;
    u[k]=v;this.setAttribute('href',u.href);}});});
 Object.defineProperty(P,'origin',{configurable:true,get:function(){
  if(!isURLEl(this))return '';var u=urlOf(this);return u?u.origin:'';}});
@@ -5784,7 +5801,7 @@ Object.defineProperty(P,'host',{configurable:true,
  set:function(v){
   if(!isURLEl(this))return shadowProp(this,'host',v);
   var u=urlOf(this);
-  if(!u)return shadowProp(this,'host',v);
+  if(!u)return;
   u.host=v;this.setAttribute('href',u.href);}});
 /* an option's text: what is in it but its scripts, white space stripped
    and collapsed (VitaSurf) */
@@ -5802,7 +5819,7 @@ function optionText(o){
    if(t==='OPTION')return optionText(this);
    return (t==='A'||t==='SCRIPT'||t==='TITLE')?this.textContent:d.get.call(this);},
   set:function(v){var t=this.tagName;
-   if(t==='A'||t==='SCRIPT'||t==='OPTION'||t==='TITLE')this.textContent=v;else d.set.call(this,v);}});})();
+   if(t==='A'||t==='SCRIPT'||t==='OPTION'||t==='TITLE')this.textContent=String(v);else d.set.call(this,v);}});})();
 
 /* --- form controls ------------------------------------------------------
  * The form association, the labels and the constraint validation API.
@@ -5811,17 +5828,25 @@ function optionText(o){
  */
 var CONTROLS='INPUT SELECT TEXTAREA BUTTON FIELDSET OBJECT OUTPUT IMG';
 Object.defineProperty(P,'form',{configurable:true,get:function(){
- if(CONTROLS.indexOf(this.tagName)<0&&this.tagName!=='LABEL'&&this.tagName!=='OPTION')return null;
+ var c;
+ /* a label's is its control's, a legend's its fieldset's */
+ if(this.tagName==='LABEL'){c=this.control;return c?c.form:null;}
+ if(this.tagName==='LEGEND'){c=this.parentNode;return c&&c.tagName==='FIELDSET'?c.form:null;}
+ if(CONTROLS.indexOf(this.tagName)<0&&this.tagName!=='OPTION')return null;
  var f=this.hasAttribute('form')?formNamed(this):undefined;
  if(f!==undefined)return f;
  for(var n=this.parentNode;n&&n.nodeType===1;n=n.parentNode)if(n.tagName==='FORM')return n;
  return null;}});
+/* the labels whose control this is, in tree order, one live list */
+var LABELS=new WeakMap();
+function labelable(e){
+ return LABELABLE.indexOf(' '+e.tagName+' ')>=0&&!(e.tagName==='INPUT'&&inputType(e)==='hidden');}
 Object.defineProperty(P,'labels',{configurable:true,get:function(){
- var out=[],id=this.id,n;
- if(id)out=D.querySelectorAll('label[for="'+id+'"]');
- for(n=this.parentNode;n&&n.nodeType===1;n=n.parentNode)
-  if(n.tagName==='LABEL'&&out.indexOf(n)<0)out.push(n);
- return out;}});
+ var el=this,l=LABELS.get(el);
+ if(el.tagName==='INPUT'&&inputType(el)==='hidden')return null;
+ if(!l)LABELS.set(el,l=liveNodeList(function(){
+  return listOf(qsAll(treeTop(el),'label')).filter(function(b){return b.control===el;});}));
+ return l;}});
 /* --- the input element's types (VitaSurf, the HTML standard) ------------
  * Each type's value mode and value sanitization, its conversions between
  * a string and a number or a Date, min, max and step, stepUp and
@@ -9708,7 +9733,7 @@ function indexError(what){return new W.DOMException(what,'IndexSizeError');}
   var t=this.tagName,self=this;
   return t==='TABLE'||isSection(t)?
    tableList(this,'rows',function(){return rowArray(self);}):d.get.call(this);},
-  set:function(v){d.set.call(this,v);}});})();
+  set:function(v){var t=this.tagName;if(t!=='TABLE'&&!isSection(t))d.set.call(this,v);}});})();
 Object.defineProperty(P,'cells',{configurable:true,get:function(){
  var self=this;
  return this.tagName!=='TR'?undefined:
@@ -12179,7 +12204,7 @@ NV.__vitaLocalModule=function(u){
 /* --- the last of the element members ------------------------------------ */
 reflectString([['vAlign','valign'],['cellPadding','cellpadding'],['cellSpacing','cellspacing'],
  ['dateTime','datetime'],['valueType','valuetype'],'version','clear','allow','srclang','kind',
- ['longDesc','longdesc'],'behavior','direction',['scrollAmount','scrollamount'],
+ 'behavior','direction',['scrollAmount','scrollamount'],
  ['scrollDelay','scrolldelay']]);
 reflectBool([['trueSpeed','truespeed']]);
 /* The numbers a control or element reflects, by property and tag, as the
@@ -12260,14 +12285,155 @@ function progressNum(e,k){
    if(!isFinite(v))throw new TypeError("Failed to set the '"+k+"' property on '"+(t==='METER'?'HTMLMeterElement':'HTMLProgressElement')+"': The provided double value is non-finite.");
    if(t==='PROGRESS'){if(k==='max'&&!(v>0))return;if(k==='value')v=Math.max(0,v);}
    this.setAttribute(k,String(v));}});});
+/* Attributes limited to known values (VitaSurf), by property and tag, * for
+ * any: the attribute if not the property's name in lower case, the keywords,
+ * the value with no attribute, and the value for one not known. A keyword
+ * given as a>b reads as b. */
+var REFERRER='no-referrer no-referrer-when-downgrade same-origin origin strict-origin '+
+ 'origin-when-cross-origin strict-origin-when-cross-origin unsafe-url',
+ ENCTYPE='application/x-www-form-urlencoded',ENCTYPES=ENCTYPE+' multipart/form-data text/plain',
+ KW_REFLECT={
+ referrerPolicy:{tags:'A AREA IFRAME IMG LINK SCRIPT',k:REFERRER,none:'',bad:''},
+ formEnctype:{tags:'BUTTON INPUT',k:ENCTYPES,none:'',bad:ENCTYPE},
+ formMethod:{tags:'BUTTON INPUT',k:'get post dialog',none:'',bad:'get'},
+ enctype:{tags:'FORM',k:ENCTYPES,none:ENCTYPE,bad:ENCTYPE},
+ encoding:{tags:'FORM',a:'enctype',k:ENCTYPES,none:ENCTYPE,bad:ENCTYPE},
+ method:{tags:'FORM',k:'get post dialog',none:'get',bad:'get'},
+ popoverTargetAction:{tags:'BUTTON INPUT',k:'toggle show hide',none:'toggle',bad:'toggle'},
+ command:{tags:'BUTTON',k:'toggle-popover show-popover hide-popover close request-close show-modal',none:'',bad:'',own:1},
+ closedBy:{tags:'DIALOG',k:'any closerequest none',none:'none',bad:'none'},
+ dir:{tags:'*',k:'ltr rtl auto',none:'',bad:''},
+ autocapitalize:{tags:'*',k:'none off>none on>sentences sentences words characters >',none:'',bad:'sentences'},
+ enterKeyHint:{tags:'*',k:'enter done go next previous search send',none:'',bad:''},
+ inputMode:{tags:'*',k:'none text tel url email numeric decimal search',none:'',bad:''},
+ popover:{tags:'*',k:'auto manual hint >auto',none:null,bad:'manual',nul:1},
+ writingSuggestions:{tags:'*',k:'true false',none:'true',bad:'true'},
+ as:{tags:'LINK',k:'fetch font image script style track',none:'',bad:''},
+ scope:{tags:'TD TH',k:'row col rowgroup colgroup',none:'',bad:''},
+ kind:{tags:'TRACK',k:'subtitles captions descriptions chapters metadata',none:'subtitles',bad:'metadata'},
+ shadowRootMode:{tags:'TEMPLATE',k:'open closed',none:'',bad:''}};
+Object.keys(KW_REFLECT).forEach(function(p){
+ var r=KW_REFLECT[p],a=r.a||attrName(p),d=Object.getOwnPropertyDescriptor(P,p),
+  tags=r.tags==='*'?null:' '+r.tags+' ',words=null;
+ Object.defineProperty(P,p,{configurable:true,
+  get:function(){
+   var v;
+   if(tags!==null&&tags.indexOf(' '+this.tagName+' ')<0)return d?d.get.call(this):undefined;
+   v=this.getAttribute(a);
+   if(v===null)return r.none;
+   if(words===null){words=Object.create(null);
+    r.k.split(' ').forEach(function(w){var i=w.indexOf('>');
+     if(i<0)words[w]=w;else words[w.slice(0,i)]=w.slice(i+1);});}
+   if(r.own&&v.slice(0,2)==='--')return v;
+   v=words[asciiLower(v)];
+   return v===undefined?r.bad:v;},
+  set:function(v){
+   if(tags!==null&&tags.indexOf(' '+this.tagName+' ')<0){
+    if(d)d.set.call(this,v);else shadowProp(this,p,v);return;}
+   if(r.nul&&v===null)this.removeAttribute(a);else this.setAttribute(a,String(v));}});});
+/* autocomplete as the standard's autofill processing gives it back: the
+   tokens, spaced once, or nothing for a list that says nothing known */
+var AF_NAME=(' name honorific-prefix given-name additional-name family-name '+
+ 'honorific-suffix nickname username new-password current-password one-time-code '+
+ 'organization-title organization street-address address-line1 address-line2 address-line3 '+
+ 'address-level4 address-level3 address-level2 address-level1 country country-name '+
+ 'postal-code cc-name cc-given-name cc-additional-name cc-family-name cc-number cc-exp '+
+ 'cc-exp-month cc-exp-year cc-csc cc-type transaction-currency transaction-amount '+
+ 'language bday bday-day bday-month bday-year sex url photo '),
+ AF_CONTACT=' tel tel-country-code tel-national tel-area-code tel-local tel-local-prefix '+
+ 'tel-local-suffix tel-extension email impp ';
+function autofillOf(v){
+ var t=splitWS(asciiLower(v)).filter(function(x){return x!=='';}),i=0,n=t.length,w;
+ if(n===1&&(t[0]==='on'||t[0]==='off'))return t[0];
+ function has(list){return i<n&&list.indexOf(' '+t[i]+' ')>=0;}
+ if(i<n&&t[i].slice(0,8)==='section-')i++;
+ if(has(' shipping billing '))i++;
+ w=i;
+ if(has(' home work mobile fax pager '))i++;
+ if(has(AF_CONTACT)||(w===i&&has(AF_NAME)))i++;
+ else if(!(w===i&&i<n&&t[i]==='webauthn'))return '';
+ if(i<n&&t[i]==='webauthn')i++;
+ return i===n?t.join(' '):'';}
+Object.defineProperty(P,'autocomplete',{configurable:true,
+ get:function(){
+  var v=this.getAttribute('autocomplete');
+  if(this.tagName==='FORM')return v!==null&&asciiLower(v)==='off'?'off':'on';
+  return v===null?'':autofillOf(v);},
+ set:function(v){this.setAttribute('autocomplete',String(v));}});
+/* what is a string on one element and a number on another, and the
+   attributes where null is no value */
+[['size','size','FONT HR'],['cols','cols','FRAMESET'],['rows','rows','FRAMESET'],
+ ['border','border','TABLE IMG OBJECT','IMG OBJECT'],['ch','char','COL COLGROUP TBODY THEAD TFOOT TR TD TH'],
+ ['chOff','charoff','COL COLGROUP TBODY THEAD TFOOT TR TD TH'],
+ ['text','text','BODY','BODY'],['link','link','BODY','BODY'],['vLink','vlink','BODY','BODY'],
+ ['aLink','alink','BODY','BODY'],['background','background','BODY'],
+ ['bgColor','bgcolor','BODY TABLE TR TD TH','BODY TABLE TR TD TH'],['color','color','FONT','FONT'],
+ ['marginHeight','marginheight','FRAME IFRAME','FRAME IFRAME'],
+ ['marginWidth','marginwidth','FRAME IFRAME','FRAME IFRAME'],
+ ['cellPadding','cellpadding','TABLE','TABLE'],['cellSpacing','cellspacing','TABLE','TABLE']]
+.forEach(function(e){
+ var p=e[0],a=e[1],tags=' '+e[2]+' ',nul=' '+(e[3]||'')+' ',d=Object.getOwnPropertyDescriptor(P,p);
+ Object.defineProperty(P,p,{configurable:true,
+  get:function(){
+   if(tags.indexOf(' '+this.tagName+' ')<0)return d?d.get.call(this):undefined;
+   var v=this.getAttribute(a);return v===null?'':v;},
+  set:function(v){
+   var t=' '+this.tagName+' ';
+   if(tags.indexOf(t)<0){if(d)d.set.call(this,v);else shadowProp(this,p,v);return;}
+   this.setAttribute(a,v===null&&nul.indexOf(t)>=0?'':String(v));}});});
+[['noResize','noresize'],['declare','declare']].forEach(function(e){
+ Object.defineProperty(P,e[0],{configurable:true,
+  get:function(){return this.hasAttribute(e[1]);},
+  set:function(v){if(v)this.setAttribute(e[1],'');else this.removeAttribute(e[1]);}});});
+function attrIs(e,a,v){var w=e.getAttribute(a);return w!==null&&asciiLower(w)===v;}
+Object.defineProperty(P,'autocorrect',{configurable:true,
+ get:function(){return !attrIs(this,'autocorrect','off');},
+ set:function(v){this.setAttribute('autocorrect',v?'on':'off');}});
+Object.defineProperty(P,'spellcheck',{configurable:true,
+ get:function(){return !attrIs(this,'spellcheck','false');},
+ set:function(v){this.setAttribute('spellcheck',v?'true':'false');}});
+Object.defineProperty(P,'translate',{configurable:true,
+ get:function(){return !attrIs(this,'translate','no');},
+ set:function(v){this.setAttribute('translate',v?'yes':'no');}});
+/* an image and a link can be dragged unless they say not */
+Object.defineProperty(P,'draggable',{configurable:true,
+ get:function(){
+  if(attrIs(this,'draggable','true'))return true;
+  if(attrIs(this,'draggable','false'))return false;
+  return this.tagName==='IMG'||(this.tagName==='A'&&this.hasAttribute('href'));},
+ set:function(v){this.setAttribute('draggable',v?'true':'false');}});
+Object.defineProperty(P,'hidden',{configurable:true,
+ get:function(){return attrIs(this,'hidden','until-found')?'until-found':this.hasAttribute('hidden');},
+ set:function(v){
+  if(typeof v==='string'&&asciiLower(v)==='until-found')this.setAttribute('hidden','until-found');
+  else if(v)this.setAttribute('hidden','');else this.removeAttribute('hidden');}});
+/* a nonce set by a script stays off the attribute */
+var NONCE=new WeakMap();
+Object.defineProperty(P,'nonce',{configurable:true,
+ get:function(){
+  var v=this.getAttribute('nonce'),n=NONCE.get(this);
+  if(n!==undefined&&n.a===v)return n.v;
+  return v===null?'':v;},
+ set:function(v){NONCE.set(this,{v:String(v),a:this.getAttribute('nonce')});}});
+/* the sizes of a link are a list of tokens */
+(function(){
+ var d=Object.getOwnPropertyDescriptor(P,'sizes');
+ Object.defineProperty(P,'sizes',{configurable:true,
+  get:function(){return this.tagName==='LINK'?tokenList(this,'sizes'):d.get.call(this);},
+  set:function(v){if(this.tagName==='LINK')this.setAttribute('sizes',String(v));else d.set.call(this,v);}});})();
 Object.defineProperty(P,'position',{configurable:true,get:function(){
  if(this.tagName!=='PROGRESS')return undefined;
  return this.hasAttribute('value')?this.value/this.max:-1;}});
 Object.defineProperty(P,'control',{configurable:true,get:function(){
  if(this.tagName!=='LABEL')return null;
- var f=this.getAttribute('for');
- if(f)return D.getElementById(f);
- return this.querySelector('input,select,textarea,button');}});
+ var f=this.getAttribute('for'),l,i,e;
+ if(f!==null){
+  e=treeTop(this);
+  e=f===''||typeof e.getElementById!=='function'?null:e.getElementById(f);
+  return e&&labelable(e)?e:null;}
+ l=this.querySelectorAll('button,input,meter,output,progress,select,textarea');
+ for(i=0;i<l.length;i++)if(labelable(l[i]))return l[i];
+ return null;}});
 Object.defineProperty(P,'areas',{configurable:true,get:function(){
  return this.tagName==='MAP'?this.getElementsByTagName('area'):undefined;}});
 Object.defineProperty(P,'track',{configurable:true,get:function(){
@@ -12933,20 +13099,7 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
  * object does. The few the custom element machinery and the tree walk
  * depend on keep their own meaning.
  */
-(function(){
- /*
-  * Only the tree itself is held back. shadowRoot and host in particular
-  * are assigned to: a shadow DOM polyfill builds its own root object and
-  * writes the host onto it, and that write being dropped is why
-  * YouTube's ShadyDOM read __shady off undefined.
-  */
- var KEEP=' isConnected children parentElement firstElementChild '+
-  'lastElementChild childNodes parentNode firstChild lastChild nextSibling '+
-  'previousSibling nodeType nodeName tagName attributes classList ownerDocument ';
- /* each setter is made in C and passes its name to this
-    (__vitaAddSetters, vita/js/ifaces.c) */
- NV.__vitaAddSetters(P,KEEP,function(k,v){shadowProp(this,k,v);});
-})();
+NV.__vitaShadowSet=function(k,v){shadowProp(this,k,v);};
 
 /* --- what the browser comparison found ---------------------------------
  * tests/dom, run against Chromium by scripts/dom-compare.sh.
@@ -12993,7 +13146,7 @@ Object.defineProperty(P,'tabIndex',{configurable:true,
   return -1;},
  set:function(v){
   if(ownStateFor('tabIndex',v))return shadowProp(this,'tabIndex',v);
-  this.setAttribute('tabindex',String(parseInt(v,10)||0));}});
+  this.setAttribute('tabindex',String(Number(v)|0));}});
 
 /* --- the defaults a control reports ------------------------------------
  * type was the attribute or nothing, and an input with no type attribute

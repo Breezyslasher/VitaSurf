@@ -142,3 +142,10 @@ A URL attribute's reflected value (`href`, `src` and the rest) is kept by its te
 Geometry: `vita/js/geometry.js` has DOMPointReadOnly, DOMPoint, DOMRectReadOnly, DOMRect, DOMRectList, DOMQuad, DOMMatrixReadOnly and DOMMatrix (WebKitCSSMatrix is DOMMatrix) as the Geometry Interfaces specification has them, values in private fields; a matrix takes a CSS transform list (px lengths, deg/rad/grad/turn angles) and rotates by Chrome's sine and cosine, exact at multiples of 90 degrees. `getBoundingClientRect` gives a DOMRect and `getClientRects` a DOMRectList. offsetParent, offsetTop and offsetLeft follow CSSOM View, worked out natively (`__vitaOffset`): the nearest positioned ancestor, or for a static element a td, th or table, else the body; null for the body, the root and a fixed element; offsets from the parent's padding edge. offsetParent had been the body for every element (`tests/dom/offset-parent.html`).
 
 `tests/js/geometry.html` checks it against Chrome.
+
+## Reflected attributes and read-only members
+
+- Attributes limited to known values are in one table in the prelude, `KW_REFLECT` (keywords, the value with no attribute, the value for one not known), and numbers in `NUM_REFLECT`. Add a new one there, with Chrome's answers in `tests/dom/reflect-keywords.html` or `reflect-numbers.html`.
+- A URL attribute that is there but empty gives the document's address, as in Chrome; one that is not there gives an empty string (a form's action and a base's href aside).
+- A member Chrome has with a getter alone takes no assignment, so a framework that tries the property first and falls back to the attribute does so. A getter of ours that Chrome does not have still becomes the object's own property when a page assigns to it (`__vitaPlaceMembers`' last argument).
+- `loading` on an image or a frame gives `eager` by default, as the standard has it; the Chromium compared with gives `auto`.
