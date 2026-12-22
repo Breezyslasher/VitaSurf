@@ -1,0 +1,35 @@
+<!DOCTYPE html><meta charset=utf-8><title>slots through slots</title>
+<style>body{margin:0}p{margin:0;height:20px;width:50px}</style><body>
+<a-app id=a><p id=p1></p></a-app>
+<b-app id=b><p id=p2></p></b-app>
+<c-app id=c><p id=p3></p></c-app>
+<d-app id=d><p id=p4></p></d-app>
+<e-app id=e><p id=p5></p></e-app>
+<script>
+/* A component whose own slot sits in another component, as reddit's app
+   element has it: the page's content goes through both. Chrome's answers. */
+function def(n, html, late){ customElements.define(n, class extends HTMLElement { constructor(){ super(); if (!late) this.attachShadow({mode: 'open'}).innerHTML = html; } }); }
+function h(id){ var r = document.getElementById(id).getBoundingClientRect(); return Math.round(r.width) + 'x' + Math.round(r.height); }
+var R = [];
+def('w-in', '<slot></slot>');
+def('a-app', '<w-in><slot></slot></w-in>');                       /* wrapper already a component */
+def('b-app', '<w-late><slot></slot></w-late>');                   /* wrapper defined later */
+def('c-app', '<w-none><slot></slot></w-none>');                   /* wrapper never defined */
+def('d-app', '<w-lit><slot></slot></w-lit>');                     /* wrapper fills its root later */
+def('e-app', '<w-two><slot></slot></w-two>');                     /* two components deep */
+def('w-two', '<w-in><slot></slot></w-in>');
+R.push('first a ' + h('p1') + ' b ' + h('p2') + ' c ' + h('p3') + ' e ' + h('p5'));
+def('w-late', '<div><slot></slot></div>');
+R.push('defined later b ' + h('p2'));
+customElements.define('w-lit', class extends HTMLElement { constructor(){ super(); this.attachShadow({mode: 'open'}); } connectedCallback(){ Promise.resolve().then(() => { var s = document.createElement('slot'); this.shadowRoot.appendChild(s); }); } });
+setTimeout(function(){
+ R.push('filled later d ' + h('p4'));
+ var s = document.getElementById('a').shadowRoot.querySelector('slot'), t = document.getElementById('a').shadowRoot.querySelector('w-in').shadowRoot.querySelector('slot');
+ R.push('assigned ' + s.assignedNodes().length + ' ' + t.assignedNodes().length + ' ' + t.assignedNodes({flatten: true}).map(function(n){ return n.nodeName; }).join());
+ var q = document.createElement('p'); q.id = 'q'; document.getElementById('a').appendChild(q);
+ R.push('added after ' + h('q') + ' ' + h('a'));
+ document.getElementById('p1').remove();
+ R.push('removed ' + h('a'));
+ requestAnimationFrame(function(){ R.push('later a ' + h('a') + ' b ' + h('b') + ' c ' + h('c') + ' d ' + h('d') + ' e ' + h('e')); R.forEach(function(l){ console.log('ns: ' + l); }); console.log('ns: done'); });
+}, 200);
+</script>

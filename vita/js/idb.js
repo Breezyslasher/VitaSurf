@@ -990,9 +990,9 @@ IDBFactory.prototype = {
     set: function(v){ this[sym] = v; } });
   });
  }
- NV.__vitaSlots(Target, null, ['_l']);
- NV.__vitaSlots(IDBKeyRange, ['lower', 'upper', 'lowerOpen', 'upperOpen'], null);
- NV.__vitaSlots(IDBVersionChangeEvent, ['oldVersion', 'newVersion', 'dataLoss',
+ NV.__vitaHideSlots(Target, null, ['_l']);
+ NV.__vitaHideSlots(IDBKeyRange, ['lower', 'upper', 'lowerOpen', 'upperOpen'], null);
+ NV.__vitaHideSlots(IDBVersionChangeEvent, ['oldVersion', 'newVersion', 'dataLoss',
                                         'dataLossMessage'], null);
  shape(IDBDatabase, { name: '', version: 0, objectStoreNames: stringList([]),
                       onabort: null, onclose: null, onerror: null,

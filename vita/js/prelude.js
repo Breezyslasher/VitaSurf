@@ -13212,7 +13212,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   if(typeof C!=='function'||!C.prototype)return;
   if(shown)eventSlots(C.prototype,shown,true);
   if(hidden)eventSlots(C.prototype,hidden,false);}
- NV.__vitaSlots=slots;
+ NV.__vitaHideSlots=slots;
  /* a singleton the prelude made as a plain object, its members moved to
     its interface's prototype: methods and accessors as they are, values
     as accessors over its own hidden ones */
