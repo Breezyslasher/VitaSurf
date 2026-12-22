@@ -221,17 +221,18 @@ static int next_packet(struct mplayer *p, int track, struct pend *pd)
 	int ret;
 
 	if (p->mse != NULL) {
-		const struct media_track_info *cfg = NULL;
+		bool changed = false;
 		bool video = track == p->vtrack;
+		struct mse_cursor *cur = video ? &p->vcur : &p->acur;
 
 		ret = mse_next(p->mse, video ? MK_VIDEO : MK_AUDIO,
-			       video ? &p->vcur : &p->acur, &pd->pkt,
-			       &p->pkt_buf, &p->pkt_cap, &cfg);
+			       cur, &pd->pkt, &p->pkt_buf, &p->pkt_cap,
+			       &changed);
 		if (ret == MR_OK) {
 			int64_t end = pd->pkt.pts_us + pd->pkt.dur_us;
 
-			if (cfg != NULL) {
-				reconfigure(p, video, cfg);
+			if (changed) {
+				reconfigure(p, video, cur->cfg);
 			}
 			media_lock(&p->lock);
 			if (end > p->end_seen) {
@@ -512,6 +513,11 @@ static bool open_mse_tracks(struct mplayer *p)
 	}
 	if (v != NULL) list[n++] = v;
 	if (a != NULL) list[n++] = a;
+	/* the cursors hold what the decoders are opened with */
+	mse_cfg_unref(p->vcur.cfg);
+	mse_cfg_unref(p->acur.cfg);
+	p->vcur.cfg = v;
+	p->acur.cfg = a;
 	if (n == 0 || !open_with(p, list, n)) {
 		if (n == 0) {
 			fail(p, MP_ERR_SRC_NOT_SUPPORTED,
@@ -1069,7 +1075,6 @@ struct mplayer *mplayer_new_mse(struct mse_source *src)
 	media_mutex_init(&p->lock, "vitasurf_player");
 	mse_source_ref(src);
 	p->mse = src;
-	p->vcur.cfg = p->acur.cfg = 0;
 	p->rd.size = -1;
 	p->volume = 1.0;
 	p->rate = 1.0;
@@ -1093,6 +1098,8 @@ static void player_destroy(struct mplayer *p)
 	adec_close(p->adec);
 	aout_voice_free(p->voice);
 	demux_close(p->dmx);
+	mse_cfg_unref(p->vcur.cfg);
+	mse_cfg_unref(p->acur.cfg);
 	mse_source_unref(p->mse);
 	for (i = 0; i < FRAME_SLOTS; i++) {
 		free(p->slots[i].rgba);

@@ -62,8 +62,11 @@ struct aout_voice {
 };
 
 static struct aout_voice *voices[VOICES_MAX];
-static bool aout_ready;
-static bool aout_failed;
+/* set up once, by the first to ask: a media thread opening a file and the
+ * page's thread starting an AudioContext may both, and each made a mutex,
+ * a port and a thread of its own over the other's */
+enum { AOUT_NONE, AOUT_MAKING, AOUT_READY, AOUT_FAILED };
+static int aout_state = AOUT_NONE;
 static int aout_latency;	/* frames the output holds past the mix */
 
 #ifdef __vita__
@@ -214,7 +217,7 @@ static void *aout_thread(void *arg)
 			wav_header(aout_wav, aout_wav_frames);
 			fflush(aout_wav);
 		}
-		next.tv_nsec += (long)GRAIN * 1000000000L / AOUT_RATE;
+		next.tv_nsec += (long)(GRAIN * 1000000000LL / AOUT_RATE);
 		while (next.tv_nsec >= 1000000000L) {
 			next.tv_nsec -= 1000000000L;
 			next.tv_sec++;
@@ -225,20 +228,13 @@ static void *aout_thread(void *arg)
 }
 #endif
 
-bool aout_init(void)
+static bool aout_make(void)
 {
-	if (aout_ready) {
-		return true;
-	}
-	if (aout_failed) {
-		return false;
-	}
 #ifdef __vita__
 	{
 		SceUID thid;
 		int vol[2] = { SCE_AUDIO_OUT_MAX_VOL, SCE_AUDIO_OUT_MAX_VOL };
 
-		aout_failed = true;
 		if (sceKernelCreateLwMutex(&aout_mutex, "vitasurf_aout", 0, 0,
 					   NULL) < 0) {
 			return false;
@@ -274,7 +270,6 @@ bool aout_init(void)
 		pthread_attr_t attr;
 		const char *wav = getenv("VITASURF_AUDIO_WAV");
 
-		aout_failed = true;
 		if (wav != NULL) {
 			aout_wav = fopen(wav, "wb");
 			if (aout_wav != NULL) {
@@ -292,11 +287,30 @@ bool aout_init(void)
 		aout_latency = 0;
 	}
 #endif
-	aout_failed = false;
-	aout_ready = true;
 	vita_log("media: audio out at %d Hz, %d frames a mix", AOUT_RATE,
 		 GRAIN);
 	return true;
+}
+
+bool aout_init(void)
+{
+	int state = AOUT_NONE;
+
+	if (__atomic_compare_exchange_n(&aout_state, &state, AOUT_MAKING, false,
+					__ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+		state = aout_make() ? AOUT_READY : AOUT_FAILED;
+		__atomic_store_n(&aout_state, state, __ATOMIC_RELEASE);
+	}
+	/* another thread is at it: a few milliseconds */
+	while (state == AOUT_MAKING) {
+#ifdef __vita__
+		sceKernelDelayThread(1000);
+#else
+		usleep(1000);
+#endif
+		state = __atomic_load_n(&aout_state, __ATOMIC_ACQUIRE);
+	}
+	return state == AOUT_READY;
 }
 
 struct aout_voice *aout_voice_new(void)

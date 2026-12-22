@@ -29,6 +29,9 @@ struct bytestore *bytestore_new(uint32_t budget);
 
 void bytestore_free(struct bytestore *s);
 
+/** Whether a byte at off may be kept: not past the most a resource has. */
+bool bytestore_takes(int64_t off);
+
 /** The resource's length, once known. */
 void bytestore_set_size(struct bytestore *s, int64_t size);
 

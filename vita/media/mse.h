@@ -99,17 +99,27 @@ uint32_t mse_bytes(struct mse_source *s);
 
 /* --- the player's side ------------------------------------------------ */
 
+/**
+ * A configuration's references: it stays as it is until the last goes,
+ * whatever becomes of the buffer it came in. Any thread, no lock.
+ */
+const struct media_track_info *mse_cfg_ref(const struct media_track_info *cfg);
+void mse_cfg_unref(const struct media_track_info *cfg);
+
 struct mse_cursor {
 	int64_t last_dts;	/* the last frame taken */
 	bool started;
 	bool seeking;
 	int64_t seek_us;
-	int cfg;		/* the configuration of the last frame taken */
+	/* the configuration of the last frame taken, or the one the player
+	 * opened with: a reference */
+	const struct media_track_info *cfg;
 };
 
 /**
  * The tracks to play, once every buffer has had its first
- * initialization segment: false until then.
+ * initialization segment: false until then. Each configuration given is a
+ * reference the caller lets go of with mse_cfg_unref().
  */
 bool mse_tracks(struct mse_source *s, const struct media_track_info **video,
 		const struct media_track_info **audio);
@@ -118,13 +128,13 @@ bool mse_tracks(struct mse_source *s, const struct media_track_info **video,
  * The next frame of the video (MK_VIDEO) or audio track, its bytes
  * copied into *buf.
  *
- * \param cfg set to the configuration it was coded with, when it is not
- *        the cursor's last
+ * \param changed set when it was coded with another configuration than the
+ *        cursor's, which is now its
  * \return MR_OK, MR_WAIT until more is appended, MR_END after endOfStream
  */
 int mse_next(struct mse_source *s, enum media_kind kind,
 	     struct mse_cursor *cur, struct media_packet *pkt, uint8_t **buf,
-	     uint32_t *cap, const struct media_track_info **cfg);
+	     uint32_t *cap, bool *changed);
 
 /** Put a cursor at the random access point at or before t. */
 void mse_seek(struct mse_source *s, struct mse_cursor *cur, int64_t t);

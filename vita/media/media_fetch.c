@@ -54,6 +54,7 @@ struct media_fetch {
 	bool no_ranges;
 	bool complete;
 	bool had_data;
+	const char *bad;	/* why what is coming is not to be kept */
 	int redirects;
 	int retries;
 	int64_t retry_at;
@@ -119,6 +120,7 @@ static bool mf_start(struct media_fetch *mf, int64_t off)
 	mf->pos = mf->req_off;
 	mf->status = 0;
 	mf->headers_done = false;
+	mf->bad = NULL;
 	err = fetch_start(mf->url, mf->referer, mf_callback, mf, false,
 			  NULL, 0, NULL, false, false,
 			  (mf->video ? FETCH_DEST_VIDEO : FETCH_DEST_AUDIO) <<
@@ -153,6 +155,15 @@ static void mf_fail(struct media_fetch *mf, const char *why)
 	bytestore_fail(mf->store);
 	vita_log("media: the fetch of %s failed: %s", nsurl_access(mf->url),
 		 why);
+}
+
+static void mf_size(struct media_fetch *mf, int64_t size)
+{
+	if (bytestore_takes(size - 1)) {
+		bytestore_set_size(mf->store, size);
+	} else {
+		mf->bad = "it says it is too large";
+	}
 }
 
 static void mf_header(struct media_fetch *mf, const char *h, size_t len)
@@ -202,12 +213,16 @@ static void mf_header(struct media_fetch *mf, const char *h, size_t len)
 			}
 			a = strtoll(v, &end, 10);
 			if (end != v && *end == '-') {
-				mf->pos = a;
+				/* the range asked for and no other: where the
+				 * bytes go is not the server's to say */
+				if (a != mf->req_off) {
+					mf->bad = "a range not asked for";
+				}
 				end = strchr(end, '/');
 				if (end != NULL && end[1] != '*') {
 					total = strtoll(end + 1, NULL, 10);
 					if (total > 0) {
-						bytestore_set_size(mf->store, total);
+						mf_size(mf, total);
 					}
 				}
 			}
@@ -217,7 +232,7 @@ static void mf_header(struct media_fetch *mf, const char *h, size_t len)
 		long long l = strtoll(line + 15, NULL, 10);
 
 		if (l > 0) {
-			bytestore_set_size(mf->store, l);
+			mf_size(mf, l);
 		}
 	} else if (strncasecmp(line, "Accept-Ranges:", 14) == 0 &&
 		   strstr(line + 14, "none") != NULL) {
@@ -238,7 +253,8 @@ static void mf_callback(const fetch_msg *msg, void *p)
 		const uint8_t *d = msg->data.header_or_data.buf;
 		size_t len = msg->data.header_or_data.len;
 
-		if (mf->status != 200 && mf->status != 206) {
+		if ((mf->status != 200 && mf->status != 206) ||
+		    mf->bad != NULL) {
 			break;
 		}
 		mf->received += len;
@@ -284,6 +300,11 @@ static void mf_callback(const fetch_msg *msg, void *p)
 				bytestore_set_size(mf->store, mf->req_off);
 			}
 			mf->complete = true;
+			break;
+		}
+		if (mf->bad != NULL) {
+			mf->had_data = false;
+			mf_fail(mf, mf->bad);
 			break;
 		}
 		if (mf->status != 200 && mf->status != 206) {
@@ -356,6 +377,12 @@ void media_fetch_pump(struct media_fetch *mf, int64_t read_off,
 	int64_t need;
 
 	if (mf->error != 0) {
+		return;
+	}
+	if (mf->fetch != NULL && mf->bad != NULL) {
+		mf_stop(mf);
+		mf->had_data = false;
+		mf_fail(mf, mf->bad);
 		return;
 	}
 	/* a fetch stops at ahead and a little more: no further than the

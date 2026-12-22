@@ -489,6 +489,21 @@ v.addEventListener('ended', function () {
 # run inside the tick that walks the players, and a listener that closes
 # another player, the next one walked, or its own (a new src, load()),
 # left the walk on a freed player. Build 987 crashed so on YouTube.
+# a server that says its bytes are from somewhere else than was asked, or
+# that the file is larger than any: the element hears an error, and
+# nothing is kept where the server said
+PAGES['/lies'] = COMMON + r"""<script>
+var left = ['/lie-offset/v.mp4', '/lie-near/v.mp4', '/lie-size/v.mp4'];
+(function next() {
+  var src = left.shift(), v = document.createElement('video');
+  if (!src) { console.log('media: done'); return; }
+  v.addEventListener('error', function () {
+    t(src + ' is an error', v.error && v.error.code, 4);
+    next(); }, {once: true});
+  v.addEventListener('loadedmetadata', function () { t(src + ' loaded', true, false); next(); });
+  v.muted = true; v.src = src; v.load();
+})();
+</script>"""
 PAGES['/close-in-events'] = COMMON + r"""<video id=a src="/v.mp4" muted autoplay></video>
 <video id=b src="/v.mp4" muted autoplay></video>
 <video id=c src="/v.mp4" muted autoplay></video>
@@ -744,7 +759,14 @@ class H(BaseHTTPRequestHandler):
                 return
             b = min(b, len(data) - 1)
             self.send_response(206)
-            self.send_header('Content-Range', 'bytes %d-%d/%d' % (a, b, len(data)))
+            total, shift = len(data), 0
+            if self.path.startswith('/lie-offset/'):
+                shift, total = 0x3ffffff0 * 65536, 0x40000000 * 65536
+            elif self.path.startswith('/lie-near/'):
+                shift, total = 65536, len(data) + 65536
+            elif self.path.startswith('/lie-size/'):
+                total = 1 << 60
+            self.send_header('Content-Range', 'bytes %d-%d/%d' % (a + shift, b + shift, total))
             self.send_header('Content-Length', str(b - a + 1))
             self.send_header('Content-Type', ctype)
             self.send_header('Accept-Ranges', 'bytes')
@@ -775,7 +797,8 @@ class H(BaseHTTPRequestHandler):
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        elif p in ('/v.mp4', '/norange/v.mp4'):
+        elif p in ('/v.mp4', '/norange/v.mp4', '/lie-offset/v.mp4',
+                   '/lie-near/v.mp4', '/lie-size/v.mp4'):
             self.send_file(os.path.join(DIR, 'v.mp4'), 'video/mp4',
                            not p.startswith('/norange/'))
         elif p in ('/v180.mp4', '/v360.mp4', '/a.m4a'):

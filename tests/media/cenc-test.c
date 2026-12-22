@@ -81,19 +81,19 @@ static uint8_t *frames(struct mse_source *s, enum media_kind kind, long *len,
 	struct media_packet pkt;
 	uint8_t *buf = NULL, *all = NULL;
 	uint32_t cap = 0;
-	const struct media_track_info *cfg;
+	bool changed;
 	int r;
 
 	memset(&cur, 0, sizeof(cur));
-	cur.cfg = -1;
 	*len = 0; *n = 0;
-	while ((r = mse_next(s, kind, &cur, &pkt, &buf, &cap, &cfg)) == MR_OK) {
+	while ((r = mse_next(s, kind, &cur, &pkt, &buf, &cap, &changed)) == MR_OK) {
 		all = realloc(all, *len + pkt.size);
 		memcpy(all + *len, buf, pkt.size);
 		*len += pkt.size;
 		(*n)++;
 	}
 	*ret = r;
+	mse_cfg_unref(cur.cfg);
 	free(buf);
 	return all;
 }
@@ -132,6 +132,8 @@ int main(int argc, char **argv)
 		t("its codec read through frma", ti != NULL &&
 		  ti->codec == (kind == MK_VIDEO ? MC_H264 : MC_AAC));
 	}
+	mse_cfg_unref(v);
+	mse_cfg_unref(a);
 	t("its pssh is init data for the page",
 	  mse_take_init_data(se, &init, &init_len) && init_len > 32 &&
 	  memcmp(init + 4, "pssh", 4) == 0);

@@ -33,8 +33,8 @@
 
 #define MSE_BUFFERS_MAX 4
 #define MSE_TRACKS_MAX 4	/* a buffer's track buffers */
-#define MSE_CFGS_MAX 32		/* initialization segments a track keeps */
-#define MSE_INPUT_MAX (64u * 1024 * 1024)
+/* an input buffer larger than this is let go once it is empty */
+#define MSE_INPUT_KEEP (1024u * 1024)
 #define MSE_RANGES_MAX 64
 #define MSE_KEYS_MAX 64		/* content keys a source holds */
 #define MSE_INITS_MAX 4		/* init data not yet taken by the page */
@@ -58,22 +58,29 @@ struct mse_frame {
 	int32_t dur;
 	uint32_t size;
 	uint8_t *data;
-	uint16_t cfg;
+	const struct media_track_info *cfg;	/* a reference: struct mse_cfg */
 	bool key;
 	struct mse_locked *locked;	/* NULL once in the clear */
 };
 
+/*
+ * An initialization segment's configuration for one track. It is never
+ * changed once made, and lives while a frame, its track or the player
+ * holds a reference: the player opens its decoder from it on the media
+ * thread with no lock held, and the page may meanwhile take the buffer
+ * out (removeSourceBuffer) or append more initialization segments. They
+ * had been slots in the track, freed or moved under it.
+ */
 struct mse_cfg {
-	struct media_track_info info;
-	uint8_t *config;
+	struct media_track_info info;	/* first: what a reference points at */
+	unsigned int refs;
+	uint8_t config[];
 };
 
 struct mse_track {
 	enum media_kind kind;
 	uint32_t id;			/* the init segment's track_ID */
-	struct mse_cfg cfgs[MSE_CFGS_MAX];
-	int n_cfgs;
-	int cur_cfg;
+	const struct media_track_info *cfg;	/* the last one's */
 	struct mse_frame *f;		/* in decode order */
 	uint32_t n, cap;
 	uint32_t bytes;
@@ -147,19 +154,40 @@ void mse_source_ref(struct mse_source *s)
 	media_unlock(&s->lock);
 }
 
+const struct media_track_info *mse_cfg_ref(const struct media_track_info *cfg)
+{
+	if (cfg != NULL) {
+		__atomic_add_fetch(&((struct mse_cfg *)(uintptr_t)cfg)->refs, 1,
+				   __ATOMIC_RELAXED);
+	}
+	return cfg;
+}
+
+void mse_cfg_unref(const struct media_track_info *cfg)
+{
+	if (cfg != NULL &&
+	    __atomic_sub_fetch(&((struct mse_cfg *)(uintptr_t)cfg)->refs, 1,
+			       __ATOMIC_ACQ_REL) == 0) {
+		free((void *)(uintptr_t)cfg);
+	}
+}
+
+static void frame_free(struct mse_frame *f)
+{
+	free(f->data);
+	free(f->locked);
+	mse_cfg_unref(f->cfg);
+}
+
 static void track_free(struct mse_track *t)
 {
 	uint32_t i;
-	int k;
 
 	for (i = 0; i < t->n; i++) {
-		free(t->f[i].data);
-		free(t->f[i].locked);
+		frame_free(&t->f[i]);
 	}
 	free(t->f);
-	for (k = 0; k < t->n_cfgs; k++) {
-		free(t->cfgs[k].config);
-	}
+	mse_cfg_unref(t->cfg);
 	memset(t, 0, sizeof(*t));
 }
 
@@ -283,58 +311,36 @@ void mse_buffer_free(struct mse_buffer *b)
 
 /* --- 3.5.7 the initialization segment received algorithm ---------------- */
 
-static int add_cfg(struct mse_track *t, const struct media_track_info *in)
+static bool add_cfg(struct mse_track *t, const struct media_track_info *in)
 {
+	const struct media_track_info *last = t->cfg;
+	uint32_t len = in->config != NULL ? in->config_len : 0;
 	struct mse_cfg *c;
 
-	if (t->n_cfgs > 0) {
-		struct mse_cfg *last = &t->cfgs[t->cur_cfg];
-
-		if (last->info.codec == in->codec &&
-		    last->info.config_len == in->config_len &&
-		    (in->config_len == 0 ||
-		     memcmp(last->config, in->config, in->config_len) == 0) &&
-		    last->info.width == in->width &&
-		    last->info.height == in->height &&
-		    last->info.sample_rate == in->sample_rate &&
-		    last->info.channels == in->channels) {
-			return t->cur_cfg;
-		}
+	if (last != NULL && last->codec == in->codec &&
+	    last->config_len == len &&
+	    (len == 0 || memcmp(last->config, in->config, len) == 0) &&
+	    last->width == in->width && last->height == in->height &&
+	    last->sample_rate == in->sample_rate &&
+	    last->channels == in->channels &&
+	    memcmp(&last->crypt, &in->crypt, sizeof(in->crypt)) == 0) {
+		return true;
 	}
-	if (t->n_cfgs >= MSE_CFGS_MAX) {
-		/* the oldest no frame may still name: reuse the slot the
-		 * least recent configuration had, which a page switching
-		 * qualities for long rarely still holds frames of */
-		free(t->cfgs[0].config);
-		memmove(&t->cfgs[0], &t->cfgs[1],
-			(MSE_CFGS_MAX - 1) * sizeof(t->cfgs[0]));
-		t->n_cfgs--;
-		{
-			uint32_t i;
-
-			for (i = 0; i < t->n; i++) {
-				if (t->f[i].cfg > 0) {
-					t->f[i].cfg--;
-				}
-			}
-		}
+	c = malloc(sizeof(*c) + len);
+	if (c == NULL) {
+		return false;
 	}
-	c = &t->cfgs[t->n_cfgs];
 	c->info = *in;
-	c->config = NULL;
-	c->info.config = NULL;
+	c->refs = 1;
 	c->info.duration_us = -1;
-	if (in->config_len > 0 && in->config != NULL) {
-		c->config = malloc(in->config_len);
-		if (c->config != NULL) {
-			memcpy(c->config, in->config, in->config_len);
-			c->info.config = c->config;
-		} else {
-			c->info.config_len = 0;
-		}
+	c->info.config_len = len;
+	c->info.config = len > 0 ? c->config : NULL;
+	if (len > 0) {
+		memcpy(c->config, in->config, len);
 	}
-	t->cur_cfg = t->n_cfgs++;
-	return t->cur_cfg;
+	mse_cfg_unref(t->cfg);
+	t->cfg = &c->info;
+	return true;
 }
 
 static bool init_received(struct mse_buffer *b, const uint8_t *box,
@@ -408,7 +414,14 @@ static bool init_received(struct mse_buffer *b, const uint8_t *box,
 			t->need_rap = true;
 		}
 		t->id = ti->id;
-		add_cfg(t, ti);
+		if (!add_cfg(t, ti)) {
+			choose_tracks_locked(s);
+			media_unlock(&s->lock);
+			mp4_close(d);
+			snprintf(b->why, sizeof(b->why),
+				 "no memory for an initialization segment");
+			return false;
+		}
 	}
 	b->first_init = true;
 	choose_tracks_locked(s);
@@ -447,8 +460,7 @@ static void drop_frames(struct mse_track *t, uint32_t i, uint32_t j)
 	}
 	for (k = i; k < j; k++) {
 		t->bytes -= t->f[k].size;
-		free(t->f[k].data);
-		free(t->f[k].locked);
+		frame_free(&t->f[k]);
 	}
 	memmove(t->f + i, t->f + j, (t->n - j) * sizeof(*t->f));
 	t->n -= j - i;
@@ -628,7 +640,7 @@ static bool add_frame(struct mse_buffer *b, struct mse_track *t,
 	if (cs != NULL && cs->encrypted) {
 		/* 3.5.8's frame, encrypted: decrypted now if its key is
 		 * here, else kept with what decrypts it until it comes */
-		const struct media_crypt *c = &t->cfgs[t->cur_cfg].info.crypt;
+		const struct media_crypt *c = &t->cfg->crypt;
 		const uint8_t *k = find_key(s, c->kid);
 		const char *bad = NULL;
 
@@ -671,7 +683,7 @@ static bool add_frame(struct mse_buffer *b, struct mse_track *t,
 	f->dts = dts;
 	f->dur = (int32_t)(dur > INT32_MAX ? INT32_MAX : dur);
 	f->key = key;
-	f->cfg = (uint16_t)t->cur_cfg;
+	f->cfg = mse_cfg_ref(t->cfg);
 	t->n++;
 	t->bytes += size;
 	t->last_dts = dts;
@@ -824,7 +836,8 @@ static enum mse_result parse_loop(struct mse_buffer *b)
 			snprintf(b->why, sizeof(b->why), "a box with no size");
 			return MSE_DECODE_ERROR;
 		}
-		if (size > MSE_INPUT_MAX) {
+		if (size > b->quota) {
+			/* more than the buffer may ever hold */
 			snprintf(b->why, sizeof(b->why), "a box of %u MB",
 				 (unsigned int)(size >> 20));
 			return MSE_DECODE_ERROR;
@@ -904,6 +917,11 @@ static enum mse_result parse_loop(struct mse_buffer *b)
 		memmove(b->in, b->in + at, b->in_len - at);
 		b->in_len -= at;
 	}
+	if (b->in_len == 0 && b->in_cap > MSE_INPUT_KEEP) {
+		free(b->in);
+		b->in = NULL;
+		b->in_cap = 0;
+	}
 	return MSE_OK;
 }
 
@@ -914,13 +932,15 @@ enum mse_result mse_append(struct mse_buffer *b, const uint8_t *data,
 	enum mse_result r;
 
 	b->now_us = now_us;
-	if (b->in_len + (uint64_t)len > MSE_INPUT_MAX) {
+	/* the prepare append algorithm's eviction, before the bytes go in.
+	 * What is held of a segment still coming counts as the frames do: a
+	 * page could append part of one after another, to 64 MB a buffer. */
+	if ((uint64_t)b->in_len + len > b->quota) {
 		snprintf(why, why_len, "too much appended at once");
 		return MSE_QUOTA;
 	}
-	/* the prepare append algorithm's eviction, before the bytes go in */
-	evict(b, len);
-	if (buffer_bytes(b) + len > b->quota) {
+	evict(b, b->in_len + len);
+	if ((uint64_t)buffer_bytes(b) + b->in_len + len > b->quota) {
 		snprintf(why, why_len, "the buffer is full");
 		return MSE_QUOTA;
 	}
@@ -1281,17 +1301,16 @@ bool mse_tracks(struct mse_source *s, const struct media_track_info **video,
 		}
 	}
 	ready &= any;
-	*video = s->video != NULL && s->video->n_cfgs > 0 ?
-		&s->video->cfgs[s->video->cur_cfg].info : NULL;
-	*audio = s->audio != NULL && s->audio->n_cfgs > 0 ?
-		&s->audio->cfgs[s->audio->cur_cfg].info : NULL;
+	*video = *audio = NULL;
 	if (ready) {
 		/* the configuration the first frame has, if there is one */
-		if (s->video != NULL && s->video->n > 0) {
-			*video = &s->video->cfgs[s->video->f[0].cfg].info;
+		if (s->video != NULL) {
+			*video = mse_cfg_ref(s->video->n > 0 ?
+					     s->video->f[0].cfg : s->video->cfg);
 		}
-		if (s->audio != NULL && s->audio->n > 0) {
-			*audio = &s->audio->cfgs[s->audio->f[0].cfg].info;
+		if (s->audio != NULL) {
+			*audio = mse_cfg_ref(s->audio->n > 0 ?
+					     s->audio->f[0].cfg : s->audio->cfg);
 		}
 	}
 	media_unlock(&s->lock);
@@ -1363,7 +1382,7 @@ static int64_t seek_index(const struct mse_track *t, int64_t at, uint32_t *idx)
 
 int mse_next(struct mse_source *s, enum media_kind kind,
 	     struct mse_cursor *cur, struct media_packet *pkt, uint8_t **buf,
-	     uint32_t *cap, const struct media_track_info **cfg)
+	     uint32_t *cap, bool *changed)
 {
 	struct mse_track *t;
 	struct mse_frame *f;
@@ -1439,10 +1458,10 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 	pkt->offset = 0;
 	pkt->key = f->key;
 	cur->last_dts = f->dts;
-	*cfg = NULL;
-	if (f->cfg != cur->cfg) {
-		cur->cfg = f->cfg;
-		*cfg = &t->cfgs[f->cfg].info;
+	*changed = f->cfg != cur->cfg;
+	if (*changed) {
+		mse_cfg_unref(cur->cfg);
+		cur->cfg = mse_cfg_ref(f->cfg);
 	}
 	media_unlock(&s->lock);
 	return MR_OK;
@@ -1514,7 +1533,7 @@ void mse_add_key(struct mse_source *s, const uint8_t kid[16],
 				if (f->locked == NULL) {
 					continue;
 				}
-				c = &t->cfgs[f->cfg].info.crypt;
+				c = &f->cfg->crypt;
 				if (memcmp(c->kid, kid, 16) != 0) {
 					continue;
 				}
