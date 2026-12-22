@@ -1705,14 +1705,27 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
 /* document.open, write and close on a document that is not being parsed
    (VitaSurf): what a page does to fill a blank iframe. What is written
    is kept until close, or the next task, then parsed into the document,
-   and its scripts run as a browser runs written ones. A write from the
-   document's own script while it is still being parsed belongs in the
-   parser's input, which is not supported: it does nothing, as before. */
+   and its scripts run as a browser runs written ones. A write from a
+   script the parser is waiting for goes in the parser's input, in front
+   of what it has not read, and is parsed there and then
+   (__vitaDocWrite); one from a script that came by itself, async,
+   deferred or a module, does nothing, as the HTML standard's
+   ignore-destructive-writes counter has it. */
 (function(){
  var buf=null,pending=false;
  function parsing(){
-  var s=D.readyState==='loading'?D.currentScript:null;
-  return !!s&&s.ownerDocument===D;}
+  if(NV.__vitaDocWrite&&NV.__vitaDocWrite())return true;
+  var s=D.currentScript;
+  return !!s&&s.ownerDocument===D&&(D.readyState==='loading'||
+   s.hasAttribute('src')||s.type==='module');}
+ /* the parser's, or nothing to be done: whether a write is dealt with */
+ function parserTakes(t){
+  if(buf!==null)return false;
+  if(NV.__vitaDocWrite&&NV.__vitaDocWrite(t)){
+   /* the frames and templates in it, for the rest of the script */
+   if(NV.__vitaBeforeScript)NV.__vitaBeforeScript();
+   return true;}
+  return parsing();}
  function clear(el){while(el&&el.firstChild)el.removeChild(el.firstChild);}
  function attrs(from,to){
   if(!from||!to)return;
@@ -1748,14 +1761,20 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   buf='';
   clear(D.head);clear(D.body);
   return D;};
- D.write=function(){
-  var i;
-  if(buf===null){if(parsing())return;D.open();}
-  for(i=0;i<arguments.length;i++)buf+=String(arguments[i]);
+ function write(t){
+  if(parserTakes(t.isWellFormed()?t:t.toWellFormed()))return;
+  if(buf===null)D.open();
+  buf+=t;
   if(!pending){pending=true;
-   setTimeout(function(){pending=false;flush();},0);}};
+   setTimeout(function(){pending=false;flush();},0);}}
+ D.write=function(){
+  var i,t='';
+  for(i=0;i<arguments.length;i++)t+=domString(arguments[i],'write');
+  write(t);};
  D.writeln=function(){
-  D.write.apply(D,Array.prototype.slice.call(arguments).concat(['\n']));};
+  var i,t='';
+  for(i=0;i<arguments.length;i++)t+=domString(arguments[i],'write');
+  write(t+'\n');};
  D.close=function(){flush();};
 })();
 D.getElementsByName=function(n){return D.querySelectorAll('[name='+n+']').filter(function(e){return e.getAttribute('name')===n;});};

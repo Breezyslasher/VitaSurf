@@ -7320,6 +7320,36 @@ static JSValue win_vita_frame_start(JSContext *ctx, JSValueConst this_val,
  * as pushState leaves it. NetSurf's base_url is no use here: a <base>
  * element overwrites it, and it kept the removed element's href.
  */
+/*
+ * __vitaDocWrite([text]): what document.write() wrote, parsed there and
+ * then in front of what the parser has not read, when a script the parser
+ * waits for is running; false when none is, and nothing is done. Without
+ * the text it only says which.
+ */
+static JSValue win_vita_doc_write(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *text;
+	size_t len;
+
+	C_WHERE;
+	(void)this_val;
+	if (thread == NULL || thread->closed || thread->htmlc == NULL ||
+	    !html_script_in_parser(thread->htmlc)) {
+		return JS_FALSE;
+	}
+	if (argc > 0 && JS_IsString(argv[0])) {
+		text = JS_ToCStringLen(ctx, &len, argv[0]);
+		if (text == NULL) {
+			return JS_EXCEPTION;
+		}
+		html_script_write(thread->htmlc, text, len);
+		JS_FreeCString(ctx, text);
+	}
+	return JS_TRUE;
+}
+
 static JSValue win_vita_doc_base(JSContext *ctx, JSValueConst this_val,
 				 int argc, JSValueConst *argv)
 {
@@ -26118,6 +26148,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaFetchSync",
 			  JS_NewCFunction(ctx, win_vita_fetch_sync,
 					  "__vitaFetchSync", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaDocWrite",
+			  JS_NewCFunction(ctx, win_vita_doc_write,
+					  "__vitaDocWrite", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaDocBase",
 			  JS_NewCFunction(ctx, win_vita_doc_base,
 					  "__vitaDocBase", 0));
