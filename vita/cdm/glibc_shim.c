@@ -40,6 +40,9 @@
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/rng.h>
 #include <psp2/kernel/threadmgr.h>
+#ifdef VITASURF_KUBRIDGE
+#include <kubridge.h>
+#endif
 #else
 #include <sys/random.h>
 #include <sys/syscall.h>
@@ -1010,33 +1013,191 @@ static int32_t g_getpid(void)
 #endif
 }
 
-/* syscall(): ARM EABI's numbers */
-static int32_t g_syscall(int32_t n, ...)
-{
-	va_list ap;
-	uint32_t a1, a2, a3, a4;
+/* syscall(): ARM EABI's numbers. Also used by the raw-svc exception
+ * handler: some module code issues Linux syscalls with `svc #0` directly
+ * (not through our imported symbols), which faults on the Vita. */
+/* Raw Linux ARM syscalls issued by module code via `svc #0`.
+ * On Vita an SVC is a CPU exception, not a Linux kernel entry; kubridge
+ * lets us catch it and emulate the small set the Widevine module uses. */
+static int32_t g_syscall6(int32_t n, uint32_t a1, uint32_t a2, uint32_t a3,
+			  uint32_t a4, uint32_t a5, uint32_t a6);
+/* forward decls for syscall emulation */
+static int32_t g_read(int fd, void *buf, uint32_t n);
+static int32_t g_write(int fd, const void *buf, uint32_t n);
+static int g_open(const char *path, int32_t flags, ...);
+static int g_close(int fd);
+static int g_openat(int32_t dirfd, const char *path, int32_t flags, ...);
+static int32_t g_getrandom(void *buf, uint32_t len, uint32_t flags);
+static int g_gettimeofday(struct g_timeval32 *tv, void *tz);
+static int g_clock_gettime(int32_t id, struct g_timespec32 *ts);
+static int g_clock_getres(int32_t id, struct g_timespec32 *ts);
+static int g_stat64(const char *path, struct g_stat64 *st);
+static int g_lstat64(const char *path, struct g_stat64 *st);
+static int g_fstat64(int fd, struct g_stat64 *st);
+static int g_fcntl(int fd, int cmd, ...);
+static int32_t g_writev(int fd, const struct g_iovec32 *iov, int count);
+static void *g_mmap(void *addr, uint32_t len, int32_t prot, int32_t flags,
+		    int32_t fd, int32_t off);
+static int32_t g_gettid(void);
+static int32_t g_getpid(void);
+static int32_t futex(int32_t *addr, int32_t op, int32_t val,
+		     const struct g_timespec32 *ts);
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
+static bool g_syscall_exc_active;
 
-	va_start(ap, n);
-	a1 = va_arg(ap, uint32_t);
-	a2 = va_arg(ap, uint32_t);
-	a3 = va_arg(ap, uint32_t);
-	a4 = va_arg(ap, uint32_t);
-	va_end(ap);
+static void g_syscall_exc_handler(KuKernelExceptionContext *ctx)
+{
+	uint16_t hw;
+	int32_t r;
+
+	if (ctx == NULL)
+		return;
+	hw = *(const uint16_t *)(uintptr_t)(ctx->pc & ~1u);
+	/* We patch Thumb SVC #0 (0xDF00) to UDF #0 (0xDE00) so it traps as an
+	 * undefined instruction; accept both just in case. */
+	if (hw != 0xDE00u && (hw & 0xFF00u) != 0xDF00u) {
+		cdm_log("cdm: cpu exception at 0x%08x (instr 0x%04x) is not a "
+			"patched svc; stopping", (unsigned int)ctx->pc, (unsigned int)hw);
+		die("unhandled cpu exception at 0x%08x", (unsigned int)ctx->pc);
+		return;
+	}
+	r = g_syscall6((int32_t)ctx->r7, ctx->r0, ctx->r1, ctx->r2, ctx->r3,
+		       ctx->r4, ctx->r5);
+	ctx->r0 = (uint32_t)r;
+	ctx->pc += 2; /* past the 16-bit Thumb SVC/UDF */
+}
+#endif
+
+static int32_t g_syscall6(int32_t n, uint32_t a1, uint32_t a2, uint32_t a3,
+			  uint32_t a4, uint32_t a5, uint32_t a6)
+{
+	(void)a5;
+	(void)a6;
 	switch (n) {
+	case 3:		/* read */
+		return g_read((int)a1, (void *)(uintptr_t)a2, a3);
+	case 4:		/* write */
+		return g_write((int)a1, (const void *)(uintptr_t)a2, a3);
+	case 5:		/* open */
+		return g_open((const char *)(uintptr_t)a1, (int32_t)a2);
+	case 6:		/* close */
+		return g_close((int)a1);
 	case 20:
 		return g_getpid();
+	case 45:	/* brk: no growable brk, fail as ENOMEM */
+		set_errno(G_ENOMEM);
+		return -1;
+	case 78:	/* gettimeofday */
+		return g_gettimeofday((struct g_timeval32 *)(uintptr_t)a1,
+				      (void *)(uintptr_t)a2);
+	case 122: {	/* uname */
+		struct g_utsname *u = (struct g_utsname *)(uintptr_t)a1;
+		if (u == NULL) { set_errno(G_EFAULT); return -1; }
+		memset(u, 0, sizeof(*u));
+		strcpy(u->sysname, "Linux");
+		strcpy(u->nodename, "localhost");
+		strcpy(u->release, "4.4.0");
+		strcpy(u->version, "#1 SMP");
+		strcpy(u->machine, "armv7l");
+		return 0;
+	}
+	case 125:	/* mprotect: our memory is already rwx/rw as mapped */
+		return 0;
+	case 146:	/* writev */
+		return g_writev((int)a1, (const struct g_iovec32 *)(uintptr_t)a2,
+				(int)a3);
+	case 175:	/* rt_sigprocmask */
+		return 0;
+	case 192:	/* mmap2 */
+		return (int32_t)(uintptr_t)g_mmap((void *)(uintptr_t)a1, a2,
+			(int32_t)a3, (int32_t)a4, (int32_t)a5, (int32_t)(a6 * 4096u));
+	case 195:	/* stat64 */
+		return g_stat64((const char *)(uintptr_t)a1,
+				(struct g_stat64 *)(uintptr_t)a2);
+	case 196:	/* lstat64 */
+		return g_lstat64((const char *)(uintptr_t)a1,
+				 (struct g_stat64 *)(uintptr_t)a2);
+	case 197:	/* fstat64 */
+		return g_fstat64((int)a1, (struct g_stat64 *)(uintptr_t)a2);
+	case 199: case 200: case 201: case 202: /* getuid/euid/gid/egid32 */
+		return 1000;
+	case 214:	/* getgid? (old) / setgid32 etc - harmless */
+		return 1000;
+	case 221:	/* fcntl64 */
+		return g_fcntl((int)a1, (int)a2, (void *)(uintptr_t)a3);
 	case 224:
 		return g_gettid();
 	case 240:
 		return futex((int32_t *)(uintptr_t)a1, (int32_t)a2, (int32_t)a3,
 			     (const struct g_timespec32 *)(uintptr_t)a4);
+	case 263:	/* clock_gettime */
+		return g_clock_gettime((int32_t)a1,
+				       (struct g_timespec32 *)(uintptr_t)a2);
+	case 265:	/* clock_getres */
+		return g_clock_getres((int32_t)a1,
+				      (struct g_timespec32 *)(uintptr_t)a2);
+	case 281: {	/* getdents64 - not supported */
+		set_errno(G_ENOSYS);
+		return -1;
+	}
+	case 322:	/* openat */
+		return g_openat((int32_t)a1, (const char *)(uintptr_t)a2,
+				(int32_t)a3, a4);
+	case 327:	/* fstatat64 */
+		/* only supports AT_FDCWD with path; flags ignored */
+		return g_stat64((const char *)(uintptr_t)a2,
+				(struct g_stat64 *)(uintptr_t)a3);
+	case 334:	/* faccessat */
+		set_errno(0);
+		return 0;
 	case 384:
 		return g_getrandom((void *)(uintptr_t)a1, a2, a3);
+	case 403:	/* clock_gettime64 */
+		return g_clock_gettime((int32_t)a1,
+				       (struct g_timespec32 *)(uintptr_t)a2);
 	default:
 		refused("system call %d", (int)n);
 		set_errno(G_ENOSYS);
 		return -1;
 	}
+}
+
+static int32_t g_syscall(int32_t n, ...)
+{
+	va_list ap;
+	uint32_t a[6];
+	int i;
+
+	va_start(ap, n);
+	for (i = 0; i < 6; i++)
+		a[i] = va_arg(ap, uint32_t);
+	va_end(ap);
+	return g_syscall6(n, a[0], a[1], a[2], a[3], a[4], a[5]);
+}
+
+void glibc_shim_install_syscall_handler(void)
+{
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
+	static KuKernelExceptionHandlerOpt opt;
+	KuKernelExceptionHandler old = NULL;
+	int rc;
+
+	if (g_syscall_exc_active)
+		return;
+	opt.size = sizeof(opt);
+	rc = kuKernelRegisterExceptionHandler(
+		KU_KERNEL_EXCEPTION_TYPE_UNDEFINED_INSTRUCTION,
+		g_syscall_exc_handler, &old, &opt);
+	if (rc == 0) {
+		g_syscall_exc_active = true;
+		cdm_log("cdm: raw Linux syscalls (svc) will be emulated");
+	} else {
+		cdm_log("cdm: could not install syscall exception handler "
+			"(0x%08x); a raw svc will crash", (unsigned int)rc);
+	}
+#else
+	(void)0;
+#endif
 }
 
 /* ---- memory ---- */

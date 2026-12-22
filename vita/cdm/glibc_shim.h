@@ -27,6 +27,12 @@ void *glibc_shim_resolve(const char *name, void *ctx);
  */
 void glibc_shim_set_fatal(void (*fatal)(const char *why));
 
+/* Install a handler that emulates raw Linux ARM syscalls (svc #0) issued
+ * by loaded module code. Needed on Vita+kubridge because the module is a
+ * Linux/Android binary that may syscall directly. No-op off Vita/without
+ * kubridge. */
+void glibc_shim_install_syscall_handler(void);
+
 /** Run what the module registered with atexit and __cxa_atexit. */
 void glibc_shim_run_atexit(void);
 

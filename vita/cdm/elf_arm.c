@@ -34,6 +34,7 @@
 
 #include "cdm_log.h"
 #include "elf_arm.h"
+#include "glibc_shim.h"
 #include "vproc.h"
 
 /* ---- ELF32, as much of it as is read here ---- */
@@ -398,6 +399,41 @@ static bool seg_map(struct elf_module *m, struct seg *g, const char *name)
 	return true;
 }
 
+/* Linux ARM syscalls in module code: Thumb `svc #0` (DF 00) becomes
+ * `udf #0` (DE 00) so kubridge's undefined-instruction handler can
+ * emulate it. Patched while the segment is still writable. */
+static unsigned int patch_svcs(void *addr, size_t size)
+{
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
+	uint8_t *p = (uint8_t *)addr;
+	unsigned int n = 0;
+	size_t i;
+
+	/* Thumb Linux EABI syscall stub pattern used by libwidevinecdm:
+	 *   push {r7}        (80 b4)
+	 *   mov  r7, ...     (__ __ 46, e.g. 37 46 / 3f 46)
+	 *   svc  #0          (00 df)
+	 *   pop  {r7}        (80 bc)
+	 * Patch only this pattern to avoid touching unrelated SVCs. The SVC
+	 * becomes UDF #0 so kubridge's undefined-instruction handler can
+	 * emulate it on Vita. */
+	for (i = 0; i + 7 < size; i += 2) {
+		if (p[i] == 0x80 && p[i + 1] == 0xB4 &&
+		    (p[i + 3] == 0x46) &&
+		    p[i + 4] == 0x00 && p[i + 5] == 0xDF &&
+		    p[i + 6] == 0x80 && p[i + 7] == 0xBC) {
+			p[i + 5] = 0xDE; /* udf #0 */
+			n++;
+		}
+	}
+	return n;
+#else
+	(void)addr;
+	(void)size;
+	return 0;
+#endif
+}
+
 /* A code segment, filled and relocated, made run-only where it is. */
 static bool seg_make_exec(struct seg *g)
 {
@@ -410,6 +446,12 @@ static bool seg_make_exec(struct seg *g)
 		cdm_log("cdm: no %u KB to hold code while its block is made "
 			"to run", (unsigned int)(g->size >> 10));
 		return false;
+	}
+	{
+		unsigned int svcs = patch_svcs((void *)g->addr, g->size);
+		if (svcs != 0)
+			cdm_log("cdm: patched %u raw svc instruction(s) for emulation",
+				svcs);
 	}
 	memcpy(copy, (const void *)g->addr, g->size);
 	sceKernelFreeMemBlock(g->uid);
@@ -424,6 +466,12 @@ static bool seg_make_exec(struct seg *g)
 	free(copy);
 	return true;
 #else
+	{
+		unsigned int svcs = patch_svcs((void *)g->addr, g->size);
+		if (svcs != 0)
+			cdm_log("cdm: patched %u raw svc instruction(s) for emulation",
+				svcs);
+	}
 	if (mprotect((void *)g->addr, g->size, PROT_READ | PROT_EXEC) != 0)
 		return false;
 	__builtin___clear_cache((char *)g->addr, (char *)g->addr + g->size);
@@ -1176,6 +1224,12 @@ struct elf_module *elf_load(const char *path, elf_resolver resolve,
 		if (!seg_finish(m, err, errlen))
 			goto fail_slot;
 	} else {
+		{
+			unsigned int svcs = patch_svcs(m->mem, need);
+			if (svcs != 0)
+				cdm_log("cdm: patched %u raw svc instruction(s) for emulation",
+					svcs);
+		}
 		exec_sync(m, m->mem, need, false);
 		exec_sync(m, m->stubs, (size_t)m->nsyms * 16, true);
 	}
