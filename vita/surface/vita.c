@@ -1609,11 +1609,37 @@ static void busy_draw(struct vita_surface *vs, uint32_t t_ms)
 /* how long the main thread is away before a test run gives it up */
 #define HANG_CRASH_MS 90000
 static volatile bool hang_crash;
+static SceUID hang_main_thread;	/* the thread that runs the input loop */
 
 /* exported interface documented in vita_surface.h */
 void vita_surface_crash_on_hang(void)
 {
 	hang_crash = true;
+	hang_main_thread = sceKernelGetThreadId();
+}
+
+/* Log where the wedged main thread is, then fault so the system writes a
+ * crash dump with every thread's registers. The write is to kernel space,
+ * which an application can never map, so it always aborts (a write to a low
+ * address faults nowhere, as page 0 is mapped). */
+static void hang_crash_now(uint32_t away)
+{
+	SceKernelThreadInfo info;
+
+	memset(&info, 0, sizeof(info));
+	info.size = sizeof(info);
+	if (hang_main_thread > 0 &&
+	    sceKernelGetThreadInfo(hang_main_thread, &info) >= 0) {
+		vita_log("hang: main thread away %u ms: status 0x%x, waitType "
+			 "0x%x, on core %d; crashing for a dump",
+			 (unsigned int)away, (unsigned int)info.status,
+			 (unsigned int)info.waitType, (int)info.currentCpuId);
+	} else {
+		vita_log("hang: main thread away %u ms; crashing for a dump",
+			 (unsigned int)away);
+	}
+	vita_log_flush();
+	*(volatile uint32_t *)0xFFFFFFF0 = away;
 }
 
 static int busy_thread_main(SceSize args, void *argp)
@@ -1637,9 +1663,7 @@ static int busy_thread_main(SceSize args, void *argp)
 		 * system then writes has where each thread was, and the site
 		 * test carries on from the next site */
 		if (away > HANG_CRASH_MS && hang_crash) {
-			/* a write to nothing, as an undefined instruction
-			 * stops this thread and leaves no dump */
-			*(volatile uint32_t *)4 = away;
+			hang_crash_now(away);
 		}
 		{
 			SceCtrlData pad;
