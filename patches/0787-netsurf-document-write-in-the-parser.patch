@@ -1,0 +1,121 @@
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 15848f1..3dddeaf 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -740,6 +740,14 @@ dom_hubbub_error html_process_script(void *ctx, dom_node *node);
+  */
+ dom_hubbub_error html_process_script_parser(void *ctx, dom_node *node);
+ 
++/** Whether a script the parser waits for is running, and so what
++ * document.write() writes is the parser's (VitaSurf). */
++bool html_script_in_parser(html_content *c);
++
++/** Parse what such a script wrote, UTF-8, in front of what the parser has
++ * not read yet, its scripts run as they are met (VitaSurf). */
++void html_script_write(html_content *c, const char *data, size_t len);
++
+ /**
+  * A stylesheet finished loading or failed: run the parser script that
+  * waited for it, if nothing else still holds it up (VitaSurf).
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 28c380d..c56ffea 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -1079,6 +1079,7 @@ static void script_sync_run(html_content *parent, unsigned int i)
+ 	hlcache_handle *script = s->data.handle;
+ 	script_handler_t *script_handler;
+ 	dom_hubbub_error err;
++	bool wrote = false;
+ 	unsigned int active_sync_scripts = 0;
+ 	unsigned int k;
+ 	struct html_script *o;
+@@ -1104,6 +1105,11 @@ static void script_sync_run(html_content *parent, unsigned int i)
+ 		const uint8_t *data;
+ 		size_t size;
+ 		dom_node *outer = running_script;
++		/* what it writes with document.write() goes in front of
++		 * what the parser has not read (VitaSurf) */
++		bool level = parent->parser != NULL &&
++			dom_hubbub_parser_script_begin(parent->parser);
++
+ 		data = content_get_source_data(s->data.handle, &size );
+ 		parent->script_depth++;
+ 		vitasurf_js_module_hint =
+@@ -1115,6 +1121,8 @@ static void script_sync_run(html_content *parent, unsigned int i)
+ 		vitasurf_js_module_hint = false;
+ 		parent->script_depth--;
+ 		script_loaded(parent, i);
++		if (level && parent->parser != NULL)
++			wrote = dom_hubbub_parser_script_end(parent->parser);
+ 		s = &parent->scripts[i];
+ 	} else {
+ 		/*
+@@ -1132,8 +1140,11 @@ static void script_sync_run(html_content *parent, unsigned int i)
+ 			 (int) content_get_type(s->data.handle));
+ 	}
+ 
+-	/* continue parse */
+-	if (parent->parser != NULL && active_sync_scripts == 0) {
++	/* continue parse, unless it wrote a script that is still to run */
++	if (wrote) {
++		vita_log("script: %u ran and wrote a script the parser now "
++			 "waits for", i);
++	} else if (parent->parser != NULL && active_sync_scripts == 0) {
+ 		parent->parser_paused = false;
+ 		html_parse_begin(parent);
+ 		err = dom_hubbub_parser_pause(parent->parser, false);
+@@ -1821,14 +1832,20 @@ static void html_script_run_blocked(html_content *c)
+ {
+ 	dom_node *node = c->blocked_script;
+ 	dom_hubbub_error err;
++	bool level;
+ 
+ 	if (node == NULL)
+ 		return;
+ 	c->blocked_script = NULL;
+ 	guit->misc->schedule(-1, html_script_css_timeout, c);
+ 
++	level = c->parser != NULL && dom_hubbub_parser_script_begin(c->parser);
+ 	err = html_process_script(c, node);
+ 	dom_node_unref(node);
++	/* it wrote a script that is still to run, which lifts the pause */
++	if (level && c->parser != NULL &&
++	    dom_hubbub_parser_script_end(c->parser))
++		return;
+ 
+ 	/* an external script now being fetched keeps the parser paused,
+ 	 * and lifts the pause itself once it has run */
+@@ -1905,6 +1922,33 @@ dom_hubbub_error html_process_script_parser(void *ctx, dom_node *node)
+ 	return err;
+ }
+ 
++/* exported internal interface documented in html/private.h */
++bool html_script_in_parser(html_content *c)
++{
++	return c->parser != NULL && dom_hubbub_parser_in_script(c->parser);
++}
++
++/** document.write() calls inside one another: a script that writes itself
++ * would go on for ever, and browsers stop at about as many. */
++#define SCRIPT_WRITE_DEPTH_MAX 20
++
++/* exported internal interface documented in html/private.h */
++void html_script_write(html_content *c, const char *data, size_t len)
++{
++	static unsigned int depth;
++	dom_hubbub_error err;
++
++	if (!html_script_in_parser(c) || depth >= SCRIPT_WRITE_DEPTH_MAX)
++		return;
++	depth++;
++	html_parse_begin(c);
++	err = dom_hubbub_parser_write(c->parser, (const uint8_t *) data, len);
++	html_parse_end(c);
++	depth--;
++	if (err != DOM_HUBBUB_OK)
++		NSLOG(netsurf, INFO, "document.write returned 0x%x", err);
++}
++
+ /* exported internal interface documented in html/html_internal.h */
+ bool html_saw_insecure_scripts(html_content *htmlc)
+ {

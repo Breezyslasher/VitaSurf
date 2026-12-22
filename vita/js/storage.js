@@ -42,7 +42,7 @@ var dirty = false, timer = null, waitingLoad = false;
 
 function readStore(){
  if (store !== null) return store;
- store = { local: {}, idb: {} };
+ store = { local: {}, idb: {}, cache: [] };
  try {
   /* the bindings parse it (vita/js/qjs.c), so the log can time it */
   var got = load ? load() : null;
@@ -51,6 +51,7 @@ function readStore(){
    if (got && typeof got === 'object') {
     if (got.local && typeof got.local === 'object') store.local = got.local;
     if (got.idb && typeof got.idb === 'object') store.idb = got.idb;
+    if (Array.isArray(got.cache)) store.cache = got.cache;
    }
   }
  } catch (e) { /* unreadable is the same as empty */ }
@@ -574,4 +575,7 @@ W.sessionStorage = makeStorage({}, false);	/* by design, not persisted */
 NV.__vitaIdbNeeds = { readStore: readStore, touch: touch, encode: encode,
  decode: decode, stringList: stringList, uaEvent: uaEvent,
  EventTarget: W.EventTarget };
+/* and so is the Cache API (cache.js), there on secure contexts alone */
+if (W.isSecureContext)
+ NV.__vitaCacheNeeds = { readStore: readStore, touch: touch };
 })();

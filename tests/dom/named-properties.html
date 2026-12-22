@@ -1,0 +1,177 @@
+<!doctype html><title>form named properties</title>
+<!-- Form, document and window named access, indexed access to a form, form.elements and RadioNodeList, every answer Chrome's. -->
+
+<div id=host>
+<form id=f name=ff action="/go">
+ <input name=q id=qi value=1>
+ <input type=radio name=r value=a><input type=radio name=r value=b checked><input type=radio name=r value=c>
+ <input type=image name=im><img name=pic id=picid src=data:,>
+ <select name=s><option>x</select><button name=b>go</button><textarea id=ta></textarea>
+ <input name=action value=act><input name=submit type=submit><fieldset name=fs><input name=inner></fieldset>
+ <output name=o></output><object name=ob></object><input name=5 value=five><input id=0 value=zero>
+</form>
+<input name=outer form=f><input name=away>
+<form id=g><input name=elements><input name=method><input name=dup><input id=dup></form>
+<iframe name=ifr></iframe><embed name=emb><a id=anch name=ancn>x</a>
+</div>
+<script>
+var G=[],SKIP=["forin g", "Reflect.define", "Reflect.set", "expando then control"];
+var L=[];function t(n,fn){var r;try{r=fn();}catch(e){r='throws '+e.name;}if(SKIP.indexOf(n)<0)G.push(n+' = '+S(r));}
+function S(v){if(v===null)return 'null';if(v===undefined)return 'undefined';if(typeof v==='function')return 'function '+v.name;
+ if(typeof v==='object'){var k=Object.prototype.toString.call(v).slice(8,-1);if(v===window)return 'window';if(v===document)return 'document';if(Array.isArray(v))return '['+v.map(S).join()+']';
+  if(v.nodeType===1)return '<'+v.localName+' '+(v.getAttribute('name')||'')+'#'+(v.id||'')+'>';if(typeof v.length==='number')return k+'('+Array.prototype.map.call(v,S).join()+')';return k;}return JSON.stringify(v);}
+var f=document.getElementById('f'),g=document.getElementById('g');
+t('f.q',()=>f.q);t('f.qi',()=>f.qi);t('f["q"].value',()=>f["q"].value);t('f.r',()=>f.r);t('f.r.value',()=>f.r.value);t('f.r set',()=>{f.r.value='c';return [f.r.value,f.r[2].checked];});
+t('f.r tag',()=>String(f.r));t('f.r inst',()=>[f.r instanceof RadioNodeList,f.r instanceof NodeList]);t('f.im',()=>f.im);t('f.pic',()=>f.pic);t('f.picid',()=>f.picid);t('f.s',()=>f.s);t('f.b',()=>f.b);t('f.ta',()=>f.ta);
+t('f.action',()=>f.action);t('getAttribute action',()=>f.getAttribute('action'));t('f.submit',()=>f.submit);t('f.fs',()=>f.fs);t('f.inner',()=>f.inner);t('f.o',()=>f.o);t('f.ob',()=>f.ob);t('f[5]',()=>f[5]);t('f[0]',()=>f[0]);t('f[0]==',()=>f[0]===f.elements[0]);t('f[99]',()=>f[99]);
+t('f.outer',()=>f.outer);t('f.away',()=>f.away);t('f.length',()=>f.length);t('f.elements',()=>f.elements);t('same',()=>f.elements===f.elements);
+t('elements.r',()=>f.elements.r);t('elements.namedItem r',()=>f.elements.namedItem('r'));t('elements.namedItem(none)',()=>f.elements.namedItem('zz'));t('elements.none',()=>f.elements.zz);t('elements.im',()=>f.elements.im);t('elements.pic',()=>f.elements.pic);t('elements[""]',()=>f.elements['']);
+t('g.elements',()=>g.elements);t('g.method',()=>g.method);t('g.dup',()=>g.dup);t('g.id',()=>g.id);
+t('q in f',()=>'q' in f);t('zz in f',()=>'zz' in f);t('hasOwn q',()=>Object.prototype.hasOwnProperty.call(f,'q'));t('hasOwn 0',()=>Object.prototype.hasOwnProperty.call(f,'0'));
+t('keys f',()=>Object.keys(f));t('names f',()=>Object.getOwnPropertyNames(f));t('keys g',()=>Object.keys(g));t('names g',()=>Object.getOwnPropertyNames(g));t('forin g',()=>{var a=[];for(var k in g)a.push(k);return a.slice(0,8);});
+t('desc q',()=>{var d=Object.getOwnPropertyDescriptor(f,'q');return [d.writable,d.enumerable,d.configurable,S(d.value)];});t('desc 0',()=>{var d=Object.getOwnPropertyDescriptor(f,'0');return [d.writable,d.enumerable,d.configurable];});
+t('set f.q',()=>{f.q=7;return f.q;});t('set strict f.q',()=>{'use strict';f.q=7;return f.q;});t('set expando',()=>{f.zork=8;return f.zork;});t('delete q',()=>{var r=delete f.q;return [r,S(f.q)];});t('delete strict',()=>{'use strict';return delete f.q;});t('define q',()=>{Object.defineProperty(f,'q',{value:3,configurable:true});return f.q;});t('Reflect.define',()=>Reflect.defineProperty(f,'q',{value:3}));t('Reflect.set',()=>Reflect.set(f,'q',3));
+t('set f[0]',()=>{f[0]=3;return f[0];});t('expando then control',()=>{var i=document.createElement('input');i.name='zork';f.appendChild(i);var r=[S(f.zork)];i.remove();r.push(S(f.zork));return r;});
+t('past name',()=>{var i=document.createElement('input');i.name='old';f.appendChild(i);var a=f.old===i;i.name='new1';return [a,S(f.old),S(f['new1']),f.old===i];});
+t('past name removed',()=>{var i=f['new1'];i.remove();return [S(f.old),S(f['new1'])];});
+t('past unseen',()=>{var i=document.createElement('input');i.name='u1';f.appendChild(i);i.name='u2';var r=S(f.u1);i.remove();return r;});
+t('proto call',()=>HTMLFormElement.prototype.submit.name);t('checkValidity w/ names',()=>g.checkValidity());t('FormData g',()=>Array.from(new FormData(g).keys()));t('requestSubmit',()=>typeof f.requestSubmit);
+t('iter f',()=>Array.from(f).length===f.length);t('iter proto',()=>typeof f[Symbol.iterator]);t('spread',()=>[...g]);
+t('with',()=>{with(f){return S(q);}});t('inline handler scope',()=>{var b=f.b;b.setAttribute('onclick','window.hs=S(q)+S(s)');b.type='button';b.click();return window.hs;});
+t('Reflect.ownKeys g',()=>Reflect.ownKeys(g).map(String));t('JSON g',()=>JSON.stringify(Object.keys(g)));t('assign',()=>Object.keys(Object.assign({},g)));
+t('f.q after outer form attr',()=>{var o=document.querySelector('[name=q]');o.setAttribute('form','g');var r=[S(f.q),S(g.q)];o.removeAttribute('form');r.push(S(f.q));return r;});
+t('detached form',()=>{var x=document.createElement('form');x.innerHTML='<input name=a1><p><select name=a2></select></p>';return [S(x.a1),S(x.a2),x.length];});
+t('fieldset.elements',()=>f.elements.fs.elements);t('fieldset same',()=>{var s=f.elements.fs;return s.elements===s.elements;});t('fieldset tag',()=>f.elements.fs.elements);
+t('doc.ff',()=>document.ff);t('doc.f',()=>document.f);t('doc.pic',()=>document.pic);t('doc.picid',()=>document.picid);t('doc.ifr',()=>document.ifr===frames.ifr);t('doc.emb',()=>document.emb);t('doc.anch',()=>document.anch);t('doc.q',()=>document.q);
+t('win.f',()=>window.f===f);t('win.g',()=>window.g===g);t('win.ff',()=>window.ff);t('win.anch',()=>window.anch);t('win.ancn',()=>window.ancn);t('win.pic',()=>window.pic);t('win.picid',()=>window.picid);t('win.ifr',()=>window.ifr===frames[0]);t('typeof q',()=>typeof q);t('win.dup',()=>window.dup);
+t('ff in doc',()=>'ff' in document);t('anch in window',()=>'anch' in window);t('hasOwn anch',()=>Object.prototype.hasOwnProperty.call(window,'anch'));t('forms.ff',()=>document.forms.ff);t('forms.f',()=>document.forms['f']);
+t('radio empty',()=>{var x=document.createElement('form');x.innerHTML='<input type=radio name=z value=1><input type=radio name=z>';var a=[x.z.value];x.z[1].checked=true;a.push(x.z.value);x.z.value='1';a.push(x.z.value,x.z[0].checked);x.z.value='nope';a.push(x.z.value);return a;});
+t('upper',()=>{var x=document.createElement('form');x.name='createElement';document.body.appendChild(x);var y=document.createElement('img');y.name='Im';y.id='ImId';document.body.appendChild(y);var r=[typeof document.createElement,S(document.Im),S(document.ImId),S(window.ImId)];x.remove();y.remove();r.push(typeof document.createElement,S(document.Im));return r;});
+t('win set',()=>{var a=document.createElement('p');a.id='pw';document.body.appendChild(a);var r=[S(pw)];pw=6;r.push(pw,hasOwnProperty('pw'));delete window.pw;r.push(S(pw));a.id='pw2';r.push(typeof pw,S(pw2));a.remove();r.push(typeof pw2);return r;});
+t('win props',()=>{var p=Object.getPrototypeOf(Window.prototype);return [String(p),Object.getOwnPropertyNames(p).length,Object.getPrototypeOf(p)===EventTarget.prototype,JSON.stringify(Object.getOwnPropertyDescriptor(p,'anch'))];});
+t('doc keys',()=>Object.getOwnPropertyNames(document).filter(k=>k!=='location').sort());
+t('doc assign',()=>{document.pic=5;return document.pic;});
+t('radio live',()=>{var x=document.createElement('form');x.innerHTML='<input name=z><input name=z>';var l=x.z;var i=document.createElement('input');i.name='z';x.appendChild(i);return [l.length,x.z===l];});
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"f.q = <input q#qi>",
+"f.qi = <input q#qi>",
+"f[\"q\"].value = \"1\"",
+"f.r = RadioNodeList(<input r#>,<input r#>,<input r#>)",
+"f.r.value = \"b\"",
+"f.r set = [\"c\",true]",
+"f.r tag = \"[object RadioNodeList]\"",
+"f.r inst = [true,true]",
+"f.im = undefined",
+"f.pic = <img pic#picid>",
+"f.picid = <img pic#picid>",
+"f.s = <select s#>",
+"f.b = <button b#>",
+"f.ta = <textarea #ta>",
+"f.action = <input action#>",
+"getAttribute action = \"/go\"",
+"f.submit = <input submit#>",
+"f.fs = <fieldset fs#>",
+"f.inner = <input inner#>",
+"f.o = <output o#>",
+"f.ob = <object ob#>",
+"f[5] = <button b#>",
+"f[0] = <input q#qi>",
+"f[0]== = true",
+"f[99] = undefined",
+"f.outer = <input outer#>",
+"f.away = undefined",
+"f.length = 16",
+"f.elements = HTMLFormControlsCollection(<input q#qi>,<input r#>,<input r#>,<input r#>,<select s#>,<button b#>,<textarea #ta>,<input action#>,<input submit#>,<fieldset fs#>,<input inner#>,<output o#>,<object ob#>,<input 5#>,<input #0>,<input outer#>)",
+"same = true",
+"elements.r = RadioNodeList(<input r#>,<input r#>,<input r#>)",
+"elements.namedItem r = RadioNodeList(<input r#>,<input r#>,<input r#>)",
+"elements.namedItem(none) = null",
+"elements.none = undefined",
+"elements.im = undefined",
+"elements.pic = undefined",
+"elements[\"\"] = undefined",
+"g.elements = <input elements#>",
+"g.method = <input method#>",
+"g.dup = RadioNodeList(<input dup#>,<input #dup>)",
+"g.id = \"g\"",
+"q in f = true",
+"zz in f = false",
+"hasOwn q = true",
+"hasOwn 0 = true",
+"keys f = [\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"12\",\"13\",\"14\",\"15\"]",
+"names f = [\"0\",\"1\",\"2\",\"3\",\"4\",\"5\",\"6\",\"7\",\"8\",\"9\",\"10\",\"11\",\"12\",\"13\",\"14\",\"15\"]",
+"keys g = [\"0\",\"1\",\"2\",\"3\"]",
+"names g = [\"0\",\"1\",\"2\",\"3\"]",
+"desc q = [false,false,true,\"<input q#qi>\"]",
+"desc 0 = [false,true,true]",
+"set f.q = <input q#qi>",
+"set strict f.q = \"throws TypeError\"",
+"set expando = 8",
+"delete q = [true,\"<input q#qi>\"]",
+"delete strict = true",
+"define q = \"throws TypeError\"",
+"set f[0] = <input q#qi>",
+"past name = [true,\"<input new1#>\",\"<input new1#>\",true]",
+"past name removed = [\"undefined\",\"undefined\"]",
+"past unseen = \"undefined\"",
+"proto call = \"submit\"",
+"checkValidity w/ names = true",
+"FormData g = [\"elements\",\"method\",\"dup\"]",
+"requestSubmit = \"function\"",
+"iter f = true",
+"iter proto = \"function\"",
+"spread = [<input elements#>,<input method#>,<input dup#>,<input #dup>]",
+"with = \"<input q#qi>\"",
+"inline handler scope = \"<input q#qi><select s#>\"",
+"Reflect.ownKeys g = [\"0\",\"1\",\"2\",\"3\"]",
+"JSON g = \"[\\\"0\\\",\\\"1\\\",\\\"2\\\",\\\"3\\\"]\"",
+"assign = [\"0\",\"1\",\"2\",\"3\"]",
+"f.q after outer form attr = [\"undefined\",\"<input q#qi>\",\"<input q#qi>\"]",
+"detached form = [\"<input a1#>\",\"<select a2#>\",2]",
+"fieldset.elements = HTMLCollection(<input inner#>)",
+"fieldset same = true",
+"fieldset tag = HTMLCollection(<input inner#>)",
+"doc.ff = <form ff#f>",
+"doc.f = undefined",
+"doc.pic = <img pic#picid>",
+"doc.picid = <img pic#picid>",
+"doc.ifr = true",
+"doc.emb = <embed emb#>",
+"doc.anch = undefined",
+"doc.q = undefined",
+"win.f = true",
+"win.g = true",
+"win.ff = <form ff#f>",
+"win.anch = <a ancn#anch>",
+"win.ancn = undefined",
+"win.pic = <img pic#picid>",
+"win.picid = <img pic#picid>",
+"win.ifr = true",
+"typeof q = \"undefined\"",
+"win.dup = <input #dup>",
+"ff in doc = true",
+"anch in window = true",
+"hasOwn anch = false",
+"forms.ff = <form ff#f>",
+"forms.f = <form ff#f>",
+"radio empty = [\"\",\"on\",\"1\",true,\"1\"]",
+"upper = \"throws TypeError\"",
+"win set = \"throws TypeError\"",
+"win props = [\"[object WindowProperties]\",0,true,\"{\\\"value\\\":{},\\\"writable\\\":true,\\\"enumerable\\\":false,\\\"configurable\\\":true}\"]",
+"doc keys = [\"createElement\",\"emb\",\"ff\",\"ifr\",\"ob\",\"pic\",\"picid\"]",
+"doc assign = <img pic#picid>",
+"radio live = \"throws TypeError\""
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>document.write while the page is parsed</title>
+<!-- What a script the parser waits for writes goes in the parser's input,
+     in front of what it has not read, and is parsed there and then: the
+     HTML standard's document write steps. Every line of WANT is Chrome's.
+     Open it, or read the console: PASS or FAIL. -->
+<script>
+var got = [];
+function log(s) { got.push(s); }
+window.onerror = function (m) { log('error ' + m); };
+document.write('<meta name="w" content="1">');
+log('head: ' + !!document.querySelector('meta[name=w]') + ' in ' + document.querySelector('meta[name=w]').parentNode.nodeName + ', body=' + document.body);
+document.write('<title>second</title><style>#styled{color:rgb(1,2,3)}</style>');
+log('styles=' + document.getElementsByTagName('style').length + ' titles=' + document.getElementsByTagName('title').length);
+document.write('<div id="early">x</div>');
+log('early body: ' + (document.body && document.body.firstChild.id) + ', head closed: ' + (document.getElementById('early').parentNode === document.body));
+</script>
+<div id="styled">after the head script</div>
+<script>
+log('order: ' + document.getElementById('styled').previousElementSibling.nodeName + ' ' + getComputedStyle(document.getElementById('styled')).color);
+
+// text joins the text before it, and what follows
+document.write('one ');
+document.write('two');
+log('text: ' + JSON.stringify(document.body.lastChild.data));
+document.write('<!-- a comment -->');
+log('comment: ' + document.body.lastChild.nodeType);
+
+// a tag in pieces is not there until it is finished
+document.write('<di');
+log('piece 1: ' + document.getElementsByTagName('div').length);
+document.write('v id="pie');
+document.write('ces" title="a>b');
+log('piece 2: ' + !!document.getElementById('pieces'));
+document.write('">in');
+log('piece 3: ' + document.getElementById('pieces').title + ' ' + document.getElementById('pieces').textContent);
+document.write('side</div>');
+log('piece 4: ' + document.getElementById('pieces').textContent);
+
+// an entity in pieces, several arguments, writeln
+document.write('<p id="ent">a &am');
+log('entity: ' + document.getElementById('ent').textContent);
+document.write('p; b</p>');
+log('entity: ' + document.getElementById('ent').textContent);
+document.write('<p id="many">', 1, null, {}, '</p>');
+document.writeln('<pre id="pre">\nline');
+document.writeln('two</pre>');
+log('many: ' + document.getElementById('many').textContent + ' ' + JSON.stringify(document.getElementById('pre').textContent));
+
+// open elements stay open for what the parser reads after the script
+document.write('<section id="sec"><em>');
+</script>inside the em</em><span id="insec"></span></section>
+<script>
+log('open: ' + document.getElementById('sec').firstChild.nodeName + ' ' + document.getElementById('sec').textContent + ' ' + document.getElementById('insec').parentNode.id);
+
+// images and forms are in their collections at once
+var n = document.images.length;
+document.write('<img alt="" src="data:,"><form name="wf"><input name="q" value="v"></form>');
+log('collections: ' + (document.images.length - n) + ' ' + document.forms.wf.elements.q.value);
+
+// a written inline script runs inside the write
+var order = [];
+order.push('before');
+document.write('<script>order.push("inner " + document.currentScript.textContent.length); document.write("<b id=nested><\/b>"); order.push("nested " + !!document.getElementById("nested") + " later " + !!document.getElementById("later"))<\/script><b id="later"></b>');
+order.push('after ' + document.getElementById('nested').nextElementSibling.id);
+log('inline: ' + order.join(', '));
+document.write('<scr' + 'ipt>log("split tag, depth");</scr' + 'ipt>');
+
+// a script put in the document by the DOM writes too
+var s = document.createElement('script');
+s.text = 'document.write("<b id=viadom><\/b>")';
+document.body.appendChild(s);
+log('via the DOM: ' + !!document.getElementById('viadom'));
+
+// what document.open and close do meanwhile: nothing
+log('open: ' + (document.open() === document) + ' ' + !!document.getElementById('early'));
+document.close();
+log('close: ' + !!document.getElementById('early') + ' ' + document.readyState);
+
+// a loop of tables, a row at a time
+document.write('<table id="t">');
+for (var i = 0; i < 5; i++) document.write('<tr><td>' + i);
+document.write('</table>');
+log('table: ' + document.getElementById('t').rows.length + ' ' + document.getElementById('t').tBodies.length + ' ' + document.getElementById('t').textContent);
+
+// foster parented and mis-nested markup
+document.write('<table id="t2"><tr>stray<td>x</table><b id="b1"><p id="p1">y</b>z</p>');
+log('stray: ' + JSON.stringify(document.getElementById('t2').previousSibling.data) + ' ' + document.getElementById('p1').innerHTML);
+
+// a script that writes itself stops
+var deep = 0;
+function self() { deep++; document.write('<script>self()<\/script>'); }
+self();
+log('recursion stops: ' + (deep > 5 && deep < 100));
+
+// characters past the BMP and a carriage return
+document.write('<p id="uni">\ud83d\ude00 \u20ac \r\nx</p>');
+log('unicode: ' + JSON.stringify(document.getElementById('uni').textContent));
+
+// a frame written and filled at once
+document.write('<iframe id="fr" name="fr" width="50" height="20"></iframe>');
+log('frame: ' + !!document.getElementById('fr').contentWindow + ' ' + frames.length + ' ' + (frames[0] === document.getElementById('fr').contentWindow));
+document.write('<template id="tp"><i>t</i></template>');
+log('template: ' + document.getElementById('tp').content.childNodes.length + ' ' + document.getElementById('tp').childNodes.length);
+document.write('<style>#sty{width:123px}</style><div id="sty">s</div>');
+log('style and size: ' + document.getElementById('sty').offsetWidth);
+</script>
+<script id="sa" src="document-write/a.js"></script><b id="after-a"></b>
+<script>
+log('external: ' + document.getElementById('from-a').nextElementSibling.id);
+window.notThere || document.write('<script src="document-write/b.js"><\/script><s id="same-write"></s>');
+log('written external: ran=' + !!window.cRan + ' same-write=' + !!document.getElementById('same-write'));
+document.write('<s id="queued"></s>');
+log('queued: ' + !!document.getElementById('queued') + ' cs=' + (document.currentScript !== null));
+</script><s id="static"></s>
+<script>
+(function () {
+  var ids = [], e = document.getElementById('sa');
+  while ((e = e.nextElementSibling)) ids.push(e.id || e.nodeName);
+  log('final order: ' + ids.join(' '));
+})();
+document.write('<script src="document-write/d.js" async><\/script><script src="document-write/e.js" defer><\/script>');
+document.write('<script src="document-write/missing.js"><\/script><s id="after-missing"></s>');
+log('missing: ' + !!document.getElementById('after-missing'));
+</script>
+<p id="tail">tail</p>
+<script>
+log('tail: ' + document.getElementById('after-missing').nextElementSibling.id);
+</script>
+<pre id="out"></pre>
+<script>
+var WANT = [
+"head: true in HEAD, body=null",
+"styles=1 titles=2",
+"early body: early, head closed: true",
+"order: DIV rgb(1, 2, 3)",
+"text: \"one two\"",
+"comment: 8",
+"piece 1: 2",
+"piece 2: false",
+"piece 3: a>b in",
+"piece 4: inside",
+"entity: a ",
+"entity: a & b",
+"many: 1null[object Object] \"line\\ntwo\"",
+"open: EM inside the em sec",
+"collections: 1 v",
+"inline: before, inner 211, nested true later false, after later",
+"split tag, depth",
+"via the DOM: true",
+"open: true true",
+"close: true loading",
+"table: 5 1 01234",
+"stray: \"stray\" <b id=\"b1\">y</b>z",
+"recursion stops: true",
+"unicode: \"😀 € \\nx\"",
+"frame: true 1 true",
+"template: 1 0",
+"style and size: 123",
+"a.js runs, after=false, me=sa",
+"a.js wrote: sa before it, after=false",
+"external: after-a",
+"written external: ran=false same-write=false",
+"queued: false cs=true",
+"b.js runs, tail=false",
+"b.js after writing c.js: b-tail=false cRan=false",
+"c.js runs, b-tail=false",
+"final order: from-a after-a SCRIPT SCRIPT SCRIPT from-c b-tail b-tail2 same-write queued static SCRIPT",
+"missing: false",
+"tail: tail",
+"deferred e.js: never2=false tail=true interactive",
+"async d.js writes",
+"async: never=false body=true"
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  // the async script's place in the order is its own
+  var a = got.filter(function (l) { return l.indexOf('async') === 0; });
+  got = got.filter(function (l) { return l.indexOf('async') !== 0; }).concat(a);
+  var bad = [];
+  if (WANT) for (var i = 0; i < Math.max(got.length, WANT.length); i++)
+    if (got[i] !== WANT[i]) bad.push(i + ': ' + got[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + got.length + ' cases') : JSON.stringify(got);
+  document.getElementById('out').textContent = r;
+  if (WANT) console.log(r); else got.forEach(function (l) { console.log(JSON.stringify(l) + ','); });
+}, 200); });
+</script>
+</body></html>

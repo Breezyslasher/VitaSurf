@@ -51,6 +51,12 @@
 /* drop a file of this name to have every request logged as it ends, as
    a browser's network panel lists them */
 #define VITASURF_NETLOG_FLAG VITASURF_DATA_DIR "/netlog"
+/* a file of this name has the browser take commands from remote.cmd
+   (vita/input/vita_remote.c) */
+/* a file of this name turns off the ad and tracking blocklist */
+#define VITASURF_NO_ADBLOCK_FLAG VITASURF_DATA_DIR "/noadblock"
+#define VITASURF_REMOTE_FLAG VITASURF_DATA_DIR "/remote"
+#define VITASURF_REMOTE_CMD VITASURF_DATA_DIR "/remote.cmd"
 /* a file of this name has the browser try a content decryption module the
    user has put in cdm/ as it starts (vita/cdm/vita_cdm.c) */
 #define VITASURF_CDM_TEST_FLAG VITASURF_DATA_DIR "/cdmtest"
@@ -118,6 +124,13 @@ void vita_options_floor(void);
  * \return 0 on success, negative if the log could not be opened.
  */
 int vita_platform_init(void);
+
+/** Whether the console confirms with Circle and cancels with Cross. */
+bool vita_confirm_is_circle(void);
+
+/** Those buttons' names on this console, for the browser's own text. */
+#define VITA_CONFIRM_NAME (vita_confirm_is_circle() ? "Circle" : "Cross")
+#define VITA_CANCEL_NAME  (vita_confirm_is_circle() ? "Cross" : "Circle")
 
 /** Tear down what vita_platform_init() set up and flush the log. */
 void vita_platform_fini(void);
@@ -291,6 +304,9 @@ int vita_tls_cipher_kind(const void *ssl);
 /** True when the user created the verbose flag file in the data directory. */
 int vita_verbose_requested(void);
 
+/** Whether ad and tracking hosts are blocked (Settings, default on). */
+bool vita_adblock_wanted(void);
+
 /**
  * Whether the layout dump flag file is present.
  *
@@ -342,6 +358,8 @@ enum vita_flag {
 	VITA_FLAG_NOCACHE,		/**< nocache: the caches off */
 	VITA_FLAG_CDM_TEST,		/**< cdmtest: try the user's CDM */
 	VITA_FLAG_CDM_TRACE,		/**< cdmtrace: trace its calls */
+	VITA_FLAG_REMOTE,		/**< remote: take commands from a file */
+	VITA_FLAG_NO_ADBLOCK,		/**< noadblock: load ad/tracking hosts */
 	VITA_FLAG_COUNT
 };
 
@@ -443,15 +461,25 @@ extern struct gui_download_table *vita_download_table;
  */
 int vita_platform_poll_resume(void);
 
-/**
- * FlareSolverr client (vita_flaresolverr.c). The endpoint is NULL unless
- * the user created the flaresolverr file. vita_flaresolverr_solve() asks
- * the server to pass the Cloudflare check for url, stores the cookies it
- * returns and switches to its user agent; it blocks while the solver
- * works. Returns true when the page can be reloaded.
- */
 struct nsurl;
+
+/*
+ * FlareSolverr client (vita_flaresolverr.c). The endpoint is NULL unless
+ * the user created the flaresolverr file. vita_flaresolverr_start() asks
+ * the server, on a thread of its own, to pass the Cloudflare check for
+ * url; one request runs at a time. vita_flaresolverr_poll() is called from
+ * the main thread until it stops answering RUNNING: PASSED means the
+ * cookies and user agent have been stored. With either result it hands
+ * back the URL asked for, which the caller unrefs.
+ */
+enum vita_flaresolverr_state {
+	VITA_FLARESOLVERR_IDLE,
+	VITA_FLARESOLVERR_RUNNING,
+	VITA_FLARESOLVERR_PASSED,
+	VITA_FLARESOLVERR_FAILED
+};
 const char *vita_flaresolverr_endpoint(void);
-bool vita_flaresolverr_solve(struct nsurl *url);
+bool vita_flaresolverr_start(struct nsurl *url);
+enum vita_flaresolverr_state vita_flaresolverr_poll(struct nsurl **url);
 
 #endif

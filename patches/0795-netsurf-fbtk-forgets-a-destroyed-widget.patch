@@ -1,0 +1,47 @@
+diff --git a/frontends/framebuffer/fbtk/fbtk.c b/frontends/framebuffer/fbtk/fbtk.c
+index 91f6e25..cff3061 100644
+--- a/frontends/framebuffer/fbtk/fbtk.c
++++ b/frontends/framebuffer/fbtk/fbtk.c
+@@ -277,6 +277,31 @@ fbtk_set_caret(fbtk_widget_t *widget, bool set,
+ 	}
+ }
+ 
++/*
++ * What the root remembers of a widget going away (VitaSurf): the one the
++ * pointer was last in, the one holding the pointer, the one with the input
++ * focus and the caret's. The next pointer move told the last one the pointer
++ * had left it, through a callback read from memory already freed.
++ */
++static void
++fbtk_forget_widget(fbtk_widget_t *widget)
++{
++	fbtk_widget_t *root = fbtk_get_root_widget(widget);
++
++	if (root == widget)
++		return;
++	if (root->u.root.prev == widget)
++		root->u.root.prev = NULL;
++	if (root->u.root.grabbed == widget)
++		root->u.root.grabbed = NULL;
++	if (root->u.root.input == widget)
++		root->u.root.input = NULL;
++	if (root->u.root.caret.owner == widget) {
++		root->u.root.caret.owner = NULL;
++		root->u.root.caret.remove_cb = NULL;
++	}
++}
++
+ /* exported function documented in fbtk.h */
+ int
+ fbtk_destroy_widget(fbtk_widget_t *widget)
+@@ -284,6 +309,10 @@ fbtk_destroy_widget(fbtk_widget_t *widget)
+ 	fbtk_widget_t *parent;
+ 	int ret = 0;
+ 
++	fbtk_forget_widget(widget);
++	/* an unmapped widget is sent nothing, and a text one hidden when it
++	 * went never let go of its text (VitaSurf) */
++	widget->mapped = true;
+ 	ret = fbtk_post_callback(widget, FBTK_CBT_DESTROY);
+ 
+ 	while (widget->first_child != NULL) {

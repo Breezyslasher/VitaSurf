@@ -26,8 +26,10 @@
 #define VITA_KEY_DOWN      NSFB_KEY_DOWN
 #define VITA_KEY_LEFT      NSFB_KEY_LEFT
 #define VITA_KEY_RIGHT     NSFB_KEY_RIGHT
-#define VITA_KEY_CROSS     NSFB_KEY_RETURN
-#define VITA_KEY_CIRCLE    NSFB_KEY_ESCAPE
+/* Confirm is Cross and cancel Circle, or the other way round on a
+ * console set up so, as Japanese ones are: the surface swaps them. */
+#define VITA_KEY_CONFIRM   NSFB_KEY_RETURN
+#define VITA_KEY_CANCEL    NSFB_KEY_ESCAPE
 #define VITA_KEY_TRIANGLE  NSFB_KEY_F1
 #define VITA_KEY_SQUARE    NSFB_KEY_F2
 #define VITA_KEY_L         NSFB_KEY_F3
@@ -52,6 +54,9 @@ struct vita_input_state {
 	int touch_start_x; /**< where it went down */
 	int touch_start_y;
 	uint64_t touch_down_us; /**< when it went down */
+	uint64_t touch_now_us; /**< the time all this is as of: earlier than
+				* now while what the finger did as the main
+				* thread was busy is still being given */
 	bool touch2;     /**< a second finger is down, for a pinch */
 	int touch2_x;
 	int touch2_y;
@@ -68,6 +73,19 @@ struct vita_input_state {
  * read. Fills zeros if the surface is not initialised.
  */
 void vita_surface_read_input(struct vita_input_state *out);
+
+/**
+ * Put a finger on the screen, as the panel would report it, from x0,y0 to
+ * x1,y1 over ms and lift it there: a tap when they are the same place. For
+ * vita/input/vita_remote.c, on the main thread (VitaSurf).
+ */
+void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms);
+
+/**
+ * From now on, crash when the main thread has been away from the input
+ * loop for a minute and a half, for the dump that leaves (VitaSurf).
+ */
+void vita_surface_crash_on_hang(void);
 
 /**
  * While a pinch is under way, draw the area x0,y0 to x1,y1 (the page)

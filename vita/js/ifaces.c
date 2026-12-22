@@ -420,6 +420,9 @@ static void enumerate_members(JSContext *ctx, JSValueConst o, bool statics)
 	if (!JS_IsObject(o)) {
 		return;
 	}
+	/* and a method is named for itself: the prelude's `P.click =
+	 * function() {}` leaves a function no name */
+	JS_NameMembers(ctx, o);
 	if (JS_GetOwnPropertyNames(ctx, &tab, &n, o, JS_GPN_STRING_MASK) < 0) {
 		JS_FreeValue(ctx, JS_GetException(ctx));
 		return;

@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Markup set in every kind of element</title></head>
+<body>
+<!-- What innerHTML, outerHTML and insertAdjacentHTML make of markup depends
+     on the element it goes in: the HTML standard's fragment parsing
+     algorithm. Each line is Chrome's answer. PASS or FAIL in the console. -->
+<div id="host"></div><pre id="out"></pre>
+<script>
+var got = [], host = document.getElementById('host');
+var SVG = 'http://www.w3.org/2000/svg', MATH = 'http://www.w3.org/1998/Math/MathML';
+function names(n) { // namespaces and shape, which innerHTML does not show
+  return [].map.call(n.childNodes, function (c) {
+    if (c.nodeType !== 1) return c.nodeType === 3 ? 't' : c.nodeType === 8 ? 'c' : '?';
+    var ns = c.namespaceURI === SVG ? 's:' : c.namespaceURI === MATH ? 'm:' : '';
+    if (c.content) return 'template{' + names(c.content) + '}';
+    return ns + c.localName + (c.childNodes.length ? '(' + names(c) + ')' : ''); }).join(' '); }
+function make(tag) {
+  if (tag.indexOf('s:') === 0) return document.createElementNS(SVG, tag.slice(2));
+  if (tag.indexOf('m:') === 0) return document.createElementNS(MATH, tag.slice(2));
+  return document.createElement(tag); }
+var TAGS = ['div', 'table', 'tbody', 'tr', 'td', 'colgroup', 'caption', 'select', 'option', 'p', 'a', 'button',
+  'form', 'title', 'textarea', 'script', 'style', 'noscript', 'iframe', 'template', 'head', 'body', 'html',
+  'frameset', 'x-y', 's:svg', 's:foreignObject', 's:title', 's:g', 'm:math', 'm:mi', 'm:annotation-xml', 'plaintext', 'ul', 'li'];
+var MARKUP = ['<tr><td>1<td>2</tr>', '<td>x</td><td>y', 'a<col><col>b', '<option>1<option>2</option>', '<p>a<p>b<div>c',
+  '&amp;<b>&lt;</b>', '<form id=f><input></form>', '<!--c--> <!--d-->', '<circle r=1 /><title>t<i>x</title>', '<li>a<li>b',
+  '<body class=q>x</body>', '<html><head><title>q</title></head>z', '\nline', '<svg viewBox="0 0 1 1"><linearGradient/></svg><mi>x',
+  '<template><td>x</template>', '<caption>c</caption><thead><tr><th>h</table>after', '<b><p>x</b>y', '</div></p>z<br>', '<![CDATA[q]]>', '<noscript><i>n</i></noscript>'];
+TAGS.forEach(function (tag) {
+  got.push(tag + ': ' + MARKUP.map(function (m) {
+    var e = make(tag);
+    try { e.innerHTML = m; } catch (x) { return 'throws ' + x.name; }
+    return names(tag === 'template' ? e.content : e); }).join(' | ')); });
+// the text itself, where the shape does not say
+[['tr', '<td>x</td><td>y'], ['textarea', '\nline <b>&amp;'], ['title', 'a &lt; b<c>'], ['script', 'if(a<b&&c)'], ['style', '<!-- a > b -->'],
+ ['div', '\nline'], ['pre', '\nline'], ['s:g', '<a xlink:href="#q" CLIPPATHUNITS=x>&nbsp;</a>'], ['div', '<a b="&copy=1&copy;&notit;&not=2">&notit;&NotEqualTilde;&fjlig;']
+].forEach(function (c) { var e = make(c[0]); e.innerHTML = c[1]; got.push(c[0] + ' text: ' + JSON.stringify(e.innerHTML) + ' ' + JSON.stringify(e.textContent)); });
+// in a form, a form is none
+host.innerHTML = '<form><p id="inform"></p></form>';
+document.getElementById('inform').innerHTML = '<form><input name="q"></form>';
+got.push('in a form: ' + host.innerHTML + ' ' + (host.querySelector('input').form === host.firstChild));
+// rows put into a live table every way
+host.innerHTML = '<table><tbody id="tb"><tr id="r1"><td>1</table>';
+var tb = document.getElementById('tb'), r1 = document.getElementById('r1');
+r1.insertAdjacentHTML('beforebegin', '<tr><td>0');
+r1.insertAdjacentHTML('afterend', '<tr><td>3</td></tr><tr id="r4"><td>4');
+r1.insertAdjacentHTML('beforeend', '<td>1b');
+r1.insertAdjacentHTML('afterbegin', '<th>1a');
+document.getElementById('r4').outerHTML = '<tr><td>four</td></tr>';
+got.push('rows: ' + tb.innerHTML);
+tb.innerHTML = '<tr><td>only';
+got.push('rows: ' + tb.innerHTML);
+host.innerHTML = '<select><option>a</select>';
+host.firstChild.insertAdjacentHTML('beforeend', '<option>b<option selected>c');
+got.push('options: ' + host.firstChild.options.length + ' ' + host.firstChild.value);
+// a contextual fragment, a row's
+var r = document.createRange();
+r.selectNodeContents(document.createElement('tr'));
+got.push('contextual: ' + names(r.createContextualFragment('<td>x<td>y')));
+// a shadow root's and a template's content
+var sh = document.createElement('div').attachShadow({mode: 'open'});
+sh.innerHTML = '<tr><td>x</td></tr><p>y';
+got.push('shadow: ' + names(sh));
+host.innerHTML = '';
+var WANT = [
+"div: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"table: tbody(tr(td(t) td(t))) | tbody(tr(td(t) td(t))) | t colgroup(col col) t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form input | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | caption(t) thead(tr(th(t))) | b p(b(t) t) | p t br | c | noscript(t)",
+"tbody: tr(td(t) td(t)) | tr(td(t) td(t)) | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form input | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t tr(th(t)) | b p(b(t) t) | p t br | c | noscript(t)",
+"tr: td(t) td(t) | td(t) td(t) | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form input | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t th(t) | b p(b(t) t) | p t br | c | noscript(t)",
+"td: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"colgroup:  |  | col col |  |  |  |  | c t c |  |  |  |  | t |  | template{td(t)} |  |  |  | c | ",
+"caption: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"select: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"option: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"p: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"a: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"button: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"form: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | input | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"title: t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t",
+"textarea: t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t",
+"script: t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t",
+"style: t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t",
+"noscript: t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t",
+"iframe: t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t",
+"template: tr(td(t) td(t)) | td(t) td(t) | t col col | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | caption(t) thead(tr(th(t))) | b p(b(t) t) | t br | c | noscript(i(t))",
+"head: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"body: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"html: head body(t) | head body(t) | head body(t) | head body(option(t) option(t)) | head body(p(t) p(t) div(t)) | head body(t b(t)) | head body(form(input)) | c c head body | head body(circle(title(t))) | head body(li(t) li(t)) | head body(t) | head(title(t)) body(t) | head body(t) | head body(s:svg(s:linearGradient) mi(t)) | head(template{td(t)}) body | head body(t) | head body(b p(b(t) t)) | head body(t br) | c head body | head(noscript(t)) body",
+"frameset:  |  |  |  |  |  |  | c t c |  |  |  |  | t |  |  |  |  |  | c | ",
+"x-y: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"s:svg: s:tr(s:td(t s:td(t))) | s:td(t) s:td(t) | t s:col(s:col(t)) | s:option(t s:option(t)) | p(t) p(t) div(t) | t b(t) | s:form(s:input) | c t c | s:circle s:title(t i(t)) | li(t) li(t) | t | s:html s:title(t) t | t | s:svg(s:linearGradient) s:mi(t) | s:template(s:td(t)) | s:caption(t) s:thead(s:tr(s:th(t))) | b p(b(t) t) | p t br | t | s:noscript i(t)",
+"s:foreignObject: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | t | noscript(t)",
+"s:title: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | t | noscript(t)",
+"s:g: s:tr(s:td(t s:td(t))) | s:td(t) s:td(t) | t s:col(s:col(t)) | s:option(t s:option(t)) | p(t) p(t) div(t) | t b(t) | s:form(s:input) | c t c | s:circle s:title(t i(t)) | li(t) li(t) | t | s:html s:title(t) t | t | s:svg(s:linearGradient) s:mi(t) | s:template(s:td(t)) | s:caption(t) s:thead(s:tr(s:th(t))) | b p(b(t) t) | p t br | t | s:noscript i(t)",
+"m:math: m:tr(m:td(t m:td(t))) | m:td(t) m:td(t) | t m:col(m:col(t)) | m:option(t m:option(t)) | p(t) p(t) div(t) | t b(t) | m:form(m:input) | c t c | m:circle m:title(t) i(t) | li(t) li(t) | t | m:html m:title(t) t | t | m:svg(m:lineargradient) m:mi(t) | m:template(m:td(t)) | m:caption(t) m:thead(m:tr(m:th(t))) | b p(b(t) t) | p t br | t | m:noscript i(t)",
+"m:mi: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | t | noscript(t)",
+"m:annotation-xml: m:tr(m:td(t m:td(t))) | m:td(t) m:td(t) | t m:col(m:col(t)) | m:option(t m:option(t)) | p(t) p(t) div(t) | t b(t) | m:form(m:input) | c t c | m:circle m:title(t) i(t) | li(t) li(t) | t | m:html m:title(t) t | t | s:svg(s:linearGradient) m:mi(t) | m:template(m:td(t)) | m:caption(t) m:thead(m:tr(m:th(t))) | b p(b(t) t) | p t br | t | m:noscript i(t)",
+"plaintext: t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t | t",
+"ul: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"li: t | t | t | option(t) option(t) | p(t) p(t) div(t) | t b(t) | form(input) | c t c | circle(title(t)) | li(t) li(t) | t | title(t) t | t | s:svg(s:linearGradient) mi(t) | template{td(t)} | t | b p(b(t) t) | p t br | c | noscript(t)",
+"tr text: \"<td>x</td><td>y</td>\" \"xy\"",
+"textarea text: \"\\nline &lt;b&gt;&amp;\" \"\\nline <b>&\"",
+"title text: \"a &lt; b&lt;c&gt;\" \"a < b<c>\"",
+"script text: \"if(a<b&&c)\" \"if(a<b&&c)\"",
+"style text: \"<!-- a > b -->\" \"<!-- a > b -->\"",
+"div text: \"\\nline\" \"\\nline\"",
+"pre text: \"\\nline\" \"\\nline\"",
+"s:g text: \"<a xlink:href=\\\"#q\\\" clipPathUnits=\\\"x\\\">&nbsp;</a>\" \" \"",
+"div text: \"<a b=\\\"&amp;copy=1©&amp;notit;&amp;not=2\\\">¬it;≂̸fj</a>\" \"¬it;≂̸fj\"",
+"in a form: <form><p id=\"inform\"><input name=\"q\"></p></form> true",
+"rows: <tr><td>0</td></tr><tr id=\"r1\"><th>1a</th><td>1</td><td>1b</td></tr><tr><td>3</td></tr><tr><td>four</td></tr>",
+"rows: <tr><td>only</td></tr>",
+"options: 3 c",
+"contextual: td(t) td(t)",
+"shadow: t p(t)"
+];
+var bad = [];
+if (WANT) for (var i = 0; i < Math.max(got.length, WANT.length); i++)
+  if (got[i] !== WANT[i]) bad.push(i + ': ' + got[i] + '\n   want ' + WANT[i]);
+var res = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + got.length + ' cases') : '';
+document.getElementById('out').textContent = res || got.join('\n');
+if (WANT) console.log(res); else got.forEach(function (l) { console.log(JSON.stringify(l) + ','); });
+</script>
+</body></html>

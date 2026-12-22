@@ -119,7 +119,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 6
+#define HEAP_TEMPLATES 8	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -237,6 +237,11 @@ struct js_deferred {
  * about three.
  */
 #define WRAPPER_BUCKETS 4096
+/* named access: forms whose names are kept, names a control keeps past a
+ * change of its own, and names the window was asked for in vain */
+#define FORM_SETS 16
+#define FORM_PAST 8
+#define WIN_MISSES 64
 /*
  * The prototypes a node is given by what it is (VitaSurf): an element
  * by its namespace and name, any other node by its type. The prelude
@@ -470,6 +475,23 @@ struct jsthread {
 	unsigned mo_slot_n, mo_slot_used;
 	struct js_timer *timers;       /**< live timers, cancelled on close */
 	struct js_wrapper *wrappers[WRAPPER_BUCKETS];
+	/* named access (VitaSurf): see named_gained */
+	struct name_set {
+		void *key;        /**< the form or document, by address */
+		uint32_t gain;    /**< the counter when it was gathered */
+		JSAtom *tab;      /**< open addressing, cap a power of two */
+		unsigned cap, n;
+		JSAtom past[FORM_PAST];   /**< names asked for, kept past a change */
+		unsigned n_past;
+	} doc_names, form_names[FORM_SETS];
+	unsigned form_names_at;
+	struct win_miss {
+		JSAtom atom;
+		uint32_t id_gain, doc_gain;
+	} win_miss[WIN_MISSES];           /**< what the window had no name of */
+	JSValue doc_val;          /**< the document object, held */
+	bool doc_exotic;          /**< it answers to names */
+	void *winprops_obj;       /**< by address */
 	struct js_xhr *xhrs;           /**< requests in flight */
 	/*
 	 * Frozen while the page replacing it loads (VitaSurf): see
@@ -501,6 +523,13 @@ struct jsthread {
 	unsigned parse_layout_ms; /**< and their time (VitaSurf) */
 	uint32_t parse_layout_gen; /**< the document's generation at the last */
 	unsigned parse_layout_css; /**< and the sheets' (css_generation) */
+	/* how many changes script has made to the page, how many the last
+	 * layout of what was parsed so far had seen, and what the layouts
+	 * made only for later ones took (VitaSurf) */
+	uint32_t page_changes;
+	uint32_t parse_layout_changes;
+	unsigned int parse_layout_change_ms;
+	unsigned int parse_layout_took;
 	unsigned parse_layout_refused; /**< reads that found the limits spent */
 	unsigned flush_total_ms;  /**< and what they cost */
 	unsigned flush_waited;    /**< ones that found the page still loading */
@@ -1674,7 +1703,7 @@ static int qjs_interrupt_body(jsthread *thread)
 		bind_long_name = NULL;
 	}
 	if (vita_busy_take_cancel()) {
-		vita_log("qjs: Circle stopped the running script: %s",
+		vita_log("qjs: the cancel button stopped the running script: %s",
 			 thread->current_script != NULL ?
 			 thread->current_script : "?");
 		thread->deadline_ms = 1;
@@ -2244,6 +2273,24 @@ static jsthread *node_home(jsthread *thread, struct dom_node *node)
 	return home;
 }
 
+static bool node_is_tag(struct dom_node *node, const char *name, size_t len)
+{
+	dom_string *tag = dom_node_vita_local_name(node);
+
+	return tag != NULL && dom_string_byte_length(tag) == len &&
+		strncasecmp(dom_string_data(tag), name, len) == 0;
+}
+
+static bool node_is_form(struct dom_node *node)
+{
+	return node_is_tag(node, "form", 4);
+}
+
+static bool node_is_select(struct dom_node *node)
+{
+	return node_is_tag(node, "select", 6);
+}
+
 static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
@@ -2337,6 +2384,9 @@ static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 	}
 	dom_node_ref(node);
 	JS_SetOpaque(obj, node);
+	/* a form alone answers to names, and it and a select to indices
+	 * (node_exotic) */
+	JS_SetExoticObject(obj, node_is_form(node) || node_is_select(node));
 	if (thread != NULL) {
 		w = malloc(sizeof(*w));
 		if (w != NULL) {
@@ -2377,9 +2427,12 @@ static void node_finalizer(JSRuntime *rt, JSValue val)
 	}
 }
 
+static JSClassExoticMethods node_exotic;
+
 static JSClassDef node_class = {
 	"Node",
 	.finalizer = node_finalizer,
+	.exotic = &node_exotic,
 };
 
 static struct dom_node *this_node(JSContext *ctx, JSValueConst this_val)
@@ -2613,6 +2666,7 @@ static void mark_dirty(JSContext *ctx)
 				 "%s", c_where != NULL ? c_where : "?");
 		}
 		thread->dom_dirty = true;
+		thread->page_changes++;
 		thread->tree_dirty = true;
 	}
 }
@@ -3009,6 +3063,13 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	struct html_attr_change *c;
 	unsigned i;
 
+	/* one that styles nothing in most pages does not have what is
+	 * parsed so far laid out again for a read (VitaSurf) */
+	if (name == NULL ||
+	    (strncasecmp(dom_string_data(name), "data-", 5) != 0 &&
+	     strncasecmp(dom_string_data(name), "aria-", 5) != 0)) {
+		thread->page_changes++;
+	}
 	if (thread->tree_dirty || thread->closed || node == NULL) {
 		return;
 	}
@@ -3094,6 +3155,22 @@ static void mark_attr_dirty(JSContext *ctx, struct dom_node *node,
 			attr_journal_add(thread, node, key, old, false, NULL,
 					 NULL, false);
 		}
+	}
+}
+
+static void schedule_relayout(jsthread *thread, int ms);
+
+/* exported interface documented in js.h */
+void js_control_state_changed(jsthread *thread, struct dom_node *node,
+			      struct dom_string *attr)
+{
+	if (thread == NULL || thread->closed || thread->ctx == NULL) {
+		return;
+	}
+	mark_attr_dirty(thread->ctx, node, attr, NULL);
+	if (thread->script_depth == 0) {
+		/* the user's: no script's end is coming to see to it */
+		schedule_relayout(thread, 0);
 	}
 }
 
@@ -5647,251 +5724,120 @@ static JSValue node_remove_child(JSContext *ctx, JSValueConst this_val,
 
 }
 
-/* Replace the element's children with parsed HTML (innerHTML setter). */
-/*
- * How the HTML standard's fragment parser reads markup set on an element
- * (VitaSurf): with an HTML script, style, xmp, iframe, noembed, noframes,
- * noscript (script being on) or plaintext as its context, the whole
- * string is one text, as written; with a title or textarea, the same with
- * its character references decoded. No tag is made in either.
- */
-enum { INNER_MARKUP, INNER_RAWTEXT, INNER_RCDATA };
-
-static int inner_html_kind(struct dom_node *node)
+/* Take every child out of a node, or into another */
+static void move_children(struct dom_node *from, struct dom_node *to)
 {
-	static const char html_ns[] = "http://www.w3.org/1999/xhtml";
-	static const char *const raw[] = { "script", "style", "xmp", "iframe",
-		"noembed", "noframes", "noscript", "plaintext" };
-	dom_string *ns = NULL, *local = NULL;
-	char name[16];
-	int kind = INNER_MARKUP;
-	unsigned int i;
+	struct dom_node *child = NULL, *ref;
 
-	if (!node_is_element(node)) {
-		return INNER_MARKUP;
-	}
-	dom_node_get_namespace(node, &ns);
-	if (ns == NULL || dom_string_is(ns, html_ns, sizeof(html_ns) - 1)) {
-		dom_node_get_local_name(node, &local);
-		if (name_copy(local, name, sizeof(name), false)) {
-			for (i = 0; i < sizeof(raw) / sizeof(raw[0]); i++) {
-				if (strcasecmp(name, raw[i]) == 0) {
-					kind = INNER_RAWTEXT;
-				}
-			}
-			if (strcasecmp(name, "title") == 0 ||
-			    strcasecmp(name, "textarea") == 0) {
-				kind = INNER_RCDATA;
-			}
-		}
-	}
-	if (ns != NULL) dom_string_unref(ns);
-	if (local != NULL) dom_string_unref(local);
-	return kind;
-}
-
-/*
- * RCDATA's text: hubbub's own tokenizer decodes the references inside a
- * textarea, given every "<" as "&lt;" so nothing can end it, and a line
- * feed first for the one the tree builder drops after a textarea's tag.
- * Returns a buffer to free, or NULL.
- */
-static char *inner_rcdata_decode(struct dom_document *doc, const char *html,
-				 size_t len, size_t *out_len)
-{
-	dom_hubbub_parser_params params;
-	dom_hubbub_parser *parser = NULL;
-	struct dom_document_fragment *fragment = NULL;
-	struct dom_node *n = NULL, *next = NULL;
-	dom_string *text = NULL;
-	char *buf, *out = NULL;
-	size_t i, j = 0, lt = 0;
-	int depth;
-
-	for (i = 0; i < len; i++) {
-		if (html[i] == '<') lt++;
-	}
-	buf = malloc(len + lt * 3 + 1);
-	if (buf == NULL) {
-		return NULL;
-	}
-	for (i = 0; i < len; i++) {
-		if (html[i] == '<') {
-			memcpy(buf + j, "&lt;", 4);
-			j += 4;
-		} else {
-			buf[j++] = html[i];
-		}
-	}
-	memset(&params, 0, sizeof(params));
-	params.enc = "UTF-8";
-	params.fix_enc = true;
-	params.enable_script = false;
-	dom_document_quiet_mutations(doc, +1);
-	if (dom_hubbub_fragment_parser_create(&params, doc, &parser,
-					      &fragment) != DOM_HUBBUB_OK ||
-	    dom_hubbub_parser_parse_chunk(parser,
-			(const uint8_t *)"<body><textarea>\n", 17) !=
-	    DOM_HUBBUB_OK ||
-	    dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)buf, j) !=
-	    DOM_HUBBUB_OK ||
-	    dom_hubbub_parser_completed(parser) != DOM_HUBBUB_OK) {
-		goto done;
-	}
-	/* the fragment's html, its body, the textarea */
-	dom_node_get_first_child(fragment, &n);
-	for (depth = 0; depth < 3 && n != NULL; depth++) {
-		next = NULL;
-		if (depth == 1) {
-			/* past the head */
-			while (n != NULL && !node_is_element(n)) {
-				dom_node_get_next_sibling(n, &next);
-				dom_node_unref(n);
-				n = next;
-				next = NULL;
-			}
-			if (n == NULL) break;
-			dom_node_get_next_sibling(n, &next);
-			dom_node_unref(n);
-			n = next;
-			next = NULL;
-			if (n == NULL) break;
-		}
-		if (depth < 2) {
-			dom_node_get_first_child(n, &next);
-			dom_node_unref(n);
-			n = next;
-		}
-	}
-	if (n != NULL && dom_node_get_text_content(n, &text) == DOM_NO_ERR) {
-		size_t tl = text != NULL ? dom_string_byte_length(text) : 0;
-
-		out = malloc(tl + 1);
-		if (out != NULL) {
-			if (tl > 0) memcpy(out, dom_string_data(text), tl);
-			out[tl] = '\0';
-			*out_len = tl;
-		}
-	}
-done:
-	dom_document_quiet_mutations(doc, -1);
-	if (text != NULL) dom_string_unref(text);
-	if (n != NULL) dom_node_unref(n);
-	if (parser != NULL) dom_hubbub_parser_destroy(parser);
-	if (fragment != NULL) dom_node_unref(fragment);
-	free(buf);
-	return out;
-}
-
-/* innerHTML on a raw text or RCDATA element: its children become the one
-   text, newlines normalised and a NUL the replacement character as the
-   parser's input stream has them */
-static void set_inner_text(struct dom_node *node, struct dom_document *doc,
-			   const char *html, size_t len, int kind)
-{
-	struct dom_node *child = NULL, *cref = NULL;
-	struct dom_text *text = NULL;
-	char *decoded = NULL, *buf;
-	const char *src = html;
-	size_t n = len, i, j = 0;
-	dom_string *d;
-
-	if (kind == INNER_RCDATA && len > 0) {
-		decoded = inner_rcdata_decode(doc, html, len, &n);
-		if (decoded == NULL) {
-			return;
-		}
-		src = decoded;
-	}
-	buf = malloc(n * 3 + 1);
-	if (buf == NULL) {
-		free(decoded);
-		return;
-	}
-	for (i = 0; i < n; i++) {
-		if (src[i] == '\r') {
-			buf[j++] = '\n';
-			if (i + 1 < n && src[i + 1] == '\n') i++;
-		} else if (src[i] == '\0') {
-			memcpy(buf + j, "\xef\xbf\xbd", 3);
-			j += 3;
-		} else {
-			buf[j++] = src[i];
-		}
-	}
-	free(decoded);
-	dom_node_get_first_child(node, &child);
-	while (child != NULL) {
-		cref = NULL;
-		dom_node_remove_child(node, child, &cref);
-		dom_node_unref(child);
-		if (cref) dom_node_unref(cref);
+	for (;;) {
 		child = NULL;
-		dom_node_get_first_child(node, &child);
-	}
-	if (j > 0) {
-		d = to_dom_string_len(buf, j);
-		if (d != NULL &&
-		    dom_document_create_text_node(doc, d, &text) == DOM_NO_ERR &&
-		    text != NULL) {
-			cref = NULL;
-			dom_node_append_child(node, (struct dom_node *)text,
-					      &cref);
-			if (cref) dom_node_unref(cref);
-			dom_node_unref((struct dom_node *)text);
+		dom_node_get_first_child(from, &child);
+		if (child == NULL)
+			break;
+		ref = NULL;
+		if (dom_node_remove_child(from, child, &ref) != DOM_NO_ERR) {
+			dom_node_unref(child);
+			break;
 		}
-		if (d != NULL) dom_string_unref(d);
+		if (ref) dom_node_unref(ref);
+		if (to != NULL) {
+			ref = NULL;
+			dom_node_append_child(to, child, &ref);
+			if (ref) dom_node_unref(ref);
+		}
+		dom_node_unref(child);
 	}
-	free(buf);
 }
 
-static void set_inner_html(struct dom_node *node, const char *html, size_t len)
+/**
+ * Markup parsed as what goes inside an element, by the HTML standard's
+ * fragment parsing algorithm, the element its context (VitaSurf): a tr's
+ * is cells, a script's or a title's is text, an SVG element's is SVG, and
+ * a <form> in a form's is no element. It had been parsed as a whole page's
+ * body, with a case made for each of those but the rows and cells of a
+ * table, whose tags were lost, and "<tr>" given to a tbody was its text.
+ *
+ * \param context  the element, or NULL or a fragment for a body's inside
+ * \param doc      the document to make the nodes in
+ * \param script   whether script runs in it: a noscript is text then
+ * \return a fragment whose one child, an html element, holds what there
+ *         was, a reference; or NULL
+ */
+static struct dom_document_fragment *parse_fragment(struct dom_node *context,
+		struct dom_document *doc, const char *html, size_t len,
+		bool script)
 {
+	static const char svg_ns[] = "http://www.w3.org/2000/svg";
+	static const char math_ns[] = "http://www.w3.org/1998/Math/MathML";
 	dom_hubbub_parser_params params;
 	dom_hubbub_parser *parser = NULL;
-	struct dom_document *doc = NULL;
 	struct dom_document_fragment *fragment = NULL;
-	struct dom_node *child = NULL, *htmlnode = NULL, *body = NULL;
-	struct dom_nodelist *bodies = NULL;
-	uint64_t t_stage = now_ms();
+	struct dom_node *form = NULL;
+	char name[64] = "div";
+	bool ok;
 
-	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR) {
-		return;
-	}
-	if (doc == NULL) {
-		/*
-		 * libdom reports no owner document for a document node,
-		 * which is what document.innerHTML would hand us. Parsing
-		 * the fragment against a NULL document builds nodes with no
-		 * owner, and libdom's mutation dispatch reads the owner
-		 * without checking it.
-		 */
-		dom_node_type type = DOM_NODE_TYPE_COUNT;
-
-		if (dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
-		    type != DOM_DOCUMENT_NODE) {
-			return;
-		}
-		doc = (struct dom_document *)node;
-		dom_node_ref(node);
-	}
-	/*
-	 * A script built with innerHTML lost what followed each "<" in its
-	 * code, parsed as the inside of a body: BBC's and Yahoo's consent
-	 * stubs ("for(...;r<t;r++)") would not compile (VitaSurf).
-	 */
-	{
-		int kind = inner_html_kind(node);
-
-		if (kind != INNER_MARKUP) {
-			set_inner_text(node, doc, html, len, kind);
-			goto out;
-		}
-	}
 	memset(&params, 0, sizeof(params));
 	params.enc = "UTF-8";
 	params.fix_enc = true;
-	params.enable_script = false;
+	params.enable_script = script;
+	params.context = name;
+	params.context_ns = 'h';
+	if (context != NULL && node_is_element(context)) {
+		dom_string *ns = NULL, *local = NULL, *enc = NULL;
+		dom_string *key;
+		struct dom_node *up;
+
+		dom_node_get_namespace(context, &ns);
+		if (ns != NULL && dom_string_is(ns, svg_ns,
+						sizeof(svg_ns) - 1)) {
+			params.context_ns = 's';
+		} else if (ns != NULL && dom_string_is(ns, math_ns,
+						       sizeof(math_ns) - 1)) {
+			params.context_ns = 'm';
+			key = to_dom_string_len("encoding", 8);
+			if (key != NULL) {
+				dom_element_get_attribute(context, key, &enc);
+				dom_string_unref(key);
+			}
+			if (enc != NULL) {
+				const char *e = dom_string_data(enc);
+
+				params.context_holds_html =
+					strcasecmp(e, "text/html") == 0 ||
+					strcasecmp(e,
+						"application/xhtml+xml") == 0;
+				dom_string_unref(enc);
+			}
+		}
+		if (ns != NULL) dom_string_unref(ns);
+		/* a name too long to hold is none the parser knows */
+		dom_node_get_local_name(context, &local);
+		if (!name_copy(local, name, sizeof(name), false))
+			strcpy(name, "div");
+		if (local != NULL) dom_string_unref(local);
+
+		up = context;
+		dom_node_ref(up);
+		while (up != NULL && form == NULL) {
+			struct dom_node *next = NULL;
+			dom_html_element_type type;
+
+			if (node_is_element(up) &&
+			    dom_html_element_get_tag_type(up, &type) ==
+					DOM_NO_ERR &&
+			    type == DOM_HTML_ELEMENT_TYPE_FORM) {
+				form = up;
+				break;
+			}
+			dom_node_get_parent_node(up, &next);
+			dom_node_unref(up);
+			up = next;
+		}
+		params.context_form = form;
+	}
+	/* a template's contents are in a document without script */
+	if (strcasecmp(name, "template") == 0 && params.context_ns == 'h')
+		params.enable_script = false;
 	/*
 	 * Parse quietly (VitaSurf). The fragment parser is created on the
 	 * page's own document, so every node it built raised two mutation
@@ -5899,135 +5845,140 @@ static void set_inner_html(struct dom_node *node, const char *html, size_t len)
 	 * processing and the inline-handler hook -- for a subtree that is
 	 * not in the page yet. 415 KB of GitHub's markup took 870 ms to
 	 * parse that way. With the document quiet the nodes are marked
-	 * instead, and when they are moved into the target below, the
-	 * insert of each top-level node settles what its descendants are
-	 * owed, once.
+	 * instead, and when they are moved into the page, the insert of
+	 * each top-level node settles what its descendants are owed, once.
 	 */
 	dom_document_quiet_mutations(doc, +1);
-	if (dom_hubbub_fragment_parser_create(&params, doc, &parser,
-					      &fragment) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
-	/*
-	 * The fragment parser has no context element and starts as if at
-	 * the top of a page, where whitespace is thrown away until the
-	 * body opens: "<!> <!> <!>" came back as three comments with no
-	 * text between them, and Svelte, which walks a template's nodes
-	 * by count, stepped off the end. An element's markup is what goes
-	 * inside a body, so open one first. (Chromium's fragment parser
-	 * starts in the same "in body" mode for a div.)
-	 */
-	if (node != (struct dom_node *)doc &&
-	    dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)"<body>",
-					  6) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
-	if (dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)html,
-					  len) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
-	if (dom_hubbub_parser_completed(parser) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
+	ok = dom_hubbub_fragment_parser_create(&params, doc, &parser,
+					       &fragment) == DOM_HUBBUB_OK &&
+		(len == 0 || dom_hubbub_parser_parse_chunk(parser,
+				(const uint8_t *)html, len) ==
+				DOM_HUBBUB_OK) &&
+		dom_hubbub_parser_completed(parser) == DOM_HUBBUB_OK;
 	dom_document_quiet_mutations(doc, -1);
+	if (parser != NULL) dom_hubbub_parser_destroy(parser);
+	if (form != NULL) dom_node_unref(form);
+	if (!ok && fragment != NULL) {
+		dom_node_unref(fragment);
+		fragment = NULL;
+	}
+	return fragment;
+}
+
+/* the document a node is in, or is: a reference, or NULL */
+static struct dom_document *node_document(struct dom_node *node)
+{
+	struct dom_document *doc = NULL;
+	dom_node_type type = DOM_NODE_TYPE_COUNT;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR)
+		return NULL;
+	if (doc != NULL)
+		return doc;
+	/*
+	 * libdom reports no owner document for a document node, which is
+	 * what document.innerHTML would hand us. Parsing the fragment
+	 * against a NULL document builds nodes with no owner, and libdom's
+	 * mutation dispatch reads the owner without checking it.
+	 */
+	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_DOCUMENT_NODE)
+		return NULL;
+	dom_node_ref(node);
+	return (struct dom_document *)node;
+}
+
+/* whether script runs in a document: the page's own */
+static bool document_scripts(JSContext *ctx, const struct dom_document *doc)
+{
+	const jsthread *thread = JS_GetContextOpaque(ctx);
+
+	return thread != NULL && thread->htmlc != NULL &&
+		(const void *)thread->htmlc->document == (const void *)doc;
+}
+
+/* Replace the element's children with parsed HTML (innerHTML setter). */
+static void set_inner_html(JSContext *ctx, struct dom_node *node,
+			   const char *html, size_t len)
+{
+	struct dom_document *doc = node_document(node);
+	struct dom_document_fragment *fragment;
+	struct dom_node *root = NULL;
+	uint64_t t_stage = now_ms();
+
+	if (doc == NULL) {
+		return;
+	}
+	fragment = len > 0 ? parse_fragment(node, doc, html, len,
+			document_scripts(ctx, doc)) : NULL;
 	vitasurf_ms_html_js_parse += (unsigned)(now_ms() - t_stage);
-	t_stage = now_ms();
-	/* empty the target */
-	dom_node_get_first_child(node, &child);
-	while (child != NULL) {
-		struct dom_node *cref = NULL;
-		dom_node_remove_child(node, child, &cref);
-		dom_node_unref(child);
-		if (cref) dom_node_unref(cref);
-		child = NULL;
-		dom_node_get_first_child(node, &child);
-	}
-	/*
-	 * Move what was parsed into the target, from the head as well as
-	 * the body. The fragment parser has no context element, so it
-	 * parses as a whole page: a leading script, and any style, link,
-	 * meta or title, land in the head. Taking only the body's children
-	 * dropped them, so el.innerHTML = "<style>..</style><p>" lost the
-	 * style and insertAdjacentHTML lost a leading script entirely.
-	 */
-	/*
-	 * A comment before the markup is a sibling of the <html> element,
-	 * not inside it, so the fragment's first child is the comment. The
-	 * code here used to require an element there and give up when it
-	 * found anything else -- after emptying the target -- so assigning
-	 * markup that opened with a comment wiped the element and put
-	 * nothing back. Build stamps are written exactly that way, and it
-	 * is how every one of YouTube's components lost its markup: the
-	 * template was empty, so the named nodes a component reads out of
-	 * it were all undefined.
-	 *
-	 * So walk the fragment's children: take an <html> element apart
-	 * section by section, and move anything else across as it stands.
-	 */
-	vitasurf_ms_html_js_empty += (unsigned)(now_ms() - t_stage);
-	t_stage = now_ms();
-	dom_node_get_first_child(fragment, &htmlnode);
-	while (htmlnode != NULL) {
-		struct dom_node *after = NULL, *cref = NULL;
-
-		dom_node_get_next_sibling(htmlnode, &after);
-		if (node_is_element(htmlnode)) {
-			struct dom_node *section = NULL;
-
-			dom_node_get_first_child(htmlnode, &section);
-			while (section != NULL) {
-				struct dom_node *next = NULL;
-
-				dom_node_get_first_child(section, &child);
-				while (child != NULL) {
-					cref = NULL;
-					dom_node_remove_child(section, child,
-							      &cref);
-					if (cref) dom_node_unref(cref);
-					cref = NULL;
-					dom_node_append_child(node, child,
-							      &cref);
-					if (cref) dom_node_unref(cref);
-					dom_node_unref(child);
-					child = NULL;
-					dom_node_get_first_child(section,
-								 &child);
-				}
-				dom_node_get_next_sibling(section, &next);
-				dom_node_unref(section);
-				section = next;
-			}
-		} else {
-			dom_node_type t = DOM_NODE_TYPE_COUNT;
-
-			/* A doctype is not a node an element can hold, and
-			 * fragment parsing ignores one anyway. */
-			dom_node_get_node_type(htmlnode, &t);
-			if (t != DOM_DOCUMENT_TYPE_NODE) {
-				cref = NULL;
-				dom_node_remove_child(fragment, htmlnode,
-						      &cref);
-				if (cref) dom_node_unref(cref);
-				cref = NULL;
-				dom_node_append_child(node, htmlnode, &cref);
-				if (cref) dom_node_unref(cref);
-			}
+	if (fragment != NULL || len == 0) {
+		t_stage = now_ms();
+		move_children(node, NULL);
+		vitasurf_ms_html_js_empty += (unsigned)(now_ms() - t_stage);
+		t_stage = now_ms();
+		if (fragment != NULL)
+			dom_node_get_first_child(fragment, &root);
+		if (root != NULL) {
+			move_children(root, node);
+			dom_node_unref(root);
 		}
-		dom_node_unref(htmlnode);
-		htmlnode = after;
+		vitasurf_ms_html_js_move += (unsigned)(now_ms() - t_stage);
 	}
-	vitasurf_ms_html_js_move += (unsigned)(now_ms() - t_stage);
-out:
-	if (parser) dom_hubbub_parser_destroy(parser);
-	if (doc) dom_node_unref(doc);
-	if (fragment) dom_node_unref(fragment);
-	if (htmlnode) dom_node_unref(htmlnode);
-	if (bodies) dom_nodelist_unref(bodies);
-	if (body) dom_node_unref(body);
+	if (fragment != NULL) dom_node_unref(fragment);
+	dom_node_unref(doc);
+}
+
+/*
+ * __vitaParseFragment(context, markup, document): a document fragment of
+ * what the markup is inside the context element, or a body for null.
+ */
+static JSValue win_vita_parse_fragment(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	struct dom_node *context = NULL, *of = NULL, *root = NULL;
+	struct dom_document_fragment *fragment;
+	struct dom_document *doc;
+	const char *html;
+	size_t len = 0;
+	JSValue r;
+
+	C_WHERE;
+	(void)this_val;
+	if (argc < 3) return JS_NULL;
+	if (JS_IsObject(argv[0])) {
+		context = of = this_node(ctx, argv[0]);
+		if (context == NULL) return JS_EXCEPTION;
+	} else {
+		of = this_node(ctx, argv[2]);
+		if (of == NULL) return JS_EXCEPTION;
+	}
+	html = JS_ToCStringLen(ctx, &len, argv[1]);
+	if (html == NULL) return JS_EXCEPTION;
+	doc = node_document(of);
+	if (doc == NULL) {
+		JS_FreeCString(ctx, html);
+		return JS_NULL;
+	}
+	vitasurf_js_html_sets++;
+	vitasurf_js_html_bytes += (unsigned) len;
+	fragment = parse_fragment(context, doc, html, len,
+				  document_scripts(ctx, doc));
+	JS_FreeCString(ctx, html);
+	dom_node_unref(doc);
+	if (fragment == NULL) return JS_NULL;
+	dom_node_get_first_child(fragment, &root);
+	if (root != NULL) {
+		struct dom_node *gone = NULL;
+
+		dom_node_remove_child(fragment, root, &gone);
+		if (gone) dom_node_unref(gone);
+		move_children(root, (struct dom_node *)fragment);
+		dom_node_unref(root);
+	}
+	r = wrap_node(ctx, (struct dom_node *)fragment);
+	dom_node_unref(fragment);
+	return r;
 }
 
 /* Whether markup holds a <slot tag, in any case: each '<' found with
@@ -6070,7 +6021,7 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 		vitasurf_js_html_bytes += (unsigned) len;
 		mark_tree_dirty(ctx, "innerHTML", node, NULL,
 				markup_has_slot(s, len));
-		set_inner_html(node, s, len);
+		set_inner_html(ctx, node, s, len);
 		JS_FreeCString(ctx, s);
 		notify_mutation(ctx, "childList", node,
 				target_snapshot(ctx, node), before);
@@ -7216,6 +7167,36 @@ static JSValue win_vita_frame_start(JSContext *ctx, JSValueConst this_val,
  * as pushState leaves it. NetSurf's base_url is no use here: a <base>
  * element overwrites it, and it kept the removed element's href.
  */
+/*
+ * __vitaDocWrite([text]): what document.write() wrote, parsed there and
+ * then in front of what the parser has not read, when a script the parser
+ * waits for is running; false when none is, and nothing is done. Without
+ * the text it only says which.
+ */
+static JSValue win_vita_doc_write(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *text;
+	size_t len;
+
+	C_WHERE;
+	(void)this_val;
+	if (thread == NULL || thread->closed || thread->htmlc == NULL ||
+	    !html_script_in_parser(thread->htmlc)) {
+		return JS_FALSE;
+	}
+	if (argc > 0 && JS_IsString(argv[0])) {
+		text = JS_ToCStringLen(ctx, &len, argv[0]);
+		if (text == NULL) {
+			return JS_EXCEPTION;
+		}
+		html_script_write(thread->htmlc, text, len);
+		JS_FreeCString(ctx, text);
+	}
+	return JS_TRUE;
+}
+
 static JSValue win_vita_doc_base(JSContext *ctx, JSValueConst this_val,
 				 int argc, JSValueConst *argv)
 {
@@ -7981,6 +7962,36 @@ static bool id_entry_holds(struct id_entry *e, struct dom_node *doc)
 	return false;
 }
 
+/* The first element with an id that is not empty, or NULL. */
+static struct id_entry *id_lookup(jsthread *thread, dom_string *key)
+{
+	struct dom_node *doc = (struct dom_node *)thread_document(thread);
+	uint32_t h = dom_string_hash(key);
+	struct id_entry *e;
+
+	if (doc == NULL) {
+		return NULL;
+	}
+	e = thread->id_idx_built ? id_index_find(thread, key, h) : NULL;
+	if (thread->id_idx_built && thread->id_idx_gen == vita_id_gen) {
+		id_exact++;
+	} else if (e != NULL && id_entry_holds(e, doc)) {
+		id_hits++;
+	} else if (e == NULL && thread->id_idx_built &&
+		   thread->id_idx_gain == vita_id_gain) {
+		/* no element had it, and none with an id has come in nor
+		 * been given one since (VitaSurf): a page asking for one
+		 * that is not there yet walked the document each time,
+		 * 22 walks and 256 ms of nytimes.com's load in build 867's
+		 * log */
+		id_misses_kept++;
+	} else {
+		id_index_build(thread, doc);
+		e = id_index_find(thread, key, h);
+	}
+	return e;
+}
+
 static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv)
 {
@@ -7990,7 +8001,6 @@ static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 	const char *id;
 	dom_string *key;
 	struct id_entry *e;
-	uint32_t h;
 	JSValue r = JS_NULL;
 
 	(void)this_val;
@@ -8006,24 +8016,7 @@ static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 		dom_string_unref(key);
 		return JS_NULL;
 	}
-	h = dom_string_hash(key);
-	e = thread->id_idx_built ? id_index_find(thread, key, h) : NULL;
-	if (thread->id_idx_built && thread->id_idx_gen == vita_id_gen) {
-		id_exact++;
-	} else if (e != NULL && id_entry_holds(e, (struct dom_node *)doc)) {
-		id_hits++;
-	} else if (e == NULL && thread->id_idx_built &&
-		   thread->id_idx_gain == vita_id_gain) {
-		/* no element had it, and none with an id has come in nor
-		 * been given one since (VitaSurf): a page asking for one
-		 * that is not there yet walked the document each time,
-		 * 22 walks and 256 ms of nytimes.com's load in build 867's
-		 * log */
-		id_misses_kept++;
-	} else {
-		id_index_build(thread, (struct dom_node *)doc);
-		e = id_index_find(thread, key, h);
-	}
+	e = id_lookup(thread, key);
 	if (e != NULL) {
 		r = wrap_node(ctx, e->el);
 	}
@@ -9762,12 +9755,15 @@ static JSValue node_get_dataset(JSContext *ctx, JSValueConst this_val,
  * tenth of its profile in build 793's log.
  */
 static JSClassID live_coll_class_id;
+static JSClassID doc_class_id, winprops_class_id;
 
 struct live_coll {
 	JSValue items;		/**< the prelude's function giving the items */
 	JSValue cache;		/**< what it last gave, or undefined */
 	JSValue getter;		/**< __vitaItems, for the prelude's own use */
 	JSAtom getter_atom;	/**< its name */
+	JSValue set;		/**< a select's options: the prelude's
+				 * indexed setter, else undefined */
 	uint32_t gen;		/**< the counter when it gave them */
 	bool shape;		/**< kept by the tree's shape alone */
 };
@@ -9780,6 +9776,7 @@ static void live_coll_finalizer(JSRuntime *rt, JSValue val)
 		JS_FreeValueRT(rt, lc->items);
 		JS_FreeValueRT(rt, lc->cache);
 		JS_FreeValueRT(rt, lc->getter);
+		JS_FreeValueRT(rt, lc->set);
 		JS_FreeAtomRT(rt, lc->getter_atom);
 		js_free_rt(rt, lc);
 	}
@@ -9794,6 +9791,7 @@ static void live_coll_mark(JSRuntime *rt, JSValueConst val,
 		JS_MarkValue(rt, lc->items, mark_func);
 		JS_MarkValue(rt, lc->cache, mark_func);
 		JS_MarkValue(rt, lc->getter, mark_func);
+		JS_MarkValue(rt, lc->set, mark_func);
 	}
 }
 
@@ -9914,6 +9912,9 @@ static JSValue live_coll_named(JSContext *ctx, JSValueConst obj, JSAtom atom)
 	return r;
 }
 
+static int indexed_set(JSContext *ctx, JSValueConst f, JSValueConst self,
+		       uint32_t index, JSValueConst val);
+
 static int live_coll_get_own_property(JSContext *ctx,
 				      JSPropertyDescriptor *desc,
 				      JSValueConst obj, JSAtom atom)
@@ -9939,7 +9940,10 @@ static int live_coll_get_own_property(JSContext *ctx,
 			return 0;
 		}
 		if (desc != NULL) {
-			desc->flags = JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE;
+			desc->flags = JS_PROP_ENUMERABLE |
+				JS_PROP_CONFIGURABLE |
+				(JS_IsUndefined(lc->set) ? 0 :
+				 JS_PROP_WRITABLE);
 			desc->value = v;
 			desc->getter = JS_UNDEFINED;
 			desc->setter = JS_UNDEFINED;
@@ -9966,7 +9970,8 @@ static int live_coll_get_own_property(JSContext *ctx,
 		return 0;
 	}
 	if (desc != NULL) {
-		desc->flags = JS_PROP_CONFIGURABLE;
+		desc->flags = JS_PROP_CONFIGURABLE |
+			(JS_IsUndefined(lc->set) ? 0 : JS_PROP_ENUMERABLE);
 		desc->value = v;
 		desc->getter = JS_UNDEFINED;
 		desc->setter = JS_UNDEFINED;
@@ -10028,7 +10033,7 @@ static int live_coll_get_own_property_names(JSContext *ctx,
 		JSValue s = JS_GetPropertyUint32(ctx, names, i);
 
 		tab[k].atom = JS_ValueToAtom(ctx, s);
-		tab[k].is_enumerable = false;
+		tab[k].is_enumerable = !JS_IsUndefined(lc->set);
 		JS_FreeValue(ctx, s);
 		if (tab[k].atom == JS_ATOM_NULL) {
 			break;
@@ -10048,11 +10053,16 @@ static int live_coll_define_own_property(JSContext *ctx, JSValueConst obj,
 					 JSValueConst getter,
 					 JSValueConst setter, int flags)
 {
+	struct live_coll *lc = JS_GetOpaque(obj, live_coll_class_id);
 	uint32_t idx;
 	int k = live_coll_index(ctx, atom, &idx);
 
 	if (k < 0) {
 		return -1;
+	}
+	if (k > 0 && lc != NULL && !JS_IsUndefined(lc->set) &&
+	    (flags & JS_PROP_HAS_VALUE)) {
+		return indexed_set(ctx, lc->set, obj, idx, val);
 	}
 	if (k > 0) {
 		if (flags & JS_PROP_THROW) {
@@ -10089,6 +10099,640 @@ static JSClassDef live_coll_class = {
 	.gc_mark = live_coll_mark,
 	.exotic = &live_coll_exotic,
 };
+
+/* ------------------------------------------------------------------------ */
+/* Named access (VitaSurf): what WebIDL calls supported property names.
+ *
+ * form.email is the form's control of that name and form[0] its first,
+ * document.login the form of that name, and window.menu the element whose
+ * id is menu: older scripts, and inline handlers above all, reach the page
+ * so. A form and the document answer before their prototypes do
+ * ([LegacyOverrideBuiltIns]: a control named action hides form.action),
+ * the window's named properties object after everything else the window
+ * has.
+ *
+ * Nearly every property asked of them is no such name, so the names are
+ * kept: each form's, and the document's, in a set gathered again only when
+ * libdom says an element that may add one has come (dom_vita_set_named_gain).
+ * A name in a set may have gone since; the prelude's function is asked for
+ * what it is now, and says undefined. The prelude's own reads are not
+ * answered with an element, since form.action there means the attribute.
+ */
+static uint32_t vita_doc_gain = 1, vita_ctl_gain = 1;
+/* a control with a form attribute may belong to a form it is not in */
+static bool vita_form_attr_seen;
+
+static void named_gained(unsigned kinds)
+{
+	if (kinds & DOM_VITA_NAMED_DOCUMENT) {
+		jsthread *t;
+
+		vita_doc_gain++;
+		/* a document no element of which has a name is an ordinary
+		 * object, whose methods the interpreter finds at once */
+		for (t = all_threads; t != NULL; t = t->all_next) {
+			if (t->ctx != NULL && !t->doc_exotic &&
+			    JS_IsObject(t->doc_val)) {
+				t->doc_exotic = true;
+				JS_SetExoticObject(t->doc_val, true);
+			}
+		}
+	}
+	if (kinds & DOM_VITA_NAMED_CONTROL) {
+		vita_ctl_gain++;
+	}
+	if (kinds & DOM_VITA_NAMED_FORM_ATTR) {
+		vita_form_attr_seen = true;
+	}
+}
+
+static void name_set_clear(JSContext *ctx, struct name_set *s)
+{
+	unsigned i;
+
+	for (i = 0; i < s->cap; i++) {
+		if (s->tab[i] != JS_ATOM_NULL) {
+			JS_FreeAtom(ctx, s->tab[i]);
+			s->tab[i] = JS_ATOM_NULL;
+		}
+	}
+	s->n = 0;
+}
+
+static void name_set_free(JSContext *ctx, struct name_set *s)
+{
+	unsigned i;
+
+	name_set_clear(ctx, s);
+	free(s->tab);
+	for (i = 0; i < s->n_past; i++) {
+		JS_FreeAtom(ctx, s->past[i]);
+	}
+	memset(s, 0, sizeof(*s));
+}
+
+static bool name_set_has(const struct name_set *s, JSAtom atom)
+{
+	unsigned i;
+
+	if (s->n == 0) {
+		return false;
+	}
+	for (i = (atom * 2654435761u) >> 7; ; i++) {
+		JSAtom a = s->tab[i & (s->cap - 1)];
+
+		if (a == atom) return true;
+		if (a == JS_ATOM_NULL) return false;
+	}
+}
+
+/* takes the atom */
+static void name_set_add(JSContext *ctx, struct name_set *s, JSAtom atom)
+{
+	uint32_t index;
+	unsigned i;
+
+	if (atom == JS_ATOM_NULL || JS_AtomIsIndex(atom, &index) ||
+	    name_set_has(s, atom)) {
+		JS_FreeAtom(ctx, atom);
+		return;
+	}
+	if (s->n * 2 >= s->cap) {
+		unsigned cap = s->cap != 0 ? s->cap * 2 : 16, k;
+		JSAtom *tab = calloc(cap, sizeof(*tab));
+
+		if (tab == NULL) {
+			JS_FreeAtom(ctx, atom);
+			return;
+		}
+		for (k = 0; k < s->cap; k++) {
+			if (s->tab[k] == JS_ATOM_NULL) continue;
+			for (i = (s->tab[k] * 2654435761u) >> 7;
+			     tab[i & (cap - 1)] != JS_ATOM_NULL; i++) {
+			}
+			tab[i & (cap - 1)] = s->tab[k];
+		}
+		free(s->tab);
+		s->tab = tab;
+		s->cap = cap;
+	}
+	for (i = (atom * 2654435761u) >> 7;
+	     s->tab[i & (s->cap - 1)] != JS_ATOM_NULL; i++) {
+	}
+	s->tab[i & (s->cap - 1)] = atom;
+	s->n++;
+}
+
+static void name_set_add_attr(JSContext *ctx, struct name_set *s,
+			      struct dom_node *n, dom_string *attr)
+{
+	dom_string *v = NULL;
+
+	if (dom_element_get_attribute(n, attr, &v) == DOM_NO_ERR &&
+	    v != NULL) {
+		if (dom_string_byte_length(v) > 0) {
+			name_set_add(ctx, s, JS_NewAtomLen(ctx,
+				dom_string_data(v), dom_string_byte_length(v)));
+		}
+		dom_string_unref(v);
+	}
+}
+
+/* The names of the elements of a kind under root. */
+static void name_set_walk(JSContext *ctx, struct name_set *s,
+			  struct dom_node *root, unsigned kind)
+{
+	struct dom_node *n = NULL;
+
+	while ((n = dom_node_vita_next_element(root, n)) != NULL) {
+		if (dom_vita_named_kind(n) & kind) {
+			dom_string *tag = dom_node_vita_local_name(n);
+
+			name_set_add_attr(ctx, s, n, corestring_dom_name);
+			/* the document answers to the ids of its images and
+			 * objects alone */
+			if (kind != DOM_VITA_NAMED_DOCUMENT ||
+			    dom_string_byte_length(tag) == 3 ||
+			    (dom_string_data(tag)[0] | 32) == 'o') {
+				name_set_add_attr(ctx, s, n, corestring_dom_id);
+			}
+		}
+	}
+}
+
+/* The document's names, gathered again if some may have come. */
+static struct name_set *doc_names(jsthread *thread)
+{
+	struct name_set *s = &thread->doc_names;
+	struct dom_node *doc = (struct dom_node *)thread_document(thread);
+
+	if (doc == NULL) {
+		return NULL;
+	}
+	if (s->key != doc || s->gain != vita_doc_gain) {
+		name_set_clear(thread->ctx, s);
+		s->key = doc;
+		s->gain = vita_doc_gain;
+		name_set_walk(thread->ctx, s, doc, DOM_VITA_NAMED_DOCUMENT);
+		if (s->n == 0 && thread->doc_exotic) {
+			thread->doc_exotic = false;
+			JS_SetExoticObject(thread->doc_val, false);
+		}
+	}
+	return s;
+}
+
+/* A form's names. */
+static struct name_set *form_names(jsthread *thread, struct dom_node *form)
+{
+	struct name_set *s = NULL;
+	struct dom_node *root = form, *up = NULL;
+	unsigned i;
+
+	for (i = 0; i < FORM_SETS; i++) {
+		if (thread->form_names[i].key == form) {
+			s = &thread->form_names[i];
+			break;
+		}
+	}
+	if (s == NULL) {
+		s = &thread->form_names[thread->form_names_at++ % FORM_SETS];
+		name_set_free(thread->ctx, s);
+	} else if (s->gain == vita_ctl_gain) {
+		return s;
+	}
+	name_set_clear(thread->ctx, s);
+	s->key = form;
+	s->gain = vita_ctl_gain;
+	if (vita_form_attr_seen) {
+		/* and what is outside it and names it */
+		dom_node_ref(root);
+		while (dom_node_get_parent_node(root, &up) == DOM_NO_ERR &&
+		       up != NULL) {
+			dom_node_unref(root);
+			root = up;
+			up = NULL;
+		}
+		dom_node_unref(root);
+	}
+	name_set_walk(thread->ctx, s, root, DOM_VITA_NAMED_CONTROL);
+	/* a name a control had when it was asked for by it stays its */
+	for (i = 0; i < s->n_past; i++) {
+		name_set_add(thread->ctx, s,
+			     JS_DupAtom(thread->ctx, s->past[i]));
+	}
+	return s;
+}
+
+/* Whether the script asking is the browser's own (the prelude's). */
+static bool caller_is_prelude(JSContext *ctx)
+{
+	const char *f = JS_GetCallerFile(ctx);
+	bool own = f != NULL && (strncmp(f, "<prelude", 8) == 0 ||
+				 strcmp(f, "<intl>") == 0);
+
+	JS_FreeCString(ctx, f);
+	return own;
+}
+
+/* Ask the prelude what a name is now: NV[fn](self, name). */
+static JSValue named_ask(JSContext *ctx, const char *fn, JSValueConst self,
+			 JSAtom atom)
+{
+	JSValue f = natives_get(ctx, fn), argv[2], r;
+
+	if (!JS_IsFunction(ctx, f)) {
+		JS_FreeValue(ctx, f);
+		return JS_UNDEFINED;
+	}
+	argv[0] = self;
+	argv[1] = JS_AtomToValue(ctx, atom);
+	r = JS_Call(ctx, f, JS_UNDEFINED, 2, argv);
+	JS_FreeValue(ctx, argv[1]);
+	JS_FreeValue(ctx, f);
+	return r;
+}
+
+/* r, and what descriptor it makes: 1, or 0 for undefined. */
+static int named_answer(JSContext *ctx, JSPropertyDescriptor *desc, JSValue r,
+			int flags)
+{
+	if (JS_IsException(r)) {
+		return -1;
+	}
+	if (JS_IsUndefined(r)) {
+		return 0;
+	}
+	if (desc != NULL) {
+		desc->flags = flags;
+		desc->value = r;
+		desc->getter = JS_UNDEFINED;
+		desc->setter = JS_UNDEFINED;
+	} else {
+		JS_FreeValue(ctx, r);
+	}
+	return 1;
+}
+
+/* A FORM's own properties, and a SELECT's options by their index; the
+ * other nodes are not exotic objects (wrap_node). */
+static int node_get_own_property(JSContext *ctx, JSPropertyDescriptor *desc,
+				 JSValueConst obj, JSAtom atom)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *form = JS_GetOpaque(obj, node_class_id);
+	struct name_set *s;
+	uint32_t index;
+	JSValue r;
+	int got;
+
+	if (thread == NULL || thread->ctx == NULL || form == NULL) {
+		return 0;
+	}
+	if (JS_AtomIsIndex(atom, &index)) {
+		return named_answer(ctx, desc,
+				    named_ask(ctx, "__vitaFormAt", obj, atom),
+				    JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE |
+				    (node_is_select(form) ?
+				     JS_PROP_WRITABLE : 0));
+	}
+	if (!node_is_form(form)) {
+		return 0;
+	}
+	s = form_names(thread, form);
+	if (!name_set_has(s, atom) || caller_is_prelude(ctx)) {
+		return 0;
+	}
+	r = named_ask(ctx, "__vitaFormNamed", obj, atom);
+	if (JS_IsObject(r) && JS_GetOpaque(r, node_class_id) != NULL) {
+		unsigned i;
+
+		/* the set again: the call may have had others take its place */
+		s = form_names(thread, form);
+		for (i = 0; i < s->n_past && s->past[i] != atom; i++) {
+		}
+		if (i == s->n_past) {
+			if (i == FORM_PAST) {
+				JS_FreeAtom(ctx, s->past[0]);
+				memmove(s->past, s->past + 1,
+					sizeof(s->past[0]) * (FORM_PAST - 1));
+				i--;
+				s->n_past--;
+			}
+			s->past[i] = JS_DupAtom(ctx, atom);
+			s->n_past++;
+		}
+	}
+	got = named_answer(ctx, desc, r, JS_PROP_CONFIGURABLE);
+	return got;
+}
+
+/* A form lists its indices, as Chrome has it, and not its names. */
+static int node_get_own_property_names(JSContext *ctx, JSPropertyEnum **ptab,
+				       uint32_t *plen, JSValueConst obj)
+{
+	JSValue r = named_ask(ctx, "__vitaFormLength", obj, JS_ATOM_NULL);
+	uint32_t n = 0, i;
+
+	*ptab = NULL;
+	*plen = 0;
+	if (JS_IsException(r) || JS_ToUint32(ctx, &n, r) < 0) {
+		JS_FreeValue(ctx, r);
+		return -1;
+	}
+	JS_FreeValue(ctx, r);
+	*ptab = js_malloc(ctx, sizeof(**ptab) * (n > 0 ? n : 1));
+	if (*ptab == NULL) {
+		return -1;
+	}
+	for (i = 0; i < n; i++) {
+		(*ptab)[i].atom = JS_NewAtomUInt32(ctx, i);
+		(*ptab)[i].is_enumerable = true;
+	}
+	*plen = n;
+	return 0;
+}
+
+/* None of these has a setter: a name or an index they answer to is
+ * refused, and anything else is an ordinary property. */
+static int named_refused(JSContext *ctx, int flags)
+{
+	if (flags & JS_PROP_THROW) {
+		JS_ThrowTypeError(ctx, "Failed to set a named property: Named "
+				  "property setter is not supported.");
+		return -1;
+	}
+	return 0;
+}
+
+/* NV[fn](self, index, value): a select's indexed setter */
+static int indexed_set(JSContext *ctx, JSValueConst f, JSValueConst self,
+		       uint32_t index, JSValueConst val)
+{
+	JSValue argv[3], r;
+
+	argv[0] = self;
+	argv[1] = JS_NewUint32(ctx, index);
+	argv[2] = val;
+	r = JS_Call(ctx, f, JS_UNDEFINED, 3, argv);
+	if (JS_IsException(r)) {
+		return -1;
+	}
+	JS_FreeValue(ctx, r);
+	return 1;
+}
+
+static int node_define_own_property(JSContext *ctx, JSValueConst obj,
+				    JSAtom atom, JSValueConst val,
+				    JSValueConst getter, JSValueConst setter,
+				    int flags)
+{
+	struct dom_node *node = JS_GetOpaque(obj, node_class_id);
+	uint32_t index;
+	int got = JS_AtomIsIndex(atom, &index) ? 1 :
+		node_get_own_property(ctx, NULL, obj, atom);
+
+	if (got == 1 && JS_AtomIsIndex(atom, &index) && node != NULL &&
+	    node_is_select(node) && (flags & JS_PROP_HAS_VALUE)) {
+		JSValue f = natives_get(ctx, "__vitaOptionSet");
+
+		got = JS_IsFunction(ctx, f) ?
+			indexed_set(ctx, f, obj, index, val) : 0;
+		JS_FreeValue(ctx, f);
+		return got;
+	}
+	if (got != 0) {
+		return got < 0 ? -1 : named_refused(ctx, flags);
+	}
+	return JS_DefineProperty(ctx, obj, atom, val, getter, setter,
+				 flags | JS_PROP_NO_EXOTIC);
+}
+
+static JSClassExoticMethods node_exotic = {
+	.get_own_property = node_get_own_property,
+	.get_own_property_names = node_get_own_property_names,
+	.define_own_property = node_define_own_property,
+};
+
+/* The thread whose document or named properties object this is. */
+static jsthread *named_owner(JSContext *ctx, JSValueConst obj, bool window)
+{
+	jsthread *t = JS_GetContextOpaque(ctx);
+	void *p = JS_VALUE_GET_PTR(obj);
+
+	if (t == NULL || (window ? t->winprops_obj : t->doc_obj) != p) {
+		for (t = all_threads; t != NULL; t = t->all_next) {
+			if ((window ? t->winprops_obj : t->doc_obj) == p) {
+				break;
+			}
+		}
+	}
+	return t != NULL && t->ctx != NULL && !t->closed &&
+		thread_document(t) != NULL ? t : NULL;
+}
+
+static int doc_get_own_property(JSContext *ctx, JSPropertyDescriptor *desc,
+				JSValueConst obj, JSAtom atom)
+{
+	jsthread *thread = named_owner(ctx, obj, false);
+	struct name_set *s = thread != NULL ? doc_names(thread) : NULL;
+
+	if (s == NULL || !name_set_has(s, atom) || caller_is_prelude(ctx)) {
+		return 0;
+	}
+	return named_answer(ctx, desc, named_ask(thread->ctx,
+			"__vitaDocumentNamed", obj, atom),
+			JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
+}
+
+static int doc_get_own_property_names(JSContext *ctx, JSPropertyEnum **ptab,
+				      uint32_t *plen, JSValueConst obj)
+{
+	jsthread *thread = named_owner(ctx, obj, false);
+	struct name_set *s = thread != NULL ? doc_names(thread) : NULL;
+	JSAtom *names;
+	unsigned i, k = 0, n = 0;
+
+	*plen = 0;
+	*ptab = js_malloc(ctx, sizeof(**ptab) * (s != NULL ? s->n + 1 : 1));
+	if (*ptab == NULL) {
+		return -1;
+	}
+	if (s == NULL || s->n == 0 || caller_is_prelude(ctx)) {
+		return 0;
+	}
+	/* asked of a copy, as each question may gather the set again */
+	names = malloc(sizeof(*names) * s->n);
+	if (names == NULL) {
+		return 0;
+	}
+	for (i = 0; i < s->cap; i++) {
+		if (s->tab[i] != JS_ATOM_NULL) {
+			names[k++] = JS_DupAtom(ctx, s->tab[i]);
+		}
+	}
+	for (i = 0; i < k; i++) {
+		if (doc_get_own_property(ctx, NULL, obj, names[i]) > 0) {
+			(*ptab)[n].atom = names[i];
+			(*ptab)[n++].is_enumerable = true;
+		} else {
+			JS_FreeAtom(ctx, names[i]);
+		}
+	}
+	free(names);
+	*plen = n;
+	return 0;
+}
+
+static int doc_define_own_property(JSContext *ctx, JSValueConst obj,
+				   JSAtom atom, JSValueConst val,
+				   JSValueConst getter, JSValueConst setter,
+				   int flags)
+{
+	int got = doc_get_own_property(ctx, NULL, obj, atom);
+
+	if (got != 0) {
+		return got < 0 ? -1 : named_refused(ctx, flags);
+	}
+	return JS_DefineProperty(ctx, obj, atom, val, getter, setter,
+				 flags | JS_PROP_NO_EXOTIC);
+}
+
+static JSClassExoticMethods doc_exotic = {
+	.get_own_property = doc_get_own_property,
+	.get_own_property_names = doc_get_own_property_names,
+	.define_own_property = doc_define_own_property,
+};
+
+static JSClassDef doc_class = {
+	"HTMLDocument",
+	.exotic = &doc_exotic,
+};
+
+/* The window's named properties object (WindowProperties), between
+ * Window.prototype and EventTarget.prototype: asked only for what the
+ * window has nothing of. */
+static int winprops_get_own_property(JSContext *ctx,
+				     JSPropertyDescriptor *desc,
+				     JSValueConst obj, JSAtom atom)
+{
+	jsthread *thread = named_owner(ctx, obj, true);
+	struct win_miss *m;
+	struct name_set *s;
+	uint32_t index;
+	JSValue r;
+
+	if (thread == NULL || JS_AtomIsIndex(atom, &index)) {
+		return 0;
+	}
+	m = &thread->win_miss[atom % WIN_MISSES];
+	if (m->atom == atom && m->id_gain == vita_id_gain &&
+	    m->doc_gain == vita_doc_gain) {
+		return 0;
+	}
+	s = doc_names(thread);
+	if (s == NULL || !name_set_has(s, atom)) {
+		JSValue v = JS_AtomToValue(ctx, atom);
+		bool has = false;
+
+		if (JS_IsString(v)) {
+			const char *c = JS_ToCString(ctx, v);
+			dom_string *key = to_dom_string(c);
+
+			JS_FreeCString(ctx, c);
+			if (key != NULL) {
+				has = dom_string_byte_length(key) > 0 &&
+					id_lookup(thread, key) != NULL;
+				dom_string_unref(key);
+			}
+		}
+		JS_FreeValue(ctx, v);
+		if (!has) {
+			JS_FreeAtom(thread->ctx, m->atom);
+			m->atom = JS_DupAtom(thread->ctx, atom);
+			m->id_gain = vita_id_gain;
+			m->doc_gain = vita_doc_gain;
+			return 0;
+		}
+	}
+	if (caller_is_prelude(ctx)) {
+		return 0;
+	}
+	r = named_ask(thread->ctx, "__vitaWindowNamed", obj, atom);
+	return named_answer(ctx, desc, r,
+			    JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+}
+
+static int winprops_define_own_property(JSContext *ctx, JSValueConst obj,
+					JSAtom atom, JSValueConst val,
+					JSValueConst getter,
+					JSValueConst setter, int flags)
+{
+	(void)obj; (void)atom; (void)val; (void)getter; (void)setter;
+	return named_refused(ctx, flags);
+}
+
+static JSClassExoticMethods winprops_exotic = {
+	.get_own_property = winprops_get_own_property,
+	.define_own_property = winprops_define_own_property,
+};
+
+static JSClassDef winprops_class = {
+	"WindowProperties",
+	.exotic = &winprops_exotic,
+};
+
+/* __vitaWindowProperties(proto) -> this window's, made once */
+static JSValue win_vita_window_properties(JSContext *ctx,
+					  JSValueConst this_val, int argc,
+					  JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue obj, tag, sym;
+	JSAtom a;
+
+	(void)this_val;
+	if (thread == NULL || thread->winprops_obj != NULL || argc < 1) {
+		return JS_UNDEFINED;
+	}
+	obj = JS_NewObjectProtoClass(ctx, argv[0], winprops_class_id);
+	if (JS_IsException(obj)) {
+		return obj;
+	}
+	JS_SetExoticObject(obj, false);
+	sym = JS_GetGlobalObject(ctx);
+	tag = JS_GetPropertyStr(ctx, sym, "Symbol");
+	JS_FreeValue(ctx, sym);
+	sym = JS_GetPropertyStr(ctx, tag, "toStringTag");
+	JS_FreeValue(ctx, tag);
+	a = JS_ValueToAtom(ctx, sym);
+	JS_FreeValue(ctx, sym);
+	JS_DefinePropertyValue(ctx, obj, a,
+			       JS_NewString(ctx, "WindowProperties"),
+			       JS_PROP_CONFIGURABLE);
+	JS_FreeAtom(ctx, a);
+	JS_SetExoticObject(obj, true);
+	thread->winprops_obj = JS_VALUE_GET_PTR(obj);
+	return obj;
+}
+
+/* A thread going lets go of the names it kept. */
+static void named_free(jsthread *thread)
+{
+	unsigned i;
+
+	name_set_free(thread->ctx, &thread->doc_names);
+	for (i = 0; i < FORM_SETS; i++) {
+		name_set_free(thread->ctx, &thread->form_names[i]);
+	}
+	for (i = 0; i < WIN_MISSES; i++) {
+		JS_FreeAtom(thread->ctx, thread->win_miss[i].atom);
+		thread->win_miss[i].atom = JS_ATOM_NULL;
+	}
+	JS_FreeValue(thread->ctx, thread->doc_val);
+	thread->doc_val = JS_UNDEFINED;
+	thread->winprops_obj = NULL;
+}
 
 /*
  * this.__vitaItems(): the collection's items as they are now. this can
@@ -10149,6 +10793,7 @@ static JSValue win_vita_live_collection(JSContext *ctx, JSValueConst this_val,
 	lc->getter_atom = JS_NewAtom(ctx, "__vitaItems");
 	lc->gen = 0;
 	lc->shape = argc > 2 && JS_ToBool(ctx, argv[2]);
+	lc->set = argc > 3 ? JS_DupValue(ctx, argv[3]) : JS_UNDEFINED;
 	JS_SetOpaque(obj, lc);
 	return obj;
 }
@@ -11697,12 +12342,26 @@ rebuild:
 #define layout_flush(t) layout_flush_node((t), NULL)
 #define PARSE_LAYOUT_MAX 32
 #define PARSE_LAYOUT_BUDGET_MS 2000
+/* and for a change alone, an element read having its box: less, so that a
+   script that writes and measures in turn leaves the rest for elements
+   that have none */
+#define PARSE_LAYOUT_CHANGE_MS 600
 
 static void layout_flush_node(jsthread *thread, struct dom_node *node)
 {
 	uint64_t t0, u0;
 	unsigned took;
 	html_content *pc = thread->htmlc;
+	bool changed;
+
+	/* a script that sets a style and measures again during the parse is
+	 * answered from the page as it is now, where it had the layout
+	 * before its change (VitaSurf) */
+	changed = pc != NULL && pc->layout_provisional &&
+		thread->parse_layout_changes != thread->page_changes &&
+		thread->parse_layouts < PARSE_LAYOUT_MAX / 2 &&
+		thread->parse_layout_change_ms + thread->parse_layout_took <=
+			PARSE_LAYOUT_CHANGE_MS;
 
 	/*
 	 * A geometry read during the parse (VitaSurf): what is parsed so
@@ -11715,7 +12374,7 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 	    !pc->conversion_begun && pc->parser != NULL && !pc->aborted &&
 	    (pc->layout == NULL ||
 	     (pc->layout_provisional &&
-	      ((node != NULL && box_for_node(node) == NULL &&
+	      (changed || (node != NULL && box_for_node(node) == NULL &&
 		thread->parse_layout_gen != vita_dom_gen) ||
 	       thread->parse_layout_css != pc->css_generation)))) {
 		bool built;
@@ -11746,6 +12405,10 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 		bind_layout_us += bind_now_us() - u0;
 		thread->flush_total_ms += took;
 		thread->parse_layout_ms += took;
+		if (changed)
+			thread->parse_layout_change_ms += took;
+		thread->parse_layout_took = took;
+		thread->parse_layout_changes = thread->page_changes;
 		thread->parse_layout_gen = vita_dom_gen;
 		thread->parse_layout_css = pc->css_generation;
 		if (built && thread->parse_layouts++ < 3) {
@@ -12798,7 +13461,15 @@ static bool style_stale(jsthread *thread)
 {
 	html_content *htmlc = thread->htmlc;
 
-	if (htmlc == NULL || htmlc->select_ctx == NULL)
+	if (htmlc == NULL)
+		return false;
+	/* boxes of what was parsed so far, laid out for a read, keep no
+	 * selection context: behind once script or a sheet has changed the
+	 * page since (VitaSurf) */
+	if (htmlc->layout_provisional)
+		return thread->parse_layout_changes != thread->page_changes ||
+			thread->parse_layout_css != htmlc->css_generation;
+	if (htmlc->select_ctx == NULL)
 		return false;
 	/* or a container came out another size, and what is inside it is
 	 * yet to be selected again with it */
@@ -17070,6 +17741,92 @@ static void sm_number(char *buf, size_t len, css_fixed v)
 	}
 }
 
+/* Collapse four side values (top/right/bottom/left order) into the CSS
+ * box shorthand: one value when all are equal, two (TB LR) when top==bottom
+ * and right==left, three (T LR B) when right==left, else four (VitaSurf).
+ * Used for border-radius's two axes. */
+static void sm_collapse4(char *buf, size_t len, char v[4][32])
+{
+	if (strcmp(v[0], v[1]) == 0 && strcmp(v[0], v[2]) == 0 &&
+			strcmp(v[0], v[3]) == 0)
+		snprintf(buf, len, "%s", v[0]);
+	else if (strcmp(v[0], v[2]) == 0 && strcmp(v[1], v[3]) == 0)
+		snprintf(buf, len, "%s %s", v[0], v[1]);
+	else if (strcmp(v[1], v[3]) == 0)
+		snprintf(buf, len, "%s %s %s", v[0], v[1], v[2]);
+	else
+		snprintf(buf, len, "%s %s %s %s", v[0], v[1], v[2], v[3]);
+}
+
+static void sm_colour(char *buf, size_t len, css_color c);
+
+/* Reserialise the filter functions libcss folded into its internal spec
+ * (VitaSurf; see html_paint_filter_parse): blur() from b=, drop-shadow()
+ * from s=, opacity() from a=. A colour-matrix filter (m=, from brightness,
+ * contrast, grayscale and the like) cannot be decomposed and is left out,
+ * so a filter of those alone reads "none". */
+static void sm_filter(char *buf, size_t len, const char *spec)
+{
+	const char *p = spec;
+	size_t n = 0;
+
+	buf[0] = '\0';
+	while (p != NULL && *p != '\0') {
+		char *end;
+
+		if (p[0] == 'b' && p[1] == '=') {
+			long b = strtol(p + 2, &end, 10);
+
+			n = strlen(buf);
+			snprintf(buf + n, len - n, "%sblur(%ldpx)",
+					n > 0 ? " " : "", b < 0 ? 0 : b);
+			p = end;
+		} else if (p[0] == 's' && p[1] == '=') {
+			long sx, sy, sb;
+			unsigned long col;
+			char cbuf[48];
+
+			p += 2;
+			sx = strtol(p, &end, 10); p = end; if (*p == ',') p++;
+			sy = strtol(p, &end, 10); p = end; if (*p == ',') p++;
+			sb = strtol(p, &end, 10); p = end; if (*p == ',') p++;
+			col = strtoul(p, &end, 16); p = end;
+			sm_colour(cbuf, sizeof(cbuf), (css_color) col);
+			n = strlen(buf);
+			snprintf(buf + n, len - n,
+					"%sdrop-shadow(%s %ldpx %ldpx %ldpx)",
+					n > 0 ? " " : "", cbuf, sx, sy,
+					sb < 0 ? 0 : sb);
+		} else if (p[0] == 'a' && p[1] == '=') {
+			long a = strtol(p + 2, &end, 10);
+
+			if (a < 4096) {
+				char ab[32];
+
+				sm_number(ab, sizeof(ab),
+						FDIV(INTTOFIX(a), INTTOFIX(4096)));
+				n = strlen(buf);
+				snprintf(buf + n, len - n, "%sopacity(%s)",
+						n > 0 ? " " : "", ab);
+			}
+			p = end;
+		} else if (p[0] == 'm' && p[1] == '=') {
+			/* a colour matrix we cannot name */
+			p += 2;
+			while (*p != '\0' && *p != ';')
+				p++;
+		} else {
+			break;
+		}
+		if (*p == ';')
+			p++;
+		else
+			break;
+	}
+	if (buf[0] == '\0')
+		strcpy(buf, "none");
+}
+
 /* Milliseconds as a browser reports a time: seconds, as short as they go */
 static void sm_secs(char *buf, size_t len, int ms)
 {
@@ -17283,6 +18040,28 @@ static void sm_enum(JSContext *ctx, JSValue obj, const char *name,
 		sm_set(ctx, obj, name, tbl[v]);
 }
 
+/* the string an enum value names, or NULL */
+static const char *sm_val(const char *const *tbl, unsigned n, unsigned v)
+{
+	return v < n ? tbl[v] : NULL;
+}
+
+/* a place-* shorthand: "align justify", one word when they are the same */
+static void sm_pair(JSContext *ctx, JSValue obj, const char *name,
+		const char *a, const char *b)
+{
+	char buf[96];
+
+	if (a == NULL || b == NULL)
+		return;
+	if (strcmp(a, b) == 0)
+		sm_set(ctx, obj, name, a);
+	else {
+		snprintf(buf, sizeof(buf), "%s %s", a, b);
+		sm_set(ctx, obj, name, buf);
+	}
+}
+
 #define SM_ENUM(name, tbl, v) \
 	sm_enum(ctx, obj, name, tbl, sizeof(tbl) / sizeof(tbl[0]), v)
 
@@ -17343,6 +18122,19 @@ static const char *const sm_align_content[] = { NULL, "stretch",
 	"space-around", "space-evenly", "normal", "start", "end" };
 static const char *const sm_text_transform[] = { NULL, "capitalize",
 	"uppercase", "lowercase", "none" };
+static const char *const sm_list_style_position[] = { NULL, "inside",
+	"outside" };
+static const char *const sm_text_decoration_style[] = { NULL, "solid",
+	"double", "dotted", "dashed", "wavy" };
+/* libcss keeps only these five for justify-items; its FLEX_START and
+ * FLEX_END are the start/end a grid authors most often write, and an
+ * unset value is normal, as Chrome reports it */
+static const char *const sm_justify_items[] = { "normal", "stretch",
+	"start", "end", "center", "baseline" };
+static const char *const sm_animation_direction[] = { NULL, "normal",
+	"reverse", "alternate", "alternate-reverse" };
+static const char *const sm_animation_fill_mode[] = { NULL, "none",
+	"forwards", "backwards", "both" };
 static const char *const sm_vertical_align[] = { NULL, "baseline", "sub",
 	"super", "top", "text-top", "middle", "bottom", "text-bottom" };
 static const char *const sm_direction[] = { NULL, "ltr", "rtl" };
@@ -18003,6 +18795,16 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			sm_number(buf, sizeof(buf), t);
 			sm_set(ctx, obj, "animationIterationCount", buf);
 		}
+		SM_ENUM("animationDirection", sm_animation_direction,
+				css_computed_animation_direction(s));
+		SM_ENUM("animationFillMode", sm_animation_fill_mode,
+				css_computed_animation_fill_mode(s));
+		tt = NULL;
+		if (css_computed_animation_timing_function(s, &tt) !=
+				CSS_ANIMATION_TIMING_FUNCTION_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ';', false, "ease");
+		sm_set(ctx, obj, "animationTimingFunction", buf);
 		tt = NULL;
 		if (css_computed_transition_property(s, &tt) ==
 				CSS_TRANSITION_PROPERTY_NONE)
@@ -18114,6 +18916,242 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			CSS_ROW_GAP_SET, "normal");
 	sm_len_prop(ctx, obj, "columnGap", s, uctx, css_computed_column_gap,
 			CSS_COLUMN_GAP_SET, "normal");
+	SM_ENUM("justifyItems", sm_justify_items, css_computed_justify_items(s));
+	/* gap shorthand: row then column, one value when they are the same */
+	{
+		css_fixed rg = 0, cg = 0;
+		css_unit ru = CSS_UNIT_PX, cu = CSS_UNIT_PX;
+		char rb[32], cb[32];
+
+		if (css_computed_row_gap(s, &rg, &ru) == CSS_ROW_GAP_SET)
+			sm_length(rb, sizeof(rb), s, uctx, rg, ru);
+		else
+			strcpy(rb, "normal");
+		if (css_computed_column_gap(s, &cg, &cu) == CSS_COLUMN_GAP_SET)
+			sm_length(cb, sizeof(cb), s, uctx, cg, cu);
+		else
+			strcpy(cb, "normal");
+		if (strcmp(rb, cb) == 0)
+			sm_set(ctx, obj, "gap", rb);
+		else {
+			snprintf(buf, sizeof(buf), "%s %s", rb, cb);
+			sm_set(ctx, obj, "gap", buf);
+		}
+	}
+	/* place-* shorthands: align then justify, one word when both match */
+	{
+		const char *ai, *ji, *ac, *jc, *as, *js;
+
+		ai = sm_val(sm_align_items, sizeof(sm_align_items) /
+			sizeof(sm_align_items[0]), css_computed_align_items(s));
+		ji = sm_val(sm_justify_items, sizeof(sm_justify_items) /
+			sizeof(sm_justify_items[0]), css_computed_justify_items(s));
+		ac = sm_val(sm_align_content, sizeof(sm_align_content) /
+			sizeof(sm_align_content[0]), css_computed_align_content(s));
+		jc = sm_val(sm_justify_content, sizeof(sm_justify_content) /
+			sizeof(sm_justify_content[0]),
+			css_computed_justify_content(s));
+		as = sm_val(sm_align_items, sizeof(sm_align_items) /
+			sizeof(sm_align_items[0]), css_computed_align_self(s));
+		js = sm_val(sm_align_items, sizeof(sm_align_items) /
+			sizeof(sm_align_items[0]), css_computed_justify_self(s));
+		sm_pair(ctx, obj, "placeItems", ai, ji);
+		sm_pair(ctx, obj, "placeContent", ac, jc);
+		sm_pair(ctx, obj, "placeSelf", as, js);
+	}
+	/* transform: the 2D matrix() Chrome reports, identity's "none" apart */
+	{
+		css_fixed hl = 0, vl = 0;
+		css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+
+		if (css_computed_transform(s, &hl, &hu, &vl, &vu) ==
+				CSS_TRANSFORM_SET) {
+			css_fixed a = INTTOFIX(1), b = 0, cc = 0, d = INTTOFIX(1);
+			char ab[32], bb[32], cbf[32], db[32], txb[32], tyb[32];
+			css_fixed tx, ty;
+
+			css_computed_transform_matrix(s, &a, &b, &cc, &d);
+			tx = (hu == CSS_UNIT_PCT) ? (box != NULL ?
+				FDIV(FMUL(hl, INTTOFIX(box->width)), INTTOFIX(100))
+				: 0) : css_unit_len2css_px(s, uctx, hl, hu);
+			ty = (vu == CSS_UNIT_PCT) ? (box != NULL ?
+				FDIV(FMUL(vl, INTTOFIX(box->height)), INTTOFIX(100))
+				: 0) : css_unit_len2css_px(s, uctx, vl, vu);
+			sm_number(ab, sizeof(ab), a);
+			sm_number(bb, sizeof(bb), b);
+			sm_number(cbf, sizeof(cbf), cc);
+			sm_number(db, sizeof(db), d);
+			sm_number(txb, sizeof(txb), tx);
+			sm_number(tyb, sizeof(tyb), ty);
+			snprintf(buf, sizeof(buf),
+				"matrix(%s, %s, %s, %s, %s, %s)",
+				ab, bb, cbf, db, txb, tyb);
+			sm_set(ctx, obj, "transform", buf);
+		} else {
+			sm_set(ctx, obj, "transform", "none");
+		}
+	}
+	/* aspect-ratio: "W / H", or auto */
+	{
+		css_fixed arw = 0, arh = 0;
+		uint8_t ar = css_computed_aspect_ratio(s, &arw, &arh);
+
+		if (ar == CSS_ASPECT_RATIO_SET && arh != 0) {
+			char wb[32], hb[32];
+
+			sm_number(wb, sizeof(wb), arw);
+			sm_number(hb, sizeof(hb), arh);
+			snprintf(buf, sizeof(buf), "%s / %s", wb, hb);
+			sm_set(ctx, obj, "aspectRatio", buf);
+		} else {
+			sm_set(ctx, obj, "aspectRatio", "auto");
+		}
+	}
+	/* background-size */
+	{
+		css_fixed bw = 0, bh = 0;
+		css_unit bwu = CSS_UNIT_PX, bhu = CSS_UNIT_PX;
+		uint8_t bs2 = css_computed_background_size(s, &bw, &bwu,
+				&bh, &bhu);
+
+		if (bs2 == CSS_BACKGROUND_SIZE_COVER)
+			sm_set(ctx, obj, "backgroundSize", "cover");
+		else if (bs2 == CSS_BACKGROUND_SIZE_CONTAIN)
+			sm_set(ctx, obj, "backgroundSize", "contain");
+		else if (bs2 == CSS_BACKGROUND_SIZE_SET) {
+			char wb[32], hb[32];
+
+			/* libcss encodes a per-axis auto as a length of 0 */
+			if (bw == 0)
+				strcpy(wb, "auto");
+			else
+				sm_length(wb, sizeof(wb), s, uctx, bw, bwu);
+			if (bh == 0)
+				strcpy(hb, "auto");
+			else
+				sm_length(hb, sizeof(hb), s, uctx, bh, bhu);
+			/* Chrome drops a trailing auto */
+			if (strcmp(hb, "auto") == 0)
+				sm_set(ctx, obj, "backgroundSize", wb);
+			else {
+				snprintf(buf, sizeof(buf), "%s %s", wb, hb);
+				sm_set(ctx, obj, "backgroundSize", buf);
+			}
+		} else {
+			sm_set(ctx, obj, "backgroundSize", "auto");
+		}
+	}
+	/* box-shadow (the first shadow libcss keeps): colour x y blur spread */
+	{
+		css_fixed x = 0, y = 0, blur = 0, spread = 0;
+		css_unit xu = CSS_UNIT_PX, yu = CSS_UNIT_PX, blu = CSS_UNIT_PX,
+			spu = CSS_UNIT_PX;
+		css_color sc = 0;
+		uint8_t sh = css_computed_box_shadow(s, &x, &xu, &y, &yu,
+				&blur, &blu, &spread, &spu, &sc);
+
+		if (sh == CSS_BOX_SHADOW_SET || sh == CSS_BOX_SHADOW_INSET) {
+			char cbuf[48], xb[32], yb[32], bb2[32], sb[32];
+
+			/* currentColor is kept as a sentinel */
+			if (sc == 0x00000001)
+				css_computed_color(s, &sc);
+			sm_colour(cbuf, sizeof(cbuf), sc);
+			sm_length(xb, sizeof(xb), s, uctx, x, xu);
+			sm_length(yb, sizeof(yb), s, uctx, y, yu);
+			sm_length(bb2, sizeof(bb2), s, uctx, blur, blu);
+			sm_length(sb, sizeof(sb), s, uctx, spread, spu);
+			snprintf(buf, sizeof(buf), "%s %s %s %s %s%s", cbuf, xb,
+					yb, bb2, sb, sh == CSS_BOX_SHADOW_INSET ?
+					" inset" : "");
+			sm_set(ctx, obj, "boxShadow", buf);
+		} else {
+			sm_set(ctx, obj, "boxShadow", "none");
+		}
+	}
+	/* filter / backdrop-filter: libcss folds a filter list into an
+	 * internal spec (see html_paint_filter_parse); blur() and
+	 * drop-shadow() can be recovered, a colour-matrix filter
+	 * (brightness, contrast and the like) cannot and reads none */
+	{
+		lwc_string *fs = NULL;
+
+		if (css_computed_filter(s, &fs) == CSS_FILTER_SET && fs != NULL)
+			sm_filter(buf, sizeof(buf), lwc_string_data(fs));
+		else
+			strcpy(buf, "none");
+		sm_set(ctx, obj, "filter", buf);
+		fs = NULL;
+		if (css_computed_backdrop_filter(s, &fs) ==
+				CSS_BACKDROP_FILTER_SET && fs != NULL)
+			sm_filter(buf, sizeof(buf), lwc_string_data(fs));
+		else
+			strcpy(buf, "none");
+		sm_set(ctx, obj, "backdropFilter", buf);
+	}
+	/* clip-path: the inset() form Chrome reports, else none */
+	{
+		css_fixed ct = 0, cr = 0, cbm = 0, cl = 0;
+		css_unit ctu = CSS_UNIT_PX, cru = CSS_UNIT_PX, cbu = CSS_UNIT_PX,
+			clu = CSS_UNIT_PX;
+		uint8_t cp = css_computed_clip_path(s, &ct, &ctu, &cr, &cru,
+				&cbm, &cbu, &cl, &clu);
+
+		if (cp == CSS_CLIP_PATH_INSET) {
+			char tb[32], rb2[32], bb3[32], lb[32];
+
+			sm_length(tb, sizeof(tb), s, uctx, ct, ctu);
+			sm_length(rb2, sizeof(rb2), s, uctx, cr, cru);
+			sm_length(bb3, sizeof(bb3), s, uctx, cbm, cbu);
+			sm_length(lb, sizeof(lb), s, uctx, cl, clu);
+			if (strcmp(tb, rb2) == 0 && strcmp(tb, bb3) == 0 &&
+					strcmp(tb, lb) == 0)
+				snprintf(buf, sizeof(buf), "inset(%s)", tb);
+			else if (strcmp(tb, bb3) == 0 && strcmp(rb2, lb) == 0)
+				snprintf(buf, sizeof(buf), "inset(%s %s)",
+						tb, rb2);
+			else
+				snprintf(buf, sizeof(buf), "inset(%s %s %s %s)",
+						tb, rb2, bb3, lb);
+			sm_set(ctx, obj, "clipPath", buf);
+		} else {
+			sm_set(ctx, obj, "clipPath", "none");
+		}
+	}
+	/* column-count */
+	{
+		int32_t cc = 0;
+
+		if (css_computed_column_count(s, &cc) == CSS_COLUMN_COUNT_SET) {
+			snprintf(buf, sizeof(buf), "%d", (int) cc);
+			sm_set(ctx, obj, "columnCount", buf);
+		} else {
+			sm_set(ctx, obj, "columnCount", "auto");
+		}
+	}
+	/* text-shadow: colour x y blur, as Chrome writes it */
+	{
+		css_fixed tx = 0, ty = 0, tbl = 0;
+		css_unit txu = CSS_UNIT_PX, tyu = CSS_UNIT_PX, tbu = CSS_UNIT_PX;
+		css_color tc = 0;
+
+		if (css_computed_text_shadow(s, &tx, &txu, &ty, &tyu, &tbl,
+				&tbu, &tc) == CSS_TEXT_SHADOW_SET) {
+			char cbuf[48], xb[32], yb[32], blb[32];
+
+			if (tc == 0x00000001)
+				css_computed_color(s, &tc);
+			sm_colour(cbuf, sizeof(cbuf), tc);
+			sm_length(xb, sizeof(xb), s, uctx, tx, txu);
+			sm_length(yb, sizeof(yb), s, uctx, ty, tyu);
+			sm_length(blb, sizeof(blb), s, uctx, tbl, tbu);
+			snprintf(buf, sizeof(buf), "%s %s %s %s", cbuf, xb, yb,
+					blb);
+			sm_set(ctx, obj, "textShadow", buf);
+		} else {
+			sm_set(ctx, obj, "textShadow", "none");
+		}
+	}
 
 	/* text */
 	SM_ENUM("textAlign", sm_text_align, css_computed_text_align(s));
@@ -18175,14 +19213,29 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		if (d & CSS_TEXT_DECORATION_LINE_THROUGH)
 			strcat(line, line[0] ? " line-through" :
 					"line-through");
+		uint8_t dstyle = css_computed_text_decoration_style(s);
+		const char *dstr = (dstyle >= 1 &&
+			dstyle < sizeof(sm_text_decoration_style) /
+				sizeof(sm_text_decoration_style[0])) ?
+			sm_text_decoration_style[dstyle] : "solid";
+		css_color dc = colour;
+		char dcbuf[48];
+
 		if (line[0] == '\0')
 			strcpy(line, "none");
 		sm_set(ctx, obj, "textDecorationLine", line);
-		snprintf(buf, sizeof(buf), "%s solid ", line);
-		sm_colour(buf + strlen(buf), sizeof(buf) - strlen(buf),
-				colour);
+		SM_ENUM("textDecorationStyle", sm_text_decoration_style,
+				dstyle);
+		if (css_computed_text_decoration_color(s, &dc) !=
+				CSS_TEXT_DECORATION_COLOR_COLOR)
+			dc = colour;
+		sm_colour(dcbuf, sizeof(dcbuf), dc);
+		/* Chrome writes the shorthand line, style then colour */
+		snprintf(buf, sizeof(buf), "%s %s %s", line, dstr, dcbuf);
 		sm_set(ctx, obj, "textDecoration", buf);
 	}
+	SM_ENUM("listStylePosition", sm_list_style_position,
+			css_computed_list_style_position(s));
 	SM_ENUM("listStyleType", sm_list_style_type,
 			css_computed_list_style_type(s));
 
@@ -18395,14 +19448,15 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	{
 		static const char *const corner[4] = { "TopLeft", "TopRight",
 			"BottomRight", "BottomLeft" };
-		char rs[4][64];
+		char hr[4][32], vr[4][32], hc[80], vc[80];
 		int i;
+		bool elliptical = false;
 
 		for (i = 0; i < 4; i++) {
 			css_fixed h = 0, vv = 0;
 			css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
 			uint8_t rt;
-			char name[40];
+			char name[40], one[72];
 
 			switch (i) {
 			case 0: rt = css_computed_border_top_left_radius(s,
@@ -18419,28 +19473,31 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				break;
 			}
 			if (rt != CSS_BORDER_RADIUS_SET) {
-				strcpy(rs[i], "0px");
+				strcpy(hr[i], "0px");
+				strcpy(vr[i], "0px");
 			} else {
-				char hb[32], vb[32];
-
-				sm_length(hb, sizeof(hb), s, uctx, h, hu);
-				sm_length(vb, sizeof(vb), s, uctx, vv, vu);
-				if (strcmp(hb, vb) == 0)
-					snprintf(rs[i], sizeof(rs[i]), "%s", hb);
-				else
-					snprintf(rs[i], sizeof(rs[i]), "%s %s",
-							hb, vb);
+				sm_length(hr[i], sizeof(hr[i]), s, uctx, h, hu);
+				sm_length(vr[i], sizeof(vr[i]), s, uctx, vv, vu);
 			}
+			if (strcmp(hr[i], vr[i]) != 0)
+				elliptical = true;
+			if (strcmp(hr[i], vr[i]) == 0)
+				snprintf(one, sizeof(one), "%s", hr[i]);
+			else
+				snprintf(one, sizeof(one), "%s %s", hr[i], vr[i]);
 			snprintf(name, sizeof(name), "border%sRadius",
 					corner[i]);
-			sm_set(ctx, obj, name, rs[i]);
+			sm_set(ctx, obj, name, one);
 		}
-		if (strcmp(rs[0], rs[1]) == 0 && strcmp(rs[0], rs[2]) == 0 &&
-				strcmp(rs[0], rs[3]) == 0)
-			sm_set(ctx, obj, "borderRadius", rs[0]);
+		/* collapse each axis by the 1/2/3/4-value shorthand rule, as
+		 * Chrome serialises border-radius, with the H / V form only
+		 * when a corner is elliptical */
+		sm_collapse4(hc, sizeof(hc), hr);
+		sm_collapse4(vc, sizeof(vc), vr);
+		if (!elliptical || strcmp(hc, vc) == 0)
+			sm_set(ctx, obj, "borderRadius", hc);
 		else {
-			snprintf(buf, sizeof(buf), "%s %s %s %s", rs[0], rs[1],
-					rs[2], rs[3]);
+			snprintf(buf, sizeof(buf), "%s / %s", hc, vc);
 			sm_set(ctx, obj, "borderRadius", buf);
 		}
 	}
@@ -18521,27 +19578,93 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		sm_length(hb, sizeof(hb), s, uctx, h, hu);
 		sm_set(ctx, obj, "strokeDashoffset", hb);
 	}
+	/* how an SVG element is painted: its rules', else its attributes',
+	 * which are hints */
+	{
+		static const char *const caps[] = { NULL, "butt", "round",
+			"square" };
+		static const char *const joins[] = { NULL, "miter", "round",
+			"bevel", "miter-clip", "arcs" };
+		static const char *const anchors[] = { NULL, "start",
+			"middle", "end" };
+		static const char *const rules[] = { NULL, "nonzero",
+			"evenodd" };
+		static const char *const baselines[] = { NULL, "auto",
+			"alphabetic", "middle", "central", "hanging",
+			"mathematical", "ideographic", "text-before-edge",
+			"text-after-edge" };
+		uint8_t ft;
+		int side;
+
+		for (side = 0; side < 2; side++) {
+			c = side == 0 ? 0xff000000 : 0;
+			ft = side == 0 ? css_computed_fill(s, &c) :
+					css_computed_stroke(s, &c);
+			/* the two number their values alike; neither set is
+			 * a black fill and no stroke */
+			if (ft == CSS_FILL_NONE ||
+			    (ft != CSS_FILL_COLOR &&
+			     ft != CSS_FILL_CURRENT_COLOR && side == 1)) {
+				strcpy(buf, "none");
+			} else {
+				if (ft == CSS_FILL_CURRENT_COLOR)
+					c = colour;
+				else if (ft != CSS_FILL_COLOR)
+					c = 0xff000000;
+				sm_colour(buf, sizeof(buf), c);
+			}
+			sm_set(ctx, obj, side == 0 ? "fill" : "stroke", buf);
+			v = INTTOFIX(1);
+			if ((side == 0 ? css_computed_fill_opacity(s, &v) :
+					css_computed_stroke_opacity(s, &v)) !=
+					CSS_FILL_OPACITY_SET)
+				v = INTTOFIX(1);
+			sm_number(buf, sizeof(buf), v);
+			sm_set(ctx, obj, side == 0 ? "fillOpacity" :
+					"strokeOpacity", buf);
+		}
+		SM_ENUM("textAnchor", anchors, css_computed_text_anchor(s));
+		SM_ENUM("dominantBaseline", baselines,
+				css_computed_dominant_baseline(s));
+		SM_ENUM("fillRule", rules, css_computed_fill_rule(s));
+		SM_ENUM("strokeLinecap", caps, css_computed_stroke_linecap(s));
+		SM_ENUM("strokeLinejoin", joins,
+				css_computed_stroke_linejoin(s));
+		v = INTTOFIX(4);
+		if (css_computed_stroke_miterlimit(s, &v) !=
+				CSS_STROKE_MITERLIMIT_SET)
+			v = INTTOFIX(4);
+		sm_number(buf, sizeof(buf), v);
+		sm_set(ctx, obj, "strokeMiterlimit", buf);
+	}
 	{
 		uint8_t os = css_computed_outline_style(s);
 		uint8_t ot;
+		char owid[32], ocol[48];
+		const char *ostyle = sm_val(sm_border_style,
+			sizeof(sm_border_style) / sizeof(sm_border_style[0]), os);
 
 		SM_ENUM("outlineStyle", sm_border_style, os);
 		ot = css_computed_outline_width(s, &v, &u);
 		if (os == CSS_OUTLINE_STYLE_NONE)
-			strcpy(buf, "0px");
+			strcpy(owid, "0px");
 		else if (ot == CSS_OUTLINE_WIDTH_WIDTH)
-			sm_length(buf, sizeof(buf), s, uctx, v, u);
+			sm_length(owid, sizeof(owid), s, uctx, v, u);
 		else
-			strcpy(buf, ot == CSS_OUTLINE_WIDTH_THIN ? "1px" :
+			strcpy(owid, ot == CSS_OUTLINE_WIDTH_THIN ? "1px" :
 					ot == CSS_OUTLINE_WIDTH_THICK ? "5px" :
 					"3px");
-		sm_set(ctx, obj, "outlineWidth", buf);
+		sm_set(ctx, obj, "outlineWidth", owid);
 		c = colour;
 		if (css_computed_outline_color(s, &c) !=
 				CSS_OUTLINE_COLOR_COLOR)
 			c = colour;
-		sm_colour(buf, sizeof(buf), c);
-		sm_set(ctx, obj, "outlineColor", buf);
+		sm_colour(ocol, sizeof(ocol), c);
+		sm_set(ctx, obj, "outlineColor", ocol);
+		/* the outline shorthand, colour style width as Chrome writes it */
+		snprintf(buf, sizeof(buf), "%s %s %s", ocol,
+				ostyle != NULL ? ostyle : "none", owid);
+		sm_set(ctx, obj, "outline", buf);
 		/* the underline's colour, the text's unless given one */
 		c = colour;
 		if (css_computed_text_decoration_color(s, &c) !=
@@ -18549,6 +19672,67 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			c = colour;
 		sm_colour(buf, sizeof(buf), c);
 		sm_set(ctx, obj, "textDecorationColor", buf);
+	}
+	/* the border shorthand: Chrome reports it only when all four sides
+	 * share one width, style and colour, else the empty string */
+	{
+		static uint8_t (*const bw[4])(const css_computed_style *,
+				css_fixed *, css_unit *) = {
+			css_computed_border_top_width,
+			css_computed_border_right_width,
+			css_computed_border_bottom_width,
+			css_computed_border_left_width };
+		static uint8_t (*const bsty[4])(const css_computed_style *) = {
+			css_computed_border_top_style,
+			css_computed_border_right_style,
+			css_computed_border_bottom_style,
+			css_computed_border_left_style };
+		static uint8_t (*const bcol[4])(const css_computed_style *,
+				css_color *) = {
+			css_computed_border_top_color,
+			css_computed_border_right_color,
+			css_computed_border_bottom_color,
+			css_computed_border_left_color };
+		char wb[4][32], cb[4][48];
+		uint8_t st[4];
+		bool same = true;
+		int i;
+
+		for (i = 0; i < 4; i++) {
+			css_fixed bv = 0;
+			css_unit bu = CSS_UNIT_PX;
+			uint8_t wt = bw[i](s, &bv, &bu);
+			css_color bc = colour;
+
+			st[i] = bsty[i](s);
+			if (st[i] == CSS_BORDER_STYLE_NONE ||
+					st[i] == CSS_BORDER_STYLE_HIDDEN)
+				strcpy(wb[i], "0px");
+			else if (wt == CSS_BORDER_WIDTH_WIDTH)
+				sm_length(wb[i], sizeof(wb[i]), s, uctx, bv, bu);
+			else
+				strcpy(wb[i], wt == CSS_BORDER_WIDTH_THIN ? "1px" :
+					wt == CSS_BORDER_WIDTH_THICK ? "5px" :
+					"3px");
+			if (bcol[i](s, &bc) != CSS_BORDER_COLOR_COLOR)
+				bc = colour;
+			sm_colour(cb[i], sizeof(cb[i]), bc);
+			if (i > 0 && (strcmp(wb[i], wb[0]) != 0 ||
+					st[i] != st[0] ||
+					strcmp(cb[i], cb[0]) != 0))
+				same = false;
+		}
+		if (same) {
+			const char *bstyle = sm_val(sm_border_style,
+				sizeof(sm_border_style) /
+				sizeof(sm_border_style[0]), st[0]);
+
+			snprintf(buf, sizeof(buf), "%s %s %s", wb[0],
+					bstyle != NULL ? bstyle : "none", cb[0]);
+			sm_set(ctx, obj, "border", buf);
+		} else {
+			sm_set(ctx, obj, "border", "");
+		}
 	}
 	{
 		const char *ap = css_computed_appearance(s) ==
@@ -20619,6 +21803,51 @@ static void inline_border_box(struct box *box, int *px, int *py,
 	*py = y0;
 	*pw = x1 - x0;
 	*ph = y1 - y0;
+}
+
+/*
+ * Union the border boxes of an element's descendants into *x0..*y1
+ * (VitaSurf). An inline element that contains a block (`<a><div></div>
+ * </a>`) has its block child hoisted out of its inline fragments by box
+ * normalisation, so the fragments are empty and inline_border_box reads
+ * 0x0 where Chrome unions the block in. Walk the DOM subtree, take each
+ * node's box, and grow the rectangle; capped so a large inline costs
+ * nothing it should not.
+ */
+static void inline_descendant_union(struct dom_node *node, bool *first,
+				    int *x0, int *y0, int *x1, int *y1)
+{
+	struct dom_node *child = NULL, *next;
+	unsigned seen = 0;
+
+	if (dom_node_get_first_child(node, &child) != DOM_NO_ERR)
+		return;
+	while (child != NULL && seen++ < 256) {
+		struct box *b = box_for_node(child);
+
+		if (b != NULL && b->type != BOX_INLINE &&
+		    b->type != BOX_INLINE_END && b->type != BOX_INLINE_CONTAINER) {
+			int bx, by, l, t, r, bot;
+
+			box_coords(b, &bx, &by);
+			l = bx - b->border[LEFT].width;
+			t = by - b->border[TOP].width;
+			r = bx + b->padding[LEFT] + b->width + b->padding[RIGHT] +
+					b->border[RIGHT].width;
+			bot = by + b->padding[TOP] + b->height + b->padding[BOTTOM] +
+					b->border[BOTTOM].width;
+			if (*first || l < *x0) *x0 = l;
+			if (*first || t < *y0) *y0 = t;
+			if (*first || r > *x1) *x1 = r;
+			if (*first || bot > *y1) *y1 = bot;
+			*first = false;
+		}
+		inline_descendant_union(child, first, x0, y0, x1, y1);
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(child);
+		child = next;
+	}
 }
 
 /* ------------------------------------------------------------------------ */
@@ -23882,8 +25111,18 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	arr = JS_NewArray(ctx);
 	if (box->type == BOX_INLINE && box->inline_end != NULL) {
 		int ix, iy, iw, ih;
+		bool first;
 
 		inline_border_box(box, &ix, &iy, &iw, &ih);
+		/* a block hoisted out of the inline (block-in-inline): the
+		 * fragments are empty, so union the descendants' boxes in */
+		first = iw == 0 && ih == 0;
+		{
+			int x0 = ix, y0 = iy, x1 = ix + iw, y1 = iy + ih;
+
+			inline_descendant_union(node, &first, &x0, &y0, &x1, &y1);
+			if (!first) { ix = x0; iy = y0; iw = x1 - x0; ih = y1 - y0; }
+		}
 		set_index(ctx, arr, 0, ix);
 		set_index(ctx, arr, 1, iy);
 		set_index(ctx, arr, 2, iw);
@@ -24000,7 +25239,8 @@ bool vita_js_edit_text(const char *text)
 /*
  * __vitaCssColour(text) (VitaSurf): a CSS colour as the color property
  * reads it, as 0xRRGGBB, or -1 for anything else; an input of type color
- * takes any CSS colour.
+ * takes any CSS colour. With a true second argument the alpha is in the
+ * top byte, 0xAARRGGBB as a positive number.
  */
 static JSValue win_vita_css_colour(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
@@ -24022,6 +25262,9 @@ static JSValue win_vita_css_colour(JSContext *ctx, JSValueConst this_val,
 		ok = false;
 	}
 	JS_FreeCString(ctx, s);
+	if (ok && argc > 1 && JS_ToBool(ctx, argv[1])) {
+		return JS_NewFloat64(ctx, (double)c);
+	}
 	return JS_NewInt32(ctx, ok ? (int32_t)(c & 0xffffff) : -1);
 }
 
@@ -24092,6 +25335,111 @@ static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
 	if (home != NULL && home->htmlc != NULL && !home->closed) {
 		html_control_value_changed(home->htmlc, node);
 	}
+	return JS_UNDEFINED;
+}
+
+/*
+ * __vitaChecked(input) and __vitaSelected(option): the checkedness and
+ * selectedness, which stand apart from the attributes once set (VitaSurf);
+ * with a second argument, set to it, or for null back to what the
+ * attribute says, as a form's reset does (an option not selected until
+ * its attribute is given again, as new Option() leaves it).
+ */
+static JSValue win_vita_checked(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv, int option)
+{
+	struct dom_node *node = argc > 0 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__COUNT;
+	bool on = false;
+
+	(void)this_val;
+	if (node == NULL || !node_is_element(node) ||
+	    dom_html_element_get_tag_type(node, &type) != DOM_NO_ERR ||
+	    type != (option ? DOM_HTML_ELEMENT_TYPE_OPTION :
+		     DOM_HTML_ELEMENT_TYPE_INPUT)) {
+		return JS_FALSE;
+	}
+	if (argc < 2 || JS_IsUndefined(argv[1])) {
+		if (option) {
+			dom_html_option_element_get_selected(
+				(dom_html_option_element *)node, &on);
+		} else {
+			dom_html_input_element_get_checked(
+				(dom_html_input_element *)node, &on);
+		}
+		return JS_NewBool(ctx, on);
+	}
+	if (JS_IsNull(argv[1])) {
+		if (!option) {
+			dom_html_input_element_vita_reset_checked(
+				(dom_html_input_element *)node);
+		} else {
+			dom_html_option_element_vita_unselect(
+				(dom_html_option_element *)node);
+		}
+		return JS_UNDEFINED;
+	}
+	on = JS_ToBool(ctx, argv[1]) > 0;
+	if (option) {
+		dom_html_option_element_set_selected(
+			(dom_html_option_element *)node, on);
+	} else {
+		dom_html_input_element_set_checked(
+			(dom_html_input_element *)node, on);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaIndeterminate(input): as a script set it, or with a second
+ * argument set to it (VitaSurf) */
+static JSValue win_vita_indeterminate(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	struct dom_node *node = argc > 0 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	bool on = false;
+
+	(void)this_val;
+	if (node == NULL || !node_is_tag(node, "input", 5)) {
+		return JS_FALSE;
+	}
+	if (argc > 1) {
+		dom_html_input_element_vita_set_indeterminate(
+			(dom_html_input_element *)node,
+			JS_ToBool(ctx, argv[1]) > 0);
+	}
+	dom_html_input_element_vita_get_indeterminate(
+		(dom_html_input_element *)node, &on);
+	return JS_NewBool(ctx, on);
+}
+
+/* __vitaSelect(select, index): that option alone selected, or none for an
+ * index there is not; null for the options' own attributes (VitaSurf) */
+static JSValue win_vita_select(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct dom_node *node = argc > 1 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__COUNT;
+	int32_t index = -1;
+
+	(void)this_val;
+	if (node == NULL || !node_is_element(node) ||
+	    dom_html_element_get_tag_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_HTML_ELEMENT_TYPE_SELECT) {
+		return JS_UNDEFINED;
+	}
+	if (JS_IsNull(argv[1])) {
+		dom_html_select_element_vita_reset(
+			(dom_html_select_element *)node);
+		return JS_UNDEFINED;
+	}
+	if (JS_ToInt32(ctx, &index, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_html_select_element_vita_select((dom_html_select_element *)node,
+					    index);
 	return JS_UNDEFINED;
 }
 
@@ -24556,6 +25904,7 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 		thread->window_phase = 2;
 		run_window_listeners(thread, evt, 2);
 		thread->window_phase = was;
+		JS_SetPropertyStr(ctx, argv[1], "currentTarget", JS_NULL);
 	}
 	thread->js_dispatch_depth--;
 	thread->dispatches = d.next;
@@ -24712,6 +26061,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_streams_js, sizeof(prelude_streams_js) - 1, NULL, 0 },
 	{ "idb", BC_OWN_URL("idb"), "<prelude-idb>",
 	  prelude_idb_js, sizeof(prelude_idb_js) - 1, NULL, 0 },
+	{ "cache", BC_OWN_URL("cache"), "<prelude-cache>",
+	  prelude_cache_js, sizeof(prelude_cache_js) - 1, NULL, 0 },
 	{ "wasm", BC_OWN_URL("wasm"), "<prelude-wasm>",
 	  prelude_wasm_js, sizeof(prelude_wasm_js) - 1, NULL, 0 },
 	{ "webaudio", BC_OWN_URL("webaudio"), "<prelude-webaudio>",
@@ -24719,6 +26070,11 @@ static struct prelude_unit prelude_units[] = {
 	{ "eme", BC_OWN_URL("eme"), "<prelude-eme>",
 	  prelude_eme_js, sizeof(prelude_eme_js) - 1, NULL, 0 },
 };
+/* the prelude's slot and one for each unit: a unit more than there were
+   slots for had its template written over has_tmpl, and the runtime then
+   took and freed templates it had never made */
+_Static_assert(1 + sizeof(prelude_units) / sizeof(prelude_units[0]) ==
+	       HEAP_TEMPLATES, "HEAP_TEMPLATES is not the units and one");
 
 /*
  * A realm's copy of the prelude or a unit (VitaSurf). Reading the
@@ -24968,11 +26324,23 @@ static bool setup_globals(jsthread *thread)
 				   (int)(sizeof(node_proto) / sizeof(node_proto[0])));
 	JS_SetClassProto(ctx, node_class_id, node_proto_obj);
 
-	/* document */
+	/* document: an object of its own class, for its named properties */
 	doc = JS_NewObject(ctx);
+	{
+		JSValue op = JS_GetPrototype(ctx, doc);
+
+		JS_FreeValue(ctx, doc);
+		doc = JS_NewObjectProtoClass(ctx, op, doc_class_id);
+		JS_FreeValue(ctx, op);
+		JS_SetExoticObject(doc, false);
+	}
 	JS_SetPropertyFunctionList(ctx, doc, document_proto,
 				   (int)(sizeof(document_proto) / sizeof(document_proto[0])));
 	thread->doc_obj = JS_VALUE_GET_PTR(doc);
+	thread->doc_val = JS_DupValue(ctx, doc);
+	/* what the parser made before the realm may have names */
+	thread->doc_exotic = true;
+	JS_SetExoticObject(doc, true);
 	JS_SetPropertyStr(ctx, global, "document", doc);
 
 	/* console */
@@ -25112,6 +26480,23 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaLiveCollection",
 			  JS_NewCFunction(ctx, win_vita_live_collection,
 					  "__vitaLiveCollection", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaIndeterminate",
+			  JS_NewCFunction(ctx, win_vita_indeterminate,
+					  "__vitaIndeterminate", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaChecked",
+			  JS_NewCFunctionMagic(ctx, win_vita_checked,
+					       "__vitaChecked", 2,
+					       JS_CFUNC_generic_magic, 0));
+	JS_SetPropertyStr(ctx, global, "__vitaSelected",
+			  JS_NewCFunctionMagic(ctx, win_vita_checked,
+					       "__vitaSelected", 2,
+					       JS_CFUNC_generic_magic, 1));
+	JS_SetPropertyStr(ctx, global, "__vitaSelect",
+			  JS_NewCFunction(ctx, win_vita_select,
+					  "__vitaSelect", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaWindowProperties",
+			  JS_NewCFunction(ctx, win_vita_window_properties,
+					  "__vitaWindowProperties", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaLiveItems",
 			  JS_NewCFunction(ctx, win_vita_live_items,
 					  "__vitaItems", 0));
@@ -25242,7 +26627,7 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaEditStart", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCssColour",
 			  JS_NewCFunction(ctx, win_vita_css_colour,
-					  "__vitaCssColour", 1));
+					  "__vitaCssColour", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaInputValue",
 			  JS_NewCFunction(ctx, win_vita_input_value,
 					  "__vitaInputValue", 2));
@@ -25391,6 +26776,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaWatchMutations",
 			  JS_NewCFunction(ctx, win_vita_watch_mutations,
 					  "__vitaWatchMutations", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaParseFragment",
+			  JS_NewCFunction(ctx, win_vita_parse_fragment,
+					  "__vitaParseFragment", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaParseDocument",
 			  JS_NewCFunction(ctx, win_vita_parse_document,
 					  "__vitaParseDocument", 1));
@@ -25409,6 +26797,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaFetchSync",
 			  JS_NewCFunction(ctx, win_vita_fetch_sync,
 					  "__vitaFetchSync", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaDocWrite",
+			  JS_NewCFunction(ctx, win_vita_doc_write,
+					  "__vitaDocWrite", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaDocBase",
 			  JS_NewCFunction(ctx, win_vita_doc_base,
 					  "__vitaDocBase", 0));
@@ -25644,6 +27035,7 @@ void js_initialise(void)
 	   kept by, the parser's included (VitaSurf) */
 	dom_vita_set_generations(&vita_dom_gen, &vita_tree_gen, &vita_id_gen);
 	dom_vita_set_id_gain_generation(&vita_id_gain);
+	dom_vita_set_named_gain(named_gained);
 	/* each script fetched is compiled on another core as it arrives
 	   (precompile.c) */
 	vitasurf_script_fetched = precompile_offer;
@@ -26000,6 +27392,10 @@ static nserror heap_start(jsheap *ret)
 	JS_NewClass(ret->rt, dataset_class_id, &dataset_class);
 	JS_NewClassID(ret->rt, &live_coll_class_id);
 	JS_NewClass(ret->rt, live_coll_class_id, &live_coll_class);
+	JS_NewClassID(ret->rt, &doc_class_id);
+	JS_NewClass(ret->rt, doc_class_id, &doc_class);
+	JS_NewClassID(ret->rt, &winprops_class_id);
+	JS_NewClass(ret->rt, winprops_class_id, &winprops_class);
 	return NSERROR_OK;
 }
 
@@ -26158,6 +27554,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	ret->import_map = JS_UNINITIALIZED;
 	ret->natives = JS_UNDEFINED;
 	ret->location_obj = JS_UNDEFINED;
+	ret->doc_val = JS_UNDEFINED;
 	ret->href_val = JS_UNDEFINED;
 	ret->href_url = NULL;
 	ret->href_frag = NULL;
@@ -26868,6 +28265,7 @@ nserror js_closethread(jsthread *thread)
 	}
 	JS_FreeValue(thread->ctx, thread->natives);
 	thread->natives = JS_UNDEFINED;
+	named_free(thread);
 	JS_FreeValue(thread->ctx, thread->location_obj);
 	JS_FreeValue(thread->ctx, thread->href_val);
 	thread->href_val = JS_UNDEFINED;
@@ -31140,8 +32538,8 @@ bool js_dom_event_add_listener(jsthread *thread,
 
 /*
  * Register inline handlers (onclick="..." and the like) on a freshly
- * inserted element: each on* attribute becomes a function taking `event`
- * and is added as a listener for the event named after the attribute.
+ * inserted element: each on* attribute is the prelude's event handler of
+ * that name.
  */
 void js_handle_new_element(jsthread *thread, struct dom_element *node)
 {
@@ -31187,57 +32585,30 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 		    aname[2] != 0) {
 			dom_attr_get_value(attr, &value);
 			if (value != NULL) {
-				size_t vlen = dom_string_byte_length(value);
-				size_t blen = vlen + 208;
-				char *body = malloc(blen);
-				if (body != NULL) {
-					JSValue fn;
-					/* an inline handler that returns
-					 * false cancels the event: a form
-					 * with onsubmit="...; return false"
-					 * submitted anyway without this */
-					int len = snprintf(body, blen,
-						"(function(event){var __r="
-						"(function(event){%.*s\n})"
-						".call(this,event);"
-						"if(__r===false&&event&&"
-						"event.preventDefault)"
-						"event.preventDefault();"
-						"return __r;})",
-						(int)vlen, dom_string_data(value));
-					fn = JS_Eval(ctx, body, (size_t)len,
-						     "<inline handler>",
-						     JS_EVAL_TYPE_GLOBAL);
-					if (JS_IsException(fn)) {
-						qjs_report_exception(ctx);
-					} else {
-						/*
-						 * Set the handler property
-						 * rather than adding a
-						 * listener of our own. The
-						 * prelude owns these: it
-						 * installs one listener per
-						 * property and replaces it
-						 * when the attribute is set
-						 * again. Adding one here as
-						 * well meant an element whose
-						 * attribute was set from
-						 * script ran its handler
-						 * twice.
-						 */
-						JSValue obj = wrap_node(ctx,
-							(struct dom_node *)node);
+				/* the prelude's, compiled when it is first
+				 * wanted (handlerAttr in prelude.js) */
+				JSValue fn = natives_get(ctx,
+						"__vitaHandlerAttr"), args[3], r;
 
-						if (!JS_IsNull(obj)) {
-							JS_SetPropertyStr(ctx, obj,
-								aname,
-								JS_DupValue(ctx, fn));
-						}
-						JS_FreeValue(ctx, obj);
+				args[0] = wrap_node(ctx,
+						(struct dom_node *)node);
+				args[1] = JS_NewString(ctx, aname);
+				args[2] = JS_NewStringLen(ctx,
+						dom_string_data(value),
+						dom_string_byte_length(value));
+				if (JS_IsFunction(ctx, fn) &&
+				    JS_IsObject(args[0])) {
+					r = JS_Call(ctx, fn, JS_UNDEFINED, 3,
+						    args);
+					if (JS_IsException(r)) {
+						qjs_report_exception(ctx);
 					}
-					JS_FreeValue(ctx, fn);
-					free(body);
+					JS_FreeValue(ctx, r);
 				}
+				JS_FreeValue(ctx, args[0]);
+				JS_FreeValue(ctx, args[1]);
+				JS_FreeValue(ctx, args[2]);
+				JS_FreeValue(ctx, fn);
 				dom_string_unref(value);
 			}
 		}

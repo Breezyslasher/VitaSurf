@@ -26,6 +26,12 @@
  * goes: a seek back a little need not fetch again */
 #define KEEP_BEHIND (2u * 1024 * 1024)
 
+/* the most blocks a resource may have, 16 GB of them: the list of them is
+ * then a megabyte, and no offset a server gives makes its size more than
+ * 32 bits say (a Content-Range that began near 2^46 had it wrap to a few
+ * bytes, and the block's pointer written far past them) */
+#define BLOCKS_MAX (1u << 18)
+
 struct block {
 	uint32_t filled;
 	uint8_t data[BYTESTORE_BLOCK];
@@ -75,6 +81,19 @@ void bytestore_free(struct bytestore *s)
 	free(s);
 }
 
+/* which block an offset is in: BLOCKS_MAX for one past any there can be */
+static uint32_t block_of(int64_t off)
+{
+	int64_t bi = off / BYTESTORE_BLOCK;
+
+	return off < 0 || bi > BLOCKS_MAX ? BLOCKS_MAX : (uint32_t)bi;
+}
+
+bool bytestore_takes(int64_t off)
+{
+	return off >= 0 && block_of(off) < BLOCKS_MAX;
+}
+
 void bytestore_set_size(struct bytestore *s, int64_t size)
 {
 	media_lock(&s->lock);
@@ -113,7 +132,7 @@ static uint32_t keep_behind_blocks(const struct bytestore *s)
  * the fetch went back for, and that refill took the next block in turn */
 static bool evict_one(struct bytestore *s, uint32_t keep)
 {
-	uint32_t at = (uint32_t)(s->reading / BYTESTORE_BLOCK);
+	uint32_t at = block_of(s->reading);
 	uint32_t behind = keep_behind_blocks(s);
 	uint32_t i;
 
@@ -140,8 +159,8 @@ void bytestore_write(struct bytestore *s, int64_t off, const uint8_t *data,
 		     uint32_t len)
 {
 	media_lock(&s->lock);
-	while (len > 0 && off >= 0) {
-		uint32_t bi = (uint32_t)(off / BYTESTORE_BLOCK);
+	while (len > 0 && bytestore_takes(off)) {
+		uint32_t bi = block_of(off);
 		uint32_t in = (uint32_t)(off % BYTESTORE_BLOCK);
 		uint32_t n = BYTESTORE_BLOCK - in;
 		struct block *b;
@@ -204,12 +223,12 @@ int bytestore_read(void *ctx, int64_t off, void *buf, uint32_t len)
 	int ret = MR_OK;
 
 	media_lock(&s->lock);
-	if (off < 0 || (s->size >= 0 && off + len > s->size)) {
+	if (off < 0 || (s->size >= 0 && off > s->size - (int64_t)len)) {
 		media_unlock(&s->lock);
 		return MR_END;
 	}
 	while (len > 0) {
-		uint32_t bi = (uint32_t)(off / BYTESTORE_BLOCK);
+		uint32_t bi = block_of(off);
 		uint32_t in = (uint32_t)(off % BYTESTORE_BLOCK);
 		uint32_t n = BYTESTORE_BLOCK - in;
 		struct block *b = bi < s->n_blocks ? s->blocks[bi] : NULL;
@@ -218,7 +237,8 @@ int bytestore_read(void *ctx, int64_t off, void *buf, uint32_t len)
 			n = len;
 		}
 		if (b == NULL || b->filled < in + n) {
-			ret = s->failed ? MR_ERROR : MR_WAIT;
+			ret = s->failed || bi >= BLOCKS_MAX ? MR_ERROR :
+				MR_WAIT;
 			s->missed = b == NULL ? off : off + (b->filled - in);
 			break;
 		}
@@ -235,7 +255,7 @@ int64_t bytestore_have_until(struct bytestore *s, int64_t off)
 {
 	media_lock(&s->lock);
 	for (;;) {
-		uint32_t bi = (uint32_t)(off / BYTESTORE_BLOCK);
+		uint32_t bi = block_of(off);
 		uint32_t in = (uint32_t)(off % BYTESTORE_BLOCK);
 		struct block *b = bi < s->n_blocks ? s->blocks[bi] : NULL;
 

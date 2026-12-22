@@ -116,6 +116,7 @@ add_executable(${PROJECT_NAME}
     # SceNet and SceNetCtl bring-up.
     vita/platform/vita_net.c
     vita/platform/vita_clipboard.c
+    vita/platform/vita_picture.c
     # Host name lookups on threads of their own, for the fetcher and
     # WebSockets, so that no lookup holds the browser up.
     vita/platform/vita_resolve.c
@@ -130,6 +131,7 @@ add_executable(${PROJECT_NAME}
     vita/input/vita_menu.c
     vita/input/vita_settings.c
     vita/input/vita_sitetest.c
+    vita/input/vita_remote.c
 )
 # vproc itself is always built: a decryption module's opens of
 # /proc/self/maps and /proc/net/unix (vita/cdm/glibc_shim.c) call it.
@@ -197,6 +199,8 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_IDB_PARTS vita/js/natives-open.js vita/js/idb.js
         vita/js/natives-close.js)
+    set(PRELUDE_CACHE_PARTS vita/js/natives-open.js vita/js/cache.js
+        vita/js/natives-close.js)
     set(PRELUDE_WASM_PARTS vita/js/natives-open.js vita/js/wasm.js
         vita/js/natives-close.js)
     set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
@@ -207,7 +211,8 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # the AudioWorkletGlobalScope's own script, run in its own runtime
     set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
-        PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME PRELUDE_WORKLET)
+        PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
+        PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})
@@ -289,6 +294,12 @@ target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
     vita/cdm/cdm_host.cpp vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
 set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
     COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
+# Linux's openat, read and close over the Vita's files (vita/linux):
+# compiled so that it is known to build here, and not linked, as nothing
+# in VitaSurf calls it.
+add_library(vitasurf_linux_files OBJECT vita/linux/linux_files.c)
+target_compile_options(vitasurf_linux_files PRIVATE
+    -std=gnu99 -Wall -Wextra -Werror -Wmissing-prototypes -Wcast-align -O2)
 # kubridge (vdpm's kubridge package), a kernel plugin the user installs,
 # runs a module too big for a block an application may run code from
 # (vita/cdm/elf_arm.c). Its weak stubs leave VitaSurf starting without it,
@@ -388,6 +399,9 @@ endif()
 set(VITASURF_IMAGE_LIBS "")
 if(EXISTS "${SYSROOT}/lib/pkgconfig/libwebp.pc")
     list(APPEND VITASURF_IMAGE_LIBS webp)
+    # saving a WebP writes it as a PNG (vita/platform/vita_picture.c)
+    set_source_files_properties(vita/platform/vita_picture.c PROPERTIES
+        COMPILE_DEFINITIONS VITASURF_HAVE_WEBP)
     # Split out of libwebp in 1.3; older versions have no such library.
     if(EXISTS "${SYSROOT}/lib/libsharpyuv.a")
         list(APPEND VITASURF_IMAGE_LIBS sharpyuv)
@@ -444,6 +458,7 @@ target_link_libraries(${PROJECT_NAME}
     SceCtrl_stub
     SceTouch_stub
     SceAppUtil_stub
+    ScePhotoExport_stub
     ScePower_stub
     SceSysmodule_stub
     SceNet_stub

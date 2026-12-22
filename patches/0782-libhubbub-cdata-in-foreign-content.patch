@@ -1,0 +1,64 @@
+diff --git a/src/tokeniser/tokeniser.c b/src/tokeniser/tokeniser.c
+index fe85119..b226bbb 100644
+--- a/src/tokeniser/tokeniser.c
++++ b/src/tokeniser/tokeniser.c
+@@ -2830,7 +2830,7 @@ hubbub_error hubbub_tokeniser_handle_match_cdata(hubbub_tokeniser *tokeniser)
+ 
+ 	assert(tokeniser->context.match_cdata.count <= CDATA_LEN);
+ 
+-	if (CDATA[tokeniser->context.match_cdata.count] != (c & ~0x20)) {
++	if (CDATA[tokeniser->context.match_cdata.count] != c) {
+ 		tokeniser->context.current_comment.len =
+ 				tokeniser->context.pending =
+ 				0;
+diff --git a/src/treebuilder/internal.h b/src/treebuilder/internal.h
+index debc33e..7174d20 100644
+--- a/src/treebuilder/internal.h
++++ b/src/treebuilder/internal.h
+@@ -91,6 +91,7 @@ typedef struct hubbub_treebuilder_context
+ struct hubbub_treebuilder
+ {
+ 	hubbub_tokeniser *tokeniser;	/**< Underlying tokeniser */
++	bool cdata;			/**< The tokeniser takes CDATA sections (VitaSurf) */
+ 
+ 	hubbub_treebuilder_context context;	/**< Our context */
+ 
+diff --git a/src/treebuilder/treebuilder.c b/src/treebuilder/treebuilder.c
+index 91cbe3d..8447a8e 100644
+--- a/src/treebuilder/treebuilder.c
++++ b/src/treebuilder/treebuilder.c
+@@ -43,6 +43,7 @@ hubbub_error hubbub_treebuilder_create(hubbub_tokeniser *tokeniser,
+ 		return HUBBUB_NOMEM;
+ 
+ 	tb->tokeniser = tokeniser;
++	tb->cdata = false;
+ 
+ 	tb->tree_handler = NULL;
+ 
+@@ -293,6 +294,26 @@ hubbub_error hubbub_treebuilder_token_handler(const hubbub_token *token,
+ 		}
+ 	}
+ 
++	{
++		/* "<![CDATA[" is a CDATA section only inside SVG and MathML
++		 * (VitaSurf); it had always been a comment. */
++		bool foreign = treebuilder->context.mode ==
++				IN_FOREIGN_CONTENT &&
++				treebuilder->context.element_stack[
++				treebuilder->context.current_node].ns !=
++				HUBBUB_NS_HTML;
++
++		if (foreign != treebuilder->cdata) {
++			hubbub_tokeniser_optparams params;
++
++			treebuilder->cdata = foreign;
++			params.process_cdata = foreign;
++			(void) hubbub_tokeniser_setopt(treebuilder->tokeniser,
++					HUBBUB_TOKENISER_PROCESS_CDATA,
++					&params);
++		}
++	}
++
+ 	return err;
+ }
+ 

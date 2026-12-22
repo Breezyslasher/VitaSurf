@@ -36,8 +36,8 @@ the file fetcher, CSS and layout all work.</p>
 <table>
 <tr><th>Input</th><th>Action</th></tr>
 <tr><td>D-pad</td><td>Move focus between links and form fields</td></tr>
-<tr><td>Cross</td><td>Activate the focused element, or click at the pointer</td></tr>
-<tr><td>Circle</td><td>Stop loading, drop focus, close the keyboard</td></tr>
+<tr><td>Cross (Circle on Japanese consoles)</td><td>Activate the focused element, or click at the pointer</td></tr>
+<tr><td>Circle (Cross on Japanese consoles)</td><td>Stop loading, drop focus, close the keyboard</td></tr>
 <tr><td>Left stick</td><td>Scroll</td></tr>
 <tr><td>Right stick</td><td>Move the pointer</td></tr>
 <tr><td>L / R</td><td>Back / forward</td></tr>
@@ -46,12 +46,12 @@ the file fetcher, CSS and layout all work.</p>
 <tr><td>Square</td><td>Reload</td></tr>
 <tr><td>Select</td><td>Toggle pointer mode (D-pad nudges the pointer)</td></tr>
 <tr><td>Start</td><td>Menu: bookmarks, history, settings, quit</td></tr>
-<tr><td>Front touch</td><td>Tap to click, drag to scroll</td></tr>
+<tr><td>Front touch</td><td>Tap to click, drag to scroll, pinch to zoom, hold an image to save it</td></tr>
 <tr><td>Select + Start</td><td>Quit</td></tr>
 </table>
 
 <p class="note">Colour scheme asked of sites: <span id="scheme"></span>.
-Change it with Start, then Dark mode, and reload this page. A site that
+Change it with Start, Settings, Dark mode, and reload this page. A site that
 follows the setting will follow it too; many, YouTube among them, pick
 their own theme regardless.</p>
 
@@ -70,8 +70,10 @@ their own theme regardless.</p>
 </ul>
 
 <h2>Cloudflare browser checks</h2>
-<p>Pages titled "Just a moment..." are Cloudflare's browser check, which
-this browser cannot pass on its own. Run FlareSolverr on a computer on the
+<p>Pages titled "Just a moment..." are Cloudflare's browser check. This
+browser does not always pass it: when the check comes round again or is
+still there after a minute, you are asked to retry or go back. On sites
+that keep refusing, run FlareSolverr on a computer on the
 same network and write its URL (for example http://192.168.1.20:8191/v1)
 into the file ux0:data/VitaSurf/flaresolverr; the check is then handed to
 it and the page reloads.</p>

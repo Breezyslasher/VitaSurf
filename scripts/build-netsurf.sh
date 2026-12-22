@@ -28,6 +28,8 @@ esac
 
 NETSURF="$VITASURF_ROOT/deps/netsurf"
 OUT="$VITASURF_ROOT/out/netsurf"
+# not under OUT, which is emptied after make has read them
+ICONS="$VITASURF_ROOT/out/netsurf-icons"
 OBJROOT="build/$NETSURF_HOST-framebuffer"
 
 "$VITASURF_ROOT/scripts/apply-patches.sh"
@@ -53,9 +55,20 @@ MAKE_ARGS=(
 
 if [ "${1:-}" = "clean" ]; then
     make -C "$NETSURF" "${MAKE_ARGS[@]}" clean
-    rm -rf "$OUT"
+    rm -rf "$OUT" "$ICONS"
     exit 0
 fi
+
+# The toolbar's icons, from their SVGs.
+command -v rsvg-convert >/dev/null || {
+    echo "rsvg-convert is missing: install librsvg (rsvg-convert, librsvg2-bin or librsvg2-tools)" >&2
+    exit 1
+}
+rm -rf "$ICONS"
+mkdir -p "$ICONS"
+for svg in "$VITASURF_ROOT"/assets/icons/*.svg; do
+    rsvg-convert -o "$ICONS/$(basename "$svg" .svg).png" "$svg"
+done
 
 echo "==== netsurf ($OBJROOT, JavaScript engine: $VITASURF_JS_ENGINE)"
 # -k keeps compiling after an error so one run reports every broken file.

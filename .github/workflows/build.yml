@@ -24,7 +24,7 @@ jobs:
           if command -v apk >/dev/null 2>&1; then
             apk update
             apk add bash cmake ninja git make pkgconf perl gperf flex bison \
-                    zlib-dev libpng-dev
+                    zlib-dev libpng-dev rsvg-convert
           elif command -v apt-get >/dev/null 2>&1; then
             # A mirror that has rotated a package out from under the index
             # answers 404 and takes the whole job with it. Re-reading the
@@ -37,7 +37,7 @@ jobs:
                  DEBIAN_FRONTEND=noninteractive apt-get install -y \
                       --no-install-recommends \
                       bash cmake ninja-build git make pkg-config perl gperf \
-                      flex bison zlib1g-dev libpng-dev; then
+                      flex bison zlib1g-dev libpng-dev librsvg2-bin; then
                 break
               fi
               [ "$attempt" != 3 ] || { echo "::error::apt install failed"; exit 1; }
@@ -45,12 +45,12 @@ jobs:
               sleep $((attempt * 10))
             done
           elif command -v pacman >/dev/null 2>&1; then
-            pacman -Sy --noconfirm bash cmake ninja git make pkgconf perl gperf flex bison zlib libpng
+            pacman -Sy --noconfirm bash cmake ninja git make pkgconf perl gperf flex bison zlib libpng librsvg
           else
             echo "No supported package manager found" >&2
             exit 1
           fi
-          for tool in cmake ninja git make pkg-config perl gperf flex bison; do
+          for tool in cmake ninja git make pkg-config perl gperf flex bison rsvg-convert; do
             command -v "$tool" >/dev/null 2>&1 || { echo "::error::$tool missing"; exit 1; }
           done
 
@@ -61,6 +61,14 @@ jobs:
 
       - name: Mark workspace safe for git
         run: git config --system --add safe.directory "$GITHUB_WORKSPACE"
+
+      - name: Check the prelude replaces none of the bindings' natives
+        run: |
+          if command -v python3 >/dev/null 2>&1; then
+            python3 scripts/check-natives.py
+          else
+            echo "note: no python3 here; scripts/check-natives.py not run"
+          fi
 
       - name: Install Vita packages
         run: |
@@ -205,3 +213,47 @@ jobs:
 
             Install VitaSurf.vpk with VitaShell. Logs are written to
             ux0:data/VitaSurf/log.txt.
+
+  tests:
+    name: Harness and tests
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install build requirements
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            --no-install-recommends \
+            build-essential cmake pkg-config perl gperf flex bison python3 \
+            libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev zlib1g-dev \
+            libfreetype-dev libmbedtls-dev libavcodec-dev libavutil-dev \
+            libexpat1-dev valgrind qemu-user gcc-arm-linux-gnueabihf \
+            g++-arm-linux-gnueabihf e2fsprogs
+
+      - name: Check the patches make the tree
+        run: ./scripts/apply-patches.sh >/dev/null
+
+      # NetSurf's libraries, QuickJS and WAMR take most of the time and
+      # change only with their submodule, their patches or their scripts.
+      - name: Cache the libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            out/native
+            out/host
+          key: native-${{ hashFiles('patches/*', '.gitmodules', 'scripts/build-deps.sh', 'scripts/build-quickjs.sh', 'scripts/build-wamr.sh', 'scripts/vita-env.sh', 'vita/wasm/**') }}
+
+      - name: Build the harness
+        run: tests/harness/build.sh
+
+      - name: Native tests
+        run: tests/run.sh native
+
+      - name: Pages
+        if: success() || failure()
+        run: tests/run.sh pages

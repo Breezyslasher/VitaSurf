@@ -163,6 +163,9 @@ int vita_ime_start_kind(const char *title, const char *initial,
 		SceCommonDialogConfigParam config;
 
 		sceCommonDialogConfigParamInit(&config);
+		config.enterButtonAssign = vita_confirm_is_circle() ?
+				SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE :
+				SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
 		sceCommonDialogSetConfigParam(&config);
 		ret = sceImeDialogInit(&param);
 	}

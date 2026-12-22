@@ -1,0 +1,4735 @@
+diff --git a/include/svgtiny.h b/include/svgtiny.h
+index 1abf54a..229d05c 100644
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -24,12 +24,75 @@ typedef int svgtiny_colour;
+ #define svgtiny_BLUE(c) ((c) & 0xff)
+ #endif
+ 
++/**
++ * A gradient (VitaSurf). Its points are in its own coordinates, which
++ * inverse takes the diagram's to.
++ */
++struct svgtiny_gradient {
++	struct svgtiny_gradient *link;	/**< the diagram's next */
++	bool radial;
++	enum svgtiny_spread {
++		svgtiny_SPREAD_PAD,
++		svgtiny_SPREAD_REFLECT,
++		svgtiny_SPREAD_REPEAT
++	} spread;
++	float inverse[6];
++	/** a linear one's ends; a radial one's focus and centre */
++	float x1, y1, x2, y2;
++	float r, fr;	/**< a radial one's radius, and its focus's */
++	unsigned int n;
++	struct svgtiny_stop {
++		float offset;
++		float opacity;
++		svgtiny_colour color;
++	} stop[];
++};
++
++/**
++ * What a shape shows through (VitaSurf), a clipping path or a mask, and
++ * then the next.
++ */
++struct svgtiny_clip {
++	struct svgtiny_clip *link;	/**< the diagram's next */
++	unsigned int index;		/**< how many were made before it */
++	const struct svgtiny_clip *next;
++	bool mask;
++	unsigned int n;
++	struct svgtiny_clip_part {
++		float *path;
++		unsigned int path_length;
++		bool even_odd;
++		float value;	/**< what this part of a mask lets through */
++		float weight;	/**< how opaque it is over the parts below */
++	} part[];
++};
++
++enum svgtiny_cap {
++	svgtiny_CAP_BUTT,
++	svgtiny_CAP_ROUND,
++	svgtiny_CAP_SQUARE
++};
++
++enum svgtiny_join {
++	svgtiny_JOIN_MITER,
++	svgtiny_JOIN_ROUND,
++	svgtiny_JOIN_BEVEL
++};
++
+ struct svgtiny_shape {
+ 	float *path;
+ 	unsigned int path_length;
+ 	char *text;
+ 	float text_x, text_y;
+ 	bool fill_even_odd;	/**< fill-rule: evenodd (VitaSurf) */
++	enum svgtiny_cap stroke_cap;
++	enum svgtiny_join stroke_join;
++	float stroke_miter_limit;
++	/** the paint where it is a gradient, the colour being its mean;
++	 * and the diagram's, as clip is (VitaSurf) */
++	const struct svgtiny_gradient *fill_gradient;
++	const struct svgtiny_gradient *stroke_gradient;
++	const struct svgtiny_clip *clip;
+ 	/* How a run of text is set (VitaSurf). text_x and text_y are where
+ 	 * it would begin, on its baseline, were every run before it in its
+ 	 * chunk of no width: the caller measures those, and moves it along
+@@ -79,6 +142,9 @@ struct svgtiny_diagram {
+ 
+ 	struct svgtiny_shape *shape;
+ 	unsigned int shape_count;
++	struct svgtiny_gradient *gradients;
++	struct svgtiny_clip *clips;
++	unsigned int elements;		/**< how many have been read */
+ 
+ 	unsigned short error_line;
+ 	const char *error_message;
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index 0318907..89a8923 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -8,6 +8,7 @@
+  */
+ 
+ #include <assert.h>
++#include <ctype.h>
+ #include <math.h>
+ #include <setjmp.h>
+ #include <stdbool.h>
+@@ -111,73 +112,6 @@ svgtiny_parse_position_attributes(dom_element *node,
+ }
+ 
+ 
+-/**
+- * Call this to ref the strings in a gradient state.
+- */
+-static void svgtiny_grad_string_ref(struct svgtiny_parse_state_gradient *grad)
+-{
+-	if (grad->gradient_x1 != NULL) {
+-		dom_string_ref(grad->gradient_x1);
+-	}
+-	if (grad->gradient_y1 != NULL) {
+-		dom_string_ref(grad->gradient_y1);
+-	}
+-	if (grad->gradient_x2 != NULL) {
+-		dom_string_ref(grad->gradient_x2);
+-	}
+-	if (grad->gradient_y2 != NULL) {
+-		dom_string_ref(grad->gradient_y2);
+-	}
+-}
+-
+-
+-/**
+- * Call this to clean up the strings in a gradient state.
+- */
+-static void svgtiny_grad_string_cleanup(
+-	struct svgtiny_parse_state_gradient *grad)
+-{
+-	if (grad->gradient_x1 != NULL) {
+-		dom_string_unref(grad->gradient_x1);
+-		grad->gradient_x1 = NULL;
+-	}
+-	if (grad->gradient_y1 != NULL) {
+-		dom_string_unref(grad->gradient_y1);
+-		grad->gradient_y1 = NULL;
+-	}
+-	if (grad->gradient_x2 != NULL) {
+-		dom_string_unref(grad->gradient_x2);
+-		grad->gradient_x2 = NULL;
+-	}
+-	if (grad->gradient_y2 != NULL) {
+-		dom_string_unref(grad->gradient_y2);
+-		grad->gradient_y2 = NULL;
+-	}
+-}
+-
+-
+-/**
+- * Set the local externally-stored parts of a parse state.
+- * Call this in functions that made a new state on the stack.
+- * Doesn't make own copy of global state, such as the interned string list.
+- */
+-static void svgtiny_setup_state_local(struct svgtiny_parse_state *state)
+-{
+-	svgtiny_grad_string_ref(&(state->fill_grad));
+-	svgtiny_grad_string_ref(&(state->stroke_grad));
+-}
+-
+-
+-/**
+- * Cleanup the local externally-stored parts of a parse state.
+- * Call this in functions that made a new state on the stack.
+- * Doesn't cleanup global state, such as the interned string list.
+- */
+-static void svgtiny_cleanup_state_local(struct svgtiny_parse_state *state)
+-{
+-	svgtiny_grad_string_cleanup(&(state->fill_grad));
+-	svgtiny_grad_string_cleanup(&(state->stroke_grad));
+-}
+ 
+ 
+ static void ignore_msg(uint32_t severity, void *ctx, const char *msg, ...)
+@@ -206,22 +140,28 @@ static void ignore_msg(uint32_t severity, void *ctx, const char *msg, ...)
+ /**
+  * Parse paint attributes, if present.
+  */
+-static void
++void
+ svgtiny_parse_paint_attributes(dom_element *node,
+ 			       struct svgtiny_parse_state *state)
+ {
++	dom_element *unused = NULL;
+ 	struct svgtiny_parse_internal_operation ops[] = {
+ 		{
++			state->interned_color,
++			SVGTIOP_PAINT,
++			&unused,
++			&state->color
++		}, {
+ 			/* fill color */
+ 			state->interned_fill,
+ 			SVGTIOP_PAINT,
+-			&state->fill_grad,
++			&state->fill_server,
+ 			&state->fill
+ 		}, {
+ 			/* stroke color */
+ 			state->interned_stroke,
+ 			SVGTIOP_PAINT,
+-			&state->stroke_grad,
++			&state->stroke_server,
+ 			&state->stroke
+ 		}, {
+ 			/* stroke width, kept fractional: 1.5, which many
+@@ -268,6 +208,32 @@ svgtiny_parse_paint_attributes(dom_element *node,
+ 			SVGTIOP_WORD,
+ 			NULL,
+ 			&state->even_odd
++		}, {
++			state->interned_stroke_linecap, SVGTIOP_WORD, NULL, &state->stroke_cap
++		}, {
++			state->interned_stroke_linejoin, SVGTIOP_WORD, NULL, &state->stroke_join
++		}, {
++			state->interned_stroke_miterlimit, SVGTIOP_WORD, NULL, &state->miter_limit
++		}, {
++			state->interned_vector_effect, SVGTIOP_WORD, NULL, &state->fixed_stroke
++		}, {
++			state->interned_overflow, SVGTIOP_WORD, NULL, &state->overflow_visible
++		}, {
++			state->interned_clip_rule, SVGTIOP_WORD, NULL, &state->clip_even_odd
++		}, {
++			state->interned_mask_type, SVGTIOP_WORD, NULL, &state->mask_alpha
++		}, {
++			state->interned_clip_path, SVGTIOP_URL, NULL, &state->clip_ref
++		}, {
++			state->interned_mask, SVGTIOP_URL, NULL, &state->mask_ref
++		}, {
++			state->interned_marker, SVGTIOP_URL, NULL, &state->marker_start
++		}, {
++			state->interned_marker_start, SVGTIOP_URL, NULL, &state->marker_start
++		}, {
++			state->interned_marker_mid, SVGTIOP_URL, NULL, &state->marker_mid
++		}, {
++			state->interned_marker_end, SVGTIOP_URL, NULL, &state->marker_end
+ 		}, {
+ 			state->interned_display,
+ 			SVGTIOP_WORD,
+@@ -278,8 +244,14 @@ svgtiny_parse_paint_attributes(dom_element *node,
+ 		},
+ 	};
+ 
++	/* what is not inherited starts afresh */
+ 	state->opacity_here = 1;
+ 	state->undisplayed = false;
++	state->clip_ref = NULL;
++	state->mask_ref = NULL;
++	state->mask_alpha = false;
++	state->fixed_stroke = false;
++	state->overflow_visible = false;
+ 	svgtiny_parse_attributes(node, state, ops);
+ 	svgtiny_parse_stylesheet_rules(node, state, ops);
+ 	svgtiny_parse_inline_style(node, state, ops);
+@@ -340,21 +312,26 @@ svgtiny_parse_font_attributes(dom_element *node,
+  *
+  * http://www.w3.org/TR/SVG11/coords#TransformAttribute
+  */
+-static void
++void
+ svgtiny_parse_transform_attributes(dom_element *node,
+ 				   struct svgtiny_parse_state *state)
+ {
+-	dom_string *attr;
+-	dom_exception exc;
+-
+-	exc = dom_element_get_attribute(node, state->interned_transform, &attr);
+-	if (exc == DOM_NO_ERR && attr != NULL) {
+-		svgtiny_parse_transform(dom_string_data(attr),
+-					dom_string_byte_length(attr),
+-					&state->ctm);
++	/* the attribute, or over it the property, whose lengths and angles
++	 * have units and which turns about its origin (VitaSurf) */
++	struct svgtiny_transformation_matrix m = { 1, 0, 0, 1, 0, 0 };
++	float ox = 0, oy = 0;
++	struct svgtiny_parse_internal_operation ops[] = {
++		{ state->interned_transform, SVGTIOP_TRANSFORM, NULL, &m },
++		{ state->interned_transform_origin, SVGTIOP_ORIGIN, &oy, &ox },
++		{ NULL, SVGTIOP_NONE, NULL, NULL },
++	};
+ 
+-		dom_string_unref(attr);
+-	}
++	svgtiny_parse_attributes(node, state, ops);
++	svgtiny_parse_stylesheet_rules(node, state, ops);
++	svgtiny_parse_inline_style(node, state, ops);
++	svgtiny_matrix_multiply(&state->ctm, 1, 0, 0, 1, ox, oy);
++	svgtiny_matrix_multiply(&state->ctm, m.a, m.b, m.c, m.d, m.e, m.f);
++	svgtiny_matrix_multiply(&state->ctm, 1, 0, 0, 1, -ox, -oy);
+ }
+ 
+ 
+@@ -378,6 +355,9 @@ static bool svgtiny_dash_room(float **out, unsigned int *len,
+ 	return true;
+ }
+ 
++/** The most dashes one path is drawn with. */
++#define SVGTINY_DASHES_MAX 16384
++
+ /**
+  * The dashes of a path (VitaSurf): what of it the stroke's dash pattern
+  * draws, as open subpaths of lines, curves flattened. The pattern starts
+@@ -387,6 +367,7 @@ static bool svgtiny_dash_room(float **out, unsigned int *len,
+ static float *svgtiny_dash_path(const float *p, unsigned int n,
+ 		const struct svgtiny_parse_state *state, unsigned int *len)
+ {
++	unsigned int dashes = 0;
+ 	float *out = NULL;
+ 	unsigned int cap = 0, i = 0;
+ 	float total = 0, phase0;
+@@ -406,7 +387,7 @@ static float *svgtiny_dash_path(const float *p, unsigned int n,
+ #define DASH_RESTART() do { \
+ 		float ph = phase0; \
+ 		di = 0; \
+-		while (ph >= state->dash[di]) { \
++		while (ph > 0 && ph >= state->dash[di]) { \
+ 			ph -= state->dash[di]; \
+ 			di = (di + 1) % state->dash_n; \
+ 		} \
+@@ -468,6 +449,16 @@ static float *svgtiny_dash_path(const float *p, unsigned int n,
+ 			float seg = sqrtf(dx * dx + dy * dy), done = 0;
+ 
+ 			while (seg - done > 0) {
++				if (++dashes > SVGTINY_DASHES_MAX) {
++					/* dashes past counting: drawn whole */
++					free(out);
++					out = malloc(n * sizeof(*out));
++					*len = out != NULL ? n : 1;
++					if (out != NULL)
++						memcpy(out, p, n *
++							sizeof(*out));
++					return out;
++				}
+ 				float step = left < seg - done ? left :
+ 						seg - done;
+ 				float t0 = done / seg, t1 = (done + step) / seg;
+@@ -513,84 +504,178 @@ static float *svgtiny_dash_path(const float *p, unsigned int n,
+ 	return out;
+ }
+ 
+-static svgtiny_code svgtiny_add_path_shape(float *p, unsigned int n,
+-		struct svgtiny_parse_state *state);
+-
+-/**
+- * Add a path to the svgtiny_diagram.
+- */
++/** Draw a marker's content at a point of a path (VitaSurf). */
+ static svgtiny_code
+-svgtiny_add_path(float *p, unsigned int n, struct svgtiny_parse_state *state)
++svgtiny_add_marker(dom_element *marker, float x, float y, float angle,
++		bool start, const struct svgtiny_parse_state *state)
+ {
+-	svgtiny_code res = svgtiny_OK;
++	struct svgtiny_parse_state m = *state;
++	float rx = 0, ry = 0, w = 3, h = 3, turn = 0;
++	dom_string *v = NULL;
++	struct svgtiny_parse_internal_operation ops[] = {
++		{ m.interned_refX, SVGTIOP_LENGTH, &m.viewport_width, &rx },
++		{ m.interned_refY, SVGTIOP_LENGTH, &m.viewport_height, &ry },
++		{ m.interned_markerWidth, SVGTIOP_LENGTH, &m.viewport_width,
++			&w },
++		{ m.interned_markerHeight, SVGTIOP_LENGTH,
++			&m.viewport_height, &h },
++		{ NULL, SVGTIOP_NONE, NULL, NULL },
++	};
+ 
+-	/* a dashed stroke (VitaSurf): the fill is the whole path, and the
+-	 * stroke is drawn along its dashes */
+-	if (state->dash_n > 0 && state->stroke != svgtiny_TRANSPARENT &&
+-			state->stroke != svgtiny_LINEAR_GRADIENT &&
+-			state->fill != svgtiny_LINEAR_GRADIENT) {
+-		svgtiny_colour fill = state->fill, stroke = state->stroke;
+-		unsigned int dn = 0;
+-		float *d = svgtiny_dash_path(p, n, state, &dn);
++	if (m.depth >= SVGTINY_DEPTH_MAX)
++		return svgtiny_OK;
++	svgtiny_parse_attributes(marker, &m, ops);
++	if (!(w > 0) || !(h > 0))
++		return svgtiny_OK;
++	if (dom_element_get_attribute(marker, m.interned_orient, &v) ==
++			DOM_NO_ERR && v != NULL) {
++		const char *d = dom_string_data(v);
++		size_t len = dom_string_byte_length(v);
++		const char *end = d + len;
++
++		if (len >= 4 && strncmp(d, "auto", 4) == 0)
++			turn = start && len > 4 ? angle + 3.14159265f : angle;
++		else if (svgtiny_parse_number(d, &end, &turn) == svgtiny_OK)
++			turn *= 3.14159265f / 180;
++		else
++			turn = 0;
++		dom_string_unref(v);
++	}
++	svgtiny_matrix_multiply(&m.ctm, cosf(turn), sinf(turn), -sinf(turn),
++			cosf(turn), x, y);
++	v = NULL;
++	if (dom_element_get_attribute(marker, m.interned_markerUnits, &v) !=
++			DOM_NO_ERR || v == NULL ||
++			!dom_string_isequal(v, m.interned_userSpaceOnUse))
++		svgtiny_matrix_multiply(&m.ctm, state->stroke_width, 0, 0,
++				state->stroke_width, 0, 0);
++	if (v != NULL)
++		dom_string_unref(v);
++	svgtiny_context_style(&m, marker);
++	m.opacity = state->opacity;
++	m.depth++;
++	svgtiny_parse_paint_attributes(marker, &m);
++	v = NULL;
++	if (dom_element_get_attribute(marker, m.interned_viewBox, &v) ==
++			DOM_NO_ERR && v != NULL) {
++		struct svgtiny_transformation_matrix was = m.ctm;
++		struct svgtiny_transformation_matrix to;
++
++		svgtiny_apply_viewbox(marker, v, w, h, &m);
++		/* its reference point goes where the vertex is */
++		to = m.ctm;
++		m.ctm.e += was.e - (to.a * rx + to.c * ry + to.e);
++		m.ctm.f += was.f - (to.b * rx + to.d * ry + to.f);
++		dom_string_unref(v);
++	} else {
++		svgtiny_matrix_multiply(&m.ctm, 1, 0, 0, 1, -rx, -ry);
++	}
++	return svgtiny_parse_children(marker, &m);
++}
+ 
+-		if (d == NULL && dn == 1) {
+-			free(p);
+-			return svgtiny_OUT_OF_MEMORY;
+-		}
+-		if (fill != svgtiny_TRANSPARENT) {
+-			state->stroke = svgtiny_TRANSPARENT;
+-			res = svgtiny_add_path_shape(p, n, state);
+-			state->stroke = stroke;
+-			p = NULL;
++/** Which way a line runs; false when it has no length. */
++static bool svgtiny_way(float dx, float dy, float *angle)
++{
++	if (dx == 0 && dy == 0)
++		return false;
++	*angle = atan2f(dy, dx);
++	return true;
++}
++
++/** Draw the markers of a path, in its element's coordinates (VitaSurf). */
++static svgtiny_code
++svgtiny_add_markers(const float *p, unsigned int n,
++		const struct svgtiny_parse_state *state)
++{
++	float cx = 0, cy = 0, sx = 0, sy = 0, in = 0;
++	bool have_in = false;
++	unsigned int i = 0;
++
++	/* the vertex at (cx, cy) is drawn once the way out of it is known */
++	while (i < n) {
++		unsigned int step = (int) p[i] == svgtiny_PATH_BEZIER ? 7 :
++				(int) p[i] == svgtiny_PATH_CLOSE ? 1 : 3;
++		unsigned int next = i + step;
++		float x, y, way_in = in, way_out = 0, angle;
++		bool has_in, has_out = false;
++		dom_element *marker;
++		svgtiny_code code;
++
++		if ((int) p[i] == svgtiny_PATH_CLOSE) {
++			x = sx;
++			y = sy;
++			has_in = svgtiny_way(x - cx, y - cy, &way_in);
+ 		} else {
+-			free(p);
++			x = p[next - 2];
++			y = p[next - 1];
++			if ((int) p[i] == svgtiny_PATH_MOVE) {
++				sx = x;
++				sy = y;
++				has_in = false;
++			} else if ((int) p[i] == svgtiny_PATH_BEZIER) {
++				has_in = svgtiny_way(x - p[i + 3], y - p[i + 4],
++						&way_in) ||
++					svgtiny_way(x - p[i + 1], y - p[i + 2],
++						&way_in) ||
++					svgtiny_way(x - cx, y - cy, &way_in);
++			} else {
++				has_in = svgtiny_way(x - cx, y - cy, &way_in);
++			}
+ 		}
+-		if (res != svgtiny_OK || d == NULL) {
+-			free(d);
+-			return res;
++		if (!has_in && have_in && (int) p[i] != svgtiny_PATH_MOVE) {
++			way_in = in;
++			has_in = true;
+ 		}
+-		state->fill = svgtiny_TRANSPARENT;
+-		res = svgtiny_add_path_shape(d, dn, state);
+-		state->fill = fill;
+-		return res;
++		if (next < n && (int) p[next] == svgtiny_PATH_CLOSE)
++			has_out = svgtiny_way(sx - x, sy - y, &way_out);
++		else if (next < n && (int) p[next] != svgtiny_PATH_MOVE) {
++			has_out = svgtiny_way(p[next + 1] - x, p[next + 2] - y,
++					&way_out);
++			if (!has_out && (int) p[next] == svgtiny_PATH_BEZIER)
++				has_out = svgtiny_way(p[next + 3] - x,
++						p[next + 4] - y, &way_out) ||
++					svgtiny_way(p[next + 5] - x,
++						p[next + 6] - y, &way_out);
++		}
++		if (has_in && has_out)
++			/* halfway between the two */
++			angle = atan2f(sinf(way_in) + sinf(way_out),
++					cosf(way_in) + cosf(way_out));
++		else
++			angle = has_in ? way_in : way_out;
++		marker = i == 0 ? state->marker_start : next >= n ?
++				state->marker_end : state->marker_mid;
++		if (marker != NULL) {
++			code = svgtiny_add_marker(marker, x, y, angle, i == 0,
++					state);
++			if (code != svgtiny_OK)
++				return code;
++		}
++		in = way_in;
++		have_in = has_in;
++		cx = x;
++		cy = y;
++		i = next;
+ 	}
+-
+-	return svgtiny_add_path_shape(p, n, state);
++	return svgtiny_OK;
+ }
+ 
+ /**
+- * Add a path to the svgtiny_diagram as it is.
++ * Add a path to the svgtiny_diagram as it is, taking it.
+  */
+ static svgtiny_code
+ svgtiny_add_path_shape(float *p, unsigned int n,
++		const struct svgtiny_gradient *fill,
++		const struct svgtiny_gradient *stroke,
+ 		struct svgtiny_parse_state *state)
+ {
+ 	struct svgtiny_shape *shape;
+-	svgtiny_code res = svgtiny_OK;
+-
+-	if (state->fill == svgtiny_LINEAR_GRADIENT) {
+-		/* adds a shape to fill the path with a linear gradient */
+-		res = svgtiny_gradient_add_fill_path(p, n, state);
+-	}
+-	if (res != svgtiny_OK) {
+-		free(p);
+-		return res;
+-	}
+-
+-	if (state->stroke == svgtiny_LINEAR_GRADIENT) {
+-		/* adds a shape to stroke the path with a linear gradient */
+-		res = svgtiny_gradient_add_stroke_path(p, n, state);
+-	}
+-	if (res != svgtiny_OK) {
+-		free(p);
+-		return res;
+-	}
+ 
+ 	/* if stroke and fill are transparent do not add a shape */
+ 	if ((state->fill == svgtiny_TRANSPARENT) &&
+ 	    (state->stroke == svgtiny_TRANSPARENT)) {
+ 		free(p);
+-		return res;
++		return svgtiny_OK;
+ 	}
+ 
+ 	svgtiny_transform_path(p, n, state);
+@@ -602,12 +687,398 @@ svgtiny_add_path_shape(float *p, unsigned int n,
+ 	}
+ 	shape->path = p;
+ 	shape->path_length = n;
++	shape->fill_gradient = fill;
++	shape->stroke_gradient = stroke;
+ 	state->diagram->shape_count++;
+ 
+-
+ 	return svgtiny_OK;
+ }
+ 
++/** Points of a stroke's outline being gathered. */
++struct svgtiny_outline {
++	float *p;
++	unsigned int n, cap;
++	bool failed;
++};
++
++/** Add a closed polygon to an outline, whichever way round it was given
++ * going the one way: they overlap, and are filled by the nonzero rule. */
++static void svgtiny_outline_add(struct svgtiny_outline *o, const float *xy,
++		unsigned int count)
++{
++	float area = 0;
++	unsigned int i;
++
++	if (o->failed || !svgtiny_dash_room(&o->p, &o->n, &o->cap,
++			count * 3 + 1)) {
++		o->failed = true;
++		return;
++	}
++	for (i = 0; i < count; i++) {
++		unsigned int j = (i + 1) % count;
++
++		area += xy[2 * i] * xy[2 * j + 1] - xy[2 * j] * xy[2 * i + 1];
++	}
++	for (i = 0; i < count; i++) {
++		unsigned int j = area < 0 ? count - 1 - i : i;
++
++		o->p[o->n++] = i == 0 ? svgtiny_PATH_MOVE : svgtiny_PATH_LINE;
++		o->p[o->n++] = xy[2 * j];
++		o->p[o->n++] = xy[2 * j + 1];
++	}
++	o->p[o->n++] = svgtiny_PATH_CLOSE;
++}
++
++static void svgtiny_outline_disc(struct svgtiny_outline *o, float x, float y,
++		float r)
++{
++	float xy[2 * 20];
++	int i;
++
++	for (i = 0; i < 20; i++) {
++		xy[2 * i] = x + r * cosf(i * 0.314159265f);
++		xy[2 * i + 1] = y + r * sinf(i * 0.314159265f);
++	}
++	svgtiny_outline_add(o, xy, 20);
++}
++
++/** The outline of the stroke of one subpath's points. */
++static void svgtiny_outline_subpath(struct svgtiny_outline *o, const float *xy,
++		unsigned int count, bool closed,
++		const struct svgtiny_parse_state *state)
++{
++	float hw = state->stroke_width / 2;
++	unsigned int i, segments = closed ? count : count - 1;
++
++	if (count == 1) {
++		if (state->stroke_cap == svgtiny_CAP_ROUND) {
++			svgtiny_outline_disc(o, xy[0], xy[1], hw);
++		} else if (state->stroke_cap == svgtiny_CAP_SQUARE) {
++			float q[8] = { xy[0] - hw, xy[1] - hw, xy[0] + hw,
++				xy[1] - hw, xy[0] + hw, xy[1] + hw,
++				xy[0] - hw, xy[1] + hw };
++
++			svgtiny_outline_add(o, q, 4);
++		}
++		return;
++	}
++	for (i = 0; i < segments; i++) {
++		const float *a = xy + 2 * i, *b = xy + 2 * ((i + 1) % count);
++		const float *c = xy + 2 * ((i + 2) % count);
++		float dx = b[0] - a[0], dy = b[1] - a[1];
++		float l = sqrtf(dx * dx + dy * dy), ex, ey, m;
++		float ax = a[0], ay = a[1], bx = b[0], by = b[1];
++		float q[8];
++
++		dx *= hw / l;
++		dy *= hw / l;
++		if (!closed && state->stroke_cap == svgtiny_CAP_SQUARE) {
++			if (i == 0) {
++				ax -= dx;
++				ay -= dy;
++			}
++			if (i + 1 == segments) {
++				bx += dx;
++				by += dy;
++			}
++		}
++		q[0] = ax + dy;
++		q[1] = ay - dx;
++		q[2] = bx + dy;
++		q[3] = by - dx;
++		q[4] = bx - dy;
++		q[5] = by + dx;
++		q[6] = ax - dy;
++		q[7] = ay + dx;
++		svgtiny_outline_add(o, q, 4);
++		if (!closed && state->stroke_cap == svgtiny_CAP_ROUND) {
++			if (i == 0)
++				svgtiny_outline_disc(o, a[0], a[1], hw);
++			if (i + 1 == segments)
++				svgtiny_outline_disc(o, b[0], b[1], hw);
++		}
++		if (!closed && i + 1 == segments)
++			break;
++		/* the join at b */
++		if (state->stroke_join == svgtiny_JOIN_ROUND) {
++			svgtiny_outline_disc(o, b[0], b[1], hw);
++			continue;
++		}
++		ex = c[0] - b[0];
++		ey = c[1] - b[1];
++		m = sqrtf(ex * ex + ey * ey);
++		if (!(m > 0))
++			continue;
++		ex *= hw / m;
++		ey *= hw / m;
++		{
++			float cross = dx * ey - dy * ex;
++			float dot = (dx * ex + dy * ey) / (hw * hw);
++			float side = cross > 0 ? 1 : -1;
++			float j[8];
++			unsigned int n = 0;
++
++			j[n++] = b[0];
++			j[n++] = b[1];
++			j[n++] = b[0] + side * dy;
++			j[n++] = b[1] - side * dx;
++			if (state->stroke_join == svgtiny_JOIN_MITER &&
++					dot > -0.9999f && 2 / (1 + dot) <=
++					state->miter_limit *
++					state->miter_limit) {
++				j[n++] = b[0] + side * (dy + ey) / (1 + dot);
++				j[n++] = b[1] - side * (dx + ex) / (1 + dot);
++			}
++			j[n++] = b[0] + side * ey;
++			j[n++] = b[1] - side * ex;
++			svgtiny_outline_add(o, j, n / 2);
++		}
++	}
++}
++
++/**
++ * The outline of a path's stroke, for one whose coordinates are scaled
++ * more one way than the other, so its stroke is not as wide all along it
++ * (VitaSurf). NULL when there is none, *len 1 when memory ran out.
++ */
++static float *svgtiny_stroke_outline(const float *p, unsigned int n,
++		const struct svgtiny_parse_state *state, unsigned int *len)
++{
++	struct svgtiny_outline o = { NULL, 0, 0, false };
++	float scale = fabsf(state->ctm.a) + fabsf(state->ctm.b) +
++			fabsf(state->ctm.c) + fabsf(state->ctm.d);
++	float *xy = NULL, cx = 0, cy = 0;
++	unsigned int cap = 0, count = 0, i = 0;
++
++	while (i <= n) {
++		int cmd = i < n ? (int) p[i] : svgtiny_PATH_MOVE;
++		int j, steps = 1;
++
++		if (cmd == svgtiny_PATH_MOVE || cmd == svgtiny_PATH_CLOSE) {
++			bool closed = cmd == svgtiny_PATH_CLOSE;
++
++			if (closed && count > 2 && xy[0] == cx && xy[1] == cy)
++				count -= 2;
++			if (count > 0)
++				svgtiny_outline_subpath(&o, xy, count / 2,
++						closed && count > 4, state);
++			count = 0;
++			if (i >= n)
++				break;
++			if (closed) {
++				i++;
++				continue;
++			}
++		}
++		if (cmd == svgtiny_PATH_BEZIER) {
++			float l = (fabsf(p[i + 5] - cx) + fabsf(p[i + 6] - cy) +
++				fabsf(p[i + 1] - cx) + fabsf(p[i + 2] - cy) +
++				fabsf(p[i + 3] - cx) + fabsf(p[i + 4] - cy)) *
++				scale;
++
++			steps = l > 120 ? 32 : 4 + (int) (l / 5);
++		}
++		if (!svgtiny_dash_room(&xy, &count, &cap, 2 * steps)) {
++			o.failed = true;
++			break;
++		}
++		for (j = 1; j <= steps; j++) {
++			float x, y;
++
++			if (cmd == svgtiny_PATH_BEZIER) {
++				float t = (float) j / steps, u = 1 - t;
++				float b0 = u * u * u, b1 = 3 * u * u * t;
++				float b2 = 3 * u * t * t, b3 = t * t * t;
++
++				x = b0 * cx + b1 * p[i + 1] + b2 * p[i + 3] +
++						b3 * p[i + 5];
++				y = b0 * cy + b1 * p[i + 2] + b2 * p[i + 4] +
++						b3 * p[i + 6];
++			} else {
++				x = p[i + 1];
++				y = p[i + 2];
++			}
++			/* one on top of the last says nothing */
++			if (count >= 2 && xy[count - 2] == x &&
++					xy[count - 1] == y)
++				continue;
++			xy[count++] = x;
++			xy[count++] = y;
++		}
++		i += cmd == svgtiny_PATH_BEZIER ? 7 : 3;
++		cx = p[i - 2];
++		cy = p[i - 1];
++	}
++	free(xy);
++	*len = o.n;
++	if (o.failed) {
++		free(o.p);
++		*len = 1;
++		return NULL;
++	}
++	return o.p;
++}
++
++/** Whether the state's matrix scales the same every way. */
++static bool svgtiny_scales_evenly(const struct svgtiny_parse_state *state)
++{
++	const struct svgtiny_transformation_matrix *m = &state->ctm;
++	float u = m->a * m->a + m->b * m->b, v = m->c * m->c + m->d * m->d;
++	float w = m->a * m->c + m->b * m->d;
++
++	return fabsf(u - v) <= 0.02f * (u + v) && fabsf(w) <= 0.01f * (u + v);
++}
++
++/**
++ * Whether a stroke is drawn as the shape of its outline: one wider some
++ * ways than others, and a wide one that is not round, whose ends and
++ * corners a caller drawing it a segment at a time gets only nearly right.
++ */
++static bool svgtiny_wants_outline(const struct svgtiny_parse_state *state)
++{
++	float det = state->ctm.a * state->ctm.d - state->ctm.b * state->ctm.c;
++
++	if (state->fixed_stroke || !(state->stroke_width > 0))
++		return false;
++	if (!svgtiny_scales_evenly(state))
++		return true;
++	return (state->stroke_cap != svgtiny_CAP_ROUND ||
++			state->stroke_join != svgtiny_JOIN_ROUND) &&
++			state->stroke_width * sqrtf(fabsf(det)) > 3.01f;
++}
++
++/**
++ * Add a path's stroke and nothing else, taking the path.
++ */
++static svgtiny_code
++svgtiny_add_stroke(float *p, unsigned int n,
++		const struct svgtiny_gradient *gradient,
++		struct svgtiny_parse_state *state)
++{
++	struct svgtiny_parse_state filled;
++	unsigned int len = 0;
++	float *o;
++
++	state->fill = svgtiny_TRANSPARENT;
++	if (!svgtiny_wants_outline(state))
++		return svgtiny_add_path_shape(p, n, NULL, gradient, state);
++	o = svgtiny_stroke_outline(p, n, state, &len);
++	free(p);
++	if (o == NULL)
++		return len == 1 ? svgtiny_OUT_OF_MEMORY : svgtiny_OK;
++	filled = *state;
++	filled.fill = state->stroke;
++	filled.fill_opacity = state->stroke_opacity;
++	filled.fill_paint_alpha = state->stroke_paint_alpha;
++	filled.even_odd = false;
++	filled.stroke = svgtiny_TRANSPARENT;
++	return svgtiny_add_path_shape(o, len, gradient, NULL, &filled);
++}
++
++/** Add a path that paints something, its clip applied, taking it. */
++static svgtiny_code
++svgtiny_paint_path(float *p, unsigned int n, struct svgtiny_parse_state state)
++{
++	const struct svgtiny_gradient *fill = NULL, *stroke = NULL;
++	svgtiny_code res = svgtiny_OK;
++
++	if (state.fill == svgtiny_PAINT_SERVER)
++		res = svgtiny_resolve_paint(state.fill_server, p, n, false,
++				&state, &fill, &state.fill,
++				&state.fill_opacity);
++	if (res == svgtiny_OK && state.stroke == svgtiny_PAINT_SERVER)
++		res = svgtiny_resolve_paint(state.stroke_server, p, n, true,
++				&state, &stroke, &state.stroke,
++				&state.stroke_opacity);
++	if (res != svgtiny_OK) {
++		free(p);
++		return res;
++	}
++
++	/* a dashed stroke (VitaSurf): the fill is the whole path, and the
++	 * stroke is drawn along its dashes; and some are drawn by their
++	 * outline */
++	if (state.stroke != svgtiny_TRANSPARENT && (state.dash_n > 0 ||
++			svgtiny_wants_outline(&state))) {
++		svgtiny_colour colour = state.stroke;
++		unsigned int dn = n;
++		float *d;
++
++		if (state.dash_n > 0) {
++			dn = 0;
++			d = svgtiny_dash_path(p, n, &state, &dn);
++		} else {
++			d = malloc(n * sizeof(*d));
++			if (d != NULL)
++				memcpy(d, p, n * sizeof(*d));
++			else
++				dn = 1;
++		}
++		if (d == NULL && dn == 1) {
++			free(p);
++			return svgtiny_OUT_OF_MEMORY;
++		}
++		state.stroke = svgtiny_TRANSPARENT;
++		res = svgtiny_add_path_shape(p, n, fill, NULL, &state);
++		if (res != svgtiny_OK || d == NULL) {
++			free(d);
++			return res;
++		}
++		state.stroke = colour;
++		return svgtiny_add_stroke(d, dn, stroke, &state);
++	}
++
++	return svgtiny_add_path_shape(p, n, fill, stroke, &state);
++}
++
++/**
++ * Add a path to the svgtiny_diagram, taking it.
++ */
++static svgtiny_code
++svgtiny_add_path(float *p, unsigned int n, struct svgtiny_parse_state *from)
++{
++	struct svgtiny_parse_state state = *from;
++	float *vertices = NULL;
++	svgtiny_code res = svgtiny_OK;
++
++	svgtiny_resolve_current(&state);
++
++	if (n == 0 || state.undisplayed || state.hidden ||
++			state.opacity <= 0.002f) {
++		free(p);
++		return svgtiny_OK;
++	}
++	if (state.geometry) {
++		/* a clipping path takes the shape whatever its paint */
++		state.fill = 0;
++		state.fill_opacity = state.fill_paint_alpha = 1;
++		state.opacity = 1;
++		state.stroke = svgtiny_TRANSPARENT;
++		state.even_odd = state.clip_even_odd;
++		return svgtiny_add_path_shape(p, n, NULL, NULL, &state);
++	}
++	if (state.clip_ref != NULL || state.mask_ref != NULL)
++		res = svgtiny_apply_clip(&state, p, n);
++	if (res == svgtiny_OK && (state.marker_start != NULL ||
++			state.marker_mid != NULL || state.marker_end != NULL)) {
++		vertices = malloc(n * sizeof(*vertices));
++		if (vertices == NULL)
++			res = svgtiny_OUT_OF_MEMORY;
++		else
++			memcpy(vertices, p, n * sizeof(*vertices));
++	}
++	if (res != svgtiny_OK) {
++		free(p);
++		return res;
++	}
++	res = svgtiny_paint_path(p, n, state);
++	/* its markers go over it */
++	if (res == svgtiny_OK && vertices != NULL)
++		res = svgtiny_add_markers(vertices, n, &state);
++	free(vertices);
++	return res;
++}
++
+ 
+ /**
+  * return svgtiny_OK if source is an ancestor of target else svgtiny_LIBDOM_ERROR
+@@ -650,7 +1121,6 @@ svgtiny_parse_path(dom_element *path, struct svgtiny_parse_state state)
+ 	float *p; /* path elemets */
+ 	unsigned int i;
+ 
+-	svgtiny_setup_state_local(&state);
+ 
+ 	svgtiny_parse_paint_attributes(path, &state);
+ 	svgtiny_parse_transform_attributes(path, &state);
+@@ -660,23 +1130,20 @@ svgtiny_parse_path(dom_element *path, struct svgtiny_parse_state state)
+ 	if (exc != DOM_NO_ERR) {
+ 		state.diagram->error_line = -1; /* path->line; */
+ 		state.diagram->error_message = "path: error retrieving d attribute";
+-		svgtiny_cleanup_state_local(&state);
+ 		return svgtiny_SVG_ERROR;
+ 	}
+ 
+ 	if (path_d_str == NULL) {
+-		state.diagram->error_line = -1; /* path->line; */
+-		state.diagram->error_message = "path: missing d attribute";
+-		svgtiny_cleanup_state_local(&state);
+-		return svgtiny_SVG_ERROR;
++		/* a path of nothing (VitaSurf) */
++		return svgtiny_OK;
+ 	}
+ 
+ 	res = svgtiny_parse_path_data(dom_string_data(path_d_str),
+ 				      dom_string_byte_length(path_d_str),
+ 				      &p,
+ 		                      &i);
++	dom_string_unref(path_d_str);
+ 	if (res != svgtiny_OK) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return res;
+ 	}
+ 
+@@ -690,7 +1157,6 @@ svgtiny_parse_path(dom_element *path, struct svgtiny_parse_state state)
+ 		res = svgtiny_add_path(p, i, &state);
+ 	}
+ 
+-	svgtiny_cleanup_state_local(&state);
+ 
+ 	return res;
+ }
+@@ -704,42 +1170,95 @@ svgtiny_parse_path(dom_element *path, struct svgtiny_parse_state state)
+ static svgtiny_code
+ svgtiny_parse_rect(dom_element *rect, struct svgtiny_parse_state state)
+ {
+-	svgtiny_code err;
+-	float x, y, width, height;
++	float x, y, width, height, rx = -1, ry = -1;
++	struct svgtiny_parse_internal_operation ops[] = {
++		{ state.interned_width, SVGTIOP_LENGTH, &state.viewport_width,
++			&width },
++		{ state.interned_height, SVGTIOP_LENGTH,
++			&state.viewport_height, &height },
++		{ state.interned_x, SVGTIOP_LENGTH, &state.viewport_width,
++			&x },
++		{ state.interned_y, SVGTIOP_LENGTH, &state.viewport_height,
++			&y },
++		{ state.interned_rx, SVGTIOP_LENGTH, &state.viewport_width,
++			&rx },
++		{ state.interned_ry, SVGTIOP_LENGTH, &state.viewport_height,
++			&ry },
++		{ NULL, SVGTIOP_NONE, NULL, NULL },
++	};
+ 	float *p;
++	unsigned int n = 0;
+ 
+-	svgtiny_setup_state_local(&state);
+-
+-	svgtiny_parse_position_attributes(rect, state,
+-					  &x, &y, &width, &height);
++	/* with no width or height it is nothing, not the whole viewport */
++	x = y = width = height = 0;
++	svgtiny_parse_attributes(rect, &state, ops);
+ 	svgtiny_parse_paint_attributes(rect, &state);
+ 	svgtiny_parse_transform_attributes(rect, &state);
++	if (!(width > 0) || !(height > 0))
++		return svgtiny_OK;
+ 
+-	p = malloc(13 * sizeof p[0]);
+-	if (!p) {
+-		svgtiny_cleanup_state_local(&state);
++	p = malloc(48 * sizeof p[0]);
++	if (!p)
+ 		return svgtiny_OUT_OF_MEMORY;
+-	}
+-
+-	p[0] = svgtiny_PATH_MOVE;
+-	p[1] = x;
+-	p[2] = y;
+-	p[3] = svgtiny_PATH_LINE;
+-	p[4] = x + width;
+-	p[5] = y;
+-	p[6] = svgtiny_PATH_LINE;
+-	p[7] = x + width;
+-	p[8] = y + height;
+-	p[9] = svgtiny_PATH_LINE;
+-	p[10] = x;
+-	p[11] = y + height;
+-	p[12] = svgtiny_PATH_CLOSE;
+-
+-	err = svgtiny_add_path(p, 13, &state);
+-
+-	svgtiny_cleanup_state_local(&state);
+ 
+-	return err;
++#define PUT(v) p[n++] = (v)
++#define AT(px, py) do { PUT(px); PUT(py); } while (0)
++	/* rounded corners, which every one had been drawn without
++	 * (VitaSurf): one radius stands for the other where it is not
++	 * given, and neither is over half the side */
++	if (rx < 0)
++		rx = ry;
++	if (ry < 0)
++		ry = rx;
++	if (rx > width / 2)
++		rx = width / 2;
++	if (ry > height / 2)
++		ry = height / 2;
++	if (!(rx > 0) || !(ry > 0)) {
++		PUT(svgtiny_PATH_MOVE);
++		AT(x, y);
++		PUT(svgtiny_PATH_LINE);
++		AT(x + width, y);
++		PUT(svgtiny_PATH_LINE);
++		AT(x + width, y + height);
++		PUT(svgtiny_PATH_LINE);
++		AT(x, y + height);
++	} else {
++		float kx = rx * (1 - KAPPA), ky = ry * (1 - KAPPA);
++		float r = x + width, b = y + height;
++
++		PUT(svgtiny_PATH_MOVE);
++		AT(x + rx, y);
++		PUT(svgtiny_PATH_LINE);
++		AT(r - rx, y);
++		PUT(svgtiny_PATH_BEZIER);
++		AT(r - kx, y);
++		AT(r, y + ky);
++		AT(r, y + ry);
++		PUT(svgtiny_PATH_LINE);
++		AT(r, b - ry);
++		PUT(svgtiny_PATH_BEZIER);
++		AT(r, b - ky);
++		AT(r - kx, b);
++		AT(r - rx, b);
++		PUT(svgtiny_PATH_LINE);
++		AT(x + rx, b);
++		PUT(svgtiny_PATH_BEZIER);
++		AT(x + kx, b);
++		AT(x, b - ky);
++		AT(x, b - ry);
++		PUT(svgtiny_PATH_LINE);
++		AT(x, y + ry);
++		PUT(svgtiny_PATH_BEZIER);
++		AT(x, y + ky);
++		AT(x + kx, y);
++		AT(x + rx, y);
++	}
++	PUT(svgtiny_PATH_CLOSE);
++#undef AT
++#undef PUT
++
++	return svgtiny_add_path(p, n, &state);
+ }
+ 
+ 
+@@ -773,31 +1292,21 @@ svgtiny_parse_circle(dom_element *circle, struct svgtiny_parse_state state)
+ 		},
+ 	};
+ 
+-	svgtiny_setup_state_local(&state);
+ 
+ 	err = svgtiny_parse_attributes(circle, &state, ops);
+ 	if (err != svgtiny_OK) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return err;
+ 	}
+ 
+ 	svgtiny_parse_paint_attributes(circle, &state);
+ 	svgtiny_parse_transform_attributes(circle, &state);
+ 
+-	if (r < 0) {
+-		state.diagram->error_line = -1; /* circle->line; */
+-		state.diagram->error_message = "circle: r missing or negative";
+-		svgtiny_cleanup_state_local(&state);
+-		return svgtiny_SVG_ERROR;
+-	}
+-	if (r == 0) {
+-		svgtiny_cleanup_state_local(&state);
++	if (!(r > 0)) {
+ 		return svgtiny_OK;
+ 	}
+ 
+ 	p = malloc(32 * sizeof p[0]);
+ 	if (!p) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	}
+ 
+@@ -836,7 +1345,6 @@ svgtiny_parse_circle(dom_element *circle, struct svgtiny_parse_state state)
+ 
+ 	err = svgtiny_add_path(p, 32, &state);
+ 
+-	svgtiny_cleanup_state_local(&state);
+ 
+ 	return err;
+ }
+@@ -877,32 +1385,26 @@ svgtiny_parse_ellipse(dom_element *ellipse, struct svgtiny_parse_state state)
+ 		},
+ 	};
+ 
+-	svgtiny_setup_state_local(&state);
+ 
+ 	err = svgtiny_parse_attributes(ellipse, &state, ops);
+ 	if (err != svgtiny_OK) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return err;
+ 	}
+ 
+ 	svgtiny_parse_paint_attributes(ellipse, &state);
+ 	svgtiny_parse_transform_attributes(ellipse, &state);
+ 
+-	if (rx < 0 || ry < 0) {
+-		state.diagram->error_line = -1; /* ellipse->line; */
+-		state.diagram->error_message = "ellipse: rx or ry missing "
+-			"or negative";
+-		svgtiny_cleanup_state_local(&state);
+-		return svgtiny_SVG_ERROR;
+-	}
+-	if (rx == 0 || ry == 0) {
+-		svgtiny_cleanup_state_local(&state);
++	/* one stands for the other where it is not given */
++	if (rx < 0)
++		rx = ry;
++	if (ry < 0)
++		ry = rx;
++	if (!(rx > 0) || !(ry > 0)) {
+ 		return svgtiny_OK;
+ 	}
+ 
+ 	p = malloc(32 * sizeof p[0]);
+ 	if (!p) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	}
+ 
+@@ -941,7 +1443,6 @@ svgtiny_parse_ellipse(dom_element *ellipse, struct svgtiny_parse_state state)
+ 
+ 	err = svgtiny_add_path(p, 32, &state);
+ 
+-	svgtiny_cleanup_state_local(&state);
+ 
+ 	return err;
+ }
+@@ -982,11 +1483,9 @@ svgtiny_parse_line(dom_element *line, struct svgtiny_parse_state state)
+ 		},
+ 	};
+ 
+-	svgtiny_setup_state_local(&state);
+ 
+ 	err = svgtiny_parse_attributes(line, &state, ops);
+ 	if (err != svgtiny_OK) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return err;
+ 	}
+ 
+@@ -995,7 +1494,6 @@ svgtiny_parse_line(dom_element *line, struct svgtiny_parse_state state)
+ 
+ 	p = malloc(7 * sizeof p[0]);
+ 	if (!p) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	}
+ 
+@@ -1005,11 +1503,9 @@ svgtiny_parse_line(dom_element *line, struct svgtiny_parse_state state)
+ 	p[3] = svgtiny_PATH_LINE;
+ 	p[4] = x2;
+ 	p[5] = y2;
+-	p[6] = svgtiny_PATH_CLOSE;
+ 
+-	err = svgtiny_add_path(p, 7, &state);
++	err = svgtiny_add_path(p, 6, &state);
+ 
+-	svgtiny_cleanup_state_local(&state);
+ 
+ 	return err;
+ }
+@@ -1032,7 +1528,6 @@ svgtiny_parse_poly(dom_element *poly,
+ 	float *pointv;
+ 	unsigned int pointc;
+ 
+-	svgtiny_setup_state_local(&state);
+ 
+ 	svgtiny_parse_paint_attributes(poly, &state);
+ 	svgtiny_parse_transform_attributes(poly, &state);
+@@ -1040,25 +1535,18 @@ svgtiny_parse_poly(dom_element *poly,
+ 	exc = dom_element_get_attribute(poly, state.interned_points,
+ 					&points_str);
+ 	if (exc != DOM_NO_ERR) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return svgtiny_LIBDOM_ERROR;
+ 	}
+ 
+-	if (points_str == NULL) {
+-		state.diagram->error_line = -1; /* poly->line; */
+-		state.diagram->error_message =
+-			"polyline/polygon: missing points attribute";
+-		svgtiny_cleanup_state_local(&state);
+-		return svgtiny_SVG_ERROR;
+-	}
++	if (points_str == NULL)
++		return svgtiny_OK;
+ 
+ 	/* allocate space for path: it will never have more elements than bytes
+ 	 * in the string.
+ 	 */
+-	pointc = dom_string_byte_length(points_str);
++	pointc = dom_string_byte_length(points_str) + 4;
+ 	pointv = malloc(sizeof pointv[0] * pointc);
+ 	if (pointv == NULL) {
+-		svgtiny_cleanup_state_local(&state);
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	}
+ 
+@@ -1076,13 +1564,12 @@ svgtiny_parse_poly(dom_element *poly,
+ 		if (pointc > 0) {
+ 			pointv[0] = svgtiny_PATH_MOVE;
+ 		}
+-		if (polygon) {
++		if (polygon && pointc > 0) {
+ 			pointv[pointc++] = svgtiny_PATH_CLOSE;
+ 		}
+ 
+ 		err = svgtiny_add_path(pointv, pointc, &state);
+ 	}
+-	svgtiny_cleanup_state_local(&state);
+ 
+ 	return err;
+ }
+@@ -1174,10 +1661,25 @@ svgtiny_add_text(struct svgtiny_parse_state *state,
+ 	shape->text_sin = along > 0 ? state->ctm.b / along : 0;
+ 	shape->text_weight = state->font_weight;
+ 	shape->text_italic = state->font_italic;
+-	/* a gradient fills text with its first colour */
+-	if (shape->fill == svgtiny_LINEAR_GRADIENT)
+-		shape->fill = state->fill_grad.linear_gradient_stop_count > 0 ?
+-			state->fill_grad.gradient_stop[0].color : 0;
++	/* a gradient paints text with its mean colour */
++	if (shape->fill == svgtiny_PAINT_SERVER ||
++			shape->stroke == svgtiny_PAINT_SERVER) {
++		static const float nominal[] = { svgtiny_PATH_MOVE, 0, 0,
++			svgtiny_PATH_LINE, 1, 1 };
++		const struct svgtiny_gradient *g;
++		bool fill = shape->fill == svgtiny_PAINT_SERVER;
++		svgtiny_colour c = 0;
++		float alpha = 1;
++
++		if (svgtiny_resolve_paint(fill ? state->fill_server :
++				state->stroke_server, nominal, 6, true, state,
++				&g, &c, &alpha) == svgtiny_OK) {
++			if (fill)
++				shape->fill = c;
++			else
++				shape->stroke = c;
++		}
++	}
+ 	pen->chunk = false;
+ 	state->diagram->shape_count++;
+ 	return svgtiny_OK;
+@@ -1198,6 +1700,7 @@ svgtiny_parse_text_content(dom_element *text,
+ 	float *list, *x, *y, *dx, *dy;
+ 	unsigned int nx, ny, ndx, ndy, n, at = 0;
+ 	dom_node *child = NULL;
++	struct svgtiny_parse_state inner;
+ 	svgtiny_code code = svgtiny_OK;
+ 
+ 	if (depth > 32)
+@@ -1210,11 +1713,13 @@ svgtiny_parse_text_content(dom_element *text,
+ 	dx = y + SVGTINY_TEXT_LIST;
+ 	dy = dx + SVGTINY_TEXT_LIST;
+ 
+-	svgtiny_setup_state_local(&state);
+ 	svgtiny_parse_paint_attributes(text, &state);
+ 	svgtiny_parse_font_attributes(text, &state);
++	inner = state;	/* what its children inherit */
++	svgtiny_resolve_current(&state);
+ 	if (depth == 0)
+ 		svgtiny_parse_transform_attributes(text, &state);
++	inner.ctm = state.ctm;
+ 
+ 	nx = svgtiny_text_lengths(text, state.interned_x,
+ 			state.viewport_width, state.font_size, x);
+@@ -1259,7 +1764,7 @@ svgtiny_parse_text_content(dom_element *text,
+ 			    dom_string_caseless_isequal(s,
+ 					state.interned_a))
+ 				code = svgtiny_parse_text_content(
+-						(dom_element *) child, state,
++						(dom_element *) child, inner,
+ 						pen, depth + 1);
+ 			dom_string_unref(s);
+ 		} else if ((nodetype == DOM_TEXT_NODE ||
+@@ -1321,7 +1826,6 @@ svgtiny_parse_text_content(dom_element *text,
+ 		dom_node_unref(child);
+ 
+ 	free(list);
+-	svgtiny_cleanup_state_local(&state);
+ 	return code;
+ }
+ 
+@@ -1350,49 +1854,6 @@ svgtiny_parse_text(dom_element *text, struct svgtiny_parse_state state)
+ }
+ 
+ 
+-/**
+- * Parse a <use> element node.
+- *
+- * https://www.w3.org/TR/SVG2/struct.html#UseElement
+- */
+-static svgtiny_code
+-svgtiny_parse_use(dom_element *use, struct svgtiny_parse_state state)
+-{
+-	svgtiny_code res;
+-	dom_element *ref; /* referenced element */
+-
+-	svgtiny_setup_state_local(&state);
+-
+-	res = svgtiny_parse_element_from_href(use, &state, &ref);
+-	if (res != svgtiny_OK) {
+-		svgtiny_cleanup_state_local(&state);
+-		return res;
+-	}
+-
+-	if (ref != NULL) {
+-		/* found the reference */
+-
+-		/**
+-		 * If the referenced element is a ancestor of the ‘use’ element,
+-		 * then this is an invalid circular reference and the ‘use’
+-		 * element is in error.
+-		 */
+-		res = is_ancestor_node((dom_node *)ref, (dom_node *)use);
+-		if (res != svgtiny_OK) {
+-			res = parse_element(ref, &state);
+-		}
+-		dom_node_unref(ref);
+-	}
+-
+-	svgtiny_cleanup_state_local(&state);
+-
+-	return svgtiny_OK;
+-}
+-
+-
+-/**
+- * Parse a <svg> or <g> element node.
+- */
+ /**
+  * Does this element keep its shape when scaled? (VitaSurf)
+  *
+@@ -1425,77 +1886,262 @@ static bool svgtiny_wants_aspect(dom_element *svg,
+ 	return preserve;
+ }
+ 
+-
++/** The first of an element's children there is to draw (VitaSurf). */
+ static svgtiny_code
+-svgtiny_parse_svg(dom_element *svg, struct svgtiny_parse_state state)
++svgtiny_parse_switch(dom_element *element, struct svgtiny_parse_state *state)
+ {
+-	float x, y, width, height;
+-	dom_string *view_box;
+ 	dom_element *child;
+-	dom_exception exc;
++	dom_node *next = NULL;
++	svgtiny_code code = svgtiny_OK;
+ 
+-	svgtiny_setup_state_local(&state);
++	svgtiny_parse_paint_attributes(element, state);
++	svgtiny_parse_font_attributes(element, state);
++	svgtiny_parse_transform_attributes(element, state);
++	dom_node_get_first_child(element, &next);
++	child = svgtiny_element_from(next);
++	while (child != NULL && code == svgtiny_OK) {
++		dom_string *name = NULL;
++		bool foreign = false;
++
++		/* what needs an extension this has none of */
++		if (dom_node_get_node_name(child, &name) == DOM_NO_ERR &&
++				name != NULL) {
++			foreign = dom_string_byte_length(name) == 13 &&
++				strncasecmp(dom_string_data(name),
++					"foreignObject", 13) == 0;
++			dom_string_unref(name);
++		}
++		if (!foreign) {
++			code = parse_element(child, state);
++			break;
++		}
++		next = NULL;
++		dom_node_get_next_sibling(child, &next);
++		dom_node_unref(child);
++		child = svgtiny_element_from(next);
++	}
++	if (child != NULL)
++		dom_node_unref(child);
++	return code;
++}
+ 
+-	svgtiny_parse_position_attributes(svg, state, &x, &y, &width, &height);
+-	svgtiny_parse_paint_attributes(svg, &state);
+-	svgtiny_parse_font_attributes(svg, &state);
++/* library internal interface */
++void svgtiny_apply_viewbox(dom_element *element, dom_string *view_box,
++		float width, float height, struct svgtiny_parse_state *state)
++{
++	/* the viewBox to a box of the given size at the origin */
++	dom_string *par = NULL;
++	float box[4], sx, sy, ax = 0.5f, ay = 0.5f;
++	bool none = false, slice = false;
+ 
+-	exc = dom_element_get_attribute(svg, state.interned_viewBox,
+-					&view_box);
+-	if (exc != DOM_NO_ERR) {
+-		svgtiny_cleanup_state_local(&state);
+-		return svgtiny_LIBDOM_ERROR;
++	if (svgtiny_parse_viewbox_params(dom_string_data(view_box),
++			dom_string_byte_length(view_box), box) != svgtiny_OK)
++		return;
++	if (dom_element_get_attribute(element,
++			state->interned_preserveAspectRatio, &par) ==
++			DOM_NO_ERR && par != NULL) {
++		const char *d = dom_string_data(par);
++		size_t len = dom_string_byte_length(par), i;
++
++		while (len > 0 && isspace((unsigned char) *d)) {
++			d++;
++			len--;
++		}
++		if (len >= 4 && strncmp(d, "none", 4) == 0) {
++			none = true;
++		} else if (len >= 8 && d[0] == 'x' && d[4] == 'Y') {
++			ax = strncmp(d + 1, "Min", 3) == 0 ? 0 :
++				strncmp(d + 1, "Max", 3) == 0 ? 1 : 0.5f;
++			ay = strncmp(d + 5, "Min", 3) == 0 ? 0 :
++				strncmp(d + 5, "Max", 3) == 0 ? 1 : 0.5f;
++		}
++		for (i = 0; i + 5 <= len; i++) {
++			if (strncmp(d + i, "slice", 5) == 0)
++				slice = true;
++		}
++		dom_string_unref(par);
+ 	}
++	sx = width / box[2];
++	sy = height / box[3];
++	if (!none)
++		sx = sy = (slice ? sx > sy : sx < sy) ? sx : sy;
++	svgtiny_matrix_multiply(&state->ctm, sx, 0, 0, sy,
++			none ? -box[0] * sx :
++				(width - box[2] * sx) * ax - box[0] * sx,
++			none ? -box[1] * sy :
++				(height - box[3] * sy) * ay - box[1] * sy);
++	state->viewport_width = box[2];
++	state->viewport_height = box[3];
++}
+ 
+-	if (view_box) {
+-		bool preserve = svgtiny_wants_aspect(svg, &state);
++/**
++ * Parse an element that has a viewport of its own: an <svg>, or a <symbol>
++ * a <use> gives a size (VitaSurf).
++ */
++static svgtiny_code
++svgtiny_parse_viewport(dom_element *svg, struct svgtiny_parse_state state,
++		const float *use_width, const float *use_height)
++{
++	float x = 0, y = 0, width, height;
++	bool root = state.depth == 0;
++	dom_string *view_box = NULL;
++	svgtiny_code code;
+ 
+-		svgtiny_parse_viewbox(dom_string_data(view_box),
+-				      dom_string_byte_length(view_box),
+-				      state.viewport_width,
+-				      state.viewport_height,
+-				      preserve,
+-				      &state.ctm);
++	if (root) {
++		width = state.viewport_width;
++		height = state.viewport_height;
++	} else {
++		svgtiny_parse_position_attributes(svg, state, &x, &y,
++				&width, &height);
++		if (use_width != NULL && *use_width >= 0)
++			width = *use_width;
++		if (use_height != NULL && *use_height >= 0)
++			height = *use_height;
++	}
++	svgtiny_parse_paint_attributes(svg, &state);
++	svgtiny_parse_font_attributes(svg, &state);
++	svgtiny_parse_transform_attributes(svg, &state);
++	if (!(width > 0) || !(height > 0) || state.undisplayed)
++		return svgtiny_OK;
++	code = svgtiny_apply_clip(&state, NULL, 0);
++	if (code != svgtiny_OK)
++		return code;
++	state.depth++;
++	svgtiny_matrix_multiply(&state.ctm, 1, 0, 0, 1, x, y);
++
++	if (dom_element_get_attribute(svg, state.interned_viewBox,
++			&view_box) != DOM_NO_ERR)
++		view_box = NULL;
++	if (!root && !state.overflow_visible) {
++		code = svgtiny_clip_rect(&state, 0, 0, width, height);
++		if (code != svgtiny_OK) {
++			if (view_box != NULL)
++				dom_string_unref(view_box);
++			return code;
++		}
++	}
++	state.viewport_width = width;
++	state.viewport_height = height;
++	if (view_box != NULL) {
++		svgtiny_apply_viewbox(svg, view_box, width, height, &state);
+ 		dom_string_unref(view_box);
+ 	}
+ 
+-	svgtiny_parse_transform_attributes(svg, &state);
++	return svgtiny_parse_children(svg, &state);
++}
+ 
+-	exc = dom_node_get_first_child(svg, (dom_node **) (void *) &child);
+-	if (exc != DOM_NO_ERR) {
+-		svgtiny_cleanup_state_local(&state);
+-		return svgtiny_LIBDOM_ERROR;
++/** Parse a <g> or an <a>. */
++static svgtiny_code
++svgtiny_parse_group(dom_element *group, struct svgtiny_parse_state state)
++{
++	svgtiny_code code;
++
++	svgtiny_parse_paint_attributes(group, &state);
++	svgtiny_parse_font_attributes(group, &state);
++	svgtiny_parse_transform_attributes(group, &state);
++	/* nothing in what is not displayed or cannot be seen is drawn */
++	if (state.undisplayed || state.opacity <= 0.002f)
++		return svgtiny_OK;
++	code = svgtiny_apply_clip(&state, NULL, 0);
++	if (code != svgtiny_OK)
++		return code;
++	return svgtiny_parse_children(group, &state);
++}
++
++/**
++ * Parse a <use> element node.
++ *
++ * https://www.w3.org/TR/SVG2/struct.html#UseElement
++ */
++static svgtiny_code
++svgtiny_parse_use(dom_element *use, struct svgtiny_parse_state state)
++{
++	svgtiny_code res;
++	dom_element *ref = NULL; /* referenced element */
++	dom_string *name = NULL;
++	float x = 0, y = 0, width = -1, height = -1;
++	struct svgtiny_parse_internal_operation ops[] = {
++		{ state.interned_x, SVGTIOP_LENGTH, &state.viewport_width,
++			&x },
++		{ state.interned_y, SVGTIOP_LENGTH, &state.viewport_height,
++			&y },
++		{ state.interned_width, SVGTIOP_LENGTH, &state.viewport_width,
++			&width },
++		{ state.interned_height, SVGTIOP_LENGTH,
++			&state.viewport_height, &height },
++		{ NULL, SVGTIOP_NONE, NULL, NULL },
++	};
++
++	res = svgtiny_parse_element_from_href(use, &state, &ref);
++	if (res != svgtiny_OK || ref == NULL)
++		return res;
++
++	/* an element that holds this <use> is no reference to follow, nor
++	 * is one that leads back to it round a longer way */
++	if (state.depth >= SVGTINY_DEPTH_MAX ||
++			is_ancestor_node((dom_node *) ref, (dom_node *) use) ==
++			svgtiny_OK) {
++		dom_node_unref(ref);
++		return svgtiny_OK;
+ 	}
+-	while (child != NULL) {
+-		dom_element *next;
+-		dom_node_type nodetype;
+-		svgtiny_code code = svgtiny_OK;
++	state.depth++;
+ 
+-		exc = dom_node_get_node_type(child, &nodetype);
+-		if (exc != DOM_NO_ERR) {
+-			dom_node_unref(child);
+-			return svgtiny_LIBDOM_ERROR;
+-		}
+-		if (nodetype == DOM_ELEMENT_NODE) {
+-			code = parse_element(child, &state);
+-		}
+-		if (code != svgtiny_OK) {
+-			dom_node_unref(child);
+-			svgtiny_cleanup_state_local(&state);
+-			return code;
+-		}
+-		exc = dom_node_get_next_sibling(child,
+-						(dom_node **) (void *) &next);
++	/* its own place, paint and clip (VitaSurf), all of which had been
++	 * passed over */
++	svgtiny_parse_attributes(use, &state, ops);
++	svgtiny_parse_paint_attributes(use, &state);
++	svgtiny_parse_font_attributes(use, &state);
++	svgtiny_parse_transform_attributes(use, &state);
++	if (state.undisplayed || state.opacity <= 0.002f) {
++		dom_node_unref(ref);
++		return svgtiny_OK;
++	}
++	svgtiny_matrix_multiply(&state.ctm, 1, 0, 0, 1, x, y);
++	res = svgtiny_apply_clip(&state, NULL, 0);
++	if (res == svgtiny_OK && dom_node_get_node_name(ref, &name) ==
++			DOM_NO_ERR && name != NULL) {
++		if (dom_string_caseless_isequal(name, state.interned_symbol) ||
++				dom_string_caseless_isequal(name,
++					state.interned_svg))
++			res = svgtiny_parse_viewport(ref, state, &width,
++					&height);
++		else
++			res = parse_element(ref, &state);
++		dom_string_unref(name);
++	}
++	dom_node_unref(ref);
++
++	return res;
++}
++
++/* library internal interface */
++svgtiny_code
++svgtiny_parse_children(dom_element *element, struct svgtiny_parse_state *state)
++{
++	dom_node *child = NULL;
++	svgtiny_code code = svgtiny_OK;
++
++	if (dom_node_get_first_child(element, &child) != DOM_NO_ERR)
++		return svgtiny_LIBDOM_ERROR;
++	while (child != NULL && code == svgtiny_OK) {
++		dom_node *next = NULL;
++		dom_node_type nodetype = DOM_TEXT_NODE;
++
++		dom_node_get_node_type(child, &nodetype);
++		if (nodetype == DOM_ELEMENT_NODE)
++			code = parse_element((dom_element *) child, state);
++		/* an element in error is left out, not all that follows it
++		 * (VitaSurf) */
++		if (code != svgtiny_OUT_OF_MEMORY)
++			code = svgtiny_OK;
++		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
++			next = NULL;
+ 		dom_node_unref(child);
+-		if (exc != DOM_NO_ERR) {
+-			svgtiny_cleanup_state_local(&state);
+-			return svgtiny_LIBDOM_ERROR;
+-		}
+ 		child = next;
+ 	}
+-
+-	svgtiny_cleanup_state_local(&state);
+-	return svgtiny_OK;
++	if (child != NULL)
++		dom_node_unref(child);
++	return code;
+ }
+ 
+ 
+@@ -1506,17 +2152,27 @@ parse_element(dom_element *element, struct svgtiny_parse_state *state)
+ 	dom_string *nodename;
+ 	svgtiny_code code = svgtiny_OK;;
+ 
++	/* a few elements may refer to each other a great many times over */
++	if (state->owner->elements >= SVGTINY_ELEMENTS_MAX)
++		return svgtiny_OK;
++	state->owner->elements++;
++
+ 	exc = dom_node_get_node_name(element, &nodename);
+ 	if (exc != DOM_NO_ERR) {
+ 		return svgtiny_LIBDOM_ERROR;
+ 	}
+ 
+ 	if (dom_string_caseless_isequal(state->interned_svg, nodename)) {
+-		code = svgtiny_parse_svg(element, *state);
++		code = svgtiny_parse_viewport(element, *state, NULL, NULL);
+ 	} else if (dom_string_caseless_isequal(state->interned_g, nodename)) {
+-		code = svgtiny_parse_svg(element, *state);
++		code = svgtiny_parse_group(element, *state);
+ 	} else if (dom_string_caseless_isequal(state->interned_a, nodename)) {
+-		code = svgtiny_parse_svg(element, *state);
++		code = svgtiny_parse_group(element, *state);
++	} else if (dom_string_caseless_isequal(state->interned_switch_element,
++			nodename)) {
++		struct svgtiny_parse_state inner = *state;
++
++		code = svgtiny_parse_switch(element, &inner);
+ 	} else if (dom_string_caseless_isequal(state->interned_path, nodename)) {
+ 		code = svgtiny_parse_path(element, *state);
+ 	} else if (dom_string_caseless_isequal(state->interned_rect, nodename)) {
+@@ -1604,6 +2260,94 @@ static bool has_absolute_length(dom_element *svg, dom_string *name)
+ }
+ 
+ 
++/* library internal interface */
++void svgtiny_context_style(struct svgtiny_parse_state *state,
++		dom_element *element)
++{
++	dom_node *up[SVGTINY_DEPTH_MAX];
++	dom_node *at = NULL, *next;
++	int n = 0;
++
++	svgtiny_initial_style(state);
++	if (dom_node_get_parent_node(element, &at) != DOM_NO_ERR)
++		at = NULL;
++	while (at != NULL && n < SVGTINY_DEPTH_MAX) {
++		dom_node_type type = DOM_DOCUMENT_NODE;
++
++		dom_node_get_node_type(at, &type);
++		if (type != DOM_ELEMENT_NODE)
++			break;
++		up[n++] = at;
++		next = NULL;
++		if (dom_node_get_parent_node(at, &next) != DOM_NO_ERR)
++			next = NULL;
++		at = next;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	while (n-- > 0) {
++		svgtiny_parse_paint_attributes((dom_element *) up[n], state);
++		svgtiny_parse_font_attributes((dom_element *) up[n], state);
++		dom_node_unref(up[n]);
++	}
++	/* what does not inherit */
++	state->opacity = 1;
++	state->undisplayed = false;
++	state->clip_ref = state->mask_ref = NULL;
++	state->marker_start = state->marker_mid = state->marker_end = NULL;
++}
++
++/* library internal interface */
++void svgtiny_resolve_current(struct svgtiny_parse_state *state)
++{
++	if (state->fill == svgtiny_CURRENT_COLOR) {
++		state->fill = state->color;
++		state->fill_paint_alpha = state->color_alpha;
++	}
++	if (state->stroke == svgtiny_CURRENT_COLOR) {
++		state->stroke = state->color;
++		state->stroke_paint_alpha = state->color_alpha;
++	}
++}
++
++/* library internal interface */
++void svgtiny_initial_style(struct svgtiny_parse_state *state)
++{
++	state->fill = 0x000000;
++	state->color = 0;
++	state->color_alpha = 1;
++	state->stroke = svgtiny_TRANSPARENT;
++	state->stroke_width = 1;
++	state->dash_n = 0;
++	state->dash_offset = 0;
++	state->fill_opacity = 1;
++	state->stroke_opacity = 1;
++	state->fill_paint_alpha = 1;
++	state->stroke_paint_alpha = 1;
++	state->opacity = 1;
++	state->opacity_here = 1;
++	state->font_size = 16;
++	state->font_size_parent = 16;
++	state->font_weight = 400;
++	state->font_italic = false;
++	state->font_family = svgtiny_FAMILY_SANS;
++	state->text_anchor = svgtiny_ANCHOR_START;
++	state->text_baseline = svgtiny_BASELINE_ALPHABETIC;
++	state->hidden = false;
++	state->even_odd = false;
++	state->undisplayed = false;
++	state->fill_server = state->stroke_server = NULL;
++	state->clip_ref = state->mask_ref = NULL;
++	state->mask_alpha = false;
++	state->clip_even_odd = false;
++	state->stroke_cap = svgtiny_CAP_BUTT;
++	state->stroke_join = svgtiny_JOIN_MITER;
++	state->miter_limit = 4;
++	state->fixed_stroke = false;
++	state->overflow_visible = false;
++	state->marker_start = state->marker_mid = state->marker_end = NULL;
++}
++
+ /**
+  * Size a root element that has a viewBox but no width or height
+  * (VitaSurf).
+@@ -1679,12 +2423,18 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	state->diagram = diagram;
+ 	state->document = document;
+ 
++	/* interned once and kept: a page of icons parses hundreds of
++	 * graphics, and there are over a hundred of them (VitaSurf) */
+ #define SVGTINY_STRING_ACTION2(s,n)					\
+-	if (dom_string_create_interned((const uint8_t *) #n,		\
+-				       strlen(#n),			\
+-				       &state->interned_##s)		\
+-	    != DOM_NO_ERR) {						\
+-		return svgtiny_LIBDOM_ERROR;				\
++	{								\
++		static dom_string *kept;				\
++		if (kept == NULL && dom_string_create_interned(		\
++				(const uint8_t *) #n, strlen(#n),	\
++				&kept) != DOM_NO_ERR) {			\
++			kept = NULL;					\
++			return svgtiny_LIBDOM_ERROR;			\
++		}							\
++		state->interned_##s = kept;				\
+ 	}
+ #include "svgtiny_strings.h"
+ #undef SVGTINY_STRING_ACTION2
+@@ -1702,6 +2452,11 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	svgtiny_parse_position_attributes(svg, *state, &x, &y, &width, &height);
+ 	size_from_viewbox(svg, state, viewport_width, viewport_height,
+ 			  &width, &height);
++	/* no size, or one past any drawing's, is none */
++	if (!(width > 0 && width < 1e6f))
++		width = 0;
++	if (!(height > 0 && height < 1e6f))
++		height = 0;
+ 	diagram->width = width;
+ 	diagram->height = height;
+ 	diagram->preserve_aspect = svgtiny_wants_aspect(svg, state);
+@@ -1717,43 +2472,21 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	state->ctm.f = 0; /*y;*/
+ 	/*state->style = css_base_style;
+ 	  state->style.font_size.value.length.value = option_font_size * 0.1;*/
+-	state->fill = 0x000000;
+-	state->stroke = svgtiny_TRANSPARENT;
+-	state->stroke_width = 1;
+-	state->dash_n = 0;
+-	state->dash_offset = 0;
+-	state->fill_opacity = 1;
+-	state->stroke_opacity = 1;
+-	state->fill_paint_alpha = 1;
+-	state->stroke_paint_alpha = 1;
+-	state->opacity = 1;
+-	state->opacity_here = 1;
+-	state->font_size = 16;
+-	state->font_size_parent = 16;
+-	state->font_weight = 400;
+-	state->font_italic = false;
+-	state->font_family = svgtiny_FAMILY_SANS;
+-	state->text_anchor = svgtiny_ANCHOR_START;
+-	state->text_baseline = svgtiny_BASELINE_ALPHABETIC;
+-	state->hidden = false;
+-	state->even_odd = false;
+-	state->undisplayed = false;
++	svgtiny_initial_style(state);
++	state->clip = NULL;
++	state->geometry = false;
++	state->owner = diagram;
++	state->depth = 0;
+ 	return svgtiny_OK;
+ }
+ 
+ 
+ static svgtiny_code finalise_parse_state(struct svgtiny_parse_state *state)
+ {
+-	svgtiny_cleanup_state_local(state);
+ 
+ 	svgtiny_stylesheet_free(state->sheet);
+ 	state->sheet = NULL;
+ 
+-#define SVGTINY_STRING_ACTION2(s,n)				\
+-	if (state->interned_##s != NULL)			\
+-		dom_string_unref(state->interned_##s);
+-#include "svgtiny_strings.h"
+-#undef SVGTINY_STRING_ACTION2
+ 	return svgtiny_OK;
+ }
+ 
+@@ -1872,6 +2605,14 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
+ 		shape->stroke_width_px = state->stroke_width *
+ 				sqrtf(fabsf(state->ctm.a * state->ctm.d -
+ 					state->ctm.b * state->ctm.c));
++		if (state->fixed_stroke)
++			shape->stroke_width_px = state->stroke_width;
++		if (!(shape->stroke_width_px < 1e5f))
++			shape->stroke_width_px = 1e5f;
++		shape->stroke_cap = state->stroke_cap;
++		shape->stroke_join = state->stroke_join;
++		shape->stroke_miter_limit = state->miter_limit;
++		shape->clip = state->clip;
+ 		shape->stroke_width = lroundf(shape->stroke_width_px);
+ 		if (0 < state->stroke_width && shape->stroke_width == 0)
+ 			shape->stroke_width = 1;
+@@ -1966,7 +2707,8 @@ svgtiny_code svgtiny_parse(struct svgtiny_diagram *diagram,
+ 						      viewport_width,
+ 						      viewport_height);
+ 			if (code == svgtiny_OK) {
+-				code = svgtiny_parse_svg(svg, state);
++				code = svgtiny_parse_viewport(svg, state,
++						NULL, NULL);
+ 			}
+ 
+ 			finalise_parse_state(&state);
+@@ -1994,6 +2736,20 @@ void svgtiny_free(struct svgtiny_diagram *svg)
+ 	}
+ 
+ 	free(svg->shape);
++	while (svg->gradients != NULL) {
++		struct svgtiny_gradient *next = svg->gradients->link;
++
++		free(svg->gradients);
++		svg->gradients = next;
++	}
++	while (svg->clips != NULL) {
++		struct svgtiny_clip *next = svg->clips->link;
++
++		for (i = 0; i < svg->clips->n; i++)
++			free(svg->clips->part[i].path);
++		free(svg->clips);
++		svg->clips = next;
++	}
+ 
+ 	free(svg);
+ }
+diff --git a/src/svgtiny_gradient.c b/src/svgtiny_gradient.c
+index ca961cc..0c43e90 100644
+--- a/src/svgtiny_gradient.c
++++ b/src/svgtiny_gradient.c
+@@ -3,1045 +3,775 @@
+  * Licensed under the MIT License,
+  *                http://opensource.org/licenses/mit-license.php
+  * Copyright 2008 James Bursa <james@semichrome.net>
++ *
++ * Paint servers, clipping paths and masks. Gradients had been drawn as
++ * hundreds of triangles over the path's points, linear ones alone; they,
++ * and clips, are now handed to the caller to paint with (VitaSurf).
+  */
+ 
+ #include <assert.h>
++#include <float.h>
+ #include <math.h>
+-#include <string.h>
+-#include <stdio.h>
++#include <stdbool.h>
+ #include <stdlib.h>
++#include <string.h>
++
++#include <dom/dom.h>
+ 
+ #include "svgtiny.h"
+ #include "svgtiny_internal.h"
+ 
+-#undef GRADIENT_DEBUG
+-/* set to add vector shape in output */
+-#undef GRADIENT_DEBUG_VECTOR
++#define GRADIENT_CHAIN_MAX 8
++#define GRADIENT_STOPS_MAX 64
+ 
+-
+-/**
+- * Get the bounding box of path.
+- */
+-static void
+-svgtiny_path_bbox(float *p,
+-		  unsigned int n,
+-		  float *x0, float *y0, float *x1, float *y1)
++/** The least and most of a cubic along an axis. */
++static void bezier_extent(float p0, float p1, float p2, float p3,
++		float *min, float *max)
+ {
+-	unsigned int j;
++	float a = p3 - 3 * p2 + 3 * p1 - p0;
++	float b = 2 * (p2 - 2 * p1 + p0);
++	float c = p1 - p0;
++	float t[2];
++	int n = 0, i;
++
++	if (p3 < *min) *min = p3;
++	if (p3 > *max) *max = p3;
++	/* the control points hold it: within the ends, no more to do */
++	if (p1 >= *min && p1 <= *max && p2 >= *min && p2 <= *max)
++		return;
++	if (fabsf(a) < 1e-6f * (fabsf(b) + fabsf(c))) {
++		if (b != 0)
++			t[n++] = -c / b;
++	} else {
++		float d = b * b - 4 * a * c;
+ 
+-	*x0 = *x1 = p[1];
+-	*y0 = *y1 = p[2];
++		if (d >= 0) {
++			d = sqrtf(d);
++			t[n++] = (-b + d) / (2 * a);
++			t[n++] = (-b - d) / (2 * a);
++		}
++	}
++	for (i = 0; i < n; i++) {
++		float u = t[i], v = 1 - u, x;
+ 
+-	for (j = 0; j != n; ) {
+-		unsigned int points = 0;
+-		unsigned int k;
+-		switch ((int) p[j]) {
++		if (!(u > 0 && u < 1))
++			continue;
++		x = v * v * v * p0 + 3 * v * v * u * p1 + 3 * v * u * u * p2 +
++				u * u * u * p3;
++		if (x < *min) *min = x;
++		if (x > *max) *max = x;
++	}
++}
++
++/* library internal interface */
++bool svgtiny_path_extent(const float *p, unsigned int n,
++		struct svgtiny_extent *e)
++{
++	unsigned int i = 0;
++	float cx = 0, cy = 0, sx = 0, sy = 0;
++
++	e->x0 = e->y0 = FLT_MAX;
++	e->x1 = e->y1 = -FLT_MAX;
++	while (i < n) {
++		switch ((int) p[i]) {
+ 		case svgtiny_PATH_MOVE:
+-		case svgtiny_PATH_LINE:
+-			points = 1;
++			sx = cx = p[i + 1];
++			sy = cy = p[i + 2];
+ 			break;
+-		case svgtiny_PATH_CLOSE:
+-			points = 0;
++		case svgtiny_PATH_LINE:
++			cx = p[i + 1];
++			cy = p[i + 2];
+ 			break;
+ 		case svgtiny_PATH_BEZIER:
+-			points = 3;
++			bezier_extent(cx, p[i + 1], p[i + 3], p[i + 5],
++					&e->x0, &e->x1);
++			bezier_extent(cy, p[i + 2], p[i + 4], p[i + 6],
++					&e->y0, &e->y1);
++			cx = p[i + 5];
++			cy = p[i + 6];
+ 			break;
+ 		default:
+-			assert(0);
+-		}
+-		j++;
+-		for (k = 0; k != points; k++) {
+-			float x = p[j], y = p[j + 1];
+-			if (x < *x0)
+-				*x0 = x;
+-			else if (*x1 < x)
+-				*x1 = x;
+-			if (y < *y0)
+-				*y0 = y;
+-			else if (*y1 < y)
+-				*y1 = y;
+-			j += 2;
++			cx = sx;
++			cy = sy;
++			i++;
++			continue;
+ 		}
++		if (cx < e->x0) e->x0 = cx;
++		if (cx > e->x1) e->x1 = cx;
++		if (cy < e->y0) e->y0 = cy;
++		if (cy > e->y1) e->y1 = cy;
++		i += (int) p[i] == svgtiny_PATH_BEZIER ? 7 : 3;
+ 	}
++	return e->x1 >= e->x0 && e->y1 >= e->y0;
+ }
+ 
+-
+-/**
+- * Invert a transformation matrix.
+- *
+- * svg transform matrix
+- * | a c e |
+- * | b d f |
+- * | 0 0 1 |
+- */
+-static inline void
+-svgtiny_invert_matrix(const struct svgtiny_transformation_matrix *m,
+-		      struct svgtiny_transformation_matrix *inv)
++/* library internal interface */
++void svgtiny_matrix_multiply(struct svgtiny_transformation_matrix *m,
++		float a, float b, float c, float d, float e, float f)
+ {
+-	float determinant = m->a * m->d - m->b * m->c;
+-	inv->a = m->d / determinant;
+-	inv->b = -m->b / determinant;
+-	inv->c = -m->c / determinant;
+-	inv->d = m->a / determinant;
+-	inv->e = (m->c * m->f - m->d * m->e) / determinant;
+-	inv->f = (m->b * m->e - m->a * m->f) / determinant;
++	struct svgtiny_transformation_matrix o = *m;
++
++	m->a = o.a * a + o.c * b;
++	m->b = o.b * a + o.d * b;
++	m->c = o.a * c + o.c * d;
++	m->d = o.b * c + o.d * d;
++	m->e = o.a * e + o.c * f + o.e;
++	m->f = o.b * e + o.d * f + o.f;
+ }
+ 
+-
+-static svgtiny_code
+-parse_gradient_stops(dom_element *linear,
+-		     struct svgtiny_parse_state_gradient *grad,
+-		     struct svgtiny_parse_state *state)
++/* library internal interface */
++dom_element *svgtiny_element_from(dom_node *node)
+ {
+-	unsigned int i = 0;
+-	dom_exception exc;
+-	dom_nodelist *stops;
+-	uint32_t listlen, stopnr;
+-
+-	exc = dom_element_get_elements_by_tag_name(linear,
+-						   state->interned_stop,
+-						   &stops);
+-	if (exc != DOM_NO_ERR) {
+-		return svgtiny_LIBDOM_ERROR;
+-	}
+-	if (stops == NULL) {
+-		/* no stops */
+-		return svgtiny_OK;
+-	}
++	while (node != NULL) {
++		dom_node_type type = DOM_TEXT_NODE;
++		dom_node *next = NULL;
+ 
+-	exc = dom_nodelist_get_length(stops, &listlen);
+-	if (exc != DOM_NO_ERR) {
+-		dom_nodelist_unref(stops);
+-		return svgtiny_LIBDOM_ERROR;
+-	}
+-
+-	for (stopnr = 0; stopnr < listlen; ++stopnr) {
+-		dom_element *stop;
+-		float offset = -1;
+-		svgtiny_colour color = svgtiny_TRANSPARENT;
+-		svgtiny_code res;
+-		struct svgtiny_parse_internal_operation ops[] = {
+-			{
+-				state->interned_stop_color,
+-				SVGTIOP_COLOR,
+-				NULL,
+-				&color
+-			}, {
+-				state->interned_offset,
+-				SVGTIOP_OFFSET,
+-				NULL,
+-				&offset
+-			}, {
+-				NULL, SVGTIOP_NONE, NULL, NULL
+-			},
+-		};
+-
+-
+-		exc = dom_nodelist_item(stops, stopnr,
+-					(dom_node **)(void *)&stop);
+-		if (exc != DOM_NO_ERR)
+-			continue;
+-
+-		res = svgtiny_parse_attributes(stop, state, ops);
+-		if (res != svgtiny_OK) {
+-			/* stop attributes produced error, skip stop */
+-			continue;
+-		}
+-		ops[1].key = NULL; /* offset is not a style */
+-		svgtiny_parse_inline_style(stop, state, ops);
+-
+-		if (offset != -1 && color != svgtiny_TRANSPARENT) {
+-#ifdef GRADIENT_DEBUG
+-			fprintf(stderr, "stop %g %x\n", offset, color);
+-#endif
+-			grad->gradient_stop[i].offset = offset;
+-			grad->gradient_stop[i].color = color;
+-			i++;
+-		}
+-		dom_node_unref(stop);
+-		if (i == svgtiny_MAX_STOPS)
++		dom_node_get_node_type(node, &type);
++		if (type == DOM_ELEMENT_NODE)
+ 			break;
++		if (dom_node_get_next_sibling(node, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(node);
++		node = next;
+ 	}
+-
+-	dom_nodelist_unref(stops);
+-
+-	if (i > 0) {
+-		grad->linear_gradient_stop_count = i;
+-	}
+-
+-	return svgtiny_OK;
++	return (dom_element *) node;
+ }
+ 
+-
+-/**
+- * Parse a <linearGradient> element node.
+- *
+- * http://www.w3.org/TR/SVG11/pservers#LinearGradients
+- */
+-static svgtiny_code
+-svgtiny_parse_linear_gradient(dom_element *linear,
+-			      struct svgtiny_parse_state_gradient *grad,
+-			      struct svgtiny_parse_state *state)
++/** Whether an element's name is one of the interned ones. */
++static bool element_is(dom_element *element, dom_string *want)
+ {
+-	dom_string *attr;
+-	dom_exception exc;
+-	svgtiny_code res;
+-	dom_element *ref; /* referenced element */
+-
+-	res = svgtiny_parse_element_from_href(linear, state, &ref);
+-	if (res == svgtiny_OK && ref != NULL) {
+-		svgtiny_update_gradient(ref, state, grad);
+-		dom_node_unref(ref);
+-	}
+-
+-	exc = dom_element_get_attribute(linear, state->interned_x1, &attr);
+-	if (exc == DOM_NO_ERR && attr != NULL) {
+-		dom_string_unref(grad->gradient_x1);
+-		grad->gradient_x1 = attr;
+-		attr = NULL;
+-	}
+-
+-	exc = dom_element_get_attribute(linear, state->interned_y1, &attr);
+-	if (exc == DOM_NO_ERR && attr != NULL) {
+-		dom_string_unref(grad->gradient_y1);
+-		grad->gradient_y1 = attr;
+-		attr = NULL;
+-	}
+-
+-	exc = dom_element_get_attribute(linear, state->interned_x2, &attr);
+-	if (exc == DOM_NO_ERR && attr != NULL) {
+-		dom_string_unref(grad->gradient_x2);
+-		grad->gradient_x2 = attr;
+-		attr = NULL;
+-	}
+-
+-	exc = dom_element_get_attribute(linear, state->interned_y2, &attr);
+-	if (exc == DOM_NO_ERR && attr != NULL) {
+-		dom_string_unref(grad->gradient_y2);
+-		grad->gradient_y2 = attr;
+-		attr = NULL;
+-	}
++	dom_string *name = NULL;
++	bool is;
+ 
+-	exc = dom_element_get_attribute(linear, state->interned_gradientUnits,
+-					&attr);
+-	if (exc == DOM_NO_ERR && attr != NULL) {
+-		grad->gradient_user_space_on_use =
+-			dom_string_isequal(attr,
+-					   state->interned_userSpaceOnUse);
+-		dom_string_unref(attr);
+-	}
+-
+-	exc = dom_element_get_attribute(linear,
+-					state->interned_gradientTransform,
+-					&attr);
+-	if (exc == DOM_NO_ERR && attr != NULL) {
+-		struct svgtiny_transformation_matrix tm = {
+-			.a = 1, .b = 0, .c = 0, .d = 1, .e = 0, .f = 0
+-		};
+-		svgtiny_parse_transform(dom_string_data(attr),
+-					dom_string_byte_length(attr),
+-					&tm);
+-
+-#ifdef GRADIENT_DEBUG
+-		fprintf(stderr, "transform %g %g %g %g %g %g\n",
+-			tm.a, tm.b, tm.c, tm.d, tm.e, tm.f);
+-#endif
+-		grad->gradient_transform.a = tm.a;
+-		grad->gradient_transform.b = tm.b;
+-		grad->gradient_transform.c = tm.c;
+-		grad->gradient_transform.d = tm.d;
+-		grad->gradient_transform.e = tm.e;
+-		grad->gradient_transform.f = tm.f;
+-		dom_string_unref(attr);
+-        }
+-
+-	return parse_gradient_stops(linear, grad, state);
++	if (dom_node_get_node_name(element, &name) != DOM_NO_ERR ||
++			name == NULL)
++		return false;
++	is = dom_string_caseless_isequal(name, want);
++	dom_string_unref(name);
++	return is;
+ }
+ 
++/** Whether an attribute has a value. */
++static bool attribute_is(dom_element *element, dom_string *key,
++		dom_string *want)
++{
++	dom_string *v = NULL;
++	bool is;
++
++	if (dom_element_get_attribute(element, key, &v) != DOM_NO_ERR ||
++			v == NULL)
++		return false;
++	is = dom_string_isequal(v, want);
++	dom_string_unref(v);
++	return is;
++}
+ 
+-struct grad_point {
+-	float x, y, r;
+-};
+-
+-struct grad_vector {
+-	float x0;
+-	float y0;
+-	float x1;
+-	float y1;
++/** An element and those its href leads to, for what it does not say. */
++struct chain {
++	dom_element *element[GRADIENT_CHAIN_MAX];
++	unsigned int n;
+ };
+ 
+-
+-static void
+-compute_gradient_vector(float *p,
+-			unsigned int n,
+-			struct svgtiny_parse_state *state,
+-			struct svgtiny_parse_state_gradient *grad,
+-			struct grad_vector *vector)
++static void chain_get(struct chain *c, dom_element *element,
++		struct svgtiny_parse_state *state)
+ {
+-	float object_x0, object_y0, object_x1, object_y1;
+-
+-	/* determine object bounding box */
+-	svgtiny_path_bbox(p, n, &object_x0, &object_y0, &object_x1, &object_y1);
+-#ifdef GRADIENT_DEBUG_VECTOR
+-	fprintf(stderr, "object bbox: (%g %g) (%g %g)\n",
+-		object_x0, object_y0, object_x1, object_y1);
+-#endif
+-
+-	if (!grad->gradient_user_space_on_use) {
+-		svgtiny_parse_length(dom_string_data(grad->gradient_x1),
+-				     dom_string_byte_length(grad->gradient_x1),
+-				     object_x1 - object_x0,
+-				     &vector->x0);
+-
+-		svgtiny_parse_length(dom_string_data(grad->gradient_y1),
+-				     dom_string_byte_length(grad->gradient_y1),
+-				     object_y1 - object_y0,
+-				     &vector->y0);
+-
+-		svgtiny_parse_length(dom_string_data(grad->gradient_x2),
+-				     dom_string_byte_length(grad->gradient_x2),
+-				     object_x1 - object_x0,
+-				     &vector->x1);
+-
+-		svgtiny_parse_length(dom_string_data(grad->gradient_y2),
+-				     dom_string_byte_length(grad->gradient_y2),
+-				     object_y1 - object_y0,
+-				     &vector->y1);
+-
+-		vector->x0 += object_x0;
+-		vector->y0 += object_y0;
+-		vector->x1 += object_x0;
+-		vector->y1 += object_y0;
+-	} else {
+-		svgtiny_parse_length(dom_string_data(grad->gradient_x1),
+-				     dom_string_byte_length(grad->gradient_x1),
+-				     state->viewport_width,
+-				     &vector->x0);
+-		svgtiny_parse_length(dom_string_data(grad->gradient_y1),
+-				     dom_string_byte_length(grad->gradient_y1),
+-				     state->viewport_height,
+-				     &vector->y0);
+-		svgtiny_parse_length(dom_string_data(grad->gradient_x2),
+-				     dom_string_byte_length(grad->gradient_x2),
+-				     state->viewport_width,
+-				     &vector->x1);
+-		svgtiny_parse_length(dom_string_data(grad->gradient_y2),
+-				     dom_string_byte_length(grad->gradient_y2),
+-				     state->viewport_height,
+-				     &vector->y1);
+-	}
++	dom_node *at = dom_node_ref(element);
++	unsigned int i;
+ 
+-#ifdef GRADIENT_DEBUG_VECTOR
+-	fprintf(stderr, "gradient vector: (%g %g) => (%g %g)\n",
+-		vector->x0, vector->y0, vector->x1, vector->y1);
+-#endif
++	c->n = 0;
++	while (at != NULL && c->n < GRADIENT_CHAIN_MAX) {
++		dom_element *next = NULL;
+ 
++		for (i = 0; i < c->n; i++) {
++			if (c->element[i] == (dom_element *) at)
++				break;
++		}
++		if (i < c->n)
++			break;
++		c->element[c->n++] = (dom_element *) at;
++		if (svgtiny_parse_element_from_href((dom_element *) at, state,
++				&next) != svgtiny_OK)
++			next = NULL;
++		at = (dom_node *) next;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
+ }
+ 
+-
+-/* compute points on the path */
+-static svgtiny_code
+-compute_grad_points(float *p,
+-		    unsigned int n,
+-		    struct svgtiny_transformation_matrix *trans,
+-		    struct grad_vector *vector,
+-		    struct svgtiny_list *pts,
+-		    unsigned int *min_pt)
++static void chain_free(struct chain *c)
+ {
+-	float gradient_norm_squared;
+-	float gradient_dx;
+-	float gradient_dy;
+-	unsigned int j;
+-	float min_r = 1000;
+-	float x0 = 0, y0 = 0, x0_trans, y0_trans, r0; /* segment start point */
+-	float x1, y1, x1_trans, y1_trans, r1; /* segment end point */
+-	float c0x = 0, c0y = 0, c1x = 0, c1y = 0; /* segment control points (beziers only) */
+-	unsigned int steps = 10;
+-
+-	gradient_dx = vector->x1 - vector->x0;
+-	gradient_dy = vector->y1 - vector->y0;
+-
+-	gradient_norm_squared = gradient_dx * gradient_dx + gradient_dy * gradient_dy;
+-
+-	/* r, r0, r1 are distance along gradient vector */
+-	for (j = 0; j != n; ) {
+-		int segment_type = (int) p[j];
+-		struct grad_point *point;
+-		unsigned int z;
+-
+-		if (segment_type == svgtiny_PATH_MOVE) {
+-			x0 = p[j + 1];
+-			y0 = p[j + 2];
+-			j += 3;
+-			continue;
+-		}
++	unsigned int i;
+ 
+-		assert(segment_type == svgtiny_PATH_CLOSE ||
+-		       segment_type == svgtiny_PATH_LINE ||
+-		       segment_type == svgtiny_PATH_BEZIER);
+-
+-		/* start point (x0, y0) */
+-		x0_trans = trans->a * x0 + trans->c * y0 + trans->e;
+-		y0_trans = trans->b * x0 + trans->d * y0 + trans->f;
+-		r0 = ((x0_trans - vector->x0) * gradient_dx +
+-		      (y0_trans - vector->y0) * gradient_dy) /
+-			gradient_norm_squared;
+-		point = svgtiny_list_push(pts);
+-		if (!point) {
+-			return svgtiny_OUT_OF_MEMORY;
+-		}
+-		point->x = x0;
+-		point->y = y0;
+-		point->r = r0;
+-		if (r0 < min_r) {
+-			min_r = r0;
+-			*min_pt = svgtiny_list_size(pts) - 1;
+-		}
++	for (i = 0; i < c->n; i++)
++		dom_node_unref(c->element[i]);
++}
+ 
+-		/* end point (x1, y1) */
+-		if (segment_type == svgtiny_PATH_LINE) {
+-			x1 = p[j + 1];
+-			y1 = p[j + 2];
+-			j += 3;
+-		} else if (segment_type == svgtiny_PATH_CLOSE) {
+-			x1 = p[1];
+-			y1 = p[2];
+-			j++;
+-		} else /* svgtiny_PATH_BEZIER */ {
+-			c0x = p[j + 1];
+-			c0y = p[j + 2];
+-			c1x = p[j + 3];
+-			c1y = p[j + 4];
+-			x1 = p[j + 5];
+-			y1 = p[j + 6];
+-			j += 7;
+-		}
+-		x1_trans = trans->a * x1 + trans->c * y1 + trans->e;
+-		y1_trans = trans->b * x1 + trans->d * y1 + trans->f;
+-		r1 = ((x1_trans - vector->x0) * gradient_dx +
+-		      (y1_trans - vector->y0) * gradient_dy) /
+-			gradient_norm_squared;
+-
+-		/* determine steps from change in r */
+-
+-		if(isnan(r0) || isnan(r1)) {
+-			steps = 1;
+-		} else {
+-			steps = ceilf(fabsf(r1 - r0) / 0.05);
+-		}
++/** The first value an attribute has along the chain, or NULL. */
++static dom_string *chain_attribute(const struct chain *c, dom_string *key)
++{
++	unsigned int i;
+ 
+-		if (steps == 0)
+-			steps = 1;
+-#ifdef GRADIENT_DEBUG
+-		fprintf(stderr, "r0 %g, r1 %g, steps %i\n", r0, r1, steps);
+-#endif
+-
+-		/* loop through intermediate points */
+-		for (z = 1; z != steps; z++) {
+-			float t, x, y, x_trans, y_trans, r;
+-			struct grad_point *point;
+-			t = (float) z / (float) steps;
+-			if (segment_type == svgtiny_PATH_BEZIER) {
+-				x = (1-t) * (1-t) * (1-t) * x0 +
+-					3 * t * (1-t) * (1-t) * c0x +
+-					3 * t * t * (1-t) * c1x +
+-					t * t * t * x1;
+-				y = (1-t) * (1-t) * (1-t) * y0 +
+-					3 * t * (1-t) * (1-t) * c0y +
+-					3 * t * t * (1-t) * c1y +
+-					t * t * t * y1;
+-			} else {
+-				x = (1-t) * x0 + t * x1;
+-				y = (1-t) * y0 + t * y1;
+-			}
+-			x_trans = trans->a * x + trans->c * y + trans->e;
+-			y_trans = trans->b * x + trans->d * y + trans->f;
+-			r = ((x_trans - vector->x0) * gradient_dx +
+-			     (y_trans - vector->y0) * gradient_dy) /
+-				gradient_norm_squared;
+-#ifdef GRADIENT_DEBUG
+-			fprintf(stderr, "(%g %g [%g]) ", x, y, r);
+-#endif
+-			point = svgtiny_list_push(pts);
+-			if (!point) {
+-				return svgtiny_OUT_OF_MEMORY;
+-			}
+-			point->x = x;
+-			point->y = y;
+-			point->r = r;
+-			if (r < min_r) {
+-				min_r = r;
+-				*min_pt = svgtiny_list_size(pts) - 1;
+-			}
+-		}
+-#ifdef GRADIENT_DEBUG
+-		fprintf(stderr, "\n");
+-#endif
++	for (i = 0; i < c->n; i++) {
++		dom_string *v = NULL;
+ 
+-		/* next segment start point is this segment end point */
+-		x0 = x1;
+-		y0 = y1;
++		if (dom_element_get_attribute(c->element[i], key, &v) ==
++				DOM_NO_ERR && v != NULL)
++			return v;
+ 	}
+-#ifdef GRADIENT_DEBUG
+-	fprintf(stderr, "pts size %i, min_pt %i, min_r %.3f\n",
+-		svgtiny_list_size(pts), *min_pt, min_r);
+-#endif
+-	return svgtiny_OK;
++	return NULL;
+ }
+ 
+-
+-#ifdef GRADIENT_DEBUG
+ /**
+- * show theoretical gradient strips for debugging
++ * A length of a paint server: of the viewport, or, in the shape's own
++ * box, a share of it.
+  */
+-static svgtiny_code
+-add_debug_gradient_strips(struct svgtiny_parse_state *state,
+-			  struct grad_vector *vector)
++static float chain_length(const struct chain *c, dom_string *key, bool box,
++		float viewport, float otherwise)
+ {
+-	float gradient_dx = vector->x1 - vector->x0;
+-	float gradient_dy = vector->y1 - vector->y0;
+-	unsigned int strips = 10;
+-	for (unsigned int z = 0; z != strips; z++) {
+-		float f0, fd, strip_x0, strip_y0, strip_dx, strip_dy;
+-		f0 = (float) z / (float) strips;
+-		fd = (float) 1 / (float) strips;
+-		strip_x0 = vector->x0 + f0 * gradient_dx;
+-		strip_y0 = vector->y0 + f0 * gradient_dy;
+-		strip_dx = fd * gradient_dx;
+-		strip_dy = fd * gradient_dy;
+-		fprintf(stderr, "strip %i vector: (%g %g) + (%g %g)\n",
+-			z, strip_x0, strip_y0, strip_dx, strip_dy);
+-
+-		float *p = malloc(13 * sizeof p[0]);
+-		if (!p)
+-			return svgtiny_OUT_OF_MEMORY;
+-		p[0] = svgtiny_PATH_MOVE;
+-		p[1] = strip_x0 + (strip_dy * 3);
+-		p[2] = strip_y0 - (strip_dx * 3);
+-		p[3] = svgtiny_PATH_LINE;
+-		p[4] = p[1] + strip_dx;
+-		p[5] = p[2] + strip_dy;
+-		p[6] = svgtiny_PATH_LINE;
+-		p[7] = p[4] - (strip_dy * 6);
+-		p[8] = p[5] + (strip_dx * 6);
+-		p[9] = svgtiny_PATH_LINE;
+-		p[10] = p[7] - strip_dx;
+-		p[11] = p[8] - strip_dy;
+-		p[12] = svgtiny_PATH_CLOSE;
+-		svgtiny_transform_path(p, 13, state);
+-		struct svgtiny_shape *shape = svgtiny_add_shape(state);
+-		if (!shape) {
+-			return svgtiny_OUT_OF_MEMORY;
+-		}
+-		shape->path = p;
+-		shape->path_length = 13;
+-		shape->fill = svgtiny_TRANSPARENT;
+-		shape->stroke = svgtiny_RGB(0, 0xff, 0);
+-		state->diagram->shape_count++;
+-	}
+-	return svgtiny_OK;
++	dom_string *v = chain_attribute(c, key);
++	float length = otherwise;
++
++	if (v == NULL)
++		return otherwise;
++	if (svgtiny_parse_length(dom_string_data(v), dom_string_byte_length(v),
++			box ? 1 : viewport, &length) != svgtiny_OK)
++		length = otherwise;
++	dom_string_unref(v);
++	return length;
+ }
+ 
+-
+-/**
+- * render triangle vertices with r values for debugging
+- */
+-static svgtiny_code
+-add_debug_gradient_vertices(struct svgtiny_parse_state *state,
+-			    struct svgtiny_list *pts)
++/** Read the stops of the first gradient along the chain that has any. */
++static unsigned int chain_stops(const struct chain *c,
++		struct svgtiny_parse_state *state, struct svgtiny_stop *stops)
+ {
+-	unsigned int i;
++	unsigned int i, n = 0;
+ 
+-	for (i = 0; i != svgtiny_list_size(pts); i++) {
+-		struct grad_point *point = svgtiny_list_get(pts, i);
+-		struct svgtiny_shape *shape = svgtiny_add_shape(state);
+-		if (!shape)
+-			return svgtiny_OUT_OF_MEMORY;
+-		char *text = malloc(20);
+-		if (!text)
+-			return svgtiny_OUT_OF_MEMORY;
+-		sprintf(text, "%i=%.3f", i, point->r);
+-		shape->text = text;
+-		shape->text_x = state->ctm.a * point->x +
+-			state->ctm.c * point->y + state->ctm.e;
+-		shape->text_y = state->ctm.b * point->x +
+-			state->ctm.d * point->y + state->ctm.f;
+-		shape->fill = svgtiny_RGB(0, 0, 0);
+-		shape->stroke = svgtiny_TRANSPARENT;
+-		state->diagram->shape_count++;
+-	}
+-	return svgtiny_OK;
+-}
++	for (i = 0; i < c->n && n == 0; i++) {
++		dom_node *child = NULL, *next;
+ 
+-#endif
+-
+-
+-#ifdef GRADIENT_DEBUG_VECTOR
+-/**
+- * render gradient vector for debugging
+- */
+-static svgtiny_code
+-add_debug_gradient_vector(struct svgtiny_parse_state *state,
+-			  struct grad_vector *vector)
+-{
+-	float *p = malloc(7 * sizeof p[0]);
+-	if (!p)
+-		return svgtiny_OUT_OF_MEMORY;
+-	p[0] = svgtiny_PATH_MOVE;
+-	p[1] = vector->x0;
+-	p[2] = vector->y0;
+-	p[3] = svgtiny_PATH_LINE;
+-	p[4] = vector->x1;
+-	p[5] = vector->y1;
+-	p[6] = svgtiny_PATH_CLOSE;
+-	svgtiny_transform_path(p, 7, state);
+-	struct svgtiny_shape *shape = svgtiny_add_shape(state);
+-	if (!shape) {
+-		free(p);
+-		return svgtiny_OUT_OF_MEMORY;
++		if (dom_node_get_first_child(c->element[i], &child) !=
++				DOM_NO_ERR)
++			continue;
++		for (; child != NULL; child = next) {
++			dom_node_type type = DOM_TEXT_NODE;
++
++			dom_node_get_node_type(child, &type);
++			if (type == DOM_ELEMENT_NODE &&
++					n < GRADIENT_STOPS_MAX &&
++					element_is((dom_element *) child,
++						state->interned_stop)) {
++				struct svgtiny_parse_state s = *state;
++				float offset = 0, opacity = 1;
++				struct svgtiny_parse_internal_operation ops[] = {
++					{ s.interned_stop_color, SVGTIOP_PAINT,
++						&s.fill_server, &s.fill },
++					{ s.interned_stop_opacity,
++						SVGTIOP_OFFSET, NULL,
++						&opacity },
++					{ s.interned_offset, SVGTIOP_OFFSET,
++						NULL, &offset },
++					{ NULL, SVGTIOP_NONE, NULL, NULL },
++				};
++
++				s.fill = 0;
++				s.fill_paint_alpha = 1;
++				svgtiny_parse_attributes((dom_element *) child,
++						&s, ops);
++				ops[2].key = NULL; /* not a style */
++				svgtiny_parse_stylesheet_rules(
++						(dom_element *) child, &s, ops);
++				svgtiny_parse_inline_style(
++						(dom_element *) child, &s, ops);
++				svgtiny_resolve_current(&s);
++				/* each is no sooner than the one before */
++				if (n > 0 && offset < stops[n - 1].offset)
++					offset = stops[n - 1].offset;
++				stops[n].offset = offset;
++				stops[n].opacity = opacity * s.fill_paint_alpha;
++				stops[n].color = s.fill & 0xffffff;
++				if (s.fill == svgtiny_TRANSPARENT ||
++						s.fill == svgtiny_PAINT_SERVER) {
++					stops[n].color = 0;
++					stops[n].opacity = 0;
++				}
++				n++;
++			}
++			next = NULL;
++			dom_node_get_next_sibling(child, &next);
++			dom_node_unref(child);
++		}
+ 	}
+-	shape->path = p;
+-	shape->path_length = 7;
+-	shape->fill = svgtiny_TRANSPARENT;
+-	shape->stroke = svgtiny_RGB(0xff, 0, 0);
+-	state->diagram->shape_count++;
+-	return svgtiny_OK;
++	return n;
+ }
+-#endif
+-
+-
+-struct grad_color {
+-	struct svgtiny_gradient_stop *stops;
+-	unsigned int stop_count;
+-	unsigned int current_stop;
+-	float last_stop_r;
+-	float current_stop_r;
+-	int red0;
+-	int green0;
+-	int blue0;
+-	int red1;
+-	int green1;
+-	int blue1;
+-};
+ 
+-/**
+- * initalise gradiant colour state to first stop
+- */
+-static inline void
+-init_grad_color(struct svgtiny_parse_state_gradient *grad, struct grad_color* gc)
++static bool invert(const struct svgtiny_transformation_matrix *m, float *inv)
+ {
+-	assert(2 <= grad->linear_gradient_stop_count);
+-
+-	gc->stops = grad->gradient_stop;
+-	gc->stop_count = grad->linear_gradient_stop_count;
+-	gc->current_stop = 0;
+-	gc->last_stop_r = 0;
+-	gc->current_stop_r = grad->gradient_stop[0].offset;
+-	gc->red0 = gc->red1 = svgtiny_RED(grad->gradient_stop[0].color);
+-	gc->green0 = gc->green1 = svgtiny_GREEN(grad->gradient_stop[0].color);
+-	gc->blue0 = gc->blue1 = svgtiny_BLUE(grad->gradient_stop[0].color);
++	float det = m->a * m->d - m->b * m->c;
++
++	if (!(det > 1e-20f || det < -1e-20f))
++		return false;
++	inv[0] = m->d / det;
++	inv[1] = -m->b / det;
++	inv[2] = -m->c / det;
++	inv[3] = m->a / det;
++	inv[4] = (m->c * m->f - m->d * m->e) / det;
++	inv[5] = (m->b * m->e - m->a * m->f) / det;
++	return true;
+ }
+ 
+-/**
+- * advance through stops to get to a target r value
+- *
+- * \param gc The gradient colour
+- * \param tgt_t distance along gradient vector to advance to
+- */
+-static inline svgtiny_colour
+-advance_grad_color(struct grad_color* gc, float tgt_r)
++/** Make a gradient for a shape of the given extent, in the state's ctm. */
++static svgtiny_code gradient_make(dom_element *element, bool radial,
++		struct svgtiny_parse_state *state,
++		const struct svgtiny_extent *box,
++		const struct svgtiny_gradient **out, svgtiny_colour *colour,
++		float *alpha)
+ {
+-	svgtiny_colour current_color = 0;
++	struct svgtiny_transformation_matrix m = state->ctm;
++	struct svgtiny_stop stops[GRADIENT_STOPS_MAX];
++	struct svgtiny_gradient *g;
++	struct chain chain;
++	dom_string *v;
++	bool shape = true, usable = true;
++	unsigned int n, i;
++	float r = 0, gr = 0, b = 0, sum = 0;
++
++	*out = NULL;
++	*colour = svgtiny_TRANSPARENT;
++	chain_get(&chain, element, state);
++	n = chain_stops(&chain, state, stops);
++	if (n == 0) {
++		/* as if there were no paint */
++		chain_free(&chain);
++		return svgtiny_OK;
++	}
++	/* its mean colour, for a caller that draws no gradients */
++	for (i = 0; i < n; i++) {
++		float a = stops[i].opacity + 0.001f;
++
++		r += svgtiny_RED(stops[i].color) * a;
++		gr += svgtiny_GREEN(stops[i].color) * a;
++		b += svgtiny_BLUE(stops[i].color) * a;
++		sum += a;
++	}
++	*colour = svgtiny_RGB((int) (r / sum + 0.5f), (int) (gr / sum + 0.5f),
++			(int) (b / sum + 0.5f));
++	if (n == 1) {
++		*colour = stops[0].color;
++		*alpha *= stops[0].opacity;
++		chain_free(&chain);
++		return svgtiny_OK;
++	}
+ 
+-	while ((gc->current_stop != gc->stop_count) &&
+-	       (gc->current_stop_r < tgt_r)) {
+-		gc->current_stop++;
+-		if (gc->current_stop == gc->stop_count) {
+-			/* no more stops to try */
+-			break;
++	v = chain_attribute(&chain, state->interned_gradientUnits);
++	if (v != NULL) {
++		shape = !dom_string_isequal(v, state->interned_userSpaceOnUse);
++		dom_string_unref(v);
++	}
++	if (shape) {
++		/* a box with no width or height has no gradient */
++		if (!(box->x1 > box->x0) || !(box->y1 > box->y0)) {
++			*colour = svgtiny_TRANSPARENT;
++			chain_free(&chain);
++			return svgtiny_OK;
+ 		}
+-		gc->red0 = gc->red1;
+-		gc->green0 = gc->green1;
+-		gc->blue0 = gc->blue1;
+-
+-		gc->red1 = svgtiny_RED(gc->stops[gc->current_stop].color);
+-		gc->green1 = svgtiny_GREEN(gc->stops[gc->current_stop].color);
+-		gc->blue1 = svgtiny_BLUE(gc->stops[gc->current_stop].color);
+-
+-		gc->last_stop_r = gc->current_stop_r;
+-		gc->current_stop_r = gc->stops[gc->current_stop].offset;
++		svgtiny_matrix_multiply(&m, box->x1 - box->x0, 0, 0,
++				box->y1 - box->y0, box->x0, box->y0);
+ 	}
+-
+-	/* compute the colour for the target r */
+-	if (gc->current_stop == 0) {
+-		current_color = gc->stops[0].color;
+-	} else if (gc->current_stop == gc->stop_count) {
+-		current_color = gc->stops[gc->stop_count - 1].color;
+-	} else {
+-		float stop_r = (tgt_r - gc->last_stop_r) /
+-			(gc->current_stop_r - gc->last_stop_r);
+-		current_color = svgtiny_RGB(
+-			(int) ((1 - stop_r) * gc->red0   + stop_r * gc->red1),
+-			(int) ((1 - stop_r) * gc->green0 + stop_r * gc->green1),
+-			(int) ((1 - stop_r) * gc->blue0  + stop_r * gc->blue1));
++	v = chain_attribute(&chain, state->interned_gradientTransform);
++	if (v != NULL) {
++		svgtiny_parse_transform(dom_string_data(v),
++				dom_string_byte_length(v), &m);
++		dom_string_unref(v);
+ 	}
+-	return current_color;
+-}
+ 
+-
+-/**
+- * add triangles to fill a gradient
+- */
+-static svgtiny_code
+-add_gradient_triangles(struct svgtiny_parse_state *state,
+-		       struct svgtiny_parse_state_gradient *grad,
+-		       struct svgtiny_list *pts,
+-		       unsigned int min_pt)
+-{
+-	unsigned int t, a, b;
+-	struct grad_color gc;
+-
+-	init_grad_color(grad, &gc);
+-
+-	t = min_pt;
+-	a = (min_pt + 1) % svgtiny_list_size(pts);
+-	b = min_pt == 0 ? svgtiny_list_size(pts) - 1 : min_pt - 1;
+-	while (a != b) {
+-		struct grad_point *point_t = svgtiny_list_get(pts, t);
+-		struct grad_point *point_a = svgtiny_list_get(pts, a);
+-		struct grad_point *point_b = svgtiny_list_get(pts, b);
+-		float mean_r = (point_t->r + point_a->r + point_b->r) / 3;
+-		float *p;
+-		struct svgtiny_shape *shape;
+-#ifdef GRADIENT_DEBUG
+-		fprintf(stderr, "triangle: t %i %.3f a %i %.3f b %i %.3f "
+-			"mean_r %.3f\n",
+-			t, pts[t].r, a, pts[a].r, b, pts[b].r,
+-			mean_r);
+-#endif
+-		p = malloc(10 * sizeof p[0]);
+-		if (!p)
+-			return svgtiny_OUT_OF_MEMORY;
+-		p[0] = svgtiny_PATH_MOVE;
+-		p[1] = point_t->x;
+-		p[2] = point_t->y;
+-		p[3] = svgtiny_PATH_LINE;
+-		p[4] = point_a->x;
+-		p[5] = point_a->y;
+-		p[6] = svgtiny_PATH_LINE;
+-		p[7] = point_b->x;
+-		p[8] = point_b->y;
+-		p[9] = svgtiny_PATH_CLOSE;
+-		svgtiny_transform_path(p, 10, state);
+-		shape = svgtiny_add_shape(state);
+-		if (!shape) {
+-			free(p);
+-			return svgtiny_OUT_OF_MEMORY;
++	g = calloc(1, sizeof(*g) + n * sizeof(g->stop[0]));
++	if (g == NULL) {
++		chain_free(&chain);
++		return svgtiny_OUT_OF_MEMORY;
++	}
++	g->radial = radial;
++	usable = invert(&m, g->inverse);
++	if (radial) {
++		float vw = state->viewport_width, vh = state->viewport_height;
++		float d = sqrtf((vw * vw + vh * vh) / 2);
++
++		g->x2 = chain_length(&chain, state->interned_cx, shape, vw,
++				shape ? 0.5f : vw / 2);
++		g->y2 = chain_length(&chain, state->interned_cy, shape, vh,
++				shape ? 0.5f : vh / 2);
++		g->r = chain_length(&chain, state->interned_r, shape, d,
++				shape ? 0.5f : d / 2);
++		g->x1 = chain_length(&chain, state->interned_fx, shape, vw,
++				g->x2);
++		g->y1 = chain_length(&chain, state->interned_fy, shape, vh,
++				g->y2);
++		g->fr = chain_length(&chain, state->interned_fr, shape, d, 0);
++		if (g->r <= 0) {
++			*colour = stops[n - 1].color;
++			*alpha *= stops[n - 1].opacity;
++			usable = false;
+ 		}
+-		shape->path = p;
+-		shape->path_length = 10;
+-		shape->fill = advance_grad_color(&gc, mean_r);
+-		shape->stroke = svgtiny_TRANSPARENT;
+-#ifdef GRADIENT_DEBUG
+-		shape->stroke = svgtiny_RGB(0, 0, 0xff);
+-#endif
+-		state->diagram->shape_count++;
+-
+-		if (point_a->r < point_b->r) {
+-			t = a;
+-			a = (a + 1) % svgtiny_list_size(pts);
+-		} else {
+-			t = b;
+-			b = b == 0 ? svgtiny_list_size(pts) - 1 : b - 1;
++	} else {
++		g->x1 = chain_length(&chain, state->interned_x1, shape,
++				state->viewport_width, 0);
++		g->y1 = chain_length(&chain, state->interned_y1, shape,
++				state->viewport_height, 0);
++		g->x2 = chain_length(&chain, state->interned_x2, shape,
++				state->viewport_width,
++				shape ? 1 : state->viewport_width);
++		g->y2 = chain_length(&chain, state->interned_y2, shape,
++				state->viewport_height, 0);
++		if (g->x1 == g->x2 && g->y1 == g->y2) {
++			*colour = stops[n - 1].color;
++			*alpha *= stops[n - 1].opacity;
++			usable = false;
+ 		}
+ 	}
++	v = chain_attribute(&chain, state->interned_spreadMethod);
++	if (v != NULL) {
++		size_t len = dom_string_byte_length(v);
++
++		if (len == 7 && memcmp(dom_string_data(v), "reflect", 7) == 0)
++			g->spread = svgtiny_SPREAD_REFLECT;
++		else if (len == 6 && memcmp(dom_string_data(v), "repeat",
++				6) == 0)
++			g->spread = svgtiny_SPREAD_REPEAT;
++		dom_string_unref(v);
++	}
++	chain_free(&chain);
++	if (!usable) {
++		free(g);
++		return svgtiny_OK;
++	}
++	g->n = n;
++	memcpy(g->stop, stops, n * sizeof(stops[0]));
++	g->link = state->owner->gradients;
++	state->owner->gradients = g;
++	*out = g;
+ 	return svgtiny_OK;
+ }
+ 
+-
+-/**
+- * add lines to stroke a gradient
+- */
+-static svgtiny_code
+-add_gradient_lines(struct svgtiny_parse_state *state,
+-		   struct svgtiny_parse_state_gradient *grad,
+-		   struct svgtiny_list *pts,
+-		   unsigned int min_pt)
++/** Move the paths of a scratch diagram into a clip of the diagram's. */
++static svgtiny_code clip_take(struct svgtiny_diagram *from, bool mask,
++		bool by_alpha, struct svgtiny_parse_state *state)
+ {
+-	struct grad_color gc;
+-	unsigned int b;
+-	struct grad_point *point_a;
+-	struct grad_point *point_b;
+-	int dir;
+-
+-	for (dir=0;dir <2;dir++) {
+-		init_grad_color(grad, &gc);
+-
+-		point_a = svgtiny_list_get(pts, min_pt);
+-		if (dir==0) {
+-			b = (min_pt + 1) % svgtiny_list_size(pts);
+-		} else {
+-			b = min_pt == 0 ? svgtiny_list_size(pts) - 1 : min_pt - 1;
+-		}
+-		point_b = svgtiny_list_get(pts, b);
+-		while (point_a->r <= point_b->r) {
+-			float mean_r = (point_a->r + point_b->r) / 2;
+-			float *p;
+-			struct svgtiny_shape *shape;
+-
+-#ifdef GRADIENT_DEBUG
+-			fprintf(stderr,
+-				"line: a (x:%.3f y:%.3f r:%.3f) "
+-				"b (i:%i x:%.3f y:%.3f r:%.3f) "
+-				"mean_r %.3f\n",
+-				point_a->x,point_a->y,point_a->r,
+-				b, point_b->x,point_b->y,point_b->r, mean_r);
+-#endif
+-
+-			p = malloc(7 * sizeof p[0]);
+-			if (!p) {
+-				return svgtiny_OUT_OF_MEMORY;
+-			}
+-			p[0] = svgtiny_PATH_MOVE;
+-			p[1] = point_a->x;
+-			p[2] = point_a->y;
+-			p[3] = svgtiny_PATH_LINE;
+-			p[4] = point_b->x;
+-			p[5] = point_b->y;
+-			p[6] = svgtiny_PATH_CLOSE;
+-			svgtiny_transform_path(p, 7, state);
+-			shape = svgtiny_add_shape(state);
+-			if (!shape) {
+-				free(p);
+-				return svgtiny_OUT_OF_MEMORY;
+-			}
+-			shape->path = p;
+-			shape->path_length = 7;
+-			shape->fill = svgtiny_TRANSPARENT;
+-			shape->stroke = advance_grad_color(&gc, mean_r);
+-
+-			state->diagram->shape_count++;
+-
+-			point_a = point_b;
+-			if (dir==0) {
+-				b = (b + 1) % svgtiny_list_size(pts);
+-			} else {
+-				b = b == 0 ? svgtiny_list_size(pts) - 1 : b - 1;
+-			}
+-			point_b = svgtiny_list_get(pts, b);
+-
+-		}
+-	}
++	struct svgtiny_clip *clip;
++	unsigned int i;
+ 
++	clip = calloc(1, sizeof(*clip) +
++			from->shape_count * sizeof(clip->part[0]));
++	if (clip == NULL)
++		return svgtiny_OUT_OF_MEMORY;
++	clip->mask = mask;
++	clip->next = state->clip;
++	for (i = 0; i < from->shape_count; i++) {
++		struct svgtiny_shape *s = &from->shape[i];
++		struct svgtiny_clip_part *part = &clip->part[clip->n];
++
++		if (s->path == NULL || s->fill == svgtiny_TRANSPARENT ||
++				!(s->fill_opacity > 0))
++			continue;
++		part->path = s->path;
++		part->path_length = s->path_length;
++		part->even_odd = s->fill_even_odd;
++		part->value = by_alpha ? 1 :
++				(0.2125f * svgtiny_RED(s->fill) +
++				 0.7154f * svgtiny_GREEN(s->fill) +
++				 0.0721f * svgtiny_BLUE(s->fill)) / 255;
++		part->weight = s->fill_opacity;
++		s->path = NULL;
++		clip->n++;
++	}
++	clip->link = state->owner->clips;
++	clip->index = clip->link != NULL ? clip->link->index + 1 : 0;
++	state->owner->clips = clip;
++	state->clip = clip;
+ 	return svgtiny_OK;
+ }
+ 
+-/**
+- * update a gradient from a dom element
+- */
+-svgtiny_code
+-svgtiny_update_gradient(dom_element *grad_element,
+-			struct svgtiny_parse_state *state,
+-			struct svgtiny_parse_state_gradient *grad)
++static void scratch_free(struct svgtiny_diagram *scratch)
+ {
+-	dom_string *name;
+-	dom_exception exc;
+-	svgtiny_code res = svgtiny_OK;
+-
+-	grad->linear_gradient_stop_count = 0;
+-	if (grad->gradient_x1 != NULL)
+-		dom_string_unref(grad->gradient_x1);
+-	if (grad->gradient_y1 != NULL)
+-		dom_string_unref(grad->gradient_y1);
+-	if (grad->gradient_x2 != NULL)
+-		dom_string_unref(grad->gradient_x2);
+-	if (grad->gradient_y2 != NULL)
+-		dom_string_unref(grad->gradient_y2);
+-	grad->gradient_x1 = dom_string_ref(state->interned_zero_percent);
+-	grad->gradient_y1 = dom_string_ref(state->interned_zero_percent);
+-	grad->gradient_x2 = dom_string_ref(state->interned_hundred_percent);
+-	grad->gradient_y2 = dom_string_ref(state->interned_zero_percent);
+-	grad->gradient_user_space_on_use = false;
+-	grad->gradient_transform.a = 1;
+-	grad->gradient_transform.b = 0;
+-	grad->gradient_transform.c = 0;
+-	grad->gradient_transform.d = 1;
+-	grad->gradient_transform.e = 0;
+-	grad->gradient_transform.f = 0;
+-
+-	exc = dom_node_get_node_name(grad_element, &name);
+-	if (exc != DOM_NO_ERR) {
+-		return svgtiny_SVG_ERROR;
+-	}
++	unsigned int i;
+ 
+-	/* ensure element is a linear gradiant */
+-	if (dom_string_isequal(name, state->interned_linearGradient)) {
+-		res = svgtiny_parse_linear_gradient(grad_element, grad, state);
++	for (i = 0; i < scratch->shape_count; i++) {
++		free(scratch->shape[i].path);
++		free(scratch->shape[i].text);
+ 	}
+-
+-	dom_string_unref(name);
+-
+-#ifdef GRADIENT_DEBUG
+-	fprintf(stderr, "linear_gradient_stop_count %i\n",
+-		grad->linear_gradient_stop_count);
+-#endif
+-
+-	return res;
++	free(scratch->shape);
+ }
+ 
+-
+-/**
+- * Add a path with a linear gradient stroke to the diagram.
+- *
+- */
+-svgtiny_code
+-svgtiny_gradient_add_stroke_path(float *p,
+-				 unsigned int n,
+-				 struct svgtiny_parse_state *state)
++/* library internal interface */
++svgtiny_code svgtiny_clip_rect(struct svgtiny_parse_state *state,
++		float x, float y, float width, float height)
+ {
+-	struct grad_vector vector; /* gradient vector */
+-	struct svgtiny_transformation_matrix trans;
+-	struct svgtiny_list *pts;
+-	unsigned int min_pt = 0;
+-	struct svgtiny_parse_state_gradient *grad;
+-	svgtiny_code res;
+-
+-	assert(state->stroke == svgtiny_LINEAR_GRADIENT);
+-	/* original path should not be stroked as a shape is added here */
+-	state->stroke = svgtiny_TRANSPARENT;
+-
+-	grad = &state->stroke_grad;
+-
+-	/* at least two stops are required to form a valid gradient */
+-	if (grad->linear_gradient_stop_count < 2) {
+-		if (grad->linear_gradient_stop_count == 1) {
+-			/* stroke the shape with first stop colour */
+-			state->stroke = grad->gradient_stop[0].color;
+-		}
+-		return svgtiny_OK;
+-	}
++	struct svgtiny_clip *clip = calloc(1, sizeof(*clip) +
++			sizeof(clip->part[0]));
++	float *p = malloc(13 * sizeof(*p));
+ 
+-	compute_gradient_vector(p, n, state, grad, &vector);
+-
+-	svgtiny_invert_matrix(&grad->gradient_transform, &trans);
+-
+-	/* compute points on the path for vertices */
+-	pts = svgtiny_list_create(sizeof (struct grad_point));
+-	if (!pts) {
++	if (clip == NULL || p == NULL) {
++		free(clip);
++		free(p);
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	}
+-	res = compute_grad_points(p, n, &trans, &vector, pts, &min_pt);
+-	if (res != svgtiny_OK) {
+-		svgtiny_list_free(pts);
+-		return res;
+-	}
+-
+-	/* There must be at least a single point for the gradient */
+-        if (svgtiny_list_size(pts) == 0) {
+-		svgtiny_list_free(pts);
+-		return svgtiny_OK;
+-        }
+-
+-	/* render lines */
+-	res = add_gradient_lines(state, grad, pts, min_pt);
+-
+-	svgtiny_list_free(pts);
++	p[0] = svgtiny_PATH_MOVE;
++	p[1] = p[10] = x;
++	p[2] = p[5] = y;
++	p[3] = p[6] = p[9] = svgtiny_PATH_LINE;
++	p[4] = p[7] = x + width;
++	p[8] = p[11] = y + height;
++	p[12] = svgtiny_PATH_CLOSE;
++	svgtiny_transform_path(p, 13, state);
++	clip->n = 1;
++	clip->part[0].path = p;
++	clip->part[0].path_length = 13;
++	clip->part[0].value = clip->part[0].weight = 1;
++	clip->next = state->clip;
++	clip->link = state->owner->clips;
++	clip->index = clip->link != NULL ? clip->link->index + 1 : 0;
++	state->owner->clips = clip;
++	state->clip = clip;
++	return svgtiny_OK;
++}
+ 
+-	return res;
++/* library internal interface */
++svgtiny_code svgtiny_apply_clip(struct svgtiny_parse_state *state,
++		const float *p, unsigned int n)
++{
++	unsigned int which;
++
++	for (which = 0; which < 2; which++) {
++		bool mask = which == 1;
++		dom_element *ref = mask ? state->mask_ref : state->clip_ref;
++		struct svgtiny_diagram scratch;
++		struct svgtiny_parse_state sub;
++		svgtiny_code code;
++		bool box;
++
++		if (mask)
++			state->mask_ref = NULL;
++		else
++			state->clip_ref = NULL;
++		if (ref == NULL || state->depth > SVGTINY_DEPTH_MAX ||
++				!element_is(ref, mask ? state->interned_mask :
++					state->interned_clipPath))
++			continue;
++		memset(&scratch, 0, sizeof(scratch));
++		sub = *state;
++		sub.diagram = &scratch;
++		sub.depth++;
++		sub.clip = NULL;
++		svgtiny_context_style(&sub, ref);
++		sub.geometry = !mask;
++		box = attribute_is(ref, mask ?
++				state->interned_maskContentUnits :
++				state->interned_clipPathUnits,
++				state->interned_objectBoundingBox);
++		if (box) {
++			struct svgtiny_extent e;
++
++			/* a group's box is not known here: it is left
++			 * unclipped, and an outline has no inside to clip */
++			if (p == NULL || !svgtiny_path_extent(p, n, &e))
++				continue;
++			svgtiny_matrix_multiply(&sub.ctm, e.x1 - e.x0, 0, 0,
++					e.y1 - e.y0, e.x0, e.y0);
++			sub.viewport_width = sub.viewport_height = 1;
++		}
++		svgtiny_parse_paint_attributes(ref, &sub);
++		if (!mask)
++			svgtiny_parse_transform_attributes(ref, &sub);
++		/* a clip or mask of its own cuts everything in it */
++		if (sub.clip_ref == ref)
++			sub.clip_ref = NULL;
++		if (sub.mask_ref == ref)
++			sub.mask_ref = NULL;
++		sub.clip = state->clip;
++		svgtiny_apply_clip(&sub, NULL, 0);
++		state->clip = sub.clip;
++		sub.clip = NULL;
++		code = svgtiny_parse_children(ref, &sub);
++		if (code == svgtiny_OK)
++			code = clip_take(&scratch, mask, mask &&
++					sub.mask_alpha, state);
++		scratch_free(&scratch);
++		if (code != svgtiny_OK)
++			return code;
++	}
++	return svgtiny_OK;
+ }
+ 
++/** The most tiles of a pattern drawn over a shape. */
++#define PATTERN_TILES_MAX 1024
+ 
+-/**
+- * Add a path with a linear gradient fill to the diagram.
+- */
+-svgtiny_code
+-svgtiny_gradient_add_fill_path(float *p,
+-			       unsigned int n,
+-			       struct svgtiny_parse_state *state)
++/** Fill a path with a pattern: its tiles, seen through the path. */
++static svgtiny_code pattern_fill(dom_element *element, const float *p,
++		unsigned int n, const struct svgtiny_extent *box,
++		struct svgtiny_parse_state *state)
+ {
+-	struct grad_vector vector; /* gradient vector */
+-	struct svgtiny_transformation_matrix trans;
+-	struct svgtiny_list *pts;
+-	unsigned int min_pt = 0;
+-	struct svgtiny_parse_state_gradient *grad;
+-	svgtiny_code res;
+-
+-	assert(state->fill == svgtiny_LINEAR_GRADIENT);
+-	/* original path should not be filled as a shape is added here */
+-	state->fill = svgtiny_TRANSPARENT;
+-
+-	grad = &state->fill_grad;
+-
+-	/* at least two stops are required to form a valid gradient */
+-	if (grad->linear_gradient_stop_count < 2) {
+-		if (grad->linear_gradient_stop_count == 1) {
+-			/* fill the shape with stop colour */
+-			state->fill = grad->gradient_stop[0].color;
++	struct svgtiny_parse_state sub = *state;
++	struct svgtiny_transformation_matrix place;
++	struct svgtiny_clip *clip;
++	struct chain chain;
++	dom_string *v, *view_box;
++	dom_element *content = NULL;
++	bool shape = true, inside = false;
++	float x, y, w, h, inv[6], tx0, ty0, tx1, ty1, *copy;
++	svgtiny_code code = svgtiny_OK;
++	unsigned int i;
++	int cx, cy;
++
++	if (state->depth > SVGTINY_DEPTH_MAX)
++		return svgtiny_OK;
++	chain_get(&chain, element, state);
++	v = chain_attribute(&chain, state->interned_patternUnits);
++	if (v != NULL) {
++		shape = !dom_string_isequal(v, state->interned_userSpaceOnUse);
++		dom_string_unref(v);
++	}
++	v = chain_attribute(&chain, state->interned_patternContentUnits);
++	if (v != NULL) {
++		inside = dom_string_isequal(v,
++				state->interned_objectBoundingBox);
++		dom_string_unref(v);
++	}
++	x = chain_length(&chain, state->interned_x, shape,
++			state->viewport_width, 0);
++	y = chain_length(&chain, state->interned_y, shape,
++			state->viewport_height, 0);
++	w = chain_length(&chain, state->interned_width, shape,
++			state->viewport_width, 0);
++	h = chain_length(&chain, state->interned_height, shape,
++			state->viewport_height, 0);
++	if (shape) {
++		x = box->x0 + x * (box->x1 - box->x0);
++		y = box->y0 + y * (box->y1 - box->y0);
++		w *= box->x1 - box->x0;
++		h *= box->y1 - box->y0;
++	}
++	/* its content is that of the first along the chain with any */
++	for (i = 0; i < chain.n && content == NULL; i++) {
++		dom_node *first = NULL;
++		dom_element *child;
++
++		dom_node_get_first_child(chain.element[i], &first);
++		child = svgtiny_element_from(first);
++		if (child != NULL) {
++			content = chain.element[i];
++			dom_node_unref(child);
+ 		}
++	}
++	if (content == NULL || !(w > 0) || !(h > 0)) {
++		chain_free(&chain);
+ 		return svgtiny_OK;
+ 	}
+ 
+-	compute_gradient_vector(p, n, state, grad, &vector);
+-
+-#ifdef GRADIENT_DEBUG
+-	/* debug strips */
+-	res = add_debug_gradient_strips(state, &vector);
+-	if (res != svgtiny_OK) {
+-		return res;
+-	}
+-#endif
+-
+-	/* invert gradient transform for applying to vertices */
+-	svgtiny_invert_matrix(&grad->gradient_transform, &trans);
+-#ifdef GRADIENT_DEBUG
+-	fprintf(stderr, "inverse transform %g %g %g %g %g %g\n",
+-		trans[0], trans[1], trans[2], trans[3],
+-		trans[4], trans[5]);
+-#endif
+-
+-	/* compute points on the path for triangle vertices */
+-	pts = svgtiny_list_create(sizeof (struct grad_point));
+-	if (!pts) {
++	/* what shows is the path */
++	clip = calloc(1, sizeof(*clip) + sizeof(clip->part[0]));
++	copy = malloc(n * sizeof(*copy));
++	if (clip == NULL || copy == NULL) {
++		free(clip);
++		free(copy);
++		chain_free(&chain);
+ 		return svgtiny_OUT_OF_MEMORY;
+ 	}
+-	res = compute_grad_points(p, n, &trans, &vector, pts, &min_pt);
+-	if (res != svgtiny_OK) {
+-		svgtiny_list_free(pts);
+-		return res;
+-	}
+-
+-        /* There must be at least a single point for the gradient */
+-        if (svgtiny_list_size(pts) == 0) {
+-		svgtiny_list_free(pts);
++	memcpy(copy, p, n * sizeof(*copy));
++	svgtiny_transform_path(copy, n, state);
++	clip->n = 1;
++	clip->part[0].path = copy;
++	clip->part[0].path_length = n;
++	clip->part[0].even_odd = state->even_odd;
++	clip->part[0].value = clip->part[0].weight = 1;
++	clip->next = state->clip;
++	clip->link = state->owner->clips;
++	clip->index = clip->link != NULL ? clip->link->index + 1 : 0;
++	state->owner->clips = clip;
++
++	svgtiny_context_style(&sub, content);
++	sub.clip = clip;
++	sub.depth++;
++	sub.opacity = state->opacity * state->fill_opacity;
++	place = (struct svgtiny_transformation_matrix) { 1, 0, 0, 1, 0, 0 };
++	v = chain_attribute(&chain, state->interned_patternTransform);
++	if (v != NULL) {
++		svgtiny_parse_transform(dom_string_data(v),
++				dom_string_byte_length(v), &place);
++		dom_string_unref(v);
++	}
++	if (!invert(&place, inv)) {
++		chain_free(&chain);
+ 		return svgtiny_OK;
+-        }
+-
+-	/* render triangles */
+-	res = add_gradient_triangles(state, grad, pts, min_pt);
+-	if (res != svgtiny_OK) {
+-		svgtiny_list_free(pts);
+-		return res;
+ 	}
+-
+-#ifdef GRADIENT_DEBUG_VECTOR
+-	/* render gradient vector for debugging */
+-	res = add_debug_gradient_vector(state, &vector);
+-	if (res != svgtiny_OK) {
+-		svgtiny_list_free(pts);
+-		return res;
++	/* the tiles the path's box touches */
++	tx0 = ty0 = FLT_MAX;
++	tx1 = ty1 = -FLT_MAX;
++	for (i = 0; i < 4; i++) {
++		float bx = i & 1 ? box->x1 : box->x0;
++		float by = i & 2 ? box->y1 : box->y0;
++		float px = (inv[0] * bx + inv[2] * by + inv[4] - x) / w;
++		float py = (inv[1] * bx + inv[3] * by + inv[5] - y) / h;
++
++		if (px < tx0) tx0 = px;
++		if (px > tx1) tx1 = px;
++		if (py < ty0) ty0 = py;
++		if (py > ty1) ty1 = py;
++	}
++	if ((ceilf(tx1) - floorf(tx0)) * (ceilf(ty1) - floorf(ty0)) >
++			PATTERN_TILES_MAX) {
++		chain_free(&chain);
++		return svgtiny_OK;
+ 	}
+-#endif
+-
+-#ifdef GRADIENT_DEBUG
+-	/* render triangle vertices with r values for debugging */
+-	res = add_debug_gradient_vertices(state, pts);
+-	if (res != svgtiny_OK) {
+-		svgtiny_list_free(pts);
+-		return res;
++	svgtiny_matrix_multiply(&sub.ctm, place.a, place.b, place.c, place.d,
++			place.e, place.f);
++	view_box = chain_attribute(&chain, state->interned_viewBox);
++	for (cy = (int) floorf(ty0 + 1e-4f); code == svgtiny_OK &&
++			cy < (int) ceilf(ty1 - 1e-4f); cy++) {
++		for (cx = (int) floorf(tx0 + 1e-4f); code == svgtiny_OK &&
++				cx < (int) ceilf(tx1 - 1e-4f); cx++) {
++			struct svgtiny_parse_state tile = sub;
++
++			svgtiny_matrix_multiply(&tile.ctm, 1, 0, 0, 1,
++					x + cx * w, y + cy * h);
++			code = svgtiny_clip_rect(&tile, 0, 0, w, h);
++			if (code != svgtiny_OK)
++				break;
++			if (view_box != NULL)
++				svgtiny_apply_viewbox(element, view_box, w, h,
++						&tile);
++			else if (inside)
++				svgtiny_matrix_multiply(&tile.ctm,
++						box->x1 - box->x0, 0, 0,
++						box->y1 - box->y0, 0, 0);
++			else
++				svgtiny_matrix_multiply(&tile.ctm, 1, 0, 0, 1,
++						-x, -y);
++			code = svgtiny_parse_children(content, &tile);
++		}
+ 	}
+-#endif
++	if (view_box != NULL)
++		dom_string_unref(view_box);
++	chain_free(&chain);
++	return code;
++}
+ 
+-	svgtiny_list_free(pts);
++/* library internal interface */
++svgtiny_code svgtiny_resolve_paint(dom_element *server, const float *p,
++		unsigned int n, bool stroke, struct svgtiny_parse_state *state,
++		const struct svgtiny_gradient **gradient,
++		svgtiny_colour *colour, float *alpha)
++{
++	struct svgtiny_extent box;
+ 
++	*gradient = NULL;
++	*colour = svgtiny_TRANSPARENT;
++	if (server == NULL || !svgtiny_path_extent(p, n, &box))
++		return svgtiny_OK;
++	if (element_is(server, state->interned_linearGradient))
++		return gradient_make(server, false, state, &box, gradient,
++				colour, alpha);
++	if (element_is(server, state->interned_radialGradient))
++		return gradient_make(server, true, state, &box, gradient,
++				colour, alpha);
++	if (!stroke && element_is(server, state->interned_pattern))
++		return pattern_fill(server, p, n, &box, state);
+ 	return svgtiny_OK;
+ }
+diff --git a/src/svgtiny_internal.h b/src/svgtiny_internal.h
+index 20c3e22..f4729b8 100644
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -16,13 +16,21 @@
+ #define UNUSED(x) ((void) (x))
+ #endif
+ 
+-struct svgtiny_gradient_stop {
+-	float offset;
+-	svgtiny_colour color;
+-};
++/** a fill or stroke that is a gradient or a pattern */
++#define svgtiny_PAINT_SERVER 0x2000000
++/** the color of the element it is used on, which is what inherits */
++#define svgtiny_CURRENT_COLOR 0x4000000
++
++/** how deep elements, and what they refer to, may nest */
++#define SVGTINY_DEPTH_MAX 32
+ 
+-#define svgtiny_MAX_STOPS 10
+-#define svgtiny_LINEAR_GRADIENT 0x2000000
++/** the most elements drawn, each time one is referred to counting */
++#define SVGTINY_ELEMENTS_MAX 20000
++
++/** the box round a path */
++struct svgtiny_extent {
++	float x0, y0, x1, y1;
++};
+ 
+ /**
+  * svg transform matrix
+@@ -34,13 +42,6 @@ struct svgtiny_transformation_matrix {
+ 	float a, b, c, d, e, f;
+ };
+ 
+-struct svgtiny_parse_state_gradient {
+-	unsigned int linear_gradient_stop_count;
+-	dom_string *gradient_x1, *gradient_y1, *gradient_x2, *gradient_y2;
+-	struct svgtiny_gradient_stop gradient_stop[svgtiny_MAX_STOPS];
+-	bool gradient_user_space_on_use;
+-	struct svgtiny_transformation_matrix gradient_transform;
+-};
+ 
+ 
+ /**
+@@ -115,9 +116,34 @@ struct svgtiny_parse_state {
+ 	bool even_odd;	/* fill-rule */
+ 	bool undisplayed;
+ 
+-	/* gradients */
+-	struct svgtiny_parse_state_gradient fill_grad;
+-	struct svgtiny_parse_state_gradient stroke_grad;
++	/* the elements the fill and the stroke are of; these and the ones
++	 * below are the document's, which outlives the parse (VitaSurf) */
++	svgtiny_colour color;	/* what currentColor is */
++	float color_alpha;
++	dom_element *fill_server;
++	dom_element *stroke_server;
++
++	/* the element's own clip-path and mask, until they are applied, and
++	 * what everything drawn is seen through */
++	dom_element *clip_ref;
++	dom_element *mask_ref;
++	const struct svgtiny_clip *clip;
++	bool mask_alpha;	/* mask-type: alpha */
++	/* reading a clipping path: shapes count whatever their paint */
++	bool geometry;
++	bool clip_even_odd;	/* clip-rule */
++
++	enum svgtiny_cap stroke_cap;
++	enum svgtiny_join stroke_join;
++	float miter_limit;
++	bool fixed_stroke;	/* vector-effect: non-scaling-stroke */
++	bool overflow_visible;
++	dom_element *marker_start, *marker_mid, *marker_end;
++
++	/* the diagram gradients and clips belong to, where diagram is a
++	 * scratch one */
++	struct svgtiny_diagram *owner;
++	int depth;
+ 
+ 	/* Interned strings */
+ #define SVGTINY_STRING_ACTION2(n,nn) dom_string *interned_##n;
+@@ -142,6 +168,9 @@ struct svgtiny_parse_internal_operation {
+ 		SVGTIOP_OFFSET,
+ 		SVGTIOP_DASHARRAY,
+ 		SVGTIOP_WORD,	/* a keyword or a font's, by its key */
++		SVGTIOP_TRANSFORM,
++		SVGTIOP_ORIGIN,	/* two lengths, the second to param */
++		SVGTIOP_URL,	/* an element, by its fragment, or none */
+ 	} operation;
+ 	void *param;
+ 	void *value;
+@@ -151,13 +180,28 @@ struct svgtiny_parse_internal_operation {
+ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state);
+ void svgtiny_transform_path(float *p, unsigned int n,
+ 		struct svgtiny_parse_state *state);
++/** Make a currentColor paint the element's color. */
++void svgtiny_resolve_current(struct svgtiny_parse_state *state);
++/** The style an element inherits where it is in the document, for what is
++ * drawn by reference to it. */
++void svgtiny_context_style(struct svgtiny_parse_state *state,
++		dom_element *element);
++void svgtiny_initial_style(struct svgtiny_parse_state *state);
++void svgtiny_parse_paint_attributes(dom_element *node,
++		struct svgtiny_parse_state *state);
++void svgtiny_parse_transform_attributes(dom_element *node,
++		struct svgtiny_parse_state *state);
++svgtiny_code svgtiny_parse_children(dom_element *element,
++		struct svgtiny_parse_state *state);
++void svgtiny_apply_viewbox(dom_element *element, dom_string *view_box,
++		float width, float height, struct svgtiny_parse_state *state);
+ 
+ /* svgtiny_parse.c */
+ svgtiny_code svgtiny_parse_inline_style(dom_element *node,
+ 		struct svgtiny_parse_state *state,
+ 		struct svgtiny_parse_internal_operation *ops);
+ svgtiny_code svgtiny_parse_length_font(const char *text, size_t textlen,
+-		int viewport_size, float font_size, float *length);
++		float viewport_size, float font_size, float *length);
+ svgtiny_code svgtiny_parse_attributes(dom_element *node,
+ 		struct svgtiny_parse_state *state,
+ 		struct svgtiny_parse_internal_operation *ops);
+@@ -167,7 +211,7 @@ svgtiny_code svgtiny_parse_element_from_href(dom_element *node,
+ svgtiny_code svgtiny_parse_poly_points(const char *data, size_t datalen,
+ 		float *pointv, unsigned int *pointc);
+ svgtiny_code svgtiny_parse_length(const char *text, size_t textlen,
+-		int viewport_size, float *length);
++		float viewport_size, float *length);
+ svgtiny_code svgtiny_parse_transform(const char *text, size_t textlen,
+ 		struct svgtiny_transformation_matrix *tm);
+ svgtiny_code svgtiny_parse_color(const char *text, size_t textlen,
+@@ -176,6 +220,8 @@ svgtiny_code svgtiny_parse_viewbox(const char *text, size_t textlen,
+ 		float viewport_width, float viewport_height,
+ 		bool preserve_aspect,
+ 				   struct svgtiny_transformation_matrix *tm);
++svgtiny_code svgtiny_parse_viewbox_params(const char *text, size_t textlen,
++		float *paramv);
+ svgtiny_code svgtiny_parse_viewbox_size(const char *text, size_t textlen,
+ 		float *width, float *height);
+ svgtiny_code svgtiny_parse_declarations(const char *text, const char *end,
+@@ -197,13 +243,21 @@ svgtiny_code svgtiny_parse_path_data(const char *text, size_t textlen,
+ 		float **pointv, unsigned int *pointc);
+ 
+ /* svgtiny_gradient.c */
+-svgtiny_code svgtiny_update_gradient(dom_element *grad_element,
+-		struct svgtiny_parse_state *state,
+-		struct svgtiny_parse_state_gradient *grad);
+-svgtiny_code svgtiny_gradient_add_fill_path(float *p, unsigned int n,
+-		struct svgtiny_parse_state *state);
+-svgtiny_code svgtiny_gradient_add_stroke_path(float *p, unsigned int n,
+-		struct svgtiny_parse_state *state);
++/** The element a node is or that follows it, taking and giving its
++ * reference; NULL when none does. */
++dom_element *svgtiny_element_from(dom_node *node);
++bool svgtiny_path_extent(const float *p, unsigned int n,
++		struct svgtiny_extent *e);
++void svgtiny_matrix_multiply(struct svgtiny_transformation_matrix *m,
++		float a, float b, float c, float d, float e, float f);
++svgtiny_code svgtiny_resolve_paint(dom_element *server, const float *p,
++		unsigned int n, bool stroke, struct svgtiny_parse_state *state,
++		const struct svgtiny_gradient **gradient,
++		svgtiny_colour *colour, float *alpha);
++svgtiny_code svgtiny_apply_clip(struct svgtiny_parse_state *state,
++		const float *p, unsigned int n);
++svgtiny_code svgtiny_clip_rect(struct svgtiny_parse_state *state,
++		float x, float y, float width, float height);
+ 
+ /* svgtiny_list.c */
+ struct svgtiny_list *svgtiny_list_create(size_t item_size);
+diff --git a/src/svgtiny_parse.c b/src/svgtiny_parse.c
+index 2174b92..91a8342 100644
+--- a/src/svgtiny_parse.c
++++ b/src/svgtiny_parse.c
+@@ -645,6 +645,23 @@ parse_transform_parameters(const char **cursor,
+ 			return err;
+ 		}
+ 		*cursor = tokend;
++		/* a CSS transform's units: a length's pixels are none, and
++		 * angles are made degrees */
++		if (textend - *cursor >= 2 &&
++				strncmp(*cursor, "px", 2) == 0) {
++			*cursor += 2;
++		} else if (textend - *cursor >= 3 &&
++				strncmp(*cursor, "deg", 3) == 0) {
++			*cursor += 3;
++		} else if (textend - *cursor >= 3 &&
++				strncmp(*cursor, "rad", 3) == 0) {
++			*cursor += 3;
++			paramv[param_idx] *= 180 / 3.14159265f;
++		} else if (textend - *cursor >= 4 &&
++				strncmp(*cursor, "turn", 4) == 0) {
++			*cursor += 4;
++			paramv[param_idx] *= 360;
++		}
+ 
+ 		/* advance cursor past optional whitespace */
+ 		advance_whitespace(cursor, textend);
+@@ -670,10 +687,8 @@ parse_transform_parameters(const char **cursor,
+ 			}
+ 		}
+ 
+-		if ((*cursor) == tokend) {
+-			/* no comma or whitespace between parameters */
+-			return svgtiny_SVG_ERROR;
+-		}
++		advance_whitespace(cursor, textend);
++		/* a sign or a point is enough to part them (VitaSurf) */
+ 	}
+ 	/* too many parameters for transform given */
+ 	return svgtiny_SVG_ERROR;
+@@ -781,6 +796,17 @@ parse_hex_color(const char **cursor, const char *textend, svgtiny_colour *c,
+  *
+  * The only actual supported color function is rgb
+  */
++/** One channel of an hsl() colour. */
++static float hsl_channel(float h, float s, float l, float n)
++{
++	float k = fmodf(n + h / 30, 12);
++	float a = s * (l < 1 - l ? l : 1 - l);
++	float m = k - 3 < 9 - k ? k - 3 : 9 - k;
++
++	m = m > 1 ? 1 : m < -1 ? -1 : m;
++	return (l - a * m) * 255;
++}
++
+ static inline svgtiny_code
+ parse_color_function(const char **cursorout,
+ 		     const char *textend,
+@@ -792,6 +818,7 @@ parse_color_function(const char **cursorout,
+ 	svgtiny_code res;
+ 	float argf[4];
+ 	int idx; /* argument index */
++	bool hsl = false;
+ 
+ 	/* rgb() and rgba(), commas or spaces between the channels and a
+ 	 * comma or a slash before the alpha, a number or a percentage
+@@ -808,6 +835,12 @@ parse_color_function(const char **cursorout,
+ 	    (cursor[2] == 'b' || cursor[2] == 'B') &&
+ 	    cursor[3] == '(') {
+ 		cursor += 4;
++	} else if ((textend - cursor) >= 5 &&
++			strncasecmp(cursor, "hsl", 3) == 0 &&
++			(cursor[3] == '(' || (cursor[4] == '(' &&
++				(cursor[3] == 'a' || cursor[3] == 'A')))) {
++		cursor += cursor[3] == '(' ? 4 : 5;
++		hsl = true;
+ 	} else {
+ 		return svgtiny_SVG_ERROR;
+ 	}
+@@ -821,7 +854,20 @@ parse_color_function(const char **cursorout,
+ 			return svgtiny_SVG_ERROR;
+ 		}
+ 		cursor = argend;
+-		if (cursor < textend && *cursor == '%') {
++		if (hsl && idx < 3) {
++			if (textend - cursor >= 3 &&
++					strncasecmp(cursor, "deg", 3) == 0)
++				cursor += 3;
++			else if (cursor < textend && *cursor == '%')
++				cursor++;
++			if (idx == 0) {
++				argf[0] = fmodf(argf[0], 360);
++				if (argf[0] < 0)
++					argf[0] += 360;
++			} else if (argf[idx] > 100) {
++				argf[idx] = 100;
++			}
++		} else if (cursor < textend && *cursor == '%') {
+ 			argf[idx] = idx == 3 ? argf[idx] / 100 :
+ 					argf[idx] * 255 / 100;
+ 			cursor++;
+@@ -829,7 +875,7 @@ parse_color_function(const char **cursorout,
+ 		if (argf[idx] < 0) {
+ 			argf[idx] = 0;
+ 		}
+-		if (argf[idx] > (idx == 3 ? 1 : 255)) {
++		if (argf[idx] > (idx == 3 ? 1 : hsl ? 360 : 255)) {
+ 			argf[idx] = idx == 3 ? 1 : 255;
+ 		}
+ 		advance_whitespace(&cursor, textend);
+@@ -848,6 +894,14 @@ parse_color_function(const char **cursorout,
+ 		return svgtiny_SVG_ERROR;
+ 	}
+ 
++	if (hsl) {
++		float h = argf[0], sat = argf[1] / 100, l = argf[2] / 100;
++
++		argf[0] = hsl_channel(h, sat, l, 0);
++		argf[1] = hsl_channel(h, sat, l, 8);
++		argf[2] = hsl_channel(h, sat, l, 4);
++	}
++
+ 	*cursorout = cursor;
+ 	if (alpha != NULL) {
+ 		*alpha = idx == 3 ? argf[3] : 1;
+@@ -860,68 +914,60 @@ parse_color_function(const char **cursorout,
+ 
+ 
+ /**
+- * parse a paint url
+- *
+- * /todo this does not cope with any url that is not a fragment which
+- *       identifies a gradient paint server.
++ * Read an element's url(), quoted or not (VitaSurf): *element is NULL when
++ * the document has none of that name. The element is not referenced: the
++ * document holds it for as long as the parse lasts.
+  */
+-static inline svgtiny_code
+-parse_paint_url(const char **cursorout,
++static svgtiny_code
++parse_element_url(const char **cursorout,
+ 		const char *textend,
+-		struct svgtiny_parse_state_gradient *grad,
+ 		struct svgtiny_parse_state *state,
+-		svgtiny_colour *c)
++		dom_element **element)
+ {
+ 	const char *cursor = *cursorout;
+-	svgtiny_code res;
+-	dom_element *ref; /* referenced element */
+-
+-	if (grad == NULL) {
+-		return svgtiny_SVG_ERROR;
+-	}
+-
+-	if ((textend - cursor) < 6) {
+-		/* must be at least six characters to be a url */
+-		return svgtiny_SVG_ERROR;
+-	}
++	dom_element *ref = NULL;
++	dom_string *id = NULL;
++	const char *from;
++	char quote = 0;
+ 
+-	if (((cursor[0] != 'u') && (cursor[0] != 'U')) ||
+-	    ((cursor[1] != 'r') && (cursor[1] != 'R')) ||
+-	    ((cursor[2] != 'l') && (cursor[2] != 'L')) ||
+-	    (cursor[3] != '('))
+-	{
+-		/* only function currently supported is url */
++	*element = NULL;
++	if (textend - cursor < 5 || strncasecmp(cursor, "url(", 4) != 0)
+ 		return svgtiny_SVG_ERROR;
+-	}
+ 	cursor += 4;
+-
+-	res = element_from_url(&cursor, textend - cursor, state, &ref);
+-	if (res != svgtiny_OK){
+-		return res;
+-	}
+-	if (ref == NULL) {
+-		/* unable to find referenced element */
+-		return svgtiny_SVG_ERROR;
++	advance_whitespace(&cursor, textend);
++	if (cursor < textend && (*cursor == '"' || *cursor == '\''))
++		quote = *cursor++;
++	/* what comes before the fragment is taken to be this document */
++	while (cursor < textend && *cursor != '#' && *cursor != ')')
++		cursor++;
++	if (cursor < textend && *cursor == '#')
++		cursor++;
++	from = cursor;
++	while (cursor < textend && (quote != 0 ? *cursor != quote :
++			(*cursor != ')' && *cursor != ' ')))
++		cursor++;
++	if (cursor > from && dom_string_create_interned(
++			(const uint8_t *) from, cursor - from, &id) ==
++			DOM_NO_ERR) {
++		if (dom_document_get_element_by_id(state->document, id,
++				&ref) != DOM_NO_ERR)
++			ref = NULL;
++		dom_string_unref(id);
+ 	}
+-
+-	if ((cursor >= textend) || (*cursor != ')')) {
+-		/* no close bracket on url */
++	while (cursor < textend && *cursor != ')')
++		cursor++;
++	if (cursor < textend)
++		cursor++;
++	*cursorout = cursor;
++	if (ref != NULL) {
++		*element = ref;
+ 		dom_node_unref(ref);
+-		return svgtiny_SVG_ERROR;
+ 	}
+-	cursor++;
+-
+-	/* find and update gradient */
+-	res = svgtiny_update_gradient(ref, state, grad);
+-	if (res == svgtiny_OK) {
+-		*c = svgtiny_LINEAR_GRADIENT;
+-	}
+-	dom_node_unref(ref);
+-
+-	return res;
++	return svgtiny_OK;
+ }
+ 
+ 
++
+ /**
+  * parse a none token
+  *
+@@ -966,7 +1012,7 @@ svgtiny_parse_color_alpha(const char *text, size_t textlen, svgtiny_colour *c,
+ static svgtiny_code
+ svgtiny_parse_paint(const char *text,
+ 		    size_t textlen,
+-		    struct svgtiny_parse_state_gradient *grad,
++		    dom_element **server,
+ 		    struct svgtiny_parse_state *state,
+ 		    svgtiny_colour *c,
+ 		    float *alpha)
+@@ -984,13 +1030,43 @@ svgtiny_parse_paint(const char *text,
+ 		return res;
+ 	}
+ 
+-	/* attempt to parse element as a paint url */
+-	res = parse_paint_url(&cursor, textend, grad, state, c);
+-	if (res == svgtiny_OK) {
+-		return res;
++	/* a gradient or a pattern, and what to paint with when the document
++	 * has neither of that name: nothing unless it says (VitaSurf) */
++	if (parse_element_url(&cursor, textend, state, server) == svgtiny_OK) {
++		if (*server != NULL) {
++			*c = svgtiny_PAINT_SERVER;
++			return svgtiny_OK;
++		}
++		advance_whitespace(&cursor, textend);
++		if (cursor < textend && svgtiny_parse_none(cursor, textend) !=
++				svgtiny_OK &&
++				svgtiny_parse_color_alpha(cursor,
++					textend - cursor, c, alpha) ==
++				svgtiny_OK)
++			return svgtiny_OK;
++		*alpha = 1;
++		*c = svgtiny_TRANSPARENT;
++		return svgtiny_OK;
++	}
++
++	while (textend > cursor && isspace((unsigned char) textend[-1]))
++		textend--;
++	if (textend - cursor == 12 &&
++			strncasecmp(cursor, "currentcolor", 12) == 0) {
++		*c = svgtiny_CURRENT_COLOR;
++		return svgtiny_OK;
+ 	}
+ 
+-	return svgtiny_parse_color_alpha(cursor, textend - cursor, c, alpha);
++	{
++		/* what is no paint, inherit among it, changes nothing */
++		svgtiny_colour was = *c;
++
++		res = svgtiny_parse_color_alpha(cursor, textend - cursor, c,
++				alpha);
++		if (res != svgtiny_OK)
++			*c = was;
++	}
++	return res;
+ }
+ 
+ 
+@@ -1031,7 +1107,7 @@ svgtiny_parse_offset(const char *text, size_t textlen, float *offset)
+  * and lengths that are all zero draw the stroke solid.
+  */
+ static svgtiny_code
+-svgtiny_parse_dasharray(const char *text, size_t textlen, int viewport_size,
++svgtiny_parse_dasharray(const char *text, size_t textlen, float viewport_size,
+ 			struct svgtiny_parse_state *state)
+ {
+ 	float dash[SVGTINY_DASH_MAX];
+@@ -1259,6 +1335,40 @@ svgtiny_parse_word(const char *text, size_t len,
+ 			state->even_odd = true;
+ 		else if (svgtiny_word(text, len, "nonzero"))
+ 			state->even_odd = false;
++	} else if (field == &state->clip_even_odd) {
++		if (svgtiny_word(text, len, "evenodd"))
++			state->clip_even_odd = true;
++		else if (svgtiny_word(text, len, "nonzero"))
++			state->clip_even_odd = false;
++	} else if (field == &state->stroke_cap) {
++		if (svgtiny_word(text, len, "butt"))
++			state->stroke_cap = svgtiny_CAP_BUTT;
++		else if (svgtiny_word(text, len, "round"))
++			state->stroke_cap = svgtiny_CAP_ROUND;
++		else if (svgtiny_word(text, len, "square"))
++			state->stroke_cap = svgtiny_CAP_SQUARE;
++	} else if (field == &state->stroke_join) {
++		if (svgtiny_word(text, len, "round"))
++			state->stroke_join = svgtiny_JOIN_ROUND;
++		else if (svgtiny_word(text, len, "bevel"))
++			state->stroke_join = svgtiny_JOIN_BEVEL;
++		else if (!svgtiny_word(text, len, "inherit"))
++			state->stroke_join = svgtiny_JOIN_MITER;
++	} else if (field == &state->miter_limit) {
++		const char *end = text + len;
++		float v = 0;
++
++		if (svgtiny_parse_number(text, &end, &v) == svgtiny_OK &&
++				v >= 1)
++			state->miter_limit = v;
++	} else if (field == &state->fixed_stroke) {
++		state->fixed_stroke = svgtiny_word(text, len,
++				"non-scaling-stroke");
++	} else if (field == &state->overflow_visible) {
++		state->overflow_visible = svgtiny_word(text, len, "visible") ||
++				svgtiny_word(text, len, "auto");
++	} else if (field == &state->mask_alpha) {
++		state->mask_alpha = svgtiny_word(text, len, "alpha");
+ 	} else if (field == &state->undisplayed) {
+ 		state->undisplayed = svgtiny_word(text, len, "none");
+ 	}
+@@ -1294,7 +1404,11 @@ dispatch_op(const char *value,
+ 		/* the colour's own alpha goes with the paint it set
+ 		 * (VitaSurf) */
+ 		if (res == svgtiny_OK) {
+-			if (styleop->value == &state->fill)
++			if (styleop->value == &state->color) {
++				state->color_alpha = alpha;
++				if (state->color >= svgtiny_PAINT_SERVER)
++					state->color = 0;
++			} else if (styleop->value == &state->fill)
+ 				state->fill_paint_alpha = alpha;
+ 			else if (styleop->value == &state->stroke)
+ 				state->stroke_paint_alpha = alpha;
+@@ -1313,14 +1427,14 @@ dispatch_op(const char *value,
+ 	case SVGTIOP_LENGTH:
+ 		res = svgtiny_parse_length(value,
+ 				     value_len,
+-				     (int) *((float *)styleop->param),
++				     *((float *)styleop->param),
+ 				     styleop->value);
+ 		break;
+ 
+ 	case SVGTIOP_INTLENGTH:
+ 		res = svgtiny_parse_length(value,
+ 				     value_len,
+-				     (int) *((float *)styleop->param),
++				     *((float *)styleop->param),
+ 				     &parse_len);
+ 		*((int *)styleop->value) = parse_len;
+ 		break;
+@@ -1331,10 +1445,48 @@ dispatch_op(const char *value,
+ 
+ 	case SVGTIOP_DASHARRAY:
+ 		res = svgtiny_parse_dasharray(value, value_len,
+-				(int) *((float *)styleop->param),
++				*((float *)styleop->param),
+ 				styleop->value);
+ 		break;
+ 
++	case SVGTIOP_TRANSFORM: {
++		struct svgtiny_transformation_matrix m = { 1, 0, 0, 1, 0, 0 };
++
++		svgtiny_parse_transform(value, value_len, &m);
++		*((struct svgtiny_transformation_matrix *) styleop->value) = m;
++		break;
++	}
++
++	case SVGTIOP_ORIGIN: {
++		const char *end = value + value_len, *second = value;
++		float x = 0, y = 0;
++
++		while (second < end && !isspace((unsigned char) *second))
++			second++;
++		if (svgtiny_parse_length(value, second - value,
++				state->viewport_width, &x) != svgtiny_OK)
++			break;
++		advance_whitespace(&second, end);
++		if (second < end)
++			svgtiny_parse_length(second, end - second,
++					state->viewport_height, &y);
++		*((float *) styleop->value) = x;
++		*((float *) styleop->param) = y;
++		break;
++	}
++
++	case SVGTIOP_URL: {
++		const char *cursor = value, *end = value + value_len;
++		dom_element *ref = NULL;
++
++		advance_whitespace(&cursor, end);
++		if (svgtiny_parse_none(cursor, end) == svgtiny_OK ||
++				parse_element_url(&cursor, end, state, &ref) ==
++				svgtiny_OK)
++			*((dom_element **) styleop->value) = ref;
++		break;
++	}
++
+ 	case SVGTIOP_WORD:
+ 		svgtiny_parse_word(value, value_len, state, styleop->value);
+ 		break;
+@@ -1470,7 +1622,7 @@ svgtiny_parse_poly_points(const char *text,
+ svgtiny_code
+ svgtiny_parse_length_font(const char *text,
+ 			  size_t textlen,
+-			  int viewport_size,
++			  float viewport_size,
+ 			  float font_size,
+ 			  float *length)
+ {
+@@ -1546,7 +1698,7 @@ svgtiny_parse_length_font(const char *text,
+ svgtiny_code
+ svgtiny_parse_length(const char *text,
+ 		     size_t textlen,
+-		     int viewport_size,
++		     float viewport_size,
+ 		     float *length)
+ {
+ 	return svgtiny_parse_length_font(text, textlen, viewport_size, 16,
+@@ -1623,7 +1775,6 @@ svgtiny_parse_transform(const char *text,
+ 	enum transform_type transform = TRANSFORM_UNK;
+ 	/* mapping of maimum number of parameters for each transform */
+ 	const int param_max[]={0,6,2,2,3,1,1};
+-	const char *paramend;
+ 	int paramc;
+ 	float paramv[6];
+ 	svgtiny_code err;
+@@ -1655,7 +1806,6 @@ svgtiny_parse_transform(const char *text,
+ 			/* invalid parameters */
+ 			goto transform_parse_complete;
+ 		}
+-		paramend = cursor;
+ 
+ 		/* have transform type and at least one parameter */
+ 
+@@ -1667,11 +1817,9 @@ svgtiny_parse_transform(const char *text,
+ 		}
+ 
+ 		/* advance cursor past whitespace (or comma) */
++		/* nothing need separate it from the next, as minifiers write
++		 * them (VitaSurf): only the first had been applied */
+ 		advance_comma_whitespace(&cursor, textend);
+-		if (cursor == paramend) {
+-			/* no comma or whitespace between transforms */
+-			goto transform_parse_complete;
+-		}
+ 	}
+ 
+ transform_parse_complete:
+@@ -1699,6 +1847,7 @@ svgtiny_parse_color_alpha(const char *text, size_t textlen, svgtiny_colour *c,
+ 		float *alpha)
+ {
+ 	const struct svgtiny_named_color *named_color;
++	char name[32];
+ 	const char *cursor = text; /* cursor */
+ 	const char *textend = text + textlen;
+ 	svgtiny_code res;
+@@ -1726,6 +1875,23 @@ svgtiny_parse_color_alpha(const char *text, size_t textlen, svgtiny_colour *c,
+ 		return svgtiny_OK;
+ 	}
+ 
++	/* a name is in any case, which the table is not, and is newer than
++	 * it in one (VitaSurf) */
++	while (textend > cursor && isspace((unsigned char) textend[-1]))
++		textend--;
++	if (textend - cursor < (int) sizeof(name)) {
++		size_t i;
++
++		for (i = 0; i < (size_t) (textend - cursor); i++)
++			name[i] = tolower((unsigned char) cursor[i]);
++		if (i == 13 && memcmp(name, "rebeccapurple", 13) == 0) {
++			*c = svgtiny_RGB(0x66, 0x33, 0x99);
++			return svgtiny_OK;
++		}
++		cursor = name;
++		textend = name + i;
++	}
++
+ 	named_color = svgtiny_color_lookup(cursor, textend - cursor);
+ 	if (named_color) {
+ 		*c = named_color->color;
+@@ -1756,8 +1922,8 @@ svgtiny_parse_color(const char *text, size_t textlen, svgtiny_colour *c)
+ /**
+  * read the four numbers of a viewbox attribute
+  */
+-static svgtiny_code
+-parse_viewbox_params(const char *text, size_t textlen, float *paramv)
++svgtiny_code
++svgtiny_parse_viewbox_params(const char *text, size_t textlen, float *paramv)
+ {
+ 	const char *cursor = text; /* text cursor */
+ 	const char *textend = text + textlen;
+@@ -1817,7 +1983,7 @@ svgtiny_parse_viewbox_size(const char *text,
+ 	float paramv[4];
+ 	svgtiny_code res;
+ 
+-	res = parse_viewbox_params(text, textlen, paramv);
++	res = svgtiny_parse_viewbox_params(text, textlen, paramv);
+ 	if (res != svgtiny_OK) {
+ 		return res;
+ 	}
+@@ -1838,7 +2004,7 @@ svgtiny_parse_viewbox(const char *text,
+ 	float paramv[4];
+ 	svgtiny_code res;
+ 
+-	res = parse_viewbox_params(text, textlen, paramv);
++	res = svgtiny_parse_viewbox_params(text, textlen, paramv);
+ 	if (res != svgtiny_OK) {
+ 		return res;
+ 	}
+@@ -1981,16 +2147,12 @@ static bool selector_supported(const char *sel, const char *end)
+ 		return false;
+ 	}
+ 	for (c = sel; c < end; c++) {
+-		switch (*c) {
+-		case ' ': case '\t': case '\n': case '\r':
+-		case '>': case '+': case '~': case ':': case '[':
+-		case '(': case ')': case ',':
++		/* white space and '>' join compounds (VitaSurf) */
++		if (strchr("+~:[](),", *c) != NULL) {
+ 			return false;
+-		default:
+-			break;
+ 		}
+ 	}
+-	return true;
++	return end[-1] != '>' && *sel != '>';
+ }
+ 
+ 
+@@ -2013,17 +2175,22 @@ static char *dup_range(const char *start, const char *end)
+ static unsigned int selector_specificity(const char *sel, const char *end)
+ {
+ 	unsigned int ids = 0, classes = 0, types = 0;
+-	const char *c = sel;
++	const char *c;
++	bool first = true;	/* of a compound */
+ 
+-	if (c < end && *c != '.' && *c != '#' && *c != '*') {
+-		types = 1;
+-	}
+-	for (; c < end; c++) {
++	for (c = sel; c < end; c++) {
++		if (*c == '>' || isspace((unsigned char) *c)) {
++			first = true;
++			continue;
++		}
+ 		if (*c == '#') {
+ 			ids++;
+ 		} else if (*c == '.') {
+ 			classes++;
++		} else if (first && *c != '*') {
++			types++;
+ 		}
++		first = false;
+ 	}
+ 	return (ids << 16) | (classes << 8) | types;
+ }
+@@ -2229,21 +2396,19 @@ static bool list_has_word(const char *list, size_t listlen,
+  * whether a compound selector matches a node
+  */
+ static bool
+-selector_matches(const char *sel,
+-		 dom_element *node,
++compound_matches(const char *sel,
++		 const char *end,
+ 		 dom_string *nodename,
+ 		 dom_string *classes,
+ 		 dom_string *id)
+ {
+ 	const char *c = sel;
+ 
+-	(void) node;
+-
+ 	/* the type selector, if any */
+ 	if (*c != '.' && *c != '#') {
+ 		const char *tag = c;
+ 
+-		while (*c != '\0' && *c != '.' && *c != '#') {
++		while (c < end && *c != '.' && *c != '#') {
+ 			c++;
+ 		}
+ 		if (!(c - tag == 1 && *tag == '*')) {
+@@ -2256,11 +2421,11 @@ selector_matches(const char *sel,
+ 		}
+ 	}
+ 
+-	while (*c != '\0') {
++	while (c < end) {
+ 		char kind = *c++;
+ 		const char *name = c;
+ 
+-		while (*c != '\0' && *c != '.' && *c != '#') {
++		while (c < end && *c != '.' && *c != '#') {
+ 			c++;
+ 		}
+ 		if (c == name) {
+@@ -2285,6 +2450,76 @@ selector_matches(const char *sel,
+ }
+ 
+ 
++/**
++ * whether a selector matches a node: its last compound the node, and the
++ * ones before it the node's ancestors (VitaSurf)
++ */
++static bool
++selector_matches(const char *sel, const char *end, dom_element *node,
++		 struct svgtiny_parse_state *state, int depth)
++{
++	dom_string *name = NULL, *classes = NULL, *id = NULL;
++	dom_node *up = NULL, *next;
++	const char *from;
++	bool child = false, matches;
++
++	while (end > sel && isspace((unsigned char) end[-1]))
++		end--;
++	for (from = end; from > sel && from[-1] != '>' &&
++			!isspace((unsigned char) from[-1]); from--)
++		;
++	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL)
++		return false;
++	if (dom_element_get_attribute(node, state->interned_class, &classes) !=
++			DOM_NO_ERR)
++		classes = NULL;
++	if (dom_element_get_attribute(node, state->interned_id, &id) !=
++			DOM_NO_ERR)
++		id = NULL;
++	matches = compound_matches(from, end, name, classes, id);
++	dom_string_unref(name);
++	if (classes != NULL)
++		dom_string_unref(classes);
++	if (id != NULL)
++		dom_string_unref(id);
++	if (!matches)
++		return false;
++
++	while (from > sel && (from[-1] == '>' ||
++			isspace((unsigned char) from[-1]))) {
++		from--;
++		if (*from == '>')
++			child = true;
++	}
++	if (from == sel)
++		return true;
++	if (depth > 16)
++		return false;
++	matches = false;
++	if (dom_node_get_parent_node(node, &up) != DOM_NO_ERR)
++		up = NULL;
++	while (up != NULL) {
++		dom_node_type type = DOM_DOCUMENT_NODE;
++
++		dom_node_get_node_type(up, &type);
++		if (type != DOM_ELEMENT_NODE)
++			break;
++		matches = selector_matches(sel, from, (dom_element *) up,
++				state, depth + 1);
++		if (matches || child)
++			break;
++		next = NULL;
++		if (dom_node_get_parent_node(up, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(up);
++		up = next;
++	}
++	if (up != NULL)
++		dom_node_unref(up);
++	return matches;
++}
++
++
+ /**
+  * apply the sheet's rules that match a node
+  */
+@@ -2294,53 +2529,23 @@ svgtiny_parse_stylesheet_rules(dom_element *node,
+ 			       struct svgtiny_parse_internal_operation *ops)
+ {
+ 	struct svgtiny_stylesheet *sheet = state->sheet;
+-	dom_string *nodename = NULL;
+-	dom_string *classes = NULL;
+-	dom_string *id = NULL;
+-	dom_exception exc;
+ 	unsigned int i;
+ 
+ 	if (sheet == NULL || sheet->count == 0) {
+ 		return svgtiny_OK;
+ 	}
+ 
+-	exc = dom_node_get_node_name(node, &nodename);
+-	if (exc != DOM_NO_ERR || nodename == NULL) {
+-		return svgtiny_LIBDOM_ERROR;
+-	}
+-	exc = dom_element_get_attribute(node, state->interned_class, &classes);
+-	if (exc != DOM_NO_ERR) {
+-		dom_string_unref(nodename);
+-		return svgtiny_LIBDOM_ERROR;
+-	}
+-	exc = dom_element_get_attribute(node, state->interned_id, &id);
+-	if (exc != DOM_NO_ERR) {
+-		if (classes != NULL) {
+-			dom_string_unref(classes);
+-		}
+-		dom_string_unref(nodename);
+-		return svgtiny_LIBDOM_ERROR;
+-	}
+-
+ 	for (i = 0; i < sheet->count; i++) {
+ 		const struct svgtiny_style_rule *rule = &sheet->rule[i];
+ 
+-		if (selector_matches(rule->selector, node, nodename,
+-				     classes, id)) {
++		if (selector_matches(rule->selector, rule->selector +
++				strlen(rule->selector), node, state, 0)) {
+ 			svgtiny_parse_declarations(rule->declarations,
+ 						   rule->declarations +
+ 						   strlen(rule->declarations),
+ 						   state, ops);
+ 		}
+ 	}
+-
+-	if (id != NULL) {
+-		dom_string_unref(id);
+-	}
+-	if (classes != NULL) {
+-		dom_string_unref(classes);
+-	}
+-	dom_string_unref(nodename);
+ 	return svgtiny_OK;
+ }
+ 
+diff --git a/src/svgtiny_path.c b/src/svgtiny_path.c
+index 2cb6153..49b4325 100644
+--- a/src/svgtiny_path.c
++++ b/src/svgtiny_path.c
+@@ -681,6 +681,9 @@ circle_arc_to_bezier(double start, double extent, double *bzpt)
+ 	double angle;
+ 	double dx, dy;
+ 
++	/* a turn is four at most; what is not a number is none */
++	if (!(fabs(extent) <= 7))
++		return 0;
+ 	bzsegments = (int) ceil(fabs(extent) / M_PI_2);
+ 	increment = extent / bzsegments;
+ 	controllen = 4.0 / 3.0 * sin(increment / 2.0) / (1.0 + cos(increment / 2.0));
+@@ -1110,6 +1113,7 @@ svgtiny_parse_path_data(const char *text,
+ 	svgtiny_code res;
+ 	char pathcmd = 0;
+ 	int relative = 0;
++	int closed = 0;
+ 	struct internal_path_state pathstate = {
+ 		{NULL, 0, 0},
+ 		{NULL, 0, 0},
+@@ -1146,6 +1150,22 @@ svgtiny_parse_path_data(const char *text,
+ 			goto parse_path_data_error;
+ 		}
+ 
++		/* what follows a close without a move begins again where the
++		 * subpath it closed did (VitaSurf); it had been run on to the
++		 * closed one */
++		if (closed && pathcmd != 'M' && pathcmd != 'Z') {
++			res = ensure_internal_points(&pathstate.path, 3);
++			if (res != svgtiny_OK)
++				goto parse_path_data_error;
++			pathstate.path.p[pathstate.path.used++] =
++					svgtiny_PATH_MOVE;
++			pathstate.path.p[pathstate.path.used++] =
++					pathstate.prev_x;
++			pathstate.path.p[pathstate.path.used++] =
++					pathstate.prev_y;
++		}
++		closed = pathcmd == 'Z';
++
+ 		switch (pathcmd) {
+ 		case 'M':
+ 			res = generate_path_move(&pathstate, relative);
+diff --git a/src/svgtiny_strings.h b/src/svgtiny_strings.h
+index 06401b2..4483807 100644
+--- a/src/svgtiny_strings.h
++++ b/src/svgtiny_strings.h
+@@ -58,7 +58,44 @@ SVGTINY_STRING_ACTION2(stroke_width,stroke-width)
+ SVGTINY_STRING_ACTION2(stroke_dasharray,stroke-dasharray)
+ SVGTINY_STRING_ACTION2(stroke_dashoffset,stroke-dashoffset)
+ SVGTINY_STRING_ACTION(opacity)
++SVGTINY_STRING_ACTION(color)
++SVGTINY_STRING_ACTION2(transform_origin,transform-origin)
+ SVGTINY_STRING_ACTION(dx)
++SVGTINY_STRING_ACTION(symbol)
++SVGTINY_STRING_ACTION(marker)
++SVGTINY_STRING_ACTION(pattern)
++SVGTINY_STRING_ACTION(mask)
++SVGTINY_STRING_ACTION(overflow)
++SVGTINY_STRING_ACTION(radialGradient)
++SVGTINY_STRING_ACTION(spreadMethod)
++SVGTINY_STRING_ACTION(clipPath)
++SVGTINY_STRING_ACTION(clipPathUnits)
++SVGTINY_STRING_ACTION(maskContentUnits)
++SVGTINY_STRING_ACTION(patternUnits)
++SVGTINY_STRING_ACTION(patternContentUnits)
++SVGTINY_STRING_ACTION(patternTransform)
++SVGTINY_STRING_ACTION(objectBoundingBox)
++SVGTINY_STRING_ACTION(markerWidth)
++SVGTINY_STRING_ACTION(markerHeight)
++SVGTINY_STRING_ACTION(markerUnits)
++SVGTINY_STRING_ACTION(refX)
++SVGTINY_STRING_ACTION(refY)
++SVGTINY_STRING_ACTION(orient)
++SVGTINY_STRING_ACTION(fx)
++SVGTINY_STRING_ACTION(fy)
++SVGTINY_STRING_ACTION(fr)
++SVGTINY_STRING_ACTION2(switch_element,switch)
++SVGTINY_STRING_ACTION2(clip_path,clip-path)
++SVGTINY_STRING_ACTION2(clip_rule,clip-rule)
++SVGTINY_STRING_ACTION2(mask_type,mask-type)
++SVGTINY_STRING_ACTION2(stop_opacity,stop-opacity)
++SVGTINY_STRING_ACTION2(stroke_linecap,stroke-linecap)
++SVGTINY_STRING_ACTION2(stroke_linejoin,stroke-linejoin)
++SVGTINY_STRING_ACTION2(stroke_miterlimit,stroke-miterlimit)
++SVGTINY_STRING_ACTION2(vector_effect,vector-effect)
++SVGTINY_STRING_ACTION2(marker_start,marker-start)
++SVGTINY_STRING_ACTION2(marker_mid,marker-mid)
++SVGTINY_STRING_ACTION2(marker_end,marker-end)
+ SVGTINY_STRING_ACTION(dy)
+ SVGTINY_STRING_ACTION(display)
+ SVGTINY_STRING_ACTION(visibility)

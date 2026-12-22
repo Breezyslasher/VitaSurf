@@ -1085,11 +1085,11 @@ W.ByteLengthQueuingStrategy = ByteLengthQueuingStrategy;
 W.TextDecoderStream = TextDecoderStream;
 W.TextEncoderStream = TextEncoderStream;
 /* their attributes are their interfaces', on the prototypes (VitaSurf) */
-NV.__vitaSlots(TransformStream, ['readable', 'writable'], null);
-NV.__vitaSlots(TextDecoderStream, ['encoding', 'fatal', 'ignoreBOM', 'readable', 'writable'], null);
-NV.__vitaSlots(TextEncoderStream, ['encoding', 'readable', 'writable'], null);
-NV.__vitaSlots(CountQueuingStrategy, ['highWaterMark'], null);
-NV.__vitaSlots(ByteLengthQueuingStrategy, ['highWaterMark'], null);
+NV.__vitaHideSlots(TransformStream, ['readable', 'writable'], null);
+NV.__vitaHideSlots(TextDecoderStream, ['encoding', 'fatal', 'ignoreBOM', 'readable', 'writable'], null);
+NV.__vitaHideSlots(TextEncoderStream, ['encoding', 'readable', 'writable'], null);
+NV.__vitaHideSlots(CountQueuingStrategy, ['highWaterMark'], null);
+NV.__vitaHideSlots(ByteLengthQueuingStrategy, ['highWaterMark'], null);
 
 /* what streams-use.js builds Blob.stream and response.body with, which
    a page that replaces the globals does not change */

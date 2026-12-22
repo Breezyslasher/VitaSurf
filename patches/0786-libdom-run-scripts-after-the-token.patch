@@ -1,0 +1,225 @@
+diff --git a/bindings/hubbub/parser.c b/bindings/hubbub/parser.c
+index 1e8bdb9..3d55d53 100644
+--- a/bindings/hubbub/parser.c
++++ b/bindings/hubbub/parser.c
+@@ -54,6 +54,10 @@ struct dom_hubbub_parser {
+ 
+ 	void *mctx;		/**< Pointer to client data */
+ 
++	struct dom_node *todo_script;	/**< a script whose end tag has been
++			parsed, to be run once the tokeniser has let go, a
++			ref (VitaSurf) */
++
+ 	bool fragment;		/**< parsing for innerHTML and the like,
+ 				     which leaves shadow root templates as
+ 				     templates (VitaSurf) */
+@@ -938,24 +942,72 @@ static hubbub_error change_encoding(void *parser, const char *charset)
+ 	return (charset == name) ? HUBBUB_OK : HUBBUB_ENCODINGCHANGE;
+ }
+ 
++/*
++ * A script's end tag has been parsed. It is run by parser_run_scripts()
++ * once the tokeniser has returned, as the end tag is still being dealt
++ * with here: the element is on the stack of open elements and the
++ * tokeniser part way through the token, so nothing the script writes with
++ * document.write() could be parsed (VitaSurf).
++ */
+ static hubbub_error complete_script(void *parser, void *script)
+ {
+ 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
+-	dom_hubbub_error err;
+ 
+-	pend_flush((dom_hubbub_parser *) parser);
++	pend_flush(dom_parser);
+ 
+-	err = dom_parser->script(dom_parser->mctx, (struct dom_node *)script);
++	if (dom_parser->todo_script != NULL)
++		dom_node_unref(dom_parser->todo_script);
++	dom_parser->todo_script = dom_node_ref((struct dom_node *) script);
+ 
+-	if (err == DOM_HUBBUB_OK) {
+-		return HUBBUB_OK;
+-	}
++	return HUBBUB_PAUSED;
++}
++
++/**
++ * Run the scripts the tokeniser stopped for, each going on with the parse
++ * unless it is one the parser is to wait for (VitaSurf).
++ *
++ * \param parser  The parser object
++ * \param err     What the tokeniser returned
++ * \return what it returned last: HUBBUB_PAUSED when a script is waited for
++ */
++static hubbub_error parser_run_scripts(dom_hubbub_parser *parser,
++		hubbub_error err)
++{
++	/* what a script or a timer reads next is the tree as parsed */
++	pend_flush(parser);
+ 
+-	if ((err & DOM_HUBBUB_HUBBUB_ERR) != 0) {
+-		return err & (~DOM_HUBBUB_HUBBUB_ERR);
++	while (err == HUBBUB_PAUSED && parser->todo_script != NULL) {
++		struct dom_node *script = parser->todo_script;
++		dom_hubbub_error serr;
++		hubbub_parser_optparams params;
++		bool entered;
++
++		parser->todo_script = NULL;
++		entered = hubbub_parser_script_enter(parser->parser) ==
++				HUBBUB_OK;
++		serr = parser->script(parser->mctx, script);
++		dom_node_unref(script);
++		err = entered ? hubbub_parser_script_leave(parser->parser) :
++				HUBBUB_OK;
++		if (serr != DOM_HUBBUB_OK) {
++			hubbub_error herr = (serr & DOM_HUBBUB_HUBBUB_ERR) ?
++					serr & (~DOM_HUBBUB_HUBBUB_ERR) :
++					HUBBUB_UNKNOWN;
++
++			if (herr != HUBBUB_PAUSED)
++				return herr;
++			err = HUBBUB_PAUSED;
++		}
++		if (err != HUBBUB_OK)
++			break;
++
++		params.pause_parse = false;
++		err = hubbub_parser_setopt(parser->parser,
++				HUBBUB_PARSER_PAUSE, &params);
++		pend_flush(parser);
+ 	}
+ 
+-	return HUBBUB_UNKNOWN;
++	return err;
+ }
+ 
+ static hubbub_tree_handler tree_handler = {
+@@ -1055,6 +1107,7 @@ dom_hubbub_parser_create(dom_hubbub_parser_params *params,
+ 	binding->pend_buf = NULL;
+ 	binding->pend_len = 0;
+ 	binding->pend_cap = 0;
++	binding->todo_script = NULL;
+ 	binding->fragment = false;
+ 
+ 	if (params->msg == NULL) {
+@@ -1195,6 +1248,7 @@ dom_hubbub_fragment_parser_create(dom_hubbub_parser_params *params,
+ 	binding->pend_buf = NULL;
+ 	binding->pend_len = 0;
+ 	binding->pend_cap = 0;
++	binding->todo_script = NULL;
+ 	binding->fragment = true;
+ 
+ 	if (params->msg == NULL) {
+@@ -1282,6 +1336,8 @@ void dom_hubbub_parser_destroy(dom_hubbub_parser *parser)
+ 	hubbub_parser_destroy(parser->parser);
+ 	parser->parser = NULL;
+ 	pend_drop(parser);
++	if (parser->todo_script != NULL)
++		dom_node_unref(parser->todo_script);
+ 	free(parser->pend_buf);
+ 	parser->pend_buf = NULL;
+ 
+@@ -1308,8 +1364,7 @@ dom_hubbub_error dom_hubbub_parser_parse_chunk(dom_hubbub_parser *parser,
+ 	hubbub_error err;
+ 
+ 	err = hubbub_parser_parse_chunk(parser->parser, data, len);
+-	/* what a script or a timer reads next is the tree as parsed */
+-	pend_flush(parser);
++	err = parser_run_scripts(parser, err);
+ 	if (err != HUBBUB_OK)
+ 		return DOM_HUBBUB_HUBBUB_ERR | err;
+ 
+@@ -1329,7 +1384,7 @@ dom_hubbub_error dom_hubbub_parser_completed(dom_hubbub_parser *parser)
+ 	hubbub_error err;
+ 
+ 	err = hubbub_parser_completed(parser->parser);
+-	pend_flush(parser);
++	err = parser_run_scripts(parser, err);
+ 	if (err != HUBBUB_OK) {
+ 		parser->msg(DOM_MSG_ERROR, parser->mctx,
+ 				"hubbub_parser_completed failed: %d", err);
+@@ -1370,11 +1425,48 @@ dom_hubbub_error dom_hubbub_parser_pause(dom_hubbub_parser *parser, bool pause)
+ 	hubbub_error err;
+ 	hubbub_parser_optparams params;
+ 
++	/* a script that is running holds the parser itself, which goes on once
++	 * it returns (VitaSurf) */
++	if (hubbub_parser_in_script(parser->parser))
++		return DOM_HUBBUB_OK;
++
+ 	params.pause_parse = pause;
+ 	err = hubbub_parser_setopt(parser->parser, HUBBUB_PARSER_PAUSE, &params);
+-	pend_flush(parser);
++	err = parser_run_scripts(parser, err);
+ 	if (err != HUBBUB_OK)
+ 		return DOM_HUBBUB_HUBBUB_ERR | err;
+ 
+ 	return DOM_HUBBUB_OK;
+ }
++
++/* exported interface documented in hubbub/parser.h */
++bool dom_hubbub_parser_script_begin(dom_hubbub_parser *parser)
++{
++	return hubbub_parser_script_enter(parser->parser) == HUBBUB_OK;
++}
++
++/* exported interface documented in hubbub/parser.h */
++bool dom_hubbub_parser_script_end(dom_hubbub_parser *parser)
++{
++	return hubbub_parser_script_leave(parser->parser) == HUBBUB_PAUSED;
++}
++
++/* exported interface documented in hubbub/parser.h */
++bool dom_hubbub_parser_in_script(dom_hubbub_parser *parser)
++{
++	return hubbub_parser_in_script(parser->parser);
++}
++
++/* exported interface documented in hubbub/parser.h */
++dom_hubbub_error dom_hubbub_parser_write(dom_hubbub_parser *parser,
++		const uint8_t *data, size_t len)
++{
++	hubbub_error err;
++
++	err = hubbub_parser_write(parser->parser, data, len);
++	err = parser_run_scripts(parser, err);
++	if (err != HUBBUB_OK && err != HUBBUB_PAUSED)
++		return DOM_HUBBUB_HUBBUB_ERR | err;
++
++	return DOM_HUBBUB_OK;
++}
+diff --git a/bindings/hubbub/parser.h b/bindings/hubbub/parser.h
+index 68eeff3..57e01d8 100644
+--- a/bindings/hubbub/parser.h
++++ b/bindings/hubbub/parser.h
+@@ -112,4 +112,29 @@ const char *dom_hubbub_parser_get_encoding(dom_hubbub_parser *parser,
+  */
+ dom_hubbub_error dom_hubbub_parser_pause(dom_hubbub_parser *parser, bool pause);
+ 
++/**
++ * A script the parser is waiting for is about to run, other than from the
++ * parser's own script callback, which does this itself (VitaSurf).
++ *
++ * \return whether dom_hubbub_parser_script_end() is to be called after it
++ */
++bool dom_hubbub_parser_script_begin(dom_hubbub_parser *parser);
++
++/**
++ * That script has run (VitaSurf).
++ *
++ * \return true when it wrote a script that is still to run, which the
++ *         parser is now waiting for
++ */
++bool dom_hubbub_parser_script_end(dom_hubbub_parser *parser);
++
++/** Whether such a script is running, and so what document.write() writes
++ * is the parser's (VitaSurf). */
++bool dom_hubbub_parser_in_script(dom_hubbub_parser *parser);
++
++/** Parse what such a script writes, UTF-8, in front of what the parser has
++ * not read yet, its scripts run as they are met (VitaSurf). */
++dom_hubbub_error dom_hubbub_parser_write(dom_hubbub_parser *parser,
++		const uint8_t *data, size_t len);
++
+ #endif

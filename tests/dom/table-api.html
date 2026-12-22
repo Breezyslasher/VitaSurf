@@ -1,0 +1,39 @@
+<!doctype html><title>x</title>
+<!-- rows, tBodies and cells live and a table's own, and the methods that make and remove rows, cells and sections; every answer Chrome's. -->
+<table id=T><caption>c</caption><thead><tr id=a><th>1<th>2</thead><tbody id=b1><tr id=b><td>3<td>4<tr id=c><td>5</tbody><tfoot><tr id=d><td>f</tfoot><tbody id=b2></tbody></table><map id=mp><area id=ar></map>
+<script>
+var G=[],SKIP=[];
+function S(v){if(v===null)return 'null';if(v===undefined)return 'undefined';if(typeof v==='object'&&v.nodeType===1)return '<'+v.localName+'#'+v.id+'>';return Array.isArray(v)?'['+v.map(S).join()+']':JSON.stringify(v);}
+function t(n,fn){var r;try{r=fn();}catch(e){r='throws '+e.name;}if(SKIP.indexOf(n)<0)G.push(n+' = '+S(r));}
+var ts=o=>Object.prototype.toString.call(o),H=T.outerHTML;
+t('same',()=>[T.rows===T.rows,T.tBodies===T.tBodies,a.cells===a.cells,b1.rows===b1.rows,mp.areas===mp.areas,mp.areas.length]);
+t('types',()=>[T.rows,T.tBodies,a.cells,b1.rows,mp.areas].map(ts));
+t('order',()=>[[...T.rows].map(r=>r.id),[...T.rows].map(r=>r.rowIndex),[...T.rows].map(r=>r.sectionRowIndex),[...T.tBodies].map(r=>r.id),T.tHead.rows.length,T.tFoot.rows[0].id,T.caption.textContent]);
+T.rows[1].cells[1].innerHTML="<table id=IN><tr id=inr><td>q</table>";t('live',()=>{var r=T.rows,c=b.cells,x=[r.length,c.length];b.insertCell();x.push(c.length);b.insertCell(0).textContent='z';x.push(c[0].textContent);b.deleteCell(-1);b.deleteCell(0);x.push(c.length);T.insertRow();x.push(r.length,r[r.length-1].parentNode.localName);T.deleteRow(-1);x.push(r.length);T.insertRow(1);x.push(r[1].parentNode.localName,r[1].id);T.deleteRow(1);b1.insertRow(0).id='n';x.push(b1.rows[0].id);b1.deleteRow(0);return x;});
+t('cellIndex',()=>[b.cells[1].cellIndex,document.createElement('td').cellIndex,document.createElement('tr').rowIndex]);
+t('errors',()=>[()=>T.insertRow(99),()=>T.deleteRow(99),()=>b.insertCell(9),()=>b.deleteCell(9),()=>b1.insertRow(-2),()=>b1.deleteRow(7)].map(f=>{try{return f();}catch(e){return e.name;}}));
+t('create',()=>{var x=document.createElement('table');x.createCaption();x.createTFoot();x.createTHead();x.createTBody();x.insertRow();var r=[x.innerHTML];x.deleteTHead();x.deleteTFoot();x.deleteCaption();r.push(x.innerHTML,x.createTHead()===x.createTHead());var y=document.createElement('table');y.insertRow();r.push(y.outerHTML);return r;});
+t('set',()=>{var h=document.createElement('thead');h.id='nh';T.tHead=h;var r=[T.tHead.id,T.rows.length,T.firstElementChild.localName];T.tHead=null;r.push(T.tHead);try{T.tHead=document.createElement('tbody');}catch(e){r.push(e.name);}T.tFoot=null;T.caption=null;r.push(T.caption,T.tFoot);return r;});
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"same = [true,true,true,true,true,1]",
+"types = [\"[object HTMLCollection]\",\"[object HTMLCollection]\",\"[object HTMLCollection]\",\"[object HTMLCollection]\",\"[object HTMLCollection]\"]",
+"order = [[\"a\",\"b\",\"c\",\"d\"],[0,1,2,3],[0,0,1,0],[\"b1\",\"b2\"],1,\"d\",\"c\"]",
+"live = [4,2,3,\"z\",2,5,\"tfoot\",4,\"tbody\",\"\",\"n\"]",
+"cellIndex = [1,-1,-1]",
+"errors = [\"IndexSizeError\",\"IndexSizeError\",\"IndexSizeError\",\"IndexSizeError\",\"IndexSizeError\",\"IndexSizeError\"]",
+"create = [\"<caption></caption><thead></thead><tfoot></tfoot><tbody><tr></tr></tbody>\",\"<tbody><tr></tr></tbody>\",true,\"<table><tbody><tr></tr></tbody></table>\"]",
+"set = [\"nh\",3,\"caption\",null,\"HierarchyRequestError\",null,null]"
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

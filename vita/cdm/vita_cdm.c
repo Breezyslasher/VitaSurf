@@ -62,6 +62,11 @@ void vita_cdm_startup(void)
 	}
 	vita_log("cdm: testing the module at %s (%u KB), on a thread of "
 		 "its own", CDM_MODULE, (unsigned int)(st.st_size >> 10));
+	/* off before any of its code runs, as a module that crashes would
+	   otherwise crash every start after this one */
+	vita_flag_save(VITA_FLAG_CDM_TEST, false);
+	vita_log("cdm: the test runs once: Settings turns it on again");
+	vita_log_flush();
 	{
 		unsigned int kb;
 		int e;

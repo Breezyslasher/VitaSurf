@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<!-- Table layout against CSS Tables 3 as Chrome has it: a table's height
+     is shared by its rows, its padding is round them, a cell's width is
+     its content's, <col> and <colgroup> give widths, table-layout: fixed
+     goes by the first row, and spare width goes by the columns' maximum
+     widths. Each case gives every table, row, cell and box as left, top,
+     width, height. Every answer Chrome's, to a pixel.
+     Expected console output: one PASS line, no FAIL. -->
+<html><head><style>body{margin:0}table{border-spacing:2px;font-size:0}td,th{padding:1px}i{display:inline-block;vertical-align:top}#a>div{width:400px}</style></head><body><div id=a></div><script>
+var CASES = [
+  ["extra height goes to the rows", "<table style=\"height:150px\"><tr><td><i style=\"width:40px;height:20px\"></i></td></tr><tr><td><i style=\"width:10px;height:40px\"></i></td></tr></table>"],
+  ["and to those with no height of their own", "<table style=\"height:150px;border-spacing:0\"><tr style=\"height:30px\"><td></td></tr><tr><td><i style=\"width:10px;height:20px\"></i></td></tr></table>"],
+  ["height round border and padding", "<table style=\"border:2px solid;padding:3px;width:200px;height:80px\"><tr><td></td></tr></table>"],
+  ["padding moves what is inside", "<table style=\"padding:5px 9px\"><tr><td><i style=\"width:40px;height:20px\"></i></td></tr></table>"],
+  ["a cell width is its content's", "<table><tr><td style=\"width:30px;padding:2px 6px;border:1px solid\"></td><td><i style=\"width:20px;height:5px\"></i></td></tr></table>"],
+  ["unless border-box", "<table><tr><td style=\"width:30px;padding:2px 6px;border:1px solid;box-sizing:border-box\"></td></tr></table>"],
+  ["a set width over other cells' content", "<table><tr><td style=\"width:30px\"><i style=\"width:20px;height:5px\"></i></td></tr><tr><td><i style=\"width:25px;height:5px\"></i><i style=\"width:25px;height:5px\"></i></td></tr></table>"],
+  ["spare width by maximum widths", "<table style=\"width:300px\"><tr><td><i style=\"width:20px;height:5px\"></i></td><td><i style=\"width:60px;height:5px\"></i></td></tr></table>"],
+  ["and not to a set width", "<table style=\"width:300px\"><tr><td style=\"width:40px\"></td><td><i style=\"width:60px;height:5px\"></i></td></tr></table>"],
+  ["shares of the table", "<table style=\"width:300px;border-spacing:0\"><tr><td style=\"width:25%\"></td><td></td><td style=\"width:50%\"></td></tr></table>"],
+  ["a share widens an automatic table", "<table style=\"border-spacing:0\"><tr><td style=\"width:25%\"><i style=\"width:20px;height:5px\"></i></td><td><i style=\"width:20px;height:5px\"></i></td></tr></table>"],
+  ["col widths", "<table style=\"width:300px\"><col width=60><col style=\"width:20%\"><tr><td></td><td></td><td></td></tr></table>"],
+  ["colgroup widths", "<table style=\"border-spacing:0\"><colgroup span=2 style=\"width:50px\"></colgroup><tr><td></td><td></td><td><i style=\"width:9px;height:9px\"></i></td></tr></table>"],
+  ["col in colgroup", "<table style=\"width:200px\"><colgroup><col width=30><col></colgroup><tr><td></td><td></td></tr></table>"],
+  ["fixed layout from the first row", "<table style=\"table-layout:fixed;width:200px;border-spacing:0\"><tr><td style=\"width:40px\"></td><td></td><td></td></tr><tr><td><i style=\"width:90px;height:5px\"></i></td><td></td><td></td></tr></table>"],
+  ["fixed layout from cols", "<table style=\"table-layout:fixed;width:200px;border-spacing:0\"><col style=\"width:25%\"><col style=\"width:30px\"><tr><td></td><td></td><td></td></tr></table>"],
+  ["a colspan past the columns", "<table><tr><td colspan=3><i style=\"width:40px;height:5px\"></i></td></tr><tr><td><i style=\"width:10px;height:5px\"></i></td></tr></table>"],
+  ["a colspan wider than its columns", "<table style=\"border-spacing:0\"><tr><td colspan=2><i style=\"width:100px;height:5px\"></i></td></tr><tr><td><i style=\"width:18px;height:5px\"></i></td><td><i style=\"width:58px;height:5px\"></i></td></tr></table>"],
+  ["a rowspan taller than its rows", "<table style=\"border-spacing:0\"><tr><td rowspan=2><i style=\"width:10px;height:78px\"></i></td><td><i style=\"width:10px;height:8px\"></i></td></tr><tr><td><i style=\"width:10px;height:28px\"></i></td></tr></table>"],
+  ["a row height is its cells'", "<table><tr style=\"height:45px\"><td style=\"padding:4px;vertical-align:bottom\"><i style=\"width:10px;height:5px\"></i></td></tr></table>"],
+  ["rows with no cells", "<table style=\"border-spacing:5px\"><tr></tr><tr></tr></table>"],
+  ["narrower than the maximum widths", "<div style=\"width:100px\"><table style=\"border-spacing:0\"><tr><td><i style=\"width:40px;height:5px\"></i><i style=\"width:40px;height:5px\"></i></td><td><i style=\"width:30px;height:5px\"></i></td></tr></table></div>"],
+  ["height and width attributes", "<table width=150 height=90 cellspacing=0 cellpadding=2><tr><td width=40></td><td></td></tr></table>"],
+  ["two groups", "<table style=\"height:100px;border-spacing:0\"><thead><tr><td><i style=\"width:9px;height:18px\"></i></td></tr></thead><tbody><tr><td><i style=\"width:9px;height:28px\"></i></td></tr></tbody></table>"]];
+var WANT = [
+  [[0, 0, 46, 150], [2, 2, 42, 49.5], [2, 2, 42, 49.5], [3, 17, 40, 20], [2, 53.5, 42, 94.5], [2, 53.5, 42, 94.5], [3, 81, 10, 40]],
+  [[0, 0, 12, 150], [0, 0, 12, 30], [0, 0, 12, 30], [0, 30, 12, 120], [0, 30, 12, 120], [1, 80, 10, 20]],
+  [[0, 0, 200, 80], [7, 7, 186, 66], [7, 7, 186, 66]],
+  [[0, 0, 64, 36], [11, 7, 42, 22], [11, 7, 42, 22], [12, 8, 40, 20]],
+  [[0, 0, 72, 11], [2, 2, 68, 7], [2, 2, 44, 7], [48, 2, 22, 7], [49, 3, 20, 5]],
+  [[0, 0, 34, 10], [2, 2, 30, 6], [2, 2, 30, 6]],
+  [[0, 0, 36, 25], [2, 2, 32, 7], [2, 2, 32, 7], [3, 3, 20, 5], [2, 11, 32, 12], [2, 11, 32, 12], [3, 12, 25, 5], [3, 17, 25, 5]],
+  [[0, 0, 300, 11], [2, 2, 296, 7], [2, 2, 77, 7], [3, 3, 20, 5], [81, 2, 217, 7], [82, 3, 60, 5]],
+  [[0, 0, 300, 11], [2, 2, 296, 7], [2, 2, 42, 7], [46, 2, 252, 7], [47, 3, 60, 5]],
+  [[0, 0, 300, 2], [0, 0, 300, 2], [0, 0, 75, 2], [75, 0, 75, 2], [150, 0, 150, 2]],
+  [[0, 0, 88, 7], [0, 0, 88, 7], [0, 0, 22, 7], [1, 1, 20, 5], [22, 0, 66, 7], [23, 1, 20, 5]],
+  [[0, 0, 300, 6], [2, 2, 296, 2], [2, 2, 60, 2], [64, 2, 58.5, 2], [124.5, 2, 173.5, 2]],
+  [[0, 0, 111, 11], [0, 0, 111, 11], [0, 0, 50, 11], [50, 0, 50, 11], [100, 0, 11, 11], [101, 1, 9, 9]],
+  [[0, 0, 200, 6], [2, 2, 196, 2], [2, 2, 30, 2], [34, 2, 164, 2]],
+  [[0, 0, 200, 9], [0, 0, 200, 2], [0, 0, 42, 2], [42, 0, 79, 2], [121, 0, 79, 2], [0, 2, 200, 7], [0, 2, 42, 7], [1, 3, 90, 5], [42, 2, 79, 7], [121, 2, 79, 7]],
+  [[0, 0, 200, 2], [0, 0, 200, 2], [0, 0, 50, 2], [50, 0, 30, 2], [80, 0, 120, 2]],
+  [[0, 0, 46, 20], [2, 2, 42, 7], [2, 2, 42, 7], [3, 3, 40, 5], [2, 11, 42, 7], [2, 11, 42, 7], [3, 12, 10, 5]],
+  [[0, 0, 102, 14], [0, 0, 102, 7], [0, 0, 102, 7], [1, 1, 100, 5], [0, 7, 102, 7], [0, 7, 25.5, 7], [1, 8, 18, 5], [25.5, 7, 76.5, 7], [26.5, 8, 58, 5]],
+  [[0, 0, 24, 80], [0, 0, 24, 20], [0, 0, 12, 80], [1, 1, 10, 78], [12, 0, 12, 20], [13, 6, 10, 8], [0, 20, 24, 60], [12, 20, 12, 60], [13, 36, 10, 28]],
+  [[0, 0, 22, 49], [2, 2, 18, 45], [2, 2, 18, 45], [6, 38, 10, 5]],
+  [[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]],
+  [[0, 0, 100, 12], [0, 0, 100, 12], [0, 0, 68, 12], [1, 1, 40, 5], [1, 6, 40, 5], [68, 0, 32, 12], [69, 3.5, 30, 5]],
+  [[0, 0, 150, 90], [2, 2, 146, 86], [2, 2, 42, 86], [46, 2, 102, 86]],
+  [[0, 0, 11, 100], [0, 0, 11, 20], [0, 0, 11, 20], [1, 1, 9, 18], [0, 20, 11, 80], [0, 20, 11, 80], [1, 46, 9, 28]]];
+var a = document.getElementById('a');
+CASES.forEach(function (c) { var d = document.createElement('div'); d.innerHTML = c[1]; a.appendChild(d); });
+setTimeout(function () {
+  var bad = 0;
+  CASES.forEach(function (c, n) {
+    var d = a.children[n], b = d.getBoundingClientRect(), near = true;
+    var got = [].map.call(d.querySelectorAll('table,tr,td,i'), function (e) { var r = e.getBoundingClientRect();
+      return [r.left - b.left, r.top - b.top, r.width, r.height].map(function (x) { return Math.round(x * 2) / 2; }); });
+    if (!WANT) { console.log('@' + n + ' ' + JSON.stringify(got)); return; }
+    near = got.length === WANT[n].length && got.every(function (g, i) { return g.every(function (x, j) { return Math.abs(x - WANT[n][i][j]) <= 1; }); });
+    if (!near) { bad++; console.log('FAIL ' + c[0] + ': got ' + JSON.stringify(got) + ', want ' + JSON.stringify(WANT[n])); }
+  });
+  if (WANT) console.log(bad ? 'FAIL ' + bad + ' of ' + CASES.length : 'PASS ' + CASES.length + ' of ' + CASES.length);
+}, 300);
+</script></body></html>

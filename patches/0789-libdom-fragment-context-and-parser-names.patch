@@ -1,0 +1,152 @@
+diff --git a/bindings/hubbub/parser.c b/bindings/hubbub/parser.c
+index 3d55d53..25b8b96 100644
+--- a/bindings/hubbub/parser.c
++++ b/bindings/hubbub/parser.c
+@@ -314,6 +314,12 @@ fail:
+ 		return HUBBUB_OK;
+ }
+ 
++/* A name as the parser reads it is the element's local name, whatever is in
++ * it (VitaSurf): <o:p> had been made a p with a prefix, which the page's
++ * rules for p styled, and a name no XML name could be ("<rdar:>") was not
++ * made at all. */
++extern bool dom_vita_parser_name;
++
+ static hubbub_error create_element(void *parser, const hubbub_tag *tag,
+ 		void **result)
+ {
+@@ -341,8 +347,11 @@ static hubbub_error create_element(void *parser, const hubbub_tag *tag,
+ 			goto clean1;
+ 		}
+ 	} else {
++		/* set in html_document.c (VitaSurf) */
++		dom_vita_parser_name = true;
+ 		err = dom_document_create_element_ns(dom_parser->doc,
+ 				dom_namespaces[tag->ns], name, &element);
++		dom_vita_parser_name = false;
+ 		if (err != DOM_NO_ERR) {
+ 			dom_parser->msg(DOM_MSG_CRITICAL, dom_parser->mctx,
+ 					"Can't create the DOM element");
+@@ -806,6 +815,32 @@ static hubbub_error form_associate(void *parser, void *form, void *node)
+ 	return HUBBUB_OK;
+ }
+ 
++/** The attributes of a second <html> or <body> the element does not have
++ * yet (VitaSurf); each had been set again. */
++static hubbub_error add_missing_attributes(void *parser, void *node,
++		const hubbub_attribute *attributes, uint32_t n_attributes)
++{
++	uint32_t i;
++	hubbub_error err = HUBBUB_OK;
++
++	pend_flush((dom_hubbub_parser *) parser);
++
++	for (i = 0; i < n_attributes && err == HUBBUB_OK; i++) {
++		dom_string *name = NULL;
++		bool has = false;
++
++		if (dom_string_create_interned(attributes[i].name.ptr,
++				attributes[i].name.len, &name) != DOM_NO_ERR)
++			return HUBBUB_NOMEM;
++		(void) dom_element_has_attribute((struct dom_element *) node,
++				name, &has);
++		dom_string_unref(name);
++		if (!has)
++			err = add_attributes(parser, node, &attributes[i], 1);
++	}
++	return err;
++}
++
+ static hubbub_error add_attributes(void *parser, void *node,
+ 		const hubbub_attribute *attributes, uint32_t n_attributes)
+ {
+@@ -887,6 +922,10 @@ static hubbub_error set_quirks_mode(void *parser, hubbub_quirks_mode mode)
+ {
+ 	dom_hubbub_parser *dom_parser = (dom_hubbub_parser *) parser;
+ 
++	/* a fragment has no mode of its own to give its document (VitaSurf) */
++	if (dom_parser->fragment)
++		return HUBBUB_OK;
++
+ 	switch (mode) {
+ 	case HUBBUB_QUIRKS_MODE_NONE:
+ 		dom_document_set_quirks_mode(dom_parser->doc,
+@@ -1025,7 +1064,7 @@ static hubbub_tree_handler tree_handler = {
+ 	get_parent,
+ 	has_children,
+ 	form_associate,
+-	add_attributes,
++	add_missing_attributes,
+ 	set_quirks_mode,
+ 	change_encoding,
+ 	complete_script,
+@@ -1306,6 +1345,22 @@ dom_hubbub_fragment_parser_create(dom_hubbub_parser_params *params,
+ 			     HUBBUB_PARSER_ENABLE_SCRIPTING,
+ 			     &optparams);
+ 
++	if (params->context != NULL) {
++		dom_document_quirks_mode quirks = DOM_DOCUMENT_QUIRKS_MODE_NONE;
++
++		(void) dom_document_get_quirks_mode(document, &quirks);
++		optparams.context.name = params->context;
++		optparams.context.ns = params->context_ns == 's' ?
++				HUBBUB_NS_SVG : params->context_ns == 'm' ?
++				HUBBUB_NS_MATHML : HUBBUB_NS_HTML;
++		optparams.context.quirks =
++				quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL;
++		optparams.context.html_point = params->context_holds_html;
++		optparams.context.form = params->context_form;
++		hubbub_parser_setopt(binding->parser, HUBBUB_PARSER_CONTEXT,
++				     &optparams);
++	}
++
+ 	/* set return parameters */
+ 	*parser = binding;
+ 	/* fragment is already set up */
+diff --git a/bindings/hubbub/parser.h b/bindings/hubbub/parser.h
+index 57e01d8..5a6f380 100644
+--- a/bindings/hubbub/parser.h
++++ b/bindings/hubbub/parser.h
+@@ -63,6 +63,16 @@ typedef struct dom_hubbub_parser_params {
+ 
+ 	/** default action fetcher function */
+ 	dom_events_default_action_fetcher daf;
++
++	/* For a fragment, the element it is parsed in (VitaSurf): its local
++	 * name, or NULL to parse as a whole page; its namespace, 'h' for
++	 * HTML, 's' for SVG or 'm' for MathML; and for MathML's
++	 * annotation-xml whether its encoding says it holds HTML. What is
++	 * parsed is in an html element, the fragment's only child. */
++	const char *context;
++	char context_ns;
++	bool context_holds_html;
++	struct dom_node *context_form;	/**< the form it is in, or NULL */
+ } dom_hubbub_parser_params;
+ 
+ /* Create a Hubbub parser instance */
+diff --git a/src/html/html_document.c b/src/html/html_document.c
+index 22a6151..971f8da 100644
+--- a/src/html/html_document.c
++++ b/src/html/html_document.c
+@@ -904,6 +904,8 @@ dom_exception _dom_html_document_create_element(dom_document *doc,
+ 			(dom_html_element **)result);
+ }
+ 
++bool dom_vita_parser_name;
++
+ dom_exception _dom_html_document_create_element_ns(dom_document *doc,
+ 		dom_string *namespace, dom_string *qname,
+ 		dom_element **result)
+@@ -912,6 +914,12 @@ dom_exception _dom_html_document_create_element_ns(dom_document *doc,
+ 	dom_string *prefix, *localname;
+ 	dom_exception err;
+ 
++	/* the HTML parser's names are whole: <o:p> has no prefix, and is
++	 * no <p> (VitaSurf) */
++	if (dom_vita_parser_name)
++		return _dom_html_document_create_element_internal(html, qname,
++				namespace, NULL, (dom_html_element **)result);
++
+ 	/* Divide QName into prefix/localname pair */
+ 	err = _dom_namespace_split_qname(qname, &prefix, &localname);
+ 	if (err != DOM_NO_ERR) {

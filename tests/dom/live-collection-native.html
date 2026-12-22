@@ -26,7 +26,7 @@ say(d && d.value === ps[0] && d.writable === false && d.enumerable === true &&
 say(ps.a === ps[0] && ps.namedItem('a') === ps[0], 'an id is a named property');
 say(typeof ps.length === 'number' && ps.namedItem('length') === ps[1],
     'a name the prototype has is the prototype\'s (length stays the count)');
-say(ps.nm === undefined, 'a p does not answer to its name attribute');
+say(ps.nm === ps.namedItem('nm') && ps.nm !== undefined, 'a p answers to its name attribute, as in Chrome');
 var imgs = document.getElementsByTagName('img');
 say(imgs.pic === imgs[0], 'an img answers to its name attribute');
 var nd = Object.getOwnPropertyDescriptor(ps, 'a');
@@ -34,8 +34,8 @@ say(nd && nd.enumerable === false && nd.writable === false && nd.configurable ==
     'a named property is not enumerable');
 say(JSON.stringify(Object.keys(ps)) === '["0","1","2"]',
     'Object.keys lists the indices (' + JSON.stringify(Object.keys(ps)) + ')');
-say(JSON.stringify(Object.getOwnPropertyNames(ps)) === '["0","1","2","a","length"]',
-    'getOwnPropertyNames lists the indices, then the ids (' +
+say(JSON.stringify(Object.getOwnPropertyNames(ps)) === '["0","1","2","a","length","nm"]',
+    'getOwnPropertyNames lists the indices, then the ids and names (' +
     JSON.stringify(Object.getOwnPropertyNames(ps)) + ')');
 var threw = false;
 try { ps[0] = 1; } catch (e) { threw = e instanceof TypeError; }

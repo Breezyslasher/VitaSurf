@@ -47,6 +47,7 @@
 #include <mbedtls/x509_crt.h>
 
 #include "vita_platform.h"
+#include "vita_remote.h"
 
 /* Where vita_log() writes. stderr once it is redirected, else a plain file. */
 static FILE *logf = NULL;
@@ -412,14 +413,36 @@ void vita_heap_check_tick(void)
 	if (now - last_us < 1000000ULL)
 		return;
 	last_us = now;
+	vita_remote_tick();
 	(void)vita_heap_check("in the main loop");
+}
+
+/* what the heap had taken from the system and what of that was in use,
+ * when its free lists could last be walked */
+static unsigned int hc_arena_kb, hc_used_kb;
+
+/*
+ * mallinfo(), or false once the free lists are damaged: it walks them, so it
+ * would follow the bad link the check found.
+ */
+static bool heap_info(struct mallinfo *mi)
+{
+	if (hc_broken)
+		return false;
+	*mi = mallinfo();
+	hc_arena_kb = (unsigned int)mi->arena / 1024;
+	hc_used_kb = (unsigned int)mi->uordblks / 1024;
+	return true;
 }
 
 unsigned int vita_heap_free_kb(void)
 {
-	struct mallinfo mi = mallinfo();
+	struct mallinfo mi;
 	unsigned int size_kb = vita_heap_size_kb();
-	unsigned int used_kb = (unsigned int)mi.uordblks / 1024;
+	unsigned int used_kb;
+
+	(void)heap_info(&mi);
+	used_kb = hc_used_kb;
 
 	return used_kb < size_kb ? size_kb - used_kb : 0;
 }
@@ -476,10 +499,18 @@ void vita_log_memory(const char *what)
 		if (chunks >= 0)
 			vita_log("heap (%s): newlib's free lists are sound, "
 				 "%d free chunks", what, chunks);
-		else
-			return;
 	}
-	mi = mallinfo();
+	if (!heap_info(&mi)) {
+		/* the figures the system has are as good as before, and a
+		 * page's load is what a log after the damage is read for */
+		vita_log("memory (%s): the heap's free lists are damaged; it "
+			 "had %u KB of %u KB in use when last sound, free user "
+			 "%u KB, cdram %u KB, phycont %u KB", what, hc_used_kb,
+			 hc_arena_kb, (unsigned int)info.size_user / 1024,
+			 (unsigned int)info.size_cdram / 1024,
+			 (unsigned int)info.size_phycont / 1024);
+		return;
+	}
 	vita_log("memory (%s): heap used %u KB of %u KB, free user %u KB, cdram %u KB, phycont %u KB",
 		 what,
 		 (unsigned int)mi.uordblks / 1024,
@@ -647,6 +678,8 @@ static const char *const flag_paths[VITA_FLAG_COUNT] = {
 	VITASURF_NOCACHE_FLAG,
 	VITASURF_CDM_TEST_FLAG,
 	VITASURF_CDM_TRACE_FLAG,
+	VITASURF_REMOTE_FLAG,
+	VITASURF_NO_ADBLOCK_FLAG,
 };
 static signed char flag_start[VITA_FLAG_COUNT];
 static signed char flag_now[VITA_FLAG_COUNT];
@@ -707,6 +740,11 @@ void vita_flag_save(enum vita_flag flag, bool on)
 	}
 	flag_now[flag] = on ? 1 : 0;
 	vita_log("settings: %s %s", path, on ? "made" : "removed");
+}
+
+bool vita_adblock_wanted(void)
+{
+	return !vita_flag_at_start(VITA_FLAG_NO_ADBLOCK);
 }
 
 int vita_verbose_requested(void)
@@ -1278,12 +1316,20 @@ static void log_selftest(void)
 	log_tls_selftest();
 }
 
+static bool confirm_is_circle;
+
+bool vita_confirm_is_circle(void)
+{
+	return confirm_is_circle;
+}
+
 int vita_platform_init(void)
 {
 	SceAppUtilInitParam init_param;
 	SceAppUtilBootParam boot_param;
 	SceCommonDialogConfigParam dialog_config;
-	int lang = 0, enter = 0;
+	/* 0 is Circle: a read that fails must not swap the buttons */
+	int lang = 0, enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
 	int mkdir_ret;
 	int ret;
 
@@ -1358,6 +1404,8 @@ int vita_platform_init(void)
 	dialog_config.language = (SceSystemParamLang)lang;
 	set_system_language(lang);
 	dialog_config.enterButtonAssign = (SceSystemParamEnterButtonAssign)enter;
+	confirm_is_circle = enter == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
+	vita_log("buttons: %s confirms", confirm_is_circle ? "Circle" : "Cross");
 	ret = sceCommonDialogSetConfigParam(&dialog_config);
 	if (ret < 0) {
 		vita_log("sceCommonDialogSetConfigParam failed: 0x%08x",

@@ -53,9 +53,24 @@ struct bus {
 	float *d;		/* cap channels of Q frames */
 };
 
+/* a * b floats of 0, or NULL where that many bytes cannot be said in a
+ * size_t, which is 32 bits on the Vita: 32 channels of three minutes'
+ * delay came to a small number, and the ring was written past its end */
+static float *floats_new(size_t a, size_t b)
+{
+	if (a == 0 || b == 0 || a > SIZE_MAX / sizeof(float) / b) {
+		return NULL;
+	}
+	return calloc(a * b, sizeof(float));
+}
+
+/* a bus with no memory for a channel has it written and read here, where
+ * nothing is heard */
+static float no_channel[Q];
+
 static float *bus_ch(struct bus *b, int k)
 {
-	return b->d + (size_t)k * Q;
+	return k < b->cap ? b->d + (size_t)k * Q : no_channel;
 }
 
 static bool bus_size(struct bus *b, int ch)
@@ -277,7 +292,7 @@ static struct wa_buf *buf_make(const float *const *chs, int n, uint32_t len,
 		return NULL;
 	}
 	for (i = 0; i < n; i++) {
-		b->d[i] = malloc((size_t)(len > 0 ? len : 1) * sizeof(float));
+		b->d[i] = floats_new(1, len > 0 ? len : 1);
 		if (b->d[i] == NULL) {
 			b->ch = i;
 			buf_unref(b);
@@ -285,8 +300,6 @@ static struct wa_buf *buf_make(const float *const *chs, int n, uint32_t len,
 		}
 		if (chs != NULL && chs[i] != NULL) {
 			memcpy(b->d[i], chs[i], (size_t)len * sizeof(float));
-		} else {
-			memset(b->d[i], 0, (size_t)len * sizeof(float));
 		}
 	}
 	return b;
@@ -530,7 +543,9 @@ static void param_compute(struct wa_ctx *c, struct param *p)
 		varies |= p->arate;
 	}
 	for (i = 0; i < Q; i++) {
-		p->buf[i] = clampf(p->buf[i], p->lo, p->hi);
+		/* a sum that is not a number is the default value (1.6.3) */
+		p->buf[i] = isnan(p->buf[i]) ? p->def :
+			clampf(p->buf[i], p->lo, p->hi);
 	}
 	p->value = p->buf[Q - 1];
 	p->varies = varies;
@@ -758,6 +773,11 @@ static void k_buffer_source(struct wa_ctx *c, struct node *n)
 			} else if (n->pos >= b->len || n->pos < 0) {
 				end_source(c, n);
 				break;
+			}
+			/* a rate past what a double steps by, or a wrap that
+			 * came out at the very end */
+			if (!(n->pos >= 0 && n->pos < b->len)) {
+				n->pos = ls;
 			}
 			x0 = (uint32_t)n->pos;
 			f = n->pos - x0;
@@ -1130,7 +1150,8 @@ static void delay_read(struct wa_ctx *c, struct node *n, int ch_n)
 		int r0, r1;
 		double f;
 
-		if (d < 0) d = 0;
+		/* not a number too, which an input can make it */
+		if (!(d >= 0)) d = 0;
 		if (d > n->ring_len - Q - 2) d = n->ring_len - Q - 2;
 		rd = n->ring_w + i - d;
 		while (rd < 0) rd += n->ring_len;
@@ -1152,7 +1173,7 @@ static bool delay_write(struct node *n)
 	int ch, i;
 
 	if (n->ring == NULL || n->ring_ch < in->ch) {
-		float *r = calloc((size_t)in->ch * n->ring_len, sizeof(float));
+		float *r = floats_new((size_t)in->ch, (size_t)n->ring_len);
 
 		if (r == NULL) {
 			return false;
@@ -1631,7 +1652,7 @@ static void conv_prepare(struct wa_ctx *c, struct node *n)
 				power += (double)ir->d[ch][i] * ir->d[ch][i];
 			}
 		}
-		power = sqrt(power / (ir->ch * ir->len));
+		power = sqrt(power / ((double)ir->ch * ir->len));
 		if (!isfinite(power) || power < 0.000125) {
 			power = 0.000125;
 		}
@@ -1646,9 +1667,9 @@ static void conv_prepare(struct wa_ctx *c, struct node *n)
 	(void)c;
 	n->conv_ch = ir->ch >= 2 ? 2 : 1;
 	n->parts = (int)((ir->len + Q - 1) / Q);
-	n->irf = calloc((size_t)n->conv_ch * n->parts * CN * 2, sizeof(float));
-	n->fdl = calloc((size_t)2 * n->parts * CN * 2, sizeof(float));
-	n->ola = calloc((size_t)2 * Q, sizeof(float));
+	n->irf = floats_new((size_t)n->conv_ch * CN * 2, (size_t)n->parts);
+	n->fdl = floats_new((size_t)2 * CN * 2, (size_t)n->parts);
+	n->ola = floats_new(2, Q);
 	if (n->irf == NULL || n->fdl == NULL || n->ola == NULL) {
 		free(n->irf);
 		free(n->fdl);
@@ -2667,7 +2688,7 @@ void wa_param_event(struct wa_ctx *c, int node, int param,
 		p->value = clampf(value, p->lo, p->hi);
 	}
 	if (type == WA_EV_CURVE && curve_n > 0) {
-		e.curve = malloc((size_t)curve_n * sizeof(float));
+		e.curve = floats_new(1, (size_t)curve_n);
 		if (e.curve == NULL) {
 			media_unlock(&c->lock);
 			return;
@@ -2805,7 +2826,7 @@ void wa_node_data(struct wa_ctx *c, int id, int what,
 		n->curve = NULL;
 		n->curve_n = 0;
 		if (n_ch > 0 && len > 0) {
-			n->curve = malloc((size_t)len * sizeof(float));
+			n->curve = floats_new(1, len);
 			if (n->curve != NULL) {
 				memcpy(n->curve, chs[0], (size_t)len * sizeof(float));
 				n->curve_n = (int)len;
@@ -3034,8 +3055,8 @@ int wa_script_take(struct wa_ctx *c, int id, float **in, int in_ch,
 			n->r_ch_out = n->ch_count > 0 ? n->ch_count : 2;
 		}
 		n->block = frames;
-		n->rin = calloc((size_t)n->r_ch_in * n->r_len, sizeof(float));
-		n->rout = calloc((size_t)n->r_ch_out * n->r_len, sizeof(float));
+		n->rin = floats_new((size_t)n->r_ch_in, (size_t)n->r_len);
+		n->rout = floats_new((size_t)n->r_ch_out, (size_t)n->r_len);
 		/* two blocks of silence go out first, the handler's latency:
 		 * the page's thread hands blocks over at its tick */
 		n->out_w = 2u * (uint32_t)frames;
@@ -3096,7 +3117,7 @@ void wa_media_push(struct wa_ctx *c, int id, const int16_t *pcm, int frames,
 	if (n->rout == NULL) {
 		n->r_len = (int)c->rate;	/* a second */
 		n->r_ch_out = 2;
-		n->rout = calloc((size_t)2 * n->r_len, sizeof(float));
+		n->rout = floats_new(2, (size_t)n->r_len);
 		if (n->rout == NULL) {
 			media_unlock(&c->lock);
 			return;
@@ -3236,6 +3257,18 @@ static int mem_read(void *ctx, int64_t off, void *buf, uint32_t len)
 	return MR_OK;
 }
 
+/* what a file may come to, decoded and at the context's rate, a channel:
+ * three minutes at 48 kHz, some 33 MB. A 1 MB MP3 of silence or of a low
+ * bit rate decodes to hundreds, and the sound was decoded until malloc
+ * failed. */
+#define DECODE_MAX_FRAMES (180u * 48000)
+
+/* the rates an AudioContext takes (Chrome's), and so what is resampled
+ * from: a WAV file may say 1, and the sound at the context's rate is
+ * then more than a 32-bit count of frames */
+#define DECODE_RATE_MIN 3000
+#define DECODE_RATE_MAX 768000
+
 int wa_decode(const uint8_t *data, uint32_t len, float rate, float ***out,
 	      uint32_t *frames, char *why, size_t why_len)
 {
@@ -3249,7 +3282,7 @@ int wa_decode(const uint8_t *data, uint32_t len, float rate, float ***out,
 	float *l = NULL, *rr = NULL;
 	uint32_t got = 0, cap = 0;
 	struct media_packet pkt;
-	bool mono = false;
+	bool mono = false, big = false;
 
 	d = demux_open(demux_sniff(data, len < DEMUX_SNIFF_BYTES ? len :
 				   DEMUX_SNIFF_BYTES));
@@ -3293,32 +3326,51 @@ int wa_decode(const uint8_t *data, uint32_t len, float rate, float ***out,
 			continue;
 		}
 		src_rate = fr;
+		if (fr < DECODE_RATE_MIN || fr > DECODE_RATE_MAX) {
+			break;
+		}
+		if (got + (uint32_t)k > DECODE_MAX_FRAMES ||
+		    ((double)got + k) * rate / fr > DECODE_MAX_FRAMES) {
+			big = true;
+			break;
+		}
 		if (got + (uint32_t)k > cap) {
-			uint32_t nc = cap ? cap * 2 : 65536;
-			float *nl, *nr;
+			uint32_t nc = cap ? cap + cap / 2 : 65536;
+			float *nl, *nr = NULL;
 
 			while (nc < got + (uint32_t)k) nc *= 2;
+			if (nc > DECODE_MAX_FRAMES) nc = DECODE_MAX_FRAMES;
 			nl = realloc(l, nc * sizeof(float));
-			if (nl == NULL) break;
-			l = nl;
-			nr = realloc(rr, nc * sizeof(float));
-			if (nr == NULL) break;
-			rr = nr;
+			if (nl != NULL) l = nl;
+			if (nl != NULL && !mono)
+				nr = realloc(rr, nc * sizeof(float));
+			if (nr != NULL) rr = nr;
+			if (nl == NULL || (!mono && nr == NULL)) {
+				/* all of it or none, as decodeAudioData
+				 * has it */
+				big = true;
+				break;
+			}
 			cap = nc;
 		}
 		for (i = 0; i < k; i++) {
 			l[got + (uint32_t)i] = pcm[2 * i] / 32768.0f;
-			rr[got + (uint32_t)i] = pcm[2 * i + 1] / 32768.0f;
+			if (!mono)
+				rr[got + (uint32_t)i] =
+					pcm[2 * i + 1] / 32768.0f;
 		}
 		got += (uint32_t)k;
 	}
 	adec_close(a);
 	free(pcm);
 	demux_close(d);
-	if (got == 0 || src_rate <= 0) {
+	if (big || got == 0 || src_rate < DECODE_RATE_MIN ||
+	    src_rate > DECODE_RATE_MAX) {
 		free(l);
 		free(rr);
-		snprintf(why, why_len, "Unable to decode audio data");
+		snprintf(why, why_len, big ? "Unable to decode audio data: "
+			 "too long for this device's memory" :
+			 "Unable to decode audio data");
 		return 0;
 	}
 	/* to the context's rate, through a table of a windowed sinc of eight
@@ -3366,7 +3418,7 @@ int wa_decode(const uint8_t *data, uint32_t len, float rate, float ***out,
 			const float *src = ch == 0 ? l : rr;
 			uint32_t o;
 
-			res[ch] = malloc((size_t)(on > 0 ? on : 1) * sizeof(float));
+			res[ch] = floats_new(1, on > 0 ? on : 1);
 			if (res[ch] == NULL) {
 				for (i = 0; i < ch; i++) free(res[i]);
 				free(res);
@@ -3398,6 +3450,11 @@ int wa_decode(const uint8_t *data, uint32_t len, float rate, float ***out,
 					}
 				}
 				res[ch][o] = s;
+			}
+			/* its memory for the next channel's */
+			if (ch == 0) {
+				free(l);
+				l = NULL;
 			}
 		}
 		free(kern);

@@ -68,6 +68,9 @@ UNITS.idb={lazy:!!NV.__vitaIdbNeeds,props:function(){
   'IDBTransaction','IDBObjectStore','IDBIndex','IDBCursor',
   'IDBCursorWithValue','IDBKeyRange','IDBVersionChangeEvent'],CW)
   .concat(onWindow(['indexedDB'],CWE));}};
+UNITS.cache={lazy:!!NV.__vitaCacheNeeds,props:function(){
+ return onWindow(['CacheStorage','Cache'],CW)
+  .concat(onWindow(['caches'],CWE));}};
 UNITS.wasm={lazy:!!NV.__vitaWasm,props:function(){
  return onWindow(['WebAssembly'],CW);}};
 UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){

@@ -1,0 +1,32 @@
+<!doctype html><title>createContextualFragment</title>
+<body><table id=t><tbody><tr><td>x</table><div id=o></div><pre id=p></pre>
+<script>
+var out=[],fails=0,r=document.createRange(),t=document.getElementById('t'),o=document.getElementById('o'),f,s;
+function is(n,g,w){g=String(g);w=String(w);var ok=g===w;if(!ok)fails++;
+ out.push((ok?'ok   ':'FAIL ')+n+(ok?'':' got '+g+' want '+w));}
+function names(f){return [].map.call(f.childNodes,function(n){return n.nodeName;}).join(' ');}
+r.selectNodeContents(t.tBodies[0]);
+is('in a tbody',names(r.createContextualFragment('<tr><td>a</td></tr>')),'TR');
+r.selectNodeContents(t);
+is('in a table',names(r.createContextualFragment('<tr><td>a</td></tr>')),'TBODY');
+r.selectNodeContents(document);
+is('in the document',names(r.createContextualFragment('<b>q</b>x')),'B #text');
+r.selectNodeContents(document.documentElement);
+is('in html',names(r.createContextualFragment('<b>q</b><p>z')),'B P');
+r.setStart(o.appendChild(document.createTextNode('abc')),1);
+is('in a text',names(r.createContextualFragment('<li>q')),'LI');
+f=r.createContextualFragment('<i><script>window.ran=(window.ran||0)+1;window.cur=document.currentScript<\/script></i>');
+is('not run before',window.ran,undefined);
+s=f.querySelector('script');o.appendChild(f);
+is('its script runs',window.ran,1);is('as itself',window.cur===s,true);
+f=r.createContextualFragment('<script id=k data-a="1" type="text/plain">window.ran=9<\/script>');
+o.appendChild(f);s=document.getElementById('k');
+is('attributes kept',s.getAttribute('data-a')+s.type,'1text/plain');is('data block',window.ran,1);
+s=document.createElement('div');s.innerHTML='<script>window.ran2=1<\/script>';o.appendChild(s);
+is('innerHTML runs none',window.ran2,undefined);
+o.insertAdjacentHTML('beforeend','<script>window.ran3=1<\/script>');
+is('insertAdjacentHTML runs none',window.ran3,undefined);
+try{r.createContextualFragment();s='';}catch(e){s=e.name;}is('no argument',s,'TypeError');
+document.getElementById('p').textContent=out.join('\n')+'\n'+fails+' FAILED';
+out.forEach(function(l){console.log(l);});console.log(fails+' FAILED');
+</script>

@@ -29,6 +29,8 @@
 #define MP4_BOX_MAX (48u * 1024 * 1024)
 #define MP4_TRACKS_MAX 16
 /* fragments read ahead of what a track has taken, at most */
+/* the most samples one trun is read for */
+#define MP4_TRUN_MAX 65536
 #define MP4_FRAG_SAMPLES_MAX 20000
 #define MP4_FRAG_INDEX_MAX 8192
 
@@ -502,6 +504,8 @@ static bool keep_config(struct trk *t, const uint8_t *p, uint32_t len)
 		return false;
 	}
 	free(t->config);
+	t->info.config = NULL;
+	t->info.config_len = 0;
 	t->config = malloc(len);
 	if (t->config == NULL) {
 		return false;
@@ -737,6 +741,9 @@ static void *read_table(struct bs *b, uint32_t n, uint32_t esize)
 	return p;
 }
 
+/* A table that comes again takes the place of the one before it, whose
+ * count goes with it at once: a second that could not be read had left
+ * the first's count beside no table. */
 static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 		       struct bs *b)
 {
@@ -752,6 +759,7 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 			bs_skip(&c, 4);
 			n = bs_u32(&c);
 			free(t->stts);
+			t->n_stts = 0;
 			t->stts = read_table(&c, n, 8);
 			if (t->stts == NULL) break;
 			for (i = 0; i < n; i++) {
@@ -767,6 +775,7 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 			bs_skip(&c, 3);
 			n = bs_u32(&c);
 			free(t->ctts);
+			t->n_ctts = 0;
 			t->ctts = read_table(&c, n, 8);
 			if (t->ctts == NULL) break;
 			for (i = 0; i < n; i++) {
@@ -784,6 +793,7 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 			bs_skip(&c, 4);
 			n = bs_u32(&c);
 			free(t->stsc);
+			t->n_stsc = 0;
 			t->stsc = read_table(&c, n, 12);
 			if (t->stsc == NULL) break;
 			for (i = 0; i < n; i++) {
@@ -796,11 +806,12 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 			break;
 		case FOURCC('s', 't', 's', 'z'):
 			bs_skip(&c, 4);
+			t->n_samples = 0;
 			t->const_size = bs_u32(&c);
 			n = bs_u32(&c);
-			t->n_samples = n;
+			free(t->sizes);
+			t->sizes = NULL;
 			if (t->const_size == 0) {
-				free(t->sizes);
 				t->sizes = read_table(&c, n, 4);
 				if (t->sizes == NULL) break;
 				for (i = 0; i < n; i++) {
@@ -808,6 +819,7 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 				}
 				d->bytes += n * 4;
 			}
+			t->n_samples = n;
 			break;
 		case FOURCC('s', 't', 'z', '2'): {
 			uint8_t fs;
@@ -815,17 +827,18 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 			bs_skip(&c, 7);
 			fs = bs_u8(&c);
 			n = bs_u32(&c);
-			t->n_samples = n;
+			t->n_samples = 0;
 			t->const_size = 0;
+			free(t->sizes);
+			t->sizes = NULL;
 			if (fs != 4 && fs != 8 && fs != 16) {
 				c.err = true;
 				break;
 			}
 			if (n == 0 || n > 50000000 ||
-			    (uint64_t)n * fs / 8 > bs_left(&c)) {
+			    ((uint64_t)n * fs + 7) / 8 > bs_left(&c)) {
 				break;
 			}
-			free(t->sizes);
 			t->sizes = malloc((size_t)n * 4);
 			if (t->sizes == NULL) break;
 			for (i = 0; i < n; i++) {
@@ -838,6 +851,7 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 					t->sizes[i] = (i & 1) ? (x & 15) : (x >> 4);
 				}
 			}
+			t->n_samples = n;
 			d->bytes += n * 4;
 			break;
 		}
@@ -846,11 +860,21 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 			bs_skip(&c, 4);
 			n = bs_u32(&c);
 			free(t->chunks);
+			t->n_chunks = 0;
 			t->chunks = read_table(&c, n,
 					type == FOURCC('c', 'o', '6', '4') ? 8 : 4);
 			if (t->chunks == NULL) break;
-			t->chunks = realloc(t->chunks, (size_t)n * 8);
-			if (t->chunks == NULL) break;
+			{
+				uint64_t *wide = realloc(t->chunks,
+							 (size_t)n * 8);
+
+				if (wide == NULL) {
+					free(t->chunks);
+					t->chunks = NULL;
+					break;
+				}
+				t->chunks = wide;
+			}
 			for (i = 0; i < n; i++) {
 				t->chunks[i] = type == FOURCC('c', 'o', '6', '4') ?
 					bs_u64(&c) : bs_u32(&c);
@@ -1180,7 +1204,7 @@ int mp4_parse_header(struct mp4_demux *d, const struct media_reader *r)
 			/* fragments before any moov */
 			return MR_ERROR;
 		}
-		if (size == 0) {
+		if (size == 0 || size > (uint64_t)(INT64_MAX - d->scan)) {
 			return MR_ERROR;
 		}
 		d->scan += (int64_t)size;
@@ -1326,6 +1350,10 @@ static void cursor_at(struct trk *t, uint32_t s)
 		uint32_t first_s = s - c->in_chunk;
 
 		c->off = t->chunks[c->chunk];
+		if (t->const_size != 0) {
+			c->off += (uint64_t)(s - first_s) * t->const_size;
+			first_s = s;
+		}
 		for (k = first_s; k < s; k++) {
 			c->off += sample_size(t, k);
 		}
@@ -1514,6 +1542,11 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 			off = *data_end > base ? *data_end : base;
 		}
 		if (flags & 0x4) first_flags = bs_u32(&c);
+		/* one whose samples take no bytes here may claim any number
+		 * of them, four thousand million say */
+		if (n > MP4_TRUN_MAX) {
+			n = MP4_TRUN_MAX;
+		}
 		for (i = 0; i < n && !c.err; i++) {
 			struct mp4_frag_sample s;
 			uint32_t dur = def_dur, size = def_size, sflags = def_flags;
@@ -1737,7 +1770,7 @@ static int read_fragment(struct mp4_demux *d, const struct media_reader *r)
 			d->frag_pos += (int64_t)size;
 			return MR_OK;
 		}
-		if (size == 0) {
+		if (size == 0 || size > (uint64_t)(INT64_MAX - d->frag_pos)) {
 			return MR_END;
 		}
 		d->frag_pos += (int64_t)size;
