@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<!--
+  An element with display: contents given another style has the nearest
+  block around it built again, not the page (VitaSurf, restyle_element
+  and restyle_rebuild_around in box_construct.c): its text and children
+  are in its parent's boxes, where they cannot be told from the
+  parent's own. A late sheet styling one had cnn.com's page built
+  again, 3.2 s on the Vita. Each must style and lay out as a reference
+  given that style from the start; the log must not say "layout
+  rebuilt". Each line must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>display: contents restyle</title>
+<style>
+body { margin: 8px; font-size: 16px; }
+.sec { width: 400px; }
+.c { display: contents; color: rgb(255, 0, 0); }
+.c.on { color: rgb(0, 128, 0); font-size: 24px; }
+.c.gen::before { content: "gen "; }
+.flex { display: flex; }
+.flex span { display: block; }
+.blk { display: block; }
+.ref-on { color: rgb(0, 128, 0); font-size: 24px; }
+</style>
+</head>
+<body>
+<div class="sec" id="s1"><p id="p1">aa <span class="c" id="c1">bb <b id="b1">cc</b></span> <i id="a1">dd</i></p></div>
+<div class="sec" id="rs1"><p id="rp1">aa <span class="c ref-on">bb <b id="rb1">cc</b></span> <i id="ra1">dd</i></p></div>
+<div class="sec" id="s2"><div class="flex" id="f2"><div class="c" id="c2"><span id="x2">one</span><span id="y2">two</span></div><span id="z2">three</span></div></div>
+<div class="sec" id="rs2"><div class="flex"><div class="c on"><span>one</span><span id="ry2">two</span></div><span id="rz2">three</span></div></div>
+<div class="sec" id="s3"><p id="p3"><span class="c" id="c3">word</span> <i id="a3">next</i></p></div>
+<div class="sec" id="rs3"><p id="rp3"><span class="c gen">word</span> <i id="ra3">next</i></p></div>
+<div class="sec" id="s4"><div id="o4">before</div><div class="c" id="c4"><span id="x4">x</span></div><div id="n4">after</div></div>
+<div class="sec" id="rs4"><div>before</div><div class="c blk" style="height: 30px"><span id="rx4">x</span></div><div id="rn4">after</div></div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+function r(id) { return $(id).getBoundingClientRect(); }
+function rel(id, base) { return Math.round(r(id).left - r(base).left) + ',' + Math.round(r(id).top - r(base).top); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    $('c1').classList.add('on');
+    $('c2').classList.add('on');
+    $('c3').classList.add('gen');
+    $('c4').classList.add('blk');
+    $('c4').style.height = '30px';
+    setTimeout(function () {
+      ok('a child inherits the new colour', getComputedStyle($('b1')).color, 'rgb(0, 128, 0)');
+      ok('the text after it placed as in the reference', rel('a1', 's1'), rel('ra1', 'rs1'));
+      ok('flex items inside it take the new size', rel('y2', 's2'), rel('ry2', 'rs2'));
+      ok('and the item after it', rel('z2', 's2'), rel('rz2', 'rs2'));
+      ok('a ::before it is given', rel('a3', 's3'), rel('ra3', 'rs3'));
+      ok('made a block: what follows it', rel('n4', 's4'), rel('rn4', 'rs4'));
+      ok('made a block: its child', rel('x4', 's4'), rel('rx4', 'rs4'));
+      $('c1').classList.remove('on');
+      setTimeout(function () {
+        ok('back again, the colour', getComputedStyle($('b1')).color, 'rgb(255, 0, 0)');
+        ok('back again, the text after it', Math.round(r('a1').height) < Math.round(r('ra1').height) || r('a1').top < r('ra1').top - r('rs1').top + r('s1').top + 1, true);
+        document.title = out.join('\n');
+        out.forEach(function (l) { console.log('display-contents-restyle: ' + l); });
+        console.log('display-contents-restyle: done');
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>

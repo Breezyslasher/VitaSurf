@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<!-- "NaN" is a canonical numeric string, so a typed array has no element
+     of that name and takes none, through its prototype chain too
+     (JS_AtomIsNumericIndex1 in quickjs.c, VitaSurf, patch 0737); QuickJS
+     made it an ordinary property. Each answer is Node's; each line must
+     say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var out = [];
+function p(n, f) { try { out.push(n + ': ' + f()); } catch (e) { out.push(n + ': ' + e.name); } }
+var ta = new Float64Array(4);
+p('set NaN', function () { ta.NaN = 1; return String(ta.NaN) + ',' + Object.keys(ta).join('/') + ',' + ('NaN' in ta); });
+p('set -NaN', function () { ta['-NaN'] = 1; return String(ta['-NaN']) + ',' + ('-NaN' in ta); });
+p('set Infinity', function () { ta.Infinity = 1; return String(ta.Infinity) + ',' + ('Infinity' in ta); });
+p('set nan', function () { ta.nan = 1; return String(ta.nan); });
+p('define NaN', function () { return Reflect.defineProperty(ta, 'NaN', {value: 1, writable: true, enumerable: true, configurable: true}); });
+p('define NaN throws', function () { Object.defineProperty(ta, 'NaN', {value: 1}); return 'no'; });
+p('gopd NaN', function () { return String(Object.getOwnPropertyDescriptor(ta, 'NaN')); });
+p('has NaN', function () { return Reflect.has(ta, 'NaN'); });
+p('delete NaN', function () { return delete ta.NaN; });
+p('proto chain', function () { var e = Object.create(ta); e.NaN = 3; return String(Object.getOwnPropertyDescriptor(e, 'NaN')) + ',' + e.NaN; });
+p('Reflect.set receiver', function () { var o = {}; return Reflect.set(ta, 'NaN', 4, o) + ',' + String(o.NaN); });
+p('plain object NaN', function () { var o = {}; o.NaN = 2; return o.NaN; });
+p('array NaN', function () { var a = []; a.NaN = 2; return a.NaN + ',' + a.length; });
+
+var WANT = [
+"set NaN: undefined,0/1/2/3,false",
+"set -NaN: 1,true",
+"set Infinity: undefined,false",
+"set nan: 1",
+"define NaN: false",
+"define NaN throws: TypeError",
+"gopd NaN: undefined",
+"has NaN: false",
+"delete NaN: true",
+"proto chain: undefined,undefined",
+"Reflect.set receiver: true,undefined",
+"plain object NaN: 2",
+"array NaN: 2,0"
+];
+out.forEach(function (l, i) { console.log('typed-array-nan-key: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l)); });
+console.log('typed-array-nan-key: done');
+</script></body></html>

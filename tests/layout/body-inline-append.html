@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<!--
+  An inline-level element put at the end of a block is built on its own
+  (VitaSurf, patch 0524): into the line the block ends with, or a line of
+  its own after its last block, as building the whole tree would put it.
+  A pixel, a span or an inline-block a script appends to the body, or
+  a span with a block inside it, had
+  had the page built again, the body having no block of its own to
+  build: 12 rebuilds, 6.6 s, over eight sites in build 812's log. One put
+  between blocks is still left to the rebuild. Each element must land
+  where Chrome puts it; each line must say PASS. Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Body inline append</title>
+<style>
+body { margin: 8px; font: 16px/20px sans-serif; }
+.blk { height: 30px; background: #ddd; }
+#tail { display: inline-block; width: 40px; height: 20px; }
+</style>
+</head>
+<body><div class="blk" id="b1"></div><div class="blk" id="b2"></div><script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function r(el) { return el.getBoundingClientRect(); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var b2 = document.getElementById('b2');
+    var img = document.createElement('img');
+    img.width = 10; img.height = 10; img.style.verticalAlign = 'top';
+    document.body.appendChild(img);
+    var ri = r(img);
+    ok('a pixel after the last block starts a line below it', ri.top, r(b2).bottom);
+    ok('at the body\'s left edge', ri.left, 8);
+    var ib = document.createElement('div');
+    ib.style.cssText = 'display:inline-block;width:50px;height:10px;vertical-align:top';
+    document.body.appendChild(ib);
+    var rb = r(ib);
+    ok('an inline-block after it goes on the same line', rb.top, ri.top);
+    ok('right after it', rb.left, ri.right);
+    var sp = document.createElement('span');
+    sp.textContent = 'x'; sp.style.verticalAlign = 'top';
+    document.body.appendChild(sp);
+    ok('a span after them is on that line too', r(sp).top >= ri.top && r(sp).top < ri.top + 10, true);
+    ok('after the inline-block', r(sp).left >= rb.right, true);
+    var mid = document.createElement('b');
+    mid.textContent = 'mid';
+    document.body.insertBefore(mid, b2);
+    ok('one put between blocks is on a line of its own above the block', r(mid).bottom <= r(b2).top, true);
+    ok('which moves the block down', r(b2).top, 8 + 30 + 20);
+    ok('and the line after it with it', r(img).top, r(b2).bottom);
+    setTimeout(function () {
+      var tail = document.createElement('div');
+      tail.id = 'tail';
+      document.body.appendChild(tail);
+      ok('a styled inline-block appended later joins the line', r(tail).top, r(img).top);
+      var wrap = document.createElement('span');
+      wrap.innerHTML = 'a<div id="inner" style="height:10px">blk</div>c';
+      document.body.appendChild(wrap);
+      var inner = document.getElementById('inner');
+      ok('a block inside an appended span goes below the line', r(inner).top >= r(img).bottom, true);
+      ok('at the body\'s left edge', r(inner).left, 8);
+      document.body.appendChild(document.createElement('br'));
+      var it = document.createElement('i');
+      it.textContent = 'after';
+      it.style.verticalAlign = 'top';
+      document.body.appendChild(it);
+      ok('text after a br goes below the block', r(it).top >= r(inner).bottom, true);
+      ok('at the left edge', r(it).left, 8);
+      document.title = out.join('\n');
+      out.forEach(function (l) { console.log('body-inline-append: ' + l); });
+      console.log('body-inline-append: done');
+    }, 50);
+  }, 100);
+});
+</script></body></html>

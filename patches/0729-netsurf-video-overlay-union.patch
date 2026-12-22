@@ -1,0 +1,127 @@
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index e2dfb04..4b36a09 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -1637,6 +1637,8 @@ extern const void *vitasurf_redraw_box_now;
+ /* the box that plotted the most over each watched picture, for the log */
+ static const void *fb_watch_box[FB_WATCH_MAX];
+ static int fb_watch_area[FB_WATCH_MAX];
++/* the bounding box of everything plotted over each watched picture */
++static nsfb_bbox_t fb_watch_u[FB_WATCH_MAX];
+ 
+ /* exported interface documented in framebuffer/framebuffer.h */
+ void framebuffer_video_suppress(bool off)
+@@ -1682,6 +1684,16 @@ const void *framebuffer_video_watch_box(int i, int *area)
+ 	return fb_watch_box[i];
+ }
+ 
++/* exported interface documented in framebuffer/framebuffer.h */
++bool framebuffer_video_watch_union(int i, nsfb_bbox_t *u)
++{
++	if (i < 0 || i >= fb_watch_n || (fb_watch_hit & (1u << i)) == 0) {
++		return false;
++	}
++	*u = fb_watch_u[i];
++	return true;
++}
++
+ /* something plotted within x0, y0 to x1, y1, as the clip cuts it */
+ static void fb_watch_note(int x0, int y0, int x1, int y1)
+ {
+@@ -1708,6 +1720,21 @@ static void fb_watch_note(int x0, int y0, int x1, int y1)
+ 			int iy1 = y1 < fb_watch[i].y1 ? y1 : fb_watch[i].y1;
+ 			int a = (ix1 - ix0) * (iy1 - iy0);
+ 
++			if ((fb_watch_hit & (1u << i)) == 0) {
++				fb_watch_u[i].x0 = ix0;
++				fb_watch_u[i].y0 = iy0;
++				fb_watch_u[i].x1 = ix1;
++				fb_watch_u[i].y1 = iy1;
++			} else {
++				if (ix0 < fb_watch_u[i].x0)
++					fb_watch_u[i].x0 = ix0;
++				if (iy0 < fb_watch_u[i].y0)
++					fb_watch_u[i].y0 = iy0;
++				if (ix1 > fb_watch_u[i].x1)
++					fb_watch_u[i].x1 = ix1;
++				if (iy1 > fb_watch_u[i].y1)
++					fb_watch_u[i].y1 = iy1;
++			}
+ 			fb_watch_hit |= 1u << i;
+ 			if (a > fb_watch_area[i]) {
+ 				fb_watch_area[i] = a;
+diff --git a/frontends/framebuffer/framebuffer.h b/frontends/framebuffer/framebuffer.h
+index d7080e9..9a9d622 100644
+--- a/frontends/framebuffer/framebuffer.h
++++ b/frontends/framebuffer/framebuffer.h
+@@ -70,6 +70,9 @@ unsigned int framebuffer_video_watch_hits(void);
+ /** The box that plotted the largest area over watched picture i, and
+  * that area, since the reset (VitaSurf). */
+ const void *framebuffer_video_watch_box(int i, int *area);
++/* the bounding box of what was plotted over watched picture i, false if
++ * nothing was (VitaSurf) */
++bool framebuffer_video_watch_union(int i, nsfb_bbox_t *u);
+ 
+ /** The plot calls' time so far, in microseconds, without taking it
+  * (VitaSurf). */
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index d4db9e6..510711b 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1071,6 +1071,56 @@ static void fbv_overlays(struct browser_window *bw, int ox, int oy)
+ 							 sizeof(fbv_cover));
+ 			}
+ 		}
++		/*
++		 * Only what was plotted over the picture is painted again,
++		 * and the overlay is cleared around it (VitaSurf): the whole
++		 * picture had been painted twice for a strip across its
++		 * foot, youtube.com's playlist bar, some 78 ms a redraw of
++		 * a 704x396 video on the Vita. Each plotter notes a box
++		 * that holds all it draws, cut by its clip.
++		 */
++		nsfb_bbox_t u;
++
++		if (fbv_placed[i].watch >= 0 &&
++		    framebuffer_video_watch_union(fbv_placed[i].watch, &u)) {
++			nsfb_bbox_t s;
++
++			if (u.x0 < a.x0) u.x0 = a.x0;
++			if (u.y0 < a.y0) u.y0 = a.y0;
++			if (u.x1 > a.x1) u.x1 = a.x1;
++			if (u.y1 > a.y1) u.y1 = a.y1;
++			if (u.x1 <= u.x0 || u.y1 <= u.y0) {
++				vita_surface_video_overlay(fbv_placed[i].id,
++							   &a, NULL, 0);
++				continue;
++			}
++			fbv_overlay_pass(bw, fbv_placed[i].id, ox, oy, &u);
++			/* what is left of the area: above, below, then
++			 * either side of what was painted */
++			s = a;
++			s.y1 = u.y0;
++			if (s.y1 > s.y0)
++				vita_surface_video_overlay(fbv_placed[i].id,
++							   &s, NULL, 0);
++			s = a;
++			s.y0 = u.y1;
++			if (s.y1 > s.y0)
++				vita_surface_video_overlay(fbv_placed[i].id,
++							   &s, NULL, 0);
++			s.y0 = u.y0;
++			s.y1 = u.y1;
++			s.x0 = a.x0;
++			s.x1 = u.x0;
++			if (s.x1 > s.x0)
++				vita_surface_video_overlay(fbv_placed[i].id,
++							   &s, NULL, 0);
++			s.x0 = u.x1;
++			s.x1 = a.x1;
++			if (s.x1 > s.x0)
++				vita_surface_video_overlay(fbv_placed[i].id,
++							   &s, NULL, 0);
++			continue;
++		}
+ 		fbv_overlay_pass(bw, fbv_placed[i].id, ox, oy, &a);
+ 	}
+ 	fbv_n = 0;

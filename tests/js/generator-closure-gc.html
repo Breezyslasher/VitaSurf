@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<!--
+  A closure made inside a generator, an async generator or an async
+  function that is still suspended reads that frame's variables while the
+  frame is open, and they live as long as the closure does, as in every
+  engine (VitaSurf, JSVarRef.owner in quickjs.c). quickjs-ng's cycle
+  collector did not see such a variable: a suspended generator whose only
+  holder was a cycle of garbage was freed with what its frame held, and a
+  closure that outlived it read freed memory. weather.com crashed so in
+  build 975's site test: New Relic's timer wrapper kept a closure over an
+  AbortController a generator's frame held. Each case below makes such a
+  generator or async function, leaves it in a cycle, then allocates enough
+  to set off several collections and calls the closure. Each answer must
+  be the one Node gives, which is written here; each line must say PASS.
+  Before the fix the harness under AddressSanitizer reported a
+  use-after-free here, and a release build read garbage or crashed.
+-->
+<html><head><meta charset="utf-8"><title>Generator closures and collection</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+var K = {};
+function cyc(x) { var o = { x: x }; o.self = o; return o; }
+
+(function () {
+  function* g() { const c = { signal: { aborted: false, n: 42 } }; const box = {}; K.gen = function () { return c.signal.n; }; yield box; }
+  var it = g(); var box = it.next().value; box.gen = it;
+})();
+(function () {
+  var p = new Promise(function () {});
+  async function f(h) { const c = { v: 'async' }; K.async = function () { return c.v; }; h.self = h; await p; }
+  var h = {}; h.pr = f(h);
+})();
+(function () {
+  async function* ag() { const c = { v: 'async generator' }; K.agen = function () { return c.v; }; yield 1; }
+  var it = ag(); it.next(); cyc(it);
+})();
+(function () {
+  function* g(a) { K.param = function () { return a.v; }; yield 0; }
+  var it = g({ v: 'parameter' }); it.next(); cyc(it);
+  function* h(a = { v: 'default' }, b = function () { return a.v; }) { K.dflt = b; yield 0; }
+  var it2 = h(); it2.next(); cyc(it2);
+})();
+(function () {
+  function* g() { const c = { v: 'completed' }; K.done = function () { return c.v; }; }
+  var it = g(); it.next(); cyc(it);
+})();
+(function () {
+  function* g(x) { K.args = function () { return arguments.length + ':' + x.v; }; var a = arguments; K.mapped = function () { return a[0].v; }; yield 1; }
+  var it = g({ v: 'mapped' }); it.next(); cyc(it);
+})();
+(function () {
+  async function f() { let c = 0; K.read = function () { return c; }; K.write = function (v) { c = v; }; await new Promise(function () {}); }
+  f();
+})();
+var many = [];
+(function () {
+  for (let n = 0; n < 500; n++) {
+    function* g() { let c = { v: n }; many.push(function () { return c.v; }); let d = { n: n }; yield d; c = { v: n * 2 }; yield 2; }
+    var it = g(); var d = it.next().value; d.it = it;
+    if (n % 3 == 0) it.next();
+    if (n % 5 == 0) many.pop();
+  }
+})();
+
+function churn() {
+  var keep = 0;
+  for (var r = 0; r < 24; r++) {
+    var b = new ArrayBuffer(4 << 20);
+    keep += b.byteLength;
+    for (var i = 0; i < 20000; i++) cyc([i]);
+  }
+  return keep;
+}
+
+function cases() {
+  var out = [];
+  function add(name, f) { var v; try { v = f(); v = typeof v + ':' + String(v); } catch (e) { v = 'E:' + e.name; } out.push([name, v]); }
+  add('a generator in a cycle', function () { return K.gen(); });
+  add('an async function awaiting for ever', function () { return K.async(); });
+  add('an async generator', function () { return K.agen(); });
+  add('a parameter', function () { return K.param(); });
+  add('a parameter default', function () { return K.dflt(); });
+  add('a completed generator', function () { return K.done(); });
+  add('arguments', function () { return K.args(); });
+  add('mapped arguments', function () { return K.mapped(); });
+  add('written after collection', function () { K.write(7); return K.read(); });
+  add('five hundred generators', function () { var s = 0; many.forEach(function (f) { s += f(); }); return s; });
+  return out;
+}
+
+var WANT = {
+"a generator in a cycle": "number:42",
+"an async function awaiting for ever": "string:async",
+"an async generator": "string:async generator",
+"a parameter": "string:parameter",
+"a parameter default": "string:default",
+"a completed generator": "string:completed",
+"arguments": "string:0:mapped",
+"mapped arguments": "string:mapped",
+"written after collection": "number:7",
+"five hundred generators": "number:133168"
+};
+function report() {
+  var lines = [];
+  cases().forEach(function (c) {
+    var ok = WANT[c[0]] === c[1];
+    var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+    lines.push(l);
+    console.log('generator-closure-gc: ' + l);
+  });
+  document.getElementById('out').textContent = lines.join('\n');
+  console.log('generator-closure-gc: done');
+}
+setTimeout(function () { churn(); setTimeout(function () { churn(); report(); }, 0); }, 0);
+</script>
+</body></html>

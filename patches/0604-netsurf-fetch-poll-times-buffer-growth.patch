@@ -1,0 +1,139 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 7400ebd..07f5368 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -2353,6 +2353,19 @@ static void fetch_curl_done(CURL *curl_handle, CURLcode result)
+  *
+  * Must be called regularly to make progress on fetches.
+  */
++/** Microseconds on a monotonic clock, for timing the polls (VitaSurf). */
++static uint64_t poll_now_us(void)
++{
++#ifdef __vita__
++	return (uint64_t) vita_now_us();
++#else
++	struct timespec ts;
++
++	clock_gettime(CLOCK_MONOTONIC, &ts);
++	return (uint64_t) ts.tv_sec * 1000000u + (uint64_t) ts.tv_nsec / 1000u;
++#endif
++}
++
+ static void fetch_curl_poll(lwc_string *scheme_ignored)
+ {
+ 	int running, queue;
+@@ -2398,7 +2411,10 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
+ 		}
+ 	}
+ 
++	uint64_t us_start = 0, us_perform = 0, us_end = 0;
++
+ 	/* do any possible work on the current fetches */
++	us_start = poll_now_us();
+ 	inside_curl = true;
+ 	/* first what arrived while a script ran, then the transfers that
+ 	 * ended then (VitaSurf) */
+@@ -2416,15 +2432,23 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
+ 		f->done_pending = false;
+ 		fetch_curl_done(f->curl_handle, f->done_result);
+ 	}
++	us_perform = poll_now_us();
+ 	do {
+ 		codem = curl_multi_perform(fetch_curl_multi, &running);
+ 		if (codem != CURLM_OK && codem != CURLM_CALL_MULTI_PERFORM) {
+ 			NSLOG(netsurf, WARNING,
+ 			      "curl_multi_perform: %i %s",
+ 			      codem, curl_multi_strerror(codem));
++			inside_curl = false;
+ 			return;
+ 		}
+ 	} while (codem == CURLM_CALL_MULTI_PERFORM);
++	/* what the poll cost, and how much of it was curl's own pass over
++	 * its transfers (VitaSurf): it was some 150 s of build 876's site
++	 * test, 4 to 9 ms a poll, and nothing said where */
++	us_end = poll_now_us();
++	vitasurf_us_net_perform += (unsigned int) (us_end - us_perform);
++	vitasurf_net_poll_running += (unsigned int) running;
+ 
+ 	/* process curl results */
+ 	curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
+@@ -2440,6 +2464,9 @@ static void fetch_curl_poll(lwc_string *scheme_ignored)
+ 		curl_msg = curl_multi_info_read(fetch_curl_multi, &queue);
+ 	}
+ 	inside_curl = false;
++	us_end = poll_now_us();
++	vitasurf_net_polls++;
++	vitasurf_us_net_poll += (unsigned int) (us_end - us_start);
+ }
+ 
+ 
+diff --git a/content/llcache.c b/content/llcache.c
+index c46ee70..13ff723 100644
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -2744,10 +2744,19 @@ llcache_fetch_process_data(llcache_object *object,
+ 		object->fetch.state = LLCACHE_FETCH_DATA;
+ 	}
+ 
+-	/* Resize source buffer if it's too small */
++	/* Resize source buffer if it's too small: by half again what it
++	 * holds, and at least 64 KB more (VitaSurf), where 64 KB a time
++	 * could copy the whole buffer every few chunks, up to some 800 MB
++	 * of copying for a 10 MB script wherever realloc cannot grow it in
++	 * place; FETCH_FINISHED trims it to what came */
+ 	if (object->source_len + len >= object->source_alloc) {
+-		const size_t new_len = object->source_len + len + 64 * 1024;
+-		uint8_t *temp = realloc(object->source_data, new_len);
++		size_t new_len = object->source_len + len + 64 * 1024;
++		uint8_t *temp;
++
++		if (new_len < object->source_alloc + object->source_alloc / 2)
++			new_len = object->source_alloc +
++					object->source_alloc / 2;
++		temp = realloc(object->source_data, new_len);
+ 		if (temp == NULL)
+ 			return NSERROR_NOMEM;
+ 
+diff --git a/utils/utils.c b/utils/utils.c
+index 815dd41..c789a87 100644
+--- a/utils/utils.c
++++ b/utils/utils.c
+@@ -647,6 +647,12 @@ unsigned int vitasurf_ms_net_body;
+ unsigned int vitasurf_ms_net_body_max;
+ unsigned int vitasurf_net_kb;
+ unsigned int vitasurf_net_queued;
++/* the fetcher's polls (VitaSurf): how many, the microseconds in all and in
++ * curl_multi_perform, and the transfers curl had running, summed over them */
++unsigned int vitasurf_net_polls;
++unsigned int vitasurf_us_net_poll;
++unsigned int vitasurf_us_net_perform;
++unsigned int vitasurf_net_poll_running;
+ unsigned int vitasurf_net_h2;
+ unsigned int vitasurf_net_tls_chacha;
+ unsigned int vitasurf_net_tls_aes;
+@@ -944,6 +950,10 @@ void vitasurf_profile_reset(void)
+ 	vitasurf_ms_net_body_max = 0;
+ 	vitasurf_net_kb = 0;
+ 	vitasurf_net_queued = 0;
++	vitasurf_net_polls = 0;
++	vitasurf_us_net_poll = 0;
++	vitasurf_us_net_perform = 0;
++	vitasurf_net_poll_running = 0;
+ 	vitasurf_ms_net_queue = 0;
+ 	vitasurf_ms_net_queue_max = 0;
+ 	vitasurf_ms_boxes = 0;
+diff --git a/utils/utils.h b/utils/utils.h
+index e080953..6cdb6ba 100644
+--- a/utils/utils.h
++++ b/utils/utils.h
+@@ -241,6 +241,10 @@ void vitasurf_net_note(long connects, int64_t connect_us, int64_t tls_us,
+  * time they waited in all, and the longest wait.
+  */
+ extern unsigned int vitasurf_net_queued;
++extern unsigned int vitasurf_net_polls;
++extern unsigned int vitasurf_us_net_poll;
++extern unsigned int vitasurf_us_net_perform;
++extern unsigned int vitasurf_net_poll_running;
+ extern unsigned int vitasurf_ms_net_queue;
+ extern unsigned int vitasurf_ms_net_queue_max;
+ 

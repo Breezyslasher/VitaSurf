@@ -1,0 +1,447 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 343b226..7cfc677 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -427,6 +427,12 @@ css_error css_select_ctx_build_index(css_select_ctx *ctx,
+ 		uint32_t *sheets, uint32_t *entries, uint32_t *bytes);
+ css_error css_select_ctx_get_sheet(css_select_ctx *ctx, uint32_t index,
+ 		const css_stylesheet **sheet);
++/**
++ * A sheet of the context and the tree it styles, as appended with
++ * css_select_ctx_append_sheet_scoped (VitaSurf): NULL for the document.
++ */
++css_error css_select_ctx_get_sheet_scope(css_select_ctx *ctx, uint32_t index,
++		const css_stylesheet **sheet, const void **scope);
+ 
+ css_error css_select_default_style(css_select_ctx *ctx,
+ 		css_select_handler *handler, void *pw,
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index a6b1a64..f398769 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -224,8 +224,17 @@ enum css_dynamic_key_kind {
+ 	CSS_DYNAMIC_KEY_CLASS,
+ 	CSS_DYNAMIC_KEY_ID,
+ 	/** an attribute of that name (reach keys only) */
+-	CSS_DYNAMIC_KEY_ATTRIBUTE
++	CSS_DYNAMIC_KEY_ATTRIBUTE,
++	/** an animation-name, for a @keyframes rule (subject keys only) */
++	CSS_DYNAMIC_KEY_ANIMATION,
++	/** a state, by its pseudo-class's name: hover, active, focus,
++	 * focus-within, focus-visible, target or target-within (subject
++	 * keys only) */
++	CSS_DYNAMIC_KEY_STATE
+ };
++/** With a subject key's kind: the rule styles what is under an element
++ * with that key, not the element (".a *"; subject keys only). */
++#define CSS_DYNAMIC_KEY_UNDER 0x10u
+ typedef struct css_dynamic_key {
+ 	uint32_t kind;		/**< a css_dynamic_key_kind */
+ 	lwc_string *name;
+@@ -274,6 +283,47 @@ enum css_reach {
+ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+ 		const css_dynamic_key **keys, uint32_t *n, bool *any);
+ 
++/**
++ * What an element must have for one of the sheet's rules to style it
++ * (VitaSurf): for each rule, its subject compound's id, else its first
++ * class, else its element name, as the selector hash files it; and for
++ * each @keyframes rule its name, as a CSS_DYNAMIC_KEY_ANIMATION key, for
++ * the elements whose animation-name it is. A client that adds or takes
++ * out the sheet need select again only the elements that have one of
++ * these, and what inherits from them, and ask again for the web fonts
++ * of its @font-face rules (css_stylesheet_has_font_faces). *any is set
++ * when that does not hold: a rule whose subject has none of those, nor
++ * an attribute (keyed by its name), :root (keyed as html), a state
++ * (CSS_DYNAMIC_KEY_STATE), or an :is() or :where() whose every compound
++ * is keyed, and is not under a compound with an id, class or element
++ * name across descendant or child combinators (that key with
++ * CSS_DYNAMIC_KEY_UNDER, ".a *"); or one that acts on the
++ * whole cascade (@layer, @property); css_stylesheet_subject_any_why()
++ * says which, describing such a subject. The sheets a sheet imports
++ * (css_stylesheet_get_import) have keys of their own.
++ *
++ * \param sheet  The stylesheet
++ * \param keys   Set to the keys, owned by the sheet; an id key's name is
++ *               the id
++ * \param n      Set to how many
++ * \param any    Set to whether every element counts
++ */
++void css_stylesheet_subject_keys(const css_stylesheet *sheet,
++		const css_dynamic_key **keys, uint32_t *n, bool *any);
++
++/** Why css_stylesheet_subject_keys sets any, for a log (VitaSurf). */
++const char *css_stylesheet_subject_any_why(const css_stylesheet *sheet);
++
++/**
++ * The index-th sheet a sheet's @import rules bring in (VitaSurf), *import
++ * NULL while it has not loaded; CSS_INVALID past the last.
++ */
++css_error css_stylesheet_get_import(const css_stylesheet *sheet,
++		uint32_t index, const css_stylesheet **import);
++
++/** Whether the sheet has an @font-face rule (VitaSurf). */
++bool css_stylesheet_has_font_faces(const css_stylesheet *sheet);
++
+ /*
+  * Where a sheet's :has() pseudo-classes are (VitaSurf), for what a
+  * change CSS_REACH_HAS keys on can restyle. With neither bit, each
+diff --git a/src/select/select.c b/src/select/select.c
+index 34d415b..2a7b5fe 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -1485,6 +1485,19 @@ css_error css_select_ctx_get_sheet(css_select_ctx *ctx, uint32_t index,
+ 	return CSS_OK;
+ }
+ 
++/* exported function documented in libcss/select.h */
++css_error css_select_ctx_get_sheet_scope(css_select_ctx *ctx, uint32_t index,
++		const css_stylesheet **sheet, const void **scope)
++{
++	if (ctx == NULL || sheet == NULL || scope == NULL)
++		return CSS_BADPARM;
++	if (index >= ctx->n_sheets)
++		return CSS_INVALID;
++	*sheet = ctx->sheets[index].sheet;
++	*scope = ctx->sheets[index].scope;
++	return CSS_OK;
++}
++
+ 
+ /**
+  * Create a default style on the selection context
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index ef5fbc2..bcd8576 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -268,7 +268,7 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 		int k;
+ 		uint32_t j;
+ 
+-		for (k = 0; k < 8; k++) {
++		for (k = 0; k < 9; k++) {
+ 			for (j = 0; j < sheet->dynamic_keys[k].n; j++)
+ 				lwc_string_unref(
+ 					sheet->dynamic_keys[k].keys[j].name);
+@@ -1374,6 +1374,67 @@ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+ 	*any = sheet->dynamic_keys[4 + reach].any;
+ }
+ 
++/* exported function documented in libcss/stylesheet.h */
++void css_stylesheet_subject_keys(const css_stylesheet *sheet,
++		const css_dynamic_key **keys, uint32_t *n, bool *any)
++{
++	if (sheet == NULL) {
++		*keys = NULL;
++		*n = 0;
++		*any = true;
++		return;
++	}
++	*keys = sheet->dynamic_keys[8].keys;
++	*n = sheet->dynamic_keys[8].n;
++	*any = css_stylesheet_subject_any_why(sheet) != NULL;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++const char *css_stylesheet_subject_any_why(const css_stylesheet *sheet)
++{
++	if (sheet == NULL)
++		return "no sheet";
++	if (sheet->subject_any_why != NULL)
++		return sheet->subject_any_why;
++	if (sheet->dynamic_keys[8].any)
++		return "out of memory";
++	/* what layers order, and what @property registers, is the
++	   whole cascade's */
++	if (sheet->n_layers > 0)
++		return "a @layer";
++	if (sheet->n_registered > 0)
++		return "a @property";
++	return NULL;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_stylesheet_get_import(const css_stylesheet *sheet,
++		uint32_t index, const css_stylesheet **import)
++{
++	const css_rule *r;
++
++	if (sheet == NULL || import == NULL)
++		return CSS_BADPARM;
++	/* imports come first in a sheet */
++	for (r = sheet->rule_list; r != NULL; r = r->next) {
++		if (r->type != CSS_RULE_IMPORT && r->type != CSS_RULE_CHARSET)
++			break;
++		if (r->type != CSS_RULE_IMPORT)
++			continue;
++		if (index-- == 0) {
++			*import = ((const css_rule_import *) r)->sheet;
++			return CSS_OK;
++		}
++	}
++	return CSS_INVALID;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++bool css_stylesheet_has_font_faces(const css_stylesheet *sheet)
++{
++	return sheet != NULL && sheet->has_font_faces;
++}
++
+ /* exported function documented in libcss/stylesheet.h */
+ uint32_t css_stylesheet_has_shape(const css_stylesheet *sheet)
+ {
+@@ -2596,6 +2657,210 @@ static void reach_compound(css_stylesheet *sheet,
+ 	}
+ }
+ 
++/*
++ * What an element must have for a rule to style it (VitaSurf; see
++ * css_stylesheet_subject_keys): its subject compound's id, else its
++ * first class not under :not(), else its element name, as the selector
++ * hash files it; else the name of an attribute it tests, :root's html,
++ * or the keys of each compound an :is() or :where() argument holds,
++ * which can only find more elements than the rule styles.
++ */
++
++/** Describe a compound for the log, as "*:hover" or "::selection". */
++static void subject_describe(char *buf, size_t size,
++		const css_selector *sel)
++{
++	const css_selector_detail *d = &sel->data;
++	size_t k = 0;
++
++	buf[0] = '\0';
++	for (;;) {
++		const char *pre = "";
++		const char *name = d->qname.name != NULL ?
++				lwc_string_data(d->qname.name) : "";
++		int w;
++
++		switch (d->type) {
++		case CSS_SELECTOR_ELEMENT: pre = ""; break;
++		case CSS_SELECTOR_CLASS: pre = "."; break;
++		case CSS_SELECTOR_ID: pre = "#"; break;
++		case CSS_SELECTOR_PSEUDO_CLASS: pre = ":"; break;
++		case CSS_SELECTOR_PSEUDO_ELEMENT: pre = "::"; break;
++		default: pre = "["; break;
++		}
++		if (k + 1 < size) {
++			w = snprintf(buf + k, size - k, "%s%s%s%s",
++					d->negate ? ":not(" : "", pre, name,
++					d->type >= CSS_SELECTOR_ATTRIBUTE &&
++					d->type <= CSS_SELECTOR_ATTRIBUTE_SUBSTRING ?
++					"]" : (d->negate ? ")" : ""));
++			if (w > 0)
++				k += (size_t) w < size - k ? (size_t) w :
++						size - k - 1;
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++}
++
++static bool subject_key_of(css_stylesheet *sheet, const css_selector *sel,
++		int depth, uint32_t under, bool classy);
++
++/** Key every compound of an :is() or :where() argument's chain. */
++static bool subject_key_args(css_stylesheet *sheet, const css_selector *alt,
++		int depth)
++{
++	if (alt == NULL || depth > 4)
++		return false;
++	for (; alt != NULL; alt = alt->combinator) {
++		if (!subject_key_of(sheet, alt, depth + 1, 0, false))
++			return false;
++	}
++	return true;
++}
++
++/** Whether a pseudo-class is a state css_stylesheet_subject_keys keys. */
++static bool subject_state(const char *n)
++{
++	static const char *const states[] = { "hover", "active", "focus",
++		"focus-within", "focus-visible", "target", "target-within" };
++	size_t i;
++
++	for (i = 0; i < sizeof(states) / sizeof(states[0]); i++) {
++		if (strcasecmp(n, states[i]) == 0)
++			return true;
++	}
++	return false;
++}
++
++/** Add one compound's key, with under for a compound left of the
++ * subject, and with classy only an id or a class; false if it has none
++ * of those. */
++static bool subject_key_of(css_stylesheet *sheet, const css_selector *sel,
++		int depth, uint32_t under, bool classy)
++{
++	const css_selector_detail *d = &sel->data;
++	lwc_string *cls = NULL, *id = NULL, *attr = NULL, *state = NULL;
++	const css_selector *args = NULL;
++	bool root = false;
++
++	for (;;) {
++		if (d->negate == 0) {
++			if (d->type == CSS_SELECTOR_ID && id == NULL)
++				id = d->qname.name;
++			else if (d->type == CSS_SELECTOR_CLASS && cls == NULL)
++				cls = d->qname.name;
++			else if (d->type >= CSS_SELECTOR_ATTRIBUTE &&
++					d->type <=
++					CSS_SELECTOR_ATTRIBUTE_SUBSTRING &&
++					attr == NULL)
++				attr = d->qname.name;
++			else if (d->type == CSS_SELECTOR_PSEUDO_CLASS) {
++				const char *n = lwc_string_data(d->qname.name);
++
++				if (strcasecmp(n, "root") == 0)
++					root = true;
++				else if (subject_state(n) && state == NULL)
++					state = d->qname.name;
++				else if (d->value_type ==
++						CSS_SELECTOR_DETAIL_VALUE_SELECTOR &&
++						args == NULL &&
++						(strcasecmp(n, "is") == 0 ||
++						 strcasecmp(n, "where") == 0 ||
++						 strcasecmp(n, "matches") == 0 ||
++						 strcasecmp(n, "-webkit-any") == 0))
++					args = d->value.selector;
++			}
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	if (id != NULL)
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ID | under, id);
++	else if (cls != NULL)
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_CLASS | under, cls);
++	else if (classy)
++		return false;
++	else if (sel->data.type == CSS_SELECTOR_ELEMENT &&
++			lwc_string_length(sel->data.qname.name) > 0 &&
++			lwc_string_data(sel->data.qname.name)[0] != '*')
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ELEMENT | under,
++				sel->data.qname.name);
++	else if (under != 0)
++		return false;
++	else if (attr != NULL)
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ATTRIBUTE, attr);
++	else if (root) {
++		lwc_string *html = NULL;
++
++		if (lwc_intern_string("html", 4, &html) != lwc_error_ok)
++			return false;
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ELEMENT, html);
++		lwc_string_unref(html);
++	} else if (args != NULL)
++		return subject_key_args(sheet, args, depth);
++	else if (state != NULL)
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_STATE, state);
++	else
++		return false;
++	return true;
++}
++
++static void subject_note(css_stylesheet *sheet, const css_selector *selector)
++{
++	const css_selector *l;
++
++	int pass;
++
++	if (sheet->dynamic_keys[8].any)
++		return;
++	/* the subject's id or class; else what is under the nearest
++	   compound to its left with one, across descendant and child
++	   combinators (".a *", ".nav a": every a is far more elements
++	   than those under .nav); else the subject's element name or
++	   other key; else what is under a compound with an element name */
++	for (pass = 0; pass < 2; pass++) {
++		bool classy = pass == 0;
++
++		if (subject_key_of(sheet, selector, 0, 0, classy))
++			return;
++		for (l = selector; l->combinator != NULL &&
++				(l->data.comb == CSS_COMBINATOR_ANCESTOR ||
++				 l->data.comb == CSS_COMBINATOR_PARENT);
++				l = l->combinator) {
++			if (subject_key_of(sheet, l->combinator, 0,
++					CSS_DYNAMIC_KEY_UNDER, classy))
++				return;
++		}
++	}
++	{
++		sheet->dynamic_keys[8].any = true;
++		if (sheet->subject_any_why == NULL) {
++			char *d = sheet->subject_any_desc;
++			size_t size = sizeof(sheet->subject_any_desc), k = 0;
++
++			/* the compound to its left too, "... .a > *" */
++			if (selector->combinator != NULL) {
++				subject_describe(d, size / 2,
++						selector->combinator);
++				k = strlen(d);
++				d[k++] = selector->data.comb ==
++					CSS_COMBINATOR_PARENT ? '>' :
++					selector->data.comb ==
++					CSS_COMBINATOR_SIBLING ? '+' :
++					selector->data.comb ==
++					CSS_COMBINATOR_GENERIC_SIBLING ?
++					'~' : ' ';
++				d[k] = '\0';
++			}
++			subject_describe(d + k, size - k, selector);
++			sheet->subject_any_why = sheet->subject_any_desc;
++		}
++	}
++}
++
+ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
+ 		css_rule *rule, css_selector *selector)
+ {
+@@ -2612,6 +2877,7 @@ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
+ 	sheet->dynamic_ancestor |= dynamic_bits(selector->combinator, true);
+ 	dynamic_keys_note(sheet, selector);
+ 	reach_chain(sheet, selector);
++	subject_note(sheet, selector);
+ 
+ 	sels = realloc(r->selectors,
+ 			(r->base.items + 1) * sizeof(css_selector *));
+@@ -2876,6 +3142,15 @@ css_error css__stylesheet_add_rule(css_stylesheet *sheet, css_rule *rule,
+ 	if (parent != NULL && rule->layer == 0)
+ 		rule->layer = parent->layer;
+ 
++	/* what reaches past the elements its selectors match
++	   (VitaSurf; see css_stylesheet_subject_keys) */
++	if (rule->type == CSS_RULE_FONT_FACE)
++		sheet->has_font_faces = true;
++	else if (rule->type == CSS_RULE_KEYFRAMES &&
++			((css_rule_keyframes *) rule)->name != NULL)
++		reach_key_add(sheet, 8, CSS_DYNAMIC_KEY_ANIMATION,
++				((css_rule_keyframes *) rule)->name);
++
+ 	/* Add any selectors to the hash */
+ 	error = _add_selectors(sheet, rule);
+ 	if (error != CSS_OK)
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index b8a44d4..5b41a4f 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -337,7 +337,13 @@ struct css_stylesheet {
+ 		 * open addressing, a power of two or 0 (VitaSurf) */
+ 		uint32_t *slots;
+ 		uint32_t n_slots;
+-	} dynamic_keys[8];	/* 4 to 7: see css_stylesheet_reach_keys */
++	} dynamic_keys[9];	/* 4 to 7: see css_stylesheet_reach_keys;
++				   8: css_stylesheet_subject_keys */
++	/* why every element counts for css_stylesheet_subject_keys, or
++	   NULL; and whether there is an @font-face (VitaSurf) */
++	const char *subject_any_why;
++	char subject_any_desc[48];
++	bool has_font_faces;
+ 
+ 	uint32_t rule_count;			/**< Number of rules in sheet */
+ 	css_rule *rule_list;			/**< List of rules in sheet */

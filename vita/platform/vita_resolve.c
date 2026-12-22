@@ -40,6 +40,7 @@
 #endif
 
 #include "vita_resolve.h"
+#include "vita_blocklist.h"
 #include "vita_dns.h"
 
 #ifdef __vita__
@@ -495,6 +496,9 @@ static void slot_report(struct slot *s, int state)
 	}
 }
 
+static int adblock_on = -1;
+static unsigned int blocked_said;
+
 int vita_resolve(const char *host, char *addrs, size_t len,
 		 char *why, size_t why_len)
 {
@@ -502,8 +506,21 @@ int vita_resolve(const char *host, char *addrs, size_t len,
 	struct slot *s;
 	int state;
 
+	if (adblock_on < 0)
+		adblock_on = vita_adblock_wanted() ? 1 : 0;
+
 	if (host == NULL || host[0] == '\0' || strlen(host) >= 256) {
 		snprintf(why, why_len, "bad host name");
+		return VITA_RESOLVE_FAILED;
+	}
+	/* ads, tracking and bot-defence hosts are failed at once, so their
+	   heavy scripts never download or run (Settings, default on) */
+	if (adblock_on && vita_host_blocked(host)) {
+		snprintf(why, why_len, "blocked (ads and tracking)");
+		if (blocked_said < 40) {
+			blocked_said++;
+			vita_log("adblock: %s blocked", host);
+		}
 		return VITA_RESOLVE_FAILED;
 	}
 	s = slot_for(host);

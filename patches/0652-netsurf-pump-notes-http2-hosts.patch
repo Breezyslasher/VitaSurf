@@ -1,0 +1,81 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 9d02148..794f934 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -305,6 +305,7 @@ struct curl_fetch_info {
+ 	struct curl_fetch_info *held_next; /**< in held_fetches */
+ 	bool held_listed;	/**< on the held_fetches list */
+ 	bool held_paused;	/**< paused for want of room to hold */
++	bool mux_said;		/**< the pump has looked at its version */
+ 	/* a transfer the pump saw end, reported by the next poll */
+ 	bool done_pending;
+ 	CURLcode done_result;
+@@ -810,6 +811,7 @@ static struct curl_fetch_info *fetch_alloc(void)
+ 	fetch->held_next = NULL;
+ 	fetch->held_listed = false;
+ 	fetch->held_paused = false;
++	fetch->mux_said = false;
+ 	fetch->done_pending = false;
+ 	fetch->done_result = CURLE_OK;
+ 	fetch->done_next = NULL;
+@@ -3451,6 +3453,42 @@ static bool fetch_curl_net_ended(void)
+ 	return n > 0;
+ }
+ 
++/*
++ * Hosts whose answers, held for the next poll, came over HTTP/2 (VitaSurf).
++ * A host is known to multiplex once the poll hands its first headers on,
++ * and until then its fetches past the six a host has wait in the queue;
++ * the pump, which runs inside a long script, sheet parse or box build,
++ * notes the host as soon as curl has said so, and the queued fetches go
++ * out as streams there and then. In build 938's log some thirty of CNN's
++ * image fetches to one host waited 3972 ms behind a 3.1 s sheet parse,
++ * with 2 of the 24 usual slots and none of the extra streams in use.
++ */
++static bool fetch_curl_note_mux_held(void)
++{
++	lwc_string *hosts[16];
++	unsigned int n = 0, i;
++	struct curl_fetch_info *f;
++	struct curl_held *h;
++
++	net_lock();
++	for (f = held_fetches; f != NULL && n < 16; f = f->held_next) {
++		if (f->mux_said || f->host == NULL)
++			continue;
++		for (h = f->held; h != NULL; h = h->next) {
++			if (h->header && h->cap != NULL) {
++				f->mux_said = true;
++				if (h->cap->version == CURL_HTTP_VERSION_2_0)
++					hosts[n++] = f->host;
++				break;
++			}
++		}
++	}
++	net_unlock();
++	for (i = 0; i < n; i++)
++		fetch_host_multiplexes(hosts[i]);
++	return n > 0;
++}
++
+ /* how often a long stretch of work lets transfers read their sockets */
+ #define PUMP_INTERVAL_MS 30
+ 
+@@ -3500,6 +3538,8 @@ bool fetch_curl_pump(void)
+ 		fetch_curl_resolve_poll(false);
+ #endif
+ 		ended = fetch_curl_net_ended();
++		if (fetch_curl_note_mux_held())
++			ended = true;
+ 		nsu_getmonotonic_ms(&t1);
+ 		vitasurf_curl_pumps++;
+ 		vitasurf_curl_pump_ms += (unsigned int)(t1 - t0);
+@@ -3552,6 +3592,8 @@ bool fetch_curl_pump(void)
+ 		ended = true;
+ 	}
+ 	inside_curl = false;
++	if (fetch_curl_note_mux_held())
++		ended = true;
+ 	nsu_getmonotonic_ms(&t1);
+ 	vitasurf_curl_pumps++;
+ 	vitasurf_curl_pump_ms += (unsigned int)(t1 - t0);

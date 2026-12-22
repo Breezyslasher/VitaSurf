@@ -1,0 +1,31 @@
+<!doctype html><title>SVG text</title>
+<!-- tests/images/svg-text-test.sh reads where each run is drawn, its size,
+     weight and colour, from nsmonkey's plots. In Chrome the page prints the
+     same list from getStartPositionOfChar(). -->
+<style>body{margin:0;font:14px DejaVu Sans}.axis text{text-anchor:end;dominant-baseline:central;fill:#555}
+.eo path{fill-rule:evenodd}.big{font-weight:bold;font-size:20px}.h{visibility:hidden}.gone{display:none}</style>
+<svg id=s width="400" height="300" style="display:block">
+<g class="axis"><text x="100" y="20">axis</text><text x="100" y="40" text-anchor="start">rule</text><text x="100" y="60" class=big>big</text></g>
+<g text-anchor="middle" font-size="12"><text x="200" y="20">middle<tspan font-weight="bold" fill="green"> bold</tspan> x</text>
+<text x="200" y="40">
+  two   words
+</text><text x="200" y="52" dy=".71em">down</text></g>
+<text x="10" y="100"><tspan x="10" dy="1.2em">line one</tspan><tspan x="10" dy="1.2em">line two</tspan></text>
+<text x="10 30 50" y="160">abcd</text><text x="10" y="180">a<tspan dx="5" dy="4">b</tspan>c</text>
+<g transform="translate(200,100) scale(.1)" font-size="110"><text x="100" y="140">scaled</text></g>
+<text x="200" y="140" fill="none" stroke="red">unfilled</text><text x="200" y="160" class=h>hidden</text><text x="200" y="160" class=gone>gone</text>
+<text x="200" y="180" opacity=".5" fill="currentColor">half</text>
+<g class=eo><path d="M300 0L390 0L390 90L300 90zM320 20L370 20L370 70L320 70z"/></g>
+</svg>
+<script>
+/* Chrome's own answers, for the script's table */
+if(!/NetSurf/.test(navigator.userAgent)){
+ var o=[];document.querySelectorAll('#s text').forEach(function(t){
+  var w=document.createTreeWalker(t,4),n,at=0,m=t.getCTM();
+  if(getComputedStyle(t).display==='none')return;
+  while(n=w.nextNode()){var k=n.data.replace(/\s+/g,' ');if(!k.trim())continue;
+   if(!at)k=k.replace(/^ /,'');
+   var p=t.getStartPositionOfChar(at),q=p.matrixTransform(m);
+   o.push(k+' '+q.x.toFixed(1)+' '+q.y.toFixed(1));at+=k.length;}});
+ console.log(o.join('\n'));}
+</script>

@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<!-- Reading the cssRules of large inline STYLEs, as a page's script that
+     walks every sheet's rules for their selectors does (Amazon in build
+     832's log, where the prelude's splitting of the text was some 8 s of
+     its load). Eight STYLEs of about 130 KB each, with comments and
+     quoted strings, are read for their rules, each rule's selectorText,
+     and then every rule's declarations. Logs "bench: ..." with the times. -->
+<html><head><script>
+(function () {
+  var css = [];
+  for (var s = 0; s < 8; s++) {
+    var a = ['/* sheet ' + s + ' generated for the bench */'];
+    for (var i = 0; i < 1200; i++) {
+      a.push('/* rule ' + i + ' */ .s' + s + '-c' + i + ' > a:hover, .k' + i + '::before { content: "\\f' + (i % 900) +
+             '"; font-family: "Icons", sans-serif; margin: ' + (i % 9) + 'px 2px; color: rgb(' + (i % 255) +
+             ', 0, 0) !important; background: url("data:image/svg+xml;utf8,<svg/>") no-repeat }');
+      if (i % 100 === 0) a.push('@media (min-width: ' + i + 'px) { .m' + i + ' { padding: 1px } .n' + i + ' { padding: 2px } }');
+    }
+    css.push(a.join('\n'));
+  }
+  css.forEach(function (t) { var e = document.createElement('style'); e.textContent = t; document.head.appendChild(e); });
+})();
+</script></head><body><p>bench</p><script>
+var t0 = performance.now(), n = 0, sels = 0, decls = 0;
+var sheets = document.styleSheets;
+for (var i = 0; i < sheets.length; i++) {
+  var r = sheets[i].cssRules;
+  n += r.length;
+  for (var j = 0; j < r.length; j++) if (r[j].selectorText) sels += r[j].selectorText.length;
+}
+var t1 = performance.now();
+for (var i = 0; i < sheets.length; i++) {
+  var r = sheets[i].cssRules;
+  for (var j = 0; j < r.length; j++) if (r[j].style) decls += r[j].style.length;
+}
+var t2 = performance.now();
+console.log('bench: ' + n + ' rules and their selectors read in ' + Math.round(t1 - t0) + ' ms, their ' + decls +
+            ' declarations in ' + Math.round(t2 - t1) + ' ms (' + sels + ')');
+</script></body></html>

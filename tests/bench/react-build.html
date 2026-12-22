@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!--
+  A detached tree built as React's renderer builds one (VitaSurf): each
+  element made, its attributes set and its children appended while it is
+  out of the document, then the root put into the page. The bindings'
+  setAttribute and appendChild were 88 and 187 microseconds a call on the
+  Vita while DuckDuckGo's page rendered (build 841's log). Logs the time
+  for 3000 elements, ten times.
+-->
+<html><head><meta charset="utf-8"><title>React-style build</title>
+<style>.row { display: flex; } .c { padding: 2px; } [data-k] { color: #333; }</style></head>
+<body><div id="root"></div>
+<script>
+function build(n) {
+  var top = document.createElement('div');
+  top.setAttribute('class', 'list');
+  for (var i = 0; i < n / 3; i++) {
+    var row = document.createElement('div');
+    row.setAttribute('class', 'row');
+    row.setAttribute('data-k', 'r' + i);
+    var a = document.createElement('a');
+    a.setAttribute('href', '/item/' + i);
+    a.setAttribute('class', 'c');
+    a.setAttribute('aria-label', 'Item ' + i);
+    a.appendChild(document.createTextNode('Item ' + i));
+    var s = document.createElement('span');
+    s.setAttribute('class', 'c meta');
+    s.setAttribute('title', 'about ' + i);
+    s.appendChild(document.createTextNode(String(i * 7)));
+    row.appendChild(a);
+    row.appendChild(s);
+    top.appendChild(row);
+  }
+  return top;
+}
+addEventListener('load', function () {
+  setTimeout(function () {
+    var root = document.getElementById('root'), t0 = performance.now(), t1;
+    for (var k = 0; k < 10; k++) {
+      var tree = build(3000);
+      if (root.firstChild) root.removeChild(root.firstChild);
+      root.appendChild(tree);
+    }
+    t1 = performance.now();
+    console.log('react-build: 10 trees of 3000 elements ' + (t1 - t0).toFixed(1) + ' ms');
+  }, 50);
+});
+</script></body></html>

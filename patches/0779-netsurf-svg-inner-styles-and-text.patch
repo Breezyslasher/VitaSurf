@@ -1,0 +1,1698 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 8ada5a5..0c35679 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1271,6 +1271,286 @@ static void css_hint_svg_size(nscss_select_ctx *ctx, dom_node *node)
+ 	}
+ }
+ 
++/**
++ * A font-family list as a hint's names and generic family (VitaSurf); the
++ * cascade takes the array and the references in it.
++ */
++static bool svg_font_family(const char *v, struct css_hint *hint)
++{
++	static const struct {
++		const char *name;
++		uint8_t status;
++	} generic[] = {
++		{ "serif", CSS_FONT_FAMILY_SERIF },
++		{ "sans-serif", CSS_FONT_FAMILY_SANS_SERIF },
++		{ "system-ui", CSS_FONT_FAMILY_SANS_SERIF },
++		{ "cursive", CSS_FONT_FAMILY_CURSIVE },
++		{ "fantasy", CSS_FONT_FAMILY_FANTASY },
++		{ "monospace", CSS_FONT_FAMILY_MONOSPACE },
++	};
++	lwc_string **names = NULL;
++	size_t n = 0, i;
++
++	hint->status = CSS_FONT_FAMILY_SANS_SERIF;
++	hint->data.strings = NULL;
++	if (strcasecmp(v, "inherit") == 0 || strlen(v) > 1024)
++		return false;
++	while (*v != '\0') {
++		const char *from, *to;
++		char quote = 0;
++		lwc_string **grown;
++
++		while (*v == ' ' || *v == '\t' || *v == '\n' || *v == ',')
++			v++;
++		if (*v == '\0')
++			break;
++		if (*v == '"' || *v == '\'')
++			quote = *v++;
++		from = v;
++		while (*v != '\0' && (quote != 0 ? *v != quote : *v != ','))
++			v++;
++		to = v;
++		if (quote != 0 && *v != '\0')
++			v++;
++		while (to > from && (to[-1] == ' ' || to[-1] == '\t' ||
++				to[-1] == '\n'))
++			to--;
++		for (i = 0; quote == 0 &&
++				i < sizeof(generic) / sizeof(generic[0]); i++) {
++			if (strlen(generic[i].name) == (size_t) (to - from) &&
++					strncasecmp(from, generic[i].name,
++						to - from) == 0)
++				break;
++		}
++		if (quote == 0 && i < sizeof(generic) / sizeof(generic[0])) {
++			/* what comes after a generic family is never used */
++			hint->status = generic[i].status;
++			break;
++		}
++		if (to == from)
++			continue;
++		grown = realloc(names, (n + 2) * sizeof(*names));
++		if (grown == NULL)
++			break;
++		names = grown;
++		if (lwc_intern_string(from, to - from, &names[n]) !=
++				lwc_error_ok) {
++			names[n] = NULL;
++			break;
++		}
++		names[++n] = NULL;
++	}
++	if (names != NULL && names[0] == NULL) {
++		free(names);
++		names = NULL;
++	}
++	hint->data.strings = names;
++	return true;
++}
++
++/**
++ * An SVG element's paint and font attributes are presentation attributes
++ * (VitaSurf): they are the properties' values, below any rule of the page's. A url()
++ * is not a value libcss has, and is left to the drawing.
++ */
++static void css_hint_svg_paint(nscss_select_ctx *ctx, dom_node *node)
++{
++	static const struct {
++		const char *name;
++		uint32_t prop;
++	} attrs[] = {
++		{ "fill", CSS_PROP_FILL },
++		{ "stroke", CSS_PROP_STROKE },
++		{ "stroke-width", CSS_PROP_STROKE_WIDTH },
++		{ "fill-opacity", CSS_PROP_FILL_OPACITY },
++		{ "stroke-opacity", CSS_PROP_STROKE_OPACITY },
++		{ "opacity", CSS_PROP_OPACITY },
++		{ "font-size", CSS_PROP_FONT_SIZE },
++		{ "font-weight", CSS_PROP_FONT_WEIGHT },
++		{ "font-style", CSS_PROP_FONT_STYLE },
++		{ "font-family", CSS_PROP_FONT_FAMILY },
++		{ "color", CSS_PROP_COLOR },
++		{ "display", CSS_PROP_DISPLAY },
++		{ "visibility", CSS_PROP_VISIBILITY },
++		{ "stroke-linecap", CSS_PROP_STROKE_LINECAP },
++		{ "stroke-linejoin", CSS_PROP_STROKE_LINEJOIN },
++		{ "text-anchor", CSS_PROP_TEXT_ANCHOR },
++		{ "dominant-baseline", CSS_PROP_DOMINANT_BASELINE },
++		{ "fill-rule", CSS_PROP_FILL_RULE },
++	};
++	/* the values of those that are words, by the property's number */
++	static const struct {
++		uint32_t prop;
++		const char *word;
++		uint8_t status;
++	} words[] = {
++		{ CSS_PROP_FONT_WEIGHT, "normal", CSS_FONT_WEIGHT_NORMAL },
++		{ CSS_PROP_FONT_WEIGHT, "bold", CSS_FONT_WEIGHT_BOLD },
++		{ CSS_PROP_FONT_WEIGHT, "100", CSS_FONT_WEIGHT_100 },
++		{ CSS_PROP_FONT_WEIGHT, "200", CSS_FONT_WEIGHT_200 },
++		{ CSS_PROP_FONT_WEIGHT, "300", CSS_FONT_WEIGHT_300 },
++		{ CSS_PROP_FONT_WEIGHT, "400", CSS_FONT_WEIGHT_400 },
++		{ CSS_PROP_FONT_WEIGHT, "500", CSS_FONT_WEIGHT_500 },
++		{ CSS_PROP_FONT_WEIGHT, "600", CSS_FONT_WEIGHT_600 },
++		{ CSS_PROP_FONT_WEIGHT, "700", CSS_FONT_WEIGHT_700 },
++		{ CSS_PROP_FONT_WEIGHT, "800", CSS_FONT_WEIGHT_800 },
++		{ CSS_PROP_FONT_WEIGHT, "900", CSS_FONT_WEIGHT_900 },
++		{ CSS_PROP_FONT_STYLE, "normal", CSS_FONT_STYLE_NORMAL },
++		{ CSS_PROP_FONT_STYLE, "italic", CSS_FONT_STYLE_ITALIC },
++		{ CSS_PROP_FONT_STYLE, "oblique", CSS_FONT_STYLE_OBLIQUE },
++		{ CSS_PROP_DISPLAY, "none", CSS_DISPLAY_NONE },
++		{ CSS_PROP_DISPLAY, "block", CSS_DISPLAY_BLOCK },
++		{ CSS_PROP_DISPLAY, "inline", CSS_DISPLAY_INLINE },
++		{ CSS_PROP_VISIBILITY, "visible", CSS_VISIBILITY_VISIBLE },
++		{ CSS_PROP_VISIBILITY, "hidden", CSS_VISIBILITY_HIDDEN },
++		{ CSS_PROP_VISIBILITY, "collapse", CSS_VISIBILITY_COLLAPSE },
++		{ CSS_PROP_STROKE_LINECAP, "butt", CSS_STROKE_LINECAP_BUTT },
++		{ CSS_PROP_STROKE_LINECAP, "round", CSS_STROKE_LINECAP_ROUND },
++		{ CSS_PROP_STROKE_LINECAP, "square", CSS_STROKE_LINECAP_SQUARE },
++		{ CSS_PROP_TEXT_ANCHOR, "start", CSS_TEXT_ANCHOR_START },
++		{ CSS_PROP_TEXT_ANCHOR, "middle", CSS_TEXT_ANCHOR_MIDDLE },
++		{ CSS_PROP_TEXT_ANCHOR, "end", CSS_TEXT_ANCHOR_END },
++		{ CSS_PROP_DOMINANT_BASELINE, "auto",
++			CSS_DOMINANT_BASELINE_AUTO },
++		{ CSS_PROP_DOMINANT_BASELINE, "alphabetic",
++			CSS_DOMINANT_BASELINE_ALPHABETIC },
++		{ CSS_PROP_DOMINANT_BASELINE, "middle",
++			CSS_DOMINANT_BASELINE_MIDDLE },
++		{ CSS_PROP_DOMINANT_BASELINE, "central",
++			CSS_DOMINANT_BASELINE_CENTRAL },
++		{ CSS_PROP_DOMINANT_BASELINE, "hanging",
++			CSS_DOMINANT_BASELINE_HANGING },
++		{ CSS_PROP_DOMINANT_BASELINE, "mathematical",
++			CSS_DOMINANT_BASELINE_MATHEMATICAL },
++		{ CSS_PROP_DOMINANT_BASELINE, "ideographic",
++			CSS_DOMINANT_BASELINE_IDEOGRAPHIC },
++		{ CSS_PROP_DOMINANT_BASELINE, "text-before-edge",
++			CSS_DOMINANT_BASELINE_TEXT_BEFORE_EDGE },
++		{ CSS_PROP_DOMINANT_BASELINE, "text-after-edge",
++			CSS_DOMINANT_BASELINE_TEXT_AFTER_EDGE },
++		{ CSS_PROP_FILL_RULE, "nonzero", CSS_FILL_RULE_NONZERO },
++		{ CSS_PROP_FILL_RULE, "evenodd", CSS_FILL_RULE_EVENODD },
++		{ CSS_PROP_STROKE_LINEJOIN, "miter", CSS_STROKE_LINEJOIN_MITER },
++		{ CSS_PROP_STROKE_LINEJOIN, "round", CSS_STROKE_LINEJOIN_ROUND },
++		{ CSS_PROP_STROKE_LINEJOIN, "bevel", CSS_STROKE_LINEJOIN_BEVEL },
++	};
++	static dom_string *names[sizeof(attrs) / sizeof(attrs[0])];
++	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++	dom_string *name = NULL;
++	size_t i;
++
++	/* the SVG standard's user agent sheet: text { display: block } */
++	if (dom_node_get_node_name(node, &name) == DOM_NO_ERR &&
++			name != NULL) {
++		if (dom_string_caseless_isequal(name,
++				corestring_dom_text)) {
++			hint->prop = CSS_PROP_DISPLAY;
++			hint->status = CSS_DISPLAY_BLOCK;
++			css_hint_advance(&hint);
++		}
++		dom_string_unref(name);
++	}
++
++	for (i = 0; i < sizeof(attrs) / sizeof(attrs[0]); i++) {
++		dom_string *attr = NULL;
++		const char *v;
++
++		if (names[i] == NULL && dom_string_create_interned(
++				(const uint8_t *) attrs[i].name,
++				strlen(attrs[i].name), &names[i]) !=
++				DOM_NO_ERR) {
++			names[i] = NULL;
++			continue;
++		}
++		if (dom_element_get_attribute(node, names[i], &attr) !=
++				DOM_NO_ERR || attr == NULL)
++			continue;
++		v = dom_string_data(attr);
++		while (*v == ' ' || *v == '\t' || *v == '\n')
++			v++;
++		hint->prop = 0;
++		if (i < 2) {
++			css_color c = 0;
++			bool ok = false;
++
++			/* fill and stroke number their values alike */
++			if (strcasecmp(v, "none") == 0) {
++				hint->status = CSS_FILL_NONE;
++				ok = true;
++			} else if (strcasecmp(v, "currentcolor") == 0) {
++				hint->status = CSS_FILL_CURRENT_COLOR;
++				ok = true;
++			} else if (*v == '#' ? nscss_parse_colour(v, &c) ||
++					(css_parse_colour(v, strlen(v), &c,
++						&ok) == CSS_OK && ok) :
++					strncasecmp(v, "url(", 4) != 0 &&
++					css_parse_colour(v, strlen(v), &c,
++						&ok) == CSS_OK && ok) {
++				hint->status = CSS_FILL_COLOR;
++				ok = true;
++			}
++			if (ok) {
++				hint->data.color = c;
++				hint->prop = attrs[i].prop;
++			}
++		} else if (attrs[i].prop == CSS_PROP_COLOR) {
++			css_color c = 0;
++			bool ok = false;
++
++			if (css_parse_colour(v, strlen(v), &c, &ok) ==
++					CSS_OK && ok) {
++				hint->status = CSS_COLOR_COLOR;
++				hint->data.color = c;
++				hint->prop = attrs[i].prop;
++			}
++		} else if (attrs[i].prop == CSS_PROP_FONT_SIZE) {
++			if (svg_size_attribute(v, &hint->data.length.value,
++					&hint->data.length.unit)) {
++				hint->status = CSS_FONT_SIZE_DIMENSION;
++				hint->prop = attrs[i].prop;
++			}
++		} else if (attrs[i].prop == CSS_PROP_FONT_FAMILY) {
++			if (svg_font_family(v, hint))
++				hint->prop = attrs[i].prop;
++		} else if (i > 5) {
++			size_t w;
++
++			for (w = 0; w < sizeof(words) / sizeof(words[0]); w++) {
++				if (words[w].prop == attrs[i].prop &&
++				    strcasecmp(words[w].word, v) == 0) {
++					hint->status = words[w].status;
++					hint->prop = attrs[i].prop;
++					break;
++				}
++			}
++		} else {
++			char *end = NULL;
++			double d = strtod(v, &end);
++
++			if (end != v && i == 2 && d >= 0 && d < 100000 &&
++					(*end == '\0' ||
++					 strcasecmp(end, "px") == 0)) {
++				hint->status = CSS_STROKE_WIDTH_SET;
++				hint->data.length.value = FLTTOFIX(d);
++				hint->data.length.unit = CSS_UNIT_PX;
++				hint->prop = attrs[i].prop;
++			} else if (end != v && i > 2 && (*end == '\0' ||
++					*end == '%')) {
++				if (*end == '%')
++					d /= 100;
++				d = d < 0 ? 0 : d > 1 ? 1 : d;
++				/* every opacity's set value is the same */
++				hint->status = CSS_OPACITY_SET;
++				hint->data.fixed = FLTTOFIX(d + 1.0 / 2048);
++				hint->prop = attrs[i].prop;
++			}
++		}
++		if (hint->prop != 0)
++			css_hint_advance(&hint);
++		dom_string_unref(attr);
++	}
++}
++
+ static void css_hint_height_width_textarea(
+ 		nscss_select_ctx *ctx,
+ 		dom_node *node)
+@@ -1738,6 +2018,8 @@ css_error node_presentational_hint(void *pw, void *node,
+ 					corestring_lwc_svg)) {
+ 			css_hint_svg_size(pw, node);
+ 		}
++		if (name != NULL)
++			css_hint_svg_paint(pw, node);
+ 		if (ns != NULL)
+ 			dom_string_unref(ns);
+ 		if (name != NULL)
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 883bddf..b1607eb 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6044,10 +6044,12 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 					  pbox->gadget->type == GADGET_TEXTAREA))))
+ 				drawn = false;
+ 			/* inside an inline <svg>, which is drawn from its
+-			 * markup and its own style alone: what the sheets
+-			 * say of a <g> or a <path> draws nothing more */
+-			if (drawn && restyle_in_svg(parent))
++			 * markup and the page's rules for what is in it: it
++			 * has no boxes, and its picture is made again */
++			if (restyle_in_svg(parent)) {
+ 				drawn = false;
++				html_svg_note(c, parent);
++			}
+ 			dom_node_unref(parent);
+ 		}
+ 		if (!drawn)
+@@ -6108,6 +6110,8 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		return BOX_RESTYLE_SAME;
+ 	}
+ 	*changed = true;
++	if ((box->flags & IS_REPLACED) != 0 && restyle_in_svg(n))
++		html_svg_note(c, n);
+ 	/* the transitions the change starts (VitaSurf) */
+ 	restyle_transitions(c, n, old->styles[CSS_PSEUDO_ELEMENT_NONE],
+ 			fresh->styles[CSS_PSEUDO_ELEMENT_NONE]);
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 311a0f9..3c87529 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -50,6 +50,7 @@
+ #include "content/content_factory.h"
+ 
+ #include "html/html.h"
++#include "html/font.h"
+ #include "html/private.h"
+ #include "html/object.h"
+ #include "html/box.h"
+@@ -1962,8 +1963,16 @@ struct svg_buf {
+ 	char current[40];
+ 	/* for the stylesheet's stroke lengths in em or calc() (VitaSurf) */
+ 	const css_unit_ctx *unit_len_ctx;
++	/* what the elements inside are selected with, and how many more
++	 * may be (VitaSurf) */
++	html_content *content;
++	const css_computed_style *root_style;
++	unsigned int select_left;
+ };
+ 
++/** Elements inside one graphic that take the page's rules. */
++#define SVG_STYLED_MAX 3000
++
+ static void svg_buf_append(struct svg_buf *b, const char *s, size_t n)
+ {
+ 	if (b->oom) {
+@@ -2125,10 +2134,12 @@ static dom_string *svg_qualified_name(dom_node *node)
+ }
+ 
+ 
+-static void svg_serialise_node(struct svg_buf *b, dom_node *node, bool root);
++static void svg_serialise_node(struct svg_buf *b, dom_node *node,
++		const css_computed_style *parent_style);
+ static void svg_serialise_open(struct svg_buf *b, dom_node *node,
+ 		const css_computed_style *style);
+-static void svg_serialise_children(struct svg_buf *b, dom_node *node);
++static void svg_serialise_children(struct svg_buf *b, dom_node *node,
++		const css_computed_style *style);
+ static void svg_serialise_close(struct svg_buf *b, dom_node *node);
+ 
+ /** Write the attributes of an element, and the root's namespaces. */
+@@ -2372,10 +2383,244 @@ static void svg_buf_style_current(struct svg_buf *b, const char *s, size_t n)
+ 	}
+ }
+ 
++/** An attribute's value as text, or NULL; to be unreferenced. */
++static dom_string *svg_own(dom_node *node, const char *name)
++{
++	dom_string *key = NULL, *v = NULL;
++
++	if (dom_string_create_interned((const uint8_t *) name, strlen(name),
++			&key) != DOM_NO_ERR)
++		return NULL;
++	if (dom_element_get_attribute(node, key, &v) != DOM_NO_ERR)
++		v = NULL;
++	dom_string_unref(key);
++	return v;
++}
++
++/** Whether an element has an attribute the cascade takes as a hint. */
++static bool svg_hinted(dom_node *node, const char *name)
++{
++	dom_string *v = svg_own(node, name);
++	bool is;
++
++	if (v == NULL)
++		return false;
++	is = strncasecmp(dom_string_data(v), "url(", 4) != 0;
++	dom_string_unref(v);
++	return is;
++}
++
++/** A colour as svg_paint_value writes it, black too. */
++static void svg_child_paint(struct svg_buf *b, const char *name, uint8_t type,
++		css_color colour, const css_computed_style *style)
++{
++	char value[40];
++
++	if (type == CSS_FILL_COLOR && colour == 0xff000000)
++		memcpy(value, "#000000", 8);
++	else if (!svg_paint_value(type, colour, style, value))
++		return;
++	svg_buf_lit(b, " ");
++	svg_buf_lit(b, name);
++	svg_buf_lit(b, "=\"");
++	svg_buf_lit(b, value);
++	svg_buf_lit(b, "\"");
++}
++
++/** Whether an element of a graphic holds text. */
++static bool svg_is_text(dom_node *node)
++{
++	dom_string *name = NULL;
++	bool is;
++
++	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL)
++		return false;
++	is = dom_string_caseless_isequal(name, corestring_dom_text) ||
++		(dom_string_byte_length(name) == 5 &&
++		 strncasecmp(dom_string_data(name), "tspan", 5) == 0);
++	dom_string_unref(name);
++	return is;
++}
++
++/**
++ * Write the font a graphic's text is in (VitaSurf): the graphic is drawn
++ * apart from the page, whose font it inherits.
++ */
++static void svg_font_attributes(struct svg_buf *b,
++		const css_computed_style *style)
++{
++	static const char *const generic[] = {
++		"sans-serif", "serif", "monospace", "cursive", "fantasy"
++	};
++	plot_font_style_t fstyle;
++	lwc_string **families = NULL;
++	css_fixed v = 0;
++	css_unit unit = CSS_UNIT_PX;
++	static const char *const baselines[] = { NULL, "auto", "alphabetic",
++		"middle", "central", "hanging", "mathematical", "ideographic",
++		"text-before-edge", "text-after-edge" };
++	uint8_t t;
++	char buf[80];
++
++	if (b->unit_len_ctx == NULL)
++		return;
++	font_plot_style_from_css(b->unit_len_ctx, style, &fstyle);
++	/* its own size, not the least the browser sets text at: the
++	 * drawing may be scaled */
++	if (css_computed_font_size(style, &v, &unit) ==
++			CSS_FONT_SIZE_DIMENSION)
++		v = css_unit_len2css_px(style, b->unit_len_ctx, v, unit);
++	else
++		v = INTTOFIX(16);
++	snprintf(buf, sizeof(buf), " font-size=\"%.2f\" font-weight=\"%d\""
++			" font-style=\"%s\" font-family=\"", FIXTOFLT(v),
++			fstyle.weight,
++			(fstyle.flags & (FONTF_ITALIC | FONTF_OBLIQUE)) != 0 ?
++					"italic" : "normal");
++	svg_buf_lit(b, buf);
++	css_computed_font_family(style, &families);
++	while (families != NULL && *families != NULL) {
++		svg_buf_escaped(b, lwc_string_data(*families),
++				lwc_string_length(*families));
++		svg_buf_lit(b, ",");
++		families++;
++	}
++	svg_buf_lit(b, generic[fstyle.family < PLOT_FONT_FAMILY_COUNT ?
++			fstyle.family : 0]);
++	svg_buf_lit(b, "\"");
++	t = css_computed_text_anchor(style);
++	svg_buf_lit(b, t == CSS_TEXT_ANCHOR_MIDDLE ?
++			" text-anchor=\"middle\"" : t == CSS_TEXT_ANCHOR_END ?
++			" text-anchor=\"end\"" : " text-anchor=\"start\"");
++	t = css_computed_dominant_baseline(style);
++	if (t > CSS_DOMINANT_BASELINE_AUTO &&
++			t <= CSS_DOMINANT_BASELINE_TEXT_AFTER_EDGE) {
++		svg_buf_lit(b, " dominant-baseline=\"");
++		svg_buf_lit(b, baselines[t]);
++		svg_buf_lit(b, "\"");
++	}
++}
++
++/**
++ * Write what the page's rules give an element inside a graphic
++ * (VitaSurf): what differs from its parent's, which the drawing would
++ * inherit, and what its own attributes say, as the cascade has them.
++ * Only the outer <svg> had taken any rule, so ".icon path { fill: ... }"
++ * drew black.
++ */
++static void svg_child_attributes(struct svg_buf *b, dom_node *node,
++		const css_computed_style *style,
++		const css_computed_style *parent,
++		bool *wrote_fill, bool *wrote_stroke, bool *wrote_width,
++		bool *wrote_fop, bool *wrote_sop, bool *wrote_op,
++		bool *wrote_visibility, bool text, bool *wrote_font,
++		bool *wrote_rule,
++		unsigned int *wrote_geometry)
++{
++	css_color c = 0, pc = 0, cur = 0, pcur = 0;
++	css_fixed v = 0, pv = 0;
++	css_unit u = CSS_UNIT_PX, pu = CSS_UNIT_PX;
++	uint8_t t, pt;
++	char buf[48];
++	unsigned int own = 0, theirs = 0;
++	struct svg_buf a = { NULL, 0, 0, false, false, "",
++			b->unit_len_ctx, NULL, NULL, 0 };
++	struct svg_buf p = a;
++
++	css_computed_color(style, &cur);
++	css_computed_color(parent, &pcur);
++
++	t = css_computed_fill(style, &c);
++	pt = css_computed_fill(parent, &pc);
++	if (t != pt || (t == CSS_FILL_COLOR && c != pc) ||
++			(t == CSS_FILL_CURRENT_COLOR && cur != pcur) ||
++			svg_hinted(node, "fill")) {
++		svg_child_paint(b, "fill", t, c, style);
++		*wrote_fill = true;
++	}
++	c = pc = 0;
++	t = css_computed_stroke(style, &c);
++	pt = css_computed_stroke(parent, &pc);
++	if (t != pt || (t == CSS_STROKE_COLOR && c != pc) ||
++			(t == CSS_STROKE_CURRENT_COLOR && cur != pcur) ||
++			svg_hinted(node, "stroke")) {
++		svg_child_paint(b, "stroke", t, c, style);
++		*wrote_stroke = true;
++	}
++	t = css_computed_stroke_width(style, &v, &u);
++	pt = css_computed_stroke_width(parent, &pv, &pu);
++	if (t == CSS_STROKE_WIDTH_SET && (v != pv || u != pu) &&
++			svg_user_units(b, style, &v, &u)) {
++		snprintf(buf, sizeof(buf), " stroke-width=\"%d.%03d\"",
++				FIXTOINT(v), (int) ((v & 0x3ff) * 1000 / 1024));
++		svg_buf_lit(b, buf);
++		*wrote_width = true;
++	}
++	css_computed_fill_opacity(style, &v);
++	css_computed_fill_opacity(parent, &pv);
++	if (v != pv) {
++		snprintf(buf, sizeof(buf), " fill-opacity=\"%.3f\"",
++				FIXTOFLT(v));
++		svg_buf_lit(b, buf);
++		*wrote_fop = true;
++	}
++	css_computed_stroke_opacity(style, &v);
++	css_computed_stroke_opacity(parent, &pv);
++	if (v != pv) {
++		snprintf(buf, sizeof(buf), " stroke-opacity=\"%.3f\"",
++				FIXTOFLT(v));
++		svg_buf_lit(b, buf);
++		*wrote_sop = true;
++	}
++	/* opacity is not inherited */
++	v = INTTOFIX(1);
++	css_computed_opacity(style, &v);
++	if (v != INTTOFIX(1)) {
++		snprintf(buf, sizeof(buf), " opacity=\"%.3f\"", FIXTOFLT(v));
++		svg_buf_lit(b, buf);
++	}
++	*wrote_op = true;
++
++	t = css_computed_visibility(style);
++	if (t != css_computed_visibility(parent) ||
++			t != CSS_VISIBILITY_VISIBLE) {
++		svg_buf_lit(b, t == CSS_VISIBILITY_VISIBLE ?
++				" visibility=\"visible\"" :
++				" visibility=\"hidden\"");
++		*wrote_visibility = true;
++	}
++	t = css_computed_fill_rule(style);
++	if (t != css_computed_fill_rule(parent) ||
++			svg_hinted(node, "fill-rule")) {
++		svg_buf_lit(b, t == CSS_FILL_RULE_EVENODD ?
++				" fill-rule=\"evenodd\"" :
++				" fill-rule=\"nonzero\"");
++		*wrote_rule = true;
++	}
++	if (text) {
++		svg_font_attributes(b, style);
++		*wrote_font = true;
++	}
++
++	/* the stroke's geometry, where it is not what it inherits */
++	svg_geometry_attributes(&a, style, &own);
++	svg_geometry_attributes(&p, parent, &theirs);
++	if (own != 0 && a.data != NULL && (own != theirs || p.data == NULL ||
++			strcmp(a.data, p.data) != 0)) {
++		svg_buf_append(b, a.data, a.len);
++		*wrote_geometry = own;
++	}
++	free(a.data);
++	free(p.data);
++}
++
+ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 				     bool root,
+-				     const css_computed_style *style)
++				     const css_computed_style *style,
++				     const css_computed_style *parent)
+ {
++	bool wrote_fop = false, wrote_sop = false, wrote_op = false;
++	bool wrote_visibility = false, wrote_font = false, wrote_rule = false;
+ 	dom_namednodemap *attrs;
+ 	dom_exception exc;
+ 	uint32_t i, n = 0;
+@@ -2396,8 +2641,20 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 			       " xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+ 		svg_paint_attributes(b, style, &wrote_fill, &wrote_stroke,
+ 				     &wrote_stroke_width);
+-		if (style != NULL)
++		if (style != NULL) {
+ 			svg_geometry_attributes(b, style, &wrote_geometry);
++			if (css_computed_fill_rule(style) ==
++					CSS_FILL_RULE_EVENODD) {
++				svg_buf_lit(b, " fill-rule=\"evenodd\"");
++				wrote_rule = true;
++			}
++		}
++	} else if (style != NULL && parent != NULL) {
++		svg_child_attributes(b, node, style, parent, &wrote_fill,
++				&wrote_stroke, &wrote_stroke_width, &wrote_fop,
++				&wrote_sop, &wrote_op, &wrote_visibility,
++				svg_is_text(node), &wrote_font, &wrote_rule,
++				&wrote_geometry);
+ 	}
+ 
+ 	exc = dom_node_get_attributes(node, &attrs);
+@@ -2431,6 +2688,27 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 			      strncmp(nd, "stroke", 6) == 0) &&
+ 			    !(wrote_stroke_width && nl == 12 &&
+ 			      strncmp(nd, "stroke-width", 12) == 0) &&
++			    !(wrote_fop && nl == 12 &&
++			      strncmp(nd, "fill-opacity", 12) == 0) &&
++			    !(wrote_sop && nl == 14 &&
++			      strncmp(nd, "stroke-opacity", 14) == 0) &&
++			    !(wrote_op && nl == 7 &&
++			      strncmp(nd, "opacity", 7) == 0) &&
++			    !(wrote_visibility && nl == 10 &&
++			      strncmp(nd, "visibility", 10) == 0) &&
++			    !(wrote_font && nl >= 9 &&
++			      (nl == 9 ? strncmp(nd, "font-size", 9) == 0 :
++			       nl == 10 ? strncmp(nd, "font-style", 10) == 0 :
++			       nl == 11 ? (strncmp(nd, "font-weight",
++						11) == 0 ||
++					strncmp(nd, "font-family",
++						11) == 0 ||
++					strncmp(nd, "text-anchor",
++						11) == 0) :
++			       nl == 17 && strncmp(nd, "dominant-baseline",
++						17) == 0)) &&
++			    !(wrote_rule && nl == 9 &&
++			      strncmp(nd, "fill-rule", 9) == 0) &&
+ 			    !svg_geometry_written(nd, nl, wrote_geometry)) {
+ 				svg_buf_lit(b, " ");
+ 				svg_buf_append(b, nd, nl);
+@@ -2482,8 +2760,11 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ }
+ 
+ /** Write one node and everything under it as XML. */
+-static void svg_serialise_node(struct svg_buf *b, dom_node *node, bool root)
++static void svg_serialise_node(struct svg_buf *b, dom_node *node,
++		const css_computed_style *parent_style)
+ {
++	css_select_results *res = NULL;
++	const css_computed_style *style = NULL;
+ 	dom_node_type type = DOM_ELEMENT_NODE;
+ 	dom_node *child;
+ 	dom_string *name = NULL;
+@@ -2525,10 +2806,25 @@ static void svg_serialise_node(struct svg_buf *b, dom_node *node, bool root)
+ 		return;
+ 	}
+ 
++	if (parent_style != NULL && b->content != NULL && b->select_left > 0) {
++		b->select_left--;
++		res = html_select_style(b->content, parent_style,
++				b->root_style, node);
++		if (res != NULL)
++			style = res->styles[CSS_PSEUDO_ELEMENT_NONE];
++		if (style != NULL && css_computed_display_static(style) ==
++				CSS_DISPLAY_NONE) {
++			/* not drawn, nor anything in it */
++			css_select_results_destroy(res);
++			dom_string_unref(name);
++			return;
++		}
++	}
++
+ 	svg_buf_lit(b, "<");
+ 	svg_buf_append(b, dom_string_data(name),
+ 		       dom_string_byte_length(name));
+-	svg_serialise_attributes(b, node, root, NULL);
++	svg_serialise_attributes(b, node, false, style, parent_style);
+ 	svg_buf_lit(b, ">");
+ 	dom_string_unref(name);
+ 
+@@ -2537,7 +2833,7 @@ static void svg_serialise_node(struct svg_buf *b, dom_node *node, bool root)
+ 		while (child != NULL) {
+ 			dom_node *next = NULL;
+ 
+-			svg_serialise_node(b, child, false);
++			svg_serialise_node(b, child, style);
+ 			exc = dom_node_get_next_sibling(child, &next);
+ 			dom_node_unref(child);
+ 			if (exc != DOM_NO_ERR) {
+@@ -2548,6 +2844,8 @@ static void svg_serialise_node(struct svg_buf *b, dom_node *node, bool root)
+ 	}
+ 
+ 	svg_serialise_close(b, node);
++	if (res != NULL)
++		css_select_results_destroy(res);
+ }
+ 
+ /** Write an element's opening tag, with its namespaces if it is the root. */
+@@ -2562,13 +2860,14 @@ static void svg_serialise_open(struct svg_buf *b, dom_node *node,
+ 	svg_buf_lit(b, "<");
+ 	svg_buf_append(b, dom_string_data(name),
+ 		       dom_string_byte_length(name));
+-	svg_serialise_attributes(b, node, true, style);
++	svg_serialise_attributes(b, node, true, style, NULL);
+ 	svg_buf_lit(b, ">");
+ 	dom_string_unref(name);
+ }
+ 
+ /** Write an element's children, but not the element itself. */
+-static void svg_serialise_children(struct svg_buf *b, dom_node *node)
++static void svg_serialise_children(struct svg_buf *b, dom_node *node,
++		const css_computed_style *style)
+ {
+ 	dom_node *child;
+ 
+@@ -2578,7 +2877,7 @@ static void svg_serialise_children(struct svg_buf *b, dom_node *node)
+ 	while (child != NULL) {
+ 		dom_node *next = NULL;
+ 
+-		svg_serialise_node(b, child, false);
++		svg_serialise_node(b, child, style);
+ 		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR) {
+ 			dom_node_unref(child);
+ 			return;
+@@ -2867,42 +3166,24 @@ static void svg_refs_free(struct svg_refs *refs)
+ 
+ 
+ /**
+- * Special case: an <svg> element written inline in the page.
++ * An inline <svg>'s markup as an image's address, with the page's styles
++ * written into it, or NULL when it draws nothing or there is no memory,
++ * which *failed says.
+  */
+-static bool
+-box_svg(dom_node *n,
+-	html_content *content,
+-	struct box *box,
+-	bool *convert_children)
++static nsurl *svg_markup_url(dom_node *n, html_content *content,
++		const css_computed_style *style, bool *failed)
+ {
+ 	struct svg_buf buf = { NULL, 0, 0, false, false, "",
+-			&content->unit_len_ctx };
+-	enum css_width_e wtype;
+-	enum css_height_e htype;
+-	css_fixed value = 0;
+-	css_unit wunit = CSS_UNIT_PX;
+-	css_unit hunit = CSS_UNIT_PX;
++			&content->unit_len_ctx, content, NULL,
++			SVG_STYLED_MAX };
+ 	uint8_t *encoded = NULL;
+ 	size_t encoded_len = 0;
+ 	char *urlstr = NULL;
+ 	nsurl *url = NULL;
+-	nserror err;
+-	bool ok;
+-
+-	/* the shapes are drawn from the markup, not laid out as boxes */
+-	*convert_children = false;
+-
+-	if (box->style != NULL && ns_computed_display(box->style,
+-			box_is_root(n)) == CSS_DISPLAY_NONE) {
+-		return true;
+-	}
+-
+-	if (nsoption_bool(foreground_images) == false) {
+-		return true;
+-	}
+ 
++	*failed = false;
+ 	if (svg_paints_something(n, 0) == false) {
+-		return true;
++		return NULL;
+ 	}
+ 
+ 	{
+@@ -2915,10 +3196,10 @@ box_svg(dom_node *n,
+ 		struct svg_refs refs = { n, { NULL }, 0, false };
+ 		unsigned int i;
+ 
+-		if (box->style != NULL) {
++		if (style != NULL) {
+ 			css_color current = 0;
+ 
+-			css_computed_color(box->style, &current);
++			css_computed_color(style, &current);
+ 			if (((current >> 24) & 0xff) == 0xff) {
+ 				snprintf(buf.current, sizeof(buf.current),
+ 					 "#%02x%02x%02x",
+@@ -2940,36 +3221,40 @@ box_svg(dom_node *n,
+ 		}
+ 
+ 		svg_refs_collect(&refs, content->document, n, 0);
++		buf.root_style = content->unit_len_ctx.root_style;
+ 
+-		svg_serialise_open(&buf, n, box->style);
++		svg_serialise_open(&buf, n, style);
+ 		if (refs.count > 0) {
+ 			svg_buf_lit(&buf, "<defs>");
+ 			for (i = 0; i < refs.count; i++) {
+-				svg_serialise_node(&buf, refs.node[i], false);
++				svg_serialise_node(&buf, refs.node[i], style);
+ 			}
+ 			svg_buf_lit(&buf, "</defs>");
+ 		}
+-		svg_serialise_children(&buf, n);
++		svg_serialise_children(&buf, n, style);
+ 		svg_serialise_close(&buf, n);
+ 
+ 		svg_refs_free(&refs);
+ 	}
+ 	if (buf.oom || buf.data == NULL) {
+ 		free(buf.data);
+-		return !buf.oom;
++		*failed = buf.oom;
++		return NULL;
+ 	}
+ 
+ 	if (nsu_base64_encode_alloc((const uint8_t *)buf.data, buf.len,
+ 				    &encoded, &encoded_len) != NSUERROR_OK) {
+ 		free(buf.data);
+-		return false;
++		*failed = true;
++		return NULL;
+ 	}
+ 	free(buf.data);
+ 
+ 	urlstr = malloc(SLEN("data:image/svg+xml;base64,") + encoded_len + 1);
+ 	if (urlstr == NULL) {
+ 		free(encoded);
+-		return false;
++		*failed = true;
++		return NULL;
+ 	}
+ 	memcpy(urlstr, "data:image/svg+xml;base64,",
+ 	       SLEN("data:image/svg+xml;base64,"));
+@@ -2978,12 +3263,65 @@ box_svg(dom_node *n,
+ 	urlstr[SLEN("data:image/svg+xml;base64,") + encoded_len] = '\0';
+ 	free(encoded);
+ 
+-	err = nsurl_create(urlstr, &url);
++	if (nsurl_create(urlstr, &url) != NSERROR_OK) {
++		url = NULL;
++		*failed = true;
++	}
+ 	free(urlstr);
+-	if (err != NSERROR_OK) {
+-		return false;
++	return url;
++}
++
++/* exported interface documented in html/box_special.h */
++void box_svg_refresh(html_content *content, dom_node *n)
++{
++	struct box *box = box_for_node(n);
++	nsurl *url;
++	bool failed;
++
++	if (box == NULL || box->style == NULL ||
++			(box->flags & IS_REPLACED) == 0)
++		return;
++	url = svg_markup_url(n, content, box->style, &failed);
++	if (url == NULL && failed)
++		return;
++	html_object_refresh_url(content, box, url);
++	if (url != NULL)
++		nsurl_unref(url);
++}
++
++/**
++ * Special case: an <svg> element written inline in the page.
++ */
++static bool
++box_svg(dom_node *n,
++	html_content *content,
++	struct box *box,
++	bool *convert_children)
++{
++	enum css_width_e wtype;
++	enum css_height_e htype;
++	css_fixed value = 0;
++	css_unit wunit = CSS_UNIT_PX;
++	css_unit hunit = CSS_UNIT_PX;
++	nsurl *url;
++	bool ok, failed;
++
++	/* the shapes are drawn from the markup, not laid out as boxes */
++	*convert_children = false;
++
++	if (box->style != NULL && ns_computed_display(box->style,
++			box_is_root(n)) == CSS_DISPLAY_NONE) {
++		return true;
+ 	}
+ 
++	if (nsoption_bool(foreground_images) == false) {
++		return true;
++	}
++
++	url = svg_markup_url(n, content, box->style, &failed);
++	if (url == NULL)
++		return !failed;
++
+ 	box->flags |= IS_REPLACED;
+ 	ok = html_fetch_object(content, url, box, image_types, false);
+ 	nsurl_unref(url);
+diff --git a/content/handlers/html/box_special.h b/content/handlers/html/box_special.h
+index 973ab97..3276f99 100644
+--- a/content/handlers/html/box_special.h
++++ b/content/handlers/html/box_special.h
+@@ -32,4 +32,11 @@
+  */
+ bool convert_special_elements(dom_node *node, html_content *content, struct box *box, bool *convert_children);
+ 
++/**
++ * Draw an inline <svg> again from its markup and the page's styles as they
++ * are now (VitaSurf), where that differs from what it is drawn from: a
++ * rule, a class or a colour changed on it, in it or above it.
++ */
++void box_svg_refresh(struct html_content *content, struct dom_node *n);
++
+ #endif
+diff --git a/content/handlers/html/font.h b/content/handlers/html/font.h
+index 18b2ed9..21e93fb 100644
+--- a/content/handlers/html/font.h
++++ b/content/handlers/html/font.h
+@@ -57,4 +57,17 @@ bool html_font_vertical_metrics(const struct plot_font_style *fstyle,
+  */
+ float html_text_baseline(const struct plot_font_style *fstyle, int height);
+ 
++struct redraw_context;
++
++/**
++ * Draw text turned about where it begins (VitaSurf), as an SVG's
++ * vertical axis label is: through a bitmap, as a turned box's text goes.
++ *
++ * \param x, y  the start of its baseline
++ * \param c, s  the cosine and sine of the way it runs
++ */
++nserror html_redraw_turned_text(const struct redraw_context *ctx,
++		const struct plot_font_style *fstyle, float x, float y,
++		float c, float s, const char *text, size_t length);
++
+ #endif
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 6ddc206..5c03705 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -74,6 +74,7 @@
+ #include "html/box.h"
+ #include "netsurf/url_db.h"
+ #include "html/box_construct.h"
++#include "html/box_special.h"
+ #include "html/box_inspect.h"
+ #include "html/box_manipulate.h"
+ #include "html/form_internal.h"
+@@ -1664,6 +1665,71 @@ bool html_script_realm(html_content *c)
+ 	return c->jsthread != NULL;
+ }
+ 
++/** Forget the inline <svg> elements waiting to be drawn again. */
++static void html_svg_forget(html_content *c)
++{
++	unsigned int i;
++
++	for (i = 0; i < c->svg_stale_n; i++)
++		dom_node_unref(c->svg_stale[i]);
++	free(c->svg_stale);
++	c->svg_stale = NULL;
++	c->svg_stale_n = c->svg_stale_alloc = 0;
++}
++
++static void html_svg_refresh(void *p)
++{
++	html_content *c = p;
++	unsigned int i;
++
++	if (c->layout != NULL && c->select_ctx != NULL &&
++			!c->layout_provisional && !c->aborted) {
++		for (i = 0; i < c->svg_stale_n; i++)
++			box_svg_refresh(c, c->svg_stale[i]);
++	}
++	html_svg_forget(c);
++}
++
++/* exported function documented in html/private.h */
++void html_svg_note(html_content *c, dom_node *n)
++{
++	dom_node *at = dom_node_ref(n), *up;
++	unsigned int i;
++
++	/* the outer <svg> is the one with a box */
++	while (at != NULL && box_for_node(at) == NULL) {
++		up = NULL;
++		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++		at = up;
++	}
++	if (at == NULL)
++		return;
++	for (i = c->svg_stale_n; i-- > 0; ) {
++		if (c->svg_stale[i] == at) {
++			dom_node_unref(at);
++			return;
++		}
++	}
++	if (c->svg_stale_n == c->svg_stale_alloc) {
++		unsigned int to = c->svg_stale_alloc > 0 ?
++				c->svg_stale_alloc * 2 : 16;
++		dom_node **more = to > 512 ? NULL : realloc(c->svg_stale,
++				to * sizeof(*more));
++
++		if (more == NULL) {
++			dom_node_unref(at);
++			return;
++		}
++		c->svg_stale = more;
++		c->svg_stale_alloc = to;
++	}
++	if (c->svg_stale_n == 0)
++		guit->misc->schedule(0, html_svg_refresh, c);
++	c->svg_stale[c->svg_stale_n++] = at;
++}
++
+ /**
+  * Let go of boxes laid out during the parse (VitaSurf): the tree and
+  * its forms; its objects are set aside for the next
+@@ -3185,6 +3251,9 @@ static void html_destroy(struct content *c)
+ 	html_content *html = (html_content *) c;
+ 	struct form *f, *g;
+ 
++	guit->misc->schedule(-1, html_svg_refresh, html);
++	html_svg_forget(html);
++
+ 	NSLOG(netsurf, INFO, "content %p", c);
+ 
+ 	html_live_remove(html);
+@@ -8129,6 +8198,72 @@ static bool html_svg_attr_quiet(const char *name)
+ 		strcasecmp(name, "focusable") == 0;
+ }
+ 
++/** Whether an element is in the SVG namespace. */
++static bool html_node_is_svg(dom_node *n)
++{
++	dom_string *ns = NULL;
++	bool svg = false;
++
++	if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL) {
++		svg = dom_string_isequal(ns, corestring_dom_svg_namespace);
++		dom_string_unref(ns);
++	}
++	return svg;
++}
++
++/** An outer <svg>'s attributes that change only what it paints, not its
++ * size (VitaSurf); a class or a style is restyled as any element's is. */
++static bool html_svg_attr_paints(const char *name)
++{
++	return strcasecmp(name, "class") == 0 ||
++		strcasecmp(name, "style") == 0 ||
++		strcasecmp(name, "color") == 0 ||
++		strcasecmp(name, "opacity") == 0 ||
++		strncasecmp(name, "fill", 4) == 0 ||
++		strncasecmp(name, "stroke", 6) == 0;
++}
++
++/** The box of the graphic an element of an inline <svg> is drawn in, the
++ * outer <svg>'s, or NULL when it has none (VitaSurf). */
++static struct box *html_svg_drawn(dom_node *n)
++{
++	dom_node *at = dom_node_ref(n), *up;
++	struct box *box = NULL;
++
++	while (at != NULL && (box = box_for_node(at)) == NULL &&
++			html_node_is_svg(at)) {
++		up = NULL;
++		if (dom_node_get_parent_node(at, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(at);
++		at = up;
++	}
++	if (box != NULL && (!html_node_is_svg(at) ||
++			(box->flags & IS_REPLACED) == 0))
++		box = NULL;
++	if (at != NULL)
++		dom_node_unref(at);
++	return box;
++}
++
++/** Whether a node, an element or a text, is in a graphic that is drawn. */
++static bool html_svg_holds(dom_node *n)
++{
++	dom_node_type type = DOM_ELEMENT_NODE;
++	dom_node *p = NULL;
++	bool in;
++
++	if (dom_node_get_node_type(n, &type) != DOM_NO_ERR)
++		return false;
++	if (type == DOM_ELEMENT_NODE)
++		return html_node_is_svg(n) && html_svg_drawn(n) != NULL;
++	if (dom_node_get_parent_node(n, &p) != DOM_NO_ERR || p == NULL)
++		return false;
++	in = html_node_is_svg(p) && html_svg_drawn(p) != NULL;
++	dom_node_unref(p);
++	return in;
++}
++
+ /** Give the control already made for an element, if any, the name the
+  * element has now (VitaSurf); none is made for it here. */
+ static void html_control_rename(html_content *c, dom_node *node)
+@@ -8175,19 +8310,6 @@ static bool html_iframe_attr_quiet(const char *name)
+ 	return false;
+ }
+ 
+-/** Whether an element is in the SVG namespace. */
+-static bool html_node_is_svg(dom_node *n)
+-{
+-	dom_string *ns = NULL;
+-	bool svg = false;
+-
+-	if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL) {
+-		svg = dom_string_isequal(ns, corestring_dom_svg_namespace);
+-		dom_string_unref(ns);
+-	}
+-	return svg;
+-}
+-
+ /** Restyle an element's following siblings (and what is under them). */
+ static enum box_restyle html_restyle_siblings(html_content *c, dom_node *n,
+ 		bool deep, unsigned *budget)
+@@ -8653,7 +8775,7 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 		struct box *box;
+ 		bool special = false, is_img = false, is_source = false;
+ 		bool subtree, sibs, deep, has, kids, sib_has, empty_flip;
+-		bool has_hit;
++		bool has_hit = false;
+ 		uint32_t shape;
+ 		size_t t;
+ 		const char *relink_why = NULL;
+@@ -8681,6 +8803,14 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			bool keep_abs = false;
+ 
+ 			abs_only = false;
++			/* what is in a graphic is drawn in its picture, which
++			 * is made again alone (VitaSurf): a chart drawn a
++			 * shape at a time had the page built again each time */
++			if (html_svg_holds(ch->node)) {
++				html_svg_note(c, ch->node);
++				keep_abs = was_abs;
++				goto content_done;
++			}
+ 			has_hit = ch->child != NULL &&
+ 					html_child_has_hit(c, &has_cache,
+ 						ch->node, ch->child);
+@@ -9261,7 +9391,15 @@ content_done:
+ 				strcasecmp(name, "target") == 0 &&
+ 				strcasecmp(dom_string_data(tag), "A") == 0)
+ 			special = false;
+-		if ((html_node_is_svg(ch->node) &&
++		/* inside a graphic, its picture alone is made again; on the
++		 * outer <svg>, for what only paints (VitaSurf): each had the
++		 * page built again */
++		if (html_node_is_svg(ch->node) && !html_svg_attr_quiet(name) &&
++				html_svg_drawn(ch->node) != NULL &&
++				(box == NULL || html_svg_attr_paints(name))) {
++			html_svg_note(c, ch->node);
++			special = false;
++		} else if ((html_node_is_svg(ch->node) &&
+ 				!html_svg_attr_quiet(name)) ||
+ 				strcasecmp(name, "slot") == 0 ||
+ 				(special && !html_attr_any(name) &&
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index d3f89cc..8237b3c 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -384,6 +384,18 @@ html_object_callback(hlcache_handle *object,
+ 			if (!box_visible(box))
+ 				break;
+ 
++			/* its box's size is settled, and the picture is told
++			 * it here, as no layout will (VitaSurf): an inline
++			 * <svg> drawn again after its markup changed had been
++			 * parsed for a box of 0 by 0 when its box's widths
++			 * were not worked out just then, and vanished */
++			if (!o->background && !o->mask && box->width > 0 &&
++					box->width != UNKNOWN_WIDTH &&
++					box->height > 0 &&
++					content_can_reformat(object))
++				content_reformat(object, false, box->width,
++						box->height);
++
+ 			box_coords(box, &x, &y);
+ 
+ 			data.redraw.x = x + box->padding[LEFT];
+@@ -801,6 +813,41 @@ static bool html_replace_object(struct content_html_object *object, nsurl *url)
+ 	return true;
+ }
+ 
++/* exported interface documented in html/object.h */
++void html_object_refresh_url(html_content *c, struct box *box, nsurl *url)
++{
++	struct content_html_object *o;
++
++	for (o = c->object_list; o != NULL; o = o->next) {
++		if (o->box != box || o->background || o->mask)
++			continue;
++		if (url != NULL && (o->content == NULL || !nsurl_compare(url,
++				hlcache_handle_get_url(o->content),
++				NSURL_COMPLETE))) {
++			(void) html_replace_object(o, url);
++			return;
++		}
++		/* nothing to draw now, or what was there before again */
++		if ((url == NULL) == (box->object == NULL) ||
++				(url != NULL && content_get_status(o->content)
++				 != CONTENT_STATUS_DONE))
++			return;
++		box->object = url == NULL ? NULL : o->content;
++		{
++			union content_msg_data data;
++			int x, y;
++
++			box_coords(box, &x, &y);
++			data.redraw.x = x + box->padding[LEFT];
++			data.redraw.y = y + box->padding[TOP];
++			data.redraw.width = box->width;
++			data.redraw.height = box->height;
++			content_broadcast(&c->base, CONTENT_MSG_REDRAW, &data);
++		}
++		return;
++	}
++}
++
+ /**
+  * schedule callback for object refresh
+  */
+diff --git a/content/handlers/html/object.h b/content/handlers/html/object.h
+index 4f2f493..57d1f37 100644
+--- a/content/handlers/html/object.h
++++ b/content/handlers/html/object.h
+@@ -175,4 +175,11 @@ nserror html_object_open_objects(struct html_content *html, struct browser_windo
+  */
+ nserror html_object_abort_objects(struct html_content *html);
+ 
++/**
++ * Give a box's picture another address, where it is another, or with NULL
++ * none (VitaSurf).
++ */
++void html_object_refresh_url(struct html_content *c, struct box *box,
++		struct nsurl *url);
++
+ #endif
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 5ad44b4..15848f1 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -121,6 +121,13 @@ typedef struct html_content {
+ 	 * geometry read during the parse, and go when the parse ends
+ 	 * (VitaSurf) */
+ 	bool layout_provisional;
++
++	/** The inline <svg> elements a restyle reached, or something in
++	 * them, to be drawn again from the scheduler (VitaSurf):
++	 * html_svg_note. */
++	struct dom_node **svg_stale;
++	unsigned int svg_stale_n;
++	unsigned int svg_stale_alloc;
+ 	/** Device pixels to a CSS pixel, from the window when the
+ 	 * page's dimensions were read: devicePixelRatio (VitaSurf). */
+ 	float device_ratio;
+@@ -864,6 +871,12 @@ bool html_layout_early(html_content *htmlc);
+  */
+ bool html_layout_during_parse(html_content *htmlc);
+ 
++/**
++ * Note that a restyle reached an element of an inline <svg>, itself or one
++ * inside it (VitaSurf); its picture is made again if it comes out another.
++ */
++void html_svg_note(html_content *c, struct dom_node *n);
++
+ /**
+  * Tell the window that the page commits, once (VitaSurf): the page it
+  * replaces is frozen from here.
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 07960da..b7710f6 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -5678,6 +5678,42 @@ static const struct plotter_table html_transform_plotters = {
+ 	.option_knockout = false,
+ };
+ 
++/* exported, documented in content/handlers/html/font.h */
++nserror html_redraw_turned_text(const struct redraw_context *ctx,
++		const plot_font_style_t *fstyle, float x, float y,
++		float c, float s, const char *text, size_t length)
++{
++	struct html_transform_level *lv;
++	struct redraw_context turned = *ctx;
++	nserror res;
++
++	if (html_transform_depth >= HTML_TRANSFORM_DEPTH)
++		return ctx->plot->text(ctx, fstyle, (int) (x + 0.5f),
++				(int) (y + 0.5f), text, length);
++
++	lv = &html_transform_stack[html_transform_depth++];
++	lv->real = ctx->plot;
++	lv->m[0] = c;
++	lv->m[1] = s;
++	lv->m[2] = -s;
++	lv->m[3] = c;
++	lv->inv[0] = c;
++	lv->inv[1] = -s;
++	lv->inv[2] = s;
++	lv->inv[3] = c;
++	lv->ox = x;
++	lv->oy = y;
++	lv->outer.x0 = lv->outer.y0 = 0;
++	lv->outer.x1 = lv->outer.y1 = 0;
++	lv->axis = false;
++	lv->sy = 1;
++	turned.plot = &html_transform_plotters;
++	res = html_transform_text(&turned, fstyle, (int) x, (int) y,
++			text, length);
++	html_transform_depth--;
++	return res;
++}
++
+ /**
+  * Put a box's transform in front of the plotters (VitaSurf).
+  *
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index 2a4e123..b2acaa9 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -24,6 +24,7 @@
+ #include <assert.h>
+ #include <ctype.h>
+ #include <limits.h>
++#include <math.h>
+ #include <string.h>
+ #include <stdlib.h>
+ 
+@@ -40,6 +41,9 @@
+ #include "image/svg.h"
+ #include "desktop/gui_internal.h"
+ #include "desktop/bitmap.h"
++#include "netsurf/layout.h"
++#include "css/utils.h"
++#include "html/font.h"
+ 
+ /*
+  * Drawn once, plotted as an image after (VitaSurf). svgtiny's paths were
+@@ -197,9 +201,9 @@ static bool svg_parse_at(svg_content *svg, int width, int height)
+ static bool svg_scan_length(const char *value, size_t len, float *out)
+ {
+ 	static const struct { const char *unit; float px; } units[] = {
+-		{ "px", 1.0f },  { "pt", 1.25f },    { "pc", 15.0f },
+-		{ "mm", 3.543307f }, { "cm", 35.43307f }, { "in", 90.0f },
+-		{ "em", 20.0f }, { "ex", 10.0f }
++		{ "px", 1.0f },  { "pt", 1.333333f }, { "pc", 16.0f },
++		{ "mm", 3.779528f }, { "cm", 37.79528f }, { "in", 96.0f },
++		{ "em", 16.0f }, { "ex", 8.0f }
+ 	};
+ 	char text[64];
+ 	char *end = NULL;
+@@ -511,6 +515,167 @@ static colour svg_with_alpha(colour c, float opacity)
+ 	return (c & 0x00ffffff) | ((colour)(255 - a) << 24);
+ }
+ 
++#define BGR(c) (((svgtiny_RED((c))) |					\
++		 (svgtiny_GREEN((c)) << 8) |				\
++		 (svgtiny_BLUE((c)) << 16)))
++
++/** How a run of a graphic's text is plotted at a scale. */
++static void svg_text_style(const struct svgtiny_shape *shape, float scale,
++		plot_font_style_t *fstyle)
++{
++	static const plot_font_generic_family_t families[] = {
++		PLOT_FONT_FAMILY_SANS_SERIF,
++		PLOT_FONT_FAMILY_SERIF,
++		PLOT_FONT_FAMILY_MONOSPACE
++	};
++
++	*fstyle = *plot_style_font;
++	fstyle->families = NULL;
++	fstyle->family = families[shape->text_family];
++	fstyle->size = (plot_style_fixed) (shape->text_size * scale * 72.0f /
++			FIXTOFLT(nscss_screen_dpi) * PLOT_STYLE_SCALE + 0.5f);
++	fstyle->weight = shape->text_weight < 100 ? 100 :
++			shape->text_weight > 900 ? 900 : shape->text_weight;
++	fstyle->flags = shape->text_italic ? FONTF_ITALIC : FONTF_NONE;
++	fstyle->background = 0xffffff;
++}
++
++/**
++ * Draw one chunk of a graphic's text (VitaSurf): the runs from one with
++ * a place of its own to the next such, each after the last, the whole of
++ * it before, about or after that place as text-anchor says. Text had
++ * been drawn at 8 points in black from its place whatever it asked for,
++ * so a chart's labels ran into each other and off its axes.
++ *
++ * \param i  the chunk's first run
++ * \return its last
++ */
++static unsigned int
++svg_redraw_text(const struct svgtiny_diagram *diagram, unsigned int i,
++		const float transform[6], const struct redraw_context *ctx,
++		bool mask, colour mask_colour)
++{
++	const struct svgtiny_shape *first = &diagram->shape[i];
++	float scale = sqrtf(fabsf(transform[0] * transform[3] -
++			transform[1] * transform[2]));
++	/* which way it runs, once in the box */
++	float dx = transform[0] * first->text_cos +
++			transform[2] * first->text_sin;
++	float dy = transform[1] * first->text_cos +
++			transform[3] * first->text_sin;
++	float len = sqrtf(dx * dx + dy * dy);
++	float ox = 0, oy = 0, along = 0, end = 0, before = 0;
++	unsigned int last = i, n;
++	plot_font_style_t fstyle;
++
++	while (last + 1 < diagram->shape_count &&
++			diagram->shape[last + 1].text != NULL &&
++			!diagram->shape[last + 1].text_chunk)
++		last++;
++	if (!(len > 0))
++		return last;
++	dx /= len;
++	dy /= len;
++
++	/* how long it is, the last run's end from the first's start */
++	for (n = i; n <= last; n++) {
++		const struct svgtiny_shape *sh = &diagram->shape[n];
++		float x = transform[0] * sh->text_x +
++				transform[2] * sh->text_y + transform[4];
++		float y = transform[1] * sh->text_x +
++				transform[3] * sh->text_y + transform[5];
++		int w = 0;
++
++		if (n == i) {
++			ox = x;
++			oy = y;
++		}
++		svg_text_style(sh, scale, &fstyle);
++		if (fstyle.size > 0 && sh->text[0] != '\0')
++			guit->layout->width(&fstyle, sh->text,
++					strlen(sh->text), &w);
++		along += w;
++		end = (x - ox) * dx + (y - oy) * dy + along;
++	}
++	if (first->text_anchor == svgtiny_ANCHOR_MIDDLE)
++		before = end / 2;
++	else if (first->text_anchor == svgtiny_ANCHOR_END)
++		before = end;
++
++	along = -before;
++	for (n = i; n <= last; n++) {
++		const struct svgtiny_shape *sh = &diagram->shape[n];
++		float x = transform[0] * sh->text_x +
++				transform[2] * sh->text_y + transform[4];
++		float y = transform[1] * sh->text_x +
++				transform[3] * sh->text_y + transform[5];
++		float px = sh->text_size * scale, down = 0;
++		float ascent = 0.93f, descent = 0.24f, line;
++		size_t length = strlen(sh->text);
++		svgtiny_colour paint;
++		float opacity;
++		int w = 0;
++
++		svg_text_style(sh, scale, &fstyle);
++		if (length == 0 || fstyle.size <= 0)
++			continue;
++		guit->layout->width(&fstyle, sh->text, length, &w);
++		x += along * dx;
++		y += along * dy;
++		along += w;
++		paint = sh->fill;
++		opacity = sh->fill_opacity;
++		if (paint == svgtiny_TRANSPARENT) {
++			/* only outlined: glyphs have no outline to stroke
++			 * here, so they are drawn whole in its colour */
++			paint = sh->stroke;
++			opacity = sh->stroke_opacity;
++		}
++		if (paint == svgtiny_TRANSPARENT || !(opacity > 0.002f))
++			continue;
++
++		/* the baseline it is set on, across the way it runs */
++		if (sh->text_baseline != svgtiny_BASELINE_ALPHABETIC &&
++				!html_font_vertical_metrics(&fstyle, &ascent,
++					&descent, &line)) {
++			ascent = 0.93f;
++			descent = 0.24f;
++		}
++		switch (sh->text_baseline) {
++		case svgtiny_BASELINE_ALPHABETIC:
++			break;
++		case svgtiny_BASELINE_MIDDLE:
++			down = 0.26f * px;
++			break;
++		case svgtiny_BASELINE_CENTRAL:
++			down = (ascent - descent) / 2 * px;
++			break;
++		case svgtiny_BASELINE_HANGING:
++			down = 0.8f * ascent * px;
++			break;
++		case svgtiny_BASELINE_TOP:
++			down = ascent * px;
++			break;
++		case svgtiny_BASELINE_BOTTOM:
++			down = -descent * px;
++			break;
++		}
++		x -= down * dy;
++		y += down * dx;
++
++		fstyle.foreground = svg_with_alpha(mask ? mask_colour :
++				BGR(paint), opacity);
++		if (dx > 0.9999f)
++			ctx->plot->text(ctx, &fstyle, (int) floorf(x + 0.5f),
++					(int) floorf(y + 0.5f), sh->text,
++					length);
++		else
++			html_redraw_turned_text(ctx, &fstyle, x, y, dx, dy,
++					sh->text, length);
++	}
++	return last;
++}
++
+ static bool
+ svg_redraw_internal(svg_content *svg,
+ 		    int x,
+@@ -526,9 +691,7 @@ svg_redraw_internal(svg_content *svg,
+ {
+ 	float transform[6];
+ 	struct svgtiny_diagram *diagram = svg->diagram;
+-	int px, py;
+ 	unsigned int i;
+-	plot_font_style_t fstyle = *plot_style_font;
+ 	plot_style_t pstyle;
+ 	nserror res;
+ 
+@@ -569,10 +732,6 @@ svg_redraw_internal(svg_content *svg,
+ 		transform[3] = scale;
+ 	}
+ 
+-#define BGR(c) (((svgtiny_RED((c))) |					\
+-		 (svgtiny_GREEN((c)) << 8) |				\
+-		 (svgtiny_BLUE((c)) << 16)))
+-
+ 	for (i = 0; i != diagram->shape_count; i++) {
+ 		if (diagram->shape[i].path) {
+ 			/* stroke style */
+@@ -595,6 +754,7 @@ svg_redraw_internal(svg_content *svg,
+ 				 PLOT_STYLE_SCALE + 0.5f);
+ 
+ 			/* fill style */
++			pstyle.fill_even_odd = diagram->shape[i].fill_even_odd;
+ 			if (diagram->shape[i].fill == svgtiny_TRANSPARENT ||
+ 			    !(diagram->shape[i].fill_opacity > 0.002f)) {
+ 				pstyle.fill_type = PLOT_OP_TYPE_NONE;
+@@ -618,30 +778,11 @@ svg_redraw_internal(svg_content *svg,
+ 			}
+ 
+ 		} else if (diagram->shape[i].text) {
+-			px = transform[0] * diagram->shape[i].text_x +
+-				transform[2] * diagram->shape[i].text_y +
+-				transform[4];
+-			py = transform[1] * diagram->shape[i].text_x +
+-				transform[3] * diagram->shape[i].text_y +
+-				transform[5];
+-
+-			fstyle.background = 0xffffff;
+-			fstyle.foreground = mask ? mask_colour : 0x000000;
+-			fstyle.size = (8 * PLOT_STYLE_SCALE) * scale;
+-
+-			res = ctx->plot->text(ctx,
+-					      &fstyle,
+-					      px, py,
+-					      diagram->shape[i].text,
+-					      strlen(diagram->shape[i].text));
+-			if (res != NSERROR_OK) {
+-				return false;
+-			}
++			i = svg_redraw_text(diagram, i, transform, ctx, mask,
++					mask_colour);
+ 		}
+ 	}
+ 
+-#undef BGR
+-
+ 	return true;
+ }
+ 
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 8d52aad..f6876b2 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -667,7 +667,8 @@ static int fb_aa_edge_cmp(const void *a, const void *b)
+ }
+ 
+ /**
+- * Cover what the path fills, by the nonzero rule.
++ * Cover what the path fills, by the nonzero rule or, with odd, the
++ * even-odd one.
+  *
+  * The edges are sorted by their tops, and each sub-row looks only at
+  * the edges it crosses: every edge had been tried at every sub-row,
+@@ -675,7 +676,7 @@ static int fb_aa_edge_cmp(const void *a, const void *b)
+  * few hundred milliseconds a redraw on the Vita.
+  */
+ static bool fb_aa_fill(float *cov, int w, int h, float ox, float oy,
+-		int npts, int nsub)
++		int npts, int nsub, bool odd)
+ {
+ 	float first = oy + 0.125f, last = oy + h - 0.125f;
+ 	int y, k, s, ne = 0, next = 0, nact = 0;
+@@ -778,7 +779,7 @@ static bool fb_aa_fill(float *cov, int w, int h, float ox, float oy,
+ 				int was = wind;
+ 
+ 				wind += fb_aa_dir[i];
+-				if (was != 0 && i > 0)
++				if ((odd ? (i & 1) != 0 : was != 0) && i > 0)
+ 					fb_aa_span(cov + y * w, w,
+ 						fb_aa_cross[i - 1] - ox,
+ 						fb_aa_cross[i] - ox, 0.25f);
+@@ -913,7 +914,8 @@ static bool fb_aa_path(const plot_style_t *pstyle, const float *p,
+ 		h = (y1 - by < band) ? y1 - by : band;
+ 		if (pstyle->fill_type != PLOT_OP_TYPE_NONE) {
+ 			memset(fb_aa_cov, 0, w * h * sizeof(*fb_aa_cov));
+-			if (!fb_aa_fill(fb_aa_cov, w, h, ox, by, npts, nsub))
++			if (!fb_aa_fill(fb_aa_cov, w, h, ox, by, npts, nsub,
++						pstyle->fill_even_odd))
+ 				return by > oy;
+ 			fb_aa_plot(fb_aa_cov, w, h, ox, by,
+ 					fb_colour(pstyle->fill_colour));
+diff --git a/frontends/monkey/plot.c b/frontends/monkey/plot.c
+index b4165dc..9407eac 100644
+--- a/frontends/monkey/plot.c
++++ b/frontends/monkey/plot.c
+@@ -59,10 +59,11 @@ static void plot_style_line(const plot_style_t *style)
+ 	if (!plot_style_on() || style == NULL) {
+ 		return;
+ 	}
+-	moutf(MOUT_PLOT, "STYLE FILL %08x FTYPE %d STROKE %08x STYPE %d WIDTH %f",
++	moutf(MOUT_PLOT, "STYLE FILL %08x FTYPE %d STROKE %08x STYPE %d WIDTH %f%s",
+ 	      (unsigned)style->fill_colour, (int)style->fill_type,
+ 	      (unsigned)style->stroke_colour, (int)style->stroke_type,
+-	      plot_style_fixed_to_float(style->stroke_width));
++	      plot_style_fixed_to_float(style->stroke_width),
++	      style->fill_even_odd ? " EVENODD" : "");
+ }
+ 
+ /**
+diff --git a/include/netsurf/plot_style.h b/include/netsurf/plot_style.h
+index c9d43d8..04e4c16 100644
+--- a/include/netsurf/plot_style.h
++++ b/include/netsurf/plot_style.h
+@@ -79,6 +79,9 @@ typedef struct plot_style_s {
+ 	colour stroke_colour; /**< Colour of stroke */
+ 	plot_operation_type_t fill_type; /**< Fill plot type */
+ 	colour fill_colour; /**< Colour of fill */
++	/** a path is filled by the even-odd rule, not the nonzero one
++	 * (VitaSurf) */
++	bool fill_even_odd;
+ } plot_style_t;
+ 
+ 

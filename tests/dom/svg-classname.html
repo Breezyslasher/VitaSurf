@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!--
+  An SVG element's className is an SVGAnimatedString (its class attribute's
+  value under .baseVal), not the plain string HTML elements inherit from
+  Element. d3 and other SVG libraries read and write svg.className.baseVal,
+  which was undefined. classList still reflects the same class attribute.
+-->
+<svg id=s class="foo bar"><rect id=r class="x"/></svg>
+<p id=log></p>
+<script>
+var out=[];
+function chk(n,got,want){out.push((got===want?'PASS ':'FAIL ')+n+' '+got+(got===want?'':'!='+want));}
+var s=document.getElementById('s'), r=document.getElementById('r');
+chk('svg.className type', typeof s.className, 'object');
+chk('svg.baseVal', s.className.baseVal, 'foo bar');
+chk('svg.animVal', s.className.animVal, 'foo bar');
+chk('rect.baseVal', r.className.baseVal, 'x');
+chk('classList', s.classList.contains('foo'), true);
+s.className.baseVal = 'new cls';
+chk('baseVal-set-attr', s.getAttribute('class'), 'new cls');
+chk('baseVal-set-read', s.className.baseVal, 'new cls');
+chk('classList-after-set', s.classList.contains('new'), true);
+document.getElementById('log').textContent=out.join(' | ');
+console.log('RESULT '+out.join(' | '));
+</script>

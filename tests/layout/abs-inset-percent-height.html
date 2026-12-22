@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<!--
+  An absolutely positioned box whose top and bottom are set and height
+  is auto has the containing block's height less those (CSS 2.1
+  10.6.4), and it is definite for its children's percentage heights
+  (VitaSurf). NetSurf worked it out only after laying the children
+  out, so a child of height 100% was nothing: youtube.com's control
+  overlay, top: 0 and bottom: 0 over the player, holds its controls in
+  a box of height 100% and overflow: hidden, which came out 0 high and
+  cut every control away, so a tap on the video showed nothing.
+  Every expected value is what Chrome gives. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Percentages in inset-sized absolute boxes</title>
+<style>
+body { margin: 0 }
+.cb { position: relative; width: 300px; height: 200px; margin-bottom: 10px }
+.o { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+.c { height: 100% }
+</style></head><body>
+<div class="cb"><div class="o" id="o10">
+ <div style="height:100%;overflow:hidden"><div style="height:80px"></div><button id="b10" style="height:40px;width:100px">x</button></div>
+</div></div>
+<div class="cb"><div class="o"><div class="c" id="c1"></div></div></div>
+<div class="cb"><div class="o" style="top:20px;bottom:30px"><div id="c2" style="height:50%"></div></div></div>
+<div class="cb" style="height:auto"><div style="height:120px"></div><div class="o"><div class="c" id="c3"></div></div></div>
+<div class="cb"><div class="o" style="bottom:auto"><div class="c" id="c4"></div></div></div>
+<div class="cb"><div class="o" style="max-height:100px"><div class="c" id="c5"></div></div></div>
+<div class="cb"><div class="o" style="padding:10px;border:5px solid"><div class="c" id="c6"></div></div></div>
+<div class="cb"><div class="o" style="margin:10px"><div class="c" id="c7"></div></div></div>
+<div class="cb"><div class="o"><span id="c8" style="display:inline-block;width:10px;height:100%"></span></div></div>
+<div class="cb"><div class="o" style="padding:10px;border:5px solid;box-sizing:border-box;min-height:300px"><div class="c" id="c9"></div></div></div>
+<div id="f11" style="position:fixed;top:0;bottom:0;left:0;width:1px"><div id="c11" style="height:50%"></div></div>
+<pre id="out"></pre>
+<script>
+function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height); }
+function at(id) {
+  var r = document.getElementById(id).getBoundingClientRect();
+  var e = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+  return e ? e.id : null;
+}
+var CASES = [
+  ['height 100% in a box of top 0 and bottom 0', function () { return h('c1'); }],
+  ['height 50% in a box of top 20px and bottom 30px', function () { return h('c2'); }],
+  ['in a containing block whose height is its content', function () { return h('c3'); }],
+  ['a box with no bottom gives no height to share', function () { return h('c4'); }],
+  ['its max-height holds what its children share', function () { return h('c5'); }],
+  ['its padding and border are not shared', function () { return h('c6'); }],
+  ['its margins are not shared', function () { return h('c7'); }],
+  ['an inline-block of height 100%', function () { return h('c8'); }],
+  ['a border-box min-height raises what is shared', function () { return h('c9'); }],
+  ['a control in an overflow: hidden box of height 100% is hit', function () { return at('b10'); }],
+  ['height 50% in a fixed box of top 0 and bottom 0', function () { return h('c11') === Math.round(innerHeight / 2); }]
+];
+var WANT = {
+  "height 100% in a box of top 0 and bottom 0": 200,
+  "height 50% in a box of top 20px and bottom 30px": 75,
+  "in a containing block whose height is its content": 120,
+  "a box with no bottom gives no height to share": 0,
+  "its max-height holds what its children share": 100,
+  "its padding and border are not shared": 170,
+  "its margins are not shared": 180,
+  "an inline-block of height 100%": 200,
+  "a border-box min-height raises what is shared": 270,
+  "a control in an overflow: hidden box of height 100% is hit": "b10",
+  "height 50% in a fixed box of top 0 and bottom 0": true
+};
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('abs-inset-percent-height: ' + l); }
+setTimeout(function () {
+  CASES.forEach(function (c) {
+    var v;
+    try { v = c[1](); } catch (e) { v = 'threw ' + e.name; }
+    ok(c[0], JSON.stringify(v === undefined ? 'undefined' : v), JSON.stringify(WANT[c[0]]));
+  });
+  document.getElementById('out').textContent = out.join('\n');
+  console.log('abs-inset-percent-height: done');
+}, 100);
+</script>
+</body></html>

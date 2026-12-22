@@ -1,0 +1,180 @@
+diff --git a/cutils.h b/cutils.h
+index bd98ea4..8095f9d 100644
+--- a/cutils.h
++++ b/cutils.h
+@@ -780,9 +780,21 @@ static inline int dbuf_claim(DynBuf *s, size_t len)
+             new_allocated_size = new_size;
+         else
+             new_allocated_size = size;
+-        new_buf = s->realloc_func(s->opaque, s->buf, new_allocated_size);
++        /* 16 bytes past what is counted (VitaSurf): code that wrote a
++           placeholder and patches it later, a jump's offset, writes at
++           its position whether the placeholder went in or not, and it
++           stays inside the block when the buffer could not grow */
++        if (new_allocated_size + 16 < new_allocated_size)
++            return -1;
++        new_buf = s->realloc_func(s->opaque, s->buf, new_allocated_size + 16);
+         if (!new_buf) {
+             s->error = true;
++            /* nothing more goes in (VitaSurf): a later write that fit
++               in the room left had gone in after the one refused, so an
++               opcode could follow another whose operand was missing,
++               and the compiler, reading the code back, took operands
++               from the wrong bytes */
++            s->allocated_size = s->size;
+             return -1;
+         }
+         s->buf = new_buf;
+diff --git a/quickjs.c b/quickjs.c
+index 8fcf2d4..c94d29f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -8592,7 +8592,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+                             int line_num, int col_num, int backtrace_flags)
+ {
+     JSStackFrame *sf, *sf_start;
+-    JSValue stack, prepare, saved_exception;
++    JSValue stack, prepare, saved_exception, error_hold;
+     DynBuf dbuf;
+     JSObject *p;
+     JSFunctionBytecode *b;
+@@ -8607,6 +8607,10 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     if (rt->in_build_stack_trace)
+         return;
+     rt->in_build_stack_trace = true;
++    /* held (VitaSurf): error_val is often the pending exception, and an
++       allocation failing below throws out of memory over it, which freed
++       it while it was still to be given its stack */
++    error_hold = js_dup(error_val);
+ 
+     // Save exception because conversion to double may fail.
+     saved_exception = JS_GetException(ctx);
+@@ -8786,6 +8790,7 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_val,
+     }
+ 
+     rt->in_build_stack_trace = false;
++    JS_FreeValue(ctx, error_hold);
+ }
+ 
+ JSValue JS_NewError(JSContext *ctx)
+@@ -25514,6 +25519,8 @@ static int new_label(JSParseState *s)
+ /* don't update the last opcode and don't emit line number info */
+ static void emit_label_raw(JSParseState *s, int label)
+ {
++    if (label < 0)
++        return; /* new_label failed and marked the code */
+     emit_u8(s, OP_label);
+     emit_u32(s, label);
+     s->cur_func->label_slots[label].pos = s->cur_func->byte_code.size;
+@@ -25783,12 +25790,12 @@ static int push_scope(JSParseState *s) {
+             if (fd->scopes == fd->def_scope_array) {
+                 new_buf = js_realloc2(s->ctx, NULL, new_size * sizeof(*fd->scopes), &slack);
+                 if (!new_buf)
+-                    return -1;
++                    goto oom;
+                 memcpy(new_buf, fd->scopes, fd->scope_count * sizeof(*fd->scopes));
+             } else {
+                 new_buf = js_realloc2(s->ctx, fd->scopes, new_size * sizeof(*fd->scopes), &slack);
+                 if (!new_buf)
+-                    return -1;
++                    goto oom;
+             }
+             new_size += slack / sizeof(*new_buf);
+             fd->scopes = new_buf;
+@@ -25801,6 +25808,13 @@ static int push_scope(JSParseState *s) {
+         emit_op(s, OP_enter_scope);
+         emit_u16(s, scope);
+         return fd->scope_level = scope;
++    oom:
++        /* most callers go on without looking (VitaSurf): the function
++           is marked failed, as its code is, and pop_scope stops
++           following its scopes, where the pop of the scope not made
++           went to its parent's parent and on below the first */
++        dbuf_set_error(&fd->byte_code);
++        return -1;
+     }
+     return 0;
+ }
+@@ -25821,6 +25835,10 @@ static void pop_scope(JSParseState *s) {
+         /* disable scoped variables */
+         JSFunctionDef *fd = s->cur_func;
+         int scope = fd->scope_level;
++        /* a function a failed allocation has cut short is not compiled,
++           and its pushes and pops may not pair (push_scope) */
++        if (unlikely(dbuf_error(&fd->byte_code)))
++            return;
+         emit_op(s, OP_leave_scope);
+         emit_u16(s, scope);
+         fd->scope_level = fd->scopes[scope].parent;
+@@ -29325,7 +29343,8 @@ static int js_parse_destructuring_element(JSParseState *s, int tok,
+         /* remove test and decrement label ref count */
+         memset(s->cur_func->byte_code.buf + start_addr, OP_nop,
+                assign_addr - start_addr);
+-        s->cur_func->label_slots[label_parse].ref_count--;
++        if (label_parse >= 0)
++            s->cur_func->label_slots[label_parse].ref_count--;
+         has_initializer = false;
+     }
+     return has_initializer;
+@@ -31545,6 +31564,11 @@ static __exception int js_parse_for_in_of(JSParseState *s, int label_name,
+         int chunk_size = pos_expr - pos_next;
+         int offset = bc->size - pos_next;
+         int i;
++        /* the positions and labels are not all there (VitaSurf) */
++        if (dbuf_error(bc)) {
++            JS_ThrowOutOfMemory(s->ctx);
++            return -1;
++        }
+         if (dbuf_claim(bc, chunk_size))
+             return -1;
+         dbuf_put(bc, bc->buf + pos_next, chunk_size);
+@@ -31945,6 +31969,11 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+                 int chunk_size = pos_body - pos_cont;
+                 int offset = bc->size - pos_cont;
+                 int i;
++                /* the positions and labels are not all there (VitaSurf) */
++                if (dbuf_error(bc)) {
++                    JS_ThrowOutOfMemory(s->ctx);
++                    return -1;
++                }
+                 if (dbuf_claim(bc, chunk_size))
+                     return -1;
+                 dbuf_put(bc, bc->buf + pos_cont, chunk_size);
+@@ -32073,6 +32102,11 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
+             }
+             if (js_parse_expect(s, '}'))
+                 goto fail;
++            if (dbuf_error(&s->cur_func->byte_code)) {
++                /* label_case may not exist (VitaSurf) */
++                JS_ThrowOutOfMemory(s->ctx);
++                goto fail;
++            }
+             if (default_label_pos >= 0) {
+                 /* Ugly patch for the `default` label, shameful and risky */
+                 put_u32(s->cur_func->byte_code.buf + default_label_pos,
+@@ -39418,6 +39452,12 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
+     int function_size, byte_code_offset, cpool_offset;
+     int closure_var_offset, vardefs_offset;
+ 
++    /* code a failed allocation cut short is not read (VitaSurf) */
++    if (unlikely(dbuf_error(&fd->byte_code))) {
++        JS_ThrowOutOfMemory(ctx);
++        goto fail;
++    }
++
+     if (fd->is_lazy)
+         return js_create_lazy_function(ctx, fd);
+ 
+@@ -40368,6 +40408,12 @@ static int js_lazy_free_names(JSContext *ctx, JSFunctionDef *d,
+     uint32_t seen[64];
+ 
+     memset(seen, 0, sizeof(seen));
++    /* its names cannot be read from code a failed allocation cut
++       short: the compile fails as for any want of memory */
++    if (unlikely(dbuf_error(&d->byte_code))) {
++        JS_ThrowOutOfMemory(ctx);
++        goto fail;
++    }
+     /* d is whole: link its scopes as they will be, and remember the
+        lookups, as js_create_function would */
+     js_relink_scopes(d);

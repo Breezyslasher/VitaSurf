@@ -1,0 +1,338 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 627029b..318dc57 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2342,6 +2342,9 @@ static void html_destroy(struct content *c)
+ 
+ 	html_live_remove(html);
+ 
++	/* the filtered pictures kept for the next redraw (VitaSurf) */
++	html_filter_cache_drop();
++
+ 	/* made ready from the scheduler, after a geometry read (VitaSurf) */
+ 	guit->misc->schedule(-1, html_ready_deferred, html);
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index be16d06..cea8d56 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -461,6 +461,12 @@ extern bool html_redraw_debug;
+  */
+ void html__redraw_a_box(html_content *htmlc, struct box *box);
+ 
++/**
++ * Let go of the filtered copies of pictures kept for the next redraw
++ * (VitaSurf, redraw.c), as a page goes.
++ */
++void html_filter_cache_drop(void);
++
+ 
+ /**
+  * Complete conversion of an HTML document
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 5ed10e1..3b3ceda 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -3766,6 +3766,170 @@ static void html_filter_blur_pass(uint8_t *buf, int w, int h, size_t stride,
+ 	free(ring);
+ }
+ 
++/*
++ * Filtered copies kept for the next redraw (VitaSurf). A picture with a
++ * blur or a colour filter was copied and filtered pixel by pixel at every
++ * redraw, and the copy, a new bitmap each time, was then scaled afresh
++ * by the frontend, which keeps its scaled copies by the bitmap: reddit's
++ * blurred backdrop behind a post's picture, 874x390, cost 1118 ms of
++ * each redraw in build 806's log, a sprite on Fandom 1284 ms, three
++ * redraws in a row. A copy is kept by what it was made from, the source
++ * bitmap and a hash of its pixels, and the filter's matrix, alpha and
++ * blur, so the same picture under the same filter is drawn from it, a
++ * changed frame of an animation or a canvas being another picture. A
++ * few, within a bound, the least recently used going first, and all of
++ * them when a page goes (html_filter_cache_drop).
++ */
++#define HTML_FILTER_CACHE 4
++#define HTML_FILTER_CACHE_BYTES (3 * 1024 * 1024)
++
++static struct html_filter_cached {
++	struct bitmap *src;
++	uint32_t hash[2];
++	int bw, bh;
++	bool has_m;
++	int32_t m[12];
++	int alpha, radius, margin;
++	bool opaque;
++	struct bitmap *copy;
++	size_t bytes;
++	unsigned int used;
++} html_filter_cache[HTML_FILTER_CACHE];
++static size_t html_filter_cache_bytes;
++static unsigned int html_filter_cache_clock;
++
++static void html_filter_cache_free(struct html_filter_cached *e)
++{
++	if (e->copy != NULL) {
++		guit->bitmap->destroy(e->copy);
++		html_filter_cache_bytes -= e->bytes;
++	}
++	memset(e, 0, sizeof(*e));
++}
++
++void html_filter_cache_drop(void)
++{
++	int i;
++
++	for (i = 0; i < HTML_FILTER_CACHE; i++)
++		html_filter_cache_free(&html_filter_cache[i]);
++}
++
++/** Two lanes of a multiplicative hash over a bitmap's pixels. */
++static void html_filter_hash(const uint8_t *src, int bw, int bh, size_t ss,
++		uint32_t hash[2])
++{
++	uint32_t h0 = 0x811c9dc5u, h1 = 0x01000193u;
++	int px, py;
++
++	for (py = 0; py < bh; py++) {
++		const uint8_t *sp = src + py * ss;
++
++		for (px = 0; px < bw; px++, sp += 4) {
++			uint32_t v = (uint32_t) sp[0] | (uint32_t) sp[1] << 8 |
++					(uint32_t) sp[2] << 16 |
++					(uint32_t) sp[3] << 24;
++
++			h0 = (h0 ^ v) * 0x01000193u;
++			h1 = (h1 + v) * 0x9e3779b1u;
++			h1 ^= h1 >> 15;
++		}
++	}
++	hash[0] = h0 ^ (uint32_t) bw << 16 ^ (uint32_t) bh;
++	hash[1] = h1;
++}
++
++/** Whether an entry was made from this picture under this filter. */
++static bool html_filter_cache_match(const struct html_filter_cached *e,
++		const struct html_filter_level *lv, struct bitmap *src,
++		const uint32_t hash[2], int bw, int bh, int radius,
++		int margin, bool opaque)
++{
++	return e->copy != NULL && e->src == src && e->bw == bw &&
++			e->bh == bh && e->hash[0] == hash[0] &&
++			e->hash[1] == hash[1] && e->alpha == lv->alpha &&
++			e->radius == radius && e->margin == margin &&
++			e->opaque == opaque && e->has_m == (lv->m != NULL) &&
++			(lv->m == NULL ||
++			 memcmp(e->m, lv->m, sizeof(e->m)) == 0);
++}
++
++/** Keep a copy, making room; false if it is not kept. */
++static bool html_filter_cache_keep(const struct html_filter_level *lv,
++		struct bitmap *src, const uint32_t hash[2], int bw, int bh,
++		int radius, int margin, bool opaque, struct bitmap *copy,
++		size_t bytes)
++{
++	struct html_filter_cached *e = NULL;
++	int i;
++
++	if (bytes > HTML_FILTER_CACHE_BYTES / 2)
++		return false;
++	for (;;) {
++		struct html_filter_cached *lru = NULL;
++
++		e = NULL;
++		for (i = 0; i < HTML_FILTER_CACHE; i++) {
++			struct html_filter_cached *c = &html_filter_cache[i];
++
++			if (c->copy == NULL) {
++				if (e == NULL)
++					e = c;
++			} else if (lru == NULL || c->used < lru->used) {
++				lru = c;
++			}
++		}
++		if (e != NULL && html_filter_cache_bytes + bytes <=
++				HTML_FILTER_CACHE_BYTES)
++			break;
++		if (lru == NULL)
++			return false;
++		html_filter_cache_free(lru);
++	}
++	e->src = src;
++	e->hash[0] = hash[0];
++	e->hash[1] = hash[1];
++	e->bw = bw;
++	e->bh = bh;
++	e->has_m = lv->m != NULL;
++	if (lv->m != NULL)
++		memcpy(e->m, lv->m, sizeof(e->m));
++	e->alpha = lv->alpha;
++	e->radius = radius;
++	e->margin = margin;
++	e->opaque = opaque;
++	e->copy = copy;
++	e->bytes = bytes;
++	e->used = ++html_filter_cache_clock;
++	html_filter_cache_bytes += bytes;
++	return true;
++}
++
++/*
++ * x / 255 and x * 255 / a, for x and a up to 255, by multiplying: the
++ * Vita's processor has no divide instruction, and three of each a pixel
++ * were most of a filtered copy (VitaSurf). Both are exact over every
++ * value they are given.
++ */
++static inline unsigned int html_filter_div255(unsigned int t)
++{
++	return ((t + 1) * 257) >> 16;
++}
++
++static uint32_t html_filter_unmul[256];
++
++static inline unsigned int html_filter_unpremul(unsigned int v,
++		unsigned int a)
++{
++	if (html_filter_unmul[1] == 0) {
++		unsigned int k;
++
++		for (k = 1; k < 256; k++)
++			html_filter_unmul[k] = (255u * 65536u + k - 1) / k;
++	}
++	return (v * html_filter_unmul[a]) >> 16;
++}
++
+ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 		struct bitmap *bitmap, int x, int y, int width, int height,
+ 		colour bg, bitmap_flags_t flags)
+@@ -3773,6 +3937,7 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 	struct html_filter_level *lv =
+ 			&html_filter_stack[html_filter_depth - 1];
+ 	struct bitmap *copy = NULL;
++	bool kept = false;
+ 	nserror res;
+ 	int margin = 0;		/* transparent border, source pixels */
+ 	int radius = 0;		/* blur radius, source pixels */
+@@ -3799,9 +3964,11 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 		int bh = guit->bitmap->get_height(bitmap);
+ 		int cw = bw + 2 * margin, ch = bh + 2 * margin;
+ 		const uint8_t *src;
+-		uint8_t *dst;
+-		size_t ss, ds;
+-		int px, py;
++		uint8_t *dst = NULL;
++		size_t ss, ds = 0;
++		int px, py, i;
++		bool opaque = guit->bitmap->get_opaque(bitmap);
++		uint32_t hash[2] = { 0, 0 };
+ 
+ 		if (margin > 0 && cw * ch > HTML_FILTER_BITMAP_MAX) {
+ 			/* too big to blur: the colour part still applies */
+@@ -3811,20 +3978,36 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 			ch = bh;
+ 		}
+ 
+-		copy = guit->bitmap->create(cw, ch, BITMAP_NONE);
+-		if (copy != NULL) {
+-			src = guit->bitmap->get_buffer(bitmap);
++		src = guit->bitmap->get_buffer(bitmap);
++		ss = guit->bitmap->get_rowstride(bitmap);
++		if (src != NULL) {
++			html_filter_hash(src, bw, bh, ss, hash);
++			for (i = 0; i < HTML_FILTER_CACHE; i++) {
++				struct html_filter_cached *e =
++						&html_filter_cache[i];
++
++				if (html_filter_cache_match(e, lv, bitmap,
++						hash, bw, bh, radius, margin,
++						opaque)) {
++					e->used = ++html_filter_cache_clock;
++					copy = e->copy;
++					kept = true;
++					break;
++				}
++			}
++		}
++
++		if (copy == NULL)
++			copy = guit->bitmap->create(cw, ch, BITMAP_NONE);
++		if (copy != NULL && !kept) {
+ 			dst = guit->bitmap->get_buffer(copy);
+-			ss = guit->bitmap->get_rowstride(bitmap);
+ 			ds = guit->bitmap->get_rowstride(copy);
+ 			if (src == NULL || dst == NULL) {
+ 				guit->bitmap->destroy(copy);
+ 				copy = NULL;
+ 			}
+ 		}
+-		if (copy != NULL) {
+-			bool opaque = guit->bitmap->get_opaque(bitmap);
+-
++		if (copy != NULL && !kept) {
+ 			if (margin > 0)
+ 				memset(dst, 0, ds * ch);
+ 
+@@ -3850,13 +4033,14 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 						/* premultiplied, so the
+ 						 * blur weighs by alpha */
+ 						dp[bitmap_layout.r] =
+-							(t & 0xff) * a / 255;
++							html_filter_div255(
++							(t & 0xff) * a);
+ 						dp[bitmap_layout.g] =
+-							((t >> 8) & 0xff) *
+-							a / 255;
++							html_filter_div255(
++							((t >> 8) & 0xff) * a);
+ 						dp[bitmap_layout.b] =
+-							((t >> 16) & 0xff) *
+-							a / 255;
++							html_filter_div255(
++							((t >> 16) & 0xff) * a);
+ 					} else {
+ 						dp[bitmap_layout.r] = t & 0xff;
+ 						dp[bitmap_layout.g] =
+@@ -3893,14 +4077,14 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 						if (a == 0 || a == 255)
+ 							continue;
+ 						dp[bitmap_layout.r] =
+-							dp[bitmap_layout.r] *
+-							255 / a;
++							html_filter_unpremul(
++							dp[bitmap_layout.r], a);
+ 						dp[bitmap_layout.g] =
+-							dp[bitmap_layout.g] *
+-							255 / a;
++							html_filter_unpremul(
++							dp[bitmap_layout.g], a);
+ 						dp[bitmap_layout.b] =
+-							dp[bitmap_layout.b] *
+-							255 / a;
++							html_filter_unpremul(
++							dp[bitmap_layout.b], a);
+ 					}
+ 				}
+ 			}
+@@ -3909,6 +4093,13 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 					opaque && lv->alpha == 256 &&
+ 					margin == 0);
+ 			guit->bitmap->modified(copy);
++			if (src != NULL)
++				kept = html_filter_cache_keep(lv, bitmap,
++						hash, bw, bh, radius, margin,
++						opaque, copy,
++						(size_t) cw * ch * 4);
++		}
++		if (copy != NULL) {
+ 			bitmap = copy;
+ 
+ 			if (margin > 0) {
+@@ -3941,7 +4132,8 @@ static nserror html_filter_bitmap(const struct redraw_context *ctx,
+ 			if (keep != NSERROR_OK)
+ 				res = keep;
+ 		}
+-		guit->bitmap->destroy(copy);
++		if (!kept)
++			guit->bitmap->destroy(copy);
+ 	}
+ 	return res;
+ }

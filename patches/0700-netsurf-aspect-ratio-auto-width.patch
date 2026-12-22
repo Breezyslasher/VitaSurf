@@ -1,0 +1,246 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 0f5dd37..3cfcc08 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -131,11 +131,15 @@ typedef enum {
+ 				 * a redraw culling it must still reach,
+ 				 * set with the descendant bboxes
+ 				 * (VitaSurf) */
+-	INK_INSIDE = 1 << 23	/* it or a box below it paints past its
++	INK_INSIDE = 1 << 23,	/* it or a box below it paints past its
+ 				 * border box (a shadow, an outline, a
+ 				 * blur), which is no room to scroll to;
+ 				 * set with the descendant bboxes
+ 				 * (VitaSurf) */
++	RATIO_HEIGHT = 1 << 24	/* its height came from aspect-ratio, so
++				 * content taller than it makes it taller,
++				 * as CSS Sizing 4's automatic minimum has
++				 * it (VitaSurf) */
+ } box_flags;
+ 
+ 
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 300f563..d68dbdb 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1997,7 +1997,18 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 
+ 	box->width = layout_solve_width(box, available_width, width, lm, rm,
+ 			max_width, min_width);
++
++	/* aspect-ratio, once the width is known (VitaSurf): a block in
++	 * normal flow takes its container's width and the ratio gives its
++	 * height. Only a width asked for outright had been used, so a
++	 * block of width auto and aspect-ratio: 16/9 was as tall as its
++	 * content, and YouTube's player, which leaves the padding hack
++	 * where aspect-ratio is supported, was laid out 0 pixels high. */
++	if (height == AUTO && !layout_has_intrinsic(box))
++		height = layout_ratio_height(unit_len_ctx, box, style,
++				available_width, box->width);
+ 	box->height = height;
++	layout_ratio_mark(box);
+ 
+ 	if (margin[TOP] == AUTO)
+ 		margin[TOP] = 0;
+@@ -3118,7 +3129,11 @@ layout_float_find_dimensions(
+ 	}
+ 
+ 	box->width = width;
++	if (height == AUTO && !layout_has_intrinsic(box))
++		height = layout_ratio_height(unit_len_ctx, box, box->style,
++				available_width, width);
+ 	box->height = height;
++	layout_ratio_mark(box);
+ 
+ 	if (margin[TOP] == AUTO)
+ 		margin[TOP] = 0;
+@@ -5128,6 +5143,11 @@ bool layout_block_context_single(
+ 					if (box->type == BOX_BLOCK)
+ 						layout_block_add_scrollbar(box,
+ 								BOTTOM);
++				} else if (y - box->padding[TOP] > box->height &&
++						layout_ratio_grows(box)) {
++					/* content taller than its ratio
++					 * (VitaSurf) */
++					box->height = y - box->padding[TOP];
+ 				} else
+ 					cy += box->height -
+ 							(y - box->padding[TOP]);
+@@ -5191,6 +5211,10 @@ bool layout_block_context_single(
+ 		block->height = cy - block->padding[TOP];
+ 		if (block->type == BOX_BLOCK)
+ 			layout_block_add_scrollbar(block, BOTTOM);
++	} else if (cy - block->padding[TOP] > block->height &&
++			layout_ratio_grows(block)) {
++		/* content taller than its ratio (VitaSurf) */
++		block->height = cy - block->padding[TOP];
+ 	}
+ 
+ 	if (block->style && !lh__box_is_absolute(block)) {
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 9707632..b7b3ecd 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -398,6 +398,14 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			b->width -= lh__delta_outer_width(b);
+ 		}
+ 
++		/* the ratio gives a column's item its height from the
++		 * width it now has (VitaSurf) */
++		if (b->height == AUTO && b->object == NULL) {
++			b->height = layout_ratio_height(ctx->unit_len_ctx, b,
++					b->style, available_width, b->width);
++			layout_ratio_mark(b);
++		}
++
+ 		if (!layout_flex_item(ctx, item, b->width)) {
+ 			return false;
+ 		}
+@@ -1212,6 +1220,20 @@ static bool layout_flex__place_line_items_main(
+ 			b->width = item->target_main_size -
+ 					lh__delta_outer_width(b);
+ 
++			/* and a row's from its main size (VitaSurf); a
++			 * stretch still sets it after, as in Chrome */
++			if (b->object == NULL && (b->flags & RATIO_HEIGHT ||
++					b->height == AUTO)) {
++				int h = layout_ratio_height(ctx->unit_len_ctx,
++						b, b->style, ctx->flex->width,
++						b->width);
++
++				if (h != AUTO) {
++					b->height = h;
++					layout_ratio_mark(b);
++				}
++			}
++
+ 			if (!layout_flex_item(ctx, item, b->width)) {
+ 				return false;
+ 			}
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 2439066..03afd56 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -653,6 +653,90 @@ static inline void layout_handle_box_sizing(
+ 	}
+ }
+ 
++/**
++ * The content height aspect-ratio gives a box of a given content width
++ * (VitaSurf), or AUTO when it names no ratio.
++ *
++ * CSS Sizing 4: the ratio is of the box box-sizing names, so with
++ * border-box the padding and borders are added to the width before
++ * the ratio is taken and taken off the height after; it had been taken
++ * of the content box either way.
++ */
++static inline int layout_ratio_height(
++		const css_unit_ctx *unit_len_ctx,
++		const struct box *box,
++		const css_computed_style *style,
++		int available_width,
++		int content_width)
++{
++	css_fixed ar_w = 0, ar_h = 0;
++	float w, h;
++	int dv = 0;
++
++	if (style == NULL || content_width == AUTO || content_width < 0 ||
++	    css_computed_aspect_ratio(style, &ar_w, &ar_h) !=
++			CSS_ASPECT_RATIO_SET || ar_w <= 0 || ar_h <= 0)
++		return AUTO;
++
++	w = content_width;
++	if (css_computed_box_sizing(style) == CSS_BOX_SIZING_BORDER_BOX) {
++		int fixed = 0;
++		float frac = 0;
++
++		calculate_mbp_width(unit_len_ctx, style, LEFT,
++				false, true, true, &fixed, &frac);
++		calculate_mbp_width(unit_len_ctx, style, RIGHT,
++				false, true, true, &fixed, &frac);
++		w += frac * available_width + fixed;
++		fixed = 0;
++		frac = 0;
++		calculate_mbp_width(unit_len_ctx, style, TOP,
++				false, true, true, &fixed, &frac);
++		calculate_mbp_width(unit_len_ctx, style, BOTTOM,
++				false, true, true, &fixed, &frac);
++		dv = (int) (frac * available_width) + fixed;
++	}
++	(void) box;
++	h = w * FIXTOFLT(ar_h) / FIXTOFLT(ar_w) + 0.5f;
++	return (int) h - dv > 0 ? (int) h - dv : 0;
++}
++
++/**
++ * Note on a box whether its height came from aspect-ratio (VitaSurf):
++ * its height property is auto and it names a ratio, and it has a height.
++ */
++static inline void layout_ratio_mark(struct box *box)
++{
++	css_fixed ar_w = 0, ar_h = 0;
++	css_fixed len = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	if (box->style != NULL && box->height != AUTO &&
++	    css_computed_aspect_ratio(box->style, &ar_w, &ar_h) ==
++			CSS_ASPECT_RATIO_SET &&
++	    css_computed_height(box->style, &len, &unit) == CSS_HEIGHT_AUTO)
++		box->flags |= RATIO_HEIGHT;
++	else
++		box->flags &= ~RATIO_HEIGHT;
++}
++
++/**
++ * Whether content taller than a box's aspect-ratio height makes the
++ * box taller (VitaSurf): CSS Sizing 4's automatic minimum, for a box
++ * that is no scroll container and whose min-height is auto.
++ */
++static inline bool layout_ratio_grows(const struct box *box)
++{
++	enum css_overflow_e oy;
++
++	if (!(box->flags & RATIO_HEIGHT) || box->style == NULL)
++		return false;
++	oy = css_computed_overflow_y(box->style);
++	if (oy != CSS_OVERFLOW_VISIBLE && oy != CSS_OVERFLOW_CLIP)
++		return false;
++	return css_computed_min_height_is_auto(box->style);
++}
++
+ /**
+  * Calculate width, height, and thickness of margins, paddings, and borders.
+  *
+@@ -892,16 +976,12 @@ static inline void layout_find_dimensions(
+ 		 * photograph keeps its proportions (VitaSurf). A height
+ 		 * that was asked for outright still wins.
+ 		 */
+-		if (*height == AUTO && width != NULL && *width != AUTO) {
+-			css_fixed ar_w = 0, ar_h = 0;
++		bool from_ratio = false;
+ 
+-			if (css_computed_aspect_ratio(style, &ar_w, &ar_h) ==
+-					CSS_ASPECT_RATIO_SET &&
+-					ar_w > 0 && ar_h > 0) {
+-				*height = (int) (*width *
+-						FIXTOFLT(ar_h) /
+-						FIXTOFLT(ar_w));
+-			}
++		if (*height == AUTO && width != NULL && *width != AUTO) {
++			*height = layout_ratio_height(unit_len_ctx, box,
++					style, available_width, *width);
++			from_ratio = *height != AUTO;
+ 		}
+ 
+ 		/*
+@@ -928,7 +1008,8 @@ static inline void layout_find_dimensions(
+ 			}
+ 		}
+ 
+-		if (*height != AUTO) {
++		/* a height from the ratio is the content box's already */
++		if (*height != AUTO && !from_ratio) {
+ 			layout_handle_box_sizing(unit_len_ctx, box,
+ 					available_width, false, height);
+ 		}

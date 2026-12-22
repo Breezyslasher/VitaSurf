@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<!--
+  getComputedStyle must answer the properties real sites read that had
+  returned undefined (transform, aspect-ratio, gap, box-shadow, filter,
+  clip-path, background-size, the place-* and border/outline shorthands,
+  list-style-position, text-decoration-style) or the wrong value (border-
+  radius over-expanded, text-decoration shorthand's style and colour).
+  Every answer here is Chrome's, except transform's fractional matrix
+  components, which are held to css_fixed's precision (~3 decimals).
+-->
+<style>
+#e{
+  transform:translate(5px,10px) scale(2); aspect-ratio:16/9;
+  gap:5px 10px; display:grid; box-shadow:0 2px 4px rgba(0,0,0,.5);
+  filter:blur(2px); background:#abc; background-size:cover;
+  border:2px solid #f00; outline:1px dashed #008000;
+  border-radius:4px 8px; text-decoration:underline dotted #00f;
+  place-items:center start; list-style-position:inside;
+}
+#r{border-radius:1px 2px 3px 4px}
+#f{flex:1 1 auto;position:absolute;inset:1px 2px 3px 4px;columns:2;
+   text-shadow:1px 1px red;transition:opacity .3s,transform .5s;
+   animation:spin 2s linear infinite}
+@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+</style>
+<ul><li id=e>x</li></ul><div id=r></div><div id=f></div>
+<p id=log></p>
+<script>
+var out=[];
+function chk(name, got, want){
+  out.push((got===want?'PASS ':'FAIL ')+name+' got='+got+(got===want?'':' want='+want));
+}
+var cs=getComputedStyle(document.getElementById('e'));
+chk('transform', cs.transform, 'matrix(2, 0, 0, 2, 5, 10)');
+chk('aspectRatio', cs.aspectRatio, '16 / 9');
+chk('gap', cs.gap, '5px 10px');
+chk('boxShadow', cs.boxShadow, 'rgba(0, 0, 0, 0.5) 0px 2px 4px 0px');
+chk('filter', cs.filter, 'blur(2px)');
+chk('backgroundSize', cs.backgroundSize, 'cover');
+chk('border', cs.border, '2px solid rgb(255, 0, 0)');
+chk('outline', cs.outline, 'rgb(0, 128, 0) dashed 1px');
+chk('borderRadius', cs.borderRadius, '4px 8px');
+chk('textDecoration', cs.textDecoration, 'underline dotted rgb(0, 0, 255)');
+chk('textDecorationStyle', cs.textDecorationStyle, 'dotted');
+chk('placeItems', cs.placeItems, 'center start');
+chk('listStylePosition', getComputedStyle(document.getElementById('e')).listStylePosition, 'inside');
+chk('borderRadius4', getComputedStyle(document.getElementById('r')).borderRadius, '1px 2px 3px 4px');
+var cf=getComputedStyle(document.getElementById('f'));
+chk('flex', cf.flex, '1 1 auto');
+chk('inset', cf.inset, '1px 2px 3px 4px');
+chk('columnCount', cf.columnCount, '2');
+chk('textShadow', cf.textShadow, 'rgb(255, 0, 0) 1px 1px 0px');
+chk('transition', cf.transition, 'opacity 0.3s, transform 0.5s');
+chk('animation', cf.animation, '2s linear infinite spin');
+/* the WebIDL indexed getter: cs[i] must equal item(i), not undefined */
+var ea=getComputedStyle(document.getElementById('e'));
+chk('index0', ea[0], ea.item(0));
+chk('index-nonempty', typeof ea[0]==='string' && ea[0].length>0, true);
+var allIdx=true;for(var i=0;i<ea.length;i++){if(ea[i]!==ea.item(i))allIdx=false;}
+chk('index-all-match-item', allIdx, true);
+/* logical properties resolve to their physical counterpart */
+var lg=document.createElement('div');
+lg.style.cssText='position:absolute;width:100px;height:50px;inset:1px 2px 3px 4px;margin:5px 6px 7px 8px;padding:9px 10px 11px 12px';
+document.body.appendChild(lg);
+var cl=getComputedStyle(lg);
+chk('blockSize', cl.blockSize, '50px');
+chk('inlineSize', cl.inlineSize, '100px');
+chk('insetBlockStart', cl.insetBlockStart, '1px');
+chk('insetBlockEnd', cl.insetBlockEnd, '3px');
+chk('insetInlineStart', cl.insetInlineStart, '4px');
+chk('insetInlineEnd', cl.insetInlineEnd, '2px');
+chk('marginBlockStart', cl.marginBlockStart, '5px');
+chk('marginInlineStart', cl.marginInlineStart, '8px');
+chk('paddingInlineEnd', cl.paddingInlineEnd, '10px');
+/* over-constrained inset keeps the specified value, not a used one */
+chk('overconstrained-bottom', cl.bottom, '3px');
+chk('overconstrained-right', cl.right, '2px');
+document.getElementById('log').textContent=out.join(' | ');
+console.log('RESULT '+out.join(' | '));
+</script>

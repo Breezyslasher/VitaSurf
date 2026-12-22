@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- An inline with nothing in it, last in its line, given its first
+     child: box construction builds such an inline with no end, and a
+     child put into it had the page built again (box_show_in_inline,
+     VitaSurf); icon scripts fill empty <i> and <span> placeholders so, and
+     Next.js's route announcer is one. Each value is the one the build
+     before gives, which built the page again; in the log no "need the
+     layout rebuilt" between "start" and "end". -->
+<html><head><meta charset=utf-8><style>body { margin: 0; font: 16px/20px sans-serif } .w { width: 300px } i { color: red }</style></head><body>
+<div class=w id=d1>label <i id=i1></i></div>
+<div class=w id=d2>a longer label that runs on to a second line <span id=i2></span></div>
+<div class=w id=d3><b>bold</b><span id=i3></span></div>
+<p id=after>after</p>
+tail of the body <span id=i4></span>
+<script>
+function t(label, got) { console.log('empty-inline-child: ' + label + ' ' + got); }
+function g(e) { var r = e.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.left), Math.round(r.width), Math.round(r.height)].join(','); }
+addEventListener('load', function () { setTimeout(function () {
+  console.log('empty-inline-child: start');
+  var s = document.createElement('span'); s.textContent = 'icon'; document.getElementById('i1').appendChild(s);
+  var b = document.createElement('b'); b.textContent = 'more words that wrap again'; document.getElementById('i2').appendChild(b);
+  var m = document.createElement('em'); m.textContent = 'in the body'; document.getElementById('i4').appendChild(m);
+  var k = document.createElement('span'); k.style.cssText = 'display:inline-block;width:30px;height:30px'; document.getElementById('i3').appendChild(k);
+  setTimeout(function () {
+    console.log('empty-inline-child: end');
+    ['d1','i1','d2','i2','d3','i3','after'].forEach(function (id) { t(id, g(document.getElementById(id))); });
+    t('span', g(s)); t('b', g(b)); t('k', g(k)); t('i4', g(document.getElementById('i4'))); t('em', g(m));
+    console.log('empty-inline-child: done');
+  }, 300); }, 100); });
+</script></body></html>

@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<!--
+  A document's attributes are accessors on Document.prototype, as WebIDL
+  has them (VitaSurf): the prelude had given implementation, defaultView,
+  hidden, visibilityState, referrer, domain, designMode, dir, the colours
+  and the fullscreen handlers as values, so a script that takes a getter
+  from the prototype and calls it on the document (Transcend's consent
+  script on vimeo.com does so for implementation) called undefined.
+  documentMode is Internet Explorer's alone, and domain is the host.
+  Over file: the host, and so domain, is empty, as in Chrome. Every
+  expected value is what Chrome gives. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Document attributes</title></head><body>
+<pre id="out"></pre>
+<script>
+var DP=Document.prototype,call=Function.prototype.call;
+function getter(k){var d=Object.getOwnPropertyDescriptor(DP,k);return d&&d.get;}
+var CASES=[
+['implementation is a getter',function(){return typeof getter('implementation');}],
+['its getter called on the document',function(){return call.call(getter('implementation'),document)===document.implementation;}],
+['implementation is the same object',function(){return document.implementation===document.implementation;}],
+['defaultView through its getter',function(){return call.call(getter('defaultView'),document)===window;}],
+['hidden has no setter',function(){var d=Object.getOwnPropertyDescriptor(DP,'hidden');return typeof d.get+' '+typeof d.set;}],
+['visibilityState',function(){return call.call(getter('visibilityState'),document);}],
+['referrer is a getter',function(){return typeof getter('referrer');}],
+['designMode has a setter',function(){return typeof Object.getOwnPropertyDescriptor(DP,'designMode').set;}],
+['the colours are accessors',function(){return ['alinkColor','bgColor','fgColor','linkColor','vlinkColor'].map(function(k){return typeof getter(k);}).join(' ');}],
+['onfullscreenchange is an accessor',function(){return typeof getter('onfullscreenchange');}],
+['the attributes are enumerable',function(){return Object.getOwnPropertyDescriptor(DP,'implementation').enumerable;}],
+['no own data members on Document.prototype',function(){return Object.getOwnPropertyNames(DP).filter(function(k){var d=Object.getOwnPropertyDescriptor(DP,k);return 'value' in d&&typeof d.value!=='function'&&k!=='constructor';}).join(',');}],
+['documentMode is not there',function(){return 'documentMode' in document;}],
+['domain is the host',function(){return document.domain===location.hostname;}],
+['domain is a getter',function(){return typeof getter('domain');}],
+['domain set to another host',function(){try{document.domain='example.invalid';return 'set';}catch(e){return e.name;}}],
+['textContent of the document',function(){return document.textContent;}],
+['textContent set on the document',function(){document.textContent='x';return document.textContent;}],
+['strict assignment to hidden',function(){'use strict';try{document.hidden=true;return 'set';}catch(e){return e.name;}}],
+['hidden after it',function(){return document.hidden;}],
+['an element keeps no data members',function(){return Object.getOwnPropertyNames(Element.prototype).filter(function(k){var d=Object.getOwnPropertyDescriptor(Element.prototype,k);return 'value' in d&&typeof d.value!=='function'&&k!=='constructor'&&!/^[A-Z_]+$/.test(k);}).join(',');}],
+['onfullscreenchange on an element is kept for it',function(){var a=document.createElement('p'),b=document.createElement('p'),f=function(){};a.onfullscreenchange=f;return a.onfullscreenchange===f&&b.onfullscreenchange===null;}]
+];
+var WANT={
+"implementation is a getter": "function",
+"its getter called on the document": true,
+"implementation is the same object": true,
+"defaultView through its getter": true,
+"hidden has no setter": "function undefined",
+"visibilityState": "visible",
+"referrer is a getter": "function",
+"designMode has a setter": "function",
+"the colours are accessors": "function function function function function",
+"onfullscreenchange is an accessor": "function",
+"the attributes are enumerable": true,
+"no own data members on Document.prototype": "",
+"documentMode is not there": false,
+"domain is the host": true,
+"domain is a getter": "function",
+"domain set to another host": "SecurityError",
+"textContent of the document": null,
+"textContent set on the document": null,
+"strict assignment to hidden": "TypeError",
+"hidden after it": false,
+"an element keeps no data members": "",
+"onfullscreenchange on an element is kept for it": true
+};
+var out=[];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('document-attributes: ' + l); }
+CASES.forEach(function (c) {
+  var v;
+  try { v = c[1](); } catch (e) { v = 'threw ' + e.name; }
+  ok(c[0], JSON.stringify(v === undefined ? 'undefined' : v), JSON.stringify(WANT[c[0]]));
+});
+document.getElementById('out').textContent = out.join('\n');
+console.log('document-attributes: done');
+</script>
+</body></html>

@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- A text a script puts into a block before a sibling is built in place
+     where what follows it is a block-level box of that block: into the
+     line before that box, or a line of its own after the block before
+     (box_child_text in box_construct.c, VitaSurf). NYT's page and The
+     Verge's were built again for such a text put into the body, 3.7 s and
+     twice 0.8 s on the Vita in build 975's log. Each value is the one the
+     build before gives, which built the page again; in the log no "need
+     the layout rebuilt" should name a text between "start" and "end". -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif } div { margin: 0 } .b { height: 30px; background: #ccd }
+.box { width: 300px } span.i { display: inline-block; width: 40px; height: 10px }
+</style></head><body>
+<div class=b id=a1>block one</div><div class=b id=a2>block two</div>
+<div class=box id=c2><span id=s2>inline</span><div class=b id=c2b>after the line</div></div>
+<div class=box id=c3><div class=b id=c3b>first block</div><p id=c3p>para</p></div>
+<div class=box id=c4><span>x</span><script></script><div hidden>h</div><div class=b id=c4b>after hidden</div></div>
+<div class=box id=c5><span id=s5>one</span> <span id=s5b>two</span></div>
+<div class=box id=c6><div class=b>top</div><div class=b id=c6b>bottom</div><span>tail</span></div>
+<p id=end>end</p>
+<script>
+function t(label, got) { console.log('text-insert-before: ' + label + ' ' + got); }
+function g(id) { var e = document.getElementById(id); return e.offsetTop + ',' + e.offsetHeight + ',' + e.offsetWidth; }
+addEventListener('load', function () { setTimeout(function () {
+  console.log('text-insert-before: start');
+  document.body.insertBefore(document.createTextNode('text between two blocks of the body'), document.getElementById('a2'));
+  var c2 = document.getElementById('c2'); c2.insertBefore(document.createTextNode(' joins the line'), document.getElementById('c2b'));
+  var c3 = document.getElementById('c3'); c3.insertBefore(document.createTextNode('first of its block, a long text that wraps over more than one line of three hundred'), document.getElementById('c3b'));
+  var c4 = document.getElementById('c4'); c4.insertBefore(document.createTextNode('before a hidden one'), c4.querySelector('script'));
+  var c5 = document.getElementById('c5'); c5.insertBefore(document.createTextNode('mid'), document.getElementById('s5b'));
+  var c6 = document.getElementById('c6'); c6.insertBefore(document.createTextNode('between'), document.getElementById('c6b'));
+  setTimeout(function () {
+    console.log('text-insert-before: end');
+    ['a1','a2','c2','s2','c2b','c3','c3b','c3p','c4','c4b','c5','s5','s5b','c6','c6b','end'].forEach(function (id) { t(id, g(id)); });
+    t('body text', document.body.textContent.replace(/\s+/g, ' ').length);
+    console.log('text-insert-before: done');
+  }, 300); }, 100); });
+</script></body></html>

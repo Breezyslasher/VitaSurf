@@ -1,0 +1,257 @@
+diff --git a/src/select/hash.c b/src/select/hash.c
+index c808976..1d8a06b 100644
+--- a/src/select/hash.c
++++ b/src/select/hash.c
+@@ -36,6 +36,11 @@ typedef struct hash_entry {
+ 	/* in a chain's head, its last entry, or NULL when not known: a
+ 	 * sheet's rules come in order, so most go at the end (VitaSurf) */
+ 	struct hash_entry *tail;
++	/* the caseless form of the name the rule is filed by -- its id,
++	 * else its class, else its element name -- so a walk can pass a
++	 * rule filed under another name in the same slot without reading
++	 * its selector (VitaSurf) */
++	const lwc_string *key;
+ } hash_entry;
+ 
+ /*
+@@ -370,6 +375,34 @@ static inline bool _chain_good_for_element_name(const css_selector *selector,
+ }
+ 
+ 
++/*
++ * The caseless form of a name, made if it is not there yet (VitaSurf).
++ * Two names are caselessly equal when these are the same string, which
++ * is all lwc_string_caseless_isequal() compares.
++ */
++static inline lwc_string *_caseless_of(lwc_string *name)
++{
++	uint32_t h;
++
++	if (name->insensitive == NULL &&
++	    lwc_string_caseless_hash_value(name, &h) != lwc_error_ok)
++		return NULL;
++	return name->insensitive;
++}
++
++/* What a rule is filed by, as hash_entry's key (VitaSurf): the order
++ * css__selector_hash_insert files it in */
++static inline const lwc_string *_selector_key(const css_selector *selector)
++{
++	lwc_string *name = _id_name(selector);
++
++	if (name == NULL)
++		name = _class_name(selector);
++	if (name == NULL)
++		name = selector->data.qname.name;
++	return name != NULL ? _caseless_of(name) : NULL;
++}
++
+ /**
+  * Create a hash
+  *
+@@ -1447,7 +1480,12 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
+ 		const css_selector *selector)
+ {
+ 	if (head->sel == NULL) {
++		const lwc_string *key = _selector_key(selector);
++
++		if (key == NULL)
++			return CSS_NOMEM;
+ 		head->sel = selector;
++		head->key = key;
+ 		head->seq = 0;
+ 		head->next = NULL;
+ 		head->tail = head;
+@@ -1462,7 +1500,12 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
+ 		hash_entry *search = head;
+ 		hash_entry *prev = NULL;
+ 		hash_entry *last = head->tail;
+-		hash_entry *entry = malloc(sizeof(hash_entry));
++		const lwc_string *key = _selector_key(selector);
++		hash_entry *entry;
++
++		if (key == NULL)
++			return CSS_NOMEM;
++		entry = malloc(sizeof(hash_entry));
+ 		if (entry == NULL)
+ 			return CSS_NOMEM;
+ 
+@@ -1521,6 +1564,7 @@ css_error _insert_into_chain(css_selector_hash *ctx, hash_entry *head,
+ 		}
+ 
+ 		entry->sel = selector;
++		entry->key = key;
+ 		entry->seq = 0;
+ 		_chain_bloom_generate(selector, entry->sel_chain_bloom);
+ 		entry->needs_state = _state_needed(selector);
+@@ -1614,33 +1658,27 @@ css_error _iterate_elements(
+ 		const css_selector ***next)
+ {
+ 	const hash_entry *head = (const hash_entry *) current;
+-	bool match = false;
+-	lwc_error lerror = lwc_error_ok;
+-	lwc_string *name;
++	const lwc_string *key;
+ 
+-	name = req->qname.name;
+ 	head = head->next;
+ 
+ 	if (head != NULL && head->sel != NULL) {
+-		/* Search through chain for first match */
++		key = _caseless_of(req->qname.name);
++		if (key == NULL)
++			return CSS_NOMEM;
++		/*
++		 * Search through chain for first match: the name and what
++		 * the entry holds before anything read through its selector
++		 * (VitaSurf). Each step had read the selector for its name
++		 * and then its rule before the bloom the entry holds, a
++		 * cache miss each on the Vita, and most steps fail on the
++		 * bloom: CNN's elements walked 127 entries of the element
++		 * chains each for 35 rules offered in build 913's log.
++		 */
+ 		while (head != NULL) {
+ 			css_select_steps_element++;
+-			lerror = lwc_string_caseless_isequal(name,
+-					head->sel->data.qname.name, &match);
+-			if (lerror != lwc_error_ok)
+-				return css_error_from_lwc_error(lerror);
+-
+-			if (match && ENTRY_ACTIVE(head, req) && RULE_HAS_BYTECODE(head)) {
+-				if (css_bloom_in_bloom(
+-						head->sel_chain_bloom,
+-						req->node_bloom) &&
+-				    mq_rule_good_for_media(head->sel->rule,
+-						req->unit_ctx, req->media,
+-						req->str)) {
+-					/* Found a match */
+-					break;
+-				}
+-			}
++			if (head->key == key && ENTRY_OFFERED(head, req))
++				break;
+ 			head = head->next;
+ 		}
+ 	}
+@@ -1668,43 +1706,21 @@ css_error _iterate_classes(
+ 		const css_selector ***next)
+ {
+ 	const hash_entry *head = (const hash_entry *) current;
+-	bool match = false;
+-	lwc_error lerror = lwc_error_ok;
+-	lwc_string *name, *ref;
++	const lwc_string *key;
+ 
+-	ref = req->class;
+ 	head = head->next;
+ 
+ 	if (head != NULL && head->sel != NULL) {
+-		/* Search through chain for first match */
++		key = _caseless_of(req->class);
++		if (key == NULL)
++			return CSS_NOMEM;
++		/* as for the element chains (VitaSurf) */
+ 		while (head != NULL) {
+ 			css_select_steps_class++;
+-			name = _class_name(head->sel);
+-
+-			if (name != NULL) {
+-				lerror = lwc_string_caseless_isequal(
+-						ref, name, &match);
+-				if (lerror != lwc_error_ok)
+-					return css_error_from_lwc_error(lerror);
+-
+-				if (match && ENTRY_ACTIVE(head, req) && RULE_HAS_BYTECODE(head)) {
+-					if (css_bloom_in_bloom(
+-							head->sel_chain_bloom,
+-							req->node_bloom) &&
+-					    _chain_good_for_element_name(
+-							head->sel,
+-							&(req->qname),
+-							req->str->universal) &&
+-					    mq_rule_good_for_media(
+-							head->sel->rule,
+-							req->unit_ctx,
+-							req->media,
+-							req->str)) {
+-						/* Found a match */
+-						break;
+-					}
+-				}
+-			}
++			if (head->key == key && ENTRY_OFFERED(head, req) &&
++			    _chain_good_for_element_name(head->sel,
++					&(req->qname), req->str->universal))
++				break;
+ 			head = head->next;
+ 		}
+ 	}
+@@ -1732,43 +1748,21 @@ css_error _iterate_ids(
+ 		const css_selector ***next)
+ {
+ 	const hash_entry *head = (const hash_entry *) current;
+-	bool match = false;
+-	lwc_error lerror = lwc_error_ok;
+-	lwc_string *name, *ref;
++	const lwc_string *key;
+ 
+-	ref = req->id;
+ 	head = head->next;
+ 
+ 	if (head != NULL && head->sel != NULL) {
+-		/* Search through chain for first match */
++		key = _caseless_of(req->id);
++		if (key == NULL)
++			return CSS_NOMEM;
++		/* as for the element chains (VitaSurf) */
+ 		while (head != NULL) {
+ 			css_select_steps_id++;
+-			name = _id_name(head->sel);
+-
+-			if (name != NULL) {
+-				lerror = lwc_string_caseless_isequal(
+-						ref, name, &match);
+-				if (lerror != lwc_error_ok)
+-					return css_error_from_lwc_error(lerror);
+-
+-				if (match && ENTRY_ACTIVE(head, req) && RULE_HAS_BYTECODE(head)) {
+-					if (css_bloom_in_bloom(
+-							head->sel_chain_bloom,
+-							req->node_bloom) &&
+-					    _chain_good_for_element_name(
+-							head->sel,
+-							&req->qname,
+-							req->str->universal) &&
+-					    mq_rule_good_for_media(
+-							head->sel->rule,
+-							req->unit_ctx,
+-							req->media,
+-							req->str)) {
+-						/* Found a match */
+-						break;
+-					}
+-				}
+-			}
++			if (head->key == key && ENTRY_OFFERED(head, req) &&
++			    _chain_good_for_element_name(head->sel,
++					&req->qname, req->str->universal))
++				break;
+ 			head = head->next;
+ 		}
+ 	}
+@@ -1781,15 +1775,6 @@ css_error _iterate_ids(
+ 	return CSS_OK;
+ }
+ 
+-/**
+- * Find the next selector that matches
+- *
+- * \param current  Current item
+- * \param next     Pointer to location to receive next item
+- * \return CSS_OK on success, appropriate error otherwise
+- *
+- * If nothing further matches, CSS_OK will be returned and **next == NULL
+- */
+ /** The next rule in one attribute bucket (VitaSurf). */
+ css_error _iterate_attrs(
+ 		const struct css_hash_selection_requirments *req,

@@ -1,0 +1,62 @@
+<!doctype html><meta charset=utf-8><title>T</title>
+<!-- type on every element that has one, and a textarea's own attributes -->
+<body><script>
+var G=[],SKIP=[];
+['textarea','output','select','button','fieldset','object','ol','li','a','script','style','link','source','embed','menu'].forEach(function(t){var e=document.createElement(t);var r=[e.type];if(t==='select'){e.multiple=true;r.push(e.type);}e.setAttribute('type','x');r.push(e.type);try{e.type='A';}catch(x){r.push(x.name);}r.push(e.type,e.getAttribute('type'));G.push(t,JSON.stringify(r));});
+var i=document.createElement('textarea');G.push(JSON.stringify([i.cols,i.rows,i.wrap,i.maxLength,i.minLength,i.placeholder,i.autocomplete,i.dirName]));
+i.cols=0;i.rows=0;G.push(i.outerHTML,i.cols,i.rows);
+try{i.maxLength=-1;}catch(x){G.push(x.name,x.message);}
+i.maxLength=5;try{i.minLength=6;}catch(x){G.push(x.name,x.message);}
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"textarea",
+"[\"textarea\",\"textarea\",\"textarea\",\"x\"]",
+"output",
+"[\"output\",\"output\",\"output\",\"x\"]",
+"select",
+"[\"select-one\",\"select-multiple\",\"select-multiple\",\"select-multiple\",\"x\"]",
+"button",
+"[\"submit\",\"submit\",\"submit\",\"A\"]",
+"fieldset",
+"[\"fieldset\",\"fieldset\",\"fieldset\",\"x\"]",
+"object",
+"[\"\",\"x\",\"A\",\"A\"]",
+"ol",
+"[\"\",\"x\",\"A\",\"A\"]",
+"li",
+"[\"\",\"x\",\"A\",\"A\"]",
+"a",
+"[\"\",\"x\",\"A\",\"A\"]",
+"script",
+"[\"\",\"x\",\"A\",\"A\"]",
+"style",
+"[\"\",\"x\",\"A\",\"A\"]",
+"link",
+"[\"\",\"x\",\"A\",\"A\"]",
+"source",
+"[\"\",\"x\",\"A\",\"A\"]",
+"embed",
+"[\"\",\"x\",\"A\",\"A\"]",
+"menu",
+"[null,null,\"A\",\"x\"]",
+"[20,2,\"\",-1,-1,\"\",\"\",\"\"]",
+"<textarea cols=\"20\" rows=\"2\"><\/textarea>",
+20,
+2,
+"IndexSizeError",
+"Failed to set the 'maxLength' property on 'HTMLTextAreaElement': The value provided (-1) is not positive or 0.",
+"IndexSizeError",
+"Failed to set the 'minLength' property on 'HTMLTextAreaElement': The minLength provided (6) is greater than the maximum bound (5)."
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

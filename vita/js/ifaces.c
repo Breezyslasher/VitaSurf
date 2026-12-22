@@ -403,6 +403,64 @@ static bool waits(struct shape_state *s, const char *name)
 	return lazy;
 }
 
+/*
+ * An interface's members are enumerable, as WebIDL has its attributes
+ * and operations (VitaSurf): the prelude defined most of them with
+ * Object.defineProperty's default of not enumerable, so for (k in
+ * document) found 103 fewer names than in Chrome. The prototype's own
+ * string keys and, on the interface object, its statics; not the
+ * constructor, length, name or prototype, nothing that cannot be
+ * changed, and none of the prelude's own names (a leading _).
+ */
+static void enumerate_members(JSContext *ctx, JSValueConst o, bool statics)
+{
+	JSPropertyEnum *tab = NULL;
+	uint32_t n = 0, i;
+
+	if (!JS_IsObject(o)) {
+		return;
+	}
+	/* and a method is named for itself: the prelude's `P.click =
+	 * function() {}` leaves a function no name */
+	JS_NameMembers(ctx, o);
+	if (JS_GetOwnPropertyNames(ctx, &tab, &n, o, JS_GPN_STRING_MASK) < 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return;
+	}
+	for (i = 0; i < n; i++) {
+		JSAtom k = tab[i].atom;
+		const char *name;
+		bool skip;
+
+		/* most already are, and cost nothing more */
+		if (tab[i].is_enumerable) {
+			continue;
+		}
+		name = JS_AtomToCString(ctx, k);
+		if (name == NULL) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			continue;
+		}
+		skip = name[0] == '_' || strcmp(name, "constructor") == 0 ||
+			(statics && (strcmp(name, "length") == 0 ||
+				     strcmp(name, "name") == 0 ||
+				     strcmp(name, "prototype") == 0 ||
+				     strcmp(name, "caller") == 0 ||
+				     strcmp(name, "arguments") == 0));
+		JS_FreeCString(ctx, name);
+		if (skip) {
+			continue;
+		}
+		/* one that cannot be changed is left as it is: without
+		 * JS_PROP_THROW the define says no and throws nothing */
+		swallow(ctx, JS_DefineProperty(ctx, o, k, JS_UNDEFINED,
+					       JS_UNDEFINED, JS_UNDEFINED,
+					       JS_PROP_HAS_ENUMERABLE |
+					       JS_PROP_ENUMERABLE));
+	}
+	JS_FreePropertyEnum(ctx, tab, n);
+}
+
 static void shape_row(struct shape_state *s, int ri)
 {
 	JSContext *ctx = s->ctx;
@@ -553,15 +611,25 @@ static void shape_row(struct shape_state *s, int ri)
 				ak = JS_NewAtom(ctx, key);
 				define_value(ctx, F, ak, JS_NewFloat64(ctx, v),
 					     JS_PROP_ENUMERABLE);
-				if (!fp_node) {
-					define_value(ctx, FP, ak,
-						     JS_NewFloat64(ctx, v),
-						     JS_PROP_ENUMERABLE);
-				}
+				/* on the prototype too, a node prototype's
+				 * included (HTMLMediaElement's readyState
+				 * values, HTMLTrackElement's); one nodes.js
+				 * placed there is made fixed, as WebIDL has a
+				 * constant (VitaSurf) */
+				(void)fp_node;
+				define_value(ctx, FP, ak, JS_NewFloat64(ctx, v),
+					     JS_PROP_ENUMERABLE);
 				JS_FreeAtom(ctx, ak);
 			}
 			c = comma != NULL ? comma + 1 : NULL;
 		}
+		JS_FreeValue(ctx, FP);
+	}
+	{
+		JSValue FP = get_str(ctx, F, "prototype");
+
+		enumerate_members(ctx, FP, false);
+		enumerate_members(ctx, F, true);
 		JS_FreeValue(ctx, FP);
 	}
 	define_value(ctx, s->win, a_self, JS_DupValue(ctx, F),
@@ -920,6 +988,9 @@ static void dup_desc(JSContext *ctx, JSPropertyDescriptor *to,
 	to->setter = JS_DupValue(ctx, d->setter);
 }
 
+static JSValue fwd_fn(JSContext *ctx, bool set, JSValueConst fn,
+		      JSValueConst arg);
+
 /*
  * __vitaPlaceMembers(P, DOCP, place, protos, html, doc, levels): each of
  * the member of P where Chrome has it, as nodes.js did in script. An
@@ -929,7 +1000,11 @@ static void dup_desc(JSContext *ctx, JSPropertyDescriptor *to,
  * and what is not leaves it; a document other than the window's (DOCP)
  * gets what is a document's (doc) or this browser's own. levels are
  * [object, index] for Element, Node and EventTarget, which held copies:
- * what is not theirs in Chrome goes, and what is is enumerable.
+ * what is not theirs in Chrome goes, and what is is enumerable. A member
+ * Chrome does not have, with a getter alone, is given a setter that makes an
+ * assignment to it the object's own property (shadow, the eighth argument):
+ * such a name is a page's to use. Chrome's own read-only members take no
+ * assignment.
  */
 static JSValue win_place_members(JSContext *ctx, JSValueConst this_val,
 				 int argc, JSValueConst *argv)
@@ -999,6 +1074,21 @@ static JSValue win_place_members(JSContext *ctx, JSValueConst this_val,
 			continue;
 		}
 		at = place_at(&pl, ctx, k);
+		if (at == NULL && (d.flags & JS_PROP_GETSET) &&
+		    (d.flags & JS_PROP_CONFIGURABLE) &&
+		    JS_IsFunction(ctx, d.getter) && JS_IsUndefined(d.setter) &&
+		    argc > 7 && JS_IsFunction(ctx, argv[7])) {
+			JSValue key = JS_AtomToValue(ctx, k);
+
+			d.setter = fwd_fn(ctx, true, argv[7], key);
+			JS_FreeValue(ctx, key);
+			if (JS_IsException(d.setter)) {
+				d.setter = JS_UNDEFINED;
+				JS_FreeValue(ctx, JS_GetException(ctx));
+			}
+			dup_desc(ctx, &t, &d);
+			define_desc(ctx, P, k, &t);
+		}
 		if (at == NULL || at_has(at, doc)) {
 			dup_desc(ctx, &t, &d);
 			define_desc(ctx, DOCP, k, &t);
@@ -1236,83 +1326,6 @@ static JSValue win_accessors(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
- * __vitaAddSetters(obj, skip, set): each own accessor of obj with a
- * getter, no setter and configurable, whose name is not in skip (" a b "),
- * gets the setter set.call(this, name, value), keeping the rest.
- */
-static JSValue win_add_setters(JSContext *ctx, JSValueConst this_val,
-			       int argc, JSValueConst *argv)
-{
-	JSPropertyEnum *tab;
-	const char *skip;
-	uint32_t n = 0, i;
-
-	(void)this_val;
-	if (argc < 3 || !JS_IsObject(argv[0]) ||
-	    !JS_IsFunction(ctx, argv[2])) {
-		return JS_FALSE;
-	}
-	skip = JS_ToCString(ctx, argv[1]);
-	if (skip == NULL) {
-		return JS_EXCEPTION;
-	}
-	tab = string_keys(ctx, argv[0], &n);
-	for (i = 0; i < n; i++) {
-		JSAtom k = tab[i].atom;
-		JSPropertyDescriptor d;
-		const char *name;
-		bool skipped = false;
-
-		if (get_own(ctx, &d, argv[0], k) <= 0) {
-			continue;
-		}
-		if (!(d.flags & JS_PROP_GETSET) || !JS_IsFunction(ctx, d.getter) ||
-		    !JS_IsUndefined(d.setter) ||
-		    !(d.flags & JS_PROP_CONFIGURABLE)) {
-			JS_FreeValue(ctx, d.value);
-			JS_FreeValue(ctx, d.getter);
-			JS_FreeValue(ctx, d.setter);
-			continue;
-		}
-		name = JS_AtomToCString(ctx, k);
-		if (name != NULL) {
-			size_t len = strlen(name);
-			const char *p = skip;
-
-			while ((p = strstr(p, name)) != NULL) {
-				if (p > skip && p[-1] == ' ' && p[len] == ' ') {
-					skipped = true;
-					break;
-				}
-				p++;
-			}
-		}
-		if (name != NULL && !skipped) {
-			JSValue key = JS_AtomToValue(ctx, k);
-
-			JS_FreeValue(ctx, d.setter);
-			d.setter = fwd_fn(ctx, true, argv[2], key);
-			JS_FreeValue(ctx, key);
-			if (JS_IsException(d.setter)) {
-				d.setter = JS_UNDEFINED;
-				JS_FreeValue(ctx, JS_GetException(ctx));
-			}
-			define_desc(ctx, argv[0], k, &d);
-		} else {
-			JS_FreeValue(ctx, d.value);
-			JS_FreeValue(ctx, d.getter);
-			JS_FreeValue(ctx, d.setter);
-		}
-		JS_FreeCString(ctx, name);
-	}
-	if (tab != NULL) {
-		JS_FreePropertyEnum(ctx, tab, n);
-	}
-	JS_FreeCString(ctx, skip);
-	return JS_TRUE;
-}
-
-/*
  * __vitaCopyProps(target, source): each of source's own properties,
  * strings and symbols, onto target with its attributes, but for a
  * function's own length, name, prototype, caller and arguments. The
@@ -1372,9 +1385,6 @@ void ifaces_register(JSContext *ctx, JSValueConst obj)
 	JS_SetPropertyStr(ctx, obj, "__vitaAccessors",
 			  JS_NewCFunction(ctx, win_accessors,
 					  "__vitaAccessors", 6));
-	JS_SetPropertyStr(ctx, obj, "__vitaAddSetters",
-			  JS_NewCFunction(ctx, win_add_setters,
-					  "__vitaAddSetters", 3));
 	JS_SetPropertyStr(ctx, obj, "__vitaCopyProps",
 			  JS_NewCFunction(ctx, win_copy_props,
 					  "__vitaCopyProps", 2));

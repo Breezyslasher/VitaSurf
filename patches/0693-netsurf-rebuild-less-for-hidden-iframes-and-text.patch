@@ -1,0 +1,252 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 03c051a..1ee5cd9 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3921,12 +3921,19 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 	unsigned n_counters = c->n_counters, i;
+ 	int32_t *values = NULL;
+ 	int quote_depth = c->quote_depth;
+-	bool convert_children = true, built = true;
++	bool convert_children = true, built = true, made_end = false;
+ 	dom_node *parent = NULL, *dparent = NULL, *sib = NULL, *prev;
+ 
+ 	show_why = "its parent is an inline that is not in a line";
++	/* an inline with nothing in it, last in its line, was built with
++	 * no end (box_construct_element_after), which it is given here as
++	 * its first child comes: Next.js appends an empty
++	 * <next-route-announcer> to the body and renders into it, and The
++	 * Verge's page was built again for it (VitaSurf) */
+ 	if (line == NULL || line->type != BOX_INLINE_CONTAINER ||
+-			pinl->inline_end == NULL ||
++			(pinl->inline_end == NULL &&
++			 (pinl->type != BOX_INLINE ||
++			  (pinl->flags & CONVERT_CHILDREN) == 0)) ||
+ 			(pinl->flags & DISPLAY_CONTENTS) != 0 ||
+ 			(cb = line->parent) == NULL)
+ 		return false;
+@@ -4104,6 +4111,33 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 			return false;
+ 		}
+ 	}
++	/* the inline's end, after what is built in it, where it had none:
++	 * nothing of the inline's was in the line after it, as it was
++	 * last there (VitaSurf) */
++	if (pinl->inline_end == NULL) {
++		struct box *ie;
++
++		show_why = "its parent's end could not be made";
++		if (anchor != pinl && (anchor->node != NULL ||
++				anchor->style == pinl->style)) {
++			html_clear_box_nodes(first);
++			return false;
++		}
++		ie = box_create(NULL, pinl->style, false, pinl->href,
++				pinl->target, pinl->title, pinl->id == NULL ?
++				NULL : lwc_string_ref(pinl->id), c->bctx);
++		if (ie == NULL) {
++			html_clear_box_nodes(first);
++			return false;
++		}
++		ie->type = BOX_INLINE_END;
++		last->next = ie;
++		ie->prev = last;
++		last = ie;
++		pinl->inline_end = ie;
++		ie->inline_end = pinl;
++		made_end = true;
++	}
+ 
+ 	/* into the line after its place, and the line normalised */
+ 	for (b = first; b != NULL; b = b->next)
+@@ -4124,6 +4158,8 @@ static bool box_show_in_inline(html_content *c, dom_node *n,
+ 		last->next = NULL;
+ 		first->prev = NULL;
+ 		html_clear_box_nodes(first);
++		if (made_end)
++			pinl->inline_end = NULL;
+ 		show_why = "it could not be built into the line";
+ 		return false;
+ 	}
+@@ -6616,52 +6652,144 @@ const char *box_child_build_why(void)
+  * has no block around it to build on its own, had the page built again,
+  * and nytimes.com's, at 6067 elements, was past what may be built again,
+  * so the text was not shown (build 909's log). False, with nothing
+- * changed, for text with a sibling after it, a block whose ::after makes
+- * a box, or one that is not the text's own block.
++ * changed, for a block whose ::after makes a box, or one that is not the
++ * text's own block.
++ *
++ * Text with a sibling after it is built the same way where what follows
++ * it is, but for comments and elements not displayed, a block-level box
++ * of the same block (text_tail_box): the text goes into the line before
++ * that box, which holds what precedes the text since that box's block
++ * sibling before it, or a line of its own after that block, as box
++ * construction puts it; the boxes from that one on are set aside while
++ * it is built and put back after. NYT's page and The Verge's were built
++ * again for text a script put into the body before an element, 3.7 s
++ * and twice 0.8 s on the Vita in build 975's log (VitaSurf).
+  */
+-static bool box_child_text(html_content *c, dom_node *e, dom_node *child,
+-		enum box_restyle *result)
++static struct box *text_tail_box(html_content *c, dom_node *child,
++		struct box *pb, bool *ok)
+ {
+-	struct box_construct_props props;
+-	struct box_construct_ctx ctx;
+-	struct box holder, *pb, *line = NULL, *line_last = NULL;
+-	struct box *old_last, *first, *b;
+ 	dom_node *sib = NULL;
+-	bool built;
++	struct box *tail = NULL;
+ 
+-	child_why_set(child, "is text, and the page is busy");
+-	if (c->layout == NULL || !show_hide_allowed(c) ||
+-			c->base.textsearch.context != NULL)
+-		return false;
+-	child_why_set(child, "is text with a sibling after it");
++	*ok = false;
+ 	if (composed_next_sibling(c, child, &sib) != DOM_NO_ERR)
+-		return false;
++		return NULL;
+ 	while (sib != NULL) {
+ 		dom_node *next = NULL;
+ 		dom_node_type t = DOM_ELEMENT_NODE;
++		struct box *b;
+ 
+ 		dom_node_get_node_type(sib, &t);
+-		if (t != DOM_COMMENT_NODE &&
++		if (t == DOM_ELEMENT_NODE) {
++			b = box_for_node(sib);
++			if (b != NULL) {
++				/* a block-level box of the text's own block
++				 * ends the run the text is in */
++				if (b->parent == pb &&
++						(b->flags & DISPLAY_CONTENTS) ==
++							0 &&
++						(b->type == BOX_BLOCK ||
++						 b->type == BOX_TABLE ||
++						 b->type == BOX_FLEX))
++					tail = b;
++				dom_node_unref(sib);
++				*ok = tail != NULL;
++				return tail;
++			}
++			if (!element_not_displayed(c, sib)) {
++				dom_node_unref(sib);
++				return NULL;
++			}
++		} else if (t != DOM_COMMENT_NODE &&
+ 				t != DOM_PROCESSING_INSTRUCTION_NODE) {
++			/* text after it, whose space a line before may
++			 * hold already */
+ 			dom_node_unref(sib);
+-			return false;
++			return NULL;
+ 		}
+ 		if (composed_next_sibling(c, sib, &next) != DOM_NO_ERR)
+ 			next = NULL;
+ 		dom_node_unref(sib);
+ 		sib = next;
+ 	}
++	*ok = true;	/* nothing after it but what makes no box */
++	return NULL;
++}
++
++static bool box_child_text_at(html_content *c, dom_node *child,
++		struct box *pb, enum box_restyle *result);
++
++static bool box_child_text(html_content *c, dom_node *e, dom_node *child,
++		enum box_restyle *result)
++{
++	struct box_construct_props props;
++	struct box *pb, *tail, *tail_last;
++	bool ok, done;
++
++	child_why_set(child, "is text, and the page is busy");
++	if (c->layout == NULL || !show_hide_allowed(c) ||
++			c->base.textsearch.context != NULL)
++		return false;
+ 	box_extract_properties(c, child, &props);
+ 	pb = props.containing_block;
+ 	child_why_set(child, "is text, in an element that is not its block");
+ 	if (pb == NULL || pb != box_for_node(e) || !show_block_container(pb) ||
+ 			props.parent_style == NULL || pb->style == NULL)
+ 		return false;
+-	child_why_set(child, "is text, before its block's ::after");
+-	if (pb->styles != NULL && pseudo_generates(
+-			pb->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]))
++	child_why_set(child, "is text with a sibling after it, which is "
++			"not a block of its own block");
++	tail = text_tail_box(c, child, pb, &ok);
++	if (!ok)
++		return false;
++	if (tail == NULL) {
++		child_why_set(child, "is text, before its block's ::after");
++		if (pb->styles != NULL && pseudo_generates(
++				pb->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]))
++			return false;
++		return box_child_text_at(c, child, pb, result);
++	}
++	/* the first text of the block, which a ::first-letter or
++	 * ::first-line may style otherwise */
++	child_why_set(child, "is text at the start of a block with a "
++			"::first-letter or ::first-line");
++	if (tail->prev == NULL && pb->styles != NULL &&
++			(pb->styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LETTER] !=
++				NULL ||
++			 pb->styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LINE] !=
++				NULL))
+ 		return false;
+ 
++	/* the boxes from the tail on are set aside while the text is
++	 * built at what is then the block's end */
++	tail_last = pb->last;
++	if (tail->prev != NULL)
++		tail->prev->next = NULL;
++	else
++		pb->children = NULL;
++	pb->last = tail->prev;
++	tail->prev = NULL;
++
++	done = box_child_text_at(c, child, pb, result);
++
++	tail->prev = pb->last;
++	if (pb->last != NULL)
++		pb->last->next = tail;
++	else
++		pb->children = tail;
++	pb->last = tail_last;
++	return done;
++}
++
++/** box_child_text's building, the text going at the block's end as it
++ * stands (VitaSurf) */
++static bool box_child_text_at(html_content *c, dom_node *child,
++		struct box *pb, enum box_restyle *result)
++{
++	struct box_construct_ctx ctx;
++	struct box holder, *line = NULL, *line_last = NULL;
++	struct box *old_last, *first, *b;
++	bool built;
++
+ 	if (pb->last != NULL && pb->last->type == BOX_INLINE_CONTAINER) {
+ 		line = pb->last;
+ 		line_last = line->last;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index d3773cb..2570d76 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -8050,8 +8050,11 @@ content_done:
+ 		 * as an image's are, and layout gives its window the box's
+ 		 * size: NPR's page was built again three times for an
+ 		 * advert's height, 1.6 to 1.8 s each in build 841's log
+-		 * (VitaSurf). */
+-		if (box != NULL && tag != NULL &&
++		 * (VitaSurf). One with no box, not displayed, builds nothing
++		 * either: the hints are its own style's alone, and NPR
++		 * resizes hidden embeds so, its page built again for each,
++		 * 1.2 to 1.4 s on the Vita in build 975's log (VitaSurf). */
++		if (tag != NULL &&
+ 				strcasecmp(dom_string_data(tag), "IFRAME") ==
+ 				0 && (strcasecmp(name, "width") == 0 ||
+ 				strcasecmp(name, "height") == 0 ||

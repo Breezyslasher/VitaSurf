@@ -110,8 +110,24 @@ static void utf16_to_utf8(const SceWChar16 *in, char *out, size_t outlen)
 
 int vita_ime_start(const char *title, const char *initial, bool multiline)
 {
+	return vita_ime_start_kind(title, initial, multiline, VITA_IME_TEXT);
+}
+
+int vita_ime_start_kind(const char *title, const char *initial,
+		bool multiline, enum vita_ime_kind kind)
+{
 	SceImeDialogParam param;
 	int ret;
+	SceUInt32 type;
+
+	switch (kind) {
+	case VITA_IME_DIGITS: type = SCE_IME_TYPE_NUMBER; break;
+	case VITA_IME_NUMBER: type = SCE_IME_TYPE_EXTENDED_NUMBER; break;
+	case VITA_IME_URL: type = SCE_IME_TYPE_URL; break;
+	case VITA_IME_MAIL: type = SCE_IME_TYPE_MAIL; break;
+	case VITA_IME_LATIN: type = SCE_IME_TYPE_BASIC_LATIN; break;
+	default: type = SCE_IME_TYPE_DEFAULT; break;
+	}
 
 	if (ime_running) {
 		return 0;
@@ -128,7 +144,7 @@ int vita_ime_start(const char *title, const char *initial, bool multiline)
 	sceImeDialogParamInit(&param);
 	param.supportedLanguages = 0;
 	param.languagesForced = SCE_FALSE;
-	param.type = SCE_IME_TYPE_DEFAULT;
+	param.type = type;
 	param.option = SCE_IME_OPTION_NO_AUTO_CAPITALIZATION;
 	if (multiline) {
 		param.option |= SCE_IME_OPTION_MULTILINE;
@@ -147,7 +163,17 @@ int vita_ime_start(const char *title, const char *initial, bool multiline)
 		SceCommonDialogConfigParam config;
 
 		sceCommonDialogConfigParamInit(&config);
+		config.enterButtonAssign = vita_confirm_is_circle() ?
+				SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE :
+				SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
 		sceCommonDialogSetConfigParam(&config);
+		ret = sceImeDialogInit(&param);
+	}
+	if (ret < 0 && type != SCE_IME_TYPE_DEFAULT) {
+		/* a keyboard the system will not show: the default one */
+		vita_log("ime: keyboard %u refused: 0x%08x", (unsigned int)type,
+			 (unsigned int)ret);
+		param.type = SCE_IME_TYPE_DEFAULT;
 		ret = sceImeDialogInit(&param);
 	}
 	if (ret < 0) {

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Children put into a body whose children a selector reads</title>
+<!--
+  NPR's page in build 975's log: each child put into its body had the
+  body's children restyled in place, since its sheets read them with "~"
+  and with a compound left of a descendant combinator, and that settling
+  took 390 to 520 ms on the Vita for some 325 elements selected again.
+  A page of 6000 elements under a few body children, rules that read the
+  body's children so, and twenty children put into the body one batch at
+  a time; the console line gives each batch's time from the change to the
+  next timer.
+-->
+<style>
+body > div ~ div { margin-top: 2px; }
+body > :first-child .lnk { color: #036; }
+body > section ~ div .note { color: #630; }
+.row { padding: 1px; }
+.cell { display: inline-block; width: 40px; }
+</style>
+<script>
+var css = '';
+for (var i = 0; i < 1500; i++)
+  css += '.k' + i + ' .cell span { color: #' + (100 + i % 800) + '; }\n';
+document.write('<style>' + css + '</style>');
+</script>
+</head>
+<body>
+<header><nav><a class="lnk" href="#a">a</a> <a class="lnk" href="#b">b</a></nav></header>
+<section id="main"></section>
+<div id="foot"><p class="note">foot</p></div>
+<script>
+var main = document.getElementById('main'), html = '';
+for (var r = 0; r < 600; r++) {
+  html += '<div class="row k' + (r % 1500) + '">';
+  for (var c = 0; c < 4; c++)
+    html += '<span class="cell"><span>' + r + '.' + c + '</span></span>';
+  html += '<a class="lnk" href="#r' + r + '">r</a></div>';
+}
+main.innerHTML = html;
+var times = [], k = 0, t0 = 0;
+function step() {
+  if (k > 0) times.push(Math.round(performance.now() - t0));
+  if (k === 20) {
+    console.log('body-child-settle: ' + times.join(' '));
+    return;
+  }
+  k++;
+  t0 = performance.now();
+  var d = document.createElement('div');
+  d.className = 'ad';
+  d.textContent = 'ad ' + k;
+  document.body.insertBefore(d, document.body.firstChild);
+  /* the read puts the batch on the page */
+  document.body.offsetHeight;
+  setTimeout(step, 0);
+}
+window.addEventListener('load', function () { setTimeout(step, 100); });
+</script>
+</body>
+</html>

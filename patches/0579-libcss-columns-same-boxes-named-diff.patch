@@ -1,0 +1,306 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 9c802b9..ed46d52 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -172,6 +172,14 @@ bool css_computed_style_same_layout(const css_computed_style *a,
+ bool css_computed_style_same_boxes(const css_computed_style *a,
+ 		const css_computed_style *b);
+ 
++/**
++ * The property two styles differ in that css_computed_style_same_boxes
++ * does not let a restyle take in place, for the log (VitaSurf): its CSS
++ * name, "more than one", or NULL when the boxes would be the same.
++ */
++const char *css_computed_style_boxes_diff(const css_computed_style *a,
++		const css_computed_style *b);
++
+ css_error css_computed_style_compose(
+ 		const css_computed_style *restrict parent,
+ 		const css_computed_style *restrict child,
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 5ffc236..99f5347 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -476,112 +476,189 @@ bool css_computed_style_same_layout(const css_computed_style *a,
+  * among them: box construction asks for the web fonts it names, and
+  * so does a restyle that lays the box out again.
+  */
+-bool css_computed_style_same_boxes(const css_computed_style *a,
++/** Overlay on tmp every property of b a restyle in place may take. */
++static void same_boxes_overlay(css_computed_style *tmp,
+ 		const css_computed_style *b)
+ {
+-	struct css_computed_style tmp;
+-
+-	if (a == b)
+-		return true;
+-	if (a == NULL || b == NULL)
+-		return false;
+-
+-	tmp = *a;
+-	overlay_paint_only(&tmp, b);
+-	overlay_align_content(&tmp, b);
+-	overlay_align_items(&tmp, b);
+-	overlay_align_self(&tmp, b);
+-	overlay_aspect_ratio(&tmp, b);
+-	overlay_border_bottom_style(&tmp, b);
+-	overlay_border_bottom_width(&tmp, b);
+-	overlay_border_left_style(&tmp, b);
+-	overlay_border_left_width(&tmp, b);
+-	overlay_border_right_style(&tmp, b);
+-	overlay_border_right_width(&tmp, b);
+-	overlay_border_spacing(&tmp, b);
+-	overlay_border_top_style(&tmp, b);
+-	overlay_border_top_width(&tmp, b);
+-	overlay_bottom(&tmp, b);
+-	overlay_box_sizing(&tmp, b);
+-	overlay_clear(&tmp, b);
+-	overlay_contain(&tmp, b);
+-	overlay_scrollbar_width(&tmp, b);
+-	overlay_tab_size(&tmp, b);
+-	overlay_font_feature_settings(&tmp, b);
+-	overlay_font_size_adjust(&tmp, b);
+-	overlay_text_indent_mode(&tmp, b);
+-	overlay_shape_outside(&tmp, b);
+-	overlay_shape_margin(&tmp, b);
+-	overlay_font_variant_numeric(&tmp, b);
+-	overlay_column_gap(&tmp, b);
+-	overlay_flex_basis(&tmp, b);
+-	overlay_flex_direction(&tmp, b);
+-	overlay_flex_grow(&tmp, b);
+-	overlay_flex_shrink(&tmp, b);
+-	overlay_flex_wrap(&tmp, b);
++	overlay_paint_only(tmp, b);
++	overlay_align_content(tmp, b);
++	overlay_align_items(tmp, b);
++	overlay_align_self(tmp, b);
++	overlay_aspect_ratio(tmp, b);
++	overlay_border_bottom_style(tmp, b);
++	overlay_border_bottom_width(tmp, b);
++	overlay_border_left_style(tmp, b);
++	overlay_border_left_width(tmp, b);
++	overlay_border_right_style(tmp, b);
++	overlay_border_right_width(tmp, b);
++	overlay_border_spacing(tmp, b);
++	overlay_border_top_style(tmp, b);
++	overlay_border_top_width(tmp, b);
++	overlay_bottom(tmp, b);
++	overlay_box_sizing(tmp, b);
++	overlay_clear(tmp, b);
++	overlay_contain(tmp, b);
++	overlay_scrollbar_width(tmp, b);
++	overlay_tab_size(tmp, b);
++	overlay_font_feature_settings(tmp, b);
++	overlay_font_size_adjust(tmp, b);
++	overlay_text_indent_mode(tmp, b);
++	overlay_shape_outside(tmp, b);
++	overlay_shape_margin(tmp, b);
++	overlay_font_variant_numeric(tmp, b);
++	overlay_column_gap(tmp, b);
++	overlay_flex_basis(tmp, b);
++	overlay_flex_direction(tmp, b);
++	overlay_flex_grow(tmp, b);
++	overlay_flex_shrink(tmp, b);
++	overlay_flex_wrap(tmp, b);
+ 	/* a family, as a weight or a style, is measured when laid out,
+ 	   and a restyle asks for the web font it names
+ 	   (html_webfont_request): Target's font check set font-family
+ 	   on a span every second and the page was built again for each,
+ 	   970 ms on the Vita (VitaSurf) */
+-	overlay_font_family(&tmp, b);
++	overlay_font_family(tmp, b);
+ 	/* direction is read by layout and redraw alone, and unicode-bidi,
+ 	   which the user agent's [dir] rule sets, by redraw alone; the side
+ 	   a float of inline-start or inline-end goes to, which makes its
+ 	   box, the caller compares as css_computed_float resolves it
+ 	   (VitaSurf) */
+-	overlay_direction(&tmp, b);
+-	overlay_unicode_bidi(&tmp, b);
+-	overlay_font_size(&tmp, b);
+-	overlay_font_style(&tmp, b);
+-	overlay_font_variant(&tmp, b);
+-	overlay_font_weight(&tmp, b);
+-	overlay_grid_auto_columns(&tmp, b);
+-	overlay_grid_auto_flow(&tmp, b);
+-	overlay_grid_auto_rows(&tmp, b);
+-	overlay_grid_column_end(&tmp, b);
+-	overlay_grid_column_start(&tmp, b);
+-	overlay_grid_row_end(&tmp, b);
+-	overlay_grid_row_start(&tmp, b);
+-	overlay_grid_template_areas(&tmp, b);
+-	overlay_grid_template_columns(&tmp, b);
+-	overlay_grid_template_rows(&tmp, b);
+-	overlay_height(&tmp, b);
+-	overlay_justify_content(&tmp, b);
+-	overlay_justify_items(&tmp, b);
+-	overlay_justify_self(&tmp, b);
+-	overlay_left(&tmp, b);
+-	overlay_letter_spacing(&tmp, b);
+-	overlay_line_clamp(&tmp, b);
+-	overlay_line_height(&tmp, b);
+-	overlay_margin_bottom(&tmp, b);
+-	overlay_margin_left(&tmp, b);
+-	overlay_margin_right(&tmp, b);
+-	overlay_margin_top(&tmp, b);
+-	overlay_max_height(&tmp, b);
+-	overlay_max_width(&tmp, b);
+-	overlay_min_height(&tmp, b);
+-	overlay_min_width(&tmp, b);
+-	overlay_order(&tmp, b);
+-	overlay_overflow_wrap(&tmp, b);
+-	overlay_overflow_x(&tmp, b);
+-	overlay_overflow_y(&tmp, b);
+-	overlay_padding_bottom(&tmp, b);
+-	overlay_padding_left(&tmp, b);
+-	overlay_padding_right(&tmp, b);
+-	overlay_padding_top(&tmp, b);
+-	overlay_right(&tmp, b);
+-	overlay_row_gap(&tmp, b);
+-	overlay_text_align(&tmp, b);
+-	overlay_text_indent(&tmp, b);
+-	overlay_text_overflow(&tmp, b);
+-	overlay_top(&tmp, b);
+-	overlay_vertical_align(&tmp, b);
+-	overlay_width(&tmp, b);
+-	overlay_word_break(&tmp, b);
+-	overlay_word_spacing(&tmp, b);
+-	tmp.custom = b->custom;
++	overlay_direction(tmp, b);
++	overlay_unicode_bidi(tmp, b);
++	overlay_font_size(tmp, b);
++	overlay_font_style(tmp, b);
++	overlay_font_variant(tmp, b);
++	overlay_font_weight(tmp, b);
++	overlay_grid_auto_columns(tmp, b);
++	overlay_grid_auto_flow(tmp, b);
++	overlay_grid_auto_rows(tmp, b);
++	overlay_grid_column_end(tmp, b);
++	overlay_grid_column_start(tmp, b);
++	overlay_grid_row_end(tmp, b);
++	overlay_grid_row_start(tmp, b);
++	overlay_grid_template_areas(tmp, b);
++	overlay_grid_template_columns(tmp, b);
++	overlay_grid_template_rows(tmp, b);
++	overlay_height(tmp, b);
++	overlay_justify_content(tmp, b);
++	overlay_justify_items(tmp, b);
++	overlay_justify_self(tmp, b);
++	overlay_left(tmp, b);
++	overlay_letter_spacing(tmp, b);
++	overlay_line_clamp(tmp, b);
++	overlay_line_height(tmp, b);
++	overlay_margin_bottom(tmp, b);
++	overlay_margin_left(tmp, b);
++	overlay_margin_right(tmp, b);
++	overlay_margin_top(tmp, b);
++	overlay_max_height(tmp, b);
++	overlay_max_width(tmp, b);
++	overlay_min_height(tmp, b);
++	overlay_min_width(tmp, b);
++	overlay_order(tmp, b);
++	overlay_overflow_wrap(tmp, b);
++	overlay_overflow_x(tmp, b);
++	overlay_overflow_y(tmp, b);
++	overlay_padding_bottom(tmp, b);
++	overlay_padding_left(tmp, b);
++	overlay_padding_right(tmp, b);
++	overlay_padding_top(tmp, b);
++	overlay_right(tmp, b);
++	overlay_row_gap(tmp, b);
++	overlay_text_align(tmp, b);
++	overlay_text_indent(tmp, b);
++	overlay_text_overflow(tmp, b);
++	overlay_top(tmp, b);
++	overlay_vertical_align(tmp, b);
++	overlay_width(tmp, b);
++	overlay_word_break(tmp, b);
++	overlay_word_spacing(tmp, b);
++	/* columns and breaks are read by layout and redraw alone, which a
++	   restyle in place does again: the Guardian's overlay set
++	   column-width by a class, and the page was built again
++	   (VitaSurf) */
++	overlay_column_width(tmp, b);
++	overlay_column_count(tmp, b);
++	overlay_column_fill(tmp, b);
++	overlay_column_span(tmp, b);
++	overlay_column_rule_style(tmp, b);
++	overlay_column_rule_width(tmp, b);
++	overlay_break_after(tmp, b);
++	overlay_break_before(tmp, b);
++	overlay_break_inside(tmp, b);
++	overlay_page_break_after(tmp, b);
++	overlay_page_break_before(tmp, b);
++	overlay_page_break_inside(tmp, b);
++	overlay_orphans(tmp, b);
++	overlay_widows(tmp, b);
++	tmp->custom = b->custom;
++}
++
++bool css_computed_style_same_boxes(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	struct css_computed_style tmp;
++
++	if (a == b)
++		return true;
++	if (a == NULL || b == NULL)
++		return false;
++
++	tmp = *a;
++	same_boxes_overlay(&tmp, b);
+ 
+ 	return css__arena_style_is_equal(&tmp,
+ 			(struct css_computed_style *) b);
+ }
++
++/* exported function documented in libcss/computed.h */
++const char *css_computed_style_boxes_diff(const css_computed_style *a,
++		const css_computed_style *b)
++{
++	static const struct {
++		const char *name;
++		void (*overlay)(css_computed_style *,
++				const css_computed_style *);
++	} props[] = {
++	{ "appearance", overlay_appearance },
++	{ "background-image", overlay_background_image },
++	{ "border-collapse", overlay_border_collapse },
++	{ "caption-side", overlay_caption_side },
++	{ "clip", overlay_clip },
++	{ "content", overlay_content },
++	{ "content-visibility", overlay_content_visibility },
++	{ "counter-increment", overlay_counter_increment },
++	{ "counter-reset", overlay_counter_reset },
++	{ "counter-set", overlay_counter_set },
++	{ "display", overlay_display },
++	{ "empty-cells", overlay_empty_cells },
++	{ "float", overlay_float },
++	{ "initial-letter", overlay_initial_letter },
++	{ "list-style-image", overlay_list_style_image },
++	{ "list-style-position", overlay_list_style_position },
++	{ "list-style-type", overlay_list_style_type },
++	{ "mask-image", overlay_mask_image },
++	{ "position", overlay_position },
++	{ "quotes", overlay_quotes },
++	{ "table-layout", overlay_table_layout },
++	{ "text-transform", overlay_text_transform },
++	{ "white-space", overlay_white_space },
++	{ "writing-mode", overlay_writing_mode },
++	{ "zoom", overlay_zoom },
++	};
++	struct css_computed_style tmp, one;
++	size_t i;
++
++	if (a == NULL || b == NULL || css_computed_style_same_boxes(a, b))
++		return NULL;
++	tmp = *a;
++	same_boxes_overlay(&tmp, b);
++	for (i = 0; i < sizeof(props) / sizeof(props[0]); i++) {
++		one = tmp;
++		props[i].overlay(&one, b);
++		if (css__arena_style_is_equal(&one,
++				(struct css_computed_style *) b))
++			return props[i].name;
++	}
++	return "more than one";
++}

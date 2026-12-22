@@ -21,7 +21,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     endif()
 endif()
 
-project(VitaSurf VERSION 0.1.0 LANGUAGES C)
+project(VitaSurf VERSION 0.1.0 LANGUAGES C CXX)
 
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
@@ -111,6 +111,7 @@ add_executable(${PROJECT_NAME}
     # SceNet and SceNetCtl bring-up.
     vita/platform/vita_net.c
     vita/platform/vita_clipboard.c
+    vita/platform/vita_picture.c
     # Host name lookups on threads of their own, for the fetcher and
     # WebSockets, so that no lookup holds the browser up.
     vita/platform/vita_resolve.c
@@ -123,7 +124,9 @@ add_executable(${PROJECT_NAME}
     vita/input/vita_input.c
     vita/input/vita_ime.c
     vita/input/vita_menu.c
+    vita/input/vita_settings.c
     vita/input/vita_sitetest.c
+    vita/input/vita_remote.c
 )
 if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     if(NOT EXISTS "${VITASDK}/arm-vita-eabi/include/quickjs.h")
@@ -151,6 +154,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/lazy.js
         vita/js/geometry.js
         vita/js/nodes.js
+        vita/js/svg.js
         vita/js/singletons.js
         vita/js/interfaces.js
         vita/js/natives-close.js)
@@ -177,10 +181,20 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_IDB_PARTS vita/js/natives-open.js vita/js/idb.js
         vita/js/natives-close.js)
+    set(PRELUDE_CACHE_PARTS vita/js/natives-open.js vita/js/cache.js
+        vita/js/natives-close.js)
     set(PRELUDE_WASM_PARTS vita/js/natives-open.js vita/js/wasm.js
         vita/js/natives-close.js)
+    set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
+        vita/js/natives-close.js)
+    # Encrypted Media Extensions with Clear Key (vita/media/cenc.c decrypts)
+    set(PRELUDE_EME_PARTS vita/js/natives-open.js vita/js/eme.js
+        vita/js/natives-close.js)
+    # the AudioWorkletGlobalScope's own script, run in its own runtime
+    set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
-        PRELUDE_WASM)
+        PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
+        PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})
@@ -217,14 +231,25 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # ifaces.c gives the interfaces their WebIDL shapes for the prelude
     target_sources(${PROJECT_NAME} PRIVATE vita/js/qjs.c vita/js/qjs_alloc.c
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
-        vita/js/intl.c vita/js/url.c vita/js/ifaces.c)
+        vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
+        vita/js/worklet.c
+        vita/js/precompile_alloc.c
+        vita/js/precompile2_alloc.c)
+    # audio and video: containers, the system's decoders, the mixer and
+    # the player a media element drives (vita/media; codec_native.c is
+    # the test harness's)
+    target_sources(${PROJECT_NAME} PRIVATE vita/media/mp4.c
+        vita/media/audio_demux.c vita/media/demux.c vita/media/h264.c
+        vita/media/codec.c vita/media/codec_vita.c vita/media/audio_out.c
+        vita/media/bytestore.c vita/media/player.c vita/media/media_fetch.c
+        vita/media/mse.c vita/media/cenc.c vita/media/webaudio.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE
         deps/monocypher/src/monocypher.c
         deps/monocypher/src/optional/monocypher-ed25519.c)
     target_include_directories(${PROJECT_NAME} PRIVATE
-        "${CMAKE_BINARY_DIR}/generated" vita/js
+        "${CMAKE_BINARY_DIR}/generated" vita/js vita/media
         deps/monocypher/src deps/monocypher/src/optional
         # WebAssembly: WAMR's interpreter and vita/wasm/glue.h, built by
         # scripts/build-wamr.sh
@@ -243,8 +268,37 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         "${VITASURF_FREETYPE_INCLUDE}")
 endif()
 
+# a content decryption module the user puts on the card, loaded and
+# run through the CDM interface (vita/cdm/api, Chromium's, BSD); the
+# host is C++ for the interface's virtual classes alone
+target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
+    vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_host.cpp
+    vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
+set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
+    COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
+# Linux's openat, read and close over the Vita's files (vita/linux):
+# compiled so that it is known to build here, and not linked, as nothing
+# in VitaSurf calls it.
+add_library(vitasurf_linux_files OBJECT vita/linux/linux_files.c)
+target_compile_options(vitasurf_linux_files PRIVATE
+    -std=gnu99 -Wall -Wextra -Werror -Wmissing-prototypes -Wcast-align -O2)
+# kubridge (vdpm's kubridge package), a kernel plugin the user installs,
+# runs a module too big for a block an application may run code from
+# (vita/cdm/elf_arm.c). Its weak stubs leave VitaSurf starting without it,
+# a call then returning -1; a toolchain without them builds without it.
+set(VITASURF_KUBRIDGE_LIBS "")
+if(EXISTS "${SYSROOT}/lib/libkubridge_stub_weak.a")
+    list(APPEND VITASURF_KUBRIDGE_LIBS kubridge_stub_weak)
+    set_source_files_properties(vita/cdm/elf_arm.c PROPERTIES
+        COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1")
+    message(STATUS "kubridge: its weak stubs are linked")
+else()
+    message(STATUS "kubridge: no weak stubs; a module over 16 MB will not load")
+endif()
+
 target_include_directories(${PROJECT_NAME} PRIVATE
     vita/platform
+    vita/cdm
     vita/surface
     vita/input
     # vita_input.c uses the framebuffer frontend's headers and NetSurf's
@@ -262,7 +316,8 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 # -g keeps line tables in the ELF artifact (they are not loadable, so the
 # VPK does not grow) so crash offsets resolve to file:line in CI.
 target_compile_options(${PROJECT_NAME} PRIVATE
-    -std=gnu99 -Wall -Wextra -Wmissing-prototypes -O2 -g
+    $<$<COMPILE_LANGUAGE:C>:-std=gnu99> -Wall -Wextra
+    $<$<COMPILE_LANGUAGE:C>:-Wmissing-prototypes> -O2 -g
     -ffunction-sections -fdata-sections
 )
 target_compile_definitions(${PROJECT_NAME} PRIVATE
@@ -325,6 +380,9 @@ endif()
 set(VITASURF_IMAGE_LIBS "")
 if(EXISTS "${SYSROOT}/lib/pkgconfig/libwebp.pc")
     list(APPEND VITASURF_IMAGE_LIBS webp)
+    # saving a WebP writes it as a PNG (vita/platform/vita_picture.c)
+    set_source_files_properties(vita/platform/vita_picture.c PROPERTIES
+        COMPILE_DEFINITIONS VITASURF_HAVE_WEBP)
     # Split out of libwebp in 1.3; older versions have no such library.
     if(EXISTS "${SYSROOT}/lib/libsharpyuv.a")
         list(APPEND VITASURF_IMAGE_LIBS sharpyuv)
@@ -374,12 +432,14 @@ target_link_libraries(${PROJECT_NAME}
     vita2d png jpeg freetype z bz2 pthread m
     ${VITASURF_FONT_LIBS}
     ${VITASURF_IMAGE_LIBS}
+    ${VITASURF_KUBRIDGE_LIBS}
     -Wl,--end-group
     SceGxm_stub
     SceDisplay_stub
     SceCtrl_stub
     SceTouch_stub
     SceAppUtil_stub
+    ScePhotoExport_stub
     ScePower_stub
     SceSysmodule_stub
     SceNet_stub
@@ -391,6 +451,11 @@ target_link_libraries(${PROJECT_NAME}
     SceAppMgr_stub
     # the system clipboard (vita/platform/vita_clipboard.c)
     SceClipboard_stub
+    # the hardware H.264, AAC and MP3 decoders and the sound output
+    # (vita/media)
+    SceVideodec_stub
+    SceAudiodec_stub
+    SceAudio_stub
 )
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,102 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 4396bdf..f6ac3e8 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -481,6 +481,7 @@ box_get_style(html_content *c,
+ 		nsu_getmonotonic_ms(&sel_t1);
+ 		vitasurf_ms_select += (unsigned int)(sel_t1 - sel_t0);
+ 		vitasurf_box_elements++;
++		c->build_styled++;
+ 	}
+ 
+ 	/* No longer need inline style, unless it is kept */
+@@ -3051,6 +3052,11 @@ static void convert_xml_to_box(struct box_construct_ctx *ctx)
+ 			} else {
+ 				ctx->content->layout = root.children;
+ 				ctx->content->layout->parent = NULL;
++				/* what a build of the page costs, for the
++				 * restyle budget (VitaSurf) */
++				ctx->content->budget_count =
++					ctx->content->build_styled;
++				ctx->content->budget_known = true;
+ 
+ 				ctx->cb(ctx->content, true);
+ 			}
+@@ -3105,6 +3111,7 @@ dom_to_box(dom_node *n,
+ 
+ 	/* counting starts again with the document (VitaSurf) */
+ 	html_counters_clear(c);
++	c->build_styled = 0;
+ 
+ 	*box_conversion_context = ctx;
+ 
+@@ -3145,6 +3152,7 @@ dom_to_box_sync(dom_node *n, html_content *c, box_construct_complete_cb cb)
+ 
+ 	/* counting starts again with the document (VitaSurf) */
+ 	html_counters_clear(c);
++	c->build_styled = 0;
+ 
+ 	if (vitasurf_composed != NULL)
+ 		vitasurf_composed(c, VITASURF_COMPOSED_PREPARE, n, NULL);
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 463d239..056d3ee 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2056,10 +2056,20 @@ unsigned html_restyle_budget(html_content *c)
+ 
+ 	if (c->document == NULL)
+ 		return HTML_ATTR_BUDGET;
+-	while (count < HTML_ATTR_BUDGET_MAX && (n =
+-			dom_node_vita_next_element((dom_node *) c->document,
+-				n)) != NULL)
+-		count++;
++	/* what the last build of the boxes selected, which is what building
++	 * them again costs: every batch had walked the whole document for
++	 * it, a cache miss a node, CNN's text changes every five seconds
++	 * included, a tenth of its restyles' time in the native harness */
++	if (c->budget_known) {
++		count = c->budget_count;
++	} else {
++		while (count < HTML_ATTR_BUDGET_MAX && (n =
++				dom_node_vita_next_element(
++					(dom_node *) c->document, n)) != NULL)
++			count++;
++	}
++	if (count > HTML_ATTR_BUDGET_MAX)
++		count = HTML_ATTR_BUDGET_MAX;
+ 	return count < HTML_ATTR_BUDGET ? HTML_ATTR_BUDGET : count;
+ }
+ 
+diff --git a/content/handlers/html/layout_anchor.c b/content/handlers/html/layout_anchor.c
+index 6738cf9..11e077d 100644
+--- a/content/handlers/html/layout_anchor.c
++++ b/content/handlers/html/layout_anchor.c
+@@ -234,7 +234,11 @@ static void anchor_note(struct anchor_ctx *a, struct box *b)
+ 		}
+ 	}
+ 
+-	if (b->node != NULL) {
++	/* popovertarget is a button's or an input's, which are form
++	 * controls (VitaSurf): every box with an element had its
++	 * attributes searched for it at every layout, a tenth of the time
++	 * of a batch of CNN's restyles in the native harness */
++	if (b->node != NULL && b->gadget != NULL) {
+ 		dom_string *t = NULL;
+ 
+ 		if (dom_element_get_attribute(b->node,
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 3c80fc0..28042b8 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -440,6 +440,11 @@ typedef struct html_content {
+ 	/** boxes were placed against anchors in the last layout, and
+ 	 * where the viewport was when they were (VitaSurf) */
+ 	bool anchored_any;
++	/** the elements the boxes' last full build selected, for
++	 * html_restyle_budget, and those the build under way has (VitaSurf) */
++	unsigned budget_count;
++	unsigned build_styled;
++	bool budget_known;
+ 	int anchor_view_x, anchor_view_y;
+ 	/** The element in view picked before a layout, where it was, and
+ 	 * how far the layout moved it, for scroll anchoring (VitaSurf) */

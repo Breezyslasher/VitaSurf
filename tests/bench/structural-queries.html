@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!--
+  Queries with structural pseudo-classes over a page of 3000 elements
+  (VitaSurf): 40 rounds of five selectors as a site's components ask
+  them, which went to the prelude's matcher until the C engine took
+  :first-child and its relatives. The Verge's footer query took 150 ms a
+  call in build 807's log. In the native harness one round went from
+  23 ms to 1 ms, and the forty from 800 ms to 4 ms, the C engine's kept
+  answer serving a query asked again of an unchanged tree.
+-->
+<html><head><meta charset="utf-8"><title>structural queries</title></head>
+<body><div id="page"></div><script>
+(function () {
+  var page = document.getElementById('page'), i, j, html = '';
+  for (i = 0; i < 100; i++) {
+    html += '<section class="river"><h2>Head ' + i + '</h2><ul class="list">';
+    for (j = 0; j < 8; j++) html += '<li class="item' + (j % 3 ? '' : ' lead') + '"><a href="/s/' + i + '/' + j + '">story</a></li>';
+    html += '</ul><footer class="foot"><span>a</span><span>b</span></footer></section>';
+  }
+  page.innerHTML = html;
+  var sels = ['.foot > *:first-child', '.river .list > li:last-child', '.list > li:not(:last-child) a',
+              'section:nth-of-type(2n+1) .item:nth-child(odd)', '.river ~ .river > h2:first-of-type'];
+  var t = performance.now(), n = 0;
+  for (var r = 0; r < 40; r++) for (i = 0; i < sels.length; i++) n += document.querySelectorAll(sels[i]).length;
+  console.log('structural-queries: ' + (performance.now() - t).toFixed(1) + ' ms, ' + n + ' found');
+})();
+</script></body></html>

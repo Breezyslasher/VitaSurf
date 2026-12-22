@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<!--
+  A class set on an element that rules ask about left of a compound with
+  an id, whose subject has no id of its own (VitaSurf, libcss's
+  rs_subject_under_id): only that id's subtree is selected again, not
+  every element under the changed one with the subject's name.
+  Wikipedia's ".ve-activated .ve-init-...-targetContainer #firstHeading a"
+  had every link of the article selected again for one class. The log's
+  batch for the first step selects a handful of elements, not the forty
+  links; each line must say PASS, as the selectors give.
+-->
+<html><head><meta charset="utf-8"><title>Class reach under an id</title>
+<style>
+a, i { display: inline-block; width: 10px; height: 4px; }
+.on .wrap #head a { width: 33px; }
+.on .wrap #head + p i { width: 22px; }
+.on .wrap > #side .x { width: 44px; }
+</style></head>
+<body>
+<div class="wrap" id="w">
+  <h1 id="head"><a id="h1">t</a><span><a id="h2">u</a></span></h1>
+  <p id="after"><i id="p1">v</i></p>
+  <div id="side"><b class="x" style="display:inline-block;height:2px" id="sx">s</b></div>
+  <div id="many"></div>
+</div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('ancestor-class-id-under: ' + l); }
+function $(id) { return document.getElementById(id); }
+for (var i = 0; i < 40; i++) { var a = document.createElement('a'); a.id = 'm' + i; $('many').appendChild(a); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    ok('before', $('h1').offsetWidth, 10);
+    document.body.className = 'on';
+    setTimeout(function () {
+      ok('a link under the id', $('h1').offsetWidth, 33);
+      ok('one deeper under it', $('h2').offsetWidth, 33);
+      ok('one after it, across a sibling combinator', $('p1').offsetWidth, 22);
+      ok('a class under a child id', $('sx').offsetWidth, 44);
+      ok('a link elsewhere', $('m0').offsetWidth, 10);
+      document.body.className = '';
+      setTimeout(function () {
+        ok('and taken off', $('h1').offsetWidth + ',' + $('p1').offsetWidth + ',' + $('sx').offsetWidth, '10,10,12');
+        $('out').textContent = out.join('\n');
+        console.log('ancestor-class-id-under: done');
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script>
+</body></html>

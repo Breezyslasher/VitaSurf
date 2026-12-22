@@ -1,0 +1,72 @@
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 91a46c3..022f3f6 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1609,6 +1609,13 @@ struct box *html_topmost_box_at(html_content *html, int x, int y)
+ 	box_at_point_limit = NULL;
+ 	while ((b = box_at_point(&html->unit_len_ctx, b, x, y, &bx, &by)) !=
+ 			NULL && n++ < 100000) {
++		/* a box with visibility: hidden takes no hit, though a
++		 * visible box inside it may (VitaSurf): youtube.com's closed
++		 * guide drawer, hidden over the whole page and painted last,
++		 * had every tap held to it and none reached a video */
++		if (b->style != NULL && css_computed_visibility(b->style) ==
++				CSS_VISIBILITY_HIDDEN)
++			continue;
+ 		last = b;
+ 		if (b->z_gen == gen && b->z_rank >= best_rank) {
+ 			best = b;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 1cd4e4a..5e577e1 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -973,8 +973,20 @@ layout_minmax_line(struct box *first,
+ 						INTTOFIX(1), CSS_UNIT_EM));
+ 		}
+ 
+-		if (min < width && !box_has_percentage_max_width(b))
+-			min = width;
++		/* a percentage width, as a percentage max-width, gives a
++		 * replaced element no min-content contribution (VitaSurf;
++		 * CSS Sizing 3) */
++		{
++			css_fixed pv = 0;
++			css_unit pu = CSS_UNIT_PX;
++			bool pct_width = css_computed_width(b->style, &pv,
++					&pu) == CSS_WIDTH_SET &&
++					pu == CSS_UNIT_PCT;
++
++			if (min < width && !pct_width &&
++					!box_has_percentage_max_width(b))
++				min = width;
++		}
+ 		if (width > 0)
+ 			max += width;
+ 		if (no_wrap)
+@@ -1180,7 +1192,26 @@ static void layout_minmax_block(
+ 			min = html_get_box_tree(block->object)->min_width;
+ 			max = html_get_box_tree(block->object)->max_width;
+ 		} else {
++			css_fixed pv = 0;
++			css_unit pu = CSS_UNIT_PX;
++
+ 			min = max = content_get_width(block->object);
++			/* a replaced element sized by a percentage width or
++			 * max-width gives a min-content contribution of
++			 * nothing, the percentage taken of zero, as CSS
++			 * Sizing 3 has it and Blink does (VitaSurf):
++			 * youtube.com's artist badge, an svg of width 100% in
++			 * a 24 px box, kept that box from shrinking into its
++			 * 12 px slot, and it was drawn over the channel's
++			 * name and cut off */
++			if (block->style != NULL &&
++					((css_computed_width(block->style, &pv,
++						&pu) == CSS_WIDTH_SET &&
++					  pu == CSS_UNIT_PCT) ||
++					 (css_computed_max_width(block->style,
++						&pv, &pu) == CSS_MAX_WIDTH_SET &&
++					  pu == CSS_UNIT_PCT)))
++				min = 0;
+ 		}
+ 
+ 		block->flags |= HAS_HEIGHT;

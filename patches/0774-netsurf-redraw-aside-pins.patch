@@ -1,0 +1,53 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 4228d2d..07960da 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -8948,8 +8948,13 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	}
+ 
+ 	/* where a pinned box is on screen, for a frontend that pans
+-	 * (VitaSurf); a thumbnail's redraw is in other coordinates */
+-	if (ctx->interactive && box->style != NULL &&
++	 * (VitaSurf); a thumbnail's redraw is in other coordinates, and so
++	 * is the framebuffer's pass over what lies on a video, whose
++	 * scratch buffer's places had been taken for the screen's: a
++	 * scroll then drew youtube.com's playlist button again where it
++	 * was not, and the page's moved picture carried it up over the
++	 * video (build 1035) */
++	if (ctx->interactive && !ctx->aside && box->style != NULL &&
+ 			!(box->flags & ANCHORED) &&
+ 			(css_computed_position(box->style) ==
+ 					CSS_POSITION_STICKY ||
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index eb38376..e7d82d0 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -926,7 +926,8 @@ static void fbv_overlay_pass(struct browser_window *bw, int id, int ox,
+ 	struct redraw_context ctx = {
+ 		.interactive = true,
+ 		.background_images = true,
+-		.plot = &fb_plotters
++		.plot = &fb_plotters,
++		.aside = true
+ 	};
+ 	struct rect clip = { 0, 0, w, h };
+ 	nsfb_t *surf[2] = { NULL, NULL };
+diff --git a/include/netsurf/plotters.h b/include/netsurf/plotters.h
+index b9a5906..f9f1ad4 100644
+--- a/include/netsurf/plotters.h
++++ b/include/netsurf/plotters.h
+@@ -75,6 +75,14 @@ struct redraw_context {
+ 	 */
+ 	const struct plotter_table *plot;
+ 
++	/**
++	 * Drawn somewhere other than the screen, at another origin, though
++	 * interactive (VitaSurf): the framebuffer's pass over what lies on
++	 * a video, painted into a scratch buffer. Nothing it draws may be
++	 * taken as where a box is on screen.
++	 */
++	bool aside;
++
+ 	/**
+ 	 * Private context.
+ 	 *

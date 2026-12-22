@@ -1,0 +1,206 @@
+diff --git a/bindings/hubbub/parser.c b/bindings/hubbub/parser.c
+index fc78238..d839868 100644
+--- a/bindings/hubbub/parser.c
++++ b/bindings/hubbub/parser.c
+@@ -350,8 +350,12 @@ static hubbub_error create_element(void *parser, const hubbub_tag *tag,
+ 	assert(element != NULL);
+ 
+ 	if (tag->n_attributes > 0) {
++		/* a new element: its attributes are no change anything
++		 * could hear (VitaSurf) */
++		dom_element_vita_quiet(element);
+ 		herr = add_attributes(parser, element, tag->attributes,
+ 				tag->n_attributes);
++		dom_element_vita_quiet(NULL);
+ 		if (herr != HUBBUB_OK)
+ 			goto clean1;
+ 	}
+diff --git a/include/dom/core/element.h b/include/dom/core/element.h
+index cde10c0..3c37882 100644
+--- a/include/dom/core/element.h
++++ b/include/dom/core/element.h
+@@ -365,6 +365,13 @@ dom_exception dom_element_named_parent_node_cross(dom_element *element,
+ dom_exception dom_element_parent_node_cross(dom_element *element,
+ 		dom_element **parent);
+ 
++/*
++ * VitaSurf: the element a parser has just made and is giving its
++ * attributes, which are set without DOMAttrModified or DOMSubtreeModified
++ * while it has no parent; NULL when done.
++ */
++void dom_element_vita_quiet(dom_element *element);
++
+ /*
+  * Whether an element's id is name, compared as dom_string_lwc_isequal
+  * does (VitaSurf): the id attribute found in the element's own list,
+diff --git a/include/dom/events/event_target.h b/include/dom/events/event_target.h
+index 7c95b39..f349979 100644
+--- a/include/dom/events/event_target.h
++++ b/include/dom/events/event_target.h
+@@ -122,7 +122,9 @@ static inline dom_exception dom_event_target_remove_event_listener_ns(
+ /*
+  * VitaSurf: DOMNodeRemoved, DOMNodeRemovedFromDocument and
+  * DOMCharacterDataModified have no default action, so libdom dispatches them
+- * only once something has asked for one of them. A listener added to a node
++ * only once something has asked for one of them, and DOMNodeInsertedIntoDocument
++ * goes only to script elements, where the client's default action is, until
++ * then. A listener added to a node
+  * counts by itself; a client that hears events another way (a window's
+  * listeners, kept outside libdom) calls this with the type it was asked for.
+  * Once noted, a type stays noted for the process.
+diff --git a/src/core/element.c b/src/core/element.c
+index 6fe8093..396209a 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -1678,6 +1678,21 @@ dom_exception _dom_element_get_attr(struct dom_element *element,
+  * \param value      The value of the new attribute
+  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+  */
++/*
++ * The element a parser has just made and is giving its attributes
++ * (VitaSurf). Nothing can listen to it yet, and it is in no tree, so
++ * the client's default actions for an attribute change, which look for
++ * the element in the document or among its sheets, have nothing to do;
++ * a fragment parse had sent DOMAttrModified and DOMSubtreeModified for
++ * every attribute of every element it made.
++ */
++static struct dom_element *vita_quiet_element;
++
++void dom_element_vita_quiet(struct dom_element *element)
++{
++	vita_quiet_element = element;
++}
++
+ dom_exception _dom_element_set_attr(struct dom_element *element,
+ 		dom_string *namespace, dom_string *prefix, dom_string *name,
+ 		dom_string *value)
+@@ -1685,6 +1700,7 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
+ 	dom_attr_list *match;
+ 	dom_node_internal *e = (dom_node_internal *) element;
+ 	dom_exception err;
++	bool quiet = (element == vita_quiet_element && e->parent == NULL);
+ 
+ 	if (_dom_validate_attr_name(name) == false)
+ 		return DOM_INVALID_CHARACTER_ERR;
+@@ -1709,9 +1725,12 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
+ 		 * make sure the event model work as excepted. */
+ 		if (err != DOM_NO_ERR && err != DOM_NOT_SUPPORTED_ERR)
+ 			return err;
+-		err = _dom_dispatch_attr_modified_event(doc, e, old, value,
+-				match->attr, name, DOM_MUTATION_MODIFICATION,
+-				&success);
++		if (!quiet)
++			err = _dom_dispatch_attr_modified_event(doc, e, old,
++					value, match->attr, name,
++					DOM_MUTATION_MODIFICATION, &success);
++		else
++			err = DOM_NO_ERR;
+ 		dom_string_unref(old);
+ 		if (err != DOM_NO_ERR)
+ 			return err;
+@@ -1737,8 +1756,9 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
+ 		}
+ 
+ 		success = true;
+-		err = _dom_dispatch_subtree_modified_event(doc,
+-				(dom_event_target *) e, &success);
++		if (!quiet)
++			err = _dom_dispatch_subtree_modified_event(doc,
++					(dom_event_target *) e, &success);
+ 		if (err != DOM_NO_ERR)
+ 			return err;
+ 	} else {
+@@ -1766,9 +1786,10 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
+ 
+ 		/* Dispatch a DOMAttrModified event */
+ 		doc = dom_node_get_owner(element);
+-		err = _dom_dispatch_attr_modified_event(doc, e, NULL, value,
+-				(dom_event_target *) attr, name, 
+-				DOM_MUTATION_ADDITION, &success);
++		if (!quiet)
++			err = _dom_dispatch_attr_modified_event(doc, e, NULL,
++					value, (dom_event_target *) attr, name,
++					DOM_MUTATION_ADDITION, &success);
+ 		if (err != DOM_NO_ERR) {
+ 			dom_node_set_parent(attr, NULL);
+ 			dom_node_unref(attr);
+@@ -1804,8 +1825,9 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
+ 		dom_node_remove_pending(attr);
+ 
+ 		success = true;
+-		err = _dom_dispatch_subtree_modified_event(doc,
+-				(dom_event_target *) element, &success);
++		if (!quiet)
++			err = _dom_dispatch_subtree_modified_event(doc,
++					(dom_event_target *) element, &success);
+ 		if (err != DOM_NO_ERR)
+ 			return err;
+ 	}
+diff --git a/src/events/dispatch.c b/src/events/dispatch.c
+index 1a7ba12..e1db106 100644
+--- a/src/events/dispatch.c
++++ b/src/events/dispatch.c
+@@ -87,6 +87,14 @@ cleanup:
+ 	return err;
+ }
+ 
++/* Whether a node is a script element, of any namespace (VitaSurf) */
++static inline bool vita_is_script(dom_node_internal *n)
++{
++	return n->type == DOM_ELEMENT_NODE && n->name != NULL &&
++			dom_string_byte_length(n->name) == 6 &&
++			strncasecmp(dom_string_data(n->name), "script", 6) == 0;
++}
++
+ /**
+  * Dispatch a DOMNodeInsertedIntoDocument/DOMNodeRemovedFromDocument event
+  *
+@@ -118,9 +126,14 @@ dom_exception __dom_dispatch_node_change_document_event(dom_document *doc,
+ 	 * node's parent, and both are absent for a detached node.
+ 	 */
+ 	/* VitaSurf: as for DOMNodeRemoved, sent once for every node of a
+-	   subtree taken out of the document */
++	   subtree taken out of the document; and one put in has its
++	   DOMNodeInsertedIntoDocument at every node, where the client's
++	   default action is for a script alone */
+ 	if (doc == NULL || et == NULL || (change == DOM_MUTATION_REMOVAL &&
+-			!_dom_vita_listened_removed_doc)) {
++			!_dom_vita_listened_removed_doc) ||
++			(change == DOM_MUTATION_ADDITION &&
++			 !_dom_vita_listened_inserted_doc &&
++			 !vita_is_script((dom_node_internal *) et))) {
+ 		if (success != NULL)
+ 			*success = true;
+ 		return DOM_NO_ERR;
+diff --git a/src/events/event_target.c b/src/events/event_target.c
+index d918613..f8d6074 100644
+--- a/src/events/event_target.c
++++ b/src/events/event_target.c
+@@ -340,6 +340,7 @@ dom_exception _dom_event_target_dispatch(dom_event_target *et,
+ bool _dom_vita_listened_removed;
+ bool _dom_vita_listened_removed_doc;
+ bool _dom_vita_listened_chardata;
++bool _dom_vita_listened_inserted_doc;
+ 
+ void dom_event_vita_note_listener_type(dom_string *type)
+ {
+@@ -360,4 +361,7 @@ void dom_event_vita_note_listener_type(dom_string *type)
+ 	else if (len == 24 &&
+ 			memcmp(d, "DOMCharacterDataModified", 24) == 0)
+ 		_dom_vita_listened_chardata = true;
++	else if (len == 27 &&
++			memcmp(d, "DOMNodeInsertedIntoDocument", 27) == 0)
++		_dom_vita_listened_inserted_doc = true;
+ }
+diff --git a/src/events/event_target.h b/src/events/event_target.h
+index 77bb9b4..aa79517 100644
+--- a/src/events/event_target.h
++++ b/src/events/event_target.h
+@@ -23,6 +23,7 @@
+ extern bool _dom_vita_listened_removed;
+ extern bool _dom_vita_listened_removed_doc;
+ extern bool _dom_vita_listened_chardata;
++extern bool _dom_vita_listened_inserted_doc;
+ 
+ /**
+  * Listener Entry

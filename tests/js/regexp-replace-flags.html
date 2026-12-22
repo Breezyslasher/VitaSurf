@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<!--
+  String.prototype.replace and match with a RegExp ask once whether the
+  regexp and RegExp.prototype are as made (js_regexp_flag_bits in
+  quickjs.c, VitaSurf) and take its compiled flags, where each call made
+  the flags string, searched it for g, u and v and asked again two or
+  three times; the plain-string replace keeps up to eight groups' captures
+  on the stack, writes lastIndex once, and gives back the string itself
+  when nothing matched. A sort comparing replaced strings on BBC's page
+  made 570,000 such checks. A modified regexp, prototype, flags or exec
+  must still be heard. Each answer must be the one Node gives, which is
+  written here; each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Regexp replace flags</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function add(n, f) { var v; try { v = f(); v = typeof v + ':' + JSON.stringify(v); } catch (e) { v = 'E:' + (e && e.name); } out.push([n, v]); }
+  add('literal global',()=>'a-b-c'.replace(/-/g,'+'));
+  add('literal first',()=>'a-b-c'.replace(/-/,'+'));
+  add('no match',()=>'abc'.replace(/x/g,'y'));
+  add('no match same',()=>{var s='ab'+'cd';return s.replace(/x/,'y')===s;});
+  add('empty matches',()=>'abc'.replace(/(?:)/g,'-'));
+  add('empty unicode',()=>'a😀b'.replace(/(?:)/gu,'-'));
+  add('empty non-unicode',()=>'a😀b'.replace(/(?:)/g,'-').length);
+  add('many groups',()=>'abcdefghijkl'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/g,'X'));
+  add('many groups $',()=>'abcdefghijkl'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/g,'$10$1'));
+  add('dollar',()=>'abc'.replace(/b/g,'[$&]'));
+  add('fn',()=>'a1b2'.replace(/\d/g,function(m,i){return '<'+m+i+'>';}));
+  add('lastIndex after global',()=>{var r=/a/g;r.lastIndex=5;'aaa'.replace(r,'b');return r.lastIndex;});
+  add('lastIndex after first',()=>{var r=/a/;r.lastIndex=5;'aaa'.replace(r,'b');return r.lastIndex;});
+  add('lastIndex frozen global',()=>{var r=/a/g;Object.defineProperty(r,'lastIndex',{writable:false});return 'aaa'.replace(r,'b');});
+  add('lastIndex frozen nonglobal',()=>{var r=/a/;Object.defineProperty(r,'lastIndex',{writable:false});return 'aaa'.replace(r,'b');});
+  add('sticky',()=>{var r=/a/y;r.lastIndex=1;return ['baa'.replace(r,'X'),r.lastIndex];});
+  add('sticky global',()=>'aab'.replace(/a/gy,'X'));
+  add('proto exec',()=>{var e=RegExp.prototype.exec;RegExp.prototype.exec=function(s){var r=e.call(this,s);if(r)r[0]='a';return r;};try{return 'xay'.replace(/a/,'Q')+'|'+'xay'.match(/a/);}finally{RegExp.prototype.exec=e;}});
+  add('own exec',()=>{var r=/a/g;var n=0;r.exec=function(s){return n++<2?{0:'a',index:n,length:1}:null;};return 'aaaa'.replace(r,'b');});
+  add('match non-global',()=>JSON.stringify('xaya'.match(/a(y)?/)));
+  add('match global',()=>'xaya'.match(/a/g));
+  add('match none',()=>'xyz'.match(/a/g));
+  add('match empty global',()=>'abc'.match(/(?:)/g));
+  add('match lastIndex',()=>{var r=/a/g;r.lastIndex=2;'aaa'.match(r);return r.lastIndex;});
+  add('match nonglobal lastIndex',()=>{var r=/a/;r.lastIndex=2;'aaa'.match(r);return r.lastIndex;});
+  add('match sticky',()=>{var r=/a/y;r.lastIndex=1;return [JSON.stringify('baa'.match(r)),r.lastIndex];});
+  add('replace wide',()=>'一-丁-'.replace(/-/g,'+'));
+  add('replace symbol obj',()=>{var o={[Symbol.replace](s,r){return 'custom';}};return 'abc'.replace(o,'x');});
+  add('ignore case',()=>'AbC'.replace(/[^a-z]/gi,'').length);
+  add('trim',()=>'  ab  '.replace(/^\s+|\s+$/g,''));
+  add('lastIndex obj global',()=>{var r=/a/g;var c=0;r.lastIndex={valueOf(){c++;return 0}};'aa'.replace(r,'b');return c;});
+  add('match lastIndex obj',()=>{var r=/a/;var c=0;r.lastIndex={valueOf(){c++;return 0}};'aa'.match(r);return c;});
+  return out;
+}
+var WANT = {
+"literal global": "string:\"a+b+c\"",
+"literal first": "string:\"a+b-c\"",
+"no match": "string:\"abc\"",
+"no match same": "boolean:true",
+"empty matches": "string:\"-a-b-c-\"",
+"empty unicode": "string:\"-a-\ud83d\ude00-b-\"",
+"empty non-unicode": "number:9",
+"many groups": "string:\"Xkl\"",
+"many groups $": "string:\"jakl\"",
+"dollar": "string:\"a[b]c\"",
+"fn": "string:\"a<11>b<23>\"",
+"lastIndex after global": "number:0",
+"lastIndex after first": "number:5",
+"lastIndex frozen global": "E:TypeError",
+"lastIndex frozen nonglobal": "string:\"baa\"",
+"sticky": "object:[\"bXa\",2]",
+"sticky global": "string:\"XXb\"",
+"proto exec": "string:\"xQy|a\"",
+"own exec": "string:\"abba\"",
+"match non-global": "string:\"[\\\"ay\\\",\\\"y\\\"]\"",
+"match global": "object:[\"a\",\"a\"]",
+"match none": "object:null",
+"match empty global": "object:[\"\",\"\",\"\",\"\"]",
+"match lastIndex": "number:0",
+"match nonglobal lastIndex": "number:2",
+"match sticky": "object:[\"[\\\"a\\\"]\",2]",
+"replace wide": "string:\"\u4e00+\u4e01+\"",
+"replace symbol obj": "string:\"custom\"",
+"ignore case": "number:3",
+"trim": "string:\"ab\"",
+"lastIndex obj global": "number:0",
+"match lastIndex obj": "number:1"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('regexp-replace-flags: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('regexp-replace-flags: done');
+</script>
+</body></html>

@@ -1,0 +1,121 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index b648162..552278a 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4749,8 +4749,10 @@ static bool restyle_same_boxes(const html_content *c, const struct box *box,
+ 			return false;
+ 	}
+ 	/* what a replaced element was built with from its size, but for
+-	 * an image's, which a restyle keeps (restyle_replace_dim) */
+-	if ((box->flags & IS_REPLACED) != 0 &&
++	 * an image's, which a restyle keeps (restyle_replace_dim), and an
++	 * iframe's, which box_iframe does not read: layout gives its
++	 * window the box's size */
++	if ((box->flags & IS_REPLACED) != 0 && box->iframe == NULL &&
+ 			!restyle_is_image(box, box->node)) {
+ 		css_fixed va = 0, vb = 0;
+ 		css_unit ua = CSS_UNIT_PX, ub = CSS_UNIT_PX;
+@@ -4837,6 +4839,7 @@ static const char *restyle_boxes_detail(const struct box *box,
+ 		else if (!css_computed_style_same_boxes(sa, sb))
+ 			what = "another property the boxes are built from";
+ 		else if ((box->flags & IS_REPLACED) != 0 &&
++				box->iframe == NULL &&
+ 				!restyle_is_image(box, box->node))
+ 			what = "a replaced element's width or height";
+ 		else
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 8450363..004709d 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6967,6 +6967,17 @@ content_done:
+ 				 strcasecmp(name, "enterkeyhint") == 0 ||
+ 				 strcasecmp(name, "placeholder") == 0))
+ 			special = false;
++		/* An iframe's size and alignment are hints its style takes
++		 * as an image's are, and layout gives its window the box's
++		 * size: NPR's page was built again three times for an
++		 * advert's height, 1.6 to 1.8 s each in build 841's log
++		 * (VitaSurf). */
++		if (box != NULL && tag != NULL &&
++				strcasecmp(dom_string_data(tag), "IFRAME") ==
++				0 && (strcasecmp(name, "width") == 0 ||
++				strcasecmp(name, "height") == 0 ||
++				strcasecmp(name, "align") == 0))
++			special = false;
+ 		/* An image's size, border and spacing are hints its style
+ 		 * takes when it is selected again (restyle_replace_dim):
+ 		 * stackoverflow.com's page was built again for a width an
+@@ -7166,10 +7177,26 @@ content_done:
+ 				 strcasecmp(name, "sizes") == 0)) {
+ 			int got = html_img_reselect(c, ch->node, box);
+ 
++			/* one built with no image, or whose image is gone,
++			 * is built again with the block around it, as for
++			 * new content there, where box_image fetches what
++			 * it shows now: ESPN's images given their src after
++			 * load had the page built again, 0.8 s in build
++			 * 841's log (VitaSurf) */
+ 			if (got < 0) {
+-				ATTR_WHY("%s on an <img> with no image "
+-						"to replace", name);
+-				res = BOX_RESTYLE_LAYOUT;
++				r = box_rebuild_content(c, ch->node, built,
++						&n_built, sizeof(built) /
++						sizeof(built[0]));
++				abs_only = false;
++				if (r == BOX_RESTYLE_LAYOUT) {
++					ATTR_WHY("%s on an <img> with no "
++							"image to replace: %s",
++							name,
++							box_restyle_why());
++					res = BOX_RESTYLE_LAYOUT;
++				} else if (r > res) {
++					res = r;
++				}
+ 			} else if (got > 0 && res < BOX_RESTYLE_PAINT) {
+ 				res = BOX_RESTYLE_PAINT;
+ 			}
+@@ -7185,10 +7212,21 @@ content_done:
+ 				int got = html_img_reselect(c, img, ib);
+ 
+ 				if (got < 0) {
+-					ATTR_WHY("%s on a <source> whose img "
+-							"has no image to "
+-							"replace", name);
+-					res = BOX_RESTYLE_LAYOUT;
++					r = box_rebuild_content(c, img, built,
++							&n_built,
++							sizeof(built) /
++							sizeof(built[0]));
++					abs_only = false;
++					if (r == BOX_RESTYLE_LAYOUT) {
++						ATTR_WHY("%s on a <source> "
++							"whose img has no "
++							"image to replace: %s",
++							name,
++							box_restyle_why());
++						res = BOX_RESTYLE_LAYOUT;
++					} else if (r > res) {
++						res = r;
++					}
+ 				} else if (got > 0 &&
+ 						res < BOX_RESTYLE_PAINT) {
+ 					res = BOX_RESTYLE_PAINT;
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index 35d81cd..7452303 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -728,6 +728,13 @@ html_object_callback(hlcache_handle *object,
+ 					  false,
+ 					  c->base.available_width,
+ 					  c->base.available_height);
++		} else {
++			/* too soon after the last pass: laid out once the
++			 * wait is up, where it had waited for something
++			 * else to lay the page out, so an image a script
++			 * gave a page just laid out kept the size of its
++			 * box without one (VitaSurf) */
++			html_object_schedule_reformat(c);
+ 		}
+ 	}
+ 

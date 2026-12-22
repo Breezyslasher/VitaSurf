@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!--
+  Two attribute changes that build nothing (VitaSurf, patch 0616): a
+  data-* attribute on an inline <svg>, which the picture is not drawn
+  from, and a srcdoc given to an iframe whose frame is not yet made (the
+  ninth, past the eight script makes) or is somewhere else, which the
+  frames' reconciliation after the next layout sends where the box's
+  record says. Each line must say PASS, and the harness log must show no
+  "layout rebuilt" line.
+-->
+<html><head><meta charset="utf-8"><title>Quiet srcdoc and svg data</title>
+<style>body { margin: 0; } #box iframe { width: 200px; height: 60px; border: 0; }</style>
+</head>
+<body>
+<svg id="pic" width="40" height="30" viewBox="0 0 40 30"><rect width="40" height="30" fill="#36c"/></svg>
+<div id="box"></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) {
+  var l = (got === want ? 'PASS ' : 'FAIL ') + name +
+    (got === want ? '' : ': ' + JSON.stringify(got) + ', want ' + JSON.stringify(want));
+  out.push(l); console.log('iframe-srcdoc-svg-data: ' + l);
+  document.getElementById('out').textContent = out.join('\n');
+}
+function text(f) {
+  try { return f.contentDocument.body.textContent; } catch (e) { return 'error: ' + e; }
+}
+window.addEventListener('load', function () {
+  setTimeout(function () {
+    var svg = document.getElementById('pic');
+    svg.setAttribute('data-test-id', 'logo');
+    svg.setAttribute('aria-label', 'a blue box');
+  }, 300);
+  setTimeout(function () {
+    var svg = document.getElementById('pic');
+    /* eight frames first: past them script makes no frame of its own,
+       and the ninth's frame is made once its box is laid out */
+    for (var i = 0; i < 8; i++) {
+      var g = document.createElement('iframe');
+      g.srcdoc = '<p>frame ' + i + '</p>';
+      document.getElementById('box').appendChild(g);
+      void g.contentWindow;
+    }
+    var f = document.createElement('iframe');
+    f.srcdoc = '<p>first</p>';
+    document.getElementById('box').appendChild(f);
+    f.srcdoc = '<p>second</p>';
+    setTimeout(function () {
+      ok('the svg keeps its size', svg.getBoundingClientRect().width, 40);
+      ok('the svg has its new attribute', svg.getAttribute('data-test-id'), 'logo');
+      ok('the frame has its box', f.getBoundingClientRect().width, 200);
+      ok('the frame before it is there', text(document.getElementById('box').children[7]), 'frame 7');
+      ok('the frame shows the last srcdoc', text(f), 'second');
+      f.srcdoc = '<p>third</p>';
+      setTimeout(function () {
+        ok('a later srcdoc too', text(f), 'third');
+        ok('finished', true, true);
+      }, 600);
+    }, 800);
+  }, 700);
+});
+</script>
+</body></html>

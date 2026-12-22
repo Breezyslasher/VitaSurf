@@ -1,0 +1,170 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index e091992..b768302 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -444,10 +444,10 @@ static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
+ 		css_select_ctx *fresh)
+ {
+ 	const css_dynamic_key **keys = NULL;
+-	unsigned n_keys = 0, alloc = 0, n_sheets = 0, budget = 3000;
++	unsigned n_keys = 0, alloc = 0, n_sheets = 0, budget, budget_start;
+ 	unsigned matched = 0, visited = 0;
+ 	uint32_t n_old = 0, n_new = 0;
+-	uint64_t t0 = 0, t1 = 0;
++	uint64_t t0 = 0, t1 = 0, t_sel = 0;
+ 	enum box_restyle res;
+ 	const char *why = NULL;
+ 	bool fonts = false;
+@@ -471,9 +471,11 @@ static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
+ 		return false;
+ 	}
+ 	why = NULL;
++	budget = budget_start = html_restyle_budget(c);
+ 	res = box_restyle_keyed(c, keys, n_keys, 1500, &budget, &matched,
+ 			&visited);
+ 	free(keys);
++	nsu_getmonotonic_ms(&t_sel);
+ 	if (res != BOX_RESTYLE_LAYOUT && !html_restyle_apply(c, (int) res)) {
+ 		why = "the page could not be laid out now";
+ 		res = BOX_RESTYLE_LAYOUT;
+@@ -493,10 +495,16 @@ static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
+ 	if (fonts)
+ 		html_webfont_request_all(c);
+ 	if (n_sheets > 0)
++		/* what the time went on (VitaSurf): the Guardian's one
++		   element with a key took 2717 ms in build 874's log, and
++		   nothing said whether selecting or the layout after */
+ 		vita_log("css: %u sheets joined or left the cascade after "
+ 			 "the page was built, %u of %u elements with a key of "
+-			 "theirs, restyled in place in %u ms", n_sheets,
+-			 matched, visited, (unsigned) (t1 - t0));
++			 "theirs, restyled in place in %u ms: %u elements "
++			 "selected again in %u ms, the layout %u ms", n_sheets,
++			 matched, visited, (unsigned) (t1 - t0),
++			 budget_start - budget, (unsigned) (t_sel - t0),
++			 (unsigned) (t1 - t_sel));
+ 	return true;
+ }
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index d638c43..94722d7 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2006,6 +2006,37 @@ uint8_t html_container_lookup(html_content *c, dom_node *node,
+ 	return status;
+ }
+ 
++/** How many elements one batch of changes may select again, at least. */
++#define HTML_ATTR_BUDGET 3000
++/** And at most: past qjs.c's RELAYOUT_MAX_ELEMENTS a page is not built
++ * again at all, and a restyle in place is the only way a change reaches
++ * it. */
++#define HTML_ATTR_BUDGET_MAX 6000
++
++/**
++ * How many elements a restyle in place may select again for one batch
++ * (VitaSurf): as many as the page has, between the bounds above. Past the
++ * budget the page is built again, which selects every element of it
++ * anyway, and the restyle done so far is thrown away; a budget fixed at
++ * 3000 had a class on a DIV of Wikipedia's mobile page, 5239 elements,
++ * restyle for 1172 ms on the Vita in build 874's log before the page was
++ * built all the same.
++ */
++/* exported interface documented in html/private.h */
++unsigned html_restyle_budget(html_content *c)
++{
++	dom_node *n = NULL;
++	unsigned count = 0;
++
++	if (c->document == NULL)
++		return HTML_ATTR_BUDGET;
++	while (count < HTML_ATTR_BUDGET_MAX && (n =
++			dom_node_vita_next_element((dom_node *) c->document,
++				n)) != NULL)
++		count++;
++	return count < HTML_ATTR_BUDGET ? HTML_ATTR_BUDGET : count;
++}
++
+ static void html_containers_free(struct html_container_size *t, unsigned n)
+ {
+ 	unsigned i;
+@@ -2027,7 +2058,7 @@ static void html_containers_restyle(void *p)
+ {
+ 	html_content *c = p;
+ 	enum box_restyle res = BOX_RESTYLE_SAME, r;
+-	unsigned budget = 3000, reach = 0, i, n_changed, n_restyled = 0;
++	unsigned budget, reach = 0, i, n_changed, n_restyled = 0;
+ 	uint64_t t0 = 0, t1 = 0, t_sel = 0;
+ 	const char *why = NULL;
+ 	struct html_container_size *t;
+@@ -2058,6 +2089,7 @@ static void html_containers_restyle(void *p)
+ 		return;
+ 	}
+ 	nsu_getmonotonic_ms(&t0);
++	budget = html_restyle_budget(c);
+ 	if (all) {
+ 		why = "there was no room to note which";
+ 		res = BOX_RESTYLE_LAYOUT;
+@@ -2070,7 +2102,8 @@ static void html_containers_restyle(void *p)
+ 			continue;
+ 		reach += box_restyle_reach(c, t[i].node, budget + 1);
+ 		if (reach > budget) {
+-			why = "more than 3000 elements are inside them";
++			why = "more elements are inside them than may be "
++					"restyled in place";
+ 			res = BOX_RESTYLE_LAYOUT;
+ 			goto done;
+ 		}
+@@ -6704,9 +6737,6 @@ static enum box_restyle html_restyle_siblings(html_content *c, dom_node *n,
+ 	return result;
+ }
+ 
+-/** How many elements one batch of changes may select again. */
+-#define HTML_ATTR_BUDGET 3000
+-
+ /* exported interface documented in html/html.h */
+ void html_fragment_navigated(struct hlcache_handle *h, nsurl *url)
+ {
+@@ -6990,7 +7020,7 @@ bool html_restyle_attrs(html_content *c,
+ 		const struct html_attr_change *changes, unsigned n,
+ 		int *result, char *why, size_t why_len)
+ {
+-	unsigned budget = HTML_ATTR_BUDGET, i, n_built = 0;
++	unsigned budget, budget_start, i, n_built = 0;
+ 	enum box_restyle res = BOX_RESTYLE_SAME, r;
+ 	/* the blocks built again for new text, each once (VitaSurf) */
+ 	dom_node *built[16];
+@@ -7017,6 +7047,7 @@ bool html_restyle_attrs(html_content *c,
+ 			 c->base.status != CONTENT_STATUS_DONE))
+ 		return false;
+ 	nsu_getmonotonic_ms(&t_start);
++	budget = budget_start = html_restyle_budget(c);
+ 
+ #define ATTR_WHY(...) snprintf(why, why_len, __VA_ARGS__)
+ 
+@@ -7848,7 +7879,7 @@ content_done:
+ 					area.x1 - area.x0, area.y1 - area.y0);
+ 	}
+ 	if (res != BOX_RESTYLE_LAYOUT && why_len > 0)
+-		html_restyle_summary(changes, n, HTML_ATTR_BUDGET - budget,
++		html_restyle_summary(changes, n, budget_start - budget,
+ 				res == BOX_RESTYLE_REFLOW ?
+ 				html_reflow_ms_last : 0,
+ 				(unsigned) (t_built - t_start),
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index ea55c4e..f42aa26 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -720,6 +720,12 @@ struct html_attr_change {
+ 	bool out;
+ };
+ 
++/**
++ * How many elements a restyle in place may select again for one batch
++ * (VitaSurf): as many as the page has, at least 3000 and at most 6000.
++ */
++unsigned html_restyle_budget(html_content *c);
++
+ /**
+  * Put attribute changes on the box tree without building it again
+  * (VitaSurf): restyle the elements and what the sheets reach from them,

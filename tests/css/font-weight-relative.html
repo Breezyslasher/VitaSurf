@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- font-weight: bolder and lighter are a weight relative to the
+     parent's, made a number as the style is computed, as CSS Fonts 4's
+     table has them (VitaSurf): libcss kept the keyword, which the font
+     code drew at 400, so Tailwind's "strong { font-weight: bolder }"
+     was never bold (Audiobookshelf's share dialog), and the computed
+     style gave 700 and 400 whatever the parent. Expected: every line
+     PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"></head><body>
+<p style="font-weight:400"><strong id=a style="font-weight:bolder">x</strong></p>
+<p style="font-weight:100"><b id=b style="font-weight:bolder">x</b></p>
+<p style="font-weight:700"><b id=c style="font-weight:bolder">x</b></p>
+<p style="font-weight:600"><b id=d style="font-weight:lighter">x</b></p>
+<p style="font-weight:300"><b id=e style="font-weight:lighter">x</b></p>
+<p style="font-weight:800"><b id=f style="font-weight:lighter">x</b></p>
+<p><b id=g style="font-weight:bolder"><b id=h style="font-weight:bolder">x</b></b></p>
+<p style="font-weight:bold"><span id=i style="font-weight:lighter"><span id=j>x</span></span></p>
+<script>
+function t(label, got, want) { console.log('font-weight-relative: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function w(id) { return getComputedStyle(document.getElementById(id)).fontWeight; }
+addEventListener('load', function () {
+  t('bolder than 400', w('a'), '700');
+  t('bolder than 100', w('b'), '400');
+  t('bolder than 700', w('c'), '900');
+  t('lighter than 600', w('d'), '400');
+  t('lighter than 300', w('e'), '100');
+  t('lighter than 800', w('f'), '700');
+  t('bolder than bolder', w('h'), '900');
+  t('lighter than bold, inherited', w('j'), '400');
+});
+</script></body></html>

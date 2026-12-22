@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<!--
+  for-in over an ordinary object and obj[key] = value with a string key
+  (VitaSurf): for-in reads an ordinary object's keys from its shape, held,
+  where they were listed into an array and copied into an object of
+  their own, and asks an ordinary prototype for enumerable keys from its
+  shape; a store with a key that is an atom sets an own writable value
+  or adds a property in the interpreter, where it went through
+  ToPropertyKey and the general set. React copies every element's props
+  so. Each line must say PASS; every answer is the one Node gives.
+-->
+<html><head><meta charset="utf-8"><title>for-in and keyed stores</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('forin-keyed-store: ' + l); }
+var CASES = [
+  ['plain keys in order', function () { var o = { b: 1, a: 2, c: 3 }, r = []; for (var k in o) r.push(k); return r.join(); }],
+  ['index keys first, ascending', function () { var o = { b: 1, 2: 'x', a: 2, 0: 'y', 10: 'z' }, r = []; for (var k in o) r.push(k); return r.join(); }],
+  ['an index past the int atoms', function () { var o = { b: 1 }; o['4294967294'] = 1; o.a = 2; o['4294967295'] = 3; var r = []; for (var k in o) r.push(k); return r.join(); }],
+  ['symbols left out', function () { var s = Symbol('s'), o = { a: 1 }; o[s] = 2; o.b = 3; var r = []; for (var k in o) r.push(typeof k + ':' + String(k)); return r.join(); }],
+  ['not enumerable left out', function () { var o = { a: 1, b: 2 }; Object.defineProperty(o, 'h', { value: 3, enumerable: false }); o.c = 4; var r = []; for (var k in o) r.push(k); return r.join(); }],
+  ['deleted before it is reached', function () { var o = { a: 1, b: 2, c: 3 }, r = []; for (var k in o) { r.push(k); if (k === 'a') delete o.b; } return r.join(); }],
+  ['deleted and added again', function () { var o = { a: 1, b: 2, c: 3 }, r = []; for (var k in o) { r.push(k); if (k === 'a') { delete o.b; o.b = 9; } } return r.join() + '|' + Object.keys(o).join(); }],
+  ['added during the loop', function () { var o = { a: 1, b: 2 }, r = []; for (var k in o) { r.push(k); o['n' + k] = 1; } return r.join() + '|' + Object.keys(o).join(); }],
+  ['shape shared by two objects', function () { var a = { x: 1, y: 2 }, b = { x: 3, y: 4 }, r = []; for (var k in a) { r.push(k); delete b.y; } for (var k2 in b) r.push(k2); return r.join(); }],
+  ['made not enumerable in the loop', function () { var o = { a: 1, b: 2, c: 3 }, r = []; for (var k in o) { r.push(k); if (k === 'a') Object.defineProperty(o, 'b', { enumerable: false }); } return r.join(); }],
+  ['enumerable on the prototype', function () { var p = { pa: 1 }, o = Object.create(p); o.a = 1; var r = []; for (var k in o) r.push(k); return r.join(); }],
+  ['shadowed by a hidden own key', function () { var p = { a: 1, b: 2 }, o = Object.create(p); Object.defineProperty(o, 'a', { value: 0, enumerable: false }); var r = []; for (var k in o) r.push(k); return r.join(); }],
+  ['Object.prototype given an enumerable key', function () { Object.prototype.zzExtra = 1; var r = []; try { for (var k in { a: 1 }) r.push(k); } finally { delete Object.prototype.zzExtra; } return r.join(); }],
+  ['a class instance', function () { class A { constructor() { this.x = 1; this.y = 2; } m() {} } var r = []; for (var k in new A()) r.push(k); return r.join(); }],
+  ['a null-prototype object', function () { var o = Object.create(null); o.q = 1; o.p = 2; var r = []; for (var k in o) r.push(k); return r.join(); }],
+  ['an array with extra keys', function () { var a = [5, 6]; a.x = 1; var r = []; for (var k in a) r.push(k); return r.join(); }],
+  ['a string', function () { var r = []; for (var k in 'ab') r.push(k); return r.join(); }],
+  ['a proxy', function () { var log = [], p = new Proxy({ a: 1, b: 2 }, { ownKeys: function (t) { log.push('ownKeys'); return Reflect.ownKeys(t); } }); var r = []; for (var k in p) r.push(k); return r.join() + '|' + log.join(); }],
+  ['null and undefined', function () { var r = 0; for (var k in null) r++; for (var k2 in undefined) r++; return r; }],
+  ['getters not called', function () { var n = 0, o = { get g() { n++; return 1; }, a: 2 }, r = []; for (var k in o) r.push(k); return r.join() + n; }],
+  ['nested loops over one object', function () { var o = { a: 1, b: 2 }, r = []; for (var i in o) for (var j in o) r.push(i + j); return r.join(); }],
+  ['props copied as React does', function () { var hop = Object.prototype.hasOwnProperty, f = { className: 'c', key: 'k', id: 7, ref: null }, s = {}; for (var k in f) hop.call(f, k) && k !== 'key' && k !== 'ref' && (s[k] = f[k]); return JSON.stringify(s); }],
+  ['store over an own value', function () { var o = { a: 1 }, k = 'a'; o[k] = 2; return o.a; }],
+  ['store adds in order', function () { var o = {}, ks = ['z', 'y', 'x']; for (var i = 0; i < 3; i++) o[ks[i]] = i; return Object.keys(o).join() + JSON.stringify(o); }],
+  ['store over a read-only own key, sloppy', function () { var o = {}; Object.defineProperty(o, 'r', { value: 1, writable: false }); var k = 'r'; o[k] = 2; return o.r; }],
+  ['store over a read-only own key, strict', function () { 'use strict'; var o = {}; Object.defineProperty(o, 'r', { value: 1, writable: false }); var k = 'r'; try { o[k] = 2; return 'no throw'; } catch (e) { return e.constructor.name; } }],
+  ['store with a read-only key up the chain, sloppy', function () { var p = {}; Object.defineProperty(p, 'r', { value: 1, writable: false }); var o = Object.create(p), k = 'r'; o[k] = 2; return o.r + ',' + Object.keys(o).length; }],
+  ['store with a read-only key up the chain, strict', function () { 'use strict'; var p = {}; Object.defineProperty(p, 'r', { value: 1, writable: false }); var o = Object.create(p), k = 'r'; try { o[k] = 2; return 'no throw'; } catch (e) { return e.constructor.name; } }],
+  ['store with a setter up the chain', function () { var log = [], p = { set s(v) { log.push(v); } }, o = Object.create(p), k = 's'; o[k] = 5; return log.join() + ',' + Object.keys(o).length; }],
+  ['store over an own setter', function () { var log = [], o = { set s(v) { log.push(v); } }, k = 's'; o[k] = 6; return log.join(); }],
+  ['store to a frozen object', function () { var o = Object.freeze({ a: 1 }), k = 'a', k2 = 'b'; o[k] = 2; o[k2] = 3; return o.a + ',' + o.b; }],
+  ['store to a non-extensible object, strict', function () { 'use strict'; var o = Object.preventExtensions({ a: 1 }), k = 'b'; try { o[k] = 2; return 'no throw'; } catch (e) { return e.constructor.name; } }],
+  ['store to __proto__ by key', function () { var o = {}, k = '__proto__', p = { x: 1 }; o[k] = p; return (Object.getPrototypeOf(o) === p) + ',' + o.x + ',' + Object.keys(o).length; }],
+  ['store a name on an array', function () { var a = [1, 2], k = 'name'; a[k] = 'n'; return a.name + a.length; }],
+  ['store length on an array by key', function () { var a = [1, 2, 3], k = 'length'; a[k] = 1; return a.length + ',' + a.join(); }],
+  ['store on a proxy by key', function () { var log = [], p = new Proxy({}, { set: function (t, k, v) { log.push(k + '=' + v); t[k] = v; return true; } }), k = 'q'; p[k] = 4; return log.join(); }],
+  ['store on a function by key', function () { function f() {} var k = 'tag'; f[k] = 1; var k2 = 'name'; f[k2] = 'x'; return f.tag + f.name; }],
+  ['store on the global object by key', function () { var g = typeof globalThis !== 'undefined' ? globalThis : this, k = 'zzGlobalKey'; g[k] = 3; var r = zzGlobalKey; delete g[k]; return r; }],
+  ['store with a key from a concatenation', function () { var o = {}, k = 'ab' + 'cd'; o[k] = 1; var k2 = ['ab', 'cd'].join(''); o[k2] = 2; return o.abcd + Object.keys(o).length; }],
+  ['store with a numeric string key', function () { var o = {}, k = '7', k2 = '07'; o[k] = 'a'; o[k2] = 'b'; return Object.keys(o).join() + ',' + o[7]; }],
+  ['store on a String object by key', function () { var s = new String('ab'), k = 'x', k2 = 'length'; s[k] = 1; s[k2] = 9; return s.x + ',' + s.length; }],
+  ['store then shape check', function () { function P() { this.a = 1; } var o1 = new P(), o2 = new P(), k = 'b'; o1[k] = 2; o2[k] = 3; return JSON.stringify(o1) + JSON.stringify(o2); }]
+];
+var WANT = {
+"plain keys in order": "b,a,c",
+"index keys first, ascending": "0,2,10,b,a",
+"an index past the int atoms": "4294967294,b,a,4294967295",
+"symbols left out": "string:a,string:b",
+"not enumerable left out": "a,b,c",
+"deleted before it is reached": "a,c",
+"deleted and added again": "a,b,c|a,c,b",
+"added during the loop": "a,b|a,b,na,nb",
+"shape shared by two objects": "x,y,x",
+"made not enumerable in the loop": "a,b,c",
+"enumerable on the prototype": "a,pa",
+"shadowed by a hidden own key": "b",
+"Object.prototype given an enumerable key": "a,zzExtra",
+"a class instance": "x,y",
+"a null-prototype object": "q,p",
+"an array with extra keys": "0,1,x",
+"a string": "0,1",
+"a proxy": "a,b|ownKeys",
+"null and undefined": "0",
+"getters not called": "g,a0",
+"nested loops over one object": "aa,ab,ba,bb",
+"props copied as React does": "{\"className\":\"c\",\"id\":7}",
+"store over an own value": "2",
+"store adds in order": "z,y,x{\"z\":0,\"y\":1,\"x\":2}",
+"store over a read-only own key, sloppy": "1",
+"store over a read-only own key, strict": "TypeError",
+"store with a read-only key up the chain, sloppy": "1,0",
+"store with a read-only key up the chain, strict": "TypeError",
+"store with a setter up the chain": "5,0",
+"store over an own setter": "6",
+"store to a frozen object": "1,undefined",
+"store to a non-extensible object, strict": "TypeError",
+"store to __proto__ by key": "true,1,0",
+"store a name on an array": "n2",
+"store length on an array by key": "1,1",
+"store on a proxy by key": "q=4",
+"store on a function by key": "1f",
+"store on the global object by key": "3",
+"store with a key from a concatenation": "3",
+"store with a numeric string key": "7,07,a",
+"store on a String object by key": "1,2",
+"store then shape check": "{\"a\":1,\"b\":2}{\"a\":1,\"b\":3}"
+};
+CASES.forEach(function (c) { var got; try { got = String(c[1]()); } catch (e) { got = 'threw ' + e; } ok(c[0], got, WANT[c[0]]); });
+document.getElementById('out').textContent = out.join('\n');
+console.log('forin-keyed-store: done');
+</script></body></html>

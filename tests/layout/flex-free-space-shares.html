@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- A flex line's free space is shared by a running total, so the shares
+     add up to it (VitaSurf): an auto margin's share had its remainder
+     added to every auto margin, three sharing 92 px took 96 and the last
+     item ran past the end, and the space- values dropped theirs, so the
+     last item fell short of it; and a column-reverse container of auto
+     height, which has no height when its items are placed, put them some
+     two thousand million pixels up. Expected: every line PASS, the
+     values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+.w { width: 300px; margin-bottom: 10px }
+.f { display: flex }
+.i { width: 33px; height: 5px }
+</style></head><body>
+<div class="w" style="width:210px"><div class="f" id="am">
+  <div id="am1" style="margin:auto 0 auto auto"></div><div id="am2" style="margin:0 18px 0 auto"></div><div id="am3" style="margin:0 0 0 auto"><div style="width:100px"></div></div>
+</div></div>
+<div class="w"><div class="f" style="justify-content:space-between" id="sb"><div class="i"></div><div class="i"></div><div class="i"></div><div class="i" id="sb4"></div></div></div>
+<div class="w"><div class="f" style="justify-content:space-around"><div class="i" id="sa1"></div><div class="i"></div><div class="i"></div><div class="i" id="sa4"></div></div></div>
+<div class="w"><div class="f" style="justify-content:space-evenly"><div class="i" id="se1"></div><div class="i"></div><div class="i"></div><div class="i" id="se4"></div></div></div>
+<div class="w"><div class="f" style="flex-direction:column-reverse" id="cr"><div id="cr1"></div></div></div>
+<div class="w"><div class="f" style="flex-direction:column-reverse;gap:7px" id="cg"><div id="cg1" style="height:20px"></div><div id="cg2" style="height:30px"></div></div></div>
+<script>
+function t(label, got, want) { console.log('flex-free-space-shares: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function r(id) { return document.getElementById(id).getBoundingClientRect(); }
+function rel(id, to) { var a = r(id), b = r(to); return Math.round(a.left - b.left) + ',' + Math.round(a.top - b.top) + ' ' + Math.round(a.width) + 'x' + Math.round(a.height); }
+addEventListener('load', function () { setTimeout(function () {
+  t('three auto margins share 92 px', rel('am2', 'am') + ' ' + rel('am3', 'am'), '61,0 0x0 110,0 100x0');
+  t('space-between ends at the end', rel('sb4', 'sb'), '267,0 33x5');
+  t('space-around', Math.round(r('sa1').left) + ' ' + Math.round(r('sa4').left), '21 246');
+  t('space-evenly', Math.round(r('se1').left) + ' ' + Math.round(r('se4').left), '34 233');
+  t('column-reverse of auto height, an empty item', rel('cr1', 'cr') + ' ' + Math.round(r('cr').height), '0,0 300x0 0');
+  t('column-reverse of auto height with a gap', rel('cg1', 'cg') + ' ' + rel('cg2', 'cg'), '0,37 300x20 0,0 300x30');
+}, 0); });
+</script>
+</body></html>

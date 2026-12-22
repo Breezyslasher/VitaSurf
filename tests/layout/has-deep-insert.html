@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- A child put in anywhere under an element a :has() was asked of, with
+     what the :has() asks for, makes it match (html_restyle_has_child in
+     html.c, VitaSurf): for a :has() in the subject's compound and for one
+     left of a combinator. It had been built in with no :has() asked
+     again. Expected: every line PASS, the changes put on the page
+     without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0 }
+.wrap:has(.deep) .flag2 { height: 13px }
+.flag2 { height: 1px }
+.w2:has(.deep) { height: 40px }
+</style></head><body>
+<div class=wrap><div><div id=gc></div></div><div class=flag2 id=flag2></div></div>
+<div class=w2 id=w2><div><div id=gc2></div></div></div>
+<script>
+function t(label, got, want) { console.log('has-deep-insert: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  var d = document.createElement('span'); d.className = 'deep'; document.getElementById('gc').appendChild(d);
+  var e = document.createElement('span'); e.className = 'deep'; document.getElementById('gc2').appendChild(e);
+  setTimeout(function () {
+    t('outer :has() sees a deep insertion', document.getElementById('flag2').offsetHeight, 13);
+    t('subject :has() sees a deep insertion', document.getElementById('w2').offsetHeight, 40);
+    document.getElementById('gc').removeChild(d);
+    document.getElementById('gc2').textContent = '';
+    setTimeout(function () {
+      t('outer :has() sees a deep removal', document.getElementById('flag2').offsetHeight, 1);
+      t('subject :has() sees a deep removal', document.getElementById('w2').offsetHeight, 0);
+      console.log('has-deep-insert: done');
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

@@ -23,6 +23,8 @@
 #include <errno.h>
 #include <iconv.h>
 #include <malloc.h>
+#include <reent.h>
+#include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,8 +33,10 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/socket.h>
 
 #include "utils/nsoption.h"
+#include "vita_cdm.h"
 #include "content/content_factory.h"
 #include "netsurf/content_type.h"
 
@@ -43,6 +47,7 @@
 #include <mbedtls/x509_crt.h>
 
 #include "vita_platform.h"
+#include "vita_remote.h"
 
 /* Where vita_log() writes. stderr once it is redirected, else a plain file. */
 static FILE *logf = NULL;
@@ -154,6 +159,18 @@ void vita_options_floor(void)
 	if (nsoption_int(memory_cache_size) < 24 * 1024 * 1024) {
 		nsoption_set_int(memory_cache_size, 24 * 1024 * 1024);
 	}
+	/*
+	 * One window, whatever Choices says: a link with target="_blank",
+	 * or naming a window no frame has, opens in the window it was
+	 * followed in (browser_window_find_target), as a script's click
+	 * does (followLink). NetSurf made a second browser window for it,
+	 * mapped over the first, and the page left in the first went on
+	 * running unseen: W3Schools' tutorial, left for its Tryit editor in
+	 * build 804's log, ran its ad frames and rebuilt its 14,000-node
+	 * layout three times behind it, could not be gone back to, and was
+	 * still being drawn when the browser crashed in its redraw.
+	 */
+	nsoption_set_bool(target_blank, false);
 #ifdef VITASURF_ANIMATIONS
 	/* the animation build runs them, whatever Choices says */
 	nsoption_set_bool(css_animations, true);
@@ -248,11 +265,184 @@ void vita_log_image_decoders(void)
 	}
 }
 
+/*
+ * A check of newlib's free lists (VitaSurf). Build 930 crashed inside
+ * newlib's free(), walking the large bin a chunk was being filed in and
+ * finding a free chunk whose forward link was 0: something had written
+ * into a block after freeing it, and the crash came only when malloc
+ * next read that block, with nothing to say what wrote it or when. This
+ * walks every bin under malloc's lock (the network and compile threads
+ * allocate too) and checks each free chunk against what dlmalloc keeps:
+ * inside the heap and aligned, a size that fits, a back link to the one
+ * before it, and the chunk after it marking it free and recording its
+ * size. It runs about once a second from the main loop, at each page
+ * load and around the frees of a runtime, and on the first damage it
+ * logs the chunk, the test it failed and its first bytes, with when the
+ * lists were last sound, then stops checking. Reads go through
+ * integers, as nothing here may be cast from a byte pointer to a chunk
+ * (the build's -Werror=cast-align).
+ */
+extern void *__malloc_av_[];
+extern char *__malloc_sbrk_base;
+extern void __malloc_lock(struct _reent *);
+extern void __malloc_unlock(struct _reent *);
+
+#define HC_BINS 128
+#define HC_MAX_STEPS 400000u
+
+static bool hc_broken;
+static unsigned int hc_checks;
+static unsigned long long hc_last_ok_us;
+static const char *hc_last_ok_what = "startup";
+
+static inline uint32_t hc_rd(uintptr_t a)
+{
+	return *(const volatile uint32_t *)a;
+}
+
+int vita_heap_check(const char *what)
+{
+	uintptr_t lo, hi, top, bin, p, prev, nx, bad = 0;
+	uint32_t sz = 0, dump[16];
+	unsigned int i, n = 0, steps = 0, bad_bin = 0, k;
+	const char *why = NULL;
+	bool have_dump = false;
+	unsigned long long now;
+
+	if (hc_broken)
+		return -1;
+	__malloc_lock(_REENT);
+	lo = (uintptr_t)__malloc_sbrk_base;
+	top = (uintptr_t)__malloc_av_[2];
+	if (lo == 0 || lo == (uintptr_t)-1 || top < lo || (top & 7) != 0) {
+		__malloc_unlock(_REENT);
+		return 0;
+	}
+	hi = top + (hc_rd(top + 4) & ~3u);
+	for (i = 1; i < HC_BINS && why == NULL; i++) {
+		bin = (uintptr_t)&__malloc_av_[2 * i + 2] - 8;
+		prev = bin;
+		p = hc_rd(bin + 8);
+		while (p != bin) {
+			if (++steps > HC_MAX_STEPS)
+				goto done;
+			if (p < lo || p + 16 > hi || (p & 7) != 0) {
+				why = "a forward link outside the heap";
+				bad = prev;
+				break;
+			}
+			sz = hc_rd(p + 4) & ~3u;
+			if (sz < 16 || sz > hi - p) {
+				why = "a size that does not fit the heap";
+				bad = p;
+				break;
+			}
+			if (hc_rd(p + 12) != prev) {
+				why = "a back link to another chunk than the one "
+				      "before it";
+				bad = p;
+				break;
+			}
+			nx = p + sz;
+			if (nx + 8 <= hi) {
+				if ((hc_rd(nx + 4) & 1) != 0) {
+					why = "a chunk after it that marks it in use";
+					bad = p;
+					break;
+				}
+				if (hc_rd(nx) != sz) {
+					why = "a chunk after it that records "
+					      "another size for it";
+					bad = p;
+					break;
+				}
+			}
+			n++;
+			prev = p;
+			p = hc_rd(p + 8);
+		}
+		if (why != NULL)
+			bad_bin = i;
+	}
+	if (why != NULL && bad >= lo && bad + sizeof(dump) <= hi) {
+		for (k = 0; k < 16; k++)
+			dump[k] = hc_rd(bad + 4 * k);
+		have_dump = true;
+	}
+done:
+	__malloc_unlock(_REENT);
+	hc_checks++;
+	now = (unsigned long long)sceKernelGetProcessTimeWide();
+	if (why == NULL) {
+		hc_last_ok_us = now;
+		hc_last_ok_what = what;
+		return (int)n;
+	}
+	hc_broken = true;
+	vita_log("heap: newlib's free lists are damaged (%s): bin %u, chunk "
+		 "0x%08x, %s; size field 0x%08x; they were sound %u ms before, "
+		 "at the check %s; %u checks so far",
+		 what, bad_bin, (unsigned int)bad, why,
+		 have_dump ? (unsigned int)dump[1] : 0u,
+		 (unsigned int)((now - hc_last_ok_us) / 1000),
+		 hc_last_ok_what, hc_checks);
+	if (have_dump) {
+		char line[16 * 9 + 1];
+		char text[64 + 1];
+
+		for (k = 0; k < 16; k++)
+			snprintf(line + 9 * k, sizeof(line) - 9 * k, "%08x ",
+				 (unsigned int)dump[k]);
+		for (k = 0; k < 64; k++) {
+			unsigned char c = ((const unsigned char *)dump)[k];
+			text[k] = (c >= 32 && c < 127) ? (char)c : '.';
+		}
+		text[64] = '\0';
+		vita_log("heap: that chunk begins %s", line);
+		vita_log("heap: as text %s", text);
+	}
+	return -1;
+}
+
+void vita_heap_check_tick(void)
+{
+	static unsigned long long last_us;
+	unsigned long long now = (unsigned long long)sceKernelGetProcessTimeWide();
+
+	vita_cdm_tick();
+	if (now - last_us < 1000000ULL)
+		return;
+	last_us = now;
+	vita_remote_tick();
+	(void)vita_heap_check("in the main loop");
+}
+
+/* what the heap had taken from the system and what of that was in use,
+ * when its free lists could last be walked */
+static unsigned int hc_arena_kb, hc_used_kb;
+
+/*
+ * mallinfo(), or false once the free lists are damaged: it walks them, so it
+ * would follow the bad link the check found.
+ */
+static bool heap_info(struct mallinfo *mi)
+{
+	if (hc_broken)
+		return false;
+	*mi = mallinfo();
+	hc_arena_kb = (unsigned int)mi->arena / 1024;
+	hc_used_kb = (unsigned int)mi->uordblks / 1024;
+	return true;
+}
+
 unsigned int vita_heap_free_kb(void)
 {
-	struct mallinfo mi = mallinfo();
+	struct mallinfo mi;
 	unsigned int size_kb = vita_heap_size_kb();
-	unsigned int used_kb = (unsigned int)mi.uordblks / 1024;
+	unsigned int used_kb;
+
+	(void)heap_info(&mi);
+	used_kb = hc_used_kb;
 
 	return used_kb < size_kb ? size_kb - used_kb : 0;
 }
@@ -300,8 +490,27 @@ void vita_log_memory(const char *what)
 	/*
 	 * The newlib heap is one block taken at startup, so the kernel's
 	 * free figure never moves; mallinfo() shows what is used inside it.
+	 * Its free lists are looked at first, as mallinfo() walks them and
+	 * would fault on what the check reports (vita_heap_check).
 	 */
-	mi = mallinfo();
+	{
+		int chunks = vita_heap_check(what);
+
+		if (chunks >= 0)
+			vita_log("heap (%s): newlib's free lists are sound, "
+				 "%d free chunks", what, chunks);
+	}
+	if (!heap_info(&mi)) {
+		/* the figures the system has are as good as before, and a
+		 * page's load is what a log after the damage is read for */
+		vita_log("memory (%s): the heap's free lists are damaged; it "
+			 "had %u KB of %u KB in use when last sound, free user "
+			 "%u KB, cdram %u KB, phycont %u KB", what, hc_used_kb,
+			 hc_arena_kb, (unsigned int)info.size_user / 1024,
+			 (unsigned int)info.size_cdram / 1024,
+			 (unsigned int)info.size_phycont / 1024);
+		return;
+	}
 	vita_log("memory (%s): heap used %u KB of %u KB, free user %u KB, cdram %u KB, phycont %u KB",
 		 what,
 		 (unsigned int)mi.uordblks / 1024,
@@ -374,9 +583,21 @@ int vita_platform_poll_resume(void)
 	return resumed;
 }
 
+#define VITA_FILE_BUF (128 * 1024)
+
+FILE *vita_fopen_buffered(const char *path, const char *mode)
+{
+	FILE *f = fopen(path, mode);
+
+	/* before any other call on the stream, or it has no effect */
+	if (f != NULL)
+		setvbuf(f, NULL, _IOFBF, VITA_FILE_BUF);
+	return f;
+}
+
 int vita_read_file(const char *path, char **data, size_t *len)
 {
-	FILE *f = fopen(path, "rb");
+	FILE *f = vita_fopen_buffered(path, "rb");
 	long size;
 	char *buf;
 
@@ -439,9 +660,95 @@ static int vita_flag_present(const char *name)
 }
 
 
+/*
+ * The flag files, read once and kept (VitaSurf). Each had been looked for
+ * where it was used, some at every call (a stat of the memory card each
+ * time), and the only way to change one was to make or delete the file
+ * from a PC; the Start menu's Settings now does it.
+ */
+static const char *const flag_paths[VITA_FLAG_COUNT] = {
+	VITASURF_VERBOSE_FLAG,
+	VITASURF_LAYOUT_FLAG,
+	VITASURF_NO_DECODE_THREAD_FLAG,
+	VITASURF_NO_PUMP_FLAG,
+	VITASURF_NO_NET_THREAD_FLAG,
+	VITASURF_NO_GPU_VIDEO_FLAG,
+	VITASURF_NO_RCVBUF_FLAG,
+	VITASURF_NETLOG_FLAG,
+	VITASURF_NOCACHE_FLAG,
+	VITASURF_CDM_TEST_FLAG,
+	VITASURF_REMOTE_FLAG,
+	VITASURF_NO_ADBLOCK_FLAG,
+};
+static signed char flag_start[VITA_FLAG_COUNT];
+static signed char flag_now[VITA_FLAG_COUNT];
+static bool flags_read;
+
+static void flags_read_all(void)
+{
+	unsigned int i;
+
+	if (flags_read)
+		return;
+	flags_read = true;
+	for (i = 0; i < VITA_FLAG_COUNT; i++) {
+		flag_start[i] = vita_flag_present(flag_paths[i]) ? 1 : 0;
+		flag_now[i] = flag_start[i];
+	}
+}
+
+/* exported interface documented in vita_platform.h */
+bool vita_flag_saved(enum vita_flag flag)
+{
+	if ((unsigned int)flag >= VITA_FLAG_COUNT)
+		return false;
+	flags_read_all();
+	return flag_now[flag] != 0;
+}
+
+/* exported interface documented in vita_platform.h */
+bool vita_flag_at_start(enum vita_flag flag)
+{
+	if ((unsigned int)flag >= VITA_FLAG_COUNT)
+		return false;
+	flags_read_all();
+	return flag_start[flag] != 0;
+}
+
+/* exported interface documented in vita_platform.h */
+void vita_flag_save(enum vita_flag flag, bool on)
+{
+	const char *path;
+	char with_txt[256];
+
+	if ((unsigned int)flag >= VITA_FLAG_COUNT)
+		return;
+	flags_read_all();
+	path = flag_paths[flag];
+	snprintf(with_txt, sizeof(with_txt), "%s.txt", path);
+	if (on) {
+		FILE *f = fopen(path, "wb");
+
+		if (f != NULL)
+			fclose(f);
+		else
+			vita_log("settings: could not make %s", path);
+	} else {
+		remove(path);
+		remove(with_txt);
+	}
+	flag_now[flag] = on ? 1 : 0;
+	vita_log("settings: %s %s", path, on ? "made" : "removed");
+}
+
+bool vita_adblock_wanted(void)
+{
+	return !vita_flag_at_start(VITA_FLAG_NO_ADBLOCK);
+}
+
 int vita_verbose_requested(void)
 {
-	return vita_flag_present(VITASURF_VERBOSE_FLAG);
+	return vita_flag_at_start(VITA_FLAG_VERBOSE);
 }
 
 
@@ -453,8 +760,6 @@ int vita_verbose_requested(void)
  * what makes the choice survive a restart, so a raw load and a cached
  * one can be timed against each other without reinstalling.
  */
-static int cache_off = -1;
-
 /*
  * The system language, as the languages a browser on this device says
  * it reads: Accept-Language and navigator.languages, and so the default
@@ -513,25 +818,12 @@ static void set_system_language(int lang)
 
 bool vitasurf_cache_disabled(void)
 {
-	if (cache_off < 0) {
-		cache_off = vita_flag_present(VITASURF_NOCACHE_FLAG) ? 1 : 0;
-	}
-	return cache_off != 0;
+	return vita_flag_saved(VITA_FLAG_NOCACHE);
 }
 
 void vitasurf_set_cache_disabled(bool off)
 {
-	cache_off = off ? 1 : 0;
-	if (off) {
-		FILE *f = fopen(VITASURF_NOCACHE_FLAG, "wb");
-
-		if (f != NULL) {
-			fclose(f);
-		}
-	} else {
-		remove(VITASURF_NOCACHE_FLAG);
-		remove(VITASURF_NOCACHE_FLAG ".txt");
-	}
+	vita_flag_save(VITA_FLAG_NOCACHE, off);
 	vita_log("cache: %s", off ? "off, every fetch goes to the network"
 				  : "on");
 }
@@ -539,22 +831,57 @@ void vitasurf_set_cache_disabled(bool off)
 
 int vita_layout_dump_requested(void)
 {
-	return vita_flag_present(VITASURF_LAYOUT_FLAG);
+	return vita_flag_saved(VITA_FLAG_DUMP_LAYOUT);
 }
 
 /* exported interface documented in vita_platform.h */
 bool vita_decode_thread_wanted(void)
 {
-	return !vita_flag_present(VITASURF_NO_DECODE_THREAD_FLAG);
+	return !vita_flag_at_start(VITA_FLAG_NO_DECODE_THREAD);
+}
+
+/* exported interface documented in vita_platform.h */
+bool vita_gpu_video_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0) {
+		wanted = vita_flag_at_start(VITA_FLAG_NO_GPU_VIDEO) ? 0 : 1;
+		vita_log("media: video is drawn by the %s",
+			 wanted ? "GPU over the page" :
+			 "CPU into the page (nogpuvideo)");
+	}
+	return wanted != 0;
+}
+
+/* exported interface documented in vita_platform.h */
+bool vita_netlog_wanted(void)
+{
+	return vita_flag_saved(VITA_FLAG_NETLOG);
+}
+
+/* exported interface documented in vita_platform.h */
+bool vita_net_thread_wanted(void)
+{
+	static int wanted = -1;
+
+	if (wanted < 0) {
+		wanted = vita_flag_at_start(VITA_FLAG_NO_NET_THREAD) ? 0 : 1;
+		if (!wanted)
+			vita_log("network: curl stays on the main thread "
+				 "(nonetthread)");
+	}
+	return wanted != 0;
 }
 
 /* exported interface documented in vita_platform.h */
 bool vita_curl_pump_wanted(void)
 {
-	static int wanted = -1;
+	static int logged = -1;
+	int wanted = vita_flag_saved(VITA_FLAG_NO_PUMP) ? 0 : 1;
 
-	if (wanted < 0) {
-		wanted = vita_flag_present(VITASURF_NO_PUMP_FLAG) ? 0 : 1;
+	if (logged != wanted) {
+		logged = wanted;
 		vita_log("network: transfers %s kept moving while a script "
 			 "runs", wanted ? "are" : "are not (nopump)");
 	}
@@ -562,15 +889,57 @@ bool vita_curl_pump_wanted(void)
 }
 
 /*
- * The decode threads' places (VitaSurf). The main thread runs NetSurf
- * on the first core. The first decoder gets the second core to itself;
- * the second shares the third with the busy overlay, which sleeps but
- * for a check every 50 ms and outranks it when it wakes. A large JPEG
- * then costs the page nothing but the memory bandwidth it shares.
- * Below the main thread's priority, so that if the system puts one
- * beside it the page still wins.
+ * A TCP connection carries no more than its receive buffer each round
+ * trip (VitaSurf). In build 841's log YouTube's 10.7 MB script took
+ * 31.5 s to arrive, about 340 KB/s, while the browser sat idle waiting
+ * for it, which is what a window of some 32 KB gives over a round trip
+ * of 100 ms. Whether SceNet's own buffer is that small, and whether a
+ * larger one helps, is for the next log: the first socket says what it
+ * had and what it was given. The buffer is a limit, filled only while
+ * the browser has not read what came, from SceNet's pool
+ * (NET_POOL_SIZE in vita_net.c).
  */
-#define DECODE_THREAD_PRIORITY (0x10000100 + 10)
+#define VITA_SOCKET_RCVBUF (128 * 1024)
+
+/* exported interface documented in vita_platform.h */
+void vita_socket_tune(int fd)
+{
+	static bool logged;
+	int had = -1, got = -1, want = VITA_SOCKET_RCVBUF;
+	int wanted = vita_flag_saved(VITA_FLAG_NO_RCVBUF) ? 0 : 1;
+	socklen_t len;
+
+	len = sizeof(had);
+	if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &had, &len) != 0)
+		had = -1;
+	if (wanted && had >= 0 && had < want)
+		setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &want, sizeof(want));
+	if (!logged) {
+		logged = true;
+		len = sizeof(got);
+		if (getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &got, &len) != 0)
+			got = -1;
+		vita_log("network: a socket's receive buffer was %d bytes and "
+			 "is %d%s", had, got,
+			 wanted ? "" : " (norcvbuf)");
+	}
+}
+
+/*
+ * The decode threads' places (VitaSurf). The main thread runs NetSurf
+ * on the first core. The first decoder is on the second core, the second
+ * on the third with the busy overlay, which sleeps but for a check every
+ * 50 ms and outranks it when it wakes. Below the main thread's priority,
+ * so that if the system puts one beside it the page still wins, and
+ * below curl's thread (+5), whose data is what they decode, but above
+ * the compile threads (+10, precompile.c), which share those cores and
+ * run a script's compile and its second pass for a second or more: at
+ * their priority a JPEG of 855x1368 took 518 to 1440 ms and 320x180
+ * ones 70 to 97 ms on build 975's site test, and a page's load waits for
+ * its pictures' conversions, where a compile is mostly ahead of its
+ * script's turn.
+ */
+#define DECODE_THREAD_PRIORITY (0x10000100 + 8)
 
 /* exported interface documented in vita_platform.h */
 void vita_decode_thread_started(int index)
@@ -946,12 +1315,20 @@ static void log_selftest(void)
 	log_tls_selftest();
 }
 
+static bool confirm_is_circle;
+
+bool vita_confirm_is_circle(void)
+{
+	return confirm_is_circle;
+}
+
 int vita_platform_init(void)
 {
 	SceAppUtilInitParam init_param;
 	SceAppUtilBootParam boot_param;
 	SceCommonDialogConfigParam dialog_config;
-	int lang = 0, enter = 0;
+	/* 0 is Circle: a read that fails must not swap the buttons */
+	int lang = 0, enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
 	int mkdir_ret;
 	int ret;
 
@@ -1026,6 +1403,8 @@ int vita_platform_init(void)
 	dialog_config.language = (SceSystemParamLang)lang;
 	set_system_language(lang);
 	dialog_config.enterButtonAssign = (SceSystemParamEnterButtonAssign)enter;
+	confirm_is_circle = enter == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
+	vita_log("buttons: %s confirms", confirm_is_circle ? "Circle" : "Cross");
 	ret = sceCommonDialogSetConfigParam(&dialog_config);
 	if (ret < 0) {
 		vita_log("sceCommonDialogSetConfigParam failed: 0x%08x",
@@ -1042,6 +1421,9 @@ int vita_platform_init(void)
 	log_data_dir();
 	vita_log("verbose flag file %s: %s", VITASURF_VERBOSE_FLAG,
 		 vita_verbose_requested() ? "present" : "absent");
+	if (vita_netlog_wanted())
+		vita_log("network: every request is logged as it ends "
+			 "(netlog)");
 	vita_log("layout dump flag file %s: %s (the Start menu dumps "
 		 "a page's layout without it)", VITASURF_LAYOUT_FLAG,
 		 vita_layout_dump_requested() ? "present" : "absent");
@@ -1051,13 +1433,15 @@ int vita_platform_init(void)
 	 * only way to tell was to notice that scripts came back from the
 	 * card. The state is on every log from here.
 	 */
-	vita_log("cache: %s (Start menu, Cache row)",
+	vita_log("cache: %s (Start menu, Settings, Network)",
 		 vitasurf_cache_disabled() ?
-		 "off, every fetch goes to the network and nothing is "
-		 "compiled from the card" :
+		 "off, every fetch goes to the network and no page's "
+		 "script is compiled from the card (the browser's own "
+		 "still is)" :
 		 "on, fetches and compiled scripts are kept under "
 		 VITASURF_DATA_DIR);
 	vita_log_memory("startup");
+	vita_cdm_startup();
 
 	return logf != NULL ? 0 : -1;
 }

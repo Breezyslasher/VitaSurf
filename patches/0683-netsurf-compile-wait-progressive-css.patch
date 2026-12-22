@@ -1,0 +1,587 @@
+diff --git a/content/handlers/css/css.c b/content/handlers/css/css.c
+index f45ef27..11937f6 100644
+--- a/content/handlers/css/css.c
++++ b/content/handlers/css/css.c
+@@ -80,6 +80,7 @@ struct content_css_data
+ 	uint32_t root_hints;		/**< Root hints the parse used, or 0 */
+ 	bool adopted;			/**< sheet was parsed already (VitaSurf) */
+ 	struct nscss_shared *shared;	/**< the parse it shares, or NULL */
++	unsigned int prog_ms;		/**< parsing as it came (VitaSurf) */
+ };
+ 
+ /**
+@@ -440,6 +441,7 @@ static nserror nscss_create_css_data(struct content_css_data *c,
+ 	c->root_hints = 0;
+ 	c->adopted = false;
+ 	c->shared = NULL;
++	c->prog_ms = 0;
+ 	if (charset != NULL)
+ 		c->charset = strdup(charset);
+ 	else
+@@ -465,6 +467,15 @@ static nserror nscss_create_css_data(struct content_css_data *c,
+ 	if (error != CSS_OK) {
+ 		return NSERROR_NOMEM;
+ 	}
++	/*
++	 * Parsed as it comes, once it comes in more than one piece
++	 * (VitaSurf): YouTube's 3.8 MB sheet took 3.9 s to parse after the
++	 * last of it had come in build 964's log, the page waiting, where
++	 * it had taken 2.4 s to come. A sheet whose text comes at once, an
++	 * inline STYLE's, is parsed whole at the end as before, so that one
++	 * with the text of another takes that one's parse.
++	 */
++	css_stylesheet_set_progressive(c->sheet, true);
+ 
+ 	return NSERROR_OK;
+ }
+@@ -483,7 +494,22 @@ nscss_process_data(struct content *c, const char *data, unsigned int size)
+ 	nscss_content *css = (nscss_content *) c;
+ 	css_error error;
+ 
+-	error = nscss_process_css_data(&css->data, data, size);
++	{
++		size_t fed0 = 0, fed1 = 0;
++		uint64_t t0 = 0, t1 = 0;
++
++		(void) css_stylesheet_progress(css->data.sheet, &fed0, NULL);
++		nsu_getmonotonic_ms(&t0);
++		error = nscss_process_css_data(&css->data, data, size);
++		(void) css_stylesheet_progress(css->data.sheet, &fed1, NULL);
++		if (fed1 != fed0) {
++			/* a piece parsed as it came, in the page's CSS
++			 * time (VitaSurf) */
++			nsu_getmonotonic_ms(&t1);
++			vitasurf_ms_css += (unsigned int) (t1 - t0);
++			css->data.prog_ms += (unsigned int) (t1 - t0);
++		}
++	}
+ 	if (error != CSS_OK && error != CSS_NEEDDATA) {
+ 		content_broadcast_error(c, NSERROR_CSS, NULL);
+ 	}
+@@ -518,9 +544,18 @@ bool nscss_convert(struct content *c)
+ 	css_error error;
+ 	size_t size = 0;
+ 	uint64_t tp0 = 0, tp1 = 0;
++	size_t prog_fed = 0;
++	uint32_t prog_pieces = 0;
+ 
+ 	memset(vitasurf_css_parts, 0, sizeof(vitasurf_css_parts));
+ 	nsu_getmonotonic_ms(&tp0);
++	/* parsed in part as it came (VitaSurf): no other parse is taken */
++	(void) css_stylesheet_progress(css->data.sheet, &prog_fed, &prog_pieces);
++	if (prog_fed > 0) {
++		css->data.adopted = false;
++		goto parse;
++	}
++
+ 	/* a STYLE's text an early style read parsed already (VitaSurf) */
+ 	if (nscss_n_offers > 0) {
+ 		css_stylesheet *taken = nscss_take_offer(c);
+@@ -556,6 +591,7 @@ bool nscss_convert(struct content *c)
+ 		}
+ 	}
+ 
++parse:
+ 	/* how much was parsed, for the page log (VitaSurf) */
+ 	(void) content__get_source_data(c, &size);
+ 	if (css->data.adopted) {
+@@ -572,6 +608,21 @@ bool nscss_convert(struct content *c)
+ 		content_broadcast_error(c, NSERROR_CSS, NULL);
+ 		return false;
+ 	}
++	if (prog_fed > 0)
++		NSLOG(netsurf, INFO, "%u KB of %s parsed as it came, in %u "
++		      "pieces", (unsigned int) (prog_fed / 1024),
++		      nsurl_access(content_get_url(c)),
++		      (unsigned int) prog_pieces);
++	if (prog_fed > 0 && css->data.prog_ms >= 100) {
++		vita_log("css: %u KB of %.100s parsed as it came, in %u pieces "
++			 "and %u ms, the last %u KB at its end in %u ms",
++			 (unsigned int) (prog_fed / 1024),
++			 nsurl_access(content_get_url(c)),
++			 (unsigned int) prog_pieces, css->data.prog_ms,
++			 (unsigned int) ((size > prog_fed ? size - prog_fed :
++				0) / 1024),
++			 vitasurf_css_parts[2]);
++	}
+ 
+ 	/* a whole sheet that imports nothing, kept for the next content
+ 	 * with its text (VitaSurf) */
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index b899628..41ddf1f 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1683,6 +1683,14 @@ html_begin_conversion(html_content *htmlc)
+ 	return ret;
+ }
+ 
++static void html_begin_conversion_soon(void *p)
++{
++	html_content *htmlc = p;
++
++	if (!htmlc->conversion_begun && html_can_begin_conversion(htmlc))
++		(void) html_begin_conversion(htmlc);
++}
++
+ static bool
+ html_begin_conversion_inner(html_content *htmlc)
+ {
+@@ -1793,6 +1801,17 @@ html_begin_conversion_inner(html_content *htmlc)
+ 		return false;
+ 	}
+ 
++	/*
++	 * A deferred script a compile thread is compiling now is waited
++	 * for from the scheduler, before the end begins (VitaSurf): the
++	 * deferred scripts run in order there, each waited for in js_exec
++	 * with the page's thread held otherwise.
++	 */
++	if (htmlc->jsthread != NULL && html_script_defer_compiling(htmlc)) {
++		guit->misc->schedule(16, html_begin_conversion_soon, htmlc);
++		return true;
++	}
++
+ 	/* Conversion begins proper at this point */
+ 	htmlc->conversion_begun = true;
+ 
+@@ -2969,6 +2988,7 @@ static void html_destroy(struct content *c)
+ 	/* made ready from the scheduler, after a geometry read (VitaSurf) */
+ 	guit->misc->schedule(-1, html_ready_deferred, html);
+ 	guit->misc->schedule(-1, html_load_task, html);
++	guit->misc->schedule(-1, html_begin_conversion_soon, html);
+ 
+ 	/* fetches started ahead of its parser (VitaSurf) */
+ 	html_preload_free(html);
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 5a49fad..7102bcd 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -112,6 +112,12 @@ struct html_script {
+ 	bool ready_exec;
+ 	bool async;
+ 	bool defer;
++	/** arrived while a compile thread compiles it: run once that
++	 * is done, from the scheduler (VitaSurf) */
++	bool compile_wait;
++	unsigned int compile_wait_ms;
++	/** a parser-blocking one, arrived and waiting for that (VitaSurf) */
++	bool sync_waiting;
+ };
+ 
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 3b0e55a..6656ffb 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -552,6 +552,12 @@ bool html_exec(struct content *c, const char *src, size_t srclen);
+  */
+ nserror html_script_exec(html_content *htmlc, bool allow_defer);
+ 
++/**
++ * Whether a deferred script that has arrived is being compiled by a
++ * compile thread now, so the end of the parse waits for it (VitaSurf).
++ */
++bool html_script_defer_compiling(html_content *c);
++
+ 
+ /**
+  * Free all script resources and references for a html content.
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 6f10c79..da01abf 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -29,6 +29,8 @@
+ #include <strings.h>
+ #include <stdlib.h>
+ 
++#include <nsutils/time.h>
++
+ #include "utils/config.h"
+ #include "utils/corestrings.h"
+ #include "utils/log.h"
+@@ -96,6 +98,45 @@ static script_handler_t *select_script_handler(content_type ctype)
+ /* exported internal interface documented in html/html_internal.h */
+ static void html_script_async_soon(void *p);
+ 
++/*
++ * A fetched script that a compile thread is compiling now waits for it
++ * from the scheduler, looked at again every few milliseconds (VitaSurf).
++ * js_exec would wait for it holding the page's thread, pumping fetches
++ * and nothing else, or compile it a second time there if that looked
++ * sooner done: build 964's log had the page wait 14.6 s so over its site
++ * test, and compile 27 scripts, 28 MB, over again in 24.7 s, YouTube's
++ * 9.5 MB bundle among them at 10.9 s, while the thread compiled them
++ * too. Meanwhile sheets convert, images decode, input is taken and the
++ * screen drawn; the parser stays paused behind a parser-blocking script
++ * as before, and async scripts run as they are ready, as the HTML
++ * standard's event loop runs them while one blocks.
++ */
++#define SCRIPT_COMPILE_POLL_MS 16
++
++static bool script_compile_pending(html_content *c, struct html_script *s,
++				   size_t size)
++{
++	bool busy;
++	uint64_t now;
++
++	if (c->jsthread == NULL || s->data.handle == NULL)
++		return false;
++	busy = js_script_compiling(c->jsthread, size,
++			nsurl_access(hlcache_handle_get_url(s->data.handle)));
++	nsu_getmonotonic_ms(&now);
++	if (busy && !s->compile_wait) {
++		s->compile_wait = true;
++		s->compile_wait_ms = (unsigned int) now;
++	} else if (!busy && s->compile_wait) {
++		s->compile_wait = false;
++		vita_log("script: %s waited %u ms for a compile thread, the "
++			 "page going on meanwhile",
++			 nsurl_access(hlcache_handle_get_url(s->data.handle)),
++			 (unsigned int) now - s->compile_wait_ms);
++	}
++	return busy;
++}
++
+ nserror html_script_exec(html_content *c, bool allow_defer)
+ {
+ 	unsigned int i;
+@@ -103,6 +144,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 	script_handler_t *script_handler;
+ 	bool have_run_something = false;
+ 	bool frozen, held = false;
++	bool compiling = false;
+ 
+ 	if (c->jsthread == NULL) {
+ 		return NSERROR_BAD_PARAMETER;
+@@ -194,6 +236,15 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 				size_t size;
+ 				data = content_get_source_data(
+ 						s->data.handle, &size );
++				/* its compile is under way on another core:
++				 * it waits for it from the scheduler; the
++				 * deferred ones were waited for before the
++				 * end began (VitaSurf) */
++				if (s->type == HTML_SCRIPT_ASYNC &&
++				    script_compile_pending(c, s, size)) {
++					compiling = true;
++					continue;
++				}
+ 				dom_node *outer = running_script;
+ 
+ 				vitasurf_js_module_hint =
+@@ -228,6 +279,11 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 		guit->misc->schedule(250, html_script_async_soon, c);
+ 	}
+ 
++	if (compiling) {
++		guit->misc->schedule(SCRIPT_COMPILE_POLL_MS,
++				     html_script_async_soon, c);
++	}
++
+ 	if (have_run_something) {
+ 		return html_proceed_to_done(c);
+ 	}
+@@ -245,6 +301,29 @@ static void html_script_async_soon(void *p)
+ 		(void) html_script_exec(c, false);
+ }
+ 
++/* exported internal interface documented in html/private.h */
++bool html_script_defer_compiling(html_content *c)
++{
++	unsigned int i;
++	struct html_script *s;
++	bool busy = false;
++
++	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
++		const uint8_t *data;
++		size_t size;
++
++		if (s->already_started || s->type != HTML_SCRIPT_DEFER ||
++		    s->data.handle == NULL ||
++		    content_get_status(s->data.handle) !=
++				CONTENT_STATUS_DONE)
++			continue;
++		data = content_get_source_data(s->data.handle, &size);
++		if (data != NULL && script_compile_pending(c, s, size))
++			busy = true;
++	}
++	return busy;
++}
++
+ /* create new html script entry */
+ static struct html_script *
+ html_process_new_script(html_content *c,
+@@ -271,6 +350,9 @@ html_process_new_script(html_content *c,
+ 	nscript->ready_exec = false;
+ 	nscript->async = false;
+ 	nscript->defer = false;
++	nscript->compile_wait = false;
++	nscript->compile_wait_ms = 0;
++	nscript->sync_waiting = false;
+ 
+ 	nscript->type = type;
+ 
+@@ -923,6 +1005,131 @@ convert_script_defer_cb(hlcache_handle *script,
+ 	return NSERROR_OK;
+ }
+ 
++/*
++ * Run the parser-blocking script i, which has arrived, and let the parser
++ * carry on once no other is owed (VitaSurf: split out of
++ * convert_script_sync_cb, so that a script a compile thread is compiling
++ * can be run from the scheduler once it is done).
++ */
++static void script_sync_run(html_content *parent, unsigned int i)
++{
++	struct html_script *s = &parent->scripts[i];
++	hlcache_handle *script = s->data.handle;
++	script_handler_t *script_handler;
++	dom_hubbub_error err;
++	unsigned int active_sync_scripts = 0;
++	unsigned int k;
++	struct html_script *o;
++
++	/* Count sync scripts which have yet to complete (other than us) */
++	for (k = 0, o = parent->scripts; k != parent->scripts_count;
++	     k++, o++) {
++		if (o->type == HTML_SCRIPT_SYNC && k != i &&
++		    o->already_started == false) {
++			active_sync_scripts++;
++		}
++	}
++
++	parent->base.active--;
++	NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
++
++	s->already_started = true;
++
++	/* attempt to execute script */
++	script_handler = select_script_handler(content_get_type(s->data.handle));
++	if (script_handler != NULL && parent->jsthread != NULL) {
++		/* script has a handler */
++		const uint8_t *data;
++		size_t size;
++		dom_node *outer = running_script;
++		data = content_get_source_data(s->data.handle, &size );
++		parent->script_depth++;
++		vitasurf_js_module_hint =
++			script_type_is_module(s->mimetype);
++		running_script = s->node;
++		script_handler(parent->jsthread, data, size,
++			       nsurl_access(hlcache_handle_get_url(s->data.handle)));
++		running_script = outer;
++		vitasurf_js_module_hint = false;
++		parent->script_depth--;
++		script_loaded(parent, i);
++		s = &parent->scripts[i];
++	} else {
++		/*
++		 * It arrived and was then dropped, without a word:
++		 * a page whose last bundle is the one that mounts
++		 * the app looks exactly like a page still loading.
++		 * Audiobookshelf is that page (VitaSurf).
++		 */
++		vita_log("script: %s arrived but was not run "
++			 "(%s, content type %d)",
++			 nsurl_access(hlcache_handle_get_url(script)),
++			 script_handler == NULL ?
++				"nothing handles its type" :
++				"no JavaScript thread",
++			 (int) content_get_type(s->data.handle));
++	}
++
++	/* continue parse */
++	if (parent->parser != NULL && active_sync_scripts == 0) {
++		parent->parser_paused = false;
++		html_parse_begin(parent);
++		err = dom_hubbub_parser_pause(parent->parser, false);
++		html_parse_end(parent);
++		if (err != DOM_HUBBUB_OK) {
++			NSLOG(netsurf, INFO, "unpause returned 0x%x", err);
++		}
++		vita_log("script: %u ran, parser told to carry on%s",
++			 i, err == DOM_HUBBUB_OK ? "" :
++				" (which it refused)");
++	} else {
++		/*
++		 * The parser is left paused here, waiting for
++		 * whichever script this is still counting. If
++		 * nothing lifts it the rest of the document is
++		 * never read, and a page whose app is mounted by
++		 * a later bundle stops on its loading screen
++		 * (VitaSurf).
++		 */
++		vita_log("script: %u ran, parser left paused "
++			 "(%s, %u sync fetches still out)", i,
++			 parent->parser == NULL ? "no parser" :
++				"waiting on another script",
++			 active_sync_scripts);
++	}
++}
++
++/*
++ * The parser-blocking scripts that arrived while a compile thread was
++ * compiling them, run in order once it is done (VitaSurf).
++ */
++static void script_sync_later(void *p)
++{
++	html_content *parent = p;
++	unsigned int i;
++
++	for (i = 0; i != parent->scripts_count; i++) {
++		struct html_script *s = &parent->scripts[i];
++		const uint8_t *data;
++		size_t size;
++
++		if (s->type != HTML_SCRIPT_SYNC || !s->sync_waiting)
++			continue;
++		data = content_get_source_data(s->data.handle, &size);
++		if (data != NULL && !parent->aborted &&
++		    script_compile_pending(parent, s, size)) {
++			guit->misc->schedule(SCRIPT_COMPILE_POLL_MS,
++					     script_sync_later, parent);
++			return;
++		}
++		s->sync_waiting = false;
++		script_sync_run(parent, i);
++	}
++	if (html_can_begin_conversion(parent)) {
++		html_begin_conversion(parent);
++	}
++}
++
+ /**
+  * Callback for syncronous scripts
+  */
+@@ -934,9 +1141,9 @@ convert_script_sync_cb(hlcache_handle *script,
+ 	html_content *parent = pw;
+ 	unsigned int i;
+ 	struct html_script *s;
+-	script_handler_t *script_handler;
+ 	dom_hubbub_error err;
+ 	unsigned int active_sync_scripts = 0;
++	bool waiting = false;
+ 
+ 	/* Count sync scripts which have yet to complete (other than us) */
+ 	for (i = 0, s = parent->scripts; i != parent->scripts_count; i++, s++) {
+@@ -944,6 +1151,8 @@ convert_script_sync_cb(hlcache_handle *script,
+ 		    s->data.handle != script && s->already_started == false) {
+ 			active_sync_scripts++;
+ 		}
++		if (s->type == HTML_SCRIPT_SYNC && s->sync_waiting)
++			waiting = true;
+ 	}
+ 
+ 	/* Find script */
+@@ -958,74 +1167,22 @@ convert_script_sync_cb(hlcache_handle *script,
+ 	case CONTENT_MSG_DONE:
+ 		NSLOG(netsurf, INFO, "script %d done '%s'", i,
+ 		      nsurl_access(hlcache_handle_get_url(script)));
+-		parent->base.active--;
+-		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
+-
+-		s->already_started = true;
+-
+-		/* attempt to execute script */
+-		script_handler = select_script_handler(content_get_type(s->data.handle));
+-		if (script_handler != NULL && parent->jsthread != NULL) {
+-			/* script has a handler */
++		/* a compile thread is compiling it, or one that came before
++		 * it: it waits for that from the scheduler (VitaSurf) */
++		{
+ 			const uint8_t *data;
+ 			size_t size;
+-			dom_node *outer = running_script;
+-			data = content_get_source_data(s->data.handle, &size );
+-			parent->script_depth++;
+-			vitasurf_js_module_hint =
+-				script_type_is_module(s->mimetype);
+-			running_script = s->node;
+-			script_handler(parent->jsthread, data, size,
+-				       nsurl_access(hlcache_handle_get_url(s->data.handle)));
+-			running_script = outer;
+-			vitasurf_js_module_hint = false;
+-			parent->script_depth--;
+-			script_loaded(parent, i);
+-			s = &parent->scripts[i];
+-		} else {
+-			/*
+-			 * It arrived and was then dropped, without a word:
+-			 * a page whose last bundle is the one that mounts
+-			 * the app looks exactly like a page still loading.
+-			 * Audiobookshelf is that page (VitaSurf).
+-			 */
+-			vita_log("script: %s arrived but was not run "
+-				 "(%s, content type %d)",
+-				 nsurl_access(hlcache_handle_get_url(script)),
+-				 script_handler == NULL ?
+-					"nothing handles its type" :
+-					"no JavaScript thread",
+-				 (int) content_get_type(s->data.handle));
+-		}
+ 
+-		/* continue parse */
+-		if (parent->parser != NULL && active_sync_scripts == 0) {
+-			parent->parser_paused = false;
+-			html_parse_begin(parent);
+-			err = dom_hubbub_parser_pause(parent->parser, false);
+-			html_parse_end(parent);
+-			if (err != DOM_HUBBUB_OK) {
+-				NSLOG(netsurf, INFO, "unpause returned 0x%x", err);
++			data = content_get_source_data(script, &size);
++			if (waiting || (data != NULL && parent->jsthread != NULL &&
++			    script_compile_pending(parent, s, size))) {
++				s->sync_waiting = true;
++				guit->misc->schedule(SCRIPT_COMPILE_POLL_MS,
++						     script_sync_later, parent);
++				return NSERROR_OK;
+ 			}
+-			vita_log("script: %u ran, parser told to carry on%s",
+-				 i, err == DOM_HUBBUB_OK ? "" :
+-					" (which it refused)");
+-		} else {
+-			/*
+-			 * The parser is left paused here, waiting for
+-			 * whichever script this is still counting. If
+-			 * nothing lifts it the rest of the document is
+-			 * never read, and a page whose app is mounted by
+-			 * a later bundle stops on its loading screen
+-			 * (VitaSurf).
+-			 */
+-			vita_log("script: %u ran, parser left paused "
+-				 "(%s, %u sync fetches still out)", i,
+-				 parent->parser == NULL ? "no parser" :
+-					"waiting on another script",
+-				 active_sync_scripts);
+ 		}
+-
++		script_sync_run(parent, i);
+ 		break;
+ 
+ 	case CONTENT_MSG_ERROR:
+@@ -1692,6 +1849,7 @@ nserror html_script_free(html_content *html)
+ 	unsigned int i;
+ 
+ 	guit->misc->schedule(-1, html_script_async_soon, html);
++	guit->misc->schedule(-1, script_sync_later, html);
+ 
+ 	/* a script still waiting for stylesheets never runs (VitaSurf) */
+ 	if (html->blocked_script != NULL) {
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index fb222d5..7f5a043 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -129,6 +129,13 @@ void js_destroythread(jsthread *thread);
+  */
+ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name);
+ 
++/**
++ * Whether a compile thread is compiling the script name, of txtlen
++ * bytes, now (VitaSurf): its element waits for it from the scheduler,
++ * where js_exec would hold the page's thread until it is done.
++ */
++bool js_script_compiling(jsthread *thread, size_t txtlen, const char *name);
++
+ /**
+  * Run a script whose text the page itself holds (VitaSurf): the address
+  * of a Blob the page made, which nothing can fetch.

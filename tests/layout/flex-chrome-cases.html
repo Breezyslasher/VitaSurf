@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<!-- Flex layouts a differential fuzz against Chromium found laid out
+     otherwise, each cut down to what still differed (VitaSurf). Every
+     box's place and size is reported against its case's wrapper, text-
+     free, so fonts play no part, and may be a pixel off, as Chromium lays
+     out in fractions of one. Expected: every line PASS, the values
+     Chromium gives. -->
+<html><head><meta charset="utf-8"><style>body{margin:0;font-size:0;line-height:0} .case{position:relative;margin:0 0 30px 0}</style></head><body>
+<div class=case id=c0 style="width:135px"><div id=c0e0 style="display:flex;flex-direction:column"><div id=c0e1 style="flex:1 1 100px;display:flex"></div></div></div>
+<div class=case id=c1 style="width:115px"><div id=c1e0 style="display:flex"><div id=c1e1 style="display:flex"><div id=c1e2 style="display:flex"><div id=c1e3 style="flex:0 2 180px;width:130px"></div></div></div></div></div>
+<div class=case id=c2 style="width:115px"><div id=c2e0 style="display:flex"><div id=c2e1 style="display:flex"><div id=c2e2 style="flex-basis:80px;width:30px"></div></div></div></div>
+<div class=case id=c3 style="width:100px"><div id=c3e0 style="display:flex;flex-wrap:wrap"><div id=c3e1 style="height:5px"></div><div id=c3e2 style="width:230px"><div id=c3e3 style="height:20px"></div></div></div></div>
+<div class=case id=c4 style="width:100px"><div id=c4e0 style="display:flex;flex-wrap:wrap-reverse"><div id=c4e1 style=""></div><div id=c4e2 style="width:230px"><div id=c4e3 style="height:20px"></div></div></div></div>
+<div class=case id=c5 style="width:185px"><div id=c5e0 style="display:flex"><div id=c5e1 style="width:100px;display:flex;justify-content:center"><div id=c5e2 style="margin:0 auto;padding:14px 6px"></div><div id=c5e3 style="min-width:100px"></div></div></div></div>
+<div class=case id=c6 style="width:110px"><div id=c6e0 style="display:flex;flex-direction:column-reverse"><div id=c6e1 style="width:70%;max-width:30px"></div></div></div>
+<div class=case id=c7 style="width:147px"><div id=c7e0 style="display:flex;flex-direction:column"><div id=c7e1 style="width:170px;max-width:90px"></div></div></div>
+<div class=case id=c8 style="width:170px"><div id=c8e0 style="display:flex"><div id=c8e1 style="display:flex"><div id=c8e2 style="display:flex;flex-direction:column-reverse"><div id=c8e3 style="flex:3 1 0;height:90px"></div></div></div></div></div>
+<div class=case id=c9 style="width:180px"><div id=c9e0 style="display:flex"><div id=c9e1 style="display:flex"><div id=c9e2 style="display:flex;flex-direction:column-reverse"><div id=c9e3 style="flex:1 1 140px;height:150px"></div></div></div></div></div>
+<div class=case id=c10 style="width:137px"><div id=c10e0 style="display:flex"><div id=c10e1 style="width:100%"></div><div id=c10e2 style="width:50%;border:3px solid #000"></div></div></div>
+<div class=case id=c11 style="width:140px"><div id=c11e0 style="display:flex;flex-direction:column-reverse"><div id=c11e1 style="flex:2 0 30%;height:150px"></div></div></div>
+<div class=case id=c12 style="width:115px"><div id=c12e0 style="display:flex;flex-direction:column-reverse;height:50px"><div id=c12e1 style="height:60px"></div></div></div>
+<div class=case id=c13 style="width:112px"><div id=c13e0 style="display:flex"><div id=c13e1 style="height:70px;max-height:40px;display:flex"><div id=c13e2 style=""></div></div></div></div>
+<div class=case id=c14 style="width:142px"><div id=c14e0 style="display:flex"><div id=c14e1 style="flex:2 0 auto"></div><div id=c14e2 style="flex:1 0 50%;padding:10px 12px;box-sizing:border-box"></div></div></div>
+<div class=case id=c15 style="width:110px"><div id=c15e0 style="display:flex;flex-direction:column-reverse"><div id=c15e1 style=""></div></div></div>
+<div class=case id=c16 style="width:100px"><div id=c16e0 style="display:flex;position:relative"><div id=c16e1 style="width:80px;height:10px"></div><div id=c16e2 style="position:absolute;width:300px;height:5px"></div><div id=c16e3 style="width:80px;height:10px"></div></div></div>
+<script>
+var LABELS = ["a flex container in a column keeps the height its basis gives it", "an item's width, not its basis, in its container's content size", "the same one level down", "an item wider than its line goes to a line of its own", "and in wrap-reverse", "auto margins are 0 in an overflowing line, centred", "a column item's width held by max-width", "and a fixed one", "an empty item of height 90px with flex-basis 0 in a column", "flex-basis 140px over height 150px in a column", "shrinking weighted by the inner base sizes", "a percentage basis with the height unknown is the content's", "an item shrinks to its column's height", "a container's max-height holds what its items stretch to", "a basis under border-box", "column-reverse of auto height, an empty item", "an absolutely positioned child takes no share of the space its siblings shrink by"];
+var WANT = {"c0": {"c0e0": "0,0 135x100", "c0e1": "0,0 135x100"}, "c1": {"c1e0": "0,0 115x0", "c1e1": "0,0 130x0", "c1e2": "0,0 130x0", "c1e3": "0,0 130x0"}, "c2": {"c2e0": "0,0 115x0", "c2e1": "0,0 30x0", "c2e2": "0,0 30x0"}, "c3": {"c3e0": "0,0 100x25", "c3e1": "0,0 0x5", "c3e2": "0,5 100x20", "c3e3": "0,5 100x20"}, "c4": {"c4e0": "0,0 100x20", "c4e1": "0,20 0x0", "c4e2": "0,0 100x20", "c4e3": "0,0 100x20"}, "c5": {"c5e0": "0,0 185x28", "c5e1": "0,0 100x28", "c5e2": "-6,0 12x28", "c5e3": "6,0 100x28"}, "c6": {"c6e0": "0,0 110x0", "c6e1": "0,0 30x0"}, "c7": {"c7e0": "0,0 147x0", "c7e1": "0,0 90x0"}, "c8": {"c8e0": "0,0 170x0", "c8e1": "0,0 0x0", "c8e2": "0,0 0x0", "c8e3": "0,0 0x0"}, "c9": {"c9e0": "0,0 180x140", "c9e1": "0,0 0x140", "c9e2": "0,0 0x140", "c9e3": "0,0 0x140"}, "c10": {"c10e0": "0,0 137x6", "c10e1": "0,0 87x6", "c10e2": "87,0 50x6"}, "c11": {"c11e0": "0,0 140x0", "c11e1": "0,0 140x0"}, "c12": {"c12e0": "0,0 115x50", "c12e1": "0,0 115x50"}, "c13": {"c13e0": "0,0 112x40", "c13e1": "0,0 0x40", "c13e2": "0,0 0x40"}, "c14": {"c14e0": "0,0 142x20", "c14e1": "0,0 47x20", "c14e2": "47,0 95x20"}, "c15": {"c15e0": "0,0 110x0", "c15e1": "0,0 110x0"}, "c16": {"c16e0": "0,0 100x10", "c16e1": "0,0 50x10", "c16e2": "0,0 300x5", "c16e3": "50,0 50x10"}};
+function t(label, got, want) { console.log('flex-chrome-cases: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  for (var i = 0; i < LABELS.length; i++) {
+    var c = document.getElementById('c' + i), cr = c.getBoundingClientRect(), w = WANT['c' + i], got = [], exp = [];
+    Object.keys(w).sort().forEach(function (id) {
+      var r = document.getElementById(id).getBoundingClientRect();
+      got.push(id + ' ' + Math.round(r.left - cr.left) + ',' + Math.round(r.top - cr.top) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height));
+      exp.push(id + ' ' + w[id]);
+    });
+    var g = got.join('; '), e = exp.join('; '), gn = g.match(/-?[0-9]+/g), en = e.match(/-?[0-9]+/g), near = gn.length === en.length;
+    for (var k = 0; near && k < gn.length; k++) if (Math.abs(gn[k] - en[k]) > 1) near = false;
+    t(LABELS[i], near ? e : g, e);
+  }
+}, 0); });
+</script></body></html>

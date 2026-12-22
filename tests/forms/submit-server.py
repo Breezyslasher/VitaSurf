@@ -11,7 +11,7 @@ BOUNDARY. VitaSurf must print what Chrome prints, line for line once
 sorted:
 
     urlenc     POST, application/x-www-form-urlencoded,
-               t=a+b%26c%3Dd%0D%0Aline&cb=on&sel=1&sel=3&ta=x%0D%0Ay&_charset_=UTF-8&f=
+               t=a+b%26c%3Ddline&cb=on&sel=1&sel=3&ta=x%0D%0Ay&_charset_=UTF-8&f=
     multipart  POST, multipart/form-data; boundary=----WebKitFormBoundary...,
                the same fields as parts, the file input as an empty file
                part (filename="", application/octet-stream)

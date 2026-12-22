@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<!--
+  A let, const or class binding read or written by its own function after
+  its declaration has initialised it is not checked for being
+  uninitialised (VitaSurf, JSVarDef.init_seen in quickjs.c): the compiler
+  reads the code in source order, and a declaration is a statement of its
+  block that every way into the block passes before what follows it, but
+  a case label in a switch's block, and 'this', which super() sets in any
+  expression. get_loc_check had been 6.4% of every opcode a workload of
+  ten libraries ran, and the plain get_loc also lets the peephole passes
+  fuse it (get_loc_field, inc_loc). What is read before its declaration,
+  in its own initialiser, from a closure or past a case label must still
+  throw. Each answer must be the one Node gives, which is written here;
+  each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Let checks</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function add(name, f) { var v; try { v = f(); v = typeof v + ':' + String(v); } catch (e) { v = 'E:' + e.name; } out.push([name, v]); }
+  add('read after its declaration', function () { let x = 2; return x * 3; });
+  add('read before its declaration', function () { x; let x = 1; });
+  add('in its own initialiser', function () { let x = x + 1; return x; });
+  add('assigned in its own initialiser', function () { let x = (x = 1, 2); return x; });
+  add('assigned before its declaration', function () { x = 3; let x = 1; });
+  add('incremented before its declaration', function () { x++; let x = 1; });
+  add('compound assignment before', function () { x += 1; let x = 1; });
+  add('compound assignment after', function () { let x = 1; x += 4; x *= 2; return x; });
+  add('typeof before its declaration', function () { typeof u; let u; });
+  add('a const read after', function () { const c = 7; return c + c; });
+  add('a const assigned', function () { const c = 1; c = 2; });
+  add('a case label past the declaration', function () { switch (1) { case 0: let x = 1; case 1: return x; } });
+  add('a case label past it, writing', function () { switch (1) { case 0: let x = 1; case 1: x = 2; return 'no'; } });
+  add('a case label past it, incrementing', function () { switch (1) { case 0: let x = 1; case 1: x++; return 'no'; } });
+  add('falling through the declaration', function () { switch (0) { case 0: let x = 1; case 1: return x; } });
+  add('a block inside a case', function () { switch (1) { case 0: { let x = 1; } case 1: { let y = 2; return y; } } });
+  add('a class in a case', function () { switch (1) { case 0: class K {} case 1: return typeof K; } });
+  add('read early in a loop body', function () { for (var i = 0; i < 2; i++) { if (i == 1) return y; let y = i; } });
+  add('read late in a loop body', function () { var s = 0; for (var i = 0; i < 3; i++) { let y = i; s += y; } return s; });
+  add('continue before the declaration', function () { var s = 0; for (var i = 0; i < 4; i++) { if (i & 1) continue; let y = i; s += y; } return s; });
+  add('a let loop counter', function () { var s = 0; for (let i = 0; i < 5; i++) s += i; return s; });
+  add('a let loop counter in closures', function () { var fs = []; for (let i = 0; i < 3; i++) fs.push(function () { return i; }); return fs.map(function (f) { return f(); }).join(); });
+  add('for of with const', function () { var s = ''; for (const c of 'abc') s += c; return s; });
+  add('for in with let', function () { var s = ''; for (let k in {a: 1, b: 2}) s += k; return s; });
+  add('a default reading a later binding', function () { let [a = b, b] = []; return a; });
+  add('a default reading an earlier binding', function () { let [a, b = a] = [1]; return a + b; });
+  add('object pattern defaults', function () { let {p = q, q} = {}; return p; });
+  add('a computed key naming its class', function () { class C { [C.x]() {} } return 'no'; });
+  add('a class used after', function () { class C { static f() { return 1; } } return C.f(); });
+  add('this before a conditional super', function () { class A {} class B extends A { constructor(c) { if (c) super(); this.x = 1; } } new B(false); return 'no'; });
+  add('this after super', function () { class A {} class B extends A { constructor() { super(); this.x = 1; } } return new B().x; });
+  add('super called twice', function () { class A {} class B extends A { constructor() { super(); super(); } } new B(); return 'no'; });
+  add('a closure called before and after', function () { function g() { return z; } var r; try { r = g(); } catch (e) { r = e.name; } let z = 1; return r + ',' + g(); });
+  add('a label broken out of first', function () { L: { if (true) break L; } let q = 3; return q; });
+  add('caught before its declaration', function () { try { w; } catch (e) { return e.name + ' caught'; } let w = 1; });
+  add('a catch parameter', function () { try { throw 5; } catch (e) { let e2 = e; return e2; } });
+  add('a generator across a yield', function () { function* g() { let a = yield 1; yield a + 1; } var it = g(); it.next(); return it.next(5).value; });
+  add('a parameter default reading a later one', function () { function f(a = b, b) { return a; } return f(); });
+  add('a parameter default reading an earlier one', function () { function f(a, b = a) { return b; } return f(3); });
+  add('a function declared in the block', function () { { let r = h(); function h() { return 4; } return r; } });
+  add('read through with', function () { var o = {}; let v = 4; with (o) { return v; } });
+  add('shadowed in an inner block', function () { let x = 1; { x; let x = 2; } });
+  add('the outer one in an inner block', function () { let x = 1; { let y = x; return y; } });
+  add('a property of a let', function () { let o = {a: {b: 5}}; return o.a.b; });
+  return out;
+}
+var WANT = {
+"read after its declaration": "number:6",
+"read before its declaration": "E:ReferenceError",
+"in its own initialiser": "E:ReferenceError",
+"assigned in its own initialiser": "E:ReferenceError",
+"assigned before its declaration": "E:ReferenceError",
+"incremented before its declaration": "E:ReferenceError",
+"compound assignment before": "E:ReferenceError",
+"compound assignment after": "number:10",
+"typeof before its declaration": "E:ReferenceError",
+"a const read after": "number:14",
+"a const assigned": "E:TypeError",
+"a case label past the declaration": "E:ReferenceError",
+"a case label past it, writing": "E:ReferenceError",
+"a case label past it, incrementing": "E:ReferenceError",
+"falling through the declaration": "number:1",
+"a block inside a case": "number:2",
+"a class in a case": "E:ReferenceError",
+"read early in a loop body": "E:ReferenceError",
+"read late in a loop body": "number:3",
+"continue before the declaration": "number:2",
+"a let loop counter": "number:10",
+"a let loop counter in closures": "string:0,1,2",
+"for of with const": "string:abc",
+"for in with let": "string:ab",
+"a default reading a later binding": "E:ReferenceError",
+"a default reading an earlier binding": "number:2",
+"object pattern defaults": "E:ReferenceError",
+"a computed key naming its class": "E:ReferenceError",
+"a class used after": "number:1",
+"this before a conditional super": "E:ReferenceError",
+"this after super": "number:1",
+"super called twice": "E:ReferenceError",
+"a closure called before and after": "string:ReferenceError,1",
+"a label broken out of first": "number:3",
+"caught before its declaration": "string:ReferenceError caught",
+"a catch parameter": "number:5",
+"a generator across a yield": "number:6",
+"a parameter default reading a later one": "E:ReferenceError",
+"a parameter default reading an earlier one": "number:3",
+"a function declared in the block": "number:4",
+"read through with": "number:4",
+"shadowed in an inner block": "E:ReferenceError",
+"the outer one in an inner block": "number:1",
+"a property of a let": "number:5"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('let-checks: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('let-checks: done');
+</script>
+</body></html>

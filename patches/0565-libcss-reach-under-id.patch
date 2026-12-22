@@ -1,0 +1,67 @@
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 46723bb..5a9c060 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -3304,6 +3304,51 @@ static bool rs_subject(const css_selector *sel, css_dynamic_key **keys,
+ 	return false;
+ }
+ 
++/** A compound's id, not negated, or NULL. */
++static lwc_string *rs_compound_id(const css_selector *sel)
++{
++	const css_selector_detail *d = &sel->data;
++
++	for (;;) {
++		if (d->negate == 0 && d->type == CSS_SELECTOR_ID)
++			return d->qname.name;
++		if (d->next == 0)
++			return NULL;
++		d++;
++	}
++}
++
++/**
++ * Where a subject with no id of its own is under a compound with one,
++ * between it and the compound the change hit (at is the compound right
++ * of that one), across descendant and child combinators alone: that id's
++ * subtree, which holds every element the rule can style there, keyed as
++ * an id under which to restyle (VitaSurf). ".ve-active .x #firstHeading
++ * a" had every link under the changed element restyled, its subject
++ * keyed by its name; false where there is none.
++ */
++static bool rs_subject_under_id(const css_selector *sel,
++		const css_selector *at, css_dynamic_key **keys, uint32_t *n,
++		uint32_t *alloc)
++{
++	const css_selector *c = sel;
++	lwc_string *id;
++
++	if (at == NULL || rs_compound_id(sel) != NULL)
++		return false;
++	while (c != at && c->combinator != NULL) {
++		if (c->data.comb != CSS_COMBINATOR_ANCESTOR &&
++				c->data.comb != CSS_COMBINATOR_PARENT)
++			return false;
++		c = c->combinator;
++		id = rs_compound_id(c);
++		if (id != NULL)
++			return rs_add(keys, n, alloc, CSS_DYNAMIC_KEY_ID |
++					CSS_DYNAMIC_KEY_UNDER, id);
++	}
++	return false;
++}
++
+ /** Walk a list of rules, nested ones too; false once any is set. */
+ static bool rs_rules(const css_rule *rule, const css_dynamic_key *changed,
+ 		uint32_t n_changed, css_dynamic_key **keys, uint32_t *n,
+@@ -3340,7 +3385,9 @@ static bool rs_rules(const css_rule *rule, const css_dynamic_key *changed,
+ 					if (hit)
+ 						at = prev;
+ 				}
+-				if (!hit || rs_subject(sel, keys, n, alloc))
++				if (!hit || rs_subject_under_id(sel, at, keys,
++						n, alloc) ||
++						rs_subject(sel, keys, n, alloc))
+ 					continue;
+ 				/* "E > *": a child of the changed element,
+ 				   when no compound further left asks too */

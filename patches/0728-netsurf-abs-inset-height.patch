@@ -1,0 +1,95 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 4a6e3a8..3153d93 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -137,10 +137,15 @@ typedef enum {
+ 				 * blur), which is no room to scroll to;
+ 				 * set with the descendant bboxes
+ 				 * (VitaSurf) */
+-	RATIO_HEIGHT = 1 << 24	/* its height came from aspect-ratio, so
++	RATIO_HEIGHT = 1 << 24,	/* its height came from aspect-ratio, so
+ 				 * content taller than it makes it taller,
+ 				 * as CSS Sizing 4's automatic minimum has
+ 				 * it (VitaSurf) */
++	ABS_HEIGHT = 1 << 25	/* absolutely positioned with a top and a
++				 * bottom and no height, so its height is
++				 * the containing block's less those and is
++				 * definite while its children are laid out,
++				 * for their percentages (VitaSurf) */
+ } box_flags;
+ 
+ 
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 894164b..6cf1158 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -3151,6 +3151,7 @@ static bool layout_apply_minmax_height(
+ 			containing_block->height != AUTO &&
+ 			(lh__box_is_absolute(box) ||
+ 				htype == CSS_HEIGHT_SET ||
++				(containing_block->flags & ABS_HEIGHT) ||
+ 				lh__box_is_flex_item(containing_block))) {
+ 			/* Box is absolutely positioned or its containing
+ 			 * block has a valid specified height.
+@@ -6747,7 +6748,37 @@ layout_absolute(struct box *box,
+ 
+ 	if (box->type == BOX_BLOCK || box->type == BOX_INLINE_BLOCK ||
+ 			box->object || box->flags & IFRAME) {
+-		if (!layout_block_context(box, -1, content))
++		bool laid;
++
++		/*
++		 * A top and a bottom with no height make the height, from
++		 * the containing block (10.6.4), before what is inside is
++		 * laid out, so a child's percentage height has it to be a
++		 * share of, as the flex branch below gives its items theirs
++		 * (VitaSurf). It was worked out only after them, and a
++		 * child of height 100% was nothing: YouTube's control
++		 * overlay, top: 0 and bottom: 0 over the player, holds its
++		 * controls in a box of height 100% and overflow: hidden,
++		 * which came out 0 high and cut every control away.
++		 */
++		box->flags &= ~ABS_HEIGHT;
++		if (height == AUTO && top != AUTO && bottom != AUTO &&
++				containing_block->height != AUTO) {
++			int h = containing_block->height - top - bottom -
++					(margin[TOP] == AUTO ? 0 : margin[TOP]) -
++					(margin[BOTTOM] == AUTO ?
++						0 : margin[BOTTOM]) -
++					border[TOP].width - padding[TOP] -
++					padding[BOTTOM] - border[BOTTOM].width;
++
++			box->height = h > 0 ? h : 0;
++			layout_apply_minmax_height(&content->unit_len_ctx,
++					box, containing_block);
++			box->flags |= ABS_HEIGHT;
++		}
++		laid = layout_block_context(box, -1, content);
++		box->flags &= ~ABS_HEIGHT;
++		if (!laid)
+ 			return false;
+ 	} else if (box->type == BOX_TABLE) {
+ 		/* layout_table also expects the containing block to be
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 6a2de4d..24a00c4 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -952,6 +952,7 @@ static inline void layout_find_dimensions(
+ 			containing_block->height != AUTO &&
+ 			(lh__box_is_absolute(box) ||
+ 				cbhtype == CSS_HEIGHT_SET ||
++				(containing_block->flags & ABS_HEIGHT) ||
+ 				lh__box_is_flex_item(containing_block))) {
+ 			/* Box is absolutely positioned or its containing
+ 			 * block has a valid specified height.
+@@ -960,7 +961,9 @@ static inline void layout_find_dimensions(
+ 			 * A flex item's cross size is definite once flex
+ 			 * layout has stretched it, even though nothing
+ 			 * declared a height, and Flexbox 9.8 resolves a
+-			 * percentage against it (VitaSurf). Immich's login
++			 * percentage against it (VitaSurf). So is an
++			 * absolutely positioned box's whose top and bottom
++			 * make it (ABS_HEIGHT). Immich's login
+ 			 * card holds a scroll pane of height 100%, which
+ 			 * had nothing to be a percentage of and collapsed
+ 			 * to its padding, leaving the form hanging out of

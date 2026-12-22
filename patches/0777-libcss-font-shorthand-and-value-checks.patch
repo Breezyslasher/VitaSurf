@@ -1,0 +1,310 @@
+diff --git a/src/parse/properties/clip_path.c b/src/parse/properties/clip_path.c
+index e1f1f83..9bb15cc 100644
+--- a/src/parse/properties/clip_path.c
++++ b/src/parse/properties/clip_path.c
+@@ -359,7 +359,24 @@ css_error css__parse_clip_path(css_language *c,
+ 
+ 	if (lwc_string_caseless_isequal(token->idata, c->strings[INSET],
+ 			&match) != lwc_error_ok || match == false) {
+-		/* path(), a geometry box */
++		/* path(), and the shapes this does not cut to; a function
++		 * that is none of clip-path's drops the declaration
++		 * (VitaSurf) */
++		static const char *const shapes[] = {
++			"path", "shape", "rect", "xywh"
++		};
++		size_t s, len = lwc_string_length(token->idata);
++
++		for (s = 0; s < sizeof(shapes) / sizeof(shapes[0]); s++) {
++			if (len == strlen(shapes[s]) && strncasecmp(
++					lwc_string_data(token->idata),
++					shapes[s], len) == 0)
++				break;
++		}
++		if (s == sizeof(shapes) / sizeof(shapes[0])) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
+ 		error = skip_function(vector, ctx);
+ 		if (error != CSS_OK) {
+ 			*ctx = orig_ctx;
+diff --git a/src/parse/properties/filter.c b/src/parse/properties/filter.c
+index 3f25b83..1cb031c 100644
+--- a/src/parse/properties/filter.c
++++ b/src/parse/properties/filter.c
+@@ -115,7 +115,8 @@ static bool parse_amount(css_language *c, const parserutils_vector *vector,
+ 				&consumed);
+ 		parserutils_vector_iterate(vector, ctx);
+ 		*out = FIXTOFLT(value);
+-		return true;
++		/* a length without its unit is one only at 0 (VitaSurf) */
++		return !length || value == 0;
+ 	}
+ 	if (css__parse_unit_specifier(c, vector, ctx, UNIT_PX, &value,
+ 			&unit) != CSS_OK)
+@@ -288,7 +289,9 @@ static css_error parse_filter_list(css_language *c,
+ 		if (tokenIsChar(parserutils_vector_peek(vector, *ctx), ')')) {
+ 			v = fn_is(token, "blur") ? 0.0 : 1.0;
+ 		} else if (!parse_amount(c, vector, ctx, &v,
+-				fn_is(token, "blur"))) {
++				fn_is(token, "blur")) || (v < 0 &&
++				!fn_is(token, "hue-rotate"))) {
++			/* only an angle may be negative (VitaSurf) */
+ 			goto invalid;
+ 		}
+ 		if (!expect_close(vector, ctx))
+diff --git a/src/parse/properties/font.c b/src/parse/properties/font.c
+index 1d798f8..e9c800a 100644
+--- a/src/parse/properties/font.c
++++ b/src/parse/properties/font.c
+@@ -7,6 +7,7 @@
+ 
+ #include <assert.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include "bytecode/bytecode.h"
+ #include "bytecode/opcodes.h"
+@@ -53,6 +54,33 @@ static inline uint32_t css__to_parse_unit(css_unit u)
+ 	return 0;
+ }
+ 
++/** Which of the words a token is, or -1, whatever its case (VitaSurf). */
++static int font_word(const css_token *t, const char *const *words, int n)
++{
++	int i;
++
++	if (t == NULL || t->type != CSS_TOKEN_IDENT)
++		return -1;
++	for (i = 0; i < n; i++) {
++		size_t len = strlen(words[i]);
++
++		if (lwc_string_length(t->idata) == len &&
++				strncasecmp(lwc_string_data(t->idata),
++					words[i], len) == 0)
++			return i;
++	}
++	return -1;
++}
++
++/** The words the shorthand takes for itself: a normal, which may be any
++ * of the four, small-caps, the one variant it has, and a font-stretch
++ * keyword, which nothing here draws. */
++static const char *const font_words[] = {
++	"normal", "small-caps", "ultra-condensed", "extra-condensed",
++	"condensed", "semi-condensed", "semi-expanded", "expanded",
++	"extra-expanded", "ultra-expanded"
++};
++
+ static css_error parse_system_font(css_language *c,
+ 		css_style *result, css_system_font *system_font)
+ {
+@@ -240,6 +268,7 @@ css_error css__parse_font(css_language *c,
+ 	bool variant = true;
+ 	bool weight = true;
+ 	bool line_height = true;
++	bool stretch = true;
+ 	css_style *style_style;
+ 	css_style *variant_style;
+ 	css_style *weight_style;
+@@ -356,7 +385,9 @@ css_error css__parse_font(css_language *c,
+ 
+ 
+ 	/* Attempt to parse the optional style, variant, and weight */
+-	for (svw = 0; svw < 3; svw++) {
++	for (svw = 0; svw < 4; svw++) {
++		int word;
++
+ 		prev_ctx = *ctx;
+ 		error = CSS_OK;
+ 
+@@ -367,18 +398,48 @@ css_error css__parse_font(css_language *c,
+ 			goto css__parse_font_cleanup;
+ 		}
+ 
++		/* (VitaSurf) font-variant's own parser reads every word to
++		 * the end of the value, and so refused the size after
++		 * small-caps; a font-stretch keyword was not known, and a
++		 * normal was taken for the style, so "normal italic" was
++		 * refused: each dropped the declaration, size and family
++		 * with it. */
++		word = font_word(token, font_words,
++				sizeof(font_words) / sizeof(font_words[0]));
++		if (word == 0) {
++			parserutils_vector_iterate(vector, ctx);
++			consumeWhitespace(vector, ctx);
++			continue;
++		} else if (word == 1 && variant) {
++			parserutils_vector_iterate(vector, ctx);
++			error = css__stylesheet_style_appendOPV(variant_style,
++					CSS_PROP_FONT_VARIANT, 0,
++					FONT_VARIANT_SMALL_CAPS);
++			if (error != CSS_OK)
++				goto css__parse_font_cleanup;
++			variant = false;
++			consumeWhitespace(vector, ctx);
++			continue;
++		} else if (word > 1 && stretch) {
++			parserutils_vector_iterate(vector, ctx);
++			stretch = false;
++			consumeWhitespace(vector, ctx);
++			continue;
++		} else if (word > 0) {
++			error = CSS_INVALID;
++			goto css__parse_font_cleanup;
++		}
++
+ 		if ((style) &&
+ 		    (error = css__parse_font_style(c, vector,
+ 					ctx, style_style)) == CSS_OK) {
+ 			style = false;
+-		} else if ((variant) &&
+-			   (error = css__parse_font_variant(c, vector, ctx,
+-					variant_style)) == CSS_OK) {
+-			variant = false;
+ 		} else if ((weight) &&
+ 			   (error = css__parse_font_weight(c, vector, ctx,
+ 				weight_style)) == CSS_OK) {
+ 			weight = false;
++		} else {
++			error = CSS_INVALID;
+ 		}
+ 
+ 		if (error == CSS_OK) {
+diff --git a/src/parse/properties/transform.c b/src/parse/properties/transform.c
+index e388f05..813f486 100644
+--- a/src/parse/properties/transform.c
++++ b/src/parse/properties/transform.c
+@@ -819,9 +819,14 @@ static css_error parse_function(css_language *c,
+ 		if (v[0] == 0 && v[1] == 0 && v[2] != 0)
+ 			s->angle += (v[2] < 0 ? -r : r) * 180.0 / TF_PI;
+ 	}
+-	/* Anything else -- translateZ(), perspective(), or a name this
+-	 * does not know -- changes nothing on a flat page; keep what the
+-	 * others said. */
++	else if (tf_name_is(name, "translatez") == false &&
++			tf_name_is(name, "perspective") == false) {
++		/* no function of transform's: the declaration is dropped,
++		 * as the specification has it (VitaSurf) */
++		return CSS_INVALID;
++	}
++	/* translateZ() and perspective() change nothing on a flat page;
++	 * keep what the others said. */
+ 
+ #undef IS
+ 
+diff --git a/src/parse/properties/utils.c b/src/parse/properties/utils.c
+index 4acee3b..8340725 100644
+--- a/src/parse/properties/utils.c
++++ b/src/parse/properties/utils.c
+@@ -454,6 +454,27 @@ static int32_t fixed_round(css_fixed v)
+ 	return (int32_t) ((v + half) >> CSS_RADIX_POINT);
+ }
+ 
++/**
++ * An alpha as written, of 255 (VitaSurf). Read as a double: in fixed
++ * point 0.3 is a little under itself, and came to 76 of 255 where it is
++ * 76.5, so it read back as 0.298 where browsers give 0.3.
++ */
++static int32_t alpha_byte(lwc_string *text, bool percent)
++{
++	char buf[32];
++	size_t len = lwc_string_length(text);
++	double v;
++
++	if (len >= sizeof(buf))
++		len = sizeof(buf) - 1;
++	memcpy(buf, lwc_string_data(text), len);
++	buf[len] = '\0';
++	v = strtod(buf, NULL) * 255.0;
++	if (percent)
++		v /= 100.0;
++	return !(v > 0) ? 0 : v >= 255.0 ? 255 : (int32_t) (v + 0.5);
++}
++
+ static bool parse_rgb(
+ 		css_language *c,
+ 		const parserutils_vector *vector,
+@@ -524,12 +545,14 @@ static bool parse_rgb(
+ 					 * getComputedStyle gives it back
+ 					 * then never matches.
+ 					 */
+-					intval = fixed_round(
+-						FMUL(num, F_255));
++					intval = alpha_byte(token->idata,
++						false);
+ 				} else {
+ 					/* colour channels */
+ 					intval = fixed_round(num);
+ 				}
++			} else if (i == 3) {
++				intval = alpha_byte(token->idata, true);
+ 			} else {
+ 				intval = fixed_round(
+ 					FDIV(FMUL(num, F_255), F_100));
+@@ -759,9 +782,9 @@ static bool parse_hsl(
+ 		 * getComputedStyle gives it back then never matches.
+ 		 */
+ 		if (token->type == CSS_TOKEN_NUMBER) {
+-			alpha = fixed_round(FMUL(alpha, F_255));
++			alpha = alpha_byte(token->idata, false);
+ 		} else {
+-			alpha = fixed_round(FDIV(FMUL(alpha, F_255), F_100));
++			alpha = alpha_byte(token->idata, true);
+ 		}
+ 
+ 		consumeWhitespace(vector, ctx);
+@@ -945,9 +968,9 @@ static bool parse_hwb(
+ 		 * getComputedStyle gives it back then never matches.
+ 		 */
+ 		if (token->type == CSS_TOKEN_NUMBER) {
+-			alpha = fixed_round(FMUL(alpha, F_255));
++			alpha = alpha_byte(token->idata, false);
+ 		} else {
+-			alpha = fixed_round(FDIV(FMUL(alpha, F_255), F_100));
++			alpha = alpha_byte(token->idata, true);
+ 		}
+ 
+ 		consumeWhitespace(vector, ctx);
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 4505347..972f22a 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -5042,6 +5042,21 @@ static css_error supports_resolve(void *pw, const char *base,
+ 
+ /* exported function documented in include/libcss/stylesheet.h */
+ /* exported interface documented in libcss/stylesheet.h (VitaSurf) */
++/**
++ * Keep libcss's names interned from the first value judged on its own
++ * (VitaSurf). The set is made for the first sheet there is and let go
++ * with the last, and a script that asks before the page's sheets are in
++ * had it made and freed, some 1000 names, for every value it set.
++ */
++static void hold_propstrings(void)
++{
++	static bool held;
++	lwc_string **strings;
++
++	if (!held && css__propstrings_get(&strings) == CSS_OK)
++		held = true;
++}
++
+ css_error css_parse_colour(const char *text, size_t len, css_color *colour,
+ 		bool *ok)
+ {
+@@ -5082,6 +5097,7 @@ css_error css_parse_colour(const char *text, size_t len, css_color *colour,
+ 	params.url = "about:blank";
+ 	params.resolve = supports_resolve;
+ 
++	hold_propstrings();
+ 	error = css_stylesheet_create(&params, &sheet);
+ 	if (error == CSS_OK) {
+ 		error = css_stylesheet_append_data(sheet, buf, n);
+@@ -5146,6 +5162,7 @@ css_error css_supports(const char *condition, size_t len, bool *result)
+ 	params.url = "about:blank";
+ 	params.resolve = supports_resolve;
+ 
++	hold_propstrings();
+ 	error = css_stylesheet_create(&params, &sheet);
+ 	if (error == CSS_OK) {
+ 		error = css_stylesheet_append_data(sheet, text, n);

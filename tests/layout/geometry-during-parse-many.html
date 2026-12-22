@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- Geometry reads during the parse, many of them in one script
+     (VitaSurf): each read of an element the last layout of what was
+     parsed so far did not have lays the document out again, and those
+     layouts counted against the 400 ms an entry may spend laying the
+     page out, and against twelve a page, so YouTube's app, a script that
+     reads the page several times before it builds its player, had its
+     player's read answered from a layout without the player: 0 by 0, a
+     video of no height. A sheet put in meanwhile is read too. Expected:
+     every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+#wrap { width: 400px }
+.row { height: 2px }
+.player-size { position: relative; width: 100%; padding-bottom: 56.25% }
+.html5-video-player { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+#grow { height: 10px }
+</style></head><body><div id="wrap">
+<div id="rows"></div>
+<script>
+/* a page of some size, so each layout of it costs something */
+(function () {
+  var r = document.getElementById('rows'), h = '';
+  for (var i = 0; i < 3000; i++) h += '<div class="row"><span>row ' + i + '</span></div>';
+  r.innerHTML = h;
+})();
+</script>
+<div id="grow"></div>
+<div class="player-size" id="ps"></div>
+<script>
+var got = { reads: [] };
+(function () {
+  var wrap = document.getElementById('wrap');
+  /* twenty reads of an element just made, each a layout */
+  for (var i = 0; i < 20; i++) {
+    var d = document.createElement('div');
+    d.style.height = '1px';
+    wrap.appendChild(d);
+    got.reads.push(d.offsetHeight);
+  }
+  got.growBefore = document.getElementById('grow').offsetHeight;
+  var s = document.createElement('style');
+  s.textContent = '#grow { height: 30px }';
+  document.head.appendChild(s);
+  got.growAfter = document.getElementById('grow').offsetHeight;
+  /* then the player, made and measured */
+  var p = document.createElement('div');
+  p.className = 'html5-video-player';
+  document.getElementById('ps').appendChild(p);
+  got.pw = p.clientWidth;
+  got.ph = p.clientHeight;
+})();
+</script>
+</div>
+<script>
+function t(label, got, want) { console.log('geometry-during-parse-many: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  t('twenty elements made and read during the parse', got.reads.join(''), '11111111111111111111');
+  t('an element before a sheet put in', got.growBefore, 10);
+  t('the same element after it', got.growAfter, 30);
+  t('then the player made and measured', got.pw + 'x' + got.ph, '400x225');
+}, 0); });
+</script>
+</body></html>

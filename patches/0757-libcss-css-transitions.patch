@@ -1,0 +1,4867 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index ed46d52..ebfba0b 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -623,6 +623,23 @@ uint8_t css_computed_animation_duration(const css_computed_style *style,
+ uint8_t css_computed_animation_delay(const css_computed_style *style,
+ 		css_fixed *ms);
+ uint8_t css_computed_animation_direction(const css_computed_style *style);
++/**
++ * The properties a transition can run on whose values differ between two
++ * styles (VitaSurf): up to max of their names into names, and how many
++ * there are in all.
++ */
++size_t css_computed_style_transition_changes(const css_computed_style *a,
++		const css_computed_style *b, const char **names, size_t max);
++
++/* a transition list's text, as css__parse_transition_* keeps it (VitaSurf) */
++uint8_t css_computed_transition_property(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_transition_duration(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_transition_delay(const css_computed_style *style,
++		lwc_string **text);
++uint8_t css_computed_transition_timing_function(const css_computed_style *style,
++		lwc_string **text);
+ uint8_t css_computed_animation_timing_function(const css_computed_style *style,
+ 		lwc_string **fn);
+ uint8_t css_computed_border_image_width(const css_computed_style *style,
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index eea51c1..1e8c15f 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -265,6 +265,11 @@ enum css_properties_e {
+ 	CSS_PROP_SHAPE_OUTSIDE		= 0x0e5,
+ 	CSS_PROP_SHAPE_MARGIN		= 0x0e6,
+ 	CSS_PROP_INITIAL_LETTER		= 0x0e7,
++	/* transitions, each kept as its list's text (VitaSurf) */
++	CSS_PROP_TRANSITION_PROPERTY	= 0x0e8,
++	CSS_PROP_TRANSITION_DURATION	= 0x0e9,
++	CSS_PROP_TRANSITION_DELAY	= 0x0ea,
++	CSS_PROP_TRANSITION_TIMING_FUNCTION = 0x0eb,
+ 
+ 	CSS_N_PROPERTIES
+ };
+@@ -741,6 +746,28 @@ enum css_animation_timing_function_e {
+ 	CSS_ANIMATION_TIMING_FUNCTION_SET	= 0x2
+ };
+ 
++/* transitions (VitaSurf): each a list's text, or none */
++enum css_transition_property_e {
++	CSS_TRANSITION_PROPERTY_INHERIT	= 0x0,
++	CSS_TRANSITION_PROPERTY_NONE	= 0x1,
++	CSS_TRANSITION_PROPERTY_SET	= 0x2
++};
++enum css_transition_duration_e {
++	CSS_TRANSITION_DURATION_INHERIT	= 0x0,
++	CSS_TRANSITION_DURATION_NONE	= 0x1,
++	CSS_TRANSITION_DURATION_SET	= 0x2
++};
++enum css_transition_delay_e {
++	CSS_TRANSITION_DELAY_INHERIT	= 0x0,
++	CSS_TRANSITION_DELAY_NONE	= 0x1,
++	CSS_TRANSITION_DELAY_SET	= 0x2
++};
++enum css_transition_timing_function_e {
++	CSS_TRANSITION_TIMING_FUNCTION_INHERIT	= 0x0,
++	CSS_TRANSITION_TIMING_FUNCTION_NONE	= 0x1,
++	CSS_TRANSITION_TIMING_FUNCTION_SET	= 0x2
++};
++
+ /*
+  * Container queries (VitaSurf): what size a container is queried for,
+  * and the names it answers to, a space-separated string.
+diff --git a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+index 6088365..00272f6 100644
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -1284,6 +1284,12 @@ enum op_animation_timing_function {
+ 	ANIMATION_TIMING_FUNCTION_SET	= 0x0001
+ };
+ 
++/* transition-property, -duration, -delay and -timing-function (VitaSurf) */
++enum op_transition {
++	TRANSITION_NONE			= 0x0000,
++	TRANSITION_SET			= 0x0001
++};
++
+ enum op_container_type {
+ 	CONTAINER_TYPE_NORMAL	= 0x0000,
+ 	CONTAINER_TYPE_SIZE	= 0x0001,
+diff --git a/src/parse/properties/animation.c b/src/parse/properties/animation.c
+index 59d6c21..97e3205 100644
+--- a/src/parse/properties/animation.c
++++ b/src/parse/properties/animation.c
+@@ -152,6 +152,16 @@ static bool skip_function(const parserutils_vector *vector, int32_t *ctx)
+  * Read a time, "1.5s", "200ms" or a bare 0, into milliseconds. The
+  * token has been taken.
+  */
++/* to the nearest whole number, as a time in milliseconds or a curve in
++ * thousandths: .3s is 299.8 in fixed point (VitaSurf) */
++static int tr_ms(css_fixed ms)
++{
++	int32_t half = 1 << (CSS_RADIX_POINT - 1);
++
++	return ms < 0 ? -(int) ((-ms + half) >> CSS_RADIX_POINT) :
++			(int) ((ms + half) >> CSS_RADIX_POINT);
++}
++
+ static bool read_time(const css_token *token, bool negative_ok,
+ 		css_fixed *ms)
+ {
+@@ -407,7 +417,7 @@ static bool read_timing(const parserutils_vector *vector, int32_t *ctx,
+ 			t = parserutils_vector_iterate(vector, ctx);
+ 			if (t == NULL || t->type != CSS_TOKEN_NUMBER)
+ 				return false;
+-			v[k++] = FIXTOINT(FMUL(css__number_from_lwc_string(
++			v[k++] = tr_ms(FMUL(css__number_from_lwc_string(
+ 					t->idata, false, &consumed),
+ 					INTTOFIX(1000)));
+ 			consumeWhitespace(vector, ctx);
+@@ -1029,3 +1039,376 @@ css_error css__parse_background_clip(css_language *c,
+ 	return css__stylesheet_style_appendOPV(result,
+ 			CSS_PROP_BACKGROUND_CLIP, 0, value);
+ }
++
++
++/*
++ * Transitions (VitaSurf): transition-property, transition-duration,
++ * transition-delay and transition-timing-function, and the transition
++ * shorthand, each kept as the text of its whole list for the browser to
++ * read: property names joined by ',', times as whole milliseconds joined
++ * by ',', and timing functions as read_timing writes them joined by ';'.
++ * They had been accepted and ignored, so no transition ever ran.
++ */
++#define TR_TEXT 1024
++
++/* the end of a value: what ends the declaration */
++static bool tr_at_end(const css_token *t)
++{
++	return t == NULL || t->type == CSS_TOKEN_EOF || tokenIsChar(t, '!') ||
++		tokenIsChar(t, ';') || tokenIsChar(t, ')');
++}
++
++/* after an item: a comma, taken, or the end; false for anything else */
++static bool tr_item_end(const parserutils_vector *vector, int32_t *ctx,
++		bool *more)
++{
++	const css_token *t;
++
++	consumeWhitespace(vector, ctx);
++	t = parserutils_vector_peek(vector, *ctx);
++	if (tr_at_end(t)) {
++		*more = false;
++		return true;
++	}
++	if (!tokenIsChar(t, ','))
++		return false;
++	parserutils_vector_iterate(vector, ctx);
++	consumeWhitespace(vector, ctx);
++	*more = true;
++	return true;
++}
++
++static bool tr_append(char *buf, size_t size, const char *sep,
++		const char *s)
++{
++	size_t used = strlen(buf), sl = strlen(sep), n = strlen(s);
++
++	if (used + sl + n + 1 > size)
++		return false;
++	if (used > 0) {
++		memcpy(buf + used, sep, sl);
++		used += sl;
++	}
++	memcpy(buf + used, s, n + 1);
++	return true;
++}
++
++static css_error tr_emit(css_language *c, css_style *result, opcode_t prop,
++		const char *text)
++{
++	lwc_string *s;
++	uint32_t snumber;
++	css_error error;
++
++	if (text == NULL)
++		return css__stylesheet_style_appendOPV(result, prop, 0,
++				TRANSITION_NONE);
++	if (lwc_intern_string(text, strlen(text), &s) != lwc_error_ok)
++		return CSS_NOMEM;
++	error = css__stylesheet_string_add(c->sheet, s, &snumber);
++	if (error != CSS_OK)
++		return error;
++	error = css__stylesheet_style_appendOPV(result, prop, 0,
++			TRANSITION_SET);
++	if (error != CSS_OK)
++		return error;
++	return css__stylesheet_style_append(result, snumber);
++}
++
++/* a property name of a transition list, lower-cased; none alone, and no
++ * CSS-wide keyword */
++static bool tr_property_name(const css_token *t, char *out, size_t size,
++		bool *none)
++{
++	static const char *const wide[] = { "initial", "inherit", "unset",
++		"revert", "revert-layer", "default" };
++	size_t n, i;
++	const char *s;
++
++	*none = false;
++	if (t->type != CSS_TOKEN_IDENT)
++		return false;
++	s = lwc_string_data(t->idata);
++	n = lwc_string_length(t->idata);
++	if (n == 0 || n + 1 > size)
++		return false;
++	for (i = 0; i < sizeof(wide) / sizeof(wide[0]); i++)
++		if (strlen(wide[i]) == n && strncasecmp(s, wide[i], n) == 0)
++			return false;
++	if (n == 4 && strncasecmp(s, "none", 4) == 0) {
++		*none = true;
++		return true;
++	}
++	for (i = 0; i < n; i++)
++		out[i] = (s[i] >= 'A' && s[i] <= 'Z') ? s[i] + 32 : s[i];
++	out[n] = '\0';
++	return true;
++}
++
++css_error css__parse_transition_property(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *t;
++	enum flag_value flag_value;
++	char text[TR_TEXT] = "", name[64];
++	bool more = true, none, any_none = false;
++	unsigned items = 0;
++	css_error error;
++
++	t = parserutils_vector_peek(vector, *ctx);
++	if (t == NULL) {
++		*ctx = orig_ctx;
++		return CSS_INVALID;
++	}
++	flag_value = get_css_flag_value(c, t);
++	if (flag_value != FLAG_VALUE__NONE) {
++		parserutils_vector_iterate(vector, ctx);
++		return css_stylesheet_style_flag_value(result, flag_value,
++				CSS_PROP_TRANSITION_PROPERTY);
++	}
++	while (more) {
++		t = parserutils_vector_iterate(vector, ctx);
++		if (t == NULL || !tr_property_name(t, name, sizeof(name),
++				&none) || !tr_item_end(vector, ctx, &more) ||
++				!tr_append(text, sizeof(text), ",",
++					none ? "none" : name)) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		if (none)
++			any_none = true;
++		items++;
++	}
++	/* none only alone */
++	if (any_none && items > 1) {
++		*ctx = orig_ctx;
++		return CSS_INVALID;
++	}
++	error = tr_emit(c, result, CSS_PROP_TRANSITION_PROPERTY,
++			any_none ? NULL : text);
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
++
++/* transition-duration and transition-delay: lists of times */
++static css_error tr_parse_times(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result, opcode_t prop, bool negative_ok)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *t;
++	enum flag_value flag_value;
++	char text[TR_TEXT] = "", num[16];
++	bool more = true;
++	css_fixed ms;
++	css_error error;
++
++	t = parserutils_vector_peek(vector, *ctx);
++	if (t == NULL) {
++		*ctx = orig_ctx;
++		return CSS_INVALID;
++	}
++	flag_value = get_css_flag_value(c, t);
++	if (flag_value != FLAG_VALUE__NONE) {
++		parserutils_vector_iterate(vector, ctx);
++		return css_stylesheet_style_flag_value(result, flag_value,
++				prop);
++	}
++	while (more) {
++		t = parserutils_vector_iterate(vector, ctx);
++		if (t == NULL || !read_time(t, negative_ok, &ms) ||
++				!tr_item_end(vector, ctx, &more)) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		snprintf(num, sizeof(num), "%d", tr_ms(ms));
++		if (!tr_append(text, sizeof(text), ",", num)) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++	}
++	error = tr_emit(c, result, prop, text);
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
++
++css_error css__parse_transition_duration(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return tr_parse_times(c, vector, ctx, result,
++			CSS_PROP_TRANSITION_DURATION, false);
++}
++
++css_error css__parse_transition_delay(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return tr_parse_times(c, vector, ctx, result,
++			CSS_PROP_TRANSITION_DELAY, true);
++}
++
++css_error css__parse_transition_timing_function(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *t;
++	enum flag_value flag_value;
++	char text[TR_TEXT] = "", one[64];
++	bool more = true;
++	css_error error;
++
++	t = parserutils_vector_peek(vector, *ctx);
++	if (t == NULL) {
++		*ctx = orig_ctx;
++		return CSS_INVALID;
++	}
++	flag_value = get_css_flag_value(c, t);
++	if (flag_value != FLAG_VALUE__NONE) {
++		parserutils_vector_iterate(vector, ctx);
++		return css_stylesheet_style_flag_value(result, flag_value,
++				CSS_PROP_TRANSITION_TIMING_FUNCTION);
++	}
++	while (more) {
++		t = parserutils_vector_iterate(vector, ctx);
++		if (t == NULL || !read_timing(vector, ctx, t, one,
++				sizeof(one)) ||
++				!tr_item_end(vector, ctx, &more) ||
++				!tr_append(text, sizeof(text), ";", one)) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++	}
++	error = tr_emit(c, result, CSS_PROP_TRANSITION_TIMING_FUNCTION, text);
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
++
++/*
++ * The transition shorthand: each item a property (or all, or none), up
++ * to two times (the first the duration, the second the delay), a timing
++ * function and transition-behavior's keyword, in any order; what an item
++ * leaves out is its initial value.
++ */
++css_error css__parse_transition(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *t;
++	enum flag_value flag_value;
++	char props[TR_TEXT] = "", durs[TR_TEXT] = "", delays[TR_TEXT] = "",
++		timings[TR_TEXT] = "", name[64], one[64], num[16];
++	bool more = true, none_seen = false;
++	unsigned items = 0;
++	css_error error;
++
++	t = parserutils_vector_peek(vector, *ctx);
++	if (t == NULL) {
++		*ctx = orig_ctx;
++		return CSS_INVALID;
++	}
++	flag_value = get_css_flag_value(c, t);
++	if (flag_value != FLAG_VALUE__NONE) {
++		parserutils_vector_iterate(vector, ctx);
++		error = css_stylesheet_style_flag_value(result, flag_value,
++				CSS_PROP_TRANSITION_PROPERTY);
++		if (error == CSS_OK)
++			error = css_stylesheet_style_flag_value(result,
++					flag_value,
++					CSS_PROP_TRANSITION_DURATION);
++		if (error == CSS_OK)
++			error = css_stylesheet_style_flag_value(result,
++					flag_value, CSS_PROP_TRANSITION_DELAY);
++		if (error == CSS_OK)
++			error = css_stylesheet_style_flag_value(result,
++					flag_value,
++					CSS_PROP_TRANSITION_TIMING_FUNCTION);
++		return error;
++	}
++	while (more) {
++		bool have_prop = false, have_timing = false, behavior = false;
++		bool none = false;
++		int times = 0;
++		css_fixed ms[2] = { 0, 0 };
++
++		for (;;) {
++			consumeWhitespace(vector, ctx);
++			t = parserutils_vector_peek(vector, *ctx);
++			if (tr_at_end(t) || tokenIsChar(t, ','))
++				break;
++			parserutils_vector_iterate(vector, ctx);
++			if (times < 2 && read_time(t, times == 1, &ms[times])) {
++				times++;
++				continue;
++			}
++			if (!have_timing && read_timing(vector, ctx, t, one,
++					sizeof(one))) {
++				have_timing = true;
++				continue;
++			}
++			if (!behavior && t->type == CSS_TOKEN_IDENT &&
++					((lwc_string_length(t->idata) == 6 &&
++					  strncasecmp(lwc_string_data(t->idata),
++						"normal", 6) == 0) ||
++					 (lwc_string_length(t->idata) == 14 &&
++					  strncasecmp(lwc_string_data(t->idata),
++						"allow-discrete", 14) == 0))) {
++				behavior = true;
++				continue;
++			}
++			if (!have_prop && tr_property_name(t, name,
++					sizeof(name), &none)) {
++				have_prop = true;
++				if (none)
++					none_seen = true;
++				continue;
++			}
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		if (!have_timing)
++			snprintf(one, sizeof(one), "b,250,100,250,1000");
++		if (!tr_item_end(vector, ctx, &more)) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		snprintf(num, sizeof(num), "%d", tr_ms(ms[0]));
++		if (!tr_append(props, sizeof(props), ",",
++				have_prop ? (none ? "none" : name) : "all") ||
++				!tr_append(durs, sizeof(durs), ",", num)) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		snprintf(num, sizeof(num), "%d", tr_ms(ms[1]));
++		if (!tr_append(delays, sizeof(delays), ",", num) ||
++				!tr_append(timings, sizeof(timings), ";", one)) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		items++;
++	}
++	/* none only as the one item */
++	if (none_seen && items > 1) {
++		*ctx = orig_ctx;
++		return CSS_INVALID;
++	}
++	error = tr_emit(c, result, CSS_PROP_TRANSITION_PROPERTY,
++			none_seen ? NULL : props);
++	if (error == CSS_OK)
++		error = tr_emit(c, result, CSS_PROP_TRANSITION_DURATION, durs);
++	if (error == CSS_OK)
++		error = tr_emit(c, result, CSS_PROP_TRANSITION_DELAY, delays);
++	if (error == CSS_OK)
++		error = tr_emit(c, result,
++				CSS_PROP_TRANSITION_TIMING_FUNCTION, timings);
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
+diff --git a/src/parse/properties/properties.c b/src/parse/properties/properties.c
+index 59b8671..1c1b38b 100644
+--- a/src/parse/properties/properties.c
++++ b/src/parse/properties/properties.c
+@@ -270,11 +270,11 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
+ 	css__parse_clip_path,
+ 	/* Accepted and ignored (VitaSurf), one entry per name in
+ 	 * propstrings.h; then -webkit-line-clamp and line-clamp */
+-	css__parse_ignored,
+-	css__parse_ignored,
+-	css__parse_ignored,
+-	css__parse_ignored,
+-	css__parse_ignored,
++	css__parse_transition,
++	css__parse_transition_property,
++	css__parse_transition_duration,
++	css__parse_transition_timing_function,
++	css__parse_transition_delay,
+ 	css__parse_ignored,
+ 	css__parse_animation_duration,
+ 	css__parse_animation_timing_function,
+@@ -361,11 +361,11 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
+ 	css__parse_flex_grow,
+ 	css__parse_order,
+ 	css__parse_webkit_box_lines,
+-	css__parse_ignored,
+-	css__parse_ignored,
+-	css__parse_ignored,
+-	css__parse_ignored,
+-	css__parse_ignored,
++	css__parse_transition,
++	css__parse_transition_property,
++	css__parse_transition_duration,
++	css__parse_transition_timing_function,
++	css__parse_transition_delay,
+ 	css__parse_animation_duration,
+ 	css__parse_animation_timing_function,
+ 	css__parse_animation_delay,
+diff --git a/src/parse/properties/properties.h b/src/parse/properties/properties.h
+index 4992069..b47976a 100644
+--- a/src/parse/properties/properties.h
++++ b/src/parse/properties/properties.h
+@@ -188,6 +188,21 @@ css_error css__parse_animation_delay(css_language *c,
+ css_error css__parse_animation_direction(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
++css_error css__parse_transition(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition_property(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition_duration(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition_delay(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_transition_timing_function(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
+ css_error css__parse_animation_timing_function(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
+diff --git a/src/select/arena.c b/src/select/arena.c
+index 99f5347..73cedad 100644
+--- a/src/select/arena.c
++++ b/src/select/arena.c
+@@ -395,6 +395,10 @@ static void overlay_paint_only(css_computed_style *tmp,
+ 	overlay_animation_delay(tmp, b);
+ 	overlay_animation_direction(tmp, b);
+ 	overlay_animation_timing_function(tmp, b);
++	overlay_transition_property(tmp, b);
++	overlay_transition_duration(tmp, b);
++	overlay_transition_delay(tmp, b);
++	overlay_transition_timing_function(tmp, b);
+ 	overlay_backface_visibility(tmp, b);
+ 	overlay_container_type(tmp, b);
+ 	overlay_container_name(tmp, b);
+@@ -662,3 +666,126 @@ const char *css_computed_style_boxes_diff(const css_computed_style *a,
+ 	}
+ 	return "more than one";
+ }
++
++
++/*
++ * The properties a transition can run on (VitaSurf), with what copies
++ * each from one style into another, so that whether two styles agree on
++ * one is a copy and a compare: those that interpolate, and visibility.
++ */
++static const struct {
++	const char *name;
++	void (*overlay)(css_computed_style *, const css_computed_style *);
++} transitionable[] = {
++	{ "opacity", overlay_opacity },
++	{ "color", overlay_color },
++	{ "background-color", overlay_background_color },
++	{ "border-top-color", overlay_border_top_color },
++	{ "border-right-color", overlay_border_right_color },
++	{ "border-bottom-color", overlay_border_bottom_color },
++	{ "border-left-color", overlay_border_left_color },
++	{ "outline-color", overlay_outline_color },
++	{ "text-decoration-color", overlay_text_decoration_color },
++	{ "caret-color", overlay_caret_color },
++	{ "column-rule-color", overlay_column_rule_color },
++	{ "accent-color", overlay_accent_color },
++	{ "text-emphasis-color", overlay_text_emphasis_color },
++	{ "fill", overlay_fill },
++	{ "stroke", overlay_stroke },
++	{ "fill-opacity", overlay_fill_opacity },
++	{ "stroke-opacity", overlay_stroke_opacity },
++	{ "stroke-width", overlay_stroke_width },
++	{ "stroke-dashoffset", overlay_stroke_dashoffset },
++	{ "width", overlay_width },
++	{ "height", overlay_height },
++	{ "min-width", overlay_min_width },
++	{ "min-height", overlay_min_height },
++	{ "max-width", overlay_max_width },
++	{ "max-height", overlay_max_height },
++	{ "top", overlay_top },
++	{ "right", overlay_right },
++	{ "bottom", overlay_bottom },
++	{ "left", overlay_left },
++	{ "margin-top", overlay_margin_top },
++	{ "margin-right", overlay_margin_right },
++	{ "margin-bottom", overlay_margin_bottom },
++	{ "margin-left", overlay_margin_left },
++	{ "padding-top", overlay_padding_top },
++	{ "padding-right", overlay_padding_right },
++	{ "padding-bottom", overlay_padding_bottom },
++	{ "padding-left", overlay_padding_left },
++	{ "border-top-width", overlay_border_top_width },
++	{ "border-right-width", overlay_border_right_width },
++	{ "border-bottom-width", overlay_border_bottom_width },
++	{ "border-left-width", overlay_border_left_width },
++	{ "border-top-left-radius", overlay_border_top_left_radius },
++	{ "border-top-right-radius", overlay_border_top_right_radius },
++	{ "border-bottom-right-radius", overlay_border_bottom_right_radius },
++	{ "border-bottom-left-radius", overlay_border_bottom_left_radius },
++	{ "outline-width", overlay_outline_width },
++	{ "outline-offset", overlay_outline_offset },
++	{ "font-size", overlay_font_size },
++	{ "font-weight", overlay_font_weight },
++	{ "letter-spacing", overlay_letter_spacing },
++	{ "word-spacing", overlay_word_spacing },
++	{ "line-height", overlay_line_height },
++	{ "text-indent", overlay_text_indent },
++	{ "vertical-align", overlay_vertical_align },
++	{ "transform", overlay_transform },
++	{ "transform-origin", overlay_transform_origin },
++	{ "translate", overlay_translate },
++	{ "rotate", overlay_rotate },
++	{ "scale", overlay_scale },
++	{ "filter", overlay_filter },
++	{ "backdrop-filter", overlay_backdrop_filter },
++	{ "box-shadow", overlay_box_shadow },
++	{ "text-shadow", overlay_text_shadow },
++	{ "background-position", overlay_background_position },
++	{ "background-size", overlay_background_size },
++	{ "object-position", overlay_object_position },
++	{ "z-index", overlay_z_index },
++	{ "visibility", overlay_visibility },
++	{ "flex-basis", overlay_flex_basis },
++	{ "flex-grow", overlay_flex_grow },
++	{ "flex-shrink", overlay_flex_shrink },
++	{ "column-gap", overlay_column_gap },
++	{ "row-gap", overlay_row_gap },
++	{ "column-width", overlay_column_width },
++	{ "column-count", overlay_column_count },
++	{ "column-rule-width", overlay_column_rule_width },
++	{ "clip-path", overlay_clip_path },
++	{ "mask-position", overlay_mask_position },
++	{ "mask-size", overlay_mask_size },
++	{ "border-spacing", overlay_border_spacing },
++	{ "tab-size", overlay_tab_size },
++	{ "text-underline-offset", overlay_text_underline_offset },
++	{ "text-decoration-thickness", overlay_text_decoration_thickness },
++	{ "shape-margin", overlay_shape_margin },
++	{ "font-size-adjust", overlay_font_size_adjust },
++	{ "zoom", overlay_zoom },
++	{ "grid-template-columns", overlay_grid_template_columns },
++	{ "grid-template-rows", overlay_grid_template_rows },
++};
++
++/* exported function documented in libcss/computed.h */
++size_t css_computed_style_transition_changes(const css_computed_style *a,
++		const css_computed_style *b, const char **names, size_t max)
++{
++	struct css_computed_style tmp;
++	size_t i, n = 0;
++
++	if (a == b || a == NULL || b == NULL)
++		return 0;
++	for (i = 0; i < sizeof(transitionable) / sizeof(transitionable[0]);
++			i++) {
++		tmp = *b;
++		transitionable[i].overlay(&tmp, a);
++		if (!css__arena_style_is_equal(&tmp,
++				(struct css_computed_style *) b)) {
++			if (n < max)
++				names[n] = transitionable[i].name;
++			n++;
++		}
++	}
++	return n;
++}
+diff --git a/src/select/autogenerated_computed.h b/src/select/autogenerated_computed.h
+index 69874c2..8828a08 100644
+--- a/src/select/autogenerated_computed.h
++++ b/src/select/autogenerated_computed.h
+@@ -208,6 +208,10 @@ struct css_computed_style_i {
+  * touch_action                     3             
+  * transform                        2 + 10         24
+  * transform_origin                 1 + 10          8
++ * transition_delay                 2             sizeof(ptr)
++ * transition_duration              2             sizeof(ptr)
++ * transition_property              2             sizeof(ptr)
++ * transition_timing_function       2             sizeof(ptr)
+  * translate                        2 + 10          8
+  * unicode_bidi                     2             
+  * vertical_align                   4 + 5           4
+@@ -276,9 +280,9 @@ struct css_computed_style_i {
+  * quotes                           1             sizeof(ptr)
+  * 
+  * ---                            ---             ---
+- *                                934 bits        556 + 38sizeof(ptr) bytes
++ *                                942 bits        556 + 42sizeof(ptr) bytes
+  *                                ===================
+- *                                673 + 38sizeof(ptr) bytes
++ *                                674 + 42sizeof(ptr) bytes
+  * 
+  * Bit allocations:
+  * 
+@@ -330,57 +334,60 @@ struct css_computed_style_i {
+  * border_spacing; border_bottom_right_radius; max_width; unicode_bidi
+  * 
+  * 15 bbbbbbbbbbbaaaaaaaaaaammmmmmmmtt
+- * border_bottom_left_radius; background_position; max_height; text_overflow
++ * border_bottom_left_radius; background_position; max_height;
++ * transition_timing_function
+  * 
+- * 16 ssssssttttttppppppaaaaaaddddddee
++ * 16 ssssssttttttppppppaaaaaaddddddrr
+  * stroke_width; stroke_dashoffset; padding_top; padding_right; padding_left;
+- * text_emphasis_color
++ * transition_property
+  * 
+  * 17 ppppppoooooollllllccccccnnnnnntt
+  * padding_bottom; outline_offset; list_style_type; cursor; contain;
+- * text_decoration_color
++ * transition_duration
+  * 
+- * 18 tttttmmmmmfffffdddddbbbbbaaaaall
++ * 18 tttttmmmmmfffffdddddbbbbbaaaaarr
+  * text_decoration; mix_blend_mode; font_feature_settings; display;
+- * border_image_repeat; background_repeat; table_layout
++ * border_image_repeat; background_repeat; transition_delay
+  * 
+- * 19 bbbboooorrrrddddeeeeaaaatttxxxss
++ * 19 bbbboooorrrrddddeeeeaaaatttxxxvv
+  * break_after; border_top_style; border_right_style; border_left_style;
+  * border_bottom_style; align_content; touch_action; text_transform;
+- * stroke_linecap
++ * text_overflow
+  * 
+- * 20 ttteeexxxssspppaaagggooovvvbbbrr
++ * 20 ttteeexxxssspppaaagggooovvvbbbmm
+  * text_indent_mode; text_emphasis_position; text_decoration_style;
+  * stroke_linejoin; position; page_break_before; page_break_after; overflow_y;
+- * overflow_x; object_fit; stroke_dasharray
++ * overflow_x; object_fit; text_emphasis_color
+  * 
+- * 21 jjjuuuiiigggfffllleeecccaaabbbss
++ * 21 jjjuuuiiigggfffllleeecccaaabbbtt
+  * justify_self; justify_items; image_rendering; grid_auto_flow; font_family;
+- * float; flex_direction; container_type; clear; background_clip; stroke
++ * float; flex_direction; container_type; clear; background_clip;
++ * text_decoration_color
+  * 
+- * 22 aaannnllliiisscceerrppoottvvggff
++ * 22 aaannnllliiittssrroohhcceeRRppPP
+  * animation_fill_mode; animation_direction; align_self; align_items;
+- * shape_outside; scrollbar_width; scale; rotate; position_try; position_area;
+- * position_anchor; pointer_events; page_break_inside; overflow_wrap
++ * table_layout; stroke_linecap; stroke_dasharray; stroke; shape_outside;
++ * scrollbar_width; scale; rotate; position_try; position_area
+  * 
+- * 23 oolliinnggrrddwweeccuuaattffvvss
++ * 23 ppooaavvuulliinnggrrddwweeccmmtt
++ * position_anchor; pointer_events; page_break_inside; overflow_wrap;
+  * outline_color; list_style_position; line_clamp; initial_letter;
+  * grid_template_rows; grid_template_columns; grid_template_areas;
+  * grid_row_start; grid_row_end; grid_column_start; grid_column_end;
+- * grid_auto_rows; grid_auto_columns; font_variant_numeric; font_variant;
+- * font_style
++ * grid_auto_rows
+  * 
+- * 24 ffiilleeddccoonnuummCCttaappbbrr
++ * 24 ggffoonnlliiFFeeddccttaauummCCOO
++ * grid_auto_columns; font_variant_numeric; font_variant; font_style;
+  * flex_wrap; filter; fill; empty_cells; direction; content_visibility;
+  * content; container_name; column_span; column_rule_color; column_fill;
+- * column_count; caret_color; caption_side; box_sizing; border_top_color
++ * column_count
+  * 
+- * 25 bboorrddeeiiccttaakkggffppssnnmm
+- * border_right_color; border_left_color; border_image_width;
+- * border_image_source; border_image_slice; border_image_outset;
+- * border_collapse; border_bottom_color; background_origin; background_color;
+- * background_attachment; backface_visibility; backdrop_filter; aspect_ratio;
+- * appearance; animation_timing_function
++ * 25 ccaabboorrddeeiimmggllttkkuunnff
++ * caret_color; caption_side; box_sizing; border_top_color; border_right_color;
++ * border_left_color; border_image_width; border_image_source;
++ * border_image_slice; border_image_outset; border_collapse;
++ * border_bottom_color; background_origin; background_color;
++ * background_attachment; backface_visibility
+  * 
+  * 26 bbbbbbbbbbbbbbbbbbbbbbfffffffffz
+  * box_shadow_2; font_size; zoom
+@@ -388,16 +395,16 @@ struct css_computed_style_i {
+  * 27 bbbbbbbboooooooorrrrrrrrtttttttw
+  * border_right_width; border_left_width; border_bottom_width; top; widows
+  * 
+- * 28 aanncchhoorrlleebbttskqpdimyfxFu
++ * 28 bbaappnniimmcchhoorrlleettAAskqO
++ * backdrop_filter; aspect_ratio; appearance; animation_timing_function;
+  * animation_name; animation_iteration_count; anchor_width; anchor_top;
+  * anchor_right; anchor_name; anchor_left; anchor_height; anchor_bottom;
+- * accent_color; stroke_opacity; stroke_miterlimit; quotes; orphans; order;
+- * opacity; mask_image; list_style_image; flex_shrink; flex_grow; fill_opacity;
+- * counter_set
++ * accent_color; stroke_opacity; stroke_miterlimit; quotes; orphans
+  * 
+- * 29 colban..........................
+- * counter_reset; counter_increment; color; background_image;
+- * animation_duration; animation_delay
++ * 29 opmlfeicunrbat..................
++ * order; opacity; mask_image; list_style_image; flex_shrink; flex_grow;
++ * fill_opacity; counter_set; counter_reset; counter_increment; color;
++ * background_image; animation_duration; animation_delay
+  */
+ 	uint32_t bits[30];
+ 
+@@ -558,6 +565,10 @@ struct css_computed_style_i {
+ 	css_fixed transform_f;
+ 	css_fixed transform_origin_a;
+ 	css_fixed transform_origin_b;
++	lwc_string *transition_delay;
++	lwc_string *transition_duration;
++	lwc_string *transition_property;
++	lwc_string *transition_timing_function;
+ 	css_fixed translate_a;
+ 	css_fixed translate_b;
+ 	css_fixed_or_calc vertical_align;
+diff --git a/src/select/autogenerated_destroy.inc b/src/select/autogenerated_destroy.inc
+index 828a00f..24f42ca 100644
+--- a/src/select/autogenerated_destroy.inc
++++ b/src/select/autogenerated_destroy.inc
+@@ -205,6 +205,10 @@ set_top(style, 0, (css_fixed_or_calc)0, CSS_UNIT_PX);
+ /* set_touch_action(style, 0, 0, CSS_UNIT_PX); */
+ /* set_transform(style, 0, 0, CSS_UNIT_PX); */
+ /* set_transform_origin(style, 0, 0, CSS_UNIT_PX); */
++/* set_transition_delay(style, 0, 0, CSS_UNIT_PX); */
++/* set_transition_duration(style, 0, 0, CSS_UNIT_PX); */
++/* set_transition_property(style, 0, 0, CSS_UNIT_PX); */
++/* set_transition_timing_function(style, 0, 0, CSS_UNIT_PX); */
+ /* set_translate(style, 0, 0, CSS_UNIT_PX); */
+ /* set_unicode_bidi(style, 0, 0, CSS_UNIT_PX); */
+ set_vertical_align(style, 0, (css_fixed_or_calc)0, CSS_UNIT_PX);
+diff --git a/src/select/autogenerated_overlay.h b/src/select/autogenerated_overlay.h
+index 0a6322e..2bf5b6d 100644
+--- a/src/select/autogenerated_overlay.h
++++ b/src/select/autogenerated_overlay.h
+@@ -10,8 +10,8 @@
+ 
+ 
+ #define ACCENT_COLOR_INDEX 28
+-#define ACCENT_COLOR_SHIFT 12
+-#define ACCENT_COLOR_MASK 0x3000
++#define ACCENT_COLOR_SHIFT 4
++#define ACCENT_COLOR_MASK 0x30
+ static inline void overlay_accent_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -67,8 +67,8 @@ static inline void overlay_align_self(css_computed_style *dst,
+ #undef ALIGN_SELF_MASK
+ 
+ #define ANCHOR_BOTTOM_INDEX 28
+-#define ANCHOR_BOTTOM_SHIFT 14
+-#define ANCHOR_BOTTOM_MASK 0xc000
++#define ANCHOR_BOTTOM_SHIFT 6
++#define ANCHOR_BOTTOM_MASK 0xc0
+ static inline void overlay_anchor_bottom(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -82,8 +82,8 @@ static inline void overlay_anchor_bottom(css_computed_style *dst,
+ #undef ANCHOR_BOTTOM_MASK
+ 
+ #define ANCHOR_HEIGHT_INDEX 28
+-#define ANCHOR_HEIGHT_SHIFT 16
+-#define ANCHOR_HEIGHT_MASK 0x30000
++#define ANCHOR_HEIGHT_SHIFT 8
++#define ANCHOR_HEIGHT_MASK 0x300
+ static inline void overlay_anchor_height(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -97,8 +97,8 @@ static inline void overlay_anchor_height(css_computed_style *dst,
+ #undef ANCHOR_HEIGHT_MASK
+ 
+ #define ANCHOR_LEFT_INDEX 28
+-#define ANCHOR_LEFT_SHIFT 18
+-#define ANCHOR_LEFT_MASK 0xc0000
++#define ANCHOR_LEFT_SHIFT 10
++#define ANCHOR_LEFT_MASK 0xc00
+ static inline void overlay_anchor_left(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -112,8 +112,8 @@ static inline void overlay_anchor_left(css_computed_style *dst,
+ #undef ANCHOR_LEFT_MASK
+ 
+ #define ANCHOR_NAME_INDEX 28
+-#define ANCHOR_NAME_SHIFT 20
+-#define ANCHOR_NAME_MASK 0x300000
++#define ANCHOR_NAME_SHIFT 12
++#define ANCHOR_NAME_MASK 0x3000
+ static inline void overlay_anchor_name(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -127,8 +127,8 @@ static inline void overlay_anchor_name(css_computed_style *dst,
+ #undef ANCHOR_NAME_MASK
+ 
+ #define ANCHOR_RIGHT_INDEX 28
+-#define ANCHOR_RIGHT_SHIFT 22
+-#define ANCHOR_RIGHT_MASK 0xc00000
++#define ANCHOR_RIGHT_SHIFT 14
++#define ANCHOR_RIGHT_MASK 0xc000
+ static inline void overlay_anchor_right(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -142,8 +142,8 @@ static inline void overlay_anchor_right(css_computed_style *dst,
+ #undef ANCHOR_RIGHT_MASK
+ 
+ #define ANCHOR_TOP_INDEX 28
+-#define ANCHOR_TOP_SHIFT 24
+-#define ANCHOR_TOP_MASK 0x3000000
++#define ANCHOR_TOP_SHIFT 16
++#define ANCHOR_TOP_MASK 0x30000
+ static inline void overlay_anchor_top(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -157,8 +157,8 @@ static inline void overlay_anchor_top(css_computed_style *dst,
+ #undef ANCHOR_TOP_MASK
+ 
+ #define ANCHOR_WIDTH_INDEX 28
+-#define ANCHOR_WIDTH_SHIFT 26
+-#define ANCHOR_WIDTH_MASK 0xc000000
++#define ANCHOR_WIDTH_SHIFT 18
++#define ANCHOR_WIDTH_MASK 0xc0000
+ static inline void overlay_anchor_width(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -172,8 +172,8 @@ static inline void overlay_anchor_width(css_computed_style *dst,
+ #undef ANCHOR_WIDTH_MASK
+ 
+ #define ANIMATION_DELAY_INDEX 29
+-#define ANIMATION_DELAY_SHIFT 26
+-#define ANIMATION_DELAY_MASK 0x4000000
++#define ANIMATION_DELAY_SHIFT 18
++#define ANIMATION_DELAY_MASK 0x40000
+ static inline void overlay_animation_delay(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -202,8 +202,8 @@ static inline void overlay_animation_direction(css_computed_style *dst,
+ #undef ANIMATION_DIRECTION_MASK
+ 
+ #define ANIMATION_DURATION_INDEX 29
+-#define ANIMATION_DURATION_SHIFT 27
+-#define ANIMATION_DURATION_MASK 0x8000000
++#define ANIMATION_DURATION_SHIFT 19
++#define ANIMATION_DURATION_MASK 0x80000
+ static inline void overlay_animation_duration(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -232,8 +232,8 @@ static inline void overlay_animation_fill_mode(css_computed_style *dst,
+ #undef ANIMATION_FILL_MODE_MASK
+ 
+ #define ANIMATION_ITERATION_COUNT_INDEX 28
+-#define ANIMATION_ITERATION_COUNT_SHIFT 28
+-#define ANIMATION_ITERATION_COUNT_MASK 0x30000000
++#define ANIMATION_ITERATION_COUNT_SHIFT 20
++#define ANIMATION_ITERATION_COUNT_MASK 0x300000
+ static inline void overlay_animation_iteration_count(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -249,8 +249,8 @@ static inline void overlay_animation_iteration_count(css_computed_style *dst,
+ #undef ANIMATION_ITERATION_COUNT_MASK
+ 
+ #define ANIMATION_NAME_INDEX 28
+-#define ANIMATION_NAME_SHIFT 30
+-#define ANIMATION_NAME_MASK 0xc0000000
++#define ANIMATION_NAME_SHIFT 22
++#define ANIMATION_NAME_MASK 0xc00000
+ static inline void overlay_animation_name(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -263,9 +263,9 @@ static inline void overlay_animation_name(css_computed_style *dst,
+ #undef ANIMATION_NAME_SHIFT
+ #undef ANIMATION_NAME_MASK
+ 
+-#define ANIMATION_TIMING_FUNCTION_INDEX 25
+-#define ANIMATION_TIMING_FUNCTION_SHIFT 0
+-#define ANIMATION_TIMING_FUNCTION_MASK 0x3
++#define ANIMATION_TIMING_FUNCTION_INDEX 28
++#define ANIMATION_TIMING_FUNCTION_SHIFT 24
++#define ANIMATION_TIMING_FUNCTION_MASK 0x3000000
+ static inline void overlay_animation_timing_function(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -280,9 +280,9 @@ static inline void overlay_animation_timing_function(css_computed_style *dst,
+ #undef ANIMATION_TIMING_FUNCTION_SHIFT
+ #undef ANIMATION_TIMING_FUNCTION_MASK
+ 
+-#define APPEARANCE_INDEX 25
+-#define APPEARANCE_SHIFT 2
+-#define APPEARANCE_MASK 0xc
++#define APPEARANCE_INDEX 28
++#define APPEARANCE_SHIFT 26
++#define APPEARANCE_MASK 0xc000000
+ static inline void overlay_appearance(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -294,9 +294,9 @@ static inline void overlay_appearance(css_computed_style *dst,
+ #undef APPEARANCE_SHIFT
+ #undef APPEARANCE_MASK
+ 
+-#define ASPECT_RATIO_INDEX 25
+-#define ASPECT_RATIO_SHIFT 4
+-#define ASPECT_RATIO_MASK 0x30
++#define ASPECT_RATIO_INDEX 28
++#define ASPECT_RATIO_SHIFT 28
++#define ASPECT_RATIO_MASK 0x30000000
+ static inline void overlay_aspect_ratio(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -310,9 +310,9 @@ static inline void overlay_aspect_ratio(css_computed_style *dst,
+ #undef ASPECT_RATIO_SHIFT
+ #undef ASPECT_RATIO_MASK
+ 
+-#define BACKDROP_FILTER_INDEX 25
+-#define BACKDROP_FILTER_SHIFT 6
+-#define BACKDROP_FILTER_MASK 0xc0
++#define BACKDROP_FILTER_INDEX 28
++#define BACKDROP_FILTER_SHIFT 30
++#define BACKDROP_FILTER_MASK 0xc0000000
+ static inline void overlay_backdrop_filter(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -326,8 +326,8 @@ static inline void overlay_backdrop_filter(css_computed_style *dst,
+ #undef BACKDROP_FILTER_MASK
+ 
+ #define BACKFACE_VISIBILITY_INDEX 25
+-#define BACKFACE_VISIBILITY_SHIFT 8
+-#define BACKFACE_VISIBILITY_MASK 0x300
++#define BACKFACE_VISIBILITY_SHIFT 0
++#define BACKFACE_VISIBILITY_MASK 0x3
+ static inline void overlay_backface_visibility(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -341,8 +341,8 @@ static inline void overlay_backface_visibility(css_computed_style *dst,
+ #undef BACKFACE_VISIBILITY_MASK
+ 
+ #define BACKGROUND_ATTACHMENT_INDEX 25
+-#define BACKGROUND_ATTACHMENT_SHIFT 10
+-#define BACKGROUND_ATTACHMENT_MASK 0xc00
++#define BACKGROUND_ATTACHMENT_SHIFT 2
++#define BACKGROUND_ATTACHMENT_MASK 0xc
+ static inline void overlay_background_attachment(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -387,8 +387,8 @@ static inline void overlay_background_clip(css_computed_style *dst,
+ #undef BACKGROUND_CLIP_MASK
+ 
+ #define BACKGROUND_COLOR_INDEX 25
+-#define BACKGROUND_COLOR_SHIFT 12
+-#define BACKGROUND_COLOR_MASK 0x3000
++#define BACKGROUND_COLOR_SHIFT 4
++#define BACKGROUND_COLOR_MASK 0x30
+ static inline void overlay_background_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -402,8 +402,8 @@ static inline void overlay_background_color(css_computed_style *dst,
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 29
+-#define BACKGROUND_IMAGE_SHIFT 28
+-#define BACKGROUND_IMAGE_MASK 0x10000000
++#define BACKGROUND_IMAGE_SHIFT 20
++#define BACKGROUND_IMAGE_MASK 0x100000
+ static inline void overlay_background_image(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -417,8 +417,8 @@ static inline void overlay_background_image(css_computed_style *dst,
+ #undef BACKGROUND_IMAGE_MASK
+ 
+ #define BACKGROUND_ORIGIN_INDEX 25
+-#define BACKGROUND_ORIGIN_SHIFT 14
+-#define BACKGROUND_ORIGIN_MASK 0xc000
++#define BACKGROUND_ORIGIN_SHIFT 6
++#define BACKGROUND_ORIGIN_MASK 0xc0
+ static inline void overlay_background_origin(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -478,8 +478,8 @@ static inline void overlay_background_size(css_computed_style *dst,
+ #undef BACKGROUND_SIZE_MASK
+ 
+ #define BORDER_BOTTOM_COLOR_INDEX 25
+-#define BORDER_BOTTOM_COLOR_SHIFT 16
+-#define BORDER_BOTTOM_COLOR_MASK 0x30000
++#define BORDER_BOTTOM_COLOR_SHIFT 8
++#define BORDER_BOTTOM_COLOR_MASK 0x300
+ static inline void overlay_border_bottom_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -563,8 +563,8 @@ static inline void overlay_border_bottom_width(css_computed_style *dst,
+ #undef BORDER_BOTTOM_WIDTH_MASK
+ 
+ #define BORDER_COLLAPSE_INDEX 25
+-#define BORDER_COLLAPSE_SHIFT 18
+-#define BORDER_COLLAPSE_MASK 0xc0000
++#define BORDER_COLLAPSE_SHIFT 10
++#define BORDER_COLLAPSE_MASK 0xc00
+ static inline void overlay_border_collapse(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -577,8 +577,8 @@ static inline void overlay_border_collapse(css_computed_style *dst,
+ #undef BORDER_COLLAPSE_MASK
+ 
+ #define BORDER_IMAGE_OUTSET_INDEX 25
+-#define BORDER_IMAGE_OUTSET_SHIFT 20
+-#define BORDER_IMAGE_OUTSET_MASK 0x300000
++#define BORDER_IMAGE_OUTSET_SHIFT 12
++#define BORDER_IMAGE_OUTSET_MASK 0x3000
+ static inline void overlay_border_image_outset(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -608,8 +608,8 @@ static inline void overlay_border_image_repeat(css_computed_style *dst,
+ #undef BORDER_IMAGE_REPEAT_MASK
+ 
+ #define BORDER_IMAGE_SLICE_INDEX 25
+-#define BORDER_IMAGE_SLICE_SHIFT 22
+-#define BORDER_IMAGE_SLICE_MASK 0xc00000
++#define BORDER_IMAGE_SLICE_SHIFT 14
++#define BORDER_IMAGE_SLICE_MASK 0xc000
+ static inline void overlay_border_image_slice(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -623,8 +623,8 @@ static inline void overlay_border_image_slice(css_computed_style *dst,
+ #undef BORDER_IMAGE_SLICE_MASK
+ 
+ #define BORDER_IMAGE_SOURCE_INDEX 25
+-#define BORDER_IMAGE_SOURCE_SHIFT 24
+-#define BORDER_IMAGE_SOURCE_MASK 0x3000000
++#define BORDER_IMAGE_SOURCE_SHIFT 16
++#define BORDER_IMAGE_SOURCE_MASK 0x30000
+ static inline void overlay_border_image_source(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -639,8 +639,8 @@ static inline void overlay_border_image_source(css_computed_style *dst,
+ #undef BORDER_IMAGE_SOURCE_MASK
+ 
+ #define BORDER_IMAGE_WIDTH_INDEX 25
+-#define BORDER_IMAGE_WIDTH_SHIFT 26
+-#define BORDER_IMAGE_WIDTH_MASK 0xc000000
++#define BORDER_IMAGE_WIDTH_SHIFT 18
++#define BORDER_IMAGE_WIDTH_MASK 0xc0000
+ static inline void overlay_border_image_width(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -654,8 +654,8 @@ static inline void overlay_border_image_width(css_computed_style *dst,
+ #undef BORDER_IMAGE_WIDTH_MASK
+ 
+ #define BORDER_LEFT_COLOR_INDEX 25
+-#define BORDER_LEFT_COLOR_SHIFT 28
+-#define BORDER_LEFT_COLOR_MASK 0x30000000
++#define BORDER_LEFT_COLOR_SHIFT 20
++#define BORDER_LEFT_COLOR_MASK 0x300000
+ static inline void overlay_border_left_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -698,8 +698,8 @@ static inline void overlay_border_left_width(css_computed_style *dst,
+ #undef BORDER_LEFT_WIDTH_MASK
+ 
+ #define BORDER_RIGHT_COLOR_INDEX 25
+-#define BORDER_RIGHT_COLOR_SHIFT 30
+-#define BORDER_RIGHT_COLOR_MASK 0xc0000000
++#define BORDER_RIGHT_COLOR_SHIFT 22
++#define BORDER_RIGHT_COLOR_MASK 0xc00000
+ static inline void overlay_border_right_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -757,9 +757,9 @@ static inline void overlay_border_spacing(css_computed_style *dst,
+ #undef BORDER_SPACING_SHIFT
+ #undef BORDER_SPACING_MASK
+ 
+-#define BORDER_TOP_COLOR_INDEX 24
+-#define BORDER_TOP_COLOR_SHIFT 0
+-#define BORDER_TOP_COLOR_MASK 0x3
++#define BORDER_TOP_COLOR_INDEX 25
++#define BORDER_TOP_COLOR_SHIFT 24
++#define BORDER_TOP_COLOR_MASK 0x3000000
+ static inline void overlay_border_top_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -889,9 +889,9 @@ static inline void overlay_box_shadow_2(css_computed_style *dst,
+ #undef BOX_SHADOW_2_SHIFT
+ #undef BOX_SHADOW_2_MASK
+ 
+-#define BOX_SIZING_INDEX 24
+-#define BOX_SIZING_SHIFT 2
+-#define BOX_SIZING_MASK 0xc
++#define BOX_SIZING_INDEX 25
++#define BOX_SIZING_SHIFT 26
++#define BOX_SIZING_MASK 0xc000000
+ static inline void overlay_box_sizing(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -945,9 +945,9 @@ static inline void overlay_break_inside(css_computed_style *dst,
+ #undef BREAK_INSIDE_SHIFT
+ #undef BREAK_INSIDE_MASK
+ 
+-#define CAPTION_SIDE_INDEX 24
+-#define CAPTION_SIDE_SHIFT 4
+-#define CAPTION_SIDE_MASK 0x30
++#define CAPTION_SIDE_INDEX 25
++#define CAPTION_SIDE_SHIFT 28
++#define CAPTION_SIDE_MASK 0x30000000
+ static inline void overlay_caption_side(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -959,9 +959,9 @@ static inline void overlay_caption_side(css_computed_style *dst,
+ #undef CAPTION_SIDE_SHIFT
+ #undef CAPTION_SIDE_MASK
+ 
+-#define CARET_COLOR_INDEX 24
+-#define CARET_COLOR_SHIFT 6
+-#define CARET_COLOR_MASK 0xc0
++#define CARET_COLOR_INDEX 25
++#define CARET_COLOR_SHIFT 30
++#define CARET_COLOR_MASK 0xc0000000
+ static inline void overlay_caret_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1023,8 +1023,8 @@ static inline void overlay_clip_path(css_computed_style *dst,
+ #undef CLIP_PATH_MASK
+ 
+ #define COLOR_INDEX 29
+-#define COLOR_SHIFT 29
+-#define COLOR_MASK 0x20000000
++#define COLOR_SHIFT 21
++#define COLOR_MASK 0x200000
+ static inline void overlay_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1037,8 +1037,8 @@ static inline void overlay_color(css_computed_style *dst,
+ #undef COLOR_MASK
+ 
+ #define COLUMN_COUNT_INDEX 24
+-#define COLUMN_COUNT_SHIFT 8
+-#define COLUMN_COUNT_MASK 0x300
++#define COLUMN_COUNT_SHIFT 0
++#define COLUMN_COUNT_MASK 0x3
+ static inline void overlay_column_count(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1052,8 +1052,8 @@ static inline void overlay_column_count(css_computed_style *dst,
+ #undef COLUMN_COUNT_MASK
+ 
+ #define COLUMN_FILL_INDEX 24
+-#define COLUMN_FILL_SHIFT 10
+-#define COLUMN_FILL_MASK 0xc00
++#define COLUMN_FILL_SHIFT 2
++#define COLUMN_FILL_MASK 0xc
+ static inline void overlay_column_fill(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1081,8 +1081,8 @@ static inline void overlay_column_gap(css_computed_style *dst,
+ #undef COLUMN_GAP_MASK
+ 
+ #define COLUMN_RULE_COLOR_INDEX 24
+-#define COLUMN_RULE_COLOR_SHIFT 12
+-#define COLUMN_RULE_COLOR_MASK 0x3000
++#define COLUMN_RULE_COLOR_SHIFT 4
++#define COLUMN_RULE_COLOR_MASK 0x30
+ static inline void overlay_column_rule_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1125,8 +1125,8 @@ static inline void overlay_column_rule_width(css_computed_style *dst,
+ #undef COLUMN_RULE_WIDTH_MASK
+ 
+ #define COLUMN_SPAN_INDEX 24
+-#define COLUMN_SPAN_SHIFT 14
+-#define COLUMN_SPAN_MASK 0xc000
++#define COLUMN_SPAN_SHIFT 6
++#define COLUMN_SPAN_MASK 0xc0
+ static inline void overlay_column_span(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1168,8 +1168,8 @@ static inline void overlay_contain(css_computed_style *dst,
+ #undef CONTAIN_MASK
+ 
+ #define CONTAINER_NAME_INDEX 24
+-#define CONTAINER_NAME_SHIFT 16
+-#define CONTAINER_NAME_MASK 0x30000
++#define CONTAINER_NAME_SHIFT 8
++#define CONTAINER_NAME_MASK 0x300
+ static inline void overlay_container_name(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1197,8 +1197,8 @@ static inline void overlay_container_type(css_computed_style *dst,
+ #undef CONTAINER_TYPE_MASK
+ 
+ #define CONTENT_INDEX 24
+-#define CONTENT_SHIFT 18
+-#define CONTENT_MASK 0xc0000
++#define CONTENT_SHIFT 10
++#define CONTENT_MASK 0xc00
+ static inline void overlay_content(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1212,8 +1212,8 @@ static inline void overlay_content(css_computed_style *dst,
+ #undef CONTENT_MASK
+ 
+ #define CONTENT_VISIBILITY_INDEX 24
+-#define CONTENT_VISIBILITY_SHIFT 20
+-#define CONTENT_VISIBILITY_MASK 0x300000
++#define CONTENT_VISIBILITY_SHIFT 12
++#define CONTENT_VISIBILITY_MASK 0x3000
+ static inline void overlay_content_visibility(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1226,8 +1226,8 @@ static inline void overlay_content_visibility(css_computed_style *dst,
+ #undef CONTENT_VISIBILITY_MASK
+ 
+ #define COUNTER_INCREMENT_INDEX 29
+-#define COUNTER_INCREMENT_SHIFT 30
+-#define COUNTER_INCREMENT_MASK 0x40000000
++#define COUNTER_INCREMENT_SHIFT 22
++#define COUNTER_INCREMENT_MASK 0x400000
+ static inline void overlay_counter_increment(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1241,8 +1241,8 @@ static inline void overlay_counter_increment(css_computed_style *dst,
+ #undef COUNTER_INCREMENT_MASK
+ 
+ #define COUNTER_RESET_INDEX 29
+-#define COUNTER_RESET_SHIFT 31
+-#define COUNTER_RESET_MASK 0x80000000
++#define COUNTER_RESET_SHIFT 23
++#define COUNTER_RESET_MASK 0x800000
+ static inline void overlay_counter_reset(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1255,9 +1255,9 @@ static inline void overlay_counter_reset(css_computed_style *dst,
+ #undef COUNTER_RESET_SHIFT
+ #undef COUNTER_RESET_MASK
+ 
+-#define COUNTER_SET_INDEX 28
+-#define COUNTER_SET_SHIFT 0
+-#define COUNTER_SET_MASK 0x1
++#define COUNTER_SET_INDEX 29
++#define COUNTER_SET_SHIFT 24
++#define COUNTER_SET_MASK 0x1000000
+ static inline void overlay_counter_set(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1285,8 +1285,8 @@ static inline void overlay_cursor(css_computed_style *dst,
+ #undef CURSOR_MASK
+ 
+ #define DIRECTION_INDEX 24
+-#define DIRECTION_SHIFT 22
+-#define DIRECTION_MASK 0xc00000
++#define DIRECTION_SHIFT 14
++#define DIRECTION_MASK 0xc000
+ static inline void overlay_direction(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1313,8 +1313,8 @@ static inline void overlay_display(css_computed_style *dst,
+ #undef DISPLAY_MASK
+ 
+ #define EMPTY_CELLS_INDEX 24
+-#define EMPTY_CELLS_SHIFT 24
+-#define EMPTY_CELLS_MASK 0x3000000
++#define EMPTY_CELLS_SHIFT 16
++#define EMPTY_CELLS_MASK 0x30000
+ static inline void overlay_empty_cells(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1327,8 +1327,8 @@ static inline void overlay_empty_cells(css_computed_style *dst,
+ #undef EMPTY_CELLS_MASK
+ 
+ #define FILL_INDEX 24
+-#define FILL_SHIFT 26
+-#define FILL_MASK 0xc000000
++#define FILL_SHIFT 18
++#define FILL_MASK 0xc0000
+ static inline void overlay_fill(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1340,9 +1340,9 @@ static inline void overlay_fill(css_computed_style *dst,
+ #undef FILL_SHIFT
+ #undef FILL_MASK
+ 
+-#define FILL_OPACITY_INDEX 28
+-#define FILL_OPACITY_SHIFT 1
+-#define FILL_OPACITY_MASK 0x2
++#define FILL_OPACITY_INDEX 29
++#define FILL_OPACITY_SHIFT 25
++#define FILL_OPACITY_MASK 0x2000000
+ static inline void overlay_fill_opacity(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1356,8 +1356,8 @@ static inline void overlay_fill_opacity(css_computed_style *dst,
+ #undef FILL_OPACITY_MASK
+ 
+ #define FILTER_INDEX 24
+-#define FILTER_SHIFT 28
+-#define FILTER_MASK 0x30000000
++#define FILTER_SHIFT 20
++#define FILTER_MASK 0x300000
+ static inline void overlay_filter(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1398,9 +1398,9 @@ static inline void overlay_flex_direction(css_computed_style *dst,
+ #undef FLEX_DIRECTION_SHIFT
+ #undef FLEX_DIRECTION_MASK
+ 
+-#define FLEX_GROW_INDEX 28
+-#define FLEX_GROW_SHIFT 2
+-#define FLEX_GROW_MASK 0x4
++#define FLEX_GROW_INDEX 29
++#define FLEX_GROW_SHIFT 26
++#define FLEX_GROW_MASK 0x4000000
+ static inline void overlay_flex_grow(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1413,9 +1413,9 @@ static inline void overlay_flex_grow(css_computed_style *dst,
+ #undef FLEX_GROW_SHIFT
+ #undef FLEX_GROW_MASK
+ 
+-#define FLEX_SHRINK_INDEX 28
+-#define FLEX_SHRINK_SHIFT 3
+-#define FLEX_SHRINK_MASK 0x8
++#define FLEX_SHRINK_INDEX 29
++#define FLEX_SHRINK_SHIFT 27
++#define FLEX_SHRINK_MASK 0x8000000
+ static inline void overlay_flex_shrink(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1429,8 +1429,8 @@ static inline void overlay_flex_shrink(css_computed_style *dst,
+ #undef FLEX_SHRINK_MASK
+ 
+ #define FLEX_WRAP_INDEX 24
+-#define FLEX_WRAP_SHIFT 30
+-#define FLEX_WRAP_MASK 0xc0000000
++#define FLEX_WRAP_SHIFT 22
++#define FLEX_WRAP_MASK 0xc00000
+ static inline void overlay_flex_wrap(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1517,9 +1517,9 @@ static inline void overlay_font_size_adjust(css_computed_style *dst,
+ #undef FONT_SIZE_ADJUST_SHIFT
+ #undef FONT_SIZE_ADJUST_MASK
+ 
+-#define FONT_STYLE_INDEX 23
+-#define FONT_STYLE_SHIFT 0
+-#define FONT_STYLE_MASK 0x3
++#define FONT_STYLE_INDEX 24
++#define FONT_STYLE_SHIFT 24
++#define FONT_STYLE_MASK 0x3000000
+ static inline void overlay_font_style(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1531,9 +1531,9 @@ static inline void overlay_font_style(css_computed_style *dst,
+ #undef FONT_STYLE_SHIFT
+ #undef FONT_STYLE_MASK
+ 
+-#define FONT_VARIANT_INDEX 23
+-#define FONT_VARIANT_SHIFT 2
+-#define FONT_VARIANT_MASK 0xc
++#define FONT_VARIANT_INDEX 24
++#define FONT_VARIANT_SHIFT 26
++#define FONT_VARIANT_MASK 0xc000000
+ static inline void overlay_font_variant(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1545,9 +1545,9 @@ static inline void overlay_font_variant(css_computed_style *dst,
+ #undef FONT_VARIANT_SHIFT
+ #undef FONT_VARIANT_MASK
+ 
+-#define FONT_VARIANT_NUMERIC_INDEX 23
+-#define FONT_VARIANT_NUMERIC_SHIFT 4
+-#define FONT_VARIANT_NUMERIC_MASK 0x30
++#define FONT_VARIANT_NUMERIC_INDEX 24
++#define FONT_VARIANT_NUMERIC_SHIFT 28
++#define FONT_VARIANT_NUMERIC_MASK 0x30000000
+ static inline void overlay_font_variant_numeric(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1574,9 +1574,9 @@ static inline void overlay_font_weight(css_computed_style *dst,
+ #undef FONT_WEIGHT_SHIFT
+ #undef FONT_WEIGHT_MASK
+ 
+-#define GRID_AUTO_COLUMNS_INDEX 23
+-#define GRID_AUTO_COLUMNS_SHIFT 6
+-#define GRID_AUTO_COLUMNS_MASK 0xc0
++#define GRID_AUTO_COLUMNS_INDEX 24
++#define GRID_AUTO_COLUMNS_SHIFT 30
++#define GRID_AUTO_COLUMNS_MASK 0xc0000000
+ static inline void overlay_grid_auto_columns(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1604,8 +1604,8 @@ static inline void overlay_grid_auto_flow(css_computed_style *dst,
+ #undef GRID_AUTO_FLOW_MASK
+ 
+ #define GRID_AUTO_ROWS_INDEX 23
+-#define GRID_AUTO_ROWS_SHIFT 8
+-#define GRID_AUTO_ROWS_MASK 0x300
++#define GRID_AUTO_ROWS_SHIFT 0
++#define GRID_AUTO_ROWS_MASK 0x3
+ static inline void overlay_grid_auto_rows(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1619,8 +1619,8 @@ static inline void overlay_grid_auto_rows(css_computed_style *dst,
+ #undef GRID_AUTO_ROWS_MASK
+ 
+ #define GRID_COLUMN_END_INDEX 23
+-#define GRID_COLUMN_END_SHIFT 10
+-#define GRID_COLUMN_END_MASK 0xc00
++#define GRID_COLUMN_END_SHIFT 2
++#define GRID_COLUMN_END_MASK 0xc
+ static inline void overlay_grid_column_end(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1634,8 +1634,8 @@ static inline void overlay_grid_column_end(css_computed_style *dst,
+ #undef GRID_COLUMN_END_MASK
+ 
+ #define GRID_COLUMN_START_INDEX 23
+-#define GRID_COLUMN_START_SHIFT 12
+-#define GRID_COLUMN_START_MASK 0x3000
++#define GRID_COLUMN_START_SHIFT 4
++#define GRID_COLUMN_START_MASK 0x30
+ static inline void overlay_grid_column_start(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1649,8 +1649,8 @@ static inline void overlay_grid_column_start(css_computed_style *dst,
+ #undef GRID_COLUMN_START_MASK
+ 
+ #define GRID_ROW_END_INDEX 23
+-#define GRID_ROW_END_SHIFT 14
+-#define GRID_ROW_END_MASK 0xc000
++#define GRID_ROW_END_SHIFT 6
++#define GRID_ROW_END_MASK 0xc0
+ static inline void overlay_grid_row_end(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1664,8 +1664,8 @@ static inline void overlay_grid_row_end(css_computed_style *dst,
+ #undef GRID_ROW_END_MASK
+ 
+ #define GRID_ROW_START_INDEX 23
+-#define GRID_ROW_START_SHIFT 16
+-#define GRID_ROW_START_MASK 0x30000
++#define GRID_ROW_START_SHIFT 8
++#define GRID_ROW_START_MASK 0x300
+ static inline void overlay_grid_row_start(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1679,8 +1679,8 @@ static inline void overlay_grid_row_start(css_computed_style *dst,
+ #undef GRID_ROW_START_MASK
+ 
+ #define GRID_TEMPLATE_AREAS_INDEX 23
+-#define GRID_TEMPLATE_AREAS_SHIFT 18
+-#define GRID_TEMPLATE_AREAS_MASK 0xc0000
++#define GRID_TEMPLATE_AREAS_SHIFT 10
++#define GRID_TEMPLATE_AREAS_MASK 0xc00
+ static inline void overlay_grid_template_areas(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1695,8 +1695,8 @@ static inline void overlay_grid_template_areas(css_computed_style *dst,
+ #undef GRID_TEMPLATE_AREAS_MASK
+ 
+ #define GRID_TEMPLATE_COLUMNS_INDEX 23
+-#define GRID_TEMPLATE_COLUMNS_SHIFT 20
+-#define GRID_TEMPLATE_COLUMNS_MASK 0x300000
++#define GRID_TEMPLATE_COLUMNS_SHIFT 12
++#define GRID_TEMPLATE_COLUMNS_MASK 0x3000
+ static inline void overlay_grid_template_columns(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1712,8 +1712,8 @@ static inline void overlay_grid_template_columns(css_computed_style *dst,
+ #undef GRID_TEMPLATE_COLUMNS_MASK
+ 
+ #define GRID_TEMPLATE_ROWS_INDEX 23
+-#define GRID_TEMPLATE_ROWS_SHIFT 22
+-#define GRID_TEMPLATE_ROWS_MASK 0xc00000
++#define GRID_TEMPLATE_ROWS_SHIFT 14
++#define GRID_TEMPLATE_ROWS_MASK 0xc000
+ static inline void overlay_grid_template_rows(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1755,8 +1755,8 @@ static inline void overlay_image_rendering(css_computed_style *dst,
+ #undef IMAGE_RENDERING_MASK
+ 
+ #define INITIAL_LETTER_INDEX 23
+-#define INITIAL_LETTER_SHIFT 24
+-#define INITIAL_LETTER_MASK 0x3000000
++#define INITIAL_LETTER_SHIFT 16
++#define INITIAL_LETTER_MASK 0x30000
+ static inline void overlay_initial_letter(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1842,8 +1842,8 @@ static inline void overlay_letter_spacing(css_computed_style *dst,
+ #undef LETTER_SPACING_MASK
+ 
+ #define LINE_CLAMP_INDEX 23
+-#define LINE_CLAMP_SHIFT 26
+-#define LINE_CLAMP_MASK 0xc000000
++#define LINE_CLAMP_SHIFT 18
++#define LINE_CLAMP_MASK 0xc0000
+ static inline void overlay_line_clamp(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1871,9 +1871,9 @@ static inline void overlay_line_height(css_computed_style *dst,
+ #undef LINE_HEIGHT_SHIFT
+ #undef LINE_HEIGHT_MASK
+ 
+-#define LIST_STYLE_IMAGE_INDEX 28
+-#define LIST_STYLE_IMAGE_SHIFT 4
+-#define LIST_STYLE_IMAGE_MASK 0x10
++#define LIST_STYLE_IMAGE_INDEX 29
++#define LIST_STYLE_IMAGE_SHIFT 28
++#define LIST_STYLE_IMAGE_MASK 0x10000000
+ static inline void overlay_list_style_image(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1887,8 +1887,8 @@ static inline void overlay_list_style_image(css_computed_style *dst,
+ #undef LIST_STYLE_IMAGE_MASK
+ 
+ #define LIST_STYLE_POSITION_INDEX 23
+-#define LIST_STYLE_POSITION_SHIFT 28
+-#define LIST_STYLE_POSITION_MASK 0x30000000
++#define LIST_STYLE_POSITION_SHIFT 20
++#define LIST_STYLE_POSITION_MASK 0x300000
+ static inline void overlay_list_style_position(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -1975,9 +1975,9 @@ static inline void overlay_margin_top(css_computed_style *dst,
+ #undef MARGIN_TOP_SHIFT
+ #undef MARGIN_TOP_MASK
+ 
+-#define MASK_IMAGE_INDEX 28
+-#define MASK_IMAGE_SHIFT 5
+-#define MASK_IMAGE_MASK 0x20
++#define MASK_IMAGE_INDEX 29
++#define MASK_IMAGE_SHIFT 29
++#define MASK_IMAGE_MASK 0x20000000
+ static inline void overlay_mask_image(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2126,9 +2126,9 @@ static inline void overlay_object_position(css_computed_style *dst,
+ #undef OBJECT_POSITION_SHIFT
+ #undef OBJECT_POSITION_MASK
+ 
+-#define OPACITY_INDEX 28
+-#define OPACITY_SHIFT 6
+-#define OPACITY_MASK 0x40
++#define OPACITY_INDEX 29
++#define OPACITY_SHIFT 30
++#define OPACITY_MASK 0x40000000
+ static inline void overlay_opacity(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2141,9 +2141,9 @@ static inline void overlay_opacity(css_computed_style *dst,
+ #undef OPACITY_SHIFT
+ #undef OPACITY_MASK
+ 
+-#define ORDER_INDEX 28
+-#define ORDER_SHIFT 7
+-#define ORDER_MASK 0x80
++#define ORDER_INDEX 29
++#define ORDER_SHIFT 31
++#define ORDER_MASK 0x80000000
+ static inline void overlay_order(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2156,8 +2156,8 @@ static inline void overlay_order(css_computed_style *dst,
+ #undef ORDER_MASK
+ 
+ #define ORPHANS_INDEX 28
+-#define ORPHANS_SHIFT 8
+-#define ORPHANS_MASK 0x100
++#define ORPHANS_SHIFT 0
++#define ORPHANS_MASK 0x1
+ static inline void overlay_orphans(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2171,8 +2171,8 @@ static inline void overlay_orphans(css_computed_style *dst,
+ #undef ORPHANS_MASK
+ 
+ #define OUTLINE_COLOR_INDEX 23
+-#define OUTLINE_COLOR_SHIFT 30
+-#define OUTLINE_COLOR_MASK 0xc0000000
++#define OUTLINE_COLOR_SHIFT 22
++#define OUTLINE_COLOR_MASK 0xc00000
+ static inline void overlay_outline_color(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2229,9 +2229,9 @@ static inline void overlay_outline_width(css_computed_style *dst,
+ #undef OUTLINE_WIDTH_SHIFT
+ #undef OUTLINE_WIDTH_MASK
+ 
+-#define OVERFLOW_WRAP_INDEX 22
+-#define OVERFLOW_WRAP_SHIFT 0
+-#define OVERFLOW_WRAP_MASK 0x3
++#define OVERFLOW_WRAP_INDEX 23
++#define OVERFLOW_WRAP_SHIFT 24
++#define OVERFLOW_WRAP_MASK 0x3000000
+ static inline void overlay_overflow_wrap(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2359,9 +2359,9 @@ static inline void overlay_page_break_before(css_computed_style *dst,
+ #undef PAGE_BREAK_BEFORE_SHIFT
+ #undef PAGE_BREAK_BEFORE_MASK
+ 
+-#define PAGE_BREAK_INSIDE_INDEX 22
+-#define PAGE_BREAK_INSIDE_SHIFT 2
+-#define PAGE_BREAK_INSIDE_MASK 0xc
++#define PAGE_BREAK_INSIDE_INDEX 23
++#define PAGE_BREAK_INSIDE_SHIFT 26
++#define PAGE_BREAK_INSIDE_MASK 0xc000000
+ static inline void overlay_page_break_inside(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2373,9 +2373,9 @@ static inline void overlay_page_break_inside(css_computed_style *dst,
+ #undef PAGE_BREAK_INSIDE_SHIFT
+ #undef PAGE_BREAK_INSIDE_MASK
+ 
+-#define POINTER_EVENTS_INDEX 22
+-#define POINTER_EVENTS_SHIFT 4
+-#define POINTER_EVENTS_MASK 0x30
++#define POINTER_EVENTS_INDEX 23
++#define POINTER_EVENTS_SHIFT 28
++#define POINTER_EVENTS_MASK 0x30000000
+ static inline void overlay_pointer_events(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2401,9 +2401,9 @@ static inline void overlay_position(css_computed_style *dst,
+ #undef POSITION_SHIFT
+ #undef POSITION_MASK
+ 
+-#define POSITION_ANCHOR_INDEX 22
+-#define POSITION_ANCHOR_SHIFT 6
+-#define POSITION_ANCHOR_MASK 0xc0
++#define POSITION_ANCHOR_INDEX 23
++#define POSITION_ANCHOR_SHIFT 30
++#define POSITION_ANCHOR_MASK 0xc0000000
+ static inline void overlay_position_anchor(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2417,8 +2417,8 @@ static inline void overlay_position_anchor(css_computed_style *dst,
+ #undef POSITION_ANCHOR_MASK
+ 
+ #define POSITION_AREA_INDEX 22
+-#define POSITION_AREA_SHIFT 8
+-#define POSITION_AREA_MASK 0x300
++#define POSITION_AREA_SHIFT 0
++#define POSITION_AREA_MASK 0x3
+ static inline void overlay_position_area(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2432,8 +2432,8 @@ static inline void overlay_position_area(css_computed_style *dst,
+ #undef POSITION_AREA_MASK
+ 
+ #define POSITION_TRY_INDEX 22
+-#define POSITION_TRY_SHIFT 10
+-#define POSITION_TRY_MASK 0xc00
++#define POSITION_TRY_SHIFT 2
++#define POSITION_TRY_MASK 0xc
+ static inline void overlay_position_try(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2447,8 +2447,8 @@ static inline void overlay_position_try(css_computed_style *dst,
+ #undef POSITION_TRY_MASK
+ 
+ #define QUOTES_INDEX 28
+-#define QUOTES_SHIFT 9
+-#define QUOTES_MASK 0x200
++#define QUOTES_SHIFT 1
++#define QUOTES_MASK 0x2
+ static inline void overlay_quotes(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2475,8 +2475,8 @@ static inline void overlay_right(css_computed_style *dst,
+ #undef RIGHT_MASK
+ 
+ #define ROTATE_INDEX 22
+-#define ROTATE_SHIFT 12
+-#define ROTATE_MASK 0x3000
++#define ROTATE_SHIFT 4
++#define ROTATE_MASK 0x30
+ static inline void overlay_rotate(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2507,8 +2507,8 @@ static inline void overlay_row_gap(css_computed_style *dst,
+ #undef ROW_GAP_MASK
+ 
+ #define SCALE_INDEX 22
+-#define SCALE_SHIFT 14
+-#define SCALE_MASK 0xc000
++#define SCALE_SHIFT 6
++#define SCALE_MASK 0xc0
+ static inline void overlay_scale(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2522,8 +2522,8 @@ static inline void overlay_scale(css_computed_style *dst,
+ #undef SCALE_MASK
+ 
+ #define SCROLLBAR_WIDTH_INDEX 22
+-#define SCROLLBAR_WIDTH_SHIFT 16
+-#define SCROLLBAR_WIDTH_MASK 0x30000
++#define SCROLLBAR_WIDTH_SHIFT 8
++#define SCROLLBAR_WIDTH_MASK 0x300
+ static inline void overlay_scrollbar_width(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2551,8 +2551,8 @@ static inline void overlay_shape_margin(css_computed_style *dst,
+ #undef SHAPE_MARGIN_MASK
+ 
+ #define SHAPE_OUTSIDE_INDEX 22
+-#define SHAPE_OUTSIDE_SHIFT 18
+-#define SHAPE_OUTSIDE_MASK 0xc0000
++#define SHAPE_OUTSIDE_SHIFT 10
++#define SHAPE_OUTSIDE_MASK 0xc00
+ static inline void overlay_shape_outside(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2565,9 +2565,9 @@ static inline void overlay_shape_outside(css_computed_style *dst,
+ #undef SHAPE_OUTSIDE_SHIFT
+ #undef SHAPE_OUTSIDE_MASK
+ 
+-#define STROKE_INDEX 21
+-#define STROKE_SHIFT 0
+-#define STROKE_MASK 0x3
++#define STROKE_INDEX 22
++#define STROKE_SHIFT 12
++#define STROKE_MASK 0x3000
+ static inline void overlay_stroke(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2579,9 +2579,9 @@ static inline void overlay_stroke(css_computed_style *dst,
+ #undef STROKE_SHIFT
+ #undef STROKE_MASK
+ 
+-#define STROKE_DASHARRAY_INDEX 20
+-#define STROKE_DASHARRAY_SHIFT 0
+-#define STROKE_DASHARRAY_MASK 0x3
++#define STROKE_DASHARRAY_INDEX 22
++#define STROKE_DASHARRAY_SHIFT 14
++#define STROKE_DASHARRAY_MASK 0xc000
+ static inline void overlay_stroke_dasharray(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2609,9 +2609,9 @@ static inline void overlay_stroke_dashoffset(css_computed_style *dst,
+ #undef STROKE_DASHOFFSET_SHIFT
+ #undef STROKE_DASHOFFSET_MASK
+ 
+-#define STROKE_LINECAP_INDEX 19
+-#define STROKE_LINECAP_SHIFT 0
+-#define STROKE_LINECAP_MASK 0x3
++#define STROKE_LINECAP_INDEX 22
++#define STROKE_LINECAP_SHIFT 16
++#define STROKE_LINECAP_MASK 0x30000
+ static inline void overlay_stroke_linecap(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2638,8 +2638,8 @@ static inline void overlay_stroke_linejoin(css_computed_style *dst,
+ #undef STROKE_LINEJOIN_MASK
+ 
+ #define STROKE_MITERLIMIT_INDEX 28
+-#define STROKE_MITERLIMIT_SHIFT 10
+-#define STROKE_MITERLIMIT_MASK 0x400
++#define STROKE_MITERLIMIT_SHIFT 2
++#define STROKE_MITERLIMIT_MASK 0x4
+ static inline void overlay_stroke_miterlimit(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2653,8 +2653,8 @@ static inline void overlay_stroke_miterlimit(css_computed_style *dst,
+ #undef STROKE_MITERLIMIT_MASK
+ 
+ #define STROKE_OPACITY_INDEX 28
+-#define STROKE_OPACITY_SHIFT 11
+-#define STROKE_OPACITY_MASK 0x800
++#define STROKE_OPACITY_SHIFT 3
++#define STROKE_OPACITY_MASK 0x8
+ static inline void overlay_stroke_opacity(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2697,9 +2697,9 @@ static inline void overlay_tab_size(css_computed_style *dst,
+ #undef TAB_SIZE_SHIFT
+ #undef TAB_SIZE_MASK
+ 
+-#define TABLE_LAYOUT_INDEX 18
+-#define TABLE_LAYOUT_SHIFT 0
+-#define TABLE_LAYOUT_MASK 0x3
++#define TABLE_LAYOUT_INDEX 22
++#define TABLE_LAYOUT_SHIFT 18
++#define TABLE_LAYOUT_MASK 0xc0000
+ static inline void overlay_table_layout(css_computed_style *dst,
+ 		const css_computed_style *src)
+ {
+@@ -2739,7 +2739,7 @@ static inline void overlay_text_decoration(css_computed_style *dst,
+ #undef TEXT_DECORATION_SHIFT
+ #undef TEXT_DECORATION_MASK
+ 
+-#define TEXT_DECORATION_COLOR_INDEX 17
++#define TEXT_DECORATION_COLOR_INDEX 21
+ #define TEXT_DECORATION_COLOR_SHIFT 0
+ #define TEXT_DECORATION_COLOR_MASK 0x3
+ static inline void overlay_text_decoration_color(css_computed_style *dst,
+@@ -2789,7 +2789,7 @@ static inline void overlay_text_decoration_thickness(css_computed_style *dst,
+ #undef TEXT_DECORATION_THICKNESS_SHIFT
+ #undef TEXT_DECORATION_THICKNESS_MASK
+ 
+-#define TEXT_EMPHASIS_COLOR_INDEX 16
++#define TEXT_EMPHASIS_COLOR_INDEX 20
+ #define TEXT_EMPHASIS_COLOR_SHIFT 0
+ #define TEXT_EMPHASIS_COLOR_MASK 0x3
+ static inline void overlay_text_emphasis_color(css_computed_style *dst,
+@@ -2866,7 +2866,7 @@ static inline void overlay_text_indent_mode(css_computed_style *dst,
+ #undef TEXT_INDENT_MODE_SHIFT
+ #undef TEXT_INDENT_MODE_MASK
+ 
+-#define TEXT_OVERFLOW_INDEX 15
++#define TEXT_OVERFLOW_INDEX 19
+ #define TEXT_OVERFLOW_SHIFT 0
+ #define TEXT_OVERFLOW_MASK 0x3
+ static inline void overlay_text_overflow(css_computed_style *dst,
+@@ -2993,6 +2993,70 @@ static inline void overlay_transform_origin(css_computed_style *dst,
+ #undef TRANSFORM_ORIGIN_SHIFT
+ #undef TRANSFORM_ORIGIN_MASK
+ 
++#define TRANSITION_DELAY_INDEX 18
++#define TRANSITION_DELAY_SHIFT 0
++#define TRANSITION_DELAY_MASK 0x3
++static inline void overlay_transition_delay(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[TRANSITION_DELAY_INDEX] = (dst->i.bits[
++			TRANSITION_DELAY_INDEX] & ~TRANSITION_DELAY_MASK) |
++			(src->i.bits[TRANSITION_DELAY_INDEX] & TRANSITION_DELAY_MASK);
++	dst->i.transition_delay = src->i.transition_delay;
++}
++#undef TRANSITION_DELAY_INDEX
++#undef TRANSITION_DELAY_SHIFT
++#undef TRANSITION_DELAY_MASK
++
++#define TRANSITION_DURATION_INDEX 17
++#define TRANSITION_DURATION_SHIFT 0
++#define TRANSITION_DURATION_MASK 0x3
++static inline void overlay_transition_duration(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[TRANSITION_DURATION_INDEX] = (dst->i.bits[
++			TRANSITION_DURATION_INDEX] & ~TRANSITION_DURATION_MASK)
++			|
++			(src->i.bits[TRANSITION_DURATION_INDEX] & TRANSITION_DURATION_MASK);
++	dst->i.transition_duration = src->i.transition_duration;
++}
++#undef TRANSITION_DURATION_INDEX
++#undef TRANSITION_DURATION_SHIFT
++#undef TRANSITION_DURATION_MASK
++
++#define TRANSITION_PROPERTY_INDEX 16
++#define TRANSITION_PROPERTY_SHIFT 0
++#define TRANSITION_PROPERTY_MASK 0x3
++static inline void overlay_transition_property(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[TRANSITION_PROPERTY_INDEX] = (dst->i.bits[
++			TRANSITION_PROPERTY_INDEX] & ~TRANSITION_PROPERTY_MASK)
++			|
++			(src->i.bits[TRANSITION_PROPERTY_INDEX] & TRANSITION_PROPERTY_MASK);
++	dst->i.transition_property = src->i.transition_property;
++}
++#undef TRANSITION_PROPERTY_INDEX
++#undef TRANSITION_PROPERTY_SHIFT
++#undef TRANSITION_PROPERTY_MASK
++
++#define TRANSITION_TIMING_FUNCTION_INDEX 15
++#define TRANSITION_TIMING_FUNCTION_SHIFT 0
++#define TRANSITION_TIMING_FUNCTION_MASK 0x3
++static inline void overlay_transition_timing_function(css_computed_style *dst,
++		const css_computed_style *src)
++{
++	dst->i.bits[TRANSITION_TIMING_FUNCTION_INDEX] = (dst->i.bits[
++			TRANSITION_TIMING_FUNCTION_INDEX] &
++			~TRANSITION_TIMING_FUNCTION_MASK) |
++			(src->i.bits[TRANSITION_TIMING_FUNCTION_INDEX] &
++			TRANSITION_TIMING_FUNCTION_MASK);
++	dst->i.transition_timing_function = src->i.transition_timing_function;
++}
++#undef TRANSITION_TIMING_FUNCTION_INDEX
++#undef TRANSITION_TIMING_FUNCTION_SHIFT
++#undef TRANSITION_TIMING_FUNCTION_MASK
++
+ #define TRANSLATE_INDEX 3
+ #define TRANSLATE_SHIFT 7
+ #define TRANSLATE_MASK 0x7ff80
+diff --git a/src/select/autogenerated_propget.h b/src/select/autogenerated_propget.h
+index 3fbd8cf..d768c42 100644
+--- a/src/select/autogenerated_propget.h
++++ b/src/select/autogenerated_propget.h
+@@ -10,8 +10,8 @@
+ 
+ 
+ #define ACCENT_COLOR_INDEX 28
+-#define ACCENT_COLOR_SHIFT 12
+-#define ACCENT_COLOR_MASK 0x3000
++#define ACCENT_COLOR_SHIFT 4
++#define ACCENT_COLOR_MASK 0x30
+ static inline uint8_t get_accent_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -88,8 +88,8 @@ static inline uint8_t get_align_self(const css_computed_style *style)
+ #undef ALIGN_SELF_MASK
+ 
+ #define ANCHOR_BOTTOM_INDEX 28
+-#define ANCHOR_BOTTOM_SHIFT 14
+-#define ANCHOR_BOTTOM_MASK 0xc000
++#define ANCHOR_BOTTOM_SHIFT 6
++#define ANCHOR_BOTTOM_MASK 0xc0
+ static inline uint8_t get_anchor_bottom(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -109,8 +109,8 @@ static inline uint8_t get_anchor_bottom(const css_computed_style *style,
+ #undef ANCHOR_BOTTOM_MASK
+ 
+ #define ANCHOR_HEIGHT_INDEX 28
+-#define ANCHOR_HEIGHT_SHIFT 16
+-#define ANCHOR_HEIGHT_MASK 0x30000
++#define ANCHOR_HEIGHT_SHIFT 8
++#define ANCHOR_HEIGHT_MASK 0x300
+ static inline uint8_t get_anchor_height(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -130,8 +130,8 @@ static inline uint8_t get_anchor_height(const css_computed_style *style,
+ #undef ANCHOR_HEIGHT_MASK
+ 
+ #define ANCHOR_LEFT_INDEX 28
+-#define ANCHOR_LEFT_SHIFT 18
+-#define ANCHOR_LEFT_MASK 0xc0000
++#define ANCHOR_LEFT_SHIFT 10
++#define ANCHOR_LEFT_MASK 0xc00
+ static inline uint8_t get_anchor_left(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -151,8 +151,8 @@ static inline uint8_t get_anchor_left(const css_computed_style *style,
+ #undef ANCHOR_LEFT_MASK
+ 
+ #define ANCHOR_NAME_INDEX 28
+-#define ANCHOR_NAME_SHIFT 20
+-#define ANCHOR_NAME_MASK 0x300000
++#define ANCHOR_NAME_SHIFT 12
++#define ANCHOR_NAME_MASK 0x3000
+ static inline uint8_t get_anchor_name(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -172,8 +172,8 @@ static inline uint8_t get_anchor_name(const css_computed_style *style,
+ #undef ANCHOR_NAME_MASK
+ 
+ #define ANCHOR_RIGHT_INDEX 28
+-#define ANCHOR_RIGHT_SHIFT 22
+-#define ANCHOR_RIGHT_MASK 0xc00000
++#define ANCHOR_RIGHT_SHIFT 14
++#define ANCHOR_RIGHT_MASK 0xc000
+ static inline uint8_t get_anchor_right(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -193,8 +193,8 @@ static inline uint8_t get_anchor_right(const css_computed_style *style,
+ #undef ANCHOR_RIGHT_MASK
+ 
+ #define ANCHOR_TOP_INDEX 28
+-#define ANCHOR_TOP_SHIFT 24
+-#define ANCHOR_TOP_MASK 0x3000000
++#define ANCHOR_TOP_SHIFT 16
++#define ANCHOR_TOP_MASK 0x30000
+ static inline uint8_t get_anchor_top(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -214,8 +214,8 @@ static inline uint8_t get_anchor_top(const css_computed_style *style,
+ #undef ANCHOR_TOP_MASK
+ 
+ #define ANCHOR_WIDTH_INDEX 28
+-#define ANCHOR_WIDTH_SHIFT 26
+-#define ANCHOR_WIDTH_MASK 0xc000000
++#define ANCHOR_WIDTH_SHIFT 18
++#define ANCHOR_WIDTH_MASK 0xc0000
+ static inline uint8_t get_anchor_width(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -235,8 +235,8 @@ static inline uint8_t get_anchor_width(const css_computed_style *style,
+ #undef ANCHOR_WIDTH_MASK
+ 
+ #define ANIMATION_DELAY_INDEX 29
+-#define ANIMATION_DELAY_SHIFT 26
+-#define ANIMATION_DELAY_MASK 0x4000000
++#define ANIMATION_DELAY_SHIFT 18
++#define ANIMATION_DELAY_MASK 0x40000
+ static inline uint8_t get_animation_delay(const css_computed_style *style,
+ 		css_fixed *fixed)
+ {
+@@ -277,8 +277,8 @@ static inline uint8_t get_animation_direction(const css_computed_style *style)
+ #undef ANIMATION_DIRECTION_MASK
+ 
+ #define ANIMATION_DURATION_INDEX 29
+-#define ANIMATION_DURATION_SHIFT 27
+-#define ANIMATION_DURATION_MASK 0x8000000
++#define ANIMATION_DURATION_SHIFT 19
++#define ANIMATION_DURATION_MASK 0x80000
+ static inline uint8_t get_animation_duration(const css_computed_style *style,
+ 		css_fixed *fixed)
+ {
+@@ -319,8 +319,8 @@ static inline uint8_t get_animation_fill_mode(const css_computed_style *style)
+ #undef ANIMATION_FILL_MODE_MASK
+ 
+ #define ANIMATION_ITERATION_COUNT_INDEX 28
+-#define ANIMATION_ITERATION_COUNT_SHIFT 28
+-#define ANIMATION_ITERATION_COUNT_MASK 0x30000000
++#define ANIMATION_ITERATION_COUNT_SHIFT 20
++#define ANIMATION_ITERATION_COUNT_MASK 0x300000
+ static inline uint8_t get_animation_iteration_count(const css_computed_style
+ 		*style, css_fixed *fixed)
+ {
+@@ -342,8 +342,8 @@ static inline uint8_t get_animation_iteration_count(const css_computed_style
+ #undef ANIMATION_ITERATION_COUNT_MASK
+ 
+ #define ANIMATION_NAME_INDEX 28
+-#define ANIMATION_NAME_SHIFT 30
+-#define ANIMATION_NAME_MASK 0xc0000000
++#define ANIMATION_NAME_SHIFT 22
++#define ANIMATION_NAME_MASK 0xc00000
+ static inline uint8_t get_animation_name(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -362,9 +362,9 @@ static inline uint8_t get_animation_name(const css_computed_style *style,
+ #undef ANIMATION_NAME_SHIFT
+ #undef ANIMATION_NAME_MASK
+ 
+-#define ANIMATION_TIMING_FUNCTION_INDEX 25
+-#define ANIMATION_TIMING_FUNCTION_SHIFT 0
+-#define ANIMATION_TIMING_FUNCTION_MASK 0x3
++#define ANIMATION_TIMING_FUNCTION_INDEX 28
++#define ANIMATION_TIMING_FUNCTION_SHIFT 24
++#define ANIMATION_TIMING_FUNCTION_MASK 0x3000000
+ static inline uint8_t get_animation_timing_function(const css_computed_style
+ 		*style, lwc_string **string)
+ {
+@@ -383,9 +383,9 @@ static inline uint8_t get_animation_timing_function(const css_computed_style
+ #undef ANIMATION_TIMING_FUNCTION_SHIFT
+ #undef ANIMATION_TIMING_FUNCTION_MASK
+ 
+-#define APPEARANCE_INDEX 25
+-#define APPEARANCE_SHIFT 2
+-#define APPEARANCE_MASK 0xc
++#define APPEARANCE_INDEX 28
++#define APPEARANCE_SHIFT 26
++#define APPEARANCE_MASK 0xc000000
+ static inline uint8_t get_appearance(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -402,9 +402,9 @@ static inline uint8_t get_appearance(const css_computed_style *style)
+ #undef APPEARANCE_SHIFT
+ #undef APPEARANCE_MASK
+ 
+-#define ASPECT_RATIO_INDEX 25
+-#define ASPECT_RATIO_SHIFT 4
+-#define ASPECT_RATIO_MASK 0x30
++#define ASPECT_RATIO_INDEX 28
++#define ASPECT_RATIO_SHIFT 28
++#define ASPECT_RATIO_MASK 0x30000000
+ static inline uint8_t get_aspect_ratio(const css_computed_style *style,
+ 		css_fixed *fixed_a, css_fixed *fixed_b)
+ {
+@@ -426,9 +426,9 @@ static inline uint8_t get_aspect_ratio(const css_computed_style *style,
+ #undef ASPECT_RATIO_SHIFT
+ #undef ASPECT_RATIO_MASK
+ 
+-#define BACKDROP_FILTER_INDEX 25
+-#define BACKDROP_FILTER_SHIFT 6
+-#define BACKDROP_FILTER_MASK 0xc0
++#define BACKDROP_FILTER_INDEX 28
++#define BACKDROP_FILTER_SHIFT 30
++#define BACKDROP_FILTER_MASK 0xc0000000
+ static inline uint8_t get_backdrop_filter(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -448,8 +448,8 @@ static inline uint8_t get_backdrop_filter(const css_computed_style *style,
+ #undef BACKDROP_FILTER_MASK
+ 
+ #define BACKFACE_VISIBILITY_INDEX 25
+-#define BACKFACE_VISIBILITY_SHIFT 8
+-#define BACKFACE_VISIBILITY_MASK 0x300
++#define BACKFACE_VISIBILITY_SHIFT 0
++#define BACKFACE_VISIBILITY_MASK 0x3
+ static inline uint8_t get_backface_visibility(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -467,8 +467,8 @@ static inline uint8_t get_backface_visibility(const css_computed_style *style)
+ #undef BACKFACE_VISIBILITY_MASK
+ 
+ #define BACKGROUND_ATTACHMENT_INDEX 25
+-#define BACKGROUND_ATTACHMENT_SHIFT 10
+-#define BACKGROUND_ATTACHMENT_MASK 0xc00
++#define BACKGROUND_ATTACHMENT_SHIFT 2
++#define BACKGROUND_ATTACHMENT_MASK 0xc
+ static inline uint8_t get_background_attachment(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -524,8 +524,8 @@ static inline uint8_t get_background_clip(const css_computed_style *style)
+ #undef BACKGROUND_CLIP_MASK
+ 
+ #define BACKGROUND_COLOR_INDEX 25
+-#define BACKGROUND_COLOR_SHIFT 12
+-#define BACKGROUND_COLOR_MASK 0x3000
++#define BACKGROUND_COLOR_SHIFT 4
++#define BACKGROUND_COLOR_MASK 0x30
+ static inline uint8_t get_background_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -545,8 +545,8 @@ static inline uint8_t get_background_color(const css_computed_style *style,
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 29
+-#define BACKGROUND_IMAGE_SHIFT 28
+-#define BACKGROUND_IMAGE_MASK 0x10000000
++#define BACKGROUND_IMAGE_SHIFT 20
++#define BACKGROUND_IMAGE_MASK 0x100000
+ static inline uint8_t get_background_image(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -566,8 +566,8 @@ static inline uint8_t get_background_image(const css_computed_style *style,
+ #undef BACKGROUND_IMAGE_MASK
+ 
+ #define BACKGROUND_ORIGIN_INDEX 25
+-#define BACKGROUND_ORIGIN_SHIFT 14
+-#define BACKGROUND_ORIGIN_MASK 0xc000
++#define BACKGROUND_ORIGIN_SHIFT 6
++#define BACKGROUND_ORIGIN_MASK 0xc0
+ static inline uint8_t get_background_origin(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -658,8 +658,8 @@ static inline uint8_t get_background_size(const css_computed_style *style,
+ #undef BACKGROUND_SIZE_MASK
+ 
+ #define BORDER_BOTTOM_COLOR_INDEX 25
+-#define BORDER_BOTTOM_COLOR_SHIFT 16
+-#define BORDER_BOTTOM_COLOR_MASK 0x30000
++#define BORDER_BOTTOM_COLOR_SHIFT 8
++#define BORDER_BOTTOM_COLOR_MASK 0x300
+ static inline uint8_t get_border_bottom_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -776,8 +776,8 @@ static inline uint8_t get_border_bottom_width(const css_computed_style *style,
+ #undef BORDER_BOTTOM_WIDTH_MASK
+ 
+ #define BORDER_COLLAPSE_INDEX 25
+-#define BORDER_COLLAPSE_SHIFT 18
+-#define BORDER_COLLAPSE_MASK 0xc0000
++#define BORDER_COLLAPSE_SHIFT 10
++#define BORDER_COLLAPSE_MASK 0xc00
+ static inline uint8_t get_border_collapse(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -795,8 +795,8 @@ static inline uint8_t get_border_collapse(const css_computed_style *style)
+ #undef BORDER_COLLAPSE_MASK
+ 
+ #define BORDER_IMAGE_OUTSET_INDEX 25
+-#define BORDER_IMAGE_OUTSET_SHIFT 20
+-#define BORDER_IMAGE_OUTSET_MASK 0x300000
++#define BORDER_IMAGE_OUTSET_SHIFT 12
++#define BORDER_IMAGE_OUTSET_MASK 0x3000
+ static inline uint8_t get_border_image_outset(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -835,8 +835,8 @@ static inline uint8_t get_border_image_repeat(const css_computed_style *style)
+ #undef BORDER_IMAGE_REPEAT_MASK
+ 
+ #define BORDER_IMAGE_SLICE_INDEX 25
+-#define BORDER_IMAGE_SLICE_SHIFT 22
+-#define BORDER_IMAGE_SLICE_MASK 0xc00000
++#define BORDER_IMAGE_SLICE_SHIFT 14
++#define BORDER_IMAGE_SLICE_MASK 0xc000
+ static inline uint8_t get_border_image_slice(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -856,8 +856,8 @@ static inline uint8_t get_border_image_slice(const css_computed_style *style,
+ #undef BORDER_IMAGE_SLICE_MASK
+ 
+ #define BORDER_IMAGE_SOURCE_INDEX 25
+-#define BORDER_IMAGE_SOURCE_SHIFT 24
+-#define BORDER_IMAGE_SOURCE_MASK 0x3000000
++#define BORDER_IMAGE_SOURCE_SHIFT 16
++#define BORDER_IMAGE_SOURCE_MASK 0x30000
+ static inline uint8_t get_border_image_source(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -877,8 +877,8 @@ static inline uint8_t get_border_image_source(const css_computed_style *style,
+ #undef BORDER_IMAGE_SOURCE_MASK
+ 
+ #define BORDER_IMAGE_WIDTH_INDEX 25
+-#define BORDER_IMAGE_WIDTH_SHIFT 26
+-#define BORDER_IMAGE_WIDTH_MASK 0xc000000
++#define BORDER_IMAGE_WIDTH_SHIFT 18
++#define BORDER_IMAGE_WIDTH_MASK 0xc0000
+ static inline uint8_t get_border_image_width(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -898,8 +898,8 @@ static inline uint8_t get_border_image_width(const css_computed_style *style,
+ #undef BORDER_IMAGE_WIDTH_MASK
+ 
+ #define BORDER_LEFT_COLOR_INDEX 25
+-#define BORDER_LEFT_COLOR_SHIFT 28
+-#define BORDER_LEFT_COLOR_MASK 0x30000000
++#define BORDER_LEFT_COLOR_SHIFT 20
++#define BORDER_LEFT_COLOR_MASK 0x300000
+ static inline uint8_t get_border_left_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -962,8 +962,8 @@ static inline uint8_t get_border_left_width(const css_computed_style *style,
+ #undef BORDER_LEFT_WIDTH_MASK
+ 
+ #define BORDER_RIGHT_COLOR_INDEX 25
+-#define BORDER_RIGHT_COLOR_SHIFT 30
+-#define BORDER_RIGHT_COLOR_MASK 0xc0000000
++#define BORDER_RIGHT_COLOR_SHIFT 22
++#define BORDER_RIGHT_COLOR_MASK 0xc00000
+ static inline uint8_t get_border_right_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -1052,9 +1052,9 @@ static inline uint8_t get_border_spacing(const css_computed_style *style,
+ #undef BORDER_SPACING_SHIFT
+ #undef BORDER_SPACING_MASK
+ 
+-#define BORDER_TOP_COLOR_INDEX 24
+-#define BORDER_TOP_COLOR_SHIFT 0
+-#define BORDER_TOP_COLOR_MASK 0x3
++#define BORDER_TOP_COLOR_INDEX 25
++#define BORDER_TOP_COLOR_SHIFT 24
++#define BORDER_TOP_COLOR_MASK 0x3000000
+ static inline uint8_t get_border_top_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -1258,9 +1258,9 @@ static inline uint8_t get_box_shadow_2(const css_computed_style *style,
+ #undef BOX_SHADOW_2_SHIFT
+ #undef BOX_SHADOW_2_MASK
+ 
+-#define BOX_SIZING_INDEX 24
+-#define BOX_SIZING_SHIFT 2
+-#define BOX_SIZING_MASK 0xc
++#define BOX_SIZING_INDEX 25
++#define BOX_SIZING_SHIFT 26
++#define BOX_SIZING_MASK 0xc000000
+ static inline uint8_t get_box_sizing(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -1334,9 +1334,9 @@ static inline uint8_t get_break_inside(const css_computed_style *style)
+ #undef BREAK_INSIDE_SHIFT
+ #undef BREAK_INSIDE_MASK
+ 
+-#define CAPTION_SIDE_INDEX 24
+-#define CAPTION_SIDE_SHIFT 4
+-#define CAPTION_SIDE_MASK 0x30
++#define CAPTION_SIDE_INDEX 25
++#define CAPTION_SIDE_SHIFT 28
++#define CAPTION_SIDE_MASK 0x30000000
+ static inline uint8_t get_caption_side(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -1353,9 +1353,9 @@ static inline uint8_t get_caption_side(const css_computed_style *style)
+ #undef CAPTION_SIDE_SHIFT
+ #undef CAPTION_SIDE_MASK
+ 
+-#define CARET_COLOR_INDEX 24
+-#define CARET_COLOR_SHIFT 6
+-#define CARET_COLOR_MASK 0xc0
++#define CARET_COLOR_INDEX 25
++#define CARET_COLOR_SHIFT 30
++#define CARET_COLOR_MASK 0xc0000000
+ static inline uint8_t get_caret_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -1469,8 +1469,8 @@ static inline uint8_t get_clip_path(const css_computed_style *style, css_fixed
+ #undef CLIP_PATH_MASK
+ 
+ #define COLOR_INDEX 29
+-#define COLOR_SHIFT 29
+-#define COLOR_MASK 0x20000000
++#define COLOR_SHIFT 21
++#define COLOR_MASK 0x200000
+ static inline uint8_t get_color(const css_computed_style *style, css_color
+ 		*color)
+ {
+@@ -1490,8 +1490,8 @@ static inline uint8_t get_color(const css_computed_style *style, css_color
+ #undef COLOR_MASK
+ 
+ #define COLUMN_COUNT_INDEX 24
+-#define COLUMN_COUNT_SHIFT 8
+-#define COLUMN_COUNT_MASK 0x300
++#define COLUMN_COUNT_SHIFT 0
++#define COLUMN_COUNT_MASK 0x3
+ static inline uint8_t get_column_count(const css_computed_style *style, int32_t
+ 		*integer)
+ {
+@@ -1511,8 +1511,8 @@ static inline uint8_t get_column_count(const css_computed_style *style, int32_t
+ #undef COLUMN_COUNT_MASK
+ 
+ #define COLUMN_FILL_INDEX 24
+-#define COLUMN_FILL_SHIFT 10
+-#define COLUMN_FILL_MASK 0xc00
++#define COLUMN_FILL_SHIFT 2
++#define COLUMN_FILL_MASK 0xc
+ static inline uint8_t get_column_fill(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -1554,8 +1554,8 @@ static inline uint8_t get_column_gap(const css_computed_style *style,
+ #undef COLUMN_GAP_MASK
+ 
+ #define COLUMN_RULE_COLOR_INDEX 24
+-#define COLUMN_RULE_COLOR_SHIFT 12
+-#define COLUMN_RULE_COLOR_MASK 0x3000
++#define COLUMN_RULE_COLOR_SHIFT 4
++#define COLUMN_RULE_COLOR_MASK 0x30
+ static inline uint8_t get_column_rule_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -1618,8 +1618,8 @@ static inline uint8_t get_column_rule_width(const css_computed_style *style,
+ #undef COLUMN_RULE_WIDTH_MASK
+ 
+ #define COLUMN_SPAN_INDEX 24
+-#define COLUMN_SPAN_SHIFT 14
+-#define COLUMN_SPAN_MASK 0xc000
++#define COLUMN_SPAN_SHIFT 6
++#define COLUMN_SPAN_MASK 0xc0
+ static inline uint8_t get_column_span(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -1680,8 +1680,8 @@ static inline uint8_t get_contain(const css_computed_style *style)
+ #undef CONTAIN_MASK
+ 
+ #define CONTAINER_NAME_INDEX 24
+-#define CONTAINER_NAME_SHIFT 16
+-#define CONTAINER_NAME_MASK 0x30000
++#define CONTAINER_NAME_SHIFT 8
++#define CONTAINER_NAME_MASK 0x300
+ static inline uint8_t get_container_name(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -1720,8 +1720,8 @@ static inline uint8_t get_container_type(const css_computed_style *style)
+ #undef CONTAINER_TYPE_MASK
+ 
+ #define CONTENT_INDEX 24
+-#define CONTENT_SHIFT 18
+-#define CONTENT_MASK 0xc0000
++#define CONTENT_SHIFT 10
++#define CONTENT_MASK 0xc00
+ static inline uint8_t get_content(const css_computed_style *style, const
+ 		css_computed_content_item **content_item)
+ {
+@@ -1743,8 +1743,8 @@ static inline uint8_t get_content(const css_computed_style *style, const
+ #undef CONTENT_MASK
+ 
+ #define CONTENT_VISIBILITY_INDEX 24
+-#define CONTENT_VISIBILITY_SHIFT 20
+-#define CONTENT_VISIBILITY_MASK 0x300000
++#define CONTENT_VISIBILITY_SHIFT 12
++#define CONTENT_VISIBILITY_MASK 0x3000
+ static inline uint8_t get_content_visibility(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -1762,8 +1762,8 @@ static inline uint8_t get_content_visibility(const css_computed_style *style)
+ #undef CONTENT_VISIBILITY_MASK
+ 
+ #define COUNTER_INCREMENT_INDEX 29
+-#define COUNTER_INCREMENT_SHIFT 30
+-#define COUNTER_INCREMENT_MASK 0x40000000
++#define COUNTER_INCREMENT_SHIFT 22
++#define COUNTER_INCREMENT_MASK 0x400000
+ static inline uint8_t get_counter_increment(const css_computed_style *style,
+ 		const css_computed_counter **counter_arr)
+ {
+@@ -1783,8 +1783,8 @@ static inline uint8_t get_counter_increment(const css_computed_style *style,
+ #undef COUNTER_INCREMENT_MASK
+ 
+ #define COUNTER_RESET_INDEX 29
+-#define COUNTER_RESET_SHIFT 31
+-#define COUNTER_RESET_MASK 0x80000000
++#define COUNTER_RESET_SHIFT 23
++#define COUNTER_RESET_MASK 0x800000
+ static inline uint8_t get_counter_reset(const css_computed_style *style, const
+ 		css_computed_counter **counter_arr)
+ {
+@@ -1803,9 +1803,9 @@ static inline uint8_t get_counter_reset(const css_computed_style *style, const
+ #undef COUNTER_RESET_SHIFT
+ #undef COUNTER_RESET_MASK
+ 
+-#define COUNTER_SET_INDEX 28
+-#define COUNTER_SET_SHIFT 0
+-#define COUNTER_SET_MASK 0x1
++#define COUNTER_SET_INDEX 29
++#define COUNTER_SET_SHIFT 24
++#define COUNTER_SET_MASK 0x1000000
+ static inline uint8_t get_counter_set(const css_computed_style *style, const
+ 		css_computed_counter **counter_arr)
+ {
+@@ -1846,8 +1846,8 @@ static inline uint8_t get_cursor(const css_computed_style *style, lwc_string
+ #undef CURSOR_MASK
+ 
+ #define DIRECTION_INDEX 24
+-#define DIRECTION_SHIFT 22
+-#define DIRECTION_MASK 0xc00000
++#define DIRECTION_SHIFT 14
++#define DIRECTION_MASK 0xc000
+ static inline uint8_t get_direction(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -1884,8 +1884,8 @@ static inline uint8_t get_display(const css_computed_style *style)
+ #undef DISPLAY_MASK
+ 
+ #define EMPTY_CELLS_INDEX 24
+-#define EMPTY_CELLS_SHIFT 24
+-#define EMPTY_CELLS_MASK 0x3000000
++#define EMPTY_CELLS_SHIFT 16
++#define EMPTY_CELLS_MASK 0x30000
+ static inline uint8_t get_empty_cells(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -1903,8 +1903,8 @@ static inline uint8_t get_empty_cells(const css_computed_style *style)
+ #undef EMPTY_CELLS_MASK
+ 
+ #define FILL_INDEX 24
+-#define FILL_SHIFT 26
+-#define FILL_MASK 0xc000000
++#define FILL_SHIFT 18
++#define FILL_MASK 0xc0000
+ static inline uint8_t get_fill(const css_computed_style *style, css_color
+ 		*color)
+ {
+@@ -1923,9 +1923,9 @@ static inline uint8_t get_fill(const css_computed_style *style, css_color
+ #undef FILL_SHIFT
+ #undef FILL_MASK
+ 
+-#define FILL_OPACITY_INDEX 28
+-#define FILL_OPACITY_SHIFT 1
+-#define FILL_OPACITY_MASK 0x2
++#define FILL_OPACITY_INDEX 29
++#define FILL_OPACITY_SHIFT 25
++#define FILL_OPACITY_MASK 0x2000000
+ static inline uint8_t get_fill_opacity(const css_computed_style *style,
+ 		css_fixed *fixed)
+ {
+@@ -1947,8 +1947,8 @@ static inline uint8_t get_fill_opacity(const css_computed_style *style,
+ #undef FILL_OPACITY_MASK
+ 
+ #define FILTER_INDEX 24
+-#define FILTER_SHIFT 28
+-#define FILTER_MASK 0x30000000
++#define FILTER_SHIFT 20
++#define FILTER_MASK 0x300000
+ static inline uint8_t get_filter(const css_computed_style *style, lwc_string
+ 		**string)
+ {
+@@ -2010,9 +2010,9 @@ static inline uint8_t get_flex_direction(const css_computed_style *style)
+ #undef FLEX_DIRECTION_SHIFT
+ #undef FLEX_DIRECTION_MASK
+ 
+-#define FLEX_GROW_INDEX 28
+-#define FLEX_GROW_SHIFT 2
+-#define FLEX_GROW_MASK 0x4
++#define FLEX_GROW_INDEX 29
++#define FLEX_GROW_SHIFT 26
++#define FLEX_GROW_MASK 0x4000000
+ static inline uint8_t get_flex_grow(const css_computed_style *style, css_fixed
+ 		*fixed)
+ {
+@@ -2033,9 +2033,9 @@ static inline uint8_t get_flex_grow(const css_computed_style *style, css_fixed
+ #undef FLEX_GROW_SHIFT
+ #undef FLEX_GROW_MASK
+ 
+-#define FLEX_SHRINK_INDEX 28
+-#define FLEX_SHRINK_SHIFT 3
+-#define FLEX_SHRINK_MASK 0x8
++#define FLEX_SHRINK_INDEX 29
++#define FLEX_SHRINK_SHIFT 27
++#define FLEX_SHRINK_MASK 0x8000000
+ static inline uint8_t get_flex_shrink(const css_computed_style *style,
+ 		css_fixed *fixed)
+ {
+@@ -2057,8 +2057,8 @@ static inline uint8_t get_flex_shrink(const css_computed_style *style,
+ #undef FLEX_SHRINK_MASK
+ 
+ #define FLEX_WRAP_INDEX 24
+-#define FLEX_WRAP_SHIFT 30
+-#define FLEX_WRAP_MASK 0xc0000000
++#define FLEX_WRAP_SHIFT 22
++#define FLEX_WRAP_MASK 0xc00000
+ static inline uint8_t get_flex_wrap(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -2181,9 +2181,9 @@ static inline uint8_t get_font_size_adjust(const css_computed_style *style,
+ #undef FONT_SIZE_ADJUST_SHIFT
+ #undef FONT_SIZE_ADJUST_MASK
+ 
+-#define FONT_STYLE_INDEX 23
+-#define FONT_STYLE_SHIFT 0
+-#define FONT_STYLE_MASK 0x3
++#define FONT_STYLE_INDEX 24
++#define FONT_STYLE_SHIFT 24
++#define FONT_STYLE_MASK 0x3000000
+ static inline uint8_t get_font_style(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -2200,9 +2200,9 @@ static inline uint8_t get_font_style(const css_computed_style *style)
+ #undef FONT_STYLE_SHIFT
+ #undef FONT_STYLE_MASK
+ 
+-#define FONT_VARIANT_INDEX 23
+-#define FONT_VARIANT_SHIFT 2
+-#define FONT_VARIANT_MASK 0xc
++#define FONT_VARIANT_INDEX 24
++#define FONT_VARIANT_SHIFT 26
++#define FONT_VARIANT_MASK 0xc000000
+ static inline uint8_t get_font_variant(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -2219,9 +2219,9 @@ static inline uint8_t get_font_variant(const css_computed_style *style)
+ #undef FONT_VARIANT_SHIFT
+ #undef FONT_VARIANT_MASK
+ 
+-#define FONT_VARIANT_NUMERIC_INDEX 23
+-#define FONT_VARIANT_NUMERIC_SHIFT 4
+-#define FONT_VARIANT_NUMERIC_MASK 0x30
++#define FONT_VARIANT_NUMERIC_INDEX 24
++#define FONT_VARIANT_NUMERIC_SHIFT 28
++#define FONT_VARIANT_NUMERIC_MASK 0x30000000
+ static inline uint8_t get_font_variant_numeric(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -2257,9 +2257,9 @@ static inline uint8_t get_font_weight(const css_computed_style *style)
+ #undef FONT_WEIGHT_SHIFT
+ #undef FONT_WEIGHT_MASK
+ 
+-#define GRID_AUTO_COLUMNS_INDEX 23
+-#define GRID_AUTO_COLUMNS_SHIFT 6
+-#define GRID_AUTO_COLUMNS_MASK 0xc0
++#define GRID_AUTO_COLUMNS_INDEX 24
++#define GRID_AUTO_COLUMNS_SHIFT 30
++#define GRID_AUTO_COLUMNS_MASK 0xc0000000
+ static inline uint8_t get_grid_auto_columns(const css_computed_style *style,
+ 		const css_computed_grid_track **grid_track)
+ {
+@@ -2300,8 +2300,8 @@ static inline uint8_t get_grid_auto_flow(const css_computed_style *style)
+ #undef GRID_AUTO_FLOW_MASK
+ 
+ #define GRID_AUTO_ROWS_INDEX 23
+-#define GRID_AUTO_ROWS_SHIFT 8
+-#define GRID_AUTO_ROWS_MASK 0x300
++#define GRID_AUTO_ROWS_SHIFT 0
++#define GRID_AUTO_ROWS_MASK 0x3
+ static inline uint8_t get_grid_auto_rows(const css_computed_style *style, const
+ 		css_computed_grid_track **grid_track)
+ {
+@@ -2323,8 +2323,8 @@ static inline uint8_t get_grid_auto_rows(const css_computed_style *style, const
+ #undef GRID_AUTO_ROWS_MASK
+ 
+ #define GRID_COLUMN_END_INDEX 23
+-#define GRID_COLUMN_END_SHIFT 10
+-#define GRID_COLUMN_END_MASK 0xc00
++#define GRID_COLUMN_END_SHIFT 2
++#define GRID_COLUMN_END_MASK 0xc
+ static inline uint8_t get_grid_column_end(const css_computed_style *style,
+ 		int32_t *integer)
+ {
+@@ -2344,8 +2344,8 @@ static inline uint8_t get_grid_column_end(const css_computed_style *style,
+ #undef GRID_COLUMN_END_MASK
+ 
+ #define GRID_COLUMN_START_INDEX 23
+-#define GRID_COLUMN_START_SHIFT 12
+-#define GRID_COLUMN_START_MASK 0x3000
++#define GRID_COLUMN_START_SHIFT 4
++#define GRID_COLUMN_START_MASK 0x30
+ static inline uint8_t get_grid_column_start(const css_computed_style *style,
+ 		int32_t *integer)
+ {
+@@ -2365,8 +2365,8 @@ static inline uint8_t get_grid_column_start(const css_computed_style *style,
+ #undef GRID_COLUMN_START_MASK
+ 
+ #define GRID_ROW_END_INDEX 23
+-#define GRID_ROW_END_SHIFT 14
+-#define GRID_ROW_END_MASK 0xc000
++#define GRID_ROW_END_SHIFT 6
++#define GRID_ROW_END_MASK 0xc0
+ static inline uint8_t get_grid_row_end(const css_computed_style *style, int32_t
+ 		*integer)
+ {
+@@ -2386,8 +2386,8 @@ static inline uint8_t get_grid_row_end(const css_computed_style *style, int32_t
+ #undef GRID_ROW_END_MASK
+ 
+ #define GRID_ROW_START_INDEX 23
+-#define GRID_ROW_START_SHIFT 16
+-#define GRID_ROW_START_MASK 0x30000
++#define GRID_ROW_START_SHIFT 8
++#define GRID_ROW_START_MASK 0x300
+ static inline uint8_t get_grid_row_start(const css_computed_style *style,
+ 		int32_t *integer)
+ {
+@@ -2407,8 +2407,8 @@ static inline uint8_t get_grid_row_start(const css_computed_style *style,
+ #undef GRID_ROW_START_MASK
+ 
+ #define GRID_TEMPLATE_AREAS_INDEX 23
+-#define GRID_TEMPLATE_AREAS_SHIFT 18
+-#define GRID_TEMPLATE_AREAS_MASK 0xc0000
++#define GRID_TEMPLATE_AREAS_SHIFT 10
++#define GRID_TEMPLATE_AREAS_MASK 0xc00
+ static inline uint8_t get_grid_template_areas(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -2428,8 +2428,8 @@ static inline uint8_t get_grid_template_areas(const css_computed_style *style,
+ #undef GRID_TEMPLATE_AREAS_MASK
+ 
+ #define GRID_TEMPLATE_COLUMNS_INDEX 23
+-#define GRID_TEMPLATE_COLUMNS_SHIFT 20
+-#define GRID_TEMPLATE_COLUMNS_MASK 0x300000
++#define GRID_TEMPLATE_COLUMNS_SHIFT 12
++#define GRID_TEMPLATE_COLUMNS_MASK 0x3000
+ static inline uint8_t get_grid_template_columns(const css_computed_style
+ 		*style, const css_computed_grid_track **grid_track)
+ {
+@@ -2451,8 +2451,8 @@ static inline uint8_t get_grid_template_columns(const css_computed_style
+ #undef GRID_TEMPLATE_COLUMNS_MASK
+ 
+ #define GRID_TEMPLATE_ROWS_INDEX 23
+-#define GRID_TEMPLATE_ROWS_SHIFT 22
+-#define GRID_TEMPLATE_ROWS_MASK 0xc00000
++#define GRID_TEMPLATE_ROWS_SHIFT 14
++#define GRID_TEMPLATE_ROWS_MASK 0xc000
+ static inline uint8_t get_grid_template_rows(const css_computed_style *style,
+ 		const css_computed_grid_track **grid_track)
+ {
+@@ -2517,8 +2517,8 @@ static inline uint8_t get_image_rendering(const css_computed_style *style)
+ #undef IMAGE_RENDERING_MASK
+ 
+ #define INITIAL_LETTER_INDEX 23
+-#define INITIAL_LETTER_SHIFT 24
+-#define INITIAL_LETTER_MASK 0x3000000
++#define INITIAL_LETTER_SHIFT 16
++#define INITIAL_LETTER_MASK 0x30000
+ static inline uint8_t get_initial_letter(const css_computed_style *style,
+ 		css_fixed *fixed_a, css_fixed *fixed_b)
+ {
+@@ -2644,8 +2644,8 @@ static inline uint8_t get_letter_spacing(const css_computed_style *style,
+ #undef LETTER_SPACING_MASK
+ 
+ #define LINE_CLAMP_INDEX 23
+-#define LINE_CLAMP_SHIFT 26
+-#define LINE_CLAMP_MASK 0xc000000
++#define LINE_CLAMP_SHIFT 18
++#define LINE_CLAMP_MASK 0xc0000
+ static inline uint8_t get_line_clamp(const css_computed_style *style, int32_t
+ 		*integer)
+ {
+@@ -2691,9 +2691,9 @@ static inline uint8_t get_line_height(
+ #undef LINE_HEIGHT_SHIFT
+ #undef LINE_HEIGHT_MASK
+ 
+-#define LIST_STYLE_IMAGE_INDEX 28
+-#define LIST_STYLE_IMAGE_SHIFT 4
+-#define LIST_STYLE_IMAGE_MASK 0x10
++#define LIST_STYLE_IMAGE_INDEX 29
++#define LIST_STYLE_IMAGE_SHIFT 28
++#define LIST_STYLE_IMAGE_MASK 0x10000000
+ static inline uint8_t get_list_style_image(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -2713,8 +2713,8 @@ static inline uint8_t get_list_style_image(const css_computed_style *style,
+ #undef LIST_STYLE_IMAGE_MASK
+ 
+ #define LIST_STYLE_POSITION_INDEX 23
+-#define LIST_STYLE_POSITION_SHIFT 28
+-#define LIST_STYLE_POSITION_MASK 0x30000000
++#define LIST_STYLE_POSITION_SHIFT 20
++#define LIST_STYLE_POSITION_MASK 0x300000
+ static inline uint8_t get_list_style_position(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -2846,9 +2846,9 @@ static inline uint8_t get_margin_top(const css_computed_style *style,
+ #undef MARGIN_TOP_SHIFT
+ #undef MARGIN_TOP_MASK
+ 
+-#define MASK_IMAGE_INDEX 28
+-#define MASK_IMAGE_SHIFT 5
+-#define MASK_IMAGE_MASK 0x20
++#define MASK_IMAGE_INDEX 29
++#define MASK_IMAGE_SHIFT 29
++#define MASK_IMAGE_MASK 0x20000000
+ static inline uint8_t get_mask_image(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -3076,9 +3076,9 @@ static inline uint8_t get_object_position(const css_computed_style *style,
+ #undef OBJECT_POSITION_SHIFT
+ #undef OBJECT_POSITION_MASK
+ 
+-#define OPACITY_INDEX 28
+-#define OPACITY_SHIFT 6
+-#define OPACITY_MASK 0x40
++#define OPACITY_INDEX 29
++#define OPACITY_SHIFT 30
++#define OPACITY_MASK 0x40000000
+ static inline uint8_t get_opacity(const css_computed_style *style, css_fixed
+ 		*fixed)
+ {
+@@ -3099,9 +3099,9 @@ static inline uint8_t get_opacity(const css_computed_style *style, css_fixed
+ #undef OPACITY_SHIFT
+ #undef OPACITY_MASK
+ 
+-#define ORDER_INDEX 28
+-#define ORDER_SHIFT 7
+-#define ORDER_MASK 0x80
++#define ORDER_INDEX 29
++#define ORDER_SHIFT 31
++#define ORDER_MASK 0x80000000
+ static inline uint8_t get_order(const css_computed_style *style, int32_t
+ 		*integer)
+ {
+@@ -3123,8 +3123,8 @@ static inline uint8_t get_order(const css_computed_style *style, int32_t
+ #undef ORDER_MASK
+ 
+ #define ORPHANS_INDEX 28
+-#define ORPHANS_SHIFT 8
+-#define ORPHANS_MASK 0x100
++#define ORPHANS_SHIFT 0
++#define ORPHANS_MASK 0x1
+ static inline uint8_t get_orphans(const css_computed_style *style, int32_t
+ 		*integer)
+ {
+@@ -3144,8 +3144,8 @@ static inline uint8_t get_orphans(const css_computed_style *style, int32_t
+ #undef ORPHANS_MASK
+ 
+ #define OUTLINE_COLOR_INDEX 23
+-#define OUTLINE_COLOR_SHIFT 30
+-#define OUTLINE_COLOR_MASK 0xc0000000
++#define OUTLINE_COLOR_SHIFT 22
++#define OUTLINE_COLOR_MASK 0xc00000
+ static inline uint8_t get_outline_color(const css_computed_style *style,
+ 		css_color *color)
+ {
+@@ -3231,9 +3231,9 @@ static inline uint8_t get_outline_width(const css_computed_style *style,
+ #undef OUTLINE_WIDTH_SHIFT
+ #undef OUTLINE_WIDTH_MASK
+ 
+-#define OVERFLOW_WRAP_INDEX 22
+-#define OVERFLOW_WRAP_SHIFT 0
+-#define OVERFLOW_WRAP_MASK 0x3
++#define OVERFLOW_WRAP_INDEX 23
++#define OVERFLOW_WRAP_SHIFT 24
++#define OVERFLOW_WRAP_MASK 0x3000000
+ static inline uint8_t get_overflow_wrap(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -3422,9 +3422,9 @@ static inline uint8_t get_page_break_before(const css_computed_style *style)
+ #undef PAGE_BREAK_BEFORE_SHIFT
+ #undef PAGE_BREAK_BEFORE_MASK
+ 
+-#define PAGE_BREAK_INSIDE_INDEX 22
+-#define PAGE_BREAK_INSIDE_SHIFT 2
+-#define PAGE_BREAK_INSIDE_MASK 0xc
++#define PAGE_BREAK_INSIDE_INDEX 23
++#define PAGE_BREAK_INSIDE_SHIFT 26
++#define PAGE_BREAK_INSIDE_MASK 0xc000000
+ static inline uint8_t get_page_break_inside(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -3441,9 +3441,9 @@ static inline uint8_t get_page_break_inside(const css_computed_style *style)
+ #undef PAGE_BREAK_INSIDE_SHIFT
+ #undef PAGE_BREAK_INSIDE_MASK
+ 
+-#define POINTER_EVENTS_INDEX 22
+-#define POINTER_EVENTS_SHIFT 4
+-#define POINTER_EVENTS_MASK 0x30
++#define POINTER_EVENTS_INDEX 23
++#define POINTER_EVENTS_SHIFT 28
++#define POINTER_EVENTS_MASK 0x30000000
+ static inline uint8_t get_pointer_events(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -3479,9 +3479,9 @@ static inline uint8_t get_position(const css_computed_style *style)
+ #undef POSITION_SHIFT
+ #undef POSITION_MASK
+ 
+-#define POSITION_ANCHOR_INDEX 22
+-#define POSITION_ANCHOR_SHIFT 6
+-#define POSITION_ANCHOR_MASK 0xc0
++#define POSITION_ANCHOR_INDEX 23
++#define POSITION_ANCHOR_SHIFT 30
++#define POSITION_ANCHOR_MASK 0xc0000000
+ static inline uint8_t get_position_anchor(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -3501,8 +3501,8 @@ static inline uint8_t get_position_anchor(const css_computed_style *style,
+ #undef POSITION_ANCHOR_MASK
+ 
+ #define POSITION_AREA_INDEX 22
+-#define POSITION_AREA_SHIFT 8
+-#define POSITION_AREA_MASK 0x300
++#define POSITION_AREA_SHIFT 0
++#define POSITION_AREA_MASK 0x3
+ static inline uint8_t get_position_area(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -3522,8 +3522,8 @@ static inline uint8_t get_position_area(const css_computed_style *style,
+ #undef POSITION_AREA_MASK
+ 
+ #define POSITION_TRY_INDEX 22
+-#define POSITION_TRY_SHIFT 10
+-#define POSITION_TRY_MASK 0xc00
++#define POSITION_TRY_SHIFT 2
++#define POSITION_TRY_MASK 0xc
+ static inline uint8_t get_position_try(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -3543,8 +3543,8 @@ static inline uint8_t get_position_try(const css_computed_style *style,
+ #undef POSITION_TRY_MASK
+ 
+ #define QUOTES_INDEX 28
+-#define QUOTES_SHIFT 9
+-#define QUOTES_MASK 0x200
++#define QUOTES_SHIFT 1
++#define QUOTES_MASK 0x2
+ static inline uint8_t get_quotes(const css_computed_style *style, lwc_string
+ 		***string_arr)
+ {
+@@ -3588,8 +3588,8 @@ static inline uint8_t get_right(const css_computed_style *style,
+ #undef RIGHT_MASK
+ 
+ #define ROTATE_INDEX 22
+-#define ROTATE_SHIFT 12
+-#define ROTATE_MASK 0x3000
++#define ROTATE_SHIFT 4
++#define ROTATE_MASK 0x30
+ static inline uint8_t get_rotate(const css_computed_style *style, css_fixed
+ 		*fixed_a, css_fixed *fixed_b, css_fixed *fixed_c, css_fixed
+ 		*fixed_d)
+@@ -3639,8 +3639,8 @@ static inline uint8_t get_row_gap(const css_computed_style *style,
+ #undef ROW_GAP_MASK
+ 
+ #define SCALE_INDEX 22
+-#define SCALE_SHIFT 14
+-#define SCALE_MASK 0xc000
++#define SCALE_SHIFT 6
++#define SCALE_MASK 0xc0
+ static inline uint8_t get_scale(const css_computed_style *style, css_fixed
+ 		*fixed_a, css_fixed *fixed_b)
+ {
+@@ -3663,8 +3663,8 @@ static inline uint8_t get_scale(const css_computed_style *style, css_fixed
+ #undef SCALE_MASK
+ 
+ #define SCROLLBAR_WIDTH_INDEX 22
+-#define SCROLLBAR_WIDTH_SHIFT 16
+-#define SCROLLBAR_WIDTH_MASK 0x30000
++#define SCROLLBAR_WIDTH_SHIFT 8
++#define SCROLLBAR_WIDTH_MASK 0x300
+ static inline uint8_t get_scrollbar_width(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -3704,8 +3704,8 @@ static inline uint8_t get_shape_margin(const css_computed_style *style,
+ #undef SHAPE_MARGIN_MASK
+ 
+ #define SHAPE_OUTSIDE_INDEX 22
+-#define SHAPE_OUTSIDE_SHIFT 18
+-#define SHAPE_OUTSIDE_MASK 0xc0000
++#define SHAPE_OUTSIDE_SHIFT 10
++#define SHAPE_OUTSIDE_MASK 0xc00
+ static inline uint8_t get_shape_outside(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -3724,9 +3724,9 @@ static inline uint8_t get_shape_outside(const css_computed_style *style,
+ #undef SHAPE_OUTSIDE_SHIFT
+ #undef SHAPE_OUTSIDE_MASK
+ 
+-#define STROKE_INDEX 21
+-#define STROKE_SHIFT 0
+-#define STROKE_MASK 0x3
++#define STROKE_INDEX 22
++#define STROKE_SHIFT 12
++#define STROKE_MASK 0x3000
+ static inline uint8_t get_stroke(const css_computed_style *style, css_color
+ 		*color)
+ {
+@@ -3745,9 +3745,9 @@ static inline uint8_t get_stroke(const css_computed_style *style, css_color
+ #undef STROKE_SHIFT
+ #undef STROKE_MASK
+ 
+-#define STROKE_DASHARRAY_INDEX 20
+-#define STROKE_DASHARRAY_SHIFT 0
+-#define STROKE_DASHARRAY_MASK 0x3
++#define STROKE_DASHARRAY_INDEX 22
++#define STROKE_DASHARRAY_SHIFT 14
++#define STROKE_DASHARRAY_MASK 0xc000
+ static inline uint8_t get_stroke_dasharray(const css_computed_style *style,
+ 		lwc_string **string)
+ {
+@@ -3788,9 +3788,9 @@ static inline uint8_t get_stroke_dashoffset(const css_computed_style *style,
+ #undef STROKE_DASHOFFSET_SHIFT
+ #undef STROKE_DASHOFFSET_MASK
+ 
+-#define STROKE_LINECAP_INDEX 19
+-#define STROKE_LINECAP_SHIFT 0
+-#define STROKE_LINECAP_MASK 0x3
++#define STROKE_LINECAP_INDEX 22
++#define STROKE_LINECAP_SHIFT 16
++#define STROKE_LINECAP_MASK 0x30000
+ static inline uint8_t get_stroke_linecap(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -3827,8 +3827,8 @@ static inline uint8_t get_stroke_linejoin(const css_computed_style *style)
+ #undef STROKE_LINEJOIN_MASK
+ 
+ #define STROKE_MITERLIMIT_INDEX 28
+-#define STROKE_MITERLIMIT_SHIFT 10
+-#define STROKE_MITERLIMIT_MASK 0x400
++#define STROKE_MITERLIMIT_SHIFT 2
++#define STROKE_MITERLIMIT_MASK 0x4
+ static inline uint8_t get_stroke_miterlimit(const css_computed_style *style,
+ 		css_fixed *fixed)
+ {
+@@ -3850,8 +3850,8 @@ static inline uint8_t get_stroke_miterlimit(const css_computed_style *style,
+ #undef STROKE_MITERLIMIT_MASK
+ 
+ #define STROKE_OPACITY_INDEX 28
+-#define STROKE_OPACITY_SHIFT 11
+-#define STROKE_OPACITY_MASK 0x800
++#define STROKE_OPACITY_SHIFT 3
++#define STROKE_OPACITY_MASK 0x8
+ static inline uint8_t get_stroke_opacity(const css_computed_style *style,
+ 		css_fixed *fixed)
+ {
+@@ -3916,9 +3916,9 @@ static inline uint8_t get_tab_size(const css_computed_style *style, css_fixed
+ #undef TAB_SIZE_SHIFT
+ #undef TAB_SIZE_MASK
+ 
+-#define TABLE_LAYOUT_INDEX 18
+-#define TABLE_LAYOUT_SHIFT 0
+-#define TABLE_LAYOUT_MASK 0x3
++#define TABLE_LAYOUT_INDEX 22
++#define TABLE_LAYOUT_SHIFT 18
++#define TABLE_LAYOUT_MASK 0xc0000
+ static inline uint8_t get_table_layout(const css_computed_style *style)
+ {
+ 	uint8_t type;
+@@ -3973,7 +3973,7 @@ static inline uint8_t get_text_decoration(const css_computed_style *style)
+ #undef TEXT_DECORATION_SHIFT
+ #undef TEXT_DECORATION_MASK
+ 
+-#define TEXT_DECORATION_COLOR_INDEX 17
++#define TEXT_DECORATION_COLOR_INDEX 21
+ #define TEXT_DECORATION_COLOR_SHIFT 0
+ #define TEXT_DECORATION_COLOR_MASK 0x3
+ static inline uint8_t get_text_decoration_color(const css_computed_style
+@@ -4035,7 +4035,7 @@ static inline uint8_t get_text_decoration_thickness(const css_computed_style
+ #undef TEXT_DECORATION_THICKNESS_SHIFT
+ #undef TEXT_DECORATION_THICKNESS_MASK
+ 
+-#define TEXT_EMPHASIS_COLOR_INDEX 16
++#define TEXT_EMPHASIS_COLOR_INDEX 20
+ #define TEXT_EMPHASIS_COLOR_SHIFT 0
+ #define TEXT_EMPHASIS_COLOR_MASK 0x3
+ static inline uint8_t get_text_emphasis_color(const css_computed_style *style,
+@@ -4140,7 +4140,7 @@ static inline uint8_t get_text_indent_mode(const css_computed_style *style)
+ #undef TEXT_INDENT_MODE_SHIFT
+ #undef TEXT_INDENT_MODE_MASK
+ 
+-#define TEXT_OVERFLOW_INDEX 15
++#define TEXT_OVERFLOW_INDEX 19
+ #define TEXT_OVERFLOW_SHIFT 0
+ #define TEXT_OVERFLOW_MASK 0x3
+ static inline uint8_t get_text_overflow(const css_computed_style *style)
+@@ -4329,6 +4329,90 @@ static inline uint8_t get_transform_origin(const css_computed_style *style,
+ #undef TRANSFORM_ORIGIN_SHIFT
+ #undef TRANSFORM_ORIGIN_MASK
+ 
++#define TRANSITION_DELAY_INDEX 18
++#define TRANSITION_DELAY_SHIFT 0
++#define TRANSITION_DELAY_MASK 0x3
++static inline uint8_t get_transition_delay(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[TRANSITION_DELAY_INDEX];
++	bits &= TRANSITION_DELAY_MASK;
++	bits >>= TRANSITION_DELAY_SHIFT;
++
++	/* 2bits: tt : type */
++	type = bits & 0x3;
++	*string = style->i.transition_delay;
++
++	return type;
++}
++#undef TRANSITION_DELAY_INDEX
++#undef TRANSITION_DELAY_SHIFT
++#undef TRANSITION_DELAY_MASK
++
++#define TRANSITION_DURATION_INDEX 17
++#define TRANSITION_DURATION_SHIFT 0
++#define TRANSITION_DURATION_MASK 0x3
++static inline uint8_t get_transition_duration(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[TRANSITION_DURATION_INDEX];
++	bits &= TRANSITION_DURATION_MASK;
++	bits >>= TRANSITION_DURATION_SHIFT;
++
++	/* 2bits: tt : type */
++	type = bits & 0x3;
++	*string = style->i.transition_duration;
++
++	return type;
++}
++#undef TRANSITION_DURATION_INDEX
++#undef TRANSITION_DURATION_SHIFT
++#undef TRANSITION_DURATION_MASK
++
++#define TRANSITION_PROPERTY_INDEX 16
++#define TRANSITION_PROPERTY_SHIFT 0
++#define TRANSITION_PROPERTY_MASK 0x3
++static inline uint8_t get_transition_property(const css_computed_style *style,
++		lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[TRANSITION_PROPERTY_INDEX];
++	bits &= TRANSITION_PROPERTY_MASK;
++	bits >>= TRANSITION_PROPERTY_SHIFT;
++
++	/* 2bits: tt : type */
++	type = bits & 0x3;
++	*string = style->i.transition_property;
++
++	return type;
++}
++#undef TRANSITION_PROPERTY_INDEX
++#undef TRANSITION_PROPERTY_SHIFT
++#undef TRANSITION_PROPERTY_MASK
++
++#define TRANSITION_TIMING_FUNCTION_INDEX 15
++#define TRANSITION_TIMING_FUNCTION_SHIFT 0
++#define TRANSITION_TIMING_FUNCTION_MASK 0x3
++static inline uint8_t get_transition_timing_function(const css_computed_style
++		*style, lwc_string **string)
++{
++	uint8_t type;
++	uint32_t bits = style->i.bits[TRANSITION_TIMING_FUNCTION_INDEX];
++	bits &= TRANSITION_TIMING_FUNCTION_MASK;
++	bits >>= TRANSITION_TIMING_FUNCTION_SHIFT;
++
++	/* 2bits: tt : type */
++	type = bits & 0x3;
++	*string = style->i.transition_timing_function;
++
++	return type;
++}
++#undef TRANSITION_TIMING_FUNCTION_INDEX
++#undef TRANSITION_TIMING_FUNCTION_SHIFT
++#undef TRANSITION_TIMING_FUNCTION_MASK
++
+ #define TRANSLATE_INDEX 3
+ #define TRANSLATE_SHIFT 7
+ #define TRANSLATE_MASK 0x7ff80
+diff --git a/src/select/autogenerated_propset.h b/src/select/autogenerated_propset.h
+index 07de24a..8aa885a 100644
+--- a/src/select/autogenerated_propset.h
++++ b/src/select/autogenerated_propset.h
+@@ -12,8 +12,8 @@
+ 
+ 
+ #define ACCENT_COLOR_INDEX 28
+-#define ACCENT_COLOR_SHIFT 12
+-#define ACCENT_COLOR_MASK 0x3000
++#define ACCENT_COLOR_SHIFT 4
++#define ACCENT_COLOR_MASK 0x30
+ 
+ static inline css_error set_accent_color(css_computed_style *style, uint8_t
+ 		type, css_color color)
+@@ -88,8 +88,8 @@ static inline css_error set_align_self(css_computed_style *style, uint8_t type)
+ #undef ALIGN_SELF_MASK
+ 
+ #define ANCHOR_BOTTOM_INDEX 28
+-#define ANCHOR_BOTTOM_SHIFT 14
+-#define ANCHOR_BOTTOM_MASK 0xc000
++#define ANCHOR_BOTTOM_SHIFT 6
++#define ANCHOR_BOTTOM_MASK 0xc0
+ 
+ static inline css_error set_anchor_bottom(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -117,8 +117,8 @@ static inline css_error set_anchor_bottom(css_computed_style *style, uint8_t
+ #undef ANCHOR_BOTTOM_MASK
+ 
+ #define ANCHOR_HEIGHT_INDEX 28
+-#define ANCHOR_HEIGHT_SHIFT 16
+-#define ANCHOR_HEIGHT_MASK 0x30000
++#define ANCHOR_HEIGHT_SHIFT 8
++#define ANCHOR_HEIGHT_MASK 0x300
+ 
+ static inline css_error set_anchor_height(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -146,8 +146,8 @@ static inline css_error set_anchor_height(css_computed_style *style, uint8_t
+ #undef ANCHOR_HEIGHT_MASK
+ 
+ #define ANCHOR_LEFT_INDEX 28
+-#define ANCHOR_LEFT_SHIFT 18
+-#define ANCHOR_LEFT_MASK 0xc0000
++#define ANCHOR_LEFT_SHIFT 10
++#define ANCHOR_LEFT_MASK 0xc00
+ 
+ static inline css_error set_anchor_left(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -175,8 +175,8 @@ static inline css_error set_anchor_left(css_computed_style *style, uint8_t
+ #undef ANCHOR_LEFT_MASK
+ 
+ #define ANCHOR_NAME_INDEX 28
+-#define ANCHOR_NAME_SHIFT 20
+-#define ANCHOR_NAME_MASK 0x300000
++#define ANCHOR_NAME_SHIFT 12
++#define ANCHOR_NAME_MASK 0x3000
+ 
+ static inline css_error set_anchor_name(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -204,8 +204,8 @@ static inline css_error set_anchor_name(css_computed_style *style, uint8_t
+ #undef ANCHOR_NAME_MASK
+ 
+ #define ANCHOR_RIGHT_INDEX 28
+-#define ANCHOR_RIGHT_SHIFT 22
+-#define ANCHOR_RIGHT_MASK 0xc00000
++#define ANCHOR_RIGHT_SHIFT 14
++#define ANCHOR_RIGHT_MASK 0xc000
+ 
+ static inline css_error set_anchor_right(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -233,8 +233,8 @@ static inline css_error set_anchor_right(css_computed_style *style, uint8_t
+ #undef ANCHOR_RIGHT_MASK
+ 
+ #define ANCHOR_TOP_INDEX 28
+-#define ANCHOR_TOP_SHIFT 24
+-#define ANCHOR_TOP_MASK 0x3000000
++#define ANCHOR_TOP_SHIFT 16
++#define ANCHOR_TOP_MASK 0x30000
+ 
+ static inline css_error set_anchor_top(css_computed_style *style, uint8_t type,
+ 		lwc_string *string)
+@@ -262,8 +262,8 @@ static inline css_error set_anchor_top(css_computed_style *style, uint8_t type,
+ #undef ANCHOR_TOP_MASK
+ 
+ #define ANCHOR_WIDTH_INDEX 28
+-#define ANCHOR_WIDTH_SHIFT 26
+-#define ANCHOR_WIDTH_MASK 0xc000000
++#define ANCHOR_WIDTH_SHIFT 18
++#define ANCHOR_WIDTH_MASK 0xc0000
+ 
+ static inline css_error set_anchor_width(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -291,8 +291,8 @@ static inline css_error set_anchor_width(css_computed_style *style, uint8_t
+ #undef ANCHOR_WIDTH_MASK
+ 
+ #define ANIMATION_DELAY_INDEX 29
+-#define ANIMATION_DELAY_SHIFT 26
+-#define ANIMATION_DELAY_MASK 0x4000000
++#define ANIMATION_DELAY_SHIFT 18
++#define ANIMATION_DELAY_MASK 0x40000
+ 
+ static inline css_error set_animation_delay(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed)
+@@ -331,8 +331,8 @@ static inline css_error set_animation_direction(css_computed_style *style,
+ #undef ANIMATION_DIRECTION_MASK
+ 
+ #define ANIMATION_DURATION_INDEX 29
+-#define ANIMATION_DURATION_SHIFT 27
+-#define ANIMATION_DURATION_MASK 0x8000000
++#define ANIMATION_DURATION_SHIFT 19
++#define ANIMATION_DURATION_MASK 0x80000
+ 
+ static inline css_error set_animation_duration(css_computed_style *style,
+ 		uint8_t type, css_fixed fixed)
+@@ -371,8 +371,8 @@ static inline css_error set_animation_fill_mode(css_computed_style *style,
+ #undef ANIMATION_FILL_MODE_MASK
+ 
+ #define ANIMATION_ITERATION_COUNT_INDEX 28
+-#define ANIMATION_ITERATION_COUNT_SHIFT 28
+-#define ANIMATION_ITERATION_COUNT_MASK 0x30000000
++#define ANIMATION_ITERATION_COUNT_SHIFT 20
++#define ANIMATION_ITERATION_COUNT_MASK 0x300000
+ 
+ static inline css_error set_animation_iteration_count(css_computed_style
+ 		*style, uint8_t type, css_fixed fixed)
+@@ -392,8 +392,8 @@ static inline css_error set_animation_iteration_count(css_computed_style
+ #undef ANIMATION_ITERATION_COUNT_MASK
+ 
+ #define ANIMATION_NAME_INDEX 28
+-#define ANIMATION_NAME_SHIFT 30
+-#define ANIMATION_NAME_MASK 0xc0000000
++#define ANIMATION_NAME_SHIFT 22
++#define ANIMATION_NAME_MASK 0xc00000
+ 
+ static inline css_error set_animation_name(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -420,9 +420,9 @@ static inline css_error set_animation_name(css_computed_style *style, uint8_t
+ #undef ANIMATION_NAME_SHIFT
+ #undef ANIMATION_NAME_MASK
+ 
+-#define ANIMATION_TIMING_FUNCTION_INDEX 25
+-#define ANIMATION_TIMING_FUNCTION_SHIFT 0
+-#define ANIMATION_TIMING_FUNCTION_MASK 0x3
++#define ANIMATION_TIMING_FUNCTION_INDEX 28
++#define ANIMATION_TIMING_FUNCTION_SHIFT 24
++#define ANIMATION_TIMING_FUNCTION_MASK 0x3000000
+ 
+ static inline css_error set_animation_timing_function(css_computed_style
+ 		*style, uint8_t type, lwc_string *string)
+@@ -449,9 +449,9 @@ static inline css_error set_animation_timing_function(css_computed_style
+ #undef ANIMATION_TIMING_FUNCTION_SHIFT
+ #undef ANIMATION_TIMING_FUNCTION_MASK
+ 
+-#define APPEARANCE_INDEX 25
+-#define APPEARANCE_SHIFT 2
+-#define APPEARANCE_MASK 0xc
++#define APPEARANCE_INDEX 28
++#define APPEARANCE_SHIFT 26
++#define APPEARANCE_MASK 0xc000000
+ 
+ static inline css_error set_appearance(css_computed_style *style, uint8_t type)
+ {
+@@ -467,9 +467,9 @@ static inline css_error set_appearance(css_computed_style *style, uint8_t type)
+ #undef APPEARANCE_SHIFT
+ #undef APPEARANCE_MASK
+ 
+-#define ASPECT_RATIO_INDEX 25
+-#define ASPECT_RATIO_SHIFT 4
+-#define ASPECT_RATIO_MASK 0x30
++#define ASPECT_RATIO_INDEX 28
++#define ASPECT_RATIO_SHIFT 28
++#define ASPECT_RATIO_MASK 0x30000000
+ 
+ static inline css_error set_aspect_ratio(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed_a, css_fixed fixed_b)
+@@ -490,9 +490,9 @@ static inline css_error set_aspect_ratio(css_computed_style *style, uint8_t
+ #undef ASPECT_RATIO_SHIFT
+ #undef ASPECT_RATIO_MASK
+ 
+-#define BACKDROP_FILTER_INDEX 25
+-#define BACKDROP_FILTER_SHIFT 6
+-#define BACKDROP_FILTER_MASK 0xc0
++#define BACKDROP_FILTER_INDEX 28
++#define BACKDROP_FILTER_SHIFT 30
++#define BACKDROP_FILTER_MASK 0xc0000000
+ 
+ static inline css_error set_backdrop_filter(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -520,8 +520,8 @@ static inline css_error set_backdrop_filter(css_computed_style *style, uint8_t
+ #undef BACKDROP_FILTER_MASK
+ 
+ #define BACKFACE_VISIBILITY_INDEX 25
+-#define BACKFACE_VISIBILITY_SHIFT 8
+-#define BACKFACE_VISIBILITY_MASK 0x300
++#define BACKFACE_VISIBILITY_SHIFT 0
++#define BACKFACE_VISIBILITY_MASK 0x3
+ 
+ static inline css_error set_backface_visibility(css_computed_style *style,
+ 		uint8_t type)
+@@ -539,8 +539,8 @@ static inline css_error set_backface_visibility(css_computed_style *style,
+ #undef BACKFACE_VISIBILITY_MASK
+ 
+ #define BACKGROUND_ATTACHMENT_INDEX 25
+-#define BACKGROUND_ATTACHMENT_SHIFT 10
+-#define BACKGROUND_ATTACHMENT_MASK 0xc00
++#define BACKGROUND_ATTACHMENT_SHIFT 2
++#define BACKGROUND_ATTACHMENT_MASK 0xc
+ 
+ static inline css_error set_background_attachment(css_computed_style *style,
+ 		uint8_t type)
+@@ -596,8 +596,8 @@ static inline css_error set_background_clip(css_computed_style *style, uint8_t
+ #undef BACKGROUND_CLIP_MASK
+ 
+ #define BACKGROUND_COLOR_INDEX 25
+-#define BACKGROUND_COLOR_SHIFT 12
+-#define BACKGROUND_COLOR_MASK 0x3000
++#define BACKGROUND_COLOR_SHIFT 4
++#define BACKGROUND_COLOR_MASK 0x30
+ 
+ static inline css_error set_background_color(css_computed_style *style, uint8_t
+ 		type, css_color color)
+@@ -617,8 +617,8 @@ static inline css_error set_background_color(css_computed_style *style, uint8_t
+ #undef BACKGROUND_COLOR_MASK
+ 
+ #define BACKGROUND_IMAGE_INDEX 29
+-#define BACKGROUND_IMAGE_SHIFT 28
+-#define BACKGROUND_IMAGE_MASK 0x10000000
++#define BACKGROUND_IMAGE_SHIFT 20
++#define BACKGROUND_IMAGE_MASK 0x100000
+ 
+ static inline css_error set_background_image(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -646,8 +646,8 @@ static inline css_error set_background_image(css_computed_style *style, uint8_t
+ #undef BACKGROUND_IMAGE_MASK
+ 
+ #define BACKGROUND_ORIGIN_INDEX 25
+-#define BACKGROUND_ORIGIN_SHIFT 14
+-#define BACKGROUND_ORIGIN_MASK 0xc000
++#define BACKGROUND_ORIGIN_SHIFT 6
++#define BACKGROUND_ORIGIN_MASK 0xc0
+ 
+ static inline css_error set_background_origin(css_computed_style *style,
+ 		uint8_t type)
+@@ -733,8 +733,8 @@ static inline css_error set_background_size(css_computed_style *style, uint8_t
+ #undef BACKGROUND_SIZE_MASK
+ 
+ #define BORDER_BOTTOM_COLOR_INDEX 25
+-#define BORDER_BOTTOM_COLOR_SHIFT 16
+-#define BORDER_BOTTOM_COLOR_MASK 0x30000
++#define BORDER_BOTTOM_COLOR_SHIFT 8
++#define BORDER_BOTTOM_COLOR_MASK 0x300
+ 
+ static inline css_error set_border_bottom_color(css_computed_style *style,
+ 		uint8_t type, css_color color)
+@@ -858,8 +858,8 @@ static inline css_error set_border_bottom_width(css_computed_style *style,
+ #undef BORDER_BOTTOM_WIDTH_MASK
+ 
+ #define BORDER_COLLAPSE_INDEX 25
+-#define BORDER_COLLAPSE_SHIFT 18
+-#define BORDER_COLLAPSE_MASK 0xc0000
++#define BORDER_COLLAPSE_SHIFT 10
++#define BORDER_COLLAPSE_MASK 0xc00
+ 
+ static inline css_error set_border_collapse(css_computed_style *style, uint8_t
+ 		type)
+@@ -877,8 +877,8 @@ static inline css_error set_border_collapse(css_computed_style *style, uint8_t
+ #undef BORDER_COLLAPSE_MASK
+ 
+ #define BORDER_IMAGE_OUTSET_INDEX 25
+-#define BORDER_IMAGE_OUTSET_SHIFT 20
+-#define BORDER_IMAGE_OUTSET_MASK 0x300000
++#define BORDER_IMAGE_OUTSET_SHIFT 12
++#define BORDER_IMAGE_OUTSET_MASK 0x3000
+ 
+ static inline css_error set_border_image_outset(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -925,8 +925,8 @@ static inline css_error set_border_image_repeat(css_computed_style *style,
+ #undef BORDER_IMAGE_REPEAT_MASK
+ 
+ #define BORDER_IMAGE_SLICE_INDEX 25
+-#define BORDER_IMAGE_SLICE_SHIFT 22
+-#define BORDER_IMAGE_SLICE_MASK 0xc00000
++#define BORDER_IMAGE_SLICE_SHIFT 14
++#define BORDER_IMAGE_SLICE_MASK 0xc000
+ 
+ static inline css_error set_border_image_slice(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -954,8 +954,8 @@ static inline css_error set_border_image_slice(css_computed_style *style,
+ #undef BORDER_IMAGE_SLICE_MASK
+ 
+ #define BORDER_IMAGE_SOURCE_INDEX 25
+-#define BORDER_IMAGE_SOURCE_SHIFT 24
+-#define BORDER_IMAGE_SOURCE_MASK 0x3000000
++#define BORDER_IMAGE_SOURCE_SHIFT 16
++#define BORDER_IMAGE_SOURCE_MASK 0x30000
+ 
+ static inline css_error set_border_image_source(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -983,8 +983,8 @@ static inline css_error set_border_image_source(css_computed_style *style,
+ #undef BORDER_IMAGE_SOURCE_MASK
+ 
+ #define BORDER_IMAGE_WIDTH_INDEX 25
+-#define BORDER_IMAGE_WIDTH_SHIFT 26
+-#define BORDER_IMAGE_WIDTH_MASK 0xc000000
++#define BORDER_IMAGE_WIDTH_SHIFT 18
++#define BORDER_IMAGE_WIDTH_MASK 0xc0000
+ 
+ static inline css_error set_border_image_width(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -1012,8 +1012,8 @@ static inline css_error set_border_image_width(css_computed_style *style,
+ #undef BORDER_IMAGE_WIDTH_MASK
+ 
+ #define BORDER_LEFT_COLOR_INDEX 25
+-#define BORDER_LEFT_COLOR_SHIFT 28
+-#define BORDER_LEFT_COLOR_MASK 0x30000000
++#define BORDER_LEFT_COLOR_SHIFT 20
++#define BORDER_LEFT_COLOR_MASK 0x300000
+ 
+ static inline css_error set_border_left_color(css_computed_style *style,
+ 		uint8_t type, css_color color)
+@@ -1087,8 +1087,8 @@ static inline css_error set_border_left_width(css_computed_style *style,
+ #undef BORDER_LEFT_WIDTH_MASK
+ 
+ #define BORDER_RIGHT_COLOR_INDEX 25
+-#define BORDER_RIGHT_COLOR_SHIFT 30
+-#define BORDER_RIGHT_COLOR_MASK 0xc0000000
++#define BORDER_RIGHT_COLOR_SHIFT 22
++#define BORDER_RIGHT_COLOR_MASK 0xc00000
+ 
+ static inline css_error set_border_right_color(css_computed_style *style,
+ 		uint8_t type, css_color color)
+@@ -1185,9 +1185,9 @@ static inline css_error set_border_spacing(css_computed_style *style, uint8_t
+ #undef BORDER_SPACING_SHIFT
+ #undef BORDER_SPACING_MASK
+ 
+-#define BORDER_TOP_COLOR_INDEX 24
+-#define BORDER_TOP_COLOR_SHIFT 0
+-#define BORDER_TOP_COLOR_MASK 0x3
++#define BORDER_TOP_COLOR_INDEX 25
++#define BORDER_TOP_COLOR_SHIFT 24
++#define BORDER_TOP_COLOR_MASK 0x3000000
+ 
+ static inline css_error set_border_top_color(css_computed_style *style, uint8_t
+ 		type, css_color color)
+@@ -1411,9 +1411,9 @@ static inline css_error set_box_shadow_2(css_computed_style *style, uint8_t
+ #undef BOX_SHADOW_2_SHIFT
+ #undef BOX_SHADOW_2_MASK
+ 
+-#define BOX_SIZING_INDEX 24
+-#define BOX_SIZING_SHIFT 2
+-#define BOX_SIZING_MASK 0xc
++#define BOX_SIZING_INDEX 25
++#define BOX_SIZING_SHIFT 26
++#define BOX_SIZING_MASK 0xc000000
+ 
+ static inline css_error set_box_sizing(css_computed_style *style, uint8_t type)
+ {
+@@ -1485,9 +1485,9 @@ static inline css_error set_break_inside(css_computed_style *style, uint8_t
+ #undef BREAK_INSIDE_SHIFT
+ #undef BREAK_INSIDE_MASK
+ 
+-#define CAPTION_SIDE_INDEX 24
+-#define CAPTION_SIDE_SHIFT 4
+-#define CAPTION_SIDE_MASK 0x30
++#define CAPTION_SIDE_INDEX 25
++#define CAPTION_SIDE_SHIFT 28
++#define CAPTION_SIDE_MASK 0x30000000
+ 
+ static inline css_error set_caption_side(css_computed_style *style, uint8_t
+ 		type)
+@@ -1504,9 +1504,9 @@ static inline css_error set_caption_side(css_computed_style *style, uint8_t
+ #undef CAPTION_SIDE_SHIFT
+ #undef CAPTION_SIDE_MASK
+ 
+-#define CARET_COLOR_INDEX 24
+-#define CARET_COLOR_SHIFT 6
+-#define CARET_COLOR_MASK 0xc0
++#define CARET_COLOR_INDEX 25
++#define CARET_COLOR_SHIFT 30
++#define CARET_COLOR_MASK 0xc0000000
+ 
+ static inline css_error set_caret_color(css_computed_style *style, uint8_t
+ 		type, css_color color)
+@@ -1617,8 +1617,8 @@ static inline css_error set_clip_path(css_computed_style *style, uint8_t type,
+ #undef CLIP_PATH_MASK
+ 
+ #define COLOR_INDEX 29
+-#define COLOR_SHIFT 29
+-#define COLOR_MASK 0x20000000
++#define COLOR_SHIFT 21
++#define COLOR_MASK 0x200000
+ 
+ static inline css_error set_color(css_computed_style *style, uint8_t type,
+ 		css_color color)
+@@ -1637,8 +1637,8 @@ static inline css_error set_color(css_computed_style *style, uint8_t type,
+ #undef COLOR_MASK
+ 
+ #define COLUMN_COUNT_INDEX 24
+-#define COLUMN_COUNT_SHIFT 8
+-#define COLUMN_COUNT_MASK 0x300
++#define COLUMN_COUNT_SHIFT 0
++#define COLUMN_COUNT_MASK 0x3
+ 
+ static inline css_error set_column_count(css_computed_style *style, uint8_t
+ 		type, int32_t integer)
+@@ -1658,8 +1658,8 @@ static inline css_error set_column_count(css_computed_style *style, uint8_t
+ #undef COLUMN_COUNT_MASK
+ 
+ #define COLUMN_FILL_INDEX 24
+-#define COLUMN_FILL_SHIFT 10
+-#define COLUMN_FILL_MASK 0xc00
++#define COLUMN_FILL_SHIFT 2
++#define COLUMN_FILL_MASK 0xc
+ 
+ static inline css_error set_column_fill(css_computed_style *style, uint8_t type)
+ {
+@@ -1711,8 +1711,8 @@ static inline css_error set_column_gap(css_computed_style *style, uint8_t type,
+ #undef COLUMN_GAP_MASK
+ 
+ #define COLUMN_RULE_COLOR_INDEX 24
+-#define COLUMN_RULE_COLOR_SHIFT 12
+-#define COLUMN_RULE_COLOR_MASK 0x3000
++#define COLUMN_RULE_COLOR_SHIFT 4
++#define COLUMN_RULE_COLOR_MASK 0x30
+ 
+ static inline css_error set_column_rule_color(css_computed_style *style,
+ 		uint8_t type, css_color color)
+@@ -1786,8 +1786,8 @@ static inline css_error set_column_rule_width(css_computed_style *style,
+ #undef COLUMN_RULE_WIDTH_MASK
+ 
+ #define COLUMN_SPAN_INDEX 24
+-#define COLUMN_SPAN_SHIFT 14
+-#define COLUMN_SPAN_MASK 0xc000
++#define COLUMN_SPAN_SHIFT 6
++#define COLUMN_SPAN_MASK 0xc0
+ 
+ static inline css_error set_column_span(css_computed_style *style, uint8_t type)
+ {
+@@ -1857,8 +1857,8 @@ static inline css_error set_contain(css_computed_style *style, uint8_t type)
+ #undef CONTAIN_MASK
+ 
+ #define CONTAINER_NAME_INDEX 24
+-#define CONTAINER_NAME_SHIFT 16
+-#define CONTAINER_NAME_MASK 0x30000
++#define CONTAINER_NAME_SHIFT 8
++#define CONTAINER_NAME_MASK 0x300
+ 
+ static inline css_error set_container_name(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -1905,8 +1905,8 @@ static inline css_error set_container_type(css_computed_style *style, uint8_t
+ #undef CONTAINER_TYPE_MASK
+ 
+ #define CONTENT_INDEX 24
+-#define CONTENT_SHIFT 18
+-#define CONTENT_MASK 0xc0000
++#define CONTENT_SHIFT 10
++#define CONTENT_MASK 0xc00
+ static inline css_error set_content(
+ 		css_computed_style *style, uint8_t type,
+ 		css_computed_content_item *content)
+@@ -1988,8 +1988,8 @@ static inline css_error set_content(
+ #undef CONTENT_MASK
+ 
+ #define CONTENT_VISIBILITY_INDEX 24
+-#define CONTENT_VISIBILITY_SHIFT 20
+-#define CONTENT_VISIBILITY_MASK 0x300000
++#define CONTENT_VISIBILITY_SHIFT 12
++#define CONTENT_VISIBILITY_MASK 0x3000
+ 
+ static inline css_error set_content_visibility(css_computed_style *style,
+ 		uint8_t type)
+@@ -2007,8 +2007,8 @@ static inline css_error set_content_visibility(css_computed_style *style,
+ #undef CONTENT_VISIBILITY_MASK
+ 
+ #define COUNTER_INCREMENT_INDEX 29
+-#define COUNTER_INCREMENT_SHIFT 30
+-#define COUNTER_INCREMENT_MASK 0x40000000
++#define COUNTER_INCREMENT_SHIFT 22
++#define COUNTER_INCREMENT_MASK 0x400000
+ 
+ static inline css_error set_counter_increment(css_computed_style *style,
+ 		uint8_t type, css_computed_counter *counter_arr)
+@@ -2043,8 +2043,8 @@ static inline css_error set_counter_increment(css_computed_style *style,
+ #undef COUNTER_INCREMENT_MASK
+ 
+ #define COUNTER_RESET_INDEX 29
+-#define COUNTER_RESET_SHIFT 31
+-#define COUNTER_RESET_MASK 0x80000000
++#define COUNTER_RESET_SHIFT 23
++#define COUNTER_RESET_MASK 0x800000
+ 
+ static inline css_error set_counter_reset(css_computed_style *style, uint8_t
+ 		type, css_computed_counter *counter_arr)
+@@ -2078,9 +2078,9 @@ static inline css_error set_counter_reset(css_computed_style *style, uint8_t
+ #undef COUNTER_RESET_SHIFT
+ #undef COUNTER_RESET_MASK
+ 
+-#define COUNTER_SET_INDEX 28
+-#define COUNTER_SET_SHIFT 0
+-#define COUNTER_SET_MASK 0x1
++#define COUNTER_SET_INDEX 29
++#define COUNTER_SET_SHIFT 24
++#define COUNTER_SET_MASK 0x1000000
+ 
+ static inline css_error set_counter_set(css_computed_style *style, uint8_t
+ 		type, css_computed_counter *counter_arr)
+@@ -2151,8 +2151,8 @@ static inline css_error set_cursor(css_computed_style *style, uint8_t type,
+ #undef CURSOR_MASK
+ 
+ #define DIRECTION_INDEX 24
+-#define DIRECTION_SHIFT 22
+-#define DIRECTION_MASK 0xc00000
++#define DIRECTION_SHIFT 14
++#define DIRECTION_MASK 0xc000
+ 
+ static inline css_error set_direction(css_computed_style *style, uint8_t type)
+ {
+@@ -2187,8 +2187,8 @@ static inline css_error set_display(css_computed_style *style, uint8_t type)
+ #undef DISPLAY_MASK
+ 
+ #define EMPTY_CELLS_INDEX 24
+-#define EMPTY_CELLS_SHIFT 24
+-#define EMPTY_CELLS_MASK 0x3000000
++#define EMPTY_CELLS_SHIFT 16
++#define EMPTY_CELLS_MASK 0x30000
+ 
+ static inline css_error set_empty_cells(css_computed_style *style, uint8_t type)
+ {
+@@ -2205,8 +2205,8 @@ static inline css_error set_empty_cells(css_computed_style *style, uint8_t type)
+ #undef EMPTY_CELLS_MASK
+ 
+ #define FILL_INDEX 24
+-#define FILL_SHIFT 26
+-#define FILL_MASK 0xc000000
++#define FILL_SHIFT 18
++#define FILL_MASK 0xc0000
+ 
+ static inline css_error set_fill(css_computed_style *style, uint8_t type,
+ 		css_color color)
+@@ -2224,9 +2224,9 @@ static inline css_error set_fill(css_computed_style *style, uint8_t type,
+ #undef FILL_SHIFT
+ #undef FILL_MASK
+ 
+-#define FILL_OPACITY_INDEX 28
+-#define FILL_OPACITY_SHIFT 1
+-#define FILL_OPACITY_MASK 0x2
++#define FILL_OPACITY_INDEX 29
++#define FILL_OPACITY_SHIFT 25
++#define FILL_OPACITY_MASK 0x2000000
+ 
+ static inline css_error set_fill_opacity(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed)
+@@ -2246,8 +2246,8 @@ static inline css_error set_fill_opacity(css_computed_style *style, uint8_t
+ #undef FILL_OPACITY_MASK
+ 
+ #define FILTER_INDEX 24
+-#define FILTER_SHIFT 28
+-#define FILTER_MASK 0x30000000
++#define FILTER_SHIFT 20
++#define FILTER_MASK 0x300000
+ 
+ static inline css_error set_filter(css_computed_style *style, uint8_t type,
+ 		lwc_string *string)
+@@ -2328,9 +2328,9 @@ static inline css_error set_flex_direction(css_computed_style *style, uint8_t
+ #undef FLEX_DIRECTION_SHIFT
+ #undef FLEX_DIRECTION_MASK
+ 
+-#define FLEX_GROW_INDEX 28
+-#define FLEX_GROW_SHIFT 2
+-#define FLEX_GROW_MASK 0x4
++#define FLEX_GROW_INDEX 29
++#define FLEX_GROW_SHIFT 26
++#define FLEX_GROW_MASK 0x4000000
+ 
+ static inline css_error set_flex_grow(css_computed_style *style, uint8_t type,
+ 		css_fixed fixed)
+@@ -2349,9 +2349,9 @@ static inline css_error set_flex_grow(css_computed_style *style, uint8_t type,
+ #undef FLEX_GROW_SHIFT
+ #undef FLEX_GROW_MASK
+ 
+-#define FLEX_SHRINK_INDEX 28
+-#define FLEX_SHRINK_SHIFT 3
+-#define FLEX_SHRINK_MASK 0x8
++#define FLEX_SHRINK_INDEX 29
++#define FLEX_SHRINK_SHIFT 27
++#define FLEX_SHRINK_MASK 0x8000000
+ 
+ static inline css_error set_flex_shrink(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed)
+@@ -2371,8 +2371,8 @@ static inline css_error set_flex_shrink(css_computed_style *style, uint8_t
+ #undef FLEX_SHRINK_MASK
+ 
+ #define FLEX_WRAP_INDEX 24
+-#define FLEX_WRAP_SHIFT 30
+-#define FLEX_WRAP_MASK 0xc0000000
++#define FLEX_WRAP_SHIFT 22
++#define FLEX_WRAP_MASK 0xc00000
+ 
+ static inline css_error set_flex_wrap(css_computed_style *style, uint8_t type)
+ {
+@@ -2526,9 +2526,9 @@ static inline css_error set_font_size_adjust(css_computed_style *style, uint8_t
+ #undef FONT_SIZE_ADJUST_SHIFT
+ #undef FONT_SIZE_ADJUST_MASK
+ 
+-#define FONT_STYLE_INDEX 23
+-#define FONT_STYLE_SHIFT 0
+-#define FONT_STYLE_MASK 0x3
++#define FONT_STYLE_INDEX 24
++#define FONT_STYLE_SHIFT 24
++#define FONT_STYLE_MASK 0x3000000
+ 
+ static inline css_error set_font_style(css_computed_style *style, uint8_t type)
+ {
+@@ -2544,9 +2544,9 @@ static inline css_error set_font_style(css_computed_style *style, uint8_t type)
+ #undef FONT_STYLE_SHIFT
+ #undef FONT_STYLE_MASK
+ 
+-#define FONT_VARIANT_INDEX 23
+-#define FONT_VARIANT_SHIFT 2
+-#define FONT_VARIANT_MASK 0xc
++#define FONT_VARIANT_INDEX 24
++#define FONT_VARIANT_SHIFT 26
++#define FONT_VARIANT_MASK 0xc000000
+ 
+ static inline css_error set_font_variant(css_computed_style *style, uint8_t
+ 		type)
+@@ -2563,9 +2563,9 @@ static inline css_error set_font_variant(css_computed_style *style, uint8_t
+ #undef FONT_VARIANT_SHIFT
+ #undef FONT_VARIANT_MASK
+ 
+-#define FONT_VARIANT_NUMERIC_INDEX 23
+-#define FONT_VARIANT_NUMERIC_SHIFT 4
+-#define FONT_VARIANT_NUMERIC_MASK 0x30
++#define FONT_VARIANT_NUMERIC_INDEX 24
++#define FONT_VARIANT_NUMERIC_SHIFT 28
++#define FONT_VARIANT_NUMERIC_MASK 0x30000000
+ 
+ static inline css_error set_font_variant_numeric(css_computed_style *style,
+ 		uint8_t type)
+@@ -2600,9 +2600,9 @@ static inline css_error set_font_weight(css_computed_style *style, uint8_t type)
+ #undef FONT_WEIGHT_SHIFT
+ #undef FONT_WEIGHT_MASK
+ 
+-#define GRID_AUTO_COLUMNS_INDEX 23
+-#define GRID_AUTO_COLUMNS_SHIFT 6
+-#define GRID_AUTO_COLUMNS_MASK 0xc0
++#define GRID_AUTO_COLUMNS_INDEX 24
++#define GRID_AUTO_COLUMNS_SHIFT 30
++#define GRID_AUTO_COLUMNS_MASK 0xc0000000
+ 
+ static inline css_error set_grid_auto_columns(css_computed_style *style,
+ 		uint8_t type, css_computed_grid_track *grid_track)
+@@ -2647,8 +2647,8 @@ static inline css_error set_grid_auto_flow(css_computed_style *style, uint8_t
+ #undef GRID_AUTO_FLOW_MASK
+ 
+ #define GRID_AUTO_ROWS_INDEX 23
+-#define GRID_AUTO_ROWS_SHIFT 8
+-#define GRID_AUTO_ROWS_MASK 0x300
++#define GRID_AUTO_ROWS_SHIFT 0
++#define GRID_AUTO_ROWS_MASK 0x3
+ 
+ static inline css_error set_grid_auto_rows(css_computed_style *style, uint8_t
+ 		type, css_computed_grid_track *grid_track)
+@@ -2674,8 +2674,8 @@ static inline css_error set_grid_auto_rows(css_computed_style *style, uint8_t
+ #undef GRID_AUTO_ROWS_MASK
+ 
+ #define GRID_COLUMN_END_INDEX 23
+-#define GRID_COLUMN_END_SHIFT 10
+-#define GRID_COLUMN_END_MASK 0xc00
++#define GRID_COLUMN_END_SHIFT 2
++#define GRID_COLUMN_END_MASK 0xc
+ 
+ static inline css_error set_grid_column_end(css_computed_style *style, uint8_t
+ 		type, int32_t integer)
+@@ -2695,8 +2695,8 @@ static inline css_error set_grid_column_end(css_computed_style *style, uint8_t
+ #undef GRID_COLUMN_END_MASK
+ 
+ #define GRID_COLUMN_START_INDEX 23
+-#define GRID_COLUMN_START_SHIFT 12
+-#define GRID_COLUMN_START_MASK 0x3000
++#define GRID_COLUMN_START_SHIFT 4
++#define GRID_COLUMN_START_MASK 0x30
+ 
+ static inline css_error set_grid_column_start(css_computed_style *style,
+ 		uint8_t type, int32_t integer)
+@@ -2716,8 +2716,8 @@ static inline css_error set_grid_column_start(css_computed_style *style,
+ #undef GRID_COLUMN_START_MASK
+ 
+ #define GRID_ROW_END_INDEX 23
+-#define GRID_ROW_END_SHIFT 14
+-#define GRID_ROW_END_MASK 0xc000
++#define GRID_ROW_END_SHIFT 6
++#define GRID_ROW_END_MASK 0xc0
+ 
+ static inline css_error set_grid_row_end(css_computed_style *style, uint8_t
+ 		type, int32_t integer)
+@@ -2737,8 +2737,8 @@ static inline css_error set_grid_row_end(css_computed_style *style, uint8_t
+ #undef GRID_ROW_END_MASK
+ 
+ #define GRID_ROW_START_INDEX 23
+-#define GRID_ROW_START_SHIFT 16
+-#define GRID_ROW_START_MASK 0x30000
++#define GRID_ROW_START_SHIFT 8
++#define GRID_ROW_START_MASK 0x300
+ 
+ static inline css_error set_grid_row_start(css_computed_style *style, uint8_t
+ 		type, int32_t integer)
+@@ -2758,8 +2758,8 @@ static inline css_error set_grid_row_start(css_computed_style *style, uint8_t
+ #undef GRID_ROW_START_MASK
+ 
+ #define GRID_TEMPLATE_AREAS_INDEX 23
+-#define GRID_TEMPLATE_AREAS_SHIFT 18
+-#define GRID_TEMPLATE_AREAS_MASK 0xc0000
++#define GRID_TEMPLATE_AREAS_SHIFT 10
++#define GRID_TEMPLATE_AREAS_MASK 0xc00
+ 
+ static inline css_error set_grid_template_areas(css_computed_style *style,
+ 		uint8_t type, lwc_string *string)
+@@ -2787,8 +2787,8 @@ static inline css_error set_grid_template_areas(css_computed_style *style,
+ #undef GRID_TEMPLATE_AREAS_MASK
+ 
+ #define GRID_TEMPLATE_COLUMNS_INDEX 23
+-#define GRID_TEMPLATE_COLUMNS_SHIFT 20
+-#define GRID_TEMPLATE_COLUMNS_MASK 0x300000
++#define GRID_TEMPLATE_COLUMNS_SHIFT 12
++#define GRID_TEMPLATE_COLUMNS_MASK 0x3000
+ 
+ static inline css_error set_grid_template_columns(css_computed_style *style,
+ 		uint8_t type, css_computed_grid_track *grid_track)
+@@ -2814,8 +2814,8 @@ static inline css_error set_grid_template_columns(css_computed_style *style,
+ #undef GRID_TEMPLATE_COLUMNS_MASK
+ 
+ #define GRID_TEMPLATE_ROWS_INDEX 23
+-#define GRID_TEMPLATE_ROWS_SHIFT 22
+-#define GRID_TEMPLATE_ROWS_MASK 0xc00000
++#define GRID_TEMPLATE_ROWS_SHIFT 14
++#define GRID_TEMPLATE_ROWS_MASK 0xc000
+ 
+ static inline css_error set_grid_template_rows(css_computed_style *style,
+ 		uint8_t type, css_computed_grid_track *grid_track)
+@@ -2895,8 +2895,8 @@ static inline css_error set_image_rendering(css_computed_style *style, uint8_t
+ #undef IMAGE_RENDERING_MASK
+ 
+ #define INITIAL_LETTER_INDEX 23
+-#define INITIAL_LETTER_SHIFT 24
+-#define INITIAL_LETTER_MASK 0x3000000
++#define INITIAL_LETTER_SHIFT 16
++#define INITIAL_LETTER_MASK 0x30000
+ 
+ static inline css_error set_initial_letter(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed_a, css_fixed fixed_b)
+@@ -3045,8 +3045,8 @@ static inline css_error set_letter_spacing(css_computed_style *style, uint8_t
+ #undef LETTER_SPACING_MASK
+ 
+ #define LINE_CLAMP_INDEX 23
+-#define LINE_CLAMP_SHIFT 26
+-#define LINE_CLAMP_MASK 0xc000000
++#define LINE_CLAMP_SHIFT 18
++#define LINE_CLAMP_MASK 0xc0000
+ 
+ static inline css_error set_line_clamp(css_computed_style *style, uint8_t type,
+ 		int32_t integer)
+@@ -3098,9 +3098,9 @@ static inline css_error set_line_height(css_computed_style *style, uint8_t
+ #undef LINE_HEIGHT_SHIFT
+ #undef LINE_HEIGHT_MASK
+ 
+-#define LIST_STYLE_IMAGE_INDEX 28
+-#define LIST_STYLE_IMAGE_SHIFT 4
+-#define LIST_STYLE_IMAGE_MASK 0x10
++#define LIST_STYLE_IMAGE_INDEX 29
++#define LIST_STYLE_IMAGE_SHIFT 28
++#define LIST_STYLE_IMAGE_MASK 0x10000000
+ 
+ static inline css_error set_list_style_image(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -3128,8 +3128,8 @@ static inline css_error set_list_style_image(css_computed_style *style, uint8_t
+ #undef LIST_STYLE_IMAGE_MASK
+ 
+ #define LIST_STYLE_POSITION_INDEX 23
+-#define LIST_STYLE_POSITION_SHIFT 28
+-#define LIST_STYLE_POSITION_MASK 0x30000000
++#define LIST_STYLE_POSITION_SHIFT 20
++#define LIST_STYLE_POSITION_MASK 0x300000
+ 
+ static inline css_error set_list_style_position(css_computed_style *style,
+ 		uint8_t type)
+@@ -3305,9 +3305,9 @@ static inline css_error set_margin_top(css_computed_style *style, uint8_t type,
+ #undef MARGIN_TOP_SHIFT
+ #undef MARGIN_TOP_MASK
+ 
+-#define MASK_IMAGE_INDEX 28
+-#define MASK_IMAGE_SHIFT 5
+-#define MASK_IMAGE_MASK 0x20
++#define MASK_IMAGE_INDEX 29
++#define MASK_IMAGE_SHIFT 29
++#define MASK_IMAGE_MASK 0x20000000
+ 
+ static inline css_error set_mask_image(css_computed_style *style, uint8_t type,
+ 		lwc_string *string)
+@@ -3583,9 +3583,9 @@ static inline css_error set_object_position(css_computed_style *style, uint8_t
+ #undef OBJECT_POSITION_SHIFT
+ #undef OBJECT_POSITION_MASK
+ 
+-#define OPACITY_INDEX 28
+-#define OPACITY_SHIFT 6
+-#define OPACITY_MASK 0x40
++#define OPACITY_INDEX 29
++#define OPACITY_SHIFT 30
++#define OPACITY_MASK 0x40000000
+ 
+ static inline css_error set_opacity(css_computed_style *style, uint8_t type,
+ 		css_fixed fixed)
+@@ -3604,9 +3604,9 @@ static inline css_error set_opacity(css_computed_style *style, uint8_t type,
+ #undef OPACITY_SHIFT
+ #undef OPACITY_MASK
+ 
+-#define ORDER_INDEX 28
+-#define ORDER_SHIFT 7
+-#define ORDER_MASK 0x80
++#define ORDER_INDEX 29
++#define ORDER_SHIFT 31
++#define ORDER_MASK 0x80000000
+ 
+ static inline css_error set_order(css_computed_style *style, uint8_t type,
+ 		int32_t integer)
+@@ -3625,8 +3625,8 @@ static inline css_error set_order(css_computed_style *style, uint8_t type,
+ #undef ORDER_MASK
+ 
+ #define ORPHANS_INDEX 28
+-#define ORPHANS_SHIFT 8
+-#define ORPHANS_MASK 0x100
++#define ORPHANS_SHIFT 0
++#define ORPHANS_MASK 0x1
+ 
+ static inline css_error set_orphans(css_computed_style *style, uint8_t type,
+ 		int32_t integer)
+@@ -3646,8 +3646,8 @@ static inline css_error set_orphans(css_computed_style *style, uint8_t type,
+ #undef ORPHANS_MASK
+ 
+ #define OUTLINE_COLOR_INDEX 23
+-#define OUTLINE_COLOR_SHIFT 30
+-#define OUTLINE_COLOR_MASK 0xc0000000
++#define OUTLINE_COLOR_SHIFT 22
++#define OUTLINE_COLOR_MASK 0xc00000
+ 
+ static inline css_error set_outline_color(css_computed_style *style, uint8_t
+ 		type, css_color color)
+@@ -3741,9 +3741,9 @@ static inline css_error set_outline_width(css_computed_style *style, uint8_t
+ #undef OUTLINE_WIDTH_SHIFT
+ #undef OUTLINE_WIDTH_MASK
+ 
+-#define OVERFLOW_WRAP_INDEX 22
+-#define OVERFLOW_WRAP_SHIFT 0
+-#define OVERFLOW_WRAP_MASK 0x3
++#define OVERFLOW_WRAP_INDEX 23
++#define OVERFLOW_WRAP_SHIFT 24
++#define OVERFLOW_WRAP_MASK 0x3000000
+ 
+ static inline css_error set_overflow_wrap(css_computed_style *style, uint8_t
+ 		type)
+@@ -3974,9 +3974,9 @@ static inline css_error set_page_break_before(css_computed_style *style,
+ #undef PAGE_BREAK_BEFORE_SHIFT
+ #undef PAGE_BREAK_BEFORE_MASK
+ 
+-#define PAGE_BREAK_INSIDE_INDEX 22
+-#define PAGE_BREAK_INSIDE_SHIFT 2
+-#define PAGE_BREAK_INSIDE_MASK 0xc
++#define PAGE_BREAK_INSIDE_INDEX 23
++#define PAGE_BREAK_INSIDE_SHIFT 26
++#define PAGE_BREAK_INSIDE_MASK 0xc000000
+ 
+ static inline css_error set_page_break_inside(css_computed_style *style,
+ 		uint8_t type)
+@@ -3993,9 +3993,9 @@ static inline css_error set_page_break_inside(css_computed_style *style,
+ #undef PAGE_BREAK_INSIDE_SHIFT
+ #undef PAGE_BREAK_INSIDE_MASK
+ 
+-#define POINTER_EVENTS_INDEX 22
+-#define POINTER_EVENTS_SHIFT 4
+-#define POINTER_EVENTS_MASK 0x30
++#define POINTER_EVENTS_INDEX 23
++#define POINTER_EVENTS_SHIFT 28
++#define POINTER_EVENTS_MASK 0x30000000
+ 
+ static inline css_error set_pointer_events(css_computed_style *style, uint8_t
+ 		type)
+@@ -4030,9 +4030,9 @@ static inline css_error set_position(css_computed_style *style, uint8_t type)
+ #undef POSITION_SHIFT
+ #undef POSITION_MASK
+ 
+-#define POSITION_ANCHOR_INDEX 22
+-#define POSITION_ANCHOR_SHIFT 6
+-#define POSITION_ANCHOR_MASK 0xc0
++#define POSITION_ANCHOR_INDEX 23
++#define POSITION_ANCHOR_SHIFT 30
++#define POSITION_ANCHOR_MASK 0xc0000000
+ 
+ static inline css_error set_position_anchor(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -4060,8 +4060,8 @@ static inline css_error set_position_anchor(css_computed_style *style, uint8_t
+ #undef POSITION_ANCHOR_MASK
+ 
+ #define POSITION_AREA_INDEX 22
+-#define POSITION_AREA_SHIFT 8
+-#define POSITION_AREA_MASK 0x300
++#define POSITION_AREA_SHIFT 0
++#define POSITION_AREA_MASK 0x3
+ 
+ static inline css_error set_position_area(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -4089,8 +4089,8 @@ static inline css_error set_position_area(css_computed_style *style, uint8_t
+ #undef POSITION_AREA_MASK
+ 
+ #define POSITION_TRY_INDEX 22
+-#define POSITION_TRY_SHIFT 10
+-#define POSITION_TRY_MASK 0xc00
++#define POSITION_TRY_SHIFT 2
++#define POSITION_TRY_MASK 0xc
+ 
+ static inline css_error set_position_try(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -4118,8 +4118,8 @@ static inline css_error set_position_try(css_computed_style *style, uint8_t
+ #undef POSITION_TRY_MASK
+ 
+ #define QUOTES_INDEX 28
+-#define QUOTES_SHIFT 9
+-#define QUOTES_MASK 0x200
++#define QUOTES_SHIFT 1
++#define QUOTES_MASK 0x2
+ 
+ static inline css_error set_quotes(css_computed_style *style, uint8_t type,
+ 		lwc_string **string_arr)
+@@ -4189,8 +4189,8 @@ static inline css_error set_right(css_computed_style *style, uint8_t type,
+ #undef RIGHT_MASK
+ 
+ #define ROTATE_INDEX 22
+-#define ROTATE_SHIFT 12
+-#define ROTATE_MASK 0x3000
++#define ROTATE_SHIFT 4
++#define ROTATE_MASK 0x30
+ 
+ static inline css_error set_rotate(css_computed_style *style, uint8_t type,
+ 		css_fixed fixed_a, css_fixed fixed_b, css_fixed fixed_c,
+@@ -4252,8 +4252,8 @@ static inline css_error set_row_gap(css_computed_style *style, uint8_t type,
+ #undef ROW_GAP_MASK
+ 
+ #define SCALE_INDEX 22
+-#define SCALE_SHIFT 14
+-#define SCALE_MASK 0xc000
++#define SCALE_SHIFT 6
++#define SCALE_MASK 0xc0
+ 
+ static inline css_error set_scale(css_computed_style *style, uint8_t type,
+ 		css_fixed fixed_a, css_fixed fixed_b)
+@@ -4274,8 +4274,8 @@ static inline css_error set_scale(css_computed_style *style, uint8_t type,
+ #undef SCALE_MASK
+ 
+ #define SCROLLBAR_WIDTH_INDEX 22
+-#define SCROLLBAR_WIDTH_SHIFT 16
+-#define SCROLLBAR_WIDTH_MASK 0x30000
++#define SCROLLBAR_WIDTH_SHIFT 8
++#define SCROLLBAR_WIDTH_MASK 0x300
+ 
+ static inline css_error set_scrollbar_width(css_computed_style *style, uint8_t
+ 		type)
+@@ -4314,8 +4314,8 @@ static inline css_error set_shape_margin(css_computed_style *style, uint8_t
+ #undef SHAPE_MARGIN_MASK
+ 
+ #define SHAPE_OUTSIDE_INDEX 22
+-#define SHAPE_OUTSIDE_SHIFT 18
+-#define SHAPE_OUTSIDE_MASK 0xc0000
++#define SHAPE_OUTSIDE_SHIFT 10
++#define SHAPE_OUTSIDE_MASK 0xc00
+ 
+ static inline css_error set_shape_outside(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -4342,9 +4342,9 @@ static inline css_error set_shape_outside(css_computed_style *style, uint8_t
+ #undef SHAPE_OUTSIDE_SHIFT
+ #undef SHAPE_OUTSIDE_MASK
+ 
+-#define STROKE_INDEX 21
+-#define STROKE_SHIFT 0
+-#define STROKE_MASK 0x3
++#define STROKE_INDEX 22
++#define STROKE_SHIFT 12
++#define STROKE_MASK 0x3000
+ 
+ static inline css_error set_stroke(css_computed_style *style, uint8_t type,
+ 		css_color color)
+@@ -4363,9 +4363,9 @@ static inline css_error set_stroke(css_computed_style *style, uint8_t type,
+ #undef STROKE_SHIFT
+ #undef STROKE_MASK
+ 
+-#define STROKE_DASHARRAY_INDEX 20
+-#define STROKE_DASHARRAY_SHIFT 0
+-#define STROKE_DASHARRAY_MASK 0x3
++#define STROKE_DASHARRAY_INDEX 22
++#define STROKE_DASHARRAY_SHIFT 14
++#define STROKE_DASHARRAY_MASK 0xc000
+ 
+ static inline css_error set_stroke_dasharray(css_computed_style *style, uint8_t
+ 		type, lwc_string *string)
+@@ -4413,9 +4413,9 @@ static inline css_error set_stroke_dashoffset(css_computed_style *style,
+ #undef STROKE_DASHOFFSET_SHIFT
+ #undef STROKE_DASHOFFSET_MASK
+ 
+-#define STROKE_LINECAP_INDEX 19
+-#define STROKE_LINECAP_SHIFT 0
+-#define STROKE_LINECAP_MASK 0x3
++#define STROKE_LINECAP_INDEX 22
++#define STROKE_LINECAP_SHIFT 16
++#define STROKE_LINECAP_MASK 0x30000
+ 
+ static inline css_error set_stroke_linecap(css_computed_style *style, uint8_t
+ 		type)
+@@ -4452,8 +4452,8 @@ static inline css_error set_stroke_linejoin(css_computed_style *style, uint8_t
+ #undef STROKE_LINEJOIN_MASK
+ 
+ #define STROKE_MITERLIMIT_INDEX 28
+-#define STROKE_MITERLIMIT_SHIFT 10
+-#define STROKE_MITERLIMIT_MASK 0x400
++#define STROKE_MITERLIMIT_SHIFT 2
++#define STROKE_MITERLIMIT_MASK 0x4
+ 
+ static inline css_error set_stroke_miterlimit(css_computed_style *style,
+ 		uint8_t type, css_fixed fixed)
+@@ -4473,8 +4473,8 @@ static inline css_error set_stroke_miterlimit(css_computed_style *style,
+ #undef STROKE_MITERLIMIT_MASK
+ 
+ #define STROKE_OPACITY_INDEX 28
+-#define STROKE_OPACITY_SHIFT 11
+-#define STROKE_OPACITY_MASK 0x800
++#define STROKE_OPACITY_SHIFT 3
++#define STROKE_OPACITY_MASK 0x8
+ 
+ static inline css_error set_stroke_opacity(css_computed_style *style, uint8_t
+ 		type, css_fixed fixed)
+@@ -4535,9 +4535,9 @@ static inline css_error set_tab_size(css_computed_style *style, uint8_t type,
+ #undef TAB_SIZE_SHIFT
+ #undef TAB_SIZE_MASK
+ 
+-#define TABLE_LAYOUT_INDEX 18
+-#define TABLE_LAYOUT_SHIFT 0
+-#define TABLE_LAYOUT_MASK 0x3
++#define TABLE_LAYOUT_INDEX 22
++#define TABLE_LAYOUT_SHIFT 18
++#define TABLE_LAYOUT_MASK 0xc0000
+ 
+ static inline css_error set_table_layout(css_computed_style *style, uint8_t
+ 		type)
+@@ -4591,7 +4591,7 @@ static inline css_error set_text_decoration(css_computed_style *style, uint8_t
+ #undef TEXT_DECORATION_SHIFT
+ #undef TEXT_DECORATION_MASK
+ 
+-#define TEXT_DECORATION_COLOR_INDEX 17
++#define TEXT_DECORATION_COLOR_INDEX 21
+ #define TEXT_DECORATION_COLOR_SHIFT 0
+ #define TEXT_DECORATION_COLOR_MASK 0x3
+ 
+@@ -4652,7 +4652,7 @@ static inline css_error set_text_decoration_thickness(css_computed_style
+ #undef TEXT_DECORATION_THICKNESS_SHIFT
+ #undef TEXT_DECORATION_THICKNESS_MASK
+ 
+-#define TEXT_EMPHASIS_COLOR_INDEX 16
++#define TEXT_EMPHASIS_COLOR_INDEX 20
+ #define TEXT_EMPHASIS_COLOR_SHIFT 0
+ #define TEXT_EMPHASIS_COLOR_MASK 0x3
+ 
+@@ -4775,7 +4775,7 @@ static inline css_error set_text_indent_mode(css_computed_style *style, uint8_t
+ #undef TEXT_INDENT_MODE_SHIFT
+ #undef TEXT_INDENT_MODE_MASK
+ 
+-#define TEXT_OVERFLOW_INDEX 15
++#define TEXT_OVERFLOW_INDEX 19
+ #define TEXT_OVERFLOW_SHIFT 0
+ #define TEXT_OVERFLOW_MASK 0x3
+ 
+@@ -4975,6 +4975,122 @@ static inline css_error set_transform_origin(css_computed_style *style, uint8_t
+ #undef TRANSFORM_ORIGIN_SHIFT
+ #undef TRANSFORM_ORIGIN_MASK
+ 
++#define TRANSITION_DELAY_INDEX 18
++#define TRANSITION_DELAY_SHIFT 0
++#define TRANSITION_DELAY_MASK 0x3
++
++static inline css_error set_transition_delay(css_computed_style *style, uint8_t
++		type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_DELAY_INDEX];
++
++	/* 2bits: tt : type */
++	*bits = (*bits & ~TRANSITION_DELAY_MASK) | (((uint32_t)type & 0x3) <<
++			TRANSITION_DELAY_SHIFT);
++
++	lwc_string *old_string = style->i.transition_delay;
++
++	if (string != NULL) {
++		style->i.transition_delay = lwc_string_ref(string);
++	} else {
++		style->i.transition_delay = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef TRANSITION_DELAY_INDEX
++#undef TRANSITION_DELAY_SHIFT
++#undef TRANSITION_DELAY_MASK
++
++#define TRANSITION_DURATION_INDEX 17
++#define TRANSITION_DURATION_SHIFT 0
++#define TRANSITION_DURATION_MASK 0x3
++
++static inline css_error set_transition_duration(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_DURATION_INDEX];
++
++	/* 2bits: tt : type */
++	*bits = (*bits & ~TRANSITION_DURATION_MASK) | (((uint32_t)type & 0x3)
++			<< TRANSITION_DURATION_SHIFT);
++
++	lwc_string *old_string = style->i.transition_duration;
++
++	if (string != NULL) {
++		style->i.transition_duration = lwc_string_ref(string);
++	} else {
++		style->i.transition_duration = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef TRANSITION_DURATION_INDEX
++#undef TRANSITION_DURATION_SHIFT
++#undef TRANSITION_DURATION_MASK
++
++#define TRANSITION_PROPERTY_INDEX 16
++#define TRANSITION_PROPERTY_SHIFT 0
++#define TRANSITION_PROPERTY_MASK 0x3
++
++static inline css_error set_transition_property(css_computed_style *style,
++		uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_PROPERTY_INDEX];
++
++	/* 2bits: tt : type */
++	*bits = (*bits & ~TRANSITION_PROPERTY_MASK) | (((uint32_t)type & 0x3)
++			<< TRANSITION_PROPERTY_SHIFT);
++
++	lwc_string *old_string = style->i.transition_property;
++
++	if (string != NULL) {
++		style->i.transition_property = lwc_string_ref(string);
++	} else {
++		style->i.transition_property = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef TRANSITION_PROPERTY_INDEX
++#undef TRANSITION_PROPERTY_SHIFT
++#undef TRANSITION_PROPERTY_MASK
++
++#define TRANSITION_TIMING_FUNCTION_INDEX 15
++#define TRANSITION_TIMING_FUNCTION_SHIFT 0
++#define TRANSITION_TIMING_FUNCTION_MASK 0x3
++
++static inline css_error set_transition_timing_function(css_computed_style
++		*style, uint8_t type, lwc_string *string)
++{
++	uint32_t *bits = &style->i.bits[TRANSITION_TIMING_FUNCTION_INDEX];
++
++	/* 2bits: tt : type */
++	*bits = (*bits & ~TRANSITION_TIMING_FUNCTION_MASK) | (((uint32_t)type &
++			0x3) << TRANSITION_TIMING_FUNCTION_SHIFT);
++
++	lwc_string *old_string = style->i.transition_timing_function;
++
++	if (string != NULL) {
++		style->i.transition_timing_function = lwc_string_ref(string);
++	} else {
++		style->i.transition_timing_function = NULL;
++	}
++
++	lwc_string_unref(old_string);
++
++	return CSS_OK;
++}
++#undef TRANSITION_TIMING_FUNCTION_INDEX
++#undef TRANSITION_TIMING_FUNCTION_SHIFT
++#undef TRANSITION_TIMING_FUNCTION_MASK
++
+ #define TRANSLATE_INDEX 3
+ #define TRANSLATE_SHIFT 7
+ #define TRANSLATE_MASK 0x7ff80
+diff --git a/src/select/computed.c b/src/select/computed.c
+index d31a8ae..5f33924 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -215,6 +215,10 @@ css_error css_computed_style_destroy(css_computed_style *style)
+ 	lwc_string_unref(style->i.border_image_width);
+ 	lwc_string_unref(style->i.border_image_outset);
+ 	lwc_string_unref(style->i.animation_timing_function);
++	lwc_string_unref(style->i.transition_property);
++	lwc_string_unref(style->i.transition_duration);
++	lwc_string_unref(style->i.transition_delay);
++	lwc_string_unref(style->i.transition_timing_function);
+ 	lwc_string_unref(style->i.container_name);
+ 	lwc_string_unref(style->i.anchor_name);
+ 	lwc_string_unref(style->i.position_anchor);
+@@ -1491,6 +1495,31 @@ uint8_t css_computed_animation_direction(const css_computed_style *style)
+ 	return get_animation_direction(style);
+ }
+ 
++/* SET with no text is the initial value, all */
++uint8_t css_computed_transition_property(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_property(style, text);
++}
++
++uint8_t css_computed_transition_duration(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_duration(style, text);
++}
++
++uint8_t css_computed_transition_delay(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_delay(style, text);
++}
++
++uint8_t css_computed_transition_timing_function(const css_computed_style *style,
++		lwc_string **text)
++{
++	return get_transition_timing_function(style, text);
++}
++
+ uint8_t css_computed_animation_timing_function(const css_computed_style *style,
+ 		lwc_string **fn)
+ {
+diff --git a/src/select/dispatch.c b/src/select/dispatch.c
+index 5ad4ac0..7e2b847 100644
+--- a/src/select/dispatch.c
++++ b/src/select/dispatch.c
+@@ -948,4 +948,20 @@ struct prop_table prop_dispatch[CSS_N_PROPERTIES] = {
+ 		PROPERTY_FUNCS(initial_letter),
+ 		0,
+ 	},
++	{
++		PROPERTY_FUNCS(transition_property),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(transition_duration),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(transition_delay),
++		0,
++	},
++	{
++		PROPERTY_FUNCS(transition_timing_function),
++		0,
++	},
+ };
+diff --git a/src/select/properties/Makefile b/src/select/properties/Makefile
+index 44b6899..16a7e10 100644
+--- a/src/select/properties/Makefile
++++ b/src/select/properties/Makefile
+@@ -89,7 +89,7 @@ row_gap.c \
+ 	word_break.c overflow_wrap.c text_overflow.c pointer_events.c \
+ 	object_fit.c background_size.c aspect_ratio.c paint.c \
+ 	transform.c animation_name.c animation_fill_mode.c \
+-	animation_iteration_count.c background_clip.c box_shadow.c clip_path.c line_clamp.c filter.c mask_size.c mask_position.c transform_origin.c translate.c rotate.c scale.c justify_items.c justify_self.c text_shadow.c text_decoration_color.c text_decoration_thickness.c text_underline_offset.c text_decoration_style.c object_position.c stroke_width.c box_shadow_2.c grid_template_areas.c outline_offset.c backdrop_filter.c mix_blend_mode.c border_image_source.c border_image_slice.c border_image_repeat.c border_image_width.c border_image_outset.c animation_duration.c animation_delay.c animation_direction.c animation_timing_function.c counter_set.c anchor_name.c position_anchor.c position_area.c position_try.c anchor_top.c anchor_right.c anchor_bottom.c anchor_left.c anchor_width.c anchor_height.c content_visibility.c backface_visibility.c container_type.c container_name.c zoom.c stroke.c webkit_text_fill_color.c accent_color.c touch_action.c contain.c appearance.c small_gaps.c last_gaps.c \
++	animation_iteration_count.c background_clip.c box_shadow.c clip_path.c line_clamp.c filter.c mask_size.c mask_position.c transform_origin.c translate.c rotate.c scale.c justify_items.c justify_self.c text_shadow.c text_decoration_color.c text_decoration_thickness.c text_underline_offset.c text_decoration_style.c object_position.c stroke_width.c box_shadow_2.c grid_template_areas.c outline_offset.c backdrop_filter.c mix_blend_mode.c border_image_source.c border_image_slice.c border_image_repeat.c border_image_width.c border_image_outset.c animation_duration.c animation_delay.c animation_direction.c animation_timing_function.c counter_set.c anchor_name.c position_anchor.c position_area.c position_try.c anchor_top.c anchor_right.c anchor_bottom.c anchor_left.c anchor_width.c anchor_height.c content_visibility.c backface_visibility.c container_type.c container_name.c zoom.c stroke.c webkit_text_fill_color.c accent_color.c touch_action.c contain.c appearance.c small_gaps.c last_gaps.c transition.c \
+ margin_top.c \
+ max_height.c \
+ max_width.c \
+diff --git a/src/select/properties/properties.h b/src/select/properties/properties.h
+index a62a40c..c352a31 100644
+--- a/src/select/properties/properties.h
++++ b/src/select/properties/properties.h
+@@ -233,6 +233,10 @@ PROPERTY_FUNCS(animation_duration);
+ PROPERTY_FUNCS(animation_delay);
+ PROPERTY_FUNCS(animation_direction);
+ PROPERTY_FUNCS(animation_timing_function);
++PROPERTY_FUNCS(transition_property);
++PROPERTY_FUNCS(transition_duration);
++PROPERTY_FUNCS(transition_delay);
++PROPERTY_FUNCS(transition_timing_function);
+ PROPERTY_FUNCS(border_image_repeat);
+ PROPERTY_FUNCS(transform);
+ PROPERTY_FUNCS(width);
+diff --git a/src/select/properties/transition.c b/src/select/properties/transition.c
+new file mode 100644
+index 0000000..4965481
+--- /dev/null
++++ b/src/select/properties/transition.c
+@@ -0,0 +1,317 @@
++/*
++ * This file is part of LibCSS
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 The NetSurf Project
++ */
++
++/* transition-property, -duration, -delay and -timing-function (VitaSurf):
++ * each the text of its list, as the parser keeps it */
++
++#include "bytecode/bytecode.h"
++#include "bytecode/opcodes.h"
++#include "select/propset.h"
++#include "select/propget.h"
++#include "utils/utils.h"
++
++#include "select/properties/properties.h"
++#include "select/properties/helpers.h"
++
++css_error css__cascade_transition_property(uint32_t opv, css_style *style,
++		css_select_state *state)
++{
++	uint16_t value = CSS_TRANSITION_PROPERTY_INHERIT;
++	lwc_string *name = NULL;
++
++	if (hasFlagValue(opv) == false) {
++		switch (getValue(opv)) {
++		case TRANSITION_NONE:
++			value = CSS_TRANSITION_PROPERTY_NONE;
++			break;
++		case TRANSITION_SET:
++			value = CSS_TRANSITION_PROPERTY_SET;
++			css__stylesheet_string_get(style->sheet,
++					*((css_code_t *) style->bytecode),
++					&name);
++			advance_bytecode(style, sizeof(css_code_t));
++			break;
++		}
++	}
++
++	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
++			getFlagValue(opv))) {
++		return set_transition_property(state->computed, value, name);
++	}
++
++	return CSS_OK;
++}
++
++css_error css__set_transition_property_from_hint(const css_hint *hint,
++		css_computed_style *style)
++{
++	css_error error;
++
++	error = set_transition_property(style, hint->status, hint->data.string);
++
++	if (hint->data.string != NULL)
++		lwc_string_unref(hint->data.string);
++
++	return error;
++}
++
++css_error css__initial_transition_property(css_select_state *state)
++{
++	/* all, as CSS Transitions has it, kept as no text: a string here
++	 * would go into the initial block every style is made from with no
++	 * reference of its own (css__computed_style_initialise) */
++	return set_transition_property(state->computed,
++			CSS_TRANSITION_PROPERTY_SET, NULL);
++}
++
++css_error css__copy_transition_property(
++		const css_computed_style *from,
++		css_computed_style *to)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_property(from, &name);
++
++	if (from == to) {
++		return CSS_OK;
++	}
++
++	return set_transition_property(to, type, name);
++}
++
++css_error css__compose_transition_property(const css_computed_style *parent,
++		const css_computed_style *child,
++		css_computed_style *result)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_property(child, &name);
++
++	return css__copy_transition_property(
++			type == CSS_TRANSITION_PROPERTY_INHERIT ? parent : child,
++			result);
++}
++
++css_error css__cascade_transition_duration(uint32_t opv, css_style *style,
++		css_select_state *state)
++{
++	uint16_t value = CSS_TRANSITION_DURATION_INHERIT;
++	lwc_string *name = NULL;
++
++	if (hasFlagValue(opv) == false) {
++		switch (getValue(opv)) {
++		case TRANSITION_NONE:
++			value = CSS_TRANSITION_DURATION_NONE;
++			break;
++		case TRANSITION_SET:
++			value = CSS_TRANSITION_DURATION_SET;
++			css__stylesheet_string_get(style->sheet,
++					*((css_code_t *) style->bytecode),
++					&name);
++			advance_bytecode(style, sizeof(css_code_t));
++			break;
++		}
++	}
++
++	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
++			getFlagValue(opv))) {
++		return set_transition_duration(state->computed, value, name);
++	}
++
++	return CSS_OK;
++}
++
++css_error css__set_transition_duration_from_hint(const css_hint *hint,
++		css_computed_style *style)
++{
++	css_error error;
++
++	error = set_transition_duration(style, hint->status, hint->data.string);
++
++	if (hint->data.string != NULL)
++		lwc_string_unref(hint->data.string);
++
++	return error;
++}
++
++css_error css__initial_transition_duration(css_select_state *state)
++{
++	return set_transition_duration(state->computed, CSS_TRANSITION_DURATION_NONE,
++			NULL);
++}
++
++css_error css__copy_transition_duration(
++		const css_computed_style *from,
++		css_computed_style *to)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_duration(from, &name);
++
++	if (from == to) {
++		return CSS_OK;
++	}
++
++	return set_transition_duration(to, type, name);
++}
++
++css_error css__compose_transition_duration(const css_computed_style *parent,
++		const css_computed_style *child,
++		css_computed_style *result)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_duration(child, &name);
++
++	return css__copy_transition_duration(
++			type == CSS_TRANSITION_DURATION_INHERIT ? parent : child,
++			result);
++}
++
++css_error css__cascade_transition_delay(uint32_t opv, css_style *style,
++		css_select_state *state)
++{
++	uint16_t value = CSS_TRANSITION_DELAY_INHERIT;
++	lwc_string *name = NULL;
++
++	if (hasFlagValue(opv) == false) {
++		switch (getValue(opv)) {
++		case TRANSITION_NONE:
++			value = CSS_TRANSITION_DELAY_NONE;
++			break;
++		case TRANSITION_SET:
++			value = CSS_TRANSITION_DELAY_SET;
++			css__stylesheet_string_get(style->sheet,
++					*((css_code_t *) style->bytecode),
++					&name);
++			advance_bytecode(style, sizeof(css_code_t));
++			break;
++		}
++	}
++
++	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
++			getFlagValue(opv))) {
++		return set_transition_delay(state->computed, value, name);
++	}
++
++	return CSS_OK;
++}
++
++css_error css__set_transition_delay_from_hint(const css_hint *hint,
++		css_computed_style *style)
++{
++	css_error error;
++
++	error = set_transition_delay(style, hint->status, hint->data.string);
++
++	if (hint->data.string != NULL)
++		lwc_string_unref(hint->data.string);
++
++	return error;
++}
++
++css_error css__initial_transition_delay(css_select_state *state)
++{
++	return set_transition_delay(state->computed, CSS_TRANSITION_DELAY_NONE,
++			NULL);
++}
++
++css_error css__copy_transition_delay(
++		const css_computed_style *from,
++		css_computed_style *to)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_delay(from, &name);
++
++	if (from == to) {
++		return CSS_OK;
++	}
++
++	return set_transition_delay(to, type, name);
++}
++
++css_error css__compose_transition_delay(const css_computed_style *parent,
++		const css_computed_style *child,
++		css_computed_style *result)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_delay(child, &name);
++
++	return css__copy_transition_delay(
++			type == CSS_TRANSITION_DELAY_INHERIT ? parent : child,
++			result);
++}
++
++css_error css__cascade_transition_timing_function(uint32_t opv, css_style *style,
++		css_select_state *state)
++{
++	uint16_t value = CSS_TRANSITION_TIMING_FUNCTION_INHERIT;
++	lwc_string *name = NULL;
++
++	if (hasFlagValue(opv) == false) {
++		switch (getValue(opv)) {
++		case TRANSITION_NONE:
++			value = CSS_TRANSITION_TIMING_FUNCTION_NONE;
++			break;
++		case TRANSITION_SET:
++			value = CSS_TRANSITION_TIMING_FUNCTION_SET;
++			css__stylesheet_string_get(style->sheet,
++					*((css_code_t *) style->bytecode),
++					&name);
++			advance_bytecode(style, sizeof(css_code_t));
++			break;
++		}
++	}
++
++	if (css__outranks_existing(getOpcode(opv), isImportant(opv), state,
++			getFlagValue(opv))) {
++		return set_transition_timing_function(state->computed, value, name);
++	}
++
++	return CSS_OK;
++}
++
++css_error css__set_transition_timing_function_from_hint(const css_hint *hint,
++		css_computed_style *style)
++{
++	css_error error;
++
++	error = set_transition_timing_function(style, hint->status, hint->data.string);
++
++	if (hint->data.string != NULL)
++		lwc_string_unref(hint->data.string);
++
++	return error;
++}
++
++css_error css__initial_transition_timing_function(css_select_state *state)
++{
++	return set_transition_timing_function(state->computed, CSS_TRANSITION_TIMING_FUNCTION_NONE,
++			NULL);
++}
++
++css_error css__copy_transition_timing_function(
++		const css_computed_style *from,
++		css_computed_style *to)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_timing_function(from, &name);
++
++	if (from == to) {
++		return CSS_OK;
++	}
++
++	return set_transition_timing_function(to, type, name);
++}
++
++css_error css__compose_transition_timing_function(const css_computed_style *parent,
++		const css_computed_style *child,
++		css_computed_style *result)
++{
++	lwc_string *name;
++	uint8_t type = get_transition_timing_function(child, &name);
++
++	return css__copy_transition_timing_function(
++			type == CSS_TRANSITION_TIMING_FUNCTION_INHERIT ? parent : child,
++			result);
++}
+diff --git a/src/select/select.c b/src/select/select.c
+index 949f55d..69b1f8d 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -690,8 +690,13 @@ static css_error anim_run(css_select_ctx *ctx, css_select_state *state,
+ 	*done = false;
+ 	get_animation_duration(style, &dur);
+ 	get_animation_delay(style, &delay);
+-	if (dur <= 0)
++	if (dur <= 0) {
++		/* nothing to draw, but it starts and ends all the same */
++		if (state->handler->node_animation_start != NULL)
++			state->handler->node_animation_start(state->pw,
++					state->node, name, &start);
+ 		return CSS_OK;
++	}
+ 	*done = true;
+ 	infinite = get_animation_iteration_count(style, &count) ==
+ 			CSS_ANIMATION_ITERATION_COUNT_INFINITE;
+@@ -806,6 +811,25 @@ static css_error apply_animation_one(css_select_ctx *ctx,
+ 			return error;
+ 	}
+ 
++	if (!ctx->clock_running &&
++			state->handler->node_animation_start != NULL) {
++		/* not drawn, but the page still hears it start and end,
++		 * as it runs where @keyframes of its name are */
++		uint32_t start = 0;
++
++		for (i = 0; i < ctx->n_sheets; i++) {
++			if (ctx->sheets[i].sheet == NULL ||
++					ctx->sheets[i].sheet->disabled)
++				continue;
++			if (css__stylesheet_find_keyframes_rule(
++					ctx->sheets[i].sheet, name) != NULL) {
++				state->handler->node_animation_start(state->pw,
++						state->node, name, &start);
++				break;
++			}
++		}
++	}
++
+ 	fill = get_animation_fill_mode(style);
+ 	if (fill != CSS_ANIMATION_FILL_MODE_FORWARDS &&
+ 			fill != CSS_ANIMATION_FILL_MODE_BOTH &&
+diff --git a/src/select/select_config.py b/src/select/select_config.py
+index d602bf7..945b959 100644
+--- a/src/select/select_config.py
++++ b/src/select/select_config.py
+@@ -132,6 +132,11 @@ style = {
+     ('animation_delay', 1, 'fixed', 'CSS_ANIMATION_DELAY_SET', 'CSS_ANIMATION_DELAY_SET'),
+     ('animation_direction', 3),
+     ('animation_timing_function', 2, 'string'),
++    # transitions, each its list's text (VitaSurf)
++    ('transition_property', 2, 'string'),
++    ('transition_duration', 2, 'string'),
++    ('transition_delay', 2, 'string'),
++    ('transition_timing_function', 2, 'string'),
+     ('text_decoration_style', 3),
+     ('object_position', 1, (('length',), ('length',))),
+     ('stroke_width', 1, (('length',),)),

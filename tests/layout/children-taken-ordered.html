@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<!-- A child taken out of the body with the sibling that followed it, in
+     one batch, where a selector reads the order of the body's children,
+     has its boxes taken out and all of the body's children restyled once,
+     its place being gone (box_child_taken, box_child_settle in
+     box_construct.c, VitaSurf); the body has no block around it to build,
+     and the page had been built again (Yahoo's). Expected: every line
+     PASS, the removals put on the page without rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+body > div { height: 1px }
+body > div:nth-child(even) { height: 4px }
+body > .mark + div { height: 8px }
+</style></head><body><div id=l1></div><div id=l2></div><div id=l3></div><div id=l4></div><div class=mark id=m1></div><div id=s2></div><div id=s3></div><div id=l6></div><script>
+function t(label, got, want) { console.log('children-taken-ordered: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', [h('l1'), h('l2'), h('l3'), h('l4'), h('m1'), h('s2'), h('s3'), h('l6')].join(), '1,4,1,4,1,8,1,4');
+  document.getElementById('l2').remove();
+  document.getElementById('l3').remove();
+  setTimeout(function () {
+    t('the rest keep their parity, two gone', [h('l1'), h('l4'), h('m1'), h('s2'), h('s3'), h('l6')].join(), '1,4,1,8,1,4');
+    document.getElementById('m1').remove();
+    document.getElementById('s2').remove();
+    setTimeout(function () {
+      t('the mark and its sibling gone', [h('l1'), h('l4'), h('s3'), h('l6')].join(), '1,4,1,4');
+      document.getElementById('l1').remove();
+      setTimeout(function () {
+        t('one gone from the start', [h('l4'), h('s3'), h('l6')].join(), '1,4,1');
+        console.log('children-taken-ordered: done');
+      }, 100);
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

@@ -1,0 +1,659 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ed7ed2b..afaaf24 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5032,20 +5032,46 @@ static bool html_reflow_partial(html_content *c, struct box *box)
+ /**
+  * Whether a box was absolutely positioned by the last layout, still is,
+  * and has a static position that nothing in it moves: a flex or grid
+- * container places an absolutely positioned child by its own size and
+- * alignment (VitaSurf).
++ * container places an absolutely positioned child of its own by its own
++ * size and alignment, on an axis where the child has no offset of its
++ * own (VitaSurf). One whose offsets place it either way, or one deeper
++ * down, whose static position the flow inside an item gave it, is laid
++ * out alone as any is: every box under a flex container had been ruled
++ * out, so youtube.com's player, top, right, bottom and left 0 in a flex
++ * box, had the whole page laid out for each tick of its clock, 350 ms
++ * on the Vita twice a second while its video played. Under a grid it is
++ * still the whole layout.
+  */
+ static bool html_abs_alone(const struct box *a)
+ {
+-	const struct box *p;
++	const struct box *p = a->parent;
++
++	const struct box *g;
+ 
+ 	if (a->style == NULL || !(a->flags & ABS_STATIC) ||
+ 			css_computed_position(a->style) !=
+-				CSS_POSITION_ABSOLUTE || a->parent == NULL)
++				CSS_POSITION_ABSOLUTE || p == NULL)
+ 		return false;
+-	for (p = a->parent; p != NULL; p = p->parent)
+-		if (p->type == BOX_FLEX || p->type == BOX_INLINE_FLEX)
++	/* a grid's items are left where only the whole layout puts them
++	 * back: one laid out alone beside them read their places as AUTO */
++	for (g = p; g != NULL; g = g->parent)
++		if (g->flags & GRID_CONTAINER)
++			return false;
++	if (p->type == BOX_FLEX || p->type == BOX_INLINE_FLEX) {
++		css_fixed v = 0;
++		css_unit u = CSS_UNIT_PX;
++		bool x = css_computed_left(a->style, &v, &u) !=
++				CSS_LEFT_AUTO ||
++			css_computed_right(a->style, &v, &u) !=
++				CSS_RIGHT_AUTO;
++		bool y = css_computed_top(a->style, &v, &u) !=
++				CSS_TOP_AUTO ||
++			css_computed_bottom(a->style, &v, &u) !=
++				CSS_BOTTOM_AUTO;
++
++		if (!x || !y)
+ 			return false;
++	}
+ 	return true;
+ }
+ 
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index b4ca198..680ad37 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1376,13 +1376,14 @@ static void layout_minmax_block(
+ 		}
+ 	}
+ 
+-	/* fixed width takes priority. A flex item's width only counts when
+-	 * its flex-basis is auto, since the basis replaces it otherwise
+-	 * (VitaSurf: upstream skipped every flex item, so a fixed-width
+-	 * item such as an icon span made its container too narrow). */
+-	if (block->type != BOX_TABLE_CELL && (!lh__box_is_flex_item(block) ||
+-			lh__box_is_grid_item(block) ||
+-			lh__flex_item_basis_is_auto(block))) {
++	/* fixed width takes priority, a flex item's too (VitaSurf: upstream
++	 * skipped every flex item, so a fixed-width item such as an icon
++	 * span made its container too narrow). Its flex-basis is no part of
++	 * what it gives its container's min- and max-content widths, as
++	 * Chrome has it: the width had been left out when the basis was not
++	 * auto, and a flex container holding an item of flex-basis 180px
++	 * and width 130px was 0 wide as an item in a row. */
++	if (block->type != BOX_TABLE_CELL) {
+ 		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
+ 		enum css_max_width_e max_type;
+ 		enum css_min_width_e min_type;
+@@ -1478,6 +1479,18 @@ static void layout_minmax_block(
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+ 
++	/* A box that makes a formatting context of its own, a flex or grid
++	 * container, a flow root or a box whose overflow is not visible,
++	 * is one margins never collapse through, as CSS 2.1's 8.3.1 has it,
++	 * empty or not (VitaSurf): an empty one counted as nothing, so the
++	 * margin before a block holding it went inside that block, above
++	 * the empty box, and the block sat a margin too high */
++	if (block->type == BOX_FLEX || lh__box_is_flow_root(block) ||
++			(block->type == BOX_BLOCK && block->style != NULL &&
++			 (box_overflow_contains(box_overflow_x(block)) ||
++			  box_overflow_contains(box_overflow_y(block)))))
++		block->flags |= HAS_HEIGHT;
++
+ 	/* add margins, border, padding to min, max widths */
+ 	/* Note: we don't know available width here so percentage margin
+ 	 * and paddings are wrong. */
+@@ -5478,6 +5491,7 @@ layout_compute_offsets(const css_unit_ctx *unit_len_ctx,
+ /* see layout_internal.h (VitaSurf) */
+ struct box *layout_flex_given_box;
+ int layout_flex_given_height;
++bool layout_flex_given_main;
+ 
+ /*
+  * The layout memo of flex and grid items (VitaSurf). A flex or grid item
+@@ -5591,7 +5605,7 @@ void layout_item_memo_inputs(const struct box *b, int available_width,
+ 	in[2] = b->height;
+ 	in[3] = b->parent != NULL ? b->parent->width : 0;
+ 	in[4] = b->parent != NULL ? b->parent->height : 0;
+-	in[5] = given;
++	in[5] = given ? (layout_flex_given_main ? 2 : 1) : 0;
+ 	in[6] = given ? layout_flex_given_height : 0;
+ }
+ 
+@@ -5630,8 +5644,10 @@ bool layout_item_memo_hit(struct box *b, int available_width)
+ 	b->margin[BOTTOM] = b->memo_out[4];
+ 	b->margin[LEFT] = b->memo_out[5];
+ 	/* the stretch it was given is taken, as layout_flex takes it */
+-	if (b == layout_flex_given_box)
++	if (b == layout_flex_given_box) {
+ 		layout_flex_given_box = NULL;
++		layout_flex_given_main = false;
++	}
+ 	return true;
+ }
+ 
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index b7b3ecd..bacf35d 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -290,6 +290,7 @@ static bool layout_flex_item(
+ static inline bool layout_flex__auto_minimum(
+ 		const struct flex_ctx *ctx,
+ 		const struct box *b);
++static int layout_flex__content_height(const struct box *b);
+ 
+ /**
+  * Calculate an item's base and target main sizes.
+@@ -360,6 +361,23 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			item->basis = css_computed_flex_basis_px(b->style,
+ 					ctx->unit_len_ctx, ref,
+ 					&item->base_size);
++			/* a basis is of the box box-sizing names, as width
++			 * is (VitaSurf): under border-box its padding and
++			 * border had been added to it again */
++			if (item->basis == CSS_FLEX_BASIS_SET &&
++					css_computed_box_sizing(b->style) ==
++					CSS_BOX_SIZING_BORDER_BOX) {
++				enum box_side a = ctx->horizontal ? LEFT : TOP;
++				enum box_side z = ctx->horizontal ?
++						RIGHT : BOTTOM;
++
++				item->base_size -= b->padding[a] +
++						b->padding[z] +
++						b->border[a].width +
++						b->border[z].width;
++				if (item->base_size < 0)
++					item->base_size = 0;
++			}
+ 		}
+ 	}
+ 
+@@ -396,6 +414,14 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			b->width = min(max(content_min_width, available_width),
+ 					content_max_width);
+ 			b->width -= lh__delta_outer_width(b);
++		} else {
++			/* a width of its own is held to its min-width and
++			 * max-width, as a block's is (VitaSurf): width: 170px
++			 * with max-width: 90px had been 170 in a column */
++			if (item->max_cross >= 0 && b->width > item->max_cross)
++				b->width = item->max_cross;
++			if (b->width < item->min_cross)
++				b->width = item->min_cross;
+ 		}
+ 
+ 		/* the ratio gives a column's item its height from the
+@@ -413,7 +439,9 @@ static inline bool layout_flex__base_and_main_sizes(
+ 
+ 	if (item->base_size == AUTO) {
+ 		if (ctx->horizontal == false) {
+-			item->base_size = b->height;
++			/* a content basis is the content's height, not the
++			 * height the item's style gives it (VitaSurf) */
++			item->base_size = layout_flex__content_height(b);
+ 		} else if (item->basis == CSS_FLEX_BASIS_MIN_CONTENT) {
+ 			/* (VitaSurf) */
+ 			item->base_size = content_min_width - delta_outer_main;
+@@ -426,9 +454,11 @@ static inline bool layout_flex__base_and_main_sizes(
+ 	item->content_main = (ctx->horizontal ?
+ 			content_max_width : b->height) + delta_outer_main;
+ 
+-	if (ctx->horizontal) {
+-		item->base_size = min(item->base_size, available_width);
+-	}
++	/* The base size is not held to the container's width (VitaSurf):
++	 * an item wider than its line goes to a line of its own in a
++	 * wrapping container and shrinks there, as Flexbox 9.3 has it,
++	 * where it had been cut to the line and kept beside the items
++	 * before it, and shrinking does the rest in a single line */
+ 
+ 	/*
+ 	 * The automatic minimum (Flexbox 4.5) (VitaSurf): while the item's
+@@ -466,7 +496,13 @@ static inline bool layout_flex__base_and_main_sizes(
+ 						b->width + delta_outer_main);
+ 			}
+ 		} else {
+-			item->auto_min = item->content_main;
++			/* the least of the content's height and the height
++			 * the item's style gives it (Flexbox 4.5) (VitaSurf):
++			 * an empty item of height 90px in a column could not
++			 * shrink or be based below 90 */
++			item->auto_min = min(item->content_main,
++					layout_flex__content_height(b) +
++					delta_outer_main);
+ 		}
+ 		if (item->max_main > 0)
+ 			item->auto_min = min(item->auto_min,
+@@ -493,6 +529,52 @@ static inline bool layout_flex__base_and_main_sizes(
+ 	return true;
+ }
+ 
++/**
++ * A column item's content height (VitaSurf): its laid-out height, or,
++ * where its own style sets a height, how far its children in flow reach,
++ * which is what Flexbox's content size suggestion and a content basis
++ * read; a replaced item's is its own.
++ */
++static int layout_flex__content_height(const struct box *b)
++{
++	css_fixed v = 0;
++	css_unit u = CSS_UNIT_PX;
++	int reach = 0;
++
++	if (b->object != NULL || b->style == NULL ||
++			css_computed_height(b->style, &v, &u) != CSS_HEIGHT_SET)
++		return b->height;
++	for (const struct box *c = b->children; c != NULL; c = c->next) {
++		int end;
++
++		if (c->style != NULL && lh__box_is_absolute(c))
++			continue;
++		end = c->y + c->padding[TOP] + c->height +
++				c->padding[BOTTOM] + c->border[BOTTOM].width;
++		if (b->padding[BOTTOM] > 0 || b->border[BOTTOM].width > 0)
++			end += c->margin[BOTTOM] > 0 ? c->margin[BOTTOM] : 0;
++		if (end > reach)
++			reach = end;
++	}
++	reach -= b->padding[TOP];
++	return reach > 0 ? reach : 0;
++}
++
++/**
++ * An item's inner flex base size, without its padding, border and
++ * margins, which Flexbox 9.7 scales its flex-shrink by (VitaSurf): it had
++ * been the outer size, so an item with a border took less of the
++ * shrinking than its share.
++ */
++static inline int layout_flex__inner_base(const struct flex_ctx *ctx,
++		const struct flex_item_data *item)
++{
++	int inner = item->base_size - lh__delta_outer_main(ctx->flex,
++			item->box);
++
++	return inner > 0 ? inner : 0;
++}
++
+ /**
+  * Fill out all item's data in a flex container.
+  *
+@@ -919,7 +1001,8 @@ static inline void layout_flex__distribute_free_main(
+ 
+ 			scaled_shrink_factor = FMUL(
+ 					item->shrink,
+-					INTTOFIX(item->base_size));
++					INTTOFIX(layout_flex__inner_base(
++						ctx, item)));
+ 			scaled_shrink_factor_sum += scaled_shrink_factor;
+ 		}
+ 
+@@ -939,7 +1022,8 @@ static inline void layout_flex__distribute_free_main(
+ 
+ 			scaled_shrink_factor = FMUL(
+ 					item->shrink,
+-					INTTOFIX(item->base_size));
++					INTTOFIX(layout_flex__inner_base(
++						ctx, item)));
+ 			ratio = FDIV(scaled_shrink_factor,
+ 			             scaled_shrink_factor_sum);
+ 			running += FMUL(INTTOFIX(abs(remaining_free_main)),
+@@ -1001,8 +1085,27 @@ static bool layout_flex__resolve_line(
+ 			if (lh__box_is_absolute(item->box)) {
+ 				continue;
+ 			}
+-			available_main += max(item->main_size,
+-					item->content_main);
++			/* each item's hypothetical main size: its base held
++			 * to its minimum, automatic or set, and its maximum,
++			 * where its content's size had been taken whatever
++			 * its basis, a height of its own included (VitaSurf):
++			 * an empty item of height 150px and flex-basis 30% was
++			 * 150 high in a column of auto height */
++			{
++				int hyp = item->main_size;
++				int d = lh__delta_outer_main(ctx->flex,
++						item->box);
++
++				if (item->auto_min > hyp)
++					hyp = item->auto_min;
++				if (item->min_main > 0 &&
++						item->min_main + d > hyp)
++					hyp = item->min_main + d;
++				if (item->max_main >= 0 &&
++						item->max_main + d < hyp)
++					hyp = item->max_main + d;
++				available_main += hyp;
++			}
+ 		}
+ 	} else {
+ 		available_main -= gaps;
+@@ -1022,8 +1125,15 @@ static bool layout_flex__resolve_line(
+ 	for (size_t i = line->first; i < item_count; i++) {
+ 		struct flex_item_data *item = &ctx->item.data[i];
+ 
+-		/* 3. Size inflexible items */
+-		if (grow) {
++		/* 3. Size inflexible items; an out-of-flow box is no item
++		 * (Flexbox 4.1), and left unfrozen it took a share of the
++		 * space the items shrank by, scaled by its own width, so
++		 * an absolutely positioned child's text sized its flex
++		 * siblings (VitaSurf) */
++		if (lh__box_is_absolute(item->box)) {
++			item->target_main_size = item->main_size;
++			layout_flex__item_freeze(line, item);
++		} else if (grow) {
+ 			if (item->grow == 0 ||
+ 			    item->base_size > item->main_size) {
+ 				item->target_main_size = item->main_size;
+@@ -1105,12 +1215,24 @@ static bool layout_flex__place_line_items_main(
+ 	int pre_multiplier = ctx->main_reversed ? -1 : 0;
+ 	int dir = ctx->main_reversed ? -1 : 1;
+ 	size_t item_count = line->first + line->count;
+-	int extra_remainder = 0;
+-	int extra = 0;
+ 	int in_flow = 0;
+ 	int free_main = 0;
+-	int between = 0;	/* space added before each item but the first */
+ 	int placed = 0;
++	/* free space shared by a running total, each point rounded to the
++	 * nearest pixel, so the shares add up to it (VitaSurf): an auto margin's share had its remainder added to
++	 * every auto margin, three sharing 92 px took 96, and the space-
++	 * values dropped theirs, so the last item fell short of the end */
++	int am_total = 0;	/* auto margins sharing the free space */
++	int am_done = 0;
++	int am_given = 0;
++	int jc_mode = 0;	/* 1 between, 2 around, 3 evenly */
++	int jc_given = 0;
++
++	for (size_t i = line->first; i < item_count; i++) {
++		if (!lh__box_is_absolute(ctx->item.data[i].box)) {
++			in_flow++;
++		}
++	}
+ 
+ 	if (ctx->main_reversed) {
+ 		/*
+@@ -1122,14 +1244,21 @@ static bool layout_flex__place_line_items_main(
+ 		 * Bubble Card's sub-button icons came to sit outside their
+ 		 * buttons (VitaSurf).
+ 		 */
+-		main_pos = ctx->flex->padding[ctx->horizontal ? LEFT : TOP] +
+-				lh__box_size_main(ctx->horizontal, ctx->flex);
+-	}
+-
+-	for (size_t i = line->first; i < item_count; i++) {
+-		if (!lh__box_is_absolute(ctx->item.data[i].box)) {
+-			in_flow++;
++		int size = lh__box_size_main(ctx->horizontal, ctx->flex);
++
++		if (size == AUTO || size < 0) {
++			/* a column of auto height has none yet: its content
++			 * is this line's items and gaps (VitaSurf), where the
++			 * far edge had been worked out from AUTO and every
++			 * item of an auto-height column-reverse container
++			 * was placed some two thousand million pixels up */
++			size = line->used_main_size;
++			if (in_flow > 1) {
++				size += ctx->main_gap * (in_flow - 1);
++			}
+ 		}
++		main_pos = ctx->flex->padding[ctx->horizontal ? LEFT : TOP] +
++				size;
+ 	}
+ 
+ 	if (ctx->available_main != AUTO &&
+@@ -1146,19 +1275,19 @@ static bool layout_flex__place_line_items_main(
+ 			 * (VitaSurf): every overflowing line had sat at its
+ 			 * start, so Audiobookshelf's icon buttons, centring a
+ 			 * glyph wider than themselves, held it to one side;
+-			 * auto margins and the space- values keep the start */
+-			if (line->main_auto_margin_count == 0) {
+-				switch (css_computed_justify_content(
+-						ctx->flex->style)) {
+-				case CSS_JUSTIFY_CONTENT_FLEX_END:
+-					main_pos += dir * free_main;
+-					break;
+-				case CSS_JUSTIFY_CONTENT_CENTER:
+-					main_pos += dir * (free_main / 2);
+-					break;
+-				default:
+-					break;
+-				}
++			 * the space- values keep the start. Auto margins are
++			 * 0 then and justify-content applies (Flexbox 9.5)
++			 * (VitaSurf), where they had kept the start too */
++			switch (css_computed_justify_content(
++					ctx->flex->style)) {
++			case CSS_JUSTIFY_CONTENT_FLEX_END:
++				main_pos += dir * free_main;
++				break;
++			case CSS_JUSTIFY_CONTENT_CENTER:
++				main_pos += dir * (free_main / 2);
++				break;
++			default:
++				break;
+ 			}
+ 			free_main = 0;
+ 		}
+@@ -1166,9 +1295,7 @@ static bool layout_flex__place_line_items_main(
+ 
+ 	if (free_main > 0 && line->main_auto_margin_count > 0) {
+ 		/* auto margins take all of it, and outrank justify-content */
+-		extra = free_main;
+-		extra_remainder = extra % line->main_auto_margin_count;
+-		extra /= line->main_auto_margin_count;
++		am_total = line->main_auto_margin_count;
+ 	} else if (free_main > 0) {
+ 		/*
+ 		 * justify-content (VitaSurf). Nothing read it before, so a
+@@ -1188,19 +1315,13 @@ static bool layout_flex__place_line_items_main(
+ 			main_pos += dir * (free_main / 2);
+ 			break;
+ 		case CSS_JUSTIFY_CONTENT_SPACE_BETWEEN:
+-			if (in_flow > 1) {
+-				between = free_main / (in_flow - 1);
+-			}
++			jc_mode = 1;
+ 			break;
+ 		case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
+-			if (in_flow > 0) {
+-				between = free_main / in_flow;
+-				main_pos += dir * (between / 2);
+-			}
++			jc_mode = 2;
+ 			break;
+ 		case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
+-			between = free_main / (in_flow + 1);
+-			main_pos += dir * between;
++			jc_mode = 3;
+ 			break;
+ 		}
+ 	}
+@@ -1249,9 +1370,23 @@ static bool layout_flex__place_line_items_main(
+ 					lh__delta_outer_height(b);
+ 
+ 			if (height != b->height) {
+-				b->height = height;
++				bool ok;
+ 
+-				if (!layout_flex_item(ctx, item, b->width)) {
++				b->height = height;
++				/* a flex container read its auto height again
++				 * and went back to its content's, so one whose
++				 * flex-basis or growth gave it a height in a
++				 * column was laid out 0 high (VitaSurf) */
++				if (b->type == BOX_FLEX ||
++						b->type == BOX_INLINE_FLEX) {
++					layout_flex_given_box = b;
++					layout_flex_given_height = height;
++					layout_flex_given_main = true;
++				}
++				ok = layout_flex_item(ctx, item, b->width);
++				layout_flex_given_box = NULL;
++				layout_flex_given_main = false;
++				if (!ok) {
+ 					return false;
+ 				}
+ 			}
+@@ -1263,16 +1398,50 @@ static bool layout_flex__place_line_items_main(
+ 		if (!lh__box_is_absolute(b)) {
+ 			/* the gap, and whatever justify-content shares out,
+ 			 * sits before every item in flow but the first */
++			int jc_to = 0;
++
++			/* the space justify-content puts before this item,
++			 * as a running total of its share */
++			switch (jc_mode) {
++			case 1:
++				if (in_flow > 1)
++					jc_to = (int)(((long long)free_main *
++						placed * 2 + in_flow - 1) /
++						(2 * (in_flow - 1)));
++				break;
++			case 2:
++				jc_to = (int)(((long long)free_main *
++					(2 * placed + 1) + in_flow) /
++					(2 * in_flow));
++				break;
++			case 3:
++				jc_to = (int)(((long long)free_main *
++					(placed + 1) * 2 + in_flow + 1) /
++					(2 * (in_flow + 1)));
++				break;
++			}
+ 			if (placed > 0) {
+-				main_pos += dir * (ctx->main_gap + between);
++				main_pos += dir * ctx->main_gap;
+ 			}
++			main_pos += dir * (jc_to - jc_given);
++			jc_given = jc_to;
+ 			placed++;
+ 
+-			if (b->margin[main_start] == AUTO) {
+-				extra_pre = extra + extra_remainder;
++			if (b->margin[main_start] == AUTO && am_total > 0) {
++				int to = (int)(((long long)free_main *
++						++am_done * 2 + am_total) /
++						(2 * am_total));
++
++				extra_pre = to - am_given;
++				am_given = to;
+ 			}
+-			if (b->margin[main_end] == AUTO) {
+-				extra_post = extra + extra_remainder;
++			if (b->margin[main_end] == AUTO && am_total > 0) {
++				int to = (int)(((long long)free_main *
++						++am_done * 2 + am_total) /
++						(2 * am_total));
++
++				extra_post = to - am_given;
++				am_given = to;
+ 			}
+ 			extra_total = extra_pre + extra_post;
+ 
+@@ -1284,6 +1453,40 @@ static bool layout_flex__place_line_items_main(
+ 		*box_pos_main = main_pos + lh__non_auto_margin(b, main_start) +
+ 				extra_pre + b->border[main_start].width;
+ 
++		if (lh__box_is_absolute(b)) {
++			/* its static position is where it would be as the
++			 * container's sole item (Flexbox 4.1) (VitaSurf): it
++			 * had been put at the running position, so centred it
++			 * began at the middle rather than straddling it */
++			int size = lh__box_size_main(ctx->horizontal,
++					ctx->flex);
++			int outer = box_size_main +
++					lh__delta_outer_main(ctx->flex, b);
++			int room, off = 0;
++
++			if (size == AUTO || size < 0)
++				size = line->used_main_size;
++			room = size - outer;
++			switch (css_computed_justify_content(
++					ctx->flex->style)) {
++			case CSS_JUSTIFY_CONTENT_FLEX_END:
++				off = room;
++				break;
++			case CSS_JUSTIFY_CONTENT_CENTER:
++			case CSS_JUSTIFY_CONTENT_SPACE_AROUND:
++			case CSS_JUSTIFY_CONTENT_SPACE_EVENLY:
++				off = room / 2;
++				break;
++			default:
++				break;
++			}
++			if (ctx->main_reversed)
++				off = room - off;
++			*box_pos_main = ctx->flex->padding[main_start] + off +
++					lh__non_auto_margin(b, main_start) +
++					b->border[main_start].width;
++		}
++
+ 		if (!lh__box_is_absolute(b)) {
+ 			int cross_size;
+ 			int box_size_cross = lh__box_size_cross(
+@@ -1445,14 +1648,18 @@ static void layout_flex__place_line_items_cross(struct flex_ctx *ctx,
+ 				 * flex: 1 items had nothing to grow into
+ 				 * (VitaSurf): it is given the stretched one.
+ 				 */
+-				if (ctx->horizontal &&
+-				    (b->type == BOX_FLEX ||
+-				     b->type == BOX_INLINE_FLEX)) {
++				if (b->type == BOX_FLEX ||
++				    b->type == BOX_INLINE_FLEX) {
++					/* and in a column its height is its
++					 * main size, which stands */
+ 					layout_flex_given_box = b;
+ 					layout_flex_given_height = b->height;
++					layout_flex_given_main =
++							!ctx->horizontal;
+ 				}
+ 				ok = layout_flex_item(ctx, item, b->width);
+ 				layout_flex_given_box = NULL;
++				layout_flex_given_main = false;
+ 				if (!ok) {
+ 					return;
+ 				}
+@@ -1610,10 +1817,11 @@ bool layout_flex(struct box *flex, int available_width,
+ 
+ 	/* a height given from outside its style (VitaSurf) */
+ 	if (flex == layout_flex_given_box) {
+-		if (flex->height == AUTO) {
++		if (flex->height == AUTO || layout_flex_given_main) {
+ 			flex->height = layout_flex_given_height;
+ 		}
+ 		layout_flex_given_box = NULL;
++		layout_flex_given_main = false;
+ 	}
+ 
+ 	{
+@@ -1631,6 +1839,17 @@ bool layout_flex(struct box *flex, int available_width,
+ 		if (layout_height == AUTO && min_height > 0) {
+ 			layout_height = min_height;
+ 		}
++		/* and one taller than its max-height is that tall for
++		 * them, as it is drawn (VitaSurf): its items stretched to
++		 * the height its style asked for */
++		if (layout_height != AUTO && max_height >= 0 &&
++				layout_height > max_height) {
++			layout_height = max_height;
++		}
++		if (layout_height != AUTO && min_height > 0 &&
++				layout_height < min_height) {
++			layout_height = min_height;
++		}
+ 
+ 		if (ctx->horizontal) {
+ 			ctx->available_main = available_width;
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 03afd56..838d6e7 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -595,6 +595,10 @@ static inline void calculate_mbp_width(
+  */
+ extern struct box *layout_flex_given_box;
+ extern int layout_flex_given_height;
++/* the given height is the item's main size in a column, which stands
++ * whatever its style says, where a stretch only fills an auto height
++ * (VitaSurf) */
++extern bool layout_flex_given_main;
+ 
+ /**
+  * Whether a flex or grid item about to be laid out at available_width

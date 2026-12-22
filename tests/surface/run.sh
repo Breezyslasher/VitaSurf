@@ -15,7 +15,7 @@ steps=${2:-600}
 sed "s/srand(7)/srand($seed)/; s/step <= 600/step <= $steps/" \
 	"$here/ring.c" > "$here/.ring-run.c"
 trap 'rm -f "$here/.ring-run.c"' EXIT
-cc -std=gnu99 -O1 -w -D__vita__ -D_DEFAULT_SOURCE \
+cc -std=gnu99 -O1 -w ${EXTRA_CFLAGS} -D__vita__ -D_DEFAULT_SOURCE \
 	-I"$here/sdk" -I"$nsfb/include" -I"$nsfb/src" \
 	-I"$root/vita/platform" -I"$root/vita/surface" \
 	"$here/.ring-run.c" \

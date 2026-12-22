@@ -1,0 +1,95 @@
+diff --git a/libregexp.c b/libregexp.c
+index cffb4f4..eff5b13 100644
+--- a/libregexp.c
++++ b/libregexp.c
+@@ -3499,17 +3499,25 @@ static bool lre_first_set_search(REExecContext *s, uint8_t **capture,
+         pc[6] != REOP_goto || pc[11] != REOP_save_start)
+         return false;
+     /* a short input is quicker searched than read for */
+-    if (clen - cindex < (s->ignore_case ? 128 : 16))
++    if (clen - cindex < 16)
+         return false;
+     body = pc + 11;
+     memset(&fs, 0, sizeof(fs));
+     if (!re_first_set(&fs, body + 2, s->multi_line, 0))
+         return false;
+     /* the set is of characters as compared, folded under i; read it
+-       for the characters of the input */
++       for the characters of the input, each folded once a process */
+     if (s->ignore_case) {
++        static uint16_t fold[2][256];
++        static bool folded[2];
++        int u = s->is_unicode;
++        if (!folded[u]) {
++            for (i = 0; i < 256; i++)
++                fold[u][i] = lre_canonicalize(i, u);
++            folded[u] = true;
++        }
+         for (i = 0; i < 256; i++) {
+-            uint32_t c = lre_canonicalize(i, s->is_unicode);
++            uint32_t c = fold[u][i];
+             raw[i] = c < 256 ? fs.map[c] : fs.high;
+         }
+         /* a character above 255 may fold to one below it */
+diff --git a/quickjs.c b/quickjs.c
+index 203add5..327ac7d 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -282,6 +282,12 @@ struct JSRuntime {
+     uint32_t *atom_hash;
+     JSAtomStruct **atom_array;
+     int atom_free_index; /* 0 = none */
++    /* VitaSurf: the index of a string that is itself an atom, kept by
++       its address (JS_ValueToAtomInternal); cleared as the atom goes */
++    struct {
++        JSAtomStruct *p;
++        JSAtom atom;
++    } atom_index_cache[128];
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+     int class_count;    /* size of class_array */
+@@ -3503,9 +3509,16 @@ static JSAtom __JS_FindAtom(JSRuntime *rt, const char *str, size_t len,
+     return JS_ATOM_NULL;
+ }
+ 
++static inline unsigned int atom_index_slot(const JSAtomStruct *p)
++{
++    return ((uintptr_t)p >> 4) & 127;
++}
++
+ static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p)
+ {
+     uint32_t i = p->hash_next;  /* atom_index */
++    if (rt->atom_index_cache[atom_index_slot(p)].p == p)
++        rt->atom_index_cache[atom_index_slot(p)].p = NULL;
+     if (p->atom_type != JS_ATOM_TYPE_SYMBOL) {
+         JSAtomStruct *p0, *p1;
+         uint32_t h0;
+@@ -9995,13 +10008,23 @@ static JSAtom JS_ValueToAtomInternal(JSContext *ctx, JSValueConst val,
+         if (p->atom_type == 0 && p->hash_next != 0)
+             atom = JS_DupAtom(ctx, p->hash_next);
+         else if (p->atom_type == JS_ATOM_TYPE_STRING &&
+-                 (p->len == 0 || !is_digit(string_get(p, 0))))
++                 (p->len == 0 || !is_digit(string_get(p, 0)))) {
+             /* VitaSurf: the string is the atom (a literal, or a name an
+                obfuscator's table gives back), and one that cannot be an
+                index: its own atom, without reading it for digits and
+-               taking a reference to give back */
+-            atom = JS_DupAtom(ctx, js_get_atom_index(ctx->rt, p));
+-        else
++               taking a reference to give back, its index found from a
++               small table by its address before the hash chain */
++            JSRuntime *rt = ctx->rt;
++            unsigned int slot = atom_index_slot(p);
++            if (rt->atom_index_cache[slot].p == p) {
++                atom = rt->atom_index_cache[slot].atom;
++            } else {
++                atom = js_get_atom_index(rt, p);
++                rt->atom_index_cache[slot].p = p;
++                rt->atom_index_cache[slot].atom = atom;
++            }
++            atom = JS_DupAtom(ctx, atom);
++        } else
+             atom = JS_NewAtomStr(ctx, JS_VALUE_GET_STRING(js_dup(val)));
+     } else {
+         JSValue str;

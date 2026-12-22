@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Style writes</title></head>
+<body><p id="out">waiting</p><div id="d"></div>
+<script>
+// An element's style attribute written whole, then a property set through
+// its CSSStyleDeclaration, as an advertising script sizing its slots does:
+// the declaration reads the attribute again and writes every declaration
+// back, each value closed as the attribute holds it (closeValue in
+// prelude.js), which had read every character of every value.
+var d = document.getElementById('d'), parts = [];
+for (var i = 0; i < 24; i++) parts.push('--v' + i + ': ' + 'calc(' + i + 'px + 1em) ' + 'x'.repeat(60));
+parts.push('background-image: url("data:image/svg+xml;utf8,' + '%3Cpath d=%22M0 0h10v10z%22/%3E'.repeat(150) + '")');
+var base = parts.join('; ');
+var t0 = performance.now();
+for (var k = 0; k < 400; k++) {
+  d.setAttribute('style', base + '; width: ' + k + 'px; height: 1px; top: 0px');
+  d.style.setProperty('height', (k % 50) + 'px');
+  d.style.top = k + 'px';
+}
+var ms = Math.round(performance.now() - t0);
+document.getElementById('out').textContent = 'style writes ' + ms + ' ms';
+console.log('style-writes: ' + ms + ' ms, ' + d.style.length + ' declarations');
+</script></body></html>

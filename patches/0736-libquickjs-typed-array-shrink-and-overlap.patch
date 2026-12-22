@@ -1,0 +1,64 @@
+diff --git a/quickjs.c b/quickjs.c
+index 833dceb..0db4752 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -65079,7 +65079,7 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
+ 
+     /* if the array was detached, no need to go further (but no
+        exception is raised) */
+-    if (typed_array_is_oob(p) || len > p->u.array.count) {
++    if (typed_array_is_oob(p)) {
+         /* "includes" scans all the properties, so "undefined" can match */
+         if (special == special_includes)
+             if (JS_IsUndefined(argv[0]))
+@@ -65088,10 +65088,22 @@ static JSValue js_typed_array_indexOf(JSContext *ctx, JSValueConst this_val,
+         goto done;
+     }
+ 
+-    // RAB may have been resized by evil .valueOf method
+-    len = min_int(len, p->u.array.count);
+-    if (len == 0)
+-        goto done;
++    /* a resizable buffer made smaller by fromIndex's valueOf: the
++       indices past its end are absent, so indexOf and lastIndexOf look
++       at the rest, lastIndexOf from the new last element, and includes
++       finds undefined there if it looks at one of them (VitaSurf) */
++    if (len > p->u.array.count) {
++        if (special == special_includes && JS_IsUndefined(argv[0]) &&
++            k < len) {
++            res = 0;
++            goto done;
++        }
++        len = p->u.array.count;
++        if (len == 0)
++            goto done;
++        if (special == special_lastIndexOf)
++            k = min_int(k, len - 1);
++    }
+     k = min_int(k, len);
+     stop = min_int(stop, len);
+ 
+@@ -65526,10 +65538,20 @@ static JSValue js_typed_array_slice(JSContext *ctx, JSValueConst this_val,
+         if (p1 != NULL && p->class_id == p1->class_id &&
+             typed_array_length(p1) >= count &&
+             typed_array_length(p) >= start + count) {
++            uint8_t *dst = p1->u.array.u.uint8_ptr, *src;
++            uint32_t nb, i;
+             shift = typed_array_size_log2(p->class_id);
+-            memmove(p1->u.array.u.uint8_ptr,
+-                    p->u.array.u.uint8_ptr + (start << shift),
+-                    count << shift);
++            src = p->u.array.u.uint8_ptr + (start << shift);
++            nb = (uint32_t)count << shift;
++            /* the specification copies a byte at a time from the start,
++               so a target over the source further on repeats what was
++               copied first (VitaSurf); memmove would not */
++            if (dst > src && dst < src + nb) {
++                for (i = 0; i < nb; i++)
++                    dst[i] = src[i];
++            } else {
++                memmove(dst, src, nb);
++            }
+         } else {
+         slow_path:
+             space = max_int(0, p->u.array.count - start);

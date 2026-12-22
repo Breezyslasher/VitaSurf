@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<!-- CSS transitions' and animations' events (VitaSurf, libcss's
+     transition properties, restyle_transitions in box_construct.c,
+     html_animation_started in html.c, __vitaCssMotion in prelude.js): what
+     each element hears for each property or animation, in order, with
+     each event's elapsedTime to a tenth of a second and whether it
+     bubbles. Each answer is Chrome's; each line must say PASS. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; }
+div { width: 50px; height: 10px; }
+#t1 { opacity: 1; transition: opacity .1s; }
+#t1.on { opacity: .5; }
+#t2 { transition: all .1s .05s; }
+#t2.on { width: 80px; }
+#t3 { transition-property: margin; transition-duration: .1s; }
+#t3.on { margin-left: 20px; }
+#t4 { transition: color 0s; color: red; }
+#t4.on { color: blue; }
+#t5 { transition: opacity .1s, width .15s; }
+#t5.on { opacity: .2; width: 60px; }
+#t6 { transition: opacity .2s -.1s; }
+#t6.on { opacity: .3; }
+#t7 { transition-duration: .1s; }
+#t7.on { height: 30px; }
+#t8 { transition: opacity .3s; }
+#t8.on { opacity: .1; }
+#t8.hide { display: none; }
+#t9 { transition: opacity .1s; }
+#t9.on { opacity: .4; }
+@keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+#a1.on { animation: fade .1s 2; }
+#a2.on { animation: fade .1s .05s; }
+#c1 { transition: opacity .3s, width 1.25s ease-in .5s, top 1s cubic-bezier(.1, .7, 1, .1), left 2s steps(4, start); }
+#c2 { animation: fade .15s infinite -2s; }
+</style></head><body>
+<div id=t1></div><div id=t2></div><div id=t3></div><div id=t4></div>
+<div id=t5></div><div id=t6></div><div id=t7></div><div id=t8></div>
+<div id=t9></div><div id=a1></div><div id=a2></div><div id=c1></div><div id=c2></div>
+<script>
+var WANT = [
+"t1: [\"opacity: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitionend 0.1 true TransitionEvent\"]",
+"t2: [\"width: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitionend 0.1 true TransitionEvent\"]",
+"t3: [\"margin-left: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitionend 0.1 true TransitionEvent\"]",
+"t4: []",
+"t5: [\"opacity: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitionend 0.1 true TransitionEvent\",\"width: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitionend 0.2 true TransitionEvent\"]",
+"t6: [\"opacity: transitionrun 0.1 true TransitionEvent, transitionstart 0.1 true TransitionEvent, transitionend 0.2 true TransitionEvent\"]",
+"t7: [\"height: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitionend 0.1 true TransitionEvent\"]",
+"t8: [\"opacity: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitioncancel 0.1 true TransitionEvent\"]",
+"t9: [\"opacity: transitionrun 0 true TransitionEvent, transitionstart 0 true TransitionEvent, transitionend 0.1 true TransitionEvent\"]",
+"a1: [\"fade: animationstart 0 true AnimationEvent, animationiteration 0.1 true AnimationEvent, animationend 0.2 true AnimationEvent\"]",
+"a2: [\"fade: animationstart 0 true AnimationEvent, animationend 0.1 true AnimationEvent\"]",
+"handler: [\"ontransitionend opacity\"]",
+"c1: opacity, width, top, left | 0.3s, 1.25s, 1s, 2s | 0s, 0.5s, 0s, 0s | ease, ease-in, cubic-bezier(0.1, 0.7, 1, 0.1), steps(4, start) | none | 0s | 0s | 1",
+"c2: all | 0s | 0s | ease | fade | 0.15s | -2s | infinite",
+"handlers exist: [true,true,true,true]"
+];
+var LOG = {};
+var ids = ['t1', 't2', 't3', 't4', 't5', 't6', 't7', 't8', 't9', 'a1', 'a2'];
+ids.forEach(function (id) {
+  var el = document.getElementById(id); LOG[id] = [];
+  ['transitionrun', 'transitionstart', 'transitionend', 'transitioncancel', 'animationstart',
+   'animationiteration', 'animationend', 'animationcancel'].forEach(function (ty) {
+    el.addEventListener(ty, function (e) {
+      LOG[id].push([e.propertyName || e.animationName, ty + ' ' + Math.round(e.elapsedTime * 10) / 10 + ' ' + e.bubbles + ' ' + (e.constructor && e.constructor.name)]);
+    });
+  });
+});
+var handler = [];
+document.getElementById('t9').ontransitionend = function (e) { handler.push('ontransitionend ' + e.propertyName); };
+window.onload = function () {
+  document.body.offsetWidth;
+  setTimeout(function () {
+    ids.forEach(function (id) { document.getElementById(id).className = 'on'; });
+    document.body.offsetWidth;
+    setTimeout(function () { document.getElementById('t8').className = 'on hide'; document.body.offsetWidth; }, 100);
+  }, 50);
+  setTimeout(function () {
+    /* each property's events in their order; simultaneous ones of two
+       properties come in no order the test holds to */
+    var r = ids.map(function (id) {
+      var g = {};
+      LOG[id].forEach(function (x) { (g[x[0]] = g[x[0]] || []).push(x[1]); });
+      return id + ': ' + JSON.stringify(Object.keys(g).sort().map(function (k) { return k + ': ' + g[k].join(', '); }));
+    });
+    r.push('handler: ' + JSON.stringify(handler));
+    ['c1', 'c2'].forEach(function (id) {
+      var s = getComputedStyle(document.getElementById(id));
+      r.push(id + ': ' + ['transitionProperty', 'transitionDuration', 'transitionDelay', 'transitionTimingFunction',
+        'animationName', 'animationDuration', 'animationDelay', 'animationIterationCount'].map(function (k) { return s[k]; }).join(' | '));
+    });
+    r.push('handlers exist: ' + JSON.stringify(['ontransitionend', 'ontransitionrun', 'onanimationend', 'onanimationstart'].map(function (k) { return k in document.body && k in window; })));
+    r.forEach(function (l, i) {
+      if (WANT === null) { console.log('transition-events: GOT ' + JSON.stringify(l)); return; }
+      console.log('transition-events: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+    });
+    console.log('transition-events: done');
+  }, 1500);
+};
+</script></body></html>

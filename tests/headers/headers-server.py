@@ -22,13 +22,17 @@ VitaSurf's those of the Fetch standard, as Firefox's are.
     /frame     cross-site, navigate, iframe     (from localhost)
     /api       same-origin, cors, empty
     /next      same-origin, navigate, document, no user (a timer)
+
+Sec-CH-UA-Mobile (?1) goes only to https addresses, so none of these
+carries it; served over https, as with a certificate given to the
+browser's ca_bundle, every request does.
 """
 import http.server, sys
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8002
 WANT = ("accept", "accept-language", "referer", "sec-fetch-site",
         "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-user",
-        "upgrade-insecure-requests")
+        "upgrade-insecure-requests", "sec-ch-ua-mobile")
 PAGE = ("""<!doctype html><html><head><link rel=stylesheet href=/s.css>
 <script src=/j.js></script></head><body><img src=/i.png>
 <img src="http://localhost:%d/x.png">

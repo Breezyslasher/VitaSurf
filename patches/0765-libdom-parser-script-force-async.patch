@@ -1,0 +1,15 @@
+diff --git a/bindings/hubbub/parser.c b/bindings/hubbub/parser.c
+index d839868..1e8bdb9 100644
+--- a/bindings/hubbub/parser.c
++++ b/bindings/hubbub/parser.c
+@@ -401,6 +401,10 @@ static hubbub_error create_element(void *parser, const hubbub_tag *tag,
+ 			goto clean1;
+ 		}
+ 		flags |= DOM_HTML_SCRIPT_ELEMENT_FLAG_PARSER_INSERTED;
++		/* the parser's own clears force async, as the HTML standard
++		 * has it (VitaSurf), so its async IDL attribute reads false
++		 * without the attribute */
++		flags &= ~DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING;
+ 		err = dom_html_script_element_set_flags(script, flags);
+ 		if (err != DOM_NO_ERR) {
+ 			dom_parser->msg(DOM_MSG_CRITICAL, dom_parser->mctx,

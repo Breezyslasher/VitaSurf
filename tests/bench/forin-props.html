@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<!--
+  React's createElement copies each element's props with for-in and a
+  keyed store (VitaSurf). 200,000 such copies of four props; the time is
+  logged. tests/js/forin-keyed-store.html checks the answers.
+-->
+<html><head><meta charset="utf-8"><title>for-in prop copies</title></head><body>
+<pre id="out"></pre>
+<script>
+var hop = Object.prototype.hasOwnProperty;
+function ce(t, f, c) { var s = {}, v = null; if (f != null) { for (var k in f) hop.call(f, k) && k !== 'key' && k !== 'ref' && (s[k] = f[k]); } s.children = c; return { type: t, props: s, key: v }; }
+var t0 = performance.now(), n = 0;
+for (var i = 0; i < 200000; i++) { var e = ce('div', { className: 'a', id: i, onClick: null, style: null }, null); n += e.props.id & 1; }
+var ms = (performance.now() - t0).toFixed(1);
+document.getElementById('out').textContent = 'forin-props: ' + ms + ' ms (' + n + ')';
+console.log('forin-props: ' + ms + ' ms (' + n + ')');
+</script></body></html>

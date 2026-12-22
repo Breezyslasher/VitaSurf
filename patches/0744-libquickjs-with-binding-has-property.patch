@@ -1,0 +1,112 @@
+diff --git a/quickjs.c b/quickjs.c
+index 871f85d..bc231fe 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -21378,6 +21378,26 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                     }
+                     goto exception;
+                 }
++                /* the binding object's GetBindingValue: HasProperty
++                   first, a binding gone being undefined, or a
++                   ReferenceError in strict code (VitaSurf) */
++                {
++                    JSAtom atom = JS_ValueToAtom(ctx, sp[-1]);
++                    int ret;
++                    if (atom == JS_ATOM_NULL)
++                        goto exception;
++                    ret = JS_HasProperty(ctx, sp[-2], atom);
++                    if (ret == 0 && is_strict_mode(ctx))
++                        JS_ThrowReferenceErrorNotDefined(ctx, atom);
++                    JS_FreeAtom(ctx, atom);
++                    if (ret < 0 || (ret == 0 && is_strict_mode(ctx)))
++                        goto exception;
++                    if (ret == 0) {
++                        sp[0] = JS_UNDEFINED;
++                        sp++;
++                        BREAK;
++                    }
++                }
+                 val = JS_GetPropertyValue(ctx, sp[-2],
+                                           js_dup(sp[-1]));
+                 if (unlikely(JS_IsException(val)))
+@@ -21526,8 +21546,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                         sp[-3] = js_dup(ctx->global_obj);
+                     }
+                 } else {
+-                    if (is_strict_mode(ctx))
+-                        flags |= JS_PROP_NO_ADD;
++                    /* SetMutableBinding: HasProperty first, a binding
++                       gone being a ReferenceError in strict code, and
++                       then the set (VitaSurf) */
++                    JSAtom atom = JS_ValueToAtom(ctx, sp[-2]);
++                    if (atom == JS_ATOM_NULL)
++                        goto exception;
++                    ret = JS_HasProperty(ctx, sp[-3], atom);
++                    if (ret == 0 && is_strict_mode(ctx))
++                        JS_ThrowReferenceErrorNotDefined(ctx, atom);
++                    JS_FreeAtom(ctx, atom);
++                    if (ret < 0 || (ret == 0 && is_strict_mode(ctx)))
++                        goto exception;
+                 }
+                 ret = JS_SetPropertyValue(ctx, sp[-3], sp[-2], sp[-1], flags);
+                 JS_FreeValue(ctx, sp[-3]);
+@@ -22469,22 +22499,40 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 if (unlikely(ret < 0))
+                     goto exception;
+                 if (ret) {
++                    bool gone = false;
+                     if (is_with) {
+                         ret = js_has_unscopable(ctx, obj, atom);
+                         if (unlikely(ret < 0))
+                             goto exception;
+                         if (ret)
+                             goto no_with;
++                        /* an object binding's GetBindingValue and
++                           SetMutableBinding ask HasProperty again: a
++                           binding gone since (deleted by a getter, or a
++                           proxy's answer) is undefined, or a
++                           ReferenceError in strict code (VitaSurf) */
++                        if (opcode != OP_with_delete_var &&
++                            opcode != OP_with_make_ref) {
++                            ret = JS_HasProperty(ctx, obj, atom);
++                            if (unlikely(ret < 0))
++                                goto exception;
++                            if (!ret) {
++                                if (is_strict_mode(ctx)) {
++                                    JS_ThrowReferenceErrorNotDefined(ctx, atom);
++                                    goto exception;
++                                }
++                                gone = true;
++                            }
++                        }
+                     }
+                     switch (opcode) {
+                     case OP_with_get_var:
+-                        val = JS_GetProperty(ctx, obj, atom);
++                        val = gone ? JS_UNDEFINED : JS_GetProperty(ctx, obj, atom);
+                         if (unlikely(JS_IsException(val)))
+                             goto exception;
+                         set_value(ctx, &sp[-1], val);
+                         break;
+                     case OP_with_put_var:
+-                        /* XXX: check if strict mode */
+                         ret = JS_SetPropertyInternal(ctx, obj, atom, sp[-2],
+                                                      JS_PROP_THROW_STRICT);
+                         JS_FreeValue(ctx, sp[-1]);
+@@ -22505,14 +22553,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                         break;
+                     case OP_with_get_ref:
+                         /* produce a pair object/method on the stack */
+-                        val = JS_GetProperty(ctx, obj, atom);
++                        val = gone ? JS_UNDEFINED : JS_GetProperty(ctx, obj, atom);
+                         if (unlikely(JS_IsException(val)))
+                             goto exception;
+                         *sp++ = val;
+                         break;
+                     case OP_with_get_ref_undef:
+                         /* produce a pair undefined/function on the stack */
+-                        val = JS_GetProperty(ctx, obj, atom);
++                        val = gone ? JS_UNDEFINED : JS_GetProperty(ctx, obj, atom);
+                         if (unlikely(JS_IsException(val)))
+                             goto exception;
+                         JS_FreeValue(ctx, sp[-1]);

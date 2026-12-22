@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!--
+  Math.imul(a, b) answered in the interpreter (libquickjs patch 0589,
+  js_imul_inline): the built-in itself, called as a method or through an
+  alias, with two numbers. Anything else takes the call: a replaced or
+  borrowed function, an argument that is not a number (its valueOf runs
+  as before), call and apply. Each line must say PASS; the values are the
+  ones Node gives.
+-->
+<html><head><meta charset="utf-8"><title>Math.imul</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) {
+  var same = got === want || (got !== got && want !== want);
+  out.push((same ? "PASS " : "FAIL ") + name + (same ? "" : ": got " + got + ", want " + want));
+}
+ok("two small integers", Math.imul(3, 4), 12);
+ok("a wrap past 2^31", Math.imul(0x7fffffff, 2), -2);
+ok("negatives", Math.imul(-5, 12), -60);
+ok("the FNV prime", Math.imul(0x811c9dc5, 0x1000193), 84696351);
+ok("a fraction is truncated", Math.imul(2.9, -3.9), -6);
+ok("past 2^32 wraps", Math.imul(4294967301, 3), 15);
+ok("2^53", Math.imul(9007199254740992, 7), 0);
+ok("NaN is 0", Math.imul(NaN, 5), 0);
+ok("Infinity is 0", Math.imul(Infinity, 5), 0);
+ok("-0 gives +0", 1 / Math.imul(-0, 5), Infinity);
+ok("a negative fraction", Math.imul(-1.5, 3), -3);
+ok("a large negative double", Math.imul(-4294967297.5, 3), -3);
+ok("a string is converted", Math.imul("6", 7), 42);
+ok("true is 1", Math.imul(true, 9), 9);
+ok("undefined is 0", Math.imul(undefined, 9), 0);
+ok("null is 0", Math.imul(null, 9), 0);
+ok("one argument", Math.imul(3), 0);
+ok("no argument", Math.imul(), 0);
+ok("a third argument is ignored", Math.imul(3, 4, 5), 12);
+ok("valueOf runs, left first", (function(){var log=[];var r=Math.imul({valueOf:function(){log.push("a");return 6}},{valueOf:function(){log.push("b");return 7}});return r+":"+log.join("")})(), "42:ab");
+ok("a throwing valueOf", (function(){try{Math.imul({valueOf:function(){throw 1}},2);return "no"}catch(e){return "threw "+e}})(), "threw 1");
+ok("a BigInt throws", (function(){try{Math.imul(1n,2);return "no"}catch(e){return e.constructor.name}})(), "TypeError");
+ok("a Symbol throws", (function(){try{Math.imul(Symbol(),2);return "no"}catch(e){return e.constructor.name}})(), "TypeError");
+ok("an alias called bare", (function(){var im=Math.imul;return im(0x12345678, 0x9abc)})(), -629952480);
+ok("on another object", (function(){var o={m:Math.imul};return o.m(-7, 0x10001)})(), -458759);
+ok("through call", Math.imul.call(null, 5, 6), 30);
+ok("through apply", Math.imul.apply(null, [5, 7]), 35);
+ok("returned, a tail call", (function(){function f(a,b){return Math.imul(a,b)}return f(0xdeadbeef|0, 31)})(), -150331663);
+ok("an alias returned", (function(){var im=Math.imul;function f(a,b){return im(a,b)}return f(-3, 0x40000000)})(), 1073741824);
+ok("a replaced Math.imul runs", (function(){var o=Math.imul;Math.imul=function(a,b){return "mine "+a+b};try{return Math.imul(2,3)}finally{Math.imul=o}})(), "mine 23");
+ok("a hash loop", (function(){var e="hello, world",n=0x811c9dc5;for(var t=0;t<e.length;t++)n=Math.imul(n+e.charCodeAt(t)+1,0x1000193);return n})(), 188967329);
+ok("a mixed int and double loop", (function(){var h=1.5;for(var i=0;i<50;i++)h=Math.imul(h,0x5bd1e995)+0.25;return h})(), 1121758706.25);
+ok("length", Math.imul.length, 2);
+ok("name", Math.imul.name, "imul");
+document.getElementById("out").textContent = out.join("\n");
+for (var i = 0; i < out.length; i++) console.log("math-imul-inline: " + out[i]);
+</script>
+</body></html>

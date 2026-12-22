@@ -1,0 +1,18 @@
+<!DOCTYPE html>
+<!-- Sorting with localeCompare and Intl.Collator, as a page's script
+     sorts a list of names (cnn.com in build 835's log, where the
+     collator was 63% of its script). 3000 strings of mixed case,
+     accents and digits, sorted four ways. Logs "bench: ...". -->
+<html><head><meta charset=utf-8></head><body><script>
+var words = [], i, seed = 7;
+function rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; }
+var parts = ['ann', 'Bo', 'cé', 'Dav', 'éli', 'frank', 'Gus', 'hé', 'Ïo', 'jo', 'Kim', 'lu', 'Mo', 'nö', 'o', 'Pat', 'qu', 'Rö', 'sam', 'Ty'];
+for (i = 0; i < 3000; i++) words.push(parts[rnd(20)] + parts[rnd(20)] + ' ' + parts[rnd(20)] + rnd(100));
+function t(label, f) { var a = words.slice(), t0 = performance.now(); f(a); console.log('bench: ' + label + ' ' + Math.round(performance.now() - t0) + ' ms, first ' + a[0] + ', last ' + a[a.length - 1]); return a; }
+var r1 = t('localeCompare()', function (a) { a.sort(function (x, y) { return x.localeCompare(y); }); });
+var r2 = t('localeCompare(y, "en", {sensitivity: "base"})', function (a) { a.sort(function (x, y) { return x.localeCompare(y, 'en', { sensitivity: 'base' }); }); });
+var c = new Intl.Collator('en', { numeric: true });
+var r3 = t('Intl.Collator numeric compare', function (a) { a.sort(c.compare); });
+var r4 = t('localeCompare(y, undefined, {numeric: true})', function (a) { a.sort(function (x, y) { return x.localeCompare(y, undefined, { numeric: true }); }); });
+console.log('bench: checksum ' + [r1, r2, r3, r4].map(function (r) { var h = 0; r.join('|').split('').forEach(function (ch) { h = (h * 31 + ch.charCodeAt(0)) | 0; }); return h; }).join(' '));
+</script></body></html>

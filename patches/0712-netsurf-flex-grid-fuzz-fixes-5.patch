@@ -1,0 +1,221 @@
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 5c4299f..5553000 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -665,7 +665,11 @@ static int layout_flex__content_height(const struct box *b)
+ 			continue;
+ 		end = c->y + c->padding[TOP] + c->height +
+ 				c->padding[BOTTOM] + c->border[BOTTOM].width;
+-		if (b->padding[BOTTOM] > 0 || b->border[BOTTOM].width > 0)
++		/* a flex or grid container's items' margins never collapse
++		 * through it (VitaSurf): a column's last item's margin-bottom
++		 * of 10px had been left out of its content height */
++		if (b->type == BOX_FLEX || b->padding[BOTTOM] > 0 ||
++				b->border[BOTTOM].width > 0)
+ 			end += c->margin[BOTTOM] > 0 ? c->margin[BOTTOM] : 0;
+ 		if (end > reach)
+ 			reach = end;
+@@ -1913,6 +1917,7 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
+ 	int post_multiplier = reversed ? 0 : 1;
+ 	int pre_multiplier = reversed ? -1 : 0;
+ 	int extra_remainder = 0;
++	int extra_total = 0, extra_given = 0;
+ 	int extra = 0;
+ 	int lead = 0, between = 0;
+ 
+@@ -1972,8 +1977,9 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
+ 			}
+ 		}
+ 
+-		extra_remainder = extra % (int)n;
+-		extra /= (int)n;
++		/* shared out below by a rounded running total */
++		extra_total = extra;
++		extra = 0;
+ 	} else if (ctx->available_cross != AUTO &&
+ 			ctx->available_cross < ctx->cross_size &&
+ 			ctx->line.count > 0 &&
+@@ -2005,6 +2011,19 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
+ 			line_pos += (reversed ? -1 : 1) *
+ 					(ctx->cross_gap + between);
+ 		}
++		/* each line's share of the space align-content: stretch
++		 * gives them, by a rounded running total so the shares add
++		 * up (VitaSurf): the remainder had gone whole to the first
++		 * line, less one to the next and so on, so 14 pixels over
++		 * three lines gave out 15 */
++		if (extra_total > 0) {
++			int n = (int) ctx->line.count;
++			int to = (int) (((long long) extra_total * (int)(i + 1) *
++					2 + n) / (2 * n));
++
++			extra_remainder = to - extra_given;
++			extra_given = to;
++		}
+ 		line_pos += pre_multiplier * line->cross_size;
+ 		line->pos = line_pos;
+ 		line_pos += post_multiplier * line->cross_size +
+@@ -2013,10 +2032,6 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
+ 		line->used_cross = line->cross_size + extra + extra_remainder;
+ 		layout_flex__place_line_items_cross(ctx, line,
+ 				extra + extra_remainder);
+-
+-		if (extra_remainder > 0) {
+-			extra_remainder--;
+-		}
+ 	}
+ }
+ 
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index d1770a6..b419321 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -126,6 +126,10 @@ struct grid_ctx {
+ 				 *   and its min-height's, for rows sized
+ 				 *   while its height is not known (VitaSurf) */
+ 	int min_h;
++	/** where the width is not known, the max-width (or min-width) its
++	 * auto-fill and auto-fit repeat to, or 0 (VitaSurf) */
++	int rep_hint;
++	bool rep_hint_min;	/**< rep_hint is a min-width */
+ 	int col_gap;
+ 	int row_gap;
+ 
+@@ -174,8 +178,11 @@ struct grid_subgrid_req {
+ 	int *out[2];
+ };
+ 
+-/** Laying a grid out again for its percentage rows (VitaSurf). */
+-static bool grid_pct_again;
++/** The grid being laid out again for its percentage rows (VitaSurf): a
++ * grid of its own, not just any, so a grid inside another's second pass
++ * still resolves its own percentage rows, where a flag for all of them
++ * had left them auto. */
++static const struct box *grid_pct_again;
+ 
+ /**
+  * Laying an item out only for the height its content gives it, before
+@@ -461,6 +468,21 @@ static bool grid_build_explicit(const struct grid_ctx *ctx,
+ 		if (reps < 1) {
+ 			reps = 1;
+ 		}
++	} else if (group_len > 0 && ctx->rep_hint > 0 && group_size > 0) {
++		/* a width not known yet repeats them to fit its max-width,
++		 * or the fewest that fill its min-width (CSS Grid 7.2.3.2)
++		 * (VitaSurf): its min- and max-content widths had come from
++		 * one repetition, so a grid of max-width 150px repeating
++		 * minmax(70px, 1fr) wanted 70 where Chromium has it 140 */
++		int per_rep = group_size + gap * (int) group_len;
++		int space = ctx->rep_hint + gap;
++
++		if (per_rep > 0)
++			reps = (unsigned) (ctx->rep_hint_min ?
++					(space + per_rep - 1) / per_rep :
++					space / per_rep);
++		if (reps < 1)
++			reps = 1;
+ 	}
+ 
+ 	total = n - group_len + group_len * reps;
+@@ -1263,7 +1285,12 @@ static bool grid_step_affects(const struct grid_track *t, enum grid_step s,
+ 		return t->min_type == GS_MIN_CONTENT ||
+ 				t->min_type == GS_MAX_CONTENT;
+ 	case GSTEP_MAX_MIN:
+-		if (mode == GM_MAX)
++		/* not a flexible track's auto minimum, for an item crossing
++		 * one, as Chromium has it (VitaSurf): a 2fr column beside
++		 * minmax(50px, 130px) under an item 110px wide had taken 60
++		 * of it, and the grid's max-content width was 190 where
++		 * Chromium's is 130 */
++		if (mode == GM_MAX && !flex_items)
+ 			return t->min_type == GS_AUTO ||
+ 					t->min_type == GS_MAX_CONTENT;
+ 		return t->min_type == GS_MAX_CONTENT;
+@@ -1457,7 +1484,10 @@ static void grid_step(struct grid_ctx *ctx, bool horizontal,
+ 		grid_item_contribution(it, horizontal, &minc, &maxc);
+ 		switch (s) {
+ 		case GSTEP_MIN_INTRINSIC:
+-			size = mode != GM_MAX ?
++			/* an item crossing a flexible track gives its
++			 * minimum contribution for the max-content size too,
++			 * as Chromium has it (VitaSurf) */
++			size = (mode != GM_MAX || flex_items) ?
+ 				grid_item_min_contribution(ctx, it,
+ 					horizontal, minc, tracks, start,
+ 					ispan, gap) : minc;
+@@ -2686,6 +2716,39 @@ bool layout_grid_minmax(struct box *grid, const html_content *content,
+ 	ctx.dense = (flow == CSS_GRID_AUTO_FLOW_ROW_DENSE ||
+ 			flow == CSS_GRID_AUTO_FLOW_COLUMN_DENSE);
+ 
++	/* a max-width, else a min-width, its auto repeats fit (VitaSurf) */
++	{
++		css_fixed len = 0;
++		css_unit unit = CSS_UNIT_PX;
++
++		if (css_computed_max_width(grid->style, &len, &unit) ==
++				CSS_MAX_WIDTH_SET && unit != CSS_UNIT_PCT) {
++			ctx.rep_hint = FIXTOINT(css_unit_len2device_px(
++					grid->style, ctx.unit_len_ctx,
++					len, unit));
++		} else if (css_computed_min_width(grid->style, &len,
++				&unit) == CSS_MIN_WIDTH_SET &&
++				unit != CSS_UNIT_PCT && len > 0) {
++			ctx.rep_hint = FIXTOINT(css_unit_len2device_px(
++					grid->style, ctx.unit_len_ctx,
++					len, unit));
++			ctx.rep_hint_min = true;
++		}
++		if (ctx.rep_hint > 0 && css_computed_box_sizing(
++				grid->style) == CSS_BOX_SIZING_BORDER_BOX) {
++			int pb = 0;
++			float fr = 0;
++
++			calculate_mbp_width(ctx.unit_len_ctx, grid->style,
++					LEFT, false, true, true, &pb, &fr);
++			calculate_mbp_width(ctx.unit_len_ctx, grid->style,
++					RIGHT, false, true, true, &pb, &fr);
++			ctx.rep_hint -= pb;
++			if (ctx.rep_hint <= 0)
++				ctx.rep_hint = 1;
++		}
++	}
++
+ 	/* a subgrid's columns are its parent's: not known here */
+ 	tmpl = NULL;
+ 	if (css_computed_grid_template_columns(grid->style, &tmpl) !=
+@@ -2698,6 +2761,7 @@ bool layout_grid_minmax(struct box *grid, const html_content *content,
+ 			&ctx.n_col_names)) {
+ 		goto cleanup;
+ 	}
++	ctx.rep_hint = 0;
+ 	tmpl = NULL;
+ 	if (css_computed_grid_template_rows(grid->style, &tmpl) !=
+ 			CSS_GRID_TEMPLATE_SET || grid_tmpl_is_subgrid(tmpl)) {
+@@ -3141,7 +3205,8 @@ bool layout_grid(struct box *grid, int available_width,
+ 	 * that height (CSS Grid 12.1, as Chromium does) (VitaSurf): "auto
+ 	 * 20%" under content 50px high is rows of 40 and 10, where they had
+ 	 * stayed 0 and 50 */
+-	if (ctx.avail_h == AUTO && !grid_pct_again && grid_measuring == 0) {
++	if (ctx.avail_h == AUTO && grid_pct_again != grid &&
++			grid_measuring == 0) {
+ 		bool pct = false;
+ 
+ 		for (i = 0; i < ctx.n_rows; i++)
+@@ -3150,13 +3215,15 @@ bool layout_grid(struct box *grid, int available_width,
+ 		if (pct) {
+ 			int h = grid->height;
+ 
++			const struct box *was = grid_pct_again;
++
+ 			grid_ctx_destroy(&ctx);
+-			grid_pct_again = true;
++			grid_pct_again = grid;
+ 			layout_flex_given_box = grid;
+ 			layout_flex_given_height = h;
+ 			layout_flex_given_main = false;
+ 			success = layout_grid(grid, available_width, content);
+-			grid_pct_again = false;
++			grid_pct_again = was;
+ 			layout_flex_given_box = NULL;
+ 			return success;
+ 		}

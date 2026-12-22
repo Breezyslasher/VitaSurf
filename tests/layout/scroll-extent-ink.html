@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- A box's shadow, outline and blur are ink, no room to scroll to: an
+     element's scrollWidth and scrollHeight, and whether it scrolls at
+     all, leave them out, as CSSOM View's scrollable overflow does
+     (VitaSurf). NetSurf counted them, so Audiobookshelf's player
+     settings dialog, a box with "2px 8px 6px" shadow and max-height
+     80vh, was 19 pixels taller than its content and scrolled; and a
+     box's own border is no room to scroll to either. Expected:
+     every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; }
+.s { width: 200px; height: 100px; overflow: auto; margin: 8px; }
+.c { height: 40px; margin: 10px; background: #ccc; }
+</style></head><body>
+<div id=s1 class=s style="box-shadow: 2px 8px 6px #000; height: auto; max-height: 300px"><div class=c></div><div class=c></div></div>
+<div id=s2 class=s><div class=c></div><div class=c style="box-shadow: 0 20px 30px #000"></div></div>
+<div id=s3 class=s><div class=c></div><div class=c style="outline: 30px solid red"></div></div>
+<div id=s4 class=s><div class=c style="filter: blur(10px)"></div></div>
+<div id=s5 class=s><div class=c style="height: 150px; box-shadow: 0 0 40px #000"></div></div>
+<div id=s7 class=s style="border: 3px solid; padding: 4px; height: auto"><div class=c style="margin: 0"></div></div>
+<div id=s6 class=s style="overflow: hidden"><div class=c style="width: 250px; box-shadow: 30px 0 10px #000"></div></div>
+<script>
+function t(label, got, want) { console.log('scroll-extent-ink: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function e(id) { return document.getElementById(id); }
+addEventListener('load', function () { setTimeout(function () {
+  t('its own shadow adds no height', e('s1').scrollHeight, e('s1').clientHeight);
+  t('a shadowed box fits', e('s2').scrollHeight, 110);
+  t('an outline adds nothing', e('s3').scrollHeight, 110);
+  t('a blur adds nothing', e('s4').scrollHeight, 100);
+  t('a tall child counts, not its shadow', e('s5').scrollHeight, 170);
+  t('a wide child counts, not its shadow', e('s6').scrollWidth, 270);
+  t('its border adds no width', e('s7').scrollWidth, e('s7').clientWidth);
+  t('its border adds no height', e('s7').scrollHeight, e('s7').clientHeight);
+}, 0); });
+</script></body></html>

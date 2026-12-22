@@ -1,0 +1,46 @@
+diff --git a/quickjs.c b/quickjs.c
+index 0db4752..fc3df4f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -3942,12 +3942,14 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
+             if (c == '0' && len == 2)
+                 goto minus_zero;
+         }
+-        /* XXX: should test NaN, but the tests do not check it */
++        /* "NaN" is canonical too: ToString(ToNumber("NaN")) is "NaN"
++           (VitaSurf) */
+         if (!is_num(c)) {
+             /* XXX: String should be normalized, therefore 8-bit only */
+             const uint16_t nfinity16[7] = { 'n', 'f', 'i', 'n', 'i', 't', 'y' };
+             if (!(c =='I' && (r_end - r) == 8 &&
+-                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))))
++                  !memcmp(r + 1, nfinity16, sizeof(nfinity16))) &&
++                !(c == 'N' && len == 3 && r[1] == 'a' && r[2] == 'N'))
+                 return JS_UNDEFINED;
+         }
+     } else {
+@@ -3968,7 +3970,8 @@ static JSValue JS_AtomIsNumericIndex1(JSContext *ctx, JSAtom atom)
+         }
+         if (!is_num(c)) {
+             if (!(c =='I' && (r_end - r) == 8 &&
+-                  !memcmp(r + 1, "nfinity", 7)))
++                  !memcmp(r + 1, "nfinity", 7)) &&
++                !(c == 'N' && len == 3 && r[1] == 'a' && r[2] == 'N'))
+                 return JS_UNDEFINED;
+         }
+     }
+@@ -11377,6 +11380,14 @@ retry:
+                         if (ret < 0)
+                             goto fail;
+                     typed_array_oob:
++                        /* a strict reference's binding that is no longer
++                           there: a typed array has no such element, so
++                           HasProperty is false (VitaSurf) */
++                        if (unlikely(flags & JS_PROP_NO_ADD)) {
++                            JS_FreeValue(ctx, val);
++                            JS_ThrowReferenceErrorNotDefined(ctx, prop);
++                            return -1;
++                        }
+                         // per spec: evaluate value for side effects
+                         if (p1->class_id == JS_CLASS_BIG_INT64_ARRAY ||
+                             p1->class_id == JS_CLASS_BIG_UINT64_ARRAY) {

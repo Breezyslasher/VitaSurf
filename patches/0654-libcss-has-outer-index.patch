@@ -1,0 +1,207 @@
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 8254116..e81221f 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -266,6 +266,8 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 
+ 	free(sheet->reach_index);
+ 	sheet->reach_index = NULL;
++	free(sheet->ho_index);
++	sheet->ho_index = NULL;
+ 	{
+ 		int k;
+ 		uint32_t j;
+@@ -3624,7 +3626,8 @@ static bool rs_index_rules(css_stylesheet *sheet, const css_rule *rule,
+ 	return true;
+ }
+ 
+-void css__stylesheet_reach_forget(css_stylesheet *sheet)
++/** Let go of the reach index alone, to build it again. */
++static void reach_index_forget(css_stylesheet *sheet)
+ {
+ 	free(sheet->reach_index);
+ 	sheet->reach_index = NULL;
+@@ -3632,6 +3635,15 @@ void css__stylesheet_reach_forget(css_stylesheet *sheet)
+ 	sheet->reach_built = false;
+ }
+ 
++void css__stylesheet_reach_forget(css_stylesheet *sheet)
++{
++	reach_index_forget(sheet);
++	free(sheet->ho_index);
++	sheet->ho_index = NULL;
++	sheet->ho_n = 0;
++	sheet->ho_built = false;
++}
++
+ /*
+  * The walk css_stylesheet_reach_subjects makes is over the selectors that
+  * reach past an element, in the sheet's order, each tested first against
+@@ -3664,10 +3676,10 @@ css_error css_stylesheet_reach_subjects(const css_stylesheet *sheet,
+ 		uint32_t klo[16], khi[16];
+ 
+ 		if (!s->reach_built) {
+-			css__stylesheet_reach_forget(s);
++			reach_index_forget(s);
+ 			if (!rs_index_rules(s, s->rule_list, &ia)) {
+ 				/* for want of memory, every element */
+-				css__stylesheet_reach_forget(s);
++				reach_index_forget(s);
+ 				*any = true;
+ 				return CSS_OK;
+ 			}
+@@ -3904,6 +3916,110 @@ static bool ho_rules(const css_rule *rule, const css_dynamic_key *changed,
+ 	return true;
+ }
+ 
++/** Whether a selector has a :has() in a compound left of a combinator. */
++static bool ho_selector(const css_selector *sel)
++{
++	const css_selector *at;
++
++	for (at = sel->combinator; at != NULL; at = at->combinator)
++		if (ho_compound_has(at))
++			return true;
++	return false;
++}
++
++/** The has-outer index's entries of a list of rules, nested ones too, in
++ * order; false for want of memory. */
++static bool ho_index_rules(css_stylesheet *sheet, const css_rule *rule,
++		uint32_t *alloc)
++{
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_MEDIA) {
++			if (!ho_index_rules(sheet, ((const css_rule_media *)
++					rule)->first_child, alloc))
++				return false;
++			continue;
++		}
++		if (rule->type == CSS_RULE_SELECTOR) {
++			const css_rule_selector *r =
++				(const css_rule_selector *) rule;
++			uint32_t i;
++
++			for (i = 0; i < rule->items; i++) {
++				if (!ho_selector(r->selectors[i]))
++					continue;
++				if (sheet->ho_n == *alloc) {
++					uint32_t want = *alloc ? *alloc * 2 :
++							64;
++					const css_selector **x = realloc(
++						(void *) sheet->ho_index,
++						want * sizeof(*x));
++
++					if (x == NULL)
++						return false;
++					sheet->ho_index = x;
++					*alloc = want;
++				}
++				sheet->ho_index[sheet->ho_n++] =
++						r->selectors[i];
++			}
++		}
++	}
++	return true;
++}
++
++/*
++ * What ho_rules finds, from the selectors with a :has() left of a
++ * combinator alone (VitaSurf): each change had walked every rule of every
++ * sheet and looked through each selector's compounds for a :has(),
++ * comparing every pseudo-class's name, cnn.com's 21,000 rules for each of
++ * a batch's changes, a sixth of the time of its restyles in place in the
++ * native harness. The same selectors in the same order, so the same keys;
++ * false for want of memory, to walk the rules instead.
++ */
++static bool ho_walk(const css_stylesheet *sheet,
++		const css_dynamic_key *changed, uint32_t n_changed,
++		bool subtree, css_dynamic_key **keys, uint32_t *n,
++		uint32_t *alloc, bool *any, bool *hits)
++{
++	css_stylesheet *s = (css_stylesheet *) sheet;
++	uint32_t i, ia = 0;
++
++	if (!s->ho_built) {
++		free(s->ho_index);
++		s->ho_index = NULL;
++		s->ho_n = 0;
++		if (!ho_index_rules(s, s->rule_list, &ia)) {
++			free(s->ho_index);
++			s->ho_index = NULL;
++			s->ho_n = 0;
++			return false;
++		}
++		s->ho_built = true;
++	}
++	for (i = 0; i < s->ho_n; i++) {
++		const css_selector *sel = s->ho_index[i];
++		const css_selector *at;
++		bool outer = false;
++
++		for (at = sel->combinator; at != NULL && !outer;
++				at = at->combinator)
++			outer = ho_compound_has(at) &&
++				(changed == NULL ||
++				 (subtree ?
++				  ho_compound_present(at, changed,
++					n_changed) :
++				  ho_compound_hits(at, changed, n_changed)));
++		if (!outer)
++			continue;
++		*hits = true;
++		if (rs_subject(sel, keys, n, alloc))
++			continue;
++		*any = true;
++		return true;
++	}
++	return true;
++}
++
+ /** Walk a list of rules for css_stylesheet_order_outer_subjects; false
+  * once any is set. */
+ static bool oo_rules(const css_rule *rule, css_dynamic_key **keys,
+@@ -3981,8 +4097,10 @@ css_error css_stylesheet_has_outer_subjects_for(const css_stylesheet *sheet,
+ 		return CSS_BADPARM;
+ 	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
+ 		return CSS_OK;
+-	(void) ho_rules(sheet->rule_list, changed, n_changed, false, keys, n,
+-			alloc, any, hits);
++	if (!ho_walk(sheet, changed, n_changed, false, keys, n, alloc, any,
++			hits))
++		(void) ho_rules(sheet->rule_list, changed, n_changed, false,
++				keys, n, alloc, any, hits);
+ 	return CSS_OK;
+ }
+ 
+@@ -3997,8 +4115,10 @@ css_error css_stylesheet_has_outer_subjects_present(
+ 		return CSS_BADPARM;
+ 	if ((sheet->has_shape & CSS_HAS_SHAPE_OUTER) == 0)
+ 		return CSS_OK;
+-	(void) ho_rules(sheet->rule_list, present, n_present, true, keys, n,
+-			alloc, any, hits);
++	if (!ho_walk(sheet, present, n_present, true, keys, n, alloc, any,
++			hits))
++		(void) ho_rules(sheet->rule_list, present, n_present, true,
++				keys, n, alloc, any, hits);
+ 	return CSS_OK;
+ }
+ 
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index d1326dd..f203a45 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -366,6 +366,13 @@ struct css_stylesheet {
+ 	uint32_t reach_n;
+ 	bool reach_built;
+ 
++	/* the selectors with a :has() left of a combinator, in order, which
++	 * css_stylesheet_has_outer_subjects_for looks at; built when first
++	 * wanted, let go with the reach index (VitaSurf) */
++	const struct css_selector **ho_index;
++	uint32_t ho_n;
++	bool ho_built;
++
+ 	uint32_t rule_count;			/**< Number of rules in sheet */
+ 	css_rule *rule_list;			/**< List of rules in sheet */
+ 	css_rule *last_rule;			/**< Last rule in list */

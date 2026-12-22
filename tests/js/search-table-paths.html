@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<!--
+  Three paths an obfuscated ad scanner's loop takes (VitaSurf): a string
+  searched over and over with includes or indexOf keeps a table of the
+  pairs of characters it holds, and a needle with a pair it lacks is
+  answered without a search; a short numeric string with a number in
+  arithmetic ('0x5cc' - 0x0) is read as an int there; and an integer key
+  on an ordinary object is looked for as a name is. Each line must say
+  PASS; every answer is the one Node gives.
+-->
+<html><head><meta charset="utf-8"><title>Repeated searches and table look-ups</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('search-table-paths: ' + l); }
+function S(v) { return Object.is(v, -0) ? '-0' : typeof v === 'string' ? JSON.stringify(v) : String(v); }
+function many(h, ns, fromv) { var r = []; for (var k = 0; k < 6; k++) for (var i = 0; i < ns.length; i++) r.push(h.indexOf(ns[i], fromv) + '/' + h.includes(ns[i], fromv)); return r.slice(-ns.length).join(','); }
+var HAY = (function () { var s = ''; for (var i = 0; i < 40; i++) s += '<div class="ad-' + i + '"><img src="https://cdn.example.com/img/' + (i * 7919) + '.png"></div>'; return s; })();
+var CASES = [
+  ['searched over and over, found and not', function () { return many(HAY, ['cdn.example.com/img/7919.png', 'cdn.example.com/img/7918.png', 'ad-39', 'ad-40', 'zz', 'png"><', 'qq.example', '"></div>'], 0); }],
+  ['from an offset', function () { return many(HAY, ['ad-1"', 'ad-39', 'class'], 2000); }],
+  ['the last pair of the text', function () { var h = HAY + 'END'; return many(h, ['ND', 'END', 'v>END', 'ENDX'], 0); }],
+  ['a pair across the start', function () { return many(HAY, ['<di', '<div class="ad-0"', 'x<div'], 0); }],
+  ['latin-1 text', function () { var h = HAY + 'café crème ÿþ'; return many(h, ['café', 'crème', 'ÿþ', 'éé', 'cafe'], 0); }],
+  ['a wide needle in latin-1 text', function () { return many(HAY, ['ad-ā', '€ad'], 0); }],
+  ['appended to after many searches', function () { var s = ''; for (var i = 0; i < 300; i++) s += 'ab' + i; for (var k = 0; k < 8; k++) s.includes('zz9'); s += 'zz9QQ'; return String(s.includes('zz9QQ')) + s.indexOf('9QQ'); }],
+  ['another text after many searches', function () { var a = HAY.replace(/img/g, 'pic'), r = []; for (var k = 0; k < 6; k++) r.push(HAY.includes('pic/'), a.includes('pic/'), a.includes('img/')); return r.join(); }],
+  ['short needles', function () { return many(HAY, ['a', 'ad', '"', '<'], 0); }],
+  ['empty needle', function () { return many(HAY, [''], 5) + ',' + HAY.indexOf('', HAY.length + 5); }],
+  ['hex string minus zero', function () { return S('0x5cc' - 0x0) + ' ' + S('0X1f' - 1) + ' ' + S('0xfffffff' - 0) + ' ' + S('0xff' * 2); }],
+  ['decimal string arithmetic', function () { return [S('12' - 2), S(5 - '3'), S('999999999' * 3), S('7' % 2), S(2 ** '3'), S('00012' - 0), S('10' / 4)].join(' '); }],
+  ['negative zero kept', function () { return S('0' * -1) + ' ' + S(-1 * '0') + ' ' + S('0' % -5) + ' ' + S(-4 % '2'); }],
+  ['strings the short path leaves', function () { return [S('0x' - 0), S('' - 0), S(' 12' - 0), S('1e3' - 0), S('-5' - 0), S('0b101' - 0), S('0o17' - 0), S('1234567890' - 0), S('0x123456789' - 0), S('Infinity' - 1), S('12a' - 0), S('١' - 0)].join(' '); }],
+  ['both strings', function () { return S('12' - '2') + ' ' + S('0x10' * '0x2'); }],
+  ['a string and a float', function () { return S('0x10' * 0.5) + ' ' + S(1.5 - '1'); }],
+  ['valueOf still asked', function () { var n = 0, o = { valueOf: function () { n++; return 7; } }; return S(o - '2') + ' ' + n; }],
+  ['index on a plain object', function () { var t = {}; t[5] = 'a'; t[0] = 'z'; return [t[5], t[0], t[6], t['5']].map(S).join(' '); }],
+  ['index past the int atoms', function () { var t = {}; t[2147483647] = 'big'; t[-1] = 'neg'; var i = 2147483647, j = -1; return S(t[i]) + ' ' + S(t[j]) + ' ' + S(t[-0]); }],
+  ['index from a prototype', function () { var p = { 3: 'proto' }, o = Object.create(p); var i = 3; return S(o[i]) + ' ' + S(o[4]); }],
+  ['index from an array prototype', function () { var o = Object.create(['x', 'y']); var i = 1; return S(o[i]); }],
+  ['index getter', function () { var n = 0, o = {}; Object.defineProperty(o, 2, { get: function () { n++; return 'g'; } }); var i = 2; return S(o[i]) + n; }],
+  ['index on a proxy', function () { var p = new Proxy({}, { get: function (t, k) { return 'k' + k; } }); var i = 9; return S(p[i]); }],
+  ['index on a String object', function () { var s = new String('abc'); var i = 1; return S(s[i]) + S(s[5]); }],
+  ['index on a sparse array', function () { var a = []; a[1000000] = 'far'; a[3] = 'near'; var i = 1000000, j = 3; return S(a[i]) + S(a[j]) + S(a[4]); }],
+  ['index on a function object', function () { function f() {} f[7] = 'seven'; var i = 7; return S(f[i]); }],
+  ['string table as obfuscators write it', function () { var tab = ['one', 'two', 'three']; var dec = function (c) { c = c - 0x0; var t = dec.cache[c]; if (t === undefined) { t = tab[c].toUpperCase(); dec.cache[c] = t; } return t; }; dec.cache = {}; var r = []; for (var k = 0; k < 3; k++) r.push(dec('0x0'), dec('0x2'), dec('1')); return r.join(); }],
+];
+var WANT = {
+"searched over and over, found and not": "105/true,-1/false,2909/true,-1/false,-1/false,58/true,-1/false,61/true",
+"from an offset": "-1/false,2909/true,2002/true",
+"the last pair of the text": "2973/true,2972/true,2970/true,-1/false",
+"a pair across the start": "0/true,0/true,-1/false",
+"latin-1 text": "2972/true,2977/true,2983/true,-1/false,-1/false",
+"a wide needle in latin-1 text": "-1/false,-1/false",
+"appended to after many searches": "true1392",
+"another text after many searches": "false,true,false,false,true,false,false,true,false,false,true,false,false,true,false,false,true,false",
+"short needles": "7/true,12/true,11/true,0/true",
+"empty needle": "5/true,2972",
+"hex string minus zero": "1484 30 268435455 510",
+"decimal string arithmetic": "10 2 2999999997 1 8 12 2.5",
+"negative zero kept": "-0 -0 0 -0",
+"strings the short path leaves": "NaN 0 12 1000 -5 5 15 1234567890 4886718345 Infinity NaN NaN",
+"both strings": "10 32",
+"a string and a float": "8 0.5",
+"valueOf still asked": "5 1",
+"index on a plain object": "\"a\" \"z\" undefined \"a\"",
+"index past the int atoms": "\"big\" \"neg\" undefined",
+"index from a prototype": "\"proto\" undefined",
+"index from an array prototype": "\"y\"",
+"index getter": "\"g\"1",
+"index on a proxy": "\"k9\"",
+"index on a String object": "\"b\"undefined",
+"index on a sparse array": "\"far\"\"near\"undefined",
+"index on a function object": "\"seven\"",
+"string table as obfuscators write it": "ONE,THREE,TWO,ONE,THREE,TWO,ONE,THREE,TWO"
+};
+CASES.forEach(function (c) { var got; try { got = c[1](); } catch (e) { got = 'threw ' + e; } ok(c[0], got, WANT[c[0]]); });
+document.getElementById('out').textContent = out.join('\n');
+console.log('search-table-paths: done');
+</script></body></html>

@@ -1,0 +1,50 @@
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index 7d5c2e3..e460723 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -49,6 +49,10 @@ nserror monkey_warn_user(const char *warning, const char *detail)
+ 	moutf(MOUT_WARNING, "%s %s", warning, detail);
+ 	return NSERROR_OK;
+ }
++/* the text a page's editing host asked for, given to it (VitaSurf; the
++ * harness's bindings define it) */
++extern bool vita_js_edit_text(const char *text) __attribute__((weak));
++
+ /* A control that asked the frontend for a value (VitaSurf): a colour
+  * input. WINDOW GADGET_OPEN says so; WINDOW GADGETTEXT answers it. */
+ static void *monkey_gadget_node;
+@@ -770,6 +774,34 @@ monkey_window_handle_command(int argc, char **argv)
+ 				browser_window_key_press(gw->bw, *p);
+ 		}
+ 		moutf(MOUT_WINDOW, "TYPED WIN %s", argv[3]);
++	} else if (strcmp(argv[1], "EDITTEXT") == 0) {
++		/* `WINDOW EDITTEXT WIN` _%id%_ _%text%_: what the keyboard
++		 * brought back for the editing host that asked, the words
++		 * joined by single spaces and "\n" a line break (VitaSurf) */
++		char buf[1024];
++		size_t used = 0;
++		int i;
++		bool ok = false;
++
++		buf[0] = '\0';
++		for (i = 4; i < argc; i++) {
++			const char *p = argv[i];
++
++			if (i > 4 && used + 1 < sizeof(buf))
++				buf[used++] = ' ';
++			for (; *p != '\0' && used + 1 < sizeof(buf); p++) {
++				if (p[0] == '\\' && p[1] == 'n') {
++					buf[used++] = '\n';
++					p++;
++				} else {
++					buf[used++] = *p;
++				}
++			}
++			buf[used] = '\0';
++		}
++		if (vita_js_edit_text != NULL)
++			ok = vita_js_edit_text(buf);
++		moutf(MOUT_WINDOW, "EDITTEXT %s", ok ? "TAKEN" : "REFUSED");
+ 	} else if (strcmp(argv[1], "GADGETTEXT") == 0) {
+ 		/* `WINDOW GADGETTEXT WIN` _%id%_ _%text%_: the value the
+ 		 * user gave the control that asked for one (VitaSurf) */

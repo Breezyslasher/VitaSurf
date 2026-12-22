@@ -1,0 +1,152 @@
+diff --git a/quickjs.c b/quickjs.c
+index b0e2a34..76dedd9 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -13137,6 +13137,75 @@ static JSValue JS_ToPrimitive(JSContext *ctx, JSValueConst val, int hint)
+     return JS_ToPrimitiveFree(ctx, js_dup(val), hint);
+ }
+ 
++/* VitaSurf: see quickjs.h */
++void JS_SetExoticObject(JSValueConst obj, bool on)
++{
++    if (JS_VALUE_GET_TAG(obj) == JS_TAG_OBJECT)
++        JS_VALUE_GET_OBJ(obj)->is_exotic = on;
++}
++
++void JS_NameMembers(JSContext *ctx, JSValueConst obj)
++{
++    JSObject *p;
++    int i;
++
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return;
++    p = JS_VALUE_GET_OBJ(obj);
++    for (i = 0; i < p->shape->prop_count; i++) {
++        JSShapeProperty *prs = &p->shape->prop[i], *fprs;
++        JSProperty *fpr;
++        JSValue v;
++
++        if (prs->atom == JS_ATOM_NULL || prs->atom == JS_ATOM_constructor ||
++            (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
++            continue;
++        v = p->prop[i].u.value;
++        if (!JS_IsFunction(ctx, v) ||
++            JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_PROXY)
++            continue;
++        fprs = find_own_property(&fpr, JS_VALUE_GET_OBJ(v), JS_ATOM_name);
++        if (!fprs || (fprs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL ||
++            JS_VALUE_GET_TAG(fpr->u.value) != JS_TAG_STRING ||
++            JS_VALUE_GET_STRING(fpr->u.value)->len != 0 ||
++            JS_AtomGetKind(ctx, prs->atom) != JS_ATOM_KIND_STRING)
++            continue;
++        v = JS_AtomToString(ctx, prs->atom);
++        if (JS_IsException(v)) {
++            JS_FreeValue(ctx, JS_GetException(ctx));
++            return;
++        }
++        set_value(ctx, &fpr->u.value, v);
++    }
++}
++
++bool JS_AtomIsIndex(JSAtom atom, uint32_t *index)
++{
++    if (!__JS_AtomIsTaggedInt(atom))
++        return false;
++    *index = __JS_AtomToUInt32(atom);
++    return true;
++}
++
++const char *JS_GetCallerFile(JSContext *ctx)
++{
++    JSStackFrame *sf;
++
++    for (sf = ctx->rt->current_stack_frame; sf != NULL; sf = sf->prev_frame) {
++        JSObject *p;
++
++        if (JS_VALUE_GET_TAG(sf->cur_func) != JS_TAG_OBJECT)
++            continue;
++        p = JS_VALUE_GET_OBJ(sf->cur_func);
++        if (js_class_has_bytecode(p->class_id)) {
++            JSFunctionBytecode *b = p->u.func.function_bytecode;
++
++            return b->filename ? JS_AtomToCString(ctx, b->filename) : NULL;
++        }
++    }
++    return NULL;
++}
++
+ void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj)
+ {
+     JSObject *p;
+@@ -48048,7 +48117,34 @@ static JSValue js_function_proto(JSContext *ctx, JSValueConst this_val,
+     return JS_UNDEFINED;
+ }
+ 
+-/* XXX: add a specific eval mode so that Function("}), ({") is rejected */
++/* VitaSurf: whether what the Function constructor's text came to is that
++   one function: a body that closes it itself, "}), ({", is a SyntaxError.
++   The function's source is the text without its brackets. */
++static bool js_is_whole_function(JSContext *ctx, JSValueConst obj,
++                                 JSValueConst text)
++{
++    JSObject *p;
++    JSFunctionBytecode *b;
++    size_t len;
++    const char *s;
++
++    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
++        return false;
++    p = JS_VALUE_GET_OBJ(obj);
++    if (!js_class_has_bytecode(p->class_id))
++        return false;
++    b = p->u.func.function_bytecode;
++    if (!b->source)
++        return true;
++    s = JS_ToCStringLen(ctx, &len, text);
++    if (!s) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        return true;
++    }
++    JS_FreeCString(ctx, s);
++    return (size_t)b->source_len + 2 == len;
++}
++
+ static JSValue js_function_constructor(JSContext *ctx, JSValueConst new_target,
+                                        int argc, JSValueConst *argv, int magic)
+ {
+@@ -48089,6 +48185,10 @@ static JSValue js_function_constructor(JSContext *ctx, JSValueConst new_target,
+         goto fail1;
+ 
+     obj = JS_EvalObject(ctx, ctx->global_obj, s, JS_EVAL_TYPE_INDIRECT, -1);
++    if (!JS_IsException(obj) && !js_is_whole_function(ctx, obj, s)) {
++        JS_FreeValue(ctx, obj);
++        obj = JS_ThrowSyntaxError(ctx, "Unexpected token '}'");
++    }
+     JS_FreeValue(ctx, s);
+     if (JS_IsException(obj))
+         goto fail1;
+diff --git a/quickjs.h b/quickjs.h
+index 77f354f..5500d93 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1225,6 +1225,20 @@ JS_EXTERN int JS_DefineLazyProperty(JSContext *ctx, JSValueConst obj,
+ /* whether obj's own property prop is a lazy one not yet given its value */
+ JS_EXTERN bool JS_IsLazyProperty(JSContext *ctx, JSValueConst obj,
+                                  JSAtom prop);
++/* VitaSurf: whether an object of a class with exotic methods uses them:
++   every one does as it is made, and a class most of whose objects have no
++   named properties turns it off for those, which then take the ordinary
++   paths */
++JS_EXTERN void JS_SetExoticObject(JSValueConst obj, bool on);
++/* VitaSurf: each function an object has as a plain property and that has
++   an empty name is named for the property, as a method written in place
++   would have been */
++JS_EXTERN void JS_NameMembers(JSContext *ctx, JSValueConst obj);
++/* VitaSurf: whether an atom is an array index held in the atom itself */
++JS_EXTERN bool JS_AtomIsIndex(JSAtom atom, uint32_t *index);
++/* VitaSurf: the file name of the innermost function on the stack that has
++   bytecode, or NULL; free it with JS_FreeCString() */
++JS_EXTERN const char *JS_GetCallerFile(JSContext *ctx);
+ /* set the [IsHTMLDDA] internal slot */
+ JS_EXTERN void JS_SetIsHTMLDDA(JSContext *ctx, JSValueConst obj);
+ 

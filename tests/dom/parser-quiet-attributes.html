@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<!--
+  What a parse sends and keeps (VitaSurf). The attributes a parser gives an
+  element it has just made are set without DOMAttrModified or
+  DOMSubtreeModified, which nothing could hear (dom_element_vita_quiet),
+  and DOMNodeInsertedIntoDocument goes only to script elements until a
+  page listens for it, as NetSurf's only default action for it is a
+  script's. The tokeniser takes a run of plain characters at once in text
+  and in quoted attribute values (vita_plain_run in libhubbub). None of
+  that may change what a page sees: a script in a subtree put in the
+  document still runs once, one set by innerHTML still does not, every
+  attribute and text keeps its value, character references, carriage
+  returns and non-ASCII included, and a script's or a textarea's text
+  keeps its comment-like parts. This page adds no mutation listener of
+  any kind. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Parser attributes, quietly</title></head>
+<body>
+<div id="src" title="a &amp; b &lt;c&gt; &quot;d&quot; &#233;t&eacute; caf&#xE9;" data-sq='it&apos;s "quoted" &amp; done' data-long="M0 0L10 10C20 20 30 30 40 40Z M1.5 2.25l3.75-4.5h-6z m-0.5,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 Z — ünïcödé ✓ end" data-cr="one&#13;two">text one &amp; two &lt; three — ünï ✓ <b>bold</b> four - five -- six -> seven</div>
+<textarea id="ta">a <!-- b --> c - d -- e -> f &amp; g</textarea>
+<script id="sc">var scriptText = "x <!-- y --> z - w -- v";</script>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)); out.push(l); console.log('parser-quiet-attributes: ' + l); }
+function $(id) { return document.getElementById(id); }
+
+/* the main parser's values */
+var s = $('src');
+ok('a double-quoted value with references', s.getAttribute('title'), 'a & b <c> "d" \u00e9t\u00e9 caf\u00e9');
+ok('a single-quoted value with references', s.getAttribute('data-sq'), 'it\'s "quoted" & done');
+ok('a long value with non-ASCII', s.getAttribute('data-long'),
+   'M0 0L10 10C20 20 30 30 40 40Z M1.5 2.25l3.75-4.5h-6z m-0.5,0 a2,2 0 1,0 4,0 a2,2 0 1,0 -4,0 Z \u2014 \u00fcn\u00efc\u00f6d\u00e9 \u2713 end');
+ok('a carriage return by reference', s.getAttribute('data-cr'), 'one\rtwo');
+ok('text with references and non-ASCII', s.firstChild.data, 'text one & two < three \u2014 \u00fcn\u00ef \u2713 ');
+ok('text with dashes and arrows', s.lastChild.data, ' four - five -- six -> seven');
+ok('a textarea keeps its comment-like text', $('ta').value, 'a <!-- b --> c - d -- e -> f & g');
+ok('a script keeps its comment-like text', scriptText, 'x <!-- y --> z - w -- v');
+
+/* the fragment parser's values, attributes and classes */
+var d = document.createElement('div');
+document.body.appendChild(d);
+d.innerHTML = '<p id="q1" class="a  b\tc" data-x="1" title=\'t&amp;u\' style="display:none">x\r\ny\rz</p>' +
+  '<p id="q2" data-v="&#x1F600;&lt;&gt;" hidden>w</p>';
+var q1 = $('q1');
+ok('innerHTML: an element is found by its id', q1 && q1.nodeName, 'P');
+ok('innerHTML: its classes', q1.className + '|' + q1.classList.length + '|' + q1.classList.contains('c'), 'a  b\tc|3|true');
+ok('innerHTML: a query by class', document.querySelectorAll('.b').length, 1);
+ok('innerHTML: an attribute selector', document.querySelectorAll('[data-x="1"]').length, 1);
+ok('innerHTML: a single-quoted value', q1.getAttribute('title'), 't&u');
+ok('innerHTML: its style is in force', getComputedStyle(q1).display, 'none');
+ok('innerHTML: carriage returns in text', q1.textContent, 'x\ny\nz');
+ok('innerHTML: an astral character by reference', $('q2').getAttribute('data-v'), '\ud83d\ude00<>');
+ok('innerHTML: a boolean attribute', $('q2').hidden, true);
+ok('innerHTML: the attribute count', q1.attributes.length, 5);
+ok('innerHTML: serialised again', d.innerHTML,
+   '<p id="q1" class="a  b\tc" data-x="1" title="t&amp;u" style="display:none">x\ny\nz</p><p id="q2" data-v="\ud83d\ude00&lt;&gt;" hidden="">w</p>');
+
+/* a sheet the fragment parser made, with media */
+d.insertAdjacentHTML('beforeend', '<style media="print">#q3 { margin-left: 33px }</style>' +
+  '<style>#q3 { padding-left: 7px }</style><span id="q3">s</span>');
+ok('innerHTML: a print sheet is not in force', getComputedStyle($('q3')).marginLeft, '0px');
+ok('innerHTML: a sheet is in force', getComputedStyle($('q3')).paddingLeft, '7px');
+
+/* scripts: one in a subtree put in runs once, one set by innerHTML never */
+var holder = document.createElement('div'), inner = document.createElement('section');
+var sc = document.createElement('script');
+sc.textContent = 'window.ranSubtree = (window.ranSubtree || 0) + 1;';
+inner.appendChild(sc);
+holder.appendChild(inner);
+ok('a script in a detached tree has not run', window.ranSubtree, undefined);
+document.body.appendChild(holder);
+ok('a script in a subtree put in ran once', window.ranSubtree, 1);
+var frag = document.createDocumentFragment(), fd = document.createElement('div');
+var sc2 = document.createElement('script');
+sc2.textContent = 'window.ranFragment = (window.ranFragment || 0) + 1;';
+fd.appendChild(sc2);
+frag.appendChild(fd);
+document.body.appendChild(frag);
+ok('a script in a fragment put in ran once', window.ranFragment, 1);
+d.innerHTML = '<div><script>window.ranInner = 1;<\/script></div>';
+ok('a script set by innerHTML did not run', window.ranInner, undefined);
+var moved = d.firstChild;
+holder.appendChild(moved);
+ok('nor once moved', window.ranInner, undefined);
+
+/* an attribute set by script after a parse is a change as before */
+q1.setAttribute('data-x', '2');
+ok('setAttribute after a parse', q1.getAttribute('data-x'), '2');
+ok('and a selector sees it', q1.matches('[data-x="2"]'), true);
+
+$('out').textContent = out.join('\n');
+console.log('parser-quiet-attributes: done');
+</script>
+</body></html>

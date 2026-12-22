@@ -1,0 +1,267 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 74b06cb..13e57b9 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1192,6 +1192,85 @@ static void css_hint_width(
+ 	}
+ }
+ 
++/**
++ * An <svg>'s width or height attribute as a CSS length (VitaSurf).
++ *
++ * On an outer <svg> they are presentation attributes for the width and
++ * height properties, as SVG 2 has them: a number is pixels, and a
++ * length or a percentage keeps its unit. "auto" and anything else that
++ * is not a length gives no hint.
++ */
++static bool svg_size_attribute(const char *data, css_fixed *length,
++		css_unit *unit)
++{
++	static const struct { const char *name; css_unit unit; } units[] = {
++		{ "px", CSS_UNIT_PX }, { "%", CSS_UNIT_PCT },
++		{ "em", CSS_UNIT_EM }, { "rem", CSS_UNIT_REM },
++		{ "ex", CSS_UNIT_EX }, { "pt", CSS_UNIT_PT },
++		{ "pc", CSS_UNIT_PC }, { "cm", CSS_UNIT_CM },
++		{ "mm", CSS_UNIT_MM }, { "in", CSS_UNIT_IN },
++		{ "vw", CSS_UNIT_VW }, { "vh", CSS_UNIT_VH },
++	};
++	size_t read, len, i, rest;
++	const char *u;
++
++	while (*data == ' ' || *data == '\t' || *data == '\n' ||
++			*data == '\r' || *data == '\f')
++		data++;
++	len = strlen(data);
++	while (len > 0 && (data[len - 1] == ' ' || data[len - 1] == '\t' ||
++			data[len - 1] == '\n' || data[len - 1] == '\r' ||
++			data[len - 1] == '\f'))
++		len--;
++	if (len == 0 || data[0] == '-' ||
++			parse_number(data, false, true, length, &read) == false)
++		return false;
++	u = data + read;
++	rest = len - read;
++	if (rest == 0) {
++		*unit = CSS_UNIT_PX;
++		return true;
++	}
++	for (i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
++		if (strlen(units[i].name) == rest &&
++				strncasecmp(u, units[i].name, rest) == 0) {
++			*unit = units[i].unit;
++			return true;
++		}
++	}
++	return false;
++}
++
++static void css_hint_svg_size(nscss_select_ctx *ctx, dom_node *node)
++{
++	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
++	dom_string *attr = NULL;
++
++	if (dom_element_get_attribute(node, corestring_dom_width, &attr) ==
++			DOM_NO_ERR && attr != NULL) {
++		if (svg_size_attribute(dom_string_data(attr),
++				&hint->data.length.value,
++				&hint->data.length.unit)) {
++			hint->prop = CSS_PROP_WIDTH;
++			hint->status = CSS_WIDTH_SET;
++			css_hint_advance(&hint);
++		}
++		dom_string_unref(attr);
++		attr = NULL;
++	}
++	if (dom_element_get_attribute(node, corestring_dom_height, &attr) ==
++			DOM_NO_ERR && attr != NULL) {
++		if (svg_size_attribute(dom_string_data(attr),
++				&hint->data.length.value,
++				&hint->data.length.unit)) {
++			hint->prop = CSS_PROP_HEIGHT;
++			hint->status = CSS_HEIGHT_SET;
++			css_hint_advance(&hint);
++		}
++		dom_string_unref(attr);
++	}
++}
++
+ static void css_hint_height_width_textarea(
+ 		nscss_select_ctx *ctx,
+ 		dom_node *node)
+@@ -1644,6 +1723,27 @@ css_error node_presentational_hint(void *pw, void *node,
+ 		tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 	}
+ 
++	/* an outer <svg>'s width and height (VitaSurf): Audiobookshelf's
++	 * author placeholder, width="140%", was the size of its box */
++	if (tag_type == DOM_HTML_ELEMENT_TYPE__UNKNOWN) {
++		dom_string *ns = NULL, *name = NULL;
++
++		if (dom_node_get_namespace(node, &ns) == DOM_NO_ERR &&
++				ns != NULL &&
++				dom_string_isequal(ns,
++					corestring_dom_svg_namespace) &&
++				dom_node_get_local_name(node, &name) ==
++					DOM_NO_ERR && name != NULL &&
++				dom_string_caseless_lwc_isequal(name,
++					corestring_lwc_svg)) {
++			css_hint_svg_size(pw, node);
++		}
++		if (ns != NULL)
++			dom_string_unref(ns);
++		if (name != NULL)
++			dom_string_unref(name);
++	}
++
+ 	switch (tag_type) {
+ 	case DOM_HTML_ELEMENT_TYPE_TH:
+ 	case DOM_HTML_ELEMENT_TYPE_TD:
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 3ea6aad..358a3f7 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2422,8 +2422,22 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 				svg_buf_lit(b, " ");
+ 				svg_buf_append(b, nd, nl);
+ 				svg_buf_lit(b, "=\"");
+-				if (dom_node_get_node_value(attr, &value) ==
+-						DOM_NO_ERR && value != NULL) {
++				if (root && ((nl == 5 &&
++						strncmp(nd, "width", 5) == 0) ||
++						(nl == 6 &&
++						strncmp(nd, "height", 6) == 0))) {
++					/* the outer <svg>'s viewport is its
++					 * box, which its width and height size
++					 * as CSS does (css_hint_svg_size), so
++					 * the graphic is drawn to fill the box
++					 * (VitaSurf): parsed for the box, a
++					 * width of 140% was 1.4 boxes and the
++					 * drawing shrunk back into it, off its
++					 * centre */
++					svg_buf_lit(b, "100%");
++				} else if (dom_node_get_node_value(attr,
++						&value) == DOM_NO_ERR &&
++						value != NULL) {
+ 					const char *vd = dom_string_data(value);
+ 					size_t vl = dom_string_byte_length(value);
+ 					bool paint = (nl == 4 &&
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index fd076f1..1c7367e 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2043,6 +2043,7 @@ bool layout_table(
+ 	unsigned int *row_span;
+ 	int *excess_y;
+ 	int table_width, min_width = 0, max_width = 0;
++	int table_min_set = 0;
+ 	int required_width = 0;
+ 	int x, remainder = 0, count = 0;
+ 	int table_height = 0;
+@@ -2161,6 +2162,34 @@ bool layout_table(
+ 						table->margin[RIGHT]));
+ 	}
+ 
++	/* a table's min-width and max-width hold its width as they hold a
++	 * block's, measured as its width is, border included (VitaSurf):
++	 * they had been ignored, so Audiobookshelf's narrator table,
++	 * width: 100% and max-width: 42rem, ran the screen's width */
++	{
++		int lim, edges = table->border[LEFT].width +
++				table->border[RIGHT].width;
++
++		if (css_computed_max_width_px(style, &content->unit_len_ctx,
++				available_width, &lim) == CSS_MAX_WIDTH_SET) {
++			lim -= edges;
++			if (lim < 0)
++				lim = 0;
++			if (table_width != AUTO && table_width > lim)
++				table_width = lim;
++			if (auto_width > lim)
++				auto_width = lim;
++		}
++		if (css_computed_min_width_px(style, &content->unit_len_ctx,
++				available_width, &lim) == CSS_MIN_WIDTH_SET) {
++			lim -= edges;
++			if (table_width != AUTO && table_width < lim)
++				table_width = auto_width = lim;
++			else if (table_width == AUTO && lim > 0)
++				table_min_set = lim;
++		}
++	}
++
+ 	/* Find any table height specified within CSS/HTML */
+ 	htype = css_computed_height(style, &value, &unit);
+ 	if (htype == CSS_HEIGHT_SET) {
+@@ -2324,6 +2353,14 @@ bool layout_table(
+ 	min_width += (columns + 1) * border_spacing_h;
+ 	max_width += (columns + 1) * border_spacing_h;
+ 
++	/* an auto-width table narrower than its min-width takes it, as a
++	 * table of that width would (VitaSurf) */
++	if (table_width == AUTO && table_min_set > 0 &&
++			(max_width < auto_width ? max_width : auto_width) <
++				table_min_set) {
++		table_width = auto_width = table_min_set;
++	}
++
+ 	if (auto_width <= min_width) {
+ 		/* not enough space: minimise column widths */
+ 		for (i = 0; i < columns; i++) {
+diff --git a/content/handlers/html/table.c b/content/handlers/html/table.c
+index f8762e8..2e9cd83 100644
+--- a/content/handlers/html/table.c
++++ b/content/handlers/html/table.c
+@@ -808,6 +808,33 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
+ }
+ 
+ 
++/**
++ * A cell's width for its column's type (VitaSurf): a calc() is resolved
++ * to pixels when it needs no percentage, and is auto when it does, as
++ * the column cannot be sized from it here. A calc() had been taken as a
++ * length in the calc's own unit, and Tailwind writes every width so
++ * (w-24 is calc(var(--spacing) * 24)): Audiobookshelf's narrator table
++ * gave its 96 pixel column 243.
++ */
++static enum css_width_e table_cell_width(const css_unit_ctx *unit_len_ctx,
++		const css_computed_style *style, css_fixed *value,
++		css_unit *unit)
++{
++	enum css_width_e type = css_computed_width(style, value, unit);
++	int px;
++
++	/* a calc() reads as auto with the calc unit */
++	if (*unit == CSS_UNIT_CALC) {
++		*unit = CSS_UNIT_PX;
++		if (css_computed_width_px(style, unit_len_ctx, -1, &px) !=
++				CSS_WIDTH_SET)
++			return CSS_WIDTH_AUTO;
++		*value = INTTOFIX(px);
++		return CSS_WIDTH_SET;
++	}
++	return type;
++}
++
+ /* exported interface documented in html/table.h */
+ bool
+ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table)
+@@ -852,7 +879,8 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
+ 					col[i].positioned = false;
+ 				}
+ 
+-				type = css_computed_width(cell->style, &value, &unit);
++				type = table_cell_width(unit_len_ctx, cell->style,
++						&value, &unit);
+ 
+ 				/* fixed width takes priority over any other width type */
+ 				if (col[i].type != COLUMN_WIDTH_FIXED &&
+@@ -919,7 +947,8 @@ table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table
+ 				if (!unknown_columns)
+ 					continue;
+ 
+-				type = css_computed_width(cell->style, &value, &unit);
++				type = table_cell_width(unit_len_ctx, cell->style,
++						&value, &unit);
+ 
+ 				/* if cell is fixed width, and all spanned columns are fixed
+ 				 * or unknown width, split extra width among unknown columns */

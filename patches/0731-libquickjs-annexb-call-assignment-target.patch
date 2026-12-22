@@ -1,0 +1,80 @@
+diff --git a/quickjs.c b/quickjs.c
+index 6fb2fc1..721ce19 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -20069,6 +20069,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+ #define JS_THROW_VAR_UNINITIALIZED  2
+ #define JS_THROW_ERROR_DELETE_SUPER   3
+ #define JS_THROW_ERROR_ITERATOR_THROW 4
++#define JS_THROW_ERROR_CALL_TARGET    5
+             {
+                 JSAtom atom;
+                 int type;
+@@ -20089,6 +20090,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 else
+                 if (type == JS_THROW_ERROR_ITERATOR_THROW)
+                     JS_ThrowTypeError(ctx, "iterator does not have a throw method");
++                else
++                if (type == JS_THROW_ERROR_CALL_TARGET)
++                    JS_ThrowReferenceError(ctx, "invalid assignment left-hand side");
+                 else
+                     JS_ThrowInternalError(ctx, "invalid throw var type %d", type);
+             }
+@@ -23984,6 +23988,11 @@ typedef struct JSFunctionDef {
+ 
+     DynBuf byte_code;
+     int last_opcode_pos; /* -1 if no last opcode */
++    /* where the call of the last CallExpression Arguments was emitted
++       (not new, super, a tagged template or an optional chain): Annex
++       B lets sloppy code assign to one, a ReferenceError once it has
++       been called (VitaSurf); -1 if none */
++    int last_call_pos;
+     /* an array literal of literals just parsed, where its first push
+        begins and where its array_from ends; 0 if none (VitaSurf) */
+     int lit_arr_start;
+@@ -29112,6 +29121,26 @@ static __exception int get_lvalue(JSParseState *s, int *popcode, int *pscope,
+         depth = 3;
+         break;
+     default:
++        /* Annex B: in sloppy code a CallExpression Arguments is a target
++           of =, a compound assignment, ++, -- and for-in/of, which throws
++           a ReferenceError once the call has been made, before anything
++           else is evaluated (VitaSurf). The code after the throw is
++           dead, and stands for an element reference to keep the
++           caller's code well formed. */
++        if (!fd->is_strict_mode && fd->last_call_pos >= 0 &&
++            fd->last_call_pos == fd->last_opcode_pos &&
++            (tok == '=' || (tok >= TOK_MUL_ASSIGN && tok <= TOK_POW_ASSIGN) ||
++             tok == TOK_INC || tok == TOK_DEC || tok == TOK_FOR)) {
++            emit_op(s, OP_throw_error);
++            emit_atom(s, JS_ATOM_NULL);
++            emit_u8(s, JS_THROW_ERROR_CALL_TARGET);
++            emit_op(s, OP_undefined);
++            emit_op(s, OP_undefined);
++            emit_op(s, OP_get_array_el);
++            opcode = OP_get_array_el;
++            depth = 2;
++            break;
++        }
+     invalid_lvalue:
+         if (tok == TOK_FOR) {
+             return js_parse_error(s, "invalid for in/of left hand-side");
+@@ -30679,6 +30708,10 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
+                     break;
+                 }
+             }
++            if (call_type != FUNC_CALL_NEW &&
++                call_type != FUNC_CALL_SUPER_CTOR &&
++                call_type != FUNC_CALL_TEMPLATE && !has_optional_chain)
++                fd->last_call_pos = fd->last_opcode_pos;
+             call_type = FUNC_CALL_NORMAL;
+         } else if (s->token.val == '.') {
+             if (next_token(s))
+@@ -35520,6 +35553,7 @@ static JSFunctionDef *js_new_function_def(JSContext *ctx,
+     fd->is_func_expr = is_func_expr;
+     js_dbuf_init(ctx, &fd->byte_code);
+     fd->last_opcode_pos = -1;
++    fd->last_call_pos = -1;
+     fd->func_name = JS_ATOM_NULL;
+     fd->var_object_idx = -1;
+     fd->arg_var_object_idx = -1;

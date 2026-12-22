@@ -1,0 +1,667 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index c494833..dac9a0a 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3462,10 +3462,24 @@ static bool show_hide_allowed(const html_content *c)
+ 			 c->base.status == CONTENT_STATUS_DONE) &&
+ 			c->drag_type == HTML_DRAG_NONE &&
+ 			c->selection_type == HTML_SELECTION_NONE &&
+-			c->focus_type == HTML_FOCUS_SELF &&
++			(c->focus_type == HTML_FOCUS_SELF ||
++			 c->focus_type == HTML_FOCUS_TEXTAREA) &&
+ 			c->visible_select_menu == NULL;
+ }
+ 
++/*
++ * The focused text field's box, which an in-place change may not take
++ * out or build again (VitaSurf): the page is updated in place while a
++ * field has the focus, as a list of results under a search field is,
++ * where every change had waited for the field to lose it, but the
++ * focus points at this box. NULL with no field focused.
++ */
++static const struct box *focused_field_box(const html_content *c)
++{
++	return c->focus_type == HTML_FOCUS_TEXTAREA ?
++			c->focus_owner.textarea : NULL;
++}
++
+ /** Forget the boxes of the nodes in a detached box subtree. */
+ static void html_clear_box_nodes(struct box *b)
+ {
+@@ -4135,6 +4149,7 @@ static bool hide_subtree_unsafe(html_content *c, const struct box *b,
+ 
+ 	for (; b != NULL; b = b->next) {
+ 		if (++*count > 4000 ||
++				(b == focused_field_box(c) && b != NULL) ||
+ 				(!frames_ok && ((b->flags & IFRAME) ||
+ 					b->iframe != NULL)) ||
+ 				(b->object != NULL &&
+@@ -4236,12 +4251,33 @@ static void hide_note_scroll(const struct box *b)
+ 					scrollbar_get_offset(b->scroll_y) : 0);
+ }
+ 
++/**
++ * A box leaving the tree lets go of its form control, which lives with
++ * the document and is found again by the box built for its element, and
++ * the focus no longer names it (VitaSurf): set quietly, as the tree is
++ * being changed. The in-place changes keep the focused field's box
++ * (focused_field_box), so the second is a guard.
++ */
++static void hide_unlink_gadget(struct box *b)
++{
++	html_content *h;
++
++	if (b->gadget == NULL || b->gadget->box != b)
++		return;
++	h = b->gadget->html;
++	b->gadget->box = NULL;
++	if (h != NULL && h->focus_type == HTML_FOCUS_TEXTAREA &&
++	    h->focus_owner.textarea == b) {
++		h->focus_type = HTML_FOCUS_SELF;
++		h->focus_owner.self = true;
++	}
++}
++
+ static void hide_unlink_gadgets(struct box *b)
+ {
+ 	for (; b != NULL; b = b->next) {
+ 		hide_note_scroll(b);
+-		if (b->gadget != NULL && b->gadget->box == b)
+-			b->gadget->box = NULL;
++		hide_unlink_gadget(b);
+ 		if (b->children != NULL)
+ 			hide_unlink_gadgets(b->children);
+ 	}
+@@ -4284,7 +4320,8 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 	for (b = box; ; b = b->next) {
+ 		if (b == NULL || b->parent != pb)
+ 			return false;
+-		if ((!show_iframes_ok(c) && ((b->flags & IFRAME) ||
++		if (b == focused_field_box(c) ||
++				(!show_iframes_ok(c) && ((b->flags & IFRAME) ||
+ 					b->iframe != NULL)) ||
+ 				(b->object != NULL && content_get_type(
+ 					b->object) == CONTENT_HTML) ||
+@@ -4296,8 +4333,7 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 	}
+ 	for (b = box; ; b = b->next) {
+ 		hide_note_scroll(b);
+-		if (b->gadget != NULL && b->gadget->box == b)
+-			b->gadget->box = NULL;
++		hide_unlink_gadget(b);
+ 		if (b->children != NULL)
+ 			hide_unlink_gadgets(b->children);
+ 		if (b == last)
+@@ -4379,15 +4415,19 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 		hide_why = "it is a frame of a window that is not the page's";
+ 		return false;
+ 	}
++	if (box == focused_field_box(c)) {
++		hide_why = "it is the focused field";
++		return false;
++	}
+ 	if (box->children != NULL &&
+ 			hide_subtree_unsafe(c, box->children, &count)) {
+ 		hide_why = count > 4000 ? "it holds too many boxes" :
+-				"it holds a frame or object";
++				"it holds a frame, an object or the focused "
++				"field";
+ 		return false;
+ 	}
+ 	hide_note_scroll(box);
+-	if (box->gadget != NULL && box->gadget->box == box)
+-		box->gadget->box = NULL;
++	hide_unlink_gadget(box);
+ 	if (box->children != NULL)
+ 		hide_unlink_gadgets(box->children);
+ 
+@@ -4788,11 +4828,12 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 	bool flex, same;
+ 	unsigned count = 0;
+ 
+-	if (b->children != NULL &&
+-			hide_subtree_unsafe(c, b->children, &count)) {
++	if (b == focused_field_box(c) || (b->children != NULL &&
++			hide_subtree_unsafe(c, b->children, &count))) {
+ 		restyle_why = count > 4000 ? "the blocks around the change "
+ 				"are too big to build on their own" :
+-				"a frame or object is near the change";
++				"a frame, an object or the focused field is "
++				"near the change";
+ 		*give_up = true;
+ 		return false;
+ 	}
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index cfd0c85..5f95684 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -22,6 +22,8 @@
+  * HTML internal font handling implementation.
+  */
+ 
++#include <math.h>
++
+ #include "utils/nsoption.h"
+ #include "netsurf/plot_style.h"
+ #include "netsurf/layout.h"
+@@ -214,3 +216,35 @@ void font_plot_style_from_css(
+ 	fstyle->foreground = nscss_color_to_ns(col);
+ 	fstyle->background = 0;
+ }
++
++
++/* exported interface documented in html/font.h */
++bool html_font_vertical_metrics(const plot_font_style_t *fstyle,
++		float *ascent, float *descent, float *line)
++{
++	if (guit->layout->aspect == NULL ||
++	    guit->layout->aspect(fstyle, 5, ascent) != NSERROR_OK ||
++	    guit->layout->aspect(fstyle, 6, descent) != NSERROR_OK ||
++	    guit->layout->aspect(fstyle, 7, line) != NSERROR_OK ||
++	    !(*ascent > 0) || !(*line > 0))
++		return false;
++	return true;
++}
++
++
++/* exported interface documented in html/font.h */
++float html_text_baseline(const plot_font_style_t *fstyle, int height)
++{
++	float ascent, descent, line, em;
++
++	if (fstyle == NULL || fstyle->size <= 0 ||
++	    !html_font_vertical_metrics(fstyle, &ascent, &descent, &line))
++		return height * 0.75f;
++	/* the em in pixels: the size is in points */
++	em = (float) fstyle->size / PLOT_STYLE_SCALE *
++			FIXTOFLT(nscss_screen_dpi) / 72.0f;
++	/* rounded to the pixel, as Blink's font metrics are */
++	ascent = roundf(ascent * em);
++	descent = roundf(descent * em);
++	return (height - (ascent + descent)) / 2 + ascent;
++}
+diff --git a/content/handlers/html/font.h b/content/handlers/html/font.h
+index 26f5bf2..18b2ed9 100644
+--- a/content/handlers/html/font.h
++++ b/content/handlers/html/font.h
+@@ -27,6 +27,8 @@
+ #ifndef NETSURF_HTML_FONT_H
+ #define NETSURF_HTML_FONT_H
+ 
++#include <stdbool.h>
++
+ struct plot_font_style;
+ 
+ /**
+@@ -40,4 +42,19 @@ void font_plot_style_from_css(const css_unit_ctx *unit_len_ctx,
+ 			      const css_computed_style *css,
+ 			      struct plot_font_style *fstyle);
+ 
++/**
++ * A font's ascent, descent and normal line height over its em
++ * (VitaSurf), from the frontend's font; false when it cannot say.
++ */
++bool html_font_vertical_metrics(const struct plot_font_style *fstyle,
++		float *ascent, float *descent, float *line);
++
++/**
++ * Where text's baseline falls in a line box of the given height
++ * (VitaSurf): half the leading the font leaves above it, and its
++ * ascent, as CSS 2.1's inline formatting has it; three quarters of the
++ * height when the font cannot say.
++ */
++float html_text_baseline(const struct plot_font_style *fstyle, int height);
++
+ #endif
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ef7bb63..ef0aeb7 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2714,6 +2714,29 @@ static void html_relayout_done(html_content *c, bool success)
+ 
+ 
+ /* exported interface documented in html/private.h */
++/** Whether a node is no longer in its document (VitaSurf). */
++static bool html_node_detached(dom_node *node)
++{
++	dom_node *n = dom_node_ref(node), *up = NULL;
++	dom_node_type type = DOM_ELEMENT_NODE;
++	bool detached = true;
++
++	while (n != NULL) {
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
++		    type == DOM_DOCUMENT_NODE) {
++			detached = false;
++			break;
++		}
++		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(n);
++		n = up;
++	}
++	if (n != NULL)
++		dom_node_unref(n);
++	return detached;
++}
++
+ nserror html_relayout(html_content *htmlc)
+ {
+ 	dom_node *html = NULL;
+@@ -2722,6 +2745,23 @@ nserror html_relayout(html_content *htmlc)
+ 	struct content_html_object *old_objects;
+ 	nserror err;
+ 
++	/* a focused text field a script took out of the document gives
++	 * the focus back to the page, as a browser's focus goes to the
++	 * body, where it had held every rebuild off for good (VitaSurf):
++	 * Hardcopy's React login form, replaced by the app once signed
++	 * in, stayed on the screen with its password field focused */
++	if (htmlc->focus_type == HTML_FOCUS_TEXTAREA &&
++	    htmlc->focus_owner.textarea != NULL &&
++	    htmlc->focus_owner.textarea->gadget != NULL &&
++	    htmlc->focus_owner.textarea->gadget->node != NULL &&
++	    html_node_detached(htmlc->focus_owner.textarea->gadget->node)) {
++		union html_focus_owner fo;
++
++		fo.self = true;
++		html_set_focus(htmlc, HTML_FOCUS_SELF, fo, true, 0, 0, 0,
++			       NULL);
++	}
++
+ 	if (htmlc->layout == NULL || htmlc->bctx == NULL ||
+ 	    htmlc->box_conversion_context != NULL ||
+ 	    htmlc->reflowing || htmlc->base.locked ||
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index bbdb337..91a46c3 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -64,6 +64,81 @@
+ #include "html/interaction.h"
+ #include "html/box_construct.h"
+ 
++
++/**
++ * The form a submit button belongs to, from the DOM (VitaSurf): its form
++ * attribute's element, else the nearest form above it. A form a script
++ * made has no form the content knows, so its controls are filed under
++ * none, and a tap on its submit button submitted nothing: Hardcopy's
++ * React login form never sent its request. NULL for none; the caller
++ * unrefs what it gets.
++ */
++static dom_node *html_form_owner_node(dom_node *control)
++{
++	dom_string *attr = NULL, *value = NULL, *name = NULL;
++	dom_node *n = NULL, *up;
++
++	if (control == NULL)
++		return NULL;
++	if (dom_string_create((const uint8_t *)"form", 4, &attr) ==
++			DOM_NO_ERR &&
++	    dom_element_get_attribute(control, attr, &value) == DOM_NO_ERR &&
++	    value != NULL && dom_string_byte_length(value) > 0) {
++		dom_document *doc = NULL;
++		dom_element *el = NULL;
++
++		if (dom_node_get_owner_document(control, &doc) == DOM_NO_ERR &&
++		    doc != NULL) {
++			if (dom_document_get_element_by_id(doc, value, &el) !=
++					DOM_NO_ERR)
++				el = NULL;
++			dom_node_unref(doc);
++		}
++		dom_string_unref(value);
++		dom_string_unref(attr);
++		if (el != NULL) {
++			if (dom_node_get_node_name(el, &name) == DOM_NO_ERR &&
++			    name != NULL &&
++			    strcasecmp(dom_string_data(name), "FORM") == 0) {
++				dom_string_unref(name);
++				return (dom_node *) el;
++			}
++			if (name != NULL)
++				dom_string_unref(name);
++			dom_node_unref(el);
++		}
++		return NULL;
++	}
++	if (value != NULL)
++		dom_string_unref(value);
++	if (attr != NULL)
++		dom_string_unref(attr);
++
++	if (dom_node_get_parent_node(control, &n) != DOM_NO_ERR)
++		return NULL;
++	while (n != NULL) {
++		dom_node_type type = DOM_NODE_TYPE_COUNT;
++
++		name = NULL;
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
++		    type == DOM_ELEMENT_NODE &&
++		    dom_node_get_node_name(n, &name) == DOM_NO_ERR &&
++		    name != NULL) {
++			bool form = strcasecmp(dom_string_data(name),
++					       "FORM") == 0;
++
++			dom_string_unref(name);
++			if (form)
++				return n;
++		}
++		if (dom_node_get_parent_node(n, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(n);
++		n = up;
++	}
++	return NULL;
++}
++
+ /**
+  * Get pointer shape for given box
+  *
+@@ -1006,6 +1081,18 @@ gadget_mouse_action(html_content *html,
+ 				mas->result.action = ACTION_SUBMIT;
+ 			}
+ 		}
++		/* a form only the DOM knows, a script's (VitaSurf) */
++		else if (mas->gadget.control->node != NULL &&
++			 (mouse & (BROWSER_MOUSE_CLICK_1 |
++				   BROWSER_MOUSE_CLICK_2))) {
++			dom_node *f = html_form_owner_node(
++					mas->gadget.control->node);
++
++			if (f != NULL) {
++				dom_node_unref(f);
++				mas->result.action = ACTION_SUBMIT;
++			}
++		}
+ #ifndef __vita__
+ 		else {
+ 			mas->result.status = messages_get("FormBadSubmit");
+@@ -2185,6 +2272,33 @@ mouse_action_drag_none(html_content *html,
+ 		 * form-associated custom elements add to the entries, and
+ 		 * the body is the HTML standard's encoding (VitaSurf).
+ 		 */
++		if (mas.gadget.control->form == NULL &&
++		    mas.gadget.control->node != NULL) {
++			/* a form only the DOM knows goes to script, which
++			 * reads the controls' values from the DOM, or with
++			 * no script nowhere (VitaSurf) */
++			dom_node *f = html_form_owner_node(
++					mas.gadget.control->node);
++			bool sent = false;
++
++			if (f != NULL && html_script_realm(html)) {
++				int ix = 0, iy = 0;
++
++				if (mas.gadget.control->type == GADGET_IMAGE) {
++					ix = x - mas.gadget.box_x;
++					iy = y - mas.gadget.box_y;
++				}
++				sent = js_submit(html->jsthread, f,
++						 mas.gadget.control->node,
++						 ix, iy);
++			}
++			if (f != NULL)
++				dom_node_unref(f);
++			NSLOG(netsurf, INFO, "click: a form only the DOM "
++			      "knows %s", sent ? "went to script" :
++			      "was not submitted");
++			break;
++		}
+ 		if (mas.gadget.control->form != NULL &&
+ 		    mas.gadget.control->form->node != NULL &&
+ 		    html_script_realm(html)) {
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 4252184..8f9accb 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -3206,7 +3206,26 @@ static int line_height(
+ 	}
+ 
+ 	if (lhtype == CSS_LINE_HEIGHT_NORMAL) {
+-		/* Normal => use a constant of 1.3 * font-size */
++		/* the font's own: its ascent, descent and line gap over its
++		 * em, as Chrome takes them (VitaSurf), where every normal
++		 * line had been 1.3 em, 21 pixels for 16 pixel DejaVu Sans
++		 * where Chrome gives 19; 1.3 when the font cannot say */
++		plot_font_style_t fs;
++		float ascent, descent, line;
++
++		font_plot_style_from_css(unit_len_ctx, style, &fs);
++		if (html_font_vertical_metrics(&fs, &ascent, &descent,
++				&line)) {
++			/* each part rounded to the pixel and then added,
++			 * as Blink's font metrics are */
++			float em = FIXTOFLT(css_unit_len2device_px(style,
++					unit_len_ctx, F_1, CSS_UNIT_EM));
++			float gap = line - ascent - descent;
++
++			return (int) lroundf(ascent * em) +
++				(int) lroundf(descent * em) +
++				(gap > 0 ? (int) lroundf(gap * em) : 0);
++		}
+ 		lhvalue = FLTTOFIX(1.3);
+ 		lhtype = CSS_LINE_HEIGHT_NUMBER;
+ 	}
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 9df8c53..88c10b2 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -209,6 +209,8 @@ text_redraw(const char *utf8_text,
+ 	nserror res;
+ 	const char *visual = NULL;
+ 	size_t visual_len;
++	/* the baseline from the font's ascent and descent (VitaSurf) */
++	float baseline = html_text_baseline(fstyle, height);
+ 
+ 	/* right-to-left text in the order it is seen, Arabic joined
+ 	 * (VitaSurf). The selection's offsets are into the text as it
+@@ -304,7 +306,7 @@ text_redraw(const char *utf8_text,
+ 			    (ctx->plot->text(ctx,
+ 					     &plot_fstyle,
+ 					     x,
+-					     y + (int)(height * 0.75 * scale),
++					     y + (int)(baseline * scale),
+ 					     utf8_text,
+ 					     start_idx) != NSERROR_OK))
+ 				return false;
+@@ -350,7 +352,7 @@ text_redraw(const char *utf8_text,
+ 			    (ctx->plot->text(ctx,
+ 					     &fstyle_hback,
+ 					     x,
+-					     y + (int)(height * 0.75 * scale),
++					     y + (int)(baseline * scale),
+ 					     utf8_text,
+ 					     endtxt_idx) != NSERROR_OK)) {
+ 				return false;
+@@ -375,7 +377,7 @@ text_redraw(const char *utf8_text,
+ 					res = ctx->plot->text(ctx,
+ 							      &plot_fstyle,
+ 							      x,
+-							      y + (int)(height * 0.75 * scale),
++							      y + (int)(baseline * scale),
+ 							      utf8_text,
+ 							      utf8_len);
+ 					if (res != NSERROR_OK) {
+@@ -395,7 +397,7 @@ text_redraw(const char *utf8_text,
+ 		res = ctx->plot->text(ctx,
+ 				      &plot_fstyle,
+ 				      x,
+-				      y + (int) (height * 0.75 * scale),
++				      y + (int)(baseline * scale),
+ 				      utf8_text,
+ 				      utf8_len);
+ 		if (res != NSERROR_OK) {
+@@ -2519,7 +2521,7 @@ static bool html_redraw_emphasis(const html_content *html,
+ 		 * the mark's glyph rising 0.8 of its size */
+ 		float px = (float) text_style->size * 4 / 3 /
+ 				PLOT_STYLE_SCALE;
+-		float base = box->height * 0.75f;
++		float base = html_text_baseline(text_style, box->height);
+ 
+ 		mark_y = y + (int) ((under ? base + 0.6f * px :
+ 				base - 0.8f * px) * scale);
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 62705f9..01c21f3 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -133,7 +133,7 @@ typedef struct fb_faceid_s {
+ 	uint8_t liga_start_char[128 / 8];
+ 	/* font-size-adjust's metrics over the em, as they are read
+ 	 * (VitaSurf): a bit in aspect_known for each */
+-	float aspect[5];
++	float aspect[8];
+ 	uint8_t aspect_known;
+ 	/*
+ 	 * A variable font (VitaSurf): whether the face has a weight axis,
+@@ -1746,7 +1746,7 @@ static nserror fb_font_aspect(const plot_font_style_t *fstyle, int metric,
+ 	TT_OS2 *os2;
+ 	int units = 0;
+ 
+-	if (metric < 0 || metric > 4)
++	if (metric < 0 || metric > 7)
+ 		return NSERROR_BAD_PARAMETER;
+ 	fb_fill_scalar(fstyle, &srec);
+ 	fb_face = (fb_faceid_t *) srec.face_id;
+@@ -1774,6 +1774,40 @@ static nserror fb_font_aspect(const plot_font_style_t *fstyle, int metric,
+ 	case 2:
+ 		units = fb_glyph_units(face, '0', true);
+ 		break;
++	case 5:
++	case 6:
++	case 7: {
++		/* the ascent, the descent and the normal line height, as
++		 * Chrome reads them on Linux (VitaSurf): hhea's, as FreeType
++		 * gives them, or OS/2's typographic ones when the font asks
++		 * for those (USE_TYPO_METRICS); NetSurf had placed text's
++		 * baseline at three quarters of its line and made a normal
++		 * line 1.3 em, so an icon font's glyphs, which stand on the
++		 * baseline an em tall, sat a few pixels high */
++		int asc = face->ascender, desc = -face->descender;
++		int gap = face->height - face->ascender + face->descender;
++
++		if (os2 != NULL && (os2->fsSelection & (1 << 7)) &&
++		    os2->sTypoAscender > 0) {
++			asc = os2->sTypoAscender;
++			desc = -os2->sTypoDescender;
++			gap = os2->sTypoLineGap;
++		}
++		if (gap < 0)
++			gap = 0;
++		if (desc < 0)
++			desc = 0;
++		units = metric == 5 ? asc : metric == 6 ? desc :
++				asc + desc + gap;
++		/* a descent of 0 is a real answer, kept as a tiny one */
++		if (metric == 6 && units == 0) {
++			fb_face->aspect[metric] = 1e-6f;
++			fb_face->aspect_known |= (uint8_t) (1 << metric);
++			*aspect = fb_face->aspect[metric];
++			return NSERROR_OK;
++		}
++		break;
++	}
+ 	default:
+ 		units = fb_glyph_units(face, 0x6c34, metric == 3);
+ 		if (units <= 0)
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index af95451..ffb75f4 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -28,6 +28,7 @@
+ #include "utils/messages.h"
+ #include "utils/nsurl.h"
+ #include "netsurf/mouse.h"
++#include "netsurf/keypress.h"
+ #include "netsurf/window.h"
+ #include "netsurf/browser_window.h"
+ #include "netsurf/plotters.h"
+@@ -737,6 +738,33 @@ monkey_window_handle_command(int argc, char **argv)
+ 		monkey_window_handle_reload(argc, argv);
+ 	} else if (strcmp(argv[1], "EXEC") == 0) {
+ 		monkey_window_handle_exec(argc, argv);
++	} else if (strcmp(argv[1], "TYPE") == 0) {
++		/* `WINDOW TYPE WIN` _%id%_ _%text%_: replace the focused
++		 * field's text by key presses, as the Vita's keyboard does
++		 * (VitaSurf): select all, then each character, the words
++		 * joined by single spaces */
++		struct gui_window *gw;
++		int i;
++
++		if (argc < 4) {
++			moutf(MOUT_ERROR, "WINDOW TYPE ARGS BAD\n");
++			return;
++		}
++		gw = monkey_find_window_by_num(atoi(argv[3]));
++		if (gw == NULL) {
++			moutf(MOUT_ERROR, "WINDOW NUM BAD");
++			return;
++		}
++		browser_window_key_press(gw->bw, NS_KEY_SELECT_ALL);
++		for (i = 4; i < argc; i++) {
++			const unsigned char *p = (const unsigned char *)argv[i];
++
++			if (i > 4)
++				browser_window_key_press(gw->bw, ' ');
++			for (; *p != '\0'; p++)
++				browser_window_key_press(gw->bw, *p);
++		}
++		moutf(MOUT_WINDOW, "TYPED WIN %s", argv[3]);
+ 	} else if (strcmp(argv[1], "CLICK") == 0) {
+ 		monkey_window_handle_click(argc, argv);
+ 	} else if (strcmp(argv[1], "MOVE") == 0) {
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index 68f80f5..5eb2f70 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -341,6 +341,27 @@ static nserror nsfont_aspect(const plot_font_style_t *fstyle, int metric,
+ 	static const float aspects[] = { 0.5f, 0.7f, 1.0f, 1.0f, 1.0f };
+ 
+ 	(void) fstyle;
++	if (metric >= 5 && metric <= 7) {
++		/* the ascent, descent and normal line height of the
++		 * harness's DejaVu, when it has one, as the framebuffer
++		 * reads a face's (VitaSurf); without, the layout's own
++		 * defaults, which the regression pages were made with */
++#ifdef VITASURF_MONKEY_FREETYPE
++		if (ft_ready()) {
++			FT_Face face = ft_face[fstyle->weight >= 600 ? 1 : 0];
++			int asc = face->ascender, desc = -face->descender;
++			int line = face->height;
++
++			if (face->units_per_EM == 0)
++				return NSERROR_NOT_FOUND;
++			*aspect = (float) (metric == 5 ? asc :
++					metric == 6 ? desc : line) /
++					face->units_per_EM;
++			return NSERROR_OK;
++		}
++#endif
++		return NSERROR_NOT_FOUND;
++	}
+ 	if (metric < 0 || metric > 4)
+ 		return NSERROR_BAD_PARAMETER;
+ 	*aspect = aspects[metric];
+diff --git a/resources/default.css b/resources/default.css
+index 9c275ea..168ca0b 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -8,7 +8,9 @@ html { display: block; }
+ 
+ head { display: none; }
+ 
+-body { display: block; margin: 8px; line-height: 1.33; }
++/* no line-height of its own: normal, the font's, as Chrome's sheet
++ * leaves it (VitaSurf) */
++body { display: block; margin: 8px; }
+ 
+ div { display: block; }
+ 
+@@ -114,7 +116,7 @@ form { display: block; }
+ 
+ input, button { background-color: #fff; color: #000; text-align: left;
+ 	font-family: sans-serif; width: auto; height: auto;
+-	border: 1px solid #444; padding: 2px 3px; line-height: 1.33;
++	border: 1px solid #444; padding: 2px 3px; line-height: normal;
+ 	margin: 0; box-sizing: border-box; }
+ /* a button's content may overflow it, as in browsers; a field's is cut
+  * off (VitaSurf) */

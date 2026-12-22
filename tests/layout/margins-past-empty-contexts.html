@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- A box that makes a formatting context of its own (a flex or grid
+     container, a flow root, a box whose overflow is not visible) is one
+     margins never collapse through, empty or not, as CSS 2.1's 8.3.1 has
+     it (VitaSurf): an empty one counted as nothing, so the margin before
+     a block holding it went inside that block, above the empty box, and
+     the block's own top sat a margin too high. Expected: every line PASS,
+     the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+.m { margin-bottom: 30px }
+.h { height: 10px }
+</style></head><body>
+<div id="p" class="h m"></div>
+<div id="c"><div id="c1" style="display:flex"></div></div>
+<div id="x" class="h"></div>
+<div id="q" class="h m"></div>
+<div id="d" class="m"><div id="d1" style="display:flex"></div></div>
+<div id="y" class="h"></div>
+<div id="e" class="m"><div id="e1" style="display:flex"></div></div>
+<div id="f" class="m"><div id="f1" style="display:flex"></div></div>
+<div id="z" class="h m"></div>
+<div id="g"><div id="g1" style="overflow:hidden"></div></div>
+<div id="v" class="h m"></div>
+<div id="k"><div id="k1" style="display:flow-root"></div></div>
+<div id="w" class="h m"></div>
+<div id="n"><div id="n1" style="display:grid"></div></div>
+<div id="u" class="h"></div>
+<div id="r" class="h m"></div>
+<div id="s"><div id="s1"></div></div>
+<div id="t" class="h"></div>
+<script>
+function t(label, got, want) { console.log('margins-past-empty-contexts: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function tops(ids) { return ids.map(function (i) { return document.getElementById(i).getBoundingClientRect().top; }).join(' '); }
+addEventListener('load', function () { setTimeout(function () {
+  t('a block holding an empty flex box, after a margin', tops(['c', 'c1', 'x']), '40 40 40');
+  t('one with a margin of its own', tops(['d', 'd1', 'y']), '90 90 120');
+  t('two in a row', tops(['e', 'e1', 'f', 'f1', 'z']), '130 130 160 160 190');
+  t('an empty box whose overflow is hidden', tops(['g', 'g1', 'v']), '230 230 230');
+  t('an empty flow root', tops(['k', 'k1', 'w']), '270 270 270');
+  t('an empty grid', tops(['n', 'n1', 'u']), '310 310 310');
+}, 0); });
+</script>
+</body></html>

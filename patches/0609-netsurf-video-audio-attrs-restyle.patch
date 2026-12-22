@@ -1,0 +1,48 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index c2f1399..1d1c57b 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4601,13 +4601,14 @@ static bool rebuild_is_button(dom_node *n)
+ }
+ 
+ /** Elements whose text is more than boxes: a sheet, a script, a title,
+- * a form control's value or options, markup parsed elsewhere. */
++ * a form control's value or options, markup parsed elsewhere. A video's
++ * or an audio's children are boxes as any element's are (VitaSurf). */
+ static bool rebuild_text_special(dom_node *n)
+ {
+ 	static const char *const tags[] = {
+ 		"STYLE", "SCRIPT", "TITLE", "TEXTAREA", "SELECT", "OPTION",
+ 		"OPTGROUP", "DATALIST", "BUTTON", "NOSCRIPT", "TEMPLATE",
+-		"IFRAME", "OBJECT", "CANVAS", "VIDEO", "AUDIO", "HEAD",
++		"IFRAME", "OBJECT", "CANVAS", "HEAD",
+ 	};
+ 	dom_string *name = NULL, *ns = NULL;
+ 	bool special = false;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 9133871..877da0a 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6552,16 +6552,19 @@ static bool html_box_shows_attr(const struct box *box, dom_string *name)
+  * whose http-equiv is acted on as it is inserted, as the HTML standard
+  * has it (html_process_inserted_meta), and which has no box: BBC's and
+  * weather.com's pages were built again for one, 685 ms on the Vita.
++ * Nor is a video, an audio or a track, which box construction makes
++ * ordinary boxes of, reading none of their attributes: YouTube's page
++ * was built again for a src on its <video> in build 885's log.
+  */
+ static const char *const html_attr_special_tags[] = {
+-	"A", "AREA", "AUDIO", "BASE", "BODY", "BUTTON", "CANVAS", "COL",
++	"A", "AREA", "BASE", "BODY", "BUTTON", "CANVAS", "COL",
+ 	"COLGROUP", "EMBED", "FIELDSET", "FORM",
+ 	"FRAME", "FRAMESET", "HTML", "IFRAME", "IMG", "INPUT",
+ 	"LI", "LINK", "MAP", "METER", "OBJECT", "OL",
+ 	"OPTGROUP", "OPTION", "PARAM", "PICTURE", "PROGRESS", "SCRIPT",
+ 	"SELECT", "SLOT", "SOURCE", "STYLE", "TABLE", "TBODY",
+-	"TD", "TEXTAREA", "TFOOT", "TH", "THEAD", "TR", "TRACK", "UL",
+-	"VIDEO", "NOSCRIPT", "PRE", "TEMPLATE", "SVG",
++	"TD", "TEXTAREA", "TFOOT", "TH", "THEAD", "TR", "UL",
++	"NOSCRIPT", "PRE", "TEMPLATE", "SVG",
+ };
+ 
+ /**

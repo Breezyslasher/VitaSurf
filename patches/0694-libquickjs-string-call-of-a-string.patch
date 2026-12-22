@@ -1,0 +1,55 @@
+diff --git a/quickjs.c b/quickjs.c
+index 1ce4297..6fb2fc1 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -19218,6 +19218,31 @@ static js_always_inline bool js_imul_inline(JSValueConst func,
+     return true;
+ }
+ 
++/*
++ * String(s) with s a string, String itself called as a function: s
++ * (VitaSurf), as the specification's String(value) gives a string back
++ * as it is. Minified code converts with it everywhere, and cnn.com's sort,
++ * (e,n)=>String(e[t]).localeCompare(String(n[t])), was 16% of its script
++ * in build 975's log, a sixth of each comparison the two calls. Anything
++ * else, a symbol, an object, a replaced String, takes the call.
++ */
++static JSValue js_string_constructor(JSContext *ctx, JSValueConst this_val,
++                                     int argc, JSValueConst *argv);
++
++static js_always_inline bool js_string_call_inline(JSValueConst func,
++                                                   JSValueConst arg)
++{
++    JSObject *fo;
++
++    if (JS_VALUE_GET_TAG(arg) != JS_TAG_STRING ||
++        JS_VALUE_GET_TAG(func) != JS_TAG_OBJECT)
++        return false;
++    fo = JS_VALUE_GET_OBJ(func);
++    return fo->class_id == JS_CLASS_C_FUNCTION &&
++        fo->u.cfunc.c_function.generic ==
++            (JSCFunction *)js_string_constructor;
++}
++
+ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                                JSValueConst this_obj, JSValueConst new_target,
+                                int argc, JSValueConst *argv, int flags)
+@@ -19733,6 +19758,18 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+                 goto has_call_argc;
+             has_call_argc:
+                 call_argv = sp - call_argc;
++                /* String(s) of a string (VitaSurf): the string, which
++                   the stack's reference becomes the result's */
++                if (call_argc == 1 &&
++                    js_string_call_inline(call_argv[-1], call_argv[0])) {
++                    ret_val = call_argv[0];
++                    JS_FreeValue(ctx, call_argv[-1]);
++                    sp -= 2;
++                    if (opcode == OP_tail_call)
++                        goto done;
++                    *sp++ = ret_val;
++                    BREAK;
++                }
+                 /* an alias of Math.imul called bare (VitaSurf) */
+                 if (call_argc == 2 &&
+                     js_imul_inline(call_argv[-1], call_argv[0], call_argv[1],

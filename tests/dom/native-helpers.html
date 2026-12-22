@@ -24,7 +24,7 @@ ok("a text node is Text and CharacterData, not Element", p.firstChild instanceof
 ok("a comment is a Comment", p.lastChild instanceof Comment && !(p.lastChild instanceof Text));
 ok("document is a Node", document instanceof Node);
 ok("plain objects and null are not", !({} instanceof Node) && !(null instanceof Element) && !({nodeType:'1'} instanceof Element));
-ok("an object with nodeType 1 counts, as before", ({nodeType:1}) instanceof Element);
+ok("an object with nodeType 1 does not count, as in Chrome", !(({nodeType:1}) instanceof Element));
 ok("a fragment is a DocumentFragment", document.createDocumentFragment() instanceof DocumentFragment);
 class XTest extends HTMLElement{}
 customElements.define('x-test',XTest);

@@ -1,0 +1,30 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c95a4d0..6ddc206 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5448,6 +5448,25 @@ static bool html_abs_root_merge(html_content *c, dom_node *node,
+ 			*root = a;
+ 			return true;
+ 		}
++	/*
++	 * Two boxes side by side: the nearest around both that may be laid
++	 * out alone, which lays both out (VitaSurf). youtube.com's playhead
++	 * and its middle controls are each in a positioned box of their own,
++	 * both in its controls overlay, and a batch changing both had the
++	 * whole page laid out, some 120 ms on the Vita each time its
++	 * progress bar moved while the controls showed, in build 1035's log.
++	 */
++	for (x = (*root)->parent; x != NULL; x = x->parent) {
++		struct box *y;
++
++		if (!html_abs_alone(x))
++			continue;
++		for (y = a->parent; y != NULL; y = y->parent)
++			if (y == x) {
++				*root = x;
++				return true;
++			}
++	}
+ 	return false;
+ }
+ 

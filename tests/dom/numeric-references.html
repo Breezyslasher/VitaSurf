@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!--
+  Numeric character references as the HTML standard's numeric character
+  reference end state has them (patch 0586): NUL, a surrogate and a number
+  past U+10FFFF become U+FFFD; 0x80 to 0x9F take Windows-1252's character
+  where it has one and stay themselves where it has none (0x81, 0x8D, 0x8F,
+  0x90, 0x9D); a carriage return, any other control and a noncharacter are
+  parse errors and stay themselves. hubbub followed an earlier draft, which
+  made &#13; a line feed and the controls and noncharacters U+FFFD. Each
+  is checked in text, in a double-quoted attribute and in the document's
+  own source. Each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Numeric references</title></head>
+<body>
+<p id="src" title="&#13;|&#1;|&#x80;|&#x81;|&#xFFFF;|&#0;|&#xD800;|&#x110000;|&#x10FFFF;|&#x9F;|&#127;|&#xFDD0;|&#9;">&#13;|&#1;|&#x80;|&#x81;|&#xFFFF;|&#0;|&#xD800;|&#x110000;|&#x10FFFF;|&#x9F;|&#127;|&#xFDD0;|&#9;</p>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + JSON.stringify(got) + ', want ' + JSON.stringify(want)); out.push(l); console.log('numeric-references: ' + l); }
+var refs = ['&#13;', '&#1;', '&#x80;', '&#x81;', '&#xFFFF;', '&#0;', '&#xD800;', '&#x110000;',
+            '&#x10FFFF;', '&#x9F;', '&#127;', '&#xFDD0;', '&#9;', '&#99999999999;', '&#x0D;'];
+var want = ['\r', '\u0001', '\u20ac', '\u0081', '\uffff', '\ufffd', '\ufffd', '\ufffd',
+            '\udbff\udfff', '\u0178', '\u007f', '\ufdd0', '\t', '\ufffd', '\r'];
+var d = document.createElement('div');
+for (var i = 0; i < refs.length; i++) {
+  d.innerHTML = '<span title="' + refs[i] + '">' + refs[i] + '</span>';
+  var sp = d.firstChild;
+  ok(refs[i] + ' in text', sp.textContent, want[i]);
+  ok(refs[i] + ' in an attribute', sp.getAttribute('title'), want[i]);
+}
+var src = document.getElementById('src'), own = want.slice(0, 13).join('|');
+ok('the source\'s text', src.textContent, own);
+ok('the source\'s attribute', src.getAttribute('title'), own);
+document.getElementById('out').textContent = out.join('\n');
+console.log('numeric-references: done');
+</script>
+</body></html>

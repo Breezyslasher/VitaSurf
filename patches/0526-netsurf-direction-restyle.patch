@@ -1,0 +1,37 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 2822c9a..614f047 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4467,6 +4467,14 @@ static bool restyle_same_boxes(const html_content *c, const struct box *box,
+ 	}
+ 	if (sa == NULL || sb == NULL)
+ 		return sa == sb;
++	/* a float's side, which a new direction may turn round */
++	if (css_computed_float(sa) != css_computed_float(sb))
++		return false;
++	for (i = 1; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
++		if (a->styles[i] != NULL && css_computed_float(a->styles[i]) !=
++				css_computed_float(b->styles[i]))
++			return false;
++	}
+ 	/* what a replaced element was built with from its size, but for
+ 	 * an image's, which a restyle keeps (restyle_replace_dim) */
+ 	if ((box->flags & IS_REPLACED) != 0 &&
+@@ -4526,7 +4534,6 @@ static const char *restyle_boxes_detail(const struct box *box,
+ 		}
+ 	}
+ 	if (i == CSS_PSEUDO_ELEMENT_COUNT && sa != NULL && sb != NULL) {
+-		lwc_string **fa = NULL, **fb = NULL;
+ 		lwc_string *ia = NULL, *ib = NULL;
+ 		const css_computed_content_item *ca = NULL, *cb = NULL;
+ 
+@@ -4544,9 +4551,6 @@ static const char *restyle_boxes_detail(const struct box *box,
+ 		else if (css_computed_text_transform(sa) !=
+ 				css_computed_text_transform(sb))
+ 			what = "text-transform";
+-		else if (css_computed_font_family(sa, &fa) !=
+-				css_computed_font_family(sb, &fb) || fa != fb)
+-			what = "font-family";
+ 		else if (css_computed_content(sa, &ca) !=
+ 				css_computed_content(sb, &cb) || ca != cb)
+ 			what = "content";

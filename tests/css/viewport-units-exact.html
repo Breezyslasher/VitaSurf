@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<!-- Lengths are converted exactly, not with each unit rounded to a whole
+     pixel first (VitaSurf): 1vh of a 486 pixel viewport had been 5 pixels,
+     so 100vh was 500 and a full-height layout overflowed the screen, 100vw
+     of 938 was 900, and a point a pixel. Expected: every line PASS, the
+     values Chrome gives (whole pixels where NetSurf lays out in them). -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<div id=vh style="height:100vh"></div><div id=vw style="height:100vw"></div>
+<div id=half style="height:50vh"></div><div id=vmin style="height:100vmin"></div>
+<div id=pt style="height:12pt"></div><div id=in style="height:1in"></div>
+<div id=cm style="height:2.54cm"></div><div id=mm style="height:25.4mm"></div>
+<div id=pc style="height:10pc"></div><div id=q style="height:101.6q"></div>
+<div id=em style="height:2em;font-size:15px"></div>
+<script>
+function t(label, got, want) { console.log('viewport-units-exact: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return Math.floor(document.getElementById(id).getBoundingClientRect().height + 0.01); }
+setTimeout(function () {
+  var H = document.documentElement.clientHeight, W = document.documentElement.clientWidth;
+  t('100vh is the viewport height', h('vh'), H);
+  t('100vw is the viewport width', h('vw'), W);
+  t('50vh', h('half'), Math.floor(H / 2));
+  t('100vmin', h('vmin'), Math.min(H, W));
+  t('12pt', h('pt'), 16);
+  t('1in', h('in'), 96);
+  t('2.54cm', h('cm'), 96);
+  t('25.4mm', h('mm'), 96);
+  t('10pc', h('pc'), 160);
+  t('101.6q', h('q'), 96);
+  t('2em of 15px', h('em'), 30);
+}, 300);
+</script></body></html>

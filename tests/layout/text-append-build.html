@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!--
+  Text a script puts last into a block is built into the block's last
+  line, or a line of its own after its last child, in place (VitaSurf,
+  box_child_text in box_construct.c), where the whole page had been built
+  again: nytimes.com put text into its body, which has no block around it
+  to build on its own, and at 6067 elements the page was past what may be
+  built again, so the text was not shown. Each value must be the one the
+  build before gives, which builds the page again; the log must say no
+  "need the layout rebuilt" for any step.
+-->
+<html><head><meta charset="utf-8"><title>Text append build</title>
+<style>
+body { margin: 0; font: 16px/20px sans-serif; width: 400px; }
+.c { border: 1px solid #888; margin: 4px; }
+.pre { white-space: pre; }
+.hide:empty { display: none; }
+.after::after { content: "!"; display: block; }
+</style></head>
+<body>
+<div class="c" id="a"><p style="margin:0">block first</p></div>
+<div class="c" id="b">some inline <b>text</b></div>
+<div class="c" id="c"></div>
+<div class="c pre" id="d">pre</div>
+<div class="c hide" id="e"></div>
+<div class="c after" id="f">x</div>
+<div class="c" id="g">tail</div>
+<pre id="out"></pre>
+<script>
+var steps = [
+  function () { a.appendChild(document.createTextNode('after a block')); },
+  function () { b.appendChild(document.createTextNode(' and more text that wraps onto a second line of this box')); },
+  function () { c.appendChild(document.createTextNode('into an empty block')); },
+  function () { d.appendChild(document.createTextNode('\n  two lines')); },
+  function () { e.appendChild(document.createTextNode('now not empty')); },
+  function () { f.appendChild(document.createTextNode(' before ::after')); },
+  function () { g.appendChild(document.createTextNode('   ')); },
+  function () { document.body.appendChild(document.createTextNode('text into the body')); },
+  function () { var z = document.createElement('span'); z.id = 'z'; z.textContent = 'z'; document.body.appendChild(z); },
+  function () { document.body.appendChild(document.createTextNode(' and more text into the body, enough of it to wrap onto a line after the first')); }
+];
+var ids = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+function measure() {
+  return ids.map(function (i) { var r = document.getElementById(i).getBoundingClientRect(); return i + ':' + Math.round(r.top) + ',' + Math.round(r.height) + ',' + Math.round(r.width); }).join(' ') + ' body:' + document.documentElement.scrollHeight + (document.getElementById('z') ? ' z:' + Math.round(document.getElementById('z').getBoundingClientRect().top) + ',' + Math.round(document.getElementById('z').getBoundingClientRect().left) + ',' + Math.round(document.getElementById('z').getBoundingClientRect().width) : '');
+}
+var k = 0;
+function step() {
+  if (k > 0) console.log('text-append-build: step ' + k + ' ' + measure());
+  if (k < steps.length) { console.log('text-append-build: doing step ' + (k + 1)); steps[k++](); setTimeout(step, 300); }
+  else console.log('text-append-build: done');
+}
+window.addEventListener('load', function () { setTimeout(step, 300); });
+</script>
+</body></html>

@@ -1,0 +1,293 @@
+diff --git a/include/dom/events/event_target.h b/include/dom/events/event_target.h
+index f14c383..7c95b39 100644
+--- a/include/dom/events/event_target.h
++++ b/include/dom/events/event_target.h
+@@ -119,5 +119,14 @@ static inline dom_exception dom_event_target_remove_event_listener_ns(
+ 		(dom_string *) (t), (struct dom_event_listener *) (l),\
+ 		(bool) (c))
+ 
+-#endif
++/*
++ * VitaSurf: DOMNodeRemoved, DOMNodeRemovedFromDocument and
++ * DOMCharacterDataModified have no default action, so libdom dispatches them
++ * only once something has asked for one of them. A listener added to a node
++ * counts by itself; a client that hears events another way (a window's
++ * listeners, kept outside libdom) calls this with the type it was asked for.
++ * Once noted, a type stays noted for the process.
++ */
++void dom_event_vita_note_listener_type(struct dom_string *type);
+ 
++#endif
+diff --git a/src/core/node.c b/src/core/node.c
+index f73eb97..ee05ddf 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -53,6 +53,8 @@ static inline dom_exception _dom_node_attach_range(dom_node_internal *first,
+ 		dom_node_internal *next);
+ static inline dom_exception _dom_node_detach_range(dom_node_internal *first,
+ 		dom_node_internal *last);
++static dom_exception _dom_node_detach_range_ev(dom_node_internal *first,
++		dom_node_internal *last, bool events);
+ static inline void _dom_node_replace(dom_node_internal *old, 
+ 		dom_node_internal *replacement);
+ 
+@@ -1102,8 +1104,11 @@ dom_exception _dom_node_remove_child(dom_node_internal *node,
+ 	if (err != DOM_NO_ERR)
+ 		return err;
+ 
+-	/* Detach the node */
+-	_dom_node_detach(old_child);
++	/* Detach the node. Its DOMNodeRemoved was sent above and its
++	 * parent's DOMSubtreeModified is sent below: detaching sent each a
++	 * second time (VitaSurf). */
++	dom_node_mark_pending(old_child);
++	_dom_node_detach_range_ev(old_child, old_child, false);
+ 
+ 	*result = (dom_node_internal *) dom_node_ref(old_child);
+ 
+@@ -2557,6 +2562,16 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
+  */
+ dom_exception _dom_node_detach_range(dom_node_internal *first,
+ 		dom_node_internal *last)
++{
++	return _dom_node_detach_range_ev(first, last, true);
++}
++
++/**
++ * Detach a range of nodes from the tree, with or without the events
++ * (VitaSurf): without them for a caller that sends its own.
++ */
++static dom_exception _dom_node_detach_range_ev(dom_node_internal *first,
++		dom_node_internal *last, bool events)
+ {
+ 	bool success = true;
+ 	dom_node_internal *parent;
+@@ -2578,15 +2593,19 @@ dom_exception _dom_node_detach_range(dom_node_internal *first,
+ 	parent = first->parent;
+ 	for (n = first; n != last->next; n = n->next) {
+ 		/* Dispatch a DOMNodeRemoval event */
+-		err = dom_node_dispatch_node_change_event(n->owner, n,
+-				n->parent, DOM_MUTATION_REMOVAL, &success);
++		if (events)
++			err = dom_node_dispatch_node_change_event(n->owner, n,
++					n->parent, DOM_MUTATION_REMOVAL,
++					&success);
+ 
+ 		n->parent = NULL;
+ 	}
+ 
+-	success = true;
+-	_dom_dispatch_subtree_modified_event(parent->owner, parent,
+-			&success);
++	if (events) {
++		success = true;
++		_dom_dispatch_subtree_modified_event(parent->owner, parent,
++				&success);
++	}
+ 
+ 	first->previous = NULL;
+ 	last->next = NULL;
+@@ -2835,6 +2854,10 @@ static inline dom_exception _dom_event_targets_expand(
+ /* Helper to determine if an event is a mutation event */
+ static bool _event_is_mutation(dom_document *doc, struct dom_event *evt)
+ {
++	/* every one is "DOM" and at least 14 characters (VitaSurf) */
++	if (dom_string_byte_length(evt->type) < 14 ||
++			memcmp(dom_string_data(evt->type), "DOM", 3) != 0)
++		return false;
+ 	return dom_string_isequal(evt->type, doc->_memo_domnodeinserted) ||
+ 		dom_string_isequal(evt->type, doc->_memo_domnoderemoved) ||
+ 		dom_string_isequal(evt->type,
+@@ -2892,6 +2915,8 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 	uint32_t type_bit;
+ 	void *pw;
+ 	bool to_window = false;
++	/* whether this is a mutation event, worked out once (VitaSurf) */
++	bool mutation = false;
+ 
+ 	assert(et != NULL);
+ 	assert(evt != NULL);
+@@ -2915,7 +2940,8 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 	}
+ 
+ 	/* Increment semaphore if mutation event (c.f. _dom_node_readonly) */
+-	if (_event_is_mutation(doc, evt)) {
++	mutation = _event_is_mutation(doc, evt);
++	if (mutation) {
+ 		doc->dispatching_mutation++;
+ 	}
+ 
+@@ -3145,8 +3171,6 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 			 * script a page adds to the document can be run and
+ 			 * then quietly forbidden to build anything.
+ 			 * (VitaSurf) */
+-			bool mutation = _event_is_mutation(doc, evt);
+-
+ 			if (mutation)
+ 				doc->dispatching_mutation--;
+ 			cb(evt, pw);
+@@ -3156,7 +3180,7 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 	}
+ 
+ cleanup:
+-	if (_event_is_mutation(doc, evt)) {
++	if (mutation) {
+ 		doc->dispatching_mutation--;
+ 	}
+ 
+diff --git a/src/core/string.c b/src/core/string.c
+index 65b0767..4f11a94 100644
+--- a/src/core/string.c
++++ b/src/core/string.c
+@@ -210,6 +210,11 @@ bool dom_string_isequal(const dom_string *s1, const dom_string *s2)
+ 	const dom_string_internal *is1 = (void *) s1;
+ 	const dom_string_internal *is2 = (void *) s2;
+ 
++	/* the same string, as an event's type and the memo it was made
++	   from are (VitaSurf) */
++	if (s1 == s2)
++		return true;
++
+ 	if (s1 == NULL)
+ 		is1 = &empty_string;
+ 
+@@ -259,6 +264,11 @@ bool dom_string_caseless_isequal(const dom_string *s1, const dom_string *s2)
+ 	const dom_string_internal *is1 = (void *) s1;
+ 	const dom_string_internal *is2 = (void *) s2;
+ 
++	/* the same string, as an event's type and the memo it was made
++	   from are (VitaSurf) */
++	if (s1 == s2)
++		return true;
++
+ 	if (s1 == NULL)
+ 		is1 = &empty_string;
+ 
+diff --git a/src/events/dispatch.c b/src/events/dispatch.c
+index 7e62ee4..1a7ba12 100644
+--- a/src/events/dispatch.c
++++ b/src/events/dispatch.c
+@@ -10,6 +10,7 @@
+ 
+ #include "core/document.h"
+ #include "events/dispatch.h"
++#include "events/event_target.h"
+ #include "events/mutation_event.h"
+ #include "core/node.h"
+ 
+@@ -47,7 +48,10 @@ dom_exception __dom_dispatch_node_change_event(dom_document *doc,
+ 	 * being this argument. Callers pass an attribute's element or a
+ 	 * node's parent, and both are absent for a detached node.
+ 	 */
+-	if (doc == NULL || et == NULL) {
++	/* VitaSurf: DOMNodeRemoved has no default action, so with nothing
++	   listening for it there is nothing to dispatch */
++	if (doc == NULL || et == NULL || (change == DOM_MUTATION_REMOVAL &&
++			!_dom_vita_listened_removed)) {
+ 		if (success != NULL)
+ 			*success = true;
+ 		return DOM_NO_ERR;
+@@ -113,7 +117,10 @@ dom_exception __dom_dispatch_node_change_document_event(dom_document *doc,
+ 	 * being this argument. Callers pass an attribute's element or a
+ 	 * node's parent, and both are absent for a detached node.
+ 	 */
+-	if (doc == NULL || et == NULL) {
++	/* VitaSurf: as for DOMNodeRemoved, sent once for every node of a
++	   subtree taken out of the document */
++	if (doc == NULL || et == NULL || (change == DOM_MUTATION_REMOVAL &&
++			!_dom_vita_listened_removed_doc)) {
+ 		if (success != NULL)
+ 			*success = true;
+ 		return DOM_NO_ERR;
+@@ -131,8 +138,10 @@ dom_exception __dom_dispatch_node_change_document_event(dom_document *doc,
+ 		assert("Should never be here" == NULL);
+ 	}
+ 
+-	/* Initialise the event with corresponding parameters */
+-	err = dom_mutation_event_init(evt, type, true, false, NULL,
++	/* Initialise the event with corresponding parameters; neither of
++	 * these bubbles (VitaSurf), as DOM Level 3 Events has them, so a
++	 * listener on a node heard each of its descendants' too */
++	err = dom_mutation_event_init(evt, type, false, false, NULL,
+ 			NULL, NULL, NULL, change);
+ 	dom_string_unref(type);
+ 	if (err != DOM_NO_ERR)
+@@ -260,7 +269,9 @@ dom_exception __dom_dispatch_characterdata_modified_event(
+ 	 * being this argument. Callers pass an attribute's element or a
+ 	 * node's parent, and both are absent for a detached node.
+ 	 */
+-	if (doc == NULL || et == NULL) {
++	/* VitaSurf: no default action either; the client's own notes of the
++	   change were made above */
++	if (doc == NULL || et == NULL || !_dom_vita_listened_chardata) {
+ 		if (success != NULL)
+ 			*success = true;
+ 		return DOM_NO_ERR;
+diff --git a/src/events/event_target.c b/src/events/event_target.c
+index 1f3fe2c..d918613 100644
+--- a/src/events/event_target.c
++++ b/src/events/event_target.c
+@@ -7,6 +7,7 @@
+ 
+ #include <assert.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include "events/event.h"
+ #include "events/event_listener.h"
+@@ -115,6 +116,7 @@ dom_exception _dom_event_target_add_event_listener(
+ 		list_append(&eti->listeners->list, &le->list);
+ 	}
+ 	eti->type_mask |= _dom_event_type_bit(type);
++	dom_event_vita_note_listener_type(type);
+ 
+ 	return DOM_NO_ERR;
+ }
+@@ -332,3 +334,30 @@ dom_exception _dom_event_target_dispatch(dom_event_target *et,
+ 	return DOM_NO_ERR;
+ }
+ 
++
++/* VitaSurf: the mutation events dispatched only once asked for, see
++   dom_event_vita_note_listener_type in event_target.h. */
++bool _dom_vita_listened_removed;
++bool _dom_vita_listened_removed_doc;
++bool _dom_vita_listened_chardata;
++
++void dom_event_vita_note_listener_type(dom_string *type)
++{
++	const char *d;
++	size_t len;
++
++	if (type == NULL)
++		return;
++	d = dom_string_data(type);
++	len = dom_string_byte_length(type);
++	if (len < 14 || memcmp(d, "DOM", 3) != 0)
++		return;
++	if (len == 14 && memcmp(d, "DOMNodeRemoved", 14) == 0)
++		_dom_vita_listened_removed = true;
++	else if (len == 26 &&
++			memcmp(d, "DOMNodeRemovedFromDocument", 26) == 0)
++		_dom_vita_listened_removed_doc = true;
++	else if (len == 24 &&
++			memcmp(d, "DOMCharacterDataModified", 24) == 0)
++		_dom_vita_listened_chardata = true;
++}
+diff --git a/src/events/event_target.h b/src/events/event_target.h
+index 5d42774..77bb9b4 100644
+--- a/src/events/event_target.h
++++ b/src/events/event_target.h
+@@ -18,6 +18,12 @@
+ 
+ #include "utils/list.h"
+ 
++/* VitaSurf: whether anything has asked for these mutation events, which
++   have no default action (dom_event_vita_note_listener_type) */
++extern bool _dom_vita_listened_removed;
++extern bool _dom_vita_listened_removed_doc;
++extern bool _dom_vita_listened_chardata;
++
+ /**
+  * Listener Entry
+  */

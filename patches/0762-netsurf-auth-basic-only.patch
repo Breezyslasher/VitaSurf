@@ -1,0 +1,71 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index e170c40..65259b2 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -290,6 +290,9 @@ struct curl_fetch_info {
+ 	unsigned long content_length;	/**< Response Content-Length, or 0. */
+ 	char *cookie_string;	/**< Cookie string for this fetch */
+ 	char *realm;		/**< HTTP Auth Realm */
++	/** whether a WWW-Authenticate header offered Basic, the one scheme
++	 * the browser can answer (VitaSurf) */
++	bool auth_basic;
+ 	struct fetch_postdata *postdata; /**< POST data */
+ 	NSCURL_POSTDATA_T *curl_postdata; /**< POST data in curl representation */
+ 
+@@ -825,6 +828,7 @@ static struct curl_fetch_info *fetch_alloc(void)
+ 	fetch->http_code = 0;
+ 	fetch->cookie_string = NULL;
+ 	fetch->realm = NULL;
++	fetch->auth_basic = false;
+ 	fetch->last_progress_update = 0;
+ 	fetch->postdata = NULL;
+ 	fetch->curl_postdata = NULL;
+@@ -2448,8 +2452,12 @@ static bool fetch_curl_process_headers(struct curl_fetch_info *f)
+ 		return true;
+ 	}
+ 
+-	/* handle HTTP 401 (Authentication errors) */
+-	if (http_code == HTTP_RESPONSE_UNAUTHORIZED) {
++	/* handle HTTP 401 (Authentication errors); one with no Basic
++	 * challenge, which nothing here can answer, is its own page, as a
++	 * browser shows it (VitaSurf): a hidden passive sign-in frame on
++	 * youtube.com, answered 401 with none, had the browser's login
++	 * prompt put in its place */
++	if (http_code == HTTP_RESPONSE_UNAUTHORIZED && f->auth_basic) {
+ 		msg.type = FETCH_AUTH;
+ 		msg.data.auth.realm = f->realm;
+ 		fetch_send_callback(&msg, f->fetch_handle);
+@@ -2988,7 +2996,7 @@ static size_t fetch_curl_data_deliver(char *data, size_t size, size_t nmemb,
+ 	/* ignore body if this is a 401 reply by skipping it and reset
+ 	 * the HTTP response code to enable follow up fetches.
+ 	 */
+-	if (f->http_code == HTTP_RESPONSE_UNAUTHORIZED) {
++	if (f->http_code == HTTP_RESPONSE_UNAUTHORIZED && f->auth_basic) {
+ 		f->http_code = 0;
+ 		return size * nmemb;
+ 	}
+@@ -3065,6 +3073,24 @@ fetch_curl_header_deliver(char *data, size_t size, size_t nmemb, void *_f)
+ 		if (i < (int)size && '0' <= data[i] && data[i] <= '9')
+ 			f->content_length = atol(data + i);
+ 	} else if (17 < size && strncasecmp(data, "WWW-Authenticate:", 17) == 0) {
++		/* a challenge the browser can answer is Basic, as the
++		 * scheme of one of the header's challenges (VitaSurf) */
++		{
++			int j;
++
++			for (j = 17; j + 5 <= (int) size; j++) {
++				if (strncasecmp(data + j, "basic", 5) == 0 &&
++				    (data[j - 1] == ',' || data[j - 1] == ':' ||
++				     data[j - 1] == ' ' ||
++				     data[j - 1] == '\t') &&
++				    (j + 5 == (int) size || data[j + 5] == ' ' ||
++				     data[j + 5] == '\t' || data[j + 5] == ',' ||
++				     data[j + 5] == '\r' || data[j + 5] == '\n')) {
++					f->auth_basic = true;
++					break;
++				}
++			}
++		}
+ 		/* extract the first Realm from WWW-Authenticate header */
+ 		SKIP_ST(17);
+ 

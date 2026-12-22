@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Nesting and error recovery</title>
+<!--
+  A sheet with nested rules is flattened before libcss parses it
+  (css__flatten_nesting). Its scanner read a string with an unescaped
+  newline as running on to the next quote, where CSS Syntax ends it at
+  the newline (a bad string), and took a '}' at the top of the sheet as
+  the end of the sheet: either way the rest of the sheet was lost. The
+  answers are Chrome's: the bad string spoils only its declaration, and
+  a stray '}' only the rule whose prelude it begins.
+-->
+<style>
+.a { color: red; & .b { width: 11px } }
+.n { content: 'oops
+; width: 5px }
+.c { width: 12px }
+}
+.d { width: 13px }
+.e { width: 14px }
+.f { & .g { width: 15px } }
+</style>
+</head><body>
+<div class="a"><div class="b"></div></div>
+<div class="n"></div><div class="c"></div><div class="d"></div>
+<div class="e"></div><div class="f"><div class="g"></div></div>
+<script>
+function w(sel) { return getComputedStyle(document.querySelector(sel)).width; }
+function check(name, got, want) {
+  console.log((got === want ? 'PASS ' : 'FAIL ') + name + ': ' + got +
+              (got === want ? '' : ' (want ' + want + ')'));
+}
+window.addEventListener('load', function () {
+  check('a nested rule', w('.b'), '11px');
+  check('the declaration after a bad string', w('.n'), '5px');
+  check('the rule after a bad string', w('.c'), '12px');
+  check('the rule a stray brace begins is dropped', w('.d') === '13px' ?
+        '13px' : 'dropped', 'dropped');
+  check('the rule after that', w('.e'), '14px');
+  check('a nested rule after both', w('.g'), '15px');
+});
+</script>
+</body></html>

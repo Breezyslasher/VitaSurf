@@ -1,0 +1,58 @@
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 6a04f7a..78d5476 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -2120,6 +2120,16 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 		return true;
+ 	layout_item_memo_inputs(b, area_w, in);
+ 
++	/* a flex or grid item whose percentage height is of its grid area
++	 * is laid out at an automatic one until the area is known, as its
++	 * own layout would otherwise take it of the grid's (VitaSurf) */
++	if (b->type == BOX_FLEX && layout_flex_given_box != b &&
++			lh__length_needs_basis(css_computed_height_px,
++				b->style, ctx->unit_len_ctx)) {
++		layout_flex_given_box = b;
++		layout_flex_given_height = AUTO;
++		layout_flex_given_main = true;
++	}
+ 	b->float_container = b->parent;
+ 	switch (b->type) {
+ 	case BOX_BLOCK:
+@@ -2173,6 +2183,21 @@ static bool grid_item_pct_height(const struct grid_ctx *ctx,
+ 	return true;
+ }
+ 
++/** Whether a flex or grid item has a child whose height is a share of
++ * the item's (VitaSurf). */
++static bool grid_child_pct_height(const struct grid_ctx *ctx,
++		const struct box *b)
++{
++	if (b->type != BOX_FLEX)
++		return false;
++	for (const struct box *c = b->children; c != NULL; c = c->next)
++		if (c->style != NULL && lh__length_needs_basis(
++				css_computed_height_px, c->style,
++				ctx->unit_len_ctx))
++			return true;
++	return false;
++}
++
+ /**
+  * Lay a flex or grid item out again at a height it was given after its
+  * first layout, stretched or a percentage of its area, so what is inside
+@@ -2924,8 +2949,13 @@ bool layout_grid(struct box *grid, int available_width,
+ 			 * too, which then overflows it, as a stretched
+ 			 * item's size is the area's (CSS Box Alignment 6.1)
+ 			 * (VitaSurf) */
++			/* and laid out again where its height made a child's
++			 * percentage height definite though it did not
++			 * change (VitaSurf): a child of height 90% had stayed
++			 * auto in an item stretched to its own height */
+ 			if (lh__box_size_cross_is_auto(true, b) &&
+-					free_h != 0) {
++					(free_h != 0 ||
++					 grid_child_pct_height(&ctx, b))) {
+ 				int h = b->height + free_h;
+ 
+ 				if (it->max_height >= 0 && h > it->max_height) {

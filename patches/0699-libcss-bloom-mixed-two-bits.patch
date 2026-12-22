@@ -1,0 +1,47 @@
+diff --git a/src/select/bloom.h b/src/select/bloom.h
+index a84c539..2ab8cf6 100644
+--- a/src/select/bloom.h
++++ b/src/select/bloom.h
+@@ -70,13 +70,24 @@ typedef uint32_t css_bloom;
+  * \param bloom	bloom filter to insert into
+  * \param hash	libwapcaplet hash value to insert
+  */
++/*
++ * Where a name goes in the filter (VitaSurf): two bits, from the top of
++ * the hash multiplied by an odd constant. libwapcaplet's hash is FNV-1,
++ * whose low bits depend only on the low bits of each character, and the
++ * bit and word had been its lowest eight, so names differing in a
++ * character's upper bits ('0' and 'p', 'a' and 'A') shared a bit; and one
++ * bit a name let a rule naming two ancestors through a fifth of the time
++ * on a deep page. Two bits from mixed bits halve what passes for nothing.
++ */
++#define CSS_BLOOM_MIX(h) ((uint32_t) (h) * 0x9E3779B1u)
++
+ static inline void css_bloom_add_hash(css_bloom bloom[CSS_BLOOM_SIZE],
+ 		lwc_hash hash)
+ {
+-	unsigned int bit = hash & 0x1f; /* Top 5 bits */
+-	unsigned int index = (hash >> 5) & INDEX_BITS_N; /* Next N bits */
++	uint32_t m = CSS_BLOOM_MIX(hash);
+ 
+-	bloom[index] |= (1u << bit);
++	bloom[(m >> 24) & INDEX_BITS_N] |= (1u << (m >> 27));
++	bloom[(m >> 16) & INDEX_BITS_N] |= (1u << ((m >> 19) & 0x1f));
+ }
+ 
+ 
+@@ -90,10 +101,11 @@ static inline void css_bloom_add_hash(css_bloom bloom[CSS_BLOOM_SIZE],
+ static inline bool css_bloom_has_hash(const css_bloom bloom[CSS_BLOOM_SIZE],
+ 		lwc_hash hash)
+ {
+-	unsigned int bit = hash & 0x1f; /* Top 5 bits */
+-	unsigned int index = (hash >> 5) & INDEX_BITS_N; /* Next N bits */
++	uint32_t m = CSS_BLOOM_MIX(hash);
+ 
+-	return (bloom[index] & (1u << bit));
++	return (bloom[(m >> 24) & INDEX_BITS_N] & (1u << (m >> 27))) &&
++		(bloom[(m >> 16) & INDEX_BITS_N] &
++			(1u << ((m >> 19) & 0x1f)));
+ }
+ 
+ 

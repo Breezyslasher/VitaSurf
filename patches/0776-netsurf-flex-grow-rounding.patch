@@ -1,0 +1,41 @@
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 4be144c..742aa51 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -1133,21 +1133,31 @@ static inline void layout_flex__distribute_free_main(
+ 	 * 0.334 in fixed point.
+ 	 */
+ 	if (grow) {
+-		css_fixed running = 0;
++		css_fixed running_factor = 0;
+ 		int given = 0;
+ 
+ 		for (size_t i = line->first; i < item_count; i++) {
+ 			struct flex_item_data *item = &ctx->item.data[i];
+-			css_fixed ratio;
+ 			int upto;
+ 
+ 			if (item->freeze) {
+ 				continue;
+ 			}
+ 
+-			ratio = FDIV(item->grow, unfrozen_factor_sum);
+-			running += FMUL(INTTOFIX(remaining_free_main), ratio);
+-			upto = FIXTOINT(running + F_0_5);
++			/*
++			 * The free space times the cumulative grow factor,
++			 * divided by their sum and rounded (VitaSurf): dividing
++			 * each factor by the sum first lost precision, and 860px
++			 * shared 1:2 came out 286 and 573 where Chrome's is 287
++			 * and 573, as a third in fixed point is a little under
++			 * 0.334. The multiply is in 64 bits, so a large grow
++			 * factor cannot overflow the fixed-point intermediate.
++			 */
++			running_factor += item->grow;
++			upto = (int) (((int64_t) remaining_free_main *
++					running_factor +
++					(unfrozen_factor_sum >> 1)) /
++					unfrozen_factor_sum);
+ 
+ 			item->target_main_size = item->base_size +
+ 					(upto - given);

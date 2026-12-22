@@ -1,0 +1,45 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 89792c0..ffb6e6c 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -2530,16 +2530,17 @@ static void fetch_curl_note_times(struct curl_fetch_info *f)
+ /* whether every request is logged as it ends (VitaSurf) */
+ static bool fetch_curl_netlog_wanted(void)
+ {
+-	static int wanted = -1;
+-
+-	if (wanted < 0) {
+ #ifdef __vita__
+-		wanted = vita_netlog_wanted() ? 1 : 0;
++	/* asked each time, as the Start menu's Settings turns it on and
++	 * off while the browser runs */
++	return vita_netlog_wanted();
+ #else
++	static int wanted = -1;
++
++	if (wanted < 0)
+ 		wanted = getenv("VITASURF_NETLOG") != NULL ? 1 : 0;
+-#endif
+-	}
+ 	return wanted != 0;
++#endif
+ }
+ 
+ /**
+@@ -3643,13 +3644,13 @@ bool fetch_curl_pump_tick(void)
+ 	static int wanted = -1;
+ 	uint64_t now;
+ 
+-	if (wanted < 0) {
+ #ifdef __vita__
+-		wanted = vita_curl_pump_wanted() ? 1 : 0;
++	/* asked each time: the Start menu's Settings may change it */
++	wanted = vita_curl_pump_wanted() ? 1 : 0;
+ #else
++	if (wanted < 0)
+ 		wanted = getenv("VITASURF_NOPUMP") == NULL ? 1 : 0;
+ #endif
+-	}
+ 	if (wanted == 0 || inside_curl) {
+ 		return false;
+ 	}

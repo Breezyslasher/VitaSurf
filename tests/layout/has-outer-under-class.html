@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- A :has() left of a combinator whose subject has no key of its own,
+     ".zone:has(.live) .items > :nth-last-child(2)", is keyed by the
+     nearest class between the subject and the :has() (".items", for what
+     is under it), where the page had been built again whenever such a
+     :has() on the root was asked (rs_subject_under_key in libcss's
+     stylesheet.c); and what one batch has restyled for a :has() is not
+     restyled again for each of its other changes (ho_memo in html.c,
+     VitaSurf). As cnn.com's ".zone:has(...) .zone__items >
+     :nth-last-child(n)::after". Expected: every line PASS, as Chrome
+     gives, and in the log the batches put on the page without
+     rebuilding it. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+html:has(.dialog) body { color: black }
+.items > * { min-height: 2px }
+.zone:has(.live) .items > :nth-last-child(2) { padding-top: 7px }
+.zone:has(.live) .items > :nth-last-child(2)::after { content: ""; display: block; height: 5px }
+.zone:has(.badge) .other > * { height: 4px }
+.other > * { height: 1px }
+</style></head><body>
+<div class=zone id=z1><div class=items><div id=a1></div><div id=a2></div><div id=a3></div></div>
+<div class=other><span id=o1 style="display:block"></span></div></div>
+<div class=zone id=z2><div class=items><div id=b1></div><div id=b2></div></div></div>
+<script>
+function t(label, got, want) { console.log('has-outer-under-class: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+function hs(ids) { return ids.map(h).join(); }
+addEventListener('load', function () { setTimeout(function () {
+  t('before', hs(['a1', 'a2', 'a3', 'b1', 'b2', 'o1']), '2,2,2,2,2,1');
+  var live = document.createElement('i'); live.className = 'live';
+  document.getElementById('z1').appendChild(live);
+  setTimeout(function () {
+    t('a live child in one zone styles its second last item and its ::after',
+      hs(['a1', 'a2', 'a3', 'b1', 'b2']), '2,12,2,2,2');
+    /* several children in one batch, into both zones and the other list */
+    var l2 = document.createElement('i'); l2.className = 'live';
+    document.getElementById('z2').appendChild(l2);
+    var b = document.createElement('b'); b.className = 'badge';
+    document.getElementById('z1').appendChild(b);
+    var extra = document.createElement('div');
+    document.querySelector('#z1 .items').appendChild(extra);
+    var d = document.createElement('div'); d.className = 'dialog';
+    document.body.appendChild(d);
+    setTimeout(function () {
+      t('the second zone too', hs(['b1', 'b2']), '12,2');
+      t('an item put last moves the second last on', hs(['a2', 'a3']), '2,12');
+      t('the badge styles the other list', h('o1'), 4);
+      live.remove(); l2.remove(); b.remove(); d.remove();
+      setTimeout(function () {
+        t('all taken out again', hs(['a1', 'a2', 'a3', 'b1', 'b2', 'o1']), '2,2,2,2,2,1');
+        console.log('has-outer-under-class: done');
+      }, 100);
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>getElementById after a miss</title></head>
+<body>
+<div id="root"></div>
+<template id="tpl"><section><p id="from-template">t</p></section></template>
+<script>
+var n = 0, bad = 0, root = document.getElementById('root');
+function check(name, got, want) {
+  n++;
+  if (got === want) console.log('id-miss-kept: PASS ' + name);
+  else { bad++; console.log('id-miss-kept: FAIL ' + name + ': ' + got + ', want ' + want); }
+}
+function has(id) { var e = document.getElementById(id); return e ? e.id : null; }
+function el(tag, id) { var e = document.createElement(tag); if (id) e.id = id; return e; }
+
+check('a miss', has('a'), null);
+root.appendChild(el('span'));
+check('still a miss after an element with no id', has('a'), null);
+root.appendChild(el('span', 'a'));
+check('an element with the id appended', has('a'), 'a');
+
+check('b missing', has('b'), null);
+var d = el('div'); d.appendChild(el('em')).appendChild(el('b', 'b'));
+root.appendChild(d);
+check('an id deep in an appended subtree', has('b'), 'b');
+
+check('c missing', has('c'), null);
+root.insertAdjacentHTML('beforeend', '<ul><li><a id="c">x</a></li></ul>');
+check('insertAdjacentHTML', has('c'), 'c');
+
+check('d missing', has('d'), null);
+var p = document.createElement('p'); root.appendChild(p);
+check('d missing after a p', has('d'), null);
+p.setAttribute('id', 'd');
+check('setAttribute id on an element in the page', has('d'), 'd');
+
+check('e missing', has('e'), null);
+p.id = 'e';
+check('the id setter', has('e'), 'e');
+check('the old id is gone', has('d'), null);
+
+check('f missing', has('f'), null);
+p.getAttributeNode('id').value = 'f';
+check('an Attr given a new value', has('f'), 'f');
+check('and the id before it gone', has('e'), null);
+
+check('g missing', has('g'), null);
+var frag = document.createDocumentFragment();
+frag.appendChild(el('i')); frag.appendChild(el('i', 'g'));
+root.appendChild(frag);
+check('a fragment with an id among its children', has('g'), 'g');
+
+check('h missing', has('h'), null);
+var big = el('div'), cur = big;
+for (var i = 0; i < 700; i++) cur.appendChild(el('span'));
+cur.appendChild(el('span', 'h'));
+root.appendChild(big);
+check('an id after 700 elements', has('h'), 'h');
+
+check('i missing', has('i'), null);
+var r = el('div'); root.appendChild(r);
+check('i missing after a div', has('i'), null);
+root.replaceChild(el('div', 'i'), r);
+check('replaceChild with an element with the id', has('i'), 'i');
+
+var old = document.getElementById('a');
+old.remove();
+check('removed', has('a'), null);
+root.appendChild(old);
+check('put back', has('a'), 'a');
+
+check('j missing', has('j'), null);
+var c = old.cloneNode(true); c.id = 'j';
+check('a clone not yet in the page', has('j'), null);
+root.appendChild(c);
+check('the clone put in', has('j'), 'j');
+
+check('k missing', has('k'), null);
+var det = el('div'); det.appendChild(el('b', 'k'));
+check('an id in a detached tree', has('k'), null);
+root.appendChild(det);
+check('the detached tree put in', has('k'), 'k');
+
+check('the template content is not in the page', has('from-template'), null);
+root.appendChild(document.importNode(document.getElementById('tpl').content, true));
+check('imported from the template', has('from-template'), 'from-template');
+
+check('l missing', has('l'), null);
+root.innerHTML += '<div id="l"></div>';
+check('innerHTML', has('l'), 'l');
+
+check('m missing', has('m'), null);
+var q = el('div', 'other'); root.appendChild(q);
+q.removeAttribute('id');
+check('an id taken away', has('other'), null);
+q.setAttributeNS(null, 'id', 'm');
+check('setAttributeNS', has('m'), 'm');
+
+check('n missing', has('n'), null);
+document.body.appendChild(document.createTextNode('text'));
+var tn = el('div'); document.body.appendChild(tn); tn.outerHTML = '<div id="n"></div>';
+check('outerHTML', has('n'), 'n');
+
+console.log('id-miss-kept: ' + n + ' cases, ' + bad + ' failed ' + (bad ? 'FAIL' : 'PASS'));
+</script>
+</body></html>

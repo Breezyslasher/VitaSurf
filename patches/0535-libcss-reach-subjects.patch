@@ -1,0 +1,321 @@
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index 1439419..9630156 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -287,6 +287,41 @@ enum css_reach {
+ void css_stylesheet_reach_keys(const css_stylesheet *sheet, uint32_t reach,
+ 		const css_dynamic_key **keys, uint32_t *n, bool *any);
+ 
++/**
++ * What a change to an element's attributes can restyle under it
++ * (VitaSurf): the elements that a rule asking about the change in a
++ * compound left of a descendant or child combinator styles, keyed as
++ * that rule's subject is -- its id, else a class, else its element name,
++ * else an attribute's name. A class on <html> that a sheet asks about
++ * as ".client-js .x" then has the elements with class x under it
++ * selected again, not the whole document. A compound asks about the
++ * change when it tests a changed class, id or attribute (changed, the
++ * attribute keyed by its name), a pseudo-class a changed attribute
++ * decides, or one no attribute list covers; one inside :has() is left
++ * to CSS_REACH_HAS. A subject with none of those keys that is a child
++ * of the compound that asks, and only that one asks (".loading > *"),
++ * sets *children: the element's children are to be selected again.
++ * *any is set for any other subject with none of those keys
++ * (".client-js *"), and the caller then restyles all that is under the
++ * element. Keys are added to the caller's list, each once,
++ * growing it with realloc; their names belong to the sheet. A sheet's
++ * imports have rules of their own.
++ *
++ * \param sheet      The stylesheet
++ * \param changed    The class, id and attribute keys the change made
++ * \param n_changed  How many
++ * \param keys       The caller's list, added to
++ * \param n          How many it holds
++ * \param alloc      How many it has room for
++ * \param any        Set when every element under it counts
++ * \param children   Set when its children count
++ * \return CSS_OK, or CSS_BADPARM
++ */
++css_error css_stylesheet_reach_subjects(const css_stylesheet *sheet,
++		const css_dynamic_key *changed, uint32_t n_changed,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any,
++		bool *children);
++
+ /**
+  * What an element must have for one of the sheet's rules to style it
+  * (VitaSurf): for each rule, its subject compound's id, else its first
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index e7a73d0..11e18bc 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2868,6 +2868,270 @@ static void subject_note(css_stylesheet *sheet, const css_selector *selector)
+ 	}
+ }
+ 
++/*
++ * The elements under a changed element that a sheet can style anew
++ * (VitaSurf; see css_stylesheet_reach_subjects).
++ */
++
++/** Whether a changed key is among the changes. */
++static bool rs_changed(const css_dynamic_key *changed, uint32_t n_changed,
++		uint32_t kind, lwc_string *name)
++{
++	uint32_t i;
++	bool eq;
++
++	for (i = 0; i < n_changed; i++) {
++		if (changed[i].kind != kind)
++			continue;
++		eq = false;
++		if (lwc_string_caseless_isequal(changed[i].name, name, &eq) ==
++				lwc_error_ok && eq)
++			return true;
++	}
++	return false;
++}
++
++/** Whether a compound can answer differently for the change: it asks
++ * about a changed class, id or attribute, or a pseudo-class a changed
++ * attribute decides, or one no attribute list covers. */
++static bool rs_compound_hits(const css_selector *sel,
++		const css_dynamic_key *changed, uint32_t n_changed, int depth)
++{
++	const css_selector_detail *d = &sel->data;
++
++	if (depth > 8)
++		return true;
++	for (;;) {
++		switch (d->type) {
++		case CSS_SELECTOR_CLASS:
++			if (rs_changed(changed, n_changed,
++					CSS_DYNAMIC_KEY_CLASS, d->qname.name))
++				return true;
++			break;
++		case CSS_SELECTOR_ID:
++			if (rs_changed(changed, n_changed,
++					CSS_DYNAMIC_KEY_ID, d->qname.name))
++				return true;
++			break;
++		case CSS_SELECTOR_ATTRIBUTE:
++		case CSS_SELECTOR_ATTRIBUTE_EQUAL:
++		case CSS_SELECTOR_ATTRIBUTE_DASHMATCH:
++		case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++		case CSS_SELECTOR_ATTRIBUTE_PREFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUFFIX:
++		case CSS_SELECTOR_ATTRIBUTE_SUBSTRING:
++			if (rs_changed(changed, n_changed,
++					CSS_DYNAMIC_KEY_ATTRIBUTE,
++					d->qname.name))
++				return true;
++			break;
++		case CSS_SELECTOR_PSEUDO_CLASS:
++		{
++			const char *n = lwc_string_data(d->qname.name);
++			size_t i, a;
++
++			if (d->value_type ==
++					CSS_SELECTOR_DETAIL_VALUE_SELECTOR) {
++				const css_selector *alt;
++
++				/* a :has() reaches past the element it is
++				   asked of: CSS_REACH_HAS sees to it */
++				if (strcasecmp(n, "has") == 0)
++					break;
++				for (alt = d->value.selector; alt != NULL;
++						alt = alt->combinator) {
++					if (rs_compound_hits(alt, changed,
++							n_changed, depth + 1))
++						return true;
++				}
++				break;
++			}
++			for (i = 0; i < sizeof(reach_pseudo) /
++					sizeof(reach_pseudo[0]); i++) {
++				if (strcasecmp(n, reach_pseudo[i].name) == 0)
++					break;
++			}
++			if (i == sizeof(reach_pseudo) / sizeof(reach_pseudo[0]))
++				return true;
++			for (a = 0; a < 3 && reach_pseudo[i].attrs[a] != NULL;
++					a++) {
++				lwc_string *s = NULL;
++				bool hit;
++
++				if (lwc_intern_string(reach_pseudo[i].attrs[a],
++						strlen(reach_pseudo[i].attrs[a]),
++						&s) != lwc_error_ok)
++					return true;
++				hit = rs_changed(changed, n_changed,
++						CSS_DYNAMIC_KEY_ATTRIBUTE, s);
++				lwc_string_unref(s);
++				if (hit)
++					return true;
++			}
++			break;
++		}
++		default:
++			break;
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	return false;
++}
++
++/** Add a key to the caller's list, once; false for want of memory. */
++static bool rs_add(css_dynamic_key **keys, uint32_t *n, uint32_t *alloc,
++		uint32_t kind, lwc_string *name)
++{
++	uint32_t i;
++
++	for (i = 0; i < *n; i++) {
++		if ((*keys)[i].kind == kind && (*keys)[i].name == name)
++			return true;
++	}
++	if (*n == *alloc) {
++		uint32_t want = *alloc ? *alloc * 2 : 16;
++		css_dynamic_key *k = realloc(*keys, want * sizeof(*k));
++
++		if (k == NULL)
++			return false;
++		*keys = k;
++		*alloc = want;
++	}
++	(*keys)[*n].kind = kind;
++	(*keys)[*n].name = name;
++	(*n)++;
++	return true;
++}
++
++/** The key of a selector's subject compound, added; false if it has
++ * no id, class, element name or attribute to key on. */
++static bool rs_subject(const css_selector *sel, css_dynamic_key **keys,
++		uint32_t *n, uint32_t *alloc)
++{
++	const css_selector_detail *d = &sel->data;
++	lwc_string *cls = NULL, *id = NULL, *attr = NULL, *el = NULL;
++
++	for (;;) {
++		if (d->negate == 0) {
++			if (d->type == CSS_SELECTOR_ID && id == NULL)
++				id = d->qname.name;
++			else if (d->type == CSS_SELECTOR_CLASS && cls == NULL)
++				cls = d->qname.name;
++			else if (d->type >= CSS_SELECTOR_ATTRIBUTE &&
++					d->type <=
++					CSS_SELECTOR_ATTRIBUTE_SUBSTRING &&
++					attr == NULL)
++				attr = d->qname.name;
++			else if (d->type == CSS_SELECTOR_ELEMENT &&
++					lwc_string_length(d->qname.name) > 0 &&
++					lwc_string_data(d->qname.name)[0] !=
++					'*')
++				el = d->qname.name;
++		}
++		if (d->next == 0)
++			break;
++		d++;
++	}
++	if (id != NULL)
++		return rs_add(keys, n, alloc, CSS_DYNAMIC_KEY_ID, id);
++	if (cls != NULL)
++		return rs_add(keys, n, alloc, CSS_DYNAMIC_KEY_CLASS, cls);
++	if (el != NULL)
++		return rs_add(keys, n, alloc, CSS_DYNAMIC_KEY_ELEMENT, el);
++	if (attr != NULL)
++		return rs_add(keys, n, alloc, CSS_DYNAMIC_KEY_ATTRIBUTE, attr);
++	return false;
++}
++
++/** Walk a list of rules, nested ones too; false once any is set. */
++static bool rs_rules(const css_rule *rule, const css_dynamic_key *changed,
++		uint32_t n_changed, css_dynamic_key **keys, uint32_t *n,
++		uint32_t *alloc, bool *any, bool *children)
++{
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_MEDIA) {
++			if (!rs_rules(((const css_rule_media *) rule)->
++					first_child, changed, n_changed, keys,
++					n, alloc, any, children))
++				return false;
++			continue;
++		}
++		if (rule->type == CSS_RULE_SELECTOR) {
++			const css_rule_selector *r =
++				(const css_rule_selector *) rule;
++			uint32_t i;
++
++			for (i = 0; i < rule->items; i++) {
++				const css_selector *sel = r->selectors[i];
++				const css_selector *prev, *at = NULL;
++				bool hit = false;
++
++				for (prev = sel; prev->combinator != NULL &&
++						!hit; prev = prev->combinator) {
++					if (prev->data.comb !=
++						CSS_COMBINATOR_ANCESTOR &&
++					    prev->data.comb !=
++						CSS_COMBINATOR_PARENT)
++						continue;
++					hit = rs_compound_hits(
++							prev->combinator,
++							changed, n_changed, 0);
++					if (hit)
++						at = prev;
++				}
++				if (!hit || rs_subject(sel, keys, n, alloc))
++					continue;
++				/* "E > *": a child of the changed element,
++				   when no compound further left asks too */
++				if (at == sel && sel->data.comb ==
++						CSS_COMBINATOR_PARENT) {
++					const css_selector *l;
++
++					for (l = sel->combinator->combinator;
++							l != NULL;
++							l = l->combinator) {
++						if (rs_compound_hits(l,
++							changed, n_changed, 0))
++							break;
++					}
++					if (l == NULL) {
++						*children = true;
++						continue;
++					}
++				}
++				*any = true;
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_stylesheet_reach_subjects(const css_stylesheet *sheet,
++		const css_dynamic_key *changed, uint32_t n_changed,
++		css_dynamic_key **keys, uint32_t *n, uint32_t *alloc, bool *any,
++		bool *children)
++{
++	const css_dynamic_key *rk;
++	uint32_t rn;
++	bool rany = false;
++
++	if (sheet == NULL || keys == NULL || n == NULL || alloc == NULL ||
++			any == NULL || children == NULL)
++		return CSS_BADPARM;
++	/* none of its rules reach under an element: nothing to walk */
++	css_stylesheet_reach_keys(sheet, CSS_REACH_DESCENDANTS, &rk, &rn,
++			&rany);
++	if (rn == 0 && !rany)
++		return CSS_OK;
++	(void) rs_rules(sheet->rule_list, changed, n_changed, keys, n, alloc,
++			any, children);
++	return CSS_OK;
++}
++
+ css_error css__stylesheet_rule_add_selector(css_stylesheet *sheet,
+ 		css_rule *rule, css_selector *selector)
+ {

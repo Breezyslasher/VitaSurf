@@ -1,0 +1,98 @@
+diff --git a/quickjs.c b/quickjs.c
+index 48a156e..f84e36e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -295,6 +295,12 @@ struct JSRuntime {
+         char str[15];
+         JSAtom atom;
+     } ident_cache[1024];
++    /* VitaSurf: the small shapes add_property made lately, each held, so
++       that the next object given the same properties in the same order
++       finds each step's shape (find_hashed_shape_prop) where it had
++       made it again; see shape_keep */
++    JSShape *shape_keep[512];
++    uint32_t shape_keep_pos;
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+     int class_count;    /* size of class_array */
+@@ -1578,6 +1584,8 @@ static void async_func_mark(JSRuntime *rt, JSAsyncFunctionState *s,
+                             JS_MarkFunc *mark_func);
+ static int JS_AddIntrinsicBasicObjects(JSContext *ctx);
+ static void js_free_shape(JSRuntime *rt, JSShape *sh);
++static void shape_keep(JSRuntime *rt, JSShape *sh);
++#define SHAPE_KEEP_MAX_PROPS 32
+ static void js_free_shape_null(JSRuntime *rt, JSShape *sh);
+ static int js_shape_prepare_update(JSContext *ctx, JSObject *p,
+                                    JSShapeProperty **pprs);
+@@ -2524,6 +2532,7 @@ void JS_FreeRuntime(JSRuntime *rt)
+             rt->ident_cache[i].len = 0;
+         }
+     }
++    JS_DropShapeCache(rt);
+ 
+     list_for_each_safe(el, el1, &rt->job_list) {
+         JSJobEntry *e = list_entry(el, JSJobEntry, link);
+@@ -10393,9 +10402,49 @@ static JSProperty *add_property(JSContext *ctx,
+     assert(p->shape->header.ref_count == 1);
+     if (add_shape_property(ctx, &p->shape, p, prop, prop_flags))
+         return NULL;
++    if (p->shape->is_hashed && p->shape->prop_count <= SHAPE_KEEP_MAX_PROPS)
++        shape_keep(ctx->rt, p->shape);
+     return &p->prop[p->shape->prop_count - 1];
+ }
+ 
++/*
++ * Keep a shape add_property just made (VitaSurf). QuickJS records no
++ * transitions: the first object given properties a, b, c grows its own
++ * shape in place, so the shapes of a and of a, b are gone, and each
++ * later object made the same way made each step's shape again (cloned,
++ * grown, hashed, then freed as the next step found the one after), most
++ * of add_property's time; three quarters of the properties a workload of
++ * ten libraries added took that path. Held here, the next such object
++ * finds each step's shape and only moves to it. A held shape is shared,
++ * so the object that made it clones it for its next property rather than
++ * growing it in place; only shapes of a few properties are held, so an
++ * object used as a dictionary is not copied at every key. A held shape
++ * holds its prototype too: JS_DropShapeCache lets them all go, as a
++ * runtime is freed and as an embedder closes a realm.
++ */
++static void shape_keep(JSRuntime *rt, JSShape *sh)
++{
++    uint32_t i = rt->shape_keep_pos++ & (countof(rt->shape_keep) - 1);
++    JSShape *old = rt->shape_keep[i];
++
++    rt->shape_keep[i] = js_dup_shape(sh);
++    if (old)
++        js_free_shape(rt, old);
++}
++
++void JS_DropShapeCache(JSRuntime *rt)
++{
++    uint32_t i;
++
++    for (i = 0; i < countof(rt->shape_keep); i++) {
++        JSShape *sh = rt->shape_keep[i];
++        if (sh) {
++            rt->shape_keep[i] = NULL;
++            js_free_shape(rt, sh);
++        }
++    }
++}
++
+ /* can be called on JS_CLASS_ARRAY, JS_CLASS_ARGUMENTS or
+    JS_CLASS_MAPPED_ARGUMENTS objects. return < 0 if memory alloc
+    error. */
+diff --git a/quickjs.h b/quickjs.h
+index 9dc9e47..a7da840 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1037,6 +1037,9 @@ JS_EXTERN bool JS_DetectModule(const char *input, size_t input_len);
+    and the milliseconds that took (VitaSurf) */
+ JS_EXTERN void JS_GetLazyCompileStats(JSRuntime *rt, uint32_t *pcount,
+                                       uint32_t *pms);
++/* let go of the shapes the runtime holds for the objects made next, and
++   so of their prototypes: as a realm is closed (VitaSurf) */
++JS_EXTERN void JS_DropShapeCache(JSRuntime *rt);
+ JS_EXTERN JSValue JS_Eval(JSContext *ctx, const char *input, size_t input_len,
+                           const char *filename, int eval_flags);
+ JS_EXTERN JSValue JS_Eval2(JSContext *ctx, const char *input, size_t input_len,

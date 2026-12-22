@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- A position: fixed box's percentage height is of the viewport, its
+     containing block, as its width already was (VitaSurf): NetSurf took
+     its parent's height, so Audiobookshelf's full-screen dialog backdrop,
+     height: 100% inside a page shortened for the player bar, stopped
+     80 pixels short of the screen's bottom and its dialog sat 40 pixels
+     too high. Expected: every line PASS, the values Chrome's at the
+     window's size. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<div style="height:150px;position:relative"><div id=f1 style="position:fixed;top:0;left:0;width:100%;height:100%"></div></div>
+<div style="height:150px"><div id=f2 style="position:fixed;top:0;left:0;width:50%;height:50%"></div></div>
+<div style="height:150px;display:flex"><div id=f3 style="position:fixed;top:0;left:0;height:100%;display:flex;align-items:center"><div id=in style="height:20px;width:20px"></div></div></div>
+<div style="height:calc(100% - 80px)"><div id=f4 style="position:fixed;top:0;height:100%;min-height:10px"></div></div>
+<div style="height:40px"><div id=f5 style="position:fixed;top:0;min-height:50%;max-height:30%"></div></div>
+<script>
+function t(label, got, want) { console.log('fixed-percent-height: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return Math.round(document.getElementById(id).getBoundingClientRect().height); }
+addEventListener('load', function () { setTimeout(function () {
+  var vh = window.innerHeight;
+  t('height: 100% in a positioned parent', h('f1'), vh);
+  t('height: 50% in a static parent', h('f2'), Math.round(vh / 2));
+  t('a flex container of the viewport\'s height', h('f3'), vh);
+  t('what it centres is centred', Math.round(document.getElementById('in').getBoundingClientRect().top), Math.round((vh - 20) / 2));
+  t('a parent of calc() height', h('f4'), vh);
+  t('min-height wins over max-height', h('f5'), Math.floor(vh / 2));
+}, 0); });
+</script></body></html>

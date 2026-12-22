@@ -1,0 +1,893 @@
+diff --git a/include/svgtiny.h b/include/svgtiny.h
+index 11e46ce..1abf54a 100644
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -29,6 +29,37 @@ struct svgtiny_shape {
+ 	unsigned int path_length;
+ 	char *text;
+ 	float text_x, text_y;
++	bool fill_even_odd;	/**< fill-rule: evenodd (VitaSurf) */
++	/* How a run of text is set (VitaSurf). text_x and text_y are where
++	 * it would begin, on its baseline, were every run before it in its
++	 * chunk of no width: the caller measures those, and moves it along
++	 * (text_cos, text_sin), the way the text runs, by their widths. A
++	 * run with text_chunk set begins a chunk, which its text_anchor
++	 * places as one. text_size is the font size in the diagram's
++	 * units. */
++	bool text_chunk;
++	enum svgtiny_text_anchor {
++		svgtiny_ANCHOR_START,
++		svgtiny_ANCHOR_MIDDLE,
++		svgtiny_ANCHOR_END
++	} text_anchor;
++	enum svgtiny_text_baseline {
++		svgtiny_BASELINE_ALPHABETIC,
++		svgtiny_BASELINE_MIDDLE,	/**< half the x height */
++		svgtiny_BASELINE_CENTRAL,	/**< the em box's middle */
++		svgtiny_BASELINE_HANGING,
++		svgtiny_BASELINE_TOP,		/**< the ascent */
++		svgtiny_BASELINE_BOTTOM		/**< the descent */
++	} text_baseline;
++	enum svgtiny_text_family {
++		svgtiny_FAMILY_SANS,
++		svgtiny_FAMILY_SERIF,
++		svgtiny_FAMILY_MONO
++	} text_family;
++	float text_size;
++	float text_cos, text_sin;
++	int text_weight;
++	bool text_italic;
+ 	svgtiny_colour fill;
+ 	svgtiny_colour stroke;
+ 	int stroke_width;
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index 1ab17ee..0318907 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -258,18 +258,37 @@ svgtiny_parse_paint_attributes(dom_element *node,
+ 			SVGTIOP_OFFSET,
+ 			NULL,
+ 			&state->opacity_here
++		}, {
++			state->interned_visibility,
++			SVGTIOP_WORD,
++			NULL,
++			&state->hidden
++		}, {
++			state->interned_fill_rule,
++			SVGTIOP_WORD,
++			NULL,
++			&state->even_odd
++		}, {
++			state->interned_display,
++			SVGTIOP_WORD,
++			NULL,
++			&state->undisplayed
+ 		},{
+ 			NULL, SVGTIOP_NONE, NULL, NULL
+ 		},
+ 	};
+ 
+ 	state->opacity_here = 1;
++	state->undisplayed = false;
+ 	svgtiny_parse_attributes(node, state, ops);
+ 	svgtiny_parse_stylesheet_rules(node, state, ops);
+ 	svgtiny_parse_inline_style(node, state, ops);
+ 	/* an element's opacity applies to it and all it holds */
+ 	state->opacity *= state->opacity_here;
+ 	state->opacity_here = 1;
++	/* not displayed, it and all it holds draw nothing (VitaSurf) */
++	if (state->undisplayed)
++		state->opacity = 0;
+ }
+ 
+ 
+@@ -280,26 +299,39 @@ static void
+ svgtiny_parse_font_attributes(dom_element *node,
+ 			      struct svgtiny_parse_state *state)
+ {
+-	/* TODO: Implement this, it never used to be */
+-	UNUSED(node);
+-	UNUSED(state);
+-#ifdef WRITTEN_THIS_PROPERLY
+-	const xmlAttr *attr;
+-
+-	UNUSED(state);
+-
+-	for (attr = node->properties; attr; attr = attr->next) {
+-		if (strcmp((const char *) attr->name, "font-size") == 0) {
+-			/*if (css_parse_length(
+-			  (const char *) attr->children->content,
+-			  &state->style.font_size.value.length,
+-			  true, true)) {
+-			  state->style.font_size.size =
+-			  CSS_FONT_SIZE_LENGTH;
+-			  }*/
+-		}
+-        }
+-#endif
++	struct svgtiny_parse_internal_operation ops[] = {
++		{
++			state->interned_font_size,
++			SVGTIOP_WORD, NULL, &state->font_size
++		}, {
++			state->interned_font_weight,
++			SVGTIOP_WORD, NULL, &state->font_weight
++		}, {
++			state->interned_font_style,
++			SVGTIOP_WORD, NULL, &state->font_italic
++		}, {
++			state->interned_font_family,
++			SVGTIOP_WORD, NULL, &state->font_family
++		}, {
++			state->interned_text_anchor,
++			SVGTIOP_WORD, NULL, &state->text_anchor
++		}, {
++			state->interned_dominant_baseline,
++			SVGTIOP_WORD, NULL, &state->text_baseline
++		}, {
++			state->interned_alignment_baseline,
++			SVGTIOP_WORD, NULL, &state->text_baseline
++		}, {
++			NULL, SVGTIOP_NONE, NULL, NULL
++		},
++	};
++
++	/* in the cascade's order, each over what is inherited (VitaSurf);
++	 * an em or a percentage is of the parent's size whichever wins */
++	state->font_size_parent = state->font_size;
++	svgtiny_parse_attributes(node, state, ops);
++	svgtiny_parse_stylesheet_rules(node, state, ops);
++	svgtiny_parse_inline_style(node, state, ops);
+ }
+ 
+ 
+@@ -1056,104 +1088,265 @@ svgtiny_parse_poly(dom_element *poly,
+ }
+ 
+ 
++/** The most numbers read from one of text's x, y, dx or dy (VitaSurf). */
++#define SVGTINY_TEXT_LIST 256
++
++/** What the runs of one <text> element share (VitaSurf). */
++struct svgtiny_text_pen {
++	float x, y;	/**< where the next run goes, the runs' widths apart */
++	bool chunk;	/**< the next run begins a chunk */
++	bool space;	/**< a space now would follow one, or begin the text */
++	unsigned int first;	/**< the element's first shape */
++};
++
+ /**
+- * Parse a <text> or <tspan> element node.
++ * Read a list of lengths, with an em the element's own font size.
++ *
++ * \return how many there were, at most SVGTINY_TEXT_LIST
+  */
+-static svgtiny_code
+-svgtiny_parse_text(dom_element *text, struct svgtiny_parse_state state)
++static unsigned int
++svgtiny_text_lengths(dom_element *node, dom_string *name, float viewport,
++		float font_size, float *list)
+ {
+-	float x, y, width, height;
+-	float px, py;
+-	dom_node *child;
+-	dom_exception exc;
+-
+-	svgtiny_setup_state_local(&state);
++	dom_string *attr = NULL;
++	const char *s;
++	size_t len, at = 0;
++	unsigned int n = 0;
++
++	if (dom_element_get_attribute(node, name, &attr) != DOM_NO_ERR ||
++			attr == NULL)
++		return 0;
++	s = dom_string_data(attr);
++	len = dom_string_byte_length(attr);
++	while (n < SVGTINY_TEXT_LIST) {
++		size_t end;
++
++		while (at < len && (s[at] == ',' || s[at] == ' ' ||
++				s[at] == '\t' || s[at] == '\n' ||
++				s[at] == '\r'))
++			at++;
++		if (at >= len)
++			break;
++		for (end = at; end < len && s[end] != ',' && s[end] != ' ' &&
++				s[end] != '\t' && s[end] != '\n' &&
++				s[end] != '\r'; end++)
++			;
++		if (svgtiny_parse_length_font(s + at, end - at,
++				(int) viewport, font_size, &list[n]) !=
++				svgtiny_OK)
++			break;
++		n++;
++		at = end;
++	}
++	dom_string_unref(attr);
++	return n;
++}
+ 
+-	svgtiny_parse_position_attributes(text, state,
+-					  &x, &y, &width, &height);
+-	svgtiny_parse_font_attributes(text, &state);
+-	svgtiny_parse_transform_attributes(text, &state);
++/** Add one run of text, set as the state has it. */
++static svgtiny_code
++svgtiny_add_text(struct svgtiny_parse_state *state,
++		struct svgtiny_text_pen *pen, const char *text, size_t len)
++{
++	struct svgtiny_shape *shape;
++	float det = state->ctm.a * state->ctm.d - state->ctm.b * state->ctm.c;
++	float along = sqrtf(state->ctm.a * state->ctm.a +
++			state->ctm.b * state->ctm.b);
++	char *copy = strndup(text, len);
+ 
+-	px = state.ctm.a * x + state.ctm.c * y + state.ctm.e;
+-	py = state.ctm.b * x + state.ctm.d * y + state.ctm.f;
+-/*	state.ctm.e = px - state.origin_x; */
+-/*	state.ctm.f = py - state.origin_y; */
++	if (copy == NULL)
++		return svgtiny_OUT_OF_MEMORY;
++	shape = svgtiny_add_shape(state);
++	if (shape == NULL) {
++		free(copy);
++		return svgtiny_OUT_OF_MEMORY;
++	}
++	shape->text = copy;
++	shape->text_x = state->ctm.a * pen->x + state->ctm.c * pen->y +
++			state->ctm.e;
++	shape->text_y = state->ctm.b * pen->x + state->ctm.d * pen->y +
++			state->ctm.f;
++	shape->text_chunk = pen->chunk;
++	shape->text_anchor = state->text_anchor;
++	shape->text_baseline = state->text_baseline;
++	shape->text_family = state->font_family;
++	shape->text_size = state->font_size * sqrtf(fabsf(det));
++	shape->text_cos = along > 0 ? state->ctm.a / along : 1;
++	shape->text_sin = along > 0 ? state->ctm.b / along : 0;
++	shape->text_weight = state->font_weight;
++	shape->text_italic = state->font_italic;
++	/* a gradient fills text with its first colour */
++	if (shape->fill == svgtiny_LINEAR_GRADIENT)
++		shape->fill = state->fill_grad.linear_gradient_stop_count > 0 ?
++			state->fill_grad.gradient_stop[0].color : 0;
++	pen->chunk = false;
++	state->diagram->shape_count++;
++	return svgtiny_OK;
++}
+ 
+-	/*struct css_style style = state.style;
+-	  style.font_size.value.length.value *= state.ctm.a;*/
++/**
++ * Parse the contents of a <text>, <tspan>, <textPath> or <a> (VitaSurf).
++ *
++ * White space is collapsed as CSS has it, a line break a space. Each
++ * character with a place of its own, from the element's x, y, dx or dy,
++ * begins a run.
++ */
++static svgtiny_code
++svgtiny_parse_text_content(dom_element *text,
++		struct svgtiny_parse_state state,
++		struct svgtiny_text_pen *pen, unsigned int depth)
++{
++	float *list, *x, *y, *dx, *dy;
++	unsigned int nx, ny, ndx, ndy, n, at = 0;
++	dom_node *child = NULL;
++	svgtiny_code code = svgtiny_OK;
+ 
+-        exc = dom_node_get_first_child(text, &child);
+-	if (exc != DOM_NO_ERR) {
+-		return svgtiny_LIBDOM_ERROR;
+-		svgtiny_cleanup_state_local(&state);
+-	}
+-	while (child != NULL) {
+-		dom_node *next;
+-		dom_node_type nodetype;
+-		svgtiny_code code = svgtiny_OK;
++	if (depth > 32)
++		return svgtiny_OK;
++	list = malloc(4 * SVGTINY_TEXT_LIST * sizeof(float));
++	if (list == NULL)
++		return svgtiny_OUT_OF_MEMORY;
++	x = list;
++	y = x + SVGTINY_TEXT_LIST;
++	dx = y + SVGTINY_TEXT_LIST;
++	dy = dx + SVGTINY_TEXT_LIST;
+ 
+-		exc = dom_node_get_node_type(child, &nodetype);
+-		if (exc != DOM_NO_ERR) {
+-			dom_node_unref(child);
+-			svgtiny_cleanup_state_local(&state);
+-			return svgtiny_LIBDOM_ERROR;
+-		}
+-		if (nodetype == DOM_ELEMENT_NODE) {
+-			dom_string *nodename;
+-			exc = dom_node_get_node_name(child, &nodename);
+-			if (exc != DOM_NO_ERR) {
+-				dom_node_unref(child);
+-				svgtiny_cleanup_state_local(&state);
+-				return svgtiny_LIBDOM_ERROR;
+-			}
+-			if (dom_string_caseless_isequal(nodename,
+-							state.interned_tspan))
+-				code = svgtiny_parse_text((dom_element *)child,
+-							  state);
+-			dom_string_unref(nodename);
+-		} else if (nodetype == DOM_TEXT_NODE) {
+-			struct svgtiny_shape *shape = svgtiny_add_shape(&state);
+-			dom_string *content;
+-			if (shape == NULL) {
+-				dom_node_unref(child);
+-				svgtiny_cleanup_state_local(&state);
+-				return svgtiny_OUT_OF_MEMORY;
+-			}
+-			exc = dom_text_get_whole_text(child, &content);
+-			if (exc != DOM_NO_ERR) {
+-				dom_node_unref(child);
+-				svgtiny_cleanup_state_local(&state);
+-				return svgtiny_LIBDOM_ERROR;
+-			}
+-			if (content != NULL) {
+-				shape->text = strndup(dom_string_data(content),
+-						      dom_string_byte_length(content));
+-				dom_string_unref(content);
+-			} else {
+-				shape->text = strdup("");
++	svgtiny_setup_state_local(&state);
++	svgtiny_parse_paint_attributes(text, &state);
++	svgtiny_parse_font_attributes(text, &state);
++	if (depth == 0)
++		svgtiny_parse_transform_attributes(text, &state);
++
++	nx = svgtiny_text_lengths(text, state.interned_x,
++			state.viewport_width, state.font_size, x);
++	ny = svgtiny_text_lengths(text, state.interned_y,
++			state.viewport_height, state.font_size, y);
++	ndx = svgtiny_text_lengths(text, state.interned_dx,
++			state.viewport_width, state.font_size, dx);
++	ndy = svgtiny_text_lengths(text, state.interned_dy,
++			state.viewport_height, state.font_size, dy);
++	n = nx > ny ? nx : ny;
++	n = ndx > n ? ndx : n;
++	n = ndy > n ? ndy : n;
++	/* the first of each goes with whatever character comes first, one
++	 * in a child of this element too */
++	if (nx > 0) {
++		pen->x = x[0];
++		pen->chunk = true;
++	}
++	if (ny > 0)
++		pen->y = y[0];
++	if (ndx > 0)
++		pen->x += dx[0];
++	if (ndy > 0)
++		pen->y += dy[0];
++
++	if (dom_node_get_first_child(text, &child) != DOM_NO_ERR)
++		child = NULL;
++	while (child != NULL && code == svgtiny_OK) {
++		dom_node *next = NULL;
++		dom_node_type nodetype = DOM_COMMENT_NODE;
++		dom_string *s = NULL;
++
++		if (dom_node_get_node_type(child, &nodetype) != DOM_NO_ERR)
++			nodetype = DOM_COMMENT_NODE;
++		if (nodetype == DOM_ELEMENT_NODE &&
++				dom_node_get_node_name(child, &s) ==
++				DOM_NO_ERR && s != NULL) {
++			if (dom_string_caseless_isequal(s,
++					state.interned_tspan) ||
++			    dom_string_caseless_isequal(s,
++					state.interned_textPath) ||
++			    dom_string_caseless_isequal(s,
++					state.interned_a))
++				code = svgtiny_parse_text_content(
++						(dom_element *) child, state,
++						pen, depth + 1);
++			dom_string_unref(s);
++		} else if ((nodetype == DOM_TEXT_NODE ||
++				nodetype == DOM_CDATA_SECTION_NODE) &&
++				dom_characterdata_get_data(
++					(dom_characterdata *) child, &s) ==
++				DOM_NO_ERR && s != NULL) {
++			const char *in = dom_string_data(s);
++			size_t len = dom_string_byte_length(s), i, o = 0;
++			char *out = malloc(len + 1);
++
++			if (out == NULL)
++				code = svgtiny_OUT_OF_MEMORY;
++			for (i = 0; out != NULL && i < len &&
++					code == svgtiny_OK; i++) {
++				char c = in[i];
++				bool blank = c == ' ' || c == '\t' ||
++						c == '\n' || c == '\r';
++
++				if (blank && pen->space)
++					continue;
++				if (blank)
++					c = ' ';
++				pen->space = blank;
++				/* a character, not a byte after its first */
++				if ((c & 0xc0) != 0x80) {
++					if (at > 0 && at < n) {
++						if (o > 0)
++							code = svgtiny_add_text(
++								&state, pen,
++								out, o);
++						o = 0;
++						if (at < nx) {
++							pen->x = x[at];
++							pen->chunk = true;
++						}
++						if (at < ny)
++							pen->y = y[at];
++						if (at < ndx)
++							pen->x += dx[at];
++						if (at < ndy)
++							pen->y += dy[at];
++					}
++					at++;
++				}
++				out[o++] = c;
+ 			}
+-			shape->text_x = px;
+-			shape->text_y = py;
+-			state.diagram->shape_count++;
+-		}
+-
+-		if (code != svgtiny_OK) {
+-			dom_node_unref(child);
+-			svgtiny_cleanup_state_local(&state);
+-			return code;
++			if (o > 0 && code == svgtiny_OK)
++				code = svgtiny_add_text(&state, pen, out, o);
++			free(out);
++			dom_string_unref(s);
+ 		}
+-		exc = dom_node_get_next_sibling(child, &next);
++		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
++			next = NULL;
+ 		dom_node_unref(child);
+-		if (exc != DOM_NO_ERR) {
+-			svgtiny_cleanup_state_local(&state);
+-			return svgtiny_LIBDOM_ERROR;
+-		}
+ 		child = next;
+ 	}
++	if (child != NULL)
++		dom_node_unref(child);
+ 
++	free(list);
+ 	svgtiny_cleanup_state_local(&state);
++	return code;
++}
+ 
+-	return svgtiny_OK;
++/**
++ * Parse a <text> element node.
++ */
++static svgtiny_code
++svgtiny_parse_text(dom_element *text, struct svgtiny_parse_state state)
++{
++	struct svgtiny_text_pen pen = { 0, 0, true, true, 0 };
++	struct svgtiny_diagram *diagram = state.diagram;
++	svgtiny_code code;
++
++	pen.first = diagram->shape_count;
++	code = svgtiny_parse_text_content(text, state, &pen, 0);
++	/* the space that ends the text is not drawn, nor counted in where
++	 * it is anchored */
++	if (diagram->shape_count > pen.first) {
++		char *last = diagram->shape[diagram->shape_count - 1].text;
++		size_t len = last != NULL ? strlen(last) : 0;
++
++		if (len > 0 && last[len - 1] == ' ')
++			last[len - 1] = '\0';
++	}
++	return code;
+ }
+ 
+ 
+@@ -1535,6 +1728,16 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	state->stroke_paint_alpha = 1;
+ 	state->opacity = 1;
+ 	state->opacity_here = 1;
++	state->font_size = 16;
++	state->font_size_parent = 16;
++	state->font_weight = 400;
++	state->font_italic = false;
++	state->font_family = svgtiny_FAMILY_SANS;
++	state->text_anchor = svgtiny_ANCHOR_START;
++	state->text_baseline = svgtiny_BASELINE_ALPHABETIC;
++	state->hidden = false;
++	state->even_odd = false;
++	state->undisplayed = false;
+ 	return svgtiny_OK;
+ }
+ 
+@@ -1647,17 +1850,28 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
+ 		state->diagram->shape = shape;
+ 
+ 		shape += state->diagram->shape_count;
+-		shape->path = 0;
+-		shape->path_length = 0;
+-		shape->text = 0;
++		memset(shape, 0, sizeof(*shape));
++		shape->text_cos = 1;
++		shape->text_size = 16;
++		shape->text_weight = 400;
++		shape->text_chunk = true;
++		shape->fill_even_odd = state->even_odd;
+ 		shape->fill = state->fill;
+ 		shape->stroke = state->stroke;
+ 		shape->fill_opacity = state->fill_opacity *
+ 				state->fill_paint_alpha * state->opacity;
+ 		shape->stroke_opacity = state->stroke_opacity *
+ 				state->stroke_paint_alpha * state->opacity;
++		if (state->hidden) {
++			shape->fill_opacity = 0;
++			shape->stroke_opacity = 0;
++		}
++		/* scaled as an area is, whichever way it is turned
++		 * (VitaSurf): the mean of a and d is 0 for a quarter turn
++		 * or a flip, and its strokes were a pixel wide */
+ 		shape->stroke_width_px = state->stroke_width *
+-					      (state->ctm.a + state->ctm.d) / 2.0f;
++				sqrtf(fabsf(state->ctm.a * state->ctm.d -
++					state->ctm.b * state->ctm.c));
+ 		shape->stroke_width = lroundf(shape->stroke_width_px);
+ 		if (0 < state->stroke_width && shape->stroke_width == 0)
+ 			shape->stroke_width = 1;
+diff --git a/src/svgtiny_internal.h b/src/svgtiny_internal.h
+index cdc9617..20c3e22 100644
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -101,6 +101,20 @@ struct svgtiny_parse_state {
+ 	float opacity;
+ 	float opacity_here;
+ 
++	/* how text is set (VitaSurf); all of it inherits */
++	float font_size;
++	float font_size_parent;	/* what an em of it is of */
++	int font_weight;
++	bool font_italic;
++	enum svgtiny_text_family font_family;
++	enum svgtiny_text_anchor text_anchor;
++	enum svgtiny_text_baseline text_baseline;
++	/* visibility, which inherits, and display, which does not but
++	 * leaves out all that is in the element (VitaSurf) */
++	bool hidden;
++	bool even_odd;	/* fill-rule */
++	bool undisplayed;
++
+ 	/* gradients */
+ 	struct svgtiny_parse_state_gradient fill_grad;
+ 	struct svgtiny_parse_state_gradient stroke_grad;
+@@ -127,6 +141,7 @@ struct svgtiny_parse_internal_operation {
+ 		SVGTIOP_INTLENGTH,
+ 		SVGTIOP_OFFSET,
+ 		SVGTIOP_DASHARRAY,
++		SVGTIOP_WORD,	/* a keyword or a font's, by its key */
+ 	} operation;
+ 	void *param;
+ 	void *value;
+@@ -141,6 +156,8 @@ void svgtiny_transform_path(float *p, unsigned int n,
+ svgtiny_code svgtiny_parse_inline_style(dom_element *node,
+ 		struct svgtiny_parse_state *state,
+ 		struct svgtiny_parse_internal_operation *ops);
++svgtiny_code svgtiny_parse_length_font(const char *text, size_t textlen,
++		int viewport_size, float font_size, float *length);
+ svgtiny_code svgtiny_parse_attributes(dom_element *node,
+ 		struct svgtiny_parse_state *state,
+ 		struct svgtiny_parse_internal_operation *ops);
+diff --git a/src/svgtiny_parse.c b/src/svgtiny_parse.c
+index b4987b8..2174b92 100644
+--- a/src/svgtiny_parse.c
++++ b/src/svgtiny_parse.c
+@@ -211,7 +211,9 @@ svgtiny_parse_number(const char *text, const char **textend, float *value)
+ 				continue;
+ 
+ 			default:
+-				/* anything else completes conversion */
++				/* not an exponent but a unit, em or ex: the
++				 * e is its first letter (VitaSurf) */
++				cur--;
+ 				goto svgtiny_parse_number_end;
+ 
+ 			}
+@@ -1081,6 +1083,188 @@ svgtiny_parse_dasharray(const char *text, size_t textlen, int viewport_size,
+ }
+ 
+ 
++/** whether a value, trimmed, is a word, in any case */
++static bool svgtiny_word(const char *text, size_t len, const char *word)
++{
++	return len == strlen(word) && strncasecmp(text, word, len) == 0;
++}
++
++/**
++ * The kind of face a font-family list asks for (VitaSurf): that of the
++ * first name in it known for one.
++ */
++static enum svgtiny_text_family
++svgtiny_parse_family(const char *text, size_t len)
++{
++	static const struct {
++		const char *part;
++		enum svgtiny_text_family family;
++	} known[] = {
++		{ "mono", svgtiny_FAMILY_MONO },
++		{ "courier", svgtiny_FAMILY_MONO },
++		{ "consolas", svgtiny_FAMILY_MONO },
++		{ "menlo", svgtiny_FAMILY_MONO },
++		{ "sans", svgtiny_FAMILY_SANS },
++		{ "arial", svgtiny_FAMILY_SANS },
++		{ "helvetica", svgtiny_FAMILY_SANS },
++		{ "verdana", svgtiny_FAMILY_SANS },
++		{ "serif", svgtiny_FAMILY_SERIF },
++		{ "times", svgtiny_FAMILY_SERIF },
++		{ "georgia", svgtiny_FAMILY_SERIF },
++	};
++	size_t from = 0, to, at, k;
++
++	while (from < len) {
++		for (to = from; to < len && text[to] != ','; to++)
++			;
++		for (k = 0; k < sizeof(known) / sizeof(known[0]); k++) {
++			size_t n = strlen(known[k].part);
++
++			for (at = from; at + n <= to; at++) {
++				if (strncasecmp(text + at, known[k].part,
++						n) == 0)
++					return known[k].family;
++			}
++		}
++		from = to + 1;
++	}
++	return svgtiny_FAMILY_SANS;
++}
++
++/**
++ * Parse a property whose value is a word or a font's (VitaSurf): the
++ * field its operation points at says which. A value not known changes
++ * nothing, as an invalid declaration does.
++ */
++static void
++svgtiny_parse_word(const char *text, size_t len,
++		   struct svgtiny_parse_state *state, void *field)
++{
++	while (len > 0 && isspace((unsigned char) *text)) {
++		text++;
++		len--;
++	}
++	while (len > 0 && isspace((unsigned char) text[len - 1]))
++		len--;
++	if (len == 0)
++		return;
++
++	if (field == &state->font_size) {
++		static const struct {
++			const char *word;
++			float size;
++		} sizes[] = {
++			{ "xx-small", 9 }, { "x-small", 10 }, { "small", 13 },
++			{ "medium", 16 }, { "large", 18 }, { "x-large", 24 },
++			{ "xx-large", 32 }
++		};
++		float was = state->font_size_parent, v = 0;
++		size_t k;
++
++		if (svgtiny_word(text, len, "larger")) {
++			state->font_size = was * 1.2f;
++			return;
++		}
++		if (svgtiny_word(text, len, "smaller")) {
++			state->font_size = was / 1.2f;
++			return;
++		}
++		for (k = 0; k < sizeof(sizes) / sizeof(sizes[0]); k++) {
++			if (svgtiny_word(text, len, sizes[k].word)) {
++				state->font_size = sizes[k].size;
++				return;
++			}
++		}
++		if (!isdigit((unsigned char) *text) && *text != '.' &&
++				*text != '+')
++			return;
++		if (text[len - 1] == '%') {
++			if (svgtiny_parse_length_font(text, len, 1000, was,
++					&v) == svgtiny_OK)
++				state->font_size = was * v / 1000;
++		} else if (svgtiny_parse_length_font(text, len, 0, was, &v) ==
++				svgtiny_OK && (v > 0 || *text == '0')) {
++			state->font_size = v;
++		}
++	} else if (field == &state->font_weight) {
++		if (svgtiny_word(text, len, "bold"))
++			state->font_weight = 700;
++		else if (svgtiny_word(text, len, "normal"))
++			state->font_weight = 400;
++		else if (svgtiny_word(text, len, "bolder"))
++			state->font_weight = state->font_weight < 350 ? 400 :
++				state->font_weight < 550 ? 700 : 900;
++		else if (svgtiny_word(text, len, "lighter"))
++			state->font_weight = state->font_weight < 550 ? 100 :
++				state->font_weight < 750 ? 400 : 700;
++		else if (isdigit((unsigned char) *text)) {
++			int w = atoi(text);
++
++			if (w >= 1 && w <= 1000)
++				state->font_weight = w;
++		}
++	} else if (field == &state->font_italic) {
++		if (svgtiny_word(text, len, "normal"))
++			state->font_italic = false;
++		else if (svgtiny_word(text, len, "italic") ||
++				(len >= 7 && strncasecmp(text, "oblique",
++						7) == 0))
++			state->font_italic = true;
++	} else if (field == &state->font_family) {
++		if (!svgtiny_word(text, len, "inherit"))
++			state->font_family = svgtiny_parse_family(text, len);
++	} else if (field == &state->text_anchor) {
++		if (svgtiny_word(text, len, "start"))
++			state->text_anchor = svgtiny_ANCHOR_START;
++		else if (svgtiny_word(text, len, "middle"))
++			state->text_anchor = svgtiny_ANCHOR_MIDDLE;
++		else if (svgtiny_word(text, len, "end"))
++			state->text_anchor = svgtiny_ANCHOR_END;
++	} else if (field == &state->text_baseline) {
++		static const struct {
++			const char *word;
++			enum svgtiny_text_baseline baseline;
++		} lines[] = {
++			{ "auto", svgtiny_BASELINE_ALPHABETIC },
++			{ "baseline", svgtiny_BASELINE_ALPHABETIC },
++			{ "alphabetic", svgtiny_BASELINE_ALPHABETIC },
++			{ "middle", svgtiny_BASELINE_MIDDLE },
++			{ "central", svgtiny_BASELINE_CENTRAL },
++			{ "mathematical", svgtiny_BASELINE_CENTRAL },
++			{ "hanging", svgtiny_BASELINE_HANGING },
++			{ "text-before-edge", svgtiny_BASELINE_TOP },
++			{ "before-edge", svgtiny_BASELINE_TOP },
++			{ "text-top", svgtiny_BASELINE_TOP },
++			{ "text-after-edge", svgtiny_BASELINE_BOTTOM },
++			{ "after-edge", svgtiny_BASELINE_BOTTOM },
++			{ "ideographic", svgtiny_BASELINE_BOTTOM },
++			{ "text-bottom", svgtiny_BASELINE_BOTTOM },
++		};
++		size_t k;
++
++		for (k = 0; k < sizeof(lines) / sizeof(lines[0]); k++) {
++			if (svgtiny_word(text, len, lines[k].word)) {
++				state->text_baseline = lines[k].baseline;
++				break;
++			}
++		}
++	} else if (field == &state->hidden) {
++		if (svgtiny_word(text, len, "visible"))
++			state->hidden = false;
++		else if (svgtiny_word(text, len, "hidden") ||
++				svgtiny_word(text, len, "collapse"))
++			state->hidden = true;
++	} else if (field == &state->even_odd) {
++		if (svgtiny_word(text, len, "evenodd"))
++			state->even_odd = true;
++		else if (svgtiny_word(text, len, "nonzero"))
++			state->even_odd = false;
++	} else if (field == &state->undisplayed) {
++		state->undisplayed = svgtiny_word(text, len, "none");
++	}
++}
++
++
+ /**
+  * dispatch parse operation
+  */
+@@ -1150,6 +1334,10 @@ dispatch_op(const char *value,
+ 				(int) *((float *)styleop->param),
+ 				styleop->value);
+ 		break;
++
++	case SVGTIOP_WORD:
++		svgtiny_parse_word(value, value_len, state, styleop->value);
++		break;
+ 	}
+ 	return res;
+ }
+@@ -1280,16 +1468,16 @@ svgtiny_parse_poly_points(const char *text,
+  * Parse a length as a number of pixels.
+  */
+ svgtiny_code
+-svgtiny_parse_length(const char *text,
+-		     size_t textlen,
+-		     int viewport_size,
+-		     float *length)
++svgtiny_parse_length_font(const char *text,
++			  size_t textlen,
++			  int viewport_size,
++			  float font_size,
++			  float *length)
+ {
+ 	svgtiny_code err;
+ 	float number;
+ 	const char *unit;
+ 	int unitlen;
+-	float font_size = 20; /*css_len2px(&state.style.font_size.value.length, 0);*/
+ 
+ 	unit = text + textlen;
+ 	err = svgtiny_parse_number(text, &unit, &number);
+@@ -1332,15 +1520,15 @@ svgtiny_parse_length(const char *text,
+ 		} else if (unit[0] == 'p' && unit[1] == 'x') {
+ 			*length = number;
+ 		} else if (unit[0] == 'p' && unit[1] == 't') {
+-			*length = number * 1.25;
++			*length = number * 96.0f / 72;
+ 		} else if (unit[0] == 'p' && unit[1] == 'c') {
+-			*length = number * 15.0;
++			*length = number * 16.0f;
+ 		} else if (unit[0] == 'm' && unit[1] == 'm') {
+-			*length = number * 3.543307;
++			*length = number * 96.0f / 25.4f;
+ 		} else if (unit[0] == 'c' && unit[1] == 'm') {
+-			*length = number * 35.43307;
++			*length = number * 96.0f / 2.54f;
+ 		} else if (unit[0] == 'i' && unit[1] == 'n') {
+-			*length = number * 90;
++			*length = number * 96;
+ 		}
+ 		break;
+ 
+@@ -1352,6 +1540,19 @@ svgtiny_parse_length(const char *text,
+ 	return svgtiny_OK;
+ }
+ 
++/**
++ * Parse a length, with an em the initial font size.
++ */
++svgtiny_code
++svgtiny_parse_length(const char *text,
++		     size_t textlen,
++		     int viewport_size,
++		     float *length)
++{
++	return svgtiny_parse_length_font(text, textlen, viewport_size, 16,
++			length);
++}
++
+ 
+ /**
+  * Parse and apply a transform attribute.
+diff --git a/src/svgtiny_strings.h b/src/svgtiny_strings.h
+index ed936b4..06401b2 100644
+--- a/src/svgtiny_strings.h
++++ b/src/svgtiny_strings.h
+@@ -39,6 +39,7 @@ SVGTINY_STRING_ACTION(polyline)
+ SVGTINY_STRING_ACTION(polygon)
+ SVGTINY_STRING_ACTION(text)
+ SVGTINY_STRING_ACTION(tspan)
++SVGTINY_STRING_ACTION(textPath)
+ SVGTINY_STRING_ACTION(fill)
+ SVGTINY_STRING_ACTION(stroke)
+ SVGTINY_STRING_ACTION(style)
+@@ -57,6 +58,18 @@ SVGTINY_STRING_ACTION2(stroke_width,stroke-width)
+ SVGTINY_STRING_ACTION2(stroke_dasharray,stroke-dasharray)
+ SVGTINY_STRING_ACTION2(stroke_dashoffset,stroke-dashoffset)
+ SVGTINY_STRING_ACTION(opacity)
++SVGTINY_STRING_ACTION(dx)
++SVGTINY_STRING_ACTION(dy)
++SVGTINY_STRING_ACTION(display)
++SVGTINY_STRING_ACTION(visibility)
++SVGTINY_STRING_ACTION2(fill_rule,fill-rule)
++SVGTINY_STRING_ACTION2(font_size,font-size)
++SVGTINY_STRING_ACTION2(font_family,font-family)
++SVGTINY_STRING_ACTION2(font_weight,font-weight)
++SVGTINY_STRING_ACTION2(font_style,font-style)
++SVGTINY_STRING_ACTION2(text_anchor,text-anchor)
++SVGTINY_STRING_ACTION2(dominant_baseline,dominant-baseline)
++SVGTINY_STRING_ACTION2(alignment_baseline,alignment-baseline)
+ SVGTINY_STRING_ACTION2(fill_opacity,fill-opacity)
+ SVGTINY_STRING_ACTION2(stroke_opacity,stroke-opacity)
+ SVGTINY_STRING_ACTION2(stop_color,stop-color)

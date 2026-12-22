@@ -1,0 +1,58 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index 07f5368..14a6db6 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -308,8 +308,23 @@ struct curl_held {
+ 	char data[];
+ };
+ 
+-/** held at most, over every fetch, before a fetch is paused */
+-#define CURL_HELD_MAX (2 * 1024 * 1024)
++/*
++ * Held at most, over every fetch, before a fetch is paused (VitaSurf):
++ * an eighth of what the heap has free, between 2 and 16 MB, worked out
++ * at each pump. It was 2 MB, which one large script or WebAssembly
++ * module fills, and a pump at the limit did nothing at all, so no
++ * transfer moved or ended and no queued fetch got a slot until the
++ * script stopped: in build 899's log Twitch's transfers, their answers
++ * begun within 80 ms, took 8.4 s to come while 8.1 s of promise jobs
++ * ran, and 23 fetches waited for slots that were free, up to 6.5 s.
++ * The same pages' fetches would hold what came in any case once it
++ * was handed on, so this is memory held a little sooner.
++ */
++#define CURL_HELD_MIN (2 * 1024 * 1024)
++#define CURL_HELD_TOP (16 * 1024 * 1024)
++static size_t curl_held_max = CURL_HELD_MIN;
++static uint64_t curl_held_max_ms;
++#define CURL_HELD_MAX curl_held_max
+ 
+ static bool curl_holding;
+ static struct curl_fetch_info *held_fetches;
+@@ -2896,10 +2911,25 @@ bool fetch_curl_pump(void)
+ 	CURLMsg *curl_msg;
+ 	bool ended = false;
+ 
+-	if (inside_curl || fetch_curl_multi == NULL ||
+-	    curl_held_bytes >= CURL_HELD_MAX) {
++	if (inside_curl || fetch_curl_multi == NULL) {
+ 		return false;
+ 	}
++	/* what may be held this time (VitaSurf); at the limit curl still
++	 * runs, so requests go out, connections are made and transfers with
++	 * nothing more to bring end, and only a transfer that brings more
++	 * is paused, by fetch_curl_data */
++	nsu_getmonotonic_ms(&t0);
++	if (t0 - curl_held_max_ms >= 500) {
++		/* mallinfo walks the heap's free lists, so not every pump */
++#ifdef __vita__
++		size_t room = (size_t)vita_heap_free_kb() * 1024 / 8;
++#else
++		size_t room = CURL_HELD_TOP;
++#endif
++		curl_held_max = room < CURL_HELD_MIN ? CURL_HELD_MIN :
++				room > CURL_HELD_TOP ? CURL_HELD_TOP : room;
++		curl_held_max_ms = t0;
++	}
+ #ifdef FETCH_CURL_RESOLVE
+ 	/* a fetch whose host's address came while a script ran starts
+ 	 * now; one whose host has none waits for the poll to say so */

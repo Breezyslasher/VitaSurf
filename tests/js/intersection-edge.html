@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>IntersectionObserver edges</title></head>
+<body style="margin:0">
+<!--
+ An IntersectionObserver's test is edge-inclusive, as the specification
+ has it: a target of no height or width that touches the root's
+ rectangle is intersecting, its ratio 1; one outside it is not, with an
+ empty intersection rectangle; one with no box never is. youtube.com's
+ avatars are empty images, 24 by 0, until such an observer sees them.
+ Chrome gives each line below as PASS, then "done".
+-->
+<div id="z" style="width:24px;height:0;margin:100px 0 0 100px"></div>
+<span id="s" style="display:inline-block;width:24px"></span>
+<div id="w" style="width:0;height:0"></div>
+<div id="h" style="display:none;width:10px;height:10px"></div>
+<div style="height:3000px"></div>
+<div id="far" style="width:24px;height:0"></div>
+<pre id="out"></pre>
+<script>
+var out=[],seen={};
+function check(name,ok,extra){out.push((ok?'PASS ':'FAIL ')+name+(ok?'':' '+(extra||'')));}
+var io=new IntersectionObserver(function(es){es.forEach(function(e){seen[e.target.id]=e;});},
+ {rootMargin:'-0.1px -0.1px 400px -0.1px'});
+['z','s','w','h','far'].forEach(function(id){io.observe(document.getElementById(id));});
+setTimeout(function(){
+ var z=seen.z,s=seen.s,w=seen.w,h=seen.h,f=seen.far;
+ check('every target is reported once',!!(z&&s&&w&&h&&f));
+ check('a block of no height in view intersects',z&&z.isIntersecting&&z.intersectionRatio===1&&z.intersectionRect.width===24&&z.intersectionRect.height===0);
+ check('so does an empty inline-block',s&&s.isIntersecting&&s.intersectionRatio===1);
+ check('a point outside the margin does not',w&&!w.isIntersecting&&w.intersectionRatio===0);
+ check('nor one with no box',h&&!h.isIntersecting&&h.intersectionRect.width===0);
+ check('one far below, with an empty rectangle',f&&!f.isIntersecting&&f.intersectionRect.width===0&&f.intersectionRect.height===0);
+ out.push('done');
+ document.getElementById('out').textContent=out.join('\n');
+ out.forEach(function(l){console.log('intersection-edge: '+l);});
+},600);
+</script>
+</body></html>

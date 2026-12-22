@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<!--
+  innerHTML and outerHTML are written out by the HTML standard's fragment
+  serialisation algorithm in C (VitaSurf, __vitaSerialize in qjs.c):
+  text escaped with &amp;, &nbsp;, &lt; and &gt;, an attribute value with
+  &amp;, &nbsp;, &quot;, &lt; and &gt; (as Chrome does since the
+  standard's 2025 change), the text of style, script, xmp, iframe,
+  noembed, noframes, plaintext and noscript as it is, a textarea's and a
+  title's escaped, void elements without an end tag, an HTML element's
+  name in lower case and an SVG one's as written, xlink: and xml:
+  attributes by their prefix, and a template's content. The prelude had
+  done it a node at a time, 10 s in one of Wikipedia's timers in build
+  826's log. Each answer must be the one Chrome gives, which is written
+  here; each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>innerHTML serialisation</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function add(name, v) { out.push([name, JSON.stringify(v)]); }
+  function el(html) { var d = document.createElement('div'); d.innerHTML = html; return d; }
+  add('text and attributes escaped', el('<p title="a&amp;b &quot;c&quot; &lt;d&gt;">x &amp; y &lt; z &gt; w v</p>').innerHTML);
+  add('a no-break space in an attribute', el('<span data-x="a b">.</span>').innerHTML);
+  add('void elements', el('<br><img src="a.png" alt=""><input type="text"><hr><wbr>text').innerHTML);
+  add('raw text elements', (function () { var d = document.createElement('div'); var s = document.createElement('script'); s.textContent = 'if (a < b && c > d) {}'; d.appendChild(s); var st = document.createElement('style'); st.textContent = 'a > b { c: "&" }'; d.appendChild(st); var x = document.createElement('xmp'); x.textContent = '<b>&</b>'; d.appendChild(x); return d.innerHTML; })());
+  add('textarea and title escape their text', (function () { var d = document.createElement('div'); var t = document.createElement('textarea'); t.textContent = '<a>&'; d.appendChild(t); var ti = document.createElement('title'); ti.textContent = '<b>'; d.appendChild(ti); return d.innerHTML; })());
+  add('a script element\'s own innerHTML', (function () { var s = document.createElement('script'); s.textContent = 'x < y && z'; return s.innerHTML; })());
+  add('comments and nesting', el('<ul><li>one<!-- note --></li><li><b>two</b> <i>three</i></li></ul>').innerHTML);
+  add('outerHTML', el('<a href="/x?a=1&amp;b=2" class="k">link</a>').firstChild.outerHTML);
+  add('createElement names', (function () { var d = document.createElement('div'); d.appendChild(document.createElement('SECTION')); d.appendChild(document.createElement('my-widget')); return d.innerHTML; })());
+  add('svg keeps its case', el('<svg viewBox="0 0 10 10"><foreignObject width="5"><p>x</p></foreignObject><linearGradient id="g"></linearGradient></svg>').innerHTML);
+  add('svg xlink attribute', (function () { var d = el('<svg><use></use></svg>'); d.querySelector('use').setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', '#a'); return d.innerHTML; })());
+  add('template contents', (function () { var d = el('<template><p class="t">in template</p></template>'); return [d.innerHTML, d.firstChild.innerHTML, d.firstChild.outerHTML]; })());
+  add('a table, as the parser builds it', el('<table><tr><td>1</td></tr></table>').innerHTML);
+  add('an empty element and whitespace', el('<p></p>\n  <div> </div>').innerHTML);
+  add('a document fragment child', (function () { var f = document.createDocumentFragment(); var d = document.createElement('div'); f.appendChild(document.createTextNode('a<b')); d.appendChild(f); return d.innerHTML; })());
+  add('wide characters', el('<p>é中😀</p>').innerHTML);
+  add('noscript with script on', (function () { var d = document.createElement('div'); var n = document.createElement('noscript'); n.textContent = '<img src=x>'; d.appendChild(n); return d.innerHTML; })());
+  add('round trip', (function () { var h = '<div id="a"><p>x</p><!--c--><span>&amp;</span></div>'; var d = el(h); return d.innerHTML === h; })());
+  return out;
+}
+var WANT = {
+"text and attributes escaped": "\"<p title=\\\"a&amp;b &quot;c&quot; &lt;d&gt;\\\">x &amp; y &lt; z &gt; w&nbsp;v</p>\"",
+"a no-break space in an attribute": "\"<span data-x=\\\"a&nbsp;b\\\">.</span>\"",
+"void elements": "\"<br><img src=\\\"a.png\\\" alt=\\\"\\\"><input type=\\\"text\\\"><hr><wbr>text\"",
+"raw text elements": "\"<script>if (a < b && c > d) {}<\/script><style>a > b { c: \\\"&\\\" }</style><xmp><b>&</b></xmp>\"",
+"textarea and title escape their text": "\"<textarea>&lt;a&gt;&amp;</textarea><title>&lt;b&gt;</title>\"",
+"a script element's own innerHTML": "\"x < y && z\"",
+"comments and nesting": "\"<ul><li>one<!-- note --></li><li><b>two</b> <i>three</i></li></ul>\"",
+"outerHTML": "\"<a href=\\\"/x?a=1&amp;b=2\\\" class=\\\"k\\\">link</a>\"",
+"createElement names": "\"<section></section><my-widget></my-widget>\"",
+"svg keeps its case": "\"<svg viewBox=\\\"0 0 10 10\\\"><foreignObject width=\\\"5\\\"><p>x</p></foreignObject><linearGradient id=\\\"g\\\"></linearGradient></svg>\"",
+"svg xlink attribute": "\"<svg><use xlink:href=\\\"#a\\\"></use></svg>\"",
+"template contents": "[\"<template><p class=\\\"t\\\">in template</p></template>\",\"<p class=\\\"t\\\">in template</p>\",\"<template><p class=\\\"t\\\">in template</p></template>\"]",
+"a table, as the parser builds it": "\"<table><tbody><tr><td>1</td></tr></tbody></table>\"",
+"an empty element and whitespace": "\"<p></p>\\n  <div> </div>\"",
+"a document fragment child": "\"a&lt;b\"",
+"wide characters": "\"<p>é中😀</p>\"",
+"noscript with script on": "\"<noscript><img src=x></noscript>\"",
+"round trip": "true"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('inner-html-serialize: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('inner-html-serialize: done');
+</script>
+</body></html>

@@ -1,0 +1,331 @@
+diff --git a/include/dom/html/html_text_area_element.h b/include/dom/html/html_text_area_element.h
+index 9954e04..2bcbdce 100644
+--- a/include/dom/html/html_text_area_element.h
++++ b/include/dom/html/html_text_area_element.h
+@@ -75,6 +75,13 @@ dom_exception dom_html_text_area_element_get_value(
+ dom_exception dom_html_text_area_element_set_value(
+ 	dom_html_text_area_element *text_area, dom_string *value);
+ 
++/* VitaSurf: the value stands apart from the text once set; these clear
++ * that and ask whether it is so */
++dom_exception dom_html_text_area_element_vita_reset_value(
++	dom_html_text_area_element *text_area);
++dom_exception dom_html_text_area_element_vita_value_dirty(
++	dom_html_text_area_element *text_area, bool *dirty);
++
+ dom_exception dom_html_text_area_element_blur(dom_html_text_area_element *ele);
+ dom_exception dom_html_text_area_element_focus(dom_html_text_area_element *ele);
+ dom_exception dom_html_text_area_element_select(dom_html_text_area_element *ele);
+diff --git a/src/html/html_text_area_element.c b/src/html/html_text_area_element.c
+index 60c0feb..5f2dd2a 100644
+--- a/src/html/html_text_area_element.c
++++ b/src/html/html_text_area_element.c
+@@ -7,6 +7,7 @@
+ 
+ #include <assert.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include <dom/html/html_text_area_element.h>
+ 
+@@ -62,10 +63,8 @@ dom_exception _dom_html_text_area_element_initialise(
+ 		struct dom_html_text_area_element *ele)
+ {
+ 	ele->form = NULL;
+-	ele->default_value = NULL;
+-	ele->default_value_set = false;
+ 	ele->value = NULL;
+-	ele->value_set = false;
++	ele->value_dirty = false;
+ 
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+@@ -77,16 +76,9 @@ dom_exception _dom_html_text_area_element_initialise(
+  */
+ void _dom_html_text_area_element_finalise(struct dom_html_text_area_element *ele)
+ {
+-	if (ele->default_value != NULL) {
+-		dom_string_unref(ele->default_value);
+-		ele->default_value = NULL;
+-		ele->default_value_set = false;
+-	}
+-
+ 	if (ele->value != NULL) {
+ 		dom_string_unref(ele->value);
+ 		ele->value = NULL;
+-		ele->value_set = false;
+ 	}
+ 
+ 	_dom_html_element_finalise(&ele->base);
+@@ -163,118 +155,179 @@ dom_exception dom_html_text_area_element_set_read_only(dom_html_text_area_elemen
+ }
+ 
+ /**
+- * Get the defaultValue property
+- *
+- * \param ele       The dom_html_text_area_element object
+- * \param disabled  The returned status
+- * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
++ * The child text content: the text of the element's own Text children, not
++ * of what is in its other children (VitaSurf)
+  */
+-dom_exception dom_html_text_area_element_get_default_value(
+-	dom_html_text_area_element *ele, dom_string **default_value)
++static dom_exception _vita_child_text(dom_html_text_area_element *ele,
++		dom_string **text)
+ {
++	dom_node_internal *n, *only = NULL;
++	size_t len = 0, at = 0;
++	unsigned int parts = 0;
+ 	dom_exception err;
++	char *buf;
++
++	for (n = ((dom_node_internal *) ele)->first_child; n != NULL;
++			n = n->next) {
++		if ((n->type != DOM_TEXT_NODE &&
++		     n->type != DOM_CDATA_SECTION_NODE) || n->value == NULL)
++			continue;
++		len += dom_string_byte_length(n->value);
++		only = n;
++		parts++;
++	}
++	if (parts == 1) {
++		*text = dom_string_ref(only->value);
++		return DOM_NO_ERR;
++	}
+ 
+-	if (ele->default_value_set == false) {
+-		err = dom_node_get_text_content((dom_node *)ele,
+-						&ele->default_value);
+-		if (err == DOM_NO_ERR) {
+-			ele->default_value_set = true;
+-		}
++	buf = malloc(len + 1);
++	if (buf == NULL)
++		return DOM_NO_MEM_ERR;
++	for (n = ((dom_node_internal *) ele)->first_child; n != NULL;
++			n = n->next) {
++		if ((n->type != DOM_TEXT_NODE &&
++		     n->type != DOM_CDATA_SECTION_NODE) || n->value == NULL)
++			continue;
++		memcpy(buf + at, dom_string_data(n->value),
++				dom_string_byte_length(n->value));
++		at += dom_string_byte_length(n->value);
+ 	}
++	err = dom_string_create((const uint8_t *) buf, len, text);
++	free(buf);
++
++	return err;
++}
++
++/**
++ * A value with each CR LF and CR a LF (VitaSurf)
++ */
++static dom_exception _vita_normalise(dom_string *value, dom_string **out)
++{
++	const char *d = dom_string_data(value);
++	size_t len = dom_string_byte_length(value), i, at = 0;
++	dom_exception err;
++	char *buf;
+ 
+-	*default_value = ele->default_value;
++	if (len == 0 || memchr(d, '\r', len) == NULL) {
++		*out = dom_string_ref(value);
++		return DOM_NO_ERR;
++	}
++	buf = malloc(len);
++	if (buf == NULL)
++		return DOM_NO_MEM_ERR;
++	for (i = 0; i < len; i++) {
++		if (d[i] == '\r') {
++			buf[at++] = '\n';
++			if (i + 1 < len && d[i + 1] == '\n')
++				i++;
++		} else {
++			buf[at++] = d[i];
++		}
++	}
++	err = dom_string_create((const uint8_t *) buf, at, out);
++	free(buf);
+ 
+-	if (*default_value != NULL)
+-		dom_string_ref(*default_value);
++	return err;
++}
+ 
+-	return DOM_NO_ERR;
++/**
++ * Get the defaultValue property: the child text content
++ *
++ * \param ele            The dom_html_text_area_element object
++ * \param default_value  The returned value
++ * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
++ */
++dom_exception dom_html_text_area_element_get_default_value(
++	dom_html_text_area_element *ele, dom_string **default_value)
++{
++	return _vita_child_text(ele, default_value);
+ }
+ 
+ /**
+  * Set the defaultValue property
+  *
+- * \param ele       The dom_html_text_area_element object
+- * \param disabled  The status
++ * \param ele            The dom_html_text_area_element object
++ * \param default_value  The value
+  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+  */
+ dom_exception dom_html_text_area_element_set_default_value(
+ 	dom_html_text_area_element *ele, dom_string *default_value)
+ {
+-	if (ele->default_value != NULL)
+-		dom_string_unref(ele->default_value);
+-
+-	ele->default_value = default_value;
+-	ele->default_value_set = true;
+-
+-	if (ele->default_value != NULL)
+-		dom_string_ref(ele->default_value);
+-
+-	return DOM_NO_ERR;
++	return dom_node_set_text_content((dom_node *) ele, default_value);
+ }
+ 
+ /**
+- * Get the value property
++ * Get the value property: the child text content until the user or a script
++ * sets it, and then what they set, whatever becomes of the text (VitaSurf)
+  *
+- * \param ele       The dom_html_text_area_element object
+- * \param disabled  The returned status
++ * \param ele    The dom_html_text_area_element object
++ * \param value  The returned value
+  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+  */
+ dom_exception dom_html_text_area_element_get_value(
+ 	dom_html_text_area_element *ele, dom_string **value)
+ {
+ 	dom_exception err;
++	dom_string *text;
+ 
+-	if (ele->value_set == false) {
+-		err = dom_node_get_text_content((dom_node *)ele,
+-						&ele->value);
+-		if (err == DOM_NO_ERR) {
+-			ele->default_value_set = true;
+-			if (ele->default_value_set == false) {
+-				ele->default_value_set = true;
+-				ele->default_value = ele->value;
+-				dom_string_ref(ele->default_value);
+-			}
+-		}
++	if (ele->value_dirty) {
++		*value = dom_string_ref(ele->value);
++		return DOM_NO_ERR;
+ 	}
+ 
+-	*value = ele->value;
+-
+-	if (*value != NULL)
+-		dom_string_ref(*value);
++	err = _vita_child_text(ele, &text);
++	if (err != DOM_NO_ERR)
++		return err;
++	err = _vita_normalise(text, value);
++	dom_string_unref(text);
+ 
+-	return DOM_NO_ERR;
++	return err;
+ }
+ 
+ /**
+  * Set the value property
+  *
+- * \param ele       The dom_html_text_area_element object
+- * \param disabled  The status
++ * \param ele    The dom_html_text_area_element object
++ * \param value  The value
+  * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+  */
+ dom_exception dom_html_text_area_element_set_value(
+ 	dom_html_text_area_element *ele, dom_string *value)
+ {
+ 	dom_exception err;
++	dom_string *text;
+ 
+-	if (ele->default_value_set == false) {
+-		err = dom_node_get_text_content((dom_node *)ele,
+-						&ele->default_value);
+-		if (err == DOM_NO_ERR) {
+-			ele->default_value_set = true;
+-		}
+-	}
+-
++	err = _vita_normalise(value, &text);
++	if (err != DOM_NO_ERR)
++		return err;
+ 	if (ele->value != NULL)
+ 		dom_string_unref(ele->value);
++	ele->value = text;
++	ele->value_dirty = true;
+ 
+-	ele->value = value;
+-	ele->value_set = true;
++	return DOM_NO_ERR;
++}
+ 
++/* The value back to following the text, as a form's reset does (VitaSurf) */
++dom_exception dom_html_text_area_element_vita_reset_value(
++	dom_html_text_area_element *ele)
++{
+ 	if (ele->value != NULL)
+-		dom_string_ref(ele->value);
++		dom_string_unref(ele->value);
++	ele->value = NULL;
++	ele->value_dirty = false;
++
++	return DOM_NO_ERR;
++}
++
++/* Whether the value stands apart from the text (VitaSurf) */
++dom_exception dom_html_text_area_element_vita_value_dirty(
++	dom_html_text_area_element *ele, bool *dirty)
++{
++	*dirty = ele->value_dirty;
+ 
+-	return dom_node_set_text_content((dom_node *)ele, ele->value);
++	return DOM_NO_ERR;
+ }
+ 
+ /*------------------------------------------------------------------------*/
+@@ -338,10 +391,8 @@ dom_exception _dom_html_text_area_element_copy_internal(
+ 	 *       copy the pointer for now. */
+ 	new->form = old->form;
+ 
+-	new->default_value = dom_string_ref(old->default_value);
+-	new->default_value_set = old->default_value_set;
+-	new->value = dom_string_ref(old->value);
+-	new->value_set = old->value_set;
++	new->value = old->value == NULL ? NULL : dom_string_ref(old->value);
++	new->value_dirty = old->value_dirty;
+ 
+ 	return DOM_NO_ERR;
+ }
+diff --git a/src/html/html_text_area_element.h b/src/html/html_text_area_element.h
+index bfbd77e..46b8fdb 100644
+--- a/src/html/html_text_area_element.h
++++ b/src/html/html_text_area_element.h
+@@ -17,10 +17,8 @@ struct dom_html_text_area_element {
+ 			/**< The base class */
+ 	struct dom_html_form_element *form;
+ 			/**< The form associated with the text_area */
+-	dom_string *default_value; /**< Initial value */
+-	bool default_value_set; /**< Whether default_value has been set */
+-	dom_string *value; /**< Current value */
+-	bool value_set; /**< Whether value has been set */
++	dom_string *value; /**< The value, once value_dirty */
++	bool value_dirty; /**< Whether the user or a script set it */
+ };
+ 
+ /* Create a dom_html_text_area_element object */

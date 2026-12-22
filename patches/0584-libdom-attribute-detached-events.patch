@@ -1,0 +1,120 @@
+diff --git a/src/core/element.c b/src/core/element.c
+index ecc503c..6fe8093 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -1775,13 +1775,11 @@ dom_exception _dom_element_set_attr(struct dom_element *element,
+ 			return err;
+ 		}
+ 
+-		err = dom_node_dispatch_node_change_event(doc,
+-				attr, element, DOM_MUTATION_ADDITION, &success);
+-		if (err != DOM_NO_ERR) {
+-			dom_node_set_parent(attr, NULL);
+-			dom_node_unref(attr);
+-			return err;
+-		}
++		/* No DOMNodeInserted or DOMNodeRemoved for an attribute
++		 * (VitaSurf): an Attr is no child, DOM Level 3 Events sends
++		 * DOMAttrModified alone, and these bubbled from the Attr
++		 * through the element's ancestors at every attribute a page
++		 * added or took away. */
+ 
+ 		/* Create attribute list node */
+ 		list_node = _dom_element_attr_list_node_create(attr, element,
+@@ -1839,16 +1837,16 @@ dom_exception _dom_element_remove_attr(struct dom_element *element,
+ 
+ 	/* Detach attr node from list */
+ 	if (match != NULL) {
+-		/* Disptach DOMNodeRemoval event */
+ 		bool success = true;
+ 		dom_attr *a = match->attr;
+ 		struct dom_document *doc = dom_node_get_owner(element);
+ 		dom_string *old = NULL;
+ 
+-		err = dom_node_dispatch_node_change_event(doc, match->attr,
+-				element, DOM_MUTATION_REMOVAL, &success);
+-		if (err != DOM_NO_ERR)
+-			return err;
++		/* No DOMNodeInserted or DOMNodeRemoved for an attribute
++		 * (VitaSurf): an Attr is no child, DOM Level 3 Events sends
++		 * DOMAttrModified alone, and these bubbled from the Attr
++		 * through the element's ancestors at every attribute a page
++		 * added or took away. */
+ 
+ 		/* Claim a reference for later event dispatch */
+ 		dom_node_ref(a);
+@@ -1980,17 +1978,15 @@ dom_exception _dom_element_set_attr_node(struct dom_element *element,
+ 
+ 	*result = NULL;
+ 	if (match != NULL) {
+-		/* Disptach DOMNodeRemoval event */
+ 		dom_string *old = NULL;
+ 		doc = dom_node_get_owner(element);
+ 		old_attr = match->attr;
+ 
+-		err = dom_node_dispatch_node_change_event(doc, old_attr, 
+-				element, DOM_MUTATION_REMOVAL, &success);
+-		if (err != DOM_NO_ERR) {
+-			dom_string_unref(name);
+-			return err;
+-		}
++		/* No DOMNodeInserted or DOMNodeRemoved for an attribute
++		 * (VitaSurf): an Attr is no child, DOM Level 3 Events sends
++		 * DOMAttrModified alone, and these bubbled from the Attr
++		 * through the element's ancestors at every attribute a page
++		 * added or took away. */
+ 
+ 		dom_node_ref(old_attr);
+ 
+@@ -2063,12 +2059,7 @@ dom_exception _dom_element_set_attr_node(struct dom_element *element,
+ 		return err;
+ 	}
+ 
+-	err = dom_node_dispatch_node_change_event(doc, attr, element, 
+-			DOM_MUTATION_ADDITION, &success);
+-	if (err != DOM_NO_ERR) {
+-		_dom_element_attr_list_node_destroy(match);
+-		return err;
+-	}
++	/* No DOMNodeInserted for an attribute (VitaSurf), as above */
+ 
+ 	success = true;
+ 	err = _dom_dispatch_subtree_modified_event(doc,
+@@ -2135,14 +2126,8 @@ dom_exception _dom_element_remove_attr_node(struct dom_element *element,
+ 
+ 	a = match->attr;
+ 
+-	/* Dispatch a DOMNodeRemoved event */
++	/* No DOMNodeRemoved for an attribute (VitaSurf), as above */
+ 	doc = dom_node_get_owner(element);
+-	err = dom_node_dispatch_node_change_event(doc, a, element, 
+-			DOM_MUTATION_REMOVAL, &success);
+-	if (err != DOM_NO_ERR) {
+-		dom_string_unref(name);
+-		return err;
+-	}
+ 
+ 	dom_node_ref(a);
+ 
+diff --git a/src/core/node.c b/src/core/node.c
+index ee05ddf..5f013f7 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -3223,7 +3223,16 @@ dom_exception _dom_node_dispatch_node_change_event(dom_document *doc,
+ 	if (err != DOM_NO_ERR)
+ 		return err;
+ 
+-	/* Fire document change event at subtree */
++	/* Fire document change event at subtree, unless the tree is a
++	 * detached element's (VitaSurf): it is in no document, and a
++	 * page building one sent these to every node of every piece it
++	 * put together. A fragment's tree may be a shadow root's, which
++	 * the client counts as connected through its host. */
++	for (target = node; target->parent != NULL; target = target->parent)
++		;
++	if (target->type == DOM_ELEMENT_NODE)
++		return DOM_NO_ERR;
++
+ 	target = node->first_child;
+ 	while (target != NULL) {
+ 		err = _dom_dispatch_node_change_document_event(doc, target, 

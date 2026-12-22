@@ -1,0 +1,73 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 35c1efe..0931074 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1446,12 +1446,19 @@ static void layout_minmax_block(
+ 			    lh__flex_main_is_horizontal(block)) {
+ 				int cmin = child->min_width;
+ 				int cmax = child->max_width;
+-
+-				layout_minmax_flex_basis(child, content,
+-						&cmin, &cmax);
+-				if (block->style != NULL &&
+-				    css_computed_flex_wrap(block->style) ==
+-						CSS_FLEX_WRAP_NOWRAP) {
++				bool nowrap = block->style != NULL &&
++					css_computed_flex_wrap(block->style) ==
++						CSS_FLEX_WRAP_NOWRAP;
++
++				/* a single line's items by their flex bases;
++				 * a multi-line container's by their own widths,
++				 * as Chromium has them (VitaSurf): flex: 0 0
++				 * 110px with width: 210px in a wrapping row had
++				 * made the row 110 wide where Chromium's is 210 */
++				if (nowrap)
++					layout_minmax_flex_basis(child, content,
++							&cmin, &cmax);
++				if (nowrap) {
+ 					min += cmin;
+ 				} else {
+ 					if (min < cmin)
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 479b3f0..e181d60 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -101,6 +101,7 @@ struct flex_ctx {
+ 
+ 	int available_main;
+ 	int available_cross;
++	bool cross_capped;	/**< available_cross is its max-height */
+ 
+ 	bool horizontal;
+ 	bool main_reversed;
+@@ -1938,6 +1939,7 @@ static void layout_flex__place_lines(struct flex_ctx *ctx)
+ 	 * as its lines where they are taller (VitaSurf): they had been
+ 	 * placed in its min-height, a centred line past its top */
+ 	if (ctx->horizontal && ctx->flex->height == AUTO &&
++			!ctx->cross_capped &&
+ 			ctx->available_cross != AUTO &&
+ 			ctx->available_cross < ctx->cross_size)
+ 		ctx->available_cross = ctx->cross_size;
+@@ -2262,7 +2264,21 @@ bool layout_flex(struct box *flex, int available_width,
+ 		line->cross_size = cs;
+ 	}
+ 
+-	layout_flex__place_lines(ctx);
++	/* the lines of a wrapping row of auto height that overflow its
++	 * max-height are placed in that height, as align-content asks
++	 * (VitaSurf): it had been taken as unknown, so a line of 50px in a
++	 * row held to 40 kept its start under align-content: flex-end */
++	if (ctx->horizontal && ctx->wrap != CSS_FLEX_WRAP_NOWRAP &&
++			flex->height == AUTO && ctx->available_cross == AUTO &&
++			max_height >= 0 && ctx->cross_size > max_height) {
++		ctx->available_cross = max_height;
++		ctx->cross_capped = true;
++		layout_flex__place_lines(ctx);
++		ctx->cross_capped = false;
++		ctx->available_cross = AUTO;
++	} else {
++		layout_flex__place_lines(ctx);
++	}
+ 
+ 	if (flex->height == AUTO) {
+ 		flex->height = ctx->horizontal ?

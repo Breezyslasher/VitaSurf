@@ -1,0 +1,1070 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index a006341..311a0f9 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1343,6 +1343,10 @@ box_input(dom_node *n,
+ 			dom_string_caseless_lwc_isequal(type,
+ 				corestring_lwc_radio))) {
+ 
++	} else if (gadget->type == GADGET_RANGE ||
++			gadget->type == GADGET_COLOR) {
++		/* drawn by the redraw, as a checkbox is (VitaSurf) */
++
+ 	} else if (dom_string_caseless_lwc_isequal(type,
+ 				corestring_lwc_submit) ||
+ 			dom_string_caseless_lwc_isequal(type,
+diff --git a/content/handlers/html/form.c b/content/handlers/html/form.c
+index 9b6768a..9218149 100644
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -28,10 +28,14 @@
+ 
+ #include <assert.h>
+ #include <limits.h>
++#include <math.h>
++#include <stdlib.h>
++#include <strings.h>
+ #include <stdbool.h>
+ #include <stdio.h>
+ #include <string.h>
+ #include <dom/dom.h>
++#include <libcss/libcss.h>
+ 
+ #include "utils/corestrings.h"
+ #include "utils/log.h"
+@@ -2359,3 +2363,312 @@ struct form_control *form_new_control(void *node, form_control_type type)
+ 
+ 	return control;
+ }
++
++
++
++/* --- range and colour inputs (VitaSurf) -------------------------------- */
++
++/** Text as the HTML standard's valid floating-point number, or false. */
++static bool form_float_text(const char *p, double *out)
++{
++	const char *s = p;
++	bool digits = false;
++	char *end;
++
++	if (*p == '-')
++		p++;
++	while (*p >= '0' && *p <= '9') {
++		p++;
++		digits = true;
++	}
++	if (*p == '.') {
++		p++;
++		if (!(*p >= '0' && *p <= '9'))
++			return false;
++		while (*p >= '0' && *p <= '9') {
++			p++;
++			digits = true;
++		}
++	}
++	if (!digits)
++		return false;
++	if (*p == 'e' || *p == 'E') {
++		p++;
++		if (*p == '+' || *p == '-')
++			p++;
++		if (!(*p >= '0' && *p <= '9'))
++			return false;
++		while (*p >= '0' && *p <= '9')
++			p++;
++	}
++	if (*p != '\0')
++		return false;
++	*out = strtod(s, &end);
++	return *out == *out && *out < 1e308 && *out > -1e308;
++}
++
++/** A dom_string as a NUL-terminated copy in buf, or false. */
++static bool form_dom_text(dom_string *v, char *buf, size_t size)
++{
++	size_t len;
++
++	if (v == NULL)
++		return false;
++	len = dom_string_byte_length(v);
++	if (len >= size)
++		return false;
++	memcpy(buf, dom_string_data(v), len);
++	buf[len] = '\0';
++	return true;
++}
++
++/** An attribute's text as a valid floating-point number, or false. */
++static bool form_attr_float(dom_node *node, const char *name, double *out)
++{
++	dom_string *ds = NULL, *v = NULL;
++	char buf[64];
++	bool ok;
++
++	if (dom_string_create((const uint8_t *) name, strlen(name), &ds) !=
++			DOM_NO_ERR)
++		return false;
++	if (dom_element_get_attribute(node, ds, &v) != DOM_NO_ERR)
++		v = NULL;
++	dom_string_unref(ds);
++	ok = form_dom_text(v, buf, sizeof(buf)) && form_float_text(buf, out);
++	if (v != NULL)
++		dom_string_unref(v);
++	return ok;
++}
++
++/** A range's min, max, step (0 for "any") and step base. */
++static void form_range_limits(dom_node *node, double *min, double *max,
++		double *step, double *base)
++{
++	dom_string *ds = NULL, *v = NULL;
++	char buf[16];
++
++	if (!form_attr_float(node, "min", min))
++		*min = 0;
++	if (!form_attr_float(node, "max", max))
++		*max = 100;
++	if (*max < *min)
++		*max = *min;
++	*step = 1;
++	if (dom_string_create((const uint8_t *) "step", 4, &ds) ==
++			DOM_NO_ERR) {
++		if (dom_element_get_attribute(node, ds, &v) == DOM_NO_ERR &&
++				form_dom_text(v, buf, sizeof(buf)) &&
++				strcasecmp(buf, "any") == 0)
++			*step = 0;
++		else if (!form_attr_float(node, "step", step) || *step <= 0)
++			*step = 1;
++		if (v != NULL)
++			dom_string_unref(v);
++		dom_string_unref(ds);
++	}
++	if (!form_attr_float(node, "min", base) &&
++			!form_attr_float(node, "value", base))
++		*base = 0;
++}
++
++/** n put on the step, the nearest (ties up), within min and max. */
++static double form_range_settle(double n, double min, double max,
++		double step, double base)
++{
++	double q;
++
++	if (n < min)
++		n = min;
++	if (n > max)
++		n = max;
++	if (step > 0) {
++		q = floor((n - base) / step + 0.5 + 1e-9);
++		n = base + q * step;
++		if (n > max + 1e-9)
++			n = base + floor((max - base) / step + 1e-9) * step;
++		if (n < min - 1e-9)
++			n = base + ceil((min - base) / step - 1e-9) * step;
++	}
++	return n;
++}
++
++/* exported interface documented in html/form_internal.h */
++double form_range_value(void *node, double *min, double *max)
++{
++	dom_string *v = NULL;
++	double lo, hi, step, base, n;
++	char buf[64];
++
++	form_range_limits(node, &lo, &hi, &step, &base);
++	if (dom_html_input_element_get_value(node, &v) != DOM_NO_ERR)
++		v = NULL;
++	if (!form_dom_text(v, buf, sizeof(buf)) || !form_float_text(buf, &n))
++		n = lo + (hi - lo) / 2;
++	if (v != NULL)
++		dom_string_unref(v);
++	if (min != NULL)
++		*min = lo;
++	if (max != NULL)
++		*max = hi;
++	return form_range_settle(n, lo, hi, step, base);
++}
++
++/* exported interface documented in html/form_internal.h */
++unsigned int form_colour_value(void *node)
++{
++	dom_string *v = NULL;
++	css_color c = 0;
++	bool ok = false;
++
++	if (dom_html_input_element_get_value(node, &v) == DOM_NO_ERR &&
++			v != NULL) {
++		if (dom_string_byte_length(v) <= 4096 &&
++				css_parse_colour(dom_string_data(v),
++					dom_string_byte_length(v), &c, &ok) !=
++				CSS_OK)
++			ok = false;
++		dom_string_unref(v);
++	}
++	return ok ? (unsigned int) (c & 0xffffff) : 0;
++}
++
++/** Decimal places a number needs, as its shortest text has them. */
++static int form_decimals(double n)
++{
++	char buf[40];
++	const char *dot, *e;
++	int d;
++
++	snprintf(buf, sizeof(buf), "%.15g", n);
++	e = strchr(buf, 'e');
++	dot = strchr(buf, '.');
++	d = 0;
++	if (dot != NULL)
++		d = (int) ((e != NULL ? e : buf + strlen(buf)) - dot - 1);
++	if (e != NULL)
++		d -= atoi(e + 1);
++	return d < 0 ? 0 : (d > 15 ? 15 : d);
++}
++
++/** A number as the shortest text that is it, at d decimal places. */
++static void form_number_text(double n, int d, char *buf, size_t size)
++{
++	char *p;
++
++	snprintf(buf, size, "%.*f", d, n);
++	if (strchr(buf, '.') != NULL) {
++		p = buf + strlen(buf) - 1;
++		while (*p == '0')
++			*p-- = '\0';
++		if (*p == '.')
++			*p = '\0';
++	}
++	if (strcmp(buf, "-0") == 0)
++		strcpy(buf, "0");
++}
++
++/**
++ * Give a control a value the user chose, as its text, and tell the page
++ * with input; with change too when committed. Nothing when the value is
++ * what it was. True when it changed.
++ */
++static bool form_user_value(struct form_control *control, const char *text,
++		bool commit)
++{
++	dom_string *now = NULL, *ds;
++	bool same;
++
++	if (control->node == NULL)
++		return false;
++	if (dom_html_input_element_get_value(control->node, &now) !=
++			DOM_NO_ERR)
++		now = NULL;
++	same = now != NULL && dom_string_byte_length(now) == strlen(text) &&
++		memcmp(dom_string_data(now), text, strlen(text)) == 0;
++	if (now != NULL)
++		dom_string_unref(now);
++	if (same)
++		return false;
++	if (dom_string_create((const uint8_t *) text, strlen(text), &ds) !=
++			DOM_NO_ERR)
++		return false;
++	dom_html_input_element_set_value(control->node, ds);
++	dom_string_unref(ds);
++	free(control->value);
++	control->value = strdup(text);
++	control->length = control->value != NULL ? strlen(control->value) : 0;
++	if (control->html != NULL && control->box != NULL)
++		html__redraw_a_box(control->html, control->box);
++	fire_generic_dom_event(corestring_dom_input, control->node, true,
++			false);
++	if (commit)
++		fire_generic_dom_event(corestring_dom_change, control->node,
++				true, false);
++	return true;
++}
++
++/* exported interface documented in html/form_internal.h */
++bool form_range_set_at(struct form_control *control, double fraction,
++		bool commit)
++{
++	double lo, hi, step, base, n;
++	char buf[64];
++
++	if (control == NULL || control->type != GADGET_RANGE ||
++			control->node == NULL)
++		return false;
++	form_range_limits(control->node, &lo, &hi, &step, &base);
++	if (fraction < 0)
++		fraction = 0;
++	if (fraction > 1)
++		fraction = 1;
++	n = form_range_settle(lo + fraction * (hi - lo), lo, hi, step, base);
++	form_number_text(n, step > 0 ?
++			(form_decimals(step) > form_decimals(base) ?
++			 form_decimals(step) : form_decimals(base)) : 6,
++			buf, sizeof(buf));
++	return form_user_value(control, buf, commit);
++}
++
++/* exported interface documented in html/form_internal.h */
++bool form_range_step(struct form_control *control, int dir)
++{
++	double lo, hi, step, base, n;
++	char buf[64];
++
++	if (control == NULL || control->type != GADGET_RANGE ||
++			control->node == NULL)
++		return false;
++	form_range_limits(control->node, &lo, &hi, &step, &base);
++	n = form_range_value(control->node, NULL, NULL);
++	n += (step > 0 ? step : (hi - lo) / 100) * dir;
++	n = form_range_settle(n, lo, hi, step, base);
++	form_number_text(n, step > 0 ?
++			(form_decimals(step) > form_decimals(base) ?
++			 form_decimals(step) : form_decimals(base)) : 6,
++			buf, sizeof(buf));
++	return form_user_value(control, buf, true);
++}
++
++/* exported interface documented in html/form_internal.h */
++bool form_colour_set_text(struct form_control *control, const char *text)
++{
++	css_color c = 0;
++	bool ok = false;
++	char buf[8];
++
++	if (control == NULL || control->type != GADGET_COLOR || text == NULL)
++		return false;
++	if (strlen(text) > 4096 || css_parse_colour(text, strlen(text), &c,
++			&ok) != CSS_OK || !ok)
++		return false;
++	snprintf(buf, sizeof(buf), "#%06x", (unsigned int) (c & 0xffffff));
++	return form_user_value(control, buf, true);
++}
++
++/* exported interface documented in html/html.h (VitaSurf) */
++void *form_control_vita_node(struct form_control *gadget)
++{
++	return gadget != NULL ? gadget->node : NULL;
++}
+diff --git a/content/handlers/html/form_internal.h b/content/handlers/html/form_internal.h
+index 292a5df..92731fb 100644
+--- a/content/handlers/html/form_internal.h
++++ b/content/handlers/html/form_internal.h
+@@ -56,7 +56,9 @@ typedef enum {
+ 	GADGET_SUBMIT,
+ 	GADGET_RESET,
+ 	GADGET_FILE,
+-	GADGET_BUTTON
++	GADGET_BUTTON,
++	GADGET_RANGE,	/**< a slider (VitaSurf) */
++	GADGET_COLOR	/**< a colour well (VitaSurf) */
+ } form_control_type;
+ 
+ /** Data for textarea */
+@@ -357,4 +359,31 @@ void form_gadget_update_value(struct form_control *control, char *value);
+  */
+ void form_gadget_sync_with_dom(struct form_control *control);
+ 
++/**
++ * A range input's value as a number, sanitized as the HTML standard's
++ * range is (VitaSurf): within its min and max, on its step, the middle
++ * when it has none; with its min and max.
++ */
++double form_range_value(void *node, double *min, double *max);
++
++/** A colour input's value as 0xRRGGBB, black when it has none (VitaSurf). */
++unsigned int form_colour_value(void *node);
++
++/**
++ * Move a range to a fraction of its track, as a press or drag on it
++ * does, with input, and change when commit (VitaSurf). True when its
++ * value changed.
++ */
++bool form_range_set_at(struct form_control *control, double fraction,
++		bool commit);
++
++/** Step a range up (dir 1) or down (-1), as an arrow key does (VitaSurf). */
++bool form_range_step(struct form_control *control, int dir);
++
++/**
++ * Give a colour input a colour the user typed, any CSS colour, with
++ * input and change (VitaSurf). False when it is no colour.
++ */
++bool form_colour_set_text(struct form_control *control, const char *text);
++
+ #endif
+diff --git a/content/handlers/html/forms.c b/content/handlers/html/forms.c
+index 4669154..897baf6 100644
+--- a/content/handlers/html/forms.c
++++ b/content/handlers/html/forms.c
+@@ -22,6 +22,7 @@
+  */
+ 
+ #include <string.h>
++#include <strings.h>
+ 
+ #include "utils/config.h"
+ #include "utils/corestrings.h"
+@@ -317,6 +318,14 @@ parse_input_element(struct form *forms, dom_html_input_element *input)
+ 	} else if (ds_type != NULL && dom_string_caseless_lwc_isequal(ds_type,
+ 			corestring_lwc_image)) {
+ 		control = form_new_control(input, GADGET_IMAGE);
++	} else if (ds_type != NULL && dom_string_byte_length(ds_type) == 5 &&
++			strncasecmp(dom_string_data(ds_type), "range", 5) == 0) {
++		/* a slider and a colour well (VitaSurf): every other
++		 * type had been a text field */
++		control = form_new_control(input, GADGET_RANGE);
++	} else if (ds_type != NULL && dom_string_byte_length(ds_type) == 5 &&
++			strncasecmp(dom_string_data(ds_type), "color", 5) == 0) {
++		control = form_new_control(input, GADGET_COLOR);
+ 	} else {
+ 		control = form_new_control(input, GADGET_TEXTBOX);
+ 	}
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 7102bcd..58e9882 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -362,4 +362,24 @@ bool html_scroll_anchor_take(struct hlcache_handle *h, int *dy);
+  */
+ void html_fragment_navigated(struct hlcache_handle *h, struct nsurl *url);
+ 
++/**
++ * A value the user gave a control in a dialog of the frontend's, as its
++ * text: a colour for a colour input (VitaSurf). node is the control's
++ * element, as the gadget click named it; false when it is not a
++ * control of this page any more, or the text is no colour.
++ */
++bool html_gadget_give_text(struct hlcache_handle *h, void *node,
++		const char *text);
++
++/**
++ * Step a range input of this page up (dir 1) or down (-1), as the
++ * D-pad does when it has the focus (VitaSurf). False when node is no
++ * range of this page.
++ */
++bool html_gadget_step(struct hlcache_handle *h, void *node, int dir);
++
++struct form_control;
++/** The element a gadget click names, for html_gadget_give_text (VitaSurf). */
++void *form_control_vita_node(struct form_control *gadget);
++
+ #endif
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index df1bb50..de06fce 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -984,6 +984,10 @@ get_mouse_action_node(html_content *html,
+ /**
+  * process mouse activity on a form gadget
+  */
++static struct form_control *page_range_control(html_content *html,
++		dom_node *node);
++static double range_fraction(struct box *box, int x);
++
+ static nserror
+ gadget_mouse_action(html_content *html,
+ 		    browser_mouse_state mouse,
+@@ -1160,6 +1164,26 @@ gadget_mouse_action(html_content *html,
+ 		/* This gadget cannot be activated */
+ 		mas->result.status = messages_get("FormButton");
+ 		break;
++
++	case GADGET_RANGE:
++		/* a click on a slider puts it there, as a press does in a
++		 * drag the page was told of, which has set it already when
++		 * this click follows one (VitaSurf) */
++		if ((mouse & BROWSER_MOUSE_CLICK_1) &&
++				page_range_control(html, mas->gadget.control->node) !=
++				NULL)
++			form_range_set_at(mas->gadget.control,
++					range_fraction(mas->gadget.box, x), true);
++		break;
++
++	case GADGET_COLOR:
++		/* the frontend asks for a colour (VitaSurf) */
++		if (mouse & BROWSER_MOUSE_CLICK_1) {
++			msg_data.gadget_click.gadget = mas->gadget.control;
++			content_broadcast(c, CONTENT_MSG_GADGETCLICK,
++					  &msg_data);
++		}
++		break;
+ 	}
+ 
+ 	return NSERROR_OK;
+@@ -1820,8 +1844,60 @@ static struct {
+ 	bool touch;
+ 	float mul, sub_x, sub_y; /**< inner = outer * mul - sub */
+ 	int x, y;		/**< the last place, in that document */
++	bool range;		/**< a range input moves with it (VitaSurf) */
++	bool range_changed;	/**< and its value changed */
+ } page_drag;
+ 
++/* The range input node is, with a box, not disabled (VitaSurf). */
++static struct form_control *page_range_control(html_content *html,
++		dom_node *node)
++{
++	struct form_control *ctl;
++	struct box *b;
++	bool dis = false;
++
++	/* by its box, as looking a control up by its node makes one for
++	 * whatever node it is given */
++	if (html == NULL || node == NULL)
++		return NULL;
++	b = box_for_node(node);
++	ctl = b != NULL ? b->gadget : NULL;
++	if (ctl == NULL || ctl->type != GADGET_RANGE || ctl->box != b ||
++			ctl->node != node || ctl->html != html)
++		return NULL;
++	if (dom_html_input_element_get_disabled(
++			(dom_html_input_element *) node, &dis) == DOM_NO_ERR &&
++			dis)
++		return NULL;
++	return ctl;
++}
++
++/* Where along a range's track a point in its document is, 0 to 1. */
++static double range_fraction(struct box *box, int x)
++{
++	int bx = 0, by = 0, w, h, r;
++
++	box_coords(box, &bx, &by);
++	bx += box->padding[LEFT];
++	w = box->width;
++	h = box->height;
++	r = (h < w ? h : w) / 2;
++	if (w - 2 * r <= 0)
++		return 0;
++	return (double) (x - bx - r) / (w - 2 * r);
++}
++
++/* A range's drag ending: change, if its value moved (VitaSurf). */
++static void page_drag_range_end(void)
++{
++	if (page_drag.range && page_drag.range_changed &&
++			page_drag.node != NULL)
++		fire_generic_dom_event(corestring_dom_change, page_drag.node,
++				true, false);
++	page_drag.range = false;
++	page_drag.range_changed = false;
++}
++
+ static void page_drag_drop(void)
+ {
+ 	if (page_drag.node != NULL)
+@@ -1970,6 +2046,21 @@ unsigned int html_page_drag(struct browser_window *bw,
+ 			 * may follow does not send it again */
+ 			pointer_press(html, target, ix, iy);
+ 		}
++		/* a range moves to where it was pressed and with the drag
++		 * after, which pans no page sideways (VitaSurf) */
++		if (!(out & HTML_PAGE_DRAG_CANCELLED) && page_drag.html == html &&
++				!(!touch && pointer_down_cancelled)) {
++			struct form_control *rc = page_range_control(html,
++					target);
++
++			if (rc != NULL) {
++				page_drag.range = true;
++				out |= HTML_PAGE_DRAG_NO_PAN_X;
++				if (form_range_set_at(rc, range_fraction(
++						rc->box, ix), false))
++					page_drag.range_changed = true;
++			}
++		}
+ 		return out;
+ 	}
+ 
+@@ -2007,8 +2098,18 @@ unsigned int html_page_drag(struct browser_window *bw,
+ 						ix, iy, 0, 1, 0);
+ 		}
+ 		dom_node_unref(target);
++		if (page_drag.range && page_drag.html == html &&
++				!(out & HTML_PAGE_DRAG_CANCELLED)) {
++			struct form_control *rc = page_range_control(html,
++					page_drag.node);
++
++			if (rc != NULL && form_range_set_at(rc,
++					range_fraction(rc->box, ix), false))
++				page_drag.range_changed = true;
++		}
+ 		break;
+ 	case HTML_PAGE_DRAG_UP:
++		page_drag_range_end();
+ 		target = dom_node_ref(page_drag_target(ix, iy));
+ 		if (page_drag.touch) {
+ 			fire_dom_touch_pointer_event("pointerup", target,
+@@ -2035,6 +2136,7 @@ unsigned int html_page_drag(struct browser_window *bw,
+ 		break;
+ 	case HTML_PAGE_DRAG_CANCEL:
+ 		/* the browser took the touch to scroll */
++		page_drag_range_end();
+ 		target = dom_node_ref(page_drag.node);
+ 		fire_dom_touch_pointer_event("pointercancel", target,
+ 				page_drag.x, page_drag.y, 0);
+@@ -2049,6 +2151,7 @@ unsigned int html_page_drag(struct browser_window *bw,
+ 		page_drag_drop();
+ 		break;
+ 	case HTML_PAGE_DRAG_CLICKED:
++		page_drag_range_end();
+ 		page_drag_drop();
+ 		break;
+ 	case HTML_PAGE_DRAG_HOLD:
+@@ -3133,3 +3236,37 @@ void html_set_selection(html_content *html, html_selection_type selection_type,
+ 	content_broadcast((struct content *)html, CONTENT_MSG_SELECTION,
+ 			&msg_data);
+ }
++
++
++/* exported interface documented in html/html.h (VitaSurf) */
++bool html_gadget_give_text(struct hlcache_handle *h, void *node,
++		const char *text)
++{
++	html_content *html;
++	struct box *b;
++
++	if (h == NULL || node == NULL || text == NULL ||
++			content_get_type(h) != CONTENT_HTML)
++		return false;
++	html = (html_content *) hlcache_handle_get_content(h);
++	b = box_for_node(node);
++	if (html == NULL || b == NULL || b->gadget == NULL ||
++			b->gadget->node != node || b->gadget->html != html)
++		return false;
++	if (b->gadget->type == GADGET_COLOR)
++		return form_colour_set_text(b->gadget, text);
++	return false;
++}
++
++/* exported interface documented in html/html.h (VitaSurf) */
++bool html_gadget_step(struct hlcache_handle *h, void *node, int dir)
++{
++	html_content *html;
++	struct form_control *rc;
++
++	if (h == NULL || node == NULL || content_get_type(h) != CONTENT_HTML)
++		return false;
++	html = (html_content *) hlcache_handle_get_content(h);
++	rc = page_range_control(html, node);
++	return rc != NULL && form_range_step(rc, dir);
++}
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 6cf1158..97eb71e 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -202,6 +202,22 @@ static int layout_ratio_only_width(struct box *box, int available_width)
+ }
+ 
+ 
++/**
++ * A slider's or a colour well's content size when its width or height is
++ * auto, as Chrome gives them (VitaSurf): a range 129 by 16, a colour
++ * well's swatch 6 by 10 inside its border and padding.
++ */
++static int
++layout_gadget_natural(const struct box *box, const css_unit_ctx *ctx,
++		bool width)
++{
++	int px = box->gadget->type == GADGET_RANGE ?
++		(width ? 129 : 16) : (width ? 6 : 10);
++
++	return FIXTOINT(css_unit_css2device_px(INTTOFIX(px),
++			ctx->device_dpi));
++}
++
+ /**
+  * The natural size of a replaced element that has no content object
+  * (VitaSurf): a video's picture once known, else 300 by 150, as the
+@@ -995,6 +1011,14 @@ layout_minmax_line(struct box *first,
+ 			if (0 < width + fixed)
+ 				width += fixed;
+ 
++		} else if (b->gadget != NULL &&
++				(b->gadget->type == GADGET_RANGE ||
++				 b->gadget->type == GADGET_COLOR)) {
++			/* a slider's and a colour well's own widths, Chrome's
++			 * (VitaSurf) */
++			if (width == AUTO)
++				width = layout_gadget_natural(b, &content->
++						unit_len_ctx, true);
+ 		} else {
+ 			/* form control with no object */
+ 			if (width == AUTO)
+@@ -1360,6 +1384,16 @@ static void layout_minmax_block(
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+ 
++	if (block->gadget && (block->gadget->type == GADGET_RANGE ||
++			block->gadget->type == GADGET_COLOR) &&
++			block->style && wtype == CSS_WIDTH_AUTO) {
++		/* a slider's and a colour well's own widths, Chrome's
++		 * (VitaSurf): the well's 50px is its border box */
++		min = max = layout_gadget_natural(block,
++				&content->unit_len_ctx, true);
++		block->flags |= HAS_HEIGHT;
++	}
++
+ 	if (block->gadget && (block->gadget->type == GADGET_RADIO ||
+ 			block->gadget->type == GADGET_CHECKBOX) &&
+ 			block->style && wtype == CSS_WIDTH_AUTO) {
+@@ -4542,6 +4576,16 @@ layout_line(struct box *first,
+ 
+ 			/* We reformat the iframe browser window to new
+ 			 * dimensions in pass 2 */
++		} else if (b->gadget != NULL &&
++				(b->gadget->type == GADGET_RANGE ||
++				 b->gadget->type == GADGET_COLOR)) {
++			/* a slider's and a colour well's own sizes (VitaSurf) */
++			if (b->width == AUTO)
++				b->width = layout_gadget_natural(b,
++						&content->unit_len_ctx, true);
++			if (b->height == AUTO)
++				b->height = layout_gadget_natural(b,
++						&content->unit_len_ctx, false);
+ 		} else {
+ 			/* form control with no object */
+ 			if (b->width == AUTO)
+@@ -5503,6 +5547,13 @@ bool layout_block_context_single(
+ 		return true;
+ 	}
+ 
++	/* a slider's and a colour well's own heights (VitaSurf) */
++	if (block->gadget && (block->gadget->type == GADGET_RANGE ||
++			block->gadget->type == GADGET_COLOR) &&
++			block->height == AUTO)
++		block->height = layout_gadget_natural(block,
++				&content->unit_len_ctx, false);
++
+ 	/* special case if the block contains an radio button or checkbox */
+ 	if (block->gadget && (block->gadget->type == GADGET_RADIO ||
+ 			block->gadget->type == GADGET_CHECKBOX)) {
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index ebc85de..ab43f3b 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1153,4 +1153,8 @@ bool html_node_detached(dom_node *node);
+  * to its gadget (VitaSurf) */
+ void html_control_value_changed(html_content *htmlc, dom_node *node);
+ 
++/* the form an empty date or time input's text takes (yyyy-mm-dd and the
++ * like), or NULL for any other (VitaSurf) */
++const char *html_input_format_hint(dom_node *node);
++
+ #endif
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 0b29755..4228d2d 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -452,6 +452,93 @@ static colour html_accent_mark(colour c)
+ 	return lum < 160 ? 0xffffff : 0x000000;
+ }
+ 
++/**
++ * A range input (VitaSurf): a track across the box, filled in the accent
++ * colour up to the thumb, a round thumb at its value, as Chrome draws
++ * one; the page's own background and border go under it.
++ */
++static bool html_redraw_range(const struct box *box, int x, int y,
++		int width, int height, const struct redraw_context *ctx)
++{
++	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
++	plot_style_t edge = {
++		.stroke_type = PLOT_OP_TYPE_SOLID,
++		.stroke_width = plot_style_int_to_fixed(1),
++		.stroke_colour = 0xb2b2b2,
++	};
++	colour accent = 0xff7500;	/* Chrome's #0075ff, as NetSurf's BGR */
++	double lo, hi, v, f;
++	int r, th, ty, tx0, tx1, cx;
++	struct rect rect;
++
++	if (box->gadget->node == NULL || width <= 0 || height <= 0)
++		return true;
++	(void) html_accent(box, &accent);
++	v = form_range_value(box->gadget->node, &lo, &hi);
++	f = hi > lo ? (v - lo) / (hi - lo) : 0;
++	r = (height < width ? height : width) / 2;
++	if (r < 2)
++		r = 2;
++	th = height / 4;
++	if (th < 2)
++		th = 2;
++	ty = y + (height - th) / 2;
++	tx0 = x + r;
++	tx1 = x + width - r;
++	if (tx1 < tx0)
++		tx1 = tx0;
++	cx = tx0 + (int) (f * (tx1 - tx0) + 0.5);
++
++	/* the rest of the track, then the part up to the thumb */
++	rect.x0 = x;
++	rect.y0 = ty;
++	rect.x1 = x + width;
++	rect.y1 = ty + th;
++	fill.fill_colour = 0xefefef;
++	if (ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK)
++		return false;
++	if (ctx->plot->rectangle(ctx, &edge, &rect) != NSERROR_OK)
++		return false;
++	rect.x1 = cx;
++	fill.fill_colour = accent;
++	if (rect.x1 > rect.x0 &&
++			ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK)
++		return false;
++	/* the thumb */
++	return ctx->plot->disc(ctx, &fill, cx, y + height / 2, r) ==
++		NSERROR_OK;
++}
++
++/**
++ * A colour input's well (VitaSurf): its colour across the content box,
++ * outlined, as Chrome draws the swatch inside the button.
++ */
++static bool html_redraw_colour_well(const struct box *box, int x, int y,
++		int width, int height, const struct redraw_context *ctx)
++{
++	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
++	plot_style_t edge = {
++		.stroke_type = PLOT_OP_TYPE_SOLID,
++		.stroke_width = plot_style_int_to_fixed(1),
++		.stroke_colour = 0x777777,
++	};
++	unsigned int rgb;
++	struct rect rect;
++
++	if (box->gadget->node == NULL || width <= 0 || height <= 0)
++		return true;
++	rgb = form_colour_value(box->gadget->node);
++	fill.fill_colour = ((rgb & 0xff) << 16) | (rgb & 0xff00) |
++		((rgb >> 16) & 0xff);
++	rect.x0 = x;
++	rect.y0 = y;
++	rect.x1 = x + width;
++	rect.y1 = y + height;
++	if (ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK)
++		return false;
++	return ctx->plot->rectangle(ctx, &edge, &rect) == NSERROR_OK;
++}
++
+ static bool html_redraw_checkbox(int x, int y, int width, int height,
+ 		bool selected, const colour *accent,
+ 		const struct redraw_context *ctx)
+@@ -6623,6 +6710,36 @@ static bool html_redraw_clip_shape(const html_content *html,
+ }
+ 
+ 
++/* exported interface documented in html/private.h (VitaSurf) */
++const char *html_input_format_hint(dom_node *node)
++{
++	static const struct { const char *type, *hint; } hints[] = {
++		{ "date", "yyyy-mm-dd" },
++		{ "month", "yyyy-mm" },
++		{ "week", "yyyy-Www" },
++		{ "time", "hh:mm" },
++		{ "datetime-local", "yyyy-mm-ddThh:mm" },
++	};
++	dom_string *t = NULL;
++	const char *hint = NULL;
++	size_t i, len;
++
++	if (node == NULL || dom_element_get_attribute(node,
++			corestring_dom_type, &t) != DOM_NO_ERR || t == NULL)
++		return NULL;
++	len = dom_string_byte_length(t);
++	for (i = 0; i < sizeof(hints) / sizeof(hints[0]); i++) {
++		if (len == strlen(hints[i].type) && strncasecmp(
++				dom_string_data(t), hints[i].type, len) == 0) {
++			hint = hints[i].hint;
++			break;
++		}
++	}
++	dom_string_unref(t);
++	return hint;
++}
++
++
+ /**
+  * An empty text field's placeholder (VitaSurf): the placeholder
+  * attribute's text at the field's text origin, in ::placeholder's font
+@@ -6648,8 +6765,18 @@ static bool html_redraw_placeholder(const html_content *html,
+ 					NULL, 0) > 1)
+ 		return true;
+ 	if (dom_element_get_attribute(box->node, corestring_dom_placeholder,
+-			&ph) != DOM_NO_ERR || ph == NULL)
+-		return true;
++			&ph) != DOM_NO_ERR)
++		ph = NULL;
++	if (ph == NULL) {
++		/* an empty date or time field without a placeholder shows
++		 * the form its text takes, as the keyboard enters it
++		 * (VitaSurf): a browser shows its picker's fields */
++		const char *hint = html_input_format_hint(box->node);
++
++		if (hint == NULL || dom_string_create((const uint8_t *) hint,
++				strlen(hint), &ph) != DOM_NO_ERR)
++			return true;
++	}
+ 	if (dom_string_byte_length(ph) == 0) {
+ 		dom_string_unref(ph);
+ 		return true;
+@@ -9801,7 +9928,9 @@ outline_done:
+ 				y + padding_top, &r, ctx);
+ 
+ 	} else if (box->gadget && (box->gadget->type == GADGET_CHECKBOX ||
+-			box->gadget->type == GADGET_RADIO) && box->style != NULL &&
++			box->gadget->type == GADGET_RADIO ||
++			box->gadget->type == GADGET_RANGE ||
++			box->gadget->type == GADGET_COLOR) && box->style != NULL &&
+ 			css_computed_appearance(box->style) ==
+ 				CSS_APPEARANCE_NONE) {
+ 		/* appearance: none, so the page draws the control with its
+@@ -9826,6 +9955,16 @@ outline_done:
+ 				has ? &accent : NULL, ctx))
+ 			return false;
+ 
++	} else if (box->gadget && box->gadget->type == GADGET_RANGE) {
++		if (!html_redraw_range(box, x + padding_left, y + padding_top,
++				width, height, ctx))
++			return false;
++
++	} else if (box->gadget && box->gadget->type == GADGET_COLOR) {
++		if (!html_redraw_colour_well(box, x + padding_left,
++				y + padding_top, width, height, ctx))
++			return false;
++
+ 	} else if (box->gadget && box->gadget->type == GADGET_FILE) {
+ 		if (!html_redraw_file(x + padding_left, y + padding_top,
+ 				width, height, box, scale,
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 54000ec..0c5a263 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -2082,7 +2082,8 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
+ 		break;
+ 
+ 	case CONTENT_MSG_GADGETCLICK:
+-		if (event->data.gadget_click.gadget->type == GADGET_FILE) {
++		if (event->data.gadget_click.gadget->type == GADGET_FILE ||
++		    event->data.gadget_click.gadget->type == GADGET_COLOR) {
+ 			struct browser_window *root =
+ 				browser_window_get_root(bw);
+ 			guit->window->file_gadget_open(root->window, c,
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 14bd262..eb38376 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -3482,6 +3482,18 @@ gui_window_remove_caret(struct gui_window *g)
+ #endif
+ }
+ 
++#ifdef __vita__
++/* VitaSurf: a control asked for a value; a colour input opens the
++ * keyboard, as no colour picker is drawn */
++static void
++gui_window_file_gadget_open(struct gui_window *g, struct hlcache_handle *hl,
++		struct form_control *gadget)
++{
++	(void) hl;
++	vita_input_gadget_open(g, gadget);
++}
++#endif
++
+ /**
+  * process miscellaneous window events
+  *
+@@ -3528,6 +3540,9 @@ static struct gui_window_table framebuffer_window_table = {
+ 	.set_status = gui_window_set_status,
+ 	.set_pointer = gui_window_set_pointer,
+ 	.place_caret = gui_window_place_caret,
++#ifdef __vita__
++	.file_gadget_open = gui_window_file_gadget_open,
++#endif
+ };
+ 
+ 
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index ffb75f4..7d5c2e3 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -21,6 +21,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <dom/dom.h>
+ 
+ #include "utils/utils.h"
+ #include "utils/ring.h"
+@@ -48,6 +49,10 @@ nserror monkey_warn_user(const char *warning, const char *detail)
+ 	moutf(MOUT_WARNING, "%s %s", warning, detail);
+ 	return NSERROR_OK;
+ }
++/* A control that asked the frontend for a value (VitaSurf): a colour
++ * input. WINDOW GADGET_OPEN says so; WINDOW GADGETTEXT answers it. */
++static void *monkey_gadget_node;
++
+ 
+ struct gui_window *
+ monkey_find_window_by_num(uint32_t win_num)
+@@ -765,6 +770,19 @@ monkey_window_handle_command(int argc, char **argv)
+ 				browser_window_key_press(gw->bw, *p);
+ 		}
+ 		moutf(MOUT_WINDOW, "TYPED WIN %s", argv[3]);
++	} else if (strcmp(argv[1], "GADGETTEXT") == 0) {
++		/* `WINDOW GADGETTEXT WIN` _%id%_ _%text%_: the value the
++		 * user gave the control that asked for one (VitaSurf) */
++		struct gui_window *gw;
++		bool ok = false;
++
++		gw = argc >= 5 ? monkey_find_window_by_num(atoi(argv[3])) :
++			NULL;
++		if (gw != NULL && monkey_gadget_node != NULL)
++			ok = html_gadget_give_text(
++				browser_window_get_content(gw->bw),
++				monkey_gadget_node, argv[4]);
++		moutf(MOUT_WINDOW, "GADGETTEXT %s", ok ? "TAKEN" : "REFUSED");
+ 	} else if (strcmp(argv[1], "CLICK") == 0) {
+ 		monkey_window_handle_click(argc, argv);
+ 	} else if (strcmp(argv[1], "MOVE") == 0) {
+@@ -974,6 +992,19 @@ gui_window_event(struct gui_window *gw, enum gui_window_event event)
+ 	return NSERROR_OK;
+ }
+ 
++static void
++gui_window_file_gadget_open(struct gui_window *g, struct hlcache_handle *hl,
++		struct form_control *gadget)
++{
++	void *node = form_control_vita_node(gadget);
++
++	(void) hl;
++	if (monkey_gadget_node != NULL)
++		dom_node_unref(monkey_gadget_node);
++	monkey_gadget_node = node != NULL ? dom_node_ref(node) : NULL;
++	moutf(MOUT_WINDOW, "GADGET_OPEN WIN %u", g->win_num);
++}
++
+ static struct gui_window_table window_table = {
+ 	.create = gui_window_create,
+ 	.destroy = gui_window_destroy,
+@@ -991,6 +1022,7 @@ static struct gui_window_table window_table = {
+ 	.place_caret = gui_window_place_caret,
+ 	.drag_start = gui_window_drag_start,
+ 	.save_link = gui_window_save_link,
++	.file_gadget_open = gui_window_file_gadget_open,
+ 
+ 	.console_log = gui_window_console_log,
+ };
+diff --git a/resources/default.css b/resources/default.css
+index 168ca0b..36851ef 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -132,6 +132,12 @@ input[type=image] { background-color: transparent; color: #000;
+ 	border: none; padding: 0 2px; box-sizing: content-box; }
+ input[type=checkbox], input[type=radio] { background-color: transparent;
+ 	border: none; padding: 0 0.1em; margin: 3px 3px 3px 4px; }
++/* a slider and a colour well, at Chrome's sizes (VitaSurf) */
++input[type=range] { width: 129px; height: 16px; margin: 2px;
++	border: none; padding: 0; background-color: transparent;
++	color: #101010; }
++input[type=color] { width: 50px; height: 27px; border: 1px solid #767676;
++	padding: 1px 2px; background-color: #efefef; }
+ input[type=file] { background-color: #d9d9d9; color: #000; font-style: italic;
+ 	border: 2px inset #d9d9d9; padding: 1px 2px; }
+ input[align=left] { float: left; }

@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<!--
+  Structural pseudo-classes answered in C (VitaSurf): :first-child,
+  :last-child, :only-child, :first-of-type, :last-of-type, :only-of-type,
+  :root, :nth-child(), :nth-last-child(), :nth-of-type() and
+  :nth-last-of-type(), alone, in :not() and across combinators, through
+  querySelectorAll, querySelector, matches and closest. They had sent the
+  whole query to the prelude's matcher. Text and comments between the
+  elements do not count. Each line must say PASS, as in Chrome.
+-->
+<html><head><meta charset="utf-8"><title>Structural selectors</title></head>
+<body>
+<ul id="list"><!-- c --><li id="l1">1</li> <li id="l2" class="x">2</li>
+<li id="l3">3</li><b id="b1">b</b><li id="l4" class="x">4</li><li id="l5">5</li><b id="b2">b</b></ul>
+<div id="solo"><p id="p1">only</p></div>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ids(s, root) {
+  return Array.prototype.map.call((root || document).querySelectorAll(s), function (e) { return e.id; }).join(' ');
+}
+function ok(name, got, want) {
+  var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want);
+  out.push(l); console.log('structural-selectors: ' + l);
+}
+var L = document.getElementById('list');
+ok(':first-child', ids('#list > :first-child'), 'l1');
+ok(':last-child', ids('#list > :last-child'), 'b2');
+ok('li:last-child', ids('#list li:last-child'), '');
+ok(':only-child', ids(':only-child', document.getElementById('solo')), 'p1');
+ok(':first-of-type', ids('#list > :first-of-type'), 'l1 b1');
+ok(':last-of-type', ids('#list > :last-of-type'), 'l5 b2');
+ok(':only-of-type', ids('#solo :only-of-type'), 'p1');
+ok(':nth-child(2)', ids('#list > :nth-child(2)'), 'l2');
+ok(':nth-child(odd)', ids('#list > :nth-child(odd)'), 'l1 l3 l4 b2');
+ok(':nth-child(even)', ids('#list > :nth-child(even)'), 'l2 b1 l5');
+ok(':nth-child(-n+3)', ids('#list > :nth-child(-n+3)'), 'l1 l2 l3');
+ok(':nth-child(3n)', ids('#list > :nth-child(3n)'), 'l3 l5');
+ok(':nth-child( 2n + 1 ) with spaces', ids('#list > :nth-child( 2n + 1 )'), 'l1 l3 l4 b2');
+ok(':nth-last-child(1)', ids('#list > :nth-last-child(1)'), 'b2');
+ok(':nth-last-child(odd)', ids('#list > :nth-last-child(odd)'), 'l1 l3 l4 b2');
+ok(':nth-of-type(2)', ids('#list > :nth-of-type(2)'), 'l2 b2');
+ok('li:nth-of-type(2n)', ids('#list > li:nth-of-type(2n)'), 'l2 l4');
+ok(':nth-last-of-type(2)', ids('#list > :nth-last-of-type(2)'), 'b1 l4');
+ok(':not(:first-child)', ids('#list > li:not(:first-child)'), 'l2 l3 l4 l5');
+ok(':not(:last-child)', ids('#list > b:not(:last-child)'), 'b1');
+ok('a class and a place', ids('#list > .x:nth-child(odd)'), 'l4');
+ok('across +', ids('#list > :first-child + li'), 'l2');
+ok('across ~', ids('#list > b:first-of-type ~ li:last-of-type'), 'l5');
+ok(':root', ids(':root') === '' && document.querySelector(':root') === document.documentElement, true);
+ok('matches', document.getElementById('l3').matches('li:nth-child(3):not(.x)'), true);
+ok('closest', document.getElementById('p1').closest('div:first-of-type') !== null, true);
+ok('querySelector', document.querySelector('#list > li:nth-last-of-type(2)').id, 'l4');
+L.insertBefore(document.createElement('li'), L.firstChild);
+ok('after an insertion the places move', ids('#list > :nth-child(2)'), 'l1');
+ok('an+b with a sign alone', ids('#list > li:nth-child(+n+6)'), 'l4 l5');
+ok('of S, which the prelude answers', ids('#list > :nth-child(1 of .x)'), 'l2');
+ok('of S from the end', ids('#list > :nth-last-child(odd of li)'), 'l5 l3 l1'.split(' ').reverse().join(' '));
+document.getElementById('out').textContent = out.join('\n');
+console.log('structural-selectors: done');
+</script>
+</body></html>

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<!-- A token list keeps what its last write wrote as its tokens and its
+     indices when the attribute reads back as written (VitaSurf: _w in
+     prelude.js): a write the page changes in its own callback, a class
+     set another way, duplicates and white space, and an attribute never
+     made must all still read as the DOM standard has them. Expected:
+     every line PASS. -->
+<html><head><meta charset=utf-8></head><body>
+<script>
+var out=[];
+function st(l){var a=[];for(var i=0;i<l.length;i++)a.push(l[i]);return a.join(',')+'|'+l.length+'|'+l.value;}
+var e=document.createElement('div');document.body.appendChild(e);
+e.classList.add('a','b');
+out.push(['add',st(e.classList),'a,b|2|a b']);
+e.classList.add('c');e.classList.remove('a');
+out.push(['add and remove',st(e.classList)+' '+e.classList.contains('a')+e.classList.contains('c'),'b,c|2|b c falsetrue']);
+e.className='p q';
+out.push(['className set',st(e.classList)+' '+e.classList.contains('b'),'p,q|2|p q false']);
+e.classList.toggle('q');
+out.push(['toggle off',st(e.classList)+' '+e.getAttribute('class'),'p|1|p p']);
+e.setAttribute('class','  m  m n ');
+out.push(['set with spaces',st(e.classList),'m,n|2|  m  m n ']);
+e.classList.add('o');
+out.push(['add after spaces',st(e.classList)+' '+JSON.stringify(e.getAttribute('class')),'m,n,o|3|m n o "m n o"']);
+e.classList.remove('m','n','o');
+out.push(['remove every one',st(e.classList)+' '+JSON.stringify(e.getAttribute('class')),'|0| ""']);
+var f=document.createElement('span');
+f.classList.toggle('z',false);
+out.push(['toggle forced off on none',String(f.hasAttribute('class'))+' '+f.classList.length,'false 0']);
+f.classList.add('x','y');f.classList.replace('x','y');
+out.push(['replace with one there',st(f.classList),'y|1|y']);
+customElements.define('cl-rewrite',class extends HTMLElement{
+ static get observedAttributes(){return ['class'];}
+ attributeChangedCallback(n,o,v){if(v&&v.indexOf('a')===0&&v!=='aa')this.setAttribute('class','aa');}});
+var g=document.createElement('cl-rewrite');document.body.appendChild(g);
+var gl=g.classList;
+gl.add('a');
+out.push(['rewritten by its callback',st(gl)+' '+gl.contains('a')+' '+String(g.classList===gl),'aa|1|aa false true']);
+gl.add('b');
+out.push(['after the rewrite',st(gl),'aa|1|aa']);
+var h=document.createElement('div');h.className='k';
+var hl=h.classList;hl.add('l');h.setAttribute('class','k');
+out.push(['set back to the old text',st(h.classList),'k|1|k']);
+var bad=0;
+out.forEach(function(r){var ok=r[1]===r[2];if(!ok)bad++;
+ console.log('class-list-kept: '+r[0]+(ok?' PASS':' FAIL '+r[1]+' want '+r[2]));});
+console.log('class-list-kept: '+out.length+' cases, '+bad+' failed');
+</script></body></html>

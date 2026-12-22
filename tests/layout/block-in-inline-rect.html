@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!--
+  An inline element that wraps a block (a card <a> around a <div>) has the
+  block hoisted out of its inline fragments by box normalisation, so the
+  inline's own fragments are empty. getBoundingClientRect must still report a
+  box covering the hoisted block, not 0x0, or a page measuring the link to
+  place a tooltip or overlay gets nothing. VitaSurf unions the descendants'
+  border boxes in this case; it reports the content extent (the block's own
+  box), where Chrome reports the full line width of the generated anonymous
+  block. We assert the content extent is covered.
+-->
+<style>body{margin:0;font:16px monospace}.d{width:50px;height:20px;background:#ccc}</style>
+<a id=a href=x><div class=d></div></a>
+<span id=s><div class=d></div></span>
+<p id=log></p>
+<script>
+var out = [];
+function chk(name, cond, got) {
+  out.push((cond ? 'PASS ' : 'FAIL ') + name + ' (' + got + ')');
+}
+['a','s'].forEach(function(k){
+  var r = document.getElementById(k).getBoundingClientRect();
+  var w = Math.round(r.width), h = Math.round(r.height);
+  // the hoisted block is 50x20; the inline's rect must cover it, not be empty
+  chk(k + ' covers block', w >= 50 && h >= 20, w + 'x' + h);
+});
+document.getElementById('log').textContent = out.join(' | ');
+console.log('RESULT ' + out.join(' | '));
+</script>

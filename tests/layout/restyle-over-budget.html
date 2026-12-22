@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<!--
+  A batch of attribute changes whose restyle in place is over the budget
+  goes to the rebuild at once (VitaSurf, patch 0522). Each item here has
+  some 100 elements, and a sheet's selector looks inside an item by its
+  aria-hidden, so 35 items changed reach some 3500 elements: eBay's 35
+  aria-hidden changes on list items restyled for 4.3 s on the Vita before
+  the budget ran out and the page was built anyway. The styles must come
+  out the same either way, and a few changes under the budget must still
+  be restyled in place. The console says how long each read took; each
+  line must say PASS. Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>Restyle over budget</title>
+<style>
+li { display: block; }
+li span { display: inline-block; width: 4px; height: 4px; color: rgb(0, 0, 0); }
+li[aria-hidden="true"] span { color: rgb(200, 0, 0); width: 6px; }
+li.small[aria-hidden="true"] b { color: rgb(0, 0, 200); }
+</style>
+</head>
+<body>
+<ul id="list"></ul>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+var list = document.getElementById('list'), i, j, html = '';
+for (i = 0; i < 40; i++) {
+  html += '<li id="li' + i + '"' + (i >= 38 ? ' class="small"' : '') + '>';
+  for (j = 0; j < 33; j++) html += '<i><span></span><b>x</b></i>';
+  html += '</li>';
+}
+list.innerHTML = html;
+function spanOf(k) { return document.getElementById('li' + k).querySelector('span'); }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var t0 = performance.now();
+    for (i = 0; i < 35; i++) document.getElementById('li' + i).setAttribute('aria-hidden', 'true');
+    var w = spanOf(3).getBoundingClientRect().width;
+    console.log('restyle-over-budget: 35 items read in ' + (performance.now() - t0).toFixed(0) + ' ms');
+    ok('a changed item\'s span is wider', w, 6);
+    ok('and red', getComputedStyle(spanOf(34)).color, 'rgb(200, 0, 0)');
+    ok('an item not changed keeps its colour', getComputedStyle(spanOf(36)).color, 'rgb(0, 0, 0)');
+    ok('and its width', spanOf(36).getBoundingClientRect().width, 4);
+    setTimeout(function () {
+      var t1 = performance.now();
+      document.getElementById('li38').setAttribute('aria-hidden', 'true');
+      var w2 = document.getElementById('li38').querySelector('span').getBoundingClientRect().width;
+      console.log('restyle-over-budget: 1 item read in ' + (performance.now() - t1).toFixed(0) + ' ms');
+      ok('one item under the budget changes', w2, 6);
+      ok('its b is blue', getComputedStyle(document.getElementById('li38').querySelector('b')).color, 'rgb(0, 0, 200)');
+      ok('its neighbour is as it was', getComputedStyle(document.getElementById('li39').querySelector('b')).color, 'rgb(0, 0, 0)');
+      document.title = out.join('\n');
+      out.forEach(function (l) { console.log('restyle-over-budget: ' + l); });
+      console.log('restyle-over-budget: done');
+    }, 100);
+  }, 100);
+});
+</script>
+</body></html>

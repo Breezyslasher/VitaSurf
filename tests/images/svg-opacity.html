@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<!-- SVG opacity (VitaSurf): fill-opacity, stroke-opacity, opacity on a
+     shape and on a group, an rgba() fill and a #rrggbbaa fill, inline
+     and as an image. libsvgtiny read none of them, so every one drew
+     solid: Audiobookshelf's offline dot, 20% white, was solid white.
+     To look at beside Chrome: each row is a solid square, then the same
+     colour at half strength by each means, over a striped background
+     that should show through all but the first. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 8px; background: repeating-linear-gradient(90deg, #fff 0 6px, #000 6px 12px); }
+svg { width: 48px; height: 48px; margin: 4px; }
+</style></head><body>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a0"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a0" fill-opacity="0.5"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#0a0" opacity="0.5"/></svg>
+<svg viewBox="0 0 10 10"><g opacity="0.5"><rect width="10" height="10" fill="#0a0"/></g></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="rgba(0,170,0,0.5)"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" fill="#00aa0080"/></svg>
+<svg viewBox="0 0 10 10"><rect width="10" height="10" style="fill:#0a0;fill-opacity:50%"/></svg>
+<svg viewBox="0 0 10 10"><rect x="1" y="1" width="8" height="8" fill="none" stroke="#a00" stroke-width="2" stroke-opacity="0.5"/></svg>
+<br>
+<svg viewBox="0 0 24 24" style="color: rgb(255 255 255 / 0.2)"><path fill="currentColor" d="M12,2A10,10 0 0,0 2,12A10,10 0 0,0 12,22A10,10 0 0,0 22,12A10,10 0 0,0 12,2Z"/></svg>
+<img width="48" height="48" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Crect width='10' height='10' fill='%230a0' fill-opacity='0.5'/%3E%3C/svg%3E">
+</body></html>

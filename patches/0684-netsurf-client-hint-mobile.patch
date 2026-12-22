@@ -1,0 +1,45 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index f1e0f98..02cafc8 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -1294,6 +1294,18 @@ int fetch_metadata_headers(struct fetch *fetch, char lines[][160], int max,
+ 		snprintf(lines[n++], 160, "Sec-Fetch-User: ?1");
+ 	if (nav && n < max)
+ 		snprintf(lines[n++], 160, "Upgrade-Insecure-Requests: 1");
++	/*
++	 * That this is a mobile device, the one User-Agent Client Hint a
++	 * browser sends without being asked that it can answer truly
++	 * (VitaSurf): Chrome sends it to every secure origin, and a site
++	 * choosing its mobile or desktop layout may read it rather than
++	 * the user agent. The brand list (Sec-CH-UA) and the platform are
++	 * left out, as neither has a true answer here a site would read
++	 * as anything but Chrome's.
++	 */
++	if (nsurl_get_scheme_type(fetch->url) == NSURL_SCHEME_HTTPS &&
++	    n < max)
++		snprintf(lines[n++], 160, "Sec-CH-UA-Mobile: ?1");
+ 	return n;
+ }
+ 
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index ff02169..e170c40 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -1002,7 +1002,7 @@ fetch_curl_setup(struct fetch *parent_fetch,
+ 	{
+ 		/* Accept for what the fetch is for, unless the page's
+ 		 * script set its own, and Fetch Metadata (VitaSurf) */
+-		char meta[6][160];
++		char meta[7][160];
+ 		bool caller_accept = false;
+ 		int k, nmeta;
+ 
+@@ -1010,7 +1010,7 @@ fetch_curl_setup(struct fetch *parent_fetch,
+ 			if (strncasecmp(headers[i], "Accept:", 7) == 0)
+ 				caller_accept = true;
+ 		}
+-		nmeta = fetch_metadata_headers(parent_fetch, meta, 6,
++		nmeta = fetch_metadata_headers(parent_fetch, meta, 7,
+ 					       !caller_accept);
+ 		for (k = 0; k < nmeta; k++) {
+ 			APPEND(fetch->headers, meta[k]);

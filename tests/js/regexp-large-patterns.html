@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<!--
+  Patterns whose code is over 4 KB (VitaSurf), a long alternation of
+  names as marked's block rules have, are searched only where a match
+  can begin, as smaller ones were: a ^ without m at the start alone. They
+  had been tried at every position of the input. And a string's length
+  read in the interpreter. Each line must say PASS; every answer is the
+  one Node gives.
+-->
+<html><head><meta charset="utf-8"><title>Large patterns and string length</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('regexp-large-patterns: ' + l); }
+var TAGS = 'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|meta|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul';
+var BIG = []; for (var i = 0; i < 300; i++) BIG.push('word' + i + 'x');
+var BIGS = BIG.join('|');
+function show(m) { return m ? m.index + ':' + JSON.stringify(Array.from(m)) : 'null'; }
+var DOC = ''; for (var i = 0; i < 100; i++) DOC += '## Title ' + i + '\n\nSome text <div> and word' + (i * 3) + 'x.\n\n';
+var CASES = [
+  ['anchored big pattern, no match at the start', function () { var re = new RegExp('^( {0,3}> ?(?:<\\/?(?:' + TAGS + ')(?: +|\\n|\\/?>)|[^\\n]*)(?:\\n|$))+'); return show(re.exec(DOC)) + ',' + show(re.exec('> quote\n> more\nend')); }],
+  ['anchored big pattern, case-blind', function () { var re = new RegExp('^ {0,3}<(' + TAGS + ')[\\s>]', 'i'); return show(re.exec('<DIV class=a>')) + ',' + show(re.exec(' x<div>')) + ',' + show(re.exec('   <Table>')); }],
+  ['anchored big pattern, multiline', function () { var re = new RegExp('^(?:' + BIGS + ')$', 'gm'), r = []; var s = 'a\nword5x\nb\nword299x\nword300x'; var m; while ((m = re.exec(s))) r.push(m.index + m[0]); return r.join(); }],
+  ['unanchored big alternation', function () { var re = new RegExp('(?:' + BIGS + ')'), r = []; return show(re.exec(DOC)) + ',' + show(re.exec('no words here')); }],
+  ['big alternation, global replace', function () { var re = new RegExp(BIGS, 'g'); return DOC.replace(re, '#').length + ',' + (DOC.match(re) || []).length; }],
+  ['big alternation, sticky', function () { var re = new RegExp('(?:' + BIGS + ')', 'y'); re.lastIndex = 3; var a = show(re.exec('ab word7x')); re.lastIndex = 3; var b = show(re.exec('ab word7x'.replace(' ', '-'))); return a + ',' + b + ',' + re.lastIndex; }],
+  ['big alternation, split', function () { return 'aword1xbword2xc'.split(new RegExp(BIGS)).join('/'); }],
+  ['big alternation, case-blind unicode', function () { var re = new RegExp('(?:' + BIGS + ')é', 'iu'); return show(re.exec('xx WORD12XÉ yy')); }],
+  ['big alternation after a lookahead', function () { var re = new RegExp('(?=w)(?:' + BIGS + ')\\b'); return show(re.exec('aword15x word16x')); }],
+  ['short inputs, repeated', function () { var re = new RegExp('^(?:' + BIGS + ')'), r = []; for (var i = 0; i < 40; i++) r.push(re.test(i % 2 ? 'word' + i + 'x' : 'x')); return r.filter(Boolean).length; }],
+  ['many big patterns at once', function () { var n = 0; for (var k = 0; k < 40; k++) { var re = new RegExp('^(?:' + BIGS + '|k' + k + ')'); if (re.test('k' + k + 'z') && !re.test('zk' + k)) n++; } return n; }],
+  ['string length in a loop', function () { var s = 'héllo€', n = 0; for (var i = 0; i < s.length; i++) n += s.charCodeAt(i); return n + ',' + s.length; }],
+  ['rope length', function () { var r = 'ab'; for (var i = 0; i < 50; i++) r += 'cd' + i; return r.length; }],
+  ['length of other values', function () { return [[1, 2, 3].length, (function (a, b) {}).length, 'x'.length, ''.length, ({ length: 'own' }).length, new String('abc').length].join(); }]
+];
+var WANT = {
+"anchored big pattern, no match at the start": "null,0:[\"> quote\\n> more\\n\",\"> more\\n\"]",
+"anchored big pattern, case-blind": "0:[\"<DIV \",\"DIV\"],null,0:[\"   <Table>\",\"Table\"]",
+"anchored big pattern, multiline": "2word5x,11word299x",
+"unanchored big alternation": "32:[\"word0x\"],null",
+"big alternation, global replace": "3690,100",
+"big alternation, sticky": "3:[\"word7x\"],3:[\"word7x\"],9",
+"big alternation, split": "a/b/c",
+"big alternation, case-blind unicode": "3:[\"WORD12X\u00c9\"]",
+"big alternation after a lookahead": "1:[\"word15x\"]",
+"short inputs, repeated": "20",
+"many big patterns at once": "40",
+"string length in a loop": "9028,6",
+"rope length": "192",
+"length of other values": "3,2,1,0,own,3"
+};
+CASES.forEach(function (c) { var got; try { got = String(c[1]()); } catch (e) { got = 'threw ' + e; } ok(c[0], got, WANT[c[0]]); });
+document.getElementById('out').textContent = out.join('\n');
+console.log('regexp-large-patterns: done');
+</script></body></html>

@@ -562,7 +562,7 @@ NV.__vitaCollationCore = function (data) {
 	return {
 		meta: META, root: ROOT, ces: ces, key: key, parseCEs: parseCEs,
 		single: single, listed: listed, implicit: implicit, ccc: ccc,
-		blockOf: blockOf
+		blockOf: blockOf, lookup: lookup, levels: levels
 	};
 };
 
@@ -648,14 +648,20 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 	var TYPE = /^[a-z\d]{3,8}(-[a-z\d]{3,8})*$/i;
 
 	function Collator() {
+		if (!new.target)
+			return new Collator(arguments[0], arguments[1]);
+		SLOTS.set(this, resolve(arguments[0], arguments[1]));
+		return this;
+	}
+
+	/* InitializeCollator, giving the internal slots */
+	function resolve(locales, options, shared) {
 		var s = {}, o, req, usage, co, kn, kf, sens, ip, loc, kw = {};
 		var i, ld, type, found = null, base, ext = '', asked = null;
 
-		if (!new.target)
-			return new Collator(arguments[0], arguments[1]);
-		req = C.localeList(arguments[0]);
-		o = arguments[1] === undefined ? Object.create(null) :
-			X.toObject(arguments[1]);
+		req = C.localeList(locales);
+		o = options === undefined ? Object.create(null) :
+			X.toObject(options);
 		usage = getOption(o, 'usage', ['sort', 'search'], 'sort');
 		getOption(o, 'localeMatcher', ['lookup', 'best fit'], 'best fit');
 		co = getOption(o, 'collation', null, undefined);
@@ -665,6 +671,28 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		kn = kn === undefined ? undefined : String(!!kn);
 		kf = getOption(o, 'caseFirst', ['upper', 'lower', 'false'],
 			       undefined);
+		/* read before the locale is resolved, which nothing sees */
+		sens = getOption(o, 'sensitivity', ['base', 'accent', 'case',
+			'variant'], undefined);
+		ip = o.ignorePunctuation;
+		ip = ip === undefined ? undefined : !!ip;
+		/* the same locales and options resolve the same way: a page
+		 * calling localeCompare(b, locale, options) makes a Collator
+		 * at every comparison of a sort (VitaSurf) */
+		var nav = (W.navigator && W.navigator.language) || 'en-US';
+		var memo = req.join(',') + '|' + usage + '|' + co + '|' + kn +
+			'|' + kf + '|' + sens + '|' + ip + '|' + nav;
+		var r = RESOLVED.get(memo);
+
+		if (r) {
+			/* a Collator has slots of its own, as its compare is
+			 * its own; localeCompare only reads them */
+			if (shared)
+				return r;
+			for (i in r)
+				s[i] = r[i];
+			return s;
+		}
 		for (i = 0; i < req.length && !found; i++) {
 			var sp = C.splitTag(req[i]);
 
@@ -674,8 +702,7 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 				asked = sp.base;
 			}
 		}
-		base = found || C.lookup((W.navigator && W.navigator.language) ||
-			'en-US', hasCollation) || 'en-US';
+		base = found || C.lookup(nav, hasCollation) || 'en-US';
 		/* en-US-u-va-posix is ICU's en_US_POSIX */
 		ld = kw.va === 'posix' && META.locales[asked + '-POSIX'] ?
 			META.locales[asked + '-POSIX'] : localeData(base);
@@ -728,11 +755,8 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		} else {
 			s.caseFirst = set.caseFirst || 'false';
 		}
-		sens = getOption(o, 'sensitivity', ['base', 'accent', 'case',
-			'variant'], undefined);
 		s.sensitivity = sens || 'variant';
-		ip = o.ignorePunctuation;
-		s.ignorePunctuation = ip === undefined ? !!set.shifted : !!ip;
+		s.ignorePunctuation = ip === undefined ? !!set.shifted : ip;
 		s.usage = usage;
 		loc = base + (ext ? '-u' + ext : '');
 		s.locale = loc;
@@ -748,10 +772,26 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		s.opts.sig = [s.opts.strength, s.opts.caseLevel,
 			s.opts.caseFirst, set.reorder ? set.reorder.join(' ') : ''
 			].join('/');
-		s.keys = new Map();
-		SLOTS.set(this, s);
-		return this;
+		/* the keys made for these settings, which every Collator
+		 * with them shares */
+		var kk = (s.tail ? ld.types[type] : '') + '|' + s.numeric + '|' +
+			s.opts.sig + '|' + s.opts.shifted + '|' +
+			s.opts.backwards;
+
+		s.keys = KEYS.get(kk);
+		if (!s.keys) {
+			s.keys = { now: new Map(), old: new Map() };
+			KEYS.set(kk, s.keys);
+		}
+		if (RESOLVED.size >= 64)
+			RESOLVED.clear();
+		RESOLVED.set(memo, Object.assign({}, s));
+		return s;
 	}
+
+	/* resolved settings by locales and options, and sort keys by
+	 * settings (VitaSurf) */
+	var RESOLVED = new Map(), KEYS = new Map();
 
 	/* a reordering's ranks, from the scripts' first primaries */
 	var ORDERS = {};
@@ -810,26 +850,213 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 			rank: rank.map(function (r) { return r + 2; }) };
 	}
 
+	/* A string's key, kept in two generations: when the newer is
+	 * full it becomes the older, and a key found there comes back,
+	 * so a sort of more strings than one holds keeps those it uses
+	 * (VitaSurf). One of 1024, cleared when full, made every
+	 * comparison of a long sort build both keys again. */
 	function sortKey(s, str) {
-		var k = s.keys.get(str);
+		var c = s.keys, k = c.now.get(str), F;
 
 		if (k === undefined) {
-			k = core.key(core.ces(String(str).normalize('NFD'), s.tail,
-					      s.numeric), s.opts);
-			if (s.keys.size >= 1024)
-				s.keys.clear();
-			s.keys.set(str, k);
+			k = c.old.get(str);
+			if (k === undefined) {
+				F = c.fast;
+				if (F === undefined)
+					F = fastTable(s);
+				if (F !== null)
+					k = fastKey(F, String(str));
+				if (k === undefined)
+					k = core.key(core.ces(
+						String(str).normalize('NFD'),
+						s.tail, s.numeric), s.opts);
+			}
+			if (c.now.size >= 4096) {
+				c.old = c.now;
+				c.now = new Map();
+			}
+			c.now.set(str, k);
 		}
 		return k;
 	}
 
-	function compareWith(s, a, b) {
-		var x, y;
+	/*
+	 * Each ASCII character's part of each level of a key, for settings
+	 * whose keys are their characters' parts one after another
+	 * (VitaSurf): key() over ces() gives the same, through NFD, a
+	 * code point at a time and a lookup each. A character with more
+	 * than one element, a contraction or prefix that ASCII text can
+	 * match, or with numeric a digit value is left out, and a string
+	 * with one has its key made as before. cnn.com's sort with
+	 * localeCompare spent half its script making keys in build 867's
+	 * log.
+	 */
+	function fastTable(s) {
+		var c = s.keys, o = s.opts, F, cp, e, f;
 
-		a = String(a);
-		b = String(b);
+		c.fast = null;
+		if (o.shifted || o.backwards || o.order || o.caseLevel)
+			return null;
+		F = { ok: new Uint8Array(128), l1: [], l2: [], l3: [],
+		      two: o.strength >= 2, three: o.strength >= 3,
+		      buf: null, w: null };
+		for (cp = 0; cp < 128; cp++) {
+			F.l1.push('');
+			F.l2.push('');
+			F.l3.push('');
+			e = core.lookup(s.tail, cp);
+			if (!unmatched(e.x) || !unmatched(e.c) ||
+			    (s.numeric && e.d >= 0) || !e.s || e.s.length !== 3)
+				continue;
+			f = core.levels(e.s, o);
+			F.l1[cp] = f[0];
+			F.l2[cp] = f[1];
+			F.l3[cp] = f[3];
+			F.ok[cp] = 1;
+		}
+		return (c.fast = F);
+	}
+
+	/* whether no contraction or prefix of a list can match in ASCII
+	 * text: each needs a character past it, as Swedish's vowels with
+	 * their combining marks do */
+	function unmatched(list) {
+		var j, k, t;
+
+		if (!list)
+			return true;
+		for (j = 0; j < list.length; j++) {
+			t = list[j][0];
+			for (k = 0; k < t.length && t.charCodeAt(k) < 128; k++)
+				;
+			if (k === t.length)
+				return false;
+		}
+		return true;
+	}
+
+	/* the key of an ASCII string from the table, or undefined */
+	function fastKey(F, str) {
+		var k1 = '', k2 = '', k3 = '', i, n = str.length, c;
+		var ok = F.ok, l1 = F.l1, l2 = F.l2, l3 = F.l3;
+
+		for (i = 0; i < n; i++) {
+			c = str.charCodeAt(i);
+			if (c > 127 || ok[c] === 0)
+				return undefined;
+			k1 += l1[c];
+			k2 += l2[c];
+			k3 += l3[c];
+		}
+		return k1 + (F.two ? '\u0001' + k2 : '') +
+			(F.three ? '\u0001' + k3 : '');
+	}
+
+	/* the characters the native compare's table covers (COLLATE_CHARS
+	 * in intl.c), and whether a character can never be one that fits */
+	var WIDE = 0x3000;
+
+	function neverFits(c) {
+		var ch;
+
+		if (c >= WIDE || core.ccc(c) !== 0)
+			return true;
+		ch = String.fromCharCode(c);
+		return ch.normalize('NFD') !== ch;
+	}
+
+	/* whether no contraction or prefix of a list can match in text whose
+	 * characters all fit: each holds one that never does */
+	function unmatchedWide(list) {
+		var j, k, t;
+
+		if (!list)
+			return true;
+		for (j = 0; j < list.length; j++) {
+			t = list[j][0];
+			for (k = 0; k < t.length && !neverFits(t.charCodeAt(k));
+			     k++)
+				;
+			if (k === t.length)
+				return false;
+		}
+		return true;
+	}
+
+	/*
+	 * A character's weights for the native compare (VitaSurf): it fits
+	 * when it is its own NFD, has no combining class, has one element and
+	 * no contraction or prefix that text of fitting characters could
+	 * match, and no digit value under numeric, and each level's part of
+	 * its key begins above the separator, so that the levels compared
+	 * one at a time order as the keys do.
+	 */
+	function fastFill(s, F, c) {
+		var at = c * 4, w = F.w, e, f, ok = false, i;
+
+		if (!neverFits(c)) {
+			e = core.lookup(s.tail, c);
+			if (unmatchedWide(e.x) && unmatchedWide(e.c) &&
+			    !(s.numeric && e.d >= 0) && e.s && e.s.length === 3) {
+				f = core.levels(e.s, s.opts);
+				ok = (f[0].length === 0 || f[0].length === 3) &&
+					(f[1].length === 0 || f[1].length === 2) &&
+					(f[3].length === 0 || f[3].length === 2);
+				for (i = 0; ok && i < 4; i += i === 1 ? 2 : 1) {
+					if (f[i].length && f[i].charCodeAt(0) < 2)
+						ok = false;
+				}
+			}
+		}
+		if (!ok) {
+			w[at] = 2;
+			return;
+		}
+		w[at] = 1 | (f[0].length ? f[0].charCodeAt(2) * 65536 : 0);
+		w[at + 1] = f[0].length ?
+			(f[0].charCodeAt(0) * 65536 + f[0].charCodeAt(1)) : 0;
+		w[at + 2] = f[1].length ?
+			(f[1].charCodeAt(0) * 65536 + f[1].charCodeAt(1)) : 0;
+		w[at + 3] = f[3].length ?
+			(f[3].charCodeAt(0) * 65536 + f[3].charCodeAt(1)) : 0;
+	}
+
+	/* -1, 0 or 1 from the native compare, or 2 where it does not apply */
+	function fastCompare(s, F, a, b) {
+		var r;
+
+		if (F.w === null) {
+			F.buf = new ArrayBuffer(WIDE * 16);
+			F.w = new Uint32Array(F.buf);
+		}
+		for (;;) {
+			r = collate(F.buf, a, b, s.opts.strength);
+			if (r < 16)
+				return r;
+			fastFill(s, F, r - 16);
+		}
+	}
+
+	var collate = N.collate;
+
+	function compareWith(s, a, b) {
+		var x, y, F;
+
+		if (typeof a !== 'string')
+			a = String(a);
+		if (typeof b !== 'string')
+			b = String(b);
 		if (a === b)
 			return 0;
+		/* both strings compared by their characters' weights, with
+		 * no key made or looked up (VitaSurf) */
+		if (collate) {
+			F = s.keys.fast;
+			if (F === undefined)
+				F = fastTable(s);
+			if (F !== null && (x = fastCompare(s, F, a, b)) !== 2)
+				return x;
+		}
 		x = sortKey(s, a);
 		y = sortKey(s, b);
 		return x < y ? -1 : x > y ? 1 : 0;
@@ -842,8 +1069,33 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 		get: function () {
 			var s = slots(this, 'compare');
 
-			if (!s.bound) {
+			if (!s.bound && N.localeCompare) {
+				/* answered in C where the table holds both
+				 * strings' characters (VitaSurf; intl.c) */
+				var held = [];
+
+				s.bound = N.localeCompare(function (a, b) {
+					var r = compareWith(s, a, b), F;
+
+					if (held.length === 0 &&
+					    (F = s.keys.fast) && F.w !== null) {
+						held[0] = F.buf;
+						held[1] = s.opts.strength | 0;
+					}
+					return r;
+				}, held, 1);
+			} else if (!s.bound) {
 				s.bound = function (a, b) {
+					var F, r;
+
+					/* strings both ways weighed in C at once,
+					 * as in localeCompare below (VitaSurf) */
+					if (typeof a === 'string' &&
+					    typeof b === 'string' && collate &&
+					    (F = s.keys.fast) && F.w !== null &&
+					    (r = collate(F.buf, a, b,
+							 s.opts.strength)) < 2)
+						return r;
 					return compareWith(s, a, b);
 				};
 			}
@@ -873,19 +1125,57 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 	 * collator for it */
 	var plain = null;
 
-	method(String.prototype, 'localeCompare',
-	       function localeCompare(that) {
-		var c;
+	/* the default collator's table and strength for the native
+	 * localeCompare, once it has a table (VitaSurf) */
+	var plainHeld = N.localeCompare ? [] : null;
+
+	function localeCompare(that, locales, options) {
+		var c, F, r;
 
 		if (this === null || this === undefined)
 			throw new TypeError('String.prototype.localeCompare called ' +
 					    'on null or undefined');
-		if (arguments[1] === undefined && arguments[2] === undefined)
-			c = plain || (plain = new Collator());
-		else
-			c = new Collator(arguments[1], arguments[2]);
-		return c.compare(String(this), String(that));
-	});
+		var a = typeof this === 'string' ? this : String(this);
+		var b = typeof that === 'string' ? that : String(that);
+
+		/* the Collator the specification makes for each call is
+		 * not seen, so only its settings are made (VitaSurf); after
+		 * both strings, as ECMA-402 orders it. Its arguments are
+		 * named, where reading them through `arguments` made an
+		 * arguments object at every comparison */
+		if (locales === undefined && options === undefined) {
+			c = plain || (plain = resolve(undefined, undefined));
+			/* with the characters' weights in, the answer is one
+			 * call into C (VitaSurf): cnn.com's sort spent a
+			 * fifth of its script in the calls and conversions
+			 * around it in build 878's log, the C compare 3% */
+			if (collate && (F = c.keys.fast) && F.w !== null &&
+			    (r = collate(F.buf, a, b, c.opts.strength)) < 2)
+				return r;
+			r = compareWith(c, a, b);
+			if (plainHeld && plainHeld.length === 0 &&
+			    (F = c.keys.fast) && F.w !== null) {
+				plainHeld[0] = F.buf;
+				plainHeld[1] = c.opts.strength | 0;
+			}
+			return r;
+		}
+		c = resolve(locales, options, true);
+		return compareWith(c, a, b);
+	}
+
+	/* a plain comparison of two strings is answered in C without
+	 * entering a script function (VitaSurf; intl.c) */
+	if (plainHeld) {
+		var lc = N.localeCompare(localeCompare, plainHeld);
+
+		Object.defineProperty(lc, 'name', { value: 'localeCompare' });
+		method(String.prototype, 'localeCompare', lc);
+	} else {
+		method(String.prototype, 'localeCompare', localeCompare);
+		Object.defineProperty(String.prototype.localeCompare, 'length',
+				      { value: 1 });
+	}
 
 	Intl.Collator = Collator;
 };

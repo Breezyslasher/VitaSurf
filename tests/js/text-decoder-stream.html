@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<!--
+  TextDecoder as the Encoding standard has it (VitaSurf): decode() with
+  {stream: true} holds a character cut between chunks for the next one,
+  a byte order mark is dropped only where a stream starts and never with
+  ignoreBOM, fatal throws, and the UTF-8 and UTF-16 labels are read. The
+  options had been ignored, so a character cut between two chunks became
+  two U+FFFD. Each line must say PASS; every answer is the one Node gives.
+-->
+<html><head><meta charset="utf-8"><title>TextDecoder streaming</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) { var l = (got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want); out.push(l); console.log('text-decoder-stream: ' + l); }
+// each case returns a string; codes shown as hex so U+FFFD and BOMs are visible
+function H(s) { var r = []; for (var i = 0; i < s.length; i++) r.push(s.charCodeAt(i).toString(16)); return r.join(' '); }
+function B(a) { return new Uint8Array(a); }
+function chunks(label, opts, parts) {
+  var d = new TextDecoder(label, opts), o = '';
+  for (var i = 0; i < parts.length; i++) o += d.decode(B(parts[i]), { stream: true });
+  return H(o + d.decode());
+}
+function each(bytes) { // every way of cutting the bytes into two
+  var res = [];
+  for (var k = 0; k <= bytes.length; k++) res.push(chunks('utf-8', undefined, [bytes.slice(0, k), bytes.slice(k)]));
+  return res.join(' | ');
+}
+var CASES = [
+  ['curly quote cut anywhere', function () { return each([0x61, 0xe2, 0x80, 0x99, 0x62]); }],
+  ['emoji cut anywhere', function () { return each([0xf0, 0x9f, 0x98, 0x80, 0x21]); }],
+  ['two-byte cut anywhere', function () { return each([0xc3, 0xa9, 0xc3, 0xa9]); }],
+  ['byte at a time', function () { return chunks('utf-8', undefined, [[0x68], [0xc3], [0xa9], [0xe2], [0x82], [0xac], [0xf0], [0x9f], [0x98], [0x80]]); }],
+  ['bom dropped at the start of a stream', function () { return chunks('utf-8', undefined, [[0xef, 0xbb, 0xbf, 0x41], [0xef, 0xbb, 0xbf, 0x42]]); }],
+  ['bom cut over chunks', function () { return chunks('utf-8', undefined, [[0xef], [0xbb], [0xbf, 0x41]]); }],
+  ['ignoreBOM keeps it', function () { return chunks('utf-8', { ignoreBOM: true }, [[0xef, 0xbb, 0xbf, 0x41]]); }],
+  ['non-stream call drops a bom each time', function () { var d = new TextDecoder(); return H(d.decode(B([0xef, 0xbb, 0xbf, 0x41])) + d.decode(B([0xef, 0xbb, 0xbf, 0x42]))); }],
+  ['incomplete at end of stream', function () { return chunks('utf-8', undefined, [[0x41, 0xe2, 0x82]]); }],
+  ['incomplete then flushed by decode()', function () { var d = new TextDecoder(); var a = d.decode(B([0xe2, 0x82]), { stream: true }); return H(a) + '/' + H(d.decode()); }],
+  ['invalid continuation in stream', function () { return chunks('utf-8', undefined, [[0xe2, 0x41], [0x42]]); }],
+  ['surrogate bytes are not held', function () { return chunks('utf-8', undefined, [[0xed, 0xa0], [0x80]]); }],
+  ['overlong lead is not held', function () { return chunks('utf-8', undefined, [[0xe0, 0x80], [0x80]]); }],
+  ['stray continuation', function () { return chunks('utf-8', undefined, [[0x80, 0x41], [0xbf]]); }],
+  ['f5 lead', function () { return chunks('utf-8', undefined, [[0xf5, 0x80], [0x80]]); }],
+  ['fatal throws', function () { try { new TextDecoder('utf-8', { fatal: true }).decode(B([0x41, 0xff])); return 'no throw'; } catch (e) { return e.name; } }],
+  ['fatal on cut at end', function () { try { new TextDecoder('utf-8', { fatal: true }).decode(B([0xe2, 0x82])); return 'no throw'; } catch (e) { return e.name; } }],
+  ['fatal holds in a stream', function () { var d = new TextDecoder('utf-8', { fatal: true }); try { return H(d.decode(B([0x41, 0xe2]), { stream: true }) + d.decode(B([0x82, 0xac]))); } catch (e) { return e.name; } }],
+  ['fatal attribute', function () { return String(new TextDecoder('utf-8', { fatal: true }).fatal) + String(new TextDecoder().fatal); }],
+  ['ignoreBOM attribute', function () { return String(new TextDecoder('utf-8', { ignoreBOM: true }).ignoreBOM); }],
+  ['utf8 label', function () { return new TextDecoder('utf8').encoding + ',' + new TextDecoder(' UTF-8 ').encoding + ',' + new TextDecoder('unicode-1-1-utf-8').encoding; }],
+  ['utf-16 label', function () { return new TextDecoder('utf-16').encoding + ',' + new TextDecoder('UTF-16LE').encoding + ',' + new TextDecoder('utf-16be').encoding; }],
+  ['utf-16le odd byte held', function () { return chunks('utf-16le', undefined, [[0x41], [0x00, 0x42], [0x00]]); }],
+  ['utf-16le pair cut', function () { return chunks('utf-16le', undefined, [[0x3d, 0xd8], [0x00, 0xde]]); }],
+  ['utf-16le bom dropped', function () { return chunks('utf-16le', undefined, [[0xff, 0xfe, 0x41, 0x00]]); }],
+  ['utf-16be', function () { return chunks('utf-16be', undefined, [[0x00], [0x41, 0x00, 0x42]]); }],
+  ['utf-16le odd byte at the end', function () { return H(new TextDecoder('utf-16le').decode(B([0x41, 0x00, 0x42]))); }],
+  ['empty chunks', function () { return chunks('utf-8', undefined, [[], [0xe2], [], [0x82, 0xac], []]); }],
+  ['a view of a buffer', function () { var ab = new Uint8Array([0x7a, 0xc3, 0xa9, 0x7a]).buffer; return H(new TextDecoder().decode(new DataView(ab, 1, 2))); }],
+  ['long text cut mid character', function () { var e = new TextEncoder().encode(new Array(3001).join('a’')); var d = new TextDecoder(), o = ''; for (var i = 0; i < e.length; i += 1000) o += d.decode(e.subarray(i, i + 1000), { stream: true }); o += d.decode(); return o.length + ' ' + (o.indexOf('�') < 0); }],
+];
+var WANT = {
+"curly quote cut anywhere": "61 2019 62 | 61 2019 62 | 61 2019 62 | 61 2019 62 | 61 2019 62 | 61 2019 62",
+"emoji cut anywhere": "d83d de00 21 | d83d de00 21 | d83d de00 21 | d83d de00 21 | d83d de00 21 | d83d de00 21",
+"two-byte cut anywhere": "e9 e9 | e9 e9 | e9 e9 | e9 e9 | e9 e9",
+"byte at a time": "68 e9 20ac d83d de00",
+"bom dropped at the start of a stream": "41 feff 42",
+"bom cut over chunks": "41",
+"ignoreBOM keeps it": "feff 41",
+"non-stream call drops a bom each time": "41 42",
+"incomplete at end of stream": "41 fffd",
+"incomplete then flushed by decode()": "/fffd",
+"invalid continuation in stream": "fffd 41 42",
+"surrogate bytes are not held": "fffd fffd fffd",
+"overlong lead is not held": "fffd fffd fffd",
+"stray continuation": "fffd 41 fffd",
+"f5 lead": "fffd fffd fffd",
+"fatal throws": "TypeError",
+"fatal on cut at end": "TypeError",
+"fatal holds in a stream": "41 20ac",
+"fatal attribute": "truefalse",
+"ignoreBOM attribute": "true",
+"utf8 label": "utf-8,utf-8,utf-8",
+"utf-16 label": "utf-16le,utf-16le,utf-16be",
+"utf-16le odd byte held": "41 42",
+"utf-16le pair cut": "d83d de00",
+"utf-16le bom dropped": "41",
+"utf-16be": "41 42",
+"utf-16le odd byte at the end": "41 fffd",
+"empty chunks": "20ac",
+"a view of a buffer": "e9",
+"long text cut mid character": "6000 true"
+};
+CASES.forEach(function (c) { var got; try { got = c[1](); } catch (e) { got = 'threw ' + e; } ok(c[0], got, WANT[c[0]]); });
+document.getElementById('out').textContent = out.join('\n');
+console.log('text-decoder-stream: done');
+</script></body></html>

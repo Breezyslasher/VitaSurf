@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<!-- ResizeObserver as the Resize Observer specification and Chrome have
+     it (VitaSurf): it had been a stub whose observe() did nothing, and
+     Audiobookshelf, which measures a hidden card with one before loading
+     its shelf, showed 0 books. Expected: every line PASS, each answer
+     Chrome's. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<div id=none style="display:none;width:50px;height:20px"></div>
+<span id=inl>inline text</span>
+<div id=zero style="width:0;height:0"></div>
+<div id=blk style="width:100px;height:40px;padding:3px 4px;border:1px solid;box-sizing:border-box"></div>
+<div id=shelf style="position:relative;height:100px"></div>
+<svg width=100 height=100><rect id=r x=5 y=5 width=30 height=20 /></svg>
+<script>
+function t(label, got, want) { console.log('resize-observer: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function err(f) { try { f(); return 'none'; } catch (e) { return e.constructor.name; } }
+t('needs new', err(function () { ResizeObserver(function () {}); }), 'TypeError');
+t('needs a callback', err(function () { new ResizeObserver(); }), 'TypeError');
+t('observe needs an element', err(function () { new ResizeObserver(function () {}).observe(null); }), 'TypeError');
+t('a bad box', err(function () { new ResizeObserver(function () {}).observe(document.body, {box: 'x'}); }), 'TypeError');
+t('no entry constructor', err(function () { new ResizeObserverEntry(); }), 'TypeError');
+t('no size constructor', err(function () { new ResizeObserverSize(); }), 'TypeError');
+var seen = [], first = {}, calls = 0, thisWas, obsWas;
+var det = document.createElement('div'); det.id = 'det'; det.style.width = '10px';
+var ro = new ResizeObserver(function (es, obs) {
+  calls++; thisWas = this; obsWas = obs;
+  es.forEach(function (e) {
+    seen.push(e.target.id);
+    if (!first[e.target.id]) first[e.target.id] = e;
+  });
+});
+['none', 'inl', 'zero', 'blk', 'r'].forEach(function (i) { ro.observe(document.getElementById(i)); });
+ro.observe(det);
+var bb = [];
+new ResizeObserver(function (es) { bb.push(es[0].contentRect.width + '/' + es[0].borderBoxSize[0].inlineSize); })
+  .observe(document.getElementById('blk'), {box: 'border-box'});
+/* a hidden, absolutely positioned card measured as Audiobookshelf does */
+var card = document.createElement('div'); card.style.cssText = 'width:120px;padding:5px;border:2px solid;visibility:hidden;position:absolute';
+card.innerHTML = '<div style="height:150px"></div>';
+var cardSize = null;
+var cro = new ResizeObserver(function (es) {
+  cardSize = es[0].borderBoxSize[0].inlineSize + 'x' + es[0].borderBoxSize[0].blockSize;
+  cro.disconnect(); document.getElementById('shelf').removeChild(card);
+});
+document.getElementById('shelf').appendChild(card); cro.observe(card);
+/* each step waits for what it expects, so a slow machine only takes longer */
+function when(test, then, ms) {
+  var t0 = Date.now();
+  (function poll() {
+    if (test() || Date.now() - t0 > (ms || 20000)) then(); else setTimeout(poll, 50);
+  })();
+}
+when(function () { return seen.length >= 6 && bb.length >= 1 && cardSize !== null; }, function () {
+  var firstCalls = calls;
+  document.getElementById('blk').style.width = '150px';
+  when(function () { return seen.length >= 7 && bb.length >= 2; }, function () {
+    /* the same size set again, and a zero size set to zero: nothing */
+    document.getElementById('blk').style.width = '150px';
+    document.getElementById('zero').style.width = '0px';
+    setTimeout(function () {
+      t('every target reported once first, in order', seen.slice(0, 6).join(','), 'none,inl,zero,blk,r,det');
+      t('one call for the first sizes', firstCalls, 1);
+      t('a resize reported, a size set again not', seen.slice(6).join(','), 'blk');
+      t('called with the observer', obsWas, ro);
+      t('and as this', thisWas, ro);
+      var e = first.blk;
+      t('contentRect', [e.contentRect.x, e.contentRect.y, e.contentRect.width, e.contentRect.height].join(','), '4,3,90,32');
+      t('contentRect is a DOMRectReadOnly', e.contentRect instanceof DOMRectReadOnly, true);
+      t('borderBoxSize', e.borderBoxSize[0].inlineSize + 'x' + e.borderBoxSize[0].blockSize, '100x40');
+      t('contentBoxSize', e.contentBoxSize[0].inlineSize + 'x' + e.contentBoxSize[0].blockSize, '90x32');
+      t('devicePixelContentBoxSize', e.devicePixelContentBoxSize[0].inlineSize, 90 * (window.devicePixelRatio || 1));
+      t('sizes are frozen arrays', Object.isFrozen(e.borderBoxSize) && Array.isArray(e.borderBoxSize), true);
+      t('a size is a ResizeObserverSize', e.borderBoxSize[0] instanceof ResizeObserverSize, true);
+      t('an entry is a ResizeObserverEntry', e instanceof ResizeObserverEntry, true);
+      t('no own properties', Object.getOwnPropertyNames(e).length, 0);
+      t('hidden is 0x0', first.none.borderBoxSize[0].inlineSize + 'x' + first.none.borderBoxSize[0].blockSize, '0x0');
+      t('inline is 0x0', first.inl.contentRect.width, 0);
+      t('detached is 0x0', first.det.contentRect.width, 0);
+      t('SVG by its bounding box', first.r.contentRect.width + 'x' + first.r.contentRect.height, '30x20');
+      t('border-box observation', bb.join(' '), '90/100 140/150');
+      t('a hidden absolute card measured', cardSize, '134x164');
+    }, 600);
+  });
+});
+</script></body></html>

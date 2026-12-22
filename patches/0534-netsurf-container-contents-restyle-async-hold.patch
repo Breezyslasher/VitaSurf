@@ -1,0 +1,467 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 0261f47..3b590e6 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5009,11 +5009,19 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 	}
+ 	*changed = true;
+ 	/* display: contents puts what it owns in its ancestors' boxes,
+-	 * where it cannot be told apart; a form control's own drawing
+-	 * keeps the colours it was made with, but its box takes the rest */
++	 * where it cannot be told apart, so the block around it is built
++	 * again (VitaSurf): a late sheet styling one had cnn.com's page
++	 * built again, 3.2 s on the Vita in build 817's log; a form
++	 * control's own drawing keeps the colours it was made with, but
++	 * its box takes the rest */
+ 	if ((box->flags & DISPLAY_CONTENTS) != 0) {
+ 		restyle_why = "display: contents";
+ 		css_select_results_destroy(fresh);
++		if (restyle_rebuild_around(c, n)) {
++			/* what is inside was built with its new styles */
++			*changed = false;
++			return BOX_RESTYLE_REFLOW;
++		}
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 	/* hidden now: its boxes taken out, where that is safe (VitaSurf) */
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 8aac64e..ef81f44 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1795,14 +1795,20 @@ static void html_stop(struct content *c)
+  * layout notes the size every container came out, by element, and the
+  * next selection answers from that; a container not laid out yet is
+  * answered with the viewport, as @media is. When a layout finds that
+- * a container's size is not what the styles were chosen with, and a
+- * query has asked, the tree is rebuilt with the new sizes; twice at
+- * most for one viewport width, so a query that changes the size it
+- * asks about cannot go round for ever.
++ * a container's size is not what a query was answered with, or a query
++ * found a container not measured yet, what is inside that container is
++ * selected again in place with the new sizes (html_containers_restyle);
++ * three times at most for one viewport width, so a query that changes
++ * the size it asks about cannot go round for ever.
+  */
+ struct html_container_size {
+ 	dom_node *node;
+ 	css_fixed width, height;
++	/** a query has been answered with this container's size */
++	bool asked;
++	/** its container-type: only a size container's height can be
++	 * queried */
++	uint8_t type;
+ };
+ 
+ static void html_dynamic_relayout(void *p);
+@@ -1837,6 +1843,57 @@ static bool html_container_named(lwc_string *names, lwc_string *name)
+ 	return false;
+ }
+ 
++/** Note a container whose subtree is to be selected again (VitaSurf). */
++static void html_containers_note(html_content *c, dom_node *n)
++{
++	unsigned i;
++
++	for (i = 0; i < c->n_cchanged; i++)
++		if (c->cchanged[i].node == n)
++			return;
++	if (c->n_cchanged == c->cchanged_alloc) {
++		unsigned na = c->cchanged_alloc ? c->cchanged_alloc * 2 : 8;
++		struct html_container_size *nt = realloc(c->cchanged,
++				na * sizeof(*nt));
++
++		if (nt == NULL) {
++			/* the whole tree, then */
++			c->cchanged_all = true;
++			return;
++		}
++		c->cchanged = nt;
++		c->cchanged_alloc = na;
++	}
++	c->cchanged[c->n_cchanged].node = dom_node_ref(n);
++	c->cchanged[c->n_cchanged].width = 0;
++	c->cchanged[c->n_cchanged].height = 0;
++	c->cchanged[c->n_cchanged].asked = false;
++	c->cchanged[c->n_cchanged].type = 0;
++	c->n_cchanged++;
++}
++
++/** Whether an ancestor of n is one of the \a k containers of \a t. */
++static bool html_containers_inside(const struct html_container_size *t,
++		dom_node *n, unsigned k)
++{
++	dom_node *p = NULL, *at = dom_node_ref(n);
++	bool inside = false;
++
++	while (!inside && dom_node_get_parent_node(at, &p) == DOM_NO_ERR &&
++			p != NULL) {
++		unsigned i;
++
++		dom_node_unref(at);
++		at = p;
++		p = NULL;
++		for (i = 0; i < k; i++)
++			if (t[i].node == at)
++				inside = true;
++	}
++	dom_node_unref(at);
++	return inside;
++}
++
+ /* exported interface documented in html/private.h */
+ uint8_t html_container_lookup(html_content *c, dom_node *node,
+ 		lwc_string *name, css_fixed *width, css_fixed *height)
+@@ -1874,10 +1931,15 @@ uint8_t html_container_lookup(html_content *c, dom_node *node,
+ 			if (c->csizes[i].node == n) {
+ 				*width = c->csizes[i].width;
+ 				*height = c->csizes[i].height;
++				c->csizes[i].asked = true;
+ 				status = 1;
+ 				break;
+ 			}
+ 		}
++		if (status == 2)
++			/* styled before it was measured: what is inside it
++			 * is selected again once it is (VitaSurf) */
++			html_containers_note(c, n);
+ 		break;
+ 	}
+ 	dom_node_unref(n);
+@@ -1893,12 +1955,130 @@ static void html_containers_free(struct html_container_size *t, unsigned n)
+ 	free(t);
+ }
+ 
+-/** Note the size each container came out, and rebuild if one changed. */
++/**
++ * Select again what is inside each container whose size a query sees
++ * differently now, in place (VitaSurf): only an element inside a
++ * container can match an @container rule or take a size in its units
++ * from it. The whole tree had been built again, twice on cnn.com, 3.1
++ * and 3.6 s on the Vita in build 819's log. Too many elements, or a
++ * change the boxes cannot take in place, still builds the tree.
++ */
++static void html_containers_restyle(void *p)
++{
++	html_content *c = p;
++	enum box_restyle res = BOX_RESTYLE_SAME, r;
++	unsigned budget = 3000, reach = 0, i, n_changed, n_restyled = 0;
++	uint64_t t0 = 0, t1 = 0;
++	const char *why = NULL;
++	struct html_container_size *t;
++	bool all;
++
++	c->container_restyle_pending = false;
++	/* taken off the content, as selecting can note new ones for the
++	 * next layout */
++	t = c->cchanged;
++	n_changed = c->n_cchanged;
++	all = c->cchanged_all;
++	c->cchanged = NULL;
++	c->n_cchanged = c->cchanged_alloc = 0;
++	c->cchanged_all = false;
++	if (n_changed == 0 && !all)
++		return;
++	if (c->layout == NULL || c->reflowing || c->base.locked ||
++			c->box_conversion_context != NULL ||
++			(c->base.status != CONTENT_STATUS_READY &&
++			 c->base.status != CONTENT_STATUS_DONE)) {
++		/* the boxes are being built or laid out: shortly */
++		for (i = 0; i < n_changed; i++)
++			html_containers_note(c, t[i].node);
++		c->cchanged_all |= all;
++		html_containers_free(t, n_changed);
++		c->container_restyle_pending = true;
++		guit->misc->schedule(250, html_containers_restyle, c);
++		return;
++	}
++	nsu_getmonotonic_ms(&t0);
++	if (all) {
++		why = "there was no room to note which";
++		res = BOX_RESTYLE_LAYOUT;
++		goto done;
++	}
++	/* what it comes to, first, so that a restyle over the budget
++	 * is not begun only to be thrown away */
++	for (i = 0; i < n_changed; i++) {
++		if (html_containers_inside(t, t[i].node, n_changed))
++			continue;
++		reach += box_restyle_reach(c, t[i].node, budget + 1);
++		if (reach > budget) {
++			why = "more than 3000 elements are inside them";
++			res = BOX_RESTYLE_LAYOUT;
++			goto done;
++		}
++	}
++	for (i = 0; i < n_changed && res != BOX_RESTYLE_LAYOUT; i++) {
++		unsigned before = budget;
++
++		if (html_box_of(t[i].node) == NULL ||
++				html_containers_inside(t, t[i].node,
++					n_changed))
++			continue;
++		r = box_restyle(c, t[i].node, true, &budget);
++		n_restyled += before - budget;
++		if (r > res)
++			res = r;
++	}
++	if (res == BOX_RESTYLE_LAYOUT) {
++		why = box_restyle_why();
++	} else {
++		/* the layout this sets off is this restyle's */
++		c->container_caused = true;
++		if (!html_restyle_apply(c, (int) res)) {
++			why = "the page could not be laid out now";
++			res = BOX_RESTYLE_LAYOUT;
++		}
++		if (res != BOX_RESTYLE_LAYOUT)
++			c->container_caused = false;
++	}
++done:
++	nsu_getmonotonic_ms(&t1);
++	html_containers_free(t, n_changed);
++	if (res == BOX_RESTYLE_LAYOUT) {
++		vita_log("container: %u containers a query asks about came "
++			 "out another size; the page is built again, as %.160s "
++			 "(%u ms spent)", n_changed, why != NULL ? why : "?",
++			 (unsigned) (t1 - t0));
++		c->container_caused = true;
++		if (!c->dynamic_relayout_pending) {
++			c->dynamic_relayout_pending = true;
++			guit->misc->schedule(0, html_dynamic_relayout, c);
++		}
++		return;
++	}
++	vita_log("container: %u containers a query asks about came out "
++		 "another size; %u elements inside them selected again in "
++		 "place in %u ms", n_changed, n_restyled,
++		 (unsigned) (t1 - t0));
++}
++
++/* exported interface documented in html/private.h */
++void html_containers_flush(html_content *c)
++{
++	unsigned round;
++
++	for (round = 0; round < 3 && c->container_restyle_pending; round++) {
++		guit->misc->schedule(-1, html_containers_restyle, c);
++		html_containers_restyle(c);
++	}
++}
++
++/** Note the size each container came out, and restyle what is inside
++ * one a query sees another size of. */
+ static void html_containers_measure(html_content *c)
+ {
+ 	struct html_container_size *t = NULL;
+ 	unsigned n = 0, alloc = 0, i;
+ 	struct box *b = c->layout;
++	unsigned j;
+ 	bool changed = false;
+ 
+ 	/* every box, in tree order, without recursion */
+@@ -1918,6 +2098,8 @@ static void html_containers_measure(html_content *c)
+ 				t = nt;
+ 				alloc = na;
+ 			}
++			t[n].asked = false;
++			t[n].type = css_computed_container_type(b->style);
+ 			t[n].node = dom_node_ref(b->node);
+ 			t[n].width = css_unit_device2css_px(INTTOFIX(b->width),
+ 					c->unit_len_ctx.device_dpi);
+@@ -1936,31 +2118,56 @@ static void html_containers_measure(html_content *c)
+ 		}
+ 	}
+ 
+-	if (n != c->n_csizes) {
+-		changed = true;
+-	} else {
+-		for (i = 0; i < n && !changed; i++) {
+-			changed = t[i].node != c->csizes[i].node ||
+-				t[i].width != c->csizes[i].width ||
+-				t[i].height != c->csizes[i].height;
++	/* which containers a query sees another size of now: one a query
++	 * was answered from whose size changed; one a query found not
++	 * measured yet was noted then (VitaSurf) */
++	for (i = 0, j = 0; i < n; i++) {
++		unsigned k, found = c->n_csizes;
++
++		for (k = 0; k < c->n_csizes; k++) {
++			unsigned at = (j + k) % c->n_csizes;
++
++			if (c->csizes[at].node == t[i].node) {
++				found = at;
++				break;
++			}
+ 		}
+-	}
++		if (found == c->n_csizes) {
++			t[i].asked = false;
++			continue;
++		}
++		j = found + 1;
++		t[i].asked = c->csizes[found].asked;
++		if (t[i].asked && (t[i].width != c->csizes[found].width ||
++				(t[i].type == CSS_CONTAINER_TYPE_SIZE &&
++				 t[i].height != c->csizes[found].height) ||
++				t[i].type != c->csizes[found].type))
++			html_containers_note(c, t[i].node);
++	}
++	changed = c->n_cchanged > 0 || c->cchanged_all;
+ 	html_containers_free(c->csizes, c->n_csizes);
+ 	c->csizes = t;
+ 	c->n_csizes = n;
+ 
+-	if (c->viewport_w != c->container_width_seen) {
++	/* rounds this restyle set off count towards the limit; a layout
++	 * anything else asked for starts the count again */
++	if (!c->container_caused || c->viewport_w != c->container_width_seen) {
+ 		c->container_width_seen = c->viewport_w;
+ 		c->container_rebuilds = 0;
+ 	}
+-	if (changed && c->containers_asked && c->container_rebuilds < 2) {
+-		c->container_rebuilds++;
+-		NSLOG(netsurf, INFO, "container sizes changed: styles "
+-				"chosen again (content %p)", c);
+-		if (!c->dynamic_relayout_pending) {
+-			c->dynamic_relayout_pending = true;
+-			guit->misc->schedule(0, html_dynamic_relayout, c);
+-		}
++	c->container_caused = false;
++	if (!changed || !c->containers_asked)
++		return;
++	if (c->container_rebuilds >= 3) {
++		html_containers_free(c->cchanged, c->n_cchanged);
++		c->cchanged = NULL;
++		c->n_cchanged = c->cchanged_alloc = 0;
++		return;
++	}
++	c->container_rebuilds++;
++	if (!c->container_restyle_pending) {
++		c->container_restyle_pending = true;
++		guit->misc->schedule(0, html_containers_restyle, c);
+ 	}
+ }
+ 
+@@ -2386,6 +2593,12 @@ static void html_destroy(struct content *c)
+ 	html_containers_free(html->csizes, html->n_csizes);
+ 	html->csizes = NULL;
+ 	html->n_csizes = 0;
++	if (html->container_restyle_pending)
++		guit->misc->schedule(-1, html_containers_restyle, html);
++	html->container_restyle_pending = false;
++	html_containers_free(html->cchanged, html->n_cchanged);
++	html->cchanged = NULL;
++	html->n_cchanged = html->cchanged_alloc = 0;
+ 
+ 	/* the pieces of its blocks split across columns */
+ 	free(html->mc_pieces);
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index e9cfdfe..c2eac14 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -443,6 +443,17 @@ typedef struct html_content {
+ 	struct html_container_size *csizes;
+ 	unsigned n_csizes;
+ 	bool containers_asked;
++	/** containers whose subtrees are to be selected again, as a
++	 * query sees another size of them (VitaSurf) */
++	struct html_container_size *cchanged;
++	unsigned n_cchanged, cchanged_alloc;
++	bool cchanged_all;
++	bool container_restyle_pending;
++	/** an async script has waited while the page was being left,
++	 * which the log has said (VitaSurf) */
++	bool async_held;
++	/** the next layout is one a container restyle set off */
++	bool container_caused;
+ 	unsigned container_rebuilds;
+ 	int container_width_seen;
+ 
+@@ -821,6 +832,13 @@ bool html_focus_control(struct html_content *html, struct dom_node *node);
+  */
+ void html_animation_note(struct html_content *c, struct dom_node *node);
+ 
++/**
++ * Select again now what is inside each container that came out another
++ * size at the last layout, where that waits for the scheduler (VitaSurf):
++ * a script measuring the page must see the styles the new sizes give.
++ */
++void html_containers_flush(struct html_content *c);
++
+ /**
+  * The size of a node's container, for @container (VitaSurf); see
+  * css_select_handler's node_container_size.
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index f4e1000..6deec5a 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -48,6 +48,7 @@
+ #include "html/preload.h"
+ #include "netsurf/misc.h"
+ #include "desktop/gui_internal.h"
++#include "desktop/browser_private.h"
+ 
+ typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data, size_t size, const char *name);
+ 
+@@ -85,22 +86,43 @@ static script_handler_t *select_script_handler(content_type ctype)
+ 
+ 
+ /* exported internal interface documented in html/html_internal.h */
++static void html_script_async_soon(void *p);
++
+ nserror html_script_exec(html_content *c, bool allow_defer)
+ {
+ 	unsigned int i;
+ 	struct html_script *s;
+ 	script_handler_t *script_handler;
+ 	bool have_run_something = false;
++	bool frozen, held = false;
+ 
+ 	if (c->jsthread == NULL) {
+ 		return NSERROR_BAD_PARAMETER;
+ 	}
+ 
++	/*
++	 * The page is being left (VitaSurf): an async script that comes in
++	 * now waits, as its timers and answers do, until the page stays or
++	 * goes (browser_window_scripts_frozen). One of eBay's, arriving
++	 * just after the site test went on to the next site, ran 37.9 s of
++	 * that site's 60 in build 819's log.
++	 */
++	frozen = c->bw != NULL && browser_window_scripts_frozen(c->bw,
++			&c->base);
++
+ 	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
+ 		if (s->already_started) {
+ 			continue;
+ 		}
+ 
++		if (frozen && s->type == HTML_SCRIPT_ASYNC &&
++		    s->data.handle != NULL &&
++		    content_get_status(s->data.handle) ==
++				CONTENT_STATUS_DONE) {
++			held = true;
++			continue;
++		}
++
+ 		if ((s->type == HTML_SCRIPT_ASYNC) ||
+ 		    (allow_defer && (s->type == HTML_SCRIPT_DEFER))) {
+ 			/* ensure script content is present */
+@@ -163,6 +185,17 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 		}
+ 	}
+ 
++	if (held) {
++		/* looked at again shortly: the page may stay after all */
++		if (!c->async_held) {
++			c->async_held = true;
++			vita_log("script: an async script of %.80s came in while "
++				 "the page is being left; it waits",
++				 nsurl_access(content_get_url(&c->base)));
++		}
++		guit->misc->schedule(250, html_script_async_soon, c);
++	}
++
+ 	if (have_run_something) {
+ 		return html_proceed_to_done(c);
+ 	}

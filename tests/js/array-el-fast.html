@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<!--
+  obj[key] is read in the interpreter (VitaSurf, js_get_array_el_inl in
+  quickjs.c) when the key is an integer index into an array, an arguments
+  object or a typed array, or a name held in a string that is an atom, on
+  an object, a string or a rope, looked for along the chain as obj.name is;
+  a getter, an exotic object, a miss or any other key takes the general
+  path. Amazon's identity script reaches every name through an array
+  (this[_S2[1]][t], r[_S2[4]](c)), a CRC over the page's scripts. Each
+  answer must be the one Node gives, which is written here; each line must
+  say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Array element reads</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  var out = [];
+  function show(v) {
+    if (typeof v === 'object' && v !== null) { try { return 'object:' + JSON.stringify(v); } catch (e) { return 'object:?'; } }
+    if (typeof v === 'symbol') return 'symbol:' + String(v);
+    return typeof v + ':' + String(v);
+  }
+  function add(n, f) { var v; try { v = show(f()); } catch (e) { v = 'E:' + e.name; } out.push([n, v]); }
+  var K = ['\x6c\x65\x6e\x67\x74\x68', '\x63\x68\x61\x72\x43\x6f\x64\x65\x41\x74', 'crcTable', 'length', 'slice', 'toString', 'hasOwnProperty', 'valueOf'];
+  var rope = ''; for (var i = 0; i < 40; i++) rope += 'ab' + i;
+  add('array index', function () { var a = [10, 20, 30]; return a[1]; });
+  add('array out of range', function () { var a = [10, 20, 30]; return a[3]; });
+  add('array hole', function () { var a = [1, , 3]; return a[1]; });
+  add('array hole from proto', function () { Array.prototype[1] = 'P'; try { var a = [1, , 3]; return a[1]; } finally { delete Array.prototype[1]; } });
+  add('array past end from proto', function () { Array.prototype[5] = 'Q'; try { var a = [1, 2]; return a[5]; } finally { delete Array.prototype[5]; } });
+  add('array negative', function () { var a = [1, 2]; a[-1] = 'neg'; return a[-1]; });
+  add('array large index', function () { var a = [1]; return a[4294967295]; });
+  add('array length key', function () { var a = [1, 2, 3]; return a[K[0]]; });
+  add('array method key', function () { var a = [3, 1, 2]; return a[K[4]](1).join(','); });
+  add('sparse array', function () { var a = []; a[1000] = 'x'; return a[1000] + ',' + a[5]; });
+  add('array getter element', function () { var a = [1, 2]; Object.defineProperty(a, 1, { get: function () { return 'got'; } }); return a[1]; });
+  add('frozen array', function () { var a = Object.freeze([4, 5]); return a[1]; });
+  add('arguments', function () { return (function () { return arguments[1]; })(7, 8); });
+  add('arguments length key', function () { return (function () { return arguments[K[0]]; })(7, 8, 9); });
+  add('mapped arguments', function () { return (function (a, b) { b = 'changed'; return arguments[1]; })(1, 2); });
+  add('strict arguments', function () { 'use strict'; return (function (a, b) { b = 'changed'; return arguments[1]; })(1, 2); });
+  add('typed array', function () { var u = new Uint8Array([1, 200, 3]); return u[1]; });
+  add('typed array out of range', function () { var u = new Uint8Array(2); return u[5]; });
+  add('float array', function () { var f = new Float64Array([1.5, -0]); return 1 / f[1]; });
+  add('int32 array', function () { var f = new Int32Array([-5]); return f[0]; });
+  add('typed array numeric string', function () { var u = new Uint8Array(4); Uint8Array.prototype['1.5'] = 'proto'; try { return u['1.5']; } finally { delete Uint8Array.prototype['1.5']; } });
+  add('typed array -0 string', function () { var u = new Uint8Array(4); return u['-0']; });
+  add('typed array length key', function () { var u = new Uint16Array(6); return u[K[0]]; });
+  add('detached typed array', function () { var b = new ArrayBuffer(8); var u = new Uint8Array(b); b.transfer && b.transfer(); return u[0]; });
+  add('string length key', function () { return 'hello'[K[0]]; });
+  add('string length literal', function () { return 'hello'[K[3]]; });
+  add('string method key', function () { return 'hello'[K[1]](1); });
+  add('string index', function () { return 'hello'[1]; });
+  add('string index string', function () { return 'hello'['1']; });
+  add('string out of range', function () { return 'hello'[9]; });
+  add('rope length', function () { return rope[K[0]]; });
+  add('rope method', function () { return rope[K[1]](3); });
+  add('rope slice', function () { return rope[K[4]](0, 6); });
+  add('string own proto override', function () { String.prototype.zz = 'zz'; try { return 'x'['zz']; } finally { delete String.prototype.zz; } });
+  add('string getter on proto', function () { Object.defineProperty(String.prototype, 'gg', { get: function () { return typeof this + this.length; }, configurable: true }); try { var k = 'gg'; return 'abc'[k]; } finally { delete String.prototype.gg; } });
+  add('strict getter this', function () { Object.defineProperty(String.prototype, 'gs', { get: function () { 'use strict'; return typeof this; }, configurable: true }); try { var k = 'gs'; return 'abc'[k]; } finally { delete String.prototype.gs; } });
+  add('Object.prototype via string', function () { Object.prototype.qq = 'oq'; try { var k = 'qq'; return 'abc'[k] + ({})[k]; } finally { delete Object.prototype.qq; } });
+  add('missing on string', function () { var k = 'nope'; return 'abc'[k]; });
+  add('String object length', function () { var s = new String('abcd'); return s[K[0]]; });
+  add('String object index', function () { var s = new String('abcd'); return s[2]; });
+  add('object key', function () { var o = { crcTable: [9, 8] }; return o[K[2]][1]; });
+  add('object proto key', function () { function F() {} F.prototype.crcTable = 'proto'; return new F()[K[2]]; });
+  add('object getter key', function () { var o = { get crcTable() { return 'getter'; } }; return o[K[2]]; });
+  add('object getter this', function () { var p = { get crcTable() { return this.tag; } }; var o = Object.create(p); o.tag = 'me'; return o[K[2]]; });
+  add('object miss', function () { return ({})[K[2]]; });
+  add('null proto miss', function () { return Object.create(null)[K[2]]; });
+  add('proxy get', function () { var p = new Proxy({}, { get: function (t, k) { return 'trap:' + String(k); } }); return p[K[2]] + ',' + p[3]; });
+  add('proxy in chain', function () { var p = new Proxy({}, { get: function (t, k, r) { return 'chain:' + String(k); } }); var o = Object.create(p); return o[K[2]]; });
+  add('function name key', function () { function abc() {} var k = 'name'; return abc[k]; });
+  add('function length key', function () { function abc(a, b) {} return abc[K[0]]; });
+  add('symbol key', function () { var s = Symbol('t'); var o = {}; o[s] = 'sym'; return o[s]; });
+  add('number key', function () { var o = { '1.5': 'onefive' }; return o[1.5]; });
+  add('negative int key object', function () { var o = { '-1': 'm' }; return o[-1]; });
+  add('object int key', function () { var o = { 2: 'two' }; return o[2]; });
+  add('object key toString', function () { var k = { toString: function () { return 'crcTable'; } }; var o = { crcTable: 'tostr' }; return o[k]; });
+  add('null receiver', function () { var o = null; return o[K[2]]; });
+  add('undefined receiver', function () { var o; return o[1]; });
+  add('number receiver', function () { var n = 5; return n[K[5]](2); });
+  add('boolean receiver', function () { return true[K[7]](); });
+  add('built string key', function () { var k = 'crc' + 'Table'; var o = { crcTable: 'built' }; return o[k] + o[k]; });
+  add('empty key', function () { var o = { '': 'empty' }; return o['']; });
+  add('digit leading key', function () { var o = { '1a': 'one-a' }; return o['1a']; });
+  add('method call key', function () { var o = { f: function () { return this.v; }, v: 'this' }; var k = 'f'; return o[k](); });
+  add('method call index', function () { var a = [function () { return this.length; }]; return a[0](); });
+  add('global object key', function () { var g = typeof globalThis !== 'undefined' ? globalThis : this; g.zzTop = 'top'; try { return g['zzTop']; } finally { delete g.zzTop; } });
+  add('crc loop', function () {
+    var T = []; for (var n = 0; n < 256; n++) { var c = n; for (var k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; T[n] = c >>> 0; }
+    var S = ['length', 'crcTable', 255, 0, 'charCodeAt', 8, 4294967295], o = { crcTable: T }, e = S[6];
+    for (var i = S[3]; i < rope[S[0]]; i++) e = e >>> S[5] ^ o[S[1]][S[2] & (e ^ rope[S[4]](i))];
+    return (S[6] ^ e) >>> 0;
+  });
+  return out;
+}
+
+var WANT = {
+"array index": "number:20",
+"array out of range": "undefined:undefined",
+"array hole": "undefined:undefined",
+"array hole from proto": "string:P",
+"array past end from proto": "string:Q",
+"array negative": "string:neg",
+"array large index": "undefined:undefined",
+"array length key": "number:3",
+"array method key": "string:1,2",
+"sparse array": "string:x,undefined",
+"array getter element": "string:got",
+"frozen array": "number:5",
+"arguments": "number:8",
+"arguments length key": "number:3",
+"mapped arguments": "string:changed",
+"strict arguments": "number:2",
+"typed array": "number:200",
+"typed array out of range": "undefined:undefined",
+"float array": "number:-Infinity",
+"int32 array": "number:-5",
+"typed array numeric string": "undefined:undefined",
+"typed array -0 string": "undefined:undefined",
+"typed array length key": "number:6",
+"detached typed array": "undefined:undefined",
+"string length key": "number:5",
+"string length literal": "number:5",
+"string method key": "number:101",
+"string index": "string:e",
+"string index string": "string:e",
+"string out of range": "undefined:undefined",
+"rope length": "number:150",
+"rope method": "number:97",
+"rope slice": "string:ab0ab1",
+"string own proto override": "string:zz",
+"string getter on proto": "string:object3",
+"strict getter this": "string:string",
+"Object.prototype via string": "string:oqoq",
+"missing on string": "undefined:undefined",
+"String object length": "number:4",
+"String object index": "string:c",
+"object key": "number:8",
+"object proto key": "string:proto",
+"object getter key": "string:getter",
+"object getter this": "string:me",
+"object miss": "undefined:undefined",
+"null proto miss": "undefined:undefined",
+"proxy get": "string:trap:crcTable,trap:3",
+"proxy in chain": "string:chain:crcTable",
+"function name key": "string:abc",
+"function length key": "number:2",
+"symbol key": "string:sym",
+"number key": "string:onefive",
+"negative int key object": "string:m",
+"object int key": "string:two",
+"object key toString": "string:tostr",
+"null receiver": "E:TypeError",
+"undefined receiver": "E:TypeError",
+"number receiver": "string:101",
+"boolean receiver": "boolean:true",
+"built string key": "string:builtbuilt",
+"empty key": "string:empty",
+"digit leading key": "string:one-a",
+"method call key": "string:this",
+"method call index": "number:1",
+"global object key": "string:top",
+"crc loop": "number:2748549205"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('array-el-fast: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('array-el-fast: done');
+</script>
+</body></html>

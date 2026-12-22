@@ -1,0 +1,301 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 2b449a9..214af09 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -372,6 +372,15 @@ struct box {
+ 	int memo_in[7];
+ 	int memo_out[6];
+ 
++	/**
++	 * A column flex item's content height as last measured, at which
++	 * width and in which layout pass (VitaSurf): kept while nothing
++	 * under it changes, as the memo above is (layout_measure_kept).
++	 */
++	uint32_t measure_pass;
++	int measure_width;
++	int measure_h;
++
+ 	/**
+ 	 * The layout pass in which min_width and max_width were last worked
+ 	 * out (VitaSurf): a change anywhere under a box makes its widths
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 2445ad3..9689a01 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -169,6 +169,7 @@ box_create(css_select_results *styles,
+ 	box->min_width = 0;
+ 	box->max_width = UNKNOWN_MAX_WIDTH;
+ 	box->max_width_content = -1;
++	box->measure_pass = 0;
+ 	box->byte_offset = 0;
+ 	box->text = NULL;
+ 	box->length = 0;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index a4e6293..c31db68 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -5823,6 +5823,28 @@ bool layout_item_memo_hit(struct box *b, int available_width)
+ 	return true;
+ }
+ 
++/* exported interface documented in layout_internal.h */
++bool layout_measure_kept(const struct box *b, int width, int *h)
++{
++	if (!layout_memo_on() || b->measure_pass == 0 ||
++			b->measure_width != width)
++		return false;
++	if (b->measure_pass != layout_pass && (!layout_memo_cross ||
++			b->max_width == UNKNOWN_MAX_WIDTH ||
++			b->minmax_pass > b->measure_pass))
++		return false;
++	*h = b->measure_h;
++	return true;
++}
++
++/* exported interface documented in layout_internal.h */
++void layout_measure_note(struct box *b, int width, int h)
++{
++	b->measure_pass = layout_pass;
++	b->measure_width = width;
++	b->measure_h = h;
++}
++
+ void layout_item_memo_note(struct box *b, const int in[7])
+ {
+ 	memcpy(b->memo_in, in, sizeof(b->memo_in));
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 49eefb2..d335182 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -123,6 +123,9 @@ struct flex_ctx {
+ 	} line;
+ };
+ 
++/** Laying an item out only to measure its content's height (VitaSurf). */
++static int layout_flex_measuring;
++
+ /**
+  * Destroy a flex layout context
+  *
+@@ -447,37 +450,50 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			layout_ratio_mark(b);
+ 		}
+ 
+-		if (!layout_flex_item(ctx, item, b->width)) {
+-			return false;
+-		}
+-
+ 		/* a flex or grid container's content height, where its
+ 		 * style sets a height, is what it is laid out to at an
+ 		 * automatic one (VitaSurf): its children's reach at the set
+ 		 * height counted what they were stretched to, so an empty
+ 		 * item of height 100px holding an empty item had a content
+-		 * size of 100 and could not be based or shrink below it */
++		 * size of 100 and could not be based or shrink below it.
++		 * Not inside another such measure, where the children's
++		 * reach stands in, and measured before its one layout at its
++		 * own height, not between two: each level had measured the
++		 * one inside it, which measured the next, and laid it out
++		 * twice besides, so nested columns of set heights took time
++		 * doubling at every level, and youtube.com's watch page laid
++		 * out in 1.4 s where it had in 130 ms on the Vita */
+ 		if (b->type == BOX_FLEX && b->object == NULL &&
+-				b->style != NULL) {
++				b->style != NULL && layout_flex_measuring == 0) {
+ 			css_fixed v = 0;
+ 			css_unit u = CSS_UNIT_PX;
+ 
+ 			if (css_computed_height(b->style, &v, &u) ==
+-					CSS_HEIGHT_SET) {
++					CSS_HEIGHT_SET &&
++					!layout_measure_kept(b, b->width,
++						&content_h)) {
++				int was = b->height;
+ 				bool ok;
+ 
+ 				layout_flex_given_box = b;
+ 				layout_flex_given_height = AUTO;
+ 				layout_flex_given_main = true;
++				layout_flex_measuring++;
+ 				ok = layout_flex_item(ctx, item, b->width);
++				layout_flex_measuring--;
+ 				layout_flex_given_box = NULL;
+ 				layout_flex_given_main = false;
+ 				content_h = b->height;
+-				if (!ok || !layout_flex_item(ctx, item,
+-						b->width))
++				b->height = was;
++				if (!ok)
+ 					return false;
++				layout_measure_note(b, b->width, content_h);
+ 			}
+ 		}
++
++		if (!layout_flex_item(ctx, item, b->width)) {
++			return false;
++		}
+ 	}
+ 
+ 	if (item->base_size == AUTO) {
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 78d5476..c6a75fc 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -97,6 +97,10 @@ struct grid_item {
+ 	int max_width;
+ 	int min_height;
+ 	int max_height;
++	/** its content's layout skipped, its height kept from an earlier
++	 * pass, so it must be laid out once its area is known (VitaSurf) */
++	bool natural_kept;
++	bool force_layout;
+ };
+ 
+ /** A named line of one axis: the name's id and the line, from 0. */
+@@ -173,6 +177,17 @@ struct grid_subgrid_req {
+ /** Laying a grid out again for its percentage rows (VitaSurf). */
+ static bool grid_pct_again;
+ 
++/**
++ * Laying an item out only for the height its content gives it, before
++ * its area is known (VitaSurf): what is inside it is not laid out again
++ * at the heights its own grids stretch it to, which cannot change that
++ * height, as a grid's rows come from its items' content. Nested grids
++ * of height 100% had each level lay out the one inside it twice, twice
++ * again inside that, 32 times five levels down; youtube.com's playlist
++ * panel made every layout of its watch page 1.4 s on the Vita.
++ */
++static int grid_measuring;
++
+ /** The request for the item being laid out now, if it is a subgrid. */
+ static const struct grid_subgrid_req *grid_subgrid_pending;
+ 
+@@ -2118,17 +2133,39 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 	memo = !grid_box_is_subgrid(b, 0) && !grid_box_is_subgrid(b, 1);
+ 	if (memo && layout_item_memo_hit(b, area_w))
+ 		return true;
++
++	/* a flex or grid item laid out again at its area's height at the
++	 * end of the pass before, nothing under it changed since: its
++	 * content's height is the one kept then, and its layout waits for
++	 * the area, where the memo of that later layout serves (VitaSurf).
++	 * Laid out for its content and then stretched, it had laid out
++	 * twice in every pass, each layout throwing the other's memo out */
++	if (memo && b->type == BOX_FLEX && layout_flex_given_box != b &&
++			!it->force_layout && grid_measuring == 0) {
++		int h;
++
++		if (layout_measure_kept(b, area_w, &h)) {
++			b->height = h;
++			it->natural_kept = true;
++			return true;
++		}
++	}
++	it->natural_kept = false;
+ 	layout_item_memo_inputs(b, area_w, in);
+ 
+ 	/* a flex or grid item whose percentage height is of its grid area
+ 	 * is laid out at an automatic one until the area is known, as its
+ 	 * own layout would otherwise take it of the grid's (VitaSurf) */
++	bool measure = false;
++
+ 	if (b->type == BOX_FLEX && layout_flex_given_box != b &&
+ 			lh__length_needs_basis(css_computed_height_px,
+ 				b->style, ctx->unit_len_ctx)) {
+ 		layout_flex_given_box = b;
+ 		layout_flex_given_height = AUTO;
+ 		layout_flex_given_main = true;
++		measure = true;
++		grid_measuring++;
+ 	}
+ 	b->float_container = b->parent;
+ 	switch (b->type) {
+@@ -2147,11 +2184,16 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 		break;
+ 	}
+ 	b->float_container = NULL;
++	if (measure)
++		grid_measuring--;
+ 
+ 	if (!success) {
+ 		NSLOG(layout, ERROR, "box %p: grid item layout failed", b);
+ 	} else if (memo) {
+ 		layout_item_memo_note(b, in);
++		/* its content's height, for the passes after */
++		if (b->type == BOX_FLEX && in[5] == 0)
++			layout_measure_note(b, area_w, b->height);
+ 	}
+ 	return success;
+ }
+@@ -2214,6 +2256,8 @@ static bool grid_relayout_at(struct grid_ctx *ctx, struct grid_item *it,
+ 
+ 	if (b->type != BOX_FLEX && b->type != BOX_INLINE_FLEX)
+ 		return true;
++	if (grid_measuring > 0)
++		return true;
+ 	memcpy(m, b->margin, sizeof(m));
+ 	layout_flex_given_box = b;
+ 	layout_flex_given_height = h;
+@@ -2221,6 +2265,7 @@ static bool grid_relayout_at(struct grid_ctx *ctx, struct grid_item *it,
+ 	ok = grid_layout_item(ctx, it, area_w);
+ 	layout_flex_given_box = NULL;
+ 	layout_flex_given_main = false;
++	it->natural_kept = false;
+ 	memcpy(b->margin, m, sizeof(m));
+ 	b->x = x;
+ 	b->y = y;
+@@ -2972,6 +3017,24 @@ bool layout_grid(struct box *grid, int available_width,
+ 			}
+ 			break;
+ 		}
++
++		/* skipped for a kept height and not laid out at its area
++		 * after all: laid out now, at the height it has */
++		if (it->natural_kept) {
++			int x = b->x, y = b->y, h = b->height;
++			int mm[4];
++
++			memcpy(mm, b->margin, sizeof(mm));
++			it->force_layout = true;
++			if (!grid_layout_item(&ctx, it, area_w))
++				goto cleanup;
++			it->force_layout = false;
++			it->natural_kept = false;
++			memcpy(b->margin, mm, sizeof(mm));
++			b->x = x;
++			b->y = y;
++			b->height = h;
++		}
+ 	}
+ 
+ 	/* container height */
+@@ -3003,7 +3066,7 @@ bool layout_grid(struct box *grid, int available_width,
+ 	 * that height (CSS Grid 12.1, as Chromium does) (VitaSurf): "auto
+ 	 * 20%" under content 50px high is rows of 40 and 10, where they had
+ 	 * stayed 0 and 50 */
+-	if (ctx.avail_h == AUTO && !grid_pct_again) {
++	if (ctx.avail_h == AUTO && !grid_pct_again && grid_measuring == 0) {
+ 		bool pct = false;
+ 
+ 		for (i = 0; i < ctx.n_rows; i++)
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 838d6e7..6a2de4d 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -600,6 +600,16 @@ extern int layout_flex_given_height;
+  * (VitaSurf) */
+ extern bool layout_flex_given_main;
+ 
++/**
++ * A column flex item's content height measured at this width earlier,
++ * while nothing under it has changed since (VitaSurf).
++ * \return true with *h set when there is one
++ */
++bool layout_measure_kept(const struct box *b, int width, int *h);
++
++/** Keep a column flex item's measured content height (VitaSurf). */
++void layout_measure_note(struct box *b, int width, int h);
++
+ /**
+  * Whether a flex or grid item about to be laid out at available_width
+  * may keep the layout it has (VitaSurf): see layout.c.

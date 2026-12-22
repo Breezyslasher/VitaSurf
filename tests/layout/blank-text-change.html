@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<!-- A text that becomes blank or stops being blank is new content in the
+     block around it, built again there (mark_text_dirty in qjs.c,
+     box_rebuild_content, VitaSurf), where the whole page had been built
+     again. Expected: every line PASS, and the log's batches of the text
+     changes put on the page without rebuilding it but for the text
+     directly in the body, which has no block of its own. An empty text
+     makes no box (box_construct_text), as the CSS standard has it: in a
+     flex row it had been an item a line tall. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 16px/20px sans-serif }
+.row { display: flex }
+.row > i { width: 7px; height: 5px }
+</style></head><body>
+<div><p id=p style="margin:0"></p></div>
+<div id=w><span>ab</span><span>cd</span></div>
+<div class=row id=r><i></i><i></i></div>
+<div id=end style="height:3px"></div>
+<script>
+function t(label, got, want) { console.log('blank-text-change: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var p = document.getElementById('p'), w = document.getElementById('w'), r = document.getElementById('r');
+var pt = document.createTextNode(' '); p.appendChild(pt);
+var wt = document.createTextNode(''); w.insertBefore(wt, w.lastChild);
+var rt = document.createTextNode(' '); r.insertBefore(rt, r.lastChild);
+var bt = document.createTextNode(' '); document.body.insertBefore(bt, document.getElementById('end'));
+addEventListener('load', function () { setTimeout(function () {
+  t('blank text makes no line', p.offsetHeight, 0);
+  var ib2 = w.lastChild, x0 = ib2.offsetLeft;
+  t('no space between the words', x0 > 0, true);
+  pt.textContent = 'Hello';
+  wt.textContent = ' ';
+  setTimeout(function () {
+    t('text that is no longer blank makes a line', p.offsetHeight, 20);
+    t('a space between the words', ib2.offsetLeft > x0, true);
+    var ry = document.getElementById('end').offsetTop;
+    rt.textContent = 'x';
+    setTimeout(function () {
+      t('text in a flex row is an item a line tall', document.getElementById('end').offsetTop, ry + 15);
+      var y0 = document.getElementById('end').offsetTop;
+      bt.textContent = 'body text';
+      setTimeout(function () {
+      t('text in the body makes a line', document.getElementById('end').offsetTop, y0 + 20);
+      pt.textContent = ' ';
+      wt.textContent = '';
+      rt.textContent = '';
+      bt.textContent = '';
+      setTimeout(function () {
+        t('blank again, no line', p.offsetHeight, 0);
+        t('and no space', ib2.offsetLeft, x0);
+        t('and the row and body lines go', document.getElementById('end').offsetTop, ry - 20);
+        console.log('blank-text-change: done');
+      }, 100);
+      }, 100);
+    }, 100);
+  }, 100); }, 50); });
+</script></body></html>

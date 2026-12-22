@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<!--
+  An Error's stack text, written without printf (libquickjs patch 0622):
+  the same text QuickJS wrote, a frame a line, "    at NAME (FILE:LINE:COL)",
+  "<anonymous>" for a function with no name or a name that is not a
+  string, "(native)" for a built-in, the name written as UTF-8 whatever
+  it holds. The patch changes only how the text is made; a build before
+  it gives every line PASS too. Error.stack is not standardised, so the
+  shape here is QuickJS's, not Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>Error stack text</title></head><body>
+<pre id="out"></pre>
+<script>
+var out = [];
+function ok(name, got, want) {
+  out.push((got === want ? 'PASS ' : 'FAIL ') + name +
+           (got === want ? '' : ': got ' + JSON.stringify(got) +
+                               ', want ' + JSON.stringify(want)));
+}
+function first(stack) { return String(stack).split('\n')[0]; }
+var FRAME = /^    at (.+) \((.+):(\d+):(\d+)\)$/;
+function named() { return new Error('x').stack; }
+var m = FRAME.exec(first(named()));
+ok('a frame has its name, file, line and column', !!m, true);
+ok('the name', m && m[1], 'named');
+ok('the file is the inline script', m && m[2], '?inline script?');
+ok('the line is a number', m && +m[3] > 0, true);
+var anon = function () { return new Error('x').stack; };
+Object.defineProperty(anon, 'name', { value: '' });
+ok('no name is <anonymous>', first(anon()).indexOf('    at <anonymous> (') === 0, true);
+var numbered = function () { return new Error('x').stack; };
+Object.defineProperty(numbered, 'name', { value: 7 });
+ok('a name that is not a string is <anonymous>',
+   first(numbered()).indexOf('    at <anonymous> (') === 0, true);
+var getter = function () { return new Error('x').stack; };
+Object.defineProperty(getter, 'name', { get: function () { return 'g'; } });
+ok('a name behind a getter is <anonymous>',
+   first(getter()).indexOf('    at <anonymous> (') === 0, true);
+function méthodé() { return new Error('x').stack; }
+ok('a Latin-1 name', first(méthodé()).indexOf('    at méthodé (') === 0, true);
+function 函数() { return new Error('x').stack; }
+ok('a wide name', first(函数()).indexOf('    at 函数 (') === 0, true);
+var viaMap = [0].map(function inMap() { return new Error('x').stack; })[0];
+ok('a built-in frame is (native)', viaMap.split('\n')[1], '    at map (native)');
+function rec(n) { if (n === 0) return new Error('x').stack; return rec(n - 1); }
+ok('ten frames by default', rec(30).split('\n').filter(Boolean).length, 10);
+Error.stackTraceLimit = 3;
+ok('Error.stackTraceLimit is kept', rec(30).split('\n').filter(Boolean).length, 3);
+Error.stackTraceLimit = 10;
+var e1; try { JSON.parse('{nope'); } catch (e) { e1 = e; }
+ok('a failed JSON.parse is a SyntaxError', e1 instanceof SyntaxError, true);
+ok('with a stack', typeof e1.stack === 'string' && e1.stack.length > 0, true);
+var e2; try { null.x; } catch (e) { e2 = e; }
+ok('a thrown TypeError has where it was thrown in its stack',
+   /^    at <eval> \(\?inline script\?:\d+:\d+\)$/.test(first(e2.stack)), true);
+var long = 'f' + new Array(300).join('a');
+var lf = new Function('return function ' + long + '() { return new Error("x").stack; }')();
+ok('a long name is written whole', first(lf()).indexOf('    at ' + long + ' (') === 0, true);
+document.getElementById('out').textContent = out.join('\n');
+out.forEach(function (l) { console.log('error-stack-text: ' + l); });
+console.log('error-stack-text: done');
+</script>
+</body></html>

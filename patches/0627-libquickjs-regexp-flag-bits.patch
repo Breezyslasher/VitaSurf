@@ -1,0 +1,225 @@
+diff --git a/quickjs.c b/quickjs.c
+index c86e043..bd36021 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -53414,6 +53414,39 @@ static JSValue js_regexp_flags_of(JSContext *ctx, JSValueConst rx)
+     return JS_GetProperty(ctx, rx, JS_ATOM_flags);
+ }
+ 
++/*
++ * The flags of rx as Symbol.replace and Symbol.match read them, as
++ * LRE_FLAG_ bits: g from the flags string, and u or v from it too, as
++ * the specification has it (VitaSurf). An unmodified regexp is asked
++ * once whether it is (*pristine) and its compiled flags are taken,
++ * where each call had made the flags string, searched it, and asked
++ * again two or three times; a page sorting with a replace in its
++ * comparator did that 570,000 times on BBC's page. -1 on an exception.
++ */
++static int js_regexp_flag_bits(JSContext *ctx, JSValueConst rx,
++                               bool *pristine)
++{
++    JSValue flags;
++    JSString *p;
++    int bits = 0;
++
++    *pristine = js_regexp_pristine(ctx, rx);
++    if (*pristine)
++        return js_regexp_raw_flags(rx);
++    flags = JS_ToStringFree(ctx, JS_GetProperty(ctx, rx, JS_ATOM_flags));
++    if (JS_IsException(flags))
++        return -1;
++    p = JS_VALUE_GET_STRING(flags);
++    if (string_indexof_char(p, 'g', 0) >= 0)
++        bits |= LRE_FLAG_GLOBAL;
++    if (string_indexof_char(p, 'u', 0) >= 0)
++        bits |= LRE_FLAG_UNICODE;
++    if (string_indexof_char(p, 'v', 0) >= 0)
++        bits |= LRE_FLAG_UNICODE_SETS;
++    JS_FreeValue(ctx, flags);
++    return bits;
++}
++
+ static JSValue js_regexp_get_flags(JSContext *ctx, JSValueConst this_val)
+ {
+     char str[8], *p = str;
+@@ -53883,24 +53916,29 @@ fail:
+    a result array for every match, with index, input and groups, only to
+    take the match's ends back out of it; this runs the matcher and copies
+    the pieces. lastIndex ends as the spec leaves it: 0 after a global
+-   replace, untouched otherwise. */
++   replace, which the caller has set already and nothing here changes,
++   untouched otherwise. The captures of a pattern with few groups are on
++   the stack, and a string with no match is returned as it is. */
+ static JSValue JS_RegExpReplaceLiteral(JSContext *ctx, JSValueConst rx,
+-                                       JSValueConst str_val, JSString *rep,
+-                                       bool is_global)
++                                       JSValueConst str_val, JSString *rep)
+ {
+     JSRegExp *re = &JS_VALUE_GET_OBJ(rx)->u.regexp;
+     JSString *str = JS_VALUE_GET_STRING(str_val);
+-    uint8_t *re_bytecode, **capture, *str_buf;
++    uint8_t *re_bytecode, **capture, *str_buf, *capture_buf[16];
+     int ret, capture_count, shift, re_flags, next_src_pos, start, end;
+     int64_t last_index;
++    bool is_global, matched = false;
+     StringBuffer b_s, *b = &b_s;
+ 
+     string_buffer_init(ctx, b, 0);
+     capture = NULL;
+     re_bytecode = str8(re->bytecode);
+     re_flags = lre_get_flags(re_bytecode);
++    is_global = (re_flags & LRE_FLAG_GLOBAL) != 0;
+     capture_count = lre_get_capture_count(re_bytecode);
+-    if (capture_count > 0) {
++    if (capture_count > 0 && capture_count * 2 <= (int)countof(capture_buf)) {
++        capture = capture_buf;
++    } else if (capture_count > 0) {
+         capture = js_malloc(ctx, sizeof(capture[0]) * capture_count * 2);
+         if (!capture)
+             goto fail;
+@@ -53935,6 +53973,7 @@ static JSValue JS_RegExpReplaceLiteral(JSContext *ctx, JSValueConst rx,
+         }
+         start = (capture[0] - str_buf) >> shift;
+         end = (capture[1] - str_buf) >> shift;
++        matched = true;
+         if (next_src_pos < start) {
+             if (string_buffer_concat(b, str, next_src_pos, start))
+                 goto fail;
+@@ -53954,16 +53993,21 @@ static JSValue JS_RegExpReplaceLiteral(JSContext *ctx, JSValueConst rx,
+         }
+         last_index = end;
+     }
+-    if (is_global &&
+-        JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
+-        goto fail;
++    if (capture != capture_buf)
++        js_free(ctx, capture);
++    if (!matched) {
++        string_buffer_free(b);
++        return js_dup(str_val);
++    }
+     if (next_src_pos < (int)str->len &&
+-        string_buffer_concat(b, str, next_src_pos, str->len))
+-        goto fail;
+-    js_free(ctx, capture);
++        string_buffer_concat(b, str, next_src_pos, str->len)) {
++        string_buffer_free(b);
++        return JS_EXCEPTION;
++    }
+     return string_buffer_end(b);
+ fail:
+-    js_free(ctx, capture);
++    if (capture != capture_buf)
++        js_free(ctx, capture);
+     string_buffer_free(b);
+     return JS_EXCEPTION;
+ }
+@@ -54011,7 +54055,8 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
+     // [Symbol.match](str)
+     JSValueConst rx = this_val;
+     JSValue A, S, flags, result, matchStr;
+-    int global, n, fullUnicode, isEmpty;
++    int global, n, fullUnicode, isEmpty, bits;
++    bool pristine;
+     JSString *p;
+ 
+     if (!JS_IsObject(rx))
+@@ -54025,29 +54070,17 @@ static JSValue js_regexp_Symbol_match(JSContext *ctx, JSValueConst this_val,
+     if (JS_IsException(S))
+         goto exception;
+ 
+-    flags = js_regexp_flags_of(ctx, rx);
+-    if (JS_IsException(flags))
++    bits = js_regexp_flag_bits(ctx, rx, &pristine);
++    if (bits < 0)
+         goto exception;
+-    flags = JS_ToStringFree(ctx, flags);
+-    if (JS_IsException(flags))
+-        goto exception;
+-    p = JS_VALUE_GET_STRING(flags);
+-
+-    // TODO(bnoordhuis) query 'u' flag the same way?
+-    global = (-1 != string_indexof_char(p, 'g', 0));
++    global = (bits & LRE_FLAG_GLOBAL) != 0;
+     if (!global) {
+-        A = JS_RegExpExec(ctx, rx, S);
++        /* nothing has run since it was found unmodified */
++        A = pristine ? js_regexp_exec(ctx, rx, 1, &S) :
++            JS_RegExpExec(ctx, rx, S);
+     } else {
+-        if (js_regexp_pristine(ctx, rx))
+-            fullUnicode = (js_regexp_raw_flags(rx) &
+-                           (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
+-        else
+-            /* u or v in the flags read above, as the
+-               specification has it (VitaSurf) */
+-            fullUnicode = string_indexof_char(p, 'u', 0) >= 0 ||
+-                string_indexof_char(p, 'v', 0) >= 0;
+-        if (fullUnicode < 0)
+-            goto exception;
++        fullUnicode = (bits & (LRE_FLAG_UNICODE |
++                               LRE_FLAG_UNICODE_SETS)) != 0;
+ 
+         if (JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
+             goto exception;
+@@ -54336,10 +54369,12 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
+     JSValueConst rx = this_val, rep = argv[1];
+     JSValueConst args[6];
+     JSValue flags, str, rep_val, matched, tab, rep_str, namedCaptures, res;
+-    JSString *p, *sp, *rp;
++    JSString *sp, *rp;
+     StringBuffer b_s, *b = &b_s;
+     ValueBuffer v_b, *results = &v_b;
+     int nextSourcePosition, n, j, functionalReplace, is_global, fullUnicode;
++    int bits;
++    bool pristine;
+     uint32_t nCaptures;
+     int64_t position;
+ 
+@@ -54370,37 +54405,24 @@ static JSValue js_regexp_Symbol_replace(JSContext *ctx, JSValueConst this_val,
+         rp = JS_VALUE_GET_STRING(rep_val);
+     }
+ 
+-    flags = js_regexp_flags_of(ctx, rx);
+-    if (JS_IsException(flags))
+-        goto exception;
+-    flags = JS_ToStringFree(ctx, flags);
+-    if (JS_IsException(flags))
++    bits = js_regexp_flag_bits(ctx, rx, &pristine);
++    if (bits < 0)
+         goto exception;
+-    p = JS_VALUE_GET_STRING(flags);
+-
+-    // TODO(bnoordhuis) query 'u' flag the same way?
+     fullUnicode = 0;
+-    is_global = (-1 != string_indexof_char(p, 'g', 0));
++    is_global = (bits & LRE_FLAG_GLOBAL) != 0;
+     if (is_global) {
+-        if (js_regexp_pristine(ctx, rx))
+-            fullUnicode = (js_regexp_raw_flags(rx) &
+-                           (LRE_FLAG_UNICODE | LRE_FLAG_UNICODE_SETS)) != 0;
+-        else
+-            /* u or v in the flags read above, as the
+-               specification has it (VitaSurf) */
+-            fullUnicode = string_indexof_char(p, 'u', 0) >= 0 ||
+-                string_indexof_char(p, 'v', 0) >= 0;
+-        if (fullUnicode < 0)
+-            goto exception;
++        fullUnicode = (bits & (LRE_FLAG_UNICODE |
++                               LRE_FLAG_UNICODE_SETS)) != 0;
+         if (JS_SetProperty(ctx, rx, JS_ATOM_lastIndex, js_int32(0)) < 0)
+             goto exception;
+     }
+ 
+-    if (rp && js_regexp_pristine(ctx, rx) &&
+-        !(js_regexp_raw_flags(rx) & LRE_FLAG_STICKY) &&
++    /* setting lastIndex on an unmodified regexp runs nothing, so it
++       still is one */
++    if (rp && pristine && !(bits & LRE_FLAG_STICKY) &&
+         string_indexof_char(rp, '$', 0) < 0) {
+         /* a plain string for an unmodified regexp (VitaSurf) */
+-        res = JS_RegExpReplaceLiteral(ctx, rx, str, rp, is_global);
++        res = JS_RegExpReplaceLiteral(ctx, rx, str, rp);
+         goto done;
+     }
+     if (rp && rp->len == 0 && is_global && js_is_standard_regexp(ctx, rx)) {

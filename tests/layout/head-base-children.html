@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<!-- A script or a style put into, or taken out of, a <head> that holds a
+     <base> changes no address the <base> gives and draws nothing, so the
+     page is not built again for it (html.c, VitaSurf); a <base> put in
+     still is. Expected: every line PASS, and in the log no "need the
+     layout rebuilt" before "now a base", and one after it. -->
+<html><head><meta charset=utf-8><base href="sub/"><style>
+body { margin: 0; font: 16px/20px sans-serif }
+</style></head><body>
+<a id=l href="x.html">link</a>
+<p id=end>end</p>
+<script>
+function t(label, got, want) { console.log('head-base-children: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function h(id) { return document.getElementById(id).offsetHeight; }
+addEventListener('load', function () {
+  setTimeout(function () {
+    var s = document.createElement('script'); s.text = 'window.ran = 1'; document.head.appendChild(s);
+    var st = document.createElement('style'); st.textContent = '#end { height: 40px }'; document.head.appendChild(st);
+    var m = document.createElement('meta'); m.name = 'x'; document.head.appendChild(m);
+    document.head.removeChild(m);
+    setTimeout(function () {
+      t('a script put in the head ran', window.ran, 1);
+      t('a style put in the head applies', h('end'), 40);
+      t('the link still resolves against the base', /\/sub\/x\.html$/.test(document.getElementById('l').href), true);
+      console.log('head-base-children: now a base');
+      var b = document.createElement('base'); b.href = 'other/'; document.head.insertBefore(b, document.head.firstChild);
+      setTimeout(function () {
+        t('a base put in first gives the link its address', /\/other\/x\.html$/.test(document.getElementById('l').href), true);
+        st.remove();
+        setTimeout(function () {
+          t('the style taken out no longer applies', h('end'), 20);
+          console.log('head-base-children: done');
+        }, 100);
+      }, 100);
+    }, 100);
+  }, 50);
+});
+</script></body></html>

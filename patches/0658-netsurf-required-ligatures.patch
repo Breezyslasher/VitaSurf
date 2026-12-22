@@ -1,0 +1,63 @@
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 15462c6..62705f9 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -1130,6 +1130,7 @@ static void fb_liga_load(fb_faceid_t *fb_face, FTC_FaceID face_id)
+ 	uint16_t look_count;
+ 	unsigned i;
+ 	unsigned glyphs;
++	uint8_t *seen;
+ 
+ 	fb_face->liga_read = true;
+ 
+@@ -1187,13 +1188,29 @@ static void fb_liga_load(fb_faceid_t *fb_face, FTC_FaceID face_id)
+ 		return;
+ 	}
+ 
++	/*
++	 * The ligatures a browser substitutes by default: liga, clig and
++	 * the required ones, rlig, which font-variant-ligatures cannot
++	 * turn off. Material Symbols puts its icon names under rlig
++	 * alone. A lookup is read once, however many scripts' features
++	 * name it.
++	 */
++	seen = calloc((look_count + 7u) / 8u, 1);
++	if (seen == NULL) {
++		free(b.liga);
++		free(b.pool);
++		free(t);
++		return;
++	}
+ 	for (i = 0; i < feat_count; i++) {
+ 		const uint8_t *rec = t + feat_at + 2 + i * 6;
+ 		size_t f;
+ 		uint16_t n;
+ 		unsigned j;
+ 
+-		if (memcmp(rec, "liga", 4) != 0) {
++		if (memcmp(rec, "liga", 4) != 0 &&
++		    memcmp(rec, "clig", 4) != 0 &&
++		    memcmp(rec, "rlig", 4) != 0) {
+ 			continue;
+ 		}
+ 		f = feat_at + fb_rd16(rec + 4);
+@@ -1207,15 +1224,18 @@ static void fb_liga_load(fb_faceid_t *fb_face, FTC_FaceID face_id)
+ 		for (j = 0; j < n; j++) {
+ 			uint16_t li = fb_rd16(t + f + 4 + j * 2);
+ 
+-			if (li >= look_count) {
++			if (li >= look_count ||
++			    (seen[li / 8u] & (1u << (li % 8u))) != 0) {
+ 				continue;
+ 			}
++			seen[li / 8u] |= (uint8_t) (1u << (li % 8u));
+ 			fb_liga_lookup(t, len,
+ 				       look_at + fb_rd16(t + look_at + 2 +
+ 							 li * 2),
+ 				       &b, 0);
+ 		}
+ 	}
++	free(seen);
+ 	free(t);
+ 
+ 	if (b.count == 0) {

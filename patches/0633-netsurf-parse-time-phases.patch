@@ -1,0 +1,317 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 729012e..27fb39b 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -482,6 +482,8 @@ static bool fetch_dispatch_jobs(void)
+ static void fetcher_poll(void *unused)
+ {
+ 	int fetcherd;
++	/* for the busy sampling (VitaSurf); the scheduler clears it */
++	vitasurf_phase = "the fetcher";
+ 
+ 	if (fetch_dispatch_jobs()) {
+ 		NSLOG(fetch, DEBUG, "Polling fetchers");
+@@ -745,11 +747,17 @@ fetch_start(nsurl *url,
+ 		fetch->referer = nsurl_ref(referer);
+ 	}
+ 
+-	/* try and set up the fetch */
+-	fetch->fetcher_handle = fetchers[fetch->fetcherd].ops.setup(fetch, url,
++	/* try and set up the fetch; named for the busy sampling, with
++	 * the dispatch below (VitaSurf) */
++	{
++		VITASURF_PHASE("starting a fetch");
++		fetch->fetcher_handle =
++			fetchers[fetch->fetcherd].ops.setup(fetch, url,
+ 						only_2xx, downgrade_tls,
+ 						post_urlenc, post_multipart,
+ 						headers);
++		VITASURF_PHASE_END();
++	}
+ 	if (fetch->fetcher_handle == NULL) {
+ 		lwc_string_unref(fetch->host);
+ 
+@@ -776,10 +784,17 @@ fetch_start(nsurl *url,
+ 	RING_INSERT(queue_ring, fetch);
+ 
+ 	/* Ask the queue to run. */
+-	if (fetch_dispatch_jobs()) {
+-		NSLOG(fetch, DEBUG, "scheduling poll");
+-		/* schedule active fetchers to run again in 10ms */
+-		guit->misc->schedule(10, fetcher_poll, NULL);
++	{
++		bool run;
++		VITASURF_PHASE("starting a fetch");
++
++		run = fetch_dispatch_jobs();
++		VITASURF_PHASE_END();
++		if (run) {
++			NSLOG(fetch, DEBUG, "scheduling poll");
++			/* schedule active fetchers to run again in 10ms */
++			guit->misc->schedule(10, fetcher_poll, NULL);
++		}
+ 	}
+ 
+ 	*fetch_out = fetch;
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index 1a7668d..d03925f 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -902,8 +902,12 @@ dom_default_action_DOMNodeInserted_cb(struct dom_event *evt, void *pw)
+ 
+ 	exc = dom_node_get_node_type(node, &type);
+ 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
++		/* for the busy sampling: what an element put in sets
++		 * off, its fetches and sheets among it (VitaSurf) */
++		VITASURF_PHASE("an inserted element's action");
+ 		html_process_inserted_element(htmlc, (dom_node *)node);
+ 		html_process_quiet_descendants(htmlc, (dom_node *)node);
++		VITASURF_PHASE_END();
+ 	}
+ 	dom_node_unref(node);
+ }
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 844da47..35d9dd5 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1256,17 +1256,66 @@ html_process_encoding_change(struct content *c,
+ 	 * the encoding is now specified at parser start which means
+ 	 * it cannot be changed again.
+ 	 */
+-	html->parsing++;
++	html_parse_begin(html);
+ 	error = dom_hubbub_parser_parse_chunk(html->parser,
+ 					      source_data,
+ 					      source_size);
+-	html->parsing--;
++	html_parse_end(html);
+ 	html->bytes_parsed = source_size;
+ 
+ 	return libdom_hubbub_error_to_nserror(error);
+ }
+ 
+ 
++/*
++ * The parser's own time (VitaSurf). A document's parse is fed as its
++ * data arrives, and resumed after each parser script has run, and only
++ * the first was counted: the Guardian's rest of a document, read after
++ * a parser script in build 913's log, held the browser 33 s in one
++ * callback that counted 1.1 s of script and nothing else, while the
++ * page reported 56 ms of parsing. One clock for the outermost parse of
++ * any document, as a script the parser runs can feed another.
++ */
++static unsigned int html_parse_depth;
++static uint64_t html_parse_t0;
++static unsigned int html_parse_others0;
++static const char *html_parse_phase_was;
++
++static unsigned int html_parse_others(void)
++{
++	return vitasurf_ms_script + vitasurf_ms_prelude +
++		vitasurf_ms_js_jobs + vitasurf_ms_css + vitasurf_ms_boxes +
++		vitasurf_ms_layout + vitasurf_ms_image;
++}
++
++/* exported internal interface documented in html/private.h */
++void html_parse_begin(html_content *html)
++{
++	html->parsing++;
++	if (html_parse_depth++ == 0) {
++		html_parse_phase_was = vitasurf_phase;
++		vitasurf_phase = "html parse";
++		html_parse_others0 = html_parse_others();
++		nsu_getmonotonic_ms(&html_parse_t0);
++	}
++}
++
++/* exported internal interface documented in html/private.h */
++void html_parse_end(html_content *html)
++{
++	html->parsing--;
++	if (--html_parse_depth == 0) {
++		uint64_t t1;
++		unsigned int spent, others;
++
++		nsu_getmonotonic_ms(&t1);
++		spent = (unsigned int)(t1 - html_parse_t0);
++		others = html_parse_others() - html_parse_others0;
++		vitasurf_ms_html_parse += spent > others ? spent - others : 0;
++		vitasurf_phase = html_parse_phase_was;
++	}
++}
++
+ /**
+  * Process data for CONTENT_HTML.
+  */
+@@ -1277,39 +1326,16 @@ html_process_data(struct content *c, const char *data, unsigned int size)
+ 	html_content *html = (html_content *) c;
+ 	dom_hubbub_error dom_ret;
+ 	nserror err = NSERROR_OK; /* assume its all going to be ok */
+-	uint64_t t0 = 0, t1 = 0;
+ 
+ 	/*
+-	 * Parsing runs the scripts it meets (VitaSurf).
+-	 *
+-	 * dom_hubbub_parser_parse_chunk executes a <script> element
+-	 * synchronously as it reaches it, and the first one builds the
+-	 * JavaScript thread and runs our prelude. So this bucket used to
+-	 * hold every script on the page as well as the parse: a build
+-	 * 369 log reads 482 ms to parse a four kilobyte local file whose
+-	 * prelude took 463 ms of it, and 1058 ms for a YouTube page
+-	 * whose scripts are counted again under script. Take off
+-	 * whatever the script and prelude buckets gained while we were
+-	 * inside, and what is left is the parser's own time.
++	 * Parsing runs the scripts it meets (VitaSurf), and the parser's
++	 * own time is what html_parse_end() counts, less theirs.
+ 	 */
+-	unsigned int s0 = vitasurf_ms_script + vitasurf_ms_prelude;
+-	unsigned int spent;
+-
+-	nsu_getmonotonic_ms(&t0);
+-	html->parsing++;
++	html_parse_begin(html);
+ 	dom_ret = dom_hubbub_parser_parse_chunk(html->parser,
+ 					      (const uint8_t *) data,
+ 					      size);
+-	html->parsing--;
+-	nsu_getmonotonic_ms(&t1);
+-	spent = (unsigned int)(t1 - t0);
+-	{
+-		unsigned int in_script =
+-			vitasurf_ms_script + vitasurf_ms_prelude - s0;
+-
+-		vitasurf_ms_html_parse += spent > in_script ?
+-				spent - in_script : 0;
+-	}
++	html_parse_end(html);
+ 
+ 	html->bytes_parsed += size;
+ 
+@@ -1707,19 +1733,19 @@ html_begin_conversion_inner(html_content *htmlc)
+ 			vita_log("parse: the parser was %u bytes short of the "
+ 				 "document; handing them over before the end",
+ 				 (unsigned) owed);
+-			htmlc->parsing++;
++			html_parse_begin(htmlc);
+ 			dom_hubbub_parser_parse_chunk(htmlc->parser,
+ 					source_data + htmlc->bytes_parsed,
+ 					owed);
+-			htmlc->parsing--;
++			html_parse_end(htmlc);
+ 			htmlc->bytes_parsed = source_size;
+ 		}
+ 
+ 		NSLOG(netsurf, INFO, "Completing parse (%p)", htmlc);
+ 		/* complete parsing */
+-		htmlc->parsing++;
++		html_parse_begin(htmlc);
+ 		error = dom_hubbub_parser_completed(htmlc->parser);
+-		htmlc->parsing--;
++		html_parse_end(htmlc);
+ 		if (error == DOM_HUBBUB_HUBBUB_ERR_PAUSED && htmlc->base.active > 0) {
+ 			/* The act of completing the parse failed because we've
+ 			 * encountered a sync script which needs to run
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index f42aa26..fd8e16e 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -233,7 +233,8 @@ typedef struct html_content {
+ 	 */
+ 	unsigned int script_depth;
+ 	/** how deep we are inside the document's own parser, feeding or
+-	 * resuming it; a LINK met there is the parser's (VitaSurf) */
++	 * resuming it; a LINK met there is the parser's (VitaSurf).
++	 * Moved by html_parse_begin() and html_parse_end(). */
+ 	unsigned int parsing;
+ 	/** a parser script waiting for the stylesheets before it to load,
+ 	 * with the parser paused on it (VitaSurf) */
+@@ -1067,4 +1068,15 @@ uint32_t html_sheets_has_shape(html_content *c);
+ bool html_order_outer_subjects(html_content *c, css_dynamic_key **keys,
+ 		uint32_t *n);
+ 
++/**
++ * Enter and leave the document's parser, feeding or resuming it
++ * (VitaSurf): moves html->parsing, and for the outermost parse of any
++ * document counts the parser's own time, less what the script, promise
++ * jobs, style sheets, boxes, layout and images it set off counted in
++ * their own figures, into vitasurf_ms_html_parse, and names it for the
++ * busy sampling.
++ */
++void html_parse_begin(html_content *html);
++void html_parse_end(html_content *html);
++
+ #endif
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 9f2b21c..d922d51 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -969,9 +969,9 @@ convert_script_sync_cb(hlcache_handle *script,
+ 		/* continue parse */
+ 		if (parent->parser != NULL && active_sync_scripts == 0) {
+ 			parent->parser_paused = false;
+-			parent->parsing++;
++			html_parse_begin(parent);
+ 			err = dom_hubbub_parser_pause(parent->parser, false);
+-			parent->parsing--;
++			html_parse_end(parent);
+ 			if (err != DOM_HUBBUB_OK) {
+ 				NSLOG(netsurf, INFO, "unpause returned 0x%x", err);
+ 			}
+@@ -1019,9 +1019,9 @@ convert_script_sync_cb(hlcache_handle *script,
+ 		/* continue parse */
+ 		if (parent->parser != NULL && active_sync_scripts == 0) {
+ 			parent->parser_paused = false;
+-			parent->parsing++;
++			html_parse_begin(parent);
+ 			err = dom_hubbub_parser_pause(parent->parser, false);
+-			parent->parsing--;
++			html_parse_end(parent);
+ 			if (err != DOM_HUBBUB_OK) {
+ 				NSLOG(netsurf, INFO, "unpause returned 0x%x", err);
+ 			}
+@@ -1531,9 +1531,9 @@ static void html_script_run_blocked(html_content *c)
+ 	if (err != (DOM_HUBBUB_HUBBUB_ERR | HUBBUB_PAUSED) &&
+ 	    c->parser != NULL) {
+ 		c->parser_paused = false;
+-		c->parsing++;
++		html_parse_begin(c);
+ 		dom_hubbub_parser_pause(c->parser, false);
+-		c->parsing--;
++		html_parse_end(c);
+ 	}
+ }
+ 
+diff --git a/frontends/framebuffer/schedule.c b/frontends/framebuffer/schedule.c
+index 37706f8..a819ab6 100644
+--- a/frontends/framebuffer/schedule.c
++++ b/frontends/framebuffer/schedule.c
+@@ -394,7 +394,8 @@ int schedule_run(void)
+                                         s_runs = vitasurf_layout_runs,
+                                         s_image = vitasurf_ms_image,
+                                         s_draw = vitasurf_ms_draw,
+-                                        s_index = vitasurf_ms_css_index;
++                                        s_index = vitasurf_ms_css_index,
++                                        s_parse = vitasurf_ms_html_parse;
+ 
+                                 vitasurf_phase = NULL;
+                                 gettimeofday(&c0, NULL);
+@@ -425,7 +426,8 @@ int schedule_run(void)
+                                               "sheets %u (inline %u, "
+                                               "index %u), boxes and "
+                                               "styles %u, %u layouts %u, "
+-                                              "images %u, drawing %u",
++                                              "images %u, drawing %u, "
++                                              "html parse %u",
+                                               (unsigned int)(uintptr_t)
+                                               unlnk_nscb->callback, took,
+                                               vitasurf_since(vitasurf_ms_script, s_script),
+@@ -438,7 +440,8 @@ int schedule_run(void)
+                                               vitasurf_since(vitasurf_layout_runs, s_runs),
+                                               vitasurf_since(vitasurf_ms_layout, s_layout),
+                                               vitasurf_since(vitasurf_ms_image, s_image),
+-                                              vitasurf_since(vitasurf_ms_draw, s_draw));
++                                              vitasurf_since(vitasurf_ms_draw, s_draw),
++                                              vitasurf_since(vitasurf_ms_html_parse, s_parse));
+                                 }
+                         }
+ 

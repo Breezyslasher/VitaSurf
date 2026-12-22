@@ -1,0 +1,71 @@
+diff --git a/quickjs.c b/quickjs.c
+index ff21e5c..6a87311 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -61231,6 +61231,19 @@ static JSValue js_async_from_sync_iterator_unwrap(JSContext *ctx,
+                                      JS_ToBool(ctx, func_data[0]));
+ }
+ 
++/* AsyncFromSyncIteratorContinuation's closeIterator: the value's
++   promise was rejected, so the sync iterator is closed and the rejection
++   passed on, whatever its return does (VitaSurf) */
++static JSValue js_async_from_sync_iterator_close(JSContext *ctx,
++                                                 JSValueConst this_val,
++                                                 int argc, JSValueConst *argv,
++                                                 int magic, JSValueConst *func_data)
++{
++    JS_Throw(ctx, js_dup(argv[0]));
++    JS_IteratorClose(ctx, func_data[0], true);
++    return JS_EXCEPTION;
++}
++
+ static JSValue js_async_from_sync_iterator_unwrap_func_create(JSContext *ctx,
+                                                               bool done)
+ {
+@@ -61375,10 +61388,17 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
+         JSValue value_wrapper_promise, resolve_reject[2];
+         int res;
+ 
++        /* next and throw close the sync iterator when the value is a
++           promise that cannot be resolved or is rejected, before it is
++           done; return does not (VitaSurf) */
++        bool close_on_rejection = !done && magic != GEN_MAGIC_RETURN;
++
+         value_wrapper_promise = js_promise_resolve(ctx, ctx->promise_ctor,
+                                                    1, vc(&value), 0);
+         if (JS_IsException(value_wrapper_promise)) {
+             JS_FreeValue(ctx, value);
++            if (close_on_rejection)
++                JS_IteratorClose(ctx, s->sync_iter, true);
+             goto reject;
+         }
+ 
+@@ -61389,12 +61409,27 @@ static JSValue js_async_from_sync_iterator_next(JSContext *ctx, JSValueConst thi
+             goto fail;
+         }
+         JS_FreeValue(ctx, value);
+-        resolve_reject[1] = JS_UNDEFINED;
++        if (close_on_rejection) {
++            resolve_reject[1] =
++                JS_NewCFunctionData(ctx, js_async_from_sync_iterator_close,
++                                    1, 0, 1, vc(&s->sync_iter));
++            if (JS_IsException(resolve_reject[1])) {
++                JS_FreeValue(ctx, resolve_reject[0]);
++                JS_FreeValue(ctx, value_wrapper_promise);
++                JS_FreeValue(ctx, resolving_funcs[0]);
++                JS_FreeValue(ctx, resolving_funcs[1]);
++                JS_FreeValue(ctx, promise);
++                return JS_EXCEPTION;
++            }
++        } else {
++            resolve_reject[1] = JS_UNDEFINED;
++        }
+ 
+         res = perform_promise_then(ctx, value_wrapper_promise,
+                                    vc(resolve_reject),
+                                    vc(resolving_funcs));
+         JS_FreeValue(ctx, resolve_reject[0]);
++        JS_FreeValue(ctx, resolve_reject[1]);
+         JS_FreeValue(ctx, value_wrapper_promise);
+         JS_FreeValue(ctx, resolving_funcs[0]);
+         JS_FreeValue(ctx, resolving_funcs[1]);

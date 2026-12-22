@@ -1,0 +1,37 @@
+<!doctype html><title>x</title>
+<!-- The names a collection's elements answer to, document.all's fewer, and the document's own lists; every answer Chrome's. -->
+<div id=h><div name=dv>1</div><span name=sp></span><p id=pp></p><a name=an></a><input name=inp><svg name=sv></svg><option name=op></div><table id=T><tr name=tr><td name=td></table>
+<script>
+var G=[],SKIP=[];
+function S(v){if(v===null)return 'null';if(v===undefined)return 'undefined';if(typeof v==='object'&&v.nodeType===1)return '<'+v.localName+'#'+v.id+'>';return Array.isArray(v)?'['+v.map(S).join()+']':JSON.stringify(v);}
+function t(n,fn){var r;try{r=fn();}catch(e){r='throws '+e.name;}if(SKIP.indexOf(n)<0)G.push(n+' = '+S(r));}
+t('children',()=>{var c=h.children;return [c.dv,c.sp,c.pp,c.an,c.inp,c.sv,c.op,c.namedItem('dv'),Object.getOwnPropertyNames(c).join(),Object.keys(c).join()];});
+t('table',()=>[T.rows.tr,T.rows[0].cells.td]);
+t('all',()=>[document.all.dv,document.all.inp,document.all.an]);
+</script>
+<form id=ff name=fn></form><img name=im><a href=x id=lk>y</a>
+<script>
+t('doc lists',()=>[document.links===document.links,document.links.length,document.links.lk,document.anchors.length,document.anchors.an,Object.prototype.toString.call(document.links),document.forms.fn,document.images.im,document.applets.length,document.anchors===document.anchors,document.images===document.images,document.forms===document.forms,document.scripts===document.scripts,document.embeds===document.plugins]);
+t('doc live',()=>{var l=document.links,n=l.length,a=document.createElement('a');a.href='q';document.body.append(a);var r=[l.length-n];a.removeAttribute('href');r.push(l.length-n);a.remove();return r;});
+t('all 2',()=>[document.all.fn,document.all.ff,document.all.length>10,document.all.namedItem('dv'),document.all.namedItem('inp'),document.all===document.all]);
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"children = [<div#>,<span#>,<p#pp>,<a#>,<input#>,undefined,<option#>,<div#>,\"0,1,2,3,4,5,6,dv,sp,pp,an,inp,op\",\"0,1,2,3,4,5,6\"]",
+"table = [<tr#>,<td#>]",
+"all = [undefined,<input#>,<a#>]",
+"doc lists = [true,1,<a#lk>,1,<a#>,\"[object HTMLCollection]\",<form#ff>,<img#>,0,true,true,true,true,true]",
+"doc live = [1,0]",
+"all 2 = [<form#ff>,<form#ff>,true,null,<input#>,true]"
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

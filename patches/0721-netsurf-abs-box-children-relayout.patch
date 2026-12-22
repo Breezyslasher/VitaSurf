@@ -1,0 +1,470 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 049fec5..963577e 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5037,7 +5037,9 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 	dom_node *e = NULL, *up;
+ 	dom_node_type type = DOM_ELEMENT_NODE;
+ 	unsigned depth, i, count = 0;
+-	bool built, give_up = false;
++	bool built, give_up = false, abs_static;
++	unsigned abs_flags;
++	int abs_x, abs_y;
+ 	char where[96];
+ 
+ 	if (!show_hide_allowed(c) || c->base.textsearch.context != NULL) {
+@@ -5133,6 +5135,14 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 
++	/* an absolutely positioned block keeps the static place the last
++	 * layout gave it, which the flow before it gives and nothing in it
++	 * moves, so that it can be laid out again alone (VitaSurf) */
++	abs_static = (b->flags & ABS_STATIC) != 0;
++	abs_flags = b->flags & HAS_HEIGHT;
++	abs_x = b->static_x;
++	abs_y = b->static_y;
++
+ 	/* out, and built again from the document, taking back the images
+ 	 * it shows as a rebuild of the whole tree does */
+ 	styles = b->styles;
+@@ -5179,6 +5189,13 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 		restyle_why = why;
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
++	if (abs_static && nb->style != NULL &&
++			css_computed_position(nb->style) ==
++				CSS_POSITION_ABSOLUTE) {
++		nb->static_x = abs_x;
++		nb->static_y = abs_y;
++		nb->flags |= ABS_STATIC | abs_flags;
++	}
+ 	/* what was put in may count, which the rest of the page sees */
+ 	if (rebuild_block_unsettled(nb, &count)) {
+ 		dom_node_unref(e);
+@@ -6792,6 +6809,14 @@ static bool box_child_text(html_content *c, dom_node *e, dom_node *child,
+ 	if (pb == NULL || pb != box_for_node(e) || !show_block_container(pb) ||
+ 			props.parent_style == NULL || pb->style == NULL)
+ 		return false;
++	/* text in a flex or grid container is an anonymous item of its
++	 * own, which box construction makes around it; put in a line of
++	 * its own here, the line was an item with no style, and the next
++	 * layout crashed reading its width (VitaSurf) */
++	child_why_set(child, "is text in a flex or grid container");
++	if (pb->type == BOX_FLEX || pb->type == BOX_INLINE_FLEX ||
++			(pb->flags & GRID_CONTAINER))
++		return false;
+ 	child_why_set(child, "is text with a sibling after it, which is "
+ 			"not a block of its own block");
+ 	tail = text_tail_box(c, child, pb, &ok);
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 5ac6a23..c950d9a 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -4948,6 +4948,8 @@ static bool html_reflow_now(html_content *c)
+ 
+ /** whether the last reflow of html_restyle_attrs() was of one box */
+ static bool html_reflow_was_partial;
++/** why the last html_reflow_partial() refused, for the log (VitaSurf) */
++static const char *html_partial_why = "";
+ 
+ /**
+  * Lay out again only the absolutely positioned box a batch's changes
+@@ -4974,16 +4976,21 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	 * tests/layout/abs-relayout.html) */
+ 	if (off < 0)
+ 		off = getenv("VITASURF_NO_PARTIAL_LAYOUT") != NULL;
++	html_partial_why = "it is turned off";
+ 	if (off)
+ 		return false;
++	html_partial_why = "the page is busy";
+ 	if (layout == NULL || c->reflowing || base->locked ||
+ 			c->box_conversion_context != NULL ||
+-			(c->restyle_built && !built_inside) ||
+-			c->anchored_any ||
+-			c->n_mc_pieces > 0 ||
+ 			(base->status != CONTENT_STATUS_READY &&
+ 			 base->status != CONTENT_STATUS_DONE))
+ 		return false;
++	html_partial_why = "boxes were built outside it";
++	if (c->restyle_built && !built_inside)
++		return false;
++	html_partial_why = "the page has anchored boxes or column pieces";
++	if (c->anchored_any || c->n_mc_pieces > 0)
++		return false;
+ 	nsu_getmonotonic_ms(&t0);
+ 	/* where the text after the box begins, if its labels hold */
+ 	sel_end = html_textselection_label_box(box);
+@@ -5021,8 +5028,10 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 			html_containers_measure(c);
+ 	}
+ 	base->locked = false;
+-	if (!ok)
++	if (!ok) {
++		html_partial_why = layout_again_why;
+ 		return false;
++	}
+ 	nsu_getmonotonic_ms(&t1);
+ 	html_reflow_ms_last = (unsigned) (t1 - t0);
+ 	html_reflow_was_partial = true;
+@@ -5119,6 +5128,131 @@ static bool html_abs_root_merge(html_content *c, dom_node *node,
+ 	return false;
+ }
+ 
++/**
++ * The boxes from a node's out to the root, for the log: each box's
++ * element and first class, its position, flex or grid, and S where it
++ * keeps a static place to be laid out again alone (VitaSurf).
++ */
++static void html_box_chain(dom_node *node, char *buf, size_t len)
++{
++	struct box *b = NULL;
++	dom_node *e = NULL;
++	size_t at = 0;
++	unsigned k;
++
++	buf[0] = '\0';
++	if (node == NULL)
++		return;
++	e = dom_node_ref(node);
++	for (k = 0; k < 8 && e != NULL && b == NULL; k++) {
++		dom_node *up = NULL;
++
++		b = box_for_node(e);
++		if (b != NULL)
++			break;
++		if (dom_node_get_parent_node(e, &up) != DOM_NO_ERR)
++			up = NULL;
++		dom_node_unref(e);
++		e = up;
++	}
++	if (e != NULL)
++		dom_node_unref(e);
++	for (k = 0; b != NULL && k < 12 && at + 48 < len; b = b->parent, k++) {
++		dom_string *name = NULL, *cls = NULL;
++		const char *pos = "";
++		int w;
++
++		if (b->node != NULL && dom_node_get_node_name(b->node,
++				&name) != DOM_NO_ERR)
++			name = NULL;
++		if (b->node != NULL && dom_element_get_attribute(b->node,
++				corestring_dom_class, &cls) != DOM_NO_ERR)
++			cls = NULL;
++		if (b->style != NULL) {
++			switch (css_computed_position(b->style)) {
++			case CSS_POSITION_ABSOLUTE: pos = " abs"; break;
++			case CSS_POSITION_FIXED: pos = " fixed"; break;
++			case CSS_POSITION_RELATIVE: pos = " rel"; break;
++			case CSS_POSITION_STICKY: pos = " sticky"; break;
++			default: break;
++			}
++		}
++		{
++			const char *cs = cls != NULL ? dom_string_data(cls) :
++					"";
++			size_t cl = strcspn(cs, " \t\n");
++
++			if (cl > 24)
++				cl = 24;
++			w = snprintf(buf + at, len - at, "%s%.24s%s%.*s%s%s%s%s",
++				k > 0 ? " < " : "",
++				name != NULL ? dom_string_data(name) : "anon",
++				cl > 0 ? "." : "", (int) cl, cs, pos,
++				(b->type == BOX_FLEX ||
++				 b->type == BOX_INLINE_FLEX) ? " flex" : "",
++				(b->flags & GRID_CONTAINER) ? " grid" : "",
++				(b->flags & ABS_STATIC) ? " S" : "");
++		}
++		if (name != NULL)
++			dom_string_unref(name);
++		if (cls != NULL)
++			dom_string_unref(cls);
++		if (w < 0)
++			break;
++		at += (size_t) w;
++		if (at >= len) {
++			at = len - 1;
++			break;
++		}
++	}
++}
++
++/**
++ * Say in the log why a batch that only needed laying out laid out the
++ * whole page and not one positioned box, where that took long: on the
++ * Vita youtube.com's player had its whole page laid out for its clock
++ * and its controls, 510 ms a time, where a page made like it in the
++ * harness had one box laid out (VitaSurf).
++ */
++static void html_partial_note(const struct html_attr_change *changes,
++		unsigned n, int lost, bool abs_only, struct box *abs_root)
++{
++	char chain[400];
++	const char *why;
++	dom_node *node;
++	dom_string *tag = NULL;
++
++	if (n == 0)
++		return;
++	if (!abs_only) {
++		if (lost < 0 || (unsigned) lost >= n)
++			lost = 0;
++		why = "a change was outside every positioned box that may be "
++				"laid out alone";
++		node = changes[lost].node;
++	} else if (abs_root == NULL) {
++		why = "no positioned box held the changes";
++		node = changes[0].node;
++		lost = 0;
++	} else {
++		why = html_partial_why;
++		node = changes[0].node;
++		lost = 0;
++	}
++	html_box_chain(node, chain, sizeof(chain));
++	if (dom_node_get_node_name(node, &tag) != DOM_NO_ERR)
++		tag = NULL;
++	vita_log("layout: the whole page was laid out for %s on <%s> "
++			"(change %d of %u), not one positioned box, as %s; "
++			"its boxes: %s",
++			changes[lost].name != NULL ?
++			dom_string_data(changes[lost].name) : "content",
++			tag != NULL ? dom_string_data(tag) : "?", lost + 1, n,
++			why, chain[0] != '\0' ? chain : "none");
++	if (tag != NULL)
++		dom_string_unref(tag);
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_restyle_apply(html_content *c, int result)
+ {
+@@ -7738,6 +7872,8 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 	 * before the batch (VitaSurf) */
+ 	bool text_built = false;
+ 	bool built_before = c->restyle_built;
++	/* the change after which abs_only no longer held, for the log */
++	int abs_lost = -1;
+ 	/* the sheets' :has() keys, gathered when first wanted, and the
+ 	 * element whose ancestors a :has() was last asked again for
+ 	 * (VitaSurf) */
+@@ -7802,6 +7938,8 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 		size_t t;
+ 		const char *relink_why = NULL;
+ 
++		if (abs_lost < 0 && !abs_only && i > 0)
++			abs_lost = (int) i - 1;
+ 		/* and between changes, for what box_restyle does not
+ 		 * count: boxes built for new content (VitaSurf) */
+ 		if (max_ms != 0 && i > 0) {
+@@ -7818,6 +7956,9 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 		}
+ 		if (ch->name == NULL) {
+ 			bool was_abs = abs_only;
++			/* whether this change, too, leaves the page outside
++			 * abs_root as it was (VitaSurf) */
++			bool keep_abs = false;
+ 
+ 			abs_only = false;
+ 			has_hit = ch->child != NULL &&
+@@ -7836,6 +7977,8 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 				if (!frames && html_subtree_has_iframe(
+ 						ch->child))
+ 					frames = true;
++				/* and lays nothing out (VitaSurf) */
++				keep_abs = was_abs && !frames;
+ 				goto content_done;
+ 			}
+ 			/* Where :empty or :has() reads the element's
+@@ -7891,6 +8034,27 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 					frames = true;
+ 				if (r > res)
+ 					res = r;
++				/* an element put into or taken out of what is
++				 * inside an absolutely positioned box, or the
++				 * box itself, lays out that box alone, where no
++				 * selector reads the element's children: the
++				 * play button youtube.com's player swaps in its
++				 * controls had the whole page laid out, 510 ms
++				 * a time on the Vita with its playlist open in
++				 * build 1005's log (VitaSurf) */
++				if (was_abs && !kids && !frames &&
++						res != BOX_RESTYLE_LAYOUT) {
++					if (r < BOX_RESTYLE_REFLOW) {
++						keep_abs = true;
++					} else {
++						keep_abs = html_abs_root_merge(c,
++							ch->node,
++							box_for_node(ch->node),
++							&abs_root);
++						if (keep_abs)
++							text_built = true;
++					}
++				}
+ 				if (kids && res != BOX_RESTYLE_LAYOUT) {
+ 					dom_node *cp = NULL;
+ 					bool in = dom_node_get_parent_node(
+@@ -7967,8 +8131,10 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			if (ch->child != NULL &&
+ 					html_node_is(ch->node, "HEAD") &&
+ 					!html_subtree_has_tag(ch->child,
+-						"BASE"))
++						"BASE")) {
++				keep_abs = was_abs;
+ 				goto content_done;
++			}
+ 			/* new text, or new children: the boxes around */
+ 			r = box_rebuild_content(c, ch->node, built, &n_built,
+ 					sizeof(built) / sizeof(built[0]));
+@@ -7979,19 +8145,25 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			 * leaves the rest of the page as it was: a player's
+ 			 * clock, whose every tick had the whole page laid out,
+ 			 * youtube.com's 120 to 580 ms a second (VitaSurf) */
+-			if (was_abs && ch->child == NULL &&
+-					r == BOX_RESTYLE_REFLOW &&
++			/* New children too, where box_child_build could not
++			 * put them in alone, and the block built again may be
++			 * the positioned box itself, which keeps its static
++			 * place (box_rebuild_content) (VitaSurf). */
++			if (was_abs && r == BOX_RESTYLE_REFLOW &&
++					(ch->child == NULL ||
++					 !html_subtree_has_iframe(ch->child)) &&
+ 					n_built > 0 &&
+ 					n_built < sizeof(built) /
+ 						sizeof(built[0])) {
+ 				unsigned k;
+ 
+-				abs_only = true;
+-				for (k = 0; k < n_built && abs_only; k++)
+-					abs_only = html_abs_root_merge(c,
+-							built[k], NULL,
++				keep_abs = true;
++				for (k = 0; k < n_built && keep_abs; k++)
++					keep_abs = html_abs_root_merge(c,
++							built[k],
++							box_for_node(built[k]),
+ 							&abs_root);
+-				if (abs_only)
++				if (keep_abs)
+ 					text_built = true;
+ 			}
+ 			/* new content in an element with no box draws
+@@ -8040,6 +8212,7 @@ static bool html_restyle_attrs_batch(html_content *c,
+ 			else if (res == BOX_RESTYLE_LAYOUT)
+ 				ATTR_WHY("new content: %s", box_restyle_why());
+ content_done:
++			abs_only = keep_abs;
+ 			/* a :has() above the change, or beside it, may now
+ 			 * answer otherwise: what it can style is selected
+ 			 * again once the child is in (VitaSurf) */
+@@ -8055,6 +8228,8 @@ content_done:
+ 				r = html_restyle_has_child(c, ch, &budget);
+ 				if (r > res)
+ 					res = r;
++				if (r >= BOX_RESTYLE_REFLOW)
++					abs_only = false;
+ 				if (r != BOX_RESTYLE_SAME)
+ 					area_whole = true;
+ 				if (r == BOX_RESTYLE_LAYOUT)
+@@ -8630,7 +8805,10 @@ content_done:
+ 	if (frames && res != BOX_RESTYLE_LAYOUT)
+ 		browser_window_start_hidden_iframes(c->bw);
+ 
++	if (abs_lost < 0 && !abs_only && n > 0)
++		abs_lost = (int) n - 1;
+ 	html_reflow_was_partial = false;
++	html_partial_why = "";
+ 	if (res == BOX_RESTYLE_REFLOW && abs_only && abs_root != NULL &&
+ 			html_reflow_partial(c, abs_root,
+ 				text_built && !built_before)) {
+@@ -8638,6 +8816,8 @@ content_done:
+ 	} else if (res == BOX_RESTYLE_REFLOW && !html_reflow_now(c)) {
+ 		snprintf(why, why_len, "the page could not be laid out now");
+ 		res = BOX_RESTYLE_LAYOUT;
++	} else if (res == BOX_RESTYLE_REFLOW && html_reflow_ms_last >= 100) {
++		html_partial_note(changes, n, abs_lost, abs_only, abs_root);
+ 	}
+ 	if (res == BOX_RESTYLE_LAYOUT && c->restyle_built)
+ 		html_reflow_now(c);
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 8d36fee..fd20a29 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -8218,6 +8218,9 @@ static unsigned layout_again_bars(const struct box *b)
+ static bool layout_absolute_again_run(html_content *content,
+ 		struct box *box);
+ 
++/* exported interface documented in html/layout.h */
++const char *layout_again_why = "";
++
+ /* exported interface documented in html/layout.h */
+ bool layout_absolute_again(html_content *content, struct box *box)
+ {
+@@ -8243,6 +8246,7 @@ static bool layout_absolute_again_run(html_content *content,
+ 	} was[LAYOUT_AGAIN_DEPTH];
+ 
+ 	layout_pass++;
++	layout_again_why = "it is not a positioned box laid out before";
+ 	if (doc == NULL || box == NULL || box == doc || box->style == NULL ||
+ 			!(box->flags & ABS_STATIC) ||
+ 			box->list_marker != NULL ||
+@@ -8254,9 +8258,16 @@ static bool layout_absolute_again_run(html_content *content,
+ 				CSS_POSITION_ABSOLUTE)
+ 		return false;
+ 	cb = layout_absolute_cb(&content->unit_len_ctx, box, &cx, &cy);
+-	if (cb == NULL || layout_has_fixed(box->children) ||
+-			layout_in_moved_inline(&content->unit_len_ctx, box))
++	layout_again_why = "no containing block found for it";
++	if (cb == NULL)
++		return false;
++	layout_again_why = "a fixed box is inside it";
++	if (layout_has_fixed(box->children))
++		return false;
++	layout_again_why = "it is inside a moved inline";
++	if (layout_in_moved_inline(&content->unit_len_ctx, box))
+ 		return false;
++	layout_again_why = "it is too deep";
+ 
+ 	/* what the boxes around it measured, and whether those that
+ 	 * scroll showed scrollbars, before */
+@@ -8277,11 +8288,14 @@ static bool layout_absolute_again_run(html_content *content,
+ 	 * float around it is as wide as they say */
+ 	had_height = (box->flags & HAS_HEIGHT) != 0;
+ 	layout_minmax_block(doc, content->font_func, content);
++	layout_again_why = "it came to have height";
+ 	if (((box->flags & HAS_HEIGHT) != 0) != had_height)
+ 		return false;
++	layout_again_why = "a box around it measured other widths";
+ 	for (b = box->parent, n = 0; b != NULL; b = b->parent, n++)
+ 		if (b->min_width != was[n].min || b->max_width != was[n].max)
+ 			return false;
++	layout_again_why = "its layout failed";
+ 
+ 	box->x = box->static_x;
+ 	box->y = box->static_y;
+@@ -8305,9 +8319,11 @@ static bool layout_absolute_again_run(html_content *content,
+ 		layout_descendant_bbox_shallow(&content->unit_len_ctx, b);
+ 	/* a box around it that comes to need a scrollbar, or no longer
+ 	 * does, makes room for it in the next layout */
++	layout_again_why = "a box around it gained or lost a scrollbar";
+ 	for (b = box->parent, n = 0; b != NULL; b = b->parent, n++)
+ 		if (layout_again_bars(b) != was[n].bars)
+ 			return false;
++	layout_again_why = "";
+ 	return true;
+ }
+ 
+diff --git a/content/handlers/html/layout.h b/content/handlers/html/layout.h
+index ccf7e91..db382b2 100644
+--- a/content/handlers/html/layout.h
++++ b/content/handlers/html/layout.h
+@@ -58,6 +58,9 @@ bool layout_document(struct html_content *content, int width, int height);
+  */
+ bool layout_absolute_again(struct html_content *content, struct box *box);
+ 
++/** Why the last layout_absolute_again() refused, for the log (VitaSurf). */
++extern const char *layout_again_why;
++
+ /**
+  * The columns a multi-column box is laid out in (VitaSurf).
+  *

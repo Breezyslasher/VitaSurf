@@ -1,0 +1,147 @@
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index e81221f..01af766 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -268,6 +268,8 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 	sheet->reach_index = NULL;
+ 	free(sheet->ho_index);
+ 	sheet->ho_index = NULL;
++	free(sheet->kf_index);
++	sheet->kf_index = NULL;
+ 	{
+ 		int k;
+ 		uint32_t j;
+@@ -3642,6 +3644,10 @@ void css__stylesheet_reach_forget(css_stylesheet *sheet)
+ 	sheet->ho_index = NULL;
+ 	sheet->ho_n = 0;
+ 	sheet->ho_built = false;
++	free(sheet->kf_index);
++	sheet->kf_index = NULL;
++	sheet->kf_n = 0;
++	sheet->kf_built = false;
+ }
+ 
+ /*
+@@ -4368,14 +4374,102 @@ const css_style *css__stylesheet_find_keyframes(const css_stylesheet *sheet,
+ 	return kf != NULL ? kf->last : NULL;
+ }
+ 
+-/** The @keyframes rule an animation-name names (VitaSurf). */
++/** The keyframes index's entries of a list of rules, in order; false for
++ * want of memory. */
++static bool kf_index_rules(css_stylesheet *sheet, const css_rule *rule,
++		uint32_t *alloc)
++{
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_MEDIA) {
++			if (!kf_index_rules(sheet, ((const css_rule_media *)
++					rule)->first_child, alloc))
++				return false;
++			continue;
++		}
++		if (rule->type != CSS_RULE_KEYFRAMES ||
++				((const css_rule_keyframes *) rule)->name ==
++				NULL)
++			continue;
++		if (sheet->kf_n == *alloc) {
++			uint32_t want = *alloc ? *alloc * 2 : 16;
++			const css_rule_keyframes **x = realloc(
++					(void *) sheet->kf_index,
++					want * sizeof(*x));
++
++			if (x == NULL)
++				return false;
++			sheet->kf_index = x;
++			*alloc = want;
++		}
++		sheet->kf_index[sheet->kf_n++] =
++				(const css_rule_keyframes *) rule;
++	}
++	return true;
++}
++
++/** The last of a sheet's imports' @keyframes rules a name names. */
++static const css_rule_keyframes *kf_in_imports(const css_rule *rule,
++		lwc_string *name)
++{
++	const css_rule_keyframes *found = NULL, *f;
++
++	for (; rule != NULL; rule = rule->next) {
++		if (rule->type == CSS_RULE_IMPORT) {
++			const css_rule_import *im =
++					(const css_rule_import *) rule;
++
++			if (im->sheet != NULL) {
++				f = css__stylesheet_find_keyframes_rule(
++						im->sheet, name);
++				if (f != NULL)
++					found = f;
++			}
++		} else if (rule->type == CSS_RULE_MEDIA) {
++			f = kf_in_imports(((const css_rule_media *) rule)->
++					first_child, name);
++			if (f != NULL)
++				found = f;
++		}
++	}
++	return found;
++}
++
++/*
++ * The @keyframes rule an animation-name names (VitaSurf). Each element
++ * selected with an animation-name looked through every rule of every
++ * sheet for it, cnn.com's 21,000, a twentieth of its selection in a
++ * sampling profile of the native harness; a sheet's own keyframes rules
++ * are kept in order, and an @import, which comes before any of them, is
++ * looked through first, so the last definition still wins.
++ */
+ const css_rule_keyframes *css__stylesheet_find_keyframes_rule(
+ 		const css_stylesheet *sheet, lwc_string *name)
+ {
++	css_stylesheet *s = (css_stylesheet *) sheet;
++	uint32_t i, ia = 0;
++
+ 	if (sheet == NULL || name == NULL)
+ 		return NULL;
++	if (!s->kf_built) {
++		free(s->kf_index);
++		s->kf_index = NULL;
++		s->kf_n = 0;
++		if (!kf_index_rules(s, s->rule_list, &ia)) {
++			free(s->kf_index);
++			s->kf_index = NULL;
++			s->kf_n = 0;
++			return find_keyframes_in(sheet->rule_list, name, NULL);
++		}
++		s->kf_built = true;
++	}
++	for (i = s->kf_n; i-- > 0; ) {
++		bool match = false;
+ 
+-	return find_keyframes_in(sheet->rule_list, name, NULL);
++		if (lwc_string_isequal(s->kf_index[i]->name, name, &match) ==
++				lwc_error_ok && match)
++			return s->kf_index[i];
++	}
++	return kf_in_imports(sheet->rule_list, name);
+ }
+ 
+ /**
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index f203a45..68cd468 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -373,6 +373,13 @@ struct css_stylesheet {
+ 	uint32_t ho_n;
+ 	bool ho_built;
+ 
++	/* the sheet's own @keyframes rules, its media blocks' too, in
++	 * order, which css__stylesheet_find_keyframes_rule looks through;
++	 * built when first wanted, let go with the reach index (VitaSurf) */
++	const struct css_rule_keyframes **kf_index;
++	uint32_t kf_n;
++	bool kf_built;
++
+ 	uint32_t rule_count;			/**< Number of rules in sheet */
+ 	css_rule *rule_list;			/**< List of rules in sheet */
+ 	css_rule *last_rule;			/**< Last rule in list */

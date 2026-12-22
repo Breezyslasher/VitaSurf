@@ -1,0 +1,185 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 614f047..9e4fef0 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -49,6 +49,8 @@
+ #include "html/box.h"
+ #include "html/box_manipulate.h"
+ #include "content/fetch.h"
++#include "content/hlcache.h"
++#include "netsurf/browser_window.h"
+ #include "netsurf/content.h"
+ #include "html/box_construct.h"
+ #include "html/box_special.h"
+@@ -3131,13 +3133,33 @@ static bool show_rebuilding;
+ /** Why box_show_element last could not build in place, for the log. */
+ static const char *show_why = "?";
+ 
++/** Whether an iframe may be built in place in c (VitaSurf): its window
++ * is made, or the one script made for it before it had a box is tied
++ * to it, by browser_window_rebuild_iframes once the page is laid out
++ * (html_restyle_attrs), which works on its window's current content.
++ * No box with an iframe is ever taken out in place (hide_subtree_unsafe),
++ * so the content's list of iframes keeps only boxes in the tree. */
++static bool show_iframes_ok(html_content *c)
++{
++	struct hlcache_handle *h;
++
++	if (c->bw == NULL || c->page != NULL)
++		return false;
++	h = browser_window_get_content(c->bw);
++	return h != NULL && hlcache_handle_get_content(h) == &c->base;
++}
++
+ /** Whether a subtree holds something with a life of its own -- a frame,
+  * an object, an embed -- or is too big to build in place; on the way,
+- * its elements' selection data is cleared for building. */
++ * its elements' selection data is cleared for building. An iframe is
++ * built in place where show_iframes_ok allows: a script putting one into
++ * the body had cnn.com's page built again, 186 ms natively for 5479
++ * elements (VitaSurf). Sets show_why to what it found. */
+ static bool show_subtree_unsafe(html_content *c, dom_node *root)
+ {
+ 	dom_node *n = dom_node_ref(root);
+ 	unsigned count = 0;
++	int iframes = -1;
+ 
+ 	while (n != NULL) {
+ 		dom_node *next = NULL;
+@@ -3150,20 +3172,43 @@ static bool show_subtree_unsafe(html_content *c, dom_node *root)
+ 			/* selected afresh as its boxes are built: libcss
+ 			 * keeps nothing from an earlier selection */
+ 			nscss_clear_node_data(n);
+-			if (++count > 2000 ||
+-				(dom_html_element_get_tag_type(n, &tag) ==
+-					DOM_NO_ERR &&
+-				 (tag == DOM_HTML_ELEMENT_TYPE_IFRAME ||
+-				  tag == DOM_HTML_ELEMENT_TYPE_FRAME ||
+-				  tag == DOM_HTML_ELEMENT_TYPE_FRAMESET ||
+-				  tag == DOM_HTML_ELEMENT_TYPE_OBJECT ||
+-				  tag == DOM_HTML_ELEMENT_TYPE_EMBED ||
+-				  (show_rebuilding &&
++			if (++count > 2000) {
++				show_why = "it is too big";
++				dom_node_unref(n);
++				return true;
++			}
++			if (dom_html_element_get_tag_type(n, &tag) !=
++					DOM_NO_ERR)
++				tag = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++			if (tag == DOM_HTML_ELEMENT_TYPE_IFRAME) {
++				if (iframes < 0)
++					iframes = show_iframes_ok(c) ? 1 : 0;
++				if (iframes == 0) {
++					show_why = "an iframe is inside it, and "
++							"its page is not its "
++							"window's own";
++					dom_node_unref(n);
++					return true;
++				}
++			}
++			if (tag == DOM_HTML_ELEMENT_TYPE_FRAME ||
++					tag == DOM_HTML_ELEMENT_TYPE_FRAMESET ||
++					tag == DOM_HTML_ELEMENT_TYPE_OBJECT ||
++					tag == DOM_HTML_ELEMENT_TYPE_EMBED) {
++				show_why = "a frame, object or embed is "
++						"inside it";
++				dom_node_unref(n);
++				return true;
++			}
++			if (show_rebuilding &&
+ 				   (tag == DOM_HTML_ELEMENT_TYPE_FORM ||
+ 				    tag == DOM_HTML_ELEMENT_TYPE_INPUT ||
+ 				    tag == DOM_HTML_ELEMENT_TYPE_SELECT ||
+ 				    tag == DOM_HTML_ELEMENT_TYPE_TEXTAREA ||
+-				    tag == DOM_HTML_ELEMENT_TYPE_BUTTON))))) {
++				    tag == DOM_HTML_ELEMENT_TYPE_BUTTON)) {
++				show_why = "a form control is inside it, "
++						"and a block around it is "
++						"being built again";
+ 				dom_node_unref(n);
+ 				return true;
+ 			}
+@@ -3361,6 +3406,7 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	struct box_construct_ctx ctx;
+ 	struct box holder, *pb, *next_box = NULL, *old_last, *first, *b;
+ 	struct box *line = NULL, *line_last = NULL;
++	struct content_html_iframe *iframes_before;
+ 	dom_node *parent = NULL;
+ 	const css_computed_style *style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
+ 	enum css_display_e display;
+@@ -3425,8 +3471,6 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 			line_last = line->last;
+ 		}
+ 	}
+-	show_why = "a frame, object or form control is inside it, or it "
+-			"is too big";
+ 	if (show_subtree_unsafe(c, n))
+ 		return false;
+ 	show_why = "it could not be built";
+@@ -3450,6 +3494,7 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	ctx.sync = true;
+ 	ctx.list_value = 1;
+ 	old_last = pb->last;
++	iframes_before = c->iframe;
+ 
+ 	if (box_construct_element(&ctx, &convert_children) == false) {
+ 		dom_node_unref(ctx.n);
+@@ -3484,6 +3529,12 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 			dom_node_unref(next);
+ 	}
+ 
++	/* an iframe built here is given its window once the tree is laid
++	 * out; if what was built is thrown away, the tree is built again,
++	 * which makes the list afresh */
++	if (c->iframe != iframes_before)
++		c->iframes_unplaced = true;
++
+ 	/* the counters as they were: what the subtree counted is its own */
+ 	while (c->n_counters > n_counters) {
+ 		c->n_counters--;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index deb2058..822b291 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -951,6 +951,7 @@ html_create_html_data(html_content *c, const http_parameter *params)
+ 	c->bw = NULL;
+ 	c->frameset = NULL;
+ 	c->iframe = NULL;
++	c->iframes_unplaced = false;
+ 	c->page = NULL;
+ 	c->font_func = guit->layout;
+ 	c->drag_type = HTML_DRAG_NONE;
+@@ -2028,6 +2029,18 @@ static void html_reformat(struct content *c, int width, int height)
+ 	/* what size each container came out, for @container (VitaSurf) */
+ 	html_containers_measure(htmlc);
+ 
++	/* an iframe built in place has its window made, or the one script
++	 * made for it tied to it, now its box has a place (VitaSurf) */
++	if (htmlc->iframes_unplaced) {
++		struct hlcache_handle *h = htmlc->bw != NULL ?
++				browser_window_get_content(htmlc->bw) : NULL;
++
++		htmlc->iframes_unplaced = false;
++		if (htmlc->page == NULL && h != NULL &&
++				hlcache_handle_get_content(h) == c)
++			browser_window_rebuild_iframes(htmlc->bw);
++	}
++
+ 	/* calculate next reflow time at three times what it took to reflow */
+ 	nsu_getmonotonic_ms(&ms_after);
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index cea8d56..42527ff 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -198,6 +198,9 @@ typedef struct html_content {
+ 	 * they have no place until the tree is laid out, so that cannot
+ 	 * wait for the pointer to rest */
+ 	bool restyle_built;
++	/** an iframe's box was built in place (VitaSurf): its window is
++	 * made, or tied to it, once the tree is laid out (html_reformat) */
++	bool iframes_unplaced;
+ 	/** Document background colour. */
+ 	colour background_colour;
+ 

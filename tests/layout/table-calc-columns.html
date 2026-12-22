@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<!-- A table cell's calc() width sizes its column as the length it
+     comes to (VitaSurf): NetSurf read a calc() width as auto, and
+     Tailwind writes every width so (w-24 is calc(var(--spacing) * 24)),
+     so Audiobookshelf's narrator table gave its 96 pixel column 243.
+     A calc() with a percentage is left to the table as auto. Expected:
+     every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0; font: 16px sans-serif; --spacing: 0.25rem; }
+table { width: 672px; border-spacing: 0; }
+td { padding: 0; }
+</style></head><body>
+<table><tr><td id=a1>Name</td><td id=b1 style="width:calc(var(--spacing) * 24)">Books</td><td id=c1 style="width:calc(var(--spacing) * 40)"></td></tr></table>
+<table><tr><td id=a2>Name</td><td id=b2 style="width:calc(50px + 2em)">x</td></tr></table>
+<table><tr><td id=a3>Name</td><td id=b3 style="width:96px">x</td><td id=c3 style="width:calc(10rem)">y</td></tr></table>
+<script>
+function t(label, got, want) { console.log('table-calc-columns: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function w(id) { return Math.round(document.getElementById(id).getBoundingClientRect().width); }
+addEventListener('load', function () { setTimeout(function () {
+  t('calc of a variable', w('b1'), 96);
+  t('a second calc column', w('c1'), 160);
+  t('the auto column takes the rest', w('a1'), 416);
+  t('calc of mixed units', w('b2'), 82);
+  t('the rest beside it', w('a2'), 590);
+  t('calc beside a pixel width', w('c3'), 160);
+  t('and the pixel width', w('b3'), 96);
+}, 0); });
+</script></body></html>

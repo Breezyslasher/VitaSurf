@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<!--
+  Changes inside an absolutely positioned box lay out that box alone
+  (VitaSurf): youtube.com's player swaps its play and pause buttons in
+  its controls, sets its clock with textContent, moves its playhead and
+  puts hidden elements into the body, and each had the whole page laid
+  out, 510 ms a time on the Vita with its playlist open in build 1005's
+  log. Text put straight into a flex container had crashed the next
+  layout, whether or not it was laid out alone. The player is built as m.youtube.com's is, from its sheet: a
+  fixed container, a flex box, the controls overlay absolutely
+  positioned over it, its bars absolutely positioned in that. Each step
+  makes a change and reads the controls and the page; every value must
+  be what laying out the whole page gives (VITASURF_NO_PARTIAL_LAYOUT
+  gives it in the harness, and WANT = null prints them). Expected: one
+  line, PASS, and the harness log saying "one positioned box laid out
+  again" for every step but the hidden body child, which lays nothing
+  out.
+-->
+<html><head><meta charset="utf-8"><title>Children of a positioned box</title>
+<style>
+body { margin: 0; font: 14px sans-serif }
+.player-container { position: fixed; top: 48px; right: 0; left: 0; overflow: hidden; z-index: 2 }
+.player-size { position: relative; width: 100%; padding-bottom: 56.25%; overflow: hidden; background: #000 }
+.player-api { display: flex; align-items: center; justify-content: center }
+.html5-video-player { position: absolute; top: 0; left: 0; right: 0; bottom: 0; overflow: hidden; z-index: 0 }
+.html5-video-container { z-index: 10; position: relative }
+.video-stream { display: block; width: 100%; height: 100%; position: absolute }
+#player-control-overlay { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+.player-controls-content { height: 100%; overflow: hidden }
+.player-controls-background { position: absolute; top: 0; left: 0; right: 0; bottom: 0; z-index: 0 }
+.player-controls-top { display: flex; position: absolute; top: 0; z-index: 2; right: 24px }
+.player-controls-middle { display: flex; align-items: center; justify-content: center; position: absolute; top: 50%; width: 100%; transform: translateY(-50%); z-index: 6 }
+.player-controls-bottom { display: flex; align-items: center; justify-content: space-between; position: absolute; bottom: 30px; z-index: 2; height: 44px; left: 12px; right: 78px; color: #fff }
+.watch-page-progress-bar { position: absolute; bottom: 0; left: 12px; right: 12px; height: 20px }
+.playhead { position: absolute; top: 5px; width: 10px; height: 10px; background: red }
+.panel { margin-top: 400px }
+.row { padding: 4px; border-bottom: 1px solid #ddd; display: flex }
+.row img { width: 120px; height: 68px; background: #ccc }
+</style></head>
+<body>
+<div class="player-container sticky-player" id="pc">
+ <div id="player" class="player-size player-api">
+  <div class="html5-video-player" id="vp"><div class="html5-video-container"><video class="video-stream" style="width:469px;height:264px;left:85px;top:0"></video></div></div>
+  <ytm-custom-control>
+   <div id="player-control-overlay">
+    <div class="player-controls-background"></div>
+    <div class="player-controls-content">
+     <div class="player-controls-top"><button>cc</button><button>gear</button></div>
+     <player-middle-controls class="player-controls-middle"><button id="pp" aria-label="Pause">||</button></player-middle-controls>
+     <div class="player-controls-bottom">
+      <ytm-time-display><span class="time-first" id="cur">0:00</span><span class="time-delimiter"> / </span><span class="time-second">3:02</span></ytm-time-display>
+      <button>fs</button>
+     </div>
+     <ytm-progress-bar class="watch-page-progress-bar"><yt-progress-bar-playhead class="playhead" id="ph" style="left:0%"></yt-progress-bar-playhead></ytm-progress-bar>
+    </div>
+   </div>
+  </ytm-custom-control>
+ </div>
+</div>
+<div class="panel" id="panel"></div>
+<pre id="out"></pre>
+<script>
+var panel = document.getElementById('panel');
+for (var i = 0; i < 300; i++) {
+  var d = document.createElement('div');
+  d.className = 'row';
+  d.innerHTML = '<img><div><h4>Title of video ' + i + '</h4><span>channel</span> <span>3:0' + (i % 10) + '</span></div>';
+  panel.appendChild(d);
+}
+var WANT = [{"cur":"12,437,42,18","pp":"380,261,39,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"12,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,42,18","pp":"380,261,39,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,42,18","pp":"370,261,60,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"317,437,42,18","pp":"370,261,60,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,42,18","pp":"370,261,60,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,42,18","pp":"370,261,60,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,42,18","pp":"365,261,60,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,42,18","pp":"333,261,133,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,73,18","pp":"333,261,133,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"677,48,99,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,73,18","pp":"333,261,133,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"692,48,84,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,73,18","pp":"286,261,133,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"692,48,84,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"},{"cur":"12,437,73,18","pp":"286,261,133,24","mid":"0,261,800,24","bottom":"12,424,710,44","top":"692,48,84,24","ph":"245,483,10,10","row":"0,400,800,77","page":"800,23514"}], got = [], k = 0;
+var bottom = document.querySelector('.player-controls-bottom');
+var mid = document.querySelector('.player-controls-middle');
+var STEPS = [
+  function () { document.getElementById('cur').textContent = '0:12'; },
+  function () { document.getElementById('ph').style.left = '30%'; },
+  function () { var b = document.createElement('button'); b.id = 'pp'; b.textContent = 'play'; mid.replaceChild(b, document.getElementById('pp')); },
+  function () { var s = document.createElement('span'); s.id = 'extra'; s.textContent = 'LIVE'; bottom.insertBefore(s, bottom.firstChild); },
+  function () { bottom.removeChild(document.getElementById('extra')); },
+  function () { var d = document.createElement('div'); d.style.display = 'none'; d.textContent = 'toast'; document.body.appendChild(d); },
+  function () { mid.appendChild(document.createTextNode(' x')); },
+  function () { mid.innerHTML = '<button id="pp">pause pause</button>'; },
+  function () { document.getElementById('cur').textContent = '1:02:03'; },
+  function () { document.querySelector('.player-controls-top').innerHTML = '<button>a</button><button>b</button><button>c</button>'; },
+  function () { var s = document.createElement('span'); s.textContent = 'span item'; mid.appendChild(s); },
+  function () { bottom.appendChild(document.createTextNode('text item')); }
+];
+function g(el) {
+  var r = el.getBoundingClientRect();
+  return Math.round(r.left) + ',' + Math.round(r.top) + ',' + Math.round(r.width) + ',' + Math.round(r.height);
+}
+function step() {
+  if (k >= STEPS.length) { done(); return; }
+  STEPS[k]();
+  var o = {};
+  o.cur = g(document.getElementById('cur'));
+  o.pp = g(document.getElementById('pp'));
+  o.mid = g(mid);
+  o.bottom = g(bottom);
+  o.top = g(document.querySelector('.player-controls-top'));
+  o.ph = g(document.getElementById('ph'));
+  o.row = g(panel.firstChild);
+  o.page = document.documentElement.scrollWidth + ',' + document.documentElement.scrollHeight;
+  got.push(o);
+  k++;
+  setTimeout(step, 50);
+}
+function done() {
+  var bad = 0, n = 0;
+  for (var i = 0; i < got.length; i++)
+    for (var id in got[i]) {
+      n++;
+      if (WANT === null) continue;
+      if (got[i][id] !== WANT[i][id]) { bad++; console.log('abs-children-relayout: step ' + i + ' ' + id + ' FAIL ' + got[i][id] + ' want ' + WANT[i][id]); }
+    }
+  if (WANT === null) for (var j = 0; j < got.length; j++) console.log('abs-children-relayout: WANT ' + j + ' ' + JSON.stringify(got[j]));
+  else console.log('abs-children-relayout: ' + n + ' values over ' + got.length + ' steps, ' + bad + ' failed' + (bad ? '' : ' PASS'));
+  document.getElementById('out').textContent = 'done';
+}
+addEventListener('load', function () { setTimeout(step, 100); });
+</script></body></html>

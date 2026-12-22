@@ -1,0 +1,30 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 35d9dd5..d20a858 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2836,6 +2836,7 @@ static void html_destroy(struct content *c)
+ 		js_destroythread(html->jsthread);
+ 		html->jsthread = NULL;
+ 	}
++	js_page_destroyed(html);
+ 
+ 	if (html->parser != NULL) {
+ 		dom_hubbub_parser_destroy(html->parser);
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index a3f03df..7b742c1 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -171,6 +171,13 @@ void js_fragment_navigated(jsthread *thread, const char *href);
+  */
+ void js_loaded_without_realm(struct html_content *htmlc);
+ 
++/**
++ * A page is being freed, whether it had a realm or not: the script side
++ * keeps its runtimes by their top page's address, and a page made later
++ * at that address is another page (VitaSurf).
++ */
++void js_page_destroyed(struct html_content *htmlc);
++
+ /**
+  * Submit a form the user submitted with a button, as script submits one
+  * (VitaSurf): the submit event naming the button, the HTML standard's

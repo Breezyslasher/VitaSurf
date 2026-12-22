@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<!-- Explicit resource management (VitaSurf, quickjs.c): `using` and
+     `await using` in blocks, function bodies, for heads and for-of, the
+     resources disposed of in reverse order as the list is left by its
+     end, break, continue, return or an error, each error suppressing the
+     one before in a SuppressedError; DisposableStack,
+     AsyncDisposableStack, Symbol.dispose and Symbol.asyncDispose, and
+     the iterators' dispose methods. Each answer is Chrome's; each line
+     must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var WANT = [
+"block: [null,[\"body\",\"d2\",\"d1\",\"after\"]]",
+"function: [\"r\",[\"d2\",\"d1\"]]",
+"return value kept: [[],[\"d1\"]]",
+"break: [null,[\"i0\",\"d0\",\"d1\"]]",
+"continue: [null,[\"i0\",\"d0\",\"d1\",\"i2\",\"d2\"]]",
+"labelled break: [null,[\"d2\",\"d1\"]]",
+"error: [\"body\",[\"d1\"]]",
+"error suppressed: [{\"s\":[\"e1\",{\"s\":[\"e2\",\"body\"]}]},[\"d2\",\"d1\"]]",
+"dispose errors: [{\"s\":[\"e1\",\"e2\"]},[\"d2\",\"d1\"]]",
+"null and undefined: [\"ok\",[\"d3\"]]",
+"not an object: [\"TypeError\",[\"d1\"]]",
+"no method: [\"TypeError\",[\"d1\"]]",
+"method not callable: [\"TypeError\",[]]",
+"method read once: [1,[\"d\"]]",
+"this of dispose: [null,[true]]",
+"const binding: [\"TypeError\",[\"d1\"]]",
+"tdz: [[\"SuppressedError\",0],[]]",
+"for head: [null,[\"it\",\"it\",\"di\",\"d1\",\"end\"]]",
+"for of: [null,[\"it\",\"d1\",\"it\",\"d2\",\"end\"]]",
+"for of break: [null,[\"it\",\"d1\",\"it\",\"d2\",\"d3\"]]",
+"for of error: [\"x\",[\"d1\"]]",
+"for using of of: [[7],[]]",
+"closure per iteration: [true,[\"d1\",\"d2\"]]",
+"generator return: [{\"done\":true},[\"dg\"]]",
+"nested: [null,[\"d3\",\"x\",\"d2\",\"d1\"]]",
+"syntax using x = null;: [\"ok\",[]]",
+"syntax { using x; }: [\"SyntaxError\",[]]",
+"syntax { using [x] = []; }: [\"ok\",[]]",
+"syntax { using {x} = {}; }: [\"SyntaxError\",[]]",
+"syntax switch (0) { case 0: using x = null; }: [\"SyntaxError\",[]]",
+"syntax if (1) using x = null;: [\"SyntaxError\",[]]",
+"syntax for (using x in {});: [\"SyntaxError\",[]]",
+"syntax label: using x = null;: [\"SyntaxError\",[]]",
+"syntax { using let = null; }: [\"SyntaxError\",[]]",
+"syntax in eval: [\"SyntaxError\",[]]",
+"syntax case block: [\"ok\",[]]",
+"using as identifier: [[5,\"number\"],[]]",
+"using element: [[7],[]]",
+"escaped: [\"SyntaxError\",[]]",
+"symbols: [[\"symbol\",\"Symbol(Symbol.dispose)\",\"Symbol(Symbol.asyncDispose)\",true,false],[]]",
+"stack: [true,[false,\"adopt7\",\"defer\",\"d1\"]]",
+"stack use returns: [[true,null,null],[]]",
+"stack after dispose: [[\"ReferenceError\",\"ReferenceError\",\"ReferenceError\"],[]]",
+"stack errors: [{\"s\":[\"e1\",\"e2\"]},[\"d2\",\"d1\"]]",
+"stack move: [true,[true,false,\"d1\"]]",
+"stack checks: [[\"TypeError\",\"TypeError\",\"TypeError\",\"TypeError\"],[]]",
+"stack shape: [[true,\"[object DisposableStack]\",0,[\"adopt\",\"constructor\",\"defer\",\"dispose\",\"disposed\",\"move\",\"use\"]],[]]",
+"async stack shape: [[true,\"[object AsyncDisposableStack]\",[\"adopt\",\"constructor\",\"defer\",\"disposeAsync\",\"disposed\",\"move\",\"use\"]],[]]",
+"using a stack: [null,[\"body\",\"deferred\"]]",
+"SuppressedError: [[\"m\",1,2,[],\"\",true,3,\"SuppressedError\",true,[\"error\",\"message\",\"stack\",\"suppressed\"]],[]]",
+"iterator dispose: [[1,\"function\",null],[]]",
+"using an iterator: [1,[]]",
+"await using: [null,[\"body\",\"ad3\",\"d2\",\"ad1\",\"after\"]]",
+"await using null: [null,[\"tick\",\"after\"]]",
+"await using sync fallback: [null,[\"d1\",\"after\"]]",
+"await using error: [{\"s\":[\"a\",\"body\"]},[]]",
+"for await using: [null,[\"it\",\"ad1\",\"it\",\"ad2\",\"end\"]]",
+"async stack: [[null,true],[\"d2\",\"adopt5\",\"defer\",\"ad1\"]]",
+"async stack rejects: [\"TypeError\",[]]",
+"async stack errors: [{\"s\":[\"x\",\"y\"]},[]]",
+"async iterator dispose: [[null,1],[]]"
+];
+var r = [];
+var log = [];
+function t(name, f) {
+  var v;
+  log = [];
+  try { v = JSON.stringify([f(), log]); } catch (e) { v = 'threw ' + e.name + ' ' + JSON.stringify(log); }
+  r.push(name + ': ' + v);
+}
+function R(n) { return { [Symbol.dispose]() { log.push('d' + n); } }; }
+function Bad(n) { return { [Symbol.dispose]() { log.push('d' + n); throw new Error('e' + n); } }; }
+function errOf(e) {
+  if (e instanceof SuppressedError) return { s: [errOf(e.error), errOf(e.suppressed)] };
+  return e && e.message;
+}
+function run(src) { return (0, eval)('(function () {' + src + '})')(); }
+
+t('block', function () { run('{ using a = R(1), b = R(2); log.push("body"); } log.push("after");'); });
+t('function', function () { return run('using a = R(1); using b = R(2); return "r";'); });
+t('return value kept', function () { return run('{ using a = R(1); return log.slice(); }'); });
+t('break', function () { run('for (var i = 0; i < 3; i++) { using a = R(i); if (i == 1) break; log.push("i" + i); }'); });
+t('continue', function () { run('for (var i = 0; i < 3; i++) { using a = R(i); if (i == 1) continue; log.push("i" + i); }'); });
+t('labelled break', function () { run('out: { using a = R(1); { using b = R(2); break out; } }'); });
+t('error', function () { try { run('{ using a = R(1); throw new Error("body"); }'); } catch (e) { return errOf(e); } });
+t('error suppressed', function () { try { run('{ using a = Bad(1); using b = Bad(2); throw new Error("body"); }'); } catch (e) { return errOf(e); } });
+t('dispose errors', function () { try { run('{ using a = Bad(1); using b = Bad(2); }'); } catch (e) { return errOf(e); } });
+t('null and undefined', function () { return run('{ using a = null, b = undefined, c = R(3); } return "ok";'); });
+t('not an object', function () { try { run('{ using a = R(1); using b = 5; }'); } catch (e) { return e.name; } });
+t('no method', function () { try { run('{ using a = R(1); using b = {}; }'); } catch (e) { return e.name; } });
+t('method not callable', function () { try { run('{ using b = { [Symbol.dispose]: 1 }; }'); } catch (e) { return e.name; } });
+t('method read once', function () {
+  var reads = 0;
+  var o = { get [Symbol.dispose]() { reads++; return function () { log.push('d'); }; } };
+  (function (x) { { using a = x; } })(o);
+  return reads;
+});
+t('this of dispose', function () { var o = { [Symbol.dispose]() { log.push(this === o); } }; (function () { using a = o; })(); });
+t('const binding', function () { try { run('{ using a = R(1); a = 2; }'); } catch (e) { return e.name; } });
+t('tdz', function () { try { run('{ using a = { [Symbol.dispose]() { log.push(typeof f()); } }; function f() { return b; } using b = 1; }'); } catch (e) { return [e.name, log.length]; } });
+t('for head', function () { run('for (using a = R(1), i = { [Symbol.dispose]() { log.push("di"); }, n: 0 }; i.n < 2; i.n++) log.push("it"); log.push("end");'); });
+t('for of', function () { run('for (using a of [R(1), R(2)]) log.push("it"); log.push("end");'); });
+t('for of break', function () { run('for (using a of [R(1), R(2), R(3)]) { if (log.length > 2) break; log.push("it"); }'); });
+t('for of error', function () { try { run('for (using a of [R(1), R(2)]) throw new Error("x");'); } catch (e) { return errOf(e); } });
+t('for using of of', function () { return run('var using = 0, of = [[9], [8], [7]], out = []; for (using of of [0, 1, 2]) out.push(using); return out;'); });
+t('closure per iteration', function () { return run('var f = []; for (using x of [R(1), R(2)]) f.push(function () { return x; }); return f[0]() !== f[1]();'); });
+t('generator return', function () { var g = run('return function* () { using a = R("g"); yield 1; yield 2; };'); var it = g(); it.next(); it.return(5); return it.next(); });
+t('nested', function () { run('{ using a = R(1); { using b = R(2); { using c = R(3); } log.push("x"); } }'); });
+['using x = null;', '{ using x; }', '{ using [x] = []; }', '{ using {x} = {}; }', 'switch (0) { case 0: using x = null; }', 'if (1) using x = null;', 'for (using x in {});', 'label: using x = null;', '{ using let = null; }'].forEach(function (src) {
+  t('syntax ' + src, function () { try { Function(src); return 'ok'; } catch (e) { return e.name; } });
+});
+t('syntax in eval', function () { try { eval('using x = null;'); return 'ok'; } catch (e) { return e.name; } });
+t('syntax case block', function () { try { Function('switch (0) { case 0: { using x = null; } }'); return 'ok'; } catch (e) { return e.name; } });
+t('using as identifier', function () { return run('var using = 5; using\nlet = 1; var x = using; return [x, typeof let];'); });
+t('using element', function () { return run('var using = [], x = 0; { using[x] = 7; } return using;'); });
+t('escaped', function () { try { Function('{ us\\u0069ng x = null; }'); return 'ok'; } catch (e) { return e.name; } });
+
+/* the built-ins */
+t('symbols', function () { return [typeof Symbol.dispose, String(Symbol.dispose), String(Symbol.asyncDispose), Symbol.keyFor(Symbol.dispose) === undefined, Object.getOwnPropertyDescriptor(Symbol, 'dispose').writable]; });
+t('stack', function () { var s = new DisposableStack(); s.use(R(1)); s.defer(function () { log.push('defer'); }); s.adopt(7, function (v) { log.push('adopt' + v); }); log.push(s.disposed); s.dispose(); s.dispose(); return s.disposed; });
+t('stack use returns', function () { var s = new DisposableStack(), o = R(1); return [s.use(o) === o, s.use(null), s.use(undefined)]; });
+t('stack after dispose', function () { var s = new DisposableStack(); s.dispose(); var out = []; ['use', 'defer', 'move'].forEach(function (m) { try { s[m](function () {}); out.push('ok'); } catch (e) { out.push(e.name); } }); return out; });
+t('stack errors', function () { var s = new DisposableStack(); s.use(Bad(1)); s.use(Bad(2)); try { s.dispose(); } catch (e) { return errOf(e); } });
+t('stack move', function () { var s = new DisposableStack(); s.use(R(1)); var n = s.move(); log.push(s.disposed, n.disposed); n.dispose(); return Object.getPrototypeOf(n) === DisposableStack.prototype; });
+t('stack checks', function () { var out = []; try { DisposableStack(); } catch (e) { out.push(e.name); } try { new DisposableStack().defer(1); } catch (e) { out.push(e.name); } try { DisposableStack.prototype.dispose.call({}); } catch (e) { out.push(e.name); } try { new DisposableStack().use(1); } catch (e) { out.push(e.name); } return out; });
+t('stack shape', function () { var p = DisposableStack.prototype; return [p[Symbol.dispose] === p.dispose, String(new DisposableStack()), DisposableStack.length, Object.getOwnPropertyNames(p).sort()]; });
+t('async stack shape', function () { var p = AsyncDisposableStack.prototype; return [p[Symbol.asyncDispose] === p.disposeAsync, String(new AsyncDisposableStack()), Object.getOwnPropertyNames(p).sort()]; });
+t('using a stack', function () { run('{ using s = new DisposableStack(); s.defer(function () { log.push("deferred"); }); log.push("body"); }'); });
+t('SuppressedError', function () { var e = new SuppressedError(1, 2, 'm'); var f = SuppressedError(3, 4); return [e.message, e.error, e.suppressed, Object.keys(e), f.message, f instanceof SuppressedError, SuppressedError.length, e.name, Object.getPrototypeOf(SuppressedError) === Error, Object.getOwnPropertyNames(e).sort()]; });
+t('iterator dispose', function () { var n = 0; var it = { __proto__: Iterator.prototype, return() { n++; return {}; } }; it[Symbol.dispose](); var a = [1, 2].values(); return [n, typeof Iterator.prototype[Symbol.dispose], a[Symbol.dispose]()]; });
+t('using an iterator', function () { return run('var closed = 0; var g = (function* () { try { yield 1; yield 2; } finally { closed++; } })(); { using it = g; it.next(); } return closed;'); });
+
+var asyncTests = [];
+function at(name, f) { asyncTests.push([name, f]); }
+function arun(src) { return (0, eval)('(async function () {' + src + '})')(); }
+function AR(n) { return { async [Symbol.asyncDispose]() { log.push('ad' + n); } }; }
+at('await using', function () { return arun('{ await using a = AR(1); using b = R(2); await using c = AR(3); log.push("body"); } log.push("after");'); });
+at('await using null', function () { return arun('var order = []; { await using a = null; Promise.resolve().then(function () { log.push("tick"); }); } log.push("after");'); });
+at('await using sync fallback', function () { return arun('{ await using a = R(1); } log.push("after");'); });
+at('await using error', function () { return arun('try { await using a = { async [Symbol.asyncDispose]() { throw new Error("a"); } }; throw new Error("body"); } catch (e) { return errOf(e); }'); });
+at('for await using', function () { return arun('for (await using a of [AR(1), AR(2)]) log.push("it"); log.push("end");'); });
+at('async stack', function () { var s = new AsyncDisposableStack(); s.use(AR(1)); s.defer(async function () { log.push('defer'); }); s.adopt(5, async function (v) { log.push('adopt' + v); }); s.use(R(2)); return s.disposeAsync().then(function (v) { return [v, s.disposed]; }); });
+at('async stack rejects', function () { return AsyncDisposableStack.prototype.disposeAsync.call({}).then(null, function (e) { return e.name; }); });
+at('async stack errors', function () { var s = new AsyncDisposableStack(); s.defer(async function () { throw new Error('x'); }); s.defer(function () { throw new Error('y'); }); return s.disposeAsync().then(null, errOf); });
+at('async iterator dispose', function () { var n = 0; var it = { __proto__: Object.getPrototypeOf(Object.getPrototypeOf((async function* () {})()).__proto__ || {}), return() { n++; return { done: true }; } }; var proto = Object.getPrototypeOf(Object.getPrototypeOf(Object.getPrototypeOf((async function* () {})()))); return proto[Symbol.asyncDispose].call(it).then(function (v) { return [v, n]; }); });
+
+(async function () {
+  for (var i = 0; i < asyncTests.length; i++) {
+    var name = asyncTests[i][0], v;
+    log = [];
+    try { v = JSON.stringify([await asyncTests[i][1](), log]); } catch (e) { v = 'threw ' + e.name + ' ' + JSON.stringify(log); }
+    r.push(name + ': ' + v);
+  }
+  r.forEach(function (l, i) {
+    if (WANT === null) { console.log('using-declarations: GOT ' + JSON.stringify(l)); return; }
+    console.log('using-declarations: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l));
+  });
+  console.log('using-declarations: done');
+})();
+</script></body></html>

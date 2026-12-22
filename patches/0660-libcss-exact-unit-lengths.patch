@@ -1,0 +1,178 @@
+diff --git a/src/select/unit.c b/src/select/unit.c
+index 0a9eb96..55a0d45 100644
+--- a/src/select/unit.c
++++ b/src/select/unit.c
+@@ -420,24 +420,53 @@ static css_fixed css_unit__expr(const css_computed_style *style,
+ 	return device ? css_unit_len2device_px(style, ctx, v, CSS_UNIT_PX) : v;
+ }
+ 
+-/* Exported function, documented in libcss/unit.h. */
+-css_fixed css_unit_len2css_px(
++/*
++ * A length in CSS pixels, not rounded (VitaSurf).
++ *
++ * NetSurf rounded the size of one unit to a whole pixel before multiplying,
++ * so 1vh of a 486 pixel viewport was 5 pixels and 100vh 500, 100vw of a 938
++ * pixel one 900, and a point a pixel. A viewport unit is now its share of
++ * the viewport itself, an absolute unit its exact ratio to the pixel, and
++ * any other unit (em, rem, ex, ch, lh, a container's units) the length
++ * times the unit's own size.
++ */
++static css_fixed css_unit__exact_css_px(
+ 		const css_computed_style *style,
+ 		const css_unit_ctx *ctx,
+ 		const css_fixed length,
+-		const css_unit unit)
++		const css_unit unit,
++		bool *font_relative)
+ {
+-	css_fixed px_per_unit;
++	int64_t num = 0, den = 1;
+ 
+-	if (unit == CSS_UNIT_EXPR)
+-		return css_unit__expr(style, ctx, length, false);
+-	/* nothing to convert (VitaSurf): what follows gives these exactly,
+-	 * a pixel being a whole pixel and 0 any unit's nothing; layout asks
+-	 * for every margin and padding, most 0 or in px */
+-	if (length == 0 || unit == CSS_UNIT_PX)
+-		return length;
++	*font_relative = false;
++	switch (css_unit__map_viewport_units(style, ctx->viewport_height,
++			ctx->viewport_width, unit)) {
++	case CSS_UNIT_VH:
++		return FDIV(FMUL(length, ctx->viewport_height), F_100);
++	case CSS_UNIT_VW:
++		return FDIV(FMUL(length, ctx->viewport_width), F_100);
++	case CSS_UNIT_IN: num = 96; den = 1; break;
++	case CSS_UNIT_CM: num = 9600; den = 254; break;
++	case CSS_UNIT_MM: num = 9600; den = 2540; break;
++	case CSS_UNIT_Q: num = 9600; den = 10160; break;
++	case CSS_UNIT_PT: num = 4; den = 3; break;
++	case CSS_UNIT_PC: num = 16; den = 1; break;
++	default:
++		break;
++	}
++	if (num != 0) {
++		int64_t v = ((int64_t) length * num + den / 2) / den;
++
++		if (v > INT32_MAX)
++			v = INT32_MAX;
++		if (v < INT32_MIN)
++			v = INT32_MIN;
++		return (css_fixed) v;
++	}
+ 
+-	px_per_unit = css_unit__px_per_unit(
++	*font_relative = css_unit__font_relative(unit);
++	return FMUL(length, css_unit__px_per_unit(
+ 			ctx->measure,
+ 			style,
+ 			ctx->root_style,
+@@ -446,22 +475,38 @@ css_fixed css_unit_len2css_px(
+ 			ctx->viewport_height,
+ 			ctx->viewport_width,
+ 			unit,
+-			ctx->pw);
++			ctx->pw));
++}
+ 
+-	/* the zoom is not counted in CSS pixels (VitaSurf) */
+-	if (css_unit__font_relative(unit)) {
+-		css_fixed zoom = css_unit__zoom(style);
++/* Exported function, documented in libcss/unit.h. */
++css_fixed css_unit_len2css_px(
++		const css_computed_style *style,
++		const css_unit_ctx *ctx,
++		const css_fixed length,
++		const css_unit unit)
++{
++	if (unit == CSS_UNIT_EXPR)
++		return css_unit__expr(style, ctx, length, false);
++	/* nothing to convert (VitaSurf): what follows gives these exactly,
++	 * a pixel being a whole pixel and 0 any unit's nothing; layout asks
++	 * for every margin and padding, most 0 or in px */
++	if (length == 0 || unit == CSS_UNIT_PX)
++		return length;
+ 
+-		if (zoom != INTTOFIX(1))
+-			px_per_unit = FDIV(px_per_unit, zoom);
+-	}
++	{
++		bool font_relative;
++		css_fixed v = css_unit__exact_css_px(style, ctx, length, unit,
++				&font_relative);
+ 
+-	/* Ensure we round px_per_unit to the nearest whole number of pixels:
+-	 * the use of FIXTOINT() below will truncate. */
+-	px_per_unit += F_0_5;
++		/* the zoom is not counted in CSS pixels (VitaSurf) */
++		if (font_relative) {
++			css_fixed zoom = css_unit__zoom(style);
+ 
+-	/* Calculate total number of pixels */
+-	return FMUL(length, TRUNCATEFIX(px_per_unit));
++			if (zoom != INTTOFIX(1))
++				v = FDIV(v, zoom);
++		}
++		return v;
++	}
+ }
+ 
+ /* Exported function, documented in libcss/unit.h. */
+@@ -471,8 +516,6 @@ css_fixed css_unit_len2device_px(
+ 		const css_fixed length,
+ 		const css_unit unit)
+ {
+-	css_fixed px_per_unit;
+-
+ 	if (unit == CSS_UNIT_EXPR)
+ 		return css_unit__expr(style, ctx, length, true);
+ 	/* nothing to convert (VitaSurf), as above; a CSS pixel is a device
+@@ -487,34 +530,23 @@ css_fixed css_unit_len2device_px(
+ 		return zoom != INTTOFIX(1) ? FMUL(length, zoom) : length;
+ 	}
+ 
+-	px_per_unit = css_unit__px_per_unit(
+-			ctx->measure,
+-			style,
+-			ctx->root_style,
+-			ctx->font_size_default,
+-			ctx->font_size_minimum,
+-			ctx->viewport_height,
+-			ctx->viewport_width,
+-			unit,
+-			ctx->pw);
+-
+-	px_per_unit = css_unit_css2device_px(px_per_unit, ctx->device_dpi);
++	{
++		bool font_relative;
++		css_fixed v = css_unit__exact_css_px(style, ctx, length, unit,
++				&font_relative);
+ 
+-	/* Ensure we round px_per_unit to the nearest whole number of pixels:
+-	 * the use of FIXTOINT() below will truncate. */
+-	px_per_unit += F_0_5;
++		if (ctx->device_dpi != F_96)
++			v = css_unit_css2device_px(v, ctx->device_dpi);
+ 
+-	/* zoomed, unless the font size already is (VitaSurf) */
+-	if (!css_unit__font_relative(unit)) {
+-		css_fixed zoom = css_unit__zoom(style);
++		/* zoomed, unless the font size already is (VitaSurf) */
++		if (!font_relative) {
++			css_fixed zoom = css_unit__zoom(style);
+ 
+-		if (zoom != INTTOFIX(1))
+-			return FMUL(FMUL(length, TRUNCATEFIX(px_per_unit)),
+-					zoom);
++			if (zoom != INTTOFIX(1))
++				v = FMUL(v, zoom);
++		}
++		return v;
+ 	}
+-
+-	/* Calculate total number of pixels */
+-	return FMUL(length, TRUNCATEFIX(px_per_unit));
+ }
+ 
+ /**

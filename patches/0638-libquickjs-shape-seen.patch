@@ -1,0 +1,42 @@
+diff --git a/quickjs.c b/quickjs.c
+index 221dd08..8fcf2d4 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -301,6 +301,10 @@ struct JSRuntime {
+        made it again; see shape_keep */
+     JSShape *shape_keep[512];
+     uint32_t shape_keep_pos;
++    /* VitaSurf: the hashes of shapes add_property made lately without
++       holding them; a shape is held only when one of its hash was made
++       before, see add_property */
++    uint32_t shape_seen[256];
+ 
+     JSClassID js_class_id_alloc; /* counter for user defined classes */
+     int class_count;    /* size of class_array */
+@@ -10771,8 +10775,24 @@ static JSProperty *add_property(JSContext *ctx,
+     assert(p->shape->header.ref_count == 1);
+     if (add_shape_property(ctx, &p->shape, p, prop, prop_flags))
+         return NULL;
+-    if (p->shape->is_hashed && p->shape->prop_count <= SHAPE_KEEP_MAX_PROPS)
+-        shape_keep(ctx->rt, p->shape);
++    if (p->shape->is_hashed && p->shape->prop_count <= SHAPE_KEEP_MAX_PROPS) {
++        /* held only on a transition made before (VitaSurf): a held
++           shape is shared, so the object that made it copies it at its
++           next property, and an object no other is built like (a
++           realm's prototypes and interface objects, a configuration)
++           copied its shape at every property for nothing, 8% of a
++           realm's setup. The first object down a path now grows its
++           shape in place; the second, finding the hash seen, holds each
++           step as before, and the rest find them. */
++        uint32_t h = p->shape->hash;
++        uint32_t *seen = &ctx->rt->shape_seen[(h ^ (h >> 8)) &
++                                              (countof(ctx->rt->shape_seen) - 1)];
++
++        if (*seen == h)
++            shape_keep(ctx->rt, p->shape);
++        else
++            *seen = h;
++    }
+     return &p->prop[p->shape->prop_count - 1];
+ }
+ 

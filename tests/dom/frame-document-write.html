@@ -1,0 +1,37 @@
+<!DOCTYPE html><meta charset=utf-8><title>document.write into a frame</title><body><script>
+/* What an ad library does with a frame it makes: open its document, write a
+   whole page into it and close it. Every answer Chrome's. */
+var R = [];
+function t(n, f){ var v; try { v = String(f()); } catch (e) { v = 'threw ' + e.name; } R.push([n, v]); }
+function frame(){ var f = document.createElement('iframe'); document.body.appendChild(f); return f; }
+var f = frame(), d = f.contentDocument;
+t('members', function(){ return [typeof d.open, typeof d.write, typeof d.writeln, typeof d.close].join(); });
+t('open gives the document', function(){ return d.open('text/html', 'replace') === d; });
+t('write', function(){ return d.write('<!DOCTYPE html><html><head><title>x</title></head><body class=k><p id=a>one</p>'); });
+t('written so far', function(){ return d.getElementById('a').textContent; });
+t('write more', function(){ d.write('<p id=b>two', '</p><scr' + 'ipt>window.ran = 7; parent.heard = document.body.className;</scr' + 'ipt>'); d.close(); return d.getElementById('b').textContent; });
+t('script ran in the frame', function(){ return f.contentWindow.ran + ',' + window.heard + ',' + window.ran; });
+t('same document and window', function(){ return (f.contentDocument === d) + ',' + (f.contentWindow.document === d); });
+t('title', function(){ return d.title; });
+t('body', function(){ return d.body.className + ',' + d.body.children.length; });
+t('open clears', function(){ d.open(); d.write('<b id=c>new</b>'); d.close(); return d.getElementById('a') + ',' + d.getElementById('c').textContent; });
+t('variables kept', function(){ return f.contentWindow.ran; });
+t('write without open', function(){ var g = frame(), e = g.contentDocument; e.write('<i id=z>w</i>'); e.close(); return e.getElementById('z').textContent; });
+t('writeln', function(){ var g = frame(), e = g.contentDocument; e.open(); e.writeln('<pre id=z>', 'q'); e.close(); return JSON.stringify(e.getElementById('z').textContent); });
+t('style applies', function(){ var g = frame(), e = g.contentDocument; e.open(); e.write('<style>p{margin:0;width:33px}</style><p id=z>w</p>'); e.close(); return g.contentWindow.getComputedStyle(e.getElementById('z')).width; });
+t('through the window', function(){ var g = frame(), w = g.contentWindow; w.document.open(); w.document.write('<u id=z>v</u>'); w.document.close(); return w.document.getElementById('z').textContent; });
+t('replaceState in it', function(){ return f.contentWindow.history.replaceState(null, '', '#' + Math.random()); });
+/* a document with no window, and a ninth frame's, past what this browser
+   makes windows for */
+t('made document', function(){ var e = document.implementation.createHTMLDocument('t'); var o = e.open() === e; e.write('<p id=a>x</p>'); var w = e.getElementById('a').textContent; e.close(); return [o, w, e.body.innerHTML, e.title, e.readyState].join(); });
+t('parsed document', function(){ var e = new DOMParser().parseFromString('<p>q', 'text/html'); e.write('<i>z'); e.close(); return e.body.innerHTML + e.readyState; });
+t('no script in a made document', function(){ var e = document.implementation.createHTMLDocument(''); window.madeRan = 0; e.write('<script>parent.madeRan = 1; window.madeRan = 1</scr' + 'ipt>y'); e.close(); return window.madeRan + e.body.textContent.slice(-1); });
+t('many frames', function(){ var g, e, i, r = []; for (i = 0; i < 9; i++) { g = frame(); e = g.contentDocument; e.open('text/html', 'replace'); e.write('<p id=n>' + i + '</p>'); e.close(); r.push(e.getElementById('n').textContent); } return r.join(''); });
+var loads = 0, lf = frame(); lf.onload = function(){ loads++; };
+lf.contentDocument.open(); lf.contentDocument.write('<p>l</p>'); lf.contentDocument.close();
+setTimeout(function(){
+ R.push(['load after close', String(loads)]);
+ R.forEach(function(r){ console.log('fdw: ' + r[0] + ' = ' + r[1]); });
+ console.log('fdw: done');
+}, 700);
+</script>

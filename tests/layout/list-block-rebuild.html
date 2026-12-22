@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<!--
+  A list that makes its own counter is built again on its own when an
+  item goes in or out (VitaSurf, rebuild_block_unsettled in
+  box_construct.c): a list resets list-item for its items, so its
+  numbers are its own business, where any block with a counter reset of
+  its own had been refused and the whole page built again; Wikipedia's
+  scripts move items between its lists as it starts. A list whose
+  counter a following sibling shows still has the page built, since a
+  counter's scope takes in what follows the element that made it. And a
+  form field given a name keeps its boxes, its control taking the name.
+  The log should say "put on the page ... without rebuilding it" for the
+  first two steps and "need the layout rebuilt" only for the last. Read
+  the numbers off the screen: the first list 3 to 6, the second 1 to 2,
+  and the counted paragraphs after the custom list "after 3". Each line
+  must say PASS; Chrome passes them all.
+-->
+<html><head><meta charset="utf-8"><title>List block rebuild</title>
+<style>
+body { margin: 8px; font: 16px sans-serif; }
+.c { counter-reset: n; }
+.c i { display: block; }
+.c i::before { counter-increment: n; content: counter(n) ". "; }
+.after::before { content: "after " counter(n); }
+</style>
+</head>
+<body>
+<ol start="3" id="l1"><li>three</li><li>four</li><li>five</li></ol>
+<ol id="l2"><li id="mv">one</li><li>two</li><li>three</li></ol>
+<form><input id="f" type="text"></form>
+<div class="c" id="cc"><i>a</i><i>b</i></div>
+<p class="after" id="af">x</p>
+<p id="end">end</p>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(id) { return document.getElementById(id); }
+function r(id) { return $(id).getBoundingClientRect(); }
+addEventListener('load', function () {
+  var li = r('l1').height / 3;
+  setTimeout(function () {
+    var n = document.createElement('li');
+    n.textContent = 'six';
+    $('l1').appendChild(n);
+    setTimeout(function () {
+      $('l1').appendChild($('mv'));
+      $('f').name = 'q';
+      setTimeout(function () {
+        ok('the first list grew by two items', Math.round(r('l1').height), Math.round(li * 5));
+        ok('the second lost one', Math.round(r('l2').height), Math.round(li * 2));
+        ok('the field kept its name', $('f').name, 'q');
+        var i = document.createElement('i');
+        i.textContent = 'c';
+        $('cc').appendChild(i);
+        setTimeout(function () {
+          ok('the custom list grew', Math.round(r('cc').height), Math.round(li * 3));
+          ok('what follows moved down', Math.round(r('end').top - r('af').top) > 0, true);
+          document.title = out.join('\n');
+          out.forEach(function (l) { console.log('list-block-rebuild: ' + l); });
+          console.log('list-block-rebuild: done');
+        }, 150);
+      }, 150);
+    }, 150);
+  }, 100);
+});
+</script>
+</body></html>

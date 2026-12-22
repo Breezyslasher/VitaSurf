@@ -1,0 +1,40 @@
+diff --git a/quickjs.c b/quickjs.c
+index f34ffb4..25af6f5 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -43029,6 +43029,21 @@ static int bc_get_atom(BCReaderState *s, JSAtom *patom)
+     }
+ }
+ 
++const char *JS_InterpreterInstructionSet(void)
++{
++#if defined(__thumb2__)
++    return "Thumb-2";
++#elif defined(__thumb__)
++    return "Thumb";
++#elif defined(__arm__)
++    return "ARM";
++#elif defined(__x86_64__)
++    return "x86-64";
++#else
++    return "other";
++#endif
++}
++
+ int JS_PrepareCompileThreads(void)
+ {
+     return cr_case_masks_prepare();
+diff --git a/quickjs.h b/quickjs.h
+index 4aaa3ba..bd52f35 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1508,6 +1508,9 @@ JS_EXTERN void JS_GetGCStats(JSRuntime *rt, uint32_t *runs, uint64_t *ns);
+ /* VitaSurf: make the process's shared tables a compile may build lazily,
+    before a thread other than this one compiles in a runtime of its own */
+ JS_EXTERN int JS_PrepareCompileThreads(void);
++/* VitaSurf: the instruction set the interpreter was compiled for, for the
++   log: "ARM", "Thumb-2", or the host's */
++JS_EXTERN const char *JS_InterpreterInstructionSet(void);
+ 
+ /* VitaSurf: the live stack as Error.stack would show it, one
+    "    at name (file:line:col)" line a frame, innermost first, up to

@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<!-- A feed shaped like youtube.com's home page: a grid of cards, each a
+     flex column of a thumbnail and a row of an avatar and lines of text,
+     whose thumbnails change class in batches as they load, with a
+     geometry read after each batch, as its script reads them. Each read
+     lays the page out. Prints the time of the reads, which lay the page out. -->
+<html><head><meta charset=utf-8><style>
+body { margin: 0; font: 14px/20px sans-serif }
+#grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; padding: 16px }
+.card { display: flex; flex-direction: column; gap: 8px; position: relative }
+.thumb { position: relative; aspect-ratio: 16 / 9; background: #ccc; border-radius: 8px; overflow: hidden }
+.thumb.loaded { background: #888 }
+.thumb .time { display: none }
+.thumb.loaded .time { display: block }
+.thumb .time { position: absolute; right: 4px; bottom: 4px; padding: 0 4px; background: #000; color: #fff; font-size: 12px }
+.meta { display: flex; gap: 12px; align-items: flex-start }
+.avatar { width: 36px; height: 36px; border-radius: 50%; background: #aaa; flex: none }
+.lines { display: flex; flex-direction: column; min-width: 0 }
+.title { font-weight: bold; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden }
+.sub { color: #666 }
+.badge { display: inline-flex; gap: 4px; align-items: center }
+</style></head><body><div id=grid></div>
+<script>
+var N = +(location.search.match(/n=(\d+)/) || [0, 240])[1];
+var g = document.getElementById('grid'), html = '';
+for (var i = 0; i < N; i++)
+  html += '<div class=card><div class=thumb><span class=time>12:3' + (i % 10) +
+    '</span></div><div class=meta><div class=avatar></div><div class=lines>' +
+    '<div class=title>A video title that runs on long enough to wrap onto a second line ' + i +
+    '</div><div class=sub><span class=badge>Channel ' + i + ' <b>v</b></span></div>' +
+    '<div class=sub>' + (i * 37 % 900) + 'K views &middot; 3 days ago</div></div></div></div>';
+g.innerHTML = html;
+var thumbs = g.querySelectorAll('.thumb'), k = 0, steps = 0, reads = 0, t0;
+function step() {
+  for (var j = 0; j < 20 && k < thumbs.length; j++, k++) thumbs[k].className = 'thumb loaded';
+  var t = performance.now();
+  var h = g.offsetHeight;
+  reads += performance.now() - t;
+  steps++;
+  if (k < thumbs.length) setTimeout(step, 30);
+  else console.log('grid-feed-relayout: ' + steps + ' batches, their reads ' + Math.round(reads) + ' ms, height ' + h);
+}
+addEventListener('load', function () { setTimeout(function () { t0 = performance.now(); step(); }, 200); });
+</script></body></html>

@@ -1,0 +1,302 @@
+diff --git a/content/handlers/html/redraw_border.c b/content/handlers/html/redraw_border.c
+index 0737d4c..1057404 100644
+--- a/content/handlers/html/redraw_border.c
++++ b/content/handlers/html/redraw_border.c
+@@ -436,6 +436,281 @@ html_redraw_border_plot(const int side,
+ }
+ 
+ 
++/*
++ * A rounded border whose sides differ (VitaSurf): in colour, one or more
++ * transparent, in width or in style. Each side is filled as the part of
++ * the ring between the outer rounded edge and the inner one (the padding
++ * box, its radii the outer ones less the border widths), from where its
++ * corners are split with the sides beside it, on the line from the outer
++ * corner to the inner one, as browsers split them; sides of one colour
++ * that meet are filled as one shape, so no seam shows between them. They
++ * had been drawn with square corners: YouTube's loading spinner, a ring
++ * with two sides transparent clipped into halves, showed as a white
++ * bracket over the video in build 1027's screenshot. A dashed, dotted or
++ * double side so rounded is drawn solid.
++ */
++struct rs_corner {
++	float ox, oy;		/* outer corner of the border box */
++	float ix, iy;		/* inner corner, of the padding box */
++	float cx, cy, rh, rv;	/* outer ellipse */
++	float icx, icy, ih, iv;	/* inner ellipse */
++	float a0, a1;		/* the quadrant, in degrees */
++	float so, si;		/* split angle on the outer and inner curves */
++};
++
++#define RS_MAX 1600
++
++static const float rs_identity[6] = { 1, 0, 0, 1, 0, 0 };
++
++struct rs_path {
++	float p[RS_MAX];
++	unsigned int n;
++	bool any;
++};
++
++static void rs_point(struct rs_path *pa, float x, float y)
++{
++	if (pa->n + 3 > RS_MAX)
++		return;
++	pa->p[pa->n++] = pa->any ? PLOTTER_PATH_LINE : PLOTTER_PATH_MOVE;
++	pa->p[pa->n++] = x;
++	pa->p[pa->n++] = y;
++	pa->any = true;
++}
++
++static void rs_at(float cx, float cy, float rh, float rv, float deg,
++		float *x, float *y)
++{
++	float r = deg * (float) M_PI / 180.0f;
++
++	*x = cx + rh * cosf(r);
++	*y = cy - rv * sinf(r);
++}
++
++/* where the line from the outer corner to the inner one meets a curve */
++static float rs_split(const struct rs_corner *c, float cx, float cy,
++		float rh, float rv)
++{
++	float lo = c->a0, hi = c->a1, dx = c->ix - c->ox, dy = c->iy - c->oy;
++	float x, y, flo;
++	int i;
++
++	if (dx == 0 && dy == 0)
++		return (lo + hi) / 2;
++	rs_at(cx, cy, rh, rv, lo, &x, &y);
++	flo = dx * (y - c->oy) - dy * (x - c->ox);
++	for (i = 0; i < 24; i++) {
++		float mid = (lo + hi) / 2, f;
++
++		rs_at(cx, cy, rh, rv, mid, &x, &y);
++		f = dx * (y - c->oy) - dy * (x - c->ox);
++		if ((f < 0) == (flo < 0)) {
++			lo = mid;
++			flo = f;
++		} else {
++			hi = mid;
++		}
++	}
++	return (lo + hi) / 2;
++}
++
++/* the points of a curve from one angle to another */
++static void rs_arc(struct rs_path *pa, float cx, float cy, float rh,
++		float rv, float from, float to)
++{
++	float span = fabsf(to - from);
++	int steps, i;
++
++	if (rh <= 0 && rv <= 0) {
++		rs_point(pa, cx, cy);
++		return;
++	}
++	steps = (int) ((rh + rv) * span / 360.0f) + 2;
++	if (steps > 24)
++		steps = 24;
++	for (i = 0; i <= steps; i++) {
++		float x, y;
++
++		rs_at(cx, cy, rh, rv, from + (to - from) * i / steps, &x, &y);
++		rs_point(pa, x, y);
++	}
++}
++
++/* sides in clockwise order: top, right, bottom, left; corner k is the
++ * one that side k ends at (top right, bottom right, bottom left, top
++ * left), and side k begins at corner k - 1 */
++static const unsigned int rs_side[4] = { TOP, RIGHT, BOTTOM, LEFT };
++/* the angle each side takes at its starting corner and its ending one */
++static const float rs_mid_start[4] = { 90, 0, 270, 180 };
++static const float rs_mid_end[4] = { 90, 360, 270, 180 };
++
++static void rs_outer_side(struct rs_path *pa, const struct rs_corner *c,
++		unsigned int k)
++{
++	const struct rs_corner *b = &c[(k + 3) % 4], *e = &c[k];
++
++	rs_arc(pa, b->cx, b->cy, b->rh, b->rv, b->so, rs_mid_start[k]);
++	rs_arc(pa, e->cx, e->cy, e->rh, e->rv, rs_mid_end[k], e->so);
++}
++
++static void rs_inner_side(struct rs_path *pa, const struct rs_corner *c,
++		unsigned int k)
++{
++	const struct rs_corner *b = &c[(k + 3) % 4], *e = &c[k];
++
++	rs_arc(pa, e->icx, e->icy, e->ih, e->iv, e->si, rs_mid_end[k]);
++	rs_arc(pa, b->icx, b->icy, b->ih, b->iv, rs_mid_start[k], b->si);
++}
++
++static bool
++rounded_sides(struct box *box, int x, int y, int p_width, int p_height,
++		const struct rect *clip, float scale,
++		const css_unit_ctx *unit_len_ctx,
++		const struct redraw_context *ctx, bool *ok)
++{
++	static const float k0[4] = { 0, 270, 180, 90 };
++	struct html_corner_radii radii;
++	struct rect bb;
++	struct rs_corner c[4];
++	float w[4];
++	bool vis[4];
++	static struct rs_path pa;
++	unsigned int k, start, run;
++	int nvis = 0;
++	float sx = x * scale, sy = y * scale;
++
++	for (k = 0; k < 4; k++) {
++		const struct box_border *b = &box->border[rs_side[k]];
++
++		w[k] = b->width * scale;
++		vis[k] = b->width > 0 && !nscss_color_is_transparent(b->c) &&
++			b->style != CSS_BORDER_STYLE_NONE &&
++			b->style != CSS_BORDER_STYLE_HIDDEN;
++		if (vis[k])
++			nvis++;
++	}
++	bb.x0 = sx - w[3];
++	bb.y0 = sy - w[0];
++	bb.x1 = sx + p_width + w[1];
++	bb.y1 = sy + p_height + w[2];
++	if (!html_box_corner_radii(box, &bb, unit_len_ctx, scale, &radii))
++		return false;
++	*ok = true;
++	if (nvis == 0)
++		return true;
++
++	/* corner k: 0 top right, 1 bottom right, 2 bottom left, 3 top left */
++	{
++		float rh[4] = { radii.tr_h, radii.br_h, radii.bl_h, radii.tl_h };
++		float rv[4] = { radii.tr_v, radii.br_v, radii.bl_v, radii.tl_v };
++
++		for (k = 0; k < 4; k++) {
++			bool right = (k == 0 || k == 1), bottom = (k == 1 ||
++					k == 2);
++			float wh = right ? w[1] : w[3];
++			float wv = bottom ? w[2] : w[0];
++			float sgx = right ? -1 : 1, sgy = bottom ? -1 : 1;
++			struct rs_corner *q = &c[k];
++
++			q->ox = right ? bb.x1 : bb.x0;
++			q->oy = bottom ? bb.y1 : bb.y0;
++			q->ix = q->ox + sgx * wh;
++			q->iy = q->oy + sgy * wv;
++			q->rh = rh[k];
++			q->rv = rv[k];
++			q->cx = q->ox + sgx * q->rh;
++			q->cy = q->oy + sgy * q->rv;
++			q->ih = q->rh - wh > 0 ? q->rh - wh : 0;
++			q->iv = q->rv - wv > 0 ? q->rv - wv : 0;
++			q->icx = q->ix + sgx * q->ih;
++			q->icy = q->iy + sgy * q->iv;
++			q->a0 = k0[k];
++			q->a1 = k0[k] + 90;
++			q->so = rs_split(q, q->cx, q->cy, q->rh, q->rv);
++			q->si = rs_split(q, q->icx, q->icy, q->ih, q->iv);
++		}
++	}
++
++	if (ctx->plot->clip(ctx, clip) != NSERROR_OK) {
++		*ok = false;
++		return true;
++	}
++
++	/* runs of visible sides of one colour, clockwise, each one shape;
++	 * start after a side that is hidden or another colour */
++	start = 4;
++	for (k = 0; k < 4; k++) {
++		unsigned int prev = (k + 3) % 4;
++
++		if (vis[k] && (!vis[prev] ||
++				box->border[rs_side[prev]].c !=
++				box->border[rs_side[k]].c)) {
++			start = k;
++			break;
++		}
++	}
++	for (run = 0; run < 4; ) {
++		unsigned int first, last, n = 0, i;
++		css_color col;
++		plot_style_t style = {
++			.stroke_type = PLOT_OP_TYPE_NONE,
++			.fill_type = PLOT_OP_TYPE_SOLID,
++		};
++
++		if (start == 4) {
++			/* every side visible and one colour: the ring */
++			col = box->border[TOP].c;
++			pa.n = 0;
++			pa.any = false;
++			for (k = 0; k < 4; k++)
++				rs_outer_side(&pa, c, k);
++			if (pa.n + 1 <= RS_MAX)
++				pa.p[pa.n++] = PLOTTER_PATH_CLOSE;
++			pa.any = false;
++			for (k = 4; k-- > 0; )
++				rs_inner_side(&pa, c, k);
++			if (pa.n + 1 <= RS_MAX)
++				pa.p[pa.n++] = PLOTTER_PATH_CLOSE;
++			style.fill_colour = nscss_color_to_ns(col);
++			if (ctx->plot->path(ctx, &style, pa.p, pa.n,
++					rs_identity) != NSERROR_OK)
++				*ok = false;
++			return true;
++		}
++		first = (start + run) % 4;
++		if (!vis[first]) {
++			run++;
++			continue;
++		}
++		col = box->border[rs_side[first]].c;
++		last = first;
++		n = 1;
++		while (run + n < 4) {
++			unsigned int nx = (first + n) % 4;
++
++			if (!vis[nx] || box->border[rs_side[nx]].c != col)
++				break;
++			last = nx;
++			n++;
++		}
++		pa.n = 0;
++		pa.any = false;
++		for (i = 0; i < n; i++)
++			rs_outer_side(&pa, c, (first + i) % 4);
++		for (i = n; i-- > 0; )
++			rs_inner_side(&pa, c, (first + i) % 4);
++		if (pa.n + 1 <= RS_MAX)
++			pa.p[pa.n++] = PLOTTER_PATH_CLOSE;
++		style.fill_colour = nscss_color_to_ns(col);
++		if (ctx->plot->path(ctx, &style, pa.p, pa.n,
++				rs_identity) != NSERROR_OK)
++			*ok = false;
++		(void) last;
++		run += n;
++	}
++	return true;
++}
++
+ /**
+  * Draw borders for a box.
+  *
+@@ -565,6 +840,15 @@ html_redraw_borders(struct box *box,
+ 		}
+ 	}
+ 
++	/* a rounded border whose sides differ (VitaSurf) */
++	if (unit_len_ctx != NULL && box->style != NULL) {
++		bool ok = true;
++
++		if (rounded_sides(box, x, y, p_width, p_height, clip, scale,
++				unit_len_ctx, ctx, &ok))
++			return ok;
++	}
++
+ 	if (scale != 1.0) {
+ 		top *= scale;
+ 		right *= scale;

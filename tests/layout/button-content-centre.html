@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- A button's content is centred in it from top to bottom when the
+     button is taller than its content, as the HTML standard's anonymous
+     button content box has it (VitaSurf): NetSurf put it at the top, so
+     Audiobookshelf's 36 pixel filter and sort buttons had their text at
+     their top edge. Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+button { font: 16px/20px sans-serif; border: 2px solid #888; padding: 0 8px; margin: 4px; width: 160px; vertical-align: top; text-align: left; }
+span { display: block; }
+</style></head><body style="margin:0">
+<div style="height:40px;width:200px"><button id=b1 style="height:100%"><span id=s1>Full height</span></button></div>
+<button id=b2 style="height:64px"><span id=s2>One</span><span id=s3>Two</span></button>
+<button id=b3 style="height:60px;display:block"><span id=s4>Block</span></button>
+<button id=b4 style="height:60px;padding-top:10px"><span id=s5>Padded</span></button>
+<button id=b5><span id=s6>Auto height</span></button>
+<button id=b6 style="height:30px"><span id=s7>Taller</span><span>content</span></button>
+<script>
+function t(label, got, want) { console.log('button-content-centre: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+function offs(a, b) { return Math.round(document.getElementById(a).getBoundingClientRect().top - document.getElementById(b).getBoundingClientRect().top); }
+addEventListener('load', function () { setTimeout(function () {
+  /* the content's top, from the button's border edge */
+  t('in a 40px button, height 100%', offs('s1', 'b1'), 10);
+  t('two lines in 64px', offs('s2', 'b2'), 12);
+  t('the second line follows', offs('s3', 'b2'), 32);
+  t('display: block', offs('s4', 'b3'), 20);
+  t('with padding at the top', offs('s5', 'b4'), 25);
+  t('auto height', offs('s6', 'b5'), 2);
+  t('content taller than the button', offs('s7', 'b6'), 2);
+}, 0); });
+</script></body></html>

@@ -1,0 +1,75 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 877da0a..844da47 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6660,6 +6660,23 @@ static bool html_attr_any(const char *name)
+ 	return false;
+ }
+ 
++/**
++ * Whether an attribute of an element of an inline <svg> changes nothing
++ * the picture is drawn from (VitaSurf): the picture is made from the
++ * markup, which libsvgtiny reads for its geometry, its presentation
++ * attributes, its class, id and style, so only names it never reads.
++ * A test id set on an <svg> had Pinterest's page built again, 320 ms on
++ * the Vita in build 891's log.
++ */
++static bool html_svg_attr_quiet(const char *name)
++{
++	return strncasecmp(name, "data-", 5) == 0 ||
++		strncasecmp(name, "aria-", 5) == 0 ||
++		strcasecmp(name, "role") == 0 ||
++		strcasecmp(name, "tabindex") == 0 ||
++		strcasecmp(name, "focusable") == 0;
++}
++
+ /** Give the control already made for an element, if any, the name the
+  * element has now (VitaSurf); none is made for it here. */
+ static void html_control_rename(html_content *c, dom_node *node)
+@@ -7391,10 +7408,10 @@ content_done:
+ 			nsurl *url = NULL;
+ 
+ 			if (html_iframe_url(c, ch->node, &url) == NSERROR_OK &&
+-					url != NULL &&
+-					browser_window_iframe_node_at(c->bw,
+-						ch->node, url)) {
++					url != NULL) {
+ 				struct content_html_iframe *f;
++				bool there = browser_window_iframe_node_at(
++						c->bw, ch->node, url);
+ 
+ 				for (f = c->iframe; box != NULL && f != NULL;
+ 						f = f->next) {
+@@ -7404,6 +7421,22 @@ content_done:
+ 						nsurl_unref(f->url);
+ 					f->url = nsurl_ref(url);
+ 				}
++				/* Its frame not there yet (script made none
++				 * for it, past the frames it may make, or it
++				 * went elsewhere): the frames are made and sent
++				 * where their boxes' records say once the page
++				 * is laid out (browser_window_rebuild_iframes),
++				 * as building the page again would have them;
++				 * one with no box builds none either. A
++				 * srcdoc past the cap had NPR's page built
++				 * again, 1.3 s on the Vita in build 891's log
++				 * (VitaSurf). */
++				if (!there && box != NULL) {
++					c->iframes_unplaced = true;
++					abs_only = false;
++					if (res < BOX_RESTYLE_REFLOW)
++						res = BOX_RESTYLE_REFLOW;
++				}
+ 				special = false;
+ 			}
+ 			if (url != NULL)
+@@ -7613,7 +7646,8 @@ content_done:
+ 				strcasecmp(name, "target") == 0 &&
+ 				strcasecmp(dom_string_data(tag), "A") == 0)
+ 			special = false;
+-		if (html_node_is_svg(ch->node) ||
++		if ((html_node_is_svg(ch->node) &&
++				!html_svg_attr_quiet(name)) ||
+ 				strcasecmp(name, "slot") == 0 ||
+ 				(special && !html_attr_any(name) &&
+ 				 !(is_img && strcasecmp(name, "src") == 0))) {

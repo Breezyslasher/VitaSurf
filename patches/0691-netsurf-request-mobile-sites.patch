@@ -1,0 +1,73 @@
+diff --git a/desktop/options.h b/desktop/options.h
+index e599f9a..94387a2 100644
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -223,6 +223,13 @@ NSOPTION_INTEGER(scale, 100)
+ #endif
+ NSOPTION_INTEGER(device_scale, NSOPTION_DEVICE_SCALE_DEFAULT)
+ 
++/** Ask sites for their mobile versions by sending a phone browser's
++ * user agent, Chrome for Android's, in place of this browser's own
++ * (VitaSurf). Off by default: sites such as YouTube choose their mobile
++ * site from a list of phone browsers that no honest string for this
++ * one is on, and the user may choose to be taken for one. */
++NSOPTION_BOOL(request_mobile_sites, false)
++
+ /* Whether to reflow web pages while objects are fetching */
+ NSOPTION_BOOL(incremental_reflow, true)
+ 
+diff --git a/utils/useragent.c b/utils/useragent.c
+index 2d57200..2b2dd03 100644
+--- a/utils/useragent.c
++++ b/utils/useragent.c
+@@ -26,9 +26,25 @@
+ #include "desktop/version.h"
+ #include "utils/log.h"
+ #include "utils/useragent.h"
++#include "utils/nsoption.h"
+ 
+ static const char *core_user_agent_string = NULL;
+ 
++/** the string was replaced at runtime, and stays (VitaSurf) */
++static bool core_user_agent_overridden = false;
++
++/*
++ * The user agent sent while the request_mobile_sites option is on
++ * (VitaSurf): Chrome for Android's, in the reduced form Chrome itself
++ * sends, of the version the Home Assistant string names. Sites that
++ * pick their mobile site from a list of phone browsers (YouTube sends
++ * m.youtube.com to it, and this browser's own string to the desktop
++ * site) find it there; the engine's interfaces are Chrome's shape.
++ */
++static const char mobile_user_agent_string[] =
++	"Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 "
++	"(KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
++
+ #ifndef NETSURF_UA_FORMAT_STRING
+ #define NETSURF_UA_FORMAT_STRING "Mozilla/5.0 (%s) NetSurf/%d.%d"
+ #endif
+@@ -120,6 +136,7 @@ user_agent_override(const char *ua)
+ 		return;
+ 	free_user_agent_string();
+ 	core_user_agent_string = copy;
++	core_user_agent_overridden = true;
+ }
+ #endif
+ 
+@@ -129,6 +146,10 @@ user_agent_string(void)
+ {
+         if (core_user_agent_string == NULL)
+                 user_agent_build_string();
++	/* a phone browser's, where the user asked for mobile sites, unless
++	 * the string was replaced at runtime (VitaSurf) */
++	if (!core_user_agent_overridden && nsoption_bool(request_mobile_sites))
++		return mobile_user_agent_string;
+ 	return core_user_agent_string;
+ }
+ 
+@@ -141,4 +162,5 @@ free_user_agent_string(void)
+ 		free((void *)core_user_agent_string);
+ 		core_user_agent_string = NULL;
+ 	}
++	core_user_agent_overridden = false;
+ }

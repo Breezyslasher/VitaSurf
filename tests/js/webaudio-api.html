@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<!-- The Web Audio API's objects and offline rendering (VitaSurf). Each
+     answer is what Chrome gives, numbers rendered to 4 places; the page
+     runs in Chrome as it is. Expected: every line PASS. -->
+<html><head><meta charset="utf-8"></head><body>
+<script>
+var WANT = {
+"iface AudioContext": "function 0 BaseAudioContext",
+"iface OfflineAudioContext": "function 1 BaseAudioContext",
+"iface GainNode": "function 1 AudioNode",
+"iface AudioParam": "function 0 Object",
+"iface AudioBuffer": "function 1 Object",
+"iface IIRFilterNode": "function 2 AudioNode",
+"tag": "[object OfflineAudioContext] [object GainNode] [object AudioParam] [object AudioBuffer]",
+"illegal AudioNode": "TypeError",
+"GainNode needs new": "TypeError",
+"GainNode bad context": "TypeError",
+"offline ctor errors": "NotSupportedError NotSupportedError NotSupportedError TypeError",
+"offline basics": "44100 1 0.5 suspended 1 0",
+"options form": "2 128 8000",
+"destination": "2 explicit speakers 2 1 0",
+"gain defaults": "1 -3.4028234663852886e+38 3.4028234663852886e+38 a-rate",
+"osc defaults": "440 -22050 22050 0 sine",
+"biquad defaults": "350 0 22050 lowpass 1 0 1541.273681640625",
+"param value": "0.30000001192092896",
+"param non-finite": "TypeError",
+"param negative time": "RangeError",
+"exp ramp zero": "RangeError",
+"curve short": "InvalidStateError",
+"curve overlap": "NotSupportedError",
+"chained": "true",
+"enum attr ignored": "sine sawtooth",
+"osc custom": "InvalidStateError",
+"channelCount 0": "NotSupportedError",
+"panner max mode": "NotSupportedError",
+"splitter": "6 6 explicit discrete InvalidStateError",
+"merger": "4 1 1 explicit",
+"connect returns": "true undefined",
+"connect bad output": "IndexSizeError",
+"connect other ctx": "InvalidAccessError",
+"disconnect unconnected": "InvalidAccessError",
+"buffer": "2 100 44100 0.0023 true",
+"buffer channel range": "IndexSizeError",
+"copyFrom/To": "5,6,0,0 0,0,5,6",
+"createBuffer errors": "NotSupportedError NotSupportedError NotSupportedError",
+"start twice": "InvalidStateError",
+"stop before start": "InvalidStateError",
+"delay max": "NotSupportedError 1 2",
+"analyser": "2048 1024 -100 -30 0.8 IndexSizeError IndexSizeError",
+"iir errors": "NotSupportedError InvalidStateError InvalidStateError",
+"periodic wave": "IndexSizeError IndexSizeError",
+"script": "1024 2 IndexSizeError IndexSizeError",
+"waveshaper": " none InvalidAccessError 2 3",
+"compressor": "-24 30 12 0.003 0.25 0 k-rate InvalidStateError",
+"render constant": "0.25 0.25 0.25 3 1",
+"render ramp": "0.0000 0.2500 0.5000 0.7500",
+"render buffer": "1 2 3 0 0",
+"render half speed": "1 1.5 2 2.5",
+"render gain 0.5 stereo": "0.5 -0.5",
+"render sine sum": "0.0000 1.0000",
+"render ended": "ended 1",
+"render state": "running closed true",
+"render twice": "InvalidStateError",
+"complete event": "complete true 100",
+"biquad response": "0.7071 1.0000",
+"iir response": "0.5000",
+"panner left": "1.0000 0.0000",
+"stereo panner": "0.7071 0.7071",
+"delay render": "0 0 1 0",
+"suspend": "suspended 256 running",
+"decode bad data": "EncodingError EncodingError",
+"decode wav": "1 4410 0.5000 0.5000 44100",
+"decode detached": "DataCloneError",
+"constant source offset k": "true",
+"audio context": "true suspended",
+};
+var got = {}, done = 0;
+function t(label, value) {
+  got[label] = String(value);
+  var w = WANT[label];
+  console.log('webaudio-api: ' + label + (w === undefined ? ' GOT ' + value :
+    (String(value) === w ? ' PASS' : ' FAIL ' + value + ' want ' + w)));
+}
+function err(f) { try { f(); return 'none'; } catch (e) { return e.name; } }
+function f4(x) { return (Math.round(x * 10000) / 10000).toFixed(4); }
+function proto(F) { var p = Object.getPrototypeOf(F.prototype); return p.constructor.name; }
+var steps = [];
+function later(fn) { steps.push(fn); }
+
+['AudioContext', 'OfflineAudioContext', 'GainNode', 'AudioParam', 'AudioBuffer', 'IIRFilterNode'].forEach(function (n) {
+  t('iface ' + n, typeof window[n] + ' ' + window[n].length + ' ' + proto(window[n]));
+});
+var oc = new OfflineAudioContext(1, 22050, 44100);
+var g = oc.createGain();
+t('tag', [oc, g, g.gain, oc.createBuffer(1, 1, 44100)].map(function (o) { return Object.prototype.toString.call(o); }).join(' '));
+t('illegal AudioNode', err(function () { new AudioNode(); }));
+t('GainNode needs new', err(function () { GainNode(oc); }));
+t('GainNode bad context', err(function () { new GainNode({}); }));
+t('offline ctor errors', [err(function () { new OfflineAudioContext(0, 10, 44100); }),
+  err(function () { new OfflineAudioContext(1, 0, 44100); }),
+  err(function () { new OfflineAudioContext(1, 10, 1000); }),
+  err(function () { new OfflineAudioContext(1, 10); })].join(' '));
+t('offline basics', [oc.sampleRate, oc.destination.channelCount, oc.length / oc.sampleRate, oc.state, oc.destination.numberOfInputs, oc.currentTime].join(' '));
+var oc2 = new OfflineAudioContext({ numberOfChannels: 2, length: 128, sampleRate: 8000 });
+t('options form', [oc2.destination.channelCount, oc2.length, oc2.sampleRate].join(' '));
+var d = oc2.destination;
+t('destination', [d.channelCount, d.channelCountMode, d.channelInterpretation, d.maxChannelCount, d.numberOfInputs, d.numberOfOutputs].join(' '));
+t('gain defaults', [g.gain.value, g.gain.minValue, g.gain.maxValue, g.gain.automationRate].join(' '));
+var o = oc.createOscillator();
+t('osc defaults', [o.frequency.value, o.frequency.minValue, o.frequency.maxValue, o.detune.value, o.type].join(' '));
+var bq = oc.createBiquadFilter();
+t('biquad defaults', [bq.frequency.value, bq.frequency.minValue, bq.frequency.maxValue, bq.type, bq.Q.value, bq.gain.value, bq.gain.maxValue].join(' '));
+g.gain.value = 0.3;
+t('param value', g.gain.value);
+t('param non-finite', err(function () { g.gain.value = NaN; }));
+t('param negative time', err(function () { g.gain.setValueAtTime(1, -1); }));
+t('exp ramp zero', err(function () { g.gain.exponentialRampToValueAtTime(0, 1); }));
+t('curve short', err(function () { g.gain.setValueCurveAtTime([1], 0, 1); }));
+var g2 = oc.createGain();
+g2.gain.setValueCurveAtTime([0, 1], 0.1, 0.2);
+t('curve overlap', err(function () { g2.gain.setValueAtTime(1, 0.2); }));
+t('chained', g2.gain.setValueAtTime(1, 0.5) === g2.gain);
+o.type = 'bogus';
+var tv = o.type; o.type = 'sawtooth';
+t('enum attr ignored', tv + ' ' + o.type);
+t('osc custom', err(function () { o.type = 'custom'; }));
+t('channelCount 0', err(function () { g.channelCount = 0; }));
+t('panner max mode', err(function () { oc.createPanner().channelCountMode = 'max'; }));
+var sp = oc.createChannelSplitter();
+t('splitter', [sp.numberOfOutputs, sp.channelCount, sp.channelCountMode, sp.channelInterpretation, err(function () { sp.channelCount = 2; })].join(' '));
+var mg = oc.createChannelMerger(4);
+t('merger', [mg.numberOfInputs, mg.numberOfOutputs, mg.channelCount, mg.channelCountMode].join(' '));
+t('connect returns', (g.connect(bq) === bq) + ' ' + g.connect(bq.frequency));
+t('connect bad output', err(function () { g.connect(bq, 1); }));
+t('connect other ctx', err(function () { g.connect(oc2.destination); }));
+t('disconnect unconnected', err(function () { g.disconnect(mg); }));
+var b = oc.createBuffer(2, 100, 44100);
+t('buffer', [b.numberOfChannels, b.length, b.sampleRate, f4(b.duration), b.getChannelData(0) === b.getChannelData(0)].join(' '));
+t('buffer channel range', err(function () { b.getChannelData(2); }));
+var from = new Float32Array(4); b.getChannelData(1).set([1, 2, 3, 4, 5, 6], 94);
+b.copyFromChannel(from, 1, 98);
+var b2 = oc.createBuffer(1, 4, 44100); b2.copyToChannel(new Float32Array([5, 6, 7]), 0, 2);
+t('copyFrom/To', [Array.from(from).join(','), Array.from(b2.getChannelData(0)).join(',')].join(' '));
+t('createBuffer errors', [err(function () { oc.createBuffer(0, 1, 44100); }), err(function () { oc.createBuffer(1, 0, 44100); }),
+  err(function () { oc.createBuffer(1, 1, 100); })].join(' '));
+var s1 = oc.createBufferSource(); s1.start();
+t('start twice', err(function () { s1.start(); }));
+t('stop before start', err(function () { oc.createOscillator().stop(); }));
+t('delay max', [err(function () { oc.createDelay(0); }), oc.createDelay().delayTime.maxValue, oc.createDelay(2).delayTime.maxValue].join(' '));
+var an = oc.createAnalyser();
+t('analyser', [an.fftSize, an.frequencyBinCount, an.minDecibels, an.maxDecibels, f4(an.smoothingTimeConstant).replace(/0+$/, ''),
+  err(function () { an.fftSize = 100; }), err(function () { an.minDecibels = -10; })].join(' '));
+t('iir errors', [err(function () { oc.createIIRFilter([], [1]); }), err(function () { oc.createIIRFilter([0], [1]); }),
+  err(function () { oc.createIIRFilter([1], [0]); })].join(' '));
+t('periodic wave', [err(function () { oc.createPeriodicWave([1, 2], [1]); }), err(function () { oc.createPeriodicWave([1], [1]); })].join(' '));
+var scr = oc.createScriptProcessor(1024, 2, 1);
+t('script', [scr.bufferSize, scr.channelCount, err(function () { oc.createScriptProcessor(1000); }),
+  err(function () { oc.createScriptProcessor(256, 0, 0); })].join(' '));
+var ws = oc.createWaveShaper();
+t('waveshaper', [ws.curve, ws.oversample, err(function () { ws.curve = new Float32Array(1); }),
+  (ws.curve = new Float32Array([0, 1]), ws.curve.length), (ws.curve = new Float32Array([0, 1, 2]), ws.curve.length)].join(' '));
+var dc = oc.createDynamicsCompressor();
+t('compressor', [dc.threshold.value, dc.knee.value, dc.ratio.value, f4(dc.attack.value).replace(/0+$/, ''), dc.release.value, dc.reduction,
+  dc.ratio.automationRate, err(function () { dc.ratio.automationRate = 'a-rate'; })].join(' '));
+
+function render(len, ch, rate, build) {
+  var c = new OfflineAudioContext(ch, len, rate);
+  build(c);
+  return c.startRendering();
+}
+later(function () {
+  return render(128, 1, 44100, function (c) {
+    var k = c.createConstantSource(); k.offset.value = 0.25; k.connect(c.destination); k.start();
+  }).then(function (buf) {
+    var d = buf.getChannelData(0);
+    t('render constant', [d[0], d[64], d[127], 3, buf.numberOfChannels].join(' '));
+  });
+});
+later(function () {
+  return render(4000, 1, 4000, function (c) {
+    var k = c.createConstantSource(); k.offset.setValueAtTime(0, 0); k.offset.linearRampToValueAtTime(1, 1);
+    k.connect(c.destination); k.start();
+  }).then(function (buf) {
+    var d = buf.getChannelData(0);
+    t('render ramp', [d[0], d[1000], d[2000], d[3000]].map(f4).join(' '));
+  });
+});
+later(function () {
+  return render(5, 1, 8000, function (c) {
+    var b = c.createBuffer(1, 3, 8000); b.copyToChannel(new Float32Array([1, 2, 3]), 0);
+    var s = c.createBufferSource(); s.buffer = b; s.connect(c.destination); s.start();
+  }).then(function (buf) { t('render buffer', Array.from(buf.getChannelData(0)).join(' ')); });
+});
+later(function () {
+  return render(4, 1, 8000, function (c) {
+    var b = c.createBuffer(1, 8, 8000); b.copyToChannel(new Float32Array([1, 2, 3, 4, 5, 6, 7, 8]), 0);
+    var s = c.createBufferSource(); s.buffer = b; s.playbackRate.value = 0.5; s.connect(c.destination); s.start();
+  }).then(function (buf) { t('render half speed', Array.from(buf.getChannelData(0)).join(' ')); });
+});
+later(function () {
+  return render(16, 2, 8000, function (c) {
+    var b = c.createBuffer(2, 16, 8000); b.getChannelData(0).fill(1); b.getChannelData(1).fill(-1);
+    var s = c.createBufferSource(); s.buffer = b; var g = c.createGain(); g.gain.value = 0.5;
+    s.connect(g); g.connect(c.destination); s.start();
+  }).then(function (buf) { t('render gain 0.5 stereo', buf.getChannelData(0)[4] + ' ' + buf.getChannelData(1)[4]); });
+});
+later(function () {
+  return render(44100, 1, 44100, function (c) {
+    var o = c.createOscillator(); o.frequency.value = 441; o.connect(c.destination); o.start();
+  }).then(function (buf) {
+    var d = buf.getChannelData(0), sum = 0, peak = 0;
+    for (var i = 0; i < d.length; i++) { sum += d[i]; peak = Math.max(peak, Math.abs(d[i])); }
+    t('render sine sum', f4(sum / d.length) + ' ' + f4(peak));
+  });
+});
+later(function () {
+  var c = new OfflineAudioContext(1, 1024, 8000), n = 0, ev = '';
+  var s = c.createBufferSource(); s.buffer = c.createBuffer(1, 100, 8000);
+  s.onended = function (e) { n++; ev = e.type; };
+  s.connect(c.destination); s.start();
+  return c.startRendering().then(function () {
+    return new Promise(function (r) { setTimeout(r, 50); });
+  }).then(function () { t('render ended', ev + ' ' + n); });
+});
+later(function () {
+  var c = new OfflineAudioContext(1, 128, 8000), seen = [];
+  c.onstatechange = function () { seen.push(c.state); };
+  var p = c.startRendering();
+  return Promise.all([p, c.startRendering().then(function () { return 'ok'; }, function (e) { return e.name; })]).then(function (r) {
+    return new Promise(function (res) { setTimeout(res, 20); }).then(function () {
+      t('render state', seen.join(' ') + ' ' + (r[0] instanceof AudioBuffer));
+      t('render twice', r[1]);
+    });
+  });
+});
+later(function () {
+  var c = new OfflineAudioContext(1, 100, 8000);
+  return new Promise(function (res) {
+    c.oncomplete = function (e) { t('complete event', e.type + ' ' + (e instanceof OfflineAudioCompletionEvent) + ' ' + e.renderedBuffer.length); res(); };
+    c.startRendering();
+  });
+});
+later(function () {
+  var c = new OfflineAudioContext(1, 128, 44100), f = c.createBiquadFilter();
+  f.frequency.value = 1000; f.Q.value = -3.0103;
+  var hz = new Float32Array([1000, 10]), m = new Float32Array(2), ph = new Float32Array(2);
+  f.getFrequencyResponse(hz, m, ph);
+  t('biquad response', f4(m[0]) + ' ' + f4(m[1]));
+  var iir = c.createIIRFilter([0.5], [1]);
+  iir.getFrequencyResponse(new Float32Array([100]), m.subarray(0, 1), ph.subarray(0, 1));
+  t('iir response', f4(m[0]));
+});
+later(function () {
+  return render(128, 2, 8000, function (c) {
+    var k = c.createConstantSource(), p = c.createPanner();
+    p.panningModel = 'equalpower'; p.positionX.value = -1;
+    k.connect(p); p.connect(c.destination); k.start();
+  }).then(function (buf) {
+    var l = buf.getChannelData(0)[64], r = buf.getChannelData(1)[64];
+    var n = Math.hypot(l, r);
+    t('panner left', f4(l / n) + ' ' + f4(r / n));
+  });
+});
+later(function () {
+  return render(128, 2, 8000, function (c) {
+    var k = c.createConstantSource(), p = c.createStereoPanner();
+    k.connect(p); p.connect(c.destination); k.start();
+  }).then(function (buf) { t('stereo panner', f4(buf.getChannelData(0)[10]) + ' ' + f4(buf.getChannelData(1)[10])); });
+});
+later(function () {
+  return render(512, 1, 8000, function (c) {
+    var b = c.createBuffer(1, 1, 8000); b.getChannelData(0)[0] = 1;
+    var s = c.createBufferSource(); s.buffer = b;
+    var dl = c.createDelay(); dl.delayTime.value = 200 / 8000;
+    s.connect(dl); dl.connect(c.destination); s.start();
+  }).then(function (buf) { var d = buf.getChannelData(0); t('delay render', [d[0], d[199], Math.round(d[200]), d[201]].join(' ')); });
+});
+later(function () {
+  var c = new OfflineAudioContext(1, 1024, 8000), at = '';
+  c.suspend(256 / 8000).then(function () { at = c.state + ' ' + Math.round(c.currentTime * 8000); c.resume(); });
+  return c.startRendering().then(function () { t('suspend', at + ' ' + 'running'); });
+});
+later(function () {
+  var c = new OfflineAudioContext(1, 128, 44100), cb = '';
+  return c.decodeAudioData(new Uint8Array([1, 2, 3, 4, 5]).buffer, null, function (e) { cb = e.name; })
+    .then(function () { return 'ok'; }, function (e) { return e.name; })
+    .then(function (n) { t('decode bad data', cb + ' ' + n); });
+});
+later(function () {
+  /* a WAV of 0.1 s at 44100 Hz, every sample 0.5 */
+  var n = 4410, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf), i;
+  function str(o, s) { for (var k = 0; k < s.length; k++) v.setUint8(o + k, s.charCodeAt(k)); }
+  str(0, 'RIFF'); v.setUint32(4, 36 + n * 2, true); str(8, 'WAVE'); str(12, 'fmt ');
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, 44100, true);
+  v.setUint32(28, 88200, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, n * 2, true);
+  for (i = 0; i < n; i++) v.setInt16(44 + i * 2, 16384, true);
+  var c = new OfflineAudioContext(1, 128, 44100);
+  return c.decodeAudioData(buf).then(function (ab) {
+    var d = ab.getChannelData(0);
+    t('decode wav', [ab.numberOfChannels, ab.length, f4(d[10]), f4(d[2000]), ab.sampleRate].join(' '));
+    return c.decodeAudioData(buf).then(function () { return 'ok'; }, function (e) { return e.name; }).then(function (r) { t('decode detached', r); });
+  });
+});
+later(function () {
+  t('constant source offset k', new OfflineAudioContext(1, 1, 8000).createConstantSource().offset.automationRate === 'a-rate');
+  var ac = new AudioContext();
+  t('audio context', (ac.sampleRate > 0) + ' ' + ac.state);
+  return ac.close();
+});
+function run() {
+  var f = steps.shift();
+  if (!f) { console.log('webaudio-api: done'); return; }
+  Promise.resolve().then(f).catch(function (e) { console.log('webaudio-api: step threw ' + e); }).then(run);
+}
+run();
+</script></body></html>

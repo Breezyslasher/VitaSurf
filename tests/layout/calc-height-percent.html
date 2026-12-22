@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- A percentage height inside a box whose height is a calc() resolves
+     against that box's height, as CSS 2.1 10.5 has it for any specified
+     height (VitaSurf): NetSurf read a calc() height as auto there, so a
+     height: 100% pane inside calc(100% - 64px) took its content's height
+     and did not scroll. Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"></head><body style="margin:0">
+<div style="height:300px">
+ <div style="height:50%"><div id=p1 style="height:100%"></div></div>
+ <div style="height:calc(200px)"><div id=p2 style="height:100%"></div></div>
+ <div style="height:calc(50%)"><div id=p3 style="height:100%"></div></div>
+ <div style="height:calc(50% - 10px)"><div id=p4 style="height:100%"></div></div>
+ <div style="height:calc(50% - 10px)"><div id=p5 style="height:50px"></div><div id=p6 style="height:50%"></div></div>
+ <div style="height:calc(100px + 20px);overflow:hidden"><div id=p7 style="height:100%;overflow-y:auto"><div style="height:1000px"></div></div></div>
+ <div style="height:calc(10% + 30px)"><div id=p8 style="min-height:100%"></div></div>
+</div>
+<script>
+function t(label, got, want) { console.log('calc-height-percent: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+setTimeout(function () {
+  var want = {p1: 150, p2: 200, p3: 150, p4: 140, p5: 50, p6: 70, p7: 120, p8: 60};
+  Object.keys(want).forEach(function (k) {
+    t(k, Math.round(document.getElementById(k).getBoundingClientRect().height), want[k]);
+  });
+  var s = document.getElementById('p7');
+  t('the pane scrolls', s.scrollHeight > s.clientHeight, true);
+}, 300);
+</script></body></html>

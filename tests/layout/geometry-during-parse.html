@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<!-- A geometry read during the parse lays out what is parsed so far, as
+     a browser does (VitaSurf): NetSurf built no boxes until the parse
+     ended, and every read before it answered 0. YouTube's player is
+     made by a script the parser runs, measures its own box once to size
+     its video, and measures again only on a window resize, so its video
+     was 640 by 0 and nothing was drawn. This page has the player's CSS
+     (a 16:9 box, the player filling it, a container with no height of
+     its own and a video of height 100% in it), sizes the video the way
+     the player does, reads an element parsed after that first layout,
+     and has a form and an image after them, which the page's own boxes,
+     built when the parse ends, must still have. Expected: every line
+     PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+#wrap { width: 400px }
+#head { height: 50px }
+.player-size { position: relative; width: 100%; padding-bottom: 56.25% }
+.html5-video-player { position: absolute; top: 0; left: 0; right: 0; bottom: 0 }
+.html5-video-container { position: relative }
+.video-stream { position: absolute; top: 0; left: 0; width: 100%; height: 100% }
+p { height: 10px; margin: 0 }
+</style></head><body><div id="wrap">
+<div id="head"></div>
+<div class="player-size" id="ps"></div>
+<script>
+var got = {};
+(function () {
+  var p = document.createElement('div');
+  p.className = 'html5-video-player';
+  var c = document.createElement('div');
+  c.className = 'html5-video-container';
+  var v = document.createElement('video');
+  v.className = 'video-stream';
+  v.id = 'vid';
+  c.appendChild(v);
+  p.appendChild(c);
+  document.getElementById('ps').appendChild(p);
+  got.pw = p.clientWidth;
+  got.ph = p.clientHeight;
+  got.top = document.getElementById('ps').offsetTop;
+  /* the player sizes its video from its own box, when it has area */
+  if (got.pw * got.ph > 0) {
+    v.style.width = got.pw + 'px';
+    v.style.height = got.ph + 'px';
+  }
+})();
+</script>
+<div style="height:1990px"></div><p id="p199"></p>
+<script>
+got.last = document.getElementById('p199').offsetTop;
+got.lastH = document.getElementById('p199').getBoundingClientRect().height;
+</script>
+<form id="f" action="#"><input id="in" name="q" value="x"></form>
+<img id="im" src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=">
+</div>
+<script>
+function t(label, got, want) { console.log('geometry-during-parse: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+var imgLoaded = false;
+document.getElementById('im').addEventListener('load', function () { imgLoaded = true; });
+addEventListener('load', function () { setTimeout(function () {
+  var v = document.getElementById('vid').getBoundingClientRect();
+  t('the player measured itself during the parse', got.pw + 'x' + got.ph, '400x225');
+  t('an element above it, during the parse', got.top, 50);
+  t('an element parsed after that layout, during the parse', got.last + ' ' + got.lastH, '2265 10');
+  t('the video the player sized, once loaded', Math.round(v.width) + 'x' + Math.round(v.height), '400x225');
+  t('a form parsed after it has its control', document.getElementById('f').elements.length + ' ' + (document.getElementById('in').getBoundingClientRect().height > 0), '1 true');
+  t('an image parsed after it loads', (imgLoaded || document.getElementById('im').complete) + ' ' + document.getElementById('im').naturalWidth, 'true 1');
+  t('the last paragraph, once loaded', document.getElementById('p199').offsetTop, 2265);
+}, 0); });
+</script>
+</body></html>

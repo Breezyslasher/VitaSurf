@@ -1,0 +1,136 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 6a3be0a..95bbed4 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5148,6 +5148,8 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 	/* out, and built again from the document, taking back the images
+ 	 * it shows as a rebuild of the whole tree does */
+ 	styles = b->styles;
++	/* where it painted, for a layout of it alone to draw again */
++	html_rebuilt_area_note(c, b);
+ 	objects = rebuild_take_objects(c, b);
+ 	if (!box_hide_element(c, b)) {
+ 		/* cannot happen after rebuild_root_ok; the objects go back */
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 4f68fcd..738aa37 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2731,6 +2731,8 @@ static void html_reformat(struct content *c, int width, int height)
+ 	nsu_getmonotonic_ms(&ms_before);
+ 
+ 	htmlc->reflowing = true;
++	/* the whole page is drawn again after it (VitaSurf) */
++	htmlc->rebuilt_area.x0 = htmlc->rebuilt_area.x1 = 0;
+ 
+ 
+ 	htmlc->unit_len_ctx.viewport_width = css_unit_device2css_px(
+@@ -4999,6 +5001,9 @@ static const char *html_partial_why = "";
+  * 485 times in the native harness, each read laying out the whole page
+  * first, 60 to 95 ms each on the Vita in build 832's log.
+  */
++static void html_animation_area_of(html_content *c, struct box *box,
++		struct rect *area);
++
+ static bool html_reflow_partial(html_content *c, struct box *box,
+ 		bool built_inside)
+ {
+@@ -5008,6 +5013,8 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	uint64_t t0 = 0, t1 = 0;
+ 	unsigned sel_end;
+ 	bool ok, sel_ok;
++	struct rect area = { 1, 1, 0, 0 };
++	int was_w = base->width, was_h = base->height;
+ 
+ 	static int off = -1;
+ 
+@@ -5035,6 +5042,14 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	/* where the text after the box begins, if its labels hold */
+ 	sel_end = html_textselection_label_box(box);
+ 	sel_ok = html_textselection_box_ends_at(box, sel_end);
++	/* what it painted before, to draw again (VitaSurf): a box built
++	 * again has no place yet, and what its old boxes painted was noted
++	 * as they went (html_rebuilt_area_note) */
++	if (c->rebuilt_area.x0 < c->rebuilt_area.x1)
++		area = c->rebuilt_area;
++	c->rebuilt_area.x0 = c->rebuilt_area.x1 = 0;
++	if (box->width != UNKNOWN_WIDTH)
++		html_animation_area_of(c, box, &area);
+ 	base->locked = true;
+ 	c->reflowing = true;
+ 	ok = layout_absolute_again(c, box);
+@@ -5078,6 +5093,25 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+ 	/* what was built is laid out now */
+ 	if (built_inside)
+ 		c->restyle_built = false;
++	/*
++	 * Only the box was laid out, so only where it painted before and
++	 * where it paints now is drawn again, where the page kept its size
++	 * (VitaSurf): the window's reformat had drawn the whole screen,
++	 * and youtube.com's controls, laid out alone for each tick of its
++	 * clock and progress bar, had it drawn three times a second, 90 ms
++	 * each, with every area over its video painted again, in build
++	 * 1027's log. A reformat in the background still has the window
++	 * place its frames, hide its caret and keep its scroll anchor.
++	 */
++	if (base->width == was_w && base->height == was_h) {
++		html_animation_area_of(c, box, &area);
++		data.background = true;
++		content_broadcast(base, CONTENT_MSG_REFORMAT, &data);
++		if (area.x0 < area.x1)
++			content__request_redraw(base, area.x0, area.y0,
++					area.x1 - area.x0, area.y1 - area.y0);
++		return true;
++	}
+ 	data.background = false;
+ 	content_broadcast(base, CONTENT_MSG_REFORMAT, &data);
+ 	return true;
+@@ -5612,6 +5646,21 @@ static void html_animation_area_of(html_content *c, struct box *box,
+ 		}
+ }
+ 
++/* exported function documented in html/private.h */
++void html_rebuilt_area_note(html_content *c, struct box *box)
++{
++	struct rect area = { 1, 1, 0, 0 };
++
++	html_animation_area_of(c, box, &area);
++	if (area.x0 >= area.x1)
++		return;
++	if (c->rebuilt_area.x0 >= c->rebuilt_area.x1)
++		c->rebuilt_area = area;
++	else
++		html_area_add(&c->rebuilt_area, area.x0, area.y0, area.x1,
++				area.y1);
++}
++
+ static void html_animation_area(html_content *c, dom_node *n,
+ 		struct rect *area)
+ {
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 78db97c..c166e25 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -214,6 +214,10 @@ typedef struct html_content {
+ 	 * they have no place until the tree is laid out, so that cannot
+ 	 * wait for the pointer to rest */
+ 	bool restyle_built;
++	/** where the boxes a restyle built again in place had painted,
++	 * for a layout of the box alone to draw again with where the new
++	 * ones paint (VitaSurf); empty while x0 >= x1 */
++	struct rect rebuilt_area;
+ 	/** an iframe's box was built in place (VitaSurf): its window is
+ 	 * made, or tied to it, once the tree is laid out (html_reformat) */
+ 	bool iframes_unplaced;
+@@ -957,6 +961,12 @@ void html_restyle_area_note(struct html_content *c, struct box *box);
+  */
+ void html_restyle_area_before(struct html_content *c, struct box *box);
+ 
++/**
++ * Note where a box about to be built again in place paints, as it was
++ * last laid out (VitaSurf), for html_reflow_partial() to draw again.
++ */
++void html_rebuilt_area_note(struct html_content *c, struct box *box);
++
+ /**
+  * Gather into \a area, or stop gathering with NULL, giving back what
+  * was being gathered into before, for the caller to put back.

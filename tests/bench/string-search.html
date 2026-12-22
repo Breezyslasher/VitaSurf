@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<!--
+  An ad scanner's loop (VitaSurf, patch 0515), as build 806's log showed
+  one on ESPN running a timer of 256 s: a block list of 400 addresses
+  looked for in 40 KB of markup with indexOf and includes, regular
+  expressions tested over it (case-blind, alternatives, a class first,
+  an anchored one), and an obfuscator's string table looked up by
+  '0x..' strings at each property name. In the native harness, indexOf
+  760 ms to 76 ms, includes 730 ms to 76 ms, the expressions 400 ms to
+  27 ms, the table loop 91 ms to 55 ms.
+-->
+<html><head><meta charset="utf-8"><title>string search</title></head>
+<body><script>
+(function () {
+  var words = 'div span class style href src script iframe width height data-ad px none block'.split(' ');
+  var seed = 7; function rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; }
+  var text = '', i, k, t, r = [], hits = 0;
+  while (text.length < 40000) text += '<' + words[rnd(words.length)] + ' ' + words[rnd(words.length)] + '="' + words[rnd(words.length)] + rnd(1000) + '">';
+  var list = []; for (i = 0; i < 400; i++) list.push({ dl: 'ads' + i + '.example' + (i % 7) + '.com' });
+  t = performance.now();
+  for (k = 0; k < 20; k++) for (i = 0; i < list.length; i++) if (text.indexOf(list[i].dl) !== -1) hits++;
+  r.push('indexOf ' + (performance.now() - t).toFixed(1));
+  t = performance.now();
+  for (k = 0; k < 20; k++) for (i = 0; i < list.length; i++) if (text.includes(list[i].dl)) hits++;
+  r.push('includes ' + (performance.now() - t).toFixed(1));
+  var res = [/doubleclick\.net/, /adsrvr\.org\/bid/i, /(?:ads|track)\.[a-z]+\.com/, /^https?:\/\/x/, /[?&]adid=/, /\.adnxs\.|\.pubmatic\./, /googlesyndication/i];
+  t = performance.now();
+  for (k = 0; k < 100; k++) for (i = 0; i < res.length; i++) if (res[i].test(text)) hits++;
+  r.push('expressions ' + (performance.now() - t).toFixed(1));
+  var tbl = []; for (i = 0; i < 1400; i++) tbl.push('s' + i);
+  var look = function (c) {
+    c = c - 0x0;
+    var e = tbl[c];
+    if (look.init === undefined) { look.cache = {}; look.init = true; }
+    var v = look.cache[c];
+    if (v === undefined) { look.cache[c] = e; } else { e = v; }
+    return e;
+  };
+  var less = { f: function (a, b) { return a < b; } };
+  var mf = { customURL: list };
+  look('0xe6'); look.cache[0xe6] = 'customURL'; look.cache[0x72] = 'length'; look.cache[0x52b] = 'includes';
+  var tq = 'https://cdn.example.org/some/creative/path/image.png?x=1';
+  t = performance.now();
+  for (k = 0; k < 300; k++)
+    for (var tr = 0; less.f(tr, mf[look('0xe6')][look('0x72')]); tr++)
+      if (mf.customURL[tr].dl && tq[look('0x52b')](mf[look('0xe6')][tr].dl)) hits++;
+  r.push('table loop ' + (performance.now() - t).toFixed(1));
+  console.log('string-search: ' + r.join(' ms, ') + ' ms (' + hits + ')');
+})();
+</script></body></html>

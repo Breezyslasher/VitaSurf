@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>The HTML standard's tree construction</title></head>
+<body><pre id="out"></pre>
+<!-- What the parser makes of markup pages really have wrong, every answer
+     Chrome's. PASS or FAIL in the console. The whole of the web platform
+     tests' cases: tree-construction.py. -->
+<script>
+var IN = [
+  '<style><!-- p{} </style><p>after an unclosed comment in a style',
+  '<script><!-- var a; <\/script><p>and in a script',
+  '<script><!-- document.write("<script><\/script>"); --><\/script><p>a script in a script',
+  '<title>a <b>&amp; <!-- c</title><p>x', '<textarea>\n\na</textarea>', '<a href="?a=1&copy=2&d">&notit; &NotEqualTilde;</a>',
+  'FOO<!-- a --!>BAR<!-->BAZ<!--->Q<!- x>', '<o:p>w</o:p><p>x', '<b><p>1</b>2</p>3', '<a>1<a>2<div>3</a>4', '<b><i><u>x</b>y</i>z',
+  '<table><tr><script>1<\/script><td>a</table>', '<table>x<tr><td>y</td>z</tr></table>', '<table><!-- c --><style></style><form><input type=hidden><input>',
+  '<select><div>a</div><option>1<optgroup><option>2</select>b', '<select><option>a<select>b', '<select><option><b>x</b><input>y',
+  '<ruby>a<rt>b<rp>c<rtc>d<rt>e</ruby>', '<main><p>a<search>b</main>c', '<ul><li>a<ul><li>b</ul><li>c', '<dl><dt>a<dd>b<dt>c', '<h1>a<h2>b</h1>c',
+  '<svg><title><p>a</p></title><foreignObject><p>b<p>c</foreignObject><circle/><p>d', '<svg><g><b>out', '<math><mi><b>x</b></mi><annotation-xml encoding="text/html"><p>y',
+  '<svg><![CDATA[a]]]><b>]]></svg><![CDATA[c]]>', '<template><td>a</td></template><table><template><tr><td>b</template></table>',
+  '<p><button>a<p>b<button>c', '<p><object><p>a</object><p>b', '<form><form><div></form>a', '</br>a</p>b', '<image src=x>', '<div', 'a</div', '<div a=1 A=2 b="',
+  '<body a=1><body a=2 b=3>', '<frameset><frame></frameset><p>', '<p><frameset>', '<noscript><p>x</noscript>', '<br></body> x<!-- c --></html><!-- d -->y',
+  '<b><b><b><b><b>x<p>y', '<font size=1><font size=1><font size=1><font size=1><p>x', '<pre>\na</pre><listing>\nb', '<plaintext></plaintext>x', '<nobr>a<nobr>b', '\0a<svg>\0b'
+];
+function dump(n) { return [].map.call(n.childNodes, function (c) {
+  if (c.nodeType === 3) return JSON.stringify(c.data);
+  if (c.nodeType === 8) return '!' + JSON.stringify(c.data);
+  if (c.nodeType === 10) return '';
+  var a = [].map.call(c.attributes, function (x) { return ' ' + x.name + '=' + x.value; }).join('');
+  var ns = /svg/.test(c.namespaceURI) ? 's:' : /Math/.test(c.namespaceURI) ? 'm:' : '';
+  return ns + c.localName + a + '(' + dump(c.localName === 'template' ? c.content : c) + ')'; }).join(' '); }
+var got = IN.map(function (h) { return dump(new DOMParser().parseFromString(h, 'text/html')); });
+var WANT = [
+"html(head(style(\"<!-- p{} \")) body(p(\"after an unclosed comment in a style\")))",
+"html(head(script(\"<!-- var a; \")) body(p(\"and in a script\")))",
+"html(head(script(\"<!-- document.write(\\\"<script></script>\\\"); -->\")) body(p(\"a script in a script\")))",
+"html(head(title(\"a <b>& <!-- c\")) body(p(\"x\")))",
+"html(head() body(textarea(\"\\na\")))",
+"html(head() body(a href=?a=1&copy=2&d(\"¬it; ≂̸\")))",
+"html(head() body(\"FOO\" !\" a \" \"BAR\" !\"\" \"BAZ\" !\"\" \"Q\" !\"- x\"))",
+"html(head() body(o:p(\"w\") p(\"x\")))",
+"html(head() body(b() p(b(\"1\") \"2\") \"3\"))",
+"html(head() body(a(\"1\") a(\"2\") div(a(\"3\") \"4\")))",
+"html(head() body(b(i(u(\"x\"))) i(u(\"y\")) u(\"z\")))",
+"html(head() body(table(tbody(tr(script(\"1\") td(\"a\"))))))",
+"html(head() body(\"xz\" table(tbody(tr(td(\"y\"))))))",
+"html(head() body(input() table(!\" c \" style() form() input type=hidden())))",
+"html(head() body(select(div(\"a\") option(\"1\") optgroup(option(\"2\"))) \"b\"))",
+"html(head() body(select(option(\"a\")) \"b\"))",
+"html(head() body(select(option(b(\"x\"))) input() \"y\"))",
+"html(head() body(ruby(\"a\" rt(\"b\") rp(\"c\") rtc(\"d\" rt(\"e\")))))",
+"html(head() body(main(p(\"a\") search(\"b\")) \"c\"))",
+"html(head() body(ul(li(\"a\" ul(li(\"b\"))) li(\"c\"))))",
+"html(head() body(dl(dt(\"a\") dd(\"b\") dt(\"c\"))))",
+"html(head() body(h1(\"a\") h2(\"b\") \"c\"))",
+"html(head() body(s:svg(s:title(p(\"a\")) s:foreignObject(p(\"b\") p(\"c\" circle()) p(\"d\")))))",
+"html(head() body(s:svg(s:g()) b(\"out\")))",
+"html(head() body(m:math(m:mi(b(\"x\")) m:annotation-xml encoding=text/html(p(\"y\")))))",
+"html(head() body(s:svg(\"a]\") b(\"]]>\" !\"[CDATA[c]]\")))",
+"html(head(template(td(\"a\"))) body(table(template(tr(td(\"b\"))))))",
+"html(head() body(p(button(\"a\" p(\"b\")) button(\"c\"))))",
+"html(head() body(p(object(p(\"a\"))) p(\"b\")))",
+"html(head() body(form(div(\"a\"))))",
+"html(head() body(br() \"a\" p() \"b\"))",
+"html(head() body(img src=x()))",
+"html(head() body())",
+"html(head() body(\"a\"))",
+"html(head() body())",
+"html(head() body a=1 b=3())",
+"html(head() frameset(frame()))",
+"html(head() frameset())",
+"html(head(noscript()) body(p(\"x\")))",
+"html(head() body(br() \" x\" !\" c \" \"y\")) !\" d \"",
+"html(head() body(b(b(b(b(b(\"x\" p(\"y\"))))))))",
+"html(head() body(font size=1(font size=1(font size=1(font size=1(p(\"x\")))))))",
+"html(head() body(pre(\"a\") listing(\"b\")))",
+"html(head() body(plaintext(\"</plaintext>x\")))",
+"html(head() body(nobr(\"a\") nobr(\"b\")))",
+"html(head() body(\"a\" s:svg(\"�b\")))"
+];
+var bad = [];
+if (WANT) for (var i = 0; i < Math.max(got.length, WANT.length); i++)
+  if (got[i] !== WANT[i]) bad.push(IN[i] + '\n   got  ' + got[i] + '\n   want ' + WANT[i]);
+var res = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + got.length + ' cases') : '';
+document.getElementById('out').textContent = res || got.join('\n');
+if (WANT) console.log(res); else got.forEach(function (l) { console.log(JSON.stringify(l) + ','); });
+</script>
+</body></html>

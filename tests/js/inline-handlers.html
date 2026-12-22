@@ -1,0 +1,63 @@
+<!doctype html><meta charset=utf-8><title>Event handler attributes</title>
+<!-- Event handler attributes: compiled when first wanted, their scope the element, its form and the document, every answer Chrome's. -->
+
+<body onload="window.ol=[typeof event,this===window,String(onload).slice(0,30)]"><form id=f name=ff><button id=b type=button name=bb onclick="r=[this===b,event.type,value,ff===form,typeof querySelector,arguments.length,q.value]" value=v>x</button><input name=q value=Q>
+<a id=a href="#" onclick="r2='a';return false">x</a><a id=e1 onclick="syntax error here(">z</a><p id=us onclick="'use strict';r3=(function(){return this===undefined})()">p</p>
+<svg id=s onclick="r4=viewBox.baseVal===this.viewBox.baseVal"></svg><p id=late></p><p id=th onclick="throw new Error('boom')"></p></form>
+<script>
+var G=[],SKIP=[];
+function p(n,f){var r;try{r=f();}catch(e){r='throws '+e.name+' '+e.message;}if(SKIP.indexOf(n)<0)G.push(n+' = '+(typeof r==='string'?r:JSON.stringify(r)));}
+p('click',()=>{b.click();return r;});p('str',()=>String(b.onclick));p('name',()=>[b.onclick.name,b.onclick.length]);p('same',()=>b.onclick===b.onclick);
+p('a',()=>{var e=new MouseEvent('click',{bubbles:true,cancelable:true});a.dispatchEvent(e);return [r2,e.defaultPrevented];});
+p('syntax',()=>[String(e1.onclick),e1.getAttribute('onclick')]);p('strict',()=>{us.click();return r3;});p('svg',()=>{s.dispatchEvent(new MouseEvent('click'));return r4;});
+p('late',()=>{late.setAttribute('onclick','r5=[typeof q,id,event.type]');late.click();return r5;});
+p('late detached',()=>{var i=document.createElement('input');i.setAttribute('onclick','r6=typeof q');f.appendChild(i);i.type='button';i.click();return r6;});
+p('removed',()=>{b.removeAttribute('onclick');return b.onclick;});p('set prop',()=>{b.setAttribute('onclick','1');b.onclick=function(){return 5};return [b.getAttribute('onclick'),b.onclick()];});
+p('order',()=>{var o=[],x=document.createElement('p');x.addEventListener('click',()=>o.push(1));x.setAttribute('onclick','this.o.push(2)');x.o=o;x.addEventListener('click',()=>o.push(3));x.setAttribute('onclick','this.o.push(4)');x.click();x.onclick=null;x.onclick=()=>o.push(5);x.click();return o;});
+p('body onerror',()=>{document.body.setAttribute('onerror','window.oe=[arguments.length,typeof source,typeof lineno,event]');return [window.onerror===document.body.onerror,String(window.onerror),window.onerror.length];});
+p('nonfn',()=>{b.onclick=5;var a1=b.onclick;b.onclick={handleEvent(){window.he=1}};b.click();return [a1,typeof b.onclick,window.he];});
+p('var shadow',()=>{late.setAttribute('onclick','var id=7;r7=this.id+typeof title');late.click();return r7;});
+p('createEl innerHTML',()=>{var d=document.createElement('div');d.innerHTML='<b onclick="r8=1">q</b>';d.firstChild.click();return r8;});
+p('getter in with',()=>{late.setAttribute('onclick','r9=typeof cookie+typeof URL+nodeName');late.click();return r9;});
+p('newline',()=>{late.setAttribute('onclick','r10=1 // x');late.click();return r10;});
+p('inject',()=>{late.setAttribute('onclick','}, function(){');return String(late.onclick);});
+window.addEventListener('error',e=>{G.push('error event',e.message);e.preventDefault();});th.click();
+</script>
+<script>window.addEventListener('load',()=>setTimeout(()=>p('onload',()=>ol),50));</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"click = [true,\"click\",\"v\",true,\"function\",1,\"Q\"]",
+"str = function onclick(event) {\nr=[this===b,event.type,value,ff===form,typeof querySelector,arguments.length,q.value]\n}",
+"name = [\"onclick\",1]",
+"same = true",
+"a = [\"a\",true]",
+"syntax = [\"null\",\"syntax error here(\"]",
+"strict = throws ReferenceError r3 is not defined",
+"svg = true",
+"late = [\"undefined\",\"late\",\"click\"]",
+"late detached = object",
+"removed = null",
+"set prop = [\"1\",5]",
+"order = [1,4,3,1,3,5]",
+"body onerror = [true,\"function onerror(event, source, lineno, colno, error) {\\nwindow.oe=[arguments.length,typeof source,typeof lineno,event]\\n}\",5]",
+"nonfn = [null,\"object\",null]",
+"var shadow = latestring",
+"createEl innerHTML = 1",
+"getter in with = stringstringP",
+"newline = 1",
+"inject = null",
+"error event",
+"Uncaught Error: boom",
+"onload = [\"object\",true,\"function onload(event) {\\nwindo\"]"
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

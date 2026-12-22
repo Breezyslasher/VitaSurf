@@ -1,0 +1,174 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 53a4f4e..415b73e 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -6515,6 +6515,148 @@ const char *box_child_build_why(void)
+ 	return child_why;
+ }
+ 
++/*
++ * Build a text put last into a block, in place (VitaSurf): it goes into
++ * the line the block ends with, or a line of its own after the block's
++ * last child, as box construction puts text, and that line is normalised
++ * as an inline put there is. A script putting text into the body, which
++ * has no block around it to build on its own, had the page built again,
++ * and nytimes.com's, at 6067 elements, was past what may be built again,
++ * so the text was not shown (build 909's log). False, with nothing
++ * changed, for text with a sibling after it, a block whose ::after makes
++ * a box, or one that is not the text's own block.
++ */
++static bool box_child_text(html_content *c, dom_node *e, dom_node *child,
++		enum box_restyle *result)
++{
++	struct box_construct_props props;
++	struct box_construct_ctx ctx;
++	struct box holder, *pb, *line = NULL, *line_last = NULL;
++	struct box *old_last, *first, *b;
++	dom_node *sib = NULL;
++	bool built;
++
++	child_why_set(child, "is text, and the page is busy");
++	if (c->layout == NULL || !show_hide_allowed(c) ||
++			c->base.textsearch.context != NULL)
++		return false;
++	child_why_set(child, "is text with a sibling after it");
++	if (composed_next_sibling(c, child, &sib) != DOM_NO_ERR)
++		return false;
++	while (sib != NULL) {
++		dom_node *next = NULL;
++		dom_node_type t = DOM_ELEMENT_NODE;
++
++		dom_node_get_node_type(sib, &t);
++		if (t != DOM_COMMENT_NODE &&
++				t != DOM_PROCESSING_INSTRUCTION_NODE) {
++			dom_node_unref(sib);
++			return false;
++		}
++		if (composed_next_sibling(c, sib, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(sib);
++		sib = next;
++	}
++	box_extract_properties(c, child, &props);
++	pb = props.containing_block;
++	child_why_set(child, "is text, in an element that is not its block");
++	if (pb == NULL || pb != box_for_node(e) || !show_block_container(pb) ||
++			props.parent_style == NULL || pb->style == NULL)
++		return false;
++	child_why_set(child, "is text, before its block's ::after");
++	if (pb->styles != NULL && pseudo_generates(
++			pb->styles->styles[CSS_PSEUDO_ELEMENT_AFTER]))
++		return false;
++
++	if (pb->last != NULL && pb->last->type == BOX_INLINE_CONTAINER) {
++		line = pb->last;
++		line_last = line->last;
++	}
++	old_last = pb->last;
++	memset(&ctx, 0, sizeof(ctx));
++	ctx.content = c;
++	ctx.n = child;
++	ctx.root_box = c->layout;
++	ctx.bctx = c->bctx;
++	ctx.sync = true;
++	ctx.list_value = 1;
++	built = box_construct_text(&ctx);
++
++	child_why_set(child, "is text that could not be built");
++	if (line != NULL && pb->last == line) {
++		/* into the line the block ended with */
++		first = line_last != NULL ? line_last->next : line->children;
++		if (first == NULL && built) {
++			/* nothing to draw, or a space given to the last
++			 * box: that line is measured again */
++			for (b = line; b != NULL; b = b->parent)
++				b->max_width = UNKNOWN_MAX_WIDTH;
++			*result = BOX_RESTYLE_REFLOW;
++			return true;
++		}
++		if (!built || first == NULL ||
++				!box_normalise_inline_container_vita(line,
++					c->layout, c)) {
++			first = line_last != NULL ? line_last->next :
++					line->children;
++			if (line_last != NULL)
++				line_last->next = NULL;
++			else
++				line->children = NULL;
++			line->last = line_last;
++			html_clear_box_nodes(first);
++			return false;
++		}
++		for (b = line; b != NULL; b = b->parent)
++			b->max_width = UNKNOWN_MAX_WIDTH;
++		c->restyle_built = true;
++		*result = BOX_RESTYLE_REFLOW;
++		return true;
++	}
++
++	/* or a line of its own after what the block had */
++	first = old_last != NULL ? old_last->next : pb->children;
++	if (first == NULL) {
++		if (!built)
++			return false;
++		*result = BOX_RESTYLE_SAME;	/* nothing to draw */
++		return true;
++	}
++	memset(&holder, 0, sizeof(holder));
++	holder.type = BOX_BLOCK;
++	holder.style = pb->style;
++	holder.children = first;
++	holder.last = pb->last;
++	first->prev = NULL;
++	for (b = first; b != NULL; b = b->next)
++		b->parent = &holder;
++	if (old_last != NULL)
++		old_last->next = NULL;
++	else
++		pb->children = NULL;
++	pb->last = old_last;
++	if (!built || box_normalise_block(&holder, c->layout, c) == false ||
++			holder.children == NULL) {
++		html_clear_box_nodes(holder.children);
++		return false;
++	}
++	first = holder.children;
++	for (b = first; b != NULL; b = b->next)
++		b->parent = pb;
++	first->prev = pb->last;
++	if (pb->last != NULL)
++		pb->last->next = first;
++	else
++		pb->children = first;
++	pb->last = holder.last;
++	for (b = pb; b != NULL; b = b->parent)
++		b->max_width = UNKNOWN_MAX_WIDTH;
++	c->restyle_built = true;
++	*result = BOX_RESTYLE_REFLOW;
++	return true;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 		dom_node *after, bool out, bool children_ok,
+@@ -6540,6 +6682,20 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 		*result = BOX_RESTYLE_SAME;
+ 		return true;
+ 	}
++	if (type == DOM_TEXT_NODE && child_of(child, e)) {
++		unsigned order = nscss_children_order(e);
++
++		if (children_ok)
++			order &= ~NSCSS_ORDER_CHILDREN;
++		/* :empty or :has() reads the element's children, which
++		 * text is one of */
++		if (order & NSCSS_ORDER_CHILDREN) {
++			child_why_set(child, "is text, where :empty or :has() "
++					"reads the children");
++			return false;
++		}
++		return box_child_text(c, e, child, result);
++	}
+ 	if (type != DOM_ELEMENT_NODE) {
+ 		child_why_set(child, type == DOM_TEXT_NODE ? "is text" :
+ 				"is not an element");

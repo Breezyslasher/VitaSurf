@@ -1,0 +1,329 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 21b5ed5..8450363 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5317,10 +5317,35 @@ static bool html_has_keys_add(const css_stylesheet *sheet,
+ 	return true;
+ }
+ 
++/* what a :has() key is matched against: a child put in, one taken out,
++ * or an element beside the change (VitaSurf) */
++#define HAS_KEY_IN 0
++#define HAS_KEY_OUT 1
++#define HAS_KEY_BESIDE 2
++
++/** Whether an element is in a state's chain: hovered, active, focused or
++ * the target, or an ancestor of one. */
++static bool html_in_a_state(dom_node *n)
++{
++	int which;
++
++	for (which = 0; which < NSCSS_DYNAMIC_COUNT; which++) {
++		dom_node **chain;
++		unsigned len = nscss_dynamic_chain(
++				(enum nscss_dynamic) which, &chain), i;
++
++		for (i = 0; i < len; i++) {
++			if (chain[i] == n)
++				return true;
++		}
++	}
++	return false;
++}
++
+ /** Whether an element has one of the keys. */
+ static bool html_has_key_on(dom_element *e,
+ 		const css_dynamic_key *const *keys,
+-		uint32_t n, bool out)
++		uint32_t n, int out)
+ {
+ 	uint32_t k;
+ 
+@@ -5396,8 +5421,11 @@ static bool html_has_key_on(dom_element *e,
+ 			break;
+ 		case CSS_DYNAMIC_KEY_STATE:
+ 			/* an element just put in is not hovered, active,
+-			   focused or the target; one taken out may be */
+-			hit = out;
++			   focused or the target; one taken out may be; one
++			   beside the change is if it is in a state's chain */
++			hit = out == HAS_KEY_OUT ||
++				(out == HAS_KEY_BESIDE &&
++				 html_in_a_state((dom_node *) e));
+ 			break;
+ 		default:
+ 			return true;
+@@ -5412,7 +5440,7 @@ static bool html_has_key_on(dom_element *e,
+  * its elements down from *left; true when that runs out. */
+ static bool html_has_key_under(dom_node *n,
+ 		const css_dynamic_key *const *keys,
+-		uint32_t nk, bool out, unsigned *left)
++		uint32_t nk, int out, unsigned *left)
+ {
+ 	dom_node *child = NULL, *next;
+ 	dom_node_type type;
+@@ -5538,8 +5566,6 @@ static bool html_has_other_content(dom_node *parent, dom_node *except)
+  * nytimes.com's adverts put into its body, three rebuilds of 2.7 to
+  * 2.9 s in build 835's log, and Spotify's, Target's and NPR's.
+  */
+-static const char *has_neutral_why = "";
+-
+ /* the :has() keys of every sheet the document has, gathered once a batch
+  * of changes (VitaSurf) */
+ struct has_cache {
+@@ -5594,7 +5620,7 @@ static bool html_has_beside(const struct has_keys *hk, dom_node *parent)
+ 		return false;
+ 	/* a state beside the change counts, as it may be any of them */
+ 	if (html_has_key_on((dom_element *) parent, hk->beside,
+-			hk->n_beside, true))
++			hk->n_beside, HAS_KEY_BESIDE))
+ 		return true;
+ 	if (dom_node_get_first_child(parent, &at) != DOM_NO_ERR)
+ 		return true;
+@@ -5604,7 +5630,8 @@ static bool html_has_beside(const struct has_keys *hk, dom_node *parent)
+ 		if (dom_node_get_node_type(at, &type) != DOM_NO_ERR ||
+ 				(type == DOM_ELEMENT_NODE &&
+ 				 html_has_key_on((dom_element *) at,
+-					hk->beside, hk->n_beside, true)))
++					hk->beside, hk->n_beside,
++					HAS_KEY_BESIDE)))
+ 			hit = true;
+ 		next = NULL;
+ 		if (dom_node_get_next_sibling(at, &next) != DOM_NO_ERR)
+@@ -5640,60 +5667,10 @@ static bool html_child_has_hit(html_content *c, struct has_cache *hc,
+ 	if (hc->any)
+ 		return true;
+ 	return html_has_key_under(child, hc->hk->all, hc->hk->n_all,
+-			!html_child_of(child, parent), &left) ||
++			html_child_of(child, parent) ? HAS_KEY_IN : HAS_KEY_OUT, &left) ||
+ 			html_has_beside(hc->hk, parent);
+ }
+ 
+-/**
+- * Whether a child put into or taken out of an element changes the answer
+- * of no :has() and no :empty left of a combinator (VitaSurf): every
+- * :has() argument is keyed by something an element it matches must have,
+- * the child holds no element with one of those keys, and neither the
+- * parent nor its children have the key of an argument that looks at
+- * siblings or places; and the parent has something else :empty counts.
+- * Such a change is built in like any other, where a :has() or :empty left
+- * of a combinator in any sheet had the page built again: nytimes.com's
+- * adverts put into its body, three rebuilds of 2.7 to 2.9 s in build
+- * 835's log, and Spotify's, Target's and NPR's.
+- */
+-static bool html_child_has_neutral(html_content *c, struct has_cache *hc,
+-		dom_node *parent, dom_node *child, uint32_t shape)
+-{
+-	unsigned left = HAS_NEUTRAL_ELEMENTS;
+-
+-	has_neutral_why = "";
+-	if ((shape & CSS_HAS_SHAPE_EMPTY_OUTER) != 0 &&
+-			!html_has_other_content(parent, child)) {
+-		has_neutral_why = " (and an :empty there may answer "
+-				"otherwise)";
+-		return false;
+-	}
+-	if ((shape & CSS_HAS_SHAPE_OUTER) == 0)
+-		return true;
+-	html_has_cache_load(c, hc);
+-	if (hc->none)
+-		return true;
+-	if (hc->any) {
+-		has_neutral_why = " (and a :has() argument names nothing an "
+-				"element must have)";
+-		return false;
+-	}
+-	if (html_has_key_under(child, hc->hk->all, hc->hk->n_all,
+-			!html_child_of(child, parent), &left)) {
+-		has_neutral_why = left == 0 ? " (and the child is too big to "
+-				"look through for what a :has() asks for)" :
+-				" (and the child holds what a :has() asks for)";
+-		return false;
+-	}
+-	if (html_has_beside(hc->hk, parent)) {
+-		has_neutral_why = " (and a :has() looking at siblings or "
+-				"places asks about the element or its "
+-				"children)";
+-		return false;
+-	}
+-	return true;
+-}
+-
+ /**
+  * Restyle what a :has() in the subject's compound can answer
+  * differently for a change to an element (VitaSurf): its ancestors,
+@@ -5863,6 +5840,35 @@ static enum box_restyle html_restyle_has_outer(html_content *c, dom_node *n,
+ 	return result;
+ }
+ 
++/** Restyle the elements after one, each with what is under it: what an
++ * :empty left of a combinator on it reaches (VitaSurf). */
++static enum box_restyle html_restyle_after(html_content *c, dom_node *e,
++		unsigned *budget)
++{
++	enum box_restyle result = BOX_RESTYLE_SAME, r;
++	dom_node *at = NULL, *next;
++	dom_node_type type;
++
++	if (dom_node_get_next_sibling(e, &at) != DOM_NO_ERR)
++		at = NULL;
++	while (at != NULL && result != BOX_RESTYLE_LAYOUT) {
++		if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			r = box_restyle(c, at, true, budget);
++			if (r > result)
++				result = r;
++		}
++		next = NULL;
++		if (dom_node_get_next_sibling(at, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(at);
++		at = next;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	return result;
++}
++
+ /**
+  * Restyle what can answer differently for content put into or taken out of
+  * an element with no box (VitaSurf). Nothing of the content is drawn, but
+@@ -5938,23 +5944,9 @@ static enum box_restyle html_restyle_unboxed(html_content *c, dom_node *e,
+ 	 * is under it is new, or gone, when the answer changes */
+ 	if (empty_part && result != BOX_RESTYLE_LAYOUT &&
+ 			(shape & CSS_HAS_SHAPE_EMPTY_OUTER) != 0) {
+-		if (dom_node_get_next_sibling(e, &at) != DOM_NO_ERR)
+-			at = NULL;
+-		while (at != NULL && result != BOX_RESTYLE_LAYOUT) {
+-			if (dom_node_get_node_type(at, &type) == DOM_NO_ERR &&
+-					type == DOM_ELEMENT_NODE) {
+-				r = box_restyle(c, at, true, budget);
+-				if (r > result)
+-					result = r;
+-			}
+-			next = NULL;
+-			if (dom_node_get_next_sibling(at, &next) != DOM_NO_ERR)
+-				next = NULL;
+-			dom_node_unref(at);
+-			at = next;
+-		}
+-		if (at != NULL)
+-			dom_node_unref(at);
++		r = html_restyle_after(c, e, budget);
++		if (r > result)
++			result = r;
+ 	}
+ 	return result;
+ }
+@@ -6626,7 +6618,7 @@ bool html_restyle_attrs(html_content *c,
+ 		dom_string *tag = NULL, *now = NULL;
+ 		struct box *box;
+ 		bool special = false, is_img = false, is_source = false;
+-		bool subtree, sibs, deep, has, kids, sib_has, kids_tried;
++		bool subtree, sibs, deep, has, kids, sib_has, empty_flip;
+ 		bool has_hit;
+ 		uint32_t shape;
+ 		size_t t;
+@@ -6661,7 +6653,7 @@ bool html_restyle_attrs(html_content *c,
+ 			 * frame or advert put into them had the page built
+ 			 * again (VitaSurf). */
+ 			kids = false;
+-			kids_tried = false;
++			empty_flip = false;
+ 			sib_has = false;
+ 			if (ch->child != NULL && (nscss_children_order(
+ 					ch->node) & NSCSS_ORDER_CHILDREN)) {
+@@ -6677,17 +6669,20 @@ bool html_restyle_attrs(html_content *c,
+ 				/* one taken out: its earlier siblings are
+ 				   those of the sibling that followed it, or
+ 				   the element's last children */
+-				kids_tried = (sh & (CSS_HAS_SHAPE_OUTER |
+-						CSS_HAS_SHAPE_EMPTY_OUTER)) != 0;
+-				kids = ((sh & (CSS_HAS_SHAPE_OUTER |
+-						CSS_HAS_SHAPE_EMPTY_OUTER)) == 0 ||
+-						html_child_has_neutral(c,
+-							&has_cache, ch->node,
+-							ch->child, sh)) &&
+-						(in || !sib_has ||
+-						 ch->after == NULL ||
+-						 html_child_of(ch->after,
+-							ch->node));
++				/* a :has() or :empty left of a combinator
++				   that may answer otherwise is asked again
++				   once the child is in: what such a :has()
++				   styles by html_restyle_has_child, what
++				   follows an element whose :empty flips just
++				   below (VitaSurf) */
++				empty_flip = (sh & CSS_HAS_SHAPE_EMPTY_OUTER) !=
++						0 && !html_has_other_content(
++							ch->node, ch->child) &&
++						html_counts_for_empty(
++							ch->child);
++				kids = in || !sib_has || ch->after == NULL ||
++						html_child_of(ch->after,
++							ch->node);
+ 			}
+ 			/* an element put in, built on its own as one shown
+ 			 * is (VitaSurf) */
+@@ -6755,6 +6750,13 @@ bool html_restyle_attrs(html_content *c,
+ 					}
+ 					if (from != NULL)
+ 						dom_node_unref(from);
++					if (empty_flip &&
++						res != BOX_RESTYLE_LAYOUT) {
++						r = html_restyle_after(c,
++							ch->node, &budget);
++						if (r > res)
++							res = r;
++					}
+ 					area_whole = true;
+ 				}
+ 				if (res == BOX_RESTYLE_LAYOUT)
+@@ -6817,11 +6819,9 @@ bool html_restyle_attrs(html_content *c,
+ 					dom_node_unref(e);
+ 			}
+ 			if (res == BOX_RESTYLE_LAYOUT && ch->child != NULL)
+-				ATTR_WHY("new content: %s; the child %s%s",
++				ATTR_WHY("new content: %s; the child %s",
+ 						box_restyle_why(),
+-						box_child_build_why(),
+-						kids_tried ? has_neutral_why :
+-						"");
++						box_child_build_why());
+ 			else if (res == BOX_RESTYLE_LAYOUT)
+ 				ATTR_WHY("new content: %s", box_restyle_why());
+ content_done:
+@@ -6940,7 +6940,7 @@ content_done:
+ 		/* A form control's name, which it is submitted and its radio
+ 		 * group found by, is taken by its control in place, and so
+ 		 * are the hints an on-screen keyboard reads, which draw
+-		 * nothing: Wikipedia's search form names its field as it
++		 * nothing, and its placeholder, drawn from the attribute: Wikipedia's search form names its field as it
+ 		 * starts, and the page had been built again for it
+ 		 * (VitaSurf). */
+ 		if (box != NULL && box->gadget != NULL &&
+@@ -6964,7 +6964,8 @@ content_done:
+ 				 strcasecmp(name, "autocapitalize") == 0 ||
+ 				 strcasecmp(name, "autocorrect") == 0 ||
+ 				 strcasecmp(name, "inputmode") == 0 ||
+-				 strcasecmp(name, "enterkeyhint") == 0))
++				 strcasecmp(name, "enterkeyhint") == 0 ||
++				 strcasecmp(name, "placeholder") == 0))
+ 			special = false;
+ 		/* An image's size, border and spacing are hints its style
+ 		 * takes when it is selected again (restyle_replace_dim):
+@@ -7135,6 +7136,14 @@ content_done:
+ 		box = box_for_node(ch->node);
+ 		if (box != NULL)
+ 			html_animation_area(ch->node, &area);
++		/* an empty field draws its placeholder from the attribute
++		   as it is drawn (html_redraw_placeholder): Spotify's
++		   search field was given one as it loaded, and the page had
++		   been built again for it (VitaSurf) */
++		if (box != NULL && box->gadget != NULL &&
++				strcasecmp(name, "placeholder") == 0 &&
++				res < BOX_RESTYLE_PAINT)
++			res = BOX_RESTYLE_PAINT;
+ 		if (box != NULL && strcasecmp(name, "id") == 0) {
+ 			lwc_string *id = NULL;
+ 

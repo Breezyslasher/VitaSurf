@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<!-- A module run synchronously once the asynchronous module it waited on
+     finished is done with asynchronous evaluation, so a module imported
+     after it does not wait for it (js_async_module_execution_fulfilled in
+     quickjs.c, VitaSurf, patch 0738): here the page imports parent, which
+     waits on a module with top-level await, and then imports grandparent,
+     which imports parent, and QuickJS never settled that import. Each
+     answer is Chrome's; each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body>
+<script>
+window.__tlaLog = [];
+function t(n, g, w) { console.log('module-tla-graph: ' + (g === w ? 'PASS ' : 'FAIL ') + n + (g === w ? '' : ': ' + g + ' want ' + w)); }
+var timer = setTimeout(function () { t('the second import settled', 'no', 'yes'); console.log('module-tla-graph: done'); }, 3000);
+</script>
+<script type="module">
+import "./module-tla/parent.mjs";
+window.__tlaLog.push("page");
+await import("./module-tla/grandparent.mjs");
+window.__tlaLog.push("imported");
+clearTimeout(timer);
+t('the second import settled', 'yes', 'yes');
+t('the order', window.__tlaLog.join(), 'tla start,tla done,parent,page,grandparent,imported');
+console.log('module-tla-graph: done');
+</script>
+</body></html>

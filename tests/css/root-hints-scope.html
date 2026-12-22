@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<!--
+  What a sheet tests on <html> decides whether it reads differently
+  (VitaSurf, patch 0519). A STYLE's variables on the root are taken as
+  it is parsed, by the root's attributes; that parse was tied to every
+  attribute of <html>, so a script adding a class no selector tests, or
+  setting its style, as cnn.com does as it loads, threw away an early
+  style read's parse of its 2.9 MB STYLE and the content parsed it again.
+  It is now tied to the attributes and class names a root selector
+  tests. Changing one of those must still change the styles, and
+  changing anything else must leave them. Each line must say PASS;
+  Chrome passes them all.
+-->
+<html data-layout="home" data-theme="light" class="base"><head><meta charset="utf-8"><title>Root hints scope</title>
+<style>
+:root { --gap: 9px; }
+html[data-theme="light"] { --fg: rgb(1, 2, 3); }
+html[data-theme="dark"] { --fg: rgb(200, 201, 202); }
+html.night { --bg: rgb(10, 20, 30); }
+html:not(.night) { --bg: rgb(250, 251, 252); }
+html[data-layout*="home"] .a { width: 123px; }
+html[data-layout*="news"] .a { width: 77px; }
+.c { padding-top: var(--gap); color: var(--fg); background-color: var(--bg); }
+</style>
+</head>
+<body>
+<div class="a" id="a">a</div>
+<div class="c" id="c">c</div>
+<script>
+var out = [];
+function ok(name, got, want) { out.push((got === want ? 'PASS ' : 'FAIL ') + name + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function cs(id) { return getComputedStyle(document.getElementById(id)); }
+var R = document.documentElement;
+var early = { w: cs('a').width, fg: cs('c').color, bg: cs('c').backgroundColor, pt: cs('c').paddingTop };
+R.className += ' userconsent-cntry-us';
+R.style.setProperty('--scrollbar-width', '0px');
+R.setAttribute('data-other', 'x');
+addEventListener('load', function () {
+  ok('an early read sees the layout rule', early.w, '123px');
+  ok('and the light theme', early.fg, 'rgb(1, 2, 3)');
+  ok('and the day background', early.bg, 'rgb(250, 251, 252)');
+  ok('and a root variable', early.pt, '9px');
+  ok('an untested class and style leave the layout rule', cs('a').width, '123px');
+  ok('and the theme', cs('c').color, 'rgb(1, 2, 3)');
+  ok('and the variable', cs('c').paddingTop, '9px');
+  ok('and lay the box out', document.getElementById('a').getBoundingClientRect().width, 123);
+  R.setAttribute('data-theme', 'dark');
+  R.classList.add('night');
+  R.setAttribute('data-layout', 'news');
+  setTimeout(function () {
+    ok('a tested attribute changes the theme', cs('c').color, 'rgb(200, 201, 202)');
+    ok('a tested class changes the background', cs('c').backgroundColor, 'rgb(10, 20, 30)');
+    ok('a tested attribute changes the layout rule', cs('a').width, '77px');
+    ok('and the box', document.getElementById('a').getBoundingClientRect().width, 77);
+    ok('the root variable holds', cs('c').paddingTop, '9px');
+    R.classList.remove('userconsent-cntry-us');
+    setTimeout(function () {
+      ok('another untested change keeps the new theme', cs('c').color, 'rgb(200, 201, 202)');
+      ok('and the new background', cs('c').backgroundColor, 'rgb(10, 20, 30)');
+      document.title = out.join('\n');
+      out.forEach(function (l) { console.log('root-hints-scope: ' + l); });
+      console.log('root-hints-scope: done');
+    }, 300);
+  }, 300);
+});
+</script>
+</body></html>

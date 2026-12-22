@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- \p{Script=Unknown} and \p{Script_Extensions=Unknown} (Zzzz): every
+     code point no script has, unassigned ones and private use, surrogates
+     and noncharacters (unicode_script in libunicode.c, VitaSurf); QuickJS
+     refused the name as an unknown script. Each answer is Node's, Unicode
+     17; each line must say PASS. -->
+<html><head><meta charset=utf-8></head><body><script>
+var r = [];
+var tests = ['\\p{Script=Unknown}', '\\p{sc=Zzzz}', '\\p{scx=Unknown}', '\\P{Script=Unknown}', '\\p{Script=Latin}', '\\p{Script_Extensions=Zzzz}'];
+var cps = [0x41, 0x378, 0x377, 0xE000, 0x10FFFF, 0xFFFF, 0x30000, 0x323B0, 0xE0000, 0xD800, 0x0, 0x3A2, 0x2FFFF, 0x1F600];
+tests.forEach(function (t) { var re = new RegExp('^' + t + '$', 'u'); r.push(t + ': ' + cps.map(function (c) { return re.test(String.fromCodePoint(c)) ? 1 : 0; }).join('')); });
+try { new RegExp('\\p{Script=Unknowns}', 'u'); r.push('Unknowns ok'); } catch (e) { r.push('Unknowns ' + e.name); }
+try { new RegExp('\\p{Script=unknown}', 'u'); r.push('unknown ok'); } catch (e) { r.push('unknown ' + e.name); }
+
+var WANT = [
+"\\p{Script=Unknown}: 01011100110110",
+"\\p{sc=Zzzz}: 01011100110110",
+"\\p{scx=Unknown}: 01011100110110",
+"\\P{Script=Unknown}: 10100011001001",
+"\\p{Script=Latin}: 10000000000000",
+"\\p{Script_Extensions=Zzzz}: 01011100110110",
+"Unknowns SyntaxError",
+"unknown SyntaxError"
+];
+r.forEach(function (l, i) { console.log('regexp-script-unknown: ' + (l === WANT[i] ? 'PASS ' : 'FAIL ') + WANT[i] + (l === WANT[i] ? '' : ' got ' + l)); });
+console.log('regexp-script-unknown: done');
+</script></body></html>

@@ -1,0 +1,663 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 27fb39b..f1e0f98 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -1231,10 +1231,11 @@ int fetch_metadata_headers(struct fetch *fetch, char lines[][160], int max,
+ {
+ 	static const char *const dests[] = {
+ 		"empty", "document", "iframe", "image", "style", "script",
+-		"font", "object"
++		"font", "object", "audio", "video"
+ 	};
+ 	const char *accept = NULL, *mode, *site;
+-	unsigned int dest = fetch->dest < 8 ? fetch->dest : FETCH_DEST_EMPTY;
++	unsigned int dest = fetch->dest < sizeof(dests) / sizeof(dests[0]) ?
++		fetch->dest : FETCH_DEST_EMPTY;
+ 	bool nav = (dest == FETCH_DEST_DOCUMENT || dest == FETCH_DEST_IFRAME);
+ 	char a[256], b[256];
+ 	int n = 0;
+diff --git a/content/fetch.h b/content/fetch.h
+index f16426f..8cf94d6 100644
+--- a/content/fetch.h
++++ b/content/fetch.h
+@@ -203,6 +203,8 @@ size_t fetch_get_post_length(struct fetch *fetch);
+ #define FETCH_DEST_SCRIPT    5
+ #define FETCH_DEST_FONT      6
+ #define FETCH_DEST_OBJECT    7
++#define FETCH_DEST_AUDIO     8    /**< a media element's audio (VitaSurf) */
++#define FETCH_DEST_VIDEO     9    /**< a media element's video (VitaSurf) */
+ 
+ /**
+  * The request headers a browser sends for what a fetch is for (VitaSurf):
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 0f246a6..74b06cb 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1233,7 +1233,7 @@ static void css_hint_height_width_textarea(
+ 	}
+ }
+ 
+-static void css_hint_height_width_canvas(
++static void __attribute__((unused)) css_hint_height_width_canvas(
+ 		nscss_select_ctx *ctx,
+ 		dom_node *node)
+ {
+@@ -1719,7 +1719,16 @@ css_error node_presentational_hint(void *pw, void *node,
+ 		css_hint_body_color(pw, node);
+ 		break;
+ 	case DOM_HTML_ELEMENT_TYPE_CANVAS:
+-		css_hint_height_width_canvas(pw, node);
++		/* a canvas's width and height are its natural size, which
++		 * layout reads (layout_replaced_natural), not properties:
++		 * as hints, a canvas given only a CSS width kept a height
++		 * of 150 (VitaSurf) */
++		break;
++	case DOM_HTML_ELEMENT_TYPE_VIDEO:
++		/* a video's width and height map to the properties, as
++		 * the HTML standard's dimension attributes do (VitaSurf) */
++		css_hint_height(pw, node);
++		css_hint_width(pw, node);
+ 		break;
+ 	case DOM_HTML_ELEMENT_TYPE_OL:
+ 		css_hint_list(pw, node);
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 80b953e..3ea6aad 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -868,6 +868,29 @@ box_canvas(dom_node *n,
+ }
+ 
+ 
++/**
++ * Video and audio elements (VitaSurf): replaced content whose picture
++ * the script engine's player paints, as a canvas's is; their children
++ * (sources, tracks, fallback) are never rendered.
++ */
++static bool
++box_media(dom_node *n,
++	  html_content *content,
++	  struct box *box,
++	  bool *convert_children)
++{
++	*convert_children = false;
++
++	if (box->style && ns_computed_display(box->style,
++			box_is_root(n)) == CSS_DISPLAY_NONE)
++		return true;
++
++	box->flags |= IS_REPLACED | REPLACE_DIM;
++
++	return true;
++}
++
++
+ /**
+  * Embedded object (not in any HTML specification:
+  * see http://wp.netscape.com/assist/net_sites/new_html3_prop.html )
+@@ -3004,6 +3027,11 @@ convert_special_elements(dom_node *node,
+ 		res = box_canvas(node, content, box, convert_children);
+ 		break;
+ 
++	case DOM_HTML_ELEMENT_TYPE_VIDEO:
++	case DOM_HTML_ELEMENT_TYPE_AUDIO:
++		res = box_media(node, content, box, convert_children);
++		break;
++
+ 	case DOM_HTML_ELEMENT_TYPE_EMBED:
+ 		res = box_embed(node, content, box, convert_children);
+ 		break;
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index d03925f..3bf196b 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -791,9 +791,12 @@ static void html_process_inserted_element(html_content *htmlc,
+ 		 * an inline handler needs one (VitaSurf) */
+ 		html_script_commit(htmlc);
+ 		/* a page's load waits for its frames, which its realm sees
+-		 * to (js_fire_event), so a page with an iframe has one */
++		 * to (js_fire_event), so a page with an iframe has one; and
++		 * a media element's player is the realm's */
+ 		if (htmlc->jsthread == NULL &&
+ 		    (tag_type == DOM_HTML_ELEMENT_TYPE_IFRAME ||
++		     tag_type == DOM_HTML_ELEMENT_TYPE_VIDEO ||
++		     tag_type == DOM_HTML_ELEMENT_TYPE_AUDIO ||
+ 		     element_has_handler(node))) {
+ 			(void) html_script_realm(htmlc);
+ 		}
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 0b5d6fa..f0c7940 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -60,6 +60,8 @@
+ #include "css/utils.h"
+ #include "desktop/scrollbar.h"
+ #include "desktop/textarea.h"
++#include "desktop/gui_internal.h"
++#include "netsurf/bitmap.h"
+ 
+ #include "html/html.h"
+ #include "html/html_save.h"
+@@ -188,6 +190,109 @@ static int layout_ratio_only_width(struct box *box, int available_width)
+ }
+ 
+ 
++/**
++ * The natural size of a replaced element that has no content object
++ * (VitaSurf): a video's picture once known, else 300 by 150, as the
++ * HTML standard has it; an audio element's controls, 300 by 54 as
++ * Chrome draws them; a canvas's width and height attributes, 300 by
++ * 150 when absent. A form control has none.
++ */
++static bool
++layout_replaced_natural(struct box *box, int *w, int *h)
++{
++	dom_html_element_type type;
++	struct bitmap *bitmap = NULL;
++
++	if (box->object != NULL || !(box->flags & REPLACE_DIM) ||
++	    box->gadget != NULL || box->node == NULL) {
++		return false;
++	}
++	if (dom_html_element_get_tag_type(box->node, &type) != DOM_NO_ERR) {
++		return false;
++	}
++	switch (type) {
++	case DOM_HTML_ELEMENT_TYPE_VIDEO:
++		*w = 300;
++		*h = 150;
++		if (dom_node_get_user_data(box->node,
++				corestring_dom___ns_key_canvas_node_data,
++				&bitmap) == DOM_NO_ERR && bitmap != NULL) {
++			*w = guit->bitmap->get_width(bitmap);
++			*h = guit->bitmap->get_height(bitmap);
++		}
++		return true;
++	case DOM_HTML_ELEMENT_TYPE_AUDIO:
++		*w = 300;
++		*h = 54;
++		return true;
++	case DOM_HTML_ELEMENT_TYPE_CANVAS: {
++		dom_string *attr = NULL;
++
++		*w = 300;
++		*h = 150;
++		if (dom_element_get_attribute(box->node, corestring_dom_width,
++				&attr) == DOM_NO_ERR && attr != NULL) {
++			long v = strtol(dom_string_data(attr), NULL, 10);
++
++			if (v >= 0 && v < 100000) {
++				*w = (int)v;
++			}
++			dom_string_unref(attr);
++		}
++		attr = NULL;
++		if (dom_element_get_attribute(box->node, corestring_dom_height,
++				&attr) == DOM_NO_ERR && attr != NULL) {
++			long v = strtol(dom_string_data(attr), NULL, 10);
++
++			if (v >= 0 && v < 100000) {
++				*h = (int)v;
++			}
++			dom_string_unref(attr);
++		}
++		return true;
++	}
++	default:
++		return false;
++	}
++}
++
++/** Whether a box's size follows intrinsic dimensions (VitaSurf). */
++static bool
++layout_has_intrinsic(struct box *box)
++{
++	int w, h;
++
++	if (box->object != NULL) {
++		return !(box->flags & REPLACE_DIM) &&
++			content_get_type(box->object) != CONTENT_HTML;
++	}
++	return layout_replaced_natural(box, &w, &h);
++}
++
++static int
++layout_intrinsic_width(struct box *box)
++{
++	int w = 0, h = 0;
++
++	if (box->object != NULL) {
++		return content_get_width(box->object);
++	}
++	layout_replaced_natural(box, &w, &h);
++	return w;
++}
++
++static int
++layout_intrinsic_height(struct box *box)
++{
++	int w = 0, h = 0;
++
++	if (box->object != NULL) {
++		return content_get_height(box->object);
++	}
++	layout_replaced_natural(box, &w, &h);
++	return h;
++}
++
+ static void
+ layout_get_object_dimensions(struct box *box,
+ 			     int *width, int *height,
+@@ -195,18 +300,18 @@ layout_get_object_dimensions(struct box *box,
+ 			     int min_height, int max_height,
+ 			     int available_width)
+ {
+-	assert(box->object != NULL);
+ 	assert(width != NULL && height != NULL);
+ 
+ 	if (*width == AUTO && *height == AUTO) {
+ 		/* No given dimensions */
+ 
+ 		bool scaled = false;
+-		int intrinsic_width = content_get_width(box->object);
+-		int intrinsic_height = content_get_height(box->object);
++		int intrinsic_width = layout_intrinsic_width(box);
++		int intrinsic_height = layout_intrinsic_height(box);
+ 
+ 		if (available_width >= 0 && intrinsic_width > 0 &&
+ 		    intrinsic_height > 0 &&
++		    box->object != NULL &&
+ 		    content_get_ratio_only(box->object)) {
+ 			/*
+ 			 * An aspect ratio but no size, as an SVG with
+@@ -262,8 +367,8 @@ layout_get_object_dimensions(struct box *box,
+ 	} else if (*width == AUTO) {
+ 		/* Have given height; width is calculated from the given height
+ 		 * and ratio of intrinsic dimensions */
+-		int intrinsic_width = content_get_width(box->object);
+-		int intrinsic_height = content_get_height(box->object);
++		int intrinsic_width = layout_intrinsic_width(box);
++		int intrinsic_height = layout_intrinsic_height(box);
+ 
+ 		if (intrinsic_height != 0)
+ 			*width = (*height * intrinsic_width) /
+@@ -279,8 +384,8 @@ layout_get_object_dimensions(struct box *box,
+ 	} else if (*height == AUTO) {
+ 		/* Have given width; height is calculated from the given width
+ 		 * and ratio of intrinsic dimensions */
+-		int intrinsic_width = content_get_width(box->object);
+-		int intrinsic_height = content_get_height(box->object);
++		int intrinsic_width = layout_intrinsic_width(box);
++		int intrinsic_height = layout_intrinsic_height(box);
+ 
+ 		if (min_width >  0 && min_width > *width)
+ 			*width = min_width;
+@@ -800,7 +905,7 @@ layout_minmax_line(struct box *first,
+ 		}
+ 
+ 		if (b->object || (b->flags & REPLACE_DIM)) {
+-			if (b->object) {
++			if (b->object || layout_has_intrinsic(b)) {
+ 				int temp_height = height;
+ 				layout_get_object_dimensions(b,
+ 						&width, &temp_height,
+@@ -1838,8 +1943,7 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 			style, &width, &height, &max_width, &min_width,
+ 			&max_height, &min_height, margin, padding, border);
+ 
+-	if (box->object && !(box->flags & REPLACE_DIM) &&
+-			content_get_type(box->object) != CONTENT_HTML) {
++	if (layout_has_intrinsic(box)) {
+ 		/* block-level replaced element, see 10.3.4 and 10.6.2 */
+ 		layout_get_object_dimensions(box, &width, &height,
+ 				min_width, max_width, min_height, max_height,
+@@ -2841,8 +2945,7 @@ layout_float_find_dimensions(
+ 		padding[BOTTOM] += scrollbar_width_x;
+ 	}
+ 
+-	if (box->object && !(box->flags & REPLACE_DIM) &&
+-			content_get_type(box->object) != CONTENT_HTML) {
++	if (layout_has_intrinsic(box)) {
+ 		/* Floating replaced element, with intrinsic width or height.
+ 		 * See 10.3.6 and 10.6.2 */
+ 		layout_get_object_dimensions(box, &width, &height,
+@@ -3554,7 +3657,8 @@ layout_line(struct box *first,
+ 				&max_height, &min_height,
+ 				NULL, NULL, NULL);
+ 
+-		if (b->object && !(b->flags & REPLACE_DIM)) {
++		if ((b->object && !(b->flags & REPLACE_DIM)) ||
++		    layout_has_intrinsic(b)) {
+ 			layout_get_object_dimensions(b, &b->width, &b->height,
+ 					min_width, max_width,
+ 					min_height, max_height, *width);
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 3b3ceda..8275e7e 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -60,6 +60,7 @@
+ #include "desktop/gui_internal.h"
+ #include "desktop/bitmap.h"
+ 
++#include "javascript/js.h"
+ #include "html/box.h"
+ #include "html/box_inspect.h"
+ #include "html/box_manipulate.h"
+@@ -2745,6 +2746,223 @@ static bool html_redraw_text_box_runs(const html_content *html,
+ 	return true;
+ }
+ 
++
++/* m:ss, or h:mm:ss past an hour, as a player's time reads */
++static int html_media_time_text(double t, char *out, size_t n)
++{
++	long sec;
++
++	if (!(t >= 0) || t > 1e7) {
++		t = 0;
++	}
++	sec = (long)t;
++	if (sec >= 3600) {
++		return snprintf(out, n, "%ld:%02ld:%02ld", sec / 3600,
++				(sec / 60) % 60, sec % 60);
++	}
++	return snprintf(out, n, "%ld:%02ld", sec / 60, sec % 60);
++}
++
++/**
++ * Draw a media element (VitaSurf): a video's current picture, fitted to
++ * its content box by object-fit (contain, as the user agent's sheet
++ * gives every video), and, with the controls attribute, a bar along
++ * its foot: play or pause, the time, and how far it has played and
++ * what has come. A paused video with controls has a play mark in its
++ * middle. The script engine's player gives the state (js_media_ui),
++ * and the prelude handles taps on the bar.
++ */
++static bool html_redraw_media(struct box *box, bool video, int x, int y,
++			      int width, int height, float scale,
++			      const struct rect *clip, colour bg,
++			      const struct redraw_context *ctx)
++{
++	struct bitmap *bitmap = NULL;
++	struct js_media_ui ui;
++	bool have_ui;
++	bool controls = false;
++	dom_exception exc;
++
++	if (width <= 0 || height <= 0) {
++		return true;
++	}
++	have_ui = js_media_ui(box->node, &ui);
++	if (dom_element_has_attribute(box->node, corestring_dom_controls,
++				      &controls) != DOM_NO_ERR) {
++		controls = false;
++	}
++	if (video) {
++		exc = dom_node_get_user_data(box->node,
++				corestring_dom___ns_key_canvas_node_data,
++				&bitmap);
++		if (exc != DOM_NO_ERR) {
++			bitmap = NULL;
++		}
++	}
++	if (bitmap != NULL) {
++		int iw = guit->bitmap->get_width(bitmap);
++		int ih = guit->bitmap->get_height(bitmap);
++		uint8_t fit = box->style != NULL ?
++			css_computed_object_fit(box->style) :
++			CSS_OBJECT_FIT_CONTAIN;
++		int nw = width, nh = height;
++
++		if (iw > 0 && ih > 0 && fit != CSS_OBJECT_FIT_FILL) {
++			float sx = (float)width / iw, sy = (float)height / ih;
++			float f = sx < sy ? sx : sy;
++
++			if (fit == CSS_OBJECT_FIT_COVER) {
++				f = sx > sy ? sx : sy;
++			} else if (fit == CSS_OBJECT_FIT_NONE) {
++				f = scale;
++			} else if (fit == CSS_OBJECT_FIT_SCALE_DOWN &&
++				   f > scale) {
++				f = scale;
++			}
++			nw = (int)(iw * f + 0.5f);
++			nh = (int)(ih * f + 0.5f);
++		}
++		{
++			struct rect inner = { x, y, x + width, y + height };
++			struct rect c = *clip;
++
++			if (c.x0 < inner.x0) c.x0 = inner.x0;
++			if (c.y0 < inner.y0) c.y0 = inner.y0;
++			if (c.x1 > inner.x1) c.x1 = inner.x1;
++			if (c.y1 > inner.y1) c.y1 = inner.y1;
++			if (c.x0 < c.x1 && c.y0 < c.y1) {
++				if (ctx->plot->clip(ctx, &c) != NSERROR_OK)
++					return false;
++				if (ctx->plot->bitmap(ctx, bitmap,
++						x + (width - nw) / 2,
++						y + (height - nh) / 2, nw, nh,
++						bg, BITMAPF_NONE) != NSERROR_OK)
++					return false;
++				if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
++					return false;
++			}
++		}
++	}
++	if (!controls || !have_ui) {
++		return true;
++	}
++	{
++		int bar = (int)(32 * scale);
++		int pad = (int)(8 * scale);
++		int by = y + height - bar;
++		plot_style_t back = {
++			.fill_type = PLOT_OP_TYPE_SOLID,
++			.fill_colour = 0x303030,
++		};
++		plot_style_t fore = {
++			.fill_type = PLOT_OP_TYPE_SOLID,
++			.fill_colour = 0xffffff,
++		};
++		plot_style_t track = {
++			.fill_type = PLOT_OP_TYPE_SOLID,
++			.fill_colour = 0x707070,
++		};
++		plot_style_t have = {
++			.fill_type = PLOT_OP_TYPE_SOLID,
++			.fill_colour = 0xa8a8a8,
++		};
++		plot_font_style_t fs = {
++			.family = PLOT_FONT_FAMILY_SANS_SERIF,
++			.size = 10 * PLOT_STYLE_SCALE,
++			.weight = 400,
++			.flags = FONTF_NONE,
++			.background = 0x303030,
++			.foreground = 0xffffff,
++		};
++		struct rect rr;
++		char text[48];
++		int n, tw = 0, bx, tx0, tx1;
++		double dur = ui.duration;
++		bool show_play = ui.paused || ui.ended;
++
++		fs.size = (plot_style_fixed)(10 * PLOT_STYLE_SCALE * scale);
++		if (bar > height) {
++			bar = height;
++			by = y;
++		}
++		if (video && show_play && height > bar * 3) {
++			/* the play mark in the middle */
++			int cx = x + width / 2, cy = (y + by) / 2;
++			int sz = (int)(18 * scale);
++			int tri[6] = { cx - sz / 2, cy - sz, cx - sz / 2,
++				       cy + sz, cx + sz, cy };
++			struct rect disc = { cx - sz - pad, cy - sz - pad,
++					     cx + sz + pad, cy + sz + pad };
++
++			if (ctx->plot->rectangle(ctx, &back, &disc) != NSERROR_OK)
++				return false;
++			if (ctx->plot->polygon(ctx, &fore, tri, 3) != NSERROR_OK)
++				return false;
++		}
++		rr.x0 = x;
++		rr.y0 = by;
++		rr.x1 = x + width;
++		rr.y1 = y + height;
++		if (ctx->plot->rectangle(ctx, &back, &rr) != NSERROR_OK)
++			return false;
++		/* the button: a triangle to play, two bars to pause */
++		bx = x + pad;
++		if (show_play) {
++			int tri[6] = { bx, by + bar / 4, bx, by + bar * 3 / 4,
++				       bx + bar / 2, by + bar / 2 };
++
++			if (ctx->plot->polygon(ctx, &fore, tri, 3) != NSERROR_OK)
++				return false;
++		} else {
++			struct rect b1 = { bx, by + bar / 4, bx + bar / 6,
++					   by + bar * 3 / 4 };
++			struct rect b2 = { bx + bar / 3, by + bar / 4,
++					   bx + bar / 2, by + bar * 3 / 4 };
++
++			if (ctx->plot->rectangle(ctx, &fore, &b1) != NSERROR_OK ||
++			    ctx->plot->rectangle(ctx, &fore, &b2) != NSERROR_OK)
++				return false;
++		}
++		/* the time */
++		n = html_media_time_text(ui.time, text, sizeof(text));
++		if (dur == dur && dur > 0 && dur < 1e7) {
++			n += snprintf(text + n, sizeof(text) - n, " / ");
++			n += html_media_time_text(dur, text + n,
++						  sizeof(text) - n);
++		}
++		tx0 = bx + bar / 2 + pad;
++		if (guit->layout->width(&fs, text, (size_t)n, &tw) != NSERROR_OK)
++			tw = n * (int)(6 * scale);
++		if (ctx->plot->text(ctx, &fs, tx0, by + bar / 2 + (int)(4 * scale),
++				    text, (size_t)n) != NSERROR_OK)
++			return false;
++		/* how far it has played, over what has come */
++		tx0 += tw + pad;
++		tx1 = x + width - pad;
++		if (tx1 - tx0 > (int)(20 * scale) && dur == dur && dur > 0) {
++			int ty = by + bar / 2 - (int)(2 * scale);
++			int th = (int)(4 * scale) > 1 ? (int)(4 * scale) : 1;
++			int span = tx1 - tx0;
++			double played = ui.time / dur, got = ui.buffered / dur;
++			struct rect t = { tx0, ty, tx1, ty + th };
++
++			if (played > 1) played = 1;
++			if (got > 1) got = 1;
++			if (ctx->plot->rectangle(ctx, &track, &t) != NSERROR_OK)
++				return false;
++			t.x1 = tx0 + (int)(span * got);
++			if (t.x1 > t.x0 &&
++			    ctx->plot->rectangle(ctx, &have, &t) != NSERROR_OK)
++				return false;
++			t.x1 = tx0 + (int)(span * played);
++			if (t.x1 > t.x0 &&
++			    ctx->plot->rectangle(ctx, &fore, &t) != NSERROR_OK)
++				return false;
++		}
++	}
++	return true;
++}
++
+ bool html_redraw_box(const html_content *html, struct box *box,
+ 		int x_parent, int y_parent,
+ 		const struct rect *clip, float scale,
+@@ -8796,6 +9014,17 @@ outline_done:
+ 				      width, height, current_background_color,
+ 				      BITMAPF_NONE) != NSERROR_OK)
+ 			return false;
++	} else if ((tag_type == DOM_HTML_ELEMENT_TYPE_VIDEO ||
++		    tag_type == DOM_HTML_ELEMENT_TYPE_AUDIO) &&
++		   box->node != NULL && (box->flags & REPLACE_DIM)) {
++		/* a media element: its picture, then its controls
++		 * (VitaSurf) */
++		if (!html_redraw_media(box, tag_type ==
++				DOM_HTML_ELEMENT_TYPE_VIDEO,
++				x + padding_left, y + padding_top,
++				width, height, scale, &r,
++				current_background_color, ctx))
++			return false;
+ 	} else if (box->iframe) {
+ 		/* Offset is passed to browser window redraw unscaled */
+ 		browser_window_redraw(box->iframe,
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 7b742c1..a693ee6 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -233,4 +233,22 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node);
+  */
+ void js_event_cleanup(jsthread *thread, struct dom_event *evt);
+ 
++/**
++ * What a media element's controls show (VitaSurf): its state as its
++ * player has it, for the bar drawn over it.
++ */
++struct js_media_ui {
++	bool paused;
++	bool ended;
++	bool waiting;
++	bool muted;
++	bool started;		/**< it has played or been sought in */
++	double time;		/**< seconds */
++	double duration;	/**< seconds, NaN when not known */
++	double buffered;	/**< seconds in hand from the start */
++};
++
++/** A media element's player state, or false when it has none. */
++bool js_media_ui(struct dom_node *node, struct js_media_ui *ui);
++
+ #endif /* NETSURF_JAVASCRIPT_JS_H_ */
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 001bdea..45aadbf 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -97,3 +97,10 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
+ void js_event_cleanup(jsthread *thread, struct dom_event *evt)
+ {
+ }
++
++bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
++{
++	(void)node;
++	(void)ui;
++	return false;
++}
+diff --git a/resources/default.css b/resources/default.css
+index 07bb056..98ed5b7 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -204,3 +204,10 @@ bdi { unicode-bidi: embed; }
+ 
+ /* Lists count their items on the list-item counter (VitaSurf) */
+ ol, ul, menu { counter-reset: list-item; }
++
++/* media elements, as the HTML standard's rendering section has them
++ * (VitaSurf): an audio element without controls is not shown, and a
++ * video's picture is letterboxed in its box */
++audio:not([controls]) { display: none !important; }
++audio { display: inline-block; }
++video { object-fit: contain; }
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index 921d8b7..1afe179 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -232,6 +232,7 @@ CORESTRING_DOM_STRING(cols);
+ CORESTRING_DOM_STRING(colspan);
+ CORESTRING_DOM_STRING(content);
+ CORESTRING_DOM_STRING(contextmenu);
++CORESTRING_DOM_STRING(controls);
+ CORESTRING_DOM_STRING(coords);
+ CORESTRING_DOM_STRING(cuechange);
+ CORESTRING_DOM_STRING(data);
+@@ -267,6 +268,7 @@ CORESTRING_DOM_STRING(id);
+ CORESTRING_DOM_STRING(input);
+ CORESTRING_DOM_STRING(invalid);
+ CORESTRING_DOM_STRING(keydown);
++CORESTRING_DOM_STRING(touchend);
+ CORESTRING_DOM_STRING(keypress);
+ CORESTRING_DOM_STRING(keyup);
+ CORESTRING_DOM_STRING(link);

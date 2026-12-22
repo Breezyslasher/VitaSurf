@@ -1,0 +1,275 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index fcdc4ec..2822c9a 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3360,10 +3360,11 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	struct box_construct_props props;
+ 	struct box_construct_ctx ctx;
+ 	struct box holder, *pb, *next_box = NULL, *old_last, *first, *b;
++	struct box *line = NULL, *line_last = NULL;
+ 	dom_node *parent = NULL;
+ 	const css_computed_style *style = fresh->styles[CSS_PSEUDO_ELEMENT_NONE];
+ 	enum css_display_e display;
+-	bool convert_children = true, flex, built = true;
++	bool convert_children = true, flex, built = true, inline_level;
+ 	unsigned n_counters = c->n_counters, i;
+ 	int32_t *values = NULL;
+ 	int quote_depth = c->quote_depth;
+@@ -3392,8 +3393,18 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	show_why = "display: contents";
+ 	if (display == CSS_DISPLAY_NONE || display == CSS_DISPLAY_CONTENTS)
+ 		return false;
++	/* or inline-level, put at the end (VitaSurf): a pixel, a span or
++	 * an inline-block a script appends to the body goes into the line
++	 * the body ends with, or a line of its own after its last block,
++	 * as building the whole tree would put it; every one had had the
++	 * tree built again, the body having no block of its own to build */
++	inline_level = !flex && css_computed_float(style) == CSS_FLOAT_NONE &&
++			(display == CSS_DISPLAY_INLINE ||
++			 display == CSS_DISPLAY_INLINE_BLOCK ||
++			 display == CSS_DISPLAY_INLINE_FLEX ||
++			 display == CSS_DISPLAY_INLINE_GRID);
+ 	show_why = "it is not block-level";
+-	if (!flex && ((display != CSS_DISPLAY_BLOCK &&
++	if (!flex && !inline_level && ((display != CSS_DISPLAY_BLOCK &&
+ 			display != CSS_DISPLAY_FLEX &&
+ 			display != CSS_DISPLAY_GRID) ||
+ 			css_computed_float(style) != CSS_FLOAT_NONE))
+@@ -3401,6 +3412,19 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 
+ 	if (!show_place(c, n, pb, &next_box))
+ 		return false;
++	if (inline_level) {
++		show_why = "it is inline-level and blocks follow it";
++		if (next_box != NULL)
++			return false;
++		/* the line the block ends with takes it, as box
++		 * construction puts an inline into the last box when that
++		 * is a line */
++		if (pb->last != NULL &&
++				pb->last->type == BOX_INLINE_CONTAINER) {
++			line = pb->last;
++			line_last = line->last;
++		}
++	}
+ 	show_why = "a frame, object or form control is inside it, or it "
+ 			"is too big";
+ 	if (show_subtree_unsafe(c, n))
+@@ -3472,6 +3496,52 @@ static bool box_show_element(html_content *c, dom_node *n,
+ 	free(values);
+ 	c->quote_depth = quote_depth;
+ 
++	/* into the line the block ended with: normalised there, and
++	 * that line and the boxes around it sized again */
++	if (line != NULL && pb->last == line) {
++		first = line_last != NULL ? line_last->next : line->children;
++		show_why = "it could not be built into the line";
++		if (!built || first == NULL ||
++				!box_normalise_inline_container_vita(line,
++					c->layout, c)) {
++			/* taken back out, whatever was made: the caller
++			 * builds the tree again */
++			first = line_last != NULL ? line_last->next :
++					line->children;
++			if (line_last != NULL)
++				line_last->next = NULL;
++			else
++				line->children = NULL;
++			line->last = line_last;
++			html_clear_box_nodes(first);
++			return false;
++		}
++		for (b = line; b != NULL; b = b->parent)
++			b->max_width = UNKNOWN_MAX_WIDTH;
++		return box_for_node(n) != NULL;
++	}
++
++	/* an inline with a block in it went into the line and, from the
++	 * block on, after it: the line is normalised here, the rest
++	 * below */
++	if (line != NULL) {
++		struct box *added = line_last != NULL ? line_last->next :
++				line->children;
++
++		if (added != NULL && (!built ||
++				!box_normalise_inline_container_vita(line,
++					c->layout, c))) {
++			if (line_last != NULL)
++				line_last->next = NULL;
++			else
++				line->children = NULL;
++			line->last = line_last;
++			html_clear_box_nodes(added);
++			built = false;
++		}
++		line->max_width = UNKNOWN_MAX_WIDTH;
++	}
++
+ 	/* what was added to the parent, after what it had */
+ 	first = old_last != NULL ? old_last->next : pb->children;
+ 	if (first == NULL)
+@@ -5153,6 +5223,33 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 	return true;
+ }
+ 
++/** Why box_child_build last left a child to the block around it, and
++ * which child, for the log (VitaSurf): "no block around the change in
++ * <BODY>" was all build 812's log said for 22 rebuilds. */
++static char child_why[224];
++
++static void child_why_set(dom_node *child, const char *why)
++{
++	char what[96] = "?";
++	dom_node_type type = DOM_TEXT_NODE;
++
++	/* rebuild_label reads attributes, which only an element has: a
++	 * text node or a fragment given to it is read as one */
++	if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
++			type == DOM_ELEMENT_NODE)
++		rebuild_label(child, what, sizeof(what));
++	else
++		snprintf(what, sizeof(what), "%s", type == DOM_TEXT_NODE ?
++				"text" : "a node that is not an element");
++	snprintf(child_why, sizeof(child_why), "%.95s %.120s", what, why);
++}
++
++/* exported interface documented in html/box_construct.h */
++const char *box_child_build_why(void)
++{
++	return child_why;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 		dom_node *after, bool out, enum box_restyle *result,
+@@ -5166,23 +5263,43 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	unsigned count = 0, order;
+ 	bool built;
+ 
+-	if (c->layout == NULL || box_for_node(e) == NULL ||
+-			dom_node_get_node_type(child, &type) != DOM_NO_ERR ||
+-			type != DOM_ELEMENT_NODE ||
+-			!show_hide_allowed(c) ||
+-			c->base.textsearch.context != NULL)
++	child_why_set(child, "could not be looked at");
++	if (dom_node_get_node_type(child, &type) != DOM_NO_ERR)
++		return false;
++	if (type != DOM_ELEMENT_NODE) {
++		child_why_set(child, type == DOM_TEXT_NODE ? "is text" :
++				"is not an element");
++		return false;
++	}
++	if (c->layout == NULL || !show_hide_allowed(c) ||
++			c->base.textsearch.context != NULL) {
++		child_why_set(child, "came while the page was busy");
+ 		return false;
++	}
++	if (box_for_node(e) == NULL) {
++		child_why_set(child, "went into an element with no box");
++		return false;
++	}
+ 	/* a selector that reads the element's own children, or a :has(),
+ 	 * may change more than siblings (VitaSurf) */
+ 	order = nscss_children_order(e);
+-	if (order & NSCSS_ORDER_CHILDREN)
++	if (order & NSCSS_ORDER_CHILDREN) {
++		child_why_set(child, "went where :empty or :has() reads the "
++				"children");
+ 		return false;
+-	if (!child_of(child, e))
++	}
++	if (!child_of(child, e)) {
++		child_why_set(child, "was taken out, and its boxes could not "
++				"be");
+ 		return box_child_taken(c, e, child, after, out, order, result);
+-	if (box_for_node(child) != NULL)
++	}
++	if (box_for_node(child) != NULL) {
++		child_why_set(child, "has boxes already");
+ 		return false;
++	}
+ 
+ 	box_extract_properties(c, child, &props);
++	child_why_set(child, "has no parent style");
+ 	if (props.parent_style == NULL || props.node_is_root)
+ 		return false;
+ 	root_style = c->layout->style;
+@@ -5206,8 +5323,10 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	 * changed when that cannot be done safely */
+ 	built = box_show_element(c, child, fresh);
+ 	css_select_results_destroy(fresh);
+-	if (!built)
++	if (!built) {
++		child_why_set(child, show_why);
+ 		return false;
++	}
+ 	c->restyle_built = true;
+ 
+ 	nb = box_for_node(child);
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index c9de956..086eefd 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -255,6 +255,10 @@ enum box_restyle box_rebuild_content(struct html_content *c,
+ /** Why the last restyle asked for the layout, for the log (VitaSurf). */
+ const char *box_restyle_why(void);
+ 
++/** Which child box_child_build last left to the block around it, and
++ * why, for the log (VitaSurf). */
++const char *box_child_build_why(void);
++
+ enum box_restyle box_restyle(struct html_content *c, struct dom_node *n,
+ 		bool subtree, unsigned *budget);
+ 
+diff --git a/content/handlers/html/box_normalise.c b/content/handlers/html/box_normalise.c
+index 8f25b03..cd33a34 100644
+--- a/content/handlers/html/box_normalise.c
++++ b/content/handlers/html/box_normalise.c
+@@ -1083,6 +1083,13 @@ box_normalise_inline_container(struct box *cont,
+ 	return true;
+ }
+ 
++/* Exported function documented in html/box_normalise.h */
++bool box_normalise_inline_container_vita(struct box *cont,
++		const struct box *root, html_content *c)
++{
++	return box_normalise_inline_container(cont, root, c);
++}
++
+ /* Exported function documented in html/box_normalise.h */
+ bool
+ box_normalise_block(struct box *block, const struct box *root, html_content *c)
+diff --git a/content/handlers/html/box_normalise.h b/content/handlers/html/box_normalise.h
+index 377cd90..5a67a92 100644
+--- a/content/handlers/html/box_normalise.h
++++ b/content/handlers/html/box_normalise.h
+@@ -63,4 +63,12 @@
+  */
+ bool box_normalise_block(struct box *block, const struct box *root, struct html_content *c);
+ 
++/**
++ * Normalise an inline container's children (VitaSurf), for inline boxes
++ * box construction has just added to one already in the tree: what is
++ * there is normal already, and normalising it again changes nothing.
++ */
++bool box_normalise_inline_container_vita(struct box *cont,
++		const struct box *root, struct html_content *c);
++
+ #endif
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c0bbfb5..deb2058 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5484,7 +5484,11 @@ bool html_restyle_attrs(html_content *c,
+ 					sizeof(built) / sizeof(built[0]));
+ 			if (r > res)
+ 				res = r;
+-			if (res == BOX_RESTYLE_LAYOUT)
++			if (res == BOX_RESTYLE_LAYOUT && ch->child != NULL)
++				ATTR_WHY("new content: %s; the child %s",
++						box_restyle_why(),
++						box_child_build_why());
++			else if (res == BOX_RESTYLE_LAYOUT)
+ 				ATTR_WHY("new content: %s", box_restyle_why());
+ 			continue;
+ 		}

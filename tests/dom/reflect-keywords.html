@@ -1,0 +1,134 @@
+<!doctype html><meta charset=utf-8><title>T</title>
+<!-- Attributes limited to known values, a link's address parts, label.control and labels, and read-only members -->
+<body><script>
+var G=[],SKIP=[];
+function g(t,a,p,vs){G.push(t+'.'+p+' '+vs.map(function(v){var e=document.createElement(t);e.setAttribute(a,v);return v+'='+e[p];}).join(' '));}
+g('link','as','as','audio document embed fetch font image manifest object report script sharedworker style track video worker xslt json text SCRIPT'.split(' '));
+g('button','command','command','toggle-popover show-popover hide-popover close request-close show-modal --x --X SHOW-MODAL play pause'.split(' '));
+g('div','autocapitalize','autocapitalize','none off on sentences words characters ON'.split(' '));
+g('div','inputmode','inputMode','none text tel url email numeric decimal search NUMERIC'.split(' '));
+g('div','enterkeyhint','enterKeyHint','enter done go next previous search send'.split(' '));
+g('div','popover','popover','auto manual hint AUTO'.split(' '));
+g('div','writingsuggestions','writingSuggestions','true false'.split(' '));
+g('td','scope','scope','row col rowgroup colgroup ROW'.split(' '));
+g('track','kind','kind','subtitles captions descriptions chapters metadata CAPTIONS'.split(' '));
+g('dialog','closedby','closedBy','any closerequest none'.split(' '));
+g('form','method','method','get post dialog POST'.split(' '));
+g('form','enctype','encoding','text/plain multipart/form-data MULTIPART/FORM-DATA application/x-www-form-urlencoded'.split(' '));
+g('button','formmethod','formMethod','get post dialog POST'.split(' '));
+g('button','popovertargetaction','popoverTargetAction','show hide toggle'.split(' '));
+g('a','referrerpolicy','referrerPolicy','no-referrer no-referrer-when-downgrade same-origin origin strict-origin origin-when-cross-origin strict-origin-when-cross-origin unsafe-url default always never NO-REFERRER'.split(' '));
+g('input','autocomplete','autocomplete',['on','off','OFF','name','email','one-time-code','new-password','section-blue shipping street-address','shipping  home tel','home name','billing cc-number','username webauthn','webauthn','section-a','tel email','on off',' off ','country-name','bday-day','foo','mobile email','nope name','cc-csc','photo','impp','url','organization','section-red Email','off webauthn','work tel-national','fax']);
+g('input','type','autocomplete',['hidden']);
+g('textarea','autocomplete','autocomplete',['email','cc-number','shipping postal-code']);g('select','autocomplete','autocomplete',['country','x']);g('form','autocomplete','autocomplete',['off','OFF','on','x']);
+g('div','dir','dir','ltr rtl auto RTL'.split(' '));g('div','autocorrect','autocorrect','on off OFF x'.split(' '));
+g('div','spellcheck','spellcheck',['true','false','','x','FALSE']);g('div','translate','translate',['yes','no','','x','NO']);g('div','draggable','draggable',['true','false','','auto','TRUE']);
+g('img','draggable','draggable',['true','false','','auto']);g('video','preload','preload',['none','metadata','auto','','x','NONE']);g('img','crossorigin','crossOrigin',['','anonymous','use-credentials','x']);
+g('img','decoding','decoding',['sync','async','auto','x']);g('img','fetchpriority','fetchPriority',['high','low','auto','x','HIGH']);g('template','shadowrootmode','shadowRootMode',['open','closed','x']);
+g('div','contenteditable','contentEditable',['','true','false','plaintext-only','x','TRUE']);g('div','hidden','hidden',['','until-found','hidden','x']);
+var a=document.createElement('a');['protocol','host','href','origin','pathname','search','username'].forEach(function(p){a[p]='x';});G.push(a.outerHTML);
+a.href='//';G.push(a.href,a.protocol,a.host,a.pathname);a.href='http://h:80/p?q#f';G.push(a.href,a.port,a.host,a.origin);a.port='8080';a.hash='';a.search='z';a.protocol='https:';G.push(a.href);a.href='mailto:x@y';G.push(a.protocol,a.pathname,a.host,JSON.stringify(a.origin));
+G.push(a.relList===a.relList);a.relList='x y';G.push(a.rel,a.relList.length);
+document.body.innerHTML='<form id=f><label id=l1 for=i>x</label><label id=l2><input id=h type=hidden><span><input id=i></span><input id=i2></label><label id=l3 for=nope><input id=i3></label><label id=l4 for=d></label><div id=d></div><label id=l5><div id=d2></div></label></form>';
+function I(x){return document.getElementById(x);}
+G.push(['l1','l2','l3','l4','l5'].map(function(x){var c=I(x).control;return x+'>'+(c&&c.id)+'/'+(I(x).form&&I(x).form.id);}).join(' '));
+G.push(['i','i2','i3','h'].map(function(x){var l=I(x).labels;return x+'>'+(l?Object.prototype.toString.call(l)+[].map.call(l,function(y){return y.id;}):l);}).join(' '));
+var n=document.createElement('script');n.setAttribute('nonce','q');G.push(n.nonce,n.getAttribute('nonce'));n.nonce='z';G.push(n.nonce,n.getAttribute('nonce'));n.setAttribute('nonce','w');G.push(n.nonce);
+(function(){'use strict';['form','labels','validity','offsetWidth','isContentEditable','dataset','list','tagName','ownerDocument'].forEach(function(p){try{I('i')[p]=1;G.push(p,'set',typeof I('i')[p]);}catch(e){G.push(p,e.name);}});})();
+I('d').form=5;G.push(I('d').form+' '+Object.keys(I('d')));
+var b=document.createElement('base');G.push(b.href===document.URL);b.setAttribute('href','x/y');G.push(b.href===new URL('x/y',document.URL).href);
+var im=document.createElement('img');im.setAttribute('src','');G.push(im.src===document.URL);
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"link.as audio= document= embed= fetch=fetch font=font image=image manifest= object= report= script=script sharedworker= style=style track=track video= worker= xslt= json= text= SCRIPT=script",
+"button.command toggle-popover=toggle-popover show-popover=show-popover hide-popover=hide-popover close=close request-close=request-close show-modal=show-modal --x=--x --X=--X SHOW-MODAL=show-modal play= pause=",
+"div.autocapitalize none=none off=none on=sentences sentences=sentences words=words characters=characters ON=sentences",
+"div.inputMode none=none text=text tel=tel url=url email=email numeric=numeric decimal=decimal search=search NUMERIC=numeric",
+"div.enterKeyHint enter=enter done=done go=go next=next previous=previous search=search send=send",
+"div.popover auto=auto manual=manual hint=hint AUTO=auto",
+"div.writingSuggestions true=true false=false",
+"td.scope row=row col=col rowgroup=rowgroup colgroup=colgroup ROW=row",
+"track.kind subtitles=subtitles captions=captions descriptions=descriptions chapters=chapters metadata=metadata CAPTIONS=captions",
+"dialog.closedBy any=any closerequest=closerequest none=none",
+"form.method get=get post=post dialog=dialog POST=post",
+"form.encoding text/plain=text/plain multipart/form-data=multipart/form-data MULTIPART/FORM-DATA=multipart/form-data application/x-www-form-urlencoded=application/x-www-form-urlencoded",
+"button.formMethod get=get post=post dialog=dialog POST=post",
+"button.popoverTargetAction show=show hide=hide toggle=toggle",
+"a.referrerPolicy no-referrer=no-referrer no-referrer-when-downgrade=no-referrer-when-downgrade same-origin=same-origin origin=origin strict-origin=strict-origin origin-when-cross-origin=origin-when-cross-origin strict-origin-when-cross-origin=strict-origin-when-cross-origin unsafe-url=unsafe-url default= always= never= NO-REFERRER=no-referrer",
+"input.autocomplete on=on off=off OFF=off name=name email=email one-time-code=one-time-code new-password=new-password section-blue shipping street-address=section-blue shipping street-address shipping  home tel=shipping home tel home name= billing cc-number=billing cc-number username webauthn=username webauthn webauthn=webauthn section-a= tel email= on off=  off =off country-name=country-name bday-day=bday-day foo= mobile email=mobile email nope name= cc-csc=cc-csc photo=photo impp=impp url=url organization=organization section-red Email=section-red email off webauthn= work tel-national=work tel-national fax=",
+"input.autocomplete hidden=",
+"textarea.autocomplete email=email cc-number=cc-number shipping postal-code=shipping postal-code",
+"select.autocomplete country=country x=",
+"form.autocomplete off=off OFF=off on=on x=on",
+"div.dir ltr=ltr rtl=rtl auto=auto RTL=rtl",
+"div.autocorrect on=true off=false OFF=false x=true",
+"div.spellcheck true=true false=false =true x=true FALSE=false",
+"div.translate yes=true no=false =true x=true NO=false",
+"div.draggable true=true false=false =false auto=false TRUE=true",
+"img.draggable true=true false=false =true auto=true",
+"video.preload none=none metadata=metadata auto=auto =auto x=metadata NONE=none",
+"img.crossOrigin =anonymous anonymous=anonymous use-credentials=use-credentials x=anonymous",
+"img.decoding sync=sync async=async auto=auto x=auto",
+"img.fetchPriority high=high low=low auto=auto x=auto HIGH=high",
+"template.shadowRootMode open=open closed=closed x=",
+"div.contentEditable =true true=true false=false plaintext-only=plaintext-only x=inherit TRUE=true",
+"div.hidden =true until-found=until-found hidden=true x=true",
+"<a href=\"file:///x?x\"><\/a>",
+"file:///",
+"file:",
+"",
+"/",
+"http://h/p?q#f",
+"",
+"h",
+"http://h",
+"https://h:8080/p?z",
+"mailto:",
+"x@y",
+"",
+"\"null\"",
+true,
+"x y",
+2,
+"l1>i/f l2>i/f l3>null/null l4>null/null l5>null/null",
+"i>[object NodeList]l1,l2 i2>[object NodeList] i3>[object NodeList] h>null",
+"q",
+"q",
+"z",
+"q",
+"w",
+"form",
+"TypeError",
+"labels",
+"TypeError",
+"validity",
+"TypeError",
+"offsetWidth",
+"TypeError",
+"isContentEditable",
+"TypeError",
+"dataset",
+"TypeError",
+"list",
+"TypeError",
+"tagName",
+"TypeError",
+"ownerDocument",
+"TypeError",
+"5 form",
+true,
+true,
+true
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

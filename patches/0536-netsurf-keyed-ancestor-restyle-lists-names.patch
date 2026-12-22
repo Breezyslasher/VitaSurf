@@ -1,0 +1,488 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 3b590e6..95f3f97 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -4032,6 +4032,39 @@ static bool rebuild_subtree_counts(const struct box *b, unsigned *count)
+ 	return rebuild_subtree_unsettled(b, count, &k);
+ }
+ 
++/**
++ * Whether a block built on its own comes out other than in place
++ * (VitaSurf): rebuild_subtree_unsettled for the block itself, its own
++ * resets made inside it, so a list, which resets list-item for its
++ * items, is its own business; and when it makes a counter, whether what
++ * follows it counts, as a counter's scope takes in the siblings after
++ * the element that made it. Wikipedia's lists had a moved item build the
++ * whole page, a block with any counter of its own having been refused.
++ */
++static bool rebuild_block_unsettled(const struct box *b, unsigned *count)
++{
++	struct rebuild_names k;
++	int i;
++
++	k.n = 0;
++	if (b->styles != NULL) {
++		for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
++			const css_computed_style *s = b->styles->styles[i];
++
++			if (s != NULL && rebuild_style_unsettled(s, &k,
++					i == CSS_PSEUDO_ELEMENT_NONE))
++				return true;
++		}
++	} else if (b->list_marker != NULL) {
++		return true;
++	}
++	if (b->children != NULL &&
++			rebuild_subtree_unsettled(b->children, count, &k))
++		return true;
++	return k.n > 0 && b->next != NULL &&
++			rebuild_subtree_counts(b->next, count);
++}
++
+ /**
+  * Whether new content in an element that is not displayed changes no
+  * boxes (VitaSurf): a script's text runs, a sheet's is parsed, a title
+@@ -4143,11 +4176,6 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 	bool flex, same;
+ 	unsigned count = 0;
+ 
+-	if (b->styles != NULL && rebuild_results_count(b->styles)) {
+-		restyle_why = "a block around the change counts or quotes";
+-		*give_up = true;
+-		return false;
+-	}
+ 	if (b->children != NULL && hide_subtree_unsafe(b->children, &count)) {
+ 		restyle_why = count > 4000 ? "the blocks around the change "
+ 				"are too big to build on their own" :
+@@ -4156,8 +4184,7 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 		return false;
+ 	}
+ 	count = 0;
+-	if (b->children != NULL && rebuild_subtree_counts(b->children,
+-			&count)) {
++	if (rebuild_block_unsettled(b, &count)) {
+ 		restyle_why = count > 4000 ? "the blocks around the change "
+ 				"are too big to build on their own" :
+ 				"something near the change counts or quotes";
+@@ -4409,8 +4436,7 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
+ 	/* what was put in may count, which the rest of the page sees */
+-	if (rebuild_results_count(nb->styles) || (nb->children != NULL &&
+-			rebuild_subtree_counts(nb->children, &count))) {
++	if (rebuild_block_unsettled(nb, &count)) {
+ 		dom_node_unref(e);
+ 		restyle_why = "new content that counts or quotes";
+ 		return BOX_RESTYLE_LAYOUT;
+@@ -5447,9 +5473,7 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 		 * counts for what follows */
+ 		if (b->parent != box_for_node(e))
+ 			return false;
+-		if ((b->styles != NULL && rebuild_results_count(b->styles)) ||
+-				(b->children != NULL &&
+-				 rebuild_subtree_counts(b->children, &count))) {
++		if (rebuild_block_unsettled(b, &count)) {
+ 			restyle_why = "content taken out that counts or quotes";
+ 			*result = BOX_RESTYLE_LAYOUT;
+ 			return true;
+@@ -5577,8 +5601,7 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 		return true;
+ 	}
+ 	/* what was put in may count, which the rest of the page sees */
+-	if (rebuild_results_count(nb->styles) || (nb->children != NULL &&
+-			rebuild_subtree_counts(nb->children, &count))) {
++	if (rebuild_block_unsettled(nb, &count)) {
+ 		restyle_why = "new content that counts or quotes";
+ 		*result = BOX_RESTYLE_LAYOUT;
+ 		return true;
+@@ -6008,6 +6031,166 @@ enum box_restyle box_restyle_keyed(html_content *c,
+ 	return result;
+ }
+ 
++/** Let go of what libcss kept from selecting each element under n, its
++ * filter of the ancestors' names among it (VitaSurf): made before n's
++ * class or id changed, it would refuse a rule that asks about the new
++ * one, and selection walks the ancestors as they are now instead. */
++static void keyed_forget_under(html_content *c, dom_node *n)
++{
++	dom_node *child = NULL, *next;
++
++	if (composed_first_child(c, n, &child) != DOM_NO_ERR)
++		return;
++	while (child != NULL) {
++		dom_node_type type;
++
++		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			nscss_clear_node_data(child);
++			keyed_forget_under(c, child);
++		}
++		next = NULL;
++		if (composed_next_sibling(c, child, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(child);
++		child = next;
++	}
++}
++
++/** Gather the elements under from with one of keys, in document order,
++ * into a list box_restyle_keyed_under walks; false once more than max. */
++static bool keyed_under_gather(html_content *c, dom_node *from,
++		const css_dynamic_key *keys, unsigned n_keys, bool children,
++		unsigned max, dom_node ***found, bool **deep,
++		unsigned *n_found, unsigned *visited)
++{
++	const css_dynamic_key **kp;
++	struct keyed_table t;
++	dom_node *child = NULL, *next;
++	unsigned i;
++	bool ok = true;
++
++	*found = NULL;
++	*deep = NULL;
++	*n_found = 0;
++	if (n_keys == 0 && !children)
++		return true;
++	kp = malloc(sizeof(*kp) * (n_keys > 0 ? n_keys : 1));
++	*found = malloc(sizeof(**found) * (max > 0 ? max : 1));
++	*deep = malloc(sizeof(**deep) * (max > 0 ? max : 1));
++	if (kp == NULL || *found == NULL || *deep == NULL) {
++		free(kp);
++		return false;
++	}
++	for (i = 0; i < n_keys; i++)
++		kp[i] = &keys[i];
++	ok = keyed_table_make(&t, kp, n_keys);
++	free(kp);
++	if (!ok)
++		return false;
++	if (box_for_node(from) != NULL &&
++			composed_first_child(c, from, &child) == DOM_NO_ERR) {
++		while (child != NULL && ok) {
++			dom_node_type type;
++
++			if (dom_node_get_node_type(child, &type) ==
++					DOM_NO_ERR && type == DOM_ELEMENT_NODE) {
++				unsigned at = *n_found;
++
++				/* each child, for a rule whose subject is any
++				   child of from's ("from > *") */
++				if (children) {
++					if (*n_found == max) {
++						ok = false;
++						break;
++					}
++					(*deep)[*n_found] = false;
++					(*found)[(*n_found)++] =
++						dom_node_ref(child);
++				}
++				ok = keyed_gather(c, &t, child, *found, *deep,
++						n_found, max, visited);
++				/* found by its key too: once is enough */
++				if (children && *n_found > at + 1 &&
++						(*found)[at + 1] == child) {
++					bool d = (*deep)[at + 1];
++
++					dom_node_unref((*found)[at + 1]);
++					memmove(&(*found)[at + 1],
++						&(*found)[at + 2],
++						(*n_found - at - 2) *
++						sizeof(**found));
++					memmove(&(*deep)[at + 1],
++						&(*deep)[at + 2],
++						(*n_found - at - 2) *
++						sizeof(**deep));
++					(*n_found)--;
++					(*deep)[at] = d;
++				}
++			}
++			next = NULL;
++			if (composed_next_sibling(c, child, &next) !=
++					DOM_NO_ERR)
++				next = NULL;
++			dom_node_unref(child);
++			child = next;
++		}
++		if (child != NULL)
++			dom_node_unref(child);
++	}
++	keyed_table_free(&t);
++	return ok;
++}
++
++/* exported interface documented in html/box_construct.h */
++unsigned box_restyle_keyed_reach(html_content *c, dom_node *from,
++		const css_dynamic_key *keys, unsigned n_keys, bool children,
++		unsigned cap)
++{
++	dom_node **found;
++	bool *deep;
++	unsigned n_found = 0, visited = 0, i, count;
++	bool ok;
++
++	ok = keyed_under_gather(c, from, keys, n_keys, children, cap, &found,
++			&deep, &n_found, &visited);
++	count = ok ? n_found : cap + 1;
++	for (i = 0; i < n_found; i++)
++		dom_node_unref(found[i]);
++	free(found);
++	free(deep);
++	return count;
++}
++
++/* exported interface documented in html/box_construct.h */
++enum box_restyle box_restyle_keyed_under(html_content *c, dom_node *from,
++		const css_dynamic_key *keys, unsigned n_keys, bool children,
++		unsigned *budget)
++{
++	dom_node **found;
++	bool *deep;
++	unsigned n_found = 0, visited = 0, i;
++	enum box_restyle result = BOX_RESTYLE_SAME;
++
++	if (!keyed_under_gather(c, from, keys, n_keys, children, *budget,
++			&found, &deep, &n_found, &visited)) {
++		restyle_why = "more than may be restyled in place";
++		result = BOX_RESTYLE_LAYOUT;
++	} else {
++		keyed_forget_under(c, from);
++	}
++	/* in document order, so each parent has its new style first */
++	for (i = 0; i < n_found; i++) {
++		if (result != BOX_RESTYLE_LAYOUT)
++			result = restyle_worse(result, box_restyle(c,
++					found[i], deep[i], budget));
++		dom_node_unref(found[i]);
++	}
++	free(found);
++	free(deep);
++	return result;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_restyle(html_content *c, dom_node *n, bool subtree,
+ 		unsigned *budget)
+diff --git a/content/handlers/html/box_construct.h b/content/handlers/html/box_construct.h
+index c0f57d9..71e1f79 100644
+--- a/content/handlers/html/box_construct.h
++++ b/content/handlers/html/box_construct.h
+@@ -286,6 +286,33 @@ enum box_restyle box_restyle_keyed(struct html_content *c,
+ 		unsigned max, unsigned *budget, unsigned *n_matched,
+ 		unsigned *n_visited);
+ 
++/**
++ * Select again, in place, the elements under from that have one of keys
++ * (VitaSurf), each with what inherits a change from it, in document
++ * order: what css_stylesheet_reach_subjects says a change to from's
++ * attributes can restyle, where the whole subtree had been. A class on
++ * <html> that Wikipedia's sheets ask about as ".client-js .x" had all of
++ * its 6826 elements counted, and the page was left as it was.
++ *
++ * \param c       the document
++ * \param from    the changed element, not itself restyled here
++ * \param keys      the keys (no UNDER or PARENT flags)
++ * \param n_keys    how many
++ * \param children  every element child of from too ("from > *")
++ * \param budget    as box_restyle; more found than it allows is a
++ *                  BOX_RESTYLE_LAYOUT
++ * \return what the page needs now
++ */
++enum box_restyle box_restyle_keyed_under(struct html_content *c,
++		struct dom_node *from, const struct css_dynamic_key *keys,
++		unsigned n_keys, bool children, unsigned *budget);
++
++/** How many elements box_restyle_keyed_under() would restyle, up to
++ * cap + 1, without inheritance (VitaSurf). */
++unsigned box_restyle_keyed_reach(struct html_content *c,
++		struct dom_node *from, const struct css_dynamic_key *keys,
++		unsigned n_keys, bool children, unsigned cap);
++
+ /**
+  * How many elements box_restyle() with subtree set visits from n, up to
+  * cap (VitaSurf): n and, while an element has a box, what is inside it.
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index ef81f44..b1e8f30 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -5023,6 +5023,81 @@ static bool html_reach_hit(html_content *c, uint32_t reach,
+ 	return false;
+ }
+ 
++/**
++ * The keys of the elements under a changed element that the document's
++ * sheets can style anew (VitaSurf; css_stylesheet_reach_subjects): false
++ * when that cannot be narrowed, and the whole subtree is to be restyled.
++ * The caller frees *keys.
++ */
++static bool html_reach_subjects(html_content *c,
++		const struct html_reach_change *ch, css_dynamic_key **keys,
++		uint32_t *n, bool *children)
++{
++	css_dynamic_key changed[64 + 3];
++	lwc_string *held[3] = { NULL, NULL, NULL };
++	uint32_t n_changed = 0, alloc = 0, i, k;
++	bool any = false;
++
++	*keys = NULL;
++	*n = 0;
++	*children = false;
++	if (ch->classes_lost)
++		return false;
++	for (i = 0; i < ch->n_classes && n_changed < 64; i++) {
++		changed[n_changed].kind = CSS_DYNAMIC_KEY_CLASS;
++		changed[n_changed++].name = ch->classes[i];
++	}
++	for (i = 0; i < 2; i++) {
++		if (ch->ids[i] != NULL &&
++				dom_string_intern(ch->ids[i], &held[i]) ==
++				DOM_NO_ERR) {
++			changed[n_changed].kind = CSS_DYNAMIC_KEY_ID;
++			changed[n_changed++].name = held[i];
++		} else if (ch->ids[i] != NULL) {
++			any = true;
++		}
++	}
++	if (ch->attr != NULL) {
++		if (dom_string_intern(ch->attr, &held[2]) == DOM_NO_ERR) {
++			changed[n_changed].kind = CSS_DYNAMIC_KEY_ATTRIBUTE;
++			changed[n_changed++].name = held[2];
++		} else {
++			any = true;
++		}
++	}
++	for (i = 0; i < c->stylesheet_count && !any; i++) {
++		struct hlcache_handle *h = c->stylesheets[i].sheet;
++		struct nscss_import *imports;
++		uint32_t ni = 0;
++
++		if (!dynamic_sheet_ready(h))
++			continue;
++		if (css_stylesheet_reach_subjects(nscss_get_stylesheet(h),
++				changed, n_changed, keys, n, &alloc, &any,
++				children) != CSS_OK)
++			any = true;
++		imports = nscss_get_imports(h, &ni);
++		for (k = 0; k < ni && !any; k++) {
++			if (dynamic_sheet_ready(imports[k].c) &&
++			    css_stylesheet_reach_subjects(nscss_get_stylesheet(
++					imports[k].c), changed, n_changed,
++					keys, n, &alloc, &any, children) !=
++					CSS_OK)
++				any = true;
++		}
++	}
++	for (i = 0; i < 3; i++)
++		if (held[i] != NULL)
++			lwc_string_unref(held[i]);
++	if (any) {
++		free(*keys);
++		*keys = NULL;
++		*n = 0;
++		return false;
++	}
++	return true;
++}
++
+ /**
+  * Where the :has() pseudo-classes are of the sheets a change reaches
+  * through :has() (VitaSurf): their css_has_shape bits together.
+@@ -5613,11 +5688,24 @@ static unsigned html_restyle_reach(html_content *c,
+ 				DOM_NO_ERR)
+ 			now = NULL;
+ 		html_reach_change_make(&rc, ch, now);
+-		if (html_reach_hit(c, CSS_REACH_DESCENDANTS, &rc))
+-			est += box_restyle_reach(c, ch->node,
+-					budget + 1 - est);
+-		else
++		if (html_reach_hit(c, CSS_REACH_DESCENDANTS, &rc)) {
++			css_dynamic_key *keys = NULL;
++			uint32_t nk = 0;
++			bool kids = false;
++
++			/* only what its rules can style, where the sheets
++			   say which (VitaSurf) */
++			if (html_reach_subjects(c, &rc, &keys, &nk, &kids))
++				est += 1 + box_restyle_keyed_reach(c,
++						ch->node, keys, nk, kids,
++						budget + 1 - est);
++			else
++				est += box_restyle_reach(c, ch->node,
++						budget + 1 - est);
++			free(keys);
++		} else {
+ 			est += 1;
++		}
+ 		html_reach_change_free(&rc);
+ 		if (now != NULL)
+ 			dom_string_unref(now);
+@@ -5808,6 +5896,35 @@ bool html_restyle_attrs(html_content *c,
+ 				 box->gadget->type == GADGET_PASSWORD ||
+ 				 box->gadget->type == GADGET_HIDDEN))
+ 			special = false;
++		/* A form control's name, which it is submitted and its radio
++		 * group found by, is taken by its control in place, and so
++		 * are the hints an on-screen keyboard reads, which draw
++		 * nothing: Wikipedia's search form names its field as it
++		 * starts, and the page had been built again for it
++		 * (VitaSurf). */
++		if (box != NULL && box->gadget != NULL &&
++				strcasecmp(name, "name") == 0) {
++			dom_string *v = NULL;
++			char *nv = NULL;
++
++			if (dom_element_get_attribute(ch->node, ch->name,
++					&v) == DOM_NO_ERR && v != NULL) {
++				nv = strdup(dom_string_data(v));
++				dom_string_unref(v);
++			}
++			if (v == NULL || nv != NULL) {
++				free(box->gadget->name);
++				box->gadget->name = nv;
++				special = false;
++			}
++		}
++		if (box != NULL && box->gadget != NULL &&
++				(strcasecmp(name, "autocomplete") == 0 ||
++				 strcasecmp(name, "autocapitalize") == 0 ||
++				 strcasecmp(name, "autocorrect") == 0 ||
++				 strcasecmp(name, "inputmode") == 0 ||
++				 strcasecmp(name, "enterkeyhint") == 0))
++			special = false;
+ 		/* An image's size, border and spacing are hints its style
+ 		 * takes when it is selected again (restyle_replace_dim):
+ 		 * stackoverflow.com's page was built again for a width an
+@@ -5869,13 +5986,33 @@ bool html_restyle_attrs(html_content *c,
+ 		has = html_reach_hit(c, CSS_REACH_HAS, &rc);
+ 		shape = has ? html_reach_has_shape(c, &rc) : 0;
+ 		{
++			css_dynamic_key *under = NULL;
++			uint32_t n_under = 0;
++			bool keyed = false, kids = false;
++
+ 			subtree = html_reach_hit(c, CSS_REACH_DESCENDANTS, &rc);
+ 			deep = html_reach_hit(c, CSS_REACH_SIBLINGS_DEEP, &rc);
+ 			sibs = deep || html_reach_hit(c, CSS_REACH_SIBLINGS,
+ 					&rc);
+-			r = box_restyle(c, ch->node, subtree, &budget);
++			/* what is under it that its rules can style, not all
++			   of it (VitaSurf): Wikipedia's class on <html> had
++			   its 6826 elements counted, more than may be
++			   restyled or built again, and the page stayed as
++			   it was */
++			if (subtree)
++				keyed = html_reach_subjects(c, &rc, &under,
++						&n_under, &kids);
++			r = box_restyle(c, ch->node, subtree && !keyed,
++					&budget);
+ 			if (r > res)
+ 				res = r;
++			if (keyed && res != BOX_RESTYLE_LAYOUT) {
++				r = box_restyle_keyed_under(c, ch->node, under,
++						n_under, kids, &budget);
++				if (r > res)
++					res = r;
++			}
++			free(under);
+ 			if (sibs && res != BOX_RESTYLE_LAYOUT) {
+ 				r = html_restyle_siblings(c, ch->node, deep,
+ 						&budget);

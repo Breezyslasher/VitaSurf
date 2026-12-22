@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- A box of opacity 0 paints nothing but still takes a hit, and so does
+     what is in it, as Chromium has it (VitaSurf): the hit test had
+     passed over them, and a tap on youtube.com's transparent control
+     overlay, which shows the player's controls, went to the player
+     under it. Visibility: hidden still lets a hit through. Expected:
+     every line PASS, the answers Chromium gives. -->
+<html><head><meta charset="utf-8"><style>
+body { margin: 0 }
+.case { position: relative; width: 200px; height: 100px; margin-bottom: 20px }
+.under { position: absolute; inset: 0; background: #ccc }
+.over { position: absolute; inset: 0 }
+</style></head><body>
+<div class=case id=c1><div class=under id=u1></div><div class=over id=o1 style="opacity:0"></div></div>
+<div class=case id=c2><div class=under id=u2></div><div class=over id=o2 style="opacity:0"><div id=k2 style="height:100px"></div></div></div>
+<div class=case id=c3><div class=under id=u3 style="z-index:0"></div><div class=over id=o3><div id=b3 style="position:absolute;inset:0;z-index:0;opacity:0"></div><div id=h3 style="height:100%;visibility:hidden"></div></div></div>
+<div class=case id=c4><div class=under id=u4></div><div class=over id=o4 style="visibility:hidden"></div></div>
+<div class=case id=c5><div class=under id=u5></div><div class=over id=o5 style="opacity:0;pointer-events:none"></div></div>
+<script>
+function t(label, got, want) { console.log('opacity-zero-hit: ' + label + (got === want ? ' PASS' : ' FAIL ' + got + ' want ' + want)); }
+addEventListener('load', function () { setTimeout(function () {
+  function at(id) { var r = document.getElementById(id).getBoundingClientRect(); var e = document.elementFromPoint(r.left + 50, r.top + 50); return e ? e.id : 'null'; }
+  t('a box of opacity 0 over another takes the hit', at('c1'), 'o1');
+  t('and so does what is in it', at('c2'), 'k2');
+  t('a transparent overlay after a z-index: 0 player is over it', at('c3'), 'b3');
+  t('visibility: hidden lets the hit through', at('c4'), 'u4');
+  t('pointer-events: none does too, opacity 0 or not', at('c5'), 'u5');
+}, 50); });
+</script></body></html>

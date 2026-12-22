@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<!--
+  A function a closure makes has length and name, and a plain function
+  with a prototype has that too, made when first read; a C function
+  whose prototype is Function.prototype has length and name (VitaSurf,
+  patch 0543): every such function is made with that shape and its
+  slots filled in, where each had its properties defined one at a time,
+  a seventh of what each realm's prelude cost. A page must not be able to
+  tell. Each answer must be the one Node gives, which is written here
+  (strict mode, and leaving out V8's own arguments and caller, which a
+  sloppy function has there and not here); each line must say PASS.
+-->
+<html><head><meta charset="utf-8"><title>Function shapes</title></head>
+<body>
+<pre id="out"></pre>
+<script>
+function cases() {
+  'use strict';
+  var out = [];
+  function add(name, v) { out.push([name, JSON.stringify(v)]); }
+  function own(f) {
+    return Reflect.ownKeys(f).map(String).filter(function (k) { return k !== 'arguments' && k !== 'caller'; }).map(function (k) {
+      var x = Object.getOwnPropertyDescriptor(f, k);
+      return k + ':' + (x.writable ? 'w' : '') + (x.enumerable ? 'e' : '') + (x.configurable ? 'c' : '') + ':' + (typeof x.value === 'object' && x.value ? 'object' : String(x.value));
+    }).join(' ');
+  }
+  function ctor(f) { try { new f(); return true; } catch (e) { return false; } }
+  function plain(a, b) {}
+  var anon = function () {};
+  var arrow = (x, y) => x;
+  var o = { m(a) {}, async am(a, b) {}, ['k' + 1]: function (q) {} };
+  async function af(x, y, z) {}
+  var aarrow = async (x) => x;
+  add('a declaration', [own(plain), ctor(plain)]);
+  add('an anonymous expression', [own(anon), ctor(anon)]);
+  add('an arrow', [own(arrow), ctor(arrow)]);
+  add('a method', [own(o.m), ctor(o.m)]);
+  add('a computed name', [own(o.k1), ctor(o.k1)]);
+  add('an async function', [own(af), ctor(af), Object.getPrototypeOf(af) === Object.getPrototypeOf(async function () {})]);
+  add('an async arrow and method', [own(aarrow), own(o.am)]);
+  add('its prototype when first read', (function () { var p = plain.prototype; return [p.constructor === plain, Object.keys(p).length, plain.prototype === p, own(plain)]; })());
+  add('a prototype replaced and a property added', (function () { function f() {} f.x = 1; f.prototype = 5; return [f.prototype, f.x, Object.keys(f), own(f)]; })());
+  add('name and length deleted', (function () { function f(a) {} delete f.name; delete f.length; return [f.name, f.length, own(f)]; })());
+  add('name redefined', (function () { function f() {} Object.defineProperty(f, 'name', { value: 'zz' }); return [f.name, own(f)]; })());
+  add('closures in a loop', (function () { var fs = []; for (var i = 0; i < 3; i++) fs.push(function () { return i; }); return fs.map(function (f) { return f.name + f.length + typeof f.prototype + f(); }); })());
+  add('a constructor', (function () { function K(v) { this.v = v; } var k = new K(2); return [k.v, k instanceof K, Object.getPrototypeOf(k) === K.prototype]; })());
+  add('frozen and sealed', (function () { function f() {} Object.freeze(f); var g = () => 1; Object.seal(g); return [Object.isFrozen(f), own(f), Object.isSealed(g), own(g)]; })());
+  add('functions of a function', (function () { var f = Function('a', 'b', 'return a'); return [own(f), f.name]; })());
+  add('bound', (function () { function f(a, b) {} var b = f.bind(null, 1); return [own(b), b.name]; })());
+  add('built-in functions', [own(Math.max), own(Array.prototype.map), own(Object.getOwnPropertyDescriptor(Map.prototype, 'size').get), own(Promise.resolve), own(JSON.stringify)]);
+  add('a built-in made on use', (function () { var p = new Promise(function (r) { add('resolving functions', [own(r), r.name]); }); return [own(p.then)]; })());
+  return out;
+}
+var WANT = {
+"a declaration": "[\"length:c:2 name:c:plain prototype:w:object\",true]",
+"an anonymous expression": "[\"length:c:0 name:c:anon prototype:w:object\",true]",
+"an arrow": "[\"length:c:2 name:c:arrow\",false]",
+"a method": "[\"length:c:1 name:c:m\",false]",
+"a computed name": "[\"length:c:1 name:c:k1 prototype:w:object\",true]",
+"an async function": "[\"length:c:3 name:c:af\",false,true]",
+"an async arrow and method": "[\"length:c:1 name:c:aarrow\",\"length:c:2 name:c:am\"]",
+"its prototype when first read": "[true,0,true,\"length:c:2 name:c:plain prototype:w:object\"]",
+"a prototype replaced and a property added": "[5,1,[\"x\"],\"length:c:0 name:c:f prototype:w:5 x:wec:1\"]",
+"name and length deleted": "[\"\",0,\"prototype:w:object\"]",
+"name redefined": "[\"zz\",\"length:c:0 name:c:zz prototype:w:object\"]",
+"closures in a loop": "[\"0object3\",\"0object3\",\"0object3\"]",
+"a constructor": "[2,true,true]",
+"frozen and sealed": "[true,\"length::0 name::f prototype::object\",true,\"length::0 name::g\"]",
+"functions of a function": "[\"length:c:2 name:c:anonymous prototype:w:object\",\"anonymous\"]",
+"bound": "[\"length:c:1 name:c:bound f\",\"bound f\"]",
+"built-in functions": "[\"length:c:2 name:c:max\",\"length:c:1 name:c:map\",\"length:c:0 name:c:get size\",\"length:c:1 name:c:resolve\",\"length:c:3 name:c:stringify\"]",
+"resolving functions": "[\"length:c:1 name:c:\",\"\"]",
+"a built-in made on use": "[\"length:c:2 name:c:then\"]"
+};
+var lines = [];
+cases().forEach(function (c) {
+  var ok = WANT[c[0]] === c[1];
+  var l = (ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': ' + c[1] + ', want ' + WANT[c[0]]);
+  lines.push(l);
+  console.log('function-shapes: ' + l);
+});
+document.getElementById('out').textContent = lines.join('\n');
+console.log('function-shapes: done');
+</script>
+</body></html>

@@ -87,6 +87,21 @@ struct vita_canvas_image {
 struct vita_canvas *vita_canvas_get(struct dom_node *node,
 				    int width, int height);
 
+/**
+ * The same, with a limit of its own on what every canvas together may
+ * hold (VitaSurf): a video's picture is kept this way, and a page's
+ * canvases do not crowd it out.
+ */
+struct vita_canvas *vita_canvas_get_limit(struct dom_node *node,
+					  int width, int height,
+					  unsigned int limit);
+
+/** A canvas's pixels, four bytes each, and the bytes between rows. */
+unsigned char *vita_canvas_pixels(struct vita_canvas *c, int *stride);
+
+/** Whether the bitmaps keep blue first in memory, rather than red. */
+bool vita_canvas_bgra(void);
+
 /** How much memory every canvas on the page is holding, in bytes. */
 unsigned int vita_canvas_bytes(void);
 

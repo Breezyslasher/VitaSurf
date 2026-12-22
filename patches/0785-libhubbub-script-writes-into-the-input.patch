@@ -1,0 +1,259 @@
+diff --git a/include/hubbub/parser.h b/include/hubbub/parser.h
+index bdc5e20..80538db 100644
+--- a/include/hubbub/parser.h
++++ b/include/hubbub/parser.h
+@@ -74,6 +74,15 @@ hubbub_error hubbub_parser_setopt(hubbub_parser *parser,
+ 		hubbub_parser_opttype type,
+ 		hubbub_parser_optparams *params);
+ 
++/* A script the parser waits for is about to run, or has run, when
++ * HUBBUB_PAUSED says it wrote one that is still to run; whether one is
++ * running; and what it writes, UTF-8, parsed at once (VitaSurf) */
++hubbub_error hubbub_parser_script_enter(hubbub_parser *parser);
++hubbub_error hubbub_parser_script_leave(hubbub_parser *parser);
++bool hubbub_parser_in_script(const hubbub_parser *parser);
++hubbub_error hubbub_parser_write(hubbub_parser *parser,
++		const uint8_t *data, size_t len);
++
+ /* Pass a chunk of data to a hubbub parser for parsing */
+ /* This data is encoded in the input charset */
+ hubbub_error hubbub_parser_parse_chunk(hubbub_parser *parser,
+diff --git a/src/parser.c b/src/parser.c
+index abd9dc8..3f26a82 100644
+--- a/src/parser.c
++++ b/src/parser.c
+@@ -224,6 +224,32 @@ hubbub_error hubbub_parser_insert_chunk(hubbub_parser *parser,
+ 	return hubbub_tokeniser_insert_chunk(parser->tok, data, len);
+ }
+ 
++/* A script the parser waits for is about to run, has run, or wrote
++ * something: see tokeniser.c (VitaSurf) */
++hubbub_error hubbub_parser_script_enter(hubbub_parser *parser)
++{
++	return parser == NULL ? HUBBUB_BADPARM :
++			hubbub_tokeniser_script_enter(parser->tok);
++}
++
++hubbub_error hubbub_parser_script_leave(hubbub_parser *parser)
++{
++	return parser == NULL ? HUBBUB_BADPARM :
++			hubbub_tokeniser_script_leave(parser->tok);
++}
++
++bool hubbub_parser_in_script(const hubbub_parser *parser)
++{
++	return parser != NULL && hubbub_tokeniser_in_script(parser->tok);
++}
++
++hubbub_error hubbub_parser_write(hubbub_parser *parser,
++		const uint8_t *data, size_t len)
++{
++	return parser == NULL ? HUBBUB_BADPARM :
++			hubbub_tokeniser_write(parser->tok, data, len);
++}
++
+ /**
+  * Pass a chunk of data to a hubbub parser for parsing
+  *
+@@ -245,6 +271,10 @@ hubbub_error hubbub_parser_parse_chunk(hubbub_parser *parser,
+ 	if (perror != PARSERUTILS_OK)
+ 		return hubbub_error_from_parserutils_error(perror);
+ 
++	/* read once the script now running has (VitaSurf) */
++	if (hubbub_tokeniser_in_script(parser->tok))
++		return HUBBUB_PAUSED;
++
+ 	error = hubbub_tokeniser_run(parser->tok);
+ 	if (error == HUBBUB_BADENCODING) {
+ 		/* Ok, we autodetected an encoding that we don't actually
+diff --git a/src/tokeniser/tokeniser.c b/src/tokeniser/tokeniser.c
+index b226bbb..f2d35e2 100644
+--- a/src/tokeniser/tokeniser.c
++++ b/src/tokeniser/tokeniser.c
+@@ -170,6 +170,9 @@ struct hubbub_tokeniser {
+ 	bool process_cdata_section;	/**< Whether to process CDATA sections*/
+ 	bool paused; /**< flag for if parsing is currently paused */
+ 
++	struct hubbub_script_level *level; /**< the scripts running, innermost
++			first, each with what it has written (VitaSurf) */
++
+ 	parserutils_inputstream *input;	/**< Input stream */
+ 	parserutils_buffer *buffer;	/**< Input buffer */
+ 	parserutils_buffer *insert_buf; /**< Stream insertion buffer */
+@@ -273,6 +276,27 @@ static inline hubbub_error emit_current_doctype(hubbub_tokeniser *tokeniser,
+ static hubbub_error hubbub_tokeniser_emit_token(hubbub_tokeniser *tokeniser,
+ 		const hubbub_token *token);
+ 
++/**
++ * A script the parser is running, and what it has written with
++ * document.write() (VitaSurf).
++ *
++ * The HTML standard puts what a script writes in the input at the
++ * insertion point, before what the parser has not read yet, and tokenises
++ * it there and then, as far as the insertion point and no further. So it
++ * goes in a stream of its own, which the tokeniser reads until it runs
++ * out; what is left of it when the script ends (a tag half written, or
++ * what follows a written script still being fetched) goes in front of
++ * what the parser reads next. The tokeniser counts what it is part way
++ * through from the stream's cursor, so moving those bytes to another
++ * stream's cursor moves nothing else.
++ */
++struct hubbub_script_level {
++	struct hubbub_script_level *outer;
++	parserutils_inputstream *input;		/**< what was being read */
++	parserutils_inputstream *stream;	/**< what this one wrote */
++	bool paused;				/**< paused as it began */
++};
++
+ /**
+  * Create a hubbub tokeniser
+  *
+@@ -315,6 +339,7 @@ hubbub_error hubbub_tokeniser_create(parserutils_inputstream *input,
+ 	tok->process_cdata_section = false;
+ 
+ 	tok->paused = false;
++	tok->level = NULL;
+ 
+ 	tok->input = input;
+ 
+@@ -350,6 +375,15 @@ hubbub_error hubbub_tokeniser_destroy(hubbub_tokeniser *tokeniser)
+ 
+ 	parserutils_buffer_destroy(tokeniser->buffer);
+ 
++	while (tokeniser->level != NULL) {
++		struct hubbub_script_level *l = tokeniser->level;
++
++		tokeniser->level = l->outer;
++		if (l->stream != NULL)
++			parserutils_inputstream_destroy(l->stream);
++		free(l);
++	}
++
+ 	free(tokeniser);
+ 
+ 	return HUBBUB_OK;
+@@ -445,6 +479,93 @@ hubbub_error hubbub_tokeniser_insert_chunk(hubbub_tokeniser *tokeniser,
+ 	return HUBBUB_OK;
+ }
+ 
++/** A script the parser waits for is about to run (VitaSurf). */
++hubbub_error hubbub_tokeniser_script_enter(hubbub_tokeniser *tokeniser)
++{
++	struct hubbub_script_level *l;
++
++	if (tokeniser == NULL)
++		return HUBBUB_BADPARM;
++	l = malloc(sizeof(*l));
++	if (l == NULL)
++		return HUBBUB_NOMEM;
++	l->outer = tokeniser->level;
++	l->input = tokeniser->input;
++	l->stream = NULL;
++	l->paused = tokeniser->paused;
++	tokeniser->level = l;
++	tokeniser->paused = false;
++	return HUBBUB_OK;
++}
++
++/** The script hubbub_tokeniser_script_enter() was called for has run:
++ * HUBBUB_PAUSED if it wrote a script that is still to run, which the
++ * parser is now to wait for (VitaSurf). */
++hubbub_error hubbub_tokeniser_script_leave(hubbub_tokeniser *tokeniser)
++{
++	struct hubbub_script_level *l;
++	bool waiting;
++
++	if (tokeniser == NULL || tokeniser->level == NULL)
++		return HUBBUB_BADPARM;
++	l = tokeniser->level;
++	waiting = tokeniser->paused;
++	tokeniser->level = l->outer;
++	tokeniser->input = l->input;
++	tokeniser->paused = l->paused || waiting;
++	if (l->stream != NULL) {
++		const parserutils_buffer *b = l->stream->utf8;
++
++		if (b->length > l->stream->cursor)
++			parserutils_inputstream_insert(l->input,
++					b->data + l->stream->cursor,
++					b->length - l->stream->cursor);
++		parserutils_inputstream_destroy(l->stream);
++	}
++	free(l);
++	return waiting ? HUBBUB_PAUSED : HUBBUB_OK;
++}
++
++/** Whether a script the parser waits for is running (VitaSurf). */
++bool hubbub_tokeniser_in_script(const hubbub_tokeniser *tokeniser)
++{
++	return tokeniser != NULL && tokeniser->level != NULL;
++}
++
++/** What the running script wrote, UTF-8: tokenised at once, unless it has
++ * written a script that is still to run (VitaSurf). */
++hubbub_error hubbub_tokeniser_write(hubbub_tokeniser *tokeniser,
++		const uint8_t *data, size_t len)
++{
++	struct hubbub_script_level *l;
++	parserutils_inputstream *s;
++	parserutils_error perror;
++
++	if (tokeniser == NULL || data == NULL || tokeniser->level == NULL)
++		return HUBBUB_BADPARM;
++	l = tokeniser->level;
++	if (l->stream == NULL) {
++		perror = parserutils_inputstream_create("UTF-8", 0, NULL,
++				&l->stream);
++		if (perror != PARSERUTILS_OK) {
++			l->stream = NULL;
++			return hubbub_error_from_parserutils_error(perror);
++		}
++		tokeniser->input = l->stream;
++	}
++	s = l->stream;
++	if (s->cursor > 0) {
++		parserutils_buffer_discard(s->utf8, 0, s->cursor);
++		s->cursor = 0;
++	}
++	if (len > 0) {
++		perror = parserutils_buffer_append(s->utf8, data, len);
++		if (perror != PARSERUTILS_OK)
++			return hubbub_error_from_parserutils_error(perror);
++	}
++	return hubbub_tokeniser_run(tokeniser);
++}
++
+ /**
+  * Process remaining data in the input stream
+  *
+@@ -835,7 +956,11 @@ hubbub_error hubbub_tokeniser_handle_data(hubbub_tokeniser *tokeniser)
+ 	}
+ 
+ 	if (tokeniser->state != STATE_TAG_OPEN &&
+-		(tokeniser->state != STATE_DATA || error == PARSERUTILS_EOF) &&
++		(tokeniser->state != STATE_DATA || error == PARSERUTILS_EOF ||
++		/* the text a script has written so far is in the tree when
++		 * its document.write() returns (VitaSurf) */
++		(tokeniser->level != NULL && tokeniser->content_model ==
++				HUBBUB_CONTENT_MODEL_PCDATA)) &&
+ 			tokeniser->context.pending > 0) {
+ 		/* Emit any pending characters */
+ 		emit_current_chars(tokeniser);
+diff --git a/src/tokeniser/tokeniser.h b/src/tokeniser/tokeniser.h
+index 5700923..7e84fc6 100644
+--- a/src/tokeniser/tokeniser.h
++++ b/src/tokeniser/tokeniser.h
+@@ -68,6 +68,13 @@ hubbub_error hubbub_tokeniser_setopt(hubbub_tokeniser *tokeniser,
+ hubbub_error hubbub_tokeniser_insert_chunk(hubbub_tokeniser *tokeniser,
+ 		const uint8_t *data, size_t len);
+ 
++/* The scripts the parser runs, and what they write (VitaSurf) */
++hubbub_error hubbub_tokeniser_script_enter(hubbub_tokeniser *tokeniser);
++hubbub_error hubbub_tokeniser_script_leave(hubbub_tokeniser *tokeniser);
++bool hubbub_tokeniser_in_script(const hubbub_tokeniser *tokeniser);
++hubbub_error hubbub_tokeniser_write(hubbub_tokeniser *tokeniser,
++		const uint8_t *data, size_t len);
++
+ /* Process remaining data in the input stream */
+ hubbub_error hubbub_tokeniser_run(hubbub_tokeniser *tokeniser);
+ 

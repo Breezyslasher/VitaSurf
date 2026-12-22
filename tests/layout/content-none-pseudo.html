@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<!--
+  content: none on ::before and ::after (VitaSurf). A pseudo-element whose
+  content is none is not generated (CSS Pseudo-Elements 4, CSS Content 3),
+  however it is displayed or sized; NetSurf took none for content to
+  generate and built its text from an item list libcss had never given,
+  which valgrind saw on cnn.com's page. Each line must say PASS; the
+  heights are Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>content: none</title>
+<style>
+  body { font: 16px/20px sans-serif; margin: 0; }
+  .box { width: 200px; }
+  .b1::before { content: none; display: block; height: 50px; }
+  .b2::after { content: none; display: block; height: 50px; }
+  .b3::before { content: none; }
+  .b3::after { content: "x"; display: block; height: 30px; }
+  .b4::before { content: none; display: inline-block; width: 40px; height: 40px; }
+  .b5 span::before { content: none; display: block; height: 25px; }
+  .b6::before { content: normal; display: block; height: 50px; }
+</style></head>
+<body>
+<div class="box b0" id="b0">text</div>
+<div class="box b1" id="b1">text</div>
+<div class="box b2" id="b2">text</div>
+<div class="box b3" id="b3">text</div>
+<div class="box b4" id="b4">text</div>
+<div class="box b5" id="b5"><span>text</span></div>
+<div class="box b6" id="b6">text</div>
+<pre id="out"></pre>
+<script>
+window.addEventListener('load', function () {
+  var out = [];
+  function ok(name, got, want) {
+    var l = (got === want ? 'PASS ' : 'FAIL ') + name +
+      (got === want ? '' : ': ' + got + ', want ' + want);
+    out.push(l); console.log('content-none: ' + l);
+  }
+  function h(id) { return document.getElementById(id).offsetHeight; }
+  ok('no pseudo-elements', h('b0'), 20);
+  ok('::before none, displayed as a block of 50px', h('b1'), 20);
+  ok('::after none, displayed as a block of 50px', h('b2'), 20);
+  ok('::before none beside an ::after of 30px', h('b3'), 50);
+  ok('::before none as an inline-block', h('b4'), 20);
+  ok('none on an inline child', h('b5'), 20);
+  ok('content normal on ::before, displayed', h('b6'), 20);
+  document.getElementById('out').textContent = out.join('\n');
+  console.log('content-none: done');
+});
+</script>
+</body></html>

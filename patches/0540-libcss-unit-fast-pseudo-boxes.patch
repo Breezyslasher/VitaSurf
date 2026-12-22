@@ -1,0 +1,136 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 7cfc677..a564a24 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -458,6 +458,16 @@ css_error css_select_ctx_set_parent(css_select_ctx *ctx,
+ css_error css_select_ctx_set_clock(css_select_ctx *ctx, bool running,
+ 		uint32_t now_ms);
+ 
++/**
++ * Whether the selections that follow are for building boxes (VitaSurf):
++ * a ::before or ::after that no rule gives content makes no box, and is
++ * then left out of the results, which saves finishing and interning a
++ * style for each such pseudo-element of every element. Off, as it starts,
++ * every pseudo-element a rule styles is in the results, for a script
++ * that reads its computed style.
++ */
++void css_select_set_pseudo_boxes_only(bool on);
++
+ css_error css_select_style(css_select_ctx *ctx, void *node,
+ 		const css_unit_ctx *unit_ctx,
+ 		const css_media *media, const css_stylesheet *inline_style,
+diff --git a/src/select/select.c b/src/select/select.c
+index 2a7b5fe..aaf41db 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -280,6 +280,17 @@ unsigned int css_select_shared;
+  * may not share, given a different answer to a test of itself, or
+  * carrying a different class attribute where a rule read it.
+  */
++/* Whether the client is selecting for boxes, and a content-less
++ * ::before or ::after may be left out (VitaSurf; see
++ * css_select_set_pseudo_boxes_only). */
++static bool pseudo_boxes_only;
++
++/* exported function documented in libcss/select.h */
++void css_select_set_pseudo_boxes_only(bool on)
++{
++	pseudo_boxes_only = on;
++}
++
+ unsigned int css_select_share_candidates;
+ unsigned int css_select_share_tainted;
+ unsigned int css_select_share_position;
+@@ -1956,6 +1967,12 @@ static css_error css_select_style__get_sharable_node_data_for_candidate(
+ 	if (node_data->flags & CSS_NODE_FLAGS_ANIMATED)
+ 		return CSS_OK;
+ 
++	/* nor one whose content-less pseudo-elements were left out, for
++	 * a selection that wants them (VitaSurf) */
++	if ((node_data->flags & CSS_NODE_FLAGS_PSEUDO_DROPPED) &&
++			!pseudo_boxes_only)
++		return CSS_OK;
++
+ 	/* If one node has hints and other doesn't then can't share */
+ 	if ((node_data->flags & CSS_NODE_FLAGS_HAS_HINTS) !=
+ 			(state->node_data->flags & CSS_NODE_FLAGS_HAS_HINTS)) {
+@@ -3447,6 +3464,30 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 		goto cleanup;
+ 	}
+ 
++	/* A ::before or ::after no rule gives content makes no box, so
++	 * when the client selects for boxes it is not finished, interned
++	 * or kept (VitaSurf): "*, ::before, ::after { box-sizing: ... }"
++	 * gives every element both, and finishing them was a tenth of
++	 * building CNN's page */
++	if (pseudo_boxes_only) {
++		int pe;
++
++		for (pe = CSS_PSEUDO_ELEMENT_BEFORE;
++				pe <= CSS_PSEUDO_ELEMENT_AFTER; pe++) {
++			prop_state *cp = &state.props[CSS_PROP_CONTENT][pe];
++
++			if (state.results->styles[pe] != NULL &&
++					cp->set == false &&
++					cp->explicit_default ==
++					FLAG_VALUE__NONE) {
++				css_computed_style_destroy(
++						state.results->styles[pe]);
++				state.results->styles[pe] = NULL;
++				state.node_data->flags |=
++					CSS_NODE_FLAGS_PSEUDO_DROPPED;
++			}
++		}
++	}
+ 	/* and hand them on, so this element's children inherit them: the
+ 	 * one map kept for these variables, so styles that read the same
+ 	 * hold the same (VitaSurf) */
+diff --git a/src/select/select.h b/src/select/select.h
+index 21cec0b..0e1fe02 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -59,6 +59,10 @@ typedef enum css_node_flags {
+ 	/* An animation ran on it (VitaSurf): its style depends on when
+ 	 * it started, which a sibling does not share. */
+ 	CSS_NODE_FLAGS_ANIMATED             = (1 << 11),
++	/* Its content-less ::before and ::after were left out, as it was
++	 * selected for boxes (VitaSurf): a selection that wants them does
++	 * not share its style. */
++	CSS_NODE_FLAGS_PSEUDO_DROPPED       = (1 << 12),
+ 	CSS_NODE_FLAGS__PSEUDO_CLASSES_MASK =
+ 			(CSS_NODE_FLAGS_PSEUDO_CLASS_ACTIVE |
+ 			 CSS_NODE_FLAGS_PSEUDO_CLASS_FOCUS  |
+diff --git a/src/select/unit.c b/src/select/unit.c
+index 2ce022f..87e0d32 100644
+--- a/src/select/unit.c
++++ b/src/select/unit.c
+@@ -430,6 +430,11 @@ css_fixed css_unit_len2css_px(
+ 
+ 	if (unit == CSS_UNIT_EXPR)
+ 		return css_unit__expr(style, ctx, length, false);
++	/* nothing to convert (VitaSurf): what follows gives these exactly,
++	 * a pixel being a whole pixel and 0 any unit's nothing; layout asks
++	 * for every margin and padding, most 0 or in px */
++	if (length == 0 || unit == CSS_UNIT_PX)
++		return length;
+ 
+ 	px_per_unit = css_unit__px_per_unit(
+ 			ctx->measure,
+@@ -469,6 +474,17 @@ css_fixed css_unit_len2device_px(
+ 
+ 	if (unit == CSS_UNIT_EXPR)
+ 		return css_unit__expr(style, ctx, length, true);
++	/* nothing to convert (VitaSurf), as above; a CSS pixel is a device
++	 * pixel at 96 dpi, and only the zoom is left. Layout asks for every
++	 * margin and padding, and this was a tenth of building CNN's page
++	 * again, the Vita having no divide instruction */
++	if (length == 0)
++		return 0;
++	if (unit == CSS_UNIT_PX && ctx->device_dpi == F_96) {
++		css_fixed zoom = css_unit__zoom(style);
++
++		return zoom != INTTOFIX(1) ? FMUL(length, zoom) : length;
++	}
+ 
+ 	px_per_unit = css_unit__px_per_unit(
+ 			ctx->measure,

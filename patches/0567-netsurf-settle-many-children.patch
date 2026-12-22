@@ -1,0 +1,95 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index ef5fc97..ec99031 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -5750,7 +5750,7 @@ static enum box_restyle box_child_neighbours(html_content *c,
+  * restyle would otherwise build one still waiting for its own turn.
+  * A child taken out keeps the sibling that followed it.
+  */
+-#define NEIGHBOURS_MAX 16
++#define NEIGHBOURS_MAX 128
+ static struct {
+ 	dom_node *e, *child, *after;
+ 	unsigned order;
+@@ -5828,11 +5828,42 @@ static enum box_restyle box_child_settle_one(html_content *c, dom_node *e,
+ 	return res;
+ }
+ 
++/** Restyle every element child of e, as many children of one parent put
++ * in or taken out among siblings a selector reads all of come to
++ * (VitaSurf). */
++static enum box_restyle box_child_settle_all(html_content *c, dom_node *e)
++{
++	enum box_restyle res = BOX_RESTYLE_SAME, r;
++	unsigned budget = 2000;
++	dom_node *n = NULL, *next;
++
++	if (dom_node_get_first_child(e, &n) != DOM_NO_ERR)
++		return BOX_RESTYLE_LAYOUT;
++	while (n != NULL && res != BOX_RESTYLE_LAYOUT) {
++		dom_node_type type;
++
++		if (dom_node_get_node_type(n, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			r = neighbour_restyle(c, n, &budget);
++			if (r > res)
++				res = r;
++		}
++		next = NULL;
++		if (dom_node_get_next_sibling(n, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(n);
++		n = next;
++	}
++	if (n != NULL)
++		dom_node_unref(n);
++	return res;
++}
++
+ /* exported interface documented in html/box_construct.h */
+ enum box_restyle box_child_settle(html_content *c, bool discard)
+ {
+ 	enum box_restyle res = BOX_RESTYLE_SAME, r;
+-	unsigned i;
++	unsigned i, j;
+ 
+ 	if (neighbours_over && !discard) {
+ 		restyle_why = "more children put in among siblings a selector "
+@@ -5840,6 +5871,37 @@ enum box_restyle box_child_settle(html_content *c, bool discard)
+ 		res = BOX_RESTYLE_LAYOUT;
+ 	}
+ 	for (i = 0; i < n_neighbours; i++) {
++		const unsigned all = NSCSS_ORDER_FOLLOWING |
++				NSCSS_ORDER_PRECEDING;
++
++		/* a parent with more than one such child, where the
++		 * selectors read every sibling, has all its children
++		 * restyled once, at its first, rather than each child's
++		 * siblings over again (VitaSurf) */
++		if (!discard && res != BOX_RESTYLE_LAYOUT &&
++				(neighbours[i].order & all) != 0) {
++			bool seen = false, more = false;
++
++			for (j = 0; j < i && !seen; j++)
++				seen = neighbours[j].e == neighbours[i].e &&
++					(neighbours[j].order & all) != 0;
++			for (j = i + 1; j < n_neighbours && !more; j++)
++				more = neighbours[j].e == neighbours[i].e &&
++					(neighbours[j].order & all) != 0;
++			if (seen || more) {
++				if (!seen) {
++					r = box_child_settle_all(c,
++							neighbours[i].e);
++					if (r > res)
++						res = r;
++				}
++				dom_node_unref(neighbours[i].e);
++				dom_node_unref(neighbours[i].child);
++				if (neighbours[i].after != NULL)
++					dom_node_unref(neighbours[i].after);
++				continue;
++			}
++		}
+ 		if (!discard && res != BOX_RESTYLE_LAYOUT) {
+ 			r = box_child_settle_one(c, neighbours[i].e,
+ 					neighbours[i].child,

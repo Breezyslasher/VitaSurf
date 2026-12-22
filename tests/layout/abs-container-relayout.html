@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Containers in a box laid out alone</title>
+<style>
+#a { position: absolute; left: 10px; top: 400px; width: 200px; }
+.c { container-type: inline-size; }
+.t { color: rgb(0, 0, 255); }
+@container (min-width: 300px) { .t { color: rgb(255, 0, 0); } }
+#far { position: absolute; left: 600px; top: 10px; width: 120px; }
+#far .t2 { color: rgb(0, 128, 0); }
+@container (min-width: 300px) { #far .t2 { color: rgb(0, 0, 0); } }
+</style></head>
+<body>
+<p>Text before the boxes, to select across.</p>
+<div id="a"><div class="c" id="c"><span class="t" id="t">inside</span> and some words to wrap in the box</div></div>
+<div id="far"><div class="c"><span class="t2" id="t2">elsewhere</span></div></div>
+<p>Text after the boxes.</p>
+<script>
+var n = 0, bad = 0;
+function check(name, got, want) {
+  n++;
+  if (got === want) console.log('abs-container-relayout: PASS ' + name);
+  else { bad++; console.log('abs-container-relayout: FAIL ' + name + ': ' + got + ', want ' + want); }
+}
+function color(id) { return getComputedStyle(document.getElementById(id)).color; }
+var a = document.getElementById('a');
+var steps = [
+  function () { check('narrow box', color('t'), 'rgb(0, 0, 255)'); a.style.width = '400px'; },
+  function () { void a.offsetWidth; check('the box made wide', document.getElementById('c').offsetWidth, 400); },
+  function () { check('its container query answers for the new width', color('t'), 'rgb(255, 0, 0)'); a.style.width = '150px'; void a.offsetWidth; },
+  function () { check('narrow again', color('t'), 'rgb(0, 0, 255)'); check('another container keeps its answer', color('t2'), 'rgb(0, 128, 0)'); a.style.fontFamily = 'serif'; void a.offsetHeight; },
+  function () { check('a font change in it leaves its answer', color('t'), 'rgb(0, 0, 255)'); a.style.width = '320px'; void a.offsetHeight; },
+  function () { check('wide once more', color('t'), 'rgb(255, 0, 0)');
+    console.log('abs-container-relayout: ' + n + ' cases, ' + bad + ' failed ' + (bad ? 'FAIL' : 'PASS')); }
+];
+var i = 0;
+function next() { steps[i++](); if (i < steps.length) setTimeout(next, 100); }
+window.addEventListener('load', function () { setTimeout(next, 100); });
+</script>
+</body></html>

@@ -23,14 +23,16 @@ code is a patch in `patches/`.
 Sites behind Cloudflare's browser check can be handed to a
 [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) server on your
 network: put its URL (for example `http://192.168.1.20:8191/v1`) in
-`ux0:data/VitaSurf/flaresolverr`.
+`ux0:data/VitaSurf/flaresolverr`. Without it, a check that does not pass
+asks you to retry or go back.
 
 Load times against Sony's own browser are in `docs/benchmarks.md`.
 
 ## Building
 
 Requires [VitaSDK](https://vitasdk.org/) with `VITASDK` set, plus `make`,
-`pkg-config`, `perl`, `gperf`, `flex`, `bison`, `cmake` and host zlib and
+`pkg-config`, `perl`, `gperf`, `flex`, `bison`, `cmake`, `rsvg-convert` (librsvg,
+for the icons in `assets/`) and host zlib and
 libpng development packages. `.github/workflows/build.yml` is the reference.
 
     vdpm zlib bzip2 libpng libjpeg-turbo freetype zstd mbedtls curl-mbedtls expat libvita2d libwebp
@@ -71,8 +73,8 @@ log the first boxes of each page.
 | Input | Action |
 |---|---|
 | D-pad | Move focus between links and form fields |
-| Cross | Activate the focused element, or click at the pointer |
-| Circle | Stop loading, drop focus, close the keyboard |
+| Cross (Circle on Japanese consoles) | Activate the focused element, or click at the pointer |
+| Circle (Cross on Japanese consoles) | Stop loading, drop focus, close the keyboard |
 | Left stick | Scroll |
 | Right stick | Move the pointer |
 | L / R | Back / forward |
@@ -80,5 +82,5 @@ log the first boxes of each page.
 | Square | Reload |
 | Select | Toggle pointer mode |
 | Start | Menu: bookmarks, history, downloads, files, zoom and settings |
-| Front touch | Tap to click, drag to scroll |
+| Front touch | Tap to click, drag to scroll, pinch to zoom, hold an image to save it |
 | Select + Start | Quit |

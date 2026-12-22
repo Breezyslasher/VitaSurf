@@ -1,0 +1,315 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 8159f64..8765be8 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -3678,14 +3678,106 @@ static void hide_unlink_gadgets(struct box *b)
+ 
+ /** Take an element that has just been hidden out of the tree. False,
+  * with nothing changed, if it cannot be done safely. */
++/**
++ * Take an inline-level element that has just been hidden out of the line
++ * it is in (VitaSurf): an atomic one's box (inline-block, inline-flex, a
++ * replaced element), or an inline's run from its box to its INLINE_END,
++ * when the whole run is in that one line container. ESPN's page was
++ * built again, 2.0 s on the Vita, for an inline element a late sheet
++ * hid. False, with nothing changed, if it cannot be done safely.
++ */
++static bool box_hide_inline(html_content *c, struct box *box)
++{
++	struct box *pb = box->parent, *last = box, *b, *after;
++	unsigned count = 0;
++	int i, k;
++
++	switch (box->type) {
++	case BOX_INLINE:
++		if (box->inline_end != NULL) {
++			if (box->inline_end->parent != pb)
++				return false;
++			last = box->inline_end;
++		}
++		break;
++	case BOX_INLINE_BLOCK:
++	case BOX_INLINE_FLEX:
++		break;
++	default:
++		return false;
++	}
++	if ((box->flags & DISPLAY_CONTENTS) != 0)
++		return false;
++	/* the run is the siblings from box to last, and holds nothing
++	   with a life of its own */
++	for (b = box; ; b = b->next) {
++		if (b == NULL || b->parent != pb)
++			return false;
++		if ((b->flags & IFRAME) || b->iframe != NULL ||
++				(b->object != NULL && content_get_type(
++					b->object) == CONTENT_HTML) ||
++				(b->children != NULL &&
++				 hide_subtree_unsafe(b->children, &count)))
++			return false;
++		if (b == last)
++			break;
++	}
++	for (b = box; ; b = b->next) {
++		if (b->gadget != NULL && b->gadget->box == b)
++			b->gadget->box = NULL;
++		if (b->children != NULL)
++			hide_unlink_gadgets(b->children);
++		if (b == last)
++			break;
++	}
++	if (c->pinned_boxes <= c->pinned_alloc) {
++		for (i = 0, k = 0; i < c->pinned_boxes; i++) {
++			bool in = false;
++
++			for (b = box; ; b = b->next) {
++				if (box_within(c->pinned[i], b))
++					in = true;
++				if (b == last || in)
++					break;
++			}
++			if (!in)
++				c->pinned[k++] = c->pinned[i];
++		}
++		c->pinned_boxes = k;
++	}
++
++	/* out of the line; talloc keeps the boxes until the next rebuild */
++	after = last->next;
++	if (box->prev != NULL)
++		box->prev->next = after;
++	else
++		pb->children = after;
++	if (after != NULL)
++		after->prev = box->prev;
++	else
++		pb->last = box->prev;
++	box->prev = NULL;
++	last->next = NULL;
++	html_clear_box_nodes(box);
++	for (b = box; b != NULL; b = b->next)
++		b->parent = NULL;
++
++	for (; pb != NULL; pb = pb->parent)
++		pb->max_width = UNKNOWN_MAX_WIDTH;
++	return true;
++}
++
+ static bool box_hide_element(html_content *c, struct box *box)
+ {
+ 	struct box *pb = box->parent;
+ 	unsigned count = 0;
+ 	int i, k;
+ 
+-	if (!show_hide_allowed(c) || pb == NULL || box == c->layout ||
+-			!show_block_container(pb))
++	if (!show_hide_allowed(c) || pb == NULL || box == c->layout)
++		return false;
++	if (pb->type == BOX_INLINE_CONTAINER)
++		return box_hide_inline(c, box);
++	if (!show_block_container(pb))
+ 		return false;
+ 	switch (box->type) {
+ 	case BOX_BLOCK:
+@@ -5480,6 +5572,17 @@ unsigned box_restyle_reach(html_content *c, dom_node *n, unsigned cap)
+ 	return count;
+ }
+ 
++/** What an element with a key of this kind gives keyed_element: 1 for
++ * itself, 2 for what is under it, 3 for what is under its parent. */
++static int keyed_kind_hit(uint32_t kind)
++{
++	if ((kind & CSS_DYNAMIC_KEY_PARENT) != 0)
++		return 3;
++	if ((kind & CSS_DYNAMIC_KEY_UNDER) != 0)
++		return 2;
++	return 1;
++}
++
+ /** A key table for box_restyle_keyed: open addressed by the name's
+  * caseless hash (VitaSurf). */
+ struct keyed_table {
+@@ -5488,8 +5591,10 @@ struct keyed_table {
+ 	bool anim;	/* an animation-name among the keys */
+ 	bool under;	/* a key whose subtree is styled (".a *") */
+ 	bool state;	/* a state: what is in it now is styled */
+-	/* the attribute names among them, tested on each element */
++	/* the attribute names among them, tested on each element, and
++	   what an element with one gives keyed_element */
+ 	dom_string *attr[16];
++	int attr_hit[16];
+ 	unsigned n_attr;
+ };
+ 
+@@ -5532,17 +5637,24 @@ static bool keyed_table_make(struct keyed_table *t,
+ 		t->slot[at] = keys[i];
+ 		if (keys[i]->kind == CSS_DYNAMIC_KEY_ANIMATION)
+ 			t->anim = true;
+-		if ((keys[i]->kind & CSS_DYNAMIC_KEY_UNDER) != 0)
++		if ((keys[i]->kind & (CSS_DYNAMIC_KEY_UNDER |
++				CSS_DYNAMIC_KEY_PARENT)) != 0)
+ 			t->under = true;
+ 		if (keys[i]->kind == CSS_DYNAMIC_KEY_STATE)
+ 			t->state = true;
+-		if (keys[i]->kind == CSS_DYNAMIC_KEY_ATTRIBUTE) {
++		if ((keys[i]->kind & ~(CSS_DYNAMIC_KEY_UNDER |
++				CSS_DYNAMIC_KEY_PARENT)) ==
++				CSS_DYNAMIC_KEY_ATTRIBUTE) {
+ 			unsigned a;
++			int hit = keyed_kind_hit(keys[i]->kind);
+ 			bool have = false;
+ 
+-			for (a = 0; a < t->n_attr && !have; a++)
++			for (a = 0; a < t->n_attr && !have; a++) {
+ 				have = dom_string_caseless_lwc_isequal(
+ 						t->attr[a], keys[i]->name);
++				if (have && hit > t->attr_hit[a])
++					t->attr_hit[a] = hit;
++			}
+ 			if (have)
+ 				continue;
+ 			/* too many to test each element for */
+@@ -5556,6 +5668,7 @@ static bool keyed_table_make(struct keyed_table *t,
+ 				keyed_table_free(t);
+ 				return false;
+ 			}
++			t->attr_hit[t->n_attr] = hit;
+ 			t->n_attr++;
+ 			restyle_why = "out of memory";
+ 		}
+@@ -5591,17 +5704,21 @@ static bool keyed_table_has(const struct keyed_table *t, uint32_t kind,
+ static int keyed_has2(const struct keyed_table *t, uint32_t kind,
+ 		lwc_string *name)
+ {
+-	if (keyed_table_has(t, kind, name))
+-		return 1;
++	if (t->under && keyed_table_has(t, kind | CSS_DYNAMIC_KEY_UNDER |
++			CSS_DYNAMIC_KEY_PARENT, name))
++		return 3;
+ 	if (t->under && keyed_table_has(t, kind | CSS_DYNAMIC_KEY_UNDER, name))
+ 		return 2;
++	if (keyed_table_has(t, kind, name))
++		return 1;
+ 	return 0;
+ }
+ 
+ /** Whether an element has one of the table's keys: an attribute, its
+  * animation-name, its name, an id or a class, compared without case,
+  * which can only find more. 1 when its own style may change, 2 when
+- * what is under it may (".a *"), else 0. */
++ * what is under it may (".a *"), 3 when what is under its parent may
++ * (".a + *"), else 0; and 3 when it cannot tell. */
+ static int keyed_element(const struct keyed_table *t, dom_node *n)
+ {
+ 	dom_string *s = NULL;
+@@ -5612,12 +5729,16 @@ static int keyed_element(const struct keyed_table *t, dom_node *n)
+ 
+ 	for (i = 0; i < t->n_attr; i++) {
+ 		if (dom_element_has_attribute(n, t->attr[i], &has) !=
+-				DOM_NO_ERR || has)
+-			return 1;
++				DOM_NO_ERR)
++			return 3;
++		if (has && t->attr_hit[i] > hit)
++			hit = t->attr_hit[i];
+ 	}
++	if (hit == 3)
++		return 3;
+ 	/* an animation a new @keyframes rule names is put where it is at
+ 	   the clock by selection */
+-	if (t->anim) {
++	if (t->anim && hit == 0) {
+ 		struct box *b = box_for_node(n);
+ 		lwc_string *anim = NULL;
+ 
+@@ -5625,18 +5746,20 @@ static int keyed_element(const struct keyed_table *t, dom_node *n)
+ 				css_computed_animation_name(b->style, &anim) !=
+ 				0 && anim != NULL &&
+ 				keyed_table_has(t, CSS_DYNAMIC_KEY_ANIMATION, anim))
+-			return 1;
++			hit = 1;
+ 	}
+ 	if (dom_node_get_local_name(n, &s) == DOM_NO_ERR && s != NULL) {
+ 		if (dom_string_intern(s, &l) == DOM_NO_ERR) {
+-			hit = keyed_has2(t, CSS_DYNAMIC_KEY_ELEMENT, l);
++			h = keyed_has2(t, CSS_DYNAMIC_KEY_ELEMENT, l);
+ 			lwc_string_unref(l);
+ 		} else {
+-			hit = 2;
++			h = 3;
+ 		}
++		if (h > hit)
++			hit = h;
+ 		dom_string_unref(s);
+-		if (hit == 2)
+-			return 2;
++		if (hit == 3)
++			return 3;
+ 	}
+ 	s = NULL;
+ 	if (dom_element_get_attribute(n, corestring_dom_id, &s) ==
+@@ -5645,18 +5768,18 @@ static int keyed_element(const struct keyed_table *t, dom_node *n)
+ 			h = keyed_has2(t, CSS_DYNAMIC_KEY_ID, l);
+ 			lwc_string_unref(l);
+ 		} else {
+-			h = 2;
++			h = 3;
+ 		}
+ 		if (h > hit)
+ 			hit = h;
+ 		dom_string_unref(s);
+-		if (hit == 2)
+-			return 2;
++		if (hit == 3)
++			return 3;
+ 	}
+ 	if (dom_element_get_classes(n, &classes, &n_classes) != DOM_NO_ERR)
+-		return 2;
++		return 3;
+ 	for (i = 0; i < n_classes; i++) {
+-		if (hit < 2) {
++		if (hit < 3) {
+ 			h = keyed_has2(t, CSS_DYNAMIC_KEY_CLASS, classes[i]);
+ 			if (h > hit)
+ 				hit = h;
+@@ -5679,6 +5802,40 @@ static bool keyed_gather(html_content *c, const struct keyed_table *t,
+ 
+ 	(*visited)++;
+ 	hit = keyed_element(t, n);
++	if (hit == 3) {
++		/* its siblings and what is under them: its parent whole,
++		   or itself whole at the top */
++		dom_node *parent = NULL;
++		dom_node_type type = DOM_DOCUMENT_NODE;
++
++		if (composed_parent(c, n, &parent) != DOM_NO_ERR)
++			parent = NULL;
++		if (parent != NULL && (dom_node_get_node_type(parent,
++				&type) != DOM_NO_ERR ||
++				type != DOM_ELEMENT_NODE)) {
++			dom_node_unref(parent);
++			parent = NULL;
++		}
++		if (parent == NULL) {
++			hit = 2;
++		} else {
++			bool again = *n_found > 0 &&
++					found[*n_found - 1] == parent &&
++					deep[*n_found - 1];
++
++			if (!again) {
++				if (*n_found == max) {
++					dom_node_unref(parent);
++					return false;
++				}
++				deep[*n_found] = true;
++				found[(*n_found)++] = parent;
++			} else {
++				dom_node_unref(parent);
++			}
++			return true;
++		}
++	}
+ 	if (hit != 0) {
+ 		if (*n_found == max)
+ 			return false;

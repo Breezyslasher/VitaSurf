@@ -1,0 +1,233 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index cd112a2..4f68fcd 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -1454,7 +1454,10 @@ static bool html_fetches_settled(html_content *htmlc)
+ {
+ 	if (htmlc->base.active == 0)
+ 		return true;
+-	return htmlc->base.active == html_css_unused_in_flight(htmlc);
++	/* nor do async scripts still coming hold DOMContentLoaded and the
++	 * boxes, only the load (VitaSurf) */
++	return htmlc->base.active <= html_css_unused_in_flight(htmlc) +
++			html_script_async_in_flight(htmlc);
+ }
+ 
+ /* Exported interface documented in html_internal.h */
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 58e9882..bad00cb 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -118,6 +118,12 @@ struct html_script {
+ 	unsigned int compile_wait_ms;
+ 	/** a parser-blocking one, arrived and waiting for that (VitaSurf) */
+ 	bool sync_waiting;
++	/** one a page's script inserted with async false, run in the order
++	 * of insertion with the others so inserted (VitaSurf) */
++	bool ordered;
++	/** such a one whose fetch failed, its error event waiting for its
++	 * turn (VitaSurf) */
++	bool failed_pending;
+ };
+ 
+ 
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 1dc5d17..78db97c 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -588,6 +588,15 @@ nserror html_script_exec(html_content *htmlc, bool allow_defer);
+  */
+ bool html_script_defer_compiling(html_content *c);
+ 
++/**
++ * How many async scripts, the parser's with the attribute and those a
++ * page's script inserted, are still being fetched (VitaSurf): the HTML
++ * standard has DOMContentLoaded, and so the boxes here, wait for the
++ * parser-blocking and deferred scripts alone, and the window's load for
++ * these too.
++ */
++unsigned int html_script_async_in_flight(html_content *c);
++
+ 
+ /**
+  * Free all script resources and references for a html content.
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index da01abf..28c380d 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -97,6 +97,7 @@ static script_handler_t *select_script_handler(content_type ctype)
+ 
+ /* exported internal interface documented in html/html_internal.h */
+ static void html_script_async_soon(void *p);
++static void script_error_soon(html_content *c, dom_node *node);
+ 
+ /*
+  * A fetched script that a compile thread is compiling now waits for it
+@@ -145,6 +146,7 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 	bool have_run_something = false;
+ 	bool frozen, held = false;
+ 	bool compiling = false;
++	bool ordered_blocked = false;
+ 
+ 	if (c->jsthread == NULL) {
+ 		return NSERROR_BAD_PARAMETER;
+@@ -165,10 +167,43 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 			continue;
+ 		}
+ 
++		/* one to run in order waits for those inserted before it
++		 * that have not run, failed or been dropped (VitaSurf) */
++		if (s->type == HTML_SCRIPT_ASYNC && s->ordered) {
++			bool ready = s->data.handle != NULL &&
++				content_get_status(s->data.handle) ==
++					CONTENT_STATUS_DONE;
++			/* a failed fetch lets its handle go; one still
++			 * fetching has no content and reads as an error */
++			bool gone = s->data.handle == NULL;
++
++			if (gone) {
++				/* one that failed hears error in its turn */
++				if (s->failed_pending && !ordered_blocked) {
++					s->failed_pending = false;
++					s->already_started = true;
++					script_error_soon(c, s->node);
++					/* those after it run after its
++					 * error event, from the task asked
++					 * for after that event's */
++					ordered_blocked = true;
++					guit->misc->schedule(0,
++						html_script_async_soon, c);
++				}
++				continue;
++			}
++			if (ordered_blocked || !ready) {
++				ordered_blocked = true;
++				continue;
++			}
++		}
++
+ 		if (frozen && s->type == HTML_SCRIPT_ASYNC &&
+ 		    s->data.handle != NULL &&
+ 		    content_get_status(s->data.handle) ==
+ 				CONTENT_STATUS_DONE) {
++			if (s->ordered)
++				ordered_blocked = true;
+ 			held = true;
+ 			continue;
+ 		}
+@@ -243,6 +278,8 @@ nserror html_script_exec(html_content *c, bool allow_defer)
+ 				if (s->type == HTML_SCRIPT_ASYNC &&
+ 				    script_compile_pending(c, s, size)) {
+ 					compiling = true;
++					if (s->ordered)
++						ordered_blocked = true;
+ 					continue;
+ 				}
+ 				dom_node *outer = running_script;
+@@ -301,6 +338,22 @@ static void html_script_async_soon(void *p)
+ 		(void) html_script_exec(c, false);
+ }
+ 
++/* exported internal interface documented in html/private.h */
++unsigned int html_script_async_in_flight(html_content *c)
++{
++	unsigned int i, n = 0;
++	struct html_script *s;
++
++	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
++		if (s->type == HTML_SCRIPT_ASYNC && !s->already_started &&
++		    s->data.handle != NULL &&
++		    content_get_status(s->data.handle) !=
++				CONTENT_STATUS_DONE)
++			n++;
++	}
++	return n;
++}
++
+ /* exported internal interface documented in html/private.h */
+ bool html_script_defer_compiling(html_content *c)
+ {
+@@ -353,6 +406,8 @@ html_process_new_script(html_content *c,
+ 	nscript->compile_wait = false;
+ 	nscript->compile_wait_ms = 0;
+ 	nscript->sync_waiting = false;
++	nscript->ordered = false;
++	nscript->failed_pending = false;
+ 
+ 	nscript->type = type;
+ 
+@@ -899,7 +954,10 @@ convert_script_async_cb(hlcache_handle *script,
+ 		hlcache_handle_release(script);
+ 		s->data.handle = NULL;
+ 		parent->base.active--;
+-		script_error_soon(parent, s->node);
++		if (s->ordered)
++			s->failed_pending = true;
++		else
++			script_error_soon(parent, s->node);
+ 		NSLOG(netsurf, INFO, "%d fetches active", parent->base.active);
+ 
+ 		break;
+@@ -933,7 +991,11 @@ convert_script_async_cb(hlcache_handle *script,
+ 	 * delivered it, which may be the parser handing a cached script
+ 	 * over.
+ 	 */
+-	else if (parent->jsthread != NULL && event->type == CONTENT_MSG_DONE) {
++	else if (parent->jsthread != NULL &&
++		 (event->type == CONTENT_MSG_DONE ||
++		  (event->type == CONTENT_MSG_ERROR && s->ordered))) {
++		/* one that failed lets those inserted after it in order
++		 * run (VitaSurf) */
+ 		guit->misc->schedule(0, html_script_async_soon, parent);
+ 	}
+ 	script_fetch_settled(parent);
+@@ -1247,6 +1309,7 @@ exec_src_script(html_content *c,
+ 	struct html_script *nscript;
+ 	bool async;
+ 	bool defer;
++	bool script_ordered = false;
+ 	enum html_script_type script_type;
+ 	hlcache_handle_callback script_cb;
+ 	unsigned int script_idx;
+@@ -1296,8 +1359,31 @@ exec_src_script(html_content *c,
+ 		return DOM_HUBBUB_OK; /* dom error */
+ 	}
+ 
+-	if (c->parse_completed) {
+-		/* After parse completed, all scripts are essentially async */
++	if (c->parse_completed || !this_from_parser) {
++		/* a script a page's script inserts is never the parser's to
++		 * wait for, whenever it goes in (VitaSurf): it runs as soon as
++		 * it is here, or, with no async attribute and its force async
++		 * cleared (the async IDL attribute set to false), in the order
++		 * of insertion with the others so inserted, as the HTML
++		 * standard's list of scripts that will execute in order as
++		 * soon as possible has it. Every one after the parse had run as
++		 * it came, and YouTube's module loader, which inserts its
++		 * modules so, ran one before the module its class extends;
++		 * one inserted during the parse had been made parser-blocking,
++		 * and its end unpaused the parser whatever had paused it */
++		if (!this_from_parser && !async) {
++			dom_html_element_type tag;
++			dom_html_script_element_flags flags;
++
++			if (dom_html_element_get_tag_type(node, &tag) ==
++					DOM_NO_ERR &&
++			    tag == DOM_HTML_ELEMENT_TYPE_SCRIPT &&
++			    dom_html_script_element_get_flags(
++				    (dom_html_script_element *) node,
++				    &flags) == DOM_NO_ERR &&
++			    !(flags & DOM_HTML_SCRIPT_ELEMENT_FLAG_NON_BLOCKING))
++				script_ordered = true;
++		}
+ 		async = true;
+ 		defer = false;
+ 	}
+@@ -1340,6 +1426,7 @@ exec_src_script(html_content *c,
+ 		return DOM_HUBBUB_NOMEM;
+ 	}
+ 	script_idx = (unsigned int) (nscript - c->scripts);
++	nscript->ordered = script_ordered;
+ 
+ 	/* set up child fetch encoding and quirks */
+ 	child.charset = c->encoding;

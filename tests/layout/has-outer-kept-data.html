@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>A :has() restyle beside a class an ancestor gains</title>
+<!--
+  A restyle for a :has() left of a combinator keeps the selection data
+  libcss holds for what is under the element it starts from
+  (box_restyle_keep_data, patch 0697): what a :has() finds is no name in
+  those filters, and a class the same batch gives an ancestor has its
+  own restyle, which lets them go. Each step makes both kinds of change
+  in one batch, in both orders, and reads the widths layout gave, which
+  come from the boxes' styles. Every answer is the one Chrome gives.
+-->
+<style>
+.t { display: inline-block; width: 10px; height: 4px; }
+.a:has(.on) .t { width: 20px; }
+.x.n .t { width: 30px; }
+.a:has(.on) .x.n .t { width: 40px; }
+.x.n .u .t { width: 50px; }
+</style>
+</head>
+<body>
+<div class="a" id="a">
+ <div class="mark" id="mark"></div>
+ <div class="x" id="x">
+  <span class="t" id="t1"></span>
+  <div class="u"><span class="t" id="t2"></span></div>
+ </div>
+ <div><span class="t" id="t3"></span></div>
+</div>
+<script>
+function $(id) { return document.getElementById(id); }
+function widths() { return [$('t1').offsetWidth, $('t2').offsetWidth, $('t3').offsetWidth].join(','); }
+var steps = [
+  ['nothing', function () {}, '10,10,10'],
+  ['on, then n', function () { $('mark').classList.add('on'); $('x').classList.add('n'); }, '40,40,20'],
+  ['n off', function () { $('x').classList.remove('n'); }, '20,20,20'],
+  ['n, then on off', function () { $('x').classList.add('n'); $('mark').classList.remove('on'); }, '30,50,10'],
+  ['n off, then on', function () { $('x').classList.remove('n'); $('mark').classList.add('on'); }, '20,20,20'],
+  ['on off and n in one', function () { $('mark').classList.remove('on'); $('x').classList.add('n'); }, '30,50,10'],
+  ['a span made on', function () {
+    var s = document.createElement('span'); s.className = 'on'; $('x').appendChild(s);
+  }, '40,40,20'],
+  ['the span out, n off', function () {
+    $('x').removeChild($('x').lastChild); $('x').classList.remove('n');
+  }, '10,10,10']
+];
+var k = 0;
+function next() {
+  if (k === steps.length) { console.log('has-outer-kept-data: done'); return; }
+  var s = steps[k++];
+  s[1]();
+  /* the batch is put on the page from the scheduler, then read */
+  setTimeout(function () {
+    var got = widths();
+    console.log((got === s[2] ? 'PASS ' : 'FAIL ') + s[0] + ': ' + got + (got === s[2] ? '' : ' want ' + s[2]));
+    next();
+  }, 50);
+}
+window.addEventListener('load', function () { setTimeout(next, 50); });
+</script>
+</body>
+</html>

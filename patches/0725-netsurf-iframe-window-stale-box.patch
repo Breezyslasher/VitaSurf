@@ -1,0 +1,45 @@
+diff --git a/desktop/frames.c b/desktop/frames.c
+index 9f96161..91e639d 100644
+--- a/desktop/frames.c
++++ b/desktop/frames.c
+@@ -245,8 +245,22 @@ void browser_window_handle_scrollbars(struct browser_window *bw)
+ /* exported function documented in desktop/frames.h */
+ nserror browser_window_invalidate_iframe(struct browser_window *bw)
+ {
++	struct content_html_iframe *cur = NULL;
++
+ 	/* between a box tree going and the next, there is nothing to draw */
+-	if (bw->box == NULL) {
++	if (bw->box == NULL || bw->parent == NULL ||
++	    bw->parent->current_content == NULL) {
++		return NSERROR_OK;
++	}
++	/* only a box the page has now: one of a tree gone, or taken out,
++	 * is no box to draw (VitaSurf) */
++	if (content_get_type(bw->parent->current_content) == CONTENT_HTML)
++		cur = html_get_iframe(bw->parent->current_content);
++	for (; cur != NULL; cur = cur->next) {
++		if (cur->box == bw->box)
++			break;
++	}
++	if (cur == NULL) {
+ 		return NSERROR_OK;
+ 	}
+ 	html_redraw_a_box(bw->parent->current_content, bw->box);
+@@ -467,6 +481,16 @@ nserror browser_window_rebuild_iframes(struct browser_window *bw)
+ 		}
+ 		if (fresh != NULL && old[j]->frame_node != NULL &&
+ 		    frame_node_page(bw, old[j]->frame_node) != NULL) {
++			/* its box, if it had one, is no box of this tree:
++			 * every iframe box the tree has is in the list
++			 * above (VitaSurf). A window kept so held the box it
++			 * had, and a load in it then redrew that box, freed,
++			 * on vimeo.com in build 1008's log */
++			if (old[j]->box != NULL) {
++				if (old[j]->box->iframe == old[j])
++					old[j]->box->iframe = NULL;
++				old[j]->box = NULL;
++			}
+ 			fresh[n++] = old[j];
+ 		} else {
+ 			iframe_window_free(old[j]);

@@ -1,0 +1,65 @@
+<!doctype html><meta charset=utf-8><title>The window as an EventTarget</title>
+<!-- The window's prototype chain, EventTarget's methods on windows and documents, listener order, and other shapes, every answer Chrome's. -->
+
+<script>
+var G=[],SKIP=["wctor", "window proto keys"];
+function t(n,f){var r;try{r=f();}catch(e){r='throws '+e.name;}if(SKIP.indexOf(n)<0)G.push(n+' = '+(typeof r==='string'?r:JSON.stringify(r)));}
+t('tag',()=>Object.prototype.toString.call(window));t('own tag',()=>Object.prototype.hasOwnProperty.call(window,Symbol.toStringTag));
+t('inst',()=>[window instanceof Window,window instanceof EventTarget,document instanceof EventTarget,window instanceof Object]);
+t('own ael',()=>['addEventListener','removeEventListener','dispatchEvent'].map(k=>[window.hasOwnProperty(k),Window.prototype.hasOwnProperty(k),EventTarget.prototype.hasOwnProperty(k)].join()));
+t('same',()=>window.addEventListener===EventTarget.prototype.addEventListener);
+t('et call',()=>{var n=0;EventTarget.prototype.addEventListener.call(window,'foo',function(e){n+=this===window&&e.target===window&&e.currentTarget===window?1:100;});window.dispatchEvent(new Event('foo'));EventTarget.prototype.dispatchEvent.call(window,new Event('foo'));return n;});
+t('undefined this',()=>{var n=0;var a=addEventListener;a('bar',()=>n++);dispatchEvent(new Event('bar'));var d=dispatchEvent;d(new Event('bar'));(0,EventTarget.prototype.addEventListener)('bar',()=>n+=10);d(new Event('bar'));return n;});
+t('patched',()=>{var o=EventTarget.prototype.addEventListener,s=[];EventTarget.prototype.addEventListener=function(x){s.push(x);return o.apply(this,arguments);};window.addEventListener('p1',()=>0);document.addEventListener('p2',()=>0);document.createElement('a').addEventListener('p3',()=>0);EventTarget.prototype.addEventListener=o;return s;});
+t('wctor',()=>Object.getOwnPropertyNames(Window.prototype).join());
+t('window proto keys',()=>{var a=[];for(var k in Window.prototype)a.push(k);return a.join();});
+t('own toString',()=>String(window));t('wp ctor',()=>Object.getPrototypeOf(Window.prototype).constructor.name);
+t('undeclared',()=>nope);t('typeof undeclared',()=>typeof nope);t('in',()=>'nope' in window);
+t('lodash isWindow-ish',()=>window&&window===window.window);
+t('Event ctor currentTarget after',()=>{var e=new Event('q');window.addEventListener('q',()=>0);window.dispatchEvent(e);return [e.target===window,e.currentTarget===null];});
+</script>
+<script>
+t('listener order',()=>{var o=[],p=document.createElement('p'),f=[1,2,3,4,5].map(i=>()=>o.push(i));f.forEach(x=>p.addEventListener('x',x));p.removeEventListener('x',f[2]);p.dispatchEvent(new Event('x'));p.addEventListener('x',f[2]);p.removeEventListener('x',f[0]);p.dispatchEvent(new Event('x'));p.removeEventListener('x',f[2]);p.dispatchEvent(new Event('x'));return o.join('');});
+t('Function body',()=>['}, function(){','}) + (function(){','}'].map(b=>{try{return typeof new Function('a',b);}catch(e){return e.name;}}));
+t('Function fine',()=>[new Function('a','b','return a+b //x')(2,3),new Function()()===undefined,new Function('é','return é')(4),(async()=>1).constructor('return 1')().constructor.name]);
+t('unscopables',()=>[Element,Document,CharacterData,DocumentFragment,DocumentType].map(c=>Object.keys(c.prototype[Symbol.unscopables]).sort().join()));
+t('names',()=>[Element.prototype.append,Node.prototype.appendChild,HTMLFormElement.prototype.submit,Document.prototype.write,HTMLElement.prototype.click,EventTarget.prototype.addEventListener,HTMLSelectElement.prototype.item,Element.prototype.matches].map(f=>f.name));
+t('link string',()=>{var a=document.createElement('a'),b=document.createElement('area');b.href='http://x.test/y';return [String(a),String(b),HTMLAnchorElement.prototype.hasOwnProperty('toString')];});
+t('frame window',()=>{var i=document.createElement('iframe');document.body.appendChild(i);var w=i.contentWindow,n=[],A=EventTarget.prototype.addEventListener;A.call(w,'z',function(e){n.push(this===w,e.target===w);});w.dispatchEvent(new w.Event('z'));A.call(w.document,'y',function(e){n.push(this===w.document);});w.document.dispatchEvent(new w.Event('y'));n.push(Object.prototype.toString.call(w));i.remove();return n;});
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"tag = [object Window]",
+"own tag = false",
+"inst = [true,true,true,true]",
+"own ael = [\"false,false,true\",\"false,false,true\",\"false,false,true\"]",
+"same = true",
+"et call = 2",
+"undefined this = 13",
+"patched = [\"p1\",\"p2\",\"p3\"]",
+"own toString = [object Window]",
+"wp ctor = EventTarget",
+"undeclared = throws ReferenceError",
+"typeof undeclared = undefined",
+"in = false",
+"lodash isWindow-ish = true",
+"Event ctor currentTarget after = [true,true]",
+"listener order = 12452453245",
+"Function body = [\"SyntaxError\",\"SyntaxError\",\"SyntaxError\"]",
+"Function fine = [5,true,4,\"Promise\"]",
+"unscopables = [\"after,append,before,prepend,remove,replaceChildren,replaceWith,slot\",\"append,fullscreen,prepend,replaceChildren\",\"after,before,remove,replaceWith\",\"append,prepend,replaceChildren\",\"after,before,remove,replaceWith\"]",
+"names = [\"append\",\"appendChild\",\"submit\",\"write\",\"click\",\"addEventListener\",\"item\",\"matches\"]",
+"link string = [\"\",\"http://x.test/y\",true]",
+"frame window = throws TypeError"
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>
