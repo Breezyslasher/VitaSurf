@@ -1,0 +1,1388 @@
+diff --git a/Makefile b/Makefile
+index f542630..643225b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -104,6 +104,7 @@ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/html_input_element.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/html_select_element.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/html_text_area_element.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/html_option_element.h
++INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/vita_control_state.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/html_opt_group_element.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/html_options_collection.h
+ INSTALL_ITEMS := $(INSTALL_ITEMS) $(I):$(Is)/html_hr_element.h
+diff --git a/include/dom/core/node.h b/include/dom/core/node.h
+index ec4d1a8..dd89756 100644
+--- a/include/dom/core/node.h
++++ b/include/dom/core/node.h
+@@ -380,6 +380,23 @@ bool dom_vita_tree_generation(uint32_t *gen);
+  */
+ void dom_vita_set_id_gain_generation(uint32_t *gain);
+ 
++/*
++ * Named access (VitaSurf): the elements a document answers to by name
++ * (embed, form, iframe, img, object) and the controls a form does (its
++ * listed elements, and img). dom_vita_named_kind says which an element
++ * is, 0 for one that carries neither a name nor an id. The function set
++ * is called with the kinds that may have been gained: when such an
++ * element goes into a tree, or is given or loses a name, an id or a form
++ * attribute.
++ */
++#define DOM_VITA_NAMED_DOCUMENT 1u
++#define DOM_VITA_NAMED_CONTROL  2u
++/* a control with a form attribute, which may be another form's than the
++ * one it is in: given to the function set alone */
++#define DOM_VITA_NAMED_FORM_ATTR 4u
++unsigned dom_vita_named_kind(dom_node *element);
++void dom_vita_set_named_gain(void (*gained)(unsigned kinds));
++
+ /*
+  * Which attributes have changed since (VitaSurf): names are hashed,
+  * ASCII case folded, into DOM_VITA_ATTR_BUCKETS buckets, and
+diff --git a/include/dom/dom.h b/include/dom/dom.h
+index 00bf3d9..94096e4 100644
+--- a/include/dom/dom.h
++++ b/include/dom/dom.h
+@@ -51,6 +51,7 @@
+ #include <dom/html/html_meta_element.h>
+ #include <dom/html/html_form_element.h>
+ #include <dom/html/html_input_element.h>
++#include <dom/html/vita_control_state.h>
+ #include <dom/html/html_button_element.h>
+ #include <dom/html/html_canvas_element.h>
+ #include <dom/html/html_text_area_element.h>
+diff --git a/include/dom/html/vita_control_state.h b/include/dom/html/vita_control_state.h
+new file mode 100644
+index 0000000..6c9b2ce
+--- /dev/null
++++ b/include/dom/html/vita_control_state.h
+@@ -0,0 +1,65 @@
++/*
++ * This file is part of libdom.
++ * Licensed under the MIT License,
++ *                http://www.opensource.org/licenses/mit-license.php
++ *
++ * Checkedness and selectedness (VitaSurf)
++ *
++ * Whether a checkbox or radio button is checked, or an option selected,
++ * stands apart from the checked and selected attributes once a user or a
++ * script has set it, as the HTML standard has it: the attributes are what
++ * a form's reset goes back to. A radio button checked unchecks the others
++ * of its group, and a select that shows one option at a time has one
++ * selected, the first not disabled when none was asked for.
++ */
++
++#ifndef dom_html_vita_control_state_h_
++#define dom_html_vita_control_state_h_
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#include <dom/core/exceptions.h>
++
++struct dom_node;
++struct dom_html_input_element;
++struct dom_html_option_element;
++struct dom_html_select_element;
++
++/**
++ * Call changed with each input whose checkedness, or option whose
++ * selectedness, has come to be other than it was without a change of its
++ * attributes.
++ */
++void dom_html_vita_set_state_changed(void (*changed)(struct dom_node *n));
++
++/** Back to what the checked attribute says, as a form's reset does. */
++dom_exception dom_html_input_element_vita_reset_checked(
++		struct dom_html_input_element *input);
++
++/** Whether a radio button or any other of its group is checked. */
++dom_exception dom_html_input_element_vita_group_checked(
++		struct dom_html_input_element *input, bool *checked);
++
++/** An input's indeterminate, which script alone sets. */
++dom_exception dom_html_input_element_vita_get_indeterminate(
++		struct dom_html_input_element *input, bool *indeterminate);
++dom_exception dom_html_input_element_vita_set_indeterminate(
++		struct dom_html_input_element *input, bool indeterminate);
++
++/**
++ * An option not in a select not selected whatever its attribute says,
++ * until the attribute is given to it again.
++ */
++dom_exception dom_html_option_element_vita_unselect(
++		struct dom_html_option_element *option);
++
++/** Each option back to what its selected attribute says. */
++dom_exception dom_html_select_element_vita_reset(
++		struct dom_html_select_element *select);
++
++/** Select the option at index alone, or none for one there is not. */
++dom_exception dom_html_select_element_vita_select(
++		struct dom_html_select_element *select, int32_t index);
++
++#endif
+diff --git a/src/core/element.c b/src/core/element.c
+index fbc8677..0f7aa93 100644
+--- a/src/core/element.c
++++ b/src/core/element.c
+@@ -2373,6 +2373,30 @@ bool _dom_element_vita_any_id(dom_element *element)
+ 			NULL) != NULL;
+ }
+ 
++/* Whether an element has a name or an id attribute, and in form whether
++ * it has one named form (VitaSurf) */
++bool _dom_element_vita_any_name(dom_element *element, bool *form)
++{
++	dom_attr_list *a = element->attributes;
++	bool named = false;
++
++	*form = false;
++	if (a == NULL)
++		return false;
++	do {
++		const char *s = dom_string_data(a->name);
++		size_t len = dom_string_byte_length(a->name);
++
++		if ((len == 4 && strncasecmp(s, "name", 4) == 0) ||
++				(len == 2 && strncasecmp(s, "id", 2) == 0))
++			named = true;
++		else if (len == 4 && strncasecmp(s, "form", 4) == 0)
++			*form = true;
++		a = (dom_attr_list *) a->list.next;
++	} while (a != element->attributes);
++	return named;
++}
++
+ /* exported interface documented in dom/core/element.h */
+ dom_exception dom_element_vita_has_id(dom_element *element,
+ 		lwc_string *name, bool *match)
+diff --git a/src/core/element.h b/src/core/element.h
+index 4af659b..c251d05 100644
+--- a/src/core/element.h
++++ b/src/core/element.h
+@@ -45,6 +45,7 @@ struct dom_element {
+ };
+ 
+ bool _dom_element_vita_any_id(struct dom_element *element);
++bool _dom_element_vita_any_name(struct dom_element *element, bool *form);
+ 
+ dom_exception _dom_element_create(struct dom_document *doc,
+ 		dom_string *name, dom_string *namespace,
+diff --git a/src/core/node.c b/src/core/node.c
+index d0857b4..19e5e5d 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -39,6 +39,7 @@
+ #include "utils/validate.h"
+ #include "events/mutation_event.h"
+ #include "events/event_target.h"
++#include "html/vita_control_state.h"
+ 
+ /* how many nodes carry the quiet mark (VitaSurf): see dom_vita_quiet_any */
+ static unsigned vita_quiet_marks;
+@@ -1287,6 +1288,103 @@ void dom_vita_set_id_gain_generation(uint32_t *gain)
+ 	vita_gen_id_gain = gain;
+ }
+ 
++static void (*vita_named_gained)(unsigned kinds);
++
++void dom_vita_set_named_gain(void (*gained)(unsigned kinds))
++{
++	vita_named_gained = gained;
++}
++
++/* the kinds an element's tag has, whatever it carries */
++static unsigned _dom_vita_named_tag(dom_node_internal *n)
++{
++	const char *s;
++	size_t len;
++
++	if (n->type != DOM_ELEMENT_NODE || n->name == NULL)
++		return 0;
++	s = dom_string_data(n->name);
++	len = dom_string_byte_length(n->name);
++	switch (len) {
++	case 3:
++		if (strncasecmp(s, "img", 3) == 0)
++			return DOM_VITA_NAMED_DOCUMENT |
++					DOM_VITA_NAMED_CONTROL;
++		break;
++	case 4:
++		if (strncasecmp(s, "form", 4) == 0)
++			return DOM_VITA_NAMED_DOCUMENT;
++		break;
++	case 5:
++		if (strncasecmp(s, "input", 5) == 0)
++			return DOM_VITA_NAMED_CONTROL;
++		if (strncasecmp(s, "embed", 5) == 0)
++			return DOM_VITA_NAMED_DOCUMENT;
++		break;
++	case 6:
++		if (strncasecmp(s, "iframe", 6) == 0)
++			return DOM_VITA_NAMED_DOCUMENT;
++		if (strncasecmp(s, "object", 6) == 0)
++			return DOM_VITA_NAMED_DOCUMENT |
++					DOM_VITA_NAMED_CONTROL;
++		if (strncasecmp(s, "select", 6) == 0 ||
++				strncasecmp(s, "button", 6) == 0 ||
++				strncasecmp(s, "output", 6) == 0)
++			return DOM_VITA_NAMED_CONTROL;
++		break;
++	case 8:
++		if (strncasecmp(s, "textarea", 8) == 0 ||
++				strncasecmp(s, "fieldset", 8) == 0)
++			return DOM_VITA_NAMED_CONTROL;
++		break;
++	default:
++		break;
++	}
++	/* a form-associated custom element */
++	return memchr(s, '-', len) != NULL ? DOM_VITA_NAMED_CONTROL : 0;
++}
++
++unsigned dom_vita_named_kind(dom_node *element)
++{
++	unsigned kinds = _dom_vita_named_tag((dom_node_internal *) element);
++	bool form;
++
++	if (kinds == 0 || !_dom_element_vita_any_name(
++			(dom_element *) element, &form))
++		return 0;
++	if (form && (kinds & DOM_VITA_NAMED_CONTROL))
++		kinds |= DOM_VITA_NAMED_FORM_ATTR;
++	return kinds;
++}
++
++/* an attribute of n was set, changed or taken away */
++void _dom_vita_named_attr(dom_node_internal *n, dom_string *name)
++{
++	unsigned kinds;
++
++	if (vita_named_gained == NULL || n == NULL ||
++			n->type != DOM_ELEMENT_NODE)
++		return;
++	if (name != NULL) {
++		size_t len = dom_string_byte_length(name);
++		const char *s = dom_string_data(name);
++
++		if (len == 8 && strncasecmp(s, "multiple", 8) == 0)
++			_dom_html_vita_multiple_attribute(n);
++
++		if (!(len == 4 && (strncasecmp(s, "name", 4) == 0 ||
++				strncasecmp(s, "form", 4) == 0)) &&
++				!(len == 2 && strncasecmp(s, "id", 2) == 0))
++			return;
++	}
++	kinds = _dom_vita_named_tag(n);
++	if (kinds & DOM_VITA_NAMED_CONTROL)
++		kinds |= name == NULL || (dom_string_data(name)[0] | 32) ==
++				'f' ? DOM_VITA_NAMED_FORM_ATTR : 0;
++	if (kinds != 0)
++		vita_named_gained(kinds);
++}
++
+ /* the most elements an insertion is looked through for an id; past it
+  * one is taken to be there */
+ #define VITA_ID_GAIN_LOOK 512
+@@ -1299,8 +1397,11 @@ void dom_vita_set_id_gain_generation(uint32_t *gain)
+ static void _dom_vita_note_id_gain(dom_node_internal *first,
+ 		dom_node_internal *last)
+ {
++	const unsigned all = DOM_VITA_NAMED_DOCUMENT |
++			DOM_VITA_NAMED_CONTROL | DOM_VITA_NAMED_FORM_ATTR;
+ 	dom_node_internal *n, *root;
+-	unsigned seen = 0;
++	unsigned seen = 0, kinds = 0;
++	bool id = false;
+ 
+ 	if (vita_gen_id_gain == NULL)
+ 		return;
+@@ -1308,12 +1409,18 @@ static void _dom_vita_note_id_gain(dom_node_internal *first,
+ 		n = root;
+ 		while (n != NULL) {
+ 			if (n->type == DOM_ELEMENT_NODE) {
+-				if (++seen > VITA_ID_GAIN_LOOK ||
+-						_dom_element_vita_any_id(
+-						(dom_element *) n)) {
+-					(*vita_gen_id_gain)++;
+-					return;
++				if (++seen > VITA_ID_GAIN_LOOK) {
++					id = true;
++					kinds = all;
++				} else {
++					id = id || _dom_element_vita_any_id(
++							(dom_element *) n);
++					if (kinds != all)
++						kinds |= dom_vita_named_kind(
++							(dom_node *) n);
+ 				}
++				if (id && kinds == all)
++					goto done;
+ 			}
+ 			if (n->first_child != NULL) {
+ 				n = n->first_child;
+@@ -1326,6 +1433,11 @@ static void _dom_vita_note_id_gain(dom_node_internal *first,
+ 		if (root == last)
+ 			break;
+ 	}
++done:
++	if (id)
++		(*vita_gen_id_gain)++;
++	if (kinds != 0 && vita_named_gained != NULL)
++		vita_named_gained(kinds);
+ }
+ 
+ void dom_vita_set_generations(uint32_t *any, uint32_t *tree, uint32_t *id)
+@@ -1386,6 +1498,15 @@ void _dom_vita_attr_changed(dom_string *name)
+ 			dom_string_byte_length(name))] = now;
+ }
+ 
++/* the client's counter of every change, false without one */
++bool _dom_vita_any_generation(uint32_t *any)
++{
++	if (vita_gen_any == NULL)
++		return false;
++	*any = *vita_gen_any;
++	return true;
++}
++
+ void _dom_vita_changed(bool tree, bool id)
+ {
+ 	if (vita_gen_any != NULL)
+@@ -2576,6 +2697,7 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
+ 				vita_quiet_marks++;
+ 			n->quiet = true;
+ 		}
++		_dom_html_vita_attached(first, last);
+ 		return DOM_NO_ERR;
+ 	}
+ 
+@@ -2597,6 +2719,7 @@ dom_exception _dom_node_attach_range(dom_node_internal *first,
+ 			n->parent = parent;
+ 			count++;
+ 		}
++		_dom_html_vita_attached(first, last);
+ 		list = count <= 8 ? one : malloc(count * sizeof(*list));
+ 		if (list == NULL)
+ 			return DOM_NO_MEM_ERR;
+@@ -2751,6 +2874,7 @@ void _dom_node_replace(dom_node_internal *old,
+ 	for (n = first; n != NULL && n != last->next; n = n->next) {
+ 		n->parent = old->parent;
+ 	}
++	_dom_html_vita_attached(first, last);
+ 
+ 	old->previous = old->next = old->parent = NULL;
+ }
+diff --git a/src/core/node.h b/src/core/node.h
+index 0ca4be4..118eeb0 100644
+--- a/src/core/node.h
++++ b/src/core/node.h
+@@ -145,7 +145,9 @@ dom_exception _dom_node_insert_before(dom_node_internal *node,
+ /* Count a change for the client's caches (VitaSurf): tree is true when
+  * nodes went in, out or moved, id when an attribute named id changed. */
+ void _dom_vita_changed(bool tree, bool id);
++bool _dom_vita_any_generation(uint32_t *any);
+ void _dom_vita_attr_changed(dom_string *name);
++void _dom_vita_named_attr(dom_node_internal *n, dom_string *name);
+ 
+ dom_exception _dom_node_replace_child(dom_node_internal *node,
+ 		dom_node_internal *new_child, dom_node_internal *old_child,
+diff --git a/src/events/dispatch.c b/src/events/dispatch.c
+index 65eacef..71af95a 100644
+--- a/src/events/dispatch.c
++++ b/src/events/dispatch.c
+@@ -203,6 +203,7 @@ dom_exception __dom_dispatch_attr_modified_event(dom_document *doc,
+ 			dom_string_byte_length(vita_name) == 2 &&
+ 			strncasecmp(dom_string_data(vita_name), "id", 2) == 0);
+ 	_dom_vita_attr_changed(vita_name);
++	_dom_vita_named_attr((dom_node_internal *) et, vita_name);
+ 	dom_exception err;
+ 
+ 	/*
+diff --git a/src/events/event_target.c b/src/events/event_target.c
+index f8d6074..6b6c31c 100644
+--- a/src/events/event_target.c
++++ b/src/events/event_target.c
+@@ -154,7 +154,11 @@ dom_exception _dom_event_target_remove_event_listener(
+ 				if (le->list.next == &le->list) {
+ 					eti->listeners = NULL;
+ 					eti->type_mask = 0;
+-				} else {
++				} else if (le == eti->listeners) {
++					/* the list starts at the next only
++					 * when it was the first that went
++					 * (VitaSurf): it had always, so the
++					 * rest ran in another order */
+ 					eti->listeners =
+ 						(struct listener_entry *)
+ 						le->list.next;
+diff --git a/src/html/Makefile b/src/html/Makefile
+index db765ad..e1f891e 100644
+--- a/src/html/Makefile
++++ b/src/html/Makefile
+@@ -23,6 +23,7 @@ DIR_SOURCES := \
+ 	html_form_element.c \
+ 	html_select_element.c \
+ 	html_input_element.c \
++	vita_control_state.c \
+ 	html_text_area_element.c \
+ 	html_opt_group_element.c \
+ 	html_option_element.c \
+diff --git a/src/html/html_document_strings.h b/src/html/html_document_strings.h
+index 8b5fea7..18f429e 100644
+--- a/src/html/html_document_strings.h
++++ b/src/html/html_document_strings.h
+@@ -134,6 +134,7 @@ HTML_DOCUMENT_STRINGS_ACTION1(label)
+ /* HTMLOptionElement attributes */
+ /* HTML_DOCUMENT_STRINGS_ACTION1(label) */
+ HTML_DOCUMENT_STRINGS_ACTION1(selected)
++HTML_DOCUMENT_STRINGS_ACTION1(multiple)
+ /* HTML_DOCUMENT_STRINGS_ACTION1(value) */
+ /* HTMLSelectElement strings */
+ HTML_DOCUMENT_STRINGS_ACTION(select_multiple,select-multiple)
+diff --git a/src/html/html_input_element.c b/src/html/html_input_element.c
+index d6525c6..2919a5c 100644
+--- a/src/html/html_input_element.c
++++ b/src/html/html_input_element.c
+@@ -12,6 +12,7 @@
+ 
+ #include "html/html_document.h"
+ #include "html/html_input_element.h"
++#include "html/vita_control_state.h"
+ 
+ #include "html/html_element.h"
+ #include "core/node.h"
+@@ -68,6 +69,8 @@ dom_exception _dom_html_input_element_initialise(
+ 	ele->default_value_set = false;
+ 	ele->checked = false;
+ 	ele->checked_set = false;
++	ele->checked_dirty = false;
++	ele->indeterminate = false;
+ 	ele->value = NULL;
+ 	ele->value_dirty = false;
+ 
+@@ -163,39 +166,6 @@ dom_exception dom_html_input_element_set_read_only(dom_html_input_element *ele,
+ 			SLEN("readonly"), read_only);
+ }
+ 
+-/**
+- * Get the checked property
+- *
+- * \param ele       The dom_html_input_element object
+- * \param disabled  The returned status
+- * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+- */
+-dom_exception dom_html_input_element_get_checked(dom_html_input_element *ele,
+-		bool *checked)
+-{
+-	if(ele->checked_set) {
+-		*checked = ele->checked;
+-		return DOM_NO_ERR;
+-	}
+-
+-	return dom_html_element_get_bool_property(&ele->base, "checked",
+-			SLEN("checked"), checked);
+-}
+-
+-/**
+- * Set the checked property
+- *
+- * \param ele       The dom_html_input_element object
+- * \param disabled  The status
+- * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+- */
+-dom_exception dom_html_input_element_set_checked(dom_html_input_element *ele,
+-		bool checked)
+-{
+-	return dom_html_element_set_bool_property(&ele->base, "checked",
+-			SLEN("checked"), checked);
+-}
+-
+ /**
+  * Get the defaultValue property
+  *
+@@ -287,6 +257,7 @@ dom_exception _dom_html_input_element_parse_attribute(dom_element *ele,
+ 			input->default_checked = true;
+ 			input->default_checked_set = true;
+ 		}
++		_dom_html_vita_checked_attribute(input);
+ 	}
+ 
+ 	if (dom_string_caseless_isequal(name, html->memoised[hds_value])) {
+@@ -353,6 +324,8 @@ dom_exception _dom_html_input_element_copy_internal(
+ 	new->default_value_set = old->default_value_set;
+ 	new->checked = old->checked;
+ 	new->checked_set = old->checked_set;
++	new->checked_dirty = old->checked_dirty;
++	new->indeterminate = old->indeterminate;
+ 	new->value = old->value == NULL ? NULL : dom_string_ref(old->value);
+ 	new->value_dirty = old->value_dirty;
+ 
+@@ -610,9 +583,6 @@ dom_exception dom_html_input_element_click(dom_html_input_element *ele)
+ 	if(err != DOM_NO_ERR)
+ 		return err;
+ 
+-	ele->checked = true;
+-	ele->checked_set = true;
+-
+ 	return DOM_NO_ERR;
+ }
+ 
+diff --git a/src/html/html_input_element.h b/src/html/html_input_element.h
+index 69d96e1..ef5d995 100644
+--- a/src/html/html_input_element.h
++++ b/src/html/html_input_element.h
+@@ -21,8 +21,10 @@ struct dom_html_input_element {
+ 	bool default_checked_set; /**< Whether default_checked has been set */
+ 	dom_string *default_value; /**< Initial value */
+ 	bool default_value_set; /**< Whether default_value has been set */
+-	bool checked; /**< Whether the element has been checked by a click */
+-	bool checked_set;
++	bool checked; /**< The checkedness, once held (VitaSurf) */
++	bool checked_set; /**< Whether it is: else the attribute says */
++	bool checked_dirty; /**< Whether a user or script set it */
++	bool indeterminate; /**< As a script set it (VitaSurf) */
+ 	dom_string *value; /**< The value, once dirty (VitaSurf) */
+ 	bool value_dirty; /**< Whether value stands apart from the attribute */
+ };
+diff --git a/src/html/html_option_element.c b/src/html/html_option_element.c
+index a593ebe..eab141a 100644
+--- a/src/html/html_option_element.c
++++ b/src/html/html_option_element.c
+@@ -14,6 +14,7 @@
+ 
+ #include "html/html_document.h"
+ #include "html/html_option_element.h"
++#include "html/vita_control_state.h"
+ 
+ #include "core/node.h"
+ #include "core/attr.h"
+@@ -64,6 +65,9 @@ dom_exception _dom_html_option_element_initialise(
+ {
+ 	ele->default_selected = false;
+ 	ele->default_selected_set = false;
++	ele->selected = false;
++	ele->selected_held = false;
++	ele->selected_dirty = false;
+ 
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+@@ -335,34 +339,6 @@ dom_exception dom_html_option_element_set_label(
+ 			doc->memoised[hds_label], label);
+ }
+ 
+-/**
+- * Get the selected property
+- *
+- * \param ele       The dom_html_option_element object
+- * \param selected  The returned status
+- * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+- */
+-dom_exception dom_html_option_element_get_selected(dom_html_option_element *ele,
+-		bool *selected)
+-{
+-	return dom_html_element_get_bool_property(&ele->base, "selected",
+-			SLEN("selected"), selected);
+-}
+-
+-/**
+- * Set the selected property
+- *
+- * \param ele       The dom_html_option_element object
+- * \param selected  The status
+- * \return DOM_NO_ERR on success, appropriate dom_exception on failure.
+- */
+-dom_exception dom_html_option_element_set_selected(dom_html_option_element *ele,
+-		bool selected)
+-{
+-	return dom_html_element_set_bool_property(&ele->base, "selected",
+-			SLEN("selected"), selected);
+-}
+-
+ /**
+  * Get the value property
+  *
+@@ -430,6 +406,7 @@ dom_exception _dom_html_option_element_parse_attribute(dom_element *ele,
+ 			option->default_selected = true;
+ 			option->default_selected_set = true;
+ 		}
++		_dom_html_vita_selected_attribute(option);
+ 	}
+ 
+ 	dom_string_ref(value);
+@@ -479,6 +456,10 @@ dom_exception _dom_html_option_element_copy_internal(
+ 
+ 	new->default_selected = old->default_selected;
+ 	new->default_selected_set = old->default_selected_set;
++	/* an option's selectedness is not copied (VitaSurf) */
++	new->selected = false;
++	new->selected_held = false;
++	new->selected_dirty = false;
+ 
+ 	return DOM_NO_ERR;
+ }
+diff --git a/src/html/html_option_element.h b/src/html/html_option_element.h
+index 4b7d0b1..f6dc658 100644
+--- a/src/html/html_option_element.h
++++ b/src/html/html_option_element.h
+@@ -17,6 +17,9 @@ struct dom_html_option_element {
+ 			/**< The base class */
+ 	bool default_selected; /**< Initial selected value */
+ 	bool default_selected_set; /**< Whether default_selected has been set */
++	bool selected; /**< The selectedness, once held (VitaSurf) */
++	bool selected_held; /**< Whether it is: else the attribute says */
++	bool selected_dirty; /**< Whether a user or script set it */
+ };
+ 
+ /* Create a dom_html_option_element object */
+diff --git a/src/html/html_select_element.c b/src/html/html_select_element.c
+index ab82cb8..535f1df 100644
+--- a/src/html/html_select_element.c
++++ b/src/html/html_select_element.c
+@@ -64,6 +64,9 @@ dom_exception _dom_html_select_element_initialise(
+ 		struct dom_html_select_element *ele)
+ {
+ 	ele->form = NULL;
++	ele->none = false;
++	ele->none_of = 0;
++	ele->dflt = NULL;
+ 
+ 	return _dom_html_element_initialise(params, &ele->base);
+ }
+@@ -151,6 +154,9 @@ dom_exception _dom_html_select_element_copy_internal(
+ 	new->form = old->form;
+ 
+ 	new->selected = old->selected;
++	new->none = false;
++	new->none_of = 0;
++	new->dflt = NULL;
+ 
+ 	return DOM_NO_ERR;
+ }
+diff --git a/src/html/html_select_element.h b/src/html/html_select_element.h
+index abde182..ec1f97d 100644
+--- a/src/html/html_select_element.h
++++ b/src/html/html_select_element.h
+@@ -18,6 +18,10 @@ struct dom_html_select_element {
+ 			/**< The base class */
+ 	int32_t selected;
+ 			/**< The selected element's index */
++	bool none;	/**< No option was asked to be selected (VitaSurf) */
++	uint32_t none_of; /**< of this many */
++	void *dflt;	/**< The option it fell to with none selected, an
++			 * address to compare alone (VitaSurf) */
+ 	dom_html_form_element *form;
+ 			/**< The form associated with select */
+ };
+diff --git a/src/html/vita_control_state.c b/src/html/vita_control_state.c
+new file mode 100644
+index 0000000..6d58651
+--- /dev/null
++++ b/src/html/vita_control_state.c
+@@ -0,0 +1,681 @@
++/*
++ * This file is part of libdom.
++ * Licensed under the MIT License,
++ *                http://www.opensource.org/licenses/mit-license.php
++ *
++ * Checkedness and selectedness (VitaSurf): see
++ * dom/html/vita_control_state.h.
++ *
++ * An element keeps a state of its own only once something set it (held);
++ * until then its attribute says. What follows from the other elements of
++ * a radio group or a select is worked out when it is asked for, so a
++ * parser putting them in one by one does nothing here.
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <dom/dom.h>
++#include <dom/html/vita_control_state.h>
++
++#include "html/html_document.h"
++#include "html/html_input_element.h"
++#include "html/html_option_element.h"
++#include "html/html_select_element.h"
++#include "html/vita_control_state.h"
++#include "core/node.h"
++#include "core/element.h"
++#include "core/string.h"
++
++static void (*state_changed)(struct dom_node *n);
++
++/* a radio button has a state of its own, so one put into a tree may have
++ * others of its group to uncheck */
++static bool radios_held;
++
++void dom_html_vita_set_state_changed(void (*changed)(struct dom_node *n))
++{
++	state_changed = changed;
++}
++
++/* the client's counters move as for a change to the attribute, which a
++ * kept :checked query is kept by, and it is told */
++static void changed(dom_node_internal *n, bool option)
++{
++	dom_html_document *doc = (dom_html_document *) n->owner;
++
++	_dom_vita_changed(false, false);
++	_dom_vita_attr_changed(doc->memoised[option ? hds_selected :
++			hds_checked]);
++	if (state_changed != NULL)
++		state_changed((struct dom_node *) n);
++}
++
++static dom_node_internal *next_in(dom_node_internal *root,
++		dom_node_internal *n)
++{
++	if (n->first_child != NULL)
++		return n->first_child;
++	while (n != root && n->next == NULL)
++		n = n->parent;
++	return n == root ? NULL : n->next;
++}
++
++static bool is_type(dom_node_internal *n, dom_html_element_type want,
++		const char *tag)
++{
++	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__COUNT;
++
++	/* the name first: an element of another kind has no type to read */
++	return n->type == DOM_ELEMENT_NODE && n->name != NULL &&
++		dom_string_byte_length(n->name) == strlen(tag) &&
++		strncasecmp(dom_string_data(n->name), tag, strlen(tag)) == 0 &&
++		_dom_html_element_get_tag_type((dom_html_element *) n,
++				&type) == DOM_NO_ERR && type == want;
++}
++
++static bool has_attr(dom_node_internal *n, int name)
++{
++	dom_html_document *doc = (dom_html_document *) n->owner;
++	bool has = false;
++
++	return dom_element_has_attribute((dom_element *) n,
++			doc->memoised[name], &has) == DOM_NO_ERR && has;
++}
++
++static dom_string *attr(dom_node_internal *n, int name)
++{
++	dom_html_document *doc = (dom_html_document *) n->owner;
++	dom_string *v = NULL;
++
++	if (dom_element_get_attribute((dom_element *) n,
++			doc->memoised[name], &v) != DOM_NO_ERR)
++		return NULL;
++	return v;
++}
++
++/*-----------------------------------------------------------------------*/
++/* Radio buttons and checkboxes */
++
++static bool is_radio(dom_node_internal *n)
++{
++	dom_string *type = attr(n, hds_type);
++	bool radio = type != NULL && dom_string_byte_length(type) == 5 &&
++		strncasecmp(dom_string_data(type), "radio", 5) == 0;
++
++	if (type != NULL)
++		dom_string_unref(type);
++	return radio;
++}
++
++static dom_node_internal *top_of(dom_node_internal *n)
++{
++	while (n->parent != NULL)
++		n = n->parent;
++	return n;
++}
++
++/* a control's form owner, unreferenced: the form its form attribute
++ * names, else the one it is in */
++static dom_node_internal *owner_of(dom_node_internal *n)
++{
++	dom_node_internal *p;
++	dom_string *id = NULL, *key = NULL;
++
++	if (dom_string_create((const uint8_t *) "form", 4, &key) ==
++			DOM_NO_ERR) {
++		dom_element_get_attribute((dom_element *) n, key, &id);
++		dom_string_unref(key);
++	}
++	if (id != NULL) {
++		dom_node_internal *root = top_of(n);
++
++		for (p = root; p != NULL; p = next_in(root, p)) {
++			dom_string *have;
++			bool same;
++
++			if (!is_type(p, DOM_HTML_ELEMENT_TYPE_FORM, "form"))
++				continue;
++			have = attr(p, hds_id);
++			same = have != NULL && dom_string_isequal(have, id);
++			if (have != NULL)
++				dom_string_unref(have);
++			if (same)
++				break;
++		}
++		dom_string_unref(id);
++		return p;
++	}
++	for (p = n->parent; p != NULL; p = p->parent) {
++		if (is_type(p, DOM_HTML_ELEMENT_TYPE_FORM, "form"))
++			return p;
++	}
++	return NULL;
++}
++
++/* what one input says of itself */
++static bool own_checked(dom_html_input_element *ele)
++{
++	dom_node_internal *n = (dom_node_internal *) ele;
++
++	if (ele->checked_dirty)
++		return ele->checked;
++	return (!ele->checked_set || ele->checked) && has_attr(n, hds_checked);
++}
++
++/* the radio group walked: each other member of ele's */
++struct group {
++	dom_node_internal *self, *root, *owner, *at;
++	dom_string *name;
++};
++
++static bool group_start(struct group *g, dom_node_internal *self)
++{
++	memset(g, 0, sizeof(*g));
++	g->name = attr(self, hds_name);
++	if (g->name == NULL || dom_string_byte_length(g->name) == 0) {
++		if (g->name != NULL)
++			dom_string_unref(g->name);
++		return false;
++	}
++	g->self = self;
++	g->owner = owner_of(self);
++	g->at = g->root = top_of(self);
++	return true;
++}
++
++static dom_html_input_element *group_next(struct group *g)
++{
++	while (g->at != NULL) {
++		dom_node_internal *n = g->at;
++		dom_string *name;
++		bool same;
++
++		g->at = next_in(g->root, n);
++		if (n == g->self || !is_type(n, DOM_HTML_ELEMENT_TYPE_INPUT,
++				"input") || !is_radio(n))
++			continue;
++		name = attr(n, hds_name);
++		same = name != NULL && dom_string_isequal(name, g->name);
++		if (name != NULL)
++			dom_string_unref(name);
++		if (same && owner_of(n) == g->owner)
++			return (dom_html_input_element *) n;
++	}
++	return NULL;
++}
++
++/* the others of a radio's group, unchecked */
++static void uncheck_others(dom_html_input_element *ele)
++{
++	dom_html_input_element *o;
++	struct group g;
++
++	if (!group_start(&g, (dom_node_internal *) ele))
++		return;
++	while ((o = group_next(&g)) != NULL) {
++		if (own_checked(o)) {
++			o->checked = false;
++			o->checked_set = true;
++			/* its own word now, though not a user's: an
++			 * attribute it still has says nothing more */
++			changed((dom_node_internal *) o, false);
++		}
++	}
++	dom_string_unref(g.name);
++}
++
++/*
++ * A radio whose attribute alone checks it, asked about for the first
++ * time: of those a parser made so, the last is the one checked, and it
++ * unchecks any other.
++ */
++static bool resolve_radio(dom_html_input_element *ele)
++{
++	dom_html_input_element *o;
++	struct group g;
++	bool after = false, later = false;
++	dom_node_internal *n;
++
++	if (group_start(&g, (dom_node_internal *) ele)) {
++		/* those behind it in the tree: the walk meets it on the way */
++		for (n = g.root; n != NULL && n != g.self;
++				n = next_in(g.root, n)) {
++		}
++		g.at = n != NULL ? next_in(g.root, n) : NULL;
++		while (!later && (o = group_next(&g)) != NULL)
++			later = !o->checked_set && !o->checked_dirty &&
++				own_checked(o);
++		dom_string_unref(g.name);
++		after = later;
++	}
++	radios_held = true;
++	ele->checked_set = true;
++	ele->checked = !after;
++	if (!after)
++		uncheck_others(ele);
++	return !after;
++}
++
++dom_exception dom_html_input_element_get_checked(dom_html_input_element *ele,
++		bool *checked)
++{
++	*checked = own_checked(ele);
++	if (*checked && !ele->checked_set && !ele->checked_dirty &&
++			is_radio((dom_node_internal *) ele))
++		*checked = resolve_radio(ele);
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_input_element_set_checked(dom_html_input_element *ele,
++		bool checked)
++{
++	bool was = false;
++
++	dom_html_input_element_get_checked(ele, &was);
++	ele->checked = checked;
++	ele->checked_set = true;
++	ele->checked_dirty = true;
++	if (checked && is_radio((dom_node_internal *) ele)) {
++		radios_held = true;
++		uncheck_others(ele);
++	}
++	if (was != checked)
++		changed((dom_node_internal *) ele, false);
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_input_element_vita_reset_checked(
++		dom_html_input_element *ele)
++{
++	bool was = false, now = false;
++
++	dom_html_input_element_get_checked(ele, &was);
++	ele->checked_dirty = false;
++	ele->checked_set = false;
++	dom_html_input_element_get_checked(ele, &now);
++	if (was != now)
++		changed((dom_node_internal *) ele, false);
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_input_element_vita_group_checked(
++		dom_html_input_element *ele, bool *checked)
++{
++	dom_html_input_element *o;
++	struct group g;
++
++	dom_html_input_element_get_checked(ele, checked);
++	if (*checked || !group_start(&g, (dom_node_internal *) ele))
++		return DOM_NO_ERR;
++	while (!*checked && (o = group_next(&g)) != NULL)
++		*checked = own_checked(o);
++	dom_string_unref(g.name);
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_input_element_vita_get_indeterminate(
++		dom_html_input_element *ele, bool *indeterminate)
++{
++	*indeterminate = ele->indeterminate;
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_input_element_vita_set_indeterminate(
++		dom_html_input_element *ele, bool indeterminate)
++{
++	if (ele->indeterminate != indeterminate) {
++		ele->indeterminate = indeterminate;
++		changed((dom_node_internal *) ele, false);
++	}
++	return DOM_NO_ERR;
++}
++
++/* the checked attribute was given to an input */
++void _dom_html_vita_checked_attribute(dom_html_input_element *ele)
++{
++	if (!ele->checked_dirty)
++		ele->checked_set = false;
++}
++
++/*-----------------------------------------------------------------------*/
++/* Options */
++
++static bool own_selected(dom_html_option_element *o)
++{
++	if (o->selected_dirty)
++		return o->selected;
++	return (!o->selected_held || o->selected) &&
++		has_attr((dom_node_internal *) o, hds_selected);
++}
++
++static dom_html_select_element *select_of(dom_html_option_element *o)
++{
++	dom_node_internal *n;
++
++	for (n = ((dom_node_internal *) o)->parent; n != NULL; n = n->parent) {
++		if (is_type(n, DOM_HTML_ELEMENT_TYPE_SELECT, "select"))
++			return (dom_html_select_element *) n;
++	}
++	return NULL;
++}
++
++static dom_html_option_element *next_option(dom_node_internal *root,
++		dom_node_internal **at)
++{
++	dom_node_internal *n = *at;
++
++	while ((n = next_in(root, n)) != NULL) {
++		if (is_type(n, DOM_HTML_ELEMENT_TYPE_OPTION, "option")) {
++			*at = n;
++			return (dom_html_option_element *) n;
++		}
++	}
++	*at = root;
++	return NULL;
++}
++
++static bool option_disabled(dom_node_internal *o)
++{
++	if (has_attr(o, hds_disabled))
++		return true;
++	return o->parent != NULL && is_type(o->parent,
++			DOM_HTML_ELEMENT_TYPE_OPTGROUP, "optgroup") &&
++		has_attr(o->parent, hds_disabled);
++}
++
++/* whether a select shows one option at a time, one of which is selected */
++static bool shows_one(dom_node_internal *s)
++{
++	dom_string *size = attr(s, hds_size);
++	long n = 0;
++
++	if (size != NULL) {
++		n = strtol(dom_string_data(size), NULL, 10);
++		dom_string_unref(size);
++	}
++	return n <= 1;
++}
++
++/*
++ * The option of a select of one that is selected, or NULL: the last to
++ * say it is, else the first that is not disabled. Kept until anything
++ * changes, as script reading each option's selected asks for each.
++ */
++static dom_html_option_element *selected_in(dom_html_select_element *sel)
++{
++	static dom_html_select_element *kept_for;
++	static dom_html_option_element *kept;
++	static uint32_t kept_any;
++	dom_node_internal *s = (dom_node_internal *) sel, *at = s;
++	dom_html_option_element *o, *found = NULL, *first = NULL, *held = NULL;
++	uint32_t any = 0, count = 0;
++	bool counted = _dom_vita_any_generation(&any);
++
++	if (counted && kept_for == sel && kept_any == any)
++		return kept;
++	while ((o = next_option(s, &at)) != NULL) {
++		count++;
++		if (own_selected(o))
++			found = o;
++		else if (o == sel->dflt)
++			held = o;
++		else if (first == NULL &&
++				!option_disabled((dom_node_internal *) o))
++			first = o;
++	}
++	/* none, asked for, lasts while the options are the same */
++	if (found == NULL && sel->none && sel->none_of != count)
++		sel->none = false;
++	if (found == NULL && !sel->none && shows_one(s)) {
++		/* the one it fell to before stays, as the standard picks one
++		 * again only when none is selected; never read but as an
++		 * address to compare, as it may be gone */
++		found = held != NULL ? held : first;
++		sel->dflt = found;
++	}
++	if (counted) {
++		kept_for = sel;
++		kept = found;
++		kept_any = any;
++	}
++	return found;
++}
++
++static bool is_multiple(dom_html_select_element *sel)
++{
++	return has_attr((dom_node_internal *) sel, hds_multiple);
++}
++
++dom_exception dom_html_option_element_get_selected(
++		dom_html_option_element *option, bool *selected)
++{
++	dom_html_select_element *sel = select_of(option);
++
++	*selected = sel == NULL || is_multiple(sel) ? own_selected(option) :
++		selected_in(sel) == option;
++	return DOM_NO_ERR;
++}
++
++static void hold(dom_html_option_element *o, bool selected, bool dirty)
++{
++	o->selected = selected;
++	o->selected_held = true;
++	if (dirty)
++		o->selected_dirty = true;
++	/* selected_in's answer is kept by this */
++	_dom_vita_changed(false, false);
++}
++
++/* what new Option() with a selected attribute and not selected makes */
++dom_exception dom_html_option_element_vita_unselect(
++		dom_html_option_element *option)
++{
++	hold(option, false, false);
++	return DOM_NO_ERR;
++}
++
++/* tell of the two options a select of one went between */
++static void moved(dom_html_option_element *was, dom_html_option_element *now)
++{
++	if (was == now)
++		return;
++	if (was != NULL)
++		changed((dom_node_internal *) was, true);
++	if (now != NULL)
++		changed((dom_node_internal *) now, true);
++}
++
++static void deselect_all(dom_html_select_element *sel, uint32_t *count)
++{
++	dom_node_internal *s = (dom_node_internal *) sel, *at = s;
++	dom_html_option_element *o;
++
++	*count = 0;
++	while ((o = next_option(s, &at)) != NULL) {
++		(*count)++;
++		if (own_selected(o))
++			hold(o, false, false);
++	}
++}
++
++dom_exception dom_html_option_element_set_selected(
++		dom_html_option_element *option, bool selected)
++{
++	dom_html_select_element *sel = select_of(option);
++	dom_html_option_element *was;
++	uint32_t count;
++
++	if (sel == NULL || is_multiple(sel)) {
++		bool before = own_selected(option);
++
++		hold(option, selected, true);
++		if (before != selected)
++			changed((dom_node_internal *) option, true);
++		return DOM_NO_ERR;
++	}
++	was = selected_in(sel);
++	if (selected)
++		deselect_all(sel, &count);
++	sel->none = false;
++	sel->dflt = NULL;
++	hold(option, selected, true);
++	moved(was, selected_in(sel));
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_select_element_vita_select(
++		dom_html_select_element *sel, int32_t index)
++{
++	dom_node_internal *s = (dom_node_internal *) sel, *at = s;
++	dom_html_option_element *o;
++	int32_t i;
++
++	if (is_multiple(sel)) {
++		for (i = 0; (o = next_option(s, &at)) != NULL; i++) {
++			bool before = own_selected(o);
++
++			hold(o, i == index, i == index);
++			if (before != (i == index))
++				changed((dom_node_internal *) o, true);
++		}
++	} else {
++		dom_html_option_element *was = selected_in(sel);
++		uint32_t count;
++
++		deselect_all(sel, &count);
++		sel->dflt = NULL;
++		sel->none = true;
++		sel->none_of = count;
++		for (i = 0; (o = next_option(s, &at)) != NULL; i++) {
++			if (i == index) {
++				hold(o, true, true);
++				sel->none = false;
++			}
++		}
++		_dom_vita_changed(false, false);
++		moved(was, selected_in(sel));
++	}
++	return DOM_NO_ERR;
++}
++
++dom_exception dom_html_select_element_vita_reset(dom_html_select_element *sel)
++{
++	dom_node_internal *s = (dom_node_internal *) sel, *at = s;
++	dom_html_option_element *o, *was = NULL;
++	bool multiple = is_multiple(sel);
++
++	if (!multiple)
++		was = selected_in(sel);
++	while ((o = next_option(s, &at)) != NULL) {
++		bool before = own_selected(o);
++
++		o->selected_held = o->selected_dirty = false;
++		if (multiple && before != own_selected(o))
++			changed((dom_node_internal *) o, true);
++	}
++	sel->none = false;
++	sel->dflt = NULL;
++	_dom_vita_changed(false, false);
++	if (!multiple)
++		moved(was, selected_in(sel));
++	return DOM_NO_ERR;
++}
++
++/* the selected attribute was given to an option */
++void _dom_html_vita_selected_attribute(dom_html_option_element *option)
++{
++	dom_html_select_element *sel;
++	uint32_t count;
++
++	if (option->selected_dirty)
++		return;
++	option->selected_held = false;
++	if (((dom_node_internal *) option)->parent == NULL)
++		return;
++	sel = select_of(option);
++	if (sel != NULL && !is_multiple(sel)) {
++		/* it is the one now */
++		deselect_all(sel, &count);
++		sel->none = false;
++		sel->dflt = NULL;
++		option->selected_held = false;
++	}
++}
++
++/* the multiple attribute was taken from a select: the first selected of
++ * its options stays so, alone */
++void _dom_html_vita_multiple_attribute(dom_node_internal *n)
++{
++	dom_node_internal *at = n;
++	dom_html_option_element *o;
++	bool one = false;
++
++	if (!is_type(n, DOM_HTML_ELEMENT_TYPE_SELECT, "select") ||
++			has_attr(n, hds_multiple))
++		return;
++	while ((o = next_option(n, &at)) != NULL) {
++		if (!own_selected(o))
++			continue;
++		if (one) {
++			hold(o, false, false);
++			changed((dom_node_internal *) o, true);
++		}
++		one = true;
++	}
++}
++
++/*
++ * A range of siblings was put into a tree: a checked radio button among
++ * them unchecks the others of its group, and a selected option the others
++ * of a select of one.
++ */
++void _dom_html_vita_attached(dom_node_internal *first,
++		dom_node_internal *last)
++{
++	dom_node_internal *root, *n;
++	bool select = first->parent != NULL &&
++		(is_type(first->parent, DOM_HTML_ELEMENT_TYPE_SELECT,
++				"select") ||
++		is_type(first->parent, DOM_HTML_ELEMENT_TYPE_OPTGROUP,
++				"optgroup"));
++
++	if (!radios_held && !select)
++		return;
++	for (root = first; root != NULL; root = root->next) {
++		for (n = root; n != NULL; n = next_in(root, n)) {
++			dom_html_select_element *sel;
++			dom_html_option_element *o;
++			dom_html_input_element *i;
++			uint32_t count;
++			bool dirty;
++
++			if (radios_held && is_type(n,
++					DOM_HTML_ELEMENT_TYPE_INPUT,
++					"input") && is_radio(n)) {
++				i = (dom_html_input_element *) n;
++				if (!own_checked(i))
++					continue;
++				i->checked = i->checked_set = true;
++				uncheck_others(i);
++			} else if (select && is_type(n,
++					DOM_HTML_ELEMENT_TYPE_OPTION,
++					"option")) {
++				o = (dom_html_option_element *) n;
++				if (!own_selected(o))
++					continue;
++				sel = select_of(o);
++				if (sel == NULL || is_multiple(sel))
++					continue;
++				dirty = o->selected_dirty;
++				deselect_all(sel, &count);
++				hold(o, true, dirty);
++				sel->none = false;
++				sel->dflt = NULL;
++			}
++		}
++		if (root == last)
++			break;
++	}
++}
+diff --git a/src/html/vita_control_state.h b/src/html/vita_control_state.h
+new file mode 100644
+index 0000000..ce3cf47
+--- /dev/null
++++ b/src/html/vita_control_state.h
+@@ -0,0 +1,19 @@
++/*
++ * This file is part of libdom.
++ * Licensed under the MIT License,
++ *                http://www.opensource.org/licenses/mit-license.php
++ */
++
++#ifndef dom_internal_html_vita_control_state_h_
++#define dom_internal_html_vita_control_state_h_
++
++struct dom_html_input_element;
++struct dom_html_option_element;
++
++void _dom_html_vita_checked_attribute(struct dom_html_input_element *ele);
++void _dom_html_vita_selected_attribute(struct dom_html_option_element *o);
++void _dom_html_vita_multiple_attribute(struct dom_node_internal *n);
++void _dom_html_vita_attached(struct dom_node_internal *first,
++		struct dom_node_internal *last);
++
++#endif

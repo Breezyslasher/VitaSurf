@@ -468,7 +468,8 @@ function pseudoOk(el,p){
    if(c[i].nodeType===3&&String(c[i].textContent)!=='')return false;}
   return true;
  case 'root':return el===D.documentElement;
- case 'checked':return el.hasAttribute('checked')||el.hasAttribute('selected');
+ case 'checked':return el.tagName==='OPTION'?NV.__vitaSelected(el):
+  el.tagName==='INPUT'&&/^(checkbox|radio)$/i.test(el.getAttribute('type')||'')&&NV.__vitaChecked(el);
  case 'disabled':return el.hasAttribute('disabled');
  case 'enabled':return !el.hasAttribute('disabled');
  case 'required':return el.hasAttribute('required');
@@ -490,8 +491,14 @@ function pseudoOk(el,p){
   return focusIn(el,false)&&focused===el&&(el.tagName==='TEXTAREA'||
    (el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|image|file|range|color)$/i.test(el.type||'')));
  /* Nothing here has a pointer or a history. */
+ case 'indeterminate':
+  if(el.tagName==='PROGRESS')return !el.hasAttribute('value');
+  if(el.tagName!=='INPUT')return false;
+  if(inputType(el)==='radio')
+   return radioGroup(el).every(function(r){return !NV.__vitaChecked(r);});
+  return inputType(el)==='checkbox'&&NV.__vitaIndeterminate(el);
  case 'hover':
- case 'active':case 'visited':case 'target':case 'indeterminate':
+ case 'active':case 'visited':case 'target':
   return false;
  default:return true;}}
 /* What :scope stands for in the query being answered (VitaSurf): the
@@ -733,7 +740,11 @@ function toNodes(args){var out=[];for(var i=0;i<args.length;i++){var a=args[i];o
 P.append=function(){var n=toNodes(arguments);for(var i=0;i<n.length;i++)this.appendChild(n[i]);};
 P.prepend=function(){var n=toNodes(arguments),f=this.firstChild;for(var i=0;i<n.length;i++){if(f)this.insertBefore(n[i],f);else this.appendChild(n[i]);}};
 P.replaceChildren=function(){var c=this.childNodes.slice();for(var i=0;i<c.length;i++)this.removeChild(c[i]);P.append.apply(this,arguments);};
-P.remove=function(){var p=this.parentNode;if(p)p.removeChild(this);};
+/* a select's remove(index) takes out that option (VitaSurf): it had taken
+   out the select */
+P.remove=function(i){
+ if(arguments.length&&this.tagName==='SELECT'){optionRemove(this,i);return;}
+ var p=this.parentNode;if(p)p.removeChild(this);};
 P.before=function(){var p=this.parentNode;if(!p)return;var n=toNodes(arguments);for(var i=0;i<n.length;i++)p.insertBefore(n[i],this);};
 P.after=function(){var p=this.parentNode;if(!p)return;var n=toNodes(arguments),ref=this.nextSibling;for(var i=0;i<n.length;i++){if(ref)p.insertBefore(n[i],ref);else p.appendChild(n[i]);}};
 P.replaceWith=function(){P.before.apply(this,arguments);this.remove();};
@@ -928,14 +939,6 @@ P.insertAdjacentHTML=function(where,html){
  * goes through NetSurf's own form handling, which already does it, and
  * doing it here as well would toggle twice.
  */
-function radioGroup(el){
- var name=el.getAttribute('name'),root=el.form||D,all,out=[],i;
- if(!name)return [el];
- all=root.getElementsByTagName?root.getElementsByTagName('input'):[];
- for(i=0;i<all.length;i++)
-  if(String(all[i].type||'').toLowerCase()==='radio'&&
-     all[i].getAttribute('name')===name&&all[i].form===el.form)out.push(all[i]);
- return out.length?out:[el];}
 function preActivate(el){
  var t;
  if(!el||el.nodeType!==1||el.tagName!=='INPUT')return null;
@@ -951,7 +954,7 @@ function preActivate(el){
   for(i=0;i<group.length;i++)before.push(!!group[i].checked);
   if(el.checked)return {kind:'radio',el:el,group:group,before:before,
                         fired:false};
-  for(i=0;i<group.length;i++)group[i].checked=group[i]===el;
+  el.checked=true;
   return {kind:'radio',el:el,group:group,before:before,fired:true};}
  return null;}
 /* The rest of the activation behaviours: a submit or reset button acts
@@ -1301,10 +1304,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
   if(p.__vsMutation){f=p.__vsMutation;
    for(i in f)Object.defineProperty(e,i,{value:f[i],enumerable:true,configurable:true});}
   return uaEvent(e);}});P.getContext=function(){return null;};
-P.add=function(o,before){this.insertBefore(o,before||null);};
 Object.defineProperty(P,'options',{configurable:true,get:function(){return this.getElementsByTagName('option');}});
-Object.defineProperty(P,'selectedIndex',{configurable:true,get:function(){var o=this.options;for(var i=0;i<o.length;i++)if(o[i].hasAttribute('selected'))return i;return o.length?0:-1;},set:function(i){var o=this.options;for(var j=0;j<o.length;j++){if(j===i)o[j].setAttribute('selected','');else o[j].removeAttribute('selected');}}});
-Object.defineProperty(P,'selectedOptions',{configurable:true,get:function(){return listOf(this.options).filter(function(o){return o.hasAttribute('selected');});}});
 var D=document;
 /* A search from the document includes the document element itself,
    which a search from inside it does not: document.querySelector('html')
@@ -2768,30 +2768,90 @@ var HANDLER_NAMES={};
 /* each property's getter and setter are made in C and pass its type to
    these (__vitaAccessors, vita/js/ifaces.c): a closure pair for each of
    three hundred properties was a tenth of the prelude */
-function handlerGet(type){return this['__on_'+type]||null;}
+/* What each target has for each type: the handler, or an attribute's text
+   not compiled yet, and the listener that calls it, which is added when
+   the target first has one and taken away when it has none, so that one
+   set again runs in its new place (VitaSurf). */
+var HANDLERS=new WeakMap();
+function handlerGet(type){
+ var m=HANDLERS.get(this),h=m&&m[type];
+ if(!h)return null;
+ if(h.raw!==null)handlerCompile(this,type,h);
+ return h.v;}
 function handlerSet(type,f){
- var self=this,slot='__on_'+type,wrapped='__onw_'+type;
- if(!Object.prototype.hasOwnProperty.call(this,wrapped)){
-  var w=function(e){
-   var h=self[slot];
-   if(typeof h!=='function')return;
-   /* the window's onerror is an OnErrorEventHandler: an ErrorEvent
-      reaches it as its five pieces, and true, not false, cancels it */
-   if(type==='error'&&self===W&&e&&(e instanceof ERROR_EVENT||e.__vsFive)){
-    var t=h.call(self,e.message,e.filename,e.lineno,e.colno,e.error);
-    if(t===true&&e.preventDefault)e.preventDefault();
-    return t;}
-   var r=h.call(self,e);
-   /* a handler property that returns false cancels the event, the
-      same as an inline handler that does: form.onsubmit = () => false
-      submitted anyway without this */
-   if(r===false&&e&&e.preventDefault)e.preventDefault();
-   return r;};
-  Object.defineProperty(this,wrapped,{value:w,writable:true,enumerable:false,configurable:true});
-  if(typeof this.addEventListener==='function')this.addEventListener(type,w);
- }
- Object.defineProperty(this,slot,
-  {value:(typeof f==='function'?f:null),writable:true,enumerable:false,configurable:true});}
+ handlerPut(this,type,f!==null&&(typeof f==='function'||typeof f==='object')?
+  f:null,null,null);}
+function handlerPut(self,type,v,raw,el){
+ var m=HANDLERS.get(self),h,w;
+ if(!m){
+  if(v===null&&raw===null)return;
+  HANDLERS.set(self,m=Object.create(null));}
+ h=m[type]||(m[type]={v:null,raw:null,el:null,w:null});
+ h.v=v;h.raw=raw;h.el=el;
+ if(v===null&&raw===null){
+  if(h.w!==null&&typeof self.removeEventListener==='function')
+   self.removeEventListener(type,h.w);
+  h.w=null;return;}
+ if(h.w!==null)return;
+ w=function(e){
+  if(h.raw!==null)handlerCompile(self,type,h);
+  var f=h.v,r;
+  if(typeof f!=='function')return;
+  /* the window's onerror is an OnErrorEventHandler: an ErrorEvent
+     reaches it as its five pieces, and true, not false, cancels it */
+  if(type==='error'&&self===W&&e&&(e instanceof ERROR_EVENT||e.__vsFive)){
+   r=f.call(self,e.message,e.filename,e.lineno,e.colno,e.error);
+   if(r===true&&e.preventDefault)e.preventDefault();
+   return r;}
+  r=f.call(self,e);
+  /* a handler property that returns false cancels the event, the
+     same as an inline handler that does: form.onsubmit = () => false
+     submitted anyway without this */
+  if(r===false&&e&&e.preventDefault)e.preventDefault();
+  return r;};
+ h.w=w;
+ if(typeof self.addEventListener==='function')self.addEventListener(type,w);}
+/* An attribute's text made the handler, when it is first wanted, as the
+   HTML standard has it: a function named for the attribute whose names are
+   looked for in the element, its form and the document before the window,
+   so onchange="form.submit()" and onclick="value=''" find what they name.
+   The body's window handlers have the window alone. One that will not
+   compile is reported and is null. */
+function handlerCompile(self,type,h){
+ var src=h.raw,el=h.el,name='on'+type,form,
+  args=type==='error'&&el===null?['event','source','lineno','colno','error']:['event'],
+  text='function '+name+'('+args.join(', ')+') {\n'+src+'\n}';
+ h.raw=null;h.v=null;h.el=null;
+ try{
+  /* on its own first: the text may not close the function itself */
+  new Function(args.join(),src);
+  if(el===null){h.v=new Function('return '+text)();return;}
+  form=el.tagName==='FORM'?null:formOwnerOf(el);
+  h.v=form?
+   new Function('__0','__1','__2','with(__0)with(__1)with(__2)return '+text)
+    (el.ownerDocument||D,form,el):
+   new Function('__0','__1','with(__0)with(__1)return '+text)
+    (el.ownerDocument||D,el);
+ }catch(e){
+  if(typeof NV.__vitaReportError==='function')
+   NV.__vitaReportError(e,'the '+name+' attribute');}}
+/* the form a control belongs to, or null for what belongs to none */
+function formOwnerOf(el){
+ if((' INPUT SELECT TEXTAREA BUTTON FIELDSET OBJECT OUTPUT IMG ').indexOf(
+   ' '+el.tagName+' ')<0)return null;
+ var f=el.hasAttribute('form')&&el.tagName!=='IMG'?formNamed(el):undefined,n;
+ if(f!==undefined)return f;
+ for(n=el.parentNode;n&&n.nodeType===1;n=n.parentNode)
+  if(n.tagName==='FORM')return n;
+ return null;}
+/* an on-something attribute's text, null when it is taken away; the
+   bindings give those the parser saw (js_handle_new_element) */
+function handlerAttr(el,name,src){
+ var type=name.slice(2),win=FORWARDED.indexOf(type)>=0&&
+  (el.tagName==='BODY'||el.tagName==='FRAMESET');
+ handlerPut(win?W:el,type,null,src,win?null:el);}
+NV.__vitaHandlerAttr=function(el,name,src){
+ if(HANDLER_NAMES[name=String(name).toLowerCase()])handlerAttr(el,name,src);};
 /* enumerable, as an IDL attribute is: code walks an element with for..in
    to find the event surface, and these were invisible to it */
 function defineHandlers(obj,types){
@@ -2808,20 +2868,13 @@ defineHandlers(D,DOCUMENT_HANDLERS);
    handler too. Only the ones present at parse time were wired up, so
    el.setAttribute('onclick', '...') set a string and nothing else, and
    removing the attribute left the handler behind. */
-function makeHandler(src){
- try{
-  return new Function('event',
-   'var __r=(function(event){'+src+'\n}).call(this,event);'+
-   'if(__r===false&&event&&event.preventDefault)event.preventDefault();'+
-   'return __r;');
- }catch(e){return null;}}
 /* A clone carries its on-something attributes but not the handlers they
    stand for: those are wired when the page is parsed, and a copy is not
    parsed. A form cloned out of a template kept its onsubmit attribute
    and had no handler, so it submitted and the page navigated away. */
 function wireHandlers(node){
  if(!node||node.nodeType!==1&&node.nodeType!==11)return node;
- var all=node.nodeType===1?[node]:[],kids,i,j,names,f;
+ var all=node.nodeType===1?[node]:[],kids,i,j,names;
  kids=node.getElementsByTagName?node.getElementsByTagName('*'):[];
  for(i=0;i<kids.length;i++)all.push(kids[i]);
  for(i=0;i<all.length;i++){
@@ -2829,8 +2882,7 @@ function wireHandlers(node){
   names=all[i].getAttributeNames();
   for(j=0;j<names.length;j++){
    if(!HANDLER_NAMES[names[j]])continue;
-   f=makeHandler(String(all[i].getAttribute(names[j])));
-   if(f)all[i][names[j]]=f;}}
+   handlerAttr(all[i],names[j],String(all[i].getAttribute(names[j])));}}
  return node;}
 (function(){
  var setA=P.setAttribute,rmA=P.removeAttribute;
@@ -2844,13 +2896,13 @@ function wireHandlers(node){
     argument list at each (VitaSurf); the outermost has checked them */
  P.setAttribute=function(n,v){
   var r=setA.call(this,n,v),name;
-  if(maybeOn(n)&&HANDLER_NAMES[name=String(n).toLowerCase()]){
-   var f=makeHandler(String(v));
-   if(f)this[name]=f;}
+  if(maybeOn(n)&&HANDLER_NAMES[name=String(n).toLowerCase()])
+   handlerAttr(this,name,String(v));
   return r;};
  P.removeAttribute=function(n){
   var name;
-  if(maybeOn(n)&&HANDLER_NAMES[name=String(n).toLowerCase()])this[name]=null;
+  if(maybeOn(n)&&HANDLER_NAMES[name=String(n).toLowerCase()])
+   handlerAttr(this,name,null);
   return rmA.call(this,n);};})();
 /* The body's window-reflecting handlers are the window's: body.onload =
    f installs on the window, which is how a lot of pages register one,
@@ -3136,7 +3188,7 @@ W.Intl.Locale=function(tag,opt){tag=String(tag).replace(/_/g,'-');opt=opt||{};va
 W.Intl.Segmenter=function(loc,opt){var gran=(opt&&opt.granularity)||'grapheme';this.segment=function(str){str=String(str);var segs=[],i=0,re=gran==='word'?/(\s+|[^\s]+)/g:gran==='sentence'?/[^.!?]+[.!?]*\s*/g:/[\s\S]/gu;var m;while((m=re.exec(str))!==null){segs.push({segment:m[0],index:m.index,input:str,isWordLike:gran==='word'?!/^\s+$/.test(m[0]):undefined});if(m[0]==='')re.lastIndex++;}segs.containing=function(ix){for(var k=0;k<segs.length;k++)if(ix>=segs[k].index&&ix<segs[k].index+segs[k].segment.length)return segs[k];return undefined;};return segs;};this.resolvedOptions=function(){return {locale:'en-US',granularity:gran};};};
 ['DateTimeFormat','NumberFormat','Collator','PluralRules','RelativeTimeFormat','ListFormat','DisplayNames','Segmenter'].forEach(function(k){W.Intl[k].supportedLocalesOf=function(){return ['en-US'];};});
 Date.prototype.toLocaleDateString=function(){return new Intl.DateTimeFormat(undefined,{year:1,month:1,day:1}).format(this);};Date.prototype.toLocaleTimeString=function(){return new Intl.DateTimeFormat(undefined,{hour:1,minute:1,second:1}).format(this);};Date.prototype.toLocaleString=function(){return new Intl.DateTimeFormat(undefined,{year:1,month:1,day:1,hour:1,minute:1,second:1}).format(this);};
-function Option(t,v){var o=document.createElement('option');if(t!==undefined)o.textContent=t;if(v!==undefined)o.setAttribute('value',v);return o;}W.Option=Option;
+function Option(t,v,dflt,on){var o=document.createElement('option');if(t!==undefined&&t!=='')o.textContent=t;if(v!==undefined)o.setAttribute('value',v);if(dflt)o.setAttribute('selected','');if(on)NV.__vitaSelected(o,true);else if(dflt)NV.__vitaSelected(o,null);return o;}W.Option=Option;
 
 /* A data: URL's media type and bytes, or null when it is not one. */
 function dataURL(u){
@@ -3768,10 +3820,11 @@ function controlDisabled(e){
  return false;}
 /* constructing the entry list: null while the form is already building
    one (a formdata listener that asks again) */
+var BUILDING=new WeakSet();
 function formEntryList(form,submitter){
- if(form.__vsBuilding)return null;
+ if(BUILDING.has(form))return null;
  var out=[];
- listOf(form.elements).forEach(function(e){
+ formControls(form,true).forEach(function(e){
   var tag=e.tagName,t=String(e.getAttribute('type')||'').toLowerCase(),n;
   if(!tag||tag==='FIELDSET'||tag==='OUTPUT'||tag==='OBJECT')return;
   if(e.localName.indexOf('-')>0)return;   /* form-associated custom elements: below */
@@ -3802,9 +3855,9 @@ function formEntryList(form,submitter){
   out.push([p[0],formValue(p[1])]);});
  /* the formdata event: its listeners may add to what is sent */
  var fd=new FormData();fd._p=out;
- form.__vsBuilding=true;
+ BUILDING.add(form);
  try{form.dispatchEvent(uaEvent(new W.FormDataEvent('formdata',{bubbles:true,formData:fd})));}
- finally{form.__vsBuilding=false;}
+ finally{BUILDING.delete(form);}
  return fd._p;}
 /* newlines as CRLF, as each encoding has a form's names and values */
 function formCRLF(s){return String(s).replace(/\r\n|\r|\n/g,'\r\n');}
@@ -4424,24 +4477,6 @@ W.addEventListener('DOMContentLoaded',function(){
 W.addEventListener('load',function(){
  sweepTemplates();
  if(CEn)ceConnectTree(D.documentElement,true,false);});
-
-/* Named access on the window (VitaSurf): window.foo is the element whose
- * id is foo, where the window has nothing of that name, as HTML says and
- * older scripts rely on ("myForm.submit()"). A getter is set for each id
- * once the document is parsed and again when it has loaded, looked up
- * afresh on each read; a script that assigns the name or declares it
- * gets an ordinary property instead. */
-function namedAccess(){
- var all=D.querySelectorAll('[id]'),i,n=all.length<2000?all.length:2000;
- for(i=0;i<n;i++)(function(id){
-  if(!id||id in W)return;
-  try{Object.defineProperty(W,id,{configurable:true,enumerable:false,
-   get:function(){return D.getElementById(id);},
-   set:function(v){Object.defineProperty(W,id,{configurable:true,
-    writable:true,enumerable:true,value:v});}});}catch(e){}
- })(all[i].id);}
-W.addEventListener('DOMContentLoaded',namedAccess);
-W.addEventListener('load',namedAccess);
 
 /* Shadow DOM (VitaSurf). A shadow root is a document fragment its host
  * holds: a tree of its own, which the document's lookups do not enter,
@@ -5781,11 +5816,21 @@ Object.defineProperty(P,'host',{configurable:true,
   var u=urlOf(this);
   if(!u)return shadowProp(this,'host',v);
   u.host=v;this.setAttribute('href',u.href);}});
+/* an option's text: what is in it but its scripts, white space stripped
+   and collapsed (VitaSurf) */
+function optionText(o){
+ var t='',walk=function(n){
+  for(n=n.firstChild;n;n=n.nextSibling){
+   if(n.nodeType===3||n.nodeType===4)t+=n.data;
+   else if(n.nodeType===1&&n.localName!=='script')walk(n);}};
+ walk(o);
+ return t.replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,'');}
 /* a.text is the link's text; every other tag keeps the text attribute. */
 (function(){var d=Object.getOwnPropertyDescriptor(P,'text');
  Object.defineProperty(P,'text',{configurable:true,
   get:function(){var t=this.tagName;
-   return (t==='A'||t==='SCRIPT'||t==='OPTION'||t==='TITLE')?this.textContent:d.get.call(this);},
+   if(t==='OPTION')return optionText(this);
+   return (t==='A'||t==='SCRIPT'||t==='TITLE')?this.textContent:d.get.call(this);},
   set:function(v){var t=this.tagName;
    if(t==='A'||t==='SCRIPT'||t==='OPTION'||t==='TITLE')this.textContent=v;else d.set.call(this,v);}});})();
 
@@ -5797,8 +5842,8 @@ Object.defineProperty(P,'host',{configurable:true,
 var CONTROLS='INPUT SELECT TEXTAREA BUTTON FIELDSET OBJECT OUTPUT IMG';
 Object.defineProperty(P,'form',{configurable:true,get:function(){
  if(CONTROLS.indexOf(this.tagName)<0&&this.tagName!=='LABEL'&&this.tagName!=='OPTION')return null;
- var id=this.getAttribute('form');
- if(id)return D.getElementById(id);
+ var f=this.hasAttribute('form')?formNamed(this):undefined;
+ if(f!==undefined)return f;
  for(var n=this.parentNode;n&&n.nodeType===1;n=n.parentNode)if(n.tagName==='FORM')return n;
  return null;}});
 Object.defineProperty(P,'labels',{configurable:true,get:function(){
@@ -6179,7 +6224,7 @@ function checkOne(e){
  return false;}
 function checkAll(form,report){
  var ok=true,first=null;
- listOf(form.elements).forEach(function(c){
+ formControls(form,true).forEach(function(c){
   if(c.tagName==='FIELDSET'||c.tagName==='OUTPUT'||c.tagName==='OBJECT')return;
   if(!checkOne(c)){ok=false;if(!first)first=c;}});
  if(report&&first&&first.focus)try{first.focus();}catch(x){}
@@ -6231,7 +6276,10 @@ Object.defineProperty(P,'files',{configurable:true,get:function(){
  if(this.tagName!=='INPUT'||this.type!=='file')return null;
  var l=[];l.item=function(i){return this[i]||null;};return l;}});
 Object.defineProperty(P,'indeterminate',{configurable:true,
- get:function(){return !!this.__indeterminate;},set:function(v){this.__indeterminate=!!v;}});
+ get:function(){return this.tagName==='INPUT'?NV.__vitaIndeterminate(this):undefined;},
+ set:function(v){
+  if(this.tagName==='INPUT')NV.__vitaIndeterminate(this,!!v);
+  else shadowProp(this,'indeterminate',v);}});
 Object.defineProperty(P,'list',{configurable:true,get:function(){
  var id=this.getAttribute('list');var e=id?D.getElementById(id):null;
  return e&&e.tagName==='DATALIST'?e:null;}});
@@ -6245,42 +6293,228 @@ Object.defineProperty(P,'colorSpace',{configurable:true,get:function(){return 'l
  * A GET form that a script submits navigates, because that is what a
  * search box on a page does and the page waits for it.
  */
+/* The listed elements whose form owner is a form, in tree order: those
+   under it that name no other form, and those elsewhere in its tree that
+   name it (VitaSurf). form.elements leaves the image buttons out, as the
+   HTML standard has it, and the entry list does not. */
+var LISTED='input,select,textarea,button,fieldset,object,output';
+var QS=P.querySelectorAll;
+function qsAll(root,sel){return root===D?DQS.call(D,sel):QS.call(root,sel);}
+var DQS=D.querySelectorAll;
+function treeTop(n){var p;while((p=n.parentNode))n=p;return n;}
+/* the form an element's form attribute names, or undefined without one
+   that counts: only an element in a document has one followed */
+function formNamed(el,top){
+ var id=el.getAttribute('form'),f;
+ if(id===null)return undefined;
+ top=top||treeTop(el);
+ if(top.nodeType!==9&&top.nodeType!==11)return undefined;
+ f=id===''?null:top===D?D.getElementById(id):
+  typeof top.getElementById==='function'?top.getElementById(id):null;
+ return f&&f.tagName==='FORM'?f:null;}
+function listedIn(form){
+ if(!NV.__vitaFaceSeen)return listOf(qsAll(form,LISTED));
+ /* and the form-associated custom elements, once a page has one */
+ return listOf(form.getElementsByTagName('*')).filter(function(e){
+  return e.matches(LISTED)||(e.localName.indexOf('-')>0&&
+   NV.__vitaFaceValue(e)!==undefined);});}
+function formControls(form,images){
+ var a=listedIn(form),top=treeTop(form),out=null,other=[],i,x,f;
+ if(top.nodeType===9||top.nodeType===11){
+  x=qsAll(top,'[form]');
+  for(i=0;i<x.length;i++){
+   if(!x[i].matches(LISTED)&&x[i].localName.indexOf('-')<0)continue;
+   f=formNamed(x[i],top);
+   if(f===form){if(a.indexOf(x[i])<0)other.push(x[i]);}
+   else if(a.indexOf(x[i])>=0)(out||(out=[])).push(x[i]);}}
+ /* a form in this one, which only a script can make, has its own */
+ if(qsAll(form,'form').length)a=a.filter(function(e){
+  for(var n=e.parentNode;n&&n!==form;n=n.parentNode)
+   if(n.tagName==='FORM')return formNamed(e,top)===form;
+  return true;});
+ if(out)a=a.filter(function(e){return out.indexOf(e)<0;});
+ if(!images&&qsAll(form,'input[type]').length)a=a.filter(notImage);
+ if(other.length){
+  if(!images)other=other.filter(notImage);
+  a=a.concat(other).sort(function(p,q){
+   return p.compareDocumentPosition(q)&4?-1:1;});}
+ return a;}
+function notImage(e){
+ return e.tagName!=='INPUT'||
+  String(e.getAttribute('type')||'').toLowerCase()!=='image';}
+/* one collection a form or fieldset, live */
+var ELEMENTS=new WeakMap();
 Object.defineProperty(P,'elements',{configurable:true,get:function(){
- if(this.tagName!=='FORM'&&this.tagName!=='FIELDSET')return [];
- /* live, and it answers to a control's name, which is how a page
-    reaches form.elements.username */
- var self=this;
- return liveCollection(function(){
-  var sel='input,select,textarea,button,fieldset,object,output';
-  if(!NV.__vitaFaceSeen)return listOf(self.querySelectorAll(sel));
-  /* and the form-associated custom elements, once a page has one */
-  return listOf(self.getElementsByTagName('*')).filter(function(e){
-   return e.matches(sel)||(e.localName.indexOf('-')>0&&
-    NV.__vitaFaceValue(e)!==undefined);});},
-  FormControls.prototype,true);}});
+ var self=this,t=this.tagName,c;
+ if(t!=='FORM'&&t!=='FIELDSET')return [];
+ c=ELEMENTS.get(this);
+ if(c===undefined){
+  c=t==='FORM'?
+   liveCollection(function(){return formControls(self,false);},
+    FormControls.prototype):
+   liveCollection(function(){return listedIn(self);},null,true);
+  ELEMENTS.set(this,c);}
+ return c;}});
+/* Named access (VitaSurf), asked by the bindings (named_ask in qjs.c)
+   for a name or an index a page read from a form, the document or the
+   window: the element or elements that have it now, or undefined. */
+var PAST=new WeakMap();   /* a form's past names map */
+function namedBy(e,n){return e.getAttribute('id')===n||e.getAttribute('name')===n;}
+function radioList(items){
+ return liveCollection(items,RADIO_LIST.prototype);}
+/* a form's controls and a select's options */
+function indexedOf(n){return n.tagName==='SELECT'?n.options:ELEMENTS_OF(n);}
+NV.__vitaFormAt=function(form,i){return indexedOf(form)[i];};
+NV.__vitaFormLength=function(form){return indexedOf(form).length;};
+/* a RadioNodeList's value is its checked radio's */
+function RADIO_LIST(){throw new TypeError('Illegal constructor');}
+function radioOf(list,f){
+ var a=list.__vitaItems(),i;
+ for(i=0;i<a.length;i++)
+  if(a[i].tagName==='INPUT'&&inputType(a[i])==='radio'&&f(a[i]))return a[i];
+ return null;}
+var ELEMENTS_GET=Object.getOwnPropertyDescriptor(P,'elements').get;
+function ELEMENTS_OF(form){return ELEMENTS_GET.call(form);}
+function imagesOf(form,n){
+ return listOf(qsAll(form,'img')).filter(function(e){
+  if(!namedBy(e,n))return false;
+  for(var p=e.parentNode;p;p=p.parentNode)if(p.tagName==='FORM')return p===form;
+  return false;});}
+var RADIOS=new WeakMap();   /* a form's RadioNodeLists by name */
+NV.__vitaFormNamed=function(form,n){
+ var has=function(e){return namedBy(e,n);},
+  find=function(){return formControls(form,false).filter(has);},
+  a=find(),past,e;
+ if(!a.length){find=function(){return imagesOf(form,n);};a=find();}
+ past=PAST.get(form);
+ if(!a.length){
+  e=past&&past.get(n);
+  if(!e)return undefined;
+  /* its name then, while it is still the form's */
+  if(e.tagName==='IMG'?!form.contains(e):
+     formControls(form,true).indexOf(e)<0){past.delete(n);return undefined;}
+  return e;}
+ if(a.length>1){
+  e=RADIOS.get(form);
+  if(!e)RADIOS.set(form,e=new Map());
+  if(!e.has(n)){
+   if(e.size>31)e.clear();
+   e.set(n,radioList(function(){
+    var l=formControls(form,false).filter(has);
+    return l.length?l:imagesOf(form,n);}));}
+  return e.get(n);}
+ if(!past)PAST.set(form,past=new Map());
+ past.set(n,a[0]);
+ return a[0];};
+/* an attribute selector's string */
+function attrString(n){
+ return '"'+n.replace(/["\\\n\r\f]/g,function(c){
+  return '\\'+c.charCodeAt(0).toString(16)+' ';})+'"';}
+function oneOrAll(a,find){
+ if(!a.length)return undefined;
+ if(a.length>1)return liveCollection(find,null);
+ return a[0].tagName==='IFRAME'?a[0].contentWindow:a[0];}
+NV.__vitaDocumentNamed=function(d,n){
+ var q=attrString(n),find=function(){
+  return listOf(DQS.call(D,'embed[name='+q+'],form[name='+q+'],iframe[name='+q+
+   '],img[name='+q+'],object[name='+q+'],object[id='+q+'],img[id='+q+
+   '][name]')).filter(function(e){
+   return namedBy(e,n)&&(e.tagName!=='IMG'||e.getAttribute('name')!=='');});};
+ return oneOrAll(find(),find);};
+NV.__vitaWindowNamed=function(w,n){
+ var q=attrString(n),a=DQS.call(D,'iframe[name='+q+'],frame[name='+q+']'),i,find;
+ for(i=0;i<a.length;i++)
+  if(a[i].getAttribute('name')===n&&a[i].contentWindow)return a[i].contentWindow;
+ find=function(){
+  return listOf(DQS.call(D,'[id='+q+'],embed[name='+q+'],form[name='+q+
+   '],img[name='+q+'],object[name='+q+']')).filter(function(e){
+   return namedBy(e,n);});};
+ a=find();
+ return a.length>1?liveCollection(find,null):a[0];};
 Object.defineProperty(P,'length',{configurable:true,get:function(){
  /* On character data it is the number of characters, which is what code
     walking text reads before it slices. */
  if(this.nodeType===3||this.nodeType===8)return String(this.textContent||'').length;
  var t=this.tagName;
- if(t==='FORM')return this.elements.length;
+ if(t==='FORM')return ELEMENTS_OF(this).length;
  if(t==='SELECT')return this.options.length;
- return undefined;}});
+ return undefined;},set:function(v){
+ if(this.tagName==='SELECT')optionsLength(this,v);
+ else if(this.tagName!=='FORM')shadowProp(this,'length',v);}});
+/* A select's options, and those selected, are each one live collection
+   (VitaSurf). options had been the collection getElementsByTagName()
+   gives, its prototype changed under it, and could not be written:
+   options[i] = new Option(...), options.length = 0, options.add() and
+   options.remove(), how forms were built before frameworks, did
+   nothing, nor did select[i], select.length = n or select.add() with an
+   index. */
+var FIRING=new WeakSet();   /* the forms a submit event is being sent to */
+var OPTIONS=new WeakMap(),SELECTED=new WeakMap(),OPTIONS_OF=new WeakMap();
+function optionList(sel){return listOf(sel.getElementsByTagName('option'));}
 Object.defineProperty(P,'options',{configurable:true,get:function(){
- if(this.tagName!=='SELECT'&&this.tagName!=='DATALIST')return undefined;
- /* the collection already answers to item and namedItem; attaching
-    them here shadowed the real ones with a version that read the
-    proxy's target and found nothing */
- var c=this.getElementsByTagName('option');
- /* HTMLOptionsCollection's selectedIndex is the select's, so the
-    collection has to know which select it came from */
- if(c&&this.tagName==='SELECT'){
-  try{Object.defineProperty(c,'__vitaOwner',
-   {value:this,configurable:true});}catch(e){}
-  try{Object.setPrototypeOf(c,W.HTMLOptionsCollection.prototype);}catch(e){}}
+ var self=this,t=this.tagName,c;
+ if(t!=='SELECT'&&t!=='DATALIST')return undefined;
+ c=OPTIONS.get(this);
+ if(!c){
+  c=t==='SELECT'?NV.__vitaLiveCollection(W.HTMLOptionsCollection.prototype,
+    function(){return optionList(self);},true,function(o,i,v){optionSet(self,i,v);}):
+   liveCollection(function(){return optionList(self);},null,true);
+  OPTIONS.set(this,c);
+  if(t==='SELECT')OPTIONS_OF.set(c,this);}
  return c;}});
 Object.defineProperty(P,'selectedOptions',{configurable:true,get:function(){
- return listOf(this.options).filter(function(o){return o.selected;});}});
+ var self=this,c;
+ if(this.tagName!=='SELECT')return undefined;
+ c=SELECTED.get(this);
+ if(!c){
+  c=liveCollection(function(){
+   return optionList(self).filter(function(o){return NV.__vitaSelected(o);});});
+  SELECTED.set(this,c);}
+ return c;}});
+function optionRemove(sel,i){
+ var o=optionList(sel)[i|0];
+ if(o)o.parentNode.removeChild(o);}
+function isOption(o){return !!o&&o.nodeType===1&&o.tagName==='OPTION';}
+/* what a value given for an index does: null takes the option there out,
+   an option replaces it or goes after the last, blank ones filling up to
+   the index */
+function optionSet(sel,i,v){
+ var a=optionList(sel);
+ if(v===null||v===undefined){optionRemove(sel,i);return;}
+ if(!isOption(v))
+  throw new TypeError("Failed to set an indexed property on 'HTMLOptionsCollection': "+
+   "parameter 2 is not of type 'HTMLOptionElement'.");
+ if(i<a.length){a[i].parentNode.replaceChild(v,a[i]);return;}
+ if(i>=100000)return;
+ optionsMore(sel,i-a.length,v);}
+function optionsMore(sel,n,last){
+ var f=D.createDocumentFragment();
+ while(n-->0)f.appendChild(D.createElement('option'));
+ if(last)f.appendChild(last);
+ sel.appendChild(f);}
+function optionsLength(sel,v){
+ var a=optionList(sel),n=v>>>0,i;
+ if(n>a.length){if(n<=100000)optionsMore(sel,n-a.length,null);return;}
+ for(i=a.length-1;i>=n;i--)a[i].parentNode.removeChild(a[i]);}
+function optionAdd(sel,o,before,where){
+ var ref=null;
+ if(!isOption(o)&&!(o&&o.nodeType===1&&o.tagName==='OPTGROUP'))
+  throw new TypeError("Failed to execute 'add' on '"+where+
+   "': The provided value is not of type '(HTMLOptGroupElement or HTMLOptionElement)'.");
+ if(before!==null&&before!==undefined){
+  if(before.nodeType===1){
+   ref=before;
+   if(!sel.contains(ref)||ref===sel)
+    throw new W.DOMException("Failed to execute 'add' on '"+where+
+     "': The node before which the new node is to be inserted is not a child of this node.",
+     'NotFoundError');
+  }else ref=optionList(sel)[before|0]||null;}
+ if(ref===o)return;
+ if(ref)ref.parentNode.insertBefore(o,ref);else sel.appendChild(o);}
+P.add=function(o,before){
+ if(this.tagName!=='SELECT')throw new TypeError('Illegal invocation');
+ optionAdd(this,o,before,'HTMLSelectElement');};
+NV.__vitaOptionSet=function(sel,i,v){optionSet(sel,i,v);};
 /* A select is itself an indexed collection of its options. */
 P.item=function(i){
  if(this.tagName!=='SELECT')return shadowProp(this,'item',undefined);
@@ -6293,11 +6527,31 @@ P.namedItem=function(n){
  return null;};
 Object.defineProperty(P,'selectedIndex',{configurable:true,get:function(){
  if(this.tagName==='OPTION')return this.parentNode?this.parentNode.selectedIndex:-1;
- var o=this.options||[];for(var i=0;i<o.length;i++)if(o[i].selected)return i;
- return o.length?0:-1;},
- set:function(v){var o=this.options;
-  if(!o)return shadowProp(this,'selectedIndex',v);
-  for(var i=0;i<o.length;i++)o[i].selected=(i===Number(v));}});
+ if(this.tagName!=='SELECT')return undefined;
+ var o=this.options;for(var i=0;i<o.length;i++)if(NV.__vitaSelected(o[i]))return i;
+ return -1;},
+ set:function(v){
+  if(this.tagName!=='SELECT')return shadowProp(this,'selectedIndex',v);
+  NV.__vitaSelect(this,v|0);}});
+/* A checkbox's or radio button's checkedness and an option's selectedness
+   stand apart from their attributes, as the HTML standard has them; libdom
+   keeps them, with a radio's group and a select's one option (VitaSurf).
+   They had been the attributes, so script checking a radio left its group
+   checked, a click changed the markup, and an option set selected by
+   script had the page built again. */
+[['checked','INPUT','__vitaChecked'],['selected','OPTION','__vitaSelected']]
+ .forEach(function(r){
+ var state=NV[r[2]];
+ Object.defineProperty(P,r[0],{configurable:true,enumerable:true,
+  get:function(){return this.tagName===r[1]?state(this):undefined;},
+  set:function(v){
+   if(this.tagName===r[1])state(this,!!v);else shadowProp(this,r[0],v);}});});
+/* an option's label is its text without a label attribute */
+(function(){var d=Object.getOwnPropertyDescriptor(P,'label');
+ Object.defineProperty(P,'label',{configurable:true,
+  get:function(){return (this.tagName==='OPTION'&&d.get.call(this))||
+   (this.tagName==='OPTION'?optionText(this):d.get.call(this));},
+  set:d.set});})();
 Object.defineProperty(P,'index',{configurable:true,get:function(){
  if(this.tagName!=='OPTION')return undefined;
  var p=this.parentNode;while(p&&p.tagName==='OPTGROUP')p=p.parentNode;
@@ -6312,12 +6566,14 @@ Object.defineProperty(P,'index',{configurable:true,get:function(){
  Object.defineProperty(P,'value',{configurable:true,
   get:function(){var t=this.tagName;
    if(t==='SELECT'){var i=this.selectedIndex,o=this.options;return i>=0&&o[i]?o[i].value:'';}
-   if(t==='OPTION'){var v=this.getAttribute('value');return v===null?this.textContent:v;}
+   if(t==='OPTION'){var v=this.getAttribute('value');return v===null?optionText(this):v;}
    if(t==='TEXTAREA')return this.textContent;
    if(t==='INPUT')return inputValueGet(this);
    return d.get.call(this);},
   set:function(v){var t=this.tagName;
-   if(t==='SELECT'){var o=this.options;for(var i=0;i<o.length;i++)o[i].selected=(o[i].value===String(v));return;}
+   if(t==='SELECT'){var o=this.options,i,n=-1;v=String(v);
+    for(i=0;i<o.length&&n<0;i++)if(o[i].value===v)n=i;
+    NV.__vitaSelect(this,n);return;}
    if(t==='TEXTAREA'){this.textContent=String(v);return;}
    if(t==='INPUT'){inputValueSet(this,v);return;}
    d.set.call(this,v);}});})();
@@ -6367,7 +6623,7 @@ NV.__vitaSubmit=function(form,submitter,x,y){
    Enter */
 NV.__vitaImplicitSubmit=function(form){
  if(!form||form.tagName!=='FORM')return false;
- var els=listOf(form.elements),def=null,blocking=0,i,e;
+ var els=formControls(form,true),def=null,blocking=0,i,e;
  for(i=0;i<els.length;i++){e=els[i];
   if(!def&&isSubmitButton(e))def=e;
   if(e.tagName==='INPUT'&&/^(text|search|url|tel|email|password|date|month|week|time|datetime-local|number)$/.test(inputType(e)))blocking++;}
@@ -6380,13 +6636,13 @@ NV.__vitaImplicitSubmit=function(form){
    them as the body its enctype names, and a dialog form closes its
    dialog. */
 function formSubmit(form,submitter,fromMethod){
- if(!inDocument(form)||form.__vsBuilding)return;
+ if(!inDocument(form)||BUILDING.has(form))return;
  if(!fromMethod){
-  if(form.__vsFiring)return;
-  var go;form.__vsFiring=true;
+  if(FIRING.has(form))return;
+  var go;FIRING.add(form);
   try{go=form.dispatchEvent(uaEvent(new W.SubmitEvent('submit',
    {bubbles:true,cancelable:true,submitter:submitter})));}
-  finally{form.__vsFiring=false;}
+  finally{FIRING.delete(form);}
   if(!go)return;}
  function attr(n,sn){return submitter&&submitter.hasAttribute(sn)?
   submitter.getAttribute(sn):form.getAttribute(n);}
@@ -6429,9 +6685,9 @@ function formSubmit(form,submitter,fromMethod){
 P.reset=function(){
  if(this.tagName!=='FORM')return;
  if(!this.dispatchEvent(uaEvent(new Event('reset',{bubbles:true,cancelable:true}))))return;
- listOf(this.elements).forEach(function(c){
-  if(c.tagName==='SELECT'){c.selectedIndex=0;return;}
-  if(c.type==='checkbox'||c.type==='radio'){c.checked=c.defaultChecked;return;}
+ formControls(this,true).forEach(function(c){
+  if(c.tagName==='SELECT'){NV.__vitaSelect(c,null);return;}
+  if(c.type==='checkbox'||c.type==='radio'){NV.__vitaChecked(c,null);return;}
   if(c.tagName==='INPUT'){
    if(valueMode(inputType(c))==='value'){RANGE_V.delete(c);NV.__vitaInputValue(c,null);}
    else if(inputType(c)==='file')c.__vsFiles=null;
@@ -7149,17 +7405,19 @@ Object.defineProperty(D,'lastModified',{configurable:true,get:function(){return 
   return (typeof NV.__vitaEncoding==='function'&&NV.__vitaEncoding())||'UTF-8';}});});
 D.designMode='off';
 D.dir='';
+var DOC_LISTS={};   /* these collections, each one object (VitaSurf) */
 ['anchors','applets','embeds','plugins','scripts','forms','images','links'].forEach(function(k){
  if(Object.prototype.hasOwnProperty.call(D,k))return;
  Object.defineProperty(D,k,{configurable:true,get:function(){
   switch(k){
-  case 'anchors':return D.querySelectorAll('a[name]');
-  case 'applets':return [];
+  case 'anchors':case 'links':case 'applets':
+   return DOC_LISTS[k]||(DOC_LISTS[k]=liveCollection(function(){
+    return k==='applets'?[]:listOf(D.querySelectorAll(
+     k==='anchors'?'a[name]':'a[href],area[href]'));}));
   case 'embeds':case 'plugins':return D.getElementsByTagName('embed');
   case 'scripts':return D.getElementsByTagName('script');
   case 'forms':return D.getElementsByTagName('form');
-  case 'images':return D.getElementsByTagName('img');
-  default:return D.querySelectorAll('a[href],area[href]');}}});});
+  default:return D.getElementsByTagName('img');}}});});
 /* document.all is every element, one object, and [[IsHTMLDDA]]: typeof
    "undefined", false as a condition, == null (VitaSurf), so a page's
    "if (document.all)" does not take its Internet Explorer path. A proxy
@@ -7167,7 +7425,9 @@ D.dir='';
    ordinary object */
 (function(){var all=null;
 Object.defineProperty(D,'all',{configurable:true,get:function(){
- if(all===null)all=NV.__vitaHTMLDDA(new Proxy(D.getElementsByTagName('*'),{}));
+ if(all===null){
+  ALL_OF=liveCollection(function(){return listOf(D.getElementsByTagName('*'));},null,true);
+  all=ALL_P=NV.__vitaHTMLDDA(new Proxy(ALL_OF,{}));}
  return all;}});})();
 Object.defineProperty(D,'styleSheets',{configurable:true,get:function(){
  var l=[];l.item=function(i){return this[i]||null;};return l;}});
@@ -7399,16 +7659,20 @@ HTMLCollection.prototype.namedItem=function(n){
  for(i=0;i<a.length;i++)if(a[i].getAttribute&&a[i].getAttribute('id')===name)
   return a[i];
  for(i=0;i<a.length;i++)
-  if(a[i].getAttribute&&NAMED_TAGS.indexOf(' '+a[i].tagName+' ')>=0&&
-     a[i].getAttribute('name')===name)return a[i];
+  if(a[i].getAttribute&&a[i].getAttribute('name')===name&&
+     nameIn(this,a[i]))return a[i];
  return null;};
 HTMLCollection.prototype[Symbol.iterator]=function(){
  var a=this.__vitaItems(),i=0;
  return {next:function(){
   return i<a.length?{value:a[i++],done:false}:{value:undefined,done:true};}};};
-/* Only these tags answer to their name attribute in a collection. */
-var NAMED_TAGS=(' A APPLET AREA EMBED FORM FRAME FRAMESET IFRAME IMG '+
- 'OBJECT ');
+/* An HTML element answers to its name attribute in a collection, but in
+   document.all only these tags do. */
+var ALL_TAGS=' A BUTTON EMBED FORM FRAME FRAMESET IFRAME IMG INPUT MAP META '+
+ 'OBJECT SELECT TEXTAREA ',ALL_OF=null,ALL_P=null;
+function nameIn(c,e){
+ return ALL_OF!==null&&(c===ALL_OF||c===ALL_P)?ALL_TAGS.indexOf(' '+e.tagName+' ')>=0:
+  e.namespaceURI==='http://www.w3.org/1999/xhtml';}
 /* an array index, by its characters (VitaSurf) */
 function indexKey(k){
  if(typeof k!=='string')return -1;
@@ -7430,17 +7694,15 @@ function indexKey(k){
 function liveCollection(items,proto,shapeOnly){
  return NV.__vitaLiveCollection(proto||HTMLCollection.prototype,items,!!shapeOnly);}
 /* the names a collection's items give it, for a listing of its keys:
-   each id, and the name of the tags that answer to one, once and in
-   order, leaving out any that is an index */
+   each id, and each HTML element's name, once and in order, leaving out any that is an index */
 NV.__vitaCollectionNames=function(a){
  var out=[],seen=Object.create(null),i,n;
  for(i=0;i<a.length;i++){
   if(!a[i].getAttribute)continue;
   n=a[i].getAttribute('id');
   if(n&&!seen[n]&&indexKey(n)<0){seen[n]=1;out.push(n);}
-  if(NAMED_TAGS.indexOf(' '+a[i].tagName+' ')>=0){
-   n=a[i].getAttribute('name');
-   if(n&&!seen[n]&&indexKey(n)<0){seen[n]=1;out.push(n);}}}
+  n=a[i].getAttribute('name');
+  if(n&&!seen[n]&&indexKey(n)<0&&nameIn(null,a[i])){seen[n]=1;out.push(n);}}
  return out;};
 /* A NodeList holds anything, answers to no name, and has the iteration
    helpers a collection does not. */
@@ -7478,13 +7740,11 @@ function FormControls(){throw new TypeError('Illegal constructor');}
 FormControls.prototype=Object.create(HTMLCollection.prototype);
 FormControls.prototype.constructor=FormControls;
 FormControls.prototype.namedItem=function(n){
- var a=this.__vitaItems(),i,name=String(n);
+ var self=this,name=String(n),a,find=function(){
+  return self.__vitaItems().filter(function(e){return namedBy(e,name);});};
  if(name==='')return null;
- for(i=0;i<a.length;i++)if(a[i].getAttribute&&a[i].getAttribute('id')===name)
-  return a[i];
- for(i=0;i<a.length;i++)if(a[i].getAttribute&&a[i].getAttribute('name')===name)
-  return a[i];
- return null;};
+ a=find();
+ return a.length>1?radioList(find):a[0]||null;};
 function liveNodeList(items){return liveCollection(items,NodeList.prototype);}
 /* A collection the code here wants to walk as an array. */
 function listOf(c){
@@ -7498,18 +7758,25 @@ function listOf(c){
 
 /* The other collection names. The real one is defined above; these used
    to be a stub whose length was always zero, and it was clobbering it. */
-HTMLCollection.prototype.add=function(){};
-HTMLCollection.prototype.remove=function(){};
 /* HTMLOptionsCollection is the one that is not just another name for
-   HTMLCollection: it carries selectedIndex, which belongs to the select
-   the collection came from and not to collections in general. */
-W.HTMLOptionsCollection=function HTMLOptionsCollection(){};
+   HTMLCollection: what it is written to goes to its select. */
+W.HTMLOptionsCollection=function HTMLOptionsCollection(){throw new TypeError('Illegal constructor');};
 W.HTMLOptionsCollection.prototype=Object.create(HTMLCollection.prototype);
 W.HTMLOptionsCollection.prototype.constructor=W.HTMLOptionsCollection;
-Object.defineProperty(W.HTMLOptionsCollection.prototype,'selectedIndex',{
- configurable:true,
- get:function(){var o=this.__vitaOwner;return o?o.selectedIndex:-1;},
- set:function(v){var o=this.__vitaOwner;if(o)o.selectedIndex=v;}});
+(function(OP){
+ function sel(c){
+  var s=OPTIONS_OF.get(c);
+  if(!s)throw new TypeError('Illegal invocation');
+  return s;}
+ Object.defineProperty(OP,'selectedIndex',{configurable:true,enumerable:true,
+  get:function(){return sel(this).selectedIndex;},
+  set:function(v){sel(this).selectedIndex=v;}});
+ Object.defineProperty(OP,'length',{configurable:true,enumerable:true,
+  get:function(){return sel(this).options.__vitaItems().length;},
+  set:function(v){optionsLength(sel(this),v);}});
+ OP.add=function(o,before){optionAdd(sel(this),o,before,'HTMLOptionsCollection');};
+ OP.remove=function(i){optionRemove(sel(this),i);};
+})(W.HTMLOptionsCollection.prototype);
 W.HTMLFormControlsCollection=FormControls;W.HTMLAllCollection=HTMLCollection;
 
 W.closed=false;
@@ -9196,6 +9463,7 @@ if(typeof NV.__vitaSelectorNative==='function'){
  P.querySelector=NV.__vitaSelectorNative(1,P.querySelector);
  P.querySelectorAll=NV.__vitaSelectorNative(2,P.querySelectorAll);
  P.closest=NV.__vitaSelectorNative(3,P.closest);}
+QS=P.querySelectorAll;DQS=D.querySelectorAll;
 function docById(root,id){
  /* in C where it can be: a walk in script read childNodes at every
     element (VitaSurf) */
@@ -9369,54 +9637,140 @@ P.splitText=function(o){var t=String(this.textContent||'');
 Object.defineProperty(P,'wholeText',{configurable:true,get:function(){return this.textContent;}});
 
 /* --- tables, dialogs, slots and media ----------------------------------- */
-function rowsOf(el){return el.getElementsByTagName('tr');}
+/* The table API, as the HTML standard has it (VitaSurf): rows are a
+   table's own, its head's first and its foot's last, and not those of a
+   table inside it; each collection is one live object. */
+var TABLE_LISTS=new WeakMap();
+function tableList(el,k,items){
+ var m=TABLE_LISTS.get(el);
+ if(!m)TABLE_LISTS.set(el,m={});
+ return m[k]||(m[k]=liveCollection(items,null,true));}
+function childrenOf(el,tags){
+ var out=[],n;
+ for(n=el.firstElementChild;n;n=n.nextElementSibling)
+  if(tags.indexOf(' '+n.tagName+' ')>=0)out.push(n);
+ return out;}
+function isSection(t){return t==='TBODY'||t==='THEAD'||t==='TFOOT';}
+function rowArray(el){
+ var head=[],body=[],foot=[],n,to;
+ if(el.tagName!=='TABLE')return childrenOf(el,' TR ');
+ for(n=el.firstElementChild;n;n=n.nextElementSibling){
+  if(n.tagName==='TR')body.push(n);
+  else if(isSection(n.tagName)){
+   to=n.tagName==='THEAD'?head:n.tagName==='TFOOT'?foot:body;
+   to.push.apply(to,childrenOf(n,' TR '));}}
+ return head.concat(body,foot);}
+function indexError(what){return new W.DOMException(what,'IndexSizeError');}
 (function(){var d=Object.getOwnPropertyDescriptor(P,'rows');
  Object.defineProperty(P,'rows',{configurable:true,get:function(){
-  var t=this.tagName;
-  return (t==='TABLE'||t==='TBODY'||t==='THEAD'||t==='TFOOT')?rowsOf(this):d.get.call(this);},
+  var t=this.tagName,self=this;
+  return t==='TABLE'||isSection(t)?
+   tableList(this,'rows',function(){return rowArray(self);}):d.get.call(this);},
   set:function(v){d.set.call(this,v);}});})();
 Object.defineProperty(P,'cells',{configurable:true,get:function(){
- if(this.tagName!=='TR')return undefined;
- return listOf(this.children).filter(function(c){return c.tagName==='TD'||c.tagName==='TH';});}});
+ var self=this;
+ return this.tagName!=='TR'?undefined:
+  tableList(this,'cells',function(){return childrenOf(self,' TD TH ');});}});
+Object.defineProperty(P,'tBodies',{configurable:true,get:function(){
+ var self=this;
+ return this.tagName!=='TABLE'?undefined:
+  tableList(this,'tBodies',function(){return childrenOf(self,' TBODY ');});}});
+Object.defineProperty(P,'cellIndex',{configurable:true,get:function(){
+ var p=this.parentNode;
+ if(this.tagName!=='TD'&&this.tagName!=='TH')return undefined;
+ return p&&p.tagName==='TR'?childrenOf(p,' TD TH ').indexOf(this):-1;}});
 Object.defineProperty(P,'rowIndex',{configurable:true,get:function(){
  if(this.tagName!=='TR')return -1;
- var t=this;while(t&&t.tagName!=='TABLE')t=t.parentNode;
- return t?listOf(rowsOf(t)).indexOf(this):-1;}});
+ var t=this.parentNode;
+ if(t&&isSection(t.tagName))t=t.parentNode;
+ return t&&t.tagName==='TABLE'?rowArray(t).indexOf(this):-1;}});
 Object.defineProperty(P,'sectionRowIndex',{configurable:true,get:function(){
- if(this.tagName!=='TR')return -1;
- var s=this.parentNode;return s?listOf(rowsOf(s)).indexOf(this):-1;}});
-['tHead','tFoot','caption'].forEach(function(k){
- var tag=k==='caption'?'CAPTION':k.toUpperCase();
- Object.defineProperty(P,k,{configurable:true,get:function(){
-  if(this.tagName!=='TABLE')return null;
-  var c=this.children;for(var i=0;i<c.length;i++)if(c[i].tagName===tag)return c[i];
-  return null;}});});
-Object.defineProperty(P,'tBodies',{configurable:true,get:function(){
- return this.tagName==='TABLE'?listOf(this.children).filter(function(c){return c.tagName==='TBODY';}):[];}});
-function tableSection(el,tag,make){
- var e=listOf(el.children).filter(function(c){return c.tagName===tag;})[0];
- if(!e&&make){e=D.createElement(tag.toLowerCase());
-  if(tag==='TFOOT')el.appendChild(e);else el.insertBefore(e,el.firstChild);}
- return e||null;}
-P.createCaption=function(){return tableSection(this,'CAPTION',true);};
-P.createTHead=function(){return tableSection(this,'THEAD',true);};
-P.createTFoot=function(){return tableSection(this,'TFOOT',true);};
-P.createTBody=function(){var e=D.createElement('tbody');this.appendChild(e);return e;};
-P.deleteCaption=function(){var e=tableSection(this,'CAPTION');if(e)e.remove();};
-P.deleteTHead=function(){var e=tableSection(this,'THEAD');if(e)e.remove();};
-P.deleteTFoot=function(){var e=tableSection(this,'TFOOT');if(e)e.remove();};
+ var s=this.parentNode;
+ return this.tagName==='TR'&&s&&(s.tagName==='TABLE'||isSection(s.tagName))?
+  rowArray(s).indexOf(this):-1;}});
+function tableSection(el,tag){return childrenOf(el,' '+tag+' ')[0]||null;}
+/* a caption goes first; a head after what are captions and column
+   groups; a foot last */
+function tablePlace(el,tag,e){
+ var n=el.firstElementChild;
+ if(tag==='TFOOT'){el.appendChild(e);return;}
+ if(tag==='THEAD')
+  while(n&&(n.tagName==='CAPTION'||n.tagName==='COLGROUP'))n=n.nextElementSibling;
+ else n=el.firstChild;
+ el.insertBefore(e,n);}
+[['caption','CAPTION','Caption'],['tHead','THEAD','THead'],['tFoot','TFOOT','TFoot']].forEach(function(r){
+ var k=r[0],tag=r[1];
+ Object.defineProperty(P,k,{configurable:true,
+  get:function(){return this.tagName==='TABLE'?tableSection(this,tag):null;},
+  set:function(v){
+   var old;
+   if(this.tagName!=='TABLE'){shadowProp(this,k,v);return;}
+   if(v===undefined)v=null;
+   if(v!==null&&!(v.nodeType===1&&(tag==='CAPTION'?v.tagName===tag:isSection(v.tagName))))
+    throw new TypeError("Failed to set the '"+k+"' property on 'HTMLTableElement': "+
+     "Failed to convert value to '"+(tag==='CAPTION'?'HTMLTableCaptionElement':
+     'HTMLTableSectionElement')+"'.");
+   if(v!==null&&v.tagName!==tag)
+    throw new W.DOMException("Failed to set the '"+k+"' property on 'HTMLTableElement': "+
+     "Not a "+tag.toLowerCase()+' element.','HierarchyRequestError');
+   old=tableSection(this,tag);
+   if(old===v)return;
+   if(old)old.remove();
+   if(v)tablePlace(this,tag,v);}});
+ P['create'+r[2]]=function(){
+  var e=tableSection(this,tag);
+  if(!e){e=D.createElement(tag.toLowerCase());tablePlace(this,tag,e);}
+  return e;};
+ P['delete'+r[2]]=function(){var e=tableSection(this,tag);if(e)e.remove();};});
+P.createTBody=function(){
+ var e=D.createElement('tbody'),b=childrenOf(this,' TBODY ');
+ this.insertBefore(e,b.length?b[b.length-1].nextSibling:null);
+ return e;};
 P.insertRow=function(i){
- var host=this.tagName==='TABLE'?(tableSection(this,'TBODY')||this.createTBody()):this;
- var tr=D.createElement('tr'),rows=rowsOf(host);
- if(i===undefined||i<0||i>=rows.length)host.appendChild(tr);
- else host.insertBefore(tr,rows[i]);
+ var rows=rowArray(this),tr,b;
+ i=i===undefined?-1:i|0;
+ if(i< -1||i>rows.length)
+  throw indexError("Failed to execute 'insertRow' on '"+ifaceOf(this)+"': The provided index ("+
+   i+') is outside the range [-1, '+rows.length+'].');
+ tr=D.createElement('tr');
+ if(i===-1)i=rows.length;
+ if(this.tagName!=='TABLE')this.insertBefore(tr,rows[i]||null);
+ else if(!rows.length){
+  b=childrenOf(this,' TBODY ');
+  (b.length?b[b.length-1]:this.createTBody()).appendChild(tr);
+ }else if(i===rows.length)rows[i-1].parentNode.appendChild(tr);
+ else rows[i].parentNode.insertBefore(tr,rows[i]);
  return tr;};
-P.deleteRow=function(i){var rows=rowsOf(this);if(rows[i])rows[i].remove();};
-P.insertCell=function(i){var td=D.createElement('td'),cells=this.cells||[];
- if(i===undefined||i<0||i>=cells.length)this.appendChild(td);
- else this.insertBefore(td,cells[i]);
+P.deleteRow=function(i){
+ needArgs(arguments.length,1,'deleteRow');
+ var rows=rowArray(this);
+ i=i|0;
+ if(i===-1&&!rows.length)return;
+ if(i===-1)i=rows.length-1;
+ if(i<0||i>=rows.length)
+  throw indexError("Failed to execute 'deleteRow' on '"+ifaceOf(this)+"': The provided index ("+
+   i+') is outside the range.');
+ rows[i].remove();};
+P.insertCell=function(i){
+ var cells=childrenOf(this,' TD TH '),td;
+ i=i===undefined?-1:i|0;
+ if(i< -1||i>cells.length)
+  throw indexError("Failed to execute 'insertCell' on 'HTMLTableRowElement': The value provided ("+
+   i+') is outside the range [-1, '+cells.length+'].');
+ td=D.createElement('td');
+ this.insertBefore(td,i===-1?null:cells[i]||null);
  return td;};
-P.deleteCell=function(i){var c=this.cells||[];if(c[i])c[i].remove();};
+P.deleteCell=function(i){
+ needArgs(arguments.length,1,'deleteCell');
+ var cells=childrenOf(this,' TD TH ');
+ i=i|0;
+ if(i===-1&&!cells.length)return;
+ if(i===-1)i=cells.length-1;
+ if(i<0||i>=cells.length)
+  throw indexError("Failed to execute 'deleteCell' on 'HTMLTableRowElement': The value provided ("+
+   i+') is outside the range.');
+ cells[i].remove();};
+function ifaceOf(t){return t.tagName==='TABLE'?'HTMLTableElement':'HTMLTableSectionElement';}
 /* A dialog opens and closes by the open attribute, which is what its
  * default style keys off. */
 P.show=function(){this.setAttribute('open','');};
@@ -11793,9 +12147,6 @@ Object.defineProperty(P,'position',{configurable:true,get:function(){
  if(this.tagName!=='PROGRESS')return undefined;
  return this.hasAttribute('value')?
   (parseFloat(this.getAttribute('value'))||0)/(parseFloat(this.getAttribute('max'))||1):-1;}});
-Object.defineProperty(P,'cellIndex',{configurable:true,get:function(){
- if(this.tagName!=='TD'&&this.tagName!=='TH')return -1;
- var c=this.parentNode?this.parentNode.cells:null;return c?c.indexOf(this):-1;}});
 Object.defineProperty(P,'control',{configurable:true,get:function(){
  if(this.tagName!=='LABEL')return null;
  var f=this.getAttribute('for');
@@ -11875,9 +12226,21 @@ W.TextEncoder.prototype.encodeInto=function(s,dest){
 Object.defineProperty(W.XMLHttpRequest.prototype,'responseXML',{configurable:true,
  get:function(){if(!this.responseText)return null;
   var d=D.createElement('div');d.innerHTML=this.responseText;return d;}});
-W.RadioNodeList=function(){};
+Object.defineProperty(RADIO_LIST,'name',{value:'RadioNodeList',configurable:true});
+Object.setPrototypeOf(RADIO_LIST.prototype,NodeList.prototype);
+Object.defineProperty(RADIO_LIST.prototype,Symbol.toStringTag,
+ {configurable:true,value:'RadioNodeList'});
+W.RadioNodeList=RADIO_LIST;
 Object.defineProperty(W.RadioNodeList.prototype,'value',{configurable:true,
- get:function(){return '';},set:function(){}});
+ get:function(){
+  var e=radioOf(this,function(r){return r.checked;});
+  if(!e)return '';
+  return e.hasAttribute('value')?e.getAttribute('value'):'on';},
+ set:function(v){
+  v=String(v);
+  var e=radioOf(this,function(r){
+   return r.hasAttribute('value')?r.getAttribute('value')===v:v==='on';});
+  if(e)e.checked=true;}});
 if(!W.CSS)W.CSS={};
 W.CSS.escape=W.CSS.escape||function(s){return String(s).replace(/([^\w-])/g,'\\$1');};
 /* CSS.supports(property, value) and CSS.supports(condition), answered
@@ -12644,9 +13007,18 @@ try{
 }catch(e){}
 /* a stack frame's place, "(url:line:col)" or "at url:line:col" */
 var STACK_AT=/(?:\(|\bat )([^()\s]*):(\d+):(\d+)/;
+/* what an exception is: an Error's name and message, as its toString gives
+   them, a DOMException's too, and any other value as a string */
+function describeError(e){
+ if(e!==null&&typeof e==='object'&&!(e instanceof Error)&&
+   !(W.DOMException&&e instanceof W.DOMException))
+  try{if(e.toString===Object.prototype.toString)
+   return Object.prototype.toString.call(e).replace('[object Object]','#<Object>');}catch(x){}
+ return String(e);}
 NV.__vitaReportError=function(err,where){
  var msg='';
- try{msg=(err&&err.message)?String(err.message):String(err);}catch(e){msg='Script error.';}
+ /* "Uncaught TypeError: ...", as Chrome words it */
+ try{msg='Uncaught '+describeError(err);}catch(e){msg='Script error.';}
  var file=where?String(where):String(location.href),line=0,col=0;
  /* QuickJS puts "  at f (url:line:col)" in the stack, and for a
     syntax error, which has no function, "  at url:line:col"; the first
@@ -13864,7 +14236,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   /* its scope's interfaces */
   function WorkerGlobalScope(){throw new TypeError('Illegal constructor');}
   function DedicatedWorkerGlobalScope(){throw new TypeError('Illegal constructor');}
-  WorkerGlobalScope.prototype=Object.create(Object.getPrototypeOf(W));
+  WorkerGlobalScope.prototype=Object.create(W.EventTarget.prototype);
   WorkerGlobalScope.prototype.constructor=WorkerGlobalScope;
   DedicatedWorkerGlobalScope.prototype=Object.create(WorkerGlobalScope.prototype);
   DedicatedWorkerGlobalScope.prototype.constructor=DedicatedWorkerGlobalScope;

@@ -237,6 +237,11 @@ struct js_deferred {
  * about three.
  */
 #define WRAPPER_BUCKETS 4096
+/* named access: forms whose names are kept, names a control keeps past a
+ * change of its own, and names the window was asked for in vain */
+#define FORM_SETS 16
+#define FORM_PAST 8
+#define WIN_MISSES 64
 /*
  * The prototypes a node is given by what it is (VitaSurf): an element
  * by its namespace and name, any other node by its type. The prelude
@@ -470,6 +475,23 @@ struct jsthread {
 	unsigned mo_slot_n, mo_slot_used;
 	struct js_timer *timers;       /**< live timers, cancelled on close */
 	struct js_wrapper *wrappers[WRAPPER_BUCKETS];
+	/* named access (VitaSurf): see named_gained */
+	struct name_set {
+		void *key;        /**< the form or document, by address */
+		uint32_t gain;    /**< the counter when it was gathered */
+		JSAtom *tab;      /**< open addressing, cap a power of two */
+		unsigned cap, n;
+		JSAtom past[FORM_PAST];   /**< names asked for, kept past a change */
+		unsigned n_past;
+	} doc_names, form_names[FORM_SETS];
+	unsigned form_names_at;
+	struct win_miss {
+		JSAtom atom;
+		uint32_t id_gain, doc_gain;
+	} win_miss[WIN_MISSES];           /**< what the window had no name of */
+	JSValue doc_val;          /**< the document object, held */
+	bool doc_exotic;          /**< it answers to names */
+	void *winprops_obj;       /**< by address */
 	struct js_xhr *xhrs;           /**< requests in flight */
 	/*
 	 * Frozen while the page replacing it loads (VitaSurf): see
@@ -2251,6 +2273,24 @@ static jsthread *node_home(jsthread *thread, struct dom_node *node)
 	return home;
 }
 
+static bool node_is_tag(struct dom_node *node, const char *name, size_t len)
+{
+	dom_string *tag = dom_node_vita_local_name(node);
+
+	return tag != NULL && dom_string_byte_length(tag) == len &&
+		strncasecmp(dom_string_data(tag), name, len) == 0;
+}
+
+static bool node_is_form(struct dom_node *node)
+{
+	return node_is_tag(node, "form", 4);
+}
+
+static bool node_is_select(struct dom_node *node)
+{
+	return node_is_tag(node, "select", 6);
+}
+
 static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
@@ -2344,6 +2384,9 @@ static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 	}
 	dom_node_ref(node);
 	JS_SetOpaque(obj, node);
+	/* a form alone answers to names, and it and a select to indices
+	 * (node_exotic) */
+	JS_SetExoticObject(obj, node_is_form(node) || node_is_select(node));
 	if (thread != NULL) {
 		w = malloc(sizeof(*w));
 		if (w != NULL) {
@@ -2384,9 +2427,12 @@ static void node_finalizer(JSRuntime *rt, JSValue val)
 	}
 }
 
+static JSClassExoticMethods node_exotic;
+
 static JSClassDef node_class = {
 	"Node",
 	.finalizer = node_finalizer,
+	.exotic = &node_exotic,
 };
 
 static struct dom_node *this_node(JSContext *ctx, JSValueConst this_val)
@@ -3109,6 +3155,22 @@ static void mark_attr_dirty(JSContext *ctx, struct dom_node *node,
 			attr_journal_add(thread, node, key, old, false, NULL,
 					 NULL, false);
 		}
+	}
+}
+
+static void schedule_relayout(jsthread *thread, int ms);
+
+/* exported interface documented in js.h */
+void js_control_state_changed(jsthread *thread, struct dom_node *node,
+			      struct dom_string *attr)
+{
+	if (thread == NULL || thread->closed || thread->ctx == NULL) {
+		return;
+	}
+	mark_attr_dirty(thread->ctx, node, attr, NULL);
+	if (thread->script_depth == 0) {
+		/* the user's: no script's end is coming to see to it */
+		schedule_relayout(thread, 0);
 	}
 }
 
@@ -7900,6 +7962,36 @@ static bool id_entry_holds(struct id_entry *e, struct dom_node *doc)
 	return false;
 }
 
+/* The first element with an id that is not empty, or NULL. */
+static struct id_entry *id_lookup(jsthread *thread, dom_string *key)
+{
+	struct dom_node *doc = (struct dom_node *)thread_document(thread);
+	uint32_t h = dom_string_hash(key);
+	struct id_entry *e;
+
+	if (doc == NULL) {
+		return NULL;
+	}
+	e = thread->id_idx_built ? id_index_find(thread, key, h) : NULL;
+	if (thread->id_idx_built && thread->id_idx_gen == vita_id_gen) {
+		id_exact++;
+	} else if (e != NULL && id_entry_holds(e, doc)) {
+		id_hits++;
+	} else if (e == NULL && thread->id_idx_built &&
+		   thread->id_idx_gain == vita_id_gain) {
+		/* no element had it, and none with an id has come in nor
+		 * been given one since (VitaSurf): a page asking for one
+		 * that is not there yet walked the document each time,
+		 * 22 walks and 256 ms of nytimes.com's load in build 867's
+		 * log */
+		id_misses_kept++;
+	} else {
+		id_index_build(thread, doc);
+		e = id_index_find(thread, key, h);
+	}
+	return e;
+}
+
 static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv)
 {
@@ -7909,7 +8001,6 @@ static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 	const char *id;
 	dom_string *key;
 	struct id_entry *e;
-	uint32_t h;
 	JSValue r = JS_NULL;
 
 	(void)this_val;
@@ -7925,24 +8016,7 @@ static JSValue doc_get_element_by_id(JSContext *ctx, JSValueConst this_val,
 		dom_string_unref(key);
 		return JS_NULL;
 	}
-	h = dom_string_hash(key);
-	e = thread->id_idx_built ? id_index_find(thread, key, h) : NULL;
-	if (thread->id_idx_built && thread->id_idx_gen == vita_id_gen) {
-		id_exact++;
-	} else if (e != NULL && id_entry_holds(e, (struct dom_node *)doc)) {
-		id_hits++;
-	} else if (e == NULL && thread->id_idx_built &&
-		   thread->id_idx_gain == vita_id_gain) {
-		/* no element had it, and none with an id has come in nor
-		 * been given one since (VitaSurf): a page asking for one
-		 * that is not there yet walked the document each time,
-		 * 22 walks and 256 ms of nytimes.com's load in build 867's
-		 * log */
-		id_misses_kept++;
-	} else {
-		id_index_build(thread, (struct dom_node *)doc);
-		e = id_index_find(thread, key, h);
-	}
+	e = id_lookup(thread, key);
 	if (e != NULL) {
 		r = wrap_node(ctx, e->el);
 	}
@@ -9681,12 +9755,15 @@ static JSValue node_get_dataset(JSContext *ctx, JSValueConst this_val,
  * tenth of its profile in build 793's log.
  */
 static JSClassID live_coll_class_id;
+static JSClassID doc_class_id, winprops_class_id;
 
 struct live_coll {
 	JSValue items;		/**< the prelude's function giving the items */
 	JSValue cache;		/**< what it last gave, or undefined */
 	JSValue getter;		/**< __vitaItems, for the prelude's own use */
 	JSAtom getter_atom;	/**< its name */
+	JSValue set;		/**< a select's options: the prelude's
+				 * indexed setter, else undefined */
 	uint32_t gen;		/**< the counter when it gave them */
 	bool shape;		/**< kept by the tree's shape alone */
 };
@@ -9699,6 +9776,7 @@ static void live_coll_finalizer(JSRuntime *rt, JSValue val)
 		JS_FreeValueRT(rt, lc->items);
 		JS_FreeValueRT(rt, lc->cache);
 		JS_FreeValueRT(rt, lc->getter);
+		JS_FreeValueRT(rt, lc->set);
 		JS_FreeAtomRT(rt, lc->getter_atom);
 		js_free_rt(rt, lc);
 	}
@@ -9713,6 +9791,7 @@ static void live_coll_mark(JSRuntime *rt, JSValueConst val,
 		JS_MarkValue(rt, lc->items, mark_func);
 		JS_MarkValue(rt, lc->cache, mark_func);
 		JS_MarkValue(rt, lc->getter, mark_func);
+		JS_MarkValue(rt, lc->set, mark_func);
 	}
 }
 
@@ -9833,6 +9912,9 @@ static JSValue live_coll_named(JSContext *ctx, JSValueConst obj, JSAtom atom)
 	return r;
 }
 
+static int indexed_set(JSContext *ctx, JSValueConst f, JSValueConst self,
+		       uint32_t index, JSValueConst val);
+
 static int live_coll_get_own_property(JSContext *ctx,
 				      JSPropertyDescriptor *desc,
 				      JSValueConst obj, JSAtom atom)
@@ -9858,7 +9940,10 @@ static int live_coll_get_own_property(JSContext *ctx,
 			return 0;
 		}
 		if (desc != NULL) {
-			desc->flags = JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE;
+			desc->flags = JS_PROP_ENUMERABLE |
+				JS_PROP_CONFIGURABLE |
+				(JS_IsUndefined(lc->set) ? 0 :
+				 JS_PROP_WRITABLE);
 			desc->value = v;
 			desc->getter = JS_UNDEFINED;
 			desc->setter = JS_UNDEFINED;
@@ -9885,7 +9970,8 @@ static int live_coll_get_own_property(JSContext *ctx,
 		return 0;
 	}
 	if (desc != NULL) {
-		desc->flags = JS_PROP_CONFIGURABLE;
+		desc->flags = JS_PROP_CONFIGURABLE |
+			(JS_IsUndefined(lc->set) ? 0 : JS_PROP_ENUMERABLE);
 		desc->value = v;
 		desc->getter = JS_UNDEFINED;
 		desc->setter = JS_UNDEFINED;
@@ -9947,7 +10033,7 @@ static int live_coll_get_own_property_names(JSContext *ctx,
 		JSValue s = JS_GetPropertyUint32(ctx, names, i);
 
 		tab[k].atom = JS_ValueToAtom(ctx, s);
-		tab[k].is_enumerable = false;
+		tab[k].is_enumerable = !JS_IsUndefined(lc->set);
 		JS_FreeValue(ctx, s);
 		if (tab[k].atom == JS_ATOM_NULL) {
 			break;
@@ -9967,11 +10053,16 @@ static int live_coll_define_own_property(JSContext *ctx, JSValueConst obj,
 					 JSValueConst getter,
 					 JSValueConst setter, int flags)
 {
+	struct live_coll *lc = JS_GetOpaque(obj, live_coll_class_id);
 	uint32_t idx;
 	int k = live_coll_index(ctx, atom, &idx);
 
 	if (k < 0) {
 		return -1;
+	}
+	if (k > 0 && lc != NULL && !JS_IsUndefined(lc->set) &&
+	    (flags & JS_PROP_HAS_VALUE)) {
+		return indexed_set(ctx, lc->set, obj, idx, val);
 	}
 	if (k > 0) {
 		if (flags & JS_PROP_THROW) {
@@ -10008,6 +10099,640 @@ static JSClassDef live_coll_class = {
 	.gc_mark = live_coll_mark,
 	.exotic = &live_coll_exotic,
 };
+
+/* ------------------------------------------------------------------------ */
+/* Named access (VitaSurf): what WebIDL calls supported property names.
+ *
+ * form.email is the form's control of that name and form[0] its first,
+ * document.login the form of that name, and window.menu the element whose
+ * id is menu: older scripts, and inline handlers above all, reach the page
+ * so. A form and the document answer before their prototypes do
+ * ([LegacyOverrideBuiltIns]: a control named action hides form.action),
+ * the window's named properties object after everything else the window
+ * has.
+ *
+ * Nearly every property asked of them is no such name, so the names are
+ * kept: each form's, and the document's, in a set gathered again only when
+ * libdom says an element that may add one has come (dom_vita_set_named_gain).
+ * A name in a set may have gone since; the prelude's function is asked for
+ * what it is now, and says undefined. The prelude's own reads are not
+ * answered with an element, since form.action there means the attribute.
+ */
+static uint32_t vita_doc_gain = 1, vita_ctl_gain = 1;
+/* a control with a form attribute may belong to a form it is not in */
+static bool vita_form_attr_seen;
+
+static void named_gained(unsigned kinds)
+{
+	if (kinds & DOM_VITA_NAMED_DOCUMENT) {
+		jsthread *t;
+
+		vita_doc_gain++;
+		/* a document no element of which has a name is an ordinary
+		 * object, whose methods the interpreter finds at once */
+		for (t = all_threads; t != NULL; t = t->all_next) {
+			if (t->ctx != NULL && !t->doc_exotic &&
+			    JS_IsObject(t->doc_val)) {
+				t->doc_exotic = true;
+				JS_SetExoticObject(t->doc_val, true);
+			}
+		}
+	}
+	if (kinds & DOM_VITA_NAMED_CONTROL) {
+		vita_ctl_gain++;
+	}
+	if (kinds & DOM_VITA_NAMED_FORM_ATTR) {
+		vita_form_attr_seen = true;
+	}
+}
+
+static void name_set_clear(JSContext *ctx, struct name_set *s)
+{
+	unsigned i;
+
+	for (i = 0; i < s->cap; i++) {
+		if (s->tab[i] != JS_ATOM_NULL) {
+			JS_FreeAtom(ctx, s->tab[i]);
+			s->tab[i] = JS_ATOM_NULL;
+		}
+	}
+	s->n = 0;
+}
+
+static void name_set_free(JSContext *ctx, struct name_set *s)
+{
+	unsigned i;
+
+	name_set_clear(ctx, s);
+	free(s->tab);
+	for (i = 0; i < s->n_past; i++) {
+		JS_FreeAtom(ctx, s->past[i]);
+	}
+	memset(s, 0, sizeof(*s));
+}
+
+static bool name_set_has(const struct name_set *s, JSAtom atom)
+{
+	unsigned i;
+
+	if (s->n == 0) {
+		return false;
+	}
+	for (i = (atom * 2654435761u) >> 7; ; i++) {
+		JSAtom a = s->tab[i & (s->cap - 1)];
+
+		if (a == atom) return true;
+		if (a == JS_ATOM_NULL) return false;
+	}
+}
+
+/* takes the atom */
+static void name_set_add(JSContext *ctx, struct name_set *s, JSAtom atom)
+{
+	uint32_t index;
+	unsigned i;
+
+	if (atom == JS_ATOM_NULL || JS_AtomIsIndex(atom, &index) ||
+	    name_set_has(s, atom)) {
+		JS_FreeAtom(ctx, atom);
+		return;
+	}
+	if (s->n * 2 >= s->cap) {
+		unsigned cap = s->cap != 0 ? s->cap * 2 : 16, k;
+		JSAtom *tab = calloc(cap, sizeof(*tab));
+
+		if (tab == NULL) {
+			JS_FreeAtom(ctx, atom);
+			return;
+		}
+		for (k = 0; k < s->cap; k++) {
+			if (s->tab[k] == JS_ATOM_NULL) continue;
+			for (i = (s->tab[k] * 2654435761u) >> 7;
+			     tab[i & (cap - 1)] != JS_ATOM_NULL; i++) {
+			}
+			tab[i & (cap - 1)] = s->tab[k];
+		}
+		free(s->tab);
+		s->tab = tab;
+		s->cap = cap;
+	}
+	for (i = (atom * 2654435761u) >> 7;
+	     s->tab[i & (s->cap - 1)] != JS_ATOM_NULL; i++) {
+	}
+	s->tab[i & (s->cap - 1)] = atom;
+	s->n++;
+}
+
+static void name_set_add_attr(JSContext *ctx, struct name_set *s,
+			      struct dom_node *n, dom_string *attr)
+{
+	dom_string *v = NULL;
+
+	if (dom_element_get_attribute(n, attr, &v) == DOM_NO_ERR &&
+	    v != NULL) {
+		if (dom_string_byte_length(v) > 0) {
+			name_set_add(ctx, s, JS_NewAtomLen(ctx,
+				dom_string_data(v), dom_string_byte_length(v)));
+		}
+		dom_string_unref(v);
+	}
+}
+
+/* The names of the elements of a kind under root. */
+static void name_set_walk(JSContext *ctx, struct name_set *s,
+			  struct dom_node *root, unsigned kind)
+{
+	struct dom_node *n = NULL;
+
+	while ((n = dom_node_vita_next_element(root, n)) != NULL) {
+		if (dom_vita_named_kind(n) & kind) {
+			dom_string *tag = dom_node_vita_local_name(n);
+
+			name_set_add_attr(ctx, s, n, corestring_dom_name);
+			/* the document answers to the ids of its images and
+			 * objects alone */
+			if (kind != DOM_VITA_NAMED_DOCUMENT ||
+			    dom_string_byte_length(tag) == 3 ||
+			    (dom_string_data(tag)[0] | 32) == 'o') {
+				name_set_add_attr(ctx, s, n, corestring_dom_id);
+			}
+		}
+	}
+}
+
+/* The document's names, gathered again if some may have come. */
+static struct name_set *doc_names(jsthread *thread)
+{
+	struct name_set *s = &thread->doc_names;
+	struct dom_node *doc = (struct dom_node *)thread_document(thread);
+
+	if (doc == NULL) {
+		return NULL;
+	}
+	if (s->key != doc || s->gain != vita_doc_gain) {
+		name_set_clear(thread->ctx, s);
+		s->key = doc;
+		s->gain = vita_doc_gain;
+		name_set_walk(thread->ctx, s, doc, DOM_VITA_NAMED_DOCUMENT);
+		if (s->n == 0 && thread->doc_exotic) {
+			thread->doc_exotic = false;
+			JS_SetExoticObject(thread->doc_val, false);
+		}
+	}
+	return s;
+}
+
+/* A form's names. */
+static struct name_set *form_names(jsthread *thread, struct dom_node *form)
+{
+	struct name_set *s = NULL;
+	struct dom_node *root = form, *up = NULL;
+	unsigned i;
+
+	for (i = 0; i < FORM_SETS; i++) {
+		if (thread->form_names[i].key == form) {
+			s = &thread->form_names[i];
+			break;
+		}
+	}
+	if (s == NULL) {
+		s = &thread->form_names[thread->form_names_at++ % FORM_SETS];
+		name_set_free(thread->ctx, s);
+	} else if (s->gain == vita_ctl_gain) {
+		return s;
+	}
+	name_set_clear(thread->ctx, s);
+	s->key = form;
+	s->gain = vita_ctl_gain;
+	if (vita_form_attr_seen) {
+		/* and what is outside it and names it */
+		dom_node_ref(root);
+		while (dom_node_get_parent_node(root, &up) == DOM_NO_ERR &&
+		       up != NULL) {
+			dom_node_unref(root);
+			root = up;
+			up = NULL;
+		}
+		dom_node_unref(root);
+	}
+	name_set_walk(thread->ctx, s, root, DOM_VITA_NAMED_CONTROL);
+	/* a name a control had when it was asked for by it stays its */
+	for (i = 0; i < s->n_past; i++) {
+		name_set_add(thread->ctx, s,
+			     JS_DupAtom(thread->ctx, s->past[i]));
+	}
+	return s;
+}
+
+/* Whether the script asking is the browser's own (the prelude's). */
+static bool caller_is_prelude(JSContext *ctx)
+{
+	const char *f = JS_GetCallerFile(ctx);
+	bool own = f != NULL && (strncmp(f, "<prelude", 8) == 0 ||
+				 strcmp(f, "<intl>") == 0);
+
+	JS_FreeCString(ctx, f);
+	return own;
+}
+
+/* Ask the prelude what a name is now: NV[fn](self, name). */
+static JSValue named_ask(JSContext *ctx, const char *fn, JSValueConst self,
+			 JSAtom atom)
+{
+	JSValue f = natives_get(ctx, fn), argv[2], r;
+
+	if (!JS_IsFunction(ctx, f)) {
+		JS_FreeValue(ctx, f);
+		return JS_UNDEFINED;
+	}
+	argv[0] = self;
+	argv[1] = JS_AtomToValue(ctx, atom);
+	r = JS_Call(ctx, f, JS_UNDEFINED, 2, argv);
+	JS_FreeValue(ctx, argv[1]);
+	JS_FreeValue(ctx, f);
+	return r;
+}
+
+/* r, and what descriptor it makes: 1, or 0 for undefined. */
+static int named_answer(JSContext *ctx, JSPropertyDescriptor *desc, JSValue r,
+			int flags)
+{
+	if (JS_IsException(r)) {
+		return -1;
+	}
+	if (JS_IsUndefined(r)) {
+		return 0;
+	}
+	if (desc != NULL) {
+		desc->flags = flags;
+		desc->value = r;
+		desc->getter = JS_UNDEFINED;
+		desc->setter = JS_UNDEFINED;
+	} else {
+		JS_FreeValue(ctx, r);
+	}
+	return 1;
+}
+
+/* A FORM's own properties, and a SELECT's options by their index; the
+ * other nodes are not exotic objects (wrap_node). */
+static int node_get_own_property(JSContext *ctx, JSPropertyDescriptor *desc,
+				 JSValueConst obj, JSAtom atom)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *form = JS_GetOpaque(obj, node_class_id);
+	struct name_set *s;
+	uint32_t index;
+	JSValue r;
+	int got;
+
+	if (thread == NULL || thread->ctx == NULL || form == NULL) {
+		return 0;
+	}
+	if (JS_AtomIsIndex(atom, &index)) {
+		return named_answer(ctx, desc,
+				    named_ask(ctx, "__vitaFormAt", obj, atom),
+				    JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE |
+				    (node_is_select(form) ?
+				     JS_PROP_WRITABLE : 0));
+	}
+	if (!node_is_form(form)) {
+		return 0;
+	}
+	s = form_names(thread, form);
+	if (!name_set_has(s, atom) || caller_is_prelude(ctx)) {
+		return 0;
+	}
+	r = named_ask(ctx, "__vitaFormNamed", obj, atom);
+	if (JS_IsObject(r) && JS_GetOpaque(r, node_class_id) != NULL) {
+		unsigned i;
+
+		/* the set again: the call may have had others take its place */
+		s = form_names(thread, form);
+		for (i = 0; i < s->n_past && s->past[i] != atom; i++) {
+		}
+		if (i == s->n_past) {
+			if (i == FORM_PAST) {
+				JS_FreeAtom(ctx, s->past[0]);
+				memmove(s->past, s->past + 1,
+					sizeof(s->past[0]) * (FORM_PAST - 1));
+				i--;
+				s->n_past--;
+			}
+			s->past[i] = JS_DupAtom(ctx, atom);
+			s->n_past++;
+		}
+	}
+	got = named_answer(ctx, desc, r, JS_PROP_CONFIGURABLE);
+	return got;
+}
+
+/* A form lists its indices, as Chrome has it, and not its names. */
+static int node_get_own_property_names(JSContext *ctx, JSPropertyEnum **ptab,
+				       uint32_t *plen, JSValueConst obj)
+{
+	JSValue r = named_ask(ctx, "__vitaFormLength", obj, JS_ATOM_NULL);
+	uint32_t n = 0, i;
+
+	*ptab = NULL;
+	*plen = 0;
+	if (JS_IsException(r) || JS_ToUint32(ctx, &n, r) < 0) {
+		JS_FreeValue(ctx, r);
+		return -1;
+	}
+	JS_FreeValue(ctx, r);
+	*ptab = js_malloc(ctx, sizeof(**ptab) * (n > 0 ? n : 1));
+	if (*ptab == NULL) {
+		return -1;
+	}
+	for (i = 0; i < n; i++) {
+		(*ptab)[i].atom = JS_NewAtomUInt32(ctx, i);
+		(*ptab)[i].is_enumerable = true;
+	}
+	*plen = n;
+	return 0;
+}
+
+/* None of these has a setter: a name or an index they answer to is
+ * refused, and anything else is an ordinary property. */
+static int named_refused(JSContext *ctx, int flags)
+{
+	if (flags & JS_PROP_THROW) {
+		JS_ThrowTypeError(ctx, "Failed to set a named property: Named "
+				  "property setter is not supported.");
+		return -1;
+	}
+	return 0;
+}
+
+/* NV[fn](self, index, value): a select's indexed setter */
+static int indexed_set(JSContext *ctx, JSValueConst f, JSValueConst self,
+		       uint32_t index, JSValueConst val)
+{
+	JSValue argv[3], r;
+
+	argv[0] = self;
+	argv[1] = JS_NewUint32(ctx, index);
+	argv[2] = val;
+	r = JS_Call(ctx, f, JS_UNDEFINED, 3, argv);
+	if (JS_IsException(r)) {
+		return -1;
+	}
+	JS_FreeValue(ctx, r);
+	return 1;
+}
+
+static int node_define_own_property(JSContext *ctx, JSValueConst obj,
+				    JSAtom atom, JSValueConst val,
+				    JSValueConst getter, JSValueConst setter,
+				    int flags)
+{
+	struct dom_node *node = JS_GetOpaque(obj, node_class_id);
+	uint32_t index;
+	int got = JS_AtomIsIndex(atom, &index) ? 1 :
+		node_get_own_property(ctx, NULL, obj, atom);
+
+	if (got == 1 && JS_AtomIsIndex(atom, &index) && node != NULL &&
+	    node_is_select(node) && (flags & JS_PROP_HAS_VALUE)) {
+		JSValue f = natives_get(ctx, "__vitaOptionSet");
+
+		got = JS_IsFunction(ctx, f) ?
+			indexed_set(ctx, f, obj, index, val) : 0;
+		JS_FreeValue(ctx, f);
+		return got;
+	}
+	if (got != 0) {
+		return got < 0 ? -1 : named_refused(ctx, flags);
+	}
+	return JS_DefineProperty(ctx, obj, atom, val, getter, setter,
+				 flags | JS_PROP_NO_EXOTIC);
+}
+
+static JSClassExoticMethods node_exotic = {
+	.get_own_property = node_get_own_property,
+	.get_own_property_names = node_get_own_property_names,
+	.define_own_property = node_define_own_property,
+};
+
+/* The thread whose document or named properties object this is. */
+static jsthread *named_owner(JSContext *ctx, JSValueConst obj, bool window)
+{
+	jsthread *t = JS_GetContextOpaque(ctx);
+	void *p = JS_VALUE_GET_PTR(obj);
+
+	if (t == NULL || (window ? t->winprops_obj : t->doc_obj) != p) {
+		for (t = all_threads; t != NULL; t = t->all_next) {
+			if ((window ? t->winprops_obj : t->doc_obj) == p) {
+				break;
+			}
+		}
+	}
+	return t != NULL && t->ctx != NULL && !t->closed &&
+		thread_document(t) != NULL ? t : NULL;
+}
+
+static int doc_get_own_property(JSContext *ctx, JSPropertyDescriptor *desc,
+				JSValueConst obj, JSAtom atom)
+{
+	jsthread *thread = named_owner(ctx, obj, false);
+	struct name_set *s = thread != NULL ? doc_names(thread) : NULL;
+
+	if (s == NULL || !name_set_has(s, atom) || caller_is_prelude(ctx)) {
+		return 0;
+	}
+	return named_answer(ctx, desc, named_ask(thread->ctx,
+			"__vitaDocumentNamed", obj, atom),
+			JS_PROP_ENUMERABLE | JS_PROP_CONFIGURABLE);
+}
+
+static int doc_get_own_property_names(JSContext *ctx, JSPropertyEnum **ptab,
+				      uint32_t *plen, JSValueConst obj)
+{
+	jsthread *thread = named_owner(ctx, obj, false);
+	struct name_set *s = thread != NULL ? doc_names(thread) : NULL;
+	JSAtom *names;
+	unsigned i, k = 0, n = 0;
+
+	*plen = 0;
+	*ptab = js_malloc(ctx, sizeof(**ptab) * (s != NULL ? s->n + 1 : 1));
+	if (*ptab == NULL) {
+		return -1;
+	}
+	if (s == NULL || s->n == 0 || caller_is_prelude(ctx)) {
+		return 0;
+	}
+	/* asked of a copy, as each question may gather the set again */
+	names = malloc(sizeof(*names) * s->n);
+	if (names == NULL) {
+		return 0;
+	}
+	for (i = 0; i < s->cap; i++) {
+		if (s->tab[i] != JS_ATOM_NULL) {
+			names[k++] = JS_DupAtom(ctx, s->tab[i]);
+		}
+	}
+	for (i = 0; i < k; i++) {
+		if (doc_get_own_property(ctx, NULL, obj, names[i]) > 0) {
+			(*ptab)[n].atom = names[i];
+			(*ptab)[n++].is_enumerable = true;
+		} else {
+			JS_FreeAtom(ctx, names[i]);
+		}
+	}
+	free(names);
+	*plen = n;
+	return 0;
+}
+
+static int doc_define_own_property(JSContext *ctx, JSValueConst obj,
+				   JSAtom atom, JSValueConst val,
+				   JSValueConst getter, JSValueConst setter,
+				   int flags)
+{
+	int got = doc_get_own_property(ctx, NULL, obj, atom);
+
+	if (got != 0) {
+		return got < 0 ? -1 : named_refused(ctx, flags);
+	}
+	return JS_DefineProperty(ctx, obj, atom, val, getter, setter,
+				 flags | JS_PROP_NO_EXOTIC);
+}
+
+static JSClassExoticMethods doc_exotic = {
+	.get_own_property = doc_get_own_property,
+	.get_own_property_names = doc_get_own_property_names,
+	.define_own_property = doc_define_own_property,
+};
+
+static JSClassDef doc_class = {
+	"HTMLDocument",
+	.exotic = &doc_exotic,
+};
+
+/* The window's named properties object (WindowProperties), between
+ * Window.prototype and EventTarget.prototype: asked only for what the
+ * window has nothing of. */
+static int winprops_get_own_property(JSContext *ctx,
+				     JSPropertyDescriptor *desc,
+				     JSValueConst obj, JSAtom atom)
+{
+	jsthread *thread = named_owner(ctx, obj, true);
+	struct win_miss *m;
+	struct name_set *s;
+	uint32_t index;
+	JSValue r;
+
+	if (thread == NULL || JS_AtomIsIndex(atom, &index)) {
+		return 0;
+	}
+	m = &thread->win_miss[atom % WIN_MISSES];
+	if (m->atom == atom && m->id_gain == vita_id_gain &&
+	    m->doc_gain == vita_doc_gain) {
+		return 0;
+	}
+	s = doc_names(thread);
+	if (s == NULL || !name_set_has(s, atom)) {
+		JSValue v = JS_AtomToValue(ctx, atom);
+		bool has = false;
+
+		if (JS_IsString(v)) {
+			const char *c = JS_ToCString(ctx, v);
+			dom_string *key = to_dom_string(c);
+
+			JS_FreeCString(ctx, c);
+			if (key != NULL) {
+				has = dom_string_byte_length(key) > 0 &&
+					id_lookup(thread, key) != NULL;
+				dom_string_unref(key);
+			}
+		}
+		JS_FreeValue(ctx, v);
+		if (!has) {
+			JS_FreeAtom(thread->ctx, m->atom);
+			m->atom = JS_DupAtom(thread->ctx, atom);
+			m->id_gain = vita_id_gain;
+			m->doc_gain = vita_doc_gain;
+			return 0;
+		}
+	}
+	if (caller_is_prelude(ctx)) {
+		return 0;
+	}
+	r = named_ask(thread->ctx, "__vitaWindowNamed", obj, atom);
+	return named_answer(ctx, desc, r,
+			    JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE);
+}
+
+static int winprops_define_own_property(JSContext *ctx, JSValueConst obj,
+					JSAtom atom, JSValueConst val,
+					JSValueConst getter,
+					JSValueConst setter, int flags)
+{
+	(void)obj; (void)atom; (void)val; (void)getter; (void)setter;
+	return named_refused(ctx, flags);
+}
+
+static JSClassExoticMethods winprops_exotic = {
+	.get_own_property = winprops_get_own_property,
+	.define_own_property = winprops_define_own_property,
+};
+
+static JSClassDef winprops_class = {
+	"WindowProperties",
+	.exotic = &winprops_exotic,
+};
+
+/* __vitaWindowProperties(proto) -> this window's, made once */
+static JSValue win_vita_window_properties(JSContext *ctx,
+					  JSValueConst this_val, int argc,
+					  JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue obj, tag, sym;
+	JSAtom a;
+
+	(void)this_val;
+	if (thread == NULL || thread->winprops_obj != NULL || argc < 1) {
+		return JS_UNDEFINED;
+	}
+	obj = JS_NewObjectProtoClass(ctx, argv[0], winprops_class_id);
+	if (JS_IsException(obj)) {
+		return obj;
+	}
+	JS_SetExoticObject(obj, false);
+	sym = JS_GetGlobalObject(ctx);
+	tag = JS_GetPropertyStr(ctx, sym, "Symbol");
+	JS_FreeValue(ctx, sym);
+	sym = JS_GetPropertyStr(ctx, tag, "toStringTag");
+	JS_FreeValue(ctx, tag);
+	a = JS_ValueToAtom(ctx, sym);
+	JS_FreeValue(ctx, sym);
+	JS_DefinePropertyValue(ctx, obj, a,
+			       JS_NewString(ctx, "WindowProperties"),
+			       JS_PROP_CONFIGURABLE);
+	JS_FreeAtom(ctx, a);
+	JS_SetExoticObject(obj, true);
+	thread->winprops_obj = JS_VALUE_GET_PTR(obj);
+	return obj;
+}
+
+/* A thread going lets go of the names it kept. */
+static void named_free(jsthread *thread)
+{
+	unsigned i;
+
+	name_set_free(thread->ctx, &thread->doc_names);
+	for (i = 0; i < FORM_SETS; i++) {
+		name_set_free(thread->ctx, &thread->form_names[i]);
+	}
+	for (i = 0; i < WIN_MISSES; i++) {
+		JS_FreeAtom(thread->ctx, thread->win_miss[i].atom);
+		thread->win_miss[i].atom = JS_ATOM_NULL;
+	}
+	JS_FreeValue(thread->ctx, thread->doc_val);
+	thread->doc_val = JS_UNDEFINED;
+	thread->winprops_obj = NULL;
+}
 
 /*
  * this.__vitaItems(): the collection's items as they are now. this can
@@ -10068,6 +10793,7 @@ static JSValue win_vita_live_collection(JSContext *ctx, JSValueConst this_val,
 	lc->getter_atom = JS_NewAtom(ctx, "__vitaItems");
 	lc->gen = 0;
 	lc->shape = argc > 2 && JS_ToBool(ctx, argv[2]);
+	lc->set = argc > 3 ? JS_DupValue(ctx, argv[3]) : JS_UNDEFINED;
 	JS_SetOpaque(obj, lc);
 	return obj;
 }
@@ -24613,6 +25339,111 @@ static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
+ * __vitaChecked(input) and __vitaSelected(option): the checkedness and
+ * selectedness, which stand apart from the attributes once set (VitaSurf);
+ * with a second argument, set to it, or for null back to what the
+ * attribute says, as a form's reset does (an option not selected until
+ * its attribute is given again, as new Option() leaves it).
+ */
+static JSValue win_vita_checked(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv, int option)
+{
+	struct dom_node *node = argc > 0 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__COUNT;
+	bool on = false;
+
+	(void)this_val;
+	if (node == NULL || !node_is_element(node) ||
+	    dom_html_element_get_tag_type(node, &type) != DOM_NO_ERR ||
+	    type != (option ? DOM_HTML_ELEMENT_TYPE_OPTION :
+		     DOM_HTML_ELEMENT_TYPE_INPUT)) {
+		return JS_FALSE;
+	}
+	if (argc < 2 || JS_IsUndefined(argv[1])) {
+		if (option) {
+			dom_html_option_element_get_selected(
+				(dom_html_option_element *)node, &on);
+		} else {
+			dom_html_input_element_get_checked(
+				(dom_html_input_element *)node, &on);
+		}
+		return JS_NewBool(ctx, on);
+	}
+	if (JS_IsNull(argv[1])) {
+		if (!option) {
+			dom_html_input_element_vita_reset_checked(
+				(dom_html_input_element *)node);
+		} else {
+			dom_html_option_element_vita_unselect(
+				(dom_html_option_element *)node);
+		}
+		return JS_UNDEFINED;
+	}
+	on = JS_ToBool(ctx, argv[1]) > 0;
+	if (option) {
+		dom_html_option_element_set_selected(
+			(dom_html_option_element *)node, on);
+	} else {
+		dom_html_input_element_set_checked(
+			(dom_html_input_element *)node, on);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaIndeterminate(input): as a script set it, or with a second
+ * argument set to it (VitaSurf) */
+static JSValue win_vita_indeterminate(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	struct dom_node *node = argc > 0 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	bool on = false;
+
+	(void)this_val;
+	if (node == NULL || !node_is_tag(node, "input", 5)) {
+		return JS_FALSE;
+	}
+	if (argc > 1) {
+		dom_html_input_element_vita_set_indeterminate(
+			(dom_html_input_element *)node,
+			JS_ToBool(ctx, argv[1]) > 0);
+	}
+	dom_html_input_element_vita_get_indeterminate(
+		(dom_html_input_element *)node, &on);
+	return JS_NewBool(ctx, on);
+}
+
+/* __vitaSelect(select, index): that option alone selected, or none for an
+ * index there is not; null for the options' own attributes (VitaSurf) */
+static JSValue win_vita_select(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct dom_node *node = argc > 1 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__COUNT;
+	int32_t index = -1;
+
+	(void)this_val;
+	if (node == NULL || !node_is_element(node) ||
+	    dom_html_element_get_tag_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_HTML_ELEMENT_TYPE_SELECT) {
+		return JS_UNDEFINED;
+	}
+	if (JS_IsNull(argv[1])) {
+		dom_html_select_element_vita_reset(
+			(dom_html_select_element *)node);
+		return JS_UNDEFINED;
+	}
+	if (JS_ToInt32(ctx, &index, argv[1]) < 0) {
+		return JS_EXCEPTION;
+	}
+	dom_html_select_element_vita_select((dom_html_select_element *)node,
+					    index);
+	return JS_UNDEFINED;
+}
+
+/*
  * __vitaImageState(img): [natural width, natural height, complete] as the
  * HTML standard has them (VitaSurf): the picture's own size once it is
  * in, 0 by 0 until then or when it failed, and complete true once there
@@ -25073,6 +25904,7 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 		thread->window_phase = 2;
 		run_window_listeners(thread, evt, 2);
 		thread->window_phase = was;
+		JS_SetPropertyStr(ctx, argv[1], "currentTarget", JS_NULL);
 	}
 	thread->js_dispatch_depth--;
 	thread->dispatches = d.next;
@@ -25492,11 +26324,23 @@ static bool setup_globals(jsthread *thread)
 				   (int)(sizeof(node_proto) / sizeof(node_proto[0])));
 	JS_SetClassProto(ctx, node_class_id, node_proto_obj);
 
-	/* document */
+	/* document: an object of its own class, for its named properties */
 	doc = JS_NewObject(ctx);
+	{
+		JSValue op = JS_GetPrototype(ctx, doc);
+
+		JS_FreeValue(ctx, doc);
+		doc = JS_NewObjectProtoClass(ctx, op, doc_class_id);
+		JS_FreeValue(ctx, op);
+		JS_SetExoticObject(doc, false);
+	}
 	JS_SetPropertyFunctionList(ctx, doc, document_proto,
 				   (int)(sizeof(document_proto) / sizeof(document_proto[0])));
 	thread->doc_obj = JS_VALUE_GET_PTR(doc);
+	thread->doc_val = JS_DupValue(ctx, doc);
+	/* what the parser made before the realm may have names */
+	thread->doc_exotic = true;
+	JS_SetExoticObject(doc, true);
 	JS_SetPropertyStr(ctx, global, "document", doc);
 
 	/* console */
@@ -25636,6 +26480,23 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaLiveCollection",
 			  JS_NewCFunction(ctx, win_vita_live_collection,
 					  "__vitaLiveCollection", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaIndeterminate",
+			  JS_NewCFunction(ctx, win_vita_indeterminate,
+					  "__vitaIndeterminate", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaChecked",
+			  JS_NewCFunctionMagic(ctx, win_vita_checked,
+					       "__vitaChecked", 2,
+					       JS_CFUNC_generic_magic, 0));
+	JS_SetPropertyStr(ctx, global, "__vitaSelected",
+			  JS_NewCFunctionMagic(ctx, win_vita_checked,
+					       "__vitaSelected", 2,
+					       JS_CFUNC_generic_magic, 1));
+	JS_SetPropertyStr(ctx, global, "__vitaSelect",
+			  JS_NewCFunction(ctx, win_vita_select,
+					  "__vitaSelect", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaWindowProperties",
+			  JS_NewCFunction(ctx, win_vita_window_properties,
+					  "__vitaWindowProperties", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaLiveItems",
 			  JS_NewCFunction(ctx, win_vita_live_items,
 					  "__vitaItems", 0));
@@ -26174,6 +27035,7 @@ void js_initialise(void)
 	   kept by, the parser's included (VitaSurf) */
 	dom_vita_set_generations(&vita_dom_gen, &vita_tree_gen, &vita_id_gen);
 	dom_vita_set_id_gain_generation(&vita_id_gain);
+	dom_vita_set_named_gain(named_gained);
 	/* each script fetched is compiled on another core as it arrives
 	   (precompile.c) */
 	vitasurf_script_fetched = precompile_offer;
@@ -26530,6 +27392,10 @@ static nserror heap_start(jsheap *ret)
 	JS_NewClass(ret->rt, dataset_class_id, &dataset_class);
 	JS_NewClassID(ret->rt, &live_coll_class_id);
 	JS_NewClass(ret->rt, live_coll_class_id, &live_coll_class);
+	JS_NewClassID(ret->rt, &doc_class_id);
+	JS_NewClass(ret->rt, doc_class_id, &doc_class);
+	JS_NewClassID(ret->rt, &winprops_class_id);
+	JS_NewClass(ret->rt, winprops_class_id, &winprops_class);
 	return NSERROR_OK;
 }
 
@@ -26688,6 +27554,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	ret->import_map = JS_UNINITIALIZED;
 	ret->natives = JS_UNDEFINED;
 	ret->location_obj = JS_UNDEFINED;
+	ret->doc_val = JS_UNDEFINED;
 	ret->href_val = JS_UNDEFINED;
 	ret->href_url = NULL;
 	ret->href_frag = NULL;
@@ -27398,6 +28265,7 @@ nserror js_closethread(jsthread *thread)
 	}
 	JS_FreeValue(thread->ctx, thread->natives);
 	thread->natives = JS_UNDEFINED;
+	named_free(thread);
 	JS_FreeValue(thread->ctx, thread->location_obj);
 	JS_FreeValue(thread->ctx, thread->href_val);
 	thread->href_val = JS_UNDEFINED;
@@ -31670,8 +32538,8 @@ bool js_dom_event_add_listener(jsthread *thread,
 
 /*
  * Register inline handlers (onclick="..." and the like) on a freshly
- * inserted element: each on* attribute becomes a function taking `event`
- * and is added as a listener for the event named after the attribute.
+ * inserted element: each on* attribute is the prelude's event handler of
+ * that name.
  */
 void js_handle_new_element(jsthread *thread, struct dom_element *node)
 {
@@ -31717,57 +32585,30 @@ void js_handle_new_element(jsthread *thread, struct dom_element *node)
 		    aname[2] != 0) {
 			dom_attr_get_value(attr, &value);
 			if (value != NULL) {
-				size_t vlen = dom_string_byte_length(value);
-				size_t blen = vlen + 208;
-				char *body = malloc(blen);
-				if (body != NULL) {
-					JSValue fn;
-					/* an inline handler that returns
-					 * false cancels the event: a form
-					 * with onsubmit="...; return false"
-					 * submitted anyway without this */
-					int len = snprintf(body, blen,
-						"(function(event){var __r="
-						"(function(event){%.*s\n})"
-						".call(this,event);"
-						"if(__r===false&&event&&"
-						"event.preventDefault)"
-						"event.preventDefault();"
-						"return __r;})",
-						(int)vlen, dom_string_data(value));
-					fn = JS_Eval(ctx, body, (size_t)len,
-						     "<inline handler>",
-						     JS_EVAL_TYPE_GLOBAL);
-					if (JS_IsException(fn)) {
-						qjs_report_exception(ctx);
-					} else {
-						/*
-						 * Set the handler property
-						 * rather than adding a
-						 * listener of our own. The
-						 * prelude owns these: it
-						 * installs one listener per
-						 * property and replaces it
-						 * when the attribute is set
-						 * again. Adding one here as
-						 * well meant an element whose
-						 * attribute was set from
-						 * script ran its handler
-						 * twice.
-						 */
-						JSValue obj = wrap_node(ctx,
-							(struct dom_node *)node);
+				/* the prelude's, compiled when it is first
+				 * wanted (handlerAttr in prelude.js) */
+				JSValue fn = natives_get(ctx,
+						"__vitaHandlerAttr"), args[3], r;
 
-						if (!JS_IsNull(obj)) {
-							JS_SetPropertyStr(ctx, obj,
-								aname,
-								JS_DupValue(ctx, fn));
-						}
-						JS_FreeValue(ctx, obj);
+				args[0] = wrap_node(ctx,
+						(struct dom_node *)node);
+				args[1] = JS_NewString(ctx, aname);
+				args[2] = JS_NewStringLen(ctx,
+						dom_string_data(value),
+						dom_string_byte_length(value));
+				if (JS_IsFunction(ctx, fn) &&
+				    JS_IsObject(args[0])) {
+					r = JS_Call(ctx, fn, JS_UNDEFINED, 3,
+						    args);
+					if (JS_IsException(r)) {
+						qjs_report_exception(ctx);
 					}
-					JS_FreeValue(ctx, fn);
-					free(body);
+					JS_FreeValue(ctx, r);
 				}
+				JS_FreeValue(ctx, args[0]);
+				JS_FreeValue(ctx, args[1]);
+				JS_FreeValue(ctx, args[2]);
+				JS_FreeValue(ctx, fn);
 				dom_string_unref(value);
 			}
 		}

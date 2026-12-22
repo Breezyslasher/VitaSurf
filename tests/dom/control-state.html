@@ -1,0 +1,105 @@
+<!doctype html><title>Checkedness and selectedness</title>
+<!-- Checkedness and selectedness stand apart from the checked and selected attributes, a radio group has one checked and a select of one one selected; every answer Chrome's. -->
+<style>#lb{color:rgb(1,1,1)}#cb:checked+#lb{color:rgb(2,2,2)}#o2:checked{color:rgb(3,3,3)}</style>
+<form id=f><input type=checkbox id=cb><label id=lb for=cb>x</label><input type=checkbox id=cc checked>
+<input type=radio name=r id=r1 checked><input type=radio name=r id=r2><input type=radio name=r id=r3 checked>
+<select id=s><option id=o1>one<option id=o2 value=2>two<option id=o3 selected>three</select>
+<select id=s0><option id=z1 disabled>a<option id=z2>b</select><select id=sm multiple><option id=m1>a<option id=m2 selected>b<option id=m3 selected>c</select>
+<select id=sz size=3><option>a<option>b</select><select id=sg><optgroup disabled label=g><option id=g1>q</optgroup><option id=g2>w</select><select id=se></select>
+<select id=s2s><option selected>1<option selected>2<option>3</select></form><input type=radio name=r id=out checked>
+<script>
+var G=[],SKIP=[];
+var L=[];function S(v){if(v===null)return 'null';if(v===undefined)return 'undefined';if(typeof v==='object'&&v.nodeType===1)return '<'+v.localName+'#'+v.id+'>';return Array.isArray(v)?'['+v.map(S).join()+']':JSON.stringify(v);}
+function t(n,fn){var r;try{r=fn();}catch(e){r='throws '+e.name;}if(SKIP.indexOf(n)<0)G.push(n+' = '+S(r));}
+var c=(...a)=>a.map(e=>e.checked),h=e=>e.outerHTML.replace(/<\/?option.*/s,''),sel=s=>[s.selectedIndex,s.value,Array.from(s.options).map(o=>o.selected)];
+t('initial',()=>[c(cb,cc,r1,r2,r3,out),sel(s),sel(s0),sel(sm),sel(sz),sel(sg),sel(se),sel(s2s)]);
+t('check',()=>{cb.checked=true;return [cb.checked,cb.defaultChecked,cb.hasAttribute('checked'),getComputedStyle(lb).color,cb.matches(':checked'),h(cb)];});
+t('uncheck default',()=>{cc.checked=false;return [cc.checked,cc.defaultChecked,cc.hasAttribute('checked'),document.querySelectorAll('input:checked').length];});
+t('attr after dirty',()=>{cc.removeAttribute('checked');var a=cc.checked;cc.setAttribute('checked','');return [a,cc.checked];});
+t('radio',()=>{r1.checked=true;var a=c(r1,r2,r3,out);r2.checked=true;a.push(...c(r1,r2,r3,out));r2.checked=false;a.push(...c(r1,r2,r3));return a;});
+t('radio attr',()=>[r1,r2,r3].map(e=>e.hasAttribute('checked')));
+t('radio click',()=>{r1.click();var a=c(r1,r2,r3);r1.addEventListener('click',e=>e.preventDefault(),{once:true});r3.addEventListener('click',e=>{a.push('in',...c(r1,r2,r3));e.preventDefault();},{once:true});r3.click();a.push(...c(r1,r2,r3));return a;});
+t('checkbox click',()=>{var a=[],i=0;cb.onclick=e=>{a.push(cb.checked);if(i++)e.preventDefault();};cb.click();a.push(cb.checked);cb.click();a.push(cb.checked);cb.onclick=null;return a;});
+t('events',()=>{var a=[];['input','change'].forEach(k=>cb.addEventListener(k,e=>a.push(k+cb.checked)));cb.click();cb.checked=!cb.checked;return a;});
+t('defaultChecked',()=>{var i=document.createElement('input');i.type='checkbox';i.defaultChecked=true;var a=[i.checked];i.checked=false;i.defaultChecked=false;i.defaultChecked=true;a.push(i.checked);return a;});
+t('clone',()=>{var i=document.createElement('input');i.type='checkbox';i.checked=true;var k=i.cloneNode();return [k.checked,k.hasAttribute('checked')];});
+t('type change',()=>{var i=document.createElement('input');i.checked=true;var a=[i.checked,i.matches(':checked')];i.type='checkbox';a.push(i.checked,i.matches(':checked'));return a;});
+t('insert radio',()=>{var i=document.createElement('input');i.type='radio';i.name='r';i.checked=true;var a=[c(r1,r2,r3)];f.appendChild(i);a.push(c(r1,r2,r3),i.checked);i.remove();return a;});
+t('opt select',()=>{o2.selected=true;return [sel(s),o3.hasAttribute('selected'),o2.hasAttribute('selected'),o3.defaultSelected,getComputedStyle(o2).color,s.querySelectorAll(':checked').length];});
+t('opt unselect',()=>{o2.selected=false;return sel(s);});
+t('index',()=>{s.selectedIndex=2;var a=[sel(s)];s.selectedIndex=-1;a.push(sel(s));s.selectedIndex=9;a.push(sel(s));return a;});
+t('value',()=>{s.value='2';var a=[sel(s)];s.value='none';a.push(sel(s));s.value='one';a.push(sel(s));return a;});
+t('none then add',()=>{s.selectedIndex=-1;var o=new Option('four');s.add(o);var a=[sel(s)];o.remove();a.push(sel(s));return a;});
+t('add selected',()=>{s.selectedIndex=0;s.add(new Option('n','n',false,true));var a=[sel(s)];s.remove(3);a.push(sel(s));s.add(new Option('n','n',true,false));a.push(sel(s));s.remove(3);a.push(sel(s));return a;});
+t('add selected before',()=>{s.selectedIndex=2;var o=new Option('p','p',false,true);s.insertBefore(o,o1);var a=sel(s);o.remove();return [a,sel(s)];});
+t('remove selected',()=>{s.selectedIndex=1;var o=o2,n=o2.nextSibling;o.remove();var a=[sel(s),o.selected];s.insertBefore(o,n);a.push(sel(s));return a;});
+t('attr on option',()=>{s.selectedIndex=0;o2.setAttribute('selected','');var a=[sel(s)];var x=new Option('x');s.add(x);x.setAttribute('selected','');a.push(sel(s));x.removeAttribute('selected');a.push(sel(s));x.remove();o2.removeAttribute('selected');return a;});
+t('disabled first',()=>{z1.disabled=false;var a=[sel(s0)];z1.disabled=true;a.push(sel(s0));z2.selected=true;z1.selected=true;a.push(sel(s0));return a;});
+t('multiple',()=>{m1.selected=true;var a=[sel(sm)];m2.selected=false;a.push(sel(sm),Array.from(sm.selectedOptions).map(o=>o.id));sm.selectedIndex=1;a.push(sel(sm));sm.value='c';a.push(sel(sm));sm.selectedIndex=-1;a.push(sel(sm));return a;});
+t('multiple off',()=>{m1.selected=m3.selected=true;sm.multiple=false;var a=[sel(sm)];sm.multiple=true;a.push(sel(sm));return a;});
+t('size',()=>{sz.options[1].selected=true;var a=[sel(sz)];sz.options[1].selected=false;a.push(sel(sz));sz.size=1;a.push(sel(sz));return a;});
+t('FormData',()=>{f.reset();return Array.from(new FormData(f)).map(String);});
+t('reset',()=>[c(cb,cc,r1,r2,r3),sel(s),sel(s0),sel(sm),sel(sz),sel(s2s)]);
+t('reset dirty attr',()=>{cb.checked=true;o1.selected=true;f.reset();cb.setAttribute('checked','');o2.setAttribute('selected','');var a=[cb.checked,sel(s)];cb.removeAttribute('checked');a.push(cb.checked);return a;});
+t('Option',()=>[new Option('a','b').outerHTML,new Option('a','b',true).outerHTML,new Option('a','b',true).selected,new Option('a','b',false,true).selected,new Option().outerHTML]);
+t('option clone',()=>{var o=new Option('a','b',false,true);return [o.cloneNode(true).selected];});
+t('select clone',()=>{s.selectedIndex=0;return sel(s.cloneNode(true));});
+t('innerHTML',()=>{var d=document.createElement('div');d.innerHTML='<select><option>1<option selected>2<option>3</select><input type=radio name=q checked>';return [sel(d.firstChild),c(...d.querySelectorAll('input'))];});
+t('selectedOptions',()=>{s.selectedIndex=1;var k=s.selectedOptions;var a=[Array.from(k).map(o=>o.id)];s.selectedIndex=0;a.push(Array.from(k).map(o=>o.id),k===s.selectedOptions);return a;});
+t('required',()=>{s.required=true;s.selectedIndex=-1;var a=[s.checkValidity()];s.selectedIndex=0;a.push(s.checkValidity());s.required=false;return a;});
+t('mutations',()=>{var m=new MutationObserver(()=>{});m.observe(f,{attributes:true,subtree:true});cb.checked=!cb.checked;r2.checked=true;s.selectedIndex=2;cb.click();return m.takeRecords().length;});
+t('form attr radio',()=>{var i=document.createElement('input');i.type='radio';i.name='r';i.setAttribute('form','f');document.body.appendChild(i);r1.checked=true;i.checked=true;var a=c(r1,i,out);i.remove();return a;});
+t('indeterminate',()=>{r1.checked=r2.checked=r3.checked=false;return [r1.matches(':indeterminate'),(r2.checked=true,r1.matches(':indeterminate')),f.querySelectorAll('input[type=radio]:checked').length];});
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"initial = [[false,true,false,false,true,true],[2,\"three\",[false,false,true]],[1,\"b\",[false,true]],[1,\"b\",[false,true,true]],[-1,\"\",[false,false]],[1,\"w\",[false,true]],[-1,\"\",[]],[1,\"2\",[false,true,false]]]",
+"check = [true,false,false,\"rgb(2, 2, 2)\",true,\"<input type=\\\"checkbox\\\" id=\\\"cb\\\">\"]",
+"uncheck default = [false,true,true,3]",
+"attr after dirty = [false,false]",
+"radio = [true,false,false,true,false,true,false,true,false,false,false]",
+"radio attr = [true,false,true]",
+"radio click = [true,false,false,\"in\",false,false,true,true,false,false]",
+"checkbox click = [false,false,true,false]",
+"events = [\"inputtrue\",\"changetrue\"]",
+"defaultChecked = [true,false]",
+"clone = [true,false]",
+"type change = [true,false,true,true]",
+"insert radio = [[true,false,false],[false,false,false],true]",
+"opt select = [[1,\"2\",[false,true,false]],true,false,true,\"rgb(3, 3, 3)\",1]",
+"opt unselect = [0,\"one\",[true,false,false]]",
+"index = [[2,\"three\",[false,false,true]],[-1,\"\",[false,false,false]],[-1,\"\",[false,false,false]]]",
+"value = [[1,\"2\",[false,true,false]],[-1,\"\",[false,false,false]],[0,\"one\",[true,false,false]]]",
+"none then add = [[0,\"one\",[true,false,false,false]],[0,\"one\",[true,false,false]]]",
+"add selected = [[3,\"n\",[false,false,false,true]],[0,\"one\",[true,false,false]],[0,\"one\",[true,false,false,false]],[0,\"one\",[true,false,false]]]",
+"add selected before = [[0,\"p\",[true,false,false,false]],[0,\"one\",[true,false,false]]]",
+"remove selected = [[0,\"one\",[true,false]],true,[1,\"2\",[false,true,false]]]",
+"attr on option = [[0,\"one\",[true,false,false]],[3,\"x\",[false,false,false,true]],[0,\"one\",[true,false,false,false]]]",
+"disabled first = [[1,\"b\",[false,true]],[1,\"b\",[false,true]],[0,\"a\",[true,false]]]",
+"multiple = [[0,\"a\",[true,true,true]],[0,\"a\",[true,false,true]],[\"m1\",\"m3\"],[1,\"b\",[false,true,false]],[2,\"c\",[false,false,true]],[-1,\"\",[false,false,false]]]",
+"multiple off = [[0,\"a\",[true,false,false]],[0,\"a\",[true,false,false]]]",
+"size = [[1,\"b\",[false,true]],[-1,\"\",[false,false]],[0,\"a\",[true,false]]]",
+"FormData = [\"r,on\"]",
+"reset = [[false,true,false,false,true],[2,\"three\",[false,false,true]],[1,\"b\",[false,true]],[1,\"b\",[false,true,true]],[0,\"a\",[true,false]],[1,\"2\",[false,true,false]]]",
+"reset dirty attr = [true,[1,\"2\",[false,true,false]],false]",
+"Option = [\"<option value=\\\"b\\\">a</option>\",\"<option value=\\\"b\\\" selected=\\\"\\\">a</option>\",false,true,\"<option></option>\"]",
+"option clone = [false]",
+"select clone = [2,\"three\",[false,false,true]]",
+"innerHTML = [[1,\"2\",[false,true,false]],[true]]",
+"selectedOptions = [[\"o2\"],[\"o1\"],true]",
+"required = [false,true]",
+"mutations = 0",
+"form attr radio = [false,true,true]",
+"indeterminate = [true,false,1]"
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

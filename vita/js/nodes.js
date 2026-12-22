@@ -459,16 +459,44 @@ placeMembers(P,DOCP,PLACE,ROWS.map(function(r){return PROTO[r[0]];}),
    it, screen, visualViewport) through the prelude's own listeners. They
    were the node ones alone, so a page's own emitter never heard a thing */
 (function(){
- var J=NV.__vitaEventTargetJS,isNode=NV.__vitaIsNode;
+ var J=NV.__vitaEventTargetJS,isNode=NV.__vitaIsNode,
+  WP=W.Window&&W.Window.prototype,WT=NV.__vitaWindowTarget={},
+  DP=W.Document&&W.Document.prototype,DT=NV.__vitaDocumentTarget={},
+  of=NV.__vitaNativesOf;
  delete NV.__vitaEventTargetJS;
  if(!J||typeof isNode!=='function')return;
  [['addEventListener',2],['removeEventListener',2],['dispatchEvent',1]]
  .forEach(function(m){
   var k=m[0],n=T[k],j=J[k],f;
   if(typeof n!=='function'||typeof j!=='function')return;
-  f={[k]:function(){return (isNode(this)?n:j).apply(this,arguments);}}[k];
+  /* a window's are the bindings' own for it, this window's or another's:
+     they had been Window.prototype's, so a page that replaces
+     EventTarget.prototype's, as zone.js does, missed its window */
+  if(WP&&own.call(WP,k)){WT[k]=WP[k];delete WP[k];}
+  if(DP&&own.call(DP,k)){DT[k]=DP[k];delete DP[k];}
+  f={[k]:function(){
+   if(isNode(this))return n.apply(this,arguments);
+   var w=WT[k],o;
+   if(this===W.document&&DT[k])return DT[k].apply(this,arguments);
+   if(w!==undefined){
+    if(this===W||this===undefined||this===null)return w.apply(W,arguments);
+    o=of(this);
+    if(o&&o.__vitaWindowTarget)
+     return o.__vitaWindowTarget[k].apply(this,arguments);
+    if(this.nodeType===9&&this.defaultView&&(o=of(this.defaultView))&&
+       o.__vitaDocumentTarget&&o.__vitaDocumentTarget[k])
+     return o.__vitaDocumentTarget[k].apply(this,arguments);}
+   return j.apply(this,arguments);}}[k];
   define(f,'length',{value:m[1],configurable:true});
   define(T,k,{value:f,writable:true,enumerable:true,configurable:true});});
+ /* the window's chain: Window.prototype, its named properties object
+    (named access, qjs.c), EventTarget.prototype. The global names itself
+    through it, where it had said [object global] */
+ if(WP&&typeof NV.__vitaWindowProperties==='function'){
+  var wp=NV.__vitaWindowProperties(T);
+  if(wp)Object.setPrototypeOf(WP,wp);
+  delete NV.__vitaWindowProperties;}
+ delete W[Symbol.toStringTag];
 })();
 /* what each node is says its own prototype now, not P's getters; an SVG
    element still names its own kind */
@@ -478,6 +506,24 @@ if(tag&&tag.get)['SVGElement','SVGGraphicsElement'].forEach(function(n){
  var o=PROTO[n];
  define(o,Symbol.toStringTag,{configurable:true,get:function(){
   return this===o?n:tag.get.call(this);}});});
+/* what a with statement, so an event handler attribute, does not find:
+   the methods named after old pages' own functions */
+[[E,'after append before prepend remove replaceChildren replaceWith slot'],
+ [PROTO.CharacterData,'after before remove replaceWith'],
+ [W.Document&&W.Document.prototype,'append fullscreen prepend replaceChildren'],
+ [PROTO.DocumentFragment,'append prepend replaceChildren'],
+ [PROTO.DocumentType,'after before remove replaceWith']].forEach(function(r){
+ var u=Object.create(null);
+ if(!r[0])return;
+ r[1].split(' ').forEach(function(k){u[k]=true;});
+ define(r[0],Symbol.unscopables,{value:u,configurable:true});});
+/* a link's string is its address, as HTMLHyperlinkElementUtils has it */
+[PROTO.HTMLAnchorElement,PROTO.HTMLAreaElement].forEach(function(o){
+ if(o)define(o,'toString',{value:{toString(){return this.href;}}.toString,
+  writable:true,enumerable:true,configurable:true});});
+/* a form is iterated as an array is, over its controls */
+if(PROTO.HTMLFormElement)define(PROTO.HTMLFormElement,Symbol.iterator,
+ {value:Array.prototype.values,writable:true,enumerable:false,configurable:true});
 /* a doctype is the parser's, or the document implementation's: the one
    the prelude makes when that cannot be is not a page's to construct */
 (function(){

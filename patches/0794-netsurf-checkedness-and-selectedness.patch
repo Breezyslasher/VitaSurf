@@ -1,0 +1,651 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 068d141..e4ac399 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -2672,10 +2672,9 @@ css_error node_is_disabled(void *pw, void *node, bool *match)
+ css_error node_is_checked(void *pw, void *node, bool *match)
+ {
+ 	/*
+-	 * The checked attribute on an input, or selected on an option
+-	 * (VitaSurf: was a stub that never matched). This is the
+-	 * markup's state, not the form gadget's: toggling a box does
+-	 * not restyle its label yet.
++	 * A checkbox or radio button that is checked, or an option that is
++	 * selected, as they are now (VitaSurf), which the checked and
++	 * selected attributes only begin.
+ 	 */
+ 	dom_node *n = node;
+ 	dom_string *name;
+@@ -2688,11 +2687,23 @@ css_error node_is_checked(void *pw, void *node, bool *match)
+ 		return CSS_OK;
+ 
+ 	if (dom_string_caseless_isequal(name, corestring_dom_input)) {
+-		if (dom_element_has_attribute(n, corestring_dom_checked,
+-				match) != DOM_NO_ERR)
+-			*match = false;
++		dom_string *type = NULL;
++
++		if (dom_element_get_attribute(n, corestring_dom_type,
++				&type) == DOM_NO_ERR && type != NULL) {
++			if (strcasecmp(dom_string_data(type), "checkbox") == 0 ||
++					strcasecmp(dom_string_data(type),
++						"radio") == 0) {
++				if (dom_html_input_element_get_checked(
++						(dom_html_input_element *) n,
++						match) != DOM_NO_ERR)
++					*match = false;
++			}
++			dom_string_unref(type);
++		}
+ 	} else if (dom_string_caseless_isequal(name, corestring_dom_option)) {
+-		if (dom_element_has_attribute(n, corestring_dom_selected,
++		if (dom_html_option_element_get_selected(
++				(dom_html_option_element *) n,
+ 				match) != DOM_NO_ERR)
+ 			*match = false;
+ 	}
+@@ -3287,9 +3298,24 @@ static css_error node_is_pseudo(void *pw, void *node, lwc_string *name,
+ 					match);
+ 		}
+ 	} else if (pseudo_named(name, "indeterminate")) {
+-		/* a progress bar with no value; a checkbox made
+-		 * indeterminate from script is not seen from here */
+-		if (pseudo_tag_is(n, "progress")) {
++		/* a progress bar with no value, a checkbox a script made
++		 * so, or a radio button with none of its group checked */
++		if (pseudo_tag_is(n, "input")) {
++			char type[24] = "";
++
++			pseudo_input_type(n, type, sizeof(type));
++			if (strcmp(type, "checkbox") == 0) {
++				dom_html_input_element_vita_get_indeterminate(
++					(dom_html_input_element *) n, match);
++			} else if (strcmp(type, "radio") == 0) {
++				bool checked = true;
++
++				dom_html_input_element_vita_group_checked(
++					(dom_html_input_element *) n,
++					&checked);
++				*match = !checked;
++			}
++		} else if (pseudo_tag_is(n, "progress")) {
+ 			bool has = false;
+ 
+ 			dom_element_has_attribute(n, corestring_dom_value,
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 42386b5..e6dfe4b 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -651,8 +651,9 @@ static bool box_select_add_option(struct form_control *control, dom_node *n)
+ 	if (value == NULL)
+ 		goto no_memory;
+ 
+-	if (dom_element_has_attribute(n, corestring_dom_selected, &selected) != DOM_NO_ERR) {
+-		/* Assume not selected if we can't read the attribute presence */
++	if (dom_html_option_element_get_selected((dom_html_option_element *) n,
++			&selected) != DOM_NO_ERR) {
++		/* Assume not selected if we can't read it */
+ 		selected = false;
+ 	}
+ 
+@@ -1869,19 +1870,12 @@ box_select(dom_node *n,
+ 	box_add_child(inline_container, inline_box);
+ 	box_add_child(box, inline_container);
+ 
+-	if (gadget->data.select.multiple == false &&
+-			gadget->data.select.num_selected == 0) {
+-		gadget->data.select.current = gadget->data.select.items;
+-		gadget->data.select.current->initial_selected =
+-			gadget->data.select.current->selected = true;
+-		gadget->data.select.num_selected = 1;
+-		dom_html_option_element_set_selected(
+-				gadget->data.select.current->node, true);
+-	}
+-
++	/* a select of one with none selected shows nothing: libdom gives
++	 * it its first option unless a script asked for none (VitaSurf) */
+ 	if (gadget->data.select.num_selected == 0)
+ 		inline_box->text = talloc_strdup(content->bctx,
+-				messages_get("Form_None"));
++				gadget->data.select.multiple ?
++				messages_get("Form_None") : "");
+ 	else if (gadget->data.select.num_selected == 1)
+ 		inline_box->text = talloc_strdup(content->bctx,
+ 				gadget->data.select.current->text);
+diff --git a/content/handlers/html/form.c b/content/handlers/html/form.c
+index 9218149..0559551 100644
+--- a/content/handlers/html/form.c
++++ b/content/handlers/html/form.c
+@@ -60,6 +60,7 @@
+ #include "html/private.h"
+ #include "html/layout.h"
+ #include "html/box.h"
++#include "html/box_construct.h"
+ #include "html/box_inspect.h"
+ #include "html/font.h"
+ #include "html/form_internal.h"
+@@ -1305,6 +1306,137 @@ form_select_menu_scroll_callback(void *client_data,
+ }
+ 
+ 
++/** The text a closed select shows: the option selected. */
++static void form_select_label(html_content *html, struct form_control *control)
++{
++	struct box *inline_box;
++	const char *text;
++
++	if (control->box == NULL || control->box->children == NULL ||
++	    control->box->children->children == NULL) {
++		return;
++	}
++	inline_box = control->box->children->children;
++	if (control->data.select.num_selected == 1) {
++		text = control->data.select.current->text;
++	} else if (!control->data.select.multiple) {
++		text = "";
++	} else {
++		text = messages_get(control->data.select.num_selected == 0 ?
++				    "Form_None" : "Form_Many");
++	}
++	if (inline_box->text != NULL && strcmp(inline_box->text, text) == 0) {
++		return;
++	}
++	talloc_free(inline_box->text);
++	inline_box->text = talloc_strdup(html->bctx, text);
++	inline_box->length = inline_box->text != NULL ?
++			strlen(inline_box->text) : 0;
++	inline_box->width = control->box->width;
++}
++
++
++/** Take each option's selectedness from its element (VitaSurf). */
++static void form_select_sync(html_content *html, struct form_control *control)
++{
++	struct form_option *o;
++	bool changed = false;
++
++	control->data.select.num_selected = 0;
++	control->data.select.current = NULL;
++	for (o = control->data.select.items; o != NULL; o = o->next) {
++		bool now = false;
++
++		if (dom_html_option_element_get_selected(o->node, &now) !=
++				DOM_NO_ERR) {
++			now = o->selected;
++		}
++		changed = changed || now != o->selected;
++		o->selected = now;
++		if (now) {
++			control->data.select.num_selected++;
++			control->data.select.current = o;
++		}
++	}
++	if (changed) {
++		form_select_label(html, control);
++		if (control->box != NULL) {
++			html__redraw_a_box(html, control->box);
++		}
++	}
++}
++
++
++/** The control made for an element, or NULL; none is made for it here. */
++static struct form_control *form_control_of(html_content *html, dom_node *node)
++{
++	struct box *box = box_for_node(node);
++	struct form *f;
++	struct form_control *ctl;
++
++	if (box != NULL && box->gadget != NULL && box->gadget->node == node) {
++		return box->gadget;
++	}
++	for (f = html->forms; f != NULL; f = f->prev) {
++		for (ctl = f->controls; ctl != NULL; ctl = ctl->next) {
++			if (ctl->node == node) {
++				return ctl;
++			}
++		}
++	}
++	return NULL;
++}
++
++
++/* private interface described in html/form_internal.h */
++void form_control_state_sync(html_content *html, dom_node *node)
++{
++	struct form_control *ctl = NULL;
++	dom_node *n, *up = NULL;
++	dom_string *name = NULL;
++	bool option;
++
++	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL) {
++		return;
++	}
++	option = strcasecmp(dom_string_data(name), "OPTION") == 0;
++	dom_string_unref(name);
++
++	if (!option) {
++		bool checked = false;
++
++		ctl = form_control_of(html, node);
++		if (ctl == NULL || (ctl->type != GADGET_CHECKBOX &&
++				    ctl->type != GADGET_RADIO) ||
++		    dom_html_input_element_get_checked(
++				(dom_html_input_element *) node,
++				&checked) != DOM_NO_ERR ||
++		    checked == ctl->selected) {
++			return;
++		}
++		ctl->selected = checked;
++		if (ctl->box != NULL) {
++			html__redraw_a_box(html, ctl->box);
++		}
++		return;
++	}
++
++	/* the select it is in, itself or in an optgroup */
++	n = dom_node_ref(node);
++	while (ctl == NULL && dom_node_get_parent_node(n, &up) == DOM_NO_ERR &&
++	       up != NULL) {
++		dom_node_unref(n);
++		n = up;
++		up = NULL;
++		ctl = form_control_of(html, n);
++	}
++	dom_node_unref(n);
++	if (ctl != NULL && ctl->type == GADGET_SELECT) {
++		form_select_sync(html, ctl);
++	}
++}
++
++
+ /**
+  * Process a selection from a form select menu.
+  *
+@@ -1318,79 +1450,23 @@ form__select_process_selection(html_content *html,
+ 			       struct form_control *control,
+ 			       int item)
+ {
+-	struct box *inline_box;
+ 	struct form_option *o;
+ 	int count;
+-	nserror ret = NSERROR_OK;
+ 
+ 	assert(control != NULL);
+ 	assert(html != NULL);
+ 
+-	/**
+-	 * \todo Even though the form code is effectively part of the html
+-	 *        content handler, poking around inside contents is not good
+-	 */
+-
+-	inline_box = control->box->children->children;
+-
+ 	for (count = 0, o = control->data.select.items;
+-			o != NULL;
+-			count++, o = o->next) {
+-		if (!control->data.select.multiple && o->selected) {
+-			o->selected = false;
+-			dom_html_option_element_set_selected(o->node, false);
+-		}
+-
+-		if (count == item) {
+-			if (control->data.select.multiple) {
+-				if (o->selected) {
+-					o->selected = false;
+-					dom_html_option_element_set_selected(
+-							o->node, false);
+-					control->data.select.num_selected--;
+-				} else {
+-					o->selected = true;
+-					dom_html_option_element_set_selected(
+-							o->node, true);
+-					control->data.select.num_selected++;
+-				}
+-			} else {
+-				dom_html_option_element_set_selected(
+-						o->node, true);
+-				o->selected = true;
+-			}
+-		}
+-
+-		if (o->selected) {
+-			control->data.select.current = o;
+-		}
++	     o != NULL && count < item; count++) {
++		o = o->next;
+ 	}
+-
+-	talloc_free(inline_box->text);
+-	inline_box->text = 0;
+-
+-	if (control->data.select.num_selected == 0) {
+-		inline_box->text = talloc_strdup(html->bctx,
+-				messages_get("Form_None"));
+-	} else if (control->data.select.num_selected == 1) {
+-		inline_box->text = talloc_strdup(html->bctx,
+-				control->data.select.current->text);
+-	} else {
+-		inline_box->text = talloc_strdup(html->bctx,
+-				messages_get("Form_Many"));
++	if (o != NULL) {
++		/* in a select of one, libdom deselects the other */
++		dom_html_option_element_set_selected(o->node,
++				!control->data.select.multiple || !o->selected);
+ 	}
+-
+-	if (!inline_box->text) {
+-		ret = NSERROR_NOMEM;
+-		inline_box->length = 0;
+-	} else {
+-		inline_box->length = strlen(inline_box->text);
+-	}
+-	inline_box->width = control->box->width;
+-
+-	html__redraw_a_box(html, control->box);
+-
+-	return ret;
++	form_select_sync(html, control);
++	return NSERROR_OK;
+ }
+ 
+ 
+@@ -2032,10 +2108,10 @@ void form_radio_set(struct form_control *radio)
+ 			continue;
+ 
+ 		/* Other control is in the same radio button group: clear its
+-		 * selected state */
++		 * selected state (libdom clears the element's as this one's
++		 * is set) */
+ 		if (control->selected) {
+ 			control->selected = false;
+-			dom_html_input_element_set_checked(control->node, false);
+ 			html__redraw_a_box(radio->html, control->box);
+ 		}
+ 	}
+diff --git a/content/handlers/html/form_internal.h b/content/handlers/html/form_internal.h
+index 92731fb..beddc01 100644
+--- a/content/handlers/html/form_internal.h
++++ b/content/handlers/html/form_internal.h
+@@ -28,6 +28,7 @@
+ 
+ #include "netsurf/form.h"
+ 
++struct dom_node;
+ struct box;
+ struct form_control;
+ struct form_option;
+@@ -359,6 +360,12 @@ void form_gadget_update_value(struct form_control *control, char *value);
+  */
+ void form_gadget_sync_with_dom(struct form_control *control);
+ 
++/**
++ * Draw the control of a checkbox, radio button or option as the element's
++ * state is now (VitaSurf); one that has none is left alone.
++ */
++void form_control_state_sync(struct html_content *html, struct dom_node *node);
++
+ /**
+  * A range input's value as a number, sanitized as the HTML standard's
+  * range is (VitaSurf): within its min and max, on its step, the middle
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 5c03705..c7f6461 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2161,6 +2161,7 @@ struct html_container_size {
+ };
+ 
+ static void html_dynamic_relayout(void *p);
++static void html_state_restyle(void *p);
+ 
+ static struct box *html_box_of(dom_node *n)
+ {
+@@ -3252,6 +3253,14 @@ static void html_destroy(struct content *c)
+ 	struct form *f, *g;
+ 
+ 	guit->misc->schedule(-1, html_svg_refresh, html);
++	if (html->n_states > 0) {
++		unsigned si;
++
++		guit->misc->schedule(-1, html_state_restyle, html);
++		for (si = 0; si < html->n_states; si++)
++			dom_node_unref(html->states[si].node);
++		html->n_states = 0;
++	}
+ 	html_svg_forget(html);
+ 
+ 	NSLOG(netsurf, INFO, "content %p", c);
+@@ -3332,6 +3341,7 @@ static void html_destroy(struct content *c)
+ 
+ 		form_free(f);
+ 	}
++	html->forms = NULL;
+ 
+ 	imagemap_destroy(html);
+ 
+@@ -4942,6 +4952,7 @@ nserror html_init(void)
+ 	nserror error;
+ 
+ 	nscss_control_value = html_control_value;
++	dom_html_vita_set_state_changed(html_control_state_changed);
+ 
+ 	error = html_css_init();
+ 	if (error != NSERROR_OK)
+@@ -5691,6 +5702,90 @@ static void html_dynamic_reflow(void *p)
+ 		 html_reflow_ms_last);
+ }
+ 
++/*
++ * A checkbox, radio button or option whose state changed otherwise than
++ * by its attribute, by a tap or by script (VitaSurf): the control is
++ * drawn in it, and what :checked styles is selected again, as the page's
++ * own hamburger menus, tabs and switches of a hidden box and its label
++ * are made of nothing else. A tap had changed the attribute and restyled
++ * nothing.
++ */
++#define HTML_STATES_MAX 32
++
++static void html_state_restyle(void *p)
++{
++	html_content *c = p;
++	struct html_attr_change ch[HTML_STATES_MAX];
++	int result = BOX_RESTYLE_SAME;
++	char why[160] = "";
++	unsigned i, n = c->n_states;
++
++	memset(ch, 0, sizeof(ch));
++	for (i = 0; i < n; i++) {
++		ch[i].node = c->states[i].node;
++		ch[i].name = c->states[i].option ? corestring_dom_selected :
++				corestring_dom_checked;
++	}
++	if (!html_restyle_attrs(c, ch, n, &result, why, sizeof(why), 0)) {
++		guit->misc->schedule(50, html_state_restyle, c);
++		return;
++	}
++	for (i = 0; i < n; i++)
++		dom_node_unref(c->states[i].node);
++	c->n_states = 0;
++	if (result == BOX_RESTYLE_LAYOUT && !c->dynamic_relayout_pending) {
++		vita_log("form: a control's state laid the page out again: %s",
++			 why);
++		c->dynamic_relayout_pending = true;
++		c->dynamic_relayout_resting = false;
++		guit->misc->schedule(0, html_dynamic_relayout, c);
++	}
++}
++
++/* exported interface documented in html/private.h */
++void html_control_state_changed(dom_node *node)
++{
++	html_content *c = NULL;
++	dom_document *doc = NULL;
++	dom_string *tag = NULL;
++	bool option;
++	unsigned i;
++
++	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
++			doc == NULL)
++		return;
++	if (dom_node_get_user_data(doc,
++			corestring_dom___ns_key_html_content_data,
++			(void *) &c) != DOM_NO_ERR)
++		c = NULL;
++	dom_node_unref(doc);
++	if (c == NULL)
++		return;
++	form_control_state_sync(c, node);
++	if (dom_node_get_node_name(node, &tag) != DOM_NO_ERR || tag == NULL)
++		return;
++	option = strcasecmp(dom_string_data(tag), "OPTION") == 0;
++	dom_string_unref(tag);
++	if (c->jsthread != NULL) {
++		/* with the page's other changes */
++		js_control_state_changed(c->jsthread, node, option ?
++				corestring_dom_selected :
++				corestring_dom_checked);
++		return;
++	}
++	if (c->layout == NULL)
++		return;
++	for (i = 0; i < c->n_states; i++) {
++		if (c->states[i].node == node)
++			return;
++	}
++	if (c->n_states == HTML_STATES_MAX)
++		return;
++	c->states[c->n_states].node = dom_node_ref(node);
++	c->states[c->n_states++].option = option;
++	guit->misc->schedule(0, html_state_restyle, c);
++}
++
+ static void html_dynamic_relayout(void *p)
+ {
+ 	html_content *c = p;
+@@ -9102,6 +9197,17 @@ content_done:
+ 			is_source = strcasecmp(dom_string_data(tag),
+ 					"SOURCE") == 0;
+ 		}
++		/* a box checked and an option selected by their attributes
++		 * are the control's own state, drawn from it (VitaSurf) */
++		if (tag != NULL && ((strcasecmp(name, "checked") == 0 &&
++				strcasecmp(dom_string_data(tag),
++					"INPUT") == 0) ||
++				(strcasecmp(name, "selected") == 0 &&
++				strcasecmp(dom_string_data(tag),
++					"OPTION") == 0))) {
++			form_control_state_sync(c, ch->node);
++			special = false;
++		}
+ 		/* What an iframe's element says that draws nothing: its
+ 		 * browsing context's name, which takes the new one in place,
+ 		 * and what it lets its page do. The whole page had been built
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 3dddeaf..29a4f8f 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -212,6 +212,13 @@ typedef struct html_content {
+ 	/** a rebuild for a change of :hover or :focus is scheduled
+ 	 * (VitaSurf) */
+ 	bool dynamic_relayout_pending;
++	/** controls whose state changed on a page with no script, to be
++	 * restyled together (html_state_restyle, VitaSurf) */
++	struct {
++		struct dom_node *node;
++		bool option;
++	} states[32];
++	unsigned n_states;
+ 	/** and it waits for the pointer to rest (VitaSurf) */
+ 	bool dynamic_relayout_resting;
+ 	/** html_dynamic_reflow is scheduled: restyled boxes wait to be
+@@ -1234,6 +1241,12 @@ bool html_node_detached(dom_node *node);
+  * to its gadget (VitaSurf) */
+ void html_control_value_changed(html_content *htmlc, dom_node *node);
+ 
++/**
++ * A checkbox, radio button or option came to be in another state without
++ * its attribute changing (VitaSurf); libdom calls it.
++ */
++void html_control_state_changed(struct dom_node *node);
++
+ /* the form an empty date or time input's text takes (yyyy-mm-dd and the
+  * like), or NULL for any other (VitaSurf) */
+ const char *html_input_format_hint(dom_node *node);
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 9f3a080..bf8ac26 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -417,6 +417,7 @@ text_redraw(const char *utf8_text,
+  * \param  width     dimensions of checkbox
+  * \param  height    dimensions of checkbox
+  * \param  selected  the checkbox is selected
++ * \param  indeterminate  a script made it neither, drawn as a bar
+  * \param  ctx	     current redraw context
+  * \return true if successful, false otherwise
+  */
+@@ -540,7 +541,7 @@ static bool html_redraw_colour_well(const struct box *box, int x, int y,
+ }
+ 
+ static bool html_redraw_checkbox(int x, int y, int width, int height,
+-		bool selected, const colour *accent,
++		bool selected, bool indeterminate, const colour *accent,
+ 		const struct redraw_context *ctx)
+ {
+ 	double z;
+@@ -558,7 +559,7 @@ static bool html_redraw_checkbox(int x, int y, int width, int height,
+ 
+ 	/* a checked box in the page's accent colour, the mark across it
+ 	 * in black or white (VitaSurf) */
+-	if (selected && accent != NULL) {
++	if ((selected || indeterminate) && accent != NULL) {
+ 		afill.fill_colour = *accent;
+ 		amark.stroke_colour = html_accent_mark(*accent);
+ 		rect.x0 = x;
+@@ -625,6 +626,13 @@ mark:
+ 	if (z == 0) {
+ 		z = 1;
+ 	}
++	if (indeterminate) {
++		rect.x0 = x + z + z;
++		rect.y0 = y + height / 2 - (height >= 12 ? 1 : 0);
++		rect.x1 = x + width - z - z + 1;
++		rect.y1 = y + height / 2 + 1;
++		return ctx->plot->rectangle(ctx, blob, &rect) == NSERROR_OK;
++	}
+ 	if (selected) {
+ 		if (width < 12 || height < 12) {
+ 			/* render a solid box instead of a tick */
+@@ -9986,9 +9994,14 @@ outline_done:
+ 	} else if (box->gadget && box->gadget->type == GADGET_CHECKBOX) {
+ 		colour accent = 0;
+ 		bool has = html_accent(box, &accent);
++		bool neither = false;
+ 
++		if (box->gadget->node != NULL)
++			dom_html_input_element_vita_get_indeterminate(
++				(dom_html_input_element *) box->gadget->node,
++				&neither);
+ 		if (!html_redraw_checkbox(x + padding_left, y + padding_top,
+-				width, height, box->gadget->selected,
++				width, height, box->gadget->selected, neither,
+ 				has ? &accent : NULL, ctx))
+ 			return false;
+ 
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index c8edd65..f4e01c0 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -155,6 +155,13 @@ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc,
+  */
+ void js_box_scrolled(jsthread *thread, struct dom_node *node);
+ 
++/**
++ * A checkbox, radio button or option is in another state (VitaSurf): it is
++ * restyled with the page's other changes, as for a change of attr.
++ */
++void js_control_state_changed(jsthread *thread, struct dom_node *node,
++		struct dom_string *attr);
++
+ /**
+  * A CSS transition (iterations 0, name the property) or animation
+  * (iterations its count, -1 for one without end, name the animation)
