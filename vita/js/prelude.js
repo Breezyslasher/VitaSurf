@@ -113,38 +113,8 @@ Object.defineProperty(P,'lastElementChild',{configurable:true,get:function(){var
 Object.defineProperty(P,'parentElement',{configurable:true,get:function(){var p=this.parentNode;return p&&p.nodeType===1?p:null;}});
 Object.defineProperty(P,'innerText',{configurable:true,get:function(){return this.textContent;},set:function(v){this.textContent=v;}});
 Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';}});
-/* A canvas, an image and a video report width and height as numbers,
-   and a charting library does arithmetic with them: as strings every
-   size it worked out came out as text joined together (VitaSurf). */
-var NUMERIC_SIZE=' CANVAS IMG VIDEO ';
-['width','height'].forEach(function(a){Object.defineProperty(P,a,{configurable:true,
- get:function(){if(NUMERIC_SIZE.indexOf(' '+this.tagName+' ')<0)return undefined;
-  var v=this.getAttribute(a);
-  if(v===null||v==='')return this.tagName==='CANVAS'?(a==='width'?300:150):0;
-  var n=parseInt(v,10);return isNaN(n)?0:n;},
- set:function(v){if(NUMERIC_SIZE.indexOf(' '+this.tagName+' ')<0)
-   return shadowProp(this,a,v);
-  this.setAttribute(a,String(Math.max(0,Math.round(Number(v))||0)));}});});
 ['value','type','name','title','alt','rel','target','method','placeholder','lang','dir','htmlFor','content','charset','width','height'].forEach(function(a){var attr=a==='htmlFor'?'for':a;
- /* width and height on a canvas, an image or a video are numbers, and
-    the accessors above already answer for those elements */
- var numeric=(a==='width'||a==='height');
  Object.defineProperty(P,a,{configurable:true,get:function(){
-  if(numeric&&NUMERIC_SIZE.indexOf(' '+this.tagName+' ')>=0){
-   /* an image being rendered gives its drawn content size, as the
-      HTML standard has it, else the attribute, else its picture's own
-      (VitaSurf); the attribute alone had read 0 for an image sized
-      by CSS */
-   if(this.tagName==='IMG'){
-    var ib=NV.__vitaBox(this);
-    if(ib)return Math.max(0,ib[4+(a==='width'?0:1)]-
-     (a==='width'?(ib[13]||0)+(ib[15]||0):(ib[14]||0)+(ib[16]||0)));
-    var iv=this.getAttribute(a);
-    if(iv!==null&&iv!==''){var ii=parseInt(iv,10);return isNaN(ii)?0:ii;}
-    var st=NV.__vitaImageState(this);return st?st[a==='width'?0:1]:0;}
-   var nv=this.getAttribute(a);
-   if(nv===null||nv==='')return this.tagName==='CANVAS'?(a==='width'?300:150):0;
-   var nn=parseInt(nv,10);return isNaN(nn)?0:nn;}
   if(!reflectsOn(this,a))return undefined;var v=this.getAttribute(attr);return v===null?'':v;},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(attr,String(v));}});});
 /* The URL-valued attributes reflect as resolved absolute URLs, not as
  * written. getAttribute still gives what the document said. Code tests
@@ -6245,32 +6215,83 @@ function selectionApplies(e){
  return e.tagName==='TEXTAREA'||(e.tagName==='INPUT'&&SELECTION_TYPES[inputType(e)]===1);}
 function noSelection(e,what){
  return new DOMException("Failed to "+what+" on 'HTMLInputElement': The input element's type ('"+inputType(e)+"') does not support selection.",'InvalidStateError');}
-['selectionStart','selectionEnd'].forEach(function(k){Object.defineProperty(P,k,{configurable:true,
+/* The start, end and direction, and the value they were for. Nothing says
+ * when the user has typed, so the value is compared: one set or typed since
+ * leaves the caret at its end, and one that only follows the attribute or
+ * the text keeps the place, clamped. */
+var SEL_OF=new WeakMap(),SEL_TOLD=new WeakSet();
+function selOf(e){
+ var v=String(e.value||''),r=SEL_OF.get(e),n=v.length;
+ if(!r){n=NV.__vitaInputValue(e,undefined)?n:0;
+  SEL_OF.set(e,r={s:n,e:n,d:'forward',v:v});}
+ else if(r.v!==v){
+  if(NV.__vitaInputValue(e,undefined)){r.s=r.e=n;r.d='forward';}
+  else{r.s=Math.min(r.s,n);r.e=Math.min(r.e,n);}
+  r.v=v;}
+ return r;}
+function selSet(e,s,n,d){
+ var r=selOf(e),len=r.v.length;
+ n=Math.min(n,len);s=Math.min(s,n);d=d==='backward'?d:'forward';
+ if(r.s===s&&r.e===n&&r.d===d)return;
+ r.s=s;r.e=n;r.d=d;
+ if(!SEL_TOLD.has(e)){SEL_TOLD.add(e);
+  setTimeout(function(){SEL_TOLD.delete(e);
+   e.dispatchEvent(uaEvent(new Event('selectionchange',{bubbles:true})));},0);}
+ setTimeout(function(){e.dispatchEvent(uaEvent(new Event('select',{bubbles:true})));},0);}
+/* the caret at the end, as a form's reset leaves it */
+function selEnd(e){
+ if(selectionApplies(e)){var v=String(e.value||''),n=v.length;
+  SEL_OF.set(e,{s:n,e:n,d:'forward',v:v});}}
+['selectionStart','selectionEnd'].forEach(function(k,end){Object.defineProperty(P,k,{configurable:true,
  get:function(){
-  if(this.tagName==='INPUT'&&!selectionApplies(this))return null;
-  return this['__'+k]===undefined?String(this.value||'').length:Math.min(this['__'+k],String(this.value||'').length);},
+  if(!selectionApplies(this))return this.tagName==='INPUT'?null:undefined;
+  var r=selOf(this);return end?r.e:r.s;},
  set:function(v){
-  if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"set the '"+k+"' property");
-  this['__'+k]=Number(v)>>>0;}});});
+  if(!selectionApplies(this)){
+   if(this.tagName==='INPUT')throw noSelection(this,"set the '"+k+"' property");
+   return shadowProp(this,k,v);}
+  var r=selOf(this);v=Number(v)>>>0;
+  if(end)selSet(this,Math.min(r.s,v),v,r.d);else selSet(this,v,Math.max(r.e,v),r.d);}});});
 Object.defineProperty(P,'selectionDirection',{configurable:true,
  get:function(){
-  if(this.tagName==='INPUT'&&!selectionApplies(this))return null;
-  return this.__selectionDirection||'none';},
+  if(!selectionApplies(this))return this.tagName==='INPUT'?null:undefined;
+  return selOf(this).d;},
  set:function(v){
-  if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"set the 'selectionDirection' property");
-  this.__selectionDirection=String(v);}});
+  if(!selectionApplies(this)){
+   if(this.tagName==='INPUT')throw noSelection(this,"set the 'selectionDirection' property");
+   return shadowProp(this,'selectionDirection',v);}
+  var r=selOf(this);selSet(this,r.s,r.e,String(v));}});
 P.setSelectionRange=function(s,e,d){
- if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"execute 'setSelectionRange'");
- this.selectionStart=s;this.selectionEnd=e;
- this.selectionDirection=d||'none';this.dispatchEvent(uaEvent(new Event('select')));};
-P.setRangeText=function(rep,s,e){
- if(this.tagName==='INPUT'&&!selectionApplies(this))throw noSelection(this,"execute 'setRangeText'");
- var v=String(this.value||'');
- if(s===undefined){s=this.selectionStart;e=this.selectionEnd;}
- this.value=v.slice(0,s)+String(rep)+v.slice(e);};
+ needArgs(arguments.length,2,'setSelectionRange');
+ if(!selectionApplies(this))throw noSelection(this,"execute 'setSelectionRange'");
+ selSet(this,Number(s)>>>0,Number(e)>>>0,d===undefined?'':String(d));};
+P.setRangeText=function(rep,s,e,mode){
+ var n=arguments.length,r,v,len,ns,ne,end;
+ needArgs(n,1,'setRangeText');
+ rep=String(rep);
+ function bad(C,m,x){return new C("Failed to execute 'setRangeText' on '"+
+  (mode===0?'HTMLInputElement':'HTMLTextAreaElement')+"': "+m,x);}
+ var how=mode===undefined?'preserve':String(mode);mode=this.tagName==='INPUT'?0:1;
+ if(n===2)throw bad(TypeError,'Overload resolution failed.');
+ if(!/^(select|start|end|preserve)$/.test(how))
+  throw bad(TypeError,"The provided value '"+how+"' is not a valid enum value of type SelectionMode.");
+ if(!selectionApplies(this))throw noSelection(this,"execute 'setRangeText'");
+ r=selOf(this);v=r.v;len=v.length;ns=r.s;ne=r.e;
+ if(n===1){s=ns;e=ne;}
+ else{s=Number(s)>>>0;e=Number(e)>>>0;}
+ if(s>e)throw bad(DOMException,'The provided start value ('+s+') is larger than the provided end value ('+e+').','IndexSizeError');
+ s=Math.min(s,len);e=Math.min(e,len);end=s+rep.length;
+ this.value=v.slice(0,s)+rep+v.slice(e);
+ if(how==='select'){ns=s;ne=end;}
+ else if(how==='start')ns=ne=s;
+ else if(how==='end')ns=ne=end;
+ else{
+  var by=rep.length-(e-s);
+  if(ns>e)ns+=by;else if(ns>s)ns=s;
+  if(ne>e)ne+=by;else if(ne>s)ne=end;}
+ selSet(this,ns,ne,'');};
 P.select=function(){
- if(this.tagName==='INPUT'&&!selectionApplies(this))return;
- this.setSelectionRange(0,String(this.value||'').length);};
+ if(selectionApplies(this))selSet(this,0,selOf(this).v.length,'');};
 P.showPicker=GAP('input.showPicker');
 Object.defineProperty(P,'files',{configurable:true,get:function(){
  if(this.tagName!=='INPUT'||this.type!=='file')return null;
@@ -6283,9 +6304,24 @@ Object.defineProperty(P,'indeterminate',{configurable:true,
 Object.defineProperty(P,'list',{configurable:true,get:function(){
  var id=this.getAttribute('list');var e=id?D.getElementById(id):null;
  return e&&e.tagName==='DATALIST'?e:null;}});
+/* a textarea's default is the text of its own text nodes; an output's its
+   text until its value is set, and then what that was or is given */
+var OUTPUT_DEFAULT=new WeakMap();
 Object.defineProperty(P,'defaultValue',{configurable:true,
- get:function(){return this.tagName==='TEXTAREA'?this.textContent:(this.getAttribute('value')||'');},
- set:function(v){if(this.tagName==='TEXTAREA')this.textContent=v;else this.setAttribute('value',String(v));}});
+ get:function(){
+  var t=this.tagName,c,v='';
+  if(t==='INPUT')return this.getAttribute('value')||'';
+  if(t==='OUTPUT')return OUTPUT_DEFAULT.has(this)?OUTPUT_DEFAULT.get(this):this.textContent;
+  if(t!=='TEXTAREA')return undefined;
+  for(c=this.firstChild;c;c=c.nextSibling)if(c.nodeType===3||c.nodeType===4)v+=c.data;
+  return v;},
+ set:function(v){
+  var t=this.tagName;
+  if(t==='INPUT')this.setAttribute('value',String(v));
+  else if(t==='OUTPUT'){
+   if(OUTPUT_DEFAULT.has(this))OUTPUT_DEFAULT.set(this,String(v));else this.textContent=String(v);}
+  else if(t==='TEXTAREA')this.textContent=String(v);
+  else shadowProp(this,'defaultValue',v);}});
 Object.defineProperty(P,'textLength',{configurable:true,get:function(){return String(this.value||'').length;}});
 Object.defineProperty(P,'colorSpace',{configurable:true,get:function(){return 'limited-srgb';}});
 
@@ -6567,15 +6603,19 @@ Object.defineProperty(P,'index',{configurable:true,get:function(){
   get:function(){var t=this.tagName;
    if(t==='SELECT'){var i=this.selectedIndex,o=this.options;return i>=0&&o[i]?o[i].value:'';}
    if(t==='OPTION'){var v=this.getAttribute('value');return v===null?optionText(this):v;}
-   if(t==='TEXTAREA')return this.textContent;
+   if(t==='TEXTAREA')return NV.__vitaInputValue(this);
+   if(t==='OUTPUT')return this.textContent;
    if(t==='INPUT')return inputValueGet(this);
    return d.get.call(this);},
   set:function(v){var t=this.tagName;
    if(t==='SELECT'){var o=this.options,i,n=-1;v=String(v);
     for(i=0;i<o.length&&n<0;i++)if(o[i].value===v)n=i;
     NV.__vitaSelect(this,n);return;}
-   if(t==='TEXTAREA'){this.textContent=String(v);return;}
-   if(t==='INPUT'){inputValueSet(this,v);return;}
+   if(t==='TEXTAREA'){NV.__vitaInputValue(this,v===null?'':String(v));return;}
+   if(t==='INPUT'){inputValueSet(this,v===null?'':v);return;}
+   if(t==='OUTPUT'){
+    if(!OUTPUT_DEFAULT.has(this))OUTPUT_DEFAULT.set(this,this.textContent);
+    this.textContent=String(v);return;}
    d.set.call(this,v);}});})();
 /* requestSubmit fires submit (a SubmitEvent naming its submitter) and
    goes on unless it is cancelled; submit() does neither */
@@ -6689,10 +6729,12 @@ P.reset=function(){
   if(c.tagName==='SELECT'){NV.__vitaSelect(c,null);return;}
   if(c.type==='checkbox'||c.type==='radio'){NV.__vitaChecked(c,null);return;}
   if(c.tagName==='INPUT'){
-   if(valueMode(inputType(c))==='value'){RANGE_V.delete(c);NV.__vitaInputValue(c,null);}
+   if(valueMode(inputType(c))==='value'){RANGE_V.delete(c);NV.__vitaInputValue(c,null);selEnd(c);}
    else if(inputType(c)==='file')c.__vsFiles=null;
    return;}
-  c.value=c.defaultValue;});};
+  if(c.tagName==='TEXTAREA'){NV.__vitaInputValue(c,null);selEnd(c);}
+  else if(c.tagName==='OUTPUT'){
+   var dv=c.defaultValue;OUTPUT_DEFAULT.delete(c);c.textContent=dv;}});};
 
 /* --- image, script and link ---------------------------------------------
  * An image that has not loaded reports complete false and zero natural
@@ -12140,13 +12182,87 @@ reflectString([['vAlign','valign'],['cellPadding','cellpadding'],['cellSpacing',
  ['longDesc','longdesc'],'behavior','direction',['scrollAmount','scrollamount'],
  ['scrollDelay','scrolldelay']]);
 reflectBool([['trueSpeed','truespeed']]);
-['high','low','optimum'].forEach(function(k){Object.defineProperty(P,k,{configurable:true,
- get:function(){var v=parseFloat(this.getAttribute(k));return isNaN(v)?(k==='low'?0:1):v;},
- set:function(v){this.setAttribute(k,String(v));}});});
+/* The numbers a control or element reflects, by property and tag, as the
+ * standard's kinds of reflection have them (VitaSurf):
+ *  L a long, U an unsigned long, P one that cannot be 0 and falls back, S
+ *  one that throws for 0, N a long that throws for a negative, C one kept
+ *  within limits; each with its default, C with its limits after it. */
+var NUM_REFLECT={
+ maxLength:{INPUT:['N',-1],TEXTAREA:['N',-1]},minLength:{INPUT:['N',-1],TEXTAREA:['N',-1]},
+ size:{INPUT:['S',20],SELECT:['U',0]},cols:{TEXTAREA:['P',20]},rows:{TEXTAREA:['P',2]},
+ colSpan:{TD:['C',1,1,1000],TH:['C',1,1,1000]},rowSpan:{TD:['C',1,0,65534],TH:['C',1,0,65534]},
+ span:{COL:['C',1,1,1000],COLGROUP:['C',1,1,1000]},start:{OL:['L',1]},value:{LI:['L',0]},
+ hspace:{IMG:['U',0],OBJECT:['U',0],MARQUEE:['U',0]},vspace:{IMG:['U',0],OBJECT:['U',0],MARQUEE:['U',0]},
+ width:{CANVAS:['U',300],VIDEO:['U',0],PRE:['L',0],IMG:['U',0],INPUT:['U',0],SOURCE:['U',0]},
+ height:{CANVAS:['U',150],VIDEO:['U',0],IMG:['U',0],INPUT:['U',0],SOURCE:['U',0]},
+ scrollAmount:{MARQUEE:['U',6]},scrollDelay:{MARQUEE:['U',85]}};
+function numGet(e,a,r){
+ var v=e.getAttribute(a),k=r[0];
+ if(v===null)return r[1];
+ v=parseInt(v,10);
+ if(k==='C')return v>=0?Math.min(Math.max(v,r[2]),r[3]):r[1];
+ return v<=2147483647&&v>=(k==='L'?-2147483648:k==='P'||k==='S'?1:0)?v:r[1];}
+function numSet(e,p,a,r,v){
+ var k=r[0];
+ if(k==='L'||k==='N')v=Number(v)|0;
+ else{v=Number(v)>>>0;if(v>2147483647||(k==='P'&&v===0))v=r[1];}
+ if((k==='N'&&v<0)||(k==='S'&&v===0))
+  throw new DOMException("Failed to set the '"+p+"' property on '"+(e.tagName==='INPUT'?'HTMLInputElement':'HTMLTextAreaElement')+
+   "': The value provided "+(v?'('+v+') is not positive or 0.':'is 0, which is an invalid size.'),'IndexSizeError');
+ if(k==='N'){
+  var o=numGet(e,p==='maxLength'?'minlength':'maxlength',r);
+  if(o>=0&&(p==='maxLength'?v<o:v>o))
+   throw new DOMException("Failed to set the '"+p+"' property on '"+(e.tagName==='INPUT'?'HTMLInputElement':'HTMLTextAreaElement')+
+    "': The "+p+' provided ('+v+') is '+(p==='maxLength'?'less than the minimum':'greater than the maximum')+' bound ('+o+').','IndexSizeError');}
+ e.setAttribute(a,String(v));}
+/* an image drawn gives its box's size, a picture not laid out its own, and
+   an image button likewise */
+function imageSize(e,a,r){
+ if(e.tagName==='INPUT'&&inputType(e)!=='image')return 0;
+ var b=NV.__vitaBox(e),w=a==='width',v;
+ if(b)return Math.max(0,b[w?4:5]-(w?(b[13]||0)+(b[15]||0):(b[14]||0)+(b[16]||0)));
+ v=numGet(e,a,['U',-1]);
+ if(v>=0||e.tagName==='INPUT')return Math.max(0,v);
+ b=NV.__vitaImageState(e);return b?b[w?0:1]:0;}
+Object.keys(NUM_REFLECT).forEach(function(p){
+ var by=NUM_REFLECT[p],a=attrName(p),d=Object.getOwnPropertyDescriptor(P,p),
+  image=p==='width'||p==='height';
+ Object.defineProperty(P,p,{configurable:true,
+  get:function(){var t=this.tagName,r=by[t];
+   if(r===undefined)return d.get.call(this);
+   return image&&(t==='IMG'||t==='INPUT')?imageSize(this,a,r):numGet(this,a,r);},
+  set:function(v){var r=by[this.tagName];
+   if(r===undefined)d.set.call(this,v);else numSet(this,p,a,r,v);}});});
+/* a meter's and a progress bar's doubles, each kept within the others */
+function numAttr(e,a,dflt){var v=parseFloat(e.getAttribute(a));return isFinite(v)?v:dflt;}
+function between(v,lo,hi){return Math.max(lo,Math.min(v,hi));}
+function meterNum(e,k){
+ var lo=numAttr(e,'min',0),hi,l;
+ if(k==='min')return lo;
+ hi=Math.max(lo,numAttr(e,'max',1));
+ if(k==='max')return hi;
+ if(k==='value')return between(numAttr(e,k,0),lo,hi);
+ l=between(numAttr(e,'low',lo),lo,hi);
+ if(k==='low')return l;
+ if(k==='high')return between(numAttr(e,k,hi),l,hi);
+ return between(numAttr(e,k,(lo+hi)/2),lo,hi);}
+function progressNum(e,k){
+ var m=numAttr(e,'max',1);if(!(m>0))m=1;
+ return k==='max'?m:between(numAttr(e,'value',0),0,m);}
+['value','min','max','low','high','optimum'].forEach(function(k){
+ var d=Object.getOwnPropertyDescriptor(P,k);
+ Object.defineProperty(P,k,{configurable:true,
+  get:function(){var t=this.tagName;
+   return t==='METER'?meterNum(this,k):t==='PROGRESS'?progressNum(this,k):d?d.get.call(this):undefined;},
+  set:function(v){var t=this.tagName;
+   if(t!=='METER'&&t!=='PROGRESS'){if(d)d.set.call(this,v);else shadowProp(this,k,v);return;}
+   v=Number(v);
+   if(!isFinite(v))throw new TypeError("Failed to set the '"+k+"' property on '"+(t==='METER'?'HTMLMeterElement':'HTMLProgressElement')+"': The provided double value is non-finite.");
+   if(t==='PROGRESS'){if(k==='max'&&!(v>0))return;if(k==='value')v=Math.max(0,v);}
+   this.setAttribute(k,String(v));}});});
 Object.defineProperty(P,'position',{configurable:true,get:function(){
  if(this.tagName!=='PROGRESS')return undefined;
- return this.hasAttribute('value')?
-  (parseFloat(this.getAttribute('value'))||0)/(parseFloat(this.getAttribute('max'))||1):-1;}});
+ return this.hasAttribute('value')?this.value/this.max:-1;}});
 Object.defineProperty(P,'control',{configurable:true,get:function(){
  if(this.tagName!=='LABEL')return null;
  var f=this.getAttribute('for');
@@ -12883,42 +12999,22 @@ Object.defineProperty(P,'tabIndex',{configurable:true,
  * type was the attribute or nothing, and an input with no type attribute
  * is a text input; code switches on it.
  */
+var TYPE_SAID={TEXTAREA:'textarea',OUTPUT:'output',FIELDSET:'fieldset'};
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'type');
  Object.defineProperty(P,'type',{configurable:true,
   get:function(){
    var v=this.getAttribute('type');
    if(this.tagName==='INPUT')return inputType(this);
-   if(v!==null&&v!=='')return v;
-   if(this.tagName==='BUTTON')return 'submit';
-   if(this.tagName==='OL')return '1';
-   return '';},
-  set:d.set});
-})();
-/* value on a control is the current value; the attribute is the default
- * the form resets to. Writing the attribute is what makes the new value
- * render here, so keep doing that, and remember the default the first
- * time it is overwritten so defaultValue and reset still mean something.
- */
-(function(){
- var d=Object.getOwnPropertyDescriptor(P,'value');
- Object.defineProperty(P,'value',{configurable:true,get:d.get,
+   var t=this.tagName;
+   if(t==='BUTTON'){v=v===null?'':asciiLower(v);return v==='reset'||v==='button'?v:'submit';}
+   if(t==='SELECT')return this.hasAttribute('multiple')?'select-multiple':'select-one';
+   if(TYPE_SAID[t]!==undefined)return TYPE_SAID[t];
+   return v===null?'':v;},
   set:function(v){
-   if(!ownStateFor('value',v)&&this.tagName==='TEXTAREA'&&
-      !Object.prototype.hasOwnProperty.call(this,'__defaultValue')){
-    Object.defineProperty(this,'__defaultValue',{configurable:true,
-     writable:true,value:this.tagName==='TEXTAREA'?
-      String(this.textContent||''):(this.getAttribute('value')||'')});
-   }
-   d.set.call(this,v);}});
- var dv=Object.getOwnPropertyDescriptor(P,'defaultValue');
- Object.defineProperty(P,'defaultValue',{configurable:true,
-  get:function(){
-   return Object.prototype.hasOwnProperty.call(this,'__defaultValue')?
-    this.__defaultValue:dv.get.call(this);},
-  set:dv.set});
+   var t=this.tagName;
+   if(t!=='SELECT'&&TYPE_SAID[t]===undefined)d.set.call(this,v);}});
 })();
-
 /* --- reporting an error to the page -------------------------------------
  * qjs.c calls this for every uncaught exception. window.onerror and the
  * error event never fired, so a script that installs a handler to fall

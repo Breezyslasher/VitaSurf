@@ -1,0 +1,96 @@
+<!doctype html><meta charset=utf-8><title>T</title>
+<!-- A textarea's value apart from its text, its default value, reset and clones -->
+<body><form id=f><textarea id=t name=t>one</textarea></form>
+<script>
+var G=[],SKIP=[];
+var t=document.getElementById('t'),f=document.getElementById('f');
+function p(n){G.push(n, JSON.stringify([t.value,t.defaultValue,t.textContent,t.textLength,t.childNodes.length,t.selectionStart,t.selectionEnd]));}
+p('start');
+t.textContent='two';p('textContent');
+t.defaultValue='three\nx';p('default');
+t.value='val\r\nue\rz';p('value');
+t.textContent='four';p('text after dirty');
+t.defaultValue='five';p('default after dirty');
+f.reset();p('reset');
+t.appendChild(document.createTextNode('six'));p('append after reset');
+t.value='';p('empty');
+var c=t.cloneNode(true);G.push('clone',JSON.stringify([c.value,c.defaultValue]));
+t.value='dirt';c=t.cloneNode(false);G.push('clone shallow',JSON.stringify([c.value,c.defaultValue]));
+c=t.cloneNode(true);c.textContent='q';G.push('clone dirty',JSON.stringify([c.value,c.defaultValue]));
+t.value=null;p('null');
+t.value='abcdef';t.setSelectionRange(1,3);t.setRangeText('XY');p('setRangeText');
+t.textContent='gg';p('text content then');
+G.push(t.innerHTML,t.outerHTML);
+t.innerHTML='a&lt;b';p('innerHTML');f.reset();p('reset2');
+G.push(new URLSearchParams(new FormData(f)).toString());
+t.value='a\nb';G.push(new URLSearchParams(new FormData(f)).toString());
+var n=document.createElement('textarea');n.value='zz';G.push(n.outerHTML,n.value);n.append('ff');G.push(n.outerHTML,n.value);
+n=document.createElement('textarea');n.append('a',document.createElement('b'),'c');n.querySelector('b').textContent='no';G.push(n.value,n.defaultValue,n.textContent);
+var o=document.createElement('output');o.textContent='d';o.value='v';G.push(o.value,o.defaultValue,o.textContent);
+t.minLength=3;t.maxLength=5;t.value='ab';G.push(t.validity.valid,t.validity.tooShort,t.validity.tooLong);
+</script>
+
+<pre id="want-out"></pre>
+<script>
+var WANT = [
+"start",
+"[\"one\",\"one\",\"one\",3,1,0,0]",
+"textContent",
+"[\"two\",\"two\",\"two\",3,1,0,0]",
+"default",
+"[\"three\\nx\",\"three\\nx\",\"three\\nx\",7,1,0,0]",
+"value",
+"[\"val\\nue\\nz\",\"three\\nx\",\"three\\nx\",8,1,8,8]",
+"text after dirty",
+"[\"val\\nue\\nz\",\"four\",\"four\",8,1,8,8]",
+"default after dirty",
+"[\"val\\nue\\nz\",\"five\",\"five\",8,1,8,8]",
+"reset",
+"[\"five\",\"five\",\"five\",4,1,4,4]",
+"append after reset",
+"[\"fivesix\",\"fivesix\",\"fivesix\",7,2,4,4]",
+"empty",
+"[\"\",\"fivesix\",\"fivesix\",0,2,0,0]",
+"clone",
+"[\"\",\"fivesix\"]",
+"clone shallow",
+"[\"dirt\",\"\"]",
+"clone dirty",
+"[\"dirt\",\"q\"]",
+"null",
+"[\"\",\"fivesix\",\"fivesix\",0,2,0,0]",
+"setRangeText",
+"[\"aXYdef\",\"fivesix\",\"fivesix\",6,2,1,3]",
+"text content then",
+"[\"aXYdef\",\"gg\",\"gg\",6,1,1,3]",
+"gg",
+"<textarea id=\"t\" name=\"t\">gg<\/textarea>",
+"innerHTML",
+"[\"aXYdef\",\"a<b\",\"a<b\",6,1,1,3]",
+"reset2",
+"[\"a<b\",\"a<b\",\"a<b\",3,1,3,3]",
+"t=a%3Cb",
+"t=a%0Ab",
+"<textarea><\/textarea>",
+"zz",
+"<textarea>ff<\/textarea>",
+"zz",
+"ac",
+"ac",
+"anoc",
+"v",
+"d",
+"v",
+true,
+false,
+false
+];
+window.addEventListener('load', function () { setTimeout(function () {
+  var bad = [], i;
+  if (WANT) for (i = 0; i < Math.max(G.length, WANT.length); i++)
+    if (G[i] !== WANT[i]) bad.push(i + ': ' + G[i] + '\n   want ' + WANT[i]);
+  var r = WANT ? (bad.length ? 'FAIL ' + bad.join('\n') : 'PASS ' + G.length + ' cases') : '';
+  document.getElementById('want-out').textContent = r;
+  if (WANT) console.log(r); else G.forEach(function (l) { console.log('@@' + JSON.stringify(l)); });
+}, 300); });
+</script>

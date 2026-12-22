@@ -25271,7 +25271,7 @@ static JSValue win_vita_css_colour(JSContext *ctx, JSValueConst this_val,
 /*
  * __vitaInputValue(input[, value]) (VitaSurf): an input's value, which
  * stands apart from its value attribute once set (libdom's dirty value
- * flag), or with a second argument sets it and tells the page's gadget,
+ * flag), or a textarea's, which stands apart from its text; or with a second argument sets it and tells the page's gadget,
  * as no attribute change carries it there; with null as the second
  * argument the value goes back to following the attribute (form
  * reset), and with undefined it says whether the value stands apart.
@@ -25285,6 +25285,7 @@ static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *node;
 	dom_html_element_type tt;
 	dom_string *v = NULL;
+	bool area;
 	jsthread *home;
 
 	(void)this_val;
@@ -25294,12 +25295,17 @@ static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL ||
 	    dom_html_element_get_tag_type(node, &tt) != DOM_NO_ERR ||
-	    tt != DOM_HTML_ELEMENT_TYPE_INPUT) {
+	    (tt != DOM_HTML_ELEMENT_TYPE_INPUT &&
+	     tt != DOM_HTML_ELEMENT_TYPE_TEXTAREA)) {
 		return JS_UNDEFINED;
 	}
+	area = tt == DOM_HTML_ELEMENT_TYPE_TEXTAREA;
 	if (argc < 2) {
-		if (dom_html_input_element_get_value(
-			    (dom_html_input_element *)node, &v) != DOM_NO_ERR) {
+		if ((area ? dom_html_text_area_element_get_value(
+				    (dom_html_text_area_element *)node, &v) :
+			    dom_html_input_element_get_value(
+				    (dom_html_input_element *)node, &v)) !=
+		    DOM_NO_ERR) {
 			v = NULL;
 		}
 		return str_result(ctx, v);
@@ -25307,13 +25313,23 @@ static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
 	if (JS_IsUndefined(argv[1])) {
 		bool dirty = false;
 
-		dom_html_input_element_vita_value_dirty(
-			(dom_html_input_element *)node, &dirty);
+		if (area) {
+			dom_html_text_area_element_vita_value_dirty(
+				(dom_html_text_area_element *)node, &dirty);
+		} else {
+			dom_html_input_element_vita_value_dirty(
+				(dom_html_input_element *)node, &dirty);
+		}
 		return JS_NewBool(ctx, dirty);
 	}
 	if (JS_IsNull(argv[1])) {
-		dom_html_input_element_vita_reset_value(
-			(dom_html_input_element *)node);
+		if (area) {
+			dom_html_text_area_element_vita_reset_value(
+				(dom_html_text_area_element *)node);
+		} else {
+			dom_html_input_element_vita_reset_value(
+				(dom_html_input_element *)node);
+		}
 	} else {
 		size_t len = 0;
 		const char *s = JS_ToCStringLen(ctx, &len, argv[1]);
@@ -25326,8 +25342,13 @@ static JSValue win_vita_input_value(JSContext *ctx, JSValueConst this_val,
 		if (v == NULL) {
 			return JS_ThrowOutOfMemory(ctx);
 		}
-		dom_html_input_element_set_value(
-			(dom_html_input_element *)node, v);
+		if (area) {
+			dom_html_text_area_element_set_value(
+				(dom_html_text_area_element *)node, v);
+		} else {
+			dom_html_input_element_set_value(
+				(dom_html_input_element *)node, v);
+		}
 		dom_string_unref(v);
 	}
 	vita_dom_gen++;
