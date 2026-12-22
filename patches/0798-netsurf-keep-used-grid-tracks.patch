@@ -1,0 +1,89 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index c48c096..e36f66d 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -599,6 +599,13 @@ struct box {
+ 	 */
+ 	struct box *list_marker;
+ 
++	/**
++	 * A grid container's used track sizes, for a script that reads its
++	 * computed style (VitaSurf): how many columns, how many rows, then
++	 * the size of each in device pixels. Talloced with the box.
++	 */
++	int *grid_used;
++
+ 
+ 	/**
+ 	 * Form control data, or NULL if not a form control.
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 95d5eaa..72eb690 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -195,6 +195,7 @@ box_create(css_select_results *styles,
+ 	box->cached_place_below_level = 0;
+ 	box->list_value = 1;
+ 	box->list_marker = NULL;
++	box->grid_used = NULL;
+ 	box->col = NULL;
+ 	box->col_specs = NULL;
+ 	box->gadget = NULL;
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 5f68075..19a4e51 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -42,6 +42,7 @@
+ #include <string.h>
+ 
+ #include "utils/log.h"
++#include "utils/talloc.h"
+ #include "utils/utils.h"
+ 
+ #include "html/box.h"
+@@ -2677,6 +2678,37 @@ static void grid_ctx_destroy(struct grid_ctx *ctx)
+ 	free(ctx->occ);
+ }
+ 
++/**
++ * Keep the used track sizes with the box (VitaSurf), in memory it has
++ * already where there are as many as last time.
++ */
++static void grid_keep_used(const struct grid_ctx *ctx)
++{
++	struct box *grid = ctx->grid;
++	unsigned i, n = 2;
++
++	if (grid->grid_used == NULL ||
++			(unsigned) grid->grid_used[0] +
++			(unsigned) grid->grid_used[1] !=
++			ctx->n_cols + ctx->n_rows) {
++		int *used = talloc_array(grid, int,
++				2 + ctx->n_cols + ctx->n_rows);
++
++		if (used == NULL)
++			return;
++		talloc_free(grid->grid_used);
++		grid->grid_used = used;
++	}
++	grid->grid_used[0] = (int) ctx->n_cols;
++	grid->grid_used[1] = (int) ctx->n_rows;
++	for (i = 0; i < ctx->n_cols; i++)
++		grid->grid_used[n++] = ctx->cols[i].collapsed ? 0 :
++				ctx->cols[i].base;
++	for (i = 0; i < ctx->n_rows; i++)
++		grid->grid_used[n++] = ctx->rows[i].collapsed ? 0 :
++				ctx->rows[i].base;
++}
++
+ /**
+  * Resolve a gap value against the axis size.
+  */
+@@ -3272,6 +3304,8 @@ bool layout_grid(struct box *grid, int available_width,
+ 	}
+ 
+ 	success = true;
++	if (grid_measuring == 0)
++		grid_keep_used(&ctx);
+ 
+ 	/* percentage rows were auto while the grid's height was not known;
+ 	 * now it is, they are laid out again against it, the grid keeping

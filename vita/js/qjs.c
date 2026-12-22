@@ -18574,6 +18574,496 @@ static const css_unit_ctx *fresh_uctx(jsthread *thread,
 	return local;
 }
 
+/* ---- the rest of what libcss computes (VitaSurf) ---- */
+static const char *const sm_break[] = { NULL, "auto", "avoid", "always",
+	"left", "right", "page", "column", "avoid-page", "avoid-column" };
+static const char *const sm_touch_action[] = { NULL, "auto", "none", "pan-x",
+	"pan-y" };
+static const char *const sm_mix_blend_mode[] = { NULL, "normal", "multiply",
+	"screen", "overlay", "darken", "lighten", "color-dodge", "color-burn",
+	"hard-light", "soft-light", "difference", "exclusion", "hue",
+	"saturation", "color", "luminosity", "plus-lighter" };
+
+/* one breadth of a grid track as it was declared */
+static void sm_breadth(char *buf, size_t len, const css_computed_style *s,
+		const css_unit_ctx *uctx, uint8_t type, css_fixed v,
+		css_unit u, lwc_string *calc)
+{
+	char l[80];
+
+	switch (type) {
+	case CSS_GRID_TRACK_AUTO:
+		snprintf(buf, len, "auto");
+		break;
+	case CSS_GRID_TRACK_MIN_CONTENT:
+		snprintf(buf, len, "min-content");
+		break;
+	case CSS_GRID_TRACK_MAX_CONTENT:
+		snprintf(buf, len, "max-content");
+		break;
+	case CSS_GRID_TRACK_FR:
+		sm_number(l, sizeof(l), v);
+		snprintf(buf, len, "%sfr", l);
+		break;
+	default:
+		if (u == CSS_UNIT_CALC && calc != NULL)
+			snprintf(l, sizeof(l), "%s", lwc_string_data(calc));
+		else
+			sm_length(l, sizeof(l), s, uctx, v, u);
+		if (type == CSS_GRID_TRACK_FIT_CONTENT)
+			snprintf(buf, len, "fit-content(%s)", l);
+		else
+			snprintf(buf, len, "%s", l);
+		break;
+	}
+}
+
+/* a list of tracks as declared, an auto-repeat as repeat() */
+static void sm_tracks(JSContext *ctx, JSValue obj, const char *name,
+		const css_computed_style *s, const css_unit_ctx *uctx,
+		const css_computed_grid_track *t, const char *none)
+{
+	char buf[1024], a[96], b[96];
+	size_t n = 0;
+	int repeat = 0;
+
+	if (t == NULL || (t->min_type == CSS_GRID_TRACK_NONE)) {
+		sm_set(ctx, obj, name, none);
+		return;
+	}
+	if (t->flags & CSS_GRID_TRACK_FLAG_SUBGRID) {
+		sm_set(ctx, obj, name, "subgrid");
+		return;
+	}
+	for (;; t++) {
+		int rep = t->min_type == CSS_GRID_TRACK_NONE ? 0 :
+				t->flags & (CSS_GRID_TRACK_FLAG_AUTO_FILL |
+					CSS_GRID_TRACK_FLAG_AUTO_FIT);
+		uint32_t names[2] = { t->line_name, t->line_name2 };
+
+		if (repeat != 0 && rep == 0 && n < sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, ")");
+		if (names[0] != 0 && n < sizeof(buf)) {
+			lwc_string *l0 = css_grid_line_name(names[0]);
+			lwc_string *l1 = names[1] != 0 ?
+					css_grid_line_name(names[1]) : NULL;
+
+			if (l0 != NULL)
+				n += snprintf(buf + n, sizeof(buf) - n,
+						"%s[%s%s%s]", n > 0 ? " " : "",
+						lwc_string_data(l0),
+						l1 != NULL ? " " : "",
+						l1 != NULL ?
+						lwc_string_data(l1) : "");
+		}
+		if (t->min_type == CSS_GRID_TRACK_NONE || n >= sizeof(buf))
+			break;
+		if (rep != 0 && repeat == 0 && n < sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, "%srepeat(%s,",
+					n > 0 ? " " : "",
+					rep & CSS_GRID_TRACK_FLAG_AUTO_FIT ?
+					"auto-fit" : "auto-fill");
+		repeat = rep;
+		sm_breadth(a, sizeof(a), s, uctx, t->min_type, t->min_value,
+				t->min_unit, t->min_calc);
+		sm_breadth(b, sizeof(b), s, uctx, t->max_type, t->max_value,
+				t->max_unit, t->max_calc);
+		if (n >= sizeof(buf))
+			break;
+		/* a flexible track is minmax(auto, Nfr) */
+		if (strcmp(a, b) == 0 || (t->min_type == CSS_GRID_TRACK_AUTO &&
+				t->max_type == CSS_GRID_TRACK_FR))
+			n += snprintf(buf + n, sizeof(buf) - n, "%s%s",
+					n > 0 ? " " : "", b);
+		else
+			n += snprintf(buf + n, sizeof(buf) - n,
+					"%sminmax(%s, %s)", n > 0 ? " " : "",
+					a, b);
+	}
+	sm_set(ctx, obj, name, buf);
+}
+
+/* the used sizes of a grid's tracks, as a script counts its columns by */
+static void sm_used_tracks(JSContext *ctx, JSValue obj, const char *name,
+		const css_unit_ctx *uctx, const int *px, int count)
+{
+	char *buf, num[32];
+	size_t n = 0, room;
+	int i;
+
+	if (sm_want != NULL && strcmp(sm_want, name) != 0)
+		return;
+	if (count > 1000)
+		count = 1000;
+	room = (size_t) count * 24 + 1;
+	buf = malloc(room);
+	if (buf == NULL)
+		return;
+	buf[0] = '\0';
+	for (i = 0; i < count; i++) {
+		sm_number(num, sizeof(num), css_unit_device2css_px(
+				INTTOFIX(px[i]), uctx->device_dpi));
+		n += (size_t) snprintf(buf + n, room - n, "%s%spx",
+				i > 0 ? " " : "", num);
+	}
+	sm_set(ctx, obj, name, buf);
+	free(buf);
+}
+
+static void sm_grid_line(JSContext *ctx, JSValue obj, const char *name,
+		uint8_t type, int32_t v)
+{
+	char buf[SM_BUF];
+
+	if (type == CSS_GRID_LINE_SET && v >= CSS_GRID_LINE_NAME_BASE) {
+		lwc_string *l = css_grid_line_name(
+				(uint32_t) (v - CSS_GRID_LINE_NAME_BASE));
+
+		snprintf(buf, sizeof(buf), "%s",
+				l != NULL ? lwc_string_data(l) : "auto");
+	} else if (type == CSS_GRID_LINE_SET) {
+		snprintf(buf, sizeof(buf), "%d", (int) v);
+	} else if (type == CSS_GRID_LINE_SPAN) {
+		snprintf(buf, sizeof(buf), "span %d", (int) v);
+	} else {
+		snprintf(buf, sizeof(buf), "auto");
+	}
+	sm_set(ctx, obj, name, buf);
+}
+
+static void sm_counters(JSContext *ctx, JSValue obj, const char *name,
+		const css_computed_counter *c)
+{
+	char buf[SM_BUF];
+	size_t n = 0;
+
+	buf[0] = '\0';
+	for (; c != NULL && c->name != NULL && n < sizeof(buf); c++)
+		n += (size_t) snprintf(buf + n, sizeof(buf) - n, "%s%s %d",
+				n > 0 ? " " : "", lwc_string_data(c->name),
+				(int) FIXTOINT(c->value));
+	sm_set(ctx, obj, name, buf[0] != '\0' ? buf : "none");
+}
+
+static void sm_url(JSContext *ctx, JSValue obj, const char *name,
+		lwc_string *url)
+{
+	size_t len;
+	char *buf;
+
+	if (sm_want != NULL && strcmp(sm_want, name) != 0)
+		return;
+	if (url == NULL) {
+		sm_set(ctx, obj, name, "none");
+		return;
+	}
+	/* a gradient is kept as its function's text */
+	if (strstr(lwc_string_data(url), "gradient(") != NULL &&
+			strncmp(lwc_string_data(url), "data:", 5) != 0) {
+		sm_set(ctx, obj, name, lwc_string_data(url));
+		return;
+	}
+	len = lwc_string_length(url) + 8;
+	buf = malloc(len);
+	if (buf == NULL)
+		return;
+	snprintf(buf, len, "url(\"%s\")", lwc_string_data(url));
+	sm_set(ctx, obj, name, buf);
+	free(buf);
+}
+
+static void sm_text(JSContext *ctx, JSValue obj, const char *name,
+		bool set, lwc_string *text, const char *other)
+{
+	sm_set(ctx, obj, name, set && text != NULL ? lwc_string_data(text) :
+			other);
+}
+
+static void sm_rest(JSContext *ctx, JSValue obj, const css_computed_style *s,
+		const css_unit_ctx *uctx, const struct box *box)
+{
+	char buf[SM_BUF], a[48], b[48];
+	css_fixed h = 0, v = 0;
+	css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+	css_color colour = 0, c = 0;
+	int32_t i32 = 0;
+	lwc_string *str = NULL;
+	const css_computed_grid_track *t = NULL;
+	const css_computed_counter *cn = NULL;
+	uint8_t e;
+
+	css_computed_color(s, &colour);
+	e = css_computed_accent_color(s, &c);
+	if (e == CSS_ACCENT_COLOR_COLOR || e == CSS_ACCENT_COLOR_CURRENT_COLOR) {
+		sm_colour(buf, sizeof(buf), e == CSS_ACCENT_COLOR_COLOR ? c :
+				colour);
+		sm_set(ctx, obj, "accentColor", buf);
+	} else {
+		sm_set(ctx, obj, "accentColor", "auto");
+	}
+	e = css_computed_webkit_text_fill_color(s, &c);
+	sm_colour(buf, sizeof(buf), e == CSS_WEBKIT_TEXT_FILL_COLOR_COLOR ? c :
+			colour);
+	sm_set(ctx, obj, "webkitTextFillColor", buf);
+	sm_set(ctx, obj, "backgroundAttachment",
+			css_computed_background_attachment(s) ==
+			CSS_BACKGROUND_ATTACHMENT_FIXED ? "fixed" : "scroll");
+	SM_ENUM("touchAction", sm_touch_action, css_computed_touch_action(s));
+	SM_ENUM("mixBlendMode", sm_mix_blend_mode,
+			css_computed_mix_blend_mode(s));
+	/* page-break-after is another name for the one property, kept apart */
+	e = css_computed_break_after(s);
+	if (e == CSS_BREAK_AFTER_AUTO) {
+		e = css_computed_page_break_after(s);
+		e = e == CSS_PAGE_BREAK_AFTER_ALWAYS ? CSS_BREAK_AFTER_PAGE :
+				e == CSS_PAGE_BREAK_AFTER_AVOID ?
+				CSS_BREAK_AFTER_AVOID : CSS_BREAK_AFTER_AUTO;
+	}
+	SM_ENUM("breakAfter", sm_break, e);
+	e = css_computed_break_before(s);
+	if (e == CSS_BREAK_BEFORE_AUTO) {
+		e = css_computed_page_break_before(s);
+		e = e == CSS_PAGE_BREAK_BEFORE_ALWAYS ? CSS_BREAK_AFTER_PAGE :
+				e == CSS_PAGE_BREAK_BEFORE_AVOID ?
+				CSS_BREAK_AFTER_AVOID : CSS_BREAK_AFTER_AUTO;
+	}
+	SM_ENUM("breakBefore", sm_break, e);
+	e = css_computed_break_inside(s);
+	if (e == CSS_BREAK_INSIDE_AUTO && css_computed_page_break_inside(s) ==
+			CSS_PAGE_BREAK_INSIDE_AVOID)
+		e = CSS_BREAK_INSIDE_AVOID;
+	SM_ENUM("breakInside", sm_break, e);
+	sm_number(buf, sizeof(buf), css_computed_zoom(s));
+	sm_set(ctx, obj, "zoom", buf);
+
+	/* columns */
+	sm_set(ctx, obj, "columnFill", css_computed_column_fill(s) ==
+			CSS_COLUMN_FILL_AUTO ? "auto" : "balance");
+	sm_set(ctx, obj, "columnSpan", css_computed_column_span(s) ==
+			CSS_COLUMN_SPAN_ALL ? "all" : "none");
+	sm_len_prop(ctx, obj, "columnWidth", s, uctx, css_computed_column_width,
+			CSS_COLUMN_WIDTH_SET, "auto");
+	SM_ENUM("columnRuleStyle", sm_border_style,
+			css_computed_column_rule_style(s));
+	e = css_computed_column_rule_width(s, &h, &hu);
+	if (e == CSS_COLUMN_RULE_WIDTH_WIDTH)
+		sm_length(buf, sizeof(buf), s, uctx, h, hu);
+	else
+		snprintf(buf, sizeof(buf), "%s",
+				e == CSS_COLUMN_RULE_WIDTH_THIN ? "1px" :
+				e == CSS_COLUMN_RULE_WIDTH_THICK ? "5px" :
+				"3px");
+	sm_set(ctx, obj, "columnRuleWidth", buf);
+	e = css_computed_column_rule_color(s, &c);
+	sm_colour(buf, sizeof(buf), e == CSS_COLUMN_RULE_COLOR_COLOR ? c :
+			colour);
+	sm_set(ctx, obj, "columnRuleColor", buf);
+
+	i32 = 2;
+	css_computed_orphans(s, &i32);
+	snprintf(buf, sizeof(buf), "%d", (int) i32);
+	sm_set(ctx, obj, "orphans", buf);
+	i32 = 2;
+	css_computed_widows(s, &i32);
+	snprintf(buf, sizeof(buf), "%d", (int) i32);
+	sm_set(ctx, obj, "widows", buf);
+	if (css_computed_line_clamp(s, &i32) == CSS_LINE_CLAMP_SET) {
+		snprintf(buf, sizeof(buf), "%d", (int) FIXTOINT(i32));
+		sm_set(ctx, obj, "webkitLineClamp", buf);
+	} else {
+		sm_set(ctx, obj, "webkitLineClamp", "none");
+	}
+
+	/* clip, whose sides are of the old rect() */
+	{
+		css_computed_clip_rect r;
+
+		memset(&r, 0, sizeof(r));
+		if (css_computed_clip(s, &r) == CSS_CLIP_RECT) {
+			const bool autos[4] = { r.top_auto, r.right_auto,
+					r.bottom_auto, r.left_auto };
+			const css_fixed vs[4] = { r.top, r.right, r.bottom,
+					r.left };
+			const css_unit us[4] = { r.tunit, r.runit, r.bunit,
+					r.lunit };
+			size_t n = 0;
+			int k;
+
+			for (k = 0; k < 4; k++) {
+				if (autos[k])
+					snprintf(a, sizeof(a), "auto");
+				else
+					sm_length(a, sizeof(a), s, uctx, vs[k],
+							us[k]);
+				n += (size_t) snprintf(buf + n, sizeof(buf) - n,
+						"%s%s", k > 0 ? ", " : "rect(",
+						a);
+			}
+			snprintf(buf + n, sizeof(buf) - n, ")");
+			sm_set(ctx, obj, "clip", buf);
+		} else {
+			sm_set(ctx, obj, "clip", "auto");
+		}
+	}
+
+	/* containers, counters, quotes */
+	str = NULL;
+	e = css_computed_container_name(s, &str);
+	sm_text(ctx, obj, "containerName", str != NULL, str, "none");
+	e = css_computed_container_type(s);
+	sm_set(ctx, obj, "containerType", e == CSS_CONTAINER_TYPE_SIZE ?
+			"size" : e == CSS_CONTAINER_TYPE_INLINE_SIZE ?
+			"inline-size" : "normal");
+	css_computed_counter_increment(s, &cn);
+	sm_counters(ctx, obj, "counterIncrement", cn);
+	cn = NULL;
+	css_computed_counter_reset(s, &cn);
+	sm_counters(ctx, obj, "counterReset", cn);
+	cn = NULL;
+	css_computed_counter_set(s, &cn);
+	sm_counters(ctx, obj, "counterSet", cn);
+	str = NULL;
+	css_computed_list_style_image(s, &str);
+	sm_url(ctx, obj, "listStyleImage", str);
+
+	/* masks and border images */
+	str = NULL;
+	css_computed_mask_image(s, &str);
+	sm_url(ctx, obj, "maskImage", str);
+	e = css_computed_mask_size(s, &h, &hu, &v, &vu);
+	if (e == CSS_MASK_SIZE_SET) {
+		if (h == 0)
+			snprintf(a, sizeof(a), "auto");
+		else
+			sm_length(a, sizeof(a), s, uctx, h, hu);
+		sm_length(b, sizeof(b), s, uctx, v, vu);
+		if (v == 0)
+			snprintf(buf, sizeof(buf), "%s", a);
+		else
+			snprintf(buf, sizeof(buf), "%s %s", a, b);
+		sm_set(ctx, obj, "maskSize", buf);
+	} else {
+		sm_set(ctx, obj, "maskSize", e == CSS_MASK_SIZE_COVER ?
+				"cover" : e == CSS_MASK_SIZE_CONTAIN ?
+				"contain" : "auto");
+	}
+	h = v = 0;
+	hu = vu = CSS_UNIT_PCT;
+	if (css_computed_mask_position(s, &h, &hu, &v, &vu) ==
+			CSS_MASK_POSITION_SET) {
+		sm_length(a, sizeof(a), s, uctx, h, hu);
+		sm_length(b, sizeof(b), s, uctx, v, vu);
+		snprintf(buf, sizeof(buf), "%s %s", a, b);
+		sm_set(ctx, obj, "maskPosition", buf);
+	} else {
+		sm_set(ctx, obj, "maskPosition", "0% 0%");
+	}
+	str = NULL;
+	css_computed_border_image_source(s, &str);
+	sm_url(ctx, obj, "borderImageSource", str);
+	str = NULL;
+	css_computed_border_image_slice(s, &str);
+	sm_text(ctx, obj, "borderImageSlice", str != NULL, str, "100%");
+	str = NULL;
+	css_computed_border_image_width(s, &str);
+	sm_text(ctx, obj, "borderImageWidth", str != NULL, str, "1");
+	str = NULL;
+	css_computed_border_image_outset(s, &str);
+	sm_text(ctx, obj, "borderImageOutset", str != NULL, str, "0");
+	sm_set(ctx, obj, "borderImageRepeat", "stretch");
+	str = NULL;
+	e = css_computed_stroke_dasharray(s, &str);
+	sm_text(ctx, obj, "strokeDasharray", e == CSS_STROKE_DASHARRAY_SET,
+			str, "none");
+	str = NULL;
+	e = css_computed_position_try(s, &str);
+	sm_text(ctx, obj, "positionTryFallbacks", e == CSS_POSITION_TRY_SET,
+			str, "none");
+
+	/* the point a transform is about, in pixels once there is a box */
+	h = v = INTTOFIX(50);
+	hu = vu = CSS_UNIT_PCT;
+	css_computed_transform_origin(s, &h, &hu, &v, &vu);
+	if (box != NULL && box->width >= 0 && box->height >= 0) {
+		int w = box->border[LEFT].width + box->padding[LEFT] +
+				box->width + box->padding[RIGHT] +
+				box->border[RIGHT].width;
+		int hh = box->border[TOP].width + box->padding[TOP] +
+				box->height + box->padding[BOTTOM] +
+				box->border[BOTTOM].width;
+
+		if (hu == CSS_UNIT_PCT) {
+			h = css_unit_device2css_px((css_fixed) ((int64_t) h *
+					w / 100), uctx->device_dpi);
+			hu = CSS_UNIT_PX;
+		}
+		if (vu == CSS_UNIT_PCT) {
+			v = css_unit_device2css_px((css_fixed) ((int64_t) v *
+					hh / 100), uctx->device_dpi);
+			vu = CSS_UNIT_PX;
+		}
+	}
+	sm_length(a, sizeof(a), s, uctx, h, hu);
+	sm_length(b, sizeof(b), s, uctx, v, vu);
+	snprintf(buf, sizeof(buf), "%s %s", a, b);
+	sm_set(ctx, obj, "transformOrigin", buf);
+
+	/* grids: a grid that is laid out gives its tracks' used sizes */
+	if (box != NULL && box->grid_used != NULL &&
+			(css_computed_display_static(s) == CSS_DISPLAY_GRID ||
+			 css_computed_display_static(s) ==
+				CSS_DISPLAY_INLINE_GRID)) {
+		sm_used_tracks(ctx, obj, "gridTemplateColumns", uctx,
+				box->grid_used + 2, box->grid_used[0]);
+		sm_used_tracks(ctx, obj, "gridTemplateRows", uctx,
+				box->grid_used + 2 + box->grid_used[0],
+				box->grid_used[1]);
+	} else {
+		css_computed_grid_template_columns(s, &t);
+		sm_tracks(ctx, obj, "gridTemplateColumns", s, uctx, t, "none");
+		t = NULL;
+		css_computed_grid_template_rows(s, &t);
+		sm_tracks(ctx, obj, "gridTemplateRows", s, uctx, t, "none");
+	}
+	t = NULL;
+	css_computed_grid_auto_columns(s, &t);
+	sm_tracks(ctx, obj, "gridAutoColumns", s, uctx, t, "auto");
+	t = NULL;
+	css_computed_grid_auto_rows(s, &t);
+	sm_tracks(ctx, obj, "gridAutoRows", s, uctx, t, "auto");
+	str = NULL;
+	e = css_computed_grid_template_areas(s, &str);
+	sm_text(ctx, obj, "gridTemplateAreas",
+			e == CSS_GRID_TEMPLATE_AREAS_SET, str, "none");
+	e = css_computed_grid_column_start(s, &i32);
+	sm_grid_line(ctx, obj, "gridColumnStart", e, i32);
+	e = css_computed_grid_column_end(s, &i32);
+	sm_grid_line(ctx, obj, "gridColumnEnd", e, i32);
+	e = css_computed_grid_row_start(s, &i32);
+	sm_grid_line(ctx, obj, "gridRowStart", e, i32);
+	e = css_computed_grid_row_end(s, &i32);
+	sm_grid_line(ctx, obj, "gridRowEnd", e, i32);
+}
+
+/* the property a camel-cased name is, as a sheet writes it */
+static size_t sm_dashed(const char *name, char *out, size_t size)
+{
+	size_t n = 0;
+
+	if (strncmp(name, "webkit", 6) == 0 && n + 1 < size)
+		out[n++] = '-';
+	for (; *name != '\0' && n + 2 < size; name++) {
+		if (*name >= 'A' && *name <= 'Z') {
+			out[n++] = '-';
+			out[n++] = (char) (*name - 'A' + 'a');
+		} else {
+			out[n++] = *name;
+		}
+	}
+	out[n] = '\0';
+	return n;
+}
+
 static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -19322,8 +19812,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 					(int) lwc_string_length(str),
 					lwc_string_data(str));
 		else if (k == CSS_TEXT_EMPHASIS_STYLE_MARK && m < 5)
-			snprintf(buf, sizeof(buf), "%s %s",
-					flag ? "open" : "filled", mark[m]);
+			snprintf(buf, sizeof(buf), "%s%s",
+					flag ? "open " : "", mark[m]);
 		else
 			snprintf(buf, sizeof(buf), "none");
 		sm_set(ctx, obj, "textEmphasisStyle", buf);
@@ -19539,7 +20029,10 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		css_computed_border_spacing(s, &h, &hu, &vv, &vu);
 		sm_length(hb, sizeof(hb), s, uctx, h, hu);
 		sm_length(vb, sizeof(vb), s, uctx, vv, vu);
-		snprintf(buf, sizeof(buf), "%s %s", hb, vb);
+		if (strcmp(hb, vb) == 0)
+			snprintf(buf, sizeof(buf), "%s", hb);
+		else
+			snprintf(buf, sizeof(buf), "%s %s", hb, vb);
 		sm_set(ctx, obj, "borderSpacing", buf);
 
 		if (css_computed_object_position(s, &h, &hu, &vv, &vu) !=
@@ -19897,6 +20390,21 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				}
 			}
 			sm_set(ctx, obj, "content", buf);
+		}
+	}
+	/* every other property libcss computes, and then the values kept of
+	 * the ones nothing does (kept.h) */
+	if (want == NULL || JS_IsUndefined(sm_got)) {
+		sm_rest(ctx, obj, s, uctx, box);
+	}
+	if (want != NULL && JS_IsUndefined(sm_got) &&
+			css_computed_has_kept(s)) {
+		size_t n = sm_dashed(want, buf, sizeof(buf));
+		lwc_string *kept = css_computed_kept(s, buf, n);
+
+		if (kept != NULL) {
+			sm_got = JS_NewStringLen(ctx, lwc_string_data(kept),
+					lwc_string_length(kept));
 		}
 	}
 	if (want != NULL) {

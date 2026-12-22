@@ -57,8 +57,9 @@ addEventListener('load', function () {
   ok('text-emphasis string', cs('f').textEmphasisStyle, '"*"');
   ok('text-emphasis-position', cs('f').textEmphasisPosition, 'under left');
   ok('text-emphasis-color is currentColor', cs('f').textEmphasisColor, cs('f').color);
-  ok('-webkit-text-emphasis', cs('o').textEmphasisStyle, 'filled dot');
-  ok('a fill alone is a circle', cs('p').textEmphasisStyle, 'filled circle');
+  ok('-webkit-text-emphasis', cs('o').textEmphasisStyle, 'dot');
+  /* the standard's; Chrome answers dot */
+  ok('a fill alone is a circle', cs('p').textEmphasisStyle, 'circle');
   ok('text-emphasis refuses two shapes', sup('text-emphasis-style', 'dot circle'), false);
   ok('text-indent hanging', cs('g').textIndent, '32px hanging');
   ok('text-indent each-line first', cs('h').textIndent, '10px each-line');

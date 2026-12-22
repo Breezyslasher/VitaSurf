@@ -1880,6 +1880,11 @@ function csDashed(k){
  if(Object.prototype.hasOwnProperty.call(CS_PROTO,d))return;
  Object.defineProperty(CS_PROTO,d,{configurable:true,
   get:function(){return this[k];},set:function(v){this[k]=v;}});}
+/* a property's name as the declaration has it, -webkit-x as webkitX */
+function csCamel(n){
+ n=String(n);
+ if(!/^[-a-z]+$/.test(n))n=asciiLower(n);
+ return dashToCamel(n.charAt(0)==='-'?n.slice(1):n);}
 function dashToCamel(n){return String(n).replace(/-([a-z])/g,function(m,c){return c.toUpperCase();});}
 /* What the user agent stylesheet says an element is, for when libcss has
    no computed style to give -- a detached element, or one with no box.
@@ -1994,7 +1999,15 @@ var CS_MORE={};
  'insetBlockStart insetBlockEnd insetInlineStart insetInlineEnd '+
  'marginBlockStart marginBlockEnd marginInlineStart marginInlineEnd '+
  'paddingBlockStart paddingBlockEnd paddingInlineStart paddingInlineEnd '+
- 'webkitAppearance whiteSpace width wordBreak wordSpacing wordWrap writingMode zIndex'
+ 'webkitAppearance whiteSpace width wordBreak wordSpacing wordWrap writingMode zIndex '+
+ 'accentColor webkitTextFillColor backgroundAttachment touchAction mixBlendMode '+
+ 'breakAfter breakBefore breakInside zoom columnFill columnSpan columnWidth '+
+ 'columnRuleStyle columnRuleWidth columnRuleColor orphans widows webkitLineClamp clip '+
+ 'containerName containerType counterIncrement counterReset counterSet listStyleImage '+
+ 'maskImage maskSize maskPosition borderImageSource borderImageSlice borderImageWidth '+
+ 'borderImageOutset borderImageRepeat strokeDasharray positionTryFallbacks '+
+ 'transformOrigin gridTemplateColumns gridTemplateRows gridTemplateAreas '+
+ 'gridAutoColumns gridAutoRows gridColumnStart gridColumnEnd gridRowStart gridRowEnd'
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
 function csState(cs){
@@ -2082,10 +2095,180 @@ function csOffset(cs,s,k){
  case 'right':v=w-(r.left-m('Left')-x0)-(m('Left')+r.width+m('Right'));break;
  default:v=h-(r.top-m('Top')-y0)-(m('Top')+r.height+m('Bottom'));}
  return (Math.round(v*1000)/1000)+'px';}
+/* Properties nothing computes (VitaSurf): what won the cascade, kept as text
+   by libcss (select/kept.h) and given by __vitaStyleMore, or the initial
+   value here; a trailing * is one that is inherited. */
+var CS_KEPT={};
+('scrollSnapType:none scrollSnapAlign:none scrollSnapStop:normal scrollBehavior:auto '+
+ 'scrollMarginTop:0px scrollMarginRight:0px scrollMarginBottom:0px scrollMarginLeft:0px '+
+ 'scrollPaddingTop:auto scrollPaddingRight:auto scrollPaddingBottom:auto scrollPaddingLeft:auto '+
+ 'overscrollBehaviorX:auto overscrollBehaviorY:auto willChange:auto isolation:auto '+
+ 'userSelect:auto webkitUserDrag:auto resize:none colorScheme:normal* hyphens:manual* '+
+ 'textWrapStyle:auto* textAlignLast:auto* textRendering:auto* textUnderlinePosition:auto* '+
+ 'textSizeAdjust:auto* textDecorationSkipInk:auto* textOrientation:mixed* lineBreak:auto* '+
+ 'fontKerning:auto* fontStretch:100%* fontOpticalSizing:auto* fontVariationSettings:normal* '+
+ 'fontVariantLigatures:normal* forcedColorAdjust:auto* printColorAdjust:economy* '+
+ 'scrollbarColor:auto* scrollbarGutter:auto perspective:none transformStyle:flat '+
+ 'animationPlayState:running animationTimeline:auto transitionBehavior:normal '+
+ 'boxDecorationBreak:slice maskRepeat:repeat maskMode:match-source maskComposite:add '+
+ 'shapeImageThreshold:0 shapeRendering:auto* containIntrinsicWidth:none '+
+ 'containIntrinsicHeight:none overflowClipMargin:0px fieldSizing:content-fixed '+
+ 'viewTransitionName:none viewTransitionClass:none webkitFontSmoothing:auto* '+
+ 'webkitTextStrokeWidth:0px* translate:none rotate:none scale:none quotes:auto* '+
+ 'webkitBoxOrient:horizontal webkitBoxAlign:stretch webkitBoxPack:start '+
+ 'webkitBoxDirection:normal webkitBoxFlex:0 webkitBoxOrdinalGroup:1'
+).split(' ').forEach(function(e){
+ var i=e.indexOf(':'),v=e.slice(i+1),h=v.charAt(v.length-1)==='*';
+ CS_KEPT[e.slice(0,i)]=[h?v.slice(0,-1):v,h];});
+CS_KEPT.fieldSizing[0]='fixed';
+CS_KEPT.fontSynthesis=['weight style small-caps',true];
+CS_KEPT.positionVisibility=['anchors-visible',false];
+CS_KEPT.webkitTapHighlightColor=['rgba(0, 0, 0, 0.18)',true];
+var CS_STRETCH={'ultra-condensed':'50%','extra-condensed':'62.5%',condensed:'75%',
+ 'semi-condensed':'87.5%',normal:'100%','semi-expanded':'112.5%',expanded:'125%',
+ 'extra-expanded':'150%','ultra-expanded':'200%'};
+/* lengths in a value to pixels, by the element's font and the viewport */
+var CS_IN_PX={px:1,cm:96/2.54,mm:9.6/2.54,q:2.4/2.54,'in':96,pt:4/3,pc:16};
+function csPx(cs,v){
+ if(!/\d(?!px)[a-z]/i.test(v)||v.indexOf('(')>=0&&!/^[a-z-]+\(/i.test(v))return v;
+ return v.replace(/(^|[\s,(])([-+]?(?:\d*\.)?\d+)(cm|mm|q|in|pt|pc|em|rem|vw|vh|vmin|vmax|svh|lvh|dvh|svw|lvw|dvw)\b/gi,
+  function(m,b,n,u){
+   var f,w;u=u.toLowerCase();
+   if(CS_IN_PX[u]!==undefined)f=CS_IN_PX[u];
+   else if(u==='em')f=parseFloat(csGet(cs,'fontSize'))||16;
+   else if(u==='rem')f=parseFloat(csGet(computedStyle(D.documentElement),'fontSize'))||16;
+   else{w=viewport();
+    f=(u==='vmin'?Math.min(w[2],w[3]):u==='vmax'?Math.max(w[2],w[3]):u.slice(-1)==='w'?w[2]:w[3])/100;}
+   return b+Math.round(n*f*1e4)/1e4+'px';});}
+function csKept(cs,s,k){
+ var e=CS_KEPT[k],v=s.more&&s.full===undefined?NV.__vitaStyleMore(s.el,s.ps,k):s.full?s.full[k]:undefined,
+  p,w,c;
+ if(v===null)v=undefined;
+ w=typeof v==='string'?v.toLowerCase():'';
+ if(v===undefined?e[1]:w==='inherit'||((w==='unset'||w==='revert'||w==='revert-layer')&&e[1])){
+  p=s.pb||s.ps?s.el:s.el.parentNode;
+  if(p&&p.nodeType===11)p=shadowHost(p);
+  return p&&p.nodeType===1?csGet(computedStyle(p),k):e[0];}
+ if(v===undefined||w==='initial'||w==='unset'||w==='revert'||w==='revert-layer')return e[0];
+ if(k==='fontStretch')return CS_STRETCH[w]||v;
+ if(k==='webkitTapHighlightColor'||k==='scrollbarColor')
+  return v.split(/ (?![^(]*\))/).map(function(x){
+   c=NV.__vitaCssColour(x,true);
+   return x.toLowerCase()==='transparent'?'rgba(0, 0, 0, 0)':c<0?x:cssColour(c%16777216,Math.floor(c/16777216));}).join(' ');
+ if(k==='rotate')return v.replace(/(-?[\d.]+)(turn|rad|grad)\b/g,function(m,n,u){
+  return Math.round(n*(u==='turn'?360:u==='grad'?0.9:180/Math.PI)*1e4)/1e4+'deg';});
+ if(k==='scale')return v.split(' ').map(function(x){
+  return x.slice(-1)==='%'?String(parseFloat(x)/100):String(parseFloat(x));}).filter(function(x,i,a){
+   return i!==1||a.length>2||x!==a[0];}).join(' ');
+ if(k==='quotes')return v;
+ if(k==='textRendering'||k==='shapeRendering')return w;
+ if(v==='0'&&/^scroll|^translate|^webkitTextStroke|^overflowClip/.test(k))return '0px';
+ return /^(scroll(Margin|Padding)|translate$|perspective$|contain|overflowClip|webkitTextStroke)/.test(k)?csPx(cs,v):v;}
+/* names for a property that has another (VitaSurf): the old -webkit- ones,
+   by the property they mean, and a page break by the break it is */
+var CS_ALIAS={gridGap:'gap',gridRowGap:'rowGap',gridColumnGap:'columnGap',
+ webkitMarginStart:'marginInlineStart',webkitMarginEnd:'marginInlineEnd',
+ webkitMarginBefore:'marginBlockStart',webkitMarginAfter:'marginBlockEnd',
+ webkitPaddingStart:'paddingInlineStart',webkitPaddingEnd:'paddingInlineEnd',
+ webkitPaddingBefore:'paddingBlockStart',webkitPaddingAfter:'paddingBlockEnd',
+ webkitLogicalWidth:'inlineSize',webkitLogicalHeight:'blockSize',
+ webkitMinLogicalWidth:'minInlineSize',webkitMinLogicalHeight:'minBlockSize',
+ webkitMaxLogicalWidth:'maxInlineSize',webkitMaxLogicalHeight:'maxBlockSize'};
+('alignContent alignItems alignSelf animation animationDelay animationDirection '+
+ 'animationDuration animationFillMode animationIterationCount animationName '+
+ 'animationPlayState animationTimingFunction appearance backfaceVisibility backgroundClip '+
+ 'backgroundOrigin backgroundSize borderBottomLeftRadius borderBottomRightRadius '+
+ 'borderImage borderRadius borderTopLeftRadius borderTopRightRadius boxDecorationBreak '+
+ 'boxShadow boxSizing clipPath columnCount columnGap columnRule columnRuleColor '+
+ 'columnRuleStyle columnRuleWidth columnSpan columnWidth columns filter flex flexBasis '+
+ 'flexDirection flexFlow flexGrow flexShrink flexWrap fontFeatureSettings justifyContent '+
+ 'lineBreak mask maskComposite maskImage maskPosition maskRepeat maskSize opacity order '+
+ 'perspective perspectiveOrigin printColorAdjust shapeImageThreshold shapeMargin '+
+ 'shapeOutside textEmphasis textEmphasisColor textEmphasisPosition textEmphasisStyle '+
+ 'textOrientation textSizeAdjust transform transformOrigin transformStyle transition '+
+ 'transitionDelay transitionDuration transitionProperty transitionTimingFunction '+
+ 'userSelect writingMode').split(' ').forEach(function(k){
+  CS_ALIAS['webkit'+k.charAt(0).toUpperCase()+k.slice(1)]=k;});
 /* shorthands getComputedStyle reports, assembled from the longhands the
-   cascade gives (VitaSurf): flex, inset, font, transition and animation
-   (play-state left out, as libcss keeps no computed value for it). */
-var CS_SHORTHAND={flex:1,inset:1,font:1,transition:1,animation:1};
+   cascade gives (VitaSurf) */
+var CS_SHORTHAND={flex:1,inset:1,font:1,transition:1,animation:1,transitionShort:1,
+ borderTop:1,borderRight:1,borderBottom:1,borderLeft:1,columnRule:1,columns:1,flexFlow:1,
+ listStyle:1,background:1,gridArea:1,gridRow:1,gridColumn:1,gridTemplate:1,grid:1,
+ insetBlock:1,insetInline:1,marginBlock:1,marginInline:1,paddingBlock:1,paddingInline:1,
+ mask:1,borderImage:1,textEmphasis:1,scrollMargin:1,scrollPadding:1,overscrollBehavior:1,
+ container:1,textWrap:1,textWrapMode:1,whiteSpaceCollapse:1,fontVariantCaps:1,
+ containIntrinsicSize:1,webkitTextStroke:1,webkitTextStrokeColor:1,perspectiveOrigin:1,
+ scrollMarginBlock:1,scrollMarginInline:1,scrollPaddingBlock:1,scrollPaddingInline:1,
+ positionTry:1,pageBreakAfter:1,pageBreakBefore:1,pageBreakInside:1};
+delete CS_SHORTHAND.transitionShort;
+/* two values, or one when they are the same */
+function csTwo(a,b){return a===b?a:a+' '+b;}
+/* a border's or a rule's width, style and colour as they are written */
+function csLine(cs,p){
+ var w=csGet(cs,p+'Width'),t=csGet(cs,p+'Style'),c=csGet(cs,p+'Color');
+ return t==='none'||t===undefined?(p==='columnRule'?w+' '+c:w+' none '+c):w+' '+t+' '+c;}
+/* grid-row and the rest: an end that is auto goes unsaid */
+function csLines(a){
+ while(a.length>1&&(a[a.length-1]==='auto'||(a[a.length-1]===a[a.length>2?a.length-3:0]&&
+   !/^(\d|-|span)/.test(a[a.length-1]))))a.pop();
+ return a.join(' / ');}
+function csShort2(cs,k,g){
+ var a,b,m=/^(border)(Top|Right|Bottom|Left)$/.exec(k);
+ if(m)return csLine(cs,k);
+ switch(k){
+ case 'columnRule':return csLine(cs,k);
+ case 'columns':a=g('columnWidth');b=g('columnCount');
+  return a==='auto'?b:b==='auto'?a:a+' '+b;
+ case 'flexFlow':return g('flexDirection')+' '+g('flexWrap');
+ case 'listStyle':return g('listStylePosition')+' '+g('listStyleImage')+' '+g('listStyleType');
+ case 'background':return g('backgroundColor')+' '+g('backgroundImage')+' '+g('backgroundRepeat')+
+   ' '+g('backgroundAttachment')+' '+g('backgroundPosition')+' / '+g('backgroundSize')+
+   ' '+g('backgroundOrigin')+' '+g('backgroundClip');
+ case 'gridRow':return csLines([g('gridRowStart'),g('gridRowEnd')]);
+ case 'gridColumn':return csLines([g('gridColumnStart'),g('gridColumnEnd')]);
+ case 'gridArea':return csLines([g('gridRowStart'),g('gridColumnStart'),g('gridRowEnd'),g('gridColumnEnd')]);
+ case 'gridTemplate':case 'grid':
+  a=g('gridTemplateRows')+' / '+g('gridTemplateColumns');
+  if(k==='gridTemplate')return a==='none / none'&&g('gridTemplateAreas')==='none'?'none':a+
+   (g('gridTemplateAreas')==='none'?'':' / '+g('gridTemplateAreas'));
+  return a+' / '+g('gridTemplateAreas')+' / '+g('gridAutoFlow')+' / '+g('gridAutoRows')+' / '+g('gridAutoColumns');
+ case 'mask':
+  if(g('maskImage')==='none')return 'none';
+  a=g('maskImage');b=g('maskPosition')+(g('maskSize')==='auto'?'':' / '+g('maskSize'));
+  if(b!=='0% 0%')a+=' '+b;
+  if(g('maskRepeat')!=='repeat')a+=' '+g('maskRepeat');
+  return a;
+ case 'borderImage':
+  if(g('borderImageSource')==='none')return 'none';
+  return g('borderImageSource')+' '+g('borderImageSlice')+' / '+g('borderImageWidth')+' / '+
+   g('borderImageOutset')+' '+g('borderImageRepeat');
+ case 'textEmphasis':return g('textEmphasisStyle')+' '+g('textEmphasisColor');
+ case 'scrollMargin':case 'scrollPadding':
+  return csCollapse4(g(k+'Top'),g(k+'Right'),g(k+'Bottom'),g(k+'Left'));
+ case 'overscrollBehavior':return csTwo(g('overscrollBehaviorX'),g('overscrollBehaviorY'));
+ case 'container':a=g('containerName');b=g('containerType');return b==='normal'?a:a+' / '+b;
+ case 'textWrapMode':return /^(nowrap|pre)$/.test(g('whiteSpace'))?'nowrap':'wrap';
+ case 'textWrap':a=g('textWrapStyle');b=csShort2(cs,'textWrapMode',g);
+  return a==='auto'?b:b==='wrap'?a:b+' '+a;
+ case 'whiteSpaceCollapse':a=g('whiteSpace');
+  return a==='pre'||a==='pre-wrap'?'preserve':a==='pre-line'?'preserve-breaks':
+   a==='break-spaces'?a:'collapse';
+ case 'fontVariantCaps':a=g('fontVariant');return a==='small-caps'?a:'normal';
+ case 'containIntrinsicSize':return csTwo(g('containIntrinsicWidth'),g('containIntrinsicHeight'));
+ case 'webkitTextStrokeColor':return g('webkitTextFillColor')&&g('color');
+ case 'webkitTextStroke':return g('webkitTextStrokeWidth')+' '+g('color');
+ case 'perspectiveOrigin':
+  a=cs.__vitaEl&&typeof NV.__vitaBox==='function'?NV.__vitaBox(cs.__vitaEl):null;
+  return a?a[2]/2+'px '+a[3]/2+'px':'50% 50%';
+ case 'positionTry':return g('positionTryFallbacks');
+ case 'pageBreakAfter':case 'pageBreakBefore':case 'pageBreakInside':
+  a=g('break'+k.slice(9));
+  return a==='avoid-page'||a==='avoid'?'avoid':a==='page'?'always':/^(left|right)$/.test(a)?a:'auto';
+ case 'insetBlock':case 'insetInline':case 'marginBlock':case 'marginInline':
+ case 'paddingBlock':case 'paddingInline':
+ case 'scrollMarginBlock':case 'scrollMarginInline':case 'scrollPaddingBlock':case 'scrollPaddingInline':
+  return csTwo(g(k+'Start'),g(k+'End'));}
+ return undefined;}
 function csCollapse4(t,r,b,l){
  if(t===r&&t===b&&t===l)return t;
  if(t===b&&r===l)return t+' '+r;
@@ -2113,9 +2296,11 @@ function csShorthand(cs,k){
    dels=(g('transitionDelay')||'0s').split(', '),out=[],i;
   for(i=0;i<props.length;i++){
    var e=props[i],d=durs[i%durs.length],tf=tims[i%tims.length],dl=dels[i%dels.length];
-   e+=' '+d;
+   if(d!=='0s'||(dl&&dl!=='0s'))e+=' '+d;
    if(tf&&tf!=='ease')e+=' '+tf;
    if(dl&&dl!=='0s')e+=' '+dl;
+   /* the name all goes unsaid before a time */
+   if(e.slice(0,4)==='all ')e=e.slice(4);
    out.push(e);}
   return out.join(', ');}
  if(k==='animation'){
@@ -2132,7 +2317,7 @@ function csShorthand(cs,k){
   if(dir&&dir!=='normal')a+=' '+dir;
   if(fm&&fm!=='none')a+=' '+fm;
   return a+' '+nm;}
- return undefined;}
+ return csShort2(cs,k,g);}
 /* CSS logical properties, resolved to their physical counterpart by the
    element's writing-mode and direction (VitaSurf): block-size and
    inline-size, their min/max, and the inset, margin and padding block/inline
@@ -2141,7 +2326,15 @@ var CS_LOGICAL={blockSize:1,inlineSize:1,minBlockSize:1,maxBlockSize:1,
  minInlineSize:1,maxInlineSize:1,insetBlockStart:1,insetBlockEnd:1,
  insetInlineStart:1,insetInlineEnd:1,marginBlockStart:1,marginBlockEnd:1,
  marginInlineStart:1,marginInlineEnd:1,paddingBlockStart:1,paddingBlockEnd:1,
- paddingInlineStart:1,paddingInlineEnd:1};
+ paddingInlineStart:1,paddingInlineEnd:1,borderStartStartRadius:1,
+ borderStartEndRadius:1,borderEndStartRadius:1,borderEndEndRadius:1,
+ overflowBlock:1,overflowInline:1,overscrollBehaviorBlock:1,overscrollBehaviorInline:1};
+['Block','Inline'].forEach(function(x){
+ CS_LOGICAL['border'+x]=1;
+ ['','Start','End'].forEach(function(y){
+  if(y){CS_LOGICAL['scrollMargin'+x+y]=1;CS_LOGICAL['scrollPadding'+x+y]=1;
+   CS_LOGICAL['border'+x+y]=1;}
+  ['Width','Style','Color'].forEach(function(z){CS_LOGICAL['border'+x+y+z]=1;});});});
 function csLogical(cs,k){
  var wm=csGet(cs,'writingMode')||'horizontal-tb',
   dir=csGet(cs,'direction')||'ltr',horiz=wm==='horizontal-tb',
@@ -2169,10 +2362,31 @@ function csLogical(cs,k){
  case 'paddingBlockStart':return csGet(cs,'padding'+bs);
  case 'paddingBlockEnd':return csGet(cs,'padding'+be);
  case 'paddingInlineStart':return csGet(cs,'padding'+is);
- case 'paddingInlineEnd':return csGet(cs,'padding'+ie);}
- return undefined;}
+ case 'paddingInlineEnd':return csGet(cs,'padding'+ie);
+ case 'overflowBlock':return csGet(cs,horiz?'overflowY':'overflowX');
+ case 'overflowInline':return csGet(cs,horiz?'overflowX':'overflowY');
+ case 'overscrollBehaviorBlock':return csGet(cs,horiz?'overscrollBehaviorY':'overscrollBehaviorX');
+ case 'overscrollBehaviorInline':return csGet(cs,horiz?'overscrollBehaviorX':'overscrollBehaviorY');
+ case 'borderStartStartRadius':return csGet(cs,csCorner(bs,is));
+ case 'borderStartEndRadius':return csGet(cs,csCorner(bs,ie));
+ case 'borderEndStartRadius':return csGet(cs,csCorner(be,is));
+ case 'borderEndEndRadius':return csGet(cs,csCorner(be,ie));}
+ var m=/^(border|scrollMargin|scrollPadding)(Block|Inline)(Start|End)?(Width|Style|Color)?$/.exec(k),a,b;
+ if(!m)return undefined;
+ a=m[2]==='Block'?bs:is;b=m[2]==='Block'?be:ie;
+ if(m[3])return csGet(cs,m[1]+(m[3]==='Start'?a:b)+(m[4]||''));
+ if(m[4])return csTwo(csGet(cs,'border'+a+m[4]),csGet(cs,'border'+b+m[4]));
+ return csGet(cs,'border'+a);}
+function csCorner(a,b){
+ return 'border'+(a==='Top'||a==='Bottom'?a+b:b+a)+'Radius';}
+/* a used value waits for the layout to be as the document is */
+var CS_USED={transformOrigin:1,gridTemplateColumns:1,gridTemplateRows:1};
 function csCompute(cs,s,k){
  var v,st,inl,el=s.el;
+ if(CS_USED[k]&&el&&el.nodeType===1&&!s.ps)NV.__vitaBox(el);
+ if(CS_ALIAS[k])return csGet(cs,CS_ALIAS[k]);
+ if(k.charAt(0)==='W')return csGet(cs,'w'+k.slice(1));
+ if(CS_KEPT[k]&&el&&el.nodeType===1)return csKept(cs,s,k);
  if(CS_OFFSET[k]&&(v=csOffset(cs,s,k))!==undefined)return v;
  v=csMore(s,k);
  if(typeof v==='string')return v;
@@ -2269,7 +2483,7 @@ Object.defineProperties(CS_PROTO,{
    if(sheetsDirty.length)sheetsWrite();
    return (el&&el.nodeType===1&&typeof NV.__vitaCustomProp==='function')?
     NV.__vitaCustomProp(el,n,this.__vitaPseudo):'';}
-  var v=this[dashToCamel(n)];return v===undefined||typeof v==='function'?'':String(v);}},
+  var v=this[csCamel(n)];return v===undefined||typeof v==='function'?'':String(v);}},
  getPropertyPriority:{configurable:true,writable:true,value:function(){return '';}},
  setProperty:{configurable:true,writable:true,value:function(n,v){this[dashToCamel(n)]=String(v);csClearNames(this);}},
  removeProperty:{configurable:true,writable:true,value:function(n){var c=dashToCamel(n),v=this[c];delete this[c];csClearNames(this);return v===undefined?'':String(v);}},
@@ -2290,6 +2504,12 @@ function csInstall(){var keys=[],dk=[],da=[],seen=Object.create(null),k;
  function add(k){if(seen[k]||CS_GOT[k])return;seen[k]=1;keys.push(k);}
  for(k in CS_MORE)add(k);
  for(k in CS_DEFAULTS)add(k);
+ for(k in CS_KEPT)add(k);
+ for(k in CS_SHORTHAND)add(k);
+ for(k in CS_LOGICAL)add(k);
+ for(k in CS_ALIAS){add(k);if(k.charAt(0)==='w')add('W'+k.slice(1));}
+ for(k in CS_KEPT)if(k.slice(0,6)==='webkit')add('W'+k.slice(1));
+ ['webkitAppearance','webkitLineClamp','webkitTextFillColor'].forEach(function(n){add('W'+n.slice(1));});
  ['margin','padding','border'].forEach(function(b){
   var w=b==='border'?'Width':'';
   add(b+w);CS_SIDES.forEach(function(e){add(b+e+w);});});
@@ -2303,7 +2523,7 @@ function csInstall(){var keys=[],dk=[],da=[],seen=Object.create(null),k;
   else if(last===0)return;
   else{d+=k.slice(last);
    if(d.slice(0,7)==='webkit-'||d.slice(0,4)==='moz-'||d.slice(0,3)==='ms-')d='-'+d;}
-  if(seen[d]||Object.prototype.hasOwnProperty.call(CS_PROTO,d))return;
+  if(k.charAt(0)==='W'||seen[d]||Object.prototype.hasOwnProperty.call(CS_PROTO,d))return;
   seen[d]=1;dk.push(d);da.push(k);});
  NV.__vitaAccessors(CS_PROTO,keys,null,
   function(k){return this[CS_SLOT]?csGet(this,k):undefined;},
