@@ -2022,6 +2022,10 @@ var CS_MORE={};
  'textDecorationStyle border outline columnCount textShadow '+
  'flex inset font transition animation '+
  'animationDirection animationFillMode animationTimingFunction '+
+ 'blockSize inlineSize minBlockSize maxBlockSize minInlineSize maxInlineSize '+
+ 'insetBlockStart insetBlockEnd insetInlineStart insetInlineEnd '+
+ 'marginBlockStart marginBlockEnd marginInlineStart marginInlineEnd '+
+ 'paddingBlockStart paddingBlockEnd paddingInlineStart paddingInlineEnd '+
  'webkitAppearance whiteSpace width wordBreak wordSpacing wordWrap writingMode zIndex'
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
@@ -2090,6 +2094,13 @@ function csOffset(cs,s,k){
   if(o==='auto')return '0px';
   return /^-?[\d.]+px$/.test(o)?(-parseFloat(o))+'px':undefined;}
  if((pos!=='absolute'&&pos!=='fixed')||csGet(cs,'display')==='none'||!el.isConnected)return undefined;
+ /* an over-constrained axis (both insets and the axis size all set) keeps
+    the cascade's value, as Chrome does, where CSS 2.1 ignores one inset for
+    layout: a used value recomputed from the box would report the ignored
+    side far across the containing block (VitaSurf) */
+ {var oppI=csMore(s,CS_OFFSET[k]),selfI=csMore(s,k),
+   szI=csMore(s,(k==='left'||k==='right')?'width':'height');
+  if(selfI&&selfI!=='auto'&&oppI&&oppI!=='auto'&&szI&&szI!=='auto')return selfI;}
  r=el.getBoundingClientRect();
  m=function(n){return parseFloat(csGet(cs,'margin'+n))||0;};
  cb=pos==='fixed'?null:el.offsetParent;
@@ -2154,12 +2165,51 @@ function csShorthand(cs,k){
   if(fm&&fm!=='none')a+=' '+fm;
   return a+' '+nm;}
  return undefined;}
+/* CSS logical properties, resolved to their physical counterpart by the
+   element's writing-mode and direction (VitaSurf): block-size and
+   inline-size, their min/max, and the inset, margin and padding block/inline
+   starts and ends. */
+var CS_LOGICAL={blockSize:1,inlineSize:1,minBlockSize:1,maxBlockSize:1,
+ minInlineSize:1,maxInlineSize:1,insetBlockStart:1,insetBlockEnd:1,
+ insetInlineStart:1,insetInlineEnd:1,marginBlockStart:1,marginBlockEnd:1,
+ marginInlineStart:1,marginInlineEnd:1,paddingBlockStart:1,paddingBlockEnd:1,
+ paddingInlineStart:1,paddingInlineEnd:1};
+function csLogical(cs,k){
+ var wm=csGet(cs,'writingMode')||'horizontal-tb',
+  dir=csGet(cs,'direction')||'ltr',horiz=wm==='horizontal-tb',
+  bs,be,is,ie,bsz,isz;
+ if(horiz){bs='Top';be='Bottom';bsz='Height';isz='Width';
+  is=dir==='rtl'?'Right':'Left';ie=dir==='rtl'?'Left':'Right';}
+ else{bsz='Width';isz='Height';
+  if(wm==='vertical-rl'){bs='Right';be='Left';}else{bs='Left';be='Right';}
+  is=dir==='rtl'?'Bottom':'Top';ie=dir==='rtl'?'Top':'Bottom';}
+ switch(k){
+ case 'blockSize':return csGet(cs,bsz.toLowerCase());
+ case 'inlineSize':return csGet(cs,isz.toLowerCase());
+ case 'minBlockSize':return csGet(cs,'min'+bsz);
+ case 'maxBlockSize':return csGet(cs,'max'+bsz);
+ case 'minInlineSize':return csGet(cs,'min'+isz);
+ case 'maxInlineSize':return csGet(cs,'max'+isz);
+ case 'insetBlockStart':return csGet(cs,bs.toLowerCase());
+ case 'insetBlockEnd':return csGet(cs,be.toLowerCase());
+ case 'insetInlineStart':return csGet(cs,is.toLowerCase());
+ case 'insetInlineEnd':return csGet(cs,ie.toLowerCase());
+ case 'marginBlockStart':return csGet(cs,'margin'+bs);
+ case 'marginBlockEnd':return csGet(cs,'margin'+be);
+ case 'marginInlineStart':return csGet(cs,'margin'+is);
+ case 'marginInlineEnd':return csGet(cs,'margin'+ie);
+ case 'paddingBlockStart':return csGet(cs,'padding'+bs);
+ case 'paddingBlockEnd':return csGet(cs,'padding'+be);
+ case 'paddingInlineStart':return csGet(cs,'padding'+is);
+ case 'paddingInlineEnd':return csGet(cs,'padding'+ie);}
+ return undefined;}
 function csCompute(cs,s,k){
  var v,st,inl,el=s.el;
  if(CS_OFFSET[k]&&(v=csOffset(cs,s,k))!==undefined)return v;
  v=csMore(s,k);
  if(typeof v==='string')return v;
  if(CS_SHORTHAND[k]&&(v=csShorthand(cs,k))!==undefined)return v;
+ if(CS_LOGICAL[k]&&(v=csLogical(cs,k))!==undefined)return v;
  /* a ::before or ::after that is not there still answers, with no content */
  if(k==='content'&&s.pb)return 'none';
  st=csSt(s);

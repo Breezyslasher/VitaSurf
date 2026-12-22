@@ -58,6 +58,23 @@ chk('index0', ea[0], ea.item(0));
 chk('index-nonempty', typeof ea[0]==='string' && ea[0].length>0, true);
 var allIdx=true;for(var i=0;i<ea.length;i++){if(ea[i]!==ea.item(i))allIdx=false;}
 chk('index-all-match-item', allIdx, true);
+/* logical properties resolve to their physical counterpart */
+var lg=document.createElement('div');
+lg.style.cssText='position:absolute;width:100px;height:50px;inset:1px 2px 3px 4px;margin:5px 6px 7px 8px;padding:9px 10px 11px 12px';
+document.body.appendChild(lg);
+var cl=getComputedStyle(lg);
+chk('blockSize', cl.blockSize, '50px');
+chk('inlineSize', cl.inlineSize, '100px');
+chk('insetBlockStart', cl.insetBlockStart, '1px');
+chk('insetBlockEnd', cl.insetBlockEnd, '3px');
+chk('insetInlineStart', cl.insetInlineStart, '4px');
+chk('insetInlineEnd', cl.insetInlineEnd, '2px');
+chk('marginBlockStart', cl.marginBlockStart, '5px');
+chk('marginInlineStart', cl.marginInlineStart, '8px');
+chk('paddingInlineEnd', cl.paddingInlineEnd, '10px');
+/* over-constrained inset keeps the specified value, not a used one */
+chk('overconstrained-bottom', cl.bottom, '3px');
+chk('overconstrained-right', cl.right, '2px');
 document.getElementById('log').textContent=out.join(' | ');
 console.log('RESULT '+out.join(' | '));
 </script>
