@@ -4,9 +4,10 @@
  * Vita's own apps cannot open, is written as a PNG.
  *
  * A JPEG, PNG or BMP goes through the system's photo export, which puts
- * it where the system chooses under ux0:picture/ and lists it in the
- * Photos app: a file only written to that folder is not listed. Anything
- * else, and anything the export refuses, is written there as a file.
+ * it where the system chooses and lists it in the Photos app. Anything
+ * else, and anything the export refuses, is written as a file with the rest
+ * of VitaSurf's data, which is the one place it writes to itself; in the
+ * system's own picture folder it would not be listed either.
  *
  * Photos shows a grey "?" for a file it cannot decode, so what it is
  * given is kept plain: a progressive JPEG is rewritten as a baseline one
@@ -53,7 +54,7 @@
 #include "vita_platform.h"
 #include "vita_picture.h"
 
-#define PICTURE_DIR "ux0:picture"
+#define PICTURE_DIR VITASURF_DATA_DIR "/pictures"
 /* where a file waits to be exported: the export copies it */
 #define EXPORT_DIR  VITASURF_DATA_DIR "/export"
 

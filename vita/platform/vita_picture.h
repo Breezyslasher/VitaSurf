@@ -12,7 +12,8 @@ struct hlcache_handle;
 struct gui_window;
 
 /**
- * Write an image content's file to ux0:picture/ and say in the window's
+ * Save an image content's file, to the Photos app or else to
+ * ux0:data/VitaSurf/pictures/, and say in the window's
  * status bar how that went.
  */
 void vita_picture_save(struct hlcache_handle *image, struct gui_window *gw);

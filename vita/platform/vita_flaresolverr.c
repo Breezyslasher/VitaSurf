@@ -13,7 +13,8 @@
  * Off unless ux0:data/VitaSurf/flaresolverr exists and holds the server
  * URL, for example http://192.168.1.20:8191/v1. The solver takes 5 to 20 s
  * (90 s at most), so the request runs on a thread of its own and the main
- * loop polls it; the thread touches nothing of NetSurf's.
+ * loop polls it; the thread touches nothing of NetSurf's. The server's name is
+ * looked up from those polls first, with vita_resolve.
  *
  * This file is part of VitaSurf, a PS Vita port of NetSurf.
  * Licensed under the GNU General Public License version 2.
@@ -27,6 +28,7 @@
 #include <time.h>
 
 #include <curl/curl.h>
+#include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/threadmgr.h>
 
 #include "utils/errors.h"
@@ -35,6 +37,7 @@
 #include "content/urldb.h"
 
 #include "vita_platform.h"
+#include "vita_resolve.h"
 
 /* ------------------------------------------------------------------------ */
 /* Configuration                                                            */
@@ -349,7 +352,10 @@ static void set_cookie(struct jval *cookie, nsurl *url)
 	}
 	if (expires != NULL && expires->type == J_NUMBER && expires->num > 0 &&
 	    n < sizeof(header)) {
-		time_t t = (time_t)expires->num;
+		/* time_t is 32 bits here: a cookie good for twenty years
+		 * had one in the past */
+		time_t t = expires->num < 2147483647.0 ?
+			(time_t)expires->num : (time_t)2147483647;
 		struct tm *tm = gmtime(&t);
 		char date[48];
 
@@ -373,10 +379,15 @@ static void set_cookie(struct jval *cookie, nsurl *url)
 	}
 }
 
-/* one request at a time; the thread owns it until done is set */
+/* one request at a time; once the endpoint's address is known a thread
+ * sends it, and owns it until done is set */
 static struct job {
 	nsurl *url;
-	SceUID thid;
+	SceUID thid;		/* negative until then */
+	char host[256];		/* the endpoint's, "" for an address */
+	int port;
+	char address[512];	/* CURLOPT_RESOLVE's entry, or "" */
+	uint64_t asked_us;
 	char body[2200];
 	struct buffer reply;
 	CURLcode res;
@@ -387,12 +398,16 @@ static struct job {
 static int solve_thread(SceSize args, void *argp)
 {
 	struct job *j = *(struct job **)argp;
-	struct curl_slist *headers = NULL;
+	struct curl_slist *headers = NULL, *address = NULL;
 	CURL *curl = curl_easy_init();
 
 	(void)args;
 	j->res = CURLE_FAILED_INIT;
 	if (curl != NULL) {
+		if (j->address[0] != '\0') {
+			address = curl_slist_append(NULL, j->address);
+			curl_easy_setopt(curl, CURLOPT_RESOLVE, address);
+		}
 		headers = curl_slist_append(headers,
 					    "Content-Type: application/json");
 		curl_easy_setopt(curl, CURLOPT_URL, endpoint);
@@ -405,11 +420,89 @@ static int solve_thread(SceSize args, void *argp)
 		curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
 		j->res = curl_easy_perform(curl);
 		curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &j->status);
-		curl_slist_free_all(headers);
 		curl_easy_cleanup(curl);
 	}
+	curl_slist_free_all(headers);
+	curl_slist_free_all(address);
 	__atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
 	return 0;
+}
+
+/* The endpoint's host and port; "" for a host that is an address. */
+static bool endpoint_host(struct job *j)
+{
+	CURLU *u = curl_url();
+	char *host = NULL, *port = NULL;
+	bool ok = false;
+
+	if (u != NULL &&
+	    curl_url_set(u, CURLUPART_URL, endpoint, 0) == CURLUE_OK &&
+	    curl_url_get(u, CURLUPART_HOST, &host, 0) == CURLUE_OK &&
+	    curl_url_get(u, CURLUPART_PORT, &port, CURLU_DEFAULT_PORT) ==
+	    CURLUE_OK && strlen(host) < sizeof(j->host)) {
+		if (host[0] != '[' &&
+		    strspn(host, "0123456789.") != strlen(host)) {
+			strcpy(j->host, host);
+		}
+		j->port = atoi(port);
+		ok = true;
+	}
+	curl_free(host);
+	curl_free(port);
+	curl_url_cleanup(u);
+	return ok;
+}
+
+static bool send_it(struct job *j)
+{
+	j->thid = sceKernelCreateThread("vitasurf_solver", solve_thread,
+					0x10000100, 0x20000, 0, 0, NULL);
+	if (j->thid < 0) {
+		return false;
+	}
+	if (sceKernelStartThread(j->thid, sizeof(j), &j) < 0) {
+		sceKernelDeleteThread(j->thid);
+		j->thid = -1;
+		return false;
+	}
+	return true;
+}
+
+/*
+ * The endpoint's address, looked up as every other: curl has no resolver
+ * that could be stopped or that asks the network's servers in turn, and
+ * vita_resolve is the main loop's, so it is asked there at each poll, and
+ * the thread started once it has answered. False when it came to nothing.
+ */
+static bool address_known(struct job *j)
+{
+	char addrs[128], why[128] = "no answer in time";
+	int state;
+
+	if (j->host[0] == '\0') {
+		return send_it(j);
+	}
+	state = vita_resolve(j->host, addrs, sizeof(addrs), why, sizeof(why));
+	if (state == VITA_RESOLVE_PENDING &&
+	    sceKernelGetProcessTimeWide() - j->asked_us < 45000000ULL) {
+		return true;
+	}
+	if (state != VITA_RESOLVE_OK) {
+		vita_log("flaresolverr: no address for %s: %s", j->host, why);
+		return false;
+	}
+	snprintf(j->address, sizeof(j->address), "%s:%d:%s", j->host, j->port,
+		 addrs);
+	return send_it(j);
+}
+
+static void job_free(struct job *j)
+{
+	if (j->url != NULL) {
+		nsurl_unref(j->url);
+	}
+	free(j->reply.data);
+	free(j);
 }
 
 bool vita_flaresolverr_start(nsurl *url)
@@ -424,25 +517,19 @@ bool vita_flaresolverr_start(nsurl *url)
 	if (j == NULL) {
 		return false;
 	}
+	j->thid = -1;
+	j->asked_us = sceKernelGetProcessTimeWide();
 	json_escape(nsurl_access(url), escaped, sizeof(escaped));
 	snprintf(j->body, sizeof(j->body),
 		 "{\"cmd\":\"request.get\",\"url\":\"%s\",\"maxTimeout\":60000}",
 		 escaped);
-	j->thid = sceKernelCreateThread("vitasurf_solver", solve_thread,
-					0x10000100, 0x20000, 0, 0, NULL);
-	if (j->thid < 0) {
-		free(j);
+	if (!endpoint_host(j) || !address_known(j)) {
+		job_free(j);
 		return false;
 	}
 	j->url = nsurl_ref(url);
 	vita_log("flaresolverr: asking %s to solve %s", endpoint,
 		 nsurl_access(url));
-	if (sceKernelStartThread(j->thid, sizeof(j), &j) < 0) {
-		sceKernelDeleteThread(j->thid);
-		nsurl_unref(j->url);
-		free(j);
-		return false;
-	}
 	job = j;
 	return true;
 }
@@ -509,15 +596,22 @@ enum vita_flaresolverr_state vita_flaresolverr_poll(nsurl **url)
 	if (j == NULL) {
 		return VITA_FLARESOLVERR_IDLE;
 	}
-	if (__atomic_load_n(&j->done, __ATOMIC_ACQUIRE) == 0) {
-		return VITA_FLARESOLVERR_RUNNING;
+	if (j->thid < 0) {
+		if (address_known(j)) {
+			return VITA_FLARESOLVERR_RUNNING;
+		}
+		ok = false;
+	} else {
+		if (__atomic_load_n(&j->done, __ATOMIC_ACQUIRE) == 0) {
+			return VITA_FLARESOLVERR_RUNNING;
+		}
+		sceKernelWaitThreadEnd(j->thid, NULL, NULL);
+		sceKernelDeleteThread(j->thid);
+		ok = apply_reply(j);
 	}
-	sceKernelWaitThreadEnd(j->thid, NULL, NULL);
-	sceKernelDeleteThread(j->thid);
-	ok = apply_reply(j);
 	*url = j->url;
-	free(j->reply.data);
-	free(j);
+	j->url = NULL;
+	job_free(j);
 	job = NULL;
 	return ok ? VITA_FLARESOLVERR_PASSED : VITA_FLARESOLVERR_FAILED;
 }
