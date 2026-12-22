@@ -23205,6 +23205,10 @@ static bool media_step(struct js_media *m, uint64_t now)
 	}
 	bits &= ~(uint32_t)MPE_FRAME;
 	if (m->st.ended) {
+		if (m->playing) {
+			/* its controls come back, with the play mark */
+			media_redraw(m);
+		}
 		m->playing = false;
 	}
 	if (m->st.ready_state != m->last_ready) {
