@@ -190,8 +190,9 @@ static const struct setting_info settings[SET_COUNT] = {
 		WHEN_RESTART, VITA_FLAG_CDM_TEST, false,
 		"Load the module you put at ux0:data/VitaSurf/cdm/"
 		"libwidevinecdm.so as VitaSurf starts, and write to the log "
-		"what it needed and whether it answered. None comes with "
-		"VitaSurf. Its use is yours." },
+		"what it needed and whether it answered. It runs once, then "
+		"turns itself off. None comes with VitaSurf. Its use is "
+		"yours." },
 	/* an action, not a switch: vita_cdm_fetch_describe says the rest */
 	[SET_CDM_FETCH] = { CAT_MEDIA, "Get the Widevine module", WHEN_NOW,
 		VITA_FLAG_COUNT, false, "" },
