@@ -1,0 +1,1949 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index 13e57b9..8ada5a5 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1760,6 +1760,10 @@ css_error node_presentational_hint(void *pw, void *node,
+ 		css_hint_text_align_special(pw, node);
+ 		fallthrough;
+ 	case DOM_HTML_ELEMENT_TYPE_COL:
++	case DOM_HTML_ELEMENT_TYPE_COLGROUP:
++		if (tag_type == DOM_HTML_ELEMENT_TYPE_COL ||
++				tag_type == DOM_HTML_ELEMENT_TYPE_COLGROUP)
++			css_hint_width(pw, node);
+ 		css_hint_vertical_align_table_cells(pw, node);
+ 		break;
+ 	case DOM_HTML_ELEMENT_TYPE_APPLET:
+@@ -1798,6 +1802,7 @@ css_error node_presentational_hint(void *pw, void *node,
+ 		css_hint_float(pw, node);
+ 		css_hint_margin_left_right_align_center(pw, node);
+ 		css_hint_width(pw, node);
++		css_hint_height(pw, node);
+ 		break;
+ 	case DOM_HTML_ELEMENT_TYPE_HR:
+ 		css_hint_width(pw, node);
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 3153d93..c48c096 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -197,9 +197,21 @@ struct column {
+ 	int max;
+ 
+ 	/**
+-	 * Whether all of column's cells are css positioned.
++	 * Whether all of column's cells are css positioned, or no cell
++	 * starts in it: it takes no room, and no spacing (VitaSurf).
+ 	 */
+ 	bool positioned;
++
++	/** Its share of the table, or less than 0 (VitaSurf). */
++	float percent;
++};
++
++/** The width a <col> or <colgroup> gives its columns (VitaSurf). */
++struct table_col_spec {
++	struct table_col_spec *next;
++	unsigned int span;	/**< how many columns it is */
++	int width;		/**< in pixels, or -1 */
++	float percent;		/**< or a share of the table, or -1 */
+ };
+ 
+ 
+@@ -572,6 +584,11 @@ struct box {
+ 	 */
+ 	struct column *col;
+ 
++	/**
++	 * Its <col> elements, in order, for TABLE only (VitaSurf).
++	 */
++	struct table_col_spec *col_specs;
++
+ 	/**
+ 	 * List item value.
+ 	 */
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 20347fb..883bddf 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1532,6 +1532,107 @@ bool html_paint_filter_parse(const char *spec, struct html_paint_filter *f)
+ 	return !(f->alpha == 256 && !f->colour && !f->shadow && f->blur == 0);
+ }
+ 
++/** One column element's span attribute, 1 without one. */
++static unsigned int column_span(dom_node *n)
++{
++	dom_string *s = NULL;
++	long v = 1;
++
++	if (dom_element_get_attribute(n, corestring_dom_span, &s) ==
++			DOM_NO_ERR && s != NULL) {
++		v = strtol(dom_string_data(s), NULL, 10);
++		if (v < 1)
++			v = 1;
++		if (v > 1000)
++			v = 1000;
++		dom_string_unref(s);
++	}
++	return (unsigned int) v;
++}
++
++static void box_add_column(html_content *c, struct box *table, dom_node *n,
++		const css_computed_style *style)
++{
++	struct table_col_spec *spec, **at = &table->col_specs;
++	css_fixed value = 0;
++	css_unit unit = CSS_UNIT_PX;
++	int px;
++
++	spec = talloc(table, struct table_col_spec);
++	if (spec == NULL)
++		return;
++	spec->next = NULL;
++	spec->span = column_span(n);
++	spec->width = -1;
++	spec->percent = -1;
++	if (css_computed_width(style, &value, &unit) == CSS_WIDTH_SET &&
++			unit == CSS_UNIT_PCT)
++		spec->percent = FIXTOFLT(value);
++	else if (css_computed_width_px(style, &c->unit_len_ctx, -1, &px) ==
++			CSS_WIDTH_SET && px >= 0)
++		spec->width = px;
++	while (*at != NULL)
++		at = &(*at)->next;
++	*at = spec;
++}
++
++/**
++ * Note a column's or column group's widths on its table's box (VitaSurf).
++ *
++ * Neither has a box, and NetSurf dropped them with whatever they said, so
++ * a table whose <col> elements give its columns' widths was sized by its
++ * cells' content alone.
++ */
++static void box_note_columns(html_content *c, dom_node *n,
++		const css_computed_style *style,
++		const css_computed_style *root_style, uint8_t display)
++{
++	dom_node *parent = NULL, *child = NULL, *next = NULL;
++	struct box *table;
++	bool any = false;
++
++	if (dom_node_get_parent_node(n, &parent) != DOM_NO_ERR ||
++			parent == NULL)
++		return;
++	table = box_for_node(parent);
++	dom_node_unref(parent);
++	if (table == NULL || table->type != BOX_TABLE)
++		return;
++	if (display == CSS_DISPLAY_TABLE_COLUMN) {
++		box_add_column(c, table, n, style);
++		return;
++	}
++	if (dom_node_get_first_child(n, &child) != DOM_NO_ERR)
++		child = NULL;
++	while (child != NULL) {
++		dom_node_type type = DOM_TEXT_NODE;
++
++		if (dom_node_get_node_type(child, &type) == DOM_NO_ERR &&
++				type == DOM_ELEMENT_NODE) {
++			css_select_results *res = box_get_style(c, style,
++					root_style, child);
++
++			if (res != NULL) {
++				const css_computed_style *cs = res->styles[
++						CSS_PSEUDO_ELEMENT_NONE];
++
++				if (cs != NULL && ns_computed_display_static(cs)
++						== CSS_DISPLAY_TABLE_COLUMN) {
++					box_add_column(c, table, child, cs);
++					any = true;
++				}
++				css_select_results_destroy(res);
++			}
++		}
++		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(child);
++		child = next;
++	}
++	if (!any)
++		box_add_column(c, table, n, style);
++}
++
+ /**
+  * The filter a box is painted through, owned by the box, or NULL for
+  * none (VitaSurf).
+@@ -1951,6 +2052,10 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	if (box->type == BOX_NONE || (ns_computed_display(box->style,
+ 			props.node_is_root) == CSS_DISPLAY_NONE &&
+ 			props.node_is_root == false)) {
++		if (css_display == CSS_DISPLAY_TABLE_COLUMN ||
++				css_display == CSS_DISPLAY_TABLE_COLUMN_GROUP)
++			box_note_columns(ctx->content, ctx->n, box->style,
++					root_style, css_display);
+ 		css_select_results_destroy(styles);
+ 		box->styles = NULL;
+ 		box->style = NULL;
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index fad8e99..95d5eaa 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -196,6 +196,7 @@ box_create(css_select_results *styles,
+ 	box->list_value = 1;
+ 	box->list_marker = NULL;
+ 	box->col = NULL;
++	box->col_specs = NULL;
+ 	box->gadget = NULL;
+ 	box->usemap = NULL;
+ 	box->id = id;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 97eb71e..0a736b4 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -481,6 +481,523 @@ static bool layout_line_indented(const css_computed_style *style,
+ }
+ 
+ 
++/** The widest a table's columns are taken to want, as Blink has it. */
++#define TABLE_WIDEST 1000000
++
++/** Whether a table's columns are sized by its first row alone (VitaSurf). */
++static bool layout_table_is_fixed(const struct box *table)
++{
++	css_fixed value = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	return css_computed_table_layout(table->style) ==
++			CSS_TABLE_LAYOUT_FIXED &&
++		css_computed_width(table->style, &value, &unit) ==
++			CSS_WIDTH_SET;
++}
++
++/** A column's width for a share of the table, at least its content's. */
++static inline int table_share(const struct column *c, int target)
++{
++	int w = c->percent * target / 100 + 0.5f;
++
++	return w > c->min ? w : c->min;
++}
++
++/**
++ * Give a width to columns (VitaSurf), as CSS Tables 3's width distribution
++ * algorithm has it: between their minimum widths, those with the shares
++ * of the table taken, those with the widths that are set taken, and their
++ * maximum widths, whichever two the width falls between; past the last,
++ * the rest goes to the columns with no width of their own by their maximum
++ * widths, else to those with one, else to those with a share.
++ *
++ * NetSurf had scaled every column between its minimum and maximum, had a
++ * set width as a column's minimum too, and shared the rest evenly.
++ */
++static void layout_table_distribute(const struct column *col, unsigned int n,
++		int target, int *out)
++{
++	int64_t guess[4] = { 0, 0, 0, 0 };
++	int64_t sum = 0, run = 0, room;
++	unsigned int i, autos = 0, fixed = 0, shares = 0;
++	int64_t auto_max = 0, fixed_max = 0;
++	float share_sum = 0;
++	int k, given = 0;
++
++	for (i = 0; i < n; i++) {
++		int share;
++
++		out[i] = 0;
++		if (col[i].positioned)
++			continue;
++		out[i] = col[i].min;
++		guess[0] += col[i].min;
++		if (col[i].percent >= 0) {
++			share = table_share(&col[i], target);
++			guess[1] += share;
++			guess[2] += share;
++			guess[3] += share;
++			share_sum += col[i].percent;
++			shares++;
++		} else if (col[i].type == COLUMN_WIDTH_FIXED) {
++			guess[1] += col[i].min;
++			guess[2] += col[i].max;
++			guess[3] += col[i].max;
++			fixed_max += col[i].max;
++			fixed++;
++		} else {
++			guess[1] += col[i].min;
++			guess[2] += col[i].min;
++			guess[3] += col[i].max;
++			auto_max += col[i].max;
++			autos++;
++		}
++	}
++	if (target <= guess[0])
++		return;
++
++	/* which two guesses it is between, 3 for past them all */
++	for (k = 0; k < 3 && target > guess[k + 1]; k++)
++		;
++	room = target - guess[k];
++	sum = k < 3 ? guess[k + 1] - guess[k] :
++		autos > 0 ? (auto_max > 0 ? auto_max : autos) :
++		fixed > 0 ? (fixed_max > 0 ? fixed_max : fixed) :
++		shares > 0 ? (int64_t) (share_sum * 1000) : 0;
++	for (i = 0; i < n; i++) {
++		const struct column *c = &col[i];
++		int64_t part = 0;
++		int upto;
++
++		if (c->positioned)
++			continue;
++		if (c->percent >= 0) {
++			if (k >= 1)
++				out[i] = table_share(c, target);
++			if (k == 0)
++				part = table_share(c, target) - c->min;
++			else if (k == 3 && autos == 0 && fixed == 0)
++				part = (int64_t) (c->percent * 1000);
++		} else if (c->type == COLUMN_WIDTH_FIXED) {
++			if (k >= 2)
++				out[i] = c->max;
++			if (k == 1)
++				part = c->max - c->min;
++			else if (k == 3 && autos == 0)
++				part = fixed_max > 0 ? c->max : 1;
++		} else {
++			if (k >= 3)
++				out[i] = c->max;
++			if (k == 2)
++				part = c->max - c->min;
++			else if (k == 3)
++				part = auto_max > 0 ? c->max : 1;
++		}
++		if (part <= 0 || sum <= 0)
++			continue;
++		/* by a rounded running total, so the parts add up */
++		run += part;
++		upto = (int) ((run * room + sum / 2) / sum);
++		out[i] += upto - given;
++		given = upto;
++	}
++}
++
++/** The same for table-layout: fixed, whose columns' content counts for
++ * nothing (VitaSurf). */
++static void layout_table_distribute_fixed(const struct column *col,
++		unsigned int n, int target, int *out)
++{
++	int64_t taken = 0, weight = 0, run = 0;
++	int given = 0, room;
++	unsigned int i;
++	int kind;	/* 0 the columns with no width, 1 those with, 2 shares */
++
++	for (kind = 0; kind < 3 && weight == 0; kind++) {
++		for (i = 0; i < n; i++) {
++			if (col[i].positioned)
++				continue;
++			if (col[i].percent >= 0)
++				weight += kind == 2 ? (int64_t)
++						(col[i].percent * 1000) : 0;
++			else if (col[i].type == COLUMN_WIDTH_FIXED)
++				weight += kind == 1 ? col[i].width : 0;
++			else
++				weight += kind == 0 ? 1 : 0;
++		}
++	}
++	kind--;
++	for (i = 0; i < n; i++) {
++		out[i] = 0;
++		if (col[i].positioned)
++			continue;
++		if (col[i].percent >= 0)
++			out[i] = col[i].percent * target / 100 + 0.5f +
++					col[i].min;
++		else if (col[i].type == COLUMN_WIDTH_FIXED)
++			out[i] = col[i].width;
++		taken += out[i];
++	}
++	room = target - (int) taken;
++	if (room <= 0 || weight <= 0)
++		return;
++	for (i = 0; i < n; i++) {
++		int64_t part = 0;
++		int upto;
++
++		if (col[i].positioned)
++			continue;
++		if (col[i].percent >= 0)
++			part = kind == 2 ? (int64_t)
++					(col[i].percent * 1000) : 0;
++		else if (col[i].type == COLUMN_WIDTH_FIXED)
++			part = kind == 1 ? col[i].width : 0;
++		else
++			part = kind == 0 ? 1 : 0;
++		if (part <= 0)
++			continue;
++		run += part;
++		upto = (int) ((run * room + weight / 2) / weight);
++		out[i] += upto - given;
++		given = upto;
++	}
++}
++
++/**
++ * What a cell asks of its column or columns (VitaSurf): its content's
++ * widths with its padding and border, held to its min-width and
++ * max-width, its own width, which is measured without them unless
++ * box-sizing says otherwise, or its share of the table.
++ */
++static void layout_table_cell_widths(struct box *cell,
++		const struct gui_layout_table *font_func,
++		const html_content *content, bool separate,
++		int *min, int *max, int *width, float *percent, int *around)
++{
++	const css_unit_ctx *ulc = &content->unit_len_ctx;
++	css_fixed value = 0;
++	css_unit unit = CSS_UNIT_PX;
++	int edges = 0, borders = 0, px;
++	float frac = 0, unused = 0;
++
++	layout_minmax_block(cell, font_func, content);
++	*min = cell->min_width;
++	*max = cell->max_width;
++	*width = -1;
++	*percent = -1;
++
++	calculate_mbp_width(ulc, cell->style, LEFT, false, true, true,
++			&edges, &frac);
++	calculate_mbp_width(ulc, cell->style, RIGHT, false, true, true,
++			&edges, &frac);
++	if (!separate) {
++		/* the borders it is given, not those it asked for */
++		int used;
++
++		calculate_mbp_width(ulc, cell->style, LEFT, false, true,
++				false, &borders, &unused);
++		calculate_mbp_width(ulc, cell->style, RIGHT, false, true,
++				false, &borders, &unused);
++		table_used_border_for_cell(ulc, cell);
++		used = cell->border[LEFT].width + cell->border[RIGHT].width;
++		edges += used - borders;
++		*min += used - borders;
++		*max += used - borders;
++	}
++	if (css_computed_width(cell->style, &value, &unit) == CSS_WIDTH_SET &&
++			unit == CSS_UNIT_PCT) {
++		*percent = FIXTOFLT(value);
++		if (*percent < 0)
++			*percent = -1;
++	} else if (css_computed_width_px(cell->style, ulc, -1, &px) ==
++			CSS_WIDTH_SET) {
++		*width = px;
++	}
++	if (css_computed_box_sizing(cell->style) == CSS_BOX_SIZING_BORDER_BOX) {
++		if (*width >= 0 && *width < edges)
++			*width = edges;
++		edges = 0;
++	}
++	*around = edges;
++	if (*width >= 0)
++		*width += edges;
++	if (css_computed_max_width_px(cell->style, ulc, -1, &px) ==
++			CSS_MAX_WIDTH_SET && *max > px + edges)
++		*max = px + edges;
++	if (css_computed_min_width_px(cell->style, ulc, -1, &px) ==
++			CSS_MIN_WIDTH_SET && *min < px + edges)
++		*min = px + edges;
++	if (*max < *min)
++		*max = *min;
++}
++
++/** The columns' widths added up, the most taking in what shares of the
++ * table ask for; gives how many columns there are that take room. */
++static unsigned int layout_table_grid_widths(const struct box *table,
++		int *min, int *max)
++{
++	const struct column *col = table->col;
++	int64_t lo = 0, hi = 0, rest = 0;
++	float shares = 0;
++	unsigned int i, live = 0;
++	bool fixed = layout_table_is_fixed(table);
++
++	for (i = 0; i < table->columns; i++) {
++		if (col[i].positioned)
++			continue;
++		live++;
++		if (fixed) {
++			if (col[i].type == COLUMN_WIDTH_FIXED &&
++					col[i].percent < 0)
++				lo += col[i].width;
++			continue;
++		}
++		lo += col[i].min;
++		if (col[i].percent >= 0) {
++			int64_t whole = col[i].percent > 0 ? (int64_t)
++				(col[i].max * 100 / col[i].percent + 0.5f) : 0;
++
++			shares += col[i].percent;
++			if (hi < whole)
++				hi = whole;
++		} else {
++			rest += col[i].max;
++		}
++	}
++	if (shares > 0 && rest > 0) {
++		int64_t whole = shares < 99.99f ? (int64_t)
++			(rest * 100 / (100 - shares) + 0.5f) : TABLE_WIDEST;
++
++		if (hi < whole)
++			hi = whole;
++	}
++	if (!fixed) {
++		int64_t sum = 0;
++
++		for (i = 0; i < table->columns; i++)
++			if (!col[i].positioned)
++				sum += col[i].max;
++		if (hi < sum)
++			hi = sum;
++	}
++	if (hi < lo)
++		hi = lo;
++	if (hi > TABLE_WIDEST)
++		hi = TABLE_WIDEST;
++	if (lo > hi)
++		lo = hi;
++	*min = (int) lo;
++	*max = (int) hi;
++	return live;
++}
++
++/**
++ * Work out what a table's columns ask for (VitaSurf): its <col> elements
++ * and its cells of one column, then the cells of more, the narrowest
++ * spans first, each sharing what it needs among its columns as the table
++ * shares its width; with table-layout: fixed, its <col> elements and the
++ * cells of its first row.
++ */
++static void layout_table_columns(struct box *table,
++		const struct gui_layout_table *font_func,
++		const html_content *content, int spacing)
++{
++	struct column *col = table->col;
++	unsigned int n = table->columns, i, j, span, widest = 1;
++	bool separate = css_computed_border_collapse(table->style) ==
++			CSS_BORDER_COLLAPSE_SEPARATE;
++	bool fixed = layout_table_is_fixed(table);
++	struct table_col_spec *spec;
++	struct box *row_group, *row, *cell, *first = NULL;
++	float shares = 0;
++	int *out;
++
++	for (i = 0; i < n; i++) {
++		col[i].type = COLUMN_WIDTH_AUTO;
++		col[i].width = 0;
++		col[i].min = col[i].max = 0;
++		col[i].percent = -1;
++		col[i].positioned = true;
++	}
++	for (i = 0, spec = table->col_specs; spec != NULL && i < n;
++			spec = spec->next) {
++		for (j = 0; j < spec->span && i < n; j++, i++) {
++			/* one with no width counts once a cell is in it */
++			if (spec->percent >= 0 || spec->width >= 0)
++				col[i].positioned = false;
++			if (spec->percent >= 0) {
++				col[i].percent = spec->percent;
++			} else if (spec->width >= 0) {
++				col[i].type = COLUMN_WIDTH_FIXED;
++				col[i].width = col[i].max = spec->width;
++			}
++		}
++	}
++
++	for (row_group = table->children; row_group != NULL;
++			row_group = row_group->next)
++	for (row = row_group->children; row != NULL; row = row->next) {
++		if (first == NULL)
++			first = row;
++		for (cell = row->children; cell != NULL; cell = cell->next) {
++			int min, max, width, around;
++			float percent;
++
++			layout_table_cell_widths(cell, font_func, content,
++					separate, &min, &max, &width,
++					&percent, &around);
++			i = cell->start_column;
++			/* one box normalisation put where a row has none is
++			 * no cell of the page's */
++			if (cell->node != NULL &&
++			    css_computed_position(cell->style) !=
++					CSS_POSITION_ABSOLUTE &&
++			    css_computed_position(cell->style) !=
++					CSS_POSITION_FIXED)
++				col[i].positioned = false;
++			if (widest < cell->columns)
++				widest = cell->columns;
++			if (fixed) {
++				/* a width of the first row's, where no <col>
++				 * gave one, shared by the columns it spans */
++				if (row != first)
++					continue;
++				for (j = i; j < i + cell->columns && j < n;
++						j++) {
++					if (col[j].percent >= 0 || col[j].type
++							== COLUMN_WIDTH_FIXED)
++						continue;
++					if (percent >= 0) {
++						/* its padding and border go
++						 * round its share */
++						col[j].percent = percent /
++							cell->columns;
++						col[j].min = around / (int)
++							cell->columns;
++					} else if (width >= 0) {
++						col[j].type =
++							COLUMN_WIDTH_FIXED;
++						col[j].width = (width -
++							(int) (cell->columns -
++							 1) * spacing) /
++							(int) cell->columns;
++						if (col[j].width < 0)
++							col[j].width = 0;
++					}
++				}
++				continue;
++			}
++			if (cell->columns != 1)
++				continue;
++			if (col[i].min < min)
++				col[i].min = min;
++			if (width >= 0 && percent < 0) {
++				if (col[i].type != COLUMN_WIDTH_FIXED &&
++						col[i].width == 0) {
++					/* what its other cells wanted still
++					 * counts */
++					col[i].type = COLUMN_WIDTH_FIXED;
++				}
++				if (col[i].width < width)
++					col[i].width = width;
++				if (max > width)
++					max = width > min ? width : min;
++				if (max < width)
++					max = width;
++			}
++			if (col[i].max < max)
++				col[i].max = max;
++			if (col[i].percent < percent)
++				col[i].percent = percent;
++		}
++	}
++	/* a table of fixed layout has a column where no cell starts too */
++	if (fixed) {
++		for (i = 0; i < n; i++)
++			col[i].positioned = false;
++		return;
++	}
++	for (i = 0; i < n; i++) {
++		/* a width set on the column or a cell of it is what the
++		 * column wants, whatever its other cells' content would */
++		if (col[i].type == COLUMN_WIDTH_FIXED && col[i].percent < 0)
++			col[i].max = col[i].width;
++		if (col[i].max < col[i].min)
++			col[i].max = col[i].min;
++	}
++
++	out = widest > 1 ? malloc(widest * sizeof(*out)) : NULL;
++	for (span = 2; out != NULL && span <= widest; span++)
++	for (row_group = table->children; row_group != NULL;
++			row_group = row_group->next)
++	for (row = row_group->children; row != NULL; row = row->next)
++	for (cell = row->children; cell != NULL; cell = cell->next) {
++		int min, max, width, around, between = 0;
++		float percent, have = 0;
++		unsigned int live = 0, free_cols = 0, m;
++		int64_t free_max = 0;
++		struct column *c;
++
++		if (cell->columns != span || cell->start_column >= n)
++			continue;
++		i = cell->start_column;
++		c = &col[i];
++		m = span < n - i ? span : n - i;
++		layout_table_cell_widths(cell, font_func, content, separate,
++				&min, &max, &width, &percent, &around);
++		if (width >= 0 && percent < 0)
++			max = width > min ? width : min;
++		for (j = 0; j < m; j++) {
++			if (c[j].positioned)
++				continue;
++			live++;
++			if (c[j].percent >= 0) {
++				have += c[j].percent;
++			} else {
++				free_cols++;
++				free_max += c[j].max;
++			}
++		}
++		if (live == 0)
++			continue;
++		between = (int) (live - 1) * spacing;
++		if (percent > have && free_cols > 0) {
++			/* what is left of its share, to the columns that
++			 * have none */
++			for (j = 0; j < m; j++) {
++				if (c[j].positioned || c[j].percent >= 0)
++					continue;
++				c[j].percent = (percent - have) *
++					(free_max > 0 ? (float) c[j].max /
++					 free_max : 1.0f / free_cols);
++			}
++		}
++		layout_table_distribute(c, m, min - between, out);
++		for (j = 0; j < m; j++) {
++			if (c[j].min < out[j])
++				c[j].min = out[j];
++			if (c[j].max < c[j].min)
++				c[j].max = c[j].min;
++		}
++		layout_table_distribute(c, m, max - between, out);
++		for (j = 0; j < m; j++) {
++			if (c[j].max < out[j])
++				c[j].max = out[j];
++		}
++	}
++	free(out);
++
++	/* shares past the whole table count for what is left of it */
++	for (i = 0; i < n; i++) {
++		if (col[i].positioned || col[i].percent < 0)
++			continue;
++		if (shares + col[i].percent > 100)
++			col[i].percent = 100 - shares;
++		shares += col[i].percent;
++	}
++}
++
+ /**
+  * Calculate minimum and maximum width of a table.
+  *
+@@ -494,38 +1011,45 @@ static void layout_minmax_table(struct box *table,
+ 		const struct gui_layout_table *font_func,
+ 		const html_content *content)
+ {
+-	unsigned int i, j;
++	unsigned int live;
+ 	int width;
+ 	int border_spacing_h = 0;
+ 	int table_min = 0, table_max = 0;
+ 	int extra_fixed = 0;
+ 	float extra_frac = 0;
++	bool separate;
+ 	struct column *col;
+-	struct box *row_group, *row, *cell;
+ 
+ 	/* check if the widths have already been calculated */
+ 	if (table->max_width != UNKNOWN_MAX_WIDTH)
+ 		return;
+ 	layout_minmax_stamp(table);
+ 
+-	if (table_calculate_column_types(&content->unit_len_ctx, table) == false) {
+-		NSLOG(netsurf, ERROR,
+-				"Could not establish table column types.");
+-		return;
+-	}
+-	col = table->col;
++	/* its <col> elements make columns of their own */
++	{
++		struct table_col_spec *spec;
++		unsigned int n = 0;
+ 
+-	/* start with 0 except for fixed-width columns */
+-	for (i = 0; i != table->columns; i++) {
+-		if (col[i].type == COLUMN_WIDTH_FIXED)
+-			col[i].min = col[i].max = col[i].width;
+-		else
+-			col[i].min = col[i].max = 0;
++		for (spec = table->col_specs; spec != NULL && n < 1000;
++				spec = spec->next)
++			n += spec->span;
++		if (n > table->columns) {
++			table->columns = n;
++			talloc_free(table->col);
++			table->col = NULL;
++		}
+ 	}
++	col = table->col;
++	if (col == NULL)
++		col = table->col = talloc_array(table, struct column,
++				table->columns);
++	if (col == NULL)
++		return;
+ 
++	separate = css_computed_border_collapse(table->style) ==
++			CSS_BORDER_COLLAPSE_SEPARATE;
+ 	/* border-spacing is used in the separated borders model */
+-	if (css_computed_border_collapse(table->style) ==
+-			CSS_BORDER_COLLAPSE_SEPARATE) {
++	if (separate) {
+ 		css_fixed h = 0, v = 0;
+ 		css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+ 
+@@ -537,120 +1061,43 @@ static void layout_minmax_table(struct box *table,
+ 				h, hu));
+ 	}
+ 
+-	/* 1st pass: consider cells with colspan 1 only */
+-	for (row_group = table->children; row_group; row_group =row_group->next)
+-	for (row = row_group->children; row; row = row->next)
+-	for (cell = row->children; cell; cell = cell->next) {
+-		assert(cell->type == BOX_TABLE_CELL);
+-		assert(cell->style);
+-		/** TODO: Handle colspan="0" correctly.
+-		 *        It's currently converted to 1 in box normaisation */
+-		assert(cell->columns != 0);
+-
+-		if (cell->columns != 1)
+-			continue;
+-
+-		layout_minmax_block(cell, font_func, content);
+-		i = cell->start_column;
+-
+-		if (col[i].positioned)
+-			continue;
+-
+-		/* update column min, max widths using cell widths */
+-		if (col[i].min < cell->min_width)
+-			col[i].min = cell->min_width;
+-		if (col[i].max < cell->max_width)
+-			col[i].max = cell->max_width;
+-	}
+-
+-	/* 2nd pass: cells which span multiple columns */
+-	for (row_group = table->children; row_group; row_group =row_group->next)
+-	for (row = row_group->children; row; row = row->next)
+-	for (cell = row->children; cell; cell = cell->next) {
+-		unsigned int flexible_columns = 0;
+-		int min = 0, max = 0, fixed_width = 0, extra;
+-
+-		if (cell->columns == 1)
+-			continue;
+-
+-		layout_minmax_block(cell, font_func, content);
+-		i = cell->start_column;
+-
+-		/* find min width so far of spanned columns, and count
+-		 * number of non-fixed spanned columns and total fixed width */
+-		for (j = 0; j != cell->columns; j++) {
+-			min += col[i + j].min;
+-			if (col[i + j].type == COLUMN_WIDTH_FIXED)
+-				fixed_width += col[i + j].width;
+-			else
+-				flexible_columns++;
+-		}
+-		min += (cell->columns - 1) * border_spacing_h;
+-
+-		/* distribute extra min to spanned columns */
+-		if (min < cell->min_width) {
+-			if (flexible_columns == 0) {
+-				extra = 1 + (cell->min_width - min) /
+-						cell->columns;
+-				for (j = 0; j != cell->columns; j++) {
+-					col[i + j].min += extra;
+-					if (col[i + j].max < col[i + j].min)
+-						col[i + j].max = col[i + j].min;
+-				}
+-			} else {
+-				extra = 1 + (cell->min_width - min) /
+-						flexible_columns;
+-				for (j = 0; j != cell->columns; j++) {
+-					if (col[i + j].type !=
+-							COLUMN_WIDTH_FIXED) {
+-						col[i + j].min += extra;
+-						if (col[i + j].max <
+-								col[i + j].min)
+-							col[i + j].max =
+-								col[i + j].min;
+-					}
+-				}
+-			}
+-		}
+-
+-		/* find max width so far of spanned columns */
+-		for (j = 0; j != cell->columns; j++)
+-			max += col[i + j].max;
+-		max += (cell->columns - 1) * border_spacing_h;
+-
+-		/* distribute extra max to spanned columns */
+-		if (max < cell->max_width && flexible_columns) {
+-			extra = 1 + (cell->max_width - max) / flexible_columns;
+-			for (j = 0; j != cell->columns; j++)
+-				if (col[i + j].type != COLUMN_WIDTH_FIXED)
+-					col[i + j].max += extra;
+-		}
+-	}
++	layout_table_columns(table, font_func, content, border_spacing_h);
++	live = layout_table_grid_widths(table, &table_min, &table_max);
++	if (live == 0)
++		border_spacing_h = 0;
+ 
+-	for (i = 0; i != table->columns; i++) {
+-		if (col[i].max < col[i].min) {
+-			box_dump(stderr, table, 0, true);
+-			assert(0);
+-		}
+-		table_min += col[i].min;
+-		table_max += col[i].max;
+-	}
++	table_min += (int) (live + 1) * border_spacing_h;
++	table_max += (int) (live + 1) * border_spacing_h;
+ 
+-	/* fixed width takes priority, unless it is too narrow */
++	/* fixed width takes priority, unless it is too narrow; it counts
++	 * the spacing in, and the border and padding too (VitaSurf) */
+ 	if (css_computed_width_px(table->style, &content->unit_len_ctx,
+ 			-1, &width) == CSS_WIDTH_SET) {
++		if (separate) {
++			int edge_fixed = 0;
++			float edge_frac = 0;
++
++			calculate_mbp_width(&content->unit_len_ctx,
++					table->style, LEFT, false, true, true,
++					&edge_fixed, &edge_frac);
++			calculate_mbp_width(&content->unit_len_ctx,
++					table->style, RIGHT, false, true, true,
++					&edge_fixed, &edge_frac);
++			width -= edge_fixed;
++		}
+ 		if (table_min < width)
+ 			table_min = width;
+ 		if (table_max < width)
+ 			table_max = width;
+ 	}
+ 
+-	/* add margins, border, padding to min, max widths */
++	/* add margins, and border and padding where the borders do not
++	 * collapse, to min, max widths */
+ 	calculate_mbp_width(&content->unit_len_ctx,
+-			table->style, LEFT, true, true, true,
++			table->style, LEFT, true, separate, separate,
+ 			&extra_fixed, &extra_frac);
+ 	calculate_mbp_width(&content->unit_len_ctx,
+-			table->style, RIGHT, true, true, true,
++			table->style, RIGHT, true, separate, separate,
+ 			&extra_fixed, &extra_frac);
+ 	if (extra_fixed < 0)
+ 		extra_fixed = 0;
+@@ -660,9 +1107,6 @@ static void layout_minmax_table(struct box *table,
+ 		extra_frac = 0.9;
+ 	table->min_width = (table_min + extra_fixed) / (1.0 - extra_frac);
+ 	table->max_width = (table_max + extra_fixed) / (1.0 - extra_frac);
+-	table->min_width += (table->columns + 1) * border_spacing_h;
+-	table->max_width += (table->columns + 1) * border_spacing_h;
+-
+ 	assert(0 <= table->min_width && table->min_width <= table->max_width);
+ 	table->last_max_width = table->max_width;
+ }
+@@ -2529,6 +2973,107 @@ static void layout_move_children(struct box *box, int x, int y)
+ }
+ 
+ 
++/** A row's height as the table works it out (VitaSurf). */
++struct table_row_size {
++	struct box *row;
++	int h;			/**< height so far */
++	bool constrained;	/**< it, or a cell of it, has a height set */
++	bool begins;		/**< a cell that spans rows starts in it */
++};
++
++/** A cell that spans rows, for the rows' heights (VitaSurf). */
++struct table_row_span {
++	unsigned int first;	/**< the row it starts in */
++	unsigned int rows;	/**< how many it spans, in its row group */
++	int h;			/**< the height it needs */
++};
++
++/**
++ * Share height between rows (VitaSurf), as Blink does: the rows with
++ * content and no height of their own take it in proportion to theirs,
++ * else empty rows evenly, else all in proportion.
++ */
++static void layout_table_share_height(struct table_row_size *rows,
++		unsigned int n, int extra, bool span)
++{
++	int64_t sum = 0, run = 0;
++	int given = 0;
++	unsigned int i, open = 0, empty = 0, begins = 0, which;
++
++	if (n == 0 || extra <= 0)
++		return;
++	for (i = 0; i < n; i++) {
++		if (rows[i].h == 0) {
++			empty++;
++			if (rows[i].begins)
++				begins++;
++		} else if (!rows[i].constrained)
++			open++;
++	}
++	/* 0 rows with content and no height set, 1 the empty ones (those a
++	 * spanning cell starts in, when others are not), 2 any */
++	which = open > 0 ? 0 : empty == n || (!span && begins > 0) ? 1 : 2;
++	if (which == 1 && empty == n)
++		begins = 0;
++	if (which == 1 && span) {
++		/* a cell across empty rows is held by the last of them */
++		for (i = n; i-- > 0; ) {
++			if (rows[i].h == 0) {
++				rows[i].h = extra;
++				return;
++			}
++		}
++	}
++	for (i = 0; i < n; i++) {
++		if (which == 0 && rows[i].h > 0 && !rows[i].constrained)
++			sum += rows[i].h;
++		else if (which == 1 && rows[i].h == 0 &&
++				(begins == 0 || rows[i].begins))
++			sum += 1;
++		else if (which == 2)
++			sum += rows[i].h;
++	}
++	if (sum == 0)
++		return;
++	for (i = 0; i < n; i++) {
++		int upto;
++
++		if (which == 0 && (rows[i].h == 0 || rows[i].constrained))
++			continue;
++		if (which == 1 && (rows[i].h != 0 ||
++				(begins > 0 && !rows[i].begins)))
++			continue;
++		run += which == 1 ? 1 : rows[i].h;
++		upto = (int) (run * extra / sum);
++		rows[i].h += upto - given;
++		given = upto;
++	}
++}
++
++/** Whether a row is in a table's body, not its header or footer. */
++static bool layout_table_in_body(const struct box *row)
++{
++	uint8_t display = row->parent->style != NULL ?
++			ns_computed_display_static(row->parent->style) :
++			CSS_DISPLAY_TABLE_ROW_GROUP;
++
++	return display != CSS_DISPLAY_TABLE_HEADER_GROUP &&
++			display != CSS_DISPLAY_TABLE_FOOTER_GROUP;
++}
++
++/**
++ * The size a table's height, min-height or max-height gives its rows
++ * (VitaSurf): it is measured round the border and padding.
++ */
++static int layout_table_edges(const struct box *table, bool vertical)
++{
++	if (vertical)
++		return table->border[TOP].width + table->padding[TOP] +
++			table->padding[BOTTOM] + table->border[BOTTOM].width;
++	return table->border[LEFT].width + table->padding[LEFT] +
++		table->padding[RIGHT] + table->border[RIGHT].width;
++}
++
+ /* Documented in layout_internal.h */
+ bool layout_table(
+ 		struct box *table,
+@@ -2537,26 +3082,23 @@ bool layout_table(
+ {
+ 	unsigned int columns = table->columns;  /* total columns */
+ 	unsigned int i;
+-	unsigned int *row_span;
+-	int *excess_y;
++	struct table_row_size *rows = NULL;
++	struct table_row_span *spans = NULL;
++	unsigned int n_rows = 0, n_spans = 0, ri, live;
++	int *widths;
+ 	int table_width, min_width = 0, max_width = 0;
+ 	int table_min_set = 0;
+-	int required_width = 0;
+-	int x, remainder = 0, count = 0;
++	int x, count = 0;
+ 	int table_height = 0;
+ 	int min_height = 0;
+ 	int *xs;  /* array of column x positions */
+ 	int auto_width;
+-	int spare_width;
+-	int relative_sum = 0;
+ 	int border_spacing_h = 0, border_spacing_v = 0;
+ 	int spare_height;
+-	int positioned_columns = 0;
+ 	struct box *containing_block = NULL;
+ 	struct box *c;
+ 	struct box *row;
+ 	struct box *row_group;
+-	struct box **row_span_cell;
+ 	struct column *col;
+ 	const css_computed_style *style = table->style;
+ 	enum css_height_e htype;
+@@ -2573,16 +3115,24 @@ bool layout_table(
+ 
+ 	/* allocate working buffers */
+ 	col = malloc(columns * sizeof col[0]);
+-	excess_y = malloc(columns * sizeof excess_y[0]);
+-	row_span = malloc(columns * sizeof row_span[0]);
+-	row_span_cell = malloc(columns * sizeof row_span_cell[0]);
+ 	xs = malloc((columns + 1) * sizeof xs[0]);
+-	if (!col || !xs || !row_span || !excess_y || !row_span_cell) {
++	for (row_group = table->children; row_group;
++			row_group = row_group->next) {
++		for (row = row_group->children; row; row = row->next) {
++			n_rows++;
++			for (c = row->children; c; c = c->next) {
++				if (c->rows > 1)
++					n_spans++;
++			}
++		}
++	}
++	rows = calloc(n_rows + 1, sizeof rows[0]);
++	spans = calloc(n_spans + 1, sizeof spans[0]);
++	if (!col || !xs || !rows || !spans) {
+ 		free(col);
+-		free(excess_y);
+-		free(row_span);
+-		free(row_span_cell);
+ 		free(xs);
++		free(rows);
++		free(spans);
+ 		return false;
+ 	}
+ 
+@@ -2592,6 +3142,11 @@ bool layout_table(
+ 	layout_find_dimensions(&content->unit_len_ctx, available_width, -1, table,
+ 			style, 0, 0, 0, 0, 0, 0, table->margin, table->padding,
+ 			table->border);
++	if (css_computed_border_collapse(style) != CSS_BORDER_COLLAPSE_SEPARATE) {
++		/* a table whose borders collapse has no padding (VitaSurf) */
++		for (i = 0; i < 4; i++)
++			table->padding[i] = 0;
++	}
+ 	for (row_group = table->children; row_group;
+ 			row_group = row_group->next) {
+ 		for (row = row_group->children; row; row = row->next) {
+@@ -2643,9 +3198,8 @@ bool layout_table(
+ 	/* find specified table width, or available width if auto-width */
+ 	if (css_computed_width_px(style, &content->unit_len_ctx,
+ 			available_width, &table_width) == CSS_WIDTH_SET) {
+-		/* specified width includes border */
+-		table_width -= table->border[LEFT].width +
+-				table->border[RIGHT].width;
++		/* specified width includes border, and padding (VitaSurf) */
++		table_width -= layout_table_edges(table, false);
+ 		table_width = table_width < 0 ? 0 : table_width;
+ 
+ 		auto_width = table_width;
+@@ -2667,8 +3221,7 @@ bool layout_table(
+ 	 * they had been ignored, so Audiobookshelf's narrator table,
+ 	 * width: 100% and max-width: 42rem, ran the screen's width */
+ 	{
+-		int lim, edges = table->border[LEFT].width +
+-				table->border[RIGHT].width;
++		int lim, edges = layout_table_edges(table, false);
+ 
+ 		if (css_computed_max_width_px(style, &content->unit_len_ctx,
+ 				available_width, &lim) == CSS_MAX_WIDTH_SET) {
+@@ -2748,208 +3301,80 @@ bool layout_table(
+ 					style, &content->unit_len_ctx,
+ 					value, unit));
+ 		}
++		min_height -= layout_table_edges(table, true);
++		if (min_height < 0)
++			min_height = 0;
+ 	}
+ 
+-	/* calculate width required by cells */
+-	for (i = 0; i != columns; i++) {
+-
+-		NSLOG(layout, DEBUG,
+-		      "table %p, column %u: type %s, width %i, min %i, max %i",
+-		      table,
+-		      i,
+-		      ((const char *[]){
+-			      "UNKNOWN",
+-				      "FIXED",
+-				      "AUTO",
+-				      "PERCENT",
+-				      "RELATIVE",
+-				      })[col[i].type],
+-		      col[i].width,
+-		      col[i].min,
+-		      col[i].max);
+-
+-
+-		if (col[i].positioned) {
+-			positioned_columns++;
+-			continue;
+-		} else if (col[i].type == COLUMN_WIDTH_FIXED) {
+-			if (col[i].width < col[i].min)
+-				col[i].width = col[i].max = col[i].min;
+-			else
+-				col[i].min = col[i].max = col[i].width;
+-			required_width += col[i].width;
+-		} else if (col[i].type == COLUMN_WIDTH_PERCENT) {
+-			int width = col[i].width * auto_width / 100;
+-			required_width += col[i].min < width ? width :
+-					col[i].min;
+-		} else
+-			required_width += col[i].min;
+-
+-		NSLOG(layout, DEBUG,  "required_width %i", required_width);
+-	}
+-	required_width += (columns + 1 - positioned_columns) *
+-			border_spacing_h;
+-
+-	NSLOG(layout, DEBUG,
+-	      "width %i, min %i, max %i, auto %i, required %i", table_width,
+-	      table->min_width, table->max_width, auto_width, required_width);
+-
+-	if (auto_width < required_width) {
+-		/* table narrower than required width for columns:
+-		 * treat percentage widths as maximums */
+-		for (i = 0; i != columns; i++) {
+-			if (col[i].type == COLUMN_WIDTH_RELATIVE)
+-				continue;
+-			if (col[i].type == COLUMN_WIDTH_PERCENT) {
+-				col[i].max = auto_width * col[i].width / 100;
+-				if (col[i].max < col[i].min)
+-					col[i].max = col[i].min;
+-			}
+-			min_width += col[i].min;
+-			max_width += col[i].max;
+-		}
+-	} else {
+-		/* take percentages exactly */
+-		for (i = 0; i != columns; i++) {
+-			if (col[i].type == COLUMN_WIDTH_RELATIVE)
+-				continue;
+-			if (col[i].type == COLUMN_WIDTH_PERCENT) {
+-				int width = auto_width * col[i].width / 100;
+-				if (width < col[i].min)
+-					width = col[i].min;
+-				col[i].min = col[i].width = col[i].max = width;
+-				col[i].type = COLUMN_WIDTH_FIXED;
+-			}
+-			min_width += col[i].min;
+-			max_width += col[i].max;
+-		}
+-	}
+-
+-	/* allocate relative widths */
+-	spare_width = auto_width;
+-	for (i = 0; i != columns; i++) {
+-		if (col[i].type == COLUMN_WIDTH_RELATIVE)
+-			relative_sum += col[i].width;
+-		else if (col[i].type == COLUMN_WIDTH_FIXED)
+-			spare_width -= col[i].width;
+-		else
+-			spare_width -= col[i].min;
+-	}
+-	spare_width -= (columns + 1) * border_spacing_h;
+-	if (relative_sum != 0) {
+-		if (spare_width < 0)
+-			spare_width = 0;
+-		for (i = 0; i != columns; i++) {
+-			if (col[i].type == COLUMN_WIDTH_RELATIVE) {
+-				col[i].min = ceil(col[i].max =
+-						(float) spare_width
+-						* (float) col[i].width
+-						/ relative_sum);
+-				min_width += col[i].min;
+-				max_width += col[i].max;
+-			}
+-		}
+-	}
+-	min_width += (columns + 1) * border_spacing_h;
+-	max_width += (columns + 1) * border_spacing_h;
++	/* the columns' widths (VitaSurf): layout_table_distribute */
++	live = layout_table_grid_widths(table, &min_width, &max_width);
++	if (live == 0)
++		border_spacing_h = border_spacing_v = 0;
++	min_width += (int) (live + 1) * border_spacing_h;
++	max_width += (int) (live + 1) * border_spacing_h;
+ 
+-	/* an auto-width table narrower than its min-width takes it, as a
+-	 * table of that width would (VitaSurf) */
+-	if (table_width == AUTO && table_min_set > 0 &&
+-			(max_width < auto_width ? max_width : auto_width) <
+-				table_min_set) {
+-		table_width = auto_width = table_min_set;
++	if (table_width == AUTO) {
++		table_width = max_width < auto_width ? max_width : auto_width;
++		if (table_width < table_min_set)
++			table_width = table_min_set;
+ 	}
+-
+-	if (auto_width <= min_width) {
+-		/* not enough space: minimise column widths */
+-		for (i = 0; i < columns; i++) {
+-			col[i].width = col[i].min;
+-		}
++	if (table_width < min_width)
+ 		table_width = min_width;
+-	} else if (max_width <= auto_width) {
+-		/* more space than maximum width */
+-		if (table_width == AUTO) {
+-			/* for auto-width tables, make columns max width */
+-			for (i = 0; i < columns; i++) {
+-				col[i].width = col[i].max;
+-			}
+-			table_width = max_width;
+-		} else {
+-			/* for fixed-width tables, distribute the extra space
+-			 * too */
+-			unsigned int flexible_columns = 0;
+-			for (i = 0; i != columns; i++)
+-				if (col[i].type != COLUMN_WIDTH_FIXED)
+-					flexible_columns++;
+-			if (flexible_columns == 0) {
+-				int extra = (table_width - max_width) / columns;
+-				remainder = (table_width - max_width) -
+-						(extra * columns);
+-				for (i = 0; i != columns; i++) {
+-					col[i].width = col[i].max + extra;
+-					count -= remainder;
+-					if (count < 0) {
+-						col[i].width++;
+-						count += columns;
+-					}
+-				}
+-
+-			} else {
+-				int extra = (table_width - max_width) /
+-						flexible_columns;
+-				remainder = (table_width - max_width) -
+-						(extra * flexible_columns);
+-				for (i = 0; i != columns; i++)
+-					if (col[i].type != COLUMN_WIDTH_FIXED) {
+-						col[i].width = col[i].max +
+-								extra;
+-						count -= remainder;
+-						if (count < 0) {
+-							col[i].width++;
+-							count += flexible_columns;
+-						}
+-					}
+-			}
+-		}
+-	} else {
+-		/* space between min and max: fill it exactly */
+-		float scale = (float) (auto_width - min_width) /
+-				(float) (max_width - min_width);
+-		/* fprintf(stderr, "filling, scale %f\n", scale); */
+-		for (i = 0; i < columns; i++) {
+-			col[i].width = col[i].min + (int) (0.5 +
+-					(col[i].max - col[i].min) * scale);
+-		}
+-		table_width = auto_width;
++	widths = malloc((columns + 1) * sizeof widths[0]);
++	if (widths == NULL) {
++		free(col);
++		free(xs);
++		free(rows);
++		free(spans);
++		return false;
+ 	}
++	if (layout_table_is_fixed(table))
++		layout_table_distribute_fixed(col, columns, table_width -
++				(int) (live + 1) * border_spacing_h, widths);
++	else
++		layout_table_distribute(col, columns, table_width -
++				(int) (live + 1) * border_spacing_h, widths);
+ 
+ 	xs[0] = x = border_spacing_h;
+ 	for (i = 0; i != columns; i++) {
+ 		if (!col[i].positioned)
+-			x += col[i].width + border_spacing_h;
++			x += widths[i] + border_spacing_h;
+ 		xs[i + 1] = x;
+-		row_span[i] = 0;
+-		excess_y[i] = 0;
+-		row_span_cell[i] = 0;
+ 	}
++	free(widths);
+ 
+-	/* position cells */
+-	table_height = border_spacing_v;
++	/*
++	 * The rows (VitaSurf): every cell is laid out, then the rows are
++	 * as tall as the cells of their own, taller for the cells that span
++	 * them, and taller again when the table's height is more, and only
++	 * then is anything placed. A table's height had only made the table
++	 * taller, its rows left at the top, and its padding had not moved
++	 * what is in it.
++	 */
++	ri = 0;
++	n_spans = 0;
+ 	for (row_group = table->children; row_group;
+ 			row_group = row_group->next) {
+-		int row_group_height = 0;
+-		for (row = row_group->children; row; row = row->next) {
+-			int row_height = 0;
++		unsigned int left = 0;
+ 
++		for (row = row_group->children; row; row = row->next)
++			left++;
++		for (row = row_group->children; row;
++				row = row->next, ri++, left--) {
++			rows[ri].row = row;
+ 			htype = css_computed_height(row->style, &value, &unit);
+ 			if (htype == CSS_HEIGHT_SET && unit != CSS_UNIT_PCT) {
+-				row_height = FIXTOINT(css_unit_len2device_px(
++				rows[ri].h = FIXTOINT(css_unit_len2device_px(
+ 						row->style,
+ 						&content->unit_len_ctx,
+ 						value, unit));
++				rows[ri].constrained = true;
+ 			}
+ 			for (c = row->children; c; c = c->next) {
++				unsigned int across = c->rows < left ?
++						c->rows : left;
++				int edges, h = 0;
++
+ 				assert(c->style);
+ 				c->width = xs[c->start_column + c->columns] -
+ 						xs[c->start_column] -
+@@ -2958,155 +3383,164 @@ bool layout_table(
+ 						c->padding[LEFT] -
+ 						c->padding[RIGHT] -
+ 						c->border[RIGHT].width;
++				if (c->width < 0)
++					c->width = 0;
+ 				c->float_children = 0;
+ 				c->cached_place_below_level = 0;
+ 
+ 				c->height = AUTO;
+ 				if (!layout_block_context(c, -1, content)) {
+ 					free(col);
+-					free(excess_y);
+-					free(row_span);
+-					free(row_span_cell);
+ 					free(xs);
++					free(rows);
++					free(spans);
+ 					return false;
+ 				}
+-				/* warning: c->descendant_y0 and
+-				 * c->descendant_y1 used as temporary storage
+-				 * until after vertical alignment is complete */
+-				c->descendant_y0 = c->height;
+-				c->descendant_y1 = c->padding[BOTTOM];
++				edges = c->border[TOP].width +
++						c->padding[TOP] +
++						c->padding[BOTTOM] +
++						c->border[BOTTOM].width;
+ 
+ 				htype = css_computed_height(c->style,
+ 						&value, &unit);
+-
+ 				if (htype == CSS_HEIGHT_SET &&
+ 						unit != CSS_UNIT_PCT) {
+ 					/* some sites use height="1" or similar
+ 					 * to attempt to make cells as small as
+ 					 * possible, so treat it as a minimum */
+-					int h = FIXTOINT(css_unit_len2device_px(
++					h = FIXTOINT(css_unit_len2device_px(
+ 							c->style,
+ 							&content->unit_len_ctx,
+ 							value, unit));
+-					if (c->height < h)
+-						c->height = h;
++					if (css_computed_box_sizing(c->style)
++							!= CSS_BOX_SIZING_BORDER_BOX)
++						h += edges;
+ 				}
+-				/* specified row height is treated as a minimum
+-				 */
+-				if (c->height < row_height)
+-					c->height = row_height;
+-				c->x = xs[c->start_column] +
+-						c->border[LEFT].width;
+-				c->y = c->border[TOP].width;
+-				for (i = 0; i != c->columns; i++) {
+-					row_span[c->start_column + i] = c->rows;
+-					excess_y[c->start_column + i] =
+-							c->border[TOP].width +
+-							c->padding[TOP] +
+-							c->height +
+-							c->padding[BOTTOM] +
+-							c->border[BOTTOM].width;
+-					row_span_cell[c->start_column + i] = 0;
++				if (h < c->height + edges)
++					h = c->height + edges;
++				if (across > 1) {
++					spans[n_spans].first = ri;
++					spans[n_spans].rows = across;
++					spans[n_spans++].h = h;
++					rows[ri].begins = true;
++				} else {
++					if (rows[ri].h < h)
++						rows[ri].h = h;
++					if (htype == CSS_HEIGHT_SET &&
++							unit != CSS_UNIT_PCT)
++						rows[ri].constrained = true;
+ 				}
+-				row_span_cell[c->start_column] = c;
+-				c->padding[BOTTOM] = -border_spacing_v -
+-						c->border[TOP].width -
+-						c->padding[TOP] -
+-						c->height -
+-						c->border[BOTTOM].width;
+-			}
+-			for (i = 0; i != columns; i++)
+-				if (row_span[i] != 0)
+-					row_span[i]--;
+-				else
+-					row_span_cell[i] = 0;
+-			if (row->next || row_group->next) {
+-				/* row height is greatest excess of a cell
+-				 * which ends in this row */
+-				for (i = 0; i != columns; i++)
+-					if (row_span[i] == 0 && row_height <
+-							excess_y[i])
+-						row_height = excess_y[i];
+-			} else {
+-				/* except in the last row */
+-				for (i = 0; i != columns; i++)
+-					if (row_height < excess_y[i])
+-						row_height = excess_y[i];
+ 			}
+-			for (i = 0; i != columns; i++) {
+-				if (row_height < excess_y[i])
+-					excess_y[i] -= row_height;
+-				else
+-					excess_y[i] = 0;
+-				if (row_span_cell[i] != 0)
+-					row_span_cell[i]->padding[BOTTOM] +=
+-							row_height +
+-							border_spacing_v;
++		}
++	}
++
++	/* the cells that span rows, the shortest spans first */
++	for (i = 2; n_spans > 0 && i <= n_rows; i++) {
++		unsigned int k;
++
++		for (k = 0; k < n_spans; k++) {
++			unsigned int j;
++			int have;
++
++			if (spans[k].rows != i)
++				continue;
++			have = (int) (i - 1) * border_spacing_v;
++			for (j = 0; j < i; j++)
++				have += rows[spans[k].first + j].h;
++			layout_table_share_height(rows + spans[k].first, i,
++					spans[k].h - have, true);
++		}
++	}
++
++	table_height = border_spacing_v;
++	for (ri = 0; ri < n_rows; ri++)
++		table_height += rows[ri].h + border_spacing_v;
++	if (table_height < min_height) {
++		/* a header or footer group keeps its height where there is a
++		 * body to take the rest */
++		struct table_row_size *body = calloc(n_rows + 1,
++				sizeof body[0]);
++		unsigned int nb = 0;
++
++		for (ri = 0; body != NULL && ri < n_rows; ri++) {
++			if (layout_table_in_body(rows[ri].row))
++				body[nb++] = rows[ri];
++		}
++		if (nb > 0 && nb < n_rows) {
++			layout_table_share_height(body, nb,
++					min_height - table_height, false);
++			nb = 0;
++			for (ri = 0; ri < n_rows; ri++) {
++				if (layout_table_in_body(rows[ri].row))
++					rows[ri].h = body[nb++].h;
+ 			}
++		} else {
++			layout_table_share_height(rows, n_rows,
++					min_height - table_height, false);
++		}
++		free(body);
++		table_height = min_height;
++	}
+ 
+-			row->x = 0;
+-			row->y = row_group_height;
+-			row->width = table_width;
+-			row->height = row_height;
+-			row_group_height += row_height + border_spacing_v;
+-		}
+-		row_group->x = 0;
+-		row_group->y = table_height;
+-		row_group->width = table_width;
+-		row_group->height = row_group_height;
+-		table_height += row_group_height;
+-	}
+-	/* Table height is either the height of the contents, or specified
+-	 * height if greater */
+-	table_height = max(table_height, min_height);
+-	/** \todo distribute spare height over the row groups / rows / cells */
+-
+-	/* perform vertical alignment */
++	/* and everything is placed, inside the table's padding */
++	x = table->padding[LEFT] + border_spacing_h;
++	count = table->padding[TOP] + border_spacing_v;
++	ri = 0;
+ 	for (row_group = table->children; row_group;
+ 			row_group = row_group->next) {
+-		for (row = row_group->children; row; row = row->next) {
+-			for (c = row->children; c; c = c->next) {
+-				enum css_vertical_align_e vertical_align;
++		int row_group_height = 0;
+ 
+-				/* unextended bottom padding is in
+-				 * c->descendant_y1, and unextended
+-				 * cell height is in c->descendant_y0 */
+-				spare_height = (c->padding[BOTTOM] -
+-						c->descendant_y1) +
+-						(c->height - c->descendant_y0);
++		row_group->x = x;
++		row_group->y = count;
++		row_group->width = table_width - 2 * border_spacing_h;
++		if (row_group->width < 0)
++			row_group->width = 0;
++		for (row = row_group->children; row; row = row->next, ri++) {
++			row->x = 0;
++			row->y = row_group_height;
++			row->width = row_group->width;
++			row->height = rows[ri].h;
++			row_group_height += rows[ri].h + border_spacing_v;
+ 
+-				vertical_align = css_computed_vertical_align(
+-						c->style, &value, &unit);
++			for (c = row->children; c; c = c->next) {
++				struct box *under = row->next;
++				unsigned int j;
++				int full = rows[ri].h, shift = 0;
++
++				for (j = 1; j < c->rows && under != NULL;
++						j++, under = under->next)
++					full += border_spacing_v +
++							rows[ri + j].h;
++				c->x = xs[c->start_column] - border_spacing_h +
++						c->border[LEFT].width;
++				c->y = c->border[TOP].width;
+ 
+-				switch (vertical_align) {
+-				case CSS_VERTICAL_ALIGN_SUB:
+-				case CSS_VERTICAL_ALIGN_SUPER:
+-				case CSS_VERTICAL_ALIGN_TEXT_TOP:
+-				case CSS_VERTICAL_ALIGN_TEXT_BOTTOM:
+-				case CSS_VERTICAL_ALIGN_SET:
+-				case CSS_VERTICAL_ALIGN_BASELINE:
+-					/* todo: baseline alignment, for now
+-					 * just use ALIGN_TOP */
+-				case CSS_VERTICAL_ALIGN_TOP:
+-					break;
++				spare_height = full - c->border[TOP].width -
++						c->padding[TOP] - c->height -
++						c->padding[BOTTOM] -
++						c->border[BOTTOM].width;
++				switch (css_computed_vertical_align(c->style,
++						&value, &unit)) {
+ 				case CSS_VERTICAL_ALIGN_MIDDLE:
+-					c->padding[TOP] += spare_height / 2;
+-					c->padding[BOTTOM] -= spare_height / 2;
+-					layout_move_children(c, 0,
+-							spare_height / 2);
++					shift = spare_height / 2;
+ 					break;
+ 				case CSS_VERTICAL_ALIGN_BOTTOM:
+-					c->padding[TOP] += spare_height;
+-					c->padding[BOTTOM] -= spare_height;
+-					layout_move_children(c, 0,
+-							spare_height);
++					shift = spare_height;
+ 					break;
+-				case CSS_VERTICAL_ALIGN_INHERIT:
+-					assert(0);
++				default:
++					/* todo: baseline alignment, for now
++					 * the top */
+ 					break;
+ 				}
++				c->padding[TOP] += shift;
++				c->padding[BOTTOM] += spare_height - shift;
++				if (shift != 0)
++					layout_move_children(c, 0, shift);
+ 			}
+ 		}
++		row_group->height = row_group_height > border_spacing_v ?
++				row_group_height - border_spacing_v : 0;
++		count += row_group_height;
+ 	}
+ 
+ 	/* Top and bottom margins of 'auto' are set to 0.  CSS2.1 10.6.3 */
+@@ -3116,10 +3550,9 @@ bool layout_table(
+ 		table->margin[BOTTOM] = 0;
+ 
+ 	free(col);
+-	free(excess_y);
+-	free(row_span);
+-	free(row_span_cell);
+ 	free(xs);
++	free(rows);
++	free(spans);
+ 
+ 	table->width = table_width;
+ 	table->height = table_height;
+diff --git a/content/handlers/html/table.c b/content/handlers/html/table.c
+index 2e9cd83..ad890b8 100644
+--- a/content/handlers/html/table.c
++++ b/content/handlers/html/table.c
+@@ -808,211 +808,6 @@ table_used_bottom_border_for_cell(const css_unit_ctx *unit_len_ctx,
+ }
+ 
+ 
+-/**
+- * A cell's width for its column's type (VitaSurf): a calc() is resolved
+- * to pixels when it needs no percentage, and is auto when it does, as
+- * the column cannot be sized from it here. A calc() had been taken as a
+- * length in the calc's own unit, and Tailwind writes every width so
+- * (w-24 is calc(var(--spacing) * 24)): Audiobookshelf's narrator table
+- * gave its 96 pixel column 243.
+- */
+-static enum css_width_e table_cell_width(const css_unit_ctx *unit_len_ctx,
+-		const css_computed_style *style, css_fixed *value,
+-		css_unit *unit)
+-{
+-	enum css_width_e type = css_computed_width(style, value, unit);
+-	int px;
+-
+-	/* a calc() reads as auto with the calc unit */
+-	if (*unit == CSS_UNIT_CALC) {
+-		*unit = CSS_UNIT_PX;
+-		if (css_computed_width_px(style, unit_len_ctx, -1, &px) !=
+-				CSS_WIDTH_SET)
+-			return CSS_WIDTH_AUTO;
+-		*value = INTTOFIX(px);
+-		return CSS_WIDTH_SET;
+-	}
+-	return type;
+-}
+-
+-/* exported interface documented in html/table.h */
+-bool
+-table_calculate_column_types(const css_unit_ctx *unit_len_ctx, struct box *table)
+-{
+-	unsigned int i, j;
+-	struct column *col;
+-	struct box *row_group, *row, *cell;
+-
+-	if (table->col)
+-		/* table->col already constructed, for example frameset table */
+-		return true;
+-
+-	table->col = col = talloc_array(table, struct column, table->columns);
+-	if (!col)
+-		return false;
+-
+-	for (i = 0; i != table->columns; i++) {
+-		col[i].type = COLUMN_WIDTH_UNKNOWN;
+-		col[i].width = 0;
+-		col[i].positioned = true;
+-	}
+-
+-	/* 1st pass: cells with colspan 1 only */
+-	for (row_group = table->children; row_group; row_group =row_group->next)
+-		for (row = row_group->children; row; row = row->next)
+-			for (cell = row->children; cell; cell = cell->next) {
+-				enum css_width_e type;
+-				css_fixed value = 0;
+-				css_unit unit = CSS_UNIT_PX;
+-
+-				assert(cell->type == BOX_TABLE_CELL);
+-				assert(cell->style);
+-
+-				if (cell->columns != 1)
+-					continue;
+-				i = cell->start_column;
+-
+-				if (css_computed_position(cell->style) !=
+-				    CSS_POSITION_ABSOLUTE &&
+-				    css_computed_position(cell->style) !=
+-				    CSS_POSITION_FIXED) {
+-					col[i].positioned = false;
+-				}
+-
+-				type = table_cell_width(unit_len_ctx, cell->style,
+-						&value, &unit);
+-
+-				/* fixed width takes priority over any other width type */
+-				if (col[i].type != COLUMN_WIDTH_FIXED &&
+-				    type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT) {
+-					col[i].type = COLUMN_WIDTH_FIXED;
+-					col[i].width = FIXTOINT(css_unit_len2device_px(
+-							cell->style,
+-							unit_len_ctx,
+-							value, unit));
+-					if (col[i].width < 0)
+-						col[i].width = 0;
+-					continue;
+-				}
+-
+-				if (col[i].type != COLUMN_WIDTH_UNKNOWN)
+-					continue;
+-
+-				if (type == CSS_WIDTH_SET && unit == CSS_UNIT_PCT) {
+-					col[i].type = COLUMN_WIDTH_PERCENT;
+-					col[i].width = FIXTOINT(value);
+-					if (col[i].width < 0)
+-						col[i].width = 0;
+-				} else if (type == CSS_WIDTH_AUTO) {
+-					col[i].type = COLUMN_WIDTH_AUTO;
+-				}
+-			}
+-
+-	/* 2nd pass: cells which span multiple columns */
+-	for (row_group = table->children; row_group; row_group =row_group->next)
+-		for (row = row_group->children; row; row = row->next)
+-			for (cell = row->children; cell; cell = cell->next) {
+-				unsigned int fixed_columns = 0,
+-					percent_columns = 0,
+-					auto_columns = 0,
+-					unknown_columns = 0;
+-				int fixed_width = 0, percent_width = 0;
+-				enum css_width_e type;
+-				css_fixed value = 0;
+-				css_unit unit = CSS_UNIT_PX;
+-
+-				if (cell->columns == 1)
+-					continue;
+-				i = cell->start_column;
+-
+-				for (j = i; j < i + cell->columns; j++) {
+-					col[j].positioned = false;
+-				}
+-
+-				/* count column types in spanned cells */
+-				for (j = 0; j != cell->columns; j++) {
+-					if (col[i + j].type == COLUMN_WIDTH_FIXED) {
+-						fixed_width += col[i + j].width;
+-						fixed_columns++;
+-					} else if (col[i + j].type == COLUMN_WIDTH_PERCENT) {
+-						percent_width += col[i + j].width;
+-						percent_columns++;
+-					} else if (col[i + j].type == COLUMN_WIDTH_AUTO) {
+-						auto_columns++;
+-					} else {
+-						unknown_columns++;
+-					}
+-				}
+-
+-				if (!unknown_columns)
+-					continue;
+-
+-				type = table_cell_width(unit_len_ctx, cell->style,
+-						&value, &unit);
+-
+-				/* if cell is fixed width, and all spanned columns are fixed
+-				 * or unknown width, split extra width among unknown columns */
+-				if (type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT &&
+-				    fixed_columns + unknown_columns ==
+-				    cell->columns) {
+-					int width = (FIXTOFLT(css_unit_len2device_px(
+-							cell->style,
+-							unit_len_ctx,
+-							value, unit)) -
+-						fixed_width) / unknown_columns;
+-					if (width < 0)
+-						width = 0;
+-					for (j = 0; j != cell->columns; j++) {
+-						if (col[i + j].type == COLUMN_WIDTH_UNKNOWN) {
+-							col[i + j].type = COLUMN_WIDTH_FIXED;
+-							col[i + j].width = width;
+-						}
+-					}
+-				}
+-
+-				/* as above for percentage width */
+-				if (type == CSS_WIDTH_SET && unit == CSS_UNIT_PCT &&
+-				    percent_columns + unknown_columns ==
+-				    cell->columns) {
+-					int width = (FIXTOFLT(value) -
+-						     percent_width) / unknown_columns;
+-					if (width < 0)
+-						width = 0;
+-					for (j = 0; j != cell->columns; j++) {
+-						if (col[i + j].type == COLUMN_WIDTH_UNKNOWN) {
+-							col[i + j].type = COLUMN_WIDTH_PERCENT;
+-							col[i + j].width = width;
+-						}
+-					}
+-				}
+-			}
+-
+-	/* use AUTO if no width type was specified */
+-	for (i = 0; i != table->columns; i++) {
+-		if (col[i].type == COLUMN_WIDTH_UNKNOWN)
+-			col[i].type = COLUMN_WIDTH_AUTO;
+-	}
+-
+-#ifdef TABLE_DEBUG
+-	for (i = 0; i != table->columns; i++)
+-		NSLOG(netsurf, INFO,
+-		      "table %p, column %u: type %s, width %i",
+-		      table,
+-		      i,
+-		      ((const char *[]){
+-					"UNKNOWN",
+-					"FIXED",
+-					"AUTO",
+-					"PERCENT",
+-					"RELATIVE",
+-				      })[col[i].type],
+-		      col[i].width);
+-#endif
+-
+-	return true;
+-}
+-
+-
+ /* exported interface documented in html/table.h */
+ void table_used_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cell)
+ {
+diff --git a/content/handlers/html/table.h b/content/handlers/html/table.h
+index 557032b..acdfbef 100644
+--- a/content/handlers/html/table.h
++++ b/content/handlers/html/table.h
+@@ -30,19 +30,6 @@
+ struct box;
+ 
+ 
+-/**
+- * Determine the column width types for a table.
+- *
+- * \param unit_len_ctx Length conversion context
+- * \param table box of type BOX_TABLE
+- * \return true on success, false on memory exhaustion
+- *
+- * The table->col array is allocated and type and width are filled in for each
+- * column.
+- */
+-bool table_calculate_column_types(const css_unit_ctx *unit_len_ctx,	struct box *table);
+-
+-
+ /**
+  * Calculate used values of border-{trbl}-{style,color,width} for table cells.
+  *
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index 1afe179..75de63f 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -318,6 +318,7 @@ CORESTRING_DOM_STRING(resize);
+ CORESTRING_DOM_STRING(reversed);
+ CORESTRING_DOM_STRING(rows);
+ CORESTRING_DOM_STRING(rowspan);
++CORESTRING_DOM_STRING(span);
+ CORESTRING_DOM_STRING(scroll);
+ CORESTRING_DOM_STRING(scrolling);
+ CORESTRING_DOM_STRING(seeked);
