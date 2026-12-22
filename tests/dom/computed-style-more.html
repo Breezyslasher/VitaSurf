@@ -52,6 +52,12 @@ chk('columnCount', cf.columnCount, '2');
 chk('textShadow', cf.textShadow, 'rgb(255, 0, 0) 1px 1px 0px');
 chk('transition', cf.transition, 'opacity 0.3s, transform 0.5s');
 chk('animation', cf.animation, '2s linear infinite spin');
+/* the WebIDL indexed getter: cs[i] must equal item(i), not undefined */
+var ea=getComputedStyle(document.getElementById('e'));
+chk('index0', ea[0], ea.item(0));
+chk('index-nonempty', typeof ea[0]==='string' && ea[0].length>0, true);
+var allIdx=true;for(var i=0;i<ea.length;i++){if(ea[i]!==ea.item(i))allIdx=false;}
+chk('index-all-match-item', allIdx, true);
 document.getElementById('log').textContent=out.join(' | ');
 console.log('RESULT '+out.join(' | '));
 </script>

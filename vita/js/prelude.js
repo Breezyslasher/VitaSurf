@@ -2222,7 +2222,21 @@ function csNames(cs){
  for(k in cs)if(Object.prototype.hasOwnProperty.call(cs,k))add(k);
  add('width');add('height');
  Object.defineProperty(cs,'__vitaNames',{configurable:true,value:names});
+ /* the WebIDL indexed getter: cs[i] is the name at that index, as item(i)
+    is, so a page's for(i=0;i<cs.length;i++)cs[i] loop reads the names
+    (VitaSurf). Cleared with __vitaNames in setProperty/removeProperty. */
+ for(i=0;i<names.length;i++)
+  Object.defineProperty(cs,i,{configurable:true,enumerable:true,value:names[i]});
+ Object.defineProperty(cs,'__vitaIdxN',{configurable:true,value:names.length});
  return names;
+}
+/* drop the cached names and the numeric index properties (VitaSurf) */
+function csClearNames(cs){
+ var n,i;
+ if(!Object.prototype.hasOwnProperty.call(cs,'__vitaNames'))return;
+ n=cs.__vitaIdxN||0;
+ for(i=0;i<n;i++)delete cs[i];
+ delete cs.__vitaNames;delete cs.__vitaIdxN;
 }
 function csSize(cs,i){
  var el=cs.__vitaEl,b;
@@ -2239,8 +2253,8 @@ Object.defineProperties(CS_PROTO,{
     NV.__vitaCustomProp(el,n,this.__vitaPseudo):'';}
   var v=this[dashToCamel(n)];return v===undefined||typeof v==='function'?'':String(v);}},
  getPropertyPriority:{configurable:true,writable:true,value:function(){return '';}},
- setProperty:{configurable:true,writable:true,value:function(n,v){this[dashToCamel(n)]=String(v);delete this.__vitaNames;}},
- removeProperty:{configurable:true,writable:true,value:function(n){var c=dashToCamel(n),v=this[c];delete this[c];delete this.__vitaNames;return v===undefined?'':String(v);}},
+ setProperty:{configurable:true,writable:true,value:function(n,v){this[dashToCamel(n)]=String(v);csClearNames(this);}},
+ removeProperty:{configurable:true,writable:true,value:function(n){var c=dashToCamel(n),v=this[c];delete this[c];csClearNames(this);return v===undefined?'':String(v);}},
  item:{configurable:true,writable:true,value:function(i){return csNames(this)[i]||'';}},
  cssText:{configurable:true,writable:true,value:''},
  length:{configurable:true,get:function(){return csNames(this).length;}}
