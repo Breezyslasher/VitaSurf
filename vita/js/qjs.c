@@ -119,7 +119,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 6
+#define HEAP_TEMPLATES 8	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -24721,6 +24721,11 @@ static struct prelude_unit prelude_units[] = {
 	{ "eme", BC_OWN_URL("eme"), "<prelude-eme>",
 	  prelude_eme_js, sizeof(prelude_eme_js) - 1, NULL, 0 },
 };
+/* the prelude's slot and one for each unit: a unit more than there were
+   slots for had its template written over has_tmpl, and the runtime then
+   took and freed templates it had never made */
+_Static_assert(1 + sizeof(prelude_units) / sizeof(prelude_units[0]) ==
+	       HEAP_TEMPLATES, "HEAP_TEMPLATES is not the units and one");
 
 /*
  * A realm's copy of the prelude or a unit (VitaSurf). Reading the
