@@ -1606,6 +1606,16 @@ static void busy_draw(struct vita_surface *vs, uint32_t t_ms)
 	vita2d_swap_buffers();
 }
 
+/* how long the main thread is away before a test run gives it up */
+#define HANG_CRASH_MS 90000
+static volatile bool hang_crash;
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_crash_on_hang(void)
+{
+	hang_crash = true;
+}
+
 static int busy_thread_main(SceSize args, void *argp)
 {
 	struct vita_surface *vs = *(struct vita_surface **)argp;
@@ -1621,6 +1631,13 @@ static int busy_thread_main(SceSize args, void *argp)
 			circle_was = true;
 			sceKernelDelayThread(BUSY_FRAME_US);
 			continue;
+		}
+		/* tested from a PC (Settings' "Take commands from a file"),
+		 * where nobody is there to see a freeze: the crash dump the
+		 * system then writes has where each thread was, and the site
+		 * test carries on from the next site */
+		if (away > HANG_CRASH_MS && hang_crash) {
+			__builtin_trap();
 		}
 		{
 			SceCtrlData pad;

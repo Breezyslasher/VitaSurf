@@ -77,6 +77,12 @@ void vita_surface_read_input(struct vita_input_state *out);
 void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms);
 
 /**
+ * From now on, crash when the main thread has been away from the input
+ * loop for a minute and a half, for the dump that leaves (VitaSurf).
+ */
+void vita_surface_crash_on_hang(void);
+
+/**
  * While a pinch is under way, draw the area x0,y0 to x1,y1 (the page)
  * scaled by zoom about cx, cy, from the picture already on screen, so
  * the page follows the fingers before it is laid out again (VitaSurf).

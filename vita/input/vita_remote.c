@@ -85,12 +85,19 @@ static void remote_do(const char *line)
 void vita_remote_tick(void)
 {
 	static char text[4096];
+	static bool said;
 	char *line, *next, *end;
 	FILE *f;
 	size_t n;
 
 	if (!vita_flag_at_start(VITA_FLAG_REMOTE))
 		return;
+	if (!said) {
+		said = true;
+		vita_log("remote: taking commands from %s; a freeze of a minute "
+			 "and a half ends in a crash dump", VITASURF_REMOTE_CMD);
+		vita_surface_crash_on_hang();
+	}
 	f = fopen(VITASURF_REMOTE_CMD, "rb");
 	if (f == NULL)
 		return;
