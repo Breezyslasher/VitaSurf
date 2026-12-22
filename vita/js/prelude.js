@@ -9023,6 +9023,15 @@ NV.__vitaReportError=function(err,where){
   /* a line of its own: a log line holds 512 characters, and a long
      stack of long URLs had already filled the one above */
   if(near)try{console.error('uncaught, the code at column '+col+': '+near);}catch(e9){}
+  /* and the callers: the frame that throws is often a helper */
+  try{
+   var fr=/\((.*):(\d+):(\d+)\)/g,st=String(err&&err.stack||''),hit,nth=0;
+   while(SRC_EXCERPT&&(hit=fr.exec(st))&&nth<4){
+    if(nth++===0)continue;
+    var up=SRC_EXCERPT(hit[1],Number(hit[2]),Number(hit[3]),250);
+    if(up)console.error('uncaught, frame '+nth+', column '+hit[3]+': '+up);
+   }
+  }catch(e10){}
   /* and what it looked for before, that was not here */
   try{var missed=MISSES?String(MISSES()):'';
    while(missed){

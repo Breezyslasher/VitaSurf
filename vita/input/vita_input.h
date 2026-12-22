@@ -99,4 +99,10 @@ void vita_input_dump_layout(void);
  */
 void vita_input_dump_layout_now(void);
 
+/**
+ * The answer to the failed-check prompt: load the page again, or go back.
+ * False when going back has nowhere to go.
+ */
+bool vita_input_check_answer(bool retry);
+
 #endif

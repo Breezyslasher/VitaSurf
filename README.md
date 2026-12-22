@@ -23,7 +23,8 @@ code is a patch in `patches/`.
 Sites behind Cloudflare's browser check can be handed to a
 [FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) server on your
 network: put its URL (for example `http://192.168.1.20:8191/v1`) in
-`ux0:data/VitaSurf/flaresolverr`.
+`ux0:data/VitaSurf/flaresolverr`. Without it, a check that does not pass
+asks you to retry or go back.
 
 Load times against Sony's own browser are in `docs/benchmarks.md`.
 

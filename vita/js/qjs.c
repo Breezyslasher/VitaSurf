@@ -21002,6 +21002,24 @@ static JSValue win_vita_source_excerpt(JSContext *ctx, JSValueConst this_val,
 	if (url == NULL) {
 		return JS_NewString(ctx, "");
 	}
+	/*
+	 * An inline script has no address of its own: every one is
+	 * "?inline script?", so the longest is shown, which for a minified
+	 * page is the one a far column is in.
+	 */
+	if (strcmp(url, "?inline script?") == 0) {
+		for (k = 0; k < thread->htmlc->scripts_count; k++) {
+			struct html_script *sc = &thread->htmlc->scripts[k];
+
+			if (sc->type == HTML_SCRIPT_INLINE &&
+			    sc->data.string != NULL &&
+			    dom_string_byte_length(sc->data.string) > len) {
+				src = (const uint8_t *)
+					dom_string_data(sc->data.string);
+				len = dom_string_byte_length(sc->data.string);
+			}
+		}
+	}
 	for (k = 0; k < thread->htmlc->scripts_count && src == NULL; k++) {
 		struct html_script *sc = &thread->htmlc->scripts[k];
 

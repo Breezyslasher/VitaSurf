@@ -25,6 +25,12 @@ void vita_menu_close(void);
 /** Ask whether to save the image a long press chose. */
 void vita_menu_image_prompt(void);
 
+/** A Cloudflare check is not passing: ask to retry or go back. */
+void vita_menu_check_prompt(void);
+
+/** Take that prompt away, the check page having gone. */
+void vita_menu_check_dismiss(void);
+
 /**
  * A progress bar at the bottom left: a label and how far, in percent.
  * A negative percent takes it away.

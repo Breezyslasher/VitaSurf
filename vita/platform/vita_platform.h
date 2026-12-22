@@ -339,15 +339,23 @@ extern struct gui_download_table *vita_download_table;
  */
 int vita_platform_poll_resume(void);
 
-/**
+/*
  * FlareSolverr client (vita_flaresolverr.c). The endpoint is NULL unless
- * the user created the flaresolverr file. vita_flaresolverr_solve() asks
- * the server to pass the Cloudflare check for url, stores the cookies it
- * returns and switches to its user agent; it blocks while the solver
- * works. Returns true when the page can be reloaded.
+ * the user created the flaresolverr file. vita_flaresolverr_start() asks
+ * the server, on a thread of its own, to pass the Cloudflare check for
+ * url; one request runs at a time. vita_flaresolverr_poll() is called from
+ * the main thread until it stops answering RUNNING: PASSED means the
+ * cookies and user agent have been stored. With either result it hands
+ * back the URL asked for, which the caller unrefs.
  */
-struct nsurl;
+enum vita_flaresolverr_state {
+	VITA_FLARESOLVERR_IDLE,
+	VITA_FLARESOLVERR_RUNNING,
+	VITA_FLARESOLVERR_PASSED,
+	VITA_FLARESOLVERR_FAILED
+};
 const char *vita_flaresolverr_endpoint(void);
-bool vita_flaresolverr_solve(struct nsurl *url);
+bool vita_flaresolverr_start(struct nsurl *url);
+enum vita_flaresolverr_state vita_flaresolverr_poll(struct nsurl **url);
 
 #endif

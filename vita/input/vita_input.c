@@ -1082,27 +1082,140 @@ static bool flaresolverr_should_try(struct gui_window *gw)
 	return ok;
 }
 
-static void flaresolverr_run(void *p)
+/*
+ * A Cloudflare check ("Just a moment...") that is not passing: the check
+ * page came back, or it is still there after a minute. Ask what to do
+ * rather than leave it restarting. Asked once for each check page.
+ */
+#define CHECK_PATIENCE_MS 60000
+#define SOLVER_POLL_MS 250
+
+static struct hlcache_handle *check_content; /* the check page last seen */
+
+static bool check_showing(struct gui_window *gw)
 {
-	struct gui_window *gw = p;
-	nsurl *url = NULL;
+	const char *title;
 
 	if (gw != the_gw || gw->bw == NULL) {
+		return false;
+	}
+	title = browser_window_get_title(gw->bw);
+	return title != NULL && strncmp(title, "Just a moment", 13) == 0;
+}
+
+static void check_stuck(void *p)
+{
+	struct gui_window *gw = p;
+
+	if (!check_showing(gw) || gw->bw->loading_content != NULL) {
 		return;
 	}
-	if (browser_window_get_url(gw->bw, false, &url) != NSERROR_OK || url == NULL) {
+	vita_log("page: Cloudflare browser check not passing, asked what to do");
+	if (guit->window->set_status != NULL) {
+		guit->window->set_status(gw,
+			"Cloudflare check is not passing on this browser");
+	}
+	vita_menu_check_prompt();
+}
+
+static void solver_poll(void *p)
+{
+	struct gui_window *gw = p;
+	nsurl *asked = NULL, *now = NULL;
+	enum vita_flaresolverr_state state = vita_flaresolverr_poll(&asked);
+
+	if (state == VITA_FLARESOLVERR_RUNNING) {
+		framebuffer_schedule(SOLVER_POLL_MS, solver_poll, gw);
 		return;
 	}
-	if (vita_flaresolverr_solve(url)) {
-		if (guit->window->set_status != NULL) {
-			guit->window->set_status(gw, "Cloudflare check passed by FlareSolverr, reloading");
+	if (state == VITA_FLARESOLVERR_IDLE) {
+		return;
+	}
+	/* only if the user is still waiting on that page */
+	if (check_showing(gw) &&
+	    browser_window_get_url(gw->bw, false, &now) == NSERROR_OK &&
+	    nsurl_compare(asked, now, NSURL_COMPLETE)) {
+		if (state == VITA_FLARESOLVERR_PASSED) {
+			if (guit->window->set_status != NULL) {
+				guit->window->set_status(gw,
+					"Cloudflare check passed by FlareSolverr, reloading");
+			}
+			browser_window_navigate(gw->bw, asked, NULL,
+					BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+		} else {
+			vita_menu_check_prompt();
 		}
-		browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY,
-					NULL, NULL, NULL);
-	} else if (guit->window->set_status != NULL) {
-		guit->window->set_status(gw, "FlareSolverr could not pass the Cloudflare check (see log)");
 	}
-	nsurl_unref(url);
+	if (now != NULL) {
+		nsurl_unref(now);
+	}
+	nsurl_unref(asked);
+}
+
+/** A load ended: watch a check page, or forget the one there was. */
+static void check_loaded(struct gui_window *gw)
+{
+	bool again;
+
+	if (!check_showing(gw)) {
+		check_content = NULL;
+		framebuffer_schedule(-1, check_stuck, gw);
+		vita_menu_check_dismiss();
+		return;
+	}
+	if (gw->bw->current_content == check_content) {
+		return; /* a frame of it finished loading */
+	}
+	again = check_content != NULL;
+	check_content = gw->bw->current_content;
+
+	if (vita_flaresolverr_endpoint() != NULL && flaresolverr_should_try(gw)) {
+		nsurl *url = NULL;
+		bool started = false;
+
+		if (browser_window_get_url(gw->bw, false, &url) == NSERROR_OK &&
+		    url != NULL) {
+			started = vita_flaresolverr_start(url);
+			nsurl_unref(url);
+		}
+		if (started) {
+			if (guit->window->set_status != NULL) {
+				guit->window->set_status(gw,
+					"Cloudflare check: asking FlareSolverr...");
+			}
+			framebuffer_schedule(SOLVER_POLL_MS, solver_poll, gw);
+			return;
+		}
+	}
+	if (again) {
+		framebuffer_schedule(-1, check_stuck, gw);
+		check_stuck(gw);
+		return;
+	}
+	vita_log("page: Cloudflare browser check, still running");
+	if (guit->window->set_status != NULL) {
+		guit->window->set_status(gw,
+			"Cloudflare browser check running, please wait...");
+	}
+	framebuffer_schedule(CHECK_PATIENCE_MS, check_stuck, gw);
+}
+
+bool vita_input_check_answer(bool retry)
+{
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return true;
+	}
+	check_content = NULL;
+	framebuffer_schedule(-1, check_stuck, the_gw);
+	if (retry) {
+		browser_window_reload(the_gw->bw, true);
+		return true;
+	}
+	if (!browser_window_history_back_available(the_gw->bw)) {
+		return false;
+	}
+	browser_window_history_back(the_gw->bw, false);
+	return true;
 }
 
 /**
@@ -2276,33 +2389,7 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 		vita_log("page: loaded in %u ms", ms);
 	}
 
-	/*
-	 * Cloudflare's browser check ("Just a moment...") runs a script that
-	 * takes a while on the Vita. With a FlareSolverr server configured
-	 * the check is handed to it and the page reloaded with its cookies;
-	 * otherwise say in the status bar that the check is still running,
-	 * rather than leaving a page that looks stuck. It used to say the
-	 * check could not be passed, when it had only just started.
-	 */
-	{
-		const char *title = browser_window_get_title(gw->bw);
-
-		if (title != NULL && strncmp(title, "Just a moment", 13) == 0) {
-			if (vita_flaresolverr_endpoint() != NULL &&
-			    flaresolverr_should_try(gw)) {
-				if (guit->window->set_status != NULL) {
-					guit->window->set_status(gw,
-						"Cloudflare check: asking FlareSolverr, please wait...");
-				}
-				/* let that status reach the screen first */
-				framebuffer_schedule(300, flaresolverr_run, gw);
-			} else if (guit->window->set_status != NULL) {
-				vita_log("page: Cloudflare browser check, still running");
-				guit->window->set_status(gw,
-					"Cloudflare browser check running, please wait...");
-			}
-		}
-	}
+	check_loaded(gw);
 }
 
 /*
