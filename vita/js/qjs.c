@@ -20621,6 +20621,51 @@ static void inline_border_box(struct box *box, int *px, int *py,
 	*ph = y1 - y0;
 }
 
+/*
+ * Union the border boxes of an element's descendants into *x0..*y1
+ * (VitaSurf). An inline element that contains a block (`<a><div></div>
+ * </a>`) has its block child hoisted out of its inline fragments by box
+ * normalisation, so the fragments are empty and inline_border_box reads
+ * 0x0 where Chrome unions the block in. Walk the DOM subtree, take each
+ * node's box, and grow the rectangle; capped so a large inline costs
+ * nothing it should not.
+ */
+static void inline_descendant_union(struct dom_node *node, bool *first,
+				    int *x0, int *y0, int *x1, int *y1)
+{
+	struct dom_node *child = NULL, *next;
+	unsigned seen = 0;
+
+	if (dom_node_get_first_child(node, &child) != DOM_NO_ERR)
+		return;
+	while (child != NULL && seen++ < 256) {
+		struct box *b = box_for_node(child);
+
+		if (b != NULL && b->type != BOX_INLINE &&
+		    b->type != BOX_INLINE_END && b->type != BOX_INLINE_CONTAINER) {
+			int bx, by, l, t, r, bot;
+
+			box_coords(b, &bx, &by);
+			l = bx - b->border[LEFT].width;
+			t = by - b->border[TOP].width;
+			r = bx + b->padding[LEFT] + b->width + b->padding[RIGHT] +
+					b->border[RIGHT].width;
+			bot = by + b->padding[TOP] + b->height + b->padding[BOTTOM] +
+					b->border[BOTTOM].width;
+			if (*first || l < *x0) *x0 = l;
+			if (*first || t < *y0) *y0 = t;
+			if (*first || r > *x1) *x1 = r;
+			if (*first || bot > *y1) *y1 = bot;
+			*first = false;
+		}
+		inline_descendant_union(child, first, x0, y0, x1, y1);
+		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
+			next = NULL;
+		dom_node_unref(child);
+		child = next;
+	}
+}
+
 /* ------------------------------------------------------------------------ */
 /* What a page asked for that is not there                                   */
 
@@ -23882,8 +23927,18 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	arr = JS_NewArray(ctx);
 	if (box->type == BOX_INLINE && box->inline_end != NULL) {
 		int ix, iy, iw, ih;
+		bool first;
 
 		inline_border_box(box, &ix, &iy, &iw, &ih);
+		/* a block hoisted out of the inline (block-in-inline): the
+		 * fragments are empty, so union the descendants' boxes in */
+		first = iw == 0 && ih == 0;
+		{
+			int x0 = ix, y0 = iy, x1 = ix + iw, y1 = iy + ih;
+
+			inline_descendant_union(node, &first, &x0, &y0, &x1, &y1);
+			if (!first) { ix = x0; iy = y0; iw = x1 - x0; ih = y1 - y0; }
+		}
 		set_index(ctx, arr, 0, ix);
 		set_index(ctx, arr, 1, iy);
 		set_index(ctx, arr, 2, iw);
