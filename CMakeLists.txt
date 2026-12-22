@@ -111,6 +111,7 @@ add_executable(${PROJECT_NAME}
     # SceNet and SceNetCtl bring-up.
     vita/platform/vita_net.c
     vita/platform/vita_clipboard.c
+    vita/platform/vita_picture.c
     # Host name lookups on threads of their own, for the fetcher and
     # WebSockets, so that no lookup holds the browser up.
     vita/platform/vita_resolve.c
@@ -379,6 +380,9 @@ endif()
 set(VITASURF_IMAGE_LIBS "")
 if(EXISTS "${SYSROOT}/lib/pkgconfig/libwebp.pc")
     list(APPEND VITASURF_IMAGE_LIBS webp)
+    # saving a WebP writes it as a PNG (vita/platform/vita_picture.c)
+    set_source_files_properties(vita/platform/vita_picture.c PROPERTIES
+        COMPILE_DEFINITIONS VITASURF_HAVE_WEBP)
     # Split out of libwebp in 1.3; older versions have no such library.
     if(EXISTS "${SYSROOT}/lib/libsharpyuv.a")
         list(APPEND VITASURF_IMAGE_LIBS sharpyuv)
@@ -435,6 +439,7 @@ target_link_libraries(${PROJECT_NAME}
     SceCtrl_stub
     SceTouch_stub
     SceAppUtil_stub
+    ScePhotoExport_stub
     ScePower_stub
     SceSysmodule_stub
     SceNet_stub

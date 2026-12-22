@@ -939,7 +939,7 @@ index 0000000..3c302f8
 +}
 diff --git a/src/tokeniser/vita_entities.inc b/src/tokeniser/vita_entities.inc
 new file mode 100644
-index 0000000..f51c4e6
+index 0000000..66dab2d
 --- /dev/null
 +++ b/src/tokeniser/vita_entities.inc
 @@ -0,0 +1,751 @@
@@ -951,7 +951,7 @@ index 0000000..f51c4e6
 +	0, 0x006a, 0x0331, 0x0333, 0x0338, 0x200a, 0x20d2, 0x20e5, 0xfe00
 +};
 +
-+static const char entity_names[][64] = {
++static const char entity_names[][65] = {
 +	"AEligAElig;AMPAMP;AacuteAacute;Abreve;AcircAcirc;Acy;Afr;AgraveA",
 +	"grave;Alpha;Amacr;And;Aogon;Aopf;ApplyFunction;AringAring;Ascr;A",
 +	"ssign;AtildeAtilde;AumlAuml;Backslash;Barv;Barwed;Bcy;Because;Be",

@@ -21,4 +21,5 @@ void vita2d_draw_texture_part_scale(const vita2d_texture *texture, float x, floa
 void vita2d_enable_clipping(void); void vita2d_disable_clipping(void);
 void vita2d_set_clip_rectangle(int x_min, int y_min, int x_max, int y_max);
 void vita2d_draw_fill_circle(float x, float y, float radius, unsigned int color);
+void vita2d_draw_line(float x0, float y0, float x1, float y1, unsigned int color);
 #endif

@@ -51,6 +51,7 @@
 #include "utils/errors.h"
 #include "utils/utils.h"
 #include "content/hlcache.h"
+#include "desktop/textarea.h"
 #include "utils/nsurl.h"
 #include "netsurf/types.h"
 #include "netsurf/browser_window.h"
@@ -78,6 +79,7 @@
 #include "vita_surface.h"
 #include "vita_input.h"
 #include "vita_ime.h"
+#include "vita_picture.h"
 #include "vita_menu.h"
 #include "vita_sitetest.h"
 
@@ -952,16 +954,58 @@ static void start_url_entry(void)
 /* ------------------------------------------------------------------------ */
 /* Form field text entry                                                    */
 
+/**
+ * The form field that has the focus, in the frame that takes the keys, or
+ * NULL. Asked of NetSurf rather than looked up by where the caret is, which
+ * missed fields in frames and in fixed or moved boxes.
+ */
+static struct form_control *focused_field(void)
+{
+	struct browser_window *bw;
+	html_content *html;
+
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return NULL;
+	}
+	bw = the_gw->bw->focus != NULL ? the_gw->bw->focus : the_gw->bw;
+	if (bw->current_content == NULL ||
+	    content_get_type(bw->current_content) != CONTENT_HTML) {
+		return NULL;
+	}
+	html = (html_content *)hlcache_handle_get_content(bw->current_content);
+	if (html->focus_type != HTML_FOCUS_TEXTAREA ||
+	    html->focus_owner.textarea == NULL) {
+		return NULL;
+	}
+	return html->focus_owner.textarea->gadget;
+}
+
 /** Type text into the focused form field, replacing what it holds. */
 static void type_into_field(const char *text)
 {
 	const unsigned char *p = (const unsigned char *)text;
+	struct form_control *gadget = focused_field();
 
-	if (the_gw == NULL) {
+	if (gadget == NULL || gadget->data.text.ta == NULL) {
+		vita_log("input: the field lost the focus, text not entered");
 		return;
 	}
-	browser_window_key_press(the_gw->bw, NS_KEY_SELECT_ALL);
+	form_gadget_sync_with_dom(gadget);
+	/* a password is not put in the keyboard, so nothing typed leaves it */
+	if (gadget->type == GADGET_PASSWORD ? *p == '\0' :
+	    gadget->value != NULL && strcmp(gadget->value, text) == 0) {
+		return;
+	}
+	/*
+	 * Empty the field itself, not by a selection for the first key to
+	 * replace, which left the old text with the new after it.
+	 */
+	browser_window_key_press(the_gw->bw, NS_KEY_CLEAR_SELECTION);
+	textarea_set_text(gadget->data.text.ta, "");
+	textarea_set_caret(gadget->data.text.ta, 0);
 	if (*p == '\0') {
+		/* a key and its removal, so the page hears it is empty */
+		browser_window_key_press(the_gw->bw, ' ');
 		browser_window_key_press(the_gw->bw, NS_KEY_DELETE_LEFT);
 		return;
 	}
@@ -1136,37 +1180,51 @@ void vita_input_edit_start(const char *initial, bool multiline)
 	}
 }
 
-/** Find the form control whose box contains a content point. */
-static struct form_control *gadget_at(int x, int y)
+/** Open the keyboard on the focused field, holding what the field holds. */
+static void open_field_keyboard(void *p)
 {
-	struct hlcache_handle *content = NULL;
-	int i;
+	struct form_control *gadget;
+	const char *initial = "";
+	const char *title = "Enter text";
+	enum vita_ime_kind kind;
 
-	if (!gather_targets(&content)) {
-		return NULL;
+	(void)p;
+	gadget = vita_ime_running() ? NULL : focused_field();
+	if (gadget == NULL) {
+		return;
 	}
-	for (i = 0; i < ntargets; i++) {
-		if (targets[i].gadget != NULL &&
-		    x >= targets[i].r.x0 && x < targets[i].r.x1 &&
-		    y >= targets[i].r.y0 && y < targets[i].r.y1) {
-			return targets[i].gadget;
-		}
+	/* a value the page's script set is not in the widget yet */
+	form_gadget_sync_with_dom(gadget);
+	ime_field_multiline = false;
+	kind = field_kind(gadget, &title);
+	switch (gadget->type) {
+	case GADGET_TEXTAREA:
+		ime_field_multiline = true;
+		break;
+	case GADGET_PASSWORD:
+		title = "Enter password";
+		break;
+	default:
+		break;
 	}
-	return NULL;
+	if (gadget->value != NULL && gadget->type != GADGET_PASSWORD) {
+		initial = gadget->value;
+	}
+	if (vita_ime_start_kind(title, initial, ime_field_multiline,
+				kind) == 0) {
+		ime_for = IME_FIELD;
+	} else {
+		vita_log("input: IME unavailable for the form field");
+	}
 }
 
 void vita_input_caret(struct gui_window *gw, int x, int y, int height)
 {
 	struct vita_input_state st;
-	struct form_control *gadget;
 	uint64_t now = sceKernelGetProcessTimeWide();
 	bool activated;
-	const char *initial = "";
-	const char *title = "Enter text";
-	float scale;
-	enum vita_ime_kind kind;
 
-	(void)height;
+	(void)x; (void)y; (void)height;
 	if (gw != the_gw || vita_ime_running()) {
 		return;
 	}
@@ -1187,40 +1245,97 @@ void vita_input_caret(struct gui_window *gw, int x, int y, int height)
 		return;
 	}
 
-	scale = page_scale();
-	gadget = gadget_at((int)(x / scale), (int)(y / scale));
-	ime_field_multiline = false;
-	kind = gadget != NULL ? field_kind(gadget, &title) : VITA_IME_TEXT;
-	if (gadget != NULL) {
-		switch (gadget->type) {
-		case GADGET_TEXTAREA:
-			ime_field_multiline = true;
-			break;
-		case GADGET_PASSWORD:
-			title = "Enter password";
-			break;
-		default:
-			break;
-		}
-		if (gadget->value != NULL && gadget->type != GADGET_PASSWORD) {
-			initial = gadget->value;
-		}
-	}
-
 	/* the tap and its caret land in the same poll; consume the tap */
 	last_activation_us = 0;
-	if (vita_ime_start_kind(title, initial, ime_field_multiline,
-				kind) == 0) {
-		ime_for = IME_FIELD;
-	} else {
-		vita_log("input: IME unavailable for the form field");
-	}
+	/* once the click is done with: the page's own handlers may change
+	 * the field or move the focus */
+	framebuffer_schedule(0, open_field_keyboard, NULL);
 }
 
 void vita_input_caret_removed(struct gui_window *gw)
 {
 	if (gw == the_gw) {
 		caret_active = false;
+	}
+}
+
+/* The image chosen to be saved: its address and where it was, not its
+ * handle, which a navigation would free. */
+static nsurl *chosen_url;
+static int chosen_x, chosen_y;
+
+/** The image at a screen point, or the page when it is an image. */
+static struct hlcache_handle *image_at(int x, int y)
+{
+	struct browser_window_features found;
+	struct hlcache_handle *page;
+	int bx, by, sx, sy, vw, vh;
+
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return NULL;
+	}
+	page = browser_window_get_content(the_gw->bw);
+	if (page == NULL) {
+		return NULL;
+	}
+	if (content_get_type(page) == CONTENT_IMAGE) {
+		return page;
+	}
+	viewport(&sx, &sy, &vw, &vh);
+	bx = x - fbtk_get_absx(the_gw->browser);
+	by = y - fbtk_get_absy(the_gw->browser);
+	if (x < 0 || bx < 0 || by < 0 || bx >= vw || by >= vh ||
+	    browser_window_get_features(the_gw->bw, bx + sx, by + sy,
+					&found) != NSERROR_OK ||
+	    found.object == NULL ||
+	    content_get_type(found.object) != CONTENT_IMAGE) {
+		return NULL;
+	}
+	return found.object;
+}
+
+bool vita_input_choose_image(int x, int y)
+{
+	struct hlcache_handle *image = image_at(x, y);
+
+	if (chosen_url != NULL) {
+		nsurl_unref(chosen_url);
+		chosen_url = NULL;
+	}
+	if (image == NULL) {
+		return false;
+	}
+	chosen_url = nsurl_ref(hlcache_handle_get_url(image));
+	chosen_x = x;
+	chosen_y = y;
+	return true;
+}
+
+bool vita_input_image_chosen(void)
+{
+	return chosen_url != NULL;
+}
+
+void vita_input_save_image(void)
+{
+	struct hlcache_handle *image;
+
+	if (chosen_url == NULL) {
+		return;
+	}
+	image = image_at(chosen_x, chosen_y);
+	if (image != NULL && nsurl_compare(hlcache_handle_get_url(image),
+					   chosen_url, NSURL_COMPLETE)) {
+		vita_picture_save(image, the_gw);
+	} else {
+		vita_log("input: the image to save has gone");
+	}
+}
+
+void vita_input_url_entry(void)
+{
+	if (the_gw != NULL && !vita_ime_running()) {
+		start_url_entry();
 	}
 }
 
@@ -1284,27 +1399,140 @@ static bool flaresolverr_should_try(struct gui_window *gw)
 	return ok;
 }
 
-static void flaresolverr_run(void *p)
+/*
+ * A Cloudflare check ("Just a moment...") that is not passing: the check
+ * page came back, or it is still there after a minute. Ask what to do
+ * rather than leave it restarting. Asked once for each check page.
+ */
+#define CHECK_PATIENCE_MS 60000
+#define SOLVER_POLL_MS 250
+
+static struct hlcache_handle *check_content; /* the check page last seen */
+
+static bool check_showing(struct gui_window *gw)
 {
-	struct gui_window *gw = p;
-	nsurl *url = NULL;
+	const char *title;
 
 	if (gw != the_gw || gw->bw == NULL) {
+		return false;
+	}
+	title = browser_window_get_title(gw->bw);
+	return title != NULL && strncmp(title, "Just a moment", 13) == 0;
+}
+
+static void check_stuck(void *p)
+{
+	struct gui_window *gw = p;
+
+	if (!check_showing(gw) || gw->bw->loading_content != NULL) {
 		return;
 	}
-	if (browser_window_get_url(gw->bw, false, &url) != NSERROR_OK || url == NULL) {
+	vita_log("page: Cloudflare browser check not passing, asked what to do");
+	if (guit->window->set_status != NULL) {
+		guit->window->set_status(gw,
+			"Cloudflare check is not passing on this browser");
+	}
+	vita_menu_check_prompt();
+}
+
+static void solver_poll(void *p)
+{
+	struct gui_window *gw = p;
+	nsurl *asked = NULL, *now = NULL;
+	enum vita_flaresolverr_state state = vita_flaresolverr_poll(&asked);
+
+	if (state == VITA_FLARESOLVERR_RUNNING) {
+		framebuffer_schedule(SOLVER_POLL_MS, solver_poll, gw);
 		return;
 	}
-	if (vita_flaresolverr_solve(url)) {
-		if (guit->window->set_status != NULL) {
-			guit->window->set_status(gw, "Cloudflare check passed by FlareSolverr, reloading");
+	if (state == VITA_FLARESOLVERR_IDLE) {
+		return;
+	}
+	/* only if the user is still waiting on that page */
+	if (check_showing(gw) &&
+	    browser_window_get_url(gw->bw, false, &now) == NSERROR_OK &&
+	    nsurl_compare(asked, now, NSURL_COMPLETE)) {
+		if (state == VITA_FLARESOLVERR_PASSED) {
+			if (guit->window->set_status != NULL) {
+				guit->window->set_status(gw,
+					"Cloudflare check passed by FlareSolverr, reloading");
+			}
+			browser_window_navigate(gw->bw, asked, NULL,
+					BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
+		} else {
+			vita_menu_check_prompt();
 		}
-		browser_window_navigate(gw->bw, url, NULL, BW_NAVIGATE_HISTORY,
-					NULL, NULL, NULL);
-	} else if (guit->window->set_status != NULL) {
-		guit->window->set_status(gw, "FlareSolverr could not pass the Cloudflare check (see log)");
 	}
-	nsurl_unref(url);
+	if (now != NULL) {
+		nsurl_unref(now);
+	}
+	nsurl_unref(asked);
+}
+
+/** A load ended: watch a check page, or forget the one there was. */
+static void check_loaded(struct gui_window *gw)
+{
+	bool again;
+
+	if (!check_showing(gw)) {
+		check_content = NULL;
+		framebuffer_schedule(-1, check_stuck, gw);
+		vita_menu_check_dismiss();
+		return;
+	}
+	if (gw->bw->current_content == check_content) {
+		return; /* a frame of it finished loading */
+	}
+	again = check_content != NULL;
+	check_content = gw->bw->current_content;
+
+	if (vita_flaresolverr_endpoint() != NULL && flaresolverr_should_try(gw)) {
+		nsurl *url = NULL;
+		bool started = false;
+
+		if (browser_window_get_url(gw->bw, false, &url) == NSERROR_OK &&
+		    url != NULL) {
+			started = vita_flaresolverr_start(url);
+			nsurl_unref(url);
+		}
+		if (started) {
+			if (guit->window->set_status != NULL) {
+				guit->window->set_status(gw,
+					"Cloudflare check: asking FlareSolverr...");
+			}
+			framebuffer_schedule(SOLVER_POLL_MS, solver_poll, gw);
+			return;
+		}
+	}
+	if (again) {
+		framebuffer_schedule(-1, check_stuck, gw);
+		check_stuck(gw);
+		return;
+	}
+	vita_log("page: Cloudflare browser check, still running");
+	if (guit->window->set_status != NULL) {
+		guit->window->set_status(gw,
+			"Cloudflare browser check running, please wait...");
+	}
+	framebuffer_schedule(CHECK_PATIENCE_MS, check_stuck, gw);
+}
+
+bool vita_input_check_answer(bool retry)
+{
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return true;
+	}
+	check_content = NULL;
+	framebuffer_schedule(-1, check_stuck, the_gw);
+	if (retry) {
+		browser_window_reload(the_gw->bw, true);
+		return true;
+	}
+	if (!browser_window_history_back_available(the_gw->bw)) {
+		return false;
+	}
+	browser_window_history_back(the_gw->bw, false);
+	return true;
 }
 
 /**
@@ -2532,33 +2760,7 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 		vita_log("page: loaded in %u ms", ms);
 	}
 
-	/*
-	 * Cloudflare's browser check ("Just a moment...") runs a script that
-	 * takes a while on the Vita. With a FlareSolverr server configured
-	 * the check is handed to it and the page reloaded with its cookies;
-	 * otherwise say in the status bar that the check is still running,
-	 * rather than leaving a page that looks stuck. It used to say the
-	 * check could not be passed, when it had only just started.
-	 */
-	{
-		const char *title = browser_window_get_title(gw->bw);
-
-		if (title != NULL && strncmp(title, "Just a moment", 13) == 0) {
-			if (vita_flaresolverr_endpoint() != NULL &&
-			    flaresolverr_should_try(gw)) {
-				if (guit->window->set_status != NULL) {
-					guit->window->set_status(gw,
-						"Cloudflare check: asking FlareSolverr, please wait...");
-				}
-				/* let that status reach the screen first */
-				framebuffer_schedule(300, flaresolverr_run, gw);
-			} else if (guit->window->set_status != NULL) {
-				vita_log("page: Cloudflare browser check, still running");
-				guit->window->set_status(gw,
-					"Cloudflare browser check running, please wait...");
-			}
-		}
-	}
+	check_loaded(gw);
 }
 
 /*
@@ -2856,6 +3058,9 @@ static float distance(int x0, int y0, int x1, int y1)
 static void touch_gestures(struct vita_input_state *st)
 {
 	uint64_t now = sceKernelGetProcessTimeWide();
+	/* when the finger did this: before now, while what it did as the
+	 * page was busy is still being given */
+	uint64_t then = st->touch_now_us;
 	bool tapped = st->tap_seq != touch.tap_seq;
 	int x, y, ddx = st->drag_dx, ddy = st->drag_dy;
 	unsigned r, m;
@@ -2887,7 +3092,7 @@ static void touch_gestures(struct vita_input_state *st)
 		case TOUCH_SCROLL:
 			touch_scroll(-ddx, -ddy);
 			ddx = ddy = 0;
-			if (now - touch.last_move_us < 100000 &&
+			if (then - touch.last_move_us < 100000 &&
 			    (fabsf(touch.vx) > FLING_MIN_PX_MS ||
 			     fabsf(touch.vy) > FLING_MIN_PX_MS)) {
 				fling.on = true;
@@ -2924,7 +3129,7 @@ static void touch_gestures(struct vita_input_state *st)
 		touch.phase = TOUCH_OFF;
 		touch.latched = false;
 		touch.vx = touch.vy = 0;
-		touch.last_us = touch.last_move_us = now;
+		touch.last_us = touch.last_move_us = then;
 		touch.sx0 = st->touch_start_x;
 		touch.sy0 = st->touch_start_y;
 		fling.on = false;
@@ -3008,13 +3213,21 @@ static void touch_gestures(struct vita_input_state *st)
 			break;
 		}
 		if (!st->dragging && st->touching &&
-		    now - st->touch_down_us > HOLD_US) {
+		    then - st->touch_down_us > HOLD_US) {
 			r = html_page_drag(the_gw->bw, HTML_PAGE_DRAG_HOLD,
 					   true, touch.x, touch.y);
 			touch.phase = TOUCH_HOLD;
 			vita_log("input: a long press%s",
 				 r & HTML_PAGE_DRAG_CANCELLED ?
 				 ", which the page took" : "");
+			/* on an image, unless the page has a menu of its
+			 * own there: whether to save it */
+			if (!(r & HTML_PAGE_DRAG_CANCELLED) &&
+			    !vita_ime_running() &&
+			    vita_input_choose_image(st->touch_start_x,
+						    st->touch_start_y)) {
+				vita_menu_image_prompt();
+			}
 		}
 		return;
 	case TOUCH_PAGE:
@@ -3067,16 +3280,16 @@ static void touch_gestures(struct vita_input_state *st)
 
 	/* the finger scrolls: follow it, and keep how fast it goes */
 	if (ddx != 0 || ddy != 0) {
-		float dt = (float)(now - touch.last_us) / 1000.0f;
+		float dt = (float)(then - touch.last_us) / 1000.0f;
 
 		touch_scroll(-ddx, -ddy);
 		if (dt > 0.5f) {
 			touch.vx = 0.6f * (-ddx / dt) + 0.4f * touch.vx;
 			touch.vy = 0.6f * (-ddy / dt) + 0.4f * touch.vy;
 		}
-		touch.last_move_us = now;
+		touch.last_move_us = then;
 	}
-	touch.last_us = now;
+	touch.last_us = then;
 }
 
 /** The held button's drag, as the pointer moves. */
@@ -3405,7 +3618,7 @@ bool vita_input_key(struct gui_window *gw, const nsfb_event_t *event)
 			   key == VITA_KEY_LEFT ? DIR_LEFT : DIR_RIGHT);
 		return true;
 
-	case VITA_KEY_CROSS:
+	case VITA_KEY_CONFIRM:
 		if (event->type != NSFB_EVENT_KEY_DOWN) {
 			pointer_button(false);
 			return true;
@@ -3480,12 +3693,22 @@ bool vita_input_global_key(const nsfb_event_t *event)
 
 	case VITA_KEY_START:
 		if (down && !vita_ime_running()) {
+			/* what "Save image" means: under the pointer in
+			 * pointer mode, else the page if it is an image */
+			nsfb_bbox_t at;
+
+			if (pointer_mode && nsfb_cursor_loc_get(
+					fbtk_get_nsfb(the_gw->browser), &at)) {
+				vita_input_choose_image(at.x0, at.y0);
+			} else {
+				vita_input_choose_image(-1, -1);
+			}
 			drop_focus();
 			vita_menu_toggle();
 		}
 		return true;
 
-	case VITA_KEY_CIRCLE:
+	case VITA_KEY_CANCEL:
 		if (down) {
 			if (browser_window_stop_available(the_gw->bw)) {
 				browser_window_stop(the_gw->bw);

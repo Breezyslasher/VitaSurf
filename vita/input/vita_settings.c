@@ -61,6 +61,9 @@ extern fbtk_widget_t *fbtk;
 #define COLOUR_DARK_ROW      0xFF2C2C2C
 #define COLOUR_DARK_ROW_TEXT 0xFFE8E8E8
 #define COLOUR_DARK_TAB      0xFF3A3A3A
+/* the selected row and the shown category, as the menu's own selection */
+#define COLOUR_SELECTED      0xFFC86A2A
+#define COLOUR_SELECTED_TEXT 0xFFFFFFFF
 
 enum category {
 	CAT_PAGES,
@@ -461,49 +464,59 @@ static void update(void)
 {
 	char text[128];
 	char about_text[512];
+	bool dark = nsoption_bool(prefer_dark_mode);
 	int i;
 
 	if (window == NULL)
 		return;
 	for (i = 0; i < CAT_COUNT; i++) {
-		const char *form = i == (int)category ? "[ %s ]" : "%s";
+		const char *name = category_names[i];
 
-		snprintf(text, sizeof(text), form, category_names[i]);
-		if (!fits(tabs[i], text, strlen(text)))
-			snprintf(text, sizeof(text), form, category_short[i]);
-		fbtk_set_text(tabs[i], text);
+		if (!fits(tabs[i], name, strlen(name)))
+			name = category_short[i];
+		fbtk_set_text(tabs[i], name);
+		fbtk_set_colours(tabs[i], i == (int)category ?
+				 COLOUR_SELECTED :
+				 dark ? COLOUR_DARK_TAB : COLOUR_TAB,
+				 COLOUR_HEAD_TEXT);
 	}
 	for (i = 0; i < SET_ROWS_MAX; i++) {
-		const char *mark = i == selected ? ">" : " ";
-
+		if (i == selected)
+			fbtk_set_colours(rows[i], COLOUR_SELECTED,
+					 COLOUR_SELECTED_TEXT);
+		else
+			fbtk_set_colours(rows[i], dark ? COLOUR_DARK_ROW :
+					 COLOUR_ROW, dark ?
+					 COLOUR_DARK_ROW_TEXT :
+					 COLOUR_ROW_TEXT);
 		if (i < nshown && shown[i] == SET_CDM_FETCH) {
 			char label[112], about_unused[8];
 
 			if (i != selected)
 				fetch_armed = false;
 			if (fetch_armed)
-				snprintf(label, sizeof(label), "Press Cross again "
-					 "to download 1.2 GB from Google");
+				snprintf(label, sizeof(label), "Press %s again "
+					 "to download 1.2 GB from Google",
+					 VITA_CONFIRM_NAME);
 			else
 				vita_cdm_fetch_describe(label, sizeof(label),
 							about_unused,
 							sizeof(about_unused));
-			snprintf(text, sizeof(text), "%s %s", mark, label);
+			snprintf(text, sizeof(text), "%s", label);
 		} else if (i < nshown) {
 			enum setting s = shown[i];
 			bool v = value_of(s);
 
 			if (v != value_running(s))
-				snprintf(text, sizeof(text), "%s %s: %s at the "
-					 "next start (%s now)", mark,
+				snprintf(text, sizeof(text), "%s: %s at the "
+					 "next start (%s now)",
 					 settings[s].name, v ? "on" : "off",
 					 v ? "off" : "on");
 			else
-				snprintf(text, sizeof(text), "%s %s: %s", mark,
+				snprintf(text, sizeof(text), "%s: %s",
 					 settings[s].name, v ? "on" : "off");
 		} else if (i == nshown) {
-			snprintf(text, sizeof(text), "%s Back to the menu",
-				 mark);
+			snprintf(text, sizeof(text), "Back to the menu");
 		} else {
 			text[0] = '\0';
 		}
@@ -526,9 +539,10 @@ static void update(void)
 			 when_text[s->when]);
 	} else {
 		snprintf(about_text, sizeof(about_text), "Left and Right, or "
-			 "L and R, change the category. Cross changes a "
-			 "setting, Circle goes back to the menu and Start "
-			 "closes it. Settings are kept in ux0:data/VitaSurf.");
+			 "L and R, change the category. %s changes a "
+			 "setting, %s goes back to the menu and Start "
+			 "closes it. Settings are kept in ux0:data/VitaSurf.",
+			 VITA_CONFIRM_NAME, VITA_CANCEL_NAME);
 	}
 	set_about(about_text);
 }
@@ -562,7 +576,13 @@ static bool build(void)
 	w = fbtk_create_text(window, SET_PAD, SET_PAD, SET_WIDTH - 2 * SET_PAD,
 			     SET_HEADER - SET_PAD, bg, COLOUR_HEAD_TEXT,
 			     false);
-	fbtk_set_text(w, "Settings   (Left/Right: category, Circle: back)");
+	{
+		char head[64];
+
+		snprintf(head, sizeof(head), "Settings   (Left/Right: "
+			 "category, %s: back)", VITA_CANCEL_NAME);
+		fbtk_set_text(w, head);
+	}
 
 	top = SET_HEADER;
 	for (i = 0; i < CAT_COUNT; i++) {
@@ -665,10 +685,10 @@ bool vita_settings_key(enum nsfb_key_code_e key, bool down)
 		choose_category((enum category)((category + 1) % CAT_COUNT));
 		update();
 		break;
-	case VITA_KEY_CROSS:
+	case VITA_KEY_CONFIRM:
 		activate(selected);
 		break;
-	case VITA_KEY_CIRCLE:
+	case VITA_KEY_CANCEL:
 		back_to_menu();
 		break;
 	case VITA_KEY_START:

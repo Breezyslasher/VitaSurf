@@ -13,4 +13,7 @@ int sceKernelDeleteThread(SceUID thid);
 int sceKernelExitDeleteThread(int status);
 int sceKernelWaitThreadEnd(SceUID thid, int *stat, SceUInt *timeout);
 int sceKernelDelayThread(SceUInt delay);
+typedef struct { SceSize size; int status; unsigned int waitType; int currentCpuId; } SceKernelThreadInfo;
+int sceKernelGetThreadInfo(SceUID thid, SceKernelThreadInfo *info);
+int sceKernelGetThreadId(void);
 #endif

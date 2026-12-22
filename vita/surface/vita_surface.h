@@ -26,8 +26,10 @@
 #define VITA_KEY_DOWN      NSFB_KEY_DOWN
 #define VITA_KEY_LEFT      NSFB_KEY_LEFT
 #define VITA_KEY_RIGHT     NSFB_KEY_RIGHT
-#define VITA_KEY_CROSS     NSFB_KEY_RETURN
-#define VITA_KEY_CIRCLE    NSFB_KEY_ESCAPE
+/* Confirm is Cross and cancel Circle, or the other way round on a
+ * console set up so, as Japanese ones are: the surface swaps them. */
+#define VITA_KEY_CONFIRM   NSFB_KEY_RETURN
+#define VITA_KEY_CANCEL    NSFB_KEY_ESCAPE
 #define VITA_KEY_TRIANGLE  NSFB_KEY_F1
 #define VITA_KEY_SQUARE    NSFB_KEY_F2
 #define VITA_KEY_L         NSFB_KEY_F3
@@ -52,6 +54,9 @@ struct vita_input_state {
 	int touch_start_x; /**< where it went down */
 	int touch_start_y;
 	uint64_t touch_down_us; /**< when it went down */
+	uint64_t touch_now_us; /**< the time all this is as of: earlier than
+				* now while what the finger did as the main
+				* thread was busy is still being given */
 	bool touch2;     /**< a second finger is down, for a pinch */
 	int touch2_x;
 	int touch2_y;

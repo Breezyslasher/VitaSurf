@@ -31,6 +31,21 @@ void vita_menu_restyle(void);
 /** Open the menu with its Settings row chosen, coming back from there. */
 void vita_menu_open_at_settings(void);
 
+/** Ask whether to save the image a long press chose. */
+void vita_menu_image_prompt(void);
+
+/** A Cloudflare check is not passing: ask to retry or go back. */
+void vita_menu_check_prompt(void);
+
+/** Take that prompt away, the check page having gone. */
+void vita_menu_check_dismiss(void);
+
+/**
+ * A progress bar at the bottom left: a label and how far, in percent.
+ * A negative percent takes it away.
+ */
+void vita_menu_progress(const char *label, int percent);
+
 /** True while the menu, or its settings screen, is on screen. */
 bool vita_menu_is_open(void);
 

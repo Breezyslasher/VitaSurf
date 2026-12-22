@@ -24,7 +24,7 @@ jobs:
           if command -v apk >/dev/null 2>&1; then
             apk update
             apk add bash cmake ninja git make pkgconf perl gperf flex bison \
-                    zlib-dev libpng-dev
+                    zlib-dev libpng-dev rsvg-convert
           elif command -v apt-get >/dev/null 2>&1; then
             # A mirror that has rotated a package out from under the index
             # answers 404 and takes the whole job with it. Re-reading the
@@ -37,7 +37,7 @@ jobs:
                  DEBIAN_FRONTEND=noninteractive apt-get install -y \
                       --no-install-recommends \
                       bash cmake ninja-build git make pkg-config perl gperf \
-                      flex bison zlib1g-dev libpng-dev; then
+                      flex bison zlib1g-dev libpng-dev librsvg2-bin; then
                 break
               fi
               [ "$attempt" != 3 ] || { echo "::error::apt install failed"; exit 1; }
@@ -45,12 +45,12 @@ jobs:
               sleep $((attempt * 10))
             done
           elif command -v pacman >/dev/null 2>&1; then
-            pacman -Sy --noconfirm bash cmake ninja git make pkgconf perl gperf flex bison zlib libpng
+            pacman -Sy --noconfirm bash cmake ninja git make pkgconf perl gperf flex bison zlib libpng librsvg
           else
             echo "No supported package manager found" >&2
             exit 1
           fi
-          for tool in cmake ninja git make pkg-config perl gperf flex bison; do
+          for tool in cmake ninja git make pkg-config perl gperf flex bison rsvg-convert; do
             command -v "$tool" >/dev/null 2>&1 || { echo "::error::$tool missing"; exit 1; }
           done
 

@@ -99,8 +99,21 @@
 /* Right stick pointer speed at full deflection, pixels per second. */
 #define POINTER_SPEED    700
 
-/* A touch that moves further than this (pixels) is a drag, not a tap. */
-#define DRAG_THRESHOLD   12
+/* A touch that moves further than this (pixels) is a drag, not a tap.
+ * The screen is about 220 pixels an inch, so this is under 3 mm: at 12 a
+ * finger's ordinary roll made taps into scrolls. */
+#define DRAG_THRESHOLD   24
+
+/* The touch sampler: how often it looks, how many changes it can hold for
+ * the main thread, and how old a tap may be and still be clicked. A tap
+ * older than that was made on a page that has likely changed since. */
+#define TOUCH_SAMPLE_US  8000
+#define TOUCH_RING       512
+#define TOUCH_STALE_MS   3000
+/* A finger held still this long is a long press: what vita_input.c's
+ * HOLD_US has too. */
+#define LONG_PRESS_MS    500
+#define TOUCH_STACK_SIZE (16 * 1024)
 
 /* Focus rectangle overlay: outline thickness and colour (A8B8G8R8). */
 #define FOCUS_THICKNESS  3
@@ -114,8 +127,8 @@
  * The busy overlay. When the main thread has not come back to the input
  * loop for BUSY_AFTER_US -- a script, a layout or a style pass running
  * long -- a thread on another core puts the last picture of the page
- * back up every BUSY_FRAME_US with a spinner over it, and reads Circle
- * as a request to stop the running script.
+ * back up every BUSY_FRAME_US with a spinner over it, and reads the
+ * cancel button (Circle, or Cross) as a request to stop the running script.
  */
 #define BUSY_AFTER_US    400000
 #define BUSY_FRAME_US    50000
@@ -161,6 +174,24 @@ struct vita_surface {
 	int pointer_acc_x;        /**< right stick sub-pixel movement, 16.16 */
 	int pointer_acc_y;
 
+	/*
+	 * What the panel did, recorded by the sampler thread so that a tap
+	 * made while the main thread is in a page's script is not lost.
+	 * The sampler alone writes the ring and touch_head, the main
+	 * thread alone touch_tail.
+	 */
+	SceUID touch_thread;      /**< negative: sampled from the main loop */
+	volatile bool touch_quit;
+	struct touch_sample {
+		uint32_t ms;
+		uint16_t x, y;    /**< screen pixels */
+		uint16_t x2, y2;  /**< a second finger */
+		uint16_t down;    /**< how many fingers, 2 at most */
+	} touch_ring[TOUCH_RING];
+	volatile unsigned int touch_head;
+	volatile unsigned int touch_tail;
+	struct touch_sample touch_last; /**< the sampler's last record */
+
 	/* touch state */
 	bool touch_down;
 	bool touch_dragging;
@@ -168,6 +199,9 @@ struct vita_surface {
 	int touch_start_y;
 	int touch_x;              /**< last reported position */
 	int touch_y;
+	SceUInt64 touch_now_us;   /**< when what was last replayed was done */
+	bool touch_unread;        /**< the input layer has yet to see it */
+	bool touch_held;          /**< it was shown this touch as a long one */
 	int drag_dx;              /**< drag movement since the last read */
 	int drag_dy;
 	unsigned touch_id;        /**< touches so far, for the input layer */
@@ -283,7 +317,7 @@ struct vita_surface {
 	volatile uint32_t beat_ms;    /**< 32 bits: read whole on ARMv7 */
 	volatile bool busy_quit;
 	volatile bool busy_shown;     /**< the overlay is on screen */
-	volatile bool swallow_circle; /**< Circle was the overlay's */
+	volatile bool swallow_circle; /**< cancel was the overlay's */
 	volatile unsigned int busy_frames;
 	volatile unsigned int busy_cancels;
 	uint32_t busy_seen_frames;    /**< main thread: frames already told */
@@ -355,7 +389,7 @@ static struct vs_video *video_find(struct vita_surface *vs, int id,
 static void video_show_locked(struct vita_surface *vs, struct vs_video *v,
 			      void *handle, int slot, int w, int h);
 
-/* Set by the overlay thread when Circle asks for the script to stop. */
+/* Set by the overlay thread when cancel asks for the script to stop. */
 static volatile int busy_cancel;
 
 /* documented in vita_platform.h */
@@ -498,8 +532,8 @@ static const struct {
 	{ SCE_CTRL_DOWN,     VITA_KEY_DOWN,     true  },
 	{ SCE_CTRL_LEFT,     VITA_KEY_LEFT,     true  },
 	{ SCE_CTRL_RIGHT,    VITA_KEY_RIGHT,    true  },
-	{ SCE_CTRL_CROSS,    VITA_KEY_CROSS,    false },
-	{ SCE_CTRL_CIRCLE,   VITA_KEY_CIRCLE,   false },
+	{ SCE_CTRL_CROSS,    VITA_KEY_CONFIRM,  false },
+	{ SCE_CTRL_CIRCLE,   VITA_KEY_CANCEL,   false },
 	{ SCE_CTRL_TRIANGLE, VITA_KEY_TRIANGLE, false },
 	{ SCE_CTRL_SQUARE,   VITA_KEY_SQUARE,   false },
 	{ SCE_CTRL_LTRIGGER, VITA_KEY_L,        false },
@@ -507,6 +541,12 @@ static const struct {
 	{ SCE_CTRL_SELECT,   VITA_KEY_SELECT,   false },
 	{ SCE_CTRL_START,    VITA_KEY_START,    false },
 };
+
+/** The physical button that cancels, and stops a running script. */
+static unsigned int cancel_button(void)
+{
+	return vita_confirm_is_circle() ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
+}
 
 /** Map a raw 0..255 stick axis to -127..127 with a dead zone. */
 static int stick_axis(unsigned int raw)
@@ -537,6 +577,16 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 	if (sceCtrlPeekBufferPositive(0, &pad, 1) < 0) {
 		return;
 	}
+	/* from here Cross is confirm and Circle cancel, whichever way the
+	 * console has them */
+	if (vita_confirm_is_circle()) {
+		unsigned int both = pad.buttons &
+				(SCE_CTRL_CROSS | SCE_CTRL_CIRCLE);
+
+		if (both == SCE_CTRL_CROSS || both == SCE_CTRL_CIRCLE) {
+			pad.buttons ^= SCE_CTRL_CROSS | SCE_CTRL_CIRCLE;
+		}
+	}
 	/* a Circle press that stopped a script is not also a keypress */
 	if (vs->swallow_circle) {
 		if ((pad.buttons & SCE_CTRL_CIRCLE) == 0) {
@@ -556,8 +606,11 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 		vs->resync_buttons = false;
 		vs->buttons = pad.buttons;
 		vs->repeat_mask = 0;
+		vs->touch_tail = vs->touch_head;	/* the dialog's touches */
 		vs->touch_down = false;
 		vs->touch_dragging = false;
+		vs->touch2 = false;
+		vs->touch_unread = false;
 		return;
 	}
 
@@ -628,46 +681,140 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 	}
 }
 
-/* a touch vita_surface_inject_touch() asked for, ms 0 when there is none */
+/* a touch vita_surface_inject_touch() asked for, ms 0 when there is none:
+ * set by the main thread, taken by whichever thread samples the panel */
 static struct {
-	int x0, y0, x1, y1, ms;
+	int x0, y0, x1, y1;
+	volatile int ms;
 	SceUInt64 from_us;
 } injected;
 
 /* exported interface documented in vita_surface.h */
 void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms)
 {
+	injected.ms = 0;
+	__sync_synchronize();
 	injected.x0 = x0;
 	injected.y0 = y0;
 	injected.x1 = x1;
 	injected.y1 = y1;
-	injected.ms = ms > 0 ? ms : 1;
 	injected.from_us = sceKernelGetProcessTimeWide();
+	__sync_synchronize();
+	injected.ms = ms > 0 ? ms : 1;
 }
 
 /* the injected finger where it is now, or lifted once it has been down for
  * its time and seen at its end */
-static void injected_touch(SceTouchData *touch)
+static void injected_touch(SceTouchData *touch, int ms)
 {
 	int at = (int)((sceKernelGetProcessTimeWide() - injected.from_us) /
 		       1000);
 	static bool ended;
 
-	if (at >= injected.ms) {
+	if (at >= ms) {
 		if (ended) {
 			ended = false;
 			injected.ms = 0;
 			return;
 		}
 		ended = true;
-		at = injected.ms;
+		at = ms;
 	}
 	touch->reportNum = 1;
 	/* the front panel reports at twice the screen resolution */
 	touch->report[0].x = (int16_t)(2 * (injected.x0 +
-			(injected.x1 - injected.x0) * at / injected.ms));
+			(injected.x1 - injected.x0) * at / ms));
 	touch->report[0].y = (int16_t)(2 * (injected.y0 +
-			(injected.y1 - injected.y0) * at / injected.ms));
+			(injected.y1 - injected.y0) * at / ms));
+}
+
+/* Put what the panel reads now into the ring, if it changed. */
+static void touch_record(struct vita_surface *vs)
+{
+	SceTouchData touch;
+	struct touch_sample now;
+	unsigned int head = vs->touch_head;
+	unsigned int used = head - vs->touch_tail;
+	int inject = injected.ms;
+	bool turned;
+
+	memset(&touch, 0, sizeof(touch));
+	__sync_synchronize();
+	if (inject > 0) {
+		injected_touch(&touch, inject);
+	} else if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) < 0) {
+		return;
+	}
+
+	now = vs->touch_last;
+	now.down = touch.reportNum > 2 ? 2 : (uint16_t)touch.reportNum;
+	/* the front panel reports at twice the screen resolution */
+	if (now.down > 0) {
+		now.x = (uint16_t)(touch.report[0].x / 2);
+		now.y = (uint16_t)(touch.report[0].y / 2);
+	}
+	if (now.down > 1) {
+		now.x2 = (uint16_t)(touch.report[1].x / 2);
+		now.y2 = (uint16_t)(touch.report[1].y / 2);
+	}
+	turned = now.down != vs->touch_last.down;
+	if (!turned && now.x == vs->touch_last.x &&
+	    now.y == vs->touch_last.y && now.x2 == vs->touch_last.x2 &&
+	    now.y2 == vs->touch_last.y2) {
+		return;
+	}
+	/* keep room for presses and releases when movement fills it */
+	if (used >= TOUCH_RING || (!turned && used >= TOUCH_RING - 32)) {
+		return;
+	}
+	now.ms = (uint32_t)(sceKernelGetProcessTimeWide() / 1000);
+	vs->touch_ring[head % TOUCH_RING] = now;
+	vs->touch_last = now;
+	__sync_synchronize();
+	vs->touch_head = head + 1;
+}
+
+static int touch_thread_main(SceSize args, void *argp)
+{
+	struct vita_surface *vs = *(struct vita_surface **)argp;
+
+	(void)args;
+	while (!vs->touch_quit) {
+		touch_record(vs);
+		sceKernelDelayThread(TOUCH_SAMPLE_US);
+	}
+	return sceKernelExitDeleteThread(0);
+}
+
+static void touch_start(struct vita_surface *vs)
+{
+	static struct vita_surface *arg;
+
+	arg = vs;
+	vs->touch_thread = sceKernelCreateThread("vitasurf_touch",
+		touch_thread_main, BUSY_PRIORITY, TOUCH_STACK_SIZE,
+		0, 0, NULL);
+	if (vs->touch_thread >= 0 &&
+	    sceKernelStartThread(vs->touch_thread, sizeof(arg), &arg) < 0) {
+		sceKernelDeleteThread(vs->touch_thread);
+		vs->touch_thread = -1;
+	}
+	if (vs->touch_thread < 0) {
+		vita_log("surface: no touch thread (0x%08x), so taps made "
+			 "while a page is busy are lost",
+			 (unsigned int)vs->touch_thread);
+	}
+}
+
+static void touch_stop(struct vita_surface *vs)
+{
+	if (vs->touch_thread >= 0) {
+		SceUInt timeout = 500000;
+
+		vs->touch_quit = true;
+		sceKernelWaitThreadEnd(vs->touch_thread, NULL, &timeout);
+		vs->touch_thread = -1;
+	}
 }
 
 /*
@@ -676,64 +823,95 @@ static void injected_touch(SceTouchData *touch)
  * is a drag the input layer reads as deltas. Drags never reach NetSurf
  * as mouse movement, so they do not start text selections. A second
  * finger is reported for a pinch.
+ *
+ * The record is replayed in order, and stops where the input layer must
+ * look before it goes on: a finger down, a drag begun, a long press, a
+ * finger lifted. So what was done while the main thread was busy arrives
+ * as it would have, however late, but for a tap too old to be meant for
+ * what is on the screen now.
  */
 static void poll_touch(struct vita_surface *vs)
 {
-	SceTouchData touch;
-
-	memset(&touch, 0, sizeof(touch));
-	if (injected.ms > 0) {
-		injected_touch(&touch);
-	} else if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) < 0) {
-		return;
+	if (vs->touch_thread < 0) {
+		touch_record(vs);
 	}
 
-	if (touch.reportNum > 0) {
-		/* the front panel reports at twice the screen resolution */
-		int x = touch.report[0].x / 2;
-		int y = touch.report[0].y / 2;
+	while (vs->touch_tail != vs->touch_head && !vs->touch_unread) {
+		struct touch_sample t;
+		SceUInt64 at;
+		int x, y;
 
-		vs->touch2 = touch.reportNum > 1;
-		if (vs->touch2) {
-			vs->touch2_x = touch.report[1].x / 2;
-			vs->touch2_y = touch.report[1].y / 2;
-		}
-		if (!vs->touch_down) {
-			vs->touch_down = true;
-			vs->touch_id++;
-			vs->touch_down_us = sceKernelGetProcessTimeWide();
-			vs->touch_dragging = false;
-			vs->touch_start_x = x;
-			vs->touch_start_y = y;
-			vs->touch_x = x;
-			vs->touch_y = y;
-		} else if (x != vs->touch_x || y != vs->touch_y) {
-			if (!vs->touch_dragging &&
-			    (abs(x - vs->touch_start_x) > DRAG_THRESHOLD ||
-			     abs(y - vs->touch_start_y) > DRAG_THRESHOLD)) {
+		__sync_synchronize();
+		t = vs->touch_ring[vs->touch_tail % TOUCH_RING];
+		at = (SceUInt64)t.ms * 1000;
+		x = t.x;
+		y = t.y;
+
+		if (t.down > 0) {
+			vs->touch2 = t.down > 1;
+			if (vs->touch2) {
+				vs->touch2_x = t.x2;
+				vs->touch2_y = t.y2;
+			}
+			if (!vs->touch_down) {
+				vs->touch_down = true;
+				vs->touch_id++;
+				vs->touch_down_us = at;
+				vs->touch_dragging = false;
+				vs->touch_held = false;
+				vs->touch_start_x = x;
+				vs->touch_start_y = y;
+				vs->touch_unread = true;
+			} else if (!vs->touch_dragging &&
+				   (abs(x - vs->touch_start_x) >
+							DRAG_THRESHOLD ||
+				    abs(y - vs->touch_start_y) >
+							DRAG_THRESHOLD)) {
 				vs->touch_dragging = true;
-				/* include the movement that crossed the threshold */
+				/* include the movement up to the threshold */
 				vs->drag_dx += x - vs->touch_start_x;
 				vs->drag_dy += y - vs->touch_start_y;
+				vs->touch_unread = true;
 			} else if (vs->touch_dragging) {
 				vs->drag_dx += x - vs->touch_x;
 				vs->drag_dy += y - vs->touch_y;
 			}
 			vs->touch_x = x;
 			vs->touch_y = y;
+		} else if (vs->touch_down) {
+			SceUInt64 now_us = sceKernelGetProcessTimeWide();
+
+			if (!vs->touch_dragging && !vs->touch_held &&
+			    at - vs->touch_down_us > LONG_PRESS_MS * 1000) {
+				/* held, and lifted before the main thread saw
+				 * it held: it is shown that first */
+				vs->touch_held = true;
+				vs->touch_now_us = at;
+				vs->touch_unread = true;
+				return;
+			}
+			if (!vs->touch_dragging && now_us - at >
+					(SceUInt64)TOUCH_STALE_MS * 1000) {
+				vita_log("surface: tap at %d,%d dropped, "
+					 "%u ms old", vs->touch_start_x,
+					 vs->touch_start_y,
+					 (unsigned int)((now_us - at) / 1000));
+			} else if (!vs->touch_dragging) {
+				/* a tap, for the input layer to act on */
+				vs->last_tap_us = now_us;
+				vs->tap_seq++;
+				vs->tap_touch_id = vs->touch_id;
+				vs->tap_x = vs->touch_start_x;
+				vs->tap_y = vs->touch_start_y;
+			}
+			vs->touch_down = false;
+			vs->touch2 = false;
+			vs->touch_dragging = false;
+			vs->touch_unread = true;
 		}
-	} else if (vs->touch_down) {
-		vs->touch_down = false;
-		vs->touch2 = false;
-		if (!vs->touch_dragging) {
-			/* a tap, for the input layer to act on */
-			vs->last_tap_us = sceKernelGetProcessTimeWide();
-			vs->tap_seq++;
-			vs->tap_touch_id = vs->touch_id;
-			vs->tap_x = vs->touch_start_x;
-			vs->tap_y = vs->touch_start_y;
-		}
-		vs->touch_dragging = false;
+		vs->touch_now_us = at;
+		__sync_synchronize();
+		vs->touch_tail++;
 	}
 }
 
@@ -1494,7 +1672,7 @@ static bool present(struct vita_surface *vs)
  * BUSY_AFTER_US, the thread puts the page's last picture up again with a
  * spinner and a label over it, drawn by the GPU on top of the texture so
  * nothing needs cleaning up afterwards: the main thread's next present
- * draws the texture alone. Circle then asks the running script to stop,
+ * draws the texture alone. Cancel then asks the running script to stop,
  * through the same interrupt check that enforces the time budget.
  *
  * The overlay only ever tries for the GPU lock, so the page never waits
@@ -1596,11 +1774,25 @@ static void busy_draw(struct vita_surface *vs, uint32_t t_ms)
 		float cx = lx + (float)(BUSY_CIRCLE_CELL * BUSY_CELL) + 5.0f;
 
 		vita2d_draw_texture(vs->busy_label, lx, ly);
-		/* the Circle button's symbol, in its colour */
-		vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 8.0f,
-					0xFF4040E0u);
-		vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 5.5f,
-					0xFF202020u);
+		/* the cancel button's symbol, in its colour */
+		if (vita_confirm_is_circle()) {
+			float cy = ly + BUSY_LABEL_H / 2;
+			int t;
+
+			for (t = -1; t <= 1; t++) {
+				vita2d_draw_line(cx - 7.0f, cy - 7.0f + t,
+						 cx + 7.0f, cy + 7.0f + t,
+						 0xFFE8B090u);
+				vita2d_draw_line(cx - 7.0f, cy + 7.0f + t,
+						 cx + 7.0f, cy - 7.0f + t,
+						 0xFFE8B090u);
+			}
+		} else {
+			vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 8.0f,
+						0xFF4040E0u);
+			vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 5.5f,
+						0xFF202020u);
+		}
 	}
 	vita2d_end_drawing();
 	vita2d_swap_buffers();
@@ -1671,7 +1863,7 @@ static int busy_thread_main(SceSize args, void *argp)
 
 			memset(&pad, 0, sizeof(pad));
 			sceCtrlPeekBufferPositive(0, &pad, 1);
-			circle = (pad.buttons & SCE_CTRL_CIRCLE) != 0;
+			circle = (pad.buttons & cancel_button()) != 0;
 			if (circle && !circle_was) {
 				busy_cancel = 1;
 				vs->swallow_circle = true;
@@ -1715,7 +1907,7 @@ static void busy_resumed(struct vita_surface *vs)
 		int i;
 
 		vita_log("surface: the page held the screen; the busy overlay "
-			 "put up %u frames and Circle stopped %u scripts so far",
+			 "put up %u frames and the cancel button stopped %u scripts so far",
 			 told, (unsigned int)vs->busy_cancels);
 		vs->busy_seen_frames = frames;
 		/* and what it was doing, when that took a second or more:
@@ -2088,6 +2280,7 @@ static int vita_initialise(nsfb_t *nsfb)
 	sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
 	sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,
 				 SCE_TOUCH_SAMPLING_STATE_START);
+	touch_start(vs);
 
 	nsfb->surface_priv = vs;
 	the_nsfb = nsfb;
@@ -2117,6 +2310,7 @@ static int vita_finalise(nsfb_t *nsfb)
 		return 0;
 	}
 
+	touch_stop(vs);
 	sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,
 				 SCE_TOUCH_SAMPLING_STATE_STOP);
 	vpres_stop(vs);
@@ -2174,6 +2368,14 @@ void vita_surface_read_input(struct vita_input_state *out)
 	out->touch_start_x = vs->touch_start_x;
 	out->touch_start_y = vs->touch_start_y;
 	out->touch_down_us = vs->touch_down_us;
+	/* a finger with nothing more recorded is where it was, now */
+	out->touch_now_us = vs->touch_down && vs->touch_tail == vs->touch_head ?
+			sceKernelGetProcessTimeWide() : vs->touch_now_us;
+	if (vs->touch_down && out->touch_now_us - vs->touch_down_us >
+			LONG_PRESS_MS * 1000) {
+		vs->touch_held = true;
+	}
+	vs->touch_unread = false;
 	out->touch2 = vs->touch2;
 	out->touch2_x = vs->touch2_x;
 	out->touch2_y = vs->touch2_y;

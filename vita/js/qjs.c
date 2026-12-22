@@ -1681,7 +1681,7 @@ static int qjs_interrupt_body(jsthread *thread)
 		bind_long_name = NULL;
 	}
 	if (vita_busy_take_cancel()) {
-		vita_log("qjs: Circle stopped the running script: %s",
+		vita_log("qjs: the cancel button stopped the running script: %s",
 			 thread->current_script != NULL ?
 			 thread->current_script : "?");
 		thread->deadline_ms = 1;

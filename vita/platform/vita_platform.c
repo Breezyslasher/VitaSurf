@@ -1286,12 +1286,20 @@ static void log_selftest(void)
 	log_tls_selftest();
 }
 
+static bool confirm_is_circle;
+
+bool vita_confirm_is_circle(void)
+{
+	return confirm_is_circle;
+}
+
 int vita_platform_init(void)
 {
 	SceAppUtilInitParam init_param;
 	SceAppUtilBootParam boot_param;
 	SceCommonDialogConfigParam dialog_config;
-	int lang = 0, enter = 0;
+	/* 0 is Circle: a read that fails must not swap the buttons */
+	int lang = 0, enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
 	int mkdir_ret;
 	int ret;
 
@@ -1366,6 +1374,8 @@ int vita_platform_init(void)
 	dialog_config.language = (SceSystemParamLang)lang;
 	set_system_language(lang);
 	dialog_config.enterButtonAssign = (SceSystemParamEnterButtonAssign)enter;
+	confirm_is_circle = enter == SCE_SYSTEM_PARAM_ENTER_BUTTON_CIRCLE;
+	vita_log("buttons: %s confirms", confirm_is_circle ? "Circle" : "Cross");
 	ret = sceCommonDialogSetConfigParam(&dialog_config);
 	if (ret < 0) {
 		vita_log("sceCommonDialogSetConfigParam failed: 0x%08x",
