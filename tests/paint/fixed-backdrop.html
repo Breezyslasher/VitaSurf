@@ -1,0 +1,9 @@
+<!doctype html><title>A dialog's backdrop behind the dialog</title>
+<!-- paint: 200,150=#00ff00 20,20=#0000ff 600,400=#0000ff -->
+<!-- a fixed backdrop with z-index -1 inside a fixed dialog is under the
+     dialog's content and over the page -->
+<style>body{margin:0;background:#ffff00}p{margin:0;height:2000px;background:#ff00ff}
+#d{position:fixed;left:100px;top:100px;width:300px;height:200px;z-index:10}
+#k{position:fixed;inset:0;z-index:-1;background:#0000ff}
+#c{height:200px;background:#00ff00}</style>
+<p></p><div id=d><div id=c></div><div id=k></div></div>

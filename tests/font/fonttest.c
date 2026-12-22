@@ -17,7 +17,7 @@
 #include "frontends/framebuffer/font_freetype.h"
 
 extern struct gui_layout_table *framebuffer_layout_table;
-void fontstubs_init(void);
+void fontstubs_init(const char *dir);
 
 static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
  return t.tv_sec*1000.0+t.tv_nsec/1e6;}
@@ -93,14 +93,16 @@ static const char *corpus[] = {
 };
 #define NCORPUS (sizeof(corpus)/sizeof(corpus[0]))
 
-int main(void)
+int main(int argc, char **argv)
 {
 	plot_font_style_t f;
 	int sizes[] = {8, 10, 12, 14, 16, 20, 24};
 	unsigned i, si;
 	int bad = 0;
 
-	fontstubs_init();
+	if (argc < 2)
+		return 2;
+	fontstubs_init(argv[1]);
 	if (!fb_font_init()) { printf("font init failed\n"); return 1; }
 
 	memset(&f, 0, sizeof f);

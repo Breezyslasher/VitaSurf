@@ -1866,20 +1866,6 @@ var CS_DEFAULTS={
  ['Top','Right','Bottom','Left'].forEach(function(e){
   CS_DEFAULTS[b+e+(b==='border'?'Width':'')]='0px';});
  if(b!=='border')CS_DEFAULTS[b]='0px';});
-var CS_PROTO={};
-/* the dashed names a declaration also answers to, cs['padding-left']
-   beside cs.paddingLeft, as accessors on the prototype made once for
-   each name met (VitaSurf): they read undefined */
-var CS_DASHED={};
-function csDashed(k){
- var d;
- CS_DASHED[k]=1;
- if(!/[A-Z]/.test(k)&&k!=='cssFloat')return;
- d=k==='cssFloat'?'float':k.replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase();});
- if(/^(webkit|moz|ms)-/.test(d))d='-'+d;
- if(Object.prototype.hasOwnProperty.call(CS_PROTO,d))return;
- Object.defineProperty(CS_PROTO,d,{configurable:true,
-  get:function(){return this[k];},set:function(v){this[k]=v;}});}
 /* a property's name as the declaration has it, -webkit-x as webkitX */
 function csCamel(n){
  n=String(n);
@@ -1930,32 +1916,21 @@ function computedStyle(el,pseudo){
  /* rules put in with insertRule are written back to their sheet in a
     microtask, so many come to one rewrite; a read wants them now */
  if(sheetsDirty.length)sheetsWrite();
- /* A browser reports nothing for an element that is not in the document,
-    and code tests the value it gets back. */
- if(el&&el.nodeType===1&&el.isConnected===false){
-  var empty={getPropertyValue:function(){return '';},
-   getPropertyPriority:function(){return '';},
-   setProperty:function(){},removeProperty:function(){return '';},
-   item:function(){return '';},length:0,cssText:''};
-  for(var k in CS_DEFAULTS)empty[k]='';
-  empty.width='';empty.height='';
-  return empty;}
  if(!csReady)csInstall();
- var cs=Object.create(CS_PROTO),ps=typeof pseudo==='string'&&pseudo?pseudo:null,c,i,k;
- /* the methods are the prototype's and the names are listed when
-    asked for (VitaSurf): made for every call, with every property's
-    name turned to its dashed form by a regular expression, they were
-    nine tenths of a call, and lazysizes asks for an element's
-    visibility for each image near the view on every scroll check */
- Object.defineProperty(cs,'__vitaEl',{value:el});
- if(ps)Object.defineProperty(cs,'__vitaPseudo',{value:ps});
- Object.defineProperty(cs,CS_SLOT,{value:{el:el,ps:ps,gen:NaN,
-  pb:!!ps&&/^::?(before|after)$/i.test(ps)}});
+ /* a CSSStyleDeclaration, as an element's own style is one, that reads
+    this state and takes no writes. The methods are the prototype's and
+    the names are listed when asked for (VitaSurf): made for every call,
+    with every property's name turned to its dashed form by a regular
+    expression, they were nine tenths of a call, and lazysizes asks for an
+    element's visibility for each image near the view on every scroll
+    check */
+ var cs=new CSSStyleDeclaration(),ps=typeof pseudo==='string'&&pseudo?pseudo:null,c,i,k;
+ cs._cs={el:el,ps:ps,gen:NaN,pb:!!ps&&/^::?(before|after)$/i.test(ps)};
  /* a name the element says inline that no getter answers yet gets one */
  if(el&&el.nodeType===1&&typeof el.getAttribute==='function'&&el.getAttribute('style')){
   c=styleOf(el).l;
   for(i=0;i<c.length;i++){k=dashToCamel(c[i][0]);
-   if(!CS_GOT[k]&&!(k in CS_PROTO))csDefine(k);}}
+   if(!CS_GOT[k]&&!(k in CSSStyleDeclaration.prototype))csDefine(k);}}
  return cs;
 }
 /* The declaration answers each property when it is read (VitaSurf):
@@ -1965,7 +1940,6 @@ function computedStyle(el,pseudo){
    Amazon's script, which asks for one or two at a time, spent a fifth
    of itself there. What was found is kept while the document is as it
    was (domGen), so the declaration is live, as a browser's is. */
-var CS_SLOT=Symbol('computed');
 /* every name NV.__vitaStyleMore can give */
 var CS_MORE={};
 ('alignContent alignItems alignSelf anchorName animationDelay animationDuration '+
@@ -2011,11 +1985,14 @@ var CS_MORE={};
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
 function csState(cs){
- var s=cs[CS_SLOT],g;
+ var s=cs._cs,g;
  if(sheetsDirty.length)sheetsWrite();
  g=domGen();
  if(s.gen!==g){s.gen=g;s.v=Object.create(null);s.st=undefined;s.inl=undefined;
-  s.full=undefined;s.more=true;}
+  s.full=undefined;s.more=true;s.names=undefined;
+  /* nothing is said of an element that is not in the document, and code
+     tests the value it gets back */
+  s.off=!!s.el&&s.el.isConnected===false;}
  return s;}
 function csMore(s,k){
  var el=s.el,m;
@@ -2258,7 +2235,7 @@ function csShort2(cs,k,g){
  case 'webkitTextStrokeColor':return g('webkitTextFillColor')&&g('color');
  case 'webkitTextStroke':return g('webkitTextStrokeWidth')+' '+g('color');
  case 'perspectiveOrigin':
-  a=cs.__vitaEl&&typeof NV.__vitaBox==='function'?NV.__vitaBox(cs.__vitaEl):null;
+  a=cs._cs.el&&typeof NV.__vitaBox==='function'?NV.__vitaBox(cs._cs.el):null;
   return a?a[2]/2+'px '+a[3]/2+'px':'50% 50%';
  case 'positionTry':return g('positionTryFallbacks');
  case 'pageBreakAfter':case 'pageBreakBefore':case 'pageBreakInside':
@@ -2418,120 +2395,115 @@ function csCompute(cs,s,k){
  if(k==='height')return csSize(cs,5);
  return undefined;}
 function csGet(cs,k){
- var s=csState(cs),v=s.v[k];
+ var s=csState(cs),v;
+ if(s.off)return '';
+ v=s.v[k];
  if(v===undefined){v=csCompute(cs,s,k);s.v[k]=v===undefined?null:v;}
  return v===null?undefined:v;}
+/* what a member of a computed declaration reads, by the property's name */
+var CS_KEY=Object.create(null);
+function csRead(st,n){
+ var k=CS_KEY[n];
+ if(k===undefined)k=CS_KEY[n]=n==='float'?'cssFloat':csCamel(n);
+ return csGet(st,k);}
+function csRefuse(n){
+ throw new DOMException("Failed to set a named property '"+n+"' on 'CSSStyleDeclaration': "+
+  "These styles are computed, and therefore the '"+n+"' property is read-only.",
+  'NoModificationAllowedError');}
+/* the members of every declaration, an element's own and a computed one */
+function declRead(n){
+ if(this._e||!this._cs)return styleGet(this,n);
+ return csRead(this,n);}
+function declWrite(n,v){
+ if(!this._e&&this._cs)csRefuse(n);
+ styleSet(this,n,v,'');}
+/* a member for a name met that has none */
 function csDefine(k){
+ var n=k.replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase();}),keys=[k],args,flags=[5],p=CSSStyleDeclaration.prototype;
+ if(/^(webkit|moz|ms)-/.test(n))n='-'+n;
  CS_GOT[k]=1;CS_GOT_N++;
- Object.defineProperty(CS_PROTO,k,{configurable:true,enumerable:true,
-  get:function(){return this[CS_SLOT]?csGet(this,k):undefined;},
-  /* the page may write over one, as it always could */
-  set:function(v){Object.defineProperty(this,k,{configurable:true,
-   enumerable:true,writable:true,value:v});}});
- if(!CS_DASHED[k])csDashed(k);}
+ if(n!==k&&!Object.prototype.hasOwnProperty.call(p,n)){keys.push(n);flags.push(1);}
+ args=keys.map(function(){return n;});
+ CS_KEY[n]=k;
+ NV.__vitaAccessors(p,keys,args,declRead,declWrite,flags);}
 /* every name the declaration answers, for its length and item(): one
    call for all the cascade has, kept for the names read after */
 function csNames(cs){
- var s,names,seen,k,i,inl,st,add;
- if(Object.prototype.hasOwnProperty.call(cs,'__vitaNames'))return cs.__vitaNames;
- names=[];seen=Object.create(null);
- add=function(k){if(seen[k])return;seen[k]=1;if(typeof cs[k]==='string')
-  names.push(k==='cssFloat'?'float':k.replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase();}));};
- if(cs[CS_SLOT]){
-  s=csState(cs);
+ var s=csState(cs),names,seen,k,inl,add;
+ if(s.names)return s.names;
+ names=[];
+ if(!s.off){
+  seen=Object.create(null);
+  add=function(k){if(seen[k])return;seen[k]=1;if(typeof csGet(cs,k)==='string')
+   names.push(k==='cssFloat'?'float':k.replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase();}));};
   if(s.full===undefined){
    s.full=s.more&&s.el&&s.el.nodeType===1&&typeof NV.__vitaStyleMore==='function'?
     NV.__vitaStyleMore(s.el,s.ps)||null:null;
    if(s.full===null)s.more=false;}
   if(s.full)for(k in s.full){
    /* a name the list above does not have: answer it from now on */
-   if(!CS_GOT[k]&&!(k in CS_PROTO)){csDefine(k);NV.__vitaGap&&NV.__vitaGap('computed style '+k);}
+   if(!CS_GOT[k]&&!(k in CSSStyleDeclaration.prototype)){csDefine(k);NV.__vitaGap&&NV.__vitaGap('computed style '+k);}
    if(!CS_MORE[k])CS_MORE[k]=1;}
   for(k in CS_DEFAULTS)add(k);
   if(s.full)for(k in s.full)add(k);
   inl=csInline(s);if(inl)for(k in inl)add(k);
-  if(s.pb)add('content');}
- for(k in cs)if(Object.prototype.hasOwnProperty.call(cs,k))add(k);
- add('width');add('height');
- Object.defineProperty(cs,'__vitaNames',{configurable:true,value:names});
- /* the WebIDL indexed getter: cs[i] is the name at that index, as item(i)
-    is, so a page's for(i=0;i<cs.length;i++)cs[i] loop reads the names
-    (VitaSurf). Cleared with __vitaNames in setProperty/removeProperty. */
- for(i=0;i<names.length;i++)
-  Object.defineProperty(cs,i,{configurable:true,enumerable:true,value:names[i]});
- Object.defineProperty(cs,'__vitaIdxN',{configurable:true,value:names.length});
- return names;
-}
-/* drop the cached names and the numeric index properties (VitaSurf) */
-function csClearNames(cs){
- var n,i;
- if(!Object.prototype.hasOwnProperty.call(cs,'__vitaNames'))return;
- n=cs.__vitaIdxN||0;
- for(i=0;i<n;i++)delete cs[i];
- delete cs.__vitaNames;delete cs.__vitaIdxN;
-}
+  if(s.pb)add('content');
+  add('width');add('height');
+  names.sort();}
+ return s.names=names;}
 function csSize(cs,i){
- var el=cs.__vitaEl,b;
+ var el=cs._cs.el,b;
  if(!el||el.nodeType!==1||typeof NV.__vitaBox!=='function')return 'auto';
  b=NV.__vitaBox(el);
  return b?b[i]+'px':'auto';}
-Object.defineProperties(CS_PROTO,{
- getPropertyValue:{configurable:true,writable:true,value:function(n){n=String(n);var el=this.__vitaEl;
-  /* a custom property is the cascade's, read as the page wrote it */
-  if(n.slice(0,2)==='--'){
-   if(Object.prototype.hasOwnProperty.call(this,n))return String(this[n]);
-   if(sheetsDirty.length)sheetsWrite();
-   return (el&&el.nodeType===1&&typeof NV.__vitaCustomProp==='function')?
-    NV.__vitaCustomProp(el,n,this.__vitaPseudo):'';}
-  var v=this[csCamel(n)];return v===undefined||typeof v==='function'?'':String(v);}},
- getPropertyPriority:{configurable:true,writable:true,value:function(){return '';}},
- setProperty:{configurable:true,writable:true,value:function(n,v){this[dashToCamel(n)]=String(v);csClearNames(this);}},
- removeProperty:{configurable:true,writable:true,value:function(n){var c=dashToCamel(n),v=this[c];delete this[c];csClearNames(this);return v===undefined?'':String(v);}},
- item:{configurable:true,writable:true,value:function(i){return csNames(this)[i]||'';}},
- cssText:{configurable:true,writable:true,value:''},
- length:{configurable:true,get:function(){return csNames(this).length;}}
-});
-/* every name at once, as csDefine and csDashed make one, but with the
-   getters and setters made in C (__vitaAccessors, vita/js/ifaces.c)
-   passing the name to one function each: four closures a name, for
-   some 250 names, were a tenth of the prelude in every realm, a frame's
-   included (VitaSurf). Made by the first getComputedStyle, as nothing
-   else reaches CS_PROTO: most of a page's frames are an ad's, and never
-   ask. */
+/* a computed declaration's getPropertyValue */
+function csValue(cs,n){
+ var s,el,v;
+ n=String(n);
+ /* a custom property is the cascade's, read as the page wrote it */
+ if(n.charCodeAt(0)===45&&n.charCodeAt(1)===45){
+  s=csState(cs);el=s.el;
+  return el&&!s.off&&el.nodeType===1&&typeof NV.__vitaCustomProp==='function'?
+   NV.__vitaCustomProp(el,n,s.ps):'';}
+ v=csGet(cs,csCamel(n));return v===undefined?'':String(v);}
+/* the members the names above have that a style attribute's do not: made
+   by the first getComputedStyle, as most of a page's frames are an ad's,
+   and never ask (VitaSurf). */
 var csReady=false;
-function csInstall(){var keys=[],dk=[],da=[],seen=Object.create(null),k;
+function csInstall(){var keys=[],args=[],flags=[],p,seen=Object.create(null),has=Object.prototype.hasOwnProperty,k;
  csReady=true;
- function add(k){if(seen[k]||CS_GOT[k])return;seen[k]=1;keys.push(k);}
+ if(!styleReady)styleInstall();
+ p=CSSStyleDeclaration.prototype;
+ /* the dashed name a character at a time: a regular expression each was
+    most of this loop's time */
+ function add(k){
+  var d='',i,c,last=0;
+  if(seen[k])return;
+  seen[k]=1;CS_GOT[k]=1;CS_GOT_N++;
+  if(has.call(p,k))return;
+  for(i=0;i<k.length;i++){c=k.charCodeAt(i);
+   if(c>=65&&c<=90){d+=k.slice(last,i)+'-'+String.fromCharCode(c+32);last=i+1;}}
+  d+=k.slice(last);
+  if(d.slice(0,7)==='webkit-'||d.slice(0,4)==='moz-'||d.slice(0,3)==='ms-')d='-'+d;
+  keys.push(k);args.push(d);flags.push(5);
+  if(d!==k&&!seen[d]&&!has.call(p,d)){seen[d]=1;keys.push(d);args.push(d);flags.push(1);}
+  k='W'+k.slice(1);
+  if(d.charAt(1)==='w'&&!has.call(p,k)){keys.push(k);args.push(d);flags.push(1);}}
  for(k in CS_MORE)add(k);
  for(k in CS_DEFAULTS)add(k);
  for(k in CS_KEPT)add(k);
  for(k in CS_SHORTHAND)add(k);
  for(k in CS_LOGICAL)add(k);
- for(k in CS_ALIAS){add(k);if(k.charAt(0)==='w')add('W'+k.slice(1));}
- for(k in CS_KEPT)if(k.slice(0,6)==='webkit')add('W'+k.slice(1));
- ['webkitAppearance','webkitLineClamp','webkitTextFillColor'].forEach(function(n){add('W'+n.slice(1));});
+ for(k in CS_ALIAS)add(k);
  ['margin','padding','border'].forEach(function(b){
   var w=b==='border'?'Width':'';
   add(b+w);CS_SIDES.forEach(function(e){add(b+e+w);});});
- /* the dashed name a character at a time: the regular expressions
-    csDashed uses were most of this loop's time */
- keys.forEach(function(k){var d='',i,c,last=0;
-  CS_GOT[k]=1;CS_GOT_N++;CS_DASHED[k]=1;
-  for(i=0;i<k.length;i++){c=k.charCodeAt(i);
-   if(c>=65&&c<=90){d+=k.slice(last,i)+'-'+String.fromCharCode(c+32);last=i+1;}}
-  if(k==='cssFloat')d='float';
-  else if(last===0)return;
-  else{d+=k.slice(last);
-   if(d.slice(0,7)==='webkit-'||d.slice(0,4)==='moz-'||d.slice(0,3)==='ms-')d='-'+d;}
-  if(k.charAt(0)==='W'||seen[d]||Object.prototype.hasOwnProperty.call(CS_PROTO,d))return;
-  seen[d]=1;dk.push(d);da.push(k);});
- NV.__vitaAccessors(CS_PROTO,keys,null,
-  function(k){return this[CS_SLOT]?csGet(this,k):undefined;},
-  function(k,v){Object.defineProperty(this,k,{configurable:true,
-   enumerable:true,writable:true,value:v});},5);
- NV.__vitaAccessors(CS_PROTO,dk,da,function(k){return this[k];},
-  function(k,v){this[k]=v;},1);}
-W.getComputedStyle=function(el,pseudo){return computedStyle(el,pseudo);};
+ NV.__vitaAccessors(p,keys,args,declRead,declWrite,flags);}
+W.getComputedStyle={getComputedStyle(el){
+ if(!arguments.length)throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': 1 argument required, but only 0 present.");
+ if(!el||typeof el!=='object'||el.nodeType!==1)
+  throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
+ return computedStyle(el,arguments[1]);}}.getComputedStyle;
 /* A media query evaluator over the real viewport. Handles the features
    responsive sites actually branch on; anything else is false. */
 function mediaFeature(name,value){var s=viewport(),w=s[2],h=s[3],n=parseFloat(value);
@@ -8865,37 +8837,51 @@ function styleDrop(st,n){
 function styleName(n){n=String(n);
  return n.charCodeAt(0)===45&&n.charCodeAt(1)===45?n:declName(n.toLowerCase());}
 CSSStyleDeclaration.prototype.getPropertyValue=function(n){
+ if(!this._e&&this._cs)return csValue(this,n);
  n=styleName(n);return n===null?'':styleGet(this,n);};
 CSSStyleDeclaration.prototype.getPropertyPriority=function(n){
+ if(!this._e&&this._cs)return '';
  n=styleName(n);if(n===null)return '';
  var c=this._d(),at=c.ix.get(n);
  if(at!==undefined)return c.l[at][2];
  return c.l.length&&SH[n]&&SH[n].every(function(x){var i=c.ix.get(x);return i!==undefined&&c.l[i][2];})?'important':'';};
+function csRefuseCall(m,n){
+ throw new DOMException("Failed to execute '"+m+"' on 'CSSStyleDeclaration': These styles are computed, "+
+  "and therefore the '"+n+"' property is read-only.",'NoModificationAllowedError');}
 CSSStyleDeclaration.prototype.setProperty=function(n,v,pr){
+ if(!this._e&&this._cs)csRefuseCall('setProperty',n);
  n=styleName(n);if(n===null)return;
  if(pr===undefined||pr===null||pr==='')pr='';
  else if(String(pr).toLowerCase()==='important')pr='important';
  else return;
  styleSet(this,n,v,pr);};
 CSSStyleDeclaration.prototype.removeProperty=function(n){
+ if(!this._e&&this._cs)csRefuseCall('removeProperty',n);
  n=styleName(n);return n===null?'':styleDrop(this,n);};
-CSSStyleDeclaration.prototype.item=function(i){var d=this._d().l[i>>>0];return d?d[0]:'';};
+CSSStyleDeclaration.prototype.item=function(i){
+ if(!this._e&&this._cs)return csNames(this)[i>>>0]||'';
+ var d=this._d().l[i>>>0];return d?d[0]:'';};
 /* style[0] and on: getters on the prototype, made as far as the longest
    length any style has been asked for, since a loop over the indices
    reads that first */
 var STYLE_INDEXED=0;
 Object.defineProperty(CSSStyleDeclaration.prototype,'length',{configurable:true,
  get:function(){
-  var n=this._d().l.length;
+  var n=!this._e&&this._cs?csNames(this).length:this._d().l.length;
   while(STYLE_INDEXED<n)(function(i){
    Object.defineProperty(CSSStyleDeclaration.prototype,i,{configurable:true,
-    get:function(){var d=this._d().l[i];return d?d[0]:undefined;}});})(STYLE_INDEXED++);
+    get:function(){
+     if(!this._e&&this._cs)return csNames(this)[i];
+     var d=this._d().l[i];return d?d[0]:undefined;}});})(STYLE_INDEXED++);
   return n;}});
 Object.defineProperty(CSSStyleDeclaration.prototype,Symbol.iterator,{configurable:true,writable:true,
  value:Array.prototype[Symbol.iterator]});
 Object.defineProperty(CSSStyleDeclaration.prototype,'cssText',{configurable:true,
- get:function(){var c=this._d();return c.own?c.s:declsText(c);},
- set:function(v){styleWrite(this,parseDecls(v,false));}});
+ get:function(){if(!this._e&&this._cs)return '';var c=this._d();return c.own?c.s:declsText(c);},
+ set:function(v){
+  if(!this._e&&this._cs)throw new DOMException("Failed to set the 'cssText' property on 'CSSStyleDeclaration': "+
+   "These styles are computed, and therefore read-only.",'NoModificationAllowedError');
+  styleWrite(this,parseDecls(v,false));}});
 Object.defineProperty(CSSStyleDeclaration.prototype,'parentRule',{configurable:true,
  get:function(){return null;}});
 /* The property names a declaration has members for: what libcss reads,
@@ -9002,8 +8988,7 @@ function styleInstall(){
     these (__vitaAccessors, vita/js/ifaces.c): a closure pair for each of
     four hundred names was a tenth of the prelude */
  NV.__vitaAccessors(CSSStyleDeclaration.prototype,keys,args,
-  function(n){return styleGet(this,n);},
-  function(n,v){styleSet(this,n,v,'');},flags);}
+  declRead,declWrite,flags);}
 W.CSSStyleDeclaration=CSSStyleDeclaration;
 /* One object an element, as [SameObject] has it; the state is the
  * attribute. */
@@ -14955,7 +14940,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    return this.lookupNamespaceURI(null)===(ns===undefined?null:ns);});
   Object.defineProperty(AP,Symbol.toStringTag,{configurable:true,value:'Attr'});
  })();
- slots(W.CSSStyleDeclaration,null,['_own','_e']);
+ slots(W.CSSStyleDeclaration,null,['_own','_e','_cs']);
  slots(W.CSSRule,['parentRule','parentStyleSheet'],['_head','_sel']);
  slots(W.CSSStyleRule,['style'],null);
  slots(W.MediaList,null,['_m']);

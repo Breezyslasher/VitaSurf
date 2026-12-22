@@ -15,6 +15,14 @@ cp "$here/lifetime/a.html" "$here/lifetime/b.html" "$dir/"
 for f in a1 a2 a3 b1 b2 b3; do
 	head -c 1400000 /dev/zero > "$dir/$f.woff2"
 done
+# and a face the frontend refuses is freed once: it was freed again, which
+# took the browser down on a font FreeType could not read
+{ printf 'BAD!'; head -c 60000 /dev/zero; } > "$dir/bad.woff2"
+cat > "$dir/bad.html" <<'E'
+<!doctype html><style>@font-face{font-family:Bad;src:url(bad.woff2)}
+p{font-family:Bad,sans-serif}</style><p>refused</p>
+<script>setTimeout(function(){console.log('still here');},1500);</script>
+E
 # the harness finds its resources from NetSurf's tree
 cd "$here/../../deps/netsurf" || exit 1
 out=$({
@@ -28,6 +36,14 @@ out=$({
 	"$bin" --enable_javascript=1 2>&1 | grep -E '^FONT|lifetime: [ab]$' |
 	sed 's/^.*console: //')
 echo "$out"
+bad=$({ echo "WINDOW NEW file://$dir/bad.html"; sleep 3; echo QUIT; } |
+	MONKEY_WEBFONTS=1 NO_PROXY='*' VITASURF_NOCACHE=1 timeout 60 \
+	"$bin" --enable_javascript=1 2>&1)
+case "$bad" in
+*"FONT REFUSE"*"still here"*"GENERIC FINISHED"*)
+	echo "webfont-lifetime: PASS a refused font is freed once" ;;
+*)	echo "webfont-lifetime: FAIL a refused font"; exit 1 ;;
+esac
 # the faces held when each page has loaded, from what was taken and let go
 echo "$out" | awk '
 /^FONT ADD/ { held[$3] = 1 }

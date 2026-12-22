@@ -1,0 +1,87 @@
+#!/usr/bin/env python3
+"""What is painted at points of a page, in the harness.
+
+  tests/paint/run.py [PAGE...]
+
+Each page says in a comment which colour is on top where:
+
+  <!-- paint: 50,50=#00ff00 300,300=#ff0000 -->
+
+The harness prints what it is asked to plot (VITASURF_PLOT_STYLE); the
+filled rectangles are replayed within their clips, and the last one over
+each point is its colour. Text, images and curves are not replayed, so a
+page keeps its points clear of them.
+"""
+import glob
+import os
+import re
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+NETSURF = os.path.join(HERE, '../../deps/netsurf')
+SECONDS = float(os.environ.get('SECS', '3'))
+
+
+def plots(page):
+    env = dict(os.environ, VITASURF_PLOT_STYLE='1',
+               VITASURF_WIN_SIZE='960x544', NO_PROXY='*')
+    p = subprocess.Popen(['./nsmonkey', '--enable_javascript=1'], cwd=NETSURF,
+                         env=env, stdin=subprocess.PIPE,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p.stdin.write(('WINDOW NEW file://%s\n' % page).encode())
+    p.stdin.flush()
+    time.sleep(SECONDS)
+    p.stdin.write(b'WINDOW REDRAW 0\n')
+    p.stdin.flush()
+    time.sleep(0.7)
+    out, _ = p.communicate(b'QUIT\n', timeout=30)
+    out = out.decode('utf-8', 'replace')
+    # the last whole redraw
+    return out[out.rfind('START REDRAW'):] if 'START REDRAW' in out else out
+
+
+def colours(text, points):
+    got = {pt: None for pt in points}
+    clip = (0, 0, 960, 544)
+    fill = None
+    for line in text.split('\n'):
+        m = re.match(r'PLOT (CLIP|RECT) X0 (-?\d+) Y0 (-?\d+) X1 (-?\d+) Y1 (-?\d+)', line)
+        if m:
+            r = tuple(int(v) for v in m.groups()[1:])
+            if m.group(1) == 'CLIP':
+                clip = r
+            elif fill is not None:
+                for x, y in points:
+                    if max(r[0], clip[0]) <= x < min(r[2], clip[2]) and \
+                            max(r[1], clip[1]) <= y < min(r[3], clip[3]):
+                        got[(x, y)] = fill
+            continue
+        m = re.match(r'PLOT STYLE FILL ([0-9a-f]{8}) FTYPE (\d)', line)
+        if m:
+            v = m.group(1)
+            fill = '#' + v[6:8] + v[4:6] + v[2:4] if m.group(2) != '0' else None
+    return got
+
+
+def main(pages):
+    bad = 0
+    for page in pages or sorted(glob.glob(HERE + '/*.html')):
+        page = os.path.abspath(page)
+        m = re.search(r'<!-- paint: (.*?) -->', open(page).read(), re.S)
+        want = {}
+        for w in m.group(1).split():
+            at, colour = w.split('=')
+            want[tuple(int(v) for v in at.split(','))] = colour
+        got = colours(plots(page), want)
+        wrong = ['%d,%d is %s, not %s' % (k + (got[k], want[k]))
+                 for k in want if got[k] != want[k]]
+        bad += bool(wrong)
+        print('%s: %s%s' % ('FAIL' if wrong else 'PASS',
+                            os.path.basename(page),
+                            ': ' + '; '.join(wrong) if wrong else ''))
+    return 1 if bad else 0
+
+
+sys.exit(main(sys.argv[1:]))

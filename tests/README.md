@@ -34,7 +34,9 @@ over a stub SDK.
 - `*-test.sh NSMONKEY`: a page driven by commands; each says what it must print.
 - `*-server.py PORT`: a server with pages of its own to open, for what a file
   cannot show (headers, redirects, slow answers); each says how to run it.
-- `run.sh` in `media`, `surface`, `net`, `linux`, `cdm`: native tests of C code,
+- `paint/*.html`: the colours on top at points of the page, which
+  `tests/paint/run.py` works out from what the harness is asked to fill.
+- `run.sh` in `media`, `surface`, `net`, `linux`, `cdm`, `font`: native tests of C code,
   under AddressSanitizer and as 32-bit ARM where those are installed.
 
 ## Environment

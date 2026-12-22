@@ -1,0 +1,25 @@
+<!DOCTYPE html><title>percentage heights under calc(), table parts in flex</title>
+<style>
+.a{width:100px;float:left;margin:4px;background:#888}.a>div{height:100%;background:#0c0}
+.f{display:flex;flex-direction:column;width:300px;clear:both}
+</style>
+<div class=a style="height:calc(100px + 100px)"><div id=calc></div></div>
+<div class=a style="height:calc(50px * 4)"><form id=form style="height:100%;margin:0"></form></div>
+<div class=f><span id=row style="display:table-row"><button style="width:100%">a table-row flex item</button></span>
+<span id=cell style="display:table-cell">a table-cell flex item</span></div>
+<pre id=out></pre>
+<script>
+onload = function () {
+	var r = [];
+	function is(id, p, want) {
+		var got = document.getElementById(id)[p];
+		r.push((got === want ? "PASS " : "FAIL ") + id + " " + p + " " + got + ", want " + want);
+	}
+	is("calc", "offsetHeight", 200);
+	is("form", "offsetHeight", 200);
+	is("row", "offsetWidth", 300);
+	is("cell", "offsetWidth", 300);
+	document.getElementById("out").textContent = r.join("\n");
+	r.forEach(function (l) { console.log(l); });
+};
+</script>
