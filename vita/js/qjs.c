@@ -18433,6 +18433,40 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			sm_set(ctx, obj, "clipPath", "none");
 		}
 	}
+	/* column-count */
+	{
+		int32_t cc = 0;
+
+		if (css_computed_column_count(s, &cc) == CSS_COLUMN_COUNT_SET) {
+			snprintf(buf, sizeof(buf), "%d", (int) cc);
+			sm_set(ctx, obj, "columnCount", buf);
+		} else {
+			sm_set(ctx, obj, "columnCount", "auto");
+		}
+	}
+	/* text-shadow: colour x y blur, as Chrome writes it */
+	{
+		css_fixed tx = 0, ty = 0, tbl = 0;
+		css_unit txu = CSS_UNIT_PX, tyu = CSS_UNIT_PX, tbu = CSS_UNIT_PX;
+		css_color tc = 0;
+
+		if (css_computed_text_shadow(s, &tx, &txu, &ty, &tyu, &tbl,
+				&tbu, &tc) == CSS_TEXT_SHADOW_SET) {
+			char cbuf[48], xb[32], yb[32], blb[32];
+
+			if (tc == 0x00000001)
+				css_computed_color(s, &tc);
+			sm_colour(cbuf, sizeof(cbuf), tc);
+			sm_length(xb, sizeof(xb), s, uctx, tx, txu);
+			sm_length(yb, sizeof(yb), s, uctx, ty, tyu);
+			sm_length(blb, sizeof(blb), s, uctx, tbl, tbu);
+			snprintf(buf, sizeof(buf), "%s %s %s %s", cbuf, xb, yb,
+					blb);
+			sm_set(ctx, obj, "textShadow", buf);
+		} else {
+			sm_set(ctx, obj, "textShadow", "none");
+		}
+	}
 
 	/* text */
 	SM_ENUM("textAlign", sm_text_align, css_computed_text_align(s));

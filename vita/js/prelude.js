@@ -1891,7 +1891,7 @@ var CS_DEFAULTS={
  fontVariant:'normal',lineHeight:'normal',color:'rgb(0, 0, 0)',backgroundColor:'rgba(0, 0, 0, 0)',
  backgroundImage:'none',textAlign:'start',textDecoration:'none',textTransform:'none',
  whiteSpace:'normal',overflow:'visible',overflowX:'visible',overflowY:'visible',
- boxSizing:'content-box',zIndex:'auto',transform:'none',transition:'all 0s ease 0s',
+ boxSizing:'content-box',zIndex:'auto',transform:'none',
  animationName:'none',cursor:'auto',pointerEvents:'auto',borderStyle:'none',borderCollapse:'separate',
  listStyleType:'disc',verticalAlign:'baseline',tableLayout:'auto',resize:'none',
  top:'auto',right:'auto',bottom:'auto',left:'auto'};
@@ -2019,7 +2019,8 @@ var CS_MORE={};
  'textTransform textUnderlineOffset top unicodeBidi verticalAlign visibility '+
  'transform aspectRatio gap justifyItems placeItems placeContent placeSelf '+
  'backgroundSize boxShadow filter backdropFilter clipPath listStylePosition '+
- 'textDecorationStyle border outline '+
+ 'textDecorationStyle border outline columnCount textShadow '+
+ 'flex inset font transition '+
  'webkitAppearance whiteSpace width wordBreak wordSpacing wordWrap writingMode zIndex'
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
@@ -2101,11 +2102,50 @@ function csOffset(cs,s,k){
  case 'right':v=w-(r.left-m('Left')-x0)-(m('Left')+r.width+m('Right'));break;
  default:v=h-(r.top-m('Top')-y0)-(m('Top')+r.height+m('Bottom'));}
  return (Math.round(v*1000)/1000)+'px';}
+/* shorthands getComputedStyle reports, assembled from the longhands the
+   cascade gives (VitaSurf): flex, inset, font and transition. animation is
+   left out, as its timing/direction/fill/play-state longhands are not
+   serialised. */
+var CS_SHORTHAND={flex:1,inset:1,font:1,transition:1};
+function csCollapse4(t,r,b,l){
+ if(t===r&&t===b&&t===l)return t;
+ if(t===b&&r===l)return t+' '+r;
+ if(r===l)return t+' '+r+' '+b;
+ return t+' '+r+' '+b+' '+l;}
+function csShorthand(cs,k){
+ var g=function(n){return csGet(cs,n);},s,st,v,w,sz,lh,fam;
+ if(k==='flex')return g('flexGrow')+' '+g('flexShrink')+' '+g('flexBasis');
+ if(k==='inset')return csCollapse4(g('top'),g('right'),g('bottom'),g('left'));
+ if(k==='font'){
+  st=g('fontStyle');v=g('fontVariant');w=g('fontWeight');sz=g('fontSize');
+  lh=g('lineHeight');fam=g('fontFamily');
+  if(!sz||!fam)return undefined;
+  s='';
+  if(st&&st!=='normal')s+=st+' ';
+  if(v&&v!=='normal')s+=v+' ';
+  if(w&&w!=='400'&&w!=='normal')s+=w+' ';
+  s+=sz;
+  if(lh&&lh!=='normal')s+=' / '+lh;
+  return s+' '+fam;}
+ if(k==='transition'){
+  var props=(g('transitionProperty')||'all').split(', '),
+   durs=(g('transitionDuration')||'0s').split(', '),
+   tims=(g('transitionTimingFunction')||'ease').split(', '),
+   dels=(g('transitionDelay')||'0s').split(', '),out=[],i;
+  for(i=0;i<props.length;i++){
+   var e=props[i],d=durs[i%durs.length],tf=tims[i%tims.length],dl=dels[i%dels.length];
+   e+=' '+d;
+   if(tf&&tf!=='ease')e+=' '+tf;
+   if(dl&&dl!=='0s')e+=' '+dl;
+   out.push(e);}
+  return out.join(', ');}
+ return undefined;}
 function csCompute(cs,s,k){
  var v,st,inl,el=s.el;
  if(CS_OFFSET[k]&&(v=csOffset(cs,s,k))!==undefined)return v;
  v=csMore(s,k);
  if(typeof v==='string')return v;
+ if(CS_SHORTHAND[k]&&(v=csShorthand(cs,k))!==undefined)return v;
  /* a ::before or ::after that is not there still answers, with no content */
  if(k==='content'&&s.pb)return 'none';
  st=csSt(s);
