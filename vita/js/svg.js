@@ -959,6 +959,11 @@ var IMG=proto('SVGImageElement'),FEI=proto('SVGFEImageElement');
  'SVGMPathElement','SVGGradientElement','SVGPatternElement','SVGFilterElement',
  'SVGFEImageElement','SVGScriptElement','SVGAnimationElement'].forEach(function(n){
  var p=proto(n);if(p)stringProp(p,'href','href',true);});
+/* className is an SVGAnimatedString over the class attribute, as Chrome
+   has it, where every SVG element had inherited Element's plain-string
+   className and d3's `el.className.baseVal` read undefined (VitaSurf) */
+var SVGEL=proto('SVGElement');
+if(SVGEL)stringProp(SVGEL,'className','class',false);
 var A=proto('SVGAElement');
 if(A)stringProp(A,'target','target');
 /* an SVG link's other attributes, reflected as HTML's are */
