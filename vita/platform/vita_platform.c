@@ -15,6 +15,7 @@
 #include <psp2/kernel/threadmgr.h>
 #include <psp2/kernel/cpu.h>
 #include <psp2/power.h>
+#include <psp2/rtc.h>
 #include <psp2/sysmodule.h>
 #include <psp2/system_param.h>
 
@@ -1322,6 +1323,82 @@ bool vita_confirm_is_circle(void)
 	return confirm_is_circle;
 }
 
+#define LOGS_KEPT   2	/* besides the run being logged */
+#define LOG_STARTED "started "
+#define LOG_NAME    "log-%04d-%02d-%02d_%02d-%02d-%02d.txt"
+#define LOG_NAME_LEN 27
+
+/*
+ * Set the last run's log aside under the time that run started, and drop
+ * all but the newest of those, so that what a run or two ago said can still
+ * be read after a crash. By taron-sys.
+ */
+static void keep_old_logs(void)
+{
+	char head[256], name[96], oldest[LOG_NAME_LEN + 1];
+	int year, month, day, hour, minute, second;
+	FILE *f = fopen(VITASURF_LOG_PATH, "r");
+	int tries;
+
+	if (f != NULL) {
+		size_t n = fread(head, 1, sizeof(head) - 1, f);
+		const char *at;
+
+		head[n] = '\0';
+		fclose(f);
+		at = strstr(head, LOG_STARTED);
+		if (at == NULL || sscanf(at + strlen(LOG_STARTED),
+				"%d-%d-%d %d:%d:%d", &year, &month, &day,
+				&hour, &minute, &second) != 6) {
+			/* one from before it said: when it was last written */
+			SceIoStat st;
+
+			memset(&st, 0, sizeof(st));
+			sceIoGetstat(VITASURF_LOG_PATH, &st);
+			year = st.st_mtime.year;
+			month = st.st_mtime.month;
+			day = st.st_mtime.day;
+			hour = st.st_mtime.hour;
+			minute = st.st_mtime.minute;
+			second = st.st_mtime.second;
+		}
+		snprintf(name, sizeof(name), VITASURF_DATA_DIR "/" LOG_NAME,
+			 year, month, day, hour, minute, second);
+		sceIoRemove(name);
+		sceIoRename(VITASURF_LOG_PATH, name);
+	}
+
+	/* a run adds one, so more than a few to drop is a folder that is not
+	 * letting go of them */
+	for (tries = 0; tries < 8; tries++) {
+		SceIoDirent entry;
+		int kept = 0;
+		SceUID dir = sceIoDopen(VITASURF_DATA_DIR);
+
+		if (dir < 0) {
+			return;
+		}
+		memset(&entry, 0, sizeof(entry));
+		while (sceIoDread(dir, &entry) > 0) {
+			/* the names sort as their times do */
+			if (strncmp(entry.d_name, "log-", 4) == 0 &&
+			    strlen(entry.d_name) == LOG_NAME_LEN &&
+			    (kept++ == 0 || strcmp(entry.d_name, oldest) < 0)) {
+				memcpy(oldest, entry.d_name, sizeof(oldest));
+			}
+			memset(&entry, 0, sizeof(entry));
+		}
+		sceIoDclose(dir);
+		if (kept <= LOGS_KEPT) {
+			return;
+		}
+		snprintf(name, sizeof(name), VITASURF_DATA_DIR "/%s", oldest);
+		if (sceIoRemove(name) < 0) {
+			return;
+		}
+	}
+}
+
 int vita_platform_init(void)
 {
 	SceAppUtilInitParam init_param;
@@ -1329,6 +1406,7 @@ int vita_platform_init(void)
 	SceCommonDialogConfigParam dialog_config;
 	/* 0 is Circle: a read that fails must not swap the buttons */
 	int lang = 0, enter = SCE_SYSTEM_PARAM_ENTER_BUTTON_CROSS;
+	SceDateTime now;
 	int mkdir_ret;
 	int ret;
 
@@ -1352,6 +1430,7 @@ int vita_platform_init(void)
 	 * stderr is then pointed at the same file, unbuffered, and vita_log()
 	 * switches to it to keep the two in order.
 	 */
+	keep_old_logs();
 	logf = fopen(VITASURF_LOG_PATH, "w");
 	if (logf == NULL) {
 		return -1;
@@ -1359,6 +1438,11 @@ int vita_platform_init(void)
 	setvbuf(logf, log_buf, _IOFBF, sizeof(log_buf));
 	vita_log("VitaSurf starting, build %s (%s), JavaScript engine %s",
 		 VITASURF_BUILD_ID, VITASURF_BUILD_SHA, VITASURF_JS_ENGINE);
+	/* the times on the lines count from here */
+	memset(&now, 0, sizeof(now));
+	sceRtcGetCurrentClockLocalTime(&now);
+	vita_log(LOG_STARTED "%04d-%02d-%02d %02d:%02d:%02d", now.year,
+		 now.month, now.day, now.hour, now.minute, now.second);
 	if (mkdir_ret < 0 && mkdir_ret != (int)0x80010011) {
 		vita_log("sceIoMkdir(%s) returned 0x%08x", VITASURF_DATA_DIR,
 			 (unsigned int)mkdir_ret);

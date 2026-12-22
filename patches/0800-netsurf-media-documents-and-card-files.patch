@@ -1,0 +1,645 @@
+diff --git a/content/fetchers/about/files.c b/content/fetchers/about/files.c
+index a68cc3b..13c00cd 100644
+--- a/content/fetchers/about/files.c
++++ b/content/fetchers/about/files.c
+@@ -23,11 +23,13 @@
+  * about:files lists the places to start from: on the Vita, its storage
+  * devices (vita/platform/vita_file.c), elsewhere the root folder.
+  * about:files?path=FOLDER/ lists a folder, folders first. A file is
+- * offered by what kinds[] says of its extension: a page opens at its
+- * file: URL (and loads the stylesheets it links to, as any page does),
+- * and the rest are listed without a link until the browser can open
+- * them. Adding a type is a row in kinds[]; FILES_TEXT shows a file here
+- * as text, for a kind that wants it.
++ * offered by what kinds[] says of its extension: a page, an image, a
++ * video or a sound opens at its file: URL, FILES_TEXT shows a file here
++ * as text, and the rest are listed without a link until the browser can
++ * open them. Adding a type is a row in kinds[].
++ *
++ * about:files?videos=1 lists the videos on the card, in ux0:video and two
++ * folders down in it, and among VitaSurf's downloads.
+  *
+  * Only the browser itself may ask: a fetch that a page made (it has a
+  * referer, and that is not another about: page) is refused, so a site
+@@ -83,33 +85,38 @@ static const struct files_kind kinds[] = {
+ 	{ "html", "HTML page", FILES_PAGE },
+ 	{ "htm", "HTML page", FILES_PAGE },
+ 	{ "xhtml", "HTML page", FILES_PAGE },
+-	/* known, but not opened yet; a page loads its stylesheets */
+-	{ "css", "Stylesheet", FILES_NONE },
+-	{ "txt", "Text", FILES_NONE },
+-	{ "log", "Text", FILES_NONE },
+-	{ "ini", "Text", FILES_NONE },
+-	{ "cfg", "Text", FILES_NONE },
+-	{ "md", "Text", FILES_NONE },
+-	{ "js", "Script", FILES_NONE },
+-	{ "mjs", "Script", FILES_NONE },
+-	{ "json", "JSON", FILES_NONE },
++	/* shown as text; a page loads its stylesheets */
++	{ "css", "Stylesheet", FILES_TEXT },
++	{ "txt", "Text", FILES_TEXT },
++	{ "log", "Text", FILES_TEXT },
++	{ "ini", "Text", FILES_TEXT },
++	{ "cfg", "Text", FILES_TEXT },
++	{ "md", "Text", FILES_TEXT },
++	{ "js", "Script", FILES_TEXT },
++	{ "mjs", "Script", FILES_TEXT },
++	{ "json", "JSON", FILES_TEXT },
+ 	{ "xml", "XML", FILES_NONE },
+-	{ "svg", "Image", FILES_NONE },
+-	{ "png", "Image", FILES_NONE },
+-	{ "jpg", "Image", FILES_NONE },
+-	{ "jpeg", "Image", FILES_NONE },
+-	{ "gif", "Image", FILES_NONE },
+-	{ "webp", "Image", FILES_NONE },
+-	{ "bmp", "Image", FILES_NONE },
+-	{ "ico", "Image", FILES_NONE },
++	{ "svg", "Image", FILES_PAGE },
++	{ "png", "Image", FILES_PAGE },
++	{ "jpg", "Image", FILES_PAGE },
++	{ "jpeg", "Image", FILES_PAGE },
++	{ "gif", "Image", FILES_PAGE },
++	{ "webp", "Image", FILES_PAGE },
++	{ "bmp", "Image", FILES_PAGE },
++	{ "ico", "Image", FILES_PAGE },
+ 	{ "ttf", "Font", FILES_NONE },
+ 	{ "otf", "Font", FILES_NONE },
+ 	{ "woff", "Font", FILES_NONE },
+ 	{ "woff2", "Font", FILES_NONE },
+-	{ "mp3", "Audio", FILES_NONE },
++	{ "mp3", "Audio", FILES_PAGE },
+ 	{ "ogg", "Audio", FILES_NONE },
+-	{ "wav", "Audio", FILES_NONE },
+-	{ "mp4", "Video", FILES_NONE },
++	{ "wav", "Audio", FILES_PAGE },
++	{ "m4a", "Audio", FILES_PAGE },
++	{ "m4b", "Audio", FILES_PAGE },
++	{ "aac", "Audio", FILES_PAGE },
++	{ "mp4", "Video", FILES_PAGE },
++	{ "m4v", "Video", FILES_PAGE },
++	{ "mov", "Video", FILES_PAGE },
+ 	{ "pdf", "PDF", FILES_NONE },
+ 	{ "zip", "Archive", FILES_NONE },
+ 	{ "7z", "Archive", FILES_NONE },
+@@ -660,6 +667,119 @@ static void files_folder(struct files_out *o, const char *dir)
+ 	out_foot(o);
+ }
+ 
++#ifdef __vita__
++#define FILES_VIDEOS "ux0:video/"
++#else
++#define FILES_VIDEOS "ux0/video/"
++#endif
++
++/** The most videos listed, over every folder. */
++#define FILES_MAX_VIDEOS 500
++
++/** The videos in a folder and, depth deep, in those inside it. */
++static unsigned files_videos_in(struct files_out *o, const char *dir,
++				int depth, unsigned listed)
++{
++	struct files_entry *entries = NULL;
++	size_t n = 0, cap = 0, i;
++	struct dirent *ent;
++	DIR *d = opendir(dir);
++
++	if (d == NULL) {
++		return listed;
++	}
++	while ((ent = readdir(d)) != NULL && n < FILES_MAX_ENTRIES) {
++		const struct files_kind *k = kind_of(ent->d_name);
++		struct files_entry e = { NULL, false, true, 0 };
++
++		if (ent->d_name[0] == '.') {
++			continue;
++		}
++#ifdef __vita__
++		e.dir = (ent->d_stat.st_mode & SCE_S_IFMT) == SCE_S_IFDIR;
++		e.size = (off_t)ent->d_stat.st_size;
++#else
++		{
++			char path[1024];
++			struct stat st;
++
++			snprintf(path, sizeof(path), "%s%s", dir, ent->d_name);
++			if (stat(path, &st) != 0) {
++				continue;
++			}
++			e.dir = S_ISDIR(st.st_mode);
++			e.size = st.st_size;
++		}
++#endif
++		if (!e.dir && (k == NULL || strcmp(k->label, "Video") != 0)) {
++			continue;
++		}
++		if (e.dir && depth == 0) {
++			continue;
++		}
++		if (n == cap) {
++			size_t ncap = cap == 0 ? 32 : cap * 2;
++			struct files_entry *ne = realloc(entries,
++							 ncap * sizeof(*ne));
++
++			if (ne == NULL) {
++				break;
++			}
++			entries = ne;
++			cap = ncap;
++		}
++		e.name = strdup(ent->d_name);
++		if (e.name == NULL) {
++			break;
++		}
++		entries[n++] = e;
++	}
++	closedir(d);
++	if (n > 1) {
++		qsort(entries, n, sizeof(entries[0]), entry_compare);
++	}
++	for (i = 0; i < n; i++) {
++		if (listed < FILES_MAX_VIDEOS && !entries[i].dir) {
++			out_entry(o, dir, &entries[i]);
++			listed++;
++		} else if (listed < FILES_MAX_VIDEOS) {
++			size_t len = strlen(dir) + strlen(entries[i].name) + 2;
++			char *sub = malloc(len);
++
++			if (sub != NULL) {
++				snprintf(sub, len, "%s%s/", dir,
++					 entries[i].name);
++				listed = files_videos_in(o, sub, depth - 1,
++							 listed);
++				free(sub);
++			}
++		}
++		free(entries[i].name);
++	}
++	free(entries);
++	return listed;
++}
++
++/** The videos on the card. */
++static void files_videos(struct files_out *o)
++{
++	unsigned n;
++
++	out_head(o, "Videos");
++	out_str(o, "<p class=\"p\"><a href=\"about:files\">All storage</a>"
++		"</p>\n<ul>\n");
++	n = files_videos_in(o, FILES_VIDEOS, 2, 0);
++#ifdef __vita__
++	n = files_videos_in(o, VITASURF_DOWNLOADS_DIR "/", 0, n);
++#endif
++	if (n == 0) {
++		out_str(o, "<li><span class=\"n\">No MP4 videos in "
++			"ux0:video or among the downloads.</span></li>\n");
++	}
++	out_str(o, "</ul>\n");
++	out_foot(o);
++}
++
+ /** A file: shown as text, or said to be one the browser cannot open. */
+ static void files_file(struct files_out *o, const char *path,
+ 		       const struct stat *st)
+@@ -750,8 +870,13 @@ bool fetch_about_files_handler(struct fetch_about_context *ctx)
+ 		return false;
+ 	}
+ 
+-	path = query_value(fetch_about_get_url(ctx), "path");
+-	if (path == NULL || path[0] == '\0') {
++	path = query_value(fetch_about_get_url(ctx), "videos");
++	if (path != NULL) {
++		files_videos(o);
++		free(path);
++		path = NULL;
++	} else if ((path = query_value(fetch_about_get_url(ctx),
++			"path")) == NULL || path[0] == '\0') {
+ 		files_roots(o);
+ 	} else if (path[strlen(path) - 1] != '/' &&
+ 		   stat(path, &st) == 0 && !S_ISDIR(st.st_mode)) {
+diff --git a/content/fetchers/file/file.c b/content/fetchers/file/file.c
+index c17f929..32f61fc 100644
+--- a/content/fetchers/file/file.c
++++ b/content/fetchers/file/file.c
+@@ -57,6 +57,11 @@
+ #include "netsurf/fetch.h"
+ #include "desktop/gui_internal.h"
+ 
++#ifdef __vita__
++#include <psp2/io/fcntl.h>
++#include <psp2/io/stat.h>
++#endif
++
+ #include "content/fetch.h"
+ #include "content/fetchers.h"
+ #include "dirlist.h"
+@@ -78,8 +83,18 @@ struct fetch_file_context {
+ 	char *path; /**< The actual path to be used with open() */
+ 
+ 	time_t file_etag; /**< Request etag for file (previous st.m_time) */
++
++	/* a request for a range (VitaSurf), which a media element makes: sent
++	 * a piece each poll, as the file may be larger than memory */
++	bool ranged; /**< Whether a range was asked for */
++	int range_fd; /**< The file, or below 0 before it is open */
++	int64_t range_at; /**< Where the next piece is read from */
++	int64_t range_size; /**< The file's size */
+ };
+ 
++/** The most of a file sent in one poll for a range (VitaSurf) */
++#define FETCH_FILE_RANGE_PIECE (128 * 1024)
++
+ static struct fetch_file_context *ring = NULL;
+ 
+ /** issue fetch callbacks with locking */
+@@ -158,8 +173,17 @@ fetch_file_setup(struct fetch *fetchh,
+ 
+ 	ctx->url = nsurl_ref(url);
+ 
++	ctx->range_fd = -1;
++
+ 	/* Scan request headers looking for If-None-Match */
+ 	for (i = 0; headers[i] != NULL; i++) {
++		if (strncasecmp(headers[i], "Range: bytes=",
++				SLEN("Range: bytes=")) == 0) {
++			ctx->range_at = strtoll(headers[i] +
++					SLEN("Range: bytes="), NULL, 10);
++			ctx->ranged = ctx->range_at >= 0;
++			continue;
++		}
+ 		if (strncasecmp(headers[i], "If-None-Match:",
+ 				SLEN("If-None-Match:")) != 0) {
+ 			continue;
+@@ -193,6 +217,14 @@ fetch_file_setup(struct fetch *fetchh,
+ static void fetch_file_free(void *ctx)
+ {
+ 	struct fetch_file_context *c = ctx;
++
++	if (c->range_fd >= 0) {
++#ifdef __vita__
++		sceIoClose(c->range_fd);
++#else
++		close(c->range_fd);
++#endif
++	}
+ 	nsurl_unref(c->url);
+ 	free(c->path);
+ 	free(ctx);
+@@ -278,6 +310,108 @@ fetch_file_process_error_aborted:
+ }
+ 
+ 
++/** A size in decimal: a 64-bit one the Vita's printf prints wrong. */
++static const char *fetch_file_decimal(int64_t v, char out[24])
++{
++	char *p = out + 23;
++
++	*p = '\0';
++	do {
++		*--p = '0' + (int) (v % 10);
++		v /= 10;
++	} while (v > 0 && p > out);
++	return p;
++}
++
++/**
++ * Send the next piece of the range asked for (VitaSurf): from its start
++ * to the end of the file, as a server answers "bytes=N-".
++ *
++ * \return true while there is more to send
++ */
++static bool fetch_file_process_range(struct fetch_file_context *ctx)
++{
++	static uint8_t *piece;
++	fetch_msg msg;
++	int got;
++
++	if (piece == NULL) {
++		piece = malloc(FETCH_FILE_RANGE_PIECE);
++		if (piece == NULL) {
++			fetch_file_process_error(ctx, 500);
++			return false;
++		}
++	}
++	if (ctx->range_fd < 0) {
++		char from[24], last[24], size[24];
++
++#ifdef __vita__
++		/* newlib's off_t does not reach past 2 GB */
++		SceIoStat st;
++
++		ctx->range_fd = sceIoOpen(ctx->path, SCE_O_RDONLY, 0);
++		if (ctx->range_fd < 0 ||
++				sceIoGetstatByFd(ctx->range_fd, &st) < 0) {
++			fetch_file_process_error(ctx, 404);
++			return false;
++		}
++#else
++		struct stat st;
++
++		ctx->range_fd = open(ctx->path, O_RDONLY);
++		if (ctx->range_fd < 0 || fstat(ctx->range_fd, &st) != 0) {
++			fetch_file_process_error(ctx,
++					fetch_file_errno_to_http_code(errno));
++			return false;
++		}
++#endif
++		ctx->range_size = st.st_size;
++		if (ctx->range_at >= ctx->range_size) {
++			fetch_file_process_error(ctx, 416);
++			return false;
++		}
++		fetch_set_http_code(ctx->fetchh, 206);
++		if (fetch_file_send_header(ctx, "Content-Type: %s",
++				guit->fetch->filetype(ctx->path)) ||
++		    fetch_file_send_header(ctx, "Accept-Ranges: bytes") ||
++		    fetch_file_send_header(ctx, "Content-Length: %s",
++				fetch_file_decimal(ctx->range_size -
++						ctx->range_at, size)) ||
++		    fetch_file_send_header(ctx,
++				"Content-Range: bytes %s-%s/%s",
++				fetch_file_decimal(ctx->range_at, from),
++				fetch_file_decimal(ctx->range_size - 1, last),
++				fetch_file_decimal(ctx->range_size, size)))
++			return false;
++	}
++#ifdef __vita__
++	got = sceIoPread(ctx->range_fd, piece, FETCH_FILE_RANGE_PIECE,
++			ctx->range_at);
++#else
++	got = pread(ctx->range_fd, piece, FETCH_FILE_RANGE_PIECE,
++			ctx->range_at);
++#endif
++	if (got < 0) {
++		msg.type = FETCH_ERROR;
++		msg.data.error = "The file could not be read";
++		fetch_file_send_callback(&msg, ctx);
++		return false;
++	}
++	if (got > 0) {
++		ctx->range_at += got;
++		msg.type = FETCH_DATA;
++		msg.data.header_or_data.buf = piece;
++		msg.data.header_or_data.len = got;
++		if (fetch_file_send_callback(&msg, ctx))
++			return false;
++		if (ctx->range_at < ctx->range_size)
++			return true;
++	}
++	msg.type = FETCH_FINISHED;
++	fetch_file_send_callback(&msg, ctx);
++	return false;
++}
++
+ /** Process object as a regular file */
+ static void fetch_file_process_plain(struct fetch_file_context *ctx,
+ 				     struct stat *fdstat)
+@@ -820,8 +954,17 @@ static void fetch_file_poll(lwc_string *scheme)
+ 
+ 		/* Only process non-aborted fetches */
+ 		if (c->aborted == false) {
+-			/* file fetches can be processed in one go */
+-			fetch_file_process(c);
++			if (c->ranged) {
++				/* a piece now, and the next at the next poll */
++				if (fetch_file_process_range(c) &&
++						c->aborted == false) {
++					RING_INSERT(save_ring, c);
++					continue;
++				}
++			} else {
++				/* file fetches can be processed in one go */
++				fetch_file_process(c);
++			}
+ 		}
+ 
+ 		/* And now finish */
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index c7f6461..49e03bb 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -95,9 +95,92 @@
+ 
+ static const char *html_types[] = {
+ 	"application/xhtml+xml",
+-	"text/html"
++	"text/html",
++	/* a page of the browser's own with a player in it (VitaSurf,
++	 * html_media_document): what codec_can_play() says can play */
++	"video/mp4",
++	"video/x-m4v",
++	"video/quicktime",
++	"audio/mp4",
++	"audio/x-m4a",
++	"audio/mpeg",
++	"audio/mp3",
++	"audio/aac",
++	"audio/wav",
++	"audio/x-wav"
+ };
+ 
++/** Text for an attribute of the page html_media_document() writes. */
++static char *html_media_escape(const char *s)
++{
++	size_t n = strlen(s), at = 0;
++	char *out = malloc(n * 6 + 1);
++
++	if (out == NULL)
++		return NULL;
++	for (; *s != '\0'; s++) {
++		const char *e = *s == '&' ? "&amp;" : *s == '<' ? "&lt;" :
++				*s == '"' ? "&quot;" : NULL;
++
++		if (e != NULL) {
++			memcpy(out + at, e, strlen(e));
++			at += strlen(e);
++		} else {
++			out[at++] = *s;
++		}
++	}
++	out[at] = '\0';
++	return out;
++}
++
++/**
++ * The page a video or audio file opened by itself is shown in, as a
++ * browser shows it (VitaSurf): the player plays it from its own address,
++ * a range at a time, so none of what this content's fetch brings is
++ * wanted.
++ *
++ * \param c     The content
++ * \param size  Set to the page's length
++ * \return the page, to be freed, or NULL if this is no such file
++ */
++static char *html_media_document(struct content *c, size_t *size)
++{
++	static const char page[] =
++		"<!DOCTYPE html><html><head>"
++		"<meta name=\"viewport\" content=\"width=device-width\">"
++		"<title>%s</title><style>html,body{margin:0;height:100%%;"
++		"background:#000}video{display:block;width:100%%;height:100%%;"
++		"object-fit:contain}audio{display:block;width:80%%;"
++		"margin:0 auto;padding-top:20%%}</style></head><body>"
++		"<%s controls autoplay name=\"media\" src=\"%s\"></%s>"
++		"</body></html>";
++	const char *type = lwc_string_data(content__get_mime_type(c));
++	const char *tag = strncasecmp(type, "video/", 6) == 0 ? "video" :
++			strncasecmp(type, "audio/", 6) == 0 ? "audio" : NULL;
++	char *src, *leaf = NULL, *title = NULL, *out;
++	size_t n;
++
++	if (tag == NULL)
++		return NULL;
++	src = html_media_escape(nsurl_access(content_get_url(c)));
++	if (nsurl_nice(content_get_url(c), &leaf, false) == NSERROR_OK) {
++		title = html_media_escape(leaf);
++		free(leaf);
++	}
++	if (src == NULL || title == NULL) {
++		free(src);
++		free(title);
++		return NULL;
++	}
++	n = sizeof(page) + strlen(title) + strlen(src) + 16;
++	out = malloc(n);
++	if (out != NULL)
++		*size = snprintf(out, n, page, title, tag, src, tag);
++	free(src);
++	free(title);
++	return out;
++}
++
+ /**
+  * Fire an event at the DOM
+  *
+@@ -1202,6 +1285,15 @@ html_create(const content_handler *handler,
+ 		return error;
+ 	}
+ 
++	/* the fetch ends here: the file may be larger than memory, and the
++	 * player asks for it by itself */
++	if (strncasecmp(lwc_string_data(imime_type), "video/", 6) == 0 ||
++			strncasecmp(lwc_string_data(imime_type), "audio/",
++					6) == 0) {
++		html->media_document = true;
++		llcache_handle_abort(llcache);
++	}
++
+ 	*c = (struct content *) html;
+ 
+ 	return NSERROR_OK;
+@@ -1360,6 +1452,9 @@ html_process_data(struct content *c, const char *data, unsigned int size)
+ 	dom_hubbub_error dom_ret;
+ 	nserror err = NSERROR_OK; /* assume its all going to be ok */
+ 
++	if (html->media_document && !html->media_written)
++		return true;	/* the file's own bytes */
++
+ 	/*
+ 	 * Parsing runs the scripts it meets (VitaSurf), and the parser's
+ 	 * own time is what html_parse_end() counts, less theirs.
+@@ -1412,6 +1507,16 @@ static bool html_convert(struct content *c)
+ 	html_content *htmlc = (html_content *) c;
+ 	dom_exception exc; /* returned by libdom functions */
+ 
++	if (htmlc->media_document && !htmlc->media_written) {
++		size_t size = 0;
++		char *page = html_media_document(c, &size);
++
++		htmlc->media_written = true;
++		if (page != NULL)
++			html_process_data(c, page, size);
++		free(page);
++	}
++
+ 	/* The quirk check and associated stylesheet fetch is "safe"
+ 	 * once the root node has been inserted into the document
+ 	 * which must have happened by this point in the parse.
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 29a4f8f..02ff8fb 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -235,6 +235,11 @@ typedef struct html_content {
+ 	/** an iframe's box was built in place (VitaSurf): its window is
+ 	 * made, or tied to it, once the tree is laid out (html_reformat) */
+ 	bool iframes_unplaced;
++
++	/** The page shown for a video or audio file opened by itself, and
++	 * whether it has been given to the parser (VitaSurf). */
++	bool media_document;
++	bool media_written;
+ 	/** Document background colour. */
+ 	colour background_colour;
+ 
+diff --git a/content/hlcache.c b/content/hlcache.c
+index f10577f..b985728 100644
+--- a/content/hlcache.c
++++ b/content/hlcache.c
+@@ -464,6 +464,20 @@ static bool hlcache_classic_script_runs(hlcache_retrieval_ctx *ctx,
+ 	return true;
+ }
+ 
++/** Whether an answer has "Content-Disposition: attachment" (VitaSurf). */
++static bool hlcache_is_attachment(hlcache_retrieval_ctx *ctx)
++{
++	const char *d = llcache_handle_get_header(ctx->llcache,
++			"Content-Disposition");
++
++	if (d == NULL)
++		return false;
++	while (*d == ' ' || *d == '\t')
++		d++;
++	return strncasecmp(d, "attachment", 10) == 0 &&
++			(d[10] == '\0' || d[10] == ';' || d[10] == ' ');
++}
++
+ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
+ 		lwc_string *effective_type)
+ {
+@@ -511,6 +525,12 @@ static nserror hlcache_migrate_ctx(hlcache_retrieval_ctx *ctx,
+ 		type = CONTENT_NONE;
+ 	}
+ 
++	/* what a server says is to be saved is, whatever its type (VitaSurf) */
++	if ((ctx->flags & HLCACHE_RETRIEVE_MAY_DOWNLOAD) &&
++			hlcache_is_attachment(ctx)) {
++		effective_type = NULL;
++	}
++
+ 	if ((effective_type != NULL) &&
+ 	    hlcache_type_is_acceptable(effective_type,
+ 				       ctx->accepted_types,
+diff --git a/frontends/framebuffer/fetch.c b/frontends/framebuffer/fetch.c
+index 23cbb4f..cddefe3 100644
+--- a/frontends/framebuffer/fetch.c
++++ b/frontends/framebuffer/fetch.c
+@@ -64,8 +64,29 @@ static nsurl *get_resource_url(const char *path)
+  */
+ static const char *fetch_filetype(const char *unix_path)
+ {
++	/* the rest of what the browser opens from the card (VitaSurf) */
++	static const struct {
++		const char *ext;
++		const char *type;
++	} types[] = {
++		{ "mp4", "video/mp4" }, { "m4v", "video/x-m4v" },
++		{ "mov", "video/quicktime" }, { "mp3", "audio/mpeg" },
++		{ "m4a", "audio/x-m4a" }, { "m4b", "audio/x-m4a" },
++		{ "aac", "audio/aac" }, { "wav", "audio/wav" },
++		{ "webp", "image/webp" }, { "ico", "image/x-icon" },
++		{ "js", "text/javascript" }, { "mjs", "text/javascript" },
++		{ "json", "application/json" }, { "txt", "text/plain" },
++		{ "log", "text/plain" }, { "ini", "text/plain" },
++		{ "cfg", "text/plain" }, { "md", "text/plain" },
++	};
++	const char *dot = strrchr(unix_path, '.');
++	unsigned i;
+ 	int l;
+ 	NSLOG(netsurf, INFO, "unix path %s", unix_path);
++	for (i = 0; dot != NULL && i < sizeof(types) / sizeof(types[0]); i++) {
++		if (strcasecmp(dot + 1, types[i].ext) == 0)
++			return types[i].type;
++	}
+ 	l = strlen(unix_path);
+ 	if (2 < l && strcasecmp(unix_path + l - 3, "css") == 0)
+ 		return "text/css";

@@ -87,6 +87,7 @@ enum item {
 	ITEM_DOWNLOADS,
 	ITEM_SAVE_IMAGE,
 	ITEM_FILES,
+	ITEM_VIDEOS,
 	ITEM_HOME,
 	ITEM_SET_HOME,
 	ITEM_WIFI_LOGIN,
@@ -1043,6 +1044,10 @@ static void activate(enum item item, int entry)
 		vita_menu_close();
 		go("about:files");
 		break;
+	case ITEM_VIDEOS:
+		vita_menu_close();
+		go("about:files?videos=1");
+		break;
 	case ITEM_HOME:
 		vita_menu_close();
 		go_home();
@@ -1185,6 +1190,9 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_FILES:
 		snprintf(buf, len, "Files");
 		break;
+	case ITEM_VIDEOS:
+		snprintf(buf, len, "Videos");
+		break;
 	case ITEM_HOME:
 		snprintf(buf, len, "Home page");
 		break;
@@ -1279,7 +1287,7 @@ static void lay_out(void)
 		ITEM_ZOOM_IN, ITEM_ZOOM_OUT, ITEM_ZOOM_RESET, ITEM_BACK
 	};
 	static const enum item tools_items[] = {
-		ITEM_WIFI_LOGIN, ITEM_FILES, ITEM_SITE_TEST, ITEM_LOG,
+		ITEM_WIFI_LOGIN, ITEM_FILES, ITEM_VIDEOS, ITEM_SITE_TEST, ITEM_LOG,
 		ITEM_DUMP_LAYOUT, ITEM_CLEAR_COOKIES, ITEM_BACK
 	};
 	const enum item *items = NULL;

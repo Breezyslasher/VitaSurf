@@ -14830,8 +14830,10 @@ static JSValue win_vita_user_active(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
 {
 	jsthread *thread = JS_GetContextOpaque(ctx);
+	/* a video or sound opened by itself was asked for */
 	bool sticky = thread != NULL &&
-		(thread->activated || thread->activated_before);
+		(thread->activated || thread->activated_before ||
+		 (thread->htmlc != NULL && thread->htmlc->media_document));
 
 	(void)this_val;
 	if (argc > 0 && JS_IsString(argv[0])) {
@@ -23304,8 +23306,13 @@ static JSValue win_vita_media_open(JSContext *ctx, JSValueConst this_val,
 	}
 	JS_FreeCString(ctx, url_s);
 	scheme = nsurl_access(url);
+	/* a file on the card is for a page that is one: by the document's own
+	 * address, as a <base> is the page's to choose */
 	if (strncasecmp(scheme, "http:", 5) != 0 &&
-	    strncasecmp(scheme, "https:", 6) != 0) {
+	    strncasecmp(scheme, "https:", 6) != 0 &&
+	    !(strncasecmp(scheme, "file:", 5) == 0 && thread->htmlc != NULL &&
+	      strncasecmp(nsurl_access(content_get_url(&thread->htmlc->base)),
+			  "file:", 5) == 0)) {
 		vita_log("media: %.60s is not fetched (only http and https)",
 			 scheme);
 		nsurl_unref(url);
