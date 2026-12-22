@@ -77,6 +77,7 @@
 
 #include "vita_platform.h"
 #include "vita_surface.h"
+#include "content/handlers/javascript/js.h"
 #include "vita_input.h"
 #include "vita_ime.h"
 #include "vita_picture.h"
@@ -3753,6 +3754,9 @@ bool vita_input_global_key(const nsfb_event_t *event)
 		return true;
 
 	case VITA_KEY_CANCEL:
+		if (down && js_leave_fullscreen()) {
+			return true;
+		}
 		if (down) {
 			if (browser_window_stop_available(the_gw->bw)) {
 				browser_window_stop(the_gw->bw);

@@ -21755,6 +21755,99 @@ static dom_string *popover_key(void)
 	return key;
 }
 
+/* Whose element is shown full screen (VitaSurf), or NULL. */
+static jsthread *fullscreen_thread;
+
+void vitasurf_set_fullscreen(bool on) __attribute__((weak));
+
+/* An element put in the top layer or taken out: the rules naming the
+   state are matched again, as for a popover, whose attribute the UA
+   sheet names. */
+static void top_layer_journal(jsthread *thread, struct dom_node *node)
+{
+	dom_string *attr = NULL, *value = NULL;
+
+	vita_dom_gen++;
+	if (dom_string_create_interned((const uint8_t *)"popover", 7,
+				       &attr) != DOM_NO_ERR) {
+		return;
+	}
+	if (dom_element_get_attribute(node, attr, &value) != DOM_NO_ERR) {
+		value = NULL;
+	}
+	thread->dom_dirty = true;
+	attr_journal_add(thread, node, attr, value, false, NULL, NULL, false);
+	if (value != NULL) {
+		dom_string_unref(value);
+	}
+	dom_string_unref(attr);
+}
+
+/*
+ * __vitaTopLayer(el, kind, in): put an element in the top layer, or take
+ * it out (nscss_top_layer_set): kind 2 a modal dialog, 4 full screen.
+ */
+static JSValue win_vita_top_layer(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	int32_t kind = 0;
+
+	(void)this_val;
+	if (argc < 3 || thread == NULL) {
+		return JS_FALSE;
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	JS_ToInt32(ctx, &kind, argv[1]);
+	if (node == NULL || !node_is_element(node) ||
+	    (kind != NSCSS_TOP_MODAL && kind != NSCSS_TOP_FULLSCREEN)) {
+		return JS_FALSE;
+	}
+	nscss_top_layer_set(node, (unsigned)kind, JS_ToBool(ctx, argv[2]));
+	top_layer_journal(thread, node);
+	return JS_TRUE;
+}
+
+/*
+ * __vitaFullscreen(on): give the page the whole screen, or the browser
+ * its toolbar back. __vitaFullscreen(): whether the page may have it,
+ * which one in a frame may not.
+ */
+static JSValue win_vita_fullscreen(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	bool on, may;
+
+	(void)this_val;
+	may = thread != NULL && !thread->closed && thread->htmlc != NULL &&
+		thread->htmlc->page == NULL && thread->win != NULL &&
+		thread->win->parent == NULL;
+	if (argc < 1 || !may) {
+		return JS_NewBool(ctx, may);
+	}
+	on = JS_ToBool(ctx, argv[0]);
+	fullscreen_thread = on ? thread : NULL;
+	if (vitasurf_set_fullscreen != NULL) {
+		vitasurf_set_fullscreen(on);
+	}
+	return JS_TRUE;
+}
+
+/* A page that had the whole screen is gone. */
+static void fullscreen_forget(jsthread *thread)
+{
+	if (fullscreen_thread == thread) {
+		fullscreen_thread = NULL;
+		if (vitasurf_set_fullscreen != NULL) {
+			vitasurf_set_fullscreen(false);
+		}
+	}
+}
+
 /*
  * __vitaPopover(el, open): show or hide a popover (VitaSurf), and with
  * el alone, answer whether it is shown. The state
@@ -21795,24 +21888,11 @@ static JSValue win_vita_popover(JSContext *ctx, JSValueConst this_val,
 	    (prev != NULL) == open) {
 		return JS_UNDEFINED;
 	}
-	vita_dom_gen++;
+	nscss_top_layer_set(node, NSCSS_TOP_POPOVER, open);
 	if (thread != NULL) {
-		dom_string *attr = NULL, *value = NULL;
-
-		if (dom_string_create_interned((const uint8_t *)"popover", 7,
-					       &attr) == DOM_NO_ERR) {
-			if (dom_element_get_attribute(node, attr, &value) !=
-			    DOM_NO_ERR) {
-				value = NULL;
-			}
-			thread->dom_dirty = true;
-			attr_journal_add(thread, node, attr, value, false,
-					 NULL, NULL, false);
-			if (value != NULL) {
-				dom_string_unref(value);
-			}
-			dom_string_unref(attr);
-		}
+		top_layer_journal(thread, node);
+	} else {
+		vita_dom_gen++;
 	}
 	return JS_UNDEFINED;
 }
@@ -22508,6 +22588,7 @@ struct js_media {
 	int dw, dh;		/* the size it was last drawn at, or 0 */
 	int cw, ch;		/* the bitmap's own size, or 0 */
 	uint64_t last_update_ms;
+	uint64_t touched_ms;	/* when its controls were last wanted */
 	uint64_t last_ui_ms;
 	int last_ready;
 	double last_buffered;
@@ -22742,6 +22823,10 @@ bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
 			ui->video_w = m->video ? m->bw : 0;
 			ui->video_h = m->video ? m->bh : 0;
 			ui->gpu_id = m->video && m->gpu_live ? m->id : 0;
+			ui->fullscreen = (nscss_top_layer_kinds(node) &
+					  NSCSS_TOP_FULLSCREEN) != 0;
+			ui->controls_hidden = ui->fullscreen && m->playing &&
+				!m->st.ended && now_ms() - m->touched_ms > 3000;
 			return true;
 		}
 	}
@@ -22993,6 +23078,35 @@ static void media_paint(struct js_media *m)
 		}
 	}
 	media_redraw(m);
+}
+
+/* exported interface documented in javascript/js.h */
+bool js_leave_fullscreen(void)
+{
+	jsthread *thread = fullscreen_thread;
+	JSContext *ctx;
+	JSValue global, fn, r;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL) {
+		return false;
+	}
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_EVENT);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, "__vitaLeaveFullscreen");
+	if (JS_IsFunction(ctx, fn)) {
+		r = JS_Call(ctx, fn, global, 0, NULL);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
+	/* the screen is given back whatever the page's script did */
+	fullscreen_forget(thread);
+	return true;
 }
 
 static void media_deliver(struct js_media *m, uint32_t bits)
@@ -24838,6 +24952,15 @@ static JSValue win_vita_media_control(JSContext *ctx, JSValueConst this_val,
 	case 6:
 		m->preload = (int)v;
 		break;
+	case 7: {
+		/* a tap on it: whether its controls were there to take it */
+		struct js_media_ui ui;
+		bool hidden = js_media_ui(m->node, &ui) && ui.controls_hidden;
+
+		m->touched_ms = now_ms();
+		media_redraw(m);
+		return JS_NewBool(ctx, !hidden);
+	}
 	default:
 		break;
 	}
@@ -27153,6 +27276,12 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaShadowHost",
 			  JS_NewCFunction(ctx, win_vita_shadow_host,
 					  "__vitaShadowHost", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaTopLayer",
+			  JS_NewCFunction(ctx, win_vita_top_layer,
+					  "__vitaTopLayer", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaFullscreen",
+			  JS_NewCFunction(ctx, win_vita_fullscreen,
+					  "__vitaFullscreen", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaPopover",
 			  JS_NewCFunction(ctx, win_vita_popover,
 					  "__vitaPopover", 2));
@@ -28692,6 +28821,7 @@ nserror js_closethread(jsthread *thread)
 	if (edit_thread == thread) {
 		edit_thread = NULL;
 	}
+	fullscreen_forget(thread);
 	/*
 	 * Freeing the last page's context and collecting what it left
 	 * behind happens while the next page is loading, so the wait lands

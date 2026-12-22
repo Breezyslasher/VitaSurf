@@ -822,7 +822,6 @@ P.checkVisibility=function(){return this.isConnected&&getComputedStyle(this).dis
  * element under the touch, so there is nothing to redirect. */
 P.setPointerCapture=function(){};P.releasePointerCapture=function(){};
 P.hasPointerCapture=function(){return false;};
-P.requestFullscreen=function(){return Promise.resolve();};
 P.computedStyleMap=function(){var cs=getComputedStyle(this);
  return {get:function(n){return {value:cs.getPropertyValue(n),toString:function(){return cs.getPropertyValue(n);}};},
          has:function(n){return cs.getPropertyValue(n)!=='';},size:0,forEach:function(){}};};
@@ -10046,9 +10045,18 @@ function ifaceOf(t){return t.tagName==='TABLE'?'HTMLTableElement':'HTMLTableSect
 /* A dialog opens and closes by the open attribute, which is what its
  * default style keys off. */
 P.show=function(){this.setAttribute('open','');};
-P.showModal=function(){this.setAttribute('open','');
+P.showModal=function(){
+ if(this.hasAttribute('open')){
+  if(this.matches(':modal'))return;
+  throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': "+
+   "The dialog is already open as non-modal, and therefore cannot be opened as modal.",'InvalidStateError');}
+ if(!this.isConnected)throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': "+
+  "The element is not in a Document.",'InvalidStateError');
+ NV.__vitaTopLayer(this,2,true);
+ this.setAttribute('open','');
  this.dispatchEvent(uaEvent(new Event('beforetoggle')));};
 P.close=function(v){if(v!==undefined)this.returnValue=String(v);
+ NV.__vitaTopLayer(this,2,false);
  this.removeAttribute('open');this.dispatchEvent(uaEvent(new Event('close')));};
 P.requestClose=function(v){if(this.dispatchEvent(uaEvent(new Event('cancel',{cancelable:true}))))this.close(v);};
 Object.defineProperty(P,'returnValue',{configurable:true,
@@ -11036,12 +11044,17 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   var el=e.target;
   if(!isMedia(el)||!el.controls||e.defaultPrevented)return;
   var r=el.getBoundingClientRect(),y=e.clientY-r.top,x=e.clientX-r.left,
-   s=st(el),bar=32;
+   s=st(el),bar=32,film=el.tagName==='VIDEO';
+  /* full screen, a tap brings back the controls that had gone */
+  if(s.id&&NV.__vitaMediaControl(s.id,7,0)===false)return;
   if(y>=r.height-bar){
    var tx=bar/2+16+70;
    if(x<bar&&x>=0){if(s.paused)el.play();else el.pause();}
+   else if(film&&x>r.width-bar){
+    if(D.fullscreenElement===el)D.exitFullscreen();
+    else el.requestFullscreen().catch(function(){});}
    else if(x>tx&&s.dur===s.dur&&s.dur>0){
-    var f=(x-tx)/Math.max(1,r.width-8-tx);
+    var f=(x-tx)/Math.max(1,r.width-8-(film?bar:0)-tx);
     el.currentTime=Math.max(0,Math.min(1,f))*s.dur;}
    return;}
   if(s.paused)el.play();else el.pause();},false);
@@ -12896,7 +12909,7 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
 /* --- font loading, fullscreen, storage (VitaSurf) ------------------------
  * The first batch of what the spec surface list says is missing. None of
  * these can do what a browser does here -- there is no font loader to
- * wait for, no fullscreen to enter and no database to write to -- but
+ * wait for and no database to write to -- but
  * each has to exist and settle, because a page that awaits
  * document.fonts.ready or opens a database and waits for a callback
  * stops where it stands if the object is not there at all.
@@ -12942,39 +12955,75 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
 })();
 
 (function(){
- /* Fullscreen. Nothing can enter it, so the state is simply "not in it"
-    and the request rejects rather than hanging. */
- function notAllowed(){
-  return Promise.reject(new DOMException(
-   'Fullscreen is not available.','NotAllowedError'));}
- Object.defineProperty(D,'fullscreenEnabled',{configurable:true,
-  get:function(){return false;}});
- Object.defineProperty(D,'fullscreenElement',{configurable:true,
-  get:function(){return null;}});
+ /* Fullscreen: the element is put in the top layer, which :fullscreen's
+    default style fills the view with, and the browser gives the page the
+    whole screen. A page in a frame may not, for now. Circle leaves it
+    (NV.__vitaLeaveFullscreen, from vita_input.c). */
+ var stack=[];
+ function top(){
+  var el;
+  while((el=stack[stack.length-1])&&!el.isConnected){stack.pop();NV.__vitaTopLayer(el,4,false);
+   if(!stack.length)NV.__vitaFullscreen(false);}
+  return el||null;}
+ function tell(el,type,prefixed){
+  W.requestAnimationFrame(function(){
+   (el.isConnected?el:D).dispatchEvent(uaEvent(new Event((prefixed?'webkit':'')+type,
+    {bubbles:true,composed:true})));});}
+ function refuse(el,why,prefixed){
+  tell(el,'fullscreenerror',prefixed);
+  return Promise.reject(new TypeError(why));}
+ function enter(el,prefixed){
+  if(!el.isConnected)return refuse(el,'Element is not connected',prefixed);
+  if(!NV.__vitaFullscreen()||el.tagName==='DIALOG'||el.matches(':popover-open'))
+   return refuse(el,'fullscreen error',prefixed);
+  if(!NV.__vitaUserActive('transient')&&!NV.__vitaUserActive(true))
+   return refuse(el,'Permissions check failed',prefixed);
+  if(top()!==el){
+   var i=stack.indexOf(el);
+   if(i>=0)stack.splice(i,1);
+   stack.push(el);
+   NV.__vitaTopLayer(el,4,true);
+   if(stack.length===1)NV.__vitaFullscreen(true);
+   tell(el,'fullscreenchange',prefixed);}
+  return new Promise(function(done){W.requestAnimationFrame(function(){done();});});}
+ function leave(prefixed){
+  var el=top();
+  if(!el)return Promise.reject(new TypeError('Document not active'));
+  stack.pop();
+  NV.__vitaTopLayer(el,4,false);
+  if(!stack.length)NV.__vitaFullscreen(false);
+  tell(el,'fullscreenchange',prefixed);
+  return new Promise(function(done){W.requestAnimationFrame(function(){done();});});}
+ NV.__vitaLeaveFullscreen=function(){
+  while(stack.length>1){NV.__vitaTopLayer(stack.shift(),4,false);}
+  leave(false).catch(function(){});};
+ function enabled(){return NV.__vitaFullscreen()===true;}
+ P.requestFullscreen=function(){return enter(this,false);};
+ D.exitFullscreen=function(){return leave(false);};
+ Object.defineProperty(D,'fullscreenEnabled',{configurable:true,get:enabled});
+ Object.defineProperty(D,'fullscreenElement',{configurable:true,get:top});
  Object.defineProperty(D,'fullscreen',{configurable:true,
-  get:function(){return false;}});
- if(typeof D.exitFullscreen!=='function')D.exitFullscreen=notAllowed;
+  get:function(){return !!top();}});
  D.onfullscreenchange=null;D.onfullscreenerror=null;
  if(!('onfullscreenchange' in P))P.onfullscreenchange=null;
  if(!('onfullscreenerror' in P))P.onfullscreenerror=null;
  /* WebKit's spellings, which pages written for Safari still use: the
     request answers nothing, as WebKit's did */
  P.webkitRequestFullscreen=P.webkitRequestFullScreen=function(){
-  var r=this.requestFullscreen();
-  if(r&&typeof r.catch==='function')r.catch(function(){});};
- [['webkitFullscreenElement',null],['webkitCurrentFullScreenElement',null],
-  ['webkitIsFullScreen',false],['webkitFullscreenEnabled',false]].forEach(function(k){
-  if(!(k[0] in D))Object.defineProperty(D,k[0],{configurable:true,
-   get:function(){return k[1];}});});
+  enter(this,true).catch(function(){});};
+ [['webkitFullscreenElement',top],['webkitCurrentFullScreenElement',top],
+  ['webkitIsFullScreen',function(){return !!top();}],['webkitFullscreenEnabled',enabled]].forEach(function(k){
+  Object.defineProperty(D,k[0],{configurable:true,get:k[1]});});
  ['webkitExitFullscreen','webkitCancelFullScreen'].forEach(function(k){
-  if(typeof D[k]!=='function')D[k]=function(){};});
+  D[k]=function(){leave(true).catch(function(){});};});
  D.onwebkitfullscreenchange=null;D.onwebkitfullscreenerror=null;
  if(!('onwebkitfullscreenchange' in P))P.onwebkitfullscreenchange=null;
  if(!('onwebkitfullscreenerror' in P))P.onwebkitfullscreenerror=null;
  if(W.ShadowRoot&&W.ShadowRoot.prototype&&
     !('fullscreenElement' in W.ShadowRoot.prototype)){
   try{Object.defineProperty(W.ShadowRoot.prototype,'fullscreenElement',
-   {configurable:true,get:function(){return null;}});}catch(e){}}
+   {configurable:true,get:function(){
+    var el=top();return el&&el.getRootNode()===this?el:null;}});}catch(e){}}
 })();
 
 (function(){

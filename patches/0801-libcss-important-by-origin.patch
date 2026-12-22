@@ -1,0 +1,89 @@
+diff --git a/src/select/select.c b/src/select/select.c
+index 5a72a01..427f99a 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -6178,16 +6178,18 @@ static bool outranks(prop_state *existing, bool important,
+ {
+ 	bool wins = false;
+ 
+-	/* Sorting on origin & importance gives the following:
++	/* Sorting on origin & importance gives the following, as CSS
++	 * Cascading has it (VitaSurf: the UA's important declarations had
++	 * counted as its normal ones do):
+ 	 *
+ 	 *           | UA, - | UA, i | USER, - | USER, i | AUTHOR, - | AUTHOR, i
+ 	 *           |----------------------------------------------------------
+-	 * UA    , - |   S       S       Y          Y         Y           Y
+-	 * UA    , i |   S       S       Y          Y         Y           Y
+-	 * USER  , - |   -       -       S          Y         Y           Y
+-	 * USER  , i |   -       -       -          S         -           -
+-	 * AUTHOR, - |   -       -       -          Y         S           Y
+-	 * AUTHOR, i |   -       -       -          Y         -           S
++	 * UA    , - |   S       Y       Y          Y         Y           Y
++	 * UA    , i |   -       S       -          -         -           -
++	 * USER  , - |   -       Y       S          Y         Y           Y
++	 * USER  , i |   -       Y       -          S         -           -
++	 * AUTHOR, - |   -       Y       -          Y         S           Y
++	 * AUTHOR, i |   -       Y       -          Y         -           S
+ 	 *
+ 	 * Where the columns represent the origin/importance of the property
+ 	 * being considered and the rows represent the origin/importance of
+@@ -6221,33 +6223,16 @@ static bool outranks(prop_state *existing, bool important,
+ 		assert(CSS_ORIGIN_UA < CSS_ORIGIN_USER);
+ 		assert(CSS_ORIGIN_USER < CSS_ORIGIN_AUTHOR);
+ 
+-		if (existing->origin < state->current_origin) {
+-			/* New origin has more weight than existing one.
+-			 * Thus, new property wins, except when the existing
+-			 * one is USER, i. */
+-			if (existing->important == 0 ||
+-					existing->origin != CSS_ORIGIN_USER) {
+-				wins = true;
+-			}
+-		} else if (existing->origin == state->current_origin) {
+-			/* Origins are identical, consider importance, except
+-			 * for UA stylesheets, when specificity is always
+-			 * considered (as importance is meaningless) */
+-			if (existing->origin == CSS_ORIGIN_UA) {
+-				if (state->current_specificity >
+-						existing->specificity ||
+-						(state->current_specificity ==
+-						existing->specificity &&
+-						state->current_order >=
+-						existing->order)) {
+-					wins = true;
+-				}
+-			} else if (existing->important == 0 && important) {
+-				/* New is more important than old. */
+-				wins = true;
+-			} else if (existing->important && important == false) {
+-				/* Old is more important than new */
+-			} else if (state->current_layer != existing->layer) {
++		if ((existing->important != 0) != important) {
++			/* the important one, whatever their origins */
++			wins = important;
++		} else if (existing->origin != state->current_origin) {
++			/* the author's wins over the user's, and the user's
++			 * over the UA's; the other way round for !important */
++			wins = (existing->origin < state->current_origin) !=
++					important;
++		} else {
++			if (state->current_layer != existing->layer) {
+ 				/*
+ 				 * Different cascade layers (VitaSurf): a later
+ 				 * layer wins, and a rule in none beats them
+@@ -6273,14 +6258,6 @@ static bool outranks(prop_state *existing, bool important,
+ 					wins = true;
+ 				}
+ 			}
+-		} else {
+-			/* Existing origin has more weight than new one.
+-			 * Thus, existing property wins, except when the new
+-			 * one is USER, i. */
+-			if (state->current_origin == CSS_ORIGIN_USER &&
+-					important) {
+-				wins = true;
+-			}
+ 		}
+ 	}
+ 

@@ -10,6 +10,8 @@ trap 'kill $srv 2>/dev/null; rm -rf "${dir:?}"' EXIT
 ffmpeg -loglevel error -y -f lavfi -i testsrc2=size=320x180:rate=15 -f lavfi \
 	-i sine=frequency=440 -t 2 -c:v libx264 -profile:v main -pix_fmt yuv420p \
 	-c:a aac -movflags +faststart "$dir/v.mp4" || exit 1
+# more than a player reads ahead: none of it is for the page
+head -c 9000000 /dev/urandom >> "$dir/v.mp4"
 port=$((20000 + $$ % 20000))
 cat > "$dir/server.py" <<'P'
 import http.server, os, re, sys
@@ -43,15 +45,16 @@ cd "$here/../../deps/netsurf" || exit 1
 bad=0
 try() { # name, address, what its output must have
 	out=$({ echo "WINDOW NEW $2"; sleep 2.5
-		echo "WINDOW EXEC WIN 0 var v=document.querySelector('video');console.log(v?'player '+v.videoWidth+' '+(v.duration>1.9)+' '+(v.currentTime>0.5):'no player')"
+		echo "WINDOW EXEC WIN 0 var v=document.querySelector('video');console.log(v?'player '+v.videoWidth+' '+(v.duration>1.9)+' '+(v.currentTime>0.5)+' '+document.body.childNodes.length:'no player')"
 		sleep 0.5; echo QUIT; } | NO_PROXY='*' VITASURF_NOCACHE=1 \
 		timeout 30 "$bin" --enable_javascript=1 2>&1)
 	if echo "$out" | grep -q "$3"; then echo "media-document: PASS $1"
 	else echo "media-document: FAIL $1"; bad=1
 		echo "$out" | grep "player\|DOWNLOAD" ; fi
 }
-try "a video from a server" "http://127.0.0.1:$port/v.mp4" "player 320 true true"
-try "a video on the card" "file://$dir/v.mp4" "player 320 true true"
+# the player, and the script asked of the page
+try "a video from a server" "http://127.0.0.1:$port/v.mp4" "player 320 true true 2$"
+try "a video on the card" "file://$dir/v.mp4" "player 320 true true 2$"
 try "a video to be saved" "http://127.0.0.1:$port/save.mp4" "DOWNLOAD"
 try "a page to be saved" "http://127.0.0.1:$port/save.html" "DOWNLOAD"
 exit $bad
