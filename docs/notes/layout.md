@@ -108,3 +108,5 @@ Its log line gives the selecting and the layout after it apart (patch 0594): cnn
 A transform's translations take min(), max() and clamp() as well as calc(), and its angles and numbers (rotate, skew, scale, the `rotate` and `scale` properties) all four, where any of them dropped the whole declaration and Tailwind writes -rotate-45 as `calc(45deg * -1)` (patch 0444). A differential probe of literal against calc(), min(), max() and clamp() negatives found nothing else differing across margins, offsets, text-indent, spacing, vertical-align, floats, flex, grid, tables and logical properties.
 
 `tests/css/negative-margins.html`.
+
+`flex: 1` is a basis of 0%, not 0px (libcss's `flex.c`, patch 0805): in a column whose height is not known a percentage basis is the content's size, where 0px gave an item that clips, whose automatic minimum is 0, no height at all, and with it the scrolling part of many an app's page. `tests/layout/flex-one-basis.html`, every answer Chrome's.

@@ -1844,6 +1844,12 @@ static int busy_thread_main(SceSize args, void *argp)
 		uint32_t now = now_ms32();
 		uint32_t away = now - vs->beat_ms;
 
+		/* a beat after the clock was read is no time at all: taken
+		 * as it came, -1 ms, it was 49 days, and ended a browser
+		 * under test from a PC with a crash dump */
+		if ((int32_t)away < 0) {
+			away = 0;
+		}
 		if (away < BUSY_AFTER_US / 1000 || vs->dialog ||
 		    vs->hold_progress || vs->tex == NULL) {
 			circle_was = true;

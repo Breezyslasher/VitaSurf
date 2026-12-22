@@ -18774,6 +18774,36 @@ static void sm_url(JSContext *ctx, JSValue obj, const char *name,
 	free(buf);
 }
 
+/* The dashes of a stroke, which the style holds as numbers of pixels
+   with commas between them, as Chrome writes them: "4px, 2px" */
+static bool sm_dashes(char *out, size_t n, lwc_string *text)
+{
+	const char *p = text != NULL ? lwc_string_data(text) : "";
+	size_t o = 0;
+
+	out[0] = '\0';
+	while (*p != '\0') {
+		char *end;
+		float v = strtof(p, &end);
+		int w;
+
+		if (end == p) {
+			break;
+		}
+		w = snprintf(out + o, n - o, "%s%gpx", o > 0 ? ", " : "",
+			     (double)v);
+		if (w < 0 || (size_t)w >= n - o) {
+			break;
+		}
+		o += (size_t)w;
+		p = end;
+		while (*p == ',' || *p == ' ') {
+			p++;
+		}
+	}
+	return o > 0;
+}
+
 static void sm_text(JSContext *ctx, JSValue obj, const char *name,
 		bool set, lwc_string *text, const char *other)
 {
@@ -18975,8 +19005,8 @@ static void sm_rest(JSContext *ctx, JSValue obj, const css_computed_style *s,
 	sm_set(ctx, obj, "borderImageRepeat", "stretch");
 	str = NULL;
 	e = css_computed_stroke_dasharray(s, &str);
-	sm_text(ctx, obj, "strokeDasharray", e == CSS_STROKE_DASHARRAY_SET,
-			str, "none");
+	sm_set(ctx, obj, "strokeDasharray", e == CSS_STROKE_DASHARRAY_SET &&
+			sm_dashes(buf, sizeof(buf), str) ? buf : "none");
 	str = NULL;
 	e = css_computed_position_try(s, &str);
 	sm_text(ctx, obj, "positionTryFallbacks", e == CSS_POSITION_TRY_SET,
@@ -19035,8 +19065,33 @@ static void sm_rest(JSContext *ctx, JSValue obj, const css_computed_style *s,
 	sm_tracks(ctx, obj, "gridAutoRows", s, uctx, t, "auto");
 	str = NULL;
 	e = css_computed_grid_template_areas(s, &str);
-	sm_text(ctx, obj, "gridTemplateAreas",
-			e == CSS_GRID_TEMPLATE_AREAS_SET, str, "none");
+	{
+		/* the rows as strings, which the style holds with a bar
+		 * between them */
+		char areas[512];
+
+		if (e == CSS_GRID_TEMPLATE_AREAS_SET && str != NULL &&
+		    lwc_string_length(str) > 0 &&
+		    lwc_string_length(str) * 3 + 3 < sizeof(areas)) {
+			const char *p = lwc_string_data(str);
+			size_t o = 0;
+
+			areas[o++] = '"';
+			for (; *p != '\0'; p++) {
+				if (*p == '|') {
+					memcpy(areas + o, "\" \"", 3);
+					o += 3;
+				} else {
+					areas[o++] = *p;
+				}
+			}
+			areas[o++] = '"';
+			areas[o] = '\0';
+			sm_set(ctx, obj, "gridTemplateAreas", areas);
+		} else {
+			sm_set(ctx, obj, "gridTemplateAreas", "none");
+		}
+	}
 	e = css_computed_grid_column_start(s, &i32);
 	sm_grid_line(ctx, obj, "gridColumnStart", e, i32);
 	e = css_computed_grid_column_end(s, &i32);
