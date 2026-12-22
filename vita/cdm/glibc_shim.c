@@ -55,6 +55,7 @@
 
 /* glibc's errno numbers on Linux */
 #define G_EPERM 1
+#define G_EFAULT 14
 #define G_ENOENT 2
 #define G_EINTR 4
 #define G_EBADF 9
@@ -1013,6 +1014,16 @@ static int32_t g_getpid(void)
 #endif
 }
 
+/* Linux ARM uname ABI: six fixed 65-byte fields. */
+struct g_utsname {
+	char sysname[65];
+	char nodename[65];
+	char release[65];
+	char version[65];
+	char machine[65];
+	char domainname[65];
+};
+
 /* syscall(): ARM EABI's numbers. Also used by the raw-svc exception
  * handler: some module code issues Linux syscalls with `svc #0` directly
  * (not through our imported symbols), which faults on the Vita. */
@@ -1031,11 +1042,7 @@ static int32_t g_getrandom(void *buf, uint32_t len, uint32_t flags);
 static int g_gettimeofday(struct g_timeval32 *tv, void *tz);
 static int g_clock_gettime(int32_t id, struct g_timespec32 *ts);
 static int g_clock_getres(int32_t id, struct g_timespec32 *ts);
-static int g_stat64(const char *path, struct g_stat64 *st);
-static int g_lstat64(const char *path, struct g_stat64 *st);
-static int g_fstat64(int fd, struct g_stat64 *st);
 static int g_fcntl(int fd, int cmd, ...);
-static int32_t g_writev(int fd, const struct g_iovec32 *iov, int count);
 static void *g_mmap(void *addr, uint32_t len, int32_t prot, int32_t flags,
 		    int32_t fd, int32_t off);
 static int32_t g_gettid(void);
@@ -1103,22 +1110,19 @@ static int32_t g_syscall6(int32_t n, uint32_t a1, uint32_t a2, uint32_t a3,
 	}
 	case 125:	/* mprotect: our memory is already rwx/rw as mapped */
 		return 0;
-	case 146:	/* writev */
-		return g_writev((int)a1, (const struct g_iovec32 *)(uintptr_t)a2,
-				(int)a3);
+	case 146:	/* writev is not implemented by this shim */
+		refused("writev syscall is not implemented");
+		set_errno(G_ENOSYS);
+		return -1;
 	case 175:	/* rt_sigprocmask */
 		return 0;
 	case 192:	/* mmap2 */
 		return (int32_t)(uintptr_t)g_mmap((void *)(uintptr_t)a1, a2,
 			(int32_t)a3, (int32_t)a4, (int32_t)a5, (int32_t)(a6 * 4096u));
-	case 195:	/* stat64 */
-		return g_stat64((const char *)(uintptr_t)a1,
-				(struct g_stat64 *)(uintptr_t)a2);
-	case 196:	/* lstat64 */
-		return g_lstat64((const char *)(uintptr_t)a1,
-				 (struct g_stat64 *)(uintptr_t)a2);
-	case 197:	/* fstat64 */
-		return g_fstat64((int)a1, (struct g_stat64 *)(uintptr_t)a2);
+	case 195: case 196: case 197:	/* stat64 family is not implemented */
+		refused("stat64 syscall %d is not implemented", (int)n);
+		set_errno(G_ENOSYS);
+		return -1;
 	case 199: case 200: case 201: case 202: /* getuid/euid/gid/egid32 */
 		return 1000;
 	case 214:	/* getgid? (old) / setgid32 etc - harmless */
@@ -1143,10 +1147,10 @@ static int32_t g_syscall6(int32_t n, uint32_t a1, uint32_t a2, uint32_t a3,
 	case 322:	/* openat */
 		return g_openat((int32_t)a1, (const char *)(uintptr_t)a2,
 				(int32_t)a3, a4);
-	case 327:	/* fstatat64 */
-		/* only supports AT_FDCWD with path; flags ignored */
-		return g_stat64((const char *)(uintptr_t)a2,
-				(struct g_stat64 *)(uintptr_t)a3);
+	case 327:	/* fstatat64 is not implemented */
+		refused("fstatat64 syscall is not implemented");
+		set_errno(G_ENOSYS);
+		return -1;
 	case 334:	/* faccessat */
 		set_errno(0);
 		return 0;
