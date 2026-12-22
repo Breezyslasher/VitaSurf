@@ -17460,6 +17460,10 @@ static const char *const sm_text_decoration_style[] = { NULL, "solid",
  * unset value is normal, as Chrome reports it */
 static const char *const sm_justify_items[] = { "normal", "stretch",
 	"start", "end", "center", "baseline" };
+static const char *const sm_animation_direction[] = { NULL, "normal",
+	"reverse", "alternate", "alternate-reverse" };
+static const char *const sm_animation_fill_mode[] = { NULL, "none",
+	"forwards", "backwards", "both" };
 static const char *const sm_vertical_align[] = { NULL, "baseline", "sub",
 	"super", "top", "text-top", "middle", "bottom", "text-bottom" };
 static const char *const sm_direction[] = { NULL, "ltr", "rtl" };
@@ -18120,6 +18124,16 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			sm_number(buf, sizeof(buf), t);
 			sm_set(ctx, obj, "animationIterationCount", buf);
 		}
+		SM_ENUM("animationDirection", sm_animation_direction,
+				css_computed_animation_direction(s));
+		SM_ENUM("animationFillMode", sm_animation_fill_mode,
+				css_computed_animation_fill_mode(s));
+		tt = NULL;
+		if (css_computed_animation_timing_function(s, &tt) !=
+				CSS_ANIMATION_TIMING_FUNCTION_SET)
+			tt = NULL;
+		sm_motion_list(buf, sizeof(buf), tt, ';', false, "ease");
+		sm_set(ctx, obj, "animationTimingFunction", buf);
 		tt = NULL;
 		if (css_computed_transition_property(s, &tt) ==
 				CSS_TRANSITION_PROPERTY_NONE)

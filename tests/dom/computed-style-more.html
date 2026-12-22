@@ -19,7 +19,9 @@
 }
 #r{border-radius:1px 2px 3px 4px}
 #f{flex:1 1 auto;position:absolute;inset:1px 2px 3px 4px;columns:2;
-   text-shadow:1px 1px red;transition:opacity .3s,transform .5s}
+   text-shadow:1px 1px red;transition:opacity .3s,transform .5s;
+   animation:spin 2s linear infinite}
+@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
 </style>
 <ul><li id=e>x</li></ul><div id=r></div><div id=f></div>
 <p id=log></p>
@@ -49,6 +51,7 @@ chk('inset', cf.inset, '1px 2px 3px 4px');
 chk('columnCount', cf.columnCount, '2');
 chk('textShadow', cf.textShadow, 'rgb(255, 0, 0) 1px 1px 0px');
 chk('transition', cf.transition, 'opacity 0.3s, transform 0.5s');
+chk('animation', cf.animation, '2s linear infinite spin');
 document.getElementById('log').textContent=out.join(' | ');
 console.log('RESULT '+out.join(' | '));
 </script>

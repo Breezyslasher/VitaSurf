@@ -2020,7 +2020,8 @@ var CS_MORE={};
  'transform aspectRatio gap justifyItems placeItems placeContent placeSelf '+
  'backgroundSize boxShadow filter backdropFilter clipPath listStylePosition '+
  'textDecorationStyle border outline columnCount textShadow '+
- 'flex inset font transition '+
+ 'flex inset font transition animation '+
+ 'animationDirection animationFillMode animationTimingFunction '+
  'webkitAppearance whiteSpace width wordBreak wordSpacing wordWrap writingMode zIndex'
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
@@ -2103,10 +2104,9 @@ function csOffset(cs,s,k){
  default:v=h-(r.top-m('Top')-y0)-(m('Top')+r.height+m('Bottom'));}
  return (Math.round(v*1000)/1000)+'px';}
 /* shorthands getComputedStyle reports, assembled from the longhands the
-   cascade gives (VitaSurf): flex, inset, font and transition. animation is
-   left out, as its timing/direction/fill/play-state longhands are not
-   serialised. */
-var CS_SHORTHAND={flex:1,inset:1,font:1,transition:1};
+   cascade gives (VitaSurf): flex, inset, font, transition and animation
+   (play-state left out, as libcss keeps no computed value for it). */
+var CS_SHORTHAND={flex:1,inset:1,font:1,transition:1,animation:1};
 function csCollapse4(t,r,b,l){
  if(t===r&&t===b&&t===l)return t;
  if(t===b&&r===l)return t+' '+r;
@@ -2139,6 +2139,20 @@ function csShorthand(cs,k){
    if(dl&&dl!=='0s')e+=' '+dl;
    out.push(e);}
   return out.join(', ');}
+ if(k==='animation'){
+  /* duration timing delay iteration-count direction fill-mode name, each
+     omitted at its default, play-state left out (always running here) */
+  var nm=g('animationName');
+  if(!nm||nm==='none')return 'none';
+  var dur=g('animationDuration'),tf=g('animationTimingFunction'),
+   dl=g('animationDelay'),ic=g('animationIterationCount'),
+   dir=g('animationDirection'),fm=g('animationFillMode'),a=dur||'0s';
+  if(tf&&tf!=='ease')a+=' '+tf;
+  if(dl&&dl!=='0s')a+=' '+dl;
+  if(ic&&ic!=='1')a+=' '+ic;
+  if(dir&&dir!=='normal')a+=' '+dir;
+  if(fm&&fm!=='none')a+=' '+fm;
+  return a+' '+nm;}
  return undefined;}
 function csCompute(cs,s,k){
  var v,st,inl,el=s.el;
