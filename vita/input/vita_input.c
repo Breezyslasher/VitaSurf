@@ -1406,6 +1406,7 @@ static bool flaresolverr_should_try(struct gui_window *gw)
  */
 #define CHECK_PATIENCE_MS 60000
 #define SOLVER_POLL_MS 250
+#define CHECK_ASK_MS 500
 
 static struct hlcache_handle *check_content; /* the check page last seen */
 
@@ -1420,6 +1421,22 @@ static bool check_showing(struct gui_window *gw)
 	return title != NULL && strncmp(title, "Just a moment", 13) == 0;
 }
 
+/* Ask what to do about the check on the screen: once nothing else is, as
+ * a menu or the keyboard open when the time came had the question lost. */
+static void check_ask(void *p)
+{
+	struct gui_window *gw = p;
+
+	if (!check_showing(gw) || gw->bw->loading_content != NULL) {
+		return;
+	}
+	if (vita_menu_is_open() || vita_ime_running()) {
+		framebuffer_schedule(CHECK_ASK_MS, check_ask, gw);
+		return;
+	}
+	vita_menu_check_prompt();
+}
+
 static void check_stuck(void *p)
 {
 	struct gui_window *gw = p;
@@ -1432,7 +1449,7 @@ static void check_stuck(void *p)
 		guit->window->set_status(gw,
 			"Cloudflare check is not passing on this browser");
 	}
-	vita_menu_check_prompt();
+	check_ask(gw);
 }
 
 static void solver_poll(void *p)
@@ -1460,7 +1477,7 @@ static void solver_poll(void *p)
 			browser_window_navigate(gw->bw, asked, NULL,
 					BW_NAVIGATE_HISTORY, NULL, NULL, NULL);
 		} else {
-			vita_menu_check_prompt();
+			check_ask(gw);
 		}
 	}
 	if (now != NULL) {
@@ -1477,6 +1494,7 @@ static void check_loaded(struct gui_window *gw)
 	if (!check_showing(gw)) {
 		check_content = NULL;
 		framebuffer_schedule(-1, check_stuck, gw);
+		framebuffer_schedule(-1, check_ask, gw);
 		vita_menu_check_dismiss();
 		return;
 	}
@@ -1524,6 +1542,7 @@ bool vita_input_check_answer(bool retry)
 	}
 	check_content = NULL;
 	framebuffer_schedule(-1, check_stuck, the_gw);
+	framebuffer_schedule(-1, check_ask, the_gw);
 	if (retry) {
 		browser_window_reload(the_gw->bw, true);
 		return true;
@@ -3067,6 +3086,25 @@ static void touch_gestures(struct vita_input_state *st)
 
 	st->drag_dx = st->drag_dy = 0;
 
+	/* a menu opened under a finger that was on the page: the page's
+	 * touch ends there, as it hears nothing more of it, and what the
+	 * finger does next is not the menu's either */
+	if (vita_menu_is_open() && touch.phase != TOUCH_NONE &&
+	    touch.phase != TOUCH_OFF) {
+		if (touch.phase == TOUCH_PINCH) {
+			vita_surface_preview_zoom_end(true);
+		} else if (touch.phase != TOUCH_SCROLL) {
+			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_CANCEL, true,
+				       touch.x, touch.y);
+		}
+		touch.phase = TOUCH_NONE;
+		fling.on = false;
+		if (tapped && st->tap_touch_id == touch.id) {
+			touch.tap_seq = st->tap_seq;
+			tapped = false;
+		}
+	}
+
 	/* the finger lifted, or another came down since the last tick */
 	if (touch.phase != TOUCH_NONE &&
 	    (!st->touching || st->touch_id != touch.id)) {
@@ -3379,6 +3417,12 @@ static void tick(void *p)
 		static uint64_t last_menu_redraw_us;
 		uint64_t now = sceKernelGetProcessTimeWide();
 
+		/* Cross held on the page as the menu opened: let go there */
+		if (press_drag.live && the_gw->bw != NULL) {
+			press_drag.live = false;
+			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_UP, false,
+				       press_drag.x, press_drag.y);
+		}
 		if (now - last_menu_redraw_us > 250000) {
 			last_menu_redraw_us = now;
 			vita_menu_refresh();

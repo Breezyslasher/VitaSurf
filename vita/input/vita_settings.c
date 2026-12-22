@@ -34,6 +34,7 @@
 #include "netsurf/types.h"
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
+#include "framebuffer/schedule.h"
 
 #include "vita_platform.h"
 #include "vita_surface.h"
@@ -346,6 +347,26 @@ static void back_to_menu(void)
 
 static bool build(void);
 
+/* This screen in the new colours, from the scheduler: the row tapped is a
+ * widget of it, and its click is still being handled. */
+static void make_again(void *unused)
+{
+	bool open = vita_settings_is_open();
+
+	(void)unused;
+	if (window != NULL) {
+		fbtk_destroy_widget(window);
+		window = NULL;
+	}
+	vita_menu_restyle();
+	if (open && build()) {
+		fbtk_set_zorder(window, INT_MIN);
+		fbtk_set_mapping(window, true);
+		fbtk_request_redraw(fbtk);
+		update();
+	}
+}
+
 static void activate(int row)
 {
 	if (row < 0 || row > nshown)
@@ -369,14 +390,7 @@ static void activate(int row)
 	if (shown[row] == SET_DARK_MODE) {
 		/* this screen and the menu follow the option: made again
 		 * in the new colours, and shown again where they were */
-		fbtk_destroy_widget(window);
-		window = NULL;
-		vita_menu_restyle();
-		if (build()) {
-			fbtk_set_zorder(window, INT_MIN);
-			fbtk_set_mapping(window, true);
-			fbtk_request_redraw(fbtk);
-		}
+		framebuffer_schedule(0, make_again, NULL);
 	}
 	update();
 }
