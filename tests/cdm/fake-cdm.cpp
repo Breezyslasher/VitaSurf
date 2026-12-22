@@ -24,6 +24,7 @@
 #include <string.h>
 #include <locale.h>
 #include <langinfo.h>
+#include <link.h>
 #include <sstream>
 #include <semaphore.h>
 #include <setjmp.h>
@@ -148,6 +149,21 @@ public:
 			}
 			if (jumped != 1)
 				fail_ = "setjmp";
+		}
+		/* struct dl_phdr_info as glibc lays it out, its counts and
+		   the module's thread-local block among it */
+		{
+			auto one = [](struct dl_phdr_info *i, size_t n, void *d) {
+				if (n == sizeof(*i) && i->dlpi_phnum > 0 &&
+				    i->dlpi_adds == 1 && i->dlpi_subs == 0)
+					++*(int *)d;
+				return 0;
+			};
+			int seen_ok = 0;
+
+			dl_iterate_phdr(one, &seen_ok);
+			if (seen_ok != 1)
+				fail_ = "dl_iterate_phdr";
 		}
 		if (large_at[0] != large || *large_at[0] != 0 ||
 		    *large_at[1] != 0 || large[sizeof(large) / 2] != 0)

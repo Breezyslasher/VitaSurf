@@ -13,8 +13,7 @@
  * for the *64 functions, struct timespec two 32-bit words. Where this
  * system's newlib has a function of the same ABI (memcpy, strlen, the
  * maths), the resolver gives it as it is; everything else is a g_
- * function here. errno is glibc's numbers, kept a thread at a time
- * (__errno_location). pthread objects are glibc's sizes, zero when made
+ * function here. errno holds glibc's numbers. pthread objects are glibc's sizes, zero when made
  * by a static initialiser, so each holds a pointer to this system's own
  * object in its first word, made at first use.
  */
@@ -62,6 +61,7 @@
 #define G_ENOTTY 25
 #define G_EDEADLK 35
 #define G_ENOSYS 38
+#define G_EOVERFLOW 75
 #define G_EILSEQ 84
 #define G_ETIMEDOUT 110
 
@@ -123,30 +123,14 @@ static void refused(const char *fmt, ...)
 	cdm_log("cdm: refused: %s", buf);
 }
 
-/* ---- errno ---- */
-static pthread_key_t errno_key;
-static pthread_once_t errno_once = PTHREAD_ONCE_INIT;
-
-static void errno_key_make(void)
-{
-	pthread_key_create(&errno_key, free);
-}
-
+/* ---- errno ----
+ * This thread's own, so that what strtol, malloc or pow set here reaches the
+ * module. Those give ENOMEM, EINVAL, EDOM and ERANGE, which are the same
+ * numbers in newlib as in glibc; the numbers that differ are only ever set by
+ * the functions of this file, as glibc's (set_errno). */
 static int *g___errno_location(void)
 {
-	int *e;
-
-	pthread_once(&errno_once, errno_key_make);
-	e = pthread_getspecific(errno_key);
-	if (e == NULL) {
-		e = calloc(1, sizeof(int));
-		if (e == NULL) {
-			static int spare;
-			return &spare;
-		}
-		pthread_setspecific(errno_key, e);
-	}
-	return e;
+	return &errno;
 }
 
 static void set_errno(int e)
@@ -578,7 +562,11 @@ static int g_pthread_join(uint32_t th, void **ret)
 {
 	struct gthread *t = (struct gthread *)(uintptr_t)th;
 
-	return gerr(pthread_join(t->host, ret));
+	int r = pthread_join(t->host, ret);
+
+	if (r == 0)
+		free(t);
+	return gerr(r);
 }
 
 static int g_pthread_detach(uint32_t th)
@@ -1166,7 +1154,7 @@ static int g_openat(int32_t dirfd, const char *path, int32_t flags, ...)
 static int32_t g_read(int fd, void *buf, uint32_t n)
 {
 	if (fd == FD_RANDOM)
-		return random_fill(buf, n) ? (int32_t)n : -1;
+		return g_getrandom(buf, n, 0);
 	set_errno(G_EBADF);
 	return -1;
 }
@@ -1195,35 +1183,444 @@ static int g_access(const char *path, int32_t mode)
 	return -1;
 }
 
-/* stat64's layout: st_mode at 16, st_size at 48, 104 bytes */
-static int fill_stat_random(void *st)
+/* struct stat is 88 bytes and struct stat64 is 104; st_mode is at 16 in
+ * both, and all that is not 0 here */
+#define STAT_SIZE 88
+#define STAT64_SIZE 104
+
+static int fill_stat_random(void *st, size_t size)
 {
 	uint32_t mode = 0020666;	/* a character device */
 
-	memset(st, 0, 104);
+	memset(st, 0, size);
 	memcpy((uint8_t *)st + 16, &mode, 4);
 	return 0;
 }
 
-static int g_stat(const char *path, void *st)
+static int stat_path(const char *path, void *st, size_t size)
 {
 	if (strcmp(path, "/dev/urandom") == 0)
-		return fill_stat_random(st);
+		return fill_stat_random(st, size);
 	refused("stat %s", path);
 	set_errno(G_ENOENT);
 	return -1;
 }
 
-static int g_fstat(int fd, void *st)
+static int stat_fd(int fd, void *st, size_t size)
 {
 	if (fd == FD_RANDOM)
-		return fill_stat_random(st);
+		return fill_stat_random(st, size);
 	set_errno(G_EBADF);
 	return -1;
 }
 
+static int g_stat(const char *path, void *st) { return stat_path(path, st, STAT_SIZE); }
+static int g_stat64(const char *path, void *st) { return stat_path(path, st, STAT64_SIZE); }
+static int g_fstat(int fd, void *st) { return stat_fd(fd, st, STAT_SIZE); }
+static int g_fstat64(int fd, void *st) { return stat_fd(fd, st, STAT64_SIZE); }
 static int g_xstat(int ver, const char *path, void *st) { (void)ver; return g_stat(path, st); }
+static int g_xstat64(int ver, const char *path, void *st) { (void)ver; return g_stat64(path, st); }
 static int g_fxstat(int ver, int fd, void *st) { (void)ver; return g_fstat(fd, st); }
+static int g_fxstat64(int ver, int fd, void *st) { (void)ver; return g_fstat64(fd, st); }
+
+/* ---- printf ----
+ * glibc's, and not this system's: newlib's refuses a size past INT_MAX,
+ * which is what the fortified sprintf gives for a buffer it does not know the
+ * size of, and may have been built without the 64-bit and size_t formats. */
+struct gout {
+	char *d;
+	size_t cap;	/* bytes at d, its NUL one of them; 0 for none */
+	size_t len;	/* the whole text's length, written or not */
+};
+
+static void put_n(struct gout *o, const char *s, size_t n)
+{
+	if (o->len < o->cap) {
+		size_t room = o->cap - o->len;
+
+		memcpy(o->d + o->len, s, n < room ? n : room);
+	}
+	o->len = n > SIZE_MAX - o->len ? SIZE_MAX : o->len + n;
+}
+
+static void put_run(struct gout *o, char c, int n)
+{
+	char run[32];
+
+	memset(run, c, sizeof(run));
+	for (; n > 0; n -= (int)sizeof(run))
+		put_n(o, run, n < (int)sizeof(run) ? (size_t)n : sizeof(run));
+}
+
+struct gspec {
+	bool left, plus, space, alt, zero;
+	int width, prec;	/* prec -1 for none given */
+};
+
+/* a prefix (a sign, 0x), zeros and the text, padded to the width */
+static void put_field(struct gout *o, const struct gspec *f,
+		      const char *prefix, int zeros, const char *text, size_t n)
+{
+	size_t plen = strlen(prefix), have = plen + (size_t)zeros + n;
+	int pad = f->width > 0 && (size_t)f->width > have ?
+		(int)((size_t)f->width - have) : 0;
+
+	if (!f->left)
+		put_run(o, ' ', pad);
+	put_n(o, prefix, plen);
+	put_run(o, '0', zeros);
+	put_n(o, text, n);
+	if (f->left)
+		put_run(o, ' ', pad);
+}
+
+static void put_int(struct gout *o, const struct gspec *f, uint64_t v,
+		    bool neg, bool is_signed, char conv)
+{
+	char digits[24];
+	const char *set = conv == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+	const char *prefix = "";
+	unsigned int base = conv == 'o' ? 8 : conv == 'x' || conv == 'X' || conv == 'p' ?
+		16 : 10;
+	size_t at = sizeof(digits), n;
+	int zeros = 0;
+	bool nonzero = v != 0;
+
+	if (is_signed)
+		prefix = neg ? "-" : f->plus ? "+" : f->space ? " " : "";
+	else if (base == 16 && f->alt && nonzero)
+		prefix = conv == 'X' ? "0X" : conv != 'p' ? "0x" :
+			f->plus ? "+0x" : f->space ? " 0x" : "0x";
+	while (v != 0) {
+		digits[--at] = set[v % base];
+		v /= base;
+	}
+	n = sizeof(digits) - at;
+	if (f->prec >= 0)
+		zeros = (size_t)f->prec > n ? f->prec - (int)n : 0;
+	else if (!nonzero)
+		zeros = 1;
+	if (base == 8 && f->alt && zeros == 0)
+		zeros = 1;
+	if (f->zero && !f->left && f->prec < 0) {
+		size_t have = strlen(prefix) + (size_t)zeros + n;
+
+		if (f->width > 0 && (size_t)f->width > have)
+			zeros += (int)((size_t)f->width - have);
+	}
+	put_field(o, f, prefix, zeros, digits + at, n);
+}
+
+/* a double, as this system writes it; a long double is one on 32-bit ARM */
+static bool put_double(struct gout *o, const struct gspec *f, double v, char conv)
+{
+	char spec[16], some[400], *all = some;
+	int n, at = 0;
+
+	spec[at++] = '%';
+	if (f->left) spec[at++] = '-';
+	if (f->plus) spec[at++] = '+';
+	if (f->space) spec[at++] = ' ';
+	if (f->alt) spec[at++] = '#';
+	if (f->zero) spec[at++] = '0';
+	spec[at++] = '*';
+	spec[at++] = '.';
+	spec[at++] = '*';
+	spec[at++] = conv;
+	spec[at] = '\0';
+	/* a precision under 0 counts as none given */
+	n = snprintf(some, sizeof(some), spec, f->width, f->prec, v);
+	if (n >= (int)sizeof(some)) {
+		all = malloc((size_t)n + 1);
+		if (all == NULL)
+			return false;
+		n = snprintf(all, (size_t)n + 1, spec, f->width, f->prec, v);
+	}
+	if (n > 0)
+		put_n(o, all, (size_t)n);
+	if (all != some)
+		free(all);
+	return n >= 0;
+}
+
+static int spec_number(const char **p)
+{
+	int n = 0;
+
+	while (**p >= '0' && **p <= '9') {
+		n = n > 100000000 ? n : n * 10 + (**p - '0');
+		(*p)++;
+	}
+	return n;
+}
+
+/* a format with numbered arguments (%1$s), which this system reads */
+static bool numbered_args(const char *fmt)
+{
+	const char *p = fmt;
+
+	while ((p = strchr(p, '%')) != NULL) {
+		p++;
+		if (*p == '%') {
+			p++;
+			continue;
+		}
+		while (*p >= '0' && *p <= '9')
+			p++;
+		if (*p == '$')
+			return true;
+	}
+	return false;
+}
+
+static int g_vsnprintf(char *d, size_t cap, const char *fmt, va_list ap)
+{
+	enum { L_HH, L_H, L_NONE, L_L, L_LL, L_Z } len;
+	struct gout o = { d, cap, 0 };
+	const char *p = fmt, *q;
+	int was = errno;
+
+	if (numbered_args(fmt))
+		return vsnprintf(d, cap > INT32_MAX ? INT32_MAX : cap, fmt, ap);
+	for (;;) {
+		struct gspec f = { false, false, false, false, false, 0, -1 };
+		bool more = true;
+		char c;
+
+		for (q = p; *q != '\0' && *q != '%'; q++)
+			;
+		put_n(&o, p, (size_t)(q - p));
+		if (*q == '\0')
+			break;
+		p = q + 1;
+		while (more) {
+			switch (*p) {
+			case '-': f.left = true; break;
+			case '+': f.plus = true; break;
+			case ' ': f.space = true; break;
+			case '#': f.alt = true; break;
+			case '0': f.zero = true; break;
+			case '\'': case 'I': break;	/* nothing in the C locale */
+			default: more = false; continue;
+			}
+			p++;
+		}
+		if (*p == '*') {
+			f.width = va_arg(ap, int);
+			if (f.width < 0) {
+				f.left = true;
+				f.width = f.width == INT32_MIN ? 0 : -f.width;
+			}
+			p++;
+		} else {
+			f.width = spec_number(&p);
+		}
+		if (*p == '.') {
+			p++;
+			if (*p == '*') {
+				f.prec = va_arg(ap, int);
+				p++;
+			} else {
+				f.prec = spec_number(&p);
+			}
+			if (f.prec < 0)
+				f.prec = -1;
+		}
+		len = L_NONE;
+		switch (*p) {
+		case 'h':
+			len = L_H;
+			if (*++p == 'h') {
+				len = L_HH;
+				p++;
+			}
+			break;
+		case 'l':
+			len = L_L;
+			if (*++p == 'l') {
+				len = L_LL;
+				p++;
+			}
+			break;
+		case 'j': case 'q': case 'L':
+			len = L_LL;
+			p++;
+			break;
+		case 'z': case 't': case 'Z':
+			len = L_Z;
+			p++;
+			break;
+		default:
+			break;
+		}
+		c = *p;
+		if (c == '\0') {
+			set_errno(G_EINVAL);
+			return -1;
+		}
+		p++;
+		switch (c) {
+		case 'd': case 'i': {
+			int64_t v = len == L_LL ? va_arg(ap, int64_t) :
+				va_arg(ap, int32_t);
+
+			if (len == L_H)
+				v = (int16_t)v;
+			else if (len == L_HH)
+				v = (int8_t)v;
+			put_int(&o, &f, v < 0 ? 0 - (uint64_t)v : (uint64_t)v,
+				v < 0, true, c);
+			break;
+		}
+		case 'u': case 'o': case 'x': case 'X': {
+			uint64_t v = len == L_LL ? va_arg(ap, uint64_t) :
+				va_arg(ap, uint32_t);
+
+			if (len == L_H)
+				v = (uint16_t)v;
+			else if (len == L_HH)
+				v = (uint8_t)v;
+			put_int(&o, &f, v, false, false, c);
+			break;
+		}
+		case 'p': {
+			uint32_t v = (uint32_t)(uintptr_t)va_arg(ap, void *);
+
+			f.alt = true;
+			f.prec = -1;
+			if (v == 0)
+				put_field(&o, &f, "", 0, "(nil)", 5);
+			else
+				put_int(&o, &f, v, false, false, 'p');
+			break;
+		}
+		case 'c': case 'C': {
+			uint32_t v = va_arg(ap, uint32_t);
+			char ch = (char)v;
+
+			if ((c == 'C' || len == L_L) && v >= 128) {
+				set_errno(G_EILSEQ);
+				return -1;
+			}
+			put_field(&o, &f, "", 0, &ch, 1);
+			break;
+		}
+		case 's':
+			if (len != L_L) {
+				const char *s = va_arg(ap, const char *);
+				size_t n;
+
+				if (s == NULL)
+					s = f.prec >= 0 && f.prec < 6 ? "" : "(null)";
+				n = f.prec >= 0 ? strnlen(s, (size_t)f.prec) : strlen(s);
+				put_field(&o, &f, "", 0, s, n);
+				break;
+			}
+			/* fall through */
+		case 'S': {
+			static const uint32_t null[] = { '(', 'n', 'u', 'l', 'l',
+							 ')', 0 };
+			const uint32_t *s = va_arg(ap, const uint32_t *);
+			size_t n = 0, i;
+			int pad;
+
+			if (s == NULL)
+				s = null;
+			while ((f.prec < 0 || n < (size_t)f.prec) && s[n] != 0) {
+				if (s[n] >= 128) {
+					set_errno(G_EILSEQ);
+					return -1;
+				}
+				n++;
+			}
+			pad = f.width > 0 && (size_t)f.width > n ?
+				f.width - (int)n : 0;
+			if (!f.left)
+				put_run(&o, ' ', pad);
+			for (i = 0; i < n; i++) {
+				char ch = (char)s[i];
+
+				put_n(&o, &ch, 1);
+			}
+			if (f.left)
+				put_run(&o, ' ', pad);
+			break;
+		}
+		case 'f': case 'F': case 'e': case 'E':
+		case 'g': case 'G': case 'a': case 'A':
+			if (!put_double(&o, &f, va_arg(ap, double), c)) {
+				set_errno(G_ENOMEM);
+				return -1;
+			}
+			break;
+		case 'm': {
+			char text[24];
+
+			put_field(&o, &f, "", 0, text,
+				  (size_t)snprintf(text, sizeof(text), "error %d", was));
+			break;
+		}
+		case 'n': {
+			void *at = va_arg(ap, void *);
+
+			if (len == L_LL) {
+				int64_t v = (int64_t)o.len;
+				memcpy(at, &v, 8);
+			} else if (len == L_H) {
+				int16_t v = (int16_t)o.len;
+				memcpy(at, &v, 2);
+			} else if (len == L_HH) {
+				int8_t v = (int8_t)o.len;
+				memcpy(at, &v, 1);
+			} else {
+				int32_t v = (int32_t)o.len;
+				memcpy(at, &v, 4);
+			}
+			break;
+		}
+		case '%':
+			put_n(&o, "%", 1);
+			break;
+		default:	/* not a conversion: as it was written */
+			put_n(&o, q, (size_t)(p - q));
+			break;
+		}
+	}
+	if (cap > 0)
+		d[o.len < cap ? o.len : cap - 1] = '\0';
+	if (o.len > INT32_MAX) {
+		set_errno(G_EOVERFLOW);
+		return -1;
+	}
+	return (int)o.len;
+}
+
+static int g_snprintf(char *d, uint32_t n, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+
+	va_start(ap, fmt);
+	r = g_vsnprintf(d, n, fmt, ap);
+	va_end(ap);
+	return r;
+}
+
+static int g_vsprintf(char *d, const char *fmt, va_list ap)
+{
+	return g_vsnprintf(d, SIZE_MAX, fmt, ap);
+}
+
+static int g_sprintf(char *d, const char *fmt, ...)
+{
+	va_list ap;
+	int r;
+
+	va_start(ap, fmt);
+	r = g_vsprintf(d, fmt, ap);
+	va_end(ap);
+	return r;
+}
 
 /* stdio: stdout and stderr go to the log; no file is opened */
 struct gfile { const char *what; char line[160]; size_t at; };
@@ -1259,7 +1656,7 @@ static void out_text(struct gfile *f, const char *s, size_t n)
 static int g_vfprintf(struct gfile *f, const char *fmt, va_list ap)
 {
 	char buf[512];
-	int n = vsnprintf(buf, sizeof(buf), fmt, ap);
+	int n = g_vsnprintf(buf, sizeof(buf), fmt, ap);
 
 	if (n > 0)
 		out_text(f, buf, (size_t)n < sizeof(buf) ? (size_t)n : sizeof(buf) - 1);
@@ -1399,7 +1796,7 @@ static int g_vsnprintf_chk(char *s, uint32_t n, int flag, uint32_t sn,
 	(void)flag;
 	if (n > sn)
 		die("__vsnprintf_chk: %u bytes into %u", (unsigned int)n, (unsigned int)sn);
-	return vsnprintf(s, n, fmt, ap);
+	return g_vsnprintf(s, n, fmt, ap);
 }
 
 static int g_snprintf_chk(char *s, uint32_t n, int flag, uint32_t sn,
@@ -1417,8 +1814,13 @@ static int g_snprintf_chk(char *s, uint32_t n, int flag, uint32_t sn,
 static int g_vsprintf_chk(char *s, int flag, uint32_t sn, const char *fmt,
 			  va_list ap)
 {
+	/* 0xffffffff for a buffer whose size the compiler could not see */
+	int r = g_vsnprintf(s, sn, fmt, ap);
+
 	(void)flag;
-	return vsnprintf(s, sn, fmt, ap);
+	if (r >= 0 && (uint32_t)r >= sn)
+		die("__vsprintf_chk: %d bytes into %u", r, (unsigned int)sn);
+	return r;
 }
 
 static int g_sprintf_chk(char *s, int flag, uint32_t sn, const char *fmt, ...)
@@ -1625,8 +2027,10 @@ static uint32_t g_getuid(void) { return 0; }
 static int g_sched_getaffinity(int32_t pid, uint32_t size, uint8_t *mask)
 {
 	(void)pid;
-	if (size == 0)
+	if (size == 0) {
+		set_errno(G_EINVAL);
 		return -1;
+	}
 	memset(mask, 0, size);
 	mask[0] = 7;	/* the application's three cores */
 	return 0;
@@ -1644,7 +2048,14 @@ static int g_prctl(int32_t op, ...)
 static int g_getrlimit(int32_t res, uint32_t *lim)
 {
 	refused("getrlimit %d", (int)res);
-	lim[0] = lim[1] = 0xffffffffu;
+	lim[0] = lim[1] = 0xffffffffu;	/* RLIM_INFINITY */
+	return 0;
+}
+
+static int g_getrlimit64(int32_t res, uint64_t *lim)
+{
+	refused("getrlimit64 %d", (int)res);
+	lim[0] = lim[1] = UINT64_MAX;
 	return 0;
 }
 
@@ -1725,11 +2136,12 @@ struct g_phdr_info {
 	const void *phdr;
 	uint16_t phnum;
 	uint16_t pad;
-	uint32_t pad2;
-	uint64_t adds, subs;
+	uint64_t adds, subs;	/* at 16 and 24 */
 	uint32_t tls_modid;
 	void *tls_data;
 };
+typedef char g_phdr_info_is_40[sizeof(struct g_phdr_info) == 40 ||
+			       sizeof(void *) != 4 ? 1 : -1];
 
 struct phdr_walk { int (*cb)(struct g_phdr_info *, uint32_t, void *); void *data; };
 
@@ -2436,7 +2848,7 @@ static int32_t g_pread64(int fd, void *buf, uint32_t n, int64_t off)
 {
 	(void)off;
 	if (fd == FD_RANDOM)
-		return random_fill(buf, n) ? (int32_t)n : -1;
+		return g_getrandom(buf, n, 0);
 	set_errno(G_EBADF);
 	return -1;
 }
@@ -2465,13 +2877,13 @@ static int g_vasprintf_chk(char **out, int flag, const char *fmt, va_list ap)
 
 	(void)flag;
 	va_copy(again, ap);
-	n = vsnprintf(NULL, 0, fmt, ap);
+	n = g_vsnprintf(NULL, 0, fmt, ap);
 	if (n < 0 || (*out = malloc((size_t)n + 1)) == NULL) {
 		va_end(again);
 		*out = NULL;
 		return -1;
 	}
-	vsnprintf(*out, (size_t)n + 1, fmt, again);
+	g_vsnprintf(*out, (size_t)n + 1, fmt, again);
 	va_end(again);
 	return n;
 }
@@ -2545,9 +2957,16 @@ static char *g_strerror(int e)
 	return buf;
 }
 
-static int g_strerror_r(int e, char *buf, uint32_t n)
+/* glibc's strerror_r gives the text; __xpg_strerror_r is POSIX's */
+static char *g_strerror_r(int e, char *buf, uint32_t n)
 {
 	snprintf(buf, n, "error %d", e);
+	return buf;
+}
+
+static int g_xpg_strerror_r(int e, char *buf, uint32_t n)
+{
+	g_strerror_r(e, buf, n);
 	return 0;
 }
 
@@ -2602,7 +3021,7 @@ static const struct entry table[] = {
 	SAME(toupper), SAME(tolower), SAME(isalpha), SAME(isdigit), SAME(isspace),
 	SAME(isalnum), SAME(isxdigit), SAME(isupper), SAME(islower), SAME(isprint),
 	F("strerror", g_strerror), F("strerror_r", g_strerror_r),
-	F("__xpg_strerror_r", g_strerror_r),
+	F("__xpg_strerror_r", g_xpg_strerror_r),
 	F("__ctype_b_loc", g_ctype_b_loc), F("__ctype_tolower_loc", g_ctype_tolower_loc),
 	F("__ctype_toupper_loc", g_ctype_toupper_loc),
 	/* the C locale */
@@ -2677,7 +3096,8 @@ static const struct entry table[] = {
 	/* setjmp must be the routine itself, which keeps its caller's frame */
 	F("_setjmp", (setjmp)), F("setjmp", (setjmp)),
 	F("__longjmp_chk", g_longjmp_chk), F("longjmp", g_longjmp_chk),
-	SAME(snprintf), SAME(vsnprintf), SAME(sprintf), SAME(vsprintf),
+	F("snprintf", g_snprintf), F("vsnprintf", g_vsnprintf),
+	F("sprintf", g_sprintf), F("vsprintf", g_vsprintf),
 	SAME(sscanf), SAME(vsscanf),
 	F("__isoc99_sscanf", g_isoc99_sscanf), F("__isoc99_vsscanf", vsscanf),
 	F("__isoc23_sscanf", g_isoc99_sscanf),
@@ -2714,9 +3134,9 @@ static const struct entry table[] = {
 	F("open", g_open), F("open64", g_open), F("openat", g_openat),
 	F("__open_2", g_open), F("__open64_2", g_open),
 	F("read", g_read), F("write", g_write), F("close", g_close),
-	F("access", g_access), F("stat", g_stat), F("stat64", g_stat),
-	F("fstat", g_fstat), F("fstat64", g_fstat), F("__xstat", g_xstat),
-	F("__xstat64", g_xstat), F("__fxstat", g_fxstat), F("__fxstat64", g_fxstat),
+	F("access", g_access), F("stat", g_stat), F("stat64", g_stat64),
+	F("fstat", g_fstat), F("fstat64", g_fstat64), F("__xstat", g_xstat),
+	F("__xstat64", g_xstat64), F("__fxstat", g_fxstat), F("__fxstat64", g_fxstat64),
 	F("isatty", g_isatty),
 	/* time */
 	F("clock_gettime", g_clock_gettime), F("__clock_gettime64", g_clock_gettime64),
@@ -2794,7 +3214,7 @@ static const struct entry table[] = {
 	F("setenv", g_setenv), F("getuid", g_getuid), F("geteuid", g_getuid),
 	F("getgid", g_getuid), F("getegid", g_getuid),
 	F("sched_getaffinity", g_sched_getaffinity), F("prctl", g_prctl),
-	F("getrlimit", g_getrlimit), F("getrlimit64", g_getrlimit),
+	F("getrlimit", g_getrlimit), F("getrlimit64", g_getrlimit64),
 	F("sigemptyset", g_sigemptyset), F("sigfillset", g_sigfillset),
 	F("sigaddset", g_sigaddset), F("sigdelset", g_sigdelset),
 	F("sigaction", g_sigaction), F("sigprocmask", g_sigprocmask),
