@@ -48,6 +48,21 @@ void vita_input_caret_removed(struct gui_window *gw);
 /** The browser window the input layer is attached to, or NULL. */
 struct gui_window *vita_input_window(void);
 
+/** Open the keyboard for a web address, as Triangle does. */
+void vita_input_url_entry(void);
+
+/**
+ * Remember the image at a screen point, or the page itself when it is an
+ * image (the only kind found at -1, -1). False if there is none.
+ */
+bool vita_input_choose_image(int x, int y);
+
+/** Whether an image was found by the last choose. */
+bool vita_input_image_chosen(void);
+
+/** Save the chosen image, if it is still where it was. */
+void vita_input_save_image(void);
+
 /** The window started loading (throbber on). */
 void vita_input_load_started(struct gui_window *gw);
 

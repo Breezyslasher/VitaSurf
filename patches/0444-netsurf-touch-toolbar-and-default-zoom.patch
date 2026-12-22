@@ -1,0 +1,252 @@
+diff --git a/frontends/framebuffer/fbtk/bitmap.c b/frontends/framebuffer/fbtk/bitmap.c
+index 759b626d9..f50f11b99 100644
+--- a/frontends/framebuffer/fbtk/bitmap.c
++++ b/frontends/framebuffer/fbtk/bitmap.c
+@@ -53,6 +53,23 @@ fb_redraw_bitmap(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ 		nsfb_plot_rectangle_fill(nsfb, &bbox, widget->bg);
+ 	}
+ 
++	/* VitaSurf: a widget at least twice its image holds it at a whole
++	 * multiple of its size, in the middle, not stretched to fill */
++	{
++		int iw = widget->u.bitmap.bitmap->width;
++		int ih = widget->u.bitmap.bitmap->height;
++		int kx = (bbox.x1 - bbox.x0) / iw;
++		int ky = (bbox.y1 - bbox.y0) / ih;
++		int k = kx < ky ? kx : ky;
++
++		if (k >= 2) {
++			rect.x0 += (bbox.x1 - bbox.x0 - iw * k) / 2;
++			rect.y0 += (bbox.y1 - bbox.y0 - ih * k) / 2;
++			rect.x1 = rect.x0 + iw * k;
++			rect.y1 = rect.y0 + ih * k;
++		}
++	}
++
+ 	/* plot the image */
+ 	nsfb_plot_bitmap(nsfb,
+ 			 &rect,
+diff --git a/frontends/framebuffer/fbtk/text.c b/frontends/framebuffer/fbtk/text.c
+index 7e81249d1..857f5a818 100644
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -69,6 +69,11 @@ fb_text_font_style(fbtk_widget_t *widget, int *font_height, int *padding,
+ 	*font_height = FB_FONT_HEIGHT;
+ 	*padding = (widget->height - *padding - *font_height) / 2;
+ #endif
++	/* VitaSurf: a tall widget is tall to be touched, not for its text */
++	if (*font_height > 26) {
++		*padding += (*font_height - 26) / 2;
++		*font_height = 26;
++	}
+ 
+ 	font_style->family = PLOT_FONT_FAMILY_SANS_SERIF;
+ 	font_style->size = px_to_pt(*font_height * PLOT_STYLE_SCALE);
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index d7d2e5722..d7e665644 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1115,6 +1115,12 @@ static nserror set_defaults(struct nsoption_s *defaults)
+ 	for (idx=0; sys_colour_defaults[idx].nsc != NSOPTION_LISTEND; idx++) {
+ 		defaults[sys_colour_defaults[idx].nsc].value.c = sys_colour_defaults[idx].c;
+ 	}
++#ifdef __vita__
++	/* VitaSurf: a 5 inch screen of 960x544, so a page is laid out 640
++	 * CSS pixels wide, as on a phone. The default and not a line in
++	 * Choices, so that a zoom of 100% chosen from the menu is saved. */
++	defaults[NSOPTION_scale].value.i = 150;
++#endif
+ 	return NSERROR_OK;
+ }
+ 
+@@ -2010,6 +2016,21 @@ fb_localhistory_btn_clik(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ }
+ 
+ 
++/**
++ * The width of a toolbar item showing an image (VitaSurf): on a toolbar
++ * tall enough for the image at twice its size, wide enough for that and
++ * a margin, so there is something to hit with a finger. The bitmap
++ * widget draws the image at a whole multiple of its size in the middle.
++ */
++static int
++toolbar_item_width(const struct fbtk_bitmap *image, int toolbar_height)
++{
++	if (toolbar_height >= image->height * 2 + 4) {
++		return image->width * 2 + 20;
++	}
++	return image->width;
++}
++
+ /** Create a toolbar window and populate it with buttons. 
+  *
+  * The toolbar layout uses a character to define buttons type and position:
+@@ -2095,9 +2116,9 @@ create_toolbar(struct gui_window *gw,
+ 		case 'b': /* back */
+ 			widget = fbtk_create_button(toolbar, 
+ 						    (xdir == 1) ? xpos : 
+-						     xpos - left_arrow.width, 
++						     xpos - toolbar_item_width(&left_arrow, toolbar_height), 
+ 						    padding, 
+-						    left_arrow.width, 
++						    toolbar_item_width(&left_arrow, toolbar_height),
+ 						    -padding, 
+ 						    frame_col, 
+ 						    &left_arrow, 
+@@ -2109,9 +2130,9 @@ create_toolbar(struct gui_window *gw,
+ 		case 'l': /* local history */
+ 			widget = fbtk_create_button(toolbar,
+ 						    (xdir == 1) ? xpos : 
+-						     xpos - history_image.width,
++						     xpos - toolbar_item_width(&history_image, toolbar_height),
+ 						    padding,
+-						    history_image.width,
++						    toolbar_item_width(&history_image, toolbar_height),
+ 						    -padding,
+ 						    frame_col,
+ 						    &history_image,
+@@ -2123,9 +2144,9 @@ create_toolbar(struct gui_window *gw,
+ 		case 'f': /* forward */
+ 			widget = fbtk_create_button(toolbar,
+ 						    (xdir == 1)?xpos : 
+-						     xpos - right_arrow.width,
++						     xpos - toolbar_item_width(&right_arrow, toolbar_height),
+ 						    padding,
+-						    right_arrow.width,
++						    toolbar_item_width(&right_arrow, toolbar_height),
+ 						    -padding,
+ 						    frame_col,
+ 						    &right_arrow,
+@@ -2137,9 +2158,9 @@ create_toolbar(struct gui_window *gw,
+ 		case 'c': /* close the current window */
+ 			widget = fbtk_create_button(toolbar,
+ 						    (xdir == 1)?xpos : 
+-						     xpos - stop_image_g.width,
++						     xpos - toolbar_item_width(&stop_image_g, toolbar_height),
+ 						    padding,
+-						    stop_image_g.width,
++						    toolbar_item_width(&stop_image_g, toolbar_height),
+ 						    -padding,
+ 						    frame_col,
+ 						    &stop_image_g,
+@@ -2151,9 +2172,9 @@ create_toolbar(struct gui_window *gw,
+ 		case 's': /* stop  */
+ 			widget = fbtk_create_button(toolbar,
+ 						    (xdir == 1)?xpos : 
+-						     xpos - stop_image.width,
++						     xpos - toolbar_item_width(&stop_image, toolbar_height),
+ 						    padding,
+-						    stop_image.width,
++						    toolbar_item_width(&stop_image, toolbar_height),
+ 						    -padding,
+ 						    frame_col,
+ 						    &stop_image,
+@@ -2165,9 +2186,9 @@ create_toolbar(struct gui_window *gw,
+ 		case 'r': /* reload */
+ 			widget = fbtk_create_button(toolbar,
+ 						    (xdir == 1)?xpos : 
+-						     xpos - reload.width,
++						     xpos - toolbar_item_width(&reload, toolbar_height),
+ 						    padding,
+-						    reload.width,
++						    toolbar_item_width(&reload, toolbar_height),
+ 						    -padding,
+ 						    frame_col,
+ 						    &reload,
+@@ -2179,9 +2200,9 @@ create_toolbar(struct gui_window *gw,
+ 		case 't': /* throbber/activity indicator */
+ 			widget = fbtk_create_bitmap(toolbar,
+ 						    (xdir == 1)?xpos : 
+-						     xpos - throbber0.width,
++						     xpos - toolbar_item_width(&throbber0, toolbar_height),
+ 						    padding,
+-						    throbber0.width,
++						    toolbar_item_width(&throbber0, toolbar_height),
+ 						    -padding,
+ 						    frame_col, 
+ 						    &throbber0);
+@@ -2302,57 +2323,57 @@ resize_toolbar(struct gui_window *gw,
+ 		switch (*itmtype) {
+ 		case 'b': /* back */
+ 			widget = gw->back;
+-			x = (xdir == 1) ? xpos : xpos - left_arrow.width;
++			x = (xdir == 1) ? xpos : xpos - toolbar_item_width(&left_arrow, toolbar_height);
+ 			y = padding;
+-			w = left_arrow.width;
++			w = toolbar_item_width(&left_arrow, toolbar_height);
+ 			h = -padding;
+ 			break;
+ 
+ 		case 'l': /* local history */
+ 			widget = gw->history;
+-			x = (xdir == 1) ? xpos : xpos - history_image.width;
++			x = (xdir == 1) ? xpos : xpos - toolbar_item_width(&history_image, toolbar_height);
+ 			y = padding;
+-			w = history_image.width;
++			w = toolbar_item_width(&history_image, toolbar_height);
+ 			h = -padding;
+ 			break;
+ 
+ 		case 'f': /* forward */
+ 			widget = gw->forward;
+-			x = (xdir == 1) ? xpos : xpos - right_arrow.width;
++			x = (xdir == 1) ? xpos : xpos - toolbar_item_width(&right_arrow, toolbar_height);
+ 			y = padding;
+-			w = right_arrow.width;
++			w = toolbar_item_width(&right_arrow, toolbar_height);
+ 			h = -padding;
+ 			break;
+ 
+ 		case 'c': /* close the current window */
+ 			widget = gw->close;
+-			x = (xdir == 1) ? xpos : xpos - stop_image_g.width;
++			x = (xdir == 1) ? xpos : xpos - toolbar_item_width(&stop_image_g, toolbar_height);
+ 			y = padding;
+-			w = stop_image_g.width;
++			w = toolbar_item_width(&stop_image_g, toolbar_height);
+ 			h = -padding;
+ 			break;
+ 
+ 		case 's': /* stop  */
+ 			widget = gw->stop;
+-			x = (xdir == 1) ? xpos : xpos - stop_image.width;
++			x = (xdir == 1) ? xpos : xpos - toolbar_item_width(&stop_image, toolbar_height);
+ 			y = padding;
+-			w = stop_image.width;
++			w = toolbar_item_width(&stop_image, toolbar_height);
+ 			h = -padding;
+ 			break;
+ 
+ 		case 'r': /* reload */
+ 			widget = gw->reload;
+-			x = (xdir == 1) ? xpos : xpos - reload.width;
++			x = (xdir == 1) ? xpos : xpos - toolbar_item_width(&reload, toolbar_height);
+ 			y = padding;
+-			w = reload.width;
++			w = toolbar_item_width(&reload, toolbar_height);
+ 			h = -padding;
+ 			break;
+ 
+ 		case 't': /* throbber/activity indicator */
+ 			widget = gw->throbber;
+-			x = (xdir == 1) ? xpos : xpos - throbber0.width;
++			x = (xdir == 1) ? xpos : xpos - toolbar_item_width(&throbber0, toolbar_height);
+ 			y = padding;
+-			w = throbber0.width;
++			w = toolbar_item_width(&throbber0, toolbar_height);
+ 			h = -padding;
+ 			break;
+ 
+@@ -3052,6 +3073,12 @@ main(int argc, char** argv)
+ 	/* VitaSurf: settings changed from the menu override the bundled file */
+ 	nsoption_read(VITASURF_USER_CHOICES, nsoptions);
+ 	vita_options_floor();
++	/* a toolbar a finger can hit: 60 pixels is 7 mm on this screen,
++	 * where 36 was 4; a Choices file saved from the menu holds the
++	 * old height */
++	if (nsoption_int(fb_toolbar_size) < 60) {
++		nsoption_set_int(fb_toolbar_size, 60);
++	}
+ #endif
+ 	nsoption_commandline(&argc, argv, nsoptions);
+ 

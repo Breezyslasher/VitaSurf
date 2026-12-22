@@ -99,8 +99,20 @@
 /* Right stick pointer speed at full deflection, pixels per second. */
 #define POINTER_SPEED    700
 
-/* A touch that moves further than this (pixels) is a drag, not a tap. */
-#define DRAG_THRESHOLD   12
+/* A touch that moves further than this (pixels) is a drag, not a tap.
+ * The screen is about 220 pixels an inch, so this is under 3 mm: at 12 a
+ * finger's ordinary roll made taps into scrolls. */
+#define DRAG_THRESHOLD   24
+
+/* The touch sampler: how often it looks, how many changes it can hold for
+ * the main thread, and how old a tap may be and still be clicked. A tap
+ * older than that was made on a page that has likely changed since. */
+#define TOUCH_SAMPLE_US  8000
+#define TOUCH_RING       512
+#define TOUCH_STALE_MS   3000
+/* A finger held still this long is a long press. */
+#define LONG_PRESS_MS    500
+#define TOUCH_STACK_SIZE (16 * 1024)
 
 /* Focus rectangle overlay: outline thickness and colour (A8B8G8R8). */
 #define FOCUS_THICKNESS  3
@@ -155,6 +167,23 @@ struct vita_surface {
 	int pointer_acc_x;        /**< right stick sub-pixel movement, 16.16 */
 	int pointer_acc_y;
 
+	/*
+	 * What the panel did, recorded by the sampler thread so that a tap
+	 * made while the main thread is in a page's script is not lost.
+	 * The sampler alone writes the ring and touch_head, the main
+	 * thread alone touch_tail.
+	 */
+	SceUID touch_thread;      /**< negative: sampled from the main loop */
+	volatile bool touch_quit;
+	struct touch_sample {
+		uint32_t ms;
+		uint16_t x, y;    /**< screen pixels */
+		uint16_t down;
+	} touch_ring[TOUCH_RING];
+	volatile unsigned int touch_head;
+	volatile unsigned int touch_tail;
+	struct touch_sample touch_last; /**< the sampler's last record */
+
 	/* touch state */
 	bool touch_down;
 	bool touch_dragging;
@@ -162,6 +191,14 @@ struct vita_surface {
 	int touch_start_y;
 	int touch_x;              /**< last reported position */
 	int touch_y;
+	uint32_t touch_start_ms;
+	enum long_press {
+		LP_NONE,          /**< not held long enough */
+		LP_PENDING,       /**< for the input layer to look at */
+		LP_TAKEN,         /**< it did something with it */
+		LP_DECLINED       /**< nothing there: an ordinary touch */
+	} long_press;
+	bool long_released;       /**< the finger has left again */
 	int drag_dx;              /**< drag movement since the last read */
 	int drag_dy;
 
@@ -457,8 +494,10 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 		vs->resync_buttons = false;
 		vs->buttons = pad.buttons;
 		vs->repeat_mask = 0;
+		vs->touch_tail = vs->touch_head;	/* the dialog's touches */
 		vs->touch_down = false;
 		vs->touch_dragging = false;
+		vs->long_press = LP_NONE;
 		return;
 	}
 
@@ -529,35 +568,137 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 	}
 }
 
-/*
- * Touch: a tap (press and release without moving) is a click at the
- * touch point; moving the finger is a drag that scrolls the page, which
- * the input layer reads as deltas. Drags never reach NetSurf as mouse
- * movement, so they do not start text selections.
- */
-static void poll_touch(struct vita_surface *vs)
+/* Put what the panel reads now into the ring, if it changed. */
+static void touch_record(struct vita_surface *vs)
 {
 	SceTouchData touch;
+	struct touch_sample now;
+	unsigned int head = vs->touch_head;
+	unsigned int used = head - vs->touch_tail;
+	bool turned;
 
 	memset(&touch, 0, sizeof(touch));
 	if (sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) < 0) {
 		return;
 	}
 
-	if (touch.reportNum > 0) {
+	now = vs->touch_last;
+	now.down = touch.reportNum > 0;
+	if (now.down) {
 		/* the front panel reports at twice the screen resolution */
-		int x = touch.report[0].x / 2;
-		int y = touch.report[0].y / 2;
+		now.x = touch.report[0].x / 2;
+		now.y = touch.report[0].y / 2;
+	}
+	turned = now.down != vs->touch_last.down;
+	if (!turned && now.x == vs->touch_last.x &&
+	    now.y == vs->touch_last.y) {
+		return;
+	}
+	/* keep room for presses and releases when movement fills it */
+	if (used >= TOUCH_RING || (!turned && used >= TOUCH_RING - 32)) {
+		return;
+	}
+	now.ms = (uint32_t)(sceKernelGetProcessTimeWide() / 1000);
+	vs->touch_ring[head % TOUCH_RING] = now;
+	vs->touch_last = now;
+	__sync_synchronize();
+	vs->touch_head = head + 1;
+}
 
-		if (!vs->touch_down) {
-			vs->touch_down = true;
-			vs->touch_dragging = false;
-			vs->touch_start_x = x;
-			vs->touch_start_y = y;
-			vs->touch_x = x;
-			vs->touch_y = y;
-		} else if (x != vs->touch_x || y != vs->touch_y) {
-			if (!vs->touch_dragging &&
+static int touch_thread_main(SceSize args, void *argp)
+{
+	struct vita_surface *vs = *(struct vita_surface **)argp;
+
+	(void)args;
+	while (!vs->touch_quit) {
+		touch_record(vs);
+		sceKernelDelayThread(TOUCH_SAMPLE_US);
+	}
+	return sceKernelExitDeleteThread(0);
+}
+
+static void touch_start(struct vita_surface *vs)
+{
+	static struct vita_surface *arg;
+
+	arg = vs;
+	vs->touch_thread = sceKernelCreateThread("vitasurf_touch",
+		touch_thread_main, BUSY_PRIORITY, TOUCH_STACK_SIZE,
+		0, 0, NULL);
+	if (vs->touch_thread >= 0 &&
+	    sceKernelStartThread(vs->touch_thread, sizeof(arg), &arg) < 0) {
+		sceKernelDeleteThread(vs->touch_thread);
+		vs->touch_thread = -1;
+	}
+	if (vs->touch_thread < 0) {
+		vita_log("surface: no touch thread (0x%08x), so taps made "
+			 "while a page is busy are lost",
+			 (unsigned int)vs->touch_thread);
+	}
+}
+
+static void touch_stop(struct vita_surface *vs)
+{
+	if (vs->touch_thread >= 0) {
+		SceUInt timeout = 500000;
+
+		vs->touch_quit = true;
+		sceKernelWaitThreadEnd(vs->touch_thread, NULL, &timeout);
+		vs->touch_thread = -1;
+	}
+}
+
+/* A tap: move the pointer there and click. */
+static void queue_tap(struct vita_surface *vs, int x, int y)
+{
+	vs->last_tap_us = sceKernelGetProcessTimeWide();
+	queue_move(vs, x, y);
+	queue_key(vs, NSFB_EVENT_KEY_DOWN, NSFB_KEY_MOUSE_1);
+	queue_key(vs, NSFB_EVENT_KEY_UP, NSFB_KEY_MOUSE_1);
+}
+
+/*
+ * Touch: a tap (press and release without moving) is a click at the
+ * touch point; moving the finger is a drag that scrolls the page, which
+ * the input layer reads as deltas. Drags never reach NetSurf as mouse
+ * movement, so they do not start text selections.
+ *
+ * A finger held still is offered to the input layer as a long press,
+ * which it takes (an image) or declines, leaving an ordinary tap.
+ *
+ * The record is replayed in order: nothing more is taken while events
+ * are still queued, and a tap waits for a scroll made before it to be
+ * read, so that it lands where the finger saw it.
+ */
+static void poll_touch(struct vita_surface *vs)
+{
+	if (vs->touch_thread < 0) {
+		touch_record(vs);
+	}
+
+	while (vs->touch_tail != vs->touch_head && vs->qhead == vs->qtail) {
+		struct touch_sample t;
+		uint32_t age;
+		int x, y;
+
+		__sync_synchronize();
+		t = vs->touch_ring[vs->touch_tail % TOUCH_RING];
+		x = t.x;
+		y = t.y;
+
+		if (t.down) {
+			if (!vs->touch_down) {
+				vs->touch_down = true;
+				vs->touch_dragging = false;
+				vs->touch_start_x = x;
+				vs->touch_start_y = y;
+				vs->touch_start_ms = t.ms;
+				vs->long_press = LP_NONE;
+				vs->long_released = false;
+			} else if (vs->long_press == LP_PENDING ||
+				   vs->long_press == LP_TAKEN) {
+				/* a long press does not also scroll */
+			} else if (!vs->touch_dragging &&
 			    (abs(x - vs->touch_start_x) > DRAG_THRESHOLD ||
 			     abs(y - vs->touch_start_y) > DRAG_THRESHOLD)) {
 				vs->touch_dragging = true;
@@ -570,17 +711,44 @@ static void poll_touch(struct vita_surface *vs)
 			}
 			vs->touch_x = x;
 			vs->touch_y = y;
+		} else if (vs->touch_down) {
+			if (!vs->touch_dragging &&
+			    (vs->long_press == LP_NONE ||
+			     vs->long_press == LP_DECLINED)) {
+				if (vs->drag_dx != 0 || vs->drag_dy != 0) {
+					return;
+				}
+				age = (uint32_t)(sceKernelGetProcessTimeWide() /
+						 1000) - t.ms;
+				if (age > TOUCH_STALE_MS) {
+					vita_log("surface: tap at %d,%d dropped, "
+						 "%u ms old",
+						 vs->touch_start_x,
+						 vs->touch_start_y,
+						 (unsigned int)age);
+				} else if (vs->long_press == LP_NONE &&
+					   t.ms - vs->touch_start_ms >=
+					   LONG_PRESS_MS) {
+					/* held, and lifted before the main
+					 * thread saw it */
+					vs->long_press = LP_PENDING;
+				} else {
+					queue_tap(vs, vs->touch_start_x,
+						  vs->touch_start_y);
+				}
+			}
+			vs->long_released = true;
+			vs->touch_down = false;
+			vs->touch_dragging = false;
 		}
-	} else if (vs->touch_down) {
-		vs->touch_down = false;
-		if (!vs->touch_dragging) {
-			/* a tap: move the pointer there and click */
-			vs->last_tap_us = sceKernelGetProcessTimeWide();
-			queue_move(vs, vs->touch_start_x, vs->touch_start_y);
-			queue_key(vs, NSFB_EVENT_KEY_DOWN, NSFB_KEY_MOUSE_1);
-			queue_key(vs, NSFB_EVENT_KEY_UP, NSFB_KEY_MOUSE_1);
-		}
-		vs->touch_dragging = false;
+		vs->touch_tail++;
+	}
+
+	if (vs->touch_down && !vs->touch_dragging &&
+	    vs->long_press == LP_NONE && vs->touch_tail == vs->touch_head &&
+	    (uint32_t)(sceKernelGetProcessTimeWide() / 1000) -
+	    vs->touch_start_ms >= LONG_PRESS_MS) {
+		vs->long_press = LP_PENDING;
 	}
 }
 
@@ -1541,6 +1709,7 @@ static int vita_initialise(nsfb_t *nsfb)
 	sceCtrlSetSamplingMode(SCE_CTRL_MODE_ANALOG);
 	sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,
 				 SCE_TOUCH_SAMPLING_STATE_START);
+	touch_start(vs);
 
 	nsfb->surface_priv = vs;
 	the_nsfb = nsfb;
@@ -1569,6 +1738,7 @@ static int vita_finalise(nsfb_t *nsfb)
 		return 0;
 	}
 
+	touch_stop(vs);
 	sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT,
 				 SCE_TOUCH_SAMPLING_STATE_STOP);
 	busy_stop(vs);
@@ -1633,6 +1803,36 @@ void vita_surface_request_quit(void)
 {
 	if (the_nsfb != NULL && the_nsfb->surface_priv != NULL) {
 		queue_control(the_nsfb->surface_priv, NSFB_CONTROL_QUIT);
+	}
+}
+
+bool vita_surface_take_long_press(int *x, int *y)
+{
+	struct vita_surface *vs = the_nsfb != NULL ?
+			the_nsfb->surface_priv : NULL;
+
+	if (vs == NULL || vs->long_press != LP_PENDING) {
+		return false;
+	}
+	vs->long_press = LP_TAKEN;
+	*x = vs->touch_start_x;
+	*y = vs->touch_start_y;
+	return true;
+}
+
+void vita_surface_decline_long_press(void)
+{
+	struct vita_surface *vs = the_nsfb != NULL ?
+			the_nsfb->surface_priv : NULL;
+
+	if (vs == NULL || vs->long_press != LP_TAKEN) {
+		return;
+	}
+	if (vs->long_released) {
+		queue_tap(vs, vs->touch_start_x, vs->touch_start_y);
+		vs->long_press = LP_NONE;
+	} else {
+		vs->long_press = LP_DECLINED;
 	}
 }
 

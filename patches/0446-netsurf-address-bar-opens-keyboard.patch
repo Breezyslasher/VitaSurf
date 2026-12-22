@@ -1,0 +1,35 @@
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index d7e665644..9c16d2b93 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1988,6 +1988,18 @@ fb_url_enter(void *pw, char *text)
+ 	return 0;
+ }
+ 
++#ifdef __vita__
++/* VitaSurf: the address bar tapped */
++static int
++fb_url_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
++{
++	if (cbi->event->type == NSFB_EVENT_KEY_UP) {
++		vita_input_url_entry();
++	}
++	return 1;
++}
++#endif
++
+ static int
+ fb_url_move(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ {
+@@ -2232,6 +2244,11 @@ create_toolbar(struct gui_window *gw,
+ 						 fb_url_move, gw->bw);
+ 
+ 				gw->url = widget; /* keep reference */
++#ifdef __vita__
++				/* VitaSurf: a tap opens the system keyboard */
++				fbtk_set_handler(widget, FBTK_CBT_CLICK,
++						 fb_url_click, gw->bw);
++#endif
+ 
+ 				/* toolbar is complete */
+ 				xdir = 0;

@@ -67,5 +67,5 @@ min_reflow_period:200
 # Framebuffer toolkit sizes tuned for a 960x544 screen with touch. The
 # on-screen keyboard is the fallback when the system IME is unavailable.
 fb_furniture_size:22
-fb_toolbar_size:36
+fb_toolbar_size:60
 fb_osk:1

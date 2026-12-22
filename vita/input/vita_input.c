@@ -47,6 +47,7 @@
 #include "utils/errors.h"
 #include "utils/utils.h"
 #include "content/hlcache.h"
+#include "desktop/textarea.h"
 #include "utils/nsurl.h"
 #include "netsurf/types.h"
 #include "netsurf/browser_window.h"
@@ -73,6 +74,7 @@
 #include "vita_surface.h"
 #include "vita_input.h"
 #include "vita_ime.h"
+#include "vita_picture.h"
 #include "vita_menu.h"
 #include "vita_sitetest.h"
 
@@ -794,16 +796,58 @@ static void start_url_entry(void)
 /* ------------------------------------------------------------------------ */
 /* Form field text entry                                                    */
 
+/**
+ * The form field that has the focus, in the frame that takes the keys, or
+ * NULL. Asked of NetSurf rather than looked up by where the caret is, which
+ * missed fields in frames and in fixed or moved boxes.
+ */
+static struct form_control *focused_field(void)
+{
+	struct browser_window *bw;
+	html_content *html;
+
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return NULL;
+	}
+	bw = the_gw->bw->focus != NULL ? the_gw->bw->focus : the_gw->bw;
+	if (bw->current_content == NULL ||
+	    content_get_type(bw->current_content) != CONTENT_HTML) {
+		return NULL;
+	}
+	html = (html_content *)hlcache_handle_get_content(bw->current_content);
+	if (html->focus_type != HTML_FOCUS_TEXTAREA ||
+	    html->focus_owner.textarea == NULL) {
+		return NULL;
+	}
+	return html->focus_owner.textarea->gadget;
+}
+
 /** Type text into the focused form field, replacing what it holds. */
 static void type_into_field(const char *text)
 {
 	const unsigned char *p = (const unsigned char *)text;
+	struct form_control *gadget = focused_field();
 
-	if (the_gw == NULL) {
+	if (gadget == NULL || gadget->data.text.ta == NULL) {
+		vita_log("input: the field lost the focus, text not entered");
 		return;
 	}
-	browser_window_key_press(the_gw->bw, NS_KEY_SELECT_ALL);
+	form_gadget_sync_with_dom(gadget);
+	/* a password is not put in the keyboard, so nothing typed leaves it */
+	if (gadget->type == GADGET_PASSWORD ? *p == '\0' :
+	    gadget->value != NULL && strcmp(gadget->value, text) == 0) {
+		return;
+	}
+	/*
+	 * Empty the field itself, not by a selection for the first key to
+	 * replace, which left the old text with the new after it.
+	 */
+	browser_window_key_press(the_gw->bw, NS_KEY_CLEAR_SELECTION);
+	textarea_set_text(gadget->data.text.ta, "");
+	textarea_set_caret(gadget->data.text.ta, 0);
 	if (*p == '\0') {
+		/* a key and its removal, so the page hears it is empty */
+		browser_window_key_press(the_gw->bw, ' ');
 		browser_window_key_press(the_gw->bw, NS_KEY_DELETE_LEFT);
 		return;
 	}
@@ -842,36 +886,48 @@ static void type_into_field(const char *text)
 	}
 }
 
-/** Find the form control whose box contains a content point. */
-static struct form_control *gadget_at(int x, int y)
+/** Open the keyboard on the focused field, holding what the field holds. */
+static void open_field_keyboard(void *p)
 {
-	struct hlcache_handle *content = NULL;
-	int i;
+	struct form_control *gadget;
+	const char *initial = "";
+	const char *title = "Enter text";
 
-	if (!gather_targets(&content)) {
-		return NULL;
+	(void)p;
+	gadget = vita_ime_running() ? NULL : focused_field();
+	if (gadget == NULL) {
+		return;
 	}
-	for (i = 0; i < ntargets; i++) {
-		if (targets[i].gadget != NULL &&
-		    x >= targets[i].r.x0 && x < targets[i].r.x1 &&
-		    y >= targets[i].r.y0 && y < targets[i].r.y1) {
-			return targets[i].gadget;
-		}
+	/* a value the page's script set is not in the widget yet */
+	form_gadget_sync_with_dom(gadget);
+	ime_field_multiline = false;
+	switch (gadget->type) {
+	case GADGET_TEXTAREA:
+		ime_field_multiline = true;
+		break;
+	case GADGET_PASSWORD:
+		title = "Enter password";
+		break;
+	default:
+		break;
 	}
-	return NULL;
+	if (gadget->value != NULL && gadget->type != GADGET_PASSWORD) {
+		initial = gadget->value;
+	}
+	if (vita_ime_start(title, initial, ime_field_multiline) == 0) {
+		ime_for = IME_FIELD;
+	} else {
+		vita_log("input: IME unavailable for the form field");
+	}
 }
 
 void vita_input_caret(struct gui_window *gw, int x, int y, int height)
 {
 	struct vita_input_state st;
-	struct form_control *gadget;
 	uint64_t now = sceKernelGetProcessTimeWide();
 	bool activated;
-	const char *initial = "";
-	const char *title = "Enter text";
-	float scale;
 
-	(void)height;
+	(void)x; (void)y; (void)height;
 	if (gw != the_gw || vita_ime_running()) {
 		return;
 	}
@@ -892,38 +948,97 @@ void vita_input_caret(struct gui_window *gw, int x, int y, int height)
 		return;
 	}
 
-	scale = page_scale();
-	gadget = gadget_at((int)(x / scale), (int)(y / scale));
-	ime_field_multiline = false;
-	if (gadget != NULL) {
-		switch (gadget->type) {
-		case GADGET_TEXTAREA:
-			ime_field_multiline = true;
-			break;
-		case GADGET_PASSWORD:
-			title = "Enter password";
-			break;
-		default:
-			break;
-		}
-		if (gadget->value != NULL && gadget->type != GADGET_PASSWORD) {
-			initial = gadget->value;
-		}
-	}
-
 	/* the tap and its caret land in the same poll; consume the tap */
 	last_activation_us = 0;
-	if (vita_ime_start(title, initial, ime_field_multiline) == 0) {
-		ime_for = IME_FIELD;
-	} else {
-		vita_log("input: IME unavailable for the form field");
-	}
+	/* once the click is done with: the page's own handlers may change
+	 * the field or move the focus */
+	framebuffer_schedule(0, open_field_keyboard, NULL);
 }
 
 void vita_input_caret_removed(struct gui_window *gw)
 {
 	if (gw == the_gw) {
 		caret_active = false;
+	}
+}
+
+/* The image chosen to be saved: its address and where it was, not its
+ * handle, which a navigation would free. */
+static nsurl *chosen_url;
+static int chosen_x, chosen_y;
+
+/** The image at a screen point, or the page when it is an image. */
+static struct hlcache_handle *image_at(int x, int y)
+{
+	struct browser_window_features found;
+	struct hlcache_handle *page;
+	int bx, by, sx, sy, vw, vh;
+
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return NULL;
+	}
+	page = browser_window_get_content(the_gw->bw);
+	if (page == NULL) {
+		return NULL;
+	}
+	if (content_get_type(page) == CONTENT_IMAGE) {
+		return page;
+	}
+	viewport(&sx, &sy, &vw, &vh);
+	bx = x - fbtk_get_absx(the_gw->browser);
+	by = y - fbtk_get_absy(the_gw->browser);
+	if (x < 0 || bx < 0 || by < 0 || bx >= vw || by >= vh ||
+	    browser_window_get_features(the_gw->bw, bx + sx, by + sy,
+					&found) != NSERROR_OK ||
+	    found.object == NULL ||
+	    content_get_type(found.object) != CONTENT_IMAGE) {
+		return NULL;
+	}
+	return found.object;
+}
+
+bool vita_input_choose_image(int x, int y)
+{
+	struct hlcache_handle *image = image_at(x, y);
+
+	if (chosen_url != NULL) {
+		nsurl_unref(chosen_url);
+		chosen_url = NULL;
+	}
+	if (image == NULL) {
+		return false;
+	}
+	chosen_url = nsurl_ref(hlcache_handle_get_url(image));
+	chosen_x = x;
+	chosen_y = y;
+	return true;
+}
+
+bool vita_input_image_chosen(void)
+{
+	return chosen_url != NULL;
+}
+
+void vita_input_save_image(void)
+{
+	struct hlcache_handle *image;
+
+	if (chosen_url == NULL) {
+		return;
+	}
+	image = image_at(chosen_x, chosen_y);
+	if (image != NULL && nsurl_compare(hlcache_handle_get_url(image),
+					   chosen_url, NSURL_COMPLETE)) {
+		vita_picture_save(image, the_gw);
+	} else {
+		vita_log("input: the image to save has gone");
+	}
+}
+
+void vita_input_url_entry(void)
+{
+	if (the_gw != NULL && !vita_ime_running()) {
+		start_url_entry();
 	}
 }
 
@@ -2335,6 +2450,19 @@ static void tick(void *p)
 		}
 	}
 
+	{
+		int px, py;
+
+		if (vita_surface_take_long_press(&px, &py)) {
+			if (!vita_menu_is_open() && !vita_ime_running() &&
+			    vita_input_choose_image(px, py)) {
+				vita_menu_image_prompt();
+			} else {
+				vita_surface_decline_long_press();
+			}
+		}
+	}
+
 	switch (vita_ime_poll(text, sizeof(text))) {
 	case VITA_IME_DONE:
 		if (ime_for == IME_FIELD) {
@@ -2495,6 +2623,16 @@ bool vita_input_global_key(const nsfb_event_t *event)
 
 	case VITA_KEY_START:
 		if (down && !vita_ime_running()) {
+			/* what "Save image" means: under the pointer in
+			 * pointer mode, else the page if it is an image */
+			nsfb_bbox_t at;
+
+			if (pointer_mode && nsfb_cursor_loc_get(
+					fbtk_get_nsfb(the_gw->browser), &at)) {
+				vita_input_choose_image(at.x0, at.y0);
+			} else {
+				vita_input_choose_image(-1, -1);
+			}
 			drop_focus();
 			vita_menu_toggle();
 		}

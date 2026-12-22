@@ -1583,13 +1583,17 @@ W.dispatchEvent=function(e){return NV.__vitaDispatch(null,e);};
    page's assignment puts its own value in their place. They could not
    be taken off a worker's global, which has none of them. */
 [['innerWidth',2],['outerWidth',2],['innerHeight',3],['outerHeight',3],['scrollX',0],['pageXOffset',0],['scrollY',1],['pageYOffset',1]].forEach(function(e){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,get:function(){return viewport()[e[1]];},set:function(v){Object.defineProperty(W,e[0],{configurable:true,enumerable:true,writable:true,value:v});}});});
-W.devicePixelRatio=1;
+/* the page zoom: window pixels to a CSS pixel */
+function pixelRatio(){return viewport()[4]||1;}
+Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,get:pixelRatio,set:function(v){Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,writable:true,value:v});}});
 /* Frame relationships. Scripts test self !== top to find out whether they
    are framed, and a missing top is a ReferenceError that takes the script
    out: Google's page header does exactly that. */
 W.frames=W;W.opener=null;
 try{Object.defineProperty(W,'length',{configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
-W.screen={width:960,height:544,availWidth:960,availHeight:544,colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
+/* the panel's 960x544 in CSS pixels, as a phone reports its screen */
+var screenW=Math.round(960/pixelRatio()),screenH=Math.round(544/pixelRatio());
+W.screen={width:screenW,height:screenH,availWidth:screenW,availHeight:screenH,colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
 W.focus=W.blur=W.stop=W.print=W.close=function(){};W.open=function(){return null;};
 function scrollArgs(a,b){if(a&&typeof a==='object')return [Number(a.left)||0,Number(a.top)||0];return [Number(a)||0,Number(b)||0];}
 W.scrollTo=W.scroll=function(a,b){var p=scrollArgs(a,b);NV.__vitaScrollTo(p[0],p[1]);};
@@ -1819,7 +1823,10 @@ W.getComputedStyle=function(el,pseudo){return computedStyle(el,pseudo);};
 /* A media query evaluator over the real viewport. Handles the features
    responsive sites actually branch on; anything else is false. */
 function mediaFeature(name,value){var s=viewport(),w=s[2],h=s[3],n=parseFloat(value);
+ var ratio=s[4]||1;
  if(/em$/.test(value))n*=16;
+ /* a resolution in dots per px */
+ var dots=/dpi$/.test(value)?n/96:/dpcm$/.test(value)?n*2.54/96:n;
  switch(name){
  case 'width':return w===n;case 'min-width':return w>=n;case 'max-width':return w<=n;
  case 'height':return h===n;case 'min-height':return h>=n;case 'max-height':return h<=n;
@@ -1840,8 +1847,9 @@ function mediaFeature(name,value){var s=viewport(),w=s[2],h=s[3],n=parseFloat(va
  case 'pointer':case 'any-pointer':return value==='coarse';
  case 'hover':case 'any-hover':return value==='none';
  case 'display-mode':return value==='fullscreen'||value==='browser';
- case 'resolution':case 'min-resolution':return name==='min-resolution'?1>=n:n===1;
- case 'max-resolution':return 1<=n;
+ case 'resolution':return Math.abs(ratio-dots)<0.001;
+ case 'min-resolution':return ratio>=dots-0.001;
+ case 'max-resolution':return ratio<=dots+0.001;
  case 'color':return true;case 'monochrome':return false;case 'grid':return false;
  case 'scripting':return value==='enabled';
  default:return false;}}

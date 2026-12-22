@@ -17644,6 +17644,8 @@ static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 	set_index(ctx, arr, 1, (int)(sy / scale));
 	set_index(ctx, arr, 2, (int)(vw / scale));
 	set_index(ctx, arr, 3, (int)(vh / scale));
+	/* window pixels to a CSS pixel, for devicePixelRatio and screen */
+	JS_SetPropertyUint32(ctx, arr, 4, JS_NewFloat64(ctx, scale));
 	return arr;
 }
 

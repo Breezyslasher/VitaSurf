@@ -84,6 +84,7 @@ Each phase must work on real hardware before the next one starts.
 ## Vita gotchas from earlier projects
 
 - TITLE_ID must be exactly 4 uppercase letters followed by 5 digits. A wrong format fails installation at 95-97%.
+- `time_t` is 32 bits, ending in 2038, so clamp any time computed from a server's or page's duration (patch 0445: a 20-year `Max-Age` cookie expired as it was set). The native harness has a 64-bit `time_t` and cannot see it.
 - Never use `%zu` or other size_t/64-bit format specifiers. They print garbage on the 32-bit Vita. Use `%d` or `%u` with explicit casts.
 - Vita3K can pass things that fail on hardware, especially IME and startup initialization. Hardware results are the source of truth.
 - ARMv7 needs stricter alignment than x86, and the native harness cannot see it. A struct member wanting 8-byte alignment (a `uint64_t`) makes any cast to that struct from a less-aligned pointer an error under the Vita build's `-Werror=cast-align`, while the same code compiles clean natively because gcc only warns for the host's alignment rules. Check a touched file with `gcc -c -Wcast-align=strict -Werror` before pushing, and prefer two `uint32_t` to one `uint64_t` in a struct reached by a cast.
@@ -130,6 +131,10 @@ Each phase must work on real hardware before the next one starts.
 | Select | Toggle pointer mode (right stick moves a pointer) |
 | Start | Menu: bookmarks, history, settings |
 | Front touch | Tap to click, drag to scroll |
+
+A thread samples the panel (`vita/surface/vita.c`), so a tap made while the main thread is busy is replayed when it is free, unless it is more than 3 s old by then; a touch that moves over 24 px is a drag. A finger held still for 500 ms on an image asks to save it, and is a tap anywhere else. "Save image" (that prompt, or the Start menu for an image page or the image under the pointer) saves the file as sent, a WebP as PNG (`vita/platform/vita_picture.c`): a JPEG, PNG or BMP through the system's photo export (`scePhotoExportFromFile`), which picks the folder and lists it in the Photos app, anything else or a refused export as a file in `ux0:picture/`. What Photos is given is kept plain (a progressive JPEG rewritten as baseline without loss, a PNG or WebP as 8-bit RGB on white), since it shows a grey "?" for what it cannot decode; saving runs a step at a time on the scheduler under a progress bar at the bottom left. History lists the 20 latest web pages, the start guide heads the bookmarks, and the Start menu sets or resets the home page. The Start menu (`vita/input/vita_menu.c`) is native widgets sized for touch: a two-column main view, Zoom, Settings and Tools views, and paged lists for bookmarks, history and downloads (L and R page, Circle goes back).
+
+Pages are zoomed to 150% by default (NetSurf's `scale` option, set in the frontend's `set_defaults`, patch 0444), so layout, media queries, `innerWidth` and `screen` see 640x363 CSS px and `devicePixelRatio` is 1.5. The toolbar is at least 60 px high (patch 0444, after `vita_options_floor`). Code that goes between window pixels and page pixels must apply the scale.
 
 ## Working rules
 

@@ -22,6 +22,15 @@ void vita_menu_toggle(void);
 /** Close the menu if it is open. */
 void vita_menu_close(void);
 
+/** Ask whether to save the image a long press chose. */
+void vita_menu_image_prompt(void);
+
+/**
+ * A progress bar at the bottom left: a label and how far, in percent.
+ * A negative percent takes it away.
+ */
+void vita_menu_progress(const char *label, int percent);
+
 /** True while the menu is on screen. */
 bool vita_menu_is_open(void);
 

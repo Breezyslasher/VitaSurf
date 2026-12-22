@@ -53,6 +53,13 @@ struct vita_input_state {
 void vita_surface_read_input(struct vita_input_state *out);
 
 /**
+ * A finger has been held still: where, once. Decline it if there is
+ * nothing to do there, and it is an ordinary tap after all.
+ */
+bool vita_surface_take_long_press(int *x, int *y);
+void vita_surface_decline_long_press(void);
+
+/**
  * Tell the surface a system dialog is on screen. While it is, the surface
  * presents every frame (dialogs composite through the GPU) and ignores
  * the controls, which the dialog owns.
