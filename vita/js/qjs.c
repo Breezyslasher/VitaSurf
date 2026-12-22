@@ -5662,326 +5662,120 @@ static JSValue node_remove_child(JSContext *ctx, JSValueConst this_val,
 
 }
 
-/* Replace the element's children with parsed HTML (innerHTML setter). */
-/*
- * How the HTML standard's fragment parser reads markup set on an element
- * (VitaSurf): with an HTML script, style, xmp, iframe, noembed, noframes,
- * noscript (script being on) or plaintext as its context, the whole
- * string is one text, as written; with a title or textarea, the same with
- * its character references decoded. No tag is made in either.
- */
-enum { INNER_MARKUP, INNER_RAWTEXT, INNER_RCDATA };
-
-static int inner_html_kind(struct dom_node *node)
+/* Take every child out of a node, or into another */
+static void move_children(struct dom_node *from, struct dom_node *to)
 {
-	static const char html_ns[] = "http://www.w3.org/1999/xhtml";
-	static const char *const raw[] = { "script", "style", "xmp", "iframe",
-		"noembed", "noframes", "noscript", "plaintext" };
-	dom_string *ns = NULL, *local = NULL;
-	char name[16];
-	int kind = INNER_MARKUP;
-	unsigned int i;
+	struct dom_node *child = NULL, *ref;
 
-	if (!node_is_element(node)) {
-		return INNER_MARKUP;
-	}
-	dom_node_get_namespace(node, &ns);
-	if (ns == NULL || dom_string_is(ns, html_ns, sizeof(html_ns) - 1)) {
-		dom_node_get_local_name(node, &local);
-		if (name_copy(local, name, sizeof(name), false)) {
-			for (i = 0; i < sizeof(raw) / sizeof(raw[0]); i++) {
-				if (strcasecmp(name, raw[i]) == 0) {
-					kind = INNER_RAWTEXT;
-				}
-			}
-			if (strcasecmp(name, "title") == 0 ||
-			    strcasecmp(name, "textarea") == 0) {
-				kind = INNER_RCDATA;
-			}
-		}
-	}
-	if (ns != NULL) dom_string_unref(ns);
-	if (local != NULL) dom_string_unref(local);
-	return kind;
-}
-
-/*
- * RCDATA's text: hubbub's own tokenizer decodes the references inside a
- * textarea, given every "<" as "&lt;" so nothing can end it, and a line
- * feed first for the one the tree builder drops after a textarea's tag.
- * Returns a buffer to free, or NULL.
- */
-static char *inner_rcdata_decode(struct dom_document *doc, const char *html,
-				 size_t len, size_t *out_len)
-{
-	dom_hubbub_parser_params params;
-	dom_hubbub_parser *parser = NULL;
-	struct dom_document_fragment *fragment = NULL;
-	struct dom_node *n = NULL, *next = NULL;
-	dom_string *text = NULL;
-	char *buf, *out = NULL;
-	size_t i, j = 0, lt = 0;
-	int depth;
-
-	for (i = 0; i < len; i++) {
-		if (html[i] == '<') lt++;
-	}
-	buf = malloc(len + lt * 3 + 1);
-	if (buf == NULL) {
-		return NULL;
-	}
-	for (i = 0; i < len; i++) {
-		if (html[i] == '<') {
-			memcpy(buf + j, "&lt;", 4);
-			j += 4;
-		} else {
-			buf[j++] = html[i];
-		}
-	}
-	memset(&params, 0, sizeof(params));
-	params.enc = "UTF-8";
-	params.fix_enc = true;
-	params.enable_script = false;
-	dom_document_quiet_mutations(doc, +1);
-	if (dom_hubbub_fragment_parser_create(&params, doc, &parser,
-					      &fragment) != DOM_HUBBUB_OK ||
-	    dom_hubbub_parser_parse_chunk(parser,
-			(const uint8_t *)"<body><textarea>\n", 17) !=
-	    DOM_HUBBUB_OK ||
-	    dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)buf, j) !=
-	    DOM_HUBBUB_OK ||
-	    dom_hubbub_parser_completed(parser) != DOM_HUBBUB_OK) {
-		goto done;
-	}
-	/* the fragment's html, its body, the textarea */
-	dom_node_get_first_child(fragment, &n);
-	for (depth = 0; depth < 3 && n != NULL; depth++) {
-		next = NULL;
-		if (depth == 1) {
-			/* past the head */
-			while (n != NULL && !node_is_element(n)) {
-				dom_node_get_next_sibling(n, &next);
-				dom_node_unref(n);
-				n = next;
-				next = NULL;
-			}
-			if (n == NULL) break;
-			dom_node_get_next_sibling(n, &next);
-			dom_node_unref(n);
-			n = next;
-			next = NULL;
-			if (n == NULL) break;
-		}
-		if (depth < 2) {
-			dom_node_get_first_child(n, &next);
-			dom_node_unref(n);
-			n = next;
-		}
-	}
-	if (n != NULL && dom_node_get_text_content(n, &text) == DOM_NO_ERR) {
-		size_t tl = text != NULL ? dom_string_byte_length(text) : 0;
-
-		out = malloc(tl + 1);
-		if (out != NULL) {
-			if (tl > 0) memcpy(out, dom_string_data(text), tl);
-			out[tl] = '\0';
-			*out_len = tl;
-		}
-	}
-done:
-	dom_document_quiet_mutations(doc, -1);
-	if (text != NULL) dom_string_unref(text);
-	if (n != NULL) dom_node_unref(n);
-	if (parser != NULL) dom_hubbub_parser_destroy(parser);
-	if (fragment != NULL) dom_node_unref(fragment);
-	free(buf);
-	return out;
-}
-
-/* innerHTML on a raw text or RCDATA element: its children become the one
-   text, newlines normalised and a NUL the replacement character as the
-   parser's input stream has them */
-static void set_inner_text(struct dom_node *node, struct dom_document *doc,
-			   const char *html, size_t len, int kind)
-{
-	struct dom_node *child = NULL, *cref = NULL;
-	struct dom_text *text = NULL;
-	char *decoded = NULL, *buf;
-	const char *src = html;
-	size_t n = len, i, j = 0;
-	dom_string *d;
-
-	if (kind == INNER_RCDATA && len > 0) {
-		decoded = inner_rcdata_decode(doc, html, len, &n);
-		if (decoded == NULL) {
-			return;
-		}
-		src = decoded;
-	}
-	buf = malloc(n * 3 + 1);
-	if (buf == NULL) {
-		free(decoded);
-		return;
-	}
-	for (i = 0; i < n; i++) {
-		if (src[i] == '\r') {
-			buf[j++] = '\n';
-			if (i + 1 < n && src[i + 1] == '\n') i++;
-		} else if (src[i] == '\0') {
-			memcpy(buf + j, "\xef\xbf\xbd", 3);
-			j += 3;
-		} else {
-			buf[j++] = src[i];
-		}
-	}
-	free(decoded);
-	dom_node_get_first_child(node, &child);
-	while (child != NULL) {
-		cref = NULL;
-		dom_node_remove_child(node, child, &cref);
-		dom_node_unref(child);
-		if (cref) dom_node_unref(cref);
+	for (;;) {
 		child = NULL;
-		dom_node_get_first_child(node, &child);
-	}
-	if (j > 0) {
-		d = to_dom_string_len(buf, j);
-		if (d != NULL &&
-		    dom_document_create_text_node(doc, d, &text) == DOM_NO_ERR &&
-		    text != NULL) {
-			cref = NULL;
-			dom_node_append_child(node, (struct dom_node *)text,
-					      &cref);
-			if (cref) dom_node_unref(cref);
-			dom_node_unref((struct dom_node *)text);
-		}
-		if (d != NULL) dom_string_unref(d);
-	}
-	free(buf);
-}
-
-/**
- * The foreign element a fragment is parsed inside of, "svg" or "math", or
- * NULL for HTML content (VitaSurf): what an SVG or MathML element's
- * innerHTML is, but for the elements that hold HTML (the HTML standard's
- * HTML integration points).
- */
-static const char *inner_html_foreign(struct dom_node *node)
-{
-	static const char svg_ns[] = "http://www.w3.org/2000/svg";
-	static const char math_ns[] = "http://www.w3.org/1998/Math/MathML";
-	dom_string *ns = NULL, *local = NULL;
-	const char *in = NULL;
-	char name[16];
-
-	if (!node_is_element(node))
-		return NULL;
-	dom_node_get_namespace(node, &ns);
-	if (ns == NULL)
-		return NULL;
-	if (dom_string_is(ns, svg_ns, sizeof(svg_ns) - 1)) {
-		in = "svg";
-		dom_node_get_local_name(node, &local);
-		if (name_copy(local, name, sizeof(name), false) &&
-		    (strcasecmp(name, "foreignObject") == 0 ||
-		     strcasecmp(name, "desc") == 0 ||
-		     strcasecmp(name, "title") == 0)) {
-			in = NULL;
-		}
-		if (local != NULL) dom_string_unref(local);
-	} else if (dom_string_is(ns, math_ns, sizeof(math_ns) - 1)) {
-		in = "math";
-	}
-	dom_string_unref(ns);
-	return in;
-}
-
-/** Put the children of the element a foreign fragment was parsed in, the
- * section's first, in its place (VitaSurf). */
-static void inner_html_unwrap(struct dom_node *section, const char *name)
-{
-	struct dom_node *wrap = NULL, *child = NULL, *ref = NULL;
-	dom_string *local = NULL;
-	char is[16];
-	bool ours;
-
-	dom_node_get_first_child(section, &wrap);
-	if (wrap == NULL)
-		return;
-	if (node_is_element(wrap))
-		dom_node_get_local_name(wrap, &local);
-	ours = local != NULL && name_copy(local, is, sizeof(is), false) &&
-			strcasecmp(is, name) == 0;
-	if (local != NULL) dom_string_unref(local);
-	while (ours) {
-		child = NULL;
-		dom_node_get_first_child(wrap, &child);
+		dom_node_get_first_child(from, &child);
 		if (child == NULL)
 			break;
 		ref = NULL;
-		dom_node_remove_child(wrap, child, &ref);
+		if (dom_node_remove_child(from, child, &ref) != DOM_NO_ERR) {
+			dom_node_unref(child);
+			break;
+		}
 		if (ref) dom_node_unref(ref);
-		ref = NULL;
-		dom_node_insert_before(section, child, wrap, &ref);
-		if (ref) dom_node_unref(ref);
+		if (to != NULL) {
+			ref = NULL;
+			dom_node_append_child(to, child, &ref);
+			if (ref) dom_node_unref(ref);
+		}
 		dom_node_unref(child);
 	}
-	if (ours) {
-		ref = NULL;
-		dom_node_remove_child(section, wrap, &ref);
-		if (ref) dom_node_unref(ref);
-	}
-	dom_node_unref(wrap);
 }
 
-static void set_inner_html(struct dom_node *node, const char *html, size_t len)
+/**
+ * Markup parsed as what goes inside an element, by the HTML standard's
+ * fragment parsing algorithm, the element its context (VitaSurf): a tr's
+ * is cells, a script's or a title's is text, an SVG element's is SVG, and
+ * a <form> in a form's is no element. It had been parsed as a whole page's
+ * body, with a case made for each of those but the rows and cells of a
+ * table, whose tags were lost, and "<tr>" given to a tbody was its text.
+ *
+ * \param context  the element, or NULL or a fragment for a body's inside
+ * \param doc      the document to make the nodes in
+ * \param script   whether script runs in it: a noscript is text then
+ * \return a fragment whose one child, an html element, holds what there
+ *         was, a reference; or NULL
+ */
+static struct dom_document_fragment *parse_fragment(struct dom_node *context,
+		struct dom_document *doc, const char *html, size_t len,
+		bool script)
 {
-	const char *foreign = inner_html_foreign(node);
+	static const char svg_ns[] = "http://www.w3.org/2000/svg";
+	static const char math_ns[] = "http://www.w3.org/1998/Math/MathML";
 	dom_hubbub_parser_params params;
 	dom_hubbub_parser *parser = NULL;
-	struct dom_document *doc = NULL;
 	struct dom_document_fragment *fragment = NULL;
-	struct dom_node *child = NULL, *htmlnode = NULL, *body = NULL;
-	struct dom_nodelist *bodies = NULL;
-	uint64_t t_stage = now_ms();
+	struct dom_node *form = NULL;
+	char name[64] = "div";
+	bool ok;
 
-	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR) {
-		return;
-	}
-	if (doc == NULL) {
-		/*
-		 * libdom reports no owner document for a document node,
-		 * which is what document.innerHTML would hand us. Parsing
-		 * the fragment against a NULL document builds nodes with no
-		 * owner, and libdom's mutation dispatch reads the owner
-		 * without checking it.
-		 */
-		dom_node_type type = DOM_NODE_TYPE_COUNT;
-
-		if (dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
-		    type != DOM_DOCUMENT_NODE) {
-			return;
-		}
-		doc = (struct dom_document *)node;
-		dom_node_ref(node);
-	}
-	/*
-	 * A script built with innerHTML lost what followed each "<" in its
-	 * code, parsed as the inside of a body: BBC's and Yahoo's consent
-	 * stubs ("for(...;r<t;r++)") would not compile (VitaSurf).
-	 */
-	{
-		int kind = inner_html_kind(node);
-
-		if (kind != INNER_MARKUP) {
-			set_inner_text(node, doc, html, len, kind);
-			goto out;
-		}
-	}
 	memset(&params, 0, sizeof(params));
 	params.enc = "UTF-8";
 	params.fix_enc = true;
-	params.enable_script = false;
+	params.enable_script = script;
+	params.context = name;
+	params.context_ns = 'h';
+	if (context != NULL && node_is_element(context)) {
+		dom_string *ns = NULL, *local = NULL, *enc = NULL;
+		dom_string *key;
+		struct dom_node *up;
+
+		dom_node_get_namespace(context, &ns);
+		if (ns != NULL && dom_string_is(ns, svg_ns,
+						sizeof(svg_ns) - 1)) {
+			params.context_ns = 's';
+		} else if (ns != NULL && dom_string_is(ns, math_ns,
+						       sizeof(math_ns) - 1)) {
+			params.context_ns = 'm';
+			key = to_dom_string_len("encoding", 8);
+			if (key != NULL) {
+				dom_element_get_attribute(context, key, &enc);
+				dom_string_unref(key);
+			}
+			if (enc != NULL) {
+				const char *e = dom_string_data(enc);
+
+				params.context_holds_html =
+					strcasecmp(e, "text/html") == 0 ||
+					strcasecmp(e,
+						"application/xhtml+xml") == 0;
+				dom_string_unref(enc);
+			}
+		}
+		if (ns != NULL) dom_string_unref(ns);
+		/* a name too long to hold is none the parser knows */
+		dom_node_get_local_name(context, &local);
+		if (!name_copy(local, name, sizeof(name), false))
+			strcpy(name, "div");
+		if (local != NULL) dom_string_unref(local);
+
+		up = context;
+		dom_node_ref(up);
+		while (up != NULL && form == NULL) {
+			struct dom_node *next = NULL;
+			dom_html_element_type type;
+
+			if (node_is_element(up) &&
+			    dom_html_element_get_tag_type(up, &type) ==
+					DOM_NO_ERR &&
+			    type == DOM_HTML_ELEMENT_TYPE_FORM) {
+				form = up;
+				break;
+			}
+			dom_node_get_parent_node(up, &next);
+			dom_node_unref(up);
+			up = next;
+		}
+		params.context_form = form;
+	}
+	/* a template's contents are in a document without script */
+	if (strcasecmp(name, "template") == 0 && params.context_ns == 'h')
+		params.enable_script = false;
 	/*
 	 * Parse quietly (VitaSurf). The fragment parser is created on the
 	 * page's own document, so every node it built raised two mutation
@@ -5989,149 +5783,140 @@ static void set_inner_html(struct dom_node *node, const char *html, size_t len)
 	 * processing and the inline-handler hook -- for a subtree that is
 	 * not in the page yet. 415 KB of GitHub's markup took 870 ms to
 	 * parse that way. With the document quiet the nodes are marked
-	 * instead, and when they are moved into the target below, the
-	 * insert of each top-level node settles what its descendants are
-	 * owed, once.
+	 * instead, and when they are moved into the page, the insert of
+	 * each top-level node settles what its descendants are owed, once.
 	 */
 	dom_document_quiet_mutations(doc, +1);
-	if (dom_hubbub_fragment_parser_create(&params, doc, &parser,
-					      &fragment) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
-	/*
-	 * The fragment parser has no context element and starts as if at
-	 * the top of a page, where whitespace is thrown away until the
-	 * body opens: "<!> <!> <!>" came back as three comments with no
-	 * text between them, and Svelte, which walks a template's nodes
-	 * by count, stepped off the end. An element's markup is what goes
-	 * inside a body, so open one first. (Chromium's fragment parser
-	 * starts in the same "in body" mode for a div.)
-	 */
-	if (node != (struct dom_node *)doc &&
-	    dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)"<body>",
-					  6) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
-	/* an SVG element's markup is SVG (VitaSurf): parsed as a body's, a
-	 * framework filling an <svg> made HTML elements named rect and path */
-	if (foreign != NULL &&
-	    (dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)"<", 1) !=
-			DOM_HUBBUB_OK ||
-	     dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)foreign,
-			strlen(foreign)) != DOM_HUBBUB_OK ||
-	     dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)">", 1) !=
-			DOM_HUBBUB_OK)) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
-	if (dom_hubbub_parser_parse_chunk(parser, (const uint8_t *)html,
-					  len) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
-	if (dom_hubbub_parser_completed(parser) != DOM_HUBBUB_OK) {
-		dom_document_quiet_mutations(doc, -1);
-		goto out;
-	}
+	ok = dom_hubbub_fragment_parser_create(&params, doc, &parser,
+					       &fragment) == DOM_HUBBUB_OK &&
+		(len == 0 || dom_hubbub_parser_parse_chunk(parser,
+				(const uint8_t *)html, len) ==
+				DOM_HUBBUB_OK) &&
+		dom_hubbub_parser_completed(parser) == DOM_HUBBUB_OK;
 	dom_document_quiet_mutations(doc, -1);
+	if (parser != NULL) dom_hubbub_parser_destroy(parser);
+	if (form != NULL) dom_node_unref(form);
+	if (!ok && fragment != NULL) {
+		dom_node_unref(fragment);
+		fragment = NULL;
+	}
+	return fragment;
+}
+
+/* the document a node is in, or is: a reference, or NULL */
+static struct dom_document *node_document(struct dom_node *node)
+{
+	struct dom_document *doc = NULL;
+	dom_node_type type = DOM_NODE_TYPE_COUNT;
+
+	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR)
+		return NULL;
+	if (doc != NULL)
+		return doc;
+	/*
+	 * libdom reports no owner document for a document node, which is
+	 * what document.innerHTML would hand us. Parsing the fragment
+	 * against a NULL document builds nodes with no owner, and libdom's
+	 * mutation dispatch reads the owner without checking it.
+	 */
+	if (dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_DOCUMENT_NODE)
+		return NULL;
+	dom_node_ref(node);
+	return (struct dom_document *)node;
+}
+
+/* whether script runs in a document: the page's own */
+static bool document_scripts(JSContext *ctx, const struct dom_document *doc)
+{
+	const jsthread *thread = JS_GetContextOpaque(ctx);
+
+	return thread != NULL && thread->htmlc != NULL &&
+		(const void *)thread->htmlc->document == (const void *)doc;
+}
+
+/* Replace the element's children with parsed HTML (innerHTML setter). */
+static void set_inner_html(JSContext *ctx, struct dom_node *node,
+			   const char *html, size_t len)
+{
+	struct dom_document *doc = node_document(node);
+	struct dom_document_fragment *fragment;
+	struct dom_node *root = NULL;
+	uint64_t t_stage = now_ms();
+
+	if (doc == NULL) {
+		return;
+	}
+	fragment = len > 0 ? parse_fragment(node, doc, html, len,
+			document_scripts(ctx, doc)) : NULL;
 	vitasurf_ms_html_js_parse += (unsigned)(now_ms() - t_stage);
-	t_stage = now_ms();
-	/* empty the target */
-	dom_node_get_first_child(node, &child);
-	while (child != NULL) {
-		struct dom_node *cref = NULL;
-		dom_node_remove_child(node, child, &cref);
-		dom_node_unref(child);
-		if (cref) dom_node_unref(cref);
-		child = NULL;
-		dom_node_get_first_child(node, &child);
-	}
-	/*
-	 * Move what was parsed into the target, from the head as well as
-	 * the body. The fragment parser has no context element, so it
-	 * parses as a whole page: a leading script, and any style, link,
-	 * meta or title, land in the head. Taking only the body's children
-	 * dropped them, so el.innerHTML = "<style>..</style><p>" lost the
-	 * style and insertAdjacentHTML lost a leading script entirely.
-	 */
-	/*
-	 * A comment before the markup is a sibling of the <html> element,
-	 * not inside it, so the fragment's first child is the comment. The
-	 * code here used to require an element there and give up when it
-	 * found anything else -- after emptying the target -- so assigning
-	 * markup that opened with a comment wiped the element and put
-	 * nothing back. Build stamps are written exactly that way, and it
-	 * is how every one of YouTube's components lost its markup: the
-	 * template was empty, so the named nodes a component reads out of
-	 * it were all undefined.
-	 *
-	 * So walk the fragment's children: take an <html> element apart
-	 * section by section, and move anything else across as it stands.
-	 */
-	vitasurf_ms_html_js_empty += (unsigned)(now_ms() - t_stage);
-	t_stage = now_ms();
-	dom_node_get_first_child(fragment, &htmlnode);
-	while (htmlnode != NULL) {
-		struct dom_node *after = NULL, *cref = NULL;
-
-		dom_node_get_next_sibling(htmlnode, &after);
-		if (node_is_element(htmlnode)) {
-			struct dom_node *section = NULL;
-
-			dom_node_get_first_child(htmlnode, &section);
-			while (section != NULL) {
-				struct dom_node *next = NULL;
-
-				if (foreign != NULL)
-					inner_html_unwrap(section, foreign);
-				dom_node_get_first_child(section, &child);
-				while (child != NULL) {
-					cref = NULL;
-					dom_node_remove_child(section, child,
-							      &cref);
-					if (cref) dom_node_unref(cref);
-					cref = NULL;
-					dom_node_append_child(node, child,
-							      &cref);
-					if (cref) dom_node_unref(cref);
-					dom_node_unref(child);
-					child = NULL;
-					dom_node_get_first_child(section,
-								 &child);
-				}
-				dom_node_get_next_sibling(section, &next);
-				dom_node_unref(section);
-				section = next;
-			}
-		} else {
-			dom_node_type t = DOM_NODE_TYPE_COUNT;
-
-			/* A doctype is not a node an element can hold, and
-			 * fragment parsing ignores one anyway. */
-			dom_node_get_node_type(htmlnode, &t);
-			if (t != DOM_DOCUMENT_TYPE_NODE) {
-				cref = NULL;
-				dom_node_remove_child(fragment, htmlnode,
-						      &cref);
-				if (cref) dom_node_unref(cref);
-				cref = NULL;
-				dom_node_append_child(node, htmlnode, &cref);
-				if (cref) dom_node_unref(cref);
-			}
+	if (fragment != NULL || len == 0) {
+		t_stage = now_ms();
+		move_children(node, NULL);
+		vitasurf_ms_html_js_empty += (unsigned)(now_ms() - t_stage);
+		t_stage = now_ms();
+		if (fragment != NULL)
+			dom_node_get_first_child(fragment, &root);
+		if (root != NULL) {
+			move_children(root, node);
+			dom_node_unref(root);
 		}
-		dom_node_unref(htmlnode);
-		htmlnode = after;
+		vitasurf_ms_html_js_move += (unsigned)(now_ms() - t_stage);
 	}
-	vitasurf_ms_html_js_move += (unsigned)(now_ms() - t_stage);
-out:
-	if (parser) dom_hubbub_parser_destroy(parser);
-	if (doc) dom_node_unref(doc);
-	if (fragment) dom_node_unref(fragment);
-	if (htmlnode) dom_node_unref(htmlnode);
-	if (bodies) dom_nodelist_unref(bodies);
-	if (body) dom_node_unref(body);
+	if (fragment != NULL) dom_node_unref(fragment);
+	dom_node_unref(doc);
+}
+
+/*
+ * __vitaParseFragment(context, markup, document): a document fragment of
+ * what the markup is inside the context element, or a body for null.
+ */
+static JSValue win_vita_parse_fragment(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	struct dom_node *context = NULL, *of = NULL, *root = NULL;
+	struct dom_document_fragment *fragment;
+	struct dom_document *doc;
+	const char *html;
+	size_t len = 0;
+	JSValue r;
+
+	C_WHERE;
+	(void)this_val;
+	if (argc < 3) return JS_NULL;
+	if (JS_IsObject(argv[0])) {
+		context = of = this_node(ctx, argv[0]);
+		if (context == NULL) return JS_EXCEPTION;
+	} else {
+		of = this_node(ctx, argv[2]);
+		if (of == NULL) return JS_EXCEPTION;
+	}
+	html = JS_ToCStringLen(ctx, &len, argv[1]);
+	if (html == NULL) return JS_EXCEPTION;
+	doc = node_document(of);
+	if (doc == NULL) {
+		JS_FreeCString(ctx, html);
+		return JS_NULL;
+	}
+	vitasurf_js_html_sets++;
+	vitasurf_js_html_bytes += (unsigned) len;
+	fragment = parse_fragment(context, doc, html, len,
+				  document_scripts(ctx, doc));
+	JS_FreeCString(ctx, html);
+	dom_node_unref(doc);
+	if (fragment == NULL) return JS_NULL;
+	dom_node_get_first_child(fragment, &root);
+	if (root != NULL) {
+		struct dom_node *gone = NULL;
+
+		dom_node_remove_child(fragment, root, &gone);
+		if (gone) dom_node_unref(gone);
+		move_children(root, (struct dom_node *)fragment);
+		dom_node_unref(root);
+	}
+	r = wrap_node(ctx, (struct dom_node *)fragment);
+	dom_node_unref(fragment);
+	return r;
 }
 
 /* Whether markup holds a <slot tag, in any case: each '<' found with
@@ -6174,7 +5959,7 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 		vitasurf_js_html_bytes += (unsigned) len;
 		mark_tree_dirty(ctx, "innerHTML", node, NULL,
 				markup_has_slot(s, len));
-		set_inner_html(node, s, len);
+		set_inner_html(ctx, node, s, len);
 		JS_FreeCString(ctx, s);
 		notify_mutation(ctx, "childList", node,
 				target_snapshot(ctx, node), before);
@@ -26130,6 +25915,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaWatchMutations",
 			  JS_NewCFunction(ctx, win_vita_watch_mutations,
 					  "__vitaWatchMutations", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaParseFragment",
+			  JS_NewCFunction(ctx, win_vita_parse_fragment,
+					  "__vitaParseFragment", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaParseDocument",
 			  JS_NewCFunction(ctx, win_vita_parse_document,
 					  "__vitaParseDocument", 1));

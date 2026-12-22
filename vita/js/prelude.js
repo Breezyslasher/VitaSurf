@@ -889,51 +889,16 @@ P.animate=function(){return new FinishedAnimation();};
 P.getAnimations=function(){return [];};
 window.Animation=FinishedAnimation;
 
-/* Parse in the context that will hold the markup, and insert the whole
- * fragment at once. Inserting the parsed children one at a time through
- * prepend or after put them in backwards, and parsing everything inside
- * a div lost a table row: <tr> outside a table is dropped by the HTML
- * parser. */
+/* Markup as it is inside the element that will hold it, in a fragment of
+ * that element's document (a fragment made here and filled with nodes of
+ * the page's could not go into a document DOMParser made), to go in all at
+ * once: inserting the children one at a time through prepend or after put
+ * them in backwards. What goes into the html element is a body's, as
+ * insertAdjacentHTML's steps have it. */
 function parseInContext(host,html){
- /* Parse into the host's own document: a fragment built here and filled
-  * with nodes from the page document cannot be inserted into a document
-  * that DOMParser or createHTMLDocument made. */
- var tag=host&&host.tagName,tmp,f,wrap=null,HD=(host&&host.ownerDocument)||D;
- if(tag==='TABLE')wrap='table';
- else if(tag==='TBODY'||tag==='THEAD'||tag==='TFOOT')wrap='tbody';
- else if(tag==='TR')wrap='tr';
- else if(tag==='SELECT'||tag==='OPTGROUP')wrap='select';
- else if(tag==='COLGROUP')wrap='colgroup';
- f=HD.createDocumentFragment();
- if(host&&host.nodeType===1&&host.namespaceURI!=='http://www.w3.org/1999/xhtml'){
-  /* SVG's markup is parsed as an SVG element's */
-  tmp=HD.createElementNS(host.namespaceURI,host.nodeName);
-  tmp.innerHTML=String(html);
- }else if(wrap===null){
-  tmp=HD.createElement(tag&&tag!=='HTML'?tag:'div');
-  tmp.innerHTML=String(html);
- }else{
-  /* the parser only keeps a row or a cell inside the table it belongs
-     to, so build the table and dig back down to the same depth */
-  var outer=HD.createElement('div'),path;
-  if(wrap==='table'){outer.innerHTML='<table>'+String(html)+'</table>';path=['TABLE'];}
-  else if(wrap==='tbody'){outer.innerHTML='<table><tbody>'+String(html)+
-   '</tbody></table>';path=['TABLE','TBODY'];}
-  else if(wrap==='tr'){outer.innerHTML='<table><tbody><tr>'+String(html)+
-   '</tr></tbody></table>';path=['TABLE','TBODY','TR'];}
-  else if(wrap==='colgroup'){outer.innerHTML='<table><colgroup>'+String(html)+
-   '</colgroup></table>';path=['TABLE','COLGROUP'];}
-  else{outer.innerHTML='<select>'+String(html)+'</select>';path=['SELECT'];}
-  tmp=outer;
-  for(var pi=0;pi<path.length;pi++){
-   var next=null,cc=tmp.childNodes,ci;
-   for(ci=0;ci<cc.length;ci++)
-    if(cc[ci].nodeType===1&&cc[ci].tagName===path[pi]){next=cc[ci];break;}
-   if(!next)break;
-   tmp=next;}
- }
- while(tmp.firstChild)f.appendChild(tmp.firstChild);
- return f;}
+ if(host&&host.nodeType===1&&host.tagName==='HTML')host=null;
+ return NV.__vitaParseFragment(host&&host.nodeType===1?host:null,String(html),
+  (host&&host.ownerDocument)||D)||D.createDocumentFragment();}
 P.insertAdjacentHTML=function(where,html){
  needArgs(arguments.length,2,'insertAdjacentHTML');
  var w=String(where).toLowerCase(),parent=this.parentNode,f;
