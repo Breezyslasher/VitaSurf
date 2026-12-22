@@ -349,6 +349,49 @@ ROWS.forEach(function(r){
    Done in C (vita/js/ifaces.c): it was a tenth of the prelude's time */
 placeMembers(P,DOCP,PLACE,ROWS.map(function(r){return PROTO[r[0]];}),
  AT.HTMLElement,AT.Document,[[E,AT.Element],[N,AT.Node],[T,AT.EventTarget]]);
+/* open, write, writeln and close on a document other than the window's
+   (VitaSurf), as the window's own has them (prelude.js), but that no
+   script in it runs, as it has no window: one made by createHTMLDocument
+   or DOMParser, and the stand-in for a frame past the cap (frames.h),
+   which Google's ad script on bbc.com writes its advert into and threw.
+   What is written shows at once, but past SHOW characters, where each
+   write would parse all of it again, only once closed. */
+(function(){
+ var TEXT=new WeakMap(),SHOW=32768,slice=Array.prototype.slice;
+ function clear(el){while(el&&el.firstChild)el.removeChild(el.firstChild);}
+ function attrs(from,to){
+  if(!from||!to)return;
+  slice.call(to.attributes).forEach(function(a){to.removeAttribute(a.name);});
+  slice.call(from.attributes).forEach(function(a){
+   to.setAttribute(a.name,a.value);});}
+ function show(d){
+  var parse=NV.__vitaParseDocument,p=parse?parse(TEXT.get(d)):null;
+  if(!p||!p.documentElement)return;
+  attrs(p.documentElement,d.documentElement);
+  if(d.head)d.head.innerHTML=p.head?p.head.innerHTML:'';
+  if(d.body){attrs(p.body,d.body);d.body.innerHTML=p.body?p.body.innerHTML:'';}}
+ function write(d,list,end){
+  var t,i;
+  if(!TEXT.has(d))d.open();
+  t=TEXT.get(d);
+  for(i=0;i<list.length;i++)t+=String(list[i]);
+  t+=end;TEXT.set(d,t);
+  if(t.length<=SHOW)show(d);}
+ var M={
+  open:function(){TEXT.set(this,'');clear(this.head);clear(this.body);
+   return this;},
+  write:function(){write(this,arguments,'');},
+  writeln:function(){write(this,arguments,'\n');},
+  close:function(){
+   if(!TEXT.has(this))return;
+   if(TEXT.get(this).length>SHOW)show(this);
+   TEXT['delete'](this);}};
+ Object.keys(M).forEach(function(k){
+  Object.defineProperty(M[k],'length',{value:0,configurable:true});
+  define(DOCP,k,{value:M[k],writable:true,enumerable:true,configurable:true});});
+ define(DOCP,'readyState',{get:function(){return 'complete';},
+  enumerable:true,configurable:true});
+})();
 /* an attribute is an accessor on its interface's prototype, as WebIDL has
    it: what the prelude gave the document, an element or HTMLElement as a
    value (defaultView, implementation, hidden, visibilityState, referrer,
