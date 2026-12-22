@@ -1,0 +1,49 @@
+diff --git a/content/urldb.c b/content/urldb.c
+index 9c37eae..ada3f46 100644
+--- a/content/urldb.c
++++ b/content/urldb.c
+@@ -1875,17 +1875,24 @@ urldb_parse_avpair(struct cookie_internal_data *c,
+ 		 * attribute is ignored; and it wins over Expires, in
+ 		 * whichever order they come */
+ 		const char *d = (v[0] == '-') ? v + 1 : v;
+-		int temp;
++		long long temp;
++		time_t now;
+ 
+ 		if (*d == '\0' || strspn(d, "0123456789") != strlen(d))
+ 			return true;
+-		temp = atoi(v);
++		temp = strtoll(v, NULL, 10);
+ 		urldb_cookie_max_age = true;
++		now = time(NULL);
+ 		if (temp <= 0)
+ 			/* Special case - 0 or less means delete */
+ 			c->expires = 0;
++		else if (temp >= 0x7fffffffLL - now)
++			/* a 32-bit time_t ends in 2038: twenty years from
++			 * now came out in the past, and the cookie was
++			 * gone as it was set (VitaSurf) */
++			c->expires = (time_t)0x7fffffff;
+ 		else
+-			c->expires = time(NULL) + temp;
++			c->expires = now + (time_t)temp;
+ 	} else if (strcasecmp(n, "SameSite") == 0) {
+ 		if (strcasecmp(v, "None") == 0)
+ 			c->same_site = URLDB_SAMESITE_NONE;
+@@ -3865,8 +3872,14 @@ bool urldb_set_hsts_policy(struct nsurl *url, const char *header)
+ 	if (max_age == 0) {
+ 		h->hsts.expires = 0;
+ 		h->hsts.include_sub_domains = false;
+-	} else if ((time_t) (now + max_age) > h->hsts.expires) {
+-		h->hsts.expires = now + max_age;
++	} else {
++		/* as for a cookie's Max-Age, no later than 2038 */
++		time_t until = (long long)max_age >= 0x7fffffffLL - now ?
++				(time_t)0x7fffffff : now + (time_t)max_age;
++
++		if (until > h->hsts.expires) {
++			h->hsts.expires = until;
++		}
+ 	}
+ 
+ 	http_strict_transport_security_destroy(sts);
