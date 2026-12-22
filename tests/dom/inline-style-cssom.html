@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<!-- el.style as the CSSOM has it: a value its property does not take is
+     dropped and the one before it stays; a shorthand is its longhands,
+     and is written as the shorthand again where they make one; values
+     read back in the form browsers give them; and the properties libcss
+     draws have members (style.fill, style.WebkitLineClamp).
+     Every answer Chrome's.
+     Expected console output: one PASS line, no FAIL. -->
+<html><head><style>
+.sc { font: small-caps 20px monospace } .cd { font: condensed bold 21px monospace }
+.ni { font: normal italic 22px monospace }
+</style></head><body><div id=d></div><div id=w style="width:300px"></div>
+<p class=sc id=sc>x</p><p class=cd id=cd>x</p><p class=ni id=ni>x</p><script>
+var WANT = [
+  "[\"50px\",\"width: 50px\"]",
+  "[\"50px\",\"width: 50px\"]",
+  "[\"5px\",\"width: 5px\"]",
+  "[\"red\",\"color: red\"]",
+  "[\"none\",\"display: none\"]",
+  "[\"none\",\"display: none\"]",
+  "[\"\",\"\"]",
+  "[\"3\",\"z-index: 3\"]",
+  "[\"red\",\"color: red\"]",
+  "[\"blue\",\"color: blue\"]",
+  "[\"scale(2)\",\"transform: scale(2)\"]",
+  "[[\"\",\"important\"],\"top: 1px !important;\"]",
+  "[\"0px\",\"width: 0px;\"]",
+  "[\"10px\",\"width: 10px;\"]",
+  "[\"-0.5px\",\"left: -0.5px;\"]",
+  "[\"rgb(255, 136, 0)\",\"color: rgb(255, 136, 0);\"]",
+  "[\"rgba(255, 136, 0, 0.5)\",\"color: rgba(255, 136, 0, 0.5);\"]",
+  "[\"red\",\"color: red;\"]",
+  "[\"rgba(1, 2, 3, 0.3)\",\"background-color: rgba(1, 2, 3, 0.3);\"]",
+  "[\"rgb(64, 191, 64)\",\"color: rgb(64, 191, 64);\"]",
+  "[\"rgba(1, 2, 3, 0.5)\",\"color: rgba(1, 2, 3, 0.5);\"]",
+  "[\"block\",\"display: block;\"]",
+  "[\"url(\\\"a.png\\\")\",\"background-image: url(\\\"a.png\\\");\"]",
+  "[\"\\\"Open Sans\\\", serif\",\"font-family: \\\"Open Sans\\\", serif;\"]",
+  "[\"translate3d(0px, -10px, 0px) scale(1.5)\",\"transform: translate3d(0px, -10px, 0px) scale(1.5);\"]",
+  "[\"rotate(0deg)\",\"transform: rotate(0deg);\"]",
+  "[\"rgb(0, 0, 0) 0px 0px 5px, red 1px 2px inset\",\"box-shadow: rgb(0, 0, 0) 0px 0px 5px, red 1px 2px inset;\"]",
+  "[\"drop-shadow(red 0px 0px 2px)\",\"filter: drop-shadow(red 0px 0px 2px);\"]",
+  "[\"center top\",\"transform-origin: center top;\"]",
+  "[\"center center\",\"object-position: center center;\"]",
+  "[\"16 / 9\",\"aspect-ratio: 16 / 9;\"]",
+  "[\"1.5 / 1\",\"aspect-ratio: 1.5 / 1;\"]",
+  "[\"10px auto\",\"background-size: 10px auto;\"]",
+  "[\"0.5\",\"opacity: 0.5;\"]",
+  "[\"0.5\",\"opacity: 0.5;\"]",
+  "[\"calc(100% - 10px)\",\"width: calc(100% - 10px);\"]",
+  "[\"33.3333%\",\"width: 33.3333%;\"]",
+  "[\"repeat(2, minmax(0px, 1fr))\",\"grid-template-columns: repeat(2, minmax(0px, 1fr));\"]",
+  "[\"polygon(0px 0px, 100% 0px, 50% 100%)\",\"clip-path: polygon(0px 0px, 100% 0px, 50% 100%);\"]",
+  "[\"0\",\"line-height: 0;\"]",
+  "[\"opacity 0.3s\",\"transition: opacity 0.3s;\"]",
+  "[\"1s ease 0s infinite normal none running foo\",\"animation: 1s ease 0s infinite normal none running foo;\"]",
+  "[\"\\\"a  B\\\"\",\"content: \\\"a  B\\\";\"]",
+  "[\"rgb(255, 255, 255)\",\"fill: rgb(255, 255, 255);\"]",
+  "[\"red\",\"stroke: red;\"]",
+  "[\"1.2\",\"scale: 1.2;\"]",
+  "[\"45deg\",\"rotate: 45deg;\"]",
+  "[\"3px\",\"margin-inline-start: 3px;\"]",
+  "[\"3\",\"-webkit-line-clamp: 3;\"]",
+  "[\"vertical\",\"-webkit-box-orient: vertical;\"]",
+  "[\"scale(2)\",\"transform: scale(2);\"]",
+  "[\"left\",\"float: left;\"]",
+  "[[\"1px\",\"2px\",\"2px\",\"1px 2px\",4],\"margin: 1px 2px;\"]",
+  "[[\"1px\",\"3px\",\"2px\",\"1px 2px 3px\",4],\"padding: 1px 2px 3px;\"]",
+  "[[\"1px\",\"solid\",\"red\",\"1px solid red\",\"1px solid red\",17],\"border: 1px solid red;\"]",
+  "[[\"1px 3px\",\"2px 3px\",\"1px 2px / 3px\",4],\"border-radius: 1px 2px / 3px;\"]",
+  "[[\"rgb(255, 255, 255)\",\"url(\\\"a.png\\\")\",\"no-repeat\",\"center center\",\"cover\",\"url(\\\"a.png\\\") center center / cover no-repeat rgb(255, 255, 255)\",9],\"background: url(\\\"a.png\\\") center center / cover no-repeat rgb(255, 255, 255);\"]",
+  "[[\"1\",\"1\",\"0%\",\"1 1 0%\",3],\"flex: 1 1 0%;\"]",
+  "[[\"0\",\"0\",\"auto\",\"0 0 auto\",3],\"flex: 0 0 auto;\"]",
+  "[[\"hidden\",\"hidden\",\"hidden\",2],\"overflow: hidden;\"]",
+  "[[\"4px\",\"8px\",\"4px 8px\",2],\"gap: 4px 8px;\"]",
+  "[[\"0px\",\"auto\",\"0px auto\",4],\"inset: 0px auto;\"]",
+  "[[\"12px\",\"bold\",\"1.5\",\"Arial, sans-serif\",\"normal\",\"bold 12px / 1.5 Arial, sans-serif\"],\"font: bold 12px / 1.5 Arial, sans-serif;\"]",
+  "[[\"opacity, transform\",\"1s, 200ms\",\"0s, 1s\",\"ease, linear\"],\"transition: opacity 1s, transform 200ms linear 1s;\"]",
+  "[[\"none\",\"none\"],\"list-style: none;\"]",
+  "[\"underline\",\"text-decoration: underline;\"]",
+  "[[\"1\",\"3\"],\"grid-column: 1 / 3;\"]",
+  "[\"20px\",\"margin: 20px;\"]",
+  "[\"5px 10px 10px\",\"margin: 5px 10px 10px;\"]",
+  "[\"color: red;\",\"color: red;\"]",
+  "[[\"\",\"5px\"],\"margin-right: 5px; margin-bottom: 5px; margin-left: 5px;\"]",
+  "[[\"\",\"hidden\"],\"overflow-x: hidden;\"]",
+  "[\"1px 2px\",\"inset: 1px 2px;\"]",
+  "[[\"color: blue;\",1],\"color:red;color:blue\"]",
+  "[\"color: red !important;\",\"color:red!important;color:blue\"]",
+  "[[\"color: red; height: 5px;\",2,\"\"],\"COLOR:RED;width:foo;height:5px\"]",
+  "[\"margin: 1px; color: rgb(255, 255, 255);\",\"margin: 1px; color: rgb(255, 255, 255);\"]",
+  "[[\"margin-top\",\"margin-right\",\"margin-bottom\",\"margin-left\",\"color\"],\"margin: 1px; color: red\"]",
+  "[[true,true,false],null]",
+  "300",
+  "20px",
+  "rgba(0, 0, 0, 0)",
+  "20px 400 normal",
+  "21px 700 normal",
+  "22px 400 italic"];
+var got = [], names = [];
+function t(name, init, f) {
+  var e = document.createElement('div'), r;
+  if (init) e.setAttribute('style', init);
+  try { r = f(e.style, e); } catch (x) { r = 'throws ' + x.name; }
+  names.push(name); got.push(JSON.stringify([r, e.getAttribute('style')]));
+}
+function set(k, v) { return function (s) { s[k] = v; return s[k]; }; }
+/* values dropped */
+t('NaNpx', 'width: 50px', set('width', 'NaNpx'));
+t('no unit', 'width: 50px', set('width', 100));
+t('negative width', 'width: 5px', set('width', '-3px'));
+t('no colour', 'color: red', set('color', 'notacolour'));
+t('no keyword', 'display: none', set('display', 'foo'));
+t('undefined', 'display: none', set('display', undefined));
+t('null', 'display: none', set('display', null));
+t('fraction', 'z-index: 3', set('zIndex', '1.5'));
+t('semicolon', 'color: red', set('color', 'blue;'));
+t('important inside', 'color: blue', set('color', 'red !important'));
+t('no function', 'transform: scale(2)', set('transform', 'bad(1)'));
+t('priority', '', function (s) { s.setProperty('color', 'red', 'bogus'); s.setProperty('top', '1px', 'IMPORTANT'); return [s.color, s.getPropertyPriority('top')]; });
+/* how values read back */
+[['width', '0'], ['width', '  10PX '], ['left', '-.5px'], ['color', '#ff8800'], ['color', '#ff880080'], ['color', 'RED'],
+ ['backgroundColor', 'rgba(1,2,3,.3)'], ['color', 'hsl(120,50%,50%)'], ['color', 'rgb(1 2 3 / 50%)'], ['display', 'BLOCK'],
+ ['backgroundImage', 'url(a.png)'], ['fontFamily', "'Open Sans',serif"], ['transform', 'translate3d(0,-10px,0) scale(1.50)'],
+ ['transform', 'rotate(0)'], ['boxShadow', '0 0 5px #000, inset 1px 2px red'], ['filter', 'drop-shadow(0 0 2px red)'],
+ ['transformOrigin', 'top'], ['objectPosition', 'center'], ['aspectRatio', '16/9'], ['aspectRatio', '1.5'],
+ ['backgroundSize', '10px'], ['opacity', '50%'], ['opacity', '.5'], ['width', 'calc(100% - 10px)'], ['width', '33.333333333%'],
+ ['gridTemplateColumns', 'repeat(2,minmax(0,1fr))'], ['clipPath', 'polygon(0 0,100% 0,50% 100%)'], ['lineHeight', '0'],
+ ['transition', 'opacity .3s ease'], ['animation', 'foo 1s infinite'], ['content', '"a  B"'], ['fill', '#fff'], ['stroke', 'red'],
+ ['scale', '1.2'], ['rotate', '45deg'], ['marginInlineStart', '3px'], ['WebkitLineClamp', '3'], ['webkitBoxOrient', 'vertical'],
+ ['WebkitTransform', 'scale(2)'], ['cssFloat', 'left']
+].forEach(function (a) { t(a[0] + '=' + a[1], '', set(a[0], a[1])); });
+/* shorthands and longhands */
+function all(k, v, l) { t(k + '=' + v, '', function (s) { s[k] = v; return l.split(' ').map(function (x) { return s[x]; }).concat(s[k], s.length); }); }
+all('margin', '1px 2px', 'marginTop marginRight marginLeft');
+all('padding', '1px 2px 3px', 'paddingTop paddingBottom paddingLeft');
+all('border', '1px solid red', 'borderTopWidth borderStyle borderColor borderLeft');
+all('borderRadius', '1px 2px / 3px', 'borderTopLeftRadius borderTopRightRadius');
+all('background', 'url(a.png) no-repeat center / cover #fff', 'backgroundColor backgroundImage backgroundRepeat backgroundPosition backgroundSize');
+all('flex', '1', 'flexGrow flexShrink flexBasis');
+all('flex', 'none', 'flexGrow flexShrink flexBasis');
+all('overflow', 'hidden', 'overflowX overflowY');
+all('gap', '4px 8px', 'rowGap columnGap');
+all('inset', '0 auto', 'top right');
+t('font', '', function (s) { s.font = 'bold 12px/1.5 Arial, sans-serif'; return [s.fontSize, s.fontWeight, s.lineHeight, s.fontFamily, s.fontStyle, s.font]; });
+t('transition parts', '', function (s) { s.transition = 'opacity 1s, transform 200ms linear 1s'; return [s.transitionProperty, s.transitionDuration, s.transitionDelay, s.transitionTimingFunction]; });
+t('list style', '', function (s) { s.listStyle = 'none'; return [s.listStyleType, s.listStyle]; });
+t('decoration', '', function (s) { s.textDecoration = 'underline'; return s.textDecorationLine; });
+t('grid column', '', function (s) { s.gridColumn = '1 / 3'; return [s.gridColumnStart, s.gridColumnEnd]; });
+t('shorthand over an earlier longhand', 'margin: 10px; margin-top: 5px', function (s) { s.margin = '20px'; return s.marginTop; });
+t('longhand after its shorthand', 'margin: 10px', function (s) { s.marginTop = '5px'; return s.margin; });
+t('shorthand removed', 'margin-top: 5px; color: red', function (s) { s.margin = ''; return s.cssText; });
+t('longhand removed', 'margin: 5px', function (s) { s.marginTop = ''; return [s.margin, s.marginLeft]; });
+t('overflow-y removed', 'overflow: hidden', function (s) { s.overflowY = ''; return [s.overflow, s.overflowX]; });
+t('longhands make a shorthand', 'top: 1px; left: 2px; bottom: 1px', function (s) { s.right = '2px'; return s.inset; });
+t('two of a declaration', 'color:red;color:blue', function (s) { return [s.cssText, s.length]; });
+t('important first', 'color:red!important;color:blue', function (s) { return s.cssText; });
+t('a bad one in the attribute', 'COLOR:RED;width:foo;height:5px', function (s) { return [s.cssText, s.length, s.width]; });
+t('cssText', '', function (s) { s.cssText = 'margin:1px;color:#fff;width:zz'; return s.cssText; });
+t('indices', 'margin: 1px; color: red', function (s) { return [].slice.call(s); });
+t('one object', '', function (s, e) { return [s === e.style, 'fill' in s, 'foo' in s]; });
+/* what is drawn */
+var w = document.getElementById('w');
+w.style.width = undefined + 'px';
+names.push('the width stands'); got.push(String(w.offsetWidth));
+w.style.cssText = 'margin: 10px; margin-top: 5px'; w.style.margin = '20px';
+names.push('the margin set'); got.push(getComputedStyle(w).marginTop);
+w.style.background = 'red'; w.style.backgroundColor = '';
+names.push('the colour taken out'); got.push(getComputedStyle(w).backgroundColor);
+['sc', 'cd', 'ni'].forEach(function (i) { var c = getComputedStyle(document.getElementById(i));
+  names.push('font of ' + i); got.push([c.fontSize, c.fontWeight, c.fontStyle].join(' ')); });
+if (!WANT) console.log('WANT = ' + got.length);
+if (!WANT) got.forEach(function (g) { console.log('@' + g); });
+else {
+  var bad = 0, i;
+  for (i = 0; i < got.length; i++) if (got[i] !== WANT[i]) { bad++; console.log('FAIL ' + names[i] + ': got ' + got[i] + ', want ' + WANT[i]); }
+  console.log(bad ? 'FAIL ' + bad + ' of ' + got.length : 'PASS ' + got.length + ' of ' + got.length);
+}
+</script></body></html>

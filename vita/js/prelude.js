@@ -7657,16 +7657,603 @@ function closeValue(v){
  if(q)v+=q;
  for(k=stack.length-1;k>=0;k--)v+=stack[k];
  return v;}
-function parseDecl(t){var out=[];
- splitDecls(String(t||'')).forEach(function(d){
-  var i=d.indexOf(':');if(i<0)return;
-  var n=d.slice(0,i).trim().toLowerCase(),v=d.slice(i+1).trim(),pr='';
-  if(!n||!v)return;
-  if(/!\s*important$/i.test(v)){pr='important';v=v.replace(/!\s*important$/i,'').trim();}
-  out.push([n,v,pr]);});
+/* The declarations of a style attribute as the CSSOM holds them
+ * (VitaSurf): a value is taken only if it is one of its property's, as
+ * libcss judges it, and kept as it reads back; a shorthand is kept as
+ * its longhands and written as the shorthand again where they make one.
+ * Every value had been taken as it was, so style.width = 'NaNpx' threw
+ * the good width away, style.margin left an earlier margin-top winning
+ * over it, style.backgroundColor = '' took nothing of a background, and
+ * a longhand of a shorthand read back as nothing.
+ *
+ * A shorthand this cannot take apart (one with var(), a grid template,
+ * a mask) stays one declaration, "whole", and the order of the list
+ * says which wins, as it does in the attribute. */
+var SH=null,SH_OF=null,SH_KIND=null;
+function shInit(){
+ var sides=['top','right','bottom','left'],i;
+ SH=Object.create(null);SH_OF=Object.create(null);SH_KIND=Object.create(null);
+ function add(n,kind,l){SH[n]=l;SH_KIND[n]=kind;
+  for(var j=0;j<l.length;j++)(SH_OF[l[j]]||(SH_OF[l[j]]=[])).push(n);}
+ function side(p,s){return sides.map(function(x){return p+x+(s||'');});}
+ var image=['source','slice','width','outset','repeat'].map(function(x){return 'border-image-'+x;});
+ /* the widest first: what a longhand is folded into is tried in this order */
+ add('border','border',side('border-','-width').concat(side('border-','-style'),side('border-','-color'),image));
+ add('border-width','box',side('border-','-width'));
+ add('border-style','box',side('border-','-style'));
+ add('border-color','box',side('border-','-color'));
+ for(i=0;i<4;i++)add('border-'+sides[i],'side',['border-'+sides[i]+'-width','border-'+sides[i]+'-style','border-'+sides[i]+'-color']);
+ add('border-image','whole',image);
+ add('margin','box',side('margin-'));add('padding','box',side('padding-'));add('inset','box',sides);
+ add('scroll-margin','box',side('scroll-margin-'));add('scroll-padding','box',side('scroll-padding-'));
+ add('border-radius','radius',['border-top-left-radius','border-top-right-radius','border-bottom-right-radius','border-bottom-left-radius']);
+ add('overflow','pair',['overflow-x','overflow-y']);
+ add('gap','pair',['row-gap','column-gap']);
+ add('overscroll-behavior','pair',['overscroll-behavior-x','overscroll-behavior-y']);
+ add('place-content','pair',['align-content','justify-content']);
+ add('place-items','pair',['align-items','justify-items']);
+ add('place-self','pair',['align-self','justify-self']);
+ ['margin','padding','inset'].forEach(function(p){['inline','block'].forEach(function(a){
+  add(p+'-'+a,'pair',[p+'-'+a+'-start',p+'-'+a+'-end']);});});
+ add('background','background',['background-image','background-position-x','background-position-y','background-size',
+  'background-repeat','background-attachment','background-origin','background-clip','background-color']);
+ add('background-position','position',['background-position-x','background-position-y']);
+ add('font','font',['font-style','font-variant','font-weight','font-stretch','font-size','line-height','font-family']);
+ add('flex','flex',['flex-grow','flex-shrink','flex-basis']);
+ add('flex-flow','flow',['flex-direction','flex-wrap']);
+ add('list-style','list',['list-style-position','list-style-image','list-style-type']);
+ add('outline','outline',['outline-color','outline-style','outline-width']);
+ add('text-decoration','decoration',['text-decoration-line','text-decoration-thickness','text-decoration-style','text-decoration-color']);
+ add('transition','transition',['transition-property','transition-duration','transition-timing-function','transition-delay']);
+ add('animation','animation',['animation-duration','animation-timing-function','animation-delay','animation-iteration-count',
+  'animation-direction','animation-fill-mode','animation-play-state','animation-name']);
+ add('columns','columns',['column-width','column-count']);
+ add('grid','whole',['grid-template-rows','grid-template-columns','grid-template-areas','grid-auto-rows','grid-auto-columns','grid-auto-flow']);
+ add('grid-template','whole',['grid-template-rows','grid-template-columns','grid-template-areas']);
+ add('grid-area','lines',['grid-row-start','grid-column-start','grid-row-end','grid-column-end']);
+ add('grid-row','lines',['grid-row-start','grid-row-end']);
+ add('grid-column','lines',['grid-column-start','grid-column-end']);
+ add('mask','whole',['mask-image','mask-position','mask-size','mask-repeat','mask-origin','mask-clip','mask-composite','mask-mode']);
+ add('text-emphasis','whole',['text-emphasis-style','text-emphasis-color']);
+ add('column-rule','side',['column-rule-width','column-rule-style','column-rule-color']);}
+var ST_ALIAS={'grid-gap':'gap','grid-row-gap':'row-gap','grid-column-gap':'column-gap','word-wrap':'overflow-wrap'};
+/* a value cut at the white space, or the commas, outside its brackets
+   and strings */
+function topSplit(v,comma){
+ if(!/["'(]/.test(v))return v.split(comma?/\s*,\s*/:/\s+/);
+ var out=[],st=0,depth=0,q='',i,c,n=v.length;
+ for(i=0;i<n;i++){c=v.charCodeAt(i);
+  if(c===92){i++;continue;}
+  if(q){if(c===q)q=0;continue;}
+  if(c===34||c===39)q=c;
+  else if(c===40)depth++;
+  else if(c===41)depth--;
+  else if(depth===0&&(comma?c===44:c===32)){if(i>st)out.push(v.slice(st,i).trim());st=i+1;}}
+ if(st<n)out.push(v.slice(st).trim());
  return out;}
-function serialDecl(list){return list.map(function(d){
- return declText(d);}).join(' ');}
+var ST_WIDE=/^(?:inherit|initial|unset|revert|revert-layer)$/;
+var ST_STYLE=/^(?:none|hidden|dotted|dashed|solid|double|groove|ridge|inset|outset|auto)$/;
+var ST_WIDTH=/^(?:thin|medium|thick|[-+.\d].*|(?:calc|min|max|clamp)\(.*)$/;
+var ST_TIME=/^[-+.\d].*s$/;
+var ST_EASE=/^(?:ease|ease-in|ease-out|ease-in-out|linear|step-start|step-end|(?:cubic-bezier|steps|linear)\(.*)$/;
+function four(t){var n=t.length;return n<1||n>4?null:[t[0],n>1?t[1]:t[0],n>2?t[2]:t[0],n>3?t[3]:n>1?t[1]:t[0]];}
+function lineOf(t,dw,ds,dc){
+ /* a width, a style and a colour in any order */
+ var w,s,c,i;
+ for(i=0;i<t.length;i++){
+  if(s===undefined&&ST_STYLE.test(t[i]))s=t[i];
+  else if(w===undefined&&ST_WIDTH.test(t[i]))w=t[i];
+  else if(c===undefined)c=t[i];
+  else return null;}
+ return [w===undefined?dw:w,s===undefined?ds:s,c===undefined?dc:c];}
+function layersOf(v,n,one){
+ /* a comma list's layers, each made n values, as n comma lists */
+ var ls=topSplit(v,true),out=[],i,j,r;
+ for(j=0;j<n;j++)out.push([]);
+ for(i=0;i<ls.length;i++){
+  r=one(topSplit(ls[i]),i===ls.length-1);if(!r)return null;
+  for(j=0;j<n;j++)out[j].push(r[j]);}
+ return out.map(function(l){return l.join(', ');});}
+function posOf(t){
+ var a=t[0],b=t[1];
+ if(t.length>2)return null;
+ if(b===undefined)return a==='top'||a==='bottom'?['center',a]:[a,'center'];
+ return a==='top'||a==='bottom'||b==='left'||b==='right'?[b,a]:[a,b];}
+function bgOf(t,last){
+ var r=[undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined,undefined],
+  pos=[],size=null,rep=[],i,x,p;
+ for(i=0;i<t.length;i++){x=t[i];
+  if(x==='/'){size=[];continue;}
+  if(/^(?:repeat|no-repeat|repeat-x|repeat-y|space|round)$/.test(x))rep.push(x);
+  else if(x==='scroll'||x==='fixed'||x==='local')r[5]=x;
+  else if(/^(?:border|padding|content)-box$/.test(x)||x==='text'){if(r[6]===undefined)r[6]=r[7]=x;else r[7]=x;}
+  else if(size&&size.length<2&&/^(?:cover|contain|auto|[-+.\d].*|(?:calc|min|max|clamp)\(.*)$/.test(x))size.push(x);
+  else if(/^(?:left|right|top|bottom|center|[-+.\d].*|(?:calc|min|max|clamp)\(.*)$/.test(x))pos.push(x);
+  else if(x==='none'||/^(?:url|image-set|cross-fade|(?:-webkit-)?image-set|[a-z-]*gradient)\(/.test(x)){if(r[0]!==undefined)return null;r[0]=x;}
+  else if(last&&r[8]===undefined)r[8]=x;
+  else return null;}
+ if(pos.length){p=posOf(pos);if(!p)return null;r[1]=p[0];r[2]=p[1];}
+ if(size)r[3]=size.join(' ');
+ if(rep.length)r[4]=rep.join(' ');
+ return r;}
+/* a shorthand's canonical value as its longhands', in SH's order, or
+   null when it is to stay whole */
+function shExpand(n,v){
+ var kind=SH_KIND[n],l=SH[n],t,r,i,x,s,b;
+ if(kind==='whole')return null;
+ if(ST_WIDE.test(v))return l.map(function(){return v;});
+ switch(kind){
+ case 'box':return four(topSplit(v));
+ case 'side':return lineOf(topSplit(v),'medium','none','currentcolor');
+ case 'border':
+  r=lineOf(topSplit(v),'medium','none','currentcolor');if(!r)return null;
+  t=[];for(i=0;i<12;i++)t.push(r[i>>2]);
+  for(i=0;i<5;i++)t.push('initial');
+  return t;
+ case 'outline':r=lineOf(topSplit(v),'initial','initial','initial');return r&&[r[2],r[1],r[0]];
+ case 'radius':
+  t=v.split(' / ');r=four(topSplit(t[0]));if(!r)return null;
+  if(t.length<2)return r;
+  s=four(topSplit(t[1]));if(!s)return null;
+  return r.map(function(a,j){return a===s[j]?a:a+' '+s[j];});
+ case 'pair':t=topSplit(v);
+  return t.length>2||/\b(?:first|last|safe|unsafe|legacy)\b/.test(v)?null:[t[0],t.length>1?t[1]:t[0]];
+ case 'position':return layersOf(v,2,posOf);
+ case 'background':
+  t=topSplit(v,true);b=[];
+  for(i=0;i<t.length;i++){r=bgOf(topSplit(t[i]),i===t.length-1);if(!r)return null;b.push(r);}
+  r=[];
+  for(i=0;i<8;i++){x=[];s=false;
+   for(var j=0;j<b.length;j++){if(b[j][i]!==undefined)s=true;
+    x.push(b[j][i]===undefined?['none','0%','0%','auto','repeat','scroll','padding-box','border-box'][i]:b[j][i]);}
+   r.push(s?x.join(', '):'initial');}
+  x=b[b.length-1][8];r.push(x===undefined?'initial':x);
+  return r;
+ case 'font':
+  t=topSplit(v);r=['normal','normal','normal','normal',undefined,'normal',undefined];
+  for(i=0;i<t.length;i++){x=t[i];
+   if(x==='normal')continue;
+   if(x==='italic'||x==='oblique')r[0]=x;
+   else if(x==='small-caps')r[1]=x;
+   else if(/^(?:bold|bolder|lighter|[1-9]\d*)$/.test(x))r[2]=x;
+   else if(/^(?:(?:ultra|extra|semi)-(?:condensed|expanded)|condensed|expanded)$/.test(x))r[3]=x;
+   else break;}
+  if(i>=t.length-1||!/^(?:(?:xx?-)?(?:small|large)|xxx-large|medium|smaller|larger|[.\d].*[a-z%]|0|(?:calc|min|max|clamp)\(.*)$/.test(t[i]))return null;
+  r[4]=t[i++];
+  if(t[i]==='/'){r[5]=t[i+1];i+=2;}
+  r[6]=canonFamily(t.slice(i).join(' '));
+  return r[6]?r:null;
+ case 'flex':
+  if(v==='none')return ['0','0','auto'];
+  if(v==='auto')return ['1','1','auto'];
+  t=topSplit(v);r=[];
+  for(i=0;i<t.length;i++)
+   if(/^(?:\d*\.)?\d+$/.test(t[i])&&r.length<2&&s===undefined)r.push(t[i]);
+   else if(s===undefined)s=t[i]==='0'?'0px':t[i];
+   else if(i===2&&!r.length)return null;
+   else r.push(t[i]);
+  return r.length>2?null:[r.length?r[0]:'1',r.length>1?r[1]:'1',s!==undefined?s:r.length?'0%':'auto'];
+ case 'flow':
+  t=topSplit(v);r=['row','nowrap'];
+  for(i=0;i<t.length;i++)r[/wrap/.test(t[i])?1:0]=t[i];
+  return r;
+ case 'list':
+  t=topSplit(v);r=['initial','initial','initial'];
+  for(i=0;i<t.length;i++){x=t[i];
+   if(x==='inside'||x==='outside')r[0]=x;
+   else if(/^(?:url|[a-z-]*gradient|image-set)\(/.test(x))r[1]=x;
+   else if(x==='none'&&r[2]!=='initial')r[1]='none';
+   else r[2]=x;}
+  return r;
+ case 'decoration':
+  t=topSplit(v);r=['','initial','initial','initial'];
+  for(i=0;i<t.length;i++){x=t[i];
+   if(/^(?:none|underline|overline|line-through|blink)$/.test(x))r[0]+=(r[0]?' ':'')+x;
+   else if(/^(?:solid|double|dotted|dashed|wavy)$/.test(x))r[2]=x;
+   else if(x==='auto'||x==='from-font'||ST_WIDTH.test(x))r[1]=x;
+   else r[3]=x;}
+  if(!r[0])r[0]='none';
+  return r;
+ case 'transition':
+  return layersOf(v,4,function(t){
+   var r=['all','0s','ease','0s'],d=0,i,x;
+   for(i=0;i<t.length;i++){x=t[i];
+    if(ST_TIME.test(x))r[d++?3:1]=x;
+    else if(ST_EASE.test(x))r[2]=x;
+    else if(x==='allow-discrete')return null;
+    else if(x!=='normal')r[0]=x;}
+   return r;});
+ case 'animation':
+  return layersOf(v,8,function(t){
+   var r=['0s','ease','0s','1','normal','none','running','none'],g=[],d=0,i,x;
+   for(i=0;i<t.length;i++){x=t[i];
+    if(ST_TIME.test(x))r[d++?2:0]=x;
+    else if(!g[1]&&ST_EASE.test(x))g[1]=r[1]=x;
+    else if(!g[3]&&/^(?:infinite|[.\d]+)$/.test(x))g[3]=r[3]=x;
+    else if(!g[4]&&/^(?:normal|reverse|alternate|alternate-reverse)$/.test(x))g[4]=r[4]=x;
+    else if(!g[5]&&/^(?:none|forwards|backwards|both)$/.test(x))g[5]=r[5]=x;
+    else if(!g[6]&&/^(?:running|paused)$/.test(x))g[6]=r[6]=x;
+    else r[7]=x;}
+   return r;});
+ case 'columns':
+  t=topSplit(v);r=['auto','auto'];
+  for(i=0;i<t.length;i++)if(/^\d+$/.test(t[i]))r[1]=t[i];else if(t[i]!=='auto')r[0]=t[i];
+  return r;
+ case 'lines':
+  t=v.split(' / ');
+  function end(a){return a===undefined||/^(?:auto|span\b.*|[-+]?\d.*)$/.test(a)?'auto':a;}
+  if(l.length===2)return t.length>2?null:[t[0],t.length>1?t[1]:end(t[0])];
+  if(t.length>4)return null;
+  if(t.length<2)t[1]=end(t[0]);
+  if(t.length<3)t[2]=end(t[0]);
+  if(t.length<4)t[3]=end(t[1]);
+  return t;}
+ return null;}
+function omit(vals,defs,none){
+ var o='',i;
+ for(i=0;i<vals.length;i++)if(vals[i]!=='initial'&&vals[i]!==defs[i])o+=(o?' ':'')+vals[i];
+ return o||none;}
+function box4(a){return a[3]!==a[1]?a.join(' '):a[2]!==a[0]?a[0]+' '+a[1]+' '+a[2]:a[1]!==a[0]?a[0]+' '+a[1]:a[0];}
+function zipped(a,one){
+ /* comma lists of one length back to layers */
+ var ls=a.map(function(x){return topSplit(x,true);}),n=ls[0].length,o=[],i;
+ for(i=1;i<ls.length;i++)if(ls[i].length!==n)return null;
+ for(i=0;i<n;i++)o.push(one(ls.map(function(l){return l[i];})));
+ return o.join(', ');}
+/* longhands' values as the shorthand's, or null where it has no such
+   value */
+function shCompose(n,a){
+ var i,w=0,r,s,x,k,ls,m;
+ for(i=0;i<a.length;i++){if(a[i].indexOf('var(')>=0)return null;if(ST_WIDE.test(a[i])&&a[i]!=='initial')w++;}
+ for(i=1;i<a.length&&a[i]===a[0];i++);
+ if(i===a.length&&ST_WIDE.test(a[0]))return a[0];
+ if(w)return null;
+ switch(SH_KIND[n]){
+ case 'box':return a.indexOf('initial')>=0?null:box4(a);
+ case 'side':return omit(a,['medium','none','currentcolor'],'none');
+ case 'border':
+  for(i=0;i<12;i++)if(a[i]!==a[i&12])return null;
+  for(;i<17;i++)if(a[i]!=='initial')return null;
+  return omit([a[0],a[4],a[8]],['medium','none','currentcolor'],'none');
+ case 'outline':return omit(a,[],'none');
+ case 'radius':
+  if(a.indexOf('initial')>=0)return null;
+  r=[];s=[];
+  for(i=0;i<4;i++){x=topSplit(a[i]);r.push(x[0]);s.push(x.length>1?x[1]:x[0]);}
+  x=box4(r);k=box4(s);return x===k?x:x+' / '+k;
+ case 'pair':return a.indexOf('initial')>=0?null:a[0]===a[1]?a[0]:a[0]+' '+a[1];
+ case 'position':return a.indexOf('initial')>=0?null:zipped(a,function(p){return p[0]+' '+p[1];});
+ case 'background':
+  ls=[];m=1;
+  for(i=0;i<8;i++){ls.push(a[i]==='initial'?null:topSplit(a[i],true));if(ls[i])m=ls[i].length;}
+  for(i=0;i<8;i++)if(ls[i]&&ls[i].length!==m)return null;
+  if((ls[1]===null)!==(ls[2]===null)||(ls[6]===null)!==(ls[7]===null))return null;
+  r=[];
+  for(k=0;k<m;k++){s='';
+   if(ls[0]&&(m===1||ls[0][k]!=='none'))s=ls[0][k];
+   if(ls[3]&&!ls[1])return null;
+   if(ls[1])s+=(s?' ':'')+ls[1][k]+' '+ls[2][k];
+   if(ls[3])s+=' / '+ls[3][k];
+   if(ls[4])s+=(s?' ':'')+ls[4][k];
+   if(ls[5])s+=(s?' ':'')+ls[5][k];
+   if(ls[6])s+=(s?' ':'')+ls[6][k]+' '+ls[7][k];
+   if(k===m-1&&a[8]!=='initial')s+=(s?' ':'')+a[8];
+   r.push(s||'none');}
+  return r.join(', ');
+ case 'font':
+  if(a.indexOf('initial')>=0)return null;
+  if(a[1]!=='normal'&&a[1]!=='small-caps'||/%/.test(a[3]))return null;
+  r=omit(a.slice(0,4),['normal','normal','normal','normal'],'');
+  return (r?r+' ':'')+a[4]+(a[5]==='normal'?'':' / '+a[5])+' '+a[6];
+ case 'flex':return a.indexOf('initial')>=0?null:a.join(' ');
+ case 'flow':return omit(a,['row','nowrap'],a[0]);
+ case 'list':return omit(a,[],'none');
+ case 'decoration':return omit(a,a[0]==='none'?['none']:[],'none');
+ case 'transition':
+  if(a.indexOf('initial')>=0)return null;
+  return zipped(a,function(t){
+   /* a delay alone would read as the duration */
+   var o=t[0]==='all'?'':t[0];
+   if(t[1]!=='0s'||t[3]!=='0s')o+=(o?' ':'')+t[1];
+   if(t[2]!=='ease')o+=(o?' ':'')+t[2];
+   if(t[3]!=='0s')o+=(o?' ':'')+t[3];
+   return o||'all';});
+ case 'animation':
+  if(a.indexOf('initial')>=0)return null;
+  return zipped(a,function(t){return t.join(' ')==='0s ease 0s 1 normal none running none'?'none':t.join(' ');});
+ case 'columns':return omit(a,['auto','auto'],'auto');
+ case 'lines':
+  if(a.indexOf('initial')>=0)return null;
+  function end(s,e){return e==='auto'?/^(?:auto|span\b.*|[-+]?\d.*)$/.test(s):e===s&&!/^(?:span\b.*|[-+]?\d.*)$/.test(s);}
+  if(a.length===2)return end(a[0],a[1])?a[0]:a[0]+' / '+a[1];
+  r=a.slice();
+  if(end(r[1],r[3])){r.pop();if(end(r[0],r[2])){r.pop();if(end(r[0],r[1]))r.pop();}}
+  return r.join(' / ');}
+ return null;}
+
+/* A value as it reads back (VitaSurf): keywords in lower case, numbers
+   written one way, a length of 0 as 0px, colours as rgb(), a url quoted,
+   and one space where white space may stand. */
+var CN_WORD=/^[a-z][a-z-]*$/,CN_NUM=/^(?:-?[1-9]\d{0,5}(?:\.\d{0,2}[1-9])?|-?0\.\d{0,2}[1-9])(?:px|%|em|rem|vh|vw|s|ms|deg)?$/;
+var CN_TOKEN=/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\(\s*[^"'\s)][^)]*\)|\/\*[\s\S]*?\*\/|#[0-9a-zA-Z]+|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?(?:%|[a-z]+)?|-{0,2}[a-z_\u0080-\uffff\\](?:\\[\s\S]|[\w\u0080-\uffff-])*\(?|\s+|[\s\S]/gi;
+var CN_NUMBER=/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+(?![a-z]))?)(%|[a-z]*)$/i;
+/* names whose words are the author's, whose case stays */
+var CN_CASE=/^(?:font|font-family|animation|animation-name|grid.*|counter-.*|content|quotes|will-change|container.*|view-transition.*|anchor.*|position-anchor|position-try.*|list-style.*|font-feature-settings|font-variation-settings|page)$/;
+/* properties whose bare 0 is a length */
+var CN_ZERO=/^(?:(?:min-|max-)?(?:width|height|inline-size|block-size)|top|right|bottom|left|inset.*|margin.*|padding.*|border(?!-image|-collapse).*|(?:row-|column-)?gap|outline.*|letter-spacing|word-spacing|text-indent|font-size|flex-basis|vertical-align|background(?:-position.*|-size)?|mask(?:-position.*|-size)?|object-position|transform-origin|perspective.*|box-shadow|text-shadow|scroll-(?:margin|padding).*|translate|column-rule.*|column-width|shape-margin|text-decoration.*|text-underline-offset|clip.*|filter|backdrop-filter|transform|grid-(?:template|auto)-(?:rows|columns))$/;
+var CN_ZFN=/^(?:translate(?:x|y|z|3d)?|blur|drop-shadow|inset|circle|ellipse|polygon|rect|perspective|minmax|fit-content|repeat)\($/i;
+var CN_AFN=/^(?:rotate[xyz]?|skew[xy]?|hue-rotate)\($/i;
+var CN_CFN=/^(?:rgba?|hsla?|hwb)\($/i;
+/* properties whose one value reads back as something more */
+var CN_FORM=/^(?:object-position|transform-origin|perspective-origin|background-size|mask-size|aspect-ratio|(?:fill-|stroke-)?opacity)$/;
+function canonColour(s){
+ var c=NV.__vitaCssColour(s,true),a;
+ if(c<0)return null;
+ a=Math.floor(c/16777216);c%=16777216;
+ s=(c>>16)+', '+((c>>8)&255)+', '+(c&255);
+ if(a===255)return 'rgb('+s+')';
+ c=Math.round(a/2.55)/100;
+ if(Math.round(c*255)!==a)c=Math.round(a/.255)/1000;
+ return 'rgba('+s+', '+c+')';}
+function canonNumber(t,m){
+ var x=+m[1],s,u=m[2].toLowerCase();
+ if(x!==0&&x<1e-6&&x>-1e-6)x=0;
+ s=String(x);
+ if(s.length>7&&x>-1e6&&x<1e6)s=String(+x.toPrecision(6));
+ return (s==='0'&&m[1].charAt(0)==='-'?'0':s)+u;}
+function canonValue(n,v){
+ if((CN_WORD.test(v)||CN_NUM.test(v))&&!CN_FORM.test(n))return v;
+ if(v.indexOf('var(')>=0||v.indexOf('env(')>=0)return v;
+ var t=v.match(CN_TOKEN),o='',sp=false,fns=[],keep=CN_CASE.test(n),zero=CN_ZERO.test(n),i,x,m,c,e,d,f;
+ for(i=0;i<t.length;i++){x=t[i];c=x.charCodeAt(0);
+  if(c<=32||c===47&&x.length>1){sp=true;continue;}
+  f=fns.length?fns[fns.length-1]:'';
+  if(c===44){o+=', ';sp=false;continue;}
+  if(c===41){o+=')';fns.pop();sp=false;continue;}
+  if(c===47){o+=f&&!/^(?:inset|circle|ellipse|rect|color|lab|lch|oklab|oklch)\($/.test(f)&&f!=='('?(sp?' / ':'/'):' / ';sp=false;
+   while(i+1<t.length&&t[i+1].charCodeAt(0)<=32){i++;sp=o.charCodeAt(o.length-1)!==32;}
+   continue;}
+  if(sp&&o&&o.charCodeAt(o.length-1)!==40&&o.charCodeAt(o.length-1)!==32)o+=' ';
+  sp=false;
+  if(c===40){o+='(';fns.push('(');continue;}
+  if(c===35){o+=canonColour(x)||x;continue;}
+  if(c===39){o+=x.indexOf('"')<0&&x.indexOf('\\')<0?'"'+x.slice(1,-1)+'"':x;continue;}
+  if(c===34){o+=x;continue;}
+  if((m=CN_NUMBER.exec(x))){
+   x=canonNumber(x,m);
+   if(x==='0'){
+    if(!f||CN_ZFN.test(f)){if(zero)x='0px';}
+    else if(CN_AFN.test(f))x='0deg';}
+   o+=x;continue;}
+  if(x.charCodeAt(x.length-1)===41&&/^url\(/i.test(x)){
+   x=x.slice(4,-1).trim();o+='url("'+x.replace(/"/g,'\\"')+'")';continue;}
+  if(x.charCodeAt(x.length-1)===40){
+   if(CN_CFN.test(x)){
+    for(e=i+1,d=1;e<t.length&&d>0;e++){if(t[e].charCodeAt(t[e].length-1)===40)d++;else if(t[e]===')')d--;}
+    m=canonColour(t.slice(i,e).join(''));
+    if(m){o+=m;i=e-1;continue;}}
+   if(!keep)x=x.toLowerCase().replace(/^(translate|rotate|scale|skew)([xyz])\($/,function(a,b,z){return b+z.toUpperCase()+'(';});
+   fns.push(x);o+=x;continue;}
+  o+=keep||c===45&&x.charCodeAt(1)===45?x:x.toLowerCase();}
+ switch(n){
+ case 'box-shadow':case 'text-shadow':
+  return o==='none'?o:topSplit(o,true).map(canonShadow).join(', ');
+ case 'filter':case 'backdrop-filter':
+  return o.indexOf('drop-shadow(')<0?o:o.replace(/drop-shadow\(((?:[^()]|\([^()]*\))*)\)/g,
+   function(a,b){return 'drop-shadow('+canonShadow(b)+')';});
+ case 'font-family':return canonFamily(o);
+ case 'object-position':case 'transform-origin':case 'perspective-origin':
+  if(ST_WIDE.test(o))return o;
+  t=topSplit(o);return t.length>2?o:posOf(t).join(' ');
+ case 'background-size':case 'mask-size':
+  return topSplit(o,true).map(function(l){return /^(?:-?[.\d]|calc\()[^ ]*$/.test(l)?l+' auto':l;}).join(', ');
+ case 'opacity':case 'fill-opacity':case 'stroke-opacity':
+  return /^-?[\d.]+%$/.test(o)?String(+(parseFloat(o)/100).toPrecision(6)):o;
+ case 'aspect-ratio':return /^[\d.]+$/.test(o)?o+' / 1':o;}
+ return o;}
+/* a shadow with its colour first and inset last, as Chrome writes it */
+function canonShadow(l){
+ var len='',col='',ins='';
+ topSplit(l).forEach(function(y){
+  if(y==='inset')ins=' inset';
+  else if(/^(?:-?[.\d]|calc\(|min\(|max\(|clamp\()/.test(y))len+=(len?' ':'')+y;
+  else col=y+' ';});
+ return col+len+ins;}
+/* a family name of several words in quotes */
+function canonFamily(v){
+ return topSplit(v,true).map(function(f){
+  return f.indexOf(' ')>0&&f.charCodeAt(0)!==34&&f.charCodeAt(0)!==39&&f.indexOf('(')<0?'"'+f+'"':f;}).join(', ');}
+/* Whether libcss takes the value for the property; a property it does
+   not know is let be, as a value nothing here reads harms nothing. */
+var ST_KNOWN=new Map(),ST_LEN=/^(?:-?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|vh|vw)|0)$/,
+ ST_LENP=/^(?:(?:(?:min|max)-)?(?:width|height)|top|right|bottom|left|(?:margin|padding)(?:-(?:top|right|bottom|left))?)$/,
+ /* a transform as scripts write one at every frame, and whether it
+    reads back as it stands */
+ ST_MOVE=/^(?:(?:translate\(T(?:, ?T)?\)|translate[XYZ]\(T\)|translate3d\(T, ?T, ?T\)|scale\(N(?:, ?N)?\)|scale[XY]\(N\)|scale3d\(N, ?N, ?N\)|rotateZ?\((?:Ndeg|Nrad|0)\))(?: (?=.)|$))+$/,
+ ST_PLAIN=/,\S|[( ]0[,)]|[( -]\.|\.\d*0(?!\d)|\d\.(?!\d)|[\d.]{7}|[( ]-?0\d/,
+ /* a colour of whole numbers */
+ ST_RGB=/^rgba?\((\d{1,3}), ?(\d{1,3}), ?(\d{1,3})(?:, ?(0|1|0?\.\d{1,2}))?\)$/,ST_COLOUR=/^(?:color|(?:background|border-(?:top|right|bottom|left)|outline|caret|text-decoration|column-rule)-color|fill|stroke)$/;
+ST_MOVE=new RegExp(ST_MOVE.source.replace(/T/g,'(?:N(?:px|%|em|rem|vw|vh)|0)').replace(/N/g,'-?(?:\\d+\\.?\\d*|\\.\\d+)'));
+function stKnown(n){
+ var k=ST_KNOWN.get(n);
+ if(k===undefined){k=NV.__vitaCSSSupports('('+n+':inherit)');ST_KNOWN.set(n,k);}
+ return k;}
+function stValid(n,v){
+ if(ST_WIDE.test(v))return true;
+ if(ST_LENP.test(n)&&ST_LEN.test(v))return v.charCodeAt(0)!==45||/^(?:t|r|b|l|ma[^x])/.test(n);
+ if(n==='opacity'&&/^(?:\d+\.?\d*|\.\d+)$/.test(v))return true;
+ if(/[;!{}]/.test(v)&&/[;!{}]/.test(v.replace(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\([^)]*\)/g,'')))return false;
+ if(v.indexOf('var(')>=0||v.indexOf('env(')>=0)return true;
+ if(/^transition|^animation/.test(n)&&/(?:^|[\s,])0(?:$|[\s,])/.test(v)&&/^(?:transition|animation)-(?:delay|duration)$/.test(n))return false;
+ return !stKnown(n)||NV.__vitaCSSSupports('('+n+':'+v+')');}
+/* What is known of a property's name, worked out once: whether a plain
+   length may be taken as it is, or a plain colour, whether it is a
+   logical one, the longhands it has and the shorthands it is in, and what
+   its last values came to. */
+var ST_INFO=new Map();
+function nameInfo(n){
+ var i=ST_INFO.get(n);
+ if(i!==undefined)return i;
+ if(SH===null)shInit();
+ i={len:ST_LENP.test(n)&&!SH[n],neg:/^(?:t|r|b|l|ma[^x])/.test(n),col:ST_COLOUR.test(n),
+  lg:ST_LOGICAL.test(n),l:SH[n],of:SH_OF[n],m:new Map(),old:new Map()};
+ if(ST_INFO.size>1024)ST_INFO.clear();
+ ST_INFO.set(n,i);
+ return i;}
+/* What a declaration set comes to, or null when it is dropped:
+   {v: its value, x: its longhands' values, or null, n: the shorthand's
+   name, t: its longhands written as it again}. Kept by its text for the
+   declarations a page sets over and over. */
+/* a number from 0 to 1 that reads back as it is */
+var ST_UNIT=/^(?:0|1|0\.\d{0,4}[1-9])$/;
+function moveText(v){
+ if(!ST_PLAIN.test(v))return v;
+ /* translations alone: a space after each comma and 0 as 0px, with no
+    function called for each number */
+ if(v.indexOf('scale')<0&&v.indexOf('rotate')<0){
+  v=v.replace(/,(?=\S)/g,', ').replace(/([( ])0(?=[,)])/g,'$10px');
+  if(!ST_PLAIN.test(v))return v;}
+ return canonValue('transform',v);}
+function rgbText(m){
+ var a=m[4],s=Math.min(255,+m[1])+', '+Math.min(255,+m[2])+', '+Math.min(255,+m[3]);
+ return a===undefined||+a===1?'rgb('+s+')':'rgba('+s+', '+(+a)+')';}
+function canonDecl(n,v,i){
+ var r,c;
+ if(i.len){if(CN_NUM.test(v)&&ST_LEN.test(v)&&(i.neg||v.charCodeAt(0)!==45))return {v:v,x:null};}
+ else if(n==='transform'){if(ST_MOVE.test(v))return {v:moveText(v),x:null};}
+ else if(n==='opacity'){if(ST_UNIT.test(v))return {v:v,x:null};}
+ else if(i.col&&(c=ST_RGB.exec(v)))return {v:rgbText(c),x:null};
+ r=i.m.get(v);
+ if(r!==undefined)return r;
+ r=i.old.get(v);
+ if(r===undefined){
+  r=null;c=closeValue(v);
+  if(c!==null&&stValid(n,c)){
+   c=canonValue(n,c);r={v:c,x:null,n:n,t:undefined};
+   if(i.l&&c.indexOf('var(')<0&&c.indexOf('env(')<0)r.x=shExpand(n,c);}}
+ if(v.length<8192){
+  if(i.m.size>=32){i.old=i.m;i.m=new Map();}
+  i.m.set(v,r);}
+ return r;}
+/* A list of declarations: l the declarations, ix each one's place by
+   name, s the attribute's text they came from, own that s is what was
+   written from them, whole and lg that some are whole shorthands or
+   logical properties, whose place in the list counts. */
+function newDecls(){return {s:'',l:[],ix:new Map(),own:true,whole:0,lg:false};}
+var ST_LOGICAL=/^(?:(?:margin|padding|border|inset)-(?:inline|block)|(?:min-|max-)?(?:inline|block)-size)/;
+function declsReindex(c){
+ var i,l=c.l;c.ix.clear();c.whole=0;
+ for(i=0;i<l.length;i++){c.ix.set(l[i][0],i);if(SH[l[i][0]])c.whole++;}}
+function declsPut(c,n,v,pr,parse,src,inf){
+ /* one declaration in; whether it changed anything. src is what the
+    shorthand it came from came to */
+ var at=c.ix.get(n),l=c.l,i,m;
+ if(inf===undefined&&(n.charCodeAt(0)!==45||n.charCodeAt(1)!==45))inf=nameInfo(n);
+ if(inf!==undefined&&inf.lg)c.lg=true;
+ if(at!==undefined){
+  if(parse&&l[at][2]&&!pr)return false;
+  /* one written again in the attribute, or whose priority changes, goes
+     to the end, as in Chrome */
+  m=inf!==undefined&&at<l.length-1&&(parse||l[at][2]!==pr);
+  if(!m&&inf!==undefined&&(c.whole||c.lg))for(i=at+1;i<l.length&&!m;i++)
+   m=c.lg&&(inf.lg||ST_LOGICAL.test(l[i][0]))||SH[l[i][0]]!==undefined&&SH[l[i][0]].indexOf(n)>=0;
+  if(!m){
+   if(l[at][1]===v&&l[at][2]===pr)return false;
+   l[at]=[n,v,pr,undefined,src];return true;}
+  l.splice(at,1);declsReindex(c);}
+ c.ix.set(n,l.length);l.push([n,v,pr,undefined,src]);
+ if(inf!==undefined&&inf.l)c.whole++;
+ return true;}
+function declsDrop(c,names){
+ var l=c.l,k=l.length;
+ c.l=l.filter(function(d){return names.indexOf(d[0])<0;});
+ if(c.l.length===k)return false;
+ declsReindex(c);return true;}
+function declsSet(c,n,v,pr,parse){
+ var r,long,i,ch=false,inf;
+ if(n.charCodeAt(0)===45&&n.charCodeAt(1)===45){
+  if(!parse&&closeValue(v)===null)return false;return declsPut(c,n,v,pr,parse);}
+ inf=nameInfo(n);r=canonDecl(n,v,inf);
+ if(r===null)return false;
+ long=inf.l;
+ if(!long)return declsPut(c,n,r.v,pr,parse,undefined,inf);
+ if(r.x===null){
+  /* whole: what it sets goes, and it goes last */
+  if(!(parse&&long.some(function(x){var a=c.ix.get(x);return a!==undefined&&c.l[a][2]&&!pr;})))
+   declsDrop(c,long.concat(Object.keys(SH).filter(function(s){
+    return s!==n&&c.ix.has(s)&&SH[s].every(function(x){return long.indexOf(x)>=0;});})));
+  return declsPut(c,n,r.v,pr,parse);}
+ if(c.whole)ch=declsDrop(c,Object.keys(SH).filter(function(s){
+  return c.ix.has(s)&&SH[s].every(function(x){return long.indexOf(x)>=0;});}));
+ for(i=0;i<long.length;i++)if(declsPut(c,long[i],r.x[i],pr,parse,r))ch=true;
+ return ch;}
+/* a shorthand's value from its longhands in the list, '' without them */
+function declsFold(c,n){
+ var l=SH[n],a=[],i,at,pr;
+ for(i=0;i<l.length;i++){
+  at=c.ix.get(l[i]);if(at===undefined)return null;
+  if(i===0)pr=c.l[at][2];else if(c.l[at][2]!==pr)return null;
+  a.push(c.l[at][1]);}
+ return shCompose(n,a);}
+function declsText(c){
+ var l=c.l,n=l.length,out=[],i,j,d,sh,done=null,t,s,k,r;
+ for(i=0;i<n;i++){d=l[i];
+  if(d[0].charCodeAt(0)===45){out.push(d[3]===undefined?declText(d):d[3]);continue;}
+  if(done!==null&&done.has(d[0]))continue;
+  t=null;sh=SH_OF[d[0]];
+  if(sh!==undefined){
+   r=d[4];
+   if(r!==undefined&&done===null&&(sh[0]===r.n||SH[sh[0]].length>n)){
+    /* a shorthand's longhands as they were set: its text is known */
+    s=r.x.length;
+    for(k=1;k<s&&i+k<n&&l[i+k][4]===r&&l[i+k][2]===d[2];k++);
+    if(k===s&&d[0]===SH[r.n][0]){
+     if(r.t===undefined)r.t=shCompose(r.n,r.x);
+     if(r.t!==null){out.push(r.n+': '+r.t+(d[2]?' !important;':';'));i+=s-1;continue;}}}
+   for(j=0;j<sh.length&&t===null;j++){s=SH[sh[j]];
+    if(s.length>n||done!==null&&s.some(function(x){return done.has(x);}))continue;
+    t=declsFold(c,sh[j]);
+    if(t!==null){if(done===null)done=new Set();for(k=0;k<s.length;k++)done.add(s[k]);
+     t=sh[j]+': '+t+(d[2]?' !important;':';');}}}
+  out.push(t===null?declText(d):t);}
+ return out.join(' ');}
+/* A name as declarations hold it: -webkit- off a property that stands
+   without it, as Chrome's aliases are, and null for another browser's. */
+function declName(n){
+ if(n.charCodeAt(0)===45){
+  if(n.charCodeAt(1)===45)return n;
+  if(n.slice(0,8)==='-webkit-'){
+   if(/^-webkit-(?:transform|transition|animation|flex|align|justify|order$|border-.*radius|box-shadow|box-sizing|filter|backface|perspective|user-select|appearance|background-(?:size|clip|origin)|column|opacity|shape|mask(?:$|-(?:image|size|position|repeat|clip|origin)$)|clip-path|text-emphasis|backdrop-filter|print-color-adjust)/.test(n))n=n.slice(8);
+   return n;}
+  if(/^-(?:moz|ms|o|khtml)-/.test(n))return null;}
+ return ST_ALIAS[n]||n;}
+/* a name in a style attribute, or null for one that is no property's */
+var ST_NAMES=new Map();
+function styleAttrName(n){
+ var a=ST_NAMES.get(n);
+ if(a===undefined){
+  a=declName(n.toLowerCase());
+  if(a!==null&&!/^[a-z-][\w-]*$/.test(a))a=null;
+  if(ST_NAMES.size>1024)ST_NAMES.clear();
+  ST_NAMES.set(n,a);}
+ return a;}
+function parseDecls(t,quirks){
+ var c=newDecls();
+ if(SH===null)shInit();
+ t=String(t||'');
+ if(t.indexOf('/*')>=0)t=cssStrip(t);
+ splitDecls(t).forEach(function(d){
+  var i=d.indexOf(':');if(i<0)return;
+  var n=d.slice(0,i).trim(),v=d.slice(i+1).trim(),pr='',m;
+  if(!n||!v)return;
+  if(v.indexOf('!')>=0&&(m=/!\s*important$/i.exec(v))){pr='important';v=v.slice(0,m.index).trim();if(!v)return;}
+  if(n.charCodeAt(0)!==45||n.charCodeAt(1)!==45){
+   n=styleAttrName(n);
+   if(n===null)return;
+   /* a length without its unit is pixels in a quirks mode attribute */
+   if(quirks&&/^[-+]?[\d.]+$/.test(v)&&(ST_LENP.test(n)||n==='font-size'))v+='px';}
+  declsSet(c,n,v,pr,true);});
+ return c;}
 function CSSStyleDeclaration(el){this._e=el;}
 /* The parsed style attribute of each element, while the attribute still
  * reads the same. Home Assistant's theme sets some 600 variables on one
@@ -7676,9 +8263,9 @@ var STYLE_PARSED=new WeakMap();
 function styleOf(e){
  var s=e.getAttribute('style')||'',c=STYLE_PARSED.get(e);
  if(c&&c.s===s)return c;
- var l=parseDecl(s),ix=new Map(),i;
- for(i=0;i<l.length;i++)ix.set(l[i][0],i);
- c={s:s,l:l,ix:ix};STYLE_PARSED.set(e,c);return c;}
+ c=parseDecls(s,document.compatMode==='BackCompat');
+ c.s=s;c.own=s==='';
+ STYLE_PARSED.set(e,c);return c;}
 /* A declaration's text, kept on it (VitaSurf): a value changed in place
    writes the attribute out again, every declaration of it, and each was
    read a character at a time to close what it left open; an element
@@ -7689,124 +8276,185 @@ function declText(d){
  var v=closeValue(d[1]);
  return d[3]=d[0]+': '+(v===null?d[1]:v)+(d[2]?' !'+d[2]:'')+';';}
 CSSStyleDeclaration.prototype._d=function(){
- return this._e?styleOf(this._e).l:(this._own||(this._own=[]));};
-CSSStyleDeclaration.prototype._w=function(list){
- if(this._e)this._e.setAttribute('style',serialDecl(list));else this._own=list;};
-CSSStyleDeclaration.prototype._find=function(n){
- if(this._e){var c=styleOf(this._e),i=c.ix.get(n);return i===undefined?null:c.l[i];}
- var d=this._d();
- for(var j=d.length-1;j>=0;j--)if(d[j][0]===n)return d[j];
- return null;};
-CSSStyleDeclaration.prototype.getPropertyValue=function(n){
- var d=this._find(cssName(n));return d?d[1]:'';};
-CSSStyleDeclaration.prototype.getPropertyPriority=function(n){
- var d=this._find(cssName(n));return d?d[2]:'';};
-CSSStyleDeclaration.prototype.setProperty=function(n,v,pr){
- n=cssName(n);
- if(v===''||v===null||v===undefined)return this.removeProperty(n);
- var d=[n,String(v),pr||''],cv=closeValue(d[1]);
- if(cv===null)return;
- d[3]=n+': '+cv+(d[2]?' !'+d[2]:'')+';';
- if(!this._e){
-  var own=this._d(),i;
-  for(i=0;i<own.length;i++)if(own[i][0]===n){own[i]=d;return;}
-  own.push(d);return;}
- var e=this._e,c=styleOf(e),at=c.ix.get(n),s;
- if(at===undefined){
-  /* a new one goes on the end, so the rest need not be written again */
+ return this._e?styleOf(this._e):(this._own||(SH===null&&shInit(),this._own=newDecls()));};
+function styleWrite(st,c,text){
+ c.s=text===undefined?declsText(c):text;c.own=true;
+ if(st._e){STYLE_PARSED.set(st._e,c);st._e.setAttribute('style',c.s);}}
+function styleGet(st,n){
+ var c=st._d(),at=c.ix.get(n);
+ if(at!==undefined)return c.l[at][1];
+ return c.l.length&&SH[n]?declsFold(c,n)||'':'';}
+function styleSet(st,n,v,pr){
+ if(v===null||(v=String(v))===''){styleDrop(st,n);return;}
+ if(n.charCodeAt(0)!==45||n.charCodeAt(1)!==45){v=v.trim();if(v===''){styleDrop(st,n);return;}}
+ var c=st._d(),k=c.l.length,s=c.s,i;
+ if(!declsSet(c,n,v,pr,false))return;
+ /* a new one that is part of no shorthand goes on the end, so the rest
+    need not be written again */
+ if(c.l.length===k+1&&(c.own||n.charCodeAt(1)===45&&n.charCodeAt(0)===45)&&!c.whole&&c.l[k][0]===n&&(n.charCodeAt(0)===45||!SH_OF[n])){
   /* not /\s+$/: that tries every space in 30 KB of attribute */
-  s=c.s;var k=s.length;
-  while(k>0&&s.charCodeAt(k-1)<=32)k--;
-  if(k<s.length)s=s.slice(0,k);
+  i=s.length;
+  while(i>0&&s.charCodeAt(i-1)<=32)i--;
+  if(i<s.length)s=s.slice(0,i);
   if(s&&s.charAt(s.length-1)!==';')s+=';';
-  s+=(s?' ':'')+declText(d);
-  e.setAttribute('style',s);
-  c.l.push(d);c.ix.set(n,c.l.length-1);c.s=s;
+  k=c.own;styleWrite(st,c,s+(s?' ':'')+declText(c.l[c.l.length-1]));c.own=k;
   return;}
- /* the value it has already: nothing is written, as the CSSOM says, and
-    a theme put back on an element does not write out its 600 variables
-    once for each of them */
- if(c.l[at][1]===d[1]&&c.l[at][2]===d[2])return;
- c.l[at]=d;
- s=serialDecl(c.l);
- e.setAttribute('style',s);c.s=s;};
+ styleWrite(st,c);}
+function styleDrop(st,n){
+ var c=st._d(),old=styleGet(st,n);
+ if(c.l.length&&declsDrop(c,SH[n]?SH[n].concat(n):[n]))styleWrite(st,c);
+ return old;}
+function styleName(n){n=String(n);
+ return n.charCodeAt(0)===45&&n.charCodeAt(1)===45?n:declName(n.toLowerCase());}
+CSSStyleDeclaration.prototype.getPropertyValue=function(n){
+ n=styleName(n);return n===null?'':styleGet(this,n);};
+CSSStyleDeclaration.prototype.getPropertyPriority=function(n){
+ n=styleName(n);if(n===null)return '';
+ var c=this._d(),at=c.ix.get(n);
+ if(at!==undefined)return c.l[at][2];
+ return c.l.length&&SH[n]&&SH[n].every(function(x){var i=c.ix.get(x);return i!==undefined&&c.l[i][2];})?'important':'';};
+CSSStyleDeclaration.prototype.setProperty=function(n,v,pr){
+ n=styleName(n);if(n===null)return;
+ if(pr===undefined||pr===null||pr==='')pr='';
+ else if(String(pr).toLowerCase()==='important')pr='important';
+ else return;
+ styleSet(this,n,v,pr);};
 CSSStyleDeclaration.prototype.removeProperty=function(n){
- n=cssName(n);var old=this.getPropertyValue(n);
- if(this._find(n))this._w(this._d().filter(function(x){return x[0]!==n;}));
- return old;};
-CSSStyleDeclaration.prototype.item=function(i){var d=this._d();return d[i]?d[i][0]:'';};
+ n=styleName(n);return n===null?'':styleDrop(this,n);};
+CSSStyleDeclaration.prototype.item=function(i){var d=this._d().l[i>>>0];return d?d[0]:'';};
+/* style[0] and on: getters on the prototype, made as far as the longest
+   length any style has been asked for, since a loop over the indices
+   reads that first */
+var STYLE_INDEXED=0;
 Object.defineProperty(CSSStyleDeclaration.prototype,'length',{configurable:true,
- get:function(){return this._d().length;}});
+ get:function(){
+  var n=this._d().l.length;
+  while(STYLE_INDEXED<n)(function(i){
+   Object.defineProperty(CSSStyleDeclaration.prototype,i,{configurable:true,
+    get:function(){var d=this._d().l[i];return d?d[0]:undefined;}});})(STYLE_INDEXED++);
+  return n;}});
+Object.defineProperty(CSSStyleDeclaration.prototype,Symbol.iterator,{configurable:true,writable:true,
+ value:Array.prototype[Symbol.iterator]});
 Object.defineProperty(CSSStyleDeclaration.prototype,'cssText',{configurable:true,
- get:function(){return this._e?(this._e.getAttribute('style')||''):serialDecl(this._d());},
- set:function(v){this._w(parseDecl(v));}});
+ get:function(){var c=this._d();return c.own?c.s:declsText(c);},
+ set:function(v){styleWrite(this,parseDecls(v,false));}});
 Object.defineProperty(CSSStyleDeclaration.prototype,'parentRule',{configurable:true,
  get:function(){return null;}});
-CSSStyleDeclaration.prototype.toString=function(){return this.cssText;};
-/* The camel-cased property names. Anything outside this list still works
- * through setProperty, which is what libraries that set unusual
- * properties use anyway. */
-var CSS_KEYS=[],CSS_ARGS=[],CSS_FLAGS=[];
-('align-content align-items align-self all animation animation-delay animation-direction '+
- 'animation-duration animation-fill-mode animation-iteration-count animation-name '+
- 'animation-play-state animation-timing-function appearance aspect-ratio backdrop-filter '+
- 'backface-visibility background background-attachment background-clip background-color '+
- 'background-blend-mode background-image background-origin background-position '+
- 'background-position-x background-position-y background-repeat background-size '+
- 'block-size border border-bottom border-bottom-color border-bottom-left-radius '+
- 'border-bottom-right-radius border-bottom-style border-bottom-width border-collapse '+
- 'border-color border-left border-left-color border-left-style border-left-width '+
- 'border-radius border-right border-right-color border-right-style border-right-width '+
- 'border-spacing border-style border-top border-top-color border-top-left-radius '+
- 'border-top-right-radius border-top-style border-top-width border-width bottom box-shadow '+
- 'box-sizing caption-side caret-color clear clip clip-path color column-count column-gap '+
- 'columns contain content content-visibility cursor direction display empty-cells filter flex flex-basis flex-direction '+
- 'flex-flow flex-grow flex-shrink flex-wrap float font font-family font-size font-style '+
- 'font-feature-settings font-size-adjust font-variant font-variant-caps font-variant-numeric font-weight gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows '+
- 'grid-column grid-column-end grid-column-start grid-gap grid-row grid-row-end grid-row-start '+
- 'grid-template grid-template-areas grid-template-columns grid-template-rows height image-rendering initial-letter inline-size '+
- 'inset isolation justify-content justify-items justify-self left letter-spacing line-height '+
- 'list-style list-style-image list-style-position list-style-type margin margin-bottom '+
- 'margin-left margin-right margin-top mask max-height max-width min-height min-width '+
- 'mix-blend-mode object-fit object-position opacity order outline outline-color outline-offset '+
- 'outline-style outline-width overflow overflow-wrap overflow-x overflow-y padding '+
- 'padding-bottom padding-left padding-right padding-top page-break-after page-break-before '+
- 'perspective perspective-origin place-content place-items place-self pointer-events position quotes resize right '+
- 'row-gap scroll-behavior scroll-margin scroll-padding scrollbar-width shape-margin shape-outside tab-size table-layout text-align text-decoration '+
- 'text-decoration-color text-decoration-line text-emphasis text-emphasis-color text-emphasis-position text-emphasis-style text-indent text-orientation text-overflow text-shadow '+
- 'text-transform top touch-action transform transform-origin transition transition-delay '+
- 'transition-duration transition-property transition-timing-function unicode-bidi user-select '+
- 'vertical-align visibility white-space width will-change word-break word-spacing word-wrap '+
- 'writing-mode z-index zoom').split(' ').forEach(function(n){
- var camel=camelOf(n);
- CSS_KEYS.push(camel);CSS_ARGS.push(n);CSS_FLAGS.push(5);
- if(camel!==n){CSS_KEYS.push(n);CSS_ARGS.push(n);CSS_FLAGS.push(1);}});
-/* each a getter and setter made in C that pass the property's name to
-   these (__vitaAccessors, vita/js/ifaces.c): a closure pair for each of
-   four hundred names was a tenth of the prelude */
-NV.__vitaAccessors(CSSStyleDeclaration.prototype,CSS_KEYS,CSS_ARGS,
- function(n){return this.getPropertyValue(n);},
- function(n,v){this.setProperty(n,v);},CSS_FLAGS);
-Object.defineProperty(CSSStyleDeclaration.prototype,'cssFloat',{configurable:true,
- get:function(){return this.getPropertyValue('float');},
- set:function(v){this.setProperty('float',v);}});
-['webkitTransform','webkitTransition','webkitTransform','webkitUserSelect','webkitAppearance',
- 'webkitBoxShadow','webkitFlex','webkitBorderRadius','webkitAnimation','webkitFilter','webkitBackfaceVisibility']
- .forEach(function(camel){
-  /* cssName's answer, "-webkit-" and the rest dashed, without its
-     two regular expressions (VitaSurf) */
-  var n='-',i,c;
-  for(i=0;i<camel.length;i++){c=camel.charCodeAt(i);
-   n+=c>=65&&c<=90?'-'+String.fromCharCode(c+32):camel.charAt(i);}
-  Object.defineProperty(CSSStyleDeclaration.prototype,camel,{configurable:true,
-   get:function(){return this.getPropertyValue(n)||this.getPropertyValue(n.slice(8));},
-   set:function(v){this.setProperty(n.slice(8),v);}});});
+/* The property names a declaration has members for: what libcss reads,
+ * as Chrome names them, and -webkit-'s the same (VitaSurf). Some 170 that
+ * libcss draws had no member, so style.fill, style.scale, style.rotate
+ * or React's style.WebkitLineClamp made a property of the object and
+ * changed nothing. Made by the first element's style that is read, as
+ * most of a page's frames read none. */
+var styleReady=false;
+function styleInstall(){
+ var keys=[],args=[],flags=[],a,i,n,camel;
+ function add(k,n,f){keys.push(k);args.push(n);flags.push(f);}
+ styleReady=true;
+ a=('accent-color align-content align-items align-self all anchor-name animation animation-delay '+
+ 'animation-direction animation-duration animation-fill-mode animation-iteration-count animation-name '+
+ 'animation-play-state animation-timeline animation-timing-function appearance aspect-ratio '+
+ 'backdrop-filter backface-visibility background background-attachment background-blend-mode '+
+ 'background-clip background-color background-image background-origin background-position '+
+ 'background-position-x background-position-y background-repeat background-size block-size border '+
+ 'border-block border-block-color border-block-end border-block-end-color border-block-end-style '+
+ 'border-block-end-width border-block-start border-block-start-color border-block-start-style '+
+ 'border-block-start-width border-block-style border-block-width border-bottom border-bottom-color '+
+ 'border-bottom-left-radius border-bottom-right-radius border-bottom-style border-bottom-width '+
+ 'border-collapse border-color border-end-end-radius border-end-start-radius border-image '+
+ 'border-image-outset border-image-repeat border-image-slice border-image-source border-image-width '+
+ 'border-inline border-inline-color border-inline-end border-inline-end-color border-inline-end-style '+
+ 'border-inline-end-width border-inline-start border-inline-start-color border-inline-start-style '+
+ 'border-inline-start-width border-inline-style border-inline-width border-left border-left-color '+
+ 'border-left-style border-left-width border-radius border-right border-right-color border-right-style '+
+ 'border-right-width border-spacing border-start-end-radius border-start-start-radius border-style '+
+ 'border-top border-top-color border-top-left-radius border-top-right-radius border-top-style '+
+ 'border-top-width border-width bottom box-decoration-break box-shadow box-sizing break-after '+
+ 'break-before break-inside caption-side caret-color clear clip clip-path color color-scheme '+
+ 'column-count column-fill column-gap column-rule column-rule-color column-rule-style '+
+ 'column-rule-width column-span column-width columns contain contain-intrinsic-height '+
+ 'contain-intrinsic-size contain-intrinsic-width container container-name container-type content '+
+ 'content-visibility counter-increment counter-reset counter-set cursor direction display empty-cells '+
+ 'field-sizing fill fill-opacity fill-rule filter flex flex-basis flex-direction flex-flow flex-grow '+
+ 'flex-shrink flex-wrap float font font-family font-feature-settings font-kerning font-optical-sizing '+
+ 'font-size font-size-adjust font-stretch font-style font-synthesis font-variant font-variant-caps '+
+ 'font-variant-ligatures font-variant-numeric font-variation-settings font-weight forced-color-adjust '+
+ 'gap grid grid-area grid-auto-columns grid-auto-flow grid-auto-rows grid-column grid-column-end '+
+ 'grid-column-gap grid-column-start grid-gap grid-row grid-row-end grid-row-gap grid-row-start '+
+ 'grid-template grid-template-areas grid-template-columns grid-template-rows height hyphens '+
+ 'image-rendering initial-letter inline-size inset inset-block inset-block-end inset-block-start '+
+ 'inset-inline inset-inline-end inset-inline-start isolation justify-content justify-items '+
+ 'justify-self left letter-spacing line-break line-height list-style list-style-image '+
+ 'list-style-position list-style-type margin margin-block margin-block-end margin-block-start '+
+ 'margin-bottom margin-inline margin-inline-end margin-inline-start margin-left margin-right '+
+ 'margin-top mask mask-composite mask-image mask-mode mask-position mask-repeat mask-size '+
+ 'max-block-size max-height max-inline-size max-width min-block-size min-height min-inline-size '+
+ 'min-width mix-blend-mode object-fit object-position opacity order orphans outline outline-color '+
+ 'outline-offset outline-style outline-width overflow overflow-block overflow-clip-margin '+
+ 'overflow-inline overflow-wrap overflow-x overflow-y overscroll-behavior overscroll-behavior-x '+
+ 'overscroll-behavior-y padding padding-block padding-block-end padding-block-start padding-bottom '+
+ 'padding-inline padding-inline-end padding-inline-start padding-left padding-right padding-top '+
+ 'page-break-after page-break-before page-break-inside perspective perspective-origin place-content '+
+ 'place-items place-self pointer-events position position-anchor position-area position-try '+
+ 'position-try-fallbacks position-visibility print-color-adjust quotes resize right rotate row-gap '+
+ 'scale scroll-behavior scroll-margin scroll-margin-block scroll-margin-block-end '+
+ 'scroll-margin-block-start scroll-margin-bottom scroll-margin-inline scroll-margin-inline-end '+
+ 'scroll-margin-inline-start scroll-margin-left scroll-margin-right scroll-margin-top scroll-padding '+
+ 'scroll-padding-block scroll-padding-block-end scroll-padding-block-start scroll-padding-bottom '+
+ 'scroll-padding-inline scroll-padding-inline-end scroll-padding-inline-start scroll-padding-left '+
+ 'scroll-padding-right scroll-padding-top scroll-snap-align scroll-snap-stop scroll-snap-type '+
+ 'scrollbar-color scrollbar-gutter scrollbar-width shape-image-threshold shape-margin shape-outside '+
+ 'shape-rendering speak stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin '+
+ 'stroke-miterlimit stroke-opacity stroke-width tab-size table-layout text-align text-align-last '+
+ 'text-decoration text-decoration-color text-decoration-line text-decoration-skip-ink '+
+ 'text-decoration-style text-decoration-thickness text-emphasis text-emphasis-color '+
+ 'text-emphasis-position text-emphasis-style text-indent text-orientation text-overflow text-rendering '+
+ 'text-shadow text-size-adjust text-transform text-underline-offset text-underline-position text-wrap '+
+ 'text-wrap-mode text-wrap-style top touch-action transform transform-origin transform-style '+
+ 'transition transition-behavior transition-delay transition-duration transition-property '+
+ 'transition-timing-function translate unicode-bidi user-select vertical-align view-transition-class '+
+ 'view-transition-name visibility white-space white-space-collapse widows width will-change word-break '+
+ 'word-spacing word-wrap writing-mode z-index zoom').split(' ');
+ for(i=0;i<a.length;i++){n=a[i];camel=camelOf(n);
+  add(camel,ST_ALIAS[n]||n,5);
+  if(camel!==n)add(n,ST_ALIAS[n]||n,1);}
+ a=('align-content align-items align-self animation animation-delay animation-direction '+
+ 'animation-duration animation-fill-mode animation-iteration-count animation-name animation-play-state '+
+ 'animation-timing-function appearance backface-visibility background-clip background-origin '+
+ 'background-size border-bottom-left-radius border-bottom-right-radius border-image border-radius '+
+ 'border-top-left-radius border-top-right-radius box-align box-decoration-break box-direction box-flex '+
+ 'box-ordinal-group box-orient box-pack box-reflect box-shadow box-sizing clip-path column-count '+
+ 'column-gap column-rule column-rule-color column-rule-style column-rule-width column-span '+
+ 'column-width columns filter flex flex-basis flex-direction flex-flow flex-grow flex-shrink flex-wrap '+
+ 'font-feature-settings font-smoothing justify-content line-break line-clamp locale margin-after '+
+ 'margin-before margin-end margin-start mask mask-box-image mask-box-image-outset '+
+ 'mask-box-image-repeat mask-box-image-slice mask-box-image-source mask-box-image-width mask-clip '+
+ 'mask-composite mask-image mask-origin mask-position mask-position-x mask-position-y mask-repeat '+
+ 'mask-size opacity order padding-after padding-before padding-end padding-start perspective '+
+ 'perspective-origin print-color-adjust shape-image-threshold shape-margin shape-outside '+
+ 'tap-highlight-color text-emphasis text-emphasis-color text-emphasis-position text-emphasis-style '+
+ 'text-fill-color text-orientation text-security text-size-adjust text-stroke text-stroke-color '+
+ 'text-stroke-width transform transform-origin transform-style transition transition-delay '+
+ 'transition-duration transition-property transition-timing-function user-drag user-modify user-select '+
+ 'writing-mode').split(' ');
+ for(i=0;i<a.length;i++){n='-webkit-'+a[i];camel=camelOf(n);
+  add('w'+camel.slice(1),declName(n),1);add(camel,declName(n),1);add(n,declName(n),1);}
+ add('cssFloat','float',5);
+ /* each a getter and setter made in C that pass the property's name to
+    these (__vitaAccessors, vita/js/ifaces.c): a closure pair for each of
+    four hundred names was a tenth of the prelude */
+ NV.__vitaAccessors(CSSStyleDeclaration.prototype,keys,args,
+  function(n){return styleGet(this,n);},
+  function(n,v){styleSet(this,n,v,'');},flags);}
 W.CSSStyleDeclaration=CSSStyleDeclaration;
-/* No caching: the state is the attribute, so a fresh declaration reads
- * and writes the same thing as one held from an earlier access. */
+/* One object an element, as [SameObject] has it; the state is the
+ * attribute. */
+var STYLE_OBJ=new WeakMap();
 Object.defineProperty(P,'style',{configurable:true,
- get:function(){return new CSSStyleDeclaration(this);},
- set:function(v){this.setAttribute('style',String(v));}});
+ get:function(){var s=STYLE_OBJ.get(this);
+  if(s===undefined){if(!styleReady)styleInstall();s=new CSSStyleDeclaration(this);STYLE_OBJ.set(this,s);}
+  return s;},
+ set:function(v){this.style.cssText=v;}});
 
 /* --- the style sheet interfaces ----------------------------------------- */
 /* A sheet's rules as script sees them (VitaSurf). The rules are read from
@@ -13462,7 +14110,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    return this.lookupNamespaceURI(null)===(ns===undefined?null:ns);});
   Object.defineProperty(AP,Symbol.toStringTag,{configurable:true,value:'Attr'});
  })();
- slots(W.CSSStyleDeclaration,null,['_d','_e']);
+ slots(W.CSSStyleDeclaration,null,['_own','_e']);
  slots(W.CSSRule,['parentRule','parentStyleSheet'],['_head','_sel']);
  slots(W.CSSStyleRule,['style'],null);
  slots(W.MediaList,null,['_m']);

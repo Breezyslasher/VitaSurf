@@ -501,6 +501,13 @@ struct jsthread {
 	unsigned parse_layout_ms; /**< and their time (VitaSurf) */
 	uint32_t parse_layout_gen; /**< the document's generation at the last */
 	unsigned parse_layout_css; /**< and the sheets' (css_generation) */
+	/* how many changes script has made to the page, how many the last
+	 * layout of what was parsed so far had seen, and what the layouts
+	 * made only for later ones took (VitaSurf) */
+	uint32_t page_changes;
+	uint32_t parse_layout_changes;
+	unsigned int parse_layout_change_ms;
+	unsigned int parse_layout_took;
 	unsigned parse_layout_refused; /**< reads that found the limits spent */
 	unsigned flush_total_ms;  /**< and what they cost */
 	unsigned flush_waited;    /**< ones that found the page still loading */
@@ -2613,6 +2620,7 @@ static void mark_dirty(JSContext *ctx)
 				 "%s", c_where != NULL ? c_where : "?");
 		}
 		thread->dom_dirty = true;
+		thread->page_changes++;
 		thread->tree_dirty = true;
 	}
 }
@@ -3009,6 +3017,13 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	struct html_attr_change *c;
 	unsigned i;
 
+	/* one that styles nothing in most pages does not have what is
+	 * parsed so far laid out again for a read (VitaSurf) */
+	if (name == NULL ||
+	    (strncasecmp(dom_string_data(name), "data-", 5) != 0 &&
+	     strncasecmp(dom_string_data(name), "aria-", 5) != 0)) {
+		thread->page_changes++;
+	}
 	if (thread->tree_dirty || thread->closed || node == NULL) {
 		return;
 	}
@@ -11697,12 +11712,26 @@ rebuild:
 #define layout_flush(t) layout_flush_node((t), NULL)
 #define PARSE_LAYOUT_MAX 32
 #define PARSE_LAYOUT_BUDGET_MS 2000
+/* and for a change alone, an element read having its box: less, so that a
+   script that writes and measures in turn leaves the rest for elements
+   that have none */
+#define PARSE_LAYOUT_CHANGE_MS 600
 
 static void layout_flush_node(jsthread *thread, struct dom_node *node)
 {
 	uint64_t t0, u0;
 	unsigned took;
 	html_content *pc = thread->htmlc;
+	bool changed;
+
+	/* a script that sets a style and measures again during the parse is
+	 * answered from the page as it is now, where it had the layout
+	 * before its change (VitaSurf) */
+	changed = pc != NULL && pc->layout_provisional &&
+		thread->parse_layout_changes != thread->page_changes &&
+		thread->parse_layouts < PARSE_LAYOUT_MAX / 2 &&
+		thread->parse_layout_change_ms + thread->parse_layout_took <=
+			PARSE_LAYOUT_CHANGE_MS;
 
 	/*
 	 * A geometry read during the parse (VitaSurf): what is parsed so
@@ -11715,7 +11744,7 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 	    !pc->conversion_begun && pc->parser != NULL && !pc->aborted &&
 	    (pc->layout == NULL ||
 	     (pc->layout_provisional &&
-	      ((node != NULL && box_for_node(node) == NULL &&
+	      (changed || (node != NULL && box_for_node(node) == NULL &&
 		thread->parse_layout_gen != vita_dom_gen) ||
 	       thread->parse_layout_css != pc->css_generation)))) {
 		bool built;
@@ -11746,6 +11775,10 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 		bind_layout_us += bind_now_us() - u0;
 		thread->flush_total_ms += took;
 		thread->parse_layout_ms += took;
+		if (changed)
+			thread->parse_layout_change_ms += took;
+		thread->parse_layout_took = took;
+		thread->parse_layout_changes = thread->page_changes;
 		thread->parse_layout_gen = vita_dom_gen;
 		thread->parse_layout_css = pc->css_generation;
 		if (built && thread->parse_layouts++ < 3) {
@@ -12798,7 +12831,15 @@ static bool style_stale(jsthread *thread)
 {
 	html_content *htmlc = thread->htmlc;
 
-	if (htmlc == NULL || htmlc->select_ctx == NULL)
+	if (htmlc == NULL)
+		return false;
+	/* boxes of what was parsed so far, laid out for a read, keep no
+	 * selection context: behind once script or a sheet has changed the
+	 * page since (VitaSurf) */
+	if (htmlc->layout_provisional)
+		return thread->parse_layout_changes != thread->page_changes ||
+			thread->parse_layout_css != htmlc->css_generation;
+	if (htmlc->select_ctx == NULL)
 		return false;
 	/* or a container came out another size, and what is inside it is
 	 * yet to be selected again with it */
@@ -24509,7 +24550,8 @@ bool vita_js_edit_text(const char *text)
 /*
  * __vitaCssColour(text) (VitaSurf): a CSS colour as the color property
  * reads it, as 0xRRGGBB, or -1 for anything else; an input of type color
- * takes any CSS colour.
+ * takes any CSS colour. With a true second argument the alpha is in the
+ * top byte, 0xAARRGGBB as a positive number.
  */
 static JSValue win_vita_css_colour(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
@@ -24531,6 +24573,9 @@ static JSValue win_vita_css_colour(JSContext *ctx, JSValueConst this_val,
 		ok = false;
 	}
 	JS_FreeCString(ctx, s);
+	if (ok && argc > 1 && JS_ToBool(ctx, argv[1])) {
+		return JS_NewFloat64(ctx, (double)c);
+	}
 	return JS_NewInt32(ctx, ok ? (int32_t)(c & 0xffffff) : -1);
 }
 
@@ -25758,7 +25803,7 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaEditStart", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCssColour",
 			  JS_NewCFunction(ctx, win_vita_css_colour,
-					  "__vitaCssColour", 1));
+					  "__vitaCssColour", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaInputValue",
 			  JS_NewCFunction(ctx, win_vita_input_value,
 					  "__vitaInputValue", 2));
