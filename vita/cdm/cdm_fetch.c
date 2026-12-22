@@ -28,6 +28,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -62,6 +63,9 @@ static struct cdm_fetch_status status;
 static bool running, cancel;
 /* the download holds no module this can use: no reason to keep it */
 static bool image_useless;
+/* something here went wrong (memory, the card), which says nothing about the
+ * download: it was checked against the list's SHA-1, and is kept */
+static bool local_trouble;
 static char dir[200], list_url[512], ca_bundle[256], boards[96];
 
 /* src into dst, cut to fit */
@@ -112,6 +116,9 @@ static bool fail(const char *fmt, ...)
 		cancelled() ? "was stopped" : "failed", status.why);
 	return false;
 }
+
+/* fail() for what is this end's doing, not the image's */
+#define fail_here(...) (local_trouble = true, fail(__VA_ARGS__))
 
 void cdm_fetch_get_status(struct cdm_fetch_status *out)
 {
@@ -187,20 +194,101 @@ static int on_progress(void *p, curl_off_t dt, curl_off_t dn, curl_off_t ut,
 
 struct sink {
 	FILE *f;		/* a file, or */
+	const char *path;	/* (its name) */
 	char *mem;		/* memory */
 	size_t len, cap;
 	uint64_t got, base;	/* bytes written, and where they began */
+	uint64_t limit;		/* the most the file is to be, or 0 */
 	bool progress;
+	/* the answer under way */
+	CURL *c;
+	bool begun;		/* its first bytes were looked at */
+	bool drop;		/* a redirect's or an error's page */
+	uint64_t range_at;	/* where Content-Range says it begins */
+	const char *why;	/* why its bytes were refused */
+	bool local;		/* they were, by the card */
 };
+
+/* where a 206 begins: "Content-Range: bytes A-B/TOTAL" */
+static size_t on_header(char *d, size_t sz, size_t n, void *p)
+{
+	struct sink *s = p;
+	size_t len = sz * n;
+	char line[80];
+	size_t k = len < sizeof(line) - 1 ? len : sizeof(line) - 1;
+
+	memcpy(line, d, k);
+	line[k] = '\0';
+	if (strncasecmp(line, "Content-Range:", 14) == 0) {
+		const char *v = line + 14;
+
+		v += strspn(v, " \t");
+		if (strncasecmp(v, "bytes", 5) == 0) {
+			v += 5;
+			v += strspn(v, " \t");
+			s->range_at = strtoull(v, NULL, 10);
+		}
+	}
+	return len;
+}
+
+/*
+ * What an answer's first bytes are for. A redirect's or an error's page is
+ * read and dropped: it had gone into the file, and the image after it. A
+ * server that does not know ranges sends the whole file again, which then
+ * takes the place of what there was.
+ */
+static bool answer_begins(struct sink *s)
+{
+	long code = 0;
+
+	s->begun = true;
+	curl_easy_getinfo(s->c, CURLINFO_RESPONSE_CODE, &code);
+	s->drop = code != 200 && code != 206;
+	if (s->drop || s->f == NULL || s->base == 0)
+		return true;
+	if (code == 206) {
+		if (s->range_at != s->base) {
+			s->why = "the server sent another part than was asked "
+				"for";
+			return false;
+		}
+		return true;
+	}
+	cdm_log("cdm: the server sends the whole image, not the rest of it; "
+		"taking it from the start");
+	s->f = freopen(s->path, "wb", s->f);
+	if (s->f == NULL) {
+		s->why = "the download could not be written";
+		s->local = true;
+		return false;
+	}
+	setvbuf(s->f, NULL, _IOFBF, 1u << 20);
+	s->base = 0;
+	s->got = 0;
+	return true;
+}
 
 static size_t on_data(char *d, size_t sz, size_t n, void *p)
 {
 	struct sink *s = p;
 	size_t len = sz * n;
 
-	if (s->f != NULL) {
-		if (fwrite(d, 1, len, s->f) != len)
+	if (!s->begun && !answer_begins(s))
+		return 0;
+	if (s->drop)
+		return len;
+	if (s->limit != 0 && s->base + s->got + len > s->limit) {
+		s->why = "the server sent more than the list says there is";
+		return 0;
+	}
+	if (s->path != NULL) {
+		if (fwrite(d, 1, len, s->f) != len) {
+			s->why = "the download could not be written: the card "
+				"may be full";
+			s->local = true;
 			return 0;
+		}
 	} else {
 		if (s->len + len > s->cap)
 			return 0;
@@ -240,6 +328,11 @@ static long http_get(const char *url, struct sink *s, uint64_t from,
 		curl_easy_setopt(c, CURLOPT_URL, where);
 		curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_data);
 		curl_easy_setopt(c, CURLOPT_WRITEDATA, s);
+		curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+		curl_easy_setopt(c, CURLOPT_HEADERDATA, s);
+		s->c = c;
+		s->begun = s->drop = false;
+		s->range_at = 0;
 		curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 		curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 20L);
 		/* a stall, not a slow line, ends a transfer */
@@ -250,9 +343,21 @@ static long http_get(const char *url, struct sink *s, uint64_t from,
 		curl_easy_setopt(c, CURLOPT_USERAGENT, "VitaSurf");
 		if (ca_bundle[0])
 			curl_easy_setopt(c, CURLOPT_CAINFO, ca_bundle);
-		if (from > 0)
-			curl_easy_setopt(c, CURLOPT_RESUME_FROM_LARGE,
-					 (curl_off_t)from);
+		if (from > 0) {
+			/* not CURLOPT_RESUME_FROM: curl then refuses a server
+			 * that sends the whole file, before its first byte */
+			char range[24];
+			size_t k = sizeof(range) - 1;
+			uint64_t at = from;
+
+			/* by hand: the Vita's printf prints 64 bits wrong */
+			range[k] = '\0';
+			range[--k] = '-';
+			do
+				range[--k] = (char)('0' + (int)(at % 10));
+			while ((at /= 10) != 0);
+			curl_easy_setopt(c, CURLOPT_RANGE, range + k);
+		}
 #ifdef __vita__
 		if (!resolve_for(c, where, &res)) {
 			curl_easy_cleanup(c);
@@ -271,7 +376,8 @@ static long http_get(const char *url, struct sink *s, uint64_t from,
 			continue;
 		}
 		if (rc != CURLE_OK)
-			snprintf(err, errlen, "%s", curl_easy_strerror(rc));
+			snprintf(err, errlen, "%s", s->why ? s->why :
+				 curl_easy_strerror(rc));
 		curl_easy_cleanup(c);
 		curl_slist_free_all(res);
 		return rc == CURLE_OK ? code : (code ? -code : 0);
@@ -396,7 +502,7 @@ static bool board_wanted(const char *board)
 static bool choose_image(struct image *best)
 {
 	struct sink s;
-	char err[128];
+	char err[128] = "";
 	const char *p;
 	struct image im;
 	bool have = false;
@@ -406,7 +512,7 @@ static bool choose_image(struct image *best)
 	s.mem = malloc(LIST_MAX + 1);
 	s.cap = LIST_MAX;
 	if (s.mem == NULL)
-		return fail("no memory for the list");
+		return fail_here("no memory for the list");
 	set_phase(CDM_FETCH_LIST, 0, 0);
 	cdm_log("cdm: reading Google's list of Chrome OS recovery images");
 	code = http_get(list_url, &s, 0, err, sizeof(err));
@@ -456,6 +562,7 @@ static uint64_t file_size(const char *path)
 	return stat(path, &st) == 0 ? (uint64_t)st.st_size : 0;
 }
 
+/* false where it was stopped or the file could not all be read */
 static bool sha1_of(const char *path, uint64_t size, char hex[41])
 {
 	mbedtls_sha1_context ctx;
@@ -491,12 +598,12 @@ static bool sha1_of(const char *path, uint64_t size, char hex[41])
 	free(buf);
 	for (i = 0; i < 20; i++)
 		snprintf(hex + 2 * i, 3, "%02x", digest[i]);
-	return !cancelled();
+	return !cancelled() && done == size;
 }
 
 static bool download(const struct image *im, const char *zip)
 {
-	char part[320], marker[300], err[128], hex[41];
+	char part[320], marker[300], err[128] = "", hex[41];
 	uint64_t have;
 	FILE *mf;
 	int tries;
@@ -526,6 +633,9 @@ static bool download(const struct image *im, const char *zip)
 		cdm_log("cdm: the image was downloaded before");
 		return true;
 	}
+	/* more than the image: not a part of it */
+	if (file_size(part) > im->zipsize)
+		remove(part);
 #ifdef __vita__
 	{
 		uint64_t max = 0, free_b = 0, need;
@@ -545,40 +655,37 @@ static bool download(const struct image *im, const char *zip)
 		if (cancelled())
 			return fail("stopped while downloading");
 		have = file_size(part);
-		if (have > im->zipsize) {
-			remove(part);
-			have = 0;
-		}
 		if (have == im->zipsize)
 			break;
 		f = fopen(part, have ? "ab" : "wb");
 		if (f == NULL)
-			return fail("%s could not be written", part);
+			return fail_here("%s could not be written", part);
 		setvbuf(f, NULL, _IOFBF, 1u << 20);
 		memset(&s, 0, sizeof(s));
 		s.f = f;
+		s.path = part;
+		s.limit = im->zipsize;
 		s.base = have;
 		s.progress = true;
 		set_phase(CDM_FETCH_DOWNLOAD, have, im->zipsize);
 		cdm_log("cdm: downloading the image from %u MB of %u MB",
 			mb(have), mb(im->zipsize));
+		err[0] = '\0';
 		code = http_get(im->url, &s, have, err, sizeof(err));
-		fclose(f);
-		if (code == 200 && have > 0) {
-			/* the server sent the whole file, not the rest of it,
-			 * after what was there: what is there is no good */
-			cdm_log("cdm: the server sent the whole image, not the "
-				"rest of it; starting again");
-			remove(part);
-			continue;
+		if (s.f != NULL && fclose(s.f) != 0 && !s.local) {
+			snprintf(err, sizeof(err), "%s", "the download could "
+				 "not be written: the card may be full");
+			s.local = true;
 		}
+		if (s.local)
+			return fail_here("%s", err);
 		if (code == 416) {
 			remove(part);
 			continue;
 		}
 		if (code != 200 && code != 206) {
 			cdm_log("cdm: the download stopped at %u MB (%s, status "
-				"%ld); trying again", mb(have + s.got),
+				"%ld); trying again", mb(s.base + s.got),
 				err[0] ? err : "-", code < 0 ? -code : code);
 #ifdef __vita__
 			sceKernelDelayThread(3000000);
@@ -594,7 +701,8 @@ static bool download(const struct image *im, const char *zip)
 		return fail("the download did not complete after %d tries; "
 			    "asking again resumes it", RETRIES);
 	if (!sha1_of(part, im->zipsize, hex))
-		return fail("stopped while checking the image");
+		return cancelled() ? fail("stopped while checking the image") :
+			fail_here("the download could not be read to check it");
 	if (strcmp(hex, im->sha1) != 0) {
 		remove(part);
 		return fail("the image's SHA-1 is %.12s..., not the list's "
@@ -602,7 +710,7 @@ static bool download(const struct image *im, const char *zip)
 	}
 	remove(zip);
 	if (rename(part, zip) != 0)
-		return fail("the image could not be renamed");
+		return fail_here("the image could not be renamed");
 	cdm_log("cdm: the image is downloaded and its SHA-1 is the list's");
 	return true;
 }
@@ -641,17 +749,19 @@ static bool zip_open(struct img *im, const char *path)
 
 	im->f = fopen(path, "rb");
 	if (im->f == NULL)
-		return fail("the image could not be opened");
+		return fail_here("the image could not be opened");
 	fseek(im->f, 0, SEEK_END);
 	size = ftell(im->f);
+	if (size < 22)
+		return fail("the zip is too short");
 	tail_len = size < 70000 ? size : 70000;
 	tail = malloc((size_t)tail_len);
-	if (tail == NULL || size < 22)
-		return fail("the zip is too short");
+	if (tail == NULL)
+		return fail_here("no memory to read the zip");
 	fseek(im->f, size - tail_len, SEEK_SET);
 	if (fread(tail, 1, (size_t)tail_len, im->f) != (size_t)tail_len) {
 		free(tail);
-		return fail("the zip's end could not be read");
+		return fail_here("the zip's end could not be read");
 	}
 	for (i = (int)tail_len - 22; i >= 0; i--)
 		if (le32(tail + i) == 0x06054b50u)
@@ -683,10 +793,20 @@ static bool zip_open(struct img *im, const char *path)
 			unsigned int id = le16(x + k), len = le16(x + k + 2);
 			unsigned int o = k + 4;
 
+			unsigned int e = o + len < nlen + xlen ? o + len :
+				nlen + xlen;
+
 			if (id == 1) {
-				if (im->size == 0xffffffffu) { im->size = le64(x + o); o += 8; }
-				if (im->comp == 0xffffffffu) { im->comp = le64(x + o); o += 8; }
-				if (local == 0xffffffffu) local = le64(x + o);
+				if (im->size == 0xffffffffu && o + 8 <= e) {
+					im->size = le64(x + o);
+					o += 8;
+				}
+				if (im->comp == 0xffffffffu && o + 8 <= e) {
+					im->comp = le64(x + o);
+					o += 8;
+				}
+				if (local == 0xffffffffu && o + 8 <= e)
+					local = le64(x + o);
 			}
 			k += 4 + len;
 		}
@@ -699,7 +819,7 @@ static bool zip_open(struct img *im, const char *path)
 	im->in = malloc(1u << 18);
 	im->ring = malloc(RING);
 	if (im->in == NULL || im->ring == NULL)
-		return fail("no memory to unpack the image");
+		return fail_here("no memory to unpack the image");
 	cdm_log("cdm: the image is %u MB unpacked", mb(im->size));
 	return true;
 }
@@ -709,8 +829,10 @@ static bool img_restart(struct img *im)
 	if (im->zinit)
 		inflateEnd(&im->z);
 	memset(&im->z, 0, sizeof(im->z));
-	if (inflateInit2(&im->z, -MAX_WBITS) != Z_OK)
+	if (inflateInit2(&im->z, -MAX_WBITS) != Z_OK) {
+		local_trouble = true;
 		return false;
+	}
 	im->zinit = true;
 	fseek(im->f, im->data_off, SEEK_SET);
 	im->pos = 0;
@@ -739,16 +861,21 @@ static bool img_produce(struct img *im, size_t want)
 		if (im->z.avail_in == 0) {
 			size_t n = fread(im->in, 1, 1u << 18, im->f);
 
-			if (n == 0)
+			if (n == 0) {
+				/* the card, not the image: it was whole */
+				local_trouble |= ferror(im->f) != 0;
 				break;
+			}
 			im->z.next_in = im->in;
 			im->z.avail_in = (uInt)n;
 		}
 		r = inflate(&im->z, Z_NO_FLUSH);
 		if (r == Z_STREAM_END)
 			break;
-		if (r != Z_OK)
+		if (r != Z_OK) {
+			local_trouble |= r == Z_MEM_ERROR;
 			return false;
+		}
 	}
 	room -= im->z.avail_out;
 	im->pos += room;
@@ -828,7 +955,7 @@ static bool fs_open(struct fs *fs)
 	if (!img_read(fs->im, fs->part + 1024, sb, 1024) || le16(sb + 56) != 0xef53)
 		return fail("ROOT-A is not an ext2 filesystem");
 	fs->inodes = le32(sb);
-	fs->bs = 1024u << le32(sb + 24);
+	fs->bs = le32(sb + 24) <= 6 ? 1024u << le32(sb + 24) : 0;
 	fs->ipg = le32(sb + 40);
 	fs->isz = le32(sb + 76) == 0 ? 128 : le16(sb + 88);
 	fs->first_ino = le32(sb + 76) == 0 ? 11 : le32(sb + 84);
@@ -838,10 +965,12 @@ static bool fs_open(struct fs *fs)
 			    "not read");
 	if (fs->bs < 1024 || fs->bs > 65536 || fs->ipg == 0 || fs->isz < 128)
 		return fail("ROOT-A's superblock is not as expected");
-	fs->groups = (fs->inodes + fs->ipg - 1) / fs->ipg;
+	fs->groups = fs->inodes / fs->ipg + (fs->inodes % fs->ipg != 0);
+	if (fs->groups == 0 || fs->groups > 65536)
+		return fail("ROOT-A's superblock is not as expected");
 	fs->itable = calloc(fs->groups, sizeof(uint32_t));
 	if (fs->itable == NULL)
-		return fail("no memory for the filesystem");
+		return fail_here("no memory for the filesystem");
 	gd_block = fs->bs == 1024 ? 2 : 1;
 	for (i = 0; i < fs->groups; i++) {
 		unsigned char gd[32];
@@ -911,7 +1040,7 @@ static bool first_pass(struct fs *fs)
 	fs->inodes_file = fopen(fs->inodes_path, "w+b");
 	if (buf == NULL || fs->inodes_file == NULL) {
 		free(buf);
-		return fail("the inode tables could not be kept");
+		return fail_here("the inode tables could not be kept");
 	}
 	setvbuf(fs->inodes_file, NULL, _IOFBF, 1u << 18);
 	cdm_log("cdm: the first pass over ROOT-A: its inode tables (%u MB) "
@@ -938,10 +1067,15 @@ static bool first_pass(struct fs *fs)
 			a = ts > pos ? ts : pos;
 			b = te < pos + n ? te : pos + n;
 			if (b > a) {
-				fseek(fs->inodes_file, (long)((uint64_t)g *
-				      table_bytes + (a - ts)), SEEK_SET);
-				fwrite(buf + (a - pos), 1, (size_t)(b - a),
-				       fs->inodes_file);
+				if (fseek(fs->inodes_file, (long)((uint64_t)g *
+				      table_bytes + (a - ts)), SEEK_SET) != 0 ||
+				    fwrite(buf + (a - pos), 1, (size_t)(b - a),
+				       fs->inodes_file) != (size_t)(b - a)) {
+					free(buf);
+					return fail_here("the inode tables could "
+						"not be written: the card may "
+						"be full");
+				}
 			}
 			if (te <= pos + n)
 				g++;
@@ -951,18 +1085,22 @@ static bool first_pass(struct fs *fs)
 		/* the entry, with what ended the last piece before it */
 		scan_n = fs->scan_tail_len + n;
 		scan = malloc(scan_n);
-		if (scan != NULL) {
-			memcpy(scan, fs->scan_tail, fs->scan_tail_len);
-			memcpy(scan + fs->scan_tail_len, buf, n);
-			scan_entry(fs, scan, scan_n, pos - fs->scan_tail_len);
-			free(scan);
+		if (scan == NULL) {
+			free(buf);
+			return fail_here("no memory to look through the image");
 		}
+		memcpy(scan, fs->scan_tail, fs->scan_tail_len);
+		memcpy(scan + fs->scan_tail_len, buf, n);
+		scan_entry(fs, scan, scan_n, pos - fs->scan_tail_len);
+		free(scan);
 		fs->scan_tail_len = n < sizeof(fs->scan_tail) ? n : sizeof(fs->scan_tail);
 		memcpy(fs->scan_tail, buf + n - fs->scan_tail_len, fs->scan_tail_len);
 		pos += n;
 	}
 	free(buf);
-	fflush(fs->inodes_file);
+	if (fflush(fs->inodes_file) != 0)
+		return fail_here("the inode tables could not be written: the "
+				 "card may be full");
 	if (g < fs->groups)
 		cdm_log("cdm: %u inode tables lay outside ROOT-A's blocks",
 			(unsigned int)(fs->groups - g));
@@ -999,8 +1137,10 @@ static bool want_add(struct wants *ws, uint64_t disk, uint64_t fileblk, int kind
 		size_t cap = ws->cap ? ws->cap * 2 : 256;
 		struct want *w = realloc(ws->w, cap * sizeof(*w));
 
-		if (w == NULL)
+		if (w == NULL) {
+			local_trouble = true;
 			return false;
+		}
 		ws->w = w;
 		ws->cap = cap;
 	}
@@ -1046,6 +1186,8 @@ static bool extent_node(struct wants *next, struct wants *data,
 	return true;
 }
 
+/* Take a file out of the image: false where it is not the module, or, with
+ * local_trouble set, where it could not all be written. */
 static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 		    bool *arm32)
 {
@@ -1059,8 +1201,10 @@ static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 	bool ok = false, failed = false;
 
 	*arm32 = false;
-	if (!inode_get(fs, ino, inode))
+	if (!inode_get(fs, ino, inode)) {
+		local_trouble |= ferror(fs->inodes_file) != 0;
 		return false;
+	}
 	mode = le16(inode);
 	size = le32(inode + 4) | (uint64_t)le32(inode + 108) << 32;
 	flags = le32(inode + 32);
@@ -1081,22 +1225,29 @@ static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 			if (le32(inode + 40 + 4 * i) &&
 			    !want_add(&data, le32(inode + 40 + 4 * i), i, 0))
 				goto done;
-		if (nblocks > 12 && le32(inode + 88))
-			want_add(&meta, le32(inode + 88), 12, 1);
-		if (nblocks > 12 + per && le32(inode + 92))
-			want_add(&meta, le32(inode + 92), 12 + per, 2);
-		if (nblocks > 12 + per + (uint64_t)per * per && le32(inode + 96))
-			want_add(&meta, le32(inode + 96),
-				 12 + per + (uint64_t)per * per, 3);
+		if ((nblocks > 12 && le32(inode + 88) &&
+		     !want_add(&meta, le32(inode + 88), 12, 1)) ||
+		    (nblocks > 12 + per && le32(inode + 92) &&
+		     !want_add(&meta, le32(inode + 92), 12 + per, 2)) ||
+		    (nblocks > 12 + per + (uint64_t)per * per &&
+		     le32(inode + 96) && !want_add(&meta, le32(inode + 96),
+				 12 + per + (uint64_t)per * per, 3)))
+			goto done;
 	}
 	blk = malloc(fs->bs);
-	if (blk == NULL)
+	if (blk == NULL) {
+		local_trouble = true;
 		goto done;
+	}
 	out = fopen(out_path, "w+b");
-	if (out == NULL)
+	if (out == NULL) {
+		local_trouble = true;
 		goto done_blk;
+	}
 	/* a hole reads as zeros: the file is its size from the start */
-	if (fseek(out, (long)size - 1, SEEK_SET) != 0 || fputc(0, out) == EOF) {
+	if (fseek(out, (long)size - 1, SEEK_SET) != 0 || fputc(0, out) == EOF ||
+	    fflush(out) != 0) {
+		local_trouble = true;
 		fclose(out);
 		goto done_blk;
 	}
@@ -1108,11 +1259,12 @@ static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 	 * for another, which unpacks from the start.
 	 */
 	for (i = 0; i < meta.n; i++)
-		if (!want_add(&data, meta.w[i].disk, meta.w[i].fileblk,
-			      meta.w[i].kind))
-			break;
+		failed |= !want_add(&data, meta.w[i].disk, meta.w[i].fileblk,
+				    meta.w[i].kind);
 	{
 		uint64_t cur = 0;
+		/* a tree of blocks that leads back into itself has no end */
+		uint64_t left = 4 * nblocks + 1024;
 
 		while (data.n > 0 && !failed) {
 			size_t best = (size_t)-1, j;
@@ -1127,6 +1279,10 @@ static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 				cur = 0;
 				continue;
 			}
+			if (left-- == 0) {
+				failed = true;
+				break;
+			}
 			m = data.w[best];
 			data.w[best] = data.w[--data.n];
 			cur = m.disk;
@@ -1138,8 +1294,9 @@ static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 				uint64_t off = m.fileblk * fs->bs;
 				size_t n = (size_t)(size - off < fs->bs ? size - off : fs->bs);
 
-				fseek(out, (long)off, SEEK_SET);
-				fwrite(blk, 1, n, out);
+				if (fseek(out, (long)off, SEEK_SET) != 0 ||
+				    fwrite(blk, 1, n, out) != n)
+					failed = local_trouble = true;
 				continue;
 			}
 			if (m.kind == 4) {
@@ -1153,8 +1310,9 @@ static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 					per : (uint64_t)per * per;
 				uint64_t fb = m.fileblk + k * span;
 
-				if (b != 0 && fb < nblocks)
-					want_add(&data, b, fb, m.kind - 1);
+				if (b != 0 && fb < nblocks &&
+				    !want_add(&data, b, fb, m.kind - 1))
+					failed = true;
 			}
 		}
 	}
@@ -1169,7 +1327,13 @@ static bool extract(struct fs *fs, uint32_t ino, const char *out_path,
 		}
 		ok = true;
 	}
-	fclose(out);
+	/* all of it on the card, or it is no module */
+	if (ferror(out) != 0)
+		ok = false;
+	if (fclose(out) != 0 || (ok && file_size(out_path) != size))
+		ok = false;
+	if (!ok && !failed)
+		local_trouble = true;
 done_blk:
 	free(blk);
 done:
@@ -1182,7 +1346,7 @@ static bool unpack(const struct image *imd, const char *zip)
 {
 	struct img im;
 	struct fs fs;
-	char out[300], tmp[300], src[300];
+	char out[300], tmp[300], old[300], src[300];
 	unsigned int k;
 	bool got = false, arm32;
 
@@ -1193,17 +1357,18 @@ static bool unpack(const struct image *imd, const char *zip)
 		goto done;
 	set_phase(CDM_FETCH_UNPACK, 0, im.size);
 	if (!fs_open(&fs)) {
-		image_useless = !cancelled();
+		image_useless = !cancelled() && !local_trouble;
 		goto done;
 	}
 	if (!first_pass(&fs)) {
-		image_useless = !cancelled() && fs.ncand == 0;
+		image_useless = !cancelled() && !local_trouble &&
+			fs.ncand == 0;
 		goto done;
 	}
 	path_in(tmp, sizeof(tmp), MODULE_NAME ".new");
 	for (k = 0; k < fs.ncand && !got; k++) {
 		if (!extract(&fs, fs.cand[k], tmp, &arm32)) {
-			if (cancelled())
+			if (cancelled() || local_trouble)
 				break;
 			continue;
 		}
@@ -1217,18 +1382,29 @@ static bool unpack(const struct image *imd, const char *zip)
 		remove(tmp);
 		if (cancelled())
 			fail("stopped while unpacking");
+		else if (local_trouble)
+			fail("the module could not be written: the card may be "
+			     "full. The image is kept");
 		else {
 			fail("the image has no 32-bit ARM %s", MODULE_NAME);
 			image_useless = true;
 		}
 		goto done;
 	}
+	/* the one there was stays until the new one has its name */
 	path_in(out, sizeof(out), MODULE_NAME);
-	remove(out);
+	path_in(old, sizeof(old), MODULE_NAME ".old");
+	remove(old);
+	rename(out, old);
 	if (rename(tmp, out) != 0) {
-		fail("the module could not be put in place");
+		rename(old, out);
+		remove(tmp);
+		got = false;
+		fail_here("the module could not be put in place. The image is "
+			  "kept");
 		goto done;
 	}
+	remove(old);
 	path_in(src, sizeof(src), "source.txt");
 	{
 		FILE *f = fopen(src, "w");
@@ -1274,6 +1450,7 @@ static void *fetch_main(void *arg)
 	if (choose_image(&im)) {
 		path_in(zip, sizeof(zip), "recovery.zip");
 		image_useless = false;
+		local_trouble = false;
 		if (download(&im, zip) &&
 		    (unpack(&im, zip) || image_useless)) {
 			/* the module is out, or there is none to get: the
