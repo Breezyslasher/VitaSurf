@@ -17070,6 +17070,92 @@ static void sm_number(char *buf, size_t len, css_fixed v)
 	}
 }
 
+/* Collapse four side values (top/right/bottom/left order) into the CSS
+ * box shorthand: one value when all are equal, two (TB LR) when top==bottom
+ * and right==left, three (T LR B) when right==left, else four (VitaSurf).
+ * Used for border-radius's two axes. */
+static void sm_collapse4(char *buf, size_t len, char v[4][32])
+{
+	if (strcmp(v[0], v[1]) == 0 && strcmp(v[0], v[2]) == 0 &&
+			strcmp(v[0], v[3]) == 0)
+		snprintf(buf, len, "%s", v[0]);
+	else if (strcmp(v[0], v[2]) == 0 && strcmp(v[1], v[3]) == 0)
+		snprintf(buf, len, "%s %s", v[0], v[1]);
+	else if (strcmp(v[1], v[3]) == 0)
+		snprintf(buf, len, "%s %s %s", v[0], v[1], v[2]);
+	else
+		snprintf(buf, len, "%s %s %s %s", v[0], v[1], v[2], v[3]);
+}
+
+static void sm_colour(char *buf, size_t len, css_color c);
+
+/* Reserialise the filter functions libcss folded into its internal spec
+ * (VitaSurf; see html_paint_filter_parse): blur() from b=, drop-shadow()
+ * from s=, opacity() from a=. A colour-matrix filter (m=, from brightness,
+ * contrast, grayscale and the like) cannot be decomposed and is left out,
+ * so a filter of those alone reads "none". */
+static void sm_filter(char *buf, size_t len, const char *spec)
+{
+	const char *p = spec;
+	size_t n = 0;
+
+	buf[0] = '\0';
+	while (p != NULL && *p != '\0') {
+		char *end;
+
+		if (p[0] == 'b' && p[1] == '=') {
+			long b = strtol(p + 2, &end, 10);
+
+			n = strlen(buf);
+			snprintf(buf + n, len - n, "%sblur(%ldpx)",
+					n > 0 ? " " : "", b < 0 ? 0 : b);
+			p = end;
+		} else if (p[0] == 's' && p[1] == '=') {
+			long sx, sy, sb;
+			unsigned long col;
+			char cbuf[48];
+
+			p += 2;
+			sx = strtol(p, &end, 10); p = end; if (*p == ',') p++;
+			sy = strtol(p, &end, 10); p = end; if (*p == ',') p++;
+			sb = strtol(p, &end, 10); p = end; if (*p == ',') p++;
+			col = strtoul(p, &end, 16); p = end;
+			sm_colour(cbuf, sizeof(cbuf), (css_color) col);
+			n = strlen(buf);
+			snprintf(buf + n, len - n,
+					"%sdrop-shadow(%s %ldpx %ldpx %ldpx)",
+					n > 0 ? " " : "", cbuf, sx, sy,
+					sb < 0 ? 0 : sb);
+		} else if (p[0] == 'a' && p[1] == '=') {
+			long a = strtol(p + 2, &end, 10);
+
+			if (a < 4096) {
+				char ab[32];
+
+				sm_number(ab, sizeof(ab),
+						FDIV(INTTOFIX(a), INTTOFIX(4096)));
+				n = strlen(buf);
+				snprintf(buf + n, len - n, "%sopacity(%s)",
+						n > 0 ? " " : "", ab);
+			}
+			p = end;
+		} else if (p[0] == 'm' && p[1] == '=') {
+			/* a colour matrix we cannot name */
+			p += 2;
+			while (*p != '\0' && *p != ';')
+				p++;
+		} else {
+			break;
+		}
+		if (*p == ';')
+			p++;
+		else
+			break;
+	}
+	if (buf[0] == '\0')
+		strcpy(buf, "none");
+}
+
 /* Milliseconds as a browser reports a time: seconds, as short as they go */
 static void sm_secs(char *buf, size_t len, int ms)
 {
@@ -17283,6 +17369,28 @@ static void sm_enum(JSContext *ctx, JSValue obj, const char *name,
 		sm_set(ctx, obj, name, tbl[v]);
 }
 
+/* the string an enum value names, or NULL */
+static const char *sm_val(const char *const *tbl, unsigned n, unsigned v)
+{
+	return v < n ? tbl[v] : NULL;
+}
+
+/* a place-* shorthand: "align justify", one word when they are the same */
+static void sm_pair(JSContext *ctx, JSValue obj, const char *name,
+		const char *a, const char *b)
+{
+	char buf[96];
+
+	if (a == NULL || b == NULL)
+		return;
+	if (strcmp(a, b) == 0)
+		sm_set(ctx, obj, name, a);
+	else {
+		snprintf(buf, sizeof(buf), "%s %s", a, b);
+		sm_set(ctx, obj, name, buf);
+	}
+}
+
 #define SM_ENUM(name, tbl, v) \
 	sm_enum(ctx, obj, name, tbl, sizeof(tbl) / sizeof(tbl[0]), v)
 
@@ -17343,6 +17451,15 @@ static const char *const sm_align_content[] = { NULL, "stretch",
 	"space-around", "space-evenly", "normal", "start", "end" };
 static const char *const sm_text_transform[] = { NULL, "capitalize",
 	"uppercase", "lowercase", "none" };
+static const char *const sm_list_style_position[] = { NULL, "inside",
+	"outside" };
+static const char *const sm_text_decoration_style[] = { NULL, "solid",
+	"double", "dotted", "dashed", "wavy" };
+/* libcss keeps only these five for justify-items; its FLEX_START and
+ * FLEX_END are the start/end a grid authors most often write, and an
+ * unset value is normal, as Chrome reports it */
+static const char *const sm_justify_items[] = { "normal", "stretch",
+	"start", "end", "center", "baseline" };
 static const char *const sm_vertical_align[] = { NULL, "baseline", "sub",
 	"super", "top", "text-top", "middle", "bottom", "text-bottom" };
 static const char *const sm_direction[] = { NULL, "ltr", "rtl" };
@@ -18114,6 +18231,208 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			CSS_ROW_GAP_SET, "normal");
 	sm_len_prop(ctx, obj, "columnGap", s, uctx, css_computed_column_gap,
 			CSS_COLUMN_GAP_SET, "normal");
+	SM_ENUM("justifyItems", sm_justify_items, css_computed_justify_items(s));
+	/* gap shorthand: row then column, one value when they are the same */
+	{
+		css_fixed rg = 0, cg = 0;
+		css_unit ru = CSS_UNIT_PX, cu = CSS_UNIT_PX;
+		char rb[32], cb[32];
+
+		if (css_computed_row_gap(s, &rg, &ru) == CSS_ROW_GAP_SET)
+			sm_length(rb, sizeof(rb), s, uctx, rg, ru);
+		else
+			strcpy(rb, "normal");
+		if (css_computed_column_gap(s, &cg, &cu) == CSS_COLUMN_GAP_SET)
+			sm_length(cb, sizeof(cb), s, uctx, cg, cu);
+		else
+			strcpy(cb, "normal");
+		if (strcmp(rb, cb) == 0)
+			sm_set(ctx, obj, "gap", rb);
+		else {
+			snprintf(buf, sizeof(buf), "%s %s", rb, cb);
+			sm_set(ctx, obj, "gap", buf);
+		}
+	}
+	/* place-* shorthands: align then justify, one word when both match */
+	{
+		const char *ai, *ji, *ac, *jc, *as, *js;
+
+		ai = sm_val(sm_align_items, sizeof(sm_align_items) /
+			sizeof(sm_align_items[0]), css_computed_align_items(s));
+		ji = sm_val(sm_justify_items, sizeof(sm_justify_items) /
+			sizeof(sm_justify_items[0]), css_computed_justify_items(s));
+		ac = sm_val(sm_align_content, sizeof(sm_align_content) /
+			sizeof(sm_align_content[0]), css_computed_align_content(s));
+		jc = sm_val(sm_justify_content, sizeof(sm_justify_content) /
+			sizeof(sm_justify_content[0]),
+			css_computed_justify_content(s));
+		as = sm_val(sm_align_items, sizeof(sm_align_items) /
+			sizeof(sm_align_items[0]), css_computed_align_self(s));
+		js = sm_val(sm_align_items, sizeof(sm_align_items) /
+			sizeof(sm_align_items[0]), css_computed_justify_self(s));
+		sm_pair(ctx, obj, "placeItems", ai, ji);
+		sm_pair(ctx, obj, "placeContent", ac, jc);
+		sm_pair(ctx, obj, "placeSelf", as, js);
+	}
+	/* transform: the 2D matrix() Chrome reports, identity's "none" apart */
+	{
+		css_fixed hl = 0, vl = 0;
+		css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+
+		if (css_computed_transform(s, &hl, &hu, &vl, &vu) ==
+				CSS_TRANSFORM_SET) {
+			css_fixed a = INTTOFIX(1), b = 0, cc = 0, d = INTTOFIX(1);
+			char ab[32], bb[32], cbf[32], db[32], txb[32], tyb[32];
+			css_fixed tx, ty;
+
+			css_computed_transform_matrix(s, &a, &b, &cc, &d);
+			tx = (hu == CSS_UNIT_PCT) ? (box != NULL ?
+				FDIV(FMUL(hl, INTTOFIX(box->width)), INTTOFIX(100))
+				: 0) : css_unit_len2css_px(s, uctx, hl, hu);
+			ty = (vu == CSS_UNIT_PCT) ? (box != NULL ?
+				FDIV(FMUL(vl, INTTOFIX(box->height)), INTTOFIX(100))
+				: 0) : css_unit_len2css_px(s, uctx, vl, vu);
+			sm_number(ab, sizeof(ab), a);
+			sm_number(bb, sizeof(bb), b);
+			sm_number(cbf, sizeof(cbf), cc);
+			sm_number(db, sizeof(db), d);
+			sm_number(txb, sizeof(txb), tx);
+			sm_number(tyb, sizeof(tyb), ty);
+			snprintf(buf, sizeof(buf),
+				"matrix(%s, %s, %s, %s, %s, %s)",
+				ab, bb, cbf, db, txb, tyb);
+			sm_set(ctx, obj, "transform", buf);
+		} else {
+			sm_set(ctx, obj, "transform", "none");
+		}
+	}
+	/* aspect-ratio: "W / H", or auto */
+	{
+		css_fixed arw = 0, arh = 0;
+		uint8_t ar = css_computed_aspect_ratio(s, &arw, &arh);
+
+		if (ar == CSS_ASPECT_RATIO_SET && arh != 0) {
+			char wb[32], hb[32];
+
+			sm_number(wb, sizeof(wb), arw);
+			sm_number(hb, sizeof(hb), arh);
+			snprintf(buf, sizeof(buf), "%s / %s", wb, hb);
+			sm_set(ctx, obj, "aspectRatio", buf);
+		} else {
+			sm_set(ctx, obj, "aspectRatio", "auto");
+		}
+	}
+	/* background-size */
+	{
+		css_fixed bw = 0, bh = 0;
+		css_unit bwu = CSS_UNIT_PX, bhu = CSS_UNIT_PX;
+		uint8_t bs2 = css_computed_background_size(s, &bw, &bwu,
+				&bh, &bhu);
+
+		if (bs2 == CSS_BACKGROUND_SIZE_COVER)
+			sm_set(ctx, obj, "backgroundSize", "cover");
+		else if (bs2 == CSS_BACKGROUND_SIZE_CONTAIN)
+			sm_set(ctx, obj, "backgroundSize", "contain");
+		else if (bs2 == CSS_BACKGROUND_SIZE_SET) {
+			char wb[32], hb[32];
+
+			/* libcss encodes a per-axis auto as a length of 0 */
+			if (bw == 0)
+				strcpy(wb, "auto");
+			else
+				sm_length(wb, sizeof(wb), s, uctx, bw, bwu);
+			if (bh == 0)
+				strcpy(hb, "auto");
+			else
+				sm_length(hb, sizeof(hb), s, uctx, bh, bhu);
+			/* Chrome drops a trailing auto */
+			if (strcmp(hb, "auto") == 0)
+				sm_set(ctx, obj, "backgroundSize", wb);
+			else {
+				snprintf(buf, sizeof(buf), "%s %s", wb, hb);
+				sm_set(ctx, obj, "backgroundSize", buf);
+			}
+		} else {
+			sm_set(ctx, obj, "backgroundSize", "auto");
+		}
+	}
+	/* box-shadow (the first shadow libcss keeps): colour x y blur spread */
+	{
+		css_fixed x = 0, y = 0, blur = 0, spread = 0;
+		css_unit xu = CSS_UNIT_PX, yu = CSS_UNIT_PX, blu = CSS_UNIT_PX,
+			spu = CSS_UNIT_PX;
+		css_color sc = 0;
+		uint8_t sh = css_computed_box_shadow(s, &x, &xu, &y, &yu,
+				&blur, &blu, &spread, &spu, &sc);
+
+		if (sh == CSS_BOX_SHADOW_SET || sh == CSS_BOX_SHADOW_INSET) {
+			char cbuf[48], xb[32], yb[32], bb2[32], sb[32];
+
+			/* currentColor is kept as a sentinel */
+			if (sc == 0x00000001)
+				css_computed_color(s, &sc);
+			sm_colour(cbuf, sizeof(cbuf), sc);
+			sm_length(xb, sizeof(xb), s, uctx, x, xu);
+			sm_length(yb, sizeof(yb), s, uctx, y, yu);
+			sm_length(bb2, sizeof(bb2), s, uctx, blur, blu);
+			sm_length(sb, sizeof(sb), s, uctx, spread, spu);
+			snprintf(buf, sizeof(buf), "%s %s %s %s %s%s", cbuf, xb,
+					yb, bb2, sb, sh == CSS_BOX_SHADOW_INSET ?
+					" inset" : "");
+			sm_set(ctx, obj, "boxShadow", buf);
+		} else {
+			sm_set(ctx, obj, "boxShadow", "none");
+		}
+	}
+	/* filter / backdrop-filter: libcss folds a filter list into an
+	 * internal spec (see html_paint_filter_parse); blur() and
+	 * drop-shadow() can be recovered, a colour-matrix filter
+	 * (brightness, contrast and the like) cannot and reads none */
+	{
+		lwc_string *fs = NULL;
+
+		if (css_computed_filter(s, &fs) == CSS_FILTER_SET && fs != NULL)
+			sm_filter(buf, sizeof(buf), lwc_string_data(fs));
+		else
+			strcpy(buf, "none");
+		sm_set(ctx, obj, "filter", buf);
+		fs = NULL;
+		if (css_computed_backdrop_filter(s, &fs) ==
+				CSS_BACKDROP_FILTER_SET && fs != NULL)
+			sm_filter(buf, sizeof(buf), lwc_string_data(fs));
+		else
+			strcpy(buf, "none");
+		sm_set(ctx, obj, "backdropFilter", buf);
+	}
+	/* clip-path: the inset() form Chrome reports, else none */
+	{
+		css_fixed ct = 0, cr = 0, cbm = 0, cl = 0;
+		css_unit ctu = CSS_UNIT_PX, cru = CSS_UNIT_PX, cbu = CSS_UNIT_PX,
+			clu = CSS_UNIT_PX;
+		uint8_t cp = css_computed_clip_path(s, &ct, &ctu, &cr, &cru,
+				&cbm, &cbu, &cl, &clu);
+
+		if (cp == CSS_CLIP_PATH_INSET) {
+			char tb[32], rb2[32], bb3[32], lb[32];
+
+			sm_length(tb, sizeof(tb), s, uctx, ct, ctu);
+			sm_length(rb2, sizeof(rb2), s, uctx, cr, cru);
+			sm_length(bb3, sizeof(bb3), s, uctx, cbm, cbu);
+			sm_length(lb, sizeof(lb), s, uctx, cl, clu);
+			if (strcmp(tb, rb2) == 0 && strcmp(tb, bb3) == 0 &&
+					strcmp(tb, lb) == 0)
+				snprintf(buf, sizeof(buf), "inset(%s)", tb);
+			else if (strcmp(tb, bb3) == 0 && strcmp(rb2, lb) == 0)
+				snprintf(buf, sizeof(buf), "inset(%s %s)",
+						tb, rb2);
+			else
+				snprintf(buf, sizeof(buf), "inset(%s %s %s %s)",
+						tb, rb2, bb3, lb);
+			sm_set(ctx, obj, "clipPath", buf);
+		} else {
+			sm_set(ctx, obj, "clipPath", "none");
+		}
+	}
 
 	/* text */
 	SM_ENUM("textAlign", sm_text_align, css_computed_text_align(s));
@@ -18175,14 +18494,29 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		if (d & CSS_TEXT_DECORATION_LINE_THROUGH)
 			strcat(line, line[0] ? " line-through" :
 					"line-through");
+		uint8_t dstyle = css_computed_text_decoration_style(s);
+		const char *dstr = (dstyle >= 1 &&
+			dstyle < sizeof(sm_text_decoration_style) /
+				sizeof(sm_text_decoration_style[0])) ?
+			sm_text_decoration_style[dstyle] : "solid";
+		css_color dc = colour;
+		char dcbuf[48];
+
 		if (line[0] == '\0')
 			strcpy(line, "none");
 		sm_set(ctx, obj, "textDecorationLine", line);
-		snprintf(buf, sizeof(buf), "%s solid ", line);
-		sm_colour(buf + strlen(buf), sizeof(buf) - strlen(buf),
-				colour);
+		SM_ENUM("textDecorationStyle", sm_text_decoration_style,
+				dstyle);
+		if (css_computed_text_decoration_color(s, &dc) !=
+				CSS_TEXT_DECORATION_COLOR_COLOR)
+			dc = colour;
+		sm_colour(dcbuf, sizeof(dcbuf), dc);
+		/* Chrome writes the shorthand line, style then colour */
+		snprintf(buf, sizeof(buf), "%s %s %s", line, dstr, dcbuf);
 		sm_set(ctx, obj, "textDecoration", buf);
 	}
+	SM_ENUM("listStylePosition", sm_list_style_position,
+			css_computed_list_style_position(s));
 	SM_ENUM("listStyleType", sm_list_style_type,
 			css_computed_list_style_type(s));
 
@@ -18395,14 +18729,15 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	{
 		static const char *const corner[4] = { "TopLeft", "TopRight",
 			"BottomRight", "BottomLeft" };
-		char rs[4][64];
+		char hr[4][32], vr[4][32], hc[80], vc[80];
 		int i;
+		bool elliptical = false;
 
 		for (i = 0; i < 4; i++) {
 			css_fixed h = 0, vv = 0;
 			css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
 			uint8_t rt;
-			char name[40];
+			char name[40], one[72];
 
 			switch (i) {
 			case 0: rt = css_computed_border_top_left_radius(s,
@@ -18419,28 +18754,31 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				break;
 			}
 			if (rt != CSS_BORDER_RADIUS_SET) {
-				strcpy(rs[i], "0px");
+				strcpy(hr[i], "0px");
+				strcpy(vr[i], "0px");
 			} else {
-				char hb[32], vb[32];
-
-				sm_length(hb, sizeof(hb), s, uctx, h, hu);
-				sm_length(vb, sizeof(vb), s, uctx, vv, vu);
-				if (strcmp(hb, vb) == 0)
-					snprintf(rs[i], sizeof(rs[i]), "%s", hb);
-				else
-					snprintf(rs[i], sizeof(rs[i]), "%s %s",
-							hb, vb);
+				sm_length(hr[i], sizeof(hr[i]), s, uctx, h, hu);
+				sm_length(vr[i], sizeof(vr[i]), s, uctx, vv, vu);
 			}
+			if (strcmp(hr[i], vr[i]) != 0)
+				elliptical = true;
+			if (strcmp(hr[i], vr[i]) == 0)
+				snprintf(one, sizeof(one), "%s", hr[i]);
+			else
+				snprintf(one, sizeof(one), "%s %s", hr[i], vr[i]);
 			snprintf(name, sizeof(name), "border%sRadius",
 					corner[i]);
-			sm_set(ctx, obj, name, rs[i]);
+			sm_set(ctx, obj, name, one);
 		}
-		if (strcmp(rs[0], rs[1]) == 0 && strcmp(rs[0], rs[2]) == 0 &&
-				strcmp(rs[0], rs[3]) == 0)
-			sm_set(ctx, obj, "borderRadius", rs[0]);
+		/* collapse each axis by the 1/2/3/4-value shorthand rule, as
+		 * Chrome serialises border-radius, with the H / V form only
+		 * when a corner is elliptical */
+		sm_collapse4(hc, sizeof(hc), hr);
+		sm_collapse4(vc, sizeof(vc), vr);
+		if (!elliptical || strcmp(hc, vc) == 0)
+			sm_set(ctx, obj, "borderRadius", hc);
 		else {
-			snprintf(buf, sizeof(buf), "%s %s %s %s", rs[0], rs[1],
-					rs[2], rs[3]);
+			snprintf(buf, sizeof(buf), "%s / %s", hc, vc);
 			sm_set(ctx, obj, "borderRadius", buf);
 		}
 	}
@@ -18524,24 +18862,31 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	{
 		uint8_t os = css_computed_outline_style(s);
 		uint8_t ot;
+		char owid[32], ocol[48];
+		const char *ostyle = sm_val(sm_border_style,
+			sizeof(sm_border_style) / sizeof(sm_border_style[0]), os);
 
 		SM_ENUM("outlineStyle", sm_border_style, os);
 		ot = css_computed_outline_width(s, &v, &u);
 		if (os == CSS_OUTLINE_STYLE_NONE)
-			strcpy(buf, "0px");
+			strcpy(owid, "0px");
 		else if (ot == CSS_OUTLINE_WIDTH_WIDTH)
-			sm_length(buf, sizeof(buf), s, uctx, v, u);
+			sm_length(owid, sizeof(owid), s, uctx, v, u);
 		else
-			strcpy(buf, ot == CSS_OUTLINE_WIDTH_THIN ? "1px" :
+			strcpy(owid, ot == CSS_OUTLINE_WIDTH_THIN ? "1px" :
 					ot == CSS_OUTLINE_WIDTH_THICK ? "5px" :
 					"3px");
-		sm_set(ctx, obj, "outlineWidth", buf);
+		sm_set(ctx, obj, "outlineWidth", owid);
 		c = colour;
 		if (css_computed_outline_color(s, &c) !=
 				CSS_OUTLINE_COLOR_COLOR)
 			c = colour;
-		sm_colour(buf, sizeof(buf), c);
-		sm_set(ctx, obj, "outlineColor", buf);
+		sm_colour(ocol, sizeof(ocol), c);
+		sm_set(ctx, obj, "outlineColor", ocol);
+		/* the outline shorthand, colour style width as Chrome writes it */
+		snprintf(buf, sizeof(buf), "%s %s %s", ocol,
+				ostyle != NULL ? ostyle : "none", owid);
+		sm_set(ctx, obj, "outline", buf);
 		/* the underline's colour, the text's unless given one */
 		c = colour;
 		if (css_computed_text_decoration_color(s, &c) !=
@@ -18549,6 +18894,67 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			c = colour;
 		sm_colour(buf, sizeof(buf), c);
 		sm_set(ctx, obj, "textDecorationColor", buf);
+	}
+	/* the border shorthand: Chrome reports it only when all four sides
+	 * share one width, style and colour, else the empty string */
+	{
+		static uint8_t (*const bw[4])(const css_computed_style *,
+				css_fixed *, css_unit *) = {
+			css_computed_border_top_width,
+			css_computed_border_right_width,
+			css_computed_border_bottom_width,
+			css_computed_border_left_width };
+		static uint8_t (*const bsty[4])(const css_computed_style *) = {
+			css_computed_border_top_style,
+			css_computed_border_right_style,
+			css_computed_border_bottom_style,
+			css_computed_border_left_style };
+		static uint8_t (*const bcol[4])(const css_computed_style *,
+				css_color *) = {
+			css_computed_border_top_color,
+			css_computed_border_right_color,
+			css_computed_border_bottom_color,
+			css_computed_border_left_color };
+		char wb[4][32], cb[4][48];
+		uint8_t st[4];
+		bool same = true;
+		int i;
+
+		for (i = 0; i < 4; i++) {
+			css_fixed bv = 0;
+			css_unit bu = CSS_UNIT_PX;
+			uint8_t wt = bw[i](s, &bv, &bu);
+			css_color bc = colour;
+
+			st[i] = bsty[i](s);
+			if (st[i] == CSS_BORDER_STYLE_NONE ||
+					st[i] == CSS_BORDER_STYLE_HIDDEN)
+				strcpy(wb[i], "0px");
+			else if (wt == CSS_BORDER_WIDTH_WIDTH)
+				sm_length(wb[i], sizeof(wb[i]), s, uctx, bv, bu);
+			else
+				strcpy(wb[i], wt == CSS_BORDER_WIDTH_THIN ? "1px" :
+					wt == CSS_BORDER_WIDTH_THICK ? "5px" :
+					"3px");
+			if (bcol[i](s, &bc) != CSS_BORDER_COLOR_COLOR)
+				bc = colour;
+			sm_colour(cb[i], sizeof(cb[i]), bc);
+			if (i > 0 && (strcmp(wb[i], wb[0]) != 0 ||
+					st[i] != st[0] ||
+					strcmp(cb[i], cb[0]) != 0))
+				same = false;
+		}
+		if (same) {
+			const char *bstyle = sm_val(sm_border_style,
+				sizeof(sm_border_style) /
+				sizeof(sm_border_style[0]), st[0]);
+
+			snprintf(buf, sizeof(buf), "%s %s %s", wb[0],
+					bstyle != NULL ? bstyle : "none", cb[0]);
+			sm_set(ctx, obj, "border", buf);
+		} else {
+			sm_set(ctx, obj, "border", "");
+		}
 	}
 	{
 		const char *ap = css_computed_appearance(s) ==

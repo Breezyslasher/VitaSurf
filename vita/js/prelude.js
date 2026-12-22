@@ -2017,6 +2017,9 @@ var CS_MORE={};
  'textDecoration textDecorationColor textDecorationLine textDecorationThickness '+
  'textEmphasisColor textEmphasisPosition textEmphasisStyle textIndent textOverflow '+
  'textTransform textUnderlineOffset top unicodeBidi verticalAlign visibility '+
+ 'transform aspectRatio gap justifyItems placeItems placeContent placeSelf '+
+ 'backgroundSize boxShadow filter backdropFilter clipPath listStylePosition '+
+ 'textDecorationStyle border outline '+
  'webkitAppearance whiteSpace width wordBreak wordSpacing wordWrap writingMode zIndex'
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
