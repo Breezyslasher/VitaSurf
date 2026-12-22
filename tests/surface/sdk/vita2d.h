@@ -18,4 +18,5 @@ void vita2d_draw_texture(const vita2d_texture *texture, float x, float y);
 void vita2d_draw_texture_part(const vita2d_texture *texture, float x, float y, float tex_x, float tex_y, float tex_w, float tex_h);
 void vita2d_draw_rectangle(float x, float y, float w, float h, unsigned int color);
 void vita2d_draw_fill_circle(float x, float y, float radius, unsigned int color);
+void vita2d_draw_line(float x0, float y0, float x1, float y1, unsigned int color);
 #endif

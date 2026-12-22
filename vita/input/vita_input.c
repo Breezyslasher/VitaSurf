@@ -2549,7 +2549,7 @@ bool vita_input_key(struct gui_window *gw, const nsfb_event_t *event)
 			   key == VITA_KEY_LEFT ? DIR_LEFT : DIR_RIGHT);
 		return true;
 
-	case VITA_KEY_CROSS:
+	case VITA_KEY_CONFIRM:
 		if (event->type != NSFB_EVENT_KEY_DOWN) {
 			return true;
 		}
@@ -2638,7 +2638,7 @@ bool vita_input_global_key(const nsfb_event_t *event)
 		}
 		return true;
 
-	case VITA_KEY_CIRCLE:
+	case VITA_KEY_CANCEL:
 		if (down) {
 			if (browser_window_stop_available(the_gw->bw)) {
 				browser_window_stop(the_gw->bw);

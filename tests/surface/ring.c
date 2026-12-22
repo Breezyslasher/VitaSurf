@@ -67,10 +67,12 @@ void vita2d_draw_texture(const vita2d_texture *t, float x, float y) { vita2d_dra
 void vita2d_draw_rectangle(float x, float y, float w, float h, unsigned int c)
 { int i, j; for (j = (int)y; j < (int)(y + h); j++) for (i = (int)x; i < (int)(x + w); i++) if (j >= 0 && j < 544 && i >= 0 && i < 960) fake_screen[j][i] = c; }
 void vita2d_draw_fill_circle(float x, float y, float r, unsigned int c) { (void)x;(void)y;(void)r;(void)c; }
+void vita2d_draw_line(float a, float b, float c, float d, unsigned int e) { (void)a;(void)b;(void)c;(void)d;(void)e; }
 
 /* ---- platform stubs ---- */
 void vita_log(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n'); }
 int vita_verbose_requested(void) { return 0; }
+_Bool vita_confirm_is_circle(void) { return 0; }
 
 #include "../../vita/surface/vita.c"
 

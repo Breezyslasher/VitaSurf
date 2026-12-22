@@ -68,6 +68,10 @@ extern fbtk_widget_t *fbtk;
 #define COLOUR_DARK_ROW      0xFF2C2C2C
 #define COLOUR_DARK_ROW_TEXT 0xFFE8E8E8
 
+/* the selected button, in both modes (NetSurf colours are 0xAABBGGRR) */
+#define COLOUR_SELECTED      0xFFC86A2A
+#define COLOUR_SELECTED_TEXT 0xFFFFFFFF
+
 #define MAX_BOOKMARKS    200
 #define MAX_HISTORY      20
 #define GUIDE_URL        "file:///resources/vitasurf.html"
@@ -1143,6 +1147,19 @@ static void activate(enum item item, int entry)
 /* ------------------------------------------------------------------------ */
 /* Widgets                                                                  */
 
+/** Colour a button by whether it is the selected one. */
+static void mark(fbtk_widget_t *button, bool chosen)
+{
+	bool dark = nsoption_bool(prefer_dark_mode);
+
+	if (chosen) {
+		fbtk_set_colours(button, COLOUR_SELECTED, COLOUR_SELECTED_TEXT);
+	} else {
+		fbtk_set_colours(button, dark ? COLOUR_DARK_ROW : COLOUR_ROW,
+				 dark ? COLOUR_DARK_ROW_TEXT : COLOUR_ROW_TEXT);
+	}
+}
+
 /*
  * The widgets are created once and only ever mapped, moved and unmapped,
  * like NetSurf's on-screen keyboard. fbtk remembers the widget under the
@@ -1420,7 +1437,6 @@ static void heading_label(char *buf, size_t len)
 static void update_labels(void)
 {
 	char label[96];
-	char text[104];
 	int i;
 
 	lay_out();
@@ -1439,11 +1455,10 @@ static void update_labels(void)
 		} else {
 			item_label(slots[i].item, label, sizeof(label));
 		}
-		snprintf(text, sizeof(text), "%s %s",
-			 (i == selected) ? ">" : " ", label);
+		mark(rows[i], i == selected);
 		fbtk_set_pos_and_size(rows[i], slots[i].x, slots[i].y,
 				      slots[i].w, slots[i].h);
-		fbtk_set_text(rows[i], text);
+		fbtk_set_text(rows[i], label);
 		fbtk_set_mapping(rows[i], true);
 	}
 	/* the window clears what a button left behind */
@@ -1559,10 +1574,8 @@ static int prompt_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 static void prompt_labels(void)
 {
-	fbtk_set_text(prompt_rows[0], prompt_selected == 0 ?
-		      "> Save image" : "  Save image");
-	fbtk_set_text(prompt_rows[1], prompt_selected == 1 ?
-		      "> Cancel" : "  Cancel");
+	mark(prompt_rows[0], prompt_selected == 0);
+	mark(prompt_rows[1], prompt_selected == 1);
 }
 
 void vita_menu_image_prompt(void)
@@ -1594,6 +1607,8 @@ void vita_menu_image_prompt(void)
 					COLOUR_ROW_TEXT,
 					prompt_click, (void *)(intptr_t)i);
 		}
+		fbtk_set_text(prompt_rows[0], "Save image");
+		fbtk_set_text(prompt_rows[1], "Cancel");
 	}
 	prompt_selected = 0;
 	prompt_labels();
@@ -1712,9 +1727,9 @@ bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 		if (key == VITA_KEY_UP || key == VITA_KEY_DOWN) {
 			prompt_selected = !prompt_selected;
 			prompt_labels();
-		} else if (key == VITA_KEY_CROSS) {
+		} else if (key == VITA_KEY_CONFIRM) {
 			prompt_answer(prompt_selected);
-		} else if (key == VITA_KEY_CIRCLE || key == VITA_KEY_START) {
+		} else if (key == VITA_KEY_CANCEL || key == VITA_KEY_START) {
 			vita_menu_close();
 		}
 		return true;
@@ -1738,10 +1753,10 @@ bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 	case VITA_KEY_R:
 		turn_page(1);
 		return true;
-	case VITA_KEY_CROSS:
+	case VITA_KEY_CONFIRM:
 		activate(slots[selected].item, slots[selected].entry);
 		return true;
-	case VITA_KEY_CIRCLE:
+	case VITA_KEY_CANCEL:
 		if (view != VIEW_MAIN) {
 			show(VIEW_MAIN);
 		} else {

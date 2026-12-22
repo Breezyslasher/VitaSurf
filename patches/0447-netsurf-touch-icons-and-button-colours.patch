@@ -1,0 +1,98 @@
+diff --git a/frontends/framebuffer/fbtk.h b/frontends/framebuffer/fbtk.h
+index d18907b5d..e1be91ac3 100644
+--- a/frontends/framebuffer/fbtk.h
++++ b/frontends/framebuffer/fbtk.h
+@@ -587,6 +587,11 @@ void fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw);
+  */
+ void fbtk_set_text(fbtk_widget_t *widget, const char *text);
+ 
++/**
++ * Change a text widget's colours (VitaSurf), to mark the selected button.
++ */
++void fbtk_set_colours(fbtk_widget_t *widget, colour bg, colour fg);
++
+ 
+ /**
+  * Give widget input focus.
+diff --git a/frontends/framebuffer/fbtk/bitmap.c b/frontends/framebuffer/fbtk/bitmap.c
+index f50f11b99..eb35ad8c2 100644
+--- a/frontends/framebuffer/fbtk/bitmap.c
++++ b/frontends/framebuffer/fbtk/bitmap.c
+@@ -53,20 +53,18 @@ fb_redraw_bitmap(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ 		nsfb_plot_rectangle_fill(nsfb, &bbox, widget->bg);
+ 	}
+ 
+-	/* VitaSurf: a widget at least twice its image holds it at a whole
+-	 * multiple of its size, in the middle, not stretched to fill */
++	/* VitaSurf: a widget with room for its image holds it at its own
++	 * size in the middle, not stretched to fill, which blurs or
++	 * blocks it */
+ 	{
+ 		int iw = widget->u.bitmap.bitmap->width;
+ 		int ih = widget->u.bitmap.bitmap->height;
+-		int kx = (bbox.x1 - bbox.x0) / iw;
+-		int ky = (bbox.y1 - bbox.y0) / ih;
+-		int k = kx < ky ? kx : ky;
+-
+-		if (k >= 2) {
+-			rect.x0 += (bbox.x1 - bbox.x0 - iw * k) / 2;
+-			rect.y0 += (bbox.y1 - bbox.y0 - ih * k) / 2;
+-			rect.x1 = rect.x0 + iw * k;
+-			rect.y1 = rect.y0 + ih * k;
++
++		if (bbox.x1 - bbox.x0 >= iw && bbox.y1 - bbox.y0 >= ih) {
++			rect.x0 += (bbox.x1 - bbox.x0 - iw) / 2;
++			rect.y0 += (bbox.y1 - bbox.y0 - ih) / 2;
++			rect.x1 = rect.x0 + iw;
++			rect.y1 = rect.y0 + ih;
+ 		}
+ 	}
+ 
+diff --git a/frontends/framebuffer/fbtk/text.c b/frontends/framebuffer/fbtk/text.c
+index 857f5a818..cbd1f85b3 100644
+--- a/frontends/framebuffer/fbtk/text.c
++++ b/frontends/framebuffer/fbtk/text.c
+@@ -546,6 +546,19 @@ fbtk_writable_text(fbtk_widget_t *widget, fbtk_enter_t enter, void *pw)
+ 	fbtk_set_handler(widget, FBTK_CBT_INPUT, text_input, widget);
+ }
+ 
++/* exported function documented in fbtk.h */
++void
++fbtk_set_colours(fbtk_widget_t *widget, colour bg, colour fg)
++{
++	if ((widget == NULL) || (widget->type != FB_WIDGET_TYPE_TEXT) ||
++	    (widget->bg == bg && widget->fg == fg)) {
++		return;
++	}
++	widget->bg = bg;
++	widget->fg = fg;
++	fbtk_request_redraw(widget);
++}
++
+ /* exported function documented in fbtk.h */
+ void
+ fbtk_set_text(fbtk_widget_t *widget, const char *text)
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 9c16d2b93..d0ba8a307 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -2030,15 +2030,14 @@ fb_localhistory_btn_clik(fbtk_widget_t *widget, fbtk_callback_info *cbi)
+ 
+ /**
+  * The width of a toolbar item showing an image (VitaSurf): on a toolbar
+- * tall enough for the image at twice its size, wide enough for that and
+- * a margin, so there is something to hit with a finger. The bitmap
+- * widget draws the image at a whole multiple of its size in the middle.
++ * tall enough to hold it, with a margin, so there is something to hit
++ * with a finger. The bitmap widget draws the image in the middle.
+  */
+ static int
+ toolbar_item_width(const struct fbtk_bitmap *image, int toolbar_height)
+ {
+-	if (toolbar_height >= image->height * 2 + 4) {
+-		return image->width * 2 + 20;
++	if (toolbar_height >= image->height + 4) {
++		return image->width + 20;
+ 	}
+ 	return image->width;
+ }

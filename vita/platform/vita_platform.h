@@ -100,6 +100,9 @@ void vita_options_floor(void);
  */
 int vita_platform_init(void);
 
+/** Whether the console confirms with Circle and cancels with Cross. */
+bool vita_confirm_is_circle(void);
+
 /** Tear down what vita_platform_init() set up and flush the log. */
 void vita_platform_fini(void);
 

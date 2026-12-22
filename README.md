@@ -30,7 +30,8 @@ Load times against Sony's own browser are in `docs/benchmarks.md`.
 ## Building
 
 Requires [VitaSDK](https://vitasdk.org/) with `VITASDK` set, plus `make`,
-`pkg-config`, `perl`, `gperf`, `flex`, `bison`, `cmake` and host zlib and
+`pkg-config`, `perl`, `gperf`, `flex`, `bison`, `cmake`, `rsvg-convert` (librsvg,
+for the icons in `assets/`) and host zlib and
 libpng development packages. `.github/workflows/build.yml` is the reference.
 
     vdpm zlib bzip2 libpng libjpeg-turbo freetype zstd mbedtls curl-mbedtls expat libvita2d libwebp

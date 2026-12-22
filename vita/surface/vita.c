@@ -436,8 +436,8 @@ static const struct {
 	{ SCE_CTRL_DOWN,     VITA_KEY_DOWN,     true  },
 	{ SCE_CTRL_LEFT,     VITA_KEY_LEFT,     true  },
 	{ SCE_CTRL_RIGHT,    VITA_KEY_RIGHT,    true  },
-	{ SCE_CTRL_CROSS,    VITA_KEY_CROSS,    false },
-	{ SCE_CTRL_CIRCLE,   VITA_KEY_CIRCLE,   false },
+	{ SCE_CTRL_CROSS,    VITA_KEY_CONFIRM,    false },
+	{ SCE_CTRL_CIRCLE,   VITA_KEY_CANCEL,   false },
 	{ SCE_CTRL_TRIANGLE, VITA_KEY_TRIANGLE, false },
 	{ SCE_CTRL_SQUARE,   VITA_KEY_SQUARE,   false },
 	{ SCE_CTRL_LTRIGGER, VITA_KEY_L,        false },
@@ -445,6 +445,12 @@ static const struct {
 	{ SCE_CTRL_SELECT,   VITA_KEY_SELECT,   false },
 	{ SCE_CTRL_START,    VITA_KEY_START,    false },
 };
+
+/** The physical button that cancels, and stops a running script. */
+static unsigned int cancel_button(void)
+{
+	return vita_confirm_is_circle() ? SCE_CTRL_CROSS : SCE_CTRL_CIRCLE;
+}
 
 /** Map a raw 0..255 stick axis to -127..127 with a dead zone. */
 static int stick_axis(unsigned int raw)
@@ -474,6 +480,16 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 	memset(&pad, 0, sizeof(pad));
 	if (sceCtrlPeekBufferPositive(0, &pad, 1) < 0) {
 		return;
+	}
+	/* from here Cross is confirm and Circle cancel, whichever way the
+	 * console has them */
+	if (vita_confirm_is_circle()) {
+		unsigned int both = pad.buttons &
+				(SCE_CTRL_CROSS | SCE_CTRL_CIRCLE);
+
+		if (both == SCE_CTRL_CROSS || both == SCE_CTRL_CIRCLE) {
+			pad.buttons ^= SCE_CTRL_CROSS | SCE_CTRL_CIRCLE;
+		}
 	}
 	/* a Circle press that stopped a script is not also a keypress */
 	if (vs->swallow_circle) {
@@ -1396,11 +1412,25 @@ static void busy_draw(struct vita_surface *vs, uint32_t t_ms)
 		float cx = lx + (float)(BUSY_CIRCLE_CELL * BUSY_CELL) + 5.0f;
 
 		vita2d_draw_texture(vs->busy_label, lx, ly);
-		/* the Circle button's symbol, in its colour */
-		vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 8.0f,
-					0xFF4040E0u);
-		vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 5.5f,
-					0xFF202020u);
+		/* the cancel button's symbol, in its colour */
+		if (vita_confirm_is_circle()) {
+			float cy = ly + BUSY_LABEL_H / 2;
+			int t;
+
+			for (t = -1; t <= 1; t++) {
+				vita2d_draw_line(cx - 7.0f, cy - 7.0f + t,
+						 cx + 7.0f, cy + 7.0f + t,
+						 0xFFE8B090u);
+				vita2d_draw_line(cx - 7.0f, cy + 7.0f + t,
+						 cx + 7.0f, cy - 7.0f + t,
+						 0xFFE8B090u);
+			}
+		} else {
+			vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 8.0f,
+						0xFF4040E0u);
+			vita2d_draw_fill_circle(cx, ly + BUSY_LABEL_H / 2, 5.5f,
+						0xFF202020u);
+		}
 	}
 	vita2d_end_drawing();
 	vita2d_swap_buffers();
@@ -1428,7 +1458,7 @@ static int busy_thread_main(SceSize args, void *argp)
 
 			memset(&pad, 0, sizeof(pad));
 			sceCtrlPeekBufferPositive(0, &pad, 1);
-			circle = (pad.buttons & SCE_CTRL_CIRCLE) != 0;
+			circle = (pad.buttons & cancel_button()) != 0;
 			if (circle && !circle_was) {
 				busy_cancel = 1;
 				vs->swallow_circle = true;
