@@ -1637,7 +1637,9 @@ static int busy_thread_main(SceSize args, void *argp)
 		 * system then writes has where each thread was, and the site
 		 * test carries on from the next site */
 		if (away > HANG_CRASH_MS && hang_crash) {
-			__builtin_trap();
+			/* a write to nothing, as an undefined instruction
+			 * stops this thread and leaves no dump */
+			*(volatile uint32_t *)4 = away;
 		}
 		{
 			SceCtrlData pad;
