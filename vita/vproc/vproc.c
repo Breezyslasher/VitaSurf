@@ -30,7 +30,11 @@
 #include <unistd.h>
 
 #ifdef __vita__
+#include <malloc.h>
+#include <psp2/appmgr.h>
 #include <psp2/kernel/modulemgr.h>
+#include <psp2/kernel/processmgr.h>
+#include <psp2/kernel/sysmem.h>
 #include <psp2/kernel/threadmgr.h>
 #endif
 
@@ -47,7 +51,7 @@
 #endif
 
 #define VPROC_MAX_EXTRA   64
-#define VPROC_MAX_REGIONS 256
+#define VPROC_MAX_REGIONS 512
 #define VPROC_MAX_CLAIMS  16
 #define VPROC_PAGE        0x1000u
 
@@ -1378,18 +1382,89 @@ static void collect_platform_regions(region *r, int *n)
 #endif
 }
 
+/*
+ * The rest of the address space: the kernel's memory blocks, found by asking
+ * which block holds an address, from one end of the user range to the other.
+ * A block found is stepped over whole; where there is none the walk goes on
+ * 64 KB later, so a block smaller than that is seen only if it follows
+ * another or holds such an address.
+ */
+#define BLOCK_WALK_START 0x60000000u /* CDRAM and physically contiguous */
+#define BLOCK_WALK_END   0xF0000000u
+#define BLOCK_WALK_STEP  0x10000u
+
+#if defined(__vita__)
+#define VPROC_HAVE_BLOCKS 1
+/* 1 if a block holds addr, with its bounds and permissions. */
+static int block_at(uintptr_t addr, uintptr_t *start, uintptr_t *end,
+                    unsigned *perms)
+{
+    SceKernelMemBlockInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    if (sceKernelGetMemBlockInfoByAddr((void *)addr, &info) < 0) return 0;
+    *start = (uintptr_t)info.mappedBase;
+    *end   = *start + info.mappedSize;
+    *perms = info.access & 7u; /* SCE_KERNEL_MEMORY_ACCESS_*: R=4 W=2 X=1 */
+    return 1;
+}
+#elif defined(VPROC_TEST_BLOCKS)
+#define VPROC_HAVE_BLOCKS 1
+/* The test suite's address space. */
+int vproc_test_block_at(uintptr_t addr, uintptr_t *start, uintptr_t *end,
+                        unsigned *perms);
+#define block_at vproc_test_block_at
+#endif
+
+#ifdef VPROC_HAVE_BLOCKS
+/* Add [s, e) less what the regions already there cover, as maps lists no
+ * address twice: a module's segments and the stack are inside blocks too. */
+static void add_uncovered(region *r, int *n, uintptr_t s, uintptr_t e,
+                          unsigned perms, const char *name)
+{
+    while (s < e) {
+        uintptr_t next = e, skip = 0;
+        for (int i = 0; i < *n; i++) {
+            if (r[i].end <= s || r[i].start >= next) continue;
+            if (r[i].start <= s) { skip = r[i].end; break; }
+            next = r[i].start;
+        }
+        if (skip) { s = skip; continue; }
+        if (*n >= VPROC_MAX_REGIONS) return;
+        add_region(r, n, s, next, perms, 0, name);
+        s = next;
+    }
+}
+
+/* heap: an address malloc gave, whose block is the heap. */
+static void collect_blocks(region *r, int *n, uintptr_t heap)
+{
+    uintptr_t at = BLOCK_WALK_START;
+    while (at < BLOCK_WALK_END) {
+        uintptr_t s, e;
+        unsigned perms;
+        if (block_at(at, &s, &e, &perms) && e > at) {
+            add_uncovered(r, n, s, e, perms,
+                          heap >= s && heap < e ? "[heap]" : "");
+            at = e;
+        } else {
+            at = (at & ~(uintptr_t)(BLOCK_WALK_STEP - 1)) + BLOCK_WALK_STEP;
+        }
+    }
+}
+#endif
+
 static int region_cmp(const void *a, const void *b)
 {
     const region *x = a, *y = b;
     return (x->start > y->start) - (x->start < y->start);
 }
 
-static int gen_maps(void *ctx, vproc_buf *b)
+/* Everything maps lists, in address order, in r[VPROC_MAX_REGIONS], which
+ * is malloc's; returns how many. */
+static int collect_regions(region *r)
 {
-    (void)ctx;
-    region *r = malloc(sizeof(region) * VPROC_MAX_REGIONS);
     int n = 0;
-    if (!r) return ENOMEM;
 
     collect_platform_regions(r, &n);
     pthread_mutex_lock(&g_region_lock);
@@ -1397,7 +1472,19 @@ static int gen_maps(void *ctx, vproc_buf *b)
         add_region(r, &n, g_extra[i].start, g_extra[i].end,
                    g_extra[i].perms, g_extra[i].offset, g_extra[i].name);
     pthread_mutex_unlock(&g_region_lock);
+#ifdef VPROC_HAVE_BLOCKS
+    collect_blocks(r, &n, (uintptr_t)r);
+#endif
     qsort(r, (size_t)n, sizeof *r, region_cmp);
+    return n;
+}
+
+static int gen_maps(void *ctx, vproc_buf *b)
+{
+    (void)ctx;
+    region *r = malloc(sizeof(region) * VPROC_MAX_REGIONS);
+    if (!r) return ENOMEM;
+    int n = collect_regions(r);
 
     for (int i = 0; i < n; i++) {
         size_t start_len = b->len;
@@ -1419,6 +1506,86 @@ static int gen_maps(void *ctx, vproc_buf *b)
     return 0;
 }
 
+/* /proc/self/status: the lines this system has an answer for, in Linux's
+ * order and form. The Vita does not page an app's memory out, so all that is
+ * mapped is resident. What cannot be learnt (the parent, users, the thread
+ * count, a tracer) has no line. */
+static int gen_status(void *ctx, vproc_buf *b)
+{
+    (void)ctx;
+    char name[32] = "";
+    long pid;
+#ifdef __vita__
+    SceKernelModuleInfo info;
+    SceUID mod = sceKernelGetModuleIdByAddr((void *)(uintptr_t)gen_status);
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    if (mod >= 0 && sceKernelGetModuleInfo(mod, &info) >= 0)
+        snprintf(name, sizeof name, "%s", info.module_name);
+    pid = (long)sceKernelGetProcessId();
+#else
+#ifdef __GLIBC__
+    snprintf(name, sizeof name, "%s", program_invocation_short_name);
+#endif
+    pid = (long)getpid();
+#endif
+    region *r = malloc(sizeof(region) * VPROC_MAX_REGIONS);
+    if (!r) return ENOMEM;
+    int n = collect_regions(r);
+    unsigned long size = 0, exe = 0, stk = 0; /* kB */
+    for (int i = 0; i < n; i++) {
+        unsigned long kb = (unsigned long)((r[i].end - r[i].start) / 1024);
+        size += kb;
+        if (r[i].perms & VPROC_X) exe += kb;
+        if (!strcmp(r[i].name, "[stack]")) stk += kb;
+    }
+    free(r);
+
+    vproc_buf_printf(b, "Name:\t%.15s\n", name); /* Linux keeps 15 characters */
+    vproc_buf_printf(b, "State:\tR (running)\n");
+    vproc_buf_printf(b, "Tgid:\t%ld\nPid:\t%ld\n", pid, pid);
+    if (!size) return 0; /* nothing is known of the map here */
+    vproc_buf_printf(b, "VmSize:\t%8lu kB\n", size);
+    vproc_buf_printf(b, "VmRSS:\t%8lu kB\n", size);
+    vproc_buf_printf(b, "VmStk:\t%8lu kB\n", stk);
+    vproc_buf_printf(b, "VmExe:\t%8lu kB\n", exe);
+    return 0;
+}
+
+/* /proc/meminfo, in kB. On the Vita the memory is the app's budget, all that
+ * an app can have or see, and what is available counts what malloc holds
+ * free, as a heap taken whole at startup leaves the system's figure low. */
+static int gen_meminfo(void *ctx, vproc_buf *b)
+{
+    (void)ctx;
+    unsigned long total, unused, avail;
+#ifdef __vita__
+    SceAppMgrBudgetInfo info;
+    memset(&info, 0, sizeof info);
+    info.size = sizeof info;
+    if (sceAppMgrGetBudgetInfo(&info) < 0) return EIO;
+    struct mallinfo mi = mallinfo();
+    total  = info.total_user_rw_mem / 1024;
+    unused = info.free_user_rw / 1024;
+    avail  = unused + (unsigned long)mi.fordblks / 1024;
+#else
+    long pages = sysconf(_SC_PHYS_PAGES), left = sysconf(_SC_AVPHYS_PAGES);
+    long page = sysconf(_SC_PAGESIZE);
+    if (pages < 0 || left < 0 || page < 1024) return EIO;
+    total  = (unsigned long)pages * (unsigned long)(page / 1024);
+    unused = avail = (unsigned long)left * (unsigned long)(page / 1024);
+#endif
+    vproc_buf_printf(b, "MemTotal:       %8lu kB\n", total);
+    vproc_buf_printf(b, "MemFree:        %8lu kB\n", unused);
+    vproc_buf_printf(b, "MemAvailable:   %8lu kB\n", avail);
+#ifdef __vita__
+    /* there is no swap */
+    vproc_buf_printf(b, "SwapTotal:      %8lu kB\n", 0ul);
+    vproc_buf_printf(b, "SwapFree:       %8lu kB\n", 0ul);
+#endif
+    return 0;
+}
+
 static int gen_net_unix(void *ctx, vproc_buf *b)
 {
     (void)ctx;
@@ -1433,7 +1600,11 @@ static void install_builtins_locked(void)
 #ifndef VPROC_NO_BUILTIN_PROCFS
     vproc_provider maps = { gen_maps, NULL, NULL, VPROC_PROVIDER_SIZE_UNKNOWN };
     vproc_provider netunix = { gen_net_unix, NULL, NULL, VPROC_PROVIDER_SIZE_UNKNOWN };
+    vproc_provider status = { gen_status, NULL, NULL, VPROC_PROVIDER_SIZE_UNKNOWN };
+    vproc_provider meminfo = { gen_meminfo, NULL, NULL, VPROC_PROVIDER_SIZE_UNKNOWN };
     register_locked("/proc/self/maps", &maps);
+    register_locked("/proc/self/status", &status);
+    register_locked("/proc/meminfo", &meminfo);
     register_locked("/proc/self/net/unix", &netunix);
     claim_locked("/proc");
 #endif

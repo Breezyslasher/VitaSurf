@@ -1171,6 +1171,17 @@ static int g_madvise(void *p, uint32_t len, int32_t advice)
 /* ---- files: the random devices, /proc/cpuinfo, and vproc's /proc ---- */
 #define FD_RANDOM 1000
 
+/* the /proc files a module is given from vproc: whatever else vproc serves,
+ * to VitaSurf's own code, a module is refused */
+static bool proc_for_module(const char *path)
+{
+	const char *base = strrchr(path, '/');
+	size_t n = strlen(path);
+
+	return strcmp(base, "/maps") == 0 ||
+		(n > 9 && strcmp(path + n - 9, "/net/unix") == 0);
+}
+
 /* vita/vproc answers /proc/self/maps (this process's modules, the
  * module's own segments and the thread's stack, as the Vita has them) and
  * /proc/net/unix (no AF_UNIX sockets: the header alone); any other /proc
@@ -1187,7 +1198,8 @@ static int proc_open(const char *path, int32_t flags)
 		set_errno(G_EACCES);
 		return -1;
 	}
-	fd = vproc_open(path, 0);
+	errno = ENOENT;
+	fd = proc_for_module(path) ? vproc_open(path, 0) : -1;
 	if (fd >= 0 && !vproc_is_virtual_fd(fd)) {
 		vproc_close(fd);
 		fd = -1;

@@ -115,6 +115,73 @@ static int big_generate(void *ctx, vproc_buf *out)
 static int empty_generate(void *ctx, vproc_buf *out) { (void)ctx; (void)out; return 0; }
 
 /* ---- tests ------------------------------------------------------------- */
+#if defined(VPROC_TEST_BLOCKS) && !defined(__vita__)
+/* An address space for maps to walk, natively; none until a test says so. */
+int vproc_test_block_at(uintptr_t addr, uintptr_t *start, uintptr_t *end,
+                        unsigned *perms);
+static struct { uintptr_t s, e; unsigned perms; } blocks[4];
+
+int vproc_test_block_at(uintptr_t addr, uintptr_t *start, uintptr_t *end,
+                        unsigned *perms)
+{
+    for (size_t i = 0; i < sizeof blocks / sizeof *blocks; i++)
+        if (addr >= blocks[i].s && addr < blocks[i].e) {
+            *start = blocks[i].s; *end = blocks[i].e; *perms = blocks[i].perms;
+            return 1;
+        }
+    return 0;
+}
+
+static void test_memory_blocks(void)
+{
+    /* one holding a module's two segments, a small one straight after it,
+       one all of which a region covers, and one ending the range */
+    blocks[0].s = 0x90000000; blocks[0].e = 0x90100000; blocks[0].perms = 6;
+    blocks[1].s = 0x90100000; blocks[1].e = 0x90101000; blocks[1].perms = 4;
+    blocks[2].s = 0xa0000000; blocks[2].e = 0xa0010000; blocks[2].perms = 6;
+    blocks[3].s = 0xeff00000; blocks[3].e = 0xf0000000; blocks[3].perms = 5;
+    vproc_add_region(0x90020000, 0x90030000, VPROC_R | VPROC_X, 0, "a.so");
+    vproc_add_region(0x90030000, 0x90040000, VPROC_R | VPROC_W, 0, "a.so");
+    vproc_add_region(0xa0000000, 0xa0010000, VPROC_R | VPROC_W, 0, "[stack]");
+    char *maps = slurp("/proc/self/maps", 100);
+    CHECK(maps && !strcmp(maps,
+        "90000000-90020000 rw-p 00000000 00:00 0\n"
+        "90020000-90030000 r-xp 00000000 00:00 0         a.so\n"
+        "90030000-90040000 rw-p 00000000 00:00 0         a.so\n"
+        "90040000-90100000 rw-p 00000000 00:00 0\n"
+        "90100000-90101000 r--p 00000000 00:00 0\n"
+        "a0000000-a0010000 rw-p 00000000 00:00 0         [stack]\n"
+        "eff00000-f0000000 r-xp 00000000 00:00 0\n"));
+    free(maps);
+    char *st = slurp("/proc/self/status", 100);
+    CHECK(st && strstr(st, "\nVmSize:\t    2116 kB\nVmRSS:\t    2116 kB\n"
+                           "VmStk:\t      64 kB\nVmExe:\t    1088 kB\n"));
+    free(st);
+    vproc_clear_regions();
+    memset(blocks, 0, sizeof blocks);
+}
+#endif
+
+static void test_status_and_meminfo(void)
+{
+    long tgid = -1, pid = -2;
+    char *st = slurp("/proc/self/status", 7);
+    CHECK(st && !strncmp(st, "Name:\t", 6) && st[6] != '\n');
+    char *at = st ? strstr(st, "\nTgid:\t") : NULL;
+    CHECK(at && sscanf(at, " Tgid: %ld Pid: %ld", &tgid, &pid) == 2 && tgid == pid);
+#ifndef __vita__
+    CHECK(pid == (long)getpid());
+#endif
+    free(st);
+
+    unsigned long total = 0, unused = 0, avail = 0;
+    char *mi = slurp("/proc/meminfo", 7);
+    CHECK(mi && sscanf(mi, "MemTotal: %lu kB MemFree: %lu kB MemAvailable: %lu kB",
+                       &total, &unused, &avail) == 3);
+    CHECK(total > 0 && unused <= total && avail >= unused);
+    free(mi);
+}
+
 static void test_builtin_procfs(void)
 {
     vproc_add_region(0x81000000, 0x81023456, VPROC_R | VPROC_X, 0, "app0:eboot.bin");
@@ -723,6 +790,10 @@ int vproc_run_tests(void (*log)(const char *fmt, ...), const char *scratch_dir)
 
     struct { const char *name; void (*fn)(void); } tests[] = {
         { "builtin procfs",       test_builtin_procfs },
+        { "status and meminfo",   test_status_and_meminfo },
+#if defined(VPROC_TEST_BLOCKS) && !defined(__vita__)
+        { "memory blocks",        test_memory_blocks },
+#endif
         { "static file reads",    test_static_reads },
         { "independent offsets",  test_independent_offsets },
         { "lseek and pread",      test_seek_and_pread },

@@ -25,6 +25,7 @@ if(VPROC_LINUX_ABI)
     target_compile_definitions(vproc_test PRIVATE VPROC_LINUX_ABI)
 endif()
 target_link_libraries(vproc_test pthread SceKernelThreadMgr_stub
-    SceKernelModulemgr_stub SceLibKernel_stub SceIofilemgr_stub)
+    SceKernelModulemgr_stub SceLibKernel_stub SceIofilemgr_stub SceSysmem_stub
+    SceAppMgr_stub SceProcessmgr_stub)
 vita_create_self(vproc_test.self vproc_test)
 vita_create_vpk(vproc_test.vpk VPRC00001 vproc_test.self VERSION 01.00 NAME "vproc test")

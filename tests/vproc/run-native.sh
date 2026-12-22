@@ -11,7 +11,7 @@ out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 cd "$root"
 warn="-std=gnu99 -Wall -Wextra -Wmissing-prototypes -Wshadow -Werror -Ivita/vproc"
-suite="tests/vproc/vproc-test.c tests/vproc/vproc_tests.c vita/vproc/vproc.c"
+suite="-DVPROC_TEST_BLOCKS tests/vproc/vproc-test.c tests/vproc/vproc_tests.c vita/vproc/vproc.c"
 
 gcc $warn -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer \
     $suite -lpthread -o "$out/asan"

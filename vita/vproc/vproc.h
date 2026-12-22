@@ -8,7 +8,11 @@
  * implementation, so ordinary file access keeps working.
  *
  * Built-in providers (disable with -DVPROC_NO_BUILTIN_PROCFS):
- *   /proc/self/maps       built from the loaded Vita modules + vproc_add_region()
+ *   /proc/self/maps       the loaded Vita modules, the thread's stack, the heap
+ *                         and other memory blocks + vproc_add_region()
+ *   /proc/self/status     name, pid and memory sizes; no line for what the
+ *                         Vita does not say
+ *   /proc/meminfo         the app's memory budget
  *   /proc/self/net/unix   header only (the Vita has no AF_UNIX sockets)
  * with the usual procfs aliases: /proc/<pid>/..., /proc/thread-self/...,
  * /proc/net/... all resolve to /proc/self/...
