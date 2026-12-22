@@ -121,6 +121,7 @@ enum setting {
 	SET_NETLOG,
 	SET_DUMP_LAYOUT,
 	SET_REMOTE,
+	SET_ADBLOCK,
 	SET_COUNT
 };
 
@@ -159,6 +160,11 @@ static const struct setting_info settings[SET_COUNT] = {
 		"choose their mobile site from a list of phone browsers "
 		"(YouTube, Wikipedia) send it. Sites take VitaSurf for "
 		"Chrome while it is on." },
+	[SET_ADBLOCK] = { CAT_NETWORK, "Block ads and trackers", WHEN_RESTART,
+		VITA_FLAG_NO_ADBLOCK, false,
+		"Refuse connections to known advertising, analytics and "
+		"bot-detection hosts, whose heavy scripts hold the Vita's one "
+		"core for a long time. On by default; off loads them." },
 	[SET_CACHE] = { CAT_NETWORK, "Cache", WHEN_NOW,
 		VITA_FLAG_NOCACHE, true,
 		"Keep fetched pages, pictures and compiled scripts on the "

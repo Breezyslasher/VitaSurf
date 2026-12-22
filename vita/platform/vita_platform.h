@@ -53,6 +53,8 @@
 #define VITASURF_NETLOG_FLAG VITASURF_DATA_DIR "/netlog"
 /* a file of this name has the browser take commands from remote.cmd
    (vita/input/vita_remote.c) */
+/* a file of this name turns off the ad and tracking blocklist */
+#define VITASURF_NO_ADBLOCK_FLAG VITASURF_DATA_DIR "/noadblock"
 #define VITASURF_REMOTE_FLAG VITASURF_DATA_DIR "/remote"
 #define VITASURF_REMOTE_CMD VITASURF_DATA_DIR "/remote.cmd"
 /* a file of this name has the browser try a content decryption module the
@@ -291,6 +293,9 @@ int vita_tls_cipher_kind(const void *ssl);
 /** True when the user created the verbose flag file in the data directory. */
 int vita_verbose_requested(void);
 
+/** Whether ad and tracking hosts are blocked (Settings, default on). */
+bool vita_adblock_wanted(void);
+
 /**
  * Whether the layout dump flag file is present.
  *
@@ -342,6 +347,7 @@ enum vita_flag {
 	VITA_FLAG_NOCACHE,		/**< nocache: the caches off */
 	VITA_FLAG_CDM_TEST,		/**< cdmtest: try the user's CDM */
 	VITA_FLAG_REMOTE,		/**< remote: take commands from a file */
+	VITA_FLAG_NO_ADBLOCK,		/**< noadblock: load ad/tracking hosts */
 	VITA_FLAG_COUNT
 };
 

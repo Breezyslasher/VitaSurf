@@ -649,6 +649,7 @@ static const char *const flag_paths[VITA_FLAG_COUNT] = {
 	VITASURF_NOCACHE_FLAG,
 	VITASURF_CDM_TEST_FLAG,
 	VITASURF_REMOTE_FLAG,
+	VITASURF_NO_ADBLOCK_FLAG,
 };
 static signed char flag_start[VITA_FLAG_COUNT];
 static signed char flag_now[VITA_FLAG_COUNT];
@@ -709,6 +710,11 @@ void vita_flag_save(enum vita_flag flag, bool on)
 	}
 	flag_now[flag] = on ? 1 : 0;
 	vita_log("settings: %s %s", path, on ? "made" : "removed");
+}
+
+bool vita_adblock_wanted(void)
+{
+	return !vita_flag_at_start(VITA_FLAG_NO_ADBLOCK);
 }
 
 int vita_verbose_requested(void)
