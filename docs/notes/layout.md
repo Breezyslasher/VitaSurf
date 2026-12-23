@@ -11,6 +11,8 @@ The width is then given between the minimum widths, the shares, the set widths a
 
 Against Chromium over random tables (400 a seed, with spans, columns, heights and shares) 119 of 120 differed by more than a pixel and some 5% do now, mostly collapsed borders of different widths, whose halves Chromium gives to each side where NetSurf gives a border whole to one (the table comes out the same size where they are alike) (`tests/layout/table-chrome-cases.html`, 24 cases, every answer Chrome's, of which the build before fails 22). Not done: baseline alignment of cells, and percentage heights in them.
 
+A caption is a row group of its own (`TABLE_CAPTION`, made by `box_normalise_caption`) that no column or row counts. `layout_table_captions` lays it out as wide as the border box and adds its height to the table's padding, above or below, so every sum that reads the padding is right; `html_redraw_box` takes it out again while it paints the background and border.
+
 ## Containment and overflow
 
 Containment and overflowing items: libcss has `contain` (patch 0472: none, strict, content, or size or inline-size, layout, style, paint; `getComputedStyle` writes it as Chrome does), and `box_containment` in `box_inspect.h` (patch 0473) gives a box its kinds, with those `content-visibility: auto` and `hidden` imply. Paint containment clips what overflows as `overflow: clip` does (`box_overflow_x` answers clip for visible), so it neither widens the page nor takes a tap; layout or paint containment makes a block its own formatting context (`lh__box_is_flow_root`) and a box the containing block of what is absolutely positioned inside it.

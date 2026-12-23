@@ -1,0 +1,188 @@
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index acab7d5..e4dee24 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -1607,7 +1607,9 @@ enum css_list_style_type_e {
+ 	CSS_LIST_STYLE_TYPE_JAPANESE_FORMAL	= 0x31,
+ 	CSS_LIST_STYLE_TYPE_KOREAN_HANGUL_FORMAL	= 0x32,
+ 	CSS_LIST_STYLE_TYPE_KOREAN_HANJA_INFORMAL	= 0x33,
+-	CSS_LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL	= 0x34
++	CSS_LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL	= 0x34,
++	CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN	= 0x35,
++	CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED	= 0x36
+ };
+ 
+ enum css_margin_e {
+diff --git a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+index 43af665..fa0c5c0 100644
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -792,7 +792,10 @@ enum op_list_style_type {
+ 	LIST_STYLE_TYPE_JAPANESE_FORMAL	= 0x0030,
+ 	LIST_STYLE_TYPE_KOREAN_HANGUL_FORMAL	= 0x0031,
+ 	LIST_STYLE_TYPE_KOREAN_HANJA_INFORMAL	= 0x0032,
+-	LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL	= 0x0033
++	LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL	= 0x0033,
++	/* a details' summary (VitaSurf) */
++	LIST_STYLE_TYPE_DISCLOSURE_OPEN		= 0x0034,
++	LIST_STYLE_TYPE_DISCLOSURE_CLOSED	= 0x0035
+ };
+ 
+ enum op_margin {
+diff --git a/src/parse/properties/utils.c b/src/parse/properties/utils.c
+index 8340725..0082bba 100644
+--- a/src/parse/properties/utils.c
++++ b/src/parse/properties/utils.c
+@@ -37,7 +37,7 @@ css_error css__parse_list_style_type_value(css_language *c, const css_token *ide
+ 	 *	  upper-latin, armenian, georgian, lower-alpha, upper-alpha,
+ 	 *	  none)
+ 	 */
+-	#define MAP_ENTRIES 52
++	#define MAP_ENTRIES 54
+ 	bool match;
+ 	int midx;
+ 	const struct {
+@@ -95,7 +95,9 @@ css_error css__parse_list_style_type_value(css_language *c, const css_token *ide
+ 		{ JAPANESE_FORMAL, LIST_STYLE_TYPE_JAPANESE_FORMAL },
+ 		{ KOREAN_HANGUL_FORMAL, LIST_STYLE_TYPE_KOREAN_HANGUL_FORMAL },
+ 		{ KOREAN_HANJA_INFORMAL, LIST_STYLE_TYPE_KOREAN_HANJA_INFORMAL },
+-		{ KOREAN_HANJA_FORMAL, LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL }
++		{ KOREAN_HANJA_FORMAL, LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL },
++		{ DISCLOSURE_OPEN, LIST_STYLE_TYPE_DISCLOSURE_OPEN },
++		{ DISCLOSURE_CLOSED, LIST_STYLE_TYPE_DISCLOSURE_CLOSED }
+ 	};
+ 
+ 	for (midx = 0; midx < MAP_ENTRIES; midx++) {
+diff --git a/src/parse/propstrings.c b/src/parse/propstrings.c
+index babaf18..ef76913 100644
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -757,6 +757,8 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
+ 	SMAP("korean-hangul-formal"),
+ 	SMAP("korean-hanja-informal"),
+ 	SMAP("korean-hanja-formal"),
++	SMAP("disclosure-open"),
++	SMAP("disclosure-closed"),
+ 	SMAP("invert"),
+ 	SMAP("visible"),
+ 	SMAP("always"),
+diff --git a/src/parse/propstrings.h b/src/parse/propstrings.h
+index 43298a7..789caea 100644
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -307,6 +307,7 @@ enum {
+ 	CJK_EARTHLY_BRANCH, CJK_HEAVENLY_STEM, HIAGANA, HIAGANA_IROHA,
+ 	KATAKANA, KATAKANA_IROHA, JAPANESE_INFORMAL, JAPANESE_FORMAL,
+ 	KOREAN_HANGUL_FORMAL, KOREAN_HANJA_INFORMAL, KOREAN_HANJA_FORMAL,
++	DISCLOSURE_OPEN, DISCLOSURE_CLOSED,
+ 	INVERT, VISIBLE, ALWAYS, AVOID, X_LOW, LOW, HIGH, X_HIGH, LIBCSS_STATIC,
+ 	RELATIVE, ABSOLUTE, ONCE, DIGITS, CONTINUOUS, CODE, SPELL_OUT, X_SLOW,
+ 	SLOW, FAST, X_FAST, FASTER, SLOWER, CENTER, JUSTIFY, CAPITALIZE,
+diff --git a/src/select/format_list_style.c b/src/select/format_list_style.c
+index e9b215f..883c899 100644
+--- a/src/select/format_list_style.c
++++ b/src/select/format_list_style.c
+@@ -661,6 +661,25 @@ static const struct list_counter_style lcs_square = {
+ 	.suffix = " ",
+ };
+ 
++/* a summary's marker (VitaSurf) */
++static const symbol_t open_symbols[] = { "\342\226\276"}; /* 25BE */
++static const struct list_counter_style lcs_disclosure_open = {
++	.name = "disclosure-open",
++	.system = calc_cyclic_system,
++	.symbols = open_symbols,
++	.items = (sizeof(open_symbols) / SYMBOL_SIZE),
++	.suffix = " ",
++};
++
++static const symbol_t closed_symbols[] = { "\342\226\270"}; /* 25B8 */
++static const struct list_counter_style lcs_disclosure_closed = {
++	.name = "disclosure-closed",
++	.system = calc_cyclic_system,
++	.symbols = closed_symbols,
++	.items = (sizeof(closed_symbols) / SYMBOL_SIZE),
++	.suffix = " ",
++};
++
+ static const symbol_t binary_symbols[] = { "0", "1" };
+ static const struct list_counter_style lcs_binary = {
+ 	.name = "binary",
+@@ -1184,6 +1203,10 @@ counter_style_from_type(uint8_t type)
+ 		return &lcs_korean_hanja_informal;
+ 	case CSS_LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL:
+ 		return &lcs_korean_hanja_formal;
++	case CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN:
++		return &lcs_disclosure_open;
++	case CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED:
++		return &lcs_disclosure_closed;
+ 	}
+ 	return NULL;
+ }
+diff --git a/src/select/properties/list_style_type.c b/src/select/properties/list_style_type.c
+index 9d809e6..3066b66 100644
+--- a/src/select/properties/list_style_type.c
++++ b/src/select/properties/list_style_type.c
+@@ -179,6 +179,12 @@ css_error css__cascade_list_style_type(uint32_t opv, css_style *style,
+ 		case LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL:
+ 			value = CSS_LIST_STYLE_TYPE_KOREAN_HANJA_FORMAL;
+ 			break;
++		case LIST_STYLE_TYPE_DISCLOSURE_OPEN:
++			value = CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN;
++			break;
++		case LIST_STYLE_TYPE_DISCLOSURE_CLOSED:
++			value = CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED;
++			break;
+ 		}
+ 	}
+ 
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 54a559b..dea0caa 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -5252,6 +5252,29 @@ static css_error supports_resolve(void *pw, const char *base,
+ 	return CSS_OK;
+ }
+ 
++/* A client's system colours, by name (CSS Color 4), for a condition: each is
++ * a colour, whatever it is (VitaSurf). */
++static css_error supports_colour(void *pw, lwc_string *name, css_color *colour)
++{
++	static const char *const names[] = { "accentcolor", "accentcolortext",
++		"activetext", "buttonborder", "buttonface", "buttontext",
++		"canvas", "canvastext", "field", "fieldtext", "graytext",
++		"highlight", "highlighttext", "linktext", "mark", "marktext",
++		"selecteditem", "selecteditemtext", "visitedtext" };
++	size_t i;
++
++	(void) pw;
++	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
++		if (strlen(names[i]) == lwc_string_length(name) &&
++				strncasecmp(names[i], lwc_string_data(name),
++					lwc_string_length(name)) == 0) {
++			*colour = 0xff000000;
++			return CSS_OK;
++		}
++	}
++	return CSS_INVALID;
++}
++
+ /* exported function documented in include/libcss/stylesheet.h */
+ /* exported interface documented in libcss/stylesheet.h (VitaSurf) */
+ /**
+@@ -5308,6 +5331,7 @@ css_error css_parse_colour(const char *text, size_t len, css_color *colour,
+ 	params.charset = "UTF-8";
+ 	params.url = "about:blank";
+ 	params.resolve = supports_resolve;
++	params.color = supports_colour;
+ 
+ 	hold_propstrings();
+ 	error = css_stylesheet_create(&params, &sheet);
+@@ -5373,6 +5397,7 @@ css_error css_supports(const char *condition, size_t len, bool *result)
+ 	params.charset = "UTF-8";
+ 	params.url = "about:blank";
+ 	params.resolve = supports_resolve;
++	params.color = supports_colour;
+ 
+ 	hold_propstrings();
+ 	error = css_stylesheet_create(&params, &sheet);

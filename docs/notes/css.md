@@ -132,3 +132,12 @@ What a child put in or taken out restyles under its siblings is asked for each s
 ### Semicolons in an unquoted url()
 
 The passes over a sheet's text before it is parsed (`nesting.c`: whether it has nesting, the flattener, `css__rewrite_selectors`, `@scope`) take a `;`, a brace or a slash inside an unquoted `url(` as the address's own (`nest_in_url`, patch 0809). The scan goes to the closing bracket at once from there (`nest_url_end`, patch 0813): looking back to the bracket from each slash of a font in a sheet stopped the browser for minutes at ebay.com and npr.org. Whatever these passes do for each character must not look back over the value (`tests/css/long-values-scan.html`). A data: URL's `;base64,` had ended the declaration for them: with a comma after it `CSS.supports` and so `el.style` refused the value, and a sheet with one and a nested rule was taken apart in the wrong places. `getComputedStyle().backgroundImage` had cut an address at 256 characters, and gave a gradient as the text libcss keeps one as; `sm_gradient` writes it as CSS (a corner is given as its angle, and a conic one's start is not kept). Test: `tests/css/url-and-gradient-text.html`.
+
+## The browser's own sheet
+
+`resources/default.css` in NetSurf's tree has the values of Chrome's html.css (patch 0842), read with `getComputedStyle` for every element and kept by `tests/layout/default-styles.html`. It was NetSurf's from before HTML 4: headings, lists, `dl` and `figure` had other margins, inserted text was green, abbreviations small capitals, and `details` was inline and always open. Not as Chrome's: a monospace family alone does not make text 13px, `rp` shows since ruby is not laid out, a legend is inside its fieldset's border, and `select multiple` is a drop-down.
+
+- A closed `details` hides its elements by an `!important` rule and its own text in box construction (`box_details_shut`). Its marker is `disclosure-closed` or `disclosure-open` (patch 0841).
+- `list-style-position: inside` puts the marker in the first line as a text box (`box_marker_inside`); outside, it is `list_marker`.
+- `text-transform` knows the capitals of Latin, Greek, Cyrillic and Armenian (`utils/case_map.h`), none of which takes more bytes in the other case, so it is done in place.
+- System colours are Chrome's, in `options.h` and the framebuffer's defaults; `css_supports` and the style object check names with `supports_colour`.

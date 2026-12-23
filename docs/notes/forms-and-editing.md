@@ -19,6 +19,10 @@ A field's keyboard is the one its `inputmode`, else its type, asks for (`field_k
 
 Tested natively only.
 
+A text field with a `list` shows what its `<datalist>` offers when it is activated (`offer_suggestions` in `vita_input.c`, the menu's `VIEW_SUGGEST`), each with its label and the keyboard first; the one chosen goes in as typed text does. The values are asked of the prelude (`__vitaSuggestions`) at that moment, so a list a page fills as it goes is as it then is. They are not narrowed by what the field holds.
+
+A field's `size`, `cols` and `rows` are its natural size, worked out by `layout_field_natural`, not hints: a textarea with `height: auto` keeps its rows, which scripts that grow one read. A field's baseline is its text's, though it clips. `progress` and `meter` are boxes flagged `IS_METER`, drawn from their attributes by `html_redraw_meter`; a change of value draws the box again and nothing else.
+
 ## Editing
 
 Editing: an editing host (`contenteditable` true, empty or `plaintext-only`, the outermost one before a `false`; the body under `designMode`) takes the user's text (`editHost` and the editing block in `prelude.js`). A tap in one focuses it, puts the caret at its end unless the selection is in it already, and asks the frontend for text (`__vitaEditStart` in `qjs.c`, which calls `vita_input_edit_start`, a weak symbol the Vita's input defines: the keyboard opens when a tap or an activation led to it); a host of nothing but text and line breaks has that text offered to the keyboard and replaced by what comes back, as the keyboard cannot move a caret, and otherwise the text goes in at the caret.

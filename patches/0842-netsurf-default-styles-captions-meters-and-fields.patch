@@ -1,0 +1,1510 @@
+diff --git a/content/handlers/css/hints.c b/content/handlers/css/hints.c
+index e14beaf..6dd02ec 100644
+--- a/content/handlers/css/hints.c
++++ b/content/handlers/css/hints.c
+@@ -1551,47 +1551,6 @@ static void css_hint_svg_paint(nscss_select_ctx *ctx, dom_node *node)
+ 	}
+ }
+ 
+-static void css_hint_height_width_textarea(
+-		nscss_select_ctx *ctx,
+-		dom_node *node)
+-{
+-	struct css_hint *hint = &hint_ctx.hints[hint_ctx.len];
+-	dom_string *attr = NULL;
+-	dom_exception err;
+-
+-	err = dom_element_get_attribute(node,
+-			corestring_dom_rows, &attr);
+-
+-	if (err == DOM_NO_ERR && attr != NULL) {
+-		if (parse_dimension(
+-				(const char *)dom_string_data(attr), false,
+-				&hint->data.length.value,
+-				&hint->data.length.unit)) {
+-			hint->prop = CSS_PROP_HEIGHT;
+-			hint->data.length.unit = CSS_UNIT_EM;
+-			hint->status = CSS_HEIGHT_SET;
+-			css_hint_advance(&hint);
+-		}
+-		dom_string_unref(attr);
+-	}
+-
+-	err = dom_element_get_attribute(node,
+-			corestring_dom_cols, &attr);
+-
+-	if (err == DOM_NO_ERR && attr != NULL) {
+-		if (parse_dimension(
+-				(const char *)dom_string_data(attr), false,
+-				&hint->data.length.value,
+-				&hint->data.length.unit)) {
+-			hint->prop = CSS_PROP_WIDTH;
+-			hint->data.length.unit = CSS_UNIT_EX;
+-			hint->status = CSS_WIDTH_SET;
+-			css_hint_advance(&hint);
+-		}
+-		dom_string_unref(attr);
+-	}
+-}
+-
+ static void __attribute__((unused)) css_hint_height_width_canvas(
+ 		nscss_select_ctx *ctx,
+ 		dom_node *node)
+@@ -1654,56 +1613,6 @@ static void __attribute__((unused)) css_hint_height_width_canvas(
+ 	}
+ }
+ 
+-static void css_hint_width_input(
+-		nscss_select_ctx *ctx,
+-		dom_node *node)
+-{
+-	struct css_hint *hint = &(hint_ctx.hints[hint_ctx.len]);
+-	dom_string *attr = NULL;
+-	dom_exception err;
+-
+-	err = dom_element_get_attribute(node,
+-			corestring_dom_size, &attr);
+-
+-	if (err == DOM_NO_ERR && attr != NULL) {
+-		if (parse_dimension(
+-				(const char *)dom_string_data(attr), false,
+-				&hint->data.length.value,
+-				&hint->data.length.unit)) {
+-			dom_string *attr2 = NULL;
+-
+-			err = dom_element_get_attribute(node,
+-					corestring_dom_type, &attr2);
+-			if (err == DOM_NO_ERR) {
+-
+-				hint->prop = CSS_PROP_WIDTH;
+-				hint->status = CSS_WIDTH_SET;
+-
+-				if (attr2 == NULL ||
+-						dom_string_caseless_lwc_isequal(
+-						attr2,
+-						corestring_lwc_text) ||
+-						dom_string_caseless_lwc_isequal(
+-						attr2,
+-						corestring_lwc_search) ||
+-						dom_string_caseless_lwc_isequal(
+-						attr2,
+-						corestring_lwc_password) ||
+-						dom_string_caseless_lwc_isequal(
+-						attr2,
+-						corestring_lwc_file)) {
+-					hint->data.length.unit = CSS_UNIT_EX;
+-				}
+-				if (attr2 != NULL) {
+-					dom_string_unref(attr2);
+-				}
+-				css_hint_advance(&hint);
+-			}
+-		}
+-		dom_string_unref(attr);
+-	}
+-}
+-
+ /** The border attribute of an image or an object: that wide, and solid
+  * (VitaSurf). */
+ static void css_hint_image_border(
+@@ -2158,12 +2067,8 @@ css_error node_presentational_hint(void *pw, void *node,
+ 		css_hint_width(pw, node);
+ 		css_hint_margin_left_right_hr(pw, node);
+ 		break;
+-	case DOM_HTML_ELEMENT_TYPE_TEXTAREA:
+-		css_hint_height_width_textarea(pw, node);
+-		break;
+-	case DOM_HTML_ELEMENT_TYPE_INPUT:
+-		css_hint_width_input(pw, node);
+-		break;
++	/* a field's size, cols and rows are its own size, which layout
++	 * works out, not a style's (VitaSurf) */
+ 	case DOM_HTML_ELEMENT_TYPE_A:
+ 		css_hint_anchor_color(pw, node);
+ 		break;
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 24cadf9..ff712b0 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -149,6 +149,11 @@ typedef enum {
+ 	IMG_WAITING = 1 << 26	/* an image on its way, with REPLACE_DIM: its
+ 				 * style and its width and height attributes
+ 				 * hold its place (VitaSurf) */
++	, TABLE_CAPTION = 1 << 27 /* a table's row group that holds nothing
++				 * but its caption, which is as wide as the
++				 * table and outside its border (VitaSurf) */
++	, IS_METER = 1 << 28	/* a progress or meter element, whose bar is
++				 * drawn from its attributes (VitaSurf) */
+ } box_flags;
+ 
+ 
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 81656b6..f712d19 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -130,7 +130,8 @@ static const box_type box_map[] = {
+ 	BOX_NONE,            /* CSS_DISPLAY_TABLE_COLUMN_GROUP */
+ 	BOX_NONE,            /* CSS_DISPLAY_TABLE_COLUMN */
+ 	BOX_TABLE_CELL,      /* CSS_DISPLAY_TABLE_CELL */
+-	BOX_INLINE,          /* CSS_DISPLAY_TABLE_CAPTION */
++	BOX_TABLE_CELL,      /* CSS_DISPLAY_TABLE_CAPTION: its row and row
++			      * group are made by normalising (VitaSurf) */
+ 	BOX_NONE,            /* CSS_DISPLAY_NONE */
+ 	BOX_FLEX,            /* CSS_DISPLAY_FLEX */
+ 	BOX_INLINE_FLEX,     /* CSS_DISPLAY_INLINE_FLEX */
+@@ -1336,6 +1337,80 @@ box_construct_generate_inline(dom_node *n, html_content *content,
+ }
+ 
+ 
++/** Put a box before another among its siblings (VitaSurf). */
++static void box_insert_before(struct box *next, struct box *b)
++{
++	b->parent = next->parent;
++	b->next = next;
++	b->prev = next->prev;
++	if (next->prev != NULL)
++		next->prev->next = b;
++	else
++		next->parent->children = b;
++	next->prev = b;
++}
++
++
++/**
++ * Put a list item's marker in its first line (VitaSurf), for
++ * list-style-position: inside.
++ *
++ * \param box      the list item
++ * \param marker   its marker as made, which this takes
++ * \param content  the marker's computed content
++ * \return true, or false on memory exhaustion
++ */
++static bool
++box_marker_inside(struct box *box, struct box *marker, uint8_t content,
++		struct box_construct_ctx *ctx)
++{
++	struct box *line = box->children;
++	size_t len = marker->length;
++	char number[64];
++	const char *text = marker->text;
++
++	if (text == NULL && css_computed_list_style_type(box->style) !=
++			CSS_LIST_STYLE_TYPE_NONE &&
++			css_computed_format_list_style(box->style,
++				marker->list_value, number, sizeof(number),
++				&len) == CSS_OK && len <= sizeof(number))
++		text = number;
++	if (text == NULL || len == 0) {
++		box_free(marker);
++		return true;
++	}
++	marker->text = talloc_strndup(ctx->bctx, text, len);
++	if (marker->text == NULL)
++		return false;
++	marker->length = len;
++	/* the space after it is its own, but what ::marker gives as its
++	 * content has only what it says */
++	if (marker->length > 1 && marker->text[len - 1] == ' ') {
++		marker->length--;
++		marker->space = UNKNOWN_WIDTH;
++	} else if (content != CSS_CONTENT_SET) {
++		marker->space = UNKNOWN_WIDTH;
++	}
++	marker->type = BOX_TEXT;
++	if (line == NULL || line->type != BOX_INLINE_CONTAINER) {
++		line = box_create(NULL, NULL, false, NULL, NULL, NULL, NULL,
++				ctx->bctx);
++		if (line == NULL)
++			return false;
++		line->type = BOX_INLINE_CONTAINER;
++		if (box->children == NULL)
++			box_add_child(box, line);
++		else
++			box_insert_before(box->children, line);
++	}
++	if (line->children == NULL)
++		box_add_child(line, marker);
++	else
++		box_insert_before(line->children, marker);
++	return true;
++}
++
++
+ /**
+  * Construct a list marker box
+  *
+@@ -1399,6 +1474,18 @@ box_construct_marker(struct box *box,
+ 		marker->length = 3;
+ 		break;
+ 
++	case CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN:
++		/* 25BE BLACK DOWN-POINTING SMALL TRIANGLE (VitaSurf) */
++		marker->text = (char *) "\342\226\276";
++		marker->length = 3;
++		break;
++
++	case CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED:
++		/* 25B8 BLACK RIGHT-POINTING SMALL TRIANGLE */
++		marker->text = (char *) "\342\226\270";
++		marker->length = 3;
++		break;
++
+ 	default:
+ 		/* Numerical list counters get handled in layout. */
+ 		/* Fall through. */
+@@ -1446,6 +1533,16 @@ box_construct_marker(struct box *box,
+ 		nsurl_unref(url);
+ 	}
+ 
++	/* inside, it is the first thing in the element's first line, not
++	 * beside it (VitaSurf) */
++	if (css_computed_list_style_position(box->style) ==
++			CSS_LIST_STYLE_POSITION_INSIDE &&
++			marker->object == NULL &&
++			!(box->flags & IS_REPLACED) &&
++			(box->type == BOX_BLOCK ||
++			 box->type == BOX_INLINE_BLOCK))
++		return box_marker_inside(box, marker, content, ctx);
++
+ 	box->list_marker = marker;
+ 	marker->parent = box;
+ 
+@@ -2712,6 +2809,28 @@ static bool box_space_after_atomic(struct box_construct_ctx *ctx,
+ 	return true;
+ }
+ 
++/** Whether text is a details' own, and that is not open (VitaSurf). */
++static bool box_details_shut(dom_node *block, dom_node *text)
++{
++	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++	dom_node *parent = NULL;
++	bool open = true, own;
++
++	if (dom_html_element_get_tag_type(block, &type) != DOM_NO_ERR ||
++			type != DOM_HTML_ELEMENT_TYPE_DETAILS)
++		return false;
++	if (dom_node_get_parent_node(text, &parent) != DOM_NO_ERR ||
++			parent == NULL)
++		return false;
++	own = parent == block;
++	dom_node_unref(parent);
++	if (!own || dom_element_has_attribute(block, corestring_dom_open,
++			&open) != DOM_NO_ERR)
++		return false;
++	return !open;
++}
++
++
+ /**
+  * Put a collapsible space after the content before it (VitaSurf). The
+  * box before may be the marker that opens an inline element, or several,
+@@ -2744,6 +2863,12 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 	assert(props.containing_block != NULL);
+ 
++	/* text of a details that is not open does not show (VitaSurf); its
++	 * elements are hidden by the user agent's sheet */
++	if (props.containing_block->node != NULL &&
++			box_details_shut(props.containing_block->node, ctx->n))
++		return true;
++
+ 	err = dom_characterdata_get_data(ctx->n, &content);
+ 	if (err != DOM_NO_ERR || content == NULL)
+ 		return false;
+@@ -4841,7 +4966,8 @@ static bool rebuild_style_unsettled(const css_computed_style *s,
+ 	if (css_computed_counter_increment(s, &c) ==
+ 			CSS_COUNTER_INCREMENT_NAMED && c != NULL) {
+ 		for (; c->name != NULL; c++) {
+-			if (!rebuild_name_made(k, c->name))
++			/* a summary counts nothing: list-item 0 */
++			if (c->value != 0 && !rebuild_name_made(k, c->name))
+ 				return true;
+ 			if (lwc_string_isequal(c->name,
+ 					corestring_lwc_list_item, &match) ==
+@@ -5831,6 +5957,9 @@ static const char *restyle_boxes_detail(const struct box *box,
+ 		else if (css_computed_list_style_type(sa) !=
+ 				css_computed_list_style_type(sb))
+ 			what = "list-style-type";
++		else if (css_computed_list_style_position(sa) !=
++				css_computed_list_style_position(sb))
++			what = "list-style-position";
+ 		else if (!css_computed_style_same_boxes(sa, sb)) {
+ 			/* which, by its name (VitaSurf) */
+ 			static char other[64];
+diff --git a/content/handlers/html/box_normalise.c b/content/handlers/html/box_normalise.c
+index cd33a34..be9a556 100644
+--- a/content/handlers/html/box_normalise.c
++++ b/content/handlers/html/box_normalise.c
+@@ -478,6 +478,9 @@ box_normalise_table_spans(struct box *table,
+ 	     table_row_group != NULL;
+ 	     table_row_group = table_row_group->next) {
+ 
++		if (table_row_group->flags & TABLE_CAPTION)
++			continue;
++
+ 		group_rows_left = table_row_group->rows;
+ 
+ 		for (table_row = table_row_group->children;
+@@ -613,6 +616,78 @@ box_normalise_table_spans(struct box *table,
+ }
+ 
+ 
++/** Whether a box is a table's caption (VitaSurf). */
++static bool box_is_caption(const struct box *b)
++{
++	return b->type == BOX_TABLE_CELL && b->style != NULL &&
++			ns_computed_display_static(b->style) ==
++				CSS_DISPLAY_TABLE_CAPTION;
++}
++
++/** An anonymous box of a table, in a style of its own. */
++static struct box *box_table_part(const struct box *root, html_content *c,
++		const struct box *from, box_type type)
++{
++	css_computed_style *style;
++	nscss_select_ctx ctx;
++	struct box *b;
++
++	memset(&ctx, 0, sizeof(ctx));
++	ctx.root_style = root->style;
++	ctx.ctx = c->select_ctx;
++	ctx.quirks = (c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL);
++	ctx.base_url = c->base_url;
++	ctx.universal = c->universal;
++	style = nscss_get_blank_style(&ctx, &c->unit_len_ctx, from->style);
++	if (style == NULL)
++		return NULL;
++	b = box_create(NULL, style, true, from->href, from->target, NULL,
++			NULL, c->bctx);
++	if (b == NULL) {
++		css_computed_style_destroy(style);
++		return NULL;
++	}
++	b->type = type;
++	return b;
++}
++
++/**
++ * Put a caption in a row group and a row of its own (VitaSurf), which the
++ * table's columns and rows do not count and layout_table puts outside its
++ * border. It had been a row among the others, narrow and inside it.
++ */
++static bool box_normalise_caption(struct box *table, struct box *caption,
++		const struct box *root, html_content *c)
++{
++	struct box *group, *row;
++
++	group = box_table_part(root, c, table, BOX_TABLE_ROW_GROUP);
++	if (group == NULL)
++		return false;
++	row = box_table_part(root, c, group, BOX_TABLE_ROW);
++	if (row == NULL)
++		return false;
++	group->flags |= TABLE_CAPTION;
++	group->rows = 1;
++	group->parent = table;
++	group->prev = caption->prev;
++	group->next = caption->next;
++	if (group->prev != NULL)
++		group->prev->next = group;
++	else
++		table->children = group;
++	if (group->next != NULL)
++		group->next->prev = group;
++	else
++		table->last = group;
++	caption->prev = caption->next = NULL;
++	caption->rows = caption->columns = 1;
++	caption->start_column = 0;
++	box_add_child(group, row);
++	box_add_child(row, caption);
++	return box_normalise_block(caption, root, c);
++}
++
+ static bool
+ box_normalise_table(struct box *table, const struct box *root, html_content * c)
+ {
+@@ -621,6 +696,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
+ 	struct box *row_group;
+ 	css_computed_style *style;
+ 	struct columns col_info;
++	bool grid = false;	/* it has more than a caption (VitaSurf) */
+ 	nscss_select_ctx ctx;
+ 
+ 	assert(table != NULL);
+@@ -645,6 +721,14 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
+ 
+ 	for (child = table->children; child != NULL; child = next_child) {
+ 		next_child = child->next;
++		if (box_is_caption(child)) {
++			if (!box_normalise_caption(table, child, root, c)) {
++				free(col_info.spans);
++				return false;
++			}
++			continue;
++		}
++		grid = true;
+ 		switch (child->type) {
+ 		case BOX_TABLE_ROW_GROUP:
+ 			/* ok */
+@@ -692,7 +776,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
+ 
+ 			row_group->prev = child->prev;
+ 
+-			while (child != NULL && (
++			while (child != NULL && !box_is_caption(child) && (
+ 					child->type == BOX_FLEX ||
+ 					child->type == BOX_BLOCK ||
+ 					child->type == BOX_INLINE_CONTAINER ||
+@@ -743,7 +827,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
+ 	table->columns = col_info.num_columns;
+ 	table->rows = col_info.num_rows;
+ 
+-	if (table->children == NULL) {
++	if (!grid) {
+ 		struct box *row;
+ 
+ #ifdef BOX_NORMALISE_DEBUG
+@@ -795,8 +879,7 @@ box_normalise_table(struct box *table, const struct box *root, html_content * c)
+ 		row->parent = row_group;
+ 		row_group->children = row_group->last = row;
+ 
+-		row_group->parent = table;
+-		table->children = table->last = row_group;
++		box_add_child(table, row_group);
+ 
+ 		table->rows = 1;
+ 	}
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 1749c42..b2211a3 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -919,6 +919,23 @@ box_canvas(dom_node *n,
+ }
+ 
+ 
++/**
++ * Progress and meter elements (VitaSurf): a bar, sized by the user agent's
++ * sheet and drawn by html_redraw_meter; what is in them is for a browser
++ * that has none.
++ */
++static bool
++box_meter(dom_node *n,
++	  html_content *content,
++	  struct box *box,
++	  bool *convert_children)
++{
++	*convert_children = false;
++	box->flags |= IS_METER;
++	return true;
++}
++
++
+ /**
+  * Video and audio elements (VitaSurf): replaced content whose picture
+  * the script engine's player paints, as a canvas's is; their children
+@@ -3558,6 +3575,11 @@ convert_special_elements(dom_node *node,
+ 		res = box_input(node, content, box, convert_children);
+ 		break;
+ 
++	case DOM_HTML_ELEMENT_TYPE_METER:
++	case DOM_HTML_ELEMENT_TYPE_PROGRESS:
++		res = box_meter(node, content, box, convert_children);
++		break;
++
+ 	case DOM_HTML_ELEMENT_TYPE_NOSCRIPT:
+ 		res = box_noscript(node, content, box, convert_children);
+ 		break;
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 210c874..98ed671 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -9754,6 +9754,18 @@ content_done:
+ 		/* a script's own mark (VitaSurf) */
+ 		if (special && !html_attr_known(name))
+ 			special = false;
++		/* how far a progress bar or a meter is, which its bar is drawn
++		 * from: it is drawn again, and nothing else (VitaSurf) */
++		if (special && box != NULL && (box->flags & IS_METER) &&
++				(strcasecmp(name, "value") == 0 ||
++				 strcasecmp(name, "max") == 0 ||
++				 strcasecmp(name, "min") == 0 ||
++				 strcasecmp(name, "low") == 0 ||
++				 strcasecmp(name, "high") == 0 ||
++				 strcasecmp(name, "optimum") == 0)) {
++			html__redraw_a_box(c, box);
++			special = false;
++		}
+ 		/* where and how a form is sent, which draws nothing: its
+ 		 * record takes it. weather.com's page was built again for an
+ 		 * action (VitaSurf) */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 19a9c17..fc303a4 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -284,6 +284,48 @@ layout_gadget_natural(const struct box *box, const css_unit_ctx *ctx,
+ 			ctx->device_dpi));
+ }
+ 
++static int line_height(const css_unit_ctx *unit_len_ctx,
++		const css_computed_style *style);
++
++/** A positive whole number an attribute has, or what it is otherwise. */
++static int layout_attr_count(const struct box *box, dom_string *name, int other)
++{
++	dom_string *value = NULL;
++	int n = 0;
++
++	if (box->node != NULL && dom_element_get_attribute(box->node, name,
++			&value) == DOM_NO_ERR && value != NULL) {
++		n = atoi(dom_string_data(value));
++		dom_string_unref(value);
++	}
++	return n > 0 && n <= 10000 ? n : other;
++}
++
++/**
++ * A text field's or a textarea's own size, in pixels (VitaSurf): size, cols
++ * and rows give it, at 20 characters and two lines without them, as wide as
++ * Chrome has them in the fonts it uses: Arial's average letter and as much
++ * again as its widest is wider, or a fixed-width font's letter and a scroll
++ * bar.
++ */
++static int layout_field_natural(const struct box *box, const css_unit_ctx *ctx,
++		bool width)
++{
++	lwc_string **names;
++	float em = FIXTOFLT(css_unit_len2device_px(box->style, ctx,
++			INTTOFIX(1), CSS_UNIT_EM));
++
++	if (box->gadget->type != GADGET_TEXTAREA)
++		return (int) lroundf(em * (0.4414f * layout_attr_count(box,
++				corestring_dom_size, 20) + 2.648f));
++	if (!width)
++		return layout_attr_count(box, corestring_dom_rows, 2) *
++				line_height(ctx, box->style);
++	return (int) lroundf(em * layout_attr_count(box, corestring_dom_cols,
++			20) * (css_computed_font_family(box->style, &names) ==
++				CSS_FONT_FAMILY_MONOSPACE ? 0.6f : 0.4414f)) + 15;
++}
++
+ /**
+  * The natural size of a replaced element that has no content object
+  * (VitaSurf): a video's picture once known, else 300 by 150, as the
+@@ -1107,6 +1149,7 @@ static void layout_table_columns(struct box *table,
+ 
+ 	for (row_group = table->children; row_group != NULL;
+ 			row_group = row_group->next)
++	if ((row_group->flags & TABLE_CAPTION) == 0)
+ 	for (row = row_group->children; row != NULL; row = row->next) {
+ 		if (first == NULL)
+ 			first = row;
+@@ -1202,6 +1245,7 @@ static void layout_table_columns(struct box *table,
+ 	for (span = 2; out != NULL && span <= widest; span++)
+ 	for (row_group = table->children; row_group != NULL;
+ 			row_group = row_group->next)
++	if ((row_group->flags & TABLE_CAPTION) == 0)
+ 	for (row = row_group->children; row != NULL; row = row->next)
+ 	for (cell = row->children; cell != NULL; cell = cell->next) {
+ 		int min, max, width, around, between = 0;
+@@ -1340,6 +1384,24 @@ static void layout_minmax_table(struct box *table,
+ 	table_min += (int) (live + 1) * border_spacing_h;
+ 	table_max += (int) (live + 1) * border_spacing_h;
+ 
++	/* no narrower than its caption's longest word (VitaSurf) */
++	{
++		struct box *g;
++
++		for (g = table->children; g != NULL; g = g->next) {
++			struct box *c;
++
++			if ((g->flags & TABLE_CAPTION) == 0)
++				continue;
++			c = g->children->children;
++			layout_minmax_block(c, font_func, content);
++			if (table_min < c->min_width)
++				table_min = c->min_width;
++			if (table_max < table_min)
++				table_max = table_min;
++		}
++	}
++
+ 	/* fixed width takes priority, unless it is too narrow; it counts
+ 	 * the spacing in, and the border and padding too (VitaSurf) */
+ 	if (css_computed_width_px(table->style, &content->unit_len_ctx,
+@@ -2090,11 +2152,8 @@ static void layout_minmax_block(
+ 			block->gadget->type == GADGET_PASSWORD ||
+ 			block->gadget->type == GADGET_TEXTAREA) &&
+ 			block->style && wtype == CSS_WIDTH_AUTO) {
+-		css_fixed size = INTTOFIX(10);
+-		css_unit unit = CSS_UNIT_EM;
+-
+-		min = max = FIXTOINT(css_unit_len2device_px(block->style,
+-				&content->unit_len_ctx, size, unit));
++		min = max = layout_field_natural(block,
++				&content->unit_len_ctx, true);
+ 
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+@@ -3179,9 +3238,8 @@ layout_block_find_dimensions(const css_unit_ctx *unit_len_ctx,
+ 	}
+ 	if (height == AUTO && box->gadget != NULL &&
+ 			box->gadget->type == GADGET_TEXTAREA) {
+-		/* four lines, as in a line */
+-		height = FIXTOINT(css_unit_len2device_px(style, unit_len_ctx,
+-				INTTOFIX(4), CSS_UNIT_EM));
++		/* its lines, as in a line */
++		height = layout_field_natural(box, unit_len_ctx, false);
+ 	}
+ 
+ 	if (layout_has_intrinsic(box)) {
+@@ -3385,6 +3443,79 @@ static int layout_table_edges(const struct box *table, bool vertical)
+ 		table->padding[RIGHT] + table->border[RIGHT].width;
+ }
+ 
++/** Lay a table's captions out, as wide as its border box (VitaSurf). */
++static bool layout_table_captions(struct box *table, int table_width,
++		int table_height, int available_width, html_content *content)
++{
++	int width = table_width + layout_table_edges(table, false);
++	int pass, up = 0, down = 0;
++	int depth = table->padding[TOP] + table_height +
++			table->padding[BOTTOM] + table->border[BOTTOM].width;
++	struct box *g, *c;
++
++	for (pass = 0; pass < 2; pass++)
++	for (g = table->children; g != NULL; g = g->next) {
++		int margin[4], least = 0;
++		bool below;
++
++		if ((g->flags & TABLE_CAPTION) == 0)
++			continue;
++		c = g->children->children;
++		below = css_computed_caption_side(c->style) ==
++				CSS_CAPTION_SIDE_BOTTOM;
++		if (below != (pass == 1))
++			continue;
++		layout_find_dimensions(&content->unit_len_ctx,
++				available_width, -1, c, c->style, 0, 0, 0, 0,
++				0, 0, margin, c->padding, c->border);
++		c->width = width - (margin[LEFT] == AUTO ? 0 : margin[LEFT]) -
++				(margin[RIGHT] == AUTO ? 0 : margin[RIGHT]) -
++				c->border[LEFT].width - c->padding[LEFT] -
++				c->padding[RIGHT] - c->border[RIGHT].width;
++		if (c->width < 0)
++			c->width = 0;
++		c->float_children = 0;
++		c->cached_place_below_level = 0;
++		c->height = AUTO;
++		if (!layout_block_context(c, -1, content))
++			return false;
++		if (css_computed_height_px(c->style, &content->unit_len_ctx,
++				-1, &least) == CSS_HEIGHT_SET) {
++			if (css_computed_box_sizing(c->style) ==
++					CSS_BOX_SIZING_BORDER_BOX)
++				least -= c->border[TOP].width +
++						c->padding[TOP] +
++						c->padding[BOTTOM] +
++						c->border[BOTTOM].width;
++			if (c->height < least)
++				c->height = least;
++		}
++		c->x = (margin[LEFT] == AUTO ? 0 : margin[LEFT]) +
++				c->border[LEFT].width;
++		c->y = (margin[TOP] == AUTO ? 0 : margin[TOP]) +
++				c->border[TOP].width;
++		g->children->x = g->children->y = 0;
++		g->x = -table->border[LEFT].width;
++		g->width = g->children->width = width;
++		g->height = g->children->height = c->y + c->padding[TOP] +
++				c->height + c->padding[BOTTOM] +
++				c->border[BOTTOM].width +
++				(margin[BOTTOM] == AUTO ? 0 : margin[BOTTOM]);
++		if (g->height < 0)
++			g->height = 0;
++		if (below) {
++			g->y = up + depth + down;
++			down += g->height;
++		} else {
++			g->y = up - table->border[TOP].width;
++			up += g->height;
++		}
++	}
++	table->padding[TOP] += up;
++	table->padding[BOTTOM] += down;
++	return true;
++}
++
+ /* Documented in layout_internal.h */
+ bool layout_table(
+ 		struct box *table,
+@@ -3429,6 +3560,8 @@ bool layout_table(
+ 	xs = malloc((columns + 1) * sizeof xs[0]);
+ 	for (row_group = table->children; row_group;
+ 			row_group = row_group->next) {
++		if (row_group->flags & TABLE_CAPTION)
++			continue;
+ 		for (row = row_group->children; row; row = row->next) {
+ 			n_rows++;
+ 			for (c = row->children; c; c = c->next) {
+@@ -3460,6 +3593,8 @@ bool layout_table(
+ 	}
+ 	for (row_group = table->children; row_group;
+ 			row_group = row_group->next) {
++		if (row_group->flags & TABLE_CAPTION)
++			continue;
+ 		for (row = row_group->children; row; row = row->next) {
+ 			for (c = row->children; c; c = c->next) {
+ 				enum css_overflow_e overflow_x;
+@@ -3623,6 +3758,17 @@ bool layout_table(
+ 		border_spacing_h = border_spacing_v = 0;
+ 	min_width += (int) (live + 1) * border_spacing_h;
+ 	max_width += (int) (live + 1) * border_spacing_h;
++	for (row_group = table->children; row_group;
++			row_group = row_group->next) {
++		int least = (row_group->flags & TABLE_CAPTION) == 0 ? 0 :
++				row_group->children->children->min_width -
++				layout_table_edges(table, false);
++
++		if (min_width < least)
++			min_width = least;
++		if (max_width < min_width)
++			max_width = min_width;
++	}
+ 
+ 	if (table_width == AUTO) {
+ 		table_width = max_width < auto_width ? max_width : auto_width;
+@@ -3668,6 +3814,8 @@ bool layout_table(
+ 			row_group = row_group->next) {
+ 		unsigned int left = 0;
+ 
++		if (row_group->flags & TABLE_CAPTION)
++			continue;
+ 		for (row = row_group->children; row; row = row->next)
+ 			left++;
+ 		for (row = row_group->children; row;
+@@ -3793,6 +3941,19 @@ bool layout_table(
+ 		table_height = min_height;
+ 	}
+ 
++	/* its captions are outside the border, above it or below, and what
++	 * is in it is moved down for one above: the room for them is added
++	 * to its padding, which html_redraw_box takes out again to paint it
++	 * (VitaSurf) */
++	if (!layout_table_captions(table, table_width, table_height,
++			available_width, content)) {
++		free(col);
++		free(xs);
++		free(rows);
++		free(spans);
++		return false;
++	}
++
+ 	/* and everything is placed, inside the table's padding */
+ 	x = table->padding[LEFT] + border_spacing_h;
+ 	count = table->padding[TOP] + border_spacing_v;
+@@ -3801,6 +3962,8 @@ bool layout_table(
+ 			row_group = row_group->next) {
+ 		int row_group_height = 0;
+ 
++		if (row_group->flags & TABLE_CAPTION)
++			continue;
+ 		row_group->x = x;
+ 		row_group->y = count;
+ 		row_group->width = table_width - 2 * border_spacing_h;
+@@ -4248,36 +4411,15 @@ layout_float_find_dimensions(
+ 	} else if (box->gadget && (box->gadget->type == GADGET_TEXTBOX ||
+ 			box->gadget->type == GADGET_PASSWORD ||
+ 			box->gadget->type == GADGET_TEXTAREA)) {
+-		css_fixed size = 0;
+-		css_unit unit = CSS_UNIT_EM;
+-
+ 		/* Give sensible dimensions to gadgets, with auto width/height,
+ 		 * that don't shrink to fit contained text. */
+ 		assert(box->style);
+ 
+-		if (box->gadget->type == GADGET_TEXTBOX ||
+-				box->gadget->type == GADGET_PASSWORD) {
+-			if (width == AUTO) {
+-				size = INTTOFIX(10);
+-				width = FIXTOINT(css_unit_len2device_px(
+-						box->style, unit_len_ctx,
+-						size, unit));
+-			}
+-		}
+-		if (box->gadget->type == GADGET_TEXTAREA) {
+-			if (width == AUTO) {
+-				size = INTTOFIX(10);
+-				width = FIXTOINT(css_unit_len2device_px(
+-						box->style, unit_len_ctx,
+-						size, unit));
+-			}
+-			if (height == AUTO) {
+-				size = INTTOFIX(4);
+-				height = FIXTOINT(css_unit_len2device_px(
+-						box->style, unit_len_ctx,
+-						size, unit));
+-			}
+-		}
++		if (width == AUTO)
++			width = layout_field_natural(box, unit_len_ctx, true);
++		if (box->gadget->type == GADGET_TEXTAREA && height == AUTO)
++			height = layout_field_natural(box, unit_len_ctx,
++					false);
+ 	} else if (width == AUTO) {
+ 		/* CSS 2.1 section 10.3.5 */
+ 		width = min(max(box->min_width, available_width),
+@@ -4825,10 +4967,28 @@ static int layout_atomic_baseline(const struct box *d, html_content *content,
+ 			d->border[BOTTOM].width + d->margin[BOTTOM];
+ 	int r;
+ 
+-	if (d->type == BOX_INLINE || d->object != NULL ||
+-			(d->style != NULL &&
++	if (d->gadget != NULL && d->gadget->type == GADGET_TEXTAREA)
++		return outer;
++	if (d->gadget != NULL && d->style != NULL &&
++			(d->gadget->type == GADGET_TEXTBOX ||
++			 d->gadget->type == GADGET_PASSWORD ||
++			 d->gadget->type == GADGET_COLOR ||
++			 d->gadget->type == GADGET_FILE)) {
++		/* a field's text is its own, a line in its middle: one with
++		 * a smaller font than the line's had hung below it */
++		plot_font_style_t fs;
++		int lh = line_height(&content->unit_len_ctx, d->style);
++
++		font_plot_style_from_css(&content->unit_len_ctx, d->style,
++				&fs);
++		return d->margin[TOP] + d->border[TOP].width +
++				d->padding[TOP] + (d->height - lh) / 2 +
++				(int) lroundf(html_text_baseline(&fs, lh));
++	}	if (d->type == BOX_INLINE || d->object != NULL ||
++			(d->style != NULL && d->gadget == NULL &&
+ 			 box_overflow_contains(box_overflow_y(d))))
+ 		return outer;
++
+ 	if (layout_line_baseline_in(d, d->type != BOX_INLINE_FLEX, content,
+ 			depth, &r))
+ 		return d->margin[TOP] + d->border[TOP].width + r;
+@@ -6758,7 +6918,7 @@ bool layout_block_context_single(
+ 			cy += y;
+ 			continue;
+ 		} else if (box->type == BOX_BLOCK || box->object ||
+-				box->flags & IFRAME)
++				box->type == BOX_TABLE || box->flags & IFRAME)
+ 			cy += box->padding[TOP];
+ 
+ 		if (box->type == BOX_BLOCK && box->height == AUTO) {
+@@ -7043,6 +7203,8 @@ layout__list_item_is_numerical(
+ 	case CSS_LIST_STYLE_TYPE_DISC:   /* Fall through. */
+ 	case CSS_LIST_STYLE_TYPE_CIRCLE: /* Fall through. */
+ 	case CSS_LIST_STYLE_TYPE_SQUARE: /* Fall through. */
++	case CSS_LIST_STYLE_TYPE_DISCLOSURE_OPEN:
++	case CSS_LIST_STYLE_TYPE_DISCLOSURE_CLOSED:
+ 	case CSS_LIST_STYLE_TYPE_NONE:
+ 		return false;
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 225562a..f36ccc7 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -511,6 +511,116 @@ static bool html_redraw_range(const struct box *box, int x, int y,
+ 		NSERROR_OK;
+ }
+ 
++/** A number an attribute has, or what it is without one. */
++static double html_attr_number(dom_node *n, dom_string *name, double other)
++{
++	dom_string *s = NULL;
++	double v = other;
++	char *end;
++
++	if (dom_element_get_attribute(n, name, &s) == DOM_NO_ERR &&
++			s != NULL) {
++		v = strtod(dom_string_data(s), &end);
++		if (end == dom_string_data(s) || !(v > -1e300 && v < 1e300))
++			v = other;
++		dom_string_unref(s);
++	}
++	return v;
++}
++
++static double html_between(double v, double lo, double hi)
++{
++	return v < lo ? lo : v > hi ? hi : v;
++}
++
++/**
++ * A progress bar or a meter (VitaSurf): a track across the box and its value
++ * along it, in the accent colour, or for a meter in green, yellow or red by
++ * how far it is from its best, as HTML has it. A page's own background or
++ * border stands for the track, and the value fills it.
++ */
++static bool html_redraw_meter(const struct box *box, int x, int y,
++		int width, int height, const struct redraw_context *ctx)
++{
++	plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
++	plot_style_t edge = {
++		.stroke_type = PLOT_OP_TYPE_SOLID,
++		.stroke_width = plot_style_int_to_fixed(1),
++		.stroke_colour = 0xb2b2b2,
++	};
++	colour paint = 0xff7500;	/* #0075ff, as NetSurf's BGR */
++	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++	css_color bg = 0;
++	double lo = 0, hi, v, f;
++	bool own, started = true;
++	struct rect rect;
++
++	if (box->node == NULL || box->style == NULL || width <= 0 ||
++			height <= 0 || dom_html_element_get_tag_type(
++				box->node, &type) != DOM_NO_ERR)
++		return true;
++	hi = html_attr_number(box->node, corestring_dom_max, 1);
++	if (type == DOM_HTML_ELEMENT_TYPE_METER) {
++		double low, high, best;
++		int at, good;
++
++		lo = html_attr_number(box->node, corestring_dom_min, 0);
++		if (hi < lo)
++			hi = lo;
++		v = html_between(html_attr_number(box->node,
++				corestring_dom_value, 0), lo, hi);
++		low = html_between(html_attr_number(box->node,
++				corestring_dom_low, lo), lo, hi);
++		high = html_between(html_attr_number(box->node,
++				corestring_dom_high, hi), low, hi);
++		best = html_between(html_attr_number(box->node,
++				corestring_dom_optimum, (lo + hi) / 2), lo, hi);
++		at = v < low ? 0 : v > high ? 2 : 1;
++		good = best < low ? 0 : best > high ? 2 : 1;
++		at = at > good ? at - good : good - at;
++		paint = at == 0 ? 0x107c10 : at == 1 ? 0x00b9ff : 0x013bd8;
++	} else {
++		if (!(hi > 0))
++			hi = 1;
++		v = html_attr_number(box->node, corestring_dom_value, -1);
++		if (v < 0 && dom_element_has_attribute(box->node,
++				corestring_dom_value, &started) != DOM_NO_ERR)
++			started = true;
++		v = html_between(v, 0, hi);
++		(void) html_accent(box, &paint);
++	}
++	f = hi > lo ? (v - lo) / (hi - lo) : 0;
++
++	own = box->border[TOP].width > 0 || box->border[LEFT].width > 0 ||
++		(css_computed_background_color(box->style, &bg) ==
++			CSS_BACKGROUND_COLOR_COLOR &&
++		 !nscss_color_is_transparent(bg));
++	rect.x0 = x;
++	rect.x1 = x + width;
++	rect.y0 = y;
++	rect.y1 = y + height;
++	if (!own) {
++		/* half as tall as its box, along the middle */
++		rect.y0 = y + height / 4;
++		rect.y1 = y + height - height / 4;
++		fill.fill_colour = 0xefefef;
++		if (ctx->plot->rectangle(ctx, &fill, &rect) != NSERROR_OK ||
++				ctx->plot->rectangle(ctx, &edge, &rect) !=
++					NSERROR_OK)
++			return false;
++	}
++	if (!started) {
++		/* it is not known how far: some of it, in the middle */
++		rect.x0 = x + width * 3 / 8;
++		rect.x1 = x + width * 5 / 8;
++	} else {
++		rect.x1 = x + (int) (f * width + 0.5);
++	}
++	fill.fill_colour = paint;
++	return rect.x1 <= rect.x0 || rect.y1 <= rect.y0 ||
++		ctx->plot->rectangle(ctx, &fill, &rect) == NSERROR_OK;
++}
++
+ /**
+  * A colour input's well (VitaSurf): its colour across the content box,
+  * outlined, as Chrome draws the swatch inside the button.
+@@ -9019,6 +9129,30 @@ static bool html_top_layer_defer(const html_content *html, struct box *box,
+ 	return true;
+ }
+ 
++/** The height of a table's captions, above its border and below. */
++static void html_table_captions(const struct box *table, int *top, int *bottom)
++{
++	const struct box *g;
++
++	*top = *bottom = 0;
++	for (g = table->children; g != NULL; g = g->next) {
++		if ((g->flags & TABLE_CAPTION) == 0)
++			continue;
++		if (g->y <= 0)
++			*top += g->height;
++		else
++			*bottom += g->height;
++	}
++}
++
++/** Make a table's box the part of it inside its captions, or back again. */
++static void html_table_step_over(struct box *table, int top, int bottom)
++{
++	table->y += top;
++	table->padding[TOP] -= top;
++	table->padding[BOTTOM] -= bottom;
++}
++
+ /** Fill the view behind an element of the top layer (VitaSurf). */
+ static bool html_redraw_backdrop_fill(const html_content *html,
+ 		unsigned kinds, const struct rect *clip,
+@@ -9051,6 +9185,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	struct rect r;
+ 	struct rect rect;
+ 	int x_scrolled, y_scrolled;
++	int cap_top = 0, cap_bottom = 0;
+ 	struct box *bg_box = NULL;
+ 	css_computed_clip_rect css_rect;
+ 	enum css_overflow_e overflow_x = CSS_OVERFLOW_VISIBLE;
+@@ -9583,6 +9718,16 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		bg_box = NULL;
+ 	}
+ 
++	/* a table's captions are outside its background and border: the
++	 * room layout_table gave them in its padding is taken out while
++	 * those are painted (VitaSurf) */
++	if (box->type == BOX_TABLE) {
++		html_table_captions(box, &cap_top, &cap_bottom);
++		html_table_step_over(box, cap_top, cap_bottom);
++		y += cap_top * scale;
++		padding_height -= (cap_top + cap_bottom) * scale;
++	}
++
+ 	/* bg_box == NULL implies that this box should not have
+ 	* its background rendered. Otherwise filter out linebreaks,
+ 	* optimize away non-differing inlines, only plot background
+@@ -9624,7 +9769,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 					&current_background_color, bg_box,
+ 					&border_box,
+ 					&html->unit_len_ctx, ctx))
+-				return false;
++				goto unpainted;
+ 			/* an inset shadow lies on the background, inside
+ 			 * the padding box (VitaSurf) */
+ 			if (box->style != NULL &&
+@@ -9632,10 +9777,10 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 						x, y, x + padding_width,
+ 						y + padding_height, scale,
+ 						&p, ctx))
+-				return false;
++				goto unpainted;
+ 			/* restore previous graphics window */
+ 			if (ctx->plot->clip(ctx, &r) != NSERROR_OK)
+-				return false;
++				goto unpainted;
+ 		}
+ 	}
+ 
+@@ -9660,12 +9805,18 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 			if (!html_redraw_borders(box, x_parent, y_parent,
+ 					padding_width, padding_height, &r,
+ 					scale, &html->unit_len_ctx, ctx))
+-				return false;
++				goto unpainted;
+ 		} else if (!biok) {
+-			return false;
++			goto unpainted;
+ 		}
+ 	}
+ 
++	if (cap_top != 0 || cap_bottom != 0) {
++		html_table_step_over(box, -cap_top, -cap_bottom);
++		y -= cap_top * scale;
++		padding_height += (cap_top + cap_bottom) * scale;
++	}
++
+ 	/* a block split across columns, in the columns after its first */
+ 	if ((box->flags & MULTICOL_PIECES) &&
+ 			!html_redraw_multicol_pieces(html, box, x_parent,
+@@ -10296,6 +10447,11 @@ outline_done:
+ 				x + padding_left,
+ 				y + padding_top, &r, ctx);
+ 
++	} else if (box->flags & IS_METER) {
++		if (!html_redraw_meter(box, x + padding_left, y + padding_top,
++				width, height, ctx))
++			return false;
++
+ 	} else if (box->gadget && (box->gadget->type == GADGET_CHECKBOX ||
+ 			box->gadget->type == GADGET_RADIO ||
+ 			box->gadget->type == GADGET_RANGE ||
+@@ -10487,6 +10643,10 @@ outline_done:
+ 	}
+ 
+ 	return ((!plot->group_end) || (ctx->plot->group_end(ctx) == NSERROR_OK));
++
++unpainted:
++	html_table_step_over(box, -cap_top, -cap_bottom);
++	return false;
+ }
+ 
+ /**
+diff --git a/content/handlers/html/table.c b/content/handlers/html/table.c
+index ad890b8..2953266 100644
+--- a/content/handlers/html/table.c
++++ b/content/handlers/html/table.c
+@@ -377,6 +377,16 @@ table_cell_top_process_group(const css_unit_ctx *unit_len_ctx,
+ }
+ 
+ 
++/** The row group before one, past a caption's (VitaSurf). */
++static struct box *table_group_before(const struct box *group)
++{
++	struct box *g = group->prev;
++
++	while (g != NULL && (g->flags & TABLE_CAPTION))
++		g = g->prev;
++	return g;
++}
++
+ /**
+  * Calculate used values of border-left-{style,color,width}
+  *
+@@ -580,23 +590,24 @@ table_used_top_border_for_cell(const css_unit_ctx *unit_len_ctx, struct box *cel
+ 			a_src = b_src;
+ 		}
+ 
+-		if (group->prev == NULL) {
++		if (table_group_before(group) == NULL) {
+ 			/* Top border of table */
+ 			table_cell_top_process_table(unit_len_ctx,
+ 						     group->parent, &a, &a_src);
+ 		} else {
+ 			/* Process previous group(s) */
+ 			while (table_cell_top_process_group(unit_len_ctx,
+-							    cell, group->prev,
++							    cell, table_group_before(group),
+ 							    &a, &a_src) == false) {
+-				if (group->prev->prev == NULL) {
++				if (table_group_before(
++						table_group_before(group)) == NULL) {
+ 					/* Top border of table */
+ 					table_cell_top_process_table(unit_len_ctx,
+ 								     group->parent,
+ 								     &a, &a_src);
+ 					break;
+ 				} else {
+-					group = group->prev;
++					group = table_group_before(group);
+ 				}
+ 			}
+ 		}
+diff --git a/desktop/options.h b/desktop/options.h
+index 3f9aeae..5056794 100644
+--- a/desktop/options.h
++++ b/desktop/options.h
+@@ -322,24 +322,24 @@ NSOPTION_BOOL(enable_PDF_password, false)
+ /** whether to prefer dark mode (light on dark) */
+ NSOPTION_BOOL(prefer_dark_mode, false)
+ 
+-/******** System colours ********/
+-NSOPTION_COLOUR(sys_colour_AccentColor, 0x00666666)
++/******** System colours, Chrome's (VitaSurf) ********/
++NSOPTION_COLOUR(sys_colour_AccentColor, 0x00ff7500)
+ NSOPTION_COLOUR(sys_colour_AccentColorText, 0x00ffffff)
+-NSOPTION_COLOUR(sys_colour_ActiveText, 0x000000ee)
+-NSOPTION_COLOUR(sys_colour_ButtonBorder, 0x004e4e4e)
+-NSOPTION_COLOUR(sys_colour_ButtonFace, 0x00f9f9f9)
+-NSOPTION_COLOUR(sys_colour_ButtonText, 0x004c4c4c)
+-NSOPTION_COLOUR(sys_colour_Canvas, 0x00f1f1f1)
++NSOPTION_COLOUR(sys_colour_ActiveText, 0x000000ff)
++NSOPTION_COLOUR(sys_colour_ButtonBorder, 0x00000000)
++NSOPTION_COLOUR(sys_colour_ButtonFace, 0x00efefef)
++NSOPTION_COLOUR(sys_colour_ButtonText, 0x00000000)
++NSOPTION_COLOUR(sys_colour_Canvas, 0x00ffffff)
+ NSOPTION_COLOUR(sys_colour_CanvasText, 0x00000000)
+-NSOPTION_COLOUR(sys_colour_Field, 0x00f1f1f1)
++NSOPTION_COLOUR(sys_colour_Field, 0x00ffffff)
+ NSOPTION_COLOUR(sys_colour_FieldText, 0x00000000)
+-NSOPTION_COLOUR(sys_colour_GrayText, 0x00a6a6a6)
+-NSOPTION_COLOUR(sys_colour_Highlight, 0x00c00800)
++NSOPTION_COLOUR(sys_colour_GrayText, 0x00808080)
++NSOPTION_COLOUR(sys_colour_Highlight, 0x00c64100)
+ NSOPTION_COLOUR(sys_colour_HighlightText, 0x00ffffff)
+ NSOPTION_COLOUR(sys_colour_LinkText, 0x00ee0000)
+ NSOPTION_COLOUR(sys_colour_Mark, 0x0000ffff)
+ NSOPTION_COLOUR(sys_colour_MarkText, 0x00000000)
+-NSOPTION_COLOUR(sys_colour_SelectedItem, 0x00e48435)
++NSOPTION_COLOUR(sys_colour_SelectedItem, 0x00d26719)
+ NSOPTION_COLOUR(sys_colour_SelectedItemText, 0x00ffffff)
+ NSOPTION_COLOUR(sys_colour_VisitedText, 0x008b1a55)
+ 
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index ebff3e4..309c911 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -1610,23 +1610,23 @@ static nserror set_defaults(struct nsoption_s *defaults)
+ 		enum nsoption_e nsc;
+ 		colour c;
+ 	} sys_colour_defaults[]= {
+-		{ NSOPTION_sys_colour_AccentColor, 0x00666666},
++		{ NSOPTION_sys_colour_AccentColor, 0x00ff7500},
+ 		{ NSOPTION_sys_colour_AccentColorText, 0x00ffffff},
+-		{ NSOPTION_sys_colour_ActiveText, 0x000000ee},
+-		{ NSOPTION_sys_colour_ButtonBorder, 0x00aaaaaa},
+-		{ NSOPTION_sys_colour_ButtonFace, 0x00dddddd},
++		{ NSOPTION_sys_colour_ActiveText, 0x000000ff},
++		{ NSOPTION_sys_colour_ButtonBorder, 0x00000000},
++		{ NSOPTION_sys_colour_ButtonFace, 0x00efefef},
+ 		{ NSOPTION_sys_colour_ButtonText, 0x00000000},
+-		{ NSOPTION_sys_colour_Canvas, 0x00aaaaaa},
++		{ NSOPTION_sys_colour_Canvas, 0x00ffffff},
+ 		{ NSOPTION_sys_colour_CanvasText, 0x00000000},
+-		{ NSOPTION_sys_colour_Field, 0x00f1f1f1},
++		{ NSOPTION_sys_colour_Field, 0x00ffffff},
+ 		{ NSOPTION_sys_colour_FieldText, 0x00000000},
+-		{ NSOPTION_sys_colour_GrayText, 0x00777777},
+-		{ NSOPTION_sys_colour_Highlight, 0x00ee0000},
+-		{ NSOPTION_sys_colour_HighlightText, 0x00000000},
++		{ NSOPTION_sys_colour_GrayText, 0x00808080},
++		{ NSOPTION_sys_colour_Highlight, 0x00c64100},
++		{ NSOPTION_sys_colour_HighlightText, 0x00ffffff},
+ 		{ NSOPTION_sys_colour_LinkText, 0x00ee0000},
+ 		{ NSOPTION_sys_colour_Mark, 0x0000ffff},
+ 		{ NSOPTION_sys_colour_MarkText, 0x00000000},
+-		{ NSOPTION_sys_colour_SelectedItem, 0x00e48435},
++		{ NSOPTION_sys_colour_SelectedItem, 0x00d26719},
+ 		{ NSOPTION_sys_colour_SelectedItemText, 0x00ffffff},
+ 		{ NSOPTION_sys_colour_VisitedText, 0x008b1a55},
+ 		{ NSOPTION_LISTEND, 0},
+@@ -1642,7 +1642,8 @@ static nserror set_defaults(struct nsoption_s *defaults)
+ 		return NSERROR_BAD_PARAMETER;
+ 	}
+ 
+-	/* set system colours for framebuffer ui */
++	/* set system colours: a page's, as Chrome has them (VitaSurf);
++	 * Canvas had been a mid grey, which every dialog showed */
+ 	for (idx=0; sys_colour_defaults[idx].nsc != NSOPTION_LISTEND; idx++) {
+ 		defaults[sys_colour_defaults[idx].nsc].value.c = sys_colour_defaults[idx].c;
+ 	}
+diff --git a/resources/default.css b/resources/default.css
+index db67da7..7255ad4 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -14,68 +14,70 @@ body { display: block; margin: 8px; }
+ 
+ div { display: block; }
+ 
++/* The defaults a page is written against are the ones browsers have now,
++ * which are HTML's rendering rules (VitaSurf): this sheet's own, some of them
++ * from before HTML 4, gave most pages other margins than they expect. */
+ h1 { display: block; font-size: 2em; font-weight: bold; margin: .67em 0; }
+-h2 { display: block; font-size: 1.5em; font-weight: bold; margin: .69em 0; }
+-h3 { display: block; font-size: 1.17em; font-weight: bold; margin: .83em 0; }
+-h4 { display: block; font-weight: bold; margin: 1.12em 0; }
+-h5 { display: block; font-size: .83em; font-weight: bold; margin: 1.5em 0; }
+-h6 { display: block; font-size: .75em; font-weight: bold; margin: 1.67em 0; }
++h2 { display: block; font-size: 1.5em; font-weight: bold; margin: .83em 0; }
++h3 { display: block; font-size: 1.17em; font-weight: bold; margin: 1em 0; }
++h4 { display: block; font-weight: bold; margin: 1.33em 0; }
++h5 { display: block; font-size: .83em; font-weight: bold; margin: 1.67em 0; }
++h6 { display: block; font-size: .67em; font-weight: bold; margin: 2.33em 0; }
+ 
+ address { display: block; font-style: italic; }
+ 
+ em { font-style: italic; }
+ strong { font-weight: bold; }
+-dfn { font-style: italic; text-decoration: underline; }
++dfn { font-style: italic; }
+ code { font-family: monospace; }
+ samp { font-family: monospace; }
+-kbd { font-family: monospace; font-weight: bold; }
++kbd { font-family: monospace; }
+ var { font-style: italic; }
+ cite { font-style: italic; }
+-abbr { font-variant: small-caps; }
+-acronym { font-variant: small-caps; }
++abbr[title], acronym[title] { text-decoration: underline dotted; }
+ 
+-blockquote { display: block; margin: 1.12em 40px;}
++blockquote { display: block; margin: 1em 40px; }
+ 
+ q::before { content: open-quote; }
+ q::after { content: close-quote; }
+ 
+-sub { vertical-align: sub; font-size: .83em; }
+-sup { vertical-align: super; font-size: .83em; }
++sub { vertical-align: sub; font-size: smaller; }
++sup { vertical-align: super; font-size: smaller; }
+ 
+-p { display: block; margin: 1.12em 0; }
++p { display: block; margin: 1em 0; }
+ 
+ br[clear=left] { clear: left; }
+ br[clear=right] { clear: right; }
+ br[clear=all] { clear: both; }
+ 
+-pre { display: block; font-family: monospace; white-space: pre; margin-bottom: 1em; }
++pre, listing, plaintext, xmp { display: block; font-family: monospace;
++	white-space: pre; margin: 1em 0; }
+ 
+-ins { color: green; text-decoration: underline; }
+-del { color: red; text-decoration: line-through; }
++ins { text-decoration: underline; }
++del { text-decoration: line-through; }
+ 
+-ul { display: block; padding-left: 40px; margin: 1.12em 0;
++ul, menu, dir { display: block; padding-inline-start: 40px; margin: 1em 0;
+ 	list-style-type: disc; }
+-ol { display: block; padding-left: 40px; margin: 1.12em 0;
++ol { display: block; padding-inline-start: 40px; margin: 1em 0;
+ 	list-style-type: decimal; }
+ li { display: list-item; }
+ 
+-ul ul { list-style-type: circle; }
+-ul ul ul { list-style-type: square; }
++ol ul, ul ul, menu ul, dir ul, ol menu, ul menu, ol dir, ul dir {
++	list-style-type: circle; }
++ol ol ul, ol ul ul, ul ol ul, ul ul ul { list-style-type: square; }
+ 
+-ol ul, ul ol, ul ul, ol ol { margin-top: 0; margin-bottom: 0; }
++ol ul, ul ol, ul ul, ol ol, ol menu, ul menu, menu ol, menu ul,
++ol dl, ul dl, dl ol, dl ul, dl dl { margin-top: 0; margin-bottom: 0; }
+ 
+-dl { display: block; padding-left: 1.5em; margin: 1em; }
+-dt { display: block; font-weight: bold; }
+-dd { display: block; padding-left: 1em; margin-bottom: 0.3em; }
+-
+-dir { display: block; padding-left: 1.5em; margin: 1.12em 0; }
+-menu { display: block; padding-left: 1.5em; margin: 1.12em 0; }
++dl { display: block; margin: 1em 0; }
++dt { display: block; }
++dd { display: block; margin-inline-start: 40px; }
+ 
+ table { display: table; border-spacing: 2px; }
+ 
+ table[border], table[border] td, table[border] tr { border-color: grey; }
+ 
+-caption { display: table-caption; }
++caption { display: table-caption; text-align: -libcss-center; }
+ 
+ thead { display: table-header-group; vertical-align: middle; }
+ tfoot { display: table-footer-group; vertical-align: middle; }
+@@ -100,20 +102,26 @@ center { display: block; }
+ tt { font-family: monospace; }
+ i { font-style: italic; }
+ b { font-weight: bold; }
+-big { font-size: 1.17em; }
+-small { font-size: .83em; }
++big { font-size: larger; }
++small { font-size: smaller; }
+ strike, s { text-decoration: line-through; }
+ u { text-decoration: underline; }
+ 
+-hr { display: block; margin: 0.5em auto; border: 1px inset #888; }
++hr { display: block; margin: 0.5em auto; border: 1px inset; color: gray;
++	overflow: hidden; }
+ hr[noshade] { border-style: solid; }
+ 
+ noframes { display: none; }
++nobr { white-space: nowrap; }
++marquee { display: inline-block; }
+ 
+ iframe { border: 2px inset; }
+ 
+ form { display: block; }
+ 
++input, button, select, textarea { font-size: 13.3333px; font-weight: normal;
++	font-style: normal; letter-spacing: normal; word-spacing: normal;
++	text-transform: none; text-indent: 0; }
+ input, button { background-color: #fff; color: #000; text-align: left;
+ 	font-family: sans-serif; width: auto; height: auto;
+ 	border: 1px solid #444; padding: 2px 3px; line-height: normal;
+@@ -123,8 +131,8 @@ input, button { background-color: #fff; color: #000; text-align: left;
+ input { overflow: hidden; }
+ input[disabled] { background-color: #ddd; color: #333; }
+ input[type=button], input[type=reset], input[type=submit], button {
+-	background-color: #d9d9d9; color: #000; text-align: center;
+-	border: 2px outset #d9d9d9; padding: 1px 0.5em; }
++	background-color: #efefef; color: #000; text-align: center;
++	border: 2px outset #767676; padding: 1px 6px; cursor: default; }
+ /* an input button's value is one line, as browsers set it (VitaSurf) */
+ input[type=button], input[type=reset], input[type=submit] {
+ 	white-space: pre; }
+@@ -143,25 +151,42 @@ input[type=file] { background-color: transparent; color: #000;
+ input[align=left] { float: left; }
+ input[align=right] { float: right; }
+ 
+-select { background-color: #d9d9d9; color: #000; text-align: left;
++select { background-color: #efefef; color: #000; cursor: default; text-align: left;
+ 	font-family: sans-serif; width: auto; height: auto; overflow: hidden;
+-	border: 2px inset #d9d9d9; padding: 1px 3px 1px 2px;
++	border: 1px solid #767676; padding: 1px 3px 1px 2px;
+ 	white-space: nowrap; margin: 0; }
+-select:after { content: "\25bc"; border-left: 2px ridge #d9d9d9; }
++select:after { content: "\25bc"; border-left: 1px solid #767676; }
+ 
+ textarea { background-color: #fff; color: #000; text-align: left;
+-	font-family: monospace; width: auto; height: auto; overflow: scroll;
+-	margin: 0; border: 1px solid #333; padding: 1px 3px; }
++	font-family: monospace; width: auto; height: auto; overflow: auto;
++	margin: 0; border: 1px solid #767676; padding: 2px;
++	white-space: pre-wrap; }
+ textarea[disabled] { background-color: #ddd; color: #333; }
+ 
+-fieldset { display: block; border: thin solid #888; margin: 1.12em 0; }
++fieldset { display: block; border: 2px groove #c0c0c0; margin: 0 2px;
++	padding: .35em .75em .625em; min-width: min-content; }
++legend { display: block; padding: 0 2px; width: fit-content; }
++optgroup, option { display: block; }
++optgroup { font-weight: bold; }
++label { cursor: default; }
+ 
+-noembed, script, style, title { display: none; }
++area, base, basefont, link, meta, noembed, param, script, source, style,
++template, title, track { display: none; }
+ 
+ /* HTML5 elements */
+-article, aside, figcaption, figure, footer, header, main, nav, section {
++article, aside, details, figcaption, figure, footer, header, hgroup, main,
++nav, search, section {
+ 	display: block;
+ }
++figure { margin: 1em 40px; }
++
++/* a details shows its summary, and the rest when it is open: a page's own
++ * display for what is in it does not show it */
++summary { display: block; }
++details > summary:first-of-type { display: list-item;
++	counter-increment: list-item 0; list-style: disclosure-closed inside; }
++details[open] > summary:first-of-type { list-style-type: disclosure-open; }
++details:not([open]) > :not(summary:first-of-type) { display: none !important; }
+ 
+ mark {
+ 	background: yellow;
+@@ -254,6 +279,11 @@ bdi { unicode-bidi: embed; }
+ /* Lists count their items on the list-item counter (VitaSurf) */
+ ol, ul, menu { counter-reset: list-item; }
+ 
++progress, meter { display: inline-block; box-sizing: border-box; height: 1em;
++	vertical-align: -0.2em; }
++progress { width: 10em; }
++meter { width: 5em; }
++
+ /* media elements, as the HTML standard's rendering section has them
+  * (VitaSurf): an audio element without controls is not shown, and a
+  * video's picture is letterboxed in its box */
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index e3f4563..b823571 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -295,6 +295,12 @@ CORESTRING_DOM_STRING(name);
+ CORESTRING_DOM_STRING(nohref);
+ CORESTRING_DOM_STRING(noresize);
+ CORESTRING_DOM_STRING(nowrap);
++CORESTRING_DOM_STRING(high);
++CORESTRING_DOM_STRING(low);
++CORESTRING_DOM_STRING(max);
++CORESTRING_DOM_STRING(min);
++CORESTRING_DOM_STRING(optimum);
++CORESTRING_DOM_STRING(open);
+ CORESTRING_DOM_STRING(offline);
+ CORESTRING_DOM_STRING(online);
+ CORESTRING_DOM_STRING(PageDown);

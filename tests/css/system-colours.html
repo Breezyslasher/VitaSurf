@@ -1,0 +1,12 @@
+<!doctype html><meta charset=utf-8><title>System colours</title>
+<!-- CSS's names for the browser's own colours, in a sheet, in a style set by
+     script and in a supports condition: script's were refused, and Canvas was
+     grey. The values are Chrome's. -->
+<style>#a{color:LinkText;background-color:canvas}@supports (color:ButtonFace){#a{border-top-color:ButtonFace}}</style>
+<i id=a></i><i id=b></i><script>
+const WANT={AccentColor:'rgb(0, 117, 255)',AccentColorText:'rgb(255, 255, 255)',ActiveText:'rgb(255, 0, 0)',ButtonFace:'rgb(239, 239, 239)',ButtonText:'rgb(0, 0, 0)',Canvas:'rgb(255, 255, 255)',CanvasText:'rgb(0, 0, 0)',Field:'rgb(255, 255, 255)',FieldText:'rgb(0, 0, 0)',GrayText:'rgb(128, 128, 128)',HighlightText:'rgb(255, 255, 255)',LinkText:'rgb(0, 0, 238)',Mark:'rgb(255, 255, 0)',MarkText:'rgb(0, 0, 0)',SelectedItem:'rgb(25, 103, 210)',SelectedItemText:'rgb(255, 255, 255)',VisitedText:'rgb(85, 26, 139)'};
+const is=(k,g,w)=>console.log((g===w?'PASS ':'FAIL ')+k+' '+g+(g===w?'':' want '+w));
+const c=getComputedStyle(a);is('in a sheet',c.color+' '+c.backgroundColor+' '+c.borderTopColor,'rgb(0, 0, 238) rgb(255, 255, 255) rgb(239, 239, 239)');
+for(const k in WANT){b.style.cssText='';b.style.color=k;is(k,getComputedStyle(b).color,WANT[k]);is(k+' written',b.style.color,k.toLowerCase());is(k+' supported',CSS.supports('color',k),true)}
+b.style.cssText='';b.style.color='NoSuchText';is('no such name',b.style.color,'');is('not supported',CSS.supports('color','NoSuchText'),false);
+</script>
