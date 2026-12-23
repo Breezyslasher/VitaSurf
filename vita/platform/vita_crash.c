@@ -179,9 +179,24 @@ static void crash_register(void)
 		 "will say where one was");
 }
 
+/* exported interface documented in vita_platform.h */
+void vita_crash_leave(void)
+{
+	int i;
+
+	for (i = 0; i < 3; i++) {
+		kuKernelReleaseExceptionHandler((uint32_t)i);
+	}
+	vita_log("crash: faults are the system's alone from here on");
+}
+
 #else
 
 static void crash_register(void)
+{
+}
+
+void vita_crash_leave(void)
 {
 }
 

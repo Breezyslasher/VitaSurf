@@ -74,6 +74,8 @@ static void remote_do(const char *line)
 		vita_surface_inject_touch(x0, y0, x1, y1, ms);
 	} else if (strcmp(line, "flush") == 0) {
 		vita_log_flush();
+	} else if (strcmp(line, "unhook") == 0) {
+		vita_crash_leave();
 	} else if (strcmp(line, "fault") == 0) {
 		/* does a crash write itself down (vita_crash.c)? */
 		vita_log_flush();

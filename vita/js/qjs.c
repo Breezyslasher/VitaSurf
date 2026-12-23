@@ -59,6 +59,10 @@
 
 #include "utils/useragent.h"
 
+#ifdef __vita__
+#include <psp2/kernel/threadmgr.h>
+#endif
+
 #include "vita_platform.h"
 #include "vita_input.h"
 #include "vita_sitetest.h"
@@ -1711,9 +1715,19 @@ static int qjs_interrupt_body(jsthread *thread)
 			    !thread->aborting &&
 			    vita_surface_watched_away() >= 2000) {
 				char *st = capture_stack(thread->ctx);
+				SceKernelThreadInfo info;
+				int left = -1;
 
 				told = t;
-				vita_log("watch: script at %.700s",
+				memset(&info, 0, sizeof(info));
+				info.size = sizeof(info);
+				if (sceKernelGetThreadInfo(
+					    sceKernelGetThreadId(), &info) >= 0) {
+					left = (int)((uintptr_t)&info -
+						     (uintptr_t)info.stack);
+				}
+				vita_log("watch: script, %d KB of stack left, "
+					 "at %.700s", left / 1024,
 					 st != NULL ? st : "?");
 				free(st);
 			}

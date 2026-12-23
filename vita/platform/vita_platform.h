@@ -156,6 +156,12 @@ void vita_log_flush(void);
  */
 void vita_crash_init(void);
 
+/**
+ * Leave faults to the system: a thread with no stack left has none for the
+ * handler to run on either.
+ */
+void vita_crash_leave(void);
+
 /** Microseconds since the process started, for measuring a frame. */
 unsigned long long vita_now_us(void);
 
