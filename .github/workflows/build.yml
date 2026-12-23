@@ -233,7 +233,7 @@ jobs:
             libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev zlib1g-dev \
             libfreetype-dev libmbedtls-dev libavcodec-dev libavutil-dev \
             libexpat1-dev valgrind qemu-user gcc-arm-linux-gnueabihf \
-            g++-arm-linux-gnueabihf e2fsprogs
+            g++-arm-linux-gnueabihf e2fsprogs ffmpeg
 
       - name: Check the patches make the tree
         run: ./scripts/apply-patches.sh >/dev/null
