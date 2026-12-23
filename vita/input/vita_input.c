@@ -157,6 +157,8 @@ static nsurl *load_url;
 
 static enum ime_target ime_for = IME_NONE;
 static bool ime_field_multiline;
+/* the field's keyboard ends with Enter sent to the page */
+static bool ime_field_submits;
 static bool caret_active;          /**< a page text field has the caret */
 static uint64_t last_activation_us; /**< last Cross click or pointer click */
 
@@ -1075,6 +1077,47 @@ static const char *gadget_attr(struct form_control *g, const char *name,
 }
 
 /*
+ * Whether a field is one line that Enter acts on (VitaSurf): a search box,
+ * or a textarea a page made one line high and submits on Enter itself, as
+ * search boxes that grow with their text are. The system's multi-line
+ * keyboard only breaks the line with Enter, and has no key to run a search.
+ */
+static bool field_takes_enter(struct form_control *g)
+{
+	char value[24];
+
+	if (g->type != GADGET_TEXTAREA && g->type != GADGET_TEXTBOX) {
+		return false;
+	}
+	gadget_attr(g, "enterkeyhint", value, sizeof(value));
+	if (strcmp(value, "search") == 0 || strcmp(value, "go") == 0 ||
+	    strcmp(value, "send") == 0) {
+		return true;
+	}
+	if (strcmp(value, "enter") == 0) {
+		return false;
+	}
+	gadget_attr(g, "role", value, sizeof(value));
+	if (strcmp(value, "searchbox") == 0 || strcmp(value, "combobox") == 0) {
+		return true;
+	}
+	gadget_attr(g, "inputmode", value, sizeof(value));
+	if (strcmp(value, "search") == 0) {
+		return true;
+	}
+	if (g->type == GADGET_TEXTAREA) {
+		gadget_attr(g, "rows", value, sizeof(value));
+		return strcmp(value, "1") == 0;
+	}
+	gadget_attr(g, "type", value, sizeof(value));
+	if (strcmp(value, "search") == 0) {
+		return true;
+	}
+	gadget_attr(g, "name", value, sizeof(value));
+	return strcmp(value, "q") == 0;
+}
+
+/*
  * The keyboard a field asks for (VitaSurf): its inputmode, else its
  * type, as a phone browser chooses its keyboard; and for a date or time
  * the form its text takes, in the dialog's title.
@@ -1198,9 +1241,10 @@ static void open_field_keyboard(void *p)
 	form_gadget_sync_with_dom(gadget);
 	ime_field_multiline = false;
 	kind = field_kind(gadget, &title);
+	ime_field_submits = field_takes_enter(gadget);
 	switch (gadget->type) {
 	case GADGET_TEXTAREA:
-		ime_field_multiline = true;
+		ime_field_multiline = !ime_field_submits;
 		break;
 	case GADGET_PASSWORD:
 		title = "Enter password";
@@ -3561,6 +3605,12 @@ static void tick(void *p)
 	case VITA_IME_DONE:
 		if (ime_for == IME_FIELD) {
 			type_into_field(text);
+			/* the keyboard's Enter is the field's Enter */
+			if (ime_field_submits && focused_field() != NULL) {
+				browser_window_key_press(the_gw->bw,
+					focused_field()->type == GADGET_TEXTAREA ?
+					NS_KEY_NL : NS_KEY_CR);
+			}
 		} else if (ime_for == IME_EDIT) {
 			if (!vita_js_edit_text(text)) {
 				vita_log("input: the editable text was not taken");

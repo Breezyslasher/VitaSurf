@@ -27898,6 +27898,46 @@ static JSValue win_vita_edit_start(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
+/*
+ * The Start menu's "Video full screen": ask the page a top window shows for a
+ * video to show, and with go show it. false when it has none.
+ */
+bool vita_js_video_fullscreen(struct browser_window *bw, bool go);
+bool vita_js_video_fullscreen(struct browser_window *bw, bool go)
+{
+	jsthread *t;
+	JSValue fn, arg, r;
+	bool ok = false;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (!t->closed && t->ctx != NULL && t->win != NULL &&
+		    t->win == bw && t->htmlc != NULL &&
+		    t->win->current_content != NULL &&
+		    hlcache_handle_get_content(t->win->current_content) ==
+				(struct content *)t->htmlc) {
+			break;
+		}
+	}
+	if (t == NULL) {
+		return false;
+	}
+	begin_script(t, SCRIPT_EVENT);
+	fn = natives_get(t->ctx, "__vitaVideoFullscreen");
+	if (JS_IsFunction(t->ctx, fn)) {
+		arg = JS_NewBool(t->ctx, go);
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 1, &arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(t->ctx);
+		} else {
+			ok = JS_ToBool(t->ctx, r);
+		}
+		JS_FreeValue(t->ctx, r);
+	}
+	JS_FreeValue(t->ctx, fn);
+	end_script(t);
+	return ok;
+}
+
 bool vita_js_edit_text(const char *text);
 bool vita_js_edit_text(const char *text)
 {

@@ -1,0 +1,634 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 889568e..1041947 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2715,6 +2715,25 @@ static bool box_space_after_atomic(struct box_construct_ctx *ctx,
+ 	return true;
+ }
+ 
++/**
++ * Put a collapsible space after the content before it (VitaSurf). The
++ * box before may be the marker that opens an inline element, or several,
++ * where layout gives a space no room: "HTML<span> Tutorial</span>" read
++ * "HTMLTutorial". The space goes after what is before them.
++ */
++static void box_space_after(struct box *b)
++{
++	while (b != NULL && b->type == BOX_INLINE && b->object == NULL &&
++			b->gadget == NULL &&
++			!(b->flags & (IS_REPLACED | IFRAME))) {
++		b = b->prev;
++	}
++	if (b != NULL) {
++		b->space = UNKNOWN_WIDTH;
++	}
++}
++
++
+ static bool box_construct_text(struct box_construct_ctx *ctx)
+ {
+ 	struct box_construct_props props;
+@@ -2765,8 +2784,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 					return box_space_after_atomic(ctx,
+ 							&props);
+ 				}
+-				props.inline_container->last->space =
+-						UNKNOWN_WIDTH;
++				box_space_after(props.inline_container->last);
+ 			}
+ 
+ 			free(text);
+@@ -2881,8 +2899,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 			memmove(box->text, &box->text[1], box->length);
+ 
+-			if (box->prev != NULL)
+-				box->prev->space = UNKNOWN_WIDTH;
++			box_space_after(box->prev);
+ 		}
+ 	} else {
+ 		/* white-space: pre */
+diff --git a/content/llcache.c b/content/llcache.c
+index a3397f8..5d0d704 100644
+--- a/content/llcache.c
++++ b/content/llcache.c
+@@ -4720,6 +4720,20 @@ long llcache_handle_get_http_code(const llcache_handle *handle)
+ 	return object->http_code;
+ }
+ 
++const char *llcache_handle_get_header_n(const llcache_handle *handle,
++		const char *key, int n)
++{
++	const llcache_object *object = handle->object;
++	size_t i;
++
++	for (i = 0; object != NULL && i < object->num_headers; i++) {
++		if (strcasecmp(key, object->headers[i].name) == 0 && n-- == 0)
++			return object->headers[i].value;
++	}
++	return NULL;
++}
++
++/* See llcache.h for documentation */
+ const char *llcache_handle_get_header(const llcache_handle *handle,
+ 		const char *key)
+ {
+diff --git a/content/llcache.h b/content/llcache.h
+index 190b89d..d95e6d1 100644
+--- a/content/llcache.h
++++ b/content/llcache.h
+@@ -339,6 +339,15 @@ const uint8_t *llcache_handle_get_source_data(const llcache_handle *handle,
+  */
+ long llcache_handle_get_http_code(const llcache_handle *handle);
+ 
++/**
++ * The nth of an object's headers of one name (VitaSurf): two of a
++ * Content-Security-Policy are two policies.
++ *
++ * \return its value, or NULL past the last
++ */
++const char *llcache_handle_get_header_n(const llcache_handle *handle,
++		const char *key, int n);
++
+ const char *llcache_handle_get_header(const llcache_handle *handle,
+ 		const char *key);
+ 
+diff --git a/desktop/Makefile b/desktop/Makefile
+index 5e19027..a870c4e 100644
+--- a/desktop/Makefile
++++ b/desktop/Makefile
+@@ -12,7 +12,7 @@ desktop/version.c: testament $(OBJROOT)/testament.h
+ 
+ # S_BROWSER are sources related to full browsers but are common
+ # between RISC OS, GTK, BeOS and AmigaOS builds
+-S_BROWSER := bitmap.c browser.c browser_window.c browser_history.c \
++S_BROWSER := bitmap.c browser.c browser_window.c frame_ancestors.c browser_history.c \
+ 	download.c frames.c netsurf.c cw_helper.c \
+ 	save_complete.c save_text.c selection.c textinput.c gui_factory.c \
+ 	save_pdf.c font_haru.c
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index 22ce0ee..4a81802 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -315,6 +315,10 @@ struct browser_window {
+ 	unsigned int window_id;
+ 	unsigned int opener_id;
+ 
++	/** the page coming into this frame does not let it be: it gets no
++	 *  script, and is taken away (VitaSurf) */
++	bool frame_refused;
++
+ 	/** cache of the currently displayed status text. */
+ 	struct {
+ 		char *text; /**< Current status bar text. */
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 48b4e32..0516654 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -35,6 +35,8 @@
+ #include "utils/log.h"
+ #include "utils/utils.h"
+ #include "utils/corestrings.h"
++#include <dom/dom.h>
++
+ #include "utils/messages.h"
+ #include "utils/nsoption.h"
+ #include "netsurf/types.h"
+@@ -46,11 +48,14 @@
+ #include "netsurf/plotters.h"
+ #include "content/content.h"
+ #include "content/hlcache.h"
++#include "content/content_protected.h"
++#include "content/llcache.h"
+ #include "content/urldb.h"
+ #include "content/fetch.h"
+ #include "content/content_debug.h"
+ 
+ #include "html/html.h"
++#include "html/html_save.h"
+ #include "html/form_internal.h"
+ #include "html/frame_doc.h"
+ #include "javascript/js.h"
+@@ -59,6 +64,7 @@
+ #include "desktop/scrollbar.h"
+ #include "desktop/gui_internal.h"
+ #include "desktop/download.h"
++#include "desktop/frame_ancestors.h"
+ #include "desktop/frames.h"
+ #include "desktop/global_history.h"
+ #include "desktop/textinput.h"
+@@ -1743,6 +1749,83 @@ browser_window_refresh_url_bar_internal(struct browser_window *bw, nsurl *url)
+ }
+ 
+ 
++/** The address of the page a frame's iframe is in (VitaSurf). */
++static nsurl *browser_window_framer_url(struct browser_window *bw)
++{
++	struct browser_window *up = bw->parent;
++	struct dom_document *doc = NULL;
++	hlcache_handle *h = up->current_content;
++
++	if (up->loading_content != NULL && bw->frame_node != NULL &&
++	    dom_node_get_owner_document(bw->frame_node, &doc) == DOM_NO_ERR &&
++	    doc != NULL) {
++		if (content_get_type(up->loading_content) == CONTENT_HTML &&
++		    html_get_document(up->loading_content) == doc)
++			h = up->loading_content;
++		dom_node_unref(doc);
++	}
++	return h != NULL ? hlcache_handle_get_url(h) : NULL;
++}
++
++/** Whether the page coming into a frame lets every page around it have it
++ *  there (VitaSurf), by its Content-Security-Policy or X-Frame-Options. */
++static bool browser_window_may_frame(struct browser_window *bw,
++				     hlcache_handle *c)
++{
++	struct content *content = hlcache_handle_get_content(c);
++	nsurl *page = hlcache_handle_get_url(c);
++
++	if (content == NULL || content->llcache == NULL)
++		return true;
++	for (; bw->parent != NULL; bw = bw->parent) {
++		nsurl *up = browser_window_framer_url(bw);
++		enum frame_rule rule = FRAME_NO_RULE, one;
++		const char *value;
++		int i;
++
++		if (up == NULL)
++			continue;
++		for (i = 0; (value = llcache_handle_get_header_n(
++				content->llcache, "Content-Security-Policy",
++				i)) != NULL; i++) {
++			one = frame_rule_policy(value, page, up);
++			if (one == FRAME_REFUSED)
++				return false;
++			if (one == FRAME_ALLOWED)
++				rule = one;
++		}
++		if (rule != FRAME_NO_RULE)
++			continue;
++		for (i = 0; (value = llcache_handle_get_header_n(
++				content->llcache, "X-Frame-Options", i)) !=
++				NULL; i++) {
++			if (frame_rule_options(value, page, up) ==
++					FRAME_REFUSED)
++				return false;
++		}
++	}
++	return true;
++}
++
++/** Put the error page in a frame whose page does not let it be. */
++static void browser_window_refuse_frame(void *p)
++{
++	struct browser_window *bw = p;
++	hlcache_handle *c = bw->loading_content != NULL ?
++		bw->loading_content : bw->current_content;
++	nsurl *url;
++
++	if (!bw->frame_refused || c == NULL)
++		return;
++	url = nsurl_ref(hlcache_handle_get_url(c));
++	browser_window_stop(bw);
++	browser_window__handle_fetcherror(bw,
++			"This page does not let another show it in a frame",
++			url);
++	nsurl_unref(url);
++}
++
++
+ /**
+  * Browser window content event callback handler.
+  */
+@@ -1789,6 +1872,16 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
+ 		} else
+ #endif
+ 		{
++			bw->frame_refused = bw->parent != NULL &&
++				!browser_window_may_frame(bw, c);
++			if (bw->frame_refused) {
++				NSLOG(netsurf, WARNING, "%s is refused as a "
++				      "frame", nsurl_access(
++						hlcache_handle_get_url(c)));
++				guit->misc->schedule(0,
++						browser_window_refuse_frame,
++						bw);
++			}
+ 			bw->refresh_interval = -1;
+ 			browser_window_set_status(bw,
+ 						  content_get_status_message(c));
+@@ -1925,6 +2018,8 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
+ 				}
+ 				break;
+ 			}
++			if (bw->frame_refused)
++				break;
+ 			if (bw->loading_content != c &&
+ 			    (bw->current_content != c ||
+ 			     (bw->frozen_current == c &&
+@@ -2202,6 +2297,7 @@ nserror browser_window_destroy_internal(struct browser_window *bw)
+ 
+ 	/* clear any pending callbacks */
+ 	guit->misc->schedule(-1, browser_window_refresh, bw);
++	guit->misc->schedule(-1, browser_window_refuse_frame, bw);
+ 	NSLOG(netsurf, INFO,
+ 	      "Clearing reformat schedule for browser window %p", bw);
+ 	guit->misc->schedule(-1, scheduled_reformat, bw);
+diff --git a/desktop/frame_ancestors.c b/desktop/frame_ancestors.c
+new file mode 100644
+index 0000000..422bc17
+--- /dev/null
++++ b/desktop/frame_ancestors.c
+@@ -0,0 +1,259 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * Whether a page lets itself be framed (VitaSurf).
++ *
++ * A page says who may have it in a frame with X-Frame-Options, or with the
++ * frame-ancestors of a Content-Security-Policy, which wins where there are
++ * both. A bank's page in a frame of another's, under a button of theirs, is
++ * a click the user did not mean.
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include <libwapcaplet/libwapcaplet.h>
++
++#include "utils/nsurl.h"
++
++#include "desktop/frame_ancestors.h"
++
++/** A word of a header: from p, n long. */
++struct word {
++	const char *p;
++	size_t n;
++};
++
++static bool word_is(struct word w, const char *s)
++{
++	return strlen(s) == w.n && strncasecmp(w.p, s, w.n) == 0;
++}
++
++/** An address's part as a word, empty if it has none. */
++static struct word url_part(nsurl *url, nsurl_component part, lwc_string **ref)
++{
++	struct word w = { "", 0 };
++
++	*ref = nsurl_get_component(url, part);
++	if (*ref != NULL) {
++		w.p = lwc_string_data(*ref);
++		w.n = lwc_string_length(*ref);
++	}
++	return w;
++}
++
++/** An address's port, its scheme's own where it says none; 0 for neither. */
++static int url_port(struct word scheme, struct word port)
++{
++	if (port.n > 0) {
++		return atoi(port.p);
++	}
++	return word_is(scheme, "https") ? 443 : word_is(scheme, "http") ? 80 :
++		0;
++}
++
++static bool same_origin(nsurl *a, nsurl *b)
++{
++	lwc_string *r[6];
++	struct word as = url_part(a, NSURL_SCHEME, &r[0]);
++	struct word bs = url_part(b, NSURL_SCHEME, &r[1]);
++	struct word ah = url_part(a, NSURL_HOST, &r[2]);
++	struct word bh = url_part(b, NSURL_HOST, &r[3]);
++	struct word ap = url_part(a, NSURL_PORT, &r[4]);
++	struct word bp = url_part(b, NSURL_PORT, &r[5]);
++	bool same = as.n == bs.n && strncasecmp(as.p, bs.p, as.n) == 0 &&
++		ah.n == bh.n && strncasecmp(ah.p, bh.p, ah.n) == 0 &&
++		url_port(as, ap) == url_port(bs, bp);
++	int i;
++
++	for (i = 0; i < 6; i++) {
++		if (r[i] != NULL) {
++			lwc_string_unref(r[i]);
++		}
++	}
++	return same;
++}
++
++/** Whether a source of a policy takes an address: CSP 3, 6.7.2.8. */
++static bool source_matches(struct word src, nsurl *page, nsurl *url)
++{
++	lwc_string *r[4];
++	struct word scheme = url_part(url, NSURL_SCHEME, &r[0]);
++	struct word host = url_part(url, NSURL_HOST, &r[1]);
++	struct word port = url_part(url, NSURL_PORT, &r[2]);
++	struct word own = url_part(page, NSURL_SCHEME, &r[3]);
++	struct word want = own;
++	const char *sep, *end = src.p + src.n, *colon;
++	bool ok = false;
++	int i;
++
++	if (word_is(src, "'self'")) {
++		ok = same_origin(page, url);
++		goto out;
++	}
++	if (src.n == 0 || src.p[0] == '\'') {
++		goto out;	/* 'none', and what frames have no use for */
++	}
++	if (word_is(src, "*")) {
++		/* anything of the network's */
++		ok = word_is(scheme, "http") || word_is(scheme, "https");
++		goto out;
++	}
++	if (src.p[src.n - 1] == ':') {
++		/* a scheme alone, http: standing for https: too */
++		src.n--;
++		ok = (scheme.n == src.n &&
++		      strncasecmp(scheme.p, src.p, src.n) == 0) ||
++			(word_is(src, "http") && word_is(scheme, "https"));
++		goto out;
++	}
++	for (sep = src.p; sep + 2 < end && strncmp(sep, "://", 3) != 0; sep++) {
++		;
++	}
++	if (sep + 2 < end) {
++		want.p = src.p;
++		want.n = (size_t) (sep - src.p);
++		src.p = sep + 3;
++		src.n = (size_t) (end - src.p);
++	}
++	if (!(scheme.n == want.n &&
++	      strncasecmp(scheme.p, want.p, want.n) == 0) &&
++	    !(word_is(want, "http") && word_is(scheme, "https"))) {
++		goto out;
++	}
++	/* a path says nothing here: only the ancestor's origin is known */
++	for (i = 0; i < (int) src.n && src.p[i] != '/'; i++) {
++		;
++	}
++	src.n = (size_t) i;
++	colon = memchr(src.p, ':', src.n);
++	if (colon != NULL) {
++		const char *p = colon + 1;
++
++		if (*p != '*' && atoi(p) != url_port(scheme, port) &&
++		    !(atoi(p) == 80 && url_port(scheme, port) == 443)) {
++			goto out;
++		}
++		src.n = (size_t) (colon - src.p);
++	} else if (port.n > 0 && url_port(scheme, port) !=
++			(word_is(scheme, "https") ? 443 : 80)) {
++		goto out;
++	}
++	if (src.n > 2 && src.p[0] == '*' && src.p[1] == '.') {
++		src.p++;
++		src.n--;
++		ok = host.n > src.n && strncasecmp(host.p + host.n - src.n,
++				src.p, src.n) == 0;
++	} else {
++		ok = host.n == src.n && strncasecmp(host.p, src.p, src.n) == 0;
++	}
++out:
++	for (i = 0; i < 4; i++) {
++		if (r[i] != NULL) {
++			lwc_string_unref(r[i]);
++		}
++	}
++	return ok;
++}
++
++/** The next word of a list, of those apart by any of these. */
++static bool next_word(const char **at, const char *end, const char *apart,
++		      struct word *w)
++{
++	const char *p = *at;
++
++	while (p < end && strchr(apart, *p) != NULL) {
++		p++;
++	}
++	w->p = p;
++	while (p < end && strchr(apart, *p) == NULL) {
++		p++;
++	}
++	w->n = (size_t) (p - w->p);
++	*at = p;
++	return w->n > 0;
++}
++
++/* exported interface documented in desktop/frame_ancestors.h */
++enum frame_rule frame_rule_policy(const char *policy, nsurl *page,
++				  nsurl *ancestor)
++{
++	const char *at = policy, *end = policy + strlen(policy);
++	enum frame_rule rule = FRAME_NO_RULE;
++	struct word one;
++
++	/* each policy of a list has its own say, and one no is a no */
++	while (next_word(&at, end, ",", &one)) {
++		const char *d = one.p, *dend = one.p + one.n;
++		struct word directive;
++
++		while (next_word(&d, dend, ";", &directive)) {
++			const char *s = directive.p;
++			const char *send = directive.p + directive.n;
++			struct word w;
++			bool ok = false;
++
++			if (!next_word(&s, send, " \t\r\n", &w) ||
++			    !word_is(w, "frame-ancestors")) {
++				continue;
++			}
++			while (next_word(&s, send, " \t\r\n", &w)) {
++				ok = ok || source_matches(w, page, ancestor);
++			}
++			if (!ok) {
++				return FRAME_REFUSED;
++			}
++			rule = FRAME_ALLOWED;
++			break;		/* the first of one name counts */
++		}
++	}
++	return rule;
++}
++
++/* exported interface documented in desktop/frame_ancestors.h */
++enum frame_rule frame_rule_options(const char *options, nsurl *page,
++				   nsurl *ancestor)
++{
++	const char *at = options, *end = options + strlen(options);
++	bool self = false, all = false, deny = false, other = false;
++	struct word w;
++
++	while (next_word(&at, end, ", \t\r\n", &w)) {
++		if (word_is(w, "deny")) {
++			deny = true;
++		} else if (word_is(w, "sameorigin")) {
++			self = true;
++		} else if (word_is(w, "allowall")) {
++			all = true;
++		} else {
++			other = true;
++		}
++	}
++	/* several that disagree refuse, if one of them would */
++	if (deny || (self && (all || other))) {
++		return FRAME_REFUSED;
++	}
++	if (self) {
++		return same_origin(page, ancestor) ? FRAME_ALLOWED :
++			FRAME_REFUSED;
++	}
++	return FRAME_NO_RULE;
++}
+diff --git a/desktop/frame_ancestors.h b/desktop/frame_ancestors.h
+new file mode 100644
+index 0000000..169c769
+--- /dev/null
++++ b/desktop/frame_ancestors.h
+@@ -0,0 +1,50 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * Whether a page lets itself be framed (VitaSurf).
++ */
++
++#ifndef NETSURF_DESKTOP_FRAME_ANCESTORS_H
++#define NETSURF_DESKTOP_FRAME_ANCESTORS_H
++
++struct nsurl;
++
++/** What a header says of one page being in another. */
++enum frame_rule {
++	FRAME_NO_RULE,		/**< nothing */
++	FRAME_ALLOWED,
++	FRAME_REFUSED
++};
++
++/**
++ * What a Content-Security-Policy's frame-ancestors says.
++ *
++ * \param policy    the header's value
++ * \param page      the page that has it
++ * \param ancestor  a page it is in, however far up
++ */
++enum frame_rule frame_rule_policy(const char *policy, struct nsurl *page,
++				  struct nsurl *ancestor);
++
++/** What an X-Frame-Options says. */
++enum frame_rule frame_rule_options(const char *options, struct nsurl *page,
++				   struct nsurl *ancestor);
++
++#endif
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 3c726ea..99a0070 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -855,6 +855,7 @@ static int fbv_n;
+ static bool fbv_drawing;	/* the page draws to the screen */
+ static nsfb_t *fbv_screen;
+ static nsfb_bbox_t fbv_piece;	/* the piece of the screen drawn */
++static nsfb_bbox_t fbv_view;	/* where the page is on the screen */
+ static int fbv_pass;		/* the video an overlay pass is for */
+ static unsigned int fbv_passes, fbv_pass_kpx;
+ static uint64_t fbv_pass_us;
+@@ -900,6 +901,15 @@ bool vitasurf_video_place(int id, const struct rect *pic,
+ 		c.x1 = had ? pc.x1 : p.x1;
+ 	if (c.y1 >= fbv_piece.y1 && p.y1 > c.y1)
+ 		c.y1 = had ? pc.y1 : p.y1;
++	/* never over the toolbar or the bars beside the page: a side taken
++	 * from the picture's own above reaches past them for one scrolled
++	 * partly out of the view */
++	if (c.x0 < fbv_view.x0) c.x0 = fbv_view.x0;
++	if (c.y0 < fbv_view.y0) c.y0 = fbv_view.y0;
++	if (c.x1 > fbv_view.x1) c.x1 = fbv_view.x1;
++	if (c.y1 > fbv_view.y1) c.y1 = fbv_view.y1;
++	if (c.x1 < c.x0) c.x1 = c.x0;
++	if (c.y1 < c.y0) c.y1 = c.y0;
+ 	fbv_placed[fbv_n].id = id;
+ 	fbv_placed[fbv_n].pic = p;
+ 	fbv_placed[fbv_n].clip = c;
+@@ -1273,6 +1283,7 @@ fb_redraw(fbtk_widget_t *widget,
+ 		/* videos over the area are placed again as it is drawn */
+ 		fbv_screen = nsfb;
+ 		fbv_drawing = true;
++		fbtk_get_bbox(widget, &fbv_view);
+ 		vita_surface_video_redraw_begin(&bwidget->redraw_box);
+ 		pieces = vita_surface_pieces(&bwidget->redraw_box, piece, 8);
+ 		for (pi = 0; pi < pieces; pi++) {

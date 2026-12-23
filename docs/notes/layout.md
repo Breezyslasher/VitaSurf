@@ -185,3 +185,5 @@ A transform's translations take min(), max() and clamp() as well as calc(), and 
 ## Form controls as blocks
 
 A form control with `display: block` and no width is as wide as it is in a line, its auto margins centring it, as in browsers (`layout_block_find_dimensions`, patch 0822): its width is worked out as fit-content's is. Every checkbox, field, button and select had stretched across its container, and a block textarea was one line high. A flex column still stretches one (`tests/layout/block-controls.html`).
+
+A collapsible space at the start of an inline element goes after the text before it, not on the box that opens the element, where layout gives it no room (`box_space_after`, patch 0824, from pull request 19): "HTML<span> Tutorial</span>" read "HTMLTutorial". `tests/layout/inline-leading-space.html`.

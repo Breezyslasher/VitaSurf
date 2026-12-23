@@ -43,7 +43,12 @@
  * shown before the one it shows (mplayer_take_handle), which the media
  * thread may not write (VitaSurf); ordinary memory uses the first four,
  * slots being taken lowest first */
-#define FRAME_SLOTS 6
+/* two more than the two decoded ahead, one shown, held ones and one free,
+ * for pictures waiting their turn (VitaSurf); their memory is taken only
+ * once used */
+#define FRAME_SLOTS 8
+#define REORDER_MAX 3
+#define ORDER_SEEN 8
 /* sound decoded ahead of what is heard */
 #define AUDIO_AHEAD_US 300000
 /* a packet larger than this is a broken file */
@@ -149,6 +154,19 @@ struct mplayer {
 	bool audio_done;
 	bool want_show;		/* show the next picture even if not due */
 	int64_t seek_target;
+
+	/*
+	 * The Vita's decoder gives pictures as they are stored, which with
+	 * B pictures is not the order they are shown in (VitaSurf): how
+	 * far out of order this stream's come, learnt from the times of
+	 * the latest ones, and the last one shown, which nothing earlier
+	 * may follow.
+	 */
+	int reorder;
+	int64_t seen[ORDER_SEEN];
+	unsigned n_seen;
+	bool shown_any;
+	int64_t shown_pts;
 
 	/* what became of the pictures, for the log (VitaSurf) */
 	unsigned n_given, n_early, n_noroom, n_shown;
@@ -277,6 +295,26 @@ static void frame_out(void *ctx, const struct media_frame *f)
 	int64_t t0;
 
 	p->n_given++;
+	media_lock(&p->lock);
+	{
+		int later = 0, n;
+
+		n = p->n_seen < ORDER_SEEN ? (int)p->n_seen : ORDER_SEEN;
+		for (i = 0; i < n; i++) {
+			later += p->seen[i] > f->pts_us;
+		}
+		p->seen[p->n_seen++ % ORDER_SEEN] = f->pts_us;
+		if (later > REORDER_MAX) {
+			later = REORDER_MAX;
+		}
+		if (later > p->reorder) {
+			p->reorder = later;
+			vita_log("media: pictures come out of the order they "
+				 "are shown in, up to %d; they wait their turn",
+				 later);
+		}
+	}
+	media_unlock(&p->lock);
 	if (f->pts_us < p->drop_before - 1000) {
 		p->n_early++;
 		return;
@@ -597,6 +635,8 @@ static void do_seek(struct mplayer *p, int64_t t)
 		aout_voice_flush(p->voice);
 	}
 	p->ready_data = 0;
+	p->n_seen = 0;
+	p->shown_any = false;
 	p->end_seen = t;
 	media_unlock(&p->lock);
 }
@@ -743,13 +783,14 @@ static bool work_video(struct mplayer *p)
 		/* two decoded ahead and one free for the decoder, as with
 		 * four slots; held ones are no room (VitaSurf) */
 		if (free_slots_locked(p) < 2)
-			full = 2;
+			full = 2 + p->reorder;
 		clock = p->now_us;
 		run = p->running && !p->seeking;
-		media_unlock(&p->lock);
-		if (full >= 2 || p->v_eof) {
+		if (full >= 2 + p->reorder || p->v_eof) {
+			media_unlock(&p->lock);
 			break;
 		}
+		media_unlock(&p->lock);
 		ret = next_packet(p, p->vtrack, &p->vp);
 		if (ret == MR_WAIT) {
 			break;
@@ -1354,7 +1395,9 @@ static void clock_advance_locked(struct mplayer *p, int64_t now)
  * whether one waits beyond it */
 static int due_slot_locked(struct mplayer *p, bool *ahead)
 {
-	int i, best = -1;
+	int i, j, best = -1;
+	/* nothing to wait for at the end, or with no room to decode into */
+	bool all = p->v_eof || free_slots_locked(p) < 2;
 
 	*ahead = false;
 	for (i = 0; i < FRAME_SLOTS; i++) {
@@ -1363,7 +1406,21 @@ static int due_slot_locked(struct mplayer *p, bool *ahead)
 		if (!s->full || i == p->cur) {
 			continue;
 		}
+		/* too late: a later one has been shown */
+		if (p->shown_any && s->pts < p->shown_pts && !s->held) {
+			s->full = false;
+			continue;
+		}
 		if (s->pts <= p->now_us + 5000) {
+			int later = 0;
+
+			for (j = 0; j < FRAME_SLOTS; j++) {
+				later += j != p->cur && p->slots[j].full &&
+					p->slots[j].pts > s->pts;
+			}
+			if (!all && later < p->reorder) {
+				continue; /* an earlier one may yet come */
+			}
 			if (best < 0 || s->pts > p->slots[best].pts) {
 				best = i;
 			}
@@ -1390,6 +1447,8 @@ static void show_slot_locked(struct mplayer *p, int best)
 		p->slots[p->cur].full = false;
 	}
 	p->cur = best;
+	p->shown_any = true;
+	p->shown_pts = p->slots[best].pts;
 	p->cur_new = true;
 	p->events |= MPE_FRAME;
 	p->n_shown++;
