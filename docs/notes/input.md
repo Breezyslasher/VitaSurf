@@ -53,7 +53,8 @@ fbtk's root remembers the widget the pointer was last in, the one holding the po
 
 A menu that opens under a finger or the held Cross ends the page's press there: pointercancel and touchcancel, or pointerup for the pointer (`touch_gestures`, `tick` in `vita_input.c`). What the finger does next is neither the page's nor the menu's. The Cloudflare question waits for a menu or the keyboard to close (`check_ask`), where it had been dropped.
 
+A field Enter acts on (a search box by its type, role, `enterkeyhint` or `inputmode`, an input named `q`, or a textarea of `rows=1`) gets the one-line keyboard, and the keyboard's Enter is sent to the page after the text (`field_takes_enter` in `vita_input.c`): the multi-line keyboard only breaks the line with Enter, so such a search could not be run. Closing the multi-line keyboard keeps what was changed. Running a search again was tried on a PS Vita.
+
 ## A page's dialogs
 
 `alert`, `confirm` and `prompt` stop script until the user answers (`vita/input/vita_dialog.c`): the system's message dialog, and its keyboard for a prompt, run a frame at a time over the page as it was last drawn, with nothing else of the browser going on. The site asking is named first. The time a dialog is up is taken off the script's (`win_vita_dialog` in `qjs.c`), and after six in a row the user is asked whether the page may open more. The site test answers no to all; the harness answers from `VITASURF_DIALOGS` (`tests/js/dialogs-test.sh`). A frame of another site may open none.
-
