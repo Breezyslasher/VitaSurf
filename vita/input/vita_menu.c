@@ -33,6 +33,7 @@
 #include "utils/nsurl.h"
 #include "netsurf/types.h"
 #include "netsurf/browser_window.h"
+#include "content/urldb.h"
 #include "desktop/browser_private.h"
 #include "netsurf/url_db.h"
 #include "netsurf/cookie_db.h"
@@ -77,7 +78,6 @@ extern fbtk_widget_t *fbtk;
 
 #define MAX_BOOKMARKS    200
 #define MAX_HISTORY      20
-#define GUIDE_URL        "file:///resources/vitasurf.html"
 
 /* Autosave cookies and the URL database at most this often (us). */
 #define AUTOSAVE_INTERVAL_US 30000000ull
@@ -114,6 +114,7 @@ enum item {
 	ITEM_WINDOWS,
 	ITEM_NEW_WINDOW,
 	ITEM_CLOSE_WINDOW,
+	ITEM_PRIVATE,
 	ITEM_ENTRY               /* a row of a list */
 };
 
@@ -977,7 +978,7 @@ static int list_length(void)
 	case VIEW_DOWNLOADS:
 		return ndownloads;
 	case VIEW_WINDOWS:
-		for (n = 0; browser_window_top(n) != NULL; n++) {
+		for (n = 0; vita_window_nth(n) != NULL; n++) {
 			;
 		}
 		return n;
@@ -1072,7 +1073,7 @@ static void open_entry(int i)
 	} else if (view == VIEW_HISTORY) {
 		url = nsurl_access(history[i].url);
 	} else if (view == VIEW_WINDOWS) {
-		struct browser_window *bw = browser_window_top(i);
+		struct browser_window *bw = vita_window_nth(i);
 
 		vita_menu_close();
 		if (bw != NULL) {
@@ -1160,6 +1161,14 @@ static void activate(enum item item, int entry)
 		} else {
 			fbtk_set_text(heading, "No room for another window: "
 				      "close one first");
+		}
+		break;
+	case ITEM_PRIVATE:
+		if (vita_private_set(!urldb_is_private())) {
+			vita_menu_close();
+		} else {
+			fbtk_set_text(heading, "No room for private browsing: "
+				      "close a window first");
 		}
 		break;
 	case ITEM_CLOSE_WINDOW:
@@ -1355,7 +1364,7 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_WINDOWS: {
 		int n = 0;
 
-		while (browser_window_top(n) != NULL) {
+		while (vita_window_nth(n) != NULL) {
 			n++;
 		}
 		snprintf(buf, len, "Windows (%d)", n);
@@ -1366,6 +1375,10 @@ static void item_label(enum item item, char *buf, size_t len)
 		break;
 	case ITEM_CLOSE_WINDOW:
 		snprintf(buf, len, "Close this one");
+		break;
+	case ITEM_PRIVATE:
+		snprintf(buf, len, urldb_is_private() ?
+			 "End private" : "Private");
 		break;
 	case ITEM_GIVE_FILES: {
 		int chosen;
@@ -1473,8 +1486,8 @@ static void lay_out(void)
 		n = (int)(sizeof(tools_items) / sizeof(tools_items[0]));
 		break;
 	default:
-		columns = view == VIEW_FILES &&
-			vita_picker_several(&chosen) ? 4 : 3;
+		columns = view == VIEW_WINDOWS || (view == VIEW_FILES &&
+			vita_picker_several(&chosen)) ? 4 : 3;
 		for (i = 0; i < LIST_ROWS &&
 		     page * LIST_ROWS + i < list_length(); i++) {
 			add_slot(ITEM_ENTRY, page * LIST_ROWS + i, 0, i, 1);
@@ -1486,6 +1499,7 @@ static void lay_out(void)
 				add_slot(ITEM_CLOSE_WINDOW, 0, 2, LIST_ROWS,
 					 columns);
 			}
+			add_slot(ITEM_PRIVATE, 0, 3, LIST_ROWS, columns);
 			return;
 		}
 		if (page > 0) {
@@ -1551,7 +1565,7 @@ static void entry_label(int i, char *buf, size_t len)
 		return;
 	}
 	if (view == VIEW_WINDOWS) {
-		struct browser_window *bw = browser_window_top(i);
+		struct browser_window *bw = vita_window_nth(i);
 		const char *title = bw != NULL ?
 			browser_window_get_title(bw) : NULL;
 		char name[TITLE_BYTES + 8];
@@ -1597,7 +1611,8 @@ static void heading_label(char *buf, size_t len)
 			 "Choose, page %d of %d" : "Choose", page + 1,
 			 page_count());
 	} else if (view < VIEW_BOOKMARKS) {
-		snprintf(buf, len, "%s", names[view]);
+		snprintf(buf, len, "%s", view == 0 && urldb_is_private() ?
+			 "VitaSurf, private browsing" : names[view]);
 	} else if (list_length() == 0) {
 		snprintf(buf, len, "%s: nothing here yet", names[view]);
 	} else {

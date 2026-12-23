@@ -508,6 +508,7 @@ struct jsthread {
 	 */
 	bool watch_mutations;
 	bool live_ranges;	/**< a page holds a Range (VitaSurf) */
+	bool is_private;	/**< a private session's: see urldb_set_private */
 	/*
 	 * What each MutationObserver watches, mirrored from the prelude
 	 * (VitaSurf): the node, what kinds of change, whether below it
@@ -1462,6 +1463,7 @@ static const char *thread_url(jsthread *thread);
 static JSRuntime *qjs_memory_rt;
 static unsigned runtime_kb(JSRuntime *rt);
 static void heap_collect_cb(void *p);
+static void heap_retired_free_cb(void *p);
 static void heap_retired_squeeze(struct jsheap *except);
 static void heap_collect_now(jsheap *heap, const char *why);
 
@@ -9976,7 +9978,8 @@ static JSValue doc_get_cookie(JSContext *ctx, JSValueConst this_val)
 	JSValue r;
 
 	(void)this_val;
-	if (thread == NULL || thread->win == NULL || thread->opaque != 0)
+	if (thread == NULL || thread->win == NULL || thread->opaque != 0 ||
+	    thread->is_private != urldb_is_private())
 		return JS_NewString(ctx, "");
 	/* the page the script is in, which while it loads is not yet the
 	 * window's (script_page_url) */
@@ -10010,8 +10013,9 @@ static JSValue doc_set_cookie(JSContext *ctx, JSValueConst this_val, JSValueCons
 	const char *s = JS_ToCString(ctx, v);
 
 	(void)this_val;
-	if (thread != NULL && thread->opaque != 0) {
-		/* no site's to set */
+	if (thread != NULL && (thread->opaque != 0 ||
+			       thread->is_private != urldb_is_private())) {
+		/* no site's to set, or of a session that is over */
 	} else if (thread != NULL && thread->win != NULL && s != NULL &&
 	    cookie_address(thread) != NULL) {
 		url = nsurl_ref(cookie_address(thread));
@@ -14754,7 +14758,9 @@ static char *ws_cookie(jsthread *thread, const char *url)
 		free(http);
 		return NULL;
 	}
-	if (nsurl_create(http, &u) == NSERROR_OK) {
+	/* none for a page of a session that is over, or that waits for one */
+	if ((thread == NULL || thread->is_private == urldb_is_private()) &&
+	    nsurl_create(http, &u) == NSERROR_OK) {
 		nsurl *doc = NULL;
 		struct urldb_cookie_context cc;
 
@@ -32750,9 +32756,8 @@ void js_destroyheap(jsheap *heap)
 		heap->pending_destroy = true;
 		return;
 	}
-	if (heap->closed_uncollected > 0) {
-		guit->misc->schedule(-1, heap_collect_cb, heap);
-	}
+	guit->misc->schedule(-1, heap_collect_cb, heap);
+	guit->misc->schedule(-1, heap_retired_free_cb, heap);
 	if (heap->rt != NULL) {
 		if (qjs_memory_rt == heap->rt)
 			qjs_memory_rt = NULL;
@@ -32932,6 +32937,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 		return NULL;
 	}
 	ret->cur_event = JS_UNDEFINED;
+	ret->is_private = urldb_is_private();
 	/*
 	 * What closed pages left is collected after the next page has
 	 * loaded (heap_collect_cb), but not when it would crowd the new
@@ -33037,7 +33043,6 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 /* runtimes left for a later page's, waiting for their last thread */
 static jsheap *retired_heaps;
 
-static void heap_retired_free_cb(void *p);
 
 /* the page an iframe's window is in (VitaSurf): which of its parent
    window's two pages holds the element, as frame_parent_lookup finds */
@@ -33892,15 +33897,9 @@ void js_destroythread(jsthread *thread)
 		guit->misc->schedule(0, heap_retired_free_cb, thread->heap);
 	} else if (thread->heap->pending_destroy &&
 		   thread->heap->live_threads == 0) {
-		jsheap *heap = thread->heap;
-		if (qjs_memory_rt == heap->rt)
-			qjs_memory_rt = NULL;
-		qjs_miss_drop(heap->rt);
-		heap_drop_functions(heap);
-		JS_FreeRuntime(heap->rt);
-		qjs_pool_destroy(heap->pool);
-		heap_forget(heap);
-		free(heap);
+		/* the collection it had waiting goes with it: a window
+		 * closed with one crashed seconds later */
+		js_destroyheap(thread->heap);
 	}
 	free(thread);
 	t1 = now_ms();
@@ -34174,6 +34173,7 @@ static JSValue bc_load_kind(JSContext *ctx, const char *url,
 
 	if (srclen < (module ? BC_MIN_MODULE_SRC : BC_MIN_SRC) ||
 	    url == NULL || url[0] == '<' ||
+	    (urldb_is_private() && !bc_own_url(url)) ||
 	    (vitasurf_cache_disabled() && !bc_own_url(url))) {
 		return JS_UNDEFINED;
 	}
@@ -34505,6 +34505,7 @@ static void bc_store_kind(JSContext *ctx, const char *url,
 
 	if (srclen < (module ? BC_MIN_MODULE_SRC : BC_MIN_SRC) ||
 	    url == NULL || url[0] == '<' ||
+	    (urldb_is_private() && !bc_own_url(url)) ||
 	    (vitasurf_cache_disabled() && !bc_own_url(url))) {
 		return;
 	}
@@ -34956,6 +34957,81 @@ static void store_index_note(const char *name, uint32_t bytes)
 	store_index_save();
 }
 
+/*
+ * A private session's stores (VitaSurf), in memory alone and gone with it:
+ * each origin's text, the one used last first.
+ */
+static struct private_store {
+	struct private_store *next;
+	char *origin, *text;
+	size_t len;
+} *private_stores;
+#define PRIVATE_STORE_MAX (8u * 1024 * 1024)
+
+static struct private_store *private_store_find(const char *origin)
+{
+	struct private_store **p, *s;
+
+	for (p = &private_stores; (s = *p) != NULL; p = &s->next) {
+		if (strcmp(s->origin, origin) == 0) {
+			*p = s->next;
+			s->next = private_stores;
+			private_stores = s;
+			return s;
+		}
+	}
+	return NULL;
+}
+
+/* those past what they may come to in all, or every one */
+static void private_store_trim(size_t max)
+{
+	struct private_store **p = &private_stores, *s;
+	size_t total = 0;
+
+	while ((s = *p) != NULL) {
+		total += s->len;
+		if (total <= max) {
+			p = &s->next;
+			continue;
+		}
+		*p = s->next;
+		free(s->origin);
+		free(s->text);
+		free(s);
+	}
+}
+
+static bool private_store_save(const char *origin, const char *text,
+			       size_t len)
+{
+	struct private_store *s;
+	char *copy;
+
+	copy = malloc(len + 1);
+	if (copy == NULL) {
+		return false;
+	}
+	memcpy(copy, text, len);
+	copy[len] = '\0';
+	s = private_store_find(origin);
+	if (s == NULL) {
+		s = calloc(1, sizeof(*s));
+		if (s == NULL || (s->origin = strdup(origin)) == NULL) {
+			free(s);
+			free(copy);
+			return false;
+		}
+		s->next = private_stores;
+		private_stores = s;
+	}
+	free(s->text);
+	s->text = copy;
+	s->len = len;
+	private_store_trim(PRIVATE_STORE_MAX);
+	return true;
+}
+
 /** __vitaStoreLoad(): everything this origin has stored, or null. */
 /*
  * Save what a realm's storage has waiting (VitaSurf): storage.js holds a
@@ -34990,7 +35066,7 @@ static void store_flush_origin(jsthread *thread, const char *origin)
 		char *o;
 
 		if (t == thread || t->closed || t->ctx == NULL ||
-		    t->htmlc == NULL) {
+		    t->htmlc == NULL || t->is_private != thread->is_private) {
 			continue;
 		}
 		o = store_origin(t);
@@ -35106,6 +35182,25 @@ static JSValue win_vita_session_load(JSContext *ctx, JSValueConst this_val,
 	return s != NULL ? JS_NewStringLen(ctx, s->text, s->len) : JS_NULL;
 }
 
+/* exported interface documented in js.h */
+void js_private_end(void)
+{
+	struct session_store **p = &sessions, *s;
+
+	private_store_trim(0);
+	/* and the sessions of windows that are no more */
+	while ((s = *p) != NULL) {
+		if (browser_window_by_id(s->window) != NULL) {
+			p = &s->next;
+			continue;
+		}
+		*p = s->next;
+		free(s->origin);
+		free(s->text);
+		free(s);
+	}
+}
+
 /** __vitaSessionSave(text): replace this origin's session. */
 static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv)
@@ -35177,7 +35272,8 @@ static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
 		bool same;
 
 		if (t == thread || t->closed || t->ctx == NULL ||
-		    t->htmlc == NULL || t->left || (session &&
+		    t->htmlc == NULL || t->left ||
+		    t->is_private != thread->is_private || (session &&
 		    session_window(t) != session_window(thread)))
 			continue;
 		o = store_origin(t);
@@ -35279,6 +35375,18 @@ static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 		return JS_NULL;
 	}
 	store_flush_origin(thread, origin);
+	if (thread->is_private) {
+		struct private_store *s = private_store_find(origin);
+
+		free(origin);
+		out = s != NULL ? JS_ParseJSON(ctx, s->text, s->len,
+					       "<storage>") : JS_NULL;
+		if (JS_IsException(out)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			out = JS_NULL;
+		}
+		return out;
+	}
 	store_path(path, sizeof(path), origin);
 	free(origin);
 	f = vita_fopen_buffered(path, "rb");
@@ -35395,6 +35503,14 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 		JS_FreeCString(ctx, text);
 		free(origin);
 		return JS_FALSE;
+	}
+	if (thread->is_private) {
+		/* one that closes after the session is over keeps nothing */
+		ok = urldb_is_private() &&
+			private_store_save(origin, text, len);
+		JS_FreeCString(ctx, text);
+		free(origin);
+		return ok ? JS_TRUE : JS_FALSE;
 	}
 	store_text_hash(text, len, &h_lo, &h_hi);
 	last = strlen(origin) < sizeof(store_last[0].origin) ?

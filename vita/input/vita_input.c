@@ -65,6 +65,7 @@
 #include "framebuffer/gui.h"
 #include "framebuffer/fbtk.h"
 #include "framebuffer/local_history.h"
+#include "content/urldb.h"
 #include "desktop/browser_private.h"
 #include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
@@ -3955,12 +3956,76 @@ void vita_window_front(struct gui_window *gw)
 	fb_window_show(gw);
 }
 
+struct browser_window *vita_window_nth(int i)
+{
+	struct browser_window *bw;
+	int n;
+
+	for (n = 0; (bw = browser_window_top(n)) != NULL; n++) {
+		if (bw->private_window == urldb_is_private() && i-- == 0) {
+			return bw;
+		}
+	}
+	return NULL;
+}
+
+/* the window shown when private browsing began */
+static unsigned int private_from;
+
+static void private_leave(void *p)
+{
+	struct browser_window *bw;
+
+	(void)p;
+	if (!urldb_is_private()) {
+		return;
+	}
+	drop_focus();
+	browser_windows_set_private(false);
+	vita_log_private(false);
+	vita_log("private browsing ended");
+	bw = browser_window_by_id(private_from);
+	if (bw == NULL) {
+		bw = vita_window_nth(0);
+	}
+	if (bw != NULL) {
+		vita_window_front(bw->window);
+	}
+}
+
+bool vita_private_set(bool on)
+{
+	if (on == urldb_is_private() || the_gw == NULL || the_gw->bw == NULL) {
+		return on == urldb_is_private();
+	}
+	if (!on) {
+		/* not under the menu's click, which one of them is under */
+		framebuffer_schedule(0, private_leave, NULL);
+		return true;
+	}
+	if (vita_heap_free_kb() < WINDOWS_HEAP_KB) {
+		return false;
+	}
+	private_from = the_gw->bw->window_id;
+	vita_menu_autosave(true);
+	vita_log("private browsing: nothing more is logged until it ends");
+	browser_windows_set_private(true);
+	vita_log_private(true);
+	if (!vita_window_new(GUIDE_URL)) {
+		private_leave(NULL);
+		return false;
+	}
+	return true;
+}
+
 static void close_window(void *p)
 {
 	struct browser_window *bw = browser_window_by_id(
 			(unsigned int)(uintptr_t)p);
 
-	if (bw != NULL && browser_window_top(1) != NULL) {
+	if (bw != NULL && bw->private_window && vita_window_nth(1) == NULL) {
+		private_leave(NULL);	/* its last one ends it */
+	} else if (bw != NULL && vita_window_nth(1) != NULL) {
 		vita_log("window %u closed", bw->window_id);
 		browser_window_destroy(bw);
 	}
@@ -3981,7 +4046,7 @@ bool vita_window_new(const char *address)
 	bool made;
 	int n = 0;
 
-	while (browser_window_top(n) != NULL) {
+	while (vita_window_nth(n) != NULL) {
 		n++;
 	}
 	if (n >= WINDOWS_MAX || vita_heap_free_kb() < WINDOWS_HEAP_KB ||
@@ -4006,9 +4071,18 @@ void vita_input_detach(struct gui_window *gw)
 	}
 	/* back to the one that opened it, or whichever was last shown */
 	from = gw->bw != NULL ? browser_window_by_id(gw->bw->opener_id) : NULL;
+	if (from == NULL || from == gw->bw) {
+		from = vita_window_nth(0);
+		if (from == gw->bw) {
+			from = vita_window_nth(1);
+		}
+	}
 	drop_focus();
 	the_gw = NULL;
 	vita_window_front(from != NULL ? from->window : fb_window_first());
+	if (from == NULL && urldb_is_private()) {
+		framebuffer_schedule(0, private_leave, NULL);
+	}
 }
 
 void vita_input_attach(struct gui_window *gw)

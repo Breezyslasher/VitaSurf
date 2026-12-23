@@ -135,7 +135,7 @@ cmake --build build
 | Triangle | Open URL bar (IME) |
 | Square | Reload |
 | Select | Toggle pointer mode (right stick moves a pointer) |
-| Start | Menu: bookmarks, history, windows, settings |
+| Start | Menu: bookmarks, history, windows (a private one too), settings |
 | Front touch | Tap to click, drag to scroll with a fling, hold on text to select and copy it, on a link or an image for what to do with it, or for the page's own context menu, pinch to zoom, or drag a slider the page lets a finger move |
 
 ## Phases

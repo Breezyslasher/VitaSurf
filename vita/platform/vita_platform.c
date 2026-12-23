@@ -74,6 +74,15 @@ static SceUInt64 start_time_us = 0;
 static char log_buf[LOG_BUF_BYTES];
 static SceUInt64 last_flush_us;
 
+/* nothing is logged of a private session: a line may name an address */
+static volatile bool log_private;
+
+/* exported interface documented in vita_platform.h */
+void vita_log_private(bool on)
+{
+	log_private = on;
+}
+
 void vita_log(const char *fmt, ...)
 {
 	char line[1024];
@@ -82,7 +91,7 @@ void vita_log(const char *fmt, ...)
 	unsigned int ms = (unsigned int)((now - start_time_us) / 1000);
 	int n;
 
-	if (logf == NULL) {
+	if (logf == NULL || log_private) {
 		return;
 	}
 

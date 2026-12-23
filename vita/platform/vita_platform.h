@@ -140,6 +140,9 @@ void vita_platform_fini(void);
  */
 void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
+/** Log nothing while a private session is on. */
+void vita_log_private(bool on);
+
 /**
  * Push what has been logged out to the memory card.
  *

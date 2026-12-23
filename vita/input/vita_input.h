@@ -33,6 +33,17 @@ void vita_window_close(struct gui_window *gw);
 /** Open a window on an address: false if there is no room for one. */
 bool vita_window_new(const char *address);
 
+/* the page a window of its own begins with */
+#define GUIDE_URL        "file:///resources/vitasurf.html"
+
+/** The windows there are of the kind now browsed with, private or not, from
+ * 0; NULL past the last. */
+struct browser_window *vita_window_nth(int i);
+
+/** Begin or end private browsing (browser_windows_set_private): a window of
+ * its own, and back to the one it was begun from. false if there is no room. */
+bool vita_private_set(bool on);
+
 /**
  * Handle a key event that reached the browser widget: D-pad link focus
  * and Cross activation. Returns true if the event was consumed.
