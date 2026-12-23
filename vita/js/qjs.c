@@ -33730,6 +33730,54 @@ void js_fragment_navigated(jsthread *thread, const char *href)
 }
 
 /* exported interface documented in js.h (VitaSurf) */
+bool js_fragment_offset(jsthread *thread, struct dom_node *node, int *x, int *y)
+{
+	JSContext *ctx;
+	JSValue global, fn, arg, r, v;
+	double d[2] = { 0, 0 };
+	bool ok = false;
+	int i;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    node == NULL || thread->flushing) {
+		return false;
+	}
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_EVENT);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, "__vitaFragmentOffset");
+	if (JS_IsFunction(ctx, fn)) {
+		dom_node_ref(node);
+		arg = wrap_node(ctx, node);
+		r = JS_Call(ctx, fn, global, 1, &arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		} else if (JS_IsObject(r)) {
+			ok = true;
+			for (i = 0; i < 2; i++) {
+				v = JS_GetPropertyUint32(ctx, r, i);
+				if (JS_ToFloat64(ctx, &d[i], v) != 0 ||
+				    !(d[i] > -1e8 && d[i] < 1e8)) {
+					ok = false;
+				}
+				JS_FreeValue(ctx, v);
+			}
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, arg);
+		dom_node_unref(node);
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
+	if (ok) {
+		*x = d[0] < 0 ? 0 : (int)(d[0] + 0.5);
+		*y = d[1] < 0 ? 0 : (int)(d[1] + 0.5);
+	}
+	return ok;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
 void js_activate(jsthread *thread, struct dom_node *target, int x, int y)
 {
 	JSContext *ctx;

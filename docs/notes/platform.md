@@ -40,3 +40,9 @@ The last run's log is set aside as `log-DATE_TIME.txt`, named for when that run 
 With Settings' "Take commands from a file" on, the overlay's thread writes the log out every tenth of a second and ends a freeze of a minute and a half in a crash, for its dump. The system saves no dump while the error box of an earlier crash is up, and a crash then looks like a freeze, spinner and all: press OK on the console first. The plugin on the console can press buttons in an application, but not on that box.
 
 Where the user has kubridge, `vita_crash.c` takes a fault first and writes its registers and the return addresses on the stack to `ux0:data/VitaSurf/crash.txt`; the next start puts them in the log ("crash: the last run"). Turn the addresses into lines with `arm-vita-eabi-addr2line -f -e build/VitaSurf` of that build.
+
+## Tests on a console with an error box up
+
+One night, from the moment a crash of an older build put up the system's error box, every later run stopped within two minutes of heavy work, at no fixed place: all threads at once, no fault that kubridge saw, no dump, and starting it again did not wake it. A light page ran on. Five builds did it, the oldest of which had run thirteen sites in a row before the box came up. The box is the likely cause and not a proven one. Presses from a PC do not reach it, so someone has to press OK (or restart the console) first, and a stop like this with no box up is a bug to look for.
+
+Under test from a PC (`remote`), `watch:` lines say once a second what a busy main thread is in, the heap taken, the stack left and the script's place; the commands `fault` and `unhook` crash on purpose, to try the crash report, and leave faults to the system alone.

@@ -169,7 +169,65 @@ P.tabIndex=0;
 P.getBoundingClientRect=function(){var b=NV.__vitaBox(this);if(!b)return {top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};var s=b[12]?[0,0]:viewport(),x=b[0]-s[0],y=b[1]-s[1];return {x:x,y:y,left:x,top:y,width:b[2],height:b[3],right:x+b[2],bottom:y+b[3]};};
 P.getClientRects=function(){var r=this.getBoundingClientRect();return r.width||r.height?[r]:[];};
 P.focus=P.blur=P.select=function(){};
-P.scrollIntoView=function(arg){var b=NV.__vitaBox(this);if(!b)return;var s=viewport(),toEnd=(arg===false)||(arg&&(arg.block==='end'||arg.block==='nearest'&&b[1]<s[1]));NV.__vitaScrollTo(s[0],toEnd?b[1]+b[3]-s[3]:b[1]);};
+/* CSSOM View's scroll into view: each box around the element that scrolls,
+   then the page, by as much as puts the element where it is asked for, less
+   its scroll-margin and their scroll-padding. page(dx,dy) scrolls the page. */
+function ivBy(how,a0,a1,p0,p1){
+ var big=a1-a0>p1-p0;
+ if(how==='start')return a0-p0;
+ if(how==='end')return a1-p1;
+ if(how==='center')return (a0+a1-p0-p1)/2;
+ if(a0>=p0&&a1<=p1||a0<=p0&&a1>=p1)return 0;
+ return (a0<p0)!==big?a0-p0:a1-p1;}
+function ivSides(cs,name){
+ return ['Top','Right','Bottom','Left'].map(function(k){return parseFloat(cs[name+k])||0;});}
+function intoView(el,block,inline,page){
+ var b=NV.__vitaBox(el),cs,m,r,p,b2,q,o,pad,x,y,dx,dy,pos,own,root=D.documentElement;
+ if(!b)return;
+ cs=computedStyle(el);m=ivSides(cs,'scrollMargin');pos=cs.position;
+ r=el.getBoundingClientRect();
+ r={t:r.top-m[0],r:r.right+m[1],b:r.bottom+m[2],l:r.left-m[3]};
+ for(p=el.parentNode||shadowHost(el);p&&pos!=='fixed';p=p.parentNode||shadowHost(p)){
+  if(p.nodeType!==1||p===root)continue;
+  if(p===D.body&&scrollsPage(p))continue;
+  cs=computedStyle(p);
+  own=cs.position;
+  if(pos==='absolute'&&own==='static')continue;
+  pos=own;
+  b2=boxOf(p);
+  if(b2[8]<=b2[4]&&b2[9]<=b2[5])continue;
+  if(/^(visible|clip)$/.test(cs.overflowX)&&/^(visible|clip)$/.test(cs.overflowY))continue;
+  q=p.getBoundingClientRect();pad=ivSides(cs,'scrollPadding');
+  x=q.left+b2[6];y=q.top+b2[7];
+  dx=ivBy(inline,r.l,r.r,x+pad[3],x+b2[4]-pad[1]);
+  dy=ivBy(block,r.t,r.b,y+pad[0],y+b2[5]-pad[2]);
+  if(!dx&&!dy)continue;
+  NV.__vitaScrollElement(p,dx?Math.round(b2[10]+dx):null,dy?Math.round(b2[11]+dy):null);
+  o=boxOf(p);
+  dx=o[10]-b2[10];dy=o[11]-b2[11];
+  r.l-=dx;r.r-=dx;r.t-=dy;r.b-=dy;}
+ if(pos==='fixed')return;
+ pad=ivSides(computedStyle(root),'scrollPadding');q=viewport();
+ page(ivBy(inline,r.l,r.r,pad[3],q[2]-pad[1]),ivBy(block,r.t,r.b,pad[0],q[3]-pad[2]));}
+function ivPage(dx,dy){
+ var s;
+ if(dx||dy){s=viewport();NV.__vitaScrollTo(Math.max(0,Math.round(s[0]+dx)),Math.max(0,Math.round(s[1]+dy)));}}
+var IV={start:1,center:1,end:1,nearest:1};
+P.scrollIntoView=function(arg){
+ var block='start',inline='nearest';
+ if(arg===false)block='end';
+ else if(arg&&typeof arg==='object'){
+  if(arg.block!==undefined)block=String(arg.block);
+  if(arg.inline!==undefined)inline=String(arg.inline);
+  if(!IV[block]||!IV[inline])
+   throw new TypeError("Failed to execute 'scrollIntoView' on 'Element': The provided value is not a valid enum value of type ScrollLogicalPosition.");}
+ intoView(this,block,inline,ivPage);};
+/* where a link to a place in the page goes: the element at the top, less
+   what the page keeps for its header */
+NV.__vitaFragmentOffset=function(el){
+ var s=viewport(),to=null;
+ intoView(el,'start','nearest',function(dx,dy){to=[s[0]+dx,s[1]+dy];});
+ return to;};
 /* A disabled form control is not clickable: click() on one dispatches
    nothing at all. Dispatching a click at it explicitly still works,
    which is the difference the tests turn on. */
@@ -11289,14 +11347,18 @@ function moveFocus(el,caret){
   if(caret&&NV.__vitaFocusControl&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'))
    try{NV.__vitaFocusControl(el);}catch(x){}
   focusEvent(el,'focus',false,prev);focusEvent(el,'focusin',true,prev);}}
-P.focus=function(){
+P.focus=function(o){
  var el=this;
  /* a host whose tree takes focus for it */
  if(delegates(el)){
   if(focused&&ceInDoc(focused)&&retarget(focused,el)===el&&focused!==el)return;
   el=firstFocusable(SH_ROOT(el));
   if(!el)return;}
- if(focusable(el)&&ceInDoc(el))moveFocus(el,true);};
+ if(focusable(el)&&ceInDoc(el)){
+  var had=focused===el;
+  moveFocus(el,true);
+  /* and into view, unless it is there or it was asked not to be */
+  if(!had&&focused===el&&!(o&&o.preventScroll))intoView(el,'nearest','nearest',ivPage);}};
 P.blur=function(){if(focused===this)moveFocus(null,false);};
 /* what has focus as the document sees it: the host of the shadow tree
    it is in, and that host's host, out to the document's own tree */

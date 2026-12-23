@@ -37,6 +37,8 @@ A link the user follows does the same (patch 0513, `browser_window_find_target`,
 
 `tests/navigation/target-blank-test.sh`. A move to another fragment of the page that NetSurf makes itself (a link the user followed, the address bar, history) tells the page's script (`html_fragment_navigated` from `browser_window_navigate`, `js_fragment_navigated`, `NV.__vitaFragmentNavigated`, patch 0453): location reads the new address and hashchange fires, as when script moves it, and nothing fires where script moved it there already. NetSurf had scrolled and the page heard nothing, so `location.hash` stayed as it was and a hash router never moved (`tests/navigation/fragment-tap.html`).
 
+A finished page is put where its history entry says only while the view is still where the page was first put (patch 0817, `ready_sx` in `browser_window_content_done`): a new page's entry says the top, and a reader who had scrolled while a slow page loaded, or a load handler that had scrolled it, was thrown back there as the last picture came (`tests/dom/scroll-into-view.html`).
+
 A page loaded at an address with a fragment reads it in `location.href`, `location.hash` and `document.URL` (`page_fragment` in `qjs.c`, from the window's `frag_id`, which is the loading page's while one loads, else the shown page's): NetSurf keeps a page by its address without the fragment, so a page opened at `#section`, or a hash router's first route, read an empty `location.hash` (`tests/navigation/initial-fragment.html`, as the HTML standard has it).
 
 ## Script entries across realms

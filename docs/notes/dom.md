@@ -164,3 +164,7 @@ In quirks mode (`__vitaQuirks`) the body stands for the window: its
 ### Styles of what the parser has just put in
 
 A layout made for a script's read during the parse has no boxes for what comes after it, and `getComputedStyle` had taken an element without a box as `display: none`, with no borders, margins or padding. It selects a style for it now (`win_vita_style`, `layout_provisional`).
+
+## Scrolling into view
+
+`scrollIntoView` (`intoView` in `prelude.js`) goes outward through each scrolling box around the element and then the page, taking `block` (`start` unless given) and `inline` (`nearest`), the element's `scroll-margin` and each box's `scroll-padding`. `focus()` brings its element into view the `nearest` way, unless given `preventScroll`. A fragment NetSurf scrolls to asks the page for the place (`js_fragment_offset`, `NV.__vitaFragmentOffset`), so its margins count there and the boxes around it scroll too. `behavior: smooth` jumps. `tests/dom/scroll-into-view.html`, whose answers are Chrome's.
