@@ -161,9 +161,9 @@ Object.keys(BOXIDX).forEach(function(a){var i=BOXIDX[a];Object.defineProperty(P,
    every element, and each offset read two boxes in script) */
 Object.defineProperty(P,'offsetParent',{configurable:true,get:function(){var o=NV.__vitaOffset(this);return o?o[0]:null;}});
 ['offsetTop','offsetLeft'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){var o=NV.__vitaOffset(this);return o?o[1+n]:0;}});});
-['scrollTop','scrollLeft'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){if(scrollsPage(this)){return viewport()[1-n];}return boxOf(this)[11-n];},set:function(v){if(scrollsPage(this)){var s=viewport();NV.__vitaScrollTo(n===1?Number(v)||0:s[0],n===1?s[1]:Number(v)||0);}
- /* a box that scrolls its own content (VitaSurf) */
- else if(typeof NV.__vitaScrollElement==='function')NV.__vitaScrollElement(this,n===1?Number(v)||0:null,n===1?null:Number(v)||0);}});});
+['scrollTop','scrollLeft'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){if(scrollsPage(this)){return viewport()[1-n];}return boxOf(this)[11-n];},set:function(v){v=Number(v)||0;
+ /* a box that scrolls its own content, or the page (VitaSurf) */
+ scrollGo(scrollsPage(this)?W:this,n===1?v:null,n===1?null:v);}});});
 P.tabIndex=0;
 ['onclick','onchange','onsubmit','oninput','onkeydown','onkeyup','onkeypress','onmousedown','onmouseup','onmouseover','onmouseout','onfocus','onblur','onload','onerror','ontouchstart','ontouchend'].forEach(function(h){Object.defineProperty(P,h,{configurable:true,get:function(){return this['__'+h]||null;},set:function(f){this['__'+h]=f;if(typeof f==='function')this.addEventListener(h.slice(2),function(e){return f.call(this,e);});}});});
 P.getBoundingClientRect=function(){var b=NV.__vitaBox(this);if(!b)return {top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};var s=b[12]?[0,0]:viewport(),x=b[0]-s[0],y=b[1]-s[1];return {x:x,y:y,left:x,top:y,width:b[2],height:b[3],right:x+b[2],bottom:y+b[3]};};
@@ -181,7 +181,7 @@ function ivBy(how,a0,a1,p0,p1){
  return (a0<p0)!==big?a0-p0:a1-p1;}
 function ivSides(cs,name){
  return ['Top','Right','Bottom','Left'].map(function(k){return parseFloat(cs[name+k])||0;});}
-function intoView(el,block,inline,page){
+function intoView(el,block,inline,page,how){
  var b=NV.__vitaBox(el),cs,m,r,p,b2,q,o,pad,x,y,dx,dy,pos,own,root=D.documentElement;
  if(!b)return;
  cs=computedStyle(el);m=ivSides(cs,'scrollMargin');pos=cs.position;
@@ -202,31 +202,33 @@ function intoView(el,block,inline,page){
   dx=ivBy(inline,r.l,r.r,x+pad[3],x+b2[4]-pad[1]);
   dy=ivBy(block,r.t,r.b,y+pad[0],y+b2[5]-pad[2]);
   if(!dx&&!dy)continue;
-  NV.__vitaScrollElement(p,dx?Math.round(b2[10]+dx):null,dy?Math.round(b2[11]+dy):null);
-  o=boxOf(p);
+  /* one that goes there smoothly will be there for the ones around it */
+  o=scrollGo(p,dx?Math.round(b2[10]+dx):null,dy?Math.round(b2[11]+dy):null,how);
+  if(o)o=[,,,,,,,,,,o[0],o[1]];else o=boxOf(p);
   dx=o[10]-b2[10];dy=o[11]-b2[11];
   r.l-=dx;r.r-=dx;r.t-=dy;r.b-=dy;}
  if(pos==='fixed')return;
  pad=ivSides(computedStyle(root),'scrollPadding');q=viewport();
  page(ivBy(inline,r.l,r.r,pad[3],q[2]-pad[1]),ivBy(block,r.t,r.b,pad[0],q[3]-pad[2]));}
-function ivPage(dx,dy){
+function ivPage(how){return function(dx,dy){
  var s;
- if(dx||dy){s=viewport();NV.__vitaScrollTo(Math.max(0,Math.round(s[0]+dx)),Math.max(0,Math.round(s[1]+dy)));}}
+ if(dx||dy){s=viewport();scrollGo(W,Math.max(0,Math.round(s[0]+dx)),Math.max(0,Math.round(s[1]+dy)),how);}};}
 var IV={start:1,center:1,end:1,nearest:1};
 P.scrollIntoView=function(arg){
- var block='start',inline='nearest';
+ var block='start',inline='nearest',how;
  if(arg===false)block='end';
  else if(arg&&typeof arg==='object'){
+  how=arg.behavior;
   if(arg.block!==undefined)block=String(arg.block);
   if(arg.inline!==undefined)inline=String(arg.inline);
   if(!IV[block]||!IV[inline])
    throw new TypeError("Failed to execute 'scrollIntoView' on 'Element': The provided value is not a valid enum value of type ScrollLogicalPosition.");}
- intoView(this,block,inline,ivPage);};
+ intoView(this,block,inline,ivPage(how),how);};
 /* where a link to a place in the page goes: the element at the top, less
    what the page keeps for its header */
 NV.__vitaFragmentOffset=function(el){
  var s=viewport(),to=null;
- intoView(el,'start','nearest',function(dx,dy){to=[s[0]+dx,s[1]+dy];});
+ intoView(el,'start','nearest',function(dx,dy){to=[s[0]+dx,s[1]+dy];},'instant');
  return to;};
 /* A disabled form control is not clickable: click() on one dispatches
    nothing at all. Dispatching a click at it explicitly still works,
@@ -1003,13 +1005,13 @@ P.insertAdjacentText=function(where,t){
  * WebKit spelling of a method we already have. */
 /* the page's scrolling element scrolls the page, and any other what is in
    it, if it scrolls at all */
-function elScrollArgs(a,b){if(a&&typeof a==='object')return [a.left,a.top];return [a,b];}
+function elScrollArgs(a,b){if(a&&typeof a==='object')return [a.left,a.top,a.behavior];return [a,b];}
 P.scrollTo=P.scroll=function(a,b){var p=elScrollArgs(a,b);
  if(scrollsPage(this))window.scrollTo(a,b);
- else NV.__vitaScrollElement(this,p[0]===undefined?null:Number(p[0])||0,p[1]===undefined?null:Number(p[1])||0);};
+ else scrollGo(this,p[0]===undefined?null:Number(p[0])||0,p[1]===undefined?null:Number(p[1])||0,p[2]);};
 P.scrollBy=function(a,b){var p=elScrollArgs(a,b);
  if(scrollsPage(this))window.scrollBy(a,b);
- else NV.__vitaScrollElement(this,p[0]===undefined?null:this.scrollLeft+(Number(p[0])||0),p[1]===undefined?null:this.scrollTop+(Number(p[1])||0));};
+ else scrollGo(this,p[0]===undefined?null:this.scrollLeft+(Number(p[0])||0),p[1]===undefined?null:this.scrollTop+(Number(p[1])||0),p[2]);};
 P.scrollIntoViewIfNeeded=function(centre){return this.scrollIntoView(centre===false?{block:'nearest'}:true);};
 P.toggleAttribute=function(n,force){
  checkAttrName(n);
@@ -1966,9 +1968,10 @@ try{Object.defineProperty(W,'length',{configurable:true,get:function(){return D.
 W.screen={colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
 [['width',960],['availWidth',960],['height',544],['availHeight',544]].forEach(function(e){Object.defineProperty(W.screen,e[0],{configurable:true,enumerable:true,get:function(){return Math.round(e[1]/deviceRatio());}});});
 W.focus=W.blur=W.stop=W.print=function(){};
-function scrollArgs(a,b){if(a&&typeof a==='object')return [Number(a.left)||0,Number(a.top)||0];return [Number(a)||0,Number(b)||0];}
-W.scrollTo=W.scroll=function(a,b){var p=scrollArgs(a,b);NV.__vitaScrollTo(p[0],p[1]);};
-W.scrollBy=function(a,b){var p=scrollArgs(a,b),s=viewport();NV.__vitaScrollTo(s[0]+p[0],s[1]+p[1]);};
+/* one of the two left out stays as it is */
+function scrollArg(v){return v===undefined?null:Number(v)||0;}
+W.scrollTo=W.scroll=function(a,b){var p=elScrollArgs(a,b);scrollGo(W,scrollArg(p[0]),scrollArg(p[1]),p[2]);};
+W.scrollBy=function(a,b){var p=elScrollArgs(a,b),s=viewport();scrollGo(W,s[0]+scrollArg(p[0]),s[1]+scrollArg(p[1]),p[2]);};
 /* a page's dialogs, which script waits on (vita/input/vita_dialog.c). Who
    asks is said first, as in any browser: the words are the page's and could
    claim to be anyone's. A frame of another site may open none */
@@ -2015,6 +2018,61 @@ W.prompt=function prompt(){
   return id;};
  W.cancelAnimationFrame=function cancelAnimationFrame(id){delete live[id];};
 })();
+/*
+ * Scrolling by script (VitaSurf): the page, for W, or a box, to x and y,
+ * null for one that stays. Smoothly when how says so, or when it leaves it
+ * to the box's scroll-behavior and that does, as Chrome does it: over the
+ * time its curve takes, stopped by another scroll of the same box, a
+ * finger's or a script's. scrollend is sent when it is over. Gives where a
+ * smooth one is going.
+ */
+var SCROLLS=new Map(),SCROLL_CSS=new WeakMap(),scrollRaf=W.requestAnimationFrame,scrollStill;
+function scrollAt(el){var s;if(el===W){s=viewport();return [s[0],s[1]];}s=boxOf(el);return [s[10],s[11]];}
+function scrollPut(el,x,y){
+ if(el===W){var s=viewport();NV.__vitaScrollTo(x===null?s[0]:x,y===null?s[1]:y);}
+ else NV.__vitaScrollElement(el,x,y);}
+function scrollEnded(el){
+ setTimeout(function(){
+  (el===W?D:el).dispatchEvent(uaEvent(new Event('scrollend',{bubbles:el===W})));},0);}
+/* what its scroll-behavior is, asked again once the document has changed */
+function scrollCss(el){
+ var e=el===W?D.documentElement:el,g=domGen(),c;
+ if(!e||g<0)return false;
+ c=SCROLL_CSS.get(e);
+ if(!c||c[0]!==g){if(sheetsDirty.length)sheetsWrite();
+  c=[g,NV.__vitaStyleMore(e,'','scrollBehavior')==='smooth'];SCROLL_CSS.set(e,c);}
+ return c[1];}
+function scrollGo(el,x,y,how){
+ var from=scrollAt(el),run=SCROLLS.get(el),now,to,b,d;
+ if(run)SCROLLS.delete(el);
+ if(how==='instant'||how!=='smooth'&&!scrollCss(el)){
+  scrollPut(el,x,y);
+  now=scrollAt(el);
+  if(now[0]!==from[0]||now[1]!==from[1])scrollEnded(el);
+  return null;}
+ b=el===W?[D.documentElement.scrollWidth-viewport()[2],D.documentElement.scrollHeight-viewport()[3]]:boxOf(el);
+ if(el!==W)b=[b[8]-b[4],b[9]-b[5]];
+ to=[x,y].map(function(v,i){return v===null?from[i]:Math.max(0,Math.min(Math.round(v),b[i]));});
+ d=Math.max(Math.abs(to[0]-from[0]),Math.abs(to[1]-from[1]));
+ if(!d)return to;
+ if(scrollStill===undefined)
+  scrollStill=!!(W.matchMedia&&W.matchMedia('(prefers-reduced-motion: reduce)').matches);
+ if(scrollStill){scrollPut(el,to[0],to[1]);scrollEnded(el);return null;}
+ run={from:from,to:to,last:from,t:NV.__vitaNow(),ms:Math.sqrt(Math.min(d,5000))/60*1000};
+ SCROLLS.set(el,run);
+ scrollRaf.call(W,function step(){
+  if(SCROLLS.get(el)!==run)return;
+  var at=scrollAt(el),p=Math.min(1,(NV.__vitaNow()-run.t)/run.ms),e,q;
+  /* moved by something else meanwhile: it has gone there instead */
+  if(Math.abs(at[0]-run.last[0])>1||Math.abs(at[1]-run.last[1])>1||
+    el!==W&&!el.isConnected){SCROLLS.delete(el);scrollEnded(el);return;}
+  e=p<0.5?2*p*p:1-2*(1-p)*(1-p);
+  q=[0,1].map(function(i){return Math.round(run.from[i]+(run.to[i]-run.from[i])*e);});
+  scrollPut(el,q[0]===at[0]?null:q[0],q[1]===at[1]?null:q[1]);
+  run.last=scrollAt(el);
+  if(p<1)scrollRaf.call(W,step);
+  else{SCROLLS.delete(el);scrollEnded(el);}});
+ return to;}
 /* requestIdleCallback as its specification has it (VitaSurf): callbacks
    run when the event loop has nothing due (NV.__vitaIdleMs, the time to
    the scheduler's next callback, at most 50 ms), given an IdleDeadline
@@ -11897,7 +11955,7 @@ P.focus=function(o){
   var had=focused===el;
   moveFocus(el,true);
   /* and into view, unless it is there or it was asked not to be */
-  if(!had&&focused===el&&!(o&&o.preventScroll))intoView(el,'nearest','nearest',ivPage);}};
+  if(!had&&focused===el&&!(o&&o.preventScroll))intoView(el,'nearest','nearest',ivPage());}};
 P.blur=function(){if(focused===this)moveFocus(null,false);};
 /* what has focus as the document sees it: the host of the shadow tree
    it is in, and that host's host, out to the document's own tree */

@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Smooth scrolling</title>
+<!-- behavior: smooth, scroll-behavior and scrollend (VitaSurf). The expected
+     values are Chrome's, but for a scroll that stops a smooth one, which
+     stays where it went; Chrome moves it back by what the first had left of
+     its frame. Scroll events are not counted: the harness sends none. -->
+<style>html{scroll-behavior:smooth}#b{width:200px;height:100px;overflow:auto;scroll-behavior:smooth;scroll-snap-type:x mandatory}#i{height:1000px}body{height:5000px;margin:0}</style><div id=b><div id=i></div></div><div id=t style="position:absolute;top:3000px">t</div><script>
+var WANT={
+"computed": "smooth smooth auto x mandatory",
+"css smooth at once": "0",
+"on its way": "true",
+"there": "1000 Dtruetrue,E",
+"instant": "0",
+"its events": "Dtruetrue,E",
+"scrollTop": "0",
+"after": "800",
+"box": "0",
+"box after": "500 bfalse",
+"box instant": "100",
+"into view": "800",
+"into view after": "3000",
+"one stops the other": "2000",
+"and stays": "2000",
+"two by": "2500",
+"past the end": "true",
+"nowhere to go": "",
+"a bad word": "taken"
+},bad=0;
+function say(n,v){if(n==='done'){console.log(bad?'FAIL '+bad:'PASS all');return;}
+ var ok=String(v).trim()===WANT[n].trim();if(!ok)bad++;console.log((ok?'PASS ':'FAIL ')+n+(ok?'':': got '+v+', want '+WANT[n]));}
+var ev=[];addEventListener('scroll',function(){ev.push('s');});addEventListener('scrollend',function(){ev.push('E');});
+document.addEventListener('scrollend',function(e){ev.push('D'+(e.target===document)+e.bubbles);});
+b.addEventListener('scrollend',function(e){ev.push('b'+e.bubbles);});
+function wait(ms){return new Promise(function(r){setTimeout(r,ms);});}
+function sum(){var o=ev.filter(function(x){return x!='s';}).join();ev=[];return o;}
+onload=async function(){
+ say('computed',getComputedStyle(document.documentElement).scrollBehavior+' '+getComputedStyle(b).scrollBehavior+' '+getComputedStyle(document.body).scrollBehavior+' '+getComputedStyle(b).scrollSnapType);
+ await wait(200);ev=[];
+ scrollTo(0,1000);say('css smooth at once',scrollY);await wait(150);say('on its way',scrollY>0&&scrollY<1000);await wait(1500);say('there',scrollY+' '+sum());
+ scrollTo({top:0,behavior:'instant'});say('instant',scrollY);await wait(200);say('its events',sum());
+ document.documentElement.scrollTop=800;say('scrollTop',scrollY);await wait(1500);say('after',scrollY);sum();
+ b.scrollTop=500;say('box',b.scrollTop);await wait(1500);say('box after',b.scrollTop+' '+sum());
+ b.scrollTo({top:100,behavior:'instant'});say('box instant',b.scrollTop);
+ t.scrollIntoView({behavior:'smooth'});say('into view',scrollY);await wait(2000);say('into view after',scrollY);sum();
+ document.documentElement.style.scrollBehavior='auto';
+ scrollTo({top:0,behavior:'smooth'});await wait(100);scrollTo(0,2000);say('one stops the other',scrollY);await wait(1200);say('and stays',scrollY);sum();
+ scrollBy({top:500,behavior:'smooth'});scrollBy({top:500,behavior:'smooth'});await wait(1500);say('two by',scrollY);
+ scrollTo({top:99999,behavior:'smooth'});await wait(2500);say('past the end',scrollY==document.documentElement.scrollHeight-innerHeight);sum();
+ scrollTo({top:scrollY,behavior:'smooth'});await wait(300);say('nowhere to go',sum());
+ try{scrollTo({top:1,behavior:'what'});say('a bad word','taken');}catch(e){say('a bad word',e.name);}
+ say('done','');};
+</script>

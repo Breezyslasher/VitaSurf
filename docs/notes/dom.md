@@ -165,6 +165,10 @@ In quirks mode (`__vitaQuirks`) the body stands for the window: its
 
 A layout made for a script's read during the parse has no boxes for what comes after it, and `getComputedStyle` had taken an element without a box as `display: none`, with no borders, margins or padding. It selects a style for it now (`win_vita_style`, `layout_provisional`).
 
+## Smooth scrolling
+
+Every scroll by script goes through `scrollGo` in `prelude.js`: smoothly where `behavior` says so, or leaves it to a `scroll-behavior: smooth`, over Chrome's time for the distance (the square root of it, in sixtieths of a second), a frame at a time, and stopped by another scroll of the same box, a finger's or a script's. With Animations off in Settings it goes there at once. `scrollend` follows a scroll by script, not yet a finger's. `tests/dom/smooth-scroll.html`.
+
 ## Scrolling into view
 
 `scrollIntoView` (`intoView` in `prelude.js`) goes outward through each scrolling box around the element and then the page, taking `block` (`start` unless given) and `inline` (`nearest`), the element's `scroll-margin` and each box's `scroll-padding`. `focus()` brings its element into view the `nearest` way, unless given `preventScroll`. A fragment NetSurf scrolls to asks the page for the place (`js_fragment_offset`, `NV.__vitaFragmentOffset`), so its margins count there and the boxes around it scroll too. `behavior: smooth` jumps. `tests/dom/scroll-into-view.html`, whose answers are Chrome's.
