@@ -727,9 +727,9 @@ function scopeOnly(q){return !q.tag&&!q.id&&!q.classes.length&&!q.attrs.length&&
  q.pseudos.length===1&&q.pseudos[0].name==='scope';}
 function matchSimple(el,q){if(el.nodeType!==1)return el===SCOPE&&scopeOnly(q);
  if(q.tag){var ns=el.namespaceURI;
-  if(ns===null||ns===undefined||ns===HTML_NS){
-   if(el.tagName!==q.tagUpper)return false;
-  }else if(el.tagName!==q.tag){return false;}}
+  if(ns===HTML_NS){
+   if(el.tagName!==q.tagUpper&&el.tagName!==q.tag)return false;
+  }else if(el.localName!==q.tag){return false;}}
  if(q.id&&el.id!==q.id)return false;
  if(q.classes.length){
   var set=classSet(el);
@@ -904,15 +904,6 @@ function asciiLower(t){
  return String(t).replace(/[A-Z]/g,function(c){
   return String.fromCharCode(c.charCodeAt(0)+32);});}
 (function(){
- ['prefix','namespaceURI'].forEach(function(k){
-  var d=Object.getOwnPropertyDescriptor(P,k);
-  if(!d||!d.get)return;
-  Object.defineProperty(P,k,{configurable:true,get:function(){
-   var v=d.get.call(this);
-   if(v!==undefined&&v!==null)return v;
-   if(k==='namespaceURI')
-    return this.nodeType===1?'http://www.w3.org/1999/xhtml':null;
-   return null;}});});
  /* The local name comes from libdom, which strips a prefix correctly but
     holds an HTML element's name upper-cased; any other's is as written,
     an SVG clipPath's with its capital P (VitaSurf), where every one had
@@ -926,7 +917,7 @@ function asciiLower(t){
    return t?asciiLower(t):'';}
   if(this.nodeType!==1)return v;
   var ns=this.namespaceURI;
-  return ns===null||ns==='http://www.w3.org/1999/xhtml'?asciiLower(v):v;}});})();
+  return ns==='http://www.w3.org/1999/xhtml'?asciiLower(v):v;}});})();
 Object.defineProperty(P,'baseURI',{configurable:true,get:function(){return D.baseURI;}});
 Object.defineProperty(P,'assignedSlot',{configurable:true,get:function(){return null;}});
 Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=this.getAttribute('slot');return v===null?'':v;},set:function(v){this.setAttribute('slot',String(v));}});
@@ -975,7 +966,12 @@ P.hasAttributes=function(){return this.attributes.length>0;};
 P.getAttributeNode=function(n){var v=this.getAttribute(n);return v===null?null:{name:String(n),value:v,specified:true};};
 /* getAttributeNS and the rest of the namespaced set come from the C
    side now, which asks libdom for the namespace it was given. */
-P.getElementsByTagNameNS=function(ns,t){return this.getElementsByTagName(t);};
+P.getElementsByTagNameNS=function(ns,t){return inNamespace(this,ns,t);};
+/* by namespace and local name; "*" is any */
+function inNamespace(root,ns,t){
+ ns=ns===undefined||ns===null||ns===''?null:String(ns);t=String(t);
+ return listOf(root.getElementsByTagName('*')).filter(function(e){
+  return (t==='*'||e.localName===t)&&(ns==='*'||e.namespaceURI===ns);});}
 P.insertAdjacentElement=function(where,el){
  needArgs(arguments.length,2,'insertAdjacentElement');
  var w=String(where).toLowerCase(),parent=this.parentNode;
@@ -1031,9 +1027,42 @@ P.isEqualNode=function(o){
  if(this.nodeType===1)return this.tagName===o.tagName&&this.outerHTML===o.outerHTML;
  return this.textContent===o.textContent;
 };
-P.lookupPrefix=function(){return null;};
-P.lookupNamespaceURI=function(){return 'http://www.w3.org/1999/xhtml';};
-P.isDefaultNamespace=function(ns){return ns==='http://www.w3.org/1999/xhtml';};
+/* Namespaces as a node sees them, by the DOM standard: its element's own
+   name and declarations, then its ancestors'. */
+var XMLNS_NS='http://www.w3.org/2000/xmlns/';
+function nsElement(n){
+ var t=n.nodeType;
+ return t===1?n:t===9?n.documentElement:t===10||t===11?null:
+  t===2?n.ownerElement:n.parentElement;}
+function nsDeclared(e,f){
+ var a=e.attributes,i,r;
+ for(i=0;i<a.length;i++)if(a[i].namespaceURI===XMLNS_NS){
+  r=f(a[i].prefix==='xmlns'?a[i].localName:null,a[i].value);
+  if(r!==undefined)return r;}}
+function nsLocate(n,prefix){
+ var e,r;
+ function own(p,v){return p===prefix?v||null:undefined;}
+ for(e=nsElement(n);e;e=e.parentElement){
+  if(prefix==='xml')return 'http://www.w3.org/XML/1998/namespace';
+  if(prefix==='xmlns')return XMLNS_NS;
+  if(e.namespaceURI!==null&&e.prefix===prefix)return e.namespaceURI;
+  r=nsDeclared(e,own);
+  if(r!==undefined)return r;}
+ return null;}
+P.lookupPrefix=function(ns){
+ var e,r;
+ if(ns===null||ns===undefined||ns==='')return null;
+ ns=String(ns);
+ function own(p,v){return p!==null&&v===ns?p:undefined;}
+ for(e=nsElement(this);e;e=e.parentElement){
+  if(e.namespaceURI===ns&&e.prefix!==null)return e.prefix;
+  r=nsDeclared(e,own);
+  if(r!==undefined)return r;}
+ return null;};
+P.lookupNamespaceURI=function(p){
+ return nsLocate(this,p===null||p===undefined||p===''?null:String(p));};
+P.isDefaultNamespace=function(ns){
+ return nsLocate(this,null)===(ns===null||ns===undefined||ns===''?null:String(ns));};
 P.checkVisibility=function(){return this.isConnected&&getComputedStyle(this).display!=='none';};
 /* Pointer capture routes events to one element; ours already go to the
  * element under the touch, so there is nothing to redirect. */
@@ -3091,6 +3120,9 @@ function Document(){
 try{Object.defineProperty(Document,Symbol.hasInstance,{configurable:true,
  value:function(o){return !!o&&typeof o==='object'&&o.nodeType===9;}});}catch(e){}
 function HTMLDocument(){throw new TypeError('Illegal constructor');}
+try{Object.defineProperty(HTMLDocument,Symbol.hasInstance,{configurable:true,
+ value:function(o){return !!o&&typeof o==='object'&&o.nodeType===9&&
+  (o===D||(NV.__vitaDocKind(o)&7)<2);}});}catch(e){}
 W.Document=Document;W.HTMLDocument=HTMLDocument;
 Document.prototype=DocumentProto;HTMLDocument.prototype=DocumentProto;
 Object.defineProperty(DocumentProto,'constructor',
@@ -3657,7 +3689,29 @@ send:function(body){var self=this;if(this.readyState!==1)return;var data=this._b
 abort:function(){if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}if(this.readyState!==0&&this.readyState!==4){this.readyState=4;this.status=0;this._emit('readystatechange');this._emit('abort');this._emit('loadend');}this.readyState=0;},
 getResponseHeader:function(n){var lines=this._rh.split('\n'),p=String(n).toLowerCase()+':';for(var i=0;i<lines.length;i++){if(lines[i].toLowerCase().indexOf(p)===0)return lines[i].slice(p.length).trim();}return null;},
 getAllResponseHeaders:function(){return this._rh?this._rh.replace(/\n/g,'\r\n'):'';},
-overrideMimeType:function(){}};
+overrideMimeType:function(t){
+ if(this.readyState>=3)throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.",'InvalidStateError');
+ this._mt=String(t);}};
+/* what a response's type is, and the encoding it says its text is in */
+function xhrType(x){return String(x._mt||x.getResponseHeader('content-type')||'');}
+function xhrText(x){
+ var m=/;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(xhrType(x)),d;
+ try{d=new TextDecoder(m?m[1]:'utf-8');}catch(e){d=new TextDecoder();}
+ return d.decode(x._bytes);}
+/* its document: HTML only where one is asked for, and nothing where XML is
+   not well formed */
+function xhrDocument(x){
+ var t=xhrType(x).split(';')[0].trim().toLowerCase(),d=null,k;
+ if(x._bytes==null||!x._bytes.byteLength)return null;
+ if(t==='text/html'){
+  if(x.responseType!=='document')return null;
+  d=NV.__vitaParseDocument(xhrText(x));k=1;}
+ else if(t===''||t==='text/xml'||t==='application/xml'||/\+xml$/.test(t)){
+  k=t==='application/xhtml+xml'?4:t==='image/svg+xml'?5:t==='text/xml'?2:3;
+  d=NV.__vitaParseXML(xhrText(x),k,true);}
+ if(d){NV.__vitaDocKind(d,k,true);
+  Object.defineProperty(d,'__vitaURL',{value:x.responseURL||x._u});}
+ return d;}
 /* responseText and response are read from the bytes when first asked
    for, and kept (VitaSurf): every response had been decoded as text on
    arrival, an arraybuffer's and every fetch()'s too, and Twitch's
@@ -3667,7 +3721,7 @@ Object.defineProperty(XMLHttpRequest.prototype,'responseText',{configurable:true
  get:function(){var rt=this.responseType;
   if(rt!==''&&rt!=='text')throw new W.DOMException("Failed to read the 'responseText' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'text' (was '"+rt+"').",'InvalidStateError');
   if(this._bytes==null)return '';
-  if(this._tx===undefined)this._tx=new TextDecoder().decode(this._bytes);
+  if(this._tx===undefined)this._tx=xhrText(this);
   return this._tx;}});
 Object.defineProperty(XMLHttpRequest.prototype,'response',{configurable:true,enumerable:true,
  get:function(){var rt=this.responseType;
@@ -3677,7 +3731,7 @@ Object.defineProperty(XMLHttpRequest.prototype,'response',{configurable:true,enu
   if(this._rv===undefined){
    if(rt==='json'){try{this._rv=JSON.parse(new TextDecoder().decode(this._bytes));}catch(e){this._rv=null;}}
    else if(rt==='blob')this._rv=new Blob([this._bytes],{type:this.getResponseHeader('content-type')||''});
-   else this._rv=null;}
+   else this._rv=rt==='document'?xhrDocument(this):null;}
   return this._rv;}});
 W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpRequestEventTarget=function(){};
 /* WebSocket (VitaSurf), over curl's ws API in vita/js/websocket.c.
@@ -7993,8 +8047,7 @@ function detachAttr(el,ns,local){
    written, so the node for Foo and for foo is the one node. */
 function attrKey(el,n){
  n=String(n);
- return el.namespaceURI&&el.namespaceURI!=='http://www.w3.org/1999/xhtml'
-  ?n:n.toLowerCase();}
+ return el.namespaceURI!=='http://www.w3.org/1999/xhtml'?n:n.toLowerCase();}
 function rawAttrList(el){return rawAttrs?rawAttrs.call(el):[];}
 function rawByName(el,n){
  var name=attrKey(el,n),raw=rawAttrList(el),i;
@@ -9806,48 +9859,101 @@ W.TreeWalker=TreeWalker;W.NodeIterator=NodeIterator;
 W.MutationRecord=function(){this.type='';this.target=null;this.addedNodes=[];
  this.removedNodes=[];this.previousSibling=null;this.nextSibling=null;
  this.attributeName=null;this.attributeNamespace=null;this.oldValue=null;};
-/* XPath, for the subset a page actually writes: a path of element names,
- * an id() call, and the // descendant step. Anything else gives an empty
- * result, which is what an unsupported expression gave before. */
-function XPathResult(nodes,type){this.resultType=type||4;this._n=nodes;this._i=0;
- this.snapshotLength=nodes.length;this.invalidIteratorState=false;
- this.numberValue=nodes.length;this.booleanValue=nodes.length>0;
- this.stringValue=nodes.length?(nodes[0].textContent||''):'';
- this.singleNodeValue=nodes.length?nodes[0]:null;}
-XPathResult.prototype.iterateNext=function(){return this._i<this._n.length?this._n[this._i++]:null;};
-XPathResult.prototype.snapshotItem=function(i){return this._n[i]===undefined?null:this._n[i];};
+/* XPath: what an expression gives, and the calls that ask for it. The
+   expressions themselves are a unit of their own (xpath.js). */
+var XPR=new WeakMap();
+function XPathResult(){throw new TypeError('Illegal constructor');}
+function xpState(r){
+ var s=XPR.get(r);
+ if(!s)throw new TypeError('Illegal invocation');
+ return s;}
+function xpAttr(name,what,get){
+ Object.defineProperty(XPathResult.prototype,name,{configurable:true,enumerable:true,
+  get:function(){
+   var s=xpState(this),v=get(s);
+   if(v===undefined)throw new TypeError("Failed to read the '"+name+
+    "' property from 'XPathResult': The result type is not "+what+'.');
+   return v;}});}
+xpAttr('resultType','',function(s){return s.t;});
+xpAttr('numberValue','a number',function(s){return s.t===1?s.v:undefined;});
+xpAttr('stringValue','a string',function(s){return s.t===2?s.v:undefined;});
+xpAttr('booleanValue','a boolean',function(s){return s.t===3?s.v:undefined;});
+xpAttr('singleNodeValue','a single node',function(s){return s.t>7?s.v[0]||null:undefined;});
+xpAttr('snapshotLength','a snapshot',function(s){return s.t===6||s.t===7?s.v.length:undefined;});
+xpAttr('invalidIteratorState','',function(){return false;});
+XPathResult.prototype.iterateNext=function(){
+ var s=xpState(this);
+ if(s.t!==4&&s.t!==5)throw new TypeError("Failed to execute 'iterateNext' on 'XPathResult': The result type is not an iterator.");
+ return s.i<s.v.length?s.v[s.i++]:null;};
+XPathResult.prototype.snapshotItem=function(i){
+ var s=xpState(this);
+ if(s.t!==6&&s.t!==7)throw new TypeError("Failed to execute 'snapshotItem' on 'XPathResult': The result type is not a snapshot.");
+ return s.v[i>>>0]||null;};
 ['ANY_TYPE','NUMBER_TYPE','STRING_TYPE','BOOLEAN_TYPE','UNORDERED_NODE_ITERATOR_TYPE',
  'ORDERED_NODE_ITERATOR_TYPE','UNORDERED_NODE_SNAPSHOT_TYPE','ORDERED_NODE_SNAPSHOT_TYPE',
  'ANY_UNORDERED_NODE_TYPE','FIRST_ORDERED_NODE_TYPE'].forEach(function(k,i){XPathResult[k]=i;});
 W.XPathResult=XPathResult;
-function xpathToCss(x){
- x=String(x).trim();
- var m=/^id\(['"]([^'"]+)['"]\)$/.exec(x);
- if(m)return '#'+m[1];
- if(!/^[\/.]/.test(x))return null;
- if(/[()@\[\]|]/.test(x))return null;   /* predicates and functions: not here */
- return x.replace(/^\.?\/\//,' ').replace(/\/\//g,' ').replace(/\//g,' > ')
-  .replace(/\s+/g,' ').trim().replace(/^> /,'');}
-D.evaluate=function(expr,ctx,resolver,type){
- var css=xpathToCss(expr),nodes=[];
- if(css){try{nodes=(ctx&&ctx.querySelectorAll?ctx:D).querySelectorAll(css);}catch(e){nodes=[];}}
- return new XPathResult(nodes,type);};
-D.createExpression=function(expr){return {evaluate:function(ctx,type){
- return D.evaluate(expr,ctx,null,type);}};};
-D.createNSResolver=function(n){return function(){return null;};};
+function xpCompile(text,resolver,who){
+ var X=NV.__vitaXPath;
+ text=String(text);
+ if(!X){NV.__vitaRunUnit('xpath','an XPath expression');X=NV.__vitaXPath;}
+ try{
+  return X.compile(text,function(p){
+   var u=null;
+   if(p==='xml')return 'http://www.w3.org/XML/1998/namespace';
+   if(typeof resolver==='function')u=resolver(p);
+   else if(resolver&&typeof resolver.lookupNamespaceURI==='function')
+    u=resolver.lookupNamespaceURI(p);
+   if(u===null||u===undefined||u==='')throw new DOMException(
+    "Failed to execute '"+who+"': The string '"+text+
+    "' contains unresolvable namespaces.",'NamespaceError');
+   return String(u);});
+ }catch(e){
+  if(e!=='syntax')throw e;
+  throw new DOMException("Failed to execute '"+who+"': The string '"+text+
+   "' is not a valid XPath expression.",'SyntaxError');}}
+function xpEvaluate(run,node,type,who){
+ var v,r,t=Number(type)>>>0&0xffff,set,X=NV.__vitaXPath;
+ if(!node||typeof node!=='object'||typeof node.nodeType!=='number')
+  throw new TypeError("Failed to execute '"+who+"': parameter 2 is not of type 'Node'.");
+ v=run(node);set=typeof v==='object';
+ if(t===0)t=set?4:typeof v==='number'?1:typeof v==='string'?2:3;
+ else if(t>9)throw new DOMException("Failed to execute '"+who+
+  "': The result type provided is invalid.",'NotSupportedError');
+ else if(t<4)v=t===1?X.num(v):t===2?X.str(v):X.bool(v);
+ else if(!set)throw new TypeError("Failed to execute '"+who+
+  "': The result is not a node set, and therefore cannot be converted to the desired type.");
+ r=Object.create(XPathResult.prototype);
+ XPR.set(r,{t:t,v:v,i:0});
+ return r;}
+function XPathExpression(){throw new TypeError('Illegal constructor');}
+XPathExpression.prototype.evaluate=function(node,type){
+ return xpEvaluate(XPR.get(this),node,type,"evaluate' on 'XPathExpression");};
+W.XPathExpression=XPathExpression;
+D.evaluate=function(expr,node){
+ var resolver=arguments[2],type=arguments[3];
+ return xpEvaluate(xpCompile(expr,resolver,"evaluate' on 'Document"),node,type,
+  "evaluate' on 'Document");};
+D.createExpression=function(expr,resolver){
+ var e=Object.create(XPathExpression.prototype);
+ XPR.set(e,xpCompile(expr,resolver,"createExpression' on 'Document"));
+ return e;};
+D.createNSResolver=function(n){return n;};
 W.XPathEvaluator=function(){};
 W.XPathEvaluator.prototype.evaluate=function(e,c,r,t){return D.evaluate(e,c,r,t);};
-W.XPathEvaluator.prototype.createExpression=function(e){return D.createExpression(e);};
-W.XPathEvaluator.prototype.createNSResolver=function(n){return D.createNSResolver(n);};
+W.XPathEvaluator.prototype.createExpression=function(e,r){return D.createExpression(e,r);};
+W.XPathEvaluator.prototype.createNSResolver=function(n){return n;};
 D.createAttributeNS=function(ns,n){
  var a=new Attr(null,String(n),''),q=String(n),c=q.indexOf(':');
  a.namespaceURI=(ns===''||ns===null||ns===undefined)?null:String(ns);
  a.prefix=c>0?q.slice(0,c):null;
  a.localName=c>0?q.slice(c+1):q;
  return a;};
-D.createCDATASection=function(t){return D.createTextNode(t);};
-D.createProcessingInstruction=function(t,d){return D.createComment('');};
-D.getElementsByTagNameNS=function(ns,t){return D.getElementsByTagName(t);};
+D.createCDATASection=function(t){throw noCData();};
+D.createProcessingInstruction=function(t,d){
+ return D.adoptNode(D.implementation.createDocument(null,null,null)
+  .createProcessingInstruction(t,d));};
+D.getElementsByTagNameNS=function(ns,t){return inNamespace(D,ns,t);};
 D.moveBefore=function(n,ref){var e=D.documentElement;return e?e.insertBefore(n,ref||null):n;};
 D.getAnimations=function(){return [];};
 D.getBoxQuads=function(){return [];};
@@ -9873,6 +9979,12 @@ W.DOMImplementation=function(){};
  * Document interface that a node does not already answer to, added to
  * the shared prototype and guarded on being a document. */
 function isDoc(n){return !!n&&n.nodeType===9;}
+/* What a node's document is, where script made it (xmldoc.h): one of XML
+   has its names as they were written, and its markup is XML's. */
+var DOC_TYPES=['','text/html','text/xml','application/xml',
+ 'application/xhtml+xml','image/svg+xml'];
+function docKind(n){return NV.__vitaDocKind(n)&7;}
+function isXml(n){return docKind(n)>1;}
 function docElement(d){
  var c=d.childNodes,i;
  for(i=0;i<c.length;i++)if(c[i].nodeType===1)return c[i];
@@ -9880,8 +9992,12 @@ function docElement(d){
 function docChild(d,tag){
  var de=docElement(d),c,i;
  if(!de)return null;
+ if(isXml(d)){
+  if(de.namespaceURI!==HTML_NS||de.localName!=='html')return null;
+  tag=tag.toLowerCase();}
  c=de.childNodes;
- for(i=0;i<c.length;i++)if(c[i].nodeType===1&&c[i].tagName===tag)return c[i];
+ for(i=0;i<c.length;i++)if(c[i].nodeType===1&&c[i].tagName===tag&&
+  c[i].namespaceURI===HTML_NS)return c[i];
  return null;}
 function docOverride(name,get,set){
  var d=Object.getOwnPropertyDescriptor(P,name);
@@ -9907,7 +10023,7 @@ docOverride('body',function(){
 function titleElement(d){
  var l=d.getElementsByTagName('title'),i,e,ns;
  for(i=0;i<l.length;i++){e=l[i];ns=e.namespaceURI;
-  if(ns===null||ns===undefined||ns===HTML_NS)return e;}
+  if(ns===HTML_NS)return e;}
  return null;}
 function titleGet(){
  var t=titleElement(this);
@@ -9944,7 +10060,24 @@ docOverride('title',titleGet,titleSet);
      its own subtree search */
   if(m==='querySelector'&&de.matches&&arguments[0]){
    try{if(de.matches(arguments[0]))return de;}catch(e){throw docSelector(e,arguments[0],m);}}
+  if(mode<0){
+   /* by the whole name in XML, its prefix and its capitals */
+   var a=arguments,t=String(a[0]),x=m==='getElementsByTagName'&&t!=='*'&&isXml(this),
+    l=listOf(orig.apply(de,x?['*']:a)),hit=function(e){return e.tagName===t;};
+   if(x)return (hit(de)?[de]:[]).concat(l.filter(hit));
+   if(m==='getElementsByTagName'?t==='*'||de.localName===t.toLowerCase():
+      m==='getElementsByName'?de.getAttribute('name')===t:
+      t.trim()!==''&&t.trim().split(/[ \t\n\f\r]+/).every(function(c){
+       return classSet(de).indexOf(c)>=0;}))l.unshift(de);
+   return l;}
   try{return orig.apply(de,arguments);}catch(e){throw docSelector(e,arguments[0],m);}};});
+/* a prefix in the name asked of an element of XML is part of it */
+(function(){var by=P.getElementsByTagName;
+ P.getElementsByTagName=function(t){
+  t=String(t);
+  if(this.nodeType===1&&t!=='*'&&isXml(this))
+   return listOf(by.call(this,'*')).filter(function(e){return e.tagName===t;});
+  return by.call(this,t);};})();
 /* The four selector calls as native functions (VitaSurf): a selector of
    type, #id, .class and [attribute] tests is answered in C without a
    JavaScript frame, and anything else is handed to the function each
@@ -9979,7 +10112,34 @@ Object.keys(DOC_MAKE).forEach(function(m){
   var n=NV.__vitaCreateIn?NV.__vitaCreateIn(this,DOC_MAKE[m],
    a===undefined?'':String(a)):null;
   return n||D[m](a);};});
-P.createElementNS=function(ns,t){return this.createElement(t);};
+/* in a document of XML a name keeps its capitals, and an element is in no
+   namespace unless the document is XHTML's */
+(function(){
+ var html=P.createElement;
+ function made(d,kind,a,b){
+  if(!isDoc(d))throw new TypeError('Illegal invocation');
+  return NV.__vitaCreateIn(d,kind,String(a),b);}
+ P.createElement=function(t){
+  var k=isDoc(this)?docKind(this):0;
+  if(k<2)return html.apply(this,arguments);
+  checkLocalName(t);
+  return made(this,1,t,k===4?HTML_NS:null);};
+ P.createElementNS=function(ns,t){
+  needArgs(arguments.length,2,'createElementNS');
+  checkElementName(t);
+  nsExtract(ns,t,'createElementNS');
+  return made(this,1,t,ns===undefined||ns===''?null:ns);};
+ P.createCDATASection=function(t){
+  if(!isXml(this))throw noCData();
+  if(String(t).indexOf(']]>')>=0)throw badName();
+  return made(this,4,t);};
+ P.createProcessingInstruction=function(t,d){
+  if(!nameOk(String(t))||String(d).indexOf('?>')>=0)throw badName();
+  return made(this,7,t,String(d));};})();
+function noCData(){
+ return new DOMException("Failed to execute 'createCDATASection' on "+
+  "'Document': This operation is not supported for HTML documents.",
+  'NotSupportedError');}
 /* Adoption: a node inserted into a fragment of this document becomes this
    document's (libdom adopts it in place), and leaves it again with no
    parent. importNode is that, on a copy. They handed back the node as it
@@ -10009,9 +10169,10 @@ D.adoptNode=function(n){return adoptInto(D,n);};
    when deep. There was no cloneNode on the page's document, and a parsed
    document's gave null. */
 function cloneDocument(src,deep){
- var html=src===D||src.contentType==='text/html';
+ var html=src===D||!isXml(src);
  var d=html?D.implementation.createHTMLDocument(''):
-  D.implementation.createDocument(null,null,null);
+  D.implementation.createDocument(null,null,null),kind=src===D?1:NV.__vitaDocKind(src);
+ if(kind)NV.__vitaDocKind(d,kind&7,src===D||kind>7);
  /* guarded: a child that will not go must not loop forever */
  var guard=0,f;
  while((f=d.firstChild)&&guard++<64){d.removeChild(f);if(d.firstChild===f)break;}
@@ -10020,6 +10181,10 @@ function cloneDocument(src,deep){
   var k=src.childNodes||(src.documentElement?[src.documentElement]:[]),i;
   for(i=0;i<k.length;i++){
    if(k[i].nodeType===10&&html)continue;
+   if(k[i].nodeType===10){
+    try{d.appendChild(D.implementation.createDocumentType(k[i].name,
+     k[i].publicId,k[i].systemId));}catch(e){}
+    continue;}
    try{d.appendChild(d.importNode(k[i],true));}catch(e){}}}
  return d;}
 D.cloneNode=function(deep){return cloneDocument(D,!!deep);};
@@ -10060,8 +10225,17 @@ Object.defineProperty(P,'implementation',{configurable:true,
   return this.__vitaImpl;}});
 Object.defineProperty(P,'defaultView',{configurable:true,
  get:function(){return isDoc(this)?null:undefined;}});
+/* an XPath expression is evaluated the same whichever document is asked */
+['evaluate','createExpression','createNSResolver'].forEach(function(k){
+ P[k]=function(){
+  if(!isDoc(this))throw new TypeError('Illegal invocation');
+  return D[k].apply(D,arguments);};});
+Object.defineProperty(P,'rootElement',{configurable:true,get:function(){
+ var e=isDoc(this)?docElement(this):null;
+ return e&&e.namespaceURI==='http://www.w3.org/2000/svg'&&e.localName==='svg'?e:isDoc(this)?null:undefined;}});
 Object.defineProperty(P,'contentType',{configurable:true,
- get:function(){return isDoc(this)?'text/html':undefined;}});
+ get:function(){return isDoc(this)?DOC_TYPES[docKind(this)]||'text/html':
+  undefined;}});
 /* A document made here (createHTMLDocument, DOMParser) has the metadata a
    document has: it was all undefined, and code that reads a parsed
    document's URL or characterSet took it for something else. */
@@ -10078,7 +10252,9 @@ Object.defineProperty(P,'contentType',{configurable:true,
     if(isDoc(this))return;
     if(d&&d.set)d.set.call(this,v);
     else Object.defineProperty(this,k,{value:v,writable:true,configurable:true,enumerable:true});}});}
- function url(doc){return doc.__vitaURL||'about:blank';}
+ /* one parsed from text has the page's address */
+ function url(doc){return doc.__vitaURL||
+  (NV.__vitaDocKind(doc)&8?D.URL:'about:blank');}
  docProp('URL',url);docProp('documentURI',url);
  ['characterSet','charset','inputEncoding'].forEach(function(k){
   docProp(k,function(){return 'UTF-8';});});
@@ -10100,10 +10276,17 @@ Object.defineProperty(P,'doctype',{configurable:true,
 
 W.DOMParser=W.DOMParser||function(){};
 W.DOMParser.prototype.parseFromString=function(str,type){
- var d=NV.__vitaParseDocument?NV.__vitaParseDocument(String(str)):null;
- if(d)return d;
- /* the parser is not there: at least give back something with a body */
- var f=D.createElement('div');f.innerHTML=String(str);return f;};
+ var k,d;
+ needArgs(arguments.length,2,'parseFromString');
+ str=String(str);k=DOC_TYPES.indexOf(type=String(type));
+ if(k<1)throw new TypeError("Failed to execute 'parseFromString' on "+
+  "'DOMParser': The provided value '"+type+
+  "' is not a valid enum value of type SupportedType.");
+ if(k>1)return NV.__vitaParseXML(str,k)||scratchDocument('');
+ d=NV.__vitaParseDocument(str);
+ if(!d)return scratchDocument('');
+ NV.__vitaDocKind(d,1,true);
+ return d;};
 W.Document.parseHTML=W.Document.parseHTMLUnsafe=function(str){
  return new W.DOMParser().parseFromString(String(str),'text/html');};
 
@@ -10120,9 +10303,16 @@ P.replaceData=function(o,c,s){this.deleteData(o,c);this.insertData(o,s);};
 (function(){var d=Object.getOwnPropertyDescriptor(P,'data');
  Object.defineProperty(P,'data',{configurable:true,
   get:function(){var t=this.nodeType;
-   return (t===3||t===8)?String(this.textContent||''):d.get.call(this);},
+   return t===7?String(this.nodeValue||''):
+    t===3||t===4||t===8?String(this.textContent||''):d.get.call(this);},
   set:function(v){var t=this.nodeType;
-   if(t===3||t===8)this.textContent=String(v);else d.set.call(this,v);}});})();
+   if(t===7)this.nodeValue=String(v);
+   else if(t===3||t===4||t===8)this.textContent=String(v);else d.set.call(this,v);}});})();
+/* a processing instruction's target is its name */
+(function(){var d=Object.getOwnPropertyDescriptor(P,'target');
+ if(d&&d.get)Object.defineProperty(P,'target',{configurable:true,
+  get:function(){return this.nodeType===7?this.nodeName:d.get.call(this);},
+  set:function(v){if(this.nodeType!==7)d.set.call(this,v);}});})();
 P.splitText=function(o){var t=String(this.textContent||'');
  var n=D.createTextNode(t.slice(o));this.textContent=t.slice(0,o);
  if(this.parentNode)this.parentNode.insertBefore(n,this.nextSibling);
@@ -12950,8 +13140,12 @@ W.TextEncoder.prototype.encodeInto=function(s,dest){
  return {read:read,written:w};};
 
 Object.defineProperty(W.XMLHttpRequest.prototype,'responseXML',{configurable:true,
- get:function(){if(!this.responseText)return null;
-  var d=D.createElement('div');d.innerHTML=this.responseText;return d;}});
+ get:function(){
+  var t=this.responseType;
+  if(t!==''&&t!=='document')throw new DOMException("Failed to read the 'responseXML' property from 'XMLHttpRequest': The value is only accessible if the object's 'responseType' is '' or 'document' (was '"+t+"').",'InvalidStateError');
+  if(this.readyState!==4)return null;
+  if(this._rv===undefined)this._rv=xhrDocument(this);
+  return this._rv;}});
 Object.defineProperty(RADIO_LIST,'name',{value:'RadioNodeList',configurable:true});
 Object.setPrototypeOf(RADIO_LIST.prototype,NodeList.prototype);
 Object.defineProperty(RADIO_LIST.prototype,Symbol.toStringTag,
@@ -13547,7 +13741,30 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
     g=parseInContext(this,v===null?'':String(v));
     while(g.firstChild)f.appendChild(g.firstChild);
     return;}
+   if(isXml(this)){
+    var x=parseXmlIn(this,v===null?'':String(v));
+    while(this.firstChild)this.removeChild(this.firstChild);
+    while(x.firstChild)this.appendChild(x.firstChild);
+    return;}
    if(d&&d.set)d.set.call(this,v);}});
+ /* markup for a place in an XML document, its prefixes those in scope
+    there: the element with it in, whose children are to be taken */
+ function parseXmlIn(el,v){
+  var e,i,a,seen={},s='<x',r;
+  for(e=el;e&&e.nodeType===1;e=e.parentNode){
+   a=e.attributes;
+   for(i=0;i<a.length;i++)
+    if(/^xmlns(:|$)/.test(a[i].name)&&!seen[a[i].name]){
+     seen[a[i].name]=1;
+     s+=' '+a[i].name+'="'+escAttr(a[i].value).replace(/</g,'&lt;')+'"';}}
+  if(!seen.xmlns&&el.namespaceURI&&!el.prefix)
+   s+=' xmlns="'+escAttr(el.namespaceURI)+'"';
+  r=NV.__vitaParseXML(s+'>'+v+'</x>',docKind(el),true);
+  if(!r||r.childNodes.length!==1)
+   throw new DOMException("Failed to set the 'innerHTML' property on "+
+    "'Element': The provided markup is invalid XML, and therefore cannot "+
+    'be inserted into an XML document.','SyntaxError');
+  return r.documentElement;}
  Object.defineProperty(P,'outerHTML',{configurable:true,
   get:function(){var v=SER(this,true);return v!==undefined?v:ser(this);},
   set:function(h){
@@ -13557,7 +13774,13 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
    if(p.nodeType===9)throw hierarchy(
     'The element is the document element.');
    /* null means the empty string here, not the word */
-   var f=parseInContext(p,h===null?'':String(h));
+   var f,x;
+   if(isXml(p)){
+    x=parseXmlIn(p.nodeType===1?p:this,h===null?'':String(h));
+    while(x.firstChild)p.insertBefore(x.firstChild,this);
+    p.removeChild(this);
+    return;}
+   f=parseInContext(p,h===null?'':String(h));
    p.insertBefore(f,this);
    p.removeChild(this);}});
  P.getHTML=function(o){
@@ -13567,7 +13790,17 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
   try{return (this.nodeType===1?shadowPart(this):'')+inner(isTemplate(this)?this.content:this);}
   finally{shOpt=prev;}};
  W.XMLSerializer.prototype.serializeToString=function(n){
-  return n&&n.nodeType!==undefined?ser(n):String(n);};
+  var v;
+  if(!n||typeof n!=='object'||typeof n.nodeType!=='number')
+   throw new TypeError("Failed to execute 'serializeToString' on "+
+    "'XMLSerializer': parameter 1 is not of type 'Node'.");
+  if(n===D){
+   v='';
+   if(D.doctype)v=this.serializeToString(D.doctype);
+   return v+this.serializeToString(D.documentElement);}
+  if(n.nodeType===2)return escAttr(n.value);
+  v=NV.__vitaSerialize(n,true,true);
+  return v===undefined?ser(n):v;};
 })();
 
 /* --- assignment to a read-only property --------------------------------

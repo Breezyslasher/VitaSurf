@@ -168,3 +168,18 @@ A layout made for a script's read during the parse has no boxes for what comes a
 ## Scrolling into view
 
 `scrollIntoView` (`intoView` in `prelude.js`) goes outward through each scrolling box around the element and then the page, taking `block` (`start` unless given) and `inline` (`nearest`), the element's `scroll-margin` and each box's `scroll-padding`. `focus()` brings its element into view the `nearest` way, unless given `preventScroll`. A fragment NetSurf scrolls to asks the page for the place (`js_fragment_offset`, `NV.__vitaFragmentOffset`), so its margins count there and the boxes around it scroll too. `behavior: smooth` jumps. `tests/dom/scroll-into-view.html`, whose answers are Chrome's.
+
+## XML documents
+
+`DOMParser` and `XMLHttpRequest` parse XML, XHTML and SVG with expat (`vita/js/xmldoc.c`), where every type had gone through the HTML parser and a document's root was `<html>`. What a document is (its content type, whether it was parsed, its XML declaration) is kept on the document itself as user data (`vita_doc_info`; `NV.__vitaDocKind` in script), since a wrapper may be collected and made again. An ill formed document says so in a `parsererror`, as browsers' do; `responseXML` is null instead. Nesting (512), nodes (200,000) and text with its entities put in (16 MB) are capped, and no DTD or external entity is read.
+
+An element in no namespace has the namespace `""` in libdom, and none at all where an HTML document's `createElement` made it, which is HTML's: ask `namespaceURI`, which tells them apart, or `ser_is_html`. These documents are of libdom's HTML kind, since an element moved into the page is taken for a `dom_html_element` (`tests/dom/xml-into-page.html`), so an XHTML element's name is held in capitals and put in small letters where script reads it (`xml_html_name`); one written with capitals loses them. A prefixed XHTML element (`h:select`) is laid out as what it is, but the prelude's members that go by `tagName` do not know it.
+
+`XMLSerializer`, and `innerHTML` in an XML document, are written in C by the DOM Parsing standard's steps (`xser_element` in `qjs.c`), with the prefixes in scope on the C stack.
+
+libdom's calls without a namespace find an attribute by its whole name, prefix and all (patch 0818): `getAttribute('xlink:href')` of an SVG `<use>` had been null, and setting it had added a second one, which icon code does on many sites. An element is a form field, a table and so on in the HTML namespace alone.
+
+XPath is a unit (`vita/js/xpath.js`) that runs when an expression is first evaluated: the whole of XPath 1.0, compiled to closures. `//x` is a search in C unless a predicate asks for a place. A result in no order is given in document order here, where Chrome gives it as found.
+
+`tests/dom/xml-documents.html` and `xpath.html` hold Chrome's answers.
+

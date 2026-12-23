@@ -609,7 +609,14 @@ for(k in byTag){
  'title:Title tspan:TSpan use:Use view:View').split(' ').forEach(function(p){
  var t=p.split(':'),o=PROTO['SVG'+t[1]+'Element'];
  if(o)byName['svg:'+t[0]]=o;});
-setProtos({element:E,html:P,unknown:PROTO.HTMLUnknownElement,
+/* a document of XML is an XMLDocument, with all that any has */
+var XDOC=Object.create(DOCP),XF=W.XMLDocument;
+define(XDOC,Symbol.toStringTag,{configurable:true,value:'XMLDocument'});
+if(typeof XF==='function'){
+ define(XDOC,'constructor',{value:XF,writable:true,configurable:true});
+ define(XF,'name',{value:'XMLDocument',configurable:true});
+ define(XF,'prototype',{value:XDOC,writable:false});}
+setProtos({element:E,xmldoc:XDOC,html:P,unknown:PROTO.HTMLUnknownElement,
  svg:PROTO.SVGElement,text:PROTO.Text,cdata:PROTO.CDATASection,
  comment:PROTO.Comment,pi:PROTO.ProcessingInstruction,
  fragment:PROTO.DocumentFragment,shadow:PROTO.ShadowRoot,

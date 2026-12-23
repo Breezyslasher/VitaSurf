@@ -87,6 +87,8 @@ UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){
 UNITS.eme={lazy:!!NV.__vitaMseKey&&!!NV.__vitaEmeEl,props:function(){
  return onWindow(['MediaKeySystemAccess','MediaKeys','MediaKeySession',
   'MediaKeyStatusMap','MediaKeyMessageEvent','MediaEncryptedEvent'],CW);}};
+/* nothing of it shows: document.evaluate and its like run it by name */
+UNITS.xpath={lazy:true,props:function(){return [];}};
 
 var LAZY=[];
 Object.keys(UNITS).forEach(function(name){

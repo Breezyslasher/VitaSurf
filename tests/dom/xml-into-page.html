@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<title>XML elements moved into the page</title>
+<!-- Elements parsed or made in another document, form fields and a name that is
+HTML's in no namespace among them, are styled and laid out once they are in the
+page: libdom's plain ones were read as its larger HTML ones, and ended the
+browser. -->
+<body><script>
+var d=new DOMParser().parseFromString('<div xmlns="http://www.w3.org/1999/xhtml"><input value="q"/><select><option>a</option></select><p style="color:red">x</p><img src="z"/><input/><table><tr><td>c</td></tr></table><iframe/><video/><textarea>t</textarea><svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"><path d="M0 0h9"/></svg><form><button>b</button></form><style>p{}</style><canvas/></div>','text/xml');
+document.body.appendChild(d.documentElement);
+document.body.appendChild(document.createElementNS(null,'INPUT'));document.body.appendChild(document.createElementNS('http://www.w3.org/2000/svg','SELECT'));
+var e=document.implementation.createDocument('http://www.w3.org/1999/xhtml','html',null),i=e.createElement('input');i.value='z';document.body.appendChild(i);
+setTimeout(function(){document.querySelectorAll('*').forEach(function(x){x.offsetWidth;x.id='k';x.value});
+var sel=document.querySelector('select'),n=[].filter.call(document.querySelectorAll('*'),function(e){return e instanceof HTMLInputElement;}).length;
+console.log((n===3?'PASS':'FAIL')+' fields, and an INPUT in no namespace is none: '+n);
+console.log((i.tagName==='INPUT'&&i.value==='z'?'PASS':'FAIL')+' a field made in another document');
+console.log((sel&&sel.options.length===1?'PASS':'FAIL')+' a select');
+var p=document.querySelector('p');
+console.log((getComputedStyle(p).color==='rgb(255, 0, 0)'&&p.offsetHeight>0?'PASS':'FAIL')+' a paragraph');
+document.body.textContent='';
+console.log('PASS still here');},500);
+</script>

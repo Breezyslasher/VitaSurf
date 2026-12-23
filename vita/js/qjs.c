@@ -90,6 +90,7 @@
 #include "codec.h"
 #include "url.h"
 #include "ifaces.h"
+#include "xmldoc.h"
 #include "precompile.h"
 
 /* JavaScript's share of the C stack: see js_newheap. */
@@ -123,7 +124,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 8	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 9	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -260,6 +261,7 @@ enum {
 	NP_TEXT, NP_CDATA, NP_COMMENT, NP_PI,
 	NP_FRAGMENT, NP_SHADOW, NP_DOCTYPE,
 	NP_DOCUMENT,	/* a document other than the window's */
+	NP_XMLDOC,	/* one of XML */
 	NP_BYNAME,	/* "DIV", "svg:svg": the ones with their own */
 	NP_COUNT
 };
@@ -2157,6 +2159,36 @@ static bool name_copy(dom_string *d, char *out, size_t size, bool upper)
 	return true;
 }
 
+/** The document of a node, or the node that is one; NULL if none. The
+ * caller's reference. */
+static struct dom_document *doc_of_node(struct dom_node *n)
+{
+	struct dom_document *doc = NULL;
+	dom_node_type type;
+
+	if (n == NULL || dom_node_get_node_type(n, &type) != DOM_NO_ERR) {
+		return NULL;
+	}
+	if (type == DOM_DOCUMENT_NODE) {
+		dom_node_ref(n);
+		return (struct dom_document *)n;
+	}
+	if (dom_node_get_owner_document(n, &doc) != DOM_NO_ERR) {
+		return NULL;
+	}
+	return doc;
+}
+
+static bool ser_is_html(dom_string *ns);
+
+/** Whether a document is one of XML (xmldoc.h). */
+static bool doc_is_xml(struct dom_document *doc)
+{
+	const struct vita_doc_info *info = vita_doc_info(doc);
+
+	return info != NULL && info->type >= VITA_DOC_TEXT_XML;
+}
+
 /*
  * What a node inherits from (VitaSurf), referenced, or JS_UNDEFINED for
  * the class's own. Every node shared one prototype that carried every
@@ -2187,7 +2219,10 @@ static JSValue node_proto_for(JSContext *ctx, jsthread *thread,
 	case DOM_COMMENT_NODE: which = NP_COMMENT; break;
 	case DOM_PROCESSING_INSTRUCTION_NODE: which = NP_PI; break;
 	case DOM_DOCUMENT_TYPE_NODE: which = NP_DOCTYPE; break;
-	case DOM_DOCUMENT_NODE: which = NP_DOCUMENT; break;
+	case DOM_DOCUMENT_NODE:
+		which = doc_is_xml((struct dom_document *)node) ?
+			NP_XMLDOC : NP_DOCUMENT;
+		break;
 	case DOM_DOCUMENT_FRAGMENT_NODE:
 		host = shadow_host_of(node);
 		which = host != NULL ? NP_SHADOW : NP_FRAGMENT;
@@ -3294,14 +3329,62 @@ static JSValue str_result(JSContext *ctx, dom_string *s)
 
 /* --- node getters --- */
 
+/** Whether script has made a document of XML yet: most pages make none. */
+static bool xml_docs;
+
+/*
+ * An HTML element's name in a document of XML, where it is in small letters
+ * and libdom holds capitals (xmldoc.c); undefined where a name is as it is
+ * held. Takes the name's reference where it answers.
+ */
+static JSValue xml_html_name(JSContext *ctx, struct dom_node *node,
+			     dom_string *s)
+{
+	struct dom_document *doc;
+	dom_string *ns = NULL;
+	JSValue r = JS_UNDEFINED;
+	const char *p;
+	char *low;
+	size_t n, i;
+	bool html;
+
+	dom_node_get_namespace(node, &ns);
+	html = ns != NULL && ser_is_html(ns);
+	if (ns != NULL) dom_string_unref(ns);
+	if (!html || s == NULL || (doc = doc_of_node(node)) == NULL) {
+		return r;
+	}
+	html = !doc_is_xml(doc);
+	dom_node_unref(doc);
+	if (html) {
+		return r;
+	}
+	p = dom_string_data(s);
+	n = dom_string_byte_length(s);
+	low = malloc(n + 1);
+	if (low == NULL) {
+		return r;
+	}
+	for (i = 0; i < n; i++) {
+		low[i] = p[i] >= 'A' && p[i] <= 'Z' ? (char)(p[i] + 32) : p[i];
+	}
+	r = JS_NewStringLen(ctx, low, n);
+	free(low);
+	dom_string_unref(s);
+	return r;
+}
+
 static JSValue node_get_node_name(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
 	struct dom_node *node = this_node(ctx, this_val);
 	dom_string *s = NULL;
+	JSValue v;
 
 	if (node == NULL) return JS_EXCEPTION;
 	dom_node_get_node_name(node, &s);
+	if (xml_docs && (v = xml_html_name(ctx, node, s), !JS_IsUndefined(v)))
+		return v;
 	return str_result(ctx, s);
 }
 
@@ -3310,12 +3393,15 @@ static JSValue node_get_tag_name(JSContext *ctx, JSValueConst this_val)
 	C_WHERE;
 	struct dom_node *node = this_element(ctx, this_val);
 	dom_string *s = NULL;
+	JSValue v;
 
 	/* only elements have a tag name */
 	if (node == NULL) return JS_UNDEFINED;
 	if (dom_element_get_tag_name(node, &s) != DOM_NO_ERR) {
 		return JS_UNDEFINED;
 	}
+	if (xml_docs && (v = xml_html_name(ctx, node, s), !JS_IsUndefined(v)))
+		return v;
 	return str_result(ctx, s);
 }
 
@@ -3338,8 +3424,15 @@ static JSValue node_get_text_content(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *node = this_node(ctx, this_val);
 	dom_string *s = NULL;
 
+	dom_node_type type = DOM_ELEMENT_NODE;
+
 	if (node == NULL) return JS_EXCEPTION;
-	dom_node_get_text_content(node, &s);
+	/* libdom has none for a processing instruction */
+	if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+	    type == DOM_PROCESSING_INSTRUCTION_NODE)
+		dom_node_get_node_value(node, &s);
+	else
+		dom_node_get_text_content(node, &s);
 	vitasurf_ms_js_text_reads += (unsigned)(now_ms() - y0);
 	return str_result(ctx, s);
 	}
@@ -4892,8 +4985,24 @@ static JSValue node_get_namespace_uri(JSContext *ctx, JSValueConst this_val)
 	struct dom_node *node = this_node(ctx, this_val);
 	dom_string *s = NULL;
 
+	dom_node_type type = DOM_TEXT_NODE;
+
 	if (node == NULL) return JS_NULL;
-	if (dom_node_get_namespace(node, &s) != DOM_NO_ERR || s == NULL) {
+	if (dom_node_get_namespace(node, &s) != DOM_NO_ERR) {
+		s = NULL;
+	}
+	if (s == NULL) {
+		/* createElement's elements have none in libdom, and are
+		 * HTML's */
+		if (dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_ELEMENT_NODE) {
+			return JS_NewString(ctx, "http://www.w3.org/1999/xhtml");
+		}
+		return JS_NULL;
+	}
+	/* where "" says that an element is in none */
+	if (dom_string_byte_length(s) == 0) {
+		dom_string_unref(s);
 		return JS_NULL;
 	}
 	return str_result(ctx, s);
@@ -4934,10 +5043,39 @@ static JSValue win_vita_create_in(JSContext *ctx, JSValueConst this_val,
 	}
 	switch (kind) {
 	case 1:
-		if (d != NULL)
+		if (d != NULL && argc > 3 && !JS_IsUndefined(argv[3])) {
+			/* in a namespace, null being none (xmldoc.h) */
+			const char *nsheld = NULL;
+			dom_string *ns = ns_arg(ctx, argv[3], &nsheld);
+
+			if (ns == NULL) ns = to_dom_string("");
+			if (ns != NULL) {
+				dom_document_create_element_ns(doc, ns, d,
+					(struct dom_element **)&made);
+				dom_string_unref(ns);
+			}
+			if (nsheld != NULL) JS_FreeCString(ctx, nsheld);
+		} else if (d != NULL) {
 			dom_document_create_element(doc, d,
 						    (struct dom_element **)&made);
+		}
 		break;
+	case 4:
+		if (d != NULL)
+			dom_document_create_cdata_section(doc, d,
+				(struct dom_cdata_section **)&made);
+		break;
+	case 7: {
+		const char *data = argc > 3 ? JS_ToCString(ctx, argv[3]) : NULL;
+		dom_string *v = to_dom_string(data != NULL ? data : "");
+
+		if (d != NULL && v != NULL)
+			dom_document_create_processing_instruction(doc, d, v,
+				(struct dom_processing_instruction **)&made);
+		if (v != NULL) dom_string_unref(v);
+		if (data != NULL) JS_FreeCString(ctx, data);
+		break;
+	}
 	case 3:
 		if (d != NULL)
 			dom_document_create_text_node(doc, d,
@@ -5011,6 +5149,70 @@ static JSValue win_vita_parse_document(JSContext *ctx, JSValueConst this_val,
 	/* wrap_node takes its own reference */
 	dom_node_unref(doc);
 	return r;
+}
+
+/*
+ * __vitaParseXML(text, type): a document of XML, type as in xmldoc.h, or
+ * null with no memory; with a third argument, null too where the text was
+ * not well formed, whose document says so.
+ */
+static JSValue win_vita_parse_xml(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_document *doc;
+	const char *text;
+	size_t len = 0;
+	int type = VITA_DOC_XML;
+	bool well = false;
+	JSValue r;
+
+	(void)this_val;
+	if (argc < 2 || JS_ToInt32(ctx, &type, argv[1]) != 0) return JS_NULL;
+	if (type < VITA_DOC_TEXT_XML || type >= VITA_DOC_TYPES) return JS_NULL;
+	text = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (text == NULL) return JS_EXCEPTION;
+	doc = vita_xml_parse(text, len, (enum vita_doc_type)type, &well);
+	xml_docs = true;
+	JS_FreeCString(ctx, text);
+	if (doc == NULL) return JS_NULL;
+	if (!well && argc > 2 && JS_ToBool(ctx, argv[2])) {
+		dom_node_unref(doc);
+		return JS_NULL;
+	}
+	r = wrap_node(ctx, (struct dom_node *)doc);
+	dom_node_unref(doc);
+	return r;
+}
+
+/*
+ * __vitaDocKind(node): what the document of a node that is not the window's
+ * is: its type as in xmldoc.h, and 8 more if it was parsed from text; 0
+ * where nothing was said of it. __vitaDocKind(doc, type, parsed) says it.
+ */
+static JSValue win_vita_doc_kind(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	const struct vita_doc_info *info;
+	struct dom_document *doc;
+	int type = 0, r = 0;
+
+	(void)this_val;
+	if (argc < 1 || !JS_IsObject(argv[0])) return JS_NewInt32(ctx, 0);
+	doc = doc_of_node(JS_GetOpaque(argv[0], node_class_id));
+	if (doc == NULL) return JS_NewInt32(ctx, 0);
+	if (argc > 2 && JS_ToInt32(ctx, &type, argv[1]) == 0 &&
+	    type > VITA_DOC_NONE && type < VITA_DOC_TYPES) {
+		vita_doc_set_info(doc, (enum vita_doc_type)type,
+				  JS_ToBool(ctx, argv[2]));
+	}
+	info = vita_doc_info(doc);
+	if (info != NULL) {
+		r = (int)info->type + (info->parsed ? 8 : 0);
+	}
+	dom_node_unref(doc);
+	return JS_NewInt32(ctx, r);
 }
 
 /*
@@ -5186,15 +5388,16 @@ static bool dom_string_is(dom_string *d, const char *s, size_t len)
 /*
  * Whether element n is what a selector of one bare tag names: the name
  * in any ASCII case for an element in the HTML namespace or none, the
- * name exactly as written for any other -- the prelude's matchSimple.
+ * local name exactly as written for any other, whatever its prefix, as a
+ * selector's is -- the prelude's matchSimple.
  * local is n's local name, already fetched by the caller.
  */
 static bool tag_is(struct dom_node *n, dom_string *local,
 		   const char *tag, size_t tag_len)
 {
 	static const char html_ns[] = "http://www.w3.org/1999/xhtml";
-	dom_string *ns = NULL, *name = NULL;
-	bool html, hit;
+	dom_string *ns = NULL;
+	bool html;
 
 	if (local == NULL || dom_string_byte_length(local) != tag_len ||
 	    strncasecmp(dom_string_data(local), tag, tag_len) != 0) {
@@ -5203,15 +5406,7 @@ static bool tag_is(struct dom_node *n, dom_string *local,
 	dom_node_get_namespace(n, &ns);
 	html = ns == NULL || dom_string_is(ns, html_ns, sizeof(html_ns) - 1);
 	if (ns != NULL) dom_string_unref(ns);
-	if (html) {
-		return true;
-	}
-	if (dom_element_get_tag_name(n, &name) != DOM_NO_ERR) {
-		return false;
-	}
-	hit = dom_string_is(name, tag, tag_len);
-	if (name != NULL) dom_string_unref(name);
-	return hit;
+	return html || dom_string_is(local, tag, tag_len);
 }
 
 /* A tag name's hash with ASCII folded to lower case; 0 is never one. */
@@ -6403,10 +6598,498 @@ static bool ser_children(JSContext *ctx, struct ser_buf *b,
 	return ok && !b->failed;
 }
 
+/* ---- XML, as the DOM Parsing standard writes it ---- */
+
+/* a prefix declared where the writer is, innermost first */
+struct xser_ns {
+	const struct xser_ns *up;
+	const char *prefix, *ns;	/* neither ended with a NUL */
+	size_t prefix_len, ns_len;
+	char made[12];			/* a prefix made up here */
+};
+
+struct xser {
+	struct ser_buf *b;
+	unsigned int made;		/* the prefixes made up so far */
+};
+
+static bool same_text(const char *a, size_t an, const char *b, size_t bn)
+{
+	return an == bn && (an == 0 || memcmp(a, b, an) == 0);
+}
+
+/* the namespace a prefix has here, NULL if it has none */
+static const struct xser_ns *xser_prefix(const struct xser_ns *m,
+					 const char *p, size_t n)
+{
+	for (; m != NULL; m = m->up)
+		if (same_text(m->prefix, m->prefix_len, p, n))
+			return m;
+	return NULL;
+}
+
+/* the prefix to write for a namespace: the one asked for if it stands for
+   it, else the last declared that does */
+static const struct xser_ns *xser_find(const struct xser_ns *m,
+				       const char *ns, size_t ns_len,
+				       const char *want, size_t want_len)
+{
+	const struct xser_ns *s, *best = NULL;
+
+	for (s = m; s != NULL; s = s->up) {
+		if (s->prefix_len == 0 ||
+		    !same_text(s->ns, s->ns_len, ns, ns_len) ||
+		    /* declared again further in */
+		    xser_prefix(m, s->prefix, s->prefix_len) != s)
+			continue;
+		if (same_text(s->prefix, s->prefix_len, want, want_len))
+			return s;
+		if (best == NULL)
+			best = s;
+	}
+	return best;
+}
+
+static void xser_escape(struct ser_buf *b, const char *p, size_t n, bool attr)
+{
+	const char *run = p;
+	size_t i;
+
+	for (i = 0; i < n; i++) {
+		const char *rep = NULL;
+
+		switch (p[i]) {
+		case '&': rep = "&amp;"; break;
+		case '<': rep = "&lt;"; break;
+		case '>': rep = "&gt;"; break;
+		case '"': rep = attr ? "&quot;" : NULL; break;
+		case '\t': rep = attr ? "&#9;" : NULL; break;
+		case '\n': rep = attr ? "&#10;" : NULL; break;
+		case '\r': rep = attr ? "&#13;" : NULL; break;
+		default: break;
+		}
+		if (rep != NULL) {
+			ser_put(b, run, (size_t)(p + i - run));
+			ser_put(b, rep, strlen(rep));
+			run = p + i + 1;
+		}
+	}
+	ser_put(b, run, (size_t)(p + n - run));
+}
+
+static void xser_declare(struct ser_buf *b, const char *prefix, size_t len,
+			 const char *ns, size_t ns_len)
+{
+	SER_LIT(b, " xmlns");
+	if (len > 0) {
+		SER_LIT(b, ":");
+		ser_put(b, prefix, len);
+	}
+	SER_LIT(b, "=\"");
+	xser_escape(b, ns, ns_len, true);
+	SER_LIT(b, "\"");
+}
+
+static bool xser_node(JSContext *ctx, struct xser *x, struct dom_node *n,
+		      const char *ns_at, size_t ns_at_len,
+		      const struct xser_ns *m, int depth);
+
+static bool xser_children(JSContext *ctx, struct xser *x,
+			  struct dom_node *parent, const char *ns_at,
+			  size_t ns_at_len, const struct xser_ns *m, int depth)
+{
+	struct dom_node *c = NULL, *next;
+	bool ok = true;
+
+	if (dom_node_get_first_child(parent, &c) != DOM_NO_ERR)
+		return false;
+	while (c != NULL && ok) {
+		ok = xser_node(ctx, x, c, ns_at, ns_at_len, m, depth);
+		next = NULL;
+		dom_node_get_next_sibling(c, &next);
+		dom_node_unref(c);
+		c = next;
+	}
+	if (c != NULL)
+		dom_node_unref(c);
+	return ok && !x->b->failed;
+}
+
+/* an attribute of an element being written, held for as long as the
+   element's own scopes point into it */
+struct xser_attr {
+	struct dom_node *a;
+	dom_string *ns, *prefix, *local, *value;
+};
+
+#define STR_P(s) ((s) != NULL ? dom_string_data(s) : "")
+#define STR_N(s) ((s) != NULL ? dom_string_byte_length(s) : 0)
+
+/* Append again what the buffer already holds, which may move as it grows. */
+static void ser_again(struct ser_buf *b, size_t from, size_t n)
+{
+	char small_copy[64], *copy = small_copy;
+
+	if (b->failed || from + n > b->len)
+		return;
+	if (n > sizeof(small_copy)) {
+		copy = malloc(n);
+		if (copy == NULL) {
+			b->failed = true;
+			return;
+		}
+	}
+	memcpy(copy, b->p + from, n);
+	ser_put(b, copy, n);
+	if (copy != small_copy)
+		free(copy);
+}
+
+/* A scope for a prefix the writer declares itself: the one the node has,
+   or one made up where that stands for something else. */
+static void xser_make(struct xser *x, struct xser_ns *s, dom_string *prefix,
+		      const char *ns, size_t ns_len, bool made_up,
+		      const struct xser_ns *m)
+{
+	s->prefix = STR_P(prefix);
+	s->prefix_len = STR_N(prefix);
+	if (made_up) {
+		snprintf(s->made, sizeof(s->made), "ns%u", ++x->made);
+		s->prefix = s->made;
+		s->prefix_len = strlen(s->made);
+	}
+	s->ns = ns;
+	s->ns_len = ns_len;
+	s->up = m;
+}
+
+static bool xser_element(JSContext *ctx, struct xser *x, struct dom_node *n,
+			 const char *ns_at, size_t ns_at_len,
+			 const struct xser_ns *m, int depth)
+{
+	static const char xmlns_ns[] = "http://www.w3.org/2000/xmlns/";
+	static const char xml_ns[] = "http://www.w3.org/XML/1998/namespace";
+	struct ser_buf *b = x->b;
+	struct dom_namednodemap *map = NULL;
+	struct xser_attr *at = NULL;
+	struct xser_ns *own = NULL;
+	const struct xser_ns *found;
+	dom_string *ns = NULL, *prefix = NULL, *local = NULL;
+	dom_string *own_default = NULL;
+	struct dom_node *from, *first = NULL;
+	const char *nsp, *use = NULL;
+	size_t nsn, use_len = 0, k, tag_at, tag_len;
+	uint32_t len = 0, i, nown = 0, declared;
+	bool html, ok = true, skip_default = false, say_default = false;
+	bool say_prefix = false, is_void = false;
+	char name[16];
+
+	from = n;
+	dom_node_get_namespace(n, &ns);
+	dom_node_get_prefix(n, &prefix);
+	dom_node_get_local_name(n, &local);
+	html = ser_is_html(ns);
+	nsp = ns != NULL ? dom_string_data(ns) : ser_html_ns;
+	nsn = ns != NULL ? dom_string_byte_length(ns) :
+		sizeof(ser_html_ns) - 1;
+	if (dom_node_get_attributes(n, &map) == DOM_NO_ERR && map != NULL)
+		dom_namednodemap_get_length(map, &len);
+	/* a scope for each attribute, which declares a prefix or may need
+	 * one declared, and one for the element */
+	at = calloc((size_t)len + 1, sizeof(*at));
+	own = calloc((size_t)len + 1, sizeof(*own));
+	if (at == NULL || own == NULL) {
+		ok = false;
+		goto out;
+	}
+	for (i = 0; i < len; i++) {
+		if (dom_namednodemap_item(map, i, &at[i].a) != DOM_NO_ERR ||
+		    at[i].a == NULL) {
+			at[i].a = NULL;
+			continue;
+		}
+		dom_node_get_namespace(at[i].a, &at[i].ns);
+		dom_node_get_prefix(at[i].a, &at[i].prefix);
+		dom_node_get_local_name(at[i].a, &at[i].local);
+		dom_node_get_node_value(at[i].a, &at[i].value);
+		/* setAttribute gives a declaration no namespace, and pages
+		 * that write an SVG image out make theirs with it */
+		if (at[i].ns == NULL) {
+			dom_string *q = NULL;
+
+			dom_node_get_node_name(at[i].a, &q);
+			if (STR_N(q) >= 5 &&
+			    memcmp(STR_P(q), "xmlns", 5) == 0 &&
+			    (STR_N(q) == 5 || STR_P(q)[5] == ':')) {
+				at[i].ns = to_dom_string(xmlns_ns);
+				if (STR_N(q) > 6) {
+					at[i].prefix = to_dom_string("xmlns");
+					if (at[i].local != NULL)
+						dom_string_unref(at[i].local);
+					at[i].local = to_dom_string_len(
+						STR_P(q) + 6, STR_N(q) - 6);
+				}
+			}
+			if (q != NULL) dom_string_unref(q);
+		}
+		if (at[i].ns == NULL ||
+		    !dom_string_is(at[i].ns, xmlns_ns, sizeof(xmlns_ns) - 1))
+			continue;
+		if (at[i].prefix == NULL) {
+			own_default = at[i].value;
+		} else {
+			own[nown].prefix = STR_P(at[i].local);
+			own[nown].prefix_len = STR_N(at[i].local);
+			own[nown].ns = STR_P(at[i].value);
+			own[nown].ns_len = STR_N(at[i].value);
+			own[nown].up = m;
+			m = &own[nown++];
+		}
+	}
+	declared = nown;
+
+	/* the name to write, and the default namespace inside it */
+	if (same_text(nsp, nsn, xml_ns, sizeof(xml_ns) - 1)) {
+		use = "xml";
+		use_len = 3;
+	} else if (same_text(nsp, nsn, ns_at, ns_at_len)) {
+		skip_default = own_default != NULL;
+	} else if ((found = xser_find(m, nsp, nsn, STR_P(prefix),
+				      STR_N(prefix))) != NULL) {
+		use = found->prefix;
+		use_len = found->prefix_len;
+		if (own_default != NULL) {
+			ns_at = STR_P(own_default);
+			ns_at_len = STR_N(own_default);
+		}
+	} else if (prefix != NULL) {
+		bool taken = false;
+
+		for (i = 0; i < declared; i++)
+			taken = taken || same_text(own[i].prefix,
+				own[i].prefix_len, STR_P(prefix),
+				STR_N(prefix));
+		xser_make(x, &own[nown], prefix, nsp, nsn, taken, m);
+		m = &own[nown++];
+		use = m->prefix;
+		use_len = m->prefix_len;
+		say_prefix = true;
+		if (own_default != NULL) {
+			ns_at = STR_P(own_default);
+			ns_at_len = STR_N(own_default);
+		}
+	} else {
+		if (own_default == NULL ||
+		    !same_text(STR_P(own_default), STR_N(own_default),
+			       nsp, nsn))
+			skip_default = say_default = true;
+		ns_at = nsp;
+		ns_at_len = nsn;
+	}
+
+	SER_LIT(b, "<");
+	tag_at = b->len;
+	if (use != NULL) {
+		ser_put(b, use, use_len);
+		SER_LIT(b, ":");
+	}
+	k = b->len;
+	ser_put(b, STR_P(local), STR_N(local));
+	tag_len = b->len - tag_at;
+	if (html && !b->failed) {
+		/* libdom holds an HTML element's name in capitals */
+		size_t at_name = k;
+
+		for (; k < b->len; k++)
+			if (b->p[k] >= 'A' && b->p[k] <= 'Z')
+				b->p[k] = (char)(b->p[k] + 32);
+		if (b->len - at_name < sizeof(name)) {
+			memcpy(name, b->p + at_name, b->len - at_name);
+			name[b->len - at_name] = '\0';
+			is_void = ser_name_in(name, ser_void);
+			if (strcmp(name, "template") == 0) {
+				struct dom_node *c = ser_template_content(ctx,
+									  n);
+
+				if (c != NULL)
+					from = c;
+			}
+		}
+	}
+	if (say_prefix)
+		xser_declare(b, use, use_len, nsp, nsn);
+	if (say_default)
+		xser_declare(b, NULL, 0, nsp, nsn);
+
+	for (i = 0; i < len; i++) {
+		struct xser_attr *a = &at[i];
+		dom_string *whole = NULL;
+
+		if (a->a == NULL)
+			continue;
+		use = NULL;
+		use_len = 0;
+		if (STR_N(a->ns) == 0) {
+			/* in no namespace: its name as it is */
+		} else if (dom_string_is(a->ns, xmlns_ns,
+					 sizeof(xmlns_ns) - 1)) {
+			if (a->prefix != NULL) {
+				use = "xmlns";
+				use_len = 5;
+			} else if (skip_default) {
+				continue;
+			}
+		} else if (dom_string_is(a->ns, xml_ns, sizeof(xml_ns) - 1)) {
+			use = "xml";
+			use_len = 3;
+		} else if ((found = xser_find(m, STR_P(a->ns), STR_N(a->ns),
+				STR_P(a->prefix), STR_N(a->prefix))) != NULL) {
+			use = found->prefix;
+			use_len = found->prefix_len;
+		} else if (nown <= len) {
+			xser_make(x, &own[nown], a->prefix, STR_P(a->ns),
+				  STR_N(a->ns), a->prefix == NULL ||
+				  xser_prefix(m, STR_P(a->prefix),
+					      STR_N(a->prefix)) != NULL, m);
+			m = &own[nown++];
+			use = m->prefix;
+			use_len = m->prefix_len;
+			xser_declare(b, use, use_len, m->ns, m->ns_len);
+		}
+		SER_LIT(b, " ");
+		if (use != NULL) {
+			ser_put(b, use, use_len);
+			SER_LIT(b, ":");
+			whole = a->local;
+		} else {
+			dom_node_get_node_name(a->a, &whole);
+		}
+		ser_put(b, STR_P(whole), STR_N(whole));
+		if (use == NULL && whole != NULL)
+			dom_string_unref(whole);
+		SER_LIT(b, "=\"");
+		xser_escape(b, STR_P(a->value), STR_N(a->value), true);
+		SER_LIT(b, "\"");
+	}
+
+	dom_node_get_first_child(from, &first);
+	if (first == NULL && (!html || is_void)) {
+		if (html)
+			SER_LIT(b, " />");
+		else
+			SER_LIT(b, "/>");
+	} else {
+		if (first != NULL)
+			dom_node_unref(first);
+		SER_LIT(b, ">");
+		ok = xser_children(ctx, x, from, ns_at, ns_at_len, m,
+				   depth + 1);
+		SER_LIT(b, "</");
+		ser_again(b, tag_at, tag_len);
+		SER_LIT(b, ">");
+	}
+out:
+	for (i = 0; at != NULL && i < len; i++) {
+		if (at[i].ns != NULL) dom_string_unref(at[i].ns);
+		if (at[i].prefix != NULL) dom_string_unref(at[i].prefix);
+		if (at[i].local != NULL) dom_string_unref(at[i].local);
+		if (at[i].value != NULL) dom_string_unref(at[i].value);
+		if (at[i].a != NULL) dom_node_unref(at[i].a);
+	}
+	free(at);
+	free(own);
+	if (map != NULL) dom_namednodemap_unref(map);
+	if (ns != NULL) dom_string_unref(ns);
+	if (prefix != NULL) dom_string_unref(prefix);
+	if (local != NULL) dom_string_unref(local);
+	return ok;
+}
+
+static void xser_doctype(struct ser_buf *b, struct dom_node *n)
+{
+	dom_string *name = NULL, *pub = NULL, *sys = NULL;
+
+	dom_node_get_node_name(n, &name);
+	dom_document_type_get_public_id((dom_document_type *)n, &pub);
+	dom_document_type_get_system_id((dom_document_type *)n, &sys);
+	SER_LIT(b, "<!DOCTYPE ");
+	ser_put(b, STR_P(name), STR_N(name));
+	if (STR_N(pub) > 0) {
+		SER_LIT(b, " PUBLIC \"");
+		ser_put(b, STR_P(pub), STR_N(pub));
+		SER_LIT(b, "\"");
+	} else if (STR_N(sys) > 0) {
+		SER_LIT(b, " SYSTEM");
+	}
+	if (STR_N(sys) > 0) {
+		SER_LIT(b, " \"");
+		ser_put(b, STR_P(sys), STR_N(sys));
+		SER_LIT(b, "\"");
+	}
+	SER_LIT(b, ">");
+	if (name != NULL) dom_string_unref(name);
+	if (pub != NULL) dom_string_unref(pub);
+	if (sys != NULL) dom_string_unref(sys);
+}
+
+static bool xser_node(JSContext *ctx, struct xser *x, struct dom_node *n,
+		      const char *ns_at, size_t ns_at_len,
+		      const struct xser_ns *m, int depth)
+{
+	struct ser_buf *b = x->b;
+	dom_node_type type;
+	dom_string *d = NULL;
+
+	if (depth > 1500 || dom_node_get_node_type(n, &type) != DOM_NO_ERR)
+		return false;
+	switch (type) {
+	case DOM_ELEMENT_NODE:
+		return xser_element(ctx, x, n, ns_at, ns_at_len, m, depth);
+	case DOM_TEXT_NODE:
+		dom_characterdata_get_data((struct dom_characterdata *)n, &d);
+		xser_escape(b, STR_P(d), STR_N(d), false);
+		break;
+	case DOM_CDATA_SECTION_NODE:
+		dom_characterdata_get_data((struct dom_characterdata *)n, &d);
+		SER_LIT(b, "<![CDATA[");
+		ser_put(b, STR_P(d), STR_N(d));
+		SER_LIT(b, "]]>");
+		break;
+	case DOM_PROCESSING_INSTRUCTION_NODE:
+		/* HTML's ends in ">" alone */
+		if (!ser_node(ctx, b, n, false, depth))
+			return false;
+		if (b->len > 0 && !b->failed)
+			b->len--;
+		SER_LIT(b, "?>");
+		return true;
+	case DOM_COMMENT_NODE:
+		return ser_node(ctx, b, n, false, depth);
+	case DOM_DOCUMENT_TYPE_NODE:
+		xser_doctype(b, n);
+		break;
+	case DOM_DOCUMENT_NODE: {
+		const struct vita_doc_info *info =
+			vita_doc_info((struct dom_document *)n);
+
+		if (info != NULL)
+			ser_put(b, info->decl, strlen(info->decl));
+		return xser_children(ctx, x, n, ns_at, ns_at_len, m,
+				     depth + 1);
+	}
+	default:
+		return xser_children(ctx, x, n, ns_at, ns_at_len, m,
+				     depth + 1);
+	}
+	if (d != NULL) dom_string_unref(d);
+	return true;
+}
+
 /*
- * __vitaSerialize(node, outer): the node's markup, or its children's,
- * as innerHTML and outerHTML give it; undefined where this cannot (a
- * tree too deep, or no memory), for the prelude's own serialiser.
+ * __vitaSerialize(node, outer, xml): the node's markup, or its children's,
+ * as innerHTML and outerHTML give it, in XML where that is asked for or
+ * the node is an XML document's; undefined where this cannot (a tree too
+ * deep, or no memory), for the prelude's own serialiser.
  */
 static JSValue win_vita_serialize(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
@@ -6414,7 +7097,7 @@ static JSValue win_vita_serialize(JSContext *ctx, JSValueConst this_val,
 	C_WHERE;
 	struct dom_node *node;
 	struct ser_buf b = { NULL, 0, 0, false };
-	bool ok, outer;
+	bool ok, outer, xml;
 	JSValue r;
 
 	(void)this_val;
@@ -6424,7 +7107,30 @@ static JSValue win_vita_serialize(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL)
 		return JS_UNDEFINED;
 	outer = argc > 1 && JS_ToBool(ctx, argv[1]);
-	if (outer) {
+	xml = argc > 2 && JS_ToBool(ctx, argv[2]);
+	if (!xml) {
+		struct dom_document *doc = doc_of_node(node);
+
+		if (doc != NULL) {
+			xml = doc_is_xml(doc);
+			dom_node_unref(doc);
+		}
+	}
+	if (xml) {
+		struct xser x = { &b, 0 };
+		dom_string *ns = NULL;
+
+		if (outer) {
+			ok = xser_node(ctx, &x, node, "", 0, NULL, 0);
+		} else {
+			/* the children, in their parent's namespace */
+			if (dom_node_get_namespace(node, &ns) != DOM_NO_ERR)
+				ns = NULL;
+			ok = xser_children(ctx, &x, node, STR_P(ns),
+					   STR_N(ns), NULL, 0);
+			if (ns != NULL) dom_string_unref(ns);
+		}
+	} else if (outer) {
 		ok = ser_node(ctx, &b, node, false, 0);
 	} else {
 		bool raw = false;
@@ -8210,6 +8916,9 @@ static JSValue doc_create_element_ns(JSContext *ctx, JSValueConst this_val,
 
 	if (doc == NULL || argc < 2) return JS_NULL;
 	ns = ns_arg(ctx, argv[0], &nsheld);
+	if (ns == NULL) {
+		ns = to_dom_string("");	/* in none, and not HTML's */
+	}
 	qname = JS_ToCString(ctx, argv[1]);
 	q = to_dom_string(qname);
 	if (q != NULL) {
@@ -8258,10 +8967,21 @@ static JSValue doc_create_document(JSContext *ctx, JSValueConst this_val,
 	if (argc > 2) {
 		dt = JS_GetOpaque(argv[2], node_class_id);
 	}
-	if (dom_implementation_create_document(DOM_IMPLEMENTATION_CORE, ns,
+	/* the HTML kind, as vita_xml_parse says */
+	if (dom_implementation_create_document(DOM_IMPLEMENTATION_HTML,
+					       ns != NULL ? ns :
+					       qname != NULL ? "" : NULL,
 					       qname, dt, NULL, NULL,
 					       &doc) != DOM_NO_ERR) {
 		doc = NULL;
+	}
+	if (doc != NULL) {
+		xml_docs = true;
+		vita_doc_set_info(doc, ns == NULL ? VITA_DOC_XML :
+			strcmp(ns, "http://www.w3.org/1999/xhtml") == 0 ?
+			VITA_DOC_XHTML :
+			strcmp(ns, "http://www.w3.org/2000/svg") == 0 ?
+			VITA_DOC_SVG : VITA_DOC_XML, false);
 	}
 	if (ns) JS_FreeCString(ctx, ns);
 	if (qname) JS_FreeCString(ctx, qname);
@@ -10966,7 +11686,7 @@ static JSValue win_vita_node_protos(JSContext *ctx, JSValueConst this_val,
 	static const char *const keys[NP_COUNT] = {
 		"element", "html", "unknown", "svg", "text", "cdata",
 		"comment", "pi", "fragment", "shadow", "doctype", "document",
-		"byName"
+		"xmldoc", "byName"
 	};
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	JSValue v, cls, cur, p;
@@ -27024,6 +27744,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_webaudio_js, sizeof(prelude_webaudio_js) - 1, NULL, 0 },
 	{ "eme", BC_OWN_URL("eme"), "<prelude-eme>",
 	  prelude_eme_js, sizeof(prelude_eme_js) - 1, NULL, 0 },
+	{ "xpath", BC_OWN_URL("xpath"), "<prelude-xpath>",
+	  prelude_xpath_js, sizeof(prelude_xpath_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -27742,6 +28464,12 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaParseFragment",
 			  JS_NewCFunction(ctx, win_vita_parse_fragment,
 					  "__vitaParseFragment", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaParseXML",
+			  JS_NewCFunction(ctx, win_vita_parse_xml,
+					  "__vitaParseXML", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaDocKind",
+			  JS_NewCFunction(ctx, win_vita_doc_kind,
+					  "__vitaDocKind", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaParseDocument",
 			  JS_NewCFunction(ctx, win_vita_parse_document,
 					  "__vitaParseDocument", 1));

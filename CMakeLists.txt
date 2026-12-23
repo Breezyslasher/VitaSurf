@@ -192,11 +192,14 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # Encrypted Media Extensions with Clear Key (vita/media/cenc.c decrypts)
     set(PRELUDE_EME_PARTS vita/js/natives-open.js vita/js/eme.js
         vita/js/natives-close.js)
+    # XPath 1.0, for document.evaluate
+    set(PRELUDE_XPATH_PARTS vita/js/natives-open.js vita/js/xpath.js
+        vita/js/natives-close.js)
     # the AudioWorkletGlobalScope's own script, run in its own runtime
     set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
-        PRELUDE_WORKLET)
+        PRELUDE_XPATH PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})
@@ -231,10 +234,11 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # intl.c reads the locale data Intl is built on, resources/intl.pak
     # url.c is the URL Standard's parser, which URL is built on
     # ifaces.c gives the interfaces their WebIDL shapes for the prelude
+    # xmldoc.c parses XML documents for script, with expat
     target_sources(${PROJECT_NAME} PRIVATE vita/js/qjs.c vita/js/qjs_alloc.c
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
-        vita/js/worklet.c
+        vita/js/worklet.c vita/js/xmldoc.c
         vita/js/precompile_alloc.c
         vita/js/precompile2_alloc.c)
     # audio and video: containers, the system's decoders, the mixer and
