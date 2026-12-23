@@ -1683,6 +1683,17 @@ static bool flaresolverr_should_try(struct gui_window *gw)
 #define CHECK_PATIENCE_MS 60000
 #define SOLVER_POLL_MS 250
 #define CHECK_ASK_MS 500
+/** It works for minutes on this processor, and Retry throws that away: it
+ * is asked about once it has done nothing, nor been tapped, for this long,
+ * or after so much longer that it will not end. */
+#define CHECK_QUIET_US 20000000ull
+#define CHECK_LONGEST_US 300000000ull
+#define CHECK_AGAIN_MS 2000
+
+static uint64_t check_since_us;	/* when the check page on show came */
+static bool check_ended;	/* it had come before, so it did not pass */
+static uint64_t page_worked_us;	/* when the page was last seen at work */
+static uint64_t page_seen_us;	/* and when it was last looked at */
 
 static struct hlcache_handle *check_content; /* the check page last seen */
 
@@ -1713,11 +1724,35 @@ static void check_ask(void *p)
 	vita_menu_check_prompt();
 }
 
+/** Whether the check on the screen is still being got on with. */
+static bool check_working(void)
+{
+	uint64_t now = sceKernelGetProcessTimeWide();
+	uint64_t last = page_worked_us;
+
+	if (check_ended || now - check_since_us >= CHECK_LONGEST_US) {
+		return false;
+	}
+	/* a long run of script has just ended, or is ending: how busy that
+	 * was is not known yet */
+	if (now - page_seen_us > CHECK_AGAIN_MS * 1000ull) {
+		return true;
+	}
+	if (last_activation_us > last) {
+		last = last_activation_us;
+	}
+	return now - last < CHECK_QUIET_US;
+}
+
 static void check_stuck(void *p)
 {
 	struct gui_window *gw = p;
 
 	if (!check_showing(gw) || gw->bw->loading_content != NULL) {
+		return;
+	}
+	if (check_working()) {
+		framebuffer_schedule(CHECK_AGAIN_MS, check_stuck, gw);
 		return;
 	}
 	vita_log("page: Cloudflare browser check not passing, asked what to do");
@@ -1799,10 +1834,14 @@ static void check_loaded(struct gui_window *gw)
 		}
 	}
 	if (again) {
+		/* it came back, so it has ended: asked at once */
 		framebuffer_schedule(-1, check_stuck, gw);
+		check_ended = true;
 		check_stuck(gw);
 		return;
 	}
+	check_ended = false;
+	check_since_us = sceKernelGetProcessTimeWide();
 	vita_log("page: Cloudflare browser check, still running");
 	if (guit->window->set_status != NULL) {
 		guit->window->set_status(gw,
@@ -2294,6 +2333,10 @@ static unsigned int settle_reports;
 
 void vita_input_settled(unsigned int sched_ms, unsigned int span_ms)
 {
+	page_seen_us = sceKernelGetProcessTimeWide();
+	if (sched_ms > span_ms / 10) {
+		page_worked_us = page_seen_us;
+	}
 	if (settle_watching == false || the_gw == NULL) {
 		return;
 	}

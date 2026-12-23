@@ -39,7 +39,7 @@ A field's keyboard opens from the scheduler once the tap's events are over, for 
 
 ## Cloudflare checks and FlareSolverr
 
-A Cloudflare check ("Just a moment...") that comes round again, or is still there after a minute, asks whether to retry or go back (`check_loaded`, `vita_menu_check_prompt`), and FlareSolverr, where one is set up, is asked on a thread of its own and polled (`vita_flaresolverr_start`, `_poll`), where the browser had stood still for it.
+A Cloudflare check ("Just a moment...") that comes round again, or is still there after a minute and has done nothing, nor been tapped, for 20 seconds (`check_working`; it works for minutes on the Vita, and Retry throws that away) or has gone on for five minutes, asks whether to retry or go back (`check_loaded`, `vita_menu_check_prompt`), and FlareSolverr, where one is set up, is asked on a thread of its own and polled (`vita_flaresolverr_start`, `_poll`), where the browser had stood still for it.
 
 ## Settings
 
