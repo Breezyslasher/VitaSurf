@@ -436,6 +436,60 @@ Notes on the runs:
 - old.reddit.com ends at its login page and Wikipedia at the desktop
   article, as before.
 
+## The site test, builds 1137 and 1140 (hardware, 2026-12-23)
+
+The same list and settings as build 1134's. From these builds on a page's
+timers run after whatever else is due, so that what the network brings no
+longer waits behind them (patch 0829). In seconds:
+
+| Site | 1134 | 1137 | 1140 |
+|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 1.2 | 1.4 |
+| www.fandom.com | 1.3 | 1.0 | 1.5 |
+| x.com | 1.9 | 1.9 | 2.1 |
+| old.reddit.com/r/vita/ | 7.5 | 7.2 | 7.9 |
+| www.espn.com | 11.8 | 9.2 | 8.0 |
+| www.target.com | 11.0 | 10.8 | 10.4 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.4 | 10.6 | 10.7 |
+| open.spotify.com | 14.7 | 10.7 | 11.2 |
+| www.amazon.com | 13.0 | 11.3 | 13.1 |
+| www.apple.com | 14.1 | 10.6 | 13.6 |
+| medium.com | 17.5 | 13.2 | 14.5 |
+| www.yahoo.com | over 60 | 15.3 | 14.7 |
+| duckduckgo.com | 12.8 | 15.1 | 15.2 |
+| github.com/vitasdk | 14.9 | 15.4 | 15.4 |
+| www.youtube.com | 8.3 | 15.1 | 15.7 |
+| www.reddit.com/r/vita/ | 19.3 | 5.7 | 19.0 |
+| www.washingtonpost.com | 16.9 | 13.9 | 22.2 |
+| www.pinterest.com | 34.0 | 22.5 | 27.0 |
+| www.nytimes.com | 27.2 | 30.0 | 27.2 |
+| www.ebay.com | 61.2 | 39.0 | 29.0 |
+| www.theguardian.com/international | 36.8 | 28.6 | 29.9 |
+| www.cnn.com | 42.4 | 34.8 | 40.8 |
+| www.npr.org | 44.2 | 41.5 | 43.4 |
+| weather.com | over 60 | 57.9 | 54.6 |
+| www.bbc.com/news | 39.7 | 31.5 | over 60 |
+| www.twitch.tv | over 60 | over 60 | over 60 |
+| www.theverge.com | over 60 | over 60 | over 60 |
+| loaded | 23 | 25 | 24 |
+| median (s) | 14.7 | 13.9 | 15.2 |
+| inside 20 s | 16 | 17 | 16 |
+
+Notes on the runs:
+
+- Yahoo finished in both, at about 15 s, where it had in none of the six runs
+  before; eBay, Pinterest and Spotify were quicker in both than in most of
+  those. The median did not move, as the sites around it do little after
+  their own script ends.
+- Build 1140 says when each page's load event came, which is what a browser
+  calls loaded; the times above go on until nothing is being fetched. BBC's
+  came at 39.9 s, The Verge's at 41.1 s and Twitch's at 55.1 s, though none
+  of the three was done in 60 s. Amazon's came at 8.8 s of its 13.1 s. For
+  nine sites it came after the load had ended, as the event waits for a
+  page's frames, and is not known.
+- Build 1137 refused the pictures of inline SVGs on sites whose policy allows
+  no data: images, and so did 1140; build 1141 draws them.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
