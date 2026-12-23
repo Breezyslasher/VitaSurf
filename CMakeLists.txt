@@ -183,6 +183,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_CACHE_PARTS vita/js/natives-open.js vita/js/cache.js
         vita/js/natives-close.js)
+    # text tracks: TextTrack, VTTCue, <track> and WebVTT
+    set(PRELUDE_CAPTIONS_PARTS vita/js/natives-open.js vita/js/captions.js
+        vita/js/natives-close.js)
     # Web Locks, navigator.locks
     set(PRELUDE_LOCKS_PARTS vita/js/natives-open.js vita/js/locks.js
         vita/js/natives-close.js)
@@ -207,6 +210,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
         PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_LOCKS
+        PRELUDE_CAPTIONS
         PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")

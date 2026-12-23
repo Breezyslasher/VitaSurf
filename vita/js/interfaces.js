@@ -36,7 +36,7 @@
  */
 (function(){
 var W=window;
-/* 336 interfaces, parents first */
+/* 337 interfaces, parents first */
 var TABLE=`AbortController|Object|c|0|1|
 EventTarget|Object|c|0|1|
 AbortSignal|EventTarget|i|0|1|
@@ -404,6 +404,7 @@ TextEvent|UIEvent|i|0|1|
 TextMetrics|Object|i|0|1|
 TextTrack|EventTarget|i|0|1|
 TextTrackCue|EventTarget|i|0|1|
+VTTCue|TextTrackCue|r|3|1|
 TextTrackCueList|Object|i|0|1|
 TextTrackList|EventTarget|i|0|1|
 TimeRanges|Object|i|0|1|

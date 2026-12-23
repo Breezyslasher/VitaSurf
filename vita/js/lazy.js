@@ -96,6 +96,9 @@ UNITS.canvas={lazy:!!NV.__vitaCanvasPath,props:function(){
 UNITS.animation={lazy:!!NV.__vitaMotionEffect,props:function(){
  return onWindow(['Animation','CSSAnimation','CSSTransition','AnimationEffect',
   'KeyframeEffect','AnimationTimeline','DocumentTimeline'],CW);}};
+UNITS.captions={lazy:!!NV.__vitaMediaCaption,props:function(){
+ return onWindow(['TextTrack','TextTrackCue','VTTCue','TextTrackList',
+  'TextTrackCueList'],CW);}};
 UNITS.locks={lazy:!!W.isSecureContext&&!!NV.__vitaPeers,props:function(){
  return onWindow(['LockManager','Lock'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */

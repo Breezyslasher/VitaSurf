@@ -134,7 +134,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 12	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 13	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -24779,6 +24779,10 @@ struct js_media {
 	 * (VitaSurf): gpu_live while the picture shown is a texture */
 	bool gpu_used, gpu_live;
 	uint64_t gpu_place_ms;	/* when a redraw was last asked to place it */
+	/* its captions now, at its foot and its top, and whether it has any
+	 * (1) and shows some (2): captions.js */
+	char *caption[2];
+	int captions;
 };
 
 static struct js_media *all_media;
@@ -24828,6 +24832,8 @@ static void media_free(struct js_media *m)
 		mplayer_set_sink(m->player, NULL, NULL);
 	}
 	free(m->sink);
+	free(m->caption[0]);
+	free(m->caption[1]);
 #ifdef VITASURF_GPU_VIDEO
 	/* the surface forgets it before its pictures go with the player */
 	if (m->gpu_used) {
@@ -24997,6 +25003,9 @@ bool js_media_ui(struct dom_node *node, struct js_media_ui *ui)
 					  NSCSS_TOP_FULLSCREEN) != 0;
 			ui->controls_hidden = ui->fullscreen && m->playing &&
 				!m->st.ended && now_ms() - m->touched_ms > 3000;
+			ui->caption[0] = m->caption[0];
+			ui->caption[1] = m->caption[1];
+			ui->captions = m->captions;
 			return true;
 		}
 	}
@@ -27144,11 +27153,44 @@ static JSValue win_vita_media_control(JSContext *ctx, JSValueConst this_val,
 		media_redraw(m);
 		return JS_NewBool(ctx, !hidden);
 	}
+	case 8:
+		/* whether there are captions to turn on or off */
+		return JS_NewInt32(ctx, m->captions);
 	default:
 		break;
 	}
 	media_redraw(m);
 	media_schedule(0);
+	return JS_UNDEFINED;
+}
+
+/* The most of what captions say at once that is kept. */
+#define CAPTION_MAX 2000
+
+/* __vitaMediaCaption(id, foot, top, any): what its captions say now */
+static JSValue win_vita_media_caption(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	struct js_media *m = media_arg(ctx, argc, argv);
+	int32_t any = 0;
+	int i;
+
+	(void)this_val;
+	if (m == NULL || argc < 4) {
+		return JS_UNDEFINED;
+	}
+	for (i = 0; i < 2; i++) {
+		size_t len = 0;
+		const char *s = JS_ToCStringLen(ctx, &len, argv[1 + i]);
+
+		free(m->caption[i]);
+		m->caption[i] = s != NULL && len > 0 && len <= CAPTION_MAX ?
+				strdup(s) : NULL;
+		JS_FreeCString(ctx, s);
+	}
+	JS_ToInt32(ctx, &any, argv[3]);
+	m->captions = any;
+	media_redraw(m);
 	return JS_UNDEFINED;
 }
 
@@ -29559,6 +29601,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_animation_js, sizeof(prelude_animation_js) - 1, NULL, 0 },
 	{ "locks", BC_OWN_URL("locks"), "<prelude-locks>",
 	  prelude_locks_js, sizeof(prelude_locks_js) - 1, NULL, 0 },
+	{ "captions", BC_OWN_URL("captions"), "<prelude-captions>",
+	  prelude_captions_js, sizeof(prelude_captions_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -30193,6 +30237,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaMediaControl",
 			  JS_NewCFunction(ctx, win_vita_media_control,
 					  "__vitaMediaControl", 4));
+	JS_SetPropertyStr(ctx, global, "__vitaMediaCaption",
+			  JS_NewCFunction(ctx, win_vita_media_caption,
+					  "__vitaMediaCaption", 4));
 	JS_SetPropertyStr(ctx, global, "__vitaMediaTime",
 			  JS_NewCFunction(ctx, win_vita_media_time,
 					  "__vitaMediaTime", 1));
