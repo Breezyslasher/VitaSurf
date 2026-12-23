@@ -417,6 +417,7 @@ delete NV.__vitaShadowSet;
  var DP=DPS[DPS.length-1];
  DPS.concat([DOCP,E,P]).forEach(function(o){
   if(!o)return;
+  var hidden=NV.__vitaPageHidden||function(){return false;};
   var ro=[],rw=[],vals={},store=new WM();
   Object.getOwnPropertyNames(o).forEach(function(k){
    var d=Object.getOwnPropertyDescriptor(o,k);
@@ -432,6 +433,9 @@ delete NV.__vitaShadowSet;
    (RO[k]?ro:rw).push(k);});
   function get(k){
    var m=wmGet.call(store,this);
+   /* a page being left is hidden (__vitaPageLeaving) */
+   if((k==='hidden'||k==='visibilityState')&&this===W.document&&hidden())
+    return k==='hidden'?true:'hidden';
    return m&&k in m?m[k]:vals[k];}
   function set(k,v){
    if(this===null||typeof this!=='object'&&typeof this!=='function')

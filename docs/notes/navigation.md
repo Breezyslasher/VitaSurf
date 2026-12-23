@@ -76,6 +76,14 @@ A realm made after the page's DOMContentLoaded or load starts at that readyState
 
 A window is a `browser_window` with a number (`window_id`, `opener_id`, patch 0823) and a `gui_window` of its own; one is shown at a time (`fb_window_show`, `vita_window_front` in `vita_input.c`, where everything the input layer keeps is the shown one's). `window.close()` from script closes only one script opened, and L at the start of its history closes it too, back to its opener. There are four at most, with 48 MB of the heap free for another; with no room, and for `noopener`, the address opens in place, as a link to `_blank` does. An opened window left with nothing to show, a download's, closes itself. The Start menu's Windows list shows, makes and closes them. `tests/navigation/window-open-test.sh`, 15 answers of Chrome's; the menu and L have not been seen on hardware.
 
+## A page that is left
+
+A page is asked with `beforeunload` before a navigation or a move in the history begins (`browser_window_may_leave`), its frames too, and where one that the user has used wants it, the user is asked; staying changes nothing. As the next page commits, the page hears `pagehide` and then its document is hidden, with `visibilitychange` (`browser_window_page_left`, `js_page_leaving`, patch 0835), each page once and all of them within a second (`LEAVING_MS`). Its frames hear theirs as the navigation starts, as that is when they go here, where Chrome tells the page first; one taken out of the document hears them a turn later, as its scripts stop. `unload` is not sent, as Chrome no longer does. `pageshow` follows the load. `tests/navigation/leave-test.sh`.
+
+## Integrity
+
+A script or style sheet whose `integrity` does not hold fails, with its error event (`html_integrity_holds` in `html/page_policy.c`, asked as each fetch ends): the strongest kind of hash there is counts, and what another origin sent needs `crossorigin` besides. A fetch with one is rejected once its bytes are in. `tests/navigation/integrity-test.sh`.
+
 ## Pages that refuse to be framed
 
 A page in a frame is not shown when its `Content-Security-Policy` has a `frame-ancestors` that does not name every page around it, or, with no such policy, when its `X-Frame-Options` is DENY or a SAMEORIGIN that does not hold (`browser_window_may_frame`, `desktop/frame_ancestors.c`, patch 0824). It is asked when the headers are there, before the page is made ready, and the frame gets an empty page of its own opaque origin and its `load` event, as Chrome's error page does. Several headers of one name must all allow it (`llcache_handle_get_header_n`), and two different X-Frame-Options refuse. The test's expected values are Chrome's (`tests/navigation/frame-options-test.sh`).

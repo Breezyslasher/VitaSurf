@@ -89,11 +89,13 @@ function loaded(){
 NV.__vitaStoreFlush = function(){
  if (timer !== null) { clearTimeout(timer); timer = null; }
  flush();
+ if (sessionDirty) {
+  sessionDirty = false;
+  NV.__vitaSessionSave(JSON.stringify(sessionData));
+ }
 };
 /* a page being left must not lose the last few hundred milliseconds */
 W.addEventListener('pagehide', flush);
-W.addEventListener('beforeunload', flush);
-W.addEventListener('unload', flush);
 
 /*
  * objectStoreNames and indexNames are DOMStringLists: an array to read,
@@ -558,22 +560,34 @@ method('getItem', 1, function(k){
 method('setItem', 2, function(k, v){
  var b = backingOf(this, 'setItem'), key = String(k),
   old = this.getItem(key), val = String(v);
+ if (old === val) return;
+ if (b.n === undefined) {
+  b.n = 0;
+  Object.keys(b.d).forEach(function(k){ b.n += k.length + b.d[k].length; });
+ }
+ var more = val.length + (old === null ? key.length : -old.length);
+ if (more > 0 && b.n + more > QUOTA) throw new DOMException(
+  "Failed to execute 'setItem' on 'Storage': Setting the value of '" + key +
+  "' exceeded the quota.", 'QuotaExceededError');
+ b.n += more;
  b.d[key] = val;
- if (b.p) touch();
- fireStorage(key, old, val);
+ changed(b, key, old, val);
 });
 method('removeItem', 1, function(k){
  var b = backingOf(this, 'removeItem'), key = String(k),
   old = this.getItem(key);
+ if (old === null) return;
  delete b.d[key];
- if (b.p) touch();
- if (old !== null) fireStorage(key, old, null);
+ if (b.n !== undefined) b.n -= key.length + old.length;
+ changed(b, key, old, null);
 });
 method('clear', 0, function(){
  var b = backingOf(this, 'clear');
- Object.keys(b.d).forEach(function(k){ delete b.d[k]; });
- if (b.p) touch();
- fireStorage(null, null, null);
+ var keys = Object.keys(b.d);
+ if (!keys.length) return;
+ keys.forEach(function(k){ delete b.d[k]; });
+ b.n = 0;
+ changed(b, null, null, null);
 });
 method('key', 1, function(i){
  var keys = Object.keys(backingOf(this, 'key').d);
@@ -587,19 +601,34 @@ Object.defineProperty(Storage.prototype, 'length', {
 Object.defineProperty(Storage.prototype, 'constructor', { value: Storage,
  writable: true, configurable: true });
 
-/* The storage event. A real browser sends it to other tabs; there is one
-   page here, so it goes to this one, which is what a page listening for
-   it to keep two views in step is doing. */
-function fireStorage(key, oldValue, newValue){
- if (typeof StorageEvent !== 'function' && typeof Event !== 'function') return;
- try {
-  var e = uaEvent(new Event('storage'));
-  e.key = key; e.oldValue = oldValue; e.newValue = newValue;
-  e.url = W.location ? String(W.location.href) : '';
-  e.storageArea = W.localStorage;
-  W.dispatchEvent(e);
- } catch (err) { /* nothing listening is not a failure */ }
+/* what one origin may keep in each, in characters */
+var QUOTA = 4 * 1024 * 1024;
+/*
+ * A change is told to the other pages and frames of the origin that are
+ * open, which have it at once and hear a storage event of it; the page that
+ * made it does not. It had gone to that page alone (VitaSurf), and the
+ * others kept what they had read.
+ */
+var sessionData = null, sessionDirty = false;
+function changed(b, key, oldValue, newValue){
+ if (b.p) touch(); else sessionDirty = true;
+ if (NV.__vitaStoreTell) NV.__vitaStoreTell(!b.p, key, oldValue, newValue,
+  W.location ? String(W.location.href) : '');
 }
+NV.__vitaStoreHeard = function(session, key, oldValue, newValue, url){
+ var d = session ? sessionData : store && store.local;
+ if (d) {
+  if (key === null) Object.keys(d).forEach(function(k){ delete d[k]; });
+  else if (newValue === null) delete d[key];
+  else d[key] = newValue;
+  STORAGE.get(session ? sessionStore : W.localStorage).n = undefined;
+ }
+ setTimeout(function(){
+  W.dispatchEvent(uaEvent(new W.StorageEvent('storage', { key: key,
+   oldValue: oldValue, newValue: newValue, url: url,
+   storageArea: session ? W.sessionStorage : W.localStorage })));
+ }, 0);
+};
 
 W.Storage = Storage;
 /* The store is kept here, not on the window: it was window._ls, and Home
@@ -614,7 +643,20 @@ Object.defineProperty(W, 'localStorage', {
   return localStore;
  }
 });
-W.sessionStorage = makeStorage({}, false);	/* by design, not persisted */
+/* and what the window has for this origin, for as long as it is open */
+var sessionStore = null;
+Object.defineProperty(W, 'sessionStorage', {
+ configurable: true,
+ get: function(){
+  if (!sessionStore) {
+   var got = null;
+   try { got = JSON.parse(NV.__vitaSessionLoad()); } catch (e) { /* none */ }
+   sessionData = got && typeof got === 'object' ? got : {};
+   sessionStore = makeStorage(sessionData, false);
+  }
+  return sessionStore;
+ }
+});
 
 /* IndexedDB is a unit of its own (idb.js), run the first time a page
    uses it; these are what it shares with the rest of this file */

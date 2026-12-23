@@ -345,6 +345,8 @@ struct jsthread {
 	jsheap *heap;
 	JSContext *ctx;
 	struct browser_window *win;
+	/** the page has been told it is being left, and is being told */
+	bool left, leaving;
 	html_content *htmlc;
 	unsigned frames_logged;   /**< frame pages this page made, logged */
 	unsigned throws_logged;   /**< engine errors logged, caught or not */
@@ -407,6 +409,8 @@ struct jsthread {
 	/* the prelude is making code or fetching for itself, not the page
 	 * (__vitaOwnCode), and what a policy refused waits to be told */
 	int own_code;
+	/** the next text made code is one the prelude has asked about */
+	bool own_text;
 	struct js_violation {
 		struct js_violation *next;
 		struct dom_node *node;
@@ -1919,10 +1923,17 @@ static void log_source_excerpt(const char *stack, const char *name,
 static void js_free_deferred(jsthread *thread);
 static void style_memo_free(jsthread *thread);
 /* Persistent storage, defined with the rest of the on-disk code below. */
+static nsurl *own_address(const jsthread *t);
 static void store_flush_thread(jsthread *t);
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
 static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv);
+static JSValue win_vita_session_load(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv);
+static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv);
+static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
 static JSValue win_vita_source_excerpt(JSContext *ctx, JSValueConst this_val,
 				       int argc, JSValueConst *argv);
@@ -12108,6 +12119,9 @@ static JSValue win_vita_script_force_async(JSContext *ctx,
  * each frontend's scheduler gives (VitaSurf) */
 int vitasurf_schedule_free_ms(void) __attribute__((weak));
 
+/* vita/input/vita_input.c: a top window's page has had its load event */
+void vitasurf_load_event(void) __attribute__((weak));
+
 /* frontends/framebuffer/schedule.h */
 void vitasurf_schedule_page_callback(void (*callback)(void *p))
 	__attribute__((weak));
@@ -13898,6 +13912,7 @@ static void close_removed_frames(void *p)
 		}
 		t = window_thread(f);
 		if (t != NULL) {
+			browser_window_page_left(f);
 			vita_log("qjs: an iframe left the document, and its "
 				 "page's scripts stop");
 			js_closethread(t);
@@ -14537,6 +14552,12 @@ static bool policy_eval_gate(JSContext *ctx, const char *text, size_t len,
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	html_content *c = policy_page(thread);
 
+	/* a javascript: address or a worker's script, which the prelude has
+	 * asked about: what that makes code of is not */
+	if (thread != NULL && thread->own_text) {
+		thread->own_text = false;
+		return true;
+	}
 	if (c == NULL || c->csp == NULL || thread->own_code > 0 ||
 	    html_policy_inline(c, CSP_EVAL, NULL, text, len, true))
 		return true;
@@ -14572,10 +14593,12 @@ static JSValue win_vita_policy(JSContext *ctx, JSValueConst this_val,
 	size_t len, i;
 	nsurl *url;
 	bool ok = true;
+	jsthread *thread;
 
 	(void)this_val;
 	if (argc < 3 || c == NULL || c->csp == NULL)
 		return JS_TRUE;
+	thread = JS_GetContextOpaque(ctx);
 	node = JS_GetOpaque(argv[2], node_class_id);
 	kind = JS_ToCString(ctx, argv[0]);
 	text = JS_ToCStringLen(ctx, &len, argv[1]);
@@ -14583,6 +14606,11 @@ static JSValue win_vita_policy(JSContext *ctx, JSValueConst this_val,
 	     i < sizeof(policy_kinds) / sizeof(policy_kinds[0]); i++) {
 		if (strcmp(kind, policy_kinds[i].name) != 0)
 			continue;
+		/* the prelude's own fetch, of a worker's script, has been
+		 * asked about as what it is */
+		if (policy_kinds[i].kind == CSP_CONNECT &&
+		    thread->own_code > 0)
+			break;
 		if (policy_kinds[i].kind == CSP_SCRIPT_ATTR ||
 		    policy_kinds[i].kind == CSP_SCRIPT_URL ||
 		    policy_kinds[i].kind == CSP_EVAL ||
@@ -14610,7 +14638,8 @@ static JSValue win_vita_policy(JSContext *ctx, JSValueConst this_val,
 }
 
 /* __vitaOwnCode(on): what is made code, or fetched, until it is off is the
- * prelude's doing, which has asked about it already */
+ * prelude's doing, which has asked about it already; __vitaOwnCode('text'): the next text
+ * made code alone is */
 static JSValue win_vita_own_code(JSContext *ctx, JSValueConst this_val,
 				 int argc, JSValueConst *argv)
 {
@@ -14618,7 +14647,14 @@ static JSValue win_vita_own_code(JSContext *ctx, JSValueConst this_val,
 
 	(void)this_val;
 	if (thread != NULL && argc > 0)
-		thread->own_code += JS_ToBool(ctx, argv[0]) ? 1 : -1;
+	{
+		if (JS_IsString(argv[0]))
+			thread->own_text = true;
+		else if (JS_ToBool(ctx, argv[0]) > 0)
+			thread->own_code++;
+		else if (thread->own_code > 0)
+			thread->own_code--;
+	}
 	return JS_UNDEFINED;
 }
 
@@ -14636,6 +14672,30 @@ static JSValue win_vita_set_nonce(JSContext *ctx, JSValueConst this_val,
 		JS_FreeCString(ctx, nonce);
 	}
 	return JS_UNDEFINED;
+}
+
+/* __vitaIntegrity(metadata, buffer): whether the bytes of an ArrayBuffer are
+ * what an integrity says */
+static JSValue win_vita_integrity(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	const char *metadata;
+	uint8_t *data;
+	size_t len = 0;
+	bool ok;
+
+	(void)this_val;
+	if (argc < 2 || (metadata = JS_ToCString(ctx, argv[0])) == NULL)
+		return JS_EXCEPTION;
+	data = JS_GetArrayBuffer(ctx, &len, argv[1]);
+	if (data == NULL && JS_HasException(ctx)) {
+		JS_FreeCString(ctx, metadata);
+		return JS_EXCEPTION;
+	}
+	ok = integrity_check(metadata, data != NULL ? (const void *) data : "",
+			     len) != INTEGRITY_BAD;
+	JS_FreeCString(ctx, metadata);
+	return JS_NewBool(ctx, ok);
 }
 
 /* __vitaGetNonce(element): the one it came with, off its attribute since */
@@ -15942,6 +16002,13 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 		return JS_NewInt32(ctx, 0);
 	}
 	JS_FreeCString(ctx, url_s);
+	/* it is asked as the page's own address, whatever its <base> says: by
+	 * that it had read another site's answers as the site's own page
+	 * (VitaSurf) */
+	if (thread->htmlc != NULL) {
+		nsurl_unref(page);
+		page = nsurl_ref(own_address(thread));
+	}
 	scheme = nsurl_access(url);
 	if (strncasecmp(scheme, "http:", 5) != 0 && strncasecmp(scheme, "https:", 6) != 0) {
 		vita_log("xhr: refusing %s (only http and https)", scheme);
@@ -25444,6 +25511,11 @@ static JSValue win_vita_media_open(JSContext *ctx, JSValueConst this_val,
 		return JS_NewInt32(ctx, 0);
 	}
 	JS_FreeCString(ctx, url_s);
+	/* as for a fetch: by the page's own address */
+	if (thread->htmlc != NULL) {
+		nsurl_unref(page);
+		page = nsurl_ref(own_address(thread));
+	}
 	scheme = nsurl_access(url);
 	/* a file on the card is for a page that is one: by the document's own
 	 * address, as a <base> is the page's to choose */
@@ -30057,6 +30129,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaGetNonce",
 			  JS_NewCFunction(ctx, win_vita_get_nonce,
 					  "__vitaGetNonce", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaIntegrity",
+			  JS_NewCFunction(ctx, win_vita_integrity,
+					  "__vitaIntegrity", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaMotionEffect",
 			  JS_NewCFunction(ctx, win_vita_motion_effect,
 					  "__vitaMotionEffect", 9));
@@ -30257,6 +30332,15 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaStoreLoad",
 			  JS_NewCFunction(ctx, win_vita_store_load,
 					  "__vitaStoreLoad", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaSessionLoad",
+			  JS_NewCFunction(ctx, win_vita_session_load,
+					  "__vitaSessionLoad", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaSessionSave",
+			  JS_NewCFunction(ctx, win_vita_session_save,
+					  "__vitaSessionSave", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaStoreTell",
+			  JS_NewCFunction(ctx, win_vita_store_tell,
+					  "__vitaStoreTell", 5));
 	JS_SetPropertyStr(ctx, global, "__vitaStoreSave",
 			  JS_NewCFunction(ctx, win_vita_store_save,
 					  "__vitaStoreSave", 1));
@@ -32825,6 +32909,15 @@ static bool bc_module_deps_ready(JSContext *ctx, const char *url,
 #define STORE_MAX_FILES  64
 
 /** scheme://host:port for a URL, or NULL for one with no host. */
+/* the address a page's origin is that of: its own, and a srcdoc or blank
+ * frame's its parent's. Not base_url, which a <base> element sets: a page
+ * naming another site there had that site's storage (VitaSurf) */
+static nsurl *own_address(const jsthread *t)
+{
+	return t->htmlc->inherited_base != NULL ? t->htmlc->inherited_base :
+			content_get_url(&t->htmlc->base);
+}
+
 static char *origin_of(nsurl *url)
 {
 	lwc_string *scheme = NULL, *host = NULL;
@@ -33032,13 +33125,225 @@ static void store_flush_origin(jsthread *thread, const char *origin)
 		    t->htmlc == NULL) {
 			continue;
 		}
-		o = origin_of(t->htmlc->base_url);
+		o = origin_of(own_address(t));
 		if (o != NULL && strcmp(o, origin) == 0) {
 			store_flush_thread(t);
 		}
 		free(o);
 	}
 }
+
+/*
+ * sessionStorage (VitaSurf): what each origin has in a window, held for as
+ * long as there is room, so that a page finds what the one before it, or
+ * itself before it was reloaded, left there. A sign-in that goes to another
+ * site and back keeps its state so. The text is what storage.js made of it.
+ */
+struct session_store {
+	struct session_store *next;	/* the one used last is first */
+	unsigned int window;		/* the top window's number */
+	char *origin;
+	char *text;
+	size_t len;
+};
+static struct session_store *sessions;
+/* one origin's in one window, and all there is */
+#define SESSION_MAX_ONE (4u * 1024 * 1024)
+#define SESSION_MAX (12u * 1024 * 1024)
+
+static unsigned int session_window(const jsthread *t)
+{
+	struct browser_window *w = t->win;
+
+	while (w != NULL && w->parent != NULL)
+		w = w->parent;
+	return w != NULL ? w->window_id : 0;
+}
+
+static struct session_store *session_find(unsigned int window,
+		const char *origin)
+{
+	struct session_store **p, *s;
+
+	for (p = &sessions; (s = *p) != NULL; p = &s->next) {
+		if (s->window == window && strcmp(s->origin, origin) == 0) {
+			*p = s->next;
+			s->next = sessions;
+			sessions = s;
+			return s;
+		}
+	}
+	return NULL;
+}
+
+static void session_trim(void)
+{
+	struct session_store **p = &sessions, *s;
+	size_t total = 0;
+
+	while ((s = *p) != NULL) {
+		total += s->len;
+		if (total <= SESSION_MAX) {
+			p = &s->next;
+			continue;
+		}
+		*p = s->next;
+		free(s->origin);
+		free(s->text);
+		free(s);
+	}
+}
+
+/** Save what the other realms of an origin have waiting, in this window. */
+static void session_flush(jsthread *thread, const char *origin)
+{
+	jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		char *o;
+
+		if (t == thread || t->closed || t->ctx == NULL ||
+		    t->htmlc == NULL ||
+		    session_window(t) != session_window(thread))
+			continue;
+		o = origin_of(own_address(t));
+		if (o != NULL && strcmp(o, origin) == 0)
+			store_flush_thread(t);
+		free(o);
+	}
+}
+
+/** __vitaSessionLoad(): the text of this origin's session, or null. */
+static JSValue win_vita_session_load(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct session_store *s;
+	struct browser_window *w;
+	char *origin;
+
+	(void)this_val; (void)argc; (void)argv;
+	if (thread == NULL || thread->htmlc == NULL ||
+	    (origin = origin_of(own_address(thread))) == NULL)
+		return JS_NULL;
+	session_flush(thread, origin);
+	s = session_find(session_window(thread), origin);
+	if (s == NULL) {
+		/* a window a page opened begins with what its opener has */
+		w = browser_window_by_id(session_window(thread));
+		if (w != NULL && w->opener_id != 0)
+			s = session_find(w->opener_id, origin);
+	}
+	free(origin);
+	return s != NULL ? JS_NewStringLen(ctx, s->text, s->len) : JS_NULL;
+}
+
+/** __vitaSessionSave(text): replace this origin's session. */
+static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct session_store *s;
+	const char *text;
+	char *origin, *copy;
+	size_t len;
+
+	(void)this_val;
+	if (thread == NULL || thread->htmlc == NULL || argc < 1 ||
+	    (origin = origin_of(own_address(thread))) == NULL)
+		return JS_FALSE;
+	text = JS_ToCStringLen(ctx, &len, argv[0]);
+	copy = text != NULL && len <= SESSION_MAX_ONE ? malloc(len + 1) : NULL;
+	if (copy == NULL) {
+		JS_FreeCString(ctx, text);
+		free(origin);
+		return JS_FALSE;
+	}
+	memcpy(copy, text, len + 1);
+	JS_FreeCString(ctx, text);
+	s = session_find(session_window(thread), origin);
+	if (s == NULL) {
+		s = calloc(1, sizeof(*s));
+		if (s == NULL) {
+			free(copy);
+			free(origin);
+			return JS_FALSE;
+		}
+		s->window = session_window(thread);
+		s->origin = origin;
+		s->next = sessions;
+		sessions = s;
+	} else {
+		free(origin);
+	}
+	free(s->text);
+	s->text = copy;
+	s->len = len;
+	session_trim();
+	return JS_TRUE;
+}
+
+/**
+ * __vitaStoreTell(session, key, old, value, url): what this realm changed in
+ * its storage, to the other realms that share it: of its origin, and in the
+ * same window for a session's.
+ */
+static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx), *t;
+	bool session = argc > 0 && JS_ToBool(ctx, argv[0]) > 0;
+	const char *text[4] = { NULL, NULL, NULL, NULL };
+	size_t len[4];
+	char *origin;
+	int i;
+
+	(void)this_val;
+	if (thread == NULL || thread->htmlc == NULL || argc < 5 ||
+	    all_threads == NULL || all_threads->all_next == NULL ||
+	    (origin = origin_of(own_address(thread))) == NULL)
+		return JS_UNDEFINED;
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		JSValue args[5], fn, r;
+		char *o;
+		bool same;
+
+		if (t == thread || t->closed || t->ctx == NULL ||
+		    t->htmlc == NULL || t->left || (session &&
+		    session_window(t) != session_window(thread)))
+			continue;
+		o = origin_of(own_address(t));
+		same = o != NULL && strcmp(o, origin) == 0;
+		free(o);
+		if (!same)
+			continue;
+		for (i = 0; i < 4; i++)
+			if (text[i] == NULL && !JS_IsNull(argv[i + 1]))
+				text[i] = JS_ToCStringLen(ctx, &len[i],
+							  argv[i + 1]);
+		args[0] = JS_NewBool(t->ctx, session);
+		for (i = 0; i < 4; i++)
+			args[i + 1] = text[i] != NULL ? JS_NewStringLen(
+					t->ctx, text[i], len[i]) : JS_NULL;
+		fn = natives_get(t->ctx, "__vitaStoreHeard");
+		if (JS_IsFunction(t->ctx, fn)) {
+			r = JS_Call(t->ctx, fn, JS_UNDEFINED, 5, args);
+			if (JS_IsException(r))
+				JS_FreeValue(t->ctx,
+					     JS_GetException(t->ctx));
+			JS_FreeValue(t->ctx, r);
+		}
+		JS_FreeValue(t->ctx, fn);
+		for (i = 0; i < 5; i++)
+			JS_FreeValue(t->ctx, args[i]);
+	}
+	for (i = 0; i < 4; i++)
+		if (text[i] != NULL)
+			JS_FreeCString(ctx, text[i]);
+	free(origin);
+	return JS_UNDEFINED;
+}
+
 
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
@@ -33056,7 +33361,7 @@ static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 		return JS_NULL;
 	}
 	t0 = now_ms();
-	origin = origin_of(thread->htmlc->base_url);
+	origin = origin_of(own_address(thread));
 	if (origin == NULL) {
 		return JS_NULL;
 	}
@@ -33161,7 +33466,7 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 	if (thread == NULL || thread->htmlc == NULL || argc < 1) {
 		return JS_FALSE;
 	}
-	origin = origin_of(thread->htmlc->base_url);
+	origin = origin_of(own_address(thread));
 	if (origin == NULL) {
 		return JS_FALSE;
 	}
@@ -35651,6 +35956,31 @@ static void log_inline_session(JSContext *ctx)
  * code can yet have heard, and nothing else happens again: no waiting
  * for frames, no report, and no load event for the iframe element.
  */
+/** Call one of the prelude's functions as script of its own; whether it gave
+ * true. */
+static bool call_native(jsthread *thread, const char *name, JSValue arg)
+{
+	JSContext *ctx = thread->ctx;
+	JSValue fn, r;
+	bool yes = false;
+
+	begin_script(thread, SCRIPT_EVENT);
+	fn = natives_get(ctx, name);
+	if (JS_IsFunction(ctx, fn)) {
+		JSValueConst argv[1] = { arg };
+
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 1, argv);
+		if (JS_IsException(r))
+			JS_FreeValue(ctx, JS_GetException(ctx));
+		else
+			yes = JS_ToBool(ctx, r) > 0;
+		JS_FreeValue(ctx, r);
+	}
+	JS_FreeValue(ctx, fn);
+	end_script(thread);
+	return yes;
+}
+
 static bool fire_event(jsthread *thread, const char *type,
 		       struct dom_document *doc, struct dom_node *target,
 		       bool catch_up)
@@ -35706,6 +36036,9 @@ static bool fire_event(jsthread *thread, const char *type,
 		uint32_t lazy_n, lazy_ms;
 
 		bc_index_flush();
+		if (vitasurf_load_event != NULL && thread->win != NULL &&
+		    thread->win->parent == NULL)
+			vitasurf_load_event();
 		JS_GetLazyCompileStats(thread->heap->rt, &lazy_n, &lazy_ms);
 		vita_log("qjs: load event, runtime memory %u KB; "
 			 "%u scripts of %u KB compiled in %u ms, ran in %u ms"
@@ -35821,7 +36154,45 @@ static bool fire_event(jsthread *thread, const char *type,
 bool js_fire_event(jsthread *thread, const char *type,
 		   struct dom_document *doc, struct dom_node *target)
 {
-	return fire_event(thread, type, doc, target, false);
+	bool ok = fire_event(thread, type, doc, target, false);
+
+	/* the page is shown once its load has been heard */
+	if (target == NULL && strcmp(type, "load") == 0 && thread != NULL &&
+	    !thread->load_deferred && !thread->closed && !thread->left)
+		call_native(thread, "__vitaPageShow", JS_UNDEFINED);
+	return ok;
+}
+
+/* the most a page being left may take over its events, all of them */
+#define LEAVING_MS 1000
+
+/* exported function documented in js.h */
+bool js_page_leaving(jsthread *thread, bool asking)
+{
+	bool wants;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    thread->left || thread->leaving)
+		return false;
+	if (!asking)
+		thread->left = true;
+	thread->leaving = true;
+	begin_script(thread, SCRIPT_EVENT);
+	if (thread->deadline_ms > now_ms() + LEAVING_MS)
+		thread->deadline_ms = now_ms() + LEAVING_MS;
+	wants = call_native(thread, "__vitaPageLeaving", JS_NewBool(
+			thread->ctx, asking));
+	end_script(thread);
+	thread->leaving = false;
+	return wants && (thread->activated || thread->activated_before);
+}
+
+/* exported function documented in js.h */
+bool js_leave_asked(void)
+{
+	return vita_dialog_ask(VITA_DIALOG_CONFIRM, "Leave this page? "
+			       "Changes you made may not be saved.", NULL,
+			       NULL, 0);
 }
 
 /*

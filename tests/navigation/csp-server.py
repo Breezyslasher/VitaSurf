@@ -114,6 +114,18 @@ next();
 # what else a page does, under one policy
 MORE_POLICY = ("script-src 'nonce-abc' blob:; worker-src 'none'; connect-src 'none'; "
                "media-src 'none'; object-src 'none'; form-action 'none'; img-src 'self'")
+# a worker of a blob, where nothing may be connected to, and a javascript:
+# address that makes code: each kind of thing has its own directive
+APART_POLICY = "script-src 'unsafe-inline'; worker-src blob:; connect-src 'none'"
+APART = '''<!doctype html><meta charset=utf-8><title>Apart</title><body><a id=j href="javascript:run()">x</a><script>
+function say(n,v){console.log('csp apart: '+n+': '+v);}
+function run(){try{say('eval in a javascript: address',eval('1+1'));}catch(e){say('eval in a javascript: address',e.name);}}
+try{var w=new Worker(URL.createObjectURL(new Blob(['postMessage(1)'])));w.onmessage=function(){say('blob worker','ran');next();};
+ w.onerror=function(){say('blob worker','error');next();};}catch(e){say('blob worker',e.name);next();}
+function next(){fetch(URL.createObjectURL(new Blob(['x']))).then(function(){say('blob fetch','read');},function(e){say('blob fetch',e.name);}).then(function(){
+ j.click();setTimeout(function(){say('done','');},300);});}
+</script>'''
+
 MORE = '''<!doctype html><meta charset=utf-8><title>More</title><body>
 <script nonce=abc id=me>
 var told=[],D=document;function say(n,v){console.log('csp more: '+n+': '+v);}
@@ -165,6 +177,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         path, kind, extra = self.path.split('?')[0], 'text/html', []
         if path == '/all':
             body = ALL % json.dumps([c[0] for c in CASES])
+        elif path == '/apart':
+            body = APART
+            extra.append(('Content-Security-Policy', APART_POLICY))
         elif path == '/more':
             body = MORE
             extra.append(('Content-Security-Policy', MORE_POLICY))

@@ -82,6 +82,10 @@ void vita_input_save_image(void);
 /** The window started loading (throbber on). */
 void vita_input_load_started(struct gui_window *gw);
 
+/** When the page being loaded, or last loaded, had its load event, in
+ * milliseconds from the start of the load, or 0 if it has not. */
+unsigned int vita_input_load_event_ms(void);
+
 /** The window finished loading: logs the URL, elapsed time and heap. */
 void vita_input_load_finished(struct gui_window *gw);
 

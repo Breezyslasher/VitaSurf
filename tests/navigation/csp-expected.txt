@@ -98,3 +98,7 @@ csp more: wasm: CompileError [script-src wasm-eval document]
 csp more: meta later: error [img-src /i.gif?2 document]
 csp more: blank frame: EvalError
 csp more: done
+csp apart: blob worker: ran
+csp apart: blob fetch: TypeError
+csp apart: eval in a javascript: address: EvalError
+csp apart: done: 

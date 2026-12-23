@@ -1,0 +1,801 @@
+diff --git a/content/csp.c b/content/csp.c
+index 18c2c22..c1535f8 100644
+--- a/content/csp.c
++++ b/content/csp.c
+@@ -445,6 +445,17 @@ static size_t sha(int bits, const uint8_t *data, size_t len, uint8_t *out)
+ }
+ 
+ /** Whether a source is this text's hash: 'sha256-...'. */
++/** The bits of a hash with its name, "sha256-" and base64, or 0. */
++static int hash_bits(struct word src)
++{
++	int bits;
++
++	if (src.n < 8 || strncasecmp(src.p, "sha", 3) != 0 || src.p[6] != '-')
++		return 0;
++	bits = atoi(src.p + 3);
++	return bits == 256 || bits == 384 || bits == 512 ? bits : 0;
++}
++
+ static bool hash_matches(struct word src, const char *text, size_t len)
+ {
+ 	static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+@@ -454,11 +465,8 @@ static bool hash_matches(struct word src, const char *text, size_t len)
+ 	size_t n, i, o = 0;
+ 	int bits;
+ 
+-	if (src.n < 12 || strncasecmp(src.p, "'sha", 4) != 0 ||
+-			src.p[7] != '-' || src.p[src.n - 1] != '\'')
+-		return false;
+-	bits = atoi(src.p + 4);
+-	if (bits != 256 && bits != 384 && bits != 512)
++	bits = hash_bits(src);
++	if (bits == 0)
+ 		return false;
+ 	n = sha(bits, (const uint8_t *) text, len, hash);
+ 	for (i = 0; i < n; i += 3) {
+@@ -475,8 +483,8 @@ static bool hash_matches(struct word src, const char *text, size_t len)
+ 	}
+ 	/* the other alphabet of base64 is taken too, and its padding not
+ 	 * asked for */
+-	src.p += 8;
+-	src.n -= 9;
++	src.p += 7;
++	src.n -= 7;
+ 	while (src.n > 0 && src.p[src.n - 1] == '=')
+ 		src.n--;
+ 	if (src.n != o)
+@@ -582,10 +590,13 @@ static void read_keywords(struct word sources, const char *nonce,
+ 			if (nonce != NULL && strlen(nonce) == w.n - 8 &&
+ 					memcmp(nonce, w.p + 7, w.n - 8) == 0)
+ 				k->nonce_ok = true;
+-		} else if (w.n > 12 && strncasecmp(w.p, "'sha", 4) == 0) {
++		} else if (w.n > 12 && strncasecmp(w.p, "'sha", 4) == 0 &&
++				w.p[w.n - 1] == '\'') {
++			struct word h = { w.p + 1, w.n - 2 };
++
+ 			k->hash = true;
+ 			if (text != NULL && !k->hash_ok)
+-				k->hash_ok = hash_matches(w, text, len);
++				k->hash_ok = hash_matches(h, text, len);
+ 		}
+ 	}
+ }
+@@ -693,3 +704,29 @@ bool csp_by_header(const struct csp *csp)
+ {
+ 	return csp != NULL && csp->by_header;
+ }
++
++/* exported interface documented in content/csp.h */
++enum integrity integrity_check(const char *metadata, const void *data,
++		size_t len)
++{
++	const char *at = metadata, *end = metadata + strlen(metadata), *q;
++	struct word w;
++	int best = 0;
++
++	/* the strongest kind it has is the only one that counts */
++	while (next_word(&at, end, " \t\r\n\f", &w))
++		if (hash_bits(w) > best)
++			best = hash_bits(w);
++	if (best == 0)
++		return INTEGRITY_NONE;
++	for (at = metadata; next_word(&at, end, " \t\r\n\f", &w); ) {
++		if (hash_bits(w) != best)
++			continue;
++		q = memchr(w.p, '?', w.n);	/* options, of which none is */
++		if (q != NULL)
++			w.n = (size_t) (q - w.p);
++		if (hash_matches(w, data, len))
++			return INTEGRITY_GOOD;
++	}
++	return INTEGRITY_BAD;
++}
+diff --git a/content/csp.h b/content/csp.h
+index 32aebfc..f6534ac 100644
+--- a/content/csp.h
++++ b/content/csp.h
+@@ -125,4 +125,17 @@ bool csp_by_header(const struct csp *csp);
+ bool csp_source_matches(const char *source, size_t len, struct nsurl *page,
+ 		struct nsurl *url, bool redirect);
+ 
++/** What an integrity attribute says of what was fetched. */
++enum integrity { INTEGRITY_NONE, INTEGRITY_GOOD, INTEGRITY_BAD };
++
++/**
++ * Hold bytes to an integrity attribute (Subresource Integrity, 3.3.4).
++ *
++ * \param metadata  The attribute's value; NONE if it has no hash in it
++ * \param data      The bytes
++ * \param len       How many
++ */
++enum integrity integrity_check(const char *metadata, const void *data,
++		size_t len);
++
+ #endif
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index e9272a8..1721d4c 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -844,6 +844,55 @@ box_button(dom_node *n,
+ }
+ 
+ 
++/** The name of a video's poster attribute. */
++static dom_string *poster_name(void)
++{
++	static dom_string *name;
++
++	if (name == NULL && dom_string_create_interned((const uint8_t *)
++			"poster", 6, &name) != DOM_NO_ERR)
++		name = NULL;
++	return name;
++}
++
++/** The address of a video's poster, the caller's to release, or NULL. */
++static nsurl *poster_url(dom_node *n, html_content *content)
++{
++	dom_html_element_type type;
++	dom_string *s = NULL;
++	nsurl *url = NULL;
++
++	if (!nsoption_bool(foreground_images) || poster_name() == NULL ||
++			dom_html_element_get_tag_type(n, &type) !=
++			DOM_NO_ERR || type != DOM_HTML_ELEMENT_TYPE_VIDEO ||
++			dom_element_get_attribute(n, poster_name(), &s) !=
++			DOM_NO_ERR || s == NULL)
++		return NULL;
++	if (dom_string_byte_length(s) == 0 || !box_extract_link(content, s,
++			content->base_url, &url))
++		url = NULL;
++	dom_string_unref(s);
++	return url;
++}
++
++/* exported interface documented in html/box_special.h */
++void box_poster_refresh(html_content *content, dom_node *n)
++{
++	struct box *box = box_for_node(n);
++	nsurl *url;
++
++	if (box == NULL || (box->flags & IS_REPLACED) == 0)
++		return;
++	url = poster_url(n, content);
++	if (url != NULL && !html_object_asked(content, box))
++		(void) html_fetch_object(content, url, box, image_types,
++				false);
++	else
++		html_object_refresh_url(content, box, url);
++	if (url != NULL)
++		nsurl_unref(url);
++}
++
+ /**
+  * Canvas element
+  */
+@@ -889,7 +938,18 @@ box_media(dom_node *n,
+ 
+ 	box->flags |= IS_REPLACED | REPLACE_DIM;
+ 
+-	return true;
++	/* the picture a video shows until it plays (VitaSurf) */
++	{
++		nsurl *url = poster_url(n, content);
++		bool ok = true;
++
++		if (url != NULL) {
++			ok = html_fetch_object(content, url, box, image_types,
++					false);
++			nsurl_unref(url);
++		}
++		return ok;
++	}
+ }
+ 
+ 
+diff --git a/content/handlers/html/box_special.h b/content/handlers/html/box_special.h
+index 3276f99..139d65c 100644
+--- a/content/handlers/html/box_special.h
++++ b/content/handlers/html/box_special.h
+@@ -39,4 +39,8 @@ bool convert_special_elements(dom_node *node, html_content *content, struct box
+  */
+ void box_svg_refresh(struct html_content *content, struct dom_node *n);
+ 
++/** Take a video's poster as its attribute is now (VitaSurf): the page is to
++ * be laid out again, as the poster's size may be the video's. */
++void box_poster_refresh(struct html_content *content, struct dom_node *n);
++
+ #endif
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index 2724481..ec1cd4a 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -573,6 +573,7 @@ html_convert_css_callback(hlcache_handle *css,
+ 			  void *pw)
+ {
+ 	html_content *parent = pw;
++	hlcache_event failed;
+ 	unsigned int i;
+ 	struct html_stylesheet *s;
+ 
+@@ -586,6 +587,15 @@ html_convert_css_callback(hlcache_handle *css,
+ 
+ 	assert(i != parent->stylesheet_count);
+ 
++	/* one whose integrity does not hold has failed (VitaSurf) */
++	if (event->type == CONTENT_MSG_DONE && s->is_link &&
++			!html_integrity_holds(parent, s->node, css)) {
++		failed.type = CONTENT_MSG_ERROR;
++		failed.data.errordata.errorcode = NSERROR_INVALID;
++		failed.data.errordata.errormsg = "its integrity";
++		event = &failed;
++	}
++
+ 	switch (event->type) {
+ 
+ 	case CONTENT_MSG_DONE:
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 9265031..210c874 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -9770,6 +9770,16 @@ content_done:
+ 			html_form_refresh(c, ch->node);
+ 			special = false;
+ 		}
++		/* a video's poster, whose size may be the video's (VitaSurf) */
++		if (box != NULL && tag != NULL &&
++				strcasecmp(name, "poster") == 0 &&
++				strcasecmp(dom_string_data(tag), "VIDEO") ==
++				0) {
++			box_poster_refresh(c, ch->node);
++			abs_only = false;
++			if (res < BOX_RESTYLE_REFLOW)
++				res = BOX_RESTYLE_REFLOW;
++		}
+ 		/* how an iframe's frame looks: its record and its window take
+ 		 * it, and its scrollbars are settled after the layout
+ 		 * (VitaSurf); BBC's page was built again for a scrolling */
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index f9ceafa..d1db74e 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -296,13 +296,17 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 	dom_html_element_type type;
+ 	struct bitmap *bitmap = NULL;
+ 
+-	if (box->object != NULL || !(box->flags & (REPLACE_DIM | IFRAME)) ||
++	if (!(box->flags & (REPLACE_DIM | IFRAME)) ||
+ 	    box->gadget != NULL || box->node == NULL) {
+ 		return false;
+ 	}
+ 	if (dom_html_element_get_tag_type(box->node, &type) != DOM_NO_ERR) {
+ 		return false;
+ 	}
++	/* an object has its own, but a video's is its poster, whose size
++	 * counts only until the video's is known (VitaSurf) */
++	if (box->object != NULL && type != DOM_HTML_ELEMENT_TYPE_VIDEO)
++		return false;
+ 	switch (type) {
+ 	case DOM_HTML_ELEMENT_TYPE_VIDEO: {
+ 		struct js_media_ui ui;
+@@ -317,6 +321,11 @@ layout_replaced_natural(struct box *box, int *w, int *h)
+ 			*h = ui.video_h;
+ 			return true;
+ 		}
++		if (box->object != NULL) {
++			*w = content_get_width(box->object);
++			*h = content_get_height(box->object);
++			return true;
++		}
+ 		if (dom_node_get_user_data(box->node,
+ 				corestring_dom___ns_key_canvas_node_data,
+ 				&bitmap) == DOM_NO_ERR && bitmap != NULL) {
+@@ -377,9 +386,8 @@ layout_has_intrinsic(struct box *box)
+ 	int w, h;
+ 
+ 	/* one given both sizes is still held to its max-width */
+-	if (box->object != NULL)
+-		return content_get_type(box->object) != CONTENT_HTML;
+-	return layout_replaced_natural(box, &w, &h);
++	return layout_replaced_natural(box, &w, &h) || (box->object != NULL &&
++			content_get_type(box->object) != CONTENT_HTML);
+ }
+ 
+ static int
+@@ -387,10 +395,9 @@ layout_intrinsic_width(struct box *box)
+ {
+ 	int w = 0, h = 0;
+ 
+-	if (box->object != NULL) {
++	if (!layout_replaced_natural(box, &w, &h) && box->object != NULL) {
+ 		return content_get_width(box->object);
+ 	}
+-	layout_replaced_natural(box, &w, &h);
+ 	return w;
+ }
+ 
+@@ -399,10 +406,9 @@ layout_intrinsic_height(struct box *box)
+ {
+ 	int w = 0, h = 0;
+ 
+-	if (box->object != NULL) {
++	if (!layout_replaced_natural(box, &w, &h) && box->object != NULL) {
+ 		return content_get_height(box->object);
+ 	}
+-	layout_replaced_natural(box, &w, &h);
+ 	return h;
+ }
+ 
+diff --git a/content/handlers/html/object.c b/content/handlers/html/object.c
+index cae7dc6..3ad2da7 100644
+--- a/content/handlers/html/object.c
++++ b/content/handlers/html/object.c
+@@ -101,6 +101,17 @@ html_object_failed(struct box *box, html_content *content, bool background)
+ 		html_object_schedule_reformat(content);
+ }
+ 
++/** Whether a box's object is a video's poster, whose size may be the
++ * video's though the box is a replaced element's (VitaSurf). */
++static bool object_is_poster(const struct box *box)
++{
++	dom_html_element_type type;
++
++	return box->node != NULL && (box->flags & REPLACE_DIM) != 0 &&
++			dom_html_element_get_tag_type(box->node, &type) ==
++			DOM_NO_ERR && type == DOM_HTML_ELEMENT_TYPE_VIDEO;
++}
++
+ /**
+  * Update a box whose content has completed rendering.
+  */
+@@ -148,7 +159,7 @@ html_object_done(struct box *box,
+ 		break;
+ 	}
+ 
+-	if (!(box->flags & REPLACE_DIM)) {
++	if (!(box->flags & REPLACE_DIM) || object_is_poster(box)) {
+ 		/* invalidate parent min, max widths */
+ 		for (b = box; b; b = b->parent)
+ 			b->max_width = UNKNOWN_MAX_WIDTH;
+@@ -682,7 +693,9 @@ html_object_callback(hlcache_handle *object,
+ 			 */
+ 			vitasurf_object_ready++;
+ 			if (c->layout != NULL &&
+-					(box->flags & REPLACE_DIM) == 0 &&
++					((box->flags & REPLACE_DIM) == 0 ||
++					 (!o->background && !o->mask &&
++					  object_is_poster(box))) &&
+ 					(c->base.status == CONTENT_STATUS_READY ||
+ 					c->base.status == CONTENT_STATUS_DONE) &&
+ 					c->object_reformat_pending == false) {
+@@ -1047,7 +1060,7 @@ html_object_callback(hlcache_handle *object,
+ 	} else if (nsoption_bool(incremental_reflow) &&
+ 		   event->type == CONTENT_MSG_DONE &&
+ 		   box != NULL &&
+-		   !(box->flags & REPLACE_DIM) &&
++		   (!(box->flags & REPLACE_DIM) || object_is_poster(box)) &&
+ 		   (c->base.status == CONTENT_STATUS_READY ||
+ 		    c->base.status == CONTENT_STATUS_DONE)) {
+ 		/* 1) the configuration option to reflow pages while
+diff --git a/content/handlers/html/page_policy.c b/content/handlers/html/page_policy.c
+index 38bab44..8cb1ec3 100644
+--- a/content/handlers/html/page_policy.c
++++ b/content/handlers/html/page_policy.c
+@@ -29,6 +29,7 @@
+ #include "utils/corestrings.h"
+ #include "utils/nsurl.h"
+ #include "utils/utils.h"
++#include "netsurf/content.h"
+ #include "content/content_protected.h"
+ #include "content/hlcache.h"
+ #include "content/llcache.h"
+@@ -252,3 +253,62 @@ bool html_policy_inline(html_content *c, enum csp_kind kind, dom_node *node,
+ 				text, len);
+ 	return ok;
+ }
++
++static bool same_origin(nsurl *a, nsurl *b)
++{
++	return nsurl_compare(a, b, NSURL_SCHEME | NSURL_HOST | NSURL_PORT);
++}
++
++/* exported interface documented in html/page_policy.h */
++bool html_integrity_holds(html_content *c, dom_node *node,
++		hlcache_handle *fetched)
++{
++	static dom_string *integrity, *crossorigin;
++	nsurl *url = hlcache_handle_get_url(fetched);
++	dom_string *value = NULL;
++	const uint8_t *data;
++	char *metadata;
++	size_t len = 0;
++	bool cors = false, bad;
++
++	if (node == NULL || (integrity == NULL && dom_string_create_interned(
++			(const uint8_t *) "integrity", 9, &integrity) !=
++			DOM_NO_ERR) ||
++			(crossorigin == NULL && dom_string_create_interned(
++			(const uint8_t *) "crossorigin", 11, &crossorigin) !=
++			DOM_NO_ERR))
++		return true;
++	if (dom_element_get_attribute(node, integrity, &value) != DOM_NO_ERR ||
++			value == NULL)
++		return true;
++	metadata = strndup(dom_string_data(value),
++			dom_string_byte_length(value));
++	dom_string_unref(value);
++	if (metadata == NULL)
++		return false;
++	data = content_get_source_data(fetched, &len);
++	bad = false;
++	switch (integrity_check(metadata, data != NULL ? data :
++			(const uint8_t *) "", data != NULL ? len : 0)) {
++	case INTEGRITY_NONE:
++		break;
++	case INTEGRITY_BAD:
++		bad = true;
++		vita_log("integrity: %.200s is not what its hash says",
++				nsurl_access(url));
++		break;
++	case INTEGRITY_GOOD:
++		/* a page may not learn even this much of another origin's
++		 * that it has not asked for as its own reader */
++		dom_element_has_attribute(node, crossorigin, &cors);
++		if (!cors && strncmp(nsurl_access(url), "data:", 5) != 0 &&
++				!same_origin(url, content_get_url(&c->base))) {
++			bad = true;
++			vita_log("integrity: %.200s is another origin's, with "
++					"no crossorigin", nsurl_access(url));
++		}
++		break;
++	}
++	free(metadata);
++	return !bad;
++}
+diff --git a/content/handlers/html/page_policy.h b/content/handlers/html/page_policy.h
+index 412fbc3..d5ed72c 100644
+--- a/content/handlers/html/page_policy.h
++++ b/content/handlers/html/page_policy.h
+@@ -31,6 +31,7 @@
+ #include "content/csp.h"
+ 
+ struct dom_node;
++struct hlcache_handle;
+ struct html_content;
+ struct nsurl;
+ 
+@@ -80,4 +81,9 @@ const char *html_policy_given_nonce(struct dom_node *node);
+  * headers have a policy, so that no style sheet can read it. */
+ void html_policy_hide_nonce(struct html_content *c, struct dom_node *node);
+ 
++/** Whether what an element fetched is what its integrity attribute says it
++ * is, or it has none (VitaSurf). */
++bool html_integrity_holds(struct html_content *c, struct dom_node *node,
++		struct hlcache_handle *fetched);
++
+ #endif
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 03e6178..330d2a6 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -2945,9 +2945,11 @@ static int html_media_time_text(double t, char *out, size_t n)
+  * its foot: play or pause, the time, and how far it has played and
+  * what has come. A paused video with controls has a play mark in its
+  * middle. The script engine's player gives the state (js_media_ui),
+- * and the prelude handles taps on the bar.
++ * and the prelude handles taps on the bar. With its poster drawn, poster
++ * says, only the bar is.
+  */
+-static bool html_redraw_media(struct box *box, bool video, int x, int y,
++static bool html_redraw_media(struct box *box, bool video, bool poster,
++			      int x, int y,
+ 			      int width, int height, float scale,
+ 			      const struct rect *clip, colour bg,
+ 			      const struct redraw_context *ctx)
+@@ -2966,7 +2968,7 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 				      &controls) != DOM_NO_ERR) {
+ 		controls = false;
+ 	}
+-	if (video) {
++	if (video && !poster) {
+ 		exc = dom_node_get_user_data(box->node,
+ 				corestring_dom___ns_key_canvas_node_data,
+ 				&bitmap);
+@@ -2977,7 +2979,7 @@ static bool html_redraw_media(struct box *box, bool video, int x, int y,
+ 	/* a picture the frontend draws over the page by the GPU
+ 	 * (VitaSurf): the page paints it black, and what it paints after
+ 	 * lies over it */
+-	if (have_ui && ui.gpu_id > 0 && ui.video_w > 0 && ui.video_h > 0 &&
++	if (have_ui && !poster && ui.gpu_id > 0 && ui.video_w > 0 && ui.video_h > 0 &&
+ 			vitasurf_video_place != NULL) {
+ 		uint8_t fit = box->style != NULL ?
+ 			css_computed_object_fit(box->style) :
+@@ -8922,6 +8924,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	enum css_overflow_e overflow_y = CSS_OVERFLOW_VISIBLE;
+ 	dom_exception exc;
+ 	dom_html_element_type tag_type;
++	bool video_poster = false, video_past = false;
+ 	bool transformed = (html_transform_box_level != NULL);
+ 
+ 	/* its place in the painting order, for a hit test (VitaSurf) */
+@@ -9931,7 +9934,18 @@ outline_done:
+ 		tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 	}
+ 
+-	if (box->object && width != 0 && height != 0) {
++	/* a video's object is its poster, which goes once it has played or
++	 * been sought in (VitaSurf) */
++	if (box->object != NULL && box->node != NULL &&
++			(box->flags & REPLACE_DIM) &&
++			tag_type == DOM_HTML_ELEMENT_TYPE_VIDEO) {
++		struct js_media_ui ui;
++
++		video_poster = !js_media_ui(box->node, &ui) || !ui.started;
++		video_past = !video_poster;
++	}
++
++	if (box->object && !video_past && width != 0 && height != 0) {
+ 		struct content_redraw_data obj_data = { 0 };
+ 
+ 		x_scrolled = x - scrollbar_get_offset(box->scroll_x) * scale;
+@@ -10111,6 +10125,11 @@ outline_done:
+ 					    obj, sizeof(obj) - 1) != NSERROR_OK)
+ 				return false;
+ 		}
++		if (video_poster && !html_redraw_media(box, true, true,
++				x + padding_left, y + padding_top,
++				width, height, scale, &r,
++				current_background_color, ctx))
++			return false;
+ 	} else if (tag_type == DOM_HTML_ELEMENT_TYPE_CANVAS &&
+ 		   box->node != NULL &&
+ 		   box->flags & REPLACE_DIM) {
+@@ -10133,7 +10152,7 @@ outline_done:
+ 		/* a media element: its picture, then its controls
+ 		 * (VitaSurf) */
+ 		if (!html_redraw_media(box, tag_type ==
+-				DOM_HTML_ELEMENT_TYPE_VIDEO,
++				DOM_HTML_ELEMENT_TYPE_VIDEO, false,
+ 				x + padding_left, y + padding_top,
+ 				width, height, scale, &r,
+ 				current_background_color, ctx))
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index f314bf5..2a0c699 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -931,6 +931,23 @@ unsigned int html_recover_dropped_scripts(html_content *c)
+ 	return recovered;
+ }
+ 
++/** A fetch's end as a script takes it (VitaSurf): one whose integrity does
++ * not hold has failed. */
++static const hlcache_event *script_event(html_content *c,
++		const struct html_script *s, const hlcache_event *event)
++{
++	static const hlcache_event failed = {
++		.type = CONTENT_MSG_ERROR,
++		.data.errordata.errorcode = NSERROR_INVALID,
++		.data.errordata.errormsg = "its integrity",
++	};
++
++	if (event->type == CONTENT_MSG_DONE &&
++			!html_integrity_holds(c, s->node, s->data.handle))
++		return &failed;
++	return event;
++}
++
+ /**
+  * Callback for asyncronous scripts
+  */
+@@ -950,6 +967,7 @@ convert_script_async_cb(hlcache_handle *script,
+ 	}
+ 
+ 	assert(i != parent->scripts_count);
++	event = script_event(parent, s, event);
+ 
+ 	switch (event->type) {
+ 	case CONTENT_MSG_LOADING:
+@@ -1048,6 +1066,7 @@ convert_script_defer_cb(hlcache_handle *script,
+ 	}
+ 
+ 	assert(i != parent->scripts_count);
++	event = script_event(parent, s, event);
+ 
+ 	switch (event->type) {
+ 
+@@ -1261,6 +1280,7 @@ convert_script_sync_cb(hlcache_handle *script,
+ 	}
+ 
+ 	assert(i != parent->scripts_count);
++	event = script_event(parent, s, event);
+ 
+ 	switch (event->type) {
+ 	case CONTENT_MSG_DONE:
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index f79cf1f..324377d 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -240,6 +240,19 @@ void js_activate(jsthread *thread, struct dom_node *target, int x, int y);
+  */
+ void js_fragment_navigated(jsthread *thread, const char *href);
+ 
++/**
++ * Tell a page it is being left (VitaSurf): pagehide, and then its document
++ * is hidden, each page told once.
++ *
++ * \param thread  The page's thread, or NULL
++ * \param asking  Only ask first, with beforeunload
++ * \return asking, whether it wants the user asked, who has used it
++ */
++bool js_page_leaving(jsthread *thread, bool asking);
++
++/** Ask the user whether to leave a page with something unsaved. */
++bool js_leave_asked(void);
++
+ /**
+  * A page that has no script realm has loaded (VitaSurf): its iframe
+  * element in the page around it gets its load event, as one with a
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 8767425..4730a8d 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -101,6 +101,16 @@ void js_box_scrolled(jsthread *thread, struct dom_node *node)
+ {
+ }
+ 
++bool js_page_leaving(jsthread *thread, bool asking)
++{
++	return false;
++}
++
++bool js_leave_asked(void)
++{
++	return true;
++}
++
+ void js_fragment_navigated(jsthread *thread, const char *href)
+ {
+ }
+diff --git a/desktop/browser_history.c b/desktop/browser_history.c
+index 1467884..ad3b76c 100644
+--- a/desktop/browser_history.c
++++ b/desktop/browser_history.c
+@@ -666,6 +666,10 @@ nserror browser_window_history_go(struct browser_window *bw,
+ 				url, NULL, bw, NULL);
+ 		history->current = current;
+ 	} else {
++		if (!browser_window_may_leave(bw)) {
++			nsurl_unref(url);
++			return NSERROR_OK;
++		}
+ 		if (bw->current_content != NULL) {
+ 			browser_window_history_update(bw, bw->current_content);
+ 			browser_window_history_thumbnail(bw,
+diff --git a/desktop/browser_private.h b/desktop/browser_private.h
+index 4a81802..75ee38f 100644
+--- a/desktop/browser_private.h
++++ b/desktop/browser_private.h
+@@ -501,6 +501,20 @@ typedef nserror (*browser_window_query_callback)(bool proceed, void *pw);
+  */
+ nserror browser_window__reload_current_parameters(struct browser_window *bw);
+ 
++/**
++ * Tell the page a window shows, and its frames' pages, that they are being
++ * left (VitaSurf): once each, and what happens after is no longer told.
++ */
++void browser_window_page_left(struct browser_window *bw);
++
++/**
++ * Ask the page a window shows whether it may be left, and the user where it
++ * has something unsaved (VitaSurf).
++ *
++ * \return false if the user stays; nothing has changed then
++ */
++bool browser_window_may_leave(struct browser_window *bw);
++
+ /**
+  * Whether a page's script is frozen (VitaSurf): this window, or one it
+  * is a frame of, has a page loading that has committed -- it has made
+diff --git a/desktop/browser_window.c b/desktop/browser_window.c
+index 0516654..9eacea3 100644
+--- a/desktop/browser_window.c
++++ b/desktop/browser_window.c
+@@ -56,6 +56,7 @@
+ 
+ #include "html/html.h"
+ #include "html/html_save.h"
++#include "html/private.h"
+ #include "html/form_internal.h"
+ #include "html/frame_doc.h"
+ #include "javascript/js.h"
+@@ -2013,6 +2014,7 @@ browser_window_callback(hlcache_handle *c, const hlcache_event *event, void *pw)
+ 			 */
+ 			if (event->data.jsthread == NULL) {
+ 				if (bw->loading_content == c) {
++					browser_window_page_left(bw);
+ 					bw->frozen_current = bw->current_content;
+ 					browser_window_stop_left(bw);
+ 				}
+@@ -3901,6 +3903,7 @@ void browser_window_destroy(struct browser_window *bw)
+ 	/* can't destoy child windows on their own */
+ 	assert(!bw->parent);
+ 
++	browser_window_page_left(bw);
+ 	browser_window_root_remove(bw);
+ 
+ 	/* destroy */
+@@ -3972,6 +3975,50 @@ nserror browser_window_refresh_url_bar(struct browser_window *bw)
+ }
+ 
+ 
++/** Tell the pages of a window and its frames they are being left, or ask
++ * them; see js_page_leaving. */
++static bool window_leaving(struct browser_window *bw, bool asking)
++{
++	struct content *c = bw->current_content == NULL ? NULL :
++			hlcache_handle_get_content(bw->current_content);
++	bool wants = false;
++	int i;
++
++	if (c != NULL && content_get_type(bw->current_content) ==
++			CONTENT_HTML)
++		wants = js_page_leaving(((html_content *) c)->jsthread,
++				asking);
++	for (i = 0; bw->children != NULL && i < bw->rows * bw->cols; i++)
++		wants |= window_leaving(&bw->children[i], asking);
++	for (i = 0; bw->iframes != NULL && i < bw->iframe_count; i++)
++		wants |= window_leaving(bw->iframes[i], asking);
++	return wants;
++}
++
++/* exported interface documented in desktop/browser_private.h */
++void browser_window_page_left(struct browser_window *bw)
++{
++	window_leaving(bw, false);
++}
++
++/* exported interface documented in desktop/browser_private.h */
++bool browser_window_may_leave(struct browser_window *bw)
++{
++	static bool asking;
++	bool ok;
++
++	/* a page frozen by a load that has begun is left already */
++	if (asking || bw->current_content == NULL || bw->loading_content !=
++			NULL)
++		return true;
++	asking = true;
++	ok = !window_leaving(bw, true) || js_leave_asked();
++	asking = false;
++	if (!ok)
++		browser_window_refresh_url_bar(bw);
++	return ok;
++}
++
+ /**
+  * Navigate, with a POST body of post_len bytes and type post_type when
+  * a script built one (VitaSurf), or NetSurf's urlencoded or multipart
+@@ -4156,6 +4203,23 @@ browser_window_navigate_body(struct browser_window *bw,
+ 		}
+ 	}
+ 
++	/* the page may have something unsaved (VitaSurf); history asked
++	 * before it moved */
++	if (!(flags & BW_NAVIGATE_NO_TERMINAL_HISTORY_UPDATE) &&
++			!browser_window_may_leave(bw)) {
++		nsurl_unref(url);
++		if (referrer != NULL)
++			nsurl_unref(referrer);
++		return NSERROR_OK;
++	}
++	/* its frames go now, itself when the next page commits */
++	for (depth = 0; bw->children != NULL && depth < bw->rows * bw->cols;
++			depth++)
++		browser_window_page_left(&bw->children[depth]);
++	for (depth = 0; bw->iframes != NULL && depth < bw->iframe_count;
++			depth++)
++		browser_window_page_left(bw->iframes[depth]);
++
+ 	{
+ 		/* a page frozen by a load that committed stays frozen
+ 		 * through the next one: it would be gone in a browser

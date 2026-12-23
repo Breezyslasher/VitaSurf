@@ -1392,6 +1392,24 @@ extern void vita_js_profile_before_load(void) __attribute__((weak));
 extern void precompile_stats_reset(void) __attribute__((weak));
 extern void precompile_stats_log(void) __attribute__((weak));
 
+/* when the page being loaded had its load event, from the load's start, or 0:
+ * what a browser calls loaded, and what goes on after it, the advertisers'
+ * scripts for the most part, is not the page's (js_fire_event) */
+static unsigned int load_event_ms;
+
+void vitasurf_load_event(void);
+void vitasurf_load_event(void)
+{
+	if (load_started_us != 0 && load_event_ms == 0)
+		load_event_ms = (unsigned int)((sceKernelGetProcessTimeWide() -
+				load_started_us) / 1000);
+}
+
+unsigned int vita_input_load_event_ms(void)
+{
+	return load_event_ms;
+}
+
 void vita_input_load_started(struct gui_window *gw)
 {
 	/* NetSurf says so again whenever a frame starts loading, and a
@@ -1400,6 +1418,7 @@ void vita_input_load_started(struct gui_window *gw)
 	 * which then "loaded in 441 ms" with its figures thrown away */
 	if (gw == the_gw && load_started_us == 0) {
 		load_started_us = sceKernelGetProcessTimeWide();
+		load_event_ms = 0;
 		vitasurf_profile_reset();
 		if (precompile_stats_reset != NULL)
 			precompile_stats_reset();
@@ -2156,6 +2175,9 @@ void vita_input_load_finished(struct gui_window *gw)
 	} else if (browser_window_get_url(gw->bw, false, &url) == NSERROR_OK &&
 		   url != NULL) {
 		vita_log("page: %s loaded in %u ms", nsurl_access(url), ms);
+		if (load_event_ms != 0 && load_event_ms + 100 < ms)
+			vita_log("page: its load event came at %u ms, and it "
+				 "went on loading after it", load_event_ms);
 	}
 	if (load_url != NULL) {
 		nsurl_unref(load_url);

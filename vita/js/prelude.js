@@ -1223,10 +1223,9 @@ function goTo(url){
   try{src=decodeURIComponent(src);}catch(e){}
   setTimeout(function(){
    if(!NV.__vitaPolicy('javascript:',src,null))return;
-   NV.__vitaOwnCode(true);
+   NV.__vitaOwnCode('text');
    try{(0,eval)(src);}catch(err){
-    if(NV.__vitaReportError)NV.__vitaReportError(err,location.href);}
-   finally{NV.__vitaOwnCode(false);}},0);
+    if(NV.__vitaReportError)NV.__vitaReportError(err,location.href);}},0);
   return;}
  try{here=location.href;}catch(e){return;}
  var abs,i;
@@ -3232,6 +3231,10 @@ function handlerPut(self,type,v,raw,el){
    if(r===true&&e.preventDefault)e.preventDefault();
    return r;}
   r=f.call(self,e);
+  /* what a beforeunload handler returns is what it has to say */
+  if(type==='beforeunload'&&e instanceof W.BeforeUnloadEvent){
+   if(r!==undefined&&r!==null){e.preventDefault();if(e.returnValue==='')e.returnValue=r;}
+   return r;}
   /* a handler property that returns false cancels the event, the
      same as an inline handler that does: form.onsubmit = () => false
      submitted anyway without this */
@@ -4462,7 +4465,7 @@ function bodyForm(buf,type){
   else f.append(utf8(name[1]),new TextDecoder().decode(u.subarray(head+4,end)));
   at=end+2;}
  return f;}
-function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:String(input);this.method=String(init.method||(from?from.method:'GET')).toUpperCase();this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||'same-origin';this.mode=init.mode||'cors';this.cache=init.cache||'default';this.redirect=init.redirect||'follow';this.signal=init.signal||null;this.bodyUsed=false;
+function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:String(input);this.method=String(init.method||(from?from.method:'GET')).toUpperCase();this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||'same-origin';this.mode=init.mode||'cors';this.cache=init.cache||'default';this.redirect=init.redirect||'follow';this.signal=init.signal||null;this.integrity=String(init.integrity||(from?from.integrity:''));this.bodyUsed=false;
  /* the type its body has, unless one was given: a string's and a form's
     are left to send(), which knows them the same way */
  if(this._body&&W.Blob&&this._body instanceof W.Blob&&this._body.type&&!this.headers.has('content-type'))
@@ -10041,7 +10044,29 @@ eventClass('DragEvent',{dataTransfer:null},W.MouseEvent);
 eventClass('PopStateEvent',{state:null,hasUAVisualTransition:false});
 eventClass('HashChangeEvent',{oldURL:'',newURL:''});
 eventClass('PageTransitionEvent',{persisted:false});
-eventClass('BeforeUnloadEvent',{returnValue:''});
+eventClass('BeforeUnloadEvent',{});
+var PAGE_HIDDEN=false;
+(function(){var said=new WeakMap();
+ Object.defineProperty(W.BeforeUnloadEvent.prototype,'returnValue',{configurable:true,enumerable:true,
+  get:function(){return said.get(this)||'';},set:function(v){said.set(this,String(v));}});})();
+/* The page is shown, or being left (js_page_leaving in qjs.c), told at the
+   window with the document as the target. asking is beforeunload, which
+   gives whether the page wants the user asked first; else it goes: pagehide,
+   then the document is hidden. unload is not sent, as in Chrome, which has
+   turned it off. */
+NV.__vitaPageHidden=function(){return PAGE_HIDDEN;};
+NV.__vitaPageShow=function(){tellWindow(new W.PageTransitionEvent('pageshow',{bubbles:true,cancelable:true}));};
+function tellWindow(ev){
+ Object.defineProperty(ev,'target',{configurable:true,enumerable:true,get:function(){return D;},set:function(){}});
+ NV.__vitaDispatch(null,uaEvent(ev));return ev;}
+NV.__vitaPageLeaving=function(asking){
+ if(asking){
+  var ev=tellWindow(new W.BeforeUnloadEvent('beforeunload',{cancelable:true}));
+  return ev.defaultPrevented||String(ev.returnValue)!=='';}
+ tellWindow(new W.PageTransitionEvent('pagehide',{bubbles:true,cancelable:true}));
+ PAGE_HIDDEN=true;
+ D.dispatchEvent(uaEvent(new Event('visibilitychange',{bubbles:true})));
+ return false;};
 eventClass('SubmitEvent',{submitter:null});
 eventClass('FormDataEvent',{formData:null});
 eventClass('CloseEvent',{wasClean:true,code:1000,reason:''});
@@ -12561,7 +12586,7 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
   addEventListener:function(){},removeEventListener:function(){}};})();
 (function(){
  if(W.Request){var rp=W.Request.prototype;
-  ['destination','referrer','referrerPolicy','integrity','duplex'].forEach(function(k){
+  ['destination','referrer','referrerPolicy','duplex'].forEach(function(k){
    if(!(k in rp))rp[k]='';});
   rp.keepalive=false;rp.isHistoryNavigation=false;rp.isReloadNavigation=false;}
  if(W.Response&&!W.Response.redirect)W.Response.redirect=function(url,status){
@@ -13186,7 +13211,12 @@ W.CSS.supports=function(a,b){
    if(b===undefined||!NV.__vitaPolicy('connect',u,null))return Promise.reject(new TypeError('Failed to fetch'));
    return Promise.resolve(new Response(b,{status:200,statusText:'OK',url:u,
     headers:{'content-length':String(b.size)}}));}
-  return real.call(this,input,init);};
+  var p=real.call(this,input,init),
+   sri=String((init&&init.integrity)||(typeof input==='object'&&input&&input.integrity)||'');
+  /* one with an integrity is told of once its bytes are held to it */
+  return sri===''?p:p.then(function(r){return r.clone().arrayBuffer().then(function(b){
+   if(!NV.__vitaIntegrity(sri,b))throw new TypeError('Failed to fetch');
+   return r;});});};
  beaconFetch=W.fetch;})();
 /* sendBeacon: a POST nobody waits for, of 64 KB at the most */
 var beaconFetch;
@@ -15290,7 +15320,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     if(src===null||src===undefined)throw new DOMException(
      "Failed to execute 'importScripts' on 'WorkerGlobalScope': The script at '"+
      abs+"' failed to load.",'NetworkError');
-    geval(src);}};
+    (NV.__vitaOwnCode('text'),geval(src));}};
   /*
    * importScripts waits for its scripts, and here a worker runs on the
    * page's own thread, so its fetch held the whole browser for a round
@@ -15316,12 +15346,15 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    if(!left){done();return;}
    list.forEach(function(u){
     pre[u]=null;
+    /* a worker's scripts are not what connect-src is about */
+    NV.__vitaOwnCode(true);
     var id=NV.__vitaFetch(u,'GET',[],null,0,function(status,h,bytes,err){
      var t=null;
      if(!err&&status>=200&&status<300)
       try{t=new TextDecoder().decode(bytes);}catch(e){t=null;}
      if(t===null){delete pre[u];fin();return;}
      pre[u]=t;prefetch(t,depth+1,fin);});
+    NV.__vitaOwnCode(false);
     if(!id){delete pre[u];fin();}});}
   function deliver(d){
    setTimeout(function(){
@@ -15335,7 +15368,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    run:function(src){
     prefetch(src,0,function(){
      setTimeout(function(){
-      try{geval(src);}catch(e){NV.__vitaReportError(e,url);}
+      try{(NV.__vitaOwnCode('text'),geval(src));}catch(e){NV.__vitaReportError(e,url);}
       begin();},0);});},
    runModule:function(){
     setTimeout(function(){

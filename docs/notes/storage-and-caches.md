@@ -3,6 +3,11 @@
 What was found, changed and measured, in the order it was written down. Build
 numbers are CI builds; a patch number names a file in `patches/`.
 
+
+`sessionStorage` is kept for each origin in each window while the browser runs (`sessions` in `qjs.c`, 4 MB an origin and 12 MB in all, the least lately used going first), saved as its realm closes or another of the origin reads it; a window a page opened begins with its opener's. It had been a new one for each page, so a sign-in that went to another site and came back found its state gone. A change to either storage is told to the other pages and frames that share it (`__vitaStoreTell`), which have it at once and hear a `storage` event; the page that made it hears none. An item over the 4 M characters an origin gets throws a QuotaExceededError.
+
+Storage goes by the page's own address (`own_address`), as fetches and their origin do: it had gone by the base address, so a page with `<base href>` on another site read and wrote that site's.
+
 ## Web storage
 
 Web storage is saved whole per origin a few hundred milliseconds after a change (`storage.js`'s `flush`, `win_vita_store_save`); a save that would write what was last written for that origin is skipped, by length and a 64-bit hash of the text (`store_last`), since each is a new file, a rename and the index written again, some 60 ms on a memory card, and Stack Overflow's nine saves came to 536 ms. A file dropped when the store is full empties that table. While its document loads, a realm's writes wait for the load event, or 10 s at most (`LOAD_DELAY` in `storage.js`): Wikipedia's page saved its megabyte four times as it loaded, 1.3 s on the Vita in build 841's log, and The Guardian ten times.
