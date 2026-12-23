@@ -12,10 +12,11 @@
  * \file
  * Decoders. On the Vita H.264, AAC and MP3 go to the system's hardware
  * decoders (SceAvcdec, SceAudiodec); natively, for the test harness,
- * to libavcodec. PCM is converted here on both.
+ * to libavcodec. PCM is converted here on both, and Opus, Vorbis, VP8
+ * and VP9 are decoded by the processor on both (codec_soft.c).
  *
- * A video decoder gives pictures as RGBA, red first in memory, with
- * their presentation times; an audio decoder gives 16-bit stereo at
+ * A video decoder gives pictures as RGBA, red first in memory, or as
+ * its three planes, with their presentation times; an audio decoder gives 16-bit stereo at
  * the stream's own rate, which the mixer resamples.
  */
 
@@ -23,11 +24,15 @@
 #define VITASURF_MEDIA_CODEC_H
 
 #include "media.h"
+#include "yuv.h"
 
 /** A decoded picture: the decoder's own memory, read before the next call. */
 struct media_frame {
-	const uint8_t *rgba;
-	int stride;		/**< bytes between rows */
+	const uint8_t *rgba;	/**< or NULL, and the planes are given */
+	const uint8_t *yuv[3];	/**< 4:2:0 */
+	struct yuv_colour colour;
+	int stride;		/**< bytes between rows, luma's in planes */
+	int uv_stride;
 	int width, height;	/**< what is shown, cropped */
 	int64_t pts_us;
 };

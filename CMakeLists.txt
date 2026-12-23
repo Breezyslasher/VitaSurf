@@ -268,7 +268,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/media/audio_demux.c vita/media/demux.c vita/media/h264.c
         vita/media/codec.c vita/media/codec_vita.c vita/media/audio_out.c
         vita/media/bytestore.c vita/media/player.c vita/media/media_fetch.c
-        vita/media/mse.c vita/media/cenc.c vita/media/webaudio.c)
+        vita/media/mse.c vita/media/cenc.c vita/media/webaudio.c
+        vita/media/webm.c vita/media/ogg.c vita/media/yuv.c
+        vita/media/codec_soft.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE
@@ -279,7 +281,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         deps/monocypher/src deps/monocypher/src/optional
         # WebAssembly: WAMR's interpreter and vita/wasm/glue.h, built by
         # scripts/build-wamr.sh
-        "${SYSROOT}/include/wamr")
+        "${SYSROOT}/include/wamr"
+        # vita/media/codec_soft.c's decoders (scripts/build-av-codecs.sh)
+        "${SYSROOT}/include/vitaav")
     # canvas.c draws text with the glyphs the framebuffer frontend's font
     # engine has, so it needs FreeType's headers. NetSurf asks pkg-config
     # for them; here the sysroot is searched directly, because which of
@@ -456,6 +460,8 @@ target_link_libraries(${PROJECT_NAME}
     vita2d png jpeg freetype z bz2 pthread m
     # shapes Hindi, Bengali, Thai and the like (scripts/build-harfbuzz.sh)
     harfbuzz-small
+    # Opus, Vorbis, VP8 and VP9 (scripts/build-av-codecs.sh)
+    vitaopus vitavorbis vitavpx
     ${VITASURF_FONT_LIBS}
     ${VITASURF_IMAGE_LIBS}
     ${VITASURF_KUBRIDGE_LIBS}
@@ -529,5 +535,7 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
     # Noto Color Emoji's pictures (SIL OFL 1.1), scripts/gen-emoji.py
     FILE resources/emoji.pak                      resources/emoji.pak
     FILE resources/fonts/LICENSE-emoji            resources/fonts/LICENSE-emoji
+    # what scripts/build-av-codecs.sh and build-harfbuzz.sh link in
+    FILE resources/LICENSES-libraries             resources/LICENSES-libraries
     ${VPK_FILES}
 )

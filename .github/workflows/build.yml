@@ -107,6 +107,9 @@ jobs:
       - name: Build HarfBuzz
         run: ./scripts/build-harfbuzz.sh
 
+      - name: Build the Opus, Vorbis, VP8 and VP9 decoders
+        run: ./scripts/build-av-codecs.sh
+
       - name: Build libjpeg-turbo with NEON
         run: ./scripts/build-libjpeg-simd.sh
 
@@ -230,7 +233,7 @@ jobs:
           path: |
             out/native
             out/host
-          key: native-${{ hashFiles('patches/*', '.gitmodules', 'scripts/build-deps.sh', 'scripts/build-quickjs.sh', 'scripts/build-wamr.sh', 'scripts/build-harfbuzz.sh', 'scripts/vita-env.sh', 'vita/wasm/**') }}
+          key: native-${{ hashFiles('patches/*', '.gitmodules', 'scripts/build-deps.sh', 'scripts/build-quickjs.sh', 'scripts/build-wamr.sh', 'scripts/build-harfbuzz.sh', 'scripts/build-av-codecs.sh', 'scripts/vita-env.sh', 'vita/wasm/**') }}
 
       - name: Build the harness
         run: tests/harness/build.sh

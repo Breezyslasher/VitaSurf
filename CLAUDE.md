@@ -88,6 +88,7 @@ docs/            benchmarks and the notes above
 ```
 ./scripts/build-freetype-woff2.sh   # vdpm's FreeType refuses WOFF2
 ./scripts/build-harfbuzz.sh         # shapes Hindi, Bengali, Thai
+./scripts/build-av-codecs.sh        # Opus, Vorbis, VP8, VP9
 ./scripts/build-libjpeg-simd.sh     # vdpm's libjpeg has no NEON
 ./scripts/build-curl-http2.sh       # vdpm's curl has no HTTP/2
 ./scripts/build-quickjs.sh

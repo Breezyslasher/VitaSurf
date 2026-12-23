@@ -11908,10 +11908,19 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    s.srcList=[];
    for(var c=el.firstElementChild;c;c=c.nextElementSibling)
     if(c.tagName==='SOURCE')s.srcList.push(c);
+   /* a video the processor would decode is tried after one the hardware
+      does (VitaSurf), whichever the page put first: the same pictures,
+      and all of them shown */
+   s.srcList=s.srcList.filter(function(c){return !softVideo(c);}).concat(
+    s.srcList.filter(softVideo));
    s.srcAt=0;
    if(!s.srcList.length){s.net=EMPTY;return;}
    s.net=LOADING;fire(el,'loadstart');
    nextSource(el);});}
+ function softVideo(c){
+  var t=c.getAttribute('type')||'';
+  return /^\s*video\/(webm|(x-)?matroska)\s*(;|$)/i.test(t)&&
+   NV.__vitaMediaCanPlay(t,false)>0;}
  function nextSource(el){
   var s=st(el);
   while(s.srcAt<s.srcList.length){
@@ -12626,7 +12635,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  W.SourceBuffer=SourceBuffer;
  W.SourceBufferList=SourceBufferList;
  /* Media Capabilities: what the hardware decoder takes is supported and
-    power-efficient; up to 1280 by 720 at 30 frames a second is smooth,
+    power-efficient, what the processor decodes supported; up to 1280 by 720 at 30 frames a second is smooth,
     as the Vita draws what it decodes through the page */
  function MediaCapabilities(){}
  function mcType(c,what){
@@ -12645,14 +12654,19 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
       ['file','media-source','webrtc'].indexOf(cfg.type)<0)
     throw new TypeError("Failed to execute 'decodingInfo' on 'MediaCapabilities': "+
      "The configuration dictionary has neither 'video' nor 'audio' specified.");
-   var mse=cfg.type==='media-source',ok=true,smooth=true;
+   var mse=cfg.type==='media-source',ok=true,smooth=true,power=true;
    if(cfg.type==='webrtc')ok=false;
    if(cfg.video){
     var v=cfg.video,t=mcType(v,'video');
     ok=ok&&NV.__vitaMediaCanPlay(t,mse)>=(mse?2:1)&&
      NV.__vitaMediaCanPlay(t,false)>0&&!/^audio\//i.test(t);
     if(v.width>1920||v.height>1088||v.framerate>60)ok=false;
-    if(v.width*v.height>1280*720||v.framerate>30)smooth=false;}
+    if(v.width*v.height>1280*720||v.framerate>30)smooth=false;
+    /* decoded by the processor (vita/media/codec_soft.c) */
+    if(/^\s*video\/(webm|(x-)?matroska)|\bvp0?[89]\b/i.test(t)){
+     power=false;
+     if(v.width*v.height>1280*720)ok=false;
+     if(v.width*v.height>640*360)smooth=false;}}
    if(cfg.audio){
     var a=cfg.audio,ta=mcType(a,'audio');
     ok=ok&&NV.__vitaMediaCanPlay(ta,mse)>0&&!/^video\//i.test(ta);
@@ -12665,7 +12679,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    var ksc=cfg.keySystemConfiguration;
    if(ksc&&typeof ksc==='object'&&String(ksc.keySystem)!=='org.w3.clearkey')
     ok=false;
-   resolve({supported:ok,smooth:ok&&smooth,powerEfficient:ok,
+   resolve({supported:ok,smooth:ok&&smooth,powerEfficient:ok&&power,
     keySystemAccess:null,configuration:cfg});});};
  MediaCapabilities.prototype.encodingInfo=function(cfg){
   return Promise.resolve({supported:false,smooth:false,powerEfficient:false,

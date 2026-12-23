@@ -32,6 +32,9 @@ if [ "${1:-}" = "deps" ] || [ ! -f "$NATIVE/lib/libdom.a" ] ||
     VITASURF_NATIVE=1 "$ROOT/scripts/build-quickjs.sh"
     VITASURF_NATIVE=1 "$ROOT/scripts/build-wamr.sh"
 fi
+if [ "${1:-}" = "deps" ] || [ ! -f "$NATIVE/lib/libvitavpx.a" ]; then
+    VITASURF_NATIVE=1 "$ROOT/scripts/build-av-codecs.sh"
+fi
 
 export PKG_CONFIG_PATH="$NATIVE/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PATH="$ROOT/out/host/bin:$PATH"
@@ -46,7 +49,7 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
     -I$ROOT/vita/input -I$ROOT/vita/surface -I$ROOT/deps/netsurf
     -I$ROOT/deps/netsurf/include -I$ROOT/deps/netsurf/frontends
     -I$ROOT/deps/netsurf/build/Linux-monkey -I$NATIVE/include
-    -I$NATIVE/include/wamr -I$ROOT/deps/monocypher/src
+    -I$NATIVE/include/wamr -I$NATIVE/include/vitaav -I$ROOT/deps/monocypher/src
     -I$ROOT/deps/monocypher/src/optional ${HARNESS_CFLAGS:-}"
 # the frontend's generated headers (testament.h) come from its make
 [ -f "$ROOT/deps/netsurf/build/Linux-monkey/testament.h" ] || {
@@ -55,7 +58,7 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
 
 SRC="qjs qjs_alloc canvas wasm websocket intl url ifaces precompile worklet xmldoc blobfetch
     zstream precompile_alloc precompile2_alloc"
-MEDIA="mp4 audio_demux demux codec codec_native audio_out bytestore player
+MEDIA="mp4 audio_demux webm ogg demux yuv codec codec_soft codec_native audio_out bytestore player
     media_fetch h264 mse cenc webaudio"
 files=()
 for f in $SRC; do files+=("$ROOT/vita/js/$f.c"); done
@@ -98,7 +101,8 @@ ar rcs "$OUT/libvitajs.a" "${objs[@]}"
 NETSURF="$ROOT/deps/netsurf"
 cp "$HERE/Makefile.config" "$NETSURF/Makefile.config"
 libs="$OUT/libvitajs.a ${QJSLIB:-$NATIVE/lib/libquickjs.a}
-    $NATIVE/lib/libvitawamr.a -lfreetype -lmbedcrypto -lavcodec -lavutil
+    $NATIVE/lib/libvitawamr.a $NATIVE/lib/libvitavorbis.a
+    $NATIVE/lib/libvitaopus.a $NATIVE/lib/libvitavpx.a -lfreetype -lmbedcrypto -lavcodec -lavutil
     -lcurl -lssl -lcrypto -lz -lm -lpthread ${HARNESS_LDFLAGS:-}"
 # a new library alone does not make make link again
 rm -f "$NETSURF/nsmonkey"

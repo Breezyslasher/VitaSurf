@@ -25540,6 +25540,11 @@ static bool media_paint_gpu(struct js_media *m)
 	vita_surface_video_show(m->id, handle, slot, w, h);
 	media_frames++;
 	m->painted++;
+	/* the size its pixels' shape makes it, where that is another */
+	if (m->st.video_width > 0 && m->st.video_height > 0) {
+		w = m->st.video_width;
+		h = m->st.video_height;
+	}
 	if (w != m->bw || h != m->bh) {
 		/* its natural size is the picture's, as in media_paint */
 		m->bw = w;

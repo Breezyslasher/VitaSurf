@@ -580,6 +580,33 @@ static void parse_esds(struct trk *t, struct bs *b)
 	}
 }
 
+/* an Opus track's dOps, as the header an Ogg stream of it begins with: the
+ * same fields, the other way round */
+static void parse_dops(struct trk *t, const uint8_t *p, uint32_t len)
+{
+	uint8_t h[19 + 2 + 255];
+	uint32_t more = len > 11 ? len - 11 : 0;
+
+	if (len < 11 || more > sizeof(h) - 19) {
+		return;
+	}
+	memcpy(h, "OpusHead\1", 9);
+	h[9] = p[1];
+	h[10] = p[3];
+	h[11] = p[2];
+	h[12] = p[7];
+	h[13] = p[6];
+	h[14] = p[5];
+	h[15] = p[4];
+	h[16] = p[9];
+	h[17] = p[8];
+	h[18] = p[10];
+	memcpy(h + 19, p + 11, more);
+	keep_config(t, h, 19 + more);
+	t->info.channels = p[1];
+	t->info.sample_rate = 48000;
+}
+
 static void parse_avcc(struct trk *t, struct bs *b)
 {
 	if (bs_left(b) < 7) {
@@ -685,8 +712,9 @@ static void parse_audio(struct trk *t, uint32_t fmt, struct bs *e)
 	while (!e->err && bs_box(e, &type, &c)) {
 		if (type == FOURCC('e', 's', 'd', 's')) {
 			parse_esds(t, &c);
-		} else if (type == FOURCC('d', 'O', 'p', 's') ||
-			   type == FOURCC('d', 'f', 'L', 'a')) {
+		} else if (type == FOURCC('d', 'O', 'p', 's')) {
+			parse_dops(t, c.p, c.len);
+		} else if (type == FOURCC('d', 'f', 'L', 'a')) {
 			keep_config(t, c.p, c.len);
 		} else if (type == FOURCC('w', 'a', 'v', 'e')) {
 			/* QuickTime's wrapper around an esds */

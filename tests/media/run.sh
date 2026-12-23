@@ -10,10 +10,15 @@ trap 'rm -rf "$out"' EXIT
 src="tests/media/hostile-test.c tests/media/no-codec.c vita/media/bytestore.c
 vita/media/webaudio.c vita/media/audio_out.c vita/media/demux.c
 vita/media/mp4.c vita/media/audio_demux.c vita/media/codec.c
-vita/media/h264.c vita/media/mse.c"
+vita/media/h264.c vita/media/mse.c vita/media/ogg.c vita/media/webm.c
+vita/media/yuv.c"
 flags="-std=gnu11 -O1 -g -Wall -Wextra -Ivita/media -Ivita/platform"
 gcc $flags -fsanitize=address,undefined -fno-sanitize-recover=undefined \
 	$src -o "$out/asan" -lpthread -lm
+gcc $flags -fsanitize=address,undefined tests/media/yuv-test.c \
+	vita/media/yuv.c -o "$out/yuv" -lm
+echo "== colours"
+"$out/yuv"
 echo "== natively, AddressSanitizer"
 "$out/asan"
 gcc $flags -fsanitize=thread $src -o "$out/tsan" -lpthread -lm
@@ -22,6 +27,10 @@ echo "== natively, ThreadSanitizer"
 if command -v arm-linux-gnueabihf-gcc >/dev/null &&
    command -v qemu-arm >/dev/null; then
 	arm-linux-gnueabihf-gcc $flags -static $src -o "$out/arm" -lpthread -lm
+	arm-linux-gnueabihf-gcc $flags -mfpu=neon -static \
+		tests/media/yuv-test.c vita/media/yuv.c -o "$out/yuvarm" -lm
+	echo "== colours, with NEON"
+	qemu-arm "$out/yuvarm"
 	echo "== 32-bit ARM"
 	# a page of the heap past every large block, so a write past one stops
 	MALLOC_PERTURB_=165 qemu-arm "$out/arm"
