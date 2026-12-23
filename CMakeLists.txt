@@ -110,6 +110,8 @@ add_executable(${PROJECT_NAME}
     vita/platform/vita_net.c
     vita/platform/vita_clipboard.c
     vita/platform/vita_picture.c
+    # the console's fonts for what the bundled ones lack
+    vita/platform/vita_sysfont.c
     # Host name lookups on threads of their own, for the fetcher and
     # WebSockets, so that no lookup holds the browser up.
     vita/platform/vita_resolve.c
@@ -453,6 +455,7 @@ target_link_libraries(${PROJECT_NAME}
     ScePhotoExport_stub
     ScePower_stub
     SceSysmodule_stub
+    ScePvf_stub
     SceNet_stub
     SceNetCtl_stub
     SceCommonDialog_stub
