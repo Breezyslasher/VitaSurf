@@ -79,3 +79,18 @@ A window is a `browser_window` with a number (`window_id`, `opener_id`, patch 08
 ## Pages that refuse to be framed
 
 A page in a frame is not shown when its `Content-Security-Policy` has a `frame-ancestors` that does not name every page around it, or, with no such policy, when its `X-Frame-Options` is DENY or a SAMEORIGIN that does not hold (`browser_window_may_frame`, `desktop/frame_ancestors.c`, patch 0824). It is asked when the headers are there, before the page is made ready, and the frame gets an empty page of its own opaque origin and its `load` event, as Chrome's error page does. Several headers of one name must all allow it (`llcache_handle_get_header_n`), and two different X-Frame-Options refuse. The test's expected values are Chrome's (`tests/navigation/frame-options-test.sh`).
+
+### Content-Security-Policy
+
+A page's policies are read from its headers when it is made and from `meta` elements as they go in (`content/csp.c` is the policy language, `html/page_policy.c` what asks it for a page; patch 0828). An `about:blank` or srcdoc frame has its parent's. Each policy has its say and one no is a no; each that says no sends its own `securitypolicyviolation` event, in a task of its own, under the directive for the kind of thing (`script-src-elem`) whichever directive decided. Nothing asks when a page has no policy.
+
+What is refused is asked for by the place that loads or runs it:
+
+- An address: `html_policy_url` gives back the address to fetch, moved to https: under `upgrade-insecure-requests`, or `blob:null/refused-by-policy`, whose fetch fails as a network's does, so each kind of element says what it says of any failed load. Scripts, style sheets, images, frames, fetch and XHR, sockets, event streams, media, fonts, workers, `base` and forms ask.
+- Text: `html_policy_inline`, for a script or style element, a handler attribute, a `javascript:` address, text made code and WebAssembly. A hash is worked out only when a policy has one.
+- `eval`, `Function` and their like go through `JS_SetEvalGate` in QuickJS (patch 0827). The prelude makes code too: it does so between `__vitaOwnCode(true)` and `(false)`, having asked itself.
+- A nonce is taken off its attribute as the element goes into a page with a header policy, and is read from `el.nonce` after that, as in Chrome.
+
+Not done: `style` attributes (a page that refuses them shows them), what an `@import` or a module's imports ask for beyond their first, a redirect's second address, `sandbox`, `report-uri` and `report-to`, and `Content-Security-Policy-Report-Only`. `tests/navigation/csp-test.sh` holds the answers to Chrome's.
+
+The page's base address is the first `base` element's with an `href`, resolved against the document's own, and is worked out again when one goes in or its `href` changes (`html_update_base`); a relative `<base href="/app/">` had been passed over for everything the C side resolves, images and links among them. A `base` that is taken out is not noticed there, only by `document.baseURI`.

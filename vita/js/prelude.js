@@ -1222,8 +1222,11 @@ function goTo(url){
   var src=url.replace(/^\s*javascript:/i,'');
   try{src=decodeURIComponent(src);}catch(e){}
   setTimeout(function(){
+   if(!NV.__vitaPolicy('javascript:',src,null))return;
+   NV.__vitaOwnCode(true);
    try{(0,eval)(src);}catch(err){
-    if(NV.__vitaReportError)NV.__vitaReportError(err,location.href);}},0);
+    if(NV.__vitaReportError)NV.__vitaReportError(err,location.href);}
+   finally{NV.__vitaOwnCode(false);}},0);
   return;}
  try{here=location.href;}catch(e){return;}
  var abs,i;
@@ -1835,12 +1838,13 @@ D.createNodeIterator=function(root,what,filter){
   if(t<0||t!==bgen||!bases){bases=[].slice.call(D.getElementsByTagName('base'));bgen=t;}
   return bases;}
  function find(){
-  var b=baseEls();
-  for(var i=0;i<b.length;i++){var h=b[i].getAttribute('href');
-   if(h){try{return new URL(h,location.href).href;}catch(e){}}}
   /* the document's own base: a srcdoc or blank frame's is its parent's */
-  var n=NV.__vitaDocBase?NV.__vitaDocBase():'';
-  return n||location.href;}
+  var b=baseEls(),own=(NV.__vitaDocBase?NV.__vitaDocBase():'')||location.href;
+  for(var i=0;i<b.length;i++){var h=b[i].getAttribute('href');
+   /* the first with an href has it, or none has */
+   if(h!==null){try{h=new URL(h,own).href;if(NV.__vitaPolicy('base',h,b[i]))return h;}catch(e){}
+    break;}}
+  return own;}
  Object.defineProperty(D,'baseURI',{configurable:true,get:function(){
   var g=domGen(),h=location.href;
   if(g<0||g!==gen||h!==here){val=find();gen=g;here=h;}
@@ -2956,7 +2960,7 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
 })();
 /* performance is made in performance.js; it measures from here */
 var t0=Date.now();NV.__vitaT0=t0;NV.__vitaHr0=typeof NV.__vitaNow==='function'?NV.__vitaNow():0;
-(function(){var l=String(typeof NV.__vitaLanguages==='function'?NV.__vitaLanguages():'en-US,en').split(',').map(function(t){return t.trim();}).filter(Boolean);if(!l.length)l=['en-US','en'];navigator.language=l[0];navigator.languages=Object.freeze(l);})();navigator.cookieEnabled=true;navigator.webdriver=false;navigator.onLine=true;navigator.doNotTrack=null;navigator.maxTouchPoints=1;/* Chrome's vendor where the user agent is Chrome's (VitaSurf) */navigator.vendor=(function(){try{return / Chrome\/[0-9]/.test(String(navigator.userAgent))?'Google Inc.':'';}catch(e){return '';}})();navigator.hardwareConcurrency=1;navigator.sendBeacon=function(){return false;};navigator.javaEnabled=function(){return false;};
+(function(){var l=String(typeof NV.__vitaLanguages==='function'?NV.__vitaLanguages():'en-US,en').split(',').map(function(t){return t.trim();}).filter(Boolean);if(!l.length)l=['en-US','en'];navigator.language=l[0];navigator.languages=Object.freeze(l);})();navigator.cookieEnabled=true;navigator.webdriver=false;navigator.onLine=true;navigator.doNotTrack=null;navigator.maxTouchPoints=1;/* Chrome's vendor where the user agent is Chrome's (VitaSurf) */navigator.vendor=(function(){try{return / Chrome\/[0-9]/.test(String(navigator.userAgent))?'Google Inc.':'';}catch(e){return '';}})();navigator.hardwareConcurrency=1;navigator.sendBeacon=function(url){if(!arguments.length)throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");return beacon(String(url),arguments[1]);};navigator.javaEnabled=function(){return false;};
 location.reload=function(){location.href=location.href;};
 ['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var m=location.href.match(/^([a-z][a-z0-9+.-]*:)\/\/(([^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i)||[];return {protocol:m[1]||'',host:m[2]||'',hostname:m[3]||'',port:m[4]||'',pathname:m[5]||'/',search:m[6]||'',hash:m[7]||'',origin:m[1]?m[1]+'//'+(m[2]||''):'null'}[k];}});});
 location.toString=function(){return location.href;};
@@ -3247,6 +3251,8 @@ function handlerCompile(self,type,h){
   text='function '+name+'('+args.join(', ')+') {\n'+src+'\n}';
  h.raw=null;h.v=null;h.el=null;
  try{
+  /* its text was the policy's to refuse as it was put there (handlerAttr) */
+  if(NV.__vitaOwnCode)NV.__vitaOwnCode(true);
   /* on its own first: the text may not close the function itself */
   new Function(args.join(),src);
   if(el===null){h.v=new Function('return '+text)();return;}
@@ -3258,7 +3264,8 @@ function handlerCompile(self,type,h){
     (el.ownerDocument||D,el);
  }catch(e){
   if(typeof NV.__vitaReportError==='function')
-   NV.__vitaReportError(e,'the '+name+' attribute');}}
+   NV.__vitaReportError(e,'the '+name+' attribute');}
+ finally{if(NV.__vitaOwnCode)NV.__vitaOwnCode(false);}}
 /* the form a control belongs to, or null for what belongs to none */
 function formOwnerOf(el){
  if((' INPUT SELECT TEXTAREA BUTTON FIELDSET OBJECT OUTPUT IMG ').indexOf(
@@ -3273,6 +3280,7 @@ function formOwnerOf(el){
 function handlerAttr(el,name,src){
  var type=name.slice(2),win=FORWARDED.indexOf(type)>=0&&
   (el.tagName==='BODY'||el.tagName==='FRAMESET');
+ if(src!==null&&src!==undefined&&NV.__vitaPolicy&&!NV.__vitaPolicy('attr',String(src),el))src=null;
  handlerPut(win?W:el,type,null,src,win?null:el);}
 NV.__vitaHandlerAttr=function(el,name,src){
  if(HANDLER_NAMES[name=String(name).toLowerCase()])handlerAttr(el,name,src);};
@@ -4009,6 +4017,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
    p={es:es,opened:false,failed:false,rest:null,text:'',bom:true,cr:false,
       data:'',type:'',idBuf:s.lastId};
   if(s.lastId!=='')hs.push('Last-Event-ID: '+s.lastId);
+  if(!NV.__vitaPolicy('connect',s.url,null)){setTimeout(fail,0);return;}
   function open(status,headers){
    if(p.opened||p.failed||s.state===2)return p.opened;
    var type=header(headers,'content-type');
@@ -7328,6 +7337,7 @@ function formSubmit(form,submitter,fromMethod){
   var pre=href.split('#')[0],q=pre.indexOf('?');
   if(q>=0)pre=pre.slice(0,q);
   href=pre+'?'+formUrlencoded(list,true)+u.hash;}
+ if(!NV.__vitaPolicy('form',href,null))return;
  /* Navigating in the middle of a dispatch tears down the page the
     dispatch is walking; let the current task finish first. */
  setTimeout(function(){try{
@@ -10040,6 +10050,14 @@ eventClass('ClipboardEvent',{clipboardData:null});
 eventClass('SecurityPolicyViolationEvent',{documentURI:'',referrer:'',blockedURI:'',
  violatedDirective:'',effectiveDirective:'',originalPolicy:'',disposition:'enforce',
  sourceFile:'',statusCode:0,lineNumber:0,columnNumber:0,sample:''});
+/* what the page's Content Security Policy refused (html/page_policy.c) */
+NV.__vitaPolicyViolated=function(el,directive,policy,blocked,sample){
+ var t=el&&el.isConnected?el:D,o=blocked;
+ /* one that is not of the web is told by its scheme alone */
+ try{var u=new URL(blocked);o=/^(https?|wss?):$/.test(u.protocol)?blocked.split('#')[0]:u.protocol.slice(0,-1);}catch(e){}
+ t.dispatchEvent(uaEvent(new W.SecurityPolicyViolationEvent('securitypolicyviolation',{bubbles:true,composed:true,
+  documentURI:location.href,referrer:D.referrer,blockedURI:o,violatedDirective:directive,
+  effectiveDirective:directive,originalPolicy:policy,disposition:'enforce',statusCode:200,sample:sample})));};
 eventClass('AnimationEvent',{animationName:'',elapsedTime:0,pseudoElement:''});
 eventClass('AnimationPlaybackEvent',{currentTime:null,timelineTime:null});
 /* createEvent names them, so they need interfaces of their own rather
@@ -13027,8 +13045,10 @@ Object.defineProperty(P,'nonce',{configurable:true,
  get:function(){
   var v=this.getAttribute('nonce'),n=NONCE.get(this);
   if(n!==undefined&&n.a===v)return n.v;
-  return v===null?'':v;},
- set:function(v){NONCE.set(this,{v:String(v),a:this.getAttribute('nonce')});}});
+  /* one under a policy is taken off the attribute as it goes in */
+  return v===null?'':v===''&&NV.__vitaGetNonce?NV.__vitaGetNonce(this):v;},
+ set:function(v){NONCE.set(this,{v:String(v),a:this.getAttribute('nonce')});
+  if(NV.__vitaSetNonce)NV.__vitaSetNonce(this,String(v));}});
 /* the sizes of a link are a list of tokens */
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'sizes');
@@ -13163,10 +13183,26 @@ W.CSS.supports=function(a,b){
   var u=String((input&&input.url)||input||'');
   if(u.indexOf('blob:')===0){
    var b=blobTable()[u];
-   if(b===undefined)return Promise.reject(new TypeError('Failed to fetch'));
+   if(b===undefined||!NV.__vitaPolicy('connect',u,null))return Promise.reject(new TypeError('Failed to fetch'));
    return Promise.resolve(new Response(b,{status:200,statusText:'OK',url:u,
     headers:{'content-length':String(b.size)}}));}
-  return real.call(this,input,init);};})();
+  return real.call(this,input,init);};
+ beaconFetch=W.fetch;})();
+/* sendBeacon: a POST nobody waits for, of 64 KB at the most */
+var beaconFetch;
+function beacon(url,data){
+ var u,n=0;
+ try{u=new URL(url,D.baseURI);}catch(e){u=null;}
+ if(!u||!/^https?:$/.test(u.protocol))throw new TypeError(
+  "Failed to execute 'sendBeacon' on 'Navigator': "+(u?'Beacons are only supported over HTTP(S).':
+  'The URL argument is ill-formed or unsupported.'));
+ if(data===undefined||data===null)data=null;
+ else if(typeof data!=='object')data=String(data);
+ if(data!==null)n=typeof data==='string'?data.length:data.size||data.byteLength||0;
+ if(n>65536)return false;
+ beaconFetch.call(W,u.href,{method:'POST',body:data,mode:'no-cors',credentials:'include',
+  keepalive:true}).then(null,function(){});
+ return true;}
 
 /* --- the last of the specification surface ------------------------------
  * Interfaces a page never constructs but does read members off, once it
@@ -15073,7 +15109,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    '1 argument required, but only 0 present.');
   options=options||{};
   var me=this,abs,type=options.type==='module'?'module':'classic',
-   name=options.name===undefined?'':String(options.name),st,g=null;
+   name=options.name===undefined?'':String(options.name),st,g=null,r0;
   try{abs=new URL(String(url),D.baseURI).href;}
   catch(e){throw new DOMException("Failed to construct 'Worker': The URL '"+
    url+"' is invalid.",'SyntaxError');}
@@ -15129,7 +15165,11 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     if(r&&r[0]>=200&&r[0]<300)st.port.run(r[1]);
     else fail("Failed to load the worker's script");},0);
    return;}
-  W.fetch(abs).then(function(r){
+  /* the policy's say on it is a worker's, not a fetch's */
+  if(!NV.__vitaPolicy('worker',abs,null)){setTimeout(function(){fail("Failed to load the worker's script");},0);return;}
+  NV.__vitaOwnCode(true);
+  try{r0=W.fetch(abs);}finally{NV.__vitaOwnCode(false);}
+  r0.then(function(r){
    if(!r.ok)throw new Error('status '+r.status);
    return r.text();}).then(function(src){
    if(!st.dead)st.port.run(src);},function(){

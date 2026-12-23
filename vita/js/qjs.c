@@ -112,6 +112,7 @@
 
 /* html_content, for the document node and browser window. */
 #include "content/handlers/html/motion.h"
+#include "content/handlers/html/page_policy.h"
 #include "content/handlers/html/private.h"
 /* struct html_script, to find a module the page already fetched. */
 #include "content/handlers/html/html.h"
@@ -402,6 +403,16 @@ struct jsthread {
 	} *motion_pending;
 	int n_motion_pending, motion_alloc;
 	bool motion_scheduled;
+	/* the prelude is making code or fetching for itself, not the page
+	 * (__vitaOwnCode), and what a policy refused waits to be told */
+	int own_code;
+	struct js_violation {
+		struct js_violation *next;
+		struct dom_node *node;
+		const char *directive;	/**< a constant */
+		char *policy, *blocked, *sample;
+	} *violations;
+	bool violations_scheduled;
 	/* the page's requests ended since a playing video last said how
 	 * it plays (VitaSurf): build 1015's YouTube video ran out of what
 	 * it had while its player asked every few seconds, answered fast,
@@ -1292,6 +1303,8 @@ static void prof_tail(const char *what)
 static unsigned int id_calls, id_hits, id_exact, id_builds, id_build_ms;
 static unsigned int id_misses_kept;
 static void motion_events_cb(void *p);
+static void violations_cb(void *p);
+static void violations_drop(jsthread *thread);
 static void resize_event_cb(void *p);
 /* the realm whose editing host last asked for text (VitaSurf) */
 static jsthread *edit_thread;
@@ -1416,6 +1429,9 @@ static void ws_report(void);
 /* what a frozen page held back, for the log (VitaSurf) */
 enum frozen_what { FROZEN_TIMER, FROZEN_MSG, FROZEN_XHR, FROZEN_ASK };
 static bool thread_frozen(jsthread *thread, enum frozen_what what);
+static html_content *policy_page(jsthread *thread);
+static bool policy_eval_gate(JSContext *ctx, const char *text, size_t len,
+			     char *why, size_t why_size);
 static const char *thread_url(jsthread *thread);
 /* how often a frozen page looks again */
 #define FROZEN_POLL_MS 250
@@ -12091,6 +12107,10 @@ static JSValue win_vita_script_force_async(JSContext *ctx,
  * each frontend's scheduler gives (VitaSurf) */
 int vitasurf_schedule_free_ms(void) __attribute__((weak));
 
+/* frontends/framebuffer/schedule.h */
+void vitasurf_schedule_page_callback(void (*callback)(void *p))
+	__attribute__((weak));
+
 /* __vitaIdleMs(): how long the event loop has nothing due, for
  * requestIdleCallback's idle periods (VitaSurf) */
 static JSValue win_vita_idle_ms(JSContext *ctx, JSValueConst this_val,
@@ -14498,6 +14518,229 @@ static char *ws_cookie(jsthread *thread, const char *url)
 	return cookie;
 }
 
+/* ------------------------------------------------------------------------ */
+/* Content Security Policy (VitaSurf; html/page_policy.c)                   */
+
+/** The page whose policy a thread runs under: a worker's is its owner's. */
+static html_content *policy_page(jsthread *thread)
+{
+	if (thread != NULL && thread->is_worker && thread->owner != NULL)
+		thread = thread->owner;
+	return thread != NULL && !thread->closed ? thread->htmlc : NULL;
+}
+
+/** Whether text may be made code: eval, Function and a timer's string. */
+static bool policy_eval_gate(JSContext *ctx, const char *text, size_t len,
+			     char *why, size_t why_size)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	html_content *c = policy_page(thread);
+
+	if (c == NULL || c->csp == NULL || thread->own_code > 0 ||
+	    html_policy_inline(c, CSP_EVAL, NULL, text, len, true))
+		return true;
+	snprintf(why, why_size, "Evaluating a string as JavaScript violates "
+		 "the following Content Security Policy directive because "
+		 "'unsafe-eval' is not an allowed source of script");
+	return false;
+}
+
+static const struct {
+	const char *name;
+	enum csp_kind kind;
+} policy_kinds[] = {
+	{ "attr", CSP_SCRIPT_ATTR }, { "javascript:", CSP_SCRIPT_URL },
+	{ "eval", CSP_EVAL },
+	{ "wasm", CSP_WASM }, { "worker", CSP_WORKER },
+	{ "form", CSP_FORM }, { "connect", CSP_CONNECT },
+	{ "script", CSP_SCRIPT }, { "media", CSP_MEDIA },
+	{ "base", CSP_BASE },
+};
+
+/*
+ * __vitaPolicy(kind, text, element): whether the page's policy lets
+ * something be fetched, a kind that is of addresses, or run, one that is of
+ * text; the page is told if not.
+ */
+static JSValue win_vita_policy(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	html_content *c = policy_page(JS_GetContextOpaque(ctx));
+	struct dom_node *node;
+	const char *kind, *text;
+	size_t len, i;
+	nsurl *url;
+	bool ok = true;
+
+	(void)this_val;
+	if (argc < 3 || c == NULL || c->csp == NULL)
+		return JS_TRUE;
+	node = JS_GetOpaque(argv[2], node_class_id);
+	kind = JS_ToCString(ctx, argv[0]);
+	text = JS_ToCStringLen(ctx, &len, argv[1]);
+	for (i = 0; kind != NULL && text != NULL &&
+	     i < sizeof(policy_kinds) / sizeof(policy_kinds[0]); i++) {
+		if (strcmp(kind, policy_kinds[i].name) != 0)
+			continue;
+		if (policy_kinds[i].kind == CSP_SCRIPT_ATTR ||
+		    policy_kinds[i].kind == CSP_SCRIPT_URL ||
+		    policy_kinds[i].kind == CSP_EVAL ||
+		    policy_kinds[i].kind == CSP_WASM) {
+			ok = html_policy_inline(c, policy_kinds[i].kind, node,
+						text, len, true);
+		} else if (nsurl_create(text, &url) != NSERROR_OK) {
+			continue;
+		} else if (policy_kinds[i].kind == CSP_BASE) {
+			struct csp_violation why;
+
+			/* told of where the element went in */
+			ok = csp_allows(c->csp, CSP_BASE, url, NULL, false,
+					false, &why);
+			nsurl_unref(url);
+		} else {
+			ok = html_policy_allows(c, policy_kinds[i].kind, url,
+						node, true, false);
+			nsurl_unref(url);
+		}
+	}
+	JS_FreeCString(ctx, kind);
+	JS_FreeCString(ctx, text);
+	return JS_NewBool(ctx, ok);
+}
+
+/* __vitaOwnCode(on): what is made code, or fetched, until it is off is the
+ * prelude's doing, which has asked about it already */
+static JSValue win_vita_own_code(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	(void)this_val;
+	if (thread != NULL && argc > 0)
+		thread->own_code += JS_ToBool(ctx, argv[0]) ? 1 : -1;
+	return JS_UNDEFINED;
+}
+
+/* __vitaSetNonce(element, nonce): one a script gave it */
+static JSValue win_vita_set_nonce(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct dom_node *node;
+	const char *nonce;
+
+	(void)this_val;
+	if (argc >= 2 && (node = JS_GetOpaque(argv[0], node_class_id)) !=
+	    NULL && (nonce = JS_ToCString(ctx, argv[1])) != NULL) {
+		html_policy_set_nonce(node, nonce);
+		JS_FreeCString(ctx, nonce);
+	}
+	return JS_UNDEFINED;
+}
+
+/* __vitaGetNonce(element): the one it came with, off its attribute since */
+static JSValue win_vita_get_nonce(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct dom_node *node;
+	const char *nonce = NULL;
+
+	(void)this_val;
+	if (argc >= 1 && (node = JS_GetOpaque(argv[0], node_class_id)) !=
+	    NULL)
+		nonce = html_policy_given_nonce(node);
+	return JS_NewString(ctx, nonce != NULL ? nonce : "");
+}
+
+static void violation_free(struct js_violation *v)
+{
+	if (v->node != NULL)
+		dom_node_unref(v->node);
+	free(v->policy);
+	free(v->blocked);
+	free(v->sample);
+	free(v);
+}
+
+static void violations_drop(jsthread *thread)
+{
+	struct js_violation *v;
+
+	while ((v = thread->violations) != NULL) {
+		thread->violations = v->next;
+		violation_free(v);
+	}
+	thread->violations_scheduled = false;
+}
+
+/* exported interface documented in js.h */
+void js_csp_violation(jsthread *thread, struct dom_node *node,
+		      const char *directive, const char *policy,
+		      const char *blocked, const char *sample, size_t len)
+{
+	struct js_violation *v, **end;
+	/* a script hears the start of what was refused only where a policy
+	 * asks for it */
+	bool told = strstr(policy, "'report-sample'") != NULL;
+
+	if (thread == NULL || thread->closed ||
+	    (v = calloc(1, sizeof(*v))) == NULL)
+		return;
+	v->node = node != NULL ? dom_node_ref(node) : NULL;
+	v->directive = directive;
+	v->policy = strdup(policy);
+	v->blocked = strdup(blocked);
+	v->sample = strndup(sample, told ? (len < 40 ? len : 40) : 0);
+	for (end = &thread->violations; *end != NULL; end = &(*end)->next)
+		;
+	*end = v;
+	if (!thread->violations_scheduled) {
+		thread->violations_scheduled = true;
+		guit->misc->schedule(0, violations_cb, thread);
+	}
+}
+
+static void violations_cb(void *p)
+{
+	jsthread *thread = p;
+	struct js_violation *v = thread->violations, *next;
+	JSValue fn;
+
+	thread->violations_scheduled = false;
+	if (thread->closed)
+		return;
+	thread->violations = NULL;
+	begin_script(thread, SCRIPT_TIMER);
+	fn = natives_get(thread->ctx, "__vitaPolicyViolated");
+	for (; v != NULL; v = next) {
+		next = v->next;
+		if (JS_IsFunction(thread->ctx, fn) && !thread->closed) {
+			JSContext *ctx = thread->ctx;
+			JSValue argv[5], r;
+			int i;
+
+			argv[0] = v->node != NULL ? wrap_node(ctx, v->node) :
+					JS_NULL;
+			argv[1] = JS_NewString(ctx, v->directive);
+			argv[2] = JS_NewString(ctx, v->policy != NULL ?
+					       v->policy : "");
+			argv[3] = JS_NewString(ctx, v->blocked != NULL ?
+					       v->blocked : "");
+			argv[4] = JS_NewString(ctx, v->sample != NULL ?
+					       v->sample : "");
+			r = JS_Call(ctx, fn, JS_UNDEFINED, 5, argv);
+			if (JS_IsException(r))
+				qjs_report_exception(ctx);
+			JS_FreeValue(ctx, r);
+			for (i = 0; i < 5; i++)
+				JS_FreeValue(ctx, argv[i]);
+		}
+		violation_free(v);
+	}
+	JS_FreeValue(thread->ctx, fn);
+	end_script(thread);
+}
+
+
 /* __vitaWsOpen(url, protocols, origin): an id, or -1. */
 static JSValue win_vita_ws_open(JSContext *ctx, JSValueConst this_val,
 				int argc, JSValueConst *argv)
@@ -14515,6 +14758,22 @@ static JSValue win_vita_ws_open(JSContext *ctx, JSValueConst this_val,
 	url = JS_ToCString(ctx, argv[0]);
 	if (url == NULL) {
 		return JS_EXCEPTION;
+	}
+	{
+		nsurl *to;
+		bool ok = true;
+
+		if (policy_page(thread) != NULL &&
+		    nsurl_create(url, &to) == NSERROR_OK) {
+			ok = html_policy_allows(policy_page(thread),
+						CSP_CONNECT, to, NULL, false,
+						false);
+			nsurl_unref(to);
+		}
+		if (!ok) {
+			JS_FreeCString(ctx, url);
+			return JS_NewInt32(ctx, -1);
+		}
 	}
 	if (argc > 1 && JS_IsString(argv[1])) {
 		protocols = JS_ToCString(ctx, argv[1]);
@@ -14881,10 +15140,14 @@ static void timer_callback(void *p)
 			size_t len = 0;
 			const char *src = JS_ToCStringLen(ctx, &len, t->func);
 
-			ret = src != NULL ?
+			char why[256];
+
+			/* one the page's policy refuses does nothing */
+			ret = src == NULL ? JS_EXCEPTION :
+				!policy_eval_gate(ctx, src, len, why,
+						  sizeof(why)) ? JS_UNDEFINED :
 				JS_Eval(ctx, src, len, "<timer string>",
-					JS_EVAL_TYPE_GLOBAL) :
-				JS_EXCEPTION;
+					JS_EVAL_TYPE_GLOBAL);
 			if (src != NULL) {
 				JS_FreeCString(ctx, src);
 			}
@@ -15684,6 +15947,20 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 		nsurl_unref(url);
 		nsurl_unref(page);
 		return JS_NewInt32(ctx, 0);
+	}
+	/* where the page's policy has it from, and nowhere where it has it
+	 * from nowhere (VitaSurf) */
+	if (thread->own_code == 0 && policy_page(thread) != NULL) {
+		nsurl *from = html_policy_url(policy_page(thread),
+					      CSP_CONNECT, url, NULL, false);
+
+		nsurl_unref(url);
+		url = from;
+		if (strncasecmp(nsurl_access(url), "http", 4) != 0) {
+			nsurl_unref(url);
+			nsurl_unref(page);
+			return JS_NewInt32(ctx, 0);
+		}
 	}
 
 	x = calloc(1, sizeof(*x));
@@ -24906,8 +25183,12 @@ static bool media_step(struct js_media *m, uint64_t now)
 	active = m->playing || m->preload > 0 || m->started;
 	if (active && m->fetch == NULL && m->fetch_error == 0 &&
 	    m->mse == NULL && m->url != NULL) {
-		m->fetch = media_fetch_new(m->url, m->referer, m->video,
-					   m->store);
+		if (!html_policy_allows(m->thread->htmlc, CSP_MEDIA, m->url,
+					NULL, false, false))
+			m->fetch_error = MP_ERR_SRC_NOT_SUPPORTED;
+		else
+			m->fetch = media_fetch_new(m->url, m->referer,
+						   m->video, m->store);
 	}
 	if (m->fetch != NULL) {
 		uint32_t ahead = m->playing ? MEDIA_AHEAD_PLAYING :
@@ -29763,6 +30044,18 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaFileLabel",
 			  JS_NewCFunction(ctx, win_vita_file_label,
 					  "__vitaFileLabel", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaPolicy",
+			  JS_NewCFunction(ctx, win_vita_policy,
+					  "__vitaPolicy", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaOwnCode",
+			  JS_NewCFunction(ctx, win_vita_own_code,
+					  "__vitaOwnCode", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaSetNonce",
+			  JS_NewCFunction(ctx, win_vita_set_nonce,
+					  "__vitaSetNonce", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaGetNonce",
+			  JS_NewCFunction(ctx, win_vita_get_nonce,
+					  "__vitaGetNonce", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaMotionEffect",
 			  JS_NewCFunction(ctx, win_vita_motion_effect,
 					  "__vitaMotionEffect", 9));
@@ -30198,6 +30491,8 @@ static bool qjs_blob_find(const char *url, uint8_t **data, size_t *len,
 
 void js_initialise(void)
 {
+	if (vitasurf_schedule_page_callback != NULL)
+		vitasurf_schedule_page_callback(timer_callback);
 	nserror err;
 
 	/*
@@ -30755,6 +31050,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 		}
 	}
 	JS_SetContextOpaque(ret->ctx, ret);
+	JS_SetEvalGate(ret->ctx, policy_eval_gate);
 	/*
 	 * A blank iframe's page, or a worker, is made the moment a script
 	 * asks for it, so this can run inside that script. Its budget is
@@ -31416,6 +31712,8 @@ nserror js_closethread(jsthread *thread)
 		dom_node_unref(thread->motion_pending[
 				--thread->n_motion_pending].node);
 	}
+	guit->misc->schedule(-1, violations_cb, thread);
+	violations_drop(thread);
 	free(thread->motion_pending);
 	thread->motion_pending = NULL;
 	thread->motion_alloc = 0;

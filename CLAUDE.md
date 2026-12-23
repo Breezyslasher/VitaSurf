@@ -22,7 +22,7 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 | `quickjs.md` | the engine: interpreter fast paths, lazy functions, test262, newer features |
 | `compiler.md` | the parser and bytecode passes, regular expressions, strings, shapes |
 | `parser-and-scripts.md` | HTML parsing, `document.write`, script elements, timers, compile threads, the main loop, bodies and messages |
-| `navigation.md` | page lifetime, freezing, script realms, link targets, windows, runtimes and their frees |
+| `navigation.md` | page lifetime, freezing, script realms, link targets, windows, Content-Security-Policy, runtimes and their frees |
 | `network.md` | curl, HTTP/2 slots, the network thread, DNS, cookies, user agent, request headers, viewport |
 | `storage-and-caches.md` | localStorage, the Cache API, the fetch and content caches |
 | `dom.md` | hidden natives, interface objects, nodes, collections, selectors in C, window objects, URL, geometry |

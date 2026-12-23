@@ -111,7 +111,12 @@ function parse(b){
 var MODULES=new WeakMap();
 function moduleSlot(m){var s=isObject(m)&&MODULES.get(m);
  if(!s)throw new TypeError('The argument is not a WebAssembly.Module');return s;}
+/* where the page's policy lets bytes be made code */
+function allowed(what){
+ if(NV.__vitaPolicy&&!NV.__vitaPolicy('wasm','',null))
+  throw new CompileError(what+": Compiling or instantiating WebAssembly module violates the following Content Security policy directive because neither 'wasm-eval' nor 'unsafe-eval' is an allowed source of script");}
 function compileBytes(bytes){
+ allowed('WebAssembly.compile()');
  var h=N.compile(bytes);
  var m=Object.create(Module.prototype);
  MODULES.set(m,{h:h,info:parse(bytes)});
@@ -119,6 +124,7 @@ function compileBytes(bytes){
 function Module(bytes){
  if(!new.target)throw new TypeError("Constructor WebAssembly.Module requires 'new'");
  if(arguments.length<1)throw new TypeError('WebAssembly.Module requires an argument');
+ allowed('WebAssembly.Module()');
  var b=bytesOf(bytes),h=N.compile(b),m=this;
  if(new.target!==Module)m=Object.create(new.target.prototype);
  MODULES.set(m,{h:h,info:parse(b)});

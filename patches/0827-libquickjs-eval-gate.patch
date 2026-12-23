@@ -1,0 +1,59 @@
+diff --git a/quickjs.c b/quickjs.c
+index 410f602..f15925f 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -646,6 +646,8 @@ struct JSContext {
+     JSValue (*eval_internal)(JSContext *ctx, JSValueConst this_obj,
+                              const char *input, size_t input_len,
+                              const char *filename, int line, int flags, int scope_idx);
++    /* VitaSurf: whether text may be made code, or NULL for always */
++    JSEvalGate *eval_gate;
+     void *user_opaque;
+ };
+ 
+@@ -43643,6 +43645,12 @@ static JSValue JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
+                               flags, scope_idx);
+ }
+ 
++/* VitaSurf */
++void JS_SetEvalGate(JSContext *ctx, JSEvalGate *gate)
++{
++    ctx->eval_gate = gate;
++}
++
+ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+                              JSValueConst val, int flags, int scope_idx)
+ {
+@@ -43655,6 +43663,15 @@ static JSValue JS_EvalObject(JSContext *ctx, JSValueConst this_obj,
+     str = JS_ToCStringLen(ctx, &len, val);
+     if (!str)
+         return JS_EXCEPTION;
++    if (unlikely(ctx->eval_gate)) {
++        char why[512];
++
++        why[0] = '\0';
++        if (!ctx->eval_gate(ctx, str, len, why, sizeof(why))) {
++            JS_FreeCString(ctx, str);
++            return JS_Throw(ctx, JS_MakeError2(ctx, JS_EVAL_ERROR, true, why));
++        }
++    }
+     ret = JS_EvalInternal(ctx, this_obj, str, len, "<input>", 1, flags, scope_idx);
+     JS_FreeCString(ctx, str);
+     return ret;
+diff --git a/quickjs.h b/quickjs.h
+index 5500d93..3b78875 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1268,6 +1268,12 @@ typedef int JSModuleCheckSupportedImportAttributes(JSContext *ctx, void *opaque,
+ 
+ /* module_normalize = NULL is allowed and invokes the default module
+    filename normalizer */
++/* VitaSurf: asked before a script's text is made code by eval, Function and
++   their kin; one that says no gives why, for the EvalError they throw */
++typedef bool JSEvalGate(JSContext *ctx, const char *text, size_t len,
++                        char *why, size_t why_size);
++JS_EXTERN void JS_SetEvalGate(JSContext *ctx, JSEvalGate *gate);
++
+ JS_EXTERN void JS_SetModuleLoaderFunc(JSRuntime *rt,
+                                       JSModuleNormalizeFunc *module_normalize,
+                                       JSModuleLoaderFunc *module_loader, void *opaque);
