@@ -111,6 +111,7 @@ enum setting {
 	SET_JAVASCRIPT,
 	SET_IMAGES,
 	SET_DARK_MODE,
+	SET_ANIMATIONS,
 	SET_PHONE_LAYOUT,
 	SET_MOBILE_SITES,
 	SET_CACHE,
@@ -153,6 +154,12 @@ static const struct setting_info settings[SET_COUNT] = {
 		VITA_FLAG_COUNT, false,
 		"Ask pages for their dark theme, where they have one "
 		"(prefers-color-scheme), and draw these menus dark." },
+	[SET_ANIMATIONS] = { CAT_PAGES, "Animations", WHEN_NEW_PAGES,
+		VITA_FLAG_COUNT, false,
+		"Draw the frames of a page's animations and transitions. Off "
+		"shows each where it ends, and asks pages to move less "
+		"(prefers-reduced-motion), which leaves more time for the "
+		"rest." },
 	[SET_PHONE_LAYOUT] = { CAT_PAGES, "Phone layouts", WHEN_NEW_PAGES,
 		VITA_FLAG_COUNT, false,
 		"Lay out a page that asks for the device's width as a phone "
@@ -264,6 +271,8 @@ static bool value_of(enum setting s)
 		return nsoption_bool(foreground_images);
 	case SET_DARK_MODE:
 		return nsoption_bool(prefer_dark_mode);
+	case SET_ANIMATIONS:
+		return nsoption_bool(css_animations);
 	case SET_PHONE_LAYOUT:
 		return nsoption_int(device_scale) != 100;
 	case SET_MOBILE_SITES:
@@ -301,6 +310,9 @@ static void change(enum setting s)
 		break;
 	case SET_DARK_MODE:
 		nsoption_set_bool(prefer_dark_mode, on);
+		break;
+	case SET_ANIMATIONS:
+		nsoption_set_bool(css_animations, on);
 		break;
 	case SET_PHONE_LAYOUT:
 		/* a page takes it as it is created (content_viewport_factor) */

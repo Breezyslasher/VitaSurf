@@ -92,6 +92,9 @@ UNITS.canvas={lazy:!!NV.__vitaCanvasPath,props:function(){
   'CanvasGradient','CanvasPattern','Path2D','TextMetrics','ImageData',
   'ImageBitmap','ImageBitmapRenderingContext','OffscreenCanvas'],CW)
   .concat(onWindow(['createImageBitmap'],CWE));}};
+UNITS.animation={lazy:!!NV.__vitaMotionEffect,props:function(){
+ return onWindow(['Animation','CSSAnimation','CSSTransition','AnimationEffect',
+  'KeyframeEffect','AnimationTimeline','DocumentTimeline'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
 

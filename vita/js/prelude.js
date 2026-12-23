@@ -1071,55 +1071,12 @@ P.hasPointerCapture=function(){return false;};
 P.computedStyleMap=function(){var cs=getComputedStyle(this);
  return {get:function(n){return {value:cs.getPropertyValue(n),toString:function(){return cs.getPropertyValue(n);}};},
          has:function(n){return cs.getPropertyValue(n)!=='';},size:0,forEach:function(){}};};
-/* Animations run to their end state immediately: there is no compositor
- * here, and code waits on finished before doing the thing that matters. */
-/* an Animation that is finished as it is made, as no frames are drawn
-   between: an EventTarget whose members are on its prototype, as Web
-   Animations has them, that hears finish once (VitaSurf); they had been
-   own properties, and a listener had been called with a plain object */
-var ANIM=new WeakMap();
-function FinishedAnimation(){
- var self=this;
- ANIM.set(this,{state:'finished',rate:1,onfinish:null,oncancel:null,
-  finished:Promise.resolve(this),ready:Promise.resolve(this)});
- setTimeout(function(){animEvent(self,'finish');},0);
-}
-function animEvent(a,type){
- var st=ANIM.get(a),C=W.AnimationPlaybackEvent,e;
- try{e=C?new C(type,{currentTime:0,timelineTime:null}):new Event(type);}catch(x){e=new Event(type);}
- uaEvent(e);
- var h=st['on'+type];
- try{e.target=a;e.currentTarget=a;}catch(x){}
- if(typeof h==='function')
-  try{h.call(a,e);}catch(err){NV.__vitaReportError&&NV.__vitaReportError(err);}
- EventTarget.prototype.dispatchEvent.call(a,e);}
-FinishedAnimation.prototype=Object.create(EventTarget.prototype,
- {constructor:{value:FinishedAnimation,writable:true,configurable:true}});
-(function(p){
- function st(o){var x=ANIM.get(o);if(!x)throw new TypeError('Illegal invocation');return x;}
- function acc(k,g,set){Object.defineProperty(p,k,{configurable:true,enumerable:true,get:g,set:set});}
- function meth(k,f){Object.defineProperty(p,k,{configurable:true,enumerable:true,writable:true,value:f});}
- acc('playState',function(){return st(this).state;});
- acc('currentTime',function(){st(this);return 0;},function(){});
- acc('startTime',function(){st(this);return 0;},function(){});
- acc('playbackRate',function(){return st(this).rate;},function(v){st(this).rate=Number(v);});
- acc('finished',function(){return st(this).finished;});
- acc('ready',function(){return st(this).ready;});
- acc('pending',function(){st(this);return false;});
- acc('replaceState',function(){st(this);return 'active';});
- acc('effect',function(){st(this);return null;},function(){});
- acc('timeline',function(){st(this);return D.timeline||null;},function(){});
- acc('id',function(){var x=st(this);return x.id||'';},function(v){st(this).id=String(v);});
- acc('onfinish',function(){return st(this).onfinish;},function(v){st(this).onfinish=typeof v==='function'?v:null;});
- acc('oncancel',function(){return st(this).oncancel;},function(v){st(this).oncancel=typeof v==='function'?v:null;});
- acc('onremove',function(){var x=st(this);return x.onremove||null;},function(v){st(this).onremove=typeof v==='function'?v:null;});
- ['play','pause','reverse','finish','persist','commitStyles'].forEach(function(k){meth(k,function(){st(this);});});
- meth('updatePlaybackRate',function(v){st(this).rate=Number(v);});
- meth('cancel',function(){var x=st(this);if(x.state==='idle')return;x.state='idle';animEvent(this,'cancel');});
-})(FinishedAnimation.prototype);
-P.animate=function(){return new FinishedAnimation();};
-P.getAnimations=function(){return [];};
-window.Animation=FinishedAnimation;
+/* Web Animations is a unit of its own (webanim.js) */
+function webAnim(){
+ if(!NV.__vitaAnim&&NV.__vitaRunUnit)NV.__vitaRunUnit('animation','animate');
+ return NV.__vitaAnim;}
+P.animate=function(keyframes){return webAnim().animate(this,keyframes,arguments[1]);};
+P.getAnimations=function(){return webAnim().list(this,arguments[0]);};
 
 /* Markup as it is inside the element that will hold it, in a fragment of
  * that element's document (a fragment made here and filled with nodes of
@@ -2208,7 +2165,7 @@ function computedStyle(el,pseudo){
 /* every name NV.__vitaStyleMore can give */
 var CS_MORE={};
 ('alignContent alignItems alignSelf anchorName animationDelay animationDuration '+
- 'animationIterationCount animationName appearance backfaceVisibility '+
+ 'animationIterationCount animationName animationPlayState appearance backfaceVisibility '+
  'transitionDelay transitionDuration transitionProperty transitionTimingFunction '+
  'backgroundBlendMode backgroundClip backgroundColor backgroundImage backgroundOrigin '+
  'backgroundPosition backgroundPositionX backgroundPositionY backgroundRepeat '+
@@ -2250,10 +2207,10 @@ var CS_MORE={};
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
 function csState(cs){
- var s=cs._cs,g;
+ var s=cs._cs,g,m;
  if(sheetsDirty.length)sheetsWrite();
- g=domGen();
- if(s.gen!==g){s.gen=g;s.v=Object.create(null);s.st=undefined;s.inl=undefined;
+ g=domGen();m=GEN&&GEN.length>2?GEN[2]:0;
+ if(s.gen!==g||s.moved!==m){s.gen=g;s.moved=m;s.v=Object.create(null);s.st=undefined;s.inl=undefined;
   s.full=undefined;s.more=true;s.names=undefined;
   /* nothing is said of an element that is not in the document, and code
      tests the value it gets back */
@@ -2351,7 +2308,7 @@ var CS_KEPT={};
  'fontKerning:auto* fontStretch:100%* fontOpticalSizing:auto* fontVariationSettings:normal* '+
  'fontVariantLigatures:normal* forcedColorAdjust:auto* printColorAdjust:economy* '+
  'scrollbarColor:auto* scrollbarGutter:auto perspective:none transformStyle:flat '+
- 'animationPlayState:running animationTimeline:auto transitionBehavior:normal '+
+ 'animationTimeline:auto transitionBehavior:normal '+
  'boxDecorationBreak:slice maskRepeat:repeat maskMode:match-source maskComposite:add '+
  'shapeImageThreshold:0 shapeRendering:auto* containIntrinsicWidth:none '+
  'containIntrinsicHeight:none overflowClipMargin:0px fieldSizing:content-fixed '+
@@ -2534,7 +2491,7 @@ function csShorthand(cs,k){
  if(k==='transition'){
   var props=(g('transitionProperty')||'all').split(', '),
    durs=(g('transitionDuration')||'0s').split(', '),
-   tims=(g('transitionTimingFunction')||'ease').split(', '),
+   tims=(g('transitionTimingFunction')||'ease').split(/, (?![^(]*\))/),
    dels=(g('transitionDelay')||'0s').split(', '),out=[],i;
   for(i=0;i<props.length;i++){
    var e=props[i],d=durs[i%durs.length],tf=tims[i%tims.length],dl=dels[i%dels.length];
@@ -2546,19 +2503,20 @@ function csShorthand(cs,k){
    out.push(e);}
   return out.join(', ');}
  if(k==='animation'){
-  /* duration timing delay iteration-count direction fill-mode name, each
-     omitted at its default, play-state left out (always running here) */
-  var nm=g('animationName');
-  if(!nm||nm==='none')return 'none';
-  var dur=g('animationDuration'),tf=g('animationTimingFunction'),
-   dl=g('animationDelay'),ic=g('animationIterationCount'),
-   dir=g('animationDirection'),fm=g('animationFillMode'),a=dur||'0s';
-  if(tf&&tf!=='ease')a+=' '+tf;
-  if(dl&&dl!=='0s')a+=' '+dl;
-  if(ic&&ic!=='1')a+=' '+ic;
-  if(dir&&dir!=='normal')a+=' '+dir;
-  if(fm&&fm!=='none')a+=' '+fm;
-  return a+' '+nm;}
+  /* duration timing delay iteration-count direction fill-mode play-state
+     name, each omitted at its default */
+  var nms=(g('animationName')||'none').split(', '),
+   lists=[['Duration','0s'],['TimingFunction','ease'],['Delay','0s'],['IterationCount','1'],
+    ['Direction','normal'],['FillMode','none'],['PlayState','running']].map(function(x){
+    /* a curve's own commas are not the list's */
+    return [(g('animation'+x[0])||x[1]).split(/, (?![^(]*\))/),x[1]];});
+  return nms.map(function(nm,i){
+   var a=[];
+   lists.forEach(function(l,j){
+    var v=l[0][i%l[0].length];
+    if(v!==l[1]||(j===0&&lists[2][0][i%lists[2][0].length]!=='0s'))a.push(v);});
+   if(nm!=='none'||!a.length)a.push(nm);
+   return a.join(' ');}).join(', ');}
  return csShort2(cs,k,g);}
 /* CSS logical properties, resolved to their physical counterpart by the
    element's writing-mode and direction (VitaSurf): block-size and
@@ -2785,10 +2743,9 @@ function mediaFeature(name,value){var s=viewport(),w=s[2],h=s[3],n=parseFloat(va
   if(value===''||value===undefined)return true;
   return NV.__vitaDarkMode?value==='dark':
    (value==='light'||value==='no-preference');
- /* reduced motion is asked for, as the stylesheets are told: Home
-    Assistant's login page animates a particle field on a canvas every
-    frame unless it is, and the Vita ran it at 25 fps (VitaSurf) */
- case 'prefers-reduced-motion':return value==='reduce';
+ /* as the stylesheets are told: reduced where the Animations setting is
+    off */
+ case 'prefers-reduced-motion':return value===(NV.__vitaReducedMotion?'reduce':'no-preference');
  case 'prefers-contrast':case 'forced-colors':case 'inverted-colors':return value==='no-preference'||value==='none';
  case 'pointer':case 'any-pointer':return value==='coarse';
  case 'hover':case 'any-hover':return value==='none';
@@ -2814,7 +2771,7 @@ function mediaFeatureBool(name){
  /* there is always one scheme or the other */
  case 'prefers-color-scheme':return true;
  /* reported as no-preference or none, so the bare query is false */
- case 'prefers-reduced-motion':return true;       /* reduce */
+ case 'prefers-reduced-motion':return !!NV.__vitaReducedMotion;
  case 'prefers-reduced-transparency':
  case 'prefers-contrast':case 'forced-colors':case 'inverted-colors':
   return false;
@@ -8309,7 +8266,8 @@ Object.defineProperty(D,'all',{configurable:true,get:function(){
  return all;}});})();
 Object.defineProperty(D,'styleSheets',{configurable:true,get:function(){
  var l=[];l.item=function(i){return this[i]||null;};return l;}});
-D.timeline={currentTime:0};
+Object.defineProperty(D,'timeline',{configurable:true,enumerable:true,
+ get:function(){return webAnim().timeline;}});
 ['alinkColor','bgColor','fgColor','linkColor','vlinkColor'].forEach(function(k){D[k]='';});
 D.append=P.append;D.prepend=P.prepend;D.replaceChildren=P.replaceChildren;
 D.captureEvents=D.releaseEvents=D.clear=function(){};
@@ -10083,6 +10041,7 @@ eventClass('SecurityPolicyViolationEvent',{documentURI:'',referrer:'',blockedURI
  violatedDirective:'',effectiveDirective:'',originalPolicy:'',disposition:'enforce',
  sourceFile:'',statusCode:0,lineNumber:0,columnNumber:0,sample:''});
 eventClass('AnimationEvent',{animationName:'',elapsedTime:0,pseudoElement:''});
+eventClass('AnimationPlaybackEvent',{currentTime:null,timelineTime:null});
 /* createEvent names them, so they need interfaces of their own rather
    than sharing Event's. */
 eventClass('DeviceMotionEvent',{acceleration:null,
@@ -10302,7 +10261,7 @@ D.createProcessingInstruction=function(t,d){
   .createProcessingInstruction(t,d));};
 D.getElementsByTagNameNS=function(ns,t){return inNamespace(D,ns,t);};
 D.moveBefore=function(n,ref){var e=D.documentElement;return e?e.insertBefore(n,ref||null):n;};
-D.getAnimations=function(){return [];};
+D.getAnimations=function(){return webAnim().list(null,{subtree:true});};
 D.getBoxQuads=function(){return [];};
 ['queryCommandEnabled','queryCommandIndeterm','queryCommandState','queryCommandSupported']
  .forEach(function(k){D[k]=function(){return false;};});
@@ -12178,89 +12137,19 @@ W.addEventListener('click',function(e){
   return this.nodeType===1&&!!editHost(this);}});
 })();
 /* --- CSS transitions' and animations' events (VitaSurf) --------------
- * A restyle that changed a property an element's transition-property
- * covers, or an animation starting on it, comes here
- * (__vitaCssMotion, from js_css_motion in qjs.c), and the element hears
- * the events CSS Transitions and CSS Animations give it, each on time:
- * transitionrun at once, transitionstart after the delay and
- * transitionend after the duration, or transitioncancel instead if a new
- * transition of that property comes first or the element has left the
- * document or stopped being displayed; animationstart after the delay,
- * animationiteration at each repeat and animationend at the end. The
- * value is drawn at its end at once, as no frames between are drawn.
+ * The browser runs both on its own clock (html/motion.c) and says here
+ * what each has come to, in a task of its own.
  */
 (function(){
- var RUN=new WeakMap(),LIVE=new Set();
- /* an element no longer displayed: its transitions and those of what is
-    in it are cancelled at once */
- function cancelUnder(el){
-  LIVE.forEach(function(x){
-   if(x!==el&&!(el.contains&&el.contains(x)))return;
-   var map=RUN.get(x),k,r,now=W.performance.now();
-   if(!map){LIVE.delete(x);return;}
-   for(k in map){r=map[k];
-    if(k.charAt(0)!=='t'||r.over)continue;
-    r.timers.forEach(clearTimeout);r.timers=[];r.over=true;
-    fire(x,'transitioncancel',W.TransitionEvent,k.slice(2),'propertyName',
-     Math.max(0,(now-r.t0)-Math.max(r.delay,0))/1000);}
-   LIVE.delete(x);});}
- function fire(el,type,C,name,key,elapsed){
-  var init={bubbles:true,cancelable:false,composed:false,elapsedTime:elapsed,pseudoElement:''};
-  init[key]=name;
-  try{el.dispatchEvent(uaEvent(new C(type,init)));}catch(x){}}
- function shown(el){
-  if(!el.isConnected)return false;
-  try{return NV.__vitaBox(el)!==null;}catch(x){return true;}}
- NV.__vitaCssMotion=function(el,name,dur,delay,iters){
+ var PSEUDO=['','::first-line','::first-letter','::before','::after','::marker','::placeholder'];
+ NV.__vitaMotionEvent=function(el,pseudo,type,name,ms){
   if(!el||el.nodeType!==1)return;
-  if(dur<0){cancelUnder(el);return;}
-  if(!el.isConnected)return;
-  var map=RUN.get(el);if(!map){map={};RUN.set(el,map);}
-  LIVE.add(el);
-  var tr=iters===0,k=(tr?'t:':'a:')+name,prev=map[k],t0=W.performance.now();
-  if(prev){
-   prev.timers.forEach(clearTimeout);
-   if(tr&&!prev.over)fire(el,'transitioncancel',W.TransitionEvent,name,'propertyName',
-    Math.max(0,(t0-prev.t0)-Math.max(prev.delay,0))/1000);}
-  var rec={timers:[],over:false,t0:t0,delay:delay};map[k]=rec;
-  function later(ms,f){
-   var id=setTimeout(function(){
-    var i=rec.timers.indexOf(id);if(i>=0)rec.timers.splice(i,1);
-    if(map[k]===rec)f();},Math.max(0,ms));
-   rec.timers.push(id);}
-  /* an animation goes on while the element still names it */
-  function still(){
-   if(!el.isConnected)return false;
-   try{return String(W.getComputedStyle(el).animationName||'').split(/\s*,\s*/).indexOf(name)>=0;}
-   catch(x){return true;}}
-  var lead=delay<0?-delay/1000:0;
-  if(tr){
-   fire(el,'transitionrun',W.TransitionEvent,name,'propertyName',lead);
-   later(delay,function(){fire(el,'transitionstart',W.TransitionEvent,name,'propertyName',lead);});
-   later(delay+dur,function(){
-    rec.over=true;
-    if(shown(el))fire(el,'transitionend',W.TransitionEvent,name,'propertyName',dur/1000);
-    else fire(el,'transitioncancel',W.TransitionEvent,name,'propertyName',dur/1000);});
-   return;}
-  later(delay,function(){fire(el,'animationstart',W.AnimationEvent,name,'animationName',lead);});
-  if(!(dur>0)){
-   if(iters>=0)later(delay,function(){rec.over=true;
-    if(el.isConnected)fire(el,'animationend',W.AnimationEvent,name,'animationName',0);});
-   return;}
-  var n=1;
-  (function step(){
-   if(iters>=0&&n>=iters){
-    later(delay+iters*dur-(W.performance.now()-t0),function(){
-     rec.over=true;
-     if(el.isConnected)fire(el,'animationend',W.AnimationEvent,name,'animationName',iters*dur/1000);});
-    return;}
-   later(delay+n*dur-(W.performance.now()-t0),function(){
-    if(!still()){
-     rec.over=true;
-     if(el.isConnected)fire(el,'animationcancel',W.AnimationEvent,name,'animationName',n*dur/1000);
-     return;}
-    fire(el,'animationiteration',W.AnimationEvent,name,'animationName',n*dur/1000);
-    n++;step();});})();};
+  var tr=type.charAt(0)==='t',init={bubbles:true,cancelable:false,composed:false,
+   elapsedTime:Math.round(ms)/1000,pseudoElement:PSEUDO[pseudo]||''};
+  init[tr?'propertyName':'animationName']=name;
+  if(tr||el.isConnected)
+   try{el.dispatchEvent(uaEvent(new (tr?W.TransitionEvent:W.AnimationEvent)(type,init)));}catch(x){}
+  if(NV.__vitaAnim)NV.__vitaAnim.told(el,pseudo,type,name);};
 })();
 /* what a shadow root was made with */
 ['delegatesFocus','slotAssignment','clonable','serializable'].forEach(function(k){
@@ -13202,8 +13091,8 @@ W.CSSRuleList=function(){};
 W.CSSRuleList.prototype.item=function(i){return this[i]||null;};
 W.CSSStyleRule.prototype.styleMap=null;
 ['MimeType','MimeTypeArray','Plugin','PluginArray','TextTrack','TextTrackCue','TextTrackCueList',
- 'TextTrackList','AudioTrack','AudioTrackList','VideoTrack','VideoTrackList','AnimationEffect',
- 'KeyframeEffect','DocumentTimeline','ElementInternals','CustomElementRegistry', 'IntersectionObserverEntry','ResizeObserverEntry','ResizeObserverSize','CaretPosition',
+ 'TextTrackList','AudioTrack','AudioTrackList','VideoTrack','VideoTrackList',
+ 'ElementInternals','CustomElementRegistry', 'IntersectionObserverEntry','ResizeObserverEntry','ResizeObserverSize','CaretPosition',
  'CSSGroupingRule','CSSImportRule','CSSPageRule','CSSNamespaceRule','StylePropertyMap',
  'StylePropertyMapReadOnly','XPathExpression',
  'XPathNSResolver','DataTransferItem','DataTransferItemList','NavigationHistoryEntry']
@@ -13295,13 +13184,6 @@ function iface(name,proto){
  return C;}
 function trackList(){return {onaddtrack:null,onchange:null,onremovetrack:null,
  getTrackById:function(){return null;},item:function(i){return this[i]||null;}};}
-iface('AnimationEffect',{getTiming:function(){return {delay:0,duration:0,fill:'auto',
-  iterations:1,direction:'normal',easing:'linear'};},
- getComputedTiming:function(){return {delay:0,endTime:0,activeDuration:0,localTime:null,
-  progress:null,currentIteration:null,duration:0,fill:'none',iterations:1};},
- updateTiming:function(){}});
-iface('KeyframeEffect',{target:null,pseudoElement:null,composite:'replace',
- getKeyframes:function(){return [];},setKeyframes:function(){}});
 iface('AudioTrack',{id:'',kind:'',label:'',language:'',enabled:false});
 iface('VideoTrack',{id:'',kind:'',label:'',language:'',selected:false});
 iface('AudioTrackList',trackList());

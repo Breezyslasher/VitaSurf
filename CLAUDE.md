@@ -29,6 +29,7 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 | `forms-and-editing.md` | form controls, named access, input types, contenteditable |
 | `shadow-dom.md` | shadow trees and their style sheets |
 | `css.md` | libcss values and gaps, inline styles, computed style, selection |
+| `animation.md` | transitions, CSS animations, Web Animations, their frames |
 | `layout.md` | tables, containment, flex, grid, block margins, baselines, units |
 | `rendering.md` | scrollbars, shadows, borders, redraw areas, building and restyling in place |
 | `images.md` | decoding, SVG's DOM and drawing, canvas, blob: addresses, lazy and responsive images |

@@ -47,6 +47,7 @@ AnimationEffect|Object|i|0|1|
 AnimationTimeline|Object|i|0|1|
 Event|Object|r|1|1|NONE=0,CAPTURING_PHASE=1,AT_TARGET=2,BUBBLING_PHASE=3
 AnimationEvent|Event|r|1|1|
+AnimationPlaybackEvent|Event|r|1|1|
 Node|EventTarget|i|0|1|ELEMENT_NODE=1,ATTRIBUTE_NODE=2,TEXT_NODE=3,CDATA_SECTION_NODE=4,ENTITY_REFERENCE_NODE=5,ENTITY_NODE=6,PROCESSING_INSTRUCTION_NODE=7,COMMENT_NODE=8,DOCUMENT_NODE=9,DOCUMENT_TYPE_NODE=10,DOCUMENT_FRAGMENT_NODE=11,NOTATION_NODE=12,DOCUMENT_POSITION_DISCONNECTED=1,DOCUMENT_POSITION_PRECEDING=2,DOCUMENT_POSITION_FOLLOWING=4,DOCUMENT_POSITION_CONTAINS=8,DOCUMENT_POSITION_CONTAINED_BY=16,DOCUMENT_POSITION_IMPLEMENTATION_SPECIFIC=32
 Attr|Node|i|0|1|
 Element|Node|i|0|1|
@@ -544,7 +545,7 @@ var ST={win:W,done:Object.create(null),orig:ORIG,claimed:[],nodeP:NODEP,
  var c=globalThis[n];if(c&&c.prototype)ST.claimed.push(c.prototype);});
 /* parents WebIDL puts between interfaces this prelude has: they carry
    nothing of their own here, and are what the chain passes through */
-['AnimationTimeline','CSSConditionRule'].forEach(function(n){
+['CSSConditionRule'].forEach(function(n){
  if(typeof W[n]!=='function')W[n]=function(){};});
 SHAPE(TABLE,ST);
 /* the interfaces of a unit that has run since (lazy.js) */

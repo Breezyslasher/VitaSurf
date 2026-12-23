@@ -111,6 +111,7 @@
 #include "netsurf/misc.h"
 
 /* html_content, for the document node and browser window. */
+#include "content/handlers/html/motion.h"
 #include "content/handlers/html/private.h"
 /* struct html_script, to find a module the page already fetched. */
 #include "content/handlers/html/html.h"
@@ -131,7 +132,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 10	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 11	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -389,19 +390,18 @@ struct jsthread {
 	int n_scroll_pending;
 	bool scroll_scheduled;
 	bool resize_scheduled;	/* the window's resize is on its way */
-	/* CSS transitions and animations a restyle started, waiting for the
-	 * prelude to time their events (js_css_transition), each element
-	 * held by a reference (VitaSurf) */
+	/* what transitions and animations have come to, waiting for a task
+	 * to tell the page (js_motion_event), each element held by a
+	 * reference (VitaSurf) */
 	struct css_motion {
 		struct dom_node *node;
-		char name[48];
-		int duration, delay;
-		int iterations;		/**< -1 an animation without end, 0 a
-					 * transition */
-	} motion_pending[32];
-	int n_motion_pending;
+		const char *type;	/**< a constant */
+		char name[64];
+		int pseudo;
+		double elapsed;
+	} *motion_pending;
+	int n_motion_pending, motion_alloc;
 	bool motion_scheduled;
-	bool motion_seen;	/**< a transition has run: a cancel may matter */
 	/* the page's requests ended since a playing video last said how
 	 * it plays (VitaSurf): build 1015's YouTube video ran out of what
 	 * it had while its player asked every few seconds, answered fast,
@@ -657,7 +657,7 @@ struct jsthread {
 	struct style_memo *style_memo;
 	uint16_t *style_memo_slots; /**< open addressing, 0 is empty */
 	uint32_t style_memo_n;
-	uint32_t style_memo_dom_gen, style_memo_css_gen, style_memo_entry_gen;
+	uint32_t style_memo_dom_gen, style_memo_motion_gen, style_memo_css_gen, style_memo_entry_gen;
 	uint32_t style_memo_sheets, style_memo_done;
 	const void *style_memo_ctx, *style_memo_layout;
 	uint32_t style_memo_hits, style_memo_selected, style_memo_ms;
@@ -2611,7 +2611,7 @@ static JSValue find_in_subtree(JSContext *ctx, struct dom_node *root,
  * tree or an attribute bumps it, and so does the start of each script,
  * since the parser adds nodes between scripts.
  */
-static uint32_t vita_gens[2];
+static uint32_t vita_gens[3];
 #define vita_dom_gen (vita_gens[0])
 /*
  * The same for the tree's shape alone (VitaSurf): nodes in, out or
@@ -2622,6 +2622,9 @@ static uint32_t vita_gens[2];
  * the whole list built again every step.
  */
 #define vita_tree_gen (vita_gens[1])
+/* moved when what is on the page's elements moves alone (VitaSurf): an
+ * animation's frame, which only what a script keeps of a style reads */
+#define vita_motion_gen (vita_gens[2])
 /*
  * Bumped by whatever can change which element an id names: a node going
  * in or out, an id attribute set or removed, the parser adding nodes
@@ -18910,6 +18913,29 @@ static void box_model_from_style(const css_computed_style *style,
 			CSS_BORDER_WIDTH_WIDTH, b);
 }
 
+/*
+ * An element's style is about to be read (VitaSurf). One changed since it
+ * was styled is selected again for the read alone, but where the change may
+ * start a transition it is made first, as a browser makes it: a script that
+ * sets where one begins and reads the style, for it to be from there, had
+ * the two changes become one.
+ */
+static void style_settle(jsthread *thread, struct dom_node *node)
+{
+	const css_select_results *sel;
+	const css_computed_style *now;
+	struct box *box;
+
+	if (!layout_current(thread) || thread->htmlc->layout_provisional ||
+	    !style_stale(thread) || (box = box_for_node(node)) == NULL ||
+	    box->style == NULL)
+		return;
+	sel = select_without_box(thread, node);
+	now = sel != NULL ? sel->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+	if (now != NULL && html_motion_begins(box->style, now))
+		layout_flush_node(thread, node);
+}
+
 static JSValue win_vita_style(JSContext *ctx, JSValueConst this_val,
 			      int argc, JSValueConst *argv)
 {
@@ -18936,6 +18962,7 @@ static JSValue win_vita_style(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL) {
 		return JS_NULL;
 	}
+	style_settle(thread, node);
 	/* before the first layout there are no boxes, but there is a
 	 * style to select (VitaSurf) */
 	box = layout_current(thread) ? box_for_node(node) : NULL;
@@ -19218,20 +19245,43 @@ static void sm_timing(char *item, size_t size)
 		snprintf(item, size, "cubic-bezier(%s, %s, %s, %s)",
 				a[0], a[1], a[2], a[3]);
 	} else if (sscanf(item, "s,%d,%d", &v[0], &v[1]) == 2) {
-		snprintf(item, size, v[1] ? "steps(%d, start)" : "steps(%d)",
-				v[0]);
+		static const char *const at[] = { "", ", start",
+			", jump-both", ", jump-none" };
+
+		snprintf(item, size, "steps(%d%s)", v[0], at[v[1] & 3]);
+	} else if (item[0] == 'l') {
+		/* linear(): each output and where it is */
+		char out[1024] = "linear(";
+		const char *p = item + 1;
+		size_t n = strlen(out);
+		int in, o, used;
+
+		while (sscanf(p, ",%d,%d%n", &in, &o, &used) == 2 &&
+				n + 40 < sizeof(out)) {
+			n += (size_t) snprintf(out + n, sizeof(out) - n,
+					"%s%g %g%%", p > item + 1 ? ", " : "",
+					o / 10000.0, in / 100.0);
+			p += used;
+		}
+		snprintf(item, size, "%s)", out);
 	}
 }
 
+/* what the items of a transition or animation list are */
+enum sm_item { SM_NAMES, SM_TIMES, SM_EASINGS, SM_COUNTS, SM_WORDS };
+
 /*
- * A transition list's text as getComputedStyle gives it (VitaSurf):
- * the times in milliseconds as seconds, every item joined by ", ", or
- * the value of its initial default.
+ * A transition or animation list's text as getComputedStyle gives it
+ * (VitaSurf): the times in milliseconds as seconds, the counts in
+ * thousandths as numbers, words by their numbers, every item joined by
+ * ", ", or the value of its initial default.
  */
 static void sm_motion_list(char *buf, size_t len, lwc_string *text,
-		char sep, bool times, const char *dflt)
+		enum sm_item kind, const char *const *words, int n_words,
+		const char *dflt)
 {
 	const char *p, *end;
+	char sep = kind == SM_EASINGS ? ';' : ',';
 	size_t o = 0;
 
 	if (text == NULL) {
@@ -19243,7 +19293,7 @@ static void sm_motion_list(char *buf, size_t len, lwc_string *text,
 	buf[0] = '\0';
 	while (p < end && o + 1 < len) {
 		const char *e = memchr(p, sep, (size_t) (end - p));
-		char item[64];
+		char item[1200];
 		size_t n;
 
 		if (e == NULL)
@@ -19252,13 +19302,23 @@ static void sm_motion_list(char *buf, size_t len, lwc_string *text,
 				(size_t) (e - p) : sizeof(item) - 1;
 		memcpy(item, p, n);
 		item[n] = '\0';
-		if (times) {
+		if (kind == SM_TIMES) {
 			char t[32];
 
 			sm_secs(t, sizeof(t) - 1, atoi(item));
 			snprintf(item, sizeof(item), "%ss", t);
-		} else if (sep == ';') {
+		} else if (kind == SM_EASINGS) {
 			sm_timing(item, sizeof(item));
+		} else if (kind == SM_COUNTS) {
+			if (item[0] == 'i')
+				strcpy(item, "infinite");
+			else
+				snprintf(item, sizeof(item), "%g",
+						atoi(item) / 1000.0);
+		} else if (kind == SM_WORDS) {
+			int w = atoi(item);
+
+			strcpy(item, words[w >= 0 && w < n_words ? w : 0]);
 		}
 		o += (size_t) snprintf(buf + o, len - o, "%s%s",
 				o > 0 ? ", " : "", item);
@@ -19469,10 +19529,11 @@ static const char *const sm_text_decoration_style[] = { NULL, "solid",
  * unset value is normal, as Chrome reports it */
 static const char *const sm_justify_items[] = { "normal", "stretch",
 	"start", "end", "center", "baseline" };
-static const char *const sm_animation_direction[] = { NULL, "normal",
+static const char *const sm_animation_direction[] = { "normal",
 	"reverse", "alternate", "alternate-reverse" };
-static const char *const sm_animation_fill_mode[] = { NULL, "none",
+static const char *const sm_animation_fill_mode[] = { "none",
 	"forwards", "backwards", "both" };
+static const char *const sm_animation_play_state[] = { "running", "paused" };
 static const char *const sm_vertical_align[] = { NULL, "baseline", "sub",
 	"super", "top", "text-top", "middle", "bottom", "text-bottom" };
 static const char *const sm_direction[] = { NULL, "ltr", "rtl" };
@@ -19660,6 +19721,7 @@ static bool style_memo_check(jsthread *thread)
 			done++;
 	}
 	if (thread->style_memo_dom_gen != vita_dom_gen ||
+	    thread->style_memo_motion_gen != vita_motion_gen ||
 	    thread->style_memo_entry_gen != vita_entry_gen ||
 	    thread->style_memo_css_gen != htmlc->css_generation ||
 	    thread->style_memo_sheets != htmlc->stylesheet_count ||
@@ -19669,6 +19731,7 @@ static bool style_memo_check(jsthread *thread)
 	    thread->style_memo_n + STYLE_MEMO_CHAIN > STYLE_MEMO_MAX) {
 		style_memo_free(thread);
 		thread->style_memo_dom_gen = vita_dom_gen;
+		thread->style_memo_motion_gen = vita_motion_gen;
 		thread->style_memo_entry_gen = vita_entry_gen;
 		thread->style_memo_css_gen = htmlc->css_generation;
 		thread->style_memo_sheets = htmlc->stylesheet_count;
@@ -20581,6 +20644,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return JS_NULL;
+	style_settle(thread, node);
 	box = layout_current(thread) ? box_for_node(node) : NULL;
 	if (box != NULL && box->style != NULL && !style_stale(thread)) {
 		s = box->style;
@@ -20742,77 +20806,51 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	} else {
 		sm_set(ctx, obj, "zIndex", "auto");
 	}
-	/* animations and transitions (VitaSurf): the first animation of a
-	 * list is the one kept */
+	/* animations and transitions (VitaSurf) */
 	{
-		lwc_string *an = NULL, *tt = NULL;
-		css_fixed t = 0;
-		char ts[32];
+		lwc_string *tt = NULL;
+		static char lists[4096];
 
-		if (css_computed_animation_name(s, &an) ==
-				CSS_ANIMATION_NAME_SET && an != NULL)
-			sm_set(ctx, obj, "animationName", lwc_string_data(an));
-		else
-			sm_set(ctx, obj, "animationName", "none");
-		if (css_computed_animation_duration(s, &t) !=
-				CSS_ANIMATION_DURATION_SET)
-			t = 0;
-		sm_secs(ts, sizeof(ts) - 1, FIXTOINT(t + (1 << 9)));
-		snprintf(buf, sizeof(buf), "%ss", ts);
-		sm_set(ctx, obj, "animationDuration", buf);
-		if (css_computed_animation_delay(s, &t) !=
-				CSS_ANIMATION_DELAY_SET)
-			t = 0;
-		sm_secs(ts, sizeof(ts) - 1, t < 0 ? -FIXTOINT(-t + (1 << 9)) :
-				FIXTOINT(t + (1 << 9)));
-		snprintf(buf, sizeof(buf), "%ss", ts);
-		sm_set(ctx, obj, "animationDelay", buf);
-		t = INTTOFIX(1);
-		if (css_computed_animation_iteration_count(s, &t) ==
-				CSS_ANIMATION_ITERATION_COUNT_INFINITE) {
-			sm_set(ctx, obj, "animationIterationCount",
-					"infinite");
-		} else {
-			sm_number(buf, sizeof(buf), t);
-			sm_set(ctx, obj, "animationIterationCount", buf);
-		}
-		SM_ENUM("animationDirection", sm_animation_direction,
-				css_computed_animation_direction(s));
-		SM_ENUM("animationFillMode", sm_animation_fill_mode,
-				css_computed_animation_fill_mode(s));
-		tt = NULL;
-		if (css_computed_animation_timing_function(s, &tt) !=
-				CSS_ANIMATION_TIMING_FUNCTION_SET)
-			tt = NULL;
-		sm_motion_list(buf, sizeof(buf), tt, ';', false, "ease");
-		sm_set(ctx, obj, "animationTimingFunction", buf);
+#define SM_MOTION(name, get, SET, kind, words, n, dflt) do {		\
+			tt = NULL;					\
+			if (get(s, &tt) != (SET))			\
+				tt = NULL;				\
+			sm_motion_list(lists, sizeof(lists), tt, kind,	\
+					words, n, dflt);		\
+			sm_set(ctx, obj, name, lists);			\
+		} while (0)
+		SM_MOTION("animationName", css_computed_animation_name, CSS_ANIMATION_NAME_SET, SM_NAMES,
+				NULL, 0, "none");
+		SM_MOTION("animationDuration", css_computed_animation_duration, CSS_ANIMATION_DURATION_SET, SM_TIMES,
+				NULL, 0, "0s");
+		SM_MOTION("animationDelay", css_computed_animation_delay, CSS_ANIMATION_DELAY_SET, SM_TIMES,
+				NULL, 0, "0s");
+		SM_MOTION("animationIterationCount", css_computed_animation_iteration_count, CSS_ANIMATION_ITERATION_COUNT_SET, SM_COUNTS,
+				NULL, 0, "1");
+		SM_MOTION("animationDirection", css_computed_animation_direction, CSS_ANIMATION_DIRECTION_SET, SM_WORDS,
+				sm_animation_direction, (int) (sizeof(sm_animation_direction) / sizeof(sm_animation_direction[0])), "normal");
+		SM_MOTION("animationFillMode", css_computed_animation_fill_mode, CSS_ANIMATION_FILL_MODE_SET, SM_WORDS,
+				sm_animation_fill_mode, (int) (sizeof(sm_animation_fill_mode) / sizeof(sm_animation_fill_mode[0])), "none");
+		SM_MOTION("animationPlayState", css_computed_animation_play_state, CSS_ANIMATION_PLAY_STATE_SET, SM_WORDS,
+				sm_animation_play_state, (int) (sizeof(sm_animation_play_state) / sizeof(sm_animation_play_state[0])), "running");
+		SM_MOTION("animationTimingFunction", css_computed_animation_timing_function, CSS_ANIMATION_TIMING_FUNCTION_SET, SM_EASINGS,
+				NULL, 0, "ease");
+		SM_MOTION("transitionDuration", css_computed_transition_duration, CSS_TRANSITION_DURATION_SET, SM_TIMES,
+				NULL, 0, "0s");
+		SM_MOTION("transitionDelay", css_computed_transition_delay, CSS_TRANSITION_DELAY_SET, SM_TIMES,
+				NULL, 0, "0s");
+		SM_MOTION("transitionTimingFunction", css_computed_transition_timing_function, CSS_TRANSITION_TIMING_FUNCTION_SET, SM_EASINGS,
+				NULL, 0, "ease");
+#undef SM_MOTION
 		tt = NULL;
 		if (css_computed_transition_property(s, &tt) ==
 				CSS_TRANSITION_PROPERTY_NONE)
 			sm_set(ctx, obj, "transitionProperty", "none");
 		else {
-			sm_motion_list(buf, sizeof(buf), tt, ',', false,
-					"all");
-			sm_set(ctx, obj, "transitionProperty", buf);
+			sm_motion_list(lists, sizeof(lists), tt, SM_NAMES,
+					NULL, 0, "all");
+			sm_set(ctx, obj, "transitionProperty", lists);
 		}
-		tt = NULL;
-		if (css_computed_transition_duration(s, &tt) !=
-				CSS_TRANSITION_DURATION_SET)
-			tt = NULL;
-		sm_motion_list(buf, sizeof(buf), tt, ',', true, "0s");
-		sm_set(ctx, obj, "transitionDuration", buf);
-		tt = NULL;
-		if (css_computed_transition_delay(s, &tt) !=
-				CSS_TRANSITION_DELAY_SET)
-			tt = NULL;
-		sm_motion_list(buf, sizeof(buf), tt, ',', true, "0s");
-		sm_set(ctx, obj, "transitionDelay", buf);
-		tt = NULL;
-		if (css_computed_transition_timing_function(s, &tt) !=
-				CSS_TRANSITION_TIMING_FUNCTION_SET)
-			tt = NULL;
-		sm_motion_list(buf, sizeof(buf), tt, ';', false, "ease");
-		sm_set(ctx, obj, "transitionTimingFunction", buf);
 	}
 	v = INTTOFIX(1);
 	if (css_computed_opacity(s, &v) == CSS_OPACITY_SET) {
@@ -23276,6 +23314,206 @@ static void top_layer_journal(jsthread *thread, struct dom_node *node)
 		dom_string_unref(value);
 	}
 	dom_string_unref(attr);
+}
+
+/*
+ * What moves on a page, for script (VitaSurf; webanim.js, html/motion.c).
+ *
+ * __vitaMotionEffect(element, pseudo, id, css, timing, easing, current,
+ * rate, playing): give an element a script's animation, or change it. css
+ * is its keyframes as an @keyframes rule, or null to keep those it has;
+ * timing its delay, end delay, duration, iterations, iteration start,
+ * direction and fill.
+ */
+static JSValue win_vita_motion_effect(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct html_effect_timing timing;
+	struct dom_node *node;
+	css_stylesheet *sheet = NULL;
+	int32_t pseudo = 0;
+	uint32_t id = 0;
+	double v[7], current = 0, rate = 1;
+	const char *css, *easing;
+	size_t len;
+	bool done;
+	int i;
+
+	(void)this_val;
+	if (argc < 9 || thread == NULL || thread->htmlc == NULL ||
+	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL ||
+	    !node_is_element(node)) {
+		return JS_FALSE;
+	}
+	JS_ToInt32(ctx, &pseudo, argv[1]);
+	JS_ToUint32(ctx, &id, argv[2]);
+	for (i = 0; i < 7; i++) {
+		JSValue x = JS_GetPropertyUint32(ctx, argv[4], i);
+
+		v[i] = 0;
+		if (JS_ToFloat64(ctx, &v[i], x) < 0 || isnan(v[i]))
+			v[i] = 0;
+		JS_FreeValue(ctx, x);
+	}
+	JS_ToFloat64(ctx, &current, argv[6]);
+	JS_ToFloat64(ctx, &rate, argv[7]);
+	if (pseudo < 0 || pseudo >= CSS_PSEUDO_ELEMENT_COUNT ||
+	    !isfinite(current) || !isfinite(rate)) {
+		return JS_FALSE;
+	}
+	if (JS_IsString(argv[3])) {
+		css = JS_ToCStringLen(ctx, &len, argv[3]);
+		if (css != NULL)
+			sheet = html_motion_sheet(thread->htmlc, css, len);
+		JS_FreeCString(ctx, css);
+		if (sheet == NULL)
+			return JS_FALSE;
+	}
+	easing = JS_ToCString(ctx, argv[5]);
+	timing.delay = v[0];
+	timing.end_delay = v[1];
+	timing.duration = v[2];
+	timing.iterations = v[3];
+	timing.iteration_start = v[4];
+	timing.direction = (int) v[5];
+	timing.fill = (int) v[6];
+	timing.easing = easing;
+	done = html_motion_effect_set(thread->htmlc, node, pseudo, id, sheet,
+				      &timing, current, rate,
+				      JS_ToBool(ctx, argv[8]));
+	JS_FreeCString(ctx, easing);
+	return JS_NewBool(ctx, done);
+}
+
+/* __vitaMotionEase(easing, x): where a timing function has x */
+static JSValue win_vita_motion_ease(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	double x = 0;
+	size_t len;
+	const char *text;
+
+	(void)this_val;
+	if (argc < 2 || JS_ToFloat64(ctx, &x, argv[1]) < 0 ||
+	    (text = JS_ToCStringLen(ctx, &len, argv[0])) == NULL) {
+		return JS_UNDEFINED;
+	}
+	/* no text is linear, as a script's is by default */
+	if (len > 0)
+		x = css_timing_ease(text, len, (float) x);
+	JS_FreeCString(ctx, text);
+	return JS_NewFloat64(ctx, x);
+}
+
+/* __vitaMotionDrop(element, id): take a script's animation off it */
+static JSValue win_vita_motion_drop(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	uint32_t id = 0;
+
+	(void)this_val;
+	if (argc >= 2 && thread != NULL && thread->htmlc != NULL &&
+	    (node = JS_GetOpaque(argv[0], node_class_id)) != NULL) {
+		JS_ToUint32(ctx, &id, argv[1]);
+		html_motion_effect_drop(thread->htmlc, node, id);
+	}
+	return JS_UNDEFINED;
+}
+
+/*
+ * __vitaMotionList(element or null, subtree): the transitions and CSS
+ * animations on an element, or in the page, the page's changes so far taken
+ * in first: each [element, whether a transition, pseudo, name, elapsed,
+ * delay, duration, count, whether paused, whether over, fill mode,
+ * direction].
+ */
+static JSValue win_vita_motion_list(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct html_motion_info *info;
+	struct dom_node *node = NULL;
+	JSValue out = JS_NewArray(ctx);
+	int n, i;
+
+	(void)this_val;
+	if (argc > 0)
+		node = JS_GetOpaque(argv[0], node_class_id);
+	if (thread == NULL || thread->htmlc == NULL ||
+	    (node != NULL && !node_is_element(node))) {
+		return out;
+	}
+	layout_flush(thread);
+	info = malloc(512 * sizeof(*info));
+	if (info == NULL)
+		return out;
+	n = html_motion_list(thread->htmlc, node,
+			     argc > 1 && JS_ToBool(ctx, argv[1]), info, 512);
+	for (i = 0; i < n; i++) {
+		JSValue one = JS_NewArray(ctx);
+
+		JS_SetPropertyUint32(ctx, one, 0,
+				     wrap_node(ctx, info[i].node));
+		JS_SetPropertyUint32(ctx, one, 1,
+				     JS_NewBool(ctx, info[i].transition));
+		JS_SetPropertyUint32(ctx, one, 2,
+				     JS_NewInt32(ctx, info[i].pseudo));
+		JS_SetPropertyUint32(ctx, one, 3,
+				     JS_NewString(ctx, info[i].name));
+		JS_SetPropertyUint32(ctx, one, 4,
+				     JS_NewFloat64(ctx, info[i].elapsed));
+		JS_SetPropertyUint32(ctx, one, 5,
+				     JS_NewFloat64(ctx, info[i].delay));
+		JS_SetPropertyUint32(ctx, one, 6,
+				     JS_NewFloat64(ctx, info[i].duration));
+		JS_SetPropertyUint32(ctx, one, 7,
+				     JS_NewFloat64(ctx, info[i].count));
+		JS_SetPropertyUint32(ctx, one, 8,
+				     JS_NewBool(ctx, info[i].paused));
+		JS_SetPropertyUint32(ctx, one, 9,
+				     JS_NewBool(ctx, info[i].over));
+		JS_SetPropertyUint32(ctx, one, 10,
+				     JS_NewInt32(ctx, info[i].fill));
+		JS_SetPropertyUint32(ctx, one, 11,
+				     JS_NewInt32(ctx, info[i].direction));
+		JS_SetPropertyUint32(ctx, out, i, one);
+	}
+	free(info);
+	return out;
+}
+
+/* __vitaMotionSeek(element, pseudo, whether a transition, name, time,
+ * hold): html_motion_seek */
+static JSValue win_vita_motion_seek(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	int32_t pseudo = 0, hold = -1;
+	double time = 0;
+	const char *name;
+
+	(void)this_val;
+	if (argc < 6 || thread == NULL || thread->htmlc == NULL ||
+	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL ||
+	    (name = JS_ToCString(ctx, argv[3])) == NULL) {
+		return JS_UNDEFINED;
+	}
+	JS_ToInt32(ctx, &pseudo, argv[1]);
+	JS_ToFloat64(ctx, &time, argv[4]);
+	JS_ToInt32(ctx, &hold, argv[5]);
+	if (pseudo >= 0 && pseudo < CSS_PSEUDO_ELEMENT_COUNT)
+		html_motion_seek(thread->htmlc, node, pseudo,
+				 JS_ToBool(ctx, argv[2]), name, time, hold);
+	JS_FreeCString(ctx, name);
+	return JS_UNDEFINED;
 }
 
 /*
@@ -28877,6 +29115,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_xpath_js, sizeof(prelude_xpath_js) - 1, NULL, 0 },
 	{ "canvas", BC_OWN_URL("canvas"), "<prelude-canvas>",
 	  prelude_canvas_js, sizeof(prelude_canvas_js) - 1, NULL, 0 },
+	{ "animation", BC_OWN_URL("animation"), "<prelude-animation>",
+	  prelude_animation_js, sizeof(prelude_animation_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -29523,6 +29763,21 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaFileLabel",
 			  JS_NewCFunction(ctx, win_vita_file_label,
 					  "__vitaFileLabel", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMotionEffect",
+			  JS_NewCFunction(ctx, win_vita_motion_effect,
+					  "__vitaMotionEffect", 9));
+	JS_SetPropertyStr(ctx, global, "__vitaMotionEase",
+			  JS_NewCFunction(ctx, win_vita_motion_ease,
+					  "__vitaMotionEase", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMotionDrop",
+			  JS_NewCFunction(ctx, win_vita_motion_drop,
+					  "__vitaMotionDrop", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMotionList",
+			  JS_NewCFunction(ctx, win_vita_motion_list,
+					  "__vitaMotionList", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaMotionSeek",
+			  JS_NewCFunction(ctx, win_vita_motion_seek,
+					  "__vitaMotionSeek", 6));
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasPath",
 			  JS_NewCFunction(ctx, win_vita_canvas_path,
 					  "__vitaCanvasPath", 7));
@@ -29700,6 +29955,8 @@ static bool setup_globals(jsthread *thread)
 			  JS_NewCFunction(ctx, win_vita_scroll_to, "__vitaScrollTo", 2));
 	/* what prefers-color-scheme answers, so matchMedia and the
 	 * stylesheets cannot disagree */
+	JS_SetPropertyStr(ctx, global, "__vitaReducedMotion",
+			  JS_NewBool(ctx, !nsoption_bool(css_animations)));
 	JS_SetPropertyStr(ctx, global, "__vitaDarkMode",
 			  nsoption_bool(prefer_dark_mode) ? JS_TRUE : JS_FALSE);
 	JS_SetPropertyStr(ctx, global, "__vitaStoreLoad",
@@ -31159,6 +31416,9 @@ nserror js_closethread(jsthread *thread)
 		dom_node_unref(thread->motion_pending[
 				--thread->n_motion_pending].node);
 	}
+	free(thread->motion_pending);
+	thread->motion_pending = NULL;
+	thread->motion_alloc = 0;
 	/* a page's workers stop with it */
 	{
 		jsthread *w;
@@ -35333,39 +35593,48 @@ static void scroll_events_cb(void *p)
 	}
 }
 
+/* exported interface documented in js.h */
+void js_styles_moved(void)
+{
+	vita_motion_gen++;
+}
+
 /*
- * A CSS transition or animation started on an element (VitaSurf): the
- * restyle that started it may be inside a script's geometry read, so it
- * waits for a task of its own, and the prelude sends the events
- * (__vitaCssMotion): transitionrun, transitionstart and transitionend, or
- * animationstart, animationiteration and animationend, each on time.
+ * A transition or an animation came to something (VitaSurf;
+ * html/motion.c): what it did may have been inside a script's geometry
+ * read, so it waits for a task of its own, and the prelude sends the event
+ * (__vitaMotionEvent).
  */
+#define MOTION_PENDING_MAX 1024
+
 static void motion_events_cb(void *p);
 
-void js_css_motion(jsthread *thread, struct dom_node *node,
-		   const char *name, int duration, int delay, int iterations)
+void js_motion_event(jsthread *thread, struct dom_node *node, int pseudo,
+		     const char *type, const char *name, double elapsed)
 {
 	struct css_motion *m;
 
-	if (thread == NULL || thread->closed || node == NULL || name == NULL) {
+	if (thread == NULL || thread->closed || node == NULL) {
 		return;
 	}
-	if (thread->n_motion_pending >=
-	    (int)(sizeof(thread->motion_pending) /
-		  sizeof(thread->motion_pending[0]))) {
-		return;
+	if (thread->n_motion_pending == thread->motion_alloc) {
+		int room = thread->motion_alloc == 0 ? 16 :
+				thread->motion_alloc * 2;
+
+		if (room > MOTION_PENDING_MAX)
+			return;
+		m = realloc(thread->motion_pending, room * sizeof(*m));
+		if (m == NULL)
+			return;
+		thread->motion_pending = m;
+		thread->motion_alloc = room;
 	}
-	/* a cancel (a duration under 0) matters only once a transition ran */
-	if (duration < 0 && !thread->motion_seen)
-		return;
-	if (duration >= 0 && iterations == 0)
-		thread->motion_seen = true;
 	m = &thread->motion_pending[thread->n_motion_pending++];
 	m->node = dom_node_ref(node);
+	m->type = type;
 	snprintf(m->name, sizeof(m->name), "%s", name);
-	m->duration = duration;
-	m->delay = delay;
-	m->iterations = iterations;
+	m->pseudo = pseudo;
+	m->elapsed = elapsed;
 	if (!thread->motion_scheduled) {
 		thread->motion_scheduled = true;
 		guit->misc->schedule(0, motion_events_cb, thread);
@@ -35375,7 +35644,7 @@ void js_css_motion(jsthread *thread, struct dom_node *node,
 static void motion_events_cb(void *p)
 {
 	jsthread *thread = p;
-	struct css_motion list[32];
+	struct css_motion *list;
 	JSValue fn;
 	int n, i;
 
@@ -35388,30 +35657,33 @@ static void motion_events_cb(void *p)
 		guit->misc->schedule(250, motion_events_cb, thread);
 		return;
 	}
+	list = thread->motion_pending;
 	n = thread->n_motion_pending;
-	memcpy(list, thread->motion_pending, n * sizeof(list[0]));
-	thread->n_motion_pending = 0;
+	thread->motion_pending = NULL;
+	thread->n_motion_pending = thread->motion_alloc = 0;
 	begin_script(thread, SCRIPT_TIMER);
-	fn = natives_get(thread->ctx, "__vitaCssMotion");
+	fn = natives_get(thread->ctx, "__vitaMotionEvent");
 	for (i = 0; i < n; i++) {
 		if (JS_IsFunction(thread->ctx, fn) && !thread->closed) {
 			JSValue argv[5], r;
 
 			argv[0] = wrap_node(thread->ctx, list[i].node);
-			argv[1] = JS_NewString(thread->ctx, list[i].name);
-			argv[2] = JS_NewInt32(thread->ctx, list[i].duration);
-			argv[3] = JS_NewInt32(thread->ctx, list[i].delay);
-			argv[4] = JS_NewInt32(thread->ctx, list[i].iterations);
+			argv[1] = JS_NewInt32(thread->ctx, list[i].pseudo);
+			argv[2] = JS_NewString(thread->ctx, list[i].type);
+			argv[3] = JS_NewString(thread->ctx, list[i].name);
+			argv[4] = JS_NewFloat64(thread->ctx, list[i].elapsed);
 			r = JS_Call(thread->ctx, fn, JS_UNDEFINED, 5, argv);
 			if (JS_IsException(r)) {
 				qjs_report_exception(thread->ctx);
 			}
 			JS_FreeValue(thread->ctx, r);
 			JS_FreeValue(thread->ctx, argv[0]);
-			JS_FreeValue(thread->ctx, argv[1]);
+			JS_FreeValue(thread->ctx, argv[2]);
+			JS_FreeValue(thread->ctx, argv[3]);
 		}
 		dom_node_unref(list[i].node);
 	}
+	free(list);
 	JS_FreeValue(thread->ctx, fn);
 	end_script(thread);
 }

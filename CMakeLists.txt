@@ -77,10 +77,6 @@ set(NETSURF_STAGE "${CMAKE_SOURCE_DIR}/out/netsurf" CACHE PATH
 # the heap takes whatever budget the system actually grants, so a build
 # that asks and is refused starts with the ordinary heap.
 option(VITASURF_EXTENDED_MEMORY "Request the extended memory budget" ON)
-# CSS animations run, rather than showing where they come to rest. CI
-# builds it as a second VPK (VitaSurf-anim) while its cost is measured on
-# hardware; the log's "anim:" lines give the frame rate.
-option(VITASURF_ANIMATIONS "Run CSS animations" OFF)
 set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d PARENTAL_LEVEL=1")
 if(VITASURF_EXTENDED_MEMORY)
     set(VITA_MKSFOEX_FLAGS "${VITA_MKSFOEX_FLAGS} -d ATTRIBUTE2=12")
@@ -200,11 +196,14 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # the 2D canvas, drawn by vita/js/canvas.c
     set(PRELUDE_CANVAS_PARTS vita/js/natives-open.js vita/js/canvas.js
         vita/js/natives-close.js)
+    # Web Animations, whose frames the browser draws (html/motion.c)
+    set(PRELUDE_ANIMATION_PARTS vita/js/natives-open.js vita/js/webanim.js
+        vita/js/natives-close.js)
     # the AudioWorkletGlobalScope's own script, run in its own runtime
     set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
-        PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_WORKLET)
+        PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})
@@ -344,9 +343,6 @@ target_compile_definitions(${PROJECT_NAME} PRIVATE
 )
 if(VITASURF_EXTENDED_MEMORY)
     target_compile_definitions(${PROJECT_NAME} PRIVATE VITASURF_EXTENDED_MEMORY=1)
-endif()
-if(VITASURF_ANIMATIONS)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE VITASURF_ANIMATIONS=1)
 endif()
 if(VITASURF_DEBUG)
     target_compile_definitions(${PROJECT_NAME} PRIVATE VITASURF_DEBUG=1)
