@@ -1,0 +1,22 @@
+<!DOCTYPE html><title>a space an inline element starts with</title>
+<!-- "HTML<span> Tutorial</span>" read "HTMLTutorial": the space went to the
+     marker that opens the element, where layout gives it no room. -->
+<style>body{font:42px "DejaVu Sans",sans-serif}span.m{white-space:nowrap}</style>
+<p><span class=m id=plain>HTML Tutorial</span></p>
+<p><span class=m id=none>HTMLTutorial</span></p>
+<p><span class=m id=first>HTML<span> Tutorial</span></span></p>
+<p><span class=m id=nested>HTML<b><i> Tutorial</i></b></span></p>
+<p><span class=m id=alone>HTML<b> </b>Tutorial</span></p>
+<script>
+onload = function () {
+	function width(id) { return document.getElementById(id).offsetWidth; }
+	var want = width("plain"), none = width("none");
+	["first", "nested", "alone"].forEach(function (id) {
+		var got = width(id);
+		/* bold text is a little wider than the plain line */
+		console.log((got >= want - 2 && got > none ? "PASS " : "FAIL ") +
+			id + " width " + got + ", want about " + want +
+			" (" + none + " without the space)");
+	});
+};
+</script>

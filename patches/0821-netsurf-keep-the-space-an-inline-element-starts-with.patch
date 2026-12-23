@@ -1,0 +1,50 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 889568e78..10419470d 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2715,6 +2715,25 @@ static bool box_space_after_atomic(struct box_construct_ctx *ctx,
+ 	return true;
+ }
+ 
++/**
++ * Put a collapsible space after the content before it (VitaSurf). The
++ * box before may be the marker that opens an inline element, or several,
++ * where layout gives a space no room: "HTML<span> Tutorial</span>" read
++ * "HTMLTutorial". The space goes after what is before them.
++ */
++static void box_space_after(struct box *b)
++{
++	while (b != NULL && b->type == BOX_INLINE && b->object == NULL &&
++			b->gadget == NULL &&
++			!(b->flags & (IS_REPLACED | IFRAME))) {
++		b = b->prev;
++	}
++	if (b != NULL) {
++		b->space = UNKNOWN_WIDTH;
++	}
++}
++
++
+ static bool box_construct_text(struct box_construct_ctx *ctx)
+ {
+ 	struct box_construct_props props;
+@@ -2765,8 +2784,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 					return box_space_after_atomic(ctx,
+ 							&props);
+ 				}
+-				props.inline_container->last->space =
+-						UNKNOWN_WIDTH;
++				box_space_after(props.inline_container->last);
+ 			}
+ 
+ 			free(text);
+@@ -2881,8 +2899,7 @@ static bool box_construct_text(struct box_construct_ctx *ctx)
+ 
+ 			memmove(box->text, &box->text[1], box->length);
+ 
+-			if (box->prev != NULL)
+-				box->prev->space = UNKNOWN_WIDTH;
++			box_space_after(box->prev);
+ 		}
+ 	} else {
+ 		/* white-space: pre */

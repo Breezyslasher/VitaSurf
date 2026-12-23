@@ -181,3 +181,5 @@ A transform's translations take min(), max() and clamp() as well as calc(), and 
 `tests/css/negative-margins.html`.
 
 `flex: 1` is a basis of 0%, not 0px (libcss's `flex.c`, patch 0805): in a column whose height is not known a percentage basis is the content's size, where 0px gave an item that clips, whose automatic minimum is 0, no height at all, and with it the scrolling part of many an app's page. `tests/layout/flex-one-basis.html`, every answer Chrome's.
+
+A collapsible space at the start of an inline element goes after the text before it, not on the box that opens the element, where layout gives it no room (`box_space_after`, patch 0821): "HTML<span> Tutorial</span>" read "HTMLTutorial". `tests/layout/inline-leading-space.html`.
