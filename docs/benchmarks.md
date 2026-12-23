@@ -490,6 +490,53 @@ Notes on the runs:
 - Build 1137 refused the pictures of inline SVGs on sites whose policy allows
   no data: images, and so did 1140; build 1141 draws them.
 
+## The site test, build 1145 (hardware, 2026-12-23)
+
+The same list and settings as build 1140's. In seconds, with when the page's
+load event came where it came during the load:
+
+| Site | 1140 | 1145 | its load event |
+|---|---|---|---|
+| www.fandom.com | 1.5 | 1.8 | 1.8 |
+| stackoverflow.com/questions | 1.4 | 1.3 | 1.3 |
+| x.com | 2.1 | 2.0 | 2.0 |
+| weather.com | 54.6 | 6.1 | 5.9 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.7 | 9.8 | 9.7 |
+| www.espn.com | 8.0 | 10.0 | - |
+| www.amazon.com | 13.1 | 10.0 | - |
+| www.target.com | 10.4 | 10.4 | 10.4 |
+| open.spotify.com | 11.2 | 10.9 | 10.9 |
+| medium.com | 14.5 | 12.4 | 12.4 |
+| old.reddit.com/r/vita/ | 7.9 | 13.6 | 8.3 |
+| www.youtube.com | 15.7 | 13.6 | - |
+| www.washingtonpost.com | 22.2 | 13.8 | - |
+| www.apple.com | 13.6 | 14.1 | 11.5 |
+| duckduckgo.com | 15.2 | 15.3 | 14.4 |
+| www.yahoo.com | 14.7 | 15.4 | 15.4 |
+| github.com/vitasdk | 15.4 | 15.7 | 15.7 |
+| www.reddit.com/r/vita/ | 19.0 | 18.9 | 18.7 |
+| www.theverge.com | over 60 | 25.0 | 24.9 |
+| www.nytimes.com | 27.2 | 29.7 | - |
+| www.theguardian.com/international | 29.9 | 29.8 | - |
+| www.pinterest.com | 27.0 | 32.8 | 32.7 |
+| www.cnn.com | 40.8 | 40.8 | - |
+| www.ebay.com | 29.0 | 41.0 | 36.2 |
+| www.npr.org | 43.4 | 50.1 | 43.5 |
+| www.twitch.tv | over 60 | 57.8 | 53.3 |
+| www.bbc.com/news | over 60 | over 60 | - |
+| loaded | 24 | 26 | |
+| median (s) | 15.2 | 14.1 | 12.4 |
+| inside 20 s | 16 | 18 | |
+
+Notes on the run:
+
+- The Verge and Twitch finished, which neither had in the three runs before,
+  and nothing crashed. One run says little of any one site: eBay, Pinterest
+  and NPR were slower.
+- weather.com's 6.1 s is not like for like. Nothing was being fetched for a
+  moment and the load was called done with 2691 elements; the page went on to
+  its usual 7000 after it.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
