@@ -1948,6 +1948,18 @@ static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv);
 static JSValue win_vita_peers(JSContext *ctx, JSValueConst this_val,
 			      int argc, JSValueConst *argv);
+
+/* whether a finger, a fling or the stick is scrolling (vita_input.c) */
+bool vita_input_scrolling(void) __attribute__((weak));
+
+/** __vitaScrolling(): that, for what waits until it is over */
+static JSValue win_vita_scrolling(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	(void)ctx; (void)this_val; (void)argc; (void)argv;
+	return JS_NewBool(ctx, vita_input_scrolling != NULL &&
+			  vita_input_scrolling());
+}
 static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
 static JSValue win_vita_source_excerpt(JSContext *ctx, JSValueConst this_val,
@@ -30421,6 +30433,9 @@ static bool setup_globals(jsthread *thread)
 			  JS_NewInt32(ctx, (int32_t)thread->sandbox));
 	JS_SetPropertyStr(ctx, global, "__vitaOpaque",
 			  JS_NewInt32(ctx, (int32_t)thread->opaque));
+	JS_SetPropertyStr(ctx, global, "__vitaScrolling",
+			  JS_NewCFunction(ctx, win_vita_scrolling,
+					  "__vitaScrolling", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaPeers",
 			  JS_NewCFunction(ctx, win_vita_peers,
 					  "__vitaPeers", 0));
@@ -35946,6 +35961,10 @@ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *na
  * document and window listeners both hear it. A NULL window means every
  * page, which is how the native harness drives it.
  */
+static bool js_call_input_hook(jsthread *thread, const char *name,
+			       struct dom_node *a, struct dom_node *b,
+			       int x, int y, int argc);
+
 void vita_js_scrolled(struct browser_window *bw);
 void vita_js_scrolled(struct browser_window *bw)
 {
@@ -35963,6 +35982,9 @@ void vita_js_scrolled(struct browser_window *bw)
 
 				js_fire_event(t, "scroll", NULL,
 					      (struct dom_node *)doc);
+				js_call_input_hook(t, "__vitaScrolled",
+						   (struct dom_node *)doc,
+						   NULL, 0, 0, 1);
 				fired++;
 				/* what a scroll made the page do, when it did
 				 * anything: a lazy loader setting sources */
@@ -36478,6 +36500,8 @@ static void scroll_events_cb(void *p)
 			dom_event_target_dispatch_event(nodes[i], evt,
 							&success);
 			dom_event_unref(evt);
+			js_call_input_hook(thread, "__vitaScrolled", nodes[i],
+					   NULL, 0, 0, 1);
 		}
 		if (type_dom != NULL) {
 			dom_string_unref(type_dom);

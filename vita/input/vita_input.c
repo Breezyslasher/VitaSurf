@@ -3029,6 +3029,18 @@ static struct {
 	uint64_t last_us;
 } fling;
 
+/* the left stick is pushed, and nothing of the browser's has it */
+static bool stick_scrolls;
+
+/* Whether the user is scrolling (VitaSurf), for the page's scrollend and
+ * scroll snapping, which wait until it is over: called by qjs.c. */
+bool vita_input_scrolling(void);
+bool vita_input_scrolling(void)
+{
+	return fling.on || stick_scrolls ||
+		(touch.phase != TOUCH_NONE && touch.phase != TOUCH_HOLD);
+}
+
 /** Scroll the gesture's box or the page by dx, dy content pixels; true
  * if anything moved. */
 static bool touch_scroll(int dx, int dy)
@@ -3521,6 +3533,8 @@ static void tick(void *p)
 	} else if (abs(st.ly) * 2 < abs(st.lx)) {
 		st.ly = 0;
 	}
+
+	stick_scrolls = st.lx != 0 || st.ly != 0;
 
 	/* stick: quadratic response so small deflections crawl */
 	{

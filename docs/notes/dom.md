@@ -167,7 +167,11 @@ A layout made for a script's read during the parse has no boxes for what comes a
 
 ## Smooth scrolling
 
-Every scroll by script goes through `scrollGo` in `prelude.js`: smoothly where `behavior` says so, or leaves it to a `scroll-behavior: smooth`, over Chrome's time for the distance (the square root of it, in sixtieths of a second), a frame at a time, and stopped by another scroll of the same box, a finger's or a script's. With Animations off in Settings it goes there at once. `scrollend` follows a scroll by script, not yet a finger's. `tests/dom/smooth-scroll.html`.
+Every scroll by script goes through `scrollGo` in `prelude.js`: smoothly where `behavior` says so, or leaves it to a `scroll-behavior: smooth`, over Chrome's time for the distance (the square root of it, in sixtieths of a second), a frame at a time, and stopped by another scroll of the same box, a finger's or a script's. With Animations off in Settings it goes there at once. `tests/dom/smooth-scroll.html`.
+
+Every scroll that ends is told to the prelude after its scroll event (`__vitaScrolled`). One by script has sent its `scrollend`; one by the user sends it, and snaps, once no finger, fling or stick moves the box (`vita_input_scrolling`).
+
+Scroll snapping is `snapTo` in `prelude.js`: where a box with a `scroll-snap-type` comes to rest for the place it is sent to, by script at once and by the user smoothly after. A box's type and its areas (`scroll-snap-align`, looked for among its first `SNAP_MAX` elements) are kept for each state of the document. Not done: `scroll-snap-stop`, staying snapped when the layout changes, and a right-to-left box, which does not scroll sideways here at all. `tests/dom/scroll-snap.html`.
 
 ## Scrolling into view
 

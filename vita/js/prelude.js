@@ -2035,7 +2035,8 @@ var SCROLLS=new Map(),SCROLL_CSS=new WeakMap(),scrollRaf=W.requestAnimationFrame
 function scrollAt(el){var s;if(el===W){s=viewport();return [s[0],s[1]];}s=boxOf(el);return [s[10],s[11]];}
 function scrollPut(el,x,y){
  if(el===W){var s=viewport();NV.__vitaScrollTo(x===null?s[0]:x,y===null?s[1]:y);}
- else NV.__vitaScrollElement(el,x,y);}
+ else NV.__vitaScrollElement(el,x,y);
+ SCROLL_PUT.set(el,scrollAt(el));}
 function scrollEnded(el){
  setTimeout(function(){
   (el===W?D:el).dispatchEvent(uaEvent(new Event('scrollend',{bubbles:el===W})));},0);}
@@ -2047,8 +2048,98 @@ function scrollCss(el){
  if(!c||c[0]!==g){if(sheetsDirty.length)sheetsWrite();
   c=[g,NV.__vitaStyleMore(e,'','scrollBehavior')==='smooth'];SCROLL_CSS.set(e,c);}
  return c[1];}
+/*
+ * Scroll snapping (VitaSurf), as CSS Scroll Snap has it and Chrome does it:
+ * where a box with a scroll-snap-type comes to rest when it is sent to x and
+ * y, null for an axis that is not. The areas are the boxes in it with a
+ * scroll-snap-align, looked for once for each state of the document; one
+ * wider than the box may rest anywhere it fills it. A proximity box snaps to
+ * what is within a third of its size.
+ */
+var SNAP_TYPE=new WeakMap(),SNAP_MAX=1000;
+function snapOf(el){
+ var e=el===W?D.documentElement:el,g=domGen(),c,t;
+ if(!e||g<0)return null;
+ c=SNAP_TYPE.get(e);
+ if(!c||c[0]!==g){
+  if(sheetsDirty.length)sheetsWrite();
+  t=String(NV.__vitaStyleMore(e,'','scrollSnapType')||'none').split(' ');
+  c=[g,/^(x|y|both|block|inline)$/.test(t[0])?{x:/^(x|both|inline)$/.test(t[0]),
+   y:/^(y|both|block)$/.test(t[0]),strict:t[1]==='mandatory',areas:null}:null];
+  SNAP_TYPE.set(e,c);}
+ return c[1];}
+function snapAreas(el,s){
+ var list,i,a,n,box=el===W?D.documentElement:el;
+ if(s.areas)return s.areas;
+ s.areas=[];
+ list=box.querySelectorAll('*');
+ for(i=0,n=Math.min(list.length,SNAP_MAX);i<n;i++){
+  a=String(NV.__vitaStyleMore(list[i],'','scrollSnapAlign')||'none');
+  if(a==='none'||a==='none none')continue;
+  a=a.split(' ');
+  /* the box that scrolls it is the nearest one */
+  for(var p=list[i].parentNode;p&&p!==box&&p.nodeType===1;p=p.parentNode){
+   var cs=computedStyle(p);
+   if(!/^(visible|clip)$/.test(cs.overflowX)||!/^(visible|clip)$/.test(cs.overflowY))break;}
+  if(p===box)s.areas.push([list[i],a[0],a.length>1?a[1]:a[0]]);}
+ return s.areas;}
+/* one axis: v is where it goes, a0 to a1 each area and p0 to p1 the port in
+   the content's own coordinates with nothing scrolled */
+function snapAxis(v,max,min,spans,size,strict){
+ var best=null,i,t;
+ function near(t){
+  t=Math.max(min,Math.min(max,t));
+  if(best===null||Math.abs(t-v)<Math.abs(best-v))best=t;}
+ for(i=0;i<spans.length;i++){
+  t=spans[i];
+  if(t[1]-t[0]>size){near(Math.max(t[0],Math.min(t[1]-size,v)));continue;}
+  near(t[2]==='start'?t[0]:t[2]==='end'?t[1]-size:(t[0]+t[1]-size)/2);}
+ return best===null||!strict&&Math.abs(best-v)>size/3?v:best;}
+function snapTo(el,x,y){
+ var s=snapOf(el),box,at,pad,port,q,b,xs=[],ys=[],rtl;
+ if(!s||!(s.x&&x!==null||s.y&&y!==null))return [x,y];
+ box=el===W?D.documentElement:el;at=scrollAt(el);
+ q=computedStyle(box);pad=ivSides(q,'scrollPadding');rtl=q.direction==='rtl';
+ if(el===W){b=viewport();port=[0,0,b[2],b[3],box.scrollWidth,box.scrollHeight];}
+ else{b=boxOf(el);q=el.getBoundingClientRect();
+  port=[q.left+b[6],q.top+b[7],b[4],b[5],b[8],b[9]];}
+ snapAreas(el,s).forEach(function(a){
+  var r=a[0].getBoundingClientRect(),m,h=a[2],v=a[1];
+  if(!r.width&&!r.height)return;
+  m=ivSides(computedStyle(a[0]),'scrollMargin');
+  if(rtl)h=h==='start'?'end':h==='end'?'start':h;
+  if(h!=='none')xs.push([r.left-m[3]-port[0]-pad[3]+at[0],r.right+m[1]-port[0]-pad[3]+at[0],h]);
+  if(v!=='none')ys.push([r.top-m[0]-port[1]-pad[0]+at[1],r.bottom+m[2]-port[1]-pad[0]+at[1],v]);});
+ q=port[4]-port[2];
+ if(s.x&&x!==null)x=snapAxis(x,rtl?0:q,rtl?-q:0,xs,port[2]-pad[1]-pad[3],s.strict);
+ if(s.y&&y!==null)y=snapAxis(y,port[5]-port[3],0,ys,port[3]-pad[0]-pad[2],s.strict);
+ return [x,y];}
+/*
+ * What the user scrolled (__vitaScrolled, called after the scroll event):
+ * once no finger, fling or stick moves it, it comes to rest at its snap
+ * position, and scrollend is sent. What script scrolled has done both.
+ */
+var SCROLL_PUT=new Map(),SCROLL_USER=new Map();
+NV.__vitaScrolled=function(el){
+ var put,at;
+ if(!el||el===D)el=W;
+ at=scrollAt(el);put=SCROLL_PUT.get(el);
+ SCROLL_PUT.delete(el);
+ if(SCROLLS.has(el)||put&&Math.abs(put[0]-at[0])<=1&&Math.abs(put[1]-at[1])<=1)return;
+ if(SCROLL_USER.has(el)){SCROLL_USER.set(el,at);return;}
+ SCROLL_USER.set(el,at);
+ setTimeout(function rest(){
+  var was=SCROLL_USER.get(el),now=scrollAt(el),to;
+  if(was[0]!==now[0]||was[1]!==now[1]||NV.__vitaScrolling()){
+   SCROLL_USER.set(el,now);setTimeout(rest,100);return;}
+  SCROLL_USER.delete(el);
+  if(el!==W&&!el.isConnected||SCROLLS.has(el))return;
+  to=snapTo(el,now[0],now[1]);
+  if(Math.abs(to[0]-now[0])>=1||Math.abs(to[1]-now[1])>=1)scrollGo(el,to[0],to[1],'smooth');
+  else scrollEnded(el);},100);};
 function scrollGo(el,x,y,how){
  var from=scrollAt(el),run=SCROLLS.get(el),now,to,b,d;
+ to=snapTo(el,x,y);x=to[0];y=to[1];
  if(run)SCROLLS.delete(el);
  if(how==='instant'||how!=='smooth'&&!scrollCss(el)){
   scrollPut(el,x,y);
@@ -2057,7 +2148,8 @@ function scrollGo(el,x,y,how){
   return null;}
  b=el===W?[D.documentElement.scrollWidth-viewport()[2],D.documentElement.scrollHeight-viewport()[3]]:boxOf(el);
  if(el!==W)b=[b[8]-b[4],b[9]-b[5]];
- to=[x,y].map(function(v,i){return v===null?from[i]:Math.max(0,Math.min(Math.round(v),b[i]));});
+ to=[x,y].map(function(v,i){return v===null?from[i]:Math.max(v<0&&from[0]<=0&&i===0&&b[0]>0&&
+  computedStyle(el===W?D.documentElement:el).direction==='rtl'?-b[0]:0,Math.min(Math.round(v),b[i]));});
  d=Math.max(Math.abs(to[0]-from[0]),Math.abs(to[1]-from[1]));
  if(!d)return to;
  if(scrollStill===undefined)
