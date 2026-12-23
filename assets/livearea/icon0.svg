@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <radialGradient id="sea" cx="0.36" cy="0.28" r="0.78"><stop offset="0" stop-color="#7fdcff"/><stop offset="0.45" stop-color="#2285d0"/><stop offset="1" stop-color="#08244d"/></radialGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#35e0d0"/><stop offset="1" stop-color="#0a6f9e"/></linearGradient>
+    <linearGradient id="deep" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1795b8"/><stop offset="1" stop-color="#0a3566"/></linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <radialGradient id="rim" cx="0.5" cy="0.5" r="0.5"><stop offset="0.78" stop-color="#000a20" stop-opacity="0"/><stop offset="1" stop-color="#000a20" stop-opacity="0.6"/></radialGradient>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d4478"/><stop offset="1" stop-color="#061128"/></linearGradient>
+  </defs>
+  <rect width="128" height="128" fill="url(#sea)"/>
+  <g id="globe" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2">
+    <circle cx="64" cy="64" r="48"/>
+    <ellipse cx="64" cy="64" rx="24" ry="48"/>
+    <path d="M64,16 V112 M16,64 H112 M23,40 Q64,52 105,40 M23,88 Q64,76 105,88"/>
+  </g>
+  <path id="back-wave" d="M-4,78 C18,62 38,86 62,80 C88,73 104,54 132,62 V132 H-4 Z" fill="url(#deep)"/>
+  <path id="front-wave" d="M-4,96 C16,93 22,60 52,51 C78,44 99,55 98,71 C97,83 82,86 77,78 C73,71 79,65 86,68 C81,60 66,60 60,69 C52,82 64,97 86,95 C104,93 116,83 132,78 V132 H-4 Z" fill="url(#wave)"/>
+  <path id="foam" d="M-4,96 C16,93 22,60 52,51 C78,44 99,55 98,71 C97,83 82,86 77,78" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <g id="spray" fill="#ffffff">
+    <circle cx="103" cy="50" r="3.2"/><circle cx="110" cy="62" r="2"/><circle cx="94" cy="41" r="1.8"/>
+  </g>
+  <ellipse cx="64" cy="27" rx="42" ry="22" fill="url(#gloss)"/>
+  <circle cx="64" cy="64" r="64" fill="url(#rim)"/>
+</svg>
