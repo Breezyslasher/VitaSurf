@@ -179,7 +179,10 @@ Object.defineProperty(P,'offsetParent',{configurable:true,get:function(){var o=N
  scrollGo(scrollsPage(this)?W:this,n===1?v:null,n===1?null:v);}});});
 P.tabIndex=0;
 ['onclick','onchange','onsubmit','oninput','onkeydown','onkeyup','onkeypress','onmousedown','onmouseup','onmouseover','onmouseout','onfocus','onblur','onload','onerror','ontouchstart','ontouchend'].forEach(function(h){Object.defineProperty(P,h,{configurable:true,get:function(){return this['__'+h]||null;},set:function(f){this['__'+h]=f;if(typeof f==='function')this.addEventListener(h.slice(2),function(e){return f.call(this,e);});}});});
-P.getBoundingClientRect=function(){var b=NV.__vitaBox(this);if(!b)return {top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};var s=b[12]?[0,0]:viewport(),x=b[0]-s[0],y=b[1]-s[1];return {x:x,y:y,left:x,top:y,width:b[2],height:b[3],right:x+b[2],bottom:y+b[3]};};
+/* a box's rectangle as it is painted, its transforms and all, x, y, width
+   and height, in the window */
+function seenRect(b){var s=b[12]?[0,0]:viewport();return [b[17]-s[0],b[18]-s[1],b[19],b[20]];}
+P.getBoundingClientRect=function(){var b=NV.__vitaBox(this);if(!b)return {top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};b=seenRect(b);return {x:b[0],y:b[1],left:b[0],top:b[1],width:b[2],height:b[3],right:b[0]+b[2],bottom:b[1]+b[3]};};
 /* rectangles from a native's x, y, width and height on the page */
 function pageRects(a){
  var s=viewport(),out=[],i;
@@ -13186,7 +13189,7 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
   var s=viewport();
   if(o.root&&o.root.nodeType===1){
    var b=NV.__vitaBox(o.root,true);
-   if(b)return {left:b[0]-s[0],top:b[1]-s[1],width:b[2],height:b[3]};}
+   if(b)return {left:b[17]-s[0],top:b[18]-s[1],width:b[19],height:b[20]};}
   return {left:0,top:0,width:s[2],height:s[3]};}
 
  function rectOf(el){
@@ -13195,7 +13198,7 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
   var b=NV.__vitaBox(el,true);
   if(!b)return null;
   var s=viewport();
-  return {left:b[0]-s[0],top:b[1]-s[1],width:b[2],height:b[3]};}
+  return {left:b[17]-s[0],top:b[18]-s[1],width:b[19],height:b[20]};}
 
  function box(r){
   return {x:r.left,y:r.top,left:r.left,top:r.top,width:r.width,

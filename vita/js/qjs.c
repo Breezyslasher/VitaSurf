@@ -19873,6 +19873,38 @@ static void sm_number(char *buf, size_t len, css_fixed v)
 
 /* Collapse four side values (top/right/bottom/left order) into the CSS
  * box shorthand: one value when all are equal, two (TB LR) when top==bottom
+/* A transform out of the page as Chrome reports one (VitaSurf): its 4 by 4
+ * matrix, down the columns. */
+static void sm_matrix3d(char *buf, size_t len, css_fixed a, css_fixed b,
+			css_fixed c, css_fixed d, css_fixed tx, css_fixed ty,
+			const struct css_transform_3d *t,
+			const css_computed_style *style,
+			const css_unit_ctx *uctx)
+{
+	double m[16] = { FIXTOFLT(a), FIXTOFLT(b), FIXTOFLT(t->g), 0,
+			FIXTOFLT(c), FIXTOFLT(d), FIXTOFLT(t->h), 0,
+			FIXTOFLT(t->e), FIXTOFLT(t->f), FIXTOFLT(t->i), 0,
+			0, 0, 0, 1 };
+	size_t used;
+	int i;
+
+	m[12] = FIXTOFLT(tx + css_unit_len2css_px(style, uctx, t->x, t->unit));
+	m[13] = FIXTOFLT(ty + css_unit_len2css_px(style, uctx, t->y, t->unit));
+	m[14] = FIXTOFLT(css_unit_len2css_px(style, uctx, t->z, t->unit));
+	if (t->perspective != 0) {
+		double eye = FIXTOFLT(css_unit_len2css_px(style, uctx,
+				t->perspective, t->perspective_unit));
+
+		for (i = 0; i < 4 && eye > 0; i++)
+			m[i * 4 + 3] = (i == 3 ? 1 : 0) - m[i * 4 + 2] / eye;
+	}
+	used = snprintf(buf, len, "matrix3d(");
+	for (i = 0; i < 16 && used < len; i++)
+		used += snprintf(buf + used, len - used, "%.6g%s",
+				 fabs(m[i]) < 0.0000005 ? 0 : m[i],
+				 i < 15 ? ", " : ")");
+}
+
  * and right==left, three (T LR B) when right==left, else four (VitaSurf).
  * Used for border-radius's two axes. */
 static void sm_collapse4(char *buf, size_t len, char v[4][32])
@@ -21748,13 +21780,17 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		css_fixed hl = 0, vl = 0;
 		css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
 
-		if (css_computed_transform(s, &hl, &hu, &vl, &vu) ==
+		/* translate, rotate and scale by themselves are not
+		 * transform's */
+		if (css_computed_transform_own(s) == CSS_TRANSFORM_SET &&
+		    css_computed_transform(s, &hl, &hu, &vl, &vu) ==
 				CSS_TRANSFORM_SET) {
 			css_fixed a = INTTOFIX(1), b = 0, cc = 0, d = INTTOFIX(1);
 			char ab[32], bb[32], cbf[32], db[32], txb[32], tyb[32];
 			css_fixed tx, ty;
 
 			css_computed_transform_matrix(s, &a, &b, &cc, &d);
+			struct css_transform_3d deep;
 			tx = (hu == CSS_UNIT_PCT) ? (box != NULL ?
 				FDIV(FMUL(hl, INTTOFIX(box->width)), INTTOFIX(100))
 				: 0) : css_unit_len2css_px(s, uctx, hl, hu);
@@ -21767,9 +21803,13 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			sm_number(db, sizeof(db), d);
 			sm_number(txb, sizeof(txb), tx);
 			sm_number(tyb, sizeof(tyb), ty);
-			snprintf(buf, sizeof(buf),
-				"matrix(%s, %s, %s, %s, %s, %s)",
-				ab, bb, cbf, db, txb, tyb);
+			if (css_computed_transform_3d(s, &deep))
+				sm_matrix3d(buf, sizeof(buf), a, b, cc, d, tx,
+					    ty, &deep, s, uctx);
+			else
+				snprintf(buf, sizeof(buf),
+					"matrix(%s, %s, %s, %s, %s, %s)",
+					ab, bb, cbf, db, txb, tyb);
 			sm_set(ctx, obj, "transform", buf);
 		} else {
 			sm_set(ctx, obj, "transform", "none");
@@ -24150,6 +24190,8 @@ static JSValue win_vita_motion_effect(JSContext *ctx, JSValueConst this_val,
 				      JS_ToBool(ctx, argv[8]));
 	JS_FreeCString(ctx, easing);
 	return JS_NewBool(ctx, done);
+	/* a layout made of what is parsed so far is behind */
+	thread->page_changes++;
 }
 
 /* __vitaMotionEase(easing, x): where a timing function has x */
@@ -24188,6 +24230,7 @@ static JSValue win_vita_motion_drop(JSContext *ctx, JSValueConst this_val,
 		html_motion_effect_drop(thread->htmlc, node, id);
 	}
 	return JS_UNDEFINED;
+		thread->page_changes++;
 }
 
 /*
@@ -28756,6 +28799,48 @@ static void page_coords(struct box *box, int *x, int *y)
 
 /*
  * Where the characters of a text node are (VitaSurf), for a range's
+/*
+ * Put a rectangle of a box's, in page coordinates, into an array: where it
+ * is painted, through the transforms the box is in (VitaSurf). Whole pixels
+ * where nothing is transformed.
+ */
+static bool set_painted_rect(JSContext *ctx, JSValue arr, uint32_t n,
+			     struct box *box, int x, int y, int w, int h)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	float r[4];
+	int px, py, bx, by;
+
+	if (thread != NULL && thread->htmlc != NULL) {
+		/* the transforms' origins are where layout has them, which a
+		 * fixed box is not at */
+		page_coords(box, &px, &py);
+		box_coords(box, &bx, &by);
+		px -= bx;
+		py -= by;
+		r[0] = x - px;
+		r[1] = y - py;
+		r[2] = r[0] + w;
+		r[3] = r[1] + h;
+		if (box_painted_rect(&thread->htmlc->unit_len_ctx, box, r)) {
+			JS_SetPropertyUint32(ctx, arr, n,
+				JS_NewFloat64(ctx, r[0] + px));
+			JS_SetPropertyUint32(ctx, arr, n + 1,
+				JS_NewFloat64(ctx, r[1] + py));
+			JS_SetPropertyUint32(ctx, arr, n + 2,
+				JS_NewFloat64(ctx, r[2] - r[0]));
+			JS_SetPropertyUint32(ctx, arr, n + 3,
+				JS_NewFloat64(ctx, r[3] - r[1]));
+			return true;
+		}
+	}
+	set_index(ctx, arr, n, x);
+	set_index(ctx, arr, n + 1, y);
+	set_index(ctx, arr, n + 2, w);
+	set_index(ctx, arr, n + 3, h);
+	return false;
+}
+
  * rectangles and for what is under a point: each of its UTF-16 offsets, and
  * the end, as a box and the byte of the box's text it comes before. White
  * space that collapsed is where it would be.
@@ -28995,10 +29080,8 @@ static void text_rect(JSContext *ctx, JSValue arr, uint32_t *n, struct box *b,
 	int x, y;
 
 	page_coords(b, &x, &y);
-	set_index(ctx, arr, (*n)++, x + x0);
-	set_index(ctx, arr, (*n)++, y);
-	set_index(ctx, arr, (*n)++, x1 - x0);
-	set_index(ctx, arr, (*n)++, b->height);
+	set_painted_rect(ctx, arr, *n, b, x + x0, y, x1 - x0, b->height);
+	*n += 4;
 }
 
 /*
@@ -29825,10 +29908,10 @@ static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
 			 * be on a line with none of it */
 			if (rt > l || b->type == BOX_TEXT) {
 				if (any && t >= r[3]) {
-					set_index(ctx, arr, n++, r[0]);
-					set_index(ctx, arr, n++, r[1]);
-					set_index(ctx, arr, n++, r[2] - r[0]);
-					set_index(ctx, arr, n++, r[3] - r[1]);
+					set_painted_rect(ctx, arr, n, box,
+						r[0], r[1], r[2] - r[0],
+						r[3] - r[1]);
+					n += 4;
 					any = false;
 				}
 				if (!any || l < r[0]) r[0] = l;
@@ -29846,10 +29929,8 @@ static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
 		JS_FreeValue(ctx, arr);
 		return JS_NULL;
 	}
-	set_index(ctx, arr, n++, r[0]);
-	set_index(ctx, arr, n++, r[1]);
-	set_index(ctx, arr, n++, r[2] - r[0]);
-	set_index(ctx, arr, n++, r[3] - r[1]);
+	set_painted_rect(ctx, arr, n, box, r[0], r[1], r[2] - r[0],
+			 r[3] - r[1]);
 	return arr;
 }
 
@@ -29904,6 +29985,7 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	int x, y, cw, ch, sw, sh;
 	JSValue arr;
 
+	int rx, ry, rw, rh;
 	(void)this_val;
 	if (argc < 1 || thread == NULL) {
 		return JS_NULL;
@@ -29977,23 +30059,27 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 			inline_descendant_union(node, &first, &x0, &y0, &x1, &y1);
 			if (!first) { ix = x0; iy = y0; iw = x1 - x0; ih = y1 - y0; }
 		}
-		set_index(ctx, arr, 0, ix);
-		set_index(ctx, arr, 1, iy);
-		set_index(ctx, arr, 2, iw);
-		set_index(ctx, arr, 3, ih);
+		rx = ix;
+		ry = iy;
+		rw = iw;
+		rh = ih;
 		/* CSSOM View: a non-replaced inline has no client box */
 		set_index(ctx, arr, 4, 0);
 		set_index(ctx, arr, 5, 0);
 	} else {
-		set_index(ctx, arr, 0, x - box->border[LEFT].width);
-		set_index(ctx, arr, 1, y - box->border[TOP].width);
-		set_index(ctx, arr, 2, cw + box->border[LEFT].width + box->border[RIGHT].width);
-		set_index(ctx, arr, 3, ch + box->border[TOP].width + box->border[BOTTOM].width);
+		rx = x - box->border[LEFT].width;
+		ry = y - box->border[TOP].width;
+		rw = cw + box->border[LEFT].width + box->border[RIGHT].width;
+		rh = ch + box->border[TOP].width + box->border[BOTTOM].width;
 		set_index(ctx, arr, 4, cw);
 		set_index(ctx, arr, 5, ch);
 	}
 	set_index(ctx, arr, 6, box->border[LEFT].width);
 	set_index(ctx, arr, 7, box->border[TOP].width);
+	set_index(ctx, arr, 0, rx);
+	set_index(ctx, arr, 1, ry);
+	set_index(ctx, arr, 2, rw);
+	set_index(ctx, arr, 3, rh);
 	set_index(ctx, arr, 8, sw);
 	set_index(ctx, arr, 9, sh);
 	set_index(ctx, arr, 10, box->scroll_x != NULL ? scrollbar_get_offset(box->scroll_x) : 0);
@@ -30019,6 +30105,9 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	set_index(ctx, arr, 16, box->padding[BOTTOM]);
 	return arr;
 }
+	/* and where it is painted, which its transform and those it is in
+	 * move it to (VitaSurf): getBoundingClientRect's rectangle */
+	set_painted_rect(ctx, arr, 17, box, rx, ry, rw, rh);
 
 /*
  * Editing (VitaSurf): an editing host the user tapped asks the frontend

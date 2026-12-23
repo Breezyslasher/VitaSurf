@@ -8,9 +8,9 @@ Each page says in a comment which colour is on top where:
   <!-- paint: 50,50=#00ff00 300,300=#ff0000 -->
 
 The harness prints what it is asked to plot (VITASURF_PLOT_STYLE); the
-filled rectangles are replayed within their clips, and the last one over
-each point is its colour. Text, images and curves are not replayed, so a
-page keeps its points clear of them.
+filled rectangles and polygons are replayed within their clips, and the last
+one over each point is its colour. Text, images and curves are not replayed,
+so a page keeps its points clear of them.
 """
 import glob
 import os
@@ -42,10 +42,21 @@ def plots(page):
     return out[out.rfind('START REDRAW'):] if 'START REDRAW' in out else out
 
 
+def inside(x, y, pts):
+    odd = False
+    for i in range(len(pts)):
+        (x0, y0), (x1, y1) = pts[i - 1], pts[i]
+        if (y0 > y) != (y1 > y) and \
+                x < x0 + (y - y0) * (x1 - x0) / (y1 - y0):
+            odd = not odd
+    return odd
+
+
 def colours(text, points):
     got = {pt: None for pt in points}
     clip = (0, 0, 960, 544)
     fill = None
+    shape = []
     for line in text.split('\n'):
         m = re.match(r'PLOT (CLIP|RECT) X0 (-?\d+) Y0 (-?\d+) X1 (-?\d+) Y1 (-?\d+)', line)
         if m:
@@ -57,6 +68,17 @@ def colours(text, points):
                     if max(r[0], clip[0]) <= x < min(r[2], clip[2]) and \
                             max(r[1], clip[1]) <= y < min(r[3], clip[3]):
                         got[(x, y)] = fill
+            continue
+        if line.startswith('PLOT POINTS '):
+            v = [int(n) for n in line.split()[2:]]
+            shape = list(zip(v[::2], v[1::2]))
+            continue
+        if line.startswith('PLOT POLYGON'):
+            for x, y in points:
+                if fill is not None and clip[0] <= x < clip[2] and \
+                        clip[1] <= y < clip[3] and \
+                        inside(x + 0.5, y + 0.5, shape):
+                    got[(x, y)] = fill
             continue
         m = re.match(r'PLOT STYLE FILL ([0-9a-f]{8}) FTYPE (\d)', line)
         if m:

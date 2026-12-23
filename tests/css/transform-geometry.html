@@ -1,0 +1,80 @@
+<!DOCTYPE html><meta charset="utf-8"><title>Where transforms put things</title>
+<style>body{margin:0;font:16px sans-serif;width:900px;height:900px}
+.b{position:absolute;width:100px;height:60px}
+.p{position:absolute;perspective:400px;width:100px;height:60px}
+.k{transform-style:preserve-3d}.h{backface-visibility:hidden}
+</style>
+<div class=b id=a style="left:50px;top:20px;transform:scale(.5)"></div>
+<div class=b id=b style="left:200px;top:20px;transform:rotate(90deg)"><i id=bi style="position:absolute;left:0;top:0;width:20px;height:10px"></i></div>
+<div class=b id=c style="left:350px;top:20px;transform:scale(1.5) translate(10px,10px)"><i id=ci style="position:absolute;right:0;bottom:0;width:20px;height:10px"></i></div>
+<div class=b id=d style="left:550px;top:20px;transform:rotateY(60deg)"></div>
+<div class=p style="left:50px;top:200px"><div id=e style="height:60px;transform:rotateY(60deg)"></div></div>
+<div class=p style="left:200px;top:200px"><div id=f style="height:60px;transform:translateZ(200px)"></div></div>
+<div class=p style="left:350px;top:200px"><div id=g class=k style="height:60px;transform:rotateY(30deg)"><div id=g1 class=b style="transform:rotateY(60deg) translateZ(50px)"></div><div id=g2 class=b style="transform:rotateY(-90deg) translateZ(50px)"></div></div></div>
+<div class=b id=h style="left:550px;top:200px;transform:perspective(300px) rotateX(45deg)"></div>
+<div class="b k" id=i style="left:50px;top:400px"><div id=i1 class="b h"></div><div id=i2 class="b h" style="transform:rotateY(180deg)"></div></div>
+<div class="b k" id=j style="left:200px;top:400px;transform:rotateY(180deg)"><div id=j1 class="b h"></div><div id=j2 class="b h" style="transform:rotateY(180deg)"></div></div>
+<div class=b id=l style="left:350px;top:400px;transform:translate(-50%,-50%) rotateY(60deg) translateZ(80px)"></div>
+<div class="b" id=m style="left:550px;top:400px;transform:rotate3d(1,1,0,60deg)"></div>
+<div class="b" id=n style="left:50px;top:600px;rotate:y 60deg"></div>
+<div class="b" id=o style="left:200px;top:600px;transform:matrix3d(1,0,0,0,0,1,0,0,0,0,1,0,30,20,10,1)"></div>
+<div class=p style="left:350px;top:600px;perspective-origin:0 0"><div id=q style="height:60px;transform:translate3d(10px,20px,100px)"></div></div>
+<script>
+/* where elements are painted through their transforms, and what is under a
+   point there: every value Chrome's */
+var geo={
+a:['75,35,50,30','matrix(0.5, 0, 0, 0.5, 0, 0)'],
+b:['220,0,60,100','matrix(0, 1, -1, 0, 0, 0)'],
+bi:['270,0,10,20','none'],
+c:['340,20,150,90','matrix(1.5, 0, 0, 1.5, 15, 15)'],
+ci:['460,95,30,15','none'],
+d:['575,20,50,60','matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5, 0, 0, 0, 0, 1)'],
+e:['72,196,51,67','matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5, 0, 0, 0, 0, 1)'],
+f:['150,170,200,120','matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 200, 1)'],
+g:['354,198,87,64','matrix3d(0.866025, 0, -0.5, 0, 0, 1, 0, 0, 0.5, 0, 0.866025, 0, 0, 0, 0, 1)'],
+g1:['444,196,13,69','matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5, 0, 43.3013, 0, 25, 1)'],
+g2:['335,194,43,72','matrix3d(0, 0, 1, 0, 0, 1, 0, 0, -1, 0, 0, 0, -50, 0, 0, 1)'],
+h:['546,210,108,43','matrix3d(1, 0, 0, 0, 0, 0.707107, 0.707107, -0.00235702, 0, -0.707107, 0.707107, -0.00235702, 0, 0, 0, 1)'],
+i1:['50,400,100,60','none'],
+i2:['50,400,100,60','matrix3d(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)'],
+j1:['200,400,100,60','none'],
+j2:['200,400,100,60','matrix3d(-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1)'],
+l:['394,370,50,60','matrix3d(0.5, 0, -0.866025, 0, 0, 1, 0, 0, 0.866025, 0, 0.5, 0, 19.282, -30, 40, 1)'],
+m:['555,395,90,70','matrix3d(0.75, 0.25, -0.612372, 0, 0.25, 0.75, 0.612372, 0, 0.612372, -0.612372, 0.5, 0, 0, 0, 0, 1)'],
+n:['75,600,50,60','none'],
+o:['230,620,100,60','matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 30, 20, 10, 1)'],
+q:['363,627,133,80','matrix3d(1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 20, 100, 1)']
+},hits=[
+[55,25,'BODY'],
+[100,50,'a'],
+[270,5,'bi'],
+[275,15,'bi'],
+[250,85,'b'],
+[205,50,'BODY'],
+[465,110,'BODY'],
+[300,20,'BODY'],
+[560,50,'BODY'],
+[600,50,'d'],
+[100,430,'i1'],
+[250,430,'j2'],
+[190,190,'f'],
+[300,200,'f'],
+[60,230,'DIV'],
+[100,230,'e']
+],bad=0;
+function say(ok,what){if(!ok)bad++;console.log((ok?'PASS ':'FAIL ')+what);}
+function nums(s){return s.replace(/-?[\d.]+(e-?\d+)?/g,'#')+' '+(s.match(/-?[\d.]+(e-?\d+)?/g)||[]).join(' ');}
+/* styles hold three decimals here */
+function near(a,b){
+ var x=a.match(/-?[\d.]+(e-?\d+)?/g)||[],y=b.match(/-?[\d.]+(e-?\d+)?/g)||[];
+ return nums(a).split(' #')[0].split('#')[0]===nums(b).split(' #')[0].split('#')[0]&&x.length===y.length&&x.every(function(v,i){return Math.abs(v-y[i])<0.0015;});}
+Object.keys(geo).forEach(function(id){
+ var e=document.getElementById(id),b=e.getBoundingClientRect(),t=getComputedStyle(e).transform,
+  r=[b.left,b.top,b.width,b.height].map(Math.round).join(',');
+ say(r===geo[id][0],id+' is at '+r+(r===geo[id][0]?'':', not '+geo[id][0]));
+ say(near(t,geo[id][1]),id+' transform '+t+(near(t,geo[id][1])?'':', not '+geo[id][1]));});
+hits.forEach(function(h){
+ var e=document.elementFromPoint(h[0],h[1]),n=e?e.id||e.tagName:'null';
+ say(n===h[2],'at '+h[0]+','+h[1]+' '+n+(n===h[2]?'':', not '+h[2]));});
+say(document.getElementById('a').offsetWidth===100,'offsetWidth is the layout\'s');
+</script>
