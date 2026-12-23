@@ -21,6 +21,9 @@ if (window == top) onload = function () {
     a.setAttribute('actioned', '1');
     a.setAttribute('some-mark', 'x');
     two.setAttribute('scrolling', 'no');
+    ['min', 'max', 'step', 'pattern', 'required', 'minlength', 'accept', 'list', 'formaction'].forEach(function (n) { q.setAttribute(n, '3'); q.removeAttribute(n); });
+    q.required = true; q.pattern = '[a-z]+'; q.minLength = 2;
+    t('limits heard', q.checkValidity() && (q.pattern = '[0-9]', !q.checkValidity()) && (q.pattern = '[a-z]+', q.checkValidity()), q.validationMessage);
     t('the same size', q.offsetWidth == w && two.offsetWidth == 104, q.offsetWidth + ',' + two.offsetWidth);
     t('what was typed', q.value == 'typed', q.value);
     b.click();

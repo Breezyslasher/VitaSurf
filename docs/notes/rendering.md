@@ -215,4 +215,10 @@ To find such a style, log every place its count changes with a backtrace, take t
 - A FORM's action, method, enctype, target and character sets are taken into its record (`html_form_refresh`), an iframe's scrolling, frameborder and margins into its record and its window (`box_iframe_frame`, `browser_window_iframe_look`).
 - `position` between static and relative (`css_computed_style_same_boxes`): laid out again, `tests/layout/position-in-place.html`. Sticky and fixed boxes are listed as they are built (`pinned`), so those still build.
 
+- An element of inline display positioned out of the flow (a font probe, an advert's hidden frame) put in a block: box construction puts it in a line, so `box_show_element` builds it as it does an inline, at the block's end or in a line of its own between two blocks. A table is built in place as a block is. What still builds the page: an inline put before other inlines or beside a line (patch 0812). Test: `tests/layout/body-additions-in-place.html`.
+
+- What a control takes and refuses (`min`, `max`, `step`, `pattern`, `required`, `minlength`, `accept`, `list` and a button's `form*`): its validity reads the element. A slider is drawn again.
+
+Boxes built in place that cannot be put there are let go with `show_let_go`: they stay in the tree's memory until it is built again, which waits for a page still loading, and pictures asked for with them arrive meanwhile, so their parent must be a box that is there. It had been the stand-in on the stack of the function that gave up, and nytimes.com crashed the Vita (`html_object_done` walking up from one). Test: `tests/layout/discarded-boxes-images-test.sh`.
+
 A `:has()` rule whose subject has no key but sits in the compound with the `:has()` (`.zone__items:has(...) > :nth-last-child(n)::after`) is keyed by that compound, and a `:has(+ ...)` or `:has(~ ...)` is asked again of the siblings before each ancestor and of the changed element's children (`html_has_asked_siblings`, up to 512) instead of being taken to have changed. Patch 0806 had let combinators into the arguments, and cnn.com's page was built again seven times, a second each on the Vita.

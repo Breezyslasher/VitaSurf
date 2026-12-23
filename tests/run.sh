@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Run the tests that check themselves.
 #
-#   tests/run.sh               the native tests, then every page
+#   tests/run.sh               the native tests, those driven by commands,
+#                              then every page
 #   tests/run.sh native        the native tests alone
+#   tests/run.sh commands      the *-test.sh ones alone
 #   tests/run.sh pages         the pages alone
 #   tests/run.sh PAGE...       just those pages, with what they print
 #
@@ -98,9 +100,33 @@ native() {
     return $((bad > 0))
 }
 
+# pages driven by commands, or from a server with slow answers: each is given
+# the harness and says itself whether it passed
+commands() {
+    local bad=0 n=0 t
+    if [ ! -x "$NSMONKEY" ]; then
+        echo "no $NSMONKEY: run tests/harness/build.sh" >&2
+        return 1
+    fi
+    for t in $(find tests -name '*-test.sh' ! -path 'tests/cdm/*' \
+            ! -name fbtk-test.sh | sort); do
+        n=$((n + 1))
+        # one that failed is run again: they wait by the clock
+        if ! timeout 100 "$t" "$NSMONKEY" > "$OUT/command.txt" 2>&1 &&
+                ! timeout 100 "$t" "$NSMONKEY" > "$OUT/command.txt" 2>&1; then
+            echo "FAILED: $t"
+            tail -20 "$OUT/command.txt" | cut -c1-400
+            bad=$((bad + 1))
+        fi
+    done
+    echo "commands: $((n - bad)) of $n passed"
+    return $((bad > 0))
+}
+
 case "${1:-}" in
-'') native; a=$?; pages; b=$?; exit $((a || b)) ;;
+'') native; a=$?; commands; b=$?; pages; c=$?; exit $((a || b || c)) ;;
 native) native ;;
+commands) commands ;;
 pages) pages ;;
 *)
     status=0
