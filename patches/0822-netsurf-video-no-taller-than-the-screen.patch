@@ -1,0 +1,15 @@
+diff --git a/resources/default.css b/resources/default.css
+index 6330cf343..167eb6024 100644
+--- a/resources/default.css
++++ b/resources/default.css
+@@ -259,7 +259,9 @@ ol, ul, menu { counter-reset: list-item; }
+  * video's picture is letterboxed in its box */
+ audio:not([controls]) { display: none !important; }
+ audio { display: inline-block; width: 300px; height: 54px; }
+-video { object-fit: contain; }
++/* no taller than the screen (VitaSurf), unless the page says how tall:
++ * there is no pinching a tall video small enough to see it whole */
++video { object-fit: contain; max-height: 100vh; }
+ 
+ /* an SVG in the page clips what is past its edges, and so shrinks in a flex
+  * container, as Chrome has it (VitaSurf) */

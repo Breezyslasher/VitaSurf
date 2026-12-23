@@ -86,6 +86,7 @@ enum item {
 	ITEM_HISTORY,
 	ITEM_DOWNLOADS,
 	ITEM_SAVE_IMAGE,
+	ITEM_VIDEO_FULL,	/**< in its place, on a page with a video */
 	ITEM_FILES,
 	ITEM_VIDEOS,
 	ITEM_HOME,
@@ -129,6 +130,9 @@ struct bookmark {
 	char *url;
 	char *title;
 };
+
+/* vita/js/qjs.c */
+extern bool vita_js_video_fullscreen(bool go);
 
 static fbtk_widget_t *menu;
 static bool menu_open;
@@ -994,6 +998,10 @@ static void activate(enum item item, int entry)
 		vita_menu_close();
 		vita_input_save_image();
 		break;
+	case ITEM_VIDEO_FULL:
+		vita_menu_close();
+		vita_js_video_fullscreen(true);
+		break;
 	case ITEM_BOOKMARKS:
 		bookmarks_load();
 		show(VIEW_BOOKMARKS);
@@ -1172,6 +1180,9 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_HISTORY:
 		snprintf(buf, len, "History");
 		break;
+	case ITEM_VIDEO_FULL:
+		snprintf(buf, len, "Video full screen");
+		break;
 	case ITEM_SAVE_IMAGE:
 		snprintf(buf, len, "%s", vita_input_image_chosen() ?
 			 "Save image" : "Save image (none chosen)");
@@ -1322,7 +1333,13 @@ static void lay_out(void)
 		return;
 	}
 	for (i = 0; i < n; i++) {
-		add_slot(items[i], 0, i % 2, i / 2, 2);
+		enum item item = items[i];
+
+		if (item == ITEM_SAVE_IMAGE && !vita_input_image_chosen() &&
+		    vita_js_video_fullscreen(false)) {
+			item = ITEM_VIDEO_FULL;
+		}
+		add_slot(item, 0, i % 2, i / 2, 2);
 	}
 }
 

@@ -13428,11 +13428,19 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
  function refuse(el,why,prefixed){
   tell(el,'fullscreenerror',prefixed);
   return Promise.reject(new TypeError(why));}
- function enter(el,prefixed){
+ /* own: the video the browser's menu put full screen, and what to put back */
+ var own=null;
+ function restore(el){
+  if(!own||own.el!==el)return;
+  if(!own.controls)el.removeAttribute('controls');
+  if(own.style===null)el.removeAttribute('style');
+  else el.setAttribute('style',own.style);
+  own=null;}
+ function enter(el,prefixed,asked){
   if(!el.isConnected)return refuse(el,'Element is not connected',prefixed);
   if(!NV.__vitaFullscreen()||el.tagName==='DIALOG'||el.matches(':popover-open'))
    return refuse(el,'fullscreen error',prefixed);
-  if(!NV.__vitaUserActive('transient')&&!NV.__vitaUserActive(true))
+  if(!asked&&!NV.__vitaUserActive('transient')&&!NV.__vitaUserActive(true))
    return refuse(el,'Permissions check failed',prefixed);
   if(top()!==el){
    var i=stack.indexOf(el);
@@ -13447,13 +13455,34 @@ ImageData.prototype.pixelFormat='rgba-unorm8';
   if(!el)return Promise.reject(new TypeError('Document not active'));
   stack.pop();
   NV.__vitaTopLayer(el,4,false);
+  restore(el);
   if(!stack.length)NV.__vitaFullscreen(false);
   tell(el,'fullscreenchange',prefixed);
   return new Promise(function(done){W.requestAnimationFrame(function(){done();});});}
  NV.__vitaLeaveFullscreen=function(){
-  while(stack.length>1){NV.__vitaTopLayer(stack.shift(),4,false);}
+  while(stack.length>1){var el=stack.shift();NV.__vitaTopLayer(el,4,false);restore(el);}
   leave(false).catch(function(){});};
  function enabled(){return NV.__vitaFullscreen()===true;}
+ /* The Start menu's "Video full screen" (VitaSurf): the video itself, not
+    the page's player around it, so it fits the screen both ways whatever
+    the page's styles say. The one playing, else the one most in view.
+    With go false, whether there is one. */
+ NV.__vitaVideoFullscreen=function(go){
+  var all=D.querySelectorAll('video'),best=null,most=0,i,v,r,w,h,n;
+  for(i=0;i<all.length;i++){v=all[i];
+   if(!v.currentSrc)continue;
+   r=v.getBoundingClientRect();
+   w=Math.min(r.right,W.innerWidth)-Math.max(r.left,0);
+   h=Math.min(r.bottom,W.innerHeight)-Math.max(r.top,0);
+   n=(w>0&&h>0?w*h:0)+(v.paused?0:1e9);
+   if(n>most){most=n;best=v;}}
+  if(!best||top()===best||!NV.__vitaFullscreen())return false;
+  if(go){
+   own={el:best,controls:best.hasAttribute('controls'),style:best.getAttribute('style')};
+   best.setAttribute('controls','');
+   best.style.setProperty('pointer-events','auto','important');
+   enter(best,false,true).catch(function(){});}
+  return true;};
  P.requestFullscreen=function(){return enter(this,false);};
  D.exitFullscreen=function(){return leave(false);};
  Object.defineProperty(D,'fullscreenEnabled',{configurable:true,get:enabled});
