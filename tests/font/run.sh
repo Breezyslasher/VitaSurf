@@ -5,7 +5,8 @@
 # fallback-test.c (a character a web font lacks comes from the next face);
 # canvas-text-test.c, vita/js/canvas.c's text, and any drawing at all; and
 # emoji-test.c, colour emoji from resources/emoji.pak; and shape-test.c, the
-# scripts HarfBuzz lays out (SHAPE_PICTURE=out.pgm to look at them).
+# scripts HarfBuzz lays out (SHAPE_PICTURE=out.pgm to look at them); and
+# lean-test.c, italics where there is no italic face.
 # Needs tests/harness/build.sh run once, for its objects and libraries.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -28,7 +29,7 @@ for f in SANS_SERIF SANS_SERIF_BOLD SANS_SERIF_ITALIC SANS_SERIF_ITALIC_BOLD \
 done > "$WORK/defs.h"
 
 bad=0
-for t in fonttest fallback-test canvas-text-test emoji-test shape-test; do
+for t in fonttest fallback-test canvas-text-test emoji-test shape-test lean-test; do
     more=()
     [ "$t" = canvas-text-test ] && more=(-fsanitize=undefined -I"$ROOT" \
         -I"$ROOT/vita/js" -I"$ROOT/vita/platform" -DVITASURF=1 \

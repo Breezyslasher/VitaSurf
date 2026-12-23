@@ -31,3 +31,5 @@ An emoji is a picture (patch 0843): Noto Color Emoji's, 40 pixels square in WebP
 - A character Unicode shows as text by default (a heart, a copyright sign, an arrow) is a letter where the bundled sans has one, unless U+FE0F follows; U+FE0E makes any a letter. A digit is looked at only when U+FE0F or U+20E3 comes straight after it.
 - It has no outline, so transformed text on a page leaves it out; a canvas draws its picture through its matrix instead (`canvas_glyph_picture`).
 - `tests/font/emoji-test.c`; `EMOJI_PICTURE=out.ppm tests/font/run.sh` draws a sample to look at.
+
+- Italics of a face that has none, the bundled serif and monospace and a page's own font of one style, are the upright face leant over a quarter, as Chrome's are (`fb_face_leaning`): a face of its own to FreeType's cache, over the same bytes. They had been drawn upright. `tests/font/lean-test.c`.

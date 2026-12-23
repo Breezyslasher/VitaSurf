@@ -632,6 +632,12 @@ for(k in byTag){
  'title:Title tspan:TSpan use:Use view:View').split(' ').forEach(function(p){
  var t=p.split(':'),o=PROTO['SVG'+t[1]+'Element'];
  if(o)byName['svg:'+t[0]]=o;});
+/* MathML's elements have one interface, a unit's (mathml.js) */
+NV.__vitaMathFrom={element:E,svg:PROTO.SVGElement};
+define(byName,'math:',{get:function(){
+ if(!NV.__vitaMathProto&&NV.__vitaRunUnit)
+  try{NV.__vitaRunUnit('mathml','an element of MathML');}catch(e){}
+ return NV.__vitaMathProto;}});
 /* a document of XML is an XMLDocument, with all that any has */
 var XDOC=Object.create(DOCP),XF=W.XMLDocument;
 define(XDOC,Symbol.toStringTag,{configurable:true,value:'XMLDocument'});

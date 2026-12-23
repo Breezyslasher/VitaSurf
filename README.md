@@ -65,6 +65,7 @@ A release can be some way behind the source.
   `crypto.subtle`, and WebAssembly on WAMR's interpreter.
 - CSS flexbox, grid, custom properties, transforms, filters, gradients,
   animations, `@container`, `@layer`, `:has()` and web fonts.
+- MathML, and Hindi, Bengali, Thai, Chinese, Japanese and Korean text.
 - Audio and video through the console's own decoders (MP4, MP3, AAC, WAV),
   including Media Source Extensions, and WebM and Ogg (VP8, VP9, Opus,
   Vorbis) on the processor.

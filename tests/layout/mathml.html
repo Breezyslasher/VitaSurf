@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<!-- MathML (VitaSurf): how the parts of a formula lie about each other, what
+     a script's change to one does, and MathMLElement. Each answer is
+     Chrome's as well, whatever the fonts. Expected: every line PASS. -->
+<html><head><meta charset="utf-8"><style>
+body{margin:0;width:600px;font:16px sans-serif}math{font-size:20px;font-family:"DejaVu Sans",math}
+</style></head><body>
+<p>x <math id=frac><mfrac><mi>a</mi><mrow><mi>b</mi><mo>+</mo><mi>c</mi></mrow></mfrac></math> y</p>
+<p><math id=block display=block><mi>a</mi><mo>=</mo><mi>b</mi></math></p>
+<p><math id=scr><msubsup><mi>x</mi><mi>i</mi><mn>2</mn></msubsup></math></p>
+<p><math id=root><msqrt><mi>x</mi><mo>+</mo><mi>y</mi></msqrt><mroot><mi>z</mi><mn>3</mn></mroot></math></p>
+<p><math id=lim display=block><munderover><mo>∑</mo><mi>i</mi><mi>n</mi></munderover></math></p>
+<p><math id=lim2><munderover><mo>∑</mo><mi>i</mi><mi>n</mi></munderover></math></p>
+<p><math id=par><mo>(</mo><mfrac><mi>a</mi><mfrac><mi>b</mi><mi>c</mi></mfrac></mfrac><mo>)</mo></math></p>
+<p><math id=tab><mtable><mtr><mtd><mn>1</mn></mtd><mtd><mn>22222</mn></mtd></mtr><mtr><mtd><mn>33333</mn></mtd><mtd><mn>4</mn></mtd></mtr></mtable></math></p>
+<p>x <math id=sem><semantics><mi>q</mi><annotation>\q is not shown</annotation></semantics></math> y</p>
+<p><math id=sp><mi>a</mi><mspace width="50px"></mspace><mi>b</mi><mo>+</mo><mi>c</mi><mo lspace="0" rspace="0">+</mo><mi>d</mi></math></p>
+<p><math id=multi><mmultiscripts><mi>R</mi><mi>i</mi><mi>j</mi><mprescripts></mprescripts><mi>k</mi><mi>l</mi></mmultiscripts></math></p>
+<p id=around>one <span id=mid style="display:flex">mid</span> two</p>
+<script>
+function r(e){return e.getBoundingClientRect();}
+function q(s){return document.querySelector(s);}
+function t(n,ok){console.log((ok?'PASS ':'FAIL ')+n);}
+function near(a,b,by){return Math.abs(a-b)<=(by||2);}
+function mid(e){var b=r(e);return b.left+b.width/2;}
+function size(e){return parseFloat(getComputedStyle(e).fontSize);}
+onload=function(){setTimeout(function(){
+var f=q('#frac mfrac'),n=f.children[0],d=f.children[1];
+t('a fraction\'s parts are one over the other',r(n).bottom<r(d).top);
+t('and in the middle of each other',near(mid(n),mid(d))&&near(mid(n),mid(f)));
+t('smaller in a line',size(n)<20&&size(n)>10);
+t('the line is taller for it',r(q('#frac').parentNode).height>=r(f).height);
+var b=q('#block');
+t('a block\'s formula has a line',near(r(b).width,600)&&near((r(b.children[0]).left+r(b.children[2]).right)/2,300,4));
+t('its parts are in a row',r(b.children[0]).right<r(b.children[1]).left&&r(b.children[1]).right<r(b.children[2]).left);
+var s=q('#scr msubsup').children;
+t('a subscript is below its superscript',r(s[2]).bottom<=r(s[1]).top+1&&r(s[1]).bottom>r(s[0]).bottom);
+t('both are beside the base',r(s[1]).left>=r(s[0]).right-1&&near(r(s[1]).left,r(s[2]).left));
+t('and smaller',size(s[1])<20&&size(s[1])===size(s[2]));
+var q1=q('#root msqrt'),q2=q('#root mroot');
+t('a root has room for its sign',r(q1.children[0]).left-r(q1).left>4&&r(q1).top<r(q1.children[0]).top);
+t('a root\'s index is before what it is of',r(q2.children[1]).left<r(q2.children[0]).left&&size(q2.children[1])<size(s[1]));
+var l=q('#lim munderover').children;
+t('limits are over and under in a block',r(l[2]).bottom<=r(l[0]).top+1&&r(l[1]).top>=r(l[0]).bottom-1&&near(mid(l[0]),mid(l[1])));
+l=q('#lim2 munderover').children;
+t('and beside in a line',r(l[1]).left>=r(l[0]).right-1&&r(l[2]).left>=r(l[0]).right-1);
+var p=q('#par').children;
+t('brackets are as tall as what is in them',r(p[0]).height>=r(p[1]).height-6&&r(p[2]).height>=r(p[1]).height-6&&r(p[0]).height>20);
+var c=[].map.call(document.querySelectorAll('#tab mtd'),r);
+t('a table has rows and columns',near(c[0].left,c[2].left)&&near(c[1].left,c[3].left)&&c[0].right<=c[1].left+1&&c[0].bottom<=c[2].top+1);
+var cc=document.querySelectorAll('#tab mn');
+t('what is in a cell is in its middle',near(mid(cc[0]),mid(cc[2]))&&near(mid(cc[1]),mid(cc[3])));
+t('an annotation is not shown',r(q('annotation')).width===0&&near(r(q('#sem')).width,r(q('#sem mi')).width));
+var o=q('#sp').children;
+t('a space is as wide as it says',near(r(o[2]).left-r(o[0]).right,50));
+t('an operator has space about it',r(o[3]).left-r(o[2]).right>3&&r(o[4]).left-r(o[3]).right>3);
+t('and none where it says so',near(r(o[5]).left,r(o[4]).right,1)&&near(r(o[6]).left,r(o[5]).right,1));
+var m=q('#multi mmultiscripts').children;
+t('scripts before the base',r(m[4]).right<=r(m[0]).left+2&&r(m[5]).right<=r(m[0]).left+2&&r(m[1]).left>=r(m[0]).right-1);
+/* changed by script */
+var h=r(p[0]).height;p[0].setAttribute('stretchy','false');
+t('a bracket told not to grow',r(p[0]).height<h-5);
+n.textContent='a long one';
+t('new text',r(f).width>r(d).width&&near(mid(d),mid(f)));
+h=r(f).height;f.setAttribute('linethickness','12px');
+t('a thicker line',r(f).height>h+6);
+q('#frac').setAttribute('displaystyle','true');
+t('displaystyle',size(n)===20);
+o[1].setAttribute('width','90px');
+t('a wider space',near(r(o[2]).left-r(o[0]).right,90));
+var i=document.createElementNS('http://www.w3.org/1998/Math/MathML','mi');i.textContent='w';
+q('#block').insertBefore(i,b.children[0]);
+t('one put in',r(i).right<=r(b.children[1]).left+1&&r(i).width>0&&near((r(i).left+r(b.children[3]).right)/2,300,4));
+q('#scr').style.display='none';t('hidden',r(s[0]).width===0);
+/* text on both sides of a block that goes is one line */
+h=r(q('#around')).height;q('#mid').style.display='none';
+t('a block hidden between text',r(q('#around')).height<h/2);
+/* the interface */
+t('MathMLElement',b instanceof MathMLElement&&!(b instanceof HTMLElement)&&String(b)==='[object MathMLElement]');
+t('its members',typeof b.style==='object'&&typeof b.focus==='function'&&typeof b.dataset==='object'&&b.onclick===null&&b.tabIndex===-1);
+b.style.color='rgb(1, 2, 3)';t('its style',getComputedStyle(b.children[0]).color==='rgb(1, 2, 3)');
+var made='no';try{new MathMLElement}catch(e){made=e.name;}t('it is not made',made==='TypeError');
+console.log('done');},50);};
+</script></body></html>

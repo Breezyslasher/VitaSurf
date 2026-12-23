@@ -231,6 +231,7 @@ IntersectionObserverEntry|Object|i|0|1|
 KeyboardEvent|UIEvent|r|1|1|DOM_KEY_LOCATION_STANDARD=0,DOM_KEY_LOCATION_LEFT=1,DOM_KEY_LOCATION_RIGHT=2,DOM_KEY_LOCATION_NUMPAD=3
 KeyframeEffect|AnimationEffect|r|1|1|
 Location|Object|i|0|1|
+MathMLElement|Element|i|0|1|
 MediaError|Object|i|0|1|MEDIA_ERR_ABORTED=1,MEDIA_ERR_NETWORK=2,MEDIA_ERR_DECODE=3,MEDIA_ERR_SRC_NOT_SUPPORTED=4
 MediaList|Object|i|0|1|
 MediaQueryList|EventTarget|i|0|1|

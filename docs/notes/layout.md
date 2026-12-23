@@ -189,3 +189,15 @@ A transform's translations take min(), max() and clamp() as well as calc(), and 
 A form control with `display: block` and no width is as wide as it is in a line, its auto margins centring it, as in browsers (`layout_block_find_dimensions`, patch 0822): its width is worked out as fit-content's is. Every checkbox, field, button and select had stretched across its container, and a block textarea was one line high. A flex column still stretches one (`tests/layout/block-controls.html`).
 
 A collapsible space at the start of an inline element goes after the text before it, not on the box that opens the element, where layout gives it no room (`box_space_after`, patch 0824, from pull request 19): "HTML<span> Tutorial</span>" read "HTMLTutorial". `tests/layout/inline-leading-space.html`.
+
+## MathML
+
+- After MathML Core. A `math` element is a flex container by its box type with the flag `MATH_BOX`, handed over by `layout_flex` as a grid is, and every box in it has its kind (`enum math_kind`) in `columns`; `layout_math.c` alone lays them out. `mathml.c` reads the elements, their attributes and the operator dictionary, and `redraw_math.c` draws what is not letters.
+- A token's box is as tall as its letters' ink, as Chrome's is, which the frontend's font says (`ink` in `struct gui_layout_table`); its text box keeps its line height and hangs out of it. A box's ascent is in `start_column`.
+- The constants are the MATH table's of the DejaVu fonts, which Chrome reads too: with the same font every box of twenty formulas is within a pixel or two of Chrome's. Two differ on purpose: a limit is kept a little from its operator, where that table has no gap, and large operators are scaled, integrals more.
+- A stretched bracket, brace, bar, arrow or accent is a path of the size wanted, not glyphs, as no font need have the pieces.
+- The size of a script and the slant of a one-letter `mi` are presentational hints (`css_hint_math`), worked out from the element's ancestors and its place, so a change among the children before it styles it again (`nscss_note_preceding`), and so does new text in an `mi`.
+- Math has one width whatever the room, so it is laid out when its width is first asked for and only moved after that, until something in it changes (`struct kept`): a page of 1200 formulas lays out again in 105 ms natively where it took 1200.
+- What is inside a token is plain text and HTML; MathML put in one is boxes of no kind. `mtable`, `mtr` and `mtd` are always math's, whatever `display` the page gives them.
+- `tests/layout/mathml.html` has the checks, Chrome's answers too. Not here: right-to-left math, italic correction, a web font's own MATH table, `rowspan`, letters of Unicode's mathematical alphabets that no bundled font has.
+- A block hidden between two runs of text has the block around it built again, so that they are one line; taken out alone it had left them on two.

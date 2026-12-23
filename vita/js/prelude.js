@@ -3165,8 +3165,8 @@ Event.prototype.preventDefault=function(){
  this.defaultPrevented=true;};/* The C side reads cancelBubble back after a listener returns and stops
  * libdom's propagation with it, so this is what makes stopPropagation
  * stop anything. */
-Event.prototype.stopPropagation=function(){this.cancelBubble=true;};
-Event.prototype.stopImmediatePropagation=function(){this.cancelBubble=true;this.__stopNow=true;};
+Event.prototype.stopPropagation=function(){this.__cancelBubble=true;};
+Event.prototype.stopImmediatePropagation=function(){this.__cancelBubble=true;this.__stopNow=true;};
 /* what every init...Event does first: nothing while the event is being
    dispatched, and otherwise it is as one just made (VitaSurf) */
 function evInit(e,n,name,on,t,b,c){
@@ -3252,11 +3252,11 @@ function etFire(t,e,out){
  while((p=ETUP.get(p)))up.push(p);
  e.target=t;
  e._phase=1;
- for(i=up.length-1;i>=0&&!e.cancelBubble;i--)etRun(up[i],e,true,out);
+ for(i=up.length-1;i>=0&&!e.__cancelBubble;i--)etRun(up[i],e,true,out);
  e._phase=2;
- if(!e.cancelBubble)etRun(t,e,null,out);
+ if(!e.__cancelBubble)etRun(t,e,null,out);
  e._phase=3;
- if(e.bubbles)for(i=0;i<up.length&&!e.cancelBubble;i++)etRun(up[i],e,false,out);
+ if(e.bubbles)for(i=0;i<up.length&&!e.__cancelBubble;i++)etRun(up[i],e,false,out);
  e._phase=0;e.currentTarget=null;
  return !(e.cancelable&&e.defaultPrevented);}
 /* what dispatchEvent takes, whatever it is called on */
@@ -3715,6 +3715,9 @@ Event.prototype.composedPath=function(){
  if(out[out.length-1]!==D&&out[out.length-1]===D.documentElement)out.push(D);
  if(out[out.length-1]===D)out.push(W);
  return out;};
+
+/* the same, whatever a page has put in its place */
+var pathOf=Function.prototype.call.bind(Event.prototype.composedPath);
 
 /* MessageChannel, which schedulers use to get a macrotask: React and
  * YouTube's player both post to a port instead of calling setTimeout(0),
@@ -12856,7 +12859,7 @@ Object.defineProperty(P,'activeElement',{configurable:true,
 /* a tap on a control focuses it too, one inside a shadow tree as well:
    the path starts from what was tapped, not from its host */
 W.addEventListener('click',function(e){
- var p=e&&e.composedPath?e.composedPath():[],n=p.length?p[0]:e&&e.target;
+ var p=e?pathOf(e):[],n=p.length?p[0]:e&&e.target;
  while(n&&!(n.nodeType===1&&(focusable(n)||delegates(n))))
   n=n.parentNode||shadowHost(n);
  if(n&&n.nodeType===1&&delegates(n)&&!focusable(n)){
@@ -13098,7 +13101,7 @@ W.addEventListener('click',function(e){
  /* a tap in a host focuses it and asks for the keyboard */
  W.addEventListener('click',function(e){
   if(!e||!e.isTrusted)return;
-  var p=e.composedPath?e.composedPath():[],n=p.length?p[0]:e.target,h=editHost(n);
+  var p=pathOf(e),n=p.length?p[0]:e.target,h=editHost(n);
   if(!h)return;
   if(focused!==h)moveFocus(h,false);
   if(!rangeIn(h))caretAt(h,h.childNodes.length);

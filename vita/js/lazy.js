@@ -101,6 +101,7 @@ UNITS.captions={lazy:!!NV.__vitaMediaCaption,props:function(){
   'TextTrackCueList'],CW);}};
 UNITS.locks={lazy:!!W.isSecureContext&&!!NV.__vitaPeers,props:function(){
  return onWindow(['LockManager','Lock'],CW);}};
+UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
 

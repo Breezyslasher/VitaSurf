@@ -137,7 +137,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 13	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 14	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -2285,6 +2285,7 @@ static JSValue node_proto_for(JSContext *ctx, jsthread *thread,
 {
 	static const char html_ns[] = "http://www.w3.org/1999/xhtml";
 	static const char svg_ns[] = "http://www.w3.org/2000/svg";
+	static const char math_ns[] = "http://www.w3.org/1998/Math/MathML";
 	dom_node_type type;
 	dom_string *ns = NULL, *local = NULL;
 	struct dom_node *host;
@@ -2346,6 +2347,11 @@ static JSValue node_proto_for(JSContext *ctx, jsthread *thread,
 			v = JS_GetPropertyStr(ctx, thread->node_protos[NP_BYNAME],
 					      name);
 		}
+	} else if (dom_string_is(ns, math_ns, sizeof(math_ns) - 1)) {
+		/* all of MathML's elements are of one kind, which its unit
+		 * makes at the first of them (vita/js/mathml.js) */
+		v = JS_GetPropertyStr(ctx, thread->node_protos[NP_BYNAME],
+				      "math:");
 	}
 	if (ns != NULL) dom_string_unref(ns);
 	if (local != NULL) dom_string_unref(local);
@@ -16502,6 +16508,44 @@ static JSValue ev_prevent_default(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
+/*
+ * What the dispatch keeps of an event, and what it reads back of it
+ * (VitaSurf). A page may have put an accessor of its own in the place of
+ * any of these, on the event or on Event.prototype: one with no setter is
+ * left as it is, where the refusal had stayed pending, and one named
+ * cancelBubble says nothing of whether the event was stopped.
+ */
+static void event_put(JSContext *ctx, JSValueConst ev, const char *name,
+		      JSValue v)
+{
+	if (JS_SetPropertyStr(ctx, ev, name, v) < 0) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+	}
+}
+
+static bool event_stopped(JSContext *ctx, JSValueConst ev)
+{
+	JSValue v = JS_GetPropertyStr(ctx, ev, "__cancelBubble");
+	bool r = JS_ToBool(ctx, v) == 1;
+
+	JS_FreeValue(ctx, v);
+	if (!r) {
+		/* an event of the browser's own has the name itself */
+		JSAtom name = JS_NewAtom(ctx, "cancelBubble");
+		JSPropertyDescriptor d;
+
+		if (JS_GetOwnProperty(ctx, &d, ev, name) == 1) {
+			r = (d.flags & JS_PROP_GETSET) == 0 &&
+				JS_ToBool(ctx, d.value) == 1;
+			JS_FreeValue(ctx, d.value);
+			JS_FreeValue(ctx, d.getter);
+			JS_FreeValue(ctx, d.setter);
+		}
+		JS_FreeAtom(ctx, name);
+	}
+	return r;
+}
+
 static JSValue ev_stop_propagation(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -17089,7 +17133,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 
 			if (dom_event_get_type(evt, &type) == DOM_NO_ERR &&
 			    type != NULL) {
-				JS_SetPropertyStr(ctx, event_obj, "type",
+				event_put(ctx, event_obj, "type",
 					JS_NewStringLen(ctx,
 						dom_string_data(type),
 						dom_string_byte_length(type)));
@@ -17102,7 +17146,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	/* the node or window whose listener this is (VitaSurf): an event
 	 * the browser sends is one object for all its listeners, and
 	 * kept the currentTarget it was made with, null, at every one */
-	JS_SetPropertyStr(ctx, event_obj, "currentTarget",
+	event_put(ctx, event_obj, "currentTarget",
 			  JS_DupValue(ctx, global));
 	/* the node it was sent to, which composedPath starts from when the
 	 * target this listener sees is a shadow host */
@@ -17119,13 +17163,13 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	/* which phase the listener is being called in, which an event out
 	 * of dispatch does not have at all */
 	if (l->on_window && thread->window_phase != 0) {
-		JS_SetPropertyStr(ctx, event_obj, "eventPhase",
+		event_put(ctx, event_obj, "eventPhase",
 				  JS_NewInt32(ctx, thread->window_phase));
 	} else {
 		dom_event_flow_phase phase = DOM_AT_TARGET;
 
 		if (dom_event_get_event_phase(evt, &phase) == DOM_NO_ERR) {
-			JS_SetPropertyStr(ctx, event_obj, "eventPhase",
+			event_put(ctx, event_obj, "eventPhase",
 					  JS_NewInt32(ctx, (int)phase));
 		}
 	}
@@ -17170,7 +17214,7 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	}
 	/* and none once the listener is done, as after a dispatch */
 	if (d == NULL) {
-		JS_SetPropertyStr(ctx, event_obj, "currentTarget", JS_NULL);
+		event_put(ctx, event_obj, "currentTarget", JS_NULL);
 	}
 	JS_FreeValue(ctx, ret);
 	/* carry the listener's decisions back into the DOM dispatch */
@@ -17186,11 +17230,9 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 		}
 	}
 	JS_FreeValue(ctx, flag);
-	flag = JS_GetPropertyStr(ctx, event_obj, "cancelBubble");
-	if (JS_ToBool(ctx, flag) == 1) {
+	if (event_stopped(ctx, event_obj)) {
 		dom_event_stop_propagation(evt);
 	}
-	JS_FreeValue(ctx, flag);
 	/* stopImmediatePropagation: the rest on this target as well
 	 * (VitaSurf), which went on being called */
 	flag = JS_GetPropertyStr(ctx, event_obj, "__stopNow");
@@ -31136,9 +31178,7 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 	dom_event_init(evt, type_dom, bubbles, cancelable);
 	dom_event_set_composed(evt, composed);
 	dom_string_unref(type_dom);
-	v = JS_GetPropertyStr(ctx, argv[1], "cancelBubble");
-	stopped = JS_ToBool(ctx, v) == 1;
-	JS_FreeValue(ctx, v);
+	stopped = event_stopped(ctx, argv[1]);
 	if (stopped) {
 		dom_event_stop_propagation(evt);
 	}
@@ -31194,16 +31234,16 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 		if (cleared) {
 			JSAtom rel = JS_NewAtom(ctx, "relatedTarget");
 
-			JS_SetPropertyStr(ctx, argv[1], "target", JS_NULL);
+			event_put(ctx, argv[1], "target", JS_NULL);
 			if (JS_HasProperty(ctx, argv[1], rel) > 0) {
 				JS_SetProperty(ctx, argv[1], rel, JS_NULL);
 			}
 			JS_FreeAtom(ctx, rel);
 		} else if (at == node) {
-			JS_SetPropertyStr(ctx, argv[1], "target",
+			event_put(ctx, argv[1], "target",
 					  JS_DupValue(ctx, argv[0]));
 		} else {
-			JS_SetPropertyStr(ctx, argv[1], "target",
+			event_put(ctx, argv[1], "target",
 					  wrap_node(ctx, at));
 		}
 		dom_node_unref(at);
@@ -31213,7 +31253,7 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 		JSValue global = JS_GetGlobalObject(ctx);
 		int was = thread->window_phase;
 
-		JS_SetPropertyStr(ctx, argv[1], "target",
+		event_put(ctx, argv[1], "target",
 				  JS_DupValue(ctx, global));
 		JS_FreeValue(ctx, global);
 		thread->window_phase = 2;
@@ -31227,12 +31267,12 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 	JS_FreeValue(ctx, d.obj);
 	dom_event_unref(evt);
 	/* as it is out of a dispatch, ready to be sent again */
-	JS_SetPropertyStr(ctx, argv[1], "currentTarget", JS_NULL);
+	event_put(ctx, argv[1], "currentTarget", JS_NULL);
 	JS_SetPropertyStr(ctx, argv[1], "_phase", JS_NewInt32(ctx, 0));
 	JS_SetPropertyStr(ctx, argv[1], "__cancelBubble", JS_FALSE);
 	JS_SetPropertyStr(ctx, argv[1], "__stopNow", JS_FALSE);
 	if (d.legacy) {
-		JS_SetPropertyStr(ctx, argv[1], "type",
+		event_put(ctx, argv[1], "type",
 				  JS_DupValue(ctx, type_v));
 	}
 	JS_FreeValue(ctx, type_v);
@@ -31405,6 +31445,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_locks_js, sizeof(prelude_locks_js) - 1, NULL, 0 },
 	{ "captions", BC_OWN_URL("captions"), "<prelude-captions>",
 	  prelude_captions_js, sizeof(prelude_captions_js) - 1, NULL, 0 },
+	{ "mathml", BC_OWN_URL("mathml"), "<prelude-mathml>",
+	  prelude_mathml_js, sizeof(prelude_mathml_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then

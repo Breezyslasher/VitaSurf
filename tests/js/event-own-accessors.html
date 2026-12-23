@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<!-- An event whose properties a page has given accessors of its own, on it
+     or on Event.prototype, still goes to every listener (VitaSurf). Each
+     answer is Chrome's. Expected: every line PASS. -->
+<html><body><button id=b>x</button><script>
+var b=document.getElementById('b');
+function send(e){var n=0;function f(){n++;}
+ [b,document,window].forEach(function(o){o.addEventListener(e.type,f);});b.dispatchEvent(e);
+ [b,document,window].forEach(function(o){o.removeEventListener(e.type,f);});return n;}
+function t(n,got,want){console.log((got===want?'PASS ':'FAIL ')+n+(got===want?'':': got '+got+', want '+want));}
+var errs=0;window.addEventListener('error',function(){errs++;});
+['target','currentTarget','eventPhase','composedPath','cancelBubble','defaultPrevented'].forEach(function(p){
+ var d={configurable:true,get:function(){return document.body;}},was=Object.getOwnPropertyDescriptor(Event.prototype,p);
+ var e=new MouseEvent('click',{bubbles:true});Object.defineProperty(e,p,d);
+ t(p+' on the event',send(e),3);
+ Object.defineProperty(Event.prototype,p,d);
+ t(p+' on its prototype',send(new MouseEvent('click',{bubbles:true})),3);
+ if(was)Object.defineProperty(Event.prototype,p,was);else delete Event.prototype[p];});
+var e=new CustomEvent('z',{bubbles:true}),n=0;
+b.addEventListener('z',function(e){e.stopPropagation();});document.addEventListener('z',function(){n++;});
+b.dispatchEvent(e);t('stopped',n,0);
+b.addEventListener('q',function(e){e.cancelBubble=true;});document.addEventListener('q',function(){n++;});
+b.dispatchEvent(new CustomEvent('q',{bubbles:true}));t('cancelBubble stops it',n,0);
+var et=new EventTarget(),m=0;et.addEventListener('k',function(e){e.stopImmediatePropagation();});et.addEventListener('k',function(){m++;});
+et.dispatchEvent(new Event('k'));t('stopped at once',m,0);
+t('no error',errs,0);
+</script></body></html>

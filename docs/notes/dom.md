@@ -209,3 +209,6 @@ XPath is a unit (`vita/js/xpath.js`) that runs when an expression is first evalu
 
 `tests/dom/xml-documents.html` and `xpath.html` hold Chrome's answers.
 
+
+- `MathMLElement` is a unit (`vita/js/mathml.js`), run when a page first has such an element in hand: Chrome's has the members of `SVGElement` but SVG's own, and they are taken from there.
+- The dispatch keeps and reads its own names of an event (`event_put`, `event_stopped`, `pathOf` in the prelude): a page may put an accessor in the place of `cancelBubble`, `composedPath` or `currentTarget`, and an event with a `cancelBubble` of the page's had been taken as stopped before it was sent. `tests/js/event-own-accessors.html`.
