@@ -57,6 +57,15 @@ An `<img>` with no source and no alt text is a replaced box of no natural size (
 
 An inline SVG given a width and no height took its natural height rather than the one its ratio gives: `content_reformat` in `layout_line` read the height back from the object, which only a page's height is for. Sizes by ratio are to the nearest pixel (`layout_ratio`). An image's or object's `border` attribute is a solid border; an iframe is 300 by 150 with a 2px inset border, none where `frameborder` is not a number other than 0. Test, with Chrome's answers: `tests/layout/picture-frame-sizes.html`.
 
+## Pictures set aside (patch 0815)
+
+When the boxes laid out during the parse are dropped, their pictures wait in
+the reuse table for the page's own boxes, and scripts and fetches run
+meanwhile. Each is marked `aside`: its box is freed, so the callback touches
+nothing but the counts, and a picture that came whole then sends its load
+event once taken back. Without it a picture arriving in between wrote to freed
+memory; yahoo.com hung the Vita so.
+
 ## data: URLs
 
 A long `data:` URL in use is found again by its text (`nsurl__data_find`, the last 16, none held) and its contents are not a path to take dots from. Each naming had been read through some fifteen times: weather.com's restyles spent 1.3 s on the Vita on a dozen icons. The CSS lexer takes the plain characters of a `url()` or a string in one step (`consumePlainChars`). Test: `tests/dom/data-urls-repeated.html`.

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<title>A load handler measures what it has just added</title>
+<!-- The window's load and a picture's and a script's come from tasks of
+     their own, where the page can be laid out at once: each had read the
+     layout before its change, and new elements measured nothing. -->
+<style>body { margin: 0 } .b { width: 70px; height: 9px }</style>
+<div id=r></div>
+<script>
+function add() {
+  var d = document.createElement('div');
+  d.className = 'b';
+  r.appendChild(d);
+  return d.offsetWidth + 'x' + d.offsetHeight;
+}
+function is(what, got) {
+  console.log(got == '70x9' ? 'PASS ' + what : 'FAIL ' + what + ': ' + got);
+}
+window.addEventListener('load', function () {
+  is('the window\'s load', add());
+  var i = new Image();
+  i.onload = function () { is('a picture\'s load', add()); };
+  i.src = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  r.appendChild(i);
+  i = new Image();
+  i.onerror = function () { is('a picture\'s error', add()); };
+  i.src = 'data:image/gif;base64,AAAA';
+  r.appendChild(i);
+  var s = document.createElement('script');
+  s.onload = function () { is('a script\'s load', add()); };
+  s.src = 'data:text/javascript,1';
+  r.appendChild(s);
+});
+</script>

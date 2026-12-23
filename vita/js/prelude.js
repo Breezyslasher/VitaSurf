@@ -142,7 +142,16 @@ Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';
    returns [scrollX,scrollY,viewportWidth,viewportHeight]. */
 function boxOf(el){var b=NV.__vitaBox(el);return b||[0,0,0,0,0,0,0,0,0,0,0,0];}
 function viewport(){return NV.__vitaScroll()||[0,0,960,544];}
-function isViewportEl(el){return el===D.documentElement;}
+/* the element whose client box is the window: the root, or the body in
+   quirks mode */
+function isViewportEl(el){return el===D.documentElement?!NV.__vitaQuirks():el===D.body&&NV.__vitaQuirks();}
+/* the element that scrolls the page: that one, but not a body that scrolls
+   its own content */
+function scrollsPage(el){
+ if(!isViewportEl(el))return false;
+ if(el===D.documentElement)return true;
+ function own(e){var o=getComputedStyle(e).overflowY;return o!=='visible'&&o!=='clip';}
+ return !(own(el)&&own(D.documentElement));}
 var BOXIDX={offsetWidth:2,offsetHeight:3,clientLeft:6,clientTop:7,scrollWidth:8,scrollHeight:9};
 Object.keys(BOXIDX).forEach(function(a){var i=BOXIDX[a];Object.defineProperty(P,a,{configurable:true,get:function(){return boxOf(this)[i];}});});
 ['clientWidth','clientHeight'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){if(isViewportEl(this)){return viewport()[2+n];}return boxOf(this)[4+n];}});});
@@ -152,7 +161,7 @@ Object.keys(BOXIDX).forEach(function(a){var i=BOXIDX[a];Object.defineProperty(P,
    every element, and each offset read two boxes in script) */
 Object.defineProperty(P,'offsetParent',{configurable:true,get:function(){var o=NV.__vitaOffset(this);return o?o[0]:null;}});
 ['offsetTop','offsetLeft'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){var o=NV.__vitaOffset(this);return o?o[1+n]:0;}});});
-['scrollTop','scrollLeft'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){if(isViewportEl(this)||this===D.body){return viewport()[1-n];}return boxOf(this)[11-n];},set:function(v){if(isViewportEl(this)||this===D.body){var s=viewport();NV.__vitaScrollTo(n===1?Number(v)||0:s[0],n===1?s[1]:Number(v)||0);}
+['scrollTop','scrollLeft'].forEach(function(a,n){Object.defineProperty(P,a,{configurable:true,get:function(){if(scrollsPage(this)){return viewport()[1-n];}return boxOf(this)[11-n];},set:function(v){if(scrollsPage(this)){var s=viewport();NV.__vitaScrollTo(n===1?Number(v)||0:s[0],n===1?s[1]:Number(v)||0);}
  /* a box that scrolls its own content (VitaSurf) */
  else if(typeof NV.__vitaScrollElement==='function')NV.__vitaScrollElement(this,n===1?Number(v)||0:null,n===1?null:Number(v)||0);}});});
 P.tabIndex=0;
@@ -938,17 +947,15 @@ P.insertAdjacentText=function(where,t){
  * scrolling an element that is not the root scrolls what actually
  * scrolls rather than doing nothing. scrollIntoViewIfNeeded is the old
  * WebKit spelling of a method we already have. */
-/* an element that scrolls its own content is scrolled; any other
-   scrolls the page, as before (VitaSurf) */
+/* the page's scrolling element scrolls the page, and any other what is in
+   it, if it scrolls at all */
 function elScrollArgs(a,b){if(a&&typeof a==='object')return [a.left,a.top];return [a,b];}
 P.scrollTo=P.scroll=function(a,b){var p=elScrollArgs(a,b);
- if(typeof NV.__vitaScrollElement==='function'&&!isViewportEl(this)&&this!==D.body&&
-  NV.__vitaScrollElement(this,p[0]===undefined?null:Number(p[0])||0,p[1]===undefined?null:Number(p[1])||0))return;
- window.scrollTo(a,b);};
+ if(scrollsPage(this))window.scrollTo(a,b);
+ else NV.__vitaScrollElement(this,p[0]===undefined?null:Number(p[0])||0,p[1]===undefined?null:Number(p[1])||0);};
 P.scrollBy=function(a,b){var p=elScrollArgs(a,b);
- if(typeof NV.__vitaScrollElement==='function'&&!isViewportEl(this)&&this!==D.body&&
-  NV.__vitaScrollElement(this,p[0]===undefined?null:this.scrollLeft+(Number(p[0])||0),p[1]===undefined?null:this.scrollTop+(Number(p[1])||0)))return;
- window.scrollBy(a,b);};
+ if(scrollsPage(this))window.scrollBy(a,b);
+ else NV.__vitaScrollElement(this,p[0]===undefined?null:this.scrollLeft+(Number(p[0])||0),p[1]===undefined?null:this.scrollTop+(Number(p[1])||0));};
 P.scrollIntoViewIfNeeded=function(centre){return this.scrollIntoView(centre===false?{block:'nearest'}:true);};
 P.toggleAttribute=function(n,force){
  checkAttrName(n);
@@ -1460,7 +1467,7 @@ Object.defineProperty(D,'images',{configurable:true,get:function(){return D.getE
 /* links is defined further down: it is the a and area elements that
    have an href, not every a. */
 Object.defineProperty(D,'scripts',{configurable:true,get:function(){return D.getElementsByTagName('script');}});
-D.defaultView=window;D.nodeType=9;D.nodeName='#document';D.documentMode=undefined;D.compatMode='CSS1Compat';D.hidden=false;D.visibilityState='visible';
+D.defaultView=window;D.nodeType=9;D.nodeName='#document';D.documentMode=undefined;D.hidden=false;D.visibilityState='visible';
 /* createEvent takes a fixed set of legacy names, case insensitively, and
    refuses everything else. It used to answer every name with a plain
    Event, so a page that made a MouseEvent this way and then called
@@ -2219,7 +2226,7 @@ function csOffset(cs,s,k){
  if(cb&&cb===D.body&&computedStyle(cb).position==='static')cb=null;
  if(cb){cr=cb.getBoundingClientRect();x0=cr.left+cb.clientLeft;y0=cr.top+cb.clientTop;w=cb.clientWidth;h=cb.clientHeight;}
  else{x0=pos==='fixed'?0:-(W.scrollX||0);y0=pos==='fixed'?0:-(W.scrollY||0);
-  w=D.documentElement.clientWidth;h=D.documentElement.clientHeight;}
+  w=viewport();h=w[3];w=w[2];}
  switch(k){
  case 'left':v=r.left-m('Left')-x0;break;
  case 'top':v=r.top-m('Top')-y0;break;
@@ -7805,10 +7812,12 @@ Object.defineProperty(D,'childElementCount',{configurable:true,get:function(){re
 Object.defineProperty(D,'firstElementChild',{configurable:true,get:function(){return D.documentElement;}});
 Object.defineProperty(D,'lastElementChild',{configurable:true,get:function(){return D.documentElement;}});
 Object.defineProperty(D,'contentType',{configurable:true,get:function(){return 'text/html';}});
-Object.defineProperty(D,'compatMode',{configurable:true,get:function(){return 'CSS1Compat';}});
+Object.defineProperty(D,'compatMode',{configurable:true,get:function(){return NV.__vitaQuirks()?'BackCompat':'CSS1Compat';}});
 Object.defineProperty(D,'doctype',{configurable:true,get:function(){
  return {name:'html',publicId:'',systemId:'',nodeType:10};}});
-Object.defineProperty(D,'scrollingElement',{configurable:true,get:function(){return D.documentElement;}});
+Object.defineProperty(D,'scrollingElement',{configurable:true,get:function(){
+ if(!NV.__vitaQuirks())return D.documentElement;
+ return D.body&&scrollsPage(D.body)?D.body:null;}});
 Object.defineProperty(D,'lastModified',{configurable:true,get:function(){return new Date().toString();}});
 /* The document's encoding, as the parser settled it. NV.__vitaEncoding is
    the one NetSurf actually decoded with; a page with no declaration is
@@ -10015,7 +10024,7 @@ Object.defineProperty(P,'contentType',{configurable:true,
  docProp('URL',url);docProp('documentURI',url);
  ['characterSet','charset','inputEncoding'].forEach(function(k){
   docProp(k,function(){return 'UTF-8';});});
- docProp('compatMode',function(){return 'CSS1Compat';});
+ docProp('compatMode',function(d){return NV.__vitaQuirks(d)?'BackCompat':'CSS1Compat';});
  docProp('location',function(){return null;});
 })();
 Object.defineProperty(P,'name',{configurable:true,

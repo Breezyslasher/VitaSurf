@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<title>The focus goes between a page and its frame</title>
+<!-- What :focus changes is restyled in the document it is in. The page's
+     boxes were built in the frame's memory, which went as the frame was laid
+     out again: yahoo.com hung the Vita, its player taking the focus. -->
+<style>
+body { margin: 0 }
+#a { display: inline-block; width: 50px; height: 20px }
+#a:focus { display: block; width: 90px }
+</style>
+<div id=w><div id=a tabindex=0><b><i>x</i></b></div></div>
+<iframe id=f style="border: 0" srcdoc="<!DOCTYPE html><style>#b{display:inline-block;width:40px;height:9px}#b:focus{display:block;width:60px}</style><body><div><div id=b tabindex=0><b><i>y</i></b></div></div>"></iframe>
+<script>
+function is(what, got, want) {
+  got = String(got);
+  console.log(got === want ? 'PASS ' + what : 'FAIL ' + what + ': ' + got + ', wants ' + want);
+}
+onload = function () {
+  var d = f.contentDocument, b = d.getElementById('b'), n = 0;
+  is('at rest', a.offsetWidth + ' ' + b.offsetWidth, '50 40');
+  (function turn() {
+    a.focus();
+    a.offsetWidth;
+    b.focus();
+    b.offsetWidth;
+    a.blur();
+    /* each document has its boxes built again */
+    d.body.style.display = n & 1 ? 'block' : 'flex';
+    d.body.appendChild(d.createTextNode('z'));
+    b.offsetWidth;
+    document.body.style.display = n & 1 ? 'block' : 'flow-root';
+    w.appendChild(document.createElement('u'));
+    a.offsetWidth;
+    if (++n < 8) return setTimeout(turn, 30);
+    b.blur();
+    a.focus();
+    is('the page\'s focus', a.offsetWidth, '90');
+    is('inside it', a.firstChild.getBoundingClientRect().left, '0');
+  })();
+};
+</script>

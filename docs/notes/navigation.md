@@ -47,6 +47,17 @@ Script entries nest across realms: a frame's script entered from the page's runn
 
 A page's close that takes 250 ms or more logs where it went ("qjs: that close's N ms went to": saving its storage, its workers, timers, listeners, requests, node wrappers, cache entries and freeing its realm), as build 911's log had the Washington Post's close take 5522 ms between two lines with nothing to say which step, billed to the next page's boxes.
 
+A change of :hover, :active or :focus may leave one document and enter
+another, and `html_set_dynamic` restyles each chain in the page it is in
+(`html_content_of_node`). It had used the page of the new element for both, so
+the other document's boxes were built in the wrong tree's memory and freed
+with it. Known gap: the page's `document.activeElement` is not its iframe
+while something in the frame has the focus.
+
+Events sent from a task (`js_events_from_task`: the window's load, a picture's
+and a script's load and error) may have the page laid out for a script that
+measures; events from input still may not, as NetSurf is walking the boxes.
+
 ## Realms made when needed
 
 A document's script realm is made when something first needs it (`html_script_realm` in `html.c`, patch 0507): a script to run, an element with an inline handler (`element_has_handler` in `dom_event.c`), an iframe (whose load the page's waits for, which its realm sees to), a label, summary or popover button activated or a form submitted (the prelude does those), or another realm reaching its window (`content_thread_make` in `qjs.c`: `contentWindow`, `contentDocument`, `parent`, `top`, `frameElement`).

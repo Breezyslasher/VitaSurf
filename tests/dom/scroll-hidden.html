@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<title>Script scrolls a box that hides its overflow</title>
+<!-- A carousel's track is overflow: hidden and is moved by scrollLeft; only
+     script may scroll one, and overflow: clip and visible not at all. The
+     answers are Chrome's. -->
+<style>
+.b { width: 200px; height: 100px; overflow: hidden; border: 1px solid }
+p { margin: 0; height: 400px; width: 900px }
+</style>
+<div class=b id=a><p id=p>x</p></div>
+<div class=b id=c style="overflow: clip"><p>x</p></div>
+<div class=b id=v style="overflow: visible"><p>x</p></div>
+<script>
+function is(what, got, want) {
+  got = String(got);
+  console.log(got === want ? 'PASS ' + what : 'FAIL ' + what + ': ' + got + ', wants ' + want);
+}
+onload = function () {
+  var heard = 0;
+  a.onscroll = function () { heard++; };
+  a.scrollTop = 50;
+  a.scrollLeft = 30;
+  is('scrollTop and scrollLeft', a.scrollTop + ' ' + a.scrollLeft, '50 30');
+  var r = p.getBoundingClientRect(), o = a.getBoundingClientRect();
+  is('what is in it moves', (r.top - o.top) + ' ' + (r.left - o.left), '-49 -29');
+  a.scrollBy(0, 1000);
+  is('no further than its content', a.scrollTop, '300');
+  a.scrollTo({ left: 0, top: 7, behavior: 'instant' });
+  is('scrollTo', a.scrollTop + ' ' + a.scrollLeft, '7 0');
+  c.scrollTop = 50;
+  v.scrollTop = 50;
+  is('clip and visible', c.scrollTop + ' ' + v.scrollTop, '0 0');
+  is('its size', a.clientWidth + ' ' + a.scrollWidth, '200 900');
+  a.style.color = 'red';
+  a.appendChild(document.createElement('i'));
+  is('kept as its content changes', a.scrollTop, '7');
+  a.style.overflow = 'visible';
+  is('gone once it shows its overflow', a.scrollTop, '0');
+  setTimeout(function () { is('a scroll event', heard > 0, 'true'); }, 300);
+};
+</script>

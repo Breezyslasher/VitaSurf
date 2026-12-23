@@ -110,6 +110,43 @@ Between two insets the box's own alignment places it, and it is as large as its 
 
 Not done: a grid child with a `grid-column` or `grid-row` of its own has those lines as its containing block; here it has the whole grid. Test, with Chrome's answers: `tests/layout/abs-static-alignment.html`.
 
+### The initial containing block (patch 0815)
+
+With nothing around it positioned, an absolutely positioned box goes by a box
+of the window's size at the page's start (`layout_initial_block`), not by the
+root's box: a cover of `height: 100%` on a page of 3000 pixels is one window
+tall. `html` and `body` are as tall as what is in them; only in quirks mode do
+they fill the window. The root's `scrollHeight` (the body's in quirks mode) is
+the page's, no less than the window's (`win_vita_box`). A frame's srcdoc is
+never in quirks mode (`html_quirks_now`).
+
+### Replaced elements (patch 0815)
+
+A canvas, a video, an iframe and an image with no picture have no object, and
+a size of their own all the same: ask `layout_has_intrinsic`, not
+`box->object`. As flex and grid items they had no size, and one of
+`height: 100%` in a row kept a height of `AUTO`, which asserts in the harness
+and is -2^31 on the Vita.
+
+- `layout_replaced_content_width` is the width a picture takes with `width:
+  auto`: its own, or what its height, `min-height` and `max-height` give by
+  its ratio. Every shrink-to-fit question goes through it (block and inline
+  widths, flex bases, grid cells): a logo of `height: 20px` in a flex row was
+  as wide as its file.
+- Size and ratio are apart (`layout_intrinsic_ratio`). An iframe, and a video
+  before its picture, are 300 by 150 with no ratio. An `<img>` or `<video>`
+  with no picture has the ratio of its `width` and `height` attributes.
+- `min-*` and `max-*` hold sizes that were both given, too: `max-width: 100%`
+  on `<img width=1200 height=800>` had done nothing.
+- A picture of a percentage `width` or `max-width` gives its container a
+  narrowest width of 0, but is not itself shrunk by the flex container: its
+  automatic minimum is the width it is given. An inline SVG is
+  `overflow: hidden` in the default sheet, so its automatic minimum is 0.
+- Left: `max-height: 50%` of a grid area.
+
+A cell box normalisation makes counts as a column when it has something in it
+(`layout_table_columns`): a `display: table` of plain content was 0 wide.
+
 ## Measuring during the parse
 
 A script the parser runs that measures, changes the page and measures again is answered from the page as it is (`page_changes`, `parse_layout_changes` in `qjs.c`): what is parsed so far is laid out again for a change script made (not of a `data-` or `aria-` attribute), at most 600 ms and 16 times a page for such reads, which leaves the rest of the during-parse limits to elements with no box, and a computed style read then selects afresh (`style_stale`), where every read after the first had the first layout's boxes and styles (`tests/layout/measure-change-during-parse.html`, 8 steps, every answer Chrome's, of which the build before fails 6).

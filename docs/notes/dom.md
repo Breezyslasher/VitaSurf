@@ -145,6 +145,15 @@ Geometry: `vita/js/geometry.js` has DOMPointReadOnly, DOMPoint, DOMRectReadOnly,
 
 `tests/js/geometry.html` checks it against Chrome.
 
+Script scrolls a box of `overflow: hidden`, as carousels do: the first such
+scroll gives it scrollbars that are never drawn and that no finger or stick
+moves (`box_user_scrolls_x`, `_y`). `scrollTo` on an element that does not
+scroll does nothing; it had scrolled the page.
+
+In quirks mode (`__vitaQuirks`) the body stands for the window: its
+`clientHeight` is the window's, `scrollTop` the page's, and it is
+`scrollingElement`. `body.scrollTop` is 0 in standards mode, as in Chrome.
+
 ## Reflected attributes and read-only members
 
 - Attributes limited to known values are in one table in the prelude, `KW_REFLECT` (keywords, the value with no attribute, the value for one not known), and numbers in `NUM_REFLECT`. Add a new one there, with Chrome's answers in `tests/dom/reflect-keywords.html` or `reflect-numbers.html`.

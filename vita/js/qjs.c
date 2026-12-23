@@ -11447,6 +11447,14 @@ static enum script_why script_why;
    nothing of NetSurf's under it (VitaSurf) */
 static bool next_event_safe;
 
+bool js_events_from_task(bool on)
+{
+	bool was = next_event_safe;
+
+	next_event_safe = on;
+	return was;
+}
+
 /*
  * When script last ran, for the compiled script cache to write its
  * entries out while nothing is (VitaSurf); see bc_flush_callback.
@@ -12463,6 +12471,24 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 		u0 = bind_now_us();
 		thread->flushing = true;
 		html_containers_flush(thread->htmlc);
+		thread->flushing = false;
+		took = (unsigned)(now_ms() - t0);
+		bind_layout_us += bind_now_us() - u0;
+		thread->flush_ms += took;
+		thread->flush_total_ms += took;
+		return;
+	}
+	/* focus() on an element whose :focus style changes its boxes, read
+	 * at once: the style it has now, not the one before */
+	if (!thread->dom_dirty && !thread->closed && !thread->flushing &&
+	    thread->htmlc != NULL && thread->htmlc->layout != NULL &&
+	    html_dynamic_waiting(thread->htmlc) && thread->entry_safe &&
+	    thread->flush_ms < FLUSH_BUDGET_MS &&
+	    thread->relayout_ms <= FLUSH_REBUILD_MAX_MS) {
+		t0 = now_ms();
+		u0 = bind_now_us();
+		thread->flushing = true;
+		html_dynamic_flush(thread->htmlc);
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
 		bind_layout_us += bind_now_us() - u0;
@@ -20801,18 +20827,27 @@ static JSValue win_vita_scroll_element(JSContext *ctx, JSValueConst this_val,
 		return JS_FALSE;
 
 	/* the scrollbars are made when the box is first drawn; one not
-	 * drawn yet has them made now, as drawing would */
-	if (box->scroll_x == NULL && box->scroll_y == NULL) {
+	 * drawn yet has them made now, as drawing would, and one that hides
+	 * what overflows, which script alone scrolls, when it is asked to
+	 * be anywhere but at its start */
+	{
+		bool to_x = JS_ToFloat64(ctx, &v, argv[1]) == 0 && v > 0;
+		bool to_y = JS_ToFloat64(ctx, &v, argv[2]) == 0 && v > 0;
 		uint8_t ox = css_computed_overflow_x(box->style);
 		uint8_t oy = css_computed_overflow_y(box->style);
 		bool hx = ox == CSS_OVERFLOW_SCROLL ||
 				(ox == CSS_OVERFLOW_AUTO &&
-				 box_hscrollbar_present(box));
+				 box_hscrollbar_present(box)) ||
+				(ox == CSS_OVERFLOW_HIDDEN && to_x);
 		bool hy = oy == CSS_OVERFLOW_SCROLL ||
 				(oy == CSS_OVERFLOW_AUTO &&
-				 box_vscrollbar_present(box));
+				 box_vscrollbar_present(box)) ||
+				(oy == CSS_OVERFLOW_HIDDEN && to_y);
 
-		if ((hx || hy) && box_handle_scrollbars(
+		hx = hx || box->scroll_x != NULL;
+		hy = hy || box->scroll_y != NULL;
+		if (((hx && box->scroll_x == NULL) ||
+		     (hy && box->scroll_y == NULL)) && box_handle_scrollbars(
 				(struct content *) thread->htmlc, box, hx,
 				hy) != NSERROR_OK)
 			return JS_FALSE;
@@ -25927,6 +25962,28 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		sw = ex1 > cw ? ex1 : cw;
 		sh = ey1 > ch ? ey1 : ch;
 	}
+	/* the root's is the page's, no smaller than its window, and in quirks
+	 * mode the body's is (CSSOM View): the root's box is only as tall as
+	 * what is in it */
+	if (thread->htmlc != NULL && thread->htmlc->layout != NULL) {
+		html_content *hc = thread->htmlc;
+		bool quirks = html_quirks_now(hc) ==
+				DOM_DOCUMENT_QUIRKS_MODE_FULL;
+		dom_html_element_type type;
+
+		if ((!quirks && box == hc->layout) || (quirks &&
+				box->parent == hc->layout &&
+				dom_html_element_get_tag_type(node, &type) ==
+				DOM_NO_ERR &&
+				type == DOM_HTML_ELEMENT_TYPE_BODY)) {
+			if (sw < hc->base.width)
+				sw = hc->base.width;
+			if (sh < hc->base.height)
+				sh = hc->base.height;
+			if (sh < hc->viewport_h)
+				sh = hc->viewport_h;
+		}
+	}
 	arr = JS_NewArray(ctx);
 	if (box->type == BOX_INLINE && box->inline_end != NULL) {
 		int ix, iy, iw, ih;
@@ -26501,6 +26558,32 @@ static struct gui_window *thread_gui_window(jsthread *thread)
 		return NULL;
 	}
 	return thread->win->window;
+}
+
+/* __vitaQuirks(doc): whether a document, or the page's own when none is given, is in quirks
+ * mode */
+static JSValue win_vita_quirks(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	dom_document_quirks_mode mode = DOM_DOCUMENT_QUIRKS_MODE_NONE;
+
+	(void)this_val;
+	if (argc > 0 && JS_IsObject(argv[0])) {
+		dom_node *node = JS_GetOpaque(argv[0], node_class_id);
+		dom_node_type type;
+
+		if (node != NULL &&
+		    dom_node_get_node_type(node, &type) == DOM_NO_ERR &&
+		    type == DOM_DOCUMENT_NODE &&
+		    dom_document_get_quirks_mode((dom_document *)node,
+				&mode) != DOM_NO_ERR)
+			mode = DOM_DOCUMENT_QUIRKS_MODE_NONE;
+	} else if (thread != NULL && thread->htmlc != NULL) {
+		mode = html_quirks_now(thread->htmlc);
+	}
+	return JS_NewBool(ctx, mode == DOM_DOCUMENT_QUIRKS_MODE_FULL);
 }
 
 /* __vitaScroll(): [scrollX, scrollY, viewportWidth, viewportHeight] in CSS px */
@@ -27612,6 +27695,8 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaStyleMore",
 			  JS_NewCFunction(ctx, win_vita_style_more,
 					  "__vitaStyleMore", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaQuirks",
+			  JS_NewCFunction(ctx, win_vita_quirks, "__vitaQuirks", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaScroll",
 			  JS_NewCFunction(ctx, win_vita_scroll, "__vitaScroll", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaDeviceRatio",
@@ -32929,9 +33014,9 @@ static void deferred_load_check(void *p)
 	}
 	thread->load_deferred = false;
 	thread->load_releasing = true;
-	next_event_safe = true;
+	js_events_from_task(true);
 	js_fire_event(thread, "load", thread->load_doc, NULL);
-	next_event_safe = false;
+	js_events_from_task(false);
 	thread->load_releasing = false;
 }
 
