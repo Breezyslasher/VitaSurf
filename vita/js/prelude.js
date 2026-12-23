@@ -7238,6 +7238,76 @@ NV.__vitaSuggestions=function(el){
   if(a[i].disabled||v==='')continue;
   o.push(v,t&&t!==v?t:'');}
  return o;};
+/* --- logins and form entries, for the browser to keep (vita_logins.c) ---- */
+function fieldShown(i){
+ var r=i.getBoundingClientRect();
+ return r.width>0&&r.height>0&&!controlDisabled(i)&&!i.hasAttribute('readonly')&&W.getComputedStyle(i).visibility!=='hidden';}
+function fieldTokens(i){return asciiLower(i.getAttribute('autocomplete')||'').split(/\s+/).filter(Boolean);}
+/* the login a field is of, in its form or, with none, in its tree: the name
+   is the field that says so, or the last before the first password */
+function loginOf(el){
+ var l=qsAll(el.form||treeTop(el),'input'),pws=[],named=null,before=null,i,t,a;
+ for(i=0;i<l.length&&i<400;i++){
+  t=inputType(l[i]);
+  if(t==='password'){if(fieldShown(l[i]))pws.push(l[i]);}
+  else if(/^(text|email|tel)$/.test(t)){
+   a=fieldTokens(l[i]);
+   if(a.indexOf('one-time-code')>=0||!fieldShown(l[i]))continue;
+   if(a.indexOf('username')>=0||a.indexOf('webauthn')>=0)named=named||l[i];
+   if(!pws.length)before=l[i];}}
+ /* with no password asked for yet, one that names an account */
+ if(!pws.length&&!named)
+  named=before&&(inputType(before)==='email'||/user|login|e-?mail|account|identifier/i.test(before.name+' '+before.id))?before:null;
+ return {user:named||(pws.length?before:null),pws:pws};}
+/* the password there: a new one's where there is an old one with it */
+function loginSecret(pws){
+ var v=pws.filter(function(p){return p.value!=='';}),n=v.filter(function(p){return fieldTokens(p).indexOf('new-password')>=0;});
+ if(n.length)return n[0].value;
+ return v.length>2||v.length===2&&v[0].value!==v[1].value?v[1].value:v.length?v[0].value:'';}
+var ENTRY_FIELDS=/^(name|given-name|family-name|additional-name|nickname|email|username|tel|tel-national|street-address|address-line1|address-line2|address-level1|address-level2|postal-code|country|country-name|organization|bday|url)$/;
+var ENTRY_NAMES=[[/e-?mail/,'email'],[/phone|mobile|\btel\b/,'tel'],[/first.?name|given.?name|\bfname/,'given-name'],
+ [/last.?name|family.?name|surname|\blname/,'family-name'],[/full.?name|your.?name|\bname\b/,'name'],
+ [/zip|post.?code|postal/,'postal-code'],[/\bcity\b|\btown\b/,'address-level2'],[/(address|street).?(line)?.?2/,'address-line2'],
+ [/address|street/,'street-address'],[/company|organi[sz]ation/,'organization']];
+/* what a field asks for, where that is the user's own and may be kept */
+function entryField(el){
+ var a=fieldTokens(el),t=inputType(el),s,i;
+ if(!/^(text|email|tel|url)$/.test(t)||a.indexOf('off')>=0||
+    el.form&&fieldTokens(el.form).indexOf('off')>=0)return '';
+ if(a.length)return ENTRY_FIELDS.test(s=a[a.length-1])?s:'';
+ if(t==='email'||t==='tel')return t;
+ s=(el.name+' '+el.id).toLowerCase().replace(/[_\-\[\]]+/g,' ');
+ for(i=0;i<ENTRY_NAMES.length;i++)if(ENTRY_NAMES[i][0].test(s))return ENTRY_NAMES[i][1];
+ return '';}
+/* a field as vita_js_field gives it: what it is, "user", "password", "entry"
+   or "", the page's origin, the name and the password there now, or the
+   entry's text, and what an entry is kept under */
+NV.__vitaField=function(el){
+ var l,e;
+ if(!el||el.tagName!=='INPUT'||NV.__vitaOpaque||!/^https?:$/.test(location.protocol))return [];
+ l=loginOf(el);
+ if(inputType(el)==='password'||el===l.user)
+  return [el===l.user?'user':'password',location.origin,l.user?String(l.user.value):'',loginSecret(l.pws),l.pws.length?'':entryField(el)];
+ e=entryField(el);
+ return [e?'entry':'',location.origin,String(el.value),'',e];};
+/* a kept login put there, heard of as if it were typed */
+NV.__vitaFill=function(el,user,pass){
+ var l=loginOf(el);
+ function put(i,v){
+  /* the interface's own value, over one a page's script has put on the
+     field to see its script's writes by */
+  var p=Object.getPrototypeOf(i),d;
+  while(p&&!(d=Object.getOwnPropertyDescriptor(p,'value')))p=Object.getPrototypeOf(p);
+  if(!d||!d.set||i.value===v)return;
+  d.set.call(i,v);fireSimple(i,'input');fireSimple(i,'change');}
+ if(l.user&&user!=='')put(l.user,user);
+ if(l.pws.length)put(l.pws[0],pass);
+ return !!(l.user||l.pws.length);};
+/* whether the page asks for a password still, as it does when it refused one */
+NV.__vitaAsksLogin=function(){
+ var l=D.querySelectorAll('input[type=password]'),i;
+ for(i=0;i<l.length&&i<50;i++)if(fieldShown(l[i]))return [location.origin];
+ return [];};
 /* a textarea's default is the text of its own text nodes; an output's its
    text until its value is set, and then what that was or is given */
 var OUTPUT_DEFAULT=new WeakMap();

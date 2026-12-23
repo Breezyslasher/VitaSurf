@@ -89,6 +89,7 @@ native() {
     for t in tests/media/run.sh tests/surface/run.sh tests/net/run.sh \
              tests/scheduler/run.sh \
              tests/input/fbtk-test.sh tests/input/picker-test.sh \
+             tests/input/logins-test.sh \
              tests/cdm/fetch-test.sh tests/cdm/run.sh \
              tests/linux/run.sh tests/font/run.sh tests/paint/run.py; do
         if "$t" > "$OUT/native.txt" 2>&1; then
@@ -111,7 +112,8 @@ commands() {
         return 1
     fi
     for t in $(find tests -name '*-test.sh' ! -path 'tests/cdm/*' \
-            ! -name fbtk-test.sh ! -name picker-test.sh | sort); do
+            ! -name fbtk-test.sh ! -name picker-test.sh \
+            ! -name logins-test.sh | sort); do
         n=$((n + 1))
         # one that failed is run again: they wait by the clock
         if ! timeout 100 "$t" "$NSMONKEY" > "$OUT/command.txt" 2>&1 &&

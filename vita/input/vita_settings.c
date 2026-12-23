@@ -114,6 +114,7 @@ enum setting {
 	SET_ANIMATIONS,
 	SET_PHONE_LAYOUT,
 	SET_MOBILE_SITES,
+	SET_LOGINS,
 	SET_CACHE,
 	SET_PUMP,
 	SET_RCVBUF,
@@ -171,6 +172,12 @@ static const struct setting_info settings[SET_COUNT] = {
 		"choose their mobile site from a list of phone browsers "
 		"(YouTube, Wikipedia) send it. Sites take VitaSurf for "
 		"Chrome while it is on." },
+	[SET_LOGINS] = { CAT_PAGES, "Save passwords and entries", WHEN_NOW,
+		VITA_FLAG_NO_LOGINS, true,
+		"Offer to save the logins you use, and remember the names and "
+		"addresses you type, for the next form. They are kept on the "
+		"card, encrypted for this console. The Start menu's Tools has "
+		"the list." },
 	[SET_ADBLOCK] = { CAT_NETWORK, "Block ads and trackers", WHEN_RESTART,
 		VITA_FLAG_NO_ADBLOCK, false,
 		"Refuse connections to known advertising, analytics and "

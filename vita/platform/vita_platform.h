@@ -56,6 +56,7 @@
    (vita/input/vita_remote.c) */
 /* a file of this name turns off the ad and tracking blocklist */
 #define VITASURF_NO_ADBLOCK_FLAG VITASURF_DATA_DIR "/noadblock"
+#define VITASURF_NO_LOGINS_FLAG  VITASURF_DATA_DIR "/nologins"
 #define VITASURF_REMOTE_FLAG VITASURF_DATA_DIR "/remote"
 #define VITASURF_REMOTE_CMD VITASURF_DATA_DIR "/remote.cmd"
 /* a file of this name has the browser try a content decryption module the
@@ -82,6 +83,11 @@ void vita_options_floor(void);
 #define VITASURF_URLS_PATH    VITASURF_DATA_DIR "/URLs"
 #define VITASURF_COOKIES_PATH VITASURF_DATA_DIR "/Cookies"
 #define VITASURF_BOOKMARKS_PATH VITASURF_DATA_DIR "/Bookmarks"
+/* saved logins and form entries, encrypted (vita_logins.c); its test has
+   its own */
+#ifndef VITASURF_LOGINS_PATH
+#define VITASURF_LOGINS_PATH    VITASURF_DATA_DIR "/logins"
+#endif
 #define VITASURF_BOOKMARKS_PAGE VITASURF_DATA_DIR "/bookmarks.html"
 #define VITASURF_HISTORY_PAGE   VITASURF_DATA_DIR "/history.html"
 /* Compiled JavaScript, kept between runs. See bc_load() in vita/js/qjs.c. */
@@ -373,6 +379,7 @@ enum vita_flag {
 	VITA_FLAG_CDM_TEST,		/**< cdmtest: try the user's CDM */
 	VITA_FLAG_REMOTE,		/**< remote: take commands from a file */
 	VITA_FLAG_NO_ADBLOCK,		/**< noadblock: load ad/tracking hosts */
+	VITA_FLAG_NO_LOGINS,		/**< nologins: keep no logins or entries */
 	VITA_FLAG_COUNT
 };
 

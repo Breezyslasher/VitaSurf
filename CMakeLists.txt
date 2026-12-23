@@ -125,6 +125,9 @@ add_executable(${PROJECT_NAME}
     vita/input/vita_ime.c
     vita/input/vita_dialog.c
     vita/input/vita_picker.c
+    # saved logins and form entries
+    vita/input/vita_autofill.c
+    vita/platform/vita_logins.c
     vita/input/vita_menu.c
     vita/input/vita_settings.c
     vita/input/vita_sitetest.c

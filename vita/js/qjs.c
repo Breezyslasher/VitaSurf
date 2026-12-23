@@ -30097,24 +30097,16 @@ bool vita_js_video_fullscreen(struct browser_window *bw, bool go)
 	return ok;
 }
 
-/*
- * What the list of a text field offers (VitaSurf; __vitaSuggestions in the
- * prelude): up to max values and as many labels, "" for one with none, each to
- * be freed. The field is a node of a page or of a frame's.
- */
-int vita_js_suggestions(void *field, char **values, char **labels, int max);
-int vita_js_suggestions(void *field, char **values, char **labels, int max)
+/** The open realm of a node's document, a page's or a frame's. */
+static jsthread *node_thread(struct dom_node *node)
 {
-	struct dom_node *node = field;
 	struct dom_document *doc = NULL;
 	jsthread *t;
-	JSValue fn, arg, r;
-	int n = 0;
 
 	if (node == NULL ||
 	    dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
 	    doc == NULL) {
-		return 0;
+		return NULL;
 	}
 	for (t = all_threads; t != NULL; t = t->all_next) {
 		if (!t->closed && !t->is_worker && t->ctx != NULL &&
@@ -30123,53 +30115,123 @@ int vita_js_suggestions(void *field, char **values, char **labels, int max)
 		}
 	}
 	dom_node_unref(doc);
+	return t;
+}
+
+/**
+ * Ask a realm's prelude about a node, for the input layer (VitaSurf): the
+ * strings fn answers, up to max, each to be freed. -1 without a realm.
+ */
+static int prelude_strings(jsthread *t, struct dom_node *node, const char *name,
+			   const char *a, const char *b, char **out, int max)
+{
+	JSValue fn, args[3], r;
+	int n = 0, i;
+
 	if (t == NULL) {
-		return 0;
+		return -1;
 	}
 	begin_script(t, SCRIPT_EVENT);
-	fn = natives_get(t->ctx, "__vitaSuggestions");
+	fn = natives_get(t->ctx, name);
 	if (JS_IsFunction(t->ctx, fn)) {
-		arg = wrap_node(t->ctx, node);
-		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 1, &arg);
+		args[0] = node != NULL ? wrap_node(t->ctx, node) : JS_NULL;
+		args[1] = a != NULL ? JS_NewString(t->ctx, a) : JS_UNDEFINED;
+		args[2] = b != NULL ? JS_NewString(t->ctx, b) : JS_UNDEFINED;
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 3, args);
 		if (JS_IsException(r)) {
 			qjs_report_exception(t->ctx);
 		}
 		while (JS_IsObject(r) && n < max) {
 			JSValue v = JS_GetPropertyUint32(t->ctx, r,
-							 (uint32_t)n * 2);
-			JSValue l = JS_GetPropertyUint32(t->ctx, r,
-							 (uint32_t)n * 2 + 1);
-			const char *vs = JS_IsString(v) ?
+							 (uint32_t)n);
+			const char *s = JS_IsString(v) ?
 					JS_ToCString(t->ctx, v) : NULL;
-			const char *ls = JS_IsString(l) ?
-					JS_ToCString(t->ctx, l) : NULL;
-			bool more = vs != NULL;
 
-			if (more) {
-				values[n] = strdup(vs);
-				labels[n] = strdup(ls != NULL ? ls : "");
-				if (values[n] == NULL || labels[n] == NULL) {
-					free(values[n]);
-					free(labels[n]);
-					more = false;
-				} else {
-					n++;
-				}
-			}
-			JS_FreeCString(t->ctx, vs);
-			JS_FreeCString(t->ctx, ls);
+			out[n] = s != NULL ? strdup(s) : NULL;
+			JS_FreeCString(t->ctx, s);
 			JS_FreeValue(t->ctx, v);
-			JS_FreeValue(t->ctx, l);
-			if (!more) {
+			if (out[n] == NULL) {
 				break;
 			}
+			n++;
 		}
 		JS_FreeValue(t->ctx, r);
-		JS_FreeValue(t->ctx, arg);
+		for (i = 0; i < 3; i++) {
+			JS_FreeValue(t->ctx, args[i]);
+		}
 	}
 	JS_FreeValue(t->ctx, fn);
 	end_script(t);
 	return n;
+}
+
+/*
+ * What the list of a text field offers (VitaSurf; __vitaSuggestions in the
+ * prelude): up to max values and as many labels, "" for one with none, each to
+ * be freed. The field is a node of a page or of a frame's.
+ */
+int vita_js_suggestions(void *field, char **values, char **labels, int max);
+int vita_js_suggestions(void *field, char **values, char **labels, int max)
+{
+	char **both = malloc(sizeof(*both) * 2 * (size_t)max);
+	int n, i;
+
+	if (both == NULL) {
+		return 0;
+	}
+	n = prelude_strings(node_thread(field), field, "__vitaSuggestions",
+			    NULL, NULL, both, 2 * max);
+	if (n > 0 && n % 2 != 0) {
+		free(both[--n]);
+	}
+	for (i = 0; i < n; i += 2) {
+		values[i / 2] = both[i];
+		labels[i / 2] = both[i + 1];
+	}
+	free(both);
+	return n > 0 ? n / 2 : 0;
+}
+
+/*
+ * A field a login or an entry may be kept of (VitaSurf; __vitaField in the
+ * prelude): five strings, each to be freed, what it is, its page's origin, the
+ * name, the password, and what an entry is kept under. 0 for one of no such
+ * page, and -1 once its page is gone.
+ */
+int vita_js_field(void *field, char **out);
+int vita_js_field(void *field, char **out)
+{
+	int n = prelude_strings(node_thread(field), field, "__vitaField", NULL,
+				NULL, out, 5);
+
+	while (n > 0 && n < 5) {
+		free(out[--n]);
+	}
+	return n;
+}
+
+/** Put a kept login in the fields the one given is of. */
+void vita_js_fill(void *field, const char *user, const char *password);
+void vita_js_fill(void *field, const char *user, const char *password)
+{
+	prelude_strings(node_thread(field), field, "__vitaFill", user,
+			password, NULL, 0);
+}
+
+/** Whether the page a window shows asks for a password, of this origin. */
+bool vita_js_asks_login(struct browser_window *bw, const char *origin);
+bool vita_js_asks_login(struct browser_window *bw, const char *origin)
+{
+	char *out[1];
+	bool same;
+
+	if (prelude_strings(window_thread(bw), NULL, "__vitaAsksLogin", NULL,
+			    NULL, out, 1) < 1) {
+		return false;
+	}
+	same = strcmp(out[0], origin) == 0;
+	free(out[0]);
+	return same;
 }
 
 /*

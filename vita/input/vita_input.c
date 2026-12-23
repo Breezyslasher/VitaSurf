@@ -84,6 +84,7 @@
 #include "vita_surface.h"
 #include "content/handlers/javascript/js.h"
 #include "vita_input.h"
+#include "vita_autofill.h"
 #include "vita_ime.h"
 #include "vita_picture.h"
 #include "vita_menu.h"
@@ -1321,10 +1322,37 @@ static bool offer_suggestions(struct form_control *gadget)
 	return n > 0 && vita_menu_suggest(values, labels, n);
 }
 
+void vita_input_field_hold(void *field)
+{
+	dom_node_ref((dom_node *)field);
+}
+
+void vita_input_field_drop(void *field)
+{
+	dom_node_unref((dom_node *)field);
+}
+
+/** What was typed, or chosen, is in the field: a login or an entry may be
+ * kept of it. */
+static void field_entered(const char *text)
+{
+	struct form_control *gadget = focused_field();
+
+	if (gadget != NULL && (gadget->type == GADGET_TEXTBOX ||
+			       gadget->type == GADGET_PASSWORD)) {
+		vita_autofill_entered(the_gw->bw,
+				      form_control_vita_node(gadget), text);
+	}
+}
+
 void vita_input_field_give(const char *text)
 {
+	if (vita_autofill_choose(text)) {
+		return;		/* a kept login, whose fields are filled */
+	}
 	if (text != NULL) {
 		type_into_field(text);
+		field_entered(text);
 	} else {
 		open_field_keyboard(&chose_keyboard);
 	}
@@ -1343,8 +1371,12 @@ static void open_field_keyboard(void *p)
 	if (gadget == NULL) {
 		return;
 	}
-	if (p != &chose_keyboard && gadget->type == GADGET_TEXTBOX &&
-	    offer_suggestions(gadget)) {
+	if (p != &chose_keyboard &&
+	    (((gadget->type == GADGET_TEXTBOX ||
+	       gadget->type == GADGET_PASSWORD) &&
+	      vita_autofill_offer(the_gw->bw,
+				  form_control_vita_node(gadget))) ||
+	     (gadget->type == GADGET_TEXTBOX && offer_suggestions(gadget)))) {
 		return;
 	}
 	/* a value the page's script set is not in the widget yet */
@@ -3866,6 +3898,7 @@ static void tick(void *p)
 	case VITA_IME_DONE:
 		if (ime_for == IME_FIELD) {
 			type_into_field(text);
+			field_entered(text);
 			/* the keyboard's Enter is the field's Enter */
 			if (ime_field_submits && focused_field() != NULL) {
 				browser_window_key_press(the_gw->bw,
@@ -3912,6 +3945,10 @@ static void tick(void *p)
 	    browser_window_get_content(the_gw->bw) != focus.content) {
 		drop_focus();
 	}
+	vita_autofill_tick(the_gw->bw, vita_menu_is_open() ||
+			   vita_ime_running() ||
+			   browser_window_stop_available(the_gw->bw),
+			   sceKernelGetProcessTimeWide());
 	refresh_overlay();
 
 	framebuffer_schedule(TICK_MS, tick, NULL);

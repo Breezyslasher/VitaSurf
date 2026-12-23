@@ -43,6 +43,8 @@
 #include "vita_platform.h"
 #include "vita_surface.h"
 #include "vita_input.h"
+#include "vita_autofill.h"
+#include "vita_logins.h"
 #include "vita_menu.h"
 #include "vita_picker.h"
 #include "vita_sitetest.h"
@@ -115,6 +117,7 @@ enum item {
 	ITEM_NEW_WINDOW,
 	ITEM_CLOSE_WINDOW,
 	ITEM_PRIVATE,
+	ITEM_LOGINS,
 	ITEM_ENTRY               /* a row of a list */
 };
 
@@ -126,6 +129,7 @@ enum view {
 	VIEW_HISTORY,
 	VIEW_DOWNLOADS,
 	VIEW_WINDOWS,
+	VIEW_LOGINS,             /* the logins kept for sites */
 	VIEW_FILES,              /* vita_picker.c's, for a page */
 	VIEW_SUGGEST             /* what a field's <datalist> offers */
 };
@@ -134,6 +138,10 @@ enum view {
 static char *suggested[VITA_SUGGEST_MAX];
 static char *suggested_label[VITA_SUGGEST_MAX];
 static int nsuggested;
+
+/* the login of the list a prompt is about */
+static int forgetting;
+static void forget_prompt(int i);
 
 /* A button on the screen: what it does, and where it is. */
 struct slot {
@@ -982,6 +990,11 @@ static int list_length(void)
 			;
 		}
 		return n;
+	case VIEW_LOGINS:
+		for (n = 0; vita_login(n) != NULL; n++) {
+			;
+		}
+		return n;
 	case VIEW_FILES:
 		return vita_picker_length();
 	case VIEW_SUGGEST:
@@ -1080,6 +1093,9 @@ static void open_entry(int i)
 			vita_window_front(bw->window);
 		}
 		return;
+	} else if (view == VIEW_LOGINS) {
+		forget_prompt(i);
+		return;
 	}
 	if (url == NULL) {
 		return;  /* a download is only listed */
@@ -1151,6 +1167,9 @@ static void activate(enum item item, int entry)
 		break;
 	case ITEM_GIVE_FILES:
 		files_done(true);
+		break;
+	case ITEM_LOGINS:
+		show(VIEW_LOGINS);
 		break;
 	case ITEM_WINDOWS:
 		show(VIEW_WINDOWS);
@@ -1376,6 +1395,9 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_CLOSE_WINDOW:
 		snprintf(buf, len, "Close this one");
 		break;
+	case ITEM_LOGINS:
+		snprintf(buf, len, "Saved logins");
+		break;
 	case ITEM_PRIVATE:
 		snprintf(buf, len, urldb_is_private() ?
 			 "End private" : "Private");
@@ -1466,7 +1488,8 @@ static void lay_out(void)
 	static const enum item tools_items[] = {
 		ITEM_SET_HOME, ITEM_WIFI_LOGIN, ITEM_VIDEOS,
 		ITEM_SITE_TEST, ITEM_LOG,
-		ITEM_DUMP_LAYOUT, ITEM_CLEAR_COOKIES, ITEM_BACK
+		ITEM_DUMP_LAYOUT, ITEM_CLEAR_COOKIES, ITEM_LOGINS,
+		ITEM_BACK
 	};
 	const enum item *items = NULL;
 	int n = 0, i, columns, chosen = 0;
@@ -1576,6 +1599,19 @@ static void entry_label(int i, char *buf, size_t len)
 			 vita_input_window() ? "> " : "", name);
 		return;
 	}
+	if (view == VIEW_LOGINS) {
+		const struct vita_login *l = vita_login(i);
+		const char *host = l != NULL ? strstr(l->origin, "://") : NULL;
+		char name[TITLE_BYTES + 8];
+
+		if (l == NULL) {
+			return;
+		}
+		snprintf(name, sizeof(name), "%.40s  %s", host != NULL ?
+			 host + 3 : l->origin, l->user);
+		shorten(buf, len, name);
+		return;
+	}
 	if (view == VIEW_BOOKMARKS) {
 		shorten(buf, len, i == 0 ? "VitaSurf start guide" :
 			bookmarks[i - 1].title);
@@ -1594,7 +1630,7 @@ static void heading_label(char *buf, size_t len)
 {
 	static const char *const names[] = {
 		"VitaSurf", "Zoom", "Tools",
-		"Bookmarks", "History", "Downloads", "Windows"
+		"Bookmarks", "History", "Downloads", "Windows", "Saved logins"
 	};
 
 	if (view == VIEW_FILES) {
@@ -1747,11 +1783,13 @@ struct prompt {
 	const char *answers[PROMPT_ROWS];
 	int n;
 	fbtk_widget_t *window;
+	fbtk_widget_t *text;		/* the heading's */
 	fbtk_widget_t *rows[PROMPT_ROWS];
 };
 
 enum {
 	PROMPT_IMAGE, PROMPT_LINK, PROMPT_LINK_IMAGE, PROMPT_TEXT, PROMPT_CHECK,
+	PROMPT_LOGIN, PROMPT_FORGET,
 	PROMPT_COUNT
 };
 static struct prompt prompts[PROMPT_COUNT] = {
@@ -1765,6 +1803,12 @@ static struct prompt prompts[PROMPT_COUNT] = {
 			  .n = 3 },
 	[PROMPT_CHECK] = { .heading = "Check not passing",
 			   .answers = { "Retry", "Go back" }, .n = 2 },
+	[PROMPT_LOGIN] = { .heading = "Save this password?",
+			   .answers = { "Save", "Not now",
+					"Never for this site" }, .n = 3 },
+	[PROMPT_FORGET] = { .heading = "Forget this login?",
+			    .answers = { "Forget", "Forget them all",
+					 "Cancel" }, .n = 3 },
 };
 
 static struct prompt *asking; /* the prompt on the screen, or NULL */
@@ -1802,6 +1846,17 @@ static void prompt_answer(int row)
 		} else {
 			vita_input_select_none();
 		}
+		break;
+	case PROMPT_LOGIN:
+		vita_autofill_answer(row >= 0 ? row : 1);
+		break;
+	case PROMPT_FORGET:
+		if (row == 0) {
+			vita_login_forget(forgetting);
+		} else if (row == 1) {
+			vita_logins_clear();
+		}
+		open_view(VIEW_LOGINS);
 		break;
 	case PROMPT_CHECK:
 		if (row >= 0 && !vita_input_check_answer(row == 0)) {
@@ -1859,6 +1914,7 @@ static void prompt_show(struct prompt *p)
 					COLOUR_ROW_TEXT, false);
 
 			fbtk_set_text(text, p->heading);
+			p->text = text;
 		}
 		for (i = 0; i < p->n; i++) {
 			p->rows[i] = fbtk_create_text_button(p->window,
@@ -1885,6 +1941,26 @@ void vita_menu_hold_prompt(bool link, bool image)
 {
 	prompt_show(&prompts[!link ? PROMPT_IMAGE :
 			image ? PROMPT_LINK_IMAGE : PROMPT_LINK]);
+}
+
+void vita_menu_login_prompt(const char *host)
+{
+	char heading[64];
+
+	prompt_show(&prompts[PROMPT_LOGIN]);
+	if (asking != &prompts[PROMPT_LOGIN]) {
+		vita_autofill_answer(1);	/* it could not be shown */
+		return;
+	}
+	snprintf(heading, sizeof(heading), "Save password? %.40s", host);
+	fbtk_set_text(asking->text, heading);
+}
+
+static void forget_prompt(int i)
+{
+	vita_menu_close();
+	forgetting = i;
+	prompt_show(&prompts[PROMPT_FORGET]);
 }
 
 void vita_menu_text_prompt(void)

@@ -47,6 +47,9 @@ bool vita_menu_suggest(char **values, char **labels, int n);
 /** Ask what to do with the link or the image, or both, a long press chose. */
 void vita_menu_hold_prompt(bool link, bool image);
 
+/** Ask whether to keep the login just made at a site (vita_autofill_answer). */
+void vita_menu_login_prompt(const char *host);
+
 /** Ask what to do with the text a finger has selected. */
 void vita_menu_text_prompt(void);
 
