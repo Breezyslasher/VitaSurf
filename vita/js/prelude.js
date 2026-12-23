@@ -14506,7 +14506,7 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
   case 'notifications':case 'push':
    var p=W.Notification&&W.Notification.permission;
    return p==='granted'?'granted':p==='default'?'prompt':'denied';
-  case 'geolocation':return n.geolocation?'prompt':'denied';
+  case 'screen-wake-lock':return W.isSecureContext?'granted':'denied';
   default:return 'denied';}}
  var PS=new WeakMap();
  function PermissionStatus(){illegal();}

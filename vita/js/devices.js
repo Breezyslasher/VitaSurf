@@ -1,0 +1,218 @@
+/*
+ * Copyright 2026 VitaSurf contributors
+ *
+ * This file is part of VitaSurf, a PS Vita port of NetSurf.
+ * Licensed under the GNU General Public License version 2.
+ */
+
+/*
+ * What a page may ask of a device that this one does not give it
+ * (VitaSurf): where it is, a camera or a microphone, a stored credential,
+ * a voice. Pages call these without looking whether they are there, as
+ * every browser has them, and stopped at a TypeError; each now answers as
+ * a browser does with nothing to give or a user who said no. A unit run
+ * the first time a page uses one of them (lazy.js).
+ *
+ * PublicKeyCredential is not here, as pages offer a passkey where it is,
+ * and nor is RTCPeerConnection. A wake lock is granted: the screen stays on
+ * while a page is on it (vita/surface/vita.c).
+ */
+(function(){
+'use strict';
+var W = window, n = W.navigator, secure = !!W.isSecureContext, D = W.document;
+var reject = Promise.reject.bind(Promise), STATE = new WeakMap();
+
+function illegal(name){
+ return function(){ throw new TypeError("Failed to construct '" + name + "': Illegal constructor"); };
+}
+function named(name, C, parent){
+ Object.defineProperty(C, 'name', { value: name, configurable: true });
+ if (parent) C.prototype = Object.create(parent.prototype, { constructor: { value: C, writable: true, configurable: true } });
+ W[name] = C;
+ return C.prototype;
+}
+function failed(op, on, msg, name){
+ var text = "Failed to execute '" + op + "' on '" + on + "': " + msg;
+ return name ? new DOMException(text, name) : new TypeError(text);
+}
+function state(o){
+ var s = STATE.get(o);
+ if (!s) throw new TypeError('Illegal invocation');
+ return s;
+}
+function getters(proto, names){
+ names.split(' ').forEach(function(k){
+  Object.defineProperty(proto, k, { configurable: true, enumerable: true, get: function(){ return state(this)[k]; } });
+ });
+}
+/* an event handler attribute, which hears after what was there before it */
+function handler(proto, type){
+ Object.defineProperty(proto, 'on' + type, { configurable: true, enumerable: true,
+  get: function(){ return state(this)['on' + type] || null; },
+  set: function(f){
+   var s = state(this), me = this;
+   if (!s['hears' + type]) {
+    s['hears' + type] = true;
+    this.addEventListener(type, function(e){ var f = s['on' + type]; if (f) f.call(me, e); });
+   }
+   s['on' + type] = typeof f === 'function' ? f : null;
+  } });
+}
+function send(o, e){ o.dispatchEvent(NV.__vitaUaEvent(e)); }
+function soon(f){ setTimeout(f, 0); }
+
+/* --- where it is ------------------------------------------------------- */
+var GP = named('Geolocation', illegal('Geolocation')), watches = 0;
+var GEP = named('GeolocationPositionError', illegal('GeolocationPositionError'));
+getters(GEP, 'code message');
+getters(named('GeolocationPosition', illegal('GeolocationPosition')), 'coords timestamp');
+getters(named('GeolocationCoordinates', illegal('GeolocationCoordinates')),
+ 'latitude longitude altitude accuracy altitudeAccuracy heading speed');
+[['PERMISSION_DENIED', 1], ['POSITION_UNAVAILABLE', 2], ['TIMEOUT', 3]].forEach(function(c){
+ [GEP, W.GeolocationPositionError].forEach(function(o){
+  Object.defineProperty(o, c[0], { value: c[1], enumerable: true }); });
+});
+function refuse(op, args){
+ if (args.length < 1) throw failed(op, 'Geolocation', '1 argument required, but only 0 present.');
+ if (typeof args[0] !== 'function') throw failed(op, 'Geolocation', "parameter 1 is not of type 'Function'.");
+ if (args[1] !== undefined && args[1] !== null && typeof args[1] !== 'function')
+  throw failed(op, 'Geolocation', "parameter 2 is not of type 'Function'.");
+ var no = args[1];
+ if (no) soon(function(){
+  var e = Object.create(GEP);
+  STATE.set(e, { code: 1, message: secure ? 'User denied Geolocation' :
+   'Only secure origins are allowed (see: https://goo.gl/Y0ZkNV).' });
+  no(e);
+ });
+}
+GP.getCurrentPosition = function getCurrentPosition(successCallback){ refuse('getCurrentPosition', arguments); };
+GP.watchPosition = function watchPosition(successCallback){ refuse('watchPosition', arguments); return ++watches; };
+GP.clearWatch = function clearWatch(watchId){
+ if (arguments.length < 1) throw failed('clearWatch', 'Geolocation', '1 argument required, but only 0 present.');
+};
+
+var got = { geolocation: Object.create(GP) };
+
+if (secure) {
+ /* --- cameras and microphones ------------------------------------------ */
+ var MP = named('MediaDevices', illegal('MediaDevices'), EventTarget);
+ getters(named('MediaDeviceInfo', illegal('MediaDeviceInfo')), 'deviceId kind label groupId');
+ named('InputDeviceInfo', illegal('InputDeviceInfo'), W.MediaDeviceInfo).getCapabilities =
+  function getCapabilities(){ state(this); return {}; };
+ handler(MP, 'devicechange');
+ MP.enumerateDevices = function enumerateDevices(){ return Promise.resolve([]); };
+ MP.getSupportedConstraints = function getSupportedConstraints(){ return {}; };
+ MP.getUserMedia = function getUserMedia(constraints){
+  if (!constraints || (!constraints.audio && !constraints.video))
+   return reject(failed('getUserMedia', 'MediaDevices', 'At least one of audio and video must be requested'));
+  return reject(new DOMException('Requested device not found', 'NotFoundError'));
+ };
+ MP.getDisplayMedia = function getDisplayMedia(){ return reject(new DOMException('Not supported', 'NotSupportedError')); };
+ got.mediaDevices = Object.create(MP);
+ STATE.set(got.mediaDevices, {});
+
+ /* --- credentials ------------------------------------------------------- */
+ var CP = named('CredentialsContainer', illegal('CredentialsContainer'));
+ getters(named('Credential', illegal('Credential')), 'id type');
+ function asked(o, names){ return !!o && names.some(function(k){ return o[k] !== undefined; }); }
+ CP.get = function get(options){
+  if (!asked(options, ['password', 'federated', 'publicKey', 'otp', 'identity', 'digital']))
+   return reject(new DOMException('No credential type was specified in the request.', 'NotSupportedError'));
+  if (options.publicKey || options.identity || options.otp || options.digital)
+   return reject(new DOMException('The operation either timed out or was not allowed. See: ' +
+    'https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.', 'NotAllowedError'));
+  /* no password of this page's was ever kept through here */
+  return Promise.resolve(null);
+ };
+ CP.create = function create(options){
+  if (asked(options, ['publicKey'])) return reject(new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'));
+  return reject(new DOMException("Only exactly one of 'password', 'federated', and 'publicKey' " +
+   'credential types are currently supported.', 'NotSupportedError'));
+ };
+ CP.store = function store(credential){ return reject(new DOMException('Store operation not permitted for this credential.', 'NotSupportedError')); };
+ CP.preventSilentAccess = function preventSilentAccess(){ return Promise.resolve(); };
+ got.credentials = Object.create(CP);
+
+ /* --- the screen, which stays on --------------------------------------------- */
+ var WP = named('WakeLock', illegal('WakeLock'));
+ var SP = named('WakeLockSentinel', illegal('WakeLockSentinel'), EventTarget), locks = [];
+ getters(SP, 'type released');
+ handler(SP, 'release');
+ function letGo(l){
+  var s = state(l), i = locks.indexOf(l);
+  if (i >= 0) locks.splice(i, 1);
+  if (s.released) return;
+  s.released = true;
+  send(l, new Event('release'));
+ }
+ SP.release = function release(){ var me = this; state(me); return Promise.resolve().then(function(){ letGo(me); }); };
+ WP.request = function request(type){
+  type = type === undefined ? 'screen' : String(type);
+  if (type !== 'screen') return reject(failed('request', 'WakeLock', "The provided value '" + type +
+   "' is not a valid enum value of type WakeLockType."));
+  if (D.visibilityState !== 'visible') return reject(new DOMException('The requesting page is not visible', 'NotAllowedError'));
+  var l = Object.create(SP);
+  STATE.set(l, { type: 'screen', released: false });
+  if (!locks.length) D.addEventListener('visibilitychange', function gone(){
+   if (D.visibilityState === 'visible') return;
+   D.removeEventListener('visibilitychange', gone);
+   locks.slice().forEach(letGo);
+  });
+  locks.push(l);
+  return Promise.resolve(l);
+ };
+ got.wakeLock = Object.create(WP);
+}
+
+/* --- speech, of which it has no voice ----------------------------------------- */
+var UP = named('SpeechSynthesisUtterance', function SpeechSynthesisUtterance(text){
+ if (!(this instanceof W.SpeechSynthesisUtterance)) throw new TypeError("Failed to construct 'SpeechSynthesisUtterance': " +
+  "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ var u = Reflect.construct(EventTarget, [], new.target);
+ STATE.set(u, { text: text === undefined ? '' : String(text), lang: '', voice: null, volume: 1, rate: 1, pitch: 1 });
+ return u;
+}, EventTarget);
+[['text'], ['lang'], ['volume', 0, 1], ['rate', 0.1, 10], ['pitch', 0, 2]].forEach(function(a){
+ Object.defineProperty(UP, a[0], { configurable: true, enumerable: true,
+  get: function(){ return state(this)[a[0]]; },
+  set: function(v){
+   var s = state(this);
+   if (a.length === 1) { s[a[0]] = String(v); return; }
+   v = Number(v);
+   if (!isFinite(v)) throw new TypeError("Failed to set the '" + a[0] + "' property on 'SpeechSynthesisUtterance': The provided float value is non-finite.");
+   s[a[0]] = Math.min(a[2], Math.max(a[1], v));
+  } });
+});
+Object.defineProperty(UP, 'voice', { configurable: true, enumerable: true,
+ get: function(){ return state(this).voice; }, set: function(v){ if (v === null) state(this).voice = null; } });
+'start end error pause resume mark boundary'.split(' ').forEach(function(t){ handler(UP, t); });
+getters(named('SpeechSynthesisVoice', illegal('SpeechSynthesisVoice')), 'voiceURI name lang localService default');
+function speechEvent(name, parent, extra){
+ var C = function(type, init){
+  if (arguments.length < 2) throw new TypeError("Failed to construct '" + name + "': 2 arguments required, but only " + arguments.length + ' present.');
+  var e = Reflect.construct(parent, name === 'SpeechSynthesisEvent' ? [type, init] : [type, init], new.target || C), s = STATE.get(e) || {};
+  extra.forEach(function(k){ s[k[0]] = init[k[0]] === undefined ? k[1] : init[k[0]]; });
+  STATE.set(e, s);
+  return e;
+ };
+ getters(named(name, C, parent), extra.map(function(k){ return k[0]; }).join(' '));
+}
+speechEvent('SpeechSynthesisEvent', Event, [['utterance', null], ['charIndex', 0], ['charLength', 0], ['elapsedTime', 0], ['name', '']]);
+speechEvent('SpeechSynthesisErrorEvent', W.SpeechSynthesisEvent, [['error', 'synthesis-unavailable']]);
+var YP = named('SpeechSynthesis', illegal('SpeechSynthesis'), EventTarget);
+getters(YP, 'pending speaking paused');
+handler(YP, 'voiceschanged');
+YP.getVoices = function getVoices(){ return []; };
+YP.cancel = function cancel(){};
+YP.pause = function pause(){ state(this).paused = true; };
+YP.resume = function resume(){ state(this).paused = false; };
+YP.speak = function speak(utterance){
+ if (arguments.length < 1) throw failed('speak', 'SpeechSynthesis', '1 argument required, but only 0 present.');
+ if (!(utterance instanceof W.SpeechSynthesisUtterance)) throw failed('speak', 'SpeechSynthesis', "parameter 1 is not of type 'SpeechSynthesisUtterance'.");
+ soon(function(){ send(utterance, new W.SpeechSynthesisErrorEvent('error', { utterance: utterance, error: 'synthesis-unavailable' })); });
+};
+got.speechSynthesis = Object.create(YP);
+STATE.set(got.speechSynthesis, { pending: false, speaking: false, paused: false });
+
+NV.__vitaDevices = got;
+})();

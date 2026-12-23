@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<title>What a page may ask of a device</title>
+<script>
+/* Pages call these without looking whether they are there; the answers are
+ * a browser's with no camera and no voice, whose user refused the rest.
+ * Shapes and messages are Chrome's. Needs a secure context: a file: page or
+ * one of 127.0.0.1. */
+var left = 0;
+function ok(name, good, got) { console.log((good ? 'PASS ' : 'FAIL ') + name + (good ? '' : ': ' + got)); }
+function is(name, got, want) { ok(name, got === want, got + ' for ' + want); }
+function later(name, promise, want) {
+ left++;
+ promise.then(function(v) { return 'gave ' + v; }, function(e) { return e.name + ' ' + e.message; })
+  .then(function(got) { is(name, got, want); if (!--left) console.log('done'); });
+}
+function threw(name, f, want) {
+ try { f(); ok(name, false, 'nothing thrown'); } catch (e) { is(name, e.name + ' ' + e.message, want); }
+}
+['geolocation', 'mediaDevices', 'credentials', 'wakeLock'].forEach(function(k) {
+ var d = Object.getOwnPropertyDescriptor(Navigator.prototype, k);
+ ok(k + ' is a getter of Navigator', d && typeof d.get === 'function' && !d.set && d.enumerable, d);
+ is(k + ' is one object', navigator[k], navigator[k]);
+});
+is('constructor', navigator.geolocation instanceof Geolocation, true);
+is('MediaDevices hears events', navigator.mediaDevices instanceof EventTarget, true);
+is('no passkeys offered', typeof PublicKeyCredential, 'undefined');
+threw('Geolocation is no constructor', function() { new Geolocation(); },
+ "TypeError Failed to construct 'Geolocation': Illegal constructor");
+threw('a position for nobody', function() { navigator.geolocation.getCurrentPosition(); },
+ "TypeError Failed to execute 'getCurrentPosition' on 'Geolocation': 1 argument required, but only 0 present.");
+
+left++;
+var now = true;
+is('nothing comes back', navigator.geolocation.getCurrentPosition(function() { ok('no position', false, 'one given'); },
+ function(e) {
+  is('refused later', now, false);
+  is('refused', e.code + ' ' + e.message, '1 User denied Geolocation');
+  is('its code by name', e.code, e.PERMISSION_DENIED);
+  is('its tag', Object.prototype.toString.call(e), '[object GeolocationPositionError]');
+  if (!--left) console.log('done');
+ }), undefined);
+now = false;
+is('a watch has a number', typeof navigator.geolocation.watchPosition(function() {}), 'number');
+navigator.geolocation.clearWatch(1);
+
+later('no devices', navigator.mediaDevices.enumerateDevices().then(function(l) { return l.length; }), 'gave 0');
+later('no camera', navigator.mediaDevices.getUserMedia({ video: true }), 'NotFoundError Requested device not found');
+later('nothing asked for', navigator.mediaDevices.getUserMedia({}),
+ "TypeError Failed to execute 'getUserMedia' on 'MediaDevices': At least one of audio and video must be requested");
+later('no credential type', navigator.credentials.get(),
+ 'NotSupportedError No credential type was specified in the request.');
+later('no such lock', navigator.wakeLock.request('zz'),
+ "TypeError Failed to execute 'request' on 'WakeLock': The provided value 'zz' is not a valid enum value of type WakeLockType.");
+var heard = '';
+later('the screen kept on', navigator.wakeLock.request('screen').then(function(l) {
+ heard = l.type + ' ' + l.released;
+ l.onrelease = function(e) { heard += ' ' + e.type + ' ' + e.isTrusted; };
+ return l.release().then(function() { return heard + ' ' + l.released; });
+}), 'gave screen false release true true');
+
+is('no voices', speechSynthesis.getVoices().length, 0);
+var u = new SpeechSynthesisUtterance('hi');
+u.rate = 99;
+is('an utterance', [u.text, u.voice, u.volume, u.rate, u.pitch, u.onend].join(), 'hi,,1,10,1,');
+left++;
+u.onstart = function() { ok('does not speak', false, 'started'); };
+u.onerror = function(e) {
+ is('said it could not speak', Object.prototype.toString.call(e) + (e.utterance === u), '[object SpeechSynthesisErrorEvent]true');
+ if (!--left) console.log('done');
+};
+speechSynthesis.speak(u);
+threw('speaking a string', function() { speechSynthesis.speak('hi'); },
+ "TypeError Failed to execute 'speak' on 'SpeechSynthesis': parameter 1 is not of type 'SpeechSynthesisUtterance'.");
+</script>

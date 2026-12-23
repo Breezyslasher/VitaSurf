@@ -137,7 +137,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 14	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 15	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -31447,6 +31447,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_captions_js, sizeof(prelude_captions_js) - 1, NULL, 0 },
 	{ "mathml", BC_OWN_URL("mathml"), "<prelude-mathml>",
 	  prelude_mathml_js, sizeof(prelude_mathml_js) - 1, NULL, 0 },
+	{ "devices", BC_OWN_URL("devices"), "<prelude-devices>",
+	  prelude_devices_js, sizeof(prelude_devices_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then

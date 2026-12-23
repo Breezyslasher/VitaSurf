@@ -101,6 +101,12 @@ UNITS.captions={lazy:!!NV.__vitaMediaCaption,props:function(){
   'TextTrackCueList'],CW);}};
 UNITS.locks={lazy:!!W.isSecureContext&&!!NV.__vitaPeers,props:function(){
  return onWindow(['LockManager','Lock'],CW);}};
+UNITS.devices={lazy:!!W.document&&!!W.navigator,props:function(){
+ return onWindow(['Geolocation','GeolocationPosition','GeolocationCoordinates',
+  'GeolocationPositionError','SpeechSynthesis','SpeechSynthesisUtterance',
+  'SpeechSynthesisVoice','SpeechSynthesisEvent','SpeechSynthesisErrorEvent'].concat(
+  W.isSecureContext?['CredentialsContainer','Credential','MediaDevices',
+   'MediaDeviceInfo','InputDeviceInfo','WakeLock','WakeLockSentinel']:[]),CW);}};
 UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
@@ -130,6 +136,17 @@ function run(name,reason){
   if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();}}
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
 /* navigator's member is an accessor on its prototype (singletons.js) */
+/* what of a device a page may ask for, its unit run as one is read */
+function device(o,k){
+ var g={};
+ g['get '+k]=function(){
+  if(!NV.__vitaDevices)run('devices',k);
+  return NV.__vitaDevices[k];};
+ Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k]});}
+if(UNITS.devices.lazy){
+ device(W.navigator,'geolocation');device(W,'speechSynthesis');
+ if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
+  device(W.navigator,k);});}
 if(UNITS.locks.lazy&&W.navigator)
  Object.defineProperty(W.navigator,'locks',{configurable:true,enumerable:true,
   get:{'get locks':function(){

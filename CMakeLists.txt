@@ -191,6 +191,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # text tracks: TextTrack, VTTCue, <track> and WebVTT
     set(PRELUDE_CAPTIONS_PARTS vita/js/natives-open.js vita/js/captions.js
         vita/js/natives-close.js)
+    # geolocation, mediaDevices, credentials, wakeLock, speechSynthesis
+    set(PRELUDE_DEVICES_PARTS vita/js/natives-open.js vita/js/devices.js
+        vita/js/natives-close.js)
     # MathMLElement
     set(PRELUDE_MATHML_PARTS vita/js/natives-open.js vita/js/mathml.js
         vita/js/natives-close.js)
@@ -218,7 +221,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
         PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_LOCKS
-        PRELUDE_MATHML
+        PRELUDE_MATHML PRELUDE_DEVICES
         PRELUDE_CAPTIONS
         PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})

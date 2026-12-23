@@ -129,6 +129,8 @@ An interface whose prototype was made on an object its parent's prototype is not
 
 Transcend's consent script on vimeo.com takes `implementation`'s getter from Document.prototype and calls it, and threw before it made `window.airgap`, which the page reads, in build 1010's log (`tests/js/document-attributes.html`, 22 cases, every answer Chrome's, of which the build before fails 18).
 
+What the device does not give a page (`devices.js`, a unit run as one of them is first read): `navigator.geolocation` refuses every ask with code 1, and in a secure context `mediaDevices` lists nothing and finds no camera or microphone, `credentials` has no credential, and `speechSynthesis` has no voices and fails an utterance with an error event. Pages call these unchecked, and stopped at a TypeError while they were missing. A wake lock is granted and let go when the page is hidden, as the surface keeps the screen on while a page shows (`vita/surface/vita.c`). `PublicKeyCredential` and `RTCPeerConnection` stay undefined: pages offer a passkey or a call where they are there (`tests/js/devices.html`; messages and shapes are Chrome's).
+
 ## URL
 
 URL: `vita/js/url.c` is the URL Standard's basic URL parser in C, with the state override its setters use, the host parser (IPv4 and IPv6 addresses, opaque hosts, domains made ASCII by Punycode after UTS #46's mapping, done with QuickJS's own NFKC and lower-case tables), and application/x-www-form-urlencoded. `vita/js/url.js`, the first prelude part after the natives, makes URL (its parts in a private field, from `__vitaURLParse` and `__vitaURLSet`) and URLSearchParams (its pairs in a private field, kept in step with its URL both ways); the prelude reaches them through its own `URL` binding, not the interface object.
