@@ -20425,6 +20425,16 @@ typedef uint8_t (*sm_len_fn)(const css_computed_style *, css_fixed *,
 
 /** An offset or size that is a length, or a keyword for its other
  * values: \a set is the value that means a length. */
+/* the word a sizing property holds; each has the same numbers for them */
+static const char *sm_size_word(uint8_t type)
+{
+	static const char *const word[] = { "max-content", "min-content",
+		"fit-content", "stretch" };
+
+	return type >= CSS_WIDTH_MAX_CONTENT && type <= CSS_WIDTH_STRETCH ?
+			word[type - CSS_WIDTH_MAX_CONTENT] : NULL;
+}
+
 static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
 		const css_computed_style *s, const css_unit_ctx *uctx,
 		sm_len_fn fn, uint8_t set, const char *other)
@@ -20433,9 +20443,13 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
 	css_unit u = CSS_UNIT_PX;
 	char buf[SM_BUF];
 
-	if (fn(s, &v, &u) == set) {
+	uint8_t type = fn(s, &v, &u);
+
+	if (type == set) {
 		sm_length(buf, sizeof(buf), s, uctx, v, u);
 		sm_set(ctx, obj, name, buf);
+	} else if (sm_size_word(type) != NULL) {
+		sm_set(ctx, obj, name, sm_size_word(type));
 	} else if (other != NULL) {
 		sm_set(ctx, obj, name, other);
 	}
@@ -21715,18 +21729,26 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	if (box == NULL) {
 		css_fixed lv = 0;
 		css_unit lu = CSS_UNIT_PX;
+		uint8_t type = css_computed_width(s, &lv, &lu);
+		/* a word is the answer of what is not laid out alone */
+		bool none = css_computed_display(s, false) == CSS_DISPLAY_NONE;
 
-		if (css_computed_width(s, &lv, &lu) == CSS_WIDTH_SET &&
+		if (type == CSS_WIDTH_SET &&
 		    lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC) {
 			sm_length(buf, sizeof(buf), s, uctx, lv, lu);
 			sm_set(ctx, obj, "width", buf);
+		} else if (none && sm_size_word(type) != NULL) {
+			sm_set(ctx, obj, "width", sm_size_word(type));
 		}
 		lv = 0;
 		lu = CSS_UNIT_PX;
-		if (css_computed_height(s, &lv, &lu) == CSS_HEIGHT_SET &&
+		type = css_computed_height(s, &lv, &lu);
+		if (type == CSS_HEIGHT_SET &&
 		    lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC) {
 			sm_length(buf, sizeof(buf), s, uctx, lv, lu);
 			sm_set(ctx, obj, "height", buf);
+		} else if (none && sm_size_word(type) != NULL) {
+			sm_set(ctx, obj, "height", sm_size_word(type));
 		}
 	}
 	sm_len_prop(ctx, obj, "minWidth", s, uctx, css_computed_min_width,
