@@ -61,6 +61,9 @@
 #include "netsurf/mouse.h"
 #include "netsurf/window.h"
 #include "desktop/browser_history.h"
+#include "framebuffer/gui.h"
+#include "framebuffer/fbtk.h"
+#include "framebuffer/local_history.h"
 #include "desktop/browser_private.h"
 #include "desktop/scrollbar.h"
 #include "desktop/gui_internal.h"
@@ -3842,6 +3845,14 @@ bool vita_input_global_key(const nsfb_event_t *event)
 	/* the menu takes every button while it is open */
 	if (vita_menu_is_open()) {
 		return vita_menu_key(key, down);
+	}
+	/* out of the toolbar's history view without picking a page */
+	if (fb_local_history_is_open() &&
+	    (key == VITA_KEY_CANCEL || key == VITA_KEY_START)) {
+		if (down) {
+			fb_local_history_hide();
+		}
+		return true;
 	}
 
 	switch (key) {
