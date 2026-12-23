@@ -21001,6 +21001,33 @@ static void sm_counters(JSContext *ctx, JSValue obj, const char *name,
 	sm_set(ctx, obj, name, buf[0] != '\0' ? buf : "none");
 }
 
+/** A place from the text libcss keeps a gradient as: "500+12p". */
+static const char *sm_gradient_place(const char *p, char *out, size_t len)
+{
+	char *end;
+	long pos = strtol(p, &end, 10), px = 0;
+	char part[16];
+
+	if ((*end == '+' || *end == '-') && strtol(end, NULL, 10) != 0) {
+		px = strtol(end, &end, 10);
+		if (*end == 'p')
+			end++;
+	}
+	if (pos % 10 != 0)
+		snprintf(part, sizeof(part), "%s%d.%d%%", pos < 0 ? "-" : "",
+				(int) labs(pos / 10), (int) labs(pos % 10));
+	else
+		snprintf(part, sizeof(part), "%d%%", (int) (pos / 10));
+	if (px == 0)
+		snprintf(out, len, "%s", part);
+	else if (pos == 0)
+		snprintf(out, len, "%dpx", (int) px);
+	else
+		snprintf(out, len, "calc(%s %c %dpx)", part,
+				px < 0 ? '-' : '+', (int) labs(px));
+	return end;
+}
+
 /**
  * A gradient from the text libcss keeps one as (gradient.c there), as Chrome
  * writes it: "gradient:L45:ff0000ff@0,80ff0000@500+12p" is
@@ -21011,20 +21038,36 @@ static void sm_counters(JSContext *ctx, JSValue obj, const char *name,
  */
 static bool sm_gradient(char *out, size_t len, const char *spec)
 {
-	char kind = spec[0], colour[48], at[32];
+	static const char *const corner[] = { "left top", "right top",
+		"right bottom", "left bottom" };
+	static const char *const size[] = { NULL, "closest-side",
+		"closest-corner", "farthest-side" };
+	char kind = spec[0], colour[48], at[64];
+	char rx[48] = "", ry[48] = "", x[48] = "", y[48] = "", head[256] = "";
 	const char *p;
 	char *end;
 	long angle;
 	size_t n;
-	unsigned int stops = 1, i;
-	bool even = true;
+	unsigned int stops = 1, i, to = 4, extent = 0;
+	bool even = true, repeating = false, circle = false;
 
 	if (kind != 'L' && kind != 'R' && kind != 'C')
 		return false;
 	angle = strtol(spec + 1, &end, 10);
-	if (*end != ':')
-		return false;
-	spec = end + 1;
+	for (p = end; *p != ':'; ) {
+		switch (*p++) {
+		case 'r': repeating = true; break;
+		case 'o': circle = true; break;
+		case 't': to = (unsigned int) (*p++ - '0'); break;
+		case 's': extent = (unsigned int) (*p++ - '0'); break;
+		case 'w': p = sm_gradient_place(p, rx, sizeof(rx)); break;
+		case 'h': p = sm_gradient_place(p, ry, sizeof(ry)); break;
+		case 'x': p = sm_gradient_place(p, x, sizeof(x)); break;
+		case 'y': p = sm_gradient_place(p, y, sizeof(y)); break;
+		default: return false;
+		}
+	}
+	spec = p + 1;
 	for (p = spec; *p != '\0'; p++) {
 		if (*p == ',')
 			stops++;
@@ -21043,72 +21086,112 @@ static bool sm_gradient(char *out, size_t len, const char *spec)
 			p++;
 	}
 
-	n = (size_t) snprintf(out, len, "%s-gradient(", kind == 'L' ?
-			"linear" : kind == 'R' ? "radial" : "conic");
-	if (kind == 'L' && angle % 90 == 0 && angle != 180)
-		n += (size_t) snprintf(out + n, len - n, "to %s, ",
-				angle == 90 ? "right" : angle == 270 ?
-				"left" : "top");
-	else if (kind == 'L' && angle != 180)
-		n += (size_t) snprintf(out + n, len - n, "%ddeg, ",
-				(int) angle);
-	/* a conic one's start is not kept */
-	for (p = spec, i = 0; i < stops; i++) {
+	if (kind == 'L') {
+		if (to < 4)
+			snprintf(head, sizeof(head), "to %s", corner[to]);
+		else if (angle % 90 == 0 && angle != 180)
+			snprintf(head, sizeof(head), "to %s",
+					angle == 90 ? "right" : angle == 270 ?
+					"left" : "top");
+		else if (angle != 180)
+			snprintf(head, sizeof(head), "%ddeg", (int) angle);
+	} else {
+		if (kind == 'C' && angle != 0)
+			snprintf(head, sizeof(head), "from %ddeg", (int) angle);
+		else if (rx[0] != '\0')
+			snprintf(head, sizeof(head), circle ? "%s" : "%s %s",
+					rx, ry);
+		else if (kind == 'R')
+			snprintf(head, sizeof(head), "%s%s%s",
+					circle ? "circle" : "",
+					circle && extent > 0 && extent < 4 ?
+					" " : "", extent > 0 && extent < 4 ?
+					size[extent] : "");
+		if (x[0] != '\0') {
+			size_t h = strlen(head);
+
+			snprintf(head + h, sizeof(head) - h, "%sat %s %s",
+					h > 0 ? " " : "", x, y);
+		}
+	}
+	n = (size_t) snprintf(out, len, "%s%s-gradient(%s%s",
+			repeating ? "repeating-" : "", kind == 'L' ? "linear" :
+			kind == 'R' ? "radial" : "conic", head,
+			head[0] != '\0' ? ", " : "");
+	for (p = spec, i = 0; i < stops && n < len; i++) {
 		unsigned long argb = strtoul(p, &end, 16);
-		long pos, px = 0;
+		long pos;
+		const char *next;
 
 		if (*end != '@')
 			return false;
-		pos = strtol(end + 1, &end, 10);
-		if (*end == '+' || *end == '-') {
-			px = strtol(end, &end, 10);
-			if (*end == 'p')
-				end++;
-		}
+		pos = strtol(end + 1, NULL, 10);
+		at[0] = ' ';
+		next = sm_gradient_place(end + 1, at + 1, sizeof(at) - 1);
 		sm_colour(colour, sizeof(colour), (css_color) argb);
 		/* the ends as they are when nothing says where */
-		if (even || (px == 0 && ((i == 0 && pos == 0) ||
-				(i == stops - 1 && pos == 1000))))
+		if (even || (strchr(at, 'x') == NULL && ((i == 0 && pos == 0 &&
+				(!repeating || strtoul(next + 1, NULL, 16) !=
+					argb)) ||
+				 (i == stops - 1 && pos == 1000))))
 			at[0] = '\0';
-		else if (px != 0 && pos == 0)
-			snprintf(at, sizeof(at), " %dpx", (int) px);
-		else if (px != 0)
-			snprintf(at, sizeof(at), " calc(%d%% %c %dpx)",
-					(int) (pos / 10), px < 0 ? '-' : '+',
-					(int) labs(px));
-		else if (pos % 10 != 0)
-			snprintf(at, sizeof(at), " %d.%d%%", (int) (pos / 10),
-					(int) labs(pos % 10));
-		else
-			snprintf(at, sizeof(at), " %d%%", (int) (pos / 10));
 		n += (size_t) snprintf(out + n, len - n, "%s%s%s",
 				i > 0 ? ", " : "", colour, at);
 		if (n + 2 >= len)
 			return false;
-		p = end + 1;
+		p = next + 1;
 	}
+	if (n + 2 >= len)
+		return false;
 	out[n] = ')';
 	out[n + 1] = '\0';
 	return true;
 }
 
+/** One image as a property has it, in memory to free, or NULL. */
+static char *sm_one_image(const char *url, size_t length)
+{
+	size_t len = length + 8;
+	char *buf;
+
+	if (length > 9 && strncmp(url, "gradient:", 9) == 0) {
+		char spec[2048];
+
+		len = 3072;
+		buf = malloc(len);
+		if (buf == NULL || length - 9 >= sizeof(spec)) {
+			free(buf);
+			return NULL;
+		}
+		memcpy(spec, url + 9, length - 9);
+		spec[length - 9] = '\0';
+		if (!sm_gradient(buf, len, spec))
+			strcpy(buf, "none");
+		return buf;
+	}
+	buf = malloc(len);
+	if (buf == NULL)
+		return NULL;
+	if (length == 4 && memcmp(url, "none", 4) == 0) {
+		strcpy(buf, "none");
+	} else {
+		memcpy(buf, "url(\"", 5);
+		memcpy(buf + 5, url, length);
+		strcpy(buf + 5 + length, "\")");
+	}
+	return buf;
+}
+
 static void sm_url(JSContext *ctx, JSValue obj, const char *name,
 		lwc_string *url)
 {
-	size_t len;
-	char *buf;
+	const char *p, *next;
+	char *all = NULL;
 
 	if (sm_want != NULL && strcmp(sm_want, name) != 0)
 		return;
 	if (url == NULL) {
 		sm_set(ctx, obj, name, "none");
-		return;
-	}
-	if (strncmp(lwc_string_data(url), "gradient:", 9) == 0) {
-		char text[1024];
-
-		sm_set(ctx, obj, name, sm_gradient(text, sizeof(text),
-				lwc_string_data(url) + 9) ? text : "none");
 		return;
 	}
 	/* a gradient is kept as its function's text */
@@ -21117,13 +21200,125 @@ static void sm_url(JSContext *ctx, JSValue obj, const char *name,
 		sm_set(ctx, obj, name, lwc_string_data(url));
 		return;
 	}
-	len = lwc_string_length(url) + 8;
-	buf = malloc(len);
-	if (buf == NULL)
+	/* a background's layers are a line each */
+	for (p = lwc_string_data(url); p != NULL; p = next) {
+		char *one, *joined;
+
+		next = strchr(p, '\n');
+		one = sm_one_image(p, next != NULL ? (size_t) (next - p) :
+				strlen(p));
+		if (next != NULL)
+			next++;
+		if (one == NULL)
+			break;
+		if (all == NULL) {
+			all = one;
+			continue;
+		}
+		joined = malloc(strlen(all) + strlen(one) + 3);
+		if (joined != NULL)
+			sprintf(joined, "%s, %s", all, one);
+		free(all);
+		free(one);
+		all = joined;
+		if (all == NULL)
+			break;
+	}
+	if (all != NULL)
+		sm_set(ctx, obj, name, all);
+	free(all);
+}
+
+/** What a background's property holds, a value for each of its layers. */
+enum sm_bg { SM_BG_POSITION, SM_BG_X, SM_BG_Y, SM_BG_SIZE, SM_BG_REPEAT,
+	SM_BG_ORIGIN, SM_BG_CLIP };
+
+static void sm_background_list(JSContext *ctx, JSValue obj, const char *name,
+		const css_computed_style *s, const css_unit_ctx *uctx,
+		enum sm_bg what)
+{
+	static const char *const axis[] = { "repeat", "no-repeat", "space",
+		"round" };
+	struct css_background_layer l;
+	char out[1024], a[48], b[48];
+	size_t n = 0;
+	unsigned int i;
+
+	if (sm_want != NULL && strcmp(sm_want, name) != 0)
 		return;
-	snprintf(buf, len, "url(\"%s\")", lwc_string_data(url));
-	sm_set(ctx, obj, name, buf);
-	free(buf);
+	out[0] = '\0';
+	for (i = 0; css_computed_background_layer(s, i, &l) || i == 0; i++) {
+		const char *word = NULL;
+
+		a[0] = b[0] = '\0';
+		switch (what) {
+		case SM_BG_X:
+			sm_length(a, sizeof(a), s, uctx, l.x, l.x_unit);
+			break;
+		case SM_BG_Y:
+			sm_length(a, sizeof(a), s, uctx, l.y, l.y_unit);
+			break;
+		case SM_BG_POSITION:
+			sm_length(a, sizeof(a), s, uctx, l.x, l.x_unit);
+			sm_length(b, sizeof(b), s, uctx, l.y, l.y_unit);
+			break;
+		case SM_BG_SIZE:
+			if (l.size == CSS_BACKGROUND_SIZE_COVER)
+				word = "cover";
+			else if (l.size == CSS_BACKGROUND_SIZE_CONTAIN)
+				word = "contain";
+			else if (l.size != CSS_BACKGROUND_SIZE_SET ||
+					(l.width == 0 && l.height == 0))
+				word = "auto";
+			if (word != NULL)
+				break;
+			/* libcss encodes an axis left auto as a length of 0 */
+			strcpy(a, "auto");
+			strcpy(b, "auto");
+			if (l.width != 0)
+				sm_length(a, sizeof(a), s, uctx, l.width,
+						l.width_unit);
+			if (l.height != 0)
+				sm_length(b, sizeof(b), s, uctx, l.height,
+						l.height_unit);
+			break;
+		case SM_BG_REPEAT:
+			/* one word when the axes say it in one, as Chrome
+			 * writes it: repeat-x, repeat-y, or both the same */
+			if (l.repeat_x > 3 || l.repeat_y > 3)
+				l.repeat_x = l.repeat_y = 0;
+			if (l.repeat_x == 0 && l.repeat_y == 1) {
+				word = "repeat-x";
+			} else if (l.repeat_x == 1 && l.repeat_y == 0) {
+				word = "repeat-y";
+			} else {
+				strcpy(a, axis[l.repeat_x]);
+				if (l.repeat_x != l.repeat_y)
+					strcpy(b, axis[l.repeat_y]);
+			}
+			break;
+		case SM_BG_ORIGIN:
+			word = l.origin == CSS_BACKGROUND_ORIGIN_BORDER_BOX ?
+				"border-box" : l.origin ==
+				CSS_BACKGROUND_ORIGIN_CONTENT_BOX ?
+				"content-box" : "padding-box";
+			break;
+		case SM_BG_CLIP:
+			word = l.clip == CSS_BACKGROUND_CLIP_PADDING_BOX ?
+				"padding-box" : l.clip ==
+				CSS_BACKGROUND_CLIP_CONTENT_BOX ?
+				"content-box" : l.clip ==
+				CSS_BACKGROUND_CLIP_TEXT ? "text" :
+				"border-box";
+			break;
+		}
+		n += (size_t) snprintf(out + n, sizeof(out) - n, "%s%s%s%s",
+				i > 0 ? ", " : "", word != NULL ? word : a,
+				b[0] != '\0' ? " " : "", b);
+		if (n >= sizeof(out))
+			break;
+	}
+	sm_set(ctx, obj, name, out);
 }
 
 /* The dashes of a stroke, which the style holds as numbers of pixels
@@ -21897,40 +22092,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			sm_set(ctx, obj, "aspectRatio", "auto");
 		}
 	}
-	/* background-size */
-	{
-		css_fixed bw = 0, bh = 0;
-		css_unit bwu = CSS_UNIT_PX, bhu = CSS_UNIT_PX;
-		uint8_t bs2 = css_computed_background_size(s, &bw, &bwu,
-				&bh, &bhu);
+	sm_background_list(ctx, obj, "backgroundSize", s, uctx, SM_BG_SIZE);
 
-		if (bs2 == CSS_BACKGROUND_SIZE_COVER)
-			sm_set(ctx, obj, "backgroundSize", "cover");
-		else if (bs2 == CSS_BACKGROUND_SIZE_CONTAIN)
-			sm_set(ctx, obj, "backgroundSize", "contain");
-		else if (bs2 == CSS_BACKGROUND_SIZE_SET) {
-			char wb[32], hb[32];
-
-			/* libcss encodes a per-axis auto as a length of 0 */
-			if (bw == 0)
-				strcpy(wb, "auto");
-			else
-				sm_length(wb, sizeof(wb), s, uctx, bw, bwu);
-			if (bh == 0)
-				strcpy(hb, "auto");
-			else
-				sm_length(hb, sizeof(hb), s, uctx, bh, bhu);
-			/* Chrome drops a trailing auto */
-			if (strcmp(hb, "auto") == 0)
-				sm_set(ctx, obj, "backgroundSize", wb);
-			else {
-				snprintf(buf, sizeof(buf), "%s %s", wb, hb);
-				sm_set(ctx, obj, "backgroundSize", buf);
-			}
-		} else {
-			sm_set(ctx, obj, "backgroundSize", "auto");
-		}
-	}
 	/* box-shadow (the first shadow libcss keeps): colour x y blur spread */
 	{
 		css_fixed x = 0, y = 0, blur = 0, spread = 0;
@@ -22130,31 +22293,15 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			css_computed_list_style_type(s));
 
 	/* the box's paint */
-	{
-		/* one word when the axes say it in one, as Chrome writes
-		 * it: repeat-x, repeat-y, or both the same */
-		static const char *const axis[] = { "repeat", "no-repeat",
-			"space", "round" };
-		uint8_t rx = 0, ry = 0;
-
-		css_computed_background_repeat_axes(s, &rx, &ry);
-		if (rx > 3 || ry > 3)
-			rx = ry = 0;
-		if (rx == ry)
-			snprintf(buf, sizeof(buf), "%s", axis[rx]);
-		else if (rx == 0 && ry == 1)
-			snprintf(buf, sizeof(buf), "repeat-x");
-		else if (rx == 1 && ry == 0)
-			snprintf(buf, sizeof(buf), "repeat-y");
-		else
-			snprintf(buf, sizeof(buf), "%s %s", axis[rx],
-					axis[ry]);
-		sm_set(ctx, obj, "backgroundRepeat", buf);
-	}
-	SM_ENUM("backgroundOrigin", sm_background_box,
-			css_computed_background_origin(s));
-	SM_ENUM("backgroundClip", sm_background_clip,
-			css_computed_background_clip(s));
+	sm_background_list(ctx, obj, "backgroundRepeat", s, uctx,
+			SM_BG_REPEAT);
+	sm_background_list(ctx, obj, "backgroundOrigin", s, uctx,
+			SM_BG_ORIGIN);
+	sm_background_list(ctx, obj, "backgroundClip", s, uctx, SM_BG_CLIP);
+	sm_background_list(ctx, obj, "backgroundPosition", s, uctx,
+			SM_BG_POSITION);
+	sm_background_list(ctx, obj, "backgroundPositionX", s, uctx, SM_BG_X);
+	sm_background_list(ctx, obj, "backgroundPositionY", s, uctx, SM_BG_Y);
 	SM_ENUM("backgroundBlendMode", sm_blend_mode,
 			css_computed_background_blend_mode(s));
 	SM_ENUM("fontVariantNumeric", sm_variant_numeric,
@@ -22401,16 +22548,6 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			h = 0, hu = CSS_UNIT_PX;
 		sm_length(hb, sizeof(hb), s, uctx, h, hu);
 		sm_set(ctx, obj, "outlineOffset", hb);
-
-		h = vv = 0;
-		hu = vu = CSS_UNIT_PCT;
-		css_computed_background_position(s, &h, &hu, &vv, &vu);
-		sm_length(hb, sizeof(hb), s, uctx, h, hu);
-		sm_length(vb, sizeof(vb), s, uctx, vv, vu);
-		snprintf(buf, sizeof(buf), "%s %s", hb, vb);
-		sm_set(ctx, obj, "backgroundPosition", buf);
-		sm_set(ctx, obj, "backgroundPositionX", hb);
-		sm_set(ctx, obj, "backgroundPositionY", vb);
 
 		/* tab-size: a number of spaces or a length (VitaSurf) */
 		h = INTTOFIX(8);

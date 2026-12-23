@@ -11,12 +11,17 @@ The harness prints what it is asked to plot (VITASURF_PLOT_STYLE); the
 filled rectangles and polygons are replayed within their clips, and the last
 one over each point is its colour. Text, images and curves are not replayed,
 so a page keeps its points clear of them.
+
+A page that says "painted:" in place of "paint:" is drawn with the painter the
+framebuffer has (VITASURF_PLOT_PAINT), pictures and gradients with it, and a
+colour may be 8 out in each of red, green and blue.
 """
 import glob
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,9 +29,11 @@ NETSURF = os.path.join(HERE, '../../deps/netsurf')
 SECONDS = float(os.environ.get('SECS', '3'))
 
 
-def plots(page):
+def plots(page, picture=None):
     env = dict(os.environ, VITASURF_PLOT_STYLE='1',
                VITASURF_WIN_SIZE='960x544', NO_PROXY='*')
+    if picture:
+        env['VITASURF_PLOT_PAINT'] = picture
     p = subprocess.Popen(['./nsmonkey', '--enable_javascript=1'], cwd=NETSURF,
                          env=env, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -87,16 +94,36 @@ def colours(text, points):
     return got
 
 
+def painted(page, points):
+    with tempfile.TemporaryDirectory() as d:
+        plots(page, d + '/page.ppm')
+        data = open(d + '/page.ppm', 'rb').read()
+    head, data = data.split(b'\n', 1)
+    width = int(head.split()[1])
+    return {(x, y): '#' + data[(y * width + x) * 3:][:3].hex()
+            for x, y in points}
+
+
+def near(a, b):
+    return all(abs(int(a[i:i + 2], 16) - int(b[i:i + 2], 16)) <= 8
+               for i in (1, 3, 5))
+
+
 def main(pages):
     bad = 0
     for page in pages or sorted(glob.glob(HERE + '/*.html')):
         page = os.path.abspath(page)
-        m = re.search(r'<!-- paint: (.*?) -->', open(page).read(), re.S)
+        m = re.search(r'<!-- paint(ed)?:\s(.*?)\s-->', open(page).read(), re.S)
         want = {}
-        for w in m.group(1).split():
+        for w in m.group(2).split():
             at, colour = w.split('=')
             want[tuple(int(v) for v in at.split(','))] = colour
-        got = colours(plots(page), want)
+        if m.group(1):
+            got = painted(page, want)
+            got = {k: want[k] if near(got[k], want[k]) else got[k]
+                   for k in want}
+        else:
+            got = colours(plots(page), want)
         wrong = ['%d,%d is %s, not %s' % (k + (got[k], want[k]))
                  for k in want if got[k] != want[k]]
         bad += bool(wrong)
