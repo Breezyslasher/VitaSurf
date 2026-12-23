@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<title>Positioned boxes in a line have no part in its size</title>
+<style>
+body{margin:0}
+p{margin:16px 0;height:20px}
+i{display:inline-block;width:20px;height:10px;vertical-align:top}
+.a{position:absolute}
+#w{line-height:10px;font-size:0}
+</style>
+<div id=w></div>
+<script>
+/* The width of a box round a badge that is absolutely positioned or fixed,
+ * and where a block after one alone is: the numbers are Chrome's. */
+var CASES = [
+ ['a float', '<div id=t style="float:left"><i></i><i class=a style="width:100px"></i></div>', 20],
+ ['an inline-block', '<div id=t style="display:inline-block"><i></i><span class=a style="right:0;top:0"><i></i><i></i></span></div>', 20],
+ ['the badge first', '<div id=t style="float:left"><i class=a style="width:100px"></i><i></i></div>', 20],
+ ['the badge alone', '<div id=t style="float:left"><i class=a style="width:100px"></i></div>', 0],
+ ['a line that may not wrap', '<div id=t style="float:left;white-space:nowrap"><i></i><i class=a style="width:100px"></i><i></i></div>', 40],
+ ['a fixed badge', '<div id=t style="float:left"><i></i><i style="position:fixed;width:100px"></i></div>', 20],
+ ['a table cell', '<table cellpadding=0 cellspacing=0><tr><td id=t><i></i><i class=a style="width:100px"></i></td></table>', 20],
+ ['a flex item', '<div style="display:flex"><div id=t><i></i><i class=a style="width:100px"></i></div></div>', 20],
+ ['a button', '<button id=t style="padding:0;border:0"><i></i><span class=a><i></i></span></button>', 20],
+ ['margins past a badge', '<p></p><i class=a></i><p id=t></p>', 52, 1],
+ ['margins past a block of a badge', '<p></p><div><i class=a></i></div><p id=t></p>', 52, 1],
+];
+window.onload = function() {
+ var w = document.getElementById('w');
+ CASES.forEach(function(c) {
+  w.innerHTML = c[1];
+  var r = document.getElementById('t').getBoundingClientRect(), got = c[3] ? r.top : r.width;
+  console.log(got === c[2] ? 'PASS ' + c[0] : 'FAIL ' + c[0] + ': ' + got + ' for ' + c[2]);
+ });
+ console.log('done');
+};
+</script>
