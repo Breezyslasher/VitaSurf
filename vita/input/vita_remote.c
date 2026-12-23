@@ -74,6 +74,10 @@ static void remote_do(const char *line)
 		vita_surface_inject_touch(x0, y0, x1, y1, ms);
 	} else if (strcmp(line, "flush") == 0) {
 		vita_log_flush();
+	} else if (strcmp(line, "fault") == 0) {
+		/* does a crash write itself down (vita_crash.c)? */
+		vita_log_flush();
+		*(volatile unsigned int *)0xFFFFFFF0 = 0;
 	} else if (strcmp(line, "quit") == 0) {
 		vita_surface_request_quit();
 	} else {
