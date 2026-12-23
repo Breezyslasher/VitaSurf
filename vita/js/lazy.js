@@ -61,7 +61,8 @@ UNITS.streams={lazy:true,props:function(){
   'ReadableStreamBYOBRequest','WritableStream','WritableStreamDefaultWriter',
   'WritableStreamDefaultController','TransformStream',
   'TransformStreamDefaultController','CountQueuingStrategy',
-  'ByteLengthQueuingStrategy','TextDecoderStream','TextEncoderStream'],CW)
+  'ByteLengthQueuingStrategy','TextDecoderStream','TextEncoderStream',
+  'CompressionStream','DecompressionStream'],CW)
   .concat(onWindow(['ReadableByteStreamController'],CWE));}};
 UNITS.idb={lazy:!!NV.__vitaIdbNeeds,props:function(){
  return onWindow(['IDBFactory','IDBRequest','IDBOpenDBRequest','IDBDatabase',

@@ -239,12 +239,13 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # url.c is the URL Standard's parser, which URL is built on
     # ifaces.c gives the interfaces their WebIDL shapes for the prelude
     # xmldoc.c parses XML documents for script, with expat
+    # zstream.c is zlib for script's CompressionStream
     # blobfetch.c fetches blob: addresses, the names of script's Blobs
     target_sources(${PROJECT_NAME} PRIVATE vita/js/qjs.c vita/js/qjs_alloc.c
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
         vita/js/worklet.c vita/js/xmldoc.c
-        vita/js/blobfetch.c
+        vita/js/blobfetch.c vita/js/zstream.c
         vita/js/precompile_alloc.c
         vita/js/precompile2_alloc.c)
     # audio and video: containers, the system's decoders, the mixer and

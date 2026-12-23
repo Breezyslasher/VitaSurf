@@ -91,6 +91,8 @@ UIEvent|Event|r|1|1|
 CompositionEvent|UIEvent|r|1|1|
 ContentVisibilityAutoStateChangeEvent|Event|r|1|1|
 CountQueuingStrategy|Object|r|1|1|
+CompressionStream|Object|r|1|1|
+DecompressionStream|Object|r|1|1|
 CustomElementRegistry|Object|i|0|1|
 CustomEvent|Event|r|1|1|
 CustomStateSet|Object|i|0|1|

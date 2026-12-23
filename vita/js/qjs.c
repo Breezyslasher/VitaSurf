@@ -76,6 +76,7 @@
 #include "vita_input.h"
 #include "qjs_alloc.h"
 #include "subtle.h"
+#include "zstream.h"
 #include "intl.h"
 #include "wasm.h"
 #include "websocket.h"
@@ -30172,6 +30173,7 @@ static bool setup_globals(jsthread *thread)
 			  JS_NewCFunction(ctx, win_vita_parse_document,
 					  "__vitaParseDocument", 1));
 	vita_subtle_register(ctx, global);
+	vita_zstream_register(ctx, global);
 	vita_wasm_register(ctx, global);
 	vita_intl_register(ctx, global);
 	JS_SetPropertyStr(ctx, global, "__vitaFrameGlobal",
@@ -30880,6 +30882,7 @@ static nserror heap_start(jsheap *ret)
 	JS_NewClass(ret->rt, doc_class_id, &doc_class);
 	JS_NewClassID(ret->rt, &winprops_class_id);
 	JS_NewClass(ret->rt, winprops_class_id, &winprops_class);
+	vita_zstream_class(ret->rt);
 	return NSERROR_OK;
 }
 
