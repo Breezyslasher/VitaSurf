@@ -107,7 +107,8 @@ libpng development packages. `.github/workflows/build.yml` is the reference.
 
     vdpm zlib bzip2 libpng libjpeg-turbo freetype zstd mbedtls curl-mbedtls expat libvita2d libwebp
     git submodule update --init --recursive
-    for s in freetype-woff2 libjpeg-simd curl-http2 quickjs wamr deps netsurf; do
+    for s in freetype-woff2 harfbuzz av-codecs libjpeg-simd curl-http2 quickjs wamr \
+             deps netsurf; do
         ./scripts/build-$s.sh
     done
     cmake -B build -DCMAKE_TOOLCHAIN_FILE=$VITASDK/share/vita.toolchain.cmake

@@ -217,6 +217,7 @@ void vita_log_image_decoders(void)
 		{ "image/x-icon",	"ico" },
 		{ "image/svg+xml",	"svg" },
 		{ "image/webp",		"webp" },
+		{ "image/avif",		"avif" },
 		{ "image/jxl",		"jxl" },
 	};
 	char have[256];

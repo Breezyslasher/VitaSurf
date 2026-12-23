@@ -1,0 +1,479 @@
+diff --git a/Makefile b/Makefile
+index d6ba683..d185401 100644
+--- a/Makefile
++++ b/Makefile
+@@ -157,6 +157,7 @@ $(eval $(call pkg_config_find_and_add_enabled,OPENSSL,openssl,OpenSSL))
+ $(eval $(call pkg_config_find_and_add_enabled,UTF8PROC,libutf8proc,utf8))
+ $(eval $(call pkg_config_find_and_add_enabled,JPEGXL,libjxl,JPEGXL))
+ $(eval $(call pkg_config_find_and_add_enabled,WEBP,libwebp,WEBP))
++$(eval $(call feature_switch,AVIF,AVIF,-DWITH_AVIF,,-UWITH_AVIF,))
+ $(eval $(call pkg_config_find_and_add_enabled,PNG,libpng,PNG))
+ $(eval $(call pkg_config_find_and_add_enabled,BMP,libnsbmp,BMP))
+ $(eval $(call pkg_config_find_and_add_enabled,GIF,libnsgif,GIF))
+diff --git a/Makefile.defaults b/Makefile.defaults
+index 76bc2e7..95c4446 100644
+--- a/Makefile.defaults
++++ b/Makefile.defaults
+@@ -67,6 +67,10 @@ NETSURF_USE_VIDEO := NO
+ # Valid options: YES, NO, AUTO
+ NETSURF_USE_WEBP := AUTO
+ 
++# Show AVIFs, which VitaSurf's vita/media/avif.c decodes.
++# Valid options: YES, NO
++NETSURF_USE_AVIF := NO
++
+ # Enable NetSurf's use of duktape for javascript
+ # Valid options: YES, NO
+ NETSURF_USE_DUKTAPE := YES
+diff --git a/content/handlers/html/image_source.c b/content/handlers/html/image_source.c
+index 85f13ad..ec6f7f3 100644
+--- a/content/handlers/html/image_source.c
++++ b/content/handlers/html/image_source.c
+@@ -541,6 +541,11 @@ static bool type_supported(dom_string *type)
+ 			}
+ 		}
+ 	}
++	/* An AVIF is shown where it is all there is (VitaSurf), but takes
++	 * several times as long to decode as the JPEG or the WebP that a
++	 * page has beside it, and a source may be passed over. */
++	if (len == 10 && strncasecmp(t, "image/avif", 10) == 0)
++		return false;
+ 	if (lwc_intern_string(t, len, &mime) != lwc_error_ok)
+ 		return false;
+ 	ct = content_factory_type_from_mime_type(mime);
+diff --git a/content/handlers/image/Makefile b/content/handlers/image/Makefile
+index ac052b3..c1efb8f 100644
+--- a/content/handlers/image/Makefile
++++ b/content/handlers/image/Makefile
+@@ -14,5 +14,6 @@ S_IMAGE_$(NETSURF_USE_NSSVG) += svg.c
+ S_IMAGE_$(NETSURF_USE_RSVG) += rsvg$(RSVG_API).c
+ S_IMAGE_$(NETSURF_USE_VIDEO) += video.c
+ S_IMAGE_$(NETSURF_USE_WEBP) += webp.c
++S_IMAGE_$(NETSURF_USE_AVIF) += nsavif.c
+ 
+ S_IMAGE := $(S_IMAGE_YES)
+diff --git a/content/handlers/image/image.c b/content/handlers/image/image.c
+index 475d518..72c57dd 100644
+--- a/content/handlers/image/image.c
++++ b/content/handlers/image/image.c
+@@ -38,6 +38,7 @@
+ #include "image/rsvg.h"
+ #include "image/svg.h"
+ #include "image/webp.h"
++#include "image/nsavif.h"
+ #include "image/image.h"
+ 
+ /**
+@@ -109,6 +110,12 @@ nserror image_init(void)
+ 		return error;
+ #endif
+ 
++#ifdef WITH_AVIF
++	error = nsavif_init();
++	if (error != NSERROR_OK)
++		return error;
++#endif
++
+ 	return error;
+ }
+ 
+diff --git a/content/handlers/image/nsavif.c b/content/handlers/image/nsavif.c
+new file mode 100644
+index 0000000..e6180ae
+--- /dev/null
++++ b/content/handlers/image/nsavif.c
+@@ -0,0 +1,239 @@
++/*
++ * Copyright 2026 VitaSurf contributors
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * implementation of content handling for image/avif
++ *
++ * The file is read and decoded by VitaSurf's vita/media/avif.c, with dav1d.
++ * Image cache handling is performed by the generic NetSurf handler.
++ */
++
++#include <stdbool.h>
++#include <stdlib.h>
++
++#include "avif.h"
++
++#include "utils/utils.h"
++#include "utils/log.h"
++#include "utils/messages.h"
++#include "netsurf/bitmap.h"
++#include "content/llcache.h"
++#include "content/content_protected.h"
++#include "content/content_factory.h"
++#include "desktop/gui_internal.h"
++#include "desktop/bitmap.h"
++
++#include "image/image_cache.h"
++
++#include "image/nsavif.h"
++
++/**
++ * Content create entry point.
++ *
++ * create a content object for the avif
++ */
++static nserror
++avif_create(const content_handler *handler,
++	      lwc_string *imime_type,
++	      const struct http_parameter *params,
++	      llcache_handle *llcache,
++	      const char *fallback_charset,
++	      bool quirks,
++	      struct content **c)
++{
++	struct content *avif_c; /* avif content object */
++	nserror res;
++
++	avif_c = calloc(1, sizeof(struct content));
++	if (avif_c == NULL) {
++		return NSERROR_NOMEM;
++	}
++
++	res = content__init(avif_c,
++			    handler,
++			    imime_type,
++			    params,
++			    llcache,
++			    fallback_charset,
++			    quirks);
++	if (res != NSERROR_OK) {
++		free(avif_c);
++		return res;
++	}
++
++	*c = avif_c;
++
++	return NSERROR_OK;
++}
++
++/**
++ * create a bitmap from AVIF content.
++ *
++ * What is far larger than it is wanted is averaged down as its planes are
++ * turned into pixels, so the whole of it is never held as both.
++ */
++static struct bitmap *
++avif_cache_convert(struct content *c)
++{
++	const uint8_t *data;
++	size_t size;
++	struct avif_info info;
++	struct bitmap *bitmap, *smaller;
++	uint8_t *pixels;
++	bitmap_fmt_t fmt = { .layout = BITMAP_LAYOUT_R8G8B8A8 };
++	int width, height, want_width, want_height, shrink = 1;
++
++	data = content__get_source_data(c, &size);
++	if (!vita_avif_info(data, size, &info)) {
++		return NULL;
++	}
++	want_width = info.width;
++	want_height = info.height;
++	if (image_cache_decode_size_for(c, info.width, info.height,
++					&want_width, &want_height)) {
++		while (shrink < 8 &&
++		       info.width / (shrink * 2) >= want_width &&
++		       info.height / (shrink * 2) >= want_height) {
++			shrink *= 2;
++		}
++	}
++	/* what is opaque is the same either way: no pass over it */
++	fmt.pma = info.alpha ? info.premultiplied : bitmap_fmt.pma;
++
++	for (;;) {
++		width = (info.width + shrink - 1) / shrink;
++		height = (info.height + shrink - 1) / shrink;
++		bitmap = guit->bitmap->create(width, height,
++				info.alpha ? BITMAP_NONE : BITMAP_OPAQUE);
++		if (bitmap == NULL) {
++			return NULL;
++		}
++		pixels = guit->bitmap->get_buffer(bitmap);
++		if (pixels != NULL &&
++		    vita_avif_decode(data, size, shrink, pixels,
++				     guit->bitmap->get_rowstride(bitmap))) {
++			break;
++		}
++		guit->bitmap->destroy(bitmap);
++		if (pixels == NULL || shrink == 1) {
++			return NULL;
++		}
++		/* a grid whose tiles do not divide so */
++		shrink = 1;
++	}
++	bitmap_format_to_client(bitmap, &fmt);
++	guit->bitmap->modified(bitmap);
++
++	if (want_width < width && want_height < height) {
++		smaller = image_cache_shrink(bitmap, want_width, want_height);
++		if (smaller != NULL) {
++			guit->bitmap->destroy(bitmap);
++			bitmap = smaller;
++		}
++	}
++	return bitmap;
++}
++
++/**
++ * Convert the avif source data content.
++ *
++ * This ensures there is valid avif source data in the content object
++ *  and then adds it to the image cache ready to be converted on
++ *  demand.
++ *
++ * \param c The avif content object
++ * \return true on successful processing of the avif content else false
++ */
++static bool avif_convert(struct content *c)
++{
++	const uint8_t *data;
++	size_t size;
++	struct avif_info info;
++
++	data = content__get_source_data(c, &size);
++	if (!vita_avif_info(data, size, &info)) {
++		NSLOG(netsurf, INFO, "no AVIF picture: %p", c);
++		content_broadcast_error(c, NSERROR_INVALID, NULL);
++		return false;
++	}
++
++	c->width = info.width;
++	c->height = info.height;
++	c->size = c->width * c->height * 4;
++
++	image_cache_add(c, NULL, avif_cache_convert);
++	/* its convert reads only the source data (VitaSurf) */
++	image_cache_set_threadsafe(c);
++
++	content_set_ready(c);
++	content_set_done(c);
++
++	return true;
++}
++
++/**
++ * Clone content.
++ */
++static nserror avif_clone(const struct content *old, struct content **new_c)
++{
++	struct content *avif_c; /* cloned avif content */
++	nserror res;
++
++	avif_c = calloc(1, sizeof(struct content));
++	if (avif_c == NULL) {
++		return NSERROR_NOMEM;
++	}
++
++	res = content__clone(old, avif_c);
++	if (res != NSERROR_OK) {
++		content_destroy(avif_c);
++		return res;
++	}
++
++	/* re-convert if the content is ready */
++	if ((old->status == CONTENT_STATUS_READY) ||
++	    (old->status == CONTENT_STATUS_DONE)) {
++		if (avif_convert(avif_c) == false) {
++			content_destroy(avif_c);
++			return NSERROR_CLONE_FAILED;
++		}
++	}
++
++	*new_c = avif_c;
++
++	return NSERROR_OK;
++}
++
++static const content_handler avif_content_handler = {
++	.create = avif_create,
++	.data_complete = avif_convert,
++	.destroy = image_cache_destroy,
++	.redraw = image_cache_redraw,
++	.clone = avif_clone,
++	.get_internal = image_cache_get_internal,
++	.type = image_cache_content_type,
++	.is_opaque = image_cache_is_opaque,
++	.no_share = false,
++};
++
++static const char *avif_types[] = {
++	"image/avif"
++};
++
++CONTENT_FACTORY_REGISTER_TYPES(nsavif, avif_types, avif_content_handler);
+diff --git a/content/handlers/image/nsavif.h b/content/handlers/image/nsavif.h
+new file mode 100644
+index 0000000..e24f029
+--- /dev/null
++++ b/content/handlers/image/nsavif.h
+@@ -0,0 +1,29 @@
++/*
++ * Copyright 2019 Vincent Sanders <vince@netsurf-browser.org>
++ *
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * Interface to image/avif content handlers
++ */
++
++#ifndef _NETSURF_IMAGE_AVIF_H_
++#define _NETSURF_IMAGE_AVIF_H_
++
++nserror nsavif_init(void);
++
++#endif
+diff --git a/content/handlers/image/png.c b/content/handlers/image/png.c
+index 87bd402..cfe3827 100644
+--- a/content/handlers/image/png.c
++++ b/content/handlers/image/png.c
+@@ -584,6 +584,12 @@ static bool nspng_convert(struct content *c)
+ 	/* clean up png structures */
+ 	png_destroy_read_struct(&png_c->png, &png_c->info, 0);
+ 
++	/* a file that ended before its picture began (VitaSurf) */
++	if (c->width <= 0 || c->height <= 0) {
++		content_broadcast_error(c, NSERROR_PNG_ERROR, NULL);
++		return false;
++	}
++
+ 	/* set title text */
+ 	title = messages_get_buff("PNGTitle",
+ 			nsurl_access_leaf(llcache_handle_get_url(c->llcache)),
+diff --git a/content/handlers/image/webp.c b/content/handlers/image/webp.c
+index 67ddc80..ce4c8db 100644
+--- a/content/handlers/image/webp.c
++++ b/content/handlers/image/webp.c
+@@ -214,6 +214,8 @@ static bool webp_convert(struct content *c)
+ 	res = WebPGetInfo(data, data_size, &width, &height);
+ 	if (res == 0) {
+ 		NSLOG(netsurf, INFO, "WebPGetInfo failed:%p", c);
++		/* its img hears of it (VitaSurf) */
++		content_broadcast_error(c, NSERROR_INVALID, NULL);
+ 		return false;
+ 	}
+ 
+diff --git a/content/mimesniff.c b/content/mimesniff.c
+index adc000d..073d328 100644
+--- a/content/mimesniff.c
++++ b/content/mimesniff.c
+@@ -217,6 +217,24 @@ static nserror mimesniff__match_unknown_bom(const uint8_t *data, size_t len,
+ 	return NSERROR_NOT_FOUND;
+ }
+ 
++/* whether a file's ftyp box names AVIF among its brands (VitaSurf) */
++static bool mimesniff__is_avif(const uint8_t *data, size_t len)
++{
++	size_t n, i;
++
++	if (len < 12 || memcmp(data + 4, "ftyp", 4) != 0)
++		return false;
++	n = (size_t)data[2] << 8 | data[3];
++	if (data[0] != 0 || data[1] != 0 || n > len)
++		n = len;
++	for (i = 8; i + 4 <= n; i += i == 8 ? 8 : 4) {
++		if (memcmp(data + i, "avif", 4) == 0 ||
++				memcmp(data + i, "avis", 4) == 0)
++			return true;
++	}
++	return false;
++}
++
+ static nserror mimesniff__match_unknown_riff(const uint8_t *data, size_t len,
+ 		lwc_string **effective_type)
+ {
+@@ -294,6 +312,11 @@ static nserror mimesniff__match_unknown(const uint8_t *data, size_t len,
+ 			effective_type) == NSERROR_OK)
+ 		return NSERROR_OK;
+ 
++	if (mimesniff__is_avif(data, len)) {
++		*effective_type = lwc_string_ref(corestring_lwc_image_avif);
++		return NSERROR_OK;
++	}
++
+ 	if (allow_unsafe == false)
+ 		return NSERROR_NOT_FOUND;
+ 
+@@ -418,6 +441,12 @@ static nserror mimesniff__compute_image(lwc_string *official_type,
+ 		return NSERROR_OK;
+ 	}
+ 
++	if (mimesniff__is_avif(data, len)) {
++		lwc_string_unref(official_type);
++		*effective_type = lwc_string_ref(corestring_lwc_image_avif);
++		return NSERROR_OK;
++	}
++
+ 	*effective_type = official_type;
+ 
+ 	return NSERROR_OK;
+diff --git a/frontends/framebuffer/fetch.c b/frontends/framebuffer/fetch.c
+index cddefe3..8c300cc 100644
+--- a/frontends/framebuffer/fetch.c
++++ b/frontends/framebuffer/fetch.c
+@@ -74,6 +74,7 @@ static const char *fetch_filetype(const char *unix_path)
+ 		{ "m4a", "audio/x-m4a" }, { "m4b", "audio/x-m4a" },
+ 		{ "aac", "audio/aac" }, { "wav", "audio/wav" },
+ 		{ "webp", "image/webp" }, { "ico", "image/x-icon" },
++		{ "avif", "image/avif" },
+ 		{ "js", "text/javascript" }, { "mjs", "text/javascript" },
+ 		{ "json", "application/json" }, { "txt", "text/plain" },
+ 		{ "log", "text/plain" }, { "ini", "text/plain" },
+diff --git a/frontends/monkey/filetype.c b/frontends/monkey/filetype.c
+index 37853a6..b67a9e8 100644
+--- a/frontends/monkey/filetype.c
++++ b/frontends/monkey/filetype.c
+@@ -76,6 +76,7 @@ void monkey_fetch_filetype_init(const char *mimefile)
+ 	hash_add(mime_hash, "jng", "image/jng");
+ 	hash_add(mime_hash, "mng", "image/mng");
+ 	hash_add(mime_hash, "webp", "image/webp");
++	hash_add(mime_hash, "avif", "image/avif");
+ 	hash_add(mime_hash, "spr", "image/x-riscos-sprite");
+ 
+ 	/* first, check to see if /etc/mime.types in preference */
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index b823571..9366ec8 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -176,6 +176,7 @@ CORESTRING_LWC_VALUE(image_jxl, "image/jxl");
+ CORESTRING_LWC_VALUE(image_bmp, "image/bmp");
+ CORESTRING_LWC_VALUE(image_vnd_microsoft_icon, "image/vnd.microsoft.icon");
+ CORESTRING_LWC_VALUE(image_webp, "image/webp");
++CORESTRING_LWC_VALUE(image_avif, "image/avif");
+ CORESTRING_LWC_VALUE(application_rss_xml, "application/rss+xml");
+ CORESTRING_LWC_VALUE(application_atom_xml, "application/atom+xml");
+ CORESTRING_LWC_VALUE(audio_wave, "audio/wave");

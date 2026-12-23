@@ -19,6 +19,14 @@ gcc $flags -fsanitize=address,undefined tests/media/yuv-test.c \
 	vita/media/yuv.c -o "$out/yuv" -lm
 echo "== colours"
 "$out/yuv"
+if [ -f out/native/lib/libvitadav1d.a ]; then
+	gcc $flags -fsanitize=address,undefined \
+		-Iout/native/include/vitaav tests/media/avif-test.c \
+		vita/media/avif.c vita/media/yuv.c \
+		out/native/lib/libvitadav1d.a -o "$out/avif" -lpthread -lm
+	echo "== AVIF"
+	"$out/avif"
+fi
 echo "== natively, AddressSanitizer"
 "$out/asan"
 gcc $flags -fsanitize=thread $src -o "$out/tsan" -lpthread -lm

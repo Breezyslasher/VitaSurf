@@ -22,7 +22,8 @@ JOBS="${JOBS:-$(($(nproc 2>/dev/null || echo 2) * 2))}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 export OUT
-DIRS="tests/js tests/dom tests/css tests/layout tests/navigation tests/parser"
+DIRS="tests/js tests/dom tests/css tests/layout tests/navigation tests/parser
+    tests/images"
 
 # run one page with a home of its own: its console and any crash
 run_page() {

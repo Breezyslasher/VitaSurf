@@ -51,6 +51,7 @@
 #include <libnsfb.h>
 #include "vita_menu.h"
 
+#include "avif.h"
 #include "vita_platform.h"
 #include "vita_picture.h"
 
@@ -81,6 +82,7 @@ static const char *extension(const uint8_t *d, size_t n)
 	    memcmp(d + 8, "WEBP", 4) == 0) return "webp";
 	if (n >= 4 && d[0] == 0 && d[1] == 0 && d[2] == 1 && d[3] == 0) return "ico";
 	if (n >= 2 && d[0] == 0xff && d[1] == 0x0a) return "jxl";
+	if (vita_avif_is(d, n)) return "avif";
 	return "svg";
 }
 
@@ -233,12 +235,33 @@ static bool baseline_jpeg(const char *path, const uint8_t *data, size_t size)
 	return ok;
 }
 
+/** Write decoded pixels as a PNG, what is clear in them white. */
+static bool flat_png(const char *path, uint8_t *rgba, int w, int h,
+		     bool premultiplied)
+{
+	int i, c;
+
+	/* packing to three bytes a pixel in place */
+	for (i = 0; i < w * h; i++) {
+		unsigned int a = rgba[i * 4 + 3];
+
+		for (c = 0; c < 3; c++) {
+			unsigned int v = rgba[i * 4 + c];
+
+			v = (premultiplied ? v * 255 : v * a) + 255 * (255 - a);
+			rgba[i * 3 + c] = (uint8_t)(v >= 255 * 255 ? 255 :
+						    v / 255);
+		}
+	}
+	return write_rgb_png(path, rgba, w, h);
+}
+
 #ifdef VITASURF_HAVE_WEBP
-/** Write a still WebP as a PNG, what is clear in it white. */
+/** Write a still WebP as a PNG. */
 static bool webp_png(const char *path, const uint8_t *data, size_t size)
 {
 	uint8_t *rgba;
-	int w = 0, h = 0, i;
+	int w = 0, h = 0;
 	bool ok;
 
 	if (!WebPGetInfo(data, size, &w, &h) || w <= 0 || h <= 0 ||
@@ -248,21 +271,32 @@ static bool webp_png(const char *path, const uint8_t *data, size_t size)
 	vita_log("picture: WebP %dx%d", w, h);
 	rgba = WebPDecodeRGBA(data, size, &w, &h);
 	if (rgba == NULL) return false;
-	/* onto white, packing to three bytes a pixel in place */
-	for (i = 0; i < w * h; i++) {
-		unsigned int a = rgba[i * 4 + 3];
-		int c;
-
-		for (c = 0; c < 3; c++) {
-			rgba[i * 3 + c] = (uint8_t)((rgba[i * 4 + c] * a +
-					255 * (255 - a)) / 255);
-		}
-	}
-	ok = write_rgb_png(path, rgba, w, h);
+	ok = flat_png(path, rgba, w, h, false);
 	WebPFree(rgba);
 	return ok;
 }
 #endif
+
+/** Write an AVIF as a PNG. */
+static bool avif_png(const char *path, const uint8_t *data, size_t size)
+{
+	struct avif_info info;
+	uint8_t *rgba;
+	bool ok;
+
+	if (!vita_avif_info(data, size, &info) ||
+	    info.height > CONVERT_MAX_PIXELS / info.width) {
+		return false;
+	}
+	vita_log("picture: AVIF %dx%d", info.width, info.height);
+	rgba = malloc((size_t)info.width * (size_t)info.height * 4);
+	if (rgba == NULL) return false;
+	ok = vita_avif_decode(data, size, 1, rgba, (size_t)info.width * 4) &&
+		flat_png(path, rgba, info.width, info.height,
+			 info.premultiplied);
+	free(rgba);
+	return ok;
+}
 
 /** Load what the export needs, the first time. */
 static bool export_ready(void)
@@ -364,6 +398,12 @@ static bool convert(void)
 		}
 	}
 #endif
+	if (strcmp(sent, "avif") == 0) {
+		job.ext = "png";
+		if (place(EXPORT_DIR) && avif_png(job.path, job.data, job.size)) {
+			return true;
+		}
+	}
 	if (strcmp(sent, "png") == 0 && place(EXPORT_DIR) &&
 	    plain_png(job.path, job.data, job.size)) {
 		return true;

@@ -9,6 +9,16 @@ The image decode threads run above the compile threads and below curl's (`DECODE
 
 The startup log says whether NEON is on ("libjpeg SIMD flags").
 
+## AVIF
+
+AVIF is read by `vita/media/avif.c` (the HEIF container: the primary item, alone or a grid, its alpha, rotation and mirroring) and decoded by dav1d (`scripts/build-av-codecs.sh`: its own files compiled without meson, its NEON code in the Vita's, 850 KB of the program), 8, 10 and 12 bits, every subsampling and matrix, on the decode threads, which it needs 30 KB of stack of; NetSurf's handler is `image/nsavif.c` (patch 0854). A picture far larger than it is wanted is averaged down by 2, 4 or 8 as its planes become pixels. NEON's pictures are byte for byte C's.
+
+A `<source type="image/avif">` is passed over, and the Accept header does not name the type: it takes several times as long to decode as the JPEG or WebP a page has beside it, so an AVIF is shown only where it is what an address gives. A file sent as another type is known by its `ftyp` box (`mimesniff__is_avif`), as Chrome knows it. Saved to Photos, one becomes a PNG as a WebP does.
+
+Held to Chrome's (`tests/images/avif.html`, `tests/media/avif-test.c` with 3000 broken files): the crop of a clean aperture is not applied, as Chrome does not either. Not done: a moving AVIF shows its still; colour profiles and wide primaries (BT.2020's come out paler); 4:2:0 colour is not smoothed between its samples, so a hard red edge is blockier. How long one takes on a Vita is not measured.
+
+An `<img>` whose WebP, AVIF or PNG ended before its picture began now gets its `error` event: a PNG had fired `load`, a WebP nothing.
+
 ## SVG's DOM
 
 SVG's DOM: each SVG element has its interface's prototype as Chrome has it (SVGRectElement, SVGGElement, SVGTextElement and the rest, each under SVGGeometryElement, SVGGraphicsElement or SVGElement: the tag table in nodes.js), where every SVG element had had SVGGraphicsElement's and none of its members. `vita/js/svg.js`, the prelude part after nodes.js (0.5 ms of it natively), gives them their members: the animated values (SVGAnimatedLength over SVGLength, SVGAnimatedRect for the viewBox, SVGAnimatedTransformList with `consolidate()`, which d3's transitions call, SVGAnimatedString for `href` and `xlink:href`, point, number, enumeration and string lists), read from the attributes when asked and written to them when set, at single precision and written with six significant digits, as Chrome keeps them; SVGPoint, SVGMatrix and SVGRect; and the geometry, from the attributes: `getBBox()`, a shape's box and a group's the union of its children's through their transforms (hidden ones and `defs` left out, `use` through what it references), `getCTM()` and `getScreenCTM()` through each viewport's x, y, viewBox and preserveAspectRatio, `getTotalLength()`, `getPointAtLength()`, `isPointInFill()` and `isPointInStroke()` over the path data (shapes made paths, arcs made cubics of at most an eighth of a turn, lengths by Gauss-Legendre), and the text-content methods, measured with the canvas's metrics and presentation attributes such as `font-size` (which computed style does not take in here).

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Build the decoders for what WebM and Ogg hold, which the Vita's hardware
 # has none for (vita/media/codec_soft.c): libopus, libvorbis with libogg,
-# and libvpx's VP8 and VP9 decoders with their NEON code.
+# and libvpx's VP8 and VP9 decoders with their NEON code; and dav1d, which
+# decodes AVIF pictures (vita/media/avif.c).
 #
 # Decoders only, static, and as libraries of VitaSurf's own names, so that
 # neither a system's nor vdpm's are linked in their place. All of them are
@@ -17,11 +18,12 @@ OGG_TAG="${OGG_TAG:-v1.3.6}"
 VORBIS_TAG="${VORBIS_TAG:-v1.3.7}"
 OPUS_TAG="${OPUS_TAG:-v1.6.1}"
 VPX_TAG="${VPX_TAG:-v1.15.2}"
+DAV1D_TAG="${DAV1D_TAG:-1.5.1}"
 
 work="$(mktemp -d)"
 trap 'rm -rf "${work:?}"' EXIT
 
-# AV_SOURCES names a directory that already has the four of them
+# AV_SOURCES names a directory that already has the five of them
 get() {
     if [ -n "${AV_SOURCES:-}" ]; then
         cp -r "$AV_SOURCES/$1" "$work/$1"
@@ -33,6 +35,7 @@ get ogg "$OGG_TAG" https://github.com/xiph/ogg
 get vorbis "$VORBIS_TAG" https://github.com/xiph/vorbis
 get opus "$OPUS_TAG" https://github.com/xiph/opus
 get libvpx "$VPX_TAG" https://github.com/webmproject/libvpx
+get dav1d "$DAV1D_TAG" https://github.com/videolan/dav1d
 
 mkdir -p "$PREFIX/include/vitaav" "$PREFIX/lib" "$work/obj"
 cflags=(-O2 -ffunction-sections -fdata-sections)
@@ -157,3 +160,61 @@ cp "$work"/libvpx/vpx/{vpx_codec,vpx_decoder,vpx_image,vpx_integer}.h \
     "$work"/libvpx/vpx/{vpx_frame_buffer,vp8dx,vp8}.h \
     "$PREFIX/include/vitaav/vpx/"
 echo "built $PREFIX/lib/libvitavpx.a"
+
+# --- AV1, for pictures -------------------------------------------------------
+# Its own build wants meson; what it works out is the same for every Vita, and
+# the host's needs only its C.
+echo "==== dav1d $DAV1D_TAG"
+d="$work/dav1d"
+arm=1 posix=0
+[ -z "${VITASURF_NATIVE:-}" ] || arm=0 posix=1
+cat > "$d/config.h" <<H
+#define CONFIG_8BPC 1
+#define CONFIG_16BPC 1
+#define CONFIG_LOG 0
+#define TRIM_DSP_FUNCTIONS $arm
+#define HAVE_ASM $arm
+#define HAVE_AS_FUNC 1
+#define ARCH_ARM $arm
+#define ARCH_AARCH64 0
+#define ARCH_X86 0
+#define ARCH_X86_32 0
+#define ARCH_X86_64 0
+#define ARCH_PPC64LE 0
+#define ARCH_RISCV 0
+#define ARCH_LOONGARCH 0
+#define ENDIANNESS_BIG 0
+#define HAVE_POSIX_MEMALIGN $posix
+#define HAVE_MEMALIGN 1
+#define HAVE_CLOCK_GETTIME 1
+#define HAVE_SYS_TYPES_H 1
+#define HAVE_UNISTD_H 1
+#define HAVE_IO_H 0
+#define HAVE_DLSYM 0
+#define HAVE_GETAUXVAL 0
+#define HAVE_ELF_AUX_INFO 0
+#define HAVE_PTHREAD_NP_H 0
+#define HAVE_PTHREAD_GETAFFINITY_NP 0
+#define HAVE_PTHREAD_SETAFFINITY_NP 0
+#define HAVE_PTHREAD_SETNAME_NP 0
+#define HAVE_PTHREAD_SET_NAME_NP 0
+#define HAVE_C11_GENERIC 1
+H
+echo "#define DAV1D_VERSION \"$DAV1D_TAG\"" > "$d/include/vcs_version.h"
+dav1d_flags=(-w -D_GNU_SOURCE -std=c11 -fomit-frame-pointer
+    -I"$d" -I"$d/include" -I"$d/include/dav1d" -I"$d/src")
+common=() depth=()
+for f in "$d"/src/*.c; do
+    case "$f" in
+    *_tmpl.c) depth+=("$f");;
+    */win32/*) ;;
+    *) common+=("$f");;
+    esac
+done
+[ "$arm" = 0 ] || common+=("$d/src/arm/cpu.c" "$d"/src/arm/32/*.S)
+compile dav1d "${dav1d_flags[@]}" -- "${common[@]}"
+compile dav1d8 "${dav1d_flags[@]}" -DBITDEPTH=8 -- "${depth[@]}"
+compile dav1d16 "${dav1d_flags[@]}" -DBITDEPTH=16 -- "${depth[@]}"
+archive libvitadav1d.a "$work"/obj/dav1d*.o
+mkdir -p "$PREFIX/include/vitaav/dav1d"
+cp "$d"/include/dav1d/*.h "$PREFIX/include/vitaav/dav1d/"

@@ -277,7 +277,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/media/bytestore.c vita/media/player.c vita/media/media_fetch.c
         vita/media/mse.c vita/media/cenc.c vita/media/webaudio.c
         vita/media/webm.c vita/media/ogg.c vita/media/yuv.c
-        vita/media/codec_soft.c)
+        vita/media/codec_soft.c vita/media/avif.c)
     # subtle.c takes Ed25519 and X25519 from Monocypher, which mbedTLS
     # does not have
     target_sources(${PROJECT_NAME} PRIVATE
@@ -467,8 +467,8 @@ target_link_libraries(${PROJECT_NAME}
     vita2d png jpeg freetype z bz2 pthread m
     # shapes Hindi, Bengali, Thai and the like (scripts/build-harfbuzz.sh)
     harfbuzz-small
-    # Opus, Vorbis, VP8 and VP9 (scripts/build-av-codecs.sh)
-    vitaopus vitavorbis vitavpx
+    # Opus, Vorbis, VP8, VP9 and AV1 (scripts/build-av-codecs.sh)
+    vitaopus vitavorbis vitavpx vitadav1d
     ${VITASURF_FONT_LIBS}
     ${VITASURF_IMAGE_LIBS}
     ${VITASURF_KUBRIDGE_LIBS}
