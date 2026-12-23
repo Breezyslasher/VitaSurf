@@ -82,3 +82,5 @@ It is off by default, as a line per request on the memory card costs time.
 ## FlareSolverr's address
 
 The solver's host is looked up by `vita_resolve` from the main loop's polls before the thread that asks it starts (`address_known` in `vita_flaresolverr.c`), as curl never looks a name up here; `vita_resolve` is the main thread's alone. A clearance cookie's expiry is held to 2038, the end of a 32-bit time_t.
+
+A page's requests carry cookies as the Fetch standard has them: a `fetch()`'s `credentials` or `withCredentials`, and by default to the page's own origin alone (`XHR_CRED_*` in `qjs.c`, `FETCH_META_NO_CREDENTIALS`, patch 0837); every request had carried them, and `omit` was not heard. One made without them takes no Set-Cookie either. An answer to one with them needs `Access-Control-Allow-Credentials: true` and the page's origin by name. A `no-cors` request to another origin resolves with an opaque response where it was rejected. There is no preflight. `tests/navigation/sandbox-test.sh`.

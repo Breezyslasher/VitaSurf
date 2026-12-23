@@ -864,9 +864,15 @@ Object.defineProperty(IDBVersionChangeEvent.prototype, 'constructor',
  { value: IDBVersionChangeEvent, writable: true, configurable: true });
 
 function IDBFactory(){}
+/* a page whose sandbox gives it an origin of its own has no databases */
+function denied(op, what){
+ return DOMEx('SecurityError', "Failed to execute '" + op + "' on 'IDBFactory': " +
+  what + ' is denied in this context.');
+}
 IDBFactory.prototype = {
  constructor: IDBFactory,
  open: function(name, version){
+  if (NV.__vitaOpaque) throw denied('open', 'access to the Indexed Database API');
   name = String(name);
   var req = new IDBOpenDBRequest(null, null);
   var all = readStore().idb;
@@ -945,6 +951,7 @@ IDBFactory.prototype = {
   return req;
  },
  deleteDatabase: function(name){
+  if (NV.__vitaOpaque) throw denied('deleteDatabase', 'access to the Indexed Database API');
   var req = new IDBOpenDBRequest(null, null);
   var all = readStore().idb;
   name = String(name);
@@ -959,6 +966,7 @@ IDBFactory.prototype = {
   return req;
  },
  databases: function(){
+  if (NV.__vitaOpaque) return Promise.reject(denied('databases', 'Access to the IndexedDB API'));
   var all = readStore().idb;
   return Promise.resolve(Object.keys(all).map(function(n){
    return { name: n, version: all[n].version };

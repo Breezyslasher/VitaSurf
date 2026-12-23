@@ -664,6 +664,26 @@ NV.__vitaIdbNeeds = { readStore: readStore, touch: touch, encode: encode,
  decode: decode, stringList: stringList, uaEvent: uaEvent,
  EventTarget: W.EventTarget };
 /* and so is the Cache API (cache.js), there on secure contexts alone */
-if (W.isSecureContext)
+if (W.isSecureContext && !NV.__vitaOpaque)
  NV.__vitaCacheNeeds = { readStore: readStore, touch: touch };
+/* a page whose sandbox gives it an origin of its own has no store */
+if (NV.__vitaOpaque) (function(){
+ function none(on, name, iface, says){
+  var d = Object.getOwnPropertyDescriptor(on, name) || {};
+  function no(what){
+   throw new DOMException('Failed to ' + what + " the '" + name + "' property " +
+    (what === 'set' ? 'on' : 'from') + " '" + iface + "': " + (says ||
+    'The document is sandboxed and') + " lacks the 'allow-same-origin' flag.",
+    'SecurityError');
+  }
+  Object.defineProperty(on, name, { configurable: true,
+   enumerable: d.enumerable !== false, get: function(){ return no('read'); },
+   set: iface === 'Document' ? function(){ no('set'); } : undefined });
+ }
+ none(W, 'localStorage', 'Window');
+ none(W, 'sessionStorage', 'Window');
+ if (W.isSecureContext) none(W, 'caches', 'Window',
+  'Cache storage is disabled because the context is sandboxed and');
+ none(W.document, 'cookie', 'Document');
+})();
 })();

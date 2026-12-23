@@ -1977,6 +1977,11 @@ W.scrollBy=function(a,b){var p=elScrollArgs(a,b),s=viewport();scrollGo(W,s[0]+sc
    claim to be anyone's. A frame of another site may open none */
 function dialog(kind,text,initial){
  var h='',top_;
+ /* nor one whose sandbox does not say allow-modals */
+ if(!(NV.__vitaSandbox&8)){
+  console.warn("Ignored call to '"+['alert','confirm','prompt'][kind]+"()'. The document is "+
+   "sandboxed, and the 'allow-modals' keyword is not set.");
+  return kind===2?null:false;}
  try{top_=W.top===W||!!W.top.document;}catch(e){top_=false;}
  if(!top_)return kind===2?null:false;
  try{h=location.host;}catch(e){}
@@ -3019,7 +3024,12 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
 var t0=Date.now();NV.__vitaT0=t0;NV.__vitaHr0=typeof NV.__vitaNow==='function'?NV.__vitaNow():0;
 (function(){var l=String(typeof NV.__vitaLanguages==='function'?NV.__vitaLanguages():'en-US,en').split(',').map(function(t){return t.trim();}).filter(Boolean);if(!l.length)l=['en-US','en'];navigator.language=l[0];navigator.languages=Object.freeze(l);})();navigator.cookieEnabled=true;navigator.webdriver=false;navigator.onLine=true;navigator.doNotTrack=null;navigator.maxTouchPoints=1;/* Chrome's vendor where the user agent is Chrome's (VitaSurf) */navigator.vendor=(function(){try{return / Chrome\/[0-9]/.test(String(navigator.userAgent))?'Google Inc.':'';}catch(e){return '';}})();navigator.hardwareConcurrency=1;navigator.sendBeacon=function(url){if(!arguments.length)throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");return beacon(String(url),arguments[1]);};navigator.javaEnabled=function(){return false;};
 location.reload=function(){location.href=location.href;};
-['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var m=location.href.match(/^([a-z][a-z0-9+.-]*:)\/\/(([^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i)||[];return {protocol:m[1]||'',host:m[2]||'',hostname:m[3]||'',port:m[4]||'',pathname:m[5]||'/',search:m[6]||'',hash:m[7]||'',origin:m[1]?m[1]+'//'+(m[2]||''):'null'}[k];}});});
+['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var h=location.href,m=h.match(/^([a-z][a-z0-9+.-]*:)\/\/((\[[^\]]*\]|[^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i);if(!m){
+ /* about:blank, or a blob's, whose origin is that of the page that made it */
+ m=/^([a-z][a-z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?/i.exec(h)||[];
+ return {protocol:m[1]||'',host:'',hostname:'',port:'',pathname:m[2]||'',search:m[3]||'',hash:m[4]||'',
+  origin:/^blob:$/i.test(m[1])?new URL(h).origin:'null'}[k];}
+return {protocol:m[1]||'',host:m[2]||'',hostname:m[3]||'',port:m[4]||'',pathname:m[5]||'/',search:m[6]||'',hash:m[7]||'',origin:m[1]?m[1]+'//'+(m[2]||''):'null'}[k];}});});
 location.toString=function(){return location.href;};
 /* an event's timeStamp is a DOMHighResTimeStamp, on performance.now()'s
    clock as Chrome has it (VitaSurf): it had been Date.now() for an Event
@@ -3760,7 +3770,10 @@ send:function(body){var self=this;if(this.readyState!==1)return;var data=this._b
    if(!bo||!bo._u)done(0,'',new ArrayBuffer(0),'no such object URL',bu);
    else done(200,(bo.type?'content-type: '+bo.type+'\n':'')+'content-length: '+bo.size,bodyOf(bo).data,null,bu);},0);
   return;}
- this._id=NV.__vitaFetch(this._u,this._m,hs,data,this.timeout|0,done);
+ /* how its cookies go: a fetch()'s own way (_how), else as
+    withCredentials says */
+ this._id=NV.__vitaFetch(this._u,this._m,hs,data,this.timeout|0,done,undefined,
+  this._how!==undefined?this._how:this.withCredentials?2:0);
  if(!this._id)setTimeout(function(){done(0,'',new ArrayBuffer(0),'request refused','');},0);},
 abort:function(){if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}if(this.readyState!==0&&this.readyState!==4){this.readyState=4;this.status=0;this._emit('readystatechange');this._emit('abort');this._emit('loadend');}this.readyState=0;},
 getResponseHeader:function(n){var lines=this._rh.split('\n'),p=String(n).toLowerCase()+':';for(var i=0;i<lines.length;i++){if(lines[i].toLowerCase().indexOf(p)===0)return lines[i].slice(p.length).trim();}return null;},
@@ -4162,7 +4175,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
    s.timer=setTimeout(function(){
     s.timer=0;
     if(s.state===0)connect(es);},s.retry);}
-  s.id=FETCH(s.url,'GET',hs,null,0,done,progress);
+  s.id=FETCH(s.url,'GET',hs,null,0,done,progress,s.cred?2:0);
   if(!s.id)setTimeout(function(){done(0,'',null,'request refused');},0);}
  W.EventSource=EventSource;
 })();
@@ -4530,7 +4543,7 @@ function bodyForm(buf,type){
   else f.append(utf8(name[1]),new TextDecoder().decode(u.subarray(head+4,end)));
   at=end+2;}
  return f;}
-function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:String(input);this.method=String(init.method||(from?from.method:'GET')).toUpperCase();this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||'same-origin';this.mode=init.mode||'cors';this.cache=init.cache||'default';this.redirect=init.redirect||'follow';this.signal=init.signal||null;this.integrity=String(init.integrity||(from?from.integrity:''));this.bodyUsed=false;
+function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:String(input);this.method=String(init.method||(from?from.method:'GET')).toUpperCase();this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||(from?from.credentials:'same-origin');this.mode=init.mode||(from?from.mode:'cors');this.cache=init.cache||(from?from.cache:'default');this.redirect=init.redirect||(from?from.redirect:'follow');this.signal=init.signal!==undefined?init.signal:from?from.signal:null;this.integrity=String(init.integrity||(from?from.integrity:''));this.bodyUsed=false;
  /* the type its body has, unless one was given: a string's and a form's
     are left to send(), which knows them the same way */
  if(this._body&&W.Blob&&this._body instanceof W.Blob&&this._body.type&&!this.headers.has('content-type'))
@@ -4543,8 +4556,17 @@ Request.prototype={clone:function(){return new Request(this);}};
   if(ct!==null)h['content-type']=ct;
   this.bodyUsed=true;
   return new Response(this._body,{headers:h})[k]();};});
+function originOther(u){
+ if(NV.__vitaOpaque)return true;
+ try{return new URL(u,location.href).origin!==W.origin;}catch(e){return true;}}
 W.fetch=function(input,init){var req=new Request(input,init);return new Promise(function(resolve,reject){var x=new XMLHttpRequest();x.open(req.method,req.url);req.headers.forEach(function(v,k){x.setRequestHeader(k,v);});
- x.onload=function(){var h=new Headers();x.getAllResponseHeaders().split('\r\n').forEach(function(l){var i=l.indexOf(':');if(i>0)h.append(l.slice(0,i),l.slice(i+1).trim());});var r=new Response(x._bytes||x.responseText,{status:x.status,statusText:x.statusText,headers:h,url:x.responseURL});r.redirected=x.responseURL!==req.url;resolve(r);};
+ x._how=(req.credentials==='omit'?1:req.credentials==='include'?2:0)|(req.mode==='no-cors'?4:0);
+ x.onload=function(){
+  /* another origin's answer to a no-cors request is there, and says
+     nothing of itself */
+  if(x._how&4&&originOther(x.responseURL)){var q=new Response(null);
+   q.status=0;q.ok=false;q.type='opaque';resolve(q);return;}
+  var h=new Headers();x.getAllResponseHeaders().split('\r\n').forEach(function(l){var i=l.indexOf(':');if(i>0)h.append(l.slice(0,i),l.slice(i+1).trim());});var r=new Response(x._bytes||x.responseText,{status:x.status,statusText:x.statusText,headers:h,url:x.responseURL});r.redirected=x.responseURL!==req.url;if(originOther(x.responseURL))r.type='cors';resolve(r);};
  x.onerror=function(){reject(new TypeError('Failed to fetch'));};x.ontimeout=x.onerror;x.onabort=function(){reject(req.signal&&req.signal.aborted?req.signal.reason:new DOMException('The user aborted a request.','AbortError'));};
  /* rejected with the signal's reason, as the Fetch standard has it */
  if(req.signal){if(req.signal.aborted){x.onabort();return;}req.signal.addEventListener('abort',function(){x.abort();});}
@@ -7366,6 +7388,10 @@ NV.__vitaImplicitSubmit=function(form){
    dialog. */
 function formSubmit(form,submitter,fromMethod){
  if(!inDocument(form)||BUILDING.has(form))return;
+ if(!(NV.__vitaSandbox&64)){
+  console.warn("Blocked form submission to '"+(form.getAttribute('action')||'')+"' because the form's "+
+   "frame is sandboxed and the 'allow-forms' permission is not set.");
+  return;}
  if(!fromMethod){
   if(FIRING.has(form))return;
   var go;FIRING.add(form);
@@ -7546,7 +7572,10 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
     srcdoc frame in a srcdoc frame had been given none (VitaSurf) */
  function natOf(g){try{return NV.__vitaNativesOf(g);}catch(e){return null;}}
  function myKey(){
-  var h=hrefOf(W),p,pn;
+  var h,p,pn;
+  /* a sandbox's page has an origin of its own (thread_sandbox) */
+  if(NV.__vitaOpaque)return 'sandbox '+NV.__vitaOpaque;
+  h=hrefOf(W);
   if(inherits(h)&&(p=call(NP)||openerGlobal())){
    pn=p!==W?natOf(p):null;
    if(pn&&typeof pn.__vitaOriginKey==='function')return pn.__vitaOriginKey();
@@ -7554,16 +7583,19 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   return keyOfHref(h);}
  function keyOf(g){
   if(g===W)return myKey();
-  var h=hrefOf(g),gn;
+  var h,gn=natOf(g);
+  if(gn&&gn.__vitaOpaque)return 'sandbox '+gn.__vitaOpaque;
+  h=hrefOf(g);
   if(!inherits(h))return keyOfHref(h);
-  gn=natOf(g);
   return gn&&typeof gn.__vitaOriginKey==='function'?gn.__vitaOriginKey():myKey();}
  /* what event.origin says for a window */
  function originOf(g){
-  var h=g===W?hrefOf(W):hrefOf(g),p,n;
+  var h,p,n=g===W?NV:natOf(g);
+  if(n&&n.__vitaOpaque)return 'null';
+  h=hrefOf(g);
   if(/^about:/i.test(h)&&!inherits(h))return 'null';
   if(inherits(h)){
-   if(g!==W){n=natOf(g);
+   if(g!==W){
     return n&&typeof n.__vitaOriginOf==='function'?n.__vitaOriginOf():originOf(W);}
    p=call(NP)||openerGlobal();
    if(!p||p===W)return 'null';
@@ -7598,6 +7630,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   return r;}
  /* whether this page is a frame's */
  NV.__vitaInFrame=function(){return !!call(NP);};
+ NV.__vitaParentNatives=function(){var p=call(NP);return p?natOf(p):null;};
  function openerGlobal(){
   var id=call(NP)?0:NV.__vitaWinOpener(NV.__vitaWinId());
   return id&&NV.__vitaWinGlobal(id)||null;}
@@ -7753,6 +7786,10 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
     if(abs&&!/^javascript:/i.test(abs))NV.__vitaWinGo(id,abs);
     NV.__vitaWinFront(id);
     return alone?null:id===NV.__vitaWinId()?topView():winView(id);}}
+  if(!(NV.__vitaSandbox&4)){
+   console.warn("Blocked opening '"+(abs||'about:blank')+"' in a new window because the request was "+
+    "made in a sandboxed frame whose 'allow-popups' permission is not set.");
+   return null;}
   if(!NV.__vitaUserActive('transient')){
    console.warn('A window was not opened: a page may open one only as it is touched.');
    return null;}
@@ -7767,6 +7804,12 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
  function crossWindow(cur,el){
   function nav(v){
    var g=cur();
+   /* a sandboxed page moves its own frames, and the top window where its
+      sandbox says so */
+   if(!el&&(NV.__vitaSandbox&0x13)!==0x13&&!(g===call(NT)&&(NV.__vitaSandbox&16||
+      NV.__vitaSandbox&32&&NV.__vitaUserActive('transient'))))
+    throw new DOMException("Failed to set a named property 'href' on 'Location': The current "+
+     "window does not have permission to navigate the target frame to '"+v+"'.",'SecurityError');
    if(g)g.location.href=String(v);
    else if(el)el.setAttribute('src',String(v));}
   var self,loc=Object.create(null),fns={
@@ -7857,13 +7900,15 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   /* the ports handed over: postMessage(m, origin, [port]) or
      postMessage(m, {targetOrigin, transfer: [port]}) */
   to=to===undefined?'/':String(to);
-  if(to==='/')to=originOf(src);
+  /* '/' is the sender's own origin, which a page that is of no site
+     shares with its blank frames alone */
+  if(to==='/')to=src===W||keyOf(src)===myKey()?'*':'none';
   else if(to!=='*'){
    try{to=new URL(to).origin;}
    catch(e){throw new DOMException("Invalid target origin '"+to+"' in a call to 'postMessage'.",'SyntaxError');}}
   copy=NV.__vitaCloneFor(message,options!==null&&typeof options==='object'?options:arguments[2]);
   data=copy.data;ports=copy.ports;
-  if(to!=='*'&&to!==originOf(W)){
+  if(to!=='*'&&(NV.__vitaOpaque||to!==originOf(W))){
    msgNote(src,message,'dropped: its target origin is not this window\'s');
    return;}
   ev=uaEvent(new W.MessageEvent('message',{data:data,origin:src===W?originOf(W):originOf(src),
@@ -7933,12 +7978,13 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    'from a window of another origin')+', '+what);}catch(e){}}
  var FRAMES=new WeakMap();
  function sameOrigin(el){
-  var src=el.getAttribute('src');
+  var src=el.getAttribute('src'),box=el.getAttribute('sandbox');
+  if(box!==null&&!/(?:^|\s)allow-same-origin(?:\s|$)/i.test(box))return false;
   if(el.hasAttribute('srcdoc')||src===null)return true;
   src=String(src).trim();
   if(src===''||/^(about:|javascript:)/i.test(src))return true;
   var o=originOfHref(src,D.baseURI);
-  return !!o&&o[0]===location.origin;}
+  return !!o&&!NV.__vitaOpaque&&o[0]===location.origin;}
  function refuse(){
   throw new DOMException('Blocked a frame from accessing a cross-origin '+
    'frame.','SecurityError');}
@@ -8702,23 +8748,31 @@ W.external={AddSearchProvider:function(){},IsSearchProviderInstalled:function(){
 /* about:blank and about:srcdoc have the origin of the page that made
    them, which for a frame is its parent */
 function inheritsOrigin(){
- return /^about:(blank|srcdoc)$/i.test(String(location.href))&&W.parent!==W;}
+ return /^about:(blank|srcdoc)([?#]|$)/i.test(String(location.href))&&W.parent!==W;}
 Object.defineProperty(W,'origin',{configurable:true,get:function(){
+ if(NV.__vitaOpaque)return 'null';
  if(inheritsOrigin()){try{return W.parent.origin;}catch(e){return 'null';}}
  try{return new URL(location.href).origin;}catch(e){return 'null';}}});
 /* a potentially trustworthy origin, as Secure Contexts has it: https,
    wss and file, and the loopback addresses and localhost names */
 function trustworthy(href){
  var u;
- try{u=new URL(href);}catch(e){return false;}
+ try{u=new URL(href);if(u.protocol==='blob:')u=new URL(u.origin);}catch(e){return false;}
  var p=u.protocol,h=u.hostname;
  if(p==='https:'||p==='wss:'||p==='file:')return true;
  if(p!=='http:'&&p!=='ws:')return false;
  return h==='localhost'||/\.localhost$/.test(h)||h==='[::1]'||
   /^127\.\d+\.\d+\.\d+$/.test(h);}
 Object.defineProperty(W,'isSecureContext',{configurable:true,get:function(){
- if(inheritsOrigin()){try{return W.parent.isSecureContext;}catch(e){return false;}}
- return trustworthy(String(location.href));}});
+ return secureHere();}});
+/* a blank or srcdoc frame is as its maker is, whose page a sandbox keeps
+   from it */
+function secureHere(){
+ var p;
+ if(!inheritsOrigin())return trustworthy(String(location.href));
+ p=NV.__vitaParentNatives&&NV.__vitaParentNatives();
+ return !!(p&&p.__vitaSecure&&p.__vitaSecure());}
+NV.__vitaSecure=secureHere;
 W.crossOriginIsolated=false;
 W.originAgentCluster=false;
 W.clientInformation=navigator;
@@ -13575,7 +13629,9 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
  if(!n)return;
  /* StorageManager: an estimate a page can read, and no persistence. */
  if(!n.storage)n.storage={
-  estimate:function(){return Promise.resolve({quota:0,usage:0,
+  estimate:function(){if(NV.__vitaOpaque)return Promise.reject(new TypeError("Failed to execute "+
+   "'estimate' on 'StorageManager': The operation is not supported in this context."));
+   return Promise.resolve({quota:0,usage:0,
    usageDetails:{}});},
   persist:function(){return Promise.resolve(false);},
   persisted:function(){return Promise.resolve(false);},

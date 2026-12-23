@@ -124,6 +124,8 @@ LockManager.prototype.request = function request(name, options){
    "value to 'AbortSignal'.");
   steal = !!o.steal;
  } catch (e) { return reject(e); }
+ if (NV.__vitaOpaque) return reject(failed(op, 'Access to the Locks API is ' +
+  'denied in this context.', 'SecurityError'));
  function no(msg){ return reject(failed(op, msg, 'NotSupportedError')); }
  if (name.charAt(0) === '-') return no("Names cannot start with '-'.");
  if (steal && ifAvailable) return no("The 'steal' and 'ifAvailable' options " +

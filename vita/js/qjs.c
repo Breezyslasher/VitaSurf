@@ -360,6 +360,17 @@ struct jsthread {
 	bool is_worker;
 	bool worker_closing;      /**< its close is scheduled */
 	/*
+	 * What the sandbox attributes of its frame and of those around it
+	 * let it do, SANDBOX_* (VitaSurf), and, for one without
+	 * allow-same-origin, the number of the origin it has to itself: it
+	 * is of no site, whatever its address, and shares nothing with any
+	 * realm of another number.
+	 */
+	unsigned int sandbox;
+	unsigned int opaque;
+	/* for a page an object URL names, the origin that URL gives */
+	nsurl *blob_maker;
+	/*
 	 * The natives the prelude calls and the functions it leaves for C
 	 * (VitaSurf): every __vita* the bindings made, taken off the global
 	 * before the prelude runs and handed to it as N, so a page sees
@@ -1924,6 +1935,8 @@ static void js_free_deferred(jsthread *thread);
 static void style_memo_free(jsthread *thread);
 /* Persistent storage, defined with the rest of the on-disk code below. */
 static nsurl *own_address(const jsthread *t);
+static char *store_origin(const jsthread *t);
+static void thread_sandbox(jsthread *t);
 static void store_flush_thread(jsthread *t);
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
@@ -9728,6 +9741,14 @@ static void js_cookie_context(nsurl *doc, nsurl *target,
 		 strcmp(sfc, site) == 0);
 }
 
+/* the address a page's cookies are kept by: a srcdoc or blank frame's is
+ * its parent's (VitaSurf), where it had none */
+static nsurl *cookie_address(jsthread *thread)
+{
+	return thread->htmlc != NULL && thread->htmlc->inherited_base != NULL ?
+			thread->htmlc->inherited_base : script_page_url(thread);
+}
+
 static JSValue doc_get_cookie(JSContext *ctx, JSValueConst this_val)
 {
 	C_WHERE;
@@ -9737,10 +9758,11 @@ static JSValue doc_get_cookie(JSContext *ctx, JSValueConst this_val)
 	JSValue r;
 
 	(void)this_val;
-	if (thread == NULL || thread->win == NULL) return JS_NewString(ctx, "");
+	if (thread == NULL || thread->win == NULL || thread->opaque != 0)
+		return JS_NewString(ctx, "");
 	/* the page the script is in, which while it loads is not yet the
 	 * window's (script_page_url) */
-	url = script_page_url(thread);
+	url = cookie_address(thread);
 	if (url != NULL) {
 		url = nsurl_ref(url);
 	} else if (browser_window_get_url(thread->win, false, &url) !=
@@ -9770,9 +9792,11 @@ static JSValue doc_set_cookie(JSContext *ctx, JSValueConst this_val, JSValueCons
 	const char *s = JS_ToCString(ctx, v);
 
 	(void)this_val;
-	if (thread != NULL && thread->win != NULL && s != NULL &&
-	    script_page_url(thread) != NULL) {
-		url = nsurl_ref(script_page_url(thread));
+	if (thread != NULL && thread->opaque != 0) {
+		/* no site's to set */
+	} else if (thread != NULL && thread->win != NULL && s != NULL &&
+	    cookie_address(thread) != NULL) {
+		url = nsurl_ref(cookie_address(thread));
 	} else if (thread != NULL && thread->win != NULL && s != NULL &&
 		   browser_window_get_url(thread->win, false, &url) !=
 		   NSERROR_OK) {
@@ -10002,7 +10026,7 @@ static void nav_callback(void *p)
 	} else if (thread->win != NULL && !thread->closed) {
 		/* the page navigating is the referrer, as browsers send it,
 		 * and what decides whether SameSite=Strict cookies go */
-		nsurl *from = script_page_url(thread);
+		nsurl *from = cookie_address(thread);
 
 		if (from != NULL) {
 			from = nsurl_ref(from);
@@ -14516,8 +14540,8 @@ static char *ws_cookie(jsthread *thread, const char *url)
 		nsurl *doc = NULL;
 		struct urldb_cookie_context cc;
 
-		if (thread != NULL && script_page_url(thread) != NULL) {
-			doc = nsurl_ref(script_page_url(thread));
+		if (thread != NULL && thread->htmlc != NULL) {
+			doc = nsurl_ref(own_address(thread));
 		} else if (thread != NULL && thread->win != NULL &&
 			   browser_window_get_url(thread->win, false, &doc) !=
 			   NSERROR_OK) {
@@ -14525,6 +14549,8 @@ static char *ws_cookie(jsthread *thread, const char *url)
 		}
 		if (doc != NULL) {
 			js_cookie_context(doc, u, &cc);
+			if (thread != NULL && thread->opaque != 0)
+				cc.same_site = false;
 			cookie = urldb_get_cookie_for(u, true, &cc);
 			nsurl_unref(doc);
 		} else {
@@ -15328,7 +15354,13 @@ struct js_xhr {
 	char *body;
 	size_t body_len;
 	char *acao;          /**< Access-Control-Allow-Origin, if any */
+	bool acac;           /**< and Access-Control-Allow-Credentials */
 	bool cross_origin;
+	/* its page is of no site (VitaSurf), so every address is another's */
+	bool opaque;
+	/* a page's no-cors request is made and its answer not shown */
+	bool no_cors;
+	enum { XHR_CRED_SAME, XHR_CRED_OMIT, XHR_CRED_INCLUDE } cred;
 	int redirects;
 	int timeout_ms;
 	bool timer_set;
@@ -15472,13 +15504,16 @@ static bool xhr_origin_allowed(struct js_xhr *x)
 	char *origin;
 	bool ok;
 
-	if (!x->cross_origin) {
+	if (!x->cross_origin || x->no_cors) {
 		return true;
 	}
-	origin = url_origin(x->referer);
+	origin = x->opaque ? strdup("null") : url_origin(x->referer);
+	/* a request with the site's cookies needs its page named, and to be
+	 * let have the answer to such a one */
 	ok = x->acao != NULL &&
-	     (strcmp(x->acao, "*") == 0 ||
-	      (origin != NULL && strcasecmp(x->acao, origin) == 0));
+	     ((strcmp(x->acao, "*") == 0 && x->cred != XHR_CRED_INCLUDE) ||
+	      (origin != NULL && strcasecmp(x->acao, origin) == 0 &&
+	       (x->acac || x->cred != XHR_CRED_INCLUDE)));
 	free(origin);
 	return ok;
 }
@@ -15720,6 +15755,7 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 			x->headers_done = false;
 			free(x->acao);
 			x->acao = NULL;
+			x->acac = false;
 		} else if (len > 0 && x->rheaders_len + len + 2 <= XHR_MAX_HEADERS) {
 			char *grown = realloc(x->rheaders, x->rheaders_len + len + 2);
 			if (grown != NULL) {
@@ -15728,6 +15764,17 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 				x->rheaders_len += len;
 				x->rheaders[x->rheaders_len++] = '\n';
 				x->rheaders[x->rheaders_len] = '\0';
+			}
+			if (len > 33 && strncasecmp(h, "Access-Control-Allow-"
+					"Credentials:", 33) == 0) {
+				const char *v = h + 33;
+				size_t vl = len - 33;
+
+				while (vl > 0 && (*v == ' ' || *v == '\t')) {
+					v++;
+					vl--;
+				}
+				x->acac = vl == 4 && memcmp(v, "true", 4) == 0;
 			}
 			if (len > 28 && strncasecmp(h, "Access-Control-Allow-Origin:", 28) == 0) {
 				const char *v = h + 28;
@@ -15795,7 +15842,9 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 		x->headers_done = false;
 		free(x->acao);
 		x->acao = NULL;
-		x->cross_origin = !same_origin(x->url, x->referer);
+		x->acac = false;
+		x->cross_origin = x->opaque ||
+				!same_origin(x->url, x->referer);
 		if (!xhr_start(x)) {
 			xhr_complete_soon(x, "cannot start fetch");
 		}
@@ -15861,6 +15910,7 @@ static void xhr_timeout_cb(void *p)
 
 static bool xhr_start(struct js_xhr *x)
 {
+	unsigned int meta = FETCH_DEST_EMPTY << FETCH_META_DEST;
 	const char **hdrs;
 	char *origin_hdr = NULL, *referer_hdr = NULL;
 	int n = 0, i;
@@ -15881,8 +15931,21 @@ static bool xhr_start(struct js_xhr *x)
 			hdrs[n++] = referer_hdr;
 		}
 	}
-	if (x->cross_origin || x->post != NULL) {
-		char *origin = url_origin(x->referer);
+	/* its cookies go where the page's request says: to its own site, unless
+	 * it asked for them to go to another's too, or nowhere (VitaSurf) */
+	if (x->cred == XHR_CRED_OMIT ||
+	    (x->cred == XHR_CRED_SAME && x->cross_origin)) {
+		meta |= FETCH_META_NO_CREDENTIALS;
+	}
+	if (x->opaque) {
+		meta |= FETCH_META_OPAQUE;
+	}
+	if (x->no_cors) {
+		meta |= FETCH_META_NO_CORS;
+	}
+	if ((x->cross_origin && !x->no_cors) || x->post != NULL) {
+		char *origin = x->opaque ? strdup("null") :
+				url_origin(x->referer);
 		if (origin != NULL) {
 			size_t l = strlen(origin) + 9;
 			origin_hdr = malloc(l);
@@ -15896,7 +15959,7 @@ static bool xhr_start(struct js_xhr *x)
 	hdrs[n] = NULL;
 	err = fetch_start(x->url, x->referer, xhr_fetch_callback, x, false,
 			  x->post, x->post_len, NULL, true, false,
-			  FETCH_DEST_EMPTY << FETCH_META_DEST, hdrs, &x->fetch);
+			  meta, hdrs, &x->fetch);
 	free(origin_hdr);
 	free(referer_hdr);
 	free(hdrs);
@@ -16051,7 +16114,16 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 	}
 	JS_ToInt32(ctx, &timeout, argv[4]);
 	x->timeout_ms = timeout > 0 ? timeout : 0;
-	x->cross_origin = !same_origin(url, page);
+	x->opaque = thread->opaque != 0;
+	x->cross_origin = x->opaque || !same_origin(url, page);
+	if (argc >= 8) {
+		int32_t how = 0;
+
+		JS_ToInt32(ctx, &how, argv[7]);
+		x->cred = (how & 3) == 1 ? XHR_CRED_OMIT : (how & 3) == 2 ?
+				XHR_CRED_INCLUDE : XHR_CRED_SAME;
+		x->no_cors = (how & 4) != 0;
+	}
 
 	method = JS_ToCString(ctx, argv[1]);
 	/* the body: an ArrayBuffer is its bytes as they are, a string its
@@ -30345,6 +30417,10 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaStoreTell",
 			  JS_NewCFunction(ctx, win_vita_store_tell,
 					  "__vitaStoreTell", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaSandbox",
+			  JS_NewInt32(ctx, (int32_t)thread->sandbox));
+	JS_SetPropertyStr(ctx, global, "__vitaOpaque",
+			  JS_NewInt32(ctx, (int32_t)thread->opaque));
 	JS_SetPropertyStr(ctx, global, "__vitaPeers",
 			  JS_NewCFunction(ctx, win_vita_peers,
 					  "__vitaPeers", 0));
@@ -31025,37 +31101,106 @@ static bool has_token(const char *s, size_t len, const char *token)
 }
 
 /*
- * Whether a frame's sandbox attribute keeps its page from running script
- * (VitaSurf). A sandboxed frame is meant to be its own opaque origin,
- * which is not done here, so script runs only where the sandbox would
- * not have isolated it anyway: with both allow-scripts and
- * allow-same-origin. Anything else runs none. That is what keeps the
- * scripts of an untrusted srcdoc -- an HTML mail, say -- out of the page
- * showing it.
+ * What a frame's page may do (VitaSurf): each a word of the sandbox
+ * attribute, and prelude.js knows them by these numbers. All of them where
+ * there is no such attribute, and no more than the page around it may.
  */
-static bool frame_sandbox_blocks_scripts(struct browser_window *bw)
+#define SANDBOX_SCRIPTS		0x01
+#define SANDBOX_SAME_ORIGIN	0x02
+#define SANDBOX_POPUPS		0x04
+#define SANDBOX_MODALS		0x08
+#define SANDBOX_TOP		0x10
+#define SANDBOX_TOP_USER	0x20
+#define SANDBOX_FORMS		0x40
+#define SANDBOX_ALL		0x7f
+
+/* what one frame's own attribute lets its page do */
+static unsigned int sandbox_of(struct browser_window *bw)
 {
+	static const struct {
+		const char *word;
+		unsigned int flag;
+	} words[] = {
+		{ "allow-scripts", SANDBOX_SCRIPTS },
+		{ "allow-same-origin", SANDBOX_SAME_ORIGIN },
+		{ "allow-popups", SANDBOX_POPUPS },
+		{ "allow-modals", SANDBOX_MODALS },
+		{ "allow-top-navigation", SANDBOX_TOP },
+		{ "allow-top-navigation-by-user-activation",
+		  SANDBOX_TOP_USER },
+		{ "allow-forms", SANDBOX_FORMS },
+	};
 	dom_string *name, *v = NULL;
-	bool blocked = false;
+	unsigned int got = SANDBOX_ALL, i;
 
 	if (bw == NULL || bw->frame_node == NULL) {
-		return false;
+		return SANDBOX_ALL;
 	}
 	if (dom_string_create((const uint8_t *)"sandbox", SLEN("sandbox"),
 			      &name) != DOM_NO_ERR) {
-		return true;
+		return 0;
 	}
 	if (dom_element_get_attribute(bw->frame_node, name, &v) ==
 	    DOM_NO_ERR && v != NULL) {
-		const char *s = dom_string_data(v);
-		size_t len = dom_string_byte_length(v);
-
-		blocked = !(has_token(s, len, "allow-scripts") &&
-			    has_token(s, len, "allow-same-origin"));
+		got = 0;
+		for (i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+			if (has_token(dom_string_data(v),
+				      dom_string_byte_length(v),
+				      words[i].word)) {
+				got |= words[i].flag;
+			}
+		}
 		dom_string_unref(v);
 	}
 	dom_string_unref(name);
-	return blocked;
+	return got;
+}
+
+/* and with what the frames around it may */
+static unsigned int sandbox_within(struct browser_window *bw)
+{
+	unsigned int got = SANDBOX_ALL;
+
+	for (; bw != NULL && bw->parent != NULL; bw = bw->parent) {
+		got &= sandbox_of(bw);
+	}
+	return got;
+}
+
+/*
+ * A new realm's sandbox and origin. A page in a sandbox without
+ * allow-same-origin has an origin of its own. That is what keeps the
+ * scripts of an untrusted srcdoc -- an HTML mail, say -- out of the page
+ * showing it: the two see of each other what pages of two sites do. So do
+ * it and any frame of its own, which is in the sandbox too; a worker is of
+ * its page's origin. These pages had run no script at all, so a code
+ * playground, an advertisement or a widget in one stayed blank.
+ */
+static void thread_sandbox(jsthread *t)
+{
+	static unsigned int last_opaque;
+	struct browser_window *bw = t->win;
+	jsthread *page = t->htmlc != NULL ? t->htmlc->jsthread : NULL;
+
+	if (page != NULL) {
+		t->sandbox = page->sandbox;
+		t->opaque = page->opaque;
+		return;
+	}
+	t->sandbox = sandbox_within(bw);
+	if ((t->sandbox & SANDBOX_SAME_ORIGIN) != 0) {
+		return;
+	}
+	if (++last_opaque > INT32_MAX) {
+		last_opaque = 1;
+	}
+	t->opaque = last_opaque;
+}
+
+/* whether a frame's page is kept from running script */
+static bool frame_sandbox_blocks_scripts(struct browser_window *bw)
+{
+	return (sandbox_within(bw) & SANDBOX_SCRIPTS) == 0;
 }
 
 /*
@@ -31127,6 +31272,16 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	ret->heap = heap;
 	ret->win = win_priv;
 	ret->htmlc = doc_priv;
+	thread_sandbox(ret);
+	if (ret->htmlc != NULL) {
+		const char *at = nsurl_access(content_get_url(
+				&ret->htmlc->base));
+
+		if (strncasecmp(at, "blob:http", 9) == 0 &&
+		    nsurl_create(at + 5, &ret->blob_maker) != NSERROR_OK) {
+			ret->blob_maker = NULL;
+		}
+	}
 	/* calloc leaves this as a zeroed JSValue, which is not the
 	 * "not looked up yet" marker import_map_of tests for. */
 	ret->import_map = JS_UNINITIALIZED;
@@ -31171,6 +31326,8 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 		JS_FreeValue(ret->ctx, ret->natives);
 		JS_FreeValue(ret->ctx, ret->location_obj);
 		JS_FreeValue(ret->ctx, ret->href_val);
+		if (ret->blob_maker != NULL)
+			nsurl_unref(ret->blob_maker);
 		if (ret->href_url != NULL)
 			nsurl_unref(ret->href_url);
 		if (ret->href_frag != NULL)
@@ -31864,6 +32021,10 @@ nserror js_closethread(jsthread *thread)
 	JS_FreeValue(thread->ctx, thread->location_obj);
 	JS_FreeValue(thread->ctx, thread->href_val);
 	thread->href_val = JS_UNDEFINED;
+	if (thread->blob_maker != NULL) {
+		nsurl_unref(thread->blob_maker);
+		thread->blob_maker = NULL;
+	}
 	if (thread->href_url != NULL) {
 		nsurl_unref(thread->href_url);
 		thread->href_url = NULL;
@@ -32922,6 +33083,7 @@ static bool bc_module_deps_ready(JSContext *ctx, const char *url,
 static nsurl *own_address(const jsthread *t)
 {
 	return t->htmlc->inherited_base != NULL ? t->htmlc->inherited_base :
+			t->blob_maker != NULL ? t->blob_maker :
 			content_get_url(&t->htmlc->base);
 }
 
@@ -32962,6 +33124,13 @@ static char *origin_of(nsurl *url)
 	if (scheme != NULL) lwc_string_unref(scheme);
 	if (host != NULL) lwc_string_unref(host);
 	return out;
+}
+
+/* what a page is kept by in the stores: nothing for one with an origin of
+ * its own, which a sandbox gives it */
+static char *store_origin(const jsthread *t)
+{
+	return t->opaque != 0 ? NULL : origin_of(own_address(t));
 }
 
 static void store_path(char *buf, size_t n, const char *origin)
@@ -33132,7 +33301,7 @@ static void store_flush_origin(jsthread *thread, const char *origin)
 		    t->htmlc == NULL) {
 			continue;
 		}
-		o = origin_of(own_address(t));
+		o = store_origin(t);
 		if (o != NULL && strcmp(o, origin) == 0) {
 			store_flush_thread(t);
 		}
@@ -33213,7 +33382,7 @@ static void session_flush(jsthread *thread, const char *origin)
 		    t->htmlc == NULL ||
 		    session_window(t) != session_window(thread))
 			continue;
-		o = origin_of(own_address(t));
+		o = store_origin(t);
 		if (o != NULL && strcmp(o, origin) == 0)
 			store_flush_thread(t);
 		free(o);
@@ -33231,7 +33400,7 @@ static JSValue win_vita_session_load(JSContext *ctx, JSValueConst this_val,
 
 	(void)this_val; (void)argc; (void)argv;
 	if (thread == NULL || thread->htmlc == NULL ||
-	    (origin = origin_of(own_address(thread))) == NULL)
+	    (origin = store_origin(thread)) == NULL)
 		return JS_NULL;
 	session_flush(thread, origin);
 	s = session_find(session_window(thread), origin);
@@ -33257,7 +33426,7 @@ static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
 
 	(void)this_val;
 	if (thread == NULL || thread->htmlc == NULL || argc < 1 ||
-	    (origin = origin_of(own_address(thread))) == NULL)
+	    (origin = store_origin(thread)) == NULL)
 		return JS_FALSE;
 	text = JS_ToCStringLen(ctx, &len, argv[0]);
 	copy = text != NULL && len <= SESSION_MAX_ONE ? malloc(len + 1) : NULL;
@@ -33308,7 +33477,7 @@ static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
 	(void)this_val;
 	if (thread == NULL || thread->htmlc == NULL || argc < 5 ||
 	    all_threads == NULL || all_threads->all_next == NULL ||
-	    (origin = origin_of(own_address(thread))) == NULL)
+	    (origin = store_origin(thread)) == NULL)
 		return JS_UNDEFINED;
 	for (t = all_threads; t != NULL; t = t->all_next) {
 		JSValue args[5], fn, r;
@@ -33319,7 +33488,7 @@ static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
 		    t->htmlc == NULL || t->left || (session &&
 		    session_window(t) != session_window(thread)))
 			continue;
-		o = origin_of(own_address(t));
+		o = store_origin(t);
 		same = o != NULL && strcmp(o, origin) == 0;
 		free(o);
 		if (!same)
@@ -33369,16 +33538,18 @@ static JSValue win_vita_peers(JSContext *ctx, JSValueConst this_val,
 	(void)this_val; (void)argc; (void)argv;
 	if (thread == NULL || thread->htmlc == NULL || JS_IsException(out))
 		return out;
-	origin = origin_of(own_address(thread));
+	origin = store_origin(thread);
 	for (t = all_threads; t != NULL; t = t->all_next) {
 		if (t == thread || t->closed || t->ctx == NULL ||
 		    t->htmlc == NULL || t->left || t->worker_closing ||
 		    JS_GetRuntime(t->ctx) != JS_GetRuntime(ctx))
 			continue;
 		if (t->htmlc != thread->htmlc) {
-			char *o = origin_of(own_address(t));
+			char *o = store_origin(t);
 			/* a file's page and its blank frames have no host */
-			bool same = o != NULL && origin != NULL ?
+			bool same = t->opaque != 0 || thread->opaque != 0 ?
+				t->opaque == thread->opaque :
+				o != NULL && origin != NULL ?
 				strcmp(o, origin) == 0 :
 				nsurl_compare(own_address(t),
 					      own_address(thread),
@@ -33411,7 +33582,7 @@ static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 		return JS_NULL;
 	}
 	t0 = now_ms();
-	origin = origin_of(own_address(thread));
+	origin = store_origin(thread);
 	if (origin == NULL) {
 		return JS_NULL;
 	}
@@ -33516,7 +33687,7 @@ static JSValue win_vita_store_save(JSContext *ctx, JSValueConst this_val,
 	if (thread == NULL || thread->htmlc == NULL || argc < 1) {
 		return JS_FALSE;
 	}
-	origin = origin_of(own_address(thread));
+	origin = store_origin(thread);
 	if (origin == NULL) {
 		return JS_FALSE;
 	}

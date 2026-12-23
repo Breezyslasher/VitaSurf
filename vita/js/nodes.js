@@ -446,7 +446,7 @@ delete NV.__vitaShadowSet;
   if(ro.length)acc(o,ro,null,get,null,5);
   if(rw.length)acc(o,rw,null,get,set,5);});
  var host=function(){
-  try{var l=W.location;return l&&l.hostname?String(l.hostname):'';}
+  try{var o=W.origin;return o==='null'?'':new URL(o).hostname;}
   catch(e){return '';}};
  [DP,DOCP].forEach(function(o){
   if(!o||Object.prototype.hasOwnProperty.call(o,'domain'))return;
