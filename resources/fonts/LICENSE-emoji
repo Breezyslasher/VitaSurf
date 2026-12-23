@@ -1,0 +1,6 @@
+resources/emoji.pak holds the pictures of Noto Color Emoji, scaled and encoded
+again by scripts/gen-emoji.py.
+
+Copyright 2013-2017 Google Inc.
+
+

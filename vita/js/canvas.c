@@ -2593,6 +2593,40 @@ static int outline_cubic(const FT_Vector *c, const FT_Vector *d,
 	return 0;
 }
 
+/** Draw a glyph that is a picture, an emoji's, k times its size, from a pen
+ * place that m takes to the canvas. */
+static void canvas_glyph_picture(struct vita_canvas *c, FT_Glyph glyph,
+				 double x, double y, double k, const double *m,
+				 const struct vita_canvas_state *st)
+{
+	FT_BitmapGlyph g = (FT_BitmapGlyph) glyph;
+	struct vita_canvas_image img;
+	double to[6], w = g->bitmap.width * k, h = g->bitmap.rows * k;
+
+	if (g->bitmap.width == 0 || g->bitmap.rows == 0) {
+		return;
+	}
+	memset(&img, 0, sizeof(img));
+	img.pixels = g->bitmap.buffer;
+	img.width = (int) g->bitmap.width;
+	img.height = (int) g->bitmap.rows;
+	img.stride = g->bitmap.pitch;
+	img.go = 1;
+	img.bo = 2;
+	img.ao = 3;
+	to[0] = m[0] * w;
+	to[1] = m[1] * w;
+	to[2] = m[2] * h;
+	to[3] = m[3] * h;
+	canvas_map(m, x + g->left * k, y - g->top * k, &to[4], &to[5]);
+	if (k == 1 && m[1] == 0 && m[2] == 0) {
+		to[4] = floor(to[4] + 0.5);
+		to[5] = floor(to[5] + 0.5);
+	}
+	vita_canvas_draw_image(c, &img, 0, 0, img.width, img.height, to, true,
+			       st);
+}
+
 /** Draw a glyph the engine has drawn already, its place rounded. */
 static void canvas_glyph_bitmap(struct vita_canvas *c, FT_Glyph glyph,
 				double x, double y,
@@ -2607,6 +2641,12 @@ static void canvas_glyph_bitmap(struct vita_canvas *c, FT_Glyph glyph,
 		return;
 	}
 	b = &((FT_BitmapGlyph) glyph)->bitmap;
+	if (b->pixel_mode == FT_PIXEL_MODE_BGRA) {
+		const double unit[6] = { 1, 0, 0, 1, 0, 0 };
+
+		canvas_glyph_picture(c, glyph, x, y, 1, unit, st);
+		return;
+	}
 	gx = (int) lround(x) + ((FT_BitmapGlyph) glyph)->left;
 	gy = (int) lround(y) - ((FT_BitmapGlyph) glyph)->top;
 	if (b->width > sizeof(row)) {
@@ -2702,13 +2742,25 @@ void vita_canvas_text(struct vita_canvas *c, double x, double y,
 			outline_move, outline_line, outline_conic,
 			outline_cubic, 0, 0
 		};
-		size_t twin = at;
+		size_t twin = at, at0 = at;
 		FT_Glyph glyph;
 		double k = f.scale / 64;
 
 		canvas_next_glyph(&f, utf8, len, &at, &on);
 		glyph = fb_getglyph_outline(&f.style, utf8, len, &twin);
-		if (glyph != NULL && glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
+		if (glyph == NULL && pen == NULL) {
+			/* an emoji has no outline: its picture is drawn */
+			twin = at0;
+			glyph = fb_getglyph_run(&f.style, utf8, len, &twin);
+			if (glyph != NULL &&
+			    glyph->format == FT_GLYPH_FORMAT_BITMAP &&
+			    ((FT_BitmapGlyph) glyph)->bitmap.pixel_mode ==
+					FT_PIXEL_MODE_BGRA) {
+				canvas_glyph_picture(c, glyph, x, y, f.scale,
+						     m, st);
+			}
+		} else if (glyph != NULL &&
+			   glyph->format == FT_GLYPH_FORMAT_OUTLINE) {
 			/* its units, up the page, to the canvas's pixels */
 			o.m[0] = m[0] * k * squeeze;
 			o.m[1] = m[1] * k * squeeze;

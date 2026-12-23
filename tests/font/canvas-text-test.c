@@ -317,5 +317,32 @@ int main(int argc, char **argv)
 	srand(7);
 	fuzz(600);
 	printf("PASS: canvas: six hundred drawings of any kind\n");
+
+	/* an emoji is a picture, upright, turned and larger than the page's
+	 * glyphs, whatever the paint */
+	{
+		static const char face[] = "\xf0\x9f\x98\x80";
+		const double *how[3] = { up, turned, twice };
+		static const char *const names[3] = { "a face upright",
+				"a face turned", "a face twice as large" };
+		int i, k;
+
+		for (i = 0; i < 3; i++) {
+			int colour = 0;
+
+			f.size = i == 2 ? 30 : 24;
+			f.letter = f.word = 0;
+			c = blank();
+			vita_canvas_text(c, i == 2 ? 5 : 40, i == 2 ? 30 : 40,
+					how[i], face, 4, &f, &black, 0, 0, 0,
+					NULL, NULL);
+			for (k = 0; k < W * H; k++) {
+				const unsigned char *q = c->pixels + k * 4;
+
+				colour += q[3] > 128 && q[0] > q[2] + 40;
+			}
+			is(names[i], colour > (i == 2 ? 1500 : 300), colour);
+		}
+	}
 	return bad != 0;
 }

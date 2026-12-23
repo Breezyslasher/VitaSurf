@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "utils/nsoption.h"
 
 char **respaths;
@@ -24,8 +25,11 @@ static char *font(const char *dir, const char *name)
 	return paths[n++];
 }
 
+static const char *fonts;
+
 void fontstubs_init(const char *dir)
 {
+	fonts = dir;
 	nsoptions = opts;
 	opts[NSOPTION_fb_font_cachesize].value.i = 2048;
 	opts[NSOPTION_fb_face_sans_serif].value.s = font(dir, "DejaVuSans.ttf");
@@ -47,6 +51,16 @@ char *filepath_sfind(char **respath, char *filepath, const char *filename)
 	if (filename == NULL) return NULL;
 	strcpy(filepath, filename);
 	return filepath;
+}
+
+/* what is beside the fonts, resources/emoji.pak */
+char *filepath_find(char **respath, const char *filename)
+{
+	char *path = malloc(strlen(fonts) + strlen(filename) + 5);
+
+	(void)respath;
+	if (path != NULL) sprintf(path, "%s/../%s", fonts, filename);
+	return path;
 }
 
 /* nslog, reduced to nothing: this test is about widths, not logging */

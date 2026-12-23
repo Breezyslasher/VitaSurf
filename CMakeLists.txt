@@ -517,5 +517,8 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
     FILE resources/cacert.pem                     resources/cacert.pem
     # Intl.NumberFormat's locale data, scripts/gen-intl-numbers.mjs
     FILE resources/intl.pak                       resources/intl.pak
+    # Noto Color Emoji's pictures (SIL OFL 1.1), scripts/gen-emoji.py
+    FILE resources/emoji.pak                      resources/emoji.pak
+    FILE resources/fonts/LICENSE-emoji            resources/fonts/LICENSE-emoji
     ${VPK_FILES}
 )
