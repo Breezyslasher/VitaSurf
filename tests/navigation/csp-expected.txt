@@ -101,4 +101,5 @@ csp more: done
 csp apart: blob worker: ran
 csp apart: blob fetch: TypeError
 csp apart: eval in a javascript: address: EvalError
+csp apart: pictures refused: 1
 csp apart: done: 
