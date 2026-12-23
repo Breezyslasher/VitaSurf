@@ -1,0 +1,36 @@
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index a7b26205a..e44cfb09a 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -855,6 +855,7 @@ static int fbv_n;
+ static bool fbv_drawing;	/* the page draws to the screen */
+ static nsfb_t *fbv_screen;
+ static nsfb_bbox_t fbv_piece;	/* the piece of the screen drawn */
++static nsfb_bbox_t fbv_view;	/* where the page is on the screen */
+ static int fbv_pass;		/* the video an overlay pass is for */
+ static unsigned int fbv_passes, fbv_pass_kpx;
+ static uint64_t fbv_pass_us;
+@@ -900,6 +901,15 @@ bool vitasurf_video_place(int id, const struct rect *pic,
+ 		c.x1 = had ? pc.x1 : p.x1;
+ 	if (c.y1 >= fbv_piece.y1 && p.y1 > c.y1)
+ 		c.y1 = had ? pc.y1 : p.y1;
++	/* never over the toolbar or the bars beside the page: a side taken
++	 * from the picture's own above reaches past them for one scrolled
++	 * partly out of the view */
++	if (c.x0 < fbv_view.x0) c.x0 = fbv_view.x0;
++	if (c.y0 < fbv_view.y0) c.y0 = fbv_view.y0;
++	if (c.x1 > fbv_view.x1) c.x1 = fbv_view.x1;
++	if (c.y1 > fbv_view.y1) c.y1 = fbv_view.y1;
++	if (c.x1 < c.x0) c.x1 = c.x0;
++	if (c.y1 < c.y0) c.y1 = c.y0;
+ 	fbv_placed[fbv_n].id = id;
+ 	fbv_placed[fbv_n].pic = p;
+ 	fbv_placed[fbv_n].clip = c;
+@@ -1273,6 +1283,7 @@ fb_redraw(fbtk_widget_t *widget,
+ 		/* videos over the area are placed again as it is drawn */
+ 		fbv_screen = nsfb;
+ 		fbv_drawing = true;
++		fbtk_get_bbox(widget, &fbv_view);
+ 		vita_surface_video_redraw_begin(&bwidget->redraw_box);
+ 		pieces = vita_surface_pieces(&bwidget->redraw_box, piece, 8);
+ 		for (pi = 0; pi < pieces; pi++) {
