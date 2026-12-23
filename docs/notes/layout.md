@@ -120,6 +120,11 @@ they fill the window. The root's `scrollHeight` (the body's in quirks mode) is
 the page's, no less than the window's (`win_vita_box`). A frame's srcdoc is
 never in quirks mode (`html_quirks_now`).
 
+Margins stop at a multi-column box and a vertical one (`layout_next_margin_block`,
+patch 0816), as at any box with a formatting context of its own. Going into one
+resets the size of its first child, and when its layout is then kept nothing
+gives it back: fandom.com's footer stopped the browser at an assertion.
+
 ### Replaced elements (patch 0815)
 
 A canvas, a video, an iframe and an image with no picture have no object, and

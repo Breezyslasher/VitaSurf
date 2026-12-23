@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<title>Margins stop at a multi-column box</title>
+<!-- It is a formatting context of its own: its first item's margin stays in
+     it. Taken through it, the margin reset the item's size, which was then
+     missing when the columns had been laid out already: fandom.com's footer
+     stopped the browser. The answers are Chrome's. -->
+<style>
+body { margin: 0 }
+#w { width: 300px }
+p, ul, li { margin: 0; padding: 0; list-style: none }
+ul { columns: 3; column-gap: 0 }
+li { height: 10px; margin-top: 6px; break-inside: avoid }
+</style>
+<div id=w>
+<div><p id=t>x</p></div>
+<div id=o><ul id=u><li id=a>1<li id=b>2<li id=c>3<li>4<li>5<li>6</ul></div>
+<div id=v style="writing-mode: vertical-rl; height: 40px"><p style="margin-top: 9px">x</p></div>
+</div>
+<script>
+function is(what, got, want) {
+  console.log(got === want ? 'PASS ' + what : 'FAIL ' + what + ': ' + got + ', wants ' + want);
+}
+function read() {
+  var r = o.getBoundingClientRect(), q = u.getBoundingClientRect(),
+    x = a.getBoundingClientRect(), z = v.getBoundingClientRect();
+  return [q.top - r.top, x.left, x.width, x.height, z.top - r.bottom].map(Math.round).join();
+}
+onload = function () {
+  is('at first', read(), '0,0,100,10,0');
+  var n = 0;
+  (function turn() {
+    t.textContent = n & 1 ? 'x' : 'a line of words that is much longer than the box it is in, and so wraps';
+    w.style.paddingTop = n + 'px';
+    if (++n < 5) { u.offsetWidth; return setTimeout(turn, 30); }
+    is('laid out again', read(), '0,0,100,10,0');
+  })();
+};
+</script>

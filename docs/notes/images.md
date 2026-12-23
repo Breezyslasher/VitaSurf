@@ -57,6 +57,17 @@ An `<img>` with no source and no alt text is a replaced box of no natural size (
 
 An inline SVG given a width and no height took its natural height rather than the one its ratio gives: `content_reformat` in `layout_line` read the height back from the object, which only a page's height is for. Sizes by ratio are to the nearest pixel (`layout_ratio`). An image's or object's `border` attribute is a solid border; an iframe is 300 by 150 with a 2px inset border, none where `frameborder` is not a number other than 0. Test, with Chrome's answers: `tests/layout/picture-frame-sizes.html`.
 
+## Pictures on their way (patch 0816)
+
+An `<img>` whose picture has not come (`IMG_WAITING`, `box_image_wait`) is a
+replaced box of no size of its own, with the ratio of its `width` and `height`
+attributes and no alt text, so it holds the place its style gives it. When the
+picture comes, `layout_image_settled` says whether the place was the right
+size already, and then the page is not laid out again, only drawn. One that
+fails shows its alt text (`box_image_gone`). Each had been nothing tall until
+it came, and moved the page. Test, with Chrome's answers:
+`tests/images/loading-place-test.sh`.
+
 ## Pictures set aside (patch 0815)
 
 When the boxes laid out during the parse are dropped, their pictures wait in

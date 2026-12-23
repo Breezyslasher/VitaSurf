@@ -1838,11 +1838,22 @@ static int busy_thread_main(SceSize args, void *argp)
 {
 	struct vita_surface *vs = *(struct vita_surface **)argp;
 	bool circle_was = true;	/* a press must start while we watch */
+	uint32_t flushed = now_ms32();
 
 	(void)args;
 	while (!vs->busy_quit) {
 		uint32_t now = now_ms32();
 		uint32_t away = now - vs->beat_ms;
+
+		/* tested from a PC, the log is on the card at most a tenth of
+		 * a second late: a line waits for the next one otherwise, and
+		 * the last before a crash is the one that says where it was,
+		 * when the system saves no dump (it saves none while the
+		 * error box of an earlier crash is up) */
+		if (hang_crash && now - flushed >= 100) {
+			flushed = now;
+			vita_log_flush();
+		}
 
 		/* a beat after the clock was read is no time at all: taken
 		 * as it came, -1 ms, it was 49 days, and ended a browser

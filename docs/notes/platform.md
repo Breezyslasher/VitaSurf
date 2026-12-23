@@ -34,3 +34,7 @@ newlib's stdio never asks the system for more than the FILE's buffer holds, a ki
 mallinfo() walks the free lists, so once `vita_heap_check` finds them damaged nothing calls it (`heap_info` in `vita_platform.c`): `vita_heap_free_kb` goes on with the last sound figure, and each page load still logs a "memory" line, with that figure, the kernel's own and that the lists are damaged. The line had stopped for the session at the first damage, and the free figure had gone on calling mallinfo().
 
 The last run's log is set aside as `log-DATE_TIME.txt`, named for when that run started, which its second line says, and the newest two are kept beside `log.txt` (`keep_old_logs` in `vita_platform.c`, by taron-sys): opening the browser again after a crash had lost what the crash's run said.
+
+## Crashes under remote test
+
+With Settings' "Take commands from a file" on, the overlay's thread writes the log out every tenth of a second and ends a freeze of a minute and a half in a crash, for its dump. The system saves no dump while the error box of an earlier crash is up, and a crash then looks like a freeze, spinner and all: press OK on the console first. The plugin on the console can press buttons in an application, but not on that box.
