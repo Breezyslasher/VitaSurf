@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>The buttons as a gamepad</title>
+<!-- driven by gamepad-test.sh, which has a pad come, press and go -->
+<iframe id="f" srcdoc="<script>addEventListener('gamepadconnected',function(e){parent.said('frame '+e.gamepad.index);});navigator.getGamepads();</script>"></iframe>
+<script>
+function said(s){console.log('PAD '+s);}
+function state(){
+ var p=navigator.getGamepads()[0];
+ return p?p.buttons.map(function(b,i){return b.pressed?i+'='+b.value:'';}).filter(Boolean).join(',')+
+  ' axes '+p.axes.map(function(a){return a.toFixed(2);}).join(','):'none';}
+var g=navigator.getGamepads();
+said('list '+g.length+' '+Array.isArray(g)+' '+g[0]);
+said('interfaces '+[Gamepad,GamepadButton,GamepadEvent].map(function(c){return c.name;})+' '+
+ (new GamepadEvent('x') instanceof Event)+' '+new GamepadEvent('x').gamepad);
+try{new Gamepad();}catch(e){said('made '+e.name);}
+addEventListener('gamepadconnected',function(e){
+ var p=e.gamepad;
+ said('came '+[p.id,p.index,p.mapping,p.connected,p.buttons.length,p.axes.length,e.constructor.name,
+  p instanceof Gamepad,p.buttons[0] instanceof GamepadButton,Object.keys(p).length,typeof p.timestamp].join('|'));
+ var last='',n=setInterval(function(){var s=state();if(s!==last){last=s;said('held '+s);}},50);
+ ongamepaddisconnected=function(e){clearInterval(n);said('went '+e.gamepad.connected+' '+state());};});
+</script>

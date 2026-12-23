@@ -14630,17 +14630,48 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
  n.clipboard=CLIP;
 })();
 /* --- gamepads, battery, vibration, entry types (VitaSurf) ---------------
- * The second batch. The Vita has buttons and a battery, but neither is
- * wired to the web platform here: the buttons drive the browser itself
- * (see vita/input) and exposing them as a Gamepad would let a page take
- * them over. So these report "nothing connected" and "cannot vibrate",
- * which is what the specification says to report when there is nothing
- * to report, and a page that feature-tests them takes its other path.
+ * The buttons drive the browser itself (see vita/input), and are a
+ * gamepad once the user gives them to the page in the menu; until then
+ * nothing is connected. The console does not vibrate, and its battery is
+ * not wired to the web platform, so those say what the specification has
+ * them say when there is nothing to report.
  */
 (function(){
  var n=W.navigator;
- if(n&&typeof n.getGamepads!=='function')
-  n.getGamepads=function(){return [];};
+ var pads=new WeakMap(),NAMES='connected id index mapping timestamp axes buttons vibrationActuator';
+ function illegal(){throw new TypeError('Illegal constructor');}
+ function made(name,C,fields){
+  C.prototype[Symbol.toStringTag];
+  Object.defineProperty(C.prototype,Symbol.toStringTag,{configurable:true,value:name});
+  fields.split(' ').forEach(function(k){
+   Object.defineProperty(C.prototype,k,{configurable:true,enumerable:true,get:function(){
+    var v=pads.get(this);if(!v)throw new TypeError('Illegal invocation');return v[k];}});});
+  Object.defineProperty(W,name,{configurable:true,writable:true,value:C});}
+ made('Gamepad',function Gamepad(){illegal();},NAMES);
+ made('GamepadButton',function GamepadButton(){illegal();},'pressed touched value');
+ function pad(there){
+  var p=NV.__vitaPad&&NV.__vitaPad(),g,b=[],i,o;
+  if(!p&&there)return null;
+  p=p||[0,0,0,0,0];
+  for(i=0;i<17;i++){
+   o=Object.create(W.GamepadButton.prototype);b.push(o);
+   g=(p[0]>>i&1)===1;pads.set(o,{pressed:g,touched:g,value:g?1:0});}
+  g=Object.create(W.Gamepad.prototype);
+  pads.set(g,{connected:!!there,id:'PlayStation Vita (STANDARD GAMEPAD)',index:0,mapping:'standard',
+   timestamp:performance.now(),buttons:Object.freeze(b),vibrationActuator:null,
+   axes:Object.freeze(p.slice(1).map(function(v){return v/127;}))});
+  return g;}
+ if(n)n.getGamepads=function(){return [pad(true),null,null,null];};
+ /* told by the browser when the buttons change hands, and of a page that
+    loads with them its own */
+ var had=false;
+ NV.__vitaPadChanged=function(el,on){
+  on=!!on;
+  if(on===had)return;
+  had=on;
+  W.dispatchEvent(NV.__vitaUaEvent(new W.GamepadEvent(on?'gamepadconnected':'gamepaddisconnected',
+   {gamepad:pad(on)})));};
+ eventClass('GamepadEvent',{gamepad:null});
  if(n&&typeof n.vibrate!=='function')
   n.vibrate=function(){return false;};
  if(n&&typeof n.getBattery!=='function'){
@@ -14650,14 +14681,7 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
    ondischargingtimechange:null,onlevelchange:null,
    addEventListener:function(){},removeEventListener:function(){},
    dispatchEvent:function(){return true;}});};}
- ['ongamepadconnected','ongamepaddisconnected'].forEach(function(k){
-  if(!(k in W))W[k]=null;
-  if(!(k in P))P[k]=null;});
- if(W.GamepadEvent&&W.GamepadEvent.prototype&&
-    !('gamepad' in W.GamepadEvent.prototype)){
-  try{Object.defineProperty(W.GamepadEvent.prototype,'gamepad',
-   {configurable:true,get:function(){return this.__vitaGamepad||null;}});}
-  catch(e){}}
+ defineHandlers(W,['gamepadconnected','gamepaddisconnected']);defineHandlers(P,['gamepadconnected','gamepaddisconnected']);
  if(W.PerformanceObserver&&
     !('supportedEntryTypes' in W.PerformanceObserver)){
   try{Object.defineProperty(W.PerformanceObserver,'supportedEntryTypes',
@@ -16054,35 +16078,17 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   if(arguments.length<1)throw new TypeError("Failed to construct 'Worker': "+
    '1 argument required, but only 0 present.');
   options=options||{};
-  var me=this,abs,type=options.type==='module'?'module':'classic',
-   name=options.name===undefined?'':String(options.name),st,g=null,r0;
-  try{abs=new URL(String(url),D.baseURI).href;}
-  catch(e){throw new DOMException("Failed to construct 'Worker': The URL '"+
-   url+"' is invalid.",'SyntaxError');}
-  /* a worker's script is the page's own, or a blob or data: URL */
-  if(!/^(blob|data):/i.test(abs)){
-   var mine=new URL(D.baseURI),theirs=new URL(abs);
-   if(theirs.protocol!==mine.protocol||
-      (theirs.protocol!=='file:'&&theirs.origin!==mine.origin))
-    throw new DOMException("Failed to construct 'Worker': Script at '"+abs+
-     "' cannot be accessed from origin '"+location.origin+"'.",'SecurityError');}
+  var me=this,type=options.type==='module'?'module':'classic',
+   name=options.name===undefined?'':String(options.name),abs=scriptAt('Worker',url),st;
   st={dead:false,port:null,g:null};
   this.__vitaWorker=st;
   /* a worker that could not start has no realm to keep */
   function fail(message){
-   if(st.g&&NC)NC(st.g);
-   st.g=null;st.port=null;
    setTimeout(function(){
     if(st.dead)return;
     var ev=uaEvent(new ErrorEvent('error',{message:message,filename:abs,cancelable:true}));
     if(etFire(me,ev))console.error('Worker '+abs+': '+message);},0);}
-  try{g=NW?NW():null;}catch(e){g=null;}
-  /* the worker realm's own natives, which its page cannot see */
-  var gn=g?NV.__vitaNativesOf(g):null;
-  if(!gn||typeof gn.__vitaBecomeWorker!=='function'){
-   fail('The worker could not be started');return;}
-  st.g=g;
-  st.port=gn.__vitaBecomeWorker(abs,name,type,{
+  start(st,abs,name,type,false,{
    /* copied as it is sent, as what cannot be throws at the sender */
    message:function(data,transfer){
     if(st.dead)return;
@@ -16096,10 +16102,38 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
       lineno:f.lineno,colno:f.colno,cancelable:true}));
      if(etFire(me,ev))console.error(f.message+' ('+f.filename+':'+
       f.lineno+')');},0);},
-   close:function(){me.terminate();},
-   blobText:function(u){
-    var b=blobTable()[u];
-    return b===undefined?null:(b._t!==undefined?b._t:String(b));}});
+   close:function(){me.terminate();}},fail);}
+ /* the address of a worker's script, which must be the page's own */
+ function scriptAt(what,url){
+  var abs;
+  try{abs=new URL(String(url),D.baseURI).href;}
+  catch(e){throw new DOMException("Failed to construct '"+what+"': The URL '"+
+   url+"' is invalid.",'SyntaxError');}
+  /* a worker's script is the page's own, or a blob or data: URL */
+  if(!/^(blob|data):/i.test(abs)){
+   var mine=new URL(D.baseURI),theirs=new URL(abs);
+   if(theirs.protocol!==mine.protocol||
+      (theirs.protocol!=='file:'&&theirs.origin!==mine.origin))
+    throw new DOMException("Failed to construct '"+what+"': Script at '"+abs+
+     "' cannot be accessed from origin '"+location.origin+"'.",'SecurityError');}
+  return abs;}
+ /* make a worker's realm and run its script there; failed is told of one
+    that would not start */
+ function start(st,abs,name,type,shared,owner,failed){
+  var g=null,r0;
+  function fail(message){
+   if(st.g&&NC)NC(st.g);
+   st.g=null;st.port=null;failed(message);}
+  owner.blobText=function(u){
+   var b=blobTable()[u];
+   return b===undefined?null:(b._t!==undefined?b._t:String(b));};
+  try{g=NW?NW():null;}catch(e){g=null;}
+  /* the worker realm's own natives, which its page cannot see */
+  var gn=g?NV.__vitaNativesOf(g):null;
+  if(!gn||typeof gn.__vitaBecomeWorker!=='function'){
+   fail('The worker could not be started');return;}
+  st.g=g;
+  st.port=gn.__vitaBecomeWorker(abs,name,type,owner,shared);
   if(type==='module'){st.port.runModule();return;}
   /* fetch does not read files; the fetch importScripts uses does */
   if(abs.indexOf('file:')===0){
@@ -16141,8 +16175,54 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   {configurable:true,value:'Worker'});
  W.Worker=Worker;
 
+ /*
+  * A worker of a name and an address that an origin's pages have between
+  * them. It belongs to the page that started it, and goes with that page;
+  * the others of its origin in this runtime find it there (__vitaPeers).
+  */
+ var sharedOnes=NV.__vitaSharedWorkers={};
+ function SharedWorker(url,options){
+  if(!(this instanceof SharedWorker))throw new TypeError(
+   "Failed to construct 'SharedWorker': Please use the 'new' operator, this "+
+   'DOM object constructor cannot be called as a function.');
+  if(arguments.length<1)throw new TypeError("Failed to construct "+
+   "'SharedWorker': 1 argument required, but only 0 present.");
+  if(options===null||options===undefined||typeof options!=='object')
+   options={name:options===undefined?'':String(options)};
+  var me=this,type=options.type==='module'?'module':'classic',
+   name=options.name===undefined?'':String(options.name),
+   abs=scriptAt('SharedWorker',url),key=type+' '+abs+' '+name,ch=new W.MessageChannel(),
+   st=sharedOnes[key];
+  this.__vitaPort=ch.port1;
+  if(!st&&NV.__vitaPeers)NV.__vitaPeers().forEach(function(p){
+   var o=!st&&p.__vitaSharedWorkers&&p.__vitaSharedWorkers[key];
+   if(o&&!o.dead)st=o;});
+  if(!st||st.dead){
+   st=sharedOnes[key]={dead:false,port:null,g:null,failed:null,tell:[]};
+   start(st,abs,name,type,true,{
+    message:function(){},
+    error:function(f){console.error(f.message+' ('+f.filename+':'+f.lineno+')');},
+    close:function(){
+     if(st.dead)return;
+     st.dead=true;delete sharedOnes[key];
+     if(st.g&&NC)NC(st.g);
+     st.g=null;st.port=null;}},
+    function(message){
+     st.failed=message;st.dead=true;delete sharedOnes[key];
+     st.tell.splice(0).forEach(function(f){f();});});}
+  function told(){setTimeout(function(){etFire(me,uaEvent(new Event('error')));},0);}
+  if(st.failed!==null)told();
+  else{st.tell.push(told);if(st.port)st.port.connect(ch.port2);}}
+ SharedWorker.prototype=Object.create(EventTarget.prototype,
+  {constructor:{value:SharedWorker,writable:true,configurable:true},
+   port:{get:function(){return this.__vitaPort;},enumerable:true,configurable:true}});
+ handlersOn(SharedWorker.prototype,'error');
+ Object.defineProperty(SharedWorker.prototype,Symbol.toStringTag,
+  {configurable:true,value:'SharedWorker'});
+ W.SharedWorker=SharedWorker;
+
  /* the worker's side, called by the page in this realm */
- NV.__vitaBecomeWorker=function(url,name,type,owner){
+ NV.__vitaBecomeWorker=function(url,name,type,owner,shared){
   delete NV.__vitaBecomeWorker;
   /* the page's object URLs are in the page's table, not this realm's */
   var ownLocal=NV.__vitaLocalModule;
@@ -16181,25 +16261,26 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   Object.defineProperty(W,'name',{value:name,writable:true,enumerable:true,
    configurable:true});
   /* its scope's interfaces */
+  var scopeName=shared?'SharedWorkerGlobalScope':'DedicatedWorkerGlobalScope';
   function WorkerGlobalScope(){throw new TypeError('Illegal constructor');}
-  function DedicatedWorkerGlobalScope(){throw new TypeError('Illegal constructor');}
+  var Scope={[scopeName]:function(){throw new TypeError('Illegal constructor');}}[scopeName];
   WorkerGlobalScope.prototype=Object.create(W.EventTarget.prototype);
   WorkerGlobalScope.prototype.constructor=WorkerGlobalScope;
-  DedicatedWorkerGlobalScope.prototype=Object.create(WorkerGlobalScope.prototype);
-  DedicatedWorkerGlobalScope.prototype.constructor=DedicatedWorkerGlobalScope;
-  Object.defineProperty(DedicatedWorkerGlobalScope.prototype,Symbol.toStringTag,
-   {configurable:true,value:'DedicatedWorkerGlobalScope'});
+  Scope.prototype=Object.create(WorkerGlobalScope.prototype);
+  Scope.prototype.constructor=Scope;
+  Object.defineProperty(Scope.prototype,Symbol.toStringTag,
+   {configurable:true,value:scopeName});
   W.WorkerGlobalScope=WorkerGlobalScope;
-  W.DedicatedWorkerGlobalScope=DedicatedWorkerGlobalScope;
+  W[scopeName]=Scope;
   /* the global's prototype cannot be changed here, so the global
      answers instanceof and toString for both itself */
-  try{Object.setPrototypeOf(W,DedicatedWorkerGlobalScope.prototype);}catch(e){}
-  [WorkerGlobalScope,DedicatedWorkerGlobalScope].forEach(function(C){
+  try{Object.setPrototypeOf(W,Scope.prototype);}catch(e){}
+  [WorkerGlobalScope,Scope].forEach(function(C){
    Object.defineProperty(C,Symbol.hasInstance,{configurable:true,
     value:function(v){return v===W||Object.prototype.isPrototypeOf.call(
      C.prototype,v);}});});
   Object.defineProperty(W,Symbol.toStringTag,{configurable:true,
-   value:'DedicatedWorkerGlobalScope'});
+   value:scopeName});
   /* its events: an error it does not handle goes to its Worker */
   NV.__vitaReportError=function(err,where){
    var f=errorFields(err,where||url),ev;
@@ -16215,7 +16296,12 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   ['addEventListener','removeEventListener','dispatchEvent'].forEach(function(k){
    delete W[k];
    if(NV.__vitaWindowTarget)NV.__vitaWindowTarget[k]=ET_OWN[k];});
-  W.postMessage=function(message){
+  if(shared){
+   try{delete W.postMessage;}catch(e){}
+   if('postMessage' in W)Object.defineProperty(W,'postMessage',{value:undefined,
+    configurable:true,writable:true});
+   handlersOn(W,'connect');}
+  else W.postMessage=function(message){
    if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage'"+
     " on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present.");
    if(!closing)sendTo('DedicatedWorkerGlobalScope',owner.message,message,arguments[1]);};
@@ -16274,13 +16360,19 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     if(!id){delete pre[u];fin();}});}
   function deliver(d){
    setTimeout(function(){
-    if(!closing)etFire(W,uaEvent(new MessageEvent('message',d)));},0);}
+    if(!closing)etFire(W,uaEvent(new MessageEvent(shared?'connect':'message',d)));},0);}
   function begin(){started=true;queue.splice(0).forEach(deliver);}
   return {
    receive:function(message,transfer){
     if(closing)return;
     message=NV.__vitaCloneFor(message,transfer);
     if(started)deliver(message);else queue.push(message);},
+   /* a page's end of a new channel to a shared worker */
+   connect:function(port){
+    if(closing)return;
+    var d=NV.__vitaCloneFor(null,[port]);
+    d.source=d.ports[0];
+    if(started)deliver(d);else queue.push(d);},
    run:function(src){
     prefetch(src,0,function(){
      setTimeout(function(){
@@ -16341,6 +16433,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    protoize(f,FontFaceSet);}})();
  slots(W.WebSocket,null,['__ws']);
  slots(W.Worker,null,['__vitaWorker']);
+ slots(W.SharedWorker,null,['__vitaPort']);
  slots(W.MediaSource,null,['__m']);
  slots(W.SourceBuffer,null,['__s']);
  slots(W.SourceBufferList,null,['__l']);

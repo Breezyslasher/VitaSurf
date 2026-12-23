@@ -75,6 +75,19 @@ struct vita_input_state {
 void vita_surface_read_input(struct vita_input_state *out);
 
 /**
+ * Give the buttons and sticks to the page, or take them back: while it has
+ * them only Start is the browser's, and the sticks neither scroll nor point.
+ */
+void vita_surface_give_buttons(bool given);
+
+/**
+ * What is held now, in the Gamepad API's standard order, a bit a button from
+ * bit 0 for the lowest of the four on the right; Start is left out. The axes
+ * are the left stick's across and down and the right's, -127 to 127.
+ */
+void vita_surface_gamepad(unsigned int *buttons, int axes[4]);
+
+/**
  * Put a finger on the screen, as the panel would report it, from x0,y0 to
  * x1,y1 over ms and lift it there: a tap when they are the same place. For
  * vita/input/vita_remote.c, on the main thread (VitaSurf).

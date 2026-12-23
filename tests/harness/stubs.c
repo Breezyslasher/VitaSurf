@@ -10,6 +10,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <time.h>
+#include <unistd.h>
 #include "quickjs.h"
 #include "vita_dialog.h"
 void vita_subtle_register(JSContext *ctx, JSValueConst global) { (void)ctx; (void)global; }
@@ -185,4 +186,49 @@ void vita_window_front(struct gui_window *gw)
 	(void)gw;
 	printf("WINDOW FRONT\n");
 	fflush(stdout);
+}
+
+/* a gamepad, for tests/input/gamepad-test.sh: VITASURF_PAD names a file of
+ * "buttons lx ly rx ry", and there is one while the file is there. Pages are
+ * told as it comes and goes, once one has asked. */
+struct browser_window *browser_window_by_id(unsigned int id);
+void vita_js_gamepad(struct browser_window *bw, bool there);
+bool vita_gamepad_read(unsigned int *buttons, int axes[4]);
+static bool pad_there;
+
+static void pad_poll(void *p)
+{
+	const char *path = getenv("VITASURF_PAD");
+	bool there = path != NULL && access(path, R_OK) == 0;
+	uint32_t i;
+
+	if (there != pad_there) {
+		pad_there = there;
+		for (i = 0; i < 16; i++) {
+			struct browser_window *bw = browser_window_by_id(i);
+
+			if (bw != NULL)
+				vita_js_gamepad(bw, there);
+		}
+	}
+	guit->misc->schedule(50, pad_poll, p);
+}
+
+bool vita_gamepad_read(unsigned int *buttons, int axes[4])
+{
+	static bool polling;
+	const char *path = getenv("VITASURF_PAD");
+	FILE *f = path != NULL ? fopen(path, "r") : NULL;
+	bool ok;
+
+	if (path != NULL && !polling) {
+		polling = true;
+		guit->misc->schedule(50, pad_poll, NULL);
+	}
+	if (f == NULL)
+		return false;
+	ok = fscanf(f, "%u %d %d %d %d", buttons, &axes[0], &axes[1],
+			&axes[2], &axes[3]) == 5;
+	fclose(f);
+	return ok;
 }

@@ -118,6 +118,7 @@ enum item {
 	ITEM_CLOSE_WINDOW,
 	ITEM_PRIVATE,
 	ITEM_LOGINS,
+	ITEM_BUTTONS,
 	ITEM_ENTRY               /* a row of a list */
 };
 
@@ -1171,6 +1172,15 @@ static void activate(enum item item, int entry)
 	case ITEM_LOGINS:
 		show(VIEW_LOGINS);
 		break;
+	case ITEM_BUTTONS: {
+		bool given = !vita_input_page_buttons();
+
+		vita_input_give_buttons(given);
+		if (given) {
+			vita_menu_close();
+		}
+		break;
+	}
 	case ITEM_WINDOWS:
 		show(VIEW_WINDOWS);
 		break;
@@ -1398,6 +1408,10 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_LOGINS:
 		snprintf(buf, len, "Saved logins");
 		break;
+	case ITEM_BUTTONS:
+		snprintf(buf, len, vita_input_page_buttons() ?
+			 "Take the buttons back" : "Buttons to the page");
+		break;
 	case ITEM_PRIVATE:
 		snprintf(buf, len, urldb_is_private() ?
 			 "End private" : "Private");
@@ -1489,7 +1503,7 @@ static void lay_out(void)
 		ITEM_SET_HOME, ITEM_WIFI_LOGIN, ITEM_VIDEOS,
 		ITEM_SITE_TEST, ITEM_LOG,
 		ITEM_DUMP_LAYOUT, ITEM_CLEAR_COOKIES, ITEM_LOGINS,
-		ITEM_BACK
+		ITEM_BUTTONS, ITEM_BACK
 	};
 	const enum item *items = NULL;
 	int n = 0, i, columns, chosen = 0;

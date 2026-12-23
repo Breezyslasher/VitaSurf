@@ -159,6 +159,7 @@ struct vita_surface {
 	bool dialog;              /**< a system dialog is on screen */
 	bool hold_progress;       /**< do not present part way through a redraw */
 	bool resync_buttons;      /**< forget button state after a dialog */
+	bool page_buttons;        /**< the page has all but Start */
 
 	/* event queue, filled by polling and drained by vita_input() */
 	nsfb_event_t queue[EVENT_QUEUE_LEN];
@@ -620,11 +621,20 @@ static void poll_buttons(struct vita_surface *vs, SceUInt64 now_us)
 	released = vs->buttons & ~pad.buttons;
 	vs->buttons = pad.buttons;
 
-	/* Select and Start together quit. */
-	if ((pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START)) ==
+	/* Select and Start together quit, but not out of a game. */
+	if (!vs->page_buttons && (pad.buttons & (SCE_CTRL_SELECT | SCE_CTRL_START)) ==
 	    (SCE_CTRL_SELECT | SCE_CTRL_START)) {
 		queue_control(vs, NSFB_CONTROL_QUIT);
 		return;
+	}
+
+	if (vs->page_buttons) {
+		/* the page asks for the rest itself, as they are held */
+		pressed &= SCE_CTRL_START;
+		released &= SCE_CTRL_START;
+		pad.buttons = 0;
+		pad.lx = pad.ly = pad.rx = pad.ry = 128;
+		vs->repeat_mask = 0;
 	}
 
 	for (i = 0; i < sizeof(button_map) / sizeof(button_map[0]); i++) {
@@ -2463,6 +2473,47 @@ static int vita_finalise(nsfb_t *nsfb)
 
 /* ------------------------------------------------------------------------ */
 /* Entry points for the input layer                                         */
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_give_buttons(bool given)
+{
+	struct vita_surface *vs = the_nsfb != NULL ?
+			the_nsfb->surface_priv : NULL;
+
+	if (vs != NULL && vs->page_buttons != given) {
+		vs->page_buttons = given;
+		/* what is held as they change hands is neither's press */
+		vs->resync_buttons = true;
+	}
+}
+
+/* exported interface documented in vita_surface.h */
+void vita_surface_gamepad(unsigned int *buttons, int axes[4])
+{
+	static const unsigned int order[] = {
+		SCE_CTRL_CROSS, SCE_CTRL_CIRCLE, SCE_CTRL_SQUARE,
+		SCE_CTRL_TRIANGLE, SCE_CTRL_LTRIGGER, SCE_CTRL_RTRIGGER,
+		0, 0, SCE_CTRL_SELECT, 0, 0, 0,
+		SCE_CTRL_UP, SCE_CTRL_DOWN, SCE_CTRL_LEFT, SCE_CTRL_RIGHT
+	};
+	SceCtrlData pad;
+	unsigned int i;
+
+	memset(&pad, 0, sizeof(pad));
+	pad.lx = pad.ly = pad.rx = pad.ry = 128;
+	*buttons = 0;
+	if (sceCtrlPeekBufferPositive(0, &pad, 1) >= 0) {
+		for (i = 0; i < sizeof(order) / sizeof(order[0]); i++) {
+			if (order[i] != 0 && (pad.buttons & order[i]) != 0) {
+				*buttons |= 1u << i;
+			}
+		}
+	}
+	axes[0] = stick_axis(pad.lx);
+	axes[1] = stick_axis(pad.ly);
+	axes[2] = stick_axis(pad.rx);
+	axes[3] = stick_axis(pad.ry);
+}
 
 void vita_surface_read_input(struct vita_input_state *out)
 {

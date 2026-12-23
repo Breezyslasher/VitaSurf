@@ -1957,6 +1957,8 @@ static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv);
 static JSValue win_vita_peers(JSContext *ctx, JSValueConst this_val,
 			      int argc, JSValueConst *argv);
+static JSValue win_vita_pad(JSContext *ctx, JSValueConst this_val,
+			    int argc, JSValueConst *argv);
 static JSValue win_vita_text_rects(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
 static JSValue win_vita_text_at(JSContext *ctx, JSValueConst this_val,
@@ -19871,8 +19873,6 @@ static void sm_number(char *buf, size_t len, css_fixed v)
 	}
 }
 
-/* Collapse four side values (top/right/bottom/left order) into the CSS
- * box shorthand: one value when all are equal, two (TB LR) when top==bottom
 /* A transform out of the page as Chrome reports one (VitaSurf): its 4 by 4
  * matrix, down the columns. */
 static void sm_matrix3d(char *buf, size_t len, css_fixed a, css_fixed b,
@@ -19905,6 +19905,8 @@ static void sm_matrix3d(char *buf, size_t len, css_fixed a, css_fixed b,
 				 i < 15 ? ", " : ")");
 }
 
+/* Collapse four side values (top/right/bottom/left order) into the CSS
+ * box shorthand: one value when all are equal, two (TB LR) when top==bottom
  * and right==left, three (T LR B) when right==left, else four (VitaSurf).
  * Used for border-radius's two axes. */
 static void sm_collapse4(char *buf, size_t len, char v[4][32])
@@ -21788,9 +21790,9 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			css_fixed a = INTTOFIX(1), b = 0, cc = 0, d = INTTOFIX(1);
 			char ab[32], bb[32], cbf[32], db[32], txb[32], tyb[32];
 			css_fixed tx, ty;
+			struct css_transform_3d deep;
 
 			css_computed_transform_matrix(s, &a, &b, &cc, &d);
-			struct css_transform_3d deep;
 			tx = (hu == CSS_UNIT_PCT) ? (box != NULL ?
 				FDIV(FMUL(hl, INTTOFIX(box->width)), INTTOFIX(100))
 				: 0) : css_unit_len2css_px(s, uctx, hl, hu);
@@ -24188,10 +24190,10 @@ static JSValue win_vita_motion_effect(JSContext *ctx, JSValueConst this_val,
 	done = html_motion_effect_set(thread->htmlc, node, pseudo, id, sheet,
 				      &timing, current, rate,
 				      JS_ToBool(ctx, argv[8]));
-	JS_FreeCString(ctx, easing);
-	return JS_NewBool(ctx, done);
 	/* a layout made of what is parsed so far is behind */
 	thread->page_changes++;
+	JS_FreeCString(ctx, easing);
+	return JS_NewBool(ctx, done);
 }
 
 /* __vitaMotionEase(easing, x): where a timing function has x */
@@ -24228,9 +24230,9 @@ static JSValue win_vita_motion_drop(JSContext *ctx, JSValueConst this_val,
 	    (node = JS_GetOpaque(argv[0], node_class_id)) != NULL) {
 		JS_ToUint32(ctx, &id, argv[1]);
 		html_motion_effect_drop(thread->htmlc, node, id);
+		thread->page_changes++;
 	}
 	return JS_UNDEFINED;
-		thread->page_changes++;
 }
 
 /*
@@ -28798,8 +28800,6 @@ static void page_coords(struct box *box, int *x, int *y)
 }
 
 /*
- * Where the characters of a text node are (VitaSurf), for a range's
-/*
  * Put a rectangle of a box's, in page coordinates, into an array: where it
  * is painted, through the transforms the box is in (VitaSurf). Whole pixels
  * where nothing is transformed.
@@ -28841,6 +28841,8 @@ static bool set_painted_rect(JSContext *ctx, JSValue arr, uint32_t n,
 	return false;
 }
 
+/*
+ * Where the characters of a text node are (VitaSurf), for a range's
  * rectangles and for what is under a point: each of its UTF-16 offsets, and
  * the end, as a box and the byte of the box's text it comes before. White
  * space that collapsed is where it would be.
@@ -29983,9 +29985,9 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *node;
 	struct box *box;
 	int x, y, cw, ch, sw, sh;
+	int rx, ry, rw, rh;
 	JSValue arr;
 
-	int rx, ry, rw, rh;
 	(void)this_val;
 	if (argc < 1 || thread == NULL) {
 		return JS_NULL;
@@ -30074,12 +30076,12 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		set_index(ctx, arr, 4, cw);
 		set_index(ctx, arr, 5, ch);
 	}
-	set_index(ctx, arr, 6, box->border[LEFT].width);
-	set_index(ctx, arr, 7, box->border[TOP].width);
 	set_index(ctx, arr, 0, rx);
 	set_index(ctx, arr, 1, ry);
 	set_index(ctx, arr, 2, rw);
 	set_index(ctx, arr, 3, rh);
+	set_index(ctx, arr, 6, box->border[LEFT].width);
+	set_index(ctx, arr, 7, box->border[TOP].width);
 	set_index(ctx, arr, 8, sw);
 	set_index(ctx, arr, 9, sh);
 	set_index(ctx, arr, 10, box->scroll_x != NULL ? scrollbar_get_offset(box->scroll_x) : 0);
@@ -30103,11 +30105,11 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	set_index(ctx, arr, 14, box->padding[TOP]);
 	set_index(ctx, arr, 15, box->padding[RIGHT]);
 	set_index(ctx, arr, 16, box->padding[BOTTOM]);
-	return arr;
-}
 	/* and where it is painted, which its transform and those it is in
 	 * move it to (VitaSurf): getBoundingClientRect's rectangle */
 	set_painted_rect(ctx, arr, 17, box, rx, ry, rw, rh);
+	return arr;
+}
 
 /*
  * Editing (VitaSurf): an editing host the user tapped asks the frontend
@@ -30305,6 +30307,49 @@ void vita_js_fill(void *field, const char *user, const char *password)
 {
 	prelude_strings(node_thread(field), field, "__vitaFill", user,
 			password, NULL, 0);
+}
+
+/*
+ * The Gamepad API (VitaSurf). The buttons are the browser's until the user
+ * gives them to the page in the menu; vita_input.c says what is held.
+ */
+bool vita_gamepad_read(unsigned int *buttons, int axes[4])
+	__attribute__((weak));
+
+/** __vitaPad(): null when the page has no buttons, else [which are held, a
+ * bit each in the API's order, the four axes, -127 to 127] */
+static JSValue win_vita_pad(JSContext *ctx, JSValueConst this_val,
+			    int argc, JSValueConst *argv)
+{
+	unsigned int buttons = 0;
+	int axes[4] = { 0, 0, 0, 0 }, i;
+	JSValue arr;
+
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	if (vita_gamepad_read == NULL || !vita_gamepad_read(&buttons, axes)) {
+		return JS_NULL;
+	}
+	arr = JS_NewArray(ctx);
+	set_index(ctx, arr, 0, (int)buttons);
+	for (i = 0; i < 4; i++) {
+		set_index(ctx, arr, 1 + i, axes[i]);
+	}
+	return arr;
+}
+
+/** Tell a window's page and its frames that the buttons have come or gone. */
+void vita_js_gamepad(struct browser_window *bw, bool there);
+void vita_js_gamepad(struct browser_window *bw, bool there)
+{
+	int i;
+
+	prelude_strings(window_thread(bw), NULL, "__vitaPadChanged",
+			there ? "1" : "", NULL, NULL, 0);
+	for (i = 0; i < bw->iframe_count; i++) {
+		vita_js_gamepad(bw->iframes[i], there);
+	}
 }
 
 /** Whether the page a window shows asks for a password, of this origin. */
@@ -32253,6 +32298,8 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaInlineRects",
 			  JS_NewCFunction(ctx, win_vita_inline_rects,
 					  "__vitaInlineRects", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaPad",
+			  JS_NewCFunction(ctx, win_vita_pad, "__vitaPad", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaPeers",
 			  JS_NewCFunction(ctx, win_vita_peers,
 					  "__vitaPeers", 0));

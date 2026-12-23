@@ -1675,6 +1675,13 @@ static bool flaresolverr_should_try(struct gui_window *gw)
 	return ok;
 }
 
+/* the page has the buttons, as the user chose in the menu, until it is
+ * chosen again or VitaSurf ends */
+static bool page_buttons;
+
+/* qjs.c: a gamepad came to or went from the page of a window */
+extern void vita_js_gamepad(struct browser_window *bw, bool there);
+
 /*
  * A Cloudflare check ("Just a moment...") that is not passing: the check
  * page came back, or it is still there after a minute. Ask what to do
@@ -3109,6 +3116,9 @@ void vita_input_report_page(struct gui_window *gw, unsigned int ms)
 	}
 
 	check_loaded(gw);
+	if (page_buttons && gw == the_gw && gw->bw != NULL) {
+		vita_js_gamepad(gw->bw, true);
+	}
 }
 
 /*
@@ -3775,6 +3785,38 @@ static void pointer_button(bool down)
 /* ------------------------------------------------------------------------ */
 /* Timer                                                                    */
 
+bool vita_input_page_buttons(void)
+{
+	return page_buttons;
+}
+
+void vita_input_give_buttons(bool given)
+{
+	page_buttons = given;
+	vita_log("input: the buttons are the %s's", given ? "page" : "browser");
+	if (the_gw != NULL && the_gw->bw != NULL) {
+		drop_focus();
+		vita_js_gamepad(the_gw->bw, given);
+	}
+}
+
+/* what the page's Gamepad API reads (qjs.c) */
+bool vita_gamepad_read(unsigned int *buttons, int axes[4]);
+bool vita_gamepad_read(unsigned int *buttons, int axes[4])
+{
+	if (!page_buttons) {
+		return false;
+	}
+	/* a menu or the keyboard over the page has them meanwhile */
+	if (vita_menu_is_open() || vita_ime_running()) {
+		*buttons = 0;
+		memset(axes, 0, 4 * sizeof(axes[0]));
+	} else {
+		vita_surface_gamepad(buttons, axes);
+	}
+	return true;
+}
+
 static void tick(void *p)
 {
 	struct vita_input_state st;
@@ -3787,6 +3829,8 @@ static void tick(void *p)
 		return;
 	}
 
+	vita_surface_give_buttons(page_buttons && !vita_menu_is_open() &&
+				  !vita_ime_running());
 	vita_surface_read_input(&st);
 	check_resume();
 	/* the touch screen: taps reach the menu too (VitaSurf) */

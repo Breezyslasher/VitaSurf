@@ -90,6 +90,11 @@ void vita_input_url_entry(void);
  */
 bool vita_input_choose_image(int x, int y);
 
+/** Whether the page has the buttons (the Gamepad API), and give them to it
+ * or take them back. Start stays the browser's. */
+bool vita_input_page_buttons(void);
+void vita_input_give_buttons(bool given);
+
 /** Whether an image was found by the last choose. */
 bool vita_input_image_chosen(void);
 
