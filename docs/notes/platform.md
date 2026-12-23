@@ -38,3 +38,5 @@ The last run's log is set aside as `log-DATE_TIME.txt`, named for when that run 
 ## Crashes under remote test
 
 With Settings' "Take commands from a file" on, the overlay's thread writes the log out every tenth of a second and ends a freeze of a minute and a half in a crash, for its dump. The system saves no dump while the error box of an earlier crash is up, and a crash then looks like a freeze, spinner and all: press OK on the console first. The plugin on the console can press buttons in an application, but not on that box.
+
+Where the user has kubridge, `vita_crash.c` takes a fault first and writes its registers and the return addresses on the stack to `ux0:data/VitaSurf/crash.txt`; the next start puts them in the log ("crash: the last run"). Turn the addresses into lines with `arm-vita-eabi-addr2line -f -e build/VitaSurf` of that build.

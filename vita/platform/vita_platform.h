@@ -36,6 +36,7 @@
 #define VITASURF_DATA_DIR     "ux0:data/VitaSurf"
 #define VITASURF_LOG_PATH     VITASURF_DATA_DIR "/log.txt"
 #define VITASURF_STDOUT_PATH  VITASURF_DATA_DIR "/stdout.txt"
+#define VITASURF_CRASH_PATH   VITASURF_DATA_DIR "/crash.txt"
 #define VITASURF_VERBOSE_FLAG VITASURF_DATA_DIR "/verbose"
 /* drop a file of this name beside it to have each page's boxes logged */
 #define VITASURF_LAYOUT_FLAG VITASURF_DATA_DIR "/dumplayout"
@@ -148,6 +149,12 @@ void vita_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
  * this, so what it logged on the way down is on the card.
  */
 void vita_log_flush(void);
+
+/**
+ * Log where the last run faulted, if it left word, and have a fault in this
+ * one written down, if kubridge is there to give it to us.
+ */
+void vita_crash_init(void);
 
 /** Microseconds since the process started, for measuring a frame. */
 unsigned long long vita_now_us(void);

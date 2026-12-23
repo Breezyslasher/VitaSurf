@@ -104,6 +104,8 @@ add_executable(${PROJECT_NAME}
     # Names the failing assertion in the log; without it a failed assert
     # reaches the dump as an undefined instruction inside newlib.
     vita/platform/vita_assert.c
+    # Writes down where a fault was, where the user has kubridge.
+    vita/platform/vita_crash.c
     # newlib's iconv_open() fails for every charset; this replaces it.
     vita/platform/vita_iconv.c
     # NetSurf file table: drive prefixes inside file: URLs.
@@ -289,7 +291,8 @@ target_compile_options(vitasurf_linux_files PRIVATE
 set(VITASURF_KUBRIDGE_LIBS "")
 if(EXISTS "${SYSROOT}/lib/libkubridge_stub_weak.a")
     list(APPEND VITASURF_KUBRIDGE_LIBS kubridge_stub_weak)
-    set_source_files_properties(vita/cdm/elf_arm.c PROPERTIES
+    set_source_files_properties(vita/cdm/elf_arm.c
+        vita/platform/vita_crash.c PROPERTIES
         COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1")
     message(STATUS "kubridge: its weak stubs are linked")
 else()

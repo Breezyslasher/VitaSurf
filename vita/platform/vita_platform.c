@@ -1465,6 +1465,7 @@ int vita_platform_init(void)
 	if (freopen(VITASURF_STDOUT_PATH, "w", stdout) != NULL) {
 		setvbuf(stdout, NULL, _IOLBF, 0);
 	}
+	vita_crash_init();
 
 	memset(&init_param, 0, sizeof(init_param));
 	memset(&boot_param, 0, sizeof(boot_param));
