@@ -97,3 +97,4 @@ A picture the page has whole, in another image or a preloaded one, is given to a
 
 `decode()` waits for the picture, and rejects for one that is broken or has no address. `tests/images/script-images.html`, Chrome's answers.
 
+The fetch begun as an image goes into the document is the one it is shown by, box or none (`loose_take_early`, patch 0847). Boxes made during the parse and made again for the page let go of an early fetch no box had taken, and a hidden image then asked for the picture a second time, which an address that answers once refuses. `tests/images/once-test.sh`.
