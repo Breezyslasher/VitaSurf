@@ -17626,7 +17626,10 @@ static JSValue win_vita_style(JSContext *ctx, JSValueConst this_val,
 	box = layout_current(thread) ? box_for_node(node) : NULL;
 	/* changed since it was styled: what it is now, from a fresh
 	 * selection (VitaSurf) */
-	if (!layout_current(thread) || style_stale(thread)) {
+	/* and what the parser put in after a layout made for a read has no
+	 * box in it, which does not make it display: none */
+	if (!layout_current(thread) || style_stale(thread) ||
+			(box == NULL && thread->htmlc->layout_provisional)) {
 		const css_select_results *sel = select_without_box(thread,
 								   node);
 
@@ -18765,6 +18768,97 @@ static void sm_counters(JSContext *ctx, JSValue obj, const char *name,
 	sm_set(ctx, obj, name, buf[0] != '\0' ? buf : "none");
 }
 
+/**
+ * A gradient from the text libcss keeps one as (gradient.c there), as Chrome
+ * writes it: "gradient:L45:ff0000ff@0,80ff0000@500+12p" is
+ * linear-gradient(45deg, rgb(0, 0, 255) 0%, ...). Stops spread evenly are
+ * written without their places, which is how nearly all of those are given.
+ *
+ * \return whether it could be read, and fitted
+ */
+static bool sm_gradient(char *out, size_t len, const char *spec)
+{
+	char kind = spec[0], colour[48], at[32];
+	const char *p;
+	char *end;
+	long angle;
+	size_t n;
+	unsigned int stops = 1, i;
+	bool even = true;
+
+	if (kind != 'L' && kind != 'R' && kind != 'C')
+		return false;
+	angle = strtol(spec + 1, &end, 10);
+	if (*end != ':')
+		return false;
+	spec = end + 1;
+	for (p = spec; *p != '\0'; p++) {
+		if (*p == ',')
+			stops++;
+		else if (*p == 'p')
+			even = false;
+	}
+	for (p = spec, i = 0; even && i < stops && p != NULL; i++) {
+		const char *q = strchr(p, '@');
+		long pos = q != NULL ? strtol(q + 1, NULL, 10) : -1;
+		long want = stops > 1 ? 1000l * i / (stops - 1) : 0;
+
+		if (pos < want - 1 || pos > want + 1)
+			even = false;
+		p = strchr(p, ',');
+		if (p != NULL)
+			p++;
+	}
+
+	n = (size_t) snprintf(out, len, "%s-gradient(", kind == 'L' ?
+			"linear" : kind == 'R' ? "radial" : "conic");
+	if (kind == 'L' && angle % 90 == 0 && angle != 180)
+		n += (size_t) snprintf(out + n, len - n, "to %s, ",
+				angle == 90 ? "right" : angle == 270 ?
+				"left" : "top");
+	else if (kind == 'L' && angle != 180)
+		n += (size_t) snprintf(out + n, len - n, "%ddeg, ",
+				(int) angle);
+	/* a conic one's start is not kept */
+	for (p = spec, i = 0; i < stops; i++) {
+		unsigned long argb = strtoul(p, &end, 16);
+		long pos, px = 0;
+
+		if (*end != '@')
+			return false;
+		pos = strtol(end + 1, &end, 10);
+		if (*end == '+' || *end == '-') {
+			px = strtol(end, &end, 10);
+			if (*end == 'p')
+				end++;
+		}
+		sm_colour(colour, sizeof(colour), (css_color) argb);
+		/* the ends as they are when nothing says where */
+		if (even || (px == 0 && ((i == 0 && pos == 0) ||
+				(i == stops - 1 && pos == 1000))))
+			at[0] = '\0';
+		else if (px != 0 && pos == 0)
+			snprintf(at, sizeof(at), " %dpx", (int) px);
+		else if (px != 0)
+			snprintf(at, sizeof(at), " calc(%d%% %c %dpx)",
+					(int) (pos / 10), px < 0 ? '-' : '+',
+					(int) labs(px));
+		else if (pos % 10 != 0)
+			snprintf(at, sizeof(at), " %d.%d%%", (int) (pos / 10),
+					(int) labs(pos % 10));
+		else
+			snprintf(at, sizeof(at), " %d%%", (int) (pos / 10));
+		n += (size_t) snprintf(out + n, len - n, "%s%s%s",
+				i > 0 ? ", " : "", colour, at);
+		if (n + 2 >= len)
+			return false;
+		p = end + 1;
+	}
+	out[n] = ')';
+	out[n + 1] = '\0';
+	return true;
+}
+
 static void sm_url(JSContext *ctx, JSValue obj, const char *name,
 		lwc_string *url)
 {
@@ -18775,6 +18869,13 @@ static void sm_url(JSContext *ctx, JSValue obj, const char *name,
 		return;
 	if (url == NULL) {
 		sm_set(ctx, obj, name, "none");
+		return;
+	}
+	if (strncmp(lwc_string_data(url), "gradient:", 9) == 0) {
+		char text[1024];
+
+		sm_set(ctx, obj, name, sm_gradient(text, sizeof(text),
+				lwc_string_data(url) + 9) ? text : "none");
 		return;
 	}
 	/* a gradient is kept as its function's text */
@@ -19961,14 +20062,11 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	{
 		lwc_string *url = NULL;
 
-		if (css_computed_background_image(s, &url) ==
-				CSS_BACKGROUND_IMAGE_IMAGE && url != NULL) {
-			snprintf(buf, sizeof(buf), "url(\"%s\")",
-					lwc_string_data(url));
-			sm_set(ctx, obj, "backgroundImage", buf);
-		} else {
-			sm_set(ctx, obj, "backgroundImage", "none");
-		}
+		if (css_computed_background_image(s, &url) !=
+				CSS_BACKGROUND_IMAGE_IMAGE)
+			url = NULL;
+		/* whole, however long: a data: one was cut at 256 */
+		sm_url(ctx, obj, "backgroundImage", url);
 	}
 	{
 		static const char *const side[4] = { "Top", "Right", "Bottom",

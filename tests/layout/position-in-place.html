@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<title>An element made relative, or static again</title>
+<!-- The boxes are the same either way, so they are laid out again and not
+     built again: what is positioned inside goes by the new containing block,
+     as in a page made so. -->
+<style>
+body { margin: 0; font: 14px sans-serif }
+.t { overflow: hidden; position: relative; height: 120px }
+.w { width: 300px; padding: 10px; margin: 12px 20px; background: #eee }
+.a { position: absolute; top: 3px; left: 5px; width: 50%; height: 30% }
+.r { position: relative }
+.o { position: relative; left: 7px; top: 9px; z-index: 1 }
+.s { position: static }
+</style>
+<div id=r></div>
+<script>
+var pages = [
+ '<div class=w data-x><p>one</p><div class=a>abs</div><span>two</span></div><div>after</div>',
+ '<div class="w r"><span data-x>in <b class=a>x</b> line</span></div>',
+ '<div class=w style="display:flex"><div data-x style="flex:1"><i class=a>f</i>item</div><div>b</div></div>',
+ '<table><tr><td data-x>cell<i class=a>t</i></td><td>b</td></tr></table>',
+ '<div class=w data-x style="display:inline-block">text<div class=a><p data-x>nest<i class=a>deep</i></p></div></div>'
+];
+var classes = ['', 'r', 'o', 's', 'r', ''], i = 0, j = 0, bad = 0, n = 0, d, own;
+function measure(d) {
+  var b = d.getBoundingClientRect();
+  return [].map.call(d.querySelectorAll('*'), function (e) {
+    var q = e.getBoundingClientRect();
+    return [q.left - b.left, q.top - b.top, q.width, q.height].map(Math.round).join();
+  }).join(' ');
+}
+function give(d, c, own) {
+  [].forEach.call(d.querySelectorAll('[data-x]'), function (e, k) { e.className = (own[k] + ' ' + c).trim(); });
+}
+function make(html, c) {
+  var d = document.createElement('div');
+  d.className = 't';
+  d.innerHTML = html;
+  own = [].map.call(d.querySelectorAll('[data-x]'), function (e) { return e.className; });
+  give(d, c, own);
+  r.appendChild(d);
+  return d;
+}
+function go() {
+  if (i == pages.length) { console.log((bad ? 'FAIL ' : 'PASS ') + (n - bad) + ' of ' + n); return; }
+  if (!d) d = make(pages[i], '');
+  give(d, classes[j], own);
+  var got = measure(d), f = make(pages[i], classes[j]), want = measure(f);
+  f.remove();
+  n++;
+  if (got != want) { bad++; console.log('FAIL page ' + i + ' "' + classes[j] + '": ' + got + ', made so ' + want); }
+  if (++j == classes.length) { j = 0; i++; d.remove(); d = null; }
+  setTimeout(go, 10);
+}
+onload = function () { setTimeout(go, 30); };
+</script>

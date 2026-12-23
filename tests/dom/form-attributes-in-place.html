@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<title>A form sent as its attributes say when it is sent</title>
+<!-- A form's action, method and target changed by a script count at its next
+     submission, with its boxes and its controls' text as they were; so do an
+     iframe's scrolling, and marks of a script's own on a link. -->
+<body>
+<script>if (window != top) document.write('<p>inside'); </script>
+<iframe name=one id=one style="width:100px;height:60px"></iframe>
+<iframe name=two id=two style="width:100px;height:60px"></iframe>
+<form id=f action="missing.html" target=one><input name=q id=q value=start><button id=b>go</button></form>
+<a id=a href="missing.html">link</a>
+<script>
+function t(label, ok, got) { console.log((ok ? 'PASS ' : 'FAIL ') + label + (ok ? '' : ': ' + got)); }
+function where(n) { try { return document.getElementById(n).contentWindow.location.href; } catch (e) { return String(e); } }
+if (window == top) onload = function () {
+  setTimeout(function () {
+    var w = q.offsetWidth, two = document.getElementById('two');
+    q.value = 'typed';
+    f.action = 'form-attributes-in-place.html';
+    f.target = 'two';
+    a.setAttribute('actioned', '1');
+    a.setAttribute('some-mark', 'x');
+    two.setAttribute('scrolling', 'no');
+    t('the same size', q.offsetWidth == w && two.offsetWidth == 104, q.offsetWidth + ',' + two.offsetWidth);
+    t('what was typed', q.value == 'typed', q.value);
+    b.click();
+    setTimeout(function () {
+      t('sent to the new action and target', /form-attributes-in-place\.html\?q=typed$/.test(where('two')), where('two'));
+      t('and not to the old', !/html/.test(where('one')), where('one'));
+      f.setAttribute('target', 'one');
+      f.removeAttribute('action');
+      b.click();
+      setTimeout(function () {
+        t('with no action, to the page itself', /form-attributes-in-place\.html\?q=typed$/.test(where('one')), where('one'));
+      }, 700);
+    }, 900);
+  }, 50);
+};
+</script>

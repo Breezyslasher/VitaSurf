@@ -50,3 +50,13 @@ Image sources: an `<img>` shows what the HTML standard's selection gives (`html_
 Media are matched by libcss's own parser and matcher (`css_media_query_matches`, patch 0456), as `@media` is. NetSurf had fetched `src` alone: Next.js's images, whose `src` is their largest width, came at full size for a 960 pixel screen, a `<picture>` showed its fallback, and an `<img>` with a `srcset` and no `src` showed nothing. Box construction, the parser's early fetch and a change of `src`, `srcset` or `sizes` on the img, or of `srcset` or `sizes` on its picture's source, all choose this way; `currentSrc` reads it (`__vitaCurrentSrc`). libhubbub knew neither `<source>` nor `<track>` and left them open, so a picture's `<img>` became its source's child; they are inserted and closed at once in body, as the standard has them (patch 0457).
 
 `tests/images/srcset-server.py`.
+
+## Sizes with no source, and SVG by its width (patch 0810)
+
+An `<img>` with no source and no alt text is a replaced box of no natural size (`box_image_no_source`), so one a lazy loader gives its `src` later holds the place its style or its width and height give it; it had been an empty inline. With alt text it is that text.
+
+An inline SVG given a width and no height took its natural height rather than the one its ratio gives: `content_reformat` in `layout_line` read the height back from the object, which only a page's height is for. Sizes by ratio are to the nearest pixel (`layout_ratio`). An image's or object's `border` attribute is a solid border; an iframe is 300 by 150 with a 2px inset border, none where `frameborder` is not a number other than 0. Test, with Chrome's answers: `tests/layout/picture-frame-sizes.html`.
+
+## data: URLs
+
+A long `data:` URL in use is found again by its text (`nsurl__data_find`, the last 16, none held) and its contents are not a path to take dots from. Each naming had been read through some fifteen times: weather.com's restyles spent 1.3 s on the Vita on a dozen icons. The CSS lexer takes the plain characters of a `url()` or a string in one step (`consumePlainChars`). Test: `tests/dom/data-urls-repeated.html`.

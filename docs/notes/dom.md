@@ -151,3 +151,7 @@ Geometry: `vita/js/geometry.js` has DOMPointReadOnly, DOMPoint, DOMRectReadOnly,
 - A URL attribute that is there but empty gives the document's address, as in Chrome; one that is not there gives an empty string (a form's action and a base's href aside).
 - A member Chrome has with a getter alone takes no assignment, so a framework that tries the property first and falls back to the attribute does so. A getter of ours that Chrome does not have still becomes the object's own property when a page assigns to it (`__vitaPlaceMembers`' last argument).
 - `loading` on an image or a frame gives `eager` by default, as the standard has it; the Chromium compared with gives `auto`.
+
+### Styles of what the parser has just put in
+
+A layout made for a script's read during the parse has no boxes for what comes after it, and `getComputedStyle` had taken an element without a box as `display: none`, with no borders, margins or padding. It selects a style for it now (`win_vita_style`, `layout_provisional`).

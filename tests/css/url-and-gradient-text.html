@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<title>Addresses with semicolons, and what is read back of them</title>
+<!-- A ';', a comma or a brace in an unquoted url() is the address's own, in a
+     sheet with nested rules as in a style attribute, and a computed one is
+     whole however long. A computed gradient is CSS. The answers are
+     Chrome's. -->
+<style>
+.a { background-image: url(data:image/png;base64,AA//BB==); color: rgb(1,2,3); .n { color: rgb(4,5,6) } width: 77px }
+.b:not(.x):not(.y .z) { background: url(data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==) no-repeat; width: 55px }
+.c { content: "url("; width: 44px }
+@scope (.a) to (.q) { .n { background: url(data:x;y,z); height: 9px } }
+@supports (background: url(data:x;y,{z})) { .c { height: 33px } }
+.d { width: 22px }
+</style>
+<div class=a id=a><div class=n id=n></div></div><div class=b id=b></div><div class=c id=c></div><div class=d id=d></div><p id=e></p>
+<script>
+function t(label, got, want) { console.log((got === want ? 'PASS ' : 'FAIL ') + label + (got === want ? '' : ': ' + got + ', wants ' + want)); }
+function s(e) { var c = getComputedStyle(e); return [c.color, c.width, c.height, c.backgroundImage].join(' '); }
+document.body.style.width = '500px';
+t('nested', s(a), 'rgb(1, 2, 3) 77px 9px url("data:image/png;base64,AA//BB==")');
+t('scoped', s(n), 'rgb(4, 5, 6) 77px 9px url("data:x;y,z")');
+t('after :not()', s(b), 'rgb(0, 0, 0) 55px 0px url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")');
+t('supported', s(c), 'rgb(0, 0, 0) 44px 33px none');
+t('the rule after', s(d), 'rgb(0, 0, 0) 22px 0px none');
+[10, 3000, 70000].forEach(function (k) {
+  var u = 'data:image/png;base64,' + 'A'.repeat(k), w = 'url("' + u + '")';
+  ['url(' + u + ')', "url('" + u + "')", 'url( "' + u + '" )'].forEach(function (v, i) {
+    e.setAttribute('style', "background:" + v);
+    t('attribute ' + k + ' ' + i, e.style.backgroundImage === w && getComputedStyle(e).backgroundImage === w, true);
+    e.style.cssText = '';
+    e.style.backgroundImage = v;
+    t('set ' + k + ' ' + i, e.style.backgroundImage === w && CSS.supports('background-image', v), true);
+  });
+});
+[['linear-gradient(red,blue)', 'linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))'],
+ ['linear-gradient(45deg,red,lime 30%,blue)', 'linear-gradient(45deg, rgb(255, 0, 0), rgb(0, 255, 0) 30%, rgb(0, 0, 255))'],
+ ['linear-gradient(to right,rgba(0,0,0,.5),transparent)', 'linear-gradient(to right, rgba(0, 0, 0, 0.5), rgba(0, 0, 0, 0))'],
+ ['linear-gradient(red 10px,blue 80%)', 'linear-gradient(rgb(255, 0, 0) 10px, rgb(0, 0, 255) 80%)'],
+ ['radial-gradient(red,blue)', 'radial-gradient(rgb(255, 0, 0), rgb(0, 0, 255))'],
+ ['conic-gradient(red,lime,blue)', 'conic-gradient(rgb(255, 0, 0), rgb(0, 255, 0), rgb(0, 0, 255))']
+].forEach(function (g) { e.style.cssText = 'background-image:' + g[0]; t(g[0], getComputedStyle(e).backgroundImage, g[1]); });
+</script>

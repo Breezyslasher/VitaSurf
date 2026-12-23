@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<title>Sizes and borders of pictures and frames</title>
+<!-- A picture with no source holds the place its style gives it, and is laid
+     out as its picture once a script gives it one; a frame has a border unless
+     frameborder says not; an image's border attribute is a solid one. Read
+     first by what the parser has put in since an earlier read. The answers are
+     Chrome's. -->
+<style>
+body { margin: 0 }
+div { width: 200px }
+.w { width: 30px; height: 25px }
+.p { width: 50% }
+.r { width: 40px; aspect-ratio: 2/1 }
+.s { border: 3px solid; padding: 2px }
+</style>
+<b id=first>x</b>
+<script>first.offsetWidth;</script>
+<div><img><img width=20 height=20><img width=20><img class=w><img class=w alt=""><img class=p height=9><img class=r><img src="" width=20 height=20><img style="display:block;width:100%;height:40px"><img srcset="" width=22 height=9><img border=3 width=20 height=20><img border=0 class=w><img class="w s"></div>
+<iframe></iframe><iframe frameborder=0></iframe><iframe frameborder=1 width=50 height=40></iframe><iframe frameborder=no width=50 height=40></iframe><iframe style="border:0"></iframe><iframe frameborder="" width=50></iframe>
+<a href="x"><img border=1></a>
+<script>
+var WANT = ["parsed 0 0 0px none rgb(0, 0, 0) inline","parsed 20 20 0px none rgb(0, 0, 0) inline","parsed 20 0 0px none rgb(0, 0, 0) inline","parsed 30 25 0px none rgb(0, 0, 0) inline","parsed 30 25 0px none rgb(0, 0, 0) inline","parsed 100 9 0px none rgb(0, 0, 0) inline","parsed 40 20 0px none rgb(0, 0, 0) inline","parsed 20 20 0px none rgb(0, 0, 0) inline","parsed 200 40 0px none rgb(0, 0, 0) block","parsed 22 9 0px none rgb(0, 0, 0) inline","parsed 26 26 3px solid rgb(0, 0, 0) inline","parsed 30 25 0px solid rgb(0, 0, 0) inline","parsed 40 35 3px solid rgb(0, 0, 0) inline","parsed 304 154 2px inset rgb(0, 0, 0) inline","parsed 300 150 0px inset rgb(0, 0, 0) inline","parsed 54 44 2px inset rgb(0, 0, 0) inline","parsed 50 40 0px inset rgb(0, 0, 0) inline","parsed 300 150 0px none rgb(0, 0, 0) inline","parsed 50 150 0px inset rgb(0, 0, 0) inline","parsed 2 2 1px solid rgb(0, 0, 238) inline","loaded 0 0 0px none rgb(0, 0, 0) inline","loaded 20 20 0px none rgb(0, 0, 0) inline","loaded 20 0 0px none rgb(0, 0, 0) inline","loaded 30 25 0px none rgb(0, 0, 0) inline","loaded 30 25 0px none rgb(0, 0, 0) inline","loaded 100 9 0px none rgb(0, 0, 0) inline","loaded 40 20 0px none rgb(0, 0, 0) inline","loaded 20 20 0px none rgb(0, 0, 0) inline","loaded 200 40 0px none rgb(0, 0, 0) block","loaded 22 9 0px none rgb(0, 0, 0) inline","loaded 26 26 3px solid rgb(0, 0, 0) inline","loaded 30 25 0px solid rgb(0, 0, 0) inline","loaded 40 35 3px solid rgb(0, 0, 0) inline","loaded 304 154 2px inset rgb(0, 0, 0) inline","loaded 300 150 0px inset rgb(0, 0, 0) inline","loaded 54 44 2px inset rgb(0, 0, 0) inline","loaded 50 40 0px inset rgb(0, 0, 0) inline","loaded 300 150 0px none rgb(0, 0, 0) inline","loaded 50 150 0px inset rgb(0, 0, 0) inline","loaded 2 2 1px solid rgb(0, 0, 238) inline","changed 60 50 0px none rgb(0, 0, 0) inline","changed 20 20 0px none rgb(0, 0, 0) inline","changed 20 17 0px none rgb(0, 0, 0) inline","changed 30 25 0px none rgb(0, 0, 0) inline","changed 30 25 0px none rgb(0, 0, 0) inline","changed 100 9 0px none rgb(0, 0, 0) inline","changed 40 20 0px none rgb(0, 0, 0) inline","changed 20 20 0px none rgb(0, 0, 0) inline","changed 200 40 0px none rgb(0, 0, 0) block","changed 22 9 0px none rgb(0, 0, 0) inline","changed 26 26 3px solid rgb(0, 0, 0) inline","changed 30 25 0px solid rgb(0, 0, 0) inline","changed 40 35 3px solid rgb(0, 0, 0) inline","changed 300 150 0px inset rgb(0, 0, 0) inline","changed 304 154 2px inset rgb(0, 0, 0) inline","changed 54 44 2px inset rgb(0, 0, 0) inline","changed 50 40 0px inset rgb(0, 0, 0) inline","changed 300 150 0px none rgb(0, 0, 0) inline","changed 50 150 0px inset rgb(0, 0, 0) inline","changed 62 52 1px solid rgb(0, 0, 238) inline","gone 0 0 0px none rgb(0, 0, 0) inline","gone 20 20 0px none rgb(0, 0, 0) inline","gone 30 25 0px none rgb(0, 0, 0) inline","gone 30 25 0px none rgb(0, 0, 0) inline","gone 100 9 0px none rgb(0, 0, 0) inline","gone 40 20 0px none rgb(0, 0, 0) inline","gone 20 20 0px none rgb(0, 0, 0) inline","gone 200 40 0px none rgb(0, 0, 0) block","gone 22 9 0px none rgb(0, 0, 0) inline","gone 26 26 3px solid rgb(0, 0, 0) inline","gone 30 25 0px solid rgb(0, 0, 0) inline","gone 40 35 3px solid rgb(0, 0, 0) inline","gone 300 150 0px inset rgb(0, 0, 0) inline","gone 304 154 2px inset rgb(0, 0, 0) inline","gone 54 44 2px inset rgb(0, 0, 0) inline","gone 50 40 0px inset rgb(0, 0, 0) inline","gone 300 150 0px none rgb(0, 0, 0) inline","gone 50 150 0px inset rgb(0, 0, 0) inline","gone 2 2 1px solid rgb(0, 0, 238) inline"];
+var all = document.querySelectorAll('img, iframe'), got = [];
+function read(when) {
+  [].forEach.call(all, function (e, i) {
+    /* Chrome forgets this one's width here, though not as it starts */
+    if (when == 'gone' && i == 2) return;
+    var c = getComputedStyle(e);
+    got.push([when, e.offsetWidth, e.offsetHeight, c.borderTopWidth, c.borderTopStyle, c.borderTopColor, c.display].join(' '));
+  });
+}
+read('parsed');
+onload = function () {
+  var svg = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="60" height="50"></svg>');
+  read('loaded');
+  [].forEach.call(document.images, function (e) { e.src = svg; });
+  all[13].setAttribute('frameborder', '0');
+  all[14].setAttribute('frameborder', '1');
+  setTimeout(function () {
+    read('changed');
+    [].forEach.call(document.images, function (e) { e.removeAttribute('src'); });
+    setTimeout(function () {
+      read('gone');
+      if (!WANT) { console.log(JSON.stringify(got)); return; }
+      var bad = 0;
+      WANT.forEach(function (w, i) { if (w != got[i]) { bad++; console.log('FAIL ' + i + ': ' + got[i] + ', wants ' + w); } });
+      console.log((bad ? 'FAIL ' : 'PASS ') + (WANT.length - bad) + ' of ' + WANT.length);
+    }, 200);
+  }, 300);
+};
+</script>

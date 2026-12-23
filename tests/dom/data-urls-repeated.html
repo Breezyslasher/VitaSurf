@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<title>Long data: URLs named again and again</title>
+<!-- One in use is found again by its text and not taken apart anew; two that
+     differ only at their end stay two, and what is after the comma is no path
+     to take ".." out of. -->
+<div id=r></div>
+<script>
+function t(label, ok, got) { console.log((ok ? 'PASS ' : 'FAIL ') + label + (ok ? '' : ': ' + got)); }
+function svg(w, n) {
+  var s = '<svg xmlns="http://www.w3.org/2000/svg" width="' + w + '" height="10"><path d="M0 0' + ' L1 1'.repeat(n) + '"/></svg>';
+  return 'data:image/svg+xml;base64,' + btoa(s);
+}
+function wait(ms) { return new Promise(function (go) { setTimeout(go, ms); }); }
+(async function () {
+  var a = 'data:text/plain,a/../b/./c?d/../e' + 'x'.repeat(400);
+  t('dots kept', (await (await fetch(a)).text()) == a.slice(16), 'not');
+  t('and again', (await (await fetch(a)).text()) == a.slice(16), 'not');
+  t('another end', (await (await fetch(a + 'y')).text()) == a.slice(16) + 'y', 'not');
+  t('short', (await (await fetch('data:,x/../y')).text()) == 'x/../y', await (await fetch('data:,x/../y')).text());
+  for (var round = 0; round < 3; round++) {
+    var h = '', i;
+    for (i = 0; i < 40; i++) h += '<img src="' + svg(10 + i % 20, 300) + '">';
+    r.innerHTML = h;
+    await wait(500);
+    var bad = [].filter.call(r.children, function (e, k) { return e.offsetWidth != 10 + k % 20; }).length;
+    t('pictures of round ' + round, bad == 0, bad + ' of the wrong width');
+    r.textContent = '';
+    await wait(50);
+  }
+  var u = svg(33, 5000);
+  r.innerHTML = '<p style="background:url(' + u + ')">x</p><p style="background:url(\'' + u + '\')">x</p><p style="background:url( &quot;' + u + '&quot; )">x</p>';
+  t('in styles', [].every.call(r.children, function (e) { return getComputedStyle(e).backgroundImage == 'url("' + u + '")'; }), getComputedStyle(r.children[1]).backgroundImage.slice(0, 80));
+})();
+</script>

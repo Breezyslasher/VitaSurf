@@ -208,3 +208,11 @@ Styles are counted, and libcss keeps one copy of identical ones, so two boxes ma
 A restyle points an element's boxes from its old styles to its new ones by comparing pointers (`restyle_remap_one`). A `STYLE_OWNED` box is given a new blank style of its own instead (`restyle_owned`): pointed at the element's, it released on its end a reference it never took, and the style was freed under the boxes and the cache that still held it. Text on a first line has its `::first-line` style made again from both (`restyle_first_line`). Tests: `tests/css/anonymous-box-restyle.html`, `tests/css/first-line-restyle.html`; `tests/run.sh` counts the C library's "double free" and "corrupted" as crashes.
 
 To find such a style, log every place its count changes with a backtrace, take the one whose count passes 0 while something still releases it, and match each release to who took it.
+
+### What a change no longer builds the page for (patches 0809, 0810)
+
+- An attribute HTML gives no meaning (`html_attr_known` lists those it does) is a script's own mark, whatever element it is on: reddit.com's `actioned`. A new name that box construction, a form or a hint comes to read must be on that list.
+- A FORM's action, method, enctype, target and character sets are taken into its record (`html_form_refresh`), an iframe's scrolling, frameborder and margins into its record and its window (`box_iframe_frame`, `browser_window_iframe_look`).
+- `position` between static and relative (`css_computed_style_same_boxes`): laid out again, `tests/layout/position-in-place.html`. Sticky and fixed boxes are listed as they are built (`pinned`), so those still build.
+
+A `:has()` rule whose subject has no key but sits in the compound with the `:has()` (`.zone__items:has(...) > :nth-last-child(n)::after`) is keyed by that compound, and a `:has(+ ...)` or `:has(~ ...)` is asked again of the siblings before each ancestor and of the changed element's children (`html_has_asked_siblings`, up to 512) instead of being taken to have changed. Patch 0806 had let combinators into the arguments, and cnn.com's page was built again seven times, a second each on the Vita.
