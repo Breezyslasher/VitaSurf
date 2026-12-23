@@ -213,7 +213,8 @@ To find such a style, log every place its count changes with a backtrace, take t
 
 - An attribute HTML gives no meaning (`html_attr_known` lists those it does) is a script's own mark, whatever element it is on: reddit.com's `actioned`. A new name that box construction, a form or a hint comes to read must be on that list.
 - A FORM's action, method, enctype, target and character sets are taken into its record (`html_form_refresh`), an iframe's scrolling, frameborder and margins into its record and its window (`box_iframe_frame`, `browser_window_iframe_look`).
-- `position` between static and relative (`css_computed_style_same_boxes`): laid out again, `tests/layout/position-in-place.html`. Sticky and fixed boxes are listed as they are built (`pinned`), so those still build.
+- `position` between static and relative (`css_computed_style_same_boxes`), and any change of it of a block-level element with no line beside it (`restyle_moved_same_boxes`, patch 0814): its boxes are the same in the flow and out of it, and `restyle_position` keeps the viewport's list (`pinned`) and what the last layout left. A header made fixed as the page scrolls, a body fixed under a dialog. Test: `tests/layout/position-in-place.html`.
+- The root's or the body's overflow, set under every dialog and menu (`restyle_viewport_overflow`).
 
 - An element of inline display positioned out of the flow (a font probe, an advert's hidden frame) put in a block: box construction puts it in a line, so `box_show_element` builds it as it does an inline, at the block's end or in a line of its own between two blocks. A table is built in place as a block is. What still builds the page: an inline put before other inlines or beside a line (patch 0812). Test: `tests/layout/body-additions-in-place.html`.
 

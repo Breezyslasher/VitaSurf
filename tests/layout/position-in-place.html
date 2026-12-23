@@ -1,8 +1,9 @@
 <!DOCTYPE html>
-<title>An element made relative, or static again</title>
-<!-- The boxes are the same either way, so they are laid out again and not
-     built again: what is positioned inside goes by the new containing block,
-     as in a page made so. -->
+<title>An element given another position, and back</title>
+<!-- The boxes of a block are the same in the flow and out of it, so they are
+     laid out again and not built again: what is positioned inside goes by the
+     new containing block, as in a page made so. A root or a body given
+     another overflow keeps its boxes too. -->
 <style>
 body { margin: 0; font: 14px sans-serif }
 .t { overflow: hidden; position: relative; height: 120px }
@@ -11,6 +12,11 @@ body { margin: 0; font: 14px sans-serif }
 .r { position: relative }
 .o { position: relative; left: 7px; top: 9px; z-index: 1 }
 .s { position: static }
+.abs { position: absolute; right: 4px; bottom: 2px }
+.st { position: sticky; top: 2px }
+.fx { position: fixed; left: 11px; top: 13px; width: 70px }
+.at { position: absolute }
+.fl { float: right; position: absolute }
 </style>
 <div id=r></div>
 <script>
@@ -19,14 +25,19 @@ var pages = [
  '<div class="w r"><span data-x>in <b class=a>x</b> line</span></div>',
  '<div class=w style="display:flex"><div data-x style="flex:1"><i class=a>f</i>item</div><div>b</div></div>',
  '<table><tr><td data-x>cell<i class=a>t</i></td><td>b</td></tr></table>',
+ '<div class=w>a<div data-x>block</div>b</div>',
+ '<div class=w><div>a</div><div data-x style="margin:5px auto;padding:2px"><p>block</p><i class=a>i</i></div><div>b</div></div>',
+ '<div class=w style="display:grid;grid-template-columns:1fr 2fr"><div data-x style="display:flex"><i class=a>g</i><b>item</b></div><div data-x>b</div>c</div>',
  '<div class=w data-x style="display:inline-block">text<div class=a><p data-x>nest<i class=a>deep</i></p></div></div>'
 ];
-var classes = ['', 'r', 'o', 's', 'r', ''], i = 0, j = 0, bad = 0, n = 0, d, own;
+var classes = ['', 'r', 'o', 's', 'r', '', 'abs', 'r', 'fx', '', 'st', 'at', 's', 'fx', 'abs', 'o', 'fl', ''], i = 0, j = 0, bad = 0, n = 0, d, own;
 function measure(d) {
   var b = d.getBoundingClientRect();
   return [].map.call(d.querySelectorAll('*'), function (e) {
     var q = e.getBoundingClientRect();
-    return [q.left - b.left, q.top - b.top, q.width, q.height].map(Math.round).join();
+    var fixed = false, p;
+    for (p = e; p; p = p.parentElement) if (getComputedStyle(p).position == 'fixed') fixed = true;
+    return (fixed ? [q.left, q.top, q.width, q.height] : [q.left - b.left, q.top - b.top, q.width, q.height]).map(Math.round).join();
   }).join(' ');
 }
 function give(d, c, own) {
@@ -41,8 +52,21 @@ function make(html, c) {
   r.appendChild(d);
   return d;
 }
+function overflow() {
+  var H = document.documentElement, B = document.body, s, was = [B.clientWidth, r.offsetWidth].join();
+  ['hidden|', '|hidden', 'hidden|hidden', '|', 'scroll|auto', '|'].forEach(function (o) {
+    s = o.split('|');
+    H.style.overflow = s[0];
+    B.style.overflow = s[1];
+    B.style.position = s[1] == 'hidden' ? 'fixed' : '';
+    B.style.width = '100%';
+    n++;
+    var got = [B.clientWidth, r.offsetWidth].join();
+    if (got != was) { bad++; console.log('FAIL overflow ' + o + ': ' + got + ', was ' + was); }
+  });
+}
 function go() {
-  if (i == pages.length) { console.log((bad ? 'FAIL ' : 'PASS ') + (n - bad) + ' of ' + n); return; }
+  if (i == pages.length) { overflow(); console.log((bad ? 'FAIL ' : 'PASS ') + (n - bad) + ' of ' + n); return; }
   if (!d) d = make(pages[i], '');
   give(d, classes[j], own);
   var got = measure(d), f = make(pages[i], classes[j]), want = measure(f);

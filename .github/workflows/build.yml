@@ -254,6 +254,10 @@ jobs:
       - name: Native tests
         run: tests/run.sh native
 
+      - name: Pages driven by commands
+        if: success() || failure()
+        run: tests/run.sh commands
+
       - name: Pages
         if: success() || failure()
         run: tests/run.sh pages
