@@ -5,6 +5,8 @@ seconds with a cookie, by when the session that asked is over."""
 import http.server, socketserver, sys, time
 
 PAGE = b"""<!DOCTYPE html><title>private</title><script>
+document.write('<link rel=stylesheet href="/kept-' + location.search.slice(1) + '">');
+</script><script>
 var me = location.search.slice(1), ticks = 0;
 setInterval(function(){ ticks++; }, 50);
 function idb(value, done){
@@ -38,6 +40,16 @@ class H(http.server.BaseHTTPRequestHandler):
         if late:
             time.sleep(3)
         body = b"late" if late else PAGE
+        if self.path.startswith("/kept-"):
+            # one the disc cache takes
+            body = b"/* kept for a year */" * 200
+            self.send_response(200)
+            self.send_header("Content-Type", "text/css")
+            self.send_header("Cache-Control", "max-age=31536000")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if self.path == "/favicon.ico":
             self.send_error(404)
             return
