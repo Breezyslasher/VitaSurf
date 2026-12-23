@@ -333,6 +333,109 @@ Notes on the run:
   it, and old.reddit at its login page, so their figures are those pages'.
 - x.com again served nine scripts of 16 KB in all, not its app.
 
+## The site test, build 1134 (hardware, 2026-12-23)
+
+The same run and the same `sitetest.txt` as build 921's, the cache off and
+JavaScript on. 23 of 27 loaded, with a median of 14.7 s, and 16 inside the
+20 s goal; 4 did not finish in 60 s; none crashed. Build 921 loaded 22,
+with a median of 21.8 s and 11 inside the goal.
+
+| Site | Load (s) | Script | Layout | Styles | HTML parse | CSS | Images | Drawing | Prelude |
+|---|---|---|---|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 7 | 0 | 54 | 21 | 15 | 0 | 3 | 328 |
+| www.fandom.com | 1.3 | 4 | 0 | 32 | 15 | 15 | 0 | 3 | 313 |
+| x.com | 1.9 | 21 | 20 | 129 | 20 | 650 | 10 | 38 | 304 |
+| old.reddit.com/r/vita/ | 7.5 | 3516 | 21 | 207 | 124 | 1056 | 3 | 65 | 790 |
+| www.youtube.com | 8.3 | 1529 | 33 | 299 | 73 | 683 | 1 | 93 | 374 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.4 | 572 | 993 | 2319 | 950 | 242 | 69 | 73 | 1298 |
+| www.target.com | 11.0 | 1513 | 294 | 828 | 443 | 1166 | 6 | 460 | 317 |
+| www.espn.com | 11.8 | 2210 | 319 | 563 | 253 | 3004 | 6 | 1256 | 313 |
+| duckduckgo.com | 12.8 | 7603 | 668 | 1830 | 21 | 283 | 220 | 365 | 698 |
+| www.amazon.com | 13.0 | 5881 | 234 | 1077 | 248 | 1416 | 5 | 1016 | 384 |
+| www.apple.com | 14.1 | 6914 | 306 | 658 | 521 | 1270 | 47 | 3256 | 283 |
+| open.spotify.com | 14.7 | 7689 | 282 | 416 | 192 | 446 | 40 | 280 | 626 |
+| github.com/vitasdk | 14.9 | 3866 | 410 | 1269 | 379 | 3240 | 44 | 90 | 388 |
+| www.washingtonpost.com | 16.9 | 9628 | 377 | 1693 | 1004 | 1108 | 5 | 210 | 939 |
+| medium.com | 17.5 | 11419 | 41 | 73 | 172 | 144 | 0 | 67 | 1281 |
+| www.reddit.com/r/vita/ | 19.3 | 12875 | 247 | 2074 | 397 | 885 | 71 | 371 | 820 |
+| www.nytimes.com | 27.2 | 10071 | 1180 | 6733 | 908 | 1642 | 22 | 194 | 865 |
+| www.pinterest.com | 34.0 | 19824 | 289 | 843 | 498 | 1843 | 38 | 193 | 1945 |
+| www.theguardian.com/international | 36.8 | 16576 | 2868 | 10174 | 1091 | 1402 | 64 | 527 | 1940 |
+| www.bbc.com/news | 39.7 | 23179 | 533 | 306 | 302 | 397 | 104 | 254 | 279 |
+| www.cnn.com | 42.4 | 20477 | 686 | 3388 | 194 | 3205 | 35 | 987 | 1177 |
+| www.npr.org | 44.2 | 27641 | 1326 | 1659 | 1193 | 2594 | 112 | 390 | 1375 |
+| www.ebay.com | 61.2 | 44170 | 2530 | 3513 | 604 | 1820 | 201 | 1291 | 422 |
+| www.yahoo.com | over 60 | | | | | | | | |
+| www.theverge.com | over 60 | | | | | | | | |
+| www.twitch.tv | over 60 | | | | | | | | |
+| weather.com | over 60 | | | | | | | | |
+
+The parts are in milliseconds; the prelude is the browser's own script,
+run in each new page and frame.
+
+### Six runs side by side
+
+The whole test has been run six times on builds 1107 to 1134. A single run
+says little about a site near the edge, so here are all six, in seconds.
+A difference between two of them is not always the build's doing: what a
+site serves, and the order it comes in, differs from run to run.
+
+| Site | 1107 | 1113 | 1114 | 1115 | 1132 | 1134 |
+|---|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.4 | 1.3 | 1.3 | 1.4 | 1.2 |
+| www.fandom.com | 18.0 | 1.2 | 3.0 | 1.7 | 1.7 | 1.3 |
+| x.com | 4.1 | 2.3 | 2.4 | 1.8 | 2.2 | 1.9 |
+| old.reddit.com/r/vita/ | 4.5 | 5.1 | 7.6 | 5.7 | 7.3 | 7.5 |
+| www.youtube.com | 7.3 | 13.2 | 15.0 | 11.8 | 19.9 | 8.3 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.5 | 10.7 | 10.6 | 10.6 | 9.8 | 10.4 |
+| www.target.com | 12.5 | 10.3 | 12.2 | 10.9 | 10.3 | 11.0 |
+| www.espn.com | 8.2 | 9.3 | 10.8 | 8.5 | 10.8 | 11.8 |
+| duckduckgo.com | 12.9 | 12.8 | 12.8 | 13.0 | 12.5 | 12.8 |
+| www.amazon.com | 14.2 | 13.4 | 15.0 | 14.7 | 13.3 | 13.0 |
+| www.apple.com | 11.4 | 11.4 | over 60 | 10.9 | 11.1 | 14.1 |
+| open.spotify.com | 16.0 | 16.1 | 14.5 | 14.2 | 14.0 | 14.7 |
+| github.com/vitasdk | 13.4 | 12.9 | 15.0 | 14.2 | 14.3 | 14.9 |
+| www.washingtonpost.com | 20.1 | over 60 | 19.8 | 20.5 | 29.0 | 16.9 |
+| medium.com | 12.2 | 13.4 | 15.1 | 12.3 | 11.3 | 17.5 |
+| www.reddit.com/r/vita/ | 6.9 | 7.0 | 6.0 | 22.3 | 6.5 | 19.3 |
+| www.nytimes.com | 23.0 | 26.2 | over 60 | 22.8 | 22.6 | 27.2 |
+| www.pinterest.com | 35.3 | over 60 | 34.8 | 32.1 | 32.0 | 34.0 |
+| www.theguardian.com/international | 35.0 | 36.4 | 14.3 | 31.3 | 34.4 | 36.8 |
+| www.bbc.com/news | 56.4 | 34.6 | 40.1 | 56.1 | 41.9 | 39.7 |
+| www.cnn.com | over 60 | over 60 | 55.0 | 51.5 | 42.0 | 42.4 |
+| www.npr.org | over 60 | 46.9 | over 60 | 43.1 | over 60 | 44.2 |
+| www.ebay.com | 38.9 | 69.9 | over 60 | 55.7 | 59.7 | 61.2 |
+| www.yahoo.com | over 60 | over 60 | over 60 | over 60 | over 60 | over 60 |
+| www.theverge.com | over 60 | over 60 | over 60 | over 60 | over 60 | over 60 |
+| www.twitch.tv | over 60 | 16.9 | 65.2 | 65.2 | 17.4 | over 60 |
+| weather.com | 7.0 | 11.0 | over 60 | 10.2 | 10.8 | over 60 |
+| loaded | 22 | 22 | 20 | 25 | 24 | 23 |
+| median (s) | 12.9 | 12.9 | 14.5 | 14.2 | 13.3 | 14.7 |
+| inside 20 s | 16 | 17 | 16 | 15 | 17 | 16 |
+
+Notes on the runs:
+
+- weather.com and Twitch have two times each, some 10 or 17 s and some 60 s,
+  in builds with nothing between them that would do it. The page's `load`
+  event waits for what was asked for before it. In the short loads it fires
+  as the page's own script ends; in the long ones something more was asked
+  for by then (what, the log does not say), and then the advertisers' scripts, which come after the
+  load in the short ones, are inside it: 25 s of script and 26 s of promise
+  jobs on weather.com. With animations off the long load was as long (57.5
+  against 58.4 s). reddit's 6 and 20 s may be the same; it has not been
+  looked into.
+- Build 1134 is the first to draw transitions and animations frame by
+  frame, which is probably why the drawing of apple.com went from 1.3 to
+  3.3 s and that of espn.com from 0.5 to 1.3 s.
+- Yahoo and The Verge have finished in none of the six; Yahoo took 12.3 s in
+  build 921.
+- Stack Overflow, Fandom and x.com did not serve their own pages: the first
+  two sent a page with next to no script in it, as they do to a browser they
+  want to check, and x.com its page for a browser it does not run its app in.
+  Without the three the median is 15.9 s.
+- old.reddit.com ends at its login page and Wikipedia at the desktop
+  article, as before.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
