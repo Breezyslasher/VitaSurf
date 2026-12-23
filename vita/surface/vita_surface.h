@@ -279,14 +279,14 @@ int vita_surface_video_take_released(int id, int *slots, int max);
 /** Video id has gone: its placing, overlay and slots are forgotten. */
 void vita_surface_video_close(int id);
 
-/**
- * Where video id's picture goes, pic, and what of it shows, clip, in
- * screen coordinates, from the page's redraw.
- */
 /** Keep videos off a part of the screen, where a menu lies over the page;
  * NULL for none. */
 void vita_surface_video_cover(const nsfb_bbox_t *area);
 
+/**
+ * Where video id's picture goes, pic, and what of it shows, clip, in
+ * screen coordinates, from the page's redraw.
+ */
 void vita_surface_video_place(int id, const nsfb_bbox_t *pic,
 			      const nsfb_bbox_t *clip);
 

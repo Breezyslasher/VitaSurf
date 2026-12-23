@@ -111,7 +111,20 @@ Object.defineProperty(P,'children',{configurable:true,get:function(){return this
 Object.defineProperty(P,'firstElementChild',{configurable:true,get:function(){var c=this.children;return c.length?c[0]:null;}});
 Object.defineProperty(P,'lastElementChild',{configurable:true,get:function(){var c=this.children;return c.length?c[c.length-1]:null;}});
 Object.defineProperty(P,'parentElement',{configurable:true,get:function(){var p=this.parentNode;return p&&p.nodeType===1?p:null;}});
-Object.defineProperty(P,'innerText',{configurable:true,get:function(){return this.textContent;},set:function(v){this.textContent=v;}});
+/* as it shows (__vitaShownText); of what does not show, all of it */
+Object.defineProperty(P,'innerText',{configurable:true,
+ get:function(){
+  var t=NV.__vitaShownText(this);
+  return t===null?this.textContent:t;},
+ set:function(v){
+  var d,f,l,i;
+  v=v===null?'':String(v);
+  if(!/[\r\n]/.test(v)){this.textContent=v;return;}
+  d=this.ownerDocument||D;f=d.createDocumentFragment();l=v.split(/\r\n|\r|\n/);
+  for(i=0;i<l.length;i++){
+   if(i)f.appendChild(d.createElement('br'));
+   if(l[i])f.appendChild(d.createTextNode(l[i]));}
+  this.replaceChildren(f);}});
 Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';}});
 ['value','type','name','title','alt','rel','target','method','placeholder','lang','dir','htmlFor','content','charset','width','height'].forEach(function(a){var attr=a==='htmlFor'?'for':a;
  Object.defineProperty(P,a,{configurable:true,get:function(){
@@ -167,7 +180,16 @@ Object.defineProperty(P,'offsetParent',{configurable:true,get:function(){var o=N
 P.tabIndex=0;
 ['onclick','onchange','onsubmit','oninput','onkeydown','onkeyup','onkeypress','onmousedown','onmouseup','onmouseover','onmouseout','onfocus','onblur','onload','onerror','ontouchstart','ontouchend'].forEach(function(h){Object.defineProperty(P,h,{configurable:true,get:function(){return this['__'+h]||null;},set:function(f){this['__'+h]=f;if(typeof f==='function')this.addEventListener(h.slice(2),function(e){return f.call(this,e);});}});});
 P.getBoundingClientRect=function(){var b=NV.__vitaBox(this);if(!b)return {top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};var s=b[12]?[0,0]:viewport(),x=b[0]-s[0],y=b[1]-s[1];return {x:x,y:y,left:x,top:y,width:b[2],height:b[3],right:x+b[2],bottom:y+b[3]};};
-P.getClientRects=function(){var r=this.getBoundingClientRect();return r.width||r.height?[r]:[];};
+/* rectangles from a native's x, y, width and height on the page */
+function pageRects(a){
+ var s=viewport(),out=[],i;
+ for(i=0;a&&i<a.length;i+=4)out.push(new W.DOMRect(a[i]-s[0],a[i+1]-s[1],a[i+2],a[i+3]));
+ return out;}
+P.getClientRects=function(){
+ /* one for each line of an inline that is on several */
+ var a=NV.__vitaInlineRects(this),r;
+ if(a)return pageRects(a);
+ r=this.getBoundingClientRect();return r.width||r.height?[r]:[];};
 P.focus=P.blur=P.select=function(){};
 /* CSSOM View's scroll into view: each box around the element that scrolls,
    then the page, by as much as puts the element where it is asked for, less
@@ -181,11 +203,12 @@ function ivBy(how,a0,a1,p0,p1){
  return (a0<p0)!==big?a0-p0:a1-p1;}
 function ivSides(cs,name){
  return ['Top','Right','Bottom','Left'].map(function(k){return parseFloat(cs[name+k])||0;});}
-function intoView(el,block,inline,page,how){
+/* at is a part of the element to bring there instead of all of it */
+function intoView(el,block,inline,page,how,at){
  var b=NV.__vitaBox(el),cs,m,r,p,b2,q,o,pad,x,y,dx,dy,pos,own,root=D.documentElement;
- if(!b)return;
- cs=computedStyle(el);m=ivSides(cs,'scrollMargin');pos=cs.position;
- r=el.getBoundingClientRect();
+ if(!b&&!at)return;
+ cs=computedStyle(el);m=at?[0,0,0,0]:ivSides(cs,'scrollMargin');pos=cs.position;
+ r=at||el.getBoundingClientRect();
  r={t:r.top-m[0],r:r.right+m[1],b:r.bottom+m[2],l:r.left-m[3]};
  for(p=el.parentNode||shadowHost(el);p&&pos!=='fixed';p=p.parentNode||shadowHost(p)){
   if(p.nodeType!==1||p===root)continue;
@@ -4295,6 +4318,11 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
   var o=Object.create(TYPES[kind].prototype);
   VAL.set(o,v);KIND.set(o,kind);
   return o;}
+ /* the text eval runs, which it does for a TrustedScript as for a string
+    (trusted_script_text in qjs.c) */
+ var valOf=Function.prototype.call.bind(WeakMap.prototype.get);
+ NV.__vitaTrustedScriptText=function(o){
+  return valOf(KIND,o)==='TrustedScript'?valOf(VAL,o):undefined;};
  Object.keys(TYPES).forEach(function(kind){
   var C=TYPES[kind];
   ['toString','toJSON'].forEach(function(m){
@@ -7106,7 +7134,18 @@ Object.defineProperty(P,'indeterminate',{configurable:true,
   else shadowProp(this,'indeterminate',v);}});
 Object.defineProperty(P,'list',{configurable:true,get:function(){
  var id=this.getAttribute('list');var e=id?D.getElementById(id):null;
- return e&&e.tagName==='DATALIST'?e:null;}});
+ return e&&e.tagName==='DATALIST'&&this.tagName==='INPUT'&&!/^(hidden|checkbox|radio|file|submit|image|reset|button|password)$/.test(inputType(this))?e:null;}});
+/* what a field's list offers (vita_js_suggestions): each value, and what is
+   said of it where that is something else */
+NV.__vitaSuggestions=function(el){
+ var l=el&&el.tagName==='INPUT'&&el.list,o=[],i,a,v,t;
+ if(!l||!/^(text|search|url|tel|email|number|date|month|week|time|datetime-local)$/.test(inputType(el)))return o;
+ a=l.getElementsByTagName('option');
+ for(i=0;i<a.length&&o.length<200;i++){
+  v=String(a[i].value);t=String(a[i].label||'').trim();
+  if(a[i].disabled||v==='')continue;
+  o.push(v,t&&t!==v?t:'');}
+ return o;};
 /* a textarea's default is the text of its own text nodes; an output's its
    text until its value is set, and then what that was or is given */
 var OUTPUT_DEFAULT=new WeakMap();
@@ -8268,12 +8307,39 @@ Range.prototype.createContextualFragment=function(html){
   n.textContent=o.textContent;
   o.parentNode.replaceChild(n,o);}
  return f;};
+/* CSSOM View's: the rectangles of each element that is all in it, of whose
+   parent that is not so, and of each piece of text in it; the caret's for a
+   collapsed one in a text. It had given its element's (VitaSurf) */
+function rangeRects(r){
+ var out=[],s=r.startContainer,e=r.endContainer,root=r.commonAncestorContainer;
+ function text(n,a,b){pageRects(NV.__vitaTextRects(n,a,b)).forEach(function(q){out.push(q);});}
+ if(s===e&&s.nodeType===3){text(s,r.startOffset,r.endOffset);return out;}
+ if(r.collapsed)return out;
+ (function walk(n,whole){
+  var c,i,l,all;
+  if(n.nodeType===3){
+   i=n===s?r.startOffset:0;l=n===e?r.endOffset:n.data.length;
+   if(l>i)text(n,i,l);
+   return;}
+  for(c=n.firstChild,i=0;c;c=c.nextSibling,i++){
+   /* whole says so for all of them; else each is looked at */
+   if(whole){walk(c,true);continue;}
+   if(cmpPoint(n,i+1,s,r.startOffset)<=0)continue;
+   if(cmpPoint(n,i,e,r.endOffset)>=0)break;
+   all=cmpPoint(n,i,s,r.startOffset)>=0&&cmpPoint(n,i+1,e,r.endOffset)<=0;
+   if(all&&c.nodeType===1)Array.prototype.push.apply(out,Array.from(c.getClientRects()));
+   walk(c,all);}
+ })(root.nodeType===3?root.parentNode:root,false);
+ return out;}
+Range.prototype.getClientRects=function(){return rangeRects(this);};
 Range.prototype.getBoundingClientRect=function(){
- var n=this.startContainer;
- while(n&&n.nodeType!==1)n=n.parentNode;
- return n?n.getBoundingClientRect():{top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};};
-Range.prototype.getClientRects=function(){var r=this.getBoundingClientRect();
- return r.width||r.height?[r]:[];};
+ var l=rangeRects(this),i,r,x0,y0,x1,y1,any=false;
+ for(i=0;i<l.length;i++){
+  r=l[i];
+  if(!r.width&&!r.height)continue;
+  if(!any){x0=r.left;y0=r.top;x1=r.right;y1=r.bottom;any=true;continue;}
+  x0=Math.min(x0,r.left);y0=Math.min(y0,r.top);x1=Math.max(x1,r.right);y1=Math.max(y1,r.bottom);}
+ return any?new W.DOMRect(x0,y0,x1-x0,y1-y0):l.length?l[0]:new W.DOMRect(0,0,0,0);};
 Range.prototype.toString=function(){
  var s='';this._nodes().forEach(function(n){s+=n.textContent||'';});
  if(!s&&this.startContainer===this.endContainer&&this.startContainer.nodeType===3)
@@ -8429,7 +8495,14 @@ Selection.prototype.containsNode=function(n){return this._r.some(function(r){ret
 Selection.prototype.deleteFromDocument=function(){this._r.forEach(function(r){r.deleteContents();});};
 Selection.prototype.getComposedRanges=function(){return this._r.slice();};
 Selection.prototype.modify=GAP('Selection.modify');
-Selection.prototype.toString=function(){return this._r.map(String).join('');};
+/* what it says as it shows */
+Selection.prototype.toString=function(){
+ return this._r.map(function(r){
+  var a=r.commonAncestorContainer,t;
+  if(r.collapsed)return '';
+  if(a.nodeType!==1)a=a.nodeType===9?a.documentElement:a.parentElement;
+  t=a?NV.__vitaShownText(a,r.startContainer,r.startOffset,r.endContainer,r.endOffset):null;
+  return t===null?String(r):t;}).join('');};
 W.Selection=Selection;
 var theSelection=new Selection();
 D.getSelection=W.getSelection=function(){return theSelection;};
@@ -8487,8 +8560,153 @@ Object.defineProperty(D,'timeline',{configurable:true,enumerable:true,
 ['alinkColor','bgColor','fgColor','linkColor','vlinkColor'].forEach(function(k){D[k]='';});
 D.append=P.append;D.prepend=P.prepend;D.replaceChildren=P.replaceChildren;
 D.captureEvents=D.releaseEvents=D.clear=function(){};
-D.caretPositionFromPoint=function(){return null;};
-D.caretRangeFromPoint=function(){return null;};
+/*
+ * Find in page (VitaSurf): the Start menu's, which vita_input.c asks for by
+ * __vitaFindText, and window.find(). The page's text is put in one string, white
+ * space as it shows and a line between blocks, so that a phrase is found
+ * across a link or the end of a line; it is made again when the document has
+ * changed. What is hidden is passed over.
+ */
+var FIND_CHARS=2000000,FIND_SEEN=500,findText=null,findLast=null;
+function findIndex(){
+ var g=domGen(),s='',parts=[],size=0,nodes=[],starts=[],maps=[],space=true;
+ if(findText&&findText.gen===g&&g>=0)return findText;
+ function put(t){parts.push(t);size+=t.length;}
+ (function walk(n){
+  var c,d,t,m,i,k,block;
+  for(c=n.firstChild;c&&size<FIND_CHARS;c=c.nextSibling){
+   if(c.nodeType===3){
+    d=c.data;t='';m=[];
+    for(i=0;i<d.length;i++){
+     k=d.charCodeAt(i);
+     if(k===32||k===9||k===10||k===13||k===12||k===160){if(space)continue;space=true;t+=' ';}
+     else{space=false;t+=d.charAt(i);}
+     m.push(i);}
+    if(t){nodes.push(c);starts.push(size);maps.push(m);put(t);}
+    continue;}
+   if(c.nodeType!==1)continue;
+   d=c.tagName;
+   if(/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|TEXTAREA|SELECT|TITLE|IFRAME|OBJECT|AUDIO|VIDEO|CANVAS)$/.test(d))continue;
+   block=UA_DISPLAY[d]!=='inline';
+   if(block&&size){put('\n');space=true;}
+   walk(c.shadowRoot||c);
+   if(block){put('\n');space=true;}}
+ })(D.body||D.documentElement);
+ s=parts.join('');
+ findText={gen:g,text:s,low:findLow(s),nodes:nodes,starts:starts,maps:maps};
+ return findText;}
+/* in small letters, each where it was */
+function findLow(s){
+ var l=s.toLowerCase();
+ return l.length===s.length?l:s.replace(/[A-Z]+/g,function(t){return t.toLowerCase();});}
+/* the node and offset a place in the string is at */
+function findAt(ix,at,end){
+ var lo=0,hi=ix.starts.length-1,mid,m;
+ if(end)at--;
+ while(lo<hi){mid=(lo+hi+1)>>1;if(ix.starts[mid]<=at)lo=mid;else hi=mid-1;}
+ m=ix.maps[lo];mid=Math.min(at-ix.starts[lo],m.length-1);
+ return [ix.nodes[lo],m[mid]+(end?1:0)];}
+function findRange(ix,at,len){
+ var r=D.createRange(),a=findAt(ix,at,false),b=findAt(ix,at+len,true);
+ r.setStart(a[0],a[1]);r.setEnd(b[0],b[1]);
+ return r;}
+function findShows(r){
+ var b=r.getBoundingClientRect(),e=r.startContainer.parentNode;
+ return b.width>0&&b.height>0&&!!e&&computedStyle(e).visibility==='visible';}
+/* the matches of text, in order, as places in the string */
+function findAll(ix,text,strict){
+ var out=[],hay=strict?ix.text:ix.low,at=0,seen=0;
+ text=String(text).replace(/[\t\n\f\r \u00a0]+/g,' ');
+ if(!strict)text=findLow(text);
+ if(!text.trim())return out;
+ while((at=hay.indexOf(text,at))>=0&&out.length<10000){
+  if(seen++>=FIND_SEEN||findShows(findRange(ix,at,text.length)))out.push(at);
+  at+=text.length;}
+ out.len=text.length;
+ return out;}
+/* bring a match into sight and say where it is on the page */
+function findShow(r){
+ var b=r.getBoundingClientRect(),v=viewport(),how=b.top>=0&&b.bottom<=v[3]?'nearest':'center';
+ intoView(r.startContainer.parentNode,how,'nearest',ivPage('instant'),'instant',b);
+ b=r.getClientRects()[0]||r.getBoundingClientRect();v=viewport();
+ return [Math.round(b.left+v[0]),Math.round(b.top+v[1]),Math.round(b.width),Math.round(b.height)];}
+/* way: 0 the first in sight or after it, 1 the next, -1 the one before; gives
+   how many there are, which this is, and where; or none */
+NV.__vitaFindText=function(text,way){
+ var ix=findIndex(),l=findAll(ix,text,false),i,k=-1,r;
+ if(!l.length){findLast=null;return [0,0,0,0,0,0];}
+ if(way&&findLast&&findLast.text===text){
+  /* from where the last one was, whatever has come and gone since */
+  for(i=0;i<l.length&&k<0;i++){
+   r=findAt(ix,l[i],false);
+   if(r[0]===findLast.node&&r[1]===findLast.off)k=i;}
+  k=k<0?Math.min(findLast.at,l.length-1):(k+way+l.length)%l.length;}
+ else for(i=0;i<l.length&&k<0;i++)
+  if(i>=FIND_SEEN||findRange(ix,l[i],l.len).getBoundingClientRect().bottom>0)k=i;
+ if(k<0)k=0;
+ r=findRange(ix,l[k],l.len);
+ findLast={text:text,node:r.startContainer,off:r.startOffset,at:k};
+ return [l.length,k+1].concat(findShow(r));};
+/* window.find(), which selects what it finds; not a standard, but in every
+   browser */
+W.find=function find(text,strict,back,wrap){
+ var sel=W.getSelection(),ix,l,i,at=-1,p,k=-1,r;
+ text=arguments.length?String(text):'';
+ if(!text)return false;
+ ix=findIndex();l=findAll(ix,text,!!strict);
+ if(sel&&sel.rangeCount){
+  r=sel.getRangeAt(0);
+  for(i=0;i<l.length;i++){
+   p=findAt(ix,l[i],false);
+   if(back?cmpPoint(p[0],p[1],r.startContainer,r.startOffset)<0:
+     cmpPoint(p[0],p[1],r.endContainer,r.endOffset)>=0){k=i;if(!back)break;}}}
+ else k=back?l.length-1:l.length?0:-1;
+ if(k<0&&wrap&&l.length)k=back?l.length-1:0;
+ if(k<0)return false;
+ r=findRange(ix,l[k],l.len);findShow(r);
+ if(sel){sel.removeAllRanges();sel.addRange(r);}
+ return true;};
+
+/* the text nearest a point, among those of the element there: [node, offset],
+   or an element and 0 where it has none */
+function caretAt(d,x,y){
+ var s=viewport(),el,best=null,seen=0;
+ x=Number(x);y=Number(y);
+ el=isFinite(x)&&isFinite(y)?d.elementFromPoint(x,y):null;
+ if(!el)return null;
+ x=Math.round(x+s[0]);y=Math.round(y+s[1]);
+ (function walk(n){
+  for(var c=n.firstChild,a;c&&seen<2000;c=c.nextSibling){
+   seen++;
+   if(c.nodeType===3){
+    a=NV.__vitaTextAt(c,x,y);
+    if(a&&(!best||a[1]<best[1][1]||a[1]===best[1][1]&&a[2]<best[1][2]))best=[c,a];}
+   else if(c.nodeType===1)walk(c);}})(el);
+ return best?[best[0],best[1][0]]:[el,0];}
+D.caretRangeFromPoint=function(x,y){
+ var c=caretAt(this,x,y),r;
+ if(!c)return null;
+ r=this.createRange();r.setStart(c[0],c[1]);r.collapse(true);
+ return r;};
+(function(){
+ var AT=new WeakMap();
+ function CaretPosition(){throw new TypeError('Illegal constructor');}
+ function at(o){var c=AT.get(o);if(!c)throw new TypeError('Illegal invocation');return c;}
+ Object.defineProperty(CaretPosition.prototype,'offsetNode',{configurable:true,enumerable:true,
+  get:function(){return at(this)[0];}});
+ Object.defineProperty(CaretPosition.prototype,'offset',{configurable:true,enumerable:true,
+  get:function(){return at(this)[1];}});
+ CaretPosition.prototype.getClientRect=function getClientRect(){
+  var c=at(this),r=D.createRange();
+  r.setStart(c[0],c[1]);r.collapse(true);
+  return r.getBoundingClientRect();};
+ W.CaretPosition=CaretPosition;
+ D.caretPositionFromPoint=function(x,y){
+  var c=caretAt(this,x,y),p;
+  if(!c)return null;
+  p=Object.create(W.CaretPosition.prototype);AT.set(p,c);
+  return p;};
+})();
 ['convertPointFromNode','convertQuadFromNode','convertRectFromNode'].forEach(function(k){
  D[k]=P[k]=function(p){return p;};});
 P.getBoxQuads=function(){return [this.getBoundingClientRect()];};
@@ -13484,7 +13702,6 @@ iface('ElementInternals',{form:null,labels:[],shadowRoot:null,states:null,
  setFormValue:function(){},setValidity:function(){}});
 iface('IntersectionObserverEntry',{time:0,rootBounds:null,boundingClientRect:null,
  intersectionRect:null,isIntersecting:false,isVisible:false,intersectionRatio:0,target:null});
-iface('CaretPosition',{offsetNode:null,offset:0,getClientRect:function(){return null;}});
 iface('DataTransferItem',{kind:'',type:'',getAsFile:function(){return null;},
  getAsString:function(cb){if(typeof cb==='function')setTimeout(function(){cb('');},0);}});
 iface('DataTransferItemList',{length:0,add:function(){return null;},

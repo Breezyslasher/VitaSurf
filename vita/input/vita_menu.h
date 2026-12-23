@@ -34,6 +34,16 @@ void vita_menu_open_at_settings(void);
 /** Show the files vita_picker.c lists, for the user to choose from. */
 bool vita_menu_open_files(void);
 
+/** The most values a field may offer. */
+#define VITA_SUGGEST_MAX 200
+
+/**
+ * Show what a field's list offers, with the keyboard first (VitaSurf). The
+ * strings are the menu's from here on; vita_input_field_give hears which was
+ * chosen. false when the menu cannot open.
+ */
+bool vita_menu_suggest(char **values, char **labels, int n);
+
 /** Ask whether to save the image a long press chose. */
 void vita_menu_image_prompt(void);
 

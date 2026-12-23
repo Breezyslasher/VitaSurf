@@ -64,3 +64,7 @@ A field Enter acts on (a search box by its type, role, `enterkeyhint` or `inputm
 ## A page's dialogs
 
 `alert`, `confirm` and `prompt` stop script until the user answers (`vita/input/vita_dialog.c`): the system's message dialog, and its keyboard for a prompt, run a frame at a time over the page as it was last drawn, with nothing else of the browser going on. The site asking is named first. The time a dialog is up is taken off the script's (`win_vita_dialog` in `qjs.c`), and after six in a row the user is asked whether the page may open more. The site test answers no to all; the harness answers from `VITASURF_DIALOGS` (`tests/js/dialogs-test.sh`). A frame of another site may open none.
+
+## Find in page
+
+The Start menu's "Find in page" asks for the text and goes to the first match in sight; L and R then go through the matches and Cancel ends it (`find_go` in `vita_input.c`), the match framed as the focused element is and the status bar saying which it is. The finding is the prelude's (`__vitaFindText`, asked by `vita_js_find`): the page's text is one string, a line between blocks and white space as it shows, so a phrase across a link or a line's end is found, hidden text is passed over, and a page that changes meanwhile goes on changing. NetSurf's own search looks in one box at a time and holds a page's changes back while it lasts, so it is not used. Text in frames and in fields is not looked in. `window.find()` is the same search with a selection (`tests/dom/window-find.html`).

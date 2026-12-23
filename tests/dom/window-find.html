@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>window.find</title><style>body{margin:0;font:16px sans-serif}.h{display:none}</style><body>
+<!-- find in page, which the Start menu's shares, as window.find() has it; the
+     answers are Chrome's -->
+<p>Alpha beta <a href=#>gam</a>ma delta. BETA again.</p><p class=h>beta hidden</p><div style="height:900px"></div><p>end of one</p><p>block beta
+   split   over lines</p><div>x<br>beta<span style="visibility:hidden">beta</span></div><script>
+const s=getSelection(),W=(...a)=>{const r=find(...a);const g=s.rangeCount?s.getRangeAt(0):null;return r+' '+(r&&g?JSON.stringify(s.toString())+' '+g.startContainer.parentNode.tagName+' '+g.startOffset:'')};
+const WANT=['first | true "beta" P 6', 'second | true "BETA" P 10', 'third | true "beta" P 6', 'scrolled | true', 'fourth | true "beta" DIV 0', 'no more | false ', 'wrap | true "beta" P 6', 'strict | true "BETA" P 10', 'across a link | true "gamma delta" A 0', 'spaces | true "beta split over" P 6', 'across blocks | false ', 'none | false ', 'empty | false ', 'back | true "beta" P 6', 'back again | true "BETA" P 10'];
+const say=(k,v)=>{const g=k+' | '+v;console.log((WANT.includes(g)?'PASS ':'FAIL ')+g)};
+onload=()=>setTimeout(()=>{
+say('first',W('beta'));say('second',W('beta'));say('third',W('beta'));const y=scrollY>300;say('scrolled',y);say('fourth',W('beta'));say('no more',W('beta'));say('wrap',W('beta',false,false,true));
+s.removeAllRanges();say('strict',W('BETA',true));s.removeAllRanges();say('across a link',W('gamma delta'));s.removeAllRanges();say('spaces',W('beta split over'));s.removeAllRanges();say('across blocks',W('one block'));s.removeAllRanges();say('none',W('zebra'));say('empty',W(''));
+s.removeAllRanges();W('split');say('back',W('beta',false,true));say('back again',W('beta',false,true));
+console.log('window-find: done')},100)</script>

@@ -124,7 +124,7 @@ struct target {
 };
 
 /** What the open IME dialog is for. */
-enum ime_target { IME_NONE, IME_URL, IME_FIELD, IME_GADGET, IME_EDIT };
+enum ime_target { IME_NONE, IME_URL, IME_FIELD, IME_GADGET, IME_EDIT, IME_FIND };
 
 /* the control a dialog of ours gives a value to: a colour input */
 static void *ime_gadget_node;
@@ -160,6 +160,8 @@ static nsurl *load_url;
 
 static enum ime_target ime_for = IME_NONE;
 static bool ime_field_multiline;
+/* its address says that the keyboard was asked for over a field's list */
+static int chose_keyboard;
 /* the field's keyboard ends with Enter sent to the page */
 static bool ime_field_submits;
 static bool caret_active;          /**< a page text field has the caret */
@@ -378,27 +380,38 @@ static void clear_overlay(void)
 }
 
 /** Recompute where the focus rectangle sits on screen and redraw it. */
+/* Find in page (VitaSurf): what was looked for, and where the match shown is
+ * on the page, for as long as L and R go through them. */
+static struct {
+	bool on;
+	char text[256];
+	struct rect r;
+	struct hlcache_handle *content;
+} find;
+
 static void refresh_overlay(void)
 {
 	int sx, sy, vw, vh;
 	int bx, by;
 	float scale;
 	nsfb_bbox_t o, clip;
+	struct rect at;
 
-	if (!focus.valid || the_gw == NULL) {
+	if ((!focus.valid && !find.on) || the_gw == NULL) {
 		clear_overlay();
 		return;
 	}
+	at = focus.valid ? focus.r : find.r;
 
 	viewport(&sx, &sy, &vw, &vh);
 	scale = page_scale();
 	bx = fbtk_get_absx(the_gw->browser);
 	by = fbtk_get_absy(the_gw->browser);
 
-	o.x0 = bx + (int)(focus.r.x0 * scale) - sx - FOCUS_PAD;
-	o.y0 = by + (int)(focus.r.y0 * scale) - sy - FOCUS_PAD;
-	o.x1 = bx + (int)(focus.r.x1 * scale) - sx + FOCUS_PAD;
-	o.y1 = by + (int)(focus.r.y1 * scale) - sy + FOCUS_PAD;
+	o.x0 = bx + (int)(at.x0 * scale) - sx - FOCUS_PAD;
+	o.y0 = by + (int)(at.y0 * scale) - sy - FOCUS_PAD;
+	o.x1 = bx + (int)(at.x1 * scale) - sx + FOCUS_PAD;
+	o.y1 = by + (int)(at.y1 * scale) - sy + FOCUS_PAD;
 
 	clip.x0 = bx;
 	clip.y0 = by;
@@ -958,6 +971,65 @@ static void start_url_entry(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Find in page                                                             */
+
+/* qjs.c */
+extern bool vita_js_find(struct browser_window *bw, const char *text, int way,
+			 int out[6]) __attribute__((weak));
+
+/** Say how a search goes in the status bar. */
+static void find_say(const char *text)
+{
+	if (the_gw != NULL && guit->window->set_status != NULL) {
+		guit->window->set_status(the_gw, text);
+	}
+}
+
+/** Go to the first match in sight, the next or the one before. */
+static void find_go(int way)
+{
+	char say[128];
+	int at[6] = { 0, 0, 0, 0, 0, 0 };
+
+	find.on = false;
+	if (find.text[0] == '\0') {
+		return;
+	}
+	if (vita_js_find == NULL ||
+	    !vita_js_find(the_gw->bw, find.text, way, at)) {
+		find_say("Nothing can be found in this page");
+		return;
+	}
+	if (at[0] == 0) {
+		snprintf(say, sizeof(say), "Not found: %.80s", find.text);
+		find_say(say);
+		refresh_overlay();
+		return;
+	}
+	drop_focus();
+	find.on = true;
+	find.content = browser_window_get_content(the_gw->bw);
+	find.r.x0 = at[2];
+	find.r.y0 = at[3];
+	find.r.x1 = at[2] + at[4];
+	find.r.y1 = at[3] + at[5];
+	snprintf(say, sizeof(say), "%d of %d: L and R go through them, %s "
+		 "ends", at[1], at[0], VITA_CANCEL_NAME);
+	find_say(say);
+	refresh_overlay();
+}
+
+void vita_input_find(void)
+{
+	if (the_gw == NULL || vita_ime_running()) {
+		return;
+	}
+	if (vita_ime_start("Find in this page", find.text, false) == 0) {
+		ime_for = IME_FIND;
+	}
+}
+
+/* ------------------------------------------------------------------------ */
 /* Form field text entry                                                    */
 
 /**
@@ -1227,7 +1299,37 @@ void vita_input_edit_start(const char *initial, bool multiline)
 	}
 }
 
-/** Open the keyboard on the focused field, holding what the field holds. */
+/* qjs.c */
+extern int vita_js_suggestions(void *field, char **values, char **labels,
+			       int max) __attribute__((weak));
+
+static void open_field_keyboard(void *p);
+
+/** Show what the focused field's <datalist> offers, if it has one. */
+static bool offer_suggestions(struct form_control *gadget)
+{
+	static char *values[VITA_SUGGEST_MAX], *labels[VITA_SUGGEST_MAX];
+	int n;
+
+	if (vita_js_suggestions == NULL) {
+		return false;
+	}
+	n = vita_js_suggestions(form_control_vita_node(gadget), values, labels,
+				VITA_SUGGEST_MAX);
+	return n > 0 && vita_menu_suggest(values, labels, n);
+}
+
+void vita_input_field_give(const char *text)
+{
+	if (text != NULL) {
+		type_into_field(text);
+	} else {
+		open_field_keyboard(&chose_keyboard);
+	}
+}
+
+/** Open the keyboard on the focused field, holding what the field holds; or
+ * first its list, unless the keyboard was chosen from it (p). */
 static void open_field_keyboard(void *p)
 {
 	struct form_control *gadget;
@@ -1235,9 +1337,12 @@ static void open_field_keyboard(void *p)
 	const char *title = "Enter text";
 	enum vita_ime_kind kind;
 
-	(void)p;
 	gadget = vita_ime_running() ? NULL : focused_field();
 	if (gadget == NULL) {
+		return;
+	}
+	if (p != &chose_keyboard && gadget->type == GADGET_TEXTBOX &&
+	    offer_suggestions(gadget)) {
 		return;
 	}
 	/* a value the page's script set is not in the widget yet */
@@ -3654,6 +3759,9 @@ static void tick(void *p)
 			if (!vita_js_edit_text(text)) {
 				vita_log("input: the editable text was not taken");
 			}
+		} else if (ime_for == IME_FIND) {
+			snprintf(find.text, sizeof(find.text), "%s", text);
+			find_go(0);
 		} else if (ime_for == IME_GADGET) {
 			if (ime_gadget_node != NULL &&
 			    !html_gadget_give_text(
@@ -3677,6 +3785,11 @@ static void tick(void *p)
 		ime_gadget_node = NULL;
 	}
 
+	/* and a new page has nothing found in it */
+	if (find.on &&
+	    browser_window_get_content(the_gw->bw) != find.content) {
+		find.on = false;
+	}
 	/* a new page invalidates the focus */
 	if (focus.valid &&
 	    browser_window_get_content(the_gw->bw) != focus.content) {
@@ -3887,6 +4000,18 @@ bool vita_input_global_key(const nsfb_event_t *event)
 	    (key == VITA_KEY_CANCEL || key == VITA_KEY_START)) {
 		if (down) {
 			fb_local_history_hide();
+		}
+		return true;
+	}
+
+	if (find.on && (key == VITA_KEY_L || key == VITA_KEY_R ||
+			key == VITA_KEY_CANCEL)) {
+		if (down && key == VITA_KEY_CANCEL) {
+			find.on = false;
+			find_say("");
+			refresh_overlay();
+		} else if (down) {
+			find_go(key == VITA_KEY_L ? -1 : 1);
 		}
 		return true;
 	}

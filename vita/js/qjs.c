@@ -37,6 +37,7 @@
 #include <libcss/libcss.h>
 
 #include "utils/errors.h"
+#include "utils/case_map.h"
 #include "utils/utils.h"
 #include "utils/nsoption.h"
 #include "utils/nsurl.h"
@@ -69,6 +70,7 @@
 #include "vita_dialog.h"
 #include "vita_sitetest.h"
 #include "netsurf/bitmap.h"
+#include "netsurf/layout.h"
 #include "desktop/bitmap.h"
 #include "canvas.h"
 #include "blobfetch.h"
@@ -119,6 +121,7 @@
 #include "content/handlers/html/html.h"
 #include "netsurf/content.h"
 #include "content/handlers/html/box.h"
+#include "content/handlers/html/font.h"
 #include "content/handlers/html/object.h"
 #include "content/handlers/html/box_construct.h"
 #include "content/handlers/html/box_inspect.h"
@@ -1448,6 +1451,7 @@ static bool thread_frozen(jsthread *thread, enum frozen_what what);
 static html_content *policy_page(jsthread *thread);
 static bool policy_eval_gate(JSContext *ctx, const char *text, size_t len,
 			     char *why, size_t why_size);
+static JSValue trusted_script_text(JSContext *ctx, JSValueConst obj);
 static const char *thread_url(jsthread *thread);
 /* how often a frozen page looks again */
 #define FROZEN_POLL_MS 250
@@ -1948,6 +1952,12 @@ static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv);
 static JSValue win_vita_peers(JSContext *ctx, JSValueConst this_val,
 			      int argc, JSValueConst *argv);
+static JSValue win_vita_text_rects(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv);
+static JSValue win_vita_text_at(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv);
+static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv);
 
 /* whether a finger, a fling or the stick is scrolling (vita_input.c) */
 bool vita_input_scrolling(void) __attribute__((weak));
@@ -14607,6 +14617,37 @@ static bool policy_eval_gate(JSContext *ctx, const char *text, size_t len,
 	return false;
 }
 
+/* A TrustedScript's text, which eval runs, or undefined for any other
+ * object (VitaSurf); the prelude knows which is one, from no property a
+ * page could set. One made in another frame is one here too, which that
+ * frame's own prelude knows. */
+static JSValue trusted_script_text(JSContext *ctx, JSValueConst obj)
+{
+	JSRuntime *rt = JS_GetRuntime(ctx);
+	JSValue r = JS_UNDEFINED;
+	jsthread *own = JS_GetContextOpaque(ctx);
+	jsthread *t = own;
+
+	while (t != NULL && JS_IsUndefined(r)) {
+		if (t->ctx != NULL && (t == own ||
+				JS_GetRuntime(t->ctx) == rt)) {
+			JSValue fn = natives_get(t->ctx,
+						 "__vitaTrustedScriptText");
+
+			if (JS_IsFunction(t->ctx, fn)) {
+				r = JS_Call(t->ctx, fn, JS_UNDEFINED, 1, &obj);
+			}
+			JS_FreeValue(t->ctx, fn);
+		}
+		/* its own first, then the rest */
+		t = t == own ? all_threads : t->all_next;
+		if (t == own) {
+			t = t->all_next;
+		}
+	}
+	return r;
+}
+
 static const struct {
 	const char *name;
 	enum csp_kind kind;
@@ -20008,7 +20049,7 @@ static const char *const sm_list_style_type[] = { NULL, "disc", "circle",
 	"cjk-earthly-branch", "cjk-heavenly-stem", "hiragana",
 	"hiragana-iroha", "katakana", "katakana-iroha", "japanese-informal",
 	"japanese-formal", "korean-hangul-formal", "korean-hanja-informal",
-	"korean-hanja-formal" };
+	"korean-hanja-formal", "disclosure-open", "disclosure-closed" };
 
 typedef uint8_t (*sm_len_fn)(const css_computed_style *, css_fixed *,
 		css_unit *);
@@ -28388,6 +28429,1137 @@ static JSValue win_vita_canvas_write(JSContext *ctx, JSValueConst this_val,
 }
 
 
+/* where a box is on the page */
+static void page_coords(struct box *box, int *x, int *y)
+{
+	box_coords(box, x, y);
+	/* in a fixed box, where layout put it against the viewport: the
+	 * shifts the last redraw gave the fixed box and the sticky boxes
+	 * above it are not the page's to see (VitaSurf); CNN's header
+	 * ad, fixed inside a sticky header, read as far down as the page
+	 * had scrolled */
+	{
+		const struct box *f, *a;
+
+		for (f = box; f != NULL; f = f->parent) {
+			if (f->style != NULL && !(f->flags & ANCHORED) &&
+			    css_computed_position(f->style) ==
+					CSS_POSITION_FIXED)
+				break;
+		}
+		for (a = f; a != NULL; a = a->parent) {
+			*x -= a->sticky_dx;
+			*y -= a->sticky_dy;
+		}
+		/* nor is what a scrolling box above it is scrolled by: a
+		 * fixed box stays where the viewport has it (VitaSurf) */
+		for (a = f != NULL ? f->parent : NULL; a != NULL;
+		     a = a->parent) {
+			*x += scrollbar_get_offset(a->scroll_x);
+			*y += scrollbar_get_offset(a->scroll_y);
+		}
+	}
+}
+
+/*
+ * Where the characters of a text node are (VitaSurf), for a range's
+ * rectangles and for what is under a point: each of its UTF-16 offsets, and
+ * the end, as a box and the byte of the box's text it comes before. White
+ * space that collapsed is where it would be.
+ */
+#define TEXT_MAP_BOXES 4096
+#define TEXT_MAP_CHARS 200000
+
+struct text_map {
+	struct box **boxes;
+	int n_boxes;
+	struct text_at {
+		int box;		/* or -1: nowhere */
+		int off;
+		bool before;		/* the space before the box */
+	} *at;			/* chars + 1 of them */
+	int chars;
+	html_content *htmlc;
+};
+
+static bool text_keeps_lines(const struct box *b)
+{
+	uint8_t ws = b->style != NULL ? css_computed_white_space(b->style) :
+			CSS_WHITE_SPACE_NORMAL;
+
+	return ws == CSS_WHITE_SPACE_PRE || ws == CSS_WHITE_SPACE_PRE_WRAP ||
+		ws == CSS_WHITE_SPACE_PRE_LINE;
+}
+
+static void text_map_scan(struct text_map *m, struct box *parent,
+			  const void *node, int depth)
+{
+	struct box *b;
+
+	for (b = parent->children; b != NULL; b = b->next) {
+		if (b->type == BOX_TEXT && b->text_of == node) {
+			/* an empty line of a text that keeps its lines counts */
+			if (m->n_boxes < TEXT_MAP_BOXES && b->text != NULL &&
+			    (b->length > 0 || text_keeps_lines(b))) {
+				m->boxes[m->n_boxes++] = b;
+			}
+		} else if (b->children != NULL && depth < 8 &&
+			   (b->node == NULL ||
+			    b->type == BOX_INLINE_CONTAINER)) {
+			text_map_scan(m, b, node, depth + 1);
+		}
+	}
+}
+
+static void text_map_free(struct text_map *m)
+{
+	free(m->boxes);
+	free(m->at);
+}
+
+static bool text_white(uint32_t c)
+{
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
+}
+
+/* the bytes of the character at s */
+static int text_bytes(const char *s, int left)
+{
+	unsigned char c = (unsigned char)*s;
+	int n = c < 0x80 ? 1 : c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
+
+	return n < left ? n : left;
+}
+
+static bool text_map_make(jsthread *thread, struct dom_node *node,
+			  struct text_map *m)
+{
+	struct dom_node *up = NULL, *next;
+	dom_string *data = NULL;
+	dom_node_type type;
+	struct box *block = NULL;
+	const char *s;
+	int len, i, n = 0, bi = 0, off = 0;
+
+	memset(m, 0, sizeof(*m));
+	m->htmlc = thread->htmlc;
+	if (m->htmlc == NULL ||
+	    dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_TEXT_NODE ||
+	    dom_node_get_parent_node(node, &up) != DOM_NO_ERR || up == NULL) {
+		return false;
+	}
+	layout_flush_node(thread, up);
+	if (!layout_current(thread)) {
+		dom_node_unref(up);
+		return false;
+	}
+	/* the block its lines are in */
+	while (up != NULL) {
+		block = box_for_node(up);
+		if (block != NULL && block->type != BOX_INLINE &&
+		    (block->flags & DISPLAY_CONTENTS) == 0) {
+			break;
+		}
+		block = NULL;
+		next = NULL;
+		dom_node_get_parent_node(up, &next);
+		dom_node_unref(up);
+		up = next;
+	}
+	if (up != NULL) {
+		dom_node_unref(up);
+	}
+	if (block == NULL ||
+	    dom_characterdata_get_data((struct dom_characterdata *)node,
+				       &data) != DOM_NO_ERR || data == NULL) {
+		return false;
+	}
+	m->boxes = malloc(TEXT_MAP_BOXES * sizeof(*m->boxes));
+	len = (int)dom_string_byte_length(data);
+	if (m->boxes == NULL || len > TEXT_MAP_CHARS) {
+		dom_string_unref(data);
+		text_map_free(m);
+		return false;
+	}
+	text_map_scan(m, block, node, 0);
+	/* never more units than bytes */
+	m->at = malloc((size_t)(len + 1) * sizeof(*m->at));
+	if (m->n_boxes == 0 || m->at == NULL) {
+		dom_string_unref(data);
+		text_map_free(m);
+		return false;
+	}
+	s = dom_string_data(data);
+	for (i = 0; i < len; ) {
+		int size = text_bytes(s + i, len - i), units = size == 4 ? 2 : 1;
+		struct box *b = m->boxes[bi];
+		struct text_at at = { bi, off, false };
+		int take = 0;
+
+		if (s[i] == '\n' && text_keeps_lines(b)) {
+			/* on to the next line's box, past what this one's
+			 * text was split into */
+			int k = bi + 1;
+
+			while (k < m->n_boxes && (m->boxes[k]->flags & CLONE))
+				k++;
+			if (k < m->n_boxes) {
+				bi = k;
+				off = 0;
+			}
+		} else if (text_white((unsigned char)s[i])) {
+			if (off < (int)b->length && b->text[off] == ' ') {
+				take = 1;
+				if (s[i] == '\t') {
+					/* as many as made the tab */
+					int j, mine = 0, have = 0;
+
+					for (j = i + 1; j < len && s[j] == ' ';
+					     j++) mine++;
+					for (j = off; j < (int)b->length &&
+					     b->text[j] == ' '; j++) have++;
+					if (have - mine > 1) take = have - mine;
+				}
+			} else if (bi == 0 && off == 0) {
+				at.before = true;
+			}
+		} else {
+			while (off < (int)b->length && b->text[off] == ' ')
+				off++;
+			if (off >= (int)b->length && bi + 1 < m->n_boxes) {
+				b = m->boxes[++bi];
+				off = 0;
+			}
+			at.box = bi;
+			at.off = off;
+			/* a soft hyphen may have been left out */
+			if (off < (int)b->length &&
+			    !(size == 2 && (unsigned char)s[i] == 0xc2 &&
+			      (unsigned char)s[i + 1] == 0xad &&
+			      (unsigned char)b->text[off] != 0xc2)) {
+				take = text_bytes(b->text + off,
+						  (int)b->length - off);
+				/* a sharp s in capitals is two */
+				if (size == 2 && take == 1 &&
+				    (unsigned char)s[i] == 0xc3 &&
+				    (unsigned char)s[i + 1] == 0x9f &&
+				    off + 1 < (int)b->length &&
+				    b->text[off] == 'S' &&
+				    b->text[off + 1] == 'S')
+					take = 2;
+			}
+		}
+		while (units-- > 0)
+			m->at[n++] = at;
+		off += take;
+		i += size;
+	}
+	m->at[n].box = bi;
+	m->at[n].off = off;
+	m->at[n].before = false;
+	m->chars = n;
+	dom_string_unref(data);
+	return true;
+}
+
+/* whether b comes after a and the space that ends it, on one line: not every
+ * box has its y set, but each has where it is across */
+static bool text_meets(const struct box *a, const struct box *b)
+{
+	return a->space > 0 && a->space != UNKNOWN_WIDTH && b->x > 0 &&
+		b->x == a->x + a->padding[LEFT] + a->width +
+			a->padding[RIGHT] + a->border[RIGHT].width + a->space;
+}
+
+/* how far into its box an offset is, in pixels */
+static int text_map_x(const struct text_map *m, const struct text_at *at)
+{
+	struct box *b = m->boxes[at->box];
+	plot_font_style_t fs;
+	int w = 0;
+
+	if (at->before) {
+		/* the space the box before it holds, on the same line */
+		return b->prev != NULL && text_meets(b->prev, b) ?
+				-b->prev->space : 0;
+	}
+	if (at->off <= 0) {
+		return 0;
+	}
+	if (at->off >= (int)b->length) {
+		return b->width;
+	}
+	font_plot_style_from_css(&m->htmlc->unit_len_ctx, box_text_style(b),
+				 &fs);
+	guit->layout->width(&fs, b->text, (size_t)at->off, &w);
+	return w;
+}
+
+static void text_rect(JSContext *ctx, JSValue arr, uint32_t *n, struct box *b,
+		      int x0, int x1)
+{
+	int x, y;
+
+	page_coords(b, &x, &y);
+	set_index(ctx, arr, (*n)++, x + x0);
+	set_index(ctx, arr, (*n)++, y);
+	set_index(ctx, arr, (*n)++, x1 - x0);
+	set_index(ctx, arr, (*n)++, b->height);
+}
+
+/*
+ * The text of an element as it shows (VitaSurf): innerText, and with two
+ * places in it a selection's text. White space is collapsed as layout has it,
+ * what is hidden is left out, a block's text is on lines of its own, a
+ * paragraph's between empty ones, a table's cells have tabs between them, and
+ * text-transform is applied; as HTML's "rendered text collection steps".
+ */
+#define SHOWN_DEPTH 512
+#define SHOWN_BYTES (16 * 1024 * 1024)
+
+struct shown {
+	jsthread *thread;
+	char *out;
+	size_t len, size;
+	bool failed;
+	int lines;		/* line breaks wanted before the next text */
+	bool start;		/* at the start of a line */
+	bool space;		/* a space is owed, if more text follows */
+	/* the part of it wanted, if not all */
+	struct dom_node *from, *to;
+	int from_at, to_at;
+	bool on, done;
+};
+
+enum shown_tag {
+	SHOWN_OTHER, SHOWN_P, SHOWN_BR, SHOWN_SELECT, SHOWN_OPTION,
+	SHOWN_DETAILS, SHOWN_SUMMARY, SHOWN_NOSCRIPT, SHOWN_REPLACED,
+	SHOWN_SVG, SHOWN_SVG_TEXT, SHOWN_SVG_HTML, SHOWN_SVG_NOT, SHOWN_DIV
+};
+
+static enum shown_tag shown_tag(struct dom_node *node)
+{
+	static const struct {
+		const char *name;
+		enum shown_tag tag;
+	} tags[] = {
+		{ "p", SHOWN_P }, { "br", SHOWN_BR }, { "div", SHOWN_DIV },
+		{ "select", SHOWN_SELECT }, { "option", SHOWN_OPTION },
+		{ "optgroup", SHOWN_OPTION }, { "details", SHOWN_DETAILS },
+		{ "summary", SHOWN_SUMMARY }, { "noscript", SHOWN_NOSCRIPT },
+		{ "template", SHOWN_NOSCRIPT },
+		{ "img", SHOWN_REPLACED }, { "input", SHOWN_REPLACED },
+		{ "textarea", SHOWN_REPLACED }, { "iframe", SHOWN_REPLACED },
+		{ "audio", SHOWN_REPLACED }, { "video", SHOWN_REPLACED },
+		{ "canvas", SHOWN_REPLACED }, { "object", SHOWN_REPLACED },
+		{ "embed", SHOWN_REPLACED }, { "meter", SHOWN_REPLACED },
+		{ "progress", SHOWN_REPLACED }, { "svg", SHOWN_SVG },
+		{ "text", SHOWN_SVG_TEXT }, { "defs", SHOWN_SVG_NOT },
+		{ "foreignObject", SHOWN_SVG_HTML },
+		{ "symbol", SHOWN_SVG_NOT }, { "clipPath", SHOWN_SVG_NOT },
+		{ "mask", SHOWN_SVG_NOT }, { "pattern", SHOWN_SVG_NOT },
+		{ "marker", SHOWN_SVG_NOT }
+	};
+	dom_string *name = dom_node_vita_local_name(node);
+	enum shown_tag tag = SHOWN_OTHER;
+	size_t i, len;
+
+	if (name == NULL)
+		return SHOWN_OTHER;
+	len = dom_string_byte_length(name);
+	for (i = 0; i < sizeof(tags) / sizeof(tags[0]); i++) {
+		if (strlen(tags[i].name) == len &&
+		    strncasecmp(tags[i].name, dom_string_data(name),
+				len) == 0) {
+			tag = tags[i].tag;
+			break;
+		}
+	}
+	return tag;
+}
+
+/* the style an element shows in; none where it has no box */
+static const css_computed_style *shown_style(jsthread *thread,
+		struct dom_node *node)
+{
+	const css_select_results *sel;
+
+	if (layout_current(thread) && !style_stale(thread)) {
+		struct box *box = box_for_node(node);
+
+		if (box != NULL && box->style != NULL)
+			return box->style;
+		if (!thread->htmlc->layout_provisional)
+			return NULL;
+	}
+	sel = select_without_box(thread, node);
+	return sel != NULL ? sel->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+}
+
+static void shown_put(struct shown *sh, const char *s, size_t len)
+{
+	if (sh->failed || len == 0)
+		return;
+	if (sh->len + len + 8 > sh->size) {
+		size_t size = sh->size == 0 ? 256 : sh->size * 2;
+		char *out;
+
+		while (size < sh->len + len + 8 && size < SHOWN_BYTES)
+			size *= 2;
+		out = size > SHOWN_BYTES ? NULL : realloc(sh->out, size);
+		if (out == NULL) {
+			sh->failed = true;
+			return;
+		}
+		sh->out = out;
+		sh->size = size;
+	}
+	for (; sh->lines > 0; sh->lines--)
+		sh->out[sh->len++] = '\n';
+	memcpy(sh->out + sh->len, s, len);
+	sh->len += len;
+}
+
+/* a block begins or ends: what is after it is on a line of its own */
+static void shown_break(struct shown *sh, int lines)
+{
+	sh->space = false;
+	sh->start = true;
+	if (sh->len > 0 && lines > sh->lines)
+		sh->lines = lines;
+}
+
+/* something that is not text, in a line */
+static void shown_object(struct shown *sh)
+{
+	if (sh->space && !sh->start)
+		shown_put(sh, " ", 1);
+	sh->space = false;
+	sh->start = false;
+}
+
+/* the byte a UTF-16 offset of some text is at */
+static size_t shown_offset(const char *s, size_t len, int at)
+{
+	size_t i = 0;
+
+	while (i < len && at > 0) {
+		int n = text_bytes(s + i, (int)(len - i));
+
+		at -= n == 4 ? 2 : 1;
+		i += n;
+	}
+	return i;
+}
+
+static void shown_text(struct shown *sh, struct dom_node *node,
+		const css_computed_style *style, bool visible)
+{
+	dom_string *data = NULL;
+	const char *s;
+	char *kept = NULL;
+	size_t len, i = 0, run;
+	uint8_t ws = css_computed_white_space(style);
+	uint8_t tt = css_computed_text_transform(style);
+	bool lines = ws == CSS_WHITE_SPACE_PRE || ws == CSS_WHITE_SPACE_PRE_WRAP;
+	bool more = false;
+
+	if (dom_characterdata_get_data((struct dom_characterdata *)node,
+				       &data) != DOM_NO_ERR || data == NULL)
+		return;
+	s = dom_string_data(data);
+	len = dom_string_byte_length(data);
+	if (node == sh->to) {
+		size_t end = shown_offset(s, len, sh->to_at);
+
+		/* a space the part ends with shows if text follows it */
+		more = end < len;
+		len = end;
+		sh->done = true;
+	}
+	if (node == sh->from) {
+		i = shown_offset(s, len, sh->from_at);
+		sh->on = true;
+	}
+	if (!visible || !sh->on || i >= len) {
+		dom_string_unref(data);
+		return;
+	}
+	s += i;
+	len -= i;
+	if (tt == CSS_TEXT_TRANSFORM_UPPERCASE ||
+	    tt == CSS_TEXT_TRANSFORM_LOWERCASE ||
+	    tt == CSS_TEXT_TRANSFORM_CAPITALIZE) {
+		kept = malloc(len);
+		if (kept != NULL) {
+			memcpy(kept, s, len);
+			len = case_text(kept, len,
+				tt == CSS_TEXT_TRANSFORM_UPPERCASE ? CASE_UPPER :
+				tt == CSS_TEXT_TRANSFORM_LOWERCASE ? CASE_LOWER :
+				CASE_CAPITALS);
+			s = kept;
+		}
+	}
+	for (i = 0; i < len; i += run) {
+		run = 1;
+		if (!text_white((unsigned char)s[i])) {
+			while (i + run < len &&
+			       !text_white((unsigned char)s[i + run]))
+				run++;
+			shown_object(sh);
+			shown_put(sh, s + i, run);
+		} else if (lines || (ws == CSS_WHITE_SPACE_PRE_LINE &&
+				     (s[i] == '\n' || s[i] == '\r'))) {
+			bool nl = s[i] == '\n' || s[i] == '\r';
+
+			if (lines)
+				shown_object(sh);
+			if (s[i] == '\r' && i + 1 < len && s[i + 1] == '\n')
+				run = 2;
+			shown_put(sh, nl ? "\n" : s + i, 1);
+			sh->space = false;
+			sh->start = nl;
+		} else if (!sh->start) {
+			sh->space = true;
+		}
+	}
+	if (more && sh->space)
+		shown_put(sh, " ", 1);
+	free(kept);
+	dom_string_unref(data);
+}
+
+static bool shown_blank(struct dom_node *node)
+{
+	dom_string *data = NULL;
+	bool blank;
+
+	if (dom_characterdata_get_data((struct dom_characterdata *)node,
+				       &data) != DOM_NO_ERR || data == NULL)
+		return true;
+	blank = text_blank(dom_string_data(data), dom_string_byte_length(data));
+	dom_string_unref(data);
+	return blank;
+}
+
+static bool shown_row_group(uint8_t d)
+{
+	return d == CSS_DISPLAY_TABLE_ROW_GROUP ||
+		d == CSS_DISPLAY_TABLE_HEADER_GROUP ||
+		d == CSS_DISPLAY_TABLE_FOOTER_GROUP;
+}
+
+/* whether a cell or row comes after this one, of its row or table */
+static bool shown_more(struct shown *sh, struct dom_node *node, uint8_t want,
+		bool groups)
+{
+	struct dom_node *n = NULL, *next, *up = NULL;
+	bool found = false;
+
+	dom_node_get_next_sibling(node, &n);
+	while (n != NULL && !found) {
+		if (node_is_element(n)) {
+			const css_computed_style *st = shown_style(sh->thread, n);
+			uint8_t d = st != NULL ? css_computed_display_static(st) :
+					CSS_DISPLAY_NONE;
+
+			if (d == want) {
+				found = true;
+			} else if (groups && shown_row_group(d)) {
+				struct dom_node *c = NULL;
+
+				dom_node_get_first_child(n, &c);
+				if (c != NULL) {
+					st = node_is_element(c) ?
+						shown_style(sh->thread, c) : NULL;
+					found = (st != NULL &&
+						css_computed_display_static(st)
+							== want) ||
+						shown_more(sh, c, want, false);
+					dom_node_unref(c);
+				}
+			}
+		}
+		next = NULL;
+		dom_node_get_next_sibling(n, &next);
+		dom_node_unref(n);
+		n = next;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	if (found || !groups)
+		return found;
+	/* the last of its group: in the groups after it */
+	dom_node_get_parent_node(node, &up);
+	if (up != NULL) {
+		const css_computed_style *st = node_is_element(up) ?
+				shown_style(sh->thread, up) : NULL;
+
+		if (st != NULL &&
+		    shown_row_group(css_computed_display_static(st)))
+			found = shown_more(sh, up, CSS_DISPLAY_TABLE_ROW, true);
+		dom_node_unref(up);
+	}
+	return found;
+}
+
+/* what an element is in, as far as its text goes */
+enum shown_in { SHOWN_IN_HTML, SHOWN_IN_SELECT, SHOWN_IN_OPTION, SHOWN_IN_SVG,
+	SHOWN_IN_SVG_TEXT };
+
+/* whether one node is another, or in it */
+static bool shown_within(struct dom_node *n, const struct dom_node *top)
+{
+	struct dom_node *up;
+
+	if (n == NULL)
+		return false;
+	dom_node_ref(n);
+	while (n != NULL && n != top) {
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
+	if (n == NULL)
+		return false;
+	dom_node_unref(n);
+	return true;
+}
+
+/* an element whose text does not show: what of the part wanted is in it */
+static void shown_skip(struct shown *sh, struct dom_node *node)
+{
+	if (sh->to == NULL)
+		return;
+	if (!sh->on && shown_within(sh->from, node))
+		sh->on = true;
+	if (shown_within(sh->to, node))
+		sh->done = true;
+}
+
+static void shown_element(struct shown *sh, struct dom_node *node,
+		const css_computed_style *parent, uint8_t parent_display,
+		enum shown_in in, int depth);
+
+static void shown_children(struct shown *sh, struct dom_node *node,
+		const css_computed_style *style, uint8_t d,
+		enum shown_in in, bool summary_only, int depth)
+{
+	struct dom_node *n = NULL, *next;
+	dom_node_type type;
+	bool visible = css_computed_visibility(style) == CSS_VISIBILITY_VISIBLE;
+	/* white space between these makes no box */
+	bool parts = d == CSS_DISPLAY_TABLE || d == CSS_DISPLAY_INLINE_TABLE ||
+		d == CSS_DISPLAY_TABLE_ROW || shown_row_group(d) ||
+		d == CSS_DISPLAY_FLEX || d == CSS_DISPLAY_INLINE_FLEX ||
+		d == CSS_DISPLAY_GRID || d == CSS_DISPLAY_INLINE_GRID;
+	int at = 0;
+
+	if (depth > SHOWN_DEPTH)
+		return;
+	dom_node_get_first_child(node, &n);
+	while (n != NULL && !sh->failed) {
+		if (node == sh->from && at == sh->from_at)
+			sh->on = true;
+		if (node == sh->to && at == sh->to_at)
+			sh->done = true;
+		if (sh->done)
+			break;
+		type = DOM_COMMENT_NODE;
+		dom_node_get_node_type(n, &type);
+		if (type == DOM_TEXT_NODE || type == DOM_CDATA_SECTION_NODE) {
+			shown_text(sh, n, style, visible && !summary_only &&
+				in != SHOWN_IN_SELECT && in != SHOWN_IN_SVG &&
+				!(parts && shown_blank(n)));
+		} else if (type == DOM_ELEMENT_NODE) {
+			if (!summary_only) {
+				shown_element(sh, n, style, d, in, depth + 1);
+			} else if (shown_tag(n) == SHOWN_SUMMARY) {
+				shown_element(sh, n, style, d, in, depth + 1);
+				break;
+			}
+		}
+		if (sh->done)
+			break;
+		next = NULL;
+		dom_node_get_next_sibling(n, &next);
+		dom_node_unref(n);
+		n = next;
+		at++;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	if (node == sh->from && !sh->on)
+		sh->on = true;
+	if (node == sh->to)
+		sh->done = true;
+}
+
+static void shown_element(struct shown *sh, struct dom_node *node,
+		const css_computed_style *parent, uint8_t parent_display,
+		enum shown_in in, int depth)
+{
+	enum shown_tag tag = shown_tag(node);
+	const css_computed_style *style;
+	uint8_t d;
+	int lines = 0;
+	bool visible, block, inside;
+
+	if (tag == SHOWN_NOSCRIPT || (sh->to != NULL && tag == SHOWN_SELECT)) {
+		shown_skip(sh, node);
+		return;
+	}
+	if (in == SHOWN_IN_SELECT || in == SHOWN_IN_OPTION) {
+		/* its options have no boxes, and are not styled */
+		block = tag == SHOWN_OPTION || tag == SHOWN_DIV;
+		if (block)
+			shown_break(sh, 1);
+		shown_children(sh, node, parent, CSS_DISPLAY_BLOCK,
+			tag == SHOWN_OPTION ? SHOWN_IN_OPTION : in, false, depth);
+		if (block)
+			shown_break(sh, 1);
+		return;
+	}
+	if (in == SHOWN_IN_SVG || in == SHOWN_IN_SVG_TEXT) {
+		if (tag == SHOWN_SVG_NOT) {
+			shown_skip(sh, node);
+			return;
+		}
+		if (tag == SHOWN_SVG_TEXT) {
+			shown_break(sh, 0);
+			in = SHOWN_IN_SVG_TEXT;
+		} else if (tag == SHOWN_SVG_HTML) {
+			in = SHOWN_IN_HTML;
+		}
+		shown_children(sh, node, parent, CSS_DISPLAY_BLOCK, in, false,
+			       depth);
+		return;
+	}
+	style = shown_style(sh->thread, node);
+	if (style == NULL && tag == SHOWN_OPTION)
+		style = parent;
+	d = style == NULL ? CSS_DISPLAY_NONE :
+		tag == SHOWN_OPTION ? CSS_DISPLAY_BLOCK :
+			css_computed_display_static(style);
+	if (d == CSS_DISPLAY_NONE) {
+		shown_skip(sh, node);
+		return;
+	}
+	visible = css_computed_visibility(style) == CSS_VISIBILITY_VISIBLE;
+	if (tag == SHOWN_BR) {
+		if (visible && sh->on) {
+			shown_put(sh, "\n", 1);
+			sh->space = false;
+			sh->start = true;
+		}
+		return;
+	}
+	if (d == CSS_DISPLAY_CONTENTS) {
+		shown_children(sh, node, style, parent_display, in, false,
+			       depth);
+		return;
+	}
+	if (d == CSS_DISPLAY_TABLE_CELL || d == CSS_DISPLAY_TABLE_ROW ||
+	    shown_row_group(d)) {
+		shown_break(sh, 0);
+		shown_children(sh, node, style, d, in, false, depth);
+		shown_break(sh, 0);
+		if (sh->done || !sh->on)
+			return;
+		if (d == CSS_DISPLAY_TABLE_CELL &&
+		    shown_more(sh, node, d, false))
+			shown_put(sh, "\t", 1);
+		else if (d == CSS_DISPLAY_TABLE_ROW &&
+			 shown_more(sh, node, d, true))
+			shown_put(sh, "\n", 1);
+		return;
+	}
+	inside = tag == SHOWN_SELECT || tag == SHOWN_SVG ||
+		d == CSS_DISPLAY_INLINE_BLOCK ||
+		d == CSS_DISPLAY_INLINE_TABLE ||
+		d == CSS_DISPLAY_INLINE_FLEX || d == CSS_DISPLAY_INLINE_GRID ||
+		d == CSS_DISPLAY_WEBKIT_INLINE_BOX;
+	block = (d != CSS_DISPLAY_INLINE && !(inside &&
+			d != CSS_DISPLAY_BLOCK && d != CSS_DISPLAY_FLEX &&
+			d != CSS_DISPLAY_GRID)) || tag == SHOWN_P ||
+		css_computed_float(style) == CSS_FLOAT_LEFT ||
+		css_computed_float(style) == CSS_FLOAT_RIGHT ||
+		css_computed_position(style) == CSS_POSITION_ABSOLUTE ||
+		css_computed_position(style) == CSS_POSITION_FIXED ||
+		parent_display == CSS_DISPLAY_FLEX ||
+		parent_display == CSS_DISPLAY_INLINE_FLEX ||
+		parent_display == CSS_DISPLAY_GRID ||
+		parent_display == CSS_DISPLAY_INLINE_GRID;
+	if (visible)
+		lines = tag == SHOWN_P ? 2 : 1;
+	if (tag == SHOWN_SELECT)
+		in = SHOWN_IN_SELECT;
+	else if (tag == SHOWN_SVG)
+		in = SHOWN_IN_SVG;
+	if (block) {
+		shown_break(sh, lines);
+	} else if (inside || tag == SHOWN_REPLACED) {
+		shown_object(sh);
+		sh->start = true;
+	}
+	if (tag == SHOWN_REPLACED) {
+		shown_skip(sh, node);
+	} else {
+		bool shut = false;
+
+		if (tag == SHOWN_DETAILS) {
+			dom_string *key = to_dom_string("open");
+
+			if (key != NULL) {
+				dom_element_has_attribute(node, key, &shut);
+				dom_string_unref(key);
+			}
+			shut = !shut;
+		}
+		shown_children(sh, node, style, d, in, shut, depth);
+	}
+	if (sh->done)
+		return;
+	if (block) {
+		shown_break(sh, lines);
+	} else if (inside || tag == SHOWN_REPLACED) {
+		sh->space = false;
+		sh->start = false;
+	}
+}
+
+/*
+ * What an element is in, and whether it shows: false where it or something it
+ * is in makes no box, or it is not in the page.
+ */
+static bool shown_at_all(jsthread *thread, struct dom_node *node,
+		enum shown_in *in)
+{
+	static const char xhtml[] = "http://www.w3.org/1999/xhtml";
+	struct dom_node *n = dom_node_ref(node), *up;
+	dom_node_type type = DOM_ELEMENT_NODE;
+	bool current = layout_current(thread) && !style_stale(thread) &&
+			!thread->htmlc->layout_provisional;
+	bool found = false, foreign = false, page, html;
+	dom_string *ns = NULL;
+
+	dom_node_get_namespace(node, &ns);
+	html = ns != NULL && dom_string_is(ns, xhtml, sizeof(xhtml) - 1);
+	if (ns != NULL)
+		dom_string_unref(ns);
+	*in = SHOWN_IN_HTML;
+	while (n != NULL) {
+		dom_node_get_node_type(n, &type);
+		if (type == DOM_ELEMENT_NODE) {
+			enum shown_tag tag = shown_tag(n);
+			const css_computed_style *style;
+
+			if ((tag == SHOWN_REPLACED || tag == SHOWN_NOSCRIPT) &&
+			    n != node)
+				break;
+			if (*in == SHOWN_IN_HTML && tag == SHOWN_SELECT &&
+			    n != node)
+				*in = SHOWN_IN_OPTION;
+			if (tag == SHOWN_SVG_HTML)
+				foreign = true;
+			if (*in == SHOWN_IN_HTML && tag == SHOWN_SVG &&
+			    !foreign) {
+				/* an HTML element put in a drawing is no
+				 * part of it */
+				if (html)
+					break;
+				*in = SHOWN_IN_SVG;
+			}
+			if (!found && *in == SHOWN_IN_HTML) {
+				if (current && box_for_node(n) != NULL) {
+					found = true;
+				} else {
+					style = shown_style(thread, n);
+					if ((style == NULL ||
+					     css_computed_display_static(style)
+						== CSS_DISPLAY_NONE) &&
+					    tag != SHOWN_OPTION)
+						break;
+				}
+			}
+		} else if (type != DOM_DOCUMENT_FRAGMENT_NODE) {
+			break;
+		}
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+	}
+	page = n != NULL && type == DOM_DOCUMENT_NODE &&
+		n == (struct dom_node *)thread->htmlc->document;
+	if (n != NULL)
+		dom_node_unref(n);
+	return page;
+}
+
+/*
+ * __vitaShownText(element[, from, offset, to, offset]): its text as it shows,
+ * or the part of it between two places; null where the element does not show.
+ */
+static JSValue win_vita_shown_text(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	const css_computed_style *style;
+	struct shown sh;
+	enum shown_in in;
+	JSValue ret;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL || thread->htmlc == NULL ||
+	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL ||
+	    !node_is_element(node) || !shown_at_all(thread, node, &in)) {
+		return JS_NULL;
+	}
+	memset(&sh, 0, sizeof(sh));
+	sh.thread = thread;
+	sh.start = true;
+	sh.on = true;
+	if (argc >= 5) {
+		sh.from = JS_GetOpaque(argv[1], node_class_id);
+		sh.to = JS_GetOpaque(argv[3], node_class_id);
+		if (sh.from == NULL || sh.to == NULL ||
+		    JS_ToInt32(ctx, &sh.from_at, argv[2]) < 0 ||
+		    JS_ToInt32(ctx, &sh.to_at, argv[4]) < 0) {
+			return JS_NULL;
+		}
+		sh.on = false;
+		sh.start = sh.from_at == 0;
+	}
+	style = shown_style(thread, node);
+	if (style == NULL && thread->htmlc->layout != NULL) {
+		/* an option, or something in a drawing */
+		style = thread->htmlc->layout->style;
+	}
+	if (style == NULL) {
+		return JS_NULL;
+	}
+	if (shown_tag(node) == SHOWN_SELECT) {
+		in = SHOWN_IN_SELECT;
+	}
+	if (shown_tag(node) != SHOWN_REPLACED) {
+		shown_children(&sh, node, style,
+			       css_computed_display_static(style), in,
+			       false, 0);
+	}
+	if (sh.failed) {
+		free(sh.out);
+		return JS_NULL;
+	}
+	ret = JS_NewStringLen(ctx, sh.out != NULL ? sh.out : "", sh.len);
+	free(sh.out);
+	return ret;
+}
+
+/*
+ * __vitaTextRects(text, start, end): the rectangles of that part of a text
+ * node on the page, one for each box it is in, as x, y, width and height in
+ * one array; the caret's, with no width, where the two are one; null where
+ * it has none.
+ */
+static JSValue win_vita_text_rects(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	struct text_map m;
+	int32_t start = 0, end = 0, i;
+	uint32_t n = 0;
+	JSValue arr;
+
+	C_WHERE;
+	(void)this_val;
+	if (argc < 3 || thread == NULL ||
+	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL) {
+		return JS_NULL;
+	}
+	JS_ToInt32(ctx, &start, argv[1]);
+	JS_ToInt32(ctx, &end, argv[2]);
+	if (!text_map_make(thread, node, &m)) {
+		return JS_NULL;
+	}
+	if (start < 0) start = 0;
+	if (end > m.chars) end = m.chars;
+	if (start > end) start = end;
+	arr = JS_NewArray(ctx);
+	if (start == end) {
+		int x = text_map_x(&m, &m.at[start]);
+
+		text_rect(ctx, arr, &n, m.boxes[m.at[start].box], x, x);
+	}
+	for (i = start; i < end; ) {
+		struct box *b = m.boxes[m.at[i].box];
+		int j = i, x0 = text_map_x(&m, &m.at[i]), x1;
+
+		while (j < end && m.at[j].box == m.at[i].box)
+			j++;
+		/* to where the next character starts, in the same box, or to
+		 * the box's end, and the space after it on the same line */
+		if (m.at[j].box == m.at[i].box) {
+			x1 = text_map_x(&m, &m.at[j]);
+			if (m.at[j].off >= (int)b->length && j > i &&
+			    m.at[j - 1].off >= (int)b->length &&
+			    b->next != NULL && text_meets(b, b->next))
+				x1 += b->space;
+		} else {
+			x1 = b->width;
+		}
+		text_rect(ctx, arr, &n, b, x0, x1 > x0 ? x1 : x0);
+		i = j;
+	}
+	text_map_free(&m);
+	return arr;
+}
+
+/*
+ * __vitaTextAt(text, x, y): the offset in a text node nearest a point of the
+ * page, and how far from it that is, down and across; null where the node has
+ * no box.
+ */
+static JSValue win_vita_text_at(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	struct text_map m;
+	int32_t px = 0, py = 0;
+	int i, best = 0, best_dx = INT_MAX, best_dy = INT_MAX, bx = 0, at = 0;
+	JSValue arr;
+
+	C_WHERE;
+	(void)this_val;
+	if (argc < 3 || thread == NULL ||
+	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL) {
+		return JS_NULL;
+	}
+	JS_ToInt32(ctx, &px, argv[1]);
+	JS_ToInt32(ctx, &py, argv[2]);
+	if (!text_map_make(thread, node, &m)) {
+		return JS_NULL;
+	}
+	for (i = 0; i < m.n_boxes; i++) {
+		struct box *b = m.boxes[i];
+		int x, y, dx, dy;
+
+		page_coords(b, &x, &y);
+		dx = px < x ? x - px : px > x + b->width ?
+				px - x - b->width : 0;
+		dy = py < y ? y - py : py >= y + b->height ?
+				py - y - b->height + 1 : 0;
+		if (dy < best_dy || (dy == best_dy && dx < best_dx)) {
+			best = i;
+			best_dx = dx;
+			best_dy = dy;
+			bx = x;
+		}
+	}
+	{
+		struct box *b = m.boxes[best];
+		plot_font_style_t fs;
+		size_t off = 0;
+		int fits = 0;
+
+		if (px >= bx + b->width) {
+			off = b->length;
+		} else if (px > bx) {
+			font_plot_style_from_css(&m.htmlc->unit_len_ctx,
+						 box_text_style(b), &fs);
+			guit->layout->position(&fs, b->text, b->length,
+					       px - bx, &off, &fits);
+		}
+		for (at = 0; at < m.chars; at++) {
+			if (m.at[at].box > best || (m.at[at].box == best &&
+			    m.at[at].off >= (int)off && !m.at[at].before))
+				break;
+		}
+	}
+	text_map_free(&m);
+	arr = JS_NewArray(ctx);
+	set_index(ctx, arr, 0, at);
+	set_index(ctx, arr, 1, best_dy);
+	set_index(ctx, arr, 2, best_dx);
+	return arr;
+}
+
+/*
+ * __vitaInlineRects(element): an inline element's rectangles, one for each
+ * line it is on, or null for one that is not an inline or is on one line.
+ */
+static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
+				     int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	struct box *box, *b;
+	int r[4] = { 0, 0, 0, 0 };
+	uint32_t n = 0;
+	bool any = false;
+	JSValue arr;
+
+	C_WHERE;
+	(void)this_val;
+	if (argc < 1 || thread == NULL ||
+	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL) {
+		return JS_NULL;
+	}
+	layout_flush_node(thread, node);
+	if (!layout_current(thread) || (box = box_for_node(node)) == NULL ||
+	    box->type != BOX_INLINE || box->inline_end == NULL) {
+		return JS_NULL;
+	}
+	arr = JS_NewArray(ctx);
+	for (b = box; b != NULL; b = b->next) {
+		int x, y, l, t, rt, bt;
+
+		if (b->type != BOX_FLOAT_LEFT && b->type != BOX_FLOAT_RIGHT) {
+			page_coords(b, &x, &y);
+			l = x - b->border[LEFT].width;
+			t = y - b->border[TOP].width;
+			rt = x + b->padding[LEFT] + b->width +
+				b->padding[RIGHT] + b->border[RIGHT].width;
+			bt = y + b->padding[TOP] + b->height +
+				b->padding[BOTTOM] + b->border[BOTTOM].width;
+			/* its own box, and its end's, hold no text and may
+			 * be on a line with none of it */
+			if (rt > l || b->type == BOX_TEXT) {
+				if (any && t >= r[3]) {
+					set_index(ctx, arr, n++, r[0]);
+					set_index(ctx, arr, n++, r[1]);
+					set_index(ctx, arr, n++, r[2] - r[0]);
+					set_index(ctx, arr, n++, r[3] - r[1]);
+					any = false;
+				}
+				if (!any || l < r[0]) r[0] = l;
+				if (!any || t < r[1]) r[1] = t;
+				if (!any || rt > r[2]) r[2] = rt;
+				if (!any || bt > r[3]) r[3] = bt;
+				any = true;
+			}
+		}
+		if (b == box->inline_end) {
+			break;
+		}
+	}
+	if (n == 0 || !any) {
+		JS_FreeValue(ctx, arr);
+		return JS_NULL;
+	}
+	set_index(ctx, arr, n++, r[0]);
+	set_index(ctx, arr, n++, r[1]);
+	set_index(ctx, arr, n++, r[2] - r[0]);
+	set_index(ctx, arr, n++, r[3] - r[1]);
+	return arr;
+}
+
 /*
  * The address an <img> shows (VitaSurf), as its srcset, sizes and
  * <picture> choose it, for currentSrc; null for an element of another
@@ -28460,33 +29632,7 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		/* display: contents lays out nothing of its own */
 		return JS_NULL;
 	}
-	box_coords(box, &x, &y);
-	/* in a fixed box, where layout put it against the viewport: the
-	 * shifts the last redraw gave the fixed box and the sticky boxes
-	 * above it are not the page's to see (VitaSurf); CNN's header
-	 * ad, fixed inside a sticky header, read as far down as the page
-	 * had scrolled */
-	{
-		const struct box *f, *a;
-
-		for (f = box; f != NULL; f = f->parent) {
-			if (f->style != NULL && !(f->flags & ANCHORED) &&
-			    css_computed_position(f->style) ==
-					CSS_POSITION_FIXED)
-				break;
-		}
-		for (a = f; a != NULL; a = a->parent) {
-			x -= a->sticky_dx;
-			y -= a->sticky_dy;
-		}
-		/* nor is what a scrolling box above it is scrolled by: a
-		 * fixed box stays where the viewport has it (VitaSurf) */
-		for (a = f != NULL ? f->parent : NULL; a != NULL;
-		     a = a->parent) {
-			x += scrollbar_get_offset(a->scroll_x);
-			y += scrollbar_get_offset(a->scroll_y);
-		}
-	}
+	page_coords(box, &x, &y);
 	cw = box->padding[LEFT] + box->width + box->padding[RIGHT];
 	ch = box->padding[TOP] + box->height + box->padding[BOTTOM];
 	/* a fixed box below it is no part of its scrolling area
@@ -28652,6 +29798,138 @@ bool vita_js_video_fullscreen(struct browser_window *bw, bool go)
 			ok = JS_ToBool(t->ctx, r);
 		}
 		JS_FreeValue(t->ctx, r);
+	}
+	JS_FreeValue(t->ctx, fn);
+	end_script(t);
+	return ok;
+}
+
+/*
+ * What the list of a text field offers (VitaSurf; __vitaSuggestions in the
+ * prelude): up to max values and as many labels, "" for one with none, each to
+ * be freed. The field is a node of a page or of a frame's.
+ */
+int vita_js_suggestions(void *field, char **values, char **labels, int max);
+int vita_js_suggestions(void *field, char **values, char **labels, int max)
+{
+	struct dom_node *node = field;
+	struct dom_document *doc = NULL;
+	jsthread *t;
+	JSValue fn, arg, r;
+	int n = 0;
+
+	if (node == NULL ||
+	    dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		return 0;
+	}
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (!t->closed && !t->is_worker && t->ctx != NULL &&
+		    thread_document(t) == doc) {
+			break;
+		}
+	}
+	dom_node_unref(doc);
+	if (t == NULL) {
+		return 0;
+	}
+	begin_script(t, SCRIPT_EVENT);
+	fn = natives_get(t->ctx, "__vitaSuggestions");
+	if (JS_IsFunction(t->ctx, fn)) {
+		arg = wrap_node(t->ctx, node);
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 1, &arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(t->ctx);
+		}
+		while (JS_IsObject(r) && n < max) {
+			JSValue v = JS_GetPropertyUint32(t->ctx, r,
+							 (uint32_t)n * 2);
+			JSValue l = JS_GetPropertyUint32(t->ctx, r,
+							 (uint32_t)n * 2 + 1);
+			const char *vs = JS_IsString(v) ?
+					JS_ToCString(t->ctx, v) : NULL;
+			const char *ls = JS_IsString(l) ?
+					JS_ToCString(t->ctx, l) : NULL;
+			bool more = vs != NULL;
+
+			if (more) {
+				values[n] = strdup(vs);
+				labels[n] = strdup(ls != NULL ? ls : "");
+				if (values[n] == NULL || labels[n] == NULL) {
+					free(values[n]);
+					free(labels[n]);
+					more = false;
+				} else {
+					n++;
+				}
+			}
+			JS_FreeCString(t->ctx, vs);
+			JS_FreeCString(t->ctx, ls);
+			JS_FreeValue(t->ctx, v);
+			JS_FreeValue(t->ctx, l);
+			if (!more) {
+				break;
+			}
+		}
+		JS_FreeValue(t->ctx, r);
+		JS_FreeValue(t->ctx, arg);
+	}
+	JS_FreeValue(t->ctx, fn);
+	end_script(t);
+	return n;
+}
+
+/*
+ * Find text in the page a top window shows (VitaSurf; __vitaFindText in the
+ * prelude): way is 0 for the first in sight, 1 for the next, -1 for the one
+ * before. out has how many there are, which this is from 1, and its x, y,
+ * width and height on the page, which has been scrolled to show it. false for
+ * a page script cannot be asked of.
+ */
+bool vita_js_find(struct browser_window *bw, const char *text, int way,
+		  int out[6]);
+bool vita_js_find(struct browser_window *bw, const char *text, int way,
+		  int out[6])
+{
+	jsthread *t;
+	JSValue fn, args[2], r;
+	bool ok = false;
+	int i;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (!t->closed && t->ctx != NULL && !t->is_worker &&
+		    t->win != NULL && t->win == bw && t->htmlc != NULL &&
+		    bw->current_content != NULL &&
+		    hlcache_handle_get_content(bw->current_content) ==
+				(struct content *)t->htmlc) {
+			break;
+		}
+	}
+	if (t == NULL) {
+		return false;
+	}
+	begin_script(t, SCRIPT_EVENT);
+	fn = natives_get(t->ctx, "__vitaFindText");
+	if (JS_IsFunction(t->ctx, fn)) {
+		args[0] = JS_NewString(t->ctx, text);
+		args[1] = JS_NewInt32(t->ctx, way);
+		r = JS_Call(t->ctx, fn, JS_UNDEFINED, 2, args);
+		if (JS_IsException(r)) {
+			qjs_report_exception(t->ctx);
+		} else if (JS_IsObject(r)) {
+			ok = true;
+			for (i = 0; i < 6; i++) {
+				JSValue v = JS_GetPropertyUint32(t->ctx, r,
+								 (uint32_t)i);
+				int32_t n = 0;
+
+				JS_ToInt32(t->ctx, &n, v);
+				out[i] = n;
+				JS_FreeValue(t->ctx, v);
+			}
+		}
+		JS_FreeValue(t->ctx, r);
+		JS_FreeValue(t->ctx, args[0]);
 	}
 	JS_FreeValue(t->ctx, fn);
 	end_script(t);
@@ -30483,6 +31761,18 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaScrolling",
 			  JS_NewCFunction(ctx, win_vita_scrolling,
 					  "__vitaScrolling", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaTextRects",
+			  JS_NewCFunction(ctx, win_vita_text_rects,
+					  "__vitaTextRects", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaTextAt",
+			  JS_NewCFunction(ctx, win_vita_text_at,
+					  "__vitaTextAt", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaShownText",
+			  JS_NewCFunction(ctx, win_vita_shown_text,
+					  "__vitaShownText", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaInlineRects",
+			  JS_NewCFunction(ctx, win_vita_inline_rects,
+					  "__vitaInlineRects", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaPeers",
 			  JS_NewCFunction(ctx, win_vita_peers,
 					  "__vitaPeers", 0));
@@ -31362,6 +32652,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	}
 	JS_SetContextOpaque(ret->ctx, ret);
 	JS_SetEvalGate(ret->ctx, policy_eval_gate);
+	JS_SetEvalCodeOf(ret->ctx, trusted_script_text);
 	/*
 	 * A blank iframe's page, or a worker, is made the moment a script
 	 * asks for it, so this can run inside that script. Its budget is

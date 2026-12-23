@@ -52,8 +52,8 @@ extern fbtk_widget_t *fbtk;
 /* The menu fills the screen: rows a finger can hit, in two columns. */
 #define MENU_WIDTH       920
 #define MENU_HEADER      56
-#define MENU_PITCH       76      /* a row and the gap under it */
-#define MENU_ROWS        6
+#define MENU_PITCH       68      /* a row and the gap under it */
+#define MENU_ROWS        7
 #define MENU_SLOTS       (2 * MENU_ROWS)
 #define LIST_ROWS        (MENU_ROWS - 1)  /* the last is Back and paging */
 #define MENU_PAD         8
@@ -88,6 +88,7 @@ enum item {
 	ITEM_HISTORY,
 	ITEM_DOWNLOADS,
 	ITEM_SAVE_IMAGE,
+	ITEM_FIND,
 	ITEM_VIDEO_FULL,	/**< in its place, on a page with a video */
 	ITEM_FILES,
 	ITEM_VIDEOS,
@@ -124,8 +125,14 @@ enum view {
 	VIEW_HISTORY,
 	VIEW_DOWNLOADS,
 	VIEW_WINDOWS,
-	VIEW_FILES               /* vita_picker.c's, for a page */
+	VIEW_FILES,              /* vita_picker.c's, for a page */
+	VIEW_SUGGEST             /* what a field's <datalist> offers */
 };
+
+/* what the field asks to choose from, and how many */
+static char *suggested[VITA_SUGGEST_MAX];
+static char *suggested_label[VITA_SUGGEST_MAX];
+static int nsuggested;
 
 /* A button on the screen: what it does, and where it is. */
 struct slot {
@@ -167,6 +174,7 @@ static bool bookmarks_loaded;
 static uint64_t last_autosave_us;
 
 static void update_labels(void);
+static bool open_view(enum view which);
 static void show(enum view which);
 static bool build(void);
 static void save_choices(void);
@@ -975,6 +983,8 @@ static int list_length(void)
 		return n;
 	case VIEW_FILES:
 		return vita_picker_length();
+	case VIEW_SUGGEST:
+		return nsuggested + 1;	/* the keyboard, and then them */
 	default:
 		return 0;
 	}
@@ -995,6 +1005,23 @@ static void turn_page(int by)
 		page = to;
 		update_labels();
 	}
+}
+
+/* exported interface documented in vita_menu.h */
+bool vita_menu_suggest(char **values, char **labels, int n)
+{
+	int i;
+
+	for (i = 0; i < nsuggested; i++) {
+		free(suggested[i]);
+		free(suggested_label[i]);
+	}
+	for (i = 0; i < n; i++) {
+		suggested[i] = values[i];
+		suggested_label[i] = labels[i];
+	}
+	nsuggested = n;
+	return n > 0 && open_view(VIEW_SUGGEST);
 }
 
 /** The file list goes, and the page is told what was chosen. */
@@ -1035,6 +1062,11 @@ static void open_entry(int i)
 		return;
 	}
 
+	if (view == VIEW_SUGGEST) {
+		vita_menu_close();
+		vita_input_field_give(i == 0 ? NULL : suggested[i - 1]);
+		return;
+	}
 	if (view == VIEW_BOOKMARKS) {
 		url = i == 0 ? GUIDE_URL : bookmarks[i - 1].url;
 	} else if (view == VIEW_HISTORY) {
@@ -1090,6 +1122,10 @@ static void activate(enum item item, int entry)
 		downloads_load();
 		show(VIEW_DOWNLOADS);
 		break;
+	case ITEM_FIND:
+		vita_menu_close();
+		vita_input_find();
+		break;
 	case ITEM_ZOOM:
 		show(VIEW_ZOOM);
 		break;
@@ -1106,6 +1142,8 @@ static void activate(enum item item, int entry)
 	case ITEM_BACK:
 		if (view == VIEW_FILES) {
 			files_back();
+		} else if (view == VIEW_SUGGEST) {
+			vita_menu_close();
 		} else {
 			show(VIEW_MAIN);
 		}
@@ -1299,6 +1337,9 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_WIFI_LOGIN:
 		snprintf(buf, len, "Sign in to Wi-Fi");
 		break;
+	case ITEM_FIND:
+		snprintf(buf, len, "Find in page");
+		break;
 	case ITEM_ZOOM:
 		snprintf(buf, len, "Zoom: %d%%", zoom_percent());
 		break;
@@ -1401,7 +1442,8 @@ static void lay_out(void)
 		ITEM_BOOKMARKS, ITEM_HISTORY,
 		ITEM_TOGGLE_BOOKMARK, ITEM_DOWNLOADS,
 		ITEM_HOME, ITEM_WINDOWS,
-		ITEM_SAVE_IMAGE, ITEM_ZOOM,
+		ITEM_FIND, ITEM_ZOOM,
+		ITEM_SAVE_IMAGE, ITEM_FILES,
 		ITEM_SETTINGS, ITEM_TOOLS,
 		ITEM_CLOSE, ITEM_QUIT
 	};
@@ -1409,7 +1451,7 @@ static void lay_out(void)
 		ITEM_ZOOM_IN, ITEM_ZOOM_OUT, ITEM_ZOOM_RESET, ITEM_BACK
 	};
 	static const enum item tools_items[] = {
-		ITEM_SET_HOME, ITEM_WIFI_LOGIN, ITEM_FILES, ITEM_VIDEOS,
+		ITEM_SET_HOME, ITEM_WIFI_LOGIN, ITEM_VIDEOS,
 		ITEM_SITE_TEST, ITEM_LOG,
 		ITEM_DUMP_LAYOUT, ITEM_CLEAR_COOKIES, ITEM_BACK
 	};
@@ -1490,6 +1532,24 @@ static void entry_label(int i, char *buf, size_t len)
 		vita_picker_label(i, buf, len);
 		return;
 	}
+	if (view == VIEW_SUGGEST) {
+		char text[TITLE_BYTES + 8];
+
+		if (i == 0) {
+			snprintf(buf, len, "Type something else");
+			return;
+		}
+		shorten(text, sizeof(text), suggested[i - 1]);
+		if (suggested_label[i - 1][0] != '\0' &&
+		    strlen(text) < TITLE_BYTES - 3) {
+			snprintf(buf, len, "%s - %.*s", text,
+				 (int)(TITLE_BYTES - 3 - strlen(text)),
+				 suggested_label[i - 1]);
+		} else {
+			snprintf(buf, len, "%s", text);
+		}
+		return;
+	}
 	if (view == VIEW_WINDOWS) {
 		struct browser_window *bw = browser_window_top(i);
 		const char *title = bw != NULL ?
@@ -1532,6 +1592,10 @@ static void heading_label(char *buf, size_t len)
 			snprintf(buf + n, len - n, ", page %d of %d", page + 1,
 				 page_count());
 		}
+	} else if (view == VIEW_SUGGEST) {
+		snprintf(buf, len, page_count() > 1 ?
+			 "Choose, page %d of %d" : "Choose", page + 1,
+			 page_count());
 	} else if (view < VIEW_BOOKMARKS) {
 		snprintf(buf, len, "%s", names[view]);
 	} else if (list_length() == 0) {
@@ -1905,17 +1969,24 @@ void vita_menu_close(void)
 	}
 }
 
-bool vita_menu_open_files(void)
+/** Open the menu at a list a page asked for. */
+static bool open_view(enum view which)
 {
 	if (vita_menu_is_open() || !build()) {
 		return false;
 	}
-	show(VIEW_FILES);
+	show(which);
 	menu_open = true;
 	vita_surface_hold_progress(true);
 	fbtk_set_zorder(menu, INT_MIN);
 	fbtk_set_mapping(menu, true);
 	return true;
+}
+
+/* exported interface documented in vita_menu.h */
+bool vita_menu_open_files(void)
+{
+	return open_view(VIEW_FILES);
 }
 
 void vita_menu_toggle(void)
@@ -1985,7 +2056,7 @@ bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 	case VITA_KEY_CANCEL:
 		if (view == VIEW_FILES) {
 			files_back();
-		} else if (view != VIEW_MAIN) {
+		} else if (view != VIEW_MAIN && view != VIEW_SUGGEST) {
 			show(VIEW_MAIN);
 		} else {
 			vita_menu_close();

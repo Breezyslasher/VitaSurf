@@ -61,6 +61,12 @@ struct form_control;
 /** A control asked for a value: a colour input opens the keyboard. */
 void vita_input_gadget_open(struct gui_window *gw, struct form_control *g);
 
+/** A field's value, chosen from its list, or NULL for the keyboard. */
+void vita_input_field_give(const char *text);
+
+/** Ask what to find in the page, and go to it (VitaSurf). */
+void vita_input_find(void);
+
 /** The browser window the input layer is attached to, or NULL. */
 struct gui_window *vita_input_window(void);
 

@@ -24,6 +24,7 @@ static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);
 
 /* the uncached width, exactly as the code read before the change */
 #include "utils/utf8.h"
+#include "utils/cjk_break.h"
 static int width_uncached(const plot_font_style_t *f, const char *s, size_t n)
 {
 	size_t nxt = 0; int w = 0;
@@ -67,7 +68,7 @@ static void ref_split(const plot_font_style_t *f, const char *string,
 		ucs4 = utf8_to_ucs4(string + nxtchr, length - nxtchr);
 		glyph = fb_getglyph(f, ucs4);
 		if (glyph == NULL) { nxtchr = utf8_next(string, length, nxtchr); continue; }
-		if (ucs4 == 0x20) { last_space_x = *actual_x; last_space_idx = nxtchr; }
+		if (ucs4 == 0x20 || cjk_break_before(string, length, nxtchr, false)) { last_space_x = *actual_x; last_space_idx = nxtchr; }
 		*actual_x += glyph->advance.x >> 16;
 		if (*actual_x > x && last_space_idx != 0) {
 			*actual_x = last_space_x;
