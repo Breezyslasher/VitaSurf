@@ -110,6 +110,8 @@ add_executable(${PROJECT_NAME}
     vita/platform/vita_net.c
     vita/platform/vita_clipboard.c
     vita/platform/vita_picture.c
+    # the console's fonts for what the bundled ones lack
+    vita/platform/vita_sysfont.c
     # Host name lookups on threads of their own, for the fetcher and
     # WebSockets, so that no lookup holds the browser up.
     vita/platform/vita_resolve.c
@@ -461,6 +463,7 @@ target_link_libraries(${PROJECT_NAME}
     ScePhotoExport_stub
     ScePower_stub
     SceSysmodule_stub
+    ScePvf_stub
     SceNet_stub
     SceNetCtl_stub
     SceCommonDialog_stub
@@ -498,10 +501,10 @@ endforeach()
 vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
     VERSION ${VITA_VERSION}
     NAME    ${VITA_APP_NAME}
-    FILE sce_sys/icon0.png                        sce_sys/icon0.png
-    FILE sce_sys/pic0.png                         sce_sys/pic0.png
-    FILE sce_sys/livearea/contents/bg.png         sce_sys/livearea/contents/bg.png
-    FILE sce_sys/livearea/contents/startup.png    sce_sys/livearea/contents/startup.png
+    FILE out/sce_sys/icon0.png                    sce_sys/icon0.png
+    FILE out/sce_sys/pic0.png                     sce_sys/pic0.png
+    FILE out/sce_sys/livearea/contents/bg.png     sce_sys/livearea/contents/bg.png
+    FILE out/sce_sys/livearea/contents/startup.png sce_sys/livearea/contents/startup.png
     FILE sce_sys/livearea/contents/template.xml   sce_sys/livearea/contents/template.xml
     # VitaSurf resources override nothing in NetSurf's set; Choices and the
     # home page are ours, cacert.pem is the Mozilla CA bundle for phase 2.

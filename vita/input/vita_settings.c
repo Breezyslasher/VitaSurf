@@ -153,7 +153,7 @@ static const struct setting_info settings[SET_COUNT] = {
 	[SET_DARK_MODE] = { CAT_PAGES, "Dark mode", WHEN_NEW_PAGES,
 		VITA_FLAG_COUNT, false,
 		"Ask pages for their dark theme, where they have one "
-		"(prefers-color-scheme), and draw these menus dark." },
+		"(prefers-color-scheme), and draw the browser dark." },
 	[SET_ANIMATIONS] = { CAT_PAGES, "Animations", WHEN_NEW_PAGES,
 		VITA_FLAG_COUNT, false,
 		"Draw the frames of a page's animations and transitions. Off "
@@ -371,6 +371,7 @@ static void make_again(void *unused)
 		window = NULL;
 	}
 	vita_menu_restyle();
+	vitasurf_apply_theme();
 	if (open && build()) {
 		fbtk_set_zorder(window, INT_MIN);
 		fbtk_set_mapping(window, true);

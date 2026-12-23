@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="544" viewBox="0 0 960 544">
+  <defs>
+    <radialGradient id="sea" cx="0.36" cy="0.28" r="0.78"><stop offset="0" stop-color="#7fdcff"/><stop offset="0.45" stop-color="#2285d0"/><stop offset="1" stop-color="#08244d"/></radialGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#35e0d0"/><stop offset="1" stop-color="#0a6f9e"/></linearGradient>
+    <linearGradient id="deep" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1795b8"/><stop offset="1" stop-color="#0a3566"/></linearGradient>
+    <linearGradient id="gloss" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.75"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>
+    <radialGradient id="rim" cx="0.5" cy="0.5" r="0.5"><stop offset="0.78" stop-color="#000a20" stop-opacity="0"/><stop offset="1" stop-color="#000a20" stop-opacity="0.6"/></radialGradient>
+    <linearGradient id="night" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d4478"/><stop offset="1" stop-color="#061128"/></linearGradient>
+  </defs>
+  <rect width="960" height="544" fill="url(#night)"/>
+  <path id="sea-1" d="M0,396 C163,363 317,429 480,396 S797,429 960,396 V544 H0 Z" fill="url(#deep)" fill-opacity="0.55"/>
+  <path id="sea-2" d="M0,440 C163,473 317,408 480,440 S797,408 960,440 V544 H0 Z" fill="url(#wave)" fill-opacity="0.45"/>
+  <path id="sea-3" d="M0,488 C163,455 317,520 480,488 S797,520 960,488 V544 H0 Z" fill="url(#deep)" fill-opacity="1"/>
+  <g id="emblem" transform="translate(360,64) scale(1.875)">
+    <circle cx="64" cy="68" r="64" fill="#000a20" fill-opacity="0.35"/>
+    <clipPath id="disc"><circle cx="64" cy="64" r="64"/></clipPath>
+    <g clip-path="url(#disc)">
+      <rect width="128" height="128" fill="url(#sea)"/>
+      <g id="globe" fill="none" stroke="#ffffff" stroke-opacity="0.45" stroke-width="2">
+    <circle cx="64" cy="64" r="48"/>
+    <ellipse cx="64" cy="64" rx="24" ry="48"/>
+    <path d="M64,16 V112 M16,64 H112 M23,40 Q64,52 105,40 M23,88 Q64,76 105,88"/>
+  </g>
+  <path id="back-wave" d="M-4,78 C18,62 38,86 62,80 C88,73 104,54 132,62 V132 H-4 Z" fill="url(#deep)"/>
+  <path id="front-wave" d="M-4,96 C16,93 22,60 52,51 C78,44 99,55 98,71 C97,83 82,86 77,78 C73,71 79,65 86,68 C81,60 66,60 60,69 C52,82 64,97 86,95 C104,93 116,83 132,78 V132 H-4 Z" fill="url(#wave)"/>
+  <path id="foam" d="M-4,96 C16,93 22,60 52,51 C78,44 99,55 98,71 C97,83 82,86 77,78" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <g id="spray" fill="#ffffff">
+    <circle cx="103" cy="50" r="3.2"/><circle cx="110" cy="62" r="2"/><circle cx="94" cy="41" r="1.8"/>
+  </g>
+      <ellipse cx="64" cy="27" rx="42" ry="22" fill="url(#gloss)"/>
+      <circle cx="64" cy="64" r="64" fill="url(#rim)"/>
+    </g>
+    <circle cx="64" cy="64" r="63" fill="none" stroke="#bfefff" stroke-opacity="0.55" stroke-width="1.5"/>
+  </g>
+  <g id="wordmark" transform="translate(300,348) scale(0.6870229007633588)" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0,0 L30,100 L60,0 M88,38 V100 M88,8 V9 M124,10 V82 Q124,100 144,100 M108,38 H146 M224,38 V100 M224,58 C214,32 168,32 168,69 C168,106 214,106 224,80 M314,14 C296,-7 252,-2 254,26 C256,52 316,46 316,74 C316,105 264,108 250,85 M346,38 V76 C346,108 398,108 398,76 M398,38 V100 M430,38 V100 M430,62 Q438,36 468,40 M524,6 Q496,-6 496,24 V100 M480,38 H518" stroke="#000a20" stroke-opacity="0.45" stroke-width="20" transform="translate(5,7)"/>
+    <path d="M0,0 L30,100 L60,0 M88,38 V100 M88,8 V9 M124,10 V82 Q124,100 144,100 M108,38 H146 M224,38 V100 M224,58 C214,32 168,32 168,69 C168,106 214,106 224,80 M314,14 C296,-7 252,-2 254,26 C256,52 316,46 316,74 C316,105 264,108 250,85 M346,38 V76 C346,108 398,108 398,76 M398,38 V100 M430,38 V100 M430,62 Q438,36 468,40 M524,6 Q496,-6 496,24 V100 M480,38 H518" stroke="#ffffff" stroke-width="18"/>
+  </g>
+</svg>

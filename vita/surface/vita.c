@@ -370,6 +370,7 @@ struct vita_surface {
 	} frees[VS_FREES_MAX];
 	int n_frees;
 	unsigned int video_draws;     /**< pictures drawn by the GPU */
+	nsfb_bbox_t cover;            /**< videos stay off this */
 	unsigned int overlay_writes;  /**< overlay areas written */
 	SceUID vpres_thread;          /**< puts up pictures as they fall due */
 	volatile bool vpres_quit;
@@ -1017,6 +1018,44 @@ static void draw_cursor(const struct vita_surface *vs)
 }
 
 /**
+ * What of a video's rectangle shows around what covers part of the screen,
+ * as up to four rectangles (VitaSurf).
+ *
+ * \return how many
+ */
+static int uncovered(const nsfb_bbox_t *clip, const nsfb_bbox_t *cover,
+		     nsfb_bbox_t out[4])
+{
+	nsfb_bbox_t c = *cover, rest = *clip;
+	int n = 0;
+
+	if (c.x1 <= c.x0 || c.x0 >= rest.x1 || c.x1 <= rest.x0 ||
+	    c.y0 >= rest.y1 || c.y1 <= rest.y0) {
+		out[0] = rest;
+		return 1;
+	}
+	if (c.y0 > rest.y0) {		/* above */
+		out[n] = rest;
+		out[n++].y1 = c.y0;
+		rest.y0 = c.y0;
+	}
+	if (c.y1 < rest.y1) {		/* below */
+		out[n] = rest;
+		out[n++].y0 = c.y1;
+		rest.y1 = c.y1;
+	}
+	if (c.x0 > rest.x0) {		/* to its left */
+		out[n] = rest;
+		out[n++].x1 = c.x0;
+	}
+	if (c.x1 < rest.x1) {		/* to its right */
+		out[n] = rest;
+		out[n++].x0 = c.x1;
+	}
+	return n;
+}
+
+/**
  * Draw each video the page placed, and over it what the page paints on
  * it (VitaSurf): the picture scaled into its rectangle by the GPU, cut
  * to what of it shows. On the CPU each picture had been copied into the
@@ -1031,26 +1070,32 @@ static void draw_videos(struct vita_surface *vs)
 	for (i = 0; i < VS_VIDEO_MAX; i++) {
 		struct vs_video *v = &vs->videos[i];
 		int pw = v->pic.x1 - v->pic.x0, ph = v->pic.y1 - v->pic.y0;
+		nsfb_bbox_t part[4];
+		int parts, k;
 
 		if (v->id == 0 || !v->placed || v->tex == NULL ||
 		    v->tw <= 0 || v->th <= 0 || pw <= 0 || ph <= 0 ||
 		    v->clip.x1 <= v->clip.x0 || v->clip.y1 <= v->clip.y0) {
 			continue;
 		}
-		vita2d_enable_clipping();
-		vita2d_set_clip_rectangle(v->clip.x0, v->clip.y0,
-					  v->clip.x1, v->clip.y1);
-		vita2d_draw_texture_part_scale(v->tex, (float)v->pic.x0,
-				(float)v->pic.y0, 0.0f, 0.0f,
-				(float)v->tw, (float)v->th,
-				(float)pw / (float)v->tw,
-				(float)ph / (float)v->th);
-		if (v->ov != NULL && v->ov_any) {
-			vita2d_draw_texture_part(v->ov, (float)v->pic.x0,
+		parts = uncovered(&v->clip, &vs->cover, part);
+		for (k = 0; k < parts; k++) {
+			vita2d_enable_clipping();
+			vita2d_set_clip_rectangle(part[k].x0, part[k].y0,
+						  part[k].x1, part[k].y1);
+			vita2d_draw_texture_part_scale(v->tex, (float)v->pic.x0,
 					(float)v->pic.y0, 0.0f, 0.0f,
-					(float)v->ow, (float)v->oh);
+					(float)v->tw, (float)v->th,
+					(float)pw / (float)v->tw,
+					(float)ph / (float)v->th);
+			if (v->ov != NULL && v->ov_any) {
+				vita2d_draw_texture_part(v->ov,
+						(float)v->pic.x0,
+						(float)v->pic.y0, 0.0f, 0.0f,
+						(float)v->ow, (float)v->oh);
+			}
+			vita2d_disable_clipping();
 		}
-		vita2d_disable_clipping();
 		vs->video_draws++;
 	}
 }
@@ -3003,6 +3048,24 @@ void vita_surface_video_redraw_end(void)
 }
 
 /* exported interface documented in vita_surface.h */
+void vita_surface_video_cover(const nsfb_bbox_t *area)
+{
+	static const nsfb_bbox_t none;
+	struct vita_surface *vs = video_vs();
+
+	if (vs == NULL) {
+		return;
+	}
+	if (area == NULL) {
+		area = &none;
+	}
+	if (memcmp(&vs->cover, area, sizeof(vs->cover)) != 0) {
+		gpu_lock(vs);
+		vs->cover = *area;
+		gpu_unlock(vs);
+	}
+}
+
 bool vita_surface_video_placed(int id, nsfb_bbox_t *pic, nsfb_bbox_t *clip)
 {
 	struct vita_surface *vs = video_vs();
