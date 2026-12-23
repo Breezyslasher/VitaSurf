@@ -53,6 +53,8 @@ fbtk's root remembers the widget the pointer was last in, the one holding the po
 
 The toolbar, URL bar, status bar and scrollbars follow the Dark mode setting with the menus (`vitasurf_apply_theme` in the frontend's `gui.c`, patch 0831), at startup and when the setting is switched. The toolbar's icons are one set: their grey pixels have their lightness turned over, so black lines turn light and a greyed out button dim, and colours stay.
 
+fbtk redraws only what asked to be, so a page that redrew itself, an animated image for one, was drawn over an open menu. A widget is now drawn again when one under it has been (`do_redraw`), a scroll draws the page whole while something lies on it rather than moving the screen's pixels, and videos, which the GPU draws over the screen, are kept off it (`fbtk_get_cover`, `vita_surface_video_cover`; patch 0833). `tests/input/fbtk-test.sh` checks the order.
+
 A menu that opens under a finger or the held Cross ends the page's press there: pointercancel and touchcancel, or pointerup for the pointer (`touch_gestures`, `tick` in `vita_input.c`). What the finger does next is neither the page's nor the menu's. The Cloudflare question waits for a menu or the keyboard to close (`check_ask`), where it had been dropped.
 
 A field Enter acts on (a search box by its type, role, `enterkeyhint` or `inputmode`, an input named `q`, or a textarea of `rows=1`) gets the one-line keyboard, and the keyboard's Enter is sent to the page after the text (`field_takes_enter` in `vita_input.c`): the multi-line keyboard only breaks the line with Enter, so such a search could not be run. Closing the multi-line keyboard keeps what was changed. Running a search again was tried on a PS Vita.
