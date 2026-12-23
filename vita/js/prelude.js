@@ -2007,7 +2007,22 @@ W.focus=W.blur=W.stop=W.print=W.close=function(){};W.open=function(){return null
 function scrollArgs(a,b){if(a&&typeof a==='object')return [Number(a.left)||0,Number(a.top)||0];return [Number(a)||0,Number(b)||0];}
 W.scrollTo=W.scroll=function(a,b){var p=scrollArgs(a,b);NV.__vitaScrollTo(p[0],p[1]);};
 W.scrollBy=function(a,b){var p=scrollArgs(a,b),s=viewport();NV.__vitaScrollTo(s[0]+p[0],s[1]+p[1]);};
-W.confirm=function(){return false;};W.prompt=function(){return null;};
+/* a page's dialogs, which script waits on (vita/input/vita_dialog.c). Who
+   asks is said first, as in any browser: the words are the page's and could
+   claim to be anyone's. A frame of another site may open none */
+function dialog(kind,text,initial){
+ var h='',top_;
+ try{top_=W.top===W||!!W.top.document;}catch(e){top_=false;}
+ if(!top_)return kind===2?null:false;
+ try{h=location.host;}catch(e){}
+ return NV.__vitaDialog(kind,(h?h+':\n':'')+
+  String(text).replace(/\r\n?/g,'\n'),initial);}
+W.alert=function alert(){dialog(0,arguments.length?arguments[0]:'');};
+W.confirm=function confirm(){
+ return dialog(1,arguments.length?arguments[0]:'');};
+W.prompt=function prompt(){
+ return dialog(2,arguments.length?arguments[0]:'',
+  arguments.length>1&&arguments[1]!==undefined?String(arguments[1]):'');};
 /*
  * requestAnimationFrame as the HTML standard runs it (VitaSurf): the
  * callbacks asked for before a frame run together, in the order asked,
@@ -3548,7 +3563,12 @@ W.btoa=function(s){
   var r=BTOA(s);
   if(r!==null)return r;}
  if(/[^\u0000-\u00ff]/.test(s))throw new DOMException("Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range.",'InvalidCharacterError');var A='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',o='',i=0;while(i<s.length){var a=s.charCodeAt(i++),b=s.charCodeAt(i++),c=s.charCodeAt(i++);var n=(a<<16)|((b||0)<<8)|(c||0);o+=A.charAt((n>>18)&63)+A.charAt((n>>12)&63)+(isNaN(b)?'=':A.charAt((n>>6)&63))+(isNaN(c)?'=':A.charAt(n&63));}return o;};
-function Image(){return document.createElement('img');}W.Image=Image;
+function Image(w,h){
+ var i=document.createElement('img');
+ if(w!==undefined)i.setAttribute('width',String(w>>>0));
+ if(h!==undefined)i.setAttribute('height',String(h>>>0));
+ return i;}
+W.Image=Image;
 /* The other two legacy element constructors. new Audio() is how a page
    makes a sound without markup, and a page that calls it and gets a
    ReferenceError stops there: YouTube's player set-up did, so nothing
@@ -7246,7 +7266,23 @@ Object.defineProperty(P,'currentSrc',{configurable:true,get:function(){
  return u!==null?u:(this.src||'');}});
 ['x','y'].forEach(function(k,n){Object.defineProperty(P,k,{configurable:true,
  get:function(){var b=NV.__vitaBox(this);return b?b[n]:0;}});});
-P.decode=function(){return Promise.resolve();};
+P.decode=function(){
+ var i=this;
+ function no(){return new DOMException('The source image cannot be decoded.','EncodingError');}
+ if(i.tagName!=='IMG')return Promise.reject(new TypeError('Illegal invocation'));
+ return new Promise(function(yes,fail){
+  function look(){	/* whether it is settled */
+   var s=NV.__vitaImageState(i);
+   if(s&&!s[2])return false;
+   if(s&&s[0]>0)yes();else fail(no());
+   return true;}
+  function heard(){
+   i.removeEventListener('load',heard);i.removeEventListener('error',heard);
+   look()||fail(no());}
+  if(!NV.__vitaCurrentSrc(i)){fail(no());return;}
+  NV.__vitaImageAsk(i);
+  if(look())return;
+  i.addEventListener('load',heard);i.addEventListener('error',heard);});};
 Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}});
 /* --- frames -------------------------------------------------------------
  * An iframe's window and document (VitaSurf). An iframe NetSurf loads is

@@ -80,3 +80,12 @@ memory; yahoo.com hung the Vita so.
 ## data: URLs
 
 A long `data:` URL in use is found again by its text (`nsurl__data_find`, the last 16, none held) and its contents are not a path to take dots from. Each naming had been read through some fifteen times: weather.com's restyles spent 1.3 s on the Vita on a dozen icons. The CSS lexer takes the plain characters of a `url()` or a string in one step (`consumePlainChars`). Test: `tests/dom/data-urls-repeated.html`.
+
+## Images with no box
+
+An image script made, or one not displayed, has no box to be fetched for, and had been neither fetched nor heard from: preloaders, galleries and canvas games waited for good. It has a record of its own now (`html_loose_image` in `object.h`, patch 0820), kept on the element and freed with it, asked for as its `src` or `srcset` is set, as markup is parsed into an element outside the document, or as something listens for its load or error (`loose_image_ask` in `qjs.c`). It starts from a task: one in the document by then waits for the boxes, and is dropped if it has got one. The window's load waits for these; building the boxes does not. An image not displayed that no one listens to is still not fetched, where Chrome fetches every one. 256 keep their pictures; the oldest let theirs go and keep their size.
+
+A picture the page has whole, in another image or a preloaded one, is given to a new box at once (`html_object_available`, the HTML standard's list of available images; `hlcache_handle_clone`), so a page that shows what it has fetched and measures it finds its size. Its load event still comes from a task. Pictures that have arrived are laid out when script measures the page, if a layout takes 30 ms or less (`layout_flush_node`).
+
+`decode()` waits for the picture, and rejects for one that is broken or has no address. `tests/images/script-images.html`, Chrome's answers.
+

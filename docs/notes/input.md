@@ -52,3 +52,8 @@ A new switch is a flag in that enum and a row in the screen's table, never a fil
 fbtk's root remembers the widget the pointer was last in, the one holding the pointer, the one with the focus and the caret's. Destroying a widget now forgets all four (`fbtk_forget_widget`, patch 0795): switching Dark mode in Settings makes the screen again, and the next tap told a freed row that the pointer had left it, through a callback read from freed memory. Settings makes itself again from the scheduler, not from inside the click of the row it frees (`make_again` in `vita_settings.c`). A text widget hidden as it is destroyed lets go of its text (`tests/input/fbtk-test.sh`, which the build before fails).
 
 A menu that opens under a finger or the held Cross ends the page's press there: pointercancel and touchcancel, or pointerup for the pointer (`touch_gestures`, `tick` in `vita_input.c`). What the finger does next is neither the page's nor the menu's. The Cloudflare question waits for a menu or the keyboard to close (`check_ask`), where it had been dropped.
+
+## A page's dialogs
+
+`alert`, `confirm` and `prompt` stop script until the user answers (`vita/input/vita_dialog.c`): the system's message dialog, and its keyboard for a prompt, run a frame at a time over the page as it was last drawn, with nothing else of the browser going on. The site asking is named first. The time a dialog is up is taken off the script's (`win_vita_dialog` in `qjs.c`), and after six in a row the user is asked whether the page may open more. The site test answers no to all; the harness answers from `VITASURF_DIALOGS` (`tests/js/dialogs-test.sh`). A frame of another site may open none.
+

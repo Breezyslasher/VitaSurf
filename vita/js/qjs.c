@@ -65,6 +65,7 @@
 
 #include "vita_platform.h"
 #include "vita_input.h"
+#include "vita_dialog.h"
 #include "vita_sitetest.h"
 #include "canvas.h"
 #include "qjs_alloc.h"
@@ -367,6 +368,10 @@ struct jsthread {
 	lwc_string *href_frag;
 	/** what each kind of node inherits from, or JS_UNDEFINED */
 	JSValue node_protos[NP_COUNT];
+	bool loose_sched;	/**< loose_images_run is scheduled */
+	bool dialogs_off;	/**< the user has had enough of them */
+	unsigned dialog_run;	/**< how many came one soon after another */
+	uint64_t dialog_ms;	/**< when the last was answered, or 0 */
 	struct jsthread *owner;   /**< the page's thread, for a worker */
 	struct jsthread *workers; /**< a page's workers */
 	struct jsthread *worker_next;
@@ -4602,6 +4607,95 @@ static JSValue node_get_attributes(JSContext *ctx, JSValueConst this_val)
 	return arr;
 }
 
+static bool layout_current(jsthread *thread);
+
+/* Start the fetches of images with no box (object.h). One in the document
+ * waits for its boxes to be made, which its change has asked for. */
+static void loose_images_run(void *p)
+{
+	jsthread *thread = p;
+
+	thread->loose_sched = false;
+	if (thread->closed || thread->htmlc == NULL) {
+		return;
+	}
+	if (html_loose_images_run(thread->htmlc, layout_current(thread) &&
+			!thread->dom_dirty &&
+			!thread->htmlc->layout_provisional)) {
+		thread->loose_sched = true;
+		guit->misc->schedule(100, loose_images_run, thread);
+	}
+}
+
+/*
+ * An <img> was given a source, or something listens for its events: it is
+ * fetched if it has no box to be fetched for (html_loose_image_ask). Only
+ * the page's own: one in a document script parsed is not.
+ */
+static void loose_image_ask(JSContext *ctx, struct dom_node *node, bool fresh)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_document *doc = NULL;
+	dom_string *name = NULL;
+	bool img;
+
+	if (thread == NULL || thread->htmlc == NULL || thread->closed ||
+	    dom_node_get_node_name(node, &name) != DOM_NO_ERR) {
+		return;
+	}
+	img = dom_string_is(name, "IMG", 3);
+	if (name != NULL) dom_string_unref(name);
+	if (!img || box_for_node(node) != NULL ||
+	    (!fresh && html_loose_image(node) != NULL) ||
+	    dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
+	    doc == NULL) {
+		return;
+	}
+	dom_node_unref(doc);
+	if (doc != (struct dom_document *)thread->htmlc->document) {
+		return;
+	}
+	html_loose_image_ask(thread->htmlc, node);
+	if (!thread->loose_sched) {
+		thread->loose_sched = true;
+		guit->misc->schedule(0, loose_images_run, thread);
+	}
+}
+
+/* The images of markup just parsed into an element outside the document. */
+static void loose_images_in(JSContext *ctx, struct dom_node *root)
+{
+	lwc_string *name = NULL;
+	struct dom_node *n = NULL;
+	uint32_t seen = 0;
+
+	if (lwc_intern_string("img", 3, &name) != lwc_error_ok) {
+		return;
+	}
+	while ((n = dom_node_vita_find_tag(root, n, name, &seen)) != NULL) {
+		loose_image_ask(ctx, n, true);
+	}
+	lwc_string_unref(name);
+}
+
+static bool markup_has_img(const char *s, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i + 4 <= len; i++) {
+		const char *p = memchr(s + i, '<', len - i - 3);
+
+		if (p == NULL) {
+			return false;
+		}
+		i = (size_t)(p - s);
+		if (strncasecmp(p + 1, "img", 3) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
 {
@@ -4645,6 +4739,7 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 		if (name != NULL && (strcasecmp(name, "src") == 0 ||
 				     strcasecmp(name, "srcset") == 0)) {
 			img_src_sets++;
+			loose_image_ask(ctx, node, true);
 		}
 		notify_mutation(ctx, "attributes", node,
 				JS_NewString(ctx, name != NULL ? name : ""),
@@ -6249,6 +6344,13 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 		mark_tree_dirty(ctx, "innerHTML", node, NULL,
 				markup_has_slot(s, len));
 		set_inner_html(ctx, node, s, len);
+		if (markup_has_img(s, len)) {
+			jsthread *th = JS_GetContextOpaque(ctx);
+
+			if (th != NULL && !node_in_page(th, node)) {
+				loose_images_in(ctx, node);
+			}
+		}
 		JS_FreeCString(ctx, s);
 		notify_mutation(ctx, "childList", node,
 				target_snapshot(ctx, node), before);
@@ -7624,6 +7726,19 @@ static JSValue node_add_event_listener(JSContext *ctx, JSValueConst this_val,
 {
 	C_WHERE;
 	if (argc < 2) return JS_UNDEFINED;
+	/* one not displayed is fetched once something waits for its events:
+	 * browsers fetch every image, which is dear here for ones no one
+	 * will see */
+	if (JS_IsString(argv[0])) {
+		const char *t = JS_ToCString(ctx, argv[0]);
+		struct dom_node *node = this_node(ctx, this_val);
+
+		if (t != NULL && node != NULL && (strcmp(t, "load") == 0 ||
+						  strcmp(t, "error") == 0)) {
+			loose_image_ask(ctx, node, false);
+		}
+		JS_FreeCString(ctx, t);
+	}
 	return add_listener(ctx, this_node(ctx, this_val), argv[0], argv[1],
 			    argc > 2 ? argv[2] : JS_UNDEFINED);
 }
@@ -12159,6 +12274,82 @@ static void rearm_deadline(jsthread *thread)
 	}
 }
 
+/* --- alert, confirm and prompt --- */
+
+/** so many dialogs, each this soon after the last, and a page is asked
+ * whether it may go on: one in a loop would never let go of the browser */
+#define DIALOG_RUN 6
+#define DIALOG_SOON_MS 3000
+
+/*
+ * __vitaDialog(kind, text, initial): put a dialog up and wait for its answer
+ * (vita_dialog.h): true or false, or for a prompt its text or null. The time
+ * it is up is not the script's.
+ */
+static JSValue win_vita_dialog(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	static char answer[4096];
+	jsthread *thread = JS_GetContextOpaque(ctx), *t;
+	const char *text, *initial = NULL;
+	uint64_t t0 = now_ms(), took;
+	int kind = 0;
+	bool yes;
+
+	(void)this_val;
+	if (thread == NULL || argc < 2 ||
+	    JS_ToInt32(ctx, &kind, argv[0]) != 0) {
+		return JS_UNDEFINED;
+	}
+	text = JS_ToCString(ctx, argv[1]);
+	if (text == NULL) {
+		return JS_EXCEPTION;
+	}
+	vita_log("page: %s: %.300s", kind == VITA_DIALOG_ALERT ? "alert" :
+		 kind == VITA_DIALOG_CONFIRM ? "confirm" : "prompt", text);
+	if (thread->dialogs_off) {
+		JS_FreeCString(ctx, text);
+		return kind == VITA_DIALOG_PROMPT ? JS_NULL : JS_FALSE;
+	}
+	if (kind == VITA_DIALOG_PROMPT && argc > 2 && !JS_IsUndefined(argv[2])) {
+		initial = JS_ToCString(ctx, argv[2]);
+	}
+	if (thread->dialog_ms != 0 && t0 - thread->dialog_ms < DIALOG_SOON_MS) {
+		thread->dialog_run++;
+	} else {
+		thread->dialog_run = 0;
+	}
+	answer[0] = '\0';
+	if (thread->dialog_run >= DIALOG_RUN) {
+		thread->dialog_run = 0;
+		if (!vita_dialog_ask(VITA_DIALOG_CONFIRM, "This page keeps "
+				     "opening messages. Let it open more?",
+				     NULL, NULL, 0)) {
+			thread->dialogs_off = true;
+		}
+	}
+	yes = !thread->dialogs_off &&
+		vita_dialog_ask((enum vita_dialog_kind)kind, text, initial,
+				answer, sizeof(answer));
+	JS_FreeCString(ctx, text);
+	if (initial != NULL) {
+		JS_FreeCString(ctx, initial);
+	}
+	thread->dialog_ms = now_ms();
+	took = thread->dialog_ms - t0;
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t->deadline_ms > 1 && t->deadline_ms != DEADLINE_NEVER) {
+			t->deadline_ms += took;
+		}
+	}
+	prof_last_ms = prof_last_call_ms = thread->dialog_ms;
+	if (kind != VITA_DIALOG_PROMPT) {
+		return JS_NewBool(ctx, yes);
+	}
+	return yes ? JS_NewString(ctx, answer) : JS_NULL;
+}
+
 /*
  * These nest. Script reaches back into C and C calls into script again
  * all the time -- a listener run from dispatchEvent(), a module settled
@@ -13107,7 +13298,7 @@ rebuild:
    that have none */
 #define PARSE_LAYOUT_CHANGE_MS 600
 
-static void layout_flush_node(jsthread *thread, struct dom_node *node)
+static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 {
 	uint64_t t0, u0;
 	unsigned took;
@@ -13283,6 +13474,30 @@ static void layout_flush_node(jsthread *thread, struct dom_node *node)
 		vita_log("qjs: a geometry read laid the page out first, in "
 			 "%u ms", took);
 	}
+}
+
+static void layout_flush_node(jsthread *thread, struct dom_node *node)
+{
+	uint64_t t0;
+	unsigned took;
+
+	layout_flush_changes(thread, node);
+	/* pictures that have come wait to be laid out together, and a load
+	 * handler measures its own: only where a layout is cheap, or a page
+	 * of a hundred would be laid out for each */
+	if (thread->htmlc == NULL || !thread->htmlc->object_reformat_pending ||
+	    thread->closed || thread->flushing || !thread->entry_safe ||
+	    thread->htmlc->layout_provisional ||
+	    thread->flush_ms >= FLUSH_BUDGET_MS) {
+		return;
+	}
+	t0 = now_ms();
+	thread->flushing = true;
+	html_object_reformat_now(thread->htmlc, 30);
+	thread->flushing = false;
+	took = (unsigned)(now_ms() - t0);
+	thread->flush_ms += took;
+	thread->flush_total_ms += took;
 }
 
 /*
@@ -26160,6 +26375,7 @@ static bool canvas_image_of(JSContext *ctx, JSValueConst v,
 	struct vita_canvas *canvas;
 	struct bitmap *bitmap;
 	struct box *box;
+	struct hlcache_handle *object;
 	dom_string *name = NULL;
 	bool is_canvas = false;
 
@@ -26179,10 +26395,18 @@ static bool canvas_image_of(JSContext *ctx, JSValueConst v,
 	}
 
 	box = box_for_node(node);
-	if (box == NULL || box->object == NULL) {
+	object = box != NULL ? box->object : NULL;
+	if (box == NULL) {
+		const struct html_loose_image *loose = html_loose_image(node);
+
+		if (loose != NULL && loose->state == LOOSE_DONE) {
+			object = loose->handle;
+		}
+	}
+	if (object == NULL) {
 		return false;
 	}
-	bitmap = content_get_bitmap(box->object);
+	bitmap = content_get_bitmap(object);
 	if (bitmap == NULL) {
 		return false;
 	}
@@ -27092,6 +27316,21 @@ static JSValue win_vita_select(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
+/* __vitaImageAsk(img): have it fetched, though it has no box */
+static JSValue win_vita_image_ask(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *node = argc > 0 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+
+	(void)this_val;
+	if (node != NULL) {
+		loose_image_ask(ctx, node, false);
+	}
+	return JS_UNDEFINED;
+}
+
 /*
  * __vitaImageState(img): [natural width, natural height, complete] as the
  * HTML standard has them (VitaSurf): the picture's own size once it is
@@ -27109,6 +27348,7 @@ static JSValue win_vita_image_state(JSContext *ctx, JSValueConst this_val,
 	struct dom_node *node;
 	struct box *box;
 	JSValue arr;
+	const struct html_loose_image *loose;
 	int w = 0, h = 0;
 	bool complete = true;
 
@@ -27121,7 +27361,13 @@ static JSValue win_vita_image_state(JSContext *ctx, JSValueConst this_val,
 		return JS_NULL;
 	}
 	box = layout_current(thread) ? box_for_node(node) : NULL;
-	if (box != NULL && box->object != NULL) {
+	loose = box == NULL ? html_loose_image(node) : NULL;
+	if (loose != NULL) {
+		w = loose->width;
+		h = loose->height;
+		complete = loose->state == LOOSE_DONE ||
+			loose->state == LOOSE_FAILED;
+	} else if (box != NULL && box->object != NULL) {
 		content_status st = content_get_status(box->object);
 
 		if (st == CONTENT_STATUS_READY || st == CONTENT_STATUS_DONE) {
@@ -28080,8 +28326,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaQueueTask",
 			  JS_NewCFunction(ctx, win_vita_queue_task,
 					  "__vitaQueueTask", 1));
-	JS_SetPropertyStr(ctx, global, "alert",
-			  JS_NewCFunction(ctx, console_log, "alert", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaDialog",
+			  JS_NewCFunction(ctx, win_vita_dialog,
+					  "__vitaDialog", 3));
 
 	/* the prelude's units that run on first use (vita/js/lazy.js) */
 	JS_SetPropertyStr(ctx, global, "__vitaLazy",
@@ -28464,6 +28711,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaParseFragment",
 			  JS_NewCFunction(ctx, win_vita_parse_fragment,
 					  "__vitaParseFragment", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaImageAsk",
+			  JS_NewCFunction(ctx, win_vita_image_ask,
+					  "__vitaImageAsk", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaParseXML",
 			  JS_NewCFunction(ctx, win_vita_parse_xml,
 					  "__vitaParseXML", 3));
@@ -29860,6 +30110,7 @@ nserror js_closethread(jsthread *thread)
 	store_flush_thread(thread);
 	ph[0] = now_ms();
 	thread->closed = true;
+	guit->misc->schedule(-1, loose_images_run, thread);
 	slot_map_free(&thread->slots);
 	vws_drop_owner(thread);
 	ws_held_free(thread);

@@ -11,6 +11,7 @@
 #include <stdbool.h>
 #include <time.h>
 #include "quickjs.h"
+#include "vita_dialog.h"
 void vita_subtle_register(JSContext *ctx, JSValueConst global) { (void)ctx; (void)global; }
 const char *volatile vita_c_where;
 unsigned int vita_main_stack_bytes = 8u << 20;
@@ -30,6 +31,33 @@ void vita_log(const char *fmt, ...)
 	fputc('\n', stderr);
 }
 bool vita_busy_take_cancel(void) { return false; }
+/* The answers of VITASURF_DIALOGS in turn, one a line: "ok", "cancel", or a
+ * prompt's text after a "="; cancel once they are used up. What is asked is
+ * said on stdout. */
+bool vita_dialog_ask(enum vita_dialog_kind kind, const char *text,
+		     const char *initial, char *out, size_t outlen)
+{
+	static const char *at;
+	static bool begun;
+	const char *end;
+	bool yes;
+
+	if (!begun) { begun = true; at = getenv("VITASURF_DIALOGS"); }
+	printf("DIALOG %d [%s] [%s]\n", (int)kind, text, initial != NULL ? initial : "");
+	fflush(stdout);
+	if (at == NULL || *at == '\0') return false;
+	end = strchr(at, '\n');
+	if (end == NULL) end = at + strlen(at);
+	yes = *at == '=' || strncmp(at, "ok", 2) == 0;
+	if (*at == '=' && outlen > 0) {
+		size_t n = (size_t)(end - at - 1);
+		if (n >= outlen) n = outlen - 1;
+		memcpy(out, at + 1, n);
+		out[n] = '\0';
+	}
+	at = *end != '\0' ? end + 1 : end;
+	return yes;
+}
 bool vita_sitetest_overdue(void) { return getenv("HARNESS_SITETEST_OVERDUE") != NULL; }
 unsigned int vita_heap_free_kb(void)
 {

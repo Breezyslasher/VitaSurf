@@ -116,6 +116,12 @@ void vita_surface_preview_zoom_end(bool at_once);
 void vita_surface_set_dialog(bool active);
 
 /**
+ * Put up one frame of the page as it was last drawn with a system dialog
+ * over it, for a dialog the main thread waits on (vita_dialog.c).
+ */
+void vita_surface_dialog_frame(void);
+
+/**
  * While held, the surface presents only between event polls, never part
  * way through a redraw. Overlays that repaint themselves (the menu) hold
  * it so a half-drawn window is never shown.

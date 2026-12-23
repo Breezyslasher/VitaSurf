@@ -2491,6 +2491,22 @@ void vita_surface_set_dialog(bool active)
 	}
 }
 
+/* exported interface documented in vita_surface.h */
+void vita_surface_dialog_frame(void)
+{
+	struct vita_surface *vs;
+
+	if (the_nsfb == NULL || the_nsfb->surface_priv == NULL) {
+		sceKernelDelayThread(16000);
+		return;
+	}
+	vs = the_nsfb->surface_priv;
+	vs->dirty = true;
+	if (!present(vs)) {
+		sceKernelDelayThread(16000);
+	}
+}
+
 void vita_surface_set_focus_rect(const nsfb_bbox_t *rect)
 {
 	struct vita_surface *vs;

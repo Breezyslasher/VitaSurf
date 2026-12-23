@@ -125,6 +125,7 @@ add_executable(${PROJECT_NAME}
     vita/surface/vita.c
     vita/input/vita_input.c
     vita/input/vita_ime.c
+    vita/input/vita_dialog.c
     vita/input/vita_menu.c
     vita/input/vita_settings.c
     vita/input/vita_sitetest.c
