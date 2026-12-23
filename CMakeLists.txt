@@ -454,6 +454,8 @@ target_link_libraries(${PROJECT_NAME}
     # libvita2d (MIT) puts the page on screen through the GPU so that the
     # system IME dialog can draw over it.
     vita2d png jpeg freetype z bz2 pthread m
+    # shapes Hindi, Bengali, Thai and the like (scripts/build-harfbuzz.sh)
+    harfbuzz-small
     ${VITASURF_FONT_LIBS}
     ${VITASURF_IMAGE_LIBS}
     ${VITASURF_KUBRIDGE_LIBS}
@@ -520,6 +522,10 @@ vita_create_vpk(${PROJECT_NAME}.vpk ${VITA_TITLEID} eboot.bin
     FILE resources/cacert.pem                     resources/cacert.pem
     # Intl.NumberFormat's locale data, scripts/gen-intl-numbers.mjs
     FILE resources/intl.pak                       resources/intl.pak
+    # ICU's word lists for lines of Thai, Lao, Burmese and Khmer (Unicode
+    # License), scripts/gen-script-text.py
+    FILE resources/breaks.pak                     resources/breaks.pak
+    FILE resources/fonts/LICENSE-scripts          resources/fonts/LICENSE-scripts
     # Noto Color Emoji's pictures (SIL OFL 1.1), scripts/gen-emoji.py
     FILE resources/emoji.pak                      resources/emoji.pak
     FILE resources/fonts/LICENSE-emoji            resources/fonts/LICENSE-emoji

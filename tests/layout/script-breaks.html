@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<meta charset="utf-8"><title>Lines of Thai and Burmese</title>
+<style>#d{width:1px}#w{position:absolute;width:min-content}#p{width:200px}</style>
+<!-- They have no spaces between words, and a paragraph was one line that ran
+off the page. Each word here is a line of its own, as Chrome has it. -->
+<div id="d"></div><div id="w"></div><div id="p"></div>
+<script>
+var texts=[["ประเทศไทย", "มี", "ประชากร", "มากกว่า", "หก", "สิบ", "ล้าน", "คน", "และ", "มี", "กรุงเทพมหานคร", "เป็น", "เมือง", "หลวง", "ซึ่ง", "เป็น", "เมือง", "ที่", "ใหญ่", "ที่สุด", "ของ", "ประเทศ"],
+["สวัสดี", "ครับ", "ยินดี", "ต้อนรับ", "สู่", "เว็บไซต์", "ของ", "เรา", "กรุณา", "เลือก", "ภาษา", "ที่", "ท่าน", "ต้องการ", "ใช้", "งาน"],
+["นัก", "วิทยาศาสตร์", "ค้น", "พบ", "ดาว", "เคราะห์", "ดวง", "ใหม่", "ที่", "มี", "ลักษณะ", "คล้าย", "กับ", "โลก", "ของ", "เรา"],
+["မြန်မာနိုင်ငံ", "သည်", "အရှေ့တောင်", "အာ", "ရှ", "တွင်", "တည်ရှိ", "သော", "နိုင်ငံ", "တစ်", "ခု", "ဖြစ်သည်"],
+["မင်္ဂလာ", "ပါ", "ကြိုဆို", "ပါသည်"]];
+function lines(d){
+ var n=d.firstChild,t=n.data,r=document.createRange(),out=[],top=null,i,b;
+ for(i=0;i<t.length;i++){
+  r.setStart(n,i);r.setEnd(n,i+1);b=r.getClientRects()[0];
+  if(!b||b.width===0&&out.length){if(out.length)out[out.length-1]+=t[i];continue;}
+  if(top===null||b.top>top+3)out.push('');
+  top=b.top;out[out.length-1]+=t[i];}
+ return out;}
+function say(ok,s){console.log((ok?'PASS ':'FAIL ')+s);}
+var d=document.getElementById('d'),w=document.getElementById('w'),p=document.getElementById('p');
+texts.forEach(function(t){
+ var all=t.join(''),got;
+ d.textContent=w.textContent=all;
+ got=lines(d);
+ say(got.join('|')===t.join('|'),t.length+' words: '+got.join('|'));
+ say(w.offsetWidth<200,'its widest word is '+(w.offsetWidth<200?'narrow':w.offsetWidth));});
+p.textContent=texts[0].join('')+' '+texts[1].join('');
+say(p.scrollWidth<=200&&p.offsetHeight>60,'a paragraph stays in its box');
+</script>

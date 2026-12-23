@@ -1,0 +1,1319 @@
+diff --git a/frontends/framebuffer/Makefile b/frontends/framebuffer/Makefile
+index 0738914..23a9bd5 100644
+--- a/frontends/framebuffer/Makefile
++++ b/frontends/framebuffer/Makefile
+@@ -173,7 +173,7 @@ $(eval $(foreach V,$(filter FB_FONT_$(NETSURF_FB_FONTLIB)_%,$(.VARIABLES)),$(cal
+ 
+ # S_FRONTEND are sources purely for the framebuffer build
+ S_FRONTEND := gui.c framebuffer.c schedule.c bitmap.c fetch.c	\
+-	findfile.c corewindow.c local_history.c clipboard.c emoji.c
++	findfile.c corewindow.c local_history.c clipboard.c emoji.c shape.c
+ 
+ # toolkit sources
+ S_FRAMEBUFFER_FBTK := fbtk.c event.c fill.c bitmap.c user.c window.c 	\
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index b3041d8..137e812 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -27,6 +27,7 @@
+ 
+ #include <ft2build.h>
+ #include FT_CACHE_H
++#include FT_OUTLINE_H
+ #include FT_TRUETYPE_TABLES_H
+ #include FT_MULTIPLE_MASTERS_H
+ 
+@@ -46,6 +47,7 @@
+ #include "framebuffer/font.h"
+ #include "framebuffer/findfile.h"
+ #include "framebuffer/emoji.h"
++#include "framebuffer/shape.h"
+ #include "utils/cjk_break.h"
+ 
+ #ifdef __vita__
+@@ -417,6 +419,8 @@ static nserror fb_font_add_face(const char *family, int weight, bool italic,
+ 
+ /* the advance cache, below, keeps rows by face */
+ static void fb_adv_forget(FTC_FaceID face_id);
++/* and the drawn clusters of shaped text, by theirs */
++static void fb_cluster_forget(const void *face);
+ 
+ /** One web face's entry, out of FreeType's cache and ours (VitaSurf). */
+ static void fb_web_face_free(fb_faceid_t *f)
+@@ -425,6 +429,8 @@ static void fb_web_face_free(fb_faceid_t *f)
+ 		return;
+ 	FTC_Manager_RemoveFaceID(ft_cmanager, (FTC_FaceID) f);
+ 	fb_adv_forget((FTC_FaceID) f);
++	fb_shape_forget(f);
++	fb_cluster_forget(f);
+ 	free(f->liga);
+ 	free(f->liga_pool);
+ 	free(f->liga_starts);
+@@ -625,6 +631,34 @@ fb_new_face(const char *option, const char *resname, const char *fontname)
+         return newf;
+ }
+ 
++/** The bundled faces of the scripts that are shaped, each made when text
++ * in it is first met (VitaSurf). */
++#define FB_SCRIPT_FACES 16
++static struct {
++	const char *name;
++	fb_faceid_t *face;
++} fb_script_faces[FB_SCRIPT_FACES];
++
++static fb_faceid_t *fb_script_face(uint32_t ucs4)
++{
++	const char *name = fb_shape_font_name(ucs4);
++	int i;
++
++	if (name == NULL)
++		return NULL;
++	for (i = 0; i < FB_SCRIPT_FACES; i++) {
++		if (fb_script_faces[i].name == name)
++			return fb_script_faces[i].face;
++		if (fb_script_faces[i].name == NULL) {
++			fb_script_faces[i].name = name;
++			fb_script_faces[i].face = fb_new_face(NULL, name,
++					name);
++			return fb_script_faces[i].face;
++		}
++	}
++	return NULL;
++}
++
+ /* exported interface documented in framebuffer/font.h */
+ bool fb_font_init(void)
+ {
+@@ -821,9 +855,20 @@ bool fb_font_finalise(void)
+ {
+ 	int i, j;
+ 
++	fb_cluster_forget(NULL);
++	fb_shape_forget(NULL);
+         FTC_Manager_Done(ft_cmanager);
+         FT_Done_FreeType(library);
+ 	fb_emoji_finalise();
++	for (i = 0; i < FB_SCRIPT_FACES; i++) {
++		if (fb_script_faces[i].face == NULL)
++			continue;
++		free(fb_script_faces[i].face->fontfile);
++		free(fb_script_faces[i].face->filedata);
++		free(fb_script_faces[i].face);
++		fb_script_faces[i].face = NULL;
++	}
++	memset(fb_script_faces, 0, sizeof(fb_script_faces));
+ 
+ 	for (i = 0; i < FB_FACE_COUNT; i++) {
+ 		if (fb_faces[i] == NULL)
+@@ -1577,6 +1622,50 @@ static inline bool fb_plain_char(const fb_faceid_t *fb_face,
+ 	       (fb_face->liga_start_char[c >> 3] & (1 << (c & 7))) == 0;
+ }
+ 
++/** The character fb_next_glyph gives for a cluster of shaped text
++ * (VitaSurf), fb_shaped; it is 1, the glyph, with it. */
++#define FB_SHAPED_CHAR 0xFFFFFFFDu
++static struct fb_shape_cluster fb_shaped;
++
++/** Whether a face has a letter, and shapes a cluster in it. */
++static bool fb_shape_in(fb_faceid_t *face, const char *s, size_t len,
++			size_t *off, uint32_t ucs4)
++{
++	struct fb_shape_font font;
++
++	if (!fb_face_ready(face) ||
++			fb_glyph_for(face, (FTC_FaceID) face, ucs4) == 0) {
++		return false;
++	}
++	font.face = face;
++	font.data = face->data != NULL ? face->data : face->filedata;
++	font.len = face->data != NULL ? face->len : face->filelen;
++	font.index = face->index;
++	return font.data != NULL &&
++			fb_shape_next(&font, s, len, off, &fb_shaped);
++}
++
++/**
++ * Shape the next cluster of a script that needs it (VitaSurf): in the web
++ * faces the style names, or the bundled face for the script. The faces
++ * everything else is set in come last: DejaVu has Lao, by the letter.
++ */
++static bool fb_shape_text(const plot_font_style_t *fstyle,
++			  fb_faceid_t *fb_face, const char *s, size_t len,
++			  size_t *off, uint32_t ucs4)
++{
++	fb_faceid_t *web;
++	int from = 0;
++
++	while ((web = fb_web_face_from(fstyle, &from)) != NULL) {
++		if (fb_shape_in(web, s, len, off, ucs4)) {
++			return true;
++		}
++	}
++	return fb_shape_in(fb_script_face(ucs4), s, len, off, ucs4) ||
++			fb_shape_in(fb_face, s, len, off, ucs4);
++}
++
+ /** A run of characters drawn as one glyph has no single code point. */
+ #define FB_LIGA_NO_CHAR 0xFFFFFFFFu
+ 
+@@ -1588,6 +1677,7 @@ static inline bool fb_plain_char(const fb_faceid_t *fb_face,
+  * becomes the one glyph the ligature names -- which is how an icon
+  * font draws an icon from its name. (VitaSurf)
+  *
++ * \param fstyle   The style, for the other faces it names.
+  * \param fb_face  The face, whose ligatures are read on first use.
+  * \param face_id  The same face, as the cache manager knows it.
+  * \param s        The text.
+@@ -1596,7 +1686,8 @@ static inline bool fb_plain_char(const fb_faceid_t *fb_face,
+  * \param ucs4     The code point read, or FB_LIGA_NO_CHAR for a run.
+  * \return the glyph index to draw.
+  */
+-static FT_UInt fb_next_glyph(fb_faceid_t *fb_face, FTC_FaceID face_id,
++static FT_UInt fb_next_glyph(const plot_font_style_t *fstyle,
++			     fb_faceid_t *fb_face, FTC_FaceID face_id,
+ 			     const char *s, size_t len, size_t *off,
+ 			     uint32_t *ucs4)
+ {
+@@ -1607,6 +1698,16 @@ static FT_UInt fb_next_glyph(fb_faceid_t *fb_face, FTC_FaceID face_id,
+ 		size_t was = *off;
+ 
+ 		*ucs4 = fb_next_char(s, len, off);
++		if (fb_shape_letter(*ucs4)) {
++			size_t at = was;
++
++			if (fb_shape_text(fstyle, fb_face, s, len, &at,
++					*ucs4) && at > was) {
++				*off = at;
++				*ucs4 = FB_SHAPED_CHAR;
++				return 1;
++			}
++		}
+ 		g = fb_glyph_for(fb_face, face_id, *ucs4);
+ 		/* an emoji, of one character or many, is a picture
+ 		 * (VitaSurf) */
+@@ -1809,6 +1910,214 @@ static inline bool fb_wants_system(FT_UInt glyph, uint32_t ucs4)
+ 	return glyph == 0 && ucs4 < FB_EMOJI_CHAR && ucs4 >= 0x80;
+ }
+ 
++/** The advance of the cluster in hand, in whole pixels (VitaSurf). */
++static int fb_shaped_advance(const FTC_ScalerRec *srec)
++{
++	int64_t em = (int64_t) srec->width * srec->x_res;	/* in 72 * 64ths */
++	int64_t per = (int64_t) fb_shaped.upem * 72 * 64;
++	int64_t v = em * fb_shaped.advance;
++
++	return (int) ((v + (v < 0 ? -per / 2 : per / 2)) / per);
++}
++
++/** Clusters drawn into bitmaps, the least lately used going first, and the
++ * most memory they may have (VitaSurf). */
++#define FB_CLUSTERS 512
++#define FB_CLUSTER_BYTES (512 * 1024)
++
++static struct fb_cluster {
++	const void *face;
++	uint64_t glyphs;	/**< a hash of them and their places */
++	FT_ULong width;
++	bool bold;
++	FT_Glyph glyph;
++	size_t bytes;
++	unsigned int used;
++} fb_clusters[FB_CLUSTERS];
++static size_t fb_cluster_bytes;
++/* the outline last given */
++static FT_Glyph fb_cluster_outline;
++static unsigned int fb_cluster_clock;
++
++static void fb_cluster_drop(struct fb_cluster *c)
++{
++	if (c->glyph != NULL) {
++		FT_Done_Glyph(c->glyph);
++		fb_cluster_bytes -= c->bytes;
++	}
++	memset(c, 0, sizeof(*c));
++}
++
++static void fb_cluster_forget(const void *face)
++{
++	int i;
++
++	for (i = 0; i < FB_CLUSTERS; i++) {
++		if (face == NULL || fb_clusters[i].face == face)
++			fb_cluster_drop(&fb_clusters[i]);
++	}
++	if (face == NULL && fb_cluster_outline != NULL) {
++		FT_Done_Glyph(fb_cluster_outline);
++		fb_cluster_outline = NULL;
++	}
++}
++
++/**
++ * The outline of the cluster in hand: its glyphs', put together. The
++ * caller has it to keep.
++ */
++static FT_Glyph fb_shaped_outline(const FTC_ScalerRec *srec, bool bold)
++{
++	FTC_ScalerRec at = *srec;
++	FT_OutlineGlyph out = NULL;
++	FT_Outline all;
++	FT_Glyph g, made;
++	unsigned int i, points = 0, contours = 0, p = 0, k = 0;
++	int64_t em = (int64_t) srec->width * srec->x_res;
++	int64_t per = (int64_t) fb_shaped.upem * 72;
++
++	at.face_id = (FTC_FaceID) fb_shaped.face;
++	for (i = 0; i < fb_shaped.n; i++) {
++		if (FTC_ImageCache_LookupScaler(ft_image_cache, &at,
++				FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING,
++				fb_shaped.glyphs[i].glyph, &g, NULL) != 0 ||
++				g->format != FT_GLYPH_FORMAT_OUTLINE)
++			continue;
++		if (out == NULL) {
++			if (FT_Glyph_Copy(g, &made) != 0)
++				return NULL;
++			out = (FT_OutlineGlyph) made;
++		}
++		points += ((FT_OutlineGlyph) g)->outline.n_points;
++		contours += ((FT_OutlineGlyph) g)->outline.n_contours;
++	}
++	if (out == NULL)
++		return NULL;
++	if (points > 32000 || contours > 32000 ||
++			FT_Outline_New(library, points, (FT_Int) contours,
++				&all) != 0) {
++		FT_Done_Glyph((FT_Glyph) out);
++		return NULL;
++	}
++	for (i = 0; i < fb_shaped.n; i++) {
++		const FT_Outline *o;
++		FT_Pos dx = (FT_Pos) (em * fb_shaped.glyphs[i].x / per);
++		FT_Pos dy = (FT_Pos) (em * fb_shaped.glyphs[i].y / per);
++		int j;
++
++		if (FTC_ImageCache_LookupScaler(ft_image_cache, &at,
++				FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING,
++				fb_shaped.glyphs[i].glyph, &g, NULL) != 0 ||
++				g->format != FT_GLYPH_FORMAT_OUTLINE)
++			continue;
++		o = &((FT_OutlineGlyph) g)->outline;
++		if (p + o->n_points > points || k + o->n_contours > contours)
++			break;
++		for (j = 0; j < o->n_points; j++) {
++			all.points[p + j].x = o->points[j].x + dx;
++			all.points[p + j].y = o->points[j].y + dy;
++			all.tags[p + j] = o->tags[j];
++		}
++		for (j = 0; j < o->n_contours; j++)
++			all.contours[k + j] = o->contours[j] + p;
++		p += o->n_points;
++		k += o->n_contours;
++		all.flags = o->flags & ~FT_OUTLINE_OWNER;
++	}
++	/* what was allocated for is what was filled, but for a glyph that
++	 * would not load the second time */
++	all.flags |= FT_OUTLINE_OWNER;
++	all.n_points = p;
++	all.n_contours = k;
++	if (bold) {
++		/* the bundled fonts of these scripts are of one weight */
++		FT_Outline_Embolden(&all, (FT_Pos) (em / 72 / 28));
++	}
++	FT_Outline_Done(library, &out->outline);
++	out->outline = all;
++	out->root.advance.x = (FT_Pos) fb_shaped_advance(srec) * 65536;
++	return (FT_Glyph) out;
++}
++
++/** An empty place for a drawn cluster, made if need be. */
++static struct fb_cluster *fb_cluster_slot(void)
++{
++	struct fb_cluster *empty, *oldest;
++	int i;
++
++	for (;;) {
++		empty = oldest = NULL;
++		for (i = 0; i < FB_CLUSTERS; i++) {
++			struct fb_cluster *c = &fb_clusters[i];
++
++			if (c->glyph == NULL)
++				empty = c;
++			else if (oldest == NULL || c->used < oldest->used)
++				oldest = c;
++		}
++		if (empty != NULL && (oldest == NULL ||
++				fb_cluster_bytes < FB_CLUSTER_BYTES))
++			return empty;
++		fb_cluster_drop(oldest);
++	}
++}
++
++/** The cluster in hand as a glyph, drawn or not; good until the next. */
++static FT_Glyph fb_shaped_glyph(const plot_font_style_t *fstyle,
++				const FTC_ScalerRec *srec, bool drawn)
++{
++	const fb_faceid_t *face = fb_shaped.face;
++	struct fb_cluster *c;
++	uint64_t h = 14695981039346656037ull;
++	bool bold = fstyle->weight >= BOLD_WEIGHT && face->data == NULL;
++	FT_Glyph g;
++	unsigned int i;
++
++	if (!drawn) {
++		if (fb_cluster_outline != NULL)
++			FT_Done_Glyph(fb_cluster_outline);
++		fb_cluster_outline = fb_shaped_outline(srec, bold);
++		return fb_cluster_outline;
++	}
++	for (i = 0; i < fb_shaped.n; i++) {
++		const struct fb_shape_glyph *s = &fb_shaped.glyphs[i];
++
++		h = (h ^ s->glyph) * 1099511628211ull;
++		h = (h ^ (uint32_t) s->x) * 1099511628211ull;
++		h = (h ^ (uint32_t) s->y) * 1099511628211ull;
++	}
++	h = (h ^ (uint32_t) fb_shaped.advance) * 1099511628211ull;
++	for (i = 0; i < FB_CLUSTERS; i++) {
++		if (fb_clusters[i].glyph != NULL &&
++				fb_clusters[i].glyphs == h &&
++				fb_clusters[i].face == fb_shaped.face &&
++				fb_clusters[i].width == srec->width &&
++				fb_clusters[i].bold == bold) {
++			fb_clusters[i].used = ++fb_cluster_clock;
++			return fb_clusters[i].glyph;
++		}
++	}
++	g = fb_shaped_outline(srec, bold);
++	if (g == NULL)
++		return NULL;
++	if (FT_Glyph_To_Bitmap(&g, FT_RENDER_MODE_NORMAL, NULL, 1) != 0) {
++		FT_Done_Glyph(g);
++		return NULL;
++	}
++	c = fb_cluster_slot();
++	c->face = fb_shaped.face;
++	c->glyphs = h;
++	c->width = srec->width;
++	c->bold = bold;
++	c->glyph = g;
++	c->bytes = sizeof(FT_BitmapGlyphRec) +
++			(size_t) abs(((FT_BitmapGlyph) g)->bitmap.pitch) *
++			((FT_BitmapGlyph) g)->bitmap.rows;
++	fb_cluster_bytes += c->bytes;
++	c->used = ++fb_cluster_clock;
++	return g;
++}
++
+ /** The advance of the next character of a run, fallen back if need be. */
+ static int fb_run_advance(const plot_font_style_t *fstyle,
+ 			  struct adv_style *slot, FTC_ScalerRec *srec,
+@@ -1820,6 +2129,9 @@ static int fb_run_advance(const plot_font_style_t *fstyle,
+ 	if (ucs4 == FB_EMOJI_CHAR) {
+ 		return fb_emoji_advance(fb_sys_px(srec));
+ 	}
++	if (ucs4 == FB_SHAPED_CHAR) {
++		return fb_shaped_advance(srec);
++	}
+ 	if (fb_fallback(fstyle, srec, glyph, ucs4, &alt, &other)) {
+ 		/* a row of its own; the one in hand was used last, so it is
+ 		 * not the one thrown out for it */
+@@ -1892,13 +2204,17 @@ static FT_Glyph fb_run_glyph(const plot_font_style_t *fstyle, const char *text,
+ 	fb_fill_scalar(fstyle, &srec);
+ 	fb_face = (fb_faceid_t *) srec.face_id;
+ 
+-	glyph_index = fb_next_glyph(fb_face, srec.face_id, text, len, off,
++	glyph_index = fb_next_glyph(fstyle, fb_face, srec.face_id, text, len, off,
+ 				    &ucs4);
+ 	if (ucs4 == FB_EMOJI_CHAR) {
+ 		/* a picture has no outline */
+ 		return (flags & FT_LOAD_RENDER) != 0 ?
+ 				fb_emoji_glyph(&srec, glyph_index) : NULL;
+ 	}
++	if (ucs4 == FB_SHAPED_CHAR) {
++		return fb_shaped_glyph(fstyle, &srec,
++				(flags & FT_LOAD_RENDER) != 0);
++	}
+ 	{
+ 		FTC_ScalerRec alt;
+ 		FT_UInt other;
+@@ -2132,7 +2448,7 @@ fb_font_width(const plot_font_style_t *fstyle,
+                         continue;
+                 }
+ 
+-                glyph = fb_next_glyph(fb_face, srec.face_id, string,
++                glyph = fb_next_glyph(fstyle, fb_face, srec.face_id, string,
+                                       length, &nxtchr, &ucs4);
+ 
+                 advance = fb_run_advance(fstyle, slot, &srec,
+@@ -2193,7 +2509,7 @@ fb_font_position(const plot_font_style_t *fstyle,
+                         after = nxtchr + 1;
+                         advance = slot->adv[c];
+                 } else {
+-                        glyph = fb_next_glyph(fb_face, srec.face_id, string,
++                        glyph = fb_next_glyph(fstyle, fb_face, srec.face_id, string,
+                                               length, &after, &ucs4);
+                         advance = fb_run_advance(fstyle, slot, &srec,
+                                                  glyph, ucs4);
+@@ -2296,7 +2612,7 @@ fb_font_split(const plot_font_style_t *fstyle,
+                         after = nxtchr + 1;
+                         advance = slot->adv[c];
+                 } else {
+-                        glyph = fb_next_glyph(fb_face, srec.face_id, string,
++                        glyph = fb_next_glyph(fstyle, fb_face, srec.face_id, string,
+                                               length, &after, &ucs4);
+                         /* as in fb_font_position: never leave nxtchr
+                          * standing */
+diff --git a/frontends/framebuffer/gui.c b/frontends/framebuffer/gui.c
+index 5ce36db..45290b7 100644
+--- a/frontends/framebuffer/gui.c
++++ b/frontends/framebuffer/gui.c
+@@ -29,6 +29,7 @@
+ #include <libnsfb_plot.h>
+ #include <libnsfb_event.h>
+ 
++#include "utils/word_break.h"
+ #include "utils/utils.h"
+ #include "utils/nsoption.h"
+ #include "utils/filepath.h"
+@@ -3878,6 +3879,7 @@ main(int argc, char** argv)
+ 
+ 	/* message init */
+ 	messages = filepath_find(respaths, "Messages");
++	word_break_file = filepath_find(respaths, "breaks.pak");
+         ret = messages_add_from_file(messages);
+ 	free(messages);
+ 	if (ret != NSERROR_OK) {
+diff --git a/frontends/framebuffer/shape.c b/frontends/framebuffer/shape.c
+new file mode 100644
+index 0000000..9dad469
+--- /dev/null
++++ b/frontends/framebuffer/shape.c
+@@ -0,0 +1,304 @@
++/*
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++/** \file
++ * Shaping text with HarfBuzz (VitaSurf); see shape.h.
++ */
++
++#include <stdlib.h>
++#include <string.h>
++
++#include <harfbuzz/hb.h>
++#include <harfbuzz/hb-ot.h>
++
++#include "utils/cjk_break.h"
++
++#include "framebuffer/shape.h"
++
++/** Runs kept shaped, the least lately used going first: a line is measured
++ * many times and drawn many more. */
++#define RUNS 96
++
++/** The most bytes of text shaped as one run, and of glyphs from it. */
++#define RUN_BYTES 768
++#define RUN_GLYPHS 2048
++
++/** Fonts HarfBuzz is kept ready for. */
++#define FONTS 6
++
++struct cluster {
++	uint16_t end;		/**< where the next starts in the text */
++	uint16_t first;		/**< its first glyph */
++	int32_t advance;
++};
++
++struct run {
++	const void *face;
++	char *text;
++	size_t len;
++	struct cluster *clusters;
++	struct fb_shape_glyph *glyphs;
++	unsigned int n_clusters, n_glyphs, upem;
++	unsigned int used;
++};
++
++struct font {
++	const void *face;
++	hb_font_t *font;
++	unsigned int upem;
++	unsigned int used;
++};
++
++static struct run runs[RUNS];
++static struct font fonts[FONTS];
++static unsigned int shape_clock;
++static hb_buffer_t *buffer;
++
++/* exported interface documented in framebuffer/shape.h */
++const char *fb_shape_font_name(uint32_t c)
++{
++	static const struct {
++		uint16_t first, last;
++		const char *name;
++	} scripts[] = {
++		{ 0x0900, 0x097f, "NotoSansDevanagari.ttf" },
++		{ 0x0980, 0x09ff, "NotoSansBengali.ttf" },
++		{ 0x0a00, 0x0a7f, "NotoSansGurmukhi.ttf" },
++		{ 0x0a80, 0x0aff, "NotoSansGujarati.ttf" },
++		{ 0x0b00, 0x0b7f, "NotoSansOriya.ttf" },
++		{ 0x0b80, 0x0bff, "NotoSansTamil.ttf" },
++		{ 0x0c00, 0x0c7f, "NotoSansTelugu.ttf" },
++		{ 0x0c80, 0x0cff, "NotoSansKannada.ttf" },
++		{ 0x0d00, 0x0d7f, "NotoSansMalayalam.ttf" },
++		{ 0x0d80, 0x0dff, "NotoSansSinhala.ttf" },
++		{ 0x0e00, 0x0e7f, "NotoSansThai.ttf" },
++		{ 0x0e80, 0x0eff, "NotoSansLao.ttf" },
++		{ 0x1000, 0x109f, "NotoSansMyanmar.ttf" },
++		{ 0x1780, 0x17ff, "NotoSansKhmer.ttf" }
++	};
++	unsigned int i;
++
++	for (i = 0; i < sizeof(scripts) / sizeof(scripts[0]); i++) {
++		if (c >= scripts[i].first && c <= scripts[i].last)
++			return scripts[i].name;
++	}
++	return NULL;
++}
++
++/** Where the run of one script from a place in the text ends. */
++static size_t run_end(const char *s, size_t len, size_t at)
++{
++	uint32_t script = cjk_char_at(s, len, at) & ~0x7fu;
++	size_t from = at;
++
++	while (at + 3 <= len && at - from + 3 <= RUN_BYTES &&
++			((unsigned char) s[at] & 0xf0) == 0xe0) {
++		uint32_t c = cjk_char_at(s, len, at);
++
++		/* its own, the joiners, and the dandas all of India's end
++		 * sentences with */
++		if ((c & ~0x7fu) != script && c != 0x200c && c != 0x200d &&
++				c != 0x25cc && !((c == 0x0964 || c == 0x0965) &&
++					script >= 0x0900 && script < 0x0e00))
++			break;
++		at += 3;
++	}
++	return at;
++}
++
++static void run_free(struct run *r)
++{
++	free(r->text);
++	free(r->clusters);
++	free(r->glyphs);
++	memset(r, 0, sizeof(*r));
++}
++
++static void font_free(struct font *f)
++{
++	if (f->font != NULL)
++		hb_font_destroy(f->font);
++	memset(f, 0, sizeof(*f));
++}
++
++static struct font *font_for(const struct fb_shape_font *want)
++{
++	struct font *f = &fonts[0];
++	hb_blob_t *blob;
++	hb_face_t *face;
++	int i;
++
++	for (i = 0; i < FONTS; i++) {
++		if (fonts[i].face == want->face) {
++			fonts[i].used = ++shape_clock;
++			return &fonts[i];
++		}
++		if (fonts[i].used < f->used)
++			f = &fonts[i];
++	}
++	font_free(f);
++	blob = hb_blob_create((const char *) want->data,
++			(unsigned int) want->len, HB_MEMORY_MODE_READONLY,
++			NULL, NULL);
++	face = hb_face_create(blob, (unsigned int) want->index);
++	hb_blob_destroy(blob);
++	f->upem = hb_face_get_upem(face);
++	if (hb_face_get_glyph_count(face) == 0 || f->upem == 0) {
++		hb_face_destroy(face);
++		return NULL;
++	}
++	f->font = hb_font_create(face);
++	hb_face_destroy(face);
++	hb_font_set_scale(f->font, (int) f->upem, (int) f->upem);
++	f->face = want->face;
++	f->used = ++shape_clock;
++	return f;
++}
++
++/** Shape a run into an entry of the cache. */
++static bool run_shape(struct run *r, const struct fb_shape_font *want,
++		const char *s, size_t len)
++{
++	struct font *f = font_for(want);
++	const hb_glyph_info_t *info;
++	const hb_glyph_position_t *pos;
++	unsigned int n, i, k;
++	int32_t x = 0, y = 0;
++
++	if (f == NULL)
++		return false;
++	if (buffer == NULL)
++		buffer = hb_buffer_create();
++	hb_buffer_clear_contents(buffer);
++	hb_buffer_add_utf8(buffer, s, (int) len, 0, (int) len);
++	hb_buffer_set_direction(buffer, HB_DIRECTION_LTR);
++	hb_buffer_guess_segment_properties(buffer);
++	hb_shape(f->font, buffer, NULL, 0);
++	info = hb_buffer_get_glyph_infos(buffer, &n);
++	pos = hb_buffer_get_glyph_positions(buffer, NULL);
++	if (n == 0 || n > RUN_GLYPHS || !hb_buffer_allocation_successful(buffer))
++		return false;
++
++	r->text = malloc(len);
++	r->clusters = malloc(n * sizeof(*r->clusters));
++	r->glyphs = malloc(n * sizeof(*r->glyphs));
++	if (r->text == NULL || r->clusters == NULL || r->glyphs == NULL) {
++		run_free(r);
++		return false;
++	}
++	memcpy(r->text, s, len);
++	r->len = len;
++	for (i = 0, k = 0; i < n; i++) {
++		if (i == 0 || info[i].cluster != info[i - 1].cluster) {
++			/* the one before ends where this one starts */
++			if (k > 0)
++				r->clusters[k - 1].end =
++						(uint16_t) info[i].cluster;
++			r->clusters[k].first = (uint16_t) i;
++			r->clusters[k].advance = 0;
++			k++;
++			x = y = 0;
++		}
++		r->glyphs[i].glyph = info[i].codepoint;
++		r->glyphs[i].x = x + pos[i].x_offset;
++		r->glyphs[i].y = y + pos[i].y_offset;
++		x += pos[i].x_advance;
++		y += pos[i].y_advance;
++		r->clusters[k - 1].advance = x;
++	}
++	r->clusters[k - 1].end = (uint16_t) len;
++	r->n_clusters = k;
++	r->n_glyphs = n;
++	r->upem = f->upem;
++	r->face = want->face;
++	return true;
++}
++
++/* exported interface documented in framebuffer/shape.h */
++bool fb_shape_next(const struct fb_shape_font *font, const char *s, size_t len,
++		size_t *off, struct fb_shape_cluster *out)
++{
++	/* the run last read from, and where in the text it started, for the
++	 * clusters after its first */
++	static struct run *last;
++	static size_t last_at;
++	struct run *r = NULL;
++	size_t at = *off, end;
++	unsigned int i, lo, hi;
++
++	if (last != NULL && last->text != NULL && last->face == font->face &&
++			at > last_at && at - last_at < last->len &&
++			last_at + last->len <= len &&
++			memcmp(s + last_at, last->text, last->len) == 0) {
++		r = last;
++		at = last_at;
++	} else {
++		end = run_end(s, len, at);
++		if (end == at)
++			return false;
++		for (i = 0; i < RUNS; i++) {
++			if (runs[i].face == font->face &&
++					runs[i].len == end - at &&
++					runs[i].text != NULL &&
++					memcmp(runs[i].text, s + at,
++						end - at) == 0) {
++				r = &runs[i];
++				break;
++			}
++		}
++		if (r == NULL) {
++			r = &runs[0];
++			for (i = 1; i < RUNS; i++) {
++				if (runs[i].used < r->used)
++					r = &runs[i];
++			}
++			run_free(r);
++			if (!run_shape(r, font, s + at, end - at))
++				return false;
++		}
++		last = r;
++		last_at = at;
++	}
++	r->used = ++shape_clock;
++
++	/* the cluster that starts, or that holds, this place */
++	lo = 0;
++	hi = r->n_clusters - 1;
++	while (lo < hi) {
++		unsigned int mid = (lo + hi) / 2;
++
++		if (r->clusters[mid].end > *off - at)
++			hi = mid;
++		else
++			lo = mid + 1;
++	}
++	out->face = font->face;
++	out->glyphs = r->glyphs + r->clusters[lo].first;
++	out->n = (lo + 1 < r->n_clusters ? r->clusters[lo + 1].first :
++			r->n_glyphs) - r->clusters[lo].first;
++	out->advance = r->clusters[lo].advance;
++	out->upem = r->upem;
++	*off = at + r->clusters[lo].end;
++	return true;
++}
++
++/* exported interface documented in framebuffer/shape.h */
++void fb_shape_forget(const void *face)
++{
++	int i;
++
++	for (i = 0; i < RUNS; i++) {
++		if (face == NULL || runs[i].face == face)
++			run_free(&runs[i]);
++	}
++	for (i = 0; i < FONTS; i++) {
++		if (face == NULL || fonts[i].face == face)
++			font_free(&fonts[i]);
++	}
++	if (face == NULL && buffer != NULL) {
++		hb_buffer_destroy(buffer);
++		buffer = NULL;
++	}
++}
+diff --git a/frontends/framebuffer/shape.h b/frontends/framebuffer/shape.h
+new file mode 100644
+index 0000000..0f4bab5
+--- /dev/null
++++ b/frontends/framebuffer/shape.h
+@@ -0,0 +1,72 @@
++/*
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++/** \file
++ * Text whose letters join, stack and change places (VitaSurf): the scripts
++ * of India, Thai, Lao, Burmese and Khmer. HarfBuzz lays a run of it out,
++ * and what is measured, broken and drawn is its clusters, a syllable or so
++ * each, as an emoji of several characters is one picture.
++ */
++
++#ifndef NETSURF_FB_SHAPE_H
++#define NETSURF_FB_SHAPE_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/** A glyph of a cluster, and where from the cluster's own place, in font
++ * units, y upwards. */
++struct fb_shape_glyph {
++	uint32_t glyph;
++	int32_t x, y;
++};
++
++/** What is drawn together; good until the next call. */
++struct fb_shape_cluster {
++	const void *face;
++	const struct fb_shape_glyph *glyphs;
++	unsigned int n;
++	int32_t advance;	/**< in font units */
++	unsigned int upem;	/**< font units to the em */
++};
++
++/** A font's bytes, held as long as \a face is. */
++struct fb_shape_font {
++	const void *face;
++	const uint8_t *data;
++	size_t len;
++	int index;
++};
++
++/** Whether a character is of a script that has to be shaped. */
++static inline bool fb_shape_letter(uint32_t c)
++{
++	return (c >= 0x0900 && c <= 0x0eff) || (c >= 0x1000 && c <= 0x109f) ||
++			(c >= 0x1780 && c <= 0x17ff);
++}
++
++/** The bundled font for such a character, or NULL. */
++const char *fb_shape_font_name(uint32_t c);
++
++/**
++ * The next cluster of some text.
++ *
++ * \param font  the font to set it in
++ * \param s     the text
++ * \param len   its length
++ * \param off   where to read from, at a character fb_shape_letter() is true
++ *              of; moved past the cluster
++ * \param out   updated to it
++ * \return false if it could not be shaped, and \a off is as it was
++ */
++bool fb_shape_next(const struct fb_shape_font *font, const char *s, size_t len,
++		size_t *off, struct fb_shape_cluster *out);
++
++/** Let go of all that is kept for a font whose bytes are going, or for all
++ * of them, for NULL. */
++void fb_shape_forget(const void *face);
++
++#endif
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index ac3735b..7b1f4c2 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -193,6 +193,17 @@ static nserror nsfont_width(const plot_font_style_t *fstyle,
+ 	return NSERROR_OK;
+ }
+ 
++/** Where the n'th character of a string starts, or its end (VitaSurf): each
++ * is as wide as the next, but not as many bytes. */
++static size_t plain_offset(const char *string, size_t length, int n)
++{
++	size_t o = 0;
++
++	while (n-- > 0 && o < length)
++		o = utf8_next(string, length, o);
++	return o;
++}
++
+ /**
+  * Find the position in a string where an x coordinate falls.
+  *
+@@ -231,10 +242,10 @@ static nserror nsfont_position_in_string(const plot_font_style_t *fstyle,
+ 		*actual_x = 0;
+ 		return NSERROR_OK;
+ 	}
+-	*char_offset = x / (fstyle->size / PLOT_STYLE_SCALE);
+-	if (*char_offset > length)
+-		*char_offset = length;
+-	*actual_x = *char_offset * (fstyle->size / PLOT_STYLE_SCALE);
++	*char_offset = plain_offset(string, length,
++			x / (fstyle->size / PLOT_STYLE_SCALE));
++	*actual_x = utf8_bounded_length(string, *char_offset) *
++			(fstyle->size / PLOT_STYLE_SCALE);
+ 	return NSERROR_OK;
+ }
+ 
+@@ -321,10 +332,9 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ 		*actual_x = 0;
+ 		return NSERROR_OK;
+ 	}
+-	c_off = *char_offset = x / (fstyle->size / PLOT_STYLE_SCALE);
+-	if (*char_offset > length) {
+-		*char_offset = length;
+-	} else {
++	c_off = *char_offset = plain_offset(string, length,
++			x / (fstyle->size / PLOT_STYLE_SCALE));
++	if (*char_offset < length) {
+ 		while (*char_offset > 0) {
+ 			if (may_break(fstyle, string, length, *char_offset))
+ 				break;
+@@ -338,7 +348,8 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ 			}
+ 		}
+ 	}
+-	*actual_x = *char_offset * (fstyle->size / PLOT_STYLE_SCALE);
++	*actual_x = utf8_bounded_length(string, *char_offset) *
++			(fstyle->size / PLOT_STYLE_SCALE);
+ 	return NSERROR_OK;
+ }
+ 
+diff --git a/frontends/monkey/main.c b/frontends/monkey/main.c
+index 463f0be..50257f6 100644
+--- a/frontends/monkey/main.c
++++ b/frontends/monkey/main.c
+@@ -26,6 +26,7 @@
+ #include <errno.h>
+ #include <signal.h>
+ 
++#include "utils/word_break.h"
+ #include "utils/config.h"
+ #include "utils/sys_time.h"
+ #include "utils/log.h"
+@@ -458,6 +459,18 @@ main(int argc, char **argv)
+ 	urldb_load(nsoption_charp(url_file));
+ 	urldb_load_cookies(nsoption_charp(cookie_file));
+ 
++	word_break_file = filepath_find(respaths, "breaks.pak");
++	if (word_break_file == NULL && getenv("VITASURF_ROOT") != NULL) {
++		static const char name[] = "/resources/breaks.pak";
++		const char *root = getenv("VITASURF_ROOT");
++
++		word_break_file = malloc(strlen(root) + sizeof(name));
++		if (word_break_file != NULL) {
++			strcpy(word_break_file, root);
++			strcat(word_break_file, name);
++		}
++	}
++
+ 	/* Free resource paths now we're done finding resources */
+ 	for (char **s = respaths; *s != NULL; s++) {
+ 		free(*s);
+diff --git a/utils/Makefile b/utils/Makefile
+index ad06e22..b17d623 100644
+--- a/utils/Makefile
++++ b/utils/Makefile
+@@ -20,6 +20,7 @@ S_UTILS := \
+ 	url.c \
+ 	useragent.c \
+ 	utf8.c \
++	word_break.c \
+ 	utils.c
+ 
+ S_UTILS := $(addprefix utils/,$(S_UTILS))
+diff --git a/utils/cjk_break.h b/utils/cjk_break.h
+index 55c8c60..f2209bc 100644
+--- a/utils/cjk_break.h
++++ b/utils/cjk_break.h
+@@ -21,6 +21,8 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include "utils/word_break.h"
++
+ /** The code point starting at \a at, or 0 for a byte that starts none. */
+ static inline uint32_t cjk_char_at(const char *s, size_t len, size_t at)
+ {
+@@ -141,6 +143,8 @@ static inline bool cjk_break_before(const char *s, size_t len, size_t at,
+ 		;
+ 	before = cjk_char_at(s, len, prev);
+ 	after = cjk_char_at(s, len, at);
++	if (word_break_letter(before) && word_break_letter(after))
++		return word_break_before(s, len, at);
+ 	if (before == ' ' || (!cjk_is_wide(before) && !cjk_is_wide(after)))
+ 		return false;
+ 	if (keep && (cjk_is_letter(before) || !cjk_is_wide(before)) &&
+diff --git a/utils/word_break.c b/utils/word_break.c
+new file mode 100644
+index 0000000..b348917
+--- /dev/null
++++ b/utils/word_break.c
+@@ -0,0 +1,268 @@
++/*
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++/** \file
++ * Words of Thai, Lao, Burmese and Khmer (VitaSurf); see word_break.h.
++ */
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "utils/cjk_break.h"
++#include "utils/word_break.h"
++
++/** The lists of the pack, and the most edges one may have. */
++#define LISTS 4
++#define EDGES_MAX (256 * 1024)
++
++/** The most characters looked at as one run; a longer one is cut there. */
++#define RUN_CHARS 512
++
++/** Runs whose words are kept, as a line is measured many times over. */
++#define RUNS 8
++
++/** What a character of no word costs, where a word costs one. */
++#define UNKNOWN 16
++
++struct list {
++	uint32_t base;		/**< the script's first code point */
++	uint32_t *edges;
++	uint32_t n;
++	bool tried;
++};
++
++struct run {
++	char *text;
++	size_t len;
++	unsigned int used;
++	uint8_t words[(RUN_CHARS * 3 + 7) / 8];	/**< a bit a byte of text */
++};
++
++char *word_break_file;
++
++static struct list lists[LISTS] = {
++	{ .base = 0x0e00 }, { .base = 0x0e80 }, { .base = 0x1000 },
++	{ .base = 0x1780 }
++};
++static struct run runs[RUNS];
++static unsigned int run_clock;
++
++/** The list for a character, read if this is the first use of it. */
++static const struct list *list_for(uint32_t c)
++{
++	struct list *l = NULL;
++	uint32_t head[3], row[3];
++	unsigned int i;
++	FILE *f;
++
++	for (i = 0; i < LISTS; i++) {
++		if (c >= lists[i].base && c < lists[i].base + 128)
++			l = &lists[i];
++	}
++	if (l == NULL || l->tried)
++		return l != NULL && l->edges != NULL ? l : NULL;
++	l->tried = true;
++	if (word_break_file == NULL ||
++			(f = fopen(word_break_file, "rb")) == NULL)
++		return NULL;
++	setvbuf(f, NULL, _IOFBF, 32 * 1024);
++	if (fread(head, 4, 3, f) != 3 || memcmp(head, "VWBR", 4) != 0 ||
++			head[1] != 1 || head[2] > 64)
++		goto done;
++	for (i = 0; i < head[2]; i++) {
++		if (fread(row, 4, 3, f) != 3)
++			goto done;
++		if (row[0] == l->base)
++			break;
++	}
++	if (i == head[2] || row[2] < 2 || row[2] > EDGES_MAX ||
++			row[1] > EDGES_MAX * LISTS ||
++			fseek(f, (long) (12 + head[2] * 12 + row[1] * 4),
++				SEEK_SET) != 0)
++		goto done;
++	l->edges = malloc(row[2] * sizeof(*l->edges));
++	if (l->edges == NULL)
++		goto done;
++	if (fread(l->edges, sizeof(*l->edges), row[2], f) != row[2]) {
++		free(l->edges);
++		l->edges = NULL;
++		goto done;
++	}
++	l->n = row[2];
++done:
++	fclose(f);
++	return l->edges != NULL ? l : NULL;
++}
++
++/** The edge of a node for a character, or 0. */
++static uint32_t edge_of(const struct list *l, uint32_t node, uint32_t c)
++{
++	if (c < l->base || c >= l->base + 128)
++		return 0;
++	c -= l->base;
++	for (; node > 0 && node < l->n; node++) {
++		uint32_t e = l->edges[node];
++
++		if ((e & 127) == c)
++			return e;
++		if ((e & 128) != 0)
++			break;
++	}
++	return 0;
++}
++
++/** Whether a character goes on what is before it: no word starts there. */
++static bool goes_on(uint32_t c)
++{
++	return (c >= 0x0e30 && c <= 0x0e3a) || (c >= 0x0e45 && c <= 0x0e4e) ||
++			(c >= 0x0eb0 && c <= 0x0ebc) ||
++			(c >= 0x0ec6 && c <= 0x0ece) ||
++			(c >= 0x102b && c <= 0x103e) ||
++			(c >= 0x1056 && c <= 0x1059) ||
++			(c >= 0x105e && c <= 0x1060) ||
++			(c >= 0x1062 && c <= 0x1064) ||
++			(c >= 0x1067 && c <= 0x106d) ||
++			(c >= 0x1071 && c <= 0x1074) ||
++			(c >= 0x1082 && c <= 0x108d) || c == 0x108f ||
++			(c >= 0x109a && c <= 0x109d) ||
++			(c >= 0x17b4 && c <= 0x17d3) || c == 0x17dd ||
++			c == 0x0e2f || c == 0x17d4 || c == 0x17d5 ||
++			c == 0x104a || c == 0x104b;
++}
++
++/**
++ * Find the words of a run: the fewest, with as little as can be left over,
++ * and of those the ones with the longest first.
++ */
++static void find_words(struct run *r)
++{
++	static uint32_t ch[RUN_CHARS + 1];
++	static uint16_t at[RUN_CHARS + 1], take[RUN_CHARS + 1];
++	static uint32_t cost[RUN_CHARS + 1];
++	static bool known[RUN_CHARS + 1];
++	size_t off = 0;
++	int n = 0, i, j;
++	bool was_known;
++
++	memset(r->words, 0, sizeof(r->words));
++	while (off < r->len && n < RUN_CHARS) {
++		at[n] = (uint16_t) off;
++		ch[n++] = cjk_char_at(r->text, r->len, off);
++		off += 3;
++	}
++	at[n] = (uint16_t) off;
++	cost[n] = 0;
++	ch[n] = 0;
++	for (i = n - 1; i >= 0; i--) {
++		const struct list *l = list_for(ch[i]);
++		uint32_t node = 1;
++
++		/* by itself, with what goes on it */
++		for (j = i + 1; j < n && goes_on(ch[j]); j++)
++			;
++		cost[i] = cost[j] + UNKNOWN * (uint32_t) (j - i);
++		take[i] = (uint16_t) (j - i);
++		known[i] = false;
++		for (j = i; l != NULL && j < n; j++) {
++			uint32_t e = edge_of(l, node, ch[j]);
++
++			if (e == 0)
++				break;
++			if ((e & 256) != 0 && (j + 1 == n ||
++					!goes_on(ch[j + 1])) &&
++					cost[j + 1] + 1 <= cost[i]) {
++				cost[i] = cost[j + 1] + 1;
++				take[i] = (uint16_t) (j + 1 - i);
++				known[i] = true;
++			}
++			node = e >> 9;
++			if (node == 0)
++				break;
++		}
++	}
++	/* no break inside what is of no word */
++	was_known = true;
++	for (i = 0; i < n; i += take[i]) {
++		if (i > 0 && (known[i] || was_known))
++			r->words[at[i] / 8] |= (uint8_t) (1u << (at[i] % 8));
++		was_known = known[i];
++	}
++}
++
++/** Bytes of UTF-8 of the character at a place that is of such text, or 0;
++ * all of them are of three. */
++static size_t letter_at(const char *s, size_t len, size_t at)
++{
++	return at + 3 <= len && ((unsigned char) s[at] & 0xf0) == 0xe0 &&
++			word_break_letter(cjk_char_at(s, len, at)) ? 3 : 0;
++}
++
++/* exported interface documented in utils/word_break.h */
++bool word_break_before(const char *s, size_t len, size_t at)
++{
++	size_t from = at, to = at;
++	struct run *r = NULL;
++	int i;
++
++	if (at < 3 || letter_at(s, len, at) == 0 ||
++			letter_at(s, len, at - 3) == 0 ||
++			goes_on(cjk_char_at(s, len, at)))
++		return false;
++	while (from >= 3 && letter_at(s, len, from - 3) != 0)
++		from -= 3;
++	/* a very long run in pieces, a break between them */
++	if (at - from >= RUN_CHARS * 3) {
++		from += (at - from) / (RUN_CHARS * 3) * (RUN_CHARS * 3);
++		if (from == at)
++			return true;
++	}
++	while (to - from < RUN_CHARS * 3 && letter_at(s, len, to) != 0)
++		to += 3;
++
++	for (i = 0; i < RUNS; i++) {
++		if (runs[i].text != NULL && runs[i].len == to - from &&
++				memcmp(runs[i].text, s + from, to - from) == 0)
++			r = &runs[i];
++	}
++	if (r == NULL) {
++		char *text = malloc(to - from);
++
++		if (text == NULL)
++			return false;
++		r = &runs[0];
++		for (i = 1; i < RUNS; i++) {
++			if (runs[i].used < r->used)
++				r = &runs[i];
++		}
++		free(r->text);
++		memcpy(text, s + from, to - from);
++		r->text = text;
++		r->len = to - from;
++		find_words(r);
++	}
++	r->used = ++run_clock;
++	at -= from;
++	return (r->words[at / 8] & (1u << (at % 8))) != 0;
++}
++
++/* exported interface documented in utils/word_break.h */
++void word_break_finalise(void)
++{
++	int i;
++
++	for (i = 0; i < LISTS; i++) {
++		free(lists[i].edges);
++		lists[i].edges = NULL;
++		lists[i].tried = false;
++	}
++	for (i = 0; i < RUNS; i++) {
++		free(runs[i].text);
++		runs[i].text = NULL;
++		runs[i].len = 0;
++	}
++	free(word_break_file);
++	word_break_file = NULL;
++}
+diff --git a/utils/word_break.h b/utils/word_break.h
+new file mode 100644
+index 0000000..f223778
+--- /dev/null
++++ b/utils/word_break.h
+@@ -0,0 +1,41 @@
++/*
++ * Where Thai, Lao, Burmese and Khmer text may be broken into lines
++ * (VitaSurf).
++ *
++ * These are written with no spaces between words, so where a word ends is
++ * found with a list of words (resources/breaks.pak, ICU's, made by
++ * scripts/gen-script-text.py), as a browser does.
++ *
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++#ifndef NETSURF_UTILS_WORD_BREAK_H
++#define NETSURF_UTILS_WORD_BREAK_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++/** Where the word lists are, which the frontend sets; without them this
++ * text is broken at spaces alone. */
++extern char *word_break_file;
++
++/** Whether a character is of a script written without spaces. */
++static inline bool word_break_letter(uint32_t c)
++{
++	return (c >= 0x0e01 && c <= 0x0edf && c != 0x0e3f) ||
++			(c >= 0x1000 && c <= 0x109f) ||
++			(c >= 0x1780 && c <= 0x17dd);
++}
++
++/**
++ * Whether a word of such text starts at the byte \a at of UTF-8 text, where
++ * the characters on both sides are of it.
++ */
++bool word_break_before(const char *s, size_t len, size_t at);
++
++/** Give the word lists' memory back. */
++void word_break_finalise(void);
++
++#endif

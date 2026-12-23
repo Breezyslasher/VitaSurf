@@ -49,7 +49,7 @@ char *filepath_sfind(char **respath, char *filepath, const char *filename)
 {
 	(void)respath;
 	if (filename == NULL) return NULL;
-	strcpy(filepath, filename);
+	sprintf(filepath, "%s/%s", fonts, filename);
 	return filepath;
 }
 
