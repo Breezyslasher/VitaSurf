@@ -183,6 +183,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         vita/js/natives-close.js)
     set(PRELUDE_CACHE_PARTS vita/js/natives-open.js vita/js/cache.js
         vita/js/natives-close.js)
+    # Web Locks, navigator.locks
+    set(PRELUDE_LOCKS_PARTS vita/js/natives-open.js vita/js/locks.js
+        vita/js/natives-close.js)
     set(PRELUDE_WASM_PARTS vita/js/natives-open.js vita/js/wasm.js
         vita/js/natives-close.js)
     set(PRELUDE_WEBAUDIO_PARTS vita/js/natives-open.js vita/js/webaudio.js
@@ -203,7 +206,8 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     set(PRELUDE_WORKLET_PARTS vita/js/worklet.js)
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
-        PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_WORKLET)
+        PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_LOCKS
+        PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
         set(${unit}_BYTES "")
         foreach(part ${${unit}_PARTS})

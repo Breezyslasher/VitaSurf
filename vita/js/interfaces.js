@@ -36,7 +36,7 @@
  */
 (function(){
 var W=window;
-/* 334 interfaces, parents first */
+/* 336 interfaces, parents first */
 var TABLE=`AbortController|Object|c|0|1|
 EventTarget|Object|c|0|1|
 AbortSignal|EventTarget|i|0|1|
@@ -484,7 +484,9 @@ MediaKeys|Object|i|0|1|
 MediaKeySession|EventTarget|i|0|1|
 MediaKeyStatusMap|Object|i|0|1|
 MediaKeyMessageEvent|Event|r|2|1|
-MediaEncryptedEvent|Event|r|1|1|`;
+MediaEncryptedEvent|Event|r|1|1|
+LockManager|Object|i|0|1|
+Lock|Object|i|0|1|`;
 var NODEP=W.Node&&W.Node.prototype;
 var fromPrelude=NV.__vitaFromPrelude||function(){return false;};
 var SHAPE=NV.__vitaShapeInterfaces;

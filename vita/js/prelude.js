@@ -3951,8 +3951,9 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
  * posted on one goes, cloned, to every other open channel of the same
  * name and origin, each in a task of its own. Pages that keep their tabs
  * in step use it, and stackoverflow.com stopped at "BroadcastChannel is
- * not defined". This browser has one tab, so the channels it reaches
- * are those of this realm: the page's, or a worker's own. */
+ * not defined". The other windows, frames and workers of the origin in
+ * this runtime are told of a message too (NV.__vitaPeers), each of which
+ * copies it as its own; it had reached the poster's realm alone. */
 (function(){
  var ETP=EventTarget.prototype,ST=new WeakMap(),open=new Map();
  function st(c){
@@ -3969,7 +3970,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
   if(!(this instanceof BroadcastChannel))throw new TypeError(
    "Failed to construct 'BroadcastChannel': Please use the 'new' operator, "+
    'this DOM object constructor cannot be called as a function.');
-  var n=String(name),key=location.origin+' '+n;
+  var n=String(name),key=n;
   ST.set(this,{name:n,key:key,closed:false,onmessage:null,onmessageerror:null});
   if(!open.has(key))open.set(key,[]);
   open.get(key).push(this);}
@@ -3982,21 +3983,27 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
    enumerable:true,get:function(){return st(this)[k];},
    set:function(f){st(this)[k]=typeof f==='function'||(f&&typeof f==='object')?f:null;}});});
  BroadcastChannel.prototype.postMessage=function(message){
-  var s=st(this),me=this,data,list;
+  var s=st(this),me=this,data;
   if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage' on "+
    "'BroadcastChannel': 1 argument required, but only 0 present.");
   if(s.closed)throw new DOMException("Failed to execute 'postMessage' on "+
    "'BroadcastChannel': Channel is closed",'InvalidStateError');
   /* cloned now, so what cannot be cloned throws here */
   data=W.structuredClone(message);
-  list=(open.get(s.key)||[]).filter(function(c){return c!==me;});
-  list.forEach(function(c){
+  tell(s.key,data,me);
+  if(NV.__vitaPeers)NV.__vitaPeers().forEach(function(p){
+   if(p.__vitaChannelTold)p.__vitaChannelTold(s.key,data);});};
+ /* to the channels of a name here but the one it was posted on */
+ function tell(key,data,me){
+  (open.get(key)||[]).forEach(function(c){
+   if(c===me)return;
    setTimeout(function(){
     var t=ST.get(c),d;
     if(!t||t.closed)return;
-    try{d=W.structuredClone(data);}
+    try{d=NV.__vitaCloneFor(data).data;}
     catch(e){fire(c,uaEvent(new W.MessageEvent('messageerror',{origin:location.origin})));return;}
-    fire(c,uaEvent(new W.MessageEvent('message',{data:d,origin:location.origin})));},0);});};
+    fire(c,uaEvent(new W.MessageEvent('message',{data:d,origin:location.origin})));},0);});}
+ NV.__vitaChannelTold=function(key,data){if(open.has(key))tell(key,data,null);};
  BroadcastChannel.prototype.close=function(){
   var s=st(this),me=this,l=open.get(s.key);
   s.closed=true;

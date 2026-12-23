@@ -96,6 +96,8 @@ UNITS.canvas={lazy:!!NV.__vitaCanvasPath,props:function(){
 UNITS.animation={lazy:!!NV.__vitaMotionEffect,props:function(){
  return onWindow(['Animation','CSSAnimation','CSSTransition','AnimationEffect',
   'KeyframeEffect','AnimationTimeline','DocumentTimeline'],CW);}};
+UNITS.locks={lazy:!!W.isSecureContext&&!!NV.__vitaPeers,props:function(){
+ return onWindow(['LockManager','Lock'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
 
@@ -123,6 +125,13 @@ function run(name,reason){
   u.state=2;
   if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();}}
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
+/* navigator's member is an accessor on its prototype (singletons.js) */
+if(UNITS.locks.lazy&&W.navigator)
+ Object.defineProperty(W.navigator,'locks',{configurable:true,enumerable:true,
+  get:{'get locks':function(){
+   if(this!==W.navigator)throw new TypeError('Illegal invocation');
+   if(!NV.__vitaLocks)run('locks','navigator.locks');
+   return NV.__vitaLocks;}}['get locks']});
 
 /* the bindings call this with a lazy property's number; what it returns
    is the property's value, unless it has already been given another */

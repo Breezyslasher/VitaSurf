@@ -134,7 +134,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 11	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 12	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -1933,6 +1933,8 @@ static JSValue win_vita_session_load(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv);
 static JSValue win_vita_session_save(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv);
+static JSValue win_vita_peers(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv);
 static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv);
 static JSValue win_vita_source_excerpt(JSContext *ctx, JSValueConst this_val,
@@ -8424,7 +8426,7 @@ static JSValue win_vita_doc_base(JSContext *ctx, JSValueConst this_val,
  * Dedicated workers (VitaSurf). The most a page runs at once: each is a
  * realm with the prelude in it, like a frame's page.
  */
-#define WORKER_CAP 4
+#define WORKER_CAP 8
 
 /*
  * __vitaWorkerNew(): a new worker's global, or null when the page has as
@@ -29471,6 +29473,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_canvas_js, sizeof(prelude_canvas_js) - 1, NULL, 0 },
 	{ "animation", BC_OWN_URL("animation"), "<prelude-animation>",
 	  prelude_animation_js, sizeof(prelude_animation_js) - 1, NULL, 0 },
+	{ "locks", BC_OWN_URL("locks"), "<prelude-locks>",
+	  prelude_locks_js, sizeof(prelude_locks_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -30341,6 +30345,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaStoreTell",
 			  JS_NewCFunction(ctx, win_vita_store_tell,
 					  "__vitaStoreTell", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaPeers",
+			  JS_NewCFunction(ctx, win_vita_peers,
+					  "__vitaPeers", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaStoreSave",
 			  JS_NewCFunction(ctx, win_vita_store_save,
 					  "__vitaStoreSave", 1));
@@ -33344,6 +33351,49 @@ static JSValue win_vita_store_tell(JSContext *ctx, JSValueConst this_val,
 	return JS_UNDEFINED;
 }
 
+
+/**
+ * __vitaPeers(): the natives of the other realms of this one's origin that
+ * are open, workers among them, for what they share (VitaSurf): locks.js
+ * and BroadcastChannel. Those of another runtime are not: a value of one
+ * runtime cannot go to another.
+ */
+static JSValue win_vita_peers(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx), *t;
+	JSValue out = JS_NewArray(ctx);
+	char *origin;
+	uint32_t n = 0;
+
+	(void)this_val; (void)argc; (void)argv;
+	if (thread == NULL || thread->htmlc == NULL || JS_IsException(out))
+		return out;
+	origin = origin_of(own_address(thread));
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t == thread || t->closed || t->ctx == NULL ||
+		    t->htmlc == NULL || t->left || t->worker_closing ||
+		    JS_GetRuntime(t->ctx) != JS_GetRuntime(ctx))
+			continue;
+		if (t->htmlc != thread->htmlc) {
+			char *o = origin_of(own_address(t));
+			/* a file's page and its blank frames have no host */
+			bool same = o != NULL && origin != NULL ?
+				strcmp(o, origin) == 0 :
+				nsurl_compare(own_address(t),
+					      own_address(thread),
+					      NSURL_COMPLETE);
+
+			free(o);
+			if (!same)
+				continue;
+		}
+		JS_SetPropertyUint32(ctx, out, n++,
+				     JS_DupValue(ctx, t->natives));
+	}
+	free(origin);
+	return out;
+}
 
 static JSValue win_vita_store_load(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
