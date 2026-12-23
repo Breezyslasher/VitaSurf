@@ -88,6 +88,12 @@ void vita_surface_inject_touch(int x0, int y0, int x1, int y1, int ms);
 void vita_surface_crash_on_hang(void);
 
 /**
+ * How long the main thread has been away from the input loop, in ms, while
+ * the browser is tested from a PC; 0 when it is not.
+ */
+unsigned int vita_surface_watched_away(void);
+
+/**
  * While a pinch is under way, draw the area x0,y0 to x1,y1 (the page)
  * scaled by zoom about cx, cy, from the picture already on screen, so
  * the page follows the fingers before it is laid out again (VitaSurf).

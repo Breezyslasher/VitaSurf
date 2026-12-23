@@ -1810,6 +1810,20 @@ void vita_surface_crash_on_hang(void)
 	hang_main_thread = sceKernelGetThreadId();
 }
 
+static struct vita_surface *hang_surface;
+
+/* exported interface documented in vita_surface.h */
+unsigned int vita_surface_watched_away(void)
+{
+	int32_t away;
+
+	if (!hang_crash || hang_surface == NULL) {
+		return 0;
+	}
+	away = (int32_t)(now_ms32() - hang_surface->beat_ms);
+	return away > 0 ? (unsigned int)away : 0;
+}
+
 /* Log where the wedged main thread is, then fault so the system writes a
  * crash dump with every thread's registers. The write is to kernel space,
  * which an application can never map, so it always aborts (a write to a low
@@ -1841,6 +1855,7 @@ static int busy_thread_main(SceSize args, void *argp)
 	uint32_t flushed = now_ms32(), said = flushed;
 
 	(void)args;
+	hang_surface = vs;
 	while (!vs->busy_quit) {
 		uint32_t now = now_ms32();
 		uint32_t away = now - vs->beat_ms;
@@ -1852,11 +1867,12 @@ static int busy_thread_main(SceSize args, void *argp)
 		 * error box of an earlier crash is up) */
 		if (hang_crash && now - flushed >= 100) {
 			flushed = now;
-			/* and, while it is away, what it is about and how
-			 * near its stack has come to its end: what stops the
-			 * program without a fault it can write down */
+			/* and, while it is away, what it is about and how much
+			 * of the heap is taken: what stops the program without
+			 * a fault it can write down */
 			if ((int32_t)away >= 1000 && now - said >= 1000 &&
 			    hang_main_thread > 0) {
+				const char *w = vita_c_where;
 				SceKernelThreadInfo info;
 
 				said = now;
@@ -1866,14 +1882,17 @@ static int busy_thread_main(SceSize args, void *argp)
 							   &info) < 0) {
 					info.status = 0;
 				}
+				if (w == NULL && &vitasurf_phase != NULL) {
+					w = vitasurf_phase;
+				}
 				vita_log("watch: main thread away %u ms, "
-					 "status 0x%x, waitType 0x%x, %d KB "
-					 "of its stack never used",
+					 "status 0x%x, waitType 0x%x, in %s, "
+					 "heap %u KB",
 					 (unsigned int)away,
 					 (unsigned int)info.status,
 					 (unsigned int)info.waitType,
-					 sceKernelGetThreadStackFreeSize(
-						hang_main_thread) / 1024);
+					 w != NULL ? w : "NetSurf, unmarked",
+					 vita_heap_taken_kb());
 			}
 			vita_log_flush();
 		}

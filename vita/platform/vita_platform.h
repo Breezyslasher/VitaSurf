@@ -204,6 +204,8 @@ unsigned int vita_heap_free_kb(void);
  */
 unsigned int vita_heap_size_kb(void);
 unsigned int vita_heap_free_at_start_kb(void);
+/** How much of the heap malloc has taken; from any thread, and locks nothing. */
+unsigned int vita_heap_taken_kb(void);
 
 /*
  * Memory for a content decryption module (vita_heap.c). The module runs
