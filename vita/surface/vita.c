@@ -315,6 +315,7 @@ struct vita_surface {
 	SceUID gpu_lock;
 	SceUID busy_thread;
 	volatile uint32_t beat_ms;    /**< 32 bits: read whole on ARMv7 */
+	volatile uint32_t busy_beat_ms;	/**< the overlay thread's, likewise */
 	volatile bool busy_quit;
 	volatile bool busy_shown;     /**< the overlay is on screen */
 	volatile bool swallow_circle; /**< cancel was the overlay's */
@@ -774,13 +775,28 @@ static void touch_record(struct vita_surface *vs)
 	vs->touch_head = head + 1;
 }
 
+/* tested from a PC, a freeze ends in a crash dump (busy_thread_main) */
+static volatile bool hang_crash;
+/* how long the overlay thread itself may take over one round */
+#define BUSY_STUCK_MS 15000
+
 static int touch_thread_main(SceSize args, void *argp)
 {
 	struct vita_surface *vs = *(struct vita_surface **)argp;
 
 	(void)args;
 	while (!vs->touch_quit) {
+		uint32_t beat = vs->busy_beat_ms;
+
 		touch_record(vs);
+		/* tested from a PC: the overlay thread, which would end a
+		 * freeze with a crash dump, is itself stuck, on something
+		 * the main thread is too or on the card. The dump has where
+		 * each thread is; no log line, as its lock may be the one */
+		if (hang_crash && beat != 0 &&
+		    (int32_t)(now_ms32() - beat) > BUSY_STUCK_MS) {
+			*(volatile uint32_t *)0xFFFFFFF0 = beat;
+		}
 		sceKernelDelayThread(TOUCH_SAMPLE_US);
 	}
 	return sceKernelExitDeleteThread(0);
@@ -1800,7 +1816,6 @@ static void busy_draw(struct vita_surface *vs, uint32_t t_ms)
 
 /* how long the main thread is away before a test run gives it up */
 #define HANG_CRASH_MS 90000
-static volatile bool hang_crash;
 static SceUID hang_main_thread;	/* the thread that runs the input loop */
 
 /* exported interface documented in vita_surface.h */
@@ -1860,6 +1875,7 @@ static int busy_thread_main(SceSize args, void *argp)
 		uint32_t now = now_ms32();
 		uint32_t away = now - vs->beat_ms;
 
+		vs->busy_beat_ms = now;
 		/* tested from a PC, the log is on the card at most a tenth of
 		 * a second late: a line waits for the next one otherwise, and
 		 * the last before a crash is the one that says where it was,
@@ -1943,6 +1959,7 @@ static int busy_thread_main(SceSize args, void *argp)
 		}
 		sceKernelDelayThread(BUSY_FRAME_US);
 	}
+	vs->busy_beat_ms = 0;
 	return sceKernelExitDeleteThread(0);
 }
 
