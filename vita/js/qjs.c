@@ -15872,18 +15872,23 @@ static char *sel_dup(const char *s, size_t n)
 	return d;
 }
 
-/* An identifier run at *p; its length, 0 for none. */
+/* An identifier run at *p; its length, 0 for none. One that starts with
+ * a digit, or a hyphen and no letter or second hyphen, is none (VitaSurf):
+ * #1a and [t=1] are for the prelude to refuse. */
 static size_t sel_ident(const char *p, const char *end)
 {
 	const char *q = p;
 
+	if (q < end && *q == '-') q++;
+	if (q >= end || !sel_ident_char(*q) || (*q >= '0' && *q <= '9'))
+		return 0;
 	while (q < end && sel_ident_char(*q)) q++;
 	return (size_t)(q - p);
 }
 
 /*
  * an + b as the prelude's nthOk reads it: odd, even, an integer, or
- * [+-]?\d*n([+-]\d+)?, spaces anywhere. false for anything else, such
+ * [+-]?\d*n([+-]\d+)?, spaces around its parts. false for anything else, such
  * as "of S", which is left to the prelude.
  */
 static bool sel_parse_nth(const char *p, const char *end, int *pa, int *pb)
@@ -15895,7 +15900,20 @@ static bool sel_parse_nth(const char *p, const char *end, int *pa, int *pb)
 	bool digits = false;
 
 	for (q = p; q < end; q++) {
-		if (sel_ws(*q)) continue;
+		if (sel_ws(*q)) {
+			/* white space goes at the ends and around the sign
+			 * between an and b, not inside either: "2 n" and
+			 * "+ 3" are neither (VitaSurf) */
+			const char *r = q;
+
+			while (r < end && sel_ws(*r)) r++;
+			if (n > 0 && r < end && buf[n - 1] != 'n' &&
+			    !((buf[n - 1] == '+' || buf[n - 1] == '-') &&
+			      n > 1))
+				return false;
+			q = r - 1;
+			continue;
+		}
 		if (n + 1 >= sizeof(buf)) return false;
 		buf[n++] = (*q >= 'A' && *q <= 'Z') ? (char)(*q + 32) : *q;
 	}
@@ -21841,6 +21859,7 @@ static void top_layer_journal(jsthread *thread, struct dom_node *node)
 /*
  * __vitaTopLayer(el, kind, in): put an element in the top layer, or take
  * it out (nscss_top_layer_set): kind 2 a modal dialog, 4 full screen.
+ * __vitaTopLayer(el): the kinds it is there as.
  */
 static JSValue win_vita_top_layer(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
@@ -21851,6 +21870,11 @@ static JSValue win_vita_top_layer(JSContext *ctx, JSValueConst this_val,
 	int32_t kind = 0;
 
 	(void)this_val;
+	if (argc == 1 && thread != NULL) {
+		node = JS_GetOpaque(argv[0], node_class_id);
+		return JS_NewInt32(ctx, node != NULL && node_is_element(node) ?
+				(int32_t)nscss_top_layer_kinds(node) : 0);
+	}
 	if (argc < 3 || thread == NULL) {
 		return JS_FALSE;
 	}

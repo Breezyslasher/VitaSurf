@@ -227,10 +227,6 @@ P.getElementsByClassName=function(c){return this.querySelectorAll('.'+c);};
    down from the root, and the candidates come from getElementsByTagName,
    which is a single call into libdom. A tree walk in JavaScript over a
    document the size of a Wikipedia article costs seconds on the Vita. */
-/* No pseudo part here on purpose. Matching a pseudo's optional nested
-   parentheses inside a repeated group backtracks exponentially, and
-   p:not(.y) was enough to exhaust the regexp engine. The compound is cut
-   at its first pseudo below, and the pseudos are read separately. */
 /* An identifier may carry CSS escapes: a backslash and up to six hex
    digits for a code point, or a backslash and any one character taken
    literally. Tailwind's own class names need this -- md:w-1/2 is written
@@ -252,8 +248,6 @@ function escLen(t,i){
   if(t.charAt(j)==='\r'&&t.charAt(j+1)==='\n')j++;
   j++;}
  return j-i;}
-var SIMPLE_RE=new RegExp('^([a-zA-Z]'+ICH+'*|\\*)?(#'+ICH+'+)?((?:\\.'+
- ICH+'+)*)((?:\\[[^\\]]*\\])*)$');
 function unescapeIdent(t){
  if(String(t).indexOf('\\')<0)return String(t);
  return String(t).replace(
@@ -263,73 +257,161 @@ function unescapeIdent(t){
    var cp=parseInt(hex,16);
    if(cp===0||cp>0x10FFFF||(cp>=0xD800&&cp<=0xDFFF))return '�';
    return String.fromCodePoint?String.fromCodePoint(cp):String.fromCharCode(cp);});}
-/* an attribute test, with Selectors 4's i or s flag after its value */
-var ATTR_RE=/\[\s*([\w-]+)\s*(?:([~^$*|]?=)\s*("[^"]*"|'[^']*'|[^\]\s]*?)(?:\s+([iIsS]))?\s*)?\]/g;
-/* The argument is matched as a run without parentheses rather than as an
-   alternation inside a star: the nested form backtracks exponentially and
-   took the regexp engine out on :not(.y). A pseudo whose argument itself
-   carries parentheses is left to the default below. */
-var PSEUDO_RE=/(::?)([\w-]+)(?:\(([^()]*)\))?/g;
+/* What each piece of a selector is, read where the last one ended. An
+   identifier starts with a letter, an underscore, an escape or a character
+   past ASCII, a hyphen before it or not, or with two hyphens: #1a and .-1
+   are no selectors, and were taken as some (VitaSurf). */
+var IDENT='(?:--|-?(?:[a-zA-Z_]|[^\\x00-\\x7f]|\\\\[0-9a-fA-F]{1,6}(?:\\r\\n|[ \\t\\r\\n\\f])?|'+
+ '\\\\[^\\n0-9a-fA-F]))'+ICH+'*';
+var NAME_AT=new RegExp(IDENT,'y');
+/* a type, with the namespaces a selector can name without a declaration
+   of them, any and none */
+var TYPE_AT=new RegExp('(\\*?\\|(?!=))?('+IDENT+'|\\*)','y');
+/* an attribute test, with Selectors 4's i or s flag after its value; the
+   end of the text closes what is open */
+var ATTR_AT=new RegExp('\\[\\s*(?:\\*?\\|(?!=))?('+IDENT+')\\s*(?:([~^$*|]?=)\\s*'+
+ '("(?:[^"\\\\\\n]|\\\\[^])*(?:"|$)|\'(?:[^\'\\\\\\n]|\\\\[^])*(?:\'|$)|'+IDENT+
+ ')\\s*([iIsS])?\\s*)?(?:\\]|$)','y');
+var NTH_RE=/^\s*(even|odd|[+-]?\d+|[+-]?\d*n(?:\s*[+-]\s*\d+)?)(?:\s+of\s+([^]+?))?\s*$/i;
+function readAt(re,t,i){re.lastIndex=i;return re.exec(t);}
+/* Where the parenthesis open at i closes, or the text's end. */
+function closeParen(t,i){
+ var depth=0,quote=null,ch;
+ for(;i<t.length;i++){
+  ch=t.charAt(i);
+  if(ch==='\\'){i+=escLen(t,i)-1;continue;}
+  if(quote!==null){if(ch===quote)quote=null;continue;}
+  if(ch==='"'||ch==="'")quote=ch;
+  else if(ch==='('||ch==='[')depth++;
+  else if((ch===')'||ch===']')&&--depth===0)return i;}
+ return t.length;}
+/* The pseudo-classes Chrome knows; one it does not makes the selector
+   invalid. jQuery's own, :visible and :contains() among them, had each
+   matched every element, where jQuery reads the error and answers itself
+   (VitaSurf). */
+var PCLASS=' active active-view-transition any-link autofill buffering checked current default defined '+
+ 'disabled empty enabled first-child first-of-type focus focus-visible focus-within fullscreen future host '+
+ 'hover in-range indeterminate interest-source interest-target invalid last-child last-of-type link modal '+
+ 'muted only-child only-of-type open optional out-of-range past paused picture-in-picture '+
+ 'placeholder-shown playing popover-open read-only read-write required root scope seeking stalled target '+
+ 'target-current target-before target-after user-invalid user-valid valid visited volume-locked '+
+ 'window-inactive xr-overlay -webkit-any-link -webkit-autofill -webkit-drag -webkit-full-page-media '+
+ '-webkit-full-screen -webkit-full-screen-ancestor vertical horizontal corner-present increment decrement '+
+ 'start end double-button single-button no-button ';
 /* A pseudo-element selects no element, so a selector carrying one matches
    nothing, which is what a browser returns for it. */
-var PSEUDO_ELEMENTS=' before after marker placeholder selection backdrop '+
- 'first-line first-letter file-selector-button ';
-/* Where the pseudos start: the first colon outside brackets, parentheses
-   and quotes, so [href="a:b"] and :not(:first-child) both survive. */
-function pseudoStart(sel){
- var depth=0,quote=null,i,ch;
- for(i=0;i<sel.length;i++){
-  ch=sel.charAt(i);
-  if(ch==='\\'){i+=escLen(sel,i)-1;continue;}
-  if(quote!==null){if(ch===quote)quote=null;continue;}
-  if(ch==='"'||ch==="'"){quote=ch;continue;}
-  if(ch==='['||ch==='(')depth++;
-  else if(ch===']'||ch===')')depth--;
-  else if(ch===':'&&depth===0)return i;}
- return -1;}
-function parseSimple(sel){
- var cut=pseudoStart(sel);
- var head=cut<0?sel:sel.slice(0,cut);
- var tail=cut<0?'':sel.slice(cut);
- var m=SIMPLE_RE.exec(head);if(!m)return null;
- var attrs=[],a;ATTR_RE.lastIndex=0;
- while(m[4]&&(a=ATTR_RE.exec(m[4]))){attrs.push({name:unescapeIdent(a[1]),op:a[2]||null,
-  val:a[3]===undefined?null:unescapeIdent(String(a[3]).replace(/^["']|["']$/g,'')),
-  ci:a[4]==='i'||a[4]==='I'});}
- /* Read every pseudo out first, then compile the ones that take a
-    selector. PSEUDO_RE is shared and global, so recursing into compile
-    from inside its own exec loop resets lastIndex and the loop never
-    ends -- which is what :not(.y) did. */
- var pseudos=[],raw=[],pm;PSEUDO_RE.lastIndex=0;
- while(tail&&(pm=PSEUDO_RE.exec(tail))){
-  raw.push([pm[1],pm[2].toLowerCase(),pm[3]===undefined?null:pm[3]]);}
- raw.forEach(function(r){
-  var name=r[1],arg=r[2],sub=null;
-  if(name==='not'||name==='is'||name==='matches'||name==='where'||name==='has'){
-   sub=compile(arg||'');}
+var PELEM=' before after first-line first-letter selection placeholder marker backdrop '+
+ 'file-selector-button cue grammar-error spelling-error target-text view-transition details-content '+
+ 'scroll-marker scroll-marker-group checkmark picker-icon search-text column ';
+var PELEM_FN=' cue slotted part highlight view-transition-group view-transition-image-pair '+
+ 'view-transition-old view-transition-new scroll-button picker ';
+/* One pseudo-class or element's own part of a compound: what it is asked
+   with, or null for one that is none. NEST says what it is in: 1 any
+   argument, 2 a :has(). */
+function parsePseudo(two,name,arg,nest){
+ var sub=null,g,m;
+ if(two||(arg===null&&/^(?:before|after|first-line|first-letter)$/.test(name))){
+  if(nest)return null;
+  if(arg===null?PELEM.indexOf(' '+name+' ')<0&&name.slice(0,8)!=='-webkit-':
+   PELEM_FN.indexOf(' '+name+' ')<0||/^\s*$/.test(arg))return null;
+  return {name:name,arg:arg,sub:null,element:true};}
+ if(arg===null)return PCLASS.indexOf(' '+name+' ')<0?null:{name:name,arg:null,sub:null,element:false};
+ switch(name){
+ case 'is':case 'where':
+  /* a list whose items that are no selectors are left out */
+  sub=parseList(arg,nest||1,false,true);break;
+ case 'not':case '-webkit-any':
+  sub=parseList(arg,nest||1,false,false);if(sub.bad)return null;
+  break;
+ case 'has':
+  if(nest===2)return null;
+  sub=parseList(arg,2,true,false);if(sub.bad)return null;
+  break;
+ case 'nth-child':case 'nth-last-child':case 'nth-of-type':case 'nth-last-of-type':
+  m=NTH_RE.exec(arg);if(!m||(m[2]!==undefined&&name.slice(-5)!=='child'))return null;
   /* An+B of S: counted among the siblings S matches (VitaSurf) */
-  else if((name==='nth-child'||name==='nth-last-child')&&arg){
-   var of=/^\s*([^]*?)\s+of\s+([^]+)$/i.exec(arg);
-   if(of){arg=of[1];sub=compile(of[2]);}}
-  pseudos.push({name:name,arg:arg,sub:sub,
-   element:r[0]==='::'||PSEUDO_ELEMENTS.indexOf(' '+name+' ')>=0});});
- /* the class list is split on unescaped dots only */
- var classes=[];
- if(m[3]){
-  var buf='',k,c;
-  for(k=0;k<m[3].length;k++){
-   c=m[3].charAt(k);
-   if(c==='\\'){buf+=c+m[3].charAt(++k);continue;}
-   if(c==='.'){if(buf!=='')classes.push(unescapeIdent(buf));buf='';continue;}
-   buf+=c;}
-  if(buf!=='')classes.push(unescapeIdent(buf));}
- /* A type selector is case insensitive only for HTML elements, so both
-    spellings are kept: tagName is upper case for HTML and as written for
-    foreign elements such as those inside an inline <svg>. */
- return {tag:m[1]&&m[1]!=='*'?unescapeIdent(m[1]):null,
-  tagUpper:m[1]&&m[1]!=='*'?unescapeIdent(m[1]).toUpperCase():null,
-  id:m[2]?unescapeIdent(m[2].slice(1)):null,
-  classes:classes,attrs:attrs,pseudos:pseudos};}
+  if(m[2]!==undefined){sub=parseList(m[2],nest||1,false,false);if(sub.bad)return null;}
+  arg=m[1];break;
+ case 'lang':case 'dir':case 'state':
+  arg=arg.trim();g=readAt(NAME_AT,arg,0);
+  if(!g||g[0].length!==arg.length)return null;
+  arg=unescapeIdent(arg);break;
+ case 'host':case 'host-context':
+  sub=parseList(arg,nest||1,false,false);if(sub.bad||sub.length!==1||sub[0].length!==1)return null;
+  break;
+ default:return null;}
+ return {name:name,arg:arg,sub:sub,element:false};}
+/* The compound at i of t: {q, end}, or null where there is none that is
+   valid. */
+function parseCompound(t,i,nest){
+ var q={tag:null,tagUpper:null,id:null,classes:[],attrs:[],pseudos:[]},from=i,m,ch,two,name,arg,end,p,elem=false;
+ if((m=readAt(TYPE_AT,t,i))){
+  i+=m[0].length;
+  /* A type selector is case insensitive only for HTML elements, so both
+     spellings are kept: tagName is upper case for HTML and as written for
+     foreign elements such as those inside an inline <svg>. */
+  if(m[2]!=='*'){q.tag=unescapeIdent(m[2]);q.tagUpper=q.tag.toUpperCase();}
+  /* |a is one in no namespace, and every element has one */
+  if(m[1]==='|')q.pseudos.push({name:'never',arg:null,sub:null,element:true});}
+ for(;i<t.length;){
+  ch=t.charAt(i);
+  if(ch==='#'||ch==='.'){
+   m=readAt(NAME_AT,t,i+1);if(!m||elem)return null;
+   name=unescapeIdent(m[0]);i+=1+m[0].length;
+   if(ch==='.')q.classes.push(name);
+   else if(q.id===null)q.id=name;
+   else q.attrs.push({name:'id',op:'=',val:name,ci:false});
+   continue;}
+  if(ch==='['){
+   m=readAt(ATTR_AT,t,i);if(!m||elem)return null;
+   i+=m[0].length;arg=m[3];
+   if(arg!==undefined&&(arg.charAt(0)==='"'||arg.charAt(0)==="'"))
+    arg=arg.length>1&&arg.charAt(arg.length-1)===arg.charAt(0)?arg.slice(1,-1):arg.slice(1);
+   q.attrs.push({name:unescapeIdent(m[1]),op:m[2]||null,val:arg===undefined?null:unescapeIdent(arg),
+    ci:m[4]==='i'||m[4]==='I'});
+   continue;}
+  /* the nesting selector outside a style rule is :scope */
+  if(ch==='&'){if(elem)return null;q.pseudos.push({name:'scope',arg:null,sub:null,element:false});i++;continue;}
+  if(ch!==':')break;
+  two=t.charAt(i+1)===':';i+=two?2:1;
+  m=readAt(NAME_AT,t,i);if(!m)return null;
+  i+=m[0].length;name=asciiLower(unescapeIdent(m[0]));arg=null;
+  if(t.charAt(i)==='('){end=closeParen(t,i);arg=t.slice(i+1,end);i=Math.min(end+1,t.length);}
+  p=parsePseudo(two,name,arg,nest);
+  /* after a pseudo-element, only what can be asked of one */
+  if(!p||(elem&&elem!==2))return null;
+  if(p.element)elem=/^(?:-webkit-|part$|slotted$|file-selector-button$)/.test(name)?2:1;
+  q.pseudos.push(p);}
+ return i===from?null:{q:q,end:i};}
+/* A selector list: groups, each a list of compounds with the combinator
+   that joins it to the one before, the first's being the one that leads an
+   argument of :has(). bad is set for one that is not valid, and one where
+   items may be dropped (LAX) is what is left. */
+function parseList(t,nest,rel,lax){
+ var out=[],i=0,n=t.length,parts,comb,m,c,from,ws=/[ \t\r\n\f]*/y,bad;
+ out.bad=false;
+ for(;;){
+  parts=[];comb=null;bad=false;from=i;
+  for(;;){
+   m=readAt(ws,t,i)[0].length;i+=m;c=t.charAt(i);
+   if(i>=n||c===','){if(!parts.length||comb!==null)bad=true;break;}
+   if(c==='>'||c==='+'||c==='~'){
+    if(comb!==null||(!parts.length&&!rel)){bad=true;break;}
+    comb=c;i++;continue;}
+   if(parts.length&&comb===null&&!m){bad=true;break;}
+   m=parseCompound(t,i,nest);
+   if(!m){bad=true;break;}
+   parts.push({sel:m.q,comb:comb});comb=null;i=m.end;}
+  if(!bad)out.push(parts);
+  else{
+   if(!lax){out.bad=true;return out;}
+   /* on to the next item */
+   for(i=from;i<n&&t.charAt(i)!==',';i++){
+    c=t.charAt(i);
+    if(c==='\\')i++;
+    else if(c==='('||c==='[')i=closeParen(t,i);}}
+  if(i>=n)return out;
+  i++;}}
 var HTML_NS='http://www.w3.org/1999/xhtml';
 function attrOk(el,q){var v=el.getAttribute(q.name);if(v===null)return false;if(!q.op)return true;
  /* the i flag compares ASCII letters without case */
@@ -400,11 +482,45 @@ function nthOk(arg,i){
 function anyGroup(el,groups){
  for(var i=0;i<groups.length;i++)if(matchAt(el,groups[i],groups[i].length-1))return true;
  return false;}
-function hasDescendant(el,groups){
- var c=el.childNodes,i;
- for(i=0;i<c.length;i++){
-  if(c[i].nodeType!==1)continue;
-  if(anyGroup(c[i],groups)||hasDescendant(c[i],groups))return true;}
+/* :has(): whether an argument finds an element below el, or after it for
+   one led by + or ~ (VitaSurf). An argument's first compound is placed by
+   the combinator that leads it, a descendant of el without one, and what
+   is left of the found element in the argument is below or after el too:
+   the leading combinators had been dropped, and :has(.a .b) took an .a
+   above el. */
+function hasMatch(el,groups){
+ var i,g,lead,n,below=null;
+ for(i=0;i<groups.length;i++){
+  g=groups[i];lead=g[0].comb;
+  if(lead==='+'||lead==='~'){
+   for(n=nextEl(el);n;n=nextEl(n)){
+    if(hasAt(n,g,g.length-1,el,lead)||(g.length>1&&hasBelow(n,g,el,lead)))return true;
+    if(lead==='+'&&g.length===1)break;}
+   continue;}
+  if(lead==='>'&&g.length===1){
+   for(n=el.firstChild;n;n=n.nextSibling)
+    if(n.nodeType===1&&matchSimple(n,g[0].sel))return true;
+   continue;}
+  if(hasBelow(el,g,el,lead))return true;}
+ return false;}
+function hasBelow(at,g,el,lead){
+ for(var c=at.firstChild;c;c=c.nextSibling)
+  if(c.nodeType===1&&(hasAt(c,g,g.length-1,el,lead)||hasBelow(c,g,el,lead)))return true;
+ return false;}
+function hasAt(n,parts,i,el,lead){
+ if(!matchSimple(n,parts[i].sel))return false;
+ var p;
+ if(i===0){
+  if(lead==='>')return n.parentNode===el;
+  if(lead==='+')return prevEl(n)===el;
+  if(lead==='~'){for(p=prevEl(n);p;p=prevEl(p))if(p===el)return true;return false;}
+  for(p=n.parentNode;p;p=p.parentNode)if(p===el)return true;
+  return false;}
+ var comb=parts[i].comb;
+ if(comb==='>'){p=n.parentNode;return !!p&&p!==el&&p.nodeType===1&&hasAt(p,parts,i-1,el,lead);}
+ if(comb==='+'){p=prevEl(n);return !!p&&p!==el&&hasAt(p,parts,i-1,el,lead);}
+ if(comb==='~'){for(p=prevEl(n);p&&p!==el;p=prevEl(p))if(hasAt(p,parts,i-1,el,lead))return true;return false;}
+ for(p=n.parentNode;p&&p!==el&&p.nodeType===1;p=p.parentNode)if(hasAt(p,parts,i-1,el,lead))return true;
  return false;}
 /* Whether a popover is shown: the element's own state, kept in C where
    :popover-open in the style sheets reads it too (VitaSurf). */
@@ -426,8 +542,8 @@ function pseudoOk(el,p){
  if(p.element)return false;
  switch(p.name){
  case 'not':return !anyGroup(el,p.sub);
- case 'is':case 'matches':case 'where':return anyGroup(el,p.sub);
- case 'has':return hasDescendant(el,p.sub);
+ case 'is':case '-webkit-any':case 'where':return anyGroup(el,p.sub);
+ case 'has':return hasMatch(el,p.sub);
  case 'first-child':return prevEl(el)===null;
  case 'last-child':return nextEl(el)===null;
  case 'only-child':return prevEl(el)===null&&nextEl(el)===null;
@@ -446,15 +562,31 @@ function pseudoOk(el,p){
  case 'root':return el===D.documentElement;
  case 'checked':return el.tagName==='OPTION'?NV.__vitaSelected(el):
   el.tagName==='INPUT'&&/^(checkbox|radio)$/i.test(el.getAttribute('type')||'')&&NV.__vitaChecked(el);
- case 'disabled':return el.hasAttribute('disabled');
- case 'enabled':return !el.hasAttribute('disabled');
- case 'required':return el.hasAttribute('required');
- case 'optional':return !el.hasAttribute('required');
- case 'read-only':return el.hasAttribute('readonly')||el.hasAttribute('disabled');
- case 'read-write':return !el.hasAttribute('readonly')&&!el.hasAttribute('disabled');
- case 'link':case 'any-link':
+ case 'disabled':return DISABLEABLE.indexOf(' '+el.tagName+' ')>=0&&stateDisabled(el);
+ case 'enabled':return DISABLEABLE.indexOf(' '+el.tagName+' ')>=0&&!stateDisabled(el);
+ case 'required':return REQUIRABLE.test(el.tagName)&&el.hasAttribute('required');
+ case 'optional':return el.tagName==='BUTTON'||(REQUIRABLE.test(el.tagName)&&!el.hasAttribute('required'));
+ case 'read-only':return !stateWritable(el);
+ case 'read-write':return stateWritable(el);
+ case 'valid':case 'invalid':return stateValid(el)===(p.name==='valid');
+ case 'in-range':case 'out-of-range':
+  if(el.tagName!=='INPUT'||!NUMERIC_TYPES[inputType(el)]||barred(el)||
+   !(el.hasAttribute('min')||el.hasAttribute('max')||inputType(el)==='range'))return false;
+  return (el.validity.rangeUnderflow||el.validity.rangeOverflow)===(p.name==='out-of-range');
+ case 'placeholder-shown':
+  return (el.tagName==='INPUT'?SELECTION_TYPES[inputType(el)]===1||/^(?:email|number)$/.test(inputType(el)):
+   el.tagName==='TEXTAREA')&&el.hasAttribute('placeholder')&&el.value==='';
+ case 'default':return stateDefault(el);
+ case 'lang':return langOf(el,asciiLower(p.arg));
+ case 'dir':return dirOf(el)===asciiLower(p.arg);
+ case 'modal':return (NV.__vitaTopLayer(el)&2)!==0;
+ case 'fullscreen':case '-webkit-full-screen':return (NV.__vitaTopLayer(el)&4)!==0;
+ case 'playing':case 'paused':
+  return (el.tagName==='VIDEO'||el.tagName==='AUDIO')&&el.paused===(p.name==='paused');
+ case 'muted':return (el.tagName==='VIDEO'||el.tagName==='AUDIO')&&el.muted;
+ case 'link':case 'any-link':case '-webkit-any-link':
   return (el.tagName==='A'||el.tagName==='AREA')&&el.hasAttribute('href');
- case 'defined':return true;
+ case 'defined':return el.localName.indexOf('-')<0||!W.customElements||!!W.customElements.get(el.localName);
  case 'scope':return el===SCOPE;
  case 'popover-open':return popoverShown(el);
  case 'open':
@@ -473,10 +605,51 @@ function pseudoOk(el,p){
   if(inputType(el)==='radio')
    return radioGroup(el).every(function(r){return !NV.__vitaChecked(r);});
   return inputType(el)==='checkbox'&&NV.__vitaIndeterminate(el);
- case 'hover':
- case 'active':case 'visited':case 'target':
-  return false;
- default:return true;}}
+ case 'target':
+  return !!el.id&&W.location.hash.length>1&&(el.id===W.location.hash.slice(1)||el.id===hashText());
+ /* and the rest name what nothing here is in: :hover, :visited, the
+    parts of a scroll bar */
+ default:return false;}}
+var DISABLEABLE=' BUTTON INPUT SELECT TEXTAREA OPTGROUP OPTION FIELDSET ';
+var REQUIRABLE=/^(?:INPUT|SELECT|TEXTAREA)$/;
+function hashText(){try{return decodeURIComponent(W.location.hash.slice(1));}catch(e){return '';}}
+function stateDisabled(el){
+ if(el.tagName==='OPTION')return el.hasAttribute('disabled')||
+  (!!el.parentNode&&el.parentNode.tagName==='OPTGROUP'&&el.parentNode.hasAttribute('disabled'));
+ if(el.tagName==='OPTGROUP')return el.hasAttribute('disabled');
+ return controlDisabled(el);}
+function stateWritable(el){
+ if(el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&(SELECTION_TYPES[inputType(el)]===1||
+  inputType(el)==='email'||(NUMERIC_TYPES[inputType(el)]===1&&inputType(el)!=='range'))))
+  return !el.hasAttribute('readonly')&&!controlDisabled(el);
+ return el.isContentEditable===true;}
+/* true or false for what is checked, null for what is not; a form or a
+   fieldset is as its controls are */
+function stateValid(el){
+ var t=el.tagName;
+ if(t==='FORM')return !formControls(el,true).some(function(c){return c.tagName!=='FIELDSET'&&stateValid(c)===false;});
+ if(t==='FIELDSET')return !el.querySelectorAll('input,select,textarea,button').some(function(c){
+  return stateValid(c)===false;});
+ return barred(el)?null:el.validity.valid;}
+function stateDefault(el){
+ var t=el.tagName;
+ if(t==='OPTION')return el.hasAttribute('selected');
+ if(t==='INPUT'&&/^(?:checkbox|radio)$/.test(inputType(el)))return el.hasAttribute('checked');
+ if(t!=='BUTTON'&&t!=='INPUT')return false;
+ function submits(c){return c.tagName==='BUTTON'?c.type==='submit':
+  c.tagName==='INPUT'&&/^(?:submit|image)$/.test(inputType(c));}
+ return submits(el)&&!!el.form&&formControls(el.form,true).filter(submits)[0]===el;}
+function langOf(el,want){
+ for(var n=el,v;n&&n.nodeType===1;n=n.parentNode){
+  v=n.getAttribute('lang');
+  if(v!==null){v=asciiLower(v);return v===want||v.indexOf(want+'-')===0;}}
+ return false;}
+function dirOf(el){
+ for(var n=el,v;n&&n.nodeType===1;n=n.parentNode){
+  v=asciiLower(n.getAttribute('dir')||'');
+  if(v==='ltr'||v==='rtl')return v;
+  if(v==='auto')return /^[^A-Za-z\u00c0-\u058f]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(n.textContent)?'rtl':'ltr';}
+ return 'ltr';}
 /* What :scope stands for in the query being answered (VitaSurf): the
    element asked, a document's root element, or a fragment or shadow
    root, the virtual scope the DOM gives them. It matched every element,
@@ -511,29 +684,6 @@ function matchAt(el,parts,i){
  if(comb==='~'){for(n=prevEl(el);n;n=prevEl(n))if(matchAt(n,parts,i-1))return true;return false;}
  for(n=el.parentNode;n&&(n.nodeType===1||n===SCOPE);n=n.parentNode)if(matchAt(n,parts,i-1))return true;
  return false;}
-/* A selector becomes a list of groups, each a list of compounds carrying
-   the combinator that joins it to the one before. The combinator used to
-   be split out and thrown away, so a child selector matched any
-   descendant and a sibling selector matched nothing at all. */
-/* Split on a character only where it is not inside brackets, parentheses
-   or quotes: a regex split breaks [rel~="b"] at the ~ and :not(a,b) at
-   the comma, and both are ordinary selectors. */
-function splitTop(s,chars,keep){
- var out=[],buf='',depth=0,quote=null,i,ch;
- for(i=0;i<s.length;i++){
-  ch=s.charAt(i);
-  if(ch==='\\'){var el=escLen(s,i);buf+=s.substr(i,el);i+=el-1;continue;}
-  if(quote!==null){buf+=ch;if(ch===quote)quote=null;continue;}
-  if(ch==='"'||ch==="'"){quote=ch;buf+=ch;continue;}
-  if(ch==='['||ch==='('){depth++;buf+=ch;continue;}
-  if(ch===']'||ch===')'){depth--;buf+=ch;continue;}
-  if(depth===0&&chars.indexOf(ch)>=0){
-   if(buf.replace(/^\s+|\s+$/g,'')!=='')out.push(buf.replace(/^\s+|\s+$/g,''));
-   if(keep&&ch!==' '&&ch!=='\t'&&ch!=='\n'&&ch!=='\r'&&ch!=='\f')out.push(ch);
-   buf='';continue;}
-  buf+=ch;}
- if(buf.replace(/^\s+|\s+$/g,'')!=='')out.push(buf.replace(/^\s+|\s+$/g,''));
- return out;}
 /* Compiled selectors, by their text (VitaSurf). Every querySelector,
    matches and closest used to parse its selector afresh, and closest
    did so once per ancestor; a GitHub hydration job spent 7.8 seconds
@@ -584,18 +734,16 @@ function tagFast(el,sel,mode){
  if(g===undefined||!g.bare)return undefined;
  if(++compiledHits>=256)countHits();
  return tagQuery(el,g.bare.tag,mode);}
-function compileUncached(selector){
- var out=[];
- splitTop(String(selector),',',false).forEach(function(s){
-  var toks=splitTop(s,'>+~ \t\n\r\f',true),parts=[],comb=null,ok=true;
-  toks.forEach(function(t){
-   if(t==='>'||t==='+'||t==='~'){comb=t;return;}
-   var q=parseSimple(t);
-   if(q===null){ok=false;return;}
-   parts.push({sel:q,comb:comb});
-   comb=null;});
-  if(ok&&parts.length)out.push(parts);});
- return out;}
+function compileUncached(text){
+ if(text.indexOf('/*')>=0)text=text.replace(/"(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|\/\*[^]*?(?:\*\/|$)/g,
+  function(m){return m.charAt(0)==='/'?'':m;});
+ return parseList(text,0,false,false);}
+/* What a selector that is none throws, from the method asked. */
+function badSelector(sel,method,root){
+ var t=root.nodeType;
+ return new W.DOMException("Failed to execute '"+method+"' on '"+
+  (t===9?'Document':t===11?'DocumentFragment':'Element')+"': "+
+  (/^\s*$/.test(sel)?'The provided selector is empty.':"'"+sel+"' is not a valid selector."),'SyntaxError');}
 function isInside(root,el){if(root.nodeType===9)return true;var n=el.parentNode;while(n){if(n===root)return true;n=n.parentNode;}return false;}
 /* Whether the tree under root is the document's. getElementById and the
    C-side tree walk both search the document, so a detached subtree -- a
@@ -616,8 +764,8 @@ function walkElements(root,out){var c=root.childNodes,i;
  return out;}
 function select(root,sel,all){
  var groups=compile(String(sel)),out=[];
+ if(groups.bad)throw badSelector(String(sel),all?'querySelectorAll':'querySelector',root);
  SCOPE=scopeOf(root);
- if(!groups.length)return out;
  var live=isPageRoot(root)||inDocument(root);
  /* one group ending in an id: ask the document directly */
  if(live&&groups.length===1){var key=groups[0][groups[0].length-1].sel;
@@ -646,13 +794,17 @@ function matchesAny(el,groups){
  return false;}
 P.matches=P.webkitMatchesSelector=P.msMatchesSelector=function(sel){
  var f=tagFast(this,sel,0);if(f!==undefined)return f;
- selCount(4);SCOPE=this;return matchesAny(this,compile(String(sel)));};
+ selCount(4);
+ var groups=compile(String(sel));
+ if(groups.bad)throw badSelector(String(sel),'matches',this);
+ SCOPE=this;return matchesAny(this,groups);};
 /* closest compiles once and walks up in place (VitaSurf); it called
    matches per ancestor, a cache lookup and a crossing into C each. A
    bare tag -- closest('details'), GitHub's components asking for their
    own element -- is walked in C without a wrapper per ancestor. */
 P.closest=function(sel){
  var groups=compile(String(sel)),n=this,steps=0;
+ if(groups.bad)throw badSelector(String(sel),'closest',this);
  SCOPE=this;
  if(groups.bare&&typeof NV.__vitaClosestTag==='function')
   return NV.__vitaClosestTag(this,groups.bare.tag,groups.bare.tagUpper);
@@ -1287,13 +1439,16 @@ var D=document;
 D.querySelectorAll=function(s){
  var r=D.documentElement,out;
  if(!r)return [];
- out=r.querySelectorAll(s);
- try{if(r.matches(s))out=[r].concat(out);}catch(e){}
+ try{out=r.querySelectorAll(s);if(r.matches(s))out=[r].concat(out);}
+ catch(e){throw docSelector(e,s,'querySelectorAll');}
  return out;};
+/* the error a search of the document element threw, as the document's */
+function docSelector(e,s,method){
+ return e instanceof W.DOMException?badSelector(String(s),method,D):e;}
 D.querySelector=function(s){
  var r=D.documentElement;
  if(!r)return null;
- try{if(r.matches(s))return r;}catch(e){}
+ try{if(r.matches(s))return r;}catch(e){throw docSelector(e,s,'querySelector');}
  return r.querySelector(s);};
 D.getElementsByClassName=function(c){return D.querySelectorAll('.'+c);};
 /* the root's first head child, as the specification has it: this was a
@@ -9721,8 +9876,8 @@ docOverride('title',titleGet,titleSet);
   /* the document element is in the document's own search, but not in
      its own subtree search */
   if(m==='querySelector'&&de.matches&&arguments[0]){
-   try{if(de.matches(arguments[0]))return de;}catch(e){}}
-  return orig.apply(de,arguments);};});
+   try{if(de.matches(arguments[0]))return de;}catch(e){throw docSelector(e,arguments[0],m);}}
+  try{return orig.apply(de,arguments);}catch(e){throw docSelector(e,arguments[0],m);}};});
 /* The four selector calls as native functions (VitaSurf): a selector of
    type, #id, .class and [attribute] tests is answered in C without a
    JavaScript frame, and anything else is handed to the function each

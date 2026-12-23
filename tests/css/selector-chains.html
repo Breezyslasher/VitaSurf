@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<title>Selectors that go back for another ancestor</title>
+<!-- The nearest ancestor or sibling a compound matches is not always the
+     one the rest of a selector is found from, :has() takes selectors with
+     combinators in them, and :not() takes :is() and :not() with some. Each
+     by a style sheet, matches() and querySelectorAll(). What is wanted is
+     what Chrome matches. -->
+<style id=s></style>
+<div id=t>
+<div class=p><i class=s></i><div class=q><div><div class=q><div class=r></div></div></div></div></div>
+<div class=k><div class=p><div class=m></div><div class=n></div></div></div>
+<div class=k><div class=a></div><div class=b></div><div class=x></div><div class=b></div><div class=n></div></div>
+<div class="w z"><div class=z><div class=b></div></div><div class=z><div class=b></div><div class=x><i class=y></i></div><div class=b></div></div><div class=y></div></div>
+<div class=w><div class=z><p class="b a"></p><div class="z w"><div class=b></div></div></div><div class="x a"></div></div>
+</div>
+<script>
+var L = [[".p > .q .r","5"],
+ [".s + .q .r","5"],
+ [".s ~ .q .r","5"],
+ [".p > .q > div .r","5"],
+ [".k .p > .m ~ .n","9"],
+ [".a + .b ~ .n","15"],
+ [".z:not(:has(.x)) .b","18,27,29"],
+ [".z:has(+ .z) .b","18"],
+ [".z:has(.x):has(.y) .b","18,20,23"],
+ [".w:has(.x .y) .b","18,20,23"],
+ [".w:has(> .z > .x) .b","18,20,23"],
+ [".w:has(.x + .b)","16"],
+ [".w:has(.z ~ .y)","16"],
+ [".w:has(.m ~ .n, .x > .y)","16"],
+ [".a:not(:not(.b))","27"],
+ [".b:not(.b:is(.z > .b, .q .b))","12,14"],
+ [".b:not(.z:not(.w) .b)","12,14"],
+ [".b:not(.z:not(:has(.x)) .b)","12,14,20,23"],
+ [".b:is(.z:nth-child(2n+1) > .b, .q)","18,27"],
+ [".x:is(:nth-child(2n), .y)","21,30"],
+ [".a ~ .b:is(.k .b)","12,14"],
+ [".m + .n:is(.p > .n):is(.k .n)","9"],
+ [".k > .m:is(.p .m, .k .m) ~ .n",""],
+ [".k:not(.p):has(.n):not(:has(.x))","6"],
+ [":is(.k, .p):has(.n) > .n","9,15"]];
+document.getElementById('s').textContent = L.map(function (c, i) { return c[0] + ' { z-index: ' + (i + 1) + '; --s' + i + ': ' + (i + 1) + ' }'; }).join('\n');
+var t = document.getElementById('t'), all = [].slice.call(t.querySelectorAll('*'));
+L.forEach(function (c, i) {
+  var css = [], m = [], q = [].map.call(t.querySelectorAll(c[0]), function (e) { return all.indexOf(e); });
+  all.forEach(function (e, k) {
+    /* a custom property is inherited: only where the parent's is not it */
+    var v = getComputedStyle(e).getPropertyValue('--s' + i).trim();
+    if (v) css.push(k);
+    if (e.matches(c[0])) m.push(k);
+  });
+  var under = m.length ? all.map(function (e, k) { return k; }).filter(function (k) {
+    return m.some(function (j) { return all[j].contains(all[k]); }); }).join() : '';
+  var ok = m.join() === c[1] && q.join() === c[1] && css.join() === under;
+  console.log((ok ? 'PASS ' : 'FAIL ') + c[0] + (ok ? '' : ': matches ' + m + ', querySelectorAll ' + q + ', the sheet ' + css + '; want ' + c[1]));
+});
+</script>

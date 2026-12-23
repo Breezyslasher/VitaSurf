@@ -83,6 +83,8 @@ The prelude's selector engine, which answers what the C one cannot (pseudo-class
 
 The structural pseudo-classes are answered in C too (`sel_parse_pos`, `sel_match_pos`): `:first-child`, `:last-child`, `:only-child`, their `-of-type` forms, `:root`, and `:nth-child()`, `:nth-last-child()`, `:nth-of-type()` and `:nth-last-of-type()` with an+b read as the prelude's `nthOk` reads it, alone, in `:not()` and with any combinator; a place is counted from the sibling whose place was found last while the tree keeps its shape (`sel_place`), as a query walks in order. Any of them had sent the whole query to the prelude: The Verge's `.duet--navigation--footer > *:first-child` took 150 ms a call in build 807's log.
 
+The prelude parses a selector by hand (`parseList`, `parseCompound`, `parsePseudo`) and takes what Chrome takes: anything else throws a SyntaxError from the method asked, which jQuery catches to answer `:visible`, `:contains()` and `:eq()` itself, where each had matched every element. The C parser takes a subset and must refuse, not accept, what is invalid. `tests/dom/selector-syntax.html` has Chrome's answer for 136 selectors and for each state pseudo-class over a form.
+
 40 seeds of 300 random selectors over trees of 400 to 700 elements gave every answer the prelude gave; five queries over 3000 elements went from 23 ms to 1 ms natively, and asked forty times from 800 ms to 4 ms, the kept answer serving a query asked again (`tests/dom/structural-selectors.html`, `tests/bench/structural-queries.html`). `:nth-child(An+B of S)` and `:nth-last-child()`'s are the prelude's, counted among the siblings S matches (`ofIndex`), where `of S` had matched nothing.
 
 ## The window's objects
