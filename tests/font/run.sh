@@ -2,7 +2,8 @@
 # Build and run the font tests against NetSurf's FreeType backend, the code
 # the Vita lays text out with: fonttest.c (the advance cache gives what
 # FreeType gives, and a character with no glyph does not hang) and
-# fallback-test.c (a character a web font lacks comes from the next face).
+# fallback-test.c (a character a web font lacks comes from the next face);
+# and canvas-text-test.c, vita/js/canvas.c's text, and any drawing at all.
 # Needs tests/harness/build.sh run once, for its objects and libraries.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,7 +23,11 @@ for f in SANS_SERIF SANS_SERIF_BOLD SANS_SERIF_ITALIC SANS_SERIF_ITALIC_BOLD \
 done > "$WORK/defs.h"
 
 bad=0
-for t in fonttest fallback-test; do
+for t in fonttest fallback-test canvas-text-test; do
+    more=()
+    [ "$t" = canvas-text-test ] && more=(-fsanitize=undefined -I"$ROOT" \
+        -I"$ROOT/vita/js" -I"$ROOT/vita/platform" -DVITASURF=1 \
+        -lpng -ljpeg)
     # shellcheck disable=SC2046
     gcc -O1 -g -Wall -fsanitize=address -o "$WORK/$t" \
         "$ROOT/tests/font/$t.c" "$ROOT/tests/font/fontstubs.c" \
@@ -32,6 +37,7 @@ for t in fonttest fallback-test; do
         "$NS/frontends/framebuffer/font_freetype.c" \
         "$NS/build/Linux-monkey/utils_utf8.o" \
         -L"$OUT/lib" -lnsutils -lparserutils -lnslog -lwapcaplet \
+        "${more[@]}" -L"$OUT/lib" -ldom -lwapcaplet \
         $(pkg-config --libs freetype2) -lm
     ASAN_OPTIONS=detect_leaks=0 "$WORK/$t" "$FONTS" || bad=1
 done

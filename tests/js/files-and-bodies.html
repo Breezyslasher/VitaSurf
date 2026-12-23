@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Blobs, files and bodies</title>
+<!-- Blob, File and FileReader, a Response's and a
+Request's body of each kind, and blob: addresses fetched, shown and framed. The
+answers are Chrome's. -->
+<script>
+var WANT={
+"blob type":"[\"text/plain\",\"\",5,0,5]",
+"blob bad":"\"!TypeError: Failed to construct 'Blob'\"",
+"blob bad2":"\"!TypeError: Failed to construct 'Blob'\"",
+"blob set":"2",
+"file":"[\"n/\u00e9.txt\",2,\"text/x\",5,\"[object File]\",true,[],\"\"]",
+"file bad":"\"!TypeError: Failed to construct 'File'\"",
+"own":"[[],[],2,1]",
+"reader busy":"\"!InvalidStateError: Failed to execute 'readAsText' on 'FileReader'\"",
+"reader bad":"\"!TypeError: Failed to execute 'readAsText' on 'FileReader'\"",
+"resp null":"\"\"",
+"fetch revoked":"\"!!TypeError: Failed to fetch\"",
+"resp json bad":"\"SyntaxError\"",
+"resp str":"[2,\"text/plain;charset=utf-8\"]",
+"resp usp":"[\"2\",\"application/x-www-form-urlencoded;charset=UTF-8\"]",
+"req json":"{\"a\":1}",
+"xhr blob":"[200,2,\"t/u\"]",
+"resp stream":"\"streamed\"",
+"img revoked":"\"err\"",
+"img none":"\"err\"",
+"resp stream2":"2",
+"slice":"[\"ell\",\"world\",\"\",\"hello\",\"\",\"x/y\"]",
+"reader url":"\"data:application/octet-stream;base64,/wAB\"",
+"reader url2":"\"data:image/png;base64,\"",
+"reader ab":"[3,\"[object ArrayBuffer]\"]",
+"reader bin":"\"\u00c3\u00a9\"",
+"reader enc":"\"\u00e9\"",
+"reader enc2":"\"\ufffd\"",
+"clone":"[\"n\",\"a/b\",9,[200,201]]",
+"fetch blob":"[200,\"t/u\",\"3\",\"t/u\",3]",
+"reader":"[1,[\"loadstart\",0,3,true,1,true,null],[\"progress\",3,3,true,1,true,null],[\"load\",3,3,true,2,true,\"h\u00e9\"],[\"loadend\",3,3,true,2,true,\"h\u00e9\"]]",
+"resp blob":"[\"hi\",\"text/x\"]",
+"resp fd":"[\"\u00e9\\\"\\r\\n\",\"q%22r.txt\",\"a/b\",2,true]",
+"req":"[3,\"q/r\"]",
+"idb":"[\"z\",\"k/l\",200]",
+"reader abort":"[\"abort\",\"loadend\",2,\"AbortError\",null]"};
+var LEFT=new Set(Object.keys(WANT));
+setTimeout(()=>LEFT.forEach(n=>console.log("FAIL "+n+": no answer")),4000);
+function say(n,v){v=JSON.stringify(v===undefined?null:v);var ok=v===WANT[n];LEFT.delete(n);console.log((ok?'PASS ':'FAIL ')+n+(ok?'':': '+v+', not '+WANT[n]));}
+function err(e){return e.name+': '+String(e.message).split(':')[0];}
+function L(n,f){
+ var v;
+ if(typeof f!=='function'){say(n,f);return;}
+ try{v=f();}catch(e){v='!'+err(e);}
+ if(v&&v.then)v.then(x=>say(n,x),e=>say(n,'!!'+err(e)));else say(n,v);}
+</script>
+<body><script>
+L('blob type',()=>[new Blob([],{type:'Text/PLAIN'}).type,new Blob([],{type:'é'}).type,new Blob(['é',new Uint8Array([1,2]),new Blob(['z'])]).size,new Blob().size,new Blob(['a\r\nb\rc'],{endings:'native'}).size]);
+L('blob bad',()=>new Blob('abc'));L('blob bad2',()=>new Blob({}));L('blob set',()=>new Blob(new Set(['a','b'])).size);
+L('slice',()=>{var b=new Blob(['hello world'],{type:'a/b'});return Promise.all([b.slice(1,4).text(),b.slice(-5).text(),b.slice(3,1).text(),b.slice(0,-6,'X/Y').text()]).then(r=>r.concat(b.slice(1).type,b.slice(1,2,'X/Y').type));});
+L('file',()=>{var f=new File(['ab'],'n/é.txt',{type:'text/x',lastModified:5});return [f.name,f.size,f.type,f.lastModified,String(f),f instanceof Blob,Object.keys(f),f.webkitRelativePath];});
+L('file bad',()=>new File(['a']));L('own',()=>[Object.keys(new Blob(['x'])),Object.keys(new FileReader()),FileReader.DONE,new FileReader().LOADING]);
+L('reader',()=>new Promise(r=>{var x=new FileReader(),o=[];['loadstart','progress','load','loadend','error','abort'].forEach(t=>x.addEventListener(t,e=>o.push([t,e.loaded,e.total,e.lengthComputable,x.readyState,e.target===x,x.result])));x.onloadend=()=>setTimeout(()=>r(o),0);x.readAsText(new Blob(['hé']));o.push(x.readyState);}));
+L('reader url',()=>new Promise(r=>{var x=new FileReader();x.onload=()=>r(x.result);x.readAsDataURL(new Blob([new Uint8Array([255,0,1])]));}));
+L('reader url2',()=>new Promise(r=>{var x=new FileReader();x.onload=e=>r(e.target.result);x.readAsDataURL(new Blob([],{type:'image/png'}));}));
+L('reader ab',()=>new Promise(r=>{var x=new FileReader();x.onload=()=>r([x.result.byteLength,String(x.result)]);x.readAsArrayBuffer(new Blob(['abc']));}));
+L('reader bin',()=>new Promise(r=>{var x=new FileReader();x.onload=()=>r(x.result);x.readAsBinaryString(new Blob(['é']));}));
+L('reader enc',()=>new Promise(r=>{var x=new FileReader();x.onload=()=>r(x.result);x.readAsText(new Blob([new Uint8Array([233])]),'latin1');}));
+L('reader enc2',()=>new Promise(r=>{var x=new FileReader();x.onload=()=>r(x.result);x.readAsText(new Blob([new Uint8Array([233])],{type:'text/plain;charset=iso-8859-1'}));}));
+L('reader busy',()=>{var x=new FileReader();x.readAsText(new Blob(['a']));x.readAsText(new Blob(['a']));});
+L('reader bad',()=>new FileReader().readAsText('x'));
+L('reader abort',()=>new Promise(r=>{var x=new FileReader(),o=[];['loadstart','load','loadend','abort'].forEach(t=>x['on'+t]=()=>o.push(t));x.readAsText(new Blob(['a']));x.abort();o.push(x.readyState,x.error&&x.error.name,x.result);setTimeout(()=>r(o),50);}));
+L('resp blob',()=>{var r=new Response(new Blob(['hi'],{type:'text/x'}));return r.text().then(t=>[t,r.headers.get('content-type')]);});
+L('resp str',()=>{var r=new Response('hi');return r.blob().then(b=>[b.size,b.type]);});
+L('resp usp',()=>{var r=new Response(new URLSearchParams('a=1&b=2'));return r.formData().then(b=>[b.get('b'),r.headers.get('content-type')]);});
+L('resp fd',()=>{var f=new FormData();f.append('x','é"\n');f.append('f',new Blob(['zz'],{type:'a/b'}),'q"r.txt');var r=new Response(f);return r.formData().then(b=>[b.get('x'),b.get('f').name,b.get('f').type,b.get('f').size,/^multipart\/form-data; boundary=----WebKit/.test(r.headers.get('content-type'))]);});
+L('resp stream',()=>new Response(new Response('streamed').body).text());
+L('resp stream2',()=>new Response(new ReadableStream({start(c){c.enqueue(new Uint8Array([65]));c.enqueue(new Uint8Array([66]));c.close();}})).arrayBuffer().then(b=>b.byteLength));
+L('resp null',()=>new Response(null).text());L('resp json bad',()=>new Response('{').json().then(0,e=>e.name));
+L('req',()=>{var r=new Request('/x',{method:'POST',body:new Blob(['abc'],{type:'q/r'})});return r.arrayBuffer().then(b=>[b.byteLength,r.headers.get('content-type')]);});
+L('req json',()=>new Request('/x',{method:'POST',body:'{"a":1}'}).json());
+L('fetch blob',()=>fetch(URL.createObjectURL(new Blob(['abc'],{type:'t/u'}))).then(r=>r.blob().then(b=>[r.status,r.headers.get('content-type'),r.headers.get('content-length'),b.type,b.size])));
+L('fetch revoked',()=>{var u=URL.createObjectURL(new Blob(['abc']));URL.revokeObjectURL(u);return fetch(u);});
+L('xhr blob',()=>new Promise((r,n)=>{var x=new XMLHttpRequest();x.open('GET',URL.createObjectURL(new Blob([new Uint8Array([200,1])],{type:'t/u'})));x.responseType='arraybuffer';x.onload=()=>r([x.status,x.response.byteLength,x.getResponseHeader('content-type')]);x.onerror=()=>r('err');x.send();}));
+L('clone',()=>{var f=structuredClone(new File([new Uint8Array([200,201])],'n',{type:'a/b',lastModified:9}));return f.arrayBuffer().then(b=>[f.name,f.type,f.lastModified,Array.from(new Uint8Array(b))]);});
+L('img revoked',()=>new Promise(r=>{var i=new Image(),u=URL.createObjectURL(new Blob(['<svg xmlns="http://www.w3.org/2000/svg" width="12" height="9"/>'],{type:'image/svg+xml'}));i.onload=()=>r(i.naturalWidth);i.onerror=()=>r('err');i.src=u;URL.revokeObjectURL(u);}));
+L('img none',()=>new Promise(r=>{var i=new Image();i.onload=()=>r(1);i.onerror=()=>r('err');i.src='blob:null/11111111-2222-3333-4444-555555555555';}));
+L('idb',()=>new Promise(r=>{var q=indexedDB.open('fx',1);q.onupgradeneeded=()=>q.result.createObjectStore('s');q.onerror=()=>r('noidb');q.onsuccess=()=>{var t=q.result.transaction('s','readwrite'),s=t.objectStore('s');s.put(new File([new Uint8Array([200])],'z',{type:'k/l'}),1);t.oncomplete=()=>{q.result.transaction('s').objectStore('s').get(1).onsuccess=e=>e.target.result.arrayBuffer().then(b=>r([e.target.result.name,e.target.result.type,new Uint8Array(b)[0]]));};};}));
+</script>

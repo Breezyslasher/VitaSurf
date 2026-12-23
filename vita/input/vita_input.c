@@ -2074,6 +2074,13 @@ void vita_input_load_finished(struct gui_window *gw)
 	nsurl *url = NULL;
 	unsigned int ms;
 
+	/* a page opened it for what turned out to be a download: there is
+	   nothing to show in it */
+	if (gw->bw != NULL && gw->bw->opener_id != 0 &&
+	    gw->bw->current_content == NULL &&
+	    gw->bw->loading_content == NULL) {
+		vita_window_close(gw);
+	}
 	if (gw != the_gw || load_started_us == 0) {
 		return;
 	}
@@ -3599,9 +3606,96 @@ struct gui_window *vita_input_window(void)
 	return the_gw;
 }
 
+/* the most windows there are at once, and the heap another wants, in KB:
+   as win_vita_win_open has them, for those script opens */
+#define WINDOWS_MAX 4
+#define WINDOWS_HEAP_KB (48 * 1024)
+
+void vita_window_front(struct gui_window *gw)
+{
+	if (gw == NULL) {
+		return;
+	}
+	if (gw != the_gw) {
+		/* nothing of the one before it goes on over this one */
+		if (the_gw != NULL) {
+			drop_focus();
+			fling.on = false;
+			press_drag.live = false;
+			caret_active = false;
+			framebuffer_schedule(-1, check_stuck, the_gw);
+			framebuffer_schedule(-1, check_ask, the_gw);
+		}
+		load_started_us = 0;
+		if (load_url != NULL) {
+			nsurl_unref(load_url);
+			load_url = NULL;
+		}
+		load_from_content = NULL;
+		the_gw = gw;
+	}
+	fb_window_show(gw);
+}
+
+static void close_window(void *p)
+{
+	struct browser_window *bw = browser_window_by_id(
+			(unsigned int)(uintptr_t)p);
+
+	if (bw != NULL && browser_window_top(1) != NULL) {
+		vita_log("window %u closed", bw->window_id);
+		browser_window_destroy(bw);
+	}
+}
+
+void vita_window_close(struct gui_window *gw)
+{
+	if (gw != NULL && gw->bw != NULL) {
+		framebuffer_schedule(0, close_window,
+				     (void *)(uintptr_t)gw->bw->window_id);
+	}
+}
+
+bool vita_window_new(const char *address)
+{
+	struct browser_window *bw = NULL;
+	nsurl *url = NULL;
+	bool made;
+	int n = 0;
+
+	while (browser_window_top(n) != NULL) {
+		n++;
+	}
+	if (n >= WINDOWS_MAX || vita_heap_free_kb() < WINDOWS_HEAP_KB ||
+	    nsurl_create(address, &url) != NSERROR_OK) {
+		return false;
+	}
+	made = browser_window_create(BW_CREATE_HISTORY | BW_CREATE_FOREGROUND,
+				     url, NULL, NULL, &bw) == NSERROR_OK;
+	nsurl_unref(url);
+	return made;
+}
+
+void vita_input_detach(struct gui_window *gw)
+{
+	struct browser_window *from;
+
+	framebuffer_schedule(-1, check_stuck, gw);
+	framebuffer_schedule(-1, check_ask, gw);
+	framebuffer_schedule(-1, solver_poll, gw);
+	if (gw != the_gw) {
+		return;
+	}
+	/* back to the one that opened it, or whichever was last shown */
+	from = gw->bw != NULL ? browser_window_by_id(gw->bw->opener_id) : NULL;
+	drop_focus();
+	the_gw = NULL;
+	vita_window_front(from != NULL ? from->window : fb_window_first());
+}
+
 void vita_input_attach(struct gui_window *gw)
 {
-	the_gw = gw;
+	vita_window_front(gw);
 	vita_log("input: attached to window, pointer mode %s",
 		 pointer_mode ? "on" : "off");
 	if (!tick_running) {
@@ -3705,6 +3799,9 @@ bool vita_input_global_key(const nsfb_event_t *event)
 		if (down && browser_window_history_back_available(the_gw->bw)) {
 			drop_focus();
 			browser_window_history_back(the_gw->bw, false);
+		} else if (down && the_gw->bw->opener_id != 0) {
+			/* back from a window a page opened is out of it */
+			vita_window_close(the_gw);
 		}
 		return true;
 

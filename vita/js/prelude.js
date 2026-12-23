@@ -1190,6 +1190,7 @@ function otherActivation(el){
   if(el.disabled)return null;
   t=String(el.type||'').toLowerCase();
   if(tag==='BUTTON'&&t==='')t='submit';
+  if(tag==='INPUT'&&t==='file')return {kind:'file',el:el};
   form=el.form;
   /* a button that names a popover shows or hides it, unless it
      submits a form (VitaSurf) */
@@ -1349,6 +1350,7 @@ function runActivation(a){
   var open=!a.el.hasAttribute('open');
   if(open)a.el.setAttribute('open','');else a.el.removeAttribute('open');
   fireSimple(a.el,'toggle');return;}
+ if(a.kind==='file'){pickFiles(a.el);return;}
  if(a.kind==='label'){
   /* the label passes the click on to the control it names */
   if(a.control&&a.control.click)a.control.click();return;}
@@ -1452,7 +1454,7 @@ Object.defineProperty(NV,'__vitaActivate',{configurable:true,
  value:function(n,x,y){
   var a=activationTarget(n),c,t,ev;
   if(!a)return;
-  if(a.kind==='details'||a.kind==='popover'){runActivation(a);return;}
+  if(a.kind==='details'||a.kind==='popover'||a.kind==='file'){runActivation(a);return;}
   if(a.kind!=='label'||!(c=a.control)||c===n||c.disabled)return;
   t=String(c.type||'').toLowerCase();
   if(c.tagName==='TEXTAREA'||c.tagName==='SELECT'||(c.tagName==='INPUT'&&
@@ -1999,11 +2001,11 @@ Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,ge
 /* Frame relationships. Scripts test self !== top to find out whether they
    are framed, and a missing top is a ReferenceError that takes the script
    out: Google's page header does exactly that. */
-W.frames=W;W.opener=null;
+W.frames=W;
 try{Object.defineProperty(W,'length',{configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
 W.screen={colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
 [['width',960],['availWidth',960],['height',544],['availHeight',544]].forEach(function(e){Object.defineProperty(W.screen,e[0],{configurable:true,enumerable:true,get:function(){return Math.round(e[1]/deviceRatio());}});});
-W.focus=W.blur=W.stop=W.print=W.close=function(){};W.open=function(){return null;};
+W.focus=W.blur=W.stop=W.print=function(){};
 function scrollArgs(a,b){if(a&&typeof a==='object')return [Number(a.left)||0,Number(a.top)||0];return [Number(a)||0,Number(b)||0];}
 W.scrollTo=W.scroll=function(a,b){var p=scrollArgs(a,b);NV.__vitaScrollTo(p[0],p[1]);};
 W.scrollBy=function(a,b){var p=scrollArgs(a,b),s=viewport();NV.__vitaScrollTo(s[0]+p[0],s[1]+p[1]);};
@@ -3093,7 +3095,7 @@ W.TouchList=Array;/* a DataTransfer's drag data store, as the HTML standard has 
 var DT=new WeakMap();
 function dtFormat(f){f=String(f).toLowerCase();
  return f==='text'?'text/plain':f==='url'?'text/uri-list':f;}
-W.DataTransfer=function(){DT.set(this,{d:[],files:[]});};
+W.DataTransfer=function(){DT.set(this,{d:[],files:[],list:null});};
 (function(p){
  function st(o){var x=DT.get(o);if(!x)throw new TypeError('Illegal invocation');return x;}
  function acc(k,g,set){Object.defineProperty(p,k,{configurable:true,enumerable:true,get:g,set:set});}
@@ -3102,9 +3104,9 @@ W.DataTransfer=function(){DT.set(this,{d:[],files:[]});};
     for both, as Chrome's made by its constructor does */
  acc('dropEffect',function(){st(this);return 'none';},function(){st(this);});
  acc('effectAllowed',function(){st(this);return 'none';},function(){st(this);});
- acc('items',function(){var x=st(this);return x.items||(x.items=[]);});
+ acc('items',function(){var x=st(this);return x.items||(x.items=dtItems(x));});
  acc('types',function(){return Object.freeze(st(this).d.map(function(e){return e[0];}));});
- acc('files',function(){return st(this).files;});
+ acc('files',function(){var x=st(this);return x.list||(x.list=fileList(x.files));});
  meth('getData',function(f){var d=st(this).d,i,url=String(f).toLowerCase()==='url',v='';f=dtFormat(f);
   for(i=0;i<d.length;i++)if(d[i][0]===f){v=d[i][1];break;}
   /* url is the list's first URL, a line that is not a comment */
@@ -3118,6 +3120,37 @@ W.DataTransfer=function(){DT.set(this,{d:[],files:[]});};
   x.d=x.d.filter(function(e){return e[0]!==f;});});
  meth('setDragImage',function(){});
 })(W.DataTransfer.prototype);
+/* its items: the strings, then the files, as a list that follows them; a
+   page makes a DataTransfer to put files of its own in an input */
+function dtItems(x){
+ var l=Object.create(W.DataTransferItemList.prototype);
+ function all(){
+  return x.d.map(function(e){return dtItem('string',e[0],e[1]);})
+   .concat(x.files.map(function(f){return dtItem('file',f.type,f);}));}
+ function fresh(){
+  var a=all(),i;
+  for(i=0;i in l;i++)delete l[i];
+  a.forEach(function(e,i){Object.defineProperty(l,i,{value:e,configurable:true,enumerable:true});});
+  x.list=null;}
+ Object.defineProperties(l,{
+  length:{get:function(){return x.d.length+x.files.length;}},
+  add:{value:function(data,type){
+   if(data instanceof W.File){x.files.push(data);fresh();return l[l.length-1];}
+   type=String(type);
+   if(x.d.some(function(e){return e[0]===type;}))throw new DOMException("Failed to execute 'add' on 'DataTransferItemList': An item already exists for type '"+type+"'.",'NotSupportedError');
+   x.d.push([type,String(data)]);fresh();return l[x.d.length-1];}},
+  remove:{value:function(i){i=Number(i)>>>0;
+   if(i<x.d.length)x.d.splice(i,1);else x.files.splice(i-x.d.length,1);fresh();}},
+  clear:{value:function(){x.d=[];x.files.length=0;fresh();}}});
+ fresh();
+ return l;}
+function dtItem(kind,type,v){
+ var o=Object.create(W.DataTransferItem.prototype);
+ Object.defineProperties(o,{kind:{value:kind},type:{value:type},
+  getAsFile:{value:function(){return kind==='file'?v:null;}},
+  getAsString:{value:function(cb){if(kind==='string'&&typeof cb==='function')
+   setTimeout(function(){cb(v);},0);}}});
+ return o;}
 /* document and window need prototypes of their own. Both used to report
  * Object.prototype, because each is a plain object here and that is what
  * it inherits from. A polyfill that patches Document.prototype and
@@ -3465,6 +3498,7 @@ function portMove(list,Ctor){
   n._peer=o._peer;if(o._peer)o._peer._peer=n;
   n._q=o._q;o._peer=null;o._q=[];o._l=[];o._on=null;
   return n;});}
+NV.__vitaPortMove=portMove;
 function MessagePort(){
  Object.defineProperties(this,{_peer:{value:null,writable:true},
   _l:{value:[],writable:true},_q:{value:[],writable:true},
@@ -3487,10 +3521,8 @@ MessagePort.prototype._flush=function(){
 MessagePort.prototype.postMessage=function(data,transfer){
  var p=this._peer,ports;
  if(!p)return;
- ports=portList(transfer&&!Array.isArray(transfer)&&transfer.transfer?transfer.transfer:transfer);
- if(!ports.length){try{data=W.structuredClone(data);}catch(e){}}
- else ports=portMove(ports,p.constructor);
- p._q.push({data:data,ports:ports});
+ ports=NV.__vitaCloneFor(data,transfer,p.constructor);
+ p._q.push(ports);
  p._flush();};
 Object.defineProperty(MessagePort.prototype,'onmessage',{configurable:true,
  get:function(){return this._on;},
@@ -3672,16 +3704,7 @@ _set:function(s){this.readyState=s;this._emit('readystatechange');},
 /* the body and the Content-Type it implies, as the Fetch standard
    extracts a body: text is text/plain, a blob its own type, bytes none;
    the page's own Content-Type wins */
-_body:function(b){var type=null,data;
- if(b===undefined||b===null)data=null;
- else if(b instanceof URLSearchParams){type='application/x-www-form-urlencoded;charset=UTF-8';data=b.toString();}
- else if(b instanceof FormData){var mp=formMultipart(b._p);type=mp.type;data=mp.body;}
- /* bytes go to the network layer as an ArrayBuffer, every byte as it
-    is; a string goes as its UTF-8 */
- else if(W.Blob&&b instanceof W.Blob){if(b.type)type=b.type;var u=b._u;data=u.buffer.slice(u.byteOffset,u.byteOffset+u.length);}
- else if(b instanceof ArrayBuffer)data=b.slice(0);
- else if(ArrayBuffer.isView(b))data=b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
- else{type='text/plain;charset=UTF-8';data=String(b);}
+_body:function(b){var x=bodyOf(b),type=x.type,data=x.data;
  if(this._m!=='GET'&&this._m!=='HEAD'&&!this._has('Content-Type')){
   /* an empty value takes the network layer's own default away */
   this._h['Content-Type']=type||'';}
@@ -3704,6 +3727,13 @@ send:function(body){var self=this;if(this.readyState!==1)return;var data=this._b
    if(!du)done(0,'',new ArrayBuffer(0),'bad data URL',u0);
    else done(200,'content-type: '+du.type,du.bytes,null,u0);},0);
   return;}
+ /* and an object URL's is the blob it names */
+ if(/^blob:/i.test(this._u)){
+  var bo=blobTable()[this._u.split('#')[0]],bu=this._u;
+  setTimeout(function(){
+   if(!bo||!bo._u)done(0,'',new ArrayBuffer(0),'no such object URL',bu);
+   else done(200,(bo.type?'content-type: '+bo.type+'\n':'')+'content-length: '+bo.size,bodyOf(bo).data,null,bu);},0);
+  return;}
  this._id=NV.__vitaFetch(this._u,this._m,hs,data,this.timeout|0,done);
  if(!this._id)setTimeout(function(){done(0,'',new ArrayBuffer(0),'request refused','');},0);},
 abort:function(){if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}if(this.readyState!==0&&this.readyState!==4){this.readyState=4;this.status=0;this._emit('readystatechange');this._emit('abort');this._emit('loadend');}this.readyState=0;},
@@ -3712,6 +3742,20 @@ getAllResponseHeaders:function(){return this._rh?this._rh.replace(/\n/g,'\r\n'):
 overrideMimeType:function(t){
  if(this.readyState>=3)throw new DOMException("Failed to execute 'overrideMimeType' on 'XMLHttpRequest': MimeType cannot be overridden when the state is LOADING or DONE.",'InvalidStateError');
  this._mt=String(t);}};
+/* a body as bytes in an ArrayBuffer, or as text, or null, and the type it
+   implies: a request's and a Response's both (VitaSurf) */
+function bodyOf(b){
+ var mp,u;
+ if(b===undefined||b===null)return {data:null,type:null};
+ if(b instanceof URLSearchParams)return {data:b.toString(),type:'application/x-www-form-urlencoded;charset=UTF-8'};
+ if(b instanceof FormData){mp=formMultipart(b._p);return {data:mp.body,type:mp.type};}
+ /* bytes go to the network layer as an ArrayBuffer, every byte as it
+    is; a string goes as its UTF-8 */
+ if(W.Blob&&b instanceof W.Blob){u=b._u;
+  return {data:u.buffer.slice(u.byteOffset,u.byteOffset+u.length),type:b.type||null};}
+ if(b instanceof ArrayBuffer)return {data:b.slice(0),type:null};
+ if(ArrayBuffer.isView(b))return {data:b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength),type:null};
+ return {data:String(b),type:'text/plain;charset=UTF-8'};}
 /* what a response's type is, and the encoding it says its text is in */
 function xhrType(x){return String(x._mt||x.getResponseHeader('content-type')||'');}
 function xhrText(x){
@@ -4378,11 +4422,25 @@ Headers.prototype[Symbol.iterator]=Headers.prototype.entries;
 function Response(body,init){init=init||{};this.status=init.status===undefined?200:init.status;this.ok=this.status>=200&&this.status<300;this.statusText=init.statusText||'';this.headers=new Headers(init.headers);this.url=init.url||'';this.type='basic';this.redirected=false;this.bodyUsed=false;
  /* bytes when we were given bytes: text() decodes them, and anything
     that is not text keeps every byte it was sent */
- if(body instanceof ArrayBuffer){this._ab=body;this._b=null;}
- else if(ArrayBuffer.isView&&ArrayBuffer.isView(body)){
-  this._ab=body.buffer.slice(body.byteOffset,body.byteOffset+body.byteLength);
-  this._b=null;}
- else{this._ab=null;this._b=body===undefined||body===null?'':String(body);}}
+ if(body instanceof ArrayBuffer){this._ab=body;this._b=null;return;}
+ if(isStream(body)){this._ab=this._b=null;this._stream=body;return;}
+ var x=bodyOf(body);
+ if(typeof x.data==='object'&&x.data!==null){this._ab=x.data;this._b=null;}
+ else{this._ab=null;this._b=x.data===null?'':x.data;}
+ if(x.type!==null&&!this.headers.has('content-type'))this.headers.set('content-type',x.type);}
+function isStream(v){return typeof v==='object'&&v!==null&&typeof v.getReader==='function'&&
+ Object.prototype.toString.call(v)==='[object ReadableStream]';}
+NV.__vitaBodyOf=bodyOf;NV.__vitaIsStream=isStream;
+/* a stream given as a body, read to its end into bytes, then f */
+function bodyRead(r,f){
+ var parts=[],reader;
+ if(r._ab!==null||r._b!==null||!r._stream)return f();
+ reader=r._stream.getReader();
+ function next(){return reader.read().then(function(p){
+  if(!p.done){parts.push(typeof p.value==='string'?new TextEncoder().encode(p.value):p.value);return next();}
+  r._ab=new Blob(parts)._u.buffer;
+  return f();});}
+ return next();}
 Response.prototype._text=function(){
  if(this._b===null||this._b===undefined)
   this._b=new TextDecoder().decode(this._ab||new ArrayBuffer(0));
@@ -4393,28 +4451,64 @@ Response.prototype._buffer=function(){
  return e.buffer.slice(e.byteOffset,e.byteOffset+e.byteLength);};
 (function(){
  var proto={
-  text:function(){this.bodyUsed=true;return Promise.resolve(this._text());},
-  json:function(){var b=this._text();this.bodyUsed=true;
-   return new Promise(function(res,rej){
-    try{res(JSON.parse(b));}catch(e){rej(e);}});},
-  arrayBuffer:function(){this.bodyUsed=true;
-   return Promise.resolve(this._buffer());},
-  bytes:function(){this.bodyUsed=true;
-   return Promise.resolve(new Uint8Array(this._buffer()));},
-  blob:function(){var b=this._buffer(),ct=this.headers.get('content-type')||'';
-   this.bodyUsed=true;return Promise.resolve(new Blob([b],{type:ct}));},
-  formData:function(){var t=this._text();this.bodyUsed=true;
-   var f=new FormData();
-   new URLSearchParams(t).forEach(function(v,k){f.append(k,v);});
-   return Promise.resolve(f);},
+  text:function(){var r=this;r.bodyUsed=true;
+   return bodyRead(r,function(){return Promise.resolve(r._text());});},
+  json:function(){var r=this;r.bodyUsed=true;
+   return bodyRead(r,function(){return new Promise(function(res){res(JSON.parse(r._text()));});});},
+  arrayBuffer:function(){var r=this;r.bodyUsed=true;
+   return bodyRead(r,function(){return Promise.resolve(r._buffer());});},
+  bytes:function(){var r=this;r.bodyUsed=true;
+   return bodyRead(r,function(){return Promise.resolve(new Uint8Array(r._buffer()));});},
+  blob:function(){var r=this;r.bodyUsed=true;
+   return bodyRead(r,function(){
+    return Promise.resolve(new Blob([r._buffer()],{type:r.headers.get('content-type')||''}));});},
+  formData:function(){var r=this;r.bodyUsed=true;
+   return bodyRead(r,function(){return new Promise(function(res){
+    res(bodyForm(r._buffer(),r.headers.get('content-type')||''));});});},
   clone:function(){
    return new Response(this._ab||this._b,
     {status:this.status,statusText:this.statusText,headers:this.headers,
      url:this.url});}};
  Object.keys(proto).forEach(function(k){Response.prototype[k]=proto[k];});})();
 Response.error=function(){var r=new Response('',{status:0});r.type='error';return r;};Response.json=function(o,init){var r=new Response(JSON.stringify(o),init);if(!r.headers.has('content-type'))r.headers.set('content-type','application/json');return r;};
-function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:String(input);this.method=String(init.method||(from?from.method:'GET')).toUpperCase();this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||'same-origin';this.mode=init.mode||'cors';this.cache=init.cache||'default';this.redirect=init.redirect||'follow';this.signal=init.signal||null;this.bodyUsed=false;}
-Request.prototype={clone:function(){return new Request(this);},text:function(){return Promise.resolve(this._body==null?'':String(this._body));},json:function(){return this.text().then(JSON.parse);}};
+/* the FormData a body holds, by its type: multipart, or as a form's
+   address-like one */
+function bodyForm(buf,type){
+ var f=new FormData(),m=/^multipart\/form-data\b.*?;\s*boundary=(?:"([^"]+)"|([^;\s]+))/i.exec(type),
+  u,s,b,at,end,head,name,file,ct;
+ if(!m){
+  if(!/^application\/x-www-form-urlencoded\b/i.test(type))throw new TypeError('Failed to fetch');
+  new URLSearchParams(new TextDecoder().decode(buf)).forEach(function(v,k){f.append(k,v);});
+  return f;}
+ function utf8(t){var o=new Uint8Array(t.length),i;for(i=0;i<t.length;i++)o[i]=t.charCodeAt(i);
+  return new TextDecoder().decode(o);}
+ u=new Uint8Array(buf);s=latinOf(u);b='--'+(m[1]||m[2]);
+ at=s.indexOf(b);
+ while(at>=0&&s.substr(at+b.length,2)!=='--'){
+  at+=b.length+2;
+  end=s.indexOf('\r\n'+b,at);head=s.indexOf('\r\n\r\n',at);
+  if(end<0||head<0||head>end)throw new TypeError('Failed to fetch');
+  m=s.slice(at,head);
+  name=/;\s*name="([^"]*)"/i.exec(m);file=/;\s*filename="([^"]*)"/i.exec(m);
+  ct=/^content-type:\s*(.*)$/im.exec(m);
+  if(!name)throw new TypeError('Failed to fetch');
+  if(file)f.append(utf8(name[1]),new File([u.subarray(head+4,end)],utf8(file[1]),{type:ct?ct[1].trim():'text/plain'}));
+  else f.append(utf8(name[1]),new TextDecoder().decode(u.subarray(head+4,end)));
+  at=end+2;}
+ return f;}
+function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:String(input);this.method=String(init.method||(from?from.method:'GET')).toUpperCase();this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||'same-origin';this.mode=init.mode||'cors';this.cache=init.cache||'default';this.redirect=init.redirect||'follow';this.signal=init.signal||null;this.bodyUsed=false;
+ /* the type its body has, unless one was given: a string's and a form's
+    are left to send(), which knows them the same way */
+ if(this._body&&W.Blob&&this._body instanceof W.Blob&&this._body.type&&!this.headers.has('content-type'))
+  this.headers.set('content-type',this._body.type);}
+Request.prototype={clone:function(){return new Request(this);}};
+/* a request's body is read as a response's is */
+['text','json','arrayBuffer','bytes','blob','formData'].forEach(function(k){
+ Request.prototype[k]=function(){
+  var h={},ct=this.headers.get('content-type');
+  if(ct!==null)h['content-type']=ct;
+  this.bodyUsed=true;
+  return new Response(this._body,{headers:h})[k]();};});
 W.fetch=function(input,init){var req=new Request(input,init);return new Promise(function(resolve,reject){var x=new XMLHttpRequest();x.open(req.method,req.url);req.headers.forEach(function(v,k){x.setRequestHeader(k,v);});
  x.onload=function(){var h=new Headers();x.getAllResponseHeaders().split('\r\n').forEach(function(l){var i=l.indexOf(':');if(i>0)h.append(l.slice(0,i),l.slice(i+1).trim());});var r=new Response(x._bytes||x.responseText,{status:x.status,statusText:x.statusText,headers:h,url:x.responseURL});r.redirected=x.responseURL!==req.url;resolve(r);};
  x.onerror=function(){reject(new TypeError('Failed to fetch'));};x.ontimeout=x.onerror;x.onabort=function(){reject(req.signal&&req.signal.aborted?req.signal.reason:new DOMException('The user aborted a request.','AbortError'));};
@@ -6531,7 +6625,7 @@ function inputValueSet(e,v){
  if(mode==='default'||mode==='on'){e.setAttribute('value',String(v));return;}
  if(mode==='filename'){
   if(String(v)!=='')throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.",'InvalidStateError');
-  e.__vsFiles=null;return;}
+  setFiles(e,null);return;}
  VALUE_TYPE.set(e,ty);
  NV.__vitaInputValue(e,sanitize(e,ty,v));}
 NV.__vitaInputSanitized=function(e){return inputValueGet(e);};
@@ -6802,10 +6896,61 @@ P.setRangeText=function(rep,s,e,mode){
  selSet(this,ns,ne,'');};
 P.select=function(){
  if(selectionApplies(this))selSet(this,0,selOf(this).v.length,'');};
-P.showPicker=GAP('input.showPicker');
-Object.defineProperty(P,'files',{configurable:true,get:function(){
- if(this.tagName!=='INPUT'||this.type!=='file')return null;
- var l=[];l.item=function(i){return this[i]||null;};return l;}});
+/* --- a file input's files (VitaSurf) -------------------------------------
+ * The user chooses them from the console's folders (vita/input/
+ * vita_picker.c), and a page has nothing but what was chosen. A click opens
+ * the chooser, the user's or a script's own straight after one, as pages
+ * hide the input behind a button of theirs.
+ */
+var FILES=new WeakMap(),PICKING=false;
+function setFiles(el,files){
+ var l=FILES.get(el);
+ if(files===null){
+  if(!l)return;
+  /* the list a page may still hold is emptied, as in Chrome */
+  Object.keys(l).forEach(function(k){delete l[k];});
+  Object.defineProperty(l,'length',{configurable:true,value:0});
+  NV.__vitaFileLabel(el,null);return;}
+ if(files.length===0){FILES.set(el,files);NV.__vitaFileLabel(el,null);return;}
+ FILES.set(el,files instanceof W.FileList?files:fileList(files));
+ NV.__vitaFileLabel(el,files.length===1?files[0].name:files.length+' files');}
+function pickFiles(el){
+ var asked;
+ if(PICKING||controlDisabled(el))return;
+ if(!NV.__vitaUserActive('transient')){
+  console.warn('File chooser dialog can only be shown with a user activation.');return;}
+ asked=NV.__vitaPickFiles(el,el.getAttribute('accept')||'',
+  el.hasAttribute('multiple')||el.hasAttribute('webkitdirectory'));
+ if(asked)PICKING=true;
+ else NV.__vitaQueueTask(function(){fireSimple(el,'cancel');});}
+NV.__vitaFilesPicked=function(el,list){
+ PICKING=false;
+ if(list===null){fireSimple(el,'cancel');return;}
+ setFiles(el,list.map(function(f){
+  var file=new File([],f[0],{type:f[2],lastModified:f[3]});
+  file._u=new Uint8Array(f[1]);return file;}));
+ fireSimple(el,'input');fireSimple(el,'change');};
+P.showPicker=function(){
+ var t=this.tagName,ty=t==='INPUT'?inputType(this):'',on=t==='SELECT'?'HTMLSelectElement':'HTMLInputElement';
+ if(t!=='INPUT'&&t!=='SELECT')throw new TypeError('Illegal invocation');
+ if(controlDisabled(this)||(t==='INPUT'&&this.hasAttribute('readonly')&&
+    !/^(?:file|color|checkbox|radio|range|button|submit|reset|image|hidden)$/.test(ty)))
+  throw new DOMException("Failed to execute 'showPicker' on '"+on+"': "+(t==='SELECT'?'showPicker() cannot be used on disabled controls.':'showPicker() cannot be used on immutable controls.'),'InvalidStateError');
+ if(!NV.__vitaUserActive('transient'))
+  throw new DOMException("Failed to execute 'showPicker' on '"+on+"': showPicker() requires a user gesture.",'NotAllowedError');
+ if(ty==='file')pickFiles(this);
+ /* the keyboard is any other's */
+ else this.focus();};
+Object.defineProperty(P,'files',{configurable:true,
+ get:function(){
+  if(this.tagName!=='INPUT'||inputType(this)!=='file')return null;
+  var f=FILES.get(this);
+  if(!f)FILES.set(this,f=fileList([]));
+  return f;},
+ set:function(v){
+  if(this.tagName!=='INPUT'||inputType(this)!=='file'||v===null)return;
+  if(!(v instanceof W.FileList))throw new TypeError("Failed to set the 'files' property on 'HTMLInputElement': Failed to convert value to 'FileList'.");
+  setFiles(this,v);}});
 Object.defineProperty(P,'indeterminate',{configurable:true,
  get:function(){return this.tagName==='INPUT'?NV.__vitaIndeterminate(this):undefined;},
  set:function(v){
@@ -7240,7 +7385,7 @@ P.reset=function(){
   if(c.type==='checkbox'||c.type==='radio'){NV.__vitaChecked(c,null);return;}
   if(c.tagName==='INPUT'){
    if(valueMode(inputType(c))==='value'){RANGE_V.delete(c);NV.__vitaInputValue(c,null);selEnd(c);}
-   else if(inputType(c)==='file')c.__vsFiles=null;
+   else if(inputType(c)==='file')setFiles(c,null);
    return;}
   if(c.tagName==='TEXTAREA'){NV.__vitaInputValue(c,null);selEnd(c);}
   else if(c.tagName==='OUTPUT'){
@@ -7367,7 +7512,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
  function natOf(g){try{return NV.__vitaNativesOf(g);}catch(e){return null;}}
  function myKey(){
   var h=hrefOf(W),p,pn;
-  if(inherits(h)&&(p=call(NP))){
+  if(inherits(h)&&(p=call(NP)||openerGlobal())){
    pn=p!==W?natOf(p):null;
    if(pn&&typeof pn.__vitaOriginKey==='function')return pn.__vitaOriginKey();
    var ph=hrefOf(p);return inherits(ph)?'null':keyOfHref(ph);}
@@ -7385,7 +7530,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   if(inherits(h)){
    if(g!==W){n=natOf(g);
     return n&&typeof n.__vitaOriginOf==='function'?n.__vitaOriginOf():originOf(W);}
-   p=call(NP);
+   p=call(NP)||openerGlobal();
    if(!p||p===W)return 'null';
    n=natOf(p);
    return n&&typeof n.__vitaOriginOf==='function'?n.__vitaOriginOf():originOf(p);}
@@ -7408,12 +7553,177 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   return r;}
  function view(g){
   if(!g||g===W)return g?W:null;
+  var gn=natOf(g),id=gn&&gn.__vitaWinId&&!gn.__vitaInFrame()?gn.__vitaWinId():0;
+  if(id&&id!==NV.__vitaWinId())return winView(id);
   if(keyOf(g)===myKey())return g;
   var el=call(NO,g);
   if(el)return frameView(el);
   var r=CROSS.get(g);
   if(!r){r=crossWindow(function(){return g;},null);CROSS.set(g,r);}
   return r;}
+ /* whether this page is a frame's */
+ NV.__vitaInFrame=function(){return !!call(NP);};
+ function openerGlobal(){
+  var id=call(NP)?0:NV.__vitaWinOpener(NV.__vitaWinId());
+  return id&&NV.__vitaWinGlobal(id)||null;}
+ /*
+  * Another top window (VitaSurf): one this page's script opened, the one
+  * that opened this, or any other of theirs. It is seen through one object
+  * for as long as it lives, whatever page it shows, as a browser's
+  * WindowProxy is: all of a page of this origin, and of another's what the
+  * standard lets through. Until its first page comes it is a blank one of
+  * this origin, which a page may write its document into.
+  */
+ var WINS=new Map();
+ function winView(id){
+  if(!id)return null;
+  var r=WINS.get(id);
+  if(!r)WINS.set(id,r=makeWin(id));
+  return r;}
+ /* window's own functions that mind what they are called on */
+ var OWN=' addEventListener removeEventListener dispatchEvent getComputedStyle setTimeout '+
+  'clearTimeout setInterval clearInterval requestAnimationFrame cancelAnimationFrame alert '+
+  'confirm prompt fetch open scroll scrollTo scrollBy matchMedia getSelection stop print '+
+  'queueMicrotask structuredClone atob btoa createImageBitmap ';
+ function makeWin(id){
+  var self,blank=null,later={};
+  function cur(){return NV.__vitaWinGlobal(id)||null;}
+  function gone(){return NV.__vitaWinGlobal(id)===undefined;}
+  function mine(k){
+   var g=cur();
+   if(!g)return null;
+   if(keyOf(g)!==myKey())deny(k);
+   return g;}
+  function nav(v){
+   var u;
+   v=String(v);
+   if(/^\s*javascript:/i.test(v)){var g=mine('location');if(g)g.location.href=v;return;}
+   try{u=new URL(v,D.baseURI).href;}
+   catch(e){throw new DOMException("Failed to set the 'href' property on 'Location': '"+v+"' is not a valid URL.",'SyntaxError');}
+   NV.__vitaWinGo(id,u);}
+  /* the document of a window with no page: what is written is its page's */
+  function blankDoc(){
+   if(blank)return blank;
+   var d=D.implementation.createHTMLDocument(''),text=null,due=false;
+   function put(s){
+    if(text===null)text='';
+    text+=s;
+    if(!due){due=true;setTimeout(show,0);}}
+   function show(){
+    due=false;
+    if(text===null)return;
+    var u=URL.createObjectURL(new Blob([text],{type:'text/html;charset=utf-8'}));
+    text=null;blank=null;
+    NV.__vitaWinGo(id,u);}
+   [['write',function(){put(Array.prototype.join.call(arguments,''));}],
+    ['writeln',function(){put(Array.prototype.join.call(arguments,'')+'\n');}],
+    ['open',function(){text='';return d;}],['close',function(){}]].forEach(function(m){
+    Object.defineProperty(d,m[0],{value:m[1],configurable:true,writable:true});});
+   Object.defineProperty(d,'defaultView',{configurable:true,get:function(){return self;}});
+   blank=d;
+   /* a page may build it with nodes instead */
+   setTimeout(function(){
+    if(blank===d&&text===null&&(d.body.childNodes.length||d.title))put('<!DOCTYPE html>'+d.documentElement.outerHTML);},0);
+   return d;}
+  var loc=Object.create(null);
+  Object.defineProperty(loc,'href',{enumerable:true,
+   get:function(){return cur()?mine('href').location.href:'about:blank';},set:nav});
+  loc.replace=loc.assign=nav;
+  loc.toString=function(){return loc.href;};
+  loc.reload=function(){var g=mine('reload');if(g)g.location.reload();};
+  var fns={
+   postMessage:function postMessage(m,o,t){
+    var g=cur();
+    msgSent(m,'another window');
+    if(g)return g.postMessage.apply(g,arguments);},
+   close:function close(){NV.__vitaWinClose(id);},
+   focus:function focus(){if(NV.__vitaUserActive('transient'))NV.__vitaWinFront(id);},
+   blur:function blur(){}};
+  self=new Proxy(Object.create(null),{
+   get:function(t,k){
+    var g,v;
+    if(Object.prototype.hasOwnProperty.call(fns,k))return fns[k];
+    if(k==='closed')return gone();
+    if(k==='window'||k==='self'||k==='frames'||k==='top'||k==='parent')return self;
+    if(k==='opener')return winView(NV.__vitaWinOpener(id))===self?null:
+     NV.__vitaWinOpener(id)===NV.__vitaWinId()?topView():winView(NV.__vitaWinOpener(id));
+    if(k==='location'){g=cur();return g&&keyOf(g)===myKey()?g.location:loc;}
+    g=cur();
+    if(!g){
+     if(gone())return k==='length'?0:undefined;
+     if(k==='document')return blankDoc();
+     if(k===Symbol.toStringTag)return 'Window';
+     /* what a blank window has as this one does */
+     if(k==='length')return 0;
+     if(k==='name')return '';
+     if(Object.prototype.hasOwnProperty.call(later,k))return later[k];
+     v=W[k];
+     return typeof v==='function'&&typeof k==='string'&&OWN.indexOf(' '+k+' ')>=0?function(){}:v;}
+    if(keyOf(g)!==myKey()){
+     if(k==='length')return g.length;
+     if(k==='then'||typeof k==='symbol')return undefined;
+     deny(k);}
+    v=g[k];
+    return typeof v==='function'&&typeof k==='string'&&OWN.indexOf(' '+k+' ')>=0?v.bind(g):v;},
+   set:function(t,k,v){
+    if(k==='location'){nav(v);return true;}
+    var g=mine(k);
+    if(g)g[k]=v;else later[k]=v;
+    return true;},
+   has:function(t,k){
+    if(k in fns||k==='closed'||k==='location')return true;
+    var g=mine(k);return k in (g||W);},
+   ownKeys:function(){var g=mine('keys');return g?Object.keys(g):[];},
+   getOwnPropertyDescriptor:function(t,k){
+    var g=mine(k),d=g&&Object.getOwnPropertyDescriptor(g,k);
+    if(d)d.configurable=true;
+    return d||undefined;},
+   defineProperty:function(t,k,d){var g=mine(k);if(g)Object.defineProperty(g,k,d);return true;},
+   deleteProperty:function(t,k){var g=mine(k);if(g)delete g[k];return true;},
+   getPrototypeOf:function(){var g=cur();
+    return g&&keyOf(g)===myKey()?Object.getPrototypeOf(g):null;},
+   setPrototypeOf:function(){deny('prototype');}});
+  return self;}
+ function topView(){var t=call(NT);return t?view(t):W;}
+ var openerIs;	/* what a page has said its opener is */
+ Object.defineProperty(W,'opener',{configurable:true,enumerable:true,
+  get:function(){
+   if(openerIs!==undefined)return openerIs;
+   if(call(NP))return null;
+   return winView(NV.__vitaWinOpener(NV.__vitaWinId()));},
+  set:function(v){openerIs=v;}});
+ W.close=function close(){
+  if(call(NP))return;
+  if(!NV.__vitaWinClose(NV.__vitaWinId()))
+   console.warn('Scripts may close only the windows that were opened by them.');};
+ /* The page gets another window, or the one of that name, shown in front;
+    without a touch behind it, nothing, as pop-ups are blocked. One that is
+    to know nothing of this one (noopener) opens here, as a link to _blank
+    does, and so does any there is no room for. */
+ W.open=function open(url,target,features){
+  var abs='',name=target===undefined||String(target)===''?'_blank':String(target),
+   t=name.toLowerCase(),f=String(features===undefined||features===null?'':features),w,id,alone;
+  url=url===undefined?'':String(url);
+  if(url!==''){
+   try{abs=new URL(url,D.baseURI).href;}
+   catch(e){throw new DOMException("Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '"+url+"'.",'SyntaxError');}}
+  alone=/(?:^|[\s,])(?:noopener|noreferrer)(?:\s*=\s*(?:1|yes|true))?(?=[\s,]|$)/i.test(f);
+  if(t==='_self'||t==='_parent'||t==='_top'){
+   w=targetWindow(t);if(abs)w.location.href=abs;return alone?null:w;}
+  if(t!=='_blank'){
+   w=name===W.name&&name?W:namedFrame(W.top||W,name,0);
+   if(w){if(abs)w.location.href=abs;return alone?null:w;}
+   id=NV.__vitaWinFind(name);
+   if(id){
+    if(abs&&!/^javascript:/i.test(abs))NV.__vitaWinGo(id,abs);
+    NV.__vitaWinFront(id);
+    return alone?null:id===NV.__vitaWinId()?topView():winView(id);}}
+  if(!NV.__vitaUserActive('transient')){
+   console.warn('A window was not opened: a page may open one only as it is touched.');
+   return null;}
+  if(!alone)id=NV.__vitaWinOpen(/^javascript:|^about:blank$/i.test(abs)?'':abs,t==='_blank'?'':name);
+  if(!id){if(abs)goTo(abs);return null;}
+  return winView(id);};
  function deny(k){
   throw new DOMException('Blocked a frame from accessing a cross-origin frame'+
    (typeof k==='string'?' (property "'+k+'")':'')+'.','SecurityError');}
@@ -7508,21 +7818,19 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   if(arguments.length<1)
    throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
   var to=(options!==null&&typeof options==='object')?options.targetOrigin:options,
-   src=call(NX)||W,data,ev,ports;
+   src=call(NX)||W,data,ev,ports,copy;
   /* the ports handed over: postMessage(m, origin, [port]) or
      postMessage(m, {targetOrigin, transfer: [port]}) */
-  ports=portList(options!==null&&typeof options==='object'?options.transfer:arguments[2]);
   to=to===undefined?'/':String(to);
   if(to==='/')to=originOf(src);
   else if(to!=='*'){
    try{to=new URL(to).origin;}
    catch(e){throw new DOMException("Invalid target origin '"+to+"' in a call to 'postMessage'.",'SyntaxError');}}
-  if(ports.length)data=message;
-  else data=W.structuredClone(message);
+  copy=NV.__vitaCloneFor(message,options!==null&&typeof options==='object'?options:arguments[2]);
+  data=copy.data;ports=copy.ports;
   if(to!=='*'&&to!==originOf(W)){
    msgNote(src,message,'dropped: its target origin is not this window\'s');
    return;}
-  if(ports.length)ports=portMove(ports,W.MessagePort);
   ev=uaEvent(new W.MessageEvent('message',{data:data,origin:src===W?originOf(W):originOf(src),
    source:view(src),ports:ports}));
   NV.__vitaQueueTask(function(){
@@ -8349,7 +8657,10 @@ W.HTMLOptionsCollection.prototype.constructor=W.HTMLOptionsCollection;
 W.HTMLFormControlsCollection=FormControls;W.HTMLAllCollection=HTMLCollection;
 
 W.closed=false;
-W.name=W.name||'';
+/* kept with the window, through every page it shows (VitaSurf) */
+Object.defineProperty(W,'name',{configurable:true,enumerable:true,
+ get:function(){return NV.__vitaWinName?NV.__vitaWinName():'';},
+ set:function(v){if(NV.__vitaWinName)NV.__vitaWinName(String(v));}});
 W.status='';
 W.external={AddSearchProvider:function(){},IsSearchProviderInstalled:function(){return false;}};
 /* about:blank and about:srcdoc have the origin of the page that made
@@ -8391,7 +8702,6 @@ W.navigation={entries:function(){return [];},currentEntry:null,canGoBack:true,ca
  back:function(){history.back();},forward:function(){history.forward();},
  addEventListener:function(){},removeEventListener:function(){}};
 W.moveBy=W.moveTo=W.resizeBy=W.resizeTo=W.captureEvents=W.releaseEvents=function(){};
-W.createImageBitmap=function(s){return Promise.resolve({width:0,height:0,close:function(){}});};
 W.fetchLater=function(){return {activated:false};};
 
 history.scrollRestoration='auto';
@@ -9827,6 +10137,7 @@ function eventSlots(proto,names,shown){
   var k=Symbol(n);
   Object.defineProperty(proto,n,{configurable:true,enumerable:shown,
    get:function(){return this[k];},set:function(v){this[k]=v;}});});}
+Object.defineProperty(NV,'__vitaEventSlots',{value:eventSlots});
 eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
  'target','currentTarget'],true);
 /* an event a constructor did not stamp is stamped when first read */
@@ -12342,20 +12653,6 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  s.orientation=s.orientation||{type:'landscape-primary',angle:0,
   addEventListener:function(){},removeEventListener:function(){}};})();
 (function(){
- var bodies={arrayBuffer:function(){return new TextEncoder().encode(this._b||'').buffer;},
-  blob:function(){var t=this._b||'';
-   return {size:t.length,type:'',text:function(){return Promise.resolve(t);}};},
-  bytes:function(){return new TextEncoder().encode(this._b||'');},
-  formData:function(){return new URLSearchParams(this._b||'');}};
- [W.Request,W.Response].forEach(function(C){
-  if(!C)return;
-  Object.keys(bodies).forEach(function(k){var f=bodies[k];
-   if(!C.prototype[k])C.prototype[k]=function(){
-    var self=this;return this.text().then(function(t){self._b=t;return f.call(self);});};});
-  /* body and textStream used to be defined here as getters returning
-     null, which is worse than leaving them out: a page that tests for
-     response.body stops taking its fallback and then calls getReader()
-     on null. streams-use.js gives Response a real ReadableStream. */});
  if(W.Request){var rp=W.Request.prototype;
   ['destination','referrer','referrerPolicy','integrity','duplex'].forEach(function(k){
    if(!(k in rp))rp[k]='';});
@@ -12383,353 +12680,44 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
 (function(){var M=W.MessagePort;if(!M)return;M.prototype.onclose=null;M.prototype.onmessageerror=null;})();
 
 /* --- canvas -------------------------------------------------------------
- * getContext returned null, so every script that drew without checking
- * threw on its first call. There is no canvas backend here, so the
- * context accepts everything and draws nothing; what matters is that the
- * script gets past its drawing code to the part that builds the page.
+ * The context, Path2D, ImageData, ImageBitmap and OffscreenCanvas are
+ * canvas.js, a unit that runs when a page first uses one of them.
  */
-function TextMetrics(w){this.width=w;this.actualBoundingBoxLeft=0;this.actualBoundingBoxRight=w;
- this.actualBoundingBoxAscent=0;this.actualBoundingBoxDescent=0;
- this.fontBoundingBoxAscent=0;this.fontBoundingBoxDescent=0;
- this.emHeightAscent=0;this.emHeightDescent=0;
- this.hangingBaseline=0;this.alphabeticBaseline=0;this.ideographicBaseline=0;}
-function ImageData(w,h){
- if(typeof w==='object'){this.data=w;this.width=h||0;this.height=arguments[2]||0;}
- else{this.width=w|0;this.height=h|0;this.data=new Uint8ClampedArray(this.width*this.height*4);}
- this.colorSpace='srgb';}
-/* A gradient carries its geometry in the user space of the context that
-   made it, and its stops in source order; the rasteriser mixes them
-   across the shape being filled. kind 1 is linear, 2 radial, 3 conic. */
-function CanvasGradient(kind,g){this.__kind=kind;this.__g=g;this.__stops=[];}
-CanvasGradient.prototype.addColorStop=function(o,c){
- o=parseFloat(o); if(!(o>=0))o=0; if(o>1)o=1;
- this.__stops.push([o,c]);
- this.__stops.sort(function(a,b){return a[0]-b[0];});};
-function CanvasPattern(){}
-CanvasPattern.prototype.setTransform=function(){};
-function Path2D(){}
-['addPath','closePath','moveTo','lineTo','bezierCurveTo','quadraticCurveTo','arc','arcTo',
- 'ellipse','rect','roundRect'].forEach(function(k){Path2D.prototype[k]=function(){};});
-/* The 2D context draws for real: it keeps the state a page sets, turns
-   curves into line segments, applies its own transform, and hands the
-   points to the rasteriser behind NV.__vitaCanvasPath, which fills the
-   bitmap the renderer paints for the element. Text, images and clipping
-   are not drawn yet. */
-var CANVAS_NAMES={black:0x000000,silver:0xc0c0c0,gray:0x808080,grey:0x808080,
- white:0xffffff,maroon:0x800000,red:0xff0000,purple:0x800080,fuchsia:0xff00ff,
- magenta:0xff00ff,green:0x008000,lime:0x00ff00,olive:0x808000,yellow:0xffff00,
- navy:0x000080,blue:0x0000ff,teal:0x008080,aqua:0x00ffff,cyan:0x00ffff,
- orange:0xffa500,pink:0xffc0cb,brown:0xa52a2a,gold:0xffd700,
- lightgray:0xd3d3d3,lightgrey:0xd3d3d3,darkgray:0xa9a9a9,darkgrey:0xa9a9a9,
- lightblue:0xadd8e6,darkblue:0x00008b,lightgreen:0x90ee90,darkgreen:0x006400,
- dimgray:0x696969,dimgrey:0x696969,whitesmoke:0xf5f5f5,gainsboro:0xdcdcdc};
-function canvasColour(v,alpha){
- /* to 0xRRGGBBAA, the form the rasteriser takes */
- if(v&&typeof v==='object'){
-  var st=v.__stops;
-  v=(st&&st.length)?st[st.length-1][1]:'#000000';
- }
- var s=String(v==null?'#000000':v).trim();
- var r=0,g=0,b=0,a=1,m;
- if(s.charAt(0)==='#'){
-  if(s.length===4||s.length===5){
-   r=parseInt(s.charAt(1)+s.charAt(1),16);g=parseInt(s.charAt(2)+s.charAt(2),16);
-   b=parseInt(s.charAt(3)+s.charAt(3),16);
-   if(s.length===5)a=parseInt(s.charAt(4)+s.charAt(4),16)/255;
-  }else if(s.length>=7){
-   r=parseInt(s.substr(1,2),16);g=parseInt(s.substr(3,2),16);b=parseInt(s.substr(5,2),16);
-   if(s.length>=9)a=parseInt(s.substr(7,2),16)/255;
-  }
- }else if((m=/^rgba?\(([^)]*)\)$/i.exec(s))){
-  var p=m[1].split(/[,\/\s]+/).filter(function(x){return x!=='';});
-  r=parseFloat(p[0]);g=parseFloat(p[1]);b=parseFloat(p[2]);
-  if(p.length>3)a=p[3].indexOf('%')>=0?parseFloat(p[3])/100:parseFloat(p[3]);
-  if(String(p[0]).indexOf('%')>=0){r=r*255/100;g=g*255/100;b=b*255/100;}
- }else if(/^transparent$/i.test(s)){a=0;}
- else{var nc=CANVAS_NAMES[s.toLowerCase()];
-  if(nc!=null){r=(nc>>16)&255;g=(nc>>8)&255;b=nc&255;}}
- if(!(a>=0))a=1;if(a>1)a=1;
- a*=(alpha==null?1:alpha);
- r=Math.max(0,Math.min(255,Math.round(r)));
- g=Math.max(0,Math.min(255,Math.round(g)));
- b=Math.max(0,Math.min(255,Math.round(b)));
- return ((r<<24)>>>0)+(g<<16)+(b<<8)+Math.round(Math.max(0,Math.min(255,a*255)));
-}
-function CanvasRenderingContext2D(canvas){
- this.canvas=canvas;this.fillStyle='#000000';this.strokeStyle='#000000';
- this.lineWidth=1;this.lineCap='butt';this.lineJoin='miter';this.miterLimit=10;
- this.lineDashOffset=0;this.font='10px sans-serif';this.textAlign='start';
- this.textBaseline='alphabetic';this.direction='inherit';this.letterSpacing='0px';
- this.wordSpacing='0px';this.fontKerning='auto';this.fontStretch='normal';
- this.fontVariantCaps='normal';this.textRendering='auto';
- this.globalAlpha=1;this.globalCompositeOperation='source-over';this.filter='none';
- this.imageSmoothingEnabled=true;this.imageSmoothingQuality='low';
- this.shadowBlur=0;this.shadowColor='rgba(0, 0, 0, 0)';this.shadowOffsetX=0;this.shadowOffsetY=0;
- this.__m=[1,0,0,1,0,0];      /* the current transform */
- this.__stack=[];             /* what save() put by */
- /* The path, in canvas pixels: every point's x and y one after the
-    other, and how many points each subpath has. It grows in place, as
-    a page that never begins a new path strokes all of it each time and
-    adds to it between: it had been an array a subpath, copied whole
-    into a new buffer at every fill and stroke. */
- this.__pts=new Float64Array(32);this.__np=0;
- this.__cnt=new Int32Array(8);this.__ns=0;
- this.__cur=false;            /* whether the last subpath is open */
- this.__start=null;           /* where the current subpath began */
- hideOwn(this);
-}
-(function(){var C=CanvasRenderingContext2D.prototype;
- /* a point through the current transform */
- function tx(c,x,y){var m=c.__m;return [m[0]*x+m[2]*y+m[4],m[1]*x+m[3]*y+m[5]];}
- /* roughly how much the transform scales lengths */
- function scaleOf(c){var m=c.__m;
-  return Math.sqrt(Math.abs(m[0]*m[3]-m[1]*m[2]))||1;}
- function push(c,x,y){var m=c.__m,a,n=c.__np;
-  if(!c.__cur){
-   if(c.__ns===c.__cnt.length){a=new Int32Array(c.__ns*2);a.set(c.__cnt);c.__cnt=a;}
-   c.__cnt[c.__ns++]=0;c.__cur=true;}
-  if(n+2>c.__pts.length){a=new Float64Array(c.__pts.length*2);a.set(c.__pts);c.__pts=a;}
-  c.__pts[n]=m[0]*x+m[2]*y+m[4];c.__pts[n+1]=m[1]*x+m[3]*y+m[5];
-  c.__np=n+2;c.__cnt[c.__ns-1]++;}
- C.save=function(){this.__stack.push({m:this.__m.slice(),fill:this.fillStyle,
-  stroke:this.strokeStyle,lw:this.lineWidth,ga:this.globalAlpha,font:this.font,
-  align:this.textAlign,base:this.textBaseline,cap:this.lineCap,join:this.lineJoin});
-  if(this.__stack.length>64)this.__stack.shift();};
- C.restore=function(){var s=this.__stack.pop();if(!s)return;
-  this.__m=s.m;this.fillStyle=s.fill;this.strokeStyle=s.stroke;this.lineWidth=s.lw;
-  this.globalAlpha=s.ga;this.font=s.font;this.textAlign=s.align;
-  this.textBaseline=s.base;this.lineCap=s.cap;this.lineJoin=s.join;};
- C.setTransform=function(a,b,c,d,e,f){
-  if(a&&typeof a==='object'){this.__m=[a.a||0,a.b||0,a.c||0,a.d||0,a.e||0,a.f||0];}
-  else this.__m=[a,b,c,d,e,f];};
- C.resetTransform=function(){this.__m=[1,0,0,1,0,0];};
- C.transform=function(a,b,c,d,e,f){var m=this.__m;
-  this.__m=[m[0]*a+m[2]*b,m[1]*a+m[3]*b,m[0]*c+m[2]*d,m[1]*c+m[3]*d,
-            m[0]*e+m[2]*f+m[4],m[1]*e+m[3]*f+m[5]];};
- C.translate=function(x,y){this.transform(1,0,0,1,x,y);};
- C.scale=function(x,y){this.transform(x,0,0,y,0,0);};
- C.rotate=function(r){var c=Math.cos(r),s=Math.sin(r);this.transform(c,s,-s,c,0,0);};
- C.getTransform=function(){var m=this.__m;
-  return {a:m[0],b:m[1],c:m[2],d:m[3],e:m[4],f:m[5],is2D:true,
-   isIdentity:m[0]===1&&m[1]===0&&m[2]===0&&m[3]===1&&m[4]===0&&m[5]===0};};
- C.beginPath=function(){this.__np=0;this.__ns=0;this.__cur=false;this.__start=null;};
- C.moveTo=function(x,y){this.__cur=false;this.__start=[x,y];push(this,x,y);};
- C.lineTo=function(x,y){if(!this.__cur&&this.__start===null)this.__start=[x,y];
-  push(this,x,y);};
- C.closePath=function(){if(this.__cur&&this.__start)push(this,this.__start[0],this.__start[1]);
-  this.__cur=false;};
- C.bezierCurveTo=function(x1,y1,x2,y2,x,y){
-  /* the start of the curve is where the path is now, in user space:
-     it is easier to keep the user-space cursor than to invert */
-  var sx=this.__ux==null?0:this.__ux, sy=this.__uy==null?0:this.__uy;
-  var n=16,i,t,mt;
-  for(i=1;i<=n;i++){t=i/n;mt=1-t;
-   push(this,mt*mt*mt*sx+3*mt*mt*t*x1+3*mt*t*t*x2+t*t*t*x,
-             mt*mt*mt*sy+3*mt*mt*t*y1+3*mt*t*t*y2+t*t*t*y);}
-  this.__ux=x;this.__uy=y;};
- C.quadraticCurveTo=function(cx,cy,x,y){
-  var sx=this.__ux==null?0:this.__ux, sy=this.__uy==null?0:this.__uy;
-  var n=12,i,t,mt;
-  for(i=1;i<=n;i++){t=i/n;mt=1-t;
-   push(this,mt*mt*sx+2*mt*t*cx+t*t*x, mt*mt*sy+2*mt*t*cy+t*t*y);}
-  this.__ux=x;this.__uy=y;};
- C.arc=function(x,y,r,a0,a1,ccw){
-  if(!(r>0))r=0;
-  var span=a1-a0,i,n,step;
-  if(ccw){ if(span>0)span-=Math.ceil(span/(2*Math.PI))*2*Math.PI;
-   if(span<=-2*Math.PI)span=-2*Math.PI; }
-  else { if(span<0)span+=Math.ceil(-span/(2*Math.PI))*2*Math.PI;
-   if(span>=2*Math.PI)span=2*Math.PI; }
-  n=Math.max(4,Math.ceil(Math.abs(span)*Math.max(4,Math.min(48,r*scaleOf(this)/2))/1.5));
-  if(n>256)n=256;
-  step=span/n;
-  for(i=0;i<=n;i++)push(this,x+r*Math.cos(a0+step*i),y+r*Math.sin(a0+step*i));
-  this.__ux=x+r*Math.cos(a1);this.__uy=y+r*Math.sin(a1);};
- C.ellipse=function(x,y,rx,ry,rot,a0,a1,ccw){
-  var span=a1-a0,i,n,t,cx,cy,co=Math.cos(rot||0),si=Math.sin(rot||0);
-  if(ccw&&span>0)span-=2*Math.PI; if(!ccw&&span<0)span+=2*Math.PI;
-  n=Math.max(8,Math.min(128,Math.ceil(Math.abs(span)*12)));
-  for(i=0;i<=n;i++){t=a0+span*i/n;cx=rx*Math.cos(t);cy=ry*Math.sin(t);
-   push(this,x+cx*co-cy*si,y+cx*si+cy*co);}};
- C.arcTo=function(x1,y1,x2,y2,r){ this.lineTo(x1,y1); this.lineTo(x2,y2); };
- C.rect=function(x,y,w,h){this.__cur=false;this.__start=[x,y];
-  push(this,x,y);push(this,x+w,y);push(this,x+w,y+h);push(this,x,y+h);
-  push(this,x,y);this.__cur=false;this.__ux=x;this.__uy=y;};
- C.roundRect=function(x,y,w,h,r){this.rect(x,y,w,h);};
- /* What the rasteriser is asked to lay down: a colour, or a gradient
-    flattened to [kind,x0,y0,r0,x1,y1,r1,angle, offset,colour, ...] with
-    its geometry put through the current transform, because a gradient
-    is defined in the user space of the fill that uses it. A radius
-    takes the transform's average scale, so a circle under a stretched
-    transform stays a circle rather than becoming the ellipse it should
-    be; charts scale evenly and do not notice. */
- function paintOf(c,style,alpha){
-  if(!style||typeof style!=='object'||!style.__g)
-   return canvasColour(style,alpha);
-  var g=style.__g,sc=scaleOf(c),m=c.__m,i;
-  var a=tx(c,g[0],g[1]),b=tx(c,g[3],g[4]);
-  var out=[style.__kind,a[0],a[1],g[2]*sc,b[0],b[1],g[5]*sc,
-           (g[6]||0)+Math.atan2(m[1],m[0])];
-  for(i=0;i<style.__stops.length;i++){
-   out.push(style.__stops[i][0],canvasColour(style.__stops[i][1],alpha));}
-  return out;}
- function draw(c,mode,pts,cnt){
-  if(!c.canvas||typeof NV.__vitaCanvasPath!=='function')return;
-  if(!pts){if(c.__np<4)return;
-   pts=c.__pts.subarray(0,c.__np);cnt=c.__cnt.subarray(0,c.__ns);}
-  var paint=paintOf(c,mode===2?c.strokeStyle:c.fillStyle,c.globalAlpha);
-  NV.__vitaCanvasPath(c.canvas,pts,cnt,paint,mode,
-   mode===2?Math.abs(c.lineWidth*scaleOf(c)):0);}
- /* fillRect and strokeRect leave the path as it was */
- var RECT=new Float64Array(10),RECTN=new Int32Array([5]);
- function rectOf(c,x,y,w,h){var m=c.__m,i,px,py,
-   xs=[x,x+w,x+w,x,x],ys=[y,y,y+h,y+h,y];
-  for(i=0;i<5;i++){px=xs[i];py=ys[i];
-   RECT[2*i]=m[0]*px+m[2]*py+m[4];RECT[2*i+1]=m[1]*px+m[3]*py+m[5];}
-  return RECT;}
- C.fill=function(rule){draw(this,String(rule)==='evenodd'?1:0);};
- C.stroke=function(){draw(this,2);};
- C.clearRect=function(x,y,w,h){
-  if(!this.canvas||typeof NV.__vitaCanvasClear!=='function')return;
-  var a=tx(this,x,y),b=tx(this,x+w,y+h);
-  NV.__vitaCanvasClear(this.canvas,Math.min(a[0],b[0]),Math.min(a[1],b[1]),
-   Math.abs(b[0]-a[0]),Math.abs(b[1]-a[1]));};
- C.fillRect=function(x,y,w,h){if(isFinite(x+y+w+h))draw(this,0,rectOf(this,x,y,w,h),RECTN);};
- C.strokeRect=function(x,y,w,h){if(isFinite(x+y+w+h))draw(this,2,rectOf(this,x,y,w,h),RECTN);};
- C.reset=function(){this.__m=[1,0,0,1,0,0];this.beginPath();
-  if(this.canvas&&typeof NV.__vitaCanvasClear==='function')
-   NV.__vitaCanvasClear(this.canvas,0,0,this.canvas.width||300,this.canvas.height||150);};
- /* the font shorthand, as much of it as a chart uses: an optional
-    style and weight, then the size, then the families */
- function fontOf(c){
-  var f=String(c.font||'10px sans-serif');
-  var size=parseFloat(f)||10;
-  if(/\d(pt)\b/.test(f))size=size*96/72;
-  if(/\dem\b/.test(f))size=size*16;
-  var weight=/\b(bold|bolder|[6-9]00)\b/i.test(f)?700:400;
-  var m=/\b([1-9]00)\b/.exec(f);if(m)weight=parseInt(m[1],10);
-  var italic=/\b(italic|oblique)\b/i.test(f);
-  var fam=0;
-  if(/monospace|courier|consolas|menlo/i.test(f))fam=2;
-  else if(/serif/i.test(f)&&!/sans-serif/i.test(f))fam=1;
-  else if(/cursive/i.test(f))fam=3;
-  else if(/fantasy/i.test(f))fam=4;
-  return {size:size,weight:weight,italic:italic,family:fam};}
- function alignOf(c){var a=String(c.textAlign||'start');
-  if(a==='center')return 1;
-  if(a==='right'||a==='end')return 2;
-  return 0;}
- function baselineOf(c){var b=String(c.textBaseline||'alphabetic');
-  if(b==='top'||b==='hanging')return 1;
-  if(b==='middle')return 2;
-  if(b==='bottom'||b==='ideographic')return 3;
-  return 0;}
- function text(c,str,x,y,colour){
-  if(!c.canvas||typeof NV.__vitaCanvasText!=='function')return;
-  var f=fontOf(c),p=tx(c,x,y),sc=scaleOf(c);
-  NV.__vitaCanvasText(c.canvas,p[0],p[1],String(str),colour,f.size*sc,
-   f.family,f.weight,f.italic?1:0,alignOf(c),baselineOf(c));}
- C.fillText=function(str,x,y){text(this,str,x,y,
-  paintOf(this,this.fillStyle,this.globalAlpha));};
- C.strokeText=function(str,x,y){text(this,str,x,y,
-  paintOf(this,this.strokeStyle,this.globalAlpha));};
- ('drawFocusIfNeeded scrollPathIntoView '+
-  'setLineDash createImageBitmap').split(' ').forEach(function(k){
-   C[k]=GAP('canvas.'+k);});
- C.clip=GAP('canvas.clip');
- /* drawImage(src, [sx, sy, sw, sh,] dx, dy [, dw, dh]): the source is
-    another canvas, or an image the page has already loaded. The unit
-    square of the destination is handed over as one matrix, so a
-    rotated or scaled context draws a rotated or scaled image. */
- C.drawImage=function(src,a,b,c,d,e,f,g,h){
-  if(!this.canvas||!src||typeof NV.__vitaCanvasImage!=='function')return;
-  if(typeof NV.__vitaCanvasImageSize!=='function')return;
-  var size=NV.__vitaCanvasImageSize(src);
-  if(!size)return;
-  var sx=0,sy=0,sw=size[0],sh=size[1],dx,dy,dw,dh;
-  if(arguments.length>=9){sx=+a;sy=+b;sw=+c;sh=+d;dx=+e;dy=+f;dw=+g;dh=+h;}
-  else if(arguments.length>=5){dx=+a;dy=+b;dw=+c;dh=+d;}
-  else {dx=+a;dy=+b;dw=sw;dh=sh;}
-  if(!(sw>0)||!(sh>0)||!(dw!==0)||!(dh!==0))return;
-  var m=this.__m;
-  /* the context transform with translate(dx,dy) and scale(dw,dh)
-     folded in, which is exactly the unit square the rasteriser wants */
-  var mm=[m[0]*dw,m[1]*dw,m[2]*dh,m[3]*dh,
-          m[0]*dx+m[2]*dy+m[4],m[1]*dx+m[3]*dy+m[5]];
-  NV.__vitaCanvasImage(this.canvas,src,sx,sy,sw,sh,mm,this.globalAlpha,
-   this.imageSmoothingEnabled?1:0);};
- C.getImageData=function(x,y,w,h){
-  x=Math.floor(+x||0);y=Math.floor(+y||0);
-  w=Math.floor(+w||0);h=Math.floor(+h||0);
-  if(w<0){x+=w;w=-w;} if(h<0){y+=h;h=-h;}
-  var d=new ImageData(w,h);
-  if(!this.canvas||w===0||h===0||typeof NV.__vitaCanvasRead!=='function')return d;
-  var buf=NV.__vitaCanvasRead(this.canvas,x,y,w,h);
-  if(buf)d.data=new Uint8ClampedArray(buf);
-  return d;};
- C.putImageData=function(d,dx,dy,sx,sy,sw,sh){
-  if(!this.canvas||!d||!d.data||typeof NV.__vitaCanvasWrite!=='function')return;
-  dx=Math.floor(+dx||0);dy=Math.floor(+dy||0);
-  if(arguments.length<7){sx=0;sy=0;sw=d.width;sh=d.height;}
-  else{sx=Math.floor(+sx||0);sy=Math.floor(+sy||0);
-   sw=Math.floor(+sw||0);sh=Math.floor(+sh||0);
-   if(sw<0){sx+=sw;sw=-sw;} if(sh<0){sy+=sh;sh=-sh;}}
-  NV.__vitaCanvasWrite(this.canvas,d.data,d.width,d.height,
-   sx,sy,sw,sh,dx+sx,dy+sy);};
- C.isPointInPath=C.isPointInStroke=function(){return false;};
- C.getLineDash=function(){return [];};
- /* the width the glyphs actually take, so text a page centres or
-    boxes it sizes by measuring lands where it should */
- C.measureText=function(t){var f=fontOf(this);
-  if(typeof NV.__vitaCanvasMeasure==='function'){
-   return new TextMetrics(NV.__vitaCanvasMeasure(String(t),f.size,f.family,
-    f.weight,f.italic?1:0));}
-  return new TextMetrics(String(t).length*f.size*0.5);};
- C.createLinearGradient=function(x0,y0,x1,y1){
-  return new CanvasGradient(1,[+x0||0,+y0||0,0,+x1||0,+y1||0,0,0]);};
- C.createRadialGradient=function(x0,y0,r0,x1,y1,r1){
-  return new CanvasGradient(2,[+x0||0,+y0||0,Math.max(0,+r0||0),
-   +x1||0,+y1||0,Math.max(0,+r1||0),0]);};
- C.createConicGradient=function(a,x,y){
-  return new CanvasGradient(3,[+x||0,+y||0,0,+x||0,+y||0,0,+a||0]);};
- C.createPattern=function(){return new CanvasPattern();};
- C.createImageData=function(w,h){return typeof w==='object'?
-  new ImageData(w.width,w.height):new ImageData(w,h);};
- C.getContextAttributes=function(){return {alpha:true,desynchronized:false,
-  colorSpace:'srgb',willReadFrequently:false};};})();
-W.CanvasRenderingContext2D=CanvasRenderingContext2D;
-W.OffscreenCanvasRenderingContext2D=CanvasRenderingContext2D;
-W.CanvasGradient=CanvasGradient;W.CanvasPattern=CanvasPattern;W.Path2D=Path2D;
-W.ImageData=ImageData;W.TextMetrics=TextMetrics;
-W.ImageBitmap=function(){this.width=0;this.height=0;this.close=function(){};};
-W.ImageBitmapRenderingContext=function(){this.transferFromImageBitmap=function(){};};
-P.getContext=function(kind){
- if(this.tagName!=='CANVAS')return null;
- kind=String(kind||'2d');
- if(kind==='bitmaprenderer')return new (NV.__vitaOrig.ImageBitmapRenderingContext||W.ImageBitmapRenderingContext)();
+/* a canvas element of the browser's own, for the unit, and an image */
+Object.defineProperty(NV,'__vitaCanvasMake',{value:(function(){
+ var create=D.createElement,I=W.Image,parse=NV.__vitaParseDocument,own;
+ function make(w,h){
+  var c=create.call(D,'canvas');
+  if(!c){
+   /* a worker has no document: one of the unit's own is the element's */
+   if(!own)own=parse('');
+   c=own.createElement('canvas');}
+  c.setAttribute('width',String(w));c.setAttribute('height',String(h));
+  return c;}
+ make.image=function(){return new I();};
+ return make;})()});
+function canvasUnit(e,name,why){
+ /* the unit's functions for an element, once this is known to be one */
+ if(!e||e.tagName!=='CANVAS')throw new TypeError('Illegal invocation');
+ if(!NV.__vitaCanvasEl&&NV.__vitaRunUnit)NV.__vitaRunUnit('canvas','canvas.'+name);
+ return NV.__vitaCanvasEl;}
+P.getContext=function(contextId){
+ if(arguments.length<1)throw new TypeError("Failed to execute 'getContext' on 'HTMLCanvasElement': 1 argument required, but only 0 present.");
+ var kind=String(contextId);
  /* No WebGL: a page that asks for it must take its fallback path, and a
     context that answers every call while drawing nothing would keep it
     from ever doing that. */
- if(kind.indexOf('webgl')===0||kind==='webgpu'){
+ if(/webgl|webgpu/.test(kind)){
   if(typeof NV.__vitaGap==='function')NV.__vitaGap('canvas.getContext('+kind+')');
   return null;}
- if(!this.__ctx2d)Object.defineProperty(this,'__ctx2d',
-  {configurable:true,writable:true,value:new CanvasRenderingContext2D(this)});
- return this.__ctx2d;};
-/* A 1x1 transparent PNG: a real image, so code that assigns it to an
-   img src or measures it does not fail on a made-up string. */
-var BLANK_PNG='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAA'+
- 'C0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-P.toDataURL=function(){return this.tagName==='CANVAS'?BLANK_PNG:'';};
-P.toBlob=function(cb){if(typeof cb==='function')setTimeout(function(){cb(null);},0);};
-P.transferControlToOffscreen=function(){return this;};
+ return canvasUnit(this,'getContext').context(this,kind,arguments[1]);};
+P.toDataURL=function(){return canvasUnit(this,'toDataURL').url(this,arguments[0],arguments[1]);};
+P.toBlob=function(callback){
+ if(typeof callback!=='function')throw new TypeError("Failed to execute 'toBlob' on 'HTMLCanvasElement': "+
+  (arguments.length?"parameter 1 is not of type 'Function'.":'1 argument required, but only 0 present.'));
+ canvasUnit(this,'toBlob').blob(this,callback,arguments[1],arguments[2]);};
+P.transferControlToOffscreen=function(){return canvasUnit(this,'transferControlToOffscreen').offscreen(this);};
 P.getSVGDocument=function(){return null;};
-W.OffscreenCanvas=function(w,h){this.width=w|0;this.height=h|0;};
-W.OffscreenCanvas.prototype=Object.create(EventTarget.prototype,
- {constructor:{value:W.OffscreenCanvas,writable:true,configurable:true}});
-W.OffscreenCanvas.prototype.getContext=function(k){return String(k)==='2d'?new CanvasRenderingContext2D(this):null;};
-W.OffscreenCanvas.prototype.convertToBlob=function(){return Promise.resolve(null);};
-W.OffscreenCanvas.prototype.transferToImageBitmap=function(){return new (NV.__vitaOrig.ImageBitmap||W.ImageBitmap)();};
 
 /* --- files --------------------------------------------------------------
  * A blob holds its text, so FileReader reads it back and fetch resolves
@@ -12754,21 +12742,31 @@ function blobTable(){
 /* A blob holds bytes. It used to hold a string, so a blob made from a
    buffer was decoded as text on the way in and re-encoded on the way
    out, which does not survive anything that is not text. */
-function Blob(parts,opts){
- opts=opts||{};
- var chunks=[],total=0;
- [].forEach.call(parts||[],function(p){
-  var u;
+function blobType(t){
+ t=String(t);
+ return /[^\x20-\x7e]/.test(t)?'':t.toLowerCase();}
+function blobParts(parts,on,opts){
+ var chunks=[],total=0,all,at=0,i,list,native;
+ if(parts===undefined)return new Uint8Array(0);
+ if(parts===null||typeof parts!=='object'||typeof parts[Symbol.iterator]!=='function')
+  throw new TypeError("Failed to construct '"+on+"': The provided value cannot be converted to a sequence.");
+ native=opts&&opts.endings!==undefined&&String(opts.endings)==='native';
+ list=Array.isArray(parts)?parts:Array.from(parts);
+ for(i=0;i<list.length;i++){
+  var p=list[i],u;
   if(p&&p._u instanceof Uint8Array)u=p._u;
   else if(p instanceof ArrayBuffer)u=new Uint8Array(p);
-  else if(ArrayBuffer.isView&&ArrayBuffer.isView(p))
-   u=new Uint8Array(p.buffer,p.byteOffset,p.byteLength);
-  else u=new TextEncoder().encode(String(p));
-  chunks.push(u);total+=u.length;});
- var all=new Uint8Array(total),at=0,i;
+  else if(ArrayBuffer.isView(p))u=new Uint8Array(p.buffer,p.byteOffset,p.byteLength);
+  else{p=String(p);u=new TextEncoder().encode(native?p.replace(/\r\n?/g,'\n'):p);}
+  chunks.push(u);total+=u.length;}
+ all=new Uint8Array(total);
  for(i=0;i<chunks.length;i++){all.set(chunks[i],at);at+=chunks[i].length;}
- this._u=all;this.type=String(opts.type||'');
- Object.defineProperty(this,'size',{configurable:true,value:total});}
+ return all;}
+function Blob(parts,opts){
+ this._u=blobParts(parts,'Blob',opts);
+ this.type=opts&&opts.type!==undefined?blobType(opts.type):'';}
+Object.defineProperty(Blob.prototype,'size',{configurable:true,enumerable:true,
+ get:function(){return this._u.length;}});
 Object.defineProperty(Blob.prototype,'_t',{configurable:true,
  get:function(){return new TextDecoder().decode(this._u);}});
 Blob.prototype.text=function(){return Promise.resolve(this._t);};
@@ -12780,14 +12778,19 @@ Blob.prototype.slice=function(a,b,type){
  /* bytes, not characters: slicing the decoded text cut multi-byte
     sequences in half and made nonsense of anything binary */
  var u=this._u,n=u.length;
- a=a===undefined?0:(a<0?Math.max(n+a,0):Math.min(a,n));
- b=b===undefined?n:(b<0?Math.max(n+b,0):Math.min(b,n));
- return new Blob([u.subarray(a,Math.max(a,b))],{type:type||''});};
+ a=a===undefined?0:Math.trunc(+a)||0;b=b===undefined?n:Math.trunc(+b)||0;
+ a=a<0?Math.max(n+a,0):Math.min(a,n);
+ b=b<0?Math.max(n+b,0):Math.min(b,n);
+ return new Blob([u.subarray(a,Math.max(a,b))],{type:type===undefined?'':type});};
 /* Blob.prototype.stream is a real ReadableStream; see streams-use.js. */
 Object.defineProperty(Blob.prototype,Symbol.toStringTag,{configurable:true,value:'Blob'});
 W.Blob=Blob;
-function File(parts,name,opts){Blob.call(this,parts,opts);
- this.name=String(name);this.lastModified=(opts&&opts.lastModified)||Date.now();
+function File(parts,name,opts){
+ if(arguments.length<2)throw new TypeError("Failed to construct 'File': 2 arguments required, but only "+arguments.length+' present.');
+ this._u=blobParts(parts,'File',opts);
+ this.type=opts&&opts.type!==undefined?blobType(opts.type):'';
+ this.name=String(name);
+ this.lastModified=opts&&opts.lastModified!==undefined?Math.trunc(+opts.lastModified)||0:Date.now();
  this.webkitRelativePath='';}
 File.prototype=Object.create(Blob.prototype);File.prototype.constructor=File;
 Object.defineProperty(File.prototype,Symbol.toStringTag,{configurable:true,value:'File'});
@@ -12795,44 +12798,91 @@ Object.defineProperty(File.prototype,Symbol.toStringTag,{configurable:true,value
 Object.defineProperty(File.prototype,'lastModifiedDate',{configurable:true,enumerable:true,
  get:function(){return new Date(this.lastModified);}});
 W.File=File;
+/* an array of Files that a page can only read */
 W.FileList=function(){Object.defineProperty(this,'length',{configurable:true,value:0});};
-W.FileList.prototype.item=function(i){return this[i]||null;};
-function FileReader(){this.readyState=0;this.result=null;this.error=null;
- this.onload=null;this.onloadend=null;this.onerror=null;this.onabort=null;
- this.onloadstart=null;this.onprogress=null;this._l={};}
-FileReader.EMPTY=0;FileReader.LOADING=1;FileReader.DONE=2;
-FileReader.prototype.addEventListener=function(t,f){(this._l[t]=this._l[t]||[]).push(f);};
-FileReader.prototype.removeEventListener=function(t,f){
- this._l[t]=(this._l[t]||[]).filter(function(g){return g!==f;});};
-FileReader.prototype.dispatchEvent=function(){return true;};
-FileReader.prototype._fire=function(t){var e={type:t,target:this};
- if(typeof this['on'+t]==='function')this['on'+t](e);
- (this._l[t]||[]).forEach(function(f){f(e);});};
-FileReader.prototype._read=function(blob,make){
- var self=this;self.readyState=1;self._fire('loadstart');
+W.FileList.prototype.item=function(i){return this[Number(i)>>>0]||null;};
+W.FileList.prototype[Symbol.iterator]=Array.prototype[Symbol.iterator];
+function fileList(files){
+ var l=new W.FileList();
+ files.forEach(function(f,i){Object.defineProperty(l,i,{value:f,enumerable:true,configurable:true});});
+ Object.defineProperty(l,'length',{configurable:true,value:files.length});
+ return l;}
+function textOf(u,label){
+ /* what readAsText makes of bytes: in the encoding asked for, or UTF-8 as
+    in Chrome, whatever the blob's type says */
+ var d;
+ try{d=new TextDecoder(label!==undefined?String(label):'utf-8');}
+ catch(e){d=new TextDecoder();}
+ return d.decode(u);}
+function latinOf(u){
+ var s='',i;
+ for(i=0;i<u.length;i+=4096)s+=String.fromCharCode.apply(null,u.subarray(i,Math.min(i+4096,u.length)));
+ return s;}
+function base64Of(u){return u.toBase64?u.toBase64():W.btoa(latinOf(u));}
+/* FileReader, an EventTarget whose events are ProgressEvents (VitaSurf):
+   a library that asked an event how much was loaded, or had an error to
+   see, got neither */
+var READING=new WeakMap();	/* a reader's state */
+function FileReader(){
+ var o=Reflect.construct(EventTarget,[],new.target||FileReader);
+ READING.set(o,{state:0,result:null,error:null,turn:0});
+ return o;}
+FileReader.prototype=Object.create(EventTarget.prototype,
+ {constructor:{value:FileReader,writable:true,configurable:true}});
+[['EMPTY',0],['LOADING',1],['DONE',2]].forEach(function(c){
+ FileReader[c[0]]=c[1];FileReader.prototype[c[0]]=c[1];});
+defineHandlers(FileReader.prototype,['loadstart','progress','load','abort','error','loadend']);
+function readerOf(o){
+ var s=READING.get(o);
+ if(!s)throw new TypeError('Illegal invocation');
+ return s;}
+[['readyState','state'],['result','result'],['error','error']].forEach(function(k){
+ Object.defineProperty(FileReader.prototype,k[0],{configurable:true,enumerable:true,
+  get:function(){return readerOf(this)[k[1]];}});});
+function readerFire(o,type,loaded,total){
+ o.dispatchEvent(uaEvent(new W.ProgressEvent(type,{lengthComputable:total!==undefined,
+  loaded:loaded||0,total:total||0})));}
+function readerRead(o,name,blob,make){
+ var s=readerOf(o),turn,n;
+ if(!(blob instanceof Blob))throw new TypeError("Failed to execute '"+name+
+  "' on 'FileReader': parameter 1 is not of type 'Blob'.");
+ if(s.state===1)throw new DOMException("Failed to execute '"+name+
+  "' on 'FileReader': The object is already busy reading Blobs.",'InvalidStateError');
+ s.state=1;s.result=null;s.error=null;turn=++s.turn;n=blob._u.length;
  setTimeout(function(){
-  self.result=make(blob&&blob._u?blob._u:new Uint8Array(0));
-  self.readyState=2;
-  self._fire('load');self._fire('loadend');},0);};
-FileReader.prototype.readAsText=function(b){
- this._read(b,function(u){return new TextDecoder().decode(u);});};
-FileReader.prototype.readAsDataURL=function(b){var type=(b&&b.type)||'application/octet-stream';
- this._read(b,function(u){
-  var s='',i;
-  for(i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);
-  return 'data:'+type+';base64,'+W.btoa(s);});};
-FileReader.prototype.readAsArrayBuffer=function(b){
- this._read(b,function(u){
-  return u.buffer.slice(u.byteOffset,u.byteOffset+u.length);});};
-FileReader.prototype.readAsBinaryString=function(b){
- this._read(b,function(u){
-  var s='',i;
-  for(i=0;i<u.length;i++)s+=String.fromCharCode(u[i]);
-  return s;});};
-FileReader.prototype.abort=function(){this.readyState=2;this._fire('abort');};
+  if(s.turn!==turn)return;
+  readerFire(o,'loadstart',0,n);
+  if(s.turn!==turn)return;
+  if(n)readerFire(o,'progress',n,n);
+  if(s.turn!==turn)return;
+  s.state=2;
+  try{s.result=make(blob);}
+  catch(e){s.error=new DOMException('The requested file could not be read.','NotReadableError');}
+  readerFire(o,s.error?'error':'load',n,n);
+  if(s.state!==1)readerFire(o,'loadend',n,n);},0);}
+function readerData(b){return 'data:'+(b.type||'application/octet-stream')+';base64,'+base64Of(b._u);}
+function readerBuffer(b){var u=b._u;return u.buffer.slice(u.byteOffset,u.byteOffset+u.length);}
+FileReader.prototype.readAsText=function(blob){var label=arguments[1];
+ readerRead(this,'readAsText',blob,function(b){return textOf(b._u,label);});};
+FileReader.prototype.readAsDataURL=function(blob){readerRead(this,'readAsDataURL',blob,readerData);};
+FileReader.prototype.readAsArrayBuffer=function(blob){readerRead(this,'readAsArrayBuffer',blob,readerBuffer);};
+FileReader.prototype.readAsBinaryString=function(blob){
+ readerRead(this,'readAsBinaryString',blob,function(b){return latinOf(b._u);});};
+FileReader.prototype.abort=function(){
+ var s=readerOf(this),busy=s.state===1;
+ s.result=null;
+ if(!busy)return;
+ s.turn++;s.state=2;
+ s.error=new DOMException('An ongoing operation was aborted.','AbortError');
+ readerFire(this,'abort');
+ if(s.state!==1)readerFire(this,'loadend');};
 W.FileReader=FileReader;
 W.FileReaderSync=function(){};
-W.FileReaderSync.prototype.readAsText=function(b){return b?b._t||'':'';};
+W.FileReaderSync.prototype={constructor:W.FileReaderSync,
+ readAsText:function(b,label){return textOf(b._u,label);},
+ readAsArrayBuffer:readerBuffer,
+ readAsBinaryString:function(b){return latinOf(b._u);},
+ readAsDataURL:readerData};
 /* blob:, the origin and a UUID, as a browser makes it: the page's whole
    address with a counter was a URL whose origin read as null */
 URL.createObjectURL=function(o){
@@ -12840,7 +12890,12 @@ URL.createObjectURL=function(o){
   String(++blobSeq);
  var u='blob:'+W.origin+'/'+id;
  blobTable()[u]=o;return u;};
-URL.revokeObjectURL=function(u){delete blobTable()[String(u)];};
+URL.revokeObjectURL=function(u){delete blobTable()[String(u).split('#')[0]];};
+/* the bytes a blob: address names, for the fetcher (blobfetch.c); a page's
+   own table alone, as each page is asked */
+Object.defineProperty(NV,'__vitaBlobBytes',{value:function(u){
+ var b=blobURLs[String(u).split('#')[0]];
+ return b&&b._u instanceof Uint8Array?[b._u,b.type]:undefined;}});
 /* A module imported from an object URL or a data: URL has nothing to
    fetch: qjs.c asks here for its text, or null if there is none. */
 NV.__vitaLocalModule=function(u){
@@ -13220,8 +13275,8 @@ W.CSS.supports=function(a,b){
   if(u.indexOf('blob:')===0){
    var b=blobTable()[u];
    if(b===undefined)return Promise.reject(new TypeError('Failed to fetch'));
-   return Promise.resolve(new Response(b._t!==undefined?b._t:String(b),
-    {status:200,statusText:'OK',url:u}));}
+   return Promise.resolve(new Response(b,{status:200,statusText:'OK',url:u,
+    headers:{'content-length':String(b.size)}}));}
   return real.call(this,input,init);};})();
 
 /* --- the last of the specification surface ------------------------------
@@ -13287,10 +13342,6 @@ iface('CSSNamespaceRule',{namespaceURI:'',prefix:''});
 iface('CSSPageRule',{selectorText:'',style:null});
 iface('XPathExpression',{evaluate:function(ctx,type){return new XPathResult([],type);}});
 iface('XPathNSResolver',{lookupNamespaceURI:function(){return null;}});
-iface('FileReaderSync',{readAsArrayBuffer:function(b){
-  return new TextEncoder().encode(b&&b._t||'').buffer;},
- readAsBinaryString:function(b){return b&&b._t||'';},
- readAsDataURL:function(b){return 'data:'+((b&&b.type)||'')+';base64,'+W.btoa(b&&b._t||'');}});
 iface('CommandEvent',{command:'',source:null});
 iface('TextEvent',{data:'',initTextEvent:function(t,b,c,v,d){this.type=t;this.bubbles=!!b;
  this.cancelable=!!c;this.view=v;this.data=d||'';}});
@@ -13314,11 +13365,6 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
  if(!d||!d.get)return;
  Object.defineProperty(W,'visualViewport',{configurable:true,get:function(){
   var v=d.get.call(this);v.onresize=v.onscroll=v.onscrollend=null;return v;}});})();
-if(W.OffscreenCanvas){W.OffscreenCanvas.prototype.oncontextlost=null;
- W.OffscreenCanvas.prototype.oncontextrestored=null;}
-CanvasRenderingContext2D.prototype.lang='inherit';
-CanvasRenderingContext2D.prototype.isContextLost=function(){return false;};
-ImageData.prototype.pixelFormat='rgba-unorm8';
 /* Blob.prototype.textStream is a real ReadableStream; see streams-use.js. */
 /* The rest of the console. Only log, warn, error, info and debug came
  * from the bindings, and a page that calls one of the others got
@@ -15146,14 +15192,12 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    fail('The worker could not be started');return;}
   st.g=g;
   st.port=gn.__vitaBecomeWorker(abs,name,type,{
-   message:function(data){
+   /* copied as it is sent, as what cannot be throws at the sender */
+   message:function(data,transfer){
     if(st.dead)return;
-    var d;
-    try{d=W.structuredClone(data);}
-    catch(e){setTimeout(function(){if(!st.dead)
-     me.dispatchEvent(uaEvent(new MessageEvent('messageerror',{})));},0);return;}
+    var d=NV.__vitaCloneFor(data,transfer);
     setTimeout(function(){if(!st.dead)
-     me.dispatchEvent(uaEvent(new MessageEvent('message',{data:d})));},0);},
+     me.dispatchEvent(uaEvent(new MessageEvent('message',d)));},0);},
    error:function(f){
     setTimeout(function(){
      if(st.dead)return;
@@ -15179,11 +15223,16 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    return r.text();}).then(function(src){
    if(!st.dead)st.port.run(src);},function(){
    fail("Failed to load the worker's script");});}
+ /* to another realm, whose refusal is made this one's own */
+ function sendTo(on,f,message,transfer){
+  try{f(message,transfer);}
+  catch(e){throw e&&e.name==='DataCloneError'?new DOMException("Failed to execute 'postMessage' on '"+on+"': "+
+   String(e.message).replace(/^Failed to execute [^:]*: /,''),'DataCloneError'):e;}}
  Worker.prototype.postMessage=function(message,transfer){
   var st=this.__vitaWorker;
   if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage' on "+
    "'Worker': 1 argument required, but only 0 present.");
-  if(st&&!st.dead&&st.port)st.port.receive(message);};
+  if(st&&!st.dead&&st.port)sendTo('Worker',st.port.receive,message,transfer);};
  Worker.prototype.terminate=function(){
   var st=this.__vitaWorker;
   if(!st||st.dead)return;
@@ -15270,7 +15319,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   W.postMessage=function(message){
    if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage'"+
     " on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present.");
-   if(!closing)owner.message(message);};
+   if(!closing)sendTo('DedicatedWorkerGlobalScope',owner.message,message,arguments[1]);};
   W.close=function(){if(closing)return;closing=true;owner.close();};
   W.importScripts=function(){
    var i,abs,src,r;
@@ -15321,17 +15370,14 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
      if(t===null){delete pre[u];fin();return;}
      pre[u]=t;prefetch(t,depth+1,fin);});
     if(!id){delete pre[u];fin();}});}
-  function deliver(message){
-   var d;
-   try{d=structuredClone(message);}
-   catch(e){setTimeout(function(){
-    W.dispatchEvent(uaEvent(new MessageEvent('messageerror',{})));},0);return;}
+  function deliver(d){
    setTimeout(function(){
-    if(!closing)W.dispatchEvent(uaEvent(new MessageEvent('message',{data:d})));},0);}
+    if(!closing)W.dispatchEvent(uaEvent(new MessageEvent('message',d)));},0);}
   function begin(){started=true;queue.splice(0).forEach(deliver);}
   return {
-   receive:function(message){
+   receive:function(message,transfer){
     if(closing)return;
+    message=NV.__vitaCloneFor(message,transfer);
     if(started)deliver(message);else queue.push(message);},
    run:function(src){
     prefetch(src,0,function(){
@@ -15393,19 +15439,6 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    protoize(f,FontFaceSet);}})();
  slots(W.Worker,['onmessage','onmessageerror','onerror'],null);
  slots(W.WebSocket,['onopen','onerror','onclose','onmessage'],['__ws']);
- slots(W.FileReader,['readyState','result','error','onloadstart','onprogress',
-  'onload','onabort','onerror','onloadend'],['_l']);
- slots(W.CanvasRenderingContext2D,['canvas','globalAlpha','globalCompositeOperation',
-  'imageSmoothingEnabled','imageSmoothingQuality','strokeStyle','fillStyle',
-  'shadowOffsetX','shadowOffsetY','shadowBlur','shadowColor','filter','lineWidth',
-  'lineCap','lineJoin','miterLimit','lineDashOffset','font','textAlign',
-  'textBaseline','direction','letterSpacing','fontKerning','fontStretch',
-  'fontVariantCaps','textRendering','wordSpacing'],null);
- slots(W.TextMetrics,['width','actualBoundingBoxLeft','actualBoundingBoxRight',
-  'fontBoundingBoxAscent','fontBoundingBoxDescent','actualBoundingBoxAscent',
-  'actualBoundingBoxDescent','emHeightAscent','emHeightDescent','hangingBaseline',
-  'alphabeticBaseline','ideographicBaseline'],null);
- slots(W.ImageData,['width','height','colorSpace'],null);
  slots(W.XPathResult,['resultType','numberValue','stringValue','booleanValue',
   'singleNodeValue','invalidIteratorState','snapshotLength'],['_n','_i']);
  slots(W.IntersectionObserver,['root','rootMargin','scrollMargin','thresholds',
@@ -15423,16 +15456,15 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(W.CSSKeyframesRule,['name'],['_text']);
  slots(W.Selection,null,['_r']);
  try{reslot(W.getSelection(),['_r']);}catch(e){}
- slots(W.OffscreenCanvas,['width','height'],null);
  slots(W.FormData,null,['_p']);
+ slots(W.Blob,['type'],['_u']);
  slots(W.File,['name','lastModified','webkitRelativePath'],null);
- slots(W.CanvasGradient,null,['__kind','__g','__stops']);
  slots(W.XMLHttpRequest,['readyState','status','statusText','responseType',
   'responseURL','timeout','withCredentials','upload'],['_body','_bytes','_h',
   '_id','_l','_m','_rh','_rv','_tx','_u']);
  slots(W.Headers,null,['_m']);
  slots(W.Response,['status','ok','statusText','headers','url','type',
-  'redirected','bodyUsed'],['_ab','_b','_buffer','_text']);
+  'redirected','bodyUsed'],['_ab','_b','_buffer','_text','_stream']);
  slots(W.Request,['url','method','headers','credentials','mode','cache',
   'redirect','signal','bodyUsed'],['_body']);
  slots(W.Attr,['name','localName','prefix','namespaceURI','specified',

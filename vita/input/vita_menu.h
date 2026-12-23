@@ -31,6 +31,9 @@ void vita_menu_restyle(void);
 /** Open the menu with its Settings row chosen, coming back from there. */
 void vita_menu_open_at_settings(void);
 
+/** Show the files vita_picker.c lists, for the user to choose from. */
+bool vita_menu_open_files(void);
+
 /** Ask whether to save the image a long press chose. */
 void vita_menu_image_prompt(void);
 

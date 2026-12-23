@@ -45,3 +45,9 @@ A select's `options` and `selectedOptions`, a row's `cells`, a table's `rows` an
 - An output keeps its default value in the prelude (`OUTPUT_DEFAULT`) from the moment its value is set.
 - The selection of a text field is kept in `SEL_OF` with the value it was for. Nothing tells the prelude that the user typed, so a changed value moves the caret to its end when next asked. `select` and `selectionchange` are sent later, and only for a selection that changed.
 - Numbers an element reflects are in one table, `NUM_REFLECT`, by property and tag, with the standard's kind of each.
+
+## File inputs
+
+A click on an `<input type=file>` -- the user's, its label's, or a script's `click()` or `showPicker()` within five seconds of the user's touch, as pages hide the input behind a button of their own -- asks for files (`pickFiles` in `prelude.js`). `vita/input/vita_picker.c` has the folders: the pictures, music, videos and downloads there are, then the devices, with only the files the `accept` attribute takes; the Start menu's list shows them (`VIEW_FILES` in `vita_menu.c`). `files_picked` in `qjs.c` reads what was chosen, 32 MB at most at once as a Blob is kept in memory, and `__vitaFilesPicked` gives the page its `File`s and its input and change events, or cancel. Forms and `fetch` send them. `input.files` can be set from a `DataTransfer` a page fills; clearing the value empties the list a page may still hold, as in Chrome (`tests/dom/file-input.html`, 15 answers of Chrome's; `tests/forms/file-input-test.sh` taps, reads and uploads; `tests/input/picker-test.c` has the folders).
+
+The control is drawn as Chrome's: a button and the file's name (`html_redraw_file`, patch 0822), `::file-selector-button` aside. NetSurf had written "Drop file here" in a box.

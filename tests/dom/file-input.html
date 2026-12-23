@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>A file input's files</title>
+<!-- What a file input's files, value and showPicker answer, and files put in one
+through a DataTransfer. The answers are Chrome's. -->
+<script>
+var WANT={
+"empty":"[0,\"[object FileList]\",true,\"\",[],null]",
+"not a file input":"[null,1]",
+"added":"[1,1,\"file\",\"text/plain\",\"x.txt\",1,\"x.txt\",\"C:\\\\fakepath\\\\x.txt\",1]",
+"cleared":"[0,\"\",0]",
+"null keeps":"1",
+"a value":"\"!InvalidStateError: Failed to set the 'value' property on 'HTMLInputElement'\"",
+"an array":"\"!TypeError: Failed to set the 'files' property on 'HTMLInputElement'\"",
+"form reset":"[\"y\",0,\"\"]",
+"strings":"[2,\"string\",\"TEXT/plain\",[\"TEXT/plain\",\"text/html\"],\"\",null,0]",
+"twice":"\"!NotSupportedError: Failed to execute 'add' on 'DataTransferItemList'\"",
+"removed":"[1,0,0,\"[object DataTransferItemList]\"]",
+"valid":"[false,true]",
+"picker unasked":"\"!NotAllowedError: Failed to execute 'showPicker' on 'HTMLInputElement'\"",
+"picker off":"\"!InvalidStateError: Failed to execute 'showPicker' on 'HTMLInputElement'\"",
+"list is read only":"\"y\""};
+var LEFT=new Set(Object.keys(WANT));
+setTimeout(()=>LEFT.forEach(n=>console.log("FAIL "+n+": no answer")),4000);
+function say(n,v){v=JSON.stringify(v===undefined?null:v);var ok=v===WANT[n];LEFT.delete(n);console.log((ok?'PASS ':'FAIL ')+n+(ok?'':': '+v+', not '+WANT[n]));}
+function err(e){return e.name+': '+String(e.message).split(':')[0];}
+function L(n,f){
+ var v;
+ if(typeof f!=='function'){say(n,f);return;}
+ try{v=f();}catch(e){v='!'+err(e);}
+ if(v&&v.then)v.then(x=>say(n,x),e=>say(n,'!!'+err(e)));else say(n,v);}
+</script>
+<body><script>
+function I(a){var e=document.createElement('input');e.type='file';for(var k in a)e.setAttribute(k,a[k]);return e;}
+L('empty',()=>{var e=I();return [e.files.length,String(e.files),e.files===e.files,e.value,Object.keys(e.files),e.files.item(0)];});
+L('not a file input',()=>{var e=document.createElement('input');return [e.files,(e.files=null,1)];});
+L('added',()=>{var d=new DataTransfer(),e=I(),r=[];d.items.add(new File(['abc'],'x.txt',{type:'text/plain'}));r.push(d.files.length,d.items.length,d.items[0].kind,d.items[0].type,d.items[0].getAsFile().name);e.files=d.files;r.push(e.files.length,e.files[0].name,e.value,Array.from(e.files).length);return r;});
+L('cleared',()=>{var d=new DataTransfer(),e=I();d.items.add(new File([''],'y'));e.files=d.files;e.value='';return [e.files.length,e.value,d.files.length];});
+L('null keeps',()=>{var d=new DataTransfer(),e=I();d.items.add(new File([''],'y'));e.files=d.files;e.files=null;return e.files.length;});
+L('a value',()=>{I().value='x';});
+L('an array',()=>{I().files=[];});
+L('form reset',()=>{var d=new DataTransfer(),f=document.createElement('form'),e=I({name:'q'});f.append(e);document.body.append(f);d.items.add(new File(['zz'],'y'));e.files=d.files;var a=new FormData(f).get('q').name;f.reset();return [a,e.files.length,new FormData(f).get('q').name];});
+L('strings',()=>{var d=new DataTransfer();d.items.add('hi','TEXT/plain');d.setData('text/html','<b>');return [d.items.length,d.items[0].kind,d.items[0].type,d.types,d.getData('text'),d.items[0].getAsFile(),d.files.length];});
+L('twice',()=>{var d=new DataTransfer();d.items.add('hi','a/b');d.items.add('ho','a/b');});
+L('removed',()=>{var d=new DataTransfer();d.items.add('hi','a/b');d.items.add(new File([''],'y'));d.items.remove(0);var n=d.items.length;d.items.clear();return [n,d.items.length,d.files.length,String(d.items)];});
+L('valid',()=>{var e=I({required:''}),d=new DataTransfer(),a=e.checkValidity();d.items.add(new File([''],'y'));e.files=d.files;return [a,e.checkValidity()];});
+L('picker unasked',()=>I().showPicker());
+L('picker off',()=>I({disabled:''}).showPicker());
+L('list is read only',()=>{var d=new DataTransfer();d.items.add(new File([''],'y'));'use strict';d.files[0]=1;return d.files[0].name;});
+</script>

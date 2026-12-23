@@ -100,3 +100,9 @@ Main loop: NetSurf runs a single-threaded scheduler with poll-based fetching. Do
 A round runs what was due when it began, and stops after 50 ms of callbacks (`SCHED_ROUND_US`) so input and drawing get a turn: rounds of 49, 75 and 118 s had run back to back on nytimes.com, nothing drawn or read between. `tests/scheduler/schedule-test.c` checks it natively. A scroll step draws the page's pinned boxes again where they were and where the move carried them; areas that touch or overlap are drawn once as their union, where that covers no more than drawing them apart (`fb_merge_areas` in `gui.c`, patch 0487), so a header and a sidebar meeting at a corner stay two.
 
 CNN's header is five pinned boxes, nested sticky and fixed ones, and in build 762's log each step drew the same rows five times, some 75 ms a step.
+
+## Blobs, bodies and messages
+
+A Blob holds bytes (`_u`), and `bodyOf` in `prelude.js` is what every body goes through, a request's and a Response's: a Blob, a form, `URLSearchParams`, a buffer or a stream, with the type each implies. A Response made from a Blob had held the text "[object Blob]", and `fetch` of an object URL had decoded its bytes as text and encoded them again. `FileReader` is an EventTarget whose events are ProgressEvents. IndexedDB stores a Blob's bytes, and a File as a File (`storage.js`); it had stored their text (`tests/js/files-and-bodies.html`).
+
+`cloneFor` in `storage.js` is what every message is copied by, in the realm that will have it and as it is sent, so what cannot be copied throws at the sender; a transfer list's buffers, ports, `ImageBitmap`s and `OffscreenCanvas`es are handed over (`tests/js/transfer.html`). A worker had been sent no ports, and a port inside a message was the one its sender had, by then cut off.

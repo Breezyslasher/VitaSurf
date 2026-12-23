@@ -181,3 +181,7 @@ A transform's translations take min(), max() and clamp() as well as calc(), and 
 `tests/css/negative-margins.html`.
 
 `flex: 1` is a basis of 0%, not 0px (libcss's `flex.c`, patch 0805): in a column whose height is not known a percentage basis is the content's size, where 0px gave an item that clips, whose automatic minimum is 0, no height at all, and with it the scrolling part of many an app's page. `tests/layout/flex-one-basis.html`, every answer Chrome's.
+
+## Form controls as blocks
+
+A form control with `display: block` and no width is as wide as it is in a line, its auto margins centring it, as in browsers (`layout_block_find_dimensions`, patch 0822): its width is worked out as fit-content's is. Every checkbox, field, button and select had stretched across its container, and a block textarea was one line high. A flex column still stretches one (`tests/layout/block-controls.html`).

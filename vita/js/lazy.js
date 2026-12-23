@@ -87,6 +87,11 @@ UNITS.webaudio={lazy:!!NV.__vitaWaNew,props:function(){
 UNITS.eme={lazy:!!NV.__vitaMseKey&&!!NV.__vitaEmeEl,props:function(){
  return onWindow(['MediaKeySystemAccess','MediaKeys','MediaKeySession',
   'MediaKeyStatusMap','MediaKeyMessageEvent','MediaEncryptedEvent'],CW);}};
+UNITS.canvas={lazy:!!NV.__vitaCanvasPath,props:function(){
+ return onWindow(['CanvasRenderingContext2D','OffscreenCanvasRenderingContext2D',
+  'CanvasGradient','CanvasPattern','Path2D','TextMetrics','ImageData',
+  'ImageBitmap','ImageBitmapRenderingContext','OffscreenCanvas'],CW)
+  .concat(onWindow(['createImageBitmap'],CWE));}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
 

@@ -21,8 +21,8 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 | `platform.md` | clocks, the heap and its checks, file buffering |
 | `quickjs.md` | the engine: interpreter fast paths, lazy functions, test262, newer features |
 | `compiler.md` | the parser and bytecode passes, regular expressions, strings, shapes |
-| `parser-and-scripts.md` | HTML parsing, `document.write`, script elements, timers, compile threads, the main loop |
-| `navigation.md` | page lifetime, freezing, script realms, link targets, runtimes and their frees |
+| `parser-and-scripts.md` | HTML parsing, `document.write`, script elements, timers, compile threads, the main loop, bodies and messages |
+| `navigation.md` | page lifetime, freezing, script realms, link targets, windows, runtimes and their frees |
 | `network.md` | curl, HTTP/2 slots, the network thread, DNS, cookies, user agent, request headers, viewport |
 | `storage-and-caches.md` | localStorage, the Cache API, the fetch and content caches |
 | `dom.md` | hidden natives, interface objects, nodes, collections, selectors in C, window objects, URL, geometry |
@@ -31,7 +31,7 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 | `css.md` | libcss values and gaps, inline styles, computed style, selection |
 | `layout.md` | tables, containment, flex, grid, block margins, baselines, units |
 | `rendering.md` | scrollbars, shadows, borders, redraw areas, building and restyling in place |
-| `images.md` | decoding, SVG's DOM and drawing, canvas, lazy and responsive images |
+| `images.md` | decoding, SVG's DOM and drawing, canvas, blob: addresses, lazy and responsive images |
 | `fonts.md` | web fonts, FreeType, icon ligatures |
 | `media.md` | video, audio, Media Source, Web Audio, Clear Key |
 | `cdm.md` | the content decryption module test and fetcher |
@@ -130,11 +130,11 @@ cmake --build build
 | Left stick | Scroll (the box around the focused element, else the one under the pointer or the screen's centre, first) |
 | Cross | Activate focused element; in pointer mode press at the pointer, held to drag with the right stick |
 | Circle | Close dialog or menu |
-| L / R | Back / forward |
+| L / R | Back (at its start, out of a window a page opened) / forward |
 | Triangle | Open URL bar (IME) |
 | Square | Reload |
 | Select | Toggle pointer mode (right stick moves a pointer) |
-| Start | Menu: bookmarks, history, settings |
+| Start | Menu: bookmarks, history, windows, settings |
 | Front touch | Tap to click, drag to scroll with a fling, hold for the page's context menu or to save an image, pinch to zoom, or drag a slider the page lets a finger move |
 
 ## Phases

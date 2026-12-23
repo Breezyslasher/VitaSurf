@@ -20,6 +20,7 @@
 #define VITASURF_CANVAS_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct bitmap;
@@ -31,30 +32,14 @@ enum vita_canvas_paint_kind {
 	CANVAS_PAINT_SOLID = 0,
 	CANVAS_PAINT_LINEAR = 1,
 	CANVAS_PAINT_RADIAL = 2,
-	CANVAS_PAINT_CONIC = 3
+	CANVAS_PAINT_CONIC = 3,
+	CANVAS_PAINT_IMAGE = 4
 };
 
 /** One colour stop of a gradient. */
 struct vita_canvas_stop {
 	double offset;		/**< 0 to 1 along the gradient */
 	uint32_t rgba;		/**< 0xRRGGBBAA */
-};
-
-/**
- * A colour, or a gradient of them.
- *
- * The geometry is in canvas pixels: the context applies its transform
- * to a gradient's own coordinates before handing it over, the same way
- * it does to the points of a path.
- */
-struct vita_canvas_paint {
-	enum vita_canvas_paint_kind kind;
-	uint32_t rgba;			/**< the colour, when solid */
-	double x0, y0, r0;		/**< start point, and its radius */
-	double x1, y1, r1;		/**< end point, and its radius */
-	double angle;			/**< where a conic gradient starts */
-	const struct vita_canvas_stop *stops;
-	int n_stops;
 };
 
 /**
@@ -70,6 +55,84 @@ struct vita_canvas_image {
 	int stride;			/**< bytes between rows */
 	int ro, go, bo, ao;		/**< channel offsets */
 	bool premultiplied;		/**< colours already scaled by alpha */
+};
+
+/**
+ * A colour, a gradient of them, or a picture.
+ *
+ * A gradient's own coordinates are those of the space it was made in, and
+ * inv takes a canvas pixel there; for a picture it takes one to the
+ * picture's pixels.
+ */
+struct vita_canvas_paint {
+	enum vita_canvas_paint_kind kind;
+	uint32_t rgba;			/**< the colour, when solid */
+	double x0, y0, r0;		/**< start point, and its radius */
+	double x1, y1, r1;		/**< end point, and its radius */
+	double angle;			/**< where a conic gradient starts */
+	const struct vita_canvas_stop *stops;
+	int n_stops;
+	double inv[6];			/**< from the canvas to the paint */
+	struct vita_canvas_image img;
+	double sx0, sy0, sx1, sy1;	/**< the part of the picture shown */
+	bool smooth;			/**< mix its pixels */
+	bool repeat_x, repeat_y;	/**< and show it over and over */
+	bool edge;			/**< past its edge is its edge's
+					 *   colour, not nothing */
+};
+
+/** A font as fillText is asked for one. */
+struct vita_canvas_font {
+	double size;			/**< in pixels */
+	int family;			/**< a plot_font_generic_family_t */
+	const char *names;		/**< the families asked for by name,
+					 *   separated by newlines */
+	int weight;			/**< 1 to 1000 */
+	bool italic;
+	double letter, word;		/**< room added after each letter, and
+					 *   each space */
+};
+
+/** Where drawing shows: a rectangle, and in it a mask of how much. */
+struct vita_canvas_clip {
+	int x0, y0, x1, y1;
+	const unsigned char *mask;	/**< x1 - x0 a row, or NULL: all */
+};
+
+/** How what is drawn is put on what is there; CANVAS_OP_NAMES' order. */
+enum vita_canvas_op {
+	CANVAS_OP_OVER, CANVAS_OP_IN, CANVAS_OP_OUT, CANVAS_OP_ATOP,
+	CANVAS_OP_DST_OVER, CANVAS_OP_DST_IN, CANVAS_OP_DST_OUT,
+	CANVAS_OP_DST_ATOP, CANVAS_OP_XOR, CANVAS_OP_COPY, CANVAS_OP_LIGHTER,
+	CANVAS_OP_MULTIPLY, CANVAS_OP_SCREEN, CANVAS_OP_OVERLAY,
+	CANVAS_OP_DARKEN, CANVAS_OP_LIGHTEN, CANVAS_OP_DODGE, CANVAS_OP_BURN,
+	CANVAS_OP_HARD, CANVAS_OP_SOFT, CANVAS_OP_DIFFERENCE,
+	CANVAS_OP_EXCLUSION, CANVAS_OP_HUE, CANVAS_OP_SATURATION,
+	CANVAS_OP_COLOR, CANVAS_OP_LUMINOSITY,
+	CANVAS_OP_CLEAR,		/**< clearRect's */
+	CANVAS_OP_COUNT
+};
+
+/** The part of a context's state every drawing call uses. */
+struct vita_canvas_state {
+	double alpha;			/**< globalAlpha */
+	enum vita_canvas_op op;
+	struct vita_canvas_clip clip;
+	bool clipped;			/**< there is a clip */
+	uint32_t shadow;		/**< its colour; none while clear */
+	double shadow_x, shadow_y, shadow_blur;
+};
+
+/** What a line is drawn with, in the space of m. */
+struct vita_canvas_pen {
+	double width;
+	double miter;			/**< miterLimit */
+	int cap;			/**< 0 butt, 1 round, 2 square */
+	int join;			/**< 0 miter, 1 round, 2 bevel */
+	const double *dash;
+	int n_dash;
+	double dash_offset;
+	double m[6];			/**< the context's transform */
 };
 
 /**
@@ -105,67 +168,83 @@ bool vita_canvas_bgra(void);
 /** How much memory every canvas on the page is holding, in bytes. */
 unsigned int vita_canvas_bytes(void);
 
-/** Make a rectangle transparent again. */
-void vita_canvas_clear_rect(struct vita_canvas *c,
-			    double x, double y, double w, double h);
-
 /**
- * Fill the path.
+ * Fill a path.
  *
- * \param pts      x and y of every point, subpath after subpath
- * \param counts   how many points each subpath has
+ * \param pts      x and y of every point in canvas pixels, subpath after
+ *                 subpath
+ * \param counts   how many points each subpath has, negative if closed
  * \param nsub     how many subpaths there are
- * \param paint    the colour or gradient to lay down
+ * \param paint    what to lay down
  * \param evenodd  true for the even-odd rule, false for nonzero
  */
 void vita_canvas_fill_path(struct vita_canvas *c, const double *pts,
 			   const int *counts, int nsub,
 			   const struct vita_canvas_paint *paint,
-			   bool evenodd);
+			   bool evenodd, const struct vita_canvas_state *st);
 
-/**
- * Stroke the path, as a line of the given width.
- *
- * The subpaths are open unless the caller repeats the first point.
- */
+/** Stroke a path. */
 void vita_canvas_stroke_path(struct vita_canvas *c, const double *pts,
 			     const int *counts, int nsub,
 			     const struct vita_canvas_paint *paint,
-			     double line_width);
+			     const struct vita_canvas_pen *pen,
+			     const struct vita_canvas_state *st);
 
 /**
- * Draw a run of text, as fillText does.
+ * Cut a clip down to a path. The mask made, if one was needed, is the
+ * caller's to free.
+ *
+ * \param old  the clip there is, or NULL
+ * \return false with no memory
+ */
+bool vita_canvas_clip_path(int width, int height, const double *pts,
+			   const int *counts, int nsub, bool evenodd,
+			   const struct vita_canvas_clip *old,
+			   struct vita_canvas_clip *out);
+
+/** Whether a point is in a path, or with a pen in its stroke. */
+bool vita_canvas_hit(const double *pts, const int *counts, int nsub,
+		     bool evenodd, const struct vita_canvas_pen *pen,
+		     double x, double y);
+
+/**
+ * Draw a run of text, as fillText and strokeText do.
  *
  * The glyphs come from the frontend's own font engine, so a canvas and
  * the page around it are drawn in the same typefaces.
  *
  * \param x, y      where the text goes, before alignment is applied
+ * \param m         the context's transform
  * \param utf8, len the text
- * \param size_px   the font size in pixels
- * \param family    a plot_font_generic_family_t
- * \param weight    100 to 900, as CSS counts it
- * \param italic    true for an italic or oblique face
- * \param paint     the colour or gradient to lay down
  * \param align     0 left, 1 centre, 2 right
- * \param baseline  0 alphabetic, 1 top, 2 middle, 3 bottom
+ * \param baseline  0 alphabetic, 1 top, 2 middle, 3 bottom, 4 hanging,
+ *                  5 ideographic
+ * \param max_width squeeze it into this, unless 0
+ * \param pen       to stroke it with, or NULL to fill it
  */
 void vita_canvas_text(struct vita_canvas *c, double x, double y,
-		      const char *utf8, unsigned int len, double size_px,
-		      int family, int weight, bool italic,
-		      const struct vita_canvas_paint *paint,
-		      int align, int baseline);
+		      const double *m, const char *utf8, unsigned int len,
+		      const struct vita_canvas_font *font,
+		      const struct vita_canvas_paint *paint, int align,
+		      int baseline, double max_width,
+		      const struct vita_canvas_pen *pen,
+		      const struct vita_canvas_state *st);
+
+/** Where a run of text falls about the point it starts at. */
+struct vita_canvas_text_box {
+	double width;
+	double left, right;	/**< of its ink, rightwards */
+	double top, bottom;	/**< of its ink, up from the baseline */
+	double ascent, descent;	/**< of its font */
+};
+
+/** Measure a run of text: roughly, where there is no font engine. */
+void vita_canvas_text_box(const char *utf8, unsigned int len,
+			  const struct vita_canvas_font *font,
+			  struct vita_canvas_text_box *out);
 
 /**
- * How wide that run of text would be, in canvas pixels.
- *
- * Returns a rough guess when there is no font engine to ask.
- */
-double vita_canvas_text_width(const char *utf8, unsigned int len,
-			      double size_px, int family, int weight,
-			      bool italic);
-
-/**
- * Draw an image into the canvas.
+ * Draw part of an image into the canvas.
  *
  * \param img     where the pixels come from
  * \param sx, sy  the top left of the part of the image to take
@@ -173,14 +252,34 @@ double vita_canvas_text_width(const char *utf8, unsigned int len,
  * \param m       maps the unit square onto the destination in canvas
  *                pixels: the context's transform with the destination
  *                rectangle folded in, so a rotated drawImage works
- * \param alpha   globalAlpha, 0 to 1
  * \param smooth  true to sample between pixels, false to take the
  *                nearest one
  */
 void vita_canvas_draw_image(struct vita_canvas *c,
 			    const struct vita_canvas_image *img,
 			    double sx, double sy, double sw, double sh,
-			    const double *m, double alpha, bool smooth);
+			    const double *m, bool smooth,
+			    const struct vita_canvas_state *st);
+
+/**
+ * An image as a file.
+ *
+ * \param kind     0 PNG, 1 JPEG
+ * \param quality  a JPEG's, 0 to 1
+ * \param out      the file, the caller's to free
+ * \return false with no memory
+ */
+bool vita_canvas_encode(const struct vita_canvas_image *img, int kind,
+			double quality, unsigned char **out, size_t *len);
+
+/** The picture a node keeps as a canvas's is, if it has one: a video's. */
+bool vita_canvas_kept(struct dom_node *node, struct vita_canvas_image *img);
+
+/** Wipe an element's surface, as setting its width or height does. */
+void vita_canvas_wipe(struct dom_node *node);
+
+/** Give back an element's surface: it is blank again if asked for. */
+void vita_canvas_free(struct dom_node *node);
 
 /**
  * Copy a rectangle of the canvas out, as getImageData wants it: bytes

@@ -21,6 +21,18 @@ struct nsfb_event_s;
  */
 void vita_input_attach(struct gui_window *gw);
 
+/** A window is going: if it is the one shown, another is. */
+void vita_input_detach(struct gui_window *gw);
+
+/** Show a window, the others behind it. */
+void vita_window_front(struct gui_window *gw);
+
+/** Close a window, soon; not the last one. */
+void vita_window_close(struct gui_window *gw);
+
+/** Open a window on an address: false if there is no room for one. */
+bool vita_window_new(const char *address);
+
 /**
  * Handle a key event that reached the browser widget: D-pad link focus
  * and Cross activation. Returns true if the event was consumed.

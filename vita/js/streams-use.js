@@ -93,16 +93,15 @@ if (typeof Response === 'function' && !('body' in Response.prototype)) {
    if (this._body === null || this._body === undefined) return null;
    if (this._stream) return this._stream;
    var body = this._body, sent = false;
+   if (NV.__vitaIsStream(body)) return this._stream = body;
    this._stream = newReadable({
     type: 'bytes',
     pull: function(c){
      if (sent) return undefined;
      sent = true;
-     var bytes;
-     if (body instanceof ArrayBuffer) bytes = new Uint8Array(body);
-     else if (ArrayBuffer.isView(body)) bytes = new Uint8Array(
-       body.buffer, body.byteOffset, body.byteLength);
-     else bytes = new TextEncoder().encode(String(body));
+     var bytes = NV.__vitaBodyOf(body).data;
+     bytes = typeof bytes === 'string' ? new TextEncoder().encode(bytes) :
+             new Uint8Array(bytes);
      if (bytes.length) c.enqueue(bytes);
      c.close();
      return undefined;

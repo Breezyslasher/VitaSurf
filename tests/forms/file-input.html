@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<meta charset=utf-8>
+<title>Files for a page</title>
+<style>body{margin:0}input,button,label{position:absolute;left:0;height:30px;width:300px}</style>
+<form method=post enctype=multipart/form-data action=/upload>
+<input type=file id=one name=one accept="image/*,.txt" style="top:0">
+<input type=file id=many name=many multiple style="display:none">
+<button type=button id=b style="top:50px">Add files</button>
+<label for=one style="top:100px">A label for one</label>
+<button id=send style="top:150px">Send</button>
+</form>
+<script>
+var one=document.getElementById('one'),many=document.getElementById('many');
+function said(){console.log(Array.prototype.join.call(arguments,' '));}
+[one,many].forEach(function(e){
+	['input','change','cancel'].forEach(function(t){e.addEventListener(t,function(v){
+		said(e.id,t,v.bubbles,v.isTrusted,JSON.stringify([e.value,Array.from(e.files).map(function(f){return [f.name,f.size,f.type,f instanceof File];})]));
+	});});
+	e.addEventListener('change',function(){
+		if(e.files[0])e.files[0].text().then(function(t){said(e.id,'holds',JSON.stringify(t.slice(0,20)));});
+	});
+});
+document.getElementById('b').onclick=function(){many.click();};
+/* none of these asks: no one has touched the page yet */
+one.click();
+try{one.showPicker();}catch(e){said('showPicker',e.name);}
+</script>

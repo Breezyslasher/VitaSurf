@@ -136,3 +136,53 @@ FILE *harness_fopen(const char *a, const char *m)
 	return fopen(harness_map(a, x, sizeof x), m);
 }
 bool vita_adblock_wanted(void) { return getenv("VITASURF_ADBLOCK") != NULL; }
+
+/* the files a page asks for (vita_picker.c): VITASURF_FILES names them, a
+ * newline between, or is empty for a user who gives up */
+#include "vita_picker.h"
+#include "utils/errors.h"
+#include "netsurf/misc.h"
+#include "desktop/gui_internal.h"
+static struct { vita_picker_done done; void *pw; } picking;
+static void picker_answer(void *p)
+{
+	vita_picker_done done = picking.done;
+	char *list = strdup(getenv("VITASURF_FILES")), *paths[16], *at;
+	int n = 0;
+
+	(void)p;
+	for (at = strtok(list, "\n"); at != NULL && n < 16;
+	     at = strtok(NULL, "\n"))
+		paths[n++] = at;
+	picking.done = NULL;
+	done(picking.pw, paths, n);
+	free(list);
+}
+bool vita_picker_open(const char *accept, bool multiple,
+		      vita_picker_done done, void *pw)
+{
+	printf("PICKER [%s] %d\n", accept, (int)multiple);
+	fflush(stdout);
+	if (picking.done != NULL || getenv("VITASURF_FILES") == NULL)
+		return false;
+	picking.done = done;
+	picking.pw = pw;
+	guit->misc->schedule(20, picker_answer, NULL);
+	return true;
+}
+const char *vita_picker_type(const char *name)
+{
+	const char *dot = strrchr(name, '.');
+
+	return dot == NULL ? "" : strcmp(dot, ".txt") == 0 ? "text/plain" :
+		strcmp(dot, ".png") == 0 ? "image/png" : "";
+}
+
+/* a window put in front of the others: which is said, as there is no screen */
+void vita_window_front(struct gui_window *gw);
+void vita_window_front(struct gui_window *gw)
+{
+	(void)gw;
+	printf("WINDOW FRONT\n");
+	fflush(stdout);
+}

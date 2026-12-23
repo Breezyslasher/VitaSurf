@@ -29,6 +29,7 @@
 #include <stdlib.h>
 #include <ctype.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <strings.h>
 #include <time.h>
 
@@ -67,7 +68,12 @@
 #include "vita_input.h"
 #include "vita_dialog.h"
 #include "vita_sitetest.h"
+#include "netsurf/bitmap.h"
+#include "desktop/bitmap.h"
 #include "canvas.h"
+#include "blobfetch.h"
+#include "vita_picker.h"
+#include "vita_input.h"
 #include "qjs_alloc.h"
 #include "subtle.h"
 #include "intl.h"
@@ -125,7 +131,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 9	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 10	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -4696,6 +4702,33 @@ static bool markup_has_img(const char *s, size_t len)
 	return false;
 }
 
+/**
+ * A canvas's width or height was set, to whatever: its picture is cleared
+ * and its context starts again (VitaSurf).
+ */
+static void canvas_reset(JSContext *ctx, struct dom_node *node)
+{
+	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	JSValue fn, el, r;
+
+	if (dom_html_element_get_tag_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_HTML_ELEMENT_TYPE_CANVAS) {
+		return;
+	}
+	vita_canvas_wipe(node);
+	fn = natives_get(ctx, "__vitaCanvasReset");
+	if (JS_IsFunction(ctx, fn)) {
+		el = wrap_node(ctx, node);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &el);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, el);
+	}
+	JS_FreeValue(ctx, fn);
+}
+
 static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
 {
@@ -4740,6 +4773,10 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 				     strcasecmp(name, "srcset") == 0)) {
 			img_src_sets++;
 			loose_image_ask(ctx, node, true);
+		}
+		if (name != NULL && (strcasecmp(name, "width") == 0 ||
+				     strcasecmp(name, "height") == 0)) {
+			canvas_reset(ctx, node);
 		}
 		notify_mutation(ctx, "attributes", node,
 				JS_NewString(ctx, name != NULL ? name : ""),
@@ -7906,6 +7943,291 @@ static struct browser_window *thread_window(JSContext *ctx)
 	jsthread *thread = JS_GetContextOpaque(ctx);
 
 	return thread != NULL ? thread->win : NULL;
+}
+
+/* ---- windows script opens (VitaSurf) ---- */
+
+/** The most top windows there are at once: each keeps a page whole. */
+#define WINDOWS_MAX 4
+/** What must be free of the heap for another, in KB. */
+#define WINDOWS_HEAP_KB (48 * 1024)
+
+/** The top window a realm's page is in, or NULL. */
+static struct browser_window *top_window(struct browser_window *bw)
+{
+	while (bw != NULL && bw->parent != NULL) {
+		bw = bw->parent;
+	}
+	return bw;
+}
+
+/** The window an argument numbers, or NULL. */
+static struct browser_window *window_arg(JSContext *ctx, int argc,
+					 JSValueConst *argv)
+{
+	uint32_t id = 0;
+
+	if (argc < 1 || JS_ToUint32(ctx, &id, argv[0]) != 0) {
+		return NULL;
+	}
+	return browser_window_by_id(id);
+}
+
+/** Whether a window was opened, however far back, by one that another was. */
+static bool windows_related(struct browser_window *a, struct browser_window *b)
+{
+	int i;
+
+	for (i = 0; i < 8 && a != NULL && a->opener_id != 0; i++) {
+		struct browser_window *up = browser_window_by_id(a->opener_id);
+
+		if (up == NULL) {
+			break;
+		}
+		a = up;
+	}
+	for (i = 0; i < 8 && b != NULL && b->opener_id != 0; i++) {
+		struct browser_window *up = browser_window_by_id(b->opener_id);
+
+		if (up == NULL) {
+			break;
+		}
+		b = up;
+	}
+	return a != NULL && a == b;
+}
+
+/* __vitaWinId(): this page's top window's number */
+static JSValue win_vita_win_id(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = top_window(thread_window(ctx));
+
+	(void) this_val;
+	(void) argc;
+	(void) argv;
+	return JS_NewUint32(ctx, bw != NULL ? bw->window_id : 0);
+}
+
+/* __vitaWinOpener(id): the window that opened one, while there is one */
+static JSValue win_vita_win_opener(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = window_arg(ctx, argc, argv);
+
+	(void) this_val;
+	bw = bw != NULL ? browser_window_by_id(bw->opener_id) : NULL;
+	return JS_NewUint32(ctx, bw != NULL ? bw->window_id : 0);
+}
+
+/*
+ * __vitaWinGlobal(id): the global of the page a window shows, if it can be
+ * reached from here: an opened window's page has its opener's runtime
+ * (js_newthread). undefined for a window that is no more.
+ */
+static JSValue win_vita_win_global(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = window_arg(ctx, argc, argv);
+	jsthread *t;
+
+	(void) this_val;
+	if (bw == NULL) {
+		return JS_UNDEFINED;
+	}
+	t = window_thread_make(bw);
+	if (t == NULL || t->closed || t->ctx == NULL ||
+	    JS_GetRuntime(t->ctx) != JS_GetRuntime(ctx)) {
+		return JS_NULL;
+	}
+	return JS_GetGlobalObject(t->ctx);
+}
+
+/* __vitaWinFind(name): a window of that name this one is related to, or 0 */
+static JSValue win_vita_win_find(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct browser_window *me = top_window(thread_window(ctx)), *bw;
+	const char *name;
+	uint32_t id = 0;
+	int i;
+
+	(void) this_val;
+	if (argc < 1 || me == NULL) {
+		return JS_NewUint32(ctx, 0);
+	}
+	name = JS_ToCString(ctx, argv[0]);
+	if (name == NULL) {
+		return JS_EXCEPTION;
+	}
+	for (i = 0; name[0] != '\0' &&
+		    (bw = browser_window_top(i)) != NULL; i++) {
+		if (bw->name != NULL && strcmp(bw->name, name) == 0 &&
+		    windows_related(bw, me)) {
+			id = bw->window_id;
+			break;
+		}
+	}
+	JS_FreeCString(ctx, name);
+	return JS_NewUint32(ctx, id);
+}
+
+/* __vitaWinName([name]): this window's name, or gives it another */
+static JSValue win_vita_win_name(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = thread_window(ctx);
+	const char *name;
+
+	(void) this_val;
+	if (bw == NULL) {
+		return JS_NewString(ctx, "");
+	}
+	if (argc > 0) {
+		name = JS_ToCString(ctx, argv[0]);
+		if (name == NULL) {
+			return JS_EXCEPTION;
+		}
+		/* a page may keep a store in it; not without end */
+		if (strlen(name) <= 2 * 1024 * 1024) {
+			free(bw->name);
+			bw->name = strdup(name);
+		}
+		JS_FreeCString(ctx, name);
+	}
+	return JS_NewString(ctx, bw->name != NULL ? bw->name : "");
+}
+
+static bool is_file_browser(nsurl *url);
+
+/** A window shows an address script gave. */
+static void window_go(JSContext *ctx, struct browser_window *bw,
+		      const char *href)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	nsurl *url = NULL, *from = NULL;
+
+	if (nsurl_create(href, &url) != NSERROR_OK || is_file_browser(url)) {
+		if (url != NULL) {
+			nsurl_unref(url);
+		}
+		return;
+	}
+	if (thread != NULL && thread->htmlc != NULL) {
+		from = content_get_url(&thread->htmlc->base);
+	}
+	vita_log("qjs: script sends window %u to %s", bw->window_id, href);
+	browser_window_navigate(bw, url, from, BW_NAVIGATE_HISTORY |
+				BW_NAVIGATE_SCRIPT, NULL, NULL, NULL);
+	nsurl_unref(url);
+}
+
+/* __vitaWinGo(id, url) */
+static JSValue win_vita_win_go(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = window_arg(ctx, argc, argv);
+	const char *href;
+
+	(void) this_val;
+	if (argc < 2 || bw == NULL) {
+		return JS_UNDEFINED;
+	}
+	href = JS_ToCString(ctx, argv[1]);
+	if (href == NULL) {
+		return JS_EXCEPTION;
+	}
+	window_go(ctx, bw, href);
+	JS_FreeCString(ctx, href);
+	return JS_UNDEFINED;
+}
+
+/*
+ * __vitaWinOpen(url, name): another window, in front, and its number; 0 if
+ * there is no room for one. url may be empty, for one with no page yet.
+ */
+static JSValue win_vita_win_open(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	struct browser_window *me = top_window(thread_window(ctx)), *bw = NULL;
+	const char *href, *name;
+	int n = 0;
+
+	(void) this_val;
+	if (argc < 2 || me == NULL) {
+		return JS_NewUint32(ctx, 0);
+	}
+	while (browser_window_top(n) != NULL) {
+		n++;
+	}
+	if (n >= WINDOWS_MAX || vita_heap_free_kb() < WINDOWS_HEAP_KB) {
+		vita_log("qjs: no room for another window: %d of them, %u KB "
+			 "free", n, vita_heap_free_kb());
+		return JS_NewUint32(ctx, 0);
+	}
+	href = JS_ToCString(ctx, argv[0]);
+	name = JS_ToCString(ctx, argv[1]);
+	if (href != NULL && name != NULL &&
+	    browser_window_create(BW_CREATE_HISTORY | BW_CREATE_FOREGROUND,
+				  NULL, NULL, NULL, &bw) == NSERROR_OK) {
+		bw->opener_id = me->window_id;
+		if (name[0] != '\0') {
+			free(bw->name);
+			bw->name = strdup(name);
+		}
+		vita_log("qjs: window %u opened by %u", bw->window_id,
+			 me->window_id);
+		if (href[0] != '\0') {
+			window_go(ctx, bw, href);
+		}
+	}
+	if (name != NULL) {
+		JS_FreeCString(ctx, name);
+	}
+	if (href != NULL) {
+		JS_FreeCString(ctx, href);
+	}
+	return JS_NewUint32(ctx, bw != NULL ? bw->window_id : 0);
+}
+
+/** Closes a window, once the script that asked is done. */
+static void window_close_cb(void *p)
+{
+	struct browser_window *bw = browser_window_by_id(
+			(unsigned int) (uintptr_t) p);
+
+	if (bw != NULL && browser_window_top(1) != NULL) {
+		vita_log("qjs: window %u closed", bw->window_id);
+		browser_window_destroy(bw);
+	}
+}
+
+/* __vitaWinClose(id): one that script opened, for script to close */
+static JSValue win_vita_win_close(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = window_arg(ctx, argc, argv);
+
+	(void) this_val;
+	if (bw == NULL || bw->opener_id == 0) {
+		return JS_FALSE;
+	}
+	guit->misc->schedule(0, window_close_cb,
+			     (void *) (uintptr_t) bw->window_id);
+	return JS_TRUE;
+}
+
+/* __vitaWinFront(id): shown, the others behind it */
+static JSValue win_vita_win_front(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	struct browser_window *bw = window_arg(ctx, argc, argv);
+
+	(void) this_val;
+	if (bw != NULL) {
+		vita_window_front(bw->window);
+	}
+	return JS_UNDEFINED;
 }
 
 /* __vitaFrameGlobal(iframe): the global of the page an iframe shows */
@@ -26253,27 +26575,245 @@ static double *canvas_points(JSContext *ctx, JSValueConst v, int *n_out)
 }
 
 
+/** A number of an array, or what it would have been. */
+static double canvas_number(JSContext *ctx, JSValueConst arr, uint32_t i,
+			    double otherwise)
+{
+	JSValue item = JS_GetPropertyUint32(ctx, arr, i);
+	double d = otherwise;
+
+	if (JS_IsNumber(item)) {
+		JS_ToFloat64(ctx, &d, item);
+	}
+	JS_FreeValue(ctx, item);
+	return d;
+}
+
+/** How long an array is, or 0. */
+static uint32_t canvas_length(JSContext *ctx, JSValueConst arr)
+{
+	JSValue len = JS_GetPropertyStr(ctx, arr, "length");
+	uint32_t n = 0;
+
+	if (JS_ToUint32(ctx, &n, len) != 0) {
+		n = 0;
+	}
+	JS_FreeValue(ctx, len);
+	return n;
+}
+
+/** A canvas context's other arguments, and what they needed made. */
+struct canvas_args {
+	struct vita_canvas_paint paint;
+	struct vita_canvas_stop *stops;
+	struct vita_canvas_state st;
+	struct vita_canvas_pen pen;
+	double *dash;
+	bool stroked;			/**< there is a pen */
+	struct vita_canvas_font font;
+	const char *names;
+	struct bitmap *drawn;		/**< an SVG's, made to be read */
+};
+
+static void canvas_args_done(JSContext *ctx, struct canvas_args *a)
+{
+	free(a->stops);
+	free(a->dash);
+	if (a->names != NULL) {
+		JS_FreeCString(ctx, a->names);
+	}
+	if (a->drawn != NULL) {
+		guit->bitmap->destroy(a->drawn);
+	}
+}
+
+static bool canvas_image_of(JSContext *ctx, JSValueConst v,
+			    struct vita_canvas_image *img,
+			    struct bitmap **drawn);
+
 /**
- * Read what a fill or a stroke should lay down.
+ * Read a clip: [x0, y0, x1, y1, mask], the mask an ArrayBuffer of a byte
+ * a pixel, or null where all of the rectangle shows.
+ */
+static bool canvas_clip_of(JSContext *ctx, JSValueConst v,
+			   struct vita_canvas_clip *clip)
+{
+	JSValue mask;
+	uint8_t *bytes;
+	size_t size = 0;
+	int side[4], i;
+
+	memset(clip, 0, sizeof(*clip));
+	if (!JS_IsArray(v)) {
+		return false;
+	}
+	for (i = 0; i < 4; i++) {
+		double d = canvas_number(ctx, v, (uint32_t) i, 0);
+
+		side[i] = d > 0 && d <= 65536 ? (int) d : 0;
+	}
+	clip->x0 = side[0];
+	clip->y0 = side[1];
+	clip->x1 = side[2] > side[0] ? side[2] : side[0];
+	clip->y1 = side[3] > side[1] ? side[3] : side[1];
+	mask = JS_GetPropertyUint32(ctx, v, 4);
+	if (JS_IsObject(mask)) {
+		bytes = JS_GetArrayBuffer(ctx, &size, mask);
+		/* the clip's array keeps the buffer alive */
+		if (bytes == NULL || (uint64_t) size <
+				(uint64_t) (clip->x1 - clip->x0) *
+				(uint64_t) (clip->y1 - clip->y0)) {
+			if (bytes == NULL) {
+				JS_FreeValue(ctx, JS_GetException(ctx));
+			}
+			clip->x1 = clip->x0;
+		} else {
+			clip->mask = bytes;
+		}
+	}
+	JS_FreeValue(ctx, mask);
+	return true;
+}
+
+/**
+ * Read the state a drawing is made in: null for a context's first, or
+ * [alpha, operation, shadow, shadowX, shadowY, shadowBlur, clip].
+ */
+static void canvas_state_of(JSContext *ctx, JSValueConst v,
+			    struct vita_canvas_state *st)
+{
+	JSValue clip;
+	int op;
+
+	memset(st, 0, sizeof(*st));
+	st->alpha = 1;
+	if (!JS_IsArray(v)) {
+		return;
+	}
+	st->alpha = canvas_number(ctx, v, 0, 1);
+	if (!(st->alpha >= 0 && st->alpha <= 1)) {
+		st->alpha = 1;
+	}
+	op = (int) canvas_number(ctx, v, 1, 0);
+	st->op = op >= 0 && op < CANVAS_OP_COUNT ? (enum vita_canvas_op) op :
+		CANVAS_OP_OVER;
+	st->shadow = (uint32_t) canvas_number(ctx, v, 2, 0);
+	st->shadow_x = canvas_number(ctx, v, 3, 0);
+	st->shadow_y = canvas_number(ctx, v, 4, 0);
+	st->shadow_blur = canvas_number(ctx, v, 5, 0);
+	if (!(fabs(st->shadow_x) < 1e5 && fabs(st->shadow_y) < 1e5 &&
+	      st->shadow_blur >= 0)) {
+		st->shadow = 0;
+	}
+	clip = JS_GetPropertyUint32(ctx, v, 6);
+	st->clipped = canvas_clip_of(ctx, clip, &st->clip);
+	JS_FreeValue(ctx, clip);
+}
+
+/**
+ * Read a pen: [width, miter limit, cap, join, dash offset, a, b, c, d, e,
+ * f, dash...], the letters the context's transform; none for null.
+ */
+static bool canvas_pen_of(JSContext *ctx, JSValueConst v,
+			  struct canvas_args *a)
+{
+	uint32_t n, i;
+
+	if (!JS_IsArray(v)) {
+		return true;
+	}
+	a->stroked = true;
+	a->pen.width = canvas_number(ctx, v, 0, 1);
+	a->pen.miter = canvas_number(ctx, v, 1, 10);
+	a->pen.cap = (int) canvas_number(ctx, v, 2, 0);
+	a->pen.join = (int) canvas_number(ctx, v, 3, 0);
+	a->pen.dash_offset = canvas_number(ctx, v, 4, 0);
+	for (i = 0; i < 6; i++) {
+		a->pen.m[i] = canvas_number(ctx, v, 5 + i, 0);
+	}
+	n = canvas_length(ctx, v);
+	n = n > 11 ? n - 11 : 0;
+	if (n == 0) {
+		return true;
+	}
+	if (n > 1024) {
+		n = 1024;
+	}
+	a->dash = malloc(n * sizeof(*a->dash));
+	if (a->dash == NULL) {
+		return false;
+	}
+	for (i = 0; i < n; i++) {
+		a->dash[i] = canvas_number(ctx, v, 11 + i, 0);
+	}
+	a->pen.dash = a->dash;
+	a->pen.n_dash = (int) n;
+	return true;
+}
+
+/** Read a font: [size, family, names, weight, italic, letter, word]. */
+static bool canvas_font_of(JSContext *ctx, JSValueConst v,
+			   struct canvas_args *a)
+{
+	JSValue names;
+
+	if (!JS_IsArray(v)) {
+		return false;
+	}
+	a->font.size = canvas_number(ctx, v, 0, 10);
+	a->font.family = (int) canvas_number(ctx, v, 1, 0);
+	a->font.weight = (int) canvas_number(ctx, v, 3, 400);
+	a->font.italic = canvas_number(ctx, v, 4, 0) != 0;
+	a->font.letter = canvas_number(ctx, v, 5, 0);
+	a->font.word = canvas_number(ctx, v, 6, 0);
+	names = JS_GetPropertyUint32(ctx, v, 2);
+	if (JS_IsString(names)) {
+		a->names = JS_ToCString(ctx, names);
+	}
+	JS_FreeValue(ctx, names);
+	a->font.names = a->names;
+	return a->font.size > 0 && a->font.size < 1e5;
+}
+
+/** The matrix that undoes another, or false where none does. */
+static bool canvas_undo(const double *m, double *out)
+{
+	double det = m[0] * m[3] - m[1] * m[2];
+
+	if (!(fabs(det) > 1e-12)) {
+		return false;
+	}
+	out[0] = m[3] / det;
+	out[1] = -m[1] / det;
+	out[2] = -m[2] / det;
+	out[3] = m[0] / det;
+	out[4] = (m[2] * m[5] - m[3] * m[4]) / det;
+	out[5] = (m[1] * m[4] - m[0] * m[5]) / det;
+	return true;
+}
+
+/**
+ * Read what a drawing should lay down.
  *
- * A plain number is one colour. A gradient arrives as an array the
- * context has already put through its transform:
+ * A plain number is one colour. A gradient is an array, its geometry in
+ * the space the matrix after it takes to the canvas:
  *
- *   [kind, x0, y0, r0, x1, y1, r1, angle, offset, colour, ...]
+ *   [kind, x0, y0, r0, x1, y1, r1, angle, a, b, c, d, e, f,
+ *    offset, colour, ...]
  *
- * The stops are allocated here and belong to the caller.
+ * and a pattern one of its picture, which may repeat, and its matrix:
+ *
+ *   [4, node, repeatX, repeatY, smooth, a, b, c, d, e, f]
+ *
+ * \return false to draw nothing
  */
 static bool canvas_paint_of(JSContext *ctx, JSValueConst v,
-			    struct vita_canvas_paint *paint,
-			    struct vita_canvas_stop **stops_out)
+			    struct canvas_args *a)
 {
-	uint32_t length = 0, i;
-	int32_t kind = 0;
-	struct vita_canvas_stop *stops;
-	int n_stops;
-
-	memset(paint, 0, sizeof(*paint));
-	*stops_out = NULL;
+	struct vita_canvas_paint *paint = &a->paint;
+	uint32_t length, i, at;
+	double m[6];
+	int kind, n_stops;
 
 	if (JS_IsArray(v) == false) {
 		uint32_t colour = 0;
@@ -26285,91 +26825,98 @@ static bool canvas_paint_of(JSContext *ctx, JSValueConst v,
 		paint->rgba = colour;
 		return true;
 	}
-
-	{
-		JSValue len = JS_GetPropertyStr(ctx, v, "length");
-
-		if (JS_ToUint32(ctx, &length, len) != 0) {
-			length = 0;
-		}
-		JS_FreeValue(ctx, len);
-	}
-	/* eight numbers of geometry, then a pair for each stop */
-	if (length < 8 || (length - 8) % 2 != 0 || length > 8 + 2 * 256) {
-		return false;
-	}
-
-	{
-		JSValue item = JS_GetPropertyUint32(ctx, v, 0);
-
-		JS_ToInt32(ctx, &kind, item);
-		JS_FreeValue(ctx, item);
-	}
-	if (kind < CANVAS_PAINT_LINEAR || kind > CANVAS_PAINT_CONIC) {
+	length = canvas_length(ctx, v);
+	kind = (int) canvas_number(ctx, v, 0, 0);
+	at = kind == CANVAS_PAINT_IMAGE ? 5 : 8;
+	if (kind < CANVAS_PAINT_LINEAR || kind > CANVAS_PAINT_IMAGE ||
+	    length < at + 6) {
 		return false;
 	}
 	paint->kind = (enum vita_canvas_paint_kind) kind;
-
-	{
-		double *slot[7];
-		int k;
-
-		slot[0] = &paint->x0; slot[1] = &paint->y0;
-		slot[2] = &paint->r0; slot[3] = &paint->x1;
-		slot[4] = &paint->y1; slot[5] = &paint->r1;
-		slot[6] = &paint->angle;
-		for (k = 0; k < 7; k++) {
-			JSValue item = JS_GetPropertyUint32(ctx, v,
-							    (uint32_t) k + 1);
-
-			JS_ToFloat64(ctx, slot[k], item);
-			JS_FreeValue(ctx, item);
-		}
+	for (i = 0; i < 6; i++) {
+		m[i] = canvas_number(ctx, v, at + i, 0);
+	}
+	if (!canvas_undo(m, paint->inv)) {
+		return false;
 	}
 
-	n_stops = (int) ((length - 8) / 2);
-	if (n_stops == 0) {
-		/* a gradient with no stops paints nothing at all */
-		paint->kind = CANVAS_PAINT_SOLID;
-		paint->rgba = 0;
+	if (kind == CANVAS_PAINT_IMAGE) {
+		JSValue node = JS_GetPropertyUint32(ctx, v, 1);
+		bool have = canvas_image_of(ctx, node, &paint->img, &a->drawn);
+
+		JS_FreeValue(ctx, node);
+		if (!have) {
+			return false;
+		}
+		paint->rgba = 0xff;
+		paint->repeat_x = canvas_number(ctx, v, 2, 0) != 0;
+		paint->repeat_y = canvas_number(ctx, v, 3, 0) != 0;
+		paint->smooth = canvas_number(ctx, v, 4, 1) != 0;
+		paint->sx1 = paint->img.width;
+		paint->sy1 = paint->img.height;
 		return true;
 	}
 
-	stops = malloc((size_t) n_stops * sizeof(*stops));
-	if (stops == NULL) {
+	paint->x0 = canvas_number(ctx, v, 1, 0);
+	paint->y0 = canvas_number(ctx, v, 2, 0);
+	paint->r0 = canvas_number(ctx, v, 3, 0);
+	paint->x1 = canvas_number(ctx, v, 4, 0);
+	paint->y1 = canvas_number(ctx, v, 5, 0);
+	paint->r1 = canvas_number(ctx, v, 6, 0);
+	paint->angle = canvas_number(ctx, v, 7, 0);
+	n_stops = (int) ((length - 14) / 2);
+	if (n_stops <= 0) {
+		return false;	/* a gradient with no stops paints nothing */
+	}
+	if (n_stops > 1024) {
+		n_stops = 1024;
+	}
+	a->stops = malloc((size_t) n_stops * sizeof(*a->stops));
+	if (a->stops == NULL) {
 		return false;
 	}
 	for (i = 0; i < (uint32_t) n_stops; i++) {
-		JSValue off = JS_GetPropertyUint32(ctx, v, 8 + i * 2);
-		JSValue col = JS_GetPropertyUint32(ctx, v, 9 + i * 2);
-		uint32_t rgba = 0;
-		double offset = 0;
-
-		JS_ToFloat64(ctx, &offset, off);
-		JS_ToUint32(ctx, &rgba, col);
-		JS_FreeValue(ctx, off);
-		JS_FreeValue(ctx, col);
-		stops[i].offset = offset;
-		stops[i].rgba = rgba;
+		a->stops[i].offset = canvas_number(ctx, v, 14 + i * 2, 0);
+		a->stops[i].rgba = (uint32_t) canvas_number(ctx, v,
+							    15 + i * 2, 0);
 	}
-
-	paint->stops = stops;
+	paint->stops = a->stops;
 	paint->n_stops = n_stops;
-	*stops_out = stops;
-
 	return true;
 }
 
+
+/** What a drawing aside of an SVG picture is given. */
+struct canvas_svg_draw {
+	struct hlcache_handle *object;
+	int width, height;
+};
+
+static bool canvas_svg_draw_cb(const struct redraw_context *ctx, void *pw)
+{
+	struct canvas_svg_draw *d = pw;
+	struct content_redraw_data data;
+	struct rect clip = { 0, 0, d->width, d->height };
+
+	memset(&data, 0, sizeof(data));
+	data.width = d->width;
+	data.height = d->height;
+	data.background_colour = 0xffffff;
+	data.scale = 1;
+	return content_redraw(d->object, &data, &clip, ctx);
+}
 
 /**
  * The pixels of a node a page wants to draw from.
  *
  * A canvas gives up its own bitmap; anything else -- an image, and that
  * is what a page draws -- gives up the bitmap its layout box holds, so
- * only an image that has finished loading can be drawn.
+ * only an image that has finished loading can be drawn. An SVG has no
+ * bitmap and is drawn into one, the caller's to destroy.
  */
 static bool canvas_image_of(JSContext *ctx, JSValueConst v,
-			    struct vita_canvas_image *img)
+			    struct vita_canvas_image *img,
+			    struct bitmap **drawn)
 {
 	struct dom_node *node = JS_GetOpaque(v, node_class_id);
 	struct vita_canvas *canvas;
@@ -26377,7 +26924,7 @@ static bool canvas_image_of(JSContext *ctx, JSValueConst v,
 	struct box *box;
 	struct hlcache_handle *object;
 	dom_string *name = NULL;
-	bool is_canvas = false;
+	bool is_canvas = false, is_video = false;
 
 	if (node == NULL) {
 		return false;
@@ -26386,12 +26933,17 @@ static bool canvas_image_of(JSContext *ctx, JSValueConst v,
 	if (dom_node_get_node_name(node, &name) == DOM_NO_ERR &&
 			name != NULL) {
 		is_canvas = strcasecmp(dom_string_data(name), "canvas") == 0;
+		is_video = strcasecmp(dom_string_data(name), "video") == 0;
 		dom_string_unref(name);
 	}
 
 	if (is_canvas) {
 		canvas = canvas_of(ctx, v);
 		return canvas != NULL && vita_canvas_as_image(canvas, img);
+	}
+
+	if (is_video) {
+		return vita_canvas_kept(node, img);
 	}
 
 	box = box_for_node(node);
@@ -26407,6 +26959,19 @@ static bool canvas_image_of(JSContext *ctx, JSValueConst v,
 		return false;
 	}
 	bitmap = content_get_bitmap(object);
+	if (bitmap == NULL && drawn != NULL && vitasurf_raster != NULL &&
+	    content_get_type(object) == CONTENT_IMAGE) {
+		struct canvas_svg_draw d = { object,
+					     content_get_width(object),
+					     content_get_height(object) };
+
+		if (d.width > 0 && d.height > 0 && d.width <= 2048 &&
+		    d.height <= 2048 && *drawn == NULL &&
+		    vitasurf_raster(d.width, d.height, canvas_svg_draw_cb,
+				    &d, drawn) == NSERROR_OK) {
+			bitmap = *drawn;
+		}
+	}
 	if (bitmap == NULL) {
 		return false;
 	}
@@ -26415,235 +26980,453 @@ static bool canvas_image_of(JSContext *ctx, JSValueConst v,
 }
 
 
+/** A path from script: its points, and how many are in each subpath. */
+struct canvas_path_args {
+	double *points;
+	int *counts;		/**< negative for a closed one */
+	int n_sub;
+};
+
+/** Read a path; both arrays are read in place, being the context's own. */
+static bool canvas_path_of(JSContext *ctx, JSValueConst points,
+			   JSValueConst counts, struct canvas_path_args *p)
+{
+	size_t byte_offset = 0, byte_length = 0, bytes_per = 0, size = 0;
+	int64_t total = 0;
+	int n_points = 0, i;
+	JSValue buffer;
+	uint8_t *bytes;
+
+	p->points = canvas_points(ctx, points, &n_points);
+	if (p->points == NULL ||
+	    JS_GetTypedArrayType(counts) != JS_TYPED_ARRAY_INT32) {
+		return false;
+	}
+	buffer = JS_GetTypedArrayBuffer(ctx, counts, &byte_offset,
+					&byte_length, &bytes_per);
+	if (JS_IsException(buffer)) {
+		return false;
+	}
+	bytes = JS_GetArrayBuffer(ctx, &size, buffer);
+	JS_FreeValue(ctx, buffer);
+	if (bytes == NULL) {
+		return false;
+	}
+	p->counts = (int *) (void *) (bytes + byte_offset);
+	p->n_sub = (int) (byte_length / sizeof(int32_t));
+	for (i = 0; i < p->n_sub; i++) {
+		total += p->counts[i] < 0 ? -(int64_t) p->counts[i] :
+			p->counts[i];
+	}
+	return total * 2 <= n_points;
+}
+
 
 /**
- * __vitaCanvasPath(node, points, counts, colour, mode, lineWidth)
+ * __vitaCanvasPath(node, points, counts, paint, mode, pen, state)
  *
- * mode 0 fills by the nonzero rule, 1 by even-odd, 2 strokes.
+ * mode 0 fills by the nonzero rule, 1 by even-odd, 2 strokes. paint, pen
+ * and state are as canvas_paint_of, canvas_pen_of and canvas_state_of
+ * take them.
  */
 static JSValue win_vita_canvas_path(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
 {
 	C_WHERE;
 	struct vita_canvas *canvas;
-	struct vita_canvas_paint paint;
-	struct vita_canvas_stop *stops = NULL;
-	double *points;
-	int *counts = NULL, *owned = NULL;
+	struct canvas_path_args p;
+	struct canvas_args a;
 	int32_t mode = 0;
-	double line_width = 1;
-	int n_points = 0;
-	uint32_t n_sub = 0, i;
-	int total = 0;
 
 	(void) this_val;
-	if (argc < 5) {
-		return JS_UNDEFINED;
-	}
-
-	canvas = canvas_of(ctx, argv[0]);
-	if (canvas == NULL) {
-		return JS_UNDEFINED;
-	}
-
-	points = canvas_points(ctx, argv[1], &n_points);
-	if (points == NULL || n_points < 4) {
-		return JS_UNDEFINED;
-	}
-
-	if (canvas_paint_of(ctx, argv[3], &paint, &stops) == false ||
+	memset(&a, 0, sizeof(a));
+	if (argc < 7 || !canvas_path_of(ctx, argv[1], argv[2], &p) ||
 	    JS_ToInt32(ctx, &mode, argv[4]) != 0) {
-		free(stops);
 		return JS_UNDEFINED;
 	}
-	if (argc > 5) {
-		JS_ToFloat64(ctx, &line_width, argv[5]);
+	canvas_state_of(ctx, argv[6], &a.st);
+	if (canvas_paint_of(ctx, argv[3], &a) &&
+	    canvas_pen_of(ctx, argv[5], &a) &&
+	    /* last: one canvas is described at a time, and a pattern's may
+	       be another's */
+	    (canvas = canvas_of(ctx, argv[0])) != NULL) {
+		if (mode == 2 && a.stroked) {
+			vita_canvas_stroke_path(canvas, p.points, p.counts,
+						p.n_sub, &a.paint, &a.pen,
+						&a.st);
+		} else if (mode != 2) {
+			vita_canvas_fill_path(canvas, p.points, p.counts,
+					      p.n_sub, &a.paint, mode == 1,
+					      &a.st);
+		}
+		vita_canvas_finish(canvas);
 	}
-
-	if (JS_GetTypedArrayType(argv[2]) == JS_TYPED_ARRAY_INT32) {
-		/* the context keeps its counts in an Int32Array, read in
-		   place */
-		size_t byte_offset = 0, byte_length = 0, bytes_per = 0;
-		size_t size = 0;
-		JSValue buffer = JS_GetTypedArrayBuffer(ctx, argv[2],
-				&byte_offset, &byte_length, &bytes_per);
-		uint8_t *bytes;
-
-		if (JS_IsException(buffer)) {
-			free(stops);
-			return JS_EXCEPTION;
-		}
-		bytes = JS_GetArrayBuffer(ctx, &size, buffer);
-		JS_FreeValue(ctx, buffer);
-		if (bytes == NULL || bytes_per != sizeof(int32_t)) {
-			free(stops);
-			return JS_UNDEFINED;
-		}
-		counts = (int *) (void *) (bytes + byte_offset);
-		n_sub = (uint32_t) (byte_length / sizeof(int32_t));
-	} else {
-		JSValue len = JS_GetPropertyStr(ctx, argv[2], "length");
-
-		if (JS_ToUint32(ctx, &n_sub, len) != 0) {
-			n_sub = 0;
-		}
-		JS_FreeValue(ctx, len);
-		if (n_sub == 0 || n_sub > (uint32_t) n_points) {
-			free(stops);
-			return JS_UNDEFINED;
-		}
-		counts = owned = malloc(n_sub * sizeof(*counts));
-		if (counts == NULL) {
-			free(stops);
-			return JS_UNDEFINED;
-		}
-		for (i = 0; i < n_sub; i++) {
-			JSValue item = JS_GetPropertyUint32(ctx, argv[2], i);
-			int32_t count = 0;
-
-			JS_ToInt32(ctx, &count, item);
-			JS_FreeValue(ctx, item);
-			counts[i] = count;
-		}
-	}
-	for (i = 0; i < n_sub; i++) {
-		if (counts[i] < 0 || counts[i] > n_points) {
-			total = -1;
-			break;
-		}
-		total += counts[i];
-		if (total * 2 > n_points) {
-			break;
-		}
-	}
-	if (n_sub == 0 || total < 0 || total * 2 > n_points) {
-		free(owned);
-		free(stops);
-		return JS_UNDEFINED;
-	}
-
-	if (mode == 2) {
-		vita_canvas_stroke_path(canvas, points, counts, (int) n_sub,
-					&paint, line_width);
-	} else {
-		vita_canvas_fill_path(canvas, points, counts, (int) n_sub,
-				      &paint, mode == 1);
-	}
-	vita_canvas_finish(canvas);
-	free(owned);
-	free(stops);
+	canvas_args_done(ctx, &a);
 
 	return JS_UNDEFINED;
 }
 
 
+/** The most of the user's files a page is given at once: they are kept in
+ * memory, as every Blob is. */
+#define PICK_BYTES_MAX (32u * 1024 * 1024)
+
+/** A file input whose files the user is choosing. */
+struct file_pick {
+	jsthread *thread;
+	struct dom_node *node;
+};
+
+/** A file read whole, or NULL. */
+static uint8_t *pick_read(const char *path, size_t len)
+{
+	FILE *f = vita_fopen_buffered(path, "rb");
+	uint8_t *data;
+
+	if (f == NULL) {
+		return NULL;
+	}
+	data = malloc(len + 1);
+	if (data != NULL && fread(data, 1, len, f) != len) {
+		free(data);
+		data = NULL;
+	}
+	fclose(f);
+	return data;
+}
+
+static void canvas_buffer_free(JSRuntime *rt, void *opaque, void *ptr);
+
 /**
- * __vitaCanvasText(node, x, y, text, colour, sizePx, family, weight,
- *                  italic, align, baseline)
+ * The user has chosen (vita_picker.c): the page has the files, each
+ * [name, bytes, type, when changed], or null for none, if it is there still.
+ */
+static void files_picked(void *pw, char *const *paths, int n)
+{
+	struct file_pick *pick = pw;
+	jsthread *thread;
+	JSContext *ctx;
+	JSValue fn, r, args[2];
+	size_t total = 0;
+	int i, given = 0;
+
+	for (thread = all_threads; thread != NULL && thread != pick->thread;
+	     thread = thread->all_next) {
+		;
+	}
+	if (thread == NULL || thread->closed || thread->ctx == NULL) {
+		dom_node_unref(pick->node);
+		free(pick);
+		return;
+	}
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_TIMER);
+	args[1] = n > 0 ? JS_NewArray(ctx) : JS_NULL;
+	for (i = 0; i < n; i++) {
+		const char *slash = strrchr(paths[i], '/');
+		const char *name = slash != NULL ? slash + 1 : paths[i];
+		struct stat st;
+		uint8_t *data;
+		JSValue file, bytes;
+
+		if (stat(paths[i], &st) != 0 || st.st_size < 0 ||
+		    (uint64_t) st.st_size > PICK_BYTES_MAX - total) {
+			char say[256];
+
+			snprintf(say, sizeof(say), "%.100s was left out: a "
+				 "page can be given 32 MB at once.", name);
+			vita_log("picker: %s", say);
+			vita_dialog_ask(VITA_DIALOG_ALERT, say, NULL, NULL, 0);
+			continue;
+		}
+		data = pick_read(paths[i], (size_t) st.st_size);
+		if (data == NULL) {
+			vita_log("picker: %s cannot be read", paths[i]);
+			continue;
+		}
+		bytes = JS_NewArrayBuffer(ctx, data, (size_t) st.st_size,
+					  canvas_buffer_free, NULL, false);
+		if (JS_IsException(bytes)) {
+			free(data);
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			continue;
+		}
+		total += (size_t) st.st_size;
+		file = JS_NewArray(ctx);
+		JS_SetPropertyUint32(ctx, file, 0, JS_NewString(ctx, name));
+		JS_SetPropertyUint32(ctx, file, 1, bytes);
+		JS_SetPropertyUint32(ctx, file, 2,
+				JS_NewString(ctx, vita_picker_type(name)));
+		JS_SetPropertyUint32(ctx, file, 3,
+				JS_NewFloat64(ctx, (double) st.st_mtime * 1000));
+		JS_SetPropertyUint32(ctx, args[1], (uint32_t) given++, file);
+	}
+	if (given == 0) {
+		JS_FreeValue(ctx, args[1]);
+		args[1] = JS_NULL;
+	}
+	fn = natives_get(ctx, "__vitaFilesPicked");
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = wrap_node(ctx, pick->node);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 2, (JSValueConst *) args);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, args[0]);
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, args[1]);
+	end_script(thread);
+	dom_node_unref(pick->node);
+	free(pick);
+}
+
+/**
+ * __vitaPickFiles(input, accept, multiple): whether the user is asked, who
+ * answers with __vitaFilesPicked.
+ */
+static JSValue win_vita_pick_files(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct dom_node *node = argc > 2 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct file_pick *pick;
+	const char *accept;
+	bool asked;
+
+	(void) this_val;
+	if (node == NULL || thread == NULL) {
+		return JS_FALSE;
+	}
+	accept = JS_ToCString(ctx, argv[1]);
+	if (accept == NULL) {
+		return JS_EXCEPTION;
+	}
+	pick = malloc(sizeof(*pick));
+	if (pick == NULL) {
+		JS_FreeCString(ctx, accept);
+		return JS_FALSE;
+	}
+	pick->thread = thread;
+	pick->node = dom_node_ref(node);
+	asked = vita_picker_open(accept, JS_ToBool(ctx, argv[2]) > 0,
+				 files_picked, pick);
+	JS_FreeCString(ctx, accept);
+	if (!asked) {
+		dom_node_unref(pick->node);
+		free(pick);
+	}
+	return JS_NewBool(ctx, asked);
+}
+
+/**
+ * __vitaFileLabel(input, text): what is drawn beside a file input's button,
+ * null for its own.
+ */
+static JSValue win_vita_file_label(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct dom_node *node = argc > 1 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *text;
+
+	(void) this_val;
+	if (node == NULL || thread == NULL || thread->htmlc == NULL) {
+		return JS_UNDEFINED;
+	}
+	text = JS_IsString(argv[1]) ? JS_ToCString(ctx, argv[1]) : NULL;
+	html_file_label_set(thread->htmlc, node, text);
+	if (text != NULL) {
+		JS_FreeCString(ctx, text);
+	}
+	return JS_UNDEFINED;
+}
+
+
+/** Frees a buffer script had from malloc. */
+static void canvas_buffer_free(JSRuntime *rt, void *opaque, void *ptr)
+{
+	(void) rt;
+	(void) opaque;
+	free(ptr);
+}
+
+
+/**
+ * __vitaCanvasClip(node, points, counts, evenodd, clip): the clip cut down
+ * to a path, as canvas_clip_of reads one.
+ */
+static JSValue win_vita_canvas_clip(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct canvas_path_args p;
+	struct vita_canvas_clip old, clip;
+	struct vita_canvas *canvas;
+	struct vita_canvas_image img;
+	bool had;
+	JSValue arr, mask = JS_NULL;
+
+	(void) this_val;
+	if (argc < 5 || !canvas_path_of(ctx, argv[1], argv[2], &p)) {
+		return JS_NULL;
+	}
+	canvas = canvas_of(ctx, argv[0]);
+	if (canvas == NULL || !vita_canvas_as_image(canvas, &img)) {
+		return JS_NULL;
+	}
+	had = canvas_clip_of(ctx, argv[4], &old);
+	if (!vita_canvas_clip_path(img.width, img.height, p.points, p.counts,
+				   p.n_sub, JS_ToBool(ctx, argv[3]) > 0,
+				   had ? &old : NULL, &clip)) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	if (clip.mask != NULL) {
+		mask = JS_NewArrayBuffer(ctx, (uint8_t *) (uintptr_t) clip.mask,
+				(size_t) (clip.x1 - clip.x0) *
+				(size_t) (clip.y1 - clip.y0),
+				canvas_buffer_free, NULL, false);
+		if (JS_IsException(mask)) {
+			free((void *) (uintptr_t) clip.mask);
+			return mask;
+		}
+	}
+	arr = JS_NewArray(ctx);
+	set_index(ctx, arr, 0, clip.x0);
+	set_index(ctx, arr, 1, clip.y0);
+	set_index(ctx, arr, 2, clip.x1);
+	set_index(ctx, arr, 3, clip.y1);
+	JS_SetPropertyUint32(ctx, arr, 4, mask);
+
+	return arr;
+}
+
+
+/** __vitaCanvasHit(points, counts, evenodd, pen, x, y) */
+static JSValue win_vita_canvas_hit(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct canvas_path_args p;
+	struct canvas_args a;
+	double x = 0, y = 0;
+	bool hit = false;
+
+	(void) this_val;
+	memset(&a, 0, sizeof(a));
+	if (argc < 6 || !canvas_path_of(ctx, argv[0], argv[1], &p)) {
+		return JS_FALSE;
+	}
+	JS_ToFloat64(ctx, &x, argv[4]);
+	JS_ToFloat64(ctx, &y, argv[5]);
+	if (canvas_pen_of(ctx, argv[3], &a)) {
+		hit = vita_canvas_hit(p.points, p.counts, p.n_sub,
+				      JS_ToBool(ctx, argv[2]) > 0,
+				      a.stroked ? &a.pen : NULL, x, y);
+	}
+	canvas_args_done(ctx, &a);
+
+	return JS_NewBool(ctx, hit);
+}
+
+
+/**
+ * __vitaCanvasText(node, x, y, text, font, paint, align, baseline,
+ *                  maxWidth, matrix, pen, state)
  */
 static JSValue win_vita_canvas_text(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
 {
 	C_WHERE;
 	struct vita_canvas *canvas;
-	struct vita_canvas_paint paint;
-	struct vita_canvas_stop *stops = NULL;
+	struct canvas_args a;
 	const char *text;
 	size_t len = 0;
-	double x = 0, y = 0, size_px = 10;
-	int32_t family = 0, weight = 400, italic = 0, align = 0, baseline = 0;
+	double x = 0, y = 0, max_width = 0, m[6];
+	int32_t align = 0, baseline = 0;
+	int i;
 
 	(void) this_val;
-	if (argc < 6) {
+	if (argc < 12) {
 		return JS_UNDEFINED;
 	}
-	canvas = canvas_of(ctx, argv[0]);
-	if (canvas == NULL) {
-		return JS_UNDEFINED;
-	}
-
+	memset(&a, 0, sizeof(a));
 	JS_ToFloat64(ctx, &x, argv[1]);
 	JS_ToFloat64(ctx, &y, argv[2]);
+	JS_ToInt32(ctx, &align, argv[6]);
+	JS_ToInt32(ctx, &baseline, argv[7]);
+	JS_ToFloat64(ctx, &max_width, argv[8]);
+	for (i = 0; i < 6; i++) {
+		m[i] = canvas_number(ctx, argv[9], (uint32_t) i, 0);
+	}
 	text = JS_ToCStringLen(ctx, &len, argv[3]);
 	if (text == NULL) {
 		return JS_UNDEFINED;
 	}
-	if (canvas_paint_of(ctx, argv[4], &paint, &stops) == false) {
-		JS_FreeCString(ctx, text);
-		return JS_UNDEFINED;
+	canvas_state_of(ctx, argv[11], &a.st);
+	if (canvas_font_of(ctx, argv[4], &a) &&
+	    canvas_paint_of(ctx, argv[5], &a) &&
+	    canvas_pen_of(ctx, argv[10], &a) &&
+	    (canvas = canvas_of(ctx, argv[0])) != NULL) {
+		vita_canvas_text(canvas, x, y, m, text, (unsigned int) len,
+				 &a.font, &a.paint, align, baseline, max_width,
+				 a.stroked ? &a.pen : NULL, &a.st);
+		vita_canvas_finish(canvas);
 	}
-	JS_ToFloat64(ctx, &size_px, argv[5]);
-	if (argc > 6) JS_ToInt32(ctx, &family, argv[6]);
-	if (argc > 7) JS_ToInt32(ctx, &weight, argv[7]);
-	if (argc > 8) JS_ToInt32(ctx, &italic, argv[8]);
-	if (argc > 9) JS_ToInt32(ctx, &align, argv[9]);
-	if (argc > 10) JS_ToInt32(ctx, &baseline, argv[10]);
-
-	vita_canvas_text(canvas, x, y, text, (unsigned int) len, size_px,
-			 family, weight, italic != 0, &paint, align, baseline);
-	vita_canvas_finish(canvas);
 	JS_FreeCString(ctx, text);
-	free(stops);
+	canvas_args_done(ctx, &a);
 
 	return JS_UNDEFINED;
 }
 
 
-/** __vitaCanvasMeasure(text, sizePx, family, weight, italic) */
+/**
+ * __vitaCanvasMeasure(text, font): [width, left, right, top, bottom,
+ * ascent, descent], struct vita_canvas_text_box's.
+ */
 static JSValue win_vita_canvas_measure(JSContext *ctx, JSValueConst this_val,
 				       int argc, JSValueConst *argv)
 {
 	C_WHERE;
+	struct vita_canvas_text_box box;
+	struct canvas_args a;
 	const char *text;
 	size_t len = 0;
-	double size_px = 10, width;
-	int32_t family = 0, weight = 400, italic = 0;
+	double v[7];
+	JSValue arr;
+	uint32_t i;
 
 	(void) this_val;
 	if (argc < 2) {
-		return JS_NewFloat64(ctx, 0);
+		return JS_NULL;
 	}
+	memset(&a, 0, sizeof(a));
+	memset(&box, 0, sizeof(box));
 	text = JS_ToCStringLen(ctx, &len, argv[0]);
 	if (text == NULL) {
-		return JS_NewFloat64(ctx, 0);
+		return JS_EXCEPTION;
 	}
-	JS_ToFloat64(ctx, &size_px, argv[1]);
-	if (argc > 2) JS_ToInt32(ctx, &family, argv[2]);
-	if (argc > 3) JS_ToInt32(ctx, &weight, argv[3]);
-	if (argc > 4) JS_ToInt32(ctx, &italic, argv[4]);
-
-	width = vita_canvas_text_width(text, (unsigned int) len, size_px,
-				       family, weight, italic != 0);
+	if (canvas_font_of(ctx, argv[1], &a)) {
+		vita_canvas_text_box(text, (unsigned int) len, &a.font, &box);
+	}
 	JS_FreeCString(ctx, text);
-
-	return JS_NewFloat64(ctx, width);
-}
-
-
-/** __vitaCanvasClear(node, x, y, w, h) */
-static JSValue win_vita_canvas_clear(JSContext *ctx, JSValueConst this_val,
-				     int argc, JSValueConst *argv)
-{
-	C_WHERE;
-	struct vita_canvas *canvas;
-	double v[4] = { 0, 0, 0, 0 };
-	int i;
-
-	(void) this_val;
-	if (argc < 5) {
-		return JS_UNDEFINED;
+	canvas_args_done(ctx, &a);
+	v[0] = box.width;
+	v[1] = box.left;
+	v[2] = box.right;
+	v[3] = box.top;
+	v[4] = box.bottom;
+	v[5] = box.ascent;
+	v[6] = box.descent;
+	arr = JS_NewArray(ctx);
+	for (i = 0; i < 7; i++) {
+		JS_SetPropertyUint32(ctx, arr, i, JS_NewFloat64(ctx, v[i]));
 	}
-	canvas = canvas_of(ctx, argv[0]);
-	if (canvas == NULL) {
-		return JS_UNDEFINED;
-	}
-	for (i = 0; i < 4; i++) {
-		JS_ToFloat64(ctx, &v[i], argv[i + 1]);
-	}
-	vita_canvas_clear_rect(canvas, v[0], v[1], v[2], v[3]);
-	vita_canvas_finish(canvas);
 
-	return JS_UNDEFINED;
+	return arr;
 }
 
 
@@ -26657,26 +27440,30 @@ static JSValue win_vita_canvas_image_size(JSContext *ctx,
 {
 	C_WHERE;
 	struct vita_canvas_image img;
-	JSValue arr;
+	struct bitmap *drawn = NULL;
+	JSValue arr = JS_NULL;
 
 	(void) this_val;
-	if (argc < 1 || canvas_image_of(ctx, argv[0], &img) == false) {
-		return JS_NULL;
+	if (argc >= 1 && canvas_image_of(ctx, argv[0], &img, &drawn)) {
+		arr = JS_NewArray(ctx);
+		set_index(ctx, arr, 0, img.width);
+		set_index(ctx, arr, 1, img.height);
 	}
-
-	arr = JS_NewArray(ctx);
-	set_index(ctx, arr, 0, img.width);
-	set_index(ctx, arr, 1, img.height);
+	if (drawn != NULL) {
+		guit->bitmap->destroy(drawn);
+	}
 
 	return arr;
 }
 
 
 /**
- * __vitaCanvasImage(dst, src, sx, sy, sw, sh, m, alpha, smooth)
+ * __vitaCanvasImage(dst, src, sx, sy, sw, sh, m, smooth, state)
  *
  * m is the six numbers that map the unit square onto where the image
- * goes, so the context's rotation and scale come along with it.
+ * goes, so the context's rotation and scale come along with it. The part
+ * of the source is in fractions of it: a picture may have been decoded
+ * smaller than it is.
  */
 static JSValue win_vita_canvas_image(JSContext *ctx, JSValueConst this_val,
 				     int argc, JSValueConst *argv)
@@ -26684,45 +27471,102 @@ static JSValue win_vita_canvas_image(JSContext *ctx, JSValueConst this_val,
 	C_WHERE;
 	struct vita_canvas *canvas;
 	struct vita_canvas_image img;
+	struct canvas_args a;
 	double s[4] = { 0, 0, 0, 0 };
-	double m[6] = { 1, 0, 0, 1, 0, 0 };
-	double alpha = 1;
-	int32_t smooth = 1;
+	double m[6];
 	int i;
 
 	(void) this_val;
-	if (argc < 7) {
+	if (argc < 9) {
 		return JS_UNDEFINED;
 	}
+	memset(&a, 0, sizeof(a));
 	/*
 	 * The source is read first: one canvas surface is described at a
 	 * time, and asking for the destination would forget the source.
 	 * The image keeps its own pointers, so it survives that.
 	 */
-	if (canvas_image_of(ctx, argv[1], &img) == false) {
+	if (canvas_image_of(ctx, argv[1], &img, &a.drawn) &&
+	    (canvas = canvas_of(ctx, argv[0])) != NULL) {
+		for (i = 0; i < 4; i++) {
+			JS_ToFloat64(ctx, &s[i], argv[i + 2]);
+			s[i] *= (i & 1) == 0 ? img.width : img.height;
+			/* a whole pixel, less what a double lost of it */
+			if (fabs(s[i] - floor(s[i] + 0.5)) < 1e-6) {
+				s[i] = floor(s[i] + 0.5);
+			}
+		}
+		for (i = 0; i < 6; i++) {
+			m[i] = canvas_number(ctx, argv[6], (uint32_t) i, 0);
+		}
+		canvas_state_of(ctx, argv[8], &a.st);
+		vita_canvas_draw_image(canvas, &img, s[0], s[1], s[2], s[3],
+				       m, JS_ToBool(ctx, argv[7]) > 0, &a.st);
+		vita_canvas_finish(canvas);
+	}
+	canvas_args_done(ctx, &a);
+
+	return JS_UNDEFINED;
+}
+
+
+/**
+ * __vitaCanvasEncode(node, kind, quality): the canvas as a file's bytes,
+ * kind 0 a PNG and 1 a JPEG; null if there is no such canvas.
+ */
+static JSValue win_vita_canvas_encode(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct vita_canvas_image img;
+	unsigned char *out = NULL;
+	size_t len = 0;
+	int32_t kind = 0;
+	double quality = 0.92;
+	JSValue buffer;
+
+	(void) this_val;
+	if (argc < 3 || !canvas_image_of(ctx, argv[0], &img, NULL)) {
+		return JS_NULL;
+	}
+	JS_ToInt32(ctx, &kind, argv[1]);
+	JS_ToFloat64(ctx, &quality, argv[2]);
+	if (!(quality >= 0 && quality <= 1)) {
+		quality = 0.92;
+	}
+	if (!vita_canvas_encode(&img, kind, quality, &out, &len)) {
+		return JS_ThrowOutOfMemory(ctx);
+	}
+	buffer = JS_NewArrayBuffer(ctx, out, len, canvas_buffer_free, NULL,
+				   false);
+	if (JS_IsException(buffer)) {
+		free(out);
+	}
+
+	return buffer;
+}
+
+
+/**
+ * __vitaCanvasDrop(node, wipe): a canvas's pixels let go of, or if wipe is
+ * true made clear.
+ */
+static JSValue win_vita_canvas_drop(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	struct dom_node *node = argc > 0 ?
+		JS_GetOpaque(argv[0], node_class_id) : NULL;
+
+	(void) this_val;
+	if (node == NULL) {
 		return JS_UNDEFINED;
 	}
-	canvas = canvas_of(ctx, argv[0]);
-	if (canvas == NULL) {
-		return JS_UNDEFINED;
+	if (argc > 1 && JS_ToBool(ctx, argv[1]) > 0) {
+		vita_canvas_wipe(node);
+	} else {
+		vita_canvas_free(node);
 	}
-
-	for (i = 0; i < 4; i++) {
-		JS_ToFloat64(ctx, &s[i], argv[i + 2]);
-	}
-	for (i = 0; i < 6; i++) {
-		JSValue item = JS_GetPropertyUint32(ctx, argv[6],
-						    (uint32_t) i);
-
-		JS_ToFloat64(ctx, &m[i], item);
-		JS_FreeValue(ctx, item);
-	}
-	if (argc > 7) JS_ToFloat64(ctx, &alpha, argv[7]);
-	if (argc > 8) JS_ToInt32(ctx, &smooth, argv[8]);
-
-	vita_canvas_draw_image(canvas, &img, s[0], s[1], s[2], s[3], m,
-			       alpha, smooth != 0);
-	vita_canvas_finish(canvas);
 
 	return JS_UNDEFINED;
 }
@@ -26753,14 +27597,10 @@ static JSValue win_vita_canvas_read(JSContext *ctx, JSValueConst this_val,
 	for (i = 0; i < 4; i++) {
 		JS_ToInt32(ctx, &v[i], argv[i + 1]);
 	}
-	/*
-	 * The buffer is made twice over, once here and once as the array
-	 * the script gets, so a read is capped at a megapixel: four
-	 * megabytes of the Vita's heap is already more than a page has
-	 * any business asking for in one call.
-	 */
+	/* no more than the largest canvas a page is likely to have: sixteen
+	   megabytes of the Vita's heap */
 	if (v[2] <= 0 || v[3] <= 0 ||
-	    (long) v[2] * (long) v[3] > 1024L * 1024L) {
+	    (int64_t) v[2] * (int64_t) v[3] > 4 * 1024 * 1024) {
 		return JS_NULL;
 	}
 
@@ -26770,9 +27610,12 @@ static JSValue win_vita_canvas_read(JSContext *ctx, JSValueConst this_val,
 	}
 	vita_canvas_read_pixels(canvas, v[0], v[1], v[2], v[3], pixels);
 
-	buffer = JS_NewArrayBufferCopy(ctx, pixels,
-				       (size_t) v[2] * (size_t) v[3] * 4);
-	free(pixels);
+	buffer = JS_NewArrayBuffer(ctx, pixels,
+				   (size_t) v[2] * (size_t) v[3] * 4,
+				   canvas_buffer_free, NULL, false);
+	if (JS_IsException(buffer)) {
+		free(pixels);
+	}
 
 	return buffer;
 }
@@ -27992,6 +28835,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_eme_js, sizeof(prelude_eme_js) - 1, NULL, 0 },
 	{ "xpath", BC_OWN_URL("xpath"), "<prelude-xpath>",
 	  prelude_xpath_js, sizeof(prelude_xpath_js) - 1, NULL, 0 },
+	{ "canvas", BC_OWN_URL("canvas"), "<prelude-canvas>",
+	  prelude_canvas_js, sizeof(prelude_canvas_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -28632,9 +29477,15 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaMediaCanPlay",
 			  JS_NewCFunction(ctx, win_vita_media_can_play,
 					  "__vitaMediaCanPlay", 2));
+	JS_SetPropertyStr(ctx, global, "__vitaPickFiles",
+			  JS_NewCFunction(ctx, win_vita_pick_files,
+					  "__vitaPickFiles", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaFileLabel",
+			  JS_NewCFunction(ctx, win_vita_file_label,
+					  "__vitaFileLabel", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasPath",
 			  JS_NewCFunction(ctx, win_vita_canvas_path,
-					  "__vitaCanvasPath", 6));
+					  "__vitaCanvasPath", 7));
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasImage",
 			  JS_NewCFunction(ctx, win_vita_canvas_image,
 					  "__vitaCanvasImage", 9));
@@ -28647,15 +29498,24 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasWrite",
 			  JS_NewCFunction(ctx, win_vita_canvas_write,
 					  "__vitaCanvasWrite", 10));
-	JS_SetPropertyStr(ctx, global, "__vitaCanvasClear",
-			  JS_NewCFunction(ctx, win_vita_canvas_clear,
-					  "__vitaCanvasClear", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaCanvasClip",
+			  JS_NewCFunction(ctx, win_vita_canvas_clip,
+					  "__vitaCanvasClip", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaCanvasHit",
+			  JS_NewCFunction(ctx, win_vita_canvas_hit,
+					  "__vitaCanvasHit", 6));
+	JS_SetPropertyStr(ctx, global, "__vitaCanvasEncode",
+			  JS_NewCFunction(ctx, win_vita_canvas_encode,
+					  "__vitaCanvasEncode", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaCanvasDrop",
+			  JS_NewCFunction(ctx, win_vita_canvas_drop,
+					  "__vitaCanvasDrop", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasText",
 			  JS_NewCFunction(ctx, win_vita_canvas_text,
-					  "__vitaCanvasText", 11));
+					  "__vitaCanvasText", 12));
 	JS_SetPropertyStr(ctx, global, "__vitaCanvasMeasure",
 			  JS_NewCFunction(ctx, win_vita_canvas_measure,
-					  "__vitaCanvasMeasure", 5));
+					  "__vitaCanvasMeasure", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaGap",
 			  JS_NewCFunction(ctx, win_vita_gap, "__vitaGap", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaWsOpen",
@@ -28750,6 +29610,31 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaParentGlobal",
 			  JS_NewCFunction(ctx, win_vita_parent_global,
 					  "__vitaParentGlobal", 0));
+	{
+		static const struct {
+			const char *name;
+			JSCFunction *fn;
+			int length;
+		} wins[] = {
+			{ "__vitaWinId", win_vita_win_id, 0 },
+			{ "__vitaWinOpener", win_vita_win_opener, 1 },
+			{ "__vitaWinGlobal", win_vita_win_global, 1 },
+			{ "__vitaWinFind", win_vita_win_find, 1 },
+			{ "__vitaWinName", win_vita_win_name, 1 },
+			{ "__vitaWinGo", win_vita_win_go, 2 },
+			{ "__vitaWinOpen", win_vita_win_open, 2 },
+			{ "__vitaWinClose", win_vita_win_close, 1 },
+			{ "__vitaWinFront", win_vita_win_front, 1 },
+		};
+		size_t w;
+
+		for (w = 0; w < sizeof(wins) / sizeof(wins[0]); w++) {
+			JS_SetPropertyStr(ctx, global, wins[w].name,
+					  JS_NewCFunction(ctx, wins[w].fn,
+							  wins[w].name,
+							  wins[w].length));
+		}
+	}
 	JS_SetPropertyStr(ctx, global, "__vitaTopGlobal",
 			  JS_NewCFunction(ctx, win_vita_top_global,
 					  "__vitaTopGlobal", 0));
@@ -28949,6 +29834,71 @@ static bool setup_globals(jsthread *thread)
 /* ------------------------------------------------------------------------ */
 /* js.h interface                                                           */
 
+/**
+ * What an object URL stands for (blobfetch.c): asked of each page there
+ * is, as one address is one page's or its origin's (VitaSurf).
+ */
+static bool qjs_blob_find(const char *url, uint8_t **data, size_t *len,
+			  char **type)
+{
+	struct jsthread *t;
+
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		JSContext *ctx = t->ctx;
+		JSValue fn, arg, r, bytes, kind;
+		uint8_t *from;
+		size_t size = 0;
+		const char *s;
+		bool found = false;
+
+		if (t->closed || ctx == NULL) {
+			continue;
+		}
+		fn = natives_get(ctx, "__vitaBlobBytes");
+		if (!JS_IsFunction(ctx, fn)) {
+			JS_FreeValue(ctx, fn);
+			continue;
+		}
+		arg = JS_NewString(ctx, url);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 1, &arg);
+		JS_FreeValue(ctx, arg);
+		JS_FreeValue(ctx, fn);
+		if (JS_IsException(r)) {
+			JS_FreeValue(ctx, JS_GetException(ctx));
+			continue;
+		}
+		if (JS_IsArray(r)) {
+			bytes = JS_GetPropertyUint32(ctx, r, 0);
+			kind = JS_GetPropertyUint32(ctx, r, 1);
+			from = JS_GetUint8Array(ctx, &size, bytes);
+			s = JS_ToCString(ctx, kind);
+			*data = from != NULL || size == 0 ?
+				malloc(size + 1) : NULL;
+			if (*data != NULL && s != NULL) {
+				if (size > 0) {
+					memcpy(*data, from, size);
+				}
+				*len = size;
+				*type = strdup(s);
+				found = true;
+			} else {
+				free(*data);
+				*data = NULL;
+			}
+			if (s != NULL) {
+				JS_FreeCString(ctx, s);
+			}
+			JS_FreeValue(ctx, kind);
+			JS_FreeValue(ctx, bytes);
+		}
+		JS_FreeValue(ctx, r);
+		if (found) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void js_initialise(void)
 {
 	nserror err;
@@ -28972,6 +29922,7 @@ void js_initialise(void)
 	 */
 	dom_event_set_window_hook(window_hook, NULL);
 	vitasurf_composed = composed_hook;
+	vita_blobfetch_init(qjs_blob_find);
 	/* libdom counts its own changes into the counters the caches are
 	   kept by, the parser's included (VitaSurf) */
 	dom_vita_set_generations(&vita_dom_gen, &vita_tree_gen, &vita_id_gen);
@@ -29679,7 +30630,16 @@ nserror js_newthread(jsheap *heap, void *win_priv, void *doc_priv,
 		while (bw->parent != NULL) {
 			bw = bw->parent;
 		}
-		if (bw->jsheap != NULL) {
+		/* a page's frames are where it is, and a window script opened
+		   has its opener's runtime while that one's page is there:
+		   the two reach each other's windows (VitaSurf) */
+		if (top_doc != NULL && top_doc->jsthread != NULL) {
+			heap = top_doc->jsthread->heap;
+		} else if (window_thread(browser_window_by_id(bw->opener_id)) !=
+				NULL) {
+			heap = window_thread(browser_window_by_id(
+					bw->opener_id))->heap;
+		} else if (bw->jsheap != NULL) {
 			heap = heap_for_page(bw, top_doc);
 		}
 	}

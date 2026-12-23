@@ -4,7 +4,7 @@ import sys, re, os
 root, out = sys.argv[1], sys.argv[2]
 cm = open(os.path.join(root, 'CMakeLists.txt')).read()
 units = {}
-for name in ['PRELUDE', 'PRELUDE_INTL', 'PRELUDE_STREAMS', 'PRELUDE_IDB', 'PRELUDE_CACHE', 'PRELUDE_WASM', 'PRELUDE_WEBAUDIO', 'PRELUDE_EME', 'PRELUDE_XPATH', 'PRELUDE_WORKLET']:
+for name in ['PRELUDE', 'PRELUDE_INTL', 'PRELUDE_STREAMS', 'PRELUDE_IDB', 'PRELUDE_CACHE', 'PRELUDE_WASM', 'PRELUDE_WEBAUDIO', 'PRELUDE_EME', 'PRELUDE_XPATH', 'PRELUDE_CANVAS', 'PRELUDE_WORKLET']:
     m = re.search(r'set\(' + name + r'_PARTS\s+(.*?)\)', cm, re.S)
     units[name] = m.group(1).split()
 h = '/* generated */\n'

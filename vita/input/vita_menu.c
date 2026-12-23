@@ -33,6 +33,7 @@
 #include "utils/nsurl.h"
 #include "netsurf/types.h"
 #include "netsurf/browser_window.h"
+#include "desktop/browser_private.h"
 #include "netsurf/url_db.h"
 #include "netsurf/cookie_db.h"
 #include "framebuffer/gui.h"
@@ -42,6 +43,7 @@
 #include "vita_surface.h"
 #include "vita_input.h"
 #include "vita_menu.h"
+#include "vita_picker.h"
 #include "vita_sitetest.h"
 #include "vita_settings.h"
 
@@ -106,6 +108,10 @@ enum item {
 	ITEM_BACK,
 	ITEM_PREVIOUS,
 	ITEM_NEXT,
+	ITEM_GIVE_FILES,         /* the files chosen, to the page */
+	ITEM_WINDOWS,
+	ITEM_NEW_WINDOW,
+	ITEM_CLOSE_WINDOW,
 	ITEM_ENTRY               /* a row of a list */
 };
 
@@ -115,7 +121,9 @@ enum view {
 	VIEW_TOOLS,
 	VIEW_BOOKMARKS,
 	VIEW_HISTORY,
-	VIEW_DOWNLOADS
+	VIEW_DOWNLOADS,
+	VIEW_WINDOWS,
+	VIEW_FILES               /* vita_picker.c's, for a page */
 };
 
 /* A button on the screen: what it does, and where it is. */
@@ -137,6 +145,8 @@ static enum view view;
 static int page;
 static struct slot slots[MENU_SLOTS];
 static int nslots;
+
+static fbtk_widget_t *heading;
 
 static struct bookmark bookmarks[MAX_BOOKMARKS];
 static int nbookmarks;
@@ -276,14 +286,14 @@ static void page_foot(FILE *f)
 	      "</body></html>\n", f);
 }
 
-struct history_entry {
+struct visited {
 	nsurl *url;
 	char *title;
 	time_t last_visit;
 	unsigned int visits;
 };
 
-static struct history_entry history[MAX_HISTORY];
+static struct visited history[MAX_HISTORY];
 static int nhistory;
 
 /** urldb iteration callback: keep the most recently visited entries. */
@@ -323,7 +333,7 @@ static bool history_collect(nsurl *url, const struct url_data *data)
 
 static int history_compare(const void *a, const void *b)
 {
-	const struct history_entry *ha = a, *hb = b;
+	const struct visited *ha = a, *hb = b;
 
 	if (ha->last_visit == hb->last_visit) return 0;
 	return (ha->last_visit < hb->last_visit) ? 1 : -1;
@@ -937,6 +947,8 @@ static void clear_site_cookies(void)
 /** How many rows the list on the screen has in all. */
 static int list_length(void)
 {
+	int n;
+
 	switch (view) {
 	case VIEW_BOOKMARKS:
 		return nbookmarks + 1;  /* the start guide, and then them */
@@ -944,6 +956,13 @@ static int list_length(void)
 		return nhistory;
 	case VIEW_DOWNLOADS:
 		return ndownloads;
+	case VIEW_WINDOWS:
+		for (n = 0; browser_window_top(n) != NULL; n++) {
+			;
+		}
+		return n;
+	case VIEW_FILES:
+		return vita_picker_length();
 	default:
 		return 0;
 	}
@@ -966,15 +985,56 @@ static void turn_page(int by)
 	}
 }
 
+/** The file list goes, and the page is told what was chosen. */
+static void files_done(bool ok)
+{
+	view = VIEW_MAIN;	/* so closing it does not tell it first */
+	vita_menu_close();
+	vita_picker_finish(ok);
+}
+
+/** Out of a folder, or at the first list out of it all. */
+static void files_back(void)
+{
+	if (vita_picker_up()) {
+		show(VIEW_FILES);
+	} else {
+		files_done(false);
+	}
+}
+
 static void open_entry(int i)
 {
 	const char *url = NULL;
 	char *copy;
 
+	if (view == VIEW_FILES) {
+		switch (vita_picker_choose(i)) {
+		case VITA_PICKER_DONE:
+			files_done(true);
+			break;
+		case VITA_PICKER_FOLDER:
+			show(VIEW_FILES);
+			break;
+		default:
+			update_labels();
+			break;
+		}
+		return;
+	}
+
 	if (view == VIEW_BOOKMARKS) {
 		url = i == 0 ? GUIDE_URL : bookmarks[i - 1].url;
 	} else if (view == VIEW_HISTORY) {
 		url = nsurl_access(history[i].url);
+	} else if (view == VIEW_WINDOWS) {
+		struct browser_window *bw = browser_window_top(i);
+
+		vita_menu_close();
+		if (bw != NULL) {
+			vita_window_front(bw->window);
+		}
+		return;
 	}
 	if (url == NULL) {
 		return;  /* a download is only listed */
@@ -1028,7 +1088,29 @@ static void activate(enum item item, int entry)
 		show(VIEW_TOOLS);
 		break;
 	case ITEM_BACK:
-		show(VIEW_MAIN);
+		if (view == VIEW_FILES) {
+			files_back();
+		} else {
+			show(VIEW_MAIN);
+		}
+		break;
+	case ITEM_GIVE_FILES:
+		files_done(true);
+		break;
+	case ITEM_WINDOWS:
+		show(VIEW_WINDOWS);
+		break;
+	case ITEM_NEW_WINDOW:
+		if (vita_window_new(GUIDE_URL)) {
+			vita_menu_close();
+		} else {
+			fbtk_set_text(heading, "No room for another window: "
+				      "close one first");
+		}
+		break;
+	case ITEM_CLOSE_WINDOW:
+		vita_menu_close();
+		vita_window_close(vita_input_window());
 		break;
 	case ITEM_PREVIOUS:
 		turn_page(-1);
@@ -1133,7 +1215,6 @@ static void mark(fbtk_widget_t *button, bool chosen)
  * may still be referenced crashes on the next pointer move.
  */
 static fbtk_widget_t *rows[MENU_SLOTS];
-static fbtk_widget_t *heading;
 
 static int row_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 {
@@ -1211,6 +1292,28 @@ static void item_label(enum item item, char *buf, size_t len)
 	case ITEM_BACK:
 		snprintf(buf, len, "Back");
 		break;
+	case ITEM_WINDOWS: {
+		int n = 0;
+
+		while (browser_window_top(n) != NULL) {
+			n++;
+		}
+		snprintf(buf, len, "Windows (%d)", n);
+		break;
+	}
+	case ITEM_NEW_WINDOW:
+		snprintf(buf, len, "New window");
+		break;
+	case ITEM_CLOSE_WINDOW:
+		snprintf(buf, len, "Close this one");
+		break;
+	case ITEM_GIVE_FILES: {
+		int chosen;
+
+		vita_picker_several(&chosen);
+		snprintf(buf, len, "Use %d", chosen);
+		break;
+	}
 	case ITEM_PREVIOUS:
 		snprintf(buf, len, "Previous (L)");
 		break;
@@ -1278,7 +1381,7 @@ static void lay_out(void)
 	static const enum item main_items[] = {
 		ITEM_BOOKMARKS, ITEM_HISTORY,
 		ITEM_TOGGLE_BOOKMARK, ITEM_DOWNLOADS,
-		ITEM_HOME, ITEM_SET_HOME,
+		ITEM_HOME, ITEM_WINDOWS,
 		ITEM_SAVE_IMAGE, ITEM_ZOOM,
 		ITEM_SETTINGS, ITEM_TOOLS,
 		ITEM_CLOSE, ITEM_QUIT
@@ -1287,11 +1390,12 @@ static void lay_out(void)
 		ITEM_ZOOM_IN, ITEM_ZOOM_OUT, ITEM_ZOOM_RESET, ITEM_BACK
 	};
 	static const enum item tools_items[] = {
-		ITEM_WIFI_LOGIN, ITEM_FILES, ITEM_VIDEOS, ITEM_SITE_TEST, ITEM_LOG,
+		ITEM_SET_HOME, ITEM_WIFI_LOGIN, ITEM_FILES, ITEM_VIDEOS,
+		ITEM_SITE_TEST, ITEM_LOG,
 		ITEM_DUMP_LAYOUT, ITEM_CLEAR_COOKIES, ITEM_BACK
 	};
 	const enum item *items = NULL;
-	int n = 0, i;
+	int n = 0, i, columns, chosen = 0;
 
 	nslots = 0;
 	switch (view) {
@@ -1308,16 +1412,29 @@ static void lay_out(void)
 		n = (int)(sizeof(tools_items) / sizeof(tools_items[0]));
 		break;
 	default:
+		columns = view == VIEW_FILES &&
+			vita_picker_several(&chosen) ? 4 : 3;
 		for (i = 0; i < LIST_ROWS &&
 		     page * LIST_ROWS + i < list_length(); i++) {
 			add_slot(ITEM_ENTRY, page * LIST_ROWS + i, 0, i, 1);
 		}
-		add_slot(ITEM_BACK, 0, 0, LIST_ROWS, 3);
+		add_slot(ITEM_BACK, 0, 0, LIST_ROWS, columns);
+		if (view == VIEW_WINDOWS) {
+			add_slot(ITEM_NEW_WINDOW, 0, 1, LIST_ROWS, columns);
+			if (list_length() > 1) {
+				add_slot(ITEM_CLOSE_WINDOW, 0, 2, LIST_ROWS,
+					 columns);
+			}
+			return;
+		}
 		if (page > 0) {
-			add_slot(ITEM_PREVIOUS, 0, 1, LIST_ROWS, 3);
+			add_slot(ITEM_PREVIOUS, 0, 1, LIST_ROWS, columns);
 		}
 		if (page + 1 < page_count()) {
-			add_slot(ITEM_NEXT, 0, 2, LIST_ROWS, 3);
+			add_slot(ITEM_NEXT, 0, 2, LIST_ROWS, columns);
+		}
+		if (columns == 4 && chosen > 0) {
+			add_slot(ITEM_GIVE_FILES, 0, 3, LIST_ROWS, columns);
 		}
 		return;
 	}
@@ -1344,6 +1461,22 @@ static void shorten(char *out, size_t len, const char *text)
 
 static void entry_label(int i, char *buf, size_t len)
 {
+	if (view == VIEW_FILES) {
+		vita_picker_label(i, buf, len);
+		return;
+	}
+	if (view == VIEW_WINDOWS) {
+		struct browser_window *bw = browser_window_top(i);
+		const char *title = bw != NULL ?
+			browser_window_get_title(bw) : NULL;
+		char name[TITLE_BYTES + 8];
+
+		shorten(name, sizeof(name), title != NULL ? title :
+			"A window with no page yet");
+		snprintf(buf, len, "%s%s", bw != NULL && bw->window ==
+			 vita_input_window() ? "> " : "", name);
+		return;
+	}
 	if (view == VIEW_BOOKMARKS) {
 		shorten(buf, len, i == 0 ? "VitaSurf start guide" :
 			bookmarks[i - 1].title);
@@ -1362,10 +1495,19 @@ static void heading_label(char *buf, size_t len)
 {
 	static const char *const names[] = {
 		"VitaSurf", "Zoom", "Tools",
-		"Bookmarks", "History", "Downloads"
+		"Bookmarks", "History", "Downloads", "Windows"
 	};
 
-	if (view < VIEW_BOOKMARKS) {
+	if (view == VIEW_FILES) {
+		size_t n;
+
+		vita_picker_heading(buf, len);
+		n = strlen(buf);
+		if (page_count() > 1 && n < len) {
+			snprintf(buf + n, len - n, ", page %d of %d", page + 1,
+				 page_count());
+		}
+	} else if (view < VIEW_BOOKMARKS) {
 		snprintf(buf, len, "%s", names[view]);
 	} else if (list_length() == 0) {
 		snprintf(buf, len, "%s: nothing here yet", names[view]);
@@ -1726,12 +1868,29 @@ void vita_menu_close(void)
 		fbtk_request_redraw(fbtk);
 	}
 	if (menu_open) {
+		if (view == VIEW_FILES) {
+			files_done(false);	/* which comes back here */
+			return;
+		}
 		history_free();
 		menu_open = false;
 		vita_surface_hold_progress(false);
 		fbtk_set_mapping(menu, false);
 		fbtk_request_redraw(fbtk);
 	}
+}
+
+bool vita_menu_open_files(void)
+{
+	if (vita_menu_is_open() || !build()) {
+		return false;
+	}
+	show(VIEW_FILES);
+	menu_open = true;
+	vita_surface_hold_progress(true);
+	fbtk_set_zorder(menu, INT_MIN);
+	fbtk_set_mapping(menu, true);
+	return true;
 }
 
 void vita_menu_toggle(void)
@@ -1799,7 +1958,9 @@ bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 		activate(slots[selected].item, slots[selected].entry);
 		return true;
 	case VITA_KEY_CANCEL:
-		if (view != VIEW_MAIN) {
+		if (view == VIEW_FILES) {
+			files_back();
+		} else if (view != VIEW_MAIN) {
 			show(VIEW_MAIN);
 		} else {
 			vita_menu_close();

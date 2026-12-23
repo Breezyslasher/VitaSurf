@@ -164,9 +164,8 @@ function encode(value){
   } else if (brand(v) === 'RegExp') {
    enc = { $: 'regexp', s: v.source, f: v.flags };
   } else if (brand(v) === 'Blob' || brand(v) === 'File') {
-   /* a Blob's bytes are not reachable synchronously here, so it is
-      stored as its text, which is what a page that stores one wants */
-   enc = { $: 'blob', t: v.type || '', v: v._t === undefined ? '' : String(v._t) };
+   enc = { $: 'blob', t: v.type || '', u: bytesToString(v._u) };
+   if (brand(v) === 'File') { enc.n = v.name; enc.m = v.lastModified; }
   } else if (brand(v) === 'ArrayBuffer') {
    enc = { $: 'ab', v: bytesToString(new Uint8Array(v)) };
   } else if (ArrayBuffer.isView(v)) {
@@ -206,7 +205,10 @@ function decode(packed){
     v = keyHooks ? keyHooks.unpack(take(e.v)) : null; built[i] = v; return v;
    case 'regexp': v = new RegExp(e.s, e.f); built[i] = v; return v;
    case 'blob':
-    v = typeof Blob === 'function' ? new Blob([e.v], { type: e.t }) : e.v;
+    /* v is the text one was once stored as */
+    v = e.u === undefined ? [e.v] : [stringToBytes(e.u)];
+    v = e.n === undefined ? new Blob(v, { type: e.t }) :
+        new File(v, e.n, { type: e.t, lastModified: e.m });
     built[i] = v; return v;
    case 'ab': v = stringToBytes(e.v).buffer; built[i] = v; return v;
    case 'view': {
@@ -303,14 +305,17 @@ function platformBrand(v, b){
  return b;
 }
 function cloneFail(what){
- throw new DOMException(what + ' could not be cloned.', 'DataCloneError');
+ throw new DOMException(what === 'MessagePort' ?
+  'A MessagePort could not be cloned because it was not transferred.' :
+  what + ' could not be cloned.', 'DataCloneError');
 }
 var ownKeyCount = typeof NV.__vitaOwnKeyCount === 'function' ?
  NV.__vitaOwnKeyCount : null;
 var plainObject = typeof NV.__vitaPlainObject === 'function' ?
  NV.__vitaPlainObject : null;
-function clone(value){
- var seen = new Map(), hasOwn = Object.prototype.hasOwnProperty,
+/* given: what each thing a transfer list hands over has become, a Map */
+function clone(value, given){
+ var seen = given || new Map(), hasOwn = Object.prototype.hasOwnProperty,
   isEnum = Object.prototype.propertyIsEnumerable;
  function copyArray(v){
   var c = new Array(v.length), k, i;
@@ -370,6 +375,10 @@ function clone(value){
   if (keyHooks && keyHooks.is(v)) {
    c = keyHooks.unpack(keyHooks.pack(v)); seen.set(v, c); return c;
   }
+  if ((b === 'ImageBitmap' || b === 'OffscreenCanvas') && v.__vsCanvas) {
+   if (!NV.__vitaCanvasClone) NV.__vitaRunUnit('canvas', 'a clone');
+   b = 'Canvas';
+  }
   switch (b) {
   case 'Boolean': c = Object(Boolean.prototype.valueOf.call(v)); break;
   case 'Number': c = Object(Number.prototype.valueOf.call(v)); break;
@@ -390,6 +399,10 @@ function clone(value){
    c = new W.Blob([v], { type: v.type }); break;
   case 'File':
    c = new W.File([v], v.name, { type: v.type, lastModified: v.lastModified }); break;
+  case 'Canvas':
+   c = NV.__vitaCanvasClone(v, false);
+   if (c === undefined) cloneFail(Object.prototype.toString.call(v).slice(8, -1));
+   break;
   case 'ImageData':
    c = new W.ImageData(new Uint8ClampedArray(v.data), v.width, v.height); break;
   case 'DOMException':
@@ -435,10 +448,43 @@ function clone(value){
  return walk(value);
 }
 
+/*
+ * A copy with what a transfer list names handed over (VitaSurf): an
+ * ArrayBuffer's bytes, a port's connection and a canvas's or a picture's
+ * pixels are the copy's, and the one given has nothing left. A Port is
+ * the kind of port made. Gives {data, ports}.
+ */
+function cloneFor(value, transfer, Port){
+ var given, ports = [], list;
+ if (transfer !== undefined && transfer !== null && typeof transfer === 'object') {
+  list = typeof transfer[Symbol.iterator] === 'function' ? transfer : transfer.transfer;
+  if (list !== undefined && list !== null) list = Array.from(list);
+ }
+ if (!list || !list.length) return { data: clone(value), ports: ports };
+ given = new Map();
+ list.forEach(function(t, i){
+  var n;
+  if (given.has(t)) throw new DOMException('Value at index ' + i +
+   ' is a duplicate of an earlier one.', 'DataCloneError');
+  if (t && t.__vsPort) { n = NV.__vitaPortMove([t], Port || W.MessagePort)[0]; ports.push(n); }
+  else if (t instanceof ArrayBuffer || brand(t) === 'ArrayBuffer') {
+   if (t.detached) throw new DOMException('An ArrayBuffer is detached and could not be cloned.',
+    'DataCloneError');
+   n = ArrayBuffer.prototype.transfer.call(t);
+  } else if (NV.__vitaCanvasClone || (t && t.__vsCanvas)) {
+   if (!NV.__vitaCanvasClone) NV.__vitaRunUnit('canvas', 'a transfer');
+   n = NV.__vitaCanvasClone(t, true);
+  }
+  if (n !== undefined) given.set(t, n);
+ });
+ return { data: clone(value, given), ports: ports };
+}
+NV.__vitaCloneFor = cloneFor;
+
 W.structuredClone = function(value){
  if (arguments.length < 1)
   throw new TypeError("Failed to execute 'structuredClone' on 'Window': 1 argument required, but only 0 present.");
- return clone(value);
+ return cloneFor(value, arguments[1]).data;
 };
 
 /* ------------------------------------------------------------- Storage */

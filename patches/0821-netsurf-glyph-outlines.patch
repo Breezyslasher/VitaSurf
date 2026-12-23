@@ -1,0 +1,62 @@
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 9e466ad..7ff72f4 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -1767,8 +1767,8 @@ FT_Glyph fb_getglyph(const plot_font_style_t *fstyle, uint32_t ucs4)
+ 
+ 
+ /* exported interface documented in framebuffer/freetype_font.h */
+-FT_Glyph fb_getglyph_run(const plot_font_style_t *fstyle, const char *text,
+-			 size_t len, size_t *off)
++static FT_Glyph fb_run_glyph(const plot_font_style_t *fstyle, const char *text,
++			     size_t len, size_t *off, FT_ULong flags)
+ {
+ 	FTC_ScalerRec srec;
+ 	fb_faceid_t *fb_face;
+@@ -1793,16 +1793,29 @@ FT_Glyph fb_getglyph_run(const plot_font_style_t *fstyle, const char *text,
+ 	}
+ 
+ 	if (FTC_ImageCache_LookupScaler(ft_image_cache, &srec,
+-					FT_LOAD_RENDER |
+-					FT_LOAD_FORCE_AUTOHINT |
+-					ft_load_type,
+-					glyph_index, &glyph, NULL) != 0) {
++					flags, glyph_index, &glyph, NULL) != 0) {
+ 		return NULL;
+ 	}
+ 
+ 	return glyph;
+ }
+ 
++/* exported interface documented in framebuffer/font_freetype.h */
++FT_Glyph fb_getglyph_run(const plot_font_style_t *fstyle, const char *text,
++			 size_t len, size_t *off)
++{
++	return fb_run_glyph(fstyle, text, len, off, FT_LOAD_RENDER |
++			FT_LOAD_FORCE_AUTOHINT | ft_load_type);
++}
++
++/* exported interface documented in framebuffer/font_freetype.h */
++FT_Glyph fb_getglyph_outline(const plot_font_style_t *fstyle,
++			     const char *text, size_t len, size_t *off)
++{
++	return fb_run_glyph(fstyle, text, len, off, FT_LOAD_NO_BITMAP |
++			FT_LOAD_NO_HINTING);
++}
++
+ 
+ /**
+  * The advance every digit takes in tabular-nums (VitaSurf): the widest
+diff --git a/frontends/framebuffer/font_freetype.h b/frontends/framebuffer/font_freetype.h
+index 4383822..549ea94 100644
+--- a/frontends/framebuffer/font_freetype.h
++++ b/frontends/framebuffer/font_freetype.h
+@@ -44,4 +44,8 @@ int fb_font_digit_width(const plot_font_style_t *fstyle);
+ FT_Glyph fb_getglyph_run(const plot_font_style_t *fstyle, const char *text,
+ 			 size_t len, size_t *off);
+ 
++/** The same, as its outline and with no hinting: to draw it at a slant. */
++FT_Glyph fb_getglyph_outline(const plot_font_style_t *fstyle,
++			     const char *text, size_t len, size_t *off);
++
+ #endif /* NETSURF_FB_FONT_FREETYPE_H */

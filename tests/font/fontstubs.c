@@ -8,7 +8,8 @@
 #include "utils/nsoption.h"
 
 char **respaths;
-void *guit;
+struct netsurf_table;
+struct netsurf_table *guit;
 int browser_get_dpi(void) { return 90; }
 
 struct nsoption_s *nsoptions;
