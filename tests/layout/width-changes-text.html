@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<title>Paragraphs whose width changes again and again</title>
+<!-- Text split over lines is joined again before it is measured or broken at
+     another width: a paragraph made narrow and then wide is as tall as one
+     made at that width. -->
+<style>
+body { margin: 0; font: 14px sans-serif }
+.big { font-size: 20px }
+.ib { display: inline-block }
+.first::first-line { font-size: 18px }
+</style>
+<div id=r></div>
+<script>
+var seed = 5;
+function rnd(n) { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (seed >> 8) % n; }
+var w = 'alpha be gamma delta epsilon zeta eta theta iota kappa lambda mu nu xi omicron'.split(' ');
+function words(n) { var s = ''; while (n--) s += w[rnd(w.length)] + ' '; return s; }
+function make(e) { var d = document.createElement('div'); d.className = e.cls; d.innerHTML = e.html; r.appendChild(d); return d; }
+var steps = [], k, j, n = 0, bad = 0, d, was;
+for (k = 0; k < 50; k++) {
+  var h = words(2 + rnd(9)), kind = rnd(5);
+  if (kind == 1) h += '<b>' + words(1 + rnd(4)) + '</b>' + words(rnd(5));
+  if (kind == 2) h += '<b class=big>' + words(1 + rnd(3)) + '</b>' + words(rnd(5));
+  if (kind == 3) h += '<i class=ib>x y z</i> ' + words(rnd(5));
+  for (j = 0; j < 6; j++) steps.push({ html: h, cls: kind == 4 ? 'first' : '', width: 30 + rnd(220), start: !j });
+}
+/* over timers: reading a height lays the page out, and a script has only so
+   long for that */
+function go() {
+  for (var i = 0; i < 2 && n < steps.length; i++, n++) {
+    var e = steps[n], f, a, b;
+    if (e.start) { if (d) d.remove(); d = make(e); was = []; }
+    d.style.width = e.width + 'px'; was.push(e.width);
+    a = d.offsetHeight;
+    f = make(e); f.style.width = e.width + 'px'; b = f.offsetHeight; f.remove();
+    if (a != b && bad++ < 6) console.log('FAIL widths ' + was + ': ' + a + ', made at it ' + b + ': ' + e.html);
+  }
+  if (n < steps.length) setTimeout(go, 0);
+  else console.log((bad ? 'FAIL ' : 'PASS ') + (n - bad) + ' of ' + n);
+}
+onload = function () { setTimeout(go, 50); };
+</script>

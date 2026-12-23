@@ -200,3 +200,11 @@ A fixed box with a negative z-index is painted with its stacking context's other
 A fixed box stays where the viewport has it when what it is in is moved by `position: relative` (`layout_fixed_axes`, patch 0802), on each axis it has an offset for; it had been moved along. `tests/layout/fixed-in-moved.html`.
 
 `framebuffer_plot_polygon` hands its colour over with the surface library's alpha, as every other plotter does (`fb_colour`, patch 0804). It had handed over NetSurf's, where 0 is opaque, and since translucent fills came (patch 0132) every solid polygon was plotted with no opacity: mitred border corners and the player's play mark were missing on the Vita, which the harness, printing its plots, could not show.
+
+## Who holds a style
+
+Styles are counted, and libcss keeps one copy of identical ones, so two boxes may hold the same pointer for different reasons. A box's `styles` and its `first_line_style` are its own; `style` is its own only with `STYLE_OWNED`, which the boxes `box_normalise.c` makes have (a table around cells, an anonymous flex item), and otherwise belongs to the element's `styles`. `box_talloc_destructor` releases them, and nothing else may: `box_free_box` had released `styles` and the scrollbars a second time.
+
+A restyle points an element's boxes from its old styles to its new ones by comparing pointers (`restyle_remap_one`). A `STYLE_OWNED` box is given a new blank style of its own instead (`restyle_owned`): pointed at the element's, it released on its end a reference it never took, and the style was freed under the boxes and the cache that still held it. Text on a first line has its `::first-line` style made again from both (`restyle_first_line`). Tests: `tests/css/anonymous-box-restyle.html`, `tests/css/first-line-restyle.html`; `tests/run.sh` counts the C library's "double free" and "corrupted" as crashes.
+
+To find such a style, log every place its count changes with a backtrace, take the one whose count passes 0 while something still releases it, and match each release to who took it.

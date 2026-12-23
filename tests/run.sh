@@ -34,7 +34,7 @@ run_page() {
        sleep "$SECS"; echo QUIT; } |
      HOME="$OUT/$name" VITASURF_ROOT="$ROOT" \
          timeout $((SECS + 40)) "$NSMONKEY" --enable_javascript=1 2>&1) |
-        grep -aE 'console: |SIGSEGV|SIGABRT|Assertion|Sanitizer|core dumped' \
+        grep -aE 'console: |SIGSEGV|SIGABRT|Assertion|Sanitizer|core dumped|double free|corrupted|free\(\)' \
         > "$OUT/$name.txt"
 }
 export -f run_page
@@ -44,7 +44,7 @@ verdict() {
     t="$OUT/$(echo "$page" | tr '/' '_').txt"
     pass=$(grep -ac 'console: .*PASS' "$t")
     fail=$(grep -ac 'console: .*FAIL' "$t")
-    crash=$(grep -acE 'SIGSEGV|SIGABRT|Assertion|Sanitizer|core dumped' "$t")
+    crash=$(grep -acE 'SIGSEGV|SIGABRT|Assertion|Sanitizer|core dumped|double free|corrupted|free\(\)' "$t")
     if [ "$crash" -eq 0 ] && [ "$fail" -eq 0 ] && [ "$pass" -gt 0 ]; then
         return 0
     fi

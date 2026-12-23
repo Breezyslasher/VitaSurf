@@ -85,9 +85,38 @@ A grid's intrinsic widths (`layout_grid_minmax`, asked by a flex container for a
 
 And any layout of a box's own contents (`layout_block_context`, `layout_flex`, `layout_grid`, `layout_table`) drops the box's memo until its item path notes the new one, so a measuring layout between them cannot leave one standing for a subtree it changed. `tests/layout/grid-minmax-memo.html` lays such grids out again six times, every answer Chrome's; it does not reproduce the crash, which needs vimeo.com's page, and the memo check gives "same" for all of vimeo.com's checked passes.
 
+### More of a page kept between layouts (patch 0808)
+
+What a layout may take from the one before, beside flex and grid items (`layout_memo_stands` is the one test of it: the memo is of this pass, or of an earlier one with no minmax since and the widths known):
+
+- floats, absolutely positioned boxes and tables, and a block's run of lines (`layout_inline_kept`) when it is the block's only child, its lines are beside no float and its width is as it was. `layout_float` clears a float's own list of floats only after its memo missed; cleared before, a kept float lost the floats inside it.
+- two sizes to an item (`memo` and `memo2`): a flex item is laid out at its base size and again at the size it resolved to, and one memo was always of the other. The base-size layout is answered from `memo2` and put off (`layout_item_memo_later`, `memo_pending`); whoever reads what is inside the item settles it first (`layout_flex__settle`).
+
+What a memo gives back is `memo_out`: width, height, margins and the right and bottom padding. A flex container in the flow is given its kept margins; a block keeps the ones it has now, which collapsing may have changed.
+
+On pages of 300 product cards a small change's layout went from 11.5 to 5.5 ms (flex), 10 to 5.5 (inline-block), 12 to 7 (floats), natively.
+
+`VITASURF_LAYOUT_MEMO_CHECK=1` lays every page out with and without the memos and prints each box that differs, up to 12. "unstable" means two layouts without them differ, which is a bug of its own: an absolutely positioned child of a grid moved by its margin at every layout.
+
+### Text cut into lines
+
+A layout cuts text into pieces (`CLONE` boxes), one for a line. `layout_text_join` puts them together before the text is measured, before a run is laid out and before the second pass of `::first-line`, and `whole_width` keeps the width of the whole. The pieces had stayed, and a paragraph made narrower or wider was a line taller than a new one in one case of twenty. Test: `tests/layout/width-changes-text.html`.
+
+### Where an absolutely positioned box goes
+
+`layout_abs_static` works the static position out in `layout_absolute`, when the box and its container have their sizes, as where the box would be as the container's only item: a flex container's `justify-content` and `align-items`, a grid's `justify-items` and `align-items`, in its content box, or in its padding box when the grid is the containing block. In a block, the box's own `justify-self` and `align-self` place it on the line it would have been on, and right-to-left text puts it at the right. Do not read `box->x` and `box->y` for it in flex and grid: they hold the last layout's answer. An automatic width shrinks to the room the static position leaves, not to the containing block's whole width.
+
+Between two insets the box's own alignment places it, and it is as large as its content where it has no size (`inset: 0; place-self: center`). One larger than the room stays within the containing block where it can (`layout_abs_overflow`).
+
+Not done: a grid child with a `grid-column` or `grid-row` of its own has those lines as its containing block; here it has the whole grid. Test, with Chrome's answers: `tests/layout/abs-static-alignment.html`.
+
 ## Measuring during the parse
 
 A script the parser runs that measures, changes the page and measures again is answered from the page as it is (`page_changes`, `parse_layout_changes` in `qjs.c`): what is parsed so far is laid out again for a change script made (not of a `data-` or `aria-` attribute), at most 600 ms and 16 times a page for such reads, which leaves the rest of the during-parse limits to elements with no box, and a computed style read then selects afresh (`style_stale`), where every read after the first had the first layout's boxes and styles (`tests/layout/measure-change-during-parse.html`, 8 steps, every answer Chrome's, of which the build before fails 6).
+
+Pictures such a layout asks for do not hold the page: `html_fetches_settled` counts the objects in flight (`html_object_in_flight`, with the reuse slots) and the deferred scripts, DOMContentLoaded and the conversion go on without them, while `load` waits. They had been counted as style sheets are, and apple.com's and nytimes.com's loads never ended on the Vita, the last picture arriving with nothing left to look again. Test: `tests/layout/parse-layout-images-test.sh`.
+
+An `img` makes no boxes for the children a script gives it (`box_image`, `box_child_quiet`); laying them out had stopped the browser at an assertion. Test: `tests/layout/img-with-children.html`.
 
 ## Units and lengths
 
