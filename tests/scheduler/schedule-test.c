@@ -13,7 +13,9 @@
  * order asked for; asking again for one already scheduled moves it, -1
  * removes it; 20000 with random delays, some removed and some moved,
  * each run once; and a round stops once its callbacks have taken 50 ms,
- * so input and drawing get a turn. It must print "all passed".
+ * so input and drawing get a turn. A page's timers (patch 0829) run after
+ * the rest that is due, in their own order, but wait no longer than a
+ * quarter of a second. It must print "all passed".
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,11 +28,12 @@ void nslog_log(void *a, const char *f, ...) { (void)a; (void)f; }
 int nslog_category_netsurf, nslog_category_schedule;
 nserror framebuffer_schedule(int tival, void (*callback)(void *p), void *p);
 int schedule_run(void);
+void vitasurf_schedule_page_callback(void (*callback)(void *p));
 const char *vitasurf_phase;
 unsigned int vitasurf_ms_script, vitasurf_ms_js_jobs, vitasurf_ms_css, vitasurf_css_parsed,
   vitasurf_ms_inline_style, vitasurf_ms_boxes, vitasurf_ms_layout, vitasurf_layout_runs,
   vitasurf_ms_image, vitasurf_ms_draw, vitasurf_ms_css_index, vitasurf_sched_calls,
-  vitasurf_ms_sched, vitasurf_ms_sched_max;
+  vitasurf_ms_sched, vitasurf_ms_sched_max, vitasurf_ms_html_parse;
 unsigned int vitasurf_since(unsigned int a, unsigned int b) { return a - b; }
 
 static int order[100000], n_order;
@@ -41,6 +44,7 @@ static int fails;
 static void drain(void) { int t; for (int i = 0; i < 1000; i++) { t = schedule_run(); if (t < 0) return; if (t > 0) usleep(t * 1000 + 1000); } }
 static void slow(void *p) { (void)p; order[n_order++] = 7; usleep(20000); }
 
+static void timer(void *p) { order[n_order++] = 1000 + (int)(intptr_t)p; usleep(20000); }
 int main(void)
 {
 	/* due order, ties by asking order */
@@ -93,6 +97,35 @@ int main(void)
 	{ int t = schedule_run(); CHECK(t == 0 && n_order == 3, "round bound: returned %d after %d", t, n_order); }
 	drain();
 	CHECK(n_order == 10, "all ran %d", n_order);
+	/* what came later than a page's timers goes first, and the timers
+	 * keep their order */
+	vitasurf_schedule_page_callback(timer);
+	n_order = 0;
+	for (int i = 0; i < 6; i++) framebuffer_schedule(0, timer, (void *)(intptr_t)i);
+	usleep(1000);
+	framebuffer_schedule(0, rec, (void *)5);
+	usleep(1000);
+	drain();
+	{ int want[] = {5, 1000, 1001, 1002, 1003, 1004, 1005};
+	  CHECK(n_order == 7 && !memcmp(order, want, sizeof want), "page timers after the rest: %d, %d %d %d", n_order, order[0], order[1], order[2]); }
+	/* and one not yet due does not hold them */
+	n_order = 0;
+	framebuffer_schedule(30, rec, (void *)5);
+	framebuffer_schedule(0, timer, (void *)1);
+	usleep(1000);
+	schedule_run();
+	CHECK(n_order == 1 && order[0] == 1001, "a timer before what is not due");
+	drain();
+	/* nor are they held off for ever */
+	n_order = 0;
+	framebuffer_schedule(0, timer, (void *)1);
+	framebuffer_schedule(0, timer, (void *)2);
+	for (int i = 0; i < 40; i++) framebuffer_schedule(0, slow, (void *)(intptr_t)i);
+	usleep(1000);
+	drain();
+	{ int at1 = -1, at2 = -1;
+	  for (int i = 0; i < n_order; i++) { if (order[i] == 1001) at1 = i; if (order[i] == 1002) at2 = i; }
+	  CHECK(at1 >= 8 && at1 < 20 && at2 > at1 + 8 && at2 < 40 && n_order == 42, "held off: ran at %d and %d of %d", at1, at2, n_order); }
 	CHECK(schedule_run() == -1, "empty");
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

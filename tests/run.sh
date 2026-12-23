@@ -87,6 +87,7 @@ pages() {
 native() {
     local bad=0 t
     for t in tests/media/run.sh tests/surface/run.sh tests/net/run.sh \
+             tests/scheduler/run.sh \
              tests/input/fbtk-test.sh tests/input/picker-test.sh \
              tests/cdm/fetch-test.sh tests/cdm/run.sh \
              tests/linux/run.sh tests/font/run.sh tests/paint/run.py; do
