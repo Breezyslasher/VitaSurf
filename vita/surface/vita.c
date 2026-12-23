@@ -1838,7 +1838,7 @@ static int busy_thread_main(SceSize args, void *argp)
 {
 	struct vita_surface *vs = *(struct vita_surface **)argp;
 	bool circle_was = true;	/* a press must start while we watch */
-	uint32_t flushed = now_ms32();
+	uint32_t flushed = now_ms32(), said = flushed;
 
 	(void)args;
 	while (!vs->busy_quit) {
@@ -1852,6 +1852,29 @@ static int busy_thread_main(SceSize args, void *argp)
 		 * error box of an earlier crash is up) */
 		if (hang_crash && now - flushed >= 100) {
 			flushed = now;
+			/* and, while it is away, what it is about and how
+			 * near its stack has come to its end: what stops the
+			 * program without a fault it can write down */
+			if ((int32_t)away >= 1000 && now - said >= 1000 &&
+			    hang_main_thread > 0) {
+				SceKernelThreadInfo info;
+
+				said = now;
+				memset(&info, 0, sizeof(info));
+				info.size = sizeof(info);
+				if (sceKernelGetThreadInfo(hang_main_thread,
+							   &info) < 0) {
+					info.status = 0;
+				}
+				vita_log("watch: main thread away %u ms, "
+					 "status 0x%x, waitType 0x%x, %d KB "
+					 "of its stack never used",
+					 (unsigned int)away,
+					 (unsigned int)info.status,
+					 (unsigned int)info.waitType,
+					 sceKernelGetThreadStackFreeSize(
+						hang_main_thread) / 1024);
+			}
 			vita_log_flush();
 		}
 
