@@ -453,10 +453,10 @@ function clone(value, given){
 /*
  * A copy with what a transfer list names handed over (VitaSurf): an
  * ArrayBuffer's bytes, a port's connection and a canvas's or a picture's
- * pixels are the copy's, and the one given has nothing left. A Port is
- * the kind of port made. Gives {data, ports}.
+ * pixels are the copy's, and the one given has nothing left. make is
+ * what makes a port, another realm's where it goes to one. Gives {data, ports}.
  */
-function cloneFor(value, transfer, Port){
+function cloneFor(value, transfer, make){
  var given, ports = [], list;
  if (transfer !== undefined && transfer !== null && typeof transfer === 'object') {
   list = typeof transfer[Symbol.iterator] === 'function' ? transfer : transfer.transfer;
@@ -468,7 +468,7 @@ function cloneFor(value, transfer, Port){
   var n;
   if (given.has(t)) throw new DOMException('Value at index ' + i +
    ' is a duplicate of an earlier one.', 'DataCloneError');
-  if (t && t.__vsPort) { n = NV.__vitaPortMove([t], Port || W.MessagePort)[0]; ports.push(n); }
+  if (t && t.__vsPort) { n = NV.__vitaPortMove([t], make)[0]; ports.push(n); }
   else if (t instanceof ArrayBuffer || brand(t) === 'ArrayBuffer') {
    if (t.detached) throw new DOMException('An ArrayBuffer is detached and could not be cloned.',
     'DataCloneError');

@@ -25,7 +25,6 @@ var nSet=NV.__vitaMotionEffect,nDrop=NV.__vitaMotionDrop,nList=NV.__vitaMotionLi
  ua=NV.__vitaUaEvent||function(e){return e;};
 var ET=W.EventTarget,DOMException=W.DOMException,perf=W.performance;
 var computed=W.getComputedStyle,setT=W.setTimeout,clearT=W.clearTimeout;
-var dispatch=ET.prototype.dispatchEvent;
 var A=new WeakMap(),E=new WeakMap();
 var PSEUDO=['','::first-line','::first-letter','::before','::after','::marker','::placeholder'];
 var DIRS=['normal','reverse','alternate','alternate-reverse'],FILLS=['none','forwards','backwards','both'];
@@ -40,8 +39,6 @@ function define(C,name,Base){
  return C.prototype;}
 function acc(p,k,g,s){Object.defineProperty(p,k,{configurable:true,enumerable:true,get:g,set:s});}
 function meth(p,k,f){Object.defineProperty(p,k,{configurable:true,enumerable:true,writable:true,value:f});}
-function handler(p,m,k){acc(p,'on'+k,function(){return get(m,this)['on'+k]||null;},
- function(v){get(m,this)['on'+k]=typeof v==='function'?v:null;});}
 
 /* --- timelines */
 function AnimationTimeline(){throw new TypeError('Illegal constructor');}
@@ -322,13 +319,8 @@ function promise(x,k){
  return x[k];}
 function fire(x,type){
  var e=new W.AnimationPlaybackEvent(type,{currentTime:type==='cancel'?null:current(x),
-  timelineTime:x.timeline?x.timeline.currentTime:null}),h=x['on'+type];
- ua(e);
- if(typeof h==='function'){
-  var f=function(ev){h.call(x.self,ev);};
-  x.self.addEventListener(type,f,{once:true});}
- dispatch.call(x.self,e);
- if(f)x.self.removeEventListener(type,f);}
+  timelineTime:x.timeline?x.timeline.currentTime:null});
+ NV.__vitaFire(x.self,ua(e));}
 /* play or pause is done a task later, as it is with the next frame */
 function settle(x,what){
  x.pending=what;
@@ -452,7 +444,7 @@ acc(ap,'replaceState',function(){return get(A,this).replace;});
 acc(ap,'id',function(){return get(A,this).id;},function(v){get(A,this).id=String(v);});
 acc(ap,'ready',function(){return promise(get(A,this),'ready');});
 acc(ap,'finished',function(){return promise(get(A,this),'fin');});
-handler(ap,A,'finish');handler(ap,A,'cancel');handler(ap,A,'remove');
+NV.__vitaHandlersOn(ap,'finish cancel remove');
 /* one of CSS's, moved along, or held */
 function seek(x,time,hold){
  var c=x.css;

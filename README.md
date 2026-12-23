@@ -43,7 +43,7 @@ A release can be some way behind the source.
 | Square | Reload |
 | Select | Toggle pointer mode |
 | Start | Menu: bookmarks, history, downloads, windows, files, zoom and settings |
-| Front touch | Tap to click, drag to scroll, pinch to zoom, hold an image to save it |
+| Front touch | Tap to click, drag to scroll, pinch to zoom, hold text to select and copy it, hold a link or an image for what to do with it |
 | Select + Start | Quit |
 
 ## Features

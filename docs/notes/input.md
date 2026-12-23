@@ -29,7 +29,7 @@ A thread samples the panel every 8 ms into a ring of what changed (`touch_record
 
 ## Saving an image
 
-A finger held still for half a second on an image asks to save it, unless the page took the press with its `contextmenu`; "Save image" in the Start menu does the same for an image page or the image under the pointer (`vita_input_choose_image`). `vita/platform/vita_picture.c` saves the file as sent: a JPEG, PNG or BMP through the system's photo export (`scePhotoExportFromFile`), which picks the folder and lists it in the Photos app, anything else or a refused export as a file in `ux0:data/VitaSurf/pictures/` (it had been `ux0:picture/`, the one place VitaSurf wrote outside its own folder). What Photos is given is kept plain (a progressive JPEG rewritten as baseline without loss, a PNG or WebP as 8-bit RGB on white), since it shows a grey "?" for what it cannot decode; saving runs a step at a time on the scheduler under a progress bar at the bottom left (`vita_menu_progress`).
+A finger held still for half a second on a link or an image asks what to do with it (a new window, copying the address, saving the image), unless the page took the press with its `contextmenu`; "Save image" in the Start menu does the same for an image page or the image under the pointer (`vita_input_choose_image`). `vita/platform/vita_picture.c` saves the file as sent: a JPEG, PNG or BMP through the system's photo export (`scePhotoExportFromFile`), which picks the folder and lists it in the Photos app, anything else or a refused export as a file in `ux0:data/VitaSurf/pictures/` (it had been `ux0:picture/`, the one place VitaSurf wrote outside its own folder). What Photos is given is kept plain (a progressive JPEG rewritten as baseline without loss, a PNG or WebP as 8-bit RGB on white), since it shows a grey "?" for what it cannot decode; saving runs a step at a time on the scheduler under a progress bar at the bottom left (`vita_menu_progress`).
 
 ## The Start menu
 
@@ -64,6 +64,10 @@ A field Enter acts on (a search box by its type, role, `enterkeyhint` or `inputm
 ## A page's dialogs
 
 `alert`, `confirm` and `prompt` stop script until the user answers (`vita/input/vita_dialog.c`): the system's message dialog, and its keyboard for a prompt, run a frame at a time over the page as it was last drawn, with nothing else of the browser going on. The site asking is named first. The time a dialog is up is taken off the script's (`win_vita_dialog` in `qjs.c`), and after six in a row the user is asked whether the page may open more. The site test answers no to all; the harness answers from `VITASURF_DIALOGS` (`tests/js/dialogs-test.sh`). A frame of another site may open none.
+
+## Selecting text
+
+A finger held on text, where the page did not take the press and `user-select` allows it, selects the word there (`HTML_PAGE_DRAG_PICK`, `js_pick_text`, `NV.__vitaPick`): the page's touch is cancelled, as Chrome does, and the selection is drawn out by words as the finger moves, the page scrolling under one near its top or bottom (`TOUCH_PICK` in `vita_input.c`). When it lifts a prompt offers Copy, Select all and Cancel; copying sends the page its `copy` event, whose data it may put in place of the text, and goes to the console's clipboard as every copy does (`vita_clipboard_set`). Text in a frame is that frame's selection. Not in fields, whose text the keyboard has. `tests/input/drag-test.sh` presses `page-pick.html`.
 
 ## Find in page
 

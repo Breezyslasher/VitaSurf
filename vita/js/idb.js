@@ -142,104 +142,68 @@ function asRange(q){
  return IDBKeyRange.only(q);
 }
 
-/* ---- a small event target, since these are not DOM nodes ---- */
+/* ---- events, whose listeners are the prelude's as every target's are ---- */
 
-function Target(){ this._l = {}; }
-Target.prototype = {
- addEventListener: function(t, f){
-  if (typeof f !== 'function') return;
-  (this._l[t] = this._l[t] || []).push(f);
- },
- removeEventListener: function(t, f){
-  if (!this._l[t]) return;
-  this._l[t] = this._l[t].filter(function(g){ return g !== f; });
- },
- dispatchEvent: function(e, rethrow){
-  var self = this, first = null;
-  e.target = e.target || this;
-  e.currentTarget = this;
-  var on = this['on' + e.type];
-  if (typeof on === 'function') {
-   try { on.call(this, e); }
-   catch (err) { if (!first) first = err; report(err, 'on' + e.type); }
-  }
-  (this._l[e.type] || []).slice().forEach(function(f){
-   try { f.call(self, e); }
-   catch (err) { if (!first) first = err; report(err, e.type + ' listener'); }
-  });
-  /* An upgrade handler that throws must take the transaction with it,
-     as it does in a browser. Swallowed, it left a database registered
-     with none of the stores it was about to make, and every later open
-     saw a database that existed and skipped the upgrade: claude.ai got
-     "NotFoundError: no store keyval" on six databases, on every load,
-     for good. */
-  if (rethrow && first) throw first;
-  return true;
- }
-};
-/* under EventTarget, as WebIDL has IDBRequest, IDBTransaction and
-   IDBDatabase: a request was no instance of EventTarget */
-if (EventTargetProto) Object.setPrototypeOf(Target.prototype, EventTargetProto);
-/*
- * Say where it came from. An error thrown by one of these handlers went
- * to the page's error reporter with no indication that it came from a
- * database event, and claude.ai's "TypeError: not a function" was
- * indistinguishable from an error in its own script. The second
- * argument is the script name the reporter shows.
- */
-function report(err, where){
- var label = 'indexedDB ' + (where || 'event handler');
- if (NV.__vitaReportError) NV.__vitaReportError(err, label);
- else if (W.console && console.error) console.error(label, err);
+var fire = NV.__vitaFire, up = NV.__vitaEventUp,
+ listen = NV.__vitaListen;
+function target(Ctor, names){
+ Ctor.prototype = Object.create(EventTargetProto);
+ Object.defineProperty(Ctor.prototype, 'constructor',
+  { value: Ctor, writable: true, configurable: true });
+ NV.__vitaHandlersOn(Ctor.prototype, names);
 }
-function mkEvent(type){
- var e;
- try { e = uaEvent(new Event(type)); } catch (x) { e = { type: type, isTrusted: true }; }
- return e;
+function mkEvent(type, bubbles, cancelable){
+ return uaEvent(new Event(type, { bubbles: !!bubbles, cancelable: !!cancelable }));
 }
 
 /* ---- requests ---- */
 
 function IDBRequest(source, transaction){
- Target.call(this);
  this.result = undefined; this.error = null;
  this.source = source || null;
  this.transaction = transaction || null;
  this.readyState = 'pending';
- this.onsuccess = null; this.onerror = null;
+ if (transaction) up(this, transaction);
 }
-IDBRequest.prototype = Object.create(Target.prototype);
-IDBRequest.prototype.constructor = IDBRequest;
+target(IDBRequest, 'success error');
 
 function IDBOpenDBRequest(){
  IDBRequest.apply(this, arguments);
- this.onupgradeneeded = null; this.onblocked = null;
 }
 IDBOpenDBRequest.prototype = Object.create(IDBRequest.prototype);
 IDBOpenDBRequest.prototype.constructor = IDBOpenDBRequest;
+NV.__vitaHandlersOn(IDBOpenDBRequest.prototype, 'blocked upgradeneeded');
 
+/* a listener that throws takes the transaction with it, as it does in a
+   browser: swallowed, an upgrade's left a database registered with none of
+   the stores it was about to make, and every later open skipped the
+   upgrade */
+function tell(req, e){
+ var threw = [], go = fire(req, e, threw), tx = req.transaction;
+ if (threw.length && tx) tx._abort(DOMEx('AbortError', 'Uncaught exception in event handler.'));
+ return { go: go, threw: threw.length ? threw[0] : null };
+}
 function succeed(req, result){
  req.readyState = 'done'; req.result = result; req.error = null;
- var e = mkEvent('success');
- req.dispatchEvent(e);
+ tell(req, mkEvent('success'));
 }
+/* an error nobody prevents abandons the transaction it came up in */
 function fail(req, err){
+ var r;
  req.readyState = 'done'; req.result = undefined; req.error = err;
- var e = mkEvent('error');
- req.dispatchEvent(e);
- if (req.transaction && !req._handled) req.transaction._abort(err);
+ r = tell(req, mkEvent('error', true, true));
+ if (r.go && req.transaction) req.transaction._abort(err);
 }
 
 /* ---- transactions ---- */
 
 function IDBTransaction(db, names, mode){
- Target.call(this);
  this.db = db;
  this.mode = mode || 'readonly';
  this.objectStoreNames = stringList(names.slice().sort());
  this.error = null;
  this.durability = 'default';
- this.oncomplete = null; this.onerror = null; this.onabort = null;
+ up(this, db);
  this._stores = {};
  this._queue = [];
  this._state = 'active';	/* active | finishing | done */
@@ -266,8 +230,7 @@ function IDBTransaction(db, names, mode){
     what "no more requests in this task" comes to in practice. */
  Promise.resolve().then(function(){ self._drain(); });
 }
-IDBTransaction.prototype = Object.create(Target.prototype);
-IDBTransaction.prototype.constructor = IDBTransaction;
+target(IDBTransaction, 'complete error abort');
 IDBTransaction.prototype.objectStore = function(name){
  if (this._state === 'done') throw DOMEx('InvalidStateError', 'this transaction has finished');
  if (this.objectStoreNames.indexOf(String(name)) < 0) {
@@ -309,13 +272,14 @@ IDBTransaction.prototype._drain = function(){
    if (self._queue.length) { self._state = 'active'; self._drain(); return; }
    self._state = 'done';
    if (self.mode !== 'readonly') touch();
-   self.dispatchEvent(mkEvent('complete'));
+   fire(self, mkEvent('complete'));
   });
  }
 };
 IDBTransaction.prototype._abort = function(err){
  if (this._state === 'done') return;
  this._state = 'done';
+ var left = this._queue;
  this._queue = [];
  if (this._snapshot !== null) {
   try { this.db._data.stores = JSON.parse(this._snapshot); } catch (e) {}
@@ -339,7 +303,11 @@ IDBTransaction.prototype._abort = function(err){
   */
  var self = this;
  Promise.resolve().then(function(){
-  self.dispatchEvent(mkEvent('abort'));
+  /* what it had still to do comes to nothing first */
+  left.forEach(function(job){
+   fail(job.req, DOMEx('AbortError', 'The transaction was aborted, so the request cannot be fulfilled.'));
+  });
+  fire(self, mkEvent('abort', true));
  });
 };
 IDBTransaction.prototype.abort = function(){ this._abort(null); };
@@ -798,16 +766,13 @@ function openCursor(objStore, s, range, direction, withValue, index){
 /* ---- databases ---- */
 
 function IDBDatabase(name, data){
- Target.call(this);
  this.name = name;
  this._data = data;
  this.version = data.version;
  this.objectStoreNames = stringList(Object.keys(data.stores).sort());
- this.onversionchange = null; this.onclose = null;
  this._closed = false;
 }
-IDBDatabase.prototype = Object.create(Target.prototype);
-IDBDatabase.prototype.constructor = IDBDatabase;
+target(IDBDatabase, 'versionchange close error abort');
 IDBDatabase.prototype.close = function(){ this._closed = true; };
 IDBDatabase.prototype.transaction = function(names, mode){
  if (this._closed) throw DOMEx('InvalidStateError', 'this database is closed');
@@ -917,32 +882,25 @@ IDBFactory.prototype = {
     db._upgradeTx = tx;
     var ev = IDBVersionChangeEvent('upgradeneeded',
              { oldVersion: oldVersion, newVersion: want });
-    ev.target = req;
     req.result = db;
     req.transaction = tx;
     /* in the store while the upgrade runs, so that a second open of the
        same name shares it, but not written to the card until it works */
     all[name] = data;
-    try {
-     req.dispatchEvent(ev, true);
-    } catch (err) {
-     if (!existed) delete all[name];
+    up(req, tx);
+    listen.call(tx, 'complete', function(){
      db._upgradeTx = null;
-     req.transaction = null;
-     fail(req, err);
-     return;
-    }
-    tx.addEventListener('complete', function(){
-     db._upgradeTx = null;
-     req.transaction = null;
+     req.transaction = null; up(req, null);
      touch();			/* only a finished upgrade is written */
      succeed(req, db);
     });
-    tx.addEventListener('abort', function(){
+    listen.call(tx, 'abort', function(){
      if (!existed) delete all[name];
      db._upgradeTx = null;
-     fail(req, tx.error);
+     req.transaction = null; up(req, null);
+     fail(req, DOMEx('AbortError', 'Version change transaction was aborted in upgradeneeded event handler.'));
     });
+    if (tell(req, ev).threw !== null) return;
     tx._drain();
     return;
    }
@@ -961,7 +919,7 @@ IDBFactory.prototype = {
    touch();
    var ev = IDBVersionChangeEvent('success', { oldVersion: had, newVersion: null });
    req.readyState = 'done'; req.result = undefined;
-   req.dispatchEvent(ev);
+   fire(req, ev);
   });
   return req;
  },
@@ -998,16 +956,12 @@ IDBFactory.prototype = {
     set: function(v){ this[sym] = v; } });
   });
  }
- NV.__vitaHideSlots(Target, null, ['_l']);
  NV.__vitaHideSlots(IDBKeyRange, ['lower', 'upper', 'lowerOpen', 'upperOpen'], null);
  NV.__vitaHideSlots(IDBVersionChangeEvent, ['oldVersion', 'newVersion', 'dataLoss',
                                         'dataLossMessage'], null);
- shape(IDBDatabase, { name: '', version: 0, objectStoreNames: stringList([]),
-                      onabort: null, onclose: null, onerror: null,
-                      onversionchange: null });
+ shape(IDBDatabase, { name: '', version: 0, objectStoreNames: stringList([]) });
  shape(IDBTransaction, { db: null, durability: 'default', error: null,
-                         mode: 'readonly', objectStoreNames: stringList([]),
-                         onabort: null, oncomplete: null, onerror: null });
+                         mode: 'readonly', objectStoreNames: stringList([]) });
  shape(IDBObjectStore, { autoIncrement: false, indexNames: stringList([]), keyPath: null,
                          name: '', transaction: null });
  shape(IDBIndex, { keyPath: null, multiEntry: false, name: '',
@@ -1016,9 +970,7 @@ IDBFactory.prototype = {
                     request: null, source: null });
  shape(IDBCursorWithValue, { value: undefined });
  shape(IDBRequest, { error: null, readyState: 'pending', result: undefined,
-                     source: null, transaction: null,
-                     onerror: null, onsuccess: null });
- shape(IDBOpenDBRequest, { onblocked: null, onupgradeneeded: null });
+                     source: null, transaction: null });
 })();
 
 W.IDBFactory = IDBFactory;

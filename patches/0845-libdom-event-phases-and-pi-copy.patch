@@ -1,0 +1,284 @@
+diff --git a/include/dom/events/event.h b/include/dom/events/event.h
+index dfbbf3b..30d1f31 100644
+--- a/include/dom/events/event.h
++++ b/include/dom/events/event.h
+@@ -122,4 +122,11 @@ dom_exception _dom_event_get_origin(dom_event *evt,
+ #define dom_event_get_origin(e,o) _dom_event_get_origin(	\
+ 		(dom_event *) (e), (dom_event_target **) (o))
+ 
++dom_exception _dom_event_set_legacy_type(dom_event *evt, dom_string *type);
++#define dom_event_set_legacy_type(e,t) _dom_event_set_legacy_type(	\
++		(dom_event *) (e), (dom_string *) (t))
++
++/* The other name's turn, or its own again */
++bool dom_event_swap_legacy_type(dom_event *evt);
++
+ #endif
+diff --git a/src/core/node.c b/src/core/node.c
+index 2966c93..c671121 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -3131,7 +3131,8 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 		evt->in_dispatch = true;
+ 	}
+ 
+-	if (evt->type == NULL || dom_string_byte_length(evt->type) == 0) {
++	/* one named by the empty string goes out as any other (VitaSurf) */
++	if (evt->type == NULL) {
+ 		return DOM_UNSPECIFIED_EVENT_TYPE_ERR;
+ 	}
+ 
+@@ -3177,6 +3178,13 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 			}
+ 		}
+ 
++		/* Every one, for an event a page can see: a listener on its
++		 * way may add one further on, and a target's older name for
++		 * it counts too. The mutation events, of which each edit
++		 * sends some, go to those that listen now (VitaSurf). */
++		if (!mutation)
++			goto listening;
++
+ 		if (le == NULL || (target->eti.type_mask & type_bit) == 0) {
+ 			/* This event target isn't listening to anything,
+ 			 * or to nothing of this type (VitaSurf) */
+@@ -3197,6 +3205,7 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 			continue;
+ 		}
+ 
++	listening:
+ 		/* The event target is listening for this event type,
+ 		 * so add it to the array. */
+ 		if (ntargets == ntargets_allocated) {
+@@ -3265,13 +3274,16 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 	}
+ 
+ 	/* The window first (VitaSurf) */
++	/* nothing hears one that was stopped before it was sent */
++	if (evt->stop)
++		goto finish;
+ 	if (to_window) {
+ 		evt->current = NULL;
+ 		evt->target = (dom_event_target *) seen_as;
+ 		window_hook(evt, doc, true, window_hook_pw);
+ 		evt->target = et;
+ 		if (evt->stop_now == true || evt->stop == true)
+-			goto cleanup;
++			goto finish;
+ 	}
+ 
+ 	/* The capture phase */
+@@ -3280,9 +3292,10 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 			(dom_node_internal *) targets[targetnr - 1];
+ 
+ 		evt->target = (dom_event_target *) retargets[targetnr - 1];
+-		/* a host the event is retargeted to is its target here */
+-		evt->phase = evt->target == targets[targetnr - 1] &&
+-				targets[targetnr - 1] != et ?
++		/* the target's own capturing listeners run on the way down
++		 * too, and a host the event is retargeted to is its target
++		 * here */
++		evt->phase = evt->target == targets[targetnr - 1] ?
+ 				DOM_AT_TARGET : DOM_CAPTURING_PHASE;
+ 		err = _dom_event_target_dispatch(targets[targetnr - 1],
+ 				&node->eti, evt, DOM_CAPTURING_PHASE, success);
+@@ -3295,21 +3308,9 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 		/* If the stopImmediatePropagation or stopPropagation is
+ 		 * called, we should break */
+ 		if (evt->stop_now == true || evt->stop == true)
+-			goto cleanup;
++			goto finish;
+ 	}
+ 
+-	/* Target phase */
+-	evt->phase = DOM_AT_TARGET;
+-	evt->current = et;
+-	err = _dom_event_target_dispatch(et, &((dom_node_internal *) et)->eti,
+-			evt, DOM_AT_TARGET, success);
+-	if (err != DOM_NO_ERR) {
+-		ret = err;
+-		goto cleanup;
+-	}
+-	if (evt->stop_now == true || evt->stop == true)
+-		goto cleanup;
+-
+ 	/* Bubbling phase, for an event that bubbles (VitaSurf). It ran for
+ 	 * every event, so a <link>'s load, which does not bubble, reached
+ 	 * the document and the window's listeners with it: every page that
+@@ -3321,10 +3322,9 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 		dom_node_internal *node =
+ 			(dom_node_internal *) targets[targetnr];
+ 		evt->target = (dom_event_target *) retargets[targetnr];
+-		/* a host the event is retargeted to hears it whether it
+-		   bubbles or not, as its target */
+-		if (evt->target == targets[targetnr] &&
+-				targets[targetnr] != et) {
++		/* the target, and a host the event is retargeted to, hear
++		   it whether it bubbles or not */
++		if (evt->target == targets[targetnr]) {
+ 			evt->phase = DOM_AT_TARGET;
+ 		} else if (!evt->bubble) {
+ 			evt->target = et;
+@@ -3341,7 +3341,7 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 		/* If the stopImmediatePropagation or stopPropagation is
+ 		 * called, we should break */
+ 		if (evt->stop_now == true || evt->stop == true)
+-			goto cleanup;
++			goto finish;
+ 	}
+ 
+ 	/* and the window last (VitaSurf) */
+@@ -3352,6 +3352,9 @@ dom_exception _dom_node_dispatch_event(dom_event_target *et,
+ 		evt->target = et;
+ 	}
+ 
++finish:
++	/* what the browser does of its own with an event is not stopped by
++	 * stopping it, only by preventing it (VitaSurf) */
+ 	if (dei->actions == NULL)
+ 		goto cleanup;
+ 
+diff --git a/src/core/pi.c b/src/core/pi.c
+index 3e69841..bc1f69e 100644
+--- a/src/core/pi.c
++++ b/src/core/pi.c
+@@ -116,7 +116,8 @@ dom_exception _dom_pi_copy(dom_node_internal *old, dom_node_internal **copy)
+ 		return err;
+ 	}
+ 
+-	*copy = (dom_node_internal *) copy;
++	/* it had been where the answer goes, not the copy (VitaSurf) */
++	*copy = (dom_node_internal *) new_pi;
+ 
+ 	return DOM_NO_ERR;
+ }
+diff --git a/src/events/event.c b/src/events/event.c
+index bc4444a..a07af6a 100644
+--- a/src/events/event.c
++++ b/src/events/event.c
+@@ -69,7 +69,9 @@ void _dom_event_finalise(dom_event *evt)
+ 		dom_string_unref(evt->type);
+ 	if (evt->namespace != NULL)
+ 		dom_string_unref(evt->namespace);
+-	
++	if (evt->legacy != NULL)
++		dom_string_unref(evt->legacy);
++
+ 	evt->stop = false;
+ 	evt->stop_now = false;
+ 	evt->prevent_default = false;
+@@ -405,6 +407,28 @@ dom_exception _dom_event_set_composed(dom_event *evt, bool composed)
+ 	return DOM_NO_ERR;
+ }
+ 
++/* The older name a target with no listener for its own is tried for, and
++ * the two changed over while that is done (VitaSurf) */
++dom_exception _dom_event_set_legacy_type(dom_event *evt, dom_string *type)
++{
++	if (evt->legacy != NULL)
++		dom_string_unref(evt->legacy);
++	evt->legacy = type != NULL ? dom_string_ref(type) : NULL;
++
++	return DOM_NO_ERR;
++}
++
++bool dom_event_swap_legacy_type(dom_event *evt)
++{
++	dom_string *type = evt->type;
++
++	if (evt->legacy == NULL)
++		return false;
++	evt->type = evt->legacy;
++	evt->legacy = type;
++	return true;
++}
++
+ /* The node it was sent to, unreferenced, while it is being dispatched,
+  * and NULL otherwise (VitaSurf) */
+ dom_exception _dom_event_get_origin(dom_event *evt,
+diff --git a/src/events/event.h b/src/events/event.h
+index 2d6d45d..fe6b631 100644
+--- a/src/events/event.h
++++ b/src/events/event.h
+@@ -58,6 +58,10 @@ struct dom_event {
+ 	 * composedPath starts from, whatever a listener sees as the target
+ 	 * (VitaSurf) */
+ 	dom_event_target *origin;
++	/** the older name listeners may have for it, tried on a target that
++	 * has none for its own: webkitAnimationEnd for animationend
++	 * (VitaSurf) */
++	dom_string *legacy;
+ };
+ 
+ /* Destructor */
+diff --git a/src/events/event_target.c b/src/events/event_target.c
+index 6b6c31c..6882377 100644
+--- a/src/events/event_target.c
++++ b/src/events/event_target.c
+@@ -265,6 +265,7 @@ dom_exception _dom_event_target_dispatch(dom_event_target *et,
+ 		} fixed[16], *snapshot = fixed;
+ 		struct listener_entry *le = eti->listeners;
+ 		size_t count = 0, i;
++		bool found = false, legacy = false;
+ 
+ 		evt->current = et;
+ 
+@@ -290,6 +291,7 @@ dom_exception _dom_event_target_dispatch(dom_event_target *et,
+ 			le = (struct listener_entry *) le->list.next;
+ 		}
+ 
++	again:
+ 		for (i = 0; i < count; i++) {
+ 			if (evt->stop_now == true)
+ 				break;
+@@ -297,33 +299,31 @@ dom_exception _dom_event_target_dispatch(dom_event_target *et,
+ 			if (dom_string_isequal(snapshot[i].type,
+ 					evt->type) == false)
+ 				continue;
++			found = true;
+ 
+ 			assert(snapshot[i].listener->handler != NULL);
+ 
+-			/* A listener on the target itself belongs to
+-			 * the at-target phase only: firing it in the
+-			 * capture or bubble phase as well called it
+-			 * twice for one event (VitaSurf). A shadow host
+-			 * an event from its tree is retargeted to is
+-			 * on the capture and bubble passes with the
+-			 * event's phase at-target, and hears it there,
+-			 * its capturing listeners on the first and the
+-			 * others on the second. */
+-			if ((snapshot[i].capture &&
+-					phase == DOM_CAPTURING_PHASE &&
+-					(evt->target != evt->current ||
+-					 evt->phase == DOM_AT_TARGET)) ||
+-			    (snapshot[i].capture == false &&
+-					phase == DOM_BUBBLING_PHASE &&
+-					(evt->target != evt->current ||
+-					 evt->phase == DOM_AT_TARGET)) ||
+-			    (evt->target == evt->current &&
+-					phase == DOM_AT_TARGET)) {
++			/* The capturing listeners on the way down and the
++			 * others on the way up, the target's own too, for
++			 * which the event's phase is at-target on both
++			 * (VitaSurf). */
++			if (snapshot[i].capture ?
++					phase == DOM_CAPTURING_PHASE :
++					phase == DOM_BUBBLING_PHASE) {
+ 				snapshot[i].listener->handler(evt,
+ 						snapshot[i].listener->pw);
+ 			}
+ 		}
+ 
++		/* a target with none for the event's own name is tried for
++		 * its older one (VitaSurf) */
++		if (!found && !legacy && dom_event_swap_legacy_type(evt)) {
++			legacy = true;
++			goto again;
++		}
++		if (legacy)
++			dom_event_swap_legacy_type(evt);
++
+ 		for (i = 0; i < count; i++) {
+ 			dom_string_unref(snapshot[i].type);
+ 			dom_event_listener_unref(snapshot[i].listener);

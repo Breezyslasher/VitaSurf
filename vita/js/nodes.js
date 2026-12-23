@@ -468,7 +468,7 @@ delete NV.__vitaShadowSet;
  var J=NV.__vitaEventTargetJS,isNode=NV.__vitaIsNode,
   WP=W.Window&&W.Window.prototype,WT=NV.__vitaWindowTarget={},
   DP=W.Document&&W.Document.prototype,DT=NV.__vitaDocumentTarget={},
-  of=NV.__vitaNativesOf;
+  of=NV.__vitaNativesOf,sendable=NV.__vitaSendable,listenOpts=NV.__vitaListenOpts;
  delete NV.__vitaEventTargetJS;
  if(!J||typeof isNode!=='function')return;
  [['addEventListener',2],['removeEventListener',2],['dispatchEvent',1]]
@@ -480,10 +480,28 @@ delete NV.__vitaShadowSet;
      EventTarget.prototype's, as zone.js does, missed its window */
   if(WP&&own.call(WP,k)){WT[k]=WP[k];delete WP[k];}
   if(DP&&own.call(DP,k)){DT[k]=DP[k];delete DP[k];}
-  f={[k]:function(){
+  f=k==='dispatchEvent'?function(e){
+   sendable(arguments.length,e);
+   return call.call(this,e);}:
+  k==='addEventListener'?function(type,fn,opts){
+   if(arguments.length<2)throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': 2 arguments required, but only "+
+    arguments.length+' present.');
+   if(fn!==null&&fn!==undefined&&typeof fn!=='function'&&typeof fn!=='object')
+    throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': parameter 2 is not of type 'Object'.");
+   if(opts!==null&&typeof opts==='object'&&
+      !listenOpts(this,T.removeEventListener,type,fn,opts))return;
+   return isNode(this)?n.call(this,type,fn,opts):call.call(this,type,fn,opts);}:
+  function(type,fn,opts){
+   if(arguments.length<2)throw new TypeError("Failed to execute 'removeEventListener' on 'EventTarget': 2 arguments required, but only "+
+    arguments.length+' present.');
+   /* the option is read whether or not there is a listener */
+   if(fn===null&&opts!==null&&typeof opts==='object')opts={capture:opts.capture};
+   return call.call(this,type,fn,opts);};
+  function call(){
    if(isNode(this))return n.apply(this,arguments);
    var w=WT[k],o;
-   if(this===W.document&&DT[k])return DT[k].apply(this,arguments);
+   /* called bare in a worker, which has no document either */
+   if(this&&this===W.document&&DT[k])return DT[k].apply(this,arguments);
    if(w!==undefined){
     if(this===W||this===undefined||this===null)return w.apply(W,arguments);
     o=of(this);
@@ -492,7 +510,8 @@ delete NV.__vitaShadowSet;
     if(this.nodeType===9&&this.defaultView&&(o=of(this.defaultView))&&
        o.__vitaDocumentTarget&&o.__vitaDocumentTarget[k])
      return o.__vitaDocumentTarget[k].apply(this,arguments);}
-   return j.apply(this,arguments);}}[k];
+   return j.apply(this,arguments);}
+  define(f,'name',{value:k,configurable:true});
   define(f,'length',{value:m[1],configurable:true});
   define(T,k,{value:f,writable:true,enumerable:true,configurable:true});});
  /* the window's chain: Window.prototype, its named properties object

@@ -1,0 +1,297 @@
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 98ed671..e709755 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -3377,6 +3377,44 @@ void html_redraw_a_box(hlcache_handle *h, struct box *box)
+ }
+ 
+ 
++/** Draw again where the marks are. */
++static void html_marks_redraw(html_content *html)
++{
++	struct rect r;
++	int i;
++
++	if (html->n_marks == 0)
++		return;
++	r = html->marks[0];
++	for (i = 1; i < html->n_marks; i++) {
++		const struct rect *m = &html->marks[i];
++
++		if (m->x0 < r.x0) r.x0 = m->x0;
++		if (m->y0 < r.y0) r.y0 = m->y0;
++		if (m->x1 > r.x1) r.x1 = m->x1;
++		if (m->y1 > r.y1) r.y1 = m->y1;
++	}
++	content__request_redraw(&html->base, r.x0, r.y0, r.x1 - r.x0,
++			r.y1 - r.y0);
++}
++
++/* exported interface documented in html/private.h */
++void html_set_marks(html_content *html, struct rect *marks, int n)
++{
++	if (n == html->n_marks && (n == 0 ||
++			memcmp(marks, html->marks, n * sizeof(*marks)) == 0)) {
++		free(marks);
++		return;
++	}
++	html_marks_redraw(html);
++	free(html->marks);
++	html->marks = n > 0 ? marks : NULL;
++	html->n_marks = n;
++	if (n == 0)
++		free(marks);
++	html_marks_redraw(html);
++}
++
+ /**
+  * Redraw a box.
+  *
+@@ -3493,6 +3531,9 @@ static void html_destroy(struct content *c)
+ 
+ 	/* a drag the page was being told of, or a press (VitaSurf) */
+ 	html_page_drag_forget(html);
++	free(html->marks);
++	html->marks = NULL;
++	html->n_marks = 0;
+ 
+ 	/* its elements under the pointer or with the focus (VitaSurf) */
+ 	html_drop_dynamic(html);
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 03e5cf6..1bfec96 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -342,12 +342,23 @@ enum html_page_drag_phase {
+ 	/* a finger lifted where it went down, after UP, and the page did not
+ 	 * cancel touchend: NetSurf's click that follows sends the mouse's
+ 	 * events and the click, from a finger, as Chrome's tap does */
+-	HTML_PAGE_DRAG_TAPPED
++	HTML_PAGE_DRAG_TAPPED,
++	/* a finger held on text, which the page did not take: the word there
++	 * is selected and the touch taken from the page, PICKED the answer;
++	 * and the selection drawn out to the word at x, y */
++	HTML_PAGE_DRAG_PICK,
++	HTML_PAGE_DRAG_PICK_TO,
++	/* what is then asked for: all of the document's text, the selection
++	 * copied to the clipboard, and nothing selected */
++	HTML_PAGE_DRAG_PICK_ALL,
++	HTML_PAGE_DRAG_PICK_COPY,
++	HTML_PAGE_DRAG_PICK_NONE
+ };
+ #define HTML_PAGE_DRAG_CANCELLED	1u
+ #define HTML_PAGE_DRAG_NO_PAN_X		2u
+ #define HTML_PAGE_DRAG_NO_PAN_Y		4u
+ #define HTML_PAGE_DRAG_STARTED		8u	/**< the press found an element */
++#define HTML_PAGE_DRAG_PICKED		16u	/**< text is selected, or copied */
+ struct browser_window;
+ unsigned int html_page_drag(struct browser_window *bw,
+ 		enum html_page_drag_phase phase, bool touch, int x, int y);
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 6610240..02c76b4 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1904,9 +1904,18 @@ static void page_drag_drop(void)
+ 	memset(&page_drag, 0, sizeof(page_drag));
+ }
+ 
++/* the document whose text a held finger is selecting, and how a point of
++ * the window's comes to one of its own (VitaSurf) */
++static struct {
++	html_content *html;
++	float mul, sub_x, sub_y;
++} page_pick;
++
+ /* exported interface documented in html/private.h */
+ void html_page_drag_forget(html_content *html)
+ {
++	if (page_pick.html == html)
++		page_pick.html = NULL;
+ 	if (page_drag.html == html)
+ 		page_drag_drop();
+ 	if (pointer_pressed == html) {
+@@ -2067,6 +2076,15 @@ unsigned int html_page_drag(struct browser_window *bw,
+ 		tap_compat = true;
+ 		return 0;
+ 	}
++	if (phase > HTML_PAGE_DRAG_PICK) {
++		html = page_pick.html;
++		if (html == NULL || html->jsthread == NULL)
++			return 0;
++		ix = (int) (x * page_pick.mul - page_pick.sub_x);
++		iy = (int) (y * page_pick.mul - page_pick.sub_y);
++		return js_pick_text(html->jsthread, phase - HTML_PAGE_DRAG_PICK,
++				ix, iy) ? HTML_PAGE_DRAG_PICKED : 0;
++	}
+ 	html = page_drag.html;
+ 	if (html == NULL)
+ 		return 0;
+@@ -2133,6 +2151,21 @@ unsigned int html_page_drag(struct browser_window *bw,
+ 		}
+ 		page_drag_drop();
+ 		break;
++	case HTML_PAGE_DRAG_PICK:
++		page_pick.html = NULL;
++		if (page_drag.range || !html_script_realm(html) ||
++		    !js_pick_text(html->jsthread, 0, ix, iy))
++			break;
++		/* a listener may have taken the page away */
++		if (page_drag.html != html)
++			break;
++		page_pick.html = html;
++		page_pick.mul = page_drag.mul;
++		page_pick.sub_x = page_drag.sub_x;
++		page_pick.sub_y = page_drag.sub_y;
++		out |= HTML_PAGE_DRAG_PICKED;
++		/* the rest of the touch is the browser's */
++		fallthrough;
+ 	case HTML_PAGE_DRAG_CANCEL:
+ 		/* the browser took the touch to scroll */
+ 		page_drag_range_end();
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 34825e5..9a84c65 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -459,6 +459,11 @@ typedef struct html_content {
+ 	/** HTML content's own text selection object */
+ 	struct selection *sel;
+ 
++	/** What script has selected, which is shown so (VitaSurf): areas of
++	 * the page, unscaled, and how many */
++	struct rect *marks;
++	int n_marks;
++
+ 	/**
+ 	 * Open core-handled form SELECT menu, or NULL if none
+ 	 *  currently open.
+@@ -1157,6 +1162,15 @@ bool fire_dom_pointer_event_as(const char *type, dom_node *target,
+ /** Let a drag or press in html go, as html goes (VitaSurf) */
+ void html_page_drag_forget(html_content *html);
+ 
++/**
++ * Show parts of a page as selected (VitaSurf), in place of those that were.
++ *
++ * \param html   the page
++ * \param marks  areas of it, unscaled, which it takes; NULL for none
++ * \param n      how many
++ */
++void html_set_marks(html_content *html, struct rect *marks, int n);
++
+ /** The same from a finger: pointerType "touch", and touch events
+  * (VitaSurf) */
+ bool fire_dom_touch_pointer_event(const char *type, dom_node *target,
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index f36ccc7..1ba5338 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -10944,6 +10944,40 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ 	return result;
+ }
+ 
++/** What script has selected, a blue over it that the text shows through. */
++static bool html_redraw_marks(const html_content *html,
++		const struct content_redraw_data *data,
++		const struct rect *clip, const struct redraw_context *ctx)
++{
++	/* Chrome's colour for one, a third of it, as NetSurf's BGR with how
++	 * clear it is in the top byte */
++	const plot_style_t blue = {
++		.fill_type = PLOT_OP_TYPE_SOLID,
++		.fill_colour = 0xaac64100,
++	};
++	int i;
++
++	if (ctx->plot->clip(ctx, clip) != NSERROR_OK)
++		return false;
++	for (i = 0; i < html->n_marks; i++) {
++		const struct rect *m = &html->marks[i];
++		struct rect r;
++
++		r.x0 = data->x + (int) (m->x0 * data->scale);
++		r.y0 = data->y + (int) (m->y0 * data->scale);
++		r.x1 = data->x + (int) (m->x1 * data->scale + 0.5f);
++		r.y1 = data->y + (int) (m->y1 * data->scale + 0.5f);
++		if (r.x0 < clip->x0) r.x0 = clip->x0;
++		if (r.y0 < clip->y0) r.y0 = clip->y0;
++		if (r.x1 > clip->x1) r.x1 = clip->x1;
++		if (r.y1 > clip->y1) r.y1 = clip->y1;
++		if (r.x0 < r.x1 && r.y0 < r.y1 && ctx->plot->rectangle(ctx,
++				&blue, &r) != NSERROR_OK)
++			return false;
++	}
++	return true;
++}
++
+ static bool html_redraw_content(struct content *c,
+ 		struct content_redraw_data *data,
+ 		const struct rect *clip, const struct redraw_context *ctx)
+@@ -11045,6 +11079,8 @@ static bool html_redraw_content(struct content *c,
+ 		result &= html_redraw_set_aside(html, clip, data->scale,
+ 				pstyle_fill_bg.fill_colour, ctx);
+ 		html->n_fixed = 0;
++		if (html->n_marks > 0)
++			result &= html_redraw_marks(html, data, clip, ctx);
+ 	}
+ 
+ 	if (select) {
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index aef1ae6..07acff3 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -218,6 +218,18 @@ void js_styles_moved(void);
+ void js_motion_event(jsthread *thread, struct dom_node *node, int pseudo,
+ 		const char *type, const char *name, double elapsed);
+ 
++/**
++ * The user selects text with a finger (VitaSurf; __vitaPick in the
++ * prelude).
++ *
++ * \param op   0 the word at x, y, if text is there and may be selected;
++ *             1 the selection drawn out to the word nearest x, y; 2 all of
++ *             the document; 3 the selection copied; 4 nothing selected
++ * \param x, y in document coordinates
++ * \return whether that was done
++ */
++bool js_pick_text(jsthread *thread, int op, int x, int y);
++
+ /**
+  * Run the activation behaviour of a click the browser sent and the page
+  * did not cancel, where the browser has none of its own: a label passes
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 4730a8d..ca9fa00 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -81,6 +81,11 @@ void js_styles_moved(void)
+ {
+ }
+ 
++bool js_pick_text(jsthread *thread, int op, int x, int y)
++{
++	return false;
++}
++
+ void js_motion_event(jsthread *thread, struct dom_node *node, int pseudo,
+ 		const char *type, const char *name, double elapsed)
+ {
+diff --git a/frontends/monkey/browser.c b/frontends/monkey/browser.c
+index 1021852..eb48910 100644
+--- a/frontends/monkey/browser.c
++++ b/frontends/monkey/browser.c
+@@ -872,6 +872,18 @@ monkey_window_handle_command(int argc, char **argv)
+ 			ph = HTML_PAGE_DRAG_CANCEL;
+ 		} else if (strcmp(argv[4], "HOLD") == 0) {
+ 			ph = HTML_PAGE_DRAG_HOLD;
++		} else if (strcmp(argv[4], "PICK") == 0) {
++			/* text selected with the finger, and what may be
++			 * asked for after it */
++			ph = HTML_PAGE_DRAG_PICK;
++		} else if (strcmp(argv[4], "PICKTO") == 0) {
++			ph = HTML_PAGE_DRAG_PICK_TO;
++		} else if (strcmp(argv[4], "PICKALL") == 0) {
++			ph = HTML_PAGE_DRAG_PICK_ALL;
++		} else if (strcmp(argv[4], "PICKCOPY") == 0) {
++			ph = HTML_PAGE_DRAG_PICK_COPY;
++		} else if (strcmp(argv[4], "PICKNONE") == 0) {
++			ph = HTML_PAGE_DRAG_PICK_NONE;
+ 		} else if (strcmp(argv[4], "TAP") == 0) {
+ 			/* a finger lifted where it went down: its release,
+ 			 * and unless the page cancelled touchend, the click

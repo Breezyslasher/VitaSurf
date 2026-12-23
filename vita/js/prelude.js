@@ -968,7 +968,10 @@ P.normalize=function(){
   n=c[i];
   if(n.nodeType===3){
    if(String(n.textContent)===''){n.remove();continue;}
-   if(prev){prev.textContent=String(prev.textContent)+String(n.textContent);
+   if(prev){
+    var was=cdText(prev).length;
+    prev.appendData(cdText(n));
+    if(liveOn)rangesMerged(n,prev,was);
     n.remove();continue;}
    prev=n;continue;}
   prev=null;
@@ -1214,18 +1217,30 @@ var LABELABLE=' BUTTON INPUT METER OUTPUT PROGRESS SELECT TEXTAREA ';
    label activates the label; a click on a button inside that label
    activates the button and not the label, which is why this walks up
    rather than looking only at what was clicked. */
-function activationTarget(target){
- var n=target,a;
+function takesClicks(el){
+ switch(el.tagName){
+ case 'BUTTON':case 'SELECT':case 'TEXTAREA':case 'DETAILS':case 'EMBED':case 'IFRAME':case 'LABEL':return true;
+ case 'A':return el.hasAttribute('href');
+ case 'INPUT':return el.type!=='hidden';
+ case 'AUDIO':case 'VIDEO':return el.hasAttribute('controls');}
+ return false;}
+function activationTarget(target,up){
+ var n=target,a,busy=false;
  /* a text node, and a host's own child drawn in a slot, are activated
     through where they are drawn: the label text of a checkbox sits in
     a slot inside the component's label (VitaSurf) */
- if(n&&n.nodeType===3)n=n.__vsSlot||n.parentNode;
+ if(n&&n.nodeType===3){if(up===false)return null;n=n.__vsSlot||n.parentNode;}
  while(n&&(n.nodeType===1||n.nodeType===11)){
   if(n.nodeType===11){n=shadowHost(n);continue;}
   a=otherActivation(n);
-  if(a)return a;
+  /* a label does nothing for a click on something in it that takes
+     clicks itself, a button that belongs to no form say */
+  if(a)return a.kind==='label'&&busy?null:a;
+  if(!busy)busy=takesClicks(n);
   a=preActivate(n);
   if(a)return a;
+  /* one that does not bubble activates its target alone */
+  if(up===false)return null;
   n=n.__vsSlot||n.parentNode;}
  return null;}
 /* Following a link. A href that differs from where we are only in its
@@ -1393,6 +1408,7 @@ function cancelActivate(was){
 function fireAfterActivate(was){
  if(!was)return;
  if(was.kind==='radio'&&!was.fired)return;
+ if(!was.el.isConnected)return;	/* out of a document it only changes */
  fireSimple(was.el,'input');
  fireSimple(was.el,'change');}
 function fireSimple(el,type){
@@ -1400,9 +1416,9 @@ function fireSimple(el,type){
  try{el.dispatchEvent(e);}catch(err){}}
 P.dispatchEvent=function(e){
  var act=null,r;
- if(e&&String(e.type)==='click'&&!e.__vitaActivated){
+ if(e&&String(e.type)==='click'&&e instanceof MouseEventC&&!e.__vitaActivated){
   e.__vitaActivated=true;
-  act=activationTarget(this);}
+  act=activationTarget(this,e.bubbles);}
  r=NV.__vitaDispatch(this,e);
  /* dispatchEvent answers false when the event was cancelled, which is
     how requestSubmit and every other caller learns it was. */
@@ -1563,10 +1579,8 @@ D.createEvent=function(t){
  ev=new C('');
  /* an event made this way is uninitialised until initEvent is called */
  ev.type='';ev.target=null;ev.currentTarget=null;ev.eventPhase=0;
- ev.bubbles=false;ev.cancelable=false;ev.defaultPrevented=false;
+ ev.bubbles=false;ev.cancelable=false;ev.defaultPrevented=false;ev.__vitaRaw=true;
  return ev;};D.dispatchEvent=function(e){return NV.__vitaDispatch(D,e);};
-/* window.event: undefined outside a dispatch; the listener call sets it */
-if(!Object.prototype.hasOwnProperty.call(window,'event'))window.event=undefined;
 D.hasFocus=function(){return true;};
 /* The qualified name has to satisfy the same namespace rules as an
    attribute's before an element is made from it. */
@@ -1607,19 +1621,6 @@ function checkElementName(q){
   needArgs(arguments.length,1,'createElement');
   checkLocalName(t);
   return plain.apply(D,arguments);};})();
-D.createRange=function(){var r={startContainer:D.body,endContainer:D.body,startOffset:0,endOffset:0,collapsed:true,
- commonAncestorContainer:D.body,
- setStart:function(n,o){this.startContainer=n;this.startOffset=o;},setEnd:function(n,o){this.endContainer=n;this.endOffset=o;},
- setStartBefore:function(n){this.startContainer=n.parentNode;},setStartAfter:function(n){this.startContainer=n.parentNode;},
- setEndBefore:function(n){this.endContainer=n.parentNode;},setEndAfter:function(n){this.endContainer=n.parentNode;},
- selectNode:function(n){this.commonAncestorContainer=n;},selectNodeContents:function(n){this.commonAncestorContainer=n;},
- collapse:function(){this.collapsed=true;},cloneRange:function(){return D.createRange();},detach:function(){},
- deleteContents:function(){},extractContents:function(){return D.createDocumentFragment();},
- cloneContents:function(){return D.createDocumentFragment();},
- insertNode:function(n){if(this.startContainer)this.startContainer.appendChild(n);},
- surroundContents:function(){},getBoundingClientRect:function(){return {x:0,y:0,top:0,left:0,right:0,bottom:0,width:0,height:0};},
- getClientRects:function(){return [];},toString:function(){return '';}};
- return r;};
 D.open=function(){return D;};D.close=function(){};D.writeln=D.writeln||function(){};
 /* No hit testing is exposed here. Null is what a browser returns for a
  * point with nothing at it, so callers already handle it. */
@@ -1645,13 +1646,6 @@ P.elementFromPoint=function(x,y){
 P.elementsFromPoint=function(x,y){var e=this.elementFromPoint(x,y);return e?[e]:[];};
 D.importNode=function(n,deep){return n&&n.cloneNode?n.cloneNode(!!deep):n;};
 D.adoptNode=function(n){return n;};
-D.execCommand=function(){return false;};
-function emptySelection(){return {anchorNode:null,focusNode:null,anchorOffset:0,focusOffset:0,isCollapsed:true,rangeCount:0,type:'None',
- getRangeAt:function(){return D.createRange();},addRange:function(){},removeAllRanges:function(){},removeRange:function(){},
- collapse:function(){},collapseToStart:function(){},collapseToEnd:function(){},selectAllChildren:function(){},
- containsNode:function(){return false;},deleteFromDocument:function(){},toString:function(){return '';}};}
-D.getSelection=function(){return emptySelection();};
-window.getSelection=function(){return emptySelection();};
 window.reportError=function(e){try{console.error(e);}catch(x){}};
 /* A page posting to itself is how some code defers work; deliver it as a
  * message event, asynchronously and in order, like a real one. */
@@ -1668,7 +1662,10 @@ D.implementation={
   var d=NV.__vitaParseDocument?NV.__vitaParseDocument(
    '<!DOCTYPE html><html><head><title>'+
    String(t===undefined?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;')+
-   '</title></head><body></body></html>'):null;
+   '</title></head><body></body></html>'):null,l;
+  /* a title that was given has a text, an empty one too */
+  if(d&&t!==undefined&&(l=d.head.firstChild)&&!l.firstChild)
+   l.appendChild(d.createTextNode(''));
   return d||scratchDocument(t);},
  createDocument:function(ns,qname,doctype){
   if(qname!==undefined&&qname!==null&&String(qname)!==''){
@@ -1954,7 +1951,9 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
  D.close=function(){flush();};
 })();
 D.getElementsByName=function(n){return D.querySelectorAll('[name='+n+']').filter(function(e){return e.getAttribute('name')===n;});};
-D.contains=function(n){var r=D.documentElement;return r?r.contains(n):false;};
+D.contains=function(n){
+ if(n===D)return true;
+ var r=D.documentElement;return !!(r&&n&&(r.contains(n)||n.parentNode===D));};
 ['onload','onreadystatechange','onclick','onkeydown','onkeyup','onmousemove','ontouchstart'].forEach(function(h){Object.defineProperty(D,h,{configurable:true,get:function(){return D['__'+h]||null;},set:function(f){D['__'+h]=f;if(typeof f==='function')D.addEventListener(h.slice(2),f);}});});
 var W=window;
 /* storage.js fires the storage and IndexedDB events, and takes this away
@@ -2999,6 +2998,7 @@ var MQL=new WeakMap(),MQL_LIVE=[];
 function mqlState(o){var st=o!==null&&typeof o==='object'?MQL.get(o):undefined;
  if(!st)throw new TypeError('Illegal invocation');return st;}
 MediaQueryList.prototype=Object.create(EventTarget.prototype);
+handlersOn(MediaQueryList.prototype,'change');
 (function(MP){
  function prop(k,get,set){var d={configurable:true,enumerable:true,get:get};if(set)d.set=set;
   Object.defineProperty(MP,k,d);}
@@ -3006,12 +3006,6 @@ MediaQueryList.prototype=Object.create(EventTarget.prototype);
  function live(o,st){if(!st.live){st.live=true;st.last=mediaMatches(st.q);MQL_LIVE.push(o);}}
  prop('media',function(){return mqlState(this).media;});
  prop('matches',function(){return mediaMatches(mqlState(this).q);});
- prop('onchange',function(){return mqlState(this).handler;},function(v){
-  var st=mqlState(this),self=this;
-  st.handler=typeof v==='function'||(v!==null&&typeof v==='object')?v:null;
-  if(st.handler&&!st.hooked){st.hooked=true;live(this,st);
-   EventTarget.prototype.addEventListener.call(this,'change',function(e){
-    var h=st.handler;if(typeof h==='function')return h.call(self,e);});}});
  meth('addListener',function(f){
   var st=mqlState(this);if(f===null||f===undefined)return;live(this,st);
   this.addEventListener('change',f);});
@@ -3169,9 +3163,21 @@ Event.prototype.preventDefault=function(){
  * libdom's propagation with it, so this is what makes stopPropagation
  * stop anything. */
 Event.prototype.stopPropagation=function(){this.cancelBubble=true;};
-Event.prototype.stopImmediatePropagation=function(){this.cancelBubble=true;this.__stopNow=true;};Event.prototype.initEvent=function(t,b,c){this.type=t;this.bubbles=!!b;this.cancelable=!!c;};
-function CustomEvent(type,init){Event.call(this,type,init);this.detail=init?init.detail:null;}CustomEvent.prototype=Object.create(Event.prototype);
-CustomEvent.prototype.initCustomEvent=function(t,b,c,d){this.initEvent(t,b,c);this.detail=d;};
+Event.prototype.stopImmediatePropagation=function(){this.cancelBubble=true;this.__stopNow=true;};
+/* what every init...Event does first: nothing while the event is being
+   dispatched, and otherwise it is as one just made (VitaSurf) */
+function evInit(e,n,name,on,t,b,c){
+ needArgs(n,1,name,on);
+ e.__vitaRaw=false;
+ if(e._phase)return false;
+ e.type=String(t);e.bubbles=!!b;e.cancelable=!!c;
+ e.defaultPrevented=false;e.__cancelBubble=false;e.__stopNow=false;e.target=null;
+ TRUSTED.delete(e);
+ return true;}
+Event.prototype.initEvent=function(t,b,c){evInit(this,arguments.length,'initEvent','Event',t,b,c);};
+function CustomEvent(type,init){Event.call(this,type,init);this.detail=init&&init.detail!==undefined?init.detail:null;}CustomEvent.prototype=Object.create(Event.prototype);
+CustomEvent.prototype.initCustomEvent=function(t,b,c,d){
+ if(evInit(this,arguments.length,'initCustomEvent','CustomEvent',t,b,c))this.detail=d===undefined?null:d;};
 W.Event=Event;W.CustomEvent=CustomEvent;
 /*
  * A constructible EventTarget. The C side had aliased the name to the
@@ -3182,35 +3188,97 @@ W.Event=Event;W.CustomEvent=CustomEvent;
  * so a node is still an instanceof EventTarget.
  */
 function EventTarget(){}
-function etOpts(o){return {cap:!!(o&&typeof o==='object'?o.capture:o),
- once:!!(o&&typeof o==='object'&&o.once)};}
+/* The listeners of every target that is not a node or a page's window, as
+   the DOM standard has them (VitaSurf): each such interface shares these
+   methods, as a browser's do, where Worker, MessagePort, XMLHttpRequest
+   and IndexedDB's had each kept a list of its own. ETL has a target's
+   listeners by type, ETUP the target an event of its goes on up to. */
+var ETL=new WeakMap(),ETUP=new WeakMap(),CUR_EVENT=NV.__vitaCurEvent;
+function etCapture(o){return !!(o!==null&&typeof o==='object'?o.capture:o);}
+function etDrop(t,type,x){
+ var m=ETL.get(t),l=m&&m[type],i=l?l.indexOf(x):-1;
+ x.gone=true;
+ if(i>=0)l.splice(i,1);}
+function etAdd(t,type,fn,opts,sig){
+ var m=ETL.get(t),l,i,x,cap=etCapture(opts),obj=opts!==null&&typeof opts==='object';
+ if(sig&&sig.aborted)return;
+ if(type==='change'&&t instanceof MediaQueryList)mqlListened(t);
+ if(!m)ETL.set(t,m=Object.create(null));
+ l=m[type]||(m[type]=[]);
+ for(i=0;i<l.length;i++)if(l[i].fn===fn&&l[i].cap===cap)return;
+ l.push(x={fn:fn,cap:cap,once:obj&&!!opts.once,passive:obj&&!!opts.passive,gone:false});
+ if(sig)etAdd(sig,'abort',function(){etDrop(t,type,x);},{once:true});}
+/* what is said in full to EventTarget.prototype's, which nodes.js makes over
+   these and the bindings' own, has been checked there */
 EventTarget.prototype.addEventListener=function(type,fn,opts){
- if(fn===null||fn===undefined)return;
- if(type==='change'&&this instanceof MediaQueryList)mqlListened(this);
- var m=priv(this,'__etl',function(){return {};}),o=etOpts(opts),
-  l=m[type]||(m[type]=[]),i;
- for(i=0;i<l.length;i++)if(l[i].fn===fn&&l[i].cap===o.cap)return;
- l.push({fn:fn,cap:o.cap,once:o.once});};
+ if(fn)etAdd(this,String(type),fn,opts,null);};
 EventTarget.prototype.removeEventListener=function(type,fn,opts){
- var m=this.__etl,o=etOpts(opts);
- if(!m||!m[type])return;
- m[type]=m[type].filter(function(x){return !(x.fn===fn&&x.cap===o.cap);});};
-EventTarget.prototype.dispatchEvent=function(e){
- if(!e||typeof e.type!=='string')
-  throw new TypeError('EventTarget.dispatchEvent: argument is not an Event');
- var m=this.__etl,l=m&&m[e.type]?m[e.type].slice():[],i,x,self=this;
- try{e.target=this;}catch(x1){}
- try{e.currentTarget=this;}catch(x2){}
- for(i=0;i<l.length;i++){
+ var m=ETL.get(this),l=m&&m[String(type)],cap=etCapture(opts),i;
+ if(l)for(i=0;i<l.length;i++)if(l[i].fn===fn&&l[i].cap===cap){
+  etDrop(this,String(type),l[i]);return;}};
+/* one target's capturing listeners, or its others, or at the event's own
+   target, for null, both as they were added, as Chrome has them for what
+   is no node; what the first one to throw threw is out[0] */
+function etRun(t,e,cap,out){
+ var m=ETL.get(t),l=m&&m[e.type],i,x,h,was;
+ if(!l||!l.length)return;
+ l=l.slice();
+ e.currentTarget=t;
+ for(i=0;i<l.length&&!e.__stopNow;i++){
   x=l[i];
-  if(x.once)self.removeEventListener(e.type,x.fn,x.cap);
+  if(x.gone||cap!==null&&x.cap!==cap)continue;
+  if(x.once)etDrop(t,e.type,x);
+  if(x.passive)e.__vitaPassive=true;
+  was=CUR_EVENT(e);
   try{
-   if(typeof x.fn==='function')x.fn.call(self,e);
-   else if(x.fn&&typeof x.fn.handleEvent==='function')x.fn.handleEvent(e);
-  }catch(err){try{console.log('uncaught in listener: '+err);}catch(x3){}}
-  if(e.__stopNow)break;}
- try{e.currentTarget=null;}catch(x4){}
- return !(e.cancelable&&e.defaultPrevented);};
+   if(typeof x.fn==='function')x.fn.call(t,e);
+   else{
+    h=x.fn.handleEvent;
+    if(typeof h!=='function')throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': The provided callback is not callable.");
+    h.call(x.fn,e);}
+  }catch(err){
+   if(!out.length)out.push(err);
+   if(typeof NV.__vitaReportError==='function')NV.__vitaReportError(err);
+   else try{console.log('uncaught in listener: '+err);}catch(x3){}}
+  CUR_EVENT(was);
+  if(x.passive)e.__vitaPassive=false;}}
+/* the browser's own way to send one: true when it was not cancelled */
+function etFire(t,e,out){
+ var up=[],p=t,i;
+ out=out||[];
+ while((p=ETUP.get(p)))up.push(p);
+ e.target=t;
+ e._phase=1;
+ for(i=up.length-1;i>=0&&!e.cancelBubble;i--)etRun(up[i],e,true,out);
+ e._phase=2;
+ if(!e.cancelBubble)etRun(t,e,null,out);
+ e._phase=3;
+ if(e.bubbles)for(i=0;i<up.length&&!e.cancelBubble;i++)etRun(up[i],e,false,out);
+ e._phase=0;e.currentTarget=null;
+ return !(e.cancelable&&e.defaultPrevented);}
+/* what dispatchEvent takes, whatever it is called on */
+function sendable(n,e){
+ needArgs(n,1,'dispatchEvent','EventTarget');
+ if(e===null||typeof e!=='object'||typeof e.type!=='string')
+  throw new TypeError("Failed to execute 'dispatchEvent' on 'EventTarget': parameter 1 is not of type 'Event'.");
+ if(e._phase)throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event is already being dispatched.",'InvalidStateError');
+ if(e.__vitaRaw)throw new DOMException("Failed to execute 'dispatchEvent' on 'EventTarget': The event provided is uninitialized.",'InvalidStateError');}
+NV.__vitaSendable=sendable;
+EventTarget.prototype.dispatchEvent=function(e){return etFire(this,e);};
+/* what the options say apart from what the bindings read: whether to go
+   on, with a signal that takes the listener away again */
+NV.__vitaListenOpts=function(t,remove,type,fn,opts){
+ var sig=opts.signal,cap;
+ if(fn===null||fn===undefined)cap=opts.capture;	/* read all the same */
+ if(sig===undefined)return true;
+ if(sig===null||typeof sig!=='object'||typeof sig.aborted!=='boolean')
+  throw new TypeError("Failed to execute 'addEventListener' on 'EventTarget': Failed to read the 'signal' property from 'AddEventListenerOptions': Failed to convert value to 'AbortSignal'.");
+ if(sig.aborted)return false;
+ if(fn)etAdd(sig,'abort',function(){remove.call(t,type,fn,!!opts.capture);},{once:true});
+ return true;};
+var ET_OWN=EventTarget.prototype,ET_ADD=EventTarget.prototype.addEventListener,ET_REMOVE=EventTarget.prototype.removeEventListener;
+/* for the units */
+NV.__vitaFire=etFire;NV.__vitaListen=ET_ADD;NV.__vitaEventUp=function(t,up){ETUP.set(t,up);};
 try{Object.setPrototypeOf(P,EventTarget.prototype);}catch(e){}
 W.EventTarget=EventTarget;
 /* what an EventTarget that is not a node does; nodes.js joins it to the
@@ -3392,15 +3460,18 @@ function handlerSet(type,f){
  handlerPut(this,type,f!==null&&(typeof f==='function'||typeof f==='object')?
   f:null,null,null);}
 function handlerPut(self,type,v,raw,el){
- var m=HANDLERS.get(self),h,w;
+ var m=HANDLERS.get(self),h,w,own;
  if(!m){
   if(v===null&&raw===null)return;
   HANDLERS.set(self,m=Object.create(null));}
  h=m[type]||(m[type]={v:null,raw:null,el:null,w:null});
  h.v=v;h.raw=raw;h.el=el;
+ /* one that is no node or window has the prelude's listeners, whatever
+    a page has put in the methods' place */
+ own=self!==W&&self.nodeType===undefined;
  if(v===null&&raw===null){
-  if(h.w!==null&&typeof self.removeEventListener==='function')
-   self.removeEventListener(type,h.w);
+  if(h.w!==null){if(own)ET_REMOVE.call(self,type,h.w);
+   else if(typeof self.removeEventListener==='function')self.removeEventListener(type,h.w);}
   h.w=null;return;}
  if(h.w!==null)return;
  w=function(e){
@@ -3424,7 +3495,8 @@ function handlerPut(self,type,v,raw,el){
   if(r===false&&e&&e.preventDefault)e.preventDefault();
   return r;};
  h.w=w;
- if(typeof self.addEventListener==='function')self.addEventListener(type,w);}
+ if(own)ET_ADD.call(self,type,w);
+ else if(typeof self.addEventListener==='function')self.addEventListener(type,w);}
 /* An attribute's text made the handler, when it is first wanted, as the
    HTML standard has it: a function named for the attribute whose names are
    looked for in the element, its form and the document before the window,
@@ -3464,7 +3536,7 @@ function formOwnerOf(el){
 /* an on-something attribute's text, null when it is taken away; the
    bindings give those the parser saw (js_handle_new_element) */
 function handlerAttr(el,name,src){
- var type=name.slice(2),win=FORWARDED.indexOf(type)>=0&&
+ var type=HANDLER_NAMES[name],win=FORWARDED.indexOf(type)>=0&&
   (el.tagName==='BODY'||el.tagName==='FRAMESET');
  if(src!==null&&src!==undefined&&NV.__vitaPolicy&&!NV.__vitaPolicy('attr',String(src),el))src=null;
  handlerPut(win?W:el,type,null,src,win?null:el);}
@@ -3473,11 +3545,16 @@ NV.__vitaHandlerAttr=function(el,name,src){
 /* enumerable, as an IDL attribute is: code walks an element with for..in
    to find the event surface, and these were invisible to it */
 function defineHandlers(obj,types){
- var keys=types.map(function(t){HANDLER_NAMES['on'+t]=true;return 'on'+t;});
+ var keys=types.map(function(t){var k='on'+t.toLowerCase();HANDLER_NAMES[k]=t;return k;});
  NV.__vitaAccessors(obj,keys,types,handlerGet,handlerSet,5);}
+/* the same for an interface no element has, so that an attribute of the
+   name is no handler */
+function handlersOn(proto,types){
+ types=types.split(' ');
+ NV.__vitaAccessors(proto,types.map(function(t){return 'on'+t;}),types,handlerGet,handlerSet,5);}
 function defineHandler(obj,type){defineHandlers(obj,[type]);}
 /* for the units: trusted events and event handler attributes */
-NV.__vitaUaEvent=uaEvent;NV.__vitaDefineHandlers=defineHandlers;
+NV.__vitaUaEvent=uaEvent;NV.__vitaDefineHandlers=defineHandlers;NV.__vitaHandlersOn=handlersOn;
 defineHandlers(P,EVENT_HANDLERS);defineHandlers(D,EVENT_HANDLERS);
 defineHandlers(W,EVENT_HANDLERS);
 defineHandlers(W,WINDOW_HANDLERS);defineHandlers(P,WINDOW_HANDLERS);
@@ -3542,6 +3619,8 @@ FORWARDED.forEach(function(type){
 
 /* --- the event interfaces, with the fields handlers read ---------------- */
 function UIEventC(type,init){Event.call(this,type,init);init=init||{};
+ if(init.view!==undefined&&init.view!==null&&!(typeof init.view==='object'&&init.view.window===init.view))
+  throw new TypeError("Failed to construct 'UIEvent': Failed to read the 'view' property from 'UIEventInit': Failed to convert value to 'Window'.");
  this.detail=init.detail||0;
  /* the default view is null, not the window: a UIEvent nobody gave a
     view to has none */
@@ -3551,7 +3630,8 @@ UIEventC.prototype=Object.create(Event.prototype);
 /* The fields these declare, so an interface built on one inherits them
    -- a FocusEvent has view and detail, and had neither. */
 UIEventC.__vitaFields={view:null,detail:0,which:0};
-UIEventC.prototype.initUIEvent=function(t,b,c,v,d){this.initEvent(t,b,c);this.view=v;this.detail=d;};
+UIEventC.prototype.initUIEvent=function(t,b,c,v,d){
+ if(evInit(this,arguments.length,'initUIEvent','UIEvent',t,b,c)){this.view=v||null;this.detail=d|0;}};
 function MouseEventC(type,init){UIEventC.call(this,type,init);init=init||{};
  ['screenX','screenY','clientX','clientY','movementX','movementY'].forEach(function(k){
   this[k]=init[k]||0;},this);
@@ -3571,7 +3651,11 @@ MouseEventC.__vitaFields={view:null,detail:0,which:0,
 MouseEventC.prototype.getModifierState=function(k){
  return k==='Control'?this.ctrlKey:k==='Shift'?this.shiftKey:
         k==='Alt'?this.altKey:k==='Meta'?this.metaKey:false;};
-MouseEventC.prototype.initMouseEvent=function(t,b,c){this.initEvent(t,b,c);};
+MouseEventC.prototype.initMouseEvent=function(t,b,c,v,d,sx,sy,x,y,ctrl,alt,shift,meta,button,rel){
+ if(!evInit(this,arguments.length,'initMouseEvent','MouseEvent',t,b,c))return;
+ this.view=v||null;this.detail=d|0;this.screenX=sx|0;this.screenY=sy|0;this.clientX=x|0;this.clientY=y|0;
+ this.ctrlKey=!!ctrl;this.altKey=!!alt;this.shiftKey=!!shift;this.metaKey=!!meta;
+ this.button=button|0;this.relatedTarget=rel||null;};
 function KeyboardEventC(type,init){UIEventC.call(this,type,init);init=init||{};
  this.key=init.key||'';this.code=init.code||'';
  this.keyCode=init.keyCode||0;this.charCode=init.charCode||0;
@@ -3584,7 +3668,11 @@ KeyboardEventC.__vitaFields={view:null,detail:0,which:0,
  isComposing:false,
  ctrlKey:false,shiftKey:false,altKey:false,metaKey:false};
 KeyboardEventC.prototype.getModifierState=MouseEventC.prototype.getModifierState;
-KeyboardEventC.prototype.initKeyboardEvent=function(t,b,c){this.initEvent(t,b,c);};
+KeyboardEventC.prototype.initKeyboardEvent=function(t,b,c,v,key,loc,ctrl,alt,shift,meta){
+ if(!evInit(this,arguments.length,'initKeyboardEvent','KeyboardEvent',t,b,c))return;
+ /* the fifth is what a key was once called, which key does not have */
+ this.view=v||null;this.key='';this.location=loc|0;
+ this.ctrlKey=!!ctrl;this.altKey=!!alt;this.shiftKey=!!shift;this.metaKey=!!meta;};
 /* Event itself: the members a handler reads that were not there. */
 /* NONE until a dispatch puts the event in a phase. It used to read
    AT_TARGET always, so an untouched event claimed to be mid-dispatch. */
@@ -3612,6 +3700,7 @@ Object.defineProperty(Event.prototype,'cancelBubble',{configurable:true,
    A closed tree's nodes are left out for a listener outside it. */
 Event.prototype.composedPath=function(){
  var out=[],n=this.__vsOrigin||this.target,ct=this.currentTarget,h,x;
+ if(ct===null)return out;	/* no dispatch is on */
  function inside(c,r){for(;c;c=c.parentNode||shadowHost(c))if(c===r)return true;return false;}
  while(n){
   out.push(n);
@@ -3643,50 +3732,48 @@ function portList(t){
 /* a transferred port arrives as a new port of the receiving realm, which
    takes over the old one's entanglement and queue; the old one is left
    neutered, as a transfer leaves it */
-function portMove(list,Ctor){
+function portMove(list,make){
  return list.map(function(o){
-  var n=new Ctor();
+  var n=(make||portMake)();
   n._peer=o._peer;if(o._peer)o._peer._peer=n;
-  n._q=o._q;o._peer=null;o._q=[];o._l=[];o._on=null;
+  n._q=o._q;o._peer=null;o._q=[];o._started=false;
   return n;});}
 NV.__vitaPortMove=portMove;
-function MessagePort(){
- Object.defineProperties(this,{_peer:{value:null,writable:true},
-  _l:{value:[],writable:true},_q:{value:[],writable:true},
-  _on:{value:null,writable:true},_started:{value:false,writable:true},
-  __vsPort:{value:true}});}
-MessagePort.prototype._flush=function(){
+function MessagePort(){throw new TypeError("Failed to construct 'MessagePort': Illegal constructor");}
+MessagePort.prototype=Object.create(EventTarget.prototype,
+ {constructor:{value:MessagePort,writable:true,configurable:true}});
+function portMake(){
+ var p=Object.create(MessagePort.prototype);
+ p._peer=null;p._q=[];p._started=false;p.__vsPort=true;p._flush=portFlush;p._make=portMake;
+ return p;}
+/* in the port's own realm, whichever posts to it */
+function portFlush(){
  var p=this;
  if(!p._started||!p._q.length)return;
  NV.__vitaQueueTask(function(){
-  var m=p._q.shift(),e;
+  var m=p._q.shift();
   if(!m)return;
   /* a MessageEvent, as the browser's is: it had been an object made
      up for it, every field its own (VitaSurf) */
-  e=uaEvent(new W.MessageEvent('message',{data:m.data,ports:m.ports}));
-  e.target=p;e.currentTarget=p;
-  if(typeof p._on==='function'){try{p._on.call(p,e);}catch(x){console.error(x);}}
-  p._l.slice().forEach(function(f){
-   try{typeof f==='function'?f.call(p,e):f.handleEvent(e);}catch(x){console.error(x);}});
-  p._flush();});};
+  etFire(p,uaEvent(new W.MessageEvent('message',{data:m.data,ports:m.ports})));
+  p._flush();});}
 MessagePort.prototype.postMessage=function(data,transfer){
- var p=this._peer,ports;
+ needArgs(arguments.length,1,'postMessage','MessagePort');
+ var p=this._peer,m=NV.__vitaCloneFor(data,transfer,p?p._make:undefined);
  if(!p)return;
- ports=NV.__vitaCloneFor(data,transfer,p.constructor);
- p._q.push(ports);
+ p._q.push(m);
  p._flush();};
-Object.defineProperty(MessagePort.prototype,'onmessage',{configurable:true,
- get:function(){return this._on;},
- set:function(f){this._on=typeof f==='function'?f:null;this.start();}});
-MessagePort.prototype.addEventListener=function(t,f){
- if(t==='message'&&f&&this._l.indexOf(f)<0)this._l.push(f);};
-MessagePort.prototype.removeEventListener=function(t,f){this._l=this._l.filter(function(g){return g!==f;});};
+handlersOn(MessagePort.prototype,'message messageerror close');
+(function(){
+ /* setting onmessage starts the port, which a listener added does not */
+ var d=Object.getOwnPropertyDescriptor(MessagePort.prototype,'onmessage');
+ Object.defineProperty(MessagePort.prototype,'onmessage',{configurable:true,enumerable:true,
+  get:d.get,set:function(f){d.set.call(this,f);this._started=true;this._flush();}});})();
 MessagePort.prototype.start=function(){this._started=true;this._flush();};
 MessagePort.prototype.close=function(){
  if(this._peer)this._peer._peer=null;
  this._peer=null;this._q=[];};
-MessagePort.prototype.dispatchEvent=function(){return true;};
-function MessageChannel(){this.port1=new MessagePort();this.port2=new MessagePort();this.port1._peer=this.port2;this.port2._peer=this.port1;}
+function MessageChannel(){this.port1=portMake();this.port2=portMake();this.port1._peer=this.port2;this.port2._peer=this.port1;}
 W.MessageChannel=MessageChannel;W.MessagePort=MessagePort;
 W.MessageEvent=W.MessageEvent||Event;
 /* The three with real fields; the aliases above stay plain Events. */
@@ -3836,21 +3923,24 @@ function dataURL(u){
   out=new Uint8Array(bytes);}
  return {type:meta,bytes:out.buffer};}
 /* --- XMLHttpRequest and fetch over NV.__vitaFetch (qjs.c) --- */
-function XMLHttpRequest(){this.readyState=0;this.status=0;this.statusText='';this._bytes=null;this._tx=undefined;this._rv=undefined;this.responseType='';this.responseURL='';this.timeout=0;this.withCredentials=false;this._h={};this._l={};this._id=0;this._rh='';this.upload=XHR_UPLOAD?Object.create(XHR_UPLOAD):new EventTarget();}
+function XMLHttpRequest(){this.readyState=0;this.status=0;this.statusText='';this._bytes=null;this._tx=undefined;this._rv=undefined;this.responseType='';this.responseURL='';this.timeout=0;this.withCredentials=false;this._h={};this._sent=false;this._id=0;this._rh='';this.upload=XHR_UPLOAD?Object.create(XHR_UPLOAD):new EventTarget();}
 var XHR_UPLOAD=null;
 XMLHttpRequest.prototype={
 UNSENT:0,OPENED:1,HEADERS_RECEIVED:2,LOADING:3,DONE:4,
-open:function(m,u){this._m=String(m||'GET').toUpperCase();this._u=String(u);this._h={};this._bytes=null;this._tx=undefined;this._rv=undefined;this._set(1);},
-setRequestHeader:function(k,v){k=String(k);v=String(v).trim();var l=k.toLowerCase();
+open:function(m,u){if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}this._sent=false;this._m=String(m||'GET').toUpperCase();this._u=String(u);this._h={};this._bytes=null;this._tx=undefined;this._rv=undefined;this._set(1);},
+setRequestHeader:function(k,v){
+ if(this.readyState!==1||this._sent)throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.",'InvalidStateError');
+ k=String(k);v=String(v).trim();var l=k.toLowerCase();
  /* the browser's own: a page may not set them (the Fetch standard's
     forbidden request headers), and is not told */
  if(/^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via)$/.test(l)||/^(proxy-|sec-)/.test(l))return;
  for(var o in this._h)if(o.toLowerCase()===l){this._h[o]+=', '+v;return;}this._h[k]=v;},
 _has:function(k){k=k.toLowerCase();for(var o in this._h)if(o.toLowerCase()===k)return true;return false;},
-addEventListener:function(t,f){(this._l[t]=this._l[t]||[]).push(f);},
-removeEventListener:function(t,f){if(this._l[t])this._l[t]=this._l[t].filter(function(g){return g!==f;});},
-dispatchEvent:function(e){this._emit(e.type);return true;},
-_emit:function(t){var e={type:t,target:this,currentTarget:this,lengthComputable:false,loaded:0,total:0,preventDefault:function(){},stopPropagation:function(){}};var f=this['on'+t];if(typeof f==='function')f.call(this,e);(this._l[t]||[]).forEach(function(g){if(typeof g==='function')g.call(this,e);else if(g&&g.handleEvent)g.handleEvent(e);},this);},
+/* a trusted event, a ProgressEvent for all but readystatechange, with
+   what has come of what is to: it had been an object made up for it */
+_emit:function(t,on,n,len){
+ etFire(on||this,uaEvent(t==='readystatechange'?new Event(t):
+  new W.ProgressEvent(t,{lengthComputable:!!len,loaded:n||0,total:len||0})));},
 _set:function(s){this.readyState=s;this._emit('readystatechange');},
 /* the body and the Content-Type it implies, as the Fetch standard
    extracts a body: text is text/plain, a blob its own type, bytes none;
@@ -3860,16 +3950,41 @@ _body:function(b){var x=bodyOf(b),type=x.type,data=x.data;
   /* an empty value takes the network layer's own default away */
   this._h['Content-Type']=type||'';}
  return data;},
-send:function(body){var self=this;if(this.readyState!==1)return;var data=this._body(body);var hs=[];for(var k in this._h)hs.push(this._h[k]===''?k+':':k+': '+this._h[k]);
+send:function(body){
+ if(this.readyState!==1||this._sent)throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': The object's state must be OPENED.",'InvalidStateError');
+ var self=this,data=this._body(body),hs=[],k,turn=this._turn=(this._turn||0)+1,
+  up=this._m!=='GET'&&this._m!=='HEAD'&&data!==null&&ETL.has(this.upload)?this.upload:null,
+  size=up===null?0:typeof data==='string'?new TextEncoder().encode(data).length:data.byteLength;
+ for(k in this._h)hs.push(this._h[k]===''?k+':':k+': '+this._h[k]);
+ this._sent=true;
  this._emit('loadstart');
+ if(up)this._emit('loadstart',up,0,size);
+ /* a listener may have opened it again, or let it go */
+ if(this.readyState!==1||this._turn!==turn||!this._sent)return;
  /* the body arrives as bytes; text is a decode of them, and a
     response that is not text keeps every byte it was sent */
- var done=function(status,headers,bytes,err,url){self._id=0;self._rh=headers||'';self.responseURL=url||self._u;
-  if(err){self.status=0;self.statusText='';self._bytes=null;self._tx=undefined;self._rv=undefined;self._set(4);self._emit(err==='timeout'?'timeout':'error');self._emit('loadend');return;}
-  self.status=status;self.statusText=status===200?'OK':status===204?'No Content':status===404?'Not Found':'';self._set(2);self._set(3);
+ var done=function(status,headers,bytes,err,url){
+  if(self._turn!==turn)return;
+  self._id=0;self._sent=false;self._rh=headers||'';self.responseURL=url||self._u;
+  var n,len,why;
+  if(err){
+   why=err==='timeout'?'timeout':'error';
+   self.status=0;self.statusText='';self._bytes=null;self._tx=undefined;self._rv=undefined;self.responseURL='';self._rh='';
+   self._set(4);
+   if(up){self._emit(why,up);self._emit('loadend',up);}
+   self._emit(why);self._emit('loadend');return;}
+  if(up){self._emit('progress',up,size,size);self._emit('load',up,size,size);self._emit('loadend',up,size,size);}
+  self.status=status;self.statusText=status===200?'OK':status===204?'No Content':status===404?'Not Found':'';
   self._bytes=bytes instanceof ArrayBuffer?bytes:new ArrayBuffer(0);
   self._tx=undefined;self._rv=undefined;
-  self._set(4);self._emit('load');self._emit('loadend');};
+  n=self._bytes.byteLength;
+  /* how much is to come is known when it is said and not compressed */
+  len=/^\d+$/.test(self.getResponseHeader('content-length')||'')&&!self.getResponseHeader('content-encoding')?n:0;
+  self._set(2);if(self._turn!==turn)return;
+  if(n){self._set(3);if(self._turn!==turn)return;self._emit('progress',null,n,len);if(self._turn!==turn)return;}
+  self._set(4);if(self._turn!==turn)return;
+  self._emit('load',null,n,len);if(self._turn!==turn)return;
+  self._emit('loadend',null,n,len);};
  /* a data: URL is its own response (VitaSurf): Web Awesome's icons
     fetch their SVG from one, and the network layer refused them */
  if(/^data:/i.test(this._u)){
@@ -3890,7 +4005,16 @@ send:function(body){var self=this;if(this.readyState!==1)return;var data=this._b
  this._id=NV.__vitaFetch(this._u,this._m,hs,data,this.timeout|0,done,undefined,
   this._how!==undefined?this._how:this.withCredentials?2:0);
  if(!this._id)setTimeout(function(){done(0,'',new ArrayBuffer(0),'request refused','');},0);},
-abort:function(){if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}if(this.readyState!==0&&this.readyState!==4){this.readyState=4;this.status=0;this._emit('readystatechange');this._emit('abort');this._emit('loadend');}this.readyState=0;},
+abort:function(){
+ var was=this._sent,up=this.upload;
+ if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}
+ this._turn=(this._turn||0)+1;
+ if(was||this.readyState===2||this.readyState===3){
+  this._sent=false;this.readyState=4;this.status=0;this.statusText='';this._bytes=null;this._tx=undefined;this._rv=undefined;this.responseURL='';this._rh='';
+  this._emit('readystatechange');
+  if(was&&ETL.has(up)){this._emit('abort',up);this._emit('loadend',up);}
+  this._emit('abort');this._emit('loadend');}
+ if(this.readyState===4){this.readyState=0;this._bytes=null;this.status=0;}},
 getResponseHeader:function(n){var lines=this._rh.split('\n'),p=String(n).toLowerCase()+':';for(var i=0;i<lines.length;i++){if(lines[i].toLowerCase().indexOf(p)===0)return lines[i].slice(p.length).trim();}return null;},
 getAllResponseHeaders:function(){return this._rh?this._rh.replace(/\n/g,'\r\n'):'';},
 overrideMimeType:function(t){
@@ -3961,17 +4085,8 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
  if(typeof NV.__vitaWsOpen!=='function')return;
  var OPEN_=NV.__vitaWsOpen,SEND_=NV.__vitaWsSend,CLOSE_=NV.__vitaWsClose,
      BUF_=NV.__vitaWsBuffered,socks=Object.create(null),
-     /* the prototype as it is now: a later part replaces
-        EventTarget.prototype, and listeners added through this one
-        must be dispatched by this one */
-     ETP=EventTarget.prototype;
+     ETP=EventTarget.prototype,fire=etFire;
  function dx(msg,name){return new DOMException(msg,name);}
- function fire(ws,e){
-  var h=ws['on'+e.type];
-  try{e.target=ws;e.currentTarget=ws;}catch(x){}
-  if(typeof h==='function'){
-   try{h.call(ws,e);}catch(err){if(NV.__vitaReportError)NV.__vitaReportError(err);}}
-  ETP.dispatchEvent.call(ws,e);}
  function utf8len(s){
   var n=0,i,c;
   for(i=0;i<s.length;i++){c=s.charCodeAt(i);
@@ -3996,8 +4111,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
     throw dx("Failed to construct 'WebSocket': The subprotocol '"+list[i]+
      "' is invalid.",'SyntaxError');}
   st={id:-1,state:0,protocol:'',binaryType:'blob',url:u.href,extra:0};
-  Object.defineProperty(this,'__ws',{value:st});
-  this.onopen=this.onmessage=this.onerror=this.onclose=null;
+  this.__ws=st;
   st.id=OPEN_(u.href,list.join(', '),location.origin);
   if(st.id<0){
    var me=this;
@@ -4009,6 +4123,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
   socks[st.id]=this;}
  WebSocket.prototype=Object.create(ETP);
  WebSocket.prototype.constructor=WebSocket;
+ handlersOn(WebSocket.prototype,'open error close message');
  ['CONNECTING','OPEN','CLOSING','CLOSED'].forEach(function(k,i){
   Object.defineProperty(WebSocket,k,{value:i,enumerable:true});
   Object.defineProperty(WebSocket.prototype,k,{value:i,enumerable:true});});
@@ -4083,33 +4198,24 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
  * this runtime are told of a message too (NV.__vitaPeers), each of which
  * copies it as its own; it had reached the poster's realm alone. */
 (function(){
- var ETP=EventTarget.prototype,ST=new WeakMap(),open=new Map();
+ var ETP=EventTarget.prototype,ST=new WeakMap(),open=new Map(),fire=etFire;
  function st(c){
   var s=ST.get(c);
   if(!s)throw new TypeError('Illegal invocation');
   return s;}
- function fire(c,e){
-  var h=st(c)['on'+e.type];
-  try{e.target=c;e.currentTarget=c;}catch(x){}
-  if(typeof h==='function'){
-   try{h.call(c,e);}catch(err){if(NV.__vitaReportError)NV.__vitaReportError(err);}}
-  ETP.dispatchEvent.call(c,e);}
  function BroadcastChannel(name){
   if(!(this instanceof BroadcastChannel))throw new TypeError(
    "Failed to construct 'BroadcastChannel': Please use the 'new' operator, "+
    'this DOM object constructor cannot be called as a function.');
   var n=String(name),key=n;
-  ST.set(this,{name:n,key:key,closed:false,onmessage:null,onmessageerror:null});
+  ST.set(this,{name:n,key:key,closed:false});
   if(!open.has(key))open.set(key,[]);
   open.get(key).push(this);}
  BroadcastChannel.prototype=Object.create(ETP);
  BroadcastChannel.prototype.constructor=BroadcastChannel;
  Object.defineProperty(BroadcastChannel.prototype,'name',{configurable:true,
   enumerable:true,get:function(){return st(this).name;}});
- ['onmessage','onmessageerror'].forEach(function(k){
-  Object.defineProperty(BroadcastChannel.prototype,k,{configurable:true,
-   enumerable:true,get:function(){return st(this)[k];},
-   set:function(f){st(this)[k]=typeof f==='function'||(f&&typeof f==='object')?f:null;}});});
+ handlersOn(BroadcastChannel.prototype,'message messageerror');
  BroadcastChannel.prototype.postMessage=function(message){
   var s=st(this),me=this,data;
   if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage' on "+
@@ -4148,17 +4254,11 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
 (function(){
  var FETCH=NV.__vitaFetch,ABORT=NV.__vitaFetchAbort;
  if(typeof FETCH!=='function')return;
- var ETP=EventTarget.prototype,ST=new WeakMap();
+ var ETP=EventTarget.prototype,ST=new WeakMap(),fire=etFire;
  function st(es){
   var s=ST.get(es);
   if(!s)throw new TypeError('Illegal invocation');
   return s;}
- function fire(es,e){
-  var h=st(es)['on'+e.type];
-  try{e.target=es;e.currentTarget=es;}catch(x){}
-  if(typeof h==='function'){
-   try{h.call(es,e);}catch(err){if(NV.__vitaReportError)NV.__vitaReportError(err);}}
-  ETP.dispatchEvent.call(es,e);}
  /* where an incomplete UTF-8 sequence starts at the end of u, which the
     next bytes will finish, or u.length */
  function utf8Cut(u){
@@ -4186,8 +4286,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
   catch(e){throw new DOMException("Failed to construct 'EventSource': Cannot "+
    "open an EventSource to '"+url+"'. The URL is invalid.",'SyntaxError');}
   ST.set(this,{url:abs,cred:!!(init&&typeof init==='object'&&init.withCredentials),
-   state:0,id:0,timer:0,retry:3000,lastId:'',origin:new URL(abs).origin,
-   onopen:null,onmessage:null,onerror:null});
+   state:0,id:0,timer:0,retry:3000,lastId:'',origin:new URL(abs).origin});
   connect(this);}
  EventSource.prototype=Object.create(ETP);
  EventSource.prototype.constructor=EventSource;
@@ -4198,10 +4297,7 @@ W.XMLHttpRequest=XMLHttpRequest;W.XMLHttpRequestUpload=function(){};W.XMLHttpReq
   url:{configurable:true,enumerable:true,get:function(){return st(this).url;}},
   withCredentials:{configurable:true,enumerable:true,get:function(){return st(this).cred;}},
   readyState:{configurable:true,enumerable:true,get:function(){return st(this).state;}}});
- ['onopen','onmessage','onerror'].forEach(function(k){
-  Object.defineProperty(EventSource.prototype,k,{configurable:true,enumerable:true,
-   get:function(){return st(this)[k];},
-   set:function(f){st(this)[k]=typeof f==='function'||(f&&typeof f==='object')?f:null;}});});
+ handlersOn(EventSource.prototype,'open message error');
  EventSource.prototype.close=function(){
   var s=st(this);
   s.state=2;
@@ -4698,20 +4794,16 @@ W.Headers=Headers;W.Response=Response;W.Request=Request;
    It had kept its own list and called each listener as a bare
    function with a plain object, and a reason left out was an Error:
    CNN's video player reads this.reason in its listener, and threw. */
-function AbortSignal(){this.aborted=false;this.reason=undefined;this.onabort=null;}
+function AbortSignal(){this.aborted=false;this.reason=undefined;}
 AbortSignal.prototype=Object.create(EventTarget.prototype);
 Object.defineProperty(AbortSignal.prototype,'constructor',{value:AbortSignal,writable:true,configurable:true});
+handlersOn(AbortSignal.prototype,'abort');
 AbortSignal.prototype.throwIfAborted=function(){if(this.aborted)throw this.reason;};
-var ABORT_ETP=EventTarget.prototype;
 function signalAbort(s,reason){
  if(s.aborted)return;
  s.aborted=true;
  s.reason=reason===undefined?new DOMException('signal is aborted without reason','AbortError'):reason;
- var e=uaEvent(new Event('abort')),h=s.onabort;
- try{e.target=s;e.currentTarget=s;}catch(x){}
- if(typeof h==='function'){
-  try{h.call(s,e);}catch(err){if(NV.__vitaReportError)NV.__vitaReportError(err);}}
- ABORT_ETP.dispatchEvent.call(s,e);}
+ etFire(s,uaEvent(new Event('abort')));}
 AbortSignal.timeout=function(ms){var c=new AbortController();setTimeout(function(){signalAbort(c.signal,new DOMException('signal timed out','TimeoutError'));},ms);return c.signal;};
 function AbortController(){this.signal=new AbortSignal();}
 AbortController.prototype.abort=function(reason){signalAbort(this.signal,reason);};
@@ -8209,87 +8301,164 @@ if(W.HTMLScriptElement)W.HTMLScriptElement.supports=function(t){
  return t==='classic'||t==='module'||t==='importmap';};
 
 /* --- Range --------------------------------------------------------------
- * A real range: editors, sanitizers and every library that parses a
- * fragment with createContextualFragment need one that holds boundary
- * points rather than the placeholder that was here.
+ * The DOM standard's (VitaSurf): boundary points that follow the document as
+ * it changes, checked as they are set. Each range's points are in RS; those a
+ * page can hold are in LIVE too, weakly, and while there are any the bindings
+ * tell of each node that goes and comes (__vitaRangeGone, __vitaRangeCame,
+ * __vitaRangeEmptied, __vitaRangeText).
  */
-function Range(){this.startContainer=D.body||D.documentElement;this.startOffset=0;
- this.endContainer=this.startContainer;this.endOffset=0;}
+var RS=new WeakMap(),LIVE=[],liveOn=false,liveSweep=64,liveCalls=0,LiveRef=W.WeakRef;
+function rangeErr(name,msg){return new DOMException(msg,name);}
+function rangeState(r){
+ var s=RS.get(r);
+ if(!s)throw new TypeError('Illegal invocation');
+ return s;}
+/* a range a page gives, which may be another frame's */
+function rangeGiven(r,fn,on,which){
+ if(r instanceof Range)return rangeState(r);
+ if(!r||typeof r!=='object'||Object.prototype.toString.call(r)!=='[object Range]'||!isNode(r.startContainer))
+  throw new TypeError("Failed to execute '"+fn+"' on '"+on+"': parameter "+which+" is not of type 'Range'.");
+ return {sc:r.startContainer,so:r.startOffset,ec:r.endContainer,eo:r.endOffset};}
+function liveTidy(){
+ LIVE=LIVE.filter(function(w){return w.deref()!==undefined;});
+ liveSweep=Math.max(64,LIVE.length*2);
+ if(!LIVE.length&&liveOn){liveOn=false;NV.__vitaLiveRanges(false);}}
+function liveAdd(s){
+ if(LIVE.length>=liveSweep)liveTidy();
+ LIVE.push(new LiveRef(s));
+ if(!liveOn){liveOn=true;NV.__vitaLiveRanges(true);}}
+/* a range of the prelude's own, which follows nothing unless live */
+function rangeOf(a,ao,b,bo,live){
+ var r=Object.create(Range.prototype),s={sc:a,so:ao,ec:b,eo:bo};
+ RS.set(r,s);if(live)liveAdd(s);
+ return r;}
+function Range(){
+ if(!new.target)throw new TypeError("Failed to construct 'Range': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ var s={sc:D,so:0,ec:D,eo:0};
+ RS.set(this,s);liveAdd(s);}
 /* a node's length: its data's for text, a comment or a processing
    instruction, else its children's count */
-function nodeLen(n){var t=n.nodeType;
- return t===3||t===4||t===7||t===8?String(n.data||'').length:t===10?0:n.childNodes.length;}
-function ancestors(n){var a=[];for(;n;n=n.parentNode)a.unshift(n);return a;}
-/* -1, 0 or 1 for (a,ao) against (b,bo) in tree order. */
+function isTextNode(n){return n.nodeType===3||n.nodeType===4;}
+function isCharData(n){var t=n.nodeType;return t===3||t===4||t===7||t===8;}
+function nodeLen(n){return isCharData(n)?String(n.data||'').length:n.nodeType===10?0:n.childNodes.length;}
+function indexOfNode(n){var i=0;while((n=n.previousSibling))i++;return i;}
+function rootOf(n){return n.getRootNode();}
+function inclAncestor(a,b){return a===b||isAncestor(a,b);}
+/* the child of p that holds n */
+function childHolding(p,n){while(n.parentNode!==p)n=n.parentNode;return n;}
+/* -1, 0 or 1 for (a,ao) against (b,bo) in tree order; both are in one tree */
 function cmpPoint(a,ao,b,bo){
  if(a===b)return ao<bo?-1:ao>bo?1:0;
- var pa=ancestors(a),pb=ancestors(b);
- if(pa[0]!==pb[0])return 1;
- var i=0;while(pa[i]&&pb[i]&&pa[i]===pb[i])i++;
- if(!pa[i])return indexOfNode(pb[i])<ao?1:-1;   /* a is an ancestor of b */
- if(!pb[i])return indexOfNode(pa[i])<bo?-1:1;
- return indexOfNode(pa[i])<indexOfNode(pb[i])?-1:1;}
-function indexOfNode(n){var p=n.parentNode;if(!p)return 0;
- var c=p.childNodes;for(var i=0;i<c.length;i++)if(c[i]===n)return i;return 0;}
-Object.defineProperty(Range.prototype,'collapsed',{configurable:true,get:function(){
- return this.startContainer===this.endContainer&&this.startOffset===this.endOffset;}});
+ if(isAncestor(a,b))return indexOfNode(childHolding(a,b))<ao?1:-1;
+ if(isAncestor(b,a))return indexOfNode(childHolding(b,a))<bo?-1:1;
+ var p=a.compareDocumentPosition(b);
+ return p&1?1:p&4?-1:1;}
+/* a point a page gives: a node that may hold one and an offset in it */
+function rangePoint(n,o,fn){
+ if(!isNode(n))throw new TypeError("Failed to execute '"+fn+"' on 'Range': parameter 1 is not of type 'Node'.");
+ if(n.nodeType===10)throw rangeErr('InvalidNodeTypeError',"Failed to execute '"+fn+"' on 'Range': The node provided is of type '"+n.nodeName+"'.");
+ o=toULong(o);
+ if(o>nodeLen(n))throw rangeErr('IndexSizeError',"Failed to execute '"+fn+"' on 'Range': The offset "+o+" is larger than the node's length ("+nodeLen(n)+").");
+ return o;}
+function rangeParent(n,fn){
+ if(!isNode(n))throw new TypeError("Failed to execute '"+fn+"' on 'Range': parameter 1 is not of type 'Node'.");
+ var p=n.parentNode;
+ if(!p)throw rangeErr('InvalidNodeTypeError',"Failed to execute '"+fn+"' on 'Range': the given Node has no parent.");
+ return p;}
+function rangeBound(s,start,n,o){
+ var other=rootOf(n)!==rootOf(s.sc);
+ if(start){
+  if(other||cmpPoint(n,o,s.ec,s.eo)>0){s.ec=n;s.eo=o;}
+  s.sc=n;s.so=o;}
+ else{
+  if(other||cmpPoint(n,o,s.sc,s.so)<0){s.sc=n;s.so=o;}
+  s.ec=n;s.eo=o;}
+ rangeTold(s);}
+function RP(name,fn){Range.prototype[name]=fn;}
+/* AbstractRange has the points, for Range and StaticRange */
+function AbstractRange(){throw new TypeError('Illegal constructor');}
+[['startContainer','sc'],['startOffset','so'],['endContainer','ec'],['endOffset','eo']].forEach(function(k){
+ Object.defineProperty(AbstractRange.prototype,k[0],{configurable:true,enumerable:true,get:function(){return rangeState(this)[k[1]];}});});
+Object.defineProperty(AbstractRange.prototype,'collapsed',{configurable:true,enumerable:true,get:function(){
+ var s=rangeState(this);return s.sc===s.ec&&s.so===s.eo;}});
+Object.setPrototypeOf(Range.prototype,AbstractRange.prototype);
+Object.setPrototypeOf(Range,AbstractRange);
+function StaticRange(init){
+ if(!new.target)throw new TypeError("Failed to construct 'StaticRange': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ needArgs(arguments.length,1,'StaticRange');
+ var i=init===null||init===undefined?{}:init,s={},self=this;
+ [['endContainer','ec'],['endOffset','eo'],['startContainer','sc'],['startOffset','so']].forEach(function(k){
+  var v=i[k[0]];
+  if(v===undefined)throw new TypeError("Failed to construct 'StaticRange': Failed to read the '"+k[0]+"' property from 'StaticRangeInit': Required member is undefined.");
+  if(/C/.test(k[0])){
+   if(!isNode(v))throw new TypeError("Failed to construct 'StaticRange': Failed to read the '"+k[0]+"' property from 'StaticRangeInit': Failed to convert value to 'Node'.");}
+  else v=toULong(v);
+  s[k[1]]=v;});
+ [s.sc,s.ec].forEach(function(n){if(n.nodeType===10||n.nodeType===2)
+  throw rangeErr('InvalidNodeTypeError',"Failed to construct 'StaticRange': Neither startContainer nor endContainer can be a DocumentType or Attribute node.");});
+ RS.set(self,s);}
+Object.setPrototypeOf(StaticRange.prototype,AbstractRange.prototype);
+Object.setPrototypeOf(StaticRange,AbstractRange);
+W.Range=Range;W.AbstractRange=AbstractRange;W.StaticRange=StaticRange;
+P.createEvent=function(t){return D.createEvent(t);};
+D.createRange=P.createRange=function(){var d=this&&this.nodeType===9?this:D;return rangeOf(d,0,d,0,true);};
+/* any document's, not the page's alone */
+P.createTreeWalker=D.createTreeWalker;P.createNodeIterator=D.createNodeIterator;
 Object.defineProperty(Range.prototype,'commonAncestorContainer',{configurable:true,get:function(){
- var a=ancestors(this.startContainer),b=ancestors(this.endContainer),i=0;
- while(a[i]&&b[i]&&a[i]===b[i])i++;
- return a[i-1]||this.startContainer;}});
-Range.prototype.setStart=function(n,o){this.startContainer=n;this.startOffset=o|0;
- if(cmpPoint(this.startContainer,this.startOffset,this.endContainer,this.endOffset)>0){
-  this.endContainer=n;this.endOffset=o|0;}};
-Range.prototype.setEnd=function(n,o){this.endContainer=n;this.endOffset=o|0;
- if(cmpPoint(this.startContainer,this.startOffset,this.endContainer,this.endOffset)>0){
-  this.startContainer=n;this.startOffset=o|0;}};
-Range.prototype.setStartBefore=function(n){this.setStart(n.parentNode,indexOfNode(n));};
-Range.prototype.setStartAfter=function(n){this.setStart(n.parentNode,indexOfNode(n)+1);};
-Range.prototype.setEndBefore=function(n){this.setEnd(n.parentNode,indexOfNode(n));};
-Range.prototype.setEndAfter=function(n){this.setEnd(n.parentNode,indexOfNode(n)+1);};
-Range.prototype.selectNode=function(n){this.setStartBefore(n);this.setEndAfter(n);};
-Range.prototype.selectNodeContents=function(n){this.setStart(n,0);this.setEnd(n,nodeLen(n));};
-Range.prototype.collapse=function(toStart){
- if(toStart){this.endContainer=this.startContainer;this.endOffset=this.startOffset;}
- else{this.startContainer=this.endContainer;this.startOffset=this.endOffset;}};
-Range.prototype.cloneRange=function(){var r=new Range();r.startContainer=this.startContainer;
- r.startOffset=this.startOffset;r.endContainer=this.endContainer;r.endOffset=this.endOffset;return r;};
-Range.prototype.detach=function(){};
-Range.prototype.comparePoint=function(n,o){
- if(cmpPoint(n,o,this.startContainer,this.startOffset)<0)return -1;
- if(cmpPoint(n,o,this.endContainer,this.endOffset)>0)return 1;
- return 0;};
-Range.prototype.isPointInRange=function(n,o){return this.comparePoint(n,o)===0;};
-Range.prototype.intersectsNode=function(n){var p=n.parentNode;if(!p)return false;
- var i=indexOfNode(n);
- return cmpPoint(p,i,this.endContainer,this.endOffset)<0&&
-  cmpPoint(p,i+1,this.startContainer,this.startOffset)>0;};
-Range.prototype.compareBoundaryPoints=function(how,other){
- var a=how===0||how===1?[this.startContainer,this.startOffset]:[this.endContainer,this.endOffset];
- var b=how===0||how===3?[other.startContainer,other.startOffset]:[other.endContainer,other.endOffset];
- return cmpPoint(a[0],a[1],b[0],b[1]);};
-/* The nodes wholly inside the range, topmost first. */
-Range.prototype._nodes=function(){
- var out=[],root=this.commonAncestorContainer,self=this;
- (function walk(n){for(var i=0;i<n.childNodes.length;i++){var c=n.childNodes[i];
-  var p=c.parentNode,idx=indexOfNode(c);
-  if(cmpPoint(p,idx,self.startContainer,self.startOffset)>=0&&
-     cmpPoint(p,idx+1,self.endContainer,self.endOffset)<=0){out.push(c);continue;}
-  if(self.intersectsNode(c))walk(c);}})(root);
- return out;};
-Range.prototype.extractContents=function(){var f=D.createDocumentFragment();
- this._nodes().forEach(function(n){f.appendChild(n);});this.collapse(true);return f;};
-hide(Range.prototype,'_nodes',Range.prototype._nodes);
-Range.prototype.deleteContents=function(){this._nodes().forEach(function(n){n.remove();});
- this.collapse(true);};
-Range.prototype.cloneContents=function(){var f=D.createDocumentFragment();
- this._nodes().forEach(function(n){f.appendChild(n.cloneNode(true));});return f;};
-Range.prototype.insertNode=function(n){var c=this.startContainer;
- if(c.nodeType===3){var p=c.parentNode;if(p)p.insertBefore(n,c.nextSibling);return;}
- var ref=c.childNodes[this.startOffset]||null;
- if(ref)c.insertBefore(n,ref);else c.appendChild(n);};
-Range.prototype.surroundContents=function(wrap){var f=this.extractContents();
- wrap.appendChild(f);this.insertNode(wrap);};
+ var s=rangeState(this),n=s.sc;
+ while(!inclAncestor(n,s.ec))n=n.parentNode;
+ return n;}});
+RP('setStart',function(n,o){needArgs(arguments.length,2,'setStart');var s=rangeState(this);rangeBound(s,true,n,rangePoint(n,o,'setStart'));});
+RP('setEnd',function(n,o){needArgs(arguments.length,2,'setEnd');var s=rangeState(this);rangeBound(s,false,n,rangePoint(n,o,'setEnd'));});
+RP('setStartBefore',function(n){var s=rangeState(this),p=rangeParent(n,'setStartBefore');rangeBound(s,true,p,indexOfNode(n));});
+RP('setStartAfter',function(n){var s=rangeState(this),p=rangeParent(n,'setStartAfter');rangeBound(s,true,p,indexOfNode(n)+1);});
+RP('setEndBefore',function(n){var s=rangeState(this),p=rangeParent(n,'setEndBefore');rangeBound(s,false,p,indexOfNode(n));});
+RP('setEndAfter',function(n){var s=rangeState(this),p=rangeParent(n,'setEndAfter');rangeBound(s,false,p,indexOfNode(n)+1);});
+RP('selectNode',function(n){
+ var s=rangeState(this),p=rangeParent(n,'selectNode'),i=indexOfNode(n);
+ s.sc=s.ec=p;s.so=i;s.eo=i+1;rangeTold(s);});
+RP('selectNodeContents',function(n){
+ var s=rangeState(this);rangePoint(n,0,'selectNodeContents');
+ s.sc=s.ec=n;s.so=0;s.eo=nodeLen(n);rangeTold(s);});
+RP('collapse',function(toStart){
+ var s=rangeState(this);
+ if(toStart){s.ec=s.sc;s.eo=s.so;}else{s.sc=s.ec;s.so=s.eo;}
+ rangeTold(s);});
+RP('cloneRange',function(){var s=rangeState(this);return rangeOf(s.sc,s.so,s.ec,s.eo,true);});
+RP('detach',function(){});
+RP('compareBoundaryPoints',function(how,other){
+ needArgs(arguments.length,2,'compareBoundaryPoints');
+ var s=rangeState(this),q,a,ao,b,bo;
+ how=toULong(how)%65536;
+ q=rangeGiven(other,'compareBoundaryPoints','Range',2);
+ if(how>3)throw rangeErr('NotSupportedError',"Failed to execute 'compareBoundaryPoints' on 'Range': The comparison method provided must be one of 'START_TO_START', 'START_TO_END', 'END_TO_END', or 'END_TO_START'.");
+ if(rootOf(s.sc)!==rootOf(q.sc))throw rangeErr('WrongDocumentError',"Failed to execute 'compareBoundaryPoints' on 'Range': The source range is in a different document than this range.");
+ if(how===0||how===3){a=s.sc;ao=s.so;}else{a=s.ec;ao=s.eo;}
+ if(how===0||how===1){b=q.sc;bo=q.so;}else{b=q.ec;bo=q.eo;}
+ return cmpPoint(a,ao,b,bo);});
+RP('comparePoint',function(n,o){
+ needArgs(arguments.length,2,'comparePoint');
+ var s=rangeState(this);
+ if(!isNode(n))rangePoint(n,o,'comparePoint');
+ if(rootOf(n)!==rootOf(s.sc))throw rangeErr('WrongDocumentError',"Failed to execute 'comparePoint' on 'Range': The node provided and the Range are not in the same tree.");
+ o=rangePoint(n,o,'comparePoint');
+ return cmpPoint(n,o,s.sc,s.so)<0?-1:cmpPoint(n,o,s.ec,s.eo)>0?1:0;});
+RP('isPointInRange',function(n,o){
+ needArgs(arguments.length,2,'isPointInRange');
+ var s=rangeState(this);
+ if(!isNode(n))rangePoint(n,o,'isPointInRange');
+ if(rootOf(n)!==rootOf(s.sc))return false;
+ o=rangePoint(n,o,'isPointInRange');
+ return cmpPoint(n,o,s.sc,s.so)>=0&&cmpPoint(n,o,s.ec,s.eo)<=0;});
+RP('intersectsNode',function(n){
+ needArgs(arguments.length,1,'intersectsNode');
+ var s=rangeState(this),p,i;
+ if(!isNode(n))rangePoint(n,0,'intersectsNode');
+ if(rootOf(n)!==rootOf(s.sc))return false;
+ p=n.parentNode;
+ if(!p)return true;
+ i=indexOfNode(n);
+ return cmpPoint(p,i,s.ec,s.eo)<0&&cmpPoint(p,i+1,s.sc,s.so)>0;});
 Range.prototype.createContextualFragment=function(html){
  /* the DOM Parsing standard's: in the context of the range's start, an
     <html> read as a body */
@@ -8310,7 +8479,8 @@ Range.prototype.createContextualFragment=function(html){
 /* CSSOM View's: the rectangles of each element that is all in it, of whose
    parent that is not so, and of each piece of text in it; the caret's for a
    collapsed one in a text. It had given its element's (VitaSurf) */
-function rangeRects(r){
+function rangeRects(r,shown){
+ /* shown: those of what is drawn in it alone, not of its elements */
  var out=[],s=r.startContainer,e=r.endContainer,root=r.commonAncestorContainer;
  function text(n,a,b){pageRects(NV.__vitaTextRects(n,a,b)).forEach(function(q){out.push(q);});}
  if(s===e&&s.nodeType===3){text(s,r.startOffset,r.endOffset);return out;}
@@ -8327,7 +8497,7 @@ function rangeRects(r){
    if(cmpPoint(n,i+1,s,r.startOffset)<=0)continue;
    if(cmpPoint(n,i,e,r.endOffset)>=0)break;
    all=cmpPoint(n,i,s,r.startOffset)>=0&&cmpPoint(n,i+1,e,r.endOffset)<=0;
-   if(all&&c.nodeType===1)Array.prototype.push.apply(out,Array.from(c.getClientRects()));
+   if(all&&c.nodeType===1&&(!shown||/^(IMG|VIDEO|CANVAS|INPUT|BUTTON|SELECT|TEXTAREA)$/.test(c.tagName)))Array.prototype.push.apply(out,Array.from(c.getClientRects()));
    walk(c,all);}
  })(root.nodeType===3?root.parentNode:root,false);
  return out;}
@@ -8340,172 +8510,405 @@ Range.prototype.getBoundingClientRect=function(){
   if(!any){x0=r.left;y0=r.top;x1=r.right;y1=r.bottom;any=true;continue;}
   x0=Math.min(x0,r.left);y0=Math.min(y0,r.top);x1=Math.max(x1,r.right);y1=Math.max(y1,r.bottom);}
  return any?new W.DOMRect(x0,y0,x1-x0,y1-y0):l.length?l[0]:new W.DOMRect(0,0,0,0);};
-Range.prototype.toString=function(){
- var s='';this._nodes().forEach(function(n){s+=n.textContent||'';});
- if(!s&&this.startContainer===this.endContainer&&this.startContainer.nodeType===3)
-  s=String(this.startContainer.textContent).slice(this.startOffset,this.endOffset);
- return s;};
 /* The DOM standard's extract, clone and delete (VitaSurf): a range that
    starts or ends inside a text node takes that part of it, and an element
    the range only partly holds is cloned with the part inside; they had
    moved whole nodes alone, so a range within one text node did nothing,
    and an editor's selection could not be cut, deleted or wrapped. */
-function isCharData(n){var t=n.nodeType;return t===3||t===4||t===7||t===8;}
-function inclAncestor(a,b){for(;b;b=b.parentNode)if(b===a)return true;return false;}
-function rangeContains(r,n){
- return cmpPoint(n,0,r.startContainer,r.startOffset)>0&&
-  cmpPoint(n,nodeLen(n),r.endContainer,r.endOffset)<0;}
-function rangePartial(r,n){
- return inclAncestor(n,r.startContainer)!==inclAncestor(n,r.endContainer);}
+function rangeContains(s,n){
+ return cmpPoint(n,0,s.sc,s.so)>0&&cmpPoint(n,nodeLen(n),s.ec,s.eo)<0;}
+function rangePartial(s,n){
+ return inclAncestor(n,s.sc)!==inclAncestor(n,s.ec);}
 /* the point a delete or extract leaves the range at */
-function rangeCollapsePoint(r){
- var s=r.startContainer,e=r.endContainer,ref;
- if(inclAncestor(s,e))return [s,r.startOffset];
- ref=s;while(ref.parentNode&&!inclAncestor(ref.parentNode,e))ref=ref.parentNode;
+function rangeCollapsePoint(s){
+ var ref=s.sc;
+ if(inclAncestor(ref,s.ec))return [ref,s.so];
+ while(ref.parentNode&&!inclAncestor(ref.parentNode,s.ec))ref=ref.parentNode;
  return [ref.parentNode,indexOfNode(ref)+1];}
-function rangeCut(r,clone){
- var f=D.createDocumentFragment(),s=r.startContainer,so=r.startOffset,
-  e=r.endContainer,eo=r.endOffset,c,k,common,first=null,last=null,kids=[],at,sub,x;
- if(r.collapsed)return f;
- if(s===e&&isCharData(s)){
-  c=s.cloneNode(false);c.data=s.data.substring(so,eo);f.appendChild(c);
-  if(!clone){s.deleteData(so,eo-so);r.endContainer=s;r.endOffset=so;}
+function rangeCut(s,clone){
+ var f=(s.sc.ownerDocument||s.sc).createDocumentFragment(),a=s.sc,ao=s.so,
+  e=s.ec,eo=s.eo,c,k,common,first=null,last=null,kids=[],at;
+ if(a===e&&ao===eo)return f;
+ if(a===e&&isCharData(a)){
+  c=a.cloneNode(false);c.data=a.data.substring(ao,eo);f.appendChild(c);
+  if(!clone){a.replaceData(ao,eo-ao,'');s.sc=s.ec=a;s.so=s.eo=ao;}
   return f;}
- common=s;while(!inclAncestor(common,e))common=common.parentNode;
- if(!inclAncestor(s,e))for(k=common.firstChild;k;k=k.nextSibling)if(rangePartial(r,k)){first=k;break;}
- if(!inclAncestor(e,s))for(k=common.lastChild;k;k=k.previousSibling)if(rangePartial(r,k)){last=k;break;}
- for(k=common.firstChild;k;k=k.nextSibling)if(rangeContains(r,k)){
-  if(k.nodeType===10)throw new DOMException('A DocumentType node cannot be extracted.','HierarchyRequestError');
+ common=a;while(!inclAncestor(common,e))common=common.parentNode;
+ if(!inclAncestor(a,e))for(k=common.firstChild;k;k=k.nextSibling)if(rangePartial(s,k)){first=k;break;}
+ if(!inclAncestor(e,a))for(k=common.lastChild;k;k=k.previousSibling)if(rangePartial(s,k)){last=k;break;}
+ for(k=common.firstChild;k;k=k.nextSibling)if(rangeContains(s,k)){
+  if(k.nodeType===10)throw hierarchy("Failed to execute '"+(clone?'cloneContents':'extractContents')+"' on 'Range': A DocumentType node cannot be inserted here.");
   kids.push(k);}
- at=clone?null:rangeCollapsePoint(r);
+ at=clone?null:rangeCollapsePoint(s);
  if(first&&isCharData(first)){
-  c=s.cloneNode(false);c.data=s.data.substring(so);f.appendChild(c);
-  if(!clone)s.deleteData(so,s.data.length-so);}
+  c=a.cloneNode(false);c.data=a.data.substring(ao);f.appendChild(c);
+  if(!clone)a.replaceData(ao,a.data.length-ao,'');}
  else if(first){
   c=first.cloneNode(false);f.appendChild(c);
-  sub=new Range();sub.setStart(s,so);sub.setEnd(first,nodeLen(first));
-  c.appendChild(rangeCut(sub,clone));}
+  c.appendChild(rangeCut({sc:a,so:ao,ec:first,eo:nodeLen(first)},clone));}
  kids.forEach(function(n){f.appendChild(clone?n.cloneNode(true):n);});
  if(last&&isCharData(last)){
   c=e.cloneNode(false);c.data=e.data.substring(0,eo);f.appendChild(c);
-  if(!clone)e.deleteData(0,eo);}
+  if(!clone)e.replaceData(0,eo,'');}
  else if(last){
   c=last.cloneNode(false);f.appendChild(c);
-  sub=new Range();sub.setStart(last,0);sub.setEnd(e,eo);
-  c.appendChild(rangeCut(sub,clone));}
- if(at){r.startContainer=r.endContainer=at[0];r.startOffset=r.endOffset=at[1];}
+  c.appendChild(rangeCut({sc:last,so:0,ec:e,eo:eo},clone));}
+ if(at){s.sc=s.ec=at[0];s.so=s.eo=at[1];}
  return f;}
-Range.prototype.extractContents=function(){return rangeCut(this,false);};
-Range.prototype.cloneContents=function(){return rangeCut(this,true);};
-Range.prototype.deleteContents=function(){
- var s=this.startContainer,so=this.startOffset,e=this.endContainer,eo=this.endOffset,
-  self=this,gone=[],k,common,at;
- if(this.collapsed)return;
- if(s===e&&isCharData(s)){s.deleteData(so,eo-so);this.endOffset=so;return;}
- common=s;while(!inclAncestor(common,e))common=common.parentNode;
+RP('extractContents',function(){var s=rangeState(this),f=rangeCut(s,false);rangeTold(s);return f;});
+RP('cloneContents',function(){return rangeCut(rangeState(this),true);});
+RP('deleteContents',function(){
+ var s=rangeState(this),a=s.sc,ao=s.so,e=s.ec,eo=s.eo,gone=[],common,at;
+ if(a===e&&ao===eo)return;
+ if(a===e&&isCharData(a)){a.replaceData(ao,eo-ao,'');s.sc=s.ec=a;s.so=s.eo=ao;rangeTold(s);return;}
+ common=a;while(!inclAncestor(common,e))common=common.parentNode;
  (function walk(n){for(var c=n.firstChild;c;c=c.nextSibling){
-  if(rangeContains(self,c))gone.push(c);else if(rangePartial(self,c))walk(c);}})(common);
- at=rangeCollapsePoint(this);
- if(isCharData(s))s.deleteData(so,s.data.length-so);
+  if(rangeContains(s,c))gone.push(c);else if(rangePartial(s,c))walk(c);}})(common);
+ at=rangeCollapsePoint(s);
+ if(isCharData(a))a.replaceData(ao,a.data.length-ao,'');
  gone.forEach(function(n){if(n.parentNode)n.parentNode.removeChild(n);});
- if(isCharData(e))e.deleteData(0,eo);
- this.startContainer=this.endContainer=at[0];this.startOffset=this.endOffset=at[1];};
-Range.prototype.insertNode=function(node){
- var s=this.startContainer,ref,parent,off,collapsed=this.collapsed;
- if(s.nodeType===7||s.nodeType===8||(s.nodeType===3&&!s.parentNode)||s===node)
-  throw new DOMException("Failed to execute 'insertNode' on 'Range': The node to be inserted cannot be inserted here.",'HierarchyRequestError');
- ref=s.nodeType===3?s:(s.childNodes[this.startOffset]||null);
- parent=ref?ref.parentNode:s;
- if(s.nodeType===3){
-  var at=this.startOffset,si=indexOfNode(s);
-  ref=s.splitText(at);
-  /* as a live range follows a split: an end past the cut goes into
-     the new node, and an end after the old node in its parent moves on */
-  if(this.endContainer===s&&this.endOffset>at){this.endContainer=ref;this.endOffset-=at;}
-  else if(this.endContainer===parent&&this.endOffset>si)this.endOffset++;}
+ if(isCharData(e))e.replaceData(0,eo,'');
+ s.sc=s.ec=at[0];s.so=s.eo=at[1];rangeTold(s);});
+RP('insertNode',function(node){
+ needArgs(arguments.length,1,'insertNode');
+ needNode(node,'insertNode',1);
+ var s=rangeState(this),a=s.sc,ref,parent,off,count;
+ if(a.nodeType===7||a.nodeType===8||(isTextNode(a)&&!a.parentNode)||a===node)
+  throw hierarchy("Failed to execute 'insertNode' on 'Range': The node to be inserted cannot be inserted here.");
+ ref=isTextNode(a)?a:(a.childNodes[s.so]||null);
+ parent=ref?ref.parentNode:a;
+ preInsert(parent,node,ref,'insertNode');
+ if(isTextNode(a))ref=a.splitText(s.so);
  if(node===ref)ref=ref.nextSibling;
  if(node.parentNode)node.parentNode.removeChild(node);
  off=ref?indexOfNode(ref):parent.childNodes.length;
- var count=node.nodeType===11?node.childNodes.length:1;
- /* and an end after where the node goes moves past it */
- if(!collapsed&&this.endContainer===parent&&this.endOffset>off)this.endOffset+=count;
- off+=count;
+ count=node.nodeType===11?node.childNodes.length:1;
  parent.insertBefore(node,ref);
- if(collapsed){this.endContainer=parent;this.endOffset=off;}};
-Range.prototype.surroundContents=function(wrap){
- var self=this,k,common=this.commonAncestorContainer;
- for(k=common.firstChild;k;k=k.nextSibling)if(k.nodeType!==3&&rangePartial(self,k))
-  throw new DOMException("Failed to execute 'surroundContents' on 'Range': The Range has partially selected a non-Text node.",'InvalidStateError');
- var f=this.extractContents();
+ if(s.sc===s.ec&&s.so===s.eo){s.ec=parent;s.eo=off+count;}
+ rangeTold(s);});
+RP('surroundContents',function(wrap){
+ needArgs(arguments.length,1,'surroundContents');
+ needNode(wrap,'surroundContents',1);
+ var s=rangeState(this),k,common=this.commonAncestorContainer,f;
+ for(k=common.firstChild;k;k=k.nextSibling)if(!isTextNode(k)&&rangePartial(s,k))
+  throw rangeErr('InvalidStateError',"Failed to execute 'surroundContents' on 'Range': The Range has partially selected a non-Text node.");
+ k=wrap.nodeType;
+ if(k===9||k===10||k===11)throw rangeErr('InvalidNodeTypeError',"Failed to execute 'surroundContents' on 'Range': The node provided is of type '"+wrap.nodeName+"'.");
+ f=this.extractContents();
  while(wrap.firstChild)wrap.removeChild(wrap.firstChild);
- this.insertNode(wrap);wrap.appendChild(f);this.selectNode(wrap);};
-Range.prototype.toString=function(){
- var s=this.startContainer,e=this.endContainer,out='',self=this;
- if(s===e&&s.nodeType===3)return s.data.substring(this.startOffset,this.endOffset);
- if(s.nodeType===3)out+=s.data.substring(this.startOffset);
+ this.insertNode(wrap);wrap.appendChild(f);this.selectNode(wrap);});
+RP('toString',function(){
+ var s=rangeState(this),a=s.sc,e=s.ec,out='';
+ if(a===e&&isTextNode(a))return a.data.substring(s.so,s.eo);
+ if(isTextNode(a))out+=a.data.substring(s.so);
  (function walk(n){for(var c=n.firstChild;c;c=c.nextSibling){
-  if(c.nodeType===3&&rangeContains(self,c))out+=c.data;else if(c.firstChild)walk(c);}})(this.commonAncestorContainer);
- if(e.nodeType===3)out+=e.data.substring(0,this.endOffset);
- return out;};
-Range.START_TO_START=0;Range.START_TO_END=1;Range.END_TO_END=2;Range.END_TO_START=3;
-/* Range and StaticRange share AbstractRange, which has their boundary
-   points and collapsed, as the DOM standard has them (VitaSurf); Range
-   had been AbstractRange itself */
-function AbstractRange(){}
-Object.defineProperty(AbstractRange.prototype,'collapsed',
- Object.getOwnPropertyDescriptor(Range.prototype,'collapsed'));
-delete Range.prototype.collapsed;
-Object.setPrototypeOf(Range.prototype,AbstractRange.prototype);
-W.Range=Range;W.AbstractRange=AbstractRange;
-W.StaticRange=function(init){init=init||{};this.startContainer=init.startContainer||null;
- this.startOffset=init.startOffset||0;this.endContainer=init.endContainer||null;
- this.endOffset=init.endOffset||0;};
-Object.setPrototypeOf(W.StaticRange.prototype,AbstractRange.prototype);
-D.createRange=function(){return new Range();};
+  if(isTextNode(c)){if(rangeContains(s,c))out+=c.data;}else if(c.firstChild)walk(c);}})(this.commonAncestorContainer);
+ if(isTextNode(e))out+=e.data.substring(0,s.eo);
+ return out;});
+['START_TO_START','START_TO_END','END_TO_END','END_TO_START'].forEach(function(k,i){
+ var d={value:i,enumerable:true};
+ Object.defineProperty(Range,k,d);Object.defineProperty(Range.prototype,k,d);});
+
+/* what the bindings tell while a page holds a range: n is about to leave its
+   parent; count nodes from first are in; el is about to lose all it has; and
+   a text's part from off, was characters long, is len now */
+function liveEach(f){
+ var i,s;
+ if(++liveCalls%512===0)liveTidy();
+ for(i=0;i<LIVE.length;i++){
+  s=LIVE[i].deref();
+  if(s!==undefined&&f(s))rangeTold(s);}}
+NV.__vitaRangeGone=function(n){
+ /* its place is counted only for a range that is there */
+ var p=null,i=-1;
+ function at(){return i<0?i=indexOfNode(n):i;}
+ liveEach(function(s){
+  var was=false;
+  if(p===null)p=n.parentNode;
+  if(!p)return false;
+  if(s.sc===p){if(s.so>at()){s.so--;was=true;}}
+  else if(inclAncestor(n,s.sc)){s.so=at();s.sc=p;was=true;}
+  if(s.ec===p){if(s.eo>at()){s.eo--;was=true;}}
+  else if(inclAncestor(n,s.ec)){s.eo=at();s.ec=p;was=true;}
+  return was;});};
+NV.__vitaRangeCame=function(first,count){
+ var p=null,i=-1;
+ liveEach(function(s){
+  if(p===null)p=first.parentNode;
+  if(!p||(s.sc!==p&&s.ec!==p))return;
+  if(i<0)i=indexOfNode(first);
+  if(s.sc===p&&s.so>i)s.so+=count;
+  if(s.ec===p&&s.eo>i)s.eo+=count;});};
+NV.__vitaRangeEmptied=function(el){
+ liveEach(function(s){
+  var was=false;
+  if(inclAncestor(el,s.sc)){s.sc=el;s.so=0;was=true;}
+  if(inclAncestor(el,s.ec)){s.ec=el;s.eo=0;was=true;}
+  return was;});};
+/* normalize() put what one text has at another's end */
+function rangesMerged(n,into,was){
+ var p=n.parentNode,i=indexOfNode(n);
+ liveEach(function(s){
+  if(s.sc===n){s.sc=into;s.so+=was;}else if(s.sc===p&&s.so===i){s.sc=into;s.so=was;}
+  if(s.ec===n){s.ec=into;s.eo+=was;}else if(s.ec===p&&s.eo===i){s.ec=into;s.eo=was;}});}
+/* the part of a text one of the character data methods is changing; its
+   whole, when its data is set */
+var textPart=null;
+NV.__vitaRangeText=function(n,was,len){
+ var o=0,c=was,t=textPart;
+ if(t){o=t[0];c=t[1];len=t[2];}
+ function to(at){return at<=o?at:at<=o+c?o:at+len-c;}
+ liveEach(function(s){
+  if(s.sc===n)s.so=to(s.so);
+  if(s.ec===n)s.eo=to(s.eo);
+  return s.sc===n||s.ec===n;});};
 
 /* --- Selection ----------------------------------------------------------
- * There is no caret on the Vita, so the selection is empty until a
- * script sets one, and then it is exactly what the script set.
+ * The Selection API's (VitaSurf): one range of the document's, and which end
+ * it was made from. What a page selects shows (selMarks), as what a held
+ * finger does (__vitaSelect).
  */
-function Selection(){this._r=[];}
-Object.defineProperty(Selection.prototype,'rangeCount',{configurable:true,get:function(){return this._r.length;}});
-Object.defineProperty(Selection.prototype,'isCollapsed',{configurable:true,get:function(){
- return !this._r.length||this._r[0].collapsed;}});
-Object.defineProperty(Selection.prototype,'type',{configurable:true,get:function(){
- return !this._r.length?'None':(this._r[0].collapsed?'Caret':'Range');}});
-['anchorNode','focusNode'].forEach(function(k,n){Object.defineProperty(Selection.prototype,k,{configurable:true,
- get:function(){var r=this._r[0];return r?(n?r.endContainer:r.startContainer):null;}});});
-['anchorOffset','focusOffset'].forEach(function(k,n){Object.defineProperty(Selection.prototype,k,{configurable:true,
- get:function(){var r=this._r[0];return r?(n?r.endOffset:r.startOffset):0;}});});
-Object.defineProperty(Selection.prototype,'direction',{configurable:true,get:function(){
- return this.isCollapsed?'none':'forward';}});
-Selection.prototype.getRangeAt=function(i){if(!this._r[i])throw new Error('IndexSizeError');return this._r[i];};
-Selection.prototype.addRange=function(r){this._r.push(r);};
-Selection.prototype.removeRange=function(r){this._r=this._r.filter(function(x){return x!==r;});};
-Selection.prototype.removeAllRanges=Selection.prototype.empty=function(){this._r=[];};
-Selection.prototype.collapse=Selection.prototype.setPosition=function(n,o){
- if(!n){this._r=[];return;}var r=new Range();r.setStart(n,o||0);r.collapse(true);this._r=[r];};
-Selection.prototype.collapseToStart=function(){if(this._r[0])this._r[0].collapse(true);};
-Selection.prototype.collapseToEnd=function(){if(this._r[0])this._r[0].collapse(false);};
-Selection.prototype.extend=function(n,o){if(this._r[0])this._r[0].setEnd(n,o||0);};
-Selection.prototype.setBaseAndExtent=function(a,ao,f,fo){var r=new Range();
- r.setStart(a,ao);r.setEnd(f,fo);this._r=[r];};
-Selection.prototype.selectAllChildren=function(n){var r=new Range();r.selectNodeContents(n);this._r=[r];};
-Selection.prototype.containsNode=function(n){return this._r.some(function(r){return r.intersectsNode(n);});};
-Selection.prototype.deleteFromDocument=function(){this._r.forEach(function(r){r.deleteContents();});};
-Selection.prototype.getComposedRanges=function(){return this._r.slice();};
-Selection.prototype.modify=GAP('Selection.modify');
+var SEL={r:null,back:false,told:false},SEL_IS=new WeakSet();
+function Selection(){throw new TypeError('Illegal constructor');}
+var theSelection=Object.create(Selection.prototype);
+SEL_IS.add(theSelection);
+function selOwn(o){if(!SEL_IS.has(o))throw new TypeError('Illegal invocation');}
+/* the selection's range, while it is in the document */
+function selRange(){
+ var r=SEL.r;
+ return r&&rootOf(RS.get(r).sc)===D?r:null;}
+function selPut(r,back){SEL.r=r;SEL.back=!!(r&&back);selTold();}
+/* a range's points moved: the selection's, if it is that one */
+function rangeTold(s){if(SEL.r&&RS.get(SEL.r)===s)selTold();}
+function selTold(){
+ if(SEL.told)return;
+ SEL.told=true;
+ setTimeout(function(){
+  SEL.told=false;
+  selMarks();
+  D.dispatchEvent(uaEvent(new Event('selectionchange')));},0);}
+function selErr(name,fn,msg){return new DOMException("Failed to execute '"+fn+"' on 'Selection': "+msg,name);}
+/* a point a page gives it; false where it is not the document's */
+function selPoint(n,o,fn){
+ if(!isNode(n))throw new TypeError("Failed to execute '"+fn+"' on 'Selection': parameter 1 is not of type 'Node'.");
+ if(n.nodeType===10)throw selErr('InvalidNodeTypeError',fn,"the node provided is of type '"+n.nodeName+"'.");
+ o=toULong(o);
+ if(o>nodeLen(n))throw selErr('IndexSizeError',fn,'The offset '+o+" is larger than the node's length ("+nodeLen(n)+').');
+ return o;}
+function selEnds(){
+ var r=selRange(),s=r&&RS.get(r);
+ return !s?null:SEL.back?{a:s.ec,ao:s.eo,f:s.sc,fo:s.so}:{a:s.sc,ao:s.so,f:s.ec,fo:s.eo};}
+function selGet(k,get){
+ Object.defineProperty(Selection.prototype,k,{configurable:true,enumerable:true,get:function(){selOwn(this);return get();}});}
+selGet('anchorNode',function(){var e=selEnds();return e?e.a:null;});
+selGet('anchorOffset',function(){var e=selEnds();return e?e.ao:0;});
+selGet('focusNode',function(){var e=selEnds();return e?e.f:null;});
+selGet('focusOffset',function(){var e=selEnds();return e?e.fo:0;});
+selGet('isCollapsed',function(){var r=selRange();return !r||r.collapsed;});
+selGet('rangeCount',function(){return selRange()?1:0;});
+selGet('type',function(){var r=selRange();return !r?'None':r.collapsed?'Caret':'Range';});
+selGet('direction',function(){var r=selRange();return !r||r.collapsed?'none':SEL.back?'backward':'forward';});
+function SM(name,fn){Selection.prototype[name]=function(){selOwn(this);return fn.apply(this,arguments);};
+ Object.defineProperty(Selection.prototype[name],'name',{configurable:true,value:name});
+ Object.defineProperty(Selection.prototype[name],'length',{configurable:true,value:fn.length});}
+SM('getRangeAt',function(i){
+ needArgs(arguments.length,1,'getRangeAt');
+ var r=selRange();
+ if(toULong(i)!==0||!r)throw selErr('IndexSizeError','getRangeAt',toULong(i)+' is not a valid index.');
+ return r;});
+SM('addRange',function(r){
+ needArgs(arguments.length,1,'addRange');
+ if(rootOf(rangeGiven(r,'addRange','Selection',1).sc)!==D||selRange())return;
+ if(!RS.has(r))r=rangeOf(r.startContainer,r.startOffset,r.endContainer,r.endOffset,true);
+ selPut(r,false);});
+SM('removeRange',function(r){
+ needArgs(arguments.length,1,'removeRange');
+ rangeGiven(r,'removeRange','Selection',1);
+ if(r!==selRange())throw selErr('NotFoundError','removeRange','The given range isn\'t in document.');
+ selPut(null);});
+SM('removeAllRanges',function(){if(SEL.r)selPut(null);});
+SM('empty',function(){if(SEL.r)selPut(null);});
+function selCollapse(fn){return function(n,o){
+ needArgs(arguments.length,1,fn);
+ if(n===null||n===undefined){if(SEL.r)selPut(null);return;}
+ o=selPoint(n,o===undefined?0:o,fn);
+ if(rootOf(n)!==D)return;
+ selPut(rangeOf(n,o,n,o,true));};}
+SM('collapse',selCollapse('collapse'));
+SM('setPosition',selCollapse('setPosition'));
+SM('collapseToStart',function(){
+ var r=selRange(),s;
+ if(!r)throw selErr('InvalidStateError','collapseToStart','there is no selection.');
+ s=RS.get(r);selPut(rangeOf(s.sc,s.so,s.sc,s.so,true));});
+SM('collapseToEnd',function(){
+ var r=selRange(),s;
+ if(!r)throw selErr('InvalidStateError','collapseToEnd','there is no selection.');
+ s=RS.get(r);selPut(rangeOf(s.ec,s.eo,s.ec,s.eo,true));});
+/* from an anchor to a focus, whichever is first */
+function selSpan(a,ao,f,fo){
+ var back=cmpPoint(f,fo,a,ao)<0;
+ selPut(back?rangeOf(f,fo,a,ao,true):rangeOf(a,ao,f,fo,true),back);}
+SM('extend',function(n,o){
+ needArgs(arguments.length,1,'extend');
+ var e;
+ if(!isNode(n))selPoint(n,o,'extend');
+ if(rootOf(n)!==D)return;
+ e=selEnds();
+ if(!e)throw selErr('InvalidStateError','extend',"This Selection object doesn't have any Ranges.");
+ o=selPoint(n,o===undefined?0:o,'extend');
+ selSpan(e.a,e.ao,n,o);});
+SM('setBaseAndExtent',function(a,ao,f,fo){
+ needArgs(arguments.length,4,'setBaseAndExtent');
+ ao=selPoint(a,ao,'setBaseAndExtent');fo=selPoint(f,fo,'setBaseAndExtent');
+ if(rootOf(a)!==D||rootOf(f)!==D)return;
+ selSpan(a,ao,f,fo);});
+SM('selectAllChildren',function(n){
+ needArgs(arguments.length,1,'selectAllChildren');
+ selPoint(n,0,'selectAllChildren');
+ if(rootOf(n)!==D)return;
+ selPut(rangeOf(n,0,n,isCharData(n)?0:nodeLen(n),true));});
+SM('containsNode',function(n,partial){
+ needArgs(arguments.length,1,'containsNode');
+ if(!isNode(n))selPoint(n,0,'containsNode');
+ var r=selRange(),s,p,i;
+ if(!r||rootOf(n)!==D)return false;
+ s=RS.get(r);p=n.parentNode;
+ if(!p)return !!partial;
+ i=indexOfNode(n);
+ if(partial)return cmpPoint(p,i,s.ec,s.eo)<0&&cmpPoint(p,i+1,s.sc,s.so)>0;
+ return cmpPoint(p,i,s.sc,s.so)>=0&&cmpPoint(p,i+1,s.ec,s.eo)<=0;});
+Object.defineProperty(Selection.prototype.containsNode,'length',{configurable:true,value:1});
+SM('deleteFromDocument',function(){var r=selRange();if(r)r.deleteContents();});
+SM('getComposedRanges',function(){
+ var r=selRange(),s=r&&RS.get(r);
+ return s?[new StaticRange({startContainer:s.sc,startOffset:s.so,endContainer:s.ec,endOffset:s.eo})]:[];});
+/* a step of the caret or the selection's focus over the text findIndex has */
+SM('modify',function(alter,way,by){
+ var e=selEnds(),ix,k,at,t,n,p,back,c=null,y,lo=0;
+ if(!e)return;
+ alter=asciiLower(String(alter));way=asciiLower(String(way));by=asciiLower(String(by));
+ if(!/^(move|extend)$/.test(alter)||!/^(forward|backward|left|right)$/.test(way))return;
+ back=way==='backward'||way==='left';
+ ix=findIndex();t=ix.text;n=t.length;
+ if(!ix.nodes.length)return;
+ at=findPlace(ix,e.f,e.fo);
+ /* in what can be edited, no further than it */
+ for(p=e.f.nodeType===1?e.f:e.f.parentElement;p&&p.isContentEditable;p=p.parentElement)c=p;
+ if(c){lo=findPlace(ix,c,0);k=c.lastChild;n=k?Math.max(lo,findPlaceAfter(ix,c)):lo;}
+ function line(i){c=findRange(ix,Math.min(i,n-1),1).getBoundingClientRect();return c.top;}
+ switch(by){
+ case 'character':at+=back?-1:1;break;
+ case 'word':
+  if(back){while(at>0&&!WORD_CHAR.test(t.charAt(at-1)))at--;while(at>0&&WORD_CHAR.test(t.charAt(at-1)))at--;}
+  else{while(at<n&&!WORD_CHAR.test(t.charAt(at)))at++;while(at<n&&WORD_CHAR.test(t.charAt(at)))at++;}
+  break;
+ case 'line':case 'lineboundary':
+  y=line(at);
+  for(k=0;k<2000&&(back?at>lo:at<n);k++){if(Math.abs(line(back?at-1:at)-y)>2)break;at+=back?-1:1;}
+  break;
+ case 'sentence':case 'sentenceboundary':
+  if(back){at--;while(at>0&&!/[.!?\n]\s*$/.test(t.slice(Math.max(0,at-3),at)))at--;}
+  else{while(at<n&&!/[.!?\n]/.test(t.charAt(at)))at++;at++;}
+  break;
+ case 'paragraph':case 'paragraphboundary':
+  if(back){at--;while(at>0&&t.charAt(at-1)!=='\n')at--;}
+  else{while(at<n&&t.charAt(at)!=='\n')at++;if(by==='paragraph')at++;}
+  break;
+ case 'documentboundary':at=back?lo:n;break;
+ default:return;}
+ at=Math.max(lo,Math.min(at,n));
+ /* the end of a line is the end of its text, not the next line's start */
+ if(by==='lineboundary'&&!back)while(at>lo&&t.charAt(at-1)==='\n')at--;
+ p=at>0&&(at>=n||(by==='lineboundary'&&!back))?findAt(ix,at,true):findAt(ix,at,false);
+ if(alter==='move')selPut(rangeOf(p[0],p[1],p[0],p[1],true));
+ else selSpan(e.a,e.ao,p[0],p[1]);});
+var WORD_CHAR=/[\p{L}\p{N}\p{M}_'\u2019]/u;
 /* what it says as it shows */
-Selection.prototype.toString=function(){
- return this._r.map(function(r){
-  var a=r.commonAncestorContainer,t;
-  if(r.collapsed)return '';
-  if(a.nodeType!==1)a=a.nodeType===9?a.documentElement:a.parentElement;
-  t=a?NV.__vitaShownText(a,r.startContainer,r.startOffset,r.endContainer,r.endOffset):null;
-  return t===null?String(r):t;}).join('');};
+SM('toString',function(){
+ var r=selRange(),s=r&&RS.get(r),a,t;
+ if(!r||r.collapsed)return '';
+ a=r.commonAncestorContainer;
+ if(a.nodeType!==1)a=a.nodeType===9?a.documentElement:a.parentElement;
+ t=a?NV.__vitaShownText(a,s.sc,s.so,s.ec,s.eo):null;
+ return t===null?String(r):t;});
 W.Selection=Selection;
-var theSelection=new Selection();
-D.getSelection=W.getSelection=function(){return theSelection;};
+/* --- text selected with a finger (js_pick_text, qjs.c) ------------------ */
+/* the letters a word is of: those of one script with no spaces between its
+   words go together, and nothing else with them */
+function wordKind(c){
+ return !c?0:/[\u3041-\u309f]/.test(c)?2:/[\u30a0-\u30ff\u31f0-\u31ff]/.test(c)?3:
+  /[\u3400-\u9fff\uf900-\ufaff]/.test(c)?4:WORD_CHAR.test(c)||/[\ud800-\udfff]/.test(c)?1:0;}
+/* the word nearest a point of the page, as places in the text of ix: near,
+   only one that is under it, or almost */
+function wordAt(ix,x,y,near){
+ var s=viewport(),c=caretAt(D,x-s[0],y-s[1]),t=ix.text,a,b,k;
+ if(!c||near&&!(c[2]<=6&&c[3]<=12))return null;
+ a=findPlace(ix,c[0],c[1]);
+ k=wordKind(t.charAt(a));
+ if(!k&&a>0&&wordKind(t.charAt(a-1)))k=wordKind(t.charAt(--a));
+ if(!k&&/^\s?$/.test(t.charAt(a))){if(near)return null;return [a,a];}
+ b=a+1;
+ if(k){while(a>0&&wordKind(t.charAt(a-1))===k)a--;while(b<t.length&&wordKind(t.charAt(b))===k)b++;}
+ return [a,b];}
+var pickedWord=null;	/* the word it began on, a live Range */
+/* the selection drawn out from there, told of only when it moves */
+function pickSpan(a,ao,f,fo){
+ var e=selEnds();
+ if(!e||e.a!==a||e.ao!==ao||e.f!==f||e.fo!==fo)selSpan(a,ao,f,fo);}
+NV.__vitaPick=function(op,x,y){
+ var ix,w,a,b,el,p,v,s;
+ switch(op){
+ case 0:
+  s=viewport();el=D.elementFromPoint(x-s[0],y-s[1]);
+  if(!el||/^(INPUT|TEXTAREA|SELECT|OPTION|BUTTON|IFRAME|VIDEO|AUDIO|CANVAS|OBJECT|EMBED|IMG)$/.test(el.tagName))return false;
+  for(p=el;p&&p.nodeType===1;p=p.parentElement){
+   if(p.tagName==='BUTTON')return false;
+   v=W.getComputedStyle(p).userSelect;
+   if(v==='none')return false;
+   if(v&&v!=='auto')break;}
+  ix=findIndex();w=wordAt(ix,x,y,true);
+  if(!w||!el.dispatchEvent(uaEvent(new Event('selectstart',{bubbles:true,cancelable:true}))))return false;
+  a=findAt(ix,w[0],false);b=findAt(ix,w[1],true);
+  pickedWord=rangeOf(a[0],a[1],b[0],b[1],true);
+  selPut(rangeOf(a[0],a[1],b[0],b[1],true));
+  return true;
+ case 1:
+  if(!pickedWord)return false;
+  s=RS.get(pickedWord);ix=findIndex();w=wordAt(ix,x,y,false);
+  if(!w)return false;
+  if(w[0]<findPlace(ix,s.sc,s.so)){a=findAt(ix,w[0],false);pickSpan(s.ec,s.eo,a[0],a[1]);}
+  else if(w[1]>=findPlace(ix,s.ec,s.eo)){b=findAt(ix,w[1],true);pickSpan(s.sc,s.so,b[0],b[1]);}
+  return true;
+ case 2:
+  p=D.body||D.documentElement;
+  pickedWord=null;selPut(rangeOf(p,0,p,p.childNodes.length,true));
+  return true;
+ case 3:return NV.__vitaCopy();
+ case 4:pickedWord=null;selPut(null);return true;}
+ return false;};
+D.getSelection=W.getSelection=function getSelection(){return theSelection;};
+/* a document with no window has none */
+P.getSelection=function(){return null;};
+/* whether layout has yet to catch up with the document, and its pass
+   count */
+var LAYOUT_STATE=NV.__vitaLayoutState;
+try{delete NV.__vitaLayoutState;}catch(e){}
+function layoutState(){try{return LAYOUT_STATE?LAYOUT_STATE():[false,0];}catch(e){return [false,0];}}
+/* its colour on the page, which goes where layout puts the text */
+var selShown=0,selWatch=0,selLaid='';
+function selMarks(){
+ var r=selRange(),v,l,out=[],i;
+ if(r&&!r.collapsed){
+  v=viewport();l=rangeRects(r,true);
+  for(i=0;i<l.length&&out.length<8000;i++)
+   if(l[i].width>0&&l[i].height>0)out.push(Math.round(l[i].left+v[0]),Math.round(l[i].top+v[1]),Math.round(l[i].right+v[0]),Math.round(l[i].bottom+v[1]));}
+ if(!out.length&&!selShown)return;
+ selShown=out.length;selLaid=String(layoutState()[1]);
+ NV.__vitaMarks(out);
+ if(selShown&&!selWatch)selWatch=setInterval(function(){
+  var s=layoutState();
+  if(!s[0]&&String(s[1])!==selLaid)selMarks();},300);
+ else if(!selShown&&selWatch){clearInterval(selWatch);selWatch=0;}}
 
 /* --- document and window gaps ------------------------------------------- */
 Object.defineProperty(D,'children',{configurable:true,get:function(){
@@ -8607,9 +9010,22 @@ function findAt(ix,at,end){
  m=ix.maps[lo];mid=Math.min(at-ix.starts[lo],m.length-1);
  return [ix.nodes[lo],m[mid]+(end?1:0)];}
 function findRange(ix,at,len){
- var r=D.createRange(),a=findAt(ix,at,false),b=findAt(ix,at+len,true);
- r.setStart(a[0],a[1]);r.setEnd(b[0],b[1]);
- return r;}
+ var a=findAt(ix,at,false),b=findAt(ix,at+len,true);
+ return rangeOf(a[0],a[1],b[0],b[1],false);}
+/* the end of the last text in an element, in the string */
+function findPlaceAfter(ix,el){
+ for(var k=ix.nodes.length-1;k>=0;k--)if(isAncestor(el,ix.nodes[k]))return ix.starts[k]+ix.maps[k].length;
+ return 0;}
+/* where in the string a place in the document is */
+function findPlace(ix,n,o){
+ var lo=0,hi=ix.nodes.length-1,mid,k=ix.nodes.indexOf(n),m;
+ if(k<0){
+  /* the first text at or after it */
+  while(lo<hi){mid=(lo+hi)>>1;if(cmpPoint(ix.nodes[mid],0,n,o)<0)lo=mid+1;else hi=mid;}
+  return cmpPoint(ix.nodes[lo],0,n,o)<0?ix.text.length:ix.starts[lo];}
+ m=ix.maps[k];
+ for(lo=0;lo<m.length&&m[lo]<o;lo++);
+ return ix.starts[k]+lo;}
 function findShows(r){
  var b=r.getBoundingClientRect(),e=r.startContainer.parentNode;
  return b.width>0&&b.height>0&&!!e&&computedStyle(e).visibility==='visible';}
@@ -8664,7 +9080,7 @@ W.find=function find(text,strict,back,wrap){
  if(k<0&&wrap&&l.length)k=back?l.length-1:0;
  if(k<0)return false;
  r=findRange(ix,l[k],l.len);findShow(r);
- if(sel){sel.removeAllRanges();sel.addRange(r);}
+ if(sel){r=RS.get(r);selPut(rangeOf(r.sc,r.so,r.ec,r.eo,true));}
  return true;};
 
 /* the text nearest a point, among those of the element there: [node, offset],
@@ -8682,7 +9098,8 @@ function caretAt(d,x,y){
     a=NV.__vitaTextAt(c,x,y);
     if(a&&(!best||a[1]<best[1][1]||a[1]===best[1][1]&&a[2]<best[1][2]))best=[c,a];}
    else if(c.nodeType===1)walk(c);}})(el);
- return best?[best[0],best[1][0]]:[el,0];}
+ /* and how far from it, down and across */
+ return best?[best[0],best[1][0],best[1][1],best[1][2]]:[el,0,Infinity,Infinity];}
 D.caretRangeFromPoint=function(x,y){
  var c=caretAt(this,x,y),r;
  if(!c)return null;
@@ -10462,8 +10879,9 @@ function eventClass(name,fields,base){
 var ERROR_EVENT=eventClass('ErrorEvent',{message:'',filename:'',lineno:0,colno:0,error:null});
 eventClass('ProgressEvent',{lengthComputable:false,loaded:0,total:0});
 eventClass('MessageEvent',{data:null,origin:'',lastEventId:'',source:null,ports:[]})
- .prototype.initMessageEvent=function(t,b,c,d,o,l,s,p){this.type=t;this.bubbles=!!b;
-  this.cancelable=!!c;this.data=d;this.origin=o||'';this.lastEventId=l||'';
+ .prototype.initMessageEvent=function(t,b,c,d,o,l,s,p){
+  if(!evInit(this,arguments.length,'initMessageEvent','MessageEvent',t,b,c))return;
+  this.data=d;this.origin=o||'';this.lastEventId=l||'';
   this.source=s||null;this.ports=p||[];};
 eventClass('InputEvent',{data:null,inputType:'',isComposing:false},W.UIEvent);
 eventClass('CompositionEvent',{data:''},W.UIEvent);
@@ -10524,8 +10942,9 @@ eventClass('TextEvent',{data:''},W.UIEvent);
 eventClass('TransitionEvent',{propertyName:'',elapsedTime:0,pseudoElement:''});
 eventClass('FocusEvent',{relatedTarget:null},W.UIEvent);
 eventClass('StorageEvent',{key:null,oldValue:null,newValue:null,url:'',storageArea:null});
-W.StorageEvent.prototype.initStorageEvent=function(t,b,c,k,o,n,u,s){this.type=String(t);this.bubbles=!!b;
- this.cancelable=!!c;this.key=k===undefined?null:k;this.oldValue=o===undefined?null:o;
+W.StorageEvent.prototype.initStorageEvent=function(t,b,c,k,o,n,u,s){
+ if(!evInit(this,arguments.length,'initStorageEvent','StorageEvent',t,b,c))return;
+ this.key=k===undefined?null:k;this.oldValue=o===undefined?null:o;
  this.newValue=n===undefined?null:n;this.url=u===undefined?'':String(u);this.storageArea=s===undefined?null:s;};
 eventClass('TouchEvent',{touches:[],targetTouches:[],changedTouches:[],
  altKey:false,ctrlKey:false,shiftKey:false,metaKey:false},W.UIEvent)
@@ -10577,7 +10996,7 @@ eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
   get:function(){var v=this[TS];if(v===undefined){v=evNow();try{this[TS]=v;}catch(e){}}return v;},
   set:function(v){this[TS]=v;}});})();
 eventSlots(Event.prototype,['_phase','__vsOrigin','__vitaPassive','__stopNow','__vitaActivated',
- '__cancelBubble'],false);
+ '__cancelBubble','__vitaRaw'],false);
 eventSlots(CustomEvent.prototype,['detail'],true);
 [UIEventC,MouseEventC,KeyboardEventC].forEach(function(C){
  eventSlots(C.prototype,Object.keys(C.__vitaFields),true);});
@@ -10969,6 +11388,7 @@ D.cloneNode=function(deep){return cloneDocument(D,!!deep);};
 (function(){var c=P.cloneNode;
  P.cloneNode=function(deep){
   if(isDoc(this))return cloneDocument(this,!!deep);
+  if(this.nodeType===10)return (this.ownerDocument||D).implementation.createDocumentType(this.name,this.publicId,this.systemId);
   var k=c.apply(this,arguments);
   if(k&&this.nodeType===1)cloneShadows(this,k,!!deep);
   return k;};
@@ -11069,13 +11489,6 @@ W.Document.parseHTML=W.Document.parseHTMLUnsafe=function(str){
  return new W.DOMParser().parseFromString(String(str),'text/html');};
 
 /* --- character data ----------------------------------------------------- */
-P.substringData=function(o,c){return String(this.textContent||'').substr(o,c);};
-P.appendData=function(s){this.textContent=String(this.textContent||'')+String(s);};
-P.insertData=function(o,s){var t=String(this.textContent||'');
- this.textContent=t.slice(0,o)+String(s)+t.slice(o);};
-P.deleteData=function(o,c){var t=String(this.textContent||'');
- this.textContent=t.slice(0,o)+t.slice(o+c);};
-P.replaceData=function(o,c,s){this.deleteData(o,c);this.insertData(o,s);};
 /* text.data is the text; every other tag keeps the data attribute, which
  * object elements resolve as a URL. */
 (function(){var d=Object.getOwnPropertyDescriptor(P,'data');
@@ -11091,11 +11504,27 @@ P.replaceData=function(o,c,s){this.deleteData(o,c);this.insertData(o,s);};
  if(d&&d.get)Object.defineProperty(P,'target',{configurable:true,
   get:function(){return this.nodeType===7?this.nodeName:d.get.call(this);},
   set:function(v){if(this.nodeType!==7)d.set.call(this,v);}});})();
-P.splitText=function(o){var t=String(this.textContent||'');
- var n=D.createTextNode(t.slice(o));this.textContent=t.slice(0,o);
- if(this.parentNode)this.parentNode.insertBefore(n,this.nextSibling);
+P.splitText=function(o){
+ needArgs(arguments.length,1,'splitText');
+ var t=cdText(this),n,p=this.parentNode,self=this,i;
+ o=toULong(o);cdCheck(this,o);
+ n=(this.ownerDocument||D).createTextNode(t.slice(o));
+ if(p){
+  p.insertBefore(n,this.nextSibling);
+  if(liveOn){
+   i=indexOfNode(this);
+   liveEach(function(s){
+    if(s.sc===self&&s.so>o){s.sc=n;s.so-=o;}
+    if(s.ec===self&&s.eo>o){s.ec=n;s.eo-=o;}
+    if(s.sc===p&&s.so===i+1)s.so++;
+    if(s.ec===p&&s.eo===i+1)s.eo++;});}}
+ cdSet(this,t,o,t.length-o,'');
  return n;};
-Object.defineProperty(P,'wholeText',{configurable:true,get:function(){return this.textContent;}});
+Object.defineProperty(P,'wholeText',{configurable:true,get:function(){
+ var n=this,t='';
+ while(n.previousSibling&&(n.previousSibling.nodeType===3||n.previousSibling.nodeType===4))n=n.previousSibling;
+ for(;n&&(n.nodeType===3||n.nodeType===4);n=n.nextSibling)t+=cdText(n);
+ return t;}});
 
 /* --- tables, dialogs, slots and media ----------------------------------- */
 /* The table API, as the HTML standard has it (VitaSurf): rows are a
@@ -11828,21 +12257,12 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   * algorithm does, and updatestart, update and updateend follow as
   * tasks. ISO BMFF byte streams only, which isTypeSupported says. */
  var MSE_OPEN=new WeakSet();
- function evtFire(t,type){
-  var e=uaEvent(new Event(type));
-  t.dispatchEvent(e);
-  var h=t['__on'+type];
-  if(typeof h==='function')try{h.call(t,e);}catch(x){
-   try{console.log('uncaught in on'+type+': '+x);}catch(y){}}}
- function handlers(proto,list){
-  list.forEach(function(n){
-   Object.defineProperty(proto,'on'+n,{configurable:true,enumerable:true,
-    get:function(){return this['__on'+n]||null;},
-    set:function(v){this['__on'+n]=typeof v==='function'?v:null;}});});}
+ function evtFire(t,type){etFire(t,uaEvent(new Event(type)));}
+ function handlers(proto,list){handlersOn(proto,list.join(' '));}
  function stateErr(msg){return new DOMException(msg,'InvalidStateError');}
  function SourceBufferList(){
   EventTarget.call(this);
-  Object.defineProperty(this,'__l',{value:[],writable:true});}
+  this.__l=[];}
  SourceBufferList.prototype=Object.create(EventTarget.prototype);
  SourceBufferList.prototype.constructor=SourceBufferList;
  Object.defineProperty(SourceBufferList.prototype,'length',{configurable:true,
@@ -11866,8 +12286,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    "Failed to construct 'MediaSource': Please use the 'new' operator, this "+
    "DOM object constructor cannot be called as a function.");
   EventTarget.call(this);
-  Object.defineProperty(this,'__m',{value:{state:'closed',id:0,el:null,
-   dur:NaN,live:null,sbs:new SourceBufferList(),active:new SourceBufferList()}});}
+  this.__m={state:'closed',id:0,el:null,
+   dur:NaN,live:null,sbs:new SourceBufferList(),active:new SourceBufferList()};}
  MediaSource.prototype=Object.create(EventTarget.prototype);
  MediaSource.prototype.constructor=MediaSource;
  handlers(MediaSource.prototype,['sourceopen','sourceended','sourceclose']);
@@ -11989,9 +12409,9 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  function SourceBuffer(key,ms,h,type){
   if(key!==MSE_KEY)throw new TypeError('Illegal constructor');
   EventTarget.call(this);
-  Object.defineProperty(this,'__s',{value:{ms:ms,h:h,type:type,updating:false,
+  this.__s={ms:ms,h:h,type:type,updating:false,
    removed:false,mode:'segments',ws:0,we:Infinity,
-   at:{length:0},vt:{length:0},tt:{length:0}}});}
+   at:{length:0},vt:{length:0},tt:{length:0}};}
  SourceBuffer.prototype=Object.create(EventTarget.prototype);
  SourceBuffer.prototype.constructor=SourceBuffer;
  handlers(SourceBuffer.prototype,['updatestart','update','updateend','error','abort']);
@@ -12391,11 +12811,11 @@ W.addEventListener('click',function(e){
  function within(h,n){return !!(h&&n&&(h===n||h.contains(n)));}
  /* the selection's range when it is in host, else null */
  function rangeIn(h){
-  var r=theSelection._r[0];
+  var r=selRange();
   return r&&within(h,r.startContainer)&&within(h,r.endContainer)?r:null;}
  function caretAt(node,off){
-  var r=new Range();r.setStart(node,off);r.collapse(true);theSelection._r=[r];return r;}
- function hostOfSelection(){var r=theSelection._r[0];return r?editHost(r.startContainer):null;}
+  var r=rangeOf(node,off,node,off,true);selPut(r);return r;}
+ function hostOfSelection(){var r=selRange();return r?editHost(r.startContainer):null;}
  function inputEvent(type,inputType,data,cancelable,ranges){
   var e=uaEvent(new W.InputEvent(type,{bubbles:true,cancelable:!!cancelable,composed:true,
    inputType:inputType,data:data===undefined?null:data}));
@@ -12464,7 +12884,7 @@ W.addEventListener('click',function(e){
   for(k in attrs||{})el.setAttribute(k,attrs[k]);
   el.appendChild(r.extractContents());
   insertNodeAt(r,el);
-  var nr=new Range();nr.selectNodeContents(el);theSelection._r=[nr];
+  var nr=new Range();nr.selectNodeContents(el);selPut(nr);
   return el;}
  function selectionText(){
   var a=focused;
@@ -12478,6 +12898,13 @@ W.addEventListener('click',function(e){
   var e=uaEvent(new W.ClipboardEvent(type,{bubbles:true,cancelable:true,composed:true}));
   try{Object.defineProperty(e,'clipboardData',{configurable:true,value:dt});}catch(x){}
   return {e:e,dt:dt,go:target.dispatchEvent(e)};}
+ /* what is selected is copied by the user, unless the page has a say in it */
+ NV.__vitaCopy=function(){
+  var r=selRange(),t=focused&&ceInDoc(focused)?focused:r?r.commonAncestorContainer:null,ev,text;
+  if(t&&t.nodeType!==1)t=t.parentElement;
+  ev=clipboardEvent('copy',t||D.body||D.documentElement);
+  text=ev.go?selectionText():ev.dt.getData('text/plain');
+  return !!text&&!!NV.__vitaClipboardWrite(text);};
  var SUPPORTED={inserttext:1,'delete':1,forwarddelete:1,selectall:1,inserthtml:1,
   insertlinebreak:1,insertparagraph:1,bold:1,italic:1,underline:1,strikethrough:1,
   createlink:1,unlink:1,copy:1,cut:1,undo:1,redo:1};
@@ -12517,7 +12944,7 @@ W.addEventListener('click',function(e){
   if(cmd==='undo'||cmd==='redo')return true;
   if(cmd==='selectall'){
    var sh=hostOfSelection(),sr=new Range();
-   sr.selectNodeContents(sh||D.body||D.documentElement);theSelection._r=[sr];return true;}
+   sr.selectNodeContents(sh||D.body||D.documentElement);selPut(sr);return true;}
   if(cmd==='copy'||cmd==='cut'){
    if(!NV.__vitaUserActive('transient'))return false;
    var tgt=focused&&ceInDoc(focused)?focused:(D.body||D.documentElement);
@@ -12526,7 +12953,7 @@ W.addEventListener('click',function(e){
    if(cmd==='cut'&&ev.go){var ch=hostOfSelection();if(ch)run(ch,'delete');}
    return true;}
   var h=hostOfSelection();
-  if(!h||(NEEDS_HOST[cmd]===1&&!within(h,theSelection._r[0].endContainer)))return false;
+  if(!h||(NEEDS_HOST[cmd]===1&&!within(h,selRange().endContainer)))return false;
   return run(h,cmd,value);};
  D.queryCommandSupported=function(cmd){return SUPPORTED[asciiLower(String(cmd))]===1;};
  D.queryCommandEnabled=function(cmd){
@@ -12536,7 +12963,7 @@ W.addEventListener('click',function(e){
   if(cmd==='copy')return !theSelection.isCollapsed||!!(focused&&focused.selectionStart!==focused.selectionEnd);
   return !!hostOfSelection();};
  D.queryCommandState=function(cmd){
-  var f=FORMAT[asciiLower(String(cmd))],r=theSelection._r[0],h=hostOfSelection();
+  var f=FORMAT[asciiLower(String(cmd))],r=selRange(),h=hostOfSelection();
   return !!(f&&r&&h&&formatAncestor(r.startContainer,f[2],h));};
  D.queryCommandIndeterm=function(){return false;};
  D.queryCommandValue=function(cmd){
@@ -12572,7 +12999,7 @@ W.addEventListener('click',function(e){
   text=String(text);
   if(EDIT.offered){
    if(text===plainText(h))return true;
-   var all=new Range();all.selectNodeContents(h);theSelection._r=[all];}
+   var all=new Range();all.selectNodeContents(h);selPut(all);}
   EDIT.offered=false;
   var lines=text.split(/\r\n|\r|\n/),i;
   if(text===''&&!theSelection.isCollapsed)
@@ -12626,8 +13053,11 @@ W.addEventListener('click',function(e){
   var tr=type.charAt(0)==='t',init={bubbles:true,cancelable:false,composed:false,
    elapsedTime:Math.round(ms)/1000,pseudoElement:PSEUDO[pseudo]||''};
   init[tr?'propertyName':'animationName']=name;
+  /* a target with no listener for it is tried for the old name */
   if(tr||el.isConnected)
-   try{el.dispatchEvent(uaEvent(new (tr?W.TransitionEvent:W.AnimationEvent)(type,init)));}catch(x){}
+   NV.__vitaDispatch(el,uaEvent(new (tr?W.TransitionEvent:W.AnimationEvent)(type,init)),
+    {animationstart:'webkitAnimationStart',animationend:'webkitAnimationEnd',
+     animationiteration:'webkitAnimationIteration',transitionend:'webkitTransitionEnd'}[type]);
   if(NV.__vitaAnim)NV.__vitaAnim.told(el,pseudo,type,name);};
 })();
 /* what a shadow root was made with */
@@ -12661,14 +13091,10 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
    without a poll running all the time. */
 (function(){
  var observers=[],timer=null,lastScroll='',lastGen=-1,lastLayout=-1;
- /* whether layout has caught up with the document, and its pass count:
-    the observer reports after layout, as a browser does in its
+ /* the observer reports after layout, as a browser does in its
     rendering update, and not from the layout before a change (VitaSurf).
     It reported a new target as zero sized and out of view, from before
     its first layout, and again once laid out. */
- var LS=NV.__vitaLayoutState;
- try{delete NV.__vitaLayoutState;}catch(e){}
- function layoutState(){try{return LS?LS():[false,0];}catch(e){return [false,0];}}
  /* how long a first report waits for layout: a page whose rebuild waits
     for its loading to finish still hears, from the layout it has */
  var FIRST_WAIT_MS=2000;
@@ -13039,13 +13465,11 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  XMLHttpRequestUpload.prototype=Object.create(XMLHttpRequestEventTarget.prototype,
   {constructor:{value:XMLHttpRequestUpload,writable:true,configurable:true}});
  Object.setPrototypeOf(X.prototype,XMLHttpRequestEventTarget.prototype);
- eventSlots(XMLHttpRequestEventTarget.prototype,['onloadstart','onprogress','onabort',
-  'onerror','onload','ontimeout','onloadend'],true);
- eventSlots(X.prototype,['onreadystatechange'],true);
+ handlersOn(XMLHttpRequestEventTarget.prototype,'loadstart progress abort error load timeout loadend');
+ handlersOn(X.prototype,'readystatechange');
  W.XMLHttpRequestEventTarget=XMLHttpRequestEventTarget;
  W.XMLHttpRequestUpload=XMLHttpRequestUpload;
  XHR_UPLOAD=XMLHttpRequestUpload.prototype;})();
-(function(){var M=W.MessagePort;if(!M)return;M.prototype.onclose=null;M.prototype.onmessageerror=null;})();
 
 /* --- canvas -------------------------------------------------------------
  * The context, Path2D, ImageData, ImageBitmap and OffscreenCanvas are
@@ -13548,10 +13972,18 @@ P.getElementById=function(id){
 W.XMLSerializer=function(){};
 W.XMLSerializer.prototype.serializeToString=function(n){
  return n&&n.outerHTML!==undefined?(n.outerHTML||n.innerHTML||''):String(n);};
-W.Notification=function(title,opts){this.title=String(title);opts=opts||{};
- this.body=opts.body||'';this.icon=opts.icon||'';this.tag=opts.tag||'';this.data=opts.data;
- this.onclick=null;this.onclose=null;this.onerror=null;this.onshow=null;
- this.close=function(){};this.addEventListener=function(){};this.removeEventListener=function(){};};
+/* nobody has let one be shown: it says so with an error event */
+W.Notification=function Notification(title,opts){
+ if(!new.target)throw new TypeError("Failed to construct 'Notification': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ needArgs(arguments.length,1,'Notification');
+ var self=this;opts=opts||{};this.title=String(title);
+ this.body=String(opts.body||'');this.icon=String(opts.icon||'');this.tag=String(opts.tag||'');this.data=opts.data===undefined?null:opts.data;
+ setTimeout(function(){etFire(self,uaEvent(new Event('error')));},0);};
+W.Notification.prototype=Object.create(EventTarget.prototype,
+ {constructor:{value:W.Notification,writable:true,configurable:true}});
+W.Notification.prototype.close=function(){};
+handlersOn(W.Notification.prototype,'click show error close');
+eventSlots(W.Notification.prototype,['title','body','icon','tag','data'],true);
 W.Notification.permission='denied';
 W.Notification.maxActions=0;
 W.Notification.requestPermission=function(cb){
@@ -13580,7 +14012,8 @@ W.CSSStyleRule.prototype.styleMap=null;
  if(W[n]===undefined)eventClass(n,{});});
 if(W.TrackEvent===undefined)eventClass('TrackEvent',{track:null});
 W.CompositionEvent.prototype.initCompositionEvent=function(t,b,c,v,d){
- this.type=t;this.bubbles=!!b;this.cancelable=!!c;this.view=v;this.data=d||'';};
+ if(!evInit(this,arguments.length,'initCompositionEvent','CompositionEvent',t,b,c))return;
+ this.view=v;this.data=d||'';};
 if(W.AbortSignal&&!W.AbortSignal.abort)W.AbortSignal.abort=function(reason){
  var c=new AbortController();c.abort(reason);return c.signal;};
 if(W.Headers&&!W.Headers.prototype.getSetCookie)
@@ -13675,7 +14108,7 @@ function beacon(url,data){
  * specification lists and the values this port can honestly give.
  */
 (function(t){defineHandlers(P,t);defineHandlers(D,t);defineHandlers(W,t);})(
- ['webkitanimationstart','webkitanimationend','webkitanimationiteration','webkittransitionend']);
+ ['webkitAnimationStart','webkitAnimationEnd','webkitAnimationIteration','webkitTransitionEnd']);
 reflectLong([['headingReset','headingreset',0]]);
 function iface(name,proto){
  var C=W[name];
@@ -14819,37 +15252,43 @@ function cdText(n){return String(n.textContent===null||n.textContent===undefined
 function cdCheck(n,o){
  if(o>cdText(n).length)throw new DOMException(
   'The index is not in the allowed range.','IndexSizeError');}
-function needArgs(got,want,name){
+function needArgs(got,want,name,on){
  /* A real TypeError: code catches these by constructor, and a
     DOMException that merely calls itself TypeError is not one. */
  if(got<want)throw new TypeError(
-  "Failed to execute '"+name+"': "+want+" arguments required, but only "+
+  "Failed to execute '"+name+"'"+(on?" on '"+on+"'":'')+': '+want+
+  (want===1?' argument':' arguments')+' required, but only '+
   got+' present.');}
 P.substringData=function(offset,count){
  needArgs(arguments.length,2,'substringData');
  var t=cdText(this),o=toULong(offset),c=toULong(count);
  cdCheck(this,o);
  return t.slice(o,(o+c>t.length)?t.length:o+c);};
+/* the change and, for the ranges in it, which part of the text it is */
+function cdSet(n,t,o,c,data){
+ textPart=[o,c,data.length];
+ try{n.textContent=t.slice(0,o)+data+t.slice(o+c);}finally{textPart=null;}}
 P.appendData=function(data){
  needArgs(arguments.length,1,'appendData');
- this.textContent=cdText(this)+String(data);};
+ var t=cdText(this);
+ cdSet(this,t,t.length,0,String(data));};
 P.insertData=function(offset,data){
  needArgs(arguments.length,2,'insertData');
  var t=cdText(this),o=toULong(offset);
  cdCheck(this,o);
- this.textContent=t.slice(0,o)+String(data)+t.slice(o);};
+ cdSet(this,t,o,0,String(data));};
 P.deleteData=function(offset,count){
  needArgs(arguments.length,2,'deleteData');
  var t=cdText(this),o=toULong(offset),c=toULong(count);
  cdCheck(this,o);
  if(o+c>t.length)c=t.length-o;
- this.textContent=t.slice(0,o)+t.slice(o+c);};
+ cdSet(this,t,o,c,'');};
 P.replaceData=function(offset,count,data){
  needArgs(arguments.length,3,'replaceData');
  var t=cdText(this),o=toULong(offset),c=toULong(count);
  cdCheck(this,o);
  if(o+c>t.length)c=t.length-o;
- this.textContent=t.slice(0,o)+String(data)+t.slice(o+c);};
+ cdSet(this,t,o,c,String(data));};
 
 /* textContent is null on a document and on a doctype, and setting it to
  * null or leaving it out means the empty string, not the word "null". */
@@ -15043,8 +15482,9 @@ function preInsert(parent,node,child,fn,replacing){
    'of this node.','NotFoundError');}
  if(nt===3&&pt===9)
   throw hierarchy('Nodes of type Text may not be inserted inside a Document.');
- if(nt===9)
-  throw hierarchy('Nodes of type Document may not be inserted.');
+ if(nt===9||nt===2)
+  throw hierarchy(nt===2?'Nodes of type Attr may not be inserted.':
+                  'Nodes of type Document may not be inserted.');
  if(nt===10&&pt!==9)
   throw hierarchy('Nodes of type DocumentType may only be inserted inside '+
                   'a Document.');
@@ -15524,31 +15964,6 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  ['__vitaWorkerNew','__vitaWorkerClose','__vitaFetchSync'].forEach(
   function(k){delete NV[k];});
  var geval=eval;
- /* listeners in script, for objects the DOM does not own */
- function listens(obj,onerr){
-  var L={};
-  function hid(k,f){Object.defineProperty(obj,k,{configurable:true,writable:true,value:f});}
-  hid('addEventListener',function(t,fn,o){
-   if(!fn)return;t=String(t);
-   var a=L[t]||(L[t]=[]),i;
-   for(i=0;i<a.length;i++)if(a[i].fn===fn)return;
-   a.push({fn:fn,once:!!(o&&typeof o==='object'&&o.once)});});
-  hid('removeEventListener',function(t,fn){
-   var a=L[String(t)],i;
-   if(a)for(i=0;i<a.length;i++)if(a[i].fn===fn){a.splice(i,1);return;}});
-  hid('dispatchEvent',function(ev){
-   var h=obj['on'+ev.type],a=(L[ev.type]||[]).slice();
-   try{ev.target=obj;ev.currentTarget=obj;}catch(e){}
-   function run(fn){
-    try{
-     if(typeof fn==='function'){if(fn.call(obj,ev)===false&&ev.cancelable)ev.preventDefault();}
-     else if(fn&&typeof fn.handleEvent==='function')fn.handleEvent(ev);}
-    catch(e){onerr(e);}}
-   if(typeof h==='function')run(h);
-   a.forEach(function(l){
-    if(l.once)obj.removeEventListener(ev.type,l.fn);
-    run(l.fn);});
-   return !ev.defaultPrevented;});}
  function errorFields(err,where){
   var msg,file=where||'',line=0,col=0,m;
   try{msg=(err&&err.message!==undefined)?String(err.message):String(err);}
@@ -15578,10 +15993,8 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
       (theirs.protocol!=='file:'&&theirs.origin!==mine.origin))
     throw new DOMException("Failed to construct 'Worker': Script at '"+abs+
      "' cannot be accessed from origin '"+location.origin+"'.",'SecurityError');}
-  listens(this,function(e){NV.__vitaReportError(e);});
-  this.onmessage=this.onmessageerror=this.onerror=null;
   st={dead:false,port:null,g:null};
-  Object.defineProperty(this,'__vitaWorker',{value:st});
+  this.__vitaWorker=st;
   /* a worker that could not start has no realm to keep */
   function fail(message){
    if(st.g&&NC)NC(st.g);
@@ -15589,7 +16002,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    setTimeout(function(){
     if(st.dead)return;
     var ev=uaEvent(new ErrorEvent('error',{message:message,filename:abs,cancelable:true}));
-    if(me.dispatchEvent(ev))console.error('Worker '+abs+': '+message);},0);}
+    if(etFire(me,ev))console.error('Worker '+abs+': '+message);},0);}
   try{g=NW?NW():null;}catch(e){g=null;}
   /* the worker realm's own natives, which its page cannot see */
   var gn=g?NV.__vitaNativesOf(g):null;
@@ -15602,13 +16015,13 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     if(st.dead)return;
     var d=NV.__vitaCloneFor(data,transfer);
     setTimeout(function(){if(!st.dead)
-     me.dispatchEvent(uaEvent(new MessageEvent('message',d)));},0);},
+     etFire(me,uaEvent(new MessageEvent('message',d)));},0);},
    error:function(f){
     setTimeout(function(){
      if(st.dead)return;
      var ev=uaEvent(new ErrorEvent('error',{message:f.message,filename:f.filename,
       lineno:f.lineno,colno:f.colno,cancelable:true}));
-     if(me.dispatchEvent(ev))console.error(f.message+' ('+f.filename+':'+
+     if(etFire(me,ev))console.error(f.message+' ('+f.filename+':'+
       f.lineno+')');},0);},
    close:function(){me.terminate();},
    blobText:function(u){
@@ -15637,6 +16050,9 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   try{f(message,transfer);}
   catch(e){throw e&&e.name==='DataCloneError'?new DOMException("Failed to execute 'postMessage' on '"+on+"': "+
    String(e.message).replace(/^Failed to execute [^:]*: /,''),'DataCloneError'):e;}}
+ Worker.prototype=Object.create(EventTarget.prototype,
+  {constructor:{value:Worker,writable:true,configurable:true}});
+ handlersOn(Worker.prototype,'message messageerror error');
  Worker.prototype.postMessage=function(message,transfer){
   var st=this.__vitaWorker;
   if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage' on "+
@@ -15719,14 +16135,13 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    try{
     ev=uaEvent(new ErrorEvent('error',{message:f.message,filename:f.filename,
      lineno:f.lineno,colno:f.colno,error:err,cancelable:true}));
-    if(W.dispatchEvent(ev))owner.error(f);}
+    if(etFire(W,ev))owner.error(f);}
    finally{reporting=false;}};
-  listens(W,function(e){NV.__vitaReportError(e);});
-  /* plain handler properties: the window's also add a listener, and
-     the handler then ran twice */
-  ['onmessage','onmessageerror','onerror'].forEach(function(k){
-   Object.defineProperty(W,k,{configurable:true,enumerable:true,writable:true,
-    value:null});});
+  /* the global's listeners are the prelude's own, where a window's are
+     the bindings'; the methods are EventTarget.prototype's */
+  ['addEventListener','removeEventListener','dispatchEvent'].forEach(function(k){
+   delete W[k];
+   if(NV.__vitaWindowTarget)NV.__vitaWindowTarget[k]=ET_OWN[k];});
   W.postMessage=function(message){
    if(arguments.length<1)throw new TypeError("Failed to execute 'postMessage'"+
     " on 'DedicatedWorkerGlobalScope': 1 argument required, but only 0 present.");
@@ -15786,7 +16201,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
     if(!id){delete pre[u];fin();}});}
   function deliver(d){
    setTimeout(function(){
-    if(!closing)W.dispatchEvent(uaEvent(new MessageEvent('message',d)));},0);}
+    if(!closing)etFire(W,uaEvent(new MessageEvent('message',d)));},0);}
   function begin(){started=true;queue.splice(0).forEach(deliver);}
   return {
    receive:function(message,transfer){
@@ -15851,15 +16266,17 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    ['addEventListener','removeEventListener','dispatchEvent'].forEach(function(k){
     delete f[k];});
    protoize(f,FontFaceSet);}})();
- slots(W.Worker,['onmessage','onmessageerror','onerror'],null);
- slots(W.WebSocket,['onopen','onerror','onclose','onmessage'],['__ws']);
+ slots(W.WebSocket,null,['__ws']);
+ slots(W.Worker,null,['__vitaWorker']);
+ slots(W.MediaSource,null,['__m']);
+ slots(W.SourceBuffer,null,['__s']);
+ slots(W.SourceBufferList,null,['__l']);
  slots(W.XPathResult,['resultType','numberValue','stringValue','booleanValue',
   'singleNodeValue','invalidIteratorState','snapshotLength'],['_n','_i']);
  slots(W.IntersectionObserver,['root','rootMargin','scrollMargin','thresholds',
   'delay','trackVisibility'],['__cb','__targets','__queue','__margin','__listed']);
- slots(W.AbortSignal,['aborted','reason','onabort'],null);
+ slots(W.AbortSignal,['aborted','reason'],null);
  slots(W.AbortController,['signal'],null);
- slots(W.AbstractRange,['startContainer','startOffset','endContainer','endOffset'],null);
  slots(W.TextDecoder,['encoding','fatal','ignoreBOM'],null);
  slots(W.FontFace,['family','style','weight','stretch','unicodeRange','variant',
   'featureSettings','variationSettings','display','ascentOverride','descentOverride',
@@ -15868,14 +16285,13 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   'pageX','pageY','radiusX','radiusY','rotationAngle','force','altitudeAngle',
   'azimuthAngle','touchType'],null);
  slots(W.CSSKeyframesRule,['name'],['_text']);
- slots(W.Selection,null,['_r']);
- try{reslot(W.getSelection(),['_r']);}catch(e){}
  slots(W.FormData,null,['_p']);
  slots(W.Blob,['type'],['_u']);
  slots(W.File,['name','lastModified','webkitRelativePath'],null);
  slots(W.XMLHttpRequest,['readyState','status','statusText','responseType',
   'responseURL','timeout','withCredentials','upload'],['_body','_bytes','_h',
-  '_id','_l','_m','_rh','_rv','_tx','_u']);
+  '_id','_m','_rh','_rv','_sent','_turn','_tx','_u','_mt','_how']);
+ slots(W.MessagePort,null,['_peer','_q','_started','_flush','_make','__vsPort']);
  slots(W.Headers,null,['_m']);
  slots(W.Response,['status','ok','statusText','headers','url','type',
   'redirected','bodyUsed'],['_ab','_b','_buffer','_text','_stream']);

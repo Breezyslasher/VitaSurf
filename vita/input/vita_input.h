@@ -85,6 +85,17 @@ bool vita_input_image_chosen(void);
 /** Save the chosen image, if it is still where it was. */
 void vita_input_save_image(void);
 
+/** The link a long press was on, in a window of its own, or on the
+ * clipboard. */
+void vita_input_open_link(void);
+void vita_input_copy_link(void);
+
+/** The text a finger selected: copied, and no longer selected; all of the
+ * document's instead, false if there is none; or none. */
+void vita_input_copy_text(void);
+bool vita_input_select_all(void);
+void vita_input_select_none(void);
+
 /** The window started loading (throbber on). */
 void vita_input_load_started(struct gui_window *gw);
 

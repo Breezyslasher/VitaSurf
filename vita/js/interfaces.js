@@ -487,7 +487,10 @@ MediaKeyStatusMap|Object|i|0|1|
 MediaKeyMessageEvent|Event|r|2|1|
 MediaEncryptedEvent|Event|r|1|1|
 LockManager|Object|i|0|1|
-Lock|Object|i|0|1|`;
+Lock|Object|i|0|1|
+MediaSource|EventTarget|r|0|1|
+SourceBuffer|EventTarget|i|0|1|
+SourceBufferList|EventTarget|i|0|1|`;
 var NODEP=W.Node&&W.Node.prototype;
 var fromPrelude=NV.__vitaFromPrelude||function(){return false;};
 var SHAPE=NV.__vitaShapeInterfaces;

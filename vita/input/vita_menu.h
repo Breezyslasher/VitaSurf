@@ -44,8 +44,11 @@ bool vita_menu_open_files(void);
  */
 bool vita_menu_suggest(char **values, char **labels, int n);
 
-/** Ask whether to save the image a long press chose. */
-void vita_menu_image_prompt(void);
+/** Ask what to do with the link or the image, or both, a long press chose. */
+void vita_menu_hold_prompt(bool link, bool image);
+
+/** Ask what to do with the text a finger has selected. */
+void vita_menu_text_prompt(void);
 
 /** A Cloudflare check is not passing: ask to retry or go back. */
 void vita_menu_check_prompt(void);

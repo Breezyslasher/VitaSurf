@@ -22,7 +22,7 @@ The Animations setting (`css_animations`) turns the drawing off: each shows wher
 
 ## Not done
 
-`composite: add`, `animation-timeline` and scroll-driven animations, `@starting-style`, a custom property registered with `@property` between two values, a length and a percentage together, and `rotate`, `scale` and `translate` read back while they move.
+`composite: add`, `animation-timeline` and scroll-driven animations, `@starting-style`, a custom property registered with `@property` between two values, a length and a percentage together, and `rotate`, `scale` and `translate` read back while they move. A transition a script asks for while the page is still being parsed does not start: its element has no box yet, and what it changed is what it is first drawn with.
 
 ## Tests
 

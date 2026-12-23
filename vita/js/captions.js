@@ -46,21 +46,8 @@ function iface(name, parent){
  W[name] = F;
  return F;
 }
-function handlers(proto, kind, names){
- names.forEach(function(n){
-  Object.defineProperty(proto, n, { configurable: true, enumerable: true,
-   get: function(){ return own(this, kind)[n] || null; },
-   set: function(f){ own(this, kind)[n] = typeof f === 'function' ||
-    f !== null && typeof f === 'object' ? f : null; } });
- });
-}
 function tell(o, type, track){
- var e = uaEvent(track ? new W.TrackEvent(type, { track: track }) : new Event(type)), h = S.get(o)['on' + type];
- try { e.target = o; e.currentTarget = o; } catch (x) {}
- if (typeof h === 'function') {
-  try { h.call(o, e); } catch (err) { NV.__vitaReportError(err); }
- }
- ETP.dispatchEvent.call(o, e);
+ NV.__vitaFire(o, uaEvent(track ? new W.TrackEvent(type, { track: track }) : new Event(type)));
 }
 function later(f){ setTimeout(f, 0); }
 
@@ -89,7 +76,7 @@ members(TextTrackList.prototype, {
   return null;
  }
 });
-handlers(TextTrackList.prototype, 'tracks', ['onchange', 'onaddtrack', 'onremovetrack']);
+NV.__vitaHandlersOn(TextTrackList.prototype, 'change addtrack removetrack');
 var TextTrackCueList = iface('TextTrackCueList', Object.prototype);
 members(TextTrackCueList.prototype, {
  get length(){ return own(this, 'cues').items().length; },
@@ -132,7 +119,7 @@ members(TextTrackCue.prototype, {
  get pauseOnExit(){ return own(this, 'cue').pause; },
  set pauseOnExit(v){ own(this, 'cue').pause = !!v; }
 });
-handlers(TextTrackCue.prototype, 'cue', ['onenter', 'onexit']);
+NV.__vitaHandlersOn(TextTrackCue.prototype, 'enter exit');
 
 function VTTCue(start, end, text){
  var n = arguments.length;
@@ -317,7 +304,7 @@ members(TextTrack.prototype, {
   changed(s);
  }
 });
-handlers(TextTrack.prototype, 'track', ['oncuechange']);
+NV.__vitaHandlersOn(TextTrack.prototype, 'cuechange');
 
 /* ----------------------------------------------------------- the element */
 

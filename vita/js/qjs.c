@@ -507,6 +507,7 @@ struct jsthread {
 	 * nothing at all.
 	 */
 	bool watch_mutations;
+	bool live_ranges;	/**< a page holds a Range (VitaSurf) */
 	/*
 	 * What each MutationObserver watches, mirrored from the prelude
 	 * (VitaSurf): the node, what kinds of change, whether below it
@@ -706,6 +707,7 @@ struct jsthread {
 	bool stop_now_seen;       /**< stopImmediatePropagation was called */
 	int js_dispatch_depth;    /**< of which were started by dispatchEvent */
 	struct js_dispatch *dispatches; /**< events dispatchEvent is delivering */
+	JSValue cur_event;	/**< window.event, while a listener has one */
 };
 
 /* A JS-created event being dispatched through libdom (dispatchEvent). */
@@ -713,6 +715,7 @@ struct js_dispatch {
 	struct js_dispatch *next;
 	struct dom_event *evt;
 	JSValue obj;
+	bool legacy;		/* it has an older name as well */
 };
 
 /* A DOM event listener that calls a JS function. */
@@ -4112,6 +4115,169 @@ static void notify_mutation_ns(JSContext *ctx, const char *kind,
 	JS_FreeValue(ctx, global);
 }
 
+/*
+ * Tell the ranges a page holds of an edit (VitaSurf): __vitaRangeGone with a
+ * node still in its parent, __vitaRangeEmptied with an element about to lose
+ * its children, __vitaRangeCame with the first of so many nodes put in, and
+ * __vitaRangeText with a text whose data was one length and is now another.
+ */
+static int live_range_pages;	/* threads with live_ranges set */
+
+static void ranges_tell(JSContext *ctx, const char *what,
+			struct dom_node *node, int n, int m)
+{
+	JSRuntime *rt = JS_GetRuntime(ctx);
+	jsthread *t;
+
+	if (live_range_pages == 0 || node == NULL) {
+		return;
+	}
+	/* a frame's range is in its own realm, and what edits the frame's
+	 * document may be its parent's script */
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		JSValue fn, args[3], r;
+
+		if (!t->live_ranges || t->closed || t->ctx == NULL ||
+		    JS_GetRuntime(t->ctx) != rt) {
+			continue;
+		}
+		fn = natives_get(t->ctx, what);
+		if (JS_IsFunction(t->ctx, fn)) {
+			args[0] = wrap_node(t->ctx, node);
+			args[1] = JS_NewInt32(t->ctx, n);
+			args[2] = JS_NewInt32(t->ctx, m);
+			r = JS_Call(t->ctx, fn, JS_UNDEFINED, 3, args);
+			if (JS_IsException(r)) {
+				qjs_absorb_or_rethrow(t->ctx);
+			}
+			JS_FreeValue(t->ctx, r);
+			JS_FreeValue(t->ctx, args[0]);
+		}
+		JS_FreeValue(t->ctx, fn);
+	}
+}
+
+/* what an insertion of a node puts in: the first of them, to be released,
+ * and how many; nothing while no page holds a range */
+static struct dom_node *ranges_coming(JSContext *ctx, struct dom_node *node,
+				      int *count)
+{
+	struct dom_node *first = NULL, *n, *next;
+	dom_node_type type = DOM_ELEMENT_NODE;
+
+	*count = 0;
+	if (live_range_pages == 0 || node == NULL) {
+		return NULL;
+	}
+	dom_node_get_node_type(node, &type);
+	if (type != DOM_DOCUMENT_FRAGMENT_NODE) {
+		*count = 1;
+		return dom_node_ref(node);
+	}
+	dom_node_get_first_child(node, &first);
+	/* they leave the fragment, each the first of it */
+	ranges_tell(ctx, "__vitaRangeEmptied", node, 0, 0);
+	for (n = first != NULL ? dom_node_ref(first) : NULL; n != NULL;
+	     n = next) {
+		next = NULL;
+		(*count)++;
+		dom_node_get_next_sibling(n, &next);
+		dom_node_unref(n);
+	}
+	return first;
+}
+
+static void ranges_came(JSContext *ctx, struct dom_node *first, int count)
+{
+	if (first != NULL) {
+		ranges_tell(ctx, "__vitaRangeCame", first, count, 0);
+		dom_node_unref(first);
+	}
+}
+
+/* the UTF-16 length of some text */
+static int utf16_length(const char *s, size_t len)
+{
+	size_t i;
+	int n = 0;
+
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)s[i];
+
+		if ((c & 0xc0) != 0x80) {
+			n += c >= 0xf0 ? 2 : 1;
+		}
+	}
+	return n;
+}
+
+static void live_ranges_set(jsthread *thread, bool on)
+{
+	if (thread->live_ranges != on) {
+		thread->live_ranges = on;
+		live_range_pages += on ? 1 : -1;
+	}
+}
+
+static JSValue win_vita_live_ranges(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	(void)this_val;
+	if (thread != NULL && argc > 0) {
+		live_ranges_set(thread, JS_ToBool(ctx, argv[0]) == 1);
+	}
+	return JS_UNDEFINED;
+}
+
+/*
+ * __vitaMarks(edges): the parts of the page shown as selected, four edges
+ * each, left, top, right and bottom; none for none.
+ */
+static JSValue win_vita_marks(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct rect *rects = NULL;
+	uint32_t n = 0, i;
+	JSValue v;
+
+	(void)this_val;
+	if (argc < 1 || thread == NULL || thread->htmlc == NULL) {
+		return JS_UNDEFINED;
+	}
+	v = JS_GetPropertyStr(ctx, argv[0], "length");
+	JS_ToUint32(ctx, &n, v);
+	JS_FreeValue(ctx, v);
+	n /= 4;
+	if (n > 4096) {
+		n = 4096;
+	}
+	if (n > 0) {
+		rects = malloc(n * sizeof(*rects));
+		if (rects == NULL) {
+			return JS_UNDEFINED;
+		}
+	}
+	for (i = 0; i < n; i++) {
+		int32_t e[4] = { 0, 0, 0, 0 };
+		uint32_t k;
+
+		for (k = 0; k < 4; k++) {
+			v = JS_GetPropertyUint32(ctx, argv[0], i * 4 + k);
+			JS_ToInt32(ctx, &e[k], v);
+			JS_FreeValue(ctx, v);
+		}
+		rects[i].x0 = e[0];
+		rects[i].y0 = e[1];
+		rects[i].x1 = e[2];
+		rects[i].y1 = e[3];
+	}
+	html_set_marks(thread->htmlc, rects, (int)n);
+	return JS_UNDEFINED;
+}
+
 static void notify_mutation(JSContext *ctx, const char *kind,
 			    struct dom_node *target, JSValue a, JSValue b)
 {
@@ -4130,6 +4296,7 @@ static void notify_left_parent(JSContext *ctx, struct dom_node *node,
 	struct dom_node *old = NULL;
 	JSValue gone;
 
+	ranges_tell(ctx, "__vitaRangeGone", node, 0, 0);
 	if (thread == NULL || thread->watch_mutations == false || node == NULL) {
 		return;
 	}
@@ -4244,10 +4411,25 @@ static JSValue node_set_text_content(JSContext *ctx, JSValueConst this_val,
 		if (type != DOM_TEXT_NODE && type != DOM_COMMENT_NODE &&
 		    type != DOM_CDATA_SECTION_NODE) {
 			mark_tree_dirty(ctx, "textContent", node, NULL, false);
+			ranges_tell(ctx, "__vitaRangeEmptied", node, 0, 0);
 		}
 		if (type == DOM_TEXT_NODE || type == DOM_COMMENT_NODE ||
 		    type == DOM_CDATA_SECTION_NODE) {
+			dom_string *had = NULL;
+			int was = 0;
+
+			if (live_range_pages > 0 &&
+			    dom_characterdata_get_data((dom_characterdata *)
+						node, &had) == DOM_NO_ERR &&
+			    had != NULL) {
+				was = utf16_length(dom_string_data(had),
+						dom_string_byte_length(had));
+				dom_string_unref(had);
+			}
 			dom_characterdata_set_data((dom_characterdata *)node, d);
+			ranges_tell(ctx, "__vitaRangeText", node, was,
+				    utf16_length(dom_string_data(d),
+						 dom_string_byte_length(d)));
 		} else if (empty) {
 			/* An empty string leaves the node with no children at
 			 * all; libdom's setter would leave an empty text node
@@ -5440,7 +5622,8 @@ static JSValue node_insert_before(JSContext *ctx, JSValueConst this_val,
 	vitasurf_js_dom_edits++;
 	{ uint64_t t0 = now_ms();
 	struct dom_node *node = this_node(ctx, this_val);
-	struct dom_node *child, *before = NULL, *ref = NULL;
+	struct dom_node *child, *before = NULL, *ref = NULL, *coming;
+	int n_coming;
 	JSValue added;
 
 	if (node == NULL || argc < 1) return JS_UNDEFINED;
@@ -5449,6 +5632,7 @@ static JSValue node_insert_before(JSContext *ctx, JSValueConst this_val,
 	mark_tree_dirty(ctx, "insertBefore", node, child, false);
 	notify_left_parent(ctx, child, node);
 	added = inserted_nodes(ctx, child, argv[0]);
+	coming = ranges_coming(ctx, child, &n_coming);
 	if (argc >= 2) {
 		before = JS_GetOpaque(argv[1], node_class_id);
 	}
@@ -5461,6 +5645,7 @@ static JSValue node_insert_before(JSContext *ctx, JSValueConst this_val,
 		   ref != NULL) {
 		dom_node_unref(ref);
 	}
+	ranges_came(ctx, coming, n_coming);
 	notify_mutation(ctx, "childList", node, added, JS_NULL);
 	vitasurf_ms_js_edit_time += (unsigned)(now_ms() - t0);
 	return ret_or_abort(ctx, JS_DupValue(ctx, argv[0]));
@@ -5473,7 +5658,8 @@ static JSValue node_replace_child(JSContext *ctx, JSValueConst this_val,
 {
 	C_WHERE;
 	struct dom_node *node = this_node(ctx, this_val);
-	struct dom_node *child, *old, *ref = NULL;
+	struct dom_node *child, *old, *ref = NULL, *coming;
+	int n_coming;
 	JSValue added;
 
 	if (node == NULL || argc < 2) return JS_UNDEFINED;
@@ -5488,10 +5674,15 @@ static JSValue node_replace_child(JSContext *ctx, JSValueConst this_val,
 			subtree_has_slot(old));
 	notify_left_parent(ctx, child, node);
 	added = inserted_nodes(ctx, child, argv[0]);
+	coming = ranges_coming(ctx, child, &n_coming);
+	if (child != old) {
+		ranges_tell(ctx, "__vitaRangeGone", old, 0, 0);
+	}
 	if (dom_node_replace_child(node, child, old, &ref) == DOM_NO_ERR &&
 	    ref != NULL) {
 		dom_node_unref(ref);
 	}
+	ranges_came(ctx, coming, n_coming);
 	notify_mutation(ctx, "childList", node, added,
 			JS_DupValue(ctx, argv[1]));
 	return ret_or_abort(ctx, JS_DupValue(ctx, argv[1]));
@@ -6092,7 +6283,8 @@ static JSValue node_append_child(JSContext *ctx, JSValueConst this_val,
 	vitasurf_js_dom_edits++;
 	{ uint64_t t0 = now_ms();
 	struct dom_node *node = this_node(ctx, this_val);
-	struct dom_node *child, *ref = NULL;
+	struct dom_node *child, *ref = NULL, *coming;
+	int n_coming;
 	JSValue added;
 
 	if (node == NULL || argc < 1) return JS_UNDEFINED;
@@ -6101,9 +6293,11 @@ static JSValue node_append_child(JSContext *ctx, JSValueConst this_val,
 	mark_tree_dirty(ctx, "appendChild", node, child, false);
 	notify_left_parent(ctx, child, node);
 	added = inserted_nodes(ctx, child, argv[0]);
+	coming = ranges_coming(ctx, child, &n_coming);
 	if (dom_node_append_child(node, child, &ref) == DOM_NO_ERR && ref != NULL) {
 		dom_node_unref(ref);
 	}
+	ranges_came(ctx, coming, n_coming);
 	notify_mutation(ctx, "childList", node, added, JS_NULL);
 	vitasurf_ms_js_edit_time += (unsigned)(now_ms() - t0);
 	return ret_or_abort(ctx, JS_DupValue(ctx, argv[0]));
@@ -6140,6 +6334,7 @@ static JSValue node_remove_child(JSContext *ctx, JSValueConst this_val,
 		}
 	}
 	mark_tree_dirty(ctx, "removeChild", node, child, false);
+	ranges_tell(ctx, "__vitaRangeGone", child, 0, 0);
 	if (dom_node_remove_child(node, child, &ref) == DOM_NO_ERR && ref != NULL) {
 		dom_node_unref(ref);
 	}
@@ -6448,6 +6643,7 @@ static JSValue node_set_inner_html(JSContext *ctx, JSValueConst this_val,
 		vitasurf_js_html_bytes += (unsigned) len;
 		mark_tree_dirty(ctx, "innerHTML", node, NULL,
 				markup_has_slot(s, len));
+		ranges_tell(ctx, "__vitaRangeEmptied", node, 0, 0);
 		set_inner_html(ctx, node, s, len);
 		if (markup_has_img(s, len)) {
 			jsthread *th = JS_GetContextOpaque(ctx);
@@ -16765,6 +16961,71 @@ static void orphan_listener(struct js_listener *l)
 	}
 }
 
+/* Whether a node is in a shadow tree */
+static bool node_in_shadow(struct dom_node *node)
+{
+	struct dom_node *root = dom_node_ref(node), *up, *host;
+
+	for (;;) {
+		up = NULL;
+		if (dom_node_get_parent_node(root, &up) != DOM_NO_ERR ||
+		    up == NULL) {
+			break;
+		}
+		dom_node_unref(root);
+		root = up;
+	}
+	host = shadow_host_of(root);
+	dom_node_unref(root);
+	if (host != NULL) {
+		dom_node_unref(host);
+		return true;
+	}
+	return false;
+}
+
+/*
+ * window.event, an accessor on the window whose value a page may put its
+ * own in the place of. A listener's call had set a property of the window
+ * and put back what was there before, a page's own value of the name too.
+ */
+static JSValue win_get_event(JSContext *ctx, JSValueConst this_val)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	(void)this_val;
+	return thread != NULL ? JS_DupValue(ctx, thread->cur_event) :
+			JS_UNDEFINED;
+}
+
+static JSValue win_set_event(JSContext *ctx, JSValueConst this_val,
+			     JSValueConst v)
+{
+	JSValue global = JS_GetGlobalObject(ctx);
+
+	(void)this_val;
+	JS_DefinePropertyValueStr(ctx, global, "event", JS_DupValue(ctx, v),
+				  JS_PROP_C_W_E);
+	JS_FreeValue(ctx, global);
+	return JS_UNDEFINED;
+}
+
+/* __vitaCurEvent(e): e is window.event now; what was is given back */
+static JSValue win_vita_cur_event(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue was;
+
+	(void)this_val;
+	if (thread == NULL || argc < 1) {
+		return JS_UNDEFINED;
+	}
+	was = thread->cur_event;
+	thread->cur_event = JS_DupValue(ctx, argv[0]);
+	return was;
+}
+
 static void listener_trampoline(struct dom_event *evt, void *pw)
 {
 	struct js_listener *l = pw;
@@ -16781,6 +17042,17 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 		return;
 	}
 	ctx = thread->ctx;
+	/*
+	 * A once listener is spent before it is called, so that an event of
+	 * the type sent from inside it does not reach it again. It cannot be
+	 * freed here: libdom is still inside the dispatch that is walking
+	 * the list it is in. It is inert, and the next add or remove outside
+	 * any dispatch frees it.
+	 */
+	if (l->once) {
+		l->dead = true;
+		thread->dead_listeners++;
+	}
 	trampoline_depth++;
 	thread->event_depth++;
 	begin_script(thread, SCRIPT_EVENT);
@@ -16802,6 +17074,19 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 			JS_SetPropertyStr(ctx, event_obj, "target",
 					  wrap_node(ctx, (struct dom_node *)target));
 			dom_node_unref((struct dom_node *)target);
+		}
+		if (d->legacy) {
+			/* the name this target listens for */
+			dom_string *type = NULL;
+
+			if (dom_event_get_type(evt, &type) == DOM_NO_ERR &&
+			    type != NULL) {
+				JS_SetPropertyStr(ctx, event_obj, "type",
+					JS_NewStringLen(ctx,
+						dom_string_data(type),
+						dom_string_byte_length(type)));
+				dom_string_unref(type);
+			}
 		}
 	} else {
 		event_obj = native_event(thread, evt);
@@ -16844,11 +17129,12 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	/* window.event is the event while a listener has it (VitaSurf):
 	 * older code reads it instead of taking the argument */
 	{
-		JSValue win = JS_GetGlobalObject(ctx);
-		JSValue prev = JS_GetPropertyStr(ctx, win, "event");
+		JSValue prev = thread->cur_event;
 
-		JS_SetPropertyStr(ctx, win, "event",
-				  JS_DupValue(ctx, event_obj));
+		/* but nothing for a listener inside a shadow tree */
+		thread->cur_event = !l->on_window &&
+				node_in_shadow(l->node) ? JS_UNDEFINED :
+				JS_DupValue(ctx, event_obj);
 		if (JS_IsFunction(ctx, l->func)) {
 			ret = JS_Call(ctx, l->func, global, 1, args);
 		} else {
@@ -16859,11 +17145,17 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 
 			ret = JS_IsFunction(ctx, he) ?
 				JS_Call(ctx, he, l->func, 1, args) :
-				JS_UNDEFINED;
+				JS_IsException(he) ? JS_EXCEPTION :
+				JS_ThrowTypeError(ctx, "The provided callback "
+					"is not callable.");
 			JS_FreeValue(ctx, he);
 		}
-		JS_SetPropertyStr(ctx, win, "event", prev);
-		JS_FreeValue(ctx, win);
+		/* it is still the event while what it threw is reported */
+		if (JS_IsException(ret)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, thread->cur_event);
+		thread->cur_event = prev;
 	}
 	if (l->passive) {
 		JS_SetPropertyStr(ctx, event_obj, "__vitaPassive", JS_FALSE);
@@ -16871,9 +17163,6 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	/* and none once the listener is done, as after a dispatch */
 	if (d == NULL) {
 		JS_SetPropertyStr(ctx, event_obj, "currentTarget", JS_NULL);
-	}
-	if (JS_IsException(ret)) {
-		qjs_report_exception(ctx);
 	}
 	JS_FreeValue(ctx, ret);
 	/* carry the listener's decisions back into the DOM dispatch */
@@ -16907,18 +17196,6 @@ static void listener_trampoline(struct dom_event *evt, void *pw)
 	end_script(thread);
 	thread->event_depth--;
 	trampoline_depth--;
-	/*
-	 * A once listener is spent. It cannot be freed here: libdom is
-	 * still inside the dispatch that is walking the list it is in, and
-	 * taking it off underneath that walk corrupts it. Mark it inert
-	 * and let the next add or remove, outside any dispatch, free it.
-	 */
-	if (l->once) {
-		l->dead = true;
-		if (l->thread != NULL) {
-			l->thread->dead_listeners++;
-		}
-	}
 }
 
 /*
@@ -16933,7 +17210,9 @@ static void run_window_listeners(jsthread *thread, struct dom_event *evt,
 	struct js_listener *l, **run = NULL;
 	dom_string *type = NULL;
 	unsigned n = 0, cap = 0, i;
+	bool legacy = false;
 
+again:
 	if (thread == NULL || thread->closed || thread->win_listeners == NULL ||
 	    dom_event_get_type(evt, &type) != DOM_NO_ERR || type == NULL) {
 		return;
@@ -16961,6 +17240,11 @@ static void run_window_listeners(jsthread *thread, struct dom_event *evt,
 		run[n++] = l;
 	}
 	dom_string_unref(type);
+	type = NULL;
+	if (n == 0 && !legacy && dom_event_swap_legacy_type(evt)) {
+		legacy = true;
+		goto again;
+	}
 	/* registration order: the thread's list is newest first */
 	thread->stop_now_seen = false;
 	thread->event_depth++;
@@ -16970,6 +17254,9 @@ static void run_window_listeners(jsthread *thread, struct dom_event *evt,
 	}
 	thread->event_depth--;
 	free(run);
+	if (legacy) {
+		dom_event_swap_legacy_type(evt);
+	}
 }
 
 /* libdom's window step: a dispatch in a page's document reaches here
@@ -30593,8 +30880,8 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 	struct dom_event *evt = NULL;
 	dom_string *type_dom;
 	const char *type;
-	JSValue v;
-	bool bubbles, cancelable, composed, success = false, prevented;
+	JSValue v, type_v;
+	bool bubbles, cancelable, composed, stopped, success = false, prevented;
 	struct js_dispatch d;
 
 	(void)this_val;
@@ -30611,15 +30898,16 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 			}
 		}
 	}
-	v = JS_GetPropertyStr(ctx, argv[1], "type");
-	type = JS_ToCString(ctx, v);
-	JS_FreeValue(ctx, v);
+	type_v = JS_GetPropertyStr(ctx, argv[1], "type");
+	type = JS_ToCString(ctx, type_v);
 	if (type == NULL) {
+		JS_FreeValue(ctx, type_v);
 		return JS_TRUE;
 	}
 	type_dom = to_dom_string(type);
 	JS_FreeCString(ctx, type);
 	if (type_dom == NULL) {
+		JS_FreeValue(ctx, type_v);
 		return JS_TRUE;
 	}
 	v = JS_GetPropertyStr(ctx, argv[1], "bubbles");
@@ -30635,11 +30923,29 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 	JS_FreeValue(ctx, v);
 	if (dom_event_create(&evt) != DOM_NO_ERR) {
 		dom_string_unref(type_dom);
+		JS_FreeValue(ctx, type_v);
 		return JS_TRUE;
 	}
 	dom_event_init(evt, type_dom, bubbles, cancelable);
 	dom_event_set_composed(evt, composed);
 	dom_string_unref(type_dom);
+	v = JS_GetPropertyStr(ctx, argv[1], "cancelBubble");
+	stopped = JS_ToBool(ctx, v) == 1;
+	JS_FreeValue(ctx, v);
+	if (stopped) {
+		dom_event_stop_propagation(evt);
+	}
+	/* an older name listeners may have for it */
+	d.legacy = argc > 2 && JS_IsString(argv[2]);
+	if (d.legacy) {
+		type = JS_ToCString(ctx, argv[2]);
+		type_dom = type != NULL ? to_dom_string(type) : NULL;
+		JS_FreeCString(ctx, type);
+		if (type_dom != NULL) {
+			dom_event_set_legacy_type(evt, type_dom);
+			dom_string_unref(type_dom);
+		}
+	}
 
 	d.evt = evt;
 	d.obj = JS_DupValue(ctx, argv[1]);
@@ -30704,14 +31010,25 @@ static JSValue win_vita_dispatch(JSContext *ctx, JSValueConst this_val,
 				  JS_DupValue(ctx, global));
 		JS_FreeValue(ctx, global);
 		thread->window_phase = 2;
-		run_window_listeners(thread, evt, 2);
+		if (!stopped) {
+			run_window_listeners(thread, evt, 2);
+		}
 		thread->window_phase = was;
-		JS_SetPropertyStr(ctx, argv[1], "currentTarget", JS_NULL);
 	}
 	thread->js_dispatch_depth--;
 	thread->dispatches = d.next;
 	JS_FreeValue(ctx, d.obj);
 	dom_event_unref(evt);
+	/* as it is out of a dispatch, ready to be sent again */
+	JS_SetPropertyStr(ctx, argv[1], "currentTarget", JS_NULL);
+	JS_SetPropertyStr(ctx, argv[1], "_phase", JS_NewInt32(ctx, 0));
+	JS_SetPropertyStr(ctx, argv[1], "__cancelBubble", JS_FALSE);
+	JS_SetPropertyStr(ctx, argv[1], "__stopNow", JS_FALSE);
+	if (d.legacy) {
+		JS_SetPropertyStr(ctx, argv[1], "type",
+				  JS_DupValue(ctx, type_v));
+	}
+	JS_FreeValue(ctx, type_v);
 
 	v = JS_GetPropertyStr(ctx, argv[1], "defaultPrevented");
 	prevented = JS_ToBool(ctx, v) == 1;
@@ -31767,6 +32084,12 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaTextAt",
 			  JS_NewCFunction(ctx, win_vita_text_at,
 					  "__vitaTextAt", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaLiveRanges",
+			  JS_NewCFunction(ctx, win_vita_live_ranges,
+					  "__vitaLiveRanges", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaMarks",
+			  JS_NewCFunction(ctx, win_vita_marks,
+					  "__vitaMarks", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaShownText",
 			  JS_NewCFunction(ctx, win_vita_shown_text,
 					  "__vitaShownText", 5));
@@ -31780,7 +32103,20 @@ static bool setup_globals(jsthread *thread)
 			  JS_NewCFunction(ctx, win_vita_store_save,
 					  "__vitaStoreSave", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaDispatch",
-			  JS_NewCFunction(ctx, win_vita_dispatch, "__vitaDispatch", 2));
+			  JS_NewCFunction(ctx, win_vita_dispatch, "__vitaDispatch", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaCurEvent",
+			  JS_NewCFunction(ctx, win_vita_cur_event, "__vitaCurEvent", 1));
+	{
+		JSAtom at = JS_NewAtom(ctx, "event");
+
+		JS_DefinePropertyGetSet(ctx, global, at,
+			JS_NewCFunction2(ctx, (JSCFunction *)win_get_event,
+				"get event", 0, JS_CFUNC_getter, 0),
+			JS_NewCFunction2(ctx, (JSCFunction *)win_set_event,
+				"set event", 1, JS_CFUNC_setter, 0),
+			JS_PROP_CONFIGURABLE | JS_PROP_ENUMERABLE);
+		JS_FreeAtom(ctx, at);
+	}
 
 	/* the window's own listeners, which window_hook runs */
 	JS_SetPropertyStr(ctx, global, "addEventListener",
@@ -32595,6 +32931,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	if (ret == NULL) {
 		return NULL;
 	}
+	ret->cur_event = JS_UNDEFINED;
 	/*
 	 * What closed pages left is collected after the next page has
 	 * loaded (heap_collect_cb), but not when it would crowd the new
@@ -33267,6 +33604,7 @@ nserror js_closethread(jsthread *thread)
 	store_flush_thread(thread);
 	ph[0] = now_ms();
 	thread->closed = true;
+	live_ranges_set(thread, false);
 	guit->misc->schedule(-1, loose_images_run, thread);
 	slot_map_free(&thread->slots);
 	vws_drop_owner(thread);
@@ -33491,6 +33829,7 @@ void js_destroythread(jsthread *thread)
 	}
 	js_free_deferred(thread);
 	js_closethread(thread); /* releases the context if still open */
+	live_ranges_set(thread, false);
 	l = thread->listeners;
 	thread->listeners = NULL;
 	thread->win_listeners = NULL;
@@ -37676,6 +38015,7 @@ static bool fire_event(jsthread *thread, const char *type,
 				JS_GetPropertyStr(ctx, global, "document"));
 			d.evt = evt;
 			d.obj = obj;
+			d.legacy = false;
 			d.next = thread->dispatches;
 			thread->dispatches = &d;
 			thread->window_phase = 2;
@@ -37846,6 +38186,40 @@ static void scroll_events_cb(void *p)
 		}
 		dom_node_unref(nodes[i]);
 	}
+}
+
+/* exported interface documented in js.h */
+bool js_pick_text(jsthread *thread, int op, int x, int y)
+{
+	JSContext *ctx;
+	JSValue fn, args[3], r;
+	bool done = false;
+	int i;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL) {
+		return false;
+	}
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_EVENT);
+	fn = natives_get(ctx, "__vitaPick");
+	if (JS_IsFunction(ctx, fn)) {
+		args[0] = JS_NewInt32(ctx, op);
+		args[1] = JS_NewInt32(ctx, x);
+		args[2] = JS_NewInt32(ctx, y);
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 3, args);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		} else {
+			done = JS_ToBool(ctx, r) == 1;
+		}
+		JS_FreeValue(ctx, r);
+		for (i = 0; i < 3; i++) {
+			JS_FreeValue(ctx, args[i]);
+		}
+	}
+	JS_FreeValue(ctx, fn);
+	end_script(thread);
+	return done;
 }
 
 /* exported interface documented in js.h */

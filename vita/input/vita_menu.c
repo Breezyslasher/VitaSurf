@@ -1724,37 +1724,75 @@ static bool build(void)
 #define PROMPT_WIDTH   360
 #define PROMPT_ROW     64
 
-/* what a prompt asks: a heading, or none, over two buttons */
+#define PROMPT_ROWS    4
+
+/* what a prompt asks: a heading, or none, over its buttons */
 struct prompt {
 	const char *heading;
-	const char *answers[2];
+	const char *answers[PROMPT_ROWS];
+	int n;
 	fbtk_widget_t *window;
-	fbtk_widget_t *rows[2];
+	fbtk_widget_t *rows[PROMPT_ROWS];
 };
 
-static struct prompt image_prompt = {
-	NULL, { "Save image", "Cancel" }, NULL, { NULL, NULL }
+enum {
+	PROMPT_IMAGE, PROMPT_LINK, PROMPT_LINK_IMAGE, PROMPT_TEXT, PROMPT_CHECK,
+	PROMPT_COUNT
 };
-static struct prompt check_prompt = {
-	"Check not passing", { "Retry", "Go back" }, NULL, { NULL, NULL }
+static struct prompt prompts[PROMPT_COUNT] = {
+	[PROMPT_IMAGE] = { .answers = { "Save image", "Cancel" }, .n = 2 },
+	[PROMPT_LINK] = { .answers = { "Open in a new window", "Copy link",
+				       "Cancel" }, .n = 3 },
+	[PROMPT_LINK_IMAGE] = { .answers = { "Open in a new window",
+					     "Copy link", "Save image",
+					     "Cancel" }, .n = 4 },
+	[PROMPT_TEXT] = { .answers = { "Copy", "Select all", "Cancel" },
+			  .n = 3 },
+	[PROMPT_CHECK] = { .heading = "Check not passing",
+			   .answers = { "Retry", "Go back" }, .n = 2 },
 };
 
 static struct prompt *asking; /* the prompt on the screen, or NULL */
 static int prompt_selected;
 
+static void prompt_show(struct prompt *p);
+
+/* row -1 is the prompt closed with no answer, as its Cancel */
 static void prompt_answer(int row)
 {
-	struct prompt *p = asking;
+	int which = (int)(asking - prompts);
 
 	vita_menu_close();
-	if (p == &image_prompt) {
+	switch (which) {
+	case PROMPT_IMAGE:
 		if (row == 0) {
 			vita_input_save_image();
 		}
-	} else if (p == &check_prompt) {
-		if (!vita_input_check_answer(row == 0)) {
+		break;
+	case PROMPT_LINK:
+	case PROMPT_LINK_IMAGE:
+		if (row == 0) {
+			vita_input_open_link();
+		} else if (row == 1) {
+			vita_input_copy_link();
+		} else if (row == 2 && which == PROMPT_LINK_IMAGE) {
+			vita_input_save_image();
+		}
+		break;
+	case PROMPT_TEXT:
+		if (row == 0) {
+			vita_input_copy_text();
+		} else if (row == 1 && vita_input_select_all()) {
+			prompt_show(&prompts[PROMPT_TEXT]);
+		} else {
+			vita_input_select_none();
+		}
+		break;
+	case PROMPT_CHECK:
+		if (row >= 0 && !vita_input_check_answer(row == 0)) {
 			go_home();
 		}
+		break;
 	}
 }
 
@@ -1770,8 +1808,11 @@ static int prompt_click(fbtk_widget_t *widget, fbtk_callback_info *cbi)
 
 static void prompt_labels(void)
 {
-	mark(asking->rows[0], prompt_selected == 0);
-	mark(asking->rows[1], prompt_selected == 1);
+	int i;
+
+	for (i = 0; i < asking->n; i++) {
+		mark(asking->rows[i], prompt_selected == i);
+	}
 }
 
 static void prompt_show(struct prompt *p)
@@ -1779,7 +1820,7 @@ static void prompt_show(struct prompt *p)
 	bool dark = nsoption_bool(prefer_dark_mode);
 	colour bg = dark ? COLOUR_DARK_BG : COLOUR_BG;
 	int top = p->heading != NULL ? PROMPT_ROW : 0;
-	int height = top + 2 * PROMPT_ROW + MENU_PAD;
+	int height = top + p->n * PROMPT_ROW + MENU_PAD;
 	int i;
 
 	if (vita_menu_is_open()) {
@@ -1804,7 +1845,7 @@ static void prompt_show(struct prompt *p)
 
 			fbtk_set_text(text, p->heading);
 		}
-		for (i = 0; i < 2; i++) {
+		for (i = 0; i < p->n; i++) {
 			p->rows[i] = fbtk_create_text_button(p->window,
 					MENU_PAD,
 					top + MENU_PAD + i * PROMPT_ROW,
@@ -1825,19 +1866,25 @@ static void prompt_show(struct prompt *p)
 	fbtk_set_mapping(p->window, true);
 }
 
-void vita_menu_image_prompt(void)
+void vita_menu_hold_prompt(bool link, bool image)
 {
-	prompt_show(&image_prompt);
+	prompt_show(&prompts[!link ? PROMPT_IMAGE :
+			image ? PROMPT_LINK_IMAGE : PROMPT_LINK]);
+}
+
+void vita_menu_text_prompt(void)
+{
+	prompt_show(&prompts[PROMPT_TEXT]);
 }
 
 void vita_menu_check_prompt(void)
 {
-	prompt_show(&check_prompt);
+	prompt_show(&prompts[PROMPT_CHECK]);
 }
 
 void vita_menu_check_dismiss(void)
 {
-	if (asking == &check_prompt) {
+	if (asking == &prompts[PROMPT_CHECK]) {
 		vita_menu_close();
 	}
 }
@@ -1918,13 +1965,13 @@ void vita_menu_restyle(void)
 		menu = NULL;
 	}
 	if (asking == NULL) {
-		if (image_prompt.window != NULL) {
-			fbtk_destroy_widget(image_prompt.window);
-			image_prompt.window = NULL;
-		}
-		if (check_prompt.window != NULL) {
-			fbtk_destroy_widget(check_prompt.window);
-			check_prompt.window = NULL;
+		int i;
+
+		for (i = 0; i < PROMPT_COUNT; i++) {
+			if (prompts[i].window != NULL) {
+				fbtk_destroy_widget(prompts[i].window);
+				prompts[i].window = NULL;
+			}
 		}
 	}
 	if (bar != NULL) {
@@ -1995,7 +2042,11 @@ void vita_menu_toggle(void)
 		vita_settings_close();
 		return;
 	}
-	if (menu_open || asking != NULL) {
+	if (asking != NULL) {
+		prompt_answer(-1);
+		return;
+	}
+	if (menu_open) {
 		vita_menu_close();
 		return;
 	}
@@ -2022,12 +2073,14 @@ bool vita_menu_key(enum nsfb_key_code_e key, bool down)
 	}
 	if (asking != NULL) {
 		if (key == VITA_KEY_UP || key == VITA_KEY_DOWN) {
-			prompt_selected = !prompt_selected;
+			prompt_selected = (prompt_selected + asking->n +
+					(key == VITA_KEY_UP ? -1 : 1)) %
+					asking->n;
 			prompt_labels();
 		} else if (key == VITA_KEY_CONFIRM) {
 			prompt_answer(prompt_selected);
 		} else if (key == VITA_KEY_CANCEL || key == VITA_KEY_START) {
-			vita_menu_close();
+			prompt_answer(-1);
 		}
 		return true;
 	}

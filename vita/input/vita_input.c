@@ -59,6 +59,7 @@
 #include "netsurf/content_type.h"
 #include "netsurf/keypress.h"
 #include "netsurf/mouse.h"
+#include "netsurf/clipboard.h"
 #include "netsurf/window.h"
 #include "desktop/browser_history.h"
 #include "framebuffer/gui.h"
@@ -1462,6 +1463,76 @@ bool vita_input_choose_image(int x, int y)
 	chosen_x = x;
 	chosen_y = y;
 	return true;
+}
+
+/* the link a finger was held on, for the prompt's answers */
+static nsurl *chosen_link;
+
+/** Note the link at x, y on the screen, if there is one. */
+static bool choose_link(int x, int y)
+{
+	struct browser_window_features found;
+	int bx, by, sx, sy, vw, vh;
+
+	if (chosen_link != NULL) {
+		nsurl_unref(chosen_link);
+		chosen_link = NULL;
+	}
+	if (the_gw == NULL || the_gw->bw == NULL) {
+		return false;
+	}
+	viewport(&sx, &sy, &vw, &vh);
+	bx = x - fbtk_get_absx(the_gw->browser);
+	by = y - fbtk_get_absy(the_gw->browser);
+	if (bx < 0 || by < 0 || bx >= vw || by >= vh ||
+	    browser_window_get_features(the_gw->bw, bx + sx, by + sy,
+					&found) != NSERROR_OK ||
+	    found.link == NULL) {
+		return false;
+	}
+	chosen_link = nsurl_ref(found.link);
+	return true;
+}
+
+void vita_input_open_link(void)
+{
+	if (chosen_link != NULL && !vita_window_new(nsurl_access(chosen_link))) {
+		vita_log("input: no room for another window");
+	}
+}
+
+void vita_input_copy_link(void)
+{
+	if (chosen_link != NULL) {
+		guit->clipboard->set(nsurl_access(chosen_link),
+				     nsurl_length(chosen_link), NULL, 0);
+	}
+}
+
+/** What the text prompt answered: HTML_PAGE_DRAG_PICK_ALL and the rest.
+ * true if text is selected, or was copied, after it. */
+static bool pick(enum html_page_drag_phase what)
+{
+	return the_gw != NULL && the_gw->bw != NULL &&
+		(html_page_drag(the_gw->bw, what, true, 0, 0) &
+		 HTML_PAGE_DRAG_PICKED) != 0;
+}
+
+void vita_input_copy_text(void)
+{
+	vita_log("input: selected text %s", pick(HTML_PAGE_DRAG_PICK_COPY) ?
+		 "copied" : "not copied: there is none, or the page took it");
+	pick(HTML_PAGE_DRAG_PICK_NONE);
+}
+
+bool vita_input_select_all(void)
+{
+	return pick(HTML_PAGE_DRAG_PICK_ALL);
+}
+
+void vita_input_select_none(void)
+{
+	pick(HTML_PAGE_DRAG_PICK_NONE);
 }
 
 bool vita_input_image_chosen(void)
@@ -3104,12 +3175,18 @@ static float pinch_factor(void)
 	return (z > 0.0f && s > 0.0f) ? s / z : 1.0f;
 }
 
+/* how near the page's top or bottom a finger selecting text scrolls it, and
+ * by how much a tick */
+#define PICK_EDGE 48
+#define PICK_STEP 8
+
 enum touch_phase {
 	TOUCH_NONE,	/* no finger, or one already dealt with */
 	TOUCH_PRESSED,	/* down on the page, not yet moved or held */
 	TOUCH_PAGE,	/* the page has the drag */
 	TOUCH_SCROLL,	/* the drag scrolls */
 	TOUCH_HOLD,	/* held: contextmenu was sent */
+	TOUCH_PICK,	/* held on text: the drag selects */
 	TOUCH_PINCH,	/* two fingers */
 	TOUCH_OFF	/* not on the page: drags scroll, taps click */
 };
@@ -3291,6 +3368,9 @@ static void touch_gestures(struct vita_input_state *st)
 			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_CANCEL, true,
 				       touch.x, touch.y);
 		}
+		if (touch.phase == TOUCH_PICK) {
+			vita_input_select_none();
+		}
 		touch.phase = TOUCH_NONE;
 		fling.on = false;
 		if (tapped && st->tap_touch_id == touch.id) {
@@ -3320,6 +3400,9 @@ static void touch_gestures(struct vita_input_state *st)
 		case TOUCH_PAGE:
 		case TOUCH_HOLD:
 			touch_release_page();
+			break;
+		case TOUCH_PICK:
+			vita_menu_text_prompt();
 			break;
 		case TOUCH_SCROLL:
 			touch_scroll(-ddx, -ddy);
@@ -3381,7 +3464,7 @@ static void touch_gestures(struct vita_input_state *st)
 
 	/* a second finger: a pinch, unless the page has the touch */
 	if (st->touching && st->touch2 && touch.phase != TOUCH_PAGE &&
-	    touch.phase != TOUCH_PINCH && touch.phase != TOUCH_NONE) {
+	    touch.phase != TOUCH_PICK && touch.phase != TOUCH_PINCH && touch.phase != TOUCH_NONE) {
 		if (touch.phase == TOUCH_PRESSED || touch.phase == TOUCH_HOLD) {
 			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_CANCEL, true,
 				       touch.x, touch.y);
@@ -3452,16 +3535,49 @@ static void touch_gestures(struct vita_input_state *st)
 			vita_log("input: a long press%s",
 				 r & HTML_PAGE_DRAG_CANCELLED ?
 				 ", which the page took" : "");
-			/* on an image, unless the page has a menu of its
-			 * own there: whether to save it */
+			/* on a link or an image, unless the page has a menu
+			 * of its own there: what to do with it; and on
+			 * text, the word there is selected and more of it
+			 * as the finger moves */
 			if (!(r & HTML_PAGE_DRAG_CANCELLED) &&
-			    !vita_ime_running() &&
-			    vita_input_choose_image(st->touch_start_x,
-						    st->touch_start_y)) {
-				vita_menu_image_prompt();
+			    !vita_ime_running()) {
+				bool link = choose_link(st->touch_start_x,
+							st->touch_start_y);
+				bool image = vita_input_choose_image(
+							st->touch_start_x,
+							st->touch_start_y);
+
+				if (link || image) {
+					vita_menu_hold_prompt(link, image);
+				} else if (html_page_drag(the_gw->bw,
+						HTML_PAGE_DRAG_PICK, true,
+						touch.x, touch.y) &
+						HTML_PAGE_DRAG_PICKED) {
+					touch.phase = TOUCH_PICK;
+					touch.latched = false;
+				}
 			}
 		}
 		return;
+	case TOUCH_PICK: {
+		/* near the top or the bottom the page goes on under it */
+		int top = fbtk_get_absy(the_gw->browser);
+		int bottom = top + fbtk_get_height(the_gw->browser);
+		int by = st->touch_y < top + PICK_EDGE ? -PICK_STEP :
+			 st->touch_y >= bottom - PICK_EDGE ? PICK_STEP : 0;
+
+		if (by != 0 && st->dragging) {
+			touch_scroll(0, by);
+		}
+		if (screen_to_page(st->touch_x, st->touch_y, &x, &y) &&
+		    (x != touch.x || y != touch.y)) {
+			touch.x = x;
+			touch.y = y;
+			html_page_drag(the_gw->bw, HTML_PAGE_DRAG_PICK_TO,
+				       true, x, y);
+		}
+		return;
+	}
 	case TOUCH_PAGE:
 	case TOUCH_HOLD:
 		if (screen_to_page(st->touch_x, st->touch_y, &x, &y) &&
