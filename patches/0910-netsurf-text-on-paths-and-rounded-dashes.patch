@@ -1,0 +1,476 @@
+diff --git a/content/handlers/html/redraw_border.c b/content/handlers/html/redraw_border.c
+index 12e61ee..7af9126 100644
+--- a/content/handlers/html/redraw_border.c
++++ b/content/handlers/html/redraw_border.c
+@@ -658,6 +658,45 @@ static void rs_inner_side(struct rs_path *pa, const struct rs_corner *c,
+ 	rs_arc(pa, b->icx, b->icy, b->ih, b->iv, rs_mid_start[k], b->si);
+ }
+ 
++/** Where a border's corners are and are split: k is 0 for the top right, then
++ * the bottom right, the bottom left and the top left. */
++static void rs_corners(struct rs_corner c[4], const struct rect *bb,
++		const struct html_corner_radii *radii, const int w[4])
++{
++	static const float k0[4] = { 0, 270, 180, 90 };
++	unsigned int k;
++	float rh[4] = { radii->tr_h, radii->br_h, radii->bl_h,
++			radii->tl_h };
++	float rv[4] = { radii->tr_v, radii->br_v, radii->bl_v,
++			radii->tl_v };
++
++	for (k = 0; k < 4; k++) {
++		bool right = (k == 0 || k == 1), bottom = (k == 1 ||
++				k == 2);
++		float wh = right ? w[1] : w[3];
++		float wv = bottom ? w[2] : w[0];
++		float sgx = right ? -1 : 1, sgy = bottom ? -1 : 1;
++		struct rs_corner *q = &c[k];
++
++		q->ox = right ? bb->x1 : bb->x0;
++		q->oy = bottom ? bb->y1 : bb->y0;
++		q->ix = q->ox + sgx * wh;
++		q->iy = q->oy + sgy * wv;
++		q->rh = rh[k];
++		q->rv = rv[k];
++		q->cx = q->ox + sgx * q->rh;
++		q->cy = q->oy + sgy * q->rv;
++		q->ih = q->rh - wh > 0 ? q->rh - wh : 0;
++		q->iv = q->rv - wv > 0 ? q->rv - wv : 0;
++		q->icx = q->ix + sgx * q->ih;
++		q->icy = q->iy + sgy * q->iv;
++		q->a0 = k0[k];
++		q->a1 = k0[k] + 90;
++		q->so = rs_split(q, q->cx, q->cy, q->rh, q->rv);
++		q->si = rs_split(q, q->icx, q->icy, q->ih, q->iv);
++	}
++}
++
+ /**
+  * Fill the visible sides of a ring between two rounded edges.
+  *
+@@ -672,45 +711,12 @@ rounded_sides(const struct rect *bb, const struct html_corner_radii *radii,
+ 		const int w[4], const bool vis[4], const colour col[4],
+ 		const struct redraw_context *ctx)
+ {
+-	static const float k0[4] = { 0, 270, 180, 90 };
+ 	struct rs_corner c[4];
+ 	static struct rs_path pa;
+ 	unsigned int k, start, run;
+ 	nserror res;
+ 
+-	/* corner k: 0 top right, 1 bottom right, 2 bottom left, 3 top left */
+-	{
+-		float rh[4] = { radii->tr_h, radii->br_h, radii->bl_h,
+-				radii->tl_h };
+-		float rv[4] = { radii->tr_v, radii->br_v, radii->bl_v,
+-				radii->tl_v };
+-
+-		for (k = 0; k < 4; k++) {
+-			bool right = (k == 0 || k == 1), bottom = (k == 1 ||
+-					k == 2);
+-			float wh = right ? w[1] : w[3];
+-			float wv = bottom ? w[2] : w[0];
+-			float sgx = right ? -1 : 1, sgy = bottom ? -1 : 1;
+-			struct rs_corner *q = &c[k];
+-
+-			q->ox = right ? bb->x1 : bb->x0;
+-			q->oy = bottom ? bb->y1 : bb->y0;
+-			q->ix = q->ox + sgx * wh;
+-			q->iy = q->oy + sgy * wv;
+-			q->rh = rh[k];
+-			q->rv = rv[k];
+-			q->cx = q->ox + sgx * q->rh;
+-			q->cy = q->oy + sgy * q->rv;
+-			q->ih = q->rh - wh > 0 ? q->rh - wh : 0;
+-			q->iv = q->rv - wv > 0 ? q->rv - wv : 0;
+-			q->icx = q->ix + sgx * q->ih;
+-			q->icy = q->iy + sgy * q->iv;
+-			q->a0 = k0[k];
+-			q->a1 = k0[k] + 90;
+-			q->so = rs_split(q, q->cx, q->cy, q->rh, q->rv);
+-			q->si = rs_split(q, q->icx, q->icy, q->ih, q->iv);
+-		}
+-	}
++	rs_corners(c, bb, radii, w);
+ 
+ 	/* runs of visible sides of one colour, clockwise, each one shape;
+ 	 * start after a side that is hidden or another colour */
+@@ -779,6 +785,93 @@ rounded_sides(const struct rect *bb, const struct html_corner_radii *radii,
+ 	return NSERROR_OK;
+ }
+ 
++/**
++ * Dashes or dots along one side of a rounded border (VitaSurf), from where
++ * its corners are split with the sides beside it, thinning there with the
++ * ring as a side beside one of no width does: a rounded button's border-bottom
++ * had been a straight line under it.
++ *
++ * \param c   the corners
++ * \param k   which side, clockwise from the top
++ * \param me  it
++ */
++static nserror bd_curved_dashes(const struct redraw_context *ctx,
++		const struct rect *clip, const struct rs_corner c[4],
++		unsigned int k, const struct bd_side *me)
++{
++	const struct rs_corner *q[2] = { &c[(k + 3) % 4], &c[k] };
++	/* across the border: the outer edge, the inner, how far along */
++	struct { float ox, oy, ix, iy, at; } at[2 * 26], on[2 * 26 + 2];
++	float dash, step;
++	struct bd_pen pen;
++	int n = 0, count, i, j, e;
++
++	for (e = 0; e < 2; e++) {
++		float so = e == 0 ? q[e]->so : rs_mid_end[k];
++		float to = e == 0 ? rs_mid_start[k] : q[e]->so;
++		float si = e == 0 ? q[e]->si : rs_mid_end[k];
++		float ti = e == 0 ? rs_mid_start[k] : q[e]->si;
++		int steps = min((int) ((q[e]->rh + q[e]->rv) / 4) + 1, 24);
++
++		for (i = 0; i <= steps; i++, n++) {
++			rs_at(q[e]->cx, q[e]->cy, q[e]->rh, q[e]->rv,
++				so + (to - so) * i / steps,
++				&at[n].ox, &at[n].oy);
++			rs_at(q[e]->icx, q[e]->icy, q[e]->ih, q[e]->iv,
++				si + (ti - si) * i / steps,
++				&at[n].ix, &at[n].iy);
++			at[n].at = n == 0 ? 0 : at[n - 1].at + hypotf(
++				(at[n].ox + at[n].ix - at[n - 1].ox -
++					at[n - 1].ix) / 2,
++				(at[n].oy + at[n].iy - at[n - 1].oy -
++					at[n - 1].iy) / 2);
++		}
++	}
++	if (at[n - 1].at <= 0)
++		return NSERROR_OK;
++
++	bd_pen_down(&pen, ctx, clip, me->strip[0].c);
++	count = bd_spread(at[n - 1].at, me->w, me->dots, false, &dash, &step);
++	for (i = 0, j = 1; i < count; i++) {
++		float from = i * step, to = from + dash;
++		int m = 0, l;
++
++		if (me->dots && me->w > 3)
++			from = to = from + me->w / 2.0f;
++		for (e = 0; e < 2; e++) {
++			float want = e == 0 ? from : min(to, at[n - 1].at), t;
++
++			for (; j < n - 1 && at[j].at < want; j++)
++				if (e == 1)
++					on[m++] = at[j];
++			t = at[j].at > at[j - 1].at ? (want - at[j - 1].at) /
++					(at[j].at - at[j - 1].at) : 1;
++			t = max(0.0f, min(t, 1.0f));
++#define ON(v) on[m].v = at[j - 1].v + (at[j].v - at[j - 1].v) * t
++			ON(ox); ON(oy); ON(ix); ON(iy);
++#undef ON
++			m++;
++		}
++		if (me->dots && me->w > 3) {
++			bd_dot(&pen, (on[0].ox + on[0].ix) / 2,
++				(on[0].oy + on[0].iy) / 2,
++				hypotf(on[0].ox - on[0].ix,
++					on[0].oy - on[0].iy) / 2);
++			continue;
++		}
++		if (bd_path.n + 6 * m + 1 > RS_MAX)
++			bd_pen_up(&pen);
++		bd_path.any = false;
++		for (l = 0; l < m; l++)
++			rs_point(&bd_path, on[l].ox, on[l].oy);
++		while (l-- > 0)
++			rs_point(&bd_path, on[l].ix, on[l].iy);
++		bd_path.p[bd_path.n++] = PLOTTER_PATH_CLOSE;
++	}
++	bd_pen_up(&pen);
++	return pen.res;
++}
++
+ /** The corners of an edge so far inside another. */
+ static struct html_corner_radii bd_inner(const struct html_corner_radii *r,
+ 		float top, float right, float bottom, float left)
+@@ -924,8 +1017,7 @@ static nserror bd_draw(const struct redraw_context *ctx,
+ 		return bd_rounded_dashes(ctx, clip, o, radii, s[0].w,
+ 				s[0].dots, s[0].strip[0].c);
+ 	}
+-	/* dashes on some sides, or that differ, turn no corners */
+-	if (dashed || (radii == NULL && !html_plot_turned(ctx)))
++	if (radii == NULL && (dashed || !html_plot_turned(ctx)))
+ 		return bd_square(ctx, clip, o, s);
+ 	if (radii == NULL)
+ 		radii = &square;
+@@ -941,7 +1033,7 @@ static nserror bd_draw(const struct redraw_context *ctx,
+ 		for (k = 0; k < 4; k++) {
+ 			const struct bd_side *q = &s[rs_side[k]];
+ 
+-			vis[k] = q->shown && layer < q->n;
++			vis[k] = q->shown && !q->dashed && layer < q->n;
+ 			a[k] = vis[k] ? q->strip[layer].a :
+ 					layer > 0 ? q->w : 0;
+ 			w[k] = vis[k] ? q->strip[layer].b - a[k] :
+@@ -963,6 +1055,18 @@ static nserror bd_draw(const struct redraw_context *ctx,
+ 		else
+ 			res = rounded_sides(&r, &in, w, vis, c, ctx);
+ 	}
++	if (dashed && res == NSERROR_OK) {
++		struct rs_corner corner[4];
++		int w[4];
++
++		for (k = 0; k < 4; k++)
++			w[k] = s[rs_side[k]].w;
++		rs_corners(corner, o, radii, w);
++		for (k = 0; k < 4 && res == NSERROR_OK; k++)
++			if (s[rs_side[k]].shown && s[rs_side[k]].dashed)
++				res = bd_curved_dashes(ctx, clip, corner, k,
++						&s[rs_side[k]]);
++	}
+ 	return res;
+ }
+ 
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index c9f17d3..14e4fa0 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -677,6 +677,166 @@ static void svg_text_style(const struct svgtiny_shape *shape, float scale,
+ 	fstyle->background = 0xffffff;
+ }
+ 
++/**
++ * What a run of text is painted with, and how far its baseline is below the
++ * line it is set on (VitaSurf).
++ *
++ * \return false if there is nothing of it to see
++ */
++static bool svg_text_paint(const struct svgtiny_shape *sh, float scale,
++		bool mask, colour mask_colour, plot_font_style_t *fstyle,
++		float *down)
++{
++	float px = sh->text_size * scale;
++	float ascent = 0.93f, descent = 0.24f, line;
++	svgtiny_colour paint = sh->fill;
++	float opacity = sh->fill_opacity;
++
++	if (paint == svgtiny_TRANSPARENT) {
++		/* only outlined: glyphs have no outline to stroke here, so
++		 * they are drawn whole in its colour */
++		paint = sh->stroke;
++		opacity = sh->stroke_opacity;
++	}
++	if (paint == svgtiny_TRANSPARENT || !(opacity > 0.002f))
++		return false;
++	fstyle->foreground = svg_with_alpha(mask ? mask_colour : BGR(paint),
++			opacity);
++
++	/* the baseline it is set on, across the way it runs */
++	if (sh->text_baseline != svgtiny_BASELINE_ALPHABETIC &&
++			!html_font_vertical_metrics(fstyle, &ascent,
++				&descent, &line)) {
++		ascent = 0.93f;
++		descent = 0.24f;
++	}
++	*down = 0;
++	switch (sh->text_baseline) {
++	case svgtiny_BASELINE_ALPHABETIC:
++		break;
++	case svgtiny_BASELINE_MIDDLE:
++		*down = 0.26f * px;
++		break;
++	case svgtiny_BASELINE_CENTRAL:
++		*down = (ascent - descent) / 2 * px;
++		break;
++	case svgtiny_BASELINE_HANGING:
++		*down = 0.8f * ascent * px;
++		break;
++	case svgtiny_BASELINE_TOP:
++		*down = ascent * px;
++		break;
++	case svgtiny_BASELINE_BOTTOM:
++		*down = -descent * px;
++		break;
++	}
++	return true;
++}
++
++/**
++ * Draw a chunk of text along its line (VitaSurf): each character turned the
++ * way the line runs under its middle, and none past either end of it.
++ */
++static void
++svg_redraw_track(const struct svgtiny_diagram *diagram, unsigned int i,
++		unsigned int last, const float transform[6], float scale,
++		const struct redraw_context *ctx, bool mask,
++		colour mask_colour)
++{
++	const struct svgtiny_shape *first = &diagram->shape[i];
++	const float *t = first->text_track;
++	float along = first->text_start * scale, from = 0, seg = 0;
++	float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
++	float more = 0;
++	plot_font_style_t fstyle;
++	unsigned int n, at = 0;
++
++	if (first->text_anchor != svgtiny_ANCHOR_START ||
++			first->text_length > 0) {
++		float all = 0;
++		int chars = 0;
++
++		for (n = i; n <= last; n++) {
++			const struct svgtiny_shape *sh = &diagram->shape[n];
++			int w = 0;
++
++			svg_text_style(sh, scale, &fstyle);
++			if (fstyle.size > 0 && sh->text[0] != '\0')
++				guit->layout->width(&fstyle, sh->text,
++						strlen(sh->text), &w);
++			all += w;
++			for (const char *c = sh->text; *c != '\0'; c++)
++				chars += (*c & 0xc0) != 0x80;
++		}
++		if (first->text_length > 0 && chars > 1) {
++			more = (first->text_length * scale - all) /
++					(chars - 1);
++			all = first->text_length * scale;
++		}
++		if (first->text_anchor != svgtiny_ANCHOR_START)
++			along -= first->text_anchor ==
++					svgtiny_ANCHOR_MIDDLE ? all / 2 : all;
++	}
++
++	for (n = i; n <= last; n++) {
++		const struct svgtiny_shape *sh = &diagram->shape[n];
++		size_t length = strlen(sh->text), c = 0, e;
++		float down = 0;
++		bool seen;
++		int before = 0, w = 0;
++
++		svg_text_style(sh, scale, &fstyle);
++		if (length == 0 || fstyle.size <= 0)
++			continue;
++		seen = svg_text_paint(sh, scale, mask, mask_colour, &fstyle,
++				&down);
++		down += sh->text_down * scale;
++		for (; c < length; c = e, before = w, along += more) {
++			float mid, x, y, dx, dy, half;
++
++			for (e = c + 1; e < length &&
++					(sh->text[e] & 0xc0) == 0x80; e++)
++				;
++			/* where it ends in the run, so that what each is
++			 * rounded by does not add up */
++			guit->layout->width(&fstyle, sh->text, e, &w);
++			half = (w - before) / 2.0f;
++			mid = along + before + half;
++			if (mid < 0 || !seen)
++				continue;
++			while (at + 1 < first->text_track_n &&
++					(at == 0 || from + seg < mid)) {
++				from += seg;
++				x0 = transform[0] * t[2 * at] +
++					transform[2] * t[2 * at + 1] +
++					transform[4];
++				y0 = transform[1] * t[2 * at] +
++					transform[3] * t[2 * at + 1] +
++					transform[5];
++				at++;
++				x1 = transform[0] * t[2 * at] +
++					transform[2] * t[2 * at + 1] +
++					transform[4];
++				y1 = transform[1] * t[2 * at] +
++					transform[3] * t[2 * at + 1] +
++					transform[5];
++				seg = hypotf(x1 - x0, y1 - y0);
++			}
++			if (from + seg < mid)
++				return;
++			if (!(seg > 0) || sh->text[c] == ' ')
++				continue;
++			dx = (x1 - x0) / seg;
++			dy = (y1 - y0) / seg;
++			x = x0 + (mid - from - half) * dx - down * dy;
++			y = y0 + (mid - from - half) * dy + down * dx;
++			html_redraw_turned_text(ctx, &fstyle, x, y, dx, dy,
++					sh->text + c, e - c);
++		}
++		along += w;
++	}
++}
++
+ /**
+  * Draw one chunk of a graphic's text (VitaSurf): the runs from one with
+  * a place of its own to the next such, each after the last, the whole of
+@@ -709,6 +869,11 @@ svg_redraw_text(const struct svgtiny_diagram *diagram, unsigned int i,
+ 			diagram->shape[last + 1].text != NULL &&
+ 			!diagram->shape[last + 1].text_chunk)
+ 		last++;
++	if (first->text_track != NULL) {
++		svg_redraw_track(diagram, i, last, transform, scale, ctx,
++				mask, mask_colour);
++		return last;
++	}
+ 	if (!(len > 0))
+ 		return last;
+ 	dx /= len;
+@@ -746,11 +911,8 @@ svg_redraw_text(const struct svgtiny_diagram *diagram, unsigned int i,
+ 				transform[2] * sh->text_y + transform[4];
+ 		float y = transform[1] * sh->text_x +
+ 				transform[3] * sh->text_y + transform[5];
+-		float px = sh->text_size * scale, down = 0;
+-		float ascent = 0.93f, descent = 0.24f, line;
++		float down;
+ 		size_t length = strlen(sh->text);
+-		svgtiny_colour paint;
+-		float opacity;
+ 		int w = 0;
+ 
+ 		svg_text_style(sh, scale, &fstyle);
+@@ -760,48 +922,12 @@ svg_redraw_text(const struct svgtiny_diagram *diagram, unsigned int i,
+ 		x += along * dx;
+ 		y += along * dy;
+ 		along += w;
+-		paint = sh->fill;
+-		opacity = sh->fill_opacity;
+-		if (paint == svgtiny_TRANSPARENT) {
+-			/* only outlined: glyphs have no outline to stroke
+-			 * here, so they are drawn whole in its colour */
+-			paint = sh->stroke;
+-			opacity = sh->stroke_opacity;
+-		}
+-		if (paint == svgtiny_TRANSPARENT || !(opacity > 0.002f))
++		if (!svg_text_paint(sh, scale, mask, mask_colour, &fstyle,
++				&down))
+ 			continue;
+-
+-		/* the baseline it is set on, across the way it runs */
+-		if (sh->text_baseline != svgtiny_BASELINE_ALPHABETIC &&
+-				!html_font_vertical_metrics(&fstyle, &ascent,
+-					&descent, &line)) {
+-			ascent = 0.93f;
+-			descent = 0.24f;
+-		}
+-		switch (sh->text_baseline) {
+-		case svgtiny_BASELINE_ALPHABETIC:
+-			break;
+-		case svgtiny_BASELINE_MIDDLE:
+-			down = 0.26f * px;
+-			break;
+-		case svgtiny_BASELINE_CENTRAL:
+-			down = (ascent - descent) / 2 * px;
+-			break;
+-		case svgtiny_BASELINE_HANGING:
+-			down = 0.8f * ascent * px;
+-			break;
+-		case svgtiny_BASELINE_TOP:
+-			down = ascent * px;
+-			break;
+-		case svgtiny_BASELINE_BOTTOM:
+-			down = -descent * px;
+-			break;
+-		}
+ 		x -= down * dy;
+ 		y += down * dx;
+ 
+-		fstyle.foreground = svg_with_alpha(mask ? mask_colour :
+-				BGR(paint), opacity);
+ 		if (dx > 0.9999f)
+ 			ctx->plot->text(ctx, &fstyle, (int) floorf(x + 0.5f),
+ 					(int) floorf(y + 0.5f), sh->text,

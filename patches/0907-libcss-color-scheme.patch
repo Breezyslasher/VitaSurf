@@ -1,0 +1,308 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 29a070d..1a07cdd 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -284,6 +284,12 @@ css_error css_computed_format_list_style(
+  * \return CSS_OK on success; CSS_INVALID for a style with no symbols,
+  *         such as none
+  */
++/**
++ * Whether an element is in the dark (VitaSurf): its color-scheme, or that of
++ * what it is in, is dark, or either and dark is what the user wants.
++ */
++bool css_computed_dark(const css_computed_style *style);
++
+ /**
+  * A custom property's value on an element, as written (VitaSurf): the
+  * element's own declaration or the nearest ancestor's, then the
+diff --git a/include/libcss/types.h b/include/libcss/types.h
+index 11b1cc7..876f3a8 100644
+--- a/include/libcss/types.h
++++ b/include/libcss/types.h
+@@ -259,6 +259,9 @@ typedef struct css_media {
+ 	css_fixed inverted_colors; /** boolean: {0|1} */
+ 
+ 	lwc_string *prefers_color_scheme; /* "light", "dark" */
++	/* the root's color-scheme where no rule gives it one, as a page's
++	 * <meta name="color-scheme"> has it, or NULL (VitaSurf) */
++	lwc_string *color_scheme;
+ 	bool reduced_motion; /* prefers-reduced-motion: reduce (VitaSurf) */
+ 
+ 	/* Interaction media features */
+diff --git a/src/parse/language.c b/src/parse/language.c
+index c7ceafb..de9a2bd 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -822,6 +822,20 @@ static css_error propRuleCommit(css_language *c)
+ 	return error;
+ }
+ 
++/** Whether a value has a light-dark(), which goes by the element's
++ * color-scheme and so waits for the element as a var() does (VitaSurf). */
++static bool vectorHasLightDark(const parserutils_vector *vector, int32_t ctx)
++{
++	const css_token *t;
++
++	while ((t = parserutils_vector_peek(vector, ctx++)) != NULL) {
++		if (t->type == CSS_TOKEN_FUNCTION &&
++				nameIs(t->idata, "light-dark"))
++			return true;
++	}
++	return false;
++}
++
+ /**
+  * Hold a declaration over for the cascade (VitaSurf).
+  *
+@@ -1041,6 +1055,64 @@ static bool vectorHasVar(const parserutils_vector *vector, int32_t ctx)
+ 	return false;
+ }
+ 
++/* the variable an element's color-scheme is inherited as, whose name no page
++ * can write, and what it is (VitaSurf) */
++static lwc_string *scheme_name;
++static css_token scheme_word[2];
++/* and whether any has been dark: nothing is looked up before */
++static bool scheme_dark_met;
++
++/* exported interface documented in language.h */
++css_error css__color_scheme_set(css_custom_map **map, lwc_string *value,
++		bool prefer_dark)
++{
++	const char *s = lwc_string_data(value);
++	size_t len = lwc_string_length(value), i, n;
++	bool light = false, dark = false;
++
++	if (scheme_name == NULL) {
++		static const char *const word[2] = { "light", "dark" };
++
++		for (i = 0; i < 2; i++) {
++			if (scheme_word[i].idata != NULL)
++				continue;
++			if (lwc_intern_string(word[i], strlen(word[i]),
++					&scheme_word[i].idata) != lwc_error_ok)
++				return CSS_NOMEM;
++			scheme_word[i].type = CSS_TOKEN_IDENT;
++			scheme_word[i].data.data = (uint8_t *) lwc_string_data(
++					scheme_word[i].idata);
++			scheme_word[i].data.len = strlen(word[i]);
++		}
++		if (lwc_intern_string(" color-scheme", 13, &scheme_name) !=
++				lwc_error_ok)
++			return CSS_NOMEM;
++	}
++
++	for (i = 0; i < len; i += n + 1) {
++		for (n = 0; i + n < len && s[i + n] != ' '; n++)
++			;
++		light |= n == 5 && strncasecmp(s + i, "light", 5) == 0;
++		dark |= n == 4 && strncasecmp(s + i, "dark", 4) == 0;
++		if (n == 7 && strncasecmp(s + i, "inherit", 7) == 0)
++			return CSS_OK;
++	}
++	dark = dark && (prefer_dark || !light);
++	scheme_dark_met |= dark;
++	return css__custom_map_set(map, scheme_name,
++			&scheme_word[dark ? 1 : 0], 1, 0, false, false);
++}
++
++/* exported interface documented in language.h */
++bool css__color_scheme_dark(const css_custom_map *map)
++{
++	const css_custom_entry *e = NULL;
++
++	if (scheme_dark_met && map != NULL)
++		e = css__custom_map_get(map, scheme_name);
++	return e != NULL && e->tokens == &scheme_word[1];
++}
++
+ /**
+  * Append tokens[0..n) to out, replacing var() references.
+  *
+@@ -1456,6 +1528,7 @@ css_error css__language_compile_deferred(css_language *c,
+ 	css_error error;
+ 	int32_t sctx = 0;
+ 	int i;
++	bool dark;
+ 
+ 	if (c == NULL || decl == NULL || decl->property == NULL ||
+ 			out == NULL) {
+@@ -1502,7 +1575,9 @@ css_error css__language_compile_deferred(css_language *c,
+ 		return error;
+ 
+ 	/* the same values as last time: the same bytecode will do */
++	dark = css__color_scheme_dark(map);
+ 	if (decl->cache_valid && decl->cached != NULL && !c->subst_over &&
++			decl->cache_dark == dark &&
+ 			decl->cache_n == c->subst_n &&
+ 			memcmp(decl->cache_key, c->subst_key,
+ 				c->subst_n * sizeof(c->subst_key[0])) == 0) {
+@@ -1531,7 +1606,9 @@ css_error css__language_compile_deferred(css_language *c,
+ 		return error;
+ 	}
+ 
++	c->dark = dark;
+ 	error = handler(c, subst, &sctx, style);
++	c->dark = false;
+ 	if (error == CSS_OK && (style->used == 0 || keeps_text_too(
+ 			c->strings[FIRST_PROP + decl->prop_index - 1])))
+ 		error = keep_declaration(c, style, subst, 0, sctx,
+@@ -1565,6 +1642,7 @@ css_error css__language_compile_deferred(css_language *c,
+ 				c->subst_n * sizeof(c->subst_key[0]));
+ 		decl->cache_n = (uint8_t) c->subst_n;
+ 		decl->cache_valid = true;
++		decl->cache_dark = dark;
+ 	} else {
+ 		decl->cache_valid = false;
+ 	}
+@@ -2928,7 +3006,9 @@ css_error handleDeclaration(css_language *c, const parserutils_vector *vector)
+ 		if (ruleIsRootLike(c, rule))
+ 			return storeCustomProperty(ident->idata, vector, ctx);
+ 		return CSS_OK;
+-	} else if (rule->type == CSS_RULE_SELECTOR && vectorHasVar(vector, ctx)) {
++	} else if (rule->type == CSS_RULE_SELECTOR &&
++			(vectorHasVar(vector, ctx) ||
++			 vectorHasLightDark(vector, ctx))) {
+ 		parserutils_vector *subst = NULL;
+ 		int32_t sctx = 0;
+ 
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 0c70846..76157ef 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -125,6 +125,10 @@ typedef struct css_language {
+ 	uint32_t prop_n_initial;
+ 	int prop_inherits;		/**< -1 until given, then 0 or 1 */
+ 	int prop_syntax;		/**< -1 until given, 1 for "*" */
++
++	/** light-dark() is its second colour: the element the declaration
++	 * being compiled is for has a dark color-scheme (VitaSurf) */
++	bool dark;
+ } css_language;
+ 
+ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+@@ -164,6 +168,20 @@ void css__language_subst_scope(const css_stylesheet *const *sheets,
+ 
+ css_error css__language_destroy(css_language *language);
+ 
++/**
++ * Give an element's variables the color-scheme it declares, for what is in it
++ * to inherit with them (VitaSurf): light-dark() goes by it.
++ *
++ * \param map          the element's, as css__custom_map_set takes it
++ * \param value        color-scheme's, as written
++ * \param prefer_dark  whether the user wants dark pages
++ */
++css_error css__color_scheme_set(struct css_custom_map **map,
++		lwc_string *value, bool prefer_dark);
++
++/** Whether what an element's variables came down with is dark. */
++bool css__color_scheme_dark(const struct css_custom_map *map);
++
+ /******************************************************************************
+  * Helper functions                                                           *
+  ******************************************************************************/
+diff --git a/src/parse/properties/utils.c b/src/parse/properties/utils.c
+index 9c0e103..0d86c37 100644
+--- a/src/parse/properties/utils.c
++++ b/src/parse/properties/utils.c
+@@ -2630,9 +2630,8 @@ css_error css__parse_colour_specifier(css_language *c,
+ 				goto invalid;
+ 			}
+ 		} else if (fn_name_is(token->idata, "light-dark", 10)) {
+-			/* light-dark(<light>, <dark>): this browser renders
+-			 * the light scheme (VitaSurf), so the first colour
+-			 * is the value and the second is parsed and dropped */
++			/* light-dark(<light>, <dark>) (VitaSurf): by the
++			 * color-scheme of the element it is compiled for */
+ 			uint16_t kind;
+ 			uint32_t dark;
+ 
+@@ -2649,6 +2648,8 @@ css_error css__parse_colour_specifier(css_language *c,
+ 					&kind, &dark) != CSS_OK) {
+ 				goto invalid;
+ 			}
++			if (c->dark)
++				*result = dark;
+ 			consumeWhitespace(vector, ctx);
+ 			if (!tokenIsChar(parserutils_vector_iterate(vector,
+ 					ctx), ')')) {
+diff --git a/src/select/computed.c b/src/select/computed.c
+index def1e3e..64d3a05 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -4769,6 +4769,12 @@ static bool custom_emit(const css_computed_style *style,
+ }
+ 
+ /* exported interface documented in libcss/computed.h */
++/* exported interface documented in libcss/computed.h */
++bool css_computed_dark(const css_computed_style *style)
++{
++	return style != NULL && css__color_scheme_dark(style->custom);
++}
++
+ css_error css_computed_custom_property(const css_computed_style *style,
+ 		lwc_string *name, char *buffer, size_t buffer_length,
+ 		size_t *value_length)
+diff --git a/src/select/select.c b/src/select/select.c
+index 8c36293..4b3cf77 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -3125,6 +3125,33 @@ css_error css_select_ctx_build_index(css_select_ctx *ctx,
+ 	return error;
+ }
+ 
++/**
++ * Give an element's variables the color-scheme it declares, or the root the
++ * page's (VitaSurf).
++ */
++static css_error note_color_scheme(css_select_ctx *ctx,
++		css_select_state *state)
++{
++	const css_media *media = state->media;
++	lwc_string *value = ctx->parent_style == NULL && media != NULL ?
++			media->color_scheme : NULL;
++	uint32_t i;
++
++	for (i = 0; i < state->n_kept; i++) {
++		const struct kept_won *k = &state->kept[i];
++
++		if (k->pseudo == CSS_PSEUDO_ELEMENT_NONE && k->value != NULL &&
++				lwc_string_length(k->name) == 12 &&
++				memcmp(lwc_string_data(k->name),
++					"color-scheme", 12) == 0)
++			value = k->value;
++	}
++	return value == NULL ? CSS_OK : css__color_scheme_set(&state->custom,
++			value, media != NULL &&
++			media->prefers_color_scheme != NULL &&
++			lwc_string_length(media->prefers_color_scheme) == 4);
++}
++
+ /**
+  * Select a style for the given node
+  *
+@@ -3586,6 +3613,11 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 
+ 	SELECT_PHASE(css_select_us_match);
+ 
++	/* its color-scheme, which goes down with its variables (VitaSurf) */
++	error = note_color_scheme(ctx, &state);
++	if (error != CSS_OK)
++		goto cleanup;
++
+ 	/* Declarations that were waiting on the variables (VitaSurf) */
+ 	error = apply_deferred(ctx, &state);
+ 	SELECT_PHASE(css_select_us_deferred);
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index a3f1e5f..d3ee218 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -191,6 +191,7 @@ typedef struct css_deferred_decl {
+ 	uint16_t prop_index;	/**< property handler + 1, 0 until known */
+ 	uint8_t cache_n;	/**< lookups in cache_key, or 0 for none */
+ 	bool cache_valid;	/**< cached matches cache_key */
++	bool cache_dark;	/**< and is of a dark color-scheme */
+ 	uintptr_t cache_key[CSS_DEFERRED_KEY_MAX];
+ 	css_style *cached;	/**< owned; the caller must not destroy it */
+ 	/** what it computes to when a var() cannot be resolved: unset,

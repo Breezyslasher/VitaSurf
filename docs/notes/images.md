@@ -112,3 +112,7 @@ The fetch begun as an image goes into the document is the one it is shown by, bo
 ### A changed `alt` (patch 0893)
 
 An image's `alt` set by script is no reason to build anything again: with a picture there, or one on its way, nothing changes, as the text is read when that fails (`box_image_gone`), and with none its text is put in its box and laid out (`box_image_alt_changed`). It had the whole page built again, which cnn.com paid twice a load, 2 s each on the Vita. Test: `tests/layout/img-alt-later.html`.
+
+### Text along a path (patches 0909, 0910)
+
+A `<textPath>` had been drawn as a `<tspan>`, straight from where it stood. libsvgtiny gives a chunk of text the outline of the `<path>` it names, flattened to at most 1024 points (`text_track`; browsers follow no other shape), with its `startOffset`, `textLength` and the `dy` so far, and `svg_redraw_track` in `image/svg.c` stands each character on it, turned the way the line runs under its middle, none past either end. Round badges and MDN's head are made of it. `tests/paint/text-on-path.html`.

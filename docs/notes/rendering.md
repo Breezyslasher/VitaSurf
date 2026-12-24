@@ -304,3 +304,7 @@ What starts a stacking context for what it is, not for where it is, is `html_box
 ### Floats in positioned boxes (patch 0902)
 
 A float is held by the block formatting context round it and painted by that, before the positioned boxes, so a `position: relative` box with a background was painted over the floats in it: Bootstrap 3's navigation bar was empty but for its own positioned links. Every box that is painted later than what is round it (positioned, or `box_isolates`) now paints the floats in it itself (`box_groups_floats`), as faded and turned ones did. Layout marks the boxes floats are held through (`floats_through`), so others look for none. `tests/paint/floats-in-positioned.html`.
+
+### Dashes on some sides of a rounded border (patch 0910)
+
+A dashed or dotted border on some of a rounded box's sides was drawn straight, corners and all, and had the solid sides beside it straight too: php.net's rounded button had a dotted line across under it. `bd_curved_dashes` cuts each dash out of the side's part of the ring, between the outer edge and the inner one, so it thins into the corners as a solid side does. `tests/paint/rounded-dashes.html`.
