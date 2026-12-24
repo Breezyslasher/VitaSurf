@@ -108,6 +108,12 @@ function reflectsOn(el,prop){
  r=REFLECT_TAG[t];
  if(r===undefined)r=REFLECT_TAG[t]=HTML_TAGS.indexOf(' '+t+' ')>=0;
  return r;}
+/* An address with its query in the document's encoding, as the HTML standard
+   resolves those a document gives (VitaSurf): only where it is not ASCII
+   can that be another address */
+function docQuery(u){
+ u=String(u);
+ return /\?[^#]*[^\x00-\x7f]/.test(u)?NV.__vitaDocQuery(u):u;}
 /* A URL attribute's value resolved against the base, kept while the base
  * is the same (VitaSurf). A module preloader compares each module with
  * every <link>'s href, and each read parsed the URL again: nytimes.com
@@ -118,7 +124,7 @@ function resolveURL(v){
  if(b!==URL_RESOLVED_BASE){URL_RESOLVED.clear();URL_RESOLVED_BASE=b;}
  r=URL_RESOLVED.get(v);
  if(r!==undefined)return r;
- try{r=new URL(v,b).href;}catch(e){r=v;}
+ try{r=new URL(docQuery(v),b).href;}catch(e){r=v;}
  if(URL_RESOLVED.size>=4096)URL_RESOLVED.clear();
  URL_RESOLVED.set(v,r);
  return r;}
@@ -1351,7 +1357,7 @@ function hashChanged(from,to){
   if(typeof f!=='function')return;
   Object.defineProperty(location,k,{configurable:true,writable:true,value:function(v){
    var abs,h=location.href;
-   try{abs=new URL(String(v),D.baseURI||h).href;}catch(e){abs='';}
+   try{abs=new URL(docQuery(v),D.baseURI||h).href;}catch(e){abs='';}
    if(abs&&sameDocFragment(h,abs)){goTo(abs,k==='replace');return;}
    NV.__vitaHref=null;return f.call(location,v);}});});
  Object.defineProperty(location,'hash',{configurable:true,
@@ -4131,7 +4137,7 @@ send:function(body){
   return;}
  /* how its cookies go: a fetch()'s own way (_how), else as
     withCredentials says */
- this._id=NV.__vitaFetch(this._u,this._m,hs,data,this.timeout|0,done,undefined,
+ this._id=NV.__vitaFetch(this._how===undefined?docQuery(this._u):this._u,this._m,hs,data,this.timeout|0,done,undefined,
   this._how!==undefined?this._how:this.withCredentials?2:0);
  if(!this._id)setTimeout(function(){done(0,'',new ArrayBuffer(0),'request refused','');},0);},
 abort:function(){
@@ -4718,7 +4724,7 @@ function controlDisabled(e){
 /* constructing the entry list: null while the form is already building
    one (a formdata listener that asks again) */
 var BUILDING=new WeakSet();
-function formEntryList(form,submitter){
+function formEntryList(form,submitter,enc){
  if(BUILDING.has(form))return null;
  var out=[];
  formControls(form,true).forEach(function(e){
@@ -4743,7 +4749,7 @@ function formEntryList(form,submitter){
    if(!fl.length)out.push([n,new W.File([],'',{type:'application/octet-stream'})]);
    else fl.forEach(function(f){out.push([n,f]);});
    return;}
-  if(tag==='INPUT'&&t==='hidden'&&n.toLowerCase()==='_charset_'){out.push([n,'UTF-8']);return;}
+  if(tag==='INPUT'&&t==='hidden'&&n.toLowerCase()==='_charset_'){out.push([n,enc||'UTF-8']);return;}
   out.push([n,String(e.value)]);
   var dn=OWN_GET.call(e,'dirname');
   if(dn&&(tag==='TEXTAREA'||(tag==='INPUT'&&/^(|text|search|tel|url|email|password)$/.test(t))))
@@ -4758,11 +4764,21 @@ function formEntryList(form,submitter){
  return fd._p;}
 /* newlines as CRLF, as each encoding has a form's names and values */
 function formCRLF(s){return String(s).replace(/\r\n|\r|\n/g,'\r\n');}
-/* application/x-www-form-urlencoded: UTF-8, spaces as +, and every byte
+/* what a form is sent in: the first encoding its accept-charset names, else
+   its document's, and UTF-8 for a UTF-16 one */
+function formCharset(form){
+ var a=OWN_GET.call(form,'accept-charset'),n=null;
+ if(a!==null)a.split(/[\t\n\f\r ]+/).some(function(l){return l!==''&&(n=NV.__vitaCharset(l))!==null;});
+ else n=NV.__vitaEncoding();
+ return !n||/^UTF-/i.test(n)?'UTF-8':n;}
+/* text in an encoding, UTF-8 where none is given */
+function encodeText(s,enc){
+ return enc&&enc!=='UTF-8'?NV.__vitaCharsetEncode(enc,s):NV.__vitaUtf8Encode(String(s));}
+/* application/x-www-form-urlencoded: spaces as +, and every byte
    but letters, digits and *-._ escaped; a File is its name */
-function formUrlencoded(list,crlf){
- var enc=new TextEncoder(),hex='0123456789ABCDEF';
- function one(s){var b=enc.encode(crlf?formCRLF(s):s),o='',i,c;
+function formUrlencoded(list,crlf,enc){
+ var hex='0123456789ABCDEF';
+ function one(s){var b=encodeText(crlf?formCRLF(s):s,enc),o='',i,c;
   for(i=0;i<b.length;i++){c=b[i];
    if(c===0x20)o+='+';
    else if((c>=0x30&&c<=0x39)||(c>=0x41&&c<=0x5a)||(c>=0x61&&c<=0x7a)||c===0x2a||c===0x2d||c===0x2e||c===0x5f)o+=String.fromCharCode(c);
@@ -4771,9 +4787,9 @@ function formUrlencoded(list,crlf){
  return list.map(function(p){var v=p[1];
   return one(p[0])+'='+one(W.File&&v instanceof W.File?v.name:v);}).join('&');}
 /* multipart/form-data, with a boundary as Chrome makes one */
-function formMultipart(list){
+function formMultipart(list,cs){
  var chars='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789AB',
-  r=new Uint8Array(16),bd='----WebKitFormBoundary',i,enc=new TextEncoder(),parts=[],total=0;
+  r=new Uint8Array(16),bd='----WebKitFormBoundary',i,enc={encode:function(s){return encodeText(s,cs);}},parts=[],total=0;
  try{W.crypto.getRandomValues(r);}catch(e){for(i=0;i<16;i++)r[i]=Math.random()*256|0;}
  for(i=0;i<16;i++)bd+=chars[r[i]&63];
  function esc(s){return s.replace(/\n/g,'%0A').replace(/\r/g,'%0D').replace(/"/g,'%22');}
@@ -4961,19 +4977,15 @@ W.TextEncoder.prototype.encode=function(s){
    U+FFFD, and React's server component reader, which decodes its text
    rows so, read text that was not the server's. */
 var TD_STATE=new WeakMap();
-var TD_UTF8={'utf-8':1,'utf8':1,'unicode-1-1-utf-8':1,'unicode11utf8':1,
- 'unicode20utf8':1,'x-unicode20utf8':1};
-var TD_UTF16LE={'utf-16':1,'utf-16le':1,'csunicode':1,'iso-10646-ucs-2':1,
- 'ucs-2':1,'unicode':1,'unicodefeff':1};
 W.TextDecoder=function(label,options){
- var l=label===undefined?'utf-8':String(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'').toLowerCase();
- if(TD_UTF8[l])l='utf-8';
- else if(TD_UTF16LE[l])l='utf-16le';
- else if(l==='unicodefffe')l='utf-16be';
- this.encoding=l;
+ var l=label===undefined?'utf-8':String(label).replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'').toLowerCase(),
+  name=l==='utf-8'?'UTF-8':NV.__vitaCharset(l);
+ if(name===null)
+  throw new RangeError("Failed to construct 'TextDecoder': The encoding label provided ('"+label+"') is invalid.");
+ this.encoding=name.toLowerCase();
  this.fatal=!!(options&&options.fatal);
  this.ignoreBOM=!!(options&&options.ignoreBOM);
- TD_STATE.set(this,{pend:null,started:false});};
+ TD_STATE.set(this,{pend:null,started:false,name:name});};
 /* where a stream's UTF-8 may be cut: the start of an incomplete but so
    far valid sequence at the end, or n */
 function utf8Cut(v){
@@ -4991,7 +5003,7 @@ function utf8Cut(v){
  return k;}
 W.TextDecoder.prototype.decode=function(b,options){
  var st=TD_STATE.get(this);
- if(!st){st={pend:null,started:false};TD_STATE.set(this,st);}
+ if(!st)throw new TypeError('Illegal invocation');
  var stream=!!(options&&options.stream);
  var v,out=[],i=0,n,c,cp,need,m;
  if(b===undefined||b===null)v=new Uint8Array(0);
@@ -5007,22 +5019,19 @@ W.TextDecoder.prototype.decode=function(b,options){
  n=v.length;
  var bom=!this.ignoreBOM&&!st.started;
  if(!stream){st.started=false;}
- if(this.encoding==='utf-16le'||this.encoding==='utf-16be'){
-  var be=this.encoding==='utf-16be',e=n-(n&1),u;
-  if(stream&&e>=2){
-   u=be?(v[e-2]<<8)|v[e-1]:v[e-2]|(v[e-1]<<8);
-   if(u>=0xd800&&u<=0xdbff)e-=2;}
-  if(stream){if(e<n)st.pend=v.slice(e);if(e>0)st.started=true;}
-  for(;i+1<n&&i<e;i+=2){
-   u=be?(v[i]<<8)|v[i+1]:v[i]|(v[i+1]<<8);
-   if(i===0&&bom&&u===0xfeff)continue;
-   out.push(u);}
-  if(!stream&&(n&1))out.push(0xfffd);
-  return joinCodes(out);}
- if(this.encoding==='iso-8859-1'||this.encoding==='latin1'||
-    this.encoding==='windows-1252'){
-  for(;i<n;i++)out.push(v[i]);
-  return joinCodes(out);}
+ if(this.encoding!=='utf-8'){
+  /* the Encoding Standard's other encodings, in C. ISO-2022-JP's bytes mean
+     what the last escape before them says, so its stream is read whole */
+  if(stream&&st.name==='ISO-2022-JP'){st.pend=v.slice();return '';}
+  if(n>1&&/^UTF-16/.test(st.name)){
+   /* a byte order mark, where the stream starts */
+   if(bom&&(v[st.name==='UTF-16LE'?0:1]===0xff)&&v[st.name==='UTF-16LE'?1:0]===0xfe){v=v.subarray(2);n-=2;}
+   if(stream)st.started=true;}
+  m=NV.__vitaCharsetDecode(st.name,v,this.fatal,stream);
+  if(m===undefined)throw new TypeError("Failed to execute 'decode' on 'TextDecoder': The encoded data was not valid.");
+  if(!stream)return m;
+  if(m[1])st.pend=v.slice(n-m[1]);
+  return m[0];}
  if(stream){
   var cut=utf8Cut(v);
   if(cut<n){st.pend=v.slice(cut);v=v.subarray(0,cut);n=cut;}
@@ -6288,7 +6297,7 @@ Object.defineProperty(P,'scrollParent',{configurable:true,get:function(){return 
 /* formAction reflects as a URL, and falls back to the form's action. */
 Object.defineProperty(P,'formAction',{configurable:true,get:function(){
  var v=OWN_GET.call(this,'formaction');if(v===null||v==='')return D.baseURI;
- try{return new URL(v,D.baseURI).href;}catch(e){return v;}},
+ try{return new URL(docQuery(v),D.baseURI).href;}catch(e){return v;}},
  set:function(v){OWN_SET.call(this,'formaction',String(v));}});
 /* ElementInternals, for custom elements (VitaSurf). Everything is read
    when asked, not when the internals are made: a Web Awesome control
@@ -6766,7 +6775,7 @@ function tokenList(el,a){
 function isURLEl(el){var t=el.tagName;return t==='A'||t==='AREA';}
 function urlOf(el){
  var h=OWN_GET.call(el,'href');if(h===null)return null;
- try{return new URL(h,D.baseURI);}catch(e){return null;}}
+ try{return new URL(docQuery(h),D.baseURI);}catch(e){return null;}}
 /* On anything that is not a link these are the page's own property to
  * use, so an assignment keeps what it was given rather than vanishing. */
 ['protocol','username','password','hostname','port','pathname','search','hash'].forEach(function(k){
@@ -7846,7 +7855,7 @@ function formSubmit(form,submitter,fromMethod){
    dlg.close(String(submitter.value));
   else dlg.close();
   return;}
- var list=formEntryList(form,submitter);
+ var enc=formCharset(form),list=formEntryList(form,submitter,enc);
  if(list===null||!inDocument(form))return;
  var action=attr('action','formaction'),u;
  try{u=new URL(action===null||action===''?D.URL:action,D.baseURI);}catch(e){return;}
@@ -7858,14 +7867,14 @@ function formSubmit(form,submitter,fromMethod){
   target=bt?OWN_GET.call(bt,'target'):'';}
  var win=targetWindow(target),scheme=u.protocol,href=u.href,body=null,type=null;
  if(method==='post'&&(scheme==='http:'||scheme==='https:')){
-  if(enctype==='multipart/form-data'){var mp=formMultipart(list);body=mp.body;type=mp.type;}
-  else if(enctype==='text/plain'){body=formTextPlain(list);type='text/plain';}
-  else{body=formUrlencoded(list,true);type='application/x-www-form-urlencoded';}}
+  if(enctype==='multipart/form-data'){var mp=formMultipart(list,enc);body=mp.body;type=mp.type;}
+  else if(enctype==='text/plain'){body=encodeText(formTextPlain(list),enc).buffer;type='text/plain';}
+  else{body=formUrlencoded(list,true,enc);type='application/x-www-form-urlencoded';}}
  else if(method==='get'&&/^(https?|ftp|data|file):$/.test(scheme)){
   /* the entries replace the action's query, whatever the enctype */
   var pre=href.split('#')[0],q=pre.indexOf('?');
   if(q>=0)pre=pre.slice(0,q);
-  href=pre+'?'+formUrlencoded(list,true)+u.hash;}
+  href=pre+'?'+formUrlencoded(list,true,enc)+u.hash;}
  if(!NV.__vitaPolicy('form',href,null))return;
  /* Navigating in the middle of a dispatch tears down the page the
     dispatch is walking; let the current task finish first. */
@@ -8103,7 +8112,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    var u;
    v=String(v);
    if(/^\s*javascript:/i.test(v)){var g=mine('location');if(g)g.location.href=v;return;}
-   try{u=new URL(v,D.baseURI).href;}
+   try{u=new URL(docQuery(v),D.baseURI).href;}
    catch(e){throw new DOMException("Failed to set the 'href' property on 'Location': '"+v+"' is not a valid URL.",'SyntaxError');}
    NV.__vitaWinGo(id,u);}
   /* the document of a window with no page: what is written is its page's */
@@ -8210,7 +8219,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    t=name.toLowerCase(),f=String(features===undefined||features===null?'':features),w,id,alone;
   url=url===undefined?'':String(url);
   if(url!==''){
-   try{abs=new URL(url,D.baseURI).href;}
+   try{abs=new URL(docQuery(url),D.baseURI).href;}
    catch(e){throw new DOMException("Failed to execute 'open' on 'Window': Unable to open a window with invalid URL '"+url+"'.",'SyntaxError');}}
   alone=/(?:^|[\s,])(?:noopener|noreferrer)(?:\s*=\s*(?:1|yes|true))?(?=[\s,]|$)/i.test(f);
   if(t==='_self'||t==='_parent'||t==='_top'){

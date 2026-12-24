@@ -1,0 +1,25 @@
+diff --git a/bindings/hubbub/parser.c b/bindings/hubbub/parser.c
+index 25b8b96..6f29a73 100644
+--- a/bindings/hubbub/parser.c
++++ b/bindings/hubbub/parser.c
+@@ -1461,10 +1461,18 @@ dom_hubbub_error dom_hubbub_parser_completed(dom_hubbub_parser *parser)
+ const char *dom_hubbub_parser_get_encoding(dom_hubbub_parser *parser,
+ 		dom_hubbub_encoding_source *source)
+ {
++	const char *found = NULL;
++	hubbub_charset_source from;
++
+ 	*source = parser->encoding_source;
+ 
+-	return parser->encoding != NULL ? parser->encoding
+-					: "Windows-1252";
++	/* what the parser found by itself, from a byte order mark or a meta
++	 * element it has not come to yet (VitaSurf) */
++	if (parser->encoding == NULL && parser->parser != NULL)
++		found = hubbub_parser_read_charset(parser->parser, &from);
++
++	return parser->encoding != NULL ? parser->encoding :
++			found != NULL && from != HUBBUB_CHARSET_UNKNOWN ? found : "windows-1252";
+ }
+ 
+ /**

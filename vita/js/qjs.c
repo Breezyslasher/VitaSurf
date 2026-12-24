@@ -37,6 +37,7 @@
 #include "qjs_jit.h"
 #include <libcss/libcss.h>
 
+#include "utils/charset.h"
 #include "utils/errors.h"
 #include "utils/case_map.h"
 #include "utils/utils.h"
@@ -9322,7 +9323,7 @@ static JSValue win_vita_encoding(JSContext *ctx, JSValueConst this_val,
 
 	(void)this_val; (void)argc; (void)argv;
 	if (thread != NULL && thread->htmlc != NULL) {
-		enc = thread->htmlc->encoding;
+		enc = html_get_encoding(thread->htmlc);
 	}
 	return enc != NULL ? JS_NewString(ctx, enc) : JS_NULL;
 }
@@ -10565,7 +10566,7 @@ static JSValue win_navigate(JSContext *ctx, jsthread *thread, const char *href)
 	 * would otherwise be resolved against the page before it.
 	 */
 	if (thread->htmlc != NULL && thread->htmlc->base_url != NULL) {
-		nsurl_join(thread->htmlc->base_url, href, &url);
+		html_url_join(thread->htmlc, href, &url);
 	} else if (browser_window_get_url(thread->win, false, &cur) ==
 			NSERROR_OK && cur != NULL) {
 		nsurl_join(cur, href, &url);
@@ -19645,6 +19646,125 @@ static JSValue win_vita_utf8_decode(JSContext *ctx, JSValueConst this_val,
 		i += need + 1;
 	}
 	return JS_NewStringLen(ctx, (const char *)p + start, n - start);
+}
+
+/*
+ * __vitaCharset(label): the encoding a label names, null if none that can be
+ * read (VitaSurf).
+ */
+static JSValue win_vita_charset(JSContext *ctx, JSValueConst this_val,
+				int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	const char *label, *name;
+	size_t len;
+
+	(void)this_val; (void)argc;
+	label = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (label == NULL) return JS_EXCEPTION;
+	name = charset_from_label(label, len);
+	JS_FreeCString(ctx, label);
+	return name != NULL ? JS_NewString(ctx, name) : JS_NULL;
+}
+
+/*
+ * __vitaCharsetDecode(name, u8, strict, more): the text of a Uint8Array in an
+ * encoding __vitaCharset gave, or undefined if strict and it is not valid.
+ * With more to come, an array of it and of the number of bytes at the end
+ * that are the start of a character.
+ */
+static JSValue win_vita_charset_decode(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	bool more = JS_ToBool(ctx, argv[3]);
+	const char *name;
+	uint8_t *p, *utf8 = NULL;
+	size_t n = 0, len = 0, held = 0;
+	JSValue text, pair;
+	nserror err;
+
+	(void)this_val; (void)argc;
+	p = JS_GetUint8Array(ctx, &n, argv[1]);
+	if (p == NULL) return JS_EXCEPTION;
+	name = JS_ToCString(ctx, argv[0]);
+	if (name == NULL) return JS_EXCEPTION;
+	err = charset_decode(p, n, name, JS_ToBool(ctx, argv[2]),
+			     more ? &held : NULL, &utf8, &len);
+	JS_FreeCString(ctx, name);
+	if (err == NSERROR_NOMEM) return JS_ThrowOutOfMemory(ctx);
+	if (err != NSERROR_OK) return JS_UNDEFINED;
+	text = JS_NewStringLen(ctx, (const char *)utf8, len);
+	free(utf8);
+	if (!more || JS_IsException(text)) return text;
+	pair = JS_NewArray(ctx);
+	if (JS_IsException(pair)) {
+		JS_FreeValue(ctx, text);
+		return pair;
+	}
+	JS_SetPropertyUint32(ctx, pair, 0, text);
+	JS_SetPropertyUint32(ctx, pair, 1, JS_NewUint32(ctx, (uint32_t)held));
+	return pair;
+}
+
+/*
+ * __vitaCharsetEncode(name, str): a string's bytes in an encoding, as a form
+ * sends them, in a Uint8Array.
+ */
+static JSValue win_vita_charset_encode(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	const char *name, *text;
+	char *out = NULL;
+	size_t len, n = 0;
+	JSValue ret = JS_EXCEPTION;
+
+	(void)this_val; (void)argc;
+	name = JS_ToCString(ctx, argv[0]);
+	text = JS_ToCStringLen(ctx, &len, argv[1]);
+	if (name != NULL && text != NULL) {
+		nserror err = charset_from_utf8(text, len, name, &out, &n);
+
+		if (err == NSERROR_OK)
+			ret = JS_NewUint8ArrayCopy(ctx, (uint8_t *)out, n);
+		else if (err == NSERROR_NOMEM)
+			JS_ThrowOutOfMemory(ctx);
+		else
+			JS_ThrowRangeError(ctx, "no such encoding");
+		free(out);
+	}
+	JS_FreeCString(ctx, name);
+	JS_FreeCString(ctx, text);
+	return ret;
+}
+
+/*
+ * __vitaDocQuery(href): an address with its query in the document's
+ * encoding, as the HTML standard resolves one that a document names.
+ */
+static JSValue win_vita_doc_query(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *href, *charset = NULL;
+	char *encoded = NULL;
+	JSValue ret;
+
+	(void)this_val; (void)argc;
+	if (thread != NULL && thread->htmlc != NULL) {
+		charset = html_get_encoding(thread->htmlc);
+	}
+	if (charset == NULL) return JS_DupValue(ctx, argv[0]);
+	href = JS_ToCString(ctx, argv[0]);
+	if (href == NULL) return JS_EXCEPTION;
+	charset_query(href, charset, &encoded);
+	JS_FreeCString(ctx, href);
+	if (encoded == NULL) return JS_DupValue(ctx, argv[0]);
+	ret = JS_NewString(ctx, encoded);
+	free(encoded);
+	return ret;
 }
 
 /*
@@ -33747,6 +33867,18 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaUtf8Encode",
 			  JS_NewCFunction(ctx, win_vita_utf8_encode,
 					  "__vitaUtf8Encode", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCharset",
+			  JS_NewCFunction(ctx, win_vita_charset,
+					  "__vitaCharset", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaDocQuery",
+			  JS_NewCFunction(ctx, win_vita_doc_query,
+					  "__vitaDocQuery", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCharsetDecode",
+			  JS_NewCFunction(ctx, win_vita_charset_decode,
+					  "__vitaCharsetDecode", 4));
+	JS_SetPropertyStr(ctx, global, "__vitaCharsetEncode",
+			  JS_NewCFunction(ctx, win_vita_charset_encode,
+					  "__vitaCharsetEncode", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaUtf8Decode",
 			  JS_NewCFunction(ctx, win_vita_utf8_decode,
 					  "__vitaUtf8Decode", 1));
