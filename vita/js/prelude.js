@@ -5544,7 +5544,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
     Lit component on a Home Assistant dashboard parsed its own copy of
     the same sheet, unscoped: 444 parses in one log (VitaSurf). */
  function styleNode(n){
-  if(!(n&&n.nodeType===1&&n.tagName==='STYLE'))return false;
+  if(!(n&&n.nodeType===1&&isStyle(n)))return false;
   var a=n.attributes;
   return !a||!a.length||(a.length===1&&n.hasAttribute('data-adopted'));}
  /* A shadow root's rules, kept to its host (VitaSurf). Without
@@ -5758,7 +5758,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
   for(;a;a=a.parentNode)if(a.nodeType===11)return shadowHost(a);
   return null;}
  function nested(p,n){
-  return !!(p&&n&&n.nodeType===1&&n.tagName==='STYLE'&&
+  return !!(p&&n&&n.nodeType===1&&isStyle(n)&&
    !(shadowHost(p)&&styleNode(n))&&!n.hasAttribute('media')&&owner(p));}
  function hostTokens(h,k,d){
   var m=h.__vsKeys||(Object.defineProperty(h,'__vsKeys',{configurable:true,
@@ -10856,7 +10856,7 @@ function CSSStyleSheet(opts){
  this._ver=0;this._tv=-1;this._tc='';}
 Object.defineProperty(CSSStyleSheet.prototype,'cssRules',{configurable:true,get:function(){
  var o=this.ownerNode;
- if(o&&o.tagName==='STYLE'){var t=o.textContent||'';
+ if(o&&isStyle(o)){var t=o.textContent||'';
   /* the element's text, unless script has changed the rules since it
      was last read, and then only until the text itself changes */
   if(this._rules===null||t!==this._src){this._src=t;
@@ -10912,19 +10912,21 @@ CSSStyleSheet.prototype._text=function(){
  if(this._constructed&&this._ml.length&&t)t='@media '+this._ml.mediaText+'{'+t+'\n}';
  if(this._constructed){this._tv=this._ver;this._tc=t;}
  return t;};
+/* a <style>, a graphic's too, whose name is in small letters */
+function isStyle(n){var t=n.tagName;return t==='STYLE'||t==='style'&&n.namespaceURI==='http://www.w3.org/2000/svg';}
 var sheetsDirty=[],sheetsFlush=false;
 function sheetDirty(r){
  /* a rule or a sheet: find the sheet and write it back soon */
  var s=r;while(s&&!(s instanceof CSSStyleSheet))s=s.parentStyleSheet||null;
  if(!s)return;
  s._ver=(s._ver|0)+1;
- if(s.ownerNode&&s.ownerNode.tagName==='STYLE')s._src=s.ownerNode.textContent||'';
+ if(s.ownerNode&&isStyle(s.ownerNode))s._src=s.ownerNode.textContent||'';
  if(sheetsDirty.indexOf(s)<0)sheetsDirty.push(s);
  if(!sheetsFlush){sheetsFlush=true;Promise.resolve().then(sheetsWrite);}}
 function sheetsWrite(){
  var list=sheetsDirty,seen=[];sheetsDirty=[];sheetsFlush=false;
  list.forEach(function(s){
-  if(s.ownerNode&&s.ownerNode.tagName==='STYLE'&&NV.__vitaSetSheetText)
+  if(s.ownerNode&&isStyle(s.ownerNode)&&NV.__vitaSetSheetText)
    try{NV.__vitaSetSheetText(s.ownerNode,s._text());}catch(e){}
   s._adopters.forEach(function(a){if(seen.indexOf(a)<0){seen.push(a);adoptWrite(a);}});});}
 var sheetOf=new WeakMap();
@@ -10945,7 +10947,7 @@ Object.defineProperty(D,'styleSheets',{configurable:true,get:function(){
  return l;}});
 Object.defineProperty(P,'sheet',{configurable:true,get:function(){
  var t=this.tagName;
- if(t!=='STYLE'&&t!=='LINK')return undefined;
+ if(!isStyle(this)&&t!=='LINK')return undefined;
  if(t==='LINK'){
   if(!/(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')||''))return null;
   /* a disabled link has none, and another once it is not (VitaSurf) */
@@ -10958,9 +10960,9 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){
 /* a STYLE's disabled is its sheet's, not an attribute (VitaSurf) */
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'disabled'),get=d.get,set=d.set;
- d.get=function(){if(this.tagName==='STYLE'){var s=this.sheet;return !!s&&s.disabled;}
+ d.get=function(){if(isStyle(this)){var s=this.sheet;return !!s&&s.disabled;}
   return get.call(this);};
- d.set=function(v){if(this.tagName==='STYLE'){var s=this.sheet;if(s)s.disabled=v;return;}
+ d.set=function(v){if(isStyle(this)){var s=this.sheet;if(s)s.disabled=v;return;}
   if(v&&this.tagName==='LINK')sheetOf.delete(this);
   set.call(this,v);};
  Object.defineProperty(P,'disabled',d);})();

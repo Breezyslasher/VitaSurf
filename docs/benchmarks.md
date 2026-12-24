@@ -648,6 +648,60 @@ beside the run before it (`claude17`, JIT off):
 - Wikipedia came first, on a build whose caches were empty: the prelude was
   read from its source, 1.4 s for 0.5, and every script was compiled.
 
+## The site test on c45cf3d and 3003f90 (hardware, 2026-12-24)
+
+The same list, JIT off, each run straight after its build was installed. The
+seconds to load on the three builds of the day, and of script in the first and
+the last:
+
+| Site | da0c8d7 | c45cf3d | 3003f90 | script, da0c8d7 | script, 3003f90 |
+|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.3 | 1.3 | 0.0 | 0.0 |
+| www.fandom.com | 2.8 | 1.9 | 2.0 | 0.2 | 0.3 |
+| x.com | 2.7 | 3.0 | 2.5 | 0.1 | 0.2 |
+| www.reddit.com/r/vita/ | 32.2 | 6.1 | 6.1 | not logged | 2.5 |
+| old.reddit.com/r/vita/ | 8.9 | 4.8 | 6.3 | 2.8 | 2.1 |
+| www.apple.com | 11.5 | 9.6 | 9.1 | 6.7 | 4.2 |
+| www.espn.com | 9.7 | 8.3 | 9.2 | 2.5 | 2.0 |
+| www.target.com | 12.5 | 10.9 | 10.2 | 2.1 | 1.9 |
+| www.amazon.com | 12.9 | 12.0 | 10.6 | 6.9 | 4.9 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 16.4 | 10.3 | 12.0 | 0.9 | 1.0 |
+| medium.com | 9.5 | 13.5 | 12.5 | 6.1 | 8.7 |
+| www.youtube.com | 10.0 | 9.5 | 13.0 | 2.1 | 4.8 |
+| github.com/vitasdk | 13.9 | 14.5 | 14.2 | 4.2 | 4.2 |
+| www.yahoo.com | 16.7 | 16.0 | 14.7 | 6.1 | 5.4 |
+| duckduckgo.com | 16.5 | 16.5 | 15.2 | 9.6 | 9.7 |
+| open.spotify.com | 11.7 | 15.4 | 15.3 | 4.6 | 8.0 |
+| www.bbc.com/news | 25.7 | 27.0 | 25.3 | 14.0 | 13.4 |
+| www.washingtonpost.com | over 60 | 14.4 | 25.3 | | 8.0 |
+| www.pinterest.com | 28.0 | 32.9 | 27.0 | 16.6 | 16.5 |
+| www.nytimes.com | 26.1 | 26.3 | 27.6 | 7.8 | 8.4 |
+| www.theguardian.com/international | 17.8 | 30.0 | 31.4 | 4.1 | 15.2 |
+| www.ebay.com | 42.0 | 40.6 | 42.9 | 29.1 | 32.8 |
+| www.cnn.com | 40.6 | over 60 | 44.0 | 22.0 | 24.8 |
+| www.npr.org | 49.5 | 48.4 | 48.3 | 28.6 | 28.4 |
+| www.twitch.tv | 21.5 | 45.7 | 50.7 | 15.2 | 28.0 |
+| weather.com | 23.8 | 6.5 | 55.6 | 13.7 | 21.1 |
+| www.theverge.com | over 60 | over 60 | over 60 | |  |
+| loaded | 25 | 25 | 26 | | |
+| median (s) | 16.4 | 14.4 | 14.7 | | |
+| inside 20 s | 16 | 18 | 16 | | |
+
+- Wikipedia's time on c45cf3d is of a load by itself: the browser was started
+  again during the test, which counted that site as a crash. Nothing crashed.
+- Three sites run far more script than on da0c8d7, since what had stopped it is
+  fixed: the Guardian's adverts, and Twitch's check of the browser, go to their
+  end. weather.com sent another page to each run; on 3003f90 its picture of
+  608 by 380 behind the forecast took a quarter of a second at every redraw,
+  most of the 6.2 s of drawing, to cut its corners through a transform.
+- The Guardian's page is still built whole three times, 8 s: once for a script
+  that reads a style before the page is laid out, once for a frame of an
+  animation that came before the page could be, and once for more than 16
+  children its adverts put into the body. The last two, and weather.com's
+  corners, are changed after this run.
+- eBay, NPR, CNN and Twitch spend 25 to 33 s in script. On eBay and NPR about
+  14 s of it is the check that a person is there.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:

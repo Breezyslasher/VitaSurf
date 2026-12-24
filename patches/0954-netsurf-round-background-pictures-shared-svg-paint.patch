@@ -1,0 +1,844 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index a685330..ac5b977 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2636,6 +2636,36 @@ static bool svg_hinted(dom_node *node, const char *name);
+ static void svg_child_paint(struct svg_buf *b, const char *name, uint8_t type,
+ 		css_color colour, const css_computed_style *style);
+ 
++/** Whether a fill or a stroke is a gradient or a pattern (VitaSurf). */
++static bool svg_is_server(uint8_t type, css_color colour)
++{
++	return type == CSS_FILL_NONE && colour == CSS_PAINT_SERVER;
++}
++
++static void svg_buf_style_current(struct svg_buf *b, const char *s, size_t n);
++
++/**
++ * Write a property the stylesheets give as a url() (VitaSurf), which what
++ * draws the graphic finds in it.
++ *
++ * \return false if there is none on this element
++ */
++static bool svg_url_attribute(struct svg_buf *b, const char *name,
++		const char *kept, const css_computed_style *style)
++{
++	lwc_string *text = css_computed_kept(style, kept, strlen(kept));
++
++	if (text == NULL || strncmp(lwc_string_data(text), "url(", 4) != 0)
++		return false;
++	svg_buf_lit(b, " ");
++	svg_buf_lit(b, name);
++	svg_buf_lit(b, "=\"");
++	svg_buf_style_current(b, lwc_string_data(text),
++			lwc_string_length(text));
++	svg_buf_lit(b, "\"");
++	return true;
++}
++
+ /** Write fill and stroke from the style, and say which ones it wrote. */
+ static void svg_paint_attributes(struct svg_buf *b, dom_node *node,
+ 				 const css_computed_style *style,
+@@ -2661,7 +2691,10 @@ static void svg_paint_attributes(struct svg_buf *b, dom_node *node,
+ 	 * plain colour came out as "none".
+ 	 */
+ 	type = css_computed_fill(style, &colour);
+-	if (svg_hinted(node, "fill")) {
++	if (svg_is_server(type, colour)) {
++		*wrote_fill = svg_url_attribute(b, "fill", CSS_KEPT_FILL,
++				style);
++	} else if (svg_hinted(node, "fill")) {
+ 		/* the cascade has the attribute, and any rule over it, black
+ 		 * and none too */
+ 		svg_child_paint(b, "fill", type, colour, style);
+@@ -2675,6 +2708,9 @@ static void svg_paint_attributes(struct svg_buf *b, dom_node *node,
+ 
+ 	colour = 0;
+ 	type = css_computed_stroke(style, &colour);
++	if (svg_is_server(type, colour))
++		*wrote_stroke = svg_url_attribute(b, "stroke",
++				CSS_KEPT_STROKE, style);
+ 	/*
+ 	 * "none" is stroke's initial value, so a style that never
+ 	 * mentioned stroke reads the same as one that turned it off, and
+@@ -2684,7 +2720,7 @@ static void svg_paint_attributes(struct svg_buf *b, dom_node *node,
+ 	 * eye on a password field -- vanished (VitaSurf). The markup's
+ 	 * attribute stands unless the stylesheet names a colour.
+ 	 */
+-	if (svg_hinted(node, "stroke")) {
++	else if (svg_hinted(node, "stroke")) {
+ 		svg_child_paint(b, "stroke", type, colour, style);
+ 		*wrote_stroke = true;
+ 	} else if (type != CSS_STROKE_NONE &&
+@@ -2851,13 +2887,16 @@ static void svg_hit_attribute(struct svg_buf *b, dom_node *node,
+ {
+ 	css_color c = 0;
+ 	bool seen = css_computed_visibility(style) == CSS_VISIBILITY_VISIBLE;
+-	bool fill = css_computed_fill(style, &c) != CSS_FILL_NONE;
+-	bool stroke = css_computed_stroke(style, &c) != CSS_STROKE_NONE;
++	uint8_t t = css_computed_fill(style, &c);
++	bool fill = t != CSS_FILL_NONE || svg_is_server(t, c), stroke;
+ 	unsigned int parts = 0;
+ 	char buf[48];
+ 
++	c = 0;
++	t = css_computed_stroke(style, &c);
++	stroke = t != CSS_STROKE_NONE || svg_is_server(t, c);
+ 	if (!stroke) {
+-		/* a gradient, which the cascade does not have */
++		/* a gradient's attribute, which the cascade does not have */
+ 		dom_string *v = svg_own(node, "stroke");
+ 
+ 		stroke = v != NULL && strncasecmp(dom_string_data(v), "url(",
+@@ -3017,7 +3056,7 @@ static void svg_child_attributes(struct svg_buf *b, dom_node *node,
+ 		bool *wrote_fill, bool *wrote_stroke, bool *wrote_width,
+ 		bool *wrote_fop, bool *wrote_sop, bool *wrote_op,
+ 		bool *wrote_visibility, bool text, bool *wrote_font,
+-		bool *wrote_rule,
++		bool *wrote_rule, bool *wrote_clip, bool *wrote_mask,
+ 		unsigned int *wrote_geometry)
+ {
+ 	css_color c = 0, pc = 0, cur = 0, pcur = 0;
+@@ -3035,7 +3074,11 @@ static void svg_child_attributes(struct svg_buf *b, dom_node *node,
+ 
+ 	t = css_computed_fill(style, &c);
+ 	pt = css_computed_fill(parent, &pc);
+-	if (t != pt || (t == CSS_FILL_COLOR && c != pc) ||
++	if (svg_is_server(t, c)) {
++		*wrote_fill = svg_url_attribute(b, "fill", CSS_KEPT_FILL,
++				style);
++	} else if (t != pt || svg_is_server(pt, pc) ||
++			(t == CSS_FILL_COLOR && c != pc) ||
+ 			(t == CSS_FILL_CURRENT_COLOR && cur != pcur) ||
+ 			svg_hinted(node, "fill")) {
+ 		svg_child_paint(b, "fill", t, c, style);
+@@ -3044,7 +3087,11 @@ static void svg_child_attributes(struct svg_buf *b, dom_node *node,
+ 	c = pc = 0;
+ 	t = css_computed_stroke(style, &c);
+ 	pt = css_computed_stroke(parent, &pc);
+-	if (t != pt || (t == CSS_STROKE_COLOR && c != pc) ||
++	if (svg_is_server(t, c)) {
++		*wrote_stroke = svg_url_attribute(b, "stroke",
++				CSS_KEPT_STROKE, style);
++	} else if (t != pt || svg_is_server(pt, pc) ||
++			(t == CSS_STROKE_COLOR && c != pc) ||
+ 			(t == CSS_STROKE_CURRENT_COLOR && cur != pcur) ||
+ 			svg_hinted(node, "stroke")) {
+ 		svg_child_paint(b, "stroke", t, c, style);
+@@ -3105,6 +3152,33 @@ static void svg_child_attributes(struct svg_buf *b, dom_node *node,
+ 		*wrote_font = true;
+ 	}
+ 
++	/* what cuts it, which is not inherited */
++	{
++		css_fixed cv[4];
++		css_unit cu[4];
++		struct css_mask_layer mask;
++
++		if (css_computed_clip_path(style, &cv[0], &cu[0], &cv[1],
++				&cu[1], &cv[2], &cu[2], &cv[3], &cu[3]) ==
++				CSS_CLIP_PATH_SHAPE)
++			*wrote_clip = svg_url_attribute(b, "clip-path",
++					CSS_KEPT_CLIP_PATH, style);
++		if (css_computed_mask_layer(style, 0, &mask) &&
++				mask.place.image != NULL) {
++			size_t from = mask.place.image_length;
++
++			while (from > 0 && mask.place.image[from - 1] != '#')
++				from--;
++			if (from > 0 && mask.place.image_length - from < 200) {
++				svg_buf_lit(b, " mask=\"url(#");
++				svg_buf_escaped(b, mask.place.image + from,
++						mask.place.image_length - from);
++				svg_buf_lit(b, ")\"");
++				*wrote_mask = true;
++			}
++		}
++	}
++
+ 	/* the stroke's geometry, where it is not what it inherits */
+ 	svg_geometry_attributes(&a, style, &own);
+ 	svg_geometry_attributes(&p, parent, &theirs);
+@@ -3124,6 +3198,7 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ {
+ 	bool wrote_fop = false, wrote_sop = false, wrote_op = false;
+ 	bool wrote_visibility = false, wrote_font = false, wrote_rule = false;
++	bool wrote_clip = false, wrote_mask = false;
+ 	dom_namednodemap *attrs;
+ 	dom_exception exc;
+ 	uint32_t i, n = 0;
+@@ -3172,6 +3247,7 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 				&wrote_stroke, &wrote_stroke_width, &wrote_fop,
+ 				&wrote_sop, &wrote_op, &wrote_visibility,
+ 				svg_is_text(node), &wrote_font, &wrote_rule,
++				&wrote_clip, &wrote_mask,
+ 				&wrote_geometry);
+ 		turned = svg_child_transform(b, style, moved);
+ 		if (b->hits)
+@@ -3232,6 +3308,10 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 			      strncmp(nd, "fill-rule", 9) == 0) &&
+ 			    !(turned && nl == 9 &&
+ 			      strncmp(nd, "transform", 9) == 0) &&
++			    !(wrote_clip && nl == 9 &&
++			      strncmp(nd, "clip-path", 9) == 0) &&
++			    !(wrote_mask && nl == 4 &&
++			      strncmp(nd, "mask", 4) == 0) &&
+ 			    !svg_geometry_written(nd, nl, wrote_geometry)) {
+ 				svg_buf_lit(b, " ");
+ 				svg_buf_append(b, nd, nl);
+@@ -3697,6 +3777,89 @@ static void svg_refs_collect(struct svg_refs *refs, dom_document *doc,
+ 	}
+ }
+ 
++/** Whether so much markup has an element of an id. */
++static bool svg_buf_has_id(const struct svg_buf *b, const char *id, size_t len)
++{
++	const char *p = b->data, *end = b->data + b->len;
++
++	while (p != NULL && (p = memchr(p, ' ', end - p)) != NULL) {
++		p++;
++		if ((size_t) (end - p) < len + 5)
++			break;
++		if (memcmp(p, "id=\"", 4) == 0 &&
++				memcmp(p + 4, id, len) == 0 &&
++				p[4 + len] == '"')
++			return true;
++	}
++	return false;
++}
++
++/**
++ * Write what the markup from \a from on paints, clips or masks with and has
++ * not got (VitaSurf): a gradient in one <svg> of a page is for all of them,
++ * and what another used was drawn in no colour at all, or not cut. What is
++ * written may refer on, so it is gone through as well.
++ */
++static void svg_refs_urls(struct svg_buf *b, struct svg_refs *refs,
++		dom_document *doc, const css_computed_style *style)
++{
++	size_t at = 0;
++	/* where each id met was, so that a chart's thousand bars of one
++	 * gradient look for it once */
++	struct { size_t at, len; } seen[SVG_MAX_REFS];
++	unsigned int seen_n = 0;
++
++	while (!b->oom && at + 5 < b->len) {
++		const char *p = memchr(b->data + at, 'u', b->len - at - 5);
++		dom_string *ref = NULL;
++		unsigned int i = refs->count, k;
++		size_t start, end;
++
++		if (p == NULL)
++			break;
++		at = p - b->data + 1;
++		if (memcmp(p, "url(", 4) != 0)
++			continue;
++		start = at + 3;
++		while (start < b->len && (b->data[start] == '\'' ||
++				b->data[start] == ' '))
++			start++;
++		if (start + 6 < b->len && memcmp(b->data + start, "&quot;",
++				6) == 0)
++			start += 6;
++		if (start >= b->len || b->data[start] != '#')
++			continue;
++		end = start + 1;
++		while (end < b->len && strchr(")'\"&<> ", b->data[end]) == NULL)
++			end++;
++		for (k = 0; k < seen_n; k++) {
++			if (seen[k].len == end - start && memcmp(b->data +
++					seen[k].at, b->data + start,
++					end - start) == 0)
++				break;
++		}
++		if (k < seen_n || end == start + 1)
++			continue;
++		if (seen_n == SVG_MAX_REFS)
++			break;
++		seen[seen_n].at = start;
++		seen[seen_n++].len = end - start;
++		if (svg_buf_has_id(b, b->data + start + 1, end - start - 1))
++			continue;
++		if (dom_string_create((const uint8_t *) b->data + start,
++				end - start, &ref) != DOM_NO_ERR)
++			break;
++		svg_refs_add(refs, doc, ref, 0);
++		dom_string_unref(ref);
++		if (i == refs->count)
++			continue;
++		svg_buf_lit(b, "<defs>");
++		for (; i < refs->count; i++)
++			svg_serialise_node(b, refs->node[i], style);
++		svg_buf_lit(b, "</defs>");
++	}
++}
++
+ static void svg_refs_free(struct svg_refs *refs)
+ {
+ 	unsigned int i;
+@@ -3771,8 +3934,10 @@ static char *svg_markup(dom_node *n, html_content *content,
+ 			}
+ 			svg_buf_lit(&buf, "</defs>");
+ 		}
+-		if (!bare)
++		if (!bare) {
+ 			svg_serialise_children(&buf, n, style);
++			svg_refs_urls(&buf, &refs, content->document, style);
++		}
+ 		svg_serialise_close(&buf, n);
+ 
+ 		svg_refs_free(&refs);
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index a77b842..cff5611 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -1032,6 +1032,38 @@ void html_control_value_changed(html_content *htmlc, dom_node *node)
+ }
+ 
+ 
++/**
++ * Which HTML element a node is, a <style> of a graphic in the page being one
++ * too (VitaSurf): its rules are the document's like any other's. They had
++ * been left unread, and a logo out of Illustrator, whose colours are all
++ * ".cls-1{fill:...}" in the graphic, was drawn black.
++ */
++static dom_exception html_element_tag_type(dom_node *node,
++		dom_html_element_type *type)
++{
++	dom_exception exc = dom_html_element_get_tag_type(node, type);
++	dom_string *name = NULL, *ns = NULL;
++
++	if (exc != DOM_NO_ERR) {
++		*type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
++		return exc;
++	}
++	if (*type != DOM_HTML_ELEMENT_TYPE__UNKNOWN ||
++			dom_node_get_local_name(node, &name) != DOM_NO_ERR ||
++			name == NULL)
++		return exc;
++	if (dom_string_byte_length(name) == 5 &&
++			memcmp(dom_string_data(name), "style", 5) == 0 &&
++			dom_node_get_namespace(node, &ns) == DOM_NO_ERR &&
++			ns != NULL) {
++		if (dom_string_isequal(ns, corestring_dom_svg_namespace))
++			*type = DOM_HTML_ELEMENT_TYPE_STYLE;
++		dom_string_unref(ns);
++	}
++	dom_string_unref(name);
++	return exc;
++}
++
+ /**
+  * callback for DOMNodeInserted end type
+  */
+@@ -1048,7 +1080,8 @@ static void html_process_inserted_element(html_content *htmlc,
+ 	dom_html_element_type tag_type;
+ 	dom_exception exc;
+ 
+-	exc = dom_html_element_get_tag_type(node, &tag_type);
++	exc = html_element_tag_type((dom_node *)node,
++					&tag_type);
+ 	if (exc != DOM_NO_ERR) {
+ 		tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 	}
+@@ -1253,7 +1286,8 @@ dom_default_action_DOMNodeInsertedIntoDocument_cb(struct dom_event *evt,
+ 			/* an element node has been modified */
+ 			dom_html_element_type tag_type;
+ 
+-			exc = dom_html_element_get_tag_type(node, &tag_type);
++			exc = html_element_tag_type((dom_node *)node,
++					&tag_type);
+ 			if (exc != DOM_NO_ERR) {
+ 				tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 			}
+@@ -1303,7 +1337,8 @@ dom_default_action_DOMSubtreeModified_cb(struct dom_event *evt, void *pw)
+ 			/* an element node has been modified */
+ 			dom_html_element_type tag_type;
+ 
+-			exc = dom_html_element_get_tag_type(node, &tag_type);
++			exc = html_element_tag_type((dom_node *)node,
++					&tag_type);
+ 			if (exc != DOM_NO_ERR) {
+ 				tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 			}
+@@ -1358,7 +1393,8 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+ 	if ((exc == DOM_NO_ERR) && (type == DOM_ELEMENT_NODE)) {
+ 		dom_html_element_type tag_type;
+ 
+-		exc = dom_html_element_get_tag_type(node, &tag_type);
++		exc = html_element_tag_type((dom_node *)node,
++					&tag_type);
+ 		if (exc != DOM_NO_ERR) {
+ 			tag_type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+ 		}
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 3165d91..efd3a9d 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -6048,8 +6048,8 @@ static void html_dynamic_reflow(void *p)
+ 		guit->misc->schedule(250, html_dynamic_reflow, c);
+ 		return;
+ 	}
+-	vita_log("hover: the pointer rested, and the page was laid out "
+-		 "again without rebuilding it in %u ms",
++	vita_log("the pointer rested or a frame waited, and the page was "
++		 "laid out again without rebuilding it in %u ms",
+ 		 html_reflow_ms_last);
+ }
+ 
+@@ -6597,12 +6597,24 @@ void html_animation_frame(html_content *c, dom_node *const *nodes, unsigned n)
+ 	html_restyle_area_begin(area_was);
+ 	c->anim_restyling = restyling;
+ 
+-	if (result == BOX_RESTYLE_REFLOW && !html_reflow_now(c))
+-		result = BOX_RESTYLE_LAYOUT;
++	if (result == BOX_RESTYLE_REFLOW && !html_reflow_now(c)) {
++		/* the page is not to be laid out just now, which its boxes
++		 * wait for; it had been built again for it, 2.8 s on
++		 * theguardian.com */
++		html_anim_stats.reflows++;
++		if (!c->dynamic_reflow_pending && !c->dynamic_relayout_pending) {
++			c->dynamic_reflow_pending = true;
++			guit->misc->schedule(20, html_dynamic_reflow, c);
++		}
++		return;
++	}
+ 	if (result == BOX_RESTYLE_LAYOUT && c->restyle_built)
+ 		html_reflow_now(c);
+ 	if (result == BOX_RESTYLE_LAYOUT) {
+ 		html_anim_stats.relayouts++;
++		vita_log("anim: a frame of %u elements has the page built "
++			 "again: %.200s", n, box_restyle_why() != NULL ?
++			 box_restyle_why() : "?");
+ 		if (!c->dynamic_relayout_pending) {
+ 			c->dynamic_relayout_pending = true;
+ 			guit->misc->schedule(0, html_dynamic_relayout, c);
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 42030f5..d3fbc48 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -1812,6 +1812,24 @@ struct html_bg_area {
+ 	int x, y, width, height;
+ };
+ 
++/** A layer that is a picture, to be cut to its box's corners (VitaSurf). */
++struct html_bg_layer_job {
++	struct box *background;
++	const struct css_background_layer *layer;
++	struct hlcache_handle *image;
++	const struct html_bg_area *area;
++	int sized_w, sized_h;
++	float scale;
++	colour bg;
++	const css_unit_ctx *unit_len_ctx;
++	const struct redraw_context *ctx;	/**< the box's own */
++};
++
++static bool html_bg_layer_cut(struct html_bg_layer_job *job,
++		const struct content_redraw_data *tile,
++		const struct html_paint_shape *shape, const struct rect *r);
++static bool html_bg_blended(const struct box *background);
++
+ /**
+  * Paint one layer of a background (VitaSurf).
+  *
+@@ -1976,6 +1994,33 @@ static bool html_redraw_bg_layer(struct box *background,
+ 				shape, ctx);
+ 	}
+ 
++	/* cut to the box's corners, as a gradient is */
++	if (shape != NULL && shape->radii != NULL) {
++		struct html_bg_layer_job job = {
++			.background = background,
++			.layer = layer,
++			.image = image,
++			.area = area,
++			.sized_w = sized_w,
++			.sized_h = sized_h,
++			.scale = scale,
++			.bg = bg,
++			.unit_len_ctx = unit_len_ctx,
++			.ctx = ctx,
++		};
++		struct content_redraw_data tile = {
++			.x = x,
++			.y = y,
++			.width = ceilf(img_w * scale),
++			.height = ceilf(img_h * scale),
++			.background_colour = bg,
++			.scale = scale,
++			.pixelated = html_pixelated(background->style),
++		};
++
++		return html_bg_layer_cut(&job, &tile, shape, r);
++	}
++
+ 	if (space_x || space_y)
+ 		return html_redraw_background_spaced(background, image, &c,
+ 				x, y, area->x, area->y, width, height,
+@@ -2334,8 +2379,9 @@ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 				CSS_BACKGROUND_REPEAT_AXIS_REPEAT &&
+ 				layers[n_layers - 1].repeat_y ==
+ 				CSS_BACKGROUND_REPEAT_AXIS_REPEAT)
+-			plot_colour = !content_get_opaque(
+-					images[n_layers - 1]);
++			plot_colour = html_bg_blended(background) ||
++					!content_get_opaque(
++						images[n_layers - 1]);
+ 	}
+ 
+ 	/* special case for table rows as their background needs
+@@ -5592,6 +5638,71 @@ static nserror html_filter_polygon(const struct redraw_context *ctx,
+ 	return res;
+ }
+ 
++/*
++ * Gradients as a filter leaves them (VitaSurf), kept until what is queued
++ * has been drawn. A path was plotted with its gradient as it was, and the
++ * glow of a tenth's opacity over Hugging Face's heading hid it.
++ */
++#define HTML_FILTER_GRADIENTS 512
++
++struct html_filter_gradient {
++	struct html_filter_gradient *next;
++	struct plot_gradient *g;
++};
++
++static struct html_filter_gradient *html_filter_gradients;
++static int html_filter_gradient_n;
++
++/** A path's gradient as the filter leaves it, NULL for its mean colour. */
++static const struct plot_gradient *html_filter_gradient(
++		const struct html_filter_level *lv,
++		const struct plot_gradient *g)
++{
++	struct html_filter_gradient *f;
++	size_t size;
++	unsigned int i;
++
++	if (g == NULL || (lv->alpha >= 256 && lv->m == NULL))
++		return g;
++	if (html_filter_gradient_n >= HTML_FILTER_GRADIENTS || g->n > 256)
++		return NULL;
++	size = sizeof(*g) + g->n * sizeof(g->stop[0]);
++	f = malloc(sizeof(*f));
++	if (f == NULL)
++		return NULL;
++	f->g = malloc(size);
++	if (f->g == NULL) {
++		free(f);
++		return NULL;
++	}
++	memcpy(f->g, g, size);
++	for (i = 0; i < g->n; i++)
++		f->g->stop[i].colour = html_filter_colour(lv,
++				g->stop[i].colour) & 0xffffff;
++	f->g->opacity *= lv->alpha / 256.0f;
++	f->next = html_filter_gradients;
++	html_filter_gradients = f;
++	html_filter_gradient_n++;
++	return f->g;
++}
++
++/** Let the redraw's gradients go once they have been drawn. */
++static void html_filter_gradients_free(const struct redraw_context *ctx)
++{
++	if (html_filter_gradients == NULL)
++		return;
++	if (ctx->plot->flush != NULL)
++		ctx->plot->flush(ctx);
++	while (html_filter_gradients != NULL) {
++		struct html_filter_gradient *f = html_filter_gradients;
++
++		html_filter_gradients = f->next;
++		free(f->g);
++		free(f);
++	}
++	html_filter_gradient_n = 0;
++}
++
+ static nserror html_filter_path(const struct redraw_context *ctx,
+ 		const plot_style_t *pstyle, const float *p, unsigned int n,
+ 		const float transform[6])
+@@ -5618,6 +5729,7 @@ static nserror html_filter_path(const struct redraw_context *ctx,
+ 			st.fill_type = PLOT_OP_TYPE_NONE;
+ 			st.stroke_colour = html_filter_faded(lv,
+ 					pstyle->stroke_colour);
++			st.stroke_gradient = NULL;
+ 			HTML_FILTER_FORWARD(lv, ctx, rctx_.plot->path(&rctx_,
+ 					&st, p, n, transform));
+ 		}
+@@ -5626,6 +5738,8 @@ static nserror html_filter_path(const struct redraw_context *ctx,
+ 
+ 	st.fill_colour = html_filter_opaque(lv, pstyle->fill_colour);
+ 	st.stroke_colour = html_filter_opaque(lv, pstyle->stroke_colour);
++	st.fill_gradient = html_filter_gradient(lv, pstyle->fill_gradient);
++	st.stroke_gradient = html_filter_gradient(lv, pstyle->stroke_gradient);
+ 	HTML_FILTER_FORWARD(lv, ctx, rctx_.plot->path(&rctx_, &st, p, n,
+ 			transform));
+ 	return res;
+@@ -8032,6 +8146,68 @@ static bool html_turned_draw(const struct redraw_context *ctx, void *pw)
+ 	return ok;
+ }
+ 
++/** A rectangle in fractions of a pixel. */
++struct html_frect {
++	float x0, y0, x1, y1;
++};
++
++/**
++ * Two rectangles all of which is in a shape, further from its edge than a
++ * pixel of the page: down between its corners and across between them. For an
++ * ellipse, the one square in it, twice.
++ *
++ * \param soft  how many of the page's pixels one of the shape's is
++ */
++static void html_shape_insides(const struct html_shape *s, float soft,
++		struct html_frect in[2])
++{
++	const struct html_corner_radii *r = &s->r;
++	float m = soft > 0 ? 1 / soft : 0;
++
++	if (s->ellipse) {
++		in[0].x0 = s->cx - s->ex * 0.7f + m;
++		in[0].x1 = s->cx + s->ex * 0.7f - m;
++		in[0].y0 = s->cy - s->ey * 0.7f + m;
++		in[0].y1 = s->cy + s->ey * 0.7f - m;
++		in[1] = in[0];
++		return;
++	}
++	in[0].x0 = s->x0 + m + (r->tl_h > r->bl_h ? r->tl_h : r->bl_h);
++	in[0].x1 = s->x1 - m - (r->tr_h > r->br_h ? r->tr_h : r->br_h);
++	in[0].y0 = s->y0 + m;
++	in[0].y1 = s->y1 - m;
++	in[1].x0 = s->x0 + m;
++	in[1].x1 = s->x1 - m;
++	in[1].y0 = s->y0 + m + (r->tl_v > r->tr_v ? r->tl_v : r->tr_v);
++	in[1].y1 = s->y1 - m - (r->bl_v > r->br_v ? r->bl_v : r->br_v);
++}
++
++/** Narrow the pixels of a row to those where v, going by step a pixel, is
++ * between lo and hi. */
++static void html_row_between(float v, float step, float lo, float hi,
++		int *a, int *b)
++{
++	float first, last;
++
++	if (fabsf(step) < 1e-6f) {
++		if (!(v >= lo && v <= hi))
++			*b = *a;
++		return;
++	}
++	first = ((step > 0 ? lo : hi) - v) / step;
++	last = ((step > 0 ? hi : lo) - v) / step;
++	if (!(first <= last) || first >= *b || last < *a) {
++		*b = *a;
++		return;
++	}
++	if (first > *a)
++		*a = (int) ceilf(first);
++	if (last < *b - 1)
++		*b = (int) floorf(last) + 1;
++	if (*b < *a)
++		*b = *a;
++}
++
+ /**
+  * Paint an area cut to a shape where the drawing is turned (VitaSurf): a
+  * clip there is the upright box around what is turned, so what overflowed a
+@@ -8054,6 +8230,7 @@ static bool html_composite_turned(const struct redraw_context *ctx,
+ 	struct html_turned_job job;
+ 	struct bitmap *bm = NULL;
+ 	struct rect in, land;
++	struct html_frect inside[2];
+ 	uint8_t *buf;
+ 	size_t stride;
+ 	float soft;
+@@ -8090,12 +8267,42 @@ static bool html_composite_turned(const struct redraw_context *ctx,
+ 	stride = guit->bitmap->get_rowstride(bm);
+ 	/* how many of the page's pixels one of the shape's is */
+ 	soft = sqrtf(fabsf(lv->m[0] * lv->m[3] - lv->m[1] * lv->m[2]));
++	html_shape_insides(shape, soft, inside);
+ 	for (y = 0; buf != NULL && y < job.h; y++) {
+ 		uint8_t *px = buf + y * stride;
++		int skip = job.w, skipped = job.w;
++
++		/* what is well in the shape all along the row is kept as it
++		 * is */
++		if (lv->inv[6] == 0 && lv->inv[7] == 0) {
++			float sx, sy;
++			int i, a, b;
+ 
++			html_transform_unpoint(lv, job.ox + 0.5f,
++					job.oy + y + 0.5f, &sx, &sy);
++			skipped = skip = 0;
++			for (i = 0; i < 2; i++) {
++				a = 0;
++				b = job.w;
++				html_row_between(sx, lv->inv[0], inside[i].x0,
++						inside[i].x1, &a, &b);
++				html_row_between(sy, lv->inv[1], inside[i].y0,
++						inside[i].y1, &a, &b);
++				if (b - a > skipped - skip) {
++					skip = a;
++					skipped = b;
++				}
++			}
++		}
+ 		for (x = 0; x < job.w; x++, px += 4) {
+ 			float sx, sy, c, d;
+ 
++			if (x == skip && skipped > skip) {
++				px += (size_t) (skipped - skip) * 4;
++				x = skipped;
++				if (x >= job.w)
++					break;
++			}
+ 			if (px[bitmap_layout.a] == 0)
+ 				continue;
+ 			html_transform_unpoint(lv, job.ox + x + 0.5f,
+@@ -8606,6 +8813,84 @@ static bool html_composite_object_kept(const struct redraw_context *ctx,
+ }
+ 
+ 
++/** Whether a box's background pictures are mixed with its colour. */
++static bool html_bg_blended(const struct box *background)
++{
++	uint8_t mode = css_computed_background_blend_mode(background->style);
++	css_color bgcol = 0;
++
++	css_computed_background_color(background->style, &bgcol);
++	return mode != CSS_MIX_BLEND_MODE_INHERIT &&
++			mode != CSS_MIX_BLEND_MODE_NORMAL &&
++			!nscss_color_is_transparent(bgcol);
++}
++
++/** Paint what is in clip of a background's picture, ox, oy at the corner. */
++static bool html_bg_layer_job_draw(const struct redraw_context *ctx, void *pw,
++		int dx, int dy, int ox, int oy, const struct rect *clip)
++{
++	struct html_bg_layer_job *j = pw;
++	struct html_bg_area area = *j->area;
++
++	(void) dx;
++	(void) dy;
++	area.x -= ox;
++	area.y -= oy;
++	/* the colour it is mixed with is not there when it is painted aside */
++	if (ctx != j->ctx && html_bg_blended(j->background)) {
++		plot_style_t fill = { .fill_type = PLOT_OP_TYPE_SOLID };
++		css_color c = 0;
++
++		css_computed_background_color(j->background->style, &c);
++		fill.fill_colour = nscss_color_to_ns(c);
++		if (ctx->plot->clip(ctx, clip) != NSERROR_OK ||
++				ctx->plot->rectangle(ctx, &fill, clip) !=
++				NSERROR_OK)
++			return false;
++	}
++	return html_redraw_bg_layer(j->background, j->layer, j->image, &area,
++			j->sized_w, j->sized_h, clip, j->scale, NULL, j->bg,
++			j->unit_len_ctx, ctx);
++}
++
++/**
++ * Paint a layer of a background that is a picture cut to the box's corners
++ * (VitaSurf): it had been painted over all of the box, however round that
++ * was.
++ *
++ * \param job    the layer
++ * \param tile   where its first tile goes
++ * \param shape  the box's corners
++ * \param r      where painting may go
++ */
++static bool html_bg_layer_cut(struct html_bg_layer_job *job,
++		const struct content_redraw_data *tile,
++		const struct html_paint_shape *shape, const struct rect *r)
++{
++	struct html_shape s = {
++		.x0 = shape->box->x0, .y0 = shape->box->y0,
++		.x1 = shape->box->x1, .y1 = shape->box->y1,
++		.r = *shape->radii,
++	};
++	bool done = false, ok = true;
++
++	/* one tile over all of it is kept as it was cut, as an <img> is */
++	if (tile->x <= s.x0 && tile->y <= s.y0 &&
++			tile->x + tile->width >= s.x1 &&
++			tile->y + tile->height >= s.y1 &&
++			!html_bg_blended(job->background) &&
++			html_shape_corner_in(&s, r) &&
++			job->ctx->plot->clip(job->ctx, r) == NSERROR_OK &&
++			html_composite_object_kept(job->ctx, job->image, tile,
++				shape->box, job->scale, &s, &ok))
++		return ok;
++	if (!html_composite(job->ctx, shape->box, r, job->scale, &s,
++			html_bg_layer_job_draw, job, &done))
++		return false;
++	return done || html_bg_layer_job_draw(job->ctx, job, 0, 0, 0, 0, r);
++}
++
++
+ /** A box's children, or the box itself, painted aside (VitaSurf). */
+ struct html_composite_boxes {
+ 	const html_content *html;
+@@ -10544,15 +10829,10 @@ static bool html_redraw_bg_image(struct box *background,
+ {
+ 	struct html_bg_job job;
+ 	struct bitmap *src = NULL, *back = NULL;
+-	css_color bgcol = 0;
+ 	uint8_t mode = css_computed_background_blend_mode(background->style);
+ 	int w = r->x1 - r->x0, h = r->y1 - r->y0;
+ 
+-	css_computed_background_color(background->style, &bgcol);
+-	if (mode == CSS_MIX_BLEND_MODE_INHERIT ||
+-			mode == CSS_MIX_BLEND_MODE_NORMAL ||
+-			nscss_color_is_transparent(bgcol) ||
+-			vitasurf_raster == NULL || vitasurf_backdrop == NULL ||
++	if (!html_bg_blended(background) || vitasurf_raster == NULL || vitasurf_backdrop == NULL ||
+ 			w <= 0 || h <= 0 || w * h > HTML_COMPOSITE_MAX) {
+ 		/* We just continue if redraw fails */
+ 		content_redraw(image, data, r, ctx);
+@@ -14501,6 +14781,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ 		result = html_redraw_content(c, data, clip, ctx);
+ 		html_slow_timing = false;
+ 		html_shadow_old_free(ctx);
++		html_filter_gradients_free(ctx);
+ 		took = vitasurf_clock_us() - t0;
+ 		vitasurf_us_redraw_html += took;
+ 		vitasurf_us_redraw_all += took;
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index 10a3d48..7557c57 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -1457,6 +1457,10 @@ svg_redraw_internal(svg_content *svg,
+ }
+ 
+ 
++static struct bitmap *
++svg_raster_for(svg_content *svg, const struct content_redraw_data *at,
++		const struct redraw_context *ctx);
++
+ static bool
+ svg_redraw_tiled_internal(svg_content *svg,
+ 			  struct content_redraw_data *data,
+@@ -1466,6 +1470,19 @@ svg_redraw_tiled_internal(svg_content *svg,
+ 	/* Tiled redraw required.  SVG repeats to extents of clip
+ 	 * rectangle, in x, y or both directions */
+ 	int x, y, x0, y0, x1, y1;
++	/* its picture once, repeated, as any other picture is (VitaSurf): a
++	 * gradient in it is seen through the box's opacity and cut to its
++	 * corners then, which the glow behind huggingface.co's heading,
++	 * opacity .1, was not */
++	struct bitmap *bm = svg_raster_for(svg, data, ctx);
++
++	if (bm != NULL)
++		return ctx->plot->bitmap(ctx, bm, data->x, data->y,
++				data->width, data->height,
++				data->background_colour,
++				(data->repeat_x ? BITMAPF_REPEAT_X : 0) |
++				(data->repeat_y ? BITMAPF_REPEAT_Y : 0)) ==
++				NSERROR_OK;
+ 
+ 	x = x0 = data->x;
+ 	y = y0 = data->y;

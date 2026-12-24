@@ -3076,6 +3076,23 @@ static bool node_is_host(JSContext *ctx, struct dom_node *node)
 	return true;
 }
 
+/* the most children of one element noted one by one in a batch */
+#define KIDS_OF_ANY 16
+#define KIDS_OF_BODY 128
+
+static bool node_is_body(struct dom_node *node)
+{
+	dom_string *name = NULL;
+	bool is;
+
+	if (dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL) {
+		return false;
+	}
+	is = strcasecmp(dom_string_data(name), "BODY") == 0;
+	dom_string_unref(name);
+	return is;
+}
+
 /* A document fragment about to go into parent: its children noted as
    going in, each a change of its own; false if child is no fragment, or
    has more children than are noted one by one, for the caller to note
@@ -3095,7 +3112,8 @@ static bool fragment_children_journal(jsthread *thread,
 		return false;
 	}
 	while (fc != NULL) {
-		if (++count > 16) {
+		if (++count > (node_is_body(parent) ? KIDS_OF_BODY :
+				KIDS_OF_ANY)) {
 			dom_node_unref(fc);
 			return false;
 		}
@@ -3327,8 +3345,13 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	unsigned kids = 0;
 	struct html_attr_change *first_kid = NULL;
 	bool quiet = name == NULL && never_drawn(child);
+	/* nothing round the body can be built in place of the page, so its
+	 * children are noted one by one for longer */
+	unsigned most = name == NULL && child != NULL && !quiet &&
+			node_is_body(node) ? KIDS_OF_BODY : KIDS_OF_ANY;
+	unsigned back = most > 64 ? most * 2 : 64;
 
-	for (i = thread->attr_n; i-- > 0 && i + 64 >= thread->attr_n; ) {
+	for (i = thread->attr_n; i-- > 0 && i + back >= thread->attr_n; ) {
 		c = &thread->attr_changes[i];
 		if (c->node == node && (name == NULL ? c->name == NULL :
 		    c->name != NULL && dom_string_isequal(c->name, name))) {
@@ -3359,7 +3382,7 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 			return;
 		}
 	}
-	if (kids >= 16 && first_kid != NULL && !quiet) {
+	if (kids >= most && first_kid != NULL && !quiet) {
 		/* so many that they are one change of the element's */
 		attr_change_drop_child(first_kid);
 		return;
@@ -22354,7 +22377,10 @@ static void sm_clip_path(JSContext *ctx, JSValue obj,
 				strlen(CSS_KEPT_CLIP_PATH));
 	if (str != NULL)
 		text = lwc_string_data(str);
-	strcpy(buf, "none");
+	if (strncmp(text, "url(", 4) == 0)
+		snprintf(buf, ROOM, "%s", text);
+	else
+		strcpy(buf, "none");
 	for (i = 0; i < 4; i++)
 		sm_length(one[i], sizeof(one[i]), s, uctx, v[i], u[i]);
 
@@ -23742,7 +23768,23 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 					css_computed_stroke(s, &c);
 			/* the two number their values alike; neither set is
 			 * a black fill and no stroke */
-			if (ft == CSS_FILL_NONE ||
+			if (ft == CSS_FILL_NONE && c == CSS_PAINT_SERVER) {
+				/* a gradient, on the element declared for */
+				const char *k = side == 0 ? CSS_KEPT_FILL :
+						CSS_KEPT_STROKE;
+				lwc_string *t = css_computed_kept(s, k,
+						strlen(k));
+
+				size_t n = snprintf(buf, sizeof(buf), "%s",
+						t != NULL ? lwc_string_data(t) :
+						"none");
+
+				if (n > 12 && n < sizeof(buf) - 40 &&
+						strcmp(buf + n - 12,
+						"currentColor") == 0)
+					sm_colour(buf + n - 12,
+						sizeof(buf) - n + 12, colour);
+			} else if (ft == CSS_FILL_NONE ||
 			    (ft != CSS_FILL_COLOR &&
 			     ft != CSS_FILL_CURRENT_COLOR && side == 1)) {
 				strcpy(buf, "none");

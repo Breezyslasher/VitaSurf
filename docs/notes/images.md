@@ -132,7 +132,15 @@ The outer element of an inline graphic is written for the parser as 100% wide an
 ### Sizes of pictures and of SVG with little said (patch 0949)
 
 - An inline `<svg>` that draws nothing has its picture too, made of its tag alone (`svg_markup`, `bare`), so it has its size: a chart or an animation library measures the element it is about to fill, and it had been an empty inline (duolingo.com's animation was not seen at all).
-- An SVG with no `viewBox` that does not give both sides has no ratio (`content_get_no_ratio`): at `width: 50px` it is 150 high, where it kept 2 to 1. It is read for the size it is drawn at, not stretched. Not done: `<img width=90>` of a picture 50 wide should stretch it across.
+- An SVG with no `viewBox` that does not give both sides has no ratio (`content_get_no_ratio`): at `width: 50px` it is 150 high, where it kept 2 to 1. It is read for the size it is drawn at, not stretched.
 - A picture, frame or form control whose `display` is a container's or a table's is a block or an inline-block, and has no box for `contents` (`box_display_of`, which `used_display` in `qjs.c` asks as well): slack.com's logos, `<img>` of `display: flex`, had no height.
 - An `<object>` or `<embed>` whose answer is not a success shows nothing of it (`HLCACHE_RETRIEVE_SUCCESS_ONLY`). Not done: its fallback content in its place, and 300 by 150 for one that holds a page.
 - `tests/css/replaced-display.html`, `tests/images/empty-svg-size.html`, `svg-no-viewbox-size.html`, `object-missing-test.sh`.
+
+### What a graphic paints with (patch 0954)
+
+- A picture with a size and no `viewBox` is stretched to where it is put, as with `preserveAspectRatio="none"` (`svgtiny_wants_aspect`). `tests/paint/svg-picture-stretched.html`.
+- A gradient, pattern, clip or mask in one `<svg>` of a page is for all of them: what the markup of one names in a `url(#...)` and does not hold is written after it (`svg_refs_urls`), as what a `<use>` names is written before. An id the graphic has itself is its own, though another element of the page has it first.
+- `fill` and `stroke` take a `url()` in a rule, with what is painted where there is none of that name: the type is none, the colour `CSS_PAINT_SERVER` and the value kept as text on the element it was declared for (`css_computed_kept`), which writes it into the graphic; the ones that inherit it do so in the graphic. A rule's `clip-path: url()` and `mask: url()` are written the same way, for what is in a graphic and not for HTML boxes.
+- A `<style>` in an inline `<svg>` is a sheet of the page (`html_element_tag_type` in `dom_event.c`, `isStyle` in the prelude); it had been left unread, and logos out of Illustrator were black.
+- `tests/paint/svg-shared-paint.html`, `svg-paint-rules.html`, `tests/css/svg-style-sheet.html`.

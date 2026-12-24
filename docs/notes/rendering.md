@@ -281,6 +281,12 @@ An `!important` background-size had its lengths' bits changed, as `important.c` 
 
 **SVGs as backgrounds** (patch 0867). One with a viewBox and no size is as large as fits (`content_get_ratio_only`), where it was tiled at the viewBox's numbers; one with neither fills the box and is drawn unscaled (`content_get_no_size`), where it was not drawn. An SVG is read when it is drawn (`svg_read_for` in `svg.c`), once for its own size or at each size it is drawn at if it has none, after a flush, as what is queued points into the shapes. Each box has a copy of a shared graphic, and `svg_reformat` had taken one that came before its box was laid out, at 0 by 0, as already read: a `data:` icon on eight boxes was on the last alone. Still different: one with a viewBox and a size of another shape, drawn at a size of yet another. `tests/paint/shared-icon.html`, `svg-backgrounds.html`.
 
+**Pictures in round corners** (patch 0954). A picture behind a box is cut to its corners, tiled, spaced, blended or not, as a gradient was (`html_bg_layer_cut`): only its corners are painted aside, and one tile over all of the box is kept as it was cut, as an `<img>` is (`html_composite_object_kept`). Every one had been painted over the whole box. What is blended has its colour painted first where it is painted aside, and always under it, opaque or not. `tests/paint/background-picture-corners.html`.
+
+**Faded gradients.** A gradient an SVG paints with goes through the opacity and the colour matrix of the filter it is drawn in by a copy (`html_filter_gradient`), kept until the queue is drawn, 512 a redraw; past that its mean colour is used. A tiled SVG is painted once into a bitmap where it is small enough and the bitmap tiled (`svg_redraw_tiled_internal`). `tests/paint/faded-svg-gradient.html`.
+
+A shape cut through a transform (`html_composite_turned`) works out how much of each pixel it covers only near its edges: each row's stretch that is well inside is skipped (`html_shape_insides`). weather.com's picture of `scale(1.01)` took 235 ms a redraw.
+
 `tests/paint/backgrounds.html` holds 46 boxes to Chrome's colours at 173 places, drawn with the framebuffer's painter ("painted:" in `run.py`), `tests/css/background-layers.html` the computed values. A sheet of gradients is 0.14 of 255 from Chrome's on average. Not done: `background-attachment: fixed` (as `scroll`, as on phones), a gradient with stops in vw or other units of the page. The time a gradient takes on a Vita is not measured: natively a full screen is 0.3 ms (straight), 0.9 ms (round), 2.9 ms (conic).
 
 ## clip-path shapes
@@ -372,3 +378,8 @@ An element that comes to `display: contents` has no box to be built where its ol
 Each child put into an element is a change of its own up to 16 of them, past which they are one of the element's, which for the body is the whole page built again. Elements that are never drawn (`never_drawn` in `qjs.c`: scripts, links, styles) do not count: theguardian.com's adverts put 17 scripts into its body, 3.2 s of rebuilding on the Vita. The log's line for it is "new content: no block around the change in <BODY>" with no child named. `tests/layout/built-in-place-test.sh`.
 
 An absolutely positioned block whose parent is an inline ending its line is built after that line, changed there and taken out from there (`show_after_line`, patch 0953): the `<p>` in the `<next-route-announcer>` every Next.js site appends to its body had the page built again three times. A text put in together with blocks takes a block that has no box yet for the end of its line (`element_pending`): markup with line breaks between its blocks, put into the body, had it built again. Still built again for: text after such a block that is not blank; more than 2048 changes at once (ebay.com); an inline shown with inline content after it.
+
+### More children of the body, and frames before the first layout (patch 0954)
+
+- Up to 128 children put into or taken out of the body in one batch are noted one by one (`KIDS_OF_BODY` in `qjs.c`), as nothing round the body can be built in place of the page; elsewhere 16, past which their parent is built.
+- A frame of an animation that has the page laid out when it cannot be yet waits for a layout (`html_animation_frame`), where the page was built again.

@@ -49,6 +49,21 @@ B.appendChild(d);
 console.log('in place: ' + at(d));
 P
 
+# and drawn ones, which nothing round the body can be built for instead
+check blocks '48+5 193+5 148+5' <<'P'
+var f = document.createDocumentFragment(), d, e;
+for (var i = 0; i < 60; i++) {
+  d = document.createElement('div');
+  d.style.cssText = i % 2 ? 'height:5px' : 'display:none';
+  if (i == 1) e = d;
+  if (i < 30) B.appendChild(d); else f.appendChild(d);
+}
+B.appendChild(f);
+var m = B.lastChild, o = at(e) + ' ' + at(m);
+for (i = 0; i < 18; i++) e.nextSibling.nextSibling.remove();
+console.log('in place: ' + o + ' ' + at(m));
+P
+
 # an absolutely positioned block in an inline: put in, changed, taken out
 check announcer '48+10 48+30 48+15' <<'P'
 var a = document.createElement('next-route-announcer'), o;
