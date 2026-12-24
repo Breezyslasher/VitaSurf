@@ -236,3 +236,9 @@ A page may keep the window of an iframe it has taken out, and bot checks do, for
 ### Names an element must not have
 
 An inline handler looks a name up in its element, its form and the document before the window, so a member an element has and a browser's has not hides the page's own variable, or the window's. Every element had a `location`, undefined, put on the shared prototype for documents: `onload="location.hostname"` threw, and bild.de's ad script then emptied the page. `nodes.js` drops it and a dozen like it once the members are placed. To look for more, list the names of an element's chain here and in Chrome. `tests/dom/inline-handler-scope.html`.
+
+### Rules and sheets as script reads them
+
+`selectorText` and `cssText` give a selector in CSSOM's one form (`selText` in `prelude.js`): "a > b, c", names in lower case, `::before`, `[x="y"]`, `nth-child(2n+1)`. What the engine is given back is what was written (`rulesText`). A selector that does not parse still has a rule here, where Chrome drops it. A STYLE in a document with no window has a sheet of its own that styles nothing (`inOther`), for the scripts that have a rule parsed there. `tests/css/selector-text.html`, `sheet-of-a-made-document.html`.
+
+`navigator.connection` is in `devices.js`, with the values of one that has measured nothing. The page's own `PerformanceNavigationTiming` is in the timeline from the start, one object kept up to date (`timeline` in `performance.js`), and `loadEventEnd` is taken in a task after the listeners.

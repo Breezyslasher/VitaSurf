@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Fail when the prelude assigns NV.__vitaX over a native C makes.
+"""Fail when the prelude assigns NV.__vitaX over a native C makes, or has two
+functions of one name in its one scope, where the later silently takes the
+earlier's place: a selector's selEnd took the text boxes' caret with it.
 
 The prelude's NV.__vitaSlots = ... replaced the binding of that name, which
 tells layout what each <slot> holds, and every page of web components was
@@ -19,4 +21,15 @@ bad = sorted(set(c) & set(js))
 for n in bad:
     print('%s: made in %s and assigned in %s' % (n, c[n], js[n]))
 print('%d natives, %d assigned by script, %d in both' % (len(c), len(js), len(bad)))
-sys.exit(1 if bad or len(c) < 50 else 0)
+twice = 0
+for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
+    seen = {}
+    for i, line in enumerate(open(p, encoding='utf-8'), 1):
+        m = re.match(r'function (\w+)', line)
+        if m and m.group(1) in seen:
+            print('%s:%d: function %s is on line %d too' % (
+                os.path.relpath(p, R), i, m.group(1), seen[m.group(1)]))
+            twice += 1
+        elif m:
+            seen[m.group(1)] = i
+sys.exit(1 if bad or twice or len(c) < 50 else 0)

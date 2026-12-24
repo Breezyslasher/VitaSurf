@@ -244,6 +244,7 @@ WakeLock|Object|i|0|1|
 WakeLockSentinel|EventTarget|i|0|1|
 CookieStore|EventTarget|i|0|1|
 CookieChangeEvent|Event|r|1|1|
+NetworkInformation|EventTarget|i|0|1|
 SpeechSynthesis|EventTarget|i|0|1|
 SpeechSynthesisUtterance|EventTarget|c|0|1|
 SpeechSynthesisVoice|Object|i|0|1|

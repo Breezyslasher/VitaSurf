@@ -1,0 +1,118 @@
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index 502b594..5761634 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -2186,6 +2186,31 @@ static int grid_area_size(const struct grid_track *tracks, unsigned n,
+ /* ------------------------------------------------------------------------ */
+ /* Items                                                                     */
+ 
++/** Whether a flex or grid item has a child whose height is a share of
++ * the item's (VitaSurf). */
++static bool grid_child_pct_height(const struct grid_ctx *ctx,
++		const struct box *b)
++{
++	if (b->type != BOX_FLEX && b->type != BOX_BLOCK)
++		return false;
++	for (const struct box *c = b->children; c != NULL; c = c->next) {
++		if (c->style != NULL && lh__length_needs_basis(
++				css_computed_height_px, c->style,
++				ctx->unit_len_ctx))
++			return true;
++		/* a picture or an inline-block on a block's line */
++		if (c->type != BOX_INLINE_CONTAINER || b->type != BOX_BLOCK)
++			continue;
++		for (const struct box *i = c->children; i != NULL; i = i->next)
++			if (i->style != NULL && i->type != BOX_TEXT &&
++					lh__length_needs_basis(
++						css_computed_height_px,
++						i->style, ctx->unit_len_ctx))
++				return true;
++	}
++	return false;
++}
++
+ /**
+  * Lay out a grid item at the given content width.
+  */
+@@ -2296,7 +2321,9 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 	 * the area, where the memo of that later layout serves (VitaSurf).
+ 	 * Laid out for its content and then stretched, it had laid out
+ 	 * twice in every pass, each layout throwing the other's memo out */
+-	if (memo && b->type == BOX_FLEX && layout_flex_given_box != b &&
++	if (memo && (b->type == BOX_FLEX || (b->height == AUTO &&
++				grid_child_pct_height(ctx, b))) &&
++			layout_flex_given_box != b &&
+ 			!it->force_layout && grid_measuring == 0 &&
+ 			lh__box_align_self(ctx->grid, b) !=
+ 				CSS_ALIGN_SELF_BASELINE) {
+@@ -2351,7 +2378,8 @@ static bool grid_layout_item(struct grid_ctx *ctx, struct grid_item *it,
+ 	} else if (memo) {
+ 		layout_item_memo_note(b, in);
+ 		/* its content's height, for the passes after */
+-		if (b->type == BOX_FLEX && in[5] == 0)
++		if (in[5] == 0 && (b->type == BOX_FLEX || (in[2] == AUTO &&
++				grid_child_pct_height(ctx, b))))
+ 			layout_measure_note(b, area_w, b->height);
+ 	}
+ 	return success;
+@@ -2403,21 +2431,6 @@ static bool grid_rows_auto_repeat(const struct box *b)
+ 	return false;
+ }
+ 
+-/** Whether a flex or grid item has a child whose height is a share of
+- * the item's (VitaSurf). */
+-static bool grid_child_pct_height(const struct grid_ctx *ctx,
+-		const struct box *b)
+-{
+-	if (b->type != BOX_FLEX)
+-		return false;
+-	for (const struct box *c = b->children; c != NULL; c = c->next)
+-		if (c->style != NULL && lh__length_needs_basis(
+-				css_computed_height_px, c->style,
+-				ctx->unit_len_ctx))
+-			return true;
+-	return false;
+-}
+-
+ /**
+  * Lay a flex or grid item out again at a height it was given after its
+  * first layout, stretched or a percentage of its area, so what is inside
+@@ -2432,10 +2445,36 @@ static bool grid_relayout_at(struct grid_ctx *ctx, struct grid_item *it,
+ 	int m[4];
+ 	bool ok;
+ 
+-	if (b->type != BOX_FLEX && b->type != BOX_INLINE_FLEX)
+-		return true;
+ 	if (grid_measuring > 0)
+ 		return true;
++	if (b->type == BOX_BLOCK) {
++		/* a block, for what is a share of its height (VitaSurf):
++		 * nos.nl's menu, height: 100% in a list item of the bar's
++		 * grid, was as tall as its words and out of line */
++		int in[7];
++
++		if (!grid_child_pct_height(ctx, b))
++			return true;
++		memcpy(m, b->margin, sizeof(m));
++		b->height = h;
++		ok = true;
++		if (!layout_item_memo_hit(b, area_w)) {
++			layout_item_memo_inputs(b, area_w, in);
++			b->float_container = b->parent;
++			ok = layout_block_context(b, -1, ctx->content);
++			b->float_container = NULL;
++			if (ok)
++				layout_item_memo_note(b, in);
++		}
++		it->natural_kept = false;
++		memcpy(b->margin, m, sizeof(m));
++		b->x = x;
++		b->y = y;
++		b->height = h;
++		return ok;
++	}
++	if (b->type != BOX_FLEX && b->type != BOX_INLINE_FLEX)
++		return true;
+ 	memcpy(m, b->margin, sizeof(m));
+ 	layout_flex_given_box = b;
+ 	layout_flex_given_height = h;

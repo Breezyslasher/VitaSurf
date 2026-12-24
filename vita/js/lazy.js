@@ -104,7 +104,8 @@ UNITS.locks={lazy:!!W.isSecureContext&&!!NV.__vitaPeers,props:function(){
 UNITS.devices={lazy:!!W.document&&!!W.navigator,props:function(){
  return onWindow(['Geolocation','GeolocationPosition','GeolocationCoordinates',
   'GeolocationPositionError','SpeechSynthesis','SpeechSynthesisUtterance',
-  'SpeechSynthesisVoice','SpeechSynthesisEvent','SpeechSynthesisErrorEvent'].concat(
+  'SpeechSynthesisVoice','SpeechSynthesisEvent','SpeechSynthesisErrorEvent',
+  'NetworkInformation'].concat(
   W.isSecureContext?['CredentialsContainer','Credential','MediaDevices',
    'MediaDeviceInfo','InputDeviceInfo','WakeLock','WakeLockSentinel',
    'CookieStore','CookieChangeEvent']:[]),CW);}};
@@ -145,7 +146,8 @@ function device(o,k){
   return NV.__vitaDevices[k];};
  Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k]});}
 if(UNITS.devices.lazy){
- device(W.navigator,'geolocation');device(W,'speechSynthesis');
+ device(W.navigator,'geolocation');device(W.navigator,'connection');
+ device(W,'speechSynthesis');
  if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
   device(W.navigator,k);});
  if(W.isSecureContext)device(W,'cookieStore');}

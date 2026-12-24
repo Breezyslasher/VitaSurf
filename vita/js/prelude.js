@@ -1413,13 +1413,6 @@ function namedFrame(win,name,depth){
   try{if(w.name===name)return w;}catch(e){}
   if((got=namedFrame(w,name,depth+1)))return got;}
  return null;}
-function targetWindow(name){
- var t=String(name).toLowerCase();
- if(t===''||t==='_self')return W;
- if(t==='_parent')return W.parent||W;
- if(t==='_top')return W.top||W;
- if(t==='_blank')return W;
- return namedFrame(W.top||W,String(name),0)||W;}
 function followLink(el){
  var href=OWN_GET.call(el,'href'),t=OWN_GET.call(el,'target'),b,win,abs;
  if(t===null){b=D.querySelector('base[target]');t=b?OWN_GET.call(b,'target'):'';}
@@ -10780,12 +10773,75 @@ CSSRule.NAMESPACE_RULE=10;CSSRule.SUPPORTS_RULE=12;
 function CSSStyleRule(){CSSRule.call(this);}
 CSSStyleRule.prototype=Object.create(CSSRule.prototype);CSSStyleRule.prototype.constructor=CSSStyleRule;
 CSSStyleRule.prototype.type=1;
+/* A selector as a rule gives it back (VitaSurf), in CSSOM's one form for
+   what may be written many ways, as Chrome has it: "a > b, c", names in
+   lower case, "::before", [x="y"], nth-child(2n+1). A script looks its rule
+   up by this text. The sheet the engine reads keeps what was written. */
+var selRaw=false,SEL_NAME=/(?:[-\w]|[^\x00-\x7f]|\\(?:[0-9a-f]{1,6}\s?|[^\n]))+/iy,
+ SEL_LISTS=/^(?:is|not|where|has|host|host-context|slotted|matches|cue|-webkit-any)$/,
+ SEL_NTH=/^nth-(?:last-)?(?:child|of-type)$/,
+ SEL_ANB=/^\s*(?:(even|odd)|([+-]?\d*)n(?:\s*([+-])\s*(\d+))?|([+-]?\d+))\s*(?:of\s+([^]*))?$/i;
+function selNth(t){
+ var m=SEL_ANB.exec(t),a,b,o;
+ if(!m)return t.trim();
+ if(m[1]){a=2;b=m[1].toLowerCase()==='odd'?1:0;}
+ else if(m[5]!==undefined){a=0;b=+m[5];}
+ else{a=m[2]===''||m[2]==='+'?1:m[2]==='-'?-1:+m[2];b=m[3]?+(m[3]+m[4]):0;}
+ o=a===0?''+(b||0):(a===1?'':a===-1?'-':a)+'n'+(b>0?'+'+b:b<0?b:'');
+ return m[6]?o+' of '+selText(m[6]):o;}
+function bracketEnd(t,i,open,close){	/* the bracket that closes the one at i */
+ for(var n=t.length,d=0,c;i<n;i++){c=t[i];
+  if(c==='\\')i++;
+  else if(c==='"'||c==="'")i=cssStrEnd(t,i,c.charCodeAt(0))-1;
+  else if(c===open)d++;
+  else if(c===close&&--d===0)return i;}
+ return -1;}
+function selAttr(t){
+ var m=/^\s*([^\s~|^$*=]+)\s*(?:([~|^$*]?=)\s*("(?:[^"\\]|\\[^])*"|'(?:[^'\\]|\\[^])*'|[^\s"']+)\s*([is])?\s*)?$/i.exec(t),v;
+ if(!m)return '['+t+']';
+ v=m[3];
+ if(v!==undefined){
+  if(/^["']/.test(v))v=v.slice(1,-1);
+  v='"'+v.replace(/\\(["'\\])/g,'$1').replace(/["\\]/g,'\\$&')+'"';}
+ return '['+m[1].toLowerCase()+(m[2]?m[2]+v+(m[4]?' '+m[4].toLowerCase():''):'')+']';}
+function selText(t){
+ var o='',i=0,n=t.length,c,m,e,k,gap=false,fresh=true;
+ /* gap: white space since the last part; fresh: nothing of a compound yet */
+ function part(x){if(gap&&!fresh)o+=' ';gap=false;fresh=false;o+=x;}
+ function name(){SEL_NAME.lastIndex=i;m=SEL_NAME.exec(t);if(m)i=SEL_NAME.lastIndex;return m?m[0]:null;}
+ while(i<n){c=t[i];
+  if(c===' '||c==='\n'||c==='\t'||c==='\r'||c==='\f'){gap=true;i++;continue;}
+  if(c===','){o+=', ';i++;gap=false;fresh=true;continue;}
+  if(c==='>'||c==='+'||c==='~'){o+=(fresh?'':' ')+c+' ';i++;gap=false;fresh=true;continue;}
+  if(c==='.'||c==='#'){i++;k=name();if(k===null)return t;part(c+k);continue;}
+  if(c==='['){e=bracketEnd(t,i,'[',']');if(e<0)return t;part(selAttr(t.slice(i+1,e)));i=e+1;continue;}
+  if(c===':'){
+   i++;k=':';if(t[i]===':'){k='::';i++;}
+   e=name();if(e===null)return t;
+   e=e.toLowerCase();
+   if(/^(?:before|after|first-line|first-letter)$/.test(e))k='::';
+   if(t[i]==='('){
+    m=bracketEnd(t,i,'(',')');if(m<0)return t;
+    c=t.slice(i+1,m);i=m+1;
+    e+='('+(SEL_NTH.test(e)?selNth(c):SEL_LISTS.test(e)?selText(c):c.trim().replace(/\s+/g,' '))+')';}
+   part(k+e);continue;}
+  if(c==='*'){i++;
+   if(t[i]==='|'){i++;continue;}
+   part(/[.#:[]/.test(t[i]||' ')?'':'*');continue;}
+  if(c==='&'){i++;part('&');continue;}
+  k=name();if(k===null)return t;
+  part(k.indexOf('\\')<0?k.toLowerCase():k);}
+ return o;}
 Object.defineProperty(CSSStyleRule.prototype,'cssText',{configurable:true,get:function(){
- var b=this.style.cssText;return this.selectorText+' {'+(b?' '+b+' ':' ')+'}';}});
+ var b=this.style.cssText;return (selRaw?this._sel:this.selectorText)+' {'+(b?' '+b+' ':' ')+'}';}});
 /* an accessor, as a browser's is, so that setting it marks the sheet
    changed like every other change to a rule */
 Object.defineProperty(CSSStyleRule.prototype,'selectorText',{configurable:true,
- get:function(){return this._sel===undefined?'':this._sel;},
+ get:function(){
+  var t=this._sel;
+  if(t===undefined)return '';
+  if(this._selOf!==t){this._selOf=t;this._selIs=selText(t);}
+  return this._selIs;},
  set:function(v){this._sel=String(v);sheetDirty(this);}});
 function CSSGroupingRule(){CSSRule.call(this);}
 CSSGroupingRule.prototype=Object.create(CSSRule.prototype);CSSGroupingRule.prototype.constructor=CSSGroupingRule;
@@ -10941,6 +10997,9 @@ CSSStyleSheet.prototype.replaceSync=function(text){
 CSSStyleSheet.prototype.replace=function(text){var s=this;
  try{s.replaceSync(text);}catch(e){return Promise.reject(e);}
  return Promise.resolve(s);};
+function rulesText(l){
+ selRaw=true;
+ try{return l.map(function(r){return r.cssText;}).join('\n');}finally{selRaw=false;}}
 CSSStyleSheet.prototype._text=function(){
  /* A constructed sheet's text is kept until it changes (VitaSurf): every
     shadow root that adopts the sheet writes it out, and a component
@@ -10950,7 +11009,7 @@ CSSStyleSheet.prototype._text=function(){
  if(this._constructed&&this._off)return '';
  if(this._constructed&&this._tv===this._ver)return this._tc;
  var t=this._constructed&&this._rules===null&&this._pending!==null?this._pending:
-  this.cssRules.map(function(r){return r.cssText;}).join('\n');
+  rulesText(this.cssRules);
  if(this._constructed&&this._ml.length&&t)t='@media '+this._ml.mediaText+'{'+t+'\n}';
  if(this._constructed){this._tv=this._ver;this._tc=t;}
  return t;};
@@ -10998,7 +11057,14 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){
  /* one this page made that is in a frame's: that window's sheet for it */
  if(NV.__vitaConnected(this,2)){var l=this.ownerDocument.styleSheets,i;
   for(i=0;i<l.length;i++)if(l[i].ownerNode===this)return l[i];}
+ /* in a document with no window, made by createHTMLDocument or DOMParser,
+    which a page has parse a rule for it: a sheet that styles nothing */
+ if(isStyle(this)&&inOther(this))return elementSheet(this);
  return null;}});
+function inOther(n){
+ var p;
+ while((p=n.parentNode||shadowHost(n)))n=p;
+ return n!==D&&n.nodeType===9;}
 /* a STYLE's disabled is its sheet's, not an attribute (VitaSurf) */
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'disabled'),get=d.get,set=d.set;
@@ -13379,11 +13445,11 @@ W.addEventListener('click',function(e){
   if(this.nodeType!==11||!shadowHost(this))return undefined;
   var i=this.__vsInit;
   return i?i[k]:(k==='slotAssignment'?'named':false);}});});
-/* a shadow root's own sheets: its <style> and stylesheet <link>
+/* a shadow root's own sheets, or those of a document with no window: its <style> and stylesheet <link>
    elements, in tree order */
 Object.defineProperty(P,'styleSheets',{configurable:true,get:function(){
  var l=[],e,i,sh;
- if(this.nodeType===11&&shadowHost(this)){
+ if(this.nodeType===9||this.nodeType===11&&shadowHost(this)){
   e=this.querySelectorAll('style:not([data-adopted]),link[rel~="stylesheet"]');
   for(i=0;i<e.length;i++){sh=e[i].sheet;if(sh)l.push(sh);}}
  l.item=function(i){return this[i]||null;};return l;}});
@@ -16763,7 +16829,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   Object.defineProperty(AP,Symbol.toStringTag,{configurable:true,value:'Attr'});
  })();
  slots(W.CSSStyleDeclaration,null,['_own','_e','_cs']);
- slots(W.CSSRule,['parentRule','parentStyleSheet'],['_head','_sel']);
+ slots(W.CSSRule,['parentRule','parentStyleSheet'],['_head','_sel','_selOf','_selIs']);
  slots(W.CSSStyleRule,['style'],null);
  slots(W.MediaList,null,['_at','_m','_r','_sh']);
  slots(W.CSSStyleSheet,['ownerNode','ownerRule','parentStyleSheet',

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<!-- text-align-last: auto starts the last line of justified text at the start,
+     where telegraaf.nl's consent dialog, whose style says auto, had every last
+     line stretched. The expected lines are Chrome's. -->
+
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{font:16px monospace;margin:0}.j{width:300px;text-align:justify}span{display:inline-block;width:40px;height:9px;background:#fcc}</style>
+<div class=j id=a style="text-align-last:auto"><span></span> <span></span></div>
+<div class=j id=b style="text-align-last:initial"><span></span> <span></span></div>
+<div class=j id=c style="text-align-last:inherit"><span></span> <span></span></div>
+<div class=j id=d style="text-align-last:unset"><span></span> <span></span></div>
+<div class=j id=e style="text-align-last:start"><span></span> <span></span></div>
+<div class=j id=f style="text-align-last:right"><p style="margin:0;text-align-last:auto"><span></span> <span></span></p></div>
+<div class=j id=g style="text-align-last:justify"><p style="margin:0;text-align-last:auto"><span></span> <span></span></p></div>
+<div class=j id=h style="text-align-last:AUTO"><span></span> <span></span></div>
+<div class=j id=i style="text-align-last:justify"><p style="margin:0;text-align:left"><span></span> <span></span></p></div>
+<div class=j id=k style="text-align-last:justify"><p style="margin:0;text-align-last:unset"><span></span> <span></span></p><p style="margin:0;text-align-last:initial"><span></span> <span></span></p></div>
+<div class=j id=l style="text-align:center;text-align-last:auto"><span></span> <span></span></div>
+<div class=j id=m style="text-align:right;text-align-last:auto"><span></span></div>
+<script>onload=function(){[].forEach.call(document.querySelectorAll('.j'),function(e){note(''+e.id+' '+[].map.call(e.querySelectorAll('span'),function(s){return (function(x){return x<1?'start':x>259?'end':x<70?'beside':'middle'})(s.getBoundingClientRect().left);}).join(' '));});};</script>
+<script>setTimeout(function(){var want=[
+ "a start beside",
+ "b start beside",
+ "c start beside",
+ "d start beside",
+ "e start beside",
+ "f start beside",
+ "g start beside",
+ "h start beside",
+ "i start end",
+ "k start end start beside",
+ "l middle middle",
+ "m end"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

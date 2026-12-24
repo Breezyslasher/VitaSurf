@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- navigator.connection, which a page reads before it chooses what to load; globo.com reads saveData without looking whether it is there. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var c=navigator.connection,NP=NetworkInformation.prototype;function T(f){try{return String(f());}catch(e){return e.name+': '+e.message;}}
+note('same '+(c===navigator.connection));
+note('own '+Object.getOwnPropertyNames(NP).sort());
+note('keys '+Object.keys(c)+'|');
+note('types '+[typeof c.effectiveType,typeof c.rtt,typeof c.downlink,c.saveData,c.onchange,c.effectiveType]);
+note('str '+c+' '+(c instanceof EventTarget)+' '+(c instanceof NetworkInformation));
+note('new '+T(function(){new NetworkInformation();}));
+note('call '+T(function(){return Object.getOwnPropertyDescriptor(NP,'rtt').get.call({});}));
+note('nav '+T(function(){var d=Object.getOwnPropertyDescriptor(Navigator.prototype,'connection');return [typeof d.get,typeof d.set,d.enumerable,d.configurable];}));
+var n=0;c.onchange=function(){n++;};c.addEventListener('change',function(){n+=10;});c.dispatchEvent(new Event('change'));note('heard '+n);
+note('rounded '+(c.rtt%25)+' '+(c.rtt>=0)+' '+(c.downlink>0&&c.downlink<=10));
+note('has '+('mozConnection' in navigator)+('webkitConnection' in navigator)+JSON.stringify(c));
+</script>
+<script>onload=function(){var want=[
+ "same true",
+ "own constructor,downlink,effectiveType,onchange,rtt,saveData",
+ "keys |",
+ "types string,number,number,false,,4g",
+ "str [object NetworkInformation] true true",
+ "new TypeError: Failed to construct 'NetworkInformation': Illegal constructor",
+ "call TypeError: Illegal invocation",
+ "nav function,undefined,true,true",
+ "heard 11",
+ "rounded 0 true true",
+ "has falsefalse{}"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

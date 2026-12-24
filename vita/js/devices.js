@@ -16,7 +16,9 @@
  * PublicKeyCredential is not here, as pages offer a passkey where it is,
  * and nor is RTCPeerConnection. A wake lock is granted: the screen stays on
  * while a page is on it (vita/surface/vita.c). The cookie store, which is the
- * document's cookies by promises, is here as it is made of the same parts.
+ * document's cookies by promises, is here as it is made of the same parts, and
+ * so is navigator.connection, which a page reads before it chooses pictures:
+ * nothing is measured, so it says what one that has not looked yet does.
  */
 (function(){
 'use strict';
@@ -338,6 +340,13 @@ YP.speak = function speak(utterance){
 };
 got.speechSynthesis = Object.create(YP);
 STATE.set(got.speechSynthesis, { pending: false, speaking: false, paused: false });
+
+/* --- the network -------------------------------------------------------- */
+var IP = named('NetworkInformation', illegal('NetworkInformation'), EventTarget);
+handler(IP, 'change');
+getters(IP, 'effectiveType rtt downlink saveData');
+got.connection = Object.create(IP);
+STATE.set(got.connection, { effectiveType: '4g', rtt: 100, downlink: 10, saveData: false });
 
 NV.__vitaDevices = got;
 })();
