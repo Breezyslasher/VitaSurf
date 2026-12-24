@@ -262,6 +262,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # zstream.c is zlib for script's CompressionStream
     # blobfetch.c fetches blob: addresses, the names of script's Blobs
     target_sources(${PROJECT_NAME} PRIVATE vita/js/qjs.c vita/js/qjs_alloc.c
+        vita/js/qjs_jit.c
         vita/js/canvas.c vita/js/subtle.c vita/js/wasm.c vita/js/websocket.c
         vita/js/intl.c vita/js/url.c vita/js/ifaces.c vita/js/precompile.c
         vita/js/worklet.c vita/js/xmldoc.c

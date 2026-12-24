@@ -13,9 +13,9 @@ Memory is the main constraint. The system has 512 MB total and the app gets only
 
 Build 930 crashed in newlib's free() on a large bin whose chunk's forward link had been zeroed, a block written after it was freed, and the dump could not say what wrote it; natively, valgrind with every block from malloc found nothing over Fandom then Pinterest, BBC then CNN, and a heap reported short.
 
-## No JIT
+## Machine code
 
-No JIT. Both Duktape and QuickJS are interpreters, so JS performance comes from doing less work, not from engine tricks.
+An application may run code it has written from one kind of memory alone, a block from `sceKernelAllocMemBlockForVM`, 16 MB at most, written between `sceKernelOpenVMDomain` and a `sceKernelSyncVMDomain` of what was written. The experimental JIT is its one user (`vita/js/qjs_jit.c`; see `quickjs.md`), off unless switched on in Settings, so script performance still comes from doing less work.
 
 ## Screen
 

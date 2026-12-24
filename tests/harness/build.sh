@@ -56,7 +56,7 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
     mkdir -p "$ROOT/deps/netsurf/build/Linux-monkey"
 }
 
-SRC="qjs qjs_alloc canvas wasm websocket intl url ifaces precompile worklet xmldoc blobfetch
+SRC="qjs qjs_alloc qjs_jit canvas wasm websocket intl url ifaces precompile worklet xmldoc blobfetch
     zstream precompile_alloc precompile2_alloc"
 MEDIA="avif mp4 audio_demux webm ogg demux yuv codec codec_soft codec_native audio_out bytestore player
     media_fetch h264 mse cenc webaudio"

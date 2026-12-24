@@ -57,6 +57,8 @@
 /* a file of this name turns off the ad and tracking blocklist */
 #define VITASURF_NO_ADBLOCK_FLAG VITASURF_DATA_DIR "/noadblock"
 #define VITASURF_NO_LOGINS_FLAG  VITASURF_DATA_DIR "/nologins"
+/* there: hot script functions are made machine code (qjs_jit.c) */
+#define VITASURF_JIT_FLAG        VITASURF_DATA_DIR "/jit"
 #define VITASURF_REMOTE_FLAG VITASURF_DATA_DIR "/remote"
 #define VITASURF_REMOTE_CMD VITASURF_DATA_DIR "/remote.cmd"
 /* a file of this name has the browser try a content decryption module the
@@ -380,6 +382,7 @@ enum vita_flag {
 	VITA_FLAG_REMOTE,		/**< remote: take commands from a file */
 	VITA_FLAG_NO_ADBLOCK,		/**< noadblock: load ad/tracking hosts */
 	VITA_FLAG_NO_LOGINS,		/**< nologins: keep no logins or entries */
+	VITA_FLAG_JIT,			/**< jit: hot script made machine code */
 	VITA_FLAG_COUNT
 };
 

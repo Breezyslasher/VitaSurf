@@ -92,3 +92,13 @@ The generator now lives as long as such a closure does, as in other engines. Und
 ### Loose equality of a rope and a flat string
 
 `js_eq_slow` compared the two tags, so `==` between a concatenation still in pieces (a rope, from some 500 characters) and the same text in one piece was false, while `===`, `switch` and the collections were right: any page that compared a long string it had put together with one it had read. Upstream's bug, fixed by patch 0811; `tests/js/long-string-equality.html`.
+
+## The JIT (patches 0890, 0891)
+
+An experiment, off by default: Settings' "Machine code for scripts" (the `jit` flag file), read as the browser starts. `quickjs-jit.h`, included by `quickjs.c` on 32-bit ARM, compiles a function whole once it has run 400 times or gone round its loops as often: numbers, comparisons, jumps, locals, closure variables, elements of arrays and typed arrays, and properties by the shape they were last found on, in machine code; a call or anything slow through `jit_slow`, which does what the interpreter does; and for a value of another kind than it was made for, an exit to the interpreter at that opcode with everything in the frame. Sixteen such exits at one place have it made again for what is there now. Each runtime has 768 KB, and functions not run lately lose their code when that is full.
+
+A property way remembers shapes and, for a prototype's value, its address, so an object must never come back to a shape it had with its values elsewhere. A shape is remembered only in the table, where others may not change it in place; one put back there by `jic_hashed` is marked `is_rehashed`, and an object of it, or of a copy of it, takes no shape it finds by adding a property. Without that, a prototype that had lost eight properties and had one of them again was read from freed memory (`tests/jit/shapes.js`).
+
+`tests/jit/run.sh` builds the engine for ARM and has every script print the same under qemu-arm with the JIT off, on for everything, on for hot functions, and with room for so little that code goes and comes back all the time; `random.js` makes its functions at random, and a change to the JIT is worth running with other seeds. On the Vita the other session measured about 5% off BBC's load, and nothing either way on CNN, whose time is not in script loops.
+
+`push` on an array whose length is past its elements, as `new Array(9)` is, had counted the gap as elements, so they read as whatever the memory held (patch 0890, in the engine whether the JIT is on or not; `tests/js/push-past-holes.html`).

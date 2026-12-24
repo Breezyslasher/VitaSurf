@@ -37,7 +37,7 @@ over a stub SDK.
   cannot show (headers, redirects, slow answers); each says how to run it.
 - `paint/*.html`: the colours on top at points of the page, which
   `tests/paint/run.py` works out from what the harness is asked to fill.
-- `run.sh` in `media`, `surface`, `net`, `linux`, `cdm`, `font`: native tests of C code,
+- `run.sh` in `media`, `surface`, `net`, `linux`, `cdm`, `font`, `jit`: native tests of C code,
   under AddressSanitizer and as 32-bit ARM where those are installed.
 
 ## Environment

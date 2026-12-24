@@ -45,7 +45,7 @@ License: NetSurf is GPLv2, so this project is GPLv2. Every added library must be
 
 - CPU: 32-bit ARMv7 (Cortex-A9, NEON, no divide instruction). Toolchain prefix `arm-vita-eabi-`; the compiler defines `__vita__`.
 - Memory is the main constraint. Treat any unbounded cache or buffer as a bug: everything a page or server can size needs a cap.
-- No JIT: JavaScript gets faster by doing less work.
+- JavaScript is interpreted unless the user turns the experimental JIT on in Settings, so it gets faster by doing less work (`quickjs.md`).
 - Screen: 960x544. Front touch reports 1920x1088, so divide by 2.
 - `app0:` is read-only. All writable data goes under `ux0:data/VitaSurf/`.
 - Open a file of any size with `vita_fopen_buffered`, or give it a buffer with `setvbuf` before the first call: each request to the card costs about a quarter of a millisecond.

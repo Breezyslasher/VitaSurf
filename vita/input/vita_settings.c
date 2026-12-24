@@ -109,6 +109,7 @@ static const char *const when_text[] = {
 
 enum setting {
 	SET_JAVASCRIPT,
+	SET_JIT,
 	SET_IMAGES,
 	SET_DARK_MODE,
 	SET_ANIMATIONS,
@@ -147,6 +148,11 @@ static const struct setting_info settings[SET_COUNT] = {
 		VITA_FLAG_COUNT, false,
 		"Run the scripts pages carry. Most sites need them to work: "
 		"menus, logins, video and every web app." },
+	[SET_JIT] = { CAT_PAGES, "Machine code for scripts", WHEN_RESTART,
+		VITA_FLAG_JIT, false,
+		"An experiment: make a script's busiest loops ARM code. It "
+		"helps scripts that work mostly on numbers and few others. "
+		"Turn it off if a page goes wrong." },
 	[SET_IMAGES] = { CAT_PAGES, "Images", WHEN_NEW_PAGES,
 		VITA_FLAG_COUNT, false,
 		"Fetch and show pictures and CSS background images. Off "

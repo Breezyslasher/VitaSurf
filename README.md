@@ -72,7 +72,9 @@ A release can be some way behind the source.
 
 **Known limits**
 
-- There is no JIT, so script-heavy pages are bounded by an interpreter.
+- Scripts are interpreted, so script-heavy pages are slow. An experimental
+  JIT can be switched on in Settings; it helps scripts that work mostly on
+  numbers.
 - DRM-protected video does not play.
 - Some large news and shop sites are slow or do not finish loading.
 

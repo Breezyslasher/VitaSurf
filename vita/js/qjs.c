@@ -34,6 +34,7 @@
 #include <time.h>
 
 #include <quickjs.h>
+#include "qjs_jit.h"
 #include <libcss/libcss.h>
 
 #include "utils/errors.h"
@@ -1570,6 +1571,24 @@ void vita_js_report_profile(void)
 					 ps.batches * 128);
 		}
 		qjs_pool_stats_reset();
+	}
+
+	/* what was made machine code (VitaSurf; qjs_jit.c) */
+	if (qjs_memory_rt != NULL) {
+		JSJitStats st;
+
+		if (JS_GetJITStats(qjs_memory_rt, &st) && st.compiled > 0) {
+			vita_log("jit: %u functions made machine code, %u left "
+				 "to the interpreter, %u found no room; %u KB; "
+				 "entered %u times, %u left for a value of "
+				 "another kind, in this runtime so far; %u let go "
+				 "of for room; %u ms making them, %u of it "
+				 "readying the memory",
+				 st.compiled, st.refused, st.full,
+				 st.code_bytes / 1024, st.entered, st.guards,
+				 st.evicted, st.compile_us / 1000,
+				 st.sync_us / 1000);
+		}
 	}
 
 	/* and how much of the time was the cycle collector's (VitaSurf):
@@ -33337,7 +33356,7 @@ static const char interpreter_check_js[] =
 	"a.sort(function(x,y){return x-y});"
 	"return a.filter(function(v){return v&1}).map(function(v){return v*2}).length}})";
 
-void vita_js_interpreter_check(void)
+static void interpreter_check(bool jit)
 {
 	static const char *const parts[] = {
 		"calls", "methods", "properties", "closures", "strings",
@@ -33346,6 +33365,7 @@ void vita_js_interpreter_check(void)
 	struct qjs_pool *pool = qjs_pool_create();
 	JSRuntime *rt = JS_NewRuntime2(qjs_pool_functions(), pool);
 	JSContext *ctx = rt != NULL ? JS_NewContext(rt) : NULL;
+	JSJitStats st;
 	JSValue set;
 	char line[400];
 	size_t used = 0;
@@ -33355,6 +33375,12 @@ void vita_js_interpreter_check(void)
 	if (ctx == NULL) {
 		if (rt != NULL)
 			JS_FreeRuntime(rt);
+		qjs_pool_destroy(pool);
+		return;
+	}
+	if (jit && !qjs_jit_attach(rt)) {
+		JS_FreeContext(ctx);
+		JS_FreeRuntime(rt);
 		qjs_pool_destroy(pool);
 		return;
 	}
@@ -33389,9 +33415,22 @@ void vita_js_interpreter_check(void)
 	vita_log("qjs: interpreter check, QuickJS as %s code: %s; %u ms in "
 		 "all", JS_InterpreterInstructionSet(), line,
 		 (unsigned int)(total / 1000));
+	if (JS_GetJITStats(rt, &st))
+		vita_log("jit: that was with machine code: %u functions made, "
+			 "%u left to the interpreter, %u KB, entered %u times",
+			 st.compiled, st.refused, st.code_bytes / 1024,
+			 st.entered);
 	JS_FreeContext(ctx);
 	JS_FreeRuntime(rt);
+	qjs_jit_detach(rt);
 	qjs_pool_destroy(pool);
+}
+
+void vita_js_interpreter_check(void)
+{
+	interpreter_check(false);
+	/* and again with machine code, where Settings has it on */
+	interpreter_check(true);
 }
 
 void js_finalise(void)
@@ -33539,6 +33578,7 @@ static nserror heap_start(jsheap *ret)
 	ret->pool = qjs_pool_create();
 	ret->rt = JS_NewRuntime2(qjs_pool_functions(), ret->pool);
 	if (ret->rt != NULL) {
+		(void)qjs_jit_attach(ret->rt);
 		/* a SharedArrayBuffer may be shared with an audio worklet's
 		 * runtime, so all of them are counted blocks (worklet.c) */
 		JS_SetSharedArrayBufferFunctions(ret->rt, wk_sab_functions());
@@ -33663,6 +33703,7 @@ void js_destroyheap(jsheap *heap)
 		qjs_miss_drop(heap->rt);
 		heap_drop_functions(heap);
 		JS_FreeRuntime(heap->rt);
+		qjs_jit_detach(heap->rt);
 		qjs_pool_destroy(heap->pool);
 	}
 	heap_forget(heap);
@@ -34216,6 +34257,7 @@ static void heap_free_finish(jsheap *heap)
 	(void)vita_heap_check("before a runtime's last free");
 #endif
 	JS_FreeRuntimeFinish(heap->rt);
+	qjs_jit_detach(heap->rt);
 	qjs_pool_destroy(heap->pool);
 	heap->rt = NULL;
 #ifdef __vita__
