@@ -36,7 +36,7 @@ def plots(page, picture=None):
         env['VITASURF_PLOT_PAINT'] = picture
         env['VITASURF_MONKEY_FONT'] = os.path.join(HERE,
                                                    '../../resources/fonts')
-    p = subprocess.Popen(['./nsmonkey', '--enable_javascript=1'], cwd=NETSURF,
+    p = subprocess.Popen([os.environ.get('NSMONKEY', './nsmonkey'), '--enable_javascript=1'], cwd=NETSURF,
                          env=env, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
     p.stdin.write(('WINDOW NEW file://%s\n' % page).encode())

@@ -21927,6 +21927,140 @@ static bool sm_side_box(const struct box *box)
 			box->width != UNKNOWN_WIDTH;
 }
 
+/** Add a "v:u" of a clip-path's kept text to a string, and step past it. */
+static const char *sm_clip_length(char *buf, size_t room, size_t *at,
+		const char *p, const css_computed_style *s,
+		const css_unit_ctx *uctx)
+{
+	char *end, one[48];
+	css_fixed v;
+
+	while (*p == ' ' || *p == ',')
+		p++;
+	v = (css_fixed) strtol(p, &end, 10);
+	if (end == p || *end != ':')
+		return NULL;
+	sm_length(one, sizeof(one), s, uctx, v,
+			(css_unit) strtol(end + 1, &end, 10));
+	if (*at + strlen(one) + 1 >= room)
+		return NULL;
+	strcpy(buf + *at, one);
+	*at += strlen(one);
+	return end;
+}
+
+/** The clip-path of a style (libcss/properties.h says how it is held). */
+static void sm_clip_path(JSContext *ctx, JSValue obj,
+		const css_computed_style *s, const css_unit_ctx *uctx)
+{
+	enum { ROOM = 8192 };
+	css_fixed v[4] = { 0, 0, 0, 0 };
+	css_unit u[4] = { CSS_UNIT_PX, CSS_UNIT_PX, CSS_UNIT_PX, CSS_UNIT_PX };
+	uint8_t type = css_computed_clip_path(s, &v[0], &u[0], &v[1], &u[1],
+			&v[2], &u[2], &v[3], &u[3]);
+	lwc_string *str = NULL;
+	const char *text = "", *p;
+	char *buf, one[4][48];
+	size_t at = 0;
+	int i;
+
+	if (type == CSS_CLIP_PATH_NONE || type == CSS_CLIP_PATH_INHERIT ||
+			(buf = malloc(ROOM)) == NULL) {
+		sm_set(ctx, obj, "clipPath", "none");
+		return;
+	}
+	if (type == CSS_CLIP_PATH_INSET_SHAPE || type == CSS_CLIP_PATH_SHAPE)
+		str = css_computed_kept(s, CSS_KEPT_CLIP_PATH,
+				strlen(CSS_KEPT_CLIP_PATH));
+	if (str != NULL)
+		text = lwc_string_data(str);
+	strcpy(buf, "none");
+	for (i = 0; i < 4; i++)
+		sm_length(one[i], sizeof(one[i]), s, uctx, v[i], u[i]);
+
+	if (type == CSS_CLIP_PATH_CIRCLE || type == CSS_CLIP_PATH_ELLIPSE) {
+		char r[2][64];
+
+		for (i = 0; i < 2; i++) {
+			bool px = u[i] == CSS_UNIT_PX;
+
+			snprintf(r[i], sizeof(r[i]), "%s",
+				px && v[i] == INTTOFIX(-1) ? "closest-side" :
+				px && v[i] == INTTOFIX(-2) ? "farthest-side" :
+				one[i]);
+		}
+		/* the middle and closest-side go without saying */
+		bool mid = strcmp(one[2], "50%") == 0 &&
+				strcmp(one[3], "50%") == 0;
+		bool near = strcmp(r[0], "closest-side") == 0 &&
+				(type == CSS_CLIP_PATH_CIRCLE ||
+				 strcmp(r[1], "closest-side") == 0);
+
+		at = snprintf(buf, ROOM, "%s(", type == CSS_CLIP_PATH_CIRCLE ?
+				"circle" : "ellipse");
+		if (!near)
+			at += snprintf(buf + at, ROOM - at, "%s", r[0]);
+		if (!near && type == CSS_CLIP_PATH_ELLIPSE)
+			at += snprintf(buf + at, ROOM - at, " %s", r[1]);
+		if (!mid)
+			at += snprintf(buf + at, ROOM - at, "%sat %s %s",
+					near ? "" : " ", one[2], one[3]);
+		snprintf(buf + at, ROOM - at, ")");
+	} else if (text[0] == 'P') {
+		at = snprintf(buf, ROOM, "polygon(%s", text[1] == 'e' ?
+				"evenodd, " : "");
+		for (p = text + 2, i = 0; p != NULL && *p != '\0'; i++) {
+			if (i > 0)
+				at += snprintf(buf + at, ROOM - at, ", ");
+			p = sm_clip_length(buf, ROOM - 8, &at, p, s, uctx);
+			if (p == NULL)
+				break;
+			buf[at++] = ' ';
+			p = sm_clip_length(buf, ROOM - 8, &at, p, s, uctx);
+		}
+		strcpy(buf + at, ")");
+	} else if (text[0] == 'D') {
+		snprintf(buf, ROOM, "path(%s\"%s\")", text[1] == 'e' ?
+				"evenodd, " : "", text + 2);
+	} else if (type == CSS_CLIP_PATH_INSET ||
+			type == CSS_CLIP_PATH_INSET_SHAPE) {
+		if (strcmp(one[1], one[3]) != 0)
+			at = snprintf(buf, ROOM, "inset(%s %s %s %s", one[0],
+					one[1], one[2], one[3]);
+		else if (strcmp(one[0], one[2]) != 0)
+			at = snprintf(buf, ROOM, "inset(%s %s %s", one[0],
+					one[1], one[2]);
+		else if (strcmp(one[0], one[1]) != 0)
+			at = snprintf(buf, ROOM, "inset(%s %s", one[0],
+					one[1]);
+		else
+			at = snprintf(buf, ROOM, "inset(%s", one[0]);
+		if (text[0] == 'R') {
+			char r[8][32], h[160], w[160];
+
+			for (p = text + 1, i = 0; i < 8; i++) {
+				size_t n = 0;
+
+				r[i][0] = '\0';
+				if (p != NULL)
+					p = sm_clip_length(r[i], sizeof(r[i]),
+							&n, p, s, uctx);
+			}
+			sm_collapse4(h, sizeof(h), r);
+			sm_collapse4(w, sizeof(w), r + 4);
+			if (strcmp(h, w) == 0)
+				at += snprintf(buf + at, ROOM - at,
+						" round %s", h);
+			else
+				at += snprintf(buf + at, ROOM - at,
+						" round %s / %s", h, w);
+		}
+		snprintf(buf + at, ROOM - at, ")");
+	}
+	sm_set(ctx, obj, "clipPath", buf);
+	free(buf);
+}
+
 static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -22450,35 +22584,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			strcpy(buf, "none");
 		sm_set(ctx, obj, "backdropFilter", buf);
 	}
-	/* clip-path: the inset() form Chrome reports, else none */
-	{
-		css_fixed ct = 0, cr = 0, cbm = 0, cl = 0;
-		css_unit ctu = CSS_UNIT_PX, cru = CSS_UNIT_PX, cbu = CSS_UNIT_PX,
-			clu = CSS_UNIT_PX;
-		uint8_t cp = css_computed_clip_path(s, &ct, &ctu, &cr, &cru,
-				&cbm, &cbu, &cl, &clu);
-
-		if (cp == CSS_CLIP_PATH_INSET) {
-			char tb[32], rb2[32], bb3[32], lb[32];
-
-			sm_length(tb, sizeof(tb), s, uctx, ct, ctu);
-			sm_length(rb2, sizeof(rb2), s, uctx, cr, cru);
-			sm_length(bb3, sizeof(bb3), s, uctx, cbm, cbu);
-			sm_length(lb, sizeof(lb), s, uctx, cl, clu);
-			if (strcmp(tb, rb2) == 0 && strcmp(tb, bb3) == 0 &&
-					strcmp(tb, lb) == 0)
-				snprintf(buf, sizeof(buf), "inset(%s)", tb);
-			else if (strcmp(tb, bb3) == 0 && strcmp(rb2, lb) == 0)
-				snprintf(buf, sizeof(buf), "inset(%s %s)",
-						tb, rb2);
-			else
-				snprintf(buf, sizeof(buf), "inset(%s %s %s %s)",
-						tb, rb2, bb3, lb);
-			sm_set(ctx, obj, "clipPath", buf);
-		} else {
-			sm_set(ctx, obj, "clipPath", "none");
-		}
-	}
+	/* clip-path, as Chrome writes each of its shapes */
+	sm_clip_path(ctx, obj, s, uctx);
 	/* column-count */
 	{
 		int32_t cc = 0;

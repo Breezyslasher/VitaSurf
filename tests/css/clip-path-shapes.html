@@ -1,0 +1,47 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>clip-path: its shapes read back, blended and tapped, as Chrome has them</title>
+<style>body{margin:0}div{position:absolute;left:0;top:0;width:100px;height:100px;background:#06c}</style><div id=d></div><script>
+var out=[],want=[
+"polygon(50% 0px, 100% 100%, 0px 100%)",
+"polygon(10px 0px, calc(100% - 10px) 50%, 0px 100%)",
+"inset(10px round 5px)",
+"inset(1px 2px 3px 4px round 1px 2px / 3px)",
+"inset(5px)",
+"circle(20px)",
+"circle(at 10px 20px)",
+"ellipse(10px 20%)",
+"none",
+"none",
+"none",
+"none",
+"polygon(evenodd, 0px 0px, 10px 10px, 0px 10px)",
+"polygon(0px 0px, 100% 0px, 100% 25%, 0px 25%)",
+"polygon(5px 0px, 75% 25%, 50% 100%)",
+"polygon(0px 0px, 100% 0px, 100% 100%, 0px 100%)",
+"inset(10px round 5px)",
+"inset(10px round 5px)",
+"circle(25px)",
+"inset(20px)",
+"hit 1001110",
+"hit 1000000",
+"hit 1000000",
+"hit 0100101",
+"hit 1001001",
+"hit 0000000"
+];
+['polygon(50% 0, 100% 100%, 0 100%)','polygon(10px 0, calc(100% - 10px) 50%, 0 100%)','inset(10px round 5px)','inset(1px 2px 3px 4px round 1px 2px / 3px)','inset(5px)','circle(20px)','circle(at 10px 20px)','ellipse(10px 20%)','none','polygon()','inset(5px round -1px)','inset(5px round)','polygon(evenodd, 0 0, 10px 10px, 0 10px)'].forEach(function(v){d.style.clipPath='';d.style.clipPath=v;out.push(getComputedStyle(d).clipPath)});
+d.style.clipPath='';
+function mid(a,b,t){var n=d.animate([{clipPath:a},{clipPath:b}],{duration:1000,fill:'both'});n.pause();n.currentTime=t;var r=getComputedStyle(d).clipPath;n.cancel();out.push(r);}
+mid('polygon(0 0, 100% 0, 100% 0, 0 0)','polygon(0 0, 100% 0, 100% 100%, 0 100%)',250);
+mid('polygon(0 0, 100% 0, 100% 100%)','polygon(10px 0, 50% 50%, 0 100%)',500);
+mid('polygon(0 0, 100% 0, 100% 100%)','polygon(0 0, 100% 0, 100% 100%, 0 100%)',500);
+mid('inset(0 round 0)','inset(20px round 10px)',500);
+mid('inset(0)','inset(20px round 10px)',500);
+mid('circle(0)','circle(50px)',500);
+mid('none','inset(20px)',500);
+var pts=[];function hit(c){d.style.clipPath=c;pts=[];[[50,50],[5,5],[95,5],[50,5],[5,95],[95,95],[2,50]].forEach(function(p){pts.push(document.elementFromPoint(p[0],p[1])===d?1:0)});out.push('hit '+pts.join(''))}
+onload=function(){hit('polygon(50% 0, 100% 100%, 0 100%)');hit('circle(40%)');hit('inset(10px)');hit("path('M0 0h20v100h-20z')");hit('inset(0 round 40px)');hit('polygon(0 0,0 0,0 0)');
+var bad=0;want.forEach(function(w,i){if(out[i]!==w){bad++;console.log('FAIL '+i+' '+out[i]+' not '+w);}});
+console.log(bad?'FAIL '+bad:'PASS clip-path-shapes');}
+</script>
