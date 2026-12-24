@@ -1,0 +1,1020 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index eb2da49eb..668b6eab7 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -691,6 +691,15 @@ struct box {
+ 	 */
+ 	struct box *list_marker;
+ 
++	/**
++	 * The counters and the depth of the quotes where an element begins
++	 * and once it has ended (VitaSurf), on its own box, for building it
++	 * again alone, and where its first child begins, for one put in;
++	 * NULL when not kept. Held by the tree's context, and one with
++	 * every box they are the same for.
++	 */
++	struct box_counts *counts_at, *counts_after, *counts_in;
++
+ 	/**
+ 	 * A grid container's used track sizes, for a script that reads its
+ 	 * computed style (VitaSurf): how many columns, how many rows, then
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 9db2e52bf..26930aa71 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -762,6 +762,70 @@ void html_counters_clear(html_content *c)
+ 	c->n_counters = 0;
+ 	c->counters_alloc = 0;
+ 	c->quote_depth = 0;
++	c->counts_kept = NULL;
++}
++
++/** The counters at one place in the document, and how deep its quotes are
++ * (VitaSurf). */
++struct box_counts {
++	int quote_depth;
++	unsigned n;
++	struct html_counter e[];
++};
++
++/** The most counters kept with a box. */
++#define BOX_COUNTS_MAX 64
++
++static int box_counts_free(struct box_counts *k)
++{
++	unsigned i;
++
++	for (i = 0; i < k->n; i++)
++		lwc_string_unref(k->e[i].name);
++	return 0;
++}
++
++/** Whether what is kept is what the counters are. */
++static bool box_counts_are(const struct box_counts *k, int quote_depth,
++		const struct html_counter *e, unsigned n)
++{
++	unsigned i;
++
++	if (k->n != n || k->quote_depth != quote_depth)
++		return false;
++	for (i = 0; i < n; i++) {
++		if (k->e[i].name != e[i].name || k->e[i].value != e[i].value ||
++				k->e[i].scope != e[i].scope ||
++				k->e[i].step != e[i].step)
++			return false;
++	}
++	return true;
++}
++
++/** The counters as they are now, to keep with a box of the tree in bctx:
++ * the same copy as the last while they have not changed. */
++static struct box_counts *box_counts_now(html_content *c, void *bctx)
++{
++	struct box_counts *k = c->counts_kept;
++	unsigned i;
++
++	if (k != NULL && box_counts_are(k, c->quote_depth, c->counters,
++			c->n_counters))
++		return k;
++	if (c->n_counters > BOX_COUNTS_MAX)
++		return NULL;
++	k = talloc_size(bctx, sizeof(*k) + c->n_counters * sizeof(k->e[0]));
++	if (k == NULL)
++		return NULL;
++	k->quote_depth = c->quote_depth;
++	k->n = c->n_counters;
++	for (i = 0; i < k->n; i++) {
++		k->e[i] = c->counters[i];
++		lwc_string_ref(k->e[i].name);
++	}
++	talloc_set_destructor(k, box_counts_free);
++	c->counts_kept = k;
++	return k;
+ }
+ 
+ static struct html_counter *
+@@ -803,6 +867,48 @@ box_counter_push(html_content *c, lwc_string *name, int32_t value,
+ 	return e;
+ }
+ 
++/** The counters set aside while an element is built from those kept with
++ * it (VitaSurf). */
++struct box_counts_aside {
++	struct html_counter *counters;
++	unsigned n, alloc;
++	int quote_depth;
++};
++
++/** Go to the counters kept with a box, as they were where it begins. */
++static void box_counts_go(html_content *c, const struct box_counts *k,
++		struct box_counts_aside *aside)
++{
++	struct html_counter *e;
++	unsigned i;
++
++	aside->counters = c->counters;
++	aside->n = c->n_counters;
++	aside->alloc = c->counters_alloc;
++	aside->quote_depth = c->quote_depth;
++	c->counters = NULL;
++	c->n_counters = 0;
++	c->counters_alloc = 0;
++	for (i = 0; i < k->n; i++) {
++		e = box_counter_push(c, k->e[i].name, k->e[i].value,
++				k->e[i].scope);
++		if (e != NULL)
++			e->step = k->e[i].step;
++	}
++	c->quote_depth = k->quote_depth;
++}
++
++/** And back to those set aside. */
++static void box_counts_back(html_content *c,
++		const struct box_counts_aside *aside)
++{
++	html_counters_clear(c);
++	c->counters = aside->counters;
++	c->n_counters = aside->n;
++	c->counters_alloc = aside->alloc;
++	c->quote_depth = aside->quote_depth;
++}
++
+ /** The innermost counter of a name, made at 0 in \a scope if none. */
+ static struct html_counter *
+ box_counter_get(html_content *c, lwc_string *name, const void *scope)
+@@ -2557,8 +2663,15 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 			props.node_is_root)) {
+ 		dom_node *parent = NULL;
+ 
++		ctx->content->counts_ctx = ctx->bctx;
++		box->counts_at = box_counts_now(ctx->content, ctx->bctx);
+ 		if (composed_parent(ctx->content, ctx->n, &parent) ==
+ 				DOM_NO_ERR) {
++			struct box *pbox = parent != NULL ?
++					box_for_node(parent) : NULL;
++
++			if (pbox != NULL && pbox->counts_in == NULL)
++				pbox->counts_in = box->counts_at;
+ 			box_counters_apply(ctx->content, box->style,
+ 					css_display == CSS_DISPLAY_LIST_ITEM,
+ 					parent);
+@@ -2803,8 +2916,14 @@ static void box_construct_element_after_inner(dom_node *n,
+  * made go out of scope (VitaSurf). */
+ static void box_construct_element_after(dom_node *n, html_content *content)
+ {
++	struct box *box;
++
+ 	box_construct_element_after_inner(n, content);
+ 	box_counters_leave(content, n);
++	box = box_for_node(n);
++	if (box != NULL && box->counts_at != NULL)
++		box->counts_after = box_counts_now(content,
++				content->counts_ctx);
+ }
+ 
+ static void box_construct_element_after_inner(dom_node *n,
+@@ -4178,6 +4297,9 @@ static dom_node *next_node_within(dom_node *n, dom_node *root,
+ 
+ /** Why box_show_element last could not build in place, for the log. */
+ static const char *show_why = "?";
++/** The most elements built in place at once: any number is fewer than the
++ * page has, and 2000 left out the references of a Wikipedia article. */
++#define BLOCK_ELEMENTS_MAX 8000
+ 
+ /** Whether an iframe may be built in place in c (VitaSurf): its window
+  * is made, or the one script made for it before it had a box is tied
+@@ -4218,7 +4340,7 @@ static bool show_subtree_unsafe(html_content *c, dom_node *root)
+ 			/* selected afresh as its boxes are built: libcss
+ 			 * keeps nothing from an earlier selection */
+ 			nscss_clear_node_data(n);
+-			if (++count > 2000) {
++			if (++count > BLOCK_ELEMENTS_MAX) {
+ 				show_why = "it is too big";
+ 				dom_node_unref(n);
+ 				return true;
+@@ -5083,6 +5205,11 @@ static bool box_within(const struct box *b, const struct box *root)
+ 	return false;
+ }
+ 
++/** The most boxes a block taken out or built on its own may have
++ * (VitaSurf). Any is fewer than the page's: 4000 had the whole of a
++ * Wikipedia article built for one word in its list of references. */
++#define BLOCK_BOXES_MAX 16000
++
+ /** Whether a box subtree holds what a hidden element cannot simply
+  * drop: a frame, an HTML object. A form control can be (VitaSurf): it
+  * lives with the document, not its box, and lets go of the box as it
+@@ -5096,7 +5223,7 @@ static bool hide_subtree_unsafe(html_content *c, const struct box *b,
+ 	bool frames_ok = show_iframes_ok(c);
+ 
+ 	for (; b != NULL; b = b->next) {
+-		if (++*count > 4000 ||
++		if (++*count > BLOCK_BOXES_MAX ||
+ 				(b == focused_field_box(c) && b != NULL) ||
+ 				(!frames_ok && ((b->flags & IFRAME) ||
+ 					b->iframe != NULL)) ||
+@@ -5391,7 +5518,7 @@ static bool box_hide_element(html_content *c, struct box *box)
+ 	}
+ 	if (box->children != NULL &&
+ 			hide_subtree_unsafe(c, box->children, &count)) {
+-		hide_why = count > 4000 ? "it holds too many boxes" :
++		hide_why = count > BLOCK_BOXES_MAX ? "it holds too many boxes" :
+ 				"it holds a frame, an object or the focused "
+ 				"field";
+ 		return false;
+@@ -5529,6 +5656,32 @@ static bool rebuild_name_made(const struct rebuild_names *k,
+ 	return false;
+ }
+ 
++/** What the last block found unsettled counts on (VitaSurf): a counter
++ * that is made around it, which a block further out may hold whole, or
++ * NULL for quotes, counters() or its size, which no block settles. */
++static lwc_string *unsettled_name;
++
++/** The only counters a walk looks for, or NULL for all (VitaSurf): what
++ * follows a block matters to it only where it counts on what the block
++ * makes. */
++static const struct rebuild_names *unsettled_only;
++
++/** Whether a walk passes over list-item, which a bulleted list counts and
++ * shows nowhere (VitaSurf). */
++static bool unsettled_but_items;
++
++/** Whether a counter used, and not made by what is walked, is one looked
++ * for. */
++static bool unsettled_by(lwc_string *name)
++{
++	if (unsettled_only != NULL && !rebuild_name_made(unsettled_only, name))
++		return false;
++	if (unsettled_but_items && name == corestring_lwc_list_item)
++		return false;
++	unsettled_name = name;
++	return true;
++}
++
+ /** Whether one style counts on what the subtree did not make; its
+  * resets join k when it may make them. */
+ static bool rebuild_style_unsettled(const css_computed_style *s,
+@@ -5543,6 +5696,10 @@ static bool rebuild_style_unsettled(const css_computed_style *s,
+ 		if (!may_reset)
+ 			return true;
+ 		for (; c->name != NULL; c++) {
++			/* once for a name: each of a list's items may make
++			 * the same one (VitaSurf; Wikipedia's references) */
++			if (rebuild_name_made(k, c->name))
++				continue;
+ 			if (k->n == REBUILD_NAMES_MAX)
+ 				return true;
+ 			k->name[k->n++] = c->name;
+@@ -5553,7 +5710,8 @@ static bool rebuild_style_unsettled(const css_computed_style *s,
+ 			CSS_COUNTER_INCREMENT_NAMED && c != NULL) {
+ 		for (; c->name != NULL; c++) {
+ 			/* a summary counts nothing: list-item 0 */
+-			if (c->value != 0 && !rebuild_name_made(k, c->name))
++			if (c->value != 0 && !rebuild_name_made(k, c->name) &&
++					unsettled_by(c->name))
+ 				return true;
+ 			if (lwc_string_isequal(c->name,
+ 					corestring_lwc_list_item, &match) ==
+@@ -5564,13 +5722,15 @@ static bool rebuild_style_unsettled(const css_computed_style *s,
+ 	/* a list item counts list-item unless it says what it counts */
+ 	if (!counts_list_item &&
+ 			ns_computed_display(s, false) == CSS_DISPLAY_LIST_ITEM &&
+-			!rebuild_name_made(k, corestring_lwc_list_item))
++			!rebuild_name_made(k, corestring_lwc_list_item) &&
++			unsettled_by(corestring_lwc_list_item))
+ 		return true;
+ 	c = NULL;
+ 	if (css_computed_counter_set(s, &c) == CSS_COUNTER_SET_NAMED &&
+ 			c != NULL) {
+ 		for (; c->name != NULL; c++) {
+-			if (!rebuild_name_made(k, c->name))
++			if (!rebuild_name_made(k, c->name) &&
++					unsettled_by(c->name))
+ 				return true;
+ 		}
+ 	}
+@@ -5579,14 +5739,22 @@ static bool rebuild_style_unsettled(const css_computed_style *s,
+ 	for (; item->type != CSS_COMPUTED_CONTENT_NONE; item++) {
+ 		switch (item->type) {
+ 		case CSS_COMPUTED_CONTENT_COUNTER:
+-			if (!rebuild_name_made(k, item->data.counter.name))
++			if (!rebuild_name_made(k, item->data.counter.name) &&
++					unsettled_by(item->data.counter.name))
+ 				return true;
+ 			break;
+ 		case CSS_COMPUTED_CONTENT_COUNTERS:
++			/* those around the subtree too, which no block
++			 * settles, but the counters kept with one do */
++			if (unsettled_by(item->data.counters.name))
++				return true;
++			break;
+ 		case CSS_COMPUTED_CONTENT_OPEN_QUOTE:
+ 		case CSS_COMPUTED_CONTENT_CLOSE_QUOTE:
+ 		case CSS_COMPUTED_CONTENT_NO_OPEN_QUOTE:
+ 		case CSS_COMPUTED_CONTENT_NO_CLOSE_QUOTE:
++			if (unsettled_only != NULL)
++				break;
+ 			return true;
+ 		default:
+ 			break;
+@@ -5605,7 +5773,7 @@ static bool rebuild_subtree_unsettled(const struct box *b, unsigned *count,
+ 	int i;
+ 
+ 	for (; b != NULL; b = b->next) {
+-		if (++*count > 4000)
++		if (++*count > BLOCK_BOXES_MAX)
+ 			return true;
+ 		if (b->styles != NULL) {
+ 			for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+@@ -5629,14 +5797,19 @@ static bool rebuild_subtree_unsettled(const struct box *b, unsigned *count,
+ 	return false;
+ }
+ 
+-/** Whether a box subtree counts or quotes in a way that needs the rest of
+- * the document: see rebuild_subtree_unsettled. */
+-static bool rebuild_subtree_counts(const struct box *b, unsigned *count)
++/** Whether a box or one after it, or in one, counts on what made does
++ * (VitaSurf): the scope of a counter takes in what follows its element. */
++static bool rebuild_follow_counts(const struct box *b, unsigned *count,
++		const struct rebuild_names *made)
+ {
+ 	struct rebuild_names k;
++	bool counts;
+ 
+ 	k.n = 0;
+-	return rebuild_subtree_unsettled(b, count, &k);
++	unsettled_only = made;
++	counts = rebuild_subtree_unsettled(b, count, &k);
++	unsettled_only = NULL;
++	return counts;
+ }
+ 
+ /**
+@@ -5653,6 +5826,7 @@ static bool rebuild_block_unsettled(const struct box *b, unsigned *count)
+ 	struct rebuild_names k;
+ 	int i;
+ 
++	unsettled_name = NULL;
+ 	k.n = 0;
+ 	if (b->styles != NULL) {
+ 		for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
+@@ -5668,8 +5842,11 @@ static bool rebuild_block_unsettled(const struct box *b, unsigned *count)
+ 	if (b->children != NULL &&
+ 			rebuild_subtree_unsettled(b->children, count, &k))
+ 		return true;
+-	return k.n > 0 && b->next != NULL &&
+-			rebuild_subtree_counts(b->next, count);
++	if (k.n > 0 && b->next != NULL &&
++			rebuild_follow_counts(b->next, count, &k))
++		return true;
++	unsettled_name = NULL;
++	return false;
+ }
+ 
+ /**
+@@ -5785,6 +5962,10 @@ static bool rebuild_text_special(dom_node *n)
+ 	return special;
+ }
+ 
++/** The boxes looked through for counters since a change's block was
++ * begun to be looked for (VitaSurf). */
++static unsigned rebuild_walked;
++
+ /** Whether the element with box b can be taken out and built again
+  * where it is, as box_hide_element and box_show_element would. Sets
+  * give_up when what is inside it rules out building it, or any block
+@@ -5801,7 +5982,7 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 
+ 	if (b == focused_field_box(c) || (b->children != NULL &&
+ 			hide_subtree_unsafe(c, b->children, &count))) {
+-		restyle_why = count > 4000 ? "the blocks around the change "
++		restyle_why = count > BLOCK_BOXES_MAX ? "the blocks around the change "
+ 				"are too big to build on their own" :
+ 				"a frame, an object or the focused field is "
+ 				"near the change";
+@@ -5809,8 +5990,26 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 		return false;
+ 	}
+ 	count = 0;
+-	if (rebuild_block_unsettled(b, &count)) {
+-		restyle_why = count > 4000 ? "the blocks around the change "
++	/* one the counters were kept with is built from them, whatever it
++	 * counts, and must end with those it ended with (VitaSurf) */
++	if ((b->counts_at == NULL || b->counts_after == NULL) &&
++			rebuild_block_unsettled(b, &count)) {
++		/* a counter made further out is settled by a block that
++		 * makes it (VitaSurf): an item counts on its list, and a
++		 * change in one had the page built again, where its list is
++		 * a block that can be built on its own */
++		if (unsettled_name != NULL && count <= BLOCK_BOXES_MAX &&
++				(rebuild_walked += count) <
++					3 * BLOCK_BOXES_MAX) {
++			static char why[160];
++
++			snprintf(why, sizeof(why), "something near the change "
++				 "counts %.40s, which is made around it",
++				 lwc_string_data(unsettled_name));
++			restyle_why = why;
++			return false;
++		}
++		restyle_why = count > BLOCK_BOXES_MAX ? "the blocks around the change "
+ 				"are too big to build on their own" :
+ 				"something near the change counts or quotes";
+ 		*give_up = true;
+@@ -5824,6 +6023,10 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 	switch (b->type) {
+ 	case BOX_BLOCK:
+ 	case BOX_FLEX:
++	/* a table whole, for what is in a cell (VitaSurf): a button in the
++	 * table at the end of a Wikipedia article had its section built
++	 * again, references and all, 1.5 s on the Vita */
++	case BOX_TABLE:
+ 		break;
+ 	default:
+ 		return false;
+@@ -5844,6 +6047,7 @@ static bool rebuild_root_ok(html_content *c, dom_node *e, struct box *b,
+ 		return false;
+ 	if (!flex && ((display != CSS_DISPLAY_BLOCK &&
+ 			display != CSS_DISPLAY_FLEX &&
++			display != CSS_DISPLAY_TABLE &&
+ 			display != CSS_DISPLAY_GRID) ||
+ 			css_computed_float(style) != CSS_FLOAT_NONE))
+ 		return false;
+@@ -5915,6 +6119,109 @@ static void rebuild_label(dom_node *n, char *buf, size_t size)
+ 		dom_string_unref(cls);
+ }
+ 
++/** Build an element's boxes from the counters kept with its old one, if
++ * they were (VitaSurf). */
++static bool rebuild_show(html_content *c, dom_node *e,
++		const css_select_results *styles, const struct box_counts *at)
++{
++	struct box_counts_aside aside;
++	bool built;
++
++	if (at == NULL)
++		return box_show_element(c, e, styles);
++	box_counts_go(c, at, &aside);
++	built = box_show_element(c, e, styles);
++	box_counts_back(c, &aside);
++	/* the copies of the counters its boxes keep */
++	c->rebuilt_left += 512;
++	return built;
++}
++
++/** Whether the counters being now what they are, and not what they were,
++ * where an element ends changes anything: not where only those that go
++ * with its parent differ, and nothing after it in there counts on them. */
++static bool counts_matter(html_content *c, dom_node *e,
++		const struct box *follow, const struct box_counts *was,
++		const struct box_counts *now)
++{
++	const struct box_counts *from;
++	struct rebuild_names changed;
++	dom_node *parent = NULL;
++	unsigned count = 0, i, same;
++	bool ok = true;
++
++	if (now == NULL || now->quote_depth != was->quote_depth)
++		return true;
++	for (same = 0; same < now->n && same < was->n; same++) {
++		if (now->e[same].name != was->e[same].name ||
++				now->e[same].value != was->e[same].value ||
++				now->e[same].scope != was->e[same].scope ||
++				now->e[same].step != was->e[same].step)
++			break;
++	}
++	if (same == now->n && same == was->n)
++		return false;
++	if (composed_parent(c, e, &parent) != DOM_NO_ERR || parent == NULL)
++		return true;
++	changed.n = 0;
++	for (from = now; from != NULL; from = from == now ? was : NULL) {
++		for (i = same; i < from->n && ok; i++) {
++			if (from->e[i].scope != parent ||
++					changed.n == REBUILD_NAMES_MAX)
++				ok = false;
++			else
++				changed.name[changed.n++] = from->e[i].name;
++		}
++	}
++	dom_node_unref(parent);
++	return !ok || (follow != NULL &&
++			rebuild_follow_counts(follow, &count, &changed));
++}
++
++/** Whether an element built again leaves the counters as its old boxes
++ * did, so that nothing after it is counted otherwise. */
++static bool rebuild_ends_as(html_content *c, dom_node *e,
++		const struct box *nb, const struct box_counts *at,
++		const struct box_counts *after)
++{
++	unsigned count = 0;
++
++	if (at == NULL || after == NULL)
++		return !rebuild_block_unsettled(nb, &count);
++	return !counts_matter(c, e, nb->next, after, nb->counts_after);
++}
++
++/** The counters where an element that has no boxes yet begins (VitaSurf):
++ * as the sibling before it left them, or as its parent's content began. */
++static const struct box_counts *box_counts_before(html_content *c,
++		dom_node *n)
++{
++	const struct box_counts *k = NULL;
++	dom_node *parent = NULL, *at = NULL, *next;
++	struct box *b;
++
++	if (composed_parent(c, n, &parent) != DOM_NO_ERR || parent == NULL)
++		return NULL;
++	b = box_for_node(parent);
++	if (b != NULL)
++		k = b->counts_in != NULL ? b->counts_in : b->counts_after;
++	if (b == NULL || composed_first_child(c, parent, &at) != DOM_NO_ERR)
++		at = NULL;
++	while (at != NULL && at != n) {
++		b = box_for_node(at);
++		if (b != NULL && b->counts_after != NULL)
++			k = b->counts_after;
++		if (composed_next_sibling(c, at, &next) != DOM_NO_ERR)
++			next = NULL;
++		dom_node_unref(at);
++		at = next;
++	}
++	if (at != NULL)
++		dom_node_unref(at);
++	dom_node_unref(parent);
++	return k;
++}
++
+ /** How much box_rebuild_content may leave in a tree's context. */
+ #define BOX_REBUILT_LEFT_MAX (512 * 1024)
+ 
+@@ -5924,10 +6231,11 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ {
+ 	struct content_html_object *objects;
+ 	struct box *b = NULL, *next_box = NULL, *nb;
++	const struct box_counts *at, *after;
+ 	css_select_results *styles;
+ 	dom_node *e = NULL, *up;
+ 	dom_node_type type = DOM_ELEMENT_NODE;
+-	unsigned depth, i, count = 0;
++	unsigned depth, i;
+ 	bool built, give_up = false, abs_static;
+ 	unsigned abs_flags;
+ 	int abs_x, abs_y;
+@@ -5991,6 +6299,7 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 	rebuild_label(e, where, sizeof(where));
+ 
+ 	/* the nearest block around it that can be built on its own */
++	rebuild_walked = 0;
+ 	for (depth = 0; e != NULL && depth < 64 && !give_up; depth++) {
+ 		for (i = 0; i < *n_done; i++) {
+ 			if (done[i] == e) {
+@@ -6020,7 +6329,10 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 			static char why[192];
+ 
+ 			snprintf(why, sizeof(why), "no block around the "
+-				 "change in %.95s to build on its own", where);
++				 "change in %.95s to build on its own%s%.50s",
++				 where, unsettled_name != NULL ?
++				 ", counting " : "", unsettled_name != NULL ?
++				 lwc_string_data(unsettled_name) : "");
+ 			restyle_why = why;
+ 		}
+ 		return BOX_RESTYLE_LAYOUT;
+@@ -6061,7 +6373,9 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 	 * and box construction finds it again by its element. A block with
+ 	 * a control in it had had the whole tree built, Wikipedia's
+ 	 * fundraising banner 2.5 s on the Vita */
+-	built = box_show_element(c, e, styles);
++	at = b->counts_at;
++	after = b->counts_after;
++	built = rebuild_show(c, e, styles, at);
+ 	html_object_free_list(c, html_object_reuse_end(c));
+ 	(void) next_box;
+ 	/* the old boxes are no one's now: their objects went to the new
+@@ -6090,10 +6404,23 @@ enum box_restyle box_rebuild_content(html_content *c, dom_node *n,
+ 		nb->flags |= ABS_STATIC | abs_flags;
+ 	}
+ 	/* what was put in may count, which the rest of the page sees */
+-	if (rebuild_block_unsettled(nb, &count)) {
++	if (!rebuild_ends_as(c, e, nb, at, after)) {
++		enum box_restyle r = BOX_RESTYLE_LAYOUT;
++
++		/* the block around it then, which has what follows it */
++		up = NULL;
++		if (composed_parent(c, e, &up) != DOM_NO_ERR)
++			up = NULL;
+ 		dom_node_unref(e);
+ 		restyle_why = "new content that counts or quotes";
+-		return BOX_RESTYLE_LAYOUT;
++		if (up != NULL) {
++			if (dom_node_get_node_type(up, &type) == DOM_NO_ERR &&
++					type == DOM_ELEMENT_NODE)
++				r = box_rebuild_content(c, up, done, n_done,
++						max_done);
++			dom_node_unref(up);
++		}
++		return r;
+ 	}
+ 
+ 	/* changes elsewhere in it need nothing more */
+@@ -6206,6 +6533,40 @@ static void restyle_owned(html_content *c, struct box *b)
+ static void restyle_filter(struct box *box, const css_computed_style *old,
+ 		const css_computed_style *fresh);
+ 
++/**
++ * Fetch the pictures a box's new style names, letting go of those its old
++ * one did (VitaSurf): a background, a mask or a border's. One both name
++ * is taken back, not fetched again.
++ */
++static void restyle_fetch_images(html_content *c, struct box *b)
++{
++	struct content_html_object *o, **link = &c->object_list, *was = NULL;
++
++	while ((o = *link) != NULL) {
++		if (o->box == b && (o->background != 0 || o->mask)) {
++			*link = o->next;
++			o->next = was;
++			was = o;
++			if (c->num_objects > 0)
++				c->num_objects--;
++		} else {
++			link = &o->next;
++		}
++	}
++	b->background = NULL;
++	b->background_more = NULL;
++	b->mask = NULL;
++	b->border_image = NULL;
++	if (c->reuse_slots != NULL) {
++		(void) box_fetch_style_images(c, b);
++		html_object_free_list(c, was);
++		return;
++	}
++	html_object_reuse_begin(c, was);
++	(void) box_fetch_style_images(c, b);
++	html_object_free_list(c, html_object_reuse_end(c));
++}
++
+ /** Point a box at an element's new styles where it has its old ones. */
+ static void restyle_remap_one(html_content *c, struct box *b,
+ 		const css_select_results *old, const css_select_results *new)
+@@ -6227,6 +6588,14 @@ static void restyle_remap_one(html_content *c, struct box *b,
+ 				b->type != BOX_INLINE_END)
+ 			restyle_filter(b, old->styles[i], new->styles[i]);
+ 		b->style = new->styles[i];
++		if ((b->styles == old || i == CSS_PSEUDO_ELEMENT_BEFORE ||
++				i == CSS_PSEUDO_ELEMENT_AFTER) &&
++				b->type != BOX_TEXT &&
++				b->type != BOX_INLINE_END &&
++				b->type != BOX_INLINE_CONTAINER &&
++				!css_computed_style_same_images(
++					old->styles[i], new->styles[i]))
++			restyle_fetch_images(c, b);
+ 	}
+ 	if (b->first_line_style != NULL)
+ 		restyle_first_line(c, b, old, new);
+@@ -6761,6 +7130,22 @@ static void restyle_show_why(dom_node *n)
+ 	restyle_why = buf;
+ }
+ 
++/** What was wrong, with what stopped a block being built for it on its
++ * own (VitaSurf): the second was thrown away, and nine pages built again
++ * for a late sheet said only which property had changed. */
++static const char *restyle_why_both(const char *what)
++{
++	static char both[2][360];
++	static int at;
++	const char *stopped = restyle_why;
++
++	if (stopped == what)
++		return what;
++	at = !at;
++	snprintf(both[at], sizeof(both[at]), "%.120s; %.230s", what, stopped);
++	return both[at];
++}
++
+ /**
+  * Build an element's boxes again in place for a new style that changes
+  * them (VitaSurf): taken out and built from the document, as a block
+@@ -6771,17 +7156,21 @@ static void restyle_show_why(dom_node *n)
+  * when it was taken out but could not be built, the caller's
+  * BOX_RESTYLE_LAYOUT builds the tree, which puts it back.
+  */
++static bool restyle_rebuild_around(html_content *c, dom_node *n);
++
+ static bool restyle_rebuild_one(html_content *c, dom_node *n,
+ 		struct box *box, const css_select_results *fresh)
+ {
+ 	struct content_html_object *objects;
++	const struct box_counts *at, *after;
+ 	struct box *next_box = NULL;
+ 	bool give_up = false, built;
+ 	const char *why = restyle_why;
+ 
+-	if (rebuild_results_count(fresh) ||
++	if ((rebuild_results_count(fresh) && (box->counts_at == NULL ||
++			box->counts_after == NULL)) ||
+ 			!rebuild_root_ok(c, n, box, &next_box, &give_up)) {
+-		restyle_why = why;
++		restyle_why = restyle_why_both(why);
+ 		return false;
+ 	}
+ 	restyle_why = why;
+@@ -6798,11 +7187,19 @@ static bool restyle_rebuild_one(html_content *c, dom_node *n,
+ 		return false;
+ 	}
+ 	c->restyle_built = true;
++	at = box->counts_at;
++	after = box->counts_after;
+ 	html_object_reuse_begin(c, objects);
+-	built = box_show_element(c, n, fresh);
++	built = rebuild_show(c, n, fresh, at);
+ 	html_object_free_list(c, html_object_reuse_end(c));
+ 	rebuild_free(box, &c->rebuilt_left);
+-	return built && box_for_node(n) != NULL;
++	if (!built || box_for_node(n) == NULL)
++		return false;
++	if (rebuild_ends_as(c, n, box_for_node(n), at, after))
++		return true;
++	/* what follows it counts on from another number */
++	restyle_why = "it counts otherwise";
++	return restyle_rebuild_around(c, n);
+ }
+ 
+ /**
+@@ -6832,7 +7229,7 @@ static bool restyle_rebuild_around(html_content *c, dom_node *n)
+ 	while (n_done > 0)
+ 		dom_node_unref(done[--n_done]);
+ 	if (r == BOX_RESTYLE_LAYOUT) {
+-		restyle_why = why;
++		restyle_why = restyle_why_both(why);
+ 		return false;
+ 	}
+ 	return true;
+@@ -6866,6 +7263,104 @@ static bool restyle_never_boxed(html_content *c, dom_node *n)
+ 	return never;
+ }
+ 
++/**
++ * Take an element's boxes out and build it again there with its new style,
++ * as one hidden and then shown is (VitaSurf): an inline, or a button in a
++ * table's cell. The block around it had been built again, which for the
++ * collapse buttons of a Wikipedia article's tables was most of it, 1.5 s on
++ * the Vita. Where it cannot be done, whatever is left of it goes with that
++ * block, which is then built.
++ */
++static bool restyle_shown_again(html_content *c, dom_node *n,
++		struct box *box, const css_select_results *fresh)
++{
++	const struct box_counts *at = box->counts_at;
++	const struct box_counts *after = box->counts_after;
++	const char *why = restyle_why;
++	bool ok;
++
++	if (box == c->layout || at == NULL || after == NULL ||
++			!box_hide_element(c, box))
++		return false;
++	c->restyle_built = true;
++	c->rebuilt_left += 1024;
++	ok = rebuild_show(c, n, fresh, at) && box_for_node(n) != NULL &&
++			rebuild_ends_as(c, n, box_for_node(n), at, after);
++	restyle_why = why;
++	return ok;
++}
++
++/** Whether a box from b on, or in one, shows a list-item number. */
++static bool list_number_shown(const struct box *b, unsigned *left)
++{
++	const css_computed_content_item *item;
++	const css_computed_style *s;
++	bool match;
++	int i;
++
++	for (; b != NULL && *left > 0; b = b->next) {
++		(*left)--;
++		s = b->styles != NULL ?
++			b->styles->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
++		if (s != NULL && ns_computed_display(s, false) ==
++				CSS_DISPLAY_LIST_ITEM) {
++			switch (css_computed_list_style_type(s)) {
++			case CSS_LIST_STYLE_TYPE_NONE:
++			case CSS_LIST_STYLE_TYPE_DISC:
++			case CSS_LIST_STYLE_TYPE_CIRCLE:
++			case CSS_LIST_STYLE_TYPE_SQUARE:
++				break;
++			default:
++				return true;
++			}
++		}
++		for (i = 0; b->styles != NULL && i < CSS_PSEUDO_ELEMENT_COUNT;
++				i++) {
++			item = NULL;
++			if (b->styles->styles[i] == NULL ||
++					css_computed_content(
++						b->styles->styles[i], &item) !=
++						CSS_CONTENT_SET)
++				continue;
++			for (; item != NULL && item->type !=
++					CSS_COMPUTED_CONTENT_NONE; item++) {
++				if (item->type == CSS_COMPUTED_CONTENT_COUNTERS)
++					return true;
++				if (item->type == CSS_COMPUTED_CONTENT_COUNTER &&
++						lwc_string_caseless_isequal(
++						item->data.counter.name,
++						corestring_lwc_list_item,
++						&match) == lwc_error_ok && match)
++					return true;
++			}
++		}
++		if (b->children != NULL && list_number_shown(b->children, left))
++			return true;
++	}
++	return *left == 0;
++}
++
++/** Whether hiding or showing an element changes a number shown after it,
++ * or with self in it (VitaSurf). An item of a bulleted list, a menu's say,
++ * is counted and shown nowhere. */
++static bool number_shown(const struct box *box, bool self)
++{
++	unsigned count = 0, left = 2000;
++	bool counts;
++
++	unsettled_but_items = true;
++	counts = rebuild_block_unsettled(box, &count);
++	unsettled_but_items = false;
++	if (counts && unsettled_name != NULL)
++		return true;
++	count = 0;
++	if (!rebuild_block_unsettled(box, &count) || unsettled_name == NULL)
++		return false;
++	if (!self)
++		box = box->next;
++	return box != NULL && list_number_shown(box, &left);
++}
++
+ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		bool *changed)
+ {
+@@ -6942,9 +7437,21 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		if (shown && props.parent_style != NULL) {
+ 			/* its boxes built on their own, where that is safe
+ 			 * (VitaSurf) */
+-			bool built = box_show_element(c, n, fresh);
++			bool built = rebuild_show(c, n, fresh,
++					box_counts_before(c, n));
+ 
+ 			css_select_results_destroy(fresh);
++			/* built alone it counted from nothing, and what
++			 * follows it was not counted on: the block that makes
++			 * the counter built again (VitaSurf) */
++			if (built && box_for_node(n) != NULL &&
++					number_shown(box_for_node(n), true)) {
++				c->restyle_built = true;
++				restyle_why = "an element shown is counted";
++				if (restyle_rebuild_around(c, n))
++					return BOX_RESTYLE_REFLOW;
++				return BOX_RESTYLE_LAYOUT;
++			}
+ 			if (built) {
+ 				*changed = true;
+ 				c->restyle_built = true;
+@@ -6992,6 +7499,23 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 		}
+ 		return BOX_RESTYLE_LAYOUT;
+ 	}
++	/* hidden now, and what follows shows a number it was counted in: the
++	 * block that makes the counter built again without it (VitaSurf).
++	 * Its boxes had been taken out alone, and an <ol>'s items after a
++	 * hidden one kept their numbers. */
++	if (fresh->styles[CSS_PSEUDO_ELEMENT_NONE] != NULL &&
++			ns_computed_display(fresh->styles[
++				CSS_PSEUDO_ELEMENT_NONE],
++				props.node_is_root) == CSS_DISPLAY_NONE &&
++			number_shown(box, false)) {
++		css_select_results_destroy(fresh);
++		restyle_why = "a hidden element is counted";
++		if (restyle_rebuild_around(c, n)) {
++			*changed = false;
++			return BOX_RESTYLE_REFLOW;
++		}
++		return BOX_RESTYLE_LAYOUT;
++	}
+ 	/* hidden now: its boxes taken out, where that is safe (VitaSurf) */
+ 	if (fresh->styles[CSS_PSEUDO_ELEMENT_NONE] != NULL &&
+ 			ns_computed_display(fresh->styles[
+@@ -7031,6 +7555,13 @@ static enum box_restyle restyle_element(html_content *c, dom_node *n,
+ 				*changed = false;
+ 				return BOX_RESTYLE_REFLOW;
+ 			}
++			/* or taken out and built where it was, as one hidden
++			   and then shown is */
++			if (restyle_shown_again(c, n, box, fresh)) {
++				css_select_results_destroy(fresh);
++				*changed = false;
++				return BOX_RESTYLE_REFLOW;
++			}
+ 			css_select_results_destroy(fresh);
+ 			/* else the block around it: an inline whose new
+ 			   display changes its boxes */
+@@ -7728,7 +8259,17 @@ static bool box_child_taken(html_content *c, dom_node *e, dom_node *child,
+ 					"not in its parent's");
+ 			return false;
+ 		}
+-		if (rebuild_block_unsettled(b, &count)) {
++		if (b->counts_at != NULL && b->counts_after != NULL ?
++				counts_matter(c, child, b->next,
++					b->counts_after, b->counts_at) :
++				rebuild_block_unsettled(b, &count)) {
++			/* the block that makes the counter, built again
++			 * without it (VitaSurf): an item out of its list */
++			if (b->counts_at != NULL || unsettled_name != NULL) {
++				child_why_set(child, "was taken out, and "
++						"counts");
++				return false;
++			}
+ 			restyle_why = "content taken out that counts or quotes";
+ 			*result = BOX_RESTYLE_LAYOUT;
+ 			return true;
+@@ -8090,8 +8631,9 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	const css_computed_style *root_style, *style;
+ 	css_select_results *fresh;
+ 	dom_node_type type;
++	const struct box_counts *at;
+ 	struct box *nb;
+-	unsigned count = 0, order;
++	unsigned order;
+ 	bool built;
+ 
+ 	child_why_set(child, "could not be looked at");
+@@ -8217,7 +8759,8 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 	}
+ 	/* built as an element that has just been shown is: nothing is
+ 	 * changed when that cannot be done safely */
+-	built = box_show_element(c, child, fresh);
++	at = box_counts_before(c, child);
++	built = rebuild_show(c, child, fresh, at);
+ 	css_select_results_destroy(fresh);
+ 	if (!built) {
+ 		child_why_set(child, show_why);
+@@ -8232,7 +8775,12 @@ bool box_child_build(html_content *c, dom_node *e, dom_node *child,
+ 		return true;
+ 	}
+ 	/* what was put in may count, which the rest of the page sees */
+-	if (rebuild_block_unsettled(nb, &count)) {
++	if (!rebuild_ends_as(c, child, nb, at, at)) {
++		/* the block that makes the counter, built again with it */
++		if (at != NULL || unsettled_name != NULL) {
++			child_why_set(child, "counts");
++			return false;
++		}
+ 		restyle_why = "new content that counts or quotes";
+ 		*result = BOX_RESTYLE_LAYOUT;
+ 		return true;
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 37e6bac73..0b65aa3ec 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -204,6 +204,9 @@ box_create(css_select_results *styles,
+ 	box->cached_place_below_level = 0;
+ 	box->list_value = 1;
+ 	box->list_marker = NULL;
++	box->counts_at = NULL;
++	box->counts_after = NULL;
++	box->counts_in = NULL;
+ 	box->text_of = NULL;
+ 	box->prev_holder = NULL;
+ 	box->parts = NULL;
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index ec1cd4ab9..79f944ea5 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -488,7 +488,7 @@ static bool html_css_restyle_changed(html_content *c, css_select_ctx *old,
+ 			why = box_restyle_why();
+ 		vita_log("css: %u sheets joined or left the cascade after the "
+ 			 "page was built, %u of %u elements with a key of "
+-			 "theirs; the page is built again, as %.160s "
++			 "theirs; the page is built again, as %.380s "
+ 			 "(%u ms spent)", n_sheets, matched, visited,
+ 			 why != NULL ? why : "?", (unsigned) (t1 - t0));
+ 		return false;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 52b148b37..1a048d9b4 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -517,6 +517,11 @@ typedef struct html_content {
+ 	struct html_counter *counters;
+ 	unsigned n_counters, counters_alloc;
+ 	int quote_depth;
++	/** those last kept with a box (box_counts_now, VitaSurf) */
++	struct box_counts *counts_kept;
++	/** and the context of the tree being built, which holds them:
++	 * talloc finds a block's parent by walking all its siblings */
++	void *counts_ctx;
+ 
+ 	/** The containers' sizes at the last layout, for @container, and
+ 	 * whether a container query has asked about one (VitaSurf) */

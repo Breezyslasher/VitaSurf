@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<!-- Changes in numbered things (box_rebuild_content in box_construct.c): an
+     item's content, an item put in or taken out, a late sheet that shows, hides
+     or changes the display of something in one. The list, which makes the
+     counter, is built again, not the page: the log must not say "rebuilt after
+     script changes" nor "the page is built again" but where said. The numbers
+     are in roman figures, of unlike widths, and each list must come out as one
+     written so from the start; every line must say PASS, as in Chrome. -->
+<html><head><meta charset=utf-8><style>
+body{counter-reset:page}.l{list-style:none;padding:0;margin:0}.l>li::before{content:counter(list-item,lower-roman) ". "}
+.s{counter-reset:sec}.s>p{margin:0;counter-increment:sec}.s>p::before{content:counter(sec,lower-roman) ") "}
+.g{margin:0;counter-increment:page}.g::before{content:counter(page,lower-roman) "- "}.h{display:none}</style></head><body>
+<div id=top>above</div><section><div><ol class=l id=a></ol></div></section><ol class=l id=ra></ol>
+<div class=s id=b></div><div class=s id=rb></div><div><p class=g><i>g</i></p><p class=g id=g2><i>g</i></p></div><p class=g id=g3><i>g</i></p><p id=end>end</p><script>
+var $=function(i){return document.getElementById(i);},n=0;
+function li(t,c){return '<li'+(c?' class='+c:'')+'><i>'+t+'</i></li>';}
+function p(t){return '<p><i>'+t+'</i></p>';}
+$('a').innerHTML=['a','b','c','d','e'].map(function(x){return li(x);}).join('');$('b').innerHTML=['a','b','c','d'].map(p).join('');
+function shape(e){return [].map.call(e.children,function(c){var i=c.querySelector('i');return c.offsetHeight?(i.offsetLeft-c.offsetLeft)+'/'+(c.offsetTop-e.offsetTop)+'/'+c.innerText.trim():'-';}).join(' ');}
+function same(name,x,rx,html){$(rx).innerHTML=html;var g=shape($(x)),w=shape($(rx));console.log('list-item-changes: '+(g===w?'PASS ':'FAIL ')+name+(g===w?'':': '+g+' want '+w));}
+function sheet(t){var s=document.createElement('style');s.textContent=t;document.head.appendChild(s);}
+var A=$('a'),B=$('b'),steps=[
+ function(){A.children[2].firstChild.textContent='changed';},function(){same('an item\'s text','a','ra',li('a')+li('b')+li('changed')+li('d')+li('e'));
+  A.children[1].innerHTML='<i>two</i><div>more</div>';},function(){same('an item\'s content','a','ra',li('a')+'<li><i>two</i><div>more</div></li>'+li('changed')+li('d')+li('e'));
+  A.children[1].remove();},function(){same('one taken out','a','ra',li('a')+li('changed')+li('d')+li('e'));
+  var e=document.createElement('li');e.innerHTML='<i>new</i>';A.insertBefore(e,A.children[1]);},function(){same('one put in','a','ra',li('a')+li('new')+li('changed')+li('d')+li('e'));
+  var e=document.createElement('li');e.innerHTML='<i>last</i>';A.appendChild(e);},function(){same('one put last','a','ra',li('a')+li('new')+li('changed')+li('d')+li('e')+li('last'));
+  A.children[3].className='late';sheet('.late i{display:block}');},function(){same('a late display','a','ra',li('a')+li('new')+li('changed')+li('d','late')+li('e')+li('last'));
+  A.children[0].className='h';},function(){same('one hidden','a','ra',li('a','h')+li('new')+li('changed')+li('d','late')+li('e')+li('last'));
+  A.children[0].className='';},function(){same('and shown','a','ra',li('a')+li('new')+li('changed')+li('d','late')+li('e')+li('last'));
+  B.children[1].innerHTML='<i>x</i>y';},function(){same('a counter of its own, content','b','rb',p('a')+'<p><i>x</i>y</p>'+p('c')+p('d'));
+  B.children[0].remove();},function(){same('and one taken out','b','rb','<p><i>x</i>y</p>'+p('c')+p('d'));
+  $('g2').remove();},function(){var g=$('g3'),x=document.querySelector('.g');console.log('list-item-changes: '+(g.innerText.trim()==='g'&&g.firstChild.offsetLeft>x.firstChild.offsetLeft?'PASS':'FAIL')+' a counter of the body, which builds the page');
+  A.children[1].value=9;},function(){same('a value given','a','ra',li('a')+'<li value=9><i>new</i></li>'+li('changed')+li('d','late')+li('e')+li('last'));var h='';for(var i=0;i<60;i++)h+='<li class=m><i>'+i+'</i><b class=k>.</b></li>';A.innerHTML=h;sheet('.m{counter-reset:in 3}.k::before{counter-increment:in;content:counter(in,lower-roman)}');},
+ function(){A.children[50].firstChild.textContent='mid';},function(){var h=A.innerHTML;same('sixty that each make a counter','a','ra',h);console.log('list-item-changes: done');}];
+onload=function(){(function go(){if(n<steps.length){steps[n++]();setTimeout(go,120);}})();};
+</script></body></html>

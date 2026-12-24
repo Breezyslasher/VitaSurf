@@ -1,0 +1,16 @@
+<!DOCTYPE html>
+<!-- A new background, mask or border picture given in place
+     (restyle_fetch_images): only the picture is fetched, nothing is built
+     again: the log must not say "built again" or "rebuilt". Each answer is
+     Chrome's. -->
+<html><head><meta charset=utf-8><style>span{display:inline-block;width:40px;height:10px;margin:2px}#b::before{content:"";display:block;width:8px;height:8px;background:red}</style></head><body>
+<p>x<span id=a></span><span id=b></span>y<span id=c style="background:lime"></span></p><p id=end>end</p><script>
+var G='url(data:image/gif;base64,R0lGODlhAgADAIAAAP///wAAACH5BAAAAAAALAAAAAACAAMAAAICDF4AOw==)',$=function(i){return document.getElementById(i);};
+function t(n,g,w){console.log('late-images: '+(g===w?'PASS ':'FAIL ')+n+(g===w?'':': '+g+' want '+w));}
+function sheet(x){var s=document.createElement('style');s.textContent=x;document.head.appendChild(s);return s;}
+onload=function(){var top=$('end').offsetTop,s;setTimeout(function(){
+ s=sheet('#a{background-image:'+G+'}#b::before{background-image:'+G+'}#c{mask-image:'+G+'}#c{border-image:'+G+' 1}');
+ setTimeout(function(){t('a background',getComputedStyle($('a')).backgroundImage.slice(0,8),'url("dat');t('of a ::before',getComputedStyle($('b'),'::before').backgroundImage.slice(0,8),'url("dat');t('nothing moved',$('end').offsetTop,top);
+  $('a').style.backgroundImage='none';s.remove();setTimeout(function(){t('taken away',getComputedStyle($('a')).backgroundImage,'none');t('with its sheet',getComputedStyle($('b'),'::before').backgroundImage,'none');
+   $('a').style.backgroundImage='linear-gradient(red,blue),'+G;t('two layers',$('end').offsetTop,top);console.log('late-images: done');},150);},150);},100);};
+</script></body></html>
