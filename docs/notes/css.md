@@ -160,6 +160,18 @@ A custom property may have an empty value: `--tw-ring-inset: ;` is a value, and 
 
 An argument with a combinator is asked of the element whole wherever there is anything to the left of the `:is()` or `:where()`, a combinator included. Tailwind's typography is all of the form `.prose :where(.prose > :first-child)`, and none of it had matched. `tests/css/is-where-complex.html`.
 
+### Translations after a turn (patch 0898)
+
+`rotate(45deg) translate(-50%, -50%)`, as most drawn checkbox ticks have it, moves a box along each axis by a share of its width and one of its height. A transform's two lengths hold only a share of the axis's own side, so the rest, and pixels beside a length of another unit, are in `more` (`css_computed_transform_more`), kept in the string a transform out of the page has; it does not make the box one. `layout_transform_offset` adds it. The `rotate` and `scale` properties go through the same (`composed_transform`), and `getComputedStyle().transform` is of the property alone (`css_computed_transform_alone`), its percentages of the border box. `tests/css/transform-percent-order.html`.
+
+### Media query lists (patch 0898)
+
+A type with nothing after it ends at the comma that follows: the comma had been taken as an error, which dropped it and the query after it, so nothing in `@media print, screen and (min-width: 40em)` applied, as Foundation has all of its layout for wide screens. A query that does not parse is passed over to the next comma in no brackets. `not` is of the whole query, not of its type. What is in brackets and is not known is a part of a condition that does not match (a NULL in `parts`), an empty list matches, and `(width)` alone is true.
+
+`mq_fold_calc` puts what a `calc()` comes to in its place before the list is parsed, at 16 pixels to an em (GitHub's `calc(48rem - 0.02px)`); one of viewport units is left and matches nothing. `mq_rename_feature` reads `device-width` and its kind as the viewport's, and `-webkit-min-device-pixel-ratio` as a resolution, as the Compatibility standard has it.
+
+`matchMedia` asks the same (`__vitaMedia`), at the size the window has; the prelude's own evaluator, which read no `or`, no range and no `calc()`, is gone. `tests/css/media-lists.html` asks 113 lists of both, less what a touch screen answers otherwise than a desktop Chrome.
+
 ### A 0 in a media query (patch 0896)
 
 `(min-width: 0)` takes the 0 as a length: Materialize sets its text size in `@media only screen and (min-width: 0)`, and nothing in it applied. `tests/css/media-zero.html`.

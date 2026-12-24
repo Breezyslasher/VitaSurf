@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<!-- A legend is on its fieldset's border whatever its display (VitaSurf):
+     normalize.css makes it a table, and it had gone inside. And max-width and
+     min-width hold a text field with no width, which had been its natural
+     width whatever they said.
+     Expected: every line PASS, the values Chrome's, to 3 pixels, leaving out how wide text is. -->
+<html><head><meta charset="utf-8"><title>Legends of any display, and fields' limits</title><style>
+body { margin: 0; font: 14px/20px "DejaVu Sans" }
+.g0 .fs { margin:0;padding:20px;border:1px solid;width:200px }
+.g0 { width:300px;display:flow-root }
+.g0 ul { padding:0;margin:0;list-style:none;display:flex }
+.g0 .i { height:30px;box-sizing:border-box }
+.own { display: flow-root; width: 300px }
+</style></head><body>
+<section class=g0><fieldset class=fs><legend style="">ab</legend>x</fieldset></section>
+<section class=g0><fieldset class=fs><legend style="display:table">ab</legend>x</fieldset></section>
+<section class=g0><fieldset class=fs><legend style="display:table;margin-left:-3px;padding:0 3px">ab</legend>x</fieldset></section>
+<section class=g0><fieldset class=fs><legend style="display:inline">ab</legend>x</fieldset></section>
+<section class=g0><fieldset class=fs><legend style="display:flex">ab</legend>x</fieldset></section>
+<section class=g0><fieldset class=fs><legend style="display:inline-block">ab</legend>x</fieldset></section>
+<section class=g0><fieldset class=fs><legend style="display:grid;width:100%">ab</legend>x</fieldset></section>
+<section class=g0><fieldset class=fs><legend style="display:inline-flex">ab</legend>x</fieldset></section>
+<section class=g0><input class=i style="max-width:50px"></section>
+<section class=g0><div style="float:left"><input class=i type=search style="max-width:50px"></div></section>
+<section class=g0><textarea class=i style="max-width:50px"></textarea></section>
+<section class=g0><input class=i style="max-width:50%;width:300px"></section>
+<section class=g0><div style="float:left"><input class=i type=search style="max-width:50%;width:300px"></div></section>
+<section class=g0><textarea class=i style="max-width:50%;width:300px"></textarea></section>
+<section class=g0><input class=i style="min-width:260px"></section>
+<section class=g0><div style="float:left"><input class=i type=search style="min-width:260px"></div></section>
+<section class=g0><textarea class=i style="min-width:260px"></textarea></section>
+<section class=g0><input class=i style="width:100%;max-width:120px"></section>
+<section class=g0><div style="float:left"><input class=i type=search style="width:100%;max-width:120px"></div></section>
+<section class=g0><textarea class=i style="width:100%;max-width:120px"></textarea></section>
+<section class=g0><input class=i style="max-width:calc(30px + 20px)"></section>
+<section class=g0><div style="float:left"><input class=i type=search style="max-width:calc(30px + 20px)"></div></section>
+<section class=g0><textarea class=i style="max-width:calc(30px + 20px)"></textarea></section>
+<section class=g0><input class=i style="width:auto;max-width:90px;margin-right:16px"></section>
+<section class=g0><div style="float:left"><input class=i type=search style="width:auto;max-width:90px;margin-right:16px"></div></section>
+<section class=g0><textarea class=i style="width:auto;max-width:90px;margin-right:16px"></textarea></section>
+<script>
+function boxes(s) {
+  var o = s.getBoundingClientRect();
+  return [[s.offsetWidth, s.offsetHeight]].concat([].map.call(s.querySelectorAll(':not(br):not(span)'), function (e) {
+    var r = e.getBoundingClientRect();
+    return [r.x - o.x, r.y - o.y, r.width, r.height].map(Math.round);
+  }));
+}
+var want = [
+[[300,81],[0,0,242,81],[21,0,21,20]],
+[[300,81],[0,0,242,81],[21,0,21,20]],
+[[300,81],[0,0,242,81],[18,0,23,20]],
+[[300,81],[0,0,242,81],[21,0,21,20]],
+[[300,81],[0,0,242,81],[21,0,21,20]],
+[[300,81],[0,0,242,81],[21,0,21,20]],
+[[300,81],[0,0,242,81],[21,0,204,20]],
+[[300,81],[0,0,242,81],[21,0,21,20]],
+[[300,30],[0,0,50,30]],
+[[300,30],[0,0,50,30],[0,0,50,30]],
+[[300,35],[0,0,50,30]],
+[[300,30],[0,0,150,30]],
+[[300,30],[0,0,300,30],[0,0,150,30]],
+[[300,35],[0,0,150,30]],
+[[300,30],[0,0,260,30]],
+[[300,30],[0,0,260,30],[0,0,260,30]],
+[[300,35],[0,0,260,30]],
+[[300,30],[0,0,120,30]],
+[[300,30],[0,0,120,30],[0,0,120,30]],
+[[300,35],[0,0,120,30]],
+[[300,30],[0,0,50,30]],
+[[300,30],[0,0,50,30],[0,0,50,30]],
+[[300,35],[0,0,50,30]],
+[[300,30],[0,0,90,30]],
+[[300,30],[0,0,106,30],[0,0,90,30]],
+[[300,35],[0,0,90,30]]
+];
+addEventListener('load', function () {
+  [].forEach.call(document.querySelectorAll('section'), function (s, i) {
+    var got = boxes(s), w = want[i], ok = got.length == w.length;
+    for (var j = 0; ok && j < w.length; j++)
+      for (var k = 0; k < w[j].length; k++)
+        /* across, only what is no text's width */
+        if ((w[j].length == 2 || k == 1 || k == 3 || (k == 2 && w[j][2] >= 40)) &&
+            Math.abs(got[j][k] - w[j][k]) > 3) ok = false;
+    console.log((ok ? 'PASS ' : 'FAIL ') + i + ' ' + s.innerHTML.slice(0, 90) +
+      (ok ? '' : ': ' + JSON.stringify(got) + ' not ' + JSON.stringify(w)));
+  });
+});
+</script></body></html>

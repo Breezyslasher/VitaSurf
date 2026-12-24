@@ -22516,21 +22516,46 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 
 		/* translate, rotate and scale by themselves are not
 		 * transform's */
-		if (css_computed_transform_own(s) == CSS_TRANSFORM_SET &&
-		    css_computed_transform(s, &hl, &hu, &vl, &vu) ==
+		css_fixed t[2], m[4], more[2][3];
+		css_unit tu[2];
+
+		if (css_computed_transform_alone(s, t, tu, m, more) ==
 				CSS_TRANSFORM_SET) {
 			css_fixed a = INTTOFIX(1), b = 0, cc = 0, d = INTTOFIX(1);
 			char ab[32], bb[32], cbf[32], db[32], txb[32], tyb[32];
 			css_fixed tx, ty;
 			struct css_transform_3d deep;
+			int bw = 0, bh = 0;
 
-			css_computed_transform_matrix(s, &a, &b, &cc, &d);
-			tx = (hu == CSS_UNIT_PCT) ? (box != NULL ?
-				FDIV(FMUL(hl, INTTOFIX(box->width)), INTTOFIX(100))
-				: 0) : css_unit_len2css_px(s, uctx, hl, hu);
-			ty = (vu == CSS_UNIT_PCT) ? (box != NULL ?
-				FDIV(FMUL(vl, INTTOFIX(box->height)), INTTOFIX(100))
-				: 0) : css_unit_len2css_px(s, uctx, vl, vu);
+			a = m[0];
+			b = m[1];
+			cc = m[2];
+			d = m[3];
+			hl = t[0];
+			hu = tu[0];
+			vl = t[1];
+			vu = tu[1];
+			/* shares of the border box */
+			if (box != NULL) {
+				bw = box->border[LEFT].width +
+					box->padding[LEFT] + box->width +
+					box->padding[RIGHT] +
+					box->border[RIGHT].width;
+				bh = box->border[TOP].width +
+					box->padding[TOP] + box->height +
+					box->padding[BOTTOM] +
+					box->border[BOTTOM].width;
+			}
+			tx = hu == CSS_UNIT_PCT ?
+				FLTTOFIX(FIXTOFLT(hl) * bw / 100) :
+				css_unit_len2css_px(s, uctx, hl, hu);
+			ty = vu == CSS_UNIT_PCT ?
+				FLTTOFIX(FIXTOFLT(vl) * bh / 100) :
+				css_unit_len2css_px(s, uctx, vl, vu);
+			tx += more[0][0] + FLTTOFIX((FIXTOFLT(more[0][1]) * bw +
+					FIXTOFLT(more[0][2]) * bh) / 100);
+			ty += more[1][0] + FLTTOFIX((FIXTOFLT(more[1][1]) * bw +
+					FIXTOFLT(more[1][2]) * bh) / 100);
 			sm_number(ab, sizeof(ab), a);
 			sm_number(bb, sizeof(bb), b);
 			sm_number(cbf, sizeof(cbf), cc);
@@ -25596,8 +25621,7 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 			(int) x, (int) y, &bx, &by)) != NULL) {
 		/* a box with visibility: hidden is no hit, as a tap finds
 		 * none there (VitaSurf) */
-		if (box->style != NULL && css_computed_visibility(box->style)
-				== CSS_VISIBILITY_HIDDEN)
+		if (!box_visible(box))
 			continue;
 		found = box;
 	}
@@ -31455,6 +31479,47 @@ static JSValue win_vita_indeterminate(JSContext *ctx, JSValueConst this_val,
 	return JS_NewBool(ctx, on);
 }
 
+static float thread_viewport(jsthread *thread, int *w, int *h);
+
+/* __vitaMedia(query): whether a media query list matches the page now, as
+ * the @media rules of its sheets are asked (VitaSurf) */
+static JSValue win_vita_media(JSContext *ctx, JSValueConst this_val,
+			      int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const char *q;
+	size_t len;
+	bool match = false;
+
+	(void)this_val;
+	if (thread == NULL || thread->htmlc == NULL || argc < 1)
+		return JS_FALSE;
+	q = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (q == NULL)
+		return JS_EXCEPTION;
+	{
+		css_media media = thread->htmlc->media;
+		css_unit_ctx units = thread->htmlc->unit_len_ctx;
+		int w = 0, h = 0;
+
+		/* of the window's size as it is, which the page may not have
+		 * been laid out at yet */
+		if (thread->win != NULL) {
+			thread_viewport(thread, &w, &h);
+			media.width = units.viewport_width = INTTOFIX(w);
+			media.height = units.viewport_height = INTTOFIX(h);
+			media.orientation = h > w ?
+					CSS_MEDIA_ORIENTATION_PORTRAIT :
+					CSS_MEDIA_ORIENTATION_LANDSCAPE;
+		}
+		if (css_media_query_matches(q, len, &units, &media, &match) !=
+				CSS_OK)
+			match = false;
+	}
+	JS_FreeCString(ctx, q);
+	return JS_NewBool(ctx, match);
+}
+
 /* __vitaSelect(select, index): that option alone selected, or none for an
  * index there is not; null for the options' own attributes (VitaSurf) */
 static JSValue win_vita_select(JSContext *ctx, JSValueConst this_val,
@@ -31752,6 +31817,29 @@ static JSValue win_vita_quirks(JSContext *ctx, JSValueConst this_val,
 	return JS_NewBool(ctx, mode == DOM_DOCUMENT_QUIRKS_MODE_FULL);
 }
 
+/** A page's viewport as its window is now, in CSS pixels; gives the scale the
+ * page is laid out at. An iframe has no window of its own: its browser window
+ * has the size. A page being loaded is laid out at its own scale (VitaSurf). */
+static float thread_viewport(jsthread *thread, int *w, int *h)
+{
+	struct gui_window *gw = thread_gui_window(thread);
+	float scale;
+
+	if (gw != NULL) {
+		guit->window->get_dimensions(gw, w, h);
+	} else {
+		*w = thread->win->width;
+		*h = thread->win->height;
+	}
+	scale = browser_window_get_scale_for(thread->win,
+			thread->htmlc != NULL ? &thread->htmlc->base : NULL);
+	if (scale <= 0.0f)
+		scale = 1.0f;
+	*w = (int)(*w / scale);
+	*h = (int)(*h / scale);
+	return scale;
+}
+
 /* __vitaScroll(): [scrollX, scrollY, viewportWidth, viewportHeight] in CSS px */
 static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 			       int argc, JSValueConst *argv)
@@ -31769,12 +31857,7 @@ static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 	}
 	if (gw != NULL) {
 		guit->window->get_scroll(gw, &sx, &sy);
-		guit->window->get_dimensions(gw, &vw, &vh);
 	} else {
-		/* an iframe has no window of its own: its browser window
-		 * carries the size and the scroll offsets instead */
-		vw = thread->win->width;
-		vh = thread->win->height;
 		if (thread->win->scroll_x != NULL) {
 			sx = scrollbar_get_offset(thread->win->scroll_x);
 		}
@@ -31782,17 +31865,12 @@ static JSValue win_vita_scroll(JSContext *ctx, JSValueConst this_val,
 			sy = scrollbar_get_offset(thread->win->scroll_y);
 		}
 	}
-	/* a page being loaded is laid out at its own scale (VitaSurf) */
-	scale = browser_window_get_scale_for(thread->win,
-			thread->htmlc != NULL ? &thread->htmlc->base : NULL);
-	if (scale <= 0.0f) {
-		scale = 1.0f;
-	}
+	scale = thread_viewport(thread, &vw, &vh);
 	arr = JS_NewArray(ctx);
 	set_index(ctx, arr, 0, (int)(sx / scale));
 	set_index(ctx, arr, 1, (int)(sy / scale));
-	set_index(ctx, arr, 2, (int)(vw / scale));
-	set_index(ctx, arr, 3, (int)(vh / scale));
+	set_index(ctx, arr, 2, vw);
+	set_index(ctx, arr, 3, vh);
 	return arr;
 }
 
@@ -32623,6 +32701,9 @@ static bool setup_globals(jsthread *thread)
 			  JS_NewCFunctionMagic(ctx, win_vita_checked,
 					       "__vitaSelected", 2,
 					       JS_CFUNC_generic_magic, 1));
+	JS_SetPropertyStr(ctx, global, "__vitaMedia",
+			  JS_NewCFunction(ctx, win_vita_media,
+					  "__vitaMedia", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaSelect",
 			  JS_NewCFunction(ctx, win_vita_select,
 					  "__vitaSelect", 2));

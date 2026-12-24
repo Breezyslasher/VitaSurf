@@ -97,6 +97,14 @@ An absolutely positioned box's static position is past the margins before it, co
 
 `tests/layout/margins-by-lines.html` (59 cases, Chrome's boxes; the build before fails 37). A fuzz of random blocks, lines, floats, tables and flex rows against Chromium went from 463 of 2400 cases different to 13 (heights and places down the page, to a pixel). What is left is mostly margins about floats with `clear`, and floats whose content is narrower in our font.
 
+### Lines and paddings of fractions of a pixel (patch 0899)
+
+`line_height` is to the nearest pixel, and `layout_inline_container` moves the next line by the pixel the ones so far were rounded by together, where they are all of the block's own line height: cut to the pixel under, ten lines of `line-height: 1.6` at 13 pixels were 200 tall for 208, a page of text 4% short. A bottom padding takes the pixel its top one was cut by (`layout_padding_carry`), and a length in ems that fixed point leaves a hair under a pixel is that pixel (`css__length_to_px`). `tests/layout/line-height-fractions.html`.
+
+### Items aligned by their baselines (patch 0899)
+
+`align-items: baseline` in a flex row had centred its items and in a grid put them at the start. A flex line holds the most above a baseline and the most below (`above` on the line and the item); a grid moves an item down by its `shim` and sizes the rows with it (`grid_align_baselines`). `layout_item_above_baseline` gives an item's: its first line's, a button's or a field's text's, a table's first row's, or its bottom edge. A wrapping row of `wrap-reverse` aligns as `wrap` does, and `last baseline` is not read. `tests/layout/baseline-items.html`.
+
 ### Rows of percentage widths (patch 0897)
 
 Boxes are whole pixels, and a percentage or a `calc()` is rounded to the nearest (patch 0716's match with Chrome box by box). Rounded each on its own, a row's widths came to more than the row: three thirds of 968 are 323 each, two halves of 967 are 484 each, and the last box went on a row of its own, about half the time over ordinary widths, in floats, inline-blocks and wrapping flex containers alike. `layout_width_share` makes up in each box what the ones before it in its row were rounded by, which `width_error` on the box carries (with its margins', and its padding's under `content-box`), so a box ends within half a pixel of where its shares do and the row where it should. A flex item's `flex-basis` does the same, and its `max-width` of the same percentage gives way by that pixel. The error of the last length resolved is libcss's `css_computed_px_error`, to be read before another `_px` call. Grid items, columns of flex and blocks in the flow are rounded on their own still. `tests/layout/percent-rows.html` (45 cases; the build before fails 42).
@@ -283,4 +291,4 @@ A `::before` or `::after` is a box of its style's display, like an element's (`b
 
 ### What is at a point (patch 0881)
 
-`box_at_point` gives a float before the blocks round it, which hold the point as well: they were given after it, so a click on a floated button went to its parent. They are passed over now. A box with no element in a line, text or a generated box, belongs to the inline open there (`box_line_node`), which a tap and `elementFromPoint` both ask; `elementFromPoint` had given the block.
+`box_at_point` gives a float before the blocks round it, which hold the point as well: they were given after it, so a click on a floated button went to its parent. They are passed over now. A box with no element in a line, text or a generated box, belongs to the inline open there (`box_line_node`), which a tap and `elementFromPoint` both ask; `elementFromPoint` had given the block. A line, which has no style, is as visible as what it is in (`box_visible`, patch 0899): the text of a box of `visibility: hidden` had taken the hit.

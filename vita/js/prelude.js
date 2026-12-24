@@ -2966,85 +2966,10 @@ W.getComputedStyle={getComputedStyle(el){
  if(!el||typeof el!=='object'||el.nodeType!==1)
   throw new TypeError("Failed to execute 'getComputedStyle' on 'Window': parameter 1 is not of type 'Element'.");
  return computedStyle(el,arguments[1]);}}.getComputedStyle;
-/* A media query evaluator over the real viewport. Handles the features
-   responsive sites actually branch on; anything else is false. */
-function mediaFeature(name,value){var s=viewport(),w=s[2],h=s[3],n=parseFloat(value);
- if(/em$/.test(value))n*=16;
- switch(name){
- case 'width':return w===n;case 'min-width':return w>=n;case 'max-width':return w<=n;
- case 'height':return h===n;case 'min-height':return h>=n;case 'max-height':return h<=n;
- case 'aspect-ratio':case 'min-aspect-ratio':case 'max-aspect-ratio':{var p=String(value).split('/'),r=parseFloat(p[0])/(parseFloat(p[1])||1),a=w/(h||1);return name==='min-aspect-ratio'?a>=r:name==='max-aspect-ratio'?a<=r:Math.abs(a-r)<0.001;}
- case 'orientation':return value===(w>=h?'landscape':'portrait');
- /* the same answer the stylesheets get: qjs.c sets NV.__vitaDarkMode from
-    the option the Start menu toggles, so matchMedia and the CSS
-    cannot disagree about which theme a site should use */
- case 'prefers-color-scheme':
-  if(value===''||value===undefined)return true;
-  return NV.__vitaDarkMode?value==='dark':
-   (value==='light'||value==='no-preference');
- /* as the stylesheets are told: reduced where the Animations setting is
-    off */
- case 'prefers-reduced-motion':return value===(NV.__vitaReducedMotion?'reduce':'no-preference');
- case 'prefers-contrast':case 'forced-colors':case 'inverted-colors':return value==='no-preference'||value==='none';
- case 'pointer':case 'any-pointer':return value==='coarse';
- case 'hover':case 'any-hover':return value==='none';
- case 'display-mode':return value==='fullscreen'||value==='browser';
- case 'resolution':case 'min-resolution':case 'max-resolution':{var r=deviceRatio(),v=String(value);
-  if(/dpi$/.test(v))n/=96;else if(/dpcm$/.test(v))n=n*2.54/96;
-  return name==='min-resolution'?r>=n-0.001:name==='max-resolution'?r<=n+0.001:Math.abs(r-n)<0.001;}
- case '-webkit-device-pixel-ratio':return Math.abs(deviceRatio()-n)<0.001;
- case '-webkit-min-device-pixel-ratio':case 'min--moz-device-pixel-ratio':return deviceRatio()>=n-0.001;
- case '-webkit-max-device-pixel-ratio':case 'max--moz-device-pixel-ratio':return deviceRatio()<=n+0.001;
- case 'color':return true;case 'monochrome':return false;case 'grid':return false;
- case 'scripting':return value==='enabled';
- default:return false;}}
-/* A feature written with no value asks whether it has a value at all:
-   (hover) is true unless hover is none, (monochrome) unless it is zero.
-   This used to be answered by asking for min-<feature>: 1, which means
-   nothing for a feature that is not a range and so said no to all of
-   them. YouTube gates its whole device theme on (prefers-color-scheme)
-   matching before it ever asks for dark, so dark mode did nothing
-   there however the browser was set. */
-function mediaFeatureBool(name){
- switch(name){
- /* there is always one scheme or the other */
- case 'prefers-color-scheme':return true;
- /* reported as no-preference or none, so the bare query is false */
- case 'prefers-reduced-motion':return !!NV.__vitaReducedMotion;
- case 'prefers-reduced-transparency':
- case 'prefers-contrast':case 'forced-colors':case 'inverted-colors':
-  return false;
- case 'pointer':case 'any-pointer':return true;   /* coarse */
- case 'hover':case 'any-hover':return false;      /* none */
- case 'monochrome':return false;                  /* a colour screen */
- /* the size of a colour lookup table, which a true colour screen
-    does not have */
- case 'color-index':return false;
- case 'grid':return false;                        /* not a grid device */
- case 'color':case 'orientation':case 'display-mode':
- case 'scripting':case 'update':case 'width':case 'height':
- case 'aspect-ratio':case 'resolution':case 'device-width':
- case 'device-height':case 'device-aspect-ratio':
-  return true;
- default:return undefined;
- }
-}
-function mediaTerm(t){t=t.replace(/^\s+|\s+$/g,'');
- if(!t)return true;
- if(/^not\s/i.test(t))return !mediaTerm(t.slice(4));
- if(t.charAt(0)==='('){var m=/^\(\s*([\w-]+)\s*(?::\s*([^)]*?))?\s*\)$/.exec(t);if(!m)return false;
-  if(m[2]===undefined){var bare=mediaFeatureBool(m[1].toLowerCase());
-   if(bare!==undefined)return bare;
-   return mediaFeature('min-'+m[1],'1')||m[1]==='color';}
-  return mediaFeature(m[1].toLowerCase(),String(m[2]).replace(/^\s+|\s+$/g,''));}
- var type=t.toLowerCase();return type==='all'||type==='screen';}
-function mediaMatches(q){q=String(q||'');if(!q)return true;
- return q.split(',').some(function(one){
-  var neg=false;one=one.replace(/^\s+|\s+$/g,'');
-  if(/^not\s/i.test(one)){neg=true;one=one.slice(4);}
-  if(/^only\s/i.test(one))one=one.slice(5);
-  var ok=one.split(/\s+and\s+/i).every(function(t){return mediaTerm(t);});
-  return neg?!ok:ok;});}
+/* a media query list is asked of the page as its sheets' @media rules are,
+   so the two cannot disagree (VitaSurf): what was here read no "or", range
+   or calc() */
+function mediaMatches(q){return NV.__vitaMedia(String(q||''));}
 /* matchMedia's MediaQueryList is an EventTarget, as CSSOM View has it
  * (VitaSurf): media and matches on its prototype, onchange a handler,
  * addListener and removeListener the older names for a change listener,
@@ -3101,7 +3026,6 @@ W.matchMedia=function(q){
  q=String(q);
  MQL.set(o,{q:q,media:mqText(q),handler:null,hooked:false,live:false,last:false});
  return o;};
-NV.__vitaMediaMatches=mediaMatches;
 /* the viewport changed size (js_viewport_resized): the window hears a
    trusted resize, and the media lists are asked again after it, as the
    event loop's rendering update runs the resize steps and then evaluates
