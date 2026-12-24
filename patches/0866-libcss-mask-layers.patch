@@ -1,0 +1,1490 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index ad26f1f..b0395b4 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -529,6 +529,32 @@ struct css_background_layer {
+ bool css_computed_background_layer(const css_computed_style *style,
+ 		unsigned int n, struct css_background_layer *layer);
+ 
++/** How a layer of a mask goes with those under it (VitaSurf). */
++enum css_mask_composite_e {
++	CSS_MASK_COMPOSITE_ADD,
++	CSS_MASK_COMPOSITE_SUBTRACT,
++	CSS_MASK_COMPOSITE_INTERSECT,
++	CSS_MASK_COMPOSITE_EXCLUDE
++};
++
++/** One layer of a mask (VitaSurf): what a background's layer has, and how it
++ * is taken. */
++struct css_mask_layer {
++	struct css_background_layer place;
++	enum css_mask_composite_e composite;
++	bool luminance;		/**< its brightness and not its alpha */
++};
++
++/**
++ * A layer of an element's mask (VitaSurf), as css_computed_background_layer
++ * gives those of its background.
++ *
++ * \return false where there is no such layer; what the first's properties
++ *         but its image are is set even so
++ */
++bool css_computed_mask_layer(const css_computed_style *style, unsigned int n,
++		struct css_mask_layer *layer);
++
+ uint8_t css_computed_background_size(
+ 		const css_computed_style *style,
+ 		css_fixed *hlength, css_unit *hunit,
+diff --git a/src/parse/language.c b/src/parse/language.c
+index c25feb1..5a41178 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -5476,7 +5476,8 @@ static size_t kept_text(const parserutils_vector *vector, int32_t at,
+ 	return n;
+ }
+ 
+-static css_error keep_one(css_language *c, css_style *style,
++/* exported interface documented in parse/properties/properties.h */
++css_error css__keep_value(css_language *c, css_style *style,
+ 		const char *name, size_t nlen, const char *value, size_t vlen)
+ {
+ 	lwc_string *n, *v;
+@@ -5561,7 +5562,8 @@ static css_error keep_declaration(css_language *c, css_style *style,
+ 			"text-size-adjust", "print-color-adjust",
+ 			"perspective", "perspective-origin",
+ 			"transform-style",
+-			"mask-repeat", "mask-composite" };
++			"mask-repeat", "mask-composite",
++			"mask-origin", "mask-clip" };
+ 
+ 		for (i = 0; i < sizeof(same) / sizeof(same[0]); i++) {
+ 			if (strlen(same[i]) == len - 8 &&
+@@ -5606,7 +5608,7 @@ static css_error keep_declaration(css_language *c, css_style *style,
+ 
+ 				snprintf(full, sizeof(full), "%s%s", box[i],
+ 						side[s]);
+-				error = keep_one(c, style, full, strlen(full),
++				error = css__keep_value(c, style, full, strlen(full),
+ 						text + w[f], wl[f]);
+ 				if (error != CSS_OK)
+ 					return error;
+@@ -5615,14 +5617,14 @@ static css_error keep_declaration(css_language *c, css_style *style,
+ 		}
+ 		snprintf(full, sizeof(full), "%s%s", box[i],
+ 				side[logical[k].start]);
+-		error = keep_one(c, style, full, strlen(full), text + w[0],
++		error = css__keep_value(c, style, full, strlen(full), text + w[0],
+ 				wl[0]);
+ 		if (error != CSS_OK || logical[k].end == logical[k].start)
+ 			return error;
+ 		snprintf(full, sizeof(full), "%s%s", box[i],
+ 				side[logical[k].end]);
+ 		k = words > 1 ? 1 : 0;
+-		return keep_one(c, style, full, strlen(full), text + w[k],
++		return css__keep_value(c, style, full, strlen(full), text + w[k],
+ 				wl[k]);
+ 	}
+ 	if (len == 9 && strncmp(name, "text-wrap", 9) == 0) {
+@@ -5633,10 +5635,10 @@ static css_error keep_declaration(css_language *c, css_style *style,
+ 			if ((al != 4 || strncmp(text + a, "wrap", 4) != 0) &&
+ 					(al != 6 || strncmp(text + a, "nowrap",
+ 						6) != 0))
+-				return keep_one(c, style, "text-wrap-style", 15,
++				return css__keep_value(c, style, "text-wrap-style", 15,
+ 						text + a, al);
+ 		}
+-		return keep_one(c, style, "text-wrap-style", 15, "auto", 4);
++		return css__keep_value(c, style, "text-wrap-style", 15, "auto", 4);
+ 	}
+ 	if (len == 22 && strncmp(name, "contain-intrinsic-size", 22) == 0) {
+ 		size_t a = 0, al = kept_word(text, n, &a), b = a + al, bl;
+@@ -5650,25 +5652,25 @@ static css_error keep_declaration(css_language *c, css_style *style,
+ 		bl = kept_word(text, n, &b);
+ 		if (bl == 4 && strncmp(text + b, "auto", 4) == 0)
+ 			bl = n - b;
+-		error = keep_one(c, style, "contain-intrinsic-width", 23,
++		error = css__keep_value(c, style, "contain-intrinsic-width", 23,
+ 				text + a, al);
+ 		if (error != CSS_OK)
+ 			return error;
+-		return keep_one(c, style, "contain-intrinsic-height", 24,
++		return css__keep_value(c, style, "contain-intrinsic-height", 24,
+ 				bl > 0 ? text + b : text + a, bl > 0 ? bl : al);
+ 	}
+ 	if (len == 19 && strncmp(name, "overscroll-behavior", 19) == 0) {
+ 		size_t a = 0, al = kept_word(text, n, &a), b = a + al,
+ 			bl = kept_word(text, n, &b);
+ 
+-		error = keep_one(c, style, "overscroll-behavior-x", 21,
++		error = css__keep_value(c, style, "overscroll-behavior-x", 21,
+ 				text + a, al);
+ 		if (error != CSS_OK)
+ 			return error;
+-		return keep_one(c, style, "overscroll-behavior-y", 21,
++		return css__keep_value(c, style, "overscroll-behavior-y", 21,
+ 				text + (bl > 0 ? b : a), bl > 0 ? bl : al);
+ 	}
+-	return keep_one(c, style, name, len, text, n);
++	return css__keep_value(c, style, name, len, text, n);
+ }
+ 
+ /*
+diff --git a/src/parse/properties/background_layers.c b/src/parse/properties/background_layers.c
+index 67443db..7929f5a 100644
+--- a/src/parse/properties/background_layers.c
++++ b/src/parse/properties/background_layers.c
+@@ -47,7 +47,8 @@ static uint32_t data_words(opcode_t op, uint16_t value)
+ 	}
+ }
+ 
+-static uint32_t words(css_code_t opv)
++/* exported interface documented in parse/properties/properties.h */
++uint32_t css__background_words(css_code_t opv)
+ {
+ 	uint16_t value = getValue(opv);
+ 
+@@ -57,8 +58,8 @@ static uint32_t words(css_code_t opv)
+ 			((value & VALUE_MORE) ? 1 : 0);
+ }
+ 
+-/** One layer's value as text, its lengths and units as bytecode has them. */
+-static int write_value(const css_code_t *code, char *buf, size_t size)
++/* exported interface documented in parse/properties/properties.h */
++int css__background_value(const css_code_t *code, char *buf, size_t size)
+ {
+ 	uint16_t value = getValue(code[0]) & ~VALUE_MORE;
+ 
+@@ -150,14 +151,14 @@ static css_error join_values(css_language *c, const css_code_t *first,
+ 		const css_code_t *rest, css_style *result)
+ {
+ 	char buf[TEXT_MAX];
+-	int n = write_value(rest, buf, sizeof(buf));
+-	uint32_t i, data = words(first[0]), number;
++	int n = css__background_value(rest, buf, sizeof(buf));
++	uint32_t i, data = css__background_words(first[0]), number;
+ 	lwc_string *string;
+ 	css_error error;
+ 
+ 	if (getValue(rest[0]) & VALUE_MORE) {
+ 		error = css__stylesheet_string_get(c->sheet,
+-				rest[words(rest[0]) - 1], &string);
++				rest[css__background_words(rest[0]) - 1], &string);
+ 		if (error != CSS_OK)
+ 			return error;
+ 		/* no more than there is room for */
+@@ -194,11 +195,11 @@ static css_error join_layers(css_language *c, const css_style *first,
+ {
+ 	uint32_t i, j, k;
+ 
+-	for (i = 0; i < first->used; i += words(first->bytecode[i])) {
++	for (i = 0; i < first->used; i += css__background_words(first->bytecode[i])) {
+ 		const css_code_t *a = first->bytecode + i, *b = NULL;
+ 		css_error error = CSS_OK;
+ 
+-		for (j = 0; j < rest->used; j += words(rest->bytecode[j])) {
++		for (j = 0; j < rest->used; j += css__background_words(rest->bytecode[j])) {
+ 			if (getOpcode(rest->bytecode[j]) == getOpcode(a[0]))
+ 				b = rest->bytecode + j;
+ 		}
+@@ -221,7 +222,7 @@ static css_error join_layers(css_language *c, const css_style *first,
+ 			a = b;
+ 			/* fall through */
+ 		default:
+-			for (k = 0; error == CSS_OK && k < words(a[0]); k++)
++			for (k = 0; error == CSS_OK && k < css__background_words(a[0]); k++)
+ 				error = css__stylesheet_style_append(result,
+ 						a[k]);
+ 			break;
+diff --git a/src/parse/properties/mask.c b/src/parse/properties/mask.c
+index 68a15aa..49dc1f3 100644
+--- a/src/parse/properties/mask.c
++++ b/src/parse/properties/mask.c
+@@ -5,544 +5,432 @@
+  * Copyright 2026 VitaSurf contributors
+  */
+ 
+-/*
+- * mask-size, mask-position and the mask shorthand (VitaSurf). The two
+- * longhands read exactly as background-size and background-position,
+- * which they are copies of; the shorthand takes an image, a position
+- * with an optional "/ size", and steps over the repeat, mode and
+- * geometry keywords the renderer does not act on.
++/**
++ * The mask shorthand, mask-image, mask-size and mask-position (VitaSurf).
++ *
++ * A mask has layers as a background has, and the background's parsers read
++ * them. mask-image's value is every layer's image, a line each. The size and
++ * position are the first layer's, which can be moved between two styles, and
++ * those of every layer are kept beside them as text (kept.h), under names no
++ * page can write. The other properties are kept as they are written, and the
++ * shorthand writes them so too. css_computed_mask_layer puts it all together.
+  */
+ 
+-#include <assert.h>
++#include <stdio.h>
+ #include <string.h>
+ 
+ #include "bytecode/bytecode.h"
+ #include "bytecode/opcodes.h"
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
++#include "select/kept.h"
+ 
+-css_error css__parse_mask_size(css_language *c,
+-		const parserutils_vector *vector, int32_t *ctx,
+-		css_style *result)
+-{
+-	int32_t orig_ctx = *ctx;
+-	const css_token *token;
+-	css_fixed length[2] = { 0, 0 };
+-	uint32_t unit[2] = { 0, 0 };
+-	enum flag_value flag_value;
+-	css_error error;
+-	bool match;
+-	int n = 0;
++/** Layers past this many are left out. */
++#define LAYERS_MAX 8
+ 
+-	token = parserutils_vector_peek(vector, *ctx);
+-	if (token == NULL) {
+-		*ctx = orig_ctx;
+-		return CSS_INVALID;
+-	}
++/** A layer as it is read: the background's bytecode for what it has too. */
++struct mask_layer {
++	css_style *style;
++	const char *origin, *clip, *composite, *mode;
++};
+ 
+-	flag_value = get_css_flag_value(c, token);
+-	if (flag_value != FLAG_VALUE__NONE) {
+-		parserutils_vector_iterate(vector, ctx);
+-		return css_stylesheet_style_flag_value(result, flag_value,
+-				CSS_PROP_MASK_SIZE);
++/** The part of a layer a property is, or NULL. */
++static const css_code_t *layer_part(const struct mask_layer *l, uint32_t op)
++{
++	uint32_t i;
++
++	for (i = 0; i < l->style->used;
++			i += css__background_words(l->style->bytecode[i])) {
++		if (getOpcode(l->style->bytecode[i]) == (opcode_t) op)
++			return l->style->bytecode + i;
+ 	}
++	return NULL;
++}
+ 
+-	if (token->type == CSS_TOKEN_IDENT) {
+-		if (lwc_string_caseless_isequal(token->idata, c->strings[COVER],
+-				&match) == lwc_error_ok && match) {
+-			parserutils_vector_iterate(vector, ctx);
+-			return css__stylesheet_style_appendOPV(result,
+-					CSS_PROP_MASK_SIZE, 0,
+-					MASK_SIZE_COVER);
+-		}
+-		if (lwc_string_caseless_isequal(token->idata,
+-				c->strings[CONTAIN], &match) == lwc_error_ok &&
+-				match) {
+-			parserutils_vector_iterate(vector, ctx);
+-			return css__stylesheet_style_appendOPV(result,
+-					CSS_PROP_MASK_SIZE, 0,
+-					MASK_SIZE_CONTAIN);
++/** Whether a token is one of some words, giving the one it is. */
++static bool one_of(const css_token *token, const char *const *words,
++		const char **out)
++{
++	int i;
++
++	if (token->type != CSS_TOKEN_IDENT)
++		return false;
++	for (i = 0; words[i] != NULL; i++) {
++		if (strlen(words[i]) == lwc_string_length(token->idata) &&
++				strncasecmp(words[i],
++					lwc_string_data(token->idata),
++					strlen(words[i])) == 0) {
++			*out = words[i];
++			return true;
+ 		}
+ 	}
++	return false;
++}
++
++/** Read one layer of the shorthand. */
++static css_error parse_layer(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		struct mask_layer *l)
++{
++	static const char *const boxes[] = { "border-box", "padding-box",
++		"content-box", "fill-box", "stroke-box", "view-box", NULL };
++	static const char *const composites[] = { "add", "subtract",
++		"intersect", "exclude", NULL };
++	static const char *const modes[] = { "match-source", "alpha",
++		"luminance", NULL };
++	static const char *const unclipped[] = { "no-clip", NULL };
++	bool image = false, position = false, size = false, repeat = false;
++	bool any = false;
++	css_error error = CSS_OK;
++
++	l->origin = l->clip = l->composite = l->mode = NULL;
++	for (;;) {
++		const css_token *token;
++		const char *box;
+ 
+-	/*
+-	 * One or two sizes, each a length, a percentage or auto. auto is
+-	 * carried as a zero length in pixels, which is what the drawing
+-	 * side reads as "this axis follows the picture".
+-	 */
+-	while (n < 2) {
++		consumeWhitespace(vector, ctx);
+ 		token = parserutils_vector_peek(vector, *ctx);
+-		if (token == NULL || tokenIsChar(token, '!')) {
++		if (token == NULL || tokenIsChar(token, '!') ||
++				tokenIsChar(token, ','))
+ 			break;
+-		}
+-
+-		if (token->type == CSS_TOKEN_IDENT &&
+-		    lwc_string_caseless_isequal(token->idata, c->strings[AUTO],
+-				&match) == lwc_error_ok && match) {
++		any = true;
++		if (l->composite == NULL &&
++				one_of(token, composites, &l->composite)) {
+ 			parserutils_vector_iterate(vector, ctx);
+-			length[n] = 0;
+-			unit[n] = UNIT_PX;
+-		} else {
+-			int32_t before = *ctx;
+-
+-			error = css__parse_unit_specifier(c, vector, ctx,
+-					UNIT_PX, &length[n], &unit[n]);
+-			if (error != CSS_OK) {
+-				*ctx = before;
+-				break;
+-			}
+-			if ((unit[n] & UNIT_ANGLE) || (unit[n] & UNIT_TIME) ||
+-					(unit[n] & UNIT_FREQ) ||
+-					length[n] < 0) {
+-				*ctx = orig_ctx;
+-				return CSS_INVALID;
++		} else if (l->mode == NULL &&
++				one_of(token, modes, &l->mode)) {
++			parserutils_vector_iterate(vector, ctx);
++		} else if (l->clip == NULL &&
++				one_of(token, unclipped, &l->clip)) {
++			parserutils_vector_iterate(vector, ctx);
++		} else if ((l->origin == NULL || l->clip == NULL) &&
++				one_of(token, boxes, &box)) {
++			/* the first is both, and a second the clip */
++			if (l->origin == NULL)
++				l->origin = box;
++			else
++				l->clip = box;
++			parserutils_vector_iterate(vector, ctx);
++		} else if (!image && css__parse_background_image_layer(c,
++				vector, ctx, l->style) == CSS_OK) {
++			image = true;
++		} else if (!repeat && css__parse_background_repeat_layer(c,
++				vector, ctx, l->style) == CSS_OK) {
++			repeat = true;
++		} else if (!position && css__parse_background_position_layer(c,
++				vector, ctx, l->style) == CSS_OK) {
++			position = true;
++			consumeWhitespace(vector, ctx);
++			if (tokenIsChar(parserutils_vector_peek(vector, *ctx),
++					'/')) {
++				parserutils_vector_iterate(vector, ctx);
++				consumeWhitespace(vector, ctx);
++				error = css__parse_background_size_layer(c,
++						vector, ctx, l->style);
++				if (error != CSS_OK)
++					return error;
++				size = true;
+ 			}
++		} else {
++			return CSS_INVALID;
+ 		}
+-		n++;
+-		consumeWhitespace(vector, ctx);
+ 	}
+-
+-	if (n == 0) {
+-		*ctx = orig_ctx;
++	if (!any)
+ 		return CSS_INVALID;
+-	}
+-	if (n == 1) {
+-		length[1] = 0;		/* the other axis follows */
+-		unit[1] = UNIT_PX;
+-	}
+-
+-	error = css__stylesheet_style_appendOPV(result,
+-			CSS_PROP_MASK_SIZE, 0, MASK_SIZE_SET);
+-	if (error != CSS_OK) {
+-		*ctx = orig_ctx;
+-		return error;
+-	}
+-
+-	error = css__stylesheet_style_vappend(result, 4,
+-			length[0], unit[0], length[1], unit[1]);
+-	if (error != CSS_OK) {
+-		*ctx = orig_ctx;
+-	}
+ 
++	if (l->origin == NULL)
++		l->origin = "border-box";
++	if (l->clip == NULL)
++		l->clip = l->origin;
++	if (l->composite == NULL)
++		l->composite = "add";
++	if (l->mode == NULL)
++		l->mode = "match-source";
++	if (!image)
++		error = css__stylesheet_style_appendOPV(l->style,
++				CSS_PROP_BACKGROUND_IMAGE, 0,
++				BACKGROUND_IMAGE_NONE);
++	if (error == CSS_OK && !position)
++		error = css__stylesheet_style_appendOPV(l->style,
++				CSS_PROP_BACKGROUND_POSITION_X, 0,
++				BACKGROUND_POSITION_HORZ_LEFT);
++	if (error == CSS_OK && !position)
++		error = css__stylesheet_style_appendOPV(l->style,
++				CSS_PROP_BACKGROUND_POSITION_Y, 0,
++				BACKGROUND_POSITION_VERT_TOP);
++	if (error == CSS_OK && !size)
++		error = css__stylesheet_style_appendOPV(l->style,
++				CSS_PROP_BACKGROUND_SIZE, 0,
++				BACKGROUND_SIZE_AUTO);
++	if (error == CSS_OK && !repeat)
++		error = css__stylesheet_style_appendOPV(l->style,
++				CSS_PROP_BACKGROUND_REPEAT, 0,
++				BACKGROUND_REPEAT_REPEAT);
+ 	return error;
+ }
+ 
+-css_error css__parse_mask_position(css_language *c,
+-		const parserutils_vector *vector, int32_t *ctx,
++/** Write out mask-image: every layer's image, a line each. */
++static css_error emit_image(css_language *c, const struct mask_layer *l, int n,
+ 		css_style *result)
+ {
+-	int32_t orig_ctx = *ctx;
++	lwc_string *part[LAYERS_MAX] = { NULL }, *whole;
++	bool any = false;
++	size_t len = 0;
++	char *buf, *p;
++	uint32_t number;
+ 	css_error error;
+-	const css_token *token;
+-	uint8_t flags = 0;
+-	uint16_t value[2] = { 0 };
+-	css_fixed length[2] = { 0 };
+-	uint32_t unit[2] = { 0 };
+-	bool match;
+-
+-	/* [length | percentage | IDENT(left, right, top, bottom, center)]{1,2}
+-	 * | IDENT(inherit) */
+-	token = parserutils_vector_peek(vector, *ctx);
+-	if (token == NULL) {
+-		*ctx = orig_ctx;
+-		return CSS_INVALID;
+-	}
+-
+-	if (token->type == CSS_TOKEN_IDENT &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[INHERIT],
+-			&match) == lwc_error_ok && match)) {
+-		parserutils_vector_iterate(vector, ctx);
+-		flags = FLAG_INHERIT;
+-	} else if (token->type == CSS_TOKEN_IDENT &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[INITIAL],
+-			&match) == lwc_error_ok && match)) {
+-		parserutils_vector_iterate(vector, ctx);
+-		flags = FLAG_INITIAL;
+-	} else if (token->type == CSS_TOKEN_IDENT &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[REVERT],
+-			&match) == lwc_error_ok && match)) {
+-		parserutils_vector_iterate(vector, ctx);
+-		flags = FLAG_REVERT;
+-	} else if (token->type == CSS_TOKEN_IDENT &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[UNSET],
+-			&match) == lwc_error_ok && match)) {
+-		parserutils_vector_iterate(vector, ctx);
+-		flags = FLAG_UNSET;
+-	} else {
+-		int i;
+-
+-		for (i = 0; i < 2; i++) {
+-			token = parserutils_vector_peek(vector, *ctx);
+-			if (token == NULL)
+-				break;
+-
+-			if (token->type == CSS_TOKEN_IDENT) {
+-				if ((lwc_string_caseless_isequal(
+-						token->idata, c->strings[LEFT],
+-						&match) == lwc_error_ok &&
+-						match)) {
+-					value[i] =
+-						MASK_POSITION_HORZ_LEFT;
+-				} else if ((lwc_string_caseless_isequal(
+-						token->idata, c->strings[RIGHT],
+-						&match) == lwc_error_ok &&
+-						match)) {
+-					value[i] =
+-						MASK_POSITION_HORZ_RIGHT;
+-				} else if ((lwc_string_caseless_isequal(
+-						token->idata, c->strings[TOP],
+-						&match) == lwc_error_ok &&
+-						match)) {
+-					value[i] = MASK_POSITION_VERT_TOP;
+-				} else if ((lwc_string_caseless_isequal(
+-						token->idata,
+-						c->strings[BOTTOM],
+-						&match) == lwc_error_ok &&
+-						match)) {
+-					value[i] =
+-						MASK_POSITION_VERT_BOTTOM;
+-				} else if ((lwc_string_caseless_isequal(
+-						token->idata,
+-						c->strings[CENTER],
+-						&match) == lwc_error_ok &&
+-						match)) {
+-					/* We'll fix this up later */
+-					value[i] =
+-						MASK_POSITION_VERT_CENTER;
+-				} else if (i == 1) {
+-					/* Second pass, so ignore this one */
+-					break;
+-				} else {
+-					/* First pass, so invalid */
+-					*ctx = orig_ctx;
+-					return CSS_INVALID;
+-				}
+-
+-				parserutils_vector_iterate(vector, ctx);
+-			} else if (token->type == CSS_TOKEN_DIMENSION ||
+-					token->type == CSS_TOKEN_NUMBER ||
+-					token->type == CSS_TOKEN_PERCENTAGE ||
+-					(token->type == CSS_TOKEN_FUNCTION &&
+-					 css__is_math_function(token->idata))) {
+-				/* a math function is held where it does not
+-				 * reduce (VitaSurf) */
+-				error = css__parse_unit_specifier(c, vector, ctx,
+-						UNIT_PX, &length[i], &unit[i]);
+-				if (error != CSS_OK) {
+-					*ctx = orig_ctx;
+-					return error;
+-				}
+-
+-				if (unit[i] & UNIT_ANGLE ||
+-						unit[i] & UNIT_TIME ||
+-						unit[i] & UNIT_FREQ) {
+-					*ctx = orig_ctx;
+-					return CSS_INVALID;
+-				}
++	int i;
+ 
+-				/* We'll fix this up later, too */
+-				value[i] = MASK_POSITION_VERT_SET;
+-			} else {
+-				if (i == 1) {
+-					/* Second pass, so ignore */
+-					break;
+-				} else {
+-					/* First pass, so invalid */
+-					*ctx = orig_ctx;
+-					return CSS_INVALID;
+-				}
+-			}
++	for (i = 0; i < n; i++) {
++		const css_code_t *code = layer_part(&l[i],
++				CSS_PROP_BACKGROUND_IMAGE);
+ 
+-			consumeWhitespace(vector, ctx);
++		if (code != NULL && getValue(code[0]) == BACKGROUND_IMAGE_URI) {
++			error = css__stylesheet_string_get(c->sheet, code[1],
++					&part[i]);
++			if (error != CSS_OK)
++				return error;
++			any = true;
+ 		}
++		len += (part[i] != NULL ? lwc_string_length(part[i]) : 4) + 1;
++	}
++	if (!any)
++		return css__stylesheet_style_appendOPV(result,
++				CSS_PROP_MASK_IMAGE, 0, MASK_IMAGE_NONE);
++	p = buf = malloc(len);
++	if (buf == NULL)
++		return CSS_NOMEM;
++	for (i = 0; i < n; i++) {
++		const char *text = part[i] != NULL ? lwc_string_data(part[i]) :
++				"none";
++		size_t tl = part[i] != NULL ? lwc_string_length(part[i]) : 4;
++
++		if (i > 0)
++			*p++ = '\n';
++		memcpy(p, text, tl);
++		p += tl;
++	}
++	i = lwc_intern_string(buf, p - buf, &whole);
++	free(buf);
++	if (i != lwc_error_ok)
++		return CSS_NOMEM;
++	error = css__stylesheet_string_add(c->sheet, whole, &number);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_appendOPV(result,
++				CSS_PROP_MASK_IMAGE, 0, MASK_IMAGE_URI);
++	if (error == CSS_OK)
++		error = css__stylesheet_style_append(result, number);
++	return error;
++}
+ 
+-		assert(i != 0);
+-
+-		/* Now, sort out the mess we've got */
+-		if (i == 1) {
+-			assert(MASK_POSITION_VERT_CENTER ==
+-					MASK_POSITION_HORZ_CENTER);
+-
+-			/* Only one value, so the other is center */
+-			switch (value[0]) {
+-			case MASK_POSITION_HORZ_LEFT:
+-			case MASK_POSITION_HORZ_RIGHT:
+-			case MASK_POSITION_VERT_CENTER:
+-			case MASK_POSITION_VERT_TOP:
+-			case MASK_POSITION_VERT_BOTTOM:
+-				break;
+-			case MASK_POSITION_VERT_SET:
+-				value[0] = MASK_POSITION_HORZ_SET;
+-				break;
+-			}
++/**
++ * Write out mask-size or mask-position: the first layer's, and every one's
++ * beside it. The background's numbers for a value are the mask's.
++ */
++static css_error emit_place(css_language *c, const struct mask_layer *l, int n,
++		bool position, css_style *result)
++{
++	const char *name = position ? CSS_KEPT_MASK_POSITION :
++			CSS_KEPT_MASK_SIZE;
++	const uint32_t op[2] = { position ? CSS_PROP_BACKGROUND_POSITION_X :
++			CSS_PROP_BACKGROUND_SIZE,
++			CSS_PROP_BACKGROUND_POSITION_Y };
++	const css_code_t *first[2] = { NULL, NULL };
++	char buf[LAYERS_MAX * 64];
++	size_t at = 0;
++	uint32_t k;
++	css_error error;
++	int i, j, parts = position ? 2 : 1;
++
++	for (i = 0; i < n; i++) {
++		if (i > 0)
++			buf[at++] = ',';
++		for (j = 0; j < parts; j++) {
++			const css_code_t *code = layer_part(&l[i], op[j]);
+ 
+-			value[1] = MASK_POSITION_VERT_CENTER;
+-		} else if (value[0] != MASK_POSITION_VERT_SET &&
+-				value[1] != MASK_POSITION_VERT_SET) {
+-			/* Two keywords. Verify the axes differ */
+-			if (((value[0] & 0xf) != 0 && (value[1] & 0xf) != 0) ||
+-					((value[0] & 0xf0) != 0 &&
+-						(value[1] & 0xf0) != 0)) {
+-				*ctx = orig_ctx;
++			if (code == NULL)
+ 				return CSS_INVALID;
+-			}
+-		} else {
+-			/* One or two non-keywords. First is horizontal */
+-			if (value[0] == MASK_POSITION_VERT_SET)
+-				value[0] = MASK_POSITION_HORZ_SET;
+-
+-			/* Verify the axes differ */
+-			if (((value[0] & 0xf) != 0 && (value[1] & 0xf) != 0) ||
+-					((value[0] & 0xf0) != 0 &&
+-						(value[1] & 0xf0) != 0)) {
+-				*ctx = orig_ctx;
++			if (i == 0)
++				first[j] = code;
++			if (j > 0)
++				buf[at++] = ' ';
++			at += css__background_value(code, buf + at,
++					sizeof(buf) - at);
++			if (at + 2 >= sizeof(buf))
+ 				return CSS_INVALID;
+-			}
+ 		}
+ 	}
++	error = css__stylesheet_style_appendOPV(result, position ?
++			CSS_PROP_MASK_POSITION : CSS_PROP_MASK_SIZE, 0,
++			getValue(first[0][0]) | (position ?
++				getValue(first[1][0]) : 0));
++	for (j = 0; j < parts; j++)
++		for (k = 1; error == CSS_OK && k < css__background_words(
++				first[j][0]); k++)
++			error = css__stylesheet_style_append(result,
++					first[j][k]);
++	if (error == CSS_OK)
++		error = css__keep_value(c, result, name, strlen(name), buf, at);
++	return error;
++}
+ 
+-	error = css__stylesheet_style_appendOPV(result,
+-					       CSS_PROP_MASK_POSITION,
+-					       flags,
+-					       value[0] | value[1]);
+-	if (error != CSS_OK) {
+-		*ctx = orig_ctx;
+-		return error;
+-	}
+-
+-	if ((flags & FLAG_INHERIT) == false) {
+-		if (value[0] == MASK_POSITION_HORZ_SET) {
+-			error = css__stylesheet_style_append(result, length[0]);
+-			if (error != CSS_OK) {
+-				*ctx = orig_ctx;
+-				return error;
+-			}
+-
+-			error = css__stylesheet_style_append(result, unit[0]);
+-			if (error != CSS_OK) {
+-				*ctx = orig_ctx;
+-				return error;
+-			}
+-		}
+-		if (value[1] == MASK_POSITION_VERT_SET) {
+-			error = css__stylesheet_style_append(result, length[1]);
+-			if (error != CSS_OK) {
+-				*ctx = orig_ctx;
+-				return error;
+-			}
++/** Keep one of the shorthand's words for every layer, as it is written. */
++static css_error emit_words(css_language *c, const struct mask_layer *l, int n,
++		const char *name, css_style *result)
++{
++	static const char *const repeats[] = { "no-repeat", "repeat-x",
++		"repeat-y", "repeat", "space", "round" };
++	static const char *const axis[] = { "repeat", "no-repeat", "space",
++		"round" };
++	char buf[LAYERS_MAX * 32];
++	size_t at = 0;
++	int i;
++
++	for (i = 0; i < n; i++) {
++		const char *word = NULL, *second = NULL;
++
++		if (strcmp(name, "mask-origin") == 0) {
++			word = l[i].origin;
++		} else if (strcmp(name, "mask-clip") == 0) {
++			word = l[i].clip;
++		} else if (strcmp(name, "mask-composite") == 0) {
++			word = l[i].composite;
++		} else if (strcmp(name, "mask-mode") == 0) {
++			word = l[i].mode;
++		} else {
++			const css_code_t *code = layer_part(&l[i],
++					CSS_PROP_BACKGROUND_REPEAT);
++			uint16_t v = code != NULL ? getValue(code[0]) :
++					BACKGROUND_REPEAT_REPEAT;
+ 
+-			error = css__stylesheet_style_append(result, unit[1]);
+-			if (error != CSS_OK) {
+-				*ctx = orig_ctx;
+-				return error;
++			if (v < BACKGROUND_REPEAT_AXES) {
++				word = repeats[v < 6 ? v : 3];
++			} else {
++				word = axis[(v - BACKGROUND_REPEAT_AXES) >> 2 &
++						3];
++				second = axis[(v - BACKGROUND_REPEAT_AXES) & 3];
+ 			}
+ 		}
++		at += snprintf(buf + at, sizeof(buf) - at, "%s%s%s%s",
++				i > 0 ? ", " : "", word,
++				second != NULL ? " " : "",
++				second != NULL ? second : "");
++		if (at >= sizeof(buf))
++			return CSS_INVALID;
+ 	}
+-
+-	return CSS_OK;
++	return css__keep_value(c, result, name, strlen(name), buf, at);
+ }
+ 
+-/* exported interface documented in properties.h */
+-css_error css__parse_mask(css_language *c,
++/** What css__parse_layers is asked to read. */
++enum mask_what { MASK_ALL, MASK_IMAGES, MASK_SIZES, MASK_POSITIONS };
++
++/** Read a list of layers, whole or of one property, and write it out. */
++static css_error parse_layers(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+-		css_style *result)
++		css_style *result, enum mask_what what)
+ {
+-	int32_t orig_ctx = *ctx;
++	static const char *const words[] = { "mask-repeat", "mask-origin",
++		"mask-clip", "mask-composite", "mask-mode" };
++	struct mask_layer l[LAYERS_MAX];
++	enum flag_value flag;
+ 	const css_token *token;
+-	css_style *image_style = NULL, *position_style = NULL,
+-			*size_style = NULL;
+-	bool image = true, position = true, size = true;
+-	bool none = false;
+-	/* the first layer is a gradient clipped to the content or padding
+-	 * box, and another follows (VitaSurf) */
+-	bool gradient = false;
+-	const char *inner = NULL, *ring = NULL;
+-	css_error error;
++	int32_t orig_ctx = *ctx;
++	css_error error = CSS_OK;
++	int n = 0, i;
+ 
+ 	token = parserutils_vector_peek(vector, *ctx);
+-	if (token == NULL) {
+-		*ctx = orig_ctx;
++	if (token == NULL)
+ 		return CSS_INVALID;
+-	}
+-
+-	if (is_css_inherit(c, token)) {
+-		/* a keyword for the whole shorthand applies to each part */
+-		error = css__parse_mask_image(c, vector, ctx, result);
+-		if (error != CSS_OK) {
+-			*ctx = orig_ctx;
+-			return error;
+-		}
+-		*ctx = orig_ctx;
+-		error = css__parse_mask_size(c, vector, ctx, result);
+-		if (error != CSS_OK) {
+-			*ctx = orig_ctx;
+-			return error;
+-		}
+-		*ctx = orig_ctx;
+-		return css__parse_mask_position(c, vector, ctx, result);
+-	}
+-
+-	error = css__stylesheet_style_create(c->sheet, &image_style);
+-	if (error != CSS_OK)
+-		return error;
+-	error = css__stylesheet_style_create(c->sheet, &position_style);
+-	if (error != CSS_OK) {
+-		css__stylesheet_style_destroy(image_style);
+-		return error;
+-	}
+-	error = css__stylesheet_style_create(c->sheet, &size_style);
+-	if (error != CSS_OK) {
+-		css__stylesheet_style_destroy(image_style);
+-		css__stylesheet_style_destroy(position_style);
++	flag = get_css_flag_value(c, token);
++	if (flag != FLAG_VALUE__NONE) {
++		if (what == MASK_ALL || what == MASK_IMAGES)
++			error = css_stylesheet_style_flag_value(result, flag,
++					CSS_PROP_MASK_IMAGE);
++		if (error == CSS_OK && (what == MASK_ALL || what == MASK_SIZES))
++			error = css_stylesheet_style_flag_value(result, flag,
++					CSS_PROP_MASK_SIZE);
++		if (error == CSS_OK && (what == MASK_ALL ||
++				what == MASK_POSITIONS))
++			error = css_stylesheet_style_flag_value(result, flag,
++					CSS_PROP_MASK_POSITION);
++		for (i = 0; error == CSS_OK && what == MASK_ALL && i < 5; i++)
++			error = css__keep_value(c, result, words[i],
++					strlen(words[i]), "initial", 7);
++		if (error == CSS_OK)
++			parserutils_vector_iterate(vector, ctx);
+ 		return error;
+ 	}
+ 
+ 	for (;;) {
+-		int32_t before;
+-
++		error = css__stylesheet_style_create(c->sheet, &l[n].style);
++		if (error != CSS_OK)
++			break;
++		n++;
++		if (what == MASK_ALL)
++			error = parse_layer(c, vector, ctx, &l[n - 1]);
++		else if (what == MASK_IMAGES)
++			error = css__parse_background_image_layer(c, vector,
++					ctx, l[n - 1].style);
++		else if (what == MASK_SIZES)
++			error = css__parse_background_size_layer(c, vector,
++					ctx, l[n - 1].style);
++		else
++			error = css__parse_background_position_layer(c, vector,
++					ctx, l[n - 1].style);
++		if (error != CSS_OK)
++			break;
+ 		consumeWhitespace(vector, ctx);
+-		token = parserutils_vector_peek(vector, *ctx);
+-		if (token == NULL || tokenIsChar(token, '!'))
++		if (!tokenIsChar(parserutils_vector_peek(vector, *ctx), ','))
+ 			break;
+-
+-		if (tokenIsChar(token, ',')) {
+-			/*
+-			 * Further layers are not painted, but one pair is
+-			 * understood: a solid layer clipped to the content
+-			 * (or padding) box over one that covers the box is
+-			 * the "gradient border" idiom, which with
+-			 * mask-composite: exclude leaves only the ring
+-			 * between the two. Speedtest's Download button is
+-			 * outlined that way, and came out filled in.
+-			 */
+-			if (gradient && inner != NULL && image == false)
+-				ring = inner;
++		if (n == LAYERS_MAX) {
+ 			css__skip_background_layers(vector, ctx);
+ 			break;
+ 		}
+-		if (tokenIsChar(token, '/')) {
+-			if (size == false)
+-				goto invalid;
+-			parserutils_vector_iterate(vector, ctx);
+-			consumeWhitespace(vector, ctx);
+-			error = css__parse_mask_size(c, vector, ctx, size_style);
+-			if (error != CSS_OK)
+-				goto invalid;
+-			size = false;
+-			continue;
+-		}
+-
+-		before = *ctx;
+-		if (image && (token->type == CSS_TOKEN_URI ||
+-				token->type == CSS_TOKEN_FUNCTION ||
+-				(token->type == CSS_TOKEN_IDENT &&
+-				 lwc_string_caseless_isequal(token->idata,
+-					c->strings[NONE], &none) ==
+-					lwc_error_ok && none))) {
+-			error = css__parse_mask_image(c, vector, ctx,
+-					image_style);
+-			if (error == CSS_OK) {
+-				image = false;
+-				gradient = token->type == CSS_TOKEN_FUNCTION;
+-				continue;
+-			}
+-			*ctx = before;
+-		}
+-		if (position) {
+-			error = css__parse_mask_position(c, vector, ctx,
+-					position_style);
+-			if (error == CSS_OK) {
+-				position = false;
+-				continue;
+-			}
+-			*ctx = before;
+-		}
+-		if (token->type == CSS_TOKEN_IDENT) {
+-			/* repeat, mode, composite and geometry box keywords */
+-			if (lwc_string_caseless_isequal(token->idata,
+-					c->strings[CONTENT_BOX], &none) ==
+-					lwc_error_ok && none)
+-				inner = "ring:content";
+-			else if (lwc_string_caseless_isequal(token->idata,
+-					c->strings[PADDING_BOX], &none) ==
+-					lwc_error_ok && none)
+-				inner = "ring:padding";
+-			none = false;
+-			parserutils_vector_iterate(vector, ctx);
+-			continue;
+-		}
+-		goto invalid;
++		parserutils_vector_iterate(vector, ctx);
++		consumeWhitespace(vector, ctx);
+ 	}
+ 
+-	if (image && position && size)
+-		goto invalid;
++	if (error == CSS_OK && (what == MASK_ALL || what == MASK_IMAGES))
++		error = emit_image(c, l, n, result);
++	if (error == CSS_OK && (what == MASK_ALL || what == MASK_SIZES))
++		error = emit_place(c, l, n, false, result);
++	if (error == CSS_OK && (what == MASK_ALL || what == MASK_POSITIONS))
++		error = emit_place(c, l, n, true, result);
++	for (i = 0; error == CSS_OK && what == MASK_ALL && i < 5; i++)
++		error = emit_words(c, l, n, words[i], result);
++	for (i = 0; i < n; i++)
++		css__stylesheet_style_destroy(l[i].style);
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
+ 
+-	if (ring != NULL) {
+-		/* the mask is the ring, named for the renderer */
+-		lwc_string *name;
+-		uint32_t snumber;
++/* exported interface documented in properties.h */
++css_error css__parse_mask(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return parse_layers(c, vector, ctx, result, MASK_ALL);
++}
+ 
+-		css__stylesheet_style_destroy(image_style);
+-		image_style = NULL;
+-		error = css__stylesheet_style_create(c->sheet, &image_style);
+-		if (error != CSS_OK)
+-			goto cleanup;
+-		if (lwc_intern_string(ring, strlen(ring), &name) !=
+-				lwc_error_ok) {
+-			error = CSS_NOMEM;
+-			goto cleanup;
+-		}
+-		error = css__stylesheet_string_add(c->sheet, name, &snumber);
+-		if (error != CSS_OK)
+-			goto cleanup;
+-		error = css__stylesheet_style_appendOPV(image_style,
+-				CSS_PROP_MASK_IMAGE, 0, MASK_IMAGE_URI);
+-		if (error == CSS_OK)
+-			error = css__stylesheet_style_append(image_style,
+-					snumber);
+-		if (error != CSS_OK)
+-			goto cleanup;
+-	}
++/* exported interface documented in properties.h */
++css_error css__parse_mask_image(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return parse_layers(c, vector, ctx, result, MASK_IMAGES);
++}
+ 
+-	if (image) {
+-		error = css__stylesheet_style_appendOPV(image_style,
+-				CSS_PROP_MASK_IMAGE, 0, MASK_IMAGE_NONE);
+-		if (error != CSS_OK)
+-			goto cleanup;
+-	}
+-	if (position) {
+-		error = css__stylesheet_style_appendOPV(position_style,
+-				CSS_PROP_MASK_POSITION, 0, MASK_POSITION_AUTO);
+-		if (error != CSS_OK)
+-			goto cleanup;
+-	}
+-	if (size) {
+-		error = css__stylesheet_style_appendOPV(size_style,
+-				CSS_PROP_MASK_SIZE, 0, MASK_SIZE_AUTO);
+-		if (error != CSS_OK)
+-			goto cleanup;
+-	}
++css_error css__parse_mask_size(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return parse_layers(c, vector, ctx, result, MASK_SIZES);
++}
+ 
+-	error = css__stylesheet_merge_style(result, image_style);
+-	if (error != CSS_OK)
+-		goto cleanup;
+-	error = css__stylesheet_merge_style(result, position_style);
+-	if (error != CSS_OK)
+-		goto cleanup;
+-	error = css__stylesheet_merge_style(result, size_style);
+-	goto cleanup;
+-
+-invalid:
+-	error = CSS_INVALID;
+-cleanup:
+-	css__stylesheet_style_destroy(image_style);
+-	css__stylesheet_style_destroy(position_style);
+-	css__stylesheet_style_destroy(size_style);
+-	if (error != CSS_OK)
+-		*ctx = orig_ctx;
+-	return error;
++css_error css__parse_mask_position(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	return parse_layers(c, vector, ctx, result, MASK_POSITIONS);
+ }
+diff --git a/src/parse/properties/mask_image.c b/src/parse/properties/mask_image.c
+index 0f4e114..47473f5 100644
+--- a/src/parse/properties/mask_image.c
++++ b/src/parse/properties/mask_image.c
+@@ -24,113 +24,7 @@
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
+ 
+-/**
+- * Parse mask_image
+- *
+- * \param c	  Parsing context
+- * \param vector  Vector of tokens to process
+- * \param ctx	  Pointer to vector iteration context
+- * \param result  resulting style
+- * \return CSS_OK on success,
+- *	   CSS_NOMEM on memory exhaustion,
+- *	   CSS_INVALID if the input is not valid
+- *
+- * Post condition: \a *ctx is updated with the next token to process
+- *		   If the input is invalid, then \a *ctx remains unchanged.
+- */
+-css_error css__parse_mask_image(css_language *c,
+-		const parserutils_vector *vector, int32_t *ctx,
+-		css_style *result)
+-{
+-	int32_t orig_ctx = *ctx;
+-	css_error error;
+-	const css_token *token;
+-	lwc_string *uri = NULL;
+-	uint32_t uri_snumber;
+-	bool match;
+-
+-	token = parserutils_vector_iterate(vector, ctx);
+-	if ((token == NULL) || ((token->type != CSS_TOKEN_IDENT) &&
+-			(token->type != CSS_TOKEN_URI) &&
+-			(token->type != CSS_TOKEN_FUNCTION))) {
+-		*ctx = orig_ctx;
+-		return CSS_INVALID;
+-	}
+-
+-	if ((token->type == CSS_TOKEN_IDENT) &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[INHERIT],
+-			&match) == lwc_error_ok && match)) {
+-		error = css_stylesheet_style_inherit(result,
+-				CSS_PROP_MASK_IMAGE);
+-	} else if ((token->type == CSS_TOKEN_IDENT) &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[INITIAL],
+-			&match) == lwc_error_ok && match)) {
+-		error = css_stylesheet_style_initial(result,
+-				CSS_PROP_MASK_IMAGE);
+-	} else if ((token->type == CSS_TOKEN_IDENT) &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[REVERT],
+-			&match) == lwc_error_ok && match)) {
+-		error = css_stylesheet_style_revert(result,
+-				CSS_PROP_MASK_IMAGE);
+-	} else if ((token->type == CSS_TOKEN_IDENT) &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[UNSET],
+-			&match) == lwc_error_ok && match)) {
+-		error = css_stylesheet_style_unset(result,
+-				CSS_PROP_MASK_IMAGE);
+-	} else if ((token->type == CSS_TOKEN_IDENT) &&
+-			(lwc_string_caseless_isequal(
+-			token->idata, c->strings[NONE],
+-			&match) == lwc_error_ok && match)) {
+-		error = css__stylesheet_style_appendOPV(result,
+-				CSS_PROP_MASK_IMAGE, 0, MASK_IMAGE_NONE);
+-		if (error == CSS_OK)
+-			css__skip_background_layers(vector, ctx);
+-	} else if (token->type == CSS_TOKEN_IDENT) {
+-		error = CSS_INVALID;
+-	} else {
+-		if (token->type == CSS_TOKEN_URI) {
+-			error = c->sheet->resolve(c->sheet->resolve_pw,
+-					c->sheet->url, token->idata, &uri);
+-		} else {
+-			/* a gradient: the whole function is read again
+-			 * from its name */
+-			*ctx = orig_ctx;
+-			error = css__parse_gradient(c, vector, ctx, &uri);
+-		}
+-		if (error != CSS_OK) {
+-			*ctx = orig_ctx;
+-			return error;
+-		}
+-
+-		error = css__stylesheet_string_add(c->sheet, uri,
+-				&uri_snumber);
+-		if (error != CSS_OK) {
+-			*ctx = orig_ctx;
+-			return error;
+-		}
+-
+-		error = css__stylesheet_style_appendOPV(result,
+-				CSS_PROP_MASK_IMAGE, 0, MASK_IMAGE_URI);
+-		if (error != CSS_OK) {
+-			*ctx = orig_ctx;
+-			return error;
+-		}
+-
+-		error = css__stylesheet_style_append(result, uri_snumber);
+-		if (error == CSS_OK)
+-			css__skip_background_layers(vector, ctx);
+-	}
+-
+-	if (error != CSS_OK)
+-		*ctx = orig_ctx;
+-
+-	return error;
+-}
+-
++/* mask-image itself is with the rest of the mask, in mask.c */
+ css_error css__parse_webkit_mask_image(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result)
+diff --git a/src/parse/properties/properties.c b/src/parse/properties/properties.c
+index 035b9e7..1552641 100644
+--- a/src/parse/properties/properties.c
++++ b/src/parse/properties/properties.c
+@@ -387,6 +387,11 @@ const css_prop_handler property_handlers[LAST_PROP + 1 - FIRST_PROP] =
+ 	css__parse_transform_style,
+ 	css__parse_backdrop_filter,
+ 	css__parse_backdrop_filter,
++	/* mask-origin, mask-clip and the like, kept as they are written */
++	css__parse_ignored,
++	css__parse_ignored,
++	css__parse_ignored,
++	css__parse_ignored,
+ 	css__parse_ignored,
+ 	css__parse_ignored,
+ 	css__parse_ignored,
+diff --git a/src/parse/properties/properties.h b/src/parse/properties/properties.h
+index ce57f28..53cfedd 100644
+--- a/src/parse/properties/properties.h
++++ b/src/parse/properties/properties.h
+@@ -509,6 +509,18 @@ css_error css__parse_background_layers(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result, css_prop_handler one);
+ 
++/** How many words a background property's value is in bytecode, from its
++ * first (VitaSurf). */
++uint32_t css__background_words(css_code_t opv);
++
++/** Write one layer's value as text, its lengths and units as bytecode has
++ * them (VitaSurf). \return its length */
++int css__background_value(const css_code_t *code, char *buf, size_t size);
++
++/** Keep a value as text beside a declaration's others (VitaSurf; kept.h). */
++css_error css__keep_value(css_language *c, css_style *style, const char *name,
++		size_t nlen, const char *value, size_t vlen);
++
+ /** One layer's value alone, for the shorthand. */
+ css_error css__parse_background_image_layer(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+diff --git a/src/parse/propstrings.c b/src/parse/propstrings.c
+index e8164b6..8ed306a 100644
+--- a/src/parse/propstrings.c
++++ b/src/parse/propstrings.c
+@@ -468,6 +468,10 @@ const stringmap_entry stringmap[LAST_KNOWN] = {
+ 	SMAP("mask-composite"),
+ 	SMAP("-webkit-mask-composite"),
+ 	SMAP("mask-mode"),
++	SMAP("mask-origin"),
++	SMAP("-webkit-mask-origin"),
++	SMAP("mask-clip"),
++	SMAP("-webkit-mask-clip"),
+ 	SMAP("-webkit-mask-box-image"),
+ 	SMAP("-webkit-print-color-adjust"),
+ 	SMAP("-webkit-text-fill-color"),
+diff --git a/src/parse/propstrings.h b/src/parse/propstrings.h
+index 1bb3cbf..62fdb4f 100644
+--- a/src/parse/propstrings.h
++++ b/src/parse/propstrings.h
+@@ -202,7 +202,9 @@ enum {
+ 	WEBKIT_BACKFACE_VISIBILITY, WEBKIT_TRANSFORM_ORIGIN, WEBKIT_TRANSFORM_STYLE,
+ 	BACKDROP_FILTER, WEBKIT_BACKDROP_FILTER, WEBKIT_TOUCH_CALLOUT,
+ 	MASK_REPEAT, WEBKIT_MASK_REPEAT, MASK_COMPOSITE,
+-	WEBKIT_MASK_COMPOSITE, MASK_MODE, WEBKIT_MASK_BOX_IMAGE,
++	WEBKIT_MASK_COMPOSITE, MASK_MODE, MASK_ORIGIN,
++	WEBKIT_MASK_ORIGIN, MASK_CLIP, WEBKIT_MASK_CLIP,
++	WEBKIT_MASK_BOX_IMAGE,
+ 	WEBKIT_PRINT_COLOR_ADJUST, WEBKIT_TEXT_FILL_COLOR, WEBKIT_TEXT_STROKE,
+ 	WEBKIT_TEXT_STROKE_WIDTH, WEBKIT_TEXT_STROKE_COLOR, WEBKIT_SCROLL_SNAP_TYPE,
+ 	MS_OVERFLOW_STYLE, WEBKIT_MARGIN_BEFORE, WEBKIT_MARGIN_AFTER,
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 643ec76..e40ade9 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -2791,6 +2791,174 @@ bool css_computed_background_layer(const css_computed_style *style,
+ 	return true;
+ }
+ 
++/** A layer's own part of a kept list, or NULL where nothing was declared. */
++static const char *kept_layer(const css_computed_style *style,
++		const char *name, unsigned int n, size_t *len)
++{
++	lwc_string *all = css_computed_kept(style, name, strlen(name));
++	const char *p, *end;
++	unsigned int count = 1;
++
++	if (all == NULL)
++		return NULL;
++	for (p = strchr(lwc_string_data(all), ','); p != NULL;
++			p = strchr(p + 1, ','))
++		count++;
++	p = lwc_string_data(all);
++	for (n %= count; n > 0; n--)
++		p = strchr(p, ',') + 1;
++	while (*p == ' ')
++		p++;
++	end = strchr(p, ',');
++	*len = end != NULL ? (size_t) (end - p) : strlen(p);
++	return p;
++}
++
++/** Whether a kept word of a length is another. */
++static bool kept_is(const char *p, size_t len, const char *word)
++{
++	return p != NULL && strlen(word) == len &&
++			strncasecmp(p, word, len) == 0;
++}
++
++/** A box a mask is placed in or cut to, numbered as background-origin's and
++ * background-clip's both are. */
++static uint8_t mask_box(const char *p, size_t len)
++{
++	return kept_is(p, len, "padding-box") ? CSS_BACKGROUND_ORIGIN_PADDING_BOX :
++			kept_is(p, len, "content-box") ||
++			kept_is(p, len, "fill-box") ?
++			CSS_BACKGROUND_ORIGIN_CONTENT_BOX :
++			CSS_BACKGROUND_ORIGIN_BORDER_BOX;
++}
++
++/** One axis of mask-repeat, from its word. */
++static uint8_t mask_axis(const char *p, size_t len)
++{
++	return kept_is(p, len, "no-repeat") ?
++			CSS_BACKGROUND_REPEAT_AXIS_NO_REPEAT :
++			kept_is(p, len, "space") ?
++			CSS_BACKGROUND_REPEAT_AXIS_SPACE :
++			kept_is(p, len, "round") ?
++			CSS_BACKGROUND_REPEAT_AXIS_ROUND :
++			CSS_BACKGROUND_REPEAT_AXIS_REPEAT;
++}
++
++/* exported interface documented in libcss/computed.h */
++bool css_computed_mask_layer(const css_computed_style *style, unsigned int n,
++		struct css_mask_layer *layer)
++{
++	struct css_background_layer *l = &layer->place;
++	lwc_string *image = NULL;
++	const char *p, *end;
++	size_t len = 0;
++	unsigned int i;
++
++	if (get_mask_image(style, &image) != CSS_MASK_IMAGE_IMAGE)
++		image = NULL;
++	p = image != NULL ? lwc_string_data(image) : NULL;
++	for (i = 0; i < n && p != NULL; i++) {
++		p = strchr(p, '\n');
++		if (p != NULL)
++			p++;
++	}
++	if (p == NULL && n > 0)
++		return false;
++
++	memset(layer, 0, sizeof(*layer));
++	if (p != NULL) {
++		end = strchr(p, '\n');
++		l->image = p;
++		l->image_length = end != NULL ? (size_t) (end - p) : strlen(p);
++		if (l->image_length == 4 && memcmp(p, "none", 4) == 0)
++			l->image = NULL;
++	}
++
++	/* the first's size and place are the properties' own */
++	l->x_unit = l->y_unit = CSS_UNIT_PCT;
++	l->width_unit = l->height_unit = CSS_UNIT_PX;
++	l->size = CSS_BACKGROUND_SIZE_AUTO;
++	if (n == 0) {
++		uint8_t size = get_mask_size(style, &l->width, &l->width_unit,
++				&l->height, &l->height_unit);
++
++		l->size = size == CSS_MASK_SIZE_COVER ?
++				CSS_BACKGROUND_SIZE_COVER :
++				size == CSS_MASK_SIZE_CONTAIN ?
++				CSS_BACKGROUND_SIZE_CONTAIN :
++				size == CSS_MASK_SIZE_SET ?
++				CSS_BACKGROUND_SIZE_SET :
++				CSS_BACKGROUND_SIZE_AUTO;
++		if (get_mask_position(style, &l->x, &l->x_unit, &l->y,
++				&l->y_unit) != CSS_MASK_POSITION_SET) {
++			l->x = l->y = 0;
++			l->x_unit = l->y_unit = CSS_UNIT_PCT;
++		}
++	} else {
++		p = kept_layer(style, CSS_KEPT_MASK_SIZE, n, &len);
++		if (p != NULL && *p == 'v') {
++			l->size = CSS_BACKGROUND_SIZE_COVER;
++		} else if (p != NULL && *p == 'n') {
++			l->size = CSS_BACKGROUND_SIZE_CONTAIN;
++		} else if (p != NULL && *p != 'a') {
++			l->size = CSS_BACKGROUND_SIZE_SET;
++			p = layer_length(p, &l->width, &l->width_unit);
++			layer_length(p, &l->height, &l->height_unit);
++		}
++		p = kept_layer(style, CSS_KEPT_MASK_POSITION, n, &len);
++		if (p != NULL) {
++			p = layer_length(p, &l->x, &l->x_unit);
++			layer_length(p, &l->y, &l->y_unit);
++		}
++	}
++
++	p = kept_layer(style, "mask-repeat", n, &len);
++	if (kept_is(p, len, "repeat-x") || kept_is(p, len, "repeat-y")) {
++		bool x = p[7] == 'x' || p[7] == 'X';
++
++		l->repeat_x = x ? CSS_BACKGROUND_REPEAT_AXIS_REPEAT :
++				CSS_BACKGROUND_REPEAT_AXIS_NO_REPEAT;
++		l->repeat_y = x ? CSS_BACKGROUND_REPEAT_AXIS_NO_REPEAT :
++				CSS_BACKGROUND_REPEAT_AXIS_REPEAT;
++	} else {
++		const char *second = p != NULL ? memchr(p, ' ', len) : NULL;
++
++		l->repeat_x = mask_axis(p, second != NULL ?
++				(size_t) (second - p) : len);
++		l->repeat_y = second != NULL ? mask_axis(second + 1,
++				len - (second + 1 - p)) : l->repeat_x;
++	}
++
++	p = kept_layer(style, "mask-origin", n, &len);
++	l->origin = mask_box(p, len);
++	p = kept_layer(style, "mask-clip", n, &len);
++	switch (mask_box(p, len)) {
++	case CSS_BACKGROUND_ORIGIN_PADDING_BOX:
++		l->clip = CSS_BACKGROUND_CLIP_PADDING_BOX;
++		break;
++	case CSS_BACKGROUND_ORIGIN_CONTENT_BOX:
++		l->clip = CSS_BACKGROUND_CLIP_CONTENT_BOX;
++		break;
++	default:
++		l->clip = CSS_BACKGROUND_CLIP_BORDER_BOX;
++		break;
++	}
++
++	/* and as -webkit-mask-composite had them */
++	p = kept_layer(style, "mask-composite", n, &len);
++	layer->composite = kept_is(p, len, "exclude") ||
++			kept_is(p, len, "xor") ? CSS_MASK_COMPOSITE_EXCLUDE :
++			kept_is(p, len, "intersect") ||
++			kept_is(p, len, "source-in") ?
++			CSS_MASK_COMPOSITE_INTERSECT :
++			kept_is(p, len, "subtract") ||
++			kept_is(p, len, "source-out") ?
++			CSS_MASK_COMPOSITE_SUBTRACT : CSS_MASK_COMPOSITE_ADD;
++	p = kept_layer(style, "mask-mode", n, &len);
++	layer->luminance = kept_is(p, len, "luminance");
++	return image != NULL;
++}
++
+ uint8_t css_computed_clear(const css_computed_style *style)
+ {
+ 	uint8_t value = get_clear(style);
+diff --git a/src/select/kept.h b/src/select/kept.h
+index 828cfcf..dda2bf5 100644
+--- a/src/select/kept.h
++++ b/src/select/kept.h
+@@ -26,6 +26,11 @@
+  * the sheet's string table. */
+ #define CSS_OP_KEPT ((opcode_t) CSS_N_PROPERTIES)
+ 
++/* Every layer's mask-size and mask-position, under names no page can write:
++ * the properties' own are the first's (mask.c) */
++#define CSS_KEPT_MASK_SIZE " mask-size"
++#define CSS_KEPT_MASK_POSITION " mask-position"
++
+ /* the most characters of a value kept, and declarations kept a style */
+ #define CSS_KEPT_TEXT 200
+ #define CSS_KEPT_MAX 64

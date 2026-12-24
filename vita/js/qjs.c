@@ -20465,6 +20465,78 @@ static const char *sm_size_word(uint8_t type)
 			word[type - CSS_WIDTH_MAX_CONTENT] : NULL;
 }
 
+/** Four values as a shorthand of sides is written, each no longer than need be
+ * (VitaSurf). */
+static void sm_four(char *buf, size_t len, char v[4][48])
+{
+	int n = strcmp(v[1], v[3]) != 0 ? 4 : strcmp(v[0], v[2]) != 0 ? 3 :
+			strcmp(v[0], v[1]) != 0 ? 2 : 1;
+	size_t at = 0;
+	int i;
+
+	buf[0] = '\0';
+	for (i = 0; i < n && at < len; i++)
+		at += (size_t) snprintf(buf + at, len - at, "%s%s",
+				i > 0 ? " " : "", v[i]);
+}
+
+/** border-image-slice, which libcss keeps as four numbers, which of them are
+ * percentages and whether it fills. */
+static void sm_border_slice(char *buf, size_t len, lwc_string *str)
+{
+	int v[6] = { 100, 100, 100, 100, 15, 0 }, i;
+	char part[4][48];
+
+	if (str != NULL)
+		sscanf(lwc_string_data(str), "%d,%d,%d,%d,%d,%d", &v[0], &v[1],
+				&v[2], &v[3], &v[4], &v[5]);
+	for (i = 0; i < 4; i++)
+		snprintf(part[i], sizeof(part[i]), "%d%s", v[i],
+				(v[4] >> i) & 1 ? "%" : "");
+	sm_four(buf, len, part);
+	if (v[5] != 0)
+		strncat(buf, " fill", len - strlen(buf) - 1);
+}
+
+/** border-image-width or border-image-outset, kept as four of a unit, or -1
+ * for a number, -2 a percentage and -3 auto, and a value. */
+static void sm_border_sides(char *buf, size_t len, const css_computed_style *s,
+		const css_unit_ctx *uctx, lwc_string *str, const char *other)
+{
+	int u[4], v[4], i;
+	char part[4][48];
+
+	if (str == NULL || sscanf(lwc_string_data(str),
+			"%d:%d,%d:%d,%d:%d,%d:%d", &u[0], &v[0], &u[1], &v[1],
+			&u[2], &v[2], &u[3], &v[3]) != 8) {
+		snprintf(buf, len, "%s", other);
+		return;
+	}
+	for (i = 0; i < 4; i++) {
+		if (u[i] == -3)
+			strcpy(part[i], "auto");
+		else if (u[i] == -1)
+			sm_number(part[i], sizeof(part[i]), v[i]);
+		else
+			sm_length(part[i], sizeof(part[i]), s, uctx, v[i],
+					u[i] == -2 ? CSS_UNIT_PCT :
+					(css_unit) u[i]);
+	}
+	sm_four(buf, len, part);
+}
+
+/** border-image-repeat, a word for each axis. */
+static const char *sm_border_repeat(char *buf, size_t len, uint8_t e)
+{
+	static const char *const word[4] = { "stretch", "repeat", "round",
+			"space" };
+	const char *h = word[e == 0 ? 0 : (e - 1) & 3];
+	const char *v = word[e == 0 ? 0 : ((e - 1) >> 2) & 3];
+
+	snprintf(buf, len, h == v ? "%s" : "%s %s", h, v);
+	return buf;
+}
+
 static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
 		const css_computed_style *s, const css_unit_ctx *uctx,
 		sm_len_fn fn, uint8_t set, const char *other)
@@ -21299,6 +21371,8 @@ static void sm_background_list(JSContext *ctx, JSValue obj, const char *name,
 	static const char *const axis[] = { "repeat", "no-repeat", "space",
 		"round" };
 	struct css_background_layer l;
+	struct css_mask_layer m;
+	bool mask = strncmp(name, "mask", 4) == 0;
 	char out[1024], a[48], b[48];
 	size_t n = 0;
 	unsigned int i;
@@ -21306,8 +21380,13 @@ static void sm_background_list(JSContext *ctx, JSValue obj, const char *name,
 	if (sm_want != NULL && strcmp(sm_want, name) != 0)
 		return;
 	out[0] = '\0';
-	for (i = 0; css_computed_background_layer(s, i, &l) || i == 0; i++) {
+	for (i = 0; (mask ? css_computed_mask_layer(s, i, &m) :
+			css_computed_background_layer(s, i, &l)) || i == 0;
+			i++) {
 		const char *word = NULL;
+
+		if (mask)
+			l = m.place;
 
 		a[0] = b[0] = '\0';
 		switch (what) {
@@ -21568,47 +21647,26 @@ static void sm_rest(JSContext *ctx, JSValue obj, const css_computed_style *s,
 	str = NULL;
 	css_computed_mask_image(s, &str);
 	sm_url(ctx, obj, "maskImage", str);
-	e = css_computed_mask_size(s, &h, &hu, &v, &vu);
-	if (e == CSS_MASK_SIZE_SET) {
-		if (h == 0)
-			snprintf(a, sizeof(a), "auto");
-		else
-			sm_length(a, sizeof(a), s, uctx, h, hu);
-		sm_length(b, sizeof(b), s, uctx, v, vu);
-		if (v == 0)
-			snprintf(buf, sizeof(buf), "%s", a);
-		else
-			snprintf(buf, sizeof(buf), "%s %s", a, b);
-		sm_set(ctx, obj, "maskSize", buf);
-	} else {
-		sm_set(ctx, obj, "maskSize", e == CSS_MASK_SIZE_COVER ?
-				"cover" : e == CSS_MASK_SIZE_CONTAIN ?
-				"contain" : "auto");
-	}
-	h = v = 0;
-	hu = vu = CSS_UNIT_PCT;
-	if (css_computed_mask_position(s, &h, &hu, &v, &vu) ==
-			CSS_MASK_POSITION_SET) {
-		sm_length(a, sizeof(a), s, uctx, h, hu);
-		sm_length(b, sizeof(b), s, uctx, v, vu);
-		snprintf(buf, sizeof(buf), "%s %s", a, b);
-		sm_set(ctx, obj, "maskPosition", buf);
-	} else {
-		sm_set(ctx, obj, "maskPosition", "0% 0%");
-	}
+	sm_background_list(ctx, obj, "maskSize", s, uctx, SM_BG_SIZE);
+	sm_background_list(ctx, obj, "maskPosition", s, uctx, SM_BG_POSITION);
 	str = NULL;
 	css_computed_border_image_source(s, &str);
 	sm_url(ctx, obj, "borderImageSource", str);
 	str = NULL;
 	css_computed_border_image_slice(s, &str);
-	sm_text(ctx, obj, "borderImageSlice", str != NULL, str, "100%");
+	sm_border_slice(buf, sizeof(buf), str);
+	sm_set(ctx, obj, "borderImageSlice", buf);
 	str = NULL;
 	css_computed_border_image_width(s, &str);
-	sm_text(ctx, obj, "borderImageWidth", str != NULL, str, "1");
+	sm_border_sides(buf, sizeof(buf), s, uctx, str, "1");
+	sm_set(ctx, obj, "borderImageWidth", buf);
 	str = NULL;
 	css_computed_border_image_outset(s, &str);
-	sm_text(ctx, obj, "borderImageOutset", str != NULL, str, "0");
-	sm_set(ctx, obj, "borderImageRepeat", "stretch");
+	sm_border_sides(buf, sizeof(buf), s, uctx, str, "0");
+	sm_set(ctx, obj, "borderImageOutset", buf);
+	e = css_computed_border_image_repeat(s);
+	sm_set(ctx, obj, "borderImageRepeat", sm_border_repeat(buf,
+			sizeof(buf), e));
 	str = NULL;
 	e = css_computed_stroke_dasharray(s, &str);
 	sm_set(ctx, obj, "strokeDasharray", e == CSS_STROKE_DASHARRAY_SET &&
@@ -22539,7 +22597,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				sizeof(sm_text_decoration_style[0])) ?
 			sm_text_decoration_style[dstyle] : "solid";
 		css_color dc = colour;
-		char dcbuf[48];
+		char dcbuf[48], thick[48];
+		bool has_colour = true, plain;
 
 		if (line[0] == '\0')
 			strcpy(line, "none");
@@ -22547,11 +22606,29 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		SM_ENUM("textDecorationStyle", sm_text_decoration_style,
 				dstyle);
 		if (css_computed_text_decoration_color(s, &dc) !=
-				CSS_TEXT_DECORATION_COLOR_COLOR)
+				CSS_TEXT_DECORATION_COLOR_COLOR) {
 			dc = colour;
+			has_colour = false;
+		}
 		sm_colour(dcbuf, sizeof(dcbuf), dc);
-		/* Chrome writes the shorthand line, style then colour */
-		snprintf(buf, sizeof(buf), "%s %s %s", line, dstr, dcbuf);
+		/* the line, thickness, style and colour, each only where it
+		 * is not what it is to begin with, as Chrome writes them */
+		thick[0] = '\0';
+		v = 0;
+		u = CSS_UNIT_PX;
+		if (css_computed_text_decoration_thickness(s, &v, &u) ==
+				CSS_TEXT_DECORATION_THICKNESS_SET)
+			sm_length(thick, sizeof(thick), s, uctx, v, u);
+		plain = strcmp(dstr, "solid") == 0;
+		if (!has_colour && (thick[0] != '\0' || !plain) &&
+				strcmp(line, "none") == 0)
+			line[0] = '\0';
+		snprintf(buf, sizeof(buf), "%s%s%s%s%s%s%s", line,
+				thick[0] != '\0' && line[0] != '\0' ? " " : "",
+				thick, !plain && (line[0] != '\0' ||
+					thick[0] != '\0') ? " " : "",
+				plain ? "" : dstr, has_colour ? " " : "",
+				has_colour ? dcbuf : "");
 		sm_set(ctx, obj, "textDecoration", buf);
 	}
 	SM_ENUM("listStylePosition", sm_list_style_position,
@@ -22940,9 +23017,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 
 		SM_ENUM("outlineStyle", sm_border_style, os);
 		ot = css_computed_outline_width(s, &v, &u);
-		if (os == CSS_OUTLINE_STYLE_NONE)
-			strcpy(owid, "0px");
-		else if (ot == CSS_OUTLINE_WIDTH_WIDTH)
+		if (ot == CSS_OUTLINE_WIDTH_WIDTH)
 			sm_length(owid, sizeof(owid), s, uctx, v, u);
 		else
 			strcpy(owid, ot == CSS_OUTLINE_WIDTH_THIN ? "1px" :

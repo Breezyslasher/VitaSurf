@@ -1,0 +1,993 @@
+diff --git a/content/content.c b/content/content.c
+index 2ef6069..52bb778 100644
+--- a/content/content.c
++++ b/content/content.c
+@@ -1356,6 +1356,14 @@ bool content_get_ratio_only(hlcache_handle *h)
+ 	return c != NULL && c->ratio_only;
+ }
+ 
++/* exported interface documented in netsurf/content.h */
++bool content_get_no_size(hlcache_handle *h)
++{
++	struct content *c = hlcache_handle_get_content(h);
++
++	return c != NULL && c->no_size;
++}
++
+ 
+ /* exported interface documented in content/content.h */
+ int content_get_height(hlcache_handle *h)
+diff --git a/content/content_protected.h b/content/content_protected.h
+index 41f2c43..21be4d6 100644
+--- a/content/content_protected.h
++++ b/content/content_protected.h
+@@ -227,6 +227,11 @@ struct content {
+ 	 * (VitaSurf): an SVG with a viewBox and no width or height.
+ 	 */
+ 	bool ratio_only;
++	/**
++	 * Not even that (VitaSurf): an SVG with neither, whose width and
++	 * height are only what an <img> of one is given.
++	 */
++	bool no_size;
+ 	/**
+ 	 * The size an image is drawn at, for the decode thread to decode
+ 	 * it to (VitaSurf); 0 when not known. Written on the main thread
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index d0fbdb0..8d4d78f 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2417,20 +2417,34 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	 * paints its background colour through the image's alpha. */
+ 	if (css_computed_mask_image(box->style, &maskimage_uri) ==
+ 			CSS_MASK_IMAGE_IMAGE && maskimage_uri != NULL &&
+-			strncmp(lwc_string_data(maskimage_uri), "gradient:",
+-					9) != 0 /* painted, not fetched */ &&
+-			strncmp(lwc_string_data(maskimage_uri), "ring:",
+-					5) != 0 /* a shape, see redraw.c */ &&
+ 			nsoption_bool(background_images) == true) {
+-		nsurl *url;
++		struct css_mask_layer layer;
++		unsigned int i;
+ 
+-		if (nsurl_create(lwc_string_data(maskimage_uri), &url) ==
+-				NSERROR_OK) {
+-			if (html_fetch_mask(ctx->content, url, box) == false) {
+-				nsurl_unref(url);
++		/* the first layer that is one; gradients are painted */
++		for (i = 0; css_computed_mask_layer(box->style, i, &layer);
++				i++) {
++			lwc_string *address;
++			nsurl *url = NULL;
++			bool ok = true;
++
++			if (layer.place.image == NULL ||
++					strncmp(layer.place.image, "gradient:",
++						9) == 0)
++				continue;
++			if (lwc_intern_string(layer.place.image,
++					layer.place.image_length, &address) !=
++					lwc_error_ok)
+ 				return false;
++			if (nsurl_create(lwc_string_data(address), &url) ==
++					NSERROR_OK) {
++				ok = html_fetch_mask(ctx->content, url, box);
++				nsurl_unref(url);
+ 			}
+-			nsurl_unref(url);
++			lwc_string_unref(address);
++			if (!ok)
++				return false;
++			break;
+ 		}
+ 	}
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index f080128..4bfdaa0 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -996,52 +996,59 @@ static bool html_redraw_file(int x, int y, int width, int height,
+  * \return true if successful, false otherwise
+  */
+ 
++/** Most layers of a mask that are taken, as libcss keeps them. */
++#define HTML_MASK_LAYERS 8
++
+ /**
+- * Whether a box has a CSS mask image (VitaSurf).
++ * The layers of a box's mask (VitaSurf), the uppermost first: none for text,
++ * which has the style of what it is in, and is masked with it.
++ *
++ * \return how many
+  */
+-static bool html_box_masked(struct box *box)
++static int html_mask_layers(const struct box *box,
++		struct css_mask_layer layers[HTML_MASK_LAYERS])
+ {
+-	lwc_string *uri = NULL;
++	int n = 0;
+ 
+-	if (box->style == NULL ||
+-			css_computed_mask_image(box->style, &uri) !=
+-					CSS_MASK_IMAGE_IMAGE || uri == NULL)
+-		return false;
+-	/* a ring is a shape the background is painted in, not a mask
+-	 * laid over the element (see html_mask_ring) */
+-	if (strncmp(lwc_string_data(uri), "ring:", 5) == 0)
+-		return false;
+-	/* text shares its element's style, and a gradient mask, which is
+-	 * painted over the element, is not painted again over its text */
+-	return box->type != BOX_TEXT ||
+-		strncmp(lwc_string_data(uri), "gradient:", 9) != 0;
++	if (box->style == NULL || box->type == BOX_TEXT ||
++			box->type == BOX_INLINE_END || box->type == BOX_BR)
++		return 0;
++	while (n < HTML_MASK_LAYERS && css_computed_mask_layer(box->style, n,
++			&layers[n]))
++		n++;
++	return n;
+ }
+ 
+-/**
+- * A box's mask image when it is a gradient (VitaSurf), which is painted
+- * rather than fetched: the gradient's spec after "gradient:", or NULL.
+- */
+-static const char *html_mask_gradient(struct box *box)
++/** Whether a layer is a gradient, which is painted and not fetched. */
++static bool html_layer_gradient(const struct css_background_layer *layer)
+ {
+-	lwc_string *uri = NULL;
++	return layer->image != NULL && layer->image_length > 9 &&
++			strncmp(layer->image, "gradient:", 9) == 0;
++}
+ 
+-	/* text shares its element's style, and is masked with it */
+-	if (box->type == BOX_TEXT)
+-		return NULL;
+-	if (box->style == NULL || css_computed_mask_image(box->style,
+-			&uri) != CSS_MASK_IMAGE_IMAGE || uri == NULL ||
+-			strncmp(lwc_string_data(uri), "gradient:", 9) != 0)
+-		return NULL;
+-	return lwc_string_data(uri) + 9;
++/** Whether a gradient layer is opaque all over: each stop's alpha is. */
++static bool html_layer_solid(const struct css_background_layer *layer)
++{
++	const char *p, *end = layer->image + layer->image_length;
++
++	if (!html_layer_gradient(layer))
++		return false;
++	p = memchr(layer->image + 9, ':', layer->image_length - 9);
++	for (; p != NULL; p = memchr(p, ',', end - p)) {
++		p++;
++		if (end - p < 2 || strncasecmp(p, "ff", 2) != 0)
++			return false;
++	}
++	return true;
+ }
+ 
+ /**
+- * The hole a box's ring mask leaves (VitaSurf): libcss names the
+- * "gradient border" idiom, a solid mask layer in the content (or
+- * padding) box excluded from one over the whole box, as "ring:content"
+- * (or "ring:padding"), and the background is painted only between the
+- * border box and that box. Its corners are the border box's, less the
+- * distance in, as a background clipped to that box would have.
++ * The hole a box's ring mask leaves (VitaSurf): the "gradient border" idiom,
++ * a solid layer in the content or padding box excluded from one over the
++ * whole box, on a box that holds nothing. The background is painted only
++ * between the border box and that box, which takes no drawing aside. Its
++ * corners are the border box's, less the distance in, as a background clipped
++ * to that box would have.
+  *
+  * \param box         the box
+  * \param border_box  its border box, in device pixels
+@@ -1055,17 +1062,26 @@ static bool html_mask_ring(struct box *box, const struct rect *border_box,
+ 		const struct html_corner_radii *radii, float scale,
+ 		struct rect *hole, struct html_corner_radii *hole_radii)
+ {
+-	lwc_string *uri = NULL;
++	struct css_mask_layer layers[HTML_MASK_LAYERS];
++	lwc_string *image = NULL;
+ 	bool content;
+ 	int l, t, r, b;
+ 
+-	if (box->type == BOX_TEXT || box->style == NULL ||
+-			border_box == NULL ||
+-			css_computed_mask_image(box->style, &uri) !=
+-			CSS_MASK_IMAGE_IMAGE || uri == NULL ||
+-			strncmp(lwc_string_data(uri), "ring:", 5) != 0)
++	if (box->style == NULL || box->children != NULL ||
++			css_computed_mask_image(box->style, &image) !=
++				CSS_MASK_IMAGE_IMAGE ||
++			html_mask_layers(box, layers) != 2 ||
++			layers[0].composite != CSS_MASK_COMPOSITE_EXCLUDE ||
++			layers[0].place.clip == CSS_BACKGROUND_CLIP_BORDER_BOX ||
++			layers[1].place.clip != CSS_BACKGROUND_CLIP_BORDER_BOX ||
++			layers[0].place.size != CSS_BACKGROUND_SIZE_AUTO ||
++			layers[1].place.size != CSS_BACKGROUND_SIZE_AUTO ||
++			!html_layer_solid(&layers[0].place) ||
++			!html_layer_solid(&layers[1].place))
+ 		return false;
+-	content = strcmp(lwc_string_data(uri) + 5, "content") == 0;
++	if (border_box == NULL)
++		return true;
++	content = layers[0].place.clip == CSS_BACKGROUND_CLIP_CONTENT_BOX;
+ 	l = box->border[LEFT].width + (content ? box->padding[LEFT] : 0);
+ 	t = box->border[TOP].width + (content ? box->padding[TOP] : 0);
+ 	r = box->border[RIGHT].width + (content ? box->padding[RIGHT] : 0);
+@@ -1094,6 +1110,28 @@ static bool html_mask_ring(struct box *box, const struct rect *border_box,
+ 	return true;
+ }
+ 
++/**
++ * Whether a box has a mask laid over it (VitaSurf), and not one that is only
++ * the shape its background is painted in.
++ */
++static bool html_box_masked(struct box *box)
++{
++	lwc_string *image = NULL;
++
++	return box->style != NULL && box->type != BOX_TEXT &&
++			box->type != BOX_INLINE_END && box->type != BOX_BR &&
++			css_computed_mask_image(box->style, &image) ==
++				CSS_MASK_IMAGE_IMAGE && image != NULL &&
++			!html_mask_ring(box, NULL, NULL, 1.0f, NULL, NULL);
++}
++
++/** The colour a layer is painted in, through its alpha, when it is a mask's
++ * and all there is behind it is that colour (VitaSurf). */
++static struct {
++	bool on;
++	css_color colour;
++} html_mask_tint;
++
+ /** Room for a gradient as libcss writes it, with all the stops it may. */
+ #define HTML_GRADIENT_SPEC 2048
+ 
+@@ -1151,199 +1189,6 @@ static bool html_redraw_gradient(const char *spec, const struct rect *area,
+ 		const struct rect *clip, float scale,
+ 		const struct redraw_context *ctx);
+ 
+-/**
+- * Where a box's mask image goes (VitaSurf): fitted inside the padding
+- * box and centred unless mask-size and mask-position say otherwise.
+- *
+- * \param x, y   padding box origin in device pixels
+- * \param pw, ph padding box size in device pixels
+- * \param data   filled in with the mask's place and size
+- * \return false if the mask is not ready or has no size
+- */
+-static bool html_mask_place(int x, int y, int pw, int ph, struct box *box,
+-		float scale, const css_unit_ctx *unit_len_ctx,
+-		struct content_redraw_data *data)
+-{
+-	int iw, ih, mw, mh;
+-
+-	if (box->mask == NULL ||
+-	    (content_get_status(box->mask) != CONTENT_STATUS_READY &&
+-	     content_get_status(box->mask) != CONTENT_STATUS_DONE)) {
+-		return false;
+-	}
+-	iw = content_get_width(box->mask);
+-	ih = content_get_height(box->mask);
+-	if (iw <= 0 || ih <= 0 || pw <= 0 || ph <= 0) {
+-		return false;
+-	}
+-	mw = iw * scale;
+-	mh = ih * scale;
+-
+-	/*
+-	 * mask-size (VitaSurf). Left unset, the mask is fitted inside the
+-	 * box without being enlarged and centred, which is what the
+-	 * Codex icons this was written for expect. contain and cover
+-	 * scale it to the box; lengths and percentages set it outright,
+-	 * an axis left auto following the other.
+-	 */
+-	{
+-		css_fixed hl = 0, vl = 0;
+-		css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+-		uint8_t type = css_computed_mask_size(box->style, &hl, &hu,
+-				&vl, &vu);
+-
+-		if (type == CSS_MASK_SIZE_COVER ||
+-				type == CSS_MASK_SIZE_CONTAIN) {
+-			bool cover = (type == CSS_MASK_SIZE_COVER);
+-			bool wide = ((long) mw * ph > (long) mh * pw);
+-
+-			if (wide == !cover) {
+-				mh = (long) mh * pw / mw;
+-				mw = pw;
+-			} else {
+-				mw = (long) mw * ph / mh;
+-				mh = ph;
+-			}
+-		} else if (type == CSS_MASK_SIZE_SET) {
+-			int w = 0, h = 0;
+-
+-			if (hu == CSS_UNIT_PCT)
+-				w = (int) (pw * FIXTOFLT(hl) / 100);
+-			else if (hu == CSS_UNIT_EXPR)
+-				w = ns_expr_device_px(box->style,
+-						unit_len_ctx, hl, pw, scale);
+-			else if (hl != 0)
+-				w = FIXTOINT(css_unit_len2device_px(box->style,
+-						unit_len_ctx, hl, hu)) * scale;
+-			if (vu == CSS_UNIT_PCT)
+-				h = (int) (ph * FIXTOFLT(vl) / 100);
+-			else if (vu == CSS_UNIT_EXPR)
+-				h = ns_expr_device_px(box->style,
+-						unit_len_ctx, vl, ph, scale);
+-			else if (vl != 0)
+-				h = FIXTOINT(css_unit_len2device_px(box->style,
+-						unit_len_ctx, vl, vu)) * scale;
+-			if (w > 0 && h <= 0)
+-				h = (int) ((long) w * mh / mw);
+-			else if (h > 0 && w <= 0)
+-				w = (int) ((long) h * mw / mh);
+-			if (w > 0 && h > 0) {
+-				mw = w;
+-				mh = h;
+-			}
+-		} else if (mw > pw || mh > ph) {
+-			/* contain, without enlarging */
+-			if ((long)mw * ph > (long)mh * pw) {
+-				mh = mh * pw / mw;
+-				mw = pw;
+-			} else {
+-				mw = mw * ph / mh;
+-				mh = ph;
+-			}
+-		}
+-	}
+-	if (mw <= 0 || mh <= 0) {
+-		return false;
+-	}
+-	memset(data, 0, sizeof(*data));
+-	data->x = x + (pw - mw) / 2;
+-	data->y = y + (ph - mh) / 2;
+-
+-	/* mask-position (VitaSurf): unset means centred, as before */
+-	{
+-		css_fixed hl = 0, vl = 0;
+-		css_unit hu = CSS_UNIT_PX, vu = CSS_UNIT_PX;
+-
+-		if (css_computed_mask_position(box->style, &hl, &hu, &vl,
+-				&vu) == CSS_MASK_POSITION_SET) {
+-			if (hu == CSS_UNIT_PCT)
+-				data->x = x + (int) ((pw - mw) * FIXTOFLT(hl) /
+-						100);
+-			else if (hu == CSS_UNIT_EXPR)
+-				data->x = x + ns_expr_device_px(box->style,
+-						unit_len_ctx, hl, pw - mw, scale);
+-			else
+-				data->x = x + FIXTOINT(css_unit_len2device_px(
+-						box->style, unit_len_ctx, hl,
+-						hu)) * scale;
+-			if (vu == CSS_UNIT_PCT)
+-				data->y = y + (int) ((ph - mh) * FIXTOFLT(vl) /
+-						100);
+-			else if (vu == CSS_UNIT_EXPR)
+-				data->y = y + ns_expr_device_px(box->style,
+-						unit_len_ctx, vl, ph - mh, scale);
+-			else
+-				data->y = y + FIXTOINT(css_unit_len2device_px(
+-						box->style, unit_len_ctx, vl,
+-						vu)) * scale;
+-		}
+-	}
+-	data->width = mw;
+-	data->height = mh;
+-	data->scale = scale;
+-	data->repeat_x = false;
+-	data->repeat_y = false;
+-	return true;
+-}
+-
+-/**
+- * Paint a masked box: its background colour through the mask image, which
+- * is fitted inside the padding box and centred, as mask-size: contain and
+- * mask-position: center would. Nothing is painted until the mask has
+- * loaded, since a missing mask hides the element entirely.
+- *
+- * \param x, y   padding box origin in device pixels
+- * \param pw, ph padding box size in device pixels
+- */
+-static bool html_redraw_mask(int x, int y, int pw, int ph, struct box *box,
+-		float scale, const struct rect *clip,
+-		const css_unit_ctx *unit_len_ctx,
+-		const struct redraw_context *ctx)
+-{
+-	css_color bgcol;
+-	struct content_redraw_data data;
+-	struct rect r = *clip;
+-
+-	const char *gradient = html_mask_gradient(box);
+-
+-	css_computed_background_color(box->style, &bgcol);
+-	if (nscss_color_is_transparent(bgcol)) {
+-		return true;
+-	}
+-	if (gradient == NULL &&
+-			!html_mask_place(x, y, pw, ph, box, scale, unit_len_ctx,
+-					&data))
+-		return true;
+-	if (r.x0 < x) r.x0 = x;
+-	if (r.y0 < y) r.y0 = y;
+-	if (r.x1 > x + pw) r.x1 = x + pw;
+-	if (r.y1 > y + ph) r.y1 = y + ph;
+-	if (r.x0 >= r.x1 || r.y0 >= r.y1) {
+-		return true;
+-	}
+-	if (ctx->plot->clip(ctx, &r) != NSERROR_OK) {
+-		return false;
+-	}
+-	if (gradient != NULL) {
+-		/* the colour painted along the gradient, each stop's
+-		 * alpha letting that much of it through */
+-		char spec[HTML_GRADIENT_SPEC];
+-		struct rect area = { x, y, x + pw, y + ph };
+-
+-		if (html_gradient_recolour(gradient, bgcol, spec,
+-				sizeof(spec)) &&
+-				!html_redraw_gradient(spec, &area, &r, scale,
+-						ctx))
+-			return false;
+-		return ctx->plot->clip(ctx, clip) == NSERROR_OK;
+-	}
+-	data.background_colour = nscss_color_to_ns(bgcol);
+-	data.mask = true;
+-	data.mask_colour = nscss_color_to_ns(bgcol);
+-	content_redraw(box->mask, &data, &r, ctx);
+-	return ctx->plot->clip(ctx, clip) == NSERROR_OK;
+-}
+-
+ /**
+  * The size a background image should be drawn at (VitaSurf).
+  *
+@@ -1846,10 +1691,18 @@ static bool html_redraw_bg_layer(struct box *background,
+ 	 * the picture's own size had been taken, so a picture set to cover a
+ 	 * box and centred in it was drawn off to one side (VitaSurf). A
+ 	 * gradient has no size of its own, and is as large as the box */
+-	if (image != NULL) {
++	if (image != NULL && !content_get_no_size(image)) {
++		struct css_background_layer l = *layer;
++
+ 		img_w = content_get_width(image);
+ 		img_h = content_get_height(image);
+-		html_background_size(background, layer, unit_len_ctx, sized_w,
++		/* one of a shape and no size is as large as fits */
++		if (content_get_ratio_only(image) && (l.size ==
++				CSS_BACKGROUND_SIZE_AUTO || (l.size ==
++				CSS_BACKGROUND_SIZE_SET && l.width == 0 &&
++				l.height == 0)))
++			l.size = CSS_BACKGROUND_SIZE_CONTAIN;
++		html_background_size(background, &l, unit_len_ctx, sized_w,
+ 				sized_h, &img_w, &img_h);
+ 	} else {
+ 		struct css_background_layer l = *layer;
+@@ -1941,6 +1794,15 @@ static bool html_redraw_bg_layer(struct box *background,
+ 			return true;
+ 		memcpy(spec, layer->image + 9, n);
+ 		spec[n] = '\0';
++		if (html_mask_tint.on) {
++			char plain[HTML_GRADIENT_SPEC];
++
++			memcpy(plain, spec, n + 1);
++			if (!html_gradient_recolour(plain,
++					html_mask_tint.colour, spec,
++					sizeof(spec)))
++				return true;
++		}
+ 		tiles.first.x0 = space_x ? area->x : x;
+ 		tiles.first.y0 = space_y ? area->y : y;
+ 		tiles.first.x1 = tiles.first.x0 + (int) ceilf(img_w * scale);
+@@ -1994,8 +1856,9 @@ static bool html_redraw_bg_layer(struct box *background,
+ 		bg_data.repeat_x = repeat_x;
+ 		bg_data.repeat_y = repeat_y;
+ 		bg_data.pixelated = html_pixelated(background->style);
+-		bg_data.mask = false;
+-		bg_data.mask_colour = 0;
++		bg_data.mask = html_mask_tint.on;
++		bg_data.mask_colour = html_mask_tint.on ? nscss_color_to_ns(
++				html_mask_tint.colour) : 0;
+ 
+ 		return html_redraw_bg_image(background, image, &bg_data, &c,
+ 				ctx);
+@@ -2137,6 +2000,130 @@ static bool html_bg_clip(const struct box *box, uint8_t clip, int x, int y,
+ 	return r->x0 < r->x1 && r->y0 < r->y1;
+ }
+ 
++/**
++ * Paint one layer of a mask (VitaSurf), as one of a background is painted.
++ *
++ * \param box    the box, whose padding box is at x, y
++ * \param layer  the layer
++ * \param first  the first of the mask's layers that is a picture, the one
++ *               that is fetched, or NULL; another of the same address is it
++ *               too, and others are not drawn
++ */
++static bool html_redraw_mask_layer(struct box *box,
++		const struct css_mask_layer *layer,
++		const struct css_background_layer *first, int x, int y,
++		float scale, const struct rect *clip,
++		const css_unit_ctx *unit_len_ctx,
++		const struct redraw_context *ctx)
++{
++	const struct css_background_layer *l = &layer->place;
++	struct html_bg_area area = html_bg_origin(box, l->origin, x, y, scale);
++	struct hlcache_handle *image = NULL;
++	struct html_paint_shape shape = { NULL };
++	struct html_corner_radii radii;
++	struct rect r = *clip, edge;
++
++	if (l->image == NULL)
++		return true;
++	if (!html_layer_gradient(l)) {
++		image = box->mask;
++		if (image == NULL || first == NULL ||
++				first->image_length != l->image_length ||
++				memcmp(first->image, l->image,
++					l->image_length) != 0 ||
++				(content_get_status(image) !=
++					CONTENT_STATUS_READY &&
++				 content_get_status(image) !=
++					CONTENT_STATUS_DONE))
++			return true;
++	}
++	edge.x0 = x - box->border[LEFT].width * scale;
++	edge.y0 = y - box->border[TOP].width * scale;
++	edge.x1 = x + (box->padding[LEFT] + box->width + box->padding[RIGHT] +
++			box->border[RIGHT].width) * scale;
++	edge.y1 = y + (box->padding[TOP] + box->height + box->padding[BOTTOM] +
++			box->border[BOTTOM].width) * scale;
++	if (r.x0 < edge.x0) r.x0 = edge.x0;
++	if (r.y0 < edge.y0) r.y0 = edge.y0;
++	if (r.x1 > edge.x1) r.x1 = edge.x1;
++	if (r.y1 > edge.y1) r.y1 = edge.y1;
++	if (!html_bg_clip(box, l->clip, x, y, scale, &r, &shape, &edge,
++			&radii) || r.x0 >= r.x1 || r.y0 >= r.y1)
++		return true;
++	return html_redraw_bg_layer(box, l, image, &area, area.width,
++			area.height, &r, scale, NULL, NS_TRANSPARENT,
++			unit_len_ctx, ctx);
++}
++
++/** The first of a mask's layers that is a picture, or NULL. */
++static const struct css_background_layer *html_mask_picture(
++		const struct css_mask_layer *layers, int n)
++{
++	int i;
++
++	for (i = 0; i < n; i++)
++		if (layers[i].place.image != NULL &&
++				!html_layer_gradient(&layers[i].place))
++			return &layers[i].place;
++	return NULL;
++}
++
++/**
++ * Whether a masked box is no more than its background's colour (VitaSurf), as
++ * an icon is, which is that colour painted through the mask.
++ */
++static bool html_mask_plain(struct box *box,
++		const struct css_mask_layer *layers, int n)
++{
++	struct css_background_layer bg[HTML_BG_LAYERS];
++	struct hlcache_handle *images[HTML_BG_LAYERS];
++	int i;
++
++	if (box->children != NULL || box->object != NULL ||
++			html_bg_layers(box, bg, images) > 0)
++		return false;
++	for (i = 0; i < 4; i++)
++		if (box->border[i].width > 0)
++			return false;
++	for (i = 0; i < n; i++)
++		if (layers[i].composite != CSS_MASK_COMPOSITE_ADD ||
++				layers[i].luminance ||
++				layers[i].place.repeat_x ==
++					CSS_BACKGROUND_REPEAT_AXIS_SPACE ||
++				layers[i].place.repeat_y ==
++					CSS_BACKGROUND_REPEAT_AXIS_SPACE)
++			return false;
++	return true;
++}
++
++/**
++ * Paint a masked box of nothing but its background's colour: the colour
++ * through each layer of the mask. A picture not here yet hides it.
++ *
++ * \param x, y   padding box origin in device pixels
++ */
++static bool html_redraw_mask(int x, int y, struct box *box, float scale,
++		const struct rect *clip, const css_unit_ctx *unit_len_ctx,
++		const struct redraw_context *ctx)
++{
++	struct css_mask_layer layers[HTML_MASK_LAYERS];
++	int n = html_mask_layers(box, layers), i;
++	const struct css_background_layer *first = html_mask_picture(layers, n);
++	css_color colour = 0;
++	bool ok = true;
++
++	css_computed_background_color(box->style, &colour);
++	if (nscss_color_is_transparent(colour))
++		return true;
++	html_mask_tint.on = true;
++	html_mask_tint.colour = colour;
++	for (i = n - 1; i >= 0 && ok; i--)
++		ok = html_redraw_mask_layer(box, &layers[i], first, x, y,
++				scale, clip, unit_len_ctx, ctx);
++	html_mask_tint.on = false;
++	return ok && ctx->plot->clip(ctx, clip) == NSERROR_OK;
++}
++
+ static bool html_redraw_background(int x, int y, struct box *box, float scale,
+ 		const struct rect *clip, colour *background_colour,
+ 		struct box *background,
+@@ -8067,36 +8054,82 @@ static bool html_redraw_background_spaced(struct box *background,
+ 	return true;
+ }
+ 
+-/** The mask drawn aside, white where it lets the box through. */
++/** Some layers of a mask, to be drawn aside. */
+ struct html_mask_job {
+-	struct hlcache_handle *mask;
+-	struct content_redraw_data data;
+-	struct rect clip;
+-	/* or a gradient, in white, over area (VitaSurf) */
+-	char gradient[HTML_GRADIENT_SPEC];
+-	struct rect area;
++	struct box *box;
++	const struct css_mask_layer *layers;
++	const struct css_background_layer *first;
++	int from, to;		/**< the uppermost, and past the lowest */
++	int x, y;		/**< the box's padding box */
+ 	float scale;
++	struct rect clip;
++	const css_unit_ctx *unit_len_ctx;
+ };
+ 
+ static bool html_mask_draw(const struct redraw_context *ctx, void *pw)
+ {
+-	struct html_mask_job *j = pw;
++	const struct html_mask_job *j = pw;
++	int i;
+ 
+-	if (j->mask == NULL) {
+-		if (ctx->plot->clip(ctx, &j->clip) != NSERROR_OK)
++	for (i = j->to - 1; i >= j->from; i--)
++		if (!html_redraw_mask_layer(j->box, &j->layers[i], j->first,
++				j->x, j->y, j->scale, &j->clip,
++				j->unit_len_ctx, ctx))
+ 			return false;
+-		return html_redraw_gradient(j->gradient, &j->area, &j->clip,
+-				j->scale, ctx);
++	return true;
++}
++
++/** Take a layer of a mask as its brightness (VitaSurf). */
++static void html_mask_brightness(struct bitmap *bm, int w, int h)
++{
++	uint8_t *buf = guit->bitmap->get_buffer(bm);
++	size_t stride = guit->bitmap->get_rowstride(bm);
++	int i, j;
++
++	for (j = 0; j < h && buf != NULL; j++) {
++		uint8_t *p = buf + j * stride;
++
++		for (i = 0; i < w; i++, p += 4)
++			p[bitmap_layout.a] = p[bitmap_layout.a] *
++					(p[bitmap_layout.r] * 54 +
++					 p[bitmap_layout.g] * 183 +
++					 p[bitmap_layout.b] * 19) / (255 * 256);
++	}
++}
++
++/** Put a bitmap's alpha with another's (VitaSurf): as a mask's layer goes with
++ * those under it, or as the mask does with the box. */
++static void html_mask_combine(struct bitmap *under, struct bitmap *over, int w,
++		int h, enum css_mask_composite_e how)
++{
++	uint8_t *ub = guit->bitmap->get_buffer(under);
++	const uint8_t *ob = guit->bitmap->get_buffer(over);
++	size_t us = guit->bitmap->get_rowstride(under);
++	size_t os = guit->bitmap->get_rowstride(over);
++	int i, j;
++
++	for (j = 0; j < h && ub != NULL && ob != NULL; j++) {
++		uint8_t *u = ub + j * us + bitmap_layout.a;
++		const uint8_t *o = ob + j * os + bitmap_layout.a;
++
++		for (i = 0; i < w; i++, u += 4, o += 4) {
++			unsigned int a = *o, b = *u, both = (a * b + 127) / 255;
++
++			*u = how == CSS_MASK_COMPOSITE_INTERSECT ? both :
++					how == CSS_MASK_COMPOSITE_SUBTRACT ?
++					a - both :
++					how == CSS_MASK_COMPOSITE_EXCLUDE ?
++					a + b - 2 * both : a + b - both;
++		}
+ 	}
+-	return content_redraw(j->mask, &j->data, &j->clip, ctx);
+ }
+ 
+ /**
+  * A mask over a box that holds more than its background colour
+- * (VitaSurf): the box and everything in it is painted aside, the mask
+- * is drawn aside in white, and the box's alpha is multiplied by the
+- * mask's. html_redraw_mask keeps the plainer case, a background colour
+- * shown through the mask, which is how icons are drawn.
++ * (VitaSurf): the box and everything in it is painted aside, the mask's
++ * layers are drawn aside and put together, and the box's alpha is
++ * multiplied by theirs. html_redraw_mask keeps the plainer case, a
++ * background colour shown through the mask, which is how icons are drawn.
+  *
+  * \return true if the box was painted this way, with *ok the result
+  */
+@@ -8105,47 +8138,24 @@ static bool html_redraw_mask_all(const html_content *html, struct box *box,
+ 		float scale, colour bg, const struct redraw_context *ctx,
+ 		bool *ok)
+ {
++	struct css_mask_layer layers[HTML_MASK_LAYERS];
+ 	struct html_composite_boxes pw;
+ 	struct html_mask_job job;
++	struct html_corner_radii radii;
+ 	const struct box *outer;
+ 	struct rect bb;
+-	struct bitmap *src = NULL, *mbm = NULL;
+-	uint8_t *sb, *mb;
+-	size_t ss, ms;
+-	int x, y, pwid, phei, ox = 0, oy = 0, w, h, i, j;
+-	const char *gradient;
++	struct bitmap *src = NULL, *mask = NULL;
++	int n, ox = 0, oy = 0, w, h, i;
++	bool apart = false;
+ 
+ 	if (vitasurf_raster == NULL || box == html_composite_active ||
+ 			!html_box_masked(box))
+ 		return false;
+-	/* a gradient mask, which usually fades out the edge of a box of
+-	 * text, is painted this way whatever the box holds; an image mask
+-	 * over a box of nothing but a colour is an icon, which
+-	 * html_redraw_mask draws more cheaply */
+-	gradient = html_mask_gradient(box);
+-	if (gradient == NULL && box->children == NULL)
+-		return false;
+-
+-	x = (x_parent + box->x) * scale;
+-	y = (y_parent + box->y) * scale;
+-	pwid = (box->padding[LEFT] + box->width + box->padding[RIGHT]) * scale;
+-	phei = (box->padding[TOP] + box->height + box->padding[BOTTOM]) *
+-			scale;
++	n = html_mask_layers(box, layers);
+ 	html_border_box_device(box, x_parent, y_parent, scale, &bb);
+-	if (gradient != NULL) {
+-		/* over the border box, mask-origin's initial value */
+-		if (!html_gradient_recolour(gradient, 0xffffffff,
+-				job.gradient, sizeof(job.gradient)))
+-			return false;
+-		memset(&job.data, 0, sizeof(job.data));
+-		job.area = bb;
+-		job.scale = scale;
+-	} else if (!html_mask_place(x, y, pwid, phei, box, scale,
+-			&html->unit_len_ctx, &job.data)) {
+-		/* a mask not yet here hides the box */
+-		*ok = true;
+-		return true;
+-	}
++	if (html_mask_plain(box, layers, n) && !html_box_corner_radii(box, &bb,
++			&html->unit_len_ctx, scale, &radii))
++		return false;
+ 
+ 	pw.html = html;
+ 	pw.box = box;
+@@ -8168,43 +8178,44 @@ static bool html_redraw_mask_all(const html_content *html, struct box *box,
+ 
+ 	w = guit->bitmap->get_width(src);
+ 	h = guit->bitmap->get_height(src);
+-	job.mask = gradient != NULL ? NULL : box->mask;
+-	job.data.x -= ox;
+-	job.data.y -= oy;
+-	job.data.background_colour = 0xffffff;
+-	job.data.mask = true;
+-	job.data.mask_colour = 0xffffff;
+-	job.clip.x0 = x - ox;
+-	job.clip.y0 = y - oy;
+-	job.clip.x1 = x - ox + pwid;
+-	job.clip.y1 = y - oy + phei;
+-	if (gradient != NULL) {
+-		job.area.x0 -= ox;
+-		job.area.y0 -= oy;
+-		job.area.x1 -= ox;
+-		job.area.y1 -= oy;
+-		job.clip = job.area;
+-	}
+-	if (vitasurf_raster(w, h, html_mask_draw, &job, &mbm) != NSERROR_OK ||
+-			mbm == NULL) {
+-		guit->bitmap->destroy(src);
+-		return false;
+-	}
+-
+-	sb = guit->bitmap->get_buffer(src);
+-	mb = guit->bitmap->get_buffer(mbm);
+-	ss = guit->bitmap->get_rowstride(src);
+-	ms = guit->bitmap->get_rowstride(mbm);
+-	for (j = 0; j < h && sb != NULL && mb != NULL; j++) {
+-		uint8_t *sp = sb + j * ss;
+-		const uint8_t *mp = mb + j * ms;
+-
+-		for (i = 0; i < w; i++, sp += 4, mp += 4)
+-			sp[bitmap_layout.a] = (uint8_t)
+-				(sp[bitmap_layout.a] * mp[bitmap_layout.a] /
+-				 255);
++	job.box = box;
++	job.layers = layers;
++	job.first = html_mask_picture(layers, n);
++	job.x = (int) ((x_parent + box->x) * scale) - ox;
++	job.y = (int) ((y_parent + box->y) * scale) - oy;
++	job.scale = scale;
++	job.clip.x0 = job.clip.y0 = 0;
++	job.clip.x1 = w;
++	job.clip.y1 = h;
++	job.unit_len_ctx = &html->unit_len_ctx;
++	for (i = 0; i < n; i++)
++		apart = apart || layers[i].luminance || (i < n - 1 &&
++				layers[i].composite != CSS_MASK_COMPOSITE_ADD);
++
++	/* together where each is laid over the last, else one at a time */
++	for (i = apart ? n - 1 : 0; i >= 0; i--) {
++		struct bitmap *one = NULL;
++
++		job.from = i;
++		job.to = apart ? i + 1 : n;
++		if (vitasurf_raster(w, h, html_mask_draw, &job, &one) !=
++				NSERROR_OK || one == NULL) {
++			if (mask != NULL)
++				guit->bitmap->destroy(mask);
++			guit->bitmap->destroy(src);
++			return false;
++		}
++		if (layers[i].luminance)
++			html_mask_brightness(one, w, h);
++		if (mask == NULL) {
++			mask = one;
++		} else {
++			html_mask_combine(mask, one, w, h, layers[i].composite);
++			guit->bitmap->destroy(one);
++		}
+ 	}
+-	guit->bitmap->destroy(mbm);
++	html_mask_combine(src, mask, w, h, CSS_MASK_COMPOSITE_INTERSECT);
++	guit->bitmap->destroy(mask);
+ 	guit->bitmap->set_opaque(src, false);
+ 	guit->bitmap->modified(src);
+ 	*ok = html_plot_made(ctx, src, ox, oy);
+@@ -10026,9 +10037,8 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	 * the mask; borders, text and children are masked out (VitaSurf).
+ 	 * Codex-style icon buttons rely on this. */
+ 	if (html_box_masked(box) && box != html_composite_active) {
+-		return html_redraw_mask(x, y, padding_width, padding_height,
+-					box, scale, &r, &html->unit_len_ctx,
+-					ctx);
++		return html_redraw_mask(x, y, box, scale, &r,
++				&html->unit_len_ctx, ctx);
+ 	}
+ 
+ 	/* background colour and image for block level content and replaced
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index a15d2d4..c9f17d3 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -81,6 +81,7 @@ typedef struct svg_content {
+ 	struct plot_path_clip **clips;
+ 	unsigned int clips_n;
+ 
++	bool parsed;		/**< the diagram has been read (VitaSurf) */
+ 	int current_width;
+ 	int current_height;
+ 
+@@ -305,6 +306,7 @@ static bool svg_parse_at(svg_content *svg, int width, int height)
+ 		      height);
+ 	svg_paint_make(svg);
+ 
++	svg->parsed = true;
+ 	svg->current_width = width;
+ 	svg->current_height = height;
+ 	return true;
+@@ -570,6 +572,7 @@ static bool svg_convert(struct content *c)
+ 		c->width = 300;
+ 		c->height = 150;
+ 		c->ratio_only = false;
++		c->no_size = true;
+ 	}
+ 
+ 	content_set_ready(c);
+@@ -590,28 +593,42 @@ static void svg_reformat(struct content *c, int width, int height)
+ 
+ 	assert(svg->diagram);
+ 
+-	/* Avoid reformats to same width/height as we already reformatted to */
+-	if (width == svg->current_width && height == svg->current_height) {
+-		return;
+-	}
++	/* it is read when it is drawn, for the size it is drawn at, which for
++	 * a background is not its box's (VitaSurf; svg_read_for) */
++	(void) svg;
++	(void) width;
++	(void) height;
++}
+ 
+-	/*
+-	 * The sizing parse drew the graphic at the size it asked for, so
+-	 * a box of exactly that size is already what is in hand: an icon
+-	 * laid out at its own width and height needs no second parse
+-	 * (VitaSurf). A graphic with only a ratio was drawn for no
+-	 * viewport at all, so it always parses again.
+-	 */
+-	if (svg->diagram != NULL && !svg->diagram->ratio_only &&
+-	    width == svg->diagram->width &&
+-	    height == svg->diagram->height) {
+-		svg->current_width = width;
+-		svg->current_height = height;
+-		return;
+-	}
++/**
++ * Read the graphic if it has not been (VitaSurf): once for one with a size of
++ * its own, which is what its lengths are of, and for one without at each size
++ * it is drawn at. A box's copy that came before the box was laid out had been
++ * read for no size and drew nothing: one data: icon on a list of eight was on
++ * the last of them alone.
++ */
++static bool svg_read_for(svg_content *svg,
++		const struct content_redraw_data *data,
++		const struct redraw_context *ctx)
++{
++	const struct content *c = &svg->base;
++	int width = c->width, height = c->height;
+ 
++	if (c->ratio_only || c->no_size) {
++		float scale = data->scale > 0 ? data->scale : 1;
++
++		width = (int) (data->width / scale + 0.5f);
++		height = (int) (data->height / scale + 0.5f);
++	}
++	if (svg->parsed && width == svg->current_width &&
++			height == svg->current_height)
++		return true;
++	/* what is queued may be of the shapes this frees */
++	if (svg->parsed && ctx->plot->flush != NULL &&
++			ctx->plot->flush(ctx) != NSERROR_OK)
++		return false;
+ 	svg_raster_free(svg);
+-	svg_parse_at(svg, width, height);
++	return svg_parse_at(svg, width, height);
+ }
+ 
+ 
+@@ -1159,6 +1176,9 @@ svg_redraw(struct content *c,
+ 		return true;
+ 	}
+ 
++	if (!svg_read_for(svg, data, ctx))
++		return true;
++
+ 	if ((data->repeat_x == false) && (data->repeat_y == false)) {
+ 		struct bitmap *bm = svg_raster_for(svg, data);
+ 
+diff --git a/include/netsurf/content.h b/include/netsurf/content.h
+index 621262c..eaaf173 100644
+--- a/include/netsurf/content.h
++++ b/include/netsurf/content.h
+@@ -165,6 +165,12 @@ int content_get_height(struct hlcache_handle *h);
+  */
+ bool content_get_ratio_only(struct hlcache_handle *h);
+ 
++/**
++ * Whether an image has neither a size nor a shape of its own (VitaSurf), and
++ * fills whatever it is put in: an SVG with no width, height or viewBox.
++ */
++bool content_get_no_size(struct hlcache_handle *h);
++
+ 
+ /**
+  * Invalidate content reuse data.

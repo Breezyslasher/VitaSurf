@@ -2507,7 +2507,7 @@ var CS_KEPT={};
  'fontVariantLigatures:normal* forcedColorAdjust:auto* printColorAdjust:economy* '+
  'scrollbarColor:auto* scrollbarGutter:auto perspective:none transformStyle:flat '+
  'animationTimeline:auto transitionBehavior:normal '+
- 'boxDecorationBreak:slice maskRepeat:repeat maskMode:match-source maskComposite:add '+
+ 'boxDecorationBreak:slice maskRepeat:repeat maskMode:match-source maskComposite:add maskOrigin:border-box maskClip:border-box '+
  'shapeImageThreshold:0 shapeRendering:auto* containIntrinsicWidth:none '+
  'containIntrinsicHeight:none overflowClipMargin:0px fieldSizing:content-fixed '+
  'viewTransitionName:none viewTransitionClass:none webkitFontSmoothing:auto* '+
@@ -2538,6 +2538,14 @@ function csPx(cs,v){
     f=(u==='vmin'?Math.min(w[2],w[3]):u==='vmax'?Math.max(w[2],w[3]):u.slice(-1)==='w'?w[2]:w[3])/100;}
    return b+Math.round(n*f*1e4)/1e4+'px';});}
 function csKept(cs,s,k){
+ var v=csKeptOne(cs,s,k),l,n;
+ /* a mask's lists have one for each of its images */
+ if(k.slice(0,4)!=='mask')return v;
+ n=csList(csGet(cs,'maskImage')).length;l=csList(v);
+ if(l.length===n)return v;
+ for(v=[];v.length<n;)v.push(l[v.length%l.length]);
+ return v.join(', ');}
+function csKeptOne(cs,s,k){
  var e=CS_KEPT[k],v=s.more&&s.full===undefined?NV.__vitaStyleMore(s.el,s.ps,k):s.full?s.full[k]:undefined,
   p,w,c;
  if(v===null)v=undefined;
@@ -2579,7 +2587,7 @@ var CS_ALIAS={gridGap:'gap',gridRowGap:'rowGap',gridColumnGap:'columnGap',
  'boxShadow boxSizing clipPath columnCount columnGap columnRule columnRuleColor '+
  'columnRuleStyle columnRuleWidth columnSpan columnWidth columns filter flex flexBasis '+
  'flexDirection flexFlow flexGrow flexShrink flexWrap fontFeatureSettings justifyContent '+
- 'lineBreak mask maskComposite maskImage maskPosition maskRepeat maskSize opacity order '+
+ 'lineBreak mask maskClip maskComposite maskImage maskOrigin maskPosition maskRepeat maskSize opacity order '+
  'perspective perspectiveOrigin printColorAdjust shapeImageThreshold shapeMargin '+
  'shapeOutside textEmphasis textEmphasisColor textEmphasisPosition textEmphasisStyle '+
  'textOrientation textSizeAdjust transform transformOrigin transformStyle transition '+
@@ -2645,11 +2653,19 @@ function csShort2(cs,k,g){
    (g('gridTemplateAreas')==='none'?'':' / '+g('gridTemplateAreas'));
   return a+' / '+g('gridTemplateAreas')+' / '+g('gridAutoFlow')+' / '+g('gridAutoRows')+' / '+g('gridAutoColumns');
  case 'mask':
-  if(g('maskImage')==='none')return 'none';
-  a=g('maskImage');b=g('maskPosition')+(g('maskSize')==='auto'?'':' / '+g('maskSize'));
-  if(b!=='0% 0%')a+=' '+b;
-  if(g('maskRepeat')!=='repeat')a+=' '+g('maskRepeat');
-  return a;
+  /* a layer at a time, each part only where it says something */
+  a=['Image','Position','Size','Repeat','Origin','Clip','Composite','Mode'].map(function(n){
+   return csList(g('mask'+n));});
+  return a[0].map(function(v,i){
+   var q=a.map(function(l){return l[i%l.length];}),o=[];
+   if(v!=='none')o.push(v);
+   if(q[1]!=='0% 0%'||q[2]!=='auto')o.push(q[1]+(q[2]==='auto'?'':' / '+q[2]));
+   if(q[3]!=='repeat')o.push(q[3]);
+   if(q[4]!==q[5]&&!(q[4]==='border-box'&&q[5]==='no-clip'))o.push(q[4]+' '+q[5]);
+   else if(q[5]!=='border-box')o.push(q[5]);
+   if(q[6]!=='add')o.push(q[6]);
+   if(q[7]!=='match-source')o.push(q[7]);
+   return o.join(' ')||'none';}).join(', ');
  case 'borderImage':
   if(g('borderImageSource')==='none')return 'none';
   return g('borderImageSource')+' '+g('borderImageSlice')+' / '+g('borderImageWidth')+' / '+
