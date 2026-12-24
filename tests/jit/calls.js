@@ -119,3 +119,6 @@ function outerA(x) { return inner(x) + '|' + inner(x, {}, 3); }
 function outerB(x) { var r = inner(x, 's'); return r + (outerB.caller ? outerB.caller.name : 'none'); }
 function strictOne(x) { 'use strict'; return inner(x, x); }
 many('caller and arguments', function (i) { try { return outerA(i) + outerB(i) + strictOne(i) + [i].map(inner)[0]; } catch (e) { return e.name; } });
+// a sum half done while a property is read
+function half(o, a, i) { return (i * 7 + 1) % a.length + (i ^ 3) * (o.x + (i + 2) * (o.y | 0)) - (i - 9) * ('s' + i).length % (a.length + o.x) + ((i | 1) + (i & 6) + a.length * o.z.w); }
+many('half done sums', function (i) { return half({x: i, y: 2, z: {w: i & 3}}, [1, 2, 3, i], i) + half({y: i, x: 1.5, z: {q: 1, w: 2}}, 'abcdef', i); }, 900);

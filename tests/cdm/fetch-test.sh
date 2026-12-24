@@ -8,6 +8,8 @@
 set -e
 R=$(cd "$(dirname "$0")/../.." && pwd)
 OUT=${1:-$(mktemp -d)}
+# a directory of its own is a quarter of a gigabyte when it is done
+MINE=; [ $# -gt 0 ] || MINE=$OUT
 PORT=${PORT:-8797}
 gcc -O1 -g -std=gnu99 -Wall -Wextra -fsanitize=address,undefined \
   -I"$R/vita/cdm" -o "$OUT/fetch-test" "$R/tests/cdm/fetch-test.c" \
@@ -18,7 +20,8 @@ if [ -f "$OUT/libfakecdm.so" ]; then cp "$OUT/libfakecdm.so" "$MOD"; else
   python3 -c "import struct,sys;sys.stdout.buffer.write(b'\x7fELF\x01\x01\x01'+bytes(9)+struct.pack('<HH',3,40)+bytes(4000))" > "$MOD"; fi
 fails=0
 SRV=
-trap '[ -z "$SRV" ] || kill $SRV 2>/dev/null || true' EXIT
+trap '[ -z "$SRV" ] || kill $SRV 2>/dev/null || true
+[ -z "$MINE" ] || rm -rf "${MINE:?}"' EXIT
 for kind in ext2 ext4; do
   W="$OUT/$kind"; rm -rf "$W"; mkdir -p "$W/srv" "$W/cdm"
   python3 -I "$R/tests/cdm/make-recovery.py" "$W/srv" "$MOD" "$PORT" "$kind"
