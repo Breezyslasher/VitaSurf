@@ -236,6 +236,58 @@ int main(int argc, char **argv)
 		}
 		f.flags = FONTF_NONE;
 	}
+	printf("2d. letter-spacing, word-spacing and justified text\n");
+	{
+		const char *text = "one two three";
+		int plain = 0, w = 0, at = 0, end = 0;
+		size_t off = 0;
+
+		framebuffer_layout_table->width(&f, text, 13, &plain);
+		f.letter_space = 1536;	/* a pixel and a half */
+		framebuffer_layout_table->width(&f, text, 13, &w);
+		if (w != plain + 20) {	/* 19.5, rounded once */
+			printf("   FAIL letters %d for %d\n", w, plain + 20);
+			bad = 1;
+		}
+		f.letter_space = 0;
+		f.word_space = 5 * 1024;
+		f.justify_space = 2 * 1024;
+		framebuffer_layout_table->width(&f, text, 13, &w);
+		if (w != plain + 14) {
+			printf("   FAIL words %d for %d\n", w, plain + 14);
+			bad = 1;
+		}
+		/* each way of asking where a character is agrees */
+		framebuffer_layout_table->width(&f, text, 7, &w);
+		framebuffer_layout_table->position(&f, text, 13, w, &off, &at);
+		framebuffer_layout_table->split(&f, text, 13, w + 1, &off,
+				&end);
+		if (at != w || off != 7 || end != w) {
+			printf("   FAIL %d, %d at %d for %d\n", at, end,
+					(int) off, w);
+			bad = 1;
+		}
+		/* closer than their widths is nothing, not less */
+		f.word_space = f.justify_space = 0;
+		f.letter_space = -100 * 1024;
+		framebuffer_layout_table->width(&f, text, 13, &w);
+		if (w != 0) {
+			printf("   FAIL %d for 0\n", w);
+			bad = 1;
+		}
+		/* a justified line stretches about ideographs, not in words */
+		f.letter_space = 0;
+		framebuffer_layout_table->width(&f, "a\xe6\xbc\xa2" "b", 5,
+				&plain);
+		f.justify_space = 3 * 1024;
+		framebuffer_layout_table->width(&f, "a\xe6\xbc\xa2" "b", 5,
+				&w);
+		if (w != plain + 3) {
+			printf("   FAIL ideograph %d for %d\n", w, plain + 3);
+			bad = 1;
+		}
+		f.justify_space = 0;
+	}
 	printf("%s\n\n", bad ? "   -> FAILURES" : "   measured and split");
 
 	printf("3. speed, measuring a paragraph 20000 times\n");

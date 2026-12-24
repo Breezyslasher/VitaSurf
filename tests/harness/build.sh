@@ -73,10 +73,12 @@ for f in "${files[@]}"; do
     o="$OUT/obj/$(basename "$f" .c).o"
     objs+=("$o")
     # each object's .d says which headers it read
+    # (read to the end: leaving off at the first newer one broke the pipe,
+    # and with pipefail the object was sometimes taken for up to date)
     if [ -f "$o" ] && [ -f "${o%.o}.d" ] && ! {
             sed -e 's/^[^:]*://' -e 's/\\$//' "${o%.o}.d" | tr ' ' '\n' |
             while read -r dep; do
-                [ -z "$dep" ] || [ ! "$dep" -nt "$o" ] || { echo stale; break; }
+                [ -z "$dep" ] || [ ! "$dep" -nt "$o" ] || echo stale
             done | grep -c stale > /dev/null; }; then
         continue
     fi

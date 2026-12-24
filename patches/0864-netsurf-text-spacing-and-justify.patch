@@ -1,0 +1,1032 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index d8b113b..386a588 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -576,6 +576,21 @@ struct box {
+ 	 */
+ 	int whole_width;
+ 
++	/**
++	 * What each place a justified line is stretched at in this text is
++	 * given, in 1024ths of a pixel, and the pixels that has put in its
++	 * width and in its space (VitaSurf; layout_line_justify).
++	 */
++	int justify;
++	short justify_width, justify_gap;
++
++	/**
++	 * The end of an inline, or the empty text after an atomic one, with a
++	 * collapsible space after it that is not seen, as there is one before
++	 * it on the line (VitaSurf): it is once what holds that is taken out.
++	 */
++	bool space_held;
++
+ 	/**
+ 	 * Byte offset within a textual representation of this content.
+ 	 */
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index e42524f..d0fbdb0 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -2964,6 +2964,25 @@ static bool box_space_after_atomic(struct box_construct_ctx *ctx,
+ 	return true;
+ }
+ 
++/**
++ * Whether the content of a line before a box ends with a space, or there is
++ * none, so that one after it is not seen (VitaSurf).
++ */
++static bool box_line_spaced(const struct box *b)
++{
++	for (b = b->prev; b != NULL; b = b->prev) {
++		if (box_out_of_flow(b) || b->type == BOX_FLOAT_LEFT ||
++				b->type == BOX_FLOAT_RIGHT)
++			continue;
++		if (b->type == BOX_BR || b->space != 0)
++			return true;
++		if (box_atomic_in_line(b) ||
++				(b->type == BOX_TEXT && b->length > 0))
++			return false;
++	}
++	return true;
++}
++
+ /** Whether text is a details' own, and that is not open (VitaSurf). */
+ static bool box_details_shut(dom_node *block, dom_node *text)
+ {
+@@ -3000,8 +3019,39 @@ static void box_space_after(struct box *b)
+ 			!(b->flags & (IS_REPLACED | IFRAME))))) {
+ 		b = b->prev;
+ 	}
+-	if (b != NULL) {
++	if (b == NULL)
++		return;
++	/* one after another is not seen: "<i>one </i> two" had both */
++	if (b->type == BOX_INLINE_END && b->space == 0 && box_line_spaced(b))
++		b->space_held = true;
++	else
+ 		b->space = UNKNOWN_WIDTH;
++}
++
++/**
++ * Settle which of the spaces after some content of a line are seen, once what
++ * was before them has been taken out of it (VitaSurf).
++ *
++ * \param b       the first box after what was taken out, or NULL
++ * \param spaced  whether the line has a space, or nothing, before it
++ */
++static void box_line_spaces(struct box *b, bool spaced)
++{
++	for (; b != NULL; b = b->next) {
++		if (box_out_of_flow(b) || b->type == BOX_FLOAT_LEFT ||
++				b->type == BOX_FLOAT_RIGHT)
++			continue;
++		if (b->type == BOX_BR || box_atomic_in_line(b) ||
++				(b->type == BOX_TEXT && b->length > 0))
++			return;
++		if (b->space == 0 && !b->space_held)
++			continue;
++		if (spaced != b->space_held) {
++			b->space_held = spaced;
++			b->space = spaced ? 0 : UNKNOWN_WIDTH;
++			b->justify_gap = 0;
++		}
++		spaced = true;
+ 	}
+ }
+ 
+@@ -4851,8 +4901,6 @@ static void hide_unlink_gadgets(struct box *b)
+ 	}
+ }
+ 
+-/** Take an element that has just been hidden out of the tree. False,
+- * with nothing changed, if it cannot be done safely. */
+ /**
+  * Take an inline-level element that has just been hidden out of the line
+  * it is in (VitaSurf): an atomic one's box (inline-block, inline-flex, a
+@@ -4883,6 +4931,15 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 	}
+ 	if ((box->flags & DISPLAY_CONTENTS) != 0)
+ 		return false;
++	/* a space after it would need a box of its own */
++	if ((last->space != 0 || last->space_held) && !box_line_spaced(box)) {
++		for (b = box->prev; b != NULL && (box_out_of_flow(b) ||
++				b->type == BOX_INLINE); b = b->prev)
++			if (box_atomic_in_line(b))
++				break;
++		if (box_atomic_in_line(b))
++			return false;
++	}
+ 	/* the run is the siblings from box to last, and holds nothing
+ 	   with a life of its own */
+ 	for (b = box; ; b = b->next) {
+@@ -4925,6 +4982,15 @@ static bool box_hide_inline(html_content *c, struct box *box)
+ 
+ 	hide_unlink_iframes(c, box, last);
+ 
++	/* the space before what follows, which the end of the inline holds, or
++	 * a text box of its own after an atomic one, is seen now if there is
++	 * none before it (VitaSurf): "a <b>b</b> c" without its <b> had two
++	 * spaces, and "a<b>b</b> c" none */
++	if (last->type == BOX_INLINE_END && !box_line_spaced(box) &&
++			(last->space != 0 || last->space_held))
++		box_space_after(box->prev);
++	box_line_spaces(last->next, box_line_spaced(box));
++
+ 	/* out of the line; talloc keeps the boxes until the next rebuild */
+ 	after = last->next;
+ 	if (box->prev != NULL)
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 627e79a..a368a18 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -220,6 +220,9 @@ box_create(css_select_results *styles,
+ 	box->minmax_pass = 0;
+ 	box->walk_pass = 0;
+ 	box->whole_width = UNKNOWN_WIDTH;
++	box->justify = 0;
++	box->space_held = false;
++	box->justify_width = box->justify_gap = 0;
+ 	box->memo2_pass = 0;
+ 	box->memo_pending = false;
+ 	box->walk_dx = box->walk_dy = 0;
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index 4aaf947..c16c140 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -25,11 +25,14 @@
+ #include <math.h>
+ 
+ #include "utils/nsoption.h"
++#include "utils/text_space.h"
++#include "utils/utils.h"
+ #include "netsurf/plot_style.h"
+ #include "netsurf/layout.h"
+ #include "desktop/gui_internal.h"
+ #include "css/utils.h"
+ 
++#include "html/box.h"
+ #include "html/font.h"
+ 
+ /**
+@@ -135,6 +138,31 @@ static plot_font_flags_t plot_font_flags(enum css_font_style_e style,
+ }
+ 
+ 
++/** Room between letters or words, held to what is taken (VitaSurf). */
++static inline int font_text_space(css_fixed px)
++{
++	/* css_fixed's are 1024ths */
++	return max(-TEXT_SPACE_MAX, min(px, TEXT_SPACE_MAX));
++}
++
++/* exported function documented in html/font.h */
++void html_text_space_scale(plot_font_style_t *fstyle, float scale)
++{
++	if (scale == 1.0f)
++		return;
++	fstyle->letter_space = (int) (fstyle->letter_space * scale);
++	fstyle->word_space = (int) (fstyle->word_space * scale);
++	fstyle->justify_space = (int) (fstyle->justify_space * scale);
++}
++
++/* exported function documented in html/font.h */
++void html_text_box_style(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, plot_font_style_t *fstyle)
++{
++	font_plot_style_from_css(unit_len_ctx, box_text_style(box), fstyle);
++	fstyle->justify_space = box->justify;
++}
++
+ /* exported function documented in html/font.h */
+ void font_plot_style_from_css(
+ 		const css_unit_ctx *unit_len_ctx,
+@@ -162,6 +190,12 @@ void font_plot_style_from_css(
+ 			(nsoption_int(font_min_size) * PLOT_STYLE_SCALE) / 10)
+ 		fstyle->size = (nsoption_int(font_min_size) * PLOT_STYLE_SCALE) / 10;
+ 
++	fstyle->letter_space = font_text_space(css_computed_text_spacing(css,
++			unit_len_ctx, false));
++	fstyle->word_space = font_text_space(css_computed_text_spacing(css,
++			unit_len_ctx, true));
++	fstyle->justify_space = 0;
++
+ 	fstyle->weight = plot_font_weight(css_computed_font_weight(css));
+ 	fstyle->flags = plot_font_flags(css_computed_font_style(css),
+ 			css_computed_font_variant(css));
+diff --git a/content/handlers/html/font.h b/content/handlers/html/font.h
+index 83ecebc..bc6996e 100644
+--- a/content/handlers/html/font.h
++++ b/content/handlers/html/font.h
+@@ -65,6 +65,16 @@ void html_font_content_area(const struct plot_font_style *fstyle, int *above,
+  */
+ float html_text_baseline(const struct plot_font_style *fstyle, int height);
+ 
++/** Scale the room a font style puts in its text (VitaSurf). */
++void html_text_space_scale(struct plot_font_style *fstyle, float scale);
++
++/**
++ * The font style a text box is drawn and measured in (VitaSurf): its own or
++ * the first line's, with the room its line is justified by.
++ */
++void html_text_box_style(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, struct plot_font_style *fstyle);
++
+ struct redraw_context;
+ 
+ /**
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 02c76b4..8e9d751 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -326,7 +326,7 @@ static size_t html_selection_drag_end(struct html_content *html,
+ 	if (box) {
+ 		plot_font_style_t fstyle;
+ 
+-		font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
++		html_text_box_style(&html->unit_len_ctx, box, &fstyle);
+ 
+ 		guit->layout->position(&fstyle, box->text, box->length,
+ 				       dx, &idx, &pixel_offset);
+@@ -539,7 +539,7 @@ mouse_action_drag_selection(html_content *html,
+ 
+ 	box = box_pick_text_box(html, x, y, dir, &dx, &dy);
+ 	if (box != NULL) {
+-		font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
++		html_text_box_style(&html->unit_len_ctx, box, &fstyle);
+ 
+ 		guit->layout->position(&fstyle,
+ 				       box->text,
+@@ -1514,9 +1514,8 @@ default_mouse_action(html_content *html,
+ 		size_t idx;
+ 		plot_font_style_t fstyle;
+ 
+-		font_plot_style_from_css(&html->unit_len_ctx,
+-					 mas->text.box->style,
+-					 &fstyle);
++		html_text_box_style(&html->unit_len_ctx, mas->text.box,
++				    &fstyle);
+ 
+ 		guit->layout->position(&fstyle,
+ 				       mas->text.box->text,
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index b6ec4db..43dc9d1 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -79,6 +79,7 @@
+ #include "html/table.h"
+ #include "html/bidi.h"
+ #include "utils/cjk_break.h"
++#include "utils/text_space.h"
+ #include "utils/utf8.h"
+ 
+ /* see layout_item_memo_hit (VitaSurf) */
+@@ -103,6 +104,15 @@ static void layout_text_join(struct box *b)
+ 	struct box *last, *piece, *next;
+ 
+ 	for (; b != NULL; b = b->next) {
++		/* as wide as it is, on a line that is not justified */
++		if (b->justify != 0) {
++			if (b->width != UNKNOWN_WIDTH)
++				b->width -= b->justify_width;
++			if (b->space != UNKNOWN_WIDTH && b->space != 0)
++				b->space -= b->justify_gap;
++			b->justify = 0;
++			b->justify_width = b->justify_gap = 0;
++		}
+ 		if (b->next == NULL || !(b->next->flags & CLONE) ||
+ 				(b->flags & CLONE))
+ 			continue;
+@@ -111,6 +121,9 @@ static void layout_text_join(struct box *b)
+ 			;
+ 		b->length = (size_t) (last->text + last->length - b->text);
+ 		b->space = last->space;
++		if (last->justify != 0 && b->space != UNKNOWN_WIDTH &&
++				b->space != 0)
++			b->space -= last->justify_gap;
+ 		b->width = b->whole_width;
+ 		b->flags &= ~MEASURED;
+ 		if (b->width != UNKNOWN_WIDTH)
+@@ -1503,7 +1516,7 @@ layout_minmax_line(struct box *first,
+ 		   const struct gui_layout_table *font_func,
+ 		   const html_content *content)
+ {
+-	int min = 0, max = 0, width, fixed;
++	int min = 0, max = 0, width, fixed, space;
+ 	/* how wide the line is since it could last break, the starts of
+ 	 * inlines past that, and the space after what is before (VitaSurf) */
+ 	int run = 0, starts = 0, gap = 0;
+@@ -1646,10 +1659,12 @@ layout_minmax_line(struct box *first,
+ 				if (b->space == UNKNOWN_WIDTH) {
+ 					font_func->width(&fstyle, " ", 1,
+ 							 &b->space);
++					b->justify_gap = 0;
+ 				}
+-				hang += b->space;
+-				if (b->space != 0)
+-					gap = b->space;
++				space = b->space - b->justify_gap;
++				hang += space;
++				if (space != 0)
++					gap = space;
+ 			}
+ 
+ 			*line_has_height = true;
+@@ -1659,15 +1674,38 @@ layout_minmax_line(struct box *first,
+ 		if (lh__box_is_replace(b) == false) {
+ 			/* inline non-replaced, 10.3.1 and 10.6.1 */
+ 			bool no_wrap_box;
++			struct box *last = b;
++			size_t length = b->length;
++			int text_width;
++
+ 			if (!b->text)
+ 				continue;
+ 
++			/* the pieces a layout cut it into for its lines are
++			 * measured as one and left as they are (VitaSurf):
++			 * the lines may stand, as they do about a positioned
++			 * box that is laid out by itself */
++			if (!(b->flags & CLONE))
++				while (last->next != NULL &&
++						(last->next->flags & CLONE))
++					last = last->next;
++
+ 			no_wrap_box = (css_computed_white_space(b->style) ==
+ 					CSS_WHITE_SPACE_NOWRAP ||
+ 					css_computed_white_space(b->style) ==
+ 					CSS_WHITE_SPACE_PRE);
+ 
+-			if (b->width == UNKNOWN_WIDTH) {
++			if (last != b) {
++				length = (size_t) (last->text + last->length -
++						b->text);
++				if (b->whole_width == UNKNOWN_WIDTH)
++					font_func->width(&fstyle, b->text,
++							length,
++							&b->whole_width);
++				text_width = b->whole_width;
++			} else if (b->width != UNKNOWN_WIDTH) {
++				text_width = b->width - b->justify_width;
++			} else {
+ 				/** \todo handle errors */
+ 
+ 				/* If it's a select element, we must use the
+@@ -1700,15 +1738,18 @@ layout_minmax_line(struct box *first,
+ 						b->length, &b->width);
+ 					b->flags |= MEASURED;
+ 				}
++				b->justify_width = 0;
++				text_width = b->width;
+ 			}
+-			max += b->width;
+-			if (b->next) {
+-				if (b->space == UNKNOWN_WIDTH) {
++			max += text_width;
++			if (last->next) {
++				if (last->space == UNKNOWN_WIDTH) {
+ 					font_func->width(&fstyle, " ", 1,
+-							 &b->space);
++							 &last->space);
++					last->justify_gap = 0;
+ 				}
+-				hang += b->space;
+-				gap = b->space;
++				gap = last->space - last->justify_gap;
++				hang += gap;
+ 			}
+ 
+ 			if (no_wrap) {
+@@ -1719,7 +1760,7 @@ layout_minmax_line(struct box *first,
+ 			} else if (no_wrap_box) {
+ 				/* This inline box can't be wrapped,
+ 				 * for min, consider box's width */
+-				run += b->width;
++				run += text_width;
+ 				if (min < run)
+ 					min = run;
+ 
+@@ -1736,16 +1777,16 @@ layout_minmax_line(struct box *first,
+ 				i = 0;
+ 				do {
+ 					j = i;
+-					if (each && j != b->length &&
++					if (each && j != length &&
+ 							b->text[j] != ' ')
+ 						j = utf8_next(b->text,
+-								b->length, j);
+-					else while (j != b->length &&
++								length, j);
++					else while (j != length &&
+ 							b->text[j] != ' ' &&
+ 							!(j > i &&
+ 							cjk_break_before(
+ 								b->text,
+-								b->length, j,
++								length, j,
+ 								how)))
+ 						j++;
+ 					if (i != 0)
+@@ -1762,10 +1803,11 @@ layout_minmax_line(struct box *first,
+ 					}
+ 					if (min < run)
+ 						min = run;
+-					i = (j != b->length && b->text[j] == ' ') ?
++					i = (j != length && b->text[j] == ' ') ?
+ 							j + 1 : j;
+-				} while (j != b->length);
++				} while (j != length);
+ 			}
++			b = last;
+ 
+ 			*line_has_height = true;
+ 
+@@ -1968,7 +2010,6 @@ layout_minmax_inline_container(struct box *inline_container,
+ 		return;
+ 	}
+ 	layout_minmax_stamp(inline_container);
+-	layout_text_join(inline_container->children);
+ 
+ 	*has_height = false;
+ 
+@@ -2189,6 +2230,9 @@ static void layout_minmax_block(
+ 	if (block->max_width != UNKNOWN_MAX_WIDTH)
+ 		return;
+ 	layout_minmax_stamp(block);
++	/* found again below: a block whose last line was taken out of it had
++	 * kept the height it had, and the margins about it (VitaSurf) */
++	block->flags &= ~(HAS_HEIGHT | MAKE_HEIGHT);
+ 
+ 	if (block->style != NULL) {
+ 		wtype = css_computed_width(block->style, &width, &wunit);
+@@ -4954,7 +4998,8 @@ static const css_computed_style *layout_common_style(const struct box *q,
+ 		const struct box *n)
+ {
+ 	const struct box *x;
+-	int pending = 0, closed = 0, depth = 0;
++	int pending = 0, closed = 0;
++	int depth = q->type == BOX_INLINE_END ? 1 : 0;
+ 
+ 	/* inlines that end between them hold the first only */
+ 	for (x = q->next; x != NULL && x != n; x = x->next) {
+@@ -5040,6 +5085,16 @@ static bool layout_break_forbidden(const struct box *b)
+ 	for (q = n->prev; q != NULL; q = q->prev) {
+ 		if (layout_out_of_flow(q))
+ 			continue;
++		/* the space after an inline is in what holds it, and one that
++		 * another before it hides is a place to break all the same */
++		if (q->type == BOX_INLINE_END &&
++				(q->space_held || q->space != 0)) {
++			if (!layout_style_nowrap(layout_common_style(q, n)))
++				return false;
++			if (q->space != 0)
++				return true;
++			continue;
++		}
+ 		if (q->space != 0)
+ 			return layout_box_nowrap(q);
+ 		if ((q->type == BOX_INLINE && !lh__box_is_replace(q)) ||
+@@ -5124,6 +5179,92 @@ static void layout_line_hang(struct box *first, struct box *last, int *x)
+ 		*x = layout_line_end(end);
+ }
+ 
++/** How many places in a box's text a justified line is stretched at, but for
++ * its last character where \a end (VitaSurf). */
++static int layout_justify_places(const struct box *b, bool end)
++{
++	int n = 0;
++	size_t at, next;
++
++	for (at = 0; at < b->length; at = next) {
++		next = utf8_next(b->text, b->length, at);
++		if (end && next >= b->length)
++			break;
++		if (text_space_stretches(cjk_char_at(b->text, b->length, at)))
++			n++;
++	}
++	return n;
++}
++
++/**
++ * Stretch a line to the width of its block, as text-align: justify asks
++ * (VitaSurf), at its spaces and about its ideographs alike, as Chrome does. It
++ * was set as text-align: left. The text boxes keep what each place is given,
++ * for what draws and measures them, and what that made them wider by, for the
++ * next layout to take off (layout_text_join).
++ *
++ * \param first  first box on the line
++ * \param b      the box after its last
++ * \param extra  how much room is left on it
++ */
++static void layout_line_justify(struct box *first, struct box *b, int extra)
++{
++	struct box *d, *end = b->prev;
++	int places = 0, done = 0, shift = 0, each;
++
++	while (end != first && !layout_line_content(end))
++		end = end->prev;
++	for (d = first; ; d = d->next) {
++		if (d->type == BOX_TEXT && d->text != NULL &&
++				d->object == NULL)
++			places += layout_justify_places(d, d == end);
++		if (d == end)
++			break;
++		if ((d->type == BOX_TEXT || d->type == BOX_INLINE_END) &&
++				d->space > 0)
++			places++;
++	}
++	if (places == 0 || extra > SHRT_MAX)
++		return;
++	each = extra * TEXT_SPACE_ONE / places;
++	if (each == 0)
++		return;
++
++#define JUSTIFIED(n) ((int) (((int64_t) extra * (n) + places / 2) / places))
++	for (d = first; d != b; d = d->next) {
++		int n = 0, now;
++
++		if (lh__box_is_float_box(d))
++			continue;
++		d->x += shift;
++		if (d->type == BOX_TEXT && d->text != NULL &&
++				d->object == NULL && done < places)
++			n = layout_justify_places(d, d == end);
++		if (n > 0) {
++			/* what the font makes of it, which is rounded within
++			 * the box */
++			now = (int) (((int64_t) n * each +
++					TEXT_SPACE_ONE / 2) >> 10);
++			d->justify = each;
++			d->justify_width = now;
++			d->width += now;
++			done += n;
++			shift += now;
++		}
++		if ((d->type == BOX_TEXT || d->type == BOX_INLINE_END) &&
++				d->space > 0 && done < places) {
++			done++;
++			/* the rest of the room up to here */
++			now = JUSTIFIED(done) - shift;
++			d->justify = each;
++			d->justify_gap = now;
++			d->space += now;
++			shift += now;
++		}
++	}
++#undef JUSTIFIED
++}
++
+ /** The start of what goes to the next line with a box: the inlines that start
+  * just before it (VitaSurf). */
+ static struct box *layout_line_start(struct box *b, const struct box *lo)
+@@ -6518,9 +6659,19 @@ layout_line(struct box *first,
+ 		break;
+ 	case CSS_TEXT_ALIGN_LEFT:
+ 	case CSS_TEXT_ALIGN_LIBCSS_LEFT:
+-	case CSS_TEXT_ALIGN_JUSTIFY:
+ 		/* leave on left */
+ 		break;
++	case CSS_TEXT_ALIGN_JUSTIFY:
++		/* but for the last line, and one that a br ends */
++		if (b != NULL && b != first && br_box == NULL &&
++				!below_floats && x < x1 - x0) {
++			layout_line_justify(first, b, x1 - x0 - x);
++			x = layout_line_end(b->prev);
++		}
++		if (css_computed_direction(first->parent->parent->style) ==
++				CSS_DIRECTION_RTL)
++			x0 = x1 - x;
++		break;
+ 	case CSS_TEXT_ALIGN_DEFAULT:
+ 		/* None; consider text direction */
+ 		switch (css_computed_direction(first->parent->parent->style)) {
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 43a714e..f080128 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -239,6 +239,7 @@ text_redraw(const char *utf8_text,
+ 
+ 	/* Need scaled text size to pass to plotters */
+ 	plot_fstyle.size *= scale;
++	html_text_space_scale(&plot_fstyle, scale);
+ 
+ 	/* is this box part of a selection? */
+ 	if (!excluded && ctx->interactive == true) {
+@@ -2823,8 +2824,7 @@ static bool html_redraw_text_box(const html_content *html, struct box *box,
+ 	plot_font_style_t fstyle;
+ 	bool ok;
+ 
+-	font_plot_style_from_css(&html->unit_len_ctx, box_text_style(box),
+-			&fstyle);
++	html_text_box_style(&html->unit_len_ctx, box, &fstyle);
+ 	fstyle.background = current_background_color;
+ 
+ 	/*
+@@ -2915,6 +2915,7 @@ static bool html_redraw_emphasis(const html_content *html,
+ 	if (mstyle.size < 1)
+ 		mstyle.size = 1;
+ 	mstyle.flags &= ~FONTF_SMALLCAPS;
++	mstyle.letter_space = mstyle.word_space = mstyle.justify_space = 0;
+ 	html->font_func->width(&mstyle, mark, mark_len, &mw);
+ 
+ 	under = css_computed_text_emphasis_position(style) >=
+@@ -3117,6 +3118,7 @@ static bool html_redraw_text_box_runs(const html_content *html,
+ 					available > 0) {
+ 				if (scale != 1.0) {
+ 					measure.size = fstyle.size * scale;
++					html_text_space_scale(&measure, scale);
+ 				}
+ 				guit->layout->width(&measure, ellipsis,
+ 						sizeof(ellipsis) - 1,
+@@ -6202,6 +6204,7 @@ static nserror html_transform_text(const struct redraw_context *ctx,
+ 	}
+ 
+ 	st.size = (plot_style_fixed) (fstyle->size * lv->sy + 0.5f);
++	html_text_space_scale(&st, lv->sy);
+ 	if (st.size <= 0)
+ 		return NSERROR_OK;
+ 
+diff --git a/frontends/framebuffer/font_freetype.c b/frontends/framebuffer/font_freetype.c
+index 6700bf2..66bcc7f 100644
+--- a/frontends/framebuffer/font_freetype.c
++++ b/frontends/framebuffer/font_freetype.c
+@@ -49,6 +49,7 @@
+ #include "framebuffer/emoji.h"
+ #include "framebuffer/shape.h"
+ #include "utils/cjk_break.h"
++#include "utils/text_space.h"
+ 
+ #ifdef __vita__
+ #include "vita_sysfont.h"
+@@ -2484,6 +2485,8 @@ fb_font_width(const plot_font_style_t *fstyle,
+         struct adv_style *slot;
+         fb_faceid_t *fb_face;
+         int advance, digit_w;
++        struct text_space space;
++        bool spaced = text_space_begin(&space, fstyle);
+ 
+         unsigned int vs_us0 = fb_now_us();
+ 
+@@ -2504,11 +2507,15 @@ fb_font_width(const plot_font_style_t *fstyle,
+         while (nxtchr < length) {
+                 unsigned char c = (unsigned char) string[nxtchr];
+                 FT_UInt glyph;
++                size_t at;
+ 
+                 if (digit_w > 0 && c >= '0' && c <= '9' &&
+                                 !fb_emoji_keycap(string, length, nxtchr)) {
+                         nxtchr++;
+                         *width += digit_w;
++                        if (spaced)
++                                *width += text_space_after(&space, string,
++                                                length, nxtchr - 1);
+                         continue;
+                 }
+                 if (fb_plain_char(fb_face, slot, c) &&
+@@ -2516,10 +2523,15 @@ fb_font_width(const plot_font_style_t *fstyle,
+                         nxtchr++;
+                         if (slot->adv[c] >= 0) {
+                                 *width += slot->adv[c];
++                                if (spaced)
++                                        *width += text_space_after(&space,
++                                                        string, length,
++                                                        nxtchr - 1);
+                         }
+                         continue;
+                 }
+ 
++                at = nxtchr;
+                 glyph = fb_next_glyph(fstyle, fb_face, srec.face_id, string,
+                                       length, &nxtchr, &ucs4);
+ 
+@@ -2529,7 +2541,11 @@ fb_font_width(const plot_font_style_t *fstyle,
+                         continue;
+ 
+                 *width += advance;
++                if (spaced)
++                        *width += text_space_after(&space, string, length, at);
+         }
++        if (*width < 0)
++                *width = 0;
+ 	vitasurf_us_font += fb_now_us() - vs_us0;
+ 	return NSERROR_OK;
+ }
+@@ -2548,6 +2564,8 @@ fb_font_position(const plot_font_style_t *fstyle,
+         fb_faceid_t *fb_face;
+         int advance, digit_w;
+         int prev_x = 0;
++        struct text_space space;
++        bool spaced = text_space_begin(&space, fstyle);
+ 
+         unsigned int vs_us0 = fb_now_us();
+ 
+@@ -2599,6 +2617,9 @@ fb_font_position(const plot_font_style_t *fstyle,
+                 }
+ 
+                 *actual_x += advance;
++                if (spaced)
++                        *actual_x += text_space_after(&space, string, length,
++                                        nxtchr);
+                 if (*actual_x > x)
+                         break;
+ 
+@@ -2651,6 +2672,8 @@ fb_font_split(const plot_font_style_t *fstyle,
+         struct adv_style *slot;
+         fb_faceid_t *fb_face;
+         int advance, digit_w;
++        struct text_space space;
++        bool spaced = text_space_begin(&space, fstyle);
+ 
+         unsigned int vs_us0 = fb_now_us();
+ 
+@@ -2724,6 +2747,9 @@ fb_font_split(const plot_font_style_t *fstyle,
+                 }
+ 
+                 *actual_x += advance;
++                if (spaced)
++                        *actual_x += text_space_after(&space, string, length,
++                                        nxtchr);
+                 if (*actual_x > x && last_space_idx != 0) {
+                         /* string has exceeded available width and we've
+                          * found a space; return previous space */
+diff --git a/frontends/framebuffer/framebuffer.c b/frontends/framebuffer/framebuffer.c
+index 454f4d6..f7457a3 100644
+--- a/frontends/framebuffer/framebuffer.c
++++ b/frontends/framebuffer/framebuffer.c
+@@ -33,6 +33,7 @@
+ #include "utils/utils.h"
+ #include "utils/log.h"
+ #include "utils/utf8.h"
++#include "utils/text_space.h"
+ #include "netsurf/browser_window.h"
+ #include "netsurf/plotters.h"
+ #include "netsurf/bitmap.h"
+@@ -967,6 +968,9 @@ framebuffer_plot_text(const struct redraw_context *ctx,
+ 	 * the top byte: transparent text is not drawn, where its glyphs
+ 	 * had been opaque (VitaSurf) */
+ 	unsigned int alpha = 255 - ((fstyle->foreground >> 24) & 0xff);
++	/* what letter-spacing and the like add (VitaSurf) */
++	struct text_space space;
++	bool spaced = text_space_begin(&space, fstyle);
+ 
+ 	/* nor is text of font size 0 (VitaSurf) */
+ 	if (alpha == 0 || fstyle->size <= 0)
+@@ -1022,6 +1026,8 @@ framebuffer_plot_text(const struct redraw_context *ctx,
+ 			}
+ 		}
+ 		x = digit ? gx + digit_w : x + (glyph->advance.x >> 16);
++		if (spaced)
++			x += text_space_after(&space, text, length, start);
+ 
+ 	}
+ 	return NSERROR_OK;
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index d06ccad..1a46d4a 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -30,6 +30,7 @@
+ #include <libwapcaplet/libwapcaplet.h>
+ 
+ #include "utils/cjk_break.h"
++#include "utils/text_space.h"
+ #include "utils/utf8.h"
+ #include "netsurf/plot_style.h"
+ #include "netsurf/types.h"
+@@ -127,9 +128,13 @@ static int ft_measure(const plot_font_style_t *fstyle, const char *string,
+ {
+ 	size_t o = 0;
+ 	int x = 0;
++	struct text_space space;
+ 
++	text_space_begin(&space, fstyle);
+ 	while (o < length && o < upto) {
+ 		uint32_t u = utf8_to_ucs4(string + o, length - o);
++
++		x += text_space_after(&space, string, length, o);
+ 		o = utf8_next(string, length, o);
+ 		/* a soft hyphen shows where a line ends with it */
+ 		if (u != 0xad || o >= length)
+@@ -181,6 +186,30 @@ static bool monkey_face_held(const plot_font_style_t *fstyle)
+ 	return false;
+ }
+ 
++/** What the style adds to a string's width (VitaSurf). */
++static int spaced_by(const plot_font_style_t *fstyle, const char *string,
++		size_t length)
++{
++	struct text_space space;
++	int x = 0;
++	size_t o;
++
++	if (text_space_begin(&space, fstyle))
++		for (o = 0; o < length; o = utf8_next(string, length, o))
++			x += text_space_after(&space, string, length, o);
++	return x;
++}
++
++/** The advance of the character at an offset, and what comes after it. */
++static int spaced_advance(const plot_font_style_t *fstyle,
++		struct text_space *space, const char *string, size_t length,
++		size_t at, uint32_t u)
++{
++	return (ft_ready() ? ft_advance(fstyle, u) :
++			fstyle->size / PLOT_STYLE_SCALE) +
++			text_space_after(space, string, length, at);
++}
++
+ static nserror nsfont_width(const plot_font_style_t *fstyle,
+ 			    const char *string, size_t length,
+ 			    int *width)
+@@ -189,8 +218,11 @@ static nserror nsfont_width(const plot_font_style_t *fstyle,
+ 		*width = ft_measure(fstyle, string, length, length);
+ 	} else {
+ 		*width = (fstyle->size * utf8_bounded_length(string, length)) /
+-				PLOT_STYLE_SCALE;
++				PLOT_STYLE_SCALE +
++				spaced_by(fstyle, string, length);
+ 	}
++	if (*width < 0)
++		*width = 0;
+ 	if (monkey_face_held(fstyle))
+ 		*width /= 2;
+ 	return NSERROR_OK;
+@@ -223,13 +255,17 @@ static nserror nsfont_position_in_string(const plot_font_style_t *fstyle,
+ 					 const char *string, size_t length,
+ 					 int x, size_t *char_offset, int *actual_x)
+ {
+-	if (ft_ready()) {
++	struct text_space space;
++
++	if (text_space_begin(&space, fstyle) || ft_ready()) {
+ 		size_t o = 0;
+ 		int cx = 0;
+ 
+ 		while (o < length) {
+ 			uint32_t u = utf8_to_ucs4(string + o, length - o);
+-			int a = ft_advance(fstyle, u);
++			int a = spaced_advance(fstyle, &space, string, length,
++					o, u);
++
+ 			if (cx + a / 2 > x)
+ 				break;
+ 			cx += a;
+@@ -291,8 +327,9 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ 			    int x, size_t *char_offset, int *actual_x)
+ {
+ 	int c_off;
++	struct text_space space;
+ 
+-	if (ft_ready()) {
++	if (text_space_begin(&space, fstyle) || ft_ready()) {
+ 		/* the last space at which the text before fits, else the
+ 		 * first space after x */
+ 		size_t o = 0, last = 0;
+@@ -312,14 +349,18 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ 					break;
+ 				}
+ 			}
+-			o = utf8_next(string, length, o);
+ 			if (u != 0xad)
+-				cx += ft_advance(fstyle, u);
+-			else if (o < length && cx + ft_advance(fstyle, u) > x)
+-				break;
+-			else if (o < length) {
++				cx += spaced_advance(fstyle, &space, string,
++						length, o, u);
++			o = utf8_next(string, length, o);
++			if (u == 0xad && o < length) {
++				int hyphen = ft_ready() ? ft_advance(fstyle, u) :
++						fstyle->size / PLOT_STYLE_SCALE;
++
++				if (cx + hyphen > x)
++					break;
+ 				last = o;
+-				last_x = cx + ft_advance(fstyle, u);
++				last_x = cx + hyphen;
+ 			}
+ 		}
+ 		if (o >= length && cx <= x) {
+@@ -332,9 +373,11 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ 			/* no space fits: the first space after x, or all */
+ 			o = 0;
+ 			cx = 0;
++			text_space_begin(&space, fstyle);
+ 			while (o < length && !may_break(fstyle, string,
+ 					length, o)) {
+-				cx += ft_advance(fstyle,
++				cx += spaced_advance(fstyle, &space, string,
++					length, o,
+ 					utf8_to_ucs4(string + o, length - o));
+ 				o = utf8_next(string, length, o);
+ 			}
+diff --git a/include/netsurf/plot_style.h b/include/netsurf/plot_style.h
+index ea4106d..f50b1ad 100644
+--- a/include/netsurf/plot_style.h
++++ b/include/netsurf/plot_style.h
+@@ -201,6 +201,10 @@ typedef struct plot_font_style {
+ 	plot_font_flags_t flags; /**< Font flags */
+ 	colour background; /**< Background colour to blend to, if appropriate */
+ 	colour foreground; /**< Colour of text */
++	/** Room after each character, after a space as well, and where a
++	 * justified line is stretched, in 1024ths of a pixel (VitaSurf;
++	 * utils/text_space.h) */
++	int letter_space, word_space, justify_space;
+ } plot_font_style_t;
+ 
+ 
+diff --git a/utils/text_space.h b/utils/text_space.h
+new file mode 100644
+index 0000000..8945cea
+--- /dev/null
++++ b/utils/text_space.h
+@@ -0,0 +1,90 @@
++/*
++ * The room added after the characters of a run of text (VitaSurf): what
++ * letter-spacing puts after each, word-spacing after a space, and
++ * text-align: justify wherever Chrome stretches a line, which is after a
++ * space and after an ideograph or kana. NetSurf gave none of them any, so
++ * spaced headings were narrower than their pages made room for, and a
++ * justified column had a ragged edge.
++ *
++ * What measures text, finds a place in it, splits it and draws it all step
++ * through this, so they agree on where each character is.
++ *
++ * This file is part of VitaSurf, a PS Vita port of NetSurf.
++ * Licensed under the GNU General Public License version 2.
++ */
++
++#ifndef NETSURF_UTILS_TEXT_SPACE_H
++#define NETSURF_UTILS_TEXT_SPACE_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include "netsurf/plot_style.h"
++#include "utils/cjk_break.h"
++
++/** Room in a font style is in 1024ths of a pixel, and no more than this. */
++#define TEXT_SPACE_ONE 1024
++#define TEXT_SPACE_MAX (1000 * TEXT_SPACE_ONE)
++
++/** How much has been added to a run so far. */
++struct text_space {
++	int letter, word, justify;
++	int64_t room;
++};
++
++/** Whether a justified line is stretched after a character. */
++static inline bool text_space_stretches(uint32_t c)
++{
++	if (c < 0x2e80)
++		return c == ' ' || c == 0xa0;
++	return c <= 0x312f ||	/* radicals, punctuation, kana, bopomofo */
++			(c >= 0x3190 && c <= 0x4dbf) ||
++			(c >= 0x4e00 && c <= 0x9fff) ||
++			(c >= 0xf900 && c <= 0xfaff) ||
++			(c >= 0xfe30 && c <= 0xfe6f) ||
++			(c >= 0xff00 && c <= 0xffef) ||	/* full width */
++			(c >= 0x1b000 && c <= 0x1b16f) ||
++			(c >= 0x1f1e6 && c <= 0x1f6ff) ||	/* emoji */
++			(c >= 0x1f900 && c <= 0x1f9ff) ||
++			(c >= 0x1fa70 && c <= 0x1faff) ||
++			(c >= 0x20000 && c <= 0x3ffff);
++}
++
++/** A character that takes no room of its own, nor any after it. */
++static inline bool text_space_unseen(uint32_t c)
++{
++	return c == 0xad || (c >= 0x200b && c <= 0x200f) ||
++			(c >= 0x202a && c <= 0x202e) || c == 0x2060 ||
++			c == 0xfeff;
++}
++
++/** Begin a run; false if its style adds no room at all. */
++static inline bool text_space_begin(struct text_space *s,
++		const plot_font_style_t *fstyle)
++{
++	s->letter = fstyle->letter_space;
++	s->word = fstyle->word_space;
++	s->justify = fstyle->justify_space;
++	s->room = 0;
++	return (s->letter | s->word | s->justify) != 0;
++}
++
++/** The whole pixels to add after the character at an offset in a run. */
++static inline int text_space_after(struct text_space *s, const char *text,
++		size_t length, size_t at)
++{
++	uint32_t c = cjk_char_at(text, length, at);
++	int before = (int) ((s->room + TEXT_SPACE_ONE / 2) >> 10);
++
++	if (text_space_unseen(c))
++		return 0;
++	s->room += s->letter;
++	if (c == ' ' || c == 0xa0)
++		s->room += s->word;
++	if (s->justify != 0 && text_space_stretches(c))
++		s->room += s->justify;
++	return (int) ((s->room + TEXT_SPACE_ONE / 2) >> 10) - before;
++}
++
++#endif

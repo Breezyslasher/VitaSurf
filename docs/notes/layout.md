@@ -117,6 +117,17 @@ A grid's intrinsic widths (`layout_grid_minmax`, asked by a flex container for a
 
 And any layout of a box's own contents (`layout_block_context`, `layout_flex`, `layout_grid`, `layout_table`) drops the box's memo until its item path notes the new one, so a measuring layout between them cannot leave one standing for a subtree it changed. `tests/layout/grid-minmax-memo.html` lays such grids out again six times, every answer Chrome's; it does not reproduce the crash, which needs vimeo.com's page, and the memo check gives "same" for all of vimeo.com's checked passes.
 
+### Room in text: letter-spacing, word-spacing, justify (patch 0864)
+
+None of the three had any effect. A font style has `letter_space`, `word_space` and `justify_space`, in 1024ths of a pixel, and whatever steps through a run (`fb_font_width`, `position`, `split`, the text plotter, the harness's `layout.c`) adds them with `utils/text_space.h`, so all agree on where a character is: the room is summed exactly and rounded once per character, not per amount. `font_plot_style_from_css` sets the first two; a frontend or a scaled painter that changes a style's size scales them too (`html_text_space_scale`).
+
+A justified line is stretched by `layout_line_justify`, after its last box is known, at each space and no-break space and after each ideograph or kana (not Hangul), as measured in Chrome; not the last line, nor one a `br` or a block ends, and nothing between two atomic inlines that touch. A text box keeps `justify`, what each place gets, for `html_text_box_style`: use that, not `font_plot_style_from_css`, for anything that finds a place in a laid out text box. `justify_width` and `justify_gap` are what that put in its `width` and `space`, and `layout_text_join` takes them off before the text is laid out again. Where a kana or an ideograph ends one box of a line, its room is in that box. Not done: `text-align-last`, `text-justify`. Tests: `tests/font/measured/spaced-justified.html`, `fonttest.c` 2d.
+
+### Spaces about the ends of inlines (patch 0864)
+
+The space after an inline is in its `INLINE_END`, and that after an atomic inline in an empty text box. One that another space on the line already precedes is `space_held` and has no width ("<i>one </i> two" had two); `layout_break_forbidden` still takes it for a place to break, by the white-space of what holds it, not of the inline that ends there. Taking an inline out of a line in place settles the ones after it again (`box_line_spaces`).
+
+
 ### More of a page kept between layouts (patch 0808)
 
 What a layout may take from the one before, beside flex and grid items (`layout_memo_stands` is the one test of it: the memo is of this pass, or of an earlier one with no minmax since and the widths known):
@@ -132,7 +143,7 @@ On pages of 300 product cards a small change's layout went from 11.5 to 5.5 ms (
 
 ### Text cut into lines
 
-A layout cuts text into pieces (`CLONE` boxes), one for a line. `layout_text_join` puts them together before the text is measured, before a run is laid out and before the second pass of `::first-line`, and `whole_width` keeps the width of the whole. The pieces had stayed, and a paragraph made narrower or wider was a line taller than a new one in one case of twenty. Test: `tests/layout/width-changes-text.html`.
+A layout cuts text into pieces (`CLONE` boxes), one for a line. `layout_text_join` puts them together before a run is laid out and before the second pass of `::first-line`, and `whole_width` keeps the width of the whole. `layout_minmax_line` measures the pieces as one and leaves them (patch 0864): it had joined them, and where only a positioned box in the run was laid out again after, a tooltip in a sentence restyled, the paragraph was left as one line running off its side. The pieces had stayed, and a paragraph made narrower or wider was a line taller than a new one in one case of twenty. Test: `tests/layout/width-changes-text.html`.
 
 ### Where an absolutely positioned box goes
 

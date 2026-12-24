@@ -29326,8 +29326,7 @@ static int text_map_x(const struct text_map *m, const struct text_at *at)
 	if (at->off >= (int)b->length) {
 		return b->width;
 	}
-	font_plot_style_from_css(&m->htmlc->unit_len_ctx, box_text_style(b),
-				 &fs);
+	html_text_box_style(&m->htmlc->unit_len_ctx, b, &fs);
 	guit->layout->width(&fs, b->text, (size_t)at->off, &w);
 	return w;
 }
@@ -30108,8 +30107,7 @@ static JSValue win_vita_text_at(JSContext *ctx, JSValueConst this_val,
 		if (px >= bx + b->width) {
 			off = b->length;
 		} else if (px > bx) {
-			font_plot_style_from_css(&m.htmlc->unit_len_ctx,
-						 box_text_style(b), &fs);
+			html_text_box_style(&m.htmlc->unit_len_ctx, b, &fs);
 			guit->layout->position(&fs, b->text, b->length,
 					       px - bx, &off, &fits);
 		}
