@@ -348,3 +348,7 @@ A positioned box with a top, a bottom and a `height` of its content's (`fit-cont
 ### Lines in a button (patch 0958)
 
 A line of a control is as high as its text though it holds none (`layout_gadget_has_line`), but not in a `<button>`, which is a block of what is in it: the lines before and after a flex box in its `<span>` had each taken one, and the buttons of component libraries were three lines high. An empty `<button>` is its padding and border alone. `tests/layout/button-block-in-span.html`.
+
+### Lists of floats
+
+A float is on the list (`float_children`) of the block whose formatting context it is in, which is made again only where that block is laid out as one. A box whose overflow becomes visible is laid out as part of the block around it from then on, so its own list is cleared there; it had stayed, and named boxes that a rebuild in place then freed. What is taken out of the tree also takes its floats off the lists round it (`hide_unlink_floats`). `tests/layout/float-list-left-behind.html`: ten lines that crashed the browser, as LG's carousel did.

@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<!-- A box that stops having a formatting context of its own keeps no list of its floats, which outlived them (LG's carousel). The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;width:960px;font:0/0 a}.w{position:relative}.h{overflow:hidden}.t{width:900px}.t:after{content:"";display:table;clear:both}.s{float:left;width:100px;height:40px;background:#8cf}</style>
+<div id=w class="w h"><div class=t id=t></div></div><div id=e style="height:5px"></div>
+<script>
+function fill(n,h){var s='';for(var i=0;i<n;i++)s+='<div class=s style="height:'+h+'px"><b style="display:block;height:3px"></b></div>';t.innerHTML=s}
+function lay(k){note(''+k+' '+[w.offsetHeight,t.offsetHeight,e.offsetTop,w.scrollWidth,document.querySelectorAll('.s')[2].offsetLeft])}
+onload=function(){var k=0;fill(6,40);lay('first');
+ (function go(){k++;if(k>12){note(''+'done');return}
+ w.className=k%2?'w':'w h';lay('class '+k);fill(3+k%4,20+k);lay('fill '+k);e.style.height=k+'px';fill(4+k%3,30+k);lay('again '+k);
+ setTimeout(go,15)})()};
+</script>
+<script>setTimeout(function(){var want=[
+ "first 40,40,40,960,200",
+ "class 1 40,40,40,960,200",
+ "fill 1 21,21,21,960,200",
+ "again 1 31,31,31,960,200",
+ "class 2 31,31,31,960,200",
+ "fill 2 22,22,22,960,200",
+ "again 2 32,32,32,960,200",
+ "class 3 32,32,32,960,200",
+ "fill 3 23,23,23,960,200",
+ "again 3 33,33,33,960,200",
+ "class 4 33,33,33,960,200",
+ "fill 4 24,24,24,960,200",
+ "again 4 34,34,34,960,200",
+ "class 5 34,34,34,960,200",
+ "fill 5 25,25,25,960,200",
+ "again 5 35,35,35,960,200",
+ "class 6 35,35,35,960,200",
+ "fill 6 26,26,26,960,200",
+ "again 6 36,36,36,960,200",
+ "class 7 36,36,36,960,200",
+ "fill 7 27,27,27,960,200",
+ "again 7 37,37,37,960,200",
+ "class 8 37,37,37,960,200",
+ "fill 8 28,28,28,960,200",
+ "again 8 38,38,38,960,200",
+ "class 9 38,38,38,960,200",
+ "fill 9 29,29,29,960,200",
+ "again 9 39,39,39,960,200",
+ "class 10 39,39,39,960,200",
+ "fill 10 30,30,30,960,200",
+ "again 10 40,40,40,960,200",
+ "class 11 40,40,40,960,200",
+ "fill 11 31,31,31,960,200",
+ "again 11 41,41,41,960,200",
+ "class 12 41,41,41,960,200",
+ "fill 12 32,32,32,960,200",
+ "again 12 42,42,42,960,200",
+ "done"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},2500);</script>

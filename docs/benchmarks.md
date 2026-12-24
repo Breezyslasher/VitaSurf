@@ -799,6 +799,54 @@ code for scripts" on, from a fresh start:
 - The Verge finished only with the JIT off, CNN and The Washington Post only
   with it on. All three have missed the minute in earlier runs with it off.
 
+## The site test on 8581789, JIT off and on (hardware, 2026-12-24)
+
+The same list, each run from a fresh start, beside the run before with the JIT
+off:
+
+| Site | d8bcf0c, off | 8581789, off | 8581789, on | script, off | script, on |
+|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 1.3 | 1.3 | 0.0 | 0.0 |
+| x.com | 2.2 | 2.5 | 2.3 | 0.3 | 0.1 |
+| www.fandom.com | 2.2 | 2.6 | 2.2 | 0.3 | 0.3 |
+| old.reddit.com/r/vita/ | 5.7 | 8.0 | 8.6 | 3.6 | 3.1 |
+| www.youtube.com | 10.3 | 8.3 | 10.4 | 1.3 | 2.6 |
+| www.apple.com | 9.1 | 8.7 | 8.8 | 4.7 | 4.6 |
+| www.espn.com | 8.4 | 9.4 | 9.3 | 2.8 | 2.5 |
+| www.amazon.com | 10.2 | 10.6 | 11.2 | 4.8 | 5.1 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 11.7 | 11.7 | 10.8 | 0.8 | 0.9 |
+| www.target.com | 11.1 | 11.8 | 10.7 | 3.0 | 2.0 |
+| medium.com | 11.7 | 12.5 | 12.5 | 8.5 | 8.6 |
+| www.washingtonpost.com | over 60 | 14.2 | 14.5 | 7.0 | 7.5 |
+| github.com/vitasdk | 14.4 | 14.7 | 15.0 | 4.2 | 4.3 |
+| duckduckgo.com | 15.0 | 14.9 | 15.7 | 9.1 | 9.6 |
+| www.twitch.tv | 16.0 | 15.4 | 52.7 | 10.8 | 29.6 |
+| open.spotify.com | 12.5 | 16.5 | 11.2 | 10.2 | 4.4 |
+| weather.com | 23.7 | 24.3 | 24.5 | 13.8 | 13.9 |
+| www.theguardian.com/international | 13.7 | 26.1 | 29.9 | 12.0 | 12.8 |
+| www.theverge.com | 26.4 | 26.9 | over 60 | 12.2 |  |
+| www.pinterest.com | 26.3 | 27.4 | 27.1 | 17.0 | 16.6 |
+| www.nytimes.com | 29.1 | 30.1 | 28.4 | 8.4 | 8.7 |
+| www.ebay.com | 38.3 | 38.6 | 40.0 | 29.4 | 28.0 |
+| www.bbc.com/news | 45.6 | 46.3 | 46.2 | 33.6 | 33.9 |
+| www.npr.org | 40.9 | 50.6 | 36.5 | 29.9 | 21.4 |
+| www.reddit.com/r/vita/ | 52.8 | 51.4 | 31.7 | 23.4 | 19.4 |
+| www.cnn.com | over 60 | 55.0 | 53.8 | 27.2 | 26.6 |
+| www.yahoo.com | 16.9 | 55.3 | 16.6 | 32.4 | 6.3 |
+| loaded | 25 | 27 | 26 | | |
+| median (s) | 13.7 | 14.9 | 15.0 | | |
+| inside 20 s | 17 | 16 | 16 | | |
+
+- Every site loaded in one run for the first time, with the JIT off; the
+  median is higher for counting the two that had not.
+- Yahoo ran 32 s of script where it had run 6, and The Guardian 12 where it had
+  4: each is adverts that came in one run and not in another. Yahoo is back at
+  16.6 s in the run after.
+- Over the 26 sites that loaded in both runs of this build, script took 298 s
+  with the JIT off and 273 with it on. Yahoo alone is 26 s of that, so a third
+  pair says what the first two did: no gain that shows over what the sites
+  send. Twitch ran its check for half a minute in one run of the two.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:

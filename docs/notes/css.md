@@ -243,3 +243,7 @@ A border's, outline's or column rule's width is snapped as it is computed: one b
 ### A link's load (patch 0963)
 
 It is sent from a task, so the handler may lay the page out and measure what the sheet styles. A selection context made while the sheet was on its way is out of date when it comes: `css_generation` moves then.
+
+### Mathematical functions that are numbers (patch 0966)
+
+`css__fold_math` (libcss's `parse/fold.c`) works out what of a declaration's functions comes to a number, a percentage, an angle or a time before its property reads it, and puts the answer in as a token: `z-index: calc(var(--z) + 1)`, `opacity: calc(1/4)`, `font-weight: clamp(400, var(--w), 700)` and the rest had been dropped, as only lengths went through `css__parse_calc`. What is left a length, or depends on the element, is left whole for the property. Properties of whole numbers, and those with a least or greatest, are in its table (`tests/css/number-math.html`, `number-math-forms.html`).

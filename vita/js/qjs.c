@@ -22304,6 +22304,20 @@ static bool sm_side(char *buf, size_t len, const css_computed_style *s,
 	return strchr(buf, '%') == NULL;
 }
 
+/** Whether a transform moves by a share of the element's own box. */
+static bool sm_transform_shares(const css_computed_style *s)
+{
+	css_fixed t[2], m[4], more[2][3];
+	css_unit u[2];
+
+	return css_computed_transform_alone(s, t, u, m, more) ==
+				CSS_TRANSFORM_SET &&
+			(u[0] == CSS_UNIT_PCT || u[0] == CSS_UNIT_EXPR ||
+			 u[1] == CSS_UNIT_PCT || u[1] == CSS_UNIT_EXPR ||
+			 more[0][1] != 0 || more[0][2] != 0 ||
+			 more[1][1] != 0 || more[1][2] != 0);
+}
+
 /** Whether any of those asked for, all where there is no name, needs one. */
 static bool sm_sides_used(const css_computed_style *s, const css_unit_ctx *uctx,
 		const char *want)
@@ -22780,9 +22794,13 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	sides = want == NULL || strncmp(want, "margin", 6) == 0 ||
 			strncmp(want, "padding", 7) == 0;
 	/* a margin or padding in percent, or auto, is what layout makes of it,
+	 * as is a transform by a share of the element's own size,
 	 * so the page is laid out first if it has changed since, as a browser
 	 * does: it had read as before the change */
-	if (sides && !pseudo && owned != NULL && sm_sides_used(s, uctx, want)) {
+	if (!pseudo && owned != NULL &&
+	    ((sides && sm_sides_used(s, uctx, want)) ||
+	     ((want == NULL || strcmp(want, "transform") == 0) &&
+	      sm_transform_shares(s)))) {
 		layout_flush_node(thread, node);
 		box = layout_current(thread) ? box_for_node(node) : NULL;
 		if (box != NULL && box->style != NULL && !style_stale(thread)) {

@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<!-- Mathematical functions that come to a number, a percentage, an angle or a time, in the properties that take one (IKEA's headings). The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>:root{--w:700;--n:2}body{display:flex;font:16px/20px sans-serif}</style><div id=a>x</div><p id=p>t</p>
+<script>
+var T=[['fontWeight','clamp(400,var(--w),700)'],['fontWeight','calc(100*7)'],['fontWeight','min(900,800)'],
+['opacity','calc(1/4)'],['opacity','clamp(0,.3,1)'],['opacity','calc(25% + 25%)'],['zIndex','calc(2*3)'],['zIndex','max(1,var(--n))'],['order','calc(1 + 2)'],['flexGrow','calc(1/2)'],['flexShrink','calc(3*2)'],
+['lineHeight','clamp(1,1.5,2)'],['columnCount','calc(1 + 1)'],['widows','calc(1 + 2)'],['orphans','calc(1 + 2)'],['tabSize','calc(2*2)'],['fillOpacity','calc(1/2)'],['strokeOpacity','calc(.5*.5)'],
+['animationIterationCount','calc(1 + 2)'],['transitionDuration','calc(1s/2)'],['transitionDelay','calc(100ms*3)'],['animationDuration','calc(1s + 500ms)'],['animationDelay','calc(var(--n)*-1s)'],['aspectRatio','calc(4/2)'],['aspectRatio','calc(16*1) / calc(9*1)'],['rotate','calc(45deg*2)'],['scale','calc(1 + 1)'],['transform','scale(calc(1/2))'],['transform','translate(calc(10px*2),max(1px,5px))'],
+['filter','brightness(calc(1/2))'],['filter','blur(calc(1px*2))'],['gridRowStart','calc(1 + 1)'],['gridTemplateColumns','calc(1fr*2) 10px'],['color','rgb(calc(255/5),0,0)'],['color','hsl(calc(60*2) 50% 50%)'],['color','rgb(0 0 0/calc(1/2))'],['letterSpacing','calc(1em/4)'],['fontSize','calc(1em*2)'],['borderTopLeftRadius','calc(3px*2)'],['zIndex','calc(5/2)'],['order','calc(7/2)'],['webkitLineClamp','calc(1 + 2)'],['animationTimingFunction','cubic-bezier(calc(1/4),0,1,1)'],['animationTimingFunction','steps(calc(1 + 1))'],['fontStretch','calc(50% + 25%)'],['shapeImageThreshold','calc(1/2)'],['initialLetter','calc(1 + 1)']];
+onload=function(){T.forEach(function(t,i){var e=document.createElement('b');e.textContent='x';e.style.position=t[0]=='zIndex'?'relative':'';e.style[t[0]]=t[1];document.body.appendChild(e);
+ var s=document.createElement('style');s.textContent='.c'+i+'{'+t[0].replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase()})+':'+t[1]+'}';document.head.appendChild(s);var f=document.createElement('b');f.className='c'+i;f.textContent='y';if(t[0]=='zIndex')f.style.position='relative';if(t[0]=='lineHeight')f.style.fontSize='10px';document.body.appendChild(f);
+ note(''+t[0]+' '+t[1]+' = '+getComputedStyle(f)[t[0]]+' '+CSS.supports(t[0].replace(/[A-Z]/g,function(m){return '-'+m.toLowerCase()}),t[1]))})}
+</script>
+<script>setTimeout(function(){var want=[
+ "fontWeight clamp(400,var(--w),700) = 700 true",
+ "fontWeight calc(100*7) = 700 true",
+ "fontWeight min(900,800) = 800 true",
+ "opacity calc(1/4) = 0.25 true",
+ "opacity clamp(0,.3,1) = 0.3 true",
+ "opacity calc(25% + 25%) = 0.5 true",
+ "zIndex calc(2*3) = 6 true",
+ "zIndex max(1,var(--n)) = 2 true",
+ "order calc(1 + 2) = 3 true",
+ "flexGrow calc(1/2) = 0.5 true",
+ "flexShrink calc(3*2) = 6 true",
+ "lineHeight clamp(1,1.5,2) = 15px true",
+ "columnCount calc(1 + 1) = 2 true",
+ "widows calc(1 + 2) = 3 true",
+ "orphans calc(1 + 2) = 3 true",
+ "tabSize calc(2*2) = 4 true",
+ "fillOpacity calc(1/2) = 0.5 true",
+ "strokeOpacity calc(.5*.5) = 0.25 true",
+ "animationIterationCount calc(1 + 2) = 3 true",
+ "transitionDuration calc(1s/2) = 0.5s true",
+ "transitionDelay calc(100ms*3) = 0.3s true",
+ "animationDuration calc(1s + 500ms) = 1.5s true",
+ "animationDelay calc(var(--n)*-1s) = -2s true",
+ "aspectRatio calc(4/2) = 2 / 1 true",
+ "aspectRatio calc(16*1) / calc(9*1) = 16 / 9 true",
+ "rotate calc(45deg*2) = 90deg true",
+ "scale calc(1 + 1) = 2 true",
+ "transform scale(calc(1/2)) = matrix(0.5, 0, 0, 0.5, 0, 0) true",
+ "transform translate(calc(10px*2),max(1px,5px)) = matrix(1, 0, 0, 1, 20, 5) true",
+ "filter brightness(calc(1/2)) = brightness(0.5) true",
+ "filter blur(calc(1px*2)) = blur(2px) true",
+ "gridRowStart calc(1 + 1) = 2 true",
+ "gridTemplateColumns calc(1fr*2) 10px = none false",
+ "color rgb(calc(255/5),0,0) = rgb(51, 0, 0) true",
+ "color hsl(calc(60*2) 50% 50%) = rgb(64, 191, 64) true",
+ "color rgb(0 0 0/calc(1/2)) = rgba(0, 0, 0, 0.5) true",
+ "letterSpacing calc(1em/4) = 4px true",
+ "fontSize calc(1em*2) = 32px true",
+ "borderTopLeftRadius calc(3px*2) = 6px true",
+ "zIndex calc(5/2) = 3 true",
+ "order calc(7/2) = 4 true",
+ "webkitLineClamp calc(1 + 2) = none false",
+ "animationTimingFunction cubic-bezier(calc(1/4),0,1,1) = cubic-bezier(0.25, 0, 1, 1) true",
+ "animationTimingFunction steps(calc(1 + 1)) = steps(2) true",
+ "fontStretch calc(50% + 25%) = 75% true",
+ "shapeImageThreshold calc(1/2) = 0.5 true",
+ "initialLetter calc(1 + 1) = 2 true"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>
