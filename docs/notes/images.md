@@ -128,3 +128,11 @@ A `<textPath>` had been drawn as a `<tspan>`, straight from where it stood. libs
 A graphic plotted through a transform that makes it a quarter larger or more is drawn at the size it comes to (`html_plot_enlarged`, `svg_raster_for`), and `html_transform_resample` averages a picture down no further than that. `tests/paint/svg-enlarged.html`.
 
 The outer element of an inline graphic is written for the parser as 100% wide and high, since CSS sizes its box. Where the stylesheet leaves a side automatic, its own `width` and `height` go beside that as `data-vs-width` and `data-vs-height` (`svg_natural_side`, patch 0945), and `svg_scan_root_size` takes its natural size and shape from them, as Chrome does: Trello's logo, under `svg { width: auto; height: auto }`, had been as large as its `viewBox`. `tests/layout/svg-natural-size.html`.
+
+### Sizes of pictures and of SVG with little said (patch 0949)
+
+- An inline `<svg>` that draws nothing has its picture too, made of its tag alone (`svg_markup`, `bare`), so it has its size: a chart or an animation library measures the element it is about to fill, and it had been an empty inline (duolingo.com's animation was not seen at all).
+- An SVG with no `viewBox` that does not give both sides has no ratio (`content_get_no_ratio`): at `width: 50px` it is 150 high, where it kept 2 to 1. It is read for the size it is drawn at, not stretched. Not done: `<img width=90>` of a picture 50 wide should stretch it across.
+- A picture, frame or form control whose `display` is a container's or a table's is a block or an inline-block, and has no box for `contents` (`box_display_of`, which `used_display` in `qjs.c` asks as well): slack.com's logos, `<img>` of `display: flex`, had no height.
+- An `<object>` or `<embed>` whose answer is not a success shows nothing of it (`HLCACHE_RETRIEVE_SUCCESS_ONLY`). Not done: its fallback content in its place, and 300 by 150 for one that holds a page.
+- `tests/css/replaced-display.html`, `tests/images/empty-svg-size.html`, `svg-no-viewbox-size.html`, `object-missing-test.sh`.

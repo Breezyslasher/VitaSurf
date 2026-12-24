@@ -112,3 +112,8 @@ A method's bytecode compiled ahead of the first function made of it, on a compil
 ## Out of memory at every point
 
 `tests/js/oom-test.c` runs eleven scripts with the memory limit raised 16 bytes at a time until 64 runs in a row have enough, under AddressSanitizer: some 11,000 runs in half a minute. It found (patch 0943) two frees too many where a page's own `Error.prepareStackTrace` is told of an error, which ended the browser on booking.com; a read through an empty buffer in the parser's fold of literal arrays; and four leaks. Add a script there for a feature that allocates in C.
+
+## Memory of pages made of script (patch 0948)
+
+- A clone of a function template (the prelude's in each realm, a script two frames run) copies a function's header when the function it is in first makes it (`js_cpool_own`), where the whole tree was copied at once: of the prelude's some 5,000 functions a frame that runs a line of script makes about half. A frame holds 290 KB less of its 3.1 MB natively. Code that reads a function out of `cpool` must go through `js_cpool_own`: one with no `realm` is still the template's.
+- The memory limit goes up 16 MB at a time while 64 MB of the heap would be left, to three quarters of the heap (`JS_SetMemoryLimitHook`, `heap_limit_cb` in `qjs.c`). wired.com, 25 MB of scripts and eighteen frames, needs some 200 MB and emptied itself at the fixed 167. After a refusal it is not asked again for a second, as asking walks the heap. `tests/js/memory-limit-grows.html`.

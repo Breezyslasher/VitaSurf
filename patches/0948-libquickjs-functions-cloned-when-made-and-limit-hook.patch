@@ -1,0 +1,279 @@
+diff --git a/quickjs-jit.h b/quickjs-jit.h
+index ea33d43..4daab9b 100644
+--- a/quickjs-jit.h
++++ b/quickjs-jit.h
+@@ -1721,6 +1721,20 @@ static bool jbuiltin(Jit *j, int argc)
+     return true;
+ }
+ 
++/* a constant of the function's, a function of its own realm */
++static void jpush_k(Jit *j, uint32_t idx)
++{
++    JSContext *ctx = j->b->realm;
++    JSValueConst v = js_cpool_own(ctx, j->b, idx);
++
++    if (JS_IsException(v)) {
++        JS_FreeValue(ctx, JS_GetException(ctx));
++        j->err = true;
++        v = JS_UNDEFINED;
++    }
++    jpush_c(j, v);
++}
++
+ /* one opcode; the bytes it took, or 0 when it is the interpreter's */
+ static int jopcode(Jit *j, const uint8_t *pc)
+ {
+@@ -1738,8 +1752,8 @@ static int jopcode(Jit *j, const uint8_t *pc)
+     case OP_push_7: jpush_c(j, js_int32(op - OP_push_0)); return size;
+     case OP_push_i8: jpush_c(j, js_int32(get_i8(pc + 1))); return size;
+     case OP_push_i16: jpush_c(j, js_int32(get_i16(pc + 1))); return size;
+-    case OP_push_const: jpush_c(j, b->cpool[get_u32(pc + 1)]); return size;
+-    case OP_push_const8: jpush_c(j, b->cpool[pc[1]]); return size;
++    case OP_push_const: jpush_k(j, get_u32(pc + 1)); return size;
++    case OP_push_const8: jpush_k(j, pc[1]); return size;
+     case OP_undefined: jpush_c(j, JS_UNDEFINED); return size;
+     case OP_null: jpush_c(j, JS_NULL); return size;
+     case OP_push_false: jpush_c(j, JS_FALSE); return size;
+@@ -3026,7 +3040,7 @@ static int jit_slow(JitState *st, uint8_t *pc)
+         break;
+     case OP_fclosure8:
+     case OP_fclosure:
+-        v = js_closure(ctx, js_dup(b->cpool[op == OP_fclosure8 ? start[1] : get_u32(start + 1)]),
++        v = js_closure(ctx, js_dup(js_cpool_own(ctx, b, op == OP_fclosure8 ? start[1] : get_u32(start + 1))),
+                        st->var_refs, sf);
+         *sp++ = v;
+         if (unlikely(JS_IsException(v))) goto exception;
+diff --git a/quickjs.c b/quickjs.c
+index f1811ed..6782600 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -331,6 +331,9 @@ struct JSRuntime {
+     struct list_head tmp_obj_list; /* used during GC */
+     JSGCPhaseEnum gc_phase : 8;
+     size_t malloc_gc_threshold;
++    /* asked before the memory limit refuses (VitaSurf) */
++    JSMemoryLimitHook *vita_limit_hook;
++    void *vita_limit_opaque;
+     /* VitaSurf: how far the heap may grow past what a collection left
+        before the next one runs; see JS_SetGCGrowth */
+     uint32_t vita_gc_growth_pct;
+@@ -1922,6 +1925,28 @@ static void js_trigger_gc(JSRuntime *rt, size_t size)
+     }
+ }
+ 
++/* what the embedder says of a limit an allocation would pass (VitaSurf) */
++static no_inline bool js_limit_raised(JSRuntime *rt, size_t more)
++{
++    JSMallocState *s = &rt->malloc_state;
++    size_t limit;
++
++    if (!rt->vita_limit_hook || s->malloc_size + more < s->malloc_size)
++        return false;
++    limit = rt->vita_limit_hook(rt, s->malloc_limit, s->malloc_size + more,
++                                rt->vita_limit_opaque);
++    if (limit > s->malloc_limit)
++        s->malloc_limit = limit;
++    return s->malloc_size + more <= s->malloc_limit - 1;
++}
++
++void JS_SetMemoryLimitHook(JSRuntime *rt, JSMemoryLimitHook *hook,
++                           void *opaque)
++{
++    rt->vita_limit_hook = hook;
++    rt->vita_limit_opaque = opaque;
++}
++
+ static size_t js_malloc_usable_size_unknown(const void *ptr)
+ {
+     return 0;
+@@ -1941,7 +1966,8 @@ void *js_calloc_rt(JSRuntime *rt, size_t count, size_t size)
+ 
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+-    if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1))
++    if (unlikely(s->malloc_size + (count * size) > s->malloc_limit - 1) &&
++        !js_limit_raised(rt, count * size))
+         return NULL;
+ 
+     ptr = rt->mf.js_calloc(s->opaque, count, size);
+@@ -1964,7 +1990,8 @@ void *js_malloc_rt(JSRuntime *rt, size_t size)
+ 
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+-    if (unlikely(s->malloc_size + size > s->malloc_limit - 1))
++    if (unlikely(s->malloc_size + size > s->malloc_limit - 1) &&
++        !js_limit_raised(rt, size))
+         return NULL;
+ 
+     ptr = rt->mf.js_malloc(s->opaque, size);
+@@ -2011,7 +2038,8 @@ void *js_realloc_rt(JSRuntime *rt, void *ptr, size_t size)
+     old_size = rt->mf.js_malloc_usable_size(ptr);
+     s = &rt->malloc_state;
+     /* When malloc_limit is 0 (unlimited), malloc_limit - 1 will be SIZE_MAX. */
+-    if (s->malloc_size + size - old_size > s->malloc_limit - 1)
++    if (unlikely(s->malloc_size + size - old_size > s->malloc_limit - 1) &&
++        !js_limit_raised(rt, size - old_size))
+         return NULL;
+ 
+     ptr = rt->mf.js_realloc(s->opaque, ptr, size);
+@@ -18915,6 +18943,30 @@ static JSValue js_closure_shaped(JSContext *ctx, JSFunctionBytecode *b,
+     return func_obj;
+ }
+ 
++static int js_cpool_clone(JSContext *ctx, JSFunctionBytecode *b, uint32_t idx);
++
++/*
++ * Constant idx of function b, borrowed (VitaSurf). In a clone of a
++ * template a function's own functions stay the template's, which have no
++ * realm, until the code that makes one runs: a frame's realm had cloned
++ * all of the prelude's some 5000 functions as it started, of which most
++ * are inside functions the frame never calls. JS_EXCEPTION if there is
++ * no memory.
++ */
++static inline JSValueConst js_cpool_own(JSContext *ctx, JSFunctionBytecode *b,
++                                        uint32_t idx)
++{
++    JSValueConst v = b->cpool[idx];
++
++    if (unlikely(JS_VALUE_GET_TAG(v) == JS_TAG_FUNCTION_BYTECODE) &&
++        ((JSFunctionBytecode *)JS_VALUE_GET_PTR(v))->realm == NULL) {
++        if (js_cpool_clone(ctx, b, idx))
++            return JS_EXCEPTION;
++        v = b->cpool[idx];
++    }
++    return v;
++}
++
+ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
+                           JSVarRef **cur_var_refs,
+                           JSStackFrame *sf)
+@@ -18924,6 +18976,8 @@ static JSValue js_closure(JSContext *ctx, JSValue bfunc,
+     JSAtom name_atom;
+     int kind = -1;
+ 
++    if (unlikely(JS_IsException(bfunc)))
++        return JS_EXCEPTION;    /* js_cpool_own had no memory */
+     b = JS_VALUE_GET_PTR(bfunc);
+     if (b->func_kind == JS_FUNC_NORMAL)
+         kind = b->has_prototype ? 1 : 0;
+@@ -19724,7 +19778,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             pc += 4;
+             BREAK;
+         CASE(OP_push_const):
+-            *sp++ = js_dup(b->cpool[get_u32(pc)]);
++            *sp++ = js_dup(js_cpool_own(ctx, b, get_u32(pc)));
++            if (unlikely(JS_IsException(sp[-1])))
++                goto exception;
+             pc += 4;
+             BREAK;
+         CASE(OP_push_minus1):
+@@ -19747,10 +19803,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+             pc += 2;
+             BREAK;
+         CASE(OP_push_const8):
+-            *sp++ = js_dup(b->cpool[*pc++]);
++            *sp++ = js_dup(js_cpool_own(ctx, b, *pc++));
++            if (unlikely(JS_IsException(sp[-1])))
++                goto exception;
+             BREAK;
+         CASE(OP_fclosure8):
+-            *sp++ = js_closure(ctx, js_dup(b->cpool[*pc++]), var_refs, sf);
++            *sp++ = js_closure(ctx, js_dup(js_cpool_own(ctx, b, *pc++)),
++                               var_refs, sf);
+             if (unlikely(JS_IsException(sp[-1])))
+                 goto exception;
+             BREAK;
+@@ -20065,7 +20124,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
+ 
+         CASE(OP_fclosure):
+             {
+-                JSValue bfunc = js_dup(b->cpool[get_u32(pc)]);
++                JSValue bfunc = js_dup(js_cpool_own(ctx, b, get_u32(pc)));
+                 pc += 4;
+                 *sp++ = js_closure(ctx, bfunc, var_refs, sf);
+                 if (unlikely(JS_IsException(sp[-1])))
+@@ -41487,7 +41546,8 @@ static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
+  * string made again, for a tree that differs from the last realm's only
+  * in the realm its functions run in. A template is such a tree with no
+  * realm, and a clone of it is made of a JSFunctionBytecode a function
+- * and its constant pool: the code, the variable and closure tables, the
++ * (each when the one it is in first makes it) and its constant pool:
++ * the code, the variable and closure tables, the
+  * names and the positions are the template's, which each clone holds a
+  * reference to. Nothing writes to them once a function is made. A tree
+  * qualifies when its constants are values or functions, not objects (a
+@@ -41571,26 +41631,27 @@ static JSValue js_function_clone(JSContext *ctx, JSFunctionBytecode *t)
+     b->code_owner = t;
+     js_dup(JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, t));
+     b->cpool = t->cpool_count ? (void *)((uint8_t *)b + sizeof(*b)) : NULL;
+-    /* filled before anything can fail, so that freeing it frees them */
+-    for(i = 0; i < t->cpool_count; i++)
+-        b->cpool[i] = JS_UNDEFINED;
+     add_gc_object(ctx->rt, &b->header, JS_GC_OBJ_TYPE_FUNCTION_BYTECODE);
+-    for(i = 0; i < t->cpool_count; i++) {
+-        JSValueConst v = t->cpool[i];
++    /* the functions in it are the template's until one is wanted
++       (js_cpool_own) */
++    for(i = 0; i < t->cpool_count; i++)
++        b->cpool[i] = js_dup(t->cpool[i]);
++    return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
++}
+ 
+-        if (JS_VALUE_GET_TAG(v) == JS_TAG_FUNCTION_BYTECODE) {
+-            JSValue c = js_function_clone(ctx, JS_VALUE_GET_PTR(v));
++/* The template's function at idx of b's constants made b's own, in its
++   realm. */
++static no_inline int js_cpool_clone(JSContext *ctx, JSFunctionBytecode *b,
++                                    uint32_t idx)
++{
++    JSValue c = js_function_clone(b->realm ? b->realm : ctx,
++                                  JS_VALUE_GET_PTR(b->cpool[idx]));
+ 
+-            if (JS_IsException(c)) {
+-                JS_FreeValue(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b));
+-                return JS_EXCEPTION;
+-            }
+-            b->cpool[i] = c;
+-        } else {
+-            b->cpool[i] = js_dup(v);
+-        }
+-    }
+-    return JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, b);
++    if (JS_IsException(c))
++        return -1;
++    JS_FreeValue(ctx, b->cpool[idx]);
++    b->cpool[idx] = c;
++    return 0;
+ }
+ 
+ /* The template's tree made again for ctx's realm, as JS_ReadObject would
+@@ -43599,6 +43660,11 @@ static int js_compile_lazy_in(JSFunctionBytecode *b, int depth, int inner,
+ 
+         if (JS_VALUE_GET_TAG(v) != JS_TAG_FUNCTION_BYTECODE)
+             continue;
++        v = js_cpool_own(b->realm, b, i);
++        if (JS_IsException(v)) {
++            JS_FreeValue(b->realm, JS_GetException(b->realm));
++            continue;
++        }
+         c = JS_VALUE_GET_PTR(v);
+         if (c->lazy && !c->lazy->real) {
+             if (stop && stop(opaque)) {
+diff --git a/quickjs.h b/quickjs.h
+index 5a28da0..f3d942a 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -538,6 +538,13 @@ JS_EXTERN JSRuntime *JS_NewRuntime(void);
+ JS_EXTERN void JS_SetRuntimeInfo(JSRuntime *rt, const char *info);
+ /* use 0 to disable memory limit */
+ JS_EXTERN void JS_SetMemoryLimit(JSRuntime *rt, size_t limit);
++/* VitaSurf: asked for a new limit when an allocation would take what is held
++   to need, past limit. It gives limit back to refuse, and must not call into
++   the runtime. */
++typedef size_t JSMemoryLimitHook(JSRuntime *rt, size_t limit, size_t need,
++                                 void *opaque);
++JS_EXTERN void JS_SetMemoryLimitHook(JSRuntime *rt, JSMemoryLimitHook *hook,
++                                     void *opaque);
+ JS_EXTERN void JS_SetDumpFlags(JSRuntime *rt, uint64_t flags);
+ JS_EXTERN uint64_t JS_GetDumpFlags(JSRuntime *rt);
+ JS_EXTERN size_t JS_GetGCThreshold(JSRuntime *rt);

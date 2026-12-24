@@ -190,6 +190,8 @@ struct jsheap {
 	uint32_t closed_gc_runs;
 	/* the runtime's memory limit, in KB */
 	unsigned int limit_kb;
+	/* when it was last refused more (heap_limit_cb), or 0 */
+	uint64_t limit_refused_us;
 	/*
 	 * The prelude's function tree, and each unit's once one has run,
 	 * as templates for this runtime's realms (VitaSurf): see
@@ -21077,6 +21079,8 @@ static uint8_t used_display(jsthread *thread, struct dom_node *node,
 
 	if (item != NULL)
 		*item = false;
+	if (!pseudo)
+		display = box_display_of(node, display, true);
 	if (display == CSS_DISPLAY_NONE || display == CSS_DISPLAY_CONTENTS)
 		return display;
 	if (pos != CSS_POSITION_ABSOLUTE && pos != CSS_POSITION_FIXED) {
@@ -34491,6 +34495,49 @@ nserror js_newheap(int timeout, jsheap **heap)
 	return NSERROR_OK;
 }
 
+/* what a runtime's limit goes up by, and what of the heap that has to leave:
+ * the documents, their boxes and pictures are in the same heap */
+#define LIMIT_STEP_KB (16 * 1024)
+#define LIMIT_ROOM_KB (64 * 1024)
+
+/*
+ * A runtime at its memory limit (heap_start) is given more while the heap has
+ * plenty, to three quarters of it (VitaSurf). The limit keeps room for the
+ * rest of the browser, and a page made of script leaves most of that room
+ * unused: wired.com, whose scripts and eighteen frames need some 200 MB,
+ * emptied itself at 167 MB with half of the rest free.
+ */
+static size_t heap_limit_cb(JSRuntime *rt, size_t limit, size_t need,
+			    void *opaque)
+{
+	jsheap *heap = opaque;
+	uint64_t now = bind_now_us();
+	unsigned int most_kb = vita_heap_size_kb() / 4 * 3;
+	unsigned int limit_kb, free_kb;
+
+	/* asking walks the heap, and script that goes on after a refusal
+	 * is refused again at once */
+	if (heap->limit_refused_us != 0 &&
+	    now - heap->limit_refused_us < 1000000ULL) {
+		return limit;
+	}
+	limit_kb = (unsigned int)(need / 1024) + LIMIT_STEP_KB;
+	free_kb = vita_heap_free_kb();
+	if (need / 1024 > most_kb || limit_kb > most_kb ||
+	    free_kb < LIMIT_ROOM_KB + limit_kb -
+	    (unsigned int)(limit / 1024)) {
+		heap->limit_refused_us = now;
+		vita_log("qjs: script is at its memory limit of %u MB, with "
+			 "%u MB of the heap free",
+			 (unsigned int)(limit / 1048576), free_kb / 1024);
+		return limit;
+	}
+	heap->limit_kb = limit_kb;
+	vita_log("qjs: script memory limit raised to %u MB, %u MB of the heap "
+		 "being free", limit_kb / 1024, free_kb / 1024);
+	return (size_t)limit_kb * 1024;
+}
+
 /* make a heap's runtime, if it has none yet */
 static nserror heap_start(jsheap *ret)
 {
@@ -34549,6 +34596,7 @@ static nserror heap_start(jsheap *ret)
 		}
 		JS_SetMemoryLimit(ret->rt, limit);
 		ret->limit_kb = (unsigned int)(limit / 1024);
+		JS_SetMemoryLimitHook(ret->rt, heap_limit_cb, ret);
 		/*
 		 * A cycle collection walks everything live, and QuickJS
 		 * ran the next once the heap was half again what the last
