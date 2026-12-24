@@ -1,0 +1,65 @@
+<!doctype html><meta charset=utf-8><title>Used values read back at once</title>
+<!-- getComputedStyle gives margins, padding, offsets and sizes in percent, or
+auto, as the lengths layout makes of them, for the page as a script has just
+left it, and as they were written for a box that has none: every answer
+Chrome's. They had been those of the layout before. -->
+<style>.n{display:none}#w{width:400px;height:100px;position:relative}p,div{margin:0}</style>
+<div id=w><p id=a class=n style="margin:7px 10% auto 2.5px;padding:3px 5%;width:50%;height:10px"></p>
+<p id=b style="margin:7.5px 10%;padding:0.5px;width:50%;height:10px"></p>
+<b id=c style="margin:7px 10%;padding:1px 5%">z</b>
+<p id=d style="margin:0 auto;width:100px;height:4px"></p>
+<p id=e style="position:absolute;width:20px;height:20px"></p></div>
+<script>
+var out = 0;
+function is(name, got, want) {
+ console.log(got === want ? 'PASS ' + name : 'FAIL ' + name + ': ' + got + ' for ' + want);
+}
+function $(id) { return document.getElementById(id); }
+function read(id, names) {
+ var s = getComputedStyle($(id));
+ return names.split(' ').map(function(n) { return s[n]; }).join(' | ');
+}
+onload = function() { setTimeout(function() {
+ is('a hidden box', read('a', 'margin marginLeft paddingRight width height'),
+  '7px 10% auto 2.5px | 2.5px | 5% | 50% | 10px');
+ is('percentages and fractions', read('b', 'margin marginRight padding width'), '7.5px 40px | 40px | 0.5px | 200px');
+ is('an inline', read('c', 'margin paddingLeft width height'), '7px 10% | 5% | auto | auto');
+ is('auto margins', read('d', 'marginLeft margin'), '150px | 0px 150px');
+ $('b').style.margin = '1px 20%';
+ is('a margin just set', read('b', 'margin marginLeft'), '1px 80px | 80px');
+ $('b').style.padding = '10%';
+ is('padding just set', read('b', 'paddingTop paddingLeft'), '40px | 40px');
+ $('b').style.padding = 'calc(5% + 3px)';
+ is('and as a sum', read('b', 'paddingLeft'), '23px');
+ $('d').style.width = '50px';
+ is('auto margins of a new width', read('d', 'marginLeft marginRight'), '175px | 175px');
+ $('c').style.margin = '0 30%';
+ is('an inline just set', read('c', 'marginLeft'), '30%');
+ $('d').style.cssText = 'position:relative;top:10%;left:25%';
+ is('relative offsets', read('d', 'top bottom left right'), '10px | -10px | 100px | -100px');
+ $('e').style.left = '10%';
+ $('e').style.right = '50%';
+ $('e').style.top = 'calc(10% + 1px)';
+ is('absolute offsets', read('e', 'left right top bottom'), '40px | 200px | 11px | 69px');
+ $('a').style.display = 'block';
+ is('shown', read('a', 'marginLeft marginRight marginBottom paddingLeft width'), '2.5px | 40px | 0px | 20px | 200px');
+ var n = document.createElement('p');
+ n.style.margin = '5% 3px';
+ is('not in the page', getComputedStyle(n).marginTop, '');
+ $('w').appendChild(n);
+ is('put in it', getComputedStyle(n).margin, '20px 3px');
+ is('by the names of either axis', getComputedStyle(n).marginBlockStart + ' ' + getComputedStyle(n).marginInline, '20px 3px');
+ $('w').innerHTML = '<div id=f style="display:flex;width:300px"><p id=g style="width:200px">g</p><p id=h style="width:200px">h</p></div><p id=i style="max-width:100px;padding:5px">i</p>';
+ $('g').offsetWidth;
+ $('g').style.width = '400px';
+ is('a flex item given more than there is', read('g', 'width'), '200px');
+ $('i').style.width = '500px';
+ is('a width past the greatest', read('i', 'width'), '100px');
+ $('i').style.boxSizing = 'border-box';
+ $('i').style.width = '50px';
+ is('a border box', read('i', 'width paddingLeft'), '50px | 5px');
+ $('i').style.cssText = 'letter-spacing:calc(3 * .5px);word-spacing:clamp(1px, 4px, 2px);text-indent:calc(10% + 2px);min-width:calc(1px + 5%)';
+ is('sums', read('i', 'letterSpacing wordSpacing textIndent minWidth'), '1.5px | 2px | calc(10% + 2px) | calc(5% + 1px)');
+ console.log('computed-used-values: done');
+}, 100); };
+</script>

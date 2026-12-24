@@ -20170,6 +20170,47 @@ static void sm_motion_list(char *buf, size_t len, lwc_string *text,
 }
 
 /** A length as a browser reports it: px, or a percentage kept as one. */
+/** A sum of a percentage and a length, from what it is of nothing and of
+ * 10000 pixels. */
+static void sm_sum(char *buf, size_t len, int of_0, int of_10000,
+		css_fixed per)
+{
+	css_fixed px = FDIV(INTTOFIX(of_0), per);
+	char ps[24], ls[24];
+
+	sm_number(ps, sizeof(ps), FDIV(INTTOFIX(of_10000 - of_0),
+			INTTOFIX(100)));
+	sm_number(ls, sizeof(ls), px < 0 ? -px : px);
+	if (px == 0)
+		snprintf(buf, len, "%s%%", ps);
+	else
+		snprintf(buf, len, "calc(%s%% %c %spx)", ps,
+				px < 0 ? '-' : '+', ls);
+}
+
+/** The value of a property that is a calc(), which only its accessor in pixels
+ * can say (VitaSurf): each had read back as 0px. */
+static void sm_calc(char *buf, size_t len, const css_computed_style *s,
+		const css_unit_ctx *uctx, uint8_t (*px_fn)(
+			const css_computed_style *, const css_unit_ctx *, int,
+			int *))
+{
+	css_fixed per = css_unit_len2device_px(s, uctx, INTTOFIX(1),
+			CSS_UNIT_PX);
+	int a = 0, b = 0;
+
+	if (per > 0) {
+		px_fn(s, uctx, 0, &a);
+		px_fn(s, uctx, 10000, &b);
+	}
+	if (a != b) {
+		sm_sum(buf, len, a, b, per);
+	} else {
+		sm_number(buf, len, per > 0 ? FDIV(INTTOFIX(a), per) : 0);
+		strncat(buf, "px", len - strlen(buf) - 1);
+	}
+}
+
 static void sm_length(char *buf, size_t len, const css_computed_style *s,
 		const css_unit_ctx *uctx, css_fixed v, css_unit unit)
 {
@@ -20191,24 +20232,13 @@ static void sm_length(char *buf, size_t len, const css_computed_style *s,
 				CSS_UNIT_PX);
 
 		if (!css_computed_expr_px(s, uctx, -1, v, &a)) {
-			css_fixed pct, px;
-			char ps[24], ls[24];
-
 			if (per <= 0 ||
 			    !css_computed_expr_px(s, uctx, 0, v, &a) ||
 			    !css_computed_expr_px(s, uctx, 10000, v, &b)) {
 				snprintf(buf, len, "0px");
 				return;
 			}
-			pct = FDIV(INTTOFIX(b - a), INTTOFIX(100));
-			px = FDIV(INTTOFIX(a), per);
-			sm_number(ps, sizeof(ps), pct);
-			sm_number(ls, sizeof(ls), px < 0 ? -px : px);
-			if (px == 0)
-				snprintf(buf, len, "%s%%", ps);
-			else
-				snprintf(buf, len, "calc(%s%% %c %spx)", ps,
-						px < 0 ? '-' : '+', ls);
+			sm_sum(buf, len, a, b, per);
 			return;
 		}
 	}
@@ -20439,12 +20469,41 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
 		const css_computed_style *s, const css_unit_ctx *uctx,
 		sm_len_fn fn, uint8_t set, const char *other)
 {
+	static const struct {
+		sm_len_fn fn;
+		uint8_t (*in_px)(const css_computed_style *,
+				const css_unit_ctx *, int, int *);
+	} px[] = {
+		{ css_computed_bottom, css_computed_bottom_px },
+		{ css_computed_column_gap, css_computed_column_gap_px },
+		{ css_computed_column_width, css_computed_column_width_px },
+		{ css_computed_left, css_computed_left_px },
+		{ css_computed_max_height, css_computed_max_height_px },
+		{ css_computed_max_width, css_computed_max_width_px },
+		{ css_computed_min_height, css_computed_min_height_px },
+		{ css_computed_min_width, css_computed_min_width_px },
+		{ css_computed_right, css_computed_right_px },
+		{ css_computed_row_gap, css_computed_row_gap_px },
+		{ css_computed_top, css_computed_top_px },
+	};
 	css_fixed v = 0;
 	css_unit u = CSS_UNIT_PX;
 	char buf[SM_BUF];
+	size_t i;
+	int zero = 0;
 
 	uint8_t type = fn(s, &v, &u);
 
+	/* a calc() is 0, or as if it were not set, but to the other */
+	if (v == 0)
+		for (i = 0; i < sizeof(px) / sizeof(px[0]); i++)
+			if (px[i].fn == fn &&
+					px[i].in_px(s, uctx, 0, &zero) == set) {
+				sm_calc(buf, sizeof(buf), s, uctx,
+						px[i].in_px);
+				sm_set(ctx, obj, name, buf);
+				return;
+			}
 	if (type == set) {
 		sm_length(buf, sizeof(buf), s, uctx, v, u);
 		sm_set(ctx, obj, name, buf);
@@ -21668,6 +21727,148 @@ static size_t sm_dashed(const char *name, char *out, size_t size)
 	return n;
 }
 
+/** A margin or padding of a style as a page reads it back: 0 to 3 the margins
+ * from the top round, 4 to 7 the padding (VitaSurf). */
+static const char *const sm_side_name[8] = { "marginTop", "marginRight",
+	"marginBottom", "marginLeft", "paddingTop", "paddingRight",
+	"paddingBottom", "paddingLeft" };
+static const bm_px_fn sm_side_px[8] = { css_computed_margin_top_px,
+	css_computed_margin_right_px, css_computed_margin_bottom_px,
+	css_computed_margin_left_px, css_computed_padding_top_px,
+	css_computed_padding_right_px, css_computed_padding_bottom_px,
+	css_computed_padding_left_px };
+
+/**
+ * Write one that is a length whatever the layout.
+ *
+ * \return  false if it is auto or has a percentage, written as that, which a
+ *          box that is laid out has a used value for
+ */
+static bool sm_side(char *buf, size_t len, const css_computed_style *s,
+		const css_unit_ctx *uctx, int side)
+{
+	static const bm_len_fn fn[8] = { css_computed_margin_top,
+		css_computed_margin_right, css_computed_margin_bottom,
+		css_computed_margin_left, css_computed_padding_top,
+		css_computed_padding_right, css_computed_padding_bottom,
+		css_computed_padding_left };
+	css_fixed v = 0;
+	css_unit u = CSS_UNIT_PX;
+	uint8_t type = fn[side](s, &v, &u);
+
+	if (side < 4 && type == CSS_MARGIN_AUTO) {
+		snprintf(buf, len, "auto");
+		return false;
+	}
+	/* a calc() reads as nothing but in pixels */
+	if (v == 0 && u == CSS_UNIT_PX)
+		sm_calc(buf, len, s, uctx, sm_side_px[side]);
+	else
+		sm_length(buf, len, s, uctx, v, u);
+	return strchr(buf, '%') == NULL;
+}
+
+/** Whether any of those asked for, all where there is no name, needs one. */
+static bool sm_sides_used(const css_computed_style *s, const css_unit_ctx *uctx,
+		const char *want)
+{
+	char buf[80];
+	int side;
+
+	for (side = 0; side < 8; side++)
+		if ((want == NULL || strcmp(want, sm_side_name[side]) == 0) &&
+				!sm_side(buf, sizeof(buf), s, uctx, side))
+			return true;
+	return false;
+}
+
+/**
+ * Whether a width or height that is a length is what the element will be laid
+ * out as (VitaSurf): not an inline's or a cell's, nor one a least or greatest
+ * size may hold, or a flex or grid container may stretch or shrink.
+ */
+static bool sm_size_stands(jsthread *thread, struct dom_node *node,
+		const css_computed_style *s, bool height)
+{
+	css_fixed v = 0;
+	css_unit u = CSS_UNIT_PX;
+	uint8_t display = css_computed_display(s, false);
+	uint8_t pos = css_computed_position(s);
+	struct dom_node *up = NULL;
+	struct box *in = NULL;
+
+	if (display == CSS_DISPLAY_NONE)
+		return true;
+	if (display == CSS_DISPLAY_INLINE && layout_current(thread))
+		in = box_for_node(node);
+	if ((display == CSS_DISPLAY_INLINE && (in == NULL ||
+			(in->flags & (IS_REPLACED | REPLACE_DIM | IFRAME)) ==
+				0)) ||
+			(display >= CSS_DISPLAY_TABLE_ROW_GROUP &&
+			 display <= CSS_DISPLAY_TABLE_CAPTION))
+		return false;
+	in = NULL;
+	if (height ? css_computed_max_height(s, &v, &u) !=
+				CSS_MAX_HEIGHT_NONE :
+			css_computed_max_width(s, &v, &u) != CSS_MAX_WIDTH_NONE)
+		return false;
+	v = 0;
+	if (height ? css_computed_min_height(s, &v, &u) == CSS_MIN_HEIGHT_SET :
+			css_computed_min_width(s, &v, &u) == CSS_MIN_WIDTH_SET)
+		if (v != 0)
+			return false;
+	if (pos == CSS_POSITION_ABSOLUTE || pos == CSS_POSITION_FIXED ||
+			!layout_current(thread))
+		return true;
+	if (dom_node_get_parent_node(node, &up) == DOM_NO_ERR && up != NULL) {
+		in = box_for_node(up);
+		dom_node_unref(up);
+	}
+	return in == NULL || (in->type != BOX_FLEX &&
+			in->type != BOX_INLINE_FLEX);
+}
+
+/** The used value of one sm_side could not say, from the element's box: the
+ * share of its container's width a percentage is, or what layout made of
+ * auto. */
+static int sm_side_used(const struct box *box, const css_unit_ctx *uctx,
+		int side)
+{
+	const struct box *in = box->parent;
+	uint8_t pos = css_computed_position(box->style);
+	int px = side < 4 ? box->margin[side] : box->padding[side - 4];
+
+	while (in != NULL && (in->type == BOX_INLINE_CONTAINER ||
+			in->type == BOX_FLOAT_LEFT ||
+			in->type == BOX_FLOAT_RIGHT))
+		in = in->parent;
+	/* a block's right margin is what is left over in layout, whatever it
+	 * was given */
+	if (side == 1 && in != NULL && in->width >= 0 &&
+			in->width != UNKNOWN_WIDTH &&
+			pos != CSS_POSITION_ABSOLUTE &&
+			pos != CSS_POSITION_FIXED) {
+		int given = 0;
+
+		if (sm_side_px[side](box->style, uctx, in->width, &given) ==
+				CSS_MARGIN_SET)
+			px = given;
+	}
+	return px == INT_MIN ? 0 : px;
+}
+
+/** Whether a box has margins and padding a layout gives lengths: not an
+ * inline's, which stay as they were written. */
+static bool sm_side_box(const struct box *box)
+{
+	return box != NULL && box->style != NULL &&
+			(box->flags & DISPLAY_CONTENTS) == 0 &&
+			(box->type != BOX_INLINE || box->object != NULL ||
+			 box->gadget != NULL || (box->flags & (IS_REPLACED |
+				REPLACE_DIM | IFRAME)) != 0) &&
+			box->width != UNKNOWN_WIDTH;
+}
+
 static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -21687,6 +21888,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	const css_select_results *owned = NULL;
 	css_unit_ctx local_uctx;
 	const char *want = NULL;
+	bool pseudo = false, sides;
 
 	(void)this_val;
 	if (argc < 1 || thread == NULL || thread->htmlc == NULL)
@@ -21753,6 +21955,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				return JS_NULL;
 			}
 			s = r->styles[which];
+			pseudo = true;
 		}
 	}
 	uctx = owned != NULL ? fresh_uctx(thread, node, &local_uctx) :
@@ -21760,12 +21963,57 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	if (argc > 2 && JS_IsString(argv[2])) {
 		want = JS_ToCString(ctx, argv[2]);
 	}
+	sides = want == NULL || strncmp(want, "margin", 6) == 0 ||
+			strncmp(want, "padding", 7) == 0;
+	/* a margin or padding in percent, or auto, is what layout makes of it,
+	 * so the page is laid out first if it has changed since, as a browser
+	 * does: it had read as before the change */
+	if (sides && !pseudo && owned != NULL && sm_sides_used(s, uctx, want)) {
+		layout_flush_node(thread, node);
+		box = layout_current(thread) ? box_for_node(node) : NULL;
+		if (box != NULL && box->style != NULL && !style_stale(thread)) {
+			owned = NULL;
+			s = box->style;
+			uctx = &thread->htmlc->unit_len_ctx;
+		} else {
+			box = NULL;
+			owned = select_without_box(thread, node);
+			s = owned != NULL ?
+				owned->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+			if (s == NULL) {
+				if (want != NULL)
+					JS_FreeCString(ctx, want);
+				return JS_NULL;
+			}
+			uctx = fresh_uctx(thread, node, &local_uctx);
+		}
+	}
 	if (want != NULL) {
 		sm_want = want;
 		sm_got = JS_UNDEFINED;
 		obj = JS_UNDEFINED;
 	} else {
 		obj = JS_NewObject(ctx);
+	}
+
+	if (sides) {
+		bool laid = !pseudo && layout_current(thread) &&
+				sm_side_box(box_for_node(node));
+		int side;
+
+		for (side = 0; side < 8; side++) {
+			if (want != NULL &&
+					strcmp(want, sm_side_name[side]) != 0)
+				continue;
+			if (!sm_side(buf, sizeof(buf), s, uctx, side) && laid)
+				snprintf(buf, sizeof(buf), "%dpx",
+					sm_side_used(box_for_node(node),
+						&thread->htmlc->unit_len_ctx,
+						side));
+			sm_set(ctx, obj, sm_side_name[side], buf);
+		}
+		if (want != NULL)
+			goto out;
 	}
 
 	/* the font, which em and line-height resolve against */
@@ -21928,8 +22176,9 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		/* a word is the answer of what is not laid out alone */
 		bool none = css_computed_display(s, false) == CSS_DISPLAY_NONE;
 
-		if (type == CSS_WIDTH_SET &&
-		    lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC) {
+		if (type == CSS_WIDTH_SET && (none ||
+		    (lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC &&
+		     (pseudo || sm_size_stands(thread, node, s, false))))) {
 			sm_length(buf, sizeof(buf), s, uctx, lv, lu);
 			sm_set(ctx, obj, "width", buf);
 		} else if (none && sm_size_word(type) != NULL) {
@@ -21938,8 +22187,9 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		lv = 0;
 		lu = CSS_UNIT_PX;
 		type = css_computed_height(s, &lv, &lu);
-		if (type == CSS_HEIGHT_SET &&
-		    lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC) {
+		if (type == CSS_HEIGHT_SET && (none ||
+		    (lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC &&
+		     (pseudo || sm_size_stands(thread, node, s, true))))) {
 			sm_length(buf, sizeof(buf), s, uctx, lv, lu);
 			sm_set(ctx, obj, "height", buf);
 		} else if (none && sm_size_word(type) != NULL) {
@@ -22220,17 +22470,34 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	SM_ENUM("overflowWrap", sm_overflow_wrap,
 			css_computed_overflow_wrap(s));
 	SM_ENUM("wordWrap", sm_overflow_wrap, css_computed_overflow_wrap(s));
-	sm_len_prop(ctx, obj, "letterSpacing", s, uctx,
-			css_computed_letter_spacing, CSS_LETTER_SPACING_SET,
-			"normal");
-	sm_len_prop(ctx, obj, "wordSpacing", s, uctx,
-			css_computed_word_spacing, CSS_WORD_SPACING_SET, "0px");
+	{
+		/* no letter-spacing is normal, as it is of 0 */
+		css_fixed per = css_unit_len2device_px(s, uctx, INTTOFIX(1),
+				CSS_UNIT_PX);
+		int word;
+
+		for (word = 0; word < 2; word++) {
+			css_fixed px = per <= 0 ? 0 :
+					FDIV(css_computed_text_spacing(s, uctx,
+						word != 0), per);
+
+			sm_number(buf, sizeof(buf), px);
+			strncat(buf, "px", sizeof(buf) - strlen(buf) - 1);
+			sm_set(ctx, obj, word ? "wordSpacing" :
+					"letterSpacing", px == 0 && !word ?
+					"normal" : buf);
+		}
+	}
 	{
 		/* the length, then its hanging and each-line */
 		uint8_t mode = css_computed_text_indent_mode(s);
 		size_t n;
 
 		if (css_computed_text_indent(s, &v, &u) ==
+				CSS_TEXT_INDENT_SET && v == 0 && u == CSS_UNIT_PX)
+			sm_calc(buf, sizeof(buf), s, uctx,
+					css_computed_text_indent_px);
+		else if (css_computed_text_indent(s, &v, &u) ==
 				CSS_TEXT_INDENT_SET)
 			sm_length(buf, sizeof(buf), s, uctx, v, u);
 		else
@@ -22941,6 +23208,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 					lwc_string_length(kept));
 		}
 	}
+out:
 	if (want != NULL) {
 		JSValue got = sm_got;
 

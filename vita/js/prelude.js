@@ -2386,7 +2386,8 @@ var CS_MORE={};
  'maskImage maskSize maskPosition borderImageSource borderImageSlice borderImageWidth '+
  'borderImageOutset borderImageRepeat strokeDasharray positionTryFallbacks '+
  'transformOrigin gridTemplateColumns gridTemplateRows gridTemplateAreas '+
- 'gridAutoColumns gridAutoRows gridColumnStart gridColumnEnd gridRowStart gridRowEnd'
+ 'gridAutoColumns gridAutoRows gridColumnStart gridColumnEnd gridRowStart gridRowEnd '+
+ 'marginTop marginRight marginBottom marginLeft paddingTop paddingRight paddingBottom paddingLeft'
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
 var CS_GOT={},CS_GOT_N=0;
 function csState(cs){
@@ -2447,23 +2448,36 @@ function csFromSt(st,k){
    negated when one is auto, 0px when both are. The cascade's auto, and
    a calc() it could not write, had been given back as they were. */
 var CS_OFFSET={top:'bottom',bottom:'top',left:'right',right:'left'};
+var CS_SUM=/^(?:calc\()?(-?[\d.]+)%(?: ([-+]) ([\d.]+)px\))?$/;
+/* a percentage, and a length with it, of a size */
+function csShare(v,of){
+ var m=CS_SUM.exec(v);
+ return m?Math.round((of*m[1]/100+(m[3]?(m[2]==='-'?-m[3]:+m[3]):0))*1000)/1000+'px':v;}
+/* one of the block a box in the flow is in */
+function csOfBlock(el,k,v){
+ var p=el,c,z;
+ if(!CS_SUM.test(v))return v;
+ do p=p.parentElement;while(p&&/^(inline|contents)$/.test(csGet(computedStyle(p),'display')));
+ if(!p)return v;
+ c=computedStyle(p);
+ z=k==='left'||k==='right'?p.clientWidth-parseFloat(csGet(c,'paddingLeft'))-parseFloat(csGet(c,'paddingRight')):
+  p.clientHeight-parseFloat(csGet(c,'paddingTop'))-parseFloat(csGet(c,'paddingBottom'));
+ return csShare(v,z);}
 function csOffset(cs,s,k){
- var el=s.el,pos,a,o,r,cb,cr,x0,y0,w,h,m,v;
+ var el=s.el,pos,a,o,r,cb,cr,x0,y0,w,h,m,v,over;
  if(s.pb||!el||el.nodeType!==1)return undefined;
  pos=csGet(cs,'position');
  if(pos==='relative'||pos==='sticky'){
   a=csMore(s,k);o=csMore(s,CS_OFFSET[k]);
-  if(a!=='auto')return undefined;
+  if(a!=='auto')return csOfBlock(el,k,a);
   if(o==='auto')return '0px';
-  return /^-?[\d.]+px$/.test(o)?(-parseFloat(o))+'px':undefined;}
+  o=csOfBlock(el,k,o);
+  return /^-?[\d.]+px$/.test(o)?(-parseFloat(o)||0)+'px':undefined;}
  if((pos!=='absolute'&&pos!=='fixed')||csGet(cs,'display')==='none'||!el.isConnected)return undefined;
- /* an over-constrained axis (both insets and the axis size all set) keeps
-    the cascade's value, as Chrome does, where CSS 2.1 ignores one inset for
-    layout: a used value recomputed from the box would report the ignored
-    side far across the containing block (VitaSurf) */
- {var oppI=csMore(s,CS_OFFSET[k]),selfI=csMore(s,k),
-   szI=csMore(s,(k==='left'||k==='right')?'width':'height');
-  if(selfI&&selfI!=='auto'&&oppI&&oppI!=='auto'&&szI&&szI!=='auto')return selfI;}
+ /* one that is set is what it was set to, of its containing block, as in
+    Chrome, whatever an over-constrained box made of it (VitaSurf) */
+ o=csMore(s,k);
+ if(o&&o!=='auto'){if(o.indexOf('%')<0)return o;over=o;}
  r=el.getBoundingClientRect();
  m=function(n){return parseFloat(csGet(cs,'margin'+n))||0;};
  cb=pos==='fixed'?null:el.offsetParent;
@@ -2471,6 +2485,7 @@ function csOffset(cs,s,k){
  if(cb){cr=cb.getBoundingClientRect();x0=cr.left+cb.clientLeft;y0=cr.top+cb.clientTop;w=cb.clientWidth;h=cb.clientHeight;}
  else{x0=pos==='fixed'?0:-(W.scrollX||0);y0=pos==='fixed'?0:-(W.scrollY||0);
   w=viewport();h=w[3];w=w[2];}
+ if(over)return csShare(over,k==='left'||k==='right'?w:h);
  switch(k){
  case 'left':v=r.left-m('Left')-x0;break;
  case 'top':v=r.top-m('Top')-y0;break;
@@ -2573,7 +2588,7 @@ var CS_ALIAS={gridGap:'gap',gridRowGap:'rowGap',gridColumnGap:'columnGap',
   CS_ALIAS['webkit'+k.charAt(0).toUpperCase()+k.slice(1)]=k;});
 /* shorthands getComputedStyle reports, assembled from the longhands the
    cascade gives (VitaSurf) */
-var CS_SHORTHAND={flex:1,inset:1,font:1,transition:1,animation:1,transitionShort:1,
+var CS_SHORTHAND={margin:1,padding:1,flex:1,inset:1,font:1,transition:1,animation:1,transitionShort:1,
  borderTop:1,borderRight:1,borderBottom:1,borderLeft:1,columnRule:1,columns:1,flexFlow:1,
  listStyle:1,background:1,gridArea:1,gridRow:1,gridColumn:1,gridTemplate:1,grid:1,
  insetBlock:1,insetInline:1,marginBlock:1,marginInline:1,paddingBlock:1,paddingInline:1,
@@ -2673,6 +2688,8 @@ function csCollapse4(t,r,b,l){
  return t+' '+r+' '+b+' '+l;}
 function csShorthand(cs,k){
  var g=function(n){return csGet(cs,n);},s,st,v,w,sz,lh,fam;
+ if(k==='margin'||k==='padding')return (s=g(k+'Top'))===undefined?s:
+  csCollapse4(s,g(k+'Right'),g(k+'Bottom'),g(k+'Left'));
  if(k==='flex')return g('flexGrow')+' '+g('flexShrink')+' '+g('flexBasis');
  if(k==='inset')return csCollapse4(g('top'),g('right'),g('bottom'),g('left'));
  if(k==='font'){
@@ -2872,11 +2889,19 @@ function csNames(cs){
   add('width');add('height');
   names.sort();}
  return s.names=names;}
+var CS_REPLACED=/^(IMG|CANVAS|VIDEO|AUDIO|IFRAME|EMBED|OBJECT|SVG|INPUT|SELECT|TEXTAREA|BUTTON|METER|PROGRESS)$/i;
 function csSize(cs,i){
  var el=cs._cs.el,b;
  if(!el||el.nodeType!==1||typeof NV.__vitaBox!=='function')return 'auto';
+ /* an inline has none, where a script asks for its offsetWidth instead */
+ if(csGet(cs,'display')==='inline'&&!CS_REPLACED.test(el.tagName))return 'auto';
  b=NV.__vitaBox(el);
- return b?b[i]+'px':'auto';}
+ if(!b)return 'auto';
+ /* the content box, or the border box where that is what is sized: it had
+    been the padding box, and jQuery's width() an element's and its padding */
+ if(csGet(cs,'boxSizing')==='border-box')return b[i-2]+'px';
+ return Math.max(0,b[i]-(parseFloat(csGet(cs,i===4?'paddingLeft':'paddingTop'))|0)-
+  (parseFloat(csGet(cs,i===4?'paddingRight':'paddingBottom'))|0))+'px';}
 /* a computed declaration's getPropertyValue */
 function csValue(cs,n){
  var s,el,v;
