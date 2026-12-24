@@ -19966,70 +19966,33 @@ static void sm_collapse4(char *buf, size_t len, char v[4][32])
 
 static void sm_colour(char *buf, size_t len, css_color c);
 
-/* Reserialise the filter functions libcss folded into its internal spec
- * (VitaSurf; see html_paint_filter_parse): blur() from b=, drop-shadow()
- * from s=, opacity() from a=. A colour-matrix filter (m=, from brightness,
- * contrast, grayscale and the like) cannot be decomposed and is left out,
- * so a filter of those alone reads "none". */
-static void sm_filter(char *buf, size_t len, const char *spec)
+/* A filter list as libcss keeps it for a script (VitaSurf; the end of the
+ * string select/filter.h writes): already as a browser reports it but for a
+ * shadow's colour, whose eight digits are the alpha and the channels, or 1
+ * for the element's own. */
+static void sm_filter(char *buf, size_t len, const char *spec, css_color own)
 {
-	const char *p = spec;
+	const char *p = strstr(spec, ";t=");
 	size_t n = 0;
 
-	buf[0] = '\0';
-	while (p != NULL && *p != '\0') {
-		char *end;
+	for (p = p != NULL ? p + 3 : ""; *p != '\0' && n + 1 < len; ) {
+		if (*p == '#') {
+			char *end;
+			css_color c = (css_color) strtoul(p + 1, &end, 16);
+			char text[48];
 
-		if (p[0] == 'b' && p[1] == '=') {
-			long b = strtol(p + 2, &end, 10);
-
-			n = strlen(buf);
-			snprintf(buf + n, len - n, "%sblur(%ldpx)",
-					n > 0 ? " " : "", b < 0 ? 0 : b);
+			sm_colour(text, sizeof(text),
+					c == 0x00000001 ? own : c);
+			n += snprintf(buf + n, len - n, "%s", text);
+			if (n >= len)
+				n = len - 1;
 			p = end;
-		} else if (p[0] == 's' && p[1] == '=') {
-			long sx, sy, sb;
-			unsigned long col;
-			char cbuf[48];
-
-			p += 2;
-			sx = strtol(p, &end, 10); p = end; if (*p == ',') p++;
-			sy = strtol(p, &end, 10); p = end; if (*p == ',') p++;
-			sb = strtol(p, &end, 10); p = end; if (*p == ',') p++;
-			col = strtoul(p, &end, 16); p = end;
-			sm_colour(cbuf, sizeof(cbuf), (css_color) col);
-			n = strlen(buf);
-			snprintf(buf + n, len - n,
-					"%sdrop-shadow(%s %ldpx %ldpx %ldpx)",
-					n > 0 ? " " : "", cbuf, sx, sy,
-					sb < 0 ? 0 : sb);
-		} else if (p[0] == 'a' && p[1] == '=') {
-			long a = strtol(p + 2, &end, 10);
-
-			if (a < 4096) {
-				char ab[32];
-
-				sm_number(ab, sizeof(ab),
-						FDIV(INTTOFIX(a), INTTOFIX(4096)));
-				n = strlen(buf);
-				snprintf(buf + n, len - n, "%sopacity(%s)",
-						n > 0 ? " " : "", ab);
-			}
-			p = end;
-		} else if (p[0] == 'm' && p[1] == '=') {
-			/* a colour matrix we cannot name */
-			p += 2;
-			while (*p != '\0' && *p != ';')
-				p++;
 		} else {
-			break;
+			buf[n++] = *p++;
 		}
-		if (*p == ';')
-			p++;
-		else
-			break;
 	}
-	if (buf[0] == '\0')
+	buf[n] = '\0';
+	if (n == 0)
 		strcpy(buf, "none");
 }
 
@@ -22536,50 +22499,55 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	}
 	sm_background_list(ctx, obj, "backgroundSize", s, uctx, SM_BG_SIZE);
 
-	/* box-shadow (the first shadow libcss keeps): colour x y blur spread */
+	/* box-shadow: colour x y blur spread, one after another */
 	{
-		css_fixed x = 0, y = 0, blur = 0, spread = 0;
-		css_unit xu = CSS_UNIT_PX, yu = CSS_UNIT_PX, blu = CSS_UNIT_PX,
-			spu = CSS_UNIT_PX;
-		css_color sc = 0;
-		uint8_t sh = css_computed_box_shadow(s, &x, &xu, &y, &yu,
-				&blur, &blu, &spread, &spu, &sc);
+		css_shadow list[CSS_SHADOWS_MAX];
+		int i, k, n = css_computed_box_shadows(s, list);
+		char all[CSS_SHADOWS_MAX * 80];
+		size_t at = 0;
 
-		if (sh == CSS_BOX_SHADOW_SET || sh == CSS_BOX_SHADOW_INSET) {
-			char cbuf[48], xb[32], yb[32], bb2[32], sb[32];
+		strcpy(all, "none");
+		for (i = 0; i < n; i++) {
+			char part[48];
 
 			/* currentColor is kept as a sentinel */
-			if (sc == 0x00000001)
-				css_computed_color(s, &sc);
-			sm_colour(cbuf, sizeof(cbuf), sc);
-			sm_length(xb, sizeof(xb), s, uctx, x, xu);
-			sm_length(yb, sizeof(yb), s, uctx, y, yu);
-			sm_length(bb2, sizeof(bb2), s, uctx, blur, blu);
-			sm_length(sb, sizeof(sb), s, uctx, spread, spu);
-			snprintf(buf, sizeof(buf), "%s %s %s %s %s%s", cbuf, xb,
-					yb, bb2, sb, sh == CSS_BOX_SHADOW_INSET ?
-					" inset" : "");
-			sm_set(ctx, obj, "boxShadow", buf);
-		} else {
-			sm_set(ctx, obj, "boxShadow", "none");
+			if (list[i].colour == 0x00000001)
+				css_computed_color(s, &list[i].colour);
+			sm_colour(part, sizeof(part), list[i].colour);
+			at += snprintf(all + at, sizeof(all) - at, "%s%s",
+					i > 0 ? ", " : "", part);
+			for (k = 0; k < 4 && at < sizeof(all); k++) {
+				sm_length(part, sizeof(part), s, uctx,
+						list[i].length[k],
+						list[i].unit[k]);
+				at += snprintf(all + at, sizeof(all) - at,
+						" %s", part);
+			}
+			if (list[i].inset && at < sizeof(all))
+				at += snprintf(all + at, sizeof(all) - at,
+						" inset");
+			if (at >= sizeof(all))
+				break;
 		}
+		sm_set(ctx, obj, "boxShadow", all);
 	}
-	/* filter / backdrop-filter: libcss folds a filter list into an
-	 * internal spec (see html_paint_filter_parse); blur() and
-	 * drop-shadow() can be recovered, a colour-matrix filter
-	 * (brightness, contrast and the like) cannot and reads none */
+	/* filter / backdrop-filter */
 	{
 		lwc_string *fs = NULL;
+		css_color own = 0xff000000;
 
+		css_computed_color(s, &own);
 		if (css_computed_filter(s, &fs) == CSS_FILTER_SET && fs != NULL)
-			sm_filter(buf, sizeof(buf), lwc_string_data(fs));
+			sm_filter(buf, sizeof(buf),
+					lwc_string_data(fs), own);
 		else
 			strcpy(buf, "none");
 		sm_set(ctx, obj, "filter", buf);
 		fs = NULL;
 		if (css_computed_backdrop_filter(s, &fs) ==
 				CSS_BACKDROP_FILTER_SET && fs != NULL)
-			sm_filter(buf, sizeof(buf), lwc_string_data(fs));
+			sm_filter(buf, sizeof(buf),
+					lwc_string_data(fs), own);
 		else
 			strcpy(buf, "none");
 		sm_set(ctx, obj, "backdropFilter", buf);

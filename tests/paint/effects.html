@@ -1,0 +1,85 @@
+<!DOCTYPE html><meta charset=utf-8><title>effects</title>
+<!-- What is done to a box as a whole: opacity over what overlaps in it,
+     drop-shadow(), inset shadows, backdrop filters and blend modes, alone
+     and together. The points and colours are Chrome's. -->
+<!-- painted: 73,88=#5677a0 46,60=#c47a31 134,93=#1cbfe3 29,90=#dcd924 16,73=#f3db0c 72,37=#ac7749
+  134,63=#1cbfe3 51,42=#c07936 51,79=#69798c 112,107=#44c4bb 16,98=#f3db0b 29,33=#d37c22
+  273,53=#ace6eb 253,51=#bbe8dd 185,90=#ecefac 227,55=#cdeaca 195,57=#e5edb3 173,86=#5c9409
+  289,39=#13bdec 258,112=#4bc5b3 290,110=#11bded 201,77=#e0edb7 272,79=#ade6eb 216,69=#d5ebc2
+  383,86=#a37653 434,71=#1cbfe3 370,60=#ae7747 406,110=#4fc5af 354,47=#bd7939 440,83=#11bdee
+  417,72=#1d6061 314,73=#f7dc08 375,17=#87cd77 377,35=#41653d 340,104=#c7d537 399,49=#947361
+  467,59=#f1db0e 510,91=#a3d15c 545,44=#b2e4ce 555,90=#51c6ae 574,27=#2fc1d1 558,29=#26625a
+  558,70=#4bc5b3 565,114=#3fc4c1 508,20=#a6d158 586,110=#18bee6 482,81=#d6d829 568,37=#39c3c6
+  633,69=#e9eb95 738,97=#15beea 646,88=#dde9a1 659,27=#d2e8ad 667,36=#8aa673 719,85=#9ce0e3
+  628,79=#eeec91 636,14=#ced630 676,75=#c2e6bc 643,27=#e0ea9e 725,103=#2dc1d2 670,104=#90ce6e
+  876,99=#2bc1d4 819,24=#c9e7b6 832,16=#7bcb84 820,101=#91cf6e 829,49=#956594 883,25=#1ebfe1
+  767,64=#f2db0e 881,89=#22bfdd 822,88=#9b658d 865,89=#7460b4 806,16=#aad154 870,38=#9ae0e4
+  82,169=#ffcc00 53,167=#ffcc00 111,222=#fcfcfc 65,191=#ffcc00 122,177=#f4f4f4 55,184=#ffcc00
+  28,204=#f9f9f9 72,204=#ffcc00 53,198=#ffcc00 75,158=#f6f6f6 100,168=#ffcc00 31,184=#ffcc00
+  176,209=#fdfdfd 280,222=#f7f7f7 272,191=#939393 242,180=#fdfdfd 222,234=#fbfbfb 221,212=#fbfbfb
+  218,180=#fdfdfd 273,213=#8d8d8d 266,232=#f6f6f6 239,234=#fbfbfb 208,161=#0088cc 197,222=#8a8a8a
+  333,187=#fafafe 374,205=#f9fdf9 360,206=#fcfefc 379,167=#fdfdfe 345,206=#fefffe 397,205=#f7fcf7
+  351,169=#fafafe 325,174=#fefeff 514,184=#ffcc00 517,200=#ffcc00 513,215=#ffcc00 496,213=#ffcc00
+  534,199=#ffcc00 526,210=#ffcc00 505,206=#ffcc00 524,189=#ffcc00 542,216=#ffcc00 520,175=#ffcc00
+  677,198=#ffcc00 707,199=#fdfafd 683,211=#911491 654,195=#ffcc00 667,180=#ffcc00 672,168=#ffcc00
+  681,183=#ffcc00 693,227=#fefcfe 644,218=#f8f0f8 664,226=#fcf8fc 685,166=#faf5fa 711,225=#fefdfe
+  802,191=#cc0000 834,236=#fcfcfc 813,216=#cc0000 817,204=#fafafa 867,196=#fefefe 839,216=#cc0000
+  793,206=#fdfdfd 813,169=#cc0000 855,227=#fdfdfd 848,203=#cc0000 827,171=#cc0000 813,232=#fbfbfb
+  39,349=#c9c9c9 49,333=#eeeeee 49,314=#eeeeee 110,328=#eaeaea 23,315=#989898 74,325=#eeeeee
+  64,297=#e6e6e6 115,318=#dedede 84,335=#eeeeee 78,347=#d6d6d6 107,281=#868686 123,331=#b1b1b1
+  237,297=#ebecee 199,329=#eeeeee 196,346=#eeeeee 184,330=#dbe0eb 261,306=#eeeeee 220,306=#eeeeee
+  189,302=#e6e8ed 246,345=#eeeeee 241,321=#eeeeee 196,314=#eeeeee 274,316=#ebecee 229,348=#eeeeee
+  376,343=#eeeeee 348,339=#eeeeee 402,322=#eeeeee 408,337=#eeeeee 379,303=#eeeeee 336,318=#eeeeee
+  373,325=#eeeeee 394,345=#eeeeee 424,346=#888888 395,281=#888888 411,303=#eeeeee 393,309=#eeeeee
+  530,321=#eeeeee 562,317=#ececec 523,287=#eeeeee 515,330=#ededed 508,291=#eeeeee 537,290=#eeeeee
+  494,313=#eeeeee 542,327=#eeeeee 515,299=#eeeeee 482,305=#ececec 500,328=#ebebeb 555,306=#eeeeee
+  684,285=#77cb88 639,274=#cad636 642,288=#c3d53b 713,331=#67cfca 687,317=#8ed4a3 693,353=#67c998
+  740,274=#11bded 672,353=#8dce72 733,370=#1ebfe1 664,342=#afd982 723,342=#5aced7 665,320=#aed883
+  861,323=#2222cc 889,303=#13beec 801,356=#2222cc 868,279=#3ac3c6 786,327=#cc2222 875,313=#2dc1d2
+  777,292=#cc2222 832,358=#2222cc 819,309=#3b22b3 871,330=#34c2cb 860,348=#2222cc 827,317=#2222cc
+  87,445=#33dddd 60,416=#cc2222 48,430=#33dddd 17,404=#f2dc0e 51,494=#b4d34c 84,503=#77cb88
+  114,426=#bf3c41 16,487=#f3db0c 72,486=#8dcd71 87,407=#72ca8d 78,468=#33dddd 65,457=#33dddd
+  287,431=#17bee8 225,480=#98d4e4 176,493=#e1d91e 199,503=#b7d348 173,439=#b81d04 213,485=#aad6df
+  258,420=#4bc5b3 248,479=#73cfec 229,415=#661c11 184,421=#a91d06 272,421=#32c2cd 215,498=#9ad066
+  336,461=#ffa8a8 439,458=#13beec 391,504=#6bca95 391,409=#6ac994 331,486=#d8d827 443,481=#0cbdf3
+  360,502=#a3d05c 381,449=#ff8888 388,459=#ff8484 402,404=#56c6a8 365,407=#9ad065 438,405=#15beea
+  524,437=#851313 589,452=#14beec 583,410=#1fbfe1 580,467=#24c0dc 543,451=#005229 565,440=#004c4a
+  589,490=#13beec 558,412=#4bc5b3 518,455=#811414 474,447=#ffb1b1 571,486=#34c2cc 593,416=#0cbdf4
+  647,460=#ced83b 692,455=#5ad0c1 702,496=#56c6a8 718,464=#31cadd 627,460=#e8dd1a 619,413=#eedb11
+  674,448=#9ad893 697,478=#53cfc7 741,493=#0fbdef 714,477=#38ccd9 742,454=#0dbdf1 705,413=#51c6ae
+  823,467=#4acd3e 851,448=#30c759 826,408=#86cc79 868,494=#39c2c5 821,450=#21ad2a 814,438=#1bad23
+  832,491=#42cc47 773,493=#e6da18 815,491=#9acf65 867,456=#20c369 846,469=#35c854 813,504=#9ed062 --><style>
+body{margin:0;background:#fff;font:14px "DejaVu Sans"}
+.g{position:absolute;width:140px;height:110px}
+.g>*{position:absolute}
+.a{left:10px;top:10px;width:70px;height:60px;background:#c22}
+.b{left:40px;top:35px;width:70px;height:60px;background:#22c}
+.bg{left:0;top:0;width:140px;height:110px;background:linear-gradient(90deg,#fd0,#0bf)}
+</style>
+<div class=g style="left:10px;top:10px"><div class=bg></div><div style="opacity:.5;left:0;top:0;width:130px;height:100px"><div class=a style="position:absolute"></div><div class=b style="position:absolute"></div></div></div>
+<div class=g style="left:160px;top:10px"><div class=bg></div><div style="opacity:.6;left:10px;top:10px;width:100px;height:70px;background:#fff;border:8px solid #060;color:#000">Text</div></div>
+<div class=g style="left:310px;top:10px"><div class=bg></div><div style="opacity:.5;transform:rotate(20deg);left:30px;top:25px;width:70px;height:50px;background:#c22;border:5px solid #000"></div></div>
+<div class=g style="left:460px;top:10px"><div class=bg></div><div style="transform:scale(1.4);left:35px;top:25px;width:60px;height:50px;"><div style="opacity:.5;background:#fff;border:5px solid #000">abc</div></div></div>
+<div class=g style="left:610px;top:10px"><div class=bg></div><div style="opacity:.5;left:10px;top:10px;width:110px;height:80px;background:#fff"><div style="opacity:.5;margin:10px;background:#000;color:#fff;padding:10px">in in</div></div></div>
+<div class=g style="left:760px;top:10px"><div class=bg></div><div style="opacity:.5;overflow:hidden;border-radius:30px;left:10px;top:10px;width:110px;height:80px;background:#fff"><div style="margin-top:20px;background:#a0a;height:200px;color:#fff">round</div></div></div>
+
+<div class=g style="left:10px;top:140px"><div style="left:20px;top:20px;width:80px;height:50px;border-radius:14px;background:#fc0;filter:drop-shadow(6px 6px 4px #000)"></div></div>
+<div class=g style="left:160px;top:140px"><div style="left:20px;top:20px;width:80px;height:50px;border-radius:14px;border:5px solid #08c;filter:drop-shadow(6px 6px 4px #000)">x</div></div>
+<div class=g style="left:310px;top:140px"><div style="left:20px;top:20px;width:80px;font-size:30px;color:#c00;filter:drop-shadow(0 4px 2px rgba(0,0,200,.8)) drop-shadow(10px 10px 0 #0a0)">Text</div></div>
+<div class=g style="left:460px;top:140px"><div style="left:30px;top:30px;width:60px;height:50px;background:#fc0;clip-path:polygon(50% 0,100% 100%,0 100%)"></div></div>
+<div class=g style="left:610px;top:140px"><div style="left:30px;top:20px;filter:drop-shadow(8px 8px 5px #808)"><div style="width:60px;height:50px;background:#fc0;clip-path:polygon(50% 0,100% 100%,0 100%)"></div></div></div>
+<div class=g style="left:760px;top:140px"><img style="left:30px;top:20px;width:70px;filter:drop-shadow(5px 5px 3px #000)" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='70' height='70'%3E%3Ccircle cx='35' cy='35' r='25' fill='none' stroke='%23c00' stroke-width='10'/%3E%3C/svg%3E"></div>
+
+<div class=g style="left:10px;top:270px"><div style="left:10px;top:10px;width:110px;height:80px;background:#eee;box-shadow:inset 0 0 20px #000"></div></div>
+<div class=g style="left:160px;top:270px"><div style="left:10px;top:10px;width:110px;height:80px;border-radius:25px;background:#eee;box-shadow:inset 6px 6px 10px 2px #04c"></div></div>
+<div class=g style="left:310px;top:270px"><div style="left:10px;top:10px;width:100px;height:70px;border:5px solid #888;border-radius:25px;background:#eee;box-shadow:inset 0 0 0 4px #c00"></div></div>
+<div class=g style="left:460px;top:270px"><div style="left:10px;top:10px;width:110px;height:80px;border-radius:50%;background:#eee;box-shadow:inset 0 -15px 15px -5px #000"></div></div>
+<div class=g style="left:610px;top:270px"><div class=bg></div><div style="left:10px;top:20px;width:110px;height:60px;border-radius:12px;backdrop-filter:blur(6px);background:rgba(255,255,255,.2)">glass</div></div>
+<div class=g style="left:760px;top:270px"><div class=bg></div><div class=a></div><div class=b></div><div style="left:20px;top:20px;width:90px;height:60px;backdrop-filter:blur(4px)"></div></div>
+
+<div class=g style="left:10px;top:400px"><div class=bg></div><div class=a></div><div style="left:30px;top:20px;width:90px;height:60px;backdrop-filter:invert(1)"></div></div>
+<div class=g style="left:160px;top:400px"><div class=bg></div><div class=a style="mix-blend-mode:multiply"></div><div class=b style="mix-blend-mode:screen"></div></div>
+<div class=g style="left:310px;top:400px"><div class=bg></div><div class=a style="mix-blend-mode:hue"></div><div class=b style="mix-blend-mode:saturation"></div></div>
+<div class=g style="left:460px;top:400px"><div class=bg></div><div class=a style="mix-blend-mode:color"></div><div class=b style="mix-blend-mode:luminosity"></div></div>
+<div class=g style="left:610px;top:400px"><div class=bg></div><div class=a style="mix-blend-mode:soft-light;background:#c96"></div><div class=b style="mix-blend-mode:overlay;opacity:.7;background:#69c"></div></div>
+<div class=g style="left:760px;top:400px"><div class=bg></div><div class=a style="mix-blend-mode:difference;clip-path:circle(28px)"></div><div class=b style="mix-blend-mode:multiply;transform:rotate(30deg);background:#8f8">multi</div></div>

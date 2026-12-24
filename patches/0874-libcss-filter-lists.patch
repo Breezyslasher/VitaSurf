@@ -1,0 +1,906 @@
+diff --git a/src/parse/properties/filter.c b/src/parse/properties/filter.c
+index 1cb031c..09f4a07 100644
+--- a/src/parse/properties/filter.c
++++ b/src/parse/properties/filter.c
+@@ -15,78 +15,13 @@
+ #include "bytecode/opcodes.h"
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
++#include "select/filter.h"
+ #include "utils/utils.h"
+ 
+ #ifndef M_PI
+ #define M_PI 3.14159265358979323846
+ #endif
+ 
+-/**
+- * filter (VitaSurf).
+- *
+- * Every filter function but blur() and drop-shadow() is a linear map of
+- * the colour, so the whole list is folded here into one affine matrix
+- * and one alpha multiplier, and handed to the renderer as a string:
+- *
+- *   a=<alpha>;m=<12 integers>;s=<x>,<y>,<blur>,<colour>;b=<radius>
+- *
+- * with alpha and the matrix entries in units of 1/4096 (the matrix in
+- * rows of four: the fourth entry of each row is the offset, in the same
+- * units of a 0..1 channel), the shadow's lengths in CSS pixels and its
+- * colour as AARRGGBB, and the blur radius in pixels. "m=" is left out
+- * when the matrix is the identity, "s=" when there is no shadow, "b="
+- * when there is no blur. A url() filter is carried as none, so the rule
+- * survives.
+- */
+-
+-struct filter_fold {
+-	double a[9];	/* row major 3x3 */
+-	double b[3];	/* offset */
+-	double alpha;
+-	bool has_shadow;
+-	double sx, sy, sblur;
+-	uint32_t scolour;
+-	double blur;
+-};
+-
+-static void fold_identity(struct filter_fold *f)
+-{
+-	memset(f, 0, sizeof(*f));
+-	f->a[0] = f->a[4] = f->a[8] = 1.0;
+-	f->alpha = 1.0;
+-}
+-
+-/** Apply matrix m (3x3) and offset o after what is already folded. */
+-static void fold_apply(struct filter_fold *f, const double m[9],
+-		const double o[3])
+-{
+-	double a[9], b[3];
+-	int r, c, k;
+-
+-	for (r = 0; r < 3; r++) {
+-		for (c = 0; c < 3; c++) {
+-			a[r * 3 + c] = 0;
+-			for (k = 0; k < 3; k++)
+-				a[r * 3 + c] += m[r * 3 + k] * f->a[k * 3 + c];
+-		}
+-		b[r] = o[r];
+-		for (k = 0; k < 3; k++)
+-			b[r] += m[r * 3 + k] * f->b[k];
+-	}
+-	memcpy(f->a, a, sizeof(a));
+-	memcpy(f->b, b, sizeof(b));
+-}
+-
+-static bool fn_is(const css_token *t, const char *name)
+-{
+-	size_t len = strlen(name);
+-
+-	return t != NULL && t->type == CSS_TOKEN_FUNCTION &&
+-			lwc_string_length(t->idata) == len &&
+-			strncasecmp(lwc_string_data(t->idata), name, len) == 0;
+-}
+-
+-/** A number or percentage argument, as a fraction; a length for blur. */
+ /** Whether a token is the identifier given, whatever its case. */
+ static bool fn_is_ident(const css_token *t, const char *name)
+ {
+@@ -97,6 +32,7 @@ static bool fn_is_ident(const css_token *t, const char *name)
+ 			strncasecmp(lwc_string_data(t->idata), name, n) == 0;
+ }
+ 
++/** A number or percentage argument, as a fraction; a length for blur. */
+ static bool parse_amount(css_language *c, const parserutils_vector *vector,
+ 		int32_t *ctx, double *out, bool length)
+ {
+@@ -165,13 +101,13 @@ static bool expect_close(const parserutils_vector *vector, int32_t *ctx)
+  */
+ static bool parse_drop_shadow(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+-		struct filter_fold *f)
++		struct css__filter_fn *f)
+ {
+ 	const css_token *token;
+ 	double len[3] = { 0, 0, 0 };
+ 	int lengths = 0;
+ 	bool has_colour = false;
+-	uint32_t colour = 0xff000000;
++	uint32_t colour = 0x00000001;
+ 
+ 	for (;;) {
+ 		consumeWhitespace(vector, ctx);
+@@ -200,7 +136,7 @@ static bool parse_drop_shadow(css_language *c,
+ 			if (kind == COLOR_TRANSPARENT)
+ 				colour = 0;
+ 			else if (kind == COLOR_CURRENT_COLOR)
+-				colour = 0xff000000;
++				colour = 0x00000001;
+ 			has_colour = true;
+ 			continue;
+ 		}
+@@ -208,11 +144,10 @@ static bool parse_drop_shadow(css_language *c,
+ 	}
+ 	if (lengths < 2)
+ 		return false;
+-	f->has_shadow = true;
+-	f->sx = len[0];
+-	f->sy = len[1];
+-	f->sblur = len[2] < 0 ? 0 : len[2];
+-	f->scolour = colour;
++	f->v[0] = (float) len[0];
++	f->v[1] = (float) len[1];
++	f->v[2] = len[2] < 0 ? 0 : (float) len[2];
++	f->colour = colour;
+ 	return true;
+ }
+ 
+@@ -228,14 +163,14 @@ static css_error parse_filter_list(css_language *c,
+ 	int32_t orig_ctx = *ctx;
+ 	const css_token *token;
+ 	enum flag_value flag_value;
+-	struct filter_fold f;
+-	bool match, any = false, identity;
+-	char buf[320];
++	struct css__filter_fn fns[CSS__FILTER_MAX];
++	bool match, any = false;
++	char buf[CSS__FILTER_TEXT];
+ 	size_t len;
+ 	lwc_string *str = NULL;
+ 	uint32_t snumber;
+ 	css_error error;
+-	int i;
++	int n = 0;
+ 
+ 	token = parserutils_vector_peek(vector, *ctx);
+ 	if (token == NULL) {
+@@ -258,9 +193,8 @@ static css_error parse_filter_list(css_language *c,
+ 				prop, 0, FILTER_NONE);
+ 	}
+ 
+-	fold_identity(&f);
+-
+ 	for (;;) {
++		struct css__filter_fn *f = &fns[n];
+ 		double v;
+ 
+ 		consumeWhitespace(vector, ctx);
+@@ -273,108 +207,50 @@ static css_error parse_filter_list(css_language *c,
+ 			any = true;
+ 			continue;
+ 		}
+-		if (token->type != CSS_TOKEN_FUNCTION)
++		if (token->type != CSS_TOKEN_FUNCTION || n == CSS__FILTER_MAX)
+ 			goto invalid;
+ 		parserutils_vector_iterate(vector, ctx);
+ 		any = true;
+ 
+-		if (fn_is(token, "drop-shadow")) {
+-			if (!parse_drop_shadow(c, vector, ctx, &f))
++		memset(f, 0, sizeof(*f));
++		f->name = css__filter_find(lwc_string_data(token->idata),
++				lwc_string_length(token->idata));
++		if (f->name == CSS__FILTER_NAMES)
++			goto invalid;
++		n++;
++		if (f->name == CSS__FILTER_DROP_SHADOW) {
++			if (!parse_drop_shadow(c, vector, ctx, f))
+ 				goto invalid;
+ 			continue;
+ 		}
+ 
+-		/* every other function takes one amount, or none for 1 */
++		/* every other function takes one amount, or none for all of
++		 * what it does */
+ 		consumeWhitespace(vector, ctx);
+ 		if (tokenIsChar(parserutils_vector_peek(vector, *ctx), ')')) {
+-			v = fn_is(token, "blur") ? 0.0 : 1.0;
++			v = f->name == CSS__FILTER_BLUR ||
++					f->name == CSS__FILTER_HUE_ROTATE ?
++					0.0 : 1.0;
+ 		} else if (!parse_amount(c, vector, ctx, &v,
+-				fn_is(token, "blur")) || (v < 0 &&
+-				!fn_is(token, "hue-rotate"))) {
++				f->name == CSS__FILTER_BLUR) || (v < 0 &&
++				f->name != CSS__FILTER_HUE_ROTATE)) {
+ 			/* only an angle may be negative (VitaSurf) */
+ 			goto invalid;
+ 		}
+ 		if (!expect_close(vector, ctx))
+ 			goto invalid;
+-
+-		if (fn_is(token, "blur")) {
+-			f.blur += v;
+-		} else if (fn_is(token, "brightness")) {
+-			double m[9] = { v, 0, 0, 0, v, 0, 0, 0, v };
+-			double o[3] = { 0, 0, 0 };
+-
+-			fold_apply(&f, m, o);
+-		} else if (fn_is(token, "contrast")) {
+-			double m[9] = { v, 0, 0, 0, v, 0, 0, 0, v };
+-			double k = 0.5 * (1.0 - v);
+-			double o[3] = { k, k, k };
+-
+-			fold_apply(&f, m, o);
+-		} else if (fn_is(token, "grayscale")) {
+-			double g = v > 1.0 ? 1.0 : v;
+-			double m[9] = {
+-				0.2126 + 0.7874 * (1 - g), 0.7152 - 0.7152 * (1 - g), 0.0722 - 0.0722 * (1 - g),
+-				0.2126 - 0.2126 * (1 - g), 0.7152 + 0.2848 * (1 - g), 0.0722 - 0.0722 * (1 - g),
+-				0.2126 - 0.2126 * (1 - g), 0.7152 - 0.7152 * (1 - g), 0.0722 + 0.9278 * (1 - g) };
+-			double o[3] = { 0, 0, 0 };
+-
+-			fold_apply(&f, m, o);
+-		} else if (fn_is(token, "sepia")) {
+-			double s = v > 1.0 ? 1.0 : v;
+-			double m[9] = {
+-				0.393 + 0.607 * (1 - s), 0.769 - 0.769 * (1 - s), 0.189 - 0.189 * (1 - s),
+-				0.349 - 0.349 * (1 - s), 0.686 + 0.314 * (1 - s), 0.168 - 0.168 * (1 - s),
+-				0.272 - 0.272 * (1 - s), 0.534 - 0.534 * (1 - s), 0.131 + 0.869 * (1 - s) };
+-			double o[3] = { 0, 0, 0 };
+-
+-			fold_apply(&f, m, o);
+-		} else if (fn_is(token, "saturate")) {
+-			double m[9] = {
+-				0.213 + 0.787 * v, 0.715 - 0.715 * v, 0.072 - 0.072 * v,
+-				0.213 - 0.213 * v, 0.715 + 0.285 * v, 0.072 - 0.072 * v,
+-				0.213 - 0.213 * v, 0.715 - 0.715 * v, 0.072 + 0.928 * v };
+-			double o[3] = { 0, 0, 0 };
+-
+-			fold_apply(&f, m, o);
+-		} else if (fn_is(token, "invert")) {
+-			double iv = v > 1.0 ? 1.0 : v;
+-			double s = 1.0 - 2.0 * iv;
+-			double m[9] = { s, 0, 0, 0, s, 0, 0, 0, s };
+-			double o[3] = { iv, iv, iv };
+-
+-			fold_apply(&f, m, o);
+-		} else if (fn_is(token, "opacity")) {
+-			f.alpha *= v > 1.0 ? 1.0 : (v < 0 ? 0 : v);
+-		} else if (fn_is(token, "hue-rotate")) {
+-			double rad = v * M_PI / 180.0, cs = cos(rad), sn = sin(rad);
+-			double m[9] = {
+-				0.213 + cs * 0.787 - sn * 0.213, 0.715 - cs * 0.715 - sn * 0.715, 0.072 - cs * 0.072 + sn * 0.928,
+-				0.213 - cs * 0.213 + sn * 0.143, 0.715 + cs * 0.285 + sn * 0.140, 0.072 - cs * 0.072 - sn * 0.283,
+-				0.213 - cs * 0.213 - sn * 0.787, 0.715 - cs * 0.715 + sn * 0.715, 0.072 + cs * 0.928 + sn * 0.072 };
+-			double o[3] = { 0, 0, 0 };
+-
+-			fold_apply(&f, m, o);
+-		} else {
+-			goto invalid;
+-		}
++		if (v > 1.0 && (f->name == CSS__FILTER_GRAYSCALE ||
++				f->name == CSS__FILTER_INVERT ||
++				f->name == CSS__FILTER_OPACITY ||
++				f->name == CSS__FILTER_SEPIA))
++			v = 1.0;
++		f->v[0] = (float) v;
+ 	}
+ 
+ 	if (!any)
+ 		goto invalid;
+ 
+-	identity = true;
+-	for (i = 0; i < 9; i++) {
+-		double want = (i % 4 == 0) ? 1.0 : 0.0;
+-
+-		if (fabs(f.a[i] - want) > 0.0005)
+-			identity = false;
+-	}
+-	for (i = 0; i < 3; i++) {
+-		if (fabs(f.b[i]) > 0.0005)
+-			identity = false;
+-	}
+-
+-	if (identity && f.alpha >= 0.9995 && !f.has_shadow && f.blur == 0) {
++	if (n == 0) {
+ 		error = css__stylesheet_style_appendOPV(result,
+ 				prop, 0, FILTER_NONE);
+ 		if (error != CSS_OK)
+@@ -382,30 +258,8 @@ static css_error parse_filter_list(css_language *c,
+ 		return error;
+ 	}
+ 
+-	len = (size_t) snprintf(buf, sizeof(buf), "a=%d",
+-			(int) lround(f.alpha * 4096.0));
+-	if (!identity) {
+-		len += (size_t) snprintf(buf + len, sizeof(buf) - len, ";m=");
+-		for (i = 0; i < 3; i++) {
+-			len += (size_t) snprintf(buf + len, sizeof(buf) - len,
+-					"%s%d,%d,%d,%d", i ? "," : "",
+-					(int) lround(f.a[i * 3] * 4096.0),
+-					(int) lround(f.a[i * 3 + 1] * 4096.0),
+-					(int) lround(f.a[i * 3 + 2] * 4096.0),
+-					(int) lround(f.b[i] * 4096.0));
+-		}
+-	}
+-	if (f.has_shadow) {
+-		len += (size_t) snprintf(buf + len, sizeof(buf) - len,
+-				";s=%d,%d,%d,%08x", (int) lround(f.sx),
+-				(int) lround(f.sy), (int) lround(f.sblur),
+-				(unsigned int) f.scolour);
+-	}
+-	if (f.blur > 0) {
+-		len += (size_t) snprintf(buf + len, sizeof(buf) - len,
+-				";b=%d", (int) lround(f.blur));
+-	}
+-	if (len >= sizeof(buf))
++	len = css__filter_write(fns, n, buf, sizeof(buf));
++	if (len == 0)
+ 		goto invalid;
+ 
+ 	if (lwc_intern_string(buf, len, &str) != lwc_error_ok)
+diff --git a/src/select/Makefile b/src/select/Makefile
+index 2ae796f..89268e2 100644
+--- a/src/select/Makefile
++++ b/src/select/Makefile
+@@ -3,6 +3,6 @@
+ select_generator:
+ 	python3 src/select/select_generator.py
+ 
+-DIR_SOURCES := arena.c blend.c calc.c computed.c custom.c dispatch.c hash.c kept.c select.c strings.c font_face.c format_list_style.c unit.c
++DIR_SOURCES := arena.c blend.c calc.c computed.c custom.c dispatch.c filter.c hash.c kept.c select.c strings.c font_face.c format_list_style.c unit.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+diff --git a/src/select/blend.c b/src/select/blend.c
+index d8b5607..16cfea5 100644
+--- a/src/select/blend.c
++++ b/src/select/blend.c
+@@ -20,6 +20,7 @@
+ #include "bytecode/bytecode.h"
+ #include "select/blend.h"
+ #include "select/computed.h"
++#include "select/filter.h"
+ #include "select/kept.h"
+ #include "select/propget.h"
+ #include "select/propset.h"
+@@ -918,96 +919,79 @@ static void blend_clip_path(struct blend *c)
+ 	c->ok = true;
+ }
+ 
+-/* a filter as the parser folds it: how see-through, a colour matrix, a
+- * shadow and a blur (parse/properties/filter.c) */
+-struct blend_filter {
+-	int alpha, m[12], shadow[3], blur;
+-	unsigned colour;
+-	bool has_m, has_s;
+-};
+-
+-static bool filter_read(uint8_t type, lwc_string *text,
+-		struct blend_filter *v)
++static int mix_int(int a, int b, float f)
+ {
+-	static const int identity[12] = { 4096, 0, 0, 0, 0, 4096, 0, 0,
+-			0, 0, 4096, 0 };
+-	const char *s, *p;
+-	int *m = v->m;
+-
+-	memset(v, 0, sizeof(*v));
+-	memcpy(v->m, identity, sizeof(identity));
+-	v->alpha = 4096;
+-	if (type != CSS_FILTER_SET || text == NULL)
+-		return true;
+-	s = lwc_string_data(text);
+-	if (sscanf(s, "a=%d", &v->alpha) != 1)
+-		return false;
+-	p = strstr(s, ";m=");
+-	if (p != NULL) {
+-		if (sscanf(p, ";m=%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d",
+-				m, m + 1, m + 2, m + 3, m + 4, m + 5, m + 6,
+-				m + 7, m + 8, m + 9, m + 10, m + 11) != 12)
+-			return false;
+-		v->has_m = true;
+-	}
+-	p = strstr(s, ";s=");
+-	if (p != NULL) {
+-		if (sscanf(p, ";s=%d,%d,%d,%x", &v->shadow[0], &v->shadow[1],
+-				&v->shadow[2], &v->colour) != 4)
+-			return false;
+-		v->has_s = true;
+-	}
+-	p = strstr(s, ";b=");
+-	if (p != NULL && sscanf(p, ";b=%d", &v->blur) != 1)
+-		return false;
+-	return true;
++	return (int) lroundf(a + (float) (b - a) * f);
+ }
+ 
+-static int mix_int(int a, int b, float f)
++/** A filter list, its shadows' colours the element's where they were left to
++ * it; none is an empty one. */
++static int filter_list(uint8_t type, lwc_string *text, css_color own,
++		struct css__filter_fn fns[CSS__FILTER_MAX])
+ {
+-	return (int) lroundf(a + (float) (b - a) * f);
++	int i, n;
++
++	if (type != CSS_FILTER_SET || text == NULL)
++		return 0;
++	n = css__filter_read(lwc_string_data(text), fns);
++	for (i = 0; i < n; i++)
++		if (fns[i].name == CSS__FILTER_DROP_SHADOW &&
++				fns[i].colour == 0x00000001)
++			fns[i].colour = own;
++	return n;
+ }
+ 
+-static bool mix_filter(uint8_t at, lwc_string *a, uint8_t bt, lwc_string *b,
+-		float f, lwc_string **out)
++/** Two filter lists mixed function by function, as Filter Effects has it: the
++ * shorter goes on with what does nothing, and lists of different functions
++ * are not mixed. */
++static bool mix_filter(const struct blend *c, uint8_t at, lwc_string *a,
++		uint8_t bt, lwc_string *b, lwc_string **out)
+ {
+-	struct blend_filter fa, fb;
+-	char buf[256];
++	struct css__filter_fn fa[CSS__FILTER_MAX], fb[CSS__FILTER_MAX];
++	css_color ca, cb;
++	char buf[CSS__FILTER_TEXT];
+ 	size_t len;
+-	int i;
++	int i, k, na, nb;
+ 
+ 	*out = NULL;
+-	if (at != CSS_FILTER_SET && bt != CSS_FILTER_SET)
+-		return false;
+-	if (!filter_read(at, a, &fa) || !filter_read(bt, b, &fb))
++	if (!own_colour(c, c->a, &ca))
++		ca = 0xff000000;
++	if (!own_colour(c, c->b, &cb))
++		cb = 0xff000000;
++	na = filter_list(at, a, ca, fa);
++	nb = filter_list(bt, b, cb, fb);
++	if (na == 0 && nb == 0)
+ 		return false;
+-	i = mix_int(fa.alpha, fb.alpha, f);
+-	len = (size_t) snprintf(buf, sizeof(buf), "a=%d", i < 0 ? 0 :
+-			i > 4096 ? 4096 : i);
+-	if (fa.has_m || fb.has_m) {
+-		for (i = 0; i < 12; i++)
+-			len += (size_t) snprintf(buf + len, sizeof(buf) - len,
+-					"%s%d", i == 0 ? ";m=" : ",",
+-					mix_int(fa.m[i], fb.m[i], f));
+-	}
+-	if (fa.has_s || fb.has_s) {
+-		if (!fa.has_s)
+-			fa.colour = fb.colour & 0xffffff;
+-		if (!fb.has_s)
+-			fb.colour = fa.colour & 0xffffff;
+-		len += (size_t) snprintf(buf + len, sizeof(buf) - len,
+-				";s=%d,%d,%d,%08x",
+-				mix_int(fa.shadow[0], fb.shadow[0], f),
+-				mix_int(fa.shadow[1], fb.shadow[1], f),
+-				mix_int(fa.shadow[2], fb.shadow[2], f),
+-				(unsigned) mix_colour(fa.colour, fb.colour, f));
++	for (i = 0; i < na || i < nb; i++) {
++		if (i >= na || i >= nb) {
++			const struct css__filter_fn *has = i < na ? &fa[i] :
++					&fb[i];
++			struct css__filter_fn *not = i < na ? &fb[i] : &fa[i];
++
++			*not = *has;
++			not->colour &= 0xffffff;
++			for (k = 0; k < 3; k++)
++				not->v[k] = css__filter_nothing(has->name);
++		} else if (fa[i].name != fb[i].name) {
++			return false;
++		}
++		for (k = 0; k < 3; k++)
++			fa[i].v[k] += (fb[i].v[k] - fa[i].v[k]) * c->f;
++		if (fa[i].name == CSS__FILTER_DROP_SHADOW)
++			fa[i].colour = mix_colour(fa[i].colour, fb[i].colour,
++					c->f);
++		/* a curve that overshoots stops where the function does */
++		k = fa[i].name == CSS__FILTER_DROP_SHADOW ? 2 : 0;
++		if (fa[i].name != CSS__FILTER_HUE_ROTATE && fa[i].v[k] < 0)
++			fa[i].v[k] = 0;
++		if (fa[i].v[0] > 1 && (fa[i].name == CSS__FILTER_GRAYSCALE ||
++				fa[i].name == CSS__FILTER_INVERT ||
++				fa[i].name == CSS__FILTER_OPACITY ||
++				fa[i].name == CSS__FILTER_SEPIA))
++			fa[i].v[0] = 1;
+ 	}
+-	i = mix_int(fa.blur, fb.blur, f);
+-	if (i > 0)
+-		len += (size_t) snprintf(buf + len, sizeof(buf) - len,
+-				";b=%d", i);
+-	return len < sizeof(buf) &&
+-			lwc_intern_string(buf, len, out) == lwc_error_ok;
++	len = css__filter_write(fa, i, buf, sizeof(buf));
++	return len > 0 && lwc_intern_string(buf, len, out) == lwc_error_ok;
+ }
+ 
+ #define BLEND_FILTER(PROP, prop)					\
+@@ -1016,7 +1000,7 @@ static bool mix_filter(uint8_t at, lwc_string *a, uint8_t bt, lwc_string *b,
+ 		uint8_t ta = get_##prop(c->a, &a);			\
+ 		uint8_t tb = get_##prop(c->b, &b);			\
+ 									\
+-		if (!mix_filter(ta, a, tb, b, c->f, &r))		\
++		if (!mix_filter(c, ta, a, tb, b, &r))		\
+ 			break;						\
+ 		c->error = set_##prop(c->out, CSS_FILTER_SET, r);	\
+ 		lwc_string_unref(r);					\
+diff --git a/src/select/filter.c b/src/select/filter.c
+new file mode 100644
+index 0000000..28c1a11
+--- /dev/null
++++ b/src/select/filter.c
+@@ -0,0 +1,298 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 VitaSurf contributors
++ */
++
++#include <math.h>
++#include <stdarg.h>
++#include <stdbool.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++
++#include "select/filter.h"
++
++#define SHADOWS 2
++#define RADIANS (3.14159265358979323846 / 180.0)
++
++static const char *const names[CSS__FILTER_NAMES] = {
++	"blur", "brightness", "contrast", "drop-shadow", "grayscale",
++	"hue-rotate", "invert", "opacity", "saturate", "sepia"
++};
++
++/* exported interface documented in select/filter.h */
++enum css__filter_name css__filter_find(const char *name, size_t len)
++{
++	int i;
++
++	for (i = 0; i < CSS__FILTER_NAMES; i++)
++		if (strlen(names[i]) == len &&
++				strncasecmp(names[i], name, len) == 0)
++			break;
++	return (enum css__filter_name) i;
++}
++
++/* exported interface documented in select/filter.h */
++float css__filter_nothing(enum css__filter_name name)
++{
++	return name == CSS__FILTER_BRIGHTNESS || name == CSS__FILTER_CONTRAST ||
++			name == CSS__FILTER_OPACITY ||
++			name == CSS__FILTER_SATURATE ? 1 : 0;
++}
++
++/** Rows of a 3 by 3 matrix and an offset, applied after another. */
++static void apply(double to[12], const double m[12])
++{
++	double was[12];
++	int r, k;
++
++	memcpy(was, to, sizeof(was));
++	for (r = 0; r < 3; r++) {
++		for (k = 0; k < 4; k++)
++			to[r * 4 + k] = m[r * 4] * was[k] +
++					m[r * 4 + 1] * was[4 + k] +
++					m[r * 4 + 2] * was[8 + k];
++		to[r * 4 + 3] += m[r * 4 + 3];
++	}
++}
++
++/** Between the identity, at 0, and a matrix of three rows of three, at 1. */
++static void towards(double to[12], const double full[9], double v)
++{
++	double m[12];
++	int r, k;
++
++	for (r = 0; r < 3; r++) {
++		for (k = 0; k < 3; k++) {
++			double one = r == k;
++
++			m[r * 4 + k] = one + (full[r * 3 + k] - one) * v;
++		}
++		m[r * 4 + 3] = 0;
++	}
++	apply(to, m);
++}
++
++/** Scale every channel, and move it. */
++static void scale(double to[12], double by, double offset)
++{
++	double m[12] = { by, 0, 0, offset, 0, by, 0, offset, 0, 0, by, offset };
++
++	apply(to, m);
++}
++
++/** What a function does to the colour. */
++static void fold(double m[12], const struct css__filter_fn *f)
++{
++	static const double grey[9] = {
++		0.2126, 0.7152, 0.0722,
++		0.2126, 0.7152, 0.0722,
++		0.2126, 0.7152, 0.0722 };
++	static const double sepia[9] = {
++		0.393, 0.769, 0.189,
++		0.349, 0.686, 0.168,
++		0.272, 0.534, 0.131 };
++	static const double unsaturated[9] = {
++		0.213, 0.715, 0.072,
++		0.213, 0.715, 0.072,
++		0.213, 0.715, 0.072 };
++	double v = f->v[0];
++
++	switch (f->name) {
++	case CSS__FILTER_BRIGHTNESS:
++		scale(m, v, 0);
++		break;
++	case CSS__FILTER_CONTRAST:
++		scale(m, v, 0.5 * (1 - v));
++		break;
++	case CSS__FILTER_INVERT:
++		scale(m, 1 - 2 * v, v);
++		break;
++	case CSS__FILTER_GRAYSCALE:
++		towards(m, grey, v);
++		break;
++	case CSS__FILTER_SEPIA:
++		towards(m, sepia, v);
++		break;
++	case CSS__FILTER_SATURATE:
++		towards(m, unsaturated, 1 - v);
++		break;
++	case CSS__FILTER_HUE_ROTATE: {
++		double c = cos(v * RADIANS), s = sin(v * RADIANS);
++		double h[9] = {
++			0.213 + c * 0.787 - s * 0.213,
++			0.715 - c * 0.715 - s * 0.715,
++			0.072 - c * 0.072 + s * 0.928,
++			0.213 - c * 0.213 + s * 0.143,
++			0.715 + c * 0.285 + s * 0.140,
++			0.072 - c * 0.072 - s * 0.283,
++			0.213 - c * 0.213 - s * 0.787,
++			0.715 - c * 0.715 + s * 0.715,
++			0.072 + c * 0.928 + s * 0.072 };
++
++		towards(m, h, 1);
++		break;
++	}
++	default:
++		break;
++	}
++}
++
++/** A shadow's colour, after the functions written after it. */
++static css_color after(const struct css__filter_fn *f,
++		const struct css__filter_fn *end)
++{
++	double m[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
++	css_color out = f->colour & 0xff000000;
++	const struct css__filter_fn *g;
++	int r, k;
++
++	if (f->colour == 0x00000001)
++		return f->colour;
++	for (g = f + 1; g < end; g++)
++		fold(m, g);
++	for (r = 0; r < 3; r++) {
++		double v = m[r * 4 + 3] * 255;
++
++		for (k = 0; k < 3; k++)
++			v += m[r * 4 + k] * ((f->colour >> (16 - 8 * k)) &
++					0xff);
++		v = v < 0 ? 0 : v > 255 ? 255 : v;
++		out |= (css_color) (v + 0.5) << (16 - 8 * r);
++	}
++	return out;
++}
++
++struct writer {
++	char *buf;
++	size_t room, at;
++	bool full;
++};
++
++static void put(struct writer *w, const char *fmt, ...)
++{
++	va_list ap;
++	int n;
++
++	if (w->full)
++		return;
++	va_start(ap, fmt);
++	n = vsnprintf(w->buf + w->at, w->room - w->at, fmt, ap);
++	va_end(ap);
++	if (n < 0 || (size_t) n >= w->room - w->at)
++		w->full = true;
++	else
++		w->at += (size_t) n;
++}
++
++/* exported interface documented in select/filter.h */
++size_t css__filter_write(const struct css__filter_fn *fns, int n, char *buf,
++		size_t room)
++{
++	struct writer w = { buf, room, 0, false };
++	double m[12] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0 };
++	double alpha = 1, blur = 0;
++	bool coloured = false;
++	int i, shadows = 0;
++
++	for (i = 0; i < n; i++) {
++		if (fns[i].name == CSS__FILTER_OPACITY)
++			alpha *= fns[i].v[0];
++		else if (fns[i].name == CSS__FILTER_BLUR)
++			blur += fns[i].v[0];
++		else
++			fold(m, &fns[i]);
++	}
++	for (i = 0; i < 12; i++) {
++		/* what no page could mean, and an int could not hold */
++		if (!(m[i] > -500000 && m[i] < 500000))
++			m[i] = m[i] > 0 ? 500000 : -500000;
++		if (fabs(m[i] - (i % 5 == 0)) > 0.0005)
++			coloured = true;
++	}
++	put(&w, "a=%d", (int) lround(alpha * 4096));
++	for (i = 0; i < 12 && coloured; i++)
++		put(&w, "%s%d", i == 0 ? ";m=" : ",", (int) lround(m[i] * 4096));
++	for (i = 0; i < n; i++) {
++		const struct css__filter_fn *f = &fns[i];
++
++		if (f->name == CSS__FILTER_DROP_SHADOW && shadows++ < SHADOWS)
++			put(&w, ";s=%d,%d,%d,%08x", (int) lroundf(f->v[0]),
++					(int) lroundf(f->v[1]),
++					(int) lroundf(f->v[2]),
++					(unsigned int) after(f, &fns[n]));
++	}
++	if (blur > 0)
++		put(&w, ";b=%d", (int) lround(blur > 1000 ? 1000 : blur));
++	for (i = 0; i < n; i++) {
++		const struct css__filter_fn *f = &fns[i];
++
++		put(&w, "%s%s(", i == 0 ? ";t=" : " ", names[f->name]);
++		if (f->name == CSS__FILTER_DROP_SHADOW)
++			put(&w, "#%08x %gpx %gpx %gpx)",
++					(unsigned int) f->colour,
++					(double) f->v[0], (double) f->v[1],
++					(double) f->v[2]);
++		else
++			put(&w, "%g%s)", (double) f->v[0],
++					f->name == CSS__FILTER_BLUR ? "px" :
++					f->name == CSS__FILTER_HUE_ROTATE ?
++					"deg" : "");
++	}
++	return w.full ? 0 : w.at;
++}
++
++/** A number and the unit after it. */
++static float number(const char **p)
++{
++	char *end;
++	float v = strtof(*p, &end);
++
++	while (*end >= 'a' && *end <= 'z')
++		end++;
++	while (*end == ' ')
++		end++;
++	*p = end;
++	return v;
++}
++
++/* exported interface documented in select/filter.h */
++int css__filter_read(const char *text,
++		struct css__filter_fn fns[CSS__FILTER_MAX])
++{
++	const char *p = strstr(text, ";t=");
++	int n = 0;
++
++	if (p == NULL)
++		return 0;
++	for (p += 3; *p != '\0' && n < CSS__FILTER_MAX; n++) {
++		size_t len = strcspn(p, "(");
++		struct css__filter_fn *f = &fns[n];
++
++		memset(f, 0, sizeof(*f));
++		f->name = css__filter_find(p, len);
++		if (f->name == CSS__FILTER_NAMES || p[len] != '(')
++			break;
++		p += len + 1;
++		if (f->name == CSS__FILTER_DROP_SHADOW) {
++			char *end;
++
++			f->colour = (css_color) strtoul(p + 1, &end, 16);
++			for (p = end; *p == ' '; p++)
++				;
++			f->v[0] = number(&p);
++			f->v[1] = number(&p);
++			f->v[2] = number(&p);
++		} else {
++			f->v[0] = number(&p);
++		}
++		if (*p != ')')
++			break;
++		for (p++; *p == ' '; p++)
++			;
++	}
++	return n;
++}
+diff --git a/src/select/filter.h b/src/select/filter.h
+new file mode 100644
+index 0000000..1f926cf
+--- /dev/null
++++ b/src/select/filter.h
+@@ -0,0 +1,77 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ * Copyright 2026 VitaSurf contributors
++ */
++
++/*
++ * A filter list (VitaSurf): the functions as they were written, and the
++ * string a style holds for them, which is what they come to for the client to
++ * paint with, followed by the functions themselves for a script that reads
++ * them back and for an animation to mix one by one.
++ *
++ *   a=<alpha>;m=<12 integers>;s=<x>,<y>,<blur>,<colour>;b=<radius>;t=<list>
++ *
++ * Every function but blur() and drop-shadow() is a linear map of the colour,
++ * so together they are one matrix and an alpha. alpha and the matrix entries
++ * are in units of 1/4096 (the matrix in rows of four: the fourth entry of each
++ * row is the offset, in the same units of a 0..1 channel), a shadow's lengths
++ * in CSS pixels and its colour as AARRGGBB (1 for the element's own), and the
++ * blur radius in pixels. "m=" is left out when the matrix is the identity,
++ * "s=" when there is no shadow, "b=" when there is no blur. The matrix is not
++ * for a shadow's colour, which has been through what is written after it. There may be two
++ * shadows, one "s=" each: the second is of the element with the first, and any
++ * past it are left out. The list has its numbers without percentages, its
++ * angles in degrees and its lengths in pixels, a shadow's colour first:
++ * "brightness(0.5) drop-shadow(#ff000000 1px 2px 3px)".
++ */
++
++#ifndef css_select_filter_h_
++#define css_select_filter_h_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <libcss/types.h>
++
++enum css__filter_name {
++	CSS__FILTER_BLUR,
++	CSS__FILTER_BRIGHTNESS,
++	CSS__FILTER_CONTRAST,
++	CSS__FILTER_DROP_SHADOW,
++	CSS__FILTER_GRAYSCALE,
++	CSS__FILTER_HUE_ROTATE,
++	CSS__FILTER_INVERT,
++	CSS__FILTER_OPACITY,
++	CSS__FILTER_SATURATE,
++	CSS__FILTER_SEPIA,
++	CSS__FILTER_NAMES
++};
++
++/* the most functions of a list, and characters of its string */
++#define CSS__FILTER_MAX 12
++#define CSS__FILTER_TEXT 1024
++
++struct css__filter_fn {
++	enum css__filter_name name;
++	float v[3];		/* the amount; for a shadow x, y and blur */
++	css_color colour;	/* a shadow's */
++};
++
++/* The function of a name of len characters, whatever their case, or
++ * CSS__FILTER_NAMES */
++enum css__filter_name css__filter_find(const char *name, size_t len);
++
++/* What a function does nothing with: 1 or 0 */
++float css__filter_nothing(enum css__filter_name name);
++
++/* Write the string of a list; its length, or 0 if it does not fit */
++size_t css__filter_write(const struct css__filter_fn *fns, int n, char *buf,
++		size_t room);
++
++/* Read the list out of a string css__filter_write wrote; how many */
++int css__filter_read(const char *text,
++		struct css__filter_fn fns[CSS__FILTER_MAX]);
++
++#endif

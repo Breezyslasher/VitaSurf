@@ -1,0 +1,79 @@
+<!DOCTYPE html><meta charset=utf-8><title>Filters</title>
+<!-- blur() of text, shapes, pictures and inline elements, the colour filters,
+     and drop-shadow() in a list with others.
+     The points and colours are Chrome's. -->
+<!-- painted: 149,26=#f5faff 48,39=#f8f8f8 19,27=#a2a2a2 41,18=#e6e6e6 27,62=#e1e1e1 70,14=#f3f3f3
+  89,10=#fafafa 60,62=#fbfbfb 143,59=#f9fcff 139,44=#fdfeff 43,63=#f4f4f4 83,25=#ababab
+  180,98=#eaf5ff 188,45=#0088ff 180,55=#078bff 249,71=#f0f8ff 231,95=#f4faff 191,77=#289aff
+  253,36=#f4faff 216,33=#0e8fff 209,98=#dcefff 173,89=#d0e9ff 241,49=#9bd0ff 196,92=#a6d5ff
+  338,29=#cdcdcd 386,75=#e79f9f 349,65=#edeaea 315,38=#e7b0b0 439,29=#ecdddd 377,63=#eeeeee
+  363,23=#929090 335,87=#fefdfd 409,39=#eeeeee 419,55=#eeeeee 434,41=#eeeeee 397,64=#eeecec
+  514,46=#cc0000 488,52=#cc0000 493,40=#cc0000 544,48=#fffefe 467,79=#fffcfc 519,67=#cd0505
+  478,10=#fffefe 499,64=#cc0000 532,77=#fdf7f7 523,36=#cd0808 506,24=#ce0606 476,49=#cc0000
+  706,106=#fffdff 730,18=#fceaff 714,31=#fef5ff 717,14=#fef6ff 745,119=#fdf5ff 700,95=#fefdff
+  703,25=#fdfbfd 643,21=#ffff00 738,35=#f9d8ff 713,74=#fef7ff 702,63=#fefbff 738,90=#fbe6ff
+  879,61=#c0f1ff 863,35=#a5e4ff 860,118=#ebf9ff 898,54=#e0faff 837,14=#afd2ff 798,44=#b48bff
+  822,91=#c0cbff 855,64=#9bdbff 790,15=#d3adff 807,104=#ddd6ff 869,83=#c4f0ff 829,110=#dde8ff
+  84,171=#363636 54,151=#6b6b6b 98,164=#363636 33,175=#363636 122,181=#363636 139,184=#3e3e3e
+  77,196=#fcfcfc 23,181=#363636 122,155=#363636 74,181=#363636 73,165=#363636 136,148=#363636
+  177,168=#ff7e7e 223,175=#ff7e7e 203,172=#ff7e7e 289,160=#fe7e7f 216,151=#ff7e7e 169,150=#fc9fa2
+  281,201=#fafaff 187,147=#f59ea8 258,163=#ff7e7e 189,182=#ff7e7e 281,177=#ff7e7e 273,165=#ff7e7e
+  398,170=#cc8844 400,187=#cc8844 414,186=#cc8844 420,152=#cc8844 369,147=#cc8844 362,170=#cc8844
+  336,161=#cc8844 365,186=#cc8844 432,181=#cc8844 376,162=#cc8844 428,160=#cc8844 403,150=#cc8844
+  579,141=#736251 570,169=#736251 558,154=#736251 549,147=#736251 479,157=#999188 493,160=#736251
+  490,185=#736251 589,154=#736251 534,178=#736251 520,162=#736251 570,186=#736251 474,183=#736251
+  647,159=#978669 622,180=#756851 744,176=#3c3529 660,180=#a99776 711,144=#81735a 697,156=#9f8e6e
+  613,164=#695d49 706,169=#8d7d62 679,181=#c3ae87 717,178=#756951 633,143=#84755b 621,147=#736650
+  835,173=#32c0ff 870,157=#b974cf 773,174=#46a320 815,177=#28c0f5 836,145=#37beff 782,184=#40a94f
+  851,185=#709cff 766,154=#4c9d00 884,147=#f055a9 789,158=#3bae72 883,179=#eb57aa 840,162=#45b5ff
+  91,309=#ff8800 50,315=#ff8800 23,313=#ff8800 131,368=#ff8800 47,330=#ff8800 36,376=#ff8800
+  70,312=#ff8800 43,277=#ff8902 23,370=#ff8800 79,378=#ff8800 28,292=#ff8800 130,282=#ff8800
+  217,315=#fffeff 178,317=#fffeff 248,288=#fffdff 201,315=#fffeff 234,309=#fff9ff 184,270=#ffd9ff
+  166,314=#fffdff 206,271=#ffeaff 188,307=#ffeaff 173,304=#ffd4ff 240,278=#fff1ff 192,283=#ff73ff
+  379,317=#00aa00 334,339=#00aa00 384,288=#00aa00 318,311=#00aa00 362,344=#00aa00 345,272=#00aa00
+  384,333=#00aa00 312,294=#00aa00 318,332=#00aa00 312,273=#00aa00 379,272=#00aa00 328,277=#00aa00
+  472,282=#dddddd 517,330=#0000cc 567,304=#0000cc 573,335=#0000cc 561,273=#f6f6f6 499,283=#dadadd
+  571,284=#f7f7fe 484,303=#d6d6db 540,281=#dddddd 509,312=#0000cb 542,337=#0000cc 515,284=#d6d6dc
+  697,281=#aeaeae 645,277=#01aa01 710,271=#f4f4f4 745,279=#f6f6f6 625,296=#00aa00 641,296=#00aa00
+  638,313=#00aa00 720,280=#acacac 653,322=#01aa01 610,335=#f9fdf9 677,290=#fbfcfb 659,304=#00aa00
+  842,307=#00ff00 839,288=#ffff00 764,329=#00ffff 876,296=#00ff00 823,297=#00ff00 823,336=#00ffff
+  797,309=#00ff00 860,286=#ffff00 815,280=#ffff00 802,276=#ffff04 771,281=#ffff00 777,307=#00ff00
+  24,403=#000000 46,424=#000000 14,434=#000000 62,412=#000000 34,438=#000000 87,453=#fffcfc
+  80,432=#000000 71,405=#000000 84,414=#000000 40,414=#000000 25,420=#000000 58,434=#000000
+  218,453=#ffa500 195,411=#ffa500 210,437=#ffa500 195,431=#ffa500 182,445=#ffa500 192,456=#ffa500
+  175,455=#ffa500 202,447=#ffa500 226,467=#fdfdfd 211,421=#fefefe 200,467=#fcfcfc 169,467=#fdfdfd
+  337,438=#ffa500 354,408=#fffefb 344,400=#fffefc 345,429=#ffa500 377,450=#fffdfb 342,454=#ffa80a
+  374,466=#fffefd 314,466=#fffefd 314,443=#fffefe 347,444=#ffa500 328,449=#ffa603 357,453=#ffa604
+  506,417=#efefef 480,404=#efefef 465,413=#efefef 495,404=#efefef 476,417=#efefef 511,405=#efefef
+  747,437=#fbfbfb 617,406=#cacaca 695,405=#fefefe 624,419=#f9f9f9 660,400=#f2f2f2 632,405=#cecece
+  673,411=#bababa 683,400=#fcfcfc 689,419=#fdfdfd 648,422=#fefefe 660,419=#f7f7f7 611,416=#ededed
+  853,433=#fefefe 767,439=#fefefe 763,463=#fefefe 822,461=#f5f5f5 790,407=#fefefe 765,413=#f5f5f5
+  853,409=#fefefe 827,442=#fefefe 850,461=#fefefe 802,442=#fefefe 783,444=#f5f5f5 833,420=#fbfbfb -->
+<style>
+body{margin:0;background:#fff;height:530px;font:16px "DejaVu Sans"}
+.g{position:absolute;width:140px;height:110px}
+</style>
+<div class=g style="left:10px;top:10px"><div style="filter:blur(3px);font-size:24px">Blurred text</div></div>
+<div class=g style="left:160px;top:10px"><div style="filter:blur(10px);width:80px;height:80px;border-radius:50%;background:#08f"></div></div>
+<div class=g style="left:310px;top:10px"><div style="filter:blur(4px);background:#eee;border:4px solid #c00;border-radius:20px;height:60px">Card <b>of</b> text</div></div>
+<div class=g style="left:460px;top:10px"><img style="filter:blur(4px)" width=80 height=80 src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='80' height='80'%3E%3Ccircle cx='40' cy='40' r='35' fill='%23c00'/%3E%3C/svg%3E"></div>
+<div class=g style="left:610px;top:10px"><div style="filter:blur(5px);transform:rotate(30deg);width:80px;height:60px;background:#080"><div style="width:40px;height:30px;background:#ff0"></div></div></div>
+<div class=g style="left:760px;top:10px"><div style="filter:blur(30px);width:110px;height:80px;background:linear-gradient(90deg,#f0f,#0ff)"></div></div>
+<div class=g style="left:10px;top:140px"><div style="filter:blur(3px) grayscale(1);background:#f00;color:#fff;height:50px">gray <i>blur</i></div></div>
+<div class=g style="left:160px;top:140px"><div style="filter:blur(3px);opacity:.5;background:#f00;color:#fff;height:50px;border:3px solid #00f">half</div></div>
+<div class=g style="left:310px;top:140px"><div style="filter:brightness(2);background:#642;color:#642;height:50px"><span style="background:#fff">bright</span></div></div>
+<div class=g style="left:460px;top:140px"><div style="filter:contrast(.5);background:#642;height:50px"><span style="background:rgba(255,255,255,.5)">contrast</span></div></div>
+<div class=g style="left:610px;top:140px"><div style="filter:sepia(1);background:linear-gradient(90deg,red,lime,blue);height:50px"></div></div>
+<div class=g style="left:760px;top:140px"><div style="filter:hue-rotate(90deg) saturate(2);background:linear-gradient(90deg,#c66,#6c6,#66c);height:50px"></div></div>
+<div class=g style="left:10px;top:270px;overflow:hidden"><div style="filter:blur(8px);background:#f80;margin:-10px;height:200px">cut</div></div>
+<div class=g style="left:160px;top:270px"><div style="filter:drop-shadow(0 0 8px #f0f) drop-shadow(0 0 3px #f0f);font-size:30px;color:#408">Glow</div></div>
+<div class=g style="left:310px;top:270px"><div style="filter:drop-shadow(5px 5px 0 currentColor);color:#0a0;width:60px;height:60px;border:6px dotted">d</div></div>
+<div class=g style="left:460px;top:270px"><div style="filter:blur(2px);width:100px;height:70px;background:#ddd"><div style="filter:blur(2px);position:relative;left:30px;top:20px;width:100px;height:60px;background:#00c">nest</div></div></div>
+<div class=g style="left:610px;top:270px"><div style="filter:blur(3px)"><div style="float:left;width:60px;height:60px;background:#0a0"></div>float text</div></div>
+<div class=g style="left:760px;top:270px"><div style="mix-blend-mode:multiply;filter:blur(3px);background:#ff0;height:50px"></div><div style="mix-blend-mode:multiply;margin-top:-30px;background:#0ff;height:50px">mult</div></div>
+<div class=g style="left:10px;top:400px"><div style="filter:invert(1) drop-shadow(5px 5px 2px red);background:#fff;width:80px;height:40px;border:2px solid #000">inv</div></div>
+<div class=g style="left:160px;top:400px"><svg style="filter:drop-shadow(3px 3px 2px #000)" width=70 height=70><path d="M35 5L65 60H5Z" fill="orange"/></svg></div>
+<div class=g style="left:310px;top:400px"><svg style="filter:blur(3px)" width=70 height=70><path d="M35 5L65 60H5Z" fill="orange"/></svg></div>
+<div class=g style="left:460px;top:400px"><button style="filter:blur(1px)">Button</button></div>
+<div class=g style="left:610px;top:400px"><span style="filter:blur(3px)">inline blur</span></div>
+<div class=g style="left:760px;top:400px"><div style="filter:blur(3px);width:80px;height:50px;box-shadow:0 0 0 6px #000;background:#fff"></div></div>

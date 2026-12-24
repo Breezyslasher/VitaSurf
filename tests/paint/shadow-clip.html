@@ -1,0 +1,24 @@
+<!DOCTYPE html><meta charset=utf-8><title>Shadows of a box that cuts what is in it</title>
+<!-- An outer shadow is not cut by the box's own overflow, and an inset one
+     needs no background.
+     The points and colours are Chrome's. -->
+<!-- painted: 126,85=#ececec 21,82=#ebebeb 125,38=#c3c3c3 126,55=#bebebe 43,71=#eeeaea 104,99=#fbfbfb
+  21,25=#efefef 15,43=#efefef 73,65=#eeeeee 118,22=#dfdfdf 98,17=#e6e6e6 71,91=#e1e1e1
+  267,20=#f3f3f3 175,93=#fcfcfc 178,31=#e0e0e0 273,38=#dadada 175,50=#d6d6d6 227,77=#f8d4d4
+  174,17=#fcfcfc 193,81=#cbcbcb 281,90=#fdfdfd 163,56=#fafafa 244,66=#f6f6f6 258,97=#fcfcfc
+  372,86=#bebebe 333,24=#d0d0d0 381,70=#eeecec 344,60=#eeeeee 310,33=#fcfcfc 437,86=#fdfdfd
+  411,12=#f8f8f8 434,24=#fafafa 362,96=#f4f4f4 317,85=#f8f8f8 372,58=#eeeeee 358,18=#e1e1e1
+  564,85=#cacaca 564,101=#fefefe 590,52=#fcfcfc 581,17=#fcfcfc 493,11=#f9f9f9 508,91=#e1e1e1
+  542,87=#c6c6c6 576,54=#bebebe 475,91=#f5f5f5 462,74=#f9f9f9 490,24=#bfbfbf 536,23=#bebebe
+  701,101=#fdfdfd 725,13=#fcfcfc 640,100=#fcfcfc 667,101=#fdfdfd 709,26=#afafaf 712,9=#fdfdfd
+  695,90=#dbdbdb 698,20=#d5d5d5 608,48=#fdfdfd 617,85=#f8f8f8 638,16=#eeeeee 657,16=#eaeaea
+  874,56=#d6d6d6 832,9=#fefefe 855,27=#cfcfcf 817,86=#dfdfdf 785,10=#fefefe 802,99=#fdfdfd
+  768,69=#f2f2f2 881,47=#f1f1f1 789,23=#e4e4e4 799,85=#dbdbdb 819,101=#fefefe 862,99=#fefefe -->
+
+<style>body{margin:0}div{position:absolute;top:30px;width:90px;height:50px;background:#eee}</style>
+<div style="left:30px;box-shadow:0 0 20px #000,inset 0 0 9px red">1</div>
+<div style="left:180px;box-shadow:0 0 20px #000,inset 0 0 9px red;opacity:.5">1</div>
+<div style="left:330px;box-shadow:0 0 20px #000,inset 0 0 9px red;overflow:hidden">1</div>
+<div style="left:480px;box-shadow:0 0 20px #000,inset 0 0 9px red;background:none">1</div>
+<div style="left:630px;box-shadow:0 0 20px #000,inset 0 0 9px red;resize:both;overflow:hidden">1</div>
+<div style="left:780px;box-shadow:0 0 20px #000;opacity:.5;background:none">1</div>

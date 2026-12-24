@@ -147,3 +147,7 @@ The passes over a sheet's text before it is parsed (`nesting.c`: whether it has 
 - `list-style-position: inside` puts the marker in the first line as a text box (`box_marker_inside`); outside, it is `list_marker`.
 - `text-transform` knows the capitals of Latin, Greek, Cyrillic and Armenian (`utils/case_map.h`), none of which takes more bytes in the other case, so it is done in place.
 - System colours are Chrome's, in `options.h` and the framebuffer's defaults; `css_supports` and the style object check names with `supports_colour`.
+
+`filter` and `backdrop-filter` (`select/filter.c`, patch 0874): a style holds one string with what the list comes to for painting, a colour matrix, an alpha, up to two shadows and a blur, and after it the functions themselves, which a script reads and an animation mixes one by one, folding them again. Mixing the folded matrices had `hue-rotate(0)` to `hue-rotate(360deg)` stand still, and `brightness()` and its like read back as `none`. `tests/css/filter-values.html`.
+
+`box-shadow` (`select/shadow.c`, patch 0876): a style has room for the first two shadows of a list that can be seen, and a list they do not say all of is kept whole beside them, up to eight (`css_computed_box_shadows` reads either). The kept one counts only where its first two are the style's own, as a later rule of one shadow leaves it behind. Only two had been drawn, and a script read the first alone. `tests/css/box-shadow-lists.html`, `tests/paint/shadow-lists.html`.
