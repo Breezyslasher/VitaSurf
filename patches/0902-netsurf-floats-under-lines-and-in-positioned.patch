@@ -1,0 +1,569 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index cf8aaf9..eb2da49 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -383,6 +383,15 @@ struct box {
+ 	 * the box where it was drawn.
+ 	 */
+ 	int sticky_dy;
++
++	/** Whether floats in it are held by a block round it (VitaSurf): set
++	 * as layout goes back over the boxes, and left set once they are
++	 * gone. */
++	bool floats_through;
++
++	/** How far below nothing negative margins took min_width and max_width,
++	 * which are no less (VitaSurf). */
++	int16_t min_width_under, max_width_under;
+ 	int sticky_dx;		/**< the same across, for left and right */
+ 
+ 	/**
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 559cd44..9db2e52 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1544,7 +1544,7 @@ box_construct_generate(dom_node *n,
+ 			display == CSS_DISPLAY_INLINE_TABLE;
+ 	if (floated || table || type == BOX_INLINE ||
+ 			type == BOX_INLINE_BLOCK || type == BOX_INLINE_FLEX) {
+-		line = box_generate_line(&ctx, &props, !floated && !aside);
++		line = box_generate_line(&ctx, &props, !aside);
+ 		if (line == NULL)
+ 			return;
+ 		into = line;
+@@ -2685,8 +2685,10 @@ box_construct_element(struct box_construct_ctx *ctx, bool *convert_children)
+ 	if (props.inline_container == NULL && !props.node_is_root &&
+ 			(box->type == BOX_INLINE || box->type == BOX_BR ||
+ 			 box->type == BOX_INLINE_BLOCK || inline_table ||
+-			 box->type == BOX_INLINE_FLEX) &&
+-			!box__style_is_float(box) && !box_out_of_flow(box))
++			 box->type == BOX_INLINE_FLEX ||
++			 (box__style_is_float(box) &&
++			  !box__containing_block_is_flex(&props))) &&
++			!box_out_of_flow(box))
+ 		props.inline_container = box_line_rejoin(
+ 				props.containing_block);
+ 
+diff --git a/content/handlers/html/box_inspect.c b/content/handlers/html/box_inspect.c
+index e03501d..633031d 100644
+--- a/content/handlers/html/box_inspect.c
++++ b/content/handlers/html/box_inspect.c
+@@ -2106,14 +2106,61 @@ struct box *box_holding_fixed(const struct box *box)
+ 
+ 
+ /* exported interface documented in html/box_inspect.h */
+-bool box_groups_floats(const css_unit_ctx *unit_len_ctx, const struct box *box)
++bool box_isolates(const struct box *box)
+ {
++	static const char *const changes[] = { "opacity", "transform",
++			"translate", "rotate", "scale", "filter",
++			"backdrop-filter", "perspective", "clip-path", "mask",
++			"mask-image", "mix-blend-mode", "isolation", "position",
++			"z-index", "-webkit-transform", "-webkit-filter", NULL };
++	static const char *const isolate[] = { "isolate", NULL };
++	const css_computed_style *style = box->style;
+ 	css_fixed op = INTTOFIX(1), v[4];
+ 	css_unit u[4];
+-	lwc_string *image = NULL;
++	lwc_string *str = NULL;
++	uint8_t t;
++
++	if (style == NULL)
++		return false;
++	if (box->filter != NULL || (css_computed_opacity(style, &op) ==
++			CSS_OPACITY_SET && op < INTTOFIX(1)))
++		return true;
++	t = css_computed_transform(style, &v[0], &u[0], &v[1], &u[1]);
++	if (t != CSS_TRANSFORM_NONE && t != CSS_TRANSFORM_INHERIT)
++		return true;
++	t = css_computed_mix_blend_mode(style);
++	if (t != CSS_MIX_BLEND_MODE_NORMAL && t != CSS_MIX_BLEND_MODE_INHERIT)
++		return true;
++	t = css_computed_clip_path(style, &v[0], &u[0], &v[1], &u[1], &v[2],
++			&u[2], &v[3], &u[3]);
++	if (t != CSS_CLIP_PATH_NONE && t != CSS_CLIP_PATH_INHERIT)
++		return true;
++	if (css_computed_mask_image(style, &str) == CSS_MASK_IMAGE_IMAGE &&
++			str != NULL)
++		return true;
++	if (css_computed_backdrop_filter(style, &str) ==
++			CSS_BACKDROP_FILTER_SET && str != NULL)
++		return true;
++	if (css_computed_contain(style) & (CSS_CONTAIN_LAYOUT |
++			CSS_CONTAIN_PAINT))
++		return true;
++	t = css_computed_perspective(style, &v[0], &u[0]);
++	if (t != CSS_PERSPECTIVE_NONE && t != CSS_PERSPECTIVE_INHERIT)
++		return true;
++	if (css_computed_transform_style(style) ==
++			CSS_TRANSFORM_STYLE_PRESERVE_3D)
++		return true;
++	return css_computed_has_kept(style) &&
++			(box_kept_names(style, "will-change", changes) ||
++			 box_kept_names(style, "isolation", isolate));
++}
++
++
++/* exported interface documented in html/box_inspect.h */
++bool box_groups_floats(const css_unit_ctx *unit_len_ctx, const struct box *box)
++{
+ 	float m[8];
+ 	int ox, oy;
+-	uint8_t t;
+ 
+ 	if (box->style == NULL || (box->type != BOX_BLOCK &&
+ 			box->type != BOX_INLINE_CONTAINER) ||
+@@ -2121,20 +2168,12 @@ bool box_groups_floats(const css_unit_ctx *unit_len_ctx, const struct box *box)
+ 			 box->parent != NULL &&
+ 			 box->parent->style == box->style))
+ 		return false;
+-	if (box->filter != NULL)
+-		return true;
+-	if (css_computed_opacity(box->style, &op) == CSS_OPACITY_SET &&
+-			op < INTTOFIX(1))
+-		return true;
+-	t = css_computed_mix_blend_mode(box->style);
+-	if (t != CSS_MIX_BLEND_MODE_NORMAL && t != CSS_MIX_BLEND_MODE_INHERIT)
+-		return true;
+-	t = css_computed_clip_path(box->style, &v[0], &u[0], &v[1], &u[1],
+-			&v[2], &u[2], &v[3], &u[3]);
+-	if (t != CSS_CLIP_PATH_NONE && t != CSS_CLIP_PATH_INHERIT)
++	/* a positioned one is painted later than what is round it, and had
++	 * put its background over the floats in it */
++	if (box->type == BOX_BLOCK && css_computed_position(box->style) !=
++			CSS_POSITION_STATIC)
+ 		return true;
+-	if (css_computed_mask_image(box->style, &image) ==
+-			CSS_MASK_IMAGE_IMAGE && image != NULL)
++	if (box_isolates(box))
+ 		return true;
+ 	return box_transform(unit_len_ctx, box, m, &ox, &oy);
+ }
+diff --git a/content/handlers/html/box_inspect.h b/content/handlers/html/box_inspect.h
+index 052f769..9f98f01 100644
+--- a/content/handlers/html/box_inspect.h
++++ b/content/handlers/html/box_inspect.h
+@@ -379,10 +379,17 @@ void box_vertical_edges(struct box *box, uint8_t mode, bool back);
+  */
+ const char *box_kept_inherited(const struct box *box, const char *name);
+ 
++/**
++ * Whether a box starts a stacking context for what it is and not for where it
++ * is (VitaSurf): it is painted as a positioned box with a z-index of 0 is,
++ * over the content in flow after it. A card that grows under the pointer had
++ * been covered by the ones beside it.
++ */
++bool box_isolates(const struct box *box);
++
+ /**
+  * Whether a box is painted as one with the floats in it (VitaSurf), though
+- * it does not hold them itself: opacity, a filter, a blend mode, a clip-path,
+- * a mask or a transform.
++ * it does not hold them itself: it is positioned, or a stacking context.
+  */
+ bool box_groups_floats(const css_unit_ctx *unit_len_ctx, const struct box *box);
+ 
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index fef4ea8..37e6bac 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -158,6 +158,9 @@ box_create(css_select_results *styles,
+ 	box->style = style;
+ 	box->x = box->y = 0;
+ 	box->sticky_dy = 0;
++	box->floats_through = false;
++	box->min_width_under = 0;
++	box->max_width_under = 0;
+ 	box->sticky_dx = 0;
+ 	box->static_x = 0;
+ 	box->static_y = 0;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 2689f25..b4c05a3 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2867,10 +2867,15 @@ static void layout_minmax_block(
+ 	 * been 118 wide, and one round a block of margin: -10px holding
+ 	 * 116 pixels 116 where Chromium's is 96 */
+ 	extra_frac = 0;
+-	if (min + extra_fixed < 0)
++	block->min_width_under = block->max_width_under = 0;
++	if (min + extra_fixed < 0) {
++		block->min_width_under = min(-extra_fixed - min, INT16_MAX);
+ 		min = -extra_fixed;
+-	if (max + extra_fixed < 0)
++	}
++	if (max + extra_fixed < 0) {
++		block->max_width_under = min(-extra_fixed - max, INT16_MAX);
+ 		max = -extra_fixed;
++	}
+ 	if (raw_min >= 0 && raw_min + extra_fixed < 0)
+ 		raw_min = -extra_fixed;
+ 	if (raw_max >= 0 && raw_max + extra_fixed < 0)
+@@ -3282,7 +3287,9 @@ find_sides_shaped(struct box *fl,
+ 			return;
+ 		}
+ 		fy0 = fl->y;
+-		if (y0 < fy1 && fy0 <= y1) {
++		/* one that starts where the range ends is not in it, unless
++		 * the range is a line of no height (VitaSurf) */
++		if (y0 < fy1 && (fy0 < y1 || fy0 == y0)) {
+ 			int edge = 0;
+ 
+ 			/* a line wraps the float's shape-outside, where
+@@ -5041,6 +5048,97 @@ place_float_below(struct box *c, int width, int cx, int y, struct box *cont)
+ }
+ 
+ 
++/**
++ * Place a float under the line it does not fit on, or that it clears
++ * (VitaSurf).
++ *
++ * \param  b      the float's box
++ * \param  width  available width
++ * \param  cx     where the line starts, relative to cont
++ * \param  cy     its top, relative to cont
++ * \param  line   its height
++ * \param  cont   the box holding the floats
++ * \param  fy     where the last float of the line is, updated
++ * \param  left   the float on the left of the line, updated
++ * \param  right  the float on its right, updated
++ */
++static void layout_float_under(struct box *b, int width, int cx, int cy,
++		int line, struct box *cont, int *fy, struct box **left,
++		struct box **right)
++{
++	const struct box *d = b->children;
++	int level = max(cy, cont->clear_level);
++	enum css_clear_e clear = d->style != NULL ?
++			css_computed_clear(d->style) : CSS_CLEAR_NONE;
++
++	level = max(level, cont->cached_place_below_level);
++	*fy = max(*fy, level);
++	if (*fy == cy)
++		*fy += line;
++
++	place_float_below(b, width, cx, *fy, cont);
++	*fy = b->y;
++
++	if ((clear == CSS_CLEAR_LEFT && *left != NULL) ||
++			(clear == CSS_CLEAR_RIGHT && *right != NULL) ||
++			(clear == CSS_CLEAR_BOTH &&
++			 (*left != NULL || *right != NULL))) {
++		/* to be cleared below existing floats */
++		b->x = b->type == BOX_FLOAT_LEFT ? cx : cx + width - b->width;
++		level = layout_clear(cont->float_children, clear);
++		if (level > cont->clear_level)
++			cont->clear_level = level;
++		if (b->y < level)
++			b->y = level;
++	}
++	if (b->type == BOX_FLOAT_LEFT)
++		*left = b;
++	else
++		*right = b;
++}
++
++
++/**
++ * Place the floats under a line again, now that its height is known
++ * (VitaSurf).
++ *
++ * \param  under  the first of them
++ * \param  end    the box after the line
++ * \param  left   the float on the left of the line when it was placed
++ * \param  right  the one on the right
++ * \param  level  cont's cached_place_below_level then
++ * \param  clear  and its clear_level
++ */
++static void layout_floats_under_again(struct box *under, struct box *end,
++		int width, int cx, int cy, int line, struct box *cont,
++		struct box *left, struct box *right, int level, int clear)
++{
++	struct box *b, **at;
++	int fy = cy;
++
++	for (b = under; b != NULL && b != end; b = b->next) {
++		if (!lh__box_is_float_box(b))
++			continue;
++		for (at = &cont->float_children; *at != NULL && *at != b;
++				at = &(*at)->next_float)
++			;
++		if (*at != NULL)
++			*at = b->next_float;
++	}
++	cont->cached_place_below_level = level;
++	cont->clear_level = clear;
++	for (b = under; b != NULL && b != end; b = b->next) {
++		if (!lh__box_is_float_box(b))
++			continue;
++		layout_float_under(b, width, cx, cy, line, cont, &fy, &left,
++				&right);
++		add_float_to_container(cont, b);
++		if (b->y > cont->cached_place_below_level)
++			cont->cached_place_below_level = b->y;
++	}
++}
++
++
+ /**
+  * A style's line height, fractions of a pixel and all.
+  */
+@@ -6522,6 +6620,10 @@ layout_line(struct box *first,
+ 	struct box *br_box = 0;
+ 	bool move_y = false, below_floats = false, past;
+ 	bool place_below = false;
++	/* the first float the line has no room for, and what is so before it
++	 * is placed (VitaSurf) */
++	struct box *under = NULL, *under_left = NULL, *under_right = NULL;
++	int under_level = 0, under_clear = 0;
+ 	int space_before = 0, space_after = 0;
+ 	unsigned int inline_count = 0;
+ 	unsigned int i;
+@@ -6974,44 +7076,16 @@ layout_line(struct box *first,
+ 				}
+ 			} else {
+ 				/* cleared or doesn't fit on line */
+-				/* place below into next available space */
+-				int fcy = (cy > cont->clear_level) ? cy :
+-						cont->clear_level;
+-				fcy = (fcy > cont->cached_place_below_level) ?
+-						fcy :
++				if (under == NULL && cy + height > fy) {
++					under = b;
++					under_left = left;
++					under_right = right;
++					under_level =
+ 						cont->cached_place_below_level;
+-				fy = (fy > fcy) ? fy : fcy;
+-				fy = (fy == cy) ? fy + height : fy;
+-
+-				place_float_below(b, *width, cx, fy, cont);
+-				fy = b->y;
+-				if (d->style && (
+-						(css_computed_clear(d->style) ==
+-						CSS_CLEAR_LEFT && left != 0) ||
+-						(css_computed_clear(d->style) ==
+-						CSS_CLEAR_RIGHT &&
+-						right != 0) ||
+-						(css_computed_clear(d->style) ==
+-						CSS_CLEAR_BOTH &&
+-						(left != 0 || right != 0)))) {
+-					/* to be cleared below existing
+-					 * floats */
+-					if (b->type == BOX_FLOAT_LEFT)
+-						b->x = cx;
+-					else
+-						b->x = cx + *width - b->width;
+-
+-					fcy = layout_clear(cont->float_children,
+-						css_computed_clear(d->style));
+-					if (fcy > cont->clear_level)
+-						cont->clear_level = fcy;
+-					if (b->y < fcy)
+-						b->y = fcy;
++					under_clear = cont->clear_level;
+ 				}
+-				if (b->type == BOX_FLOAT_LEFT)
+-					left = b;
+-				else
+-					right = b;
++				layout_float_under(b, *width, cx, cy, height,
++						cont, &fy, &left, &right);
+ 			}
+ 			add_float_to_container(cont, b);
+ 			/* the next is no higher (CSS 2.1 9.5.1, rule 5): a
+@@ -7054,11 +7128,13 @@ layout_line(struct box *first,
+ 		if (below) {
+ 			below_floats = true;
+ 			used_height = 0;
++			/* below the nearer of the two, where there may be room
++			 * (VitaSurf): it had been below both, and a pixel */
+ 			if (left)
+-				used_height = left->y + left->height - cy + 1;
+-			if (right && used_height <
+-					right->y + right->height - cy + 1)
+-				used_height = right->y + right->height - cy + 1;
++				used_height = left->y + left->height - cy;
++			if (right && (left == NULL || used_height >
++					right->y + right->height - cy))
++				used_height = right->y + right->height - cy;
+ 			if (used_height < 0)
+ 				used_height = 0;
+ 			x = 0;
+@@ -7257,6 +7333,15 @@ layout_line(struct box *first,
+ 	 * (VitaSurf) */
+ 	used_height = layout_line_align(first, b, *y, used_height, content);
+ 
++	/* the floats that did not fit on it are under all of it: text beside a
++	 * picture hangs below the picture, which the line's height was not
++	 * known to have room for (VitaSurf) */
++	if (under != NULL && !below_floats && b != first &&
++			used_height != height)
++		layout_floats_under_again(under, b, *width, cx, cy,
++				used_height, cont, under_left, under_right,
++				under_level, under_clear);
++
+ 	/* nor has a line after a break that only empty inlines are on */
+ 	if (used_height != 0 && first->prev != NULL && !br_box && b != first) {
+ 		for (d = first; d != b; d = d->next) {
+@@ -8185,7 +8270,10 @@ bool layout_block_context_single(
+ 			through = 0;
+ 			shifted = NULL;
+ 			clear_in = NULL;
+-			above_pos = above_neg = 0;
++			/* one that clears is still to have its own margins,
++			 * which collapse with these */
++			if (box != cleared)
++				above_pos = above_neg = 0;
+ 
+ 			/* Current margin has been applied. */
+ 			in_margin = false;
+@@ -11109,9 +11197,13 @@ unsigned layout_control_parts(const css_unit_ctx *unit_len_ctx,
+ static void layout_group_float(const css_unit_ctx *unit_len_ctx,
+ 		const struct box *holder, const struct box *f)
+ {
+-	struct box *a = box_float_group(unit_len_ctx, f, holder), *up;
++	struct box *a, *up;
+ 	int x, y;
+ 
++	for (a = f->parent; a != NULL && a != holder; a = a->parent)
++		a->floats_through = true;
++
++	a = box_float_group(unit_len_ctx, f, holder);
+ 	for (; a != NULL && a != holder; a = a->parent) {
+ 		x = f->x;
+ 		y = f->y;
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index bd9b4f1..3dec415 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -916,11 +916,15 @@ static inline int lh__shrink_to_fit(const css_unit_ctx *unit_len_ctx,
+ {
+ 	int fixed = lh__measured_edges(unit_len_ctx, box);
+ 	int w = available_width - mbp;
+-
+-	if (w > box->max_width - fixed)
+-		w = box->max_width - fixed;
+-	if (w < box->min_width - fixed)
+-		w = box->min_width - fixed;
++	/* without what negative margins were cut short by, which had made a
++	 * tick of margin-left: -20px as wide as that */
++	int most = box->max_width - box->max_width_under - fixed;
++	int least = box->min_width - box->min_width_under - fixed;
++
++	if (w > most)
++		w = most;
++	if (w < least)
++		w = least;
+ 	return w;
+ }
+ 
+@@ -961,10 +965,12 @@ static inline int lh__intrinsic_width(const css_unit_ctx *unit_len_ctx,
+ 
+ 	switch (type) {
+ 	case CSS_WIDTH_MAX_CONTENT:
+-		w = box->max_width - lh__measured_edges(unit_len_ctx, box);
++		w = box->max_width - box->max_width_under -
++				lh__measured_edges(unit_len_ctx, box);
+ 		break;
+ 	case CSS_WIDTH_MIN_CONTENT:
+-		w = box->min_width - lh__measured_edges(unit_len_ctx, box);
++		w = box->min_width - box->min_width_under -
++				lh__measured_edges(unit_len_ctx, box);
+ 		break;
+ 	default:
+ 		w = lh__shrink_to_fit(unit_len_ctx, box, available_width, mbp);
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index 2e195e7..ab4812a 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -7622,61 +7622,6 @@ static bool html_z_applies(const struct box *box)
+ 			  box->parent->type == BOX_INLINE_FLEX));
+ }
+ 
+-/**
+- * Whether a box starts a stacking context for what it is and not for where it
+- * is (VitaSurf): it is painted as a positioned box with a z-index of 0 is,
+- * over the content in flow after it. A card that grows under the pointer had
+- * been covered by the ones beside it.
+- */
+-static bool html_box_isolates(const struct box *box)
+-{
+-	static const char *const changes[] = { "opacity", "transform",
+-			"translate", "rotate", "scale", "filter",
+-			"backdrop-filter", "perspective", "clip-path", "mask",
+-			"mask-image", "mix-blend-mode", "isolation", "position",
+-			"z-index", "-webkit-transform", "-webkit-filter", NULL };
+-	static const char *const isolate[] = { "isolate", NULL };
+-	const css_computed_style *style = box->style;
+-	css_fixed op = INTTOFIX(1), v[4];
+-	css_unit u[4];
+-	lwc_string *str = NULL;
+-	uint8_t t;
+-
+-	if (style == NULL)
+-		return false;
+-	if (box->filter != NULL || (css_computed_opacity(style, &op) ==
+-			CSS_OPACITY_SET && op < INTTOFIX(1)))
+-		return true;
+-	t = css_computed_transform(style, &v[0], &u[0], &v[1], &u[1]);
+-	if (t != CSS_TRANSFORM_NONE && t != CSS_TRANSFORM_INHERIT)
+-		return true;
+-	t = css_computed_mix_blend_mode(style);
+-	if (t != CSS_MIX_BLEND_MODE_NORMAL && t != CSS_MIX_BLEND_MODE_INHERIT)
+-		return true;
+-	t = css_computed_clip_path(style, &v[0], &u[0], &v[1], &u[1], &v[2],
+-			&u[2], &v[3], &u[3]);
+-	if (t != CSS_CLIP_PATH_NONE && t != CSS_CLIP_PATH_INHERIT)
+-		return true;
+-	if (css_computed_mask_image(style, &str) == CSS_MASK_IMAGE_IMAGE &&
+-			str != NULL)
+-		return true;
+-	if (css_computed_backdrop_filter(style, &str) ==
+-			CSS_BACKDROP_FILTER_SET && str != NULL)
+-		return true;
+-	if (css_computed_contain(style) & (CSS_CONTAIN_LAYOUT |
+-			CSS_CONTAIN_PAINT))
+-		return true;
+-	t = css_computed_perspective(style, &v[0], &u[0]);
+-	if (t != CSS_PERSPECTIVE_NONE && t != CSS_PERSPECTIVE_INHERIT)
+-		return true;
+-	if (css_computed_transform_style(style) ==
+-			CSS_TRANSFORM_STYLE_PRESERVE_3D)
+-		return true;
+-	return css_computed_has_kept(style) &&
+-			(box_kept_names(style, "will-change", changes) ||
+-			 box_kept_names(style, "isolation", isolate));
+-}
+-
+ /** A positioned box's z-index for painting order: auto counts as 0. */
+ static int32_t html_z_index(const struct box *box)
+ {
+@@ -10943,7 +10888,7 @@ static bool html_z_deferrable(const struct box *box)
+ 		return false;
+ 	if (position == CSS_POSITION_STATIC && !(html_z_applies(box) &&
+ 			css_computed_z_index(box->style, &(int32_t){0}) ==
+-				CSS_Z_INDEX_SET) && !html_box_isolates(box))
++				CSS_Z_INDEX_SET) && !box_isolates(box))
+ 		return false;
+ 	return html_z_index(box) >= 0;
+ }
+@@ -11148,7 +11093,7 @@ static bool html_z_own_context(const struct box *box)
+ {
+ 	return (html_z_applies(box) && css_computed_z_index(box->style,
+ 				&(int32_t){0}) == CSS_Z_INDEX_SET) ||
+-			html_box_isolates(box);
++			box_isolates(box);
+ }
+ 
+ /**
+@@ -11831,7 +11776,8 @@ static bool html_redraw_box_work(const html_content *html, struct box *box,
+ 
+ 	/* the floats in it, which the block they float in leaves to it
+ 	 * (VitaSurf) */
+-	if (ok && box_groups_floats(&html->unit_len_ctx, box))
++	if (ok && box->floats_through &&
++			box_groups_floats(&html->unit_len_ctx, box))
+ 		ok = html_redraw_group_floats(html, box, x_parent, y_parent,
+ 				clip, scale, current_background_color, ctx);
+ 

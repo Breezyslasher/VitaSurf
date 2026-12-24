@@ -22286,12 +22286,20 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		strncat(buf, "px", sizeof(buf) - strlen(buf) - 1);
 		sm_set(ctx, obj, "lineHeight", buf);
 	} else if (t == CSS_LINE_HEIGHT_DIMENSION) {
+		int px = 0;
+
 		if (u == CSS_UNIT_PCT) {
 			sm_number(buf, sizeof(buf),
 					FDIV(FMUL(v, fs_px), INTTOFIX(100)));
 			strncat(buf, "px", sizeof(buf) - strlen(buf) - 1);
-		} else {
+		} else if (v != 0) {
 			sm_length(buf, sizeof(buf), s, uctx, v, u);
+		} else if (css_computed_line_height_px(s, uctx, -1, &px) ==
+				CSS_LINE_HEIGHT_DIMENSION) {
+			/* a calc() of a number, which reads as nothing above */
+			sm_number(buf, sizeof(buf), INTTOFIX(px) +
+					css_computed_px_error());
+			strncat(buf, "px", sizeof(buf) - strlen(buf) - 1);
 		}
 		sm_set(ctx, obj, "lineHeight", buf);
 	} else {

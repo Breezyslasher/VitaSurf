@@ -292,3 +292,12 @@ A `::before` or `::after` is a box of its style's display, like an element's (`b
 ### What is at a point (patch 0881)
 
 `box_at_point` gives a float before the blocks round it, which hold the point as well: they were given after it, so a click on a floated button went to its parent. They are passed over now. A box with no element in a line, text or a generated box, belongs to the inline open there (`box_line_node`), which a tap and `elementFromPoint` both ask; `elementFromPoint` had given the block. A line, which has no style, is as visible as what it is in (`box_visible`, patch 0899): the text of a box of `visibility: hidden` had taken the hit.
+
+### Floats under lines, and margins above what clears (patch 0902)
+
+A float the line has no room for goes under the line, which is known to be as tall as it is only once its boxes are aligned: the floats under it are placed again then (`layout_floats_under_again`), where they were put under its tallest box without the text's descent. A line with no room beside the floats goes below the nearer of the two at its sides, not both, and at their edge, not a pixel past it. A float after a positioned block goes on the line before that block, as text there does.
+
+A box that clears, and is below the floats without it, adds its margins to those above it only as far as they are larger: `above_pos` was taken as spent once the margins above had been put above it, so a `clear: both` after a block had its margin twice (since patch 0895).
+
+`min_width` and `max_width` are no less than nothing where negative margins are wider than the box; what they are short of it by is kept (`min_width_under`), and the box's own shrink-to-fit width goes by that: Bootstrap 3's tick, absolutely positioned with `margin-left: -20px`, was 20 pixels wide.
+`tests/layout/floats-under-lines.html`.

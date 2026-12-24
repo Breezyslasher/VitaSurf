@@ -300,3 +300,7 @@ What starts a stacking context for what it is, not for where it is, is `html_box
 - A picture, or a run of text, through a turn is mixed from the four pixels round each place (`html_transform_sample`); it had been the nearest, with ragged edges.
 
 `tests/paint/text-through.html`, `vertical-text.html`, `tests/font/lean-test.c`. Not done: ruby (its annotations are set in the line), `box-decoration-break: clone`, a string for `text-overflow`, an ellipsis at the start of a right-to-left line, and kerning.
+
+### Floats in positioned boxes (patch 0902)
+
+A float is held by the block formatting context round it and painted by that, before the positioned boxes, so a `position: relative` box with a background was painted over the floats in it: Bootstrap 3's navigation bar was empty but for its own positioned links. Every box that is painted later than what is round it (positioned, or `box_isolates`) now paints the floats in it itself (`box_groups_floats`), as faded and turned ones did. Layout marks the boxes floats are held through (`floats_through`), so others look for none. `tests/paint/floats-in-positioned.html`.

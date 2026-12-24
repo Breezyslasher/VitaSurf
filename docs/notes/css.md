@@ -187,3 +187,7 @@ libcss keeps the `data-*` and `aria-*` names that any sheet parsed so far reads,
 ### Values with nothing in them (patch 0900)
 
 Tailwind 4 writes `font-variant-numeric: var(--tw-ordinal,) var(--tw-slashed-zero,) ...`, which is no words at all when none of them is set, and libcss read the word after the end and crashed (weather.com, x.com). `is_css_inherit` and `get_css_flag_value` take the NULL at the end of a value; a property's parser that reads a token itself has to as well. `tests/css/empty-value.html`.
+
+### Inherited lengths of the font size (patch 0903)
+
+`line-height: 1.5em` or `150%`, and `letter-spacing`, `word-spacing`, `text-indent`, `border-spacing`, `tab-size`, `text-shadow`, `stroke-width` and `text-underline-offset` in `em`, `ex` or `ch`, are lengths in pixels once computed, and that is what is inherited (`compute_inherited_lengths`). libcss had kept them as written, so in a page of `body { line-height: 1.5em }` each heading's lines were 1.5 of its own font size, twice as tall as they should be. A `line-height` that is a number, or a `calc()` that comes to one, stays a number. `text-underline-offset` is inherited, where it was not. `tests/css/inherited-lengths.html`.

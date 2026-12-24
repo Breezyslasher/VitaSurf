@@ -1,0 +1,40 @@
+<!DOCTYPE html><meta charset=utf-8><title>Floats in a positioned box</title>
+<!-- A positioned box, or one that stacks apart, is painted later than what is round it, and the floats in it with it, over its background.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#ddddee 104,87=#ddddee 131,90=#ddddee 26,87=#ddddee 130,43=#008844 69,34=#cc4400
+  131,60=#008844 48,39=#cc4400 48,76=#ddddee 26,30=#cc4400 20,48=#cc4400 78,70=#ddddee
+  272,25=#4488cc 180,98=#ddddee 188,45=#cc4400 278,43=#ddddee 180,55=#cc4400 232,82=#ddddee
+  179,22=#cc4400 198,86=#ddddee 286,95=#ddddee 168,61=#ddddee 249,71=#ddddee 263,102=#ddddee
+  377,91=#ddddee 338,29=#cc4400 386,75=#ddddee 349,65=#ddddee 350,81=#ddddee 442,91=#ddddee
+  416,17=#008844 439,29=#008844 367,101=#ddddee 322,90=#ddddee 377,63=#ddddee 363,23=#cc4400
+  514,46=#cc4400 569,90=#ddddee 488,52=#cc4400 586,22=#008844 531,51=#ddddee 498,16=#cc4400
+  513,96=#ddddee 547,92=#ddddee 493,40=#cc4400 581,59=#008844 480,96=#ddddee 544,48=#ddddee
+  730,18=#008844 714,31=#008844 700,95=#ddddee 703,25=#ddddee 622,90=#ddddee 643,21=#cc4400
+  662,21=#cc4400 738,35=#008844 702,63=#ddddee 619,31=#cc4400 738,90=#ddddee 666,46=#cc4400
+  879,61=#008844 863,35=#008844 798,44=#cc4400 822,91=#ddddee 869,83=#ddddee 796,21=#cc4400
+  817,36=#cc4400 802,57=#ddddee 773,74=#ddddee 846,64=#ddddee 790,80=#ddddee 811,77=#ddddee
+  84,171=#ddddee 54,151=#cc4400 118,219=#008844 98,164=#4488cc 33,175=#cc4400 102,200=#ddddee
+  17,209=#ddddee 72,227=#ddddee 122,181=#008844 139,184=#008844 77,196=#ddddee 129,199=#008844
+  177,168=#cc4400 279,204=#008844 238,216=#ddddee 168,218=#ddddee 223,175=#cc4400 203,172=#cc4400
+  273,219=#008844 236,195=#ddddee 289,160=#4488cc 216,151=#4488cc 169,150=#4488cc 290,190=#008844
+  366,209=#ddddee 351,223=#ddddee 398,170=#ddddee 332,228=#ddddee 400,187=#ddddee 430,226=#ddddee
+  362,170=#cc4400 336,161=#cc4400 422,233=#ddddee 387,202=#ddddee 377,213=#ddddee 430,197=#008844
+  567,206=#ededf6 549,206=#ededf6 558,154=#a0c3e5 479,157=#e5a07e 493,160=#e5a07e 536,202=#ededf6
+  490,185=#e5a07e 532,235=#ededf6 576,225=#ededf6 542,225=#ededf6 523,197=#ededf6 589,154=#a0c3e5
+  647,159=#008844 689,207=#ddddee 622,180=#cc4400 619,218=#ddddee 720,223=#ddddee 659,220=#ddddee
+  660,180=#008844 697,156=#ddddee 641,204=#008844 706,169=#ddddee 679,181=#ddddee 743,184=#ddddee
+  804,210=#cc4400 835,173=#ddddee 870,157=#ddddee 766,213=#cc4400 813,204=#cc4400 773,174=#cc4400
+  784,221=#cc4400 815,177=#cc4400 782,184=#cc4400 766,154=#cc4400 842,153=#ddddee 884,147=#ddddee -->
+<style>body{margin:0}.c{position:absolute;width:140px;height:110px;overflow:hidden}.n{background:#dde;height:90px;margin:5px}.f{float:left;width:60px;height:40px;background:#c40}.r{float:right;width:40px;height:60px;background:#084}.b{height:20px;margin-top:10px;background:#48c}.p{position:relative}.z{position:relative;z-index:1}</style>
+<div class=c style="left:10px;top:10px"><div class="n p"><div class=f></div><div class=r></div></div></div>
+<div class=c style="left:160px;top:10px"><div class="n z"><div><div class=f></div><div class=b></div></div></div></div>
+<div class=c style="left:310px;top:10px"><div class="n" style="position:sticky;top:0"><div class=f></div><div class=r></div></div></div>
+<div class=c style="left:460px;top:10px"><div class="n" style="isolation:isolate"><div class=f></div><div class=r></div></div></div>
+<div class=c style="left:610px;top:10px"><div class="n" style="will-change:transform"><div class=f></div><div class=r></div></div></div>
+<div class=c style="left:760px;top:10px"><div class="n p" style="z-index:-1"><div class=f></div><div class=r></div></div></div>
+<div class=c style="left:10px;top:140px"><div class="n p"><div class="b p"><div class=f></div></div><div class=r></div></div></div>
+<div class=c style="left:160px;top:140px"><div class="n"><div class=f></div><div class="b p" style="margin:0"></div><div class=r></div></div></div>
+<div class=c style="left:310px;top:140px"><div class="n p" style="left:10px;top:8px"><div class=f></div><div class=r></div></div></div>
+<div class=c style="left:460px;top:140px"><div class="n p" style="opacity:.5"><div class="b p"><div class=f></div></div></div></div>
+<div class=c style="left:610px;top:140px"><div class="n p"><div class=f><div class="b p"><div class=r></div></div></div></div></div>
+<div class=c style="left:760px;top:140px"><div class="n p" style="height:30px"><div style="height:0"><div class=f style="height:80px"></div></div></div></div>
