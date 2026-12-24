@@ -621,7 +621,9 @@ NV.__vitaStoreHeard = function(session, key, oldValue, newValue, url){
   if (key === null) Object.keys(d).forEach(function(k){ delete d[k]; });
   else if (newValue === null) delete d[key];
   else d[key] = newValue;
-  STORAGE.get(session ? sessionStore : W.localStorage).n = undefined;
+  /* the page may have put a localStorage of its own on the window */
+  var b = STORAGE.get(session ? sessionStore : localStore);
+  if (b) b.n = undefined;
  }
  setTimeout(function(){
   W.dispatchEvent(uaEvent(new W.StorageEvent('storage', { key: key,

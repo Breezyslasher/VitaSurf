@@ -338,6 +338,9 @@ static void mf_callback(const fetch_msg *msg, void *p)
 	case FETCH_CERT_ERR:
 		mf_fail(mf, "a certificate error");
 		break;
+	case FETCH_SSL_ERR:
+		mf_fail(mf, "a secure connection failed");
+		break;
 	case FETCH_ERROR:
 		mf_fail(mf, msg->data.error != NULL ? msg->data.error :
 			"a fetch error");

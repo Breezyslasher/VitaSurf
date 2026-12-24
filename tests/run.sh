@@ -18,6 +18,9 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export ROOT NSMONKEY="${NSMONKEY:-$ROOT/deps/netsurf/nsmonkey}" SECS="${SECS:-8}"
+# the C library fills what is freed, and what is allocated, so that a read of
+# either is not of what was there by luck
+export MALLOC_PERTURB_="${MALLOC_PERTURB_:-85}"
 JOBS="${JOBS:-$(($(nproc 2>/dev/null || echo 2) * 2))}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT

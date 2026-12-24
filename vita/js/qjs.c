@@ -16294,6 +16294,11 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 	case FETCH_CERT_ERR:
 		xhr_complete_soon(x, "certificate error");
 		break;
+	/* had been left out: the page never heard, and its close ended a
+	 * fetch that had gone (bbc.com) */
+	case FETCH_SSL_ERR:
+		xhr_complete_soon(x, "secure connection failed");
+		break;
 	case FETCH_ERROR:
 		xhr_complete_soon(x, msg->data.error != NULL ? msg->data.error : "fetch error");
 		break;
