@@ -247,3 +247,7 @@ It is sent from a task, so the handler may lay the page out and measure what the
 ### Mathematical functions that are numbers (patch 0966)
 
 `css__fold_math` (libcss's `parse/fold.c`) works out what of a declaration's functions comes to a number, a percentage, an angle or a time before its property reads it, and puts the answer in as a token: `z-index: calc(var(--z) + 1)`, `opacity: calc(1/4)`, `font-weight: clamp(400, var(--w), 700)` and the rest had been dropped, as only lengths went through `css__parse_calc`. What is left a length, or depends on the element, is left whole for the property. Properties of whole numbers, and those with a least or greatest, are in its table (`tests/css/number-math.html`, `number-math-forms.html`).
+
+## em and rem under the minimum font size
+
+Text is drawn at 8.5pt (11.3 pixels) at least (`font_min_size`), and an `em` or a `rem` is of the size the page set all the same, as in Blink (`css_unit__px_per_unit` in libcss, patch 0970). It had been of the enlarged one, so a page with `html { font-size: 62.5% }` had every length in `rem` an eighth too large, and a spinner of 10 pixel text was 80 pixels where Chrome has 72. What goes with the text drawn follows its size, `html_font_drawn_em` (patch 0971): a line height that is normal, a number or a percentage, `lh`, `ex`, `ch`, a text field's own width and formulas. `tests/css/em-under-minimum.html`.

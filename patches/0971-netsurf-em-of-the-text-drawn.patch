@@ -1,0 +1,141 @@
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index f2527f9..c0d6177 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -258,6 +258,20 @@ void font_plot_style_from_css(
+ }
+ 
+ 
++/* exported function documented in html/font.h */
++css_fixed html_font_drawn_em(const css_computed_style *css,
++		const css_unit_ctx *unit_len_ctx)
++{
++	css_fixed em = css_unit_len2device_px(css, unit_len_ctx, INTTOFIX(1),
++			CSS_UNIT_EM);
++	css_fixed least = css_unit_css2device_px(
++			unit_len_ctx->font_size_minimum,
++			unit_len_ctx->device_dpi);
++
++	return em != 0 && em < least ? least : em;
++}
++
++
+ /* exported function documented in html/font.h */
+ css_fixed html_font_unit_px(void *pw, const css_computed_style *css,
+ 		const css_unit unit)
+diff --git a/content/handlers/html/font.h b/content/handlers/html/font.h
+index b333313..bb86729 100644
+--- a/content/handlers/html/font.h
++++ b/content/handlers/html/font.h
+@@ -42,6 +42,13 @@ void font_plot_style_from_css(const css_unit_ctx *unit_len_ctx,
+ 			      const css_computed_style *css,
+ 			      struct plot_font_style *fstyle);
+ 
++/**
++ * The size a style's text is drawn at, in device pixels (VitaSurf): its font
++ * size or the user's minimum, where an em is always of the font size.
++ */
++css_fixed html_font_drawn_em(const css_computed_style *css,
++		const css_unit_ctx *unit_len_ctx);
++
+ /**
+  * An ex or a ch of a style's font, in CSS pixels (VitaSurf): the height of
+  * its "x" or the advance of its "0", for libcss, whose own guess at them was
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index cb39fe4..95c6526 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -372,9 +372,9 @@ layout_gadget_natural(const struct box *box, const css_unit_ctx *ctx,
+ 	if (box->gadget->type == GADGET_FILE) {
+ 		if (box->style == NULL)
+ 			return width ? 253 : 21;
+-		return FIXTOINT(css_unit_len2device_px(box->style, ctx,
+-				width ? INTTOFIX(19) : FLTTOFIX(1.15),
+-				CSS_UNIT_EM)) + (width ? 0 :
++		return FIXTOINT(FMUL(html_font_drawn_em(box->style, ctx),
++				width ? INTTOFIX(19) : FLTTOFIX(1.15))) +
++				(width ? 0 :
+ 				FIXTOINT(css_unit_css2device_px(INTTOFIX(6),
+ 						ctx->device_dpi)));
+ 	}
+@@ -410,8 +410,7 @@ static int layout_field_natural(const struct box *box, const css_unit_ctx *ctx,
+ 		bool width)
+ {
+ 	lwc_string **names;
+-	float em = FIXTOFLT(css_unit_len2device_px(box->style, ctx,
+-			INTTOFIX(1), CSS_UNIT_EM));
++	float em = FIXTOFLT(html_font_drawn_em(box->style, ctx));
+ 
+ 	if (box->gadget->type != GADGET_TEXTAREA)
+ 		return (int) lroundf(em * (0.4414f * layout_attr_count(box,
+@@ -5319,8 +5318,8 @@ static css_fixed line_height_exact(
+ 				&line)) {
+ 			/* each part rounded to the pixel and then added,
+ 			 * as Blink's font metrics are */
+-			float em = FIXTOFLT(css_unit_len2device_px(style,
+-					unit_len_ctx, F_1, CSS_UNIT_EM));
++			float em = FIXTOFLT(html_font_drawn_em(style,
++					unit_len_ctx));
+ 			float gap = line - ascent - descent;
+ 
+ 			return INTTOFIX((int) lroundf(ascent * em) +
+@@ -5328,15 +5327,15 @@ static css_fixed line_height_exact(
+ 				(gap > 0 ? (int) lroundf(gap * em) : 0));
+ 		}
+ 		/* whole pixels too */
+-		return INTTOFIX(FIXTOINT(css_unit_len2device_px(style,
+-				unit_len_ctx, FLTTOFIX(1.3), CSS_UNIT_EM) +
++		return INTTOFIX(FIXTOINT(FMUL(html_font_drawn_em(style,
++				unit_len_ctx), FLTTOFIX(1.3)) +
+ 				(1 << (CSS_RADIX_POINT - 7))));
+ 	}
+ 
+ 	if (lhtype == CSS_LINE_HEIGHT_NUMBER ||
+ 			lhunit == CSS_UNIT_PCT) {
+-		line_height = css_unit_len2device_px(style, unit_len_ctx,
+-				lhvalue, CSS_UNIT_EM);
++		line_height = FMUL(html_font_drawn_em(style, unit_len_ctx),
++				lhvalue);
+ 
+ 		if (lhtype != CSS_LINE_HEIGHT_NUMBER)
+ 			line_height = FDIV(line_height, F_100);
+@@ -6328,8 +6327,8 @@ static void layout_line_metrics(struct line_state *l, struct line_inline *i)
+ 	if (i->metrics)
+ 		return;
+ 	i->metrics = true;
+-	i->em = FIXTOINT(css_unit_len2device_px(i->style,
+-			&l->content->unit_len_ctx, F_1, CSS_UNIT_EM));
++	i->em = FIXTOINT(html_font_drawn_em(i->style,
++			&l->content->unit_len_ctx));
+ 	font_plot_style_from_css(&l->content->unit_len_ctx, i->style, &fs);
+ 	html_font_content_area(&fs, &i->above, &i->below, &i->middle);
+ }
+diff --git a/content/handlers/html/layout_math.c b/content/handlers/html/layout_math.c
+index cca7b9d..273e68d 100644
+--- a/content/handlers/html/layout_math.c
++++ b/content/handlers/html/layout_math.c
+@@ -102,8 +102,7 @@ static float em_of(const struct math_ctx *c, const struct box *b)
+ 	}
+ 	if (st == NULL)
+ 		return 16;
+-	return FIXTOFLT(css_unit_len2device_px(st, c->unit, INTTOFIX(1),
+-			CSS_UNIT_EM));
++	return FIXTOFLT(html_font_drawn_em(st, c->unit));
+ }
+ 
+ static bool in_flow(const struct box *b)
+diff --git a/content/handlers/html/redraw_math.c b/content/handlers/html/redraw_math.c
+index 1c26af9..174c969 100644
+--- a/content/handlers/html/redraw_math.c
++++ b/content/handlers/html/redraw_math.c
+@@ -383,8 +383,8 @@ bool html_redraw_math(const struct html_content *html, struct box *box,
+ 		return true;
+ 
+ 	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fs);
+-	em = FIXTOFLT(css_unit_len2device_px(box->style, &html->unit_len_ctx,
+-			INTTOFIX(1), CSS_UNIT_EM)) * scale;
++	em = FIXTOFLT(html_font_drawn_em(box->style, &html->unit_len_ctx)) *
++			scale;
+ 	x += (int) (box->padding[LEFT] * scale);
+ 	y += (int) (box->padding[TOP] * scale);
+ 

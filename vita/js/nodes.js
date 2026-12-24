@@ -351,6 +351,12 @@ placeMembers(P,DOCP,PLACE,ROWS.map(function(r){return PROTO[r[0]];}),
  AT.HTMLElement,AT.Document,[[E,AT.Element],[N,AT.Node],[T,AT.EventTarget]],
  NV.__vitaShadowSet);
 delete NV.__vitaShadowSet;
+/* what no element has in a browser: an inline handler looks a name up in
+   its element before the window, so location there was undefined, and a
+   page's own profile or alpha was hidden (VitaSurf) */
+['location','alpha','colorSpace','profile','seamless','typeMustMatch','formaction',
+ 'valign','itemScope','audioTracks','videoTracks','fastSeek','getStartDate'].forEach(function(k){
+ if(own.call(P,k))delete P[k];});
 /* open, write, writeln and close on a document other than the window's
    (VitaSurf), as the window's own has them (prelude.js), but that no
    script in it runs, as it has no window: one made by createHTMLDocument

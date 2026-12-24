@@ -22974,8 +22974,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		}
 	}
 	if (css_computed_z_index(s, &i32) == CSS_Z_INDEX_SET) {
-		/* libcss keeps the integer in fixed point */
-		snprintf(buf, sizeof(buf), "%d", (int) FIXTOINT(i32));
+		snprintf(buf, sizeof(buf), "%d", (int) i32);
 		sm_set(ctx, obj, "zIndex", buf);
 	} else {
 		sm_set(ctx, obj, "zIndex", "auto");

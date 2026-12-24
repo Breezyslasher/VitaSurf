@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<!-- z-index is a whole number, however large: a consent dialog's 2147483647 is
+     over 6000001, where both were held to 2097151. The expected lines are
+     Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>#p{position:relative}</style><body><div id=p></div><script>
+var p=document.getElementById('p');
+onload=function(){
+['2147483647','6000001','2097152','-2147483648','-3000000','99999999999','-99999999999','+5','007','1.5','1e3','calc(10000000 + 1)','calc(2147483647 - 1)','calc(1.6)','min(9999999, 8000000)','2147483646'].forEach(function(v){
+ p.style.zIndex='';p.style.zIndex=v;note(''+v+' '+getComputedStyle(p).zIndex);});
+var s=document.createElement('style');s.textContent='#p{z-index:2147483000!important;--z:8388608}';document.head.appendChild(s);
+note('sheet '+getComputedStyle(p).zIndex);
+s.textContent='#p{z-index:var(--z)!important;--z:8388608}';note('var '+getComputedStyle(p).zIndex);
+s.textContent='#p{z-index:calc(var(--z) + 1)!important;--z:8388608}';note('varcalc '+getComputedStyle(p).zIndex);
+var a=document.createElement('div');a.style.position='relative';document.body.appendChild(a);
+var an=a.animate([{zIndex:3000000},{zIndex:9000001}],{duration:1000,fill:'both'});an.pause();
+[0,250,500,1000].forEach(function(t){an.currentTime=t;note('at '+t+' '+getComputedStyle(a).zIndex);});
+};
+</script>
+<script>setTimeout(function(){var want=[
+ "2147483647 2147483647",
+ "6000001 6000001",
+ "2097152 2097152",
+ "-2147483648 -2147483648",
+ "-3000000 -3000000",
+ "99999999999 2147483647",
+ "-99999999999 -2147483648",
+ "+5 5",
+ "007 7",
+ "1.5 auto",
+ "1e3 auto",
+ "calc(10000000 + 1) 10000001",
+ "calc(2147483647 - 1) 2147483646",
+ "calc(1.6) 2",
+ "min(9999999, 8000000) 8000000",
+ "2147483646 2147483646",
+ "sheet 2147483000",
+ "var 8388608",
+ "varcalc 8388609",
+ "at 0 3000000",
+ "at 250 4500000",
+ "at 500 6000001",
+ "at 1000 9000001"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

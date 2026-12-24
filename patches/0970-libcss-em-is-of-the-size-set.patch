@@ -1,0 +1,29 @@
+diff --git a/src/select/unit.c b/src/select/unit.c
+index d8c2c36..23857a7 100644
+--- a/src/select/unit.c
++++ b/src/select/unit.c
+@@ -264,11 +264,14 @@ static inline css_fixed css_unit__px_per_unit(
+ 			viewport_height,
+ 			viewport_width,
+ 			unit)) {
++	/* em and rem are of the size the page set (VitaSurf): the client's
++	 * minimum is for what is drawn and the lines it is on, as Blink has
++	 * it, or a page whose root is 10px came out an eighth too large */
+ 	case CSS_UNIT_EM:
+ 		return css_unit__font_size_px(
+ 				ref_style,
+ 				font_size_default,
+-				font_size_minimum,
++				0,
+ 				viewport_height,
+ 				viewport_width);
+ 
+@@ -319,7 +322,7 @@ static inline css_fixed css_unit__px_per_unit(
+ 		return css_unit__font_size_px(
+ 				root_style,
+ 				font_size_default,
+-				font_size_minimum,
++				0,
+ 				viewport_height,
+ 				viewport_width);
+ 
