@@ -1,0 +1,39 @@
+<!doctype html><meta charset=utf-8><title>The rectangles of inlines</title>
+<!-- An inline's rectangles, and those of the text in it, are as tall as its
+letters and not as the line or what is in it: the top and height of its own, of
+each of its lines and of its text's, Chrome's with the same font. -->
+<style>body{margin:0;font:16px/30px "DejaVu Sans",sans-serif}i{display:inline-block;width:10px;height:40px}sup{font-size:12px}</style><body><script>
+var CASES = [
+ ["a word","<b id=a>text</b>",[5,19,5,19,5,19,19]],
+ ["an empty tag after one","a<b id=a></b>",[5,19,5,19,19]],
+ ["padding and a border","<b id=a style=\"padding:3px;border:1px solid\">text</b>",[1,27,1,27,5,19,27]],
+ ["large letters","<b id=a style=\"font-size:24px\">big</b> x",[1,28,1,28,1,28,28]],
+ ["a tall box in it","<b id=a><i></i></b>",[25,19,25,19,0,40,19]],
+ ["a tall box after a word","a <b id=a>b<i></i></b>",[25,19,25,19,25,19,0,40,19]],
+ ["a picture","<b id=a><img width=20 height=50></b>",[35,19,35,19,0,50,19]],
+ ["two lines","<b id=a>one<br>two</b>",[5,49,5,19,35,19,5,19,35,19,49]],
+ ["a second line of a box","<b id=a>one<br><i></i></b>",[5,69,5,19,55,19,5,19,30,40,69]],
+ ["larger letters in it","<b id=a><u style=\"font-size:24px\">x</u></b>",[8,19,8,19,1,28,1,28,19]],
+ ["a tight line","<div style=\"line-height:10px\"><b id=a>text</b></div>",[-5,19,-5,19,-5,19,19]],
+ ["raised","<sup id=a>2</sup>a",[8,14,8,14,8,14,14]],
+ ["a positioned box in it","<b id=a>a<i style=\"position:absolute\"></i></b>",[5,19,5,19,5,19,0,40,19]],
+ ["moved","<b id=a style=\"position:relative;top:3px\">text</b>",[8,19,8,19,8,19,19]]
+];
+function near(a, b) {
+ return a.length === b.length && a.every(function(v, i) { return Math.abs(v - b[i]) <= 1; });
+}
+onload = function() { setTimeout(function() {
+ CASES.forEach(function(c) {
+  document.body.innerHTML = '<div>' + c[1] + '</div>';
+  var e = document.getElementById('a'), g = [], r = document.createRange();
+  function add(q) { if (q.width > 0 || e.textContent === '') g.push(Math.round(q.top), Math.round(q.height)); }
+  add(e.getBoundingClientRect());
+  [].forEach.call(e.getClientRects(), add);
+  r.selectNodeContents(e);
+  [].forEach.call(r.getClientRects(), add);
+  g.push(e.offsetHeight);
+  console.log(near(g, c[2]) ? 'PASS ' + c[0] : 'FAIL ' + c[0] + ': ' + g + ' for ' + c[2]);
+ });
+ console.log('inline-rects: done');
+}, 100); };
+</script>

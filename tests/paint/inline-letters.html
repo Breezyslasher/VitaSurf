@@ -1,0 +1,10 @@
+<!DOCTYPE html><meta charset=utf-8><title>painting: an inline's background is as tall as its letters</title>
+<!-- paint: 5,4=#ffffff 5,24=#ffdd00 5,45=#ffffff 5,64=#ffdd00 5,77=#ffffff 5,104=#88ccff 5,122=#ffffff -->
+<!-- a highlight over two lines of 40 pixels has gaps between them, and a
+     padded one stays in its line: each had filled its line and more -->
+<style>
+body{margin:0;font:16px/40px "DejaVu Sans",sans-serif;background:#fff;height:300px}
+mark{background:#fd0}
+span{background:#8cf;padding:4px 0}
+</style>
+<mark>&nbsp;&nbsp;<br>&nbsp;&nbsp;</mark><br><span>&nbsp;&nbsp;</span>

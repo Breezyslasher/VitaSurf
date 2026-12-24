@@ -25087,62 +25087,100 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 	return wrap_node(ctx, node);
 }
 
+static void page_coords(struct box *box, int *x, int *y);
+
+/* Whether a box is an inline of text and tags, and not a picture or a
+ * control; one with nothing in it has no end. */
+static bool inline_plain(const struct box *box)
+{
+	return box->type == BOX_INLINE && (box->inline_end != NULL ||
+			(box->object == NULL && box->gadget == NULL &&
+			 (box->flags & (IFRAME | REPLACE_DIM |
+					IS_REPLACED)) == 0));
+}
+
 /*
- * The border box of an inline element, which is the union of its
- * fragments.
+ * The border box of an inline element on one of its lines: from the box *at,
+ * which is moved on to the next line's first or NULL.
  *
  * NetSurf does not nest the content of an inline element inside its
  * box: the pieces sit between the BOX_INLINE box and its BOX_INLINE_END
  * as siblings of both, and the BOX_INLINE itself is zero wide. Reading
  * the box on its own therefore said every <span> and <a> was 0 px wide,
  * and a page that measures a link to place something next to it put it
- * at the left edge.
+ * at the left edge. Its height is its own letters', whatever is in it.
  */
-static void inline_border_box(struct box *box, int *px, int *py,
-			      int *pw, int *ph)
+static void inline_line_box(jsthread *thread, struct box *box,
+			    struct box **at, bool page, int r[4])
 {
-	struct box *b;
-	int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+	struct box *b, *from = *at;
+	int fx = 0, fy = 0, top = 0, height = 0;
 	bool first = true;
 
-	for (b = box; b != NULL; b = b->next) {
-		int bx, by, l, t, r, bot;
+	if (page)
+		page_coords(from, &fx, &fy);
+	else
+		box_coords(from, &fx, &fy);
+	box_inline_letters(&thread->htmlc->unit_len_ctx, box, from, &top,
+			&height);
+	r[0] = r[2] = fx;
+	r[1] = fy - from->y + top - box->padding[TOP] - box->border[TOP].width;
+	r[3] = fy - from->y + top + height + box->padding[BOTTOM] +
+			box->border[BOTTOM].width;
+	*at = NULL;
+	for (b = from; b != NULL; b = b->next) {
+		int bx, by, left, right;
 
-		/* floats in the middle of an inline are not part of it,
-		 * as the renderer's own walk over these boxes says */
-		if (b->type == BOX_FLOAT_LEFT || b->type == BOX_FLOAT_RIGHT) {
-			continue;
-		}
-
-		/*
-		 * A box's position is its padding edge, so the border box
-		 * is that less the border on one side and the padding plus
-		 * the border on the other. This is the same arithmetic the
-		 * renderer does to draw an inline's background.
-		 */
-		box_coords(b, &bx, &by);
-		l = bx - b->border[LEFT].width;
-		t = by - b->border[TOP].width;
-		r = bx + b->padding[LEFT] + b->width + b->padding[RIGHT] +
-				b->border[RIGHT].width;
-		bot = by + b->padding[TOP] + b->height + b->padding[BOTTOM] +
-				b->border[BOTTOM].width;
-
-		if (first || l < x0) x0 = l;
-		if (first || t < y0) y0 = t;
-		if (first || r > x1) x1 = r;
-		if (first || bot > y1) y1 = bot;
-		first = false;
-
-		if (b == box->inline_end) {
+		if (b != from && (b->flags & NEW_LINE)) {
+			*at = b;
 			break;
 		}
+		/* floats in the middle of an inline are not part of it,
+		 * as the renderer's own walk over these boxes says, nor is
+		 * what is positioned */
+		if (b->type != BOX_FLOAT_LEFT && b->type != BOX_FLOAT_RIGHT &&
+		    (b->type == BOX_TEXT || b->style == NULL ||
+		     (css_computed_position(b->style) !=
+				CSS_POSITION_ABSOLUTE &&
+		      css_computed_position(b->style) !=
+				CSS_POSITION_FIXED))) {
+			/* a box's position is its padding edge */
+			if (page)
+				page_coords(b, &bx, &by);
+			else
+				box_coords(b, &bx, &by);
+			left = bx - b->border[LEFT].width;
+			right = bx + b->padding[LEFT] + b->width +
+				b->padding[RIGHT] + b->border[RIGHT].width;
+			if (first || left < r[0]) r[0] = left;
+			if (first || right > r[2]) r[2] = right;
+			first = false;
+		}
+		if (b == box->inline_end || box->inline_end == NULL)
+			break;
 	}
+}
 
-	*px = x0;
-	*py = y0;
-	*pw = x1 - x0;
-	*ph = y1 - y0;
+/* The border box of an inline element, which is the union of its lines'. */
+static void inline_border_box(jsthread *thread, struct box *box, int *px,
+			      int *py, int *pw, int *ph)
+{
+	struct box *at = box;
+	int r[4], all[4] = { 0, 0, 0, 0 };
+	bool first = true;
+
+	while (at != NULL) {
+		inline_line_box(thread, box, &at, false, r);
+		if (first || r[0] < all[0]) all[0] = r[0];
+		if (first || r[1] < all[1]) all[1] = r[1];
+		if (first || r[2] > all[2]) all[2] = r[2];
+		if (first || r[3] > all[3]) all[3] = r[3];
+		first = false;
+	}
+	*px = all[0];
+	*py = all[1];
+	*pw = all[2] - all[0];
+	*ph = all[3] - all[1];
 }
 
 /*
@@ -25165,8 +25203,19 @@ static void inline_descendant_union(struct dom_node *node, bool *first,
 	while (child != NULL && seen++ < 256) {
 		struct box *b = box_for_node(child);
 
-		if (b != NULL && b->type != BOX_INLINE &&
-		    b->type != BOX_INLINE_END && b->type != BOX_INLINE_CONTAINER) {
+		bool inner = b == NULL || b->type == BOX_INLINE;
+
+		/* a block of its own between the lines, and not what is on
+		 * one, which its letters' rectangle takes no height from */
+		if (!inner && b->parent != NULL &&
+		    b->parent->type != BOX_INLINE_CONTAINER &&
+		    b->parent->type != BOX_FLOAT_LEFT &&
+		    b->parent->type != BOX_FLOAT_RIGHT &&
+		    (b->style == NULL ||
+		     (css_computed_position(b->style) !=
+				CSS_POSITION_ABSOLUTE &&
+		      css_computed_position(b->style) !=
+				CSS_POSITION_FIXED))) {
 			int bx, by, l, t, r, bot;
 
 			box_coords(b, &bx, &by);
@@ -25182,7 +25231,8 @@ static void inline_descendant_union(struct dom_node *node, bool *first,
 			if (*first || bot > *y1) *y1 = bot;
 			*first = false;
 		}
-		inline_descendant_union(child, first, x0, y0, x1, y1);
+		if (inner)
+			inline_descendant_union(child, first, x0, y0, x1, y1);
 		if (dom_node_get_next_sibling(child, &next) != DOM_NO_ERR)
 			next = NULL;
 		dom_node_unref(child);
@@ -29282,13 +29332,16 @@ static int text_map_x(const struct text_map *m, const struct text_at *at)
 	return w;
 }
 
-static void text_rect(JSContext *ctx, JSValue arr, uint32_t *n, struct box *b,
-		      int x0, int x1)
+static void text_rect(JSContext *ctx, JSValue arr, uint32_t *n,
+		      html_content *htmlc, struct box *b, int x0, int x1)
 {
-	int x, y;
+	int x, y, top = 0, height = b->height;
 
 	page_coords(b, &x, &y);
-	set_painted_rect(ctx, arr, *n, b, x + x0, y, x1 - x0, b->height);
+	/* its letters, not its line height */
+	if (htmlc != NULL)
+		box_text_letters(&htmlc->unit_len_ctx, b, &top, &height);
+	set_painted_rect(ctx, arr, *n, b, x + x0, y + top, x1 - x0, height);
 	*n += 4;
 }
 
@@ -29978,7 +30031,7 @@ static JSValue win_vita_text_rects(JSContext *ctx, JSValueConst this_val,
 	if (start == end) {
 		int x = text_map_x(&m, &m.at[start]);
 
-		text_rect(ctx, arr, &n, m.boxes[m.at[start].box], x, x);
+		text_rect(ctx, arr, &n, m.htmlc, m.boxes[m.at[start].box], x, x);
 	}
 	for (i = start; i < end; ) {
 		struct box *b = m.boxes[m.at[i].box];
@@ -29997,7 +30050,7 @@ static JSValue win_vita_text_rects(JSContext *ctx, JSValueConst this_val,
 		} else {
 			x1 = b->width;
 		}
-		text_rect(ctx, arr, &n, b, x0, x1 > x0 ? x1 : x0);
+		text_rect(ctx, arr, &n, m.htmlc, b, x0, x1 > x0 ? x1 : x0);
 		i = j;
 	}
 	text_map_free(&m);
@@ -30084,9 +30137,8 @@ static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct dom_node *node;
 	struct box *box, *b;
-	int r[4] = { 0, 0, 0, 0 };
+	int r[4];
 	uint32_t n = 0;
-	bool any = false;
 	JSValue arr;
 
 	C_WHERE;
@@ -30097,48 +30149,25 @@ static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
 	}
 	layout_flush_node(thread, node);
 	if (!layout_current(thread) || (box = box_for_node(node)) == NULL ||
-	    box->type != BOX_INLINE || box->inline_end == NULL) {
+	    !inline_plain(box)) {
 		return JS_NULL;
 	}
 	arr = JS_NewArray(ctx);
-	for (b = box; b != NULL; b = b->next) {
-		int x, y, l, t, rt, bt;
+	for (b = box; b != NULL; ) {
+		struct box *from = b;
 
-		if (b->type != BOX_FLOAT_LEFT && b->type != BOX_FLOAT_RIGHT) {
-			page_coords(b, &x, &y);
-			l = x - b->border[LEFT].width;
-			t = y - b->border[TOP].width;
-			rt = x + b->padding[LEFT] + b->width +
-				b->padding[RIGHT] + b->border[RIGHT].width;
-			bt = y + b->padding[TOP] + b->height +
-				b->padding[BOTTOM] + b->border[BOTTOM].width;
-			/* its own box, and its end's, hold no text and may
-			 * be on a line with none of it */
-			if (rt > l || b->type == BOX_TEXT) {
-				if (any && t >= r[3]) {
-					set_painted_rect(ctx, arr, n, box,
-						r[0], r[1], r[2] - r[0],
-						r[3] - r[1]);
-					n += 4;
-					any = false;
-				}
-				if (!any || l < r[0]) r[0] = l;
-				if (!any || t < r[1]) r[1] = t;
-				if (!any || rt > r[2]) r[2] = rt;
-				if (!any || bt > r[3]) r[3] = bt;
-				any = true;
-			}
-		}
-		if (b == box->inline_end) {
-			break;
-		}
+		inline_line_box(thread, box, &b, true, r);
+		/* its start, or its end, may be on a line with none of it */
+		if (r[2] <= r[0] && (from != box || b != NULL))
+			continue;
+		set_painted_rect(ctx, arr, n, box, r[0], r[1], r[2] - r[0],
+				 r[3] - r[1]);
+		n += 4;
 	}
-	if (n == 0 || !any) {
+	if (n == 0) {
 		JS_FreeValue(ctx, arr);
 		return JS_NULL;
 	}
-	set_painted_rect(ctx, arr, n, box, r[0], r[1], r[2] - r[0],
-			 r[3] - r[1]);
 	return arr;
 }
 
@@ -30253,11 +30282,11 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		}
 	}
 	arr = JS_NewArray(ctx);
-	if (box->type == BOX_INLINE && box->inline_end != NULL) {
+	if (inline_plain(box)) {
 		int ix, iy, iw, ih;
 		bool first;
 
-		inline_border_box(box, &ix, &iy, &iw, &ih);
+		inline_border_box(thread, box, &ix, &iy, &iw, &ih);
 		/* a block hoisted out of the inline (block-in-inline): the
 		 * fragments are empty, so union the descendants' boxes in */
 		first = iw == 0 && ih == 0;
@@ -31077,10 +31106,10 @@ static JSValue win_vita_offset(JSContext *ctx, JSValueConst this_val,
 	    (box->flags & DISPLAY_CONTENTS))
 		return JS_NULL;
 
-	if (box->type == BOX_INLINE && box->inline_end != NULL) {
+	if (inline_plain(box)) {
 		int iw, ih;
 
-		inline_border_box(box, &ex, &ey, &iw, &ih);
+		inline_border_box(thread, box, &ex, &ey, &iw, &ih);
 	} else {
 		box_coords(box, &x, &y);
 		ex = x - box->border[LEFT].width;
