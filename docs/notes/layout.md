@@ -315,3 +315,7 @@ A grid line has up to eight names (`line_names` in libcss's `css_computed_grid_t
 A frame's window kept through a new layout of its page hears of its new size (`resized` in `browser_window_rebuild_iframes`), before its scrollbars are chosen, which goes by its page's height. A page of a new size asks its sheets' media queries again (`html_viewport_media`, `css_select_ctx_media_differs`), and is built again if one answers otherwise. A consent dialog opens in a frame that starts with no size, and had stayed laid out for that.
 
 A frame's scrollbars lie over its page as a scroll box's do, thumbs of 4 pixels that take no room and no taps; NetSurf's had taken 16 pixels of a page that was not laid out again for them. `tests/layout/frame-resize.html`.
+
+### ch and ex (patches 0921, 0922)
+
+A `ch` is the advance of the font's own "0" and an `ex` the height of its "x" (`html_font_unit_px`, which libcss asks through `css_unit_ctx`'s `measure`), as `font-size-adjust` already read them (the frontend's `aspect`). libcss had been given no way to ask, and guessed 0.4 and 0.6 of an em where DejaVu has 0.64 and 0.55: an article held to `65ch`, as Tailwind's typography and many blogs have it, was a third too narrow, and The Guardian's consent dialog with it. Only what picks the face goes into the question, as spacing may itself be in `ch`. A `font-size` in either is half an em of the parent's, the standard's own fallback. `tests/css/font-units.html`.

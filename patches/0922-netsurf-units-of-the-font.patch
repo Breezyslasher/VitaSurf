@@ -1,0 +1,141 @@
+diff --git a/content/handlers/html/font.c b/content/handlers/html/font.c
+index 68d517e..f2527f9 100644
+--- a/content/handlers/html/font.c
++++ b/content/handlers/html/font.c
+@@ -23,6 +23,7 @@
+  */
+ 
+ #include <math.h>
++#include <string.h>
+ 
+ #include "utils/nsoption.h"
+ #include "utils/text_space.h"
+@@ -257,6 +258,43 @@ void font_plot_style_from_css(
+ }
+ 
+ 
++/* exported function documented in html/font.h */
++css_fixed html_font_unit_px(void *pw, const css_computed_style *css,
++		const css_unit unit)
++{
++	const css_unit_ctx *ctx = pw;
++	plot_font_style_t fstyle;
++	lwc_string **families;
++	css_fixed length = ctx->font_size_default;
++	css_unit size_unit = CSS_UNIT_PX;
++	float aspect = 0.5f;
++
++	/* half an em is what the standard has for a font that cannot say */
++	if (css == NULL)
++		return length / 2;
++	css_computed_font_size(css, &length, &size_unit);
++	length = css_unit_len2css_px(css, ctx, length, size_unit);
++
++	/* no more of the style than picks the face: its spacing may itself
++	 * be in this unit */
++	memset(&fstyle, 0, sizeof(fstyle));
++	fstyle.family = plot_font_generic_family(
++			css_computed_font_family(css, &families));
++	fstyle.families = families;
++	fstyle.size = FIXTOINT(FMUL(FDIV(FMUL(length, F_72), F_96),
++			INTTOFIX(PLOT_STYLE_SCALE)));
++	fstyle.weight = plot_font_weight(css_computed_font_weight(css));
++	fstyle.flags = plot_font_flags(css_computed_font_style(css),
++			css_computed_font_variant(css));
++	/* the metrics of aspect(): the x height, and the advance of "0" */
++	if (fstyle.size <= 0 || guit->layout->aspect == NULL ||
++	    guit->layout->aspect(&fstyle, unit == CSS_UNIT_EX ? 0 : 2,
++				 &aspect) != NSERROR_OK || !(aspect > 0))
++		aspect = 0.5f;
++	return (css_fixed) (length * aspect + 0.5f);
++}
++
++
+ /* exported interface documented in html/font.h */
+ bool html_font_vertical_metrics(const plot_font_style_t *fstyle,
+ 		float *ascent, float *descent, float *line)
+diff --git a/content/handlers/html/font.h b/content/handlers/html/font.h
+index bc6996e..8cb1c71 100644
+--- a/content/handlers/html/font.h
++++ b/content/handlers/html/font.h
+@@ -42,6 +42,16 @@ void font_plot_style_from_css(const css_unit_ctx *unit_len_ctx,
+ 			      const css_computed_style *css,
+ 			      struct plot_font_style *fstyle);
+ 
++/**
++ * An ex or a ch of a style's font, in CSS pixels (VitaSurf): the height of
++ * its "x" or the advance of its "0", for libcss, whose own guess at them was
++ * 0.6 and 0.4 of an em.
++ *
++ * \param pw  the css_unit_ctx the lengths are of
++ */
++css_fixed html_font_unit_px(void *pw, const css_computed_style *css,
++		const css_unit unit);
++
+ /**
+  * A font's ascent, descent and normal line height over its em
+  * (VitaSurf), from the frontend's font; false when it cannot say.
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 94ffd8d..b7016df 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -66,6 +66,7 @@
+ #include "html/motion.h"
+ #include "html/page_policy.h"
+ #include "html/private.h"
++#include "html/font.h"
+ #include "html/webfont.h"
+ #include "html/dom_event.h"
+ #include "css/select.h"
+@@ -742,6 +743,9 @@ static void html_get_dimensions(html_content *htmlc)
+ 
+ 	htmlc->unit_len_ctx.font_size_default = f_size;
+ 	htmlc->unit_len_ctx.font_size_minimum = f_min;
++	/* ex and ch are the font's own (VitaSurf) */
++	htmlc->unit_len_ctx.pw = &htmlc->unit_len_ctx;
++	htmlc->unit_len_ctx.measure = html_font_unit_px;
+ }
+ 
+ /* exported interface documented in html/private.h */
+diff --git a/frontends/monkey/layout.c b/frontends/monkey/layout.c
+index e63c986..dc7f236 100644
+--- a/frontends/monkey/layout.c
++++ b/frontends/monkey/layout.c
+@@ -508,12 +508,13 @@ static nserror nsfont_split(const plot_font_style_t *fstyle,
+ 
+ /**
+  * The monkey's one font's metrics over its em (VitaSurf): every
+- * character an em wide, its x height half of it and its capitals 0.7.
++ * character as many pixels wide as the font has points, its x height half
++ * an em and its capitals 0.7.
+  */
+ static nserror nsfont_aspect(const plot_font_style_t *fstyle, int metric,
+ 			     float *aspect)
+ {
+-	static const float aspects[] = { 0.5f, 0.7f, 1.0f, 1.0f, 1.0f };
++	static const float aspects[] = { 0.5f, 0.7f, 0.75f, 1.0f, 1.0f };
+ 
+ 	(void) fstyle;
+ 	if (metric >= 5 && metric <= 7) {
+@@ -539,6 +540,21 @@ static nserror nsfont_aspect(const plot_font_style_t *fstyle, int metric,
+ 	}
+ 	if (metric < 0 || metric > 4)
+ 		return NSERROR_BAD_PARAMETER;
++#ifdef VITASURF_MONKEY_FREETYPE
++	if (metric <= 2 && ft_ready()) {
++		/* the height of "x" and "H", and the advance of "0" */
++		FT_Face face = ft_face[fstyle->weight >= 600 ? 1 : 0];
++
++		if (face->units_per_EM != 0 && FT_Load_Char(face, "xH0"[metric],
++				FT_LOAD_NO_SCALE) == 0) {
++			*aspect = (float) (metric == 2 ?
++					face->glyph->metrics.horiAdvance :
++					face->glyph->metrics.horiBearingY) /
++					face->units_per_EM;
++			return NSERROR_OK;
++		}
++	}
++#endif
+ 	*aspect = aspects[metric];
+ 	return NSERROR_OK;
+ }
