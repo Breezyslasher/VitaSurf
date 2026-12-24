@@ -1,0 +1,57 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A fieldset's border goes through its legend, and is broken by it</title>
+<!-- painted: 58,21=#00aa00 82,12=#00aa00 287,36=#0000ff 332,6=#0000ff 535,30=#00aa00 584,15=#00aa00
+  727,22=#00aa00 310,23=#00aa00 321,25=#00aa00 9,38=#9b9b9b 93,13=#9b9b9b 187,12=#9b9b9b
+  698,38=#9b9b9b 712,12=#9b9b9b 850,12=#9b9b9b 878,12=#9b9b9b 222,39=#efefef 895,17=#efefef
+  11,34=#efefef 141,16=#efefef 658,25=#efefef 784,16=#efefef 806,16=#efefef 251,20=#ff0000
+  311,38=#eeeeff 392,41=#eeeeff 361,21=#ff0000 435,20=#ff0000 410,27=#eeeeff 467,23=#9b9b9b
+  522,23=#9b9b9b 606,22=#9b9b9b 470,49=#efefef 475,27=#efefef 588,26=#efefef 43,46=#0066cc
+  84,32=#0066cc 763,41=#0066cc 285,44=#0066cc 8,60=#9b9b9b 77,66=#efefef 74,50=#0066cc
+  80,50=#0066cc 218,80=#9b9b9b 165,79=#efefef 286,75=#ff0000 313,50=#eeeeff 293,57=#0066cc
+  321,61=#eeeeff 422,51=#eeeeff 468,84=#9b9b9b 471,65=#efefef 698,74=#9b9b9b 700,72=#efefef
+  771,50=#0066cc 907,83=#9b9b9b 912,53=#efefef 430,74=#ff0000 155,76=#9b9b9b 130,66=#efefef
+  518,70=#00aa00 569,84=#00aa00 53,81=#00aa00 80,77=#00aa00 497,76=#9b9b9b 597,72=#9b9b9b
+  350,74=#ff0000 501,76=#efefef 614,77=#efefef 236,83=#00aa00 280,78=#00aa00 771,88=#9b9b9b
+  826,87=#9b9b9b 760,91=#efefef 841,91=#efefef 518,93=#0066cc 560,98=#0066cc 778,99=#00aa00
+  794,97=#00aa00 236,97=#0066cc 8,102=#9b9b9b 68,107=#efefef 180,103=#9b9b9b 206,114=#efefef
+  236,109=#0066cc 290,106=#0066cc 469,129=#9b9b9b 472,117=#efefef 507,149=#9b9b9b 502,126=#efefef
+  533,110=#0066cc 559,103=#0066cc 634,122=#9b9b9b 641,124=#efefef 775,102=#00aa00 806,108=#00aa00
+  699,137=#000000 746,101=#000000 847,102=#000000 881,102=#000000 92,111=#9b9b9b 96,112=#efefef
+  273,144=#cccccc 378,131=#cccccc 416,132=#cccccc 727,126=#0066cc 34,134=#0066cc 83,122=#0066cc
+  620,149=#9b9b9b 301,136=#00aa00 318,125=#00aa00 572,124=#efefef 7,183=#9b9b9b 57,154=#efefef
+  181,152=#9b9b9b 220,192=#efefef 242,162=#cccccc 448,167=#cccccc 469,167=#9b9b9b 470,182=#efefef
+  531,157=#efefef 570,156=#efefef 680,174=#efefef 698,151=#000000 735,152=#000000 839,152=#000000
+  874,152=#000000 147,151=#9b9b9b 286,161=#0066cc 321,167=#0066cc 494,197=#9b9b9b 568,195=#9b9b9b
+  664,196=#9b9b9b 854,161=#00aa00 885,162=#00aa00 137,155=#efefef 62,172=#00aa00 83,169=#00aa00
+  712,161=#9b9b9b 813,160=#9b9b9b 898,162=#9b9b9b 911,190=#efefef 784,164=#efefef 799,164=#efefef
+  511,176=#00aa00 486,180=#0066cc 744,193=#0066cc 337,192=#cccccc 48,196=#0066cc 83,194=#0066cc
+  34,235=#9b9b9b 12,209=#efefef 55,201=#0066cc 79,209=#0066cc 209,233=#9b9b9b 211,236=#efefef
+  311,202=#cccccc 347,205=#cccccc 427,208=#cccccc 471,230=#efefef 515,200=#efefef 565,227=#efefef
+  668,200=#efefef 699,200=#9b9b9b 909,204=#9b9b9b 884,214=#efefef 493,207=#00aa00 467,228=#9b9b9b
+  551,209=#9b9b9b 558,209=#9b9b9b 748,209=#9b9b9b 842,209=#9b9b9b 717,214=#efefef 806,212=#efefef
+  499,227=#0066cc 139,235=#9b9b9b 125,237=#efefef 468,250=#9b9b9b 472,254=#efefef 563,250=#9b9b9b
+  558,260=#efefef 531,258=#9b9b9b 515,260=#efefef 53,3=#ffffff 150,19=#ffffff 256,16=#ffffff
+  383,18=#ffffff 491,28=#ffffff 565,46=#ffffff 762,30=#ffffff 210,11=#ffffff 656,20=#ffffff
+  795,10=#ffffff 885,18=#ffffff 454,45=#ffffff 25,72=#ffffff 123,73=#ffffff 186,60=#ffffff
+  411,78=#ffffff 548,86=#ffffff 643,79=#ffffff 739,52=#ffffff 872,85=#ffffff 613,71=#ffffff
+  296,80=#ffffff 335,77=#ffffff 862,99=#ffffff 15,102=#ffffff 187,116=#ffffff 284,117=#ffffff
+  417,115=#ffffff 474,114=#ffffff 613,145=#ffffff 704,148=#ffffff 773,111=#ffffff 853,147=#ffffff
+  903,147=#ffffff 79,116=#ffffff 388,115=#ffffff 58,177=#ffffff 85,178=#ffffff 183,150=#ffffff
+  299,152=#ffffff 419,182=#ffffff 684,163=#ffffff 914,160=#ffffff 346,182=#ffffff 714,154=#ffffff
+  822,166=#ffffff 516,193=#ffffff 586,193=#ffffff 14,201=#ffffff 104,240=#ffffff 196,239=#ffffff
+  454,207=#ffffff 675,202=#ffffff 760,215=#ffffff 887,207=#ffffff 476,201=#ffffff 559,246=#ffffff
+  810,215=#ffffff 286,214=#ffffff 358,213=#ffffff 470,264=#ffffff 483,256=#ffffff 563,264=#ffffff -->
+<style>
+body { margin: 0; background: #fff; font: 16px/20px "DejaVu Sans" }
+.c { float: left; width: 220px; margin: 5px }
+p { margin: 10px 0 }
+i { display: block; background: #06c; width: 60px; height: 20px }
+legend i { background: #0a0 }
+fieldset { border-width: 6px; padding: 6px 12px 10px }
+</style>
+<body>
+<div class=c><fieldset><legend><i></i></legend><i></i></fieldset><fieldset><legend><i></i></legend></fieldset><fieldset><i></i></fieldset><fieldset><legend><i></i></legend><p><i></i></p></fieldset></div>
+<div class=c><fieldset style="border:4px dashed red;border-radius:12px;background:#eef"><legend style="padding:4px 10px;border:2px solid blue"><i></i></legend><i></i></fieldset><fieldset style="border:0;padding:0;margin:0"><legend style="padding:0"><i></i></legend><i></i></fieldset><fieldset style="border:30px solid #ccc"><legend><i></i></legend><i></i></fieldset></div>
+<div class=c><fieldset style="padding:20px"><legend style="margin-left:30px"><i></i><i></i></legend><fieldset><legend><i></i></legend><i></i></fieldset></fieldset><fieldset><legend style="float:left"><i></i></legend><i></i></fieldset><fieldset style="display:inline-block"><legend><i></i></legend><i></i></fieldset></div>
+<div class=c><fieldset style="height:60px"><legend><i></i></legend><i></i></fieldset><fieldset style="min-height:60px;box-sizing:border-box;border:4px solid"><legend align=center><i></i></legend><i></i></fieldset><fieldset style="overflow:hidden"><legend align=right><i></i></legend><i></i></fieldset></div>

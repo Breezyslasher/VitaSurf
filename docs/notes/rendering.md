@@ -243,6 +243,10 @@ The surface's lines are a pixel wide, solid and opaque whatever `plot->line` is 
 
 Decorations are placed from the baseline (`html_redraw_text_decoration`): a tenth of the font's size thick, an underline half that below the baseline, an overline above the letters' top, a line-through a third of the ascent above the baseline, `text-underline-offset` from the baseline. They had been a fraction of the line's height down, 10 px too low in a 40 px line, and half the text's colour. A gap is not left round descenders (`text-decoration-skip-ink`). Letters and lines that reach past a tight line height are ink of their box (`layout_get_box_bbox`), so a heading of `line-height: 1` keeps its descenders.
 
+A border of `inset`, `outset`, `groove` or `ridge` in no colour of its own takes the shades of #eee, not the text's (`current_border_type` in libcss keeps `CSS_BORDER_COLOR_CURRENT_COLOR` as the type for those four, beside the resolved colour), but a table's takes the text's, as Chrome has both. An inline's outline, shadow and corners are drawn a line at a time (`html_cut_corners` says which ends are its own): the ring round a focused link, a `kbd`, a pill or a chip of code had none, or was square.
+
+A fieldset's legend, where it is the fieldset's first child (`box_has_legend`), begins where the fieldset does; the border and the background start at the legend's middle and the border is drawn in three parts round it.
+
 `tests/paint/borders.html` and `decorations.html` are checked against points of Chrome's own picture. The harness's painter draws lines as the surface does, polygons, and with `VITASURF_MONKEY_FONT` text.
 
 ## Masks

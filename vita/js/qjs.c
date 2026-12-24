@@ -22633,8 +22633,50 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	}
 	SM_ENUM("listStylePosition", sm_list_style_position,
 			css_computed_list_style_position(s));
-	SM_ENUM("listStyleType", sm_list_style_type,
-			css_computed_list_style_type(s));
+	if (css_computed_list_style_type(s) == CSS_LIST_STYLE_TYPE_STRING) {
+		/* its string is with the element it was declared for */
+		struct dom_node *at = dom_node_ref(node), *up;
+		int hops = 0;
+
+		strcpy(buf, "\"\"");
+		while (at != NULL && hops++ < 64) {
+			const css_computed_style *as = s;
+			lwc_string *str = NULL;
+
+			/* what the read above selected is in the memo, up to
+			 * a box; selecting more might drop s from it */
+			if (at != node) {
+				struct style_memo *kept =
+						style_memo_find(thread, at);
+				struct box *b = kept == NULL &&
+						layout_current(thread) ?
+						box_for_node(at) : NULL;
+
+				as = kept != NULL ? kept->res->styles[
+						CSS_PSEUDO_ELEMENT_NONE] :
+						b != NULL ? b->style : NULL;
+			}
+			if (as != NULL)
+				str = css_computed_kept(as,
+						CSS_KEPT_LIST_STRING,
+						strlen(CSS_KEPT_LIST_STRING));
+			if (str != NULL)
+				snprintf(buf, sizeof(buf), "\"%s\"",
+						lwc_string_data(str));
+			up = NULL;
+			if (str == NULL && dom_node_get_parent_node(at, &up) !=
+					DOM_NO_ERR)
+				up = NULL;
+			dom_node_unref(at);
+			at = up;
+		}
+		if (at != NULL)
+			dom_node_unref(at);
+		sm_set(ctx, obj, "listStyleType", buf);
+	} else {
+		SM_ENUM("listStyleType", sm_list_style_type,
+				css_computed_list_style_type(s));
+	}
 
 	/* the box's paint */
 	sm_background_list(ctx, obj, "backgroundRepeat", s, uctx,

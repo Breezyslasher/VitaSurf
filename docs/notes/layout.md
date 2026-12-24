@@ -242,3 +242,7 @@ A collapsible space at the start of an inline element goes after the text before
 - What is inside a token is plain text and HTML; MathML put in one is boxes of no kind. `mtable`, `mtr` and `mtd` are always math's, whatever `display` the page gives them.
 - `tests/layout/mathml.html` has the checks, Chrome's answers too. Not here: right-to-left math, italic correction, a web font's own MATH table, `rowspan`, letters of Unicode's mathematical alphabets that no bundled font has.
 - A block hidden between two runs of text has the block around it built again, so that they are one line; taken out alone it had left them on two.
+
+## List markers
+
+A marker that is a disc, a ring, a square or a triangle is a shape, not a character (`box->symbol`, `html_marker_symbol`, `html_redraw_symbol`, patch 0870): its size, how far out it is and how far on the text begins when it is inside are from the font's ascent, by Chrome's formulas. A marker is placed (`layout_marker`) once its item is laid out, a positioned one included: outside the item's border, on the right where the item is written from there, and on the baseline of the first line in it, however deep; one that hides its overflow shows none. `list-style-type: "- "` is a type of its own whose string is kept by the element it was declared for (`CSS_KEPT_LIST_STRING`), which an inheriting item looks up from itself.
