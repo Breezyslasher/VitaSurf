@@ -118,3 +118,15 @@ The Windows list's "Private" begins a session of its own (`browser_windows_set_p
 A window's runtime was freed with the collection it had waiting still scheduled, and the browser crashed some five seconds after a window with script was closed; `js_destroyheap` is now the one place that frees it.
 
 A link to a part of a page counts as visited only once that part was gone to (`urldb_url_visited`, patch 0906), not for the page's having been: an article's own list of contents had looked read.
+
+## History
+
+A page's script keeps the entries of its own document: what it pushed, and the fragments it has been at, however it got to them (the history closure in `prelude.js`, `NV.__vitaFragment`), at most 50, each with where the page was scrolled to when it left. The window's history (`browser_history.c`) has one entry for each document, whose address follows the page's (`browser_window_set_script_url`). Back and forward ask the page first (`history_page_step`, `html_history_step`, `NV.__vitaHistoryStep`, patch 0914) and move the window's only when it has no step to take, so L in a single page app goes back in the app, where it had left the site. `history.go()` past either end is the window's (`browser_window_history_step`), a frame's too. `history.length` counts both.
+
+- A step fires popstate, puts the scroll back unless `scrollRestoration` is manual, and fires hashchange where only the fragment is another; a move to a fragment fires both too, as Chrome does. The first fragment link followed on a page had fired nothing: its new address was already the one `location.href` gave.
+- The browser's own back passes over an entry the user did nothing on before the page went on from it (`idle`), as Chrome's does, so a page cannot keep them; `history.back()` does not.
+- `location.replace`, and a page that sends itself on before its load event with nothing done by the user, take the entry of the page they leave (`BW_NAVIGATE_REPLACE`); one not shown yet hands on the place it was to have.
+- A reload is marked (`BW_NAVIGATE_RELOAD`), as an address with a fragment is otherwise a move to it, and keeps the fragment, `location.reload()` too. A fragment link on a page whose address has a query had fetched the page again.
+- Lost: what a page had pushed, once another document has taken its place; back to it loads its last address with nothing behind it but the page before.
+
+`tests/navigation/history-test.sh` (`WINDOW BACK WIN`, `WINDOW FORWARD WIN` in the harness), `tests/navigation/fragment-tap.html`.

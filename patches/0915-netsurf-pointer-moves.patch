@@ -1,0 +1,67 @@
+diff --git a/content/handlers/html/interaction.c b/content/handlers/html/interaction.c
+index 6e3df2a..44d9626 100644
+--- a/content/handlers/html/interaction.c
++++ b/content/handlers/html/interaction.c
+@@ -1831,8 +1831,8 @@ pointer_press(html_content *html, dom_node *node, int x, int y)
+ 	if (tap_compat) {
+ 		/* Chrome's tap: the mouse comes to the point and goes down */
+ 		pointer_down_cancelled = false;
+-		fire_dom_pointer_event("mouseover", node, x, y, 0, 0, 0);
+-		fire_dom_pointer_event("mousemove", node, x, y, 0, 0, 0);
++		if (html->jsthread != NULL)
++			js_hover(html->jsthread, node, x, y, true);
+ 		fire_dom_pointer_event("mousedown", node, x, y, 0, 1, 1);
+ 		return;
+ 	}
+@@ -2475,6 +2475,16 @@ mouse_action_drag_none(html_content *html,
+ 		return res;
+ 	}
+ 
++	/* the pointer moving with nothing held (VitaSurf): menus that open
++	 * under it had stayed shut. Or brought to where a finger tapped, whose
++	 * own events were sent */
++	if ((mouse & (BROWSER_MOUSE_PRESS_1 | BROWSER_MOUSE_PRESS_2 |
++			BROWSER_MOUSE_CLICK_1 | BROWSER_MOUSE_CLICK_2 |
++			BROWSER_MOUSE_CLICK_4 | BROWSER_MOUSE_CLICK_5 |
++			BROWSER_MOUSE_HOLDING_1 | BROWSER_MOUSE_HOLDING_2 |
++			BROWSER_MOUSE_DRAG_ON)) == 0 && html->jsthread != NULL)
++		js_hover(html->jsthread, mas.node, x, y, tap_compat);
++
+ 	/* send status and pointer message */
+ 	if (mas.result.action != ACTION_NOSEND) {
+ 		msg_data.explicit_status_text = mas.result.status;
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 7dd81a3..b1fb987 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -261,6 +261,15 @@ void js_activate(jsthread *thread, struct dom_node *target, int x, int y);
+  */
+ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace);
+ 
++/**
++ * The pointer is over an element, with no button down (VitaSurf): the page
++ * hears what it left, what it came to and the move, where it asked to.
++ *
++ * \param x, y  where, in document coordinates
++ * \param tap   it is a finger's tap, come to its point as a mouse would
++ */
++void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap);
++
+ /**
+  * Take a step through the history a page's script keeps (VitaSurf).
+  *
+diff --git a/content/handlers/javascript/none/none.c b/content/handlers/javascript/none/none.c
+index 5f7d506..7b31c21 100644
+--- a/content/handlers/javascript/none/none.c
++++ b/content/handlers/javascript/none/none.c
+@@ -125,6 +125,10 @@ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace)
+ 	return false;
+ }
+ 
++void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap)
++{
++}
++
+ bool js_history_step(jsthread *thread, int by, bool ask)
+ {
+ 	return false;

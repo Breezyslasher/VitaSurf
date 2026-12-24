@@ -1260,7 +1260,7 @@ function sameDocFragment(from,to){
  var i=from.indexOf('#'),j=to.indexOf('#');
  var a=i<0?from:from.slice(0,i),b=j<0?to:to.slice(0,j);
  return a===b&&j>=0;}
-function goTo(url){
+function goTo(url,replace){
  var here,target;
  if(url===null||url===undefined)return;
  url=String(url);
@@ -1289,17 +1289,11 @@ function goTo(url){
     handler set it again, and round it went */
  if(abs===here)return;
  if(sameDocFragment(here,abs)){
-  var oldURL=here,hash=abs.slice(abs.indexOf('#'));
-  NV.__vitaHref=abs;
+  var hash=abs.slice(abs.indexOf('#'));
+  NV.__vitaFragment(here,abs,!!replace);
   try{target=hash.length>1?
    (D.getElementById(decodeURIComponent(hash.slice(1)))||null):null;}catch(e){}
   if(target&&target.scrollIntoView)try{target.scrollIntoView();}catch(e){}
-  setTimeout(function(){
-   var ev=uaEvent(new W.HashChangeEvent('hashchange',
-    {bubbles:false,cancelable:false}));
-   ev.oldURL=oldURL;ev.newURL=abs;
-   try{W.dispatchEvent?W.dispatchEvent(ev):NV.__vitaDispatch(null,ev);}catch(e){}
-  },0);
   return;}
  setTimeout(function(){try{location.href=abs;}catch(e){}},0);}
 /* The window moved to another fragment by itself (VitaSurf): a link the
@@ -1308,18 +1302,18 @@ function goTo(url){
    when its script moves it; a hash router waiting on hashchange had
    seen nothing, and location.hash had stayed what it was. Where script
    moved it there already, nothing more. */
-NV.__vitaFragmentNavigated=function(abs){
- var here;
- try{here=location.href;}catch(e){return;}
+NV.__vitaFragmentNavigated=function(abs,replace){
+ var here,i;
+ try{here=NV.__vitaHistoryHref();}catch(e){return;}
  abs=String(abs);
- if(abs===here||!sameDocFragment(here,abs))return;
- NV.__vitaHref=abs;
- setTimeout(function(){
-  var ev=uaEvent(new W.HashChangeEvent('hashchange',
-   {bubbles:false,cancelable:false}));
-  ev.oldURL=here;ev.newURL=abs;
-  try{W.dispatchEvent?W.dispatchEvent(ev):NV.__vitaDispatch(null,ev);}catch(e){}
- },0);};
+ /* the document is this one, whatever address it has given itself */
+ if(!sameDocFragment(here,abs)){
+  i=here.indexOf('#');abs=(i<0?here:here.slice(0,i))+abs.slice(abs.indexOf('#'));}
+ if(abs!==here)NV.__vitaFragment(here,abs,!!replace);};
+function hashChanged(from,to){
+ var ev=uaEvent(new W.HashChangeEvent('hashchange',{bubbles:false,cancelable:false}));
+ ev.oldURL=from;ev.newURL=to;
+ try{W.dispatchEvent?W.dispatchEvent(ev):NV.__vitaDispatch(null,ev);}catch(e){}}
 /* location.href reads back what a same-document navigation left. */
 (function(){
  var d=Object.getOwnPropertyDescriptor(location,'href');
@@ -1334,6 +1328,14 @@ NV.__vitaFragmentNavigated=function(abs){
    catch(e){abs=String(v);}
    if(sameDocFragment(NV.__vitaHref||d.get.call(location),abs)){goTo(abs);return;}
    NV.__vitaHref=null;d.set.call(location,v);}});
+ ['assign','replace'].forEach(function(k){
+  var f=location[k];
+  if(typeof f!=='function')return;
+  Object.defineProperty(location,k,{configurable:true,writable:true,value:function(v){
+   var abs,h=location.href;
+   try{abs=new URL(String(v),D.baseURI||h).href;}catch(e){abs='';}
+   if(abs&&sameDocFragment(h,abs)){goTo(abs,k==='replace');return;}
+   NV.__vitaHref=null;return f.call(location,v);}});});
  Object.defineProperty(location,'hash',{configurable:true,
   get:function(){var h=location.href,i=h.indexOf('#');return i<0?'':h.slice(i);},
   set:function(v){
@@ -1471,6 +1473,44 @@ Object.defineProperty(NV,'__vitaActivate',{configurable:true,
   ev=uaEvent(pointerPlace(new (W.PointerEvent||W.MouseEvent)('click',
    pointerInit(x|0,y|0,0,0,1)),x|0,y|0));
   P.dispatchEvent.call(c,ev);}});
+/* The pointer moving with no button down, or a finger's tap come to its
+   point (VitaSurf): what it left hears so, then what it is over, each with
+   its ancestors, and then the move. A tap's are the mouse's alone, its
+   finger's having been sent. qjs.c calls this where anything on the page
+   has asked for one of them. */
+var OVER=null,OVER_XY=null;
+function overPath(n){
+ var a=[];
+ for(;n;n=n.parentNode||shadowHost(n))if(n.nodeType===1)a.push(n);
+ return a;}
+function hoverSend(C,type,el,rel,x,y){
+ var i=pointerInit(x,y,0,0,0),own=/(enter|leave)$/.test(type);
+ if(own)i.bubbles=i.cancelable=false;
+ /* one that leaves for nowhere, or a move, has no other end */
+ i.relatedTarget=rel;
+ if(C===W.PointerEvent)i.button=-1;
+ if(/move$/.test(type)&&OVER_XY){i.movementX=x-OVER_XY[0];i.movementY=y-OVER_XY[1];}
+ P.dispatchEvent.call(el,uaEvent(pointerPlace(new C(type,i),x,y)));}
+function hoverTo(n,x,y,tap){
+ var was=OVER,a,b,i;
+ while(n&&n.nodeType!==1)n=n.parentNode||shadowHost(n);
+ n=n||null;
+ if(was&&!was.isConnected)was=null;
+ OVER=n;
+ a=was!==n?overPath(was):[];b=was!==n?overPath(n):[];
+ (tap?[['mouse',W.MouseEvent]]:[['pointer',W.PointerEvent],['mouse',W.MouseEvent]]).forEach(function(k){
+  var t=k[0],C=k[1]||W.MouseEvent;
+  if(was!==n){
+   if(was){hoverSend(C,t+'out',was,n,x,y);
+    a.forEach(function(e){if(b.indexOf(e)<0)hoverSend(C,t+'leave',e,n,x,y);});}
+   if(n){hoverSend(C,t+'over',n,was,x,y);
+    for(i=b.length-1;i>=0;i--)if(a.indexOf(b[i])<0)hoverSend(C,t+'enter',b[i],was,x,y);}}});
+ if(n&&(!OVER_XY||OVER_XY[0]!==x||OVER_XY[1]!==y||was!==n)){
+  if(!tap)hoverSend(W.PointerEvent||W.MouseEvent,'pointermove',n,null,x,y);
+  hoverSend(W.MouseEvent,'mousemove',n,null,x,y);}
+ OVER_XY=[x,y];}
+NV.__vitaHover=function(n,other,x,y){hoverTo(n,x,y,false);};
+NV.__vitaHoverTap=function(n,other,x,y){hoverTo(n,x,y,true);};
 /* The object an event the browser sends reaches its listeners as
    (VitaSurf): qjs.c reads the event and hands it here once per
    dispatch, and every listener gets what this returns. A click,
@@ -1648,10 +1688,25 @@ function fromPoint(scope,x,y){
  e=retarget(e,scope);
  return treeRoot(e)===scope?e:null;}
 D.elementFromPoint=function(x,y){return fromPoint(D,x,y);};
-D.elementsFromPoint=function(x,y){var e=D.elementFromPoint(x,y);return e?[e]:[];};
+/* all of them, the uppermost first, as the tree asked sees them */
+function allFromPoint(scope,x,y){
+ var out=[],s,l,i,e,v;
+ x=Number(x);y=Number(y);
+ v=viewport();
+ if(!(x>=0&&y>=0&&x<=v[2]&&y<=v[3])||!NV.__vitaElementsFromPoint)return out;
+ l=NV.__vitaElementsFromPoint(Math.round(x)+v[0],Math.round(y)+v[1]);
+ for(i=0;i<l.length;i++){
+  e=retarget(l[i],scope);
+  if(e&&e.nodeType===1&&treeRoot(e)===scope&&out.indexOf(e)<0)out.push(e);}
+ /* the root is at every point of the window */
+ s=scope===D&&D.documentElement;
+ if(s&&out.indexOf(s)<0)out.push(s);
+ return out;}
+D.elementsFromPoint=function(x,y){return allFromPoint(D,x,y);};
 P.elementFromPoint=function(x,y){
  return this.nodeType===11&&shadowHost(this)?fromPoint(this,x,y):null;};
-P.elementsFromPoint=function(x,y){var e=this.elementFromPoint(x,y);return e?[e]:[];};
+P.elementsFromPoint=function(x,y){
+ return this.nodeType===11&&shadowHost(this)?allFromPoint(this,x,y):[];};
 D.importNode=function(n,deep){return n&&n.cloneNode?n.cloneNode(!!deep):n;};
 D.adoptNode=function(n){return n;};
 window.reportError=function(e){try{console.error(e);}catch(x){}};
@@ -3049,9 +3104,12 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
  * did nothing: a single page app would log you in and then show you the
  * login page again, because that is still what the address said.
  *
- * Nothing here navigates. It moves the same NV.__vitaHref that a fragment
- * navigation moves, which is what location.href and every part of it
- * read, and fires popstate when the page walks the stack. */
+ * Nothing here navigates, but for a step past either end of what the page
+ * has made, which is the window's own history's. It moves NV.__vitaHref,
+ * which is what location.href and every part of it read, and fires popstate
+ * when the page walks the stack, and hashchange where the fragment is
+ * another. The browser's back and forward walk it first too
+ * (NV.__vitaHistoryStep). */
 (function(){
  function here(){ try{ return location.href; }catch(e){ return ''; } }
  var stack=[{state:null,url:here()}], at=0, state=null;
@@ -3071,44 +3129,84 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
  function tell(replace){
   if(!SU)return;
   try{SU(stack[at].url,replace);}catch(e){}}
- function apply(i,fire){
-  var e=stack[i];
-  at=i;
-  NV.__vitaHref=e.url;
-  state=e.state;
-  if(!fire)return;
+ /* what the user has done, to tell an entry they used from one the page
+    went on from by itself, which the browser's back passes over as
+    Chrome's does: a page could keep them on it */
+ function acts(){return NV.__vitaUserActs?NV.__vitaUserActs():0;}
+ var came=acts();
+ function leave(){
+  var s=viewport();
+  stack[at].x=s[0];stack[at].y=s[1];}
+ function apply(i){at=i;NV.__vitaHref=stack[i].url;state=stack[i].state;}
+ function push(e){
+  leave();
+  stack[at].idle=acts()===came;came=acts();
+  stack.length=at+1;
+  /* as many as Chrome keeps */
+  if(stack.length>=50)stack.shift();
+  stack.push(e);
+  apply(stack.length-1);}
+ function tellPage(e,from,back){
   setTimeout(function(){
-   var ev;
+   var ev,i=e.url.indexOf('#'),t;
    try{ ev=new W.PopStateEvent('popstate',{bubbles:false,cancelable:false}); }
    catch(err){ ev=new Event('popstate'); }
    uaEvent(ev);
    try{ ev.state=e.state; }catch(err){}
    try{ W.dispatchEvent?W.dispatchEvent(ev):NV.__vitaDispatch(null,ev); }catch(err){}
+   /* where the page was scrolled to when it left */
+   if(back&&stack[at]===e&&H.scrollRestoration!=='manual'){
+    if(e.y!==undefined)try{W.scrollTo(e.x,e.y);}catch(err){}
+    else if(i>=0&&(t=D.getElementById(e.url.slice(i+1))))try{t.scrollIntoView();}catch(err){}}
+   if(from!==e.url&&(i>=0||from.indexOf('#')>=0)&&
+      from.split('#')[0]===e.url.split('#')[0])hashChanged(from,e.url);
   },0);
  }
+ function walk(i){
+  var from=stack[at].url;
+  leave();apply(i);came=acts();
+  tellPage(stack[i],from,true);
+  tell(false);}
+ /* the document moved to another fragment of itself */
+ NV.__vitaFragment=function(from,url,replace){
+  var e={state:null,url:url};
+  if(replace){stack[at]=e;apply(at);}else push(e);
+  tell(replace);
+  tellPage(e,from,false);};
+ NV.__vitaHistoryHref=function(){return stack[at].url;};
+ /* the browser's back (-1) or forward (1), or with 2 asked only whether
+    there is a way for it here: false when the window's history is to go */
+ NV.__vitaHistoryStep=function(n){
+  var d=n<0?-1:1,i=at+d;
+  while(i>=0&&i<stack.length&&stack[i].idle&&(d<0||i<stack.length-1))i+=d;
+  if(i<0||i>=stack.length)return false;
+  if(n===d)walk(i);
+  return true;};
  var H={
-  get length(){ return stack.length; },
+  get length(){
+   var n=NV.__vitaHistoryAround?NV.__vitaHistoryAround():[0,0];
+   return Math.min(50,n[0]+stack.length+(at===stack.length-1?n[1]:0)); },
   get state(){ return state; },
   scrollRestoration:'auto',
   pushState:function(state,title,url){
-   stack.length=at+1;
-   stack.push({state:clone(state),url:resolve(url)});
-   apply(stack.length-1,false);
+   push({state:clone(state),url:resolve(url)});
    tell(false);
   },
   replaceState:function(state,title,url){
    stack[at]={state:clone(state),
               url:url===undefined?stack[at].url:resolve(url)};
-   apply(at,false);
+   apply(at);
    tell(true);
   },
   go:function(n){
    n=(n===undefined||n===null)?0:(parseInt(n,10)||0);
    if(n===0){ try{ location.reload(); }catch(e){} return; }
-   var i=at+n;
-   if(i<0||i>=stack.length)return;
-   apply(i,true);
-   tell(true);
+   setTimeout(function(){
+    var i=at+n;
+    if(i>=0&&i<stack.length)walk(i);
+    /* past the ends of it: the window's own history */
+    else if(NV.__vitaHistoryGo)NV.__vitaHistoryGo(i<0?i:i-stack.length+1);
+   },0);
   },
   back:function(){ H.go(-1); },
   forward:function(){ H.go(1); }
@@ -3122,7 +3220,7 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
 /* performance is made in performance.js; it measures from here */
 var t0=Date.now();NV.__vitaT0=t0;NV.__vitaHr0=typeof NV.__vitaNow==='function'?NV.__vitaNow():0;
 (function(){var l=String(typeof NV.__vitaLanguages==='function'?NV.__vitaLanguages():'en-US,en').split(',').map(function(t){return t.trim();}).filter(Boolean);if(!l.length)l=['en-US','en'];navigator.language=l[0];navigator.languages=Object.freeze(l);})();navigator.cookieEnabled=true;navigator.webdriver=false;navigator.onLine=true;navigator.doNotTrack=null;navigator.maxTouchPoints=1;/* Chrome's vendor where the user agent is Chrome's (VitaSurf) */navigator.vendor=(function(){try{return / Chrome\/[0-9]/.test(String(navigator.userAgent))?'Google Inc.':'';}catch(e){return '';}})();navigator.hardwareConcurrency=1;navigator.sendBeacon=function(url){if(!arguments.length)throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");return beacon(String(url),arguments[1]);};navigator.javaEnabled=function(){return false;};
-location.reload=function(){location.href=location.href;};
+location.reload=function(){if(location.href.indexOf('#')>=0&&NV.__vitaReload)NV.__vitaReload();else location.href=location.href;};
 ['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var h=location.href,m=h.match(/^([a-z][a-z0-9+.-]*:)\/\/((\[[^\]]*\]|[^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i);if(!m){
  /* about:blank, or a blob's, whose origin is that of the page that made it */
  m=/^([a-z][a-z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?/i.exec(h)||[];
@@ -9603,7 +9701,7 @@ navigator.mimeTypes=(function(){var l=[];l.item=function(i){return this[i]||null
  l.namedItem=function(){return null;};return l;})();
 navigator.plugins=(function(){var l=[];l.item=function(i){return this[i]||null;};
  l.namedItem=function(){return null;};l.refresh=function(){};return l;})();
-navigator.userActivation={hasBeenActive:true,isActive:false};
+navigator.userActivation=Object.create(null,{hasBeenActive:{enumerable:true,get:function(){return !!NV.__vitaUserActs&&NV.__vitaUserActs()>0;}},isActive:{enumerable:true,get:function(){return !!NV.__vitaUserActive&&NV.__vitaUserActive('transient');}}});
 navigator.registerProtocolHandler=navigator.unregisterProtocolHandler=GAP('navigator.registerProtocolHandler');
 navigator.taintEnabled=function(){return false;};
 

@@ -1,0 +1,12 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index e2dafea..9d16dd3 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -1404,6 +1404,7 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 	c->in_neg = 0;
+ 	c->left_comb = CSS_COMBINATOR_NONE;
+ 	c->env_zero = NULL;
++	c->dark = false;
+ 	c->prop_rule = NULL;
+ 	c->prop_name = NULL;
+ 	c->prop_initial = NULL;

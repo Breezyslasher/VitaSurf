@@ -53,6 +53,7 @@
 #include "content/handlers/javascript/js.h"
 #include "content/handlers/javascript/content.h"
 #include "desktop/browser_private.h"
+#include "desktop/browser_history.h"
 #include "desktop/frames.h"
 #include "content/fetchers/curl.h"
 
@@ -558,6 +559,8 @@ struct jsthread {
 	int next_xhr_id;
 	bool closed;
 	bool activated;		/* the user has activated it, ever */
+	int activations;	/* how often */
+	bool hears_pointer;	/* something has asked for a pointer's moves */
 	/* a top page reached from one of its origin the user had activated
 	 * (VitaSurf): Chrome's "sticky activation before navigation" */
 	bool activated_before;
@@ -602,6 +605,8 @@ struct jsthread {
 	/** that navigation was asked for from the user's input, not from a
 	 * timer, a fetch or a script element (Fetch Metadata's -User) */
 	bool nav_user;
+	bool nav_replace;	/* it takes this page's place in the history */
+	int history_by;		/* how far history_callback is to go */
 	/** that navigation's POST body, which a form submitted from script
 	 * built, or NULL for a GET; with its length and Content-Type */
 	char *nav_body;
@@ -8008,6 +8013,12 @@ static JSValue add_listener_to(JSContext *ctx, struct dom_node *node,
 		JS_FreeCString(ctx, type);
 		return JS_UNDEFINED;
 	}
+	/* over, out, enter, leave or move */
+	if (type != NULL && ((strncmp(type, "mouse", 5) == 0 &&
+			strchr("oelm", type[5]) != NULL) ||
+			(strncmp(type, "pointer", 7) == 0 &&
+			 strchr("oelm", type[7]) != NULL)))
+		thread->hears_pointer = true;
 	l->thread = thread;
 	l->node = node;
 	if (node != NULL) dom_node_ref(node);
@@ -10331,7 +10342,19 @@ static void nav_callback(void *p)
 			from = nsurl_ref(from);
 		}
 		enum browser_window_nav_flags flags = BW_NAVIGATE_HISTORY |
-			(thread->nav_user ? 0 : BW_NAVIGATE_SCRIPT);
+			(thread->nav_user ? 0 : BW_NAVIGATE_SCRIPT) |
+			(thread->nav_replace ? BW_NAVIGATE_REPLACE : 0);
+
+		/* a page not shown yet has no entry of its own: what follows
+		 * it has the place it was to have */
+		if (thread->win->loading_content != NULL &&
+		    hlcache_handle_get_content(thread->win->loading_content) ==
+				(struct content *) thread->htmlc) {
+			flags &= ~BW_NAVIGATE_REPLACE;
+			if (!thread->win->history_add ||
+			    thread->win->history_replace)
+				flags |= BW_NAVIGATE_REPLACE;
+		}
 
 		/* may destroy this thread; do not touch it after */
 		if (body != NULL) {
@@ -10434,6 +10457,11 @@ static JSValue win_navigate(JSContext *ctx, jsthread *thread, const char *href)
 		nav_clear_body(thread);
 		thread->nav_pending = url;
 		thread->nav_user = !thread->entry_safe;
+		/* a page that sends itself on before it has loaded, the user
+		 * having done nothing, was never seen, as the HTML standard
+		 * has it: back would only have been sent on again */
+		thread->nav_replace = !thread->activated &&
+			thread->htmlc != NULL && !thread->htmlc->load_fired;
 		guit->misc->schedule(0, nav_callback, thread);
 	}
 	(void)ctx;
@@ -12606,10 +12634,21 @@ static JSValue loc_assign(JSContext *ctx, JSValueConst this_val,
 	return r;
 }
 
+static JSValue loc_replace(JSContext *ctx, JSValueConst this_val,
+			   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	JSValue r = loc_assign(ctx, this_val, argc, argv);
+
+	if (thread != NULL && thread->nav_pending != NULL)
+		thread->nav_replace = true;
+	return r;
+}
+
 static const JSCFunctionListEntry location_proto[] = {
 	JS_CGETSET_DEF("href", loc_get_href, loc_set_href),
 	JS_CFUNC_DEF("assign", 1, loc_assign),
-	JS_CFUNC_DEF("replace", 1, loc_assign),
+	JS_CFUNC_DEF("replace", 1, loc_replace),
 };
 
 /*
@@ -16900,6 +16939,7 @@ static void note_activation(jsthread *thread, struct dom_event *evt)
 	    dom_string_isequal(type, corestring_dom_touchend)) {
 		user_activation_ms = now_ms();
 		thread->activated = true;
+		thread->activations++;
 		if (thread->win != NULL && thread->win->parent == NULL &&
 		    thread_origin(thread, activated_origin,
 				  sizeof(activated_origin))) {
@@ -16954,6 +16994,88 @@ static JSValue win_vita_user_active(JSContext *ctx, JSValueConst this_val,
 	}
 	return JS_NewBool(ctx, sticky || (user_activation_ms != 0 &&
 			  now_ms() - user_activation_ms < 5000));
+}
+
+/* __vitaUserActs() -> how often the user has activated this page */
+static JSValue win_vita_user_acts(JSContext *ctx, JSValueConst this_val,
+				  int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	(void)this_val; (void)argc; (void)argv;
+	return JS_NewInt32(ctx, thread != NULL ? thread->activations : 0);
+}
+
+/* the window whose history a page is in: a frame's is the page's around it */
+static struct browser_window *history_window(jsthread *thread)
+{
+	struct browser_window *bw = thread != NULL && !thread->closed &&
+			!thread->is_worker ? thread->win : NULL;
+
+	while (bw != NULL && bw->parent != NULL)
+		bw = bw->parent;
+	return bw;
+}
+
+/* __vitaHistoryAround() -> [how many entries of the window's history are
+ * before this page, how many after] (VitaSurf) */
+static JSValue win_vita_history_around(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct browser_window *bw = history_window(thread);
+	JSValue arr = JS_NewArray(ctx);
+	int back = 0, forward = 0;
+
+	(void)this_val; (void)argc; (void)argv;
+	if (bw != NULL) {
+		browser_window_history_around(bw, &back, &forward);
+		/* a page still loading comes after the one shown */
+		if (bw == thread->win && bw->loading_content != NULL &&
+		    hlcache_handle_get_content(bw->loading_content) ==
+				(struct content *) thread->htmlc &&
+		    bw->history != NULL && bw->history->current != NULL &&
+		    bw->history_add && !bw->history_replace) {
+			back++;
+			forward = 0;
+		}
+	}
+	JS_SetPropertyUint32(ctx, arr, 0, JS_NewInt32(ctx, back));
+	JS_SetPropertyUint32(ctx, arr, 1, JS_NewInt32(ctx, forward));
+	return arr;
+}
+
+/* a step the page asked for, or for 0 its reload, once its script is out of
+ * the way */
+static void history_callback(void *p)
+{
+	jsthread *thread = p;
+	struct browser_window *bw = history_window(thread);
+	int by = thread->history_by;
+
+	/* either may free the thread */
+	if (bw != NULL && by == 0)
+		browser_window_reload(thread->win, false);
+	else if (bw != NULL)
+		browser_window_history_step(bw, by);
+}
+
+/* __vitaHistoryGo(n): the window's history n entries on, or back for less
+ * than 0; __vitaReload(): the page again, its fragment kept (VitaSurf) */
+static JSValue win_vita_history_go(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	int32_t by = 0;
+
+	(void)this_val;
+	if (argc > 0 && JS_ToInt32(ctx, &by, argv[0]) != 0)
+		return JS_EXCEPTION;
+	if (history_window(thread) != NULL && !thread->left) {
+		thread->history_by = by;
+		guit->misc->schedule(0, history_callback, thread);
+	}
+	return JS_UNDEFINED;
 }
 
 static JSValue native_event(jsthread *thread, struct dom_event *evt)
@@ -25684,6 +25806,100 @@ static JSValue win_vita_shadow_host(JSContext *ctx, JSValueConst this_val,
 	return r;
 }
 
+/* one element at a point, and how late it was painted */
+struct point_hit {
+	struct dom_node *node;
+	uint32_t rank;
+	int place;
+};
+
+static int point_hit_order(const void *a, const void *b)
+{
+	const struct point_hit *p = a, *q = b;
+
+	if (p->rank != q->rank)
+		return p->rank < q->rank ? 1 : -1;
+	return q->place - p->place;
+}
+
+/** The most elements told of at one point. */
+#define POINT_HITS_MAX 512
+
+/*
+ * __vitaElementsFromPoint(x, y): every element at a point in the page, the
+ * uppermost first (VitaSurf), as elementFromPoint finds that one. It had been
+ * a list of that one alone, so what a dragged thing was over was never found
+ * under it.
+ */
+static JSValue win_vita_elements_from_point(JSContext *ctx,
+					    JSValueConst this_val,
+					    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct point_hit *hits;
+	struct box *box;
+	JSValue arr = JS_NewArray(ctx);
+	int32_t x = 0, y = 0;
+	uint32_t gen, out = 0;
+	int bx = 0, by = 0, n = 0, i, j, steps = 0;
+
+	(void)this_val;
+	if (argc < 2 || thread == NULL || thread->htmlc == NULL ||
+	    JS_ToInt32(ctx, &x, argv[0]) != 0 ||
+	    JS_ToInt32(ctx, &y, argv[1]) != 0) {
+		return arr;
+	}
+	layout_flush(thread);
+	if (!layout_current(thread) || thread->htmlc->layout == NULL)
+		return arr;
+	hits = malloc(POINT_HITS_MAX * sizeof(*hits));
+	if (hits == NULL)
+		return arr;
+	box = thread->htmlc->layout;
+	gen = html_redraw_rank(thread->htmlc, x, y);
+	box_at_point_limit = NULL;
+	box_at_point_html = thread->htmlc;
+	do {
+		struct dom_node *node = box->node;
+
+		if (!box_visible(box))
+			continue;
+		if (node == NULL && box_beside_line(box))
+			node = box_line_node(box);
+		if (node == NULL || n >= POINT_HITS_MAX - 1)
+			continue;
+		hits[n].node = node;
+		hits[n].rank = gen != 0 && box->z_gen == gen ? box->z_rank : 0;
+		hits[n].place = n;
+		n++;
+		if (box->node != NULL) {
+			node = box_svg_node_at(thread->htmlc, box, x - bx,
+					       y - by);
+			if (node != NULL) {
+				hits[n] = hits[n - 1];
+				hits[n].node = node;
+				hits[n].place = n;
+				n++;
+			}
+		}
+	} while (steps++ < 100000 && (box = box_at_point(
+			&thread->htmlc->unit_len_ctx, box, x, y, &bx, &by)) !=
+			NULL);
+	box_at_point_html = NULL;
+	qsort(hits, n, sizeof(*hits), point_hit_order);
+	for (i = 0; i < n; i++) {
+		/* an element of several boxes is where its uppermost is */
+		for (j = 0; j < i && hits[j].node != hits[i].node; j++)
+			;
+		if (j == i)
+			JS_SetPropertyUint32(ctx, arr, out++,
+					     wrap_node(ctx, hits[i].node));
+	}
+	free(hits);
+	return arr;
+}
+
 /*
  * __vitaElementFromPoint(x, y): the element at a point in the page, in
  * CSS pixels from the top left of the document.
@@ -32993,6 +33209,18 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCurrentSrc",
 			  JS_NewCFunction(ctx, win_vita_current_src,
 					  "__vitaCurrentSrc", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaUserActs",
+			  JS_NewCFunction(ctx, win_vita_user_acts,
+					  "__vitaUserActs", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaHistoryAround",
+			  JS_NewCFunction(ctx, win_vita_history_around,
+					  "__vitaHistoryAround", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaHistoryGo",
+			  JS_NewCFunction(ctx, win_vita_history_go,
+					  "__vitaHistoryGo", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaReload",
+			  JS_NewCFunction(ctx, win_vita_history_go,
+					  "__vitaReload", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaUserActive",
 			  JS_NewCFunction(ctx, win_vita_user_active,
 					  "__vitaUserActive", 0));
@@ -33144,6 +33372,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaSvgMatrix",
 			  JS_NewCFunction(ctx, win_vita_svg_matrix,
 					  "__vitaSvgMatrix", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaElementsFromPoint",
+			  JS_NewCFunction(ctx, win_vita_elements_from_point,
+					  "__vitaElementsFromPoint", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaElementFromPoint",
 			  JS_NewCFunction(ctx, win_vita_element_from_point,
 					  "__vitaElementFromPoint", 2));
@@ -34861,6 +35092,7 @@ nserror js_closethread(jsthread *thread)
 		nsurl_unref(thread->nav_pending);
 		thread->nav_pending = NULL;
 	}
+	guit->misc->schedule(-1, history_callback, thread);
 	nav_clear_body(thread);
 	if (thread->relayout_pending) {
 		guit->misc->schedule(-1, relayout_callback, thread);
@@ -39860,6 +40092,14 @@ static bool js_call_input_hook(jsthread *thread, const char *name,
 }
 
 /* exported interface documented in js.h (VitaSurf) */
+void js_hover(jsthread *thread, struct dom_node *node, int x, int y, bool tap)
+{
+	if (thread != NULL && thread->hears_pointer)
+		js_call_input_hook(thread, tap ? "__vitaHoverTap" :
+				   "__vitaHover", node, NULL, x, y, 4);
+}
+
+/* exported interface documented in js.h (VitaSurf) */
 bool js_submit(jsthread *thread, struct dom_node *form,
 	       struct dom_node *submitter, int x, int y)
 {
@@ -39928,31 +40168,47 @@ void js_loaded_without_realm(struct html_content *htmlc)
 	}
 }
 
-void js_fragment_navigated(jsthread *thread, const char *href)
+/* exported interface documented in js.h (VitaSurf) */
+bool js_history_step(jsthread *thread, int by, bool ask)
+{
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    thread->left || thread->leaving)
+		return false;
+	return call_native(thread, "__vitaHistoryStep",
+			   JS_NewInt32(thread->ctx, ask ? 2 * by : by));
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+bool js_fragment_navigated(jsthread *thread, const char *href, bool replace)
 {
 	JSContext *ctx;
-	JSValue global, fn, arg, r;
+	JSValue global, fn, arg[2], r;
+	bool kept = false;
 
 	if (thread == NULL || thread->closed || thread->ctx == NULL ||
 	    href == NULL) {
-		return;
+		return false;
 	}
 	ctx = thread->ctx;
 	begin_script(thread, SCRIPT_EVENT);
 	global = JS_GetGlobalObject(ctx);
 	fn = natives_get(ctx, "__vitaFragmentNavigated");
 	if (JS_IsFunction(ctx, fn)) {
-		arg = JS_NewString(ctx, shown_url(href));
-		r = JS_Call(ctx, fn, global, 1, &arg);
+		arg[0] = JS_NewString(ctx, shown_url(href));
+		arg[1] = JS_NewBool(ctx, replace);
+		r = JS_Call(ctx, fn, global, 2, (JSValueConst *) arg);
 		if (JS_IsException(r)) {
 			qjs_report_exception(ctx);
+		} else {
+			kept = true;
 		}
 		JS_FreeValue(ctx, r);
-		JS_FreeValue(ctx, arg);
+		JS_FreeValue(ctx, arg[0]);
 	}
 	JS_FreeValue(ctx, fn);
 	JS_FreeValue(ctx, global);
 	end_script(thread);
+	return kept;
 }
 
 /* exported interface documented in js.h (VitaSurf) */

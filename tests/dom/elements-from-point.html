@@ -1,0 +1,16 @@
+<!DOCTYPE html><meta charset=utf-8><title>elementsFromPoint</title>
+<!-- Every element at a point, the uppermost first (VitaSurf): it was the
+     first alone. The answers are Chrome's. -->
+<style>body{margin:0;height:500px}div,svg{position:absolute}#a{left:0;top:0;width:200px;height:200px;z-index:2}#b{left:20px;top:20px;width:50px;height:50px}#c{left:0;top:0;width:300px;height:300px;z-index:1}#d{left:50px;top:50px;width:50px;height:50px;z-index:-1}#e{left:0;top:0;width:100px;height:100px;pointer-events:none;z-index:5}#f{left:10px;top:10px;width:30px;height:30px;z-index:9}#g{left:0;top:0;width:100px;height:100px;visibility:hidden;z-index:8}#s{left:400px;top:0;width:100px;height:100px}</style>
+<div id=a><div id=b></div></div><div id=c><div id=d></div></div><div id=e><div id=f style="pointer-events:auto"></div></div><div id=g></div>
+<svg id=s><g><rect id=r width=50 height=50 /></g></svg><p style="margin:310px 0 0"><span id=t>some <b id=u>text</b></span></p>
+<script>
+function ids(x,y){return Array.prototype.map.call(document.elementsFromPoint(x,y),function(e){return e.id||e.localName;}).join(' ');}
+onload=function(){
+ [[60,60,'b a d c html'],[30,30,'f b a c html'],[250,250,'c html'],[410,10,'r s html'],[480,80,'s html'],[5,320,'t p body html'],[700,490,'body html'],[700,530,'body html'],[-1,5,''],[5,5000,'']].forEach(function(c){
+  var g=ids(c[0],c[1]);
+  console.log((g===c[2]?'PASS ':'FAIL ')+c[0]+','+c[1]+' '+g+(g===c[2]?'':', want '+c[2]));});
+ var l=document.elementsFromPoint(60,60);
+ console.log(Array.isArray(l)?'PASS an array':'FAIL not an array');
+};
+</script>
