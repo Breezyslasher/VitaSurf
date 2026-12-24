@@ -64,6 +64,10 @@ Every text a user gives a page comes through the browser's keyboard, so `vita/in
 
 `tests/input/logins-test.sh` (the store, and when it asks) and `logins-page-test.sh` (which fields are what). The prompt, the list and the key have not been seen on hardware.
 
+## A select's options (patch 0895)
+
+A change to a select's options, or to what is in one, reads them again and lays the page out (`html_select_note`, `box_select_refresh`), once for all of a batch's. One put in had the whole page's boxes built again, and one taken out was not seen at all, so it stayed there to choose and to be read after a script had let it go; each option now holds a reference to its element. A select with no options has its box, where it had been nothing until it had one. An option's `label` attribute is what shows. `tests/forms/select-options-later.html` (18 cases).
+
 ## How controls look
 
 Checkboxes, radio buttons, sliders, progress bars, meters, the edge of a button or a field and a select's arrow are drawn as Chrome draws them (`html_control_*` in `redraw.c`, patch 0871), in the accent colour, dimmed when disabled; they had been NetSurf's bevelled ones. A button's or a field's edge is the browser's own while its border is the style sheet's (`html_control_native`: 2px outset or inset, or 1px solid, in #767676) and it has no corners or pictures of the page's; anything else is drawn as the page says. A checkbox is 13 px whatever its font, or nothing with `appearance: none` (`layout_tick_size`), and stands on the baseline by its box, not its margin. A select has 20 px beside its text for the arrow (`layout_select_room`), and its text begins 4 px in, unless the page draws it.
@@ -75,3 +79,5 @@ A control in no form is on its document's own list (`loose_controls`, patch 0877
 ### Sliders and progress bars the page draws (patches 0880, 0881)
 
 `::-webkit-slider-runnable-track`, `::-webkit-slider-thumb`, `::-webkit-progress-bar` and `::-webkit-progress-value` are kept in the places of the control's `::first-letter` (the outer part) and `::first-line` (the inner), which a control has none of: a place of its own for each would be cleared for every element selected (`select_pseudo_other` in libcss). `control_parts.c` places the two boxes in the control, out of the tree, each time its extent is worked out or it is drawn, so a value changes without a layout. As in Chrome, the parts are the page's only with `appearance: none`, or for a bar with a background or border of the page's own; the thumb is the browser's until its own `appearance` is none; a bar's parts without a style are grey and green; and all of them are `border-box`. Test: `tests/paint/control-parts.html`.
+
+One that clips its overflow cuts its parts to its rounded corners, as it does its children (patch 0897).

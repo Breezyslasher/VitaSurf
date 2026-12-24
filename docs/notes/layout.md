@@ -13,6 +13,14 @@ Against Chromium over random tables (400 a seed, with spans, columns, heights an
 
 A caption is a row group of its own (`TABLE_CAPTION`, made by `box_normalise_caption`) that no column or row counts. `layout_table_captions` lays it out as wide as the border box and adds its height to the table's padding, above or below, so every sum that reads the padding is right; `html_redraw_box` takes it out again while it paints the background and border.
 
+### Inline tables, and the size of a table (patch 0895)
+
+`display: inline-table` is a `BOX_TABLE` in a holder in the line, a `BOX_INLINE_BLOCK` with `TABLE_CAPTION` and a blank style of its own (`box_inline_table`; `layout_inline_table` gives the table of a holder). It had been a block, so what was before it and after it were lines apart. The holder is the table's margin box, given by `layout_float`; its baseline is the first row's (`layout_table_baseline`, of the cells aligned by it, or the row's bottom), and `vertical-align` is read from the table's style, not the holder's. The holder has no node and takes no child in place (`show_block_container`), so a change beside or in one builds as a table's does. An absolutely positioned `display: table` between two texts still parts them.
+
+A table's `width` and `height` count its border and padding in only with `box-sizing: border-box`, which the browser's sheet gives the `table` element (`layout_table_sized`): a box of `display: table` is measured as a block is. Its `min-height` and `max-height` are applied in `layout_table`, before the rows share what is over, and not after it (`layout_apply_minmax_height` does nothing to one), and its content makes it taller than any of them, absolutely positioned or not. As a flex or grid item it takes the size its container worked out (`layout_table_given`, read once by its next layout): it had been as wide as its text in a column, where a page's `<table>` fills it, and never grew or stretched. `tests/layout/inline-table.html` (64 cases, Chrome's boxes; the build before fails 46).
+
+A collapsed row's or group's border is read through the `_px` accessors, so a `calc()` width draws, and one between two groups is drawn once (`tests/paint/table-borders.html`). Column and colgroup borders are not drawn.
+
 ## Containment and overflow
 
 Containment and overflowing items: libcss has `contain` (patch 0472: none, strict, content, or size or inline-size, layout, style, paint; `getComputedStyle` writes it as Chrome does), and `box_containment` in `box_inspect.h` (patch 0473) gives a box its kinds, with those `content-visibility: auto` and `hidden` imply. Paint containment clips what overflows as `overflow: clip` does (`box_overflow_x` answers clip for visible), so it neither widens the page nor takes a tap; layout or paint containment makes a block its own formatting context (`lh__box_is_flow_root`) and a box the containing block of what is absolutely positioned inside it.
@@ -80,6 +88,22 @@ A block positioned out of the flow does not part the line it is in the middle of
 Also in 0860: a percentage `top` or `bottom` of a relative box is auto unless its container's height is given (`layout_height_given`), and a relative float's percentages are of the block it is in; a positioned box is placed by the height its min-height and max-height leave it; a shrink-to-fit width (`lh__shrink_to_fit`: floats, inline-blocks, positioned boxes, `fit-content`) adds percentage padding to what its content asks for, where the content had been cut by it; and `fit-content` on a positioned box goes by the room its insets leave.
 
 On a line (`tests/layout/line-cases.html`, 24 cases): `vertical-align: text-top` and `text-bottom`; a box at `bottom` taller than the rest moves the baseline down; an inline flex or grid container's baseline is its first item's or that item's bottom, whatever its overflow; an inline-block's is its line's own, which a run of lines keeps for its first and last line (its `rows` and `columns`), not that of what is last on it; a float is not moved by `text-indent`; the ends of inlines after a `<br>` stay on its line; and a line of empty inlines after a break has no height.
+
+### Margins beside lines (patch 0895)
+
+A line with something in it stops margins, the first of its block as any other (`layout_next_margin_block`): in `<div>text<p>` the p's margin had gone above the text. NetSurf's own way of stopping them, `MAKE_HEIGHT` on a block that began with a line, is gone, as it kept the last child's bottom margin inside as well. Where a `min-height` or `max-height` changes a block's height, the margins below its content end in it: a page's main part of `min-height: 100vh` was its last paragraph's margin short of its footer. A block whose empty child's margins collapsed with its top, and which has padding below, had them inside too. An absolutely positioned child gives its parent no height (`HAS_HEIGHT`).
+
+An absolutely positioned box's static position is past the margins before it, collapsed as they would be with a box in the flow there: a menu after a paragraph had opened over the paragraph's bottom margin.
+
+`tests/layout/margins-by-lines.html` (59 cases, Chrome's boxes; the build before fails 37). A fuzz of random blocks, lines, floats, tables and flex rows against Chromium went from 463 of 2400 cases different to 13 (heights and places down the page, to a pixel). What is left is mostly margins about floats with `clear`, and floats whose content is narrower in our font.
+
+### Rows of percentage widths (patch 0897)
+
+Boxes are whole pixels, and a percentage or a `calc()` is rounded to the nearest (patch 0716's match with Chrome box by box). Rounded each on its own, a row's widths came to more than the row: three thirds of 968 are 323 each, two halves of 967 are 484 each, and the last box went on a row of its own, about half the time over ordinary widths, in floats, inline-blocks and wrapping flex containers alike. `layout_width_share` makes up in each box what the ones before it in its row were rounded by, which `width_error` on the box carries (with its margins', and its padding's under `content-box`), so a box ends within half a pixel of where its shares do and the row where it should. A flex item's `flex-basis` does the same, and its `max-width` of the same percentage gives way by that pixel. The error of the last length resolved is libcss's `css_computed_px_error`, to be read before another `_px` call. Grid items, columns of flex and blocks in the flow are rounded on their own still. `tests/layout/percent-rows.html` (45 cases; the build before fails 42).
+
+### Form controls of a percentage width (patch 0897)
+
+A text field, a password, a textarea or a select whose width is a percentage gives what is around it its natural width at most and nothing at least (CSS Sizing 3's compressible elements), and what is written in a field never widens it: Bulma's search field beside its button was a letter wide. `tests/forms/field-percent-width.html`.
 
 ### Where a line ends (patch 0861)
 

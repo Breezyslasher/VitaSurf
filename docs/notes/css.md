@@ -156,6 +156,18 @@ The passes over a sheet's text before it is parsed (`nesting.c`: whether it has 
 
 A custom property may have an empty value: `--tw-ring-inset: ;` is a value, and Tailwind sets some fifty placeholders so on every element. The parser took one for an error (`parseValue1` in libcss's `parse.c`), so every `box-shadow`, `filter` and `transform` that named one was dropped. `var(--x,)` has an empty fallback, which is not the same as none (`has_fb` in `appendSubstituted`). `initial` counts as never set, `inherit`, `unset` and `revert` as the parent's (`css__custom_wide`), and a value that comes to nothing valid gives way to the fallback. Substitution makes one space of the two left either side of an empty value and drops one at the start, as the property parsers expect. `@supports` takes any value of a custom property, and any with a `var()` of a property that is known. Test: `tests/css/custom-property-values.html`.
 
+### Arguments of :is() and :where() with combinators (patch 0894)
+
+An argument with a combinator is asked of the element whole wherever there is anything to the left of the `:is()` or `:where()`, a combinator included. Tailwind's typography is all of the form `.prose :where(.prose > :first-child)`, and none of it had matched. `tests/css/is-where-complex.html`.
+
+### A 0 in a media query (patch 0896)
+
+`(min-width: 0)` takes the 0 as a length: Materialize sets its text size in `@media only screen and (min-width: 0)`, and nothing in it applied. `tests/css/media-zero.html`.
+
+### What controls take from around them (patch 0895)
+
+As browsers' sheets have it: every form control has `line-height: normal`, `text-align: start` and `font-variant: normal` of its own (a select took its parent's line height and was 24 pixels tall for 19); a text field is `box-sizing: content-box`, and buttons, checkboxes, radio buttons, `search` and `color` inputs are `border-box`; a text field's cursor is `text`. A `th` is centred unless its table says an alignment (`css_hint_text_align_header`). `tests/css/default-styles-controls.html`.
+
 ### Attributes no sheet reads (patch 0892)
 
 libcss keeps the `data-*` and `aria-*` names that any sheet parsed so far reads, in a selector or in `content`'s `attr()` (`css_attribute_read`; past 4,096 of them, or for any other name, the answer is always yes). A script's write of one that no sheet reads is no change to the page (`attr_shows_nowhere` in `qjs.c`): nothing is journalled and the boxes' styles stay good. CNN's analytics reads each link's text and then sets `data-zjs-*` on it, and every `innerText` had selected the link, what is in it and all above it again: 13.5 s of 362 reads on the Vita, 3.3 s after. A script that goes on reading text while other changes wait has them put on the page at its 8th, 64th and 512th read (`shown_catch_up`), for the boxes to answer the rest. A sheet that comes later restyles what it can style itself. Tests: `tests/layout/unread-attrs.html`, `tests/bench/inner-text-tagging.html`.

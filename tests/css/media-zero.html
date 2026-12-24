@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<!-- A 0 with no unit in a media query is a length (VitaSurf): nothing in
+     @media (min-width: 0), as Materialize's own sheet begins, had applied.
+     Expected: every line PASS, the values Chrome's. -->
+<html><head><meta charset="utf-8"><style>
+#a { position: relative }
+@media only screen and (min-width: 0) { #a { width: 10px } }
+@media (min-width: 0) and (max-width: 99999px) { #a { height: 11px } }
+@media (width >= 0) { #a { top: 4px } }
+@media (max-width: 0) { #a { margin-top: 9px } }
+@media (min-height: 0) { #a { padding-top: 3px } }
+@media (min-width: 5) { #a { left: 7px } }
+</style></head><body><div id="a"></div>
+<script>
+var s = getComputedStyle(document.getElementById('a'));
+[['width', '10px'], ['height', '11px'], ['top', '4px'], ['marginTop', '0px'], ['paddingTop', '3px'], ['left', '0px']].forEach(function (t) {
+  console.log((s[t[0]] === t[1] ? 'PASS ' : 'FAIL ') + t[0] + ' ' + s[t[0]]);
+});
+</script></body></html>

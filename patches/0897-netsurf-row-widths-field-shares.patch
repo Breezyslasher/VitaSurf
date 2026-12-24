@@ -1,0 +1,339 @@
+diff --git a/content/handlers/html/box.h b/content/handlers/html/box.h
+index 1be0586..cf8aaf9 100644
+--- a/content/handlers/html/box.h
++++ b/content/handlers/html/box.h
+@@ -393,6 +393,13 @@ struct box {
+ 	int static_x;
+ 	int static_y;
+ 
++	/**
++	 * What the widths of the boxes of its row up to it are together more
++	 * than the whole pixels they were given, in css_fixed: the next one's
++	 * takes it up (layout_width_share) (VitaSurf).
++	 */
++	int32_t width_error;
++
+ 	/**
+ 	 * max_width as it was last worked out, kept when a restyle makes
+ 	 * max_width unknown (VitaSurf): a box laid out again on its own
+diff --git a/content/handlers/html/box_manipulate.c b/content/handlers/html/box_manipulate.c
+index 77b62c2..fef4ea8 100644
+--- a/content/handlers/html/box_manipulate.c
++++ b/content/handlers/html/box_manipulate.c
+@@ -161,6 +161,7 @@ box_create(css_select_results *styles,
+ 	box->sticky_dx = 0;
+ 	box->static_x = 0;
+ 	box->static_y = 0;
++	box->width_error = 0;
+ 	box->last_max_width = UNKNOWN_MAX_WIDTH;
+ 	box->first_line_style = NULL;
+ 	box->filter = NULL;
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 7a3178c..4074d5f 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2290,6 +2290,8 @@ static void layout_minmax_block(
+ 	int raw_max = -1;	/* max before min-width, max-width (VitaSurf) */
+ 	int raw_min = -1;	/* the content's min, before width (VitaSurf) */
+ 	bool child_has_height = false, line_has_height;
++	bool field_shared = false;	/* a field, its width a percentage */
++	int field = -1;			/* its natural width */
+ 	int flex_items = 0;
+ 
+ 	assert(block->type == BOX_BLOCK ||
+@@ -2347,10 +2349,20 @@ static void layout_minmax_block(
+ 
+ 	if (block->gadget && (block->gadget->type == GADGET_TEXTBOX ||
+ 			block->gadget->type == GADGET_PASSWORD ||
+-			block->gadget->type == GADGET_TEXTAREA) &&
+-			block->style && wtype == CSS_WIDTH_AUTO) {
+-		min = max = layout_field_natural(block,
+-				&content->unit_len_ctx, true);
++			block->gadget->type == GADGET_TEXTAREA ||
++			block->gadget->type == GADGET_SELECT) &&
++			block->style) {
++		/* one of a percentage width gives what it is in its natural
++		 * width at most, and nothing at least, as a compressible
++		 * element does in CSS Sizing 3 (VitaSurf): a search field of
++		 * width: 100% beside its button had been a letter wide */
++		field_shared = wtype == CSS_WIDTH_SET &&
++				lh__length_needs_basis(css_computed_width_px,
++					block->style, &content->unit_len_ctx);
++		if (block->gadget->type != GADGET_SELECT &&
++				(field_shared || wtype == CSS_WIDTH_AUTO))
++			field = layout_field_natural(block,
++					&content->unit_len_ctx, true);
+ 
+ 		block->flags |= HAS_HEIGHT;
+ 	}
+@@ -2557,6 +2569,12 @@ static void layout_minmax_block(
+ 	 * gap: 8px came out 8px narrower than its content, and the text
+ 	 * wrapped to fit.
+ 	 */
++	/* and what is written in it makes it no wider */
++	if (field >= 0)
++		min = max = field;
++	if (field_shared)
++		min = 0;
++
+ 	if (flex_items > 1) {
+ 		int gap = 0;
+ 
+@@ -3724,6 +3742,96 @@ static int layout_table_sized(const struct box *table, bool vertical)
+ 			layout_table_edges(table, vertical) : 0;
+ }
+ 
++/** Whether a box's width, or its flex-basis, is a percentage or holds one
++ * (VitaSurf). */
++static bool layout_width_shared(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, bool basis)
++{
++	css_fixed value = 0;
++	css_unit unit = CSS_UNIT_PX;
++
++	if (box == NULL || box->style == NULL || layout_out_of_flow(box))
++		return false;
++	if (basis ? css_computed_flex_basis(box->style, &value, &unit) ==
++				CSS_FLEX_BASIS_SET :
++			css_computed_width(box->style, &value, &unit) ==
++				CSS_WIDTH_SET)
++		return unit == CSS_UNIT_PCT;
++	/* which say auto of a calc() */
++	return lh__length_needs_basis(basis ? css_computed_flex_basis_px :
++			css_computed_width_px, box->style, unit_len_ctx);
++}
++
++/* exported interface documented in html/layout_internal.h */
++int layout_width_share(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, const css_computed_style *style,
++		int available_width, bool basis, css_fixed error)
++{
++	const struct box *in = box->parent, *b;
++	enum box_side side;
++	int px, n;
++
++	if (available_width < 0 || in == NULL ||
++			!layout_width_shared(unit_len_ctx, box, basis))
++		return 0;
++
++	/* the one before it in its row */
++	switch (in->type) {
++	case BOX_FLOAT_LEFT:
++	case BOX_FLOAT_RIGHT:
++		for (b = in->prev, n = 0; b != NULL && n < 24; b = b->prev, n++)
++			if (b->type == in->type && layout_width_shared(
++					unit_len_ctx, b->children, false))
++				break;
++		b = b != NULL && n < 24 ? b->children : NULL;
++		break;
++	case BOX_INLINE_CONTAINER:
++		for (b = box->prev, n = 0; b != NULL && n < 24; b = b->prev, n++)
++			if ((b->type == BOX_INLINE_BLOCK ||
++					b->type == BOX_INLINE_FLEX ||
++					(b->type == BOX_INLINE &&
++					 lh__box_is_replace(b))) &&
++					layout_width_shared(unit_len_ctx, b,
++						false))
++				break;
++		b = n < 24 ? b : NULL;
++		break;
++	case BOX_FLEX:
++	case BOX_INLINE_FLEX:
++		if ((in->flags & (GRID_CONTAINER | MATH_BOX)) ||
++				!lh__flex_main_is_horizontal(in))
++			return 0;
++		for (b = box->prev, n = 0; b != NULL && n < 24; b = b->prev, n++)
++			if (layout_width_shared(unit_len_ctx, b, true) ||
++					layout_width_shared(unit_len_ctx, b,
++						false))
++				break;
++		b = n < 24 ? b : NULL;
++		break;
++	default:
++		return 0;
++	}
++
++	/* its margins are part of the row, and its padding where the width
++	 * is not measured round it */
++	for (side = RIGHT; side <= LEFT; side += LEFT - RIGHT) {
++		if (margin_px_funcs[side](style, unit_len_ctx, available_width,
++				&px) == CSS_MARGIN_SET)
++			error += css_computed_px_error();
++		if (css_computed_box_sizing(style) !=
++				CSS_BOX_SIZING_BORDER_BOX) {
++			padding_px_funcs[side](style, unit_len_ctx,
++					available_width, &px);
++			error += css_computed_px_error();
++		}
++	}
++	if (b != NULL)
++		error += b->width_error;
++	px = FIXTOINT(error + (1 << (CSS_RADIX_POINT - 1)));
++	((struct box *) box)->width_error = error - INTTOFIX(px);
++	return px;
++}
++
+ /** The table in a line's box for an inline one, or NULL (VitaSurf). */
+ static struct box *layout_inline_table(const struct box *b)
+ {
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index c1c1cac..431ae4f 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -385,6 +385,7 @@ static inline bool layout_flex__base_and_main_sizes(
+ 	int delta_outer_main = lh__delta_outer_main(ctx->flex, b);
+ 	int content_h = -1;	/* a container's height laid out at auto */
+ 	int replaced = -1;	/* a picture's own width, by its height */
++	bool widened = false;	/* by the rounding of those before it */
+ 
+ 	/* a picture's width is its own, by its height where its style gives
+ 	 * one, whatever a percentage width or max-width says of what it
+@@ -439,6 +440,18 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			item->basis = css_computed_flex_basis_px(b->style,
+ 					ctx->unit_len_ctx, ref,
+ 					&item->base_size);
++			/* and what the ones before it were rounded by, which
++			 * its max-width of the same leaves room for
++			 * (VitaSurf) */
++			if (item->basis == CSS_FLEX_BASIS_SET &&
++					ctx->horizontal) {
++				int by = layout_width_share(ctx->unit_len_ctx,
++						b, b->style, ref, true,
++						css_computed_px_error());
++
++				item->base_size += by;
++				widened = by > 0;
++			}
+ 			/* a basis is of the box box-sizing names, as width
+ 			 * is (VitaSurf): under border-box its padding and
+ 			 * border had been added to it again */
+@@ -459,6 +472,9 @@ static inline bool layout_flex__base_and_main_sizes(
+ 		}
+ 	}
+ 
++	if (widened && item->base_size == item->max_main + 1)
++		item->max_main = item->base_size;
++
+ 	if (item->basis == CSS_FLEX_BASIS_AUTO) {
+ 		item->base_size = ctx->horizontal ? b->width : b->height;
+ 	} else if (item->basis != CSS_FLEX_BASIS_SET) {
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 79e0ca0..30a9566 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -935,6 +935,22 @@ static inline int lh__intrinsic_width(const css_unit_ctx *unit_len_ctx,
+ 	return w < 0 ? 0 : w;
+ }
+ 
++/**
++ * The pixels a box in a row is to be wider by, or narrower, than its width
++ * is when it is rounded on its own (VitaSurf): what the widths before it in
++ * the row were rounded by is made up in its, as browsers have it by placing
++ * boxes at fractions of a pixel. Three columns of a third of 968 pixels were
++ * 323 wide each, which is a pixel too many, and the last went on a row of
++ * its own.
++ *
++ * \param error  what the box's own width was rounded by
++ * \return  the pixels, 0 for a width that is no percentage, or a box that is
++ *          not one of a row
++ */
++int layout_width_share(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, const css_computed_style *style,
++		int available_width, bool basis, css_fixed error);
++
+ static inline void layout_find_dimensions(
+ 		const css_unit_ctx *unit_len_ctx,
+ 		int available_width,
+@@ -965,6 +981,9 @@ static inline void layout_find_dimensions(
+ 				available_width, width);
+ 
+ 		if (wtype == CSS_WIDTH_SET) {
++			*width += layout_width_share(unit_len_ctx, box, style,
++					available_width, false,
++					css_computed_px_error());
+ 			layout_handle_box_sizing(unit_len_ctx, box,
+ 					available_width, true, width);
+ 		} else {
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index dcf3db8..2e195e7 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -7767,11 +7767,14 @@ static bool html_box_borrows_style(const struct box *box)
+ 	if (box->type != BOX_TEXT && box->type != BOX_BR &&
+ 			box->type != BOX_INLINE_CONTAINER)
+ 		return false;
+-	for (up = box->parent; up != NULL && up->style == NULL;
+-			up = up->parent)
++	/* past the boxes made for layout alone, with a style of no effects:
++	 * the text of a button of display: inline-flex is in an item of its
++	 * own, and had been faded again, to a quarter for opacity: 0.5 */
++	for (up = box->parent; up != NULL && (up->style == NULL ||
++			up->type == BOX_INLINE_CONTAINER ||
++			((up->flags & STYLE_OWNED) && up->node == NULL &&
++			 up->style != box->style)); up = up->parent)
+ 		;
+-	if (up != NULL && up->type == BOX_INLINE_CONTAINER)
+-		up = up->parent;
+ 	return up != NULL && up->style == box->style;
+ }
+ 
+@@ -8437,6 +8440,27 @@ struct html_composite_boxes {
+ 	bool whole;
+ };
+ 
++/** A slider's or a progress bar's parts, to be painted aside (VitaSurf). */
++struct html_composite_parts {
++	const html_content *html;
++	struct box *box;
++	int x, y;
++	float scale;
++	colour bg;
++};
++
++static bool html_composite_parts_draw(const struct redraw_context *ctx,
++		void *pw, int dx, int dy, int ox, int oy,
++		const struct rect *clip)
++{
++	struct html_composite_parts *p = pw;
++
++	(void) ox;
++	(void) oy;
++	return html_redraw_parts(p->html, p->box, p->x - dx, p->y - dy, clip,
++			p->scale, p->bg, ctx);
++}
++
+ static bool html_z_flush(const html_content *html, struct html_z_list *l,
+ 		float scale);
+ 
+@@ -13483,8 +13507,30 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 	} else if (box->parts != NULL && html_control_parts_place(
+ 			&html->unit_len_ctx, box, parts_in, parts_out) !=
+ 			CONTROL_PARTS_NONE) {
++		struct html_shape cshape;
++		bool cdone = false;
++
++		/* one that clips cuts them to its rounded corners, as it does
++		 * its children: a progress bar's two ends */
++		if (overflow_x != CSS_OVERFLOW_VISIBLE &&
++				html_padding_shape(html, box, x, y,
++					padding_width, padding_height,
++					border_left, border_top, border_right,
++					border_bottom, scale, &cshape)) {
++			struct html_composite_parts cw = {
++				html, box, x, y, scale,
++				current_background_color
++			};
++			struct rect carea = {
++				cshape.x0, cshape.y0, cshape.x1, cshape.y1
++			};
++
++			if (!html_composite(ctx, &carea, &r, scale, &cshape,
++					html_composite_parts_draw, &cw, &cdone))
++				return false;
++		}
+ 		/* the thumb may stand out of a control that does not clip */
+-		if (!html_redraw_parts(html, box, x, y,
++		if (!cdone && !html_redraw_parts(html, box, x, y,
+ 				overflow_x == CSS_OVERFLOW_VISIBLE ? clip : &r,
+ 				scale,
+ 				current_background_color, ctx))
