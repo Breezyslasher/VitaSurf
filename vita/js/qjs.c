@@ -3277,6 +3277,29 @@ static void attr_journal_clear(jsthread *thread)
 	thread->attr_slots = false;
 }
 
+/* Whether a node is an element that is never drawn: what a page's loaders
+   put into it by the dozen. */
+static bool never_drawn(struct dom_node *node)
+{
+	static const char *const tags[] = { "SCRIPT", "LINK", "META", "STYLE",
+		"TEMPLATE", "TITLE", "BASE" };
+	dom_string *name = NULL;
+	dom_node_type type;
+	bool is = false;
+	size_t i;
+
+	if (node == NULL || dom_node_get_node_type(node, &type) != DOM_NO_ERR ||
+	    type != DOM_ELEMENT_NODE ||
+	    dom_node_get_node_name(node, &name) != DOM_NO_ERR || name == NULL) {
+		return false;
+	}
+	for (i = 0; i < sizeof(tags) / sizeof(tags[0]) && !is; i++) {
+		is = strcasecmp(dom_string_data(name), tags[i]) == 0;
+	}
+	dom_string_unref(name);
+	return is;
+}
+
 /* Note an attribute change for html_restyle_attrs (VitaSurf). The first
    change to an element's attribute since the last layout keeps the value
    it had then, which is what a changed class list is worked out from.
@@ -3303,6 +3326,7 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	}
 	unsigned kids = 0;
 	struct html_attr_change *first_kid = NULL;
+	bool quiet = name == NULL && never_drawn(child);
 
 	for (i = thread->attr_n; i-- > 0 && i + 64 >= thread->attr_n; ) {
 		c = &thread->attr_changes[i];
@@ -3318,8 +3342,14 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 			 */
 			if (name == NULL && c->child != NULL &&
 			    child != NULL && c->child != child && !slots) {
-				kids++;
-				first_kid = c;
+				/* one that draws nothing costs nothing: the
+				 * scripts theguardian.com's adverts put into
+				 * its body, 17 of them, had the page built
+				 * again, 3.2 s on the Vita */
+				if (!c->quiet) {
+					kids++;
+					first_kid = c;
+				}
 				continue;
 			}
 			if (c->child != NULL && c->child != child) {
@@ -3329,7 +3359,7 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 			return;
 		}
 	}
-	if (kids >= 16 && first_kid != NULL) {
+	if (kids >= 16 && first_kid != NULL && !quiet) {
 		/* so many that they are one change of the element's */
 		attr_change_drop_child(first_kid);
 		return;
@@ -3358,6 +3388,7 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	c->old = old != NULL ? dom_string_ref(old) : NULL;
 	c->child = child != NULL && !slots ? dom_node_ref(child) : NULL;
 	c->out = c->child != NULL && out;
+	c->quiet = c->child != NULL && quiet;
 	c->after = c->out && after != NULL ? dom_node_ref(after) : NULL;
 	thread->attr_slots = thread->attr_slots || slots;
 }
