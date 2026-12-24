@@ -4060,12 +4060,36 @@ function dataURL(u){
 /* --- XMLHttpRequest and fetch over NV.__vitaFetch (qjs.c) --- */
 function XMLHttpRequest(){this.readyState=0;this.status=0;this.statusText='';this._bytes=null;this._tx=undefined;this._rv=undefined;this.responseType='';this.responseURL='';this.timeout=0;this.withCredentials=false;this._h={};this._sent=false;this._id=0;this._rh='';this.upload=XHR_UPLOAD?Object.create(XHR_UPLOAD):new EventTarget();}
 var XHR_UPLOAD=null;
+/* a request's method: one of the usual six in any case is that one, and
+   three are the browser's own */
+var HTTP_TOKEN=/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
+function httpMethod(m,why){
+ m=String(m);
+ if(!HTTP_TOKEN.test(m)){
+  why+="'"+m+"' is not a valid HTTP method.";
+  throw why.indexOf("'open'")>0?new DOMException(why,'SyntaxError'):new TypeError(why);}
+ if(/^(connect|trace|track)$/i.test(m)){
+  why+="'"+m+"' HTTP method is unsupported.";
+  throw why.indexOf("'open'")>0?new DOMException(why,'SecurityError'):new TypeError(why);}
+ return /^(delete|get|head|options|post|put)$/i.test(m)?m.toUpperCase():m;}
 XMLHttpRequest.prototype={
 UNSENT:0,OPENED:1,HEADERS_RECEIVED:2,LOADING:3,DONE:4,
-open:function(m,u){if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}this._sent=false;this._m=String(m||'GET').toUpperCase();this._u=String(u);this._h={};this._bytes=null;this._tx=undefined;this._rv=undefined;this._set(1);},
+open:function(m,u,async){
+ var sync=arguments.length>2&&!async,why="Failed to execute 'open' on 'XMLHttpRequest': ";
+ if(arguments.length<2)throw new TypeError(why+'2 arguments required, but only '+arguments.length+' present.');
+ m=httpMethod(m,why);u=String(u);
+ try{new URL(u,D.baseURI);}catch(e){throw new DOMException(why+'Invalid URL','SyntaxError');}
+ if(sync&&!NV.__vitaWorkerClose){
+  if(this.timeout)throw new DOMException(why+'Synchronous requests from a document must not set a timeout.','InvalidAccessError');
+  if(this.responseType)throw new DOMException(why+'Synchronous requests from a document must not set a response type.','InvalidAccessError');}
+ if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}
+ this._sent=false;this._sync=sync;this._m=m;this._u=u;this._h={};this._bytes=null;this._tx=undefined;this._rv=undefined;
+ if(this.readyState!==1)this._set(1);},
 setRequestHeader:function(k,v){
  if(this.readyState!==1||this._sent)throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': The object's state must be OPENED.",'InvalidStateError');
  k=String(k);v=String(v).trim();var l=k.toLowerCase();
+ if(!HTTP_TOKEN.test(k))throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '"+k+"' is not a valid HTTP header field name.",'SyntaxError');
+ if(/[\0\r\n]/.test(v))throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '"+v+"' is not a valid HTTP header field value.",'SyntaxError');
  /* the browser's own: a page may not set them (the Fetch standard's
     forbidden request headers), and is not told */
  if(/^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via)$/.test(l)||/^(proxy-|sec-)/.test(l))return;
@@ -4092,31 +4116,37 @@ send:function(body){
   size=up===null?0:typeof data==='string'?new TextEncoder().encode(data).length:data.byteLength;
  for(k in this._h)hs.push(this._h[k]===''?k+':':k+': '+this._h[k]);
  this._sent=true;
- this._emit('loadstart');
- if(up)this._emit('loadstart',up,0,size);
+ /* what a synchronous one's end is told by is the return from here */
+ var sync=this._sync,failed=false;
+ if(!sync){
+  this._emit('loadstart');
+  if(up)this._emit('loadstart',up,0,size);}
  /* a listener may have opened it again, or let it go */
  if(this.readyState!==1||this._turn!==turn||!this._sent)return;
  /* the body arrives as bytes; text is a decode of them, and a
     response that is not text keeps every byte it was sent */
- var done=function(status,headers,bytes,err,url){
+ var done=function(status,headers,bytes,err,url,how){
   if(self._turn!==turn)return;
+  self._redir=how|0;
   self._id=0;self._sent=false;self._rh=headers||'';self.responseURL=url||self._u;
   var n,len,why;
   if(err){
    why=err==='timeout'?'timeout':'error';
    self.status=0;self.statusText='';self._bytes=null;self._tx=undefined;self._rv=undefined;self.responseURL='';self._rh='';
+   if(sync){self.readyState=4;failed=true;return;}
    self._set(4);
    if(up){self._emit(why,up);self._emit('loadend',up);}
    self._emit(why);self._emit('loadend');return;}
-  if(up){self._emit('progress',up,size,size);self._emit('load',up,size,size);self._emit('loadend',up,size,size);}
+  if(up&&!sync){self._emit('progress',up,size,size);self._emit('load',up,size,size);self._emit('loadend',up,size,size);}
   self.status=status;self.statusText=status===200?'OK':status===204?'No Content':status===404?'Not Found':'';
   self._bytes=bytes instanceof ArrayBuffer?bytes:new ArrayBuffer(0);
   self._tx=undefined;self._rv=undefined;
   n=self._bytes.byteLength;
   /* how much is to come is known when it is said and not compressed */
   len=/^\d+$/.test(self.getResponseHeader('content-length')||'')&&!self.getResponseHeader('content-encoding')?n:0;
-  self._set(2);if(self._turn!==turn)return;
-  if(n){self._set(3);if(self._turn!==turn)return;self._emit('progress',null,n,len);if(self._turn!==turn)return;}
+  if(sync)up=null;
+  else{self._set(2);if(self._turn!==turn)return;}
+  if(n&&!sync){self._set(3);if(self._turn!==turn)return;self._emit('progress',null,n,len);if(self._turn!==turn)return;}
   self._set(4);if(self._turn!==turn)return;
   self._emit('load',null,n,len);if(self._turn!==turn)return;
   self._emit('loadend',null,n,len);};
@@ -4124,22 +4154,26 @@ send:function(body){
     fetch their SVG from one, and the network layer refused them */
  if(/^data:/i.test(this._u)){
   var du=dataURL(this._u),u0=this._u;
-  setTimeout(function(){
+  later(function(){
    if(!du)done(0,'',new ArrayBuffer(0),'bad data URL',u0);
-   else done(200,'content-type: '+du.type,du.bytes,null,u0);},0);
+   else done(200,'content-type: '+du.type,du.bytes,null,u0);});
   return;}
  /* and an object URL's is the blob it names */
  if(/^blob:/i.test(this._u)){
   var bo=blobTable()[this._u.split('#')[0]],bu=this._u;
-  setTimeout(function(){
+  later(function(){
    if(!bo||!bo._u)done(0,'',new ArrayBuffer(0),'no such object URL',bu);
-   else done(200,(bo.type?'content-type: '+bo.type+'\n':'')+'content-length: '+bo.size,bodyOf(bo).data,null,bu);},0);
+   else done(200,(bo.type?'content-type: '+bo.type+'\n':'')+'content-length: '+bo.size,bodyOf(bo).data,null,bu);});
   return;}
  /* how its cookies go: a fetch()'s own way (_how), else as
     withCredentials says */
  this._id=NV.__vitaFetch(this._how===undefined?docQuery(this._u):this._u,this._m,hs,data,this.timeout|0,done,undefined,
-  this._how!==undefined?this._how:this.withCredentials?2:0);
- if(!this._id)setTimeout(function(){done(0,'',new ArrayBuffer(0),'request refused','');},0);},
+  (this._how!==undefined?this._how:this.withCredentials?2:0)|(sync?32:0));
+ if(!this._id)later(function(){done(0,'',new ArrayBuffer(0),'request refused','');});
+ else if(sync){NV.__vitaFetchWait(this._id);threw();}
+ function threw(){
+  if(failed)throw new DOMException("Failed to execute 'send' on 'XMLHttpRequest': Failed to load '"+self._u+"'.",'NetworkError');}
+ function later(f){if(sync){f();threw();}else setTimeout(f,0);}},
 abort:function(){
  var was=this._sent,up=this.upload;
  if(this._id){NV.__vitaFetchAbort(this._id);this._id=0;}
@@ -4904,7 +4938,13 @@ function bodyForm(buf,type){
   else f.append(utf8(name[1]),new TextDecoder().decode(u.subarray(head+4,end)));
   at=end+2;}
  return f;}
-function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:String(input);this.method=String(init.method||(from?from.method:'GET')).toUpperCase();this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||(from?from.credentials:'same-origin');this.mode=init.mode||(from?from.mode:'cors');this.cache=init.cache||(from?from.cache:'default');this.redirect=init.redirect||(from?from.redirect:'follow');this.signal=init.signal!==undefined?init.signal:from?from.signal:null;this.integrity=String(init.integrity||(from?from.integrity:''));this.bodyUsed=false;
+/* an address as a request has it: whole, and without a fragment kept there */
+function requestURL(u){
+ try{return new URL(String(u),D.baseURI).href;}
+ catch(e){throw new TypeError("Failed to execute 'fetch' on 'Window': Failed to parse URL from "+u);}}
+function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:requestURL(input);this.method=init.method!==undefined?httpMethod(init.method,"Failed to construct 'Request': "):from?from.method:'GET';this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||(from?from.credentials:'same-origin');this.mode=init.mode||(from?from.mode:'cors');this.cache=init.cache||(from?from.cache:'default');this.redirect=init.redirect||(from?from.redirect:'follow');this.signal=init.signal!==undefined?init.signal:from?from.signal:null;this.integrity=String(init.integrity||(from?from.integrity:''));this.bodyUsed=false;
+ if((this.method==='GET'||this.method==='HEAD')&&init.body!==undefined&&init.body!==null)
+  throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
  /* the type its body has, unless one was given: a string's and a form's
     are left to send(), which knows them the same way */
  if(this._body&&W.Blob&&this._body instanceof W.Blob&&this._body.type&&!this.headers.has('content-type'))
@@ -4920,14 +4960,17 @@ Request.prototype={clone:function(){return new Request(this);}};
 function originOther(u){
  if(NV.__vitaOpaque)return true;
  try{return new URL(u,location.href).origin!==W.origin;}catch(e){return true;}}
-W.fetch=function(input,init){var req=new Request(input,init);return new Promise(function(resolve,reject){var x=new XMLHttpRequest();x.open(req.method,req.url);req.headers.forEach(function(v,k){x.setRequestHeader(k,v);});
- x._how=(req.credentials==='omit'?1:req.credentials==='include'?2:0)|(req.mode==='no-cors'?4:0);
+W.fetch=function(input,init){return new Promise(function(resolve,reject){var req=new Request(input,init),x=new XMLHttpRequest();x.open(req.method,req.url);req.headers.forEach(function(v,k){x.setRequestHeader(k,v);});
+ x._how=(req.credentials==='omit'?1:req.credentials==='include'?2:0)|(req.mode==='no-cors'?4:0)|(req.redirect==='error'?8:req.redirect==='manual'?16:0);
  x.onload=function(){
+  /* a redirect it asked not to follow, which says no more than that */
+  if(x._redir===2){var m=new Response(null);
+   m.status=0;m.ok=false;m.type='opaqueredirect';m.url=req.url;resolve(m);return;}
   /* another origin's answer to a no-cors request is there, and says
      nothing of itself */
   if(x._how&4&&originOther(x.responseURL)){var q=new Response(null);
    q.status=0;q.ok=false;q.type='opaque';resolve(q);return;}
-  var h=new Headers();x.getAllResponseHeaders().split('\r\n').forEach(function(l){var i=l.indexOf(':');if(i>0)h.append(l.slice(0,i),l.slice(i+1).trim());});var r=new Response(x._bytes||x.responseText,{status:x.status,statusText:x.statusText,headers:h,url:x.responseURL});r.redirected=x.responseURL!==req.url;if(originOther(x.responseURL))r.type='cors';resolve(r);};
+  var h=new Headers();x.getAllResponseHeaders().split('\r\n').forEach(function(l){var i=l.indexOf(':');if(i>0)h.append(l.slice(0,i),l.slice(i+1).trim());});var r=new Response(x._bytes||x.responseText,{status:x.status,statusText:x.statusText,headers:h,url:x.responseURL});r.redirected=x._redir===1;if(originOther(x.responseURL))r.type='cors';resolve(r);};
  x.onerror=function(){reject(new TypeError('Failed to fetch'));};x.ontimeout=x.onerror;x.onabort=function(){reject(req.signal&&req.signal.aborted?req.signal.reason:new DOMException('The user aborted a request.','AbortError'));};
  /* rejected with the signal's reason, as the Fetch standard has it */
  if(req.signal){if(req.signal.aborted){x.onabort();return;}req.signal.addEventListener('abort',function(){x.abort();});}
@@ -16793,7 +16836,8 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(W.File,['name','lastModified','webkitRelativePath'],null);
  slots(W.XMLHttpRequest,['readyState','status','statusText','responseType',
   'responseURL','timeout','withCredentials','upload'],['_body','_bytes','_h',
-  '_id','_m','_rh','_rv','_sent','_turn','_tx','_u','_mt','_how']);
+  '_id','_m','_rh','_rv','_sent','_turn','_tx','_u','_mt','_how',
+  '_sync','_redir']);
  slots(W.MessagePort,null,['_peer','_q','_started','_flush','_make','__vsPort']);
  slots(W.Headers,null,['_m']);
  slots(W.Response,['status','ok','statusText','headers','url','type',

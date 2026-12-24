@@ -15948,6 +15948,17 @@ struct js_xhr {
 	char *post;          /**< request body, NULL for GET */
 	size_t post_len;     /**< its bytes, any of which may be zero */
 	char **headers;      /**< NULL-terminated "Name: value" strings */
+	char *method;        /**< as it goes out, never NULL */
+	/* another site is asked first whether it wants a request that a form
+	 * could not make (VitaSurf) */
+	bool preflight;
+	enum { XHR_REDIR_FOLLOW, XHR_REDIR_ERROR, XHR_REDIR_MANUAL } redir;
+	bool redir_stopped;  /**< a redirect not followed is the answer */
+	/* script waits for it in __vitaFetchWait: nothing goes through the
+	 * scheduler, and how it ended is kept here (VitaSurf) */
+	bool sync;
+	bool sync_done;
+	char *sync_err;
 	int status;
 	char *rheaders;
 	size_t rheaders_len;
@@ -16090,6 +16101,8 @@ static void xhr_free(struct js_xhr *x)
 	}
 	if (x->url) nsurl_unref(x->url);
 	if (x->referer) nsurl_unref(x->referer);
+	free(x->method);
+	free(x->sync_err);
 	free(x->post);
 	free(x->rheaders);
 	free(x->body);
@@ -16118,6 +16131,116 @@ static bool xhr_origin_allowed(struct js_xhr *x)
 	return ok;
 }
 
+/** The next of an answer's headers from ::at on; its line, or NULL */
+static const char *xhr_next_header(const struct js_xhr *x, size_t *at,
+				   size_t *name_len, size_t *line_len)
+{
+	const char *line, *end, *colon;
+
+	if (x->rheaders == NULL || *at >= x->rheaders_len) return NULL;
+	line = x->rheaders + *at;
+	end = memchr(line, '\n', x->rheaders_len - *at);
+	*line_len = end != NULL ? (size_t)(end - line) :
+			x->rheaders_len - *at;
+	*at += *line_len + 1;
+	colon = memchr(line, ':', *line_len);
+	*name_len = colon != NULL ? (size_t)(colon - line) : *line_len;
+	return line;
+}
+
+/** Whether a header of an answer, a list, has an item in it */
+static bool xhr_header_lists(const struct js_xhr *x, const char *name,
+			     const char *item, size_t item_len, bool any_case)
+{
+	size_t at = 0, n, len;
+	const char *line;
+
+	while ((line = xhr_next_header(x, &at, &n, &len)) != NULL) {
+		const char *p = line + n + 1, *end = line + len;
+
+		if (n != strlen(name) || strncasecmp(line, name, n) != 0) {
+			continue;
+		}
+		while (p < end) {
+			const char *q = memchr(p, ',', (size_t)(end - p));
+			const char *e;
+
+			if (q == NULL) q = end;
+			while (p < q && (*p == ' ' || *p == '\t')) p++;
+			for (e = q; e > p && (e[-1] == ' ' || e[-1] == '\t');) {
+				e--;
+			}
+			if ((size_t)(e - p) == item_len &&
+			    (any_case ? strncasecmp(p, item, item_len) :
+			     memcmp(p, item, item_len)) == 0) {
+				return true;
+			}
+			p = q + 1;
+		}
+	}
+	return false;
+}
+
+/** Whether an answer's list of names, or its "*", has one. The star is only
+ * a name where the request brought the site's cookies. */
+static bool xhr_header_allows(const struct js_xhr *x, const char *name,
+			      const char *item, size_t len, bool any_case)
+{
+	return xhr_header_lists(x, name, item, len, any_case) ||
+		(x->cred != XHR_CRED_INCLUDE &&
+		 xhr_header_lists(x, name, "*", 1, false));
+}
+
+/**
+ * Drop the headers of an answer that a page is not shown: a cookie's, and
+ * of another site's the ones it does not say may be (the Fetch standard's
+ * CORS-safelisted response-header names).
+ */
+static void xhr_hide_headers(struct js_xhr *x)
+{
+	static const char *const shown[] = {
+		"cache-control", "content-language", "content-length",
+		"content-type", "expires", "last-modified", "pragma"
+	};
+	size_t at = 0, n, len, to = 0;
+	const char *line;
+	char *kept;
+
+	if (x->rheaders == NULL) return;
+	/* what is kept is asked of the headers as they came */
+	kept = malloc(x->rheaders_len + 1);
+	if (kept == NULL) {
+		x->rheaders_len = 0;
+		return;
+	}
+	while ((line = xhr_next_header(x, &at, &n, &len)) != NULL) {
+		bool keep = !(n == 10 && strncasecmp(line, "set-cookie", n) == 0) &&
+			!(n == 11 && strncasecmp(line, "set-cookie2", n) == 0);
+
+		if (keep && x->cross_origin && !x->no_cors) {
+			size_t i;
+
+			for (i = 0; i < sizeof(shown) / sizeof(shown[0]); i++) {
+				if (strlen(shown[i]) == n &&
+				    strncasecmp(line, shown[i], n) == 0) break;
+			}
+			keep = i < sizeof(shown) / sizeof(shown[0]) ||
+				xhr_header_allows(x,
+					"access-control-expose-headers",
+					line, n, true);
+		}
+		if (keep) {
+			memcpy(kept + to, line, len);
+			to += len;
+			kept[to++] = '\n';
+		}
+	}
+	kept[to] = '\0';
+	free(x->rheaders);
+	x->rheaders = kept;
+	x->rheaders_len = to;
+}
+
 /** Deliver the result to the JS callback and free the request. */
 static void xhr_complete(struct js_xhr *x, const char *err)
 {
@@ -16142,13 +16265,14 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 		guit->misc->schedule(FROZEN_POLL_MS, xhr_frozen_cb, x);
 		return;
 	}
-	if (err == NULL && !xhr_origin_allowed(x)) {
+	if (err == NULL && !x->redir_stopped && !xhr_origin_allowed(x)) {
 		err = "cross-origin response not allowed by the server";
 	}
+	xhr_hide_headers(x);
 	xhr_unlink(x);
 	if (thread != NULL && !thread->closed) {
 		JSContext *ctx = thread->ctx;
-		JSValue args[5], ret;
+		JSValue args[6], ret;
 		int i;
 
 		if (err != NULL) {
@@ -16172,6 +16296,9 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 				x->body != NULL ? x->body_len : 0);
 		args[3] = err != NULL ? JS_NewString(ctx, err) : JS_NULL;
 		args[4] = JS_NewString(ctx, nsurl_access(x->url));
+		/* 1: it was redirected; 2: it is a redirect, not followed */
+		args[5] = JS_NewInt32(ctx, x->redir_stopped ? 2 :
+				      x->redirects > 0 ? 1 : 0);
 		thread->net_done++;
 		thread->net_tx += x->post_len;
 		if (err != NULL) {
@@ -16185,13 +16312,13 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 			}
 		}
 		x->busy++;
-		ret = JS_Call(ctx, x->callback, JS_UNDEFINED, 5, args);
+		ret = JS_Call(ctx, x->callback, JS_UNDEFINED, 6, args);
 		x->busy--;
 		if (JS_IsException(ret)) {
 			qjs_report_exception(ctx);
 		}
 		JS_FreeValue(ctx, ret);
-		for (i = 0; i < 5; i++) JS_FreeValue(ctx, args[i]);
+		for (i = 0; i < 6; i++) JS_FreeValue(ctx, args[i]);
 		xhr_release_values(ctx, x);
 		end_script(thread);
 	}
@@ -16256,6 +16383,7 @@ static void xhr_stream_cb(void *p)
 		return;
 	}
 	ctx = thread->ctx;
+	xhr_hide_headers(x);
 	begin_script(thread, SCRIPT_XHR);
 	args[0] = JS_NewInt32(ctx, x->status);
 	args[1] = JS_NewStringLen(ctx, x->rheaders != NULL ? x->rheaders : "",
@@ -16288,6 +16416,252 @@ static void xhr_stream_cb(void *p)
 
 static bool xhr_start(struct js_xhr *x);
 
+/** Whether a header a page gave goes to another site without its being asked
+ * (the Fetch standard's CORS-safelisted request-header) */
+static bool xhr_header_safe(const char *h)
+{
+	static const char *const types[] = {
+		"application/x-www-form-urlencoded", "multipart/form-data",
+		"text/plain"
+	};
+	size_t n = strcspn(h, ":"), len, i;
+	const char *v = h[n] == ':' ? h + n + 1 : h + n;
+	bool type, lang;
+
+	while (*v == ' ' || *v == '\t') v++;
+	len = strlen(v);
+	while (len > 0 && (v[len - 1] == ' ' || v[len - 1] == '\t')) len--;
+	/* one that takes a header away */
+	if (len == 0) return true;
+	if (len > 128) return false;
+
+	type = n == 12 && strncasecmp(h, "content-type", n) == 0;
+	lang = (n == 15 && strncasecmp(h, "accept-language", n) == 0) ||
+		(n == 16 && strncasecmp(h, "content-language", n) == 0);
+	if (n == 5 && strncasecmp(h, "range", n) == 0) {
+		if (strncasecmp(v, "bytes=", 6) != 0) return false;
+		i = 6 + strspn(v + 6, "0123456789");
+		if (i == 6 || v[i] != '-') return false;
+		i++;
+		return i + strspn(v + i, "0123456789") == len;
+	}
+	if (!type && !lang &&
+	    !(n == 6 && strncasecmp(h, "accept", n) == 0)) return false;
+	for (i = 0; i < len; i++) {
+		unsigned char c = (unsigned char)v[i];
+
+		if (lang ? !(isalnum(c) || strchr(" *,-.;=", c) != NULL) :
+		    (c < 0x20 && c != '\t') || c == 0x7f ||
+		    strchr("\"():<>?@[\\]{}", c) != NULL) return false;
+	}
+	if (!type) return true;
+	n = strcspn(v, "; \t");
+	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+		if (strlen(types[i]) == n &&
+		    strncasecmp(v, types[i], n) == 0) return true;
+	}
+	return false;
+}
+
+static int xhr_name_cmp(const void *a, const void *b)
+{
+	return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/** The names of the headers another site has to be asked about, in small
+ * letters, sorted, with commas between; "" for none, NULL if out of memory */
+static char *xhr_unsafe_names(const struct js_xhr *x)
+{
+	char *names[32], *list;
+	size_t len = 1;
+	int n = 0, i, k;
+
+	for (i = 0; x->headers != NULL && x->headers[i] != NULL && n < 32; i++) {
+		size_t l = strcspn(x->headers[i], ":");
+
+		if (xhr_header_safe(x->headers[i])) continue;
+		names[n] = strndup(x->headers[i], l);
+		if (names[n] == NULL) break;
+		for (k = 0; names[n][k] != '\0'; k++) {
+			names[n][k] = (char)tolower((unsigned char)names[n][k]);
+		}
+		len += l + 1;
+		n++;
+	}
+	qsort(names, (size_t)n, sizeof(names[0]), xhr_name_cmp);
+	list = malloc(len);
+	if (list != NULL) list[0] = '\0';
+	for (i = 0; i < n; i++) {
+		if (list != NULL) {
+			if (i > 0) strcat(list, ",");
+			strcat(list, names[i]);
+		}
+		free(names[i]);
+	}
+	return list;
+}
+
+/** A request with this method and these headers is one a form could make */
+static bool xhr_simple(const struct js_xhr *x, const char *names)
+{
+	return names[0] == '\0' && (strcmp(x->method, "GET") == 0 ||
+			strcmp(x->method, "HEAD") == 0 ||
+			strcmp(x->method, "POST") == 0);
+}
+
+/*
+ * What other sites have said yes to, for as long as they said it holds
+ * (Access-Control-Max-Age), so a page that asks one site many things does
+ * not wait twice as long for each.
+ */
+static struct {
+	char *what;
+	uint64_t until;
+} xhr_allowed[16];
+
+static char *xhr_allowed_key(const struct js_xhr *x, const char *names)
+{
+	char *origin = x->opaque ? strdup("null") : url_origin(x->referer);
+	char *key = NULL;
+
+	if (origin != NULL) {
+		size_t len = strlen(origin) + strlen(nsurl_access(x->url)) +
+			strlen(x->method) + strlen(names) + 8;
+
+		key = malloc(len);
+		if (key != NULL) {
+			snprintf(key, len, "%s %s %d %s %s", origin,
+				 nsurl_access(x->url),
+				 x->cred == XHR_CRED_INCLUDE ? 1 : 0,
+				 x->method, names);
+		}
+	}
+	free(origin);
+	return key;
+}
+
+/** Whether a request has to be asked about before it is made */
+static bool xhr_must_ask(const struct js_xhr *x)
+{
+	char *names, *key;
+	unsigned int i;
+	bool ask;
+
+	if (!x->cross_origin || x->no_cors) return false;
+	names = xhr_unsafe_names(x);
+	if (names == NULL) return true;
+	ask = !xhr_simple(x, names);
+	key = ask ? xhr_allowed_key(x, names) : NULL;
+	for (i = 0; key != NULL && i < 16; i++) {
+		if (xhr_allowed[i].what != NULL &&
+		    strcmp(xhr_allowed[i].what, key) == 0 &&
+		    xhr_allowed[i].until > now_ms()) ask = false;
+	}
+	free(key);
+	free(names);
+	return ask;
+}
+
+/** Whether what a site answered, asked about a request, is yes */
+static bool xhr_preflight_ok(struct js_xhr *x)
+{
+	char *names, *p;
+	size_t at = 0, n, len;
+	const char *line;
+	unsigned int secs = 5;
+	bool ok;
+
+	if (x->status < 200 || x->status > 299 || !xhr_origin_allowed(x)) {
+		return false;
+	}
+	names = xhr_unsafe_names(x);
+	if (names == NULL) return false;
+	ok = strcmp(x->method, "GET") == 0 || strcmp(x->method, "HEAD") == 0 ||
+		strcmp(x->method, "POST") == 0 ||
+		xhr_header_allows(x, "access-control-allow-methods", x->method,
+				  strlen(x->method), false);
+	for (p = names; ok && *p != '\0'; p += p[n] == ',' ? n + 1 : n) {
+		n = strcspn(p, ",");
+		/* a star is not said of this one */
+		ok = n == 13 && strncmp(p, "authorization", n) == 0 ?
+			xhr_header_lists(x, "access-control-allow-headers",
+					 p, n, true) :
+			xhr_header_allows(x, "access-control-allow-headers",
+					  p, n, true);
+	}
+	while ((line = xhr_next_header(x, &at, &n, &len)) != NULL) {
+		if (n == 22 && strncasecmp(line, "access-control-max-age",
+					   n) == 0) {
+			char num[12];
+			size_t l = len - n - 1;
+
+			if (len <= n) continue;
+			if (l > sizeof(num) - 1) l = sizeof(num) - 1;
+			memcpy(num, line + n + 1, l);
+			num[l] = '\0';
+			secs = (unsigned int)strtoul(num, NULL, 10);
+			if (secs > 7200) secs = 7200;
+		}
+	}
+	if (ok && secs > 0) {
+		char *key = xhr_allowed_key(x, names);
+		unsigned int i, oldest = 0;
+
+		for (i = 1; i < 16; i++) {
+			if (xhr_allowed[i].until < xhr_allowed[oldest].until) {
+				oldest = i;
+			}
+		}
+		if (key != NULL) {
+			free(xhr_allowed[oldest].what);
+			xhr_allowed[oldest].what = key;
+			xhr_allowed[oldest].until = now_ms() + secs * 1000u;
+		}
+	}
+	free(names);
+	return ok;
+}
+
+/** Nothing has been answered yet, or what was is of no more use */
+static void xhr_forget_answer(struct js_xhr *x)
+{
+	x->status = 0;
+	x->rheaders_len = 0;
+	x->body_len = 0;
+	x->headers_done = false;
+	free(x->acao);
+	x->acao = NULL;
+	x->acac = false;
+}
+
+/** A redirect made a request with a body a GET: what said what the body was
+ * goes with it */
+static void xhr_drop_body(struct js_xhr *x)
+{
+	static const char *const of_body[] = {
+		"content-encoding:", "content-language:", "content-location:",
+		"content-type:"
+	};
+	int i, to = 0;
+	size_t k;
+
+	free(x->post);
+	x->post = NULL;
+	x->post_len = 0;
+	for (i = 0; x->headers != NULL && x->headers[i] != NULL; i++) {
+		for (k = 0; k < sizeof(of_body) / sizeof(of_body[0]); k++) {
+			if (strncasecmp(x->headers[i], of_body[k],
+					strlen(of_body[k])) == 0) break;
+		}
+		if (k < sizeof(of_body) / sizeof(of_body[0])) {
+			free(x->headers[i]);
+		} else {
+			x->headers[to++] = x->headers[i];
+		}
+	}
+	if (x->headers != NULL) x->headers[to] = NULL;
+}
+
 /*
  * A request's end, handed on from a task of its own (VitaSurf), as the
  * HTML standard queues one for a fetch's and an XHR's end. The fetcher
@@ -16310,6 +16684,13 @@ static void xhr_complete_soon(struct js_xhr *x, const char *err)
 	if (x->stream_sched) {
 		guit->misc->schedule(-1, xhr_stream_cb, x);
 		x->stream_sched = false;
+	}
+	if (x->sync) {
+		if (!x->sync_done) {
+			x->sync_done = true;
+			x->sync_err = err != NULL ? strdup(err) : NULL;
+		}
+		return;
 	}
 	if (x->frozen_wait) {
 		return;
@@ -16421,6 +16802,21 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 		nsurl *next = NULL;
 
 		x->fetch = NULL;
+		if (x->preflight) {
+			xhr_complete_soon(x, "redirected when it asked the "
+					  "server whether it may");
+			break;
+		}
+		if (x->redir == XHR_REDIR_ERROR) {
+			xhr_complete_soon(x, "redirected, which the page does "
+					  "not want");
+			break;
+		}
+		if (x->redir == XHR_REDIR_MANUAL) {
+			x->redir_stopped = true;
+			xhr_complete_soon(x, NULL);
+			break;
+		}
 		if (++x->redirects > XHR_MAX_REDIRECTS) {
 			xhr_complete_soon(x, "too many redirects");
 			break;
@@ -16430,21 +16826,42 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 			xhr_complete_soon(x, "bad redirect");
 			break;
 		}
+		/* a password goes to the site it is for */
+		if (!same_origin(x->url, next)) {
+			int i, to = 0;
+
+			for (i = 0; x->headers != NULL &&
+			     x->headers[i] != NULL; i++) {
+				if (strncasecmp(x->headers[i],
+						"authorization:", 14) == 0) {
+					free(x->headers[i]);
+				} else {
+					x->headers[to++] = x->headers[i];
+				}
+			}
+			if (x->headers != NULL) x->headers[to] = NULL;
+		}
 		nsurl_unref(x->url);
 		x->url = next;
-		/* redirected requests are re-issued as GET, as browsers do for 30x */
-		free(x->post);
-		x->post = NULL;
-		x->post_len = 0;
-		x->status = 0;
-		x->rheaders_len = 0;
-		x->body_len = 0;
-		x->headers_done = false;
-		free(x->acao);
-		x->acao = NULL;
-		x->acac = false;
+		/* it goes on as what it was, but for a POST sent elsewhere by
+		 * a 301 or 302, and any but a HEAD by a 303, which are asked
+		 * for with a GET, as the Fetch standard has it (VitaSurf):
+		 * every one had become a GET, a 307's POST too */
+		if (((x->status == 301 || x->status == 302) &&
+		     strcmp(x->method, "POST") == 0) ||
+		    (x->status == 303 && strcmp(x->method, "HEAD") != 0)) {
+			char *get = strdup("GET");
+
+			if (get != NULL) {
+				free(x->method);
+				x->method = get;
+			}
+			xhr_drop_body(x);
+		}
+		xhr_forget_answer(x);
 		x->cross_origin = x->opaque ||
 				!same_origin(x->url, x->referer);
+		x->preflight = xhr_must_ask(x);
 		if (!xhr_start(x)) {
 			xhr_complete_soon(x, "cannot start fetch");
 		}
@@ -16453,6 +16870,21 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 	case FETCH_FINISHED:
 	case FETCH_NOTMODIFIED:
 	case FETCH_AUTH:
+		if (x->preflight) {
+			x->fetch = NULL;
+			if (!xhr_preflight_ok(x)) {
+				xhr_complete_soon(x, "the server does not "
+						  "allow it another site's "
+						  "page");
+				break;
+			}
+			x->preflight = false;
+			xhr_forget_answer(x);
+			if (!xhr_start(x)) {
+				xhr_complete_soon(x, "cannot start fetch");
+			}
+			break;
+		}
 		xhr_complete_soon(x, NULL);
 		break;
 	case FETCH_TIMEDOUT:
@@ -16518,15 +16950,41 @@ static bool xhr_start(struct js_xhr *x)
 	unsigned int meta = FETCH_DEST_EMPTY << FETCH_META_DEST;
 	const char **hdrs;
 	char *origin_hdr = NULL, *referer_hdr = NULL;
+	char *names = NULL, *ask_hdr = NULL, method_hdr[64];
 	int n = 0, i;
 	nserror err;
 
 	while (x->headers != NULL && x->headers[n] != NULL) n++;
-	hdrs = calloc((size_t)n + 3, sizeof(*hdrs));
+	hdrs = calloc((size_t)n + 6, sizeof(*hdrs));
 	if (hdrs == NULL) {
 		return false;
 	}
-	for (i = 0; i < n; i++) hdrs[i] = x->headers[i];
+	if (x->preflight) {
+		/* the question, which says what the request would be */
+		size_t l;
+
+		names = xhr_unsafe_names(x);
+		l = names != NULL ? strlen(names) + 40 : 0;
+		ask_hdr = names != NULL && names[0] != '\0' ? malloc(l) : NULL;
+		n = 0;
+		hdrs[n++] = FETCH_METHOD_HEADER "OPTIONS";
+		snprintf(method_hdr, sizeof(method_hdr),
+			 "Access-Control-Request-Method: %s", x->method);
+		hdrs[n++] = method_hdr;
+		if (ask_hdr != NULL) {
+			snprintf(ask_hdr, l,
+				 "Access-Control-Request-Headers: %s", names);
+			hdrs[n++] = ask_hdr;
+		}
+		free(names);
+	} else {
+		for (i = 0; i < n; i++) hdrs[i] = x->headers[i];
+		if (strcmp(x->method, x->post != NULL ? "POST" : "GET") != 0) {
+			snprintf(method_hdr, sizeof(method_hdr),
+				 FETCH_METHOD_HEADER "%s", x->method);
+			hdrs[n++] = method_hdr;
+		}
+	}
 	/* the page's address, as the default referrer policy gives it, and
 	 * Origin on a request across origins or one that is not a GET, as
 	 * browsers send them */
@@ -16538,7 +16996,7 @@ static bool xhr_start(struct js_xhr *x)
 	}
 	/* its cookies go where the page's request says: to its own site, unless
 	 * it asked for them to go to another's too, or nowhere (VitaSurf) */
-	if (x->cred == XHR_CRED_OMIT ||
+	if (x->cred == XHR_CRED_OMIT || x->preflight ||
 	    (x->cred == XHR_CRED_SAME && x->cross_origin)) {
 		meta |= FETCH_META_NO_CREDENTIALS;
 	}
@@ -16548,7 +17006,8 @@ static bool xhr_start(struct js_xhr *x)
 	if (x->no_cors) {
 		meta |= FETCH_META_NO_CORS;
 	}
-	if ((x->cross_origin && !x->no_cors) || x->post != NULL) {
+	if ((x->cross_origin && !x->no_cors) ||
+	    (strcmp(x->method, "GET") != 0 && strcmp(x->method, "HEAD") != 0)) {
 		char *origin = x->opaque ? strdup("null") :
 				url_origin(x->referer);
 		if (origin != NULL) {
@@ -16563,8 +17022,9 @@ static bool xhr_start(struct js_xhr *x)
 	}
 	hdrs[n] = NULL;
 	err = fetch_start(x->url, x->referer, xhr_fetch_callback, x, false,
-			  x->post, x->post_len, NULL, true, false,
-			  meta, hdrs, &x->fetch);
+			  x->preflight ? NULL : x->post, x->post_len, NULL,
+			  true, false, meta, hdrs, &x->fetch);
+	free(ask_hdr);
 	free(origin_hdr);
 	free(referer_hdr);
 	free(hdrs);
@@ -16572,7 +17032,7 @@ static bool xhr_start(struct js_xhr *x)
 		x->fetch = NULL;
 		return false;
 	}
-	if (x->timeout_ms > 0 && !x->timer_set) {
+	if (x->timeout_ms > 0 && !x->timer_set && !x->sync) {
 		/* the clock starts when the loop is next free: see
 		   timer_stage */
 		x->timer_stage = XHR_TIMER_ARM;
@@ -16728,9 +17188,24 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 		x->cred = (how & 3) == 1 ? XHR_CRED_OMIT : (how & 3) == 2 ?
 				XHR_CRED_INCLUDE : XHR_CRED_SAME;
 		x->no_cors = (how & 4) != 0;
+		x->redir = (how & 8) != 0 ? XHR_REDIR_ERROR : (how & 16) != 0 ?
+				XHR_REDIR_MANUAL : XHR_REDIR_FOLLOW;
+		x->sync = (how & 32) != 0;
 	}
 
 	method = JS_ToCString(ctx, argv[1]);
+	/* the prelude lets nothing else through; a line of its own in the
+	 * request is not to be had by it */
+	x->method = strdup(method != NULL && method[0] != '\0' &&
+			strlen(method) < 24 &&
+			strpbrk(method, "\r\n \t:") == NULL ? method : "GET");
+	if (x->method == NULL) {
+		JS_FreeCString(ctx, method);
+		x->thread = NULL;
+		xhr_release_values(ctx, x);
+		xhr_free(x);
+		return JS_NewInt32(ctx, 0);
+	}
 	/* the body: an ArrayBuffer is its bytes as they are, a string its
 	 * UTF-8, each with its length, so a zero byte does not end it */
 	if (JS_IsArrayBuffer(argv[3])) {
@@ -16744,9 +17219,11 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 	} else if (!JS_IsNull(argv[3]) && !JS_IsUndefined(argv[3])) {
 		body = JS_ToCStringLen(ctx, &body_len, argv[3]);
 	}
-	if (method != NULL && strcasecmp(method, "GET") != 0 &&
-	    strcasecmp(method, "HEAD") != 0) {
-		/* the fetch layer knows GET and POST; other verbs go as POST */
+	if (strcmp(x->method, "GET") != 0 && strcmp(x->method, "HEAD") != 0 &&
+	    (is_bytes || body != NULL || strcmp(x->method, "POST") == 0 ||
+	     strcmp(x->method, "PUT") == 0)) {
+		/* these two say they have no body, where another is sent as
+		 * it is without one */
 		const void *from = is_bytes ? (const void *)bytes :
 			(const void *)body;
 
@@ -16760,9 +17237,6 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 			}
 			x->post[body_len] = '\0';
 			x->post_len = body_len;
-		}
-		if (strcasecmp(method, "POST") != 0) {
-			vita_log("xhr: %s sent as POST (fetch layer limit)", method);
 		}
 	}
 	if (method) JS_FreeCString(ctx, method);
@@ -16780,6 +17254,7 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 			JSValue hv = JS_GetPropertyUint32(ctx, argv[2], (uint32_t)i);
 			const char *hs = JS_ToCString(ctx, hv);
 			if (hs != NULL && strchr(hs, ':') != NULL &&
+			    hs[0] != ':' &&
 			    strchr(hs, '\n') == NULL && strchr(hs, '\r') == NULL) {
 				x->headers[k++] = strdup(hs);
 			}
@@ -16790,6 +17265,7 @@ static JSValue win_vita_fetch(JSContext *ctx, JSValueConst this_val,
 
 	x->next = thread->xhrs;
 	thread->xhrs = x;
+	x->preflight = xhr_must_ask(x);
 	if (!xhr_start(x)) {
 		xhr_unlink(x);
 		xhr_release_values(ctx, x);
@@ -16820,6 +17296,81 @@ static JSValue win_vita_fetch_abort(JSContext *ctx, JSValueConst this_val,
 			break;
 		}
 	}
+	return JS_UNDEFINED;
+}
+
+#ifdef __vita__
+static void xhr_nap(void) { sceKernelDelayThread(1000); }
+#else
+#include <unistd.h>
+static void xhr_nap(void) { usleep(1000); }
+#endif
+
+/* how long a script waits for a request it does not go on without */
+#define XHR_SYNC_MS 30000
+
+/*
+ * __vitaFetchWait(id): the end of a request made with 32 in how, for a
+ * synchronous XMLHttpRequest (VitaSurf), which had been made as any other
+ * and its answer read before there was one. Only this request's answer is
+ * handed on meanwhile: no timer, event or other script of the page runs, as
+ * the standard has it. Its callback has been called when this returns.
+ */
+static JSValue win_vita_fetch_wait(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx), *t;
+	struct js_xhr *x;
+	uint64_t t0 = now_ms(), took;
+	const char *err;
+	int32_t id = 0;
+	char *why;
+
+	(void)this_val; (void)argc;
+	if (thread == NULL) return JS_UNDEFINED;
+	JS_ToInt32(ctx, &id, argv[0]);
+	for (x = thread->xhrs; x != NULL && x->id != id; x = x->next)
+		;
+	if (x == NULL || !x->sync) return JS_UNDEFINED;
+
+	while (!x->sync_done) {
+		uint64_t limit = x->timeout_ms > 0 ?
+			(uint64_t)x->timeout_ms : XHR_SYNC_MS;
+
+		err = NULL;
+		if (now_ms() - t0 > limit) {
+			err = "timeout";
+		} else if (x->fetch == NULL || !fetch_wait(x->fetch)) {
+			err = "cannot be waited for here";
+		}
+		if (err != NULL && !x->sync_done) {
+			if (x->fetch != NULL) {
+				fetch_abort(x->fetch);
+				x->fetch = NULL;
+			}
+			x->sync_done = true;
+			x->sync_err = strdup(err);
+		}
+		if (!x->sync_done) xhr_nap();
+	}
+
+	/* the wait is not the script's own time */
+	took = now_ms() - t0;
+	for (t = all_threads; t != NULL; t = t->all_next) {
+		if (t->deadline_ms > 1 && t->deadline_ms != DEADLINE_NEVER) {
+			t->deadline_ms += took;
+		}
+	}
+	prof_last_ms = prof_last_call_ms = now_ms();
+	if (took > 100) {
+		vita_log("xhr: script waited %u ms for %s",
+			 (unsigned int)took, nsurl_access(x->url));
+	}
+	why = x->sync_err;
+	x->sync_err = NULL;
+	xhr_complete(x, why);
+	free(why);
 	return JS_UNDEFINED;
 }
 
@@ -33843,6 +34394,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaNavigatePost",
 			  JS_NewCFunction(ctx, win_vita_navigate_post,
 					  "__vitaNavigatePost", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaFetchWait",
+			  JS_NewCFunction(ctx, win_vita_fetch_wait,
+					  "__vitaFetchWait", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaFetchAbort",
 			  JS_NewCFunction(ctx, win_vita_fetch_abort, "__vitaFetchAbort", 1));
 
