@@ -1,0 +1,64 @@
+<!DOCTYPE html><meta charset=utf-8><title>Text in SVG masks and clips, and with a line</title>
+<!-- Variables in an SVG's attributes, stops of a gradient too; text cut out of a mask, as stripe.com's Sign in is; text as a clipping path, seen through one, and with a stroke, all of which had been drawn without.
+     The points and colours are Chrome's, but for the
+     last line's, which are in letters of the test's own font. -->
+<!-- painted: 70,85=#99667f 149,26=#00aa00 104,87=#99667f 131,90=#99667f 26,87=#99667f 130,43=#00aa00
+  69,34=#00aa00 131,60=#99667f 48,39=#00aa00 48,76=#99667f 26,30=#00aa00 78,70=#99667f
+  272,25=#88ccff 180,98=#88ccff 188,45=#00aa00 278,43=#88ccff 232,82=#88ccff 179,22=#00aa00
+  198,86=#99667f 286,95=#88ccff 168,61=#99667f 249,71=#88ccff 263,102=#88ccff 241,110=#88ccff
+  417,116=#88ccff 377,91=#88ccff 338,29=#88ccff 386,75=#88ccff 349,65=#88ccff 315,38=#88ccff
+  350,81=#88ccff 442,91=#88ccff 416,17=#88ccff 439,29=#88ccff 367,101=#88ccff 322,90=#88ccff
+  514,46=#88ccff 569,90=#88ccff 569,106=#88ccff 595,57=#88ccff 488,52=#88ccff 586,22=#88ccff
+  542,113=#88ccff 469,118=#88ccff 531,51=#88ccff 498,16=#88ccff 513,96=#88ccff 547,92=#88ccff
+  706,106=#88ccff 629,107=#88ccff 730,18=#88ccff 645,105=#88ccff 672,106=#88ccff 714,31=#88ccff
+  717,14=#88ccff 745,119=#88ccff 700,95=#88ccff 703,25=#88ccff 613,53=#88ccff 622,90=#88ccff
+  879,61=#88ccff 863,35=#88ccff 860,118=#88ccff 898,54=#88ccff 837,14=#88ccff 798,44=#88ccff
+  822,91=#88ccff 855,64=#88ccff 790,15=#88ccff 807,104=#88ccff 869,83=#88ccff 829,110=#88ccff
+  53,239=#88ccff 102,200=#88ccff 17,209=#88ccff 72,227=#88ccff 77,196=#88ccff 25,149=#88ccff
+  129,199=#88ccff 36,216=#88ccff 10,235=#88ccff 62,148=#88ccff 142,239=#88ccff 121,145=#88ccff
+  181,145=#88ccff 279,204=#88ccff 238,216=#88ccff 269,238=#88ccff 291,140=#88ccff 192,238=#88ccff
+  223,175=#88ccff 287,242=#88ccff 273,219=#88ccff 236,195=#88ccff 289,160=#88ccff 298,229=#88ccff
+  312,158=#88ccff 366,209=#88ccff 351,223=#88ccff 398,170=#88ccff 332,228=#88ccff 323,152=#88ccff
+  387,246=#88ccff 400,187=#88ccff 414,186=#88ccff 420,152=#88ccff 430,226=#88ccff 369,147=#88ccff
+  567,206=#88ccff 549,206=#88ccff 579,141=#88ccff 526,144=#88ccff 570,169=#88ccff 528,248=#88ccff
+  514,245=#88ccff 558,154=#88ccff 474,244=#88ccff 549,147=#88ccff 462,233=#88ccff 479,157=#88ccff
+  647,159=#88ccff 689,207=#88ccff 622,180=#88ccff 610,209=#88ccff 744,176=#88ccff 619,218=#88ccff
+  720,223=#88ccff 659,220=#88ccff 738,239=#88ccff 660,180=#88ccff 711,144=#88ccff 697,156=#88ccff
+  852,229=#88ccff 804,210=#88ccff 835,173=#88ccff 870,157=#88ccff 766,213=#88ccff 813,204=#88ccff
+  882,218=#88ccff 760,159=#88ccff 773,174=#88ccff 784,221=#88ccff 815,177=#88ccff 836,145=#88ccff
+  91,309=#ff0000 23,313=#ff0000 91,273=#6acd6a 47,330=#0000ff 70,312=#ff0000 43,277=#2db92d
+  149,327=#88ccff 59,318=#0000ff 28,292=#88ccff 130,282=#9cde9c 83,289=#88ccff 89,333=#0000ff
+  239,354=#88ccff 184,274=#e1f5e1 194,293=#88ccff 249,329=#88ccff 217,315=#88ccff 207,326=#88ccff
+  169,345=#88ccff 168,326=#88ccff 269,271=#88ccff 230,344=#88ccff 264,305=#88ccff 170,270=#cfefcf
+  337,337=#88ccff 423,379=#88ccff 429,315=#88ccff 338,375=#88ccff 322,313=#88ccff 319,355=#88ccff
+  446,336=#88ccff 402,348=#88ccff 405,282=#88ccff 434,325=#88ccff 356,297=#88ccff 355,278=#88ccff
+  472,282=#88ccff 517,330=#88ccff 567,304=#88ccff 573,335=#88ccff 539,365=#88ccff 486,297=#88ccff
+  591,362=#88ccff 581,277=#88ccff 561,273=#88ccff 505,376=#88ccff 493,364=#88ccff 499,283=#88ccff
+  697,281=#88ccff 662,360=#88ccff 699,373=#88ccff 610,338=#88ccff 678,345=#88ccff 645,277=#88ccff
+  710,271=#88ccff 745,279=#88ccff 649,377=#88ccff 722,328=#88ccff 742,332=#88ccff 726,293=#88ccff
+  829,352=#88ccff 842,307=#88ccff 821,339=#88ccff 839,288=#88ccff 764,329=#88ccff 876,296=#88ccff
+  823,297=#88ccff 892,341=#88ccff 806,347=#88ccff 776,274=#88ccff 797,309=#88ccff 789,360=#88ccff
+  116,478=#88ccff 100,477=#88ccff 31,501=#88ccff 122,416=#88ccff 24,403=#88ccff 83,458=#88ccff
+  16,472=#88ccff 67,496=#88ccff 142,427=#88ccff 46,424=#88ccff 62,412=#88ccff 82,476=#88ccff
+  253,431=#88ccff 248,505=#88ccff 221,460=#88ccff 179,482=#88ccff 212,430=#88ccff 253,405=#88ccff
+  288,450=#88ccff 200,477=#88ccff 240,408=#88ccff 249,416=#88ccff 185,413=#88ccff 265,428=#88ccff
+  394,404=#88ccff 417,426=#88ccff 337,438=#88ccff 444,476=#88ccff 355,405=#88ccff 362,431=#88ccff
+  436,461=#88ccff 417,506=#88ccff 362,474=#88ccff 316,485=#88ccff 369,449=#88ccff 386,475=#88ccff
+  558,430=#88ccff 501,498=#88ccff 507,459=#88ccff 598,435=#88ccff 533,432=#88ccff 551,451=#88ccff
+  548,498=#88ccff 599,462=#88ccff 523,419=#88ccff 582,456=#88ccff 480,456=#88ccff 475,507=#88ccff
+  612,483=#88ccff 662,448=#88ccff 699,440=#88ccff 684,463=#88ccff 720,446=#88ccff 645,485=#88ccff
+  668,495=#88ccff 747,437=#88ccff 680,490=#88ccff 711,464=#88ccff 706,502=#88ccff 676,445=#88ccff
+  847,491=#88ccff 782,400=#88ccff 882,501=#88ccff 800,420=#88ccff 839,426=#88ccff 895,453=#88ccff
+  863,463=#88ccff 862,496=#88ccff 850,436=#88ccff 890,488=#88ccff 790,408=#88ccff 764,483=#88ccff
+  113,361=#ffff00 48,363=#ffff00 18,365=#ffff00 131,366=#aa0000 70,367=#aa0000 117,372=#aa0000 213,367=#0000aa 248,374=#0000aa 47,428=#ff0000 62,428=#ff0000 174,428=#ff0000 18,445=#0000ff 47,445=#0000ff 62,445=#0000ff 121,505=#000000 108,508=#000000 93,509=#000000 -->
+<style>body{margin:0;background:#8cf;--c:#0a0;--w:#fff}svg{display:block;margin:8px}</style>
+<svg width="200" height="40"><rect width="100%" height="100%" fill="var(--c)"/></svg>
+<svg width="200" height="40"><rect width="100%" height="100%" fill="var(--nope, #a00)" opacity=".5"/></svg>
+<svg width="200" height="40" style="font:16px sans-serif"><defs><mask id="m1"><rect x="0" y="0" width="100%" height="100%" fill="white"/><circle cx="50" cy="20" r="15" fill="black"/></mask></defs><rect width="100%" height="100%" fill="#fff" mask="url(#m1)"/></svg>
+<svg width="200" height="40" style="font:16px sans-serif"><defs><mask id="m2"><rect x="0" y="0" width="100%" height="100%" fill="white"/><text x="50%" y="50%" dy="-0.5" dominant-baseline="central" text-anchor="middle" font-size="1em" fill="black">Sign in</text></mask></defs><rect width="100%" height="100%" fill="var(--w)" mask="url(#m2)"/></svg>
+<svg width="200" height="40" style="font:16px sans-serif"><text x="50%" y="50%" dominant-baseline="central" text-anchor="middle">central</text><text x="0" y="20" dominant-baseline="hanging">hang</text><text x="150" y="20" dominant-baseline="middle">mid</text></svg>
+<svg width="200" height="40"><linearGradient id="g"><stop offset="0" stop-color="var(--c)"/><stop offset="1" stop-color="var(--w)"/></linearGradient><rect width="100%" height="100%" fill="url(#g)" stroke="var(--c)" stroke-width="4"/></svg>
+<svg width="200" height="40"><mask id="m3" mask-type="alpha"><rect width="50%" height="100%" fill="black"/></mask><g mask="url(#m3)"><rect width="100%" height="50%" fill="red"/><rect y="50%" width="100%" height="50%" fill="blue"/></g></svg>
+<svg width="400" height="60" style="font:bold 40px sans-serif"><text x="4" y="44" fill="#ff0" stroke="#a00" stroke-width="3">Stroke <tspan fill="none" stroke="#00a">line</tspan></text></svg>
+<svg width="400" height="60" style="font:bold 40px sans-serif"><clipPath id="c1"><text x="4" y="44">Clipped</text></clipPath><rect width="400" height="30" fill="red" clip-path="url(#c1)"/><rect y="30" width="400" height="30" fill="blue" clip-path="url(#c1)"/></svg>
+<svg width="400" height="60" style="font:bold 40px sans-serif"><clipPath id="c2"><circle cx="100" cy="30" r="30"/></clipPath><g clip-path="url(#c2)"><text x="4" y="44">Through a hole</text></g></svg>

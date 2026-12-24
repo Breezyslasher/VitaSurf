@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- A frame whose src is a javascript: address runs it in a blank page of its own, and shows the string it gives: it had been an error page. The expected lines are Chrome's. -->
+
+<body><script>var out=[];function note(s){if(!/^html now|^parsed/.test(s))out.push(s);}</script>
+<script>
+var log=s=>note(''+s);
+function mk(n,src,cb){var f=document.createElement('iframe');f.onload=()=>{var d;try{d=f.contentDocument}catch(e){}log(n+' load '+(d?[d.URL,d.body&&d.body.innerHTML,d.readyState]:'null'))};if(src!=null)f.src=src;document.body.appendChild(f);var d=f.contentDocument;log(n+' now '+(d?[d.URL,d.body&&d.body.innerHTML]:'null')+' '+f.src);return f}
+window.hits=0;
+mk('void','javascript:void 0');
+mk('false','javascript:false');
+mk('empty',"javascript:''");
+mk('html',"javascript:'<p>hi</p>'");
+mk('call','javascript:void(parent.hits++)');
+mk('win',"javascript:void(document.title='t'+(window===self&&parent!==self))");
+setTimeout(()=>{log('hits '+hits);log([...document.querySelectorAll('iframe')].map(f=>f.contentDocument.URL+'|'+f.contentDocument.title+'|'+f.contentDocument.body.innerHTML).join('  '))},700);
+</script><iframe src="javascript:void 0" id=p onload="log('parsed '+this.contentDocument.URL+this.contentDocument.body.innerHTML)"></iframe><iframe src="javascript:'<b>x</b>'" id=q onload="log('parsed2 '+this.contentDocument.URL+this.contentDocument.body.innerHTML)"></iframe>
+<script>onload=function(){setTimeout(check,1500);};function check(){var want=[
+ "void now about:blank, javascript:void 0",
+ "false now about:blank, javascript:false",
+ "empty now about:blank, javascript:''",
+ "call now about:blank, javascript:void(parent.hits++)",
+ "win now about:blank, javascript:void(document.title='t'+(window===self&&parent!==self))",
+ "void load about:blank,,complete",
+ "false load about:blank,,complete",
+ "empty load about:blank,,complete",
+ "html load about:blank,<p>hi</p>,complete",
+ "call load about:blank,,complete",
+ "win load about:blank,,complete",
+ "hits 1",
+ "about:blank||  about:blank||  about:blank||  about:blank||<p>hi</p>  about:blank||  about:blank|ttrue|  about:blank||  about:blank||<b>x</b>"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

@@ -1,0 +1,400 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index dedc8cf..3595b88 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -114,6 +114,7 @@ static bool isFunctionalGroup(css_language *c,
+ static css_error parseAppendGroup(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_selector **parent, int which);
++static css_error appendNever(css_language *c, css_selector **parent);
+ static bool groupArgHasCombinator(const parserutils_vector *vector,
+ 		int32_t ctx);
+ static css_error parseGroupChain(css_language *c,
+@@ -891,6 +892,7 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 	c->prefix_n = 0;
+ 	c->in_has = 0;
+ 	c->in_neg = 0;
++	c->in_arg = 0;
+ 	c->left_comb = CSS_COMBINATOR_NONE;
+ 	c->env_zero = NULL;
+ 	c->dark = false;
+@@ -1749,6 +1751,84 @@ static bool supportsDeclaration(css_language *c,
+ 	return ok;
+ }
+ 
++/**
++ * Whether a selector is one, from its tokens between two places (VitaSurf):
++ * it is written out as a rule of a sheet of its own, as some selectors are
++ * rewritten in a sheet's text before they are parsed.
++ */
++static bool supportsSelector(css_language *c, const parserutils_vector *vector,
++		int32_t from, int32_t to)
++{
++	css_stylesheet_params params;
++	css_stylesheet *sheet = NULL;
++	const css_token *t;
++	char text[512];
++	size_t n = 0;
++	int deep = 0;
++	bool ok = false, any = false;
++
++	for (; from < to; from++) {
++		const char *pre = "", *post = "", *d = "";
++		int len = 0, wrote;
++
++		t = parserutils_vector_peek(vector, from);
++		if (t == NULL)
++			return false;
++		if (t->type == CSS_TOKEN_S) {
++			d = " ";
++			len = 1;
++		} else if (t->idata != NULL) {
++			any = true;
++			d = lwc_string_data(t->idata);
++			len = lwc_string_length(t->idata);
++		}
++		switch (t->type) {
++		case CSS_TOKEN_FUNCTION: post = "("; deep++; break;
++		case CSS_TOKEN_HASH: pre = "#"; break;
++		case CSS_TOKEN_STRING: pre = "\""; post = "\""; break;
++		case CSS_TOKEN_PERCENTAGE: post = "%"; break;
++		case CSS_TOKEN_CHAR:
++			/* it is one selector and not the end of the rule */
++			if (len != 1 || strchr("{};", *d) != NULL ||
++					(*d == ',' && deep == 0))
++				return false;
++			/* the rule a rule in another is in */
++			if (*d == '&')
++				d = "*";
++			if (*d == ')')
++				deep--;
++			if (*d == '(')
++				deep++;
++			break;
++		default: break;
++		}
++		wrote = snprintf(text + n, sizeof(text) - n, "%s%.*s%s", pre,
++				len, d, post);
++		if (wrote < 0 || (size_t) wrote >= sizeof(text) - n - 16)
++			return false;
++		n += wrote;
++	}
++	if (!any)
++		return false;
++	n += snprintf(text + n, sizeof(text) - n, "{color:red}");
++
++	memset(&params, 0, sizeof(params));
++	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
++	params.level = c->sheet->level;
++	params.charset = "UTF-8";
++	params.url = "";
++	params.resolve = c->sheet->resolve;
++	params.resolve_pw = c->sheet->resolve_pw;
++	if (css_stylesheet_create(&params, &sheet) != CSS_OK)
++		return false;
++	if (css_stylesheet_append_data(sheet, (const uint8_t *) text, n) !=
++			CSS_INVALID && css_stylesheet_data_done(sheet) ==
++			CSS_OK)
++		ok = sheet->rule_count == 1 && !sheet->forgave;
++	css_stylesheet_destroy(sheet);
++	return ok;
++}
++
+ /** One operand: a bracketed condition or declaration, or a function. */
+ static css_error supportsInParens(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx, int depth,
+@@ -1765,12 +1845,13 @@ static css_error supportsInParens(css_language *c,
+ 	if (t->type == CSS_TOKEN_FUNCTION) {
+ 		bool match;
+ 
+-		/* selector() is taken as supported; font-tech(),
+-		 * font-format() and the rest are not */
++		/* font-tech(), font-format() and the rest are not */
++		save = *ctx;
++		supportsSkipGroup(vector, ctx);
+ 		*result = lwc_string_caseless_isequal(t->idata,
+ 				c->strings[SELECTOR_FN], &match) ==
+-				lwc_error_ok && match;
+-		supportsSkipGroup(vector, ctx);
++				lwc_error_ok && match &&
++				supportsSelector(c, vector, save, *ctx - 1);
+ 		return CSS_OK;
+ 	}
+ 
+@@ -3272,6 +3353,28 @@ static css_error parseNegatedChain(css_language *c,
+ 	return CSS_OK;
+ }
+ 
++/** Leave *ctx at the ',' or ')' after the argument it is in. */
++static void skipArgument(const parserutils_vector *vector, int32_t *ctx)
++{
++	const css_token *t;
++	int depth = 0;
++
++	for (; (t = parserutils_vector_peek(vector, *ctx)) != NULL; (*ctx)++) {
++		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(') ||
++				tokenIsChar(t, '[')) {
++			depth++;
++		} else if (tokenIsChar(t, ']')) {
++			if (depth > 0)
++				depth--;
++		} else if (tokenIsChar(t, ')')) {
++			if (depth-- == 0)
++				break;
++		} else if (depth == 0 && tokenIsChar(t, ',')) {
++			break;
++		}
++	}
++}
++
+ /** Add a :-vita-not() of a chain, which goes with it, to a compound. */
+ static css_error appendNegated(css_language *c, css_selector **parent,
+ 		css_selector *chain)
+@@ -3326,10 +3429,20 @@ static css_error parseNegatedGroup(css_language *c,
+ 	if (error != CSS_OK)
+ 		return error;
+ 	for (;;) {
++		int32_t at;
++
+ 		consumeWhitespace(vector, ctx);
++		at = *ctx;
+ 		error = parseNegatedChain(c, vector, ctx, &chain);
+-		if (error == CSS_OK)
++		if (error == CSS_OK) {
+ 			error = appendNegated(c, &none, chain);
++		} else if (error == CSS_INVALID) {
++			/* as if it were not in the list */
++			c->sheet->forgave = true;
++			*ctx = at;
++			skipArgument(vector, ctx);
++			error = CSS_OK;
++		}
+ 		if (error == CSS_OK) {
+ 			t = parserutils_vector_iterate(vector, ctx);
+ 			if (tokenIsChar(t, ')'))
+@@ -3501,7 +3614,7 @@ static css_error parsePseudoKnown(css_language *c,
+ 				 (len > 8 && strncasecmp(name, "-webkit-",
+ 						8) == 0))))
+ 			return CSS_INVALID;
+-		if (in_not)
++		if (in_not || c->in_has != 0 || c->in_arg != 0)
+ 			return CSS_INVALID;
+ 		type = CSS_SELECTOR_PSEUDO_ELEMENT;
+ 	} else {
+@@ -3658,6 +3771,12 @@ css_error parsePseudo(css_language *c, const parserutils_vector *vector,
+ 	if (in_not && (type == CSS_SELECTOR_PSEUDO_ELEMENT ||
+ 			pseudo_lut[lut_idx].index == NOT))
+ 		return CSS_INVALID;
++	/* nor is a pseudo element in the argument of any other (VitaSurf):
++	 * dev.to's ".text-styles a:not(input::file-selector-button)", which
++	 * browsers drop, coloured and underlined the links of its cards */
++	if (type == CSS_SELECTOR_PSEUDO_ELEMENT && (c->in_has != 0 ||
++			c->in_arg != 0))
++		return CSS_INVALID;
+ 
+ 	if (token->type == CSS_TOKEN_FUNCTION) {
+ 		int fun_type = pseudo_lut[lut_idx].index;
+@@ -4399,7 +4518,7 @@ static void groupSpecificity(css_selector *parent, uint32_t before,
+ 		parent->specificity = before + most;
+ }
+ 
+-static css_error parseAppendGroup(css_language *c,
++static css_error parseAppendArgument(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_selector **parent, int which)
+ {
+@@ -4521,32 +4640,8 @@ static css_error parseAppendGroup(css_language *c,
+ 	 * nothing and needs no new machinery.
+ 	 */
+ 	if (tokenIsChar(token, ')')) {
+-		css_selector_detail_value value;
+-		css_selector_detail detail;
+-		css_qname qname;
+-		lwc_string *never = NULL;
+-
+-		/* "not *": the universal selector, negated */
+-		if (lwc_intern_string("*", 1, &never) != lwc_error_ok)
+-			return CSS_NOMEM;
+-		if (never->insensitive == NULL &&
+-				lwc__intern_caseless_string(never) !=
+-				lwc_error_ok) {
+-			lwc_string_unref(never);
+-			return CSS_NOMEM;
+-		}
+-		qname.ns = NULL;
+-		qname.name = never;
+-		value.string = NULL;
+-		error = css__stylesheet_selector_detail_init(c->sheet,
+-				CSS_SELECTOR_ELEMENT, &qname, value,
+-				CSS_SELECTOR_DETAIL_VALUE_STRING, true,
+-				&detail);
+-		if (error == CSS_OK) {
+-			error = css__stylesheet_selector_append_specific(
+-					c->sheet, parent, &detail);
+-		}
+-		lwc_string_unref(never);
++		c->sheet->forgave = true;
++		error = appendNever(c, parent);
+ 		if (error != CSS_OK)
+ 			return error;
+ 
+@@ -5025,6 +5120,70 @@ static int findAlternative(const parserutils_vector *vector, int32_t *ctx,
+ 	return n;
+ }
+ 
++/** Add "not *" to a compound, so that nothing matches it. */
++static css_error appendNever(css_language *c, css_selector **parent)
++{
++	css_selector_detail_value value;
++	css_selector_detail detail;
++	css_qname qname;
++	lwc_string *never = NULL;
++	css_error error;
++
++	if (lwc_intern_string("*", 1, &never) != lwc_error_ok)
++		return CSS_NOMEM;
++	if (never->insensitive == NULL &&
++			lwc__intern_caseless_string(never) != lwc_error_ok) {
++		lwc_string_unref(never);
++		return CSS_NOMEM;
++	}
++	qname.ns = NULL;
++	qname.name = never;
++	value.string = NULL;
++	error = css__stylesheet_selector_detail_init(c->sheet,
++			CSS_SELECTOR_ELEMENT, &qname, value,
++			CSS_SELECTOR_DETAIL_VALUE_STRING, true, &detail);
++	if (error == CSS_OK)
++		error = css__stylesheet_selector_append_specific(c->sheet,
++				parent, &detail);
++	lwc_string_unref(never);
++	return error;
++}
++
++/**
++ * Append the compound inside :is() or :where() to the selector being built.
++ * An argument that is not a selector is as if it were not in the list
++ * (VitaSurf): the selector made for it is one that nothing matches, where
++ * the whole rule had been lost, with the rest of the list.
++ */
++static css_error parseAppendGroup(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_selector **parent, int which)
++{
++	int32_t start = *ctx + 2, all = start;
++	int prefix_n = c->prefix_n;
++	const css_token *t;
++	css_error error;
++
++	c->in_arg++;
++	error = parseAppendArgument(c, vector, ctx, parent, which);
++	c->in_arg--;
++	/* more arguments than there is room for is not one of them bad */
++	if (error != CSS_INVALID || findAlternative(vector, &all, 0) < 0)
++		return error;
++	*ctx = start;
++	skipToCloseParen(vector, ctx);
++	t = parserutils_vector_iterate(vector, ctx);
++	if (t == NULL || !tokenIsChar(t, ')'))
++		return CSS_INVALID;
++	while (c->prefix_n > prefix_n) {
++		css__stylesheet_selector_destroy(c->sheet,
++				c->prefix[--c->prefix_n]);
++		c->prefix[c->prefix_n] = NULL;
++	}
++	c->sheet->forgave = true;
++	return appendNever(c, parent);
++}
++
+ /** Leave *ctx at the ')' that closes the argument list. */
+ static void skipToCloseParen(const parserutils_vector *vector, int32_t *ctx)
+ {
+diff --git a/src/parse/language.h b/src/parse/language.h
+index b1fcafc..280f95b 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -109,6 +109,8 @@ typedef struct css_language {
+ 	int in_has;
+ 	/** how many of those are a :-vita-not()'s */
+ 	int in_neg;
++	/** inside an argument of an :is() or :where() */
++	int in_arg;
+ 	/** the css_combinator left of the compound being parsed */
+ 	int left_comb;
+ 	lwc_string *env_zero;		/**< "0", what an env() reads as */
+diff --git a/src/parse/nesting.c b/src/parse/nesting.c
+index c45e239..9fb387a 100644
+--- a/src/parse/nesting.c
++++ b/src/parse/nesting.c
+@@ -1002,6 +1002,12 @@ static bool sel_strip_comments(struct sbuf *b, const char *s, size_t n)
+ 	return false;
+ }
+ 
++/** Whether a selector is an :is() or a :where(). */
++static bool sel_is_group(const char *s, size_t n)
++{
++	return sel_prefix(s, n, ":is(") || sel_prefix(s, n, ":where(");
++}
++
+ /** Rewrite one selector prelude into b. */
+ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ {
+@@ -1095,7 +1101,7 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 			const char *it[SEL_MAX_ITEMS], *sub[SEL_MAX_ITEMS];
+ 			size_t il[SEL_MAX_ITEMS], sl[SEL_MAX_ITEMS];
+ 			int k, m, j, total = 0;
+-			bool ok = end != 0;
++			bool ok = end != 0, group;
+ 			struct sbuf inner = { NULL, 0, 0, false };
+ 
+ 			/* the argument, with its own any() forms rewritten */
+@@ -1106,8 +1112,14 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 			k = ok ? sel_split(inner.p, inner.n, it, il,
+ 					   SEL_MAX_ITEMS) : -1;
+ 			/* one item that is :is() or :where() of a list
+-			 * stands for its list */
+-			if (k == 1 && (sel_prefix(it[0], il[0], ":is(") ||
++			 * stands for its list, unless there may be one in
++			 * it that is no selector: the list only does
++			 * without that, where a :not() of it is no rule */
++			group = k == 1 && (sel_prefix(it[0], il[0], ":is(") ||
++				       sel_prefix(it[0], il[0], ":where("));
++			if (group && memchr(it[0] + 1, ':', il[0] - 1) ==
++					NULL && it[0][il[0] - 2] != '(' &&
++				      (sel_prefix(it[0], il[0], ":is(") ||
+ 				       sel_prefix(it[0], il[0], ":where("))) {
+ 				size_t open = (it[0][1] == 'i' ||
+ 					       it[0][1] == 'I') ? 3 : 6;
+@@ -1123,7 +1135,8 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 
+ 				for (j = 0; j < k && ok; j++) {
+ 					if (sel_has_combinator(it[j], il[j]) ||
+-					    sel_is_compound(it[j], il[j]))
++					    sel_is_compound(it[j], il[j]) ||
++					    sel_is_group(it[j], il[j]))
+ 						complex = true;
+ 					/* a nested :is() list in an item
+ 					 * is left as it is */
+@@ -1147,7 +1160,8 @@ static void sel_rewrite_prelude(struct sbuf *b, const char *s, size_t n)
+ 				for (j = 0; j < k; j++) {
+ 					bool cx = sel_has_combinator(it[j],
+ 							il[j]) ||
+-						sel_is_compound(it[j], il[j]);
++						sel_is_compound(it[j], il[j]) ||
++						sel_is_group(it[j], il[j]);
+ 
+ 					if (cx)
+ 						sb_put(b, ":-vita-not(", 11);
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index bc59de5..c7b0cea 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -444,6 +444,8 @@ struct css_stylesheet {
+ 
+ 
+ 	bool inline_style;			/**< Is an inline style */
++	bool forgave;	/**< an :is() had an argument nothing can match, for
++			 * @supports selector() (VitaSurf) */
+ 
+ 	size_t size;				/**< Size, in bytes */
+ 

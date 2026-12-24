@@ -132,3 +132,7 @@ A page's script keeps the entries of its own document: what it pushed, and the f
 `tests/navigation/history-test.sh` (`WINDOW BACK WIN`, `WINDOW FORWARD WIN` in the harness), `tests/navigation/fragment-tap.html`.
 
 A script that runs for seconds holds the scheduler, and what the page before it left waits there to be freed. With less than 48 MB of the heap free, a retired runtime no thread is left in is freed from the interrupt poll, looked at twice a second (`heap_retired_rescue`): in the site test of 2026-12-24 The Washington Post ran out of memory in 7 s of script with The Verge's runtime still whole. `tests/navigation/retired-heap-test.sh`.
+
+## Frames with nothing to show (patch 0935)
+
+A frame whose page fails has an empty error page, with no background, so what is behind it shows: a blocked advert had had NetSurf's error form in the middle of the page (`fetch_about_query_fetcherror_handler`, told by a `frame` part). A frame with no page yet paints nothing (`browser_window_redraw`): it had filled everything it could reach with white, and an invisible frame over stripe.com hid it. A `src` of `javascript:` is a blank page of the frame's own that runs the address (`frame_script_page` in `frame_doc.c`) and writes the string it gives; the page's policy is asked as for an inline script. `tests/paint/failed-frames.html`, `tests/js/javascript-frames.html`.

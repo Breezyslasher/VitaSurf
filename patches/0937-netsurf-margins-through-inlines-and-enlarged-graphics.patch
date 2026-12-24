@@ -1,0 +1,160 @@
+diff --git a/content/handlers/html/font.h b/content/handlers/html/font.h
+index 8cb1c71..b333313 100644
+--- a/content/handlers/html/font.h
++++ b/content/handlers/html/font.h
+@@ -98,4 +98,9 @@ nserror html_redraw_turned_text(const struct redraw_context *ctx,
+ 		const struct plot_font_style *fstyle, float x, float y,
+ 		float c, float s, const char *text, size_t length);
+ 
++/** How much larger than it is plotted a picture ends up through a transform
++ * (VitaSurf), across and down; 1 where nothing makes it larger. */
++void html_plot_enlarged(const struct redraw_context *ctx, float *across,
++		float *down);
++
+ #endif
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 5ca5f9b..21d0f09 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -1719,7 +1719,13 @@ layout_minmax_line(struct box *first,
+ 				max += fixed;
+ 				starts += fixed;
+ 			}
+-			*line_has_height = true;
++			/* one with nothing in it makes no line, unless it has
++			 * a margin, padding or border here (CSS 2.1 9.4.2)
++			 * (VitaSurf): a link about a picture of display:
++			 * block has an empty one each side of it, and they
++			 * kept the picture's margins in its paragraph */
++			if (fixed != 0 || frac != 0)
++				*line_has_height = true;
+ 		} else if (b->type == BOX_INLINE_END) {
+ 			fixed = frac = 0;
+ 			calculate_mbp_width(&content->unit_len_ctx,
+@@ -1747,7 +1753,8 @@ layout_minmax_line(struct box *first,
+ 					gap = space;
+ 			}
+ 
+-			*line_has_height = true;
++			if (fixed != 0 || frac != 0)
++				*line_has_height = true;
+ 			continue;
+ 		}
+ 
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index d951b05..a3eb185 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -6827,7 +6827,7 @@ static struct bitmap *html_transform_resample(
+ 	bool opaque, flat = lv->inv[6] == 0 && lv->inv[7] == 0;
+ 	uint8_t *small_copy = NULL;
+ 	float kx, ky;
+-	int px, py;
++	int px, py, tw, th;
+ 
+ 	/* where a step across it is counted in 65536ths, it has to be small
+ 	 * enough to be */
+@@ -6853,15 +6853,16 @@ static struct bitmap *html_transform_resample(
+ 
+ 	/* one drawn at less than half its size is averaged down to it first,
+ 	 * or most of it would be passed over (VitaSurf) */
+-	if (bw >= 2 * width && bh >= 2 * height) {
+-		small_copy = malloc((size_t) width * height * 4);
++	tw = width * fmaxf(1, hypotf(lv->m[0], lv->m[1]));
++	th = height * fmaxf(1, hypotf(lv->m[2], lv->m[3]));
++	if (bw >= 2 * tw && bh >= 2 * th) {
++		small_copy = malloc((size_t) tw * th * 4);
+ 		if (small_copy != NULL) {
+-			html_filter_shrink(src, bw, bh, ss, small_copy, width,
+-					height);
++			html_filter_shrink(src, bw, bh, ss, small_copy, tw, th);
+ 			src = small_copy;
+-			ss = (size_t) width * 4;
+-			bw = width;
+-			bh = height;
++			ss = (size_t) tw * 4;
++			bw = tw;
++			bh = th;
+ 		}
+ 	}
+ 
+@@ -7264,6 +7265,24 @@ bool html_plot_turned(const struct redraw_context *ctx)
+ 			fabsf(lv->m[3] - 1) > 0.0001f;
+ }
+ 
++/* exported interface documented in html/font.h */
++void html_plot_enlarged(const struct redraw_context *ctx, float *across,
++		float *down)
++{
++	const struct html_transform_level *lv;
++
++	*across = *down = 1;
++	if (!html_plot_turned(ctx))
++		return;
++	lv = &html_transform_stack[html_transform_depth - 1];
++	*across = hypotf(lv->m[0], lv->m[1]);
++	*down = hypotf(lv->m[2], lv->m[3]);
++	if (!(*across > 1))
++		*across = 1;
++	if (!(*down > 1))
++		*down = 1;
++}
++
+ /* exported interface documented in html/private.h */
+ bool html_plot_tilted(const struct redraw_context *ctx)
+ {
+diff --git a/content/handlers/image/svg.c b/content/handlers/image/svg.c
+index 094f0b3..9c4ffa6 100644
+--- a/content/handlers/image/svg.c
++++ b/content/handlers/image/svg.c
+@@ -1565,19 +1565,40 @@ svg_downsample(struct bitmap *big, int width, int height, int ss)
+ }
+ 
+ 
++/** How much a transform has to enlarge a graphic for it to be drawn at the
++ * size it is shown at: a button that grows a little as it is pressed keeps
++ * its picture. */
++#define SVG_RASTER_ENLARGED 1.25f
++
+ /**
+  * The graphic drawn at this size as a bitmap, made now if it can be;
+  * NULL to plot it as paths.
++ *
++ * \param at       where it is to be drawn
++ * \param ctx      what it is drawn with, which may enlarge it: vercel.com's
++ *                 triangle, through scale(1.6), had steps for sides
+  */
+ static struct bitmap *
+-svg_raster_for(svg_content *svg, const struct content_redraw_data *data)
++svg_raster_for(svg_content *svg, const struct content_redraw_data *at,
++		const struct redraw_context *ctx)
+ {
++	struct content_redraw_data larger = *at;
++	const struct content_redraw_data *data = &larger;
++	float across, down;
+ 	struct svg_raster_draw d;
+ 	struct svg_raster *r;
+ 	struct bitmap *bm = NULL;
+ 	size_t bytes;
+ 	unsigned int i;
+ 
++	html_plot_enlarged(ctx, &across, &down);
++	if ((across >= SVG_RASTER_ENLARGED || down >= SVG_RASTER_ENLARGED) &&
++			larger.width > 0 && larger.width < 4096 &&
++			larger.height > 0 && larger.height < 4096 &&
++			across < 64 && down < 64) {
++		larger.width = larger.width * across + 0.5f;
++		larger.height = larger.height * down + 0.5f;
++	}
+ 	if (vitasurf_raster == NULL || data->mask ||
+ 	    data->width <= 0 || data->height <= 0 ||
+ 	    (size_t)data->width * (size_t)data->height >
+@@ -1662,7 +1683,7 @@ svg_redraw(struct content *c,
+ 		return true;
+ 
+ 	if ((data->repeat_x == false) && (data->repeat_y == false)) {
+-		struct bitmap *bm = svg_raster_for(svg, data);
++		struct bitmap *bm = svg_raster_for(svg, data, ctx);
+ 
+ 		if (bm != NULL) {
+ 			return ctx->plot->bitmap(ctx, bm, data->x, data->y,

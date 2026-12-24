@@ -22426,6 +22426,44 @@ static JSValue win_vita_svg_matrix(JSContext *ctx, JSValueConst this_val,
 	return arr;
 }
 
+/** The style of a pseudo-element that no rule is about: what it inherits
+ * from its element, and nothing else (VitaSurf). To be destroyed. */
+static css_computed_style *style_of_none(html_content *c,
+		const css_computed_style *in)
+{
+	nscss_select_ctx sctx;
+
+	memset(&sctx, 0, sizeof(sctx));
+	/* before the page is built there are the sheets loaded so far */
+	sctx.ctx = c->select_ctx != NULL ? c->select_ctx :
+			html_select_ctx_early(c);
+	if (sctx.ctx == NULL)
+		return NULL;
+	sctx.quirks = c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL;
+	sctx.base_url = c->base_url;
+	sctx.universal = c->universal;
+	sctx.parent_style = in;
+	sctx.html = c;
+	return nscss_get_blank_style(&sctx, &c->unit_len_ctx, in);
+}
+
+/** The box a ::before or an ::after has in its element's, or NULL. */
+static struct box *box_of_style(struct box *in, const css_computed_style *s,
+		int depth)
+{
+	struct box *b, *got;
+
+	for (b = in != NULL ? in->children : NULL; b != NULL; b = b->next) {
+		if (b->style == s)
+			return b;
+		/* an inline one is in a line, a flex item may be wrapped */
+		if (b->node == NULL && depth < 3 &&
+				(got = box_of_style(b, s, depth + 1)) != NULL)
+			return got;
+	}
+	return NULL;
+}
+
 static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -22446,6 +22484,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	css_unit_ctx local_uctx;
 	const char *want = NULL;
 	bool pseudo = false, sides, item = false;
+	css_computed_style *none_of = NULL;
+	struct box *pseudo_box = NULL;
 
 	(void)this_val;
 	if (argc < 1 || thread == NULL || thread->htmlc == NULL)
@@ -22454,6 +22494,19 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL)
 		return JS_NULL;
 	style_settle(thread, node);
+	/* a pseudo-element's size is what layout made it, as win_vita_box has
+	 * an element's */
+	if (argc > 2 && JS_IsString(argv[1]) && JS_IsString(argv[2])) {
+		const char *p = JS_ToCString(ctx, argv[1]);
+		const char *w = JS_ToCString(ctx, argv[2]);
+
+		if (p != NULL && *p == ':' && w != NULL &&
+				(strcmp(w, "width") == 0 ||
+				 strcmp(w, "height") == 0))
+			layout_flush_node(thread, node);
+		JS_FreeCString(ctx, p);
+		JS_FreeCString(ctx, w);
+	}
 	box = layout_current(thread) ? box_for_node(node) : NULL;
 	if (box != NULL && box->style != NULL && !style_stale(thread)) {
 		s = box->style;
@@ -22491,9 +22544,6 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				which = CSS_PSEUDO_ELEMENT_PLACEHOLDER;
 			JS_FreeCString(ctx, p);
 		}
-		if (which < 0) {
-			return JS_NULL;
-		}
 		if (which != CSS_PSEUDO_ELEMENT_NONE) {
 			const css_select_results *r = box != NULL ?
 					box->styles : owned;
@@ -22502,16 +22552,26 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			 * of what boxes are built from, and selected here
 			 * with the rest (VitaSurf) */
 			if (r != NULL && r == (box != NULL ? box->styles :
-					NULL) && r->styles[which] == NULL &&
+					NULL) && which >= 0 &&
+					r->styles[which] == NULL &&
 					(which == CSS_PSEUDO_ELEMENT_BEFORE ||
 					 which == CSS_PSEUDO_ELEMENT_AFTER)) {
 				owned = select_without_box(thread, node);
 				r = owned;
 			}
-			if (r == NULL || r->styles[which] == NULL) {
-				return JS_NULL;
+			if (r == NULL || which < 0 ||
+					r->styles[which] == NULL) {
+				/* it is there to ask about all the same: it
+				 * had answered with the element's own */
+				none_of = style_of_none(thread->htmlc, s);
+				if (none_of == NULL)
+					return JS_NULL;
+				s = none_of;
+			} else {
+				s = r->styles[which];
+				if (owned == NULL)
+					pseudo_box = box_of_style(box, s, 0);
 			}
-			s = r->styles[which];
 			pseudo = true;
 		}
 	}
@@ -22736,7 +22796,43 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	 * layout, and the prelude answers from the box or with auto. An
 	 * inline's does nothing, and is what it was given.
 	 */
-	if (box == NULL || (!item && box->gadget == NULL &&
+	if (pseudo) {
+		struct box *b = pseudo_box;
+		int i;
+
+		if (b != NULL && b->type == BOX_INLINE)
+			b = NULL;
+		for (i = 0; i < 2; i++) {
+			css_fixed lv = 0;
+			css_unit lu = CSS_UNIT_PX;
+			uint8_t type = i == 0 ?
+					css_computed_width(s, &lv, &lu) :
+					css_computed_height(s, &lv, &lu);
+			int px = b == NULL ? 0 : i == 0 ? b->width : b->height;
+
+			/* CSS_WIDTH_SET is CSS_HEIGHT_SET */
+			if (b != NULL && px != UNKNOWN_WIDTH) {
+				if (css_computed_box_sizing(s) ==
+						CSS_BOX_SIZING_BORDER_BOX)
+					px += i == 0 ? b->padding[LEFT] +
+						b->padding[RIGHT] +
+						b->border[LEFT].width +
+						b->border[RIGHT].width :
+						b->padding[TOP] +
+						b->padding[BOTTOM] +
+						b->border[TOP].width +
+						b->border[BOTTOM].width;
+				snprintf(buf, sizeof(buf), "%dpx", px);
+			} else if (type == CSS_WIDTH_SET) {
+				sm_length(buf, sizeof(buf), s, uctx, lv, lu);
+			} else {
+				snprintf(buf, sizeof(buf), "%s",
+						sm_size_word(type) != NULL ?
+						sm_size_word(type) : "auto");
+			}
+			sm_set(ctx, obj, i == 0 ? "width" : "height", buf);
+		}
+	} else if (box == NULL || (!item && box->gadget == NULL &&
 			css_computed_display(s, false) == CSS_DISPLAY_INLINE &&
 			(box->flags & (IS_REPLACED | REPLACE_DIM | IFRAME)) ==
 			0)) {
@@ -22748,7 +22844,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 
 		if (type == CSS_WIDTH_SET && (none ||
 		    (lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC &&
-		     (pseudo || sm_size_stands(thread, node, s, false))))) {
+		     sm_size_stands(thread, node, s, false)))) {
 			sm_length(buf, sizeof(buf), s, uctx, lv, lu);
 			sm_set(ctx, obj, "width", buf);
 		} else if (none && sm_size_word(type) != NULL) {
@@ -22759,7 +22855,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		type = css_computed_height(s, &lv, &lu);
 		if (type == CSS_HEIGHT_SET && (none ||
 		    (lu != CSS_UNIT_PCT && lu != CSS_UNIT_CALC &&
-		     (pseudo || sm_size_stands(thread, node, s, true))))) {
+		     sm_size_stands(thread, node, s, true)))) {
 			sm_length(buf, sizeof(buf), s, uctx, lv, lu);
 			sm_set(ctx, obj, "height", buf);
 		} else if (none && sm_size_word(type) != NULL) {
@@ -23857,6 +23953,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		}
 	}
 out:
+	if (none_of != NULL)
+		css_computed_style_destroy(none_of);
 	if (want != NULL) {
 		JSValue got = sm_got;
 

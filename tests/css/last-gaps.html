@@ -88,7 +88,8 @@ addEventListener('load', function () {
   ok('initial-letter raise', cs('n').initialLetter, '2 raise');
   ok('initial-letter initial', cs('a').initialLetter, 'normal');
   ok('initial-letter refuses less than one', sup('initial-letter', '0.5'), false);
-  ok('-webkit-initial-letter', sup('-webkit-initial-letter', '2 1'), true);
+  /* Safari's name for it, which Chrome does not own up to */
+  ok('-webkit-initial-letter', sup('-webkit-initial-letter', '2 1'), false);
   document.getElementById('out').textContent = out.join('\n');
   console.log('last-gaps: done');
 });

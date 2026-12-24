@@ -2383,6 +2383,17 @@ function cssColour(rgb,a){
  if(Math.round(f*255)!==a)f=Math.round(a/255*1000)/1000;
  return 'rgba('+r+', '+g+', '+b+', '+f+')';
 }
+/* the pseudo-element a computed style is asked for, by its two-colon name:
+   null for the element's own, which a name with no colon and one that is
+   only another browser's ask for as well, and '' for one there is not,
+   whose every value is empty */
+function csPseudo(p){
+ var m;
+ if(p===undefined||p===null||(p=String(p).toLowerCase())==='')return null;
+ if((m=/^:{0,2}(before|after|first-line|first-letter)$/.exec(p)))return '::'+m[1];
+ if(p.charAt(0)!==':')return null;
+ if(/^::(marker|placeholder|selection|backdrop|file-selector-button|details-content|view-transition(-(group|image-pair|old|new)\(.*\))?|(grammar|spelling)-error|target-text|search-text|highlight\([^)]+\)|picker-icon|checkmark|-webkit-scrollbar(-[a-z]+)*|-webkit-resizer)$/.test(p))return p;
+ return /^::(cue|-webkit-[-a-z]+)$/.test(p)?null:'';}
 function computedStyle(el,pseudo){
  /* rules put in with insertRule are written back to their sheet in a
     microtask, so many come to one rewrite; a read wants them now */
@@ -2395,8 +2406,8 @@ function computedStyle(el,pseudo){
     expression, they were nine tenths of a call, and lazysizes asks for an
     element's visibility for each image near the view on every scroll
     check */
- var cs=new CSSStyleDeclaration(),ps=typeof pseudo==='string'&&pseudo?pseudo:null,c,i,k;
- cs._cs={el:el,ps:ps,gen:NaN,pb:!!ps&&/^::?(before|after)$/i.test(ps)};
+ var cs=new CSSStyleDeclaration(),ps=csPseudo(pseudo),c,i,k;
+ cs._cs={el:el,ps:ps,gen:NaN,pb:!!ps&&/^::(before|after)$/.test(ps)};
  /* a name the element says inline that no getter answers yet gets one */
  if(el&&el.nodeType===1&&typeof el.getAttribute==='function'&&el.getAttribute('style')){
   c=styleOf(el).l;
@@ -2464,7 +2475,7 @@ function csState(cs){
   s.full=undefined;s.more=true;s.names=undefined;
   /* nothing is said of an element that is not in the document, and code
      tests the value it gets back */
-  s.off=!!s.el&&s.el.isConnected===false;}
+  s.off=s.ps===''||!!s.el&&s.el.isConnected===false;}
  return s;}
 function csMore(s,k){
  var el=s.el,m;
@@ -2477,13 +2488,13 @@ function csMore(s,k){
  return m;}
 function csSt(s){
  var el=s.el;
- if(s.st===undefined)s.st=(el&&el.nodeType===1&&typeof NV.__vitaStyle==='function')?NV.__vitaStyle(el)||null:null;
+ if(s.st===undefined)s.st=(el&&!s.ps&&el.nodeType===1&&typeof NV.__vitaStyle==='function')?NV.__vitaStyle(el)||null:null;
  return s.st;}
 function csInline(s){
  var el=s.el,l,i,o;
  if(s.inl===undefined){
   o=null;
-  if(el&&el.nodeType===1&&typeof el.getAttribute==='function'&&el.getAttribute('style')){
+  if(el&&!s.ps&&el.nodeType===1&&typeof el.getAttribute==='function'&&el.getAttribute('style')){
    l=styleOf(el).l;o=Object.create(null);
    for(i=0;i<l.length;i++)o[dashToCamel(l[i][0])]=l[i][1];}
   s.inl=o;}
@@ -2910,7 +2921,7 @@ function csCompute(cs,s,k){
   inl=csInline(s);
   if(inl&&inl[k]!==undefined)return inl[k];}
  if(st&&(v=csFromSt(st,k))!==undefined)return v;
- if(k==='display'&&el&&el.nodeType===1&&UA_DISPLAY[el.tagName])return UA_DISPLAY[el.tagName];
+ if(k==='display'&&el&&!s.ps&&el.nodeType===1&&UA_DISPLAY[el.tagName])return UA_DISPLAY[el.tagName];
  if(Object.prototype.hasOwnProperty.call(CS_DEFAULTS,k))return CS_DEFAULTS[k];
  /* width and height are the used sizes layout gives, asked for only
     when read: a read lays the page out first when it has changed, as
@@ -2979,7 +2990,7 @@ function csNames(cs){
 var CS_REPLACED=/^(IMG|CANVAS|VIDEO|AUDIO|IFRAME|EMBED|OBJECT|SVG|INPUT|SELECT|TEXTAREA|BUTTON|METER|PROGRESS)$/i;
 function csSize(cs,i){
  var el=cs._cs.el,b;
- if(!el||el.nodeType!==1||typeof NV.__vitaBox!=='function')return 'auto';
+ if(!el||cs._cs.ps||el.nodeType!==1||typeof NV.__vitaBox!=='function')return 'auto';
  /* an inline has none, where a script asks for its offsetWidth instead */
  if(csGet(cs,'display')==='inline'&&!CS_REPLACED.test(el.tagName))return 'auto';
  b=NV.__vitaBox(el);

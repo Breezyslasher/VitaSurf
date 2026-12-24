@@ -319,3 +319,7 @@ A frame's scrollbars lie over its page as a scroll box's do, thumbs of 4 pixels 
 ### ch and ex (patches 0921, 0922)
 
 A `ch` is the advance of the font's own "0" and an `ex` the height of its "x" (`html_font_unit_px`, which libcss asks through `css_unit_ctx`'s `measure`), as `font-size-adjust` already read them (the frontend's `aspect`). libcss had been given no way to ask, and guessed 0.4 and 0.6 of an em where DejaVu has 0.64 and 0.55: an article held to `65ch`, as Tailwind's typography and many blogs have it, was a third too narrow, and The Guardian's consent dialog with it. Only what picks the face goes into the question, as spacing may itself be in `ch`. A `font-size` in either is half an em of the parent's, the standard's own fallback. `tests/css/font-units.html`.
+
+### A block inside a link (patch 0937)
+
+A block in an inline is its paragraph's child, with a line each side that holds the empty start and end of the link. Such a line has no height and margins go through it (`layout_minmax_line`), unless the inline has a margin, padding or border there: the margins of a `display: block` picture in a link had stayed in its paragraph. `tests/layout/block-in-inline-margins.html`. Not done: a line of an empty inline with a border should still be a line high.

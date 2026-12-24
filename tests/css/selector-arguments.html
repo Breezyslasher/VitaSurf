@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<!-- A pseudo-element in a :not(), a :has() or an :is() is no selector: the rule is dropped, or the :is() does without it. dev.to's links were coloured by one Chrome drops. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){if(!/nth-child|::part|:host/.test(s))out.push(s);}</script>
+<style>
+div{width:1px}
+.a:not(input::file-selector-button){width:2px}
+.b:not(p::before){width:2px}
+.c:is(div::before,.c){width:2px}
+.d:where(::before){width:2px}
+.e:has(b::after){width:2px}
+.f:not(p::before),.f{width:2px}
+.g:not(p,b::first-line){width:2px}
+.h:is(p::before){width:2px}
+.i:not(:is(b::before)){width:2px}
+.j:not(:before){width:2px}
+.k:not(::nonsense){width:2px}
+.l:nth-child(n of div::before){width:2px}
+.m:not(::-webkit-scrollbar){width:2px}
+.n:not(:is(.n::before)){width:2px}
+.o:not(.x):not(:hover){width:2px}
+</style>
+<div class=a></div><div class=b></div><div class=c></div><div class=d></div><div class=e><b></b></div><div class=f></div><div class=g></div><div class=h></div><div class=i></div><div class=j></div><div class=k></div><div class=l></div><div class=m></div><div class=n></div><div class=o></div>
+<script>
+for(const d of document.querySelectorAll('div'))note(''+d.className+' '+getComputedStyle(d).width);
+for(const s of ['div:not(p::before)','div:is(p::before)','div:is(p::before,.c)','div:has(b::after)','div:where(::after)','div:not(:is(b::before))','::before','div::before','div:not(::nonsense)','div:nth-child(n of a::before)','div:not(:before)',':not(a::part(x))','div:not()','div:is()',':host(::before)','a:not(::slotted(b))']){let r;try{r=document.querySelectorAll(s).length}catch(e){r=e.name}note(''+s+' '+r+' '+CSS.supports('selector('+s+')'))}
+</script>
+<script>onload=function(){var want=[
+ "a 1px",
+ "b 1px",
+ "c 2px",
+ "d 1px",
+ "e 1px",
+ "f 1px",
+ "g 1px",
+ "h 1px",
+ "i 2px",
+ "j 1px",
+ "k 1px",
+ "l 1px",
+ "m 1px",
+ "n 2px",
+ "o 2px",
+ "div:not(p::before) SyntaxError false",
+ "div:is(p::before) 0 false",
+ "div:is(p::before,.c) 1 false",
+ "div:has(b::after) SyntaxError false",
+ "div:where(::after) 0 false",
+ "div:not(:is(b::before)) 15 false",
+ "::before 0 true",
+ "div::before 0 true",
+ "div:not(::nonsense) SyntaxError false",
+ "div:not(:before) SyntaxError false",
+ "div:not() SyntaxError false",
+ "div:is() 0 false",
+ "a:not(::slotted(b)) SyntaxError false"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>
