@@ -13,8 +13,8 @@ one over each point is its colour. Text, images and curves are not replayed,
 so a page keeps its points clear of them.
 
 A page that says "painted:" in place of "paint:" is drawn with the painter the
-framebuffer has (VITASURF_PLOT_PAINT), pictures and gradients with it, and a
-colour may be 8 out in each of red, green and blue.
+framebuffer has (VITASURF_PLOT_PAINT), pictures, gradients and text with it,
+and a colour may be 8 out in each of red, green and blue.
 """
 import glob
 import os
@@ -34,6 +34,8 @@ def plots(page, picture=None):
                VITASURF_WIN_SIZE='960x544', NO_PROXY='*')
     if picture:
         env['VITASURF_PLOT_PAINT'] = picture
+        env['VITASURF_MONKEY_FONT'] = os.path.join(HERE,
+                                                   '../../resources/fonts')
     p = subprocess.Popen(['./nsmonkey', '--enable_javascript=1'], cwd=NETSURF,
                          env=env, stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)

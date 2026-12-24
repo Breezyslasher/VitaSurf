@@ -237,6 +237,14 @@ A `:has()` rule whose subject has no key but sits in the compound with the `:has
 
 Tests: `tests/css/transform-geometry.html`, `tests/css/transform-3d-between.html`, `tests/paint/transform-3d.html` (280 points of Chrome's picture; `run.py` replays polygons).
 
+## Borders, outlines and text decorations
+
+The surface's lines are a pixel wide, solid and opaque whatever `plot->line` is asked for (libnsfb reads neither the pen's width nor its pattern), so every dashed or dotted border and every thick, dashed, dotted, double or wavy underline had been a thin solid line. Nothing of a page's is drawn with `plot->line` any more. A border's side (`bd_side`, `redraw_border.c`, patch 0868) is one strip or two along it, or dashes, and each end is cut to the corner's mitre where the side there looks different; rounded ones go round the same strips. The stripe widths of `double`, the shades of `inset`, `outset`, `groove` and `ridge` (`bd_shades`: a colour with a luminance no more than #202020's has two lighter ones), and how long dashes are and how far apart (`bd_spread`: 2 widths and 1, or 3 and 2 under 3 px, dots round past 3 px, the gap moved so that whole ones end the side) are Chrome's, measured from its pictures. `html_plot_ring` draws an outline and `html_plot_rule` a column rule or an underline with the same code.
+
+Decorations are placed from the baseline (`html_redraw_text_decoration`): a tenth of the font's size thick, an underline half that below the baseline, an overline above the letters' top, a line-through a third of the ascent above the baseline, `text-underline-offset` from the baseline. They had been a fraction of the line's height down, 10 px too low in a 40 px line, and half the text's colour. A gap is not left round descenders (`text-decoration-skip-ink`). Letters and lines that reach past a tight line height are ink of their box (`layout_get_box_bbox`), so a heading of `line-height: 1` keeps its descenders.
+
+`tests/paint/borders.html` and `decorations.html` are checked against points of Chrome's own picture. The harness's painter draws lines as the surface does, polygons, and with `VITASURF_MONKEY_FONT` text.
+
 ## Masks
 
 A mask has a background's layers, and is painted by its painter (`html_redraw_mask_layer` in `redraw.c`, patches 0866 and 0867): repeated, sized, placed, with an origin and a clip. It had been one picture, fitted and centred whatever was asked, or a gradient over the whole box. libcss reads the shorthand and lists with the background's parsers (`mask.c`); `mask-image` is a line a layer, `mask-size` and `mask-position` are the first layer's, for transitions, with every layer's kept as text beside them (`CSS_KEPT_MASK_SIZE`), and the rest are kept as written. `css_computed_mask_layer` puts a layer together.
