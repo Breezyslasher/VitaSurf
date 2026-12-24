@@ -88,8 +88,9 @@ function found(cache, input, o){
 
 function response(e){
  var none = e.s === 204 || e.s === 205 || e.s === 304;
- return new W.Response(none ? null : Uint8Array.fromBase64(e.b).buffer,
-	{ status: e.s, statusText: e.t, headers: e.H, url: e.U });
+ return NV.__vitaResponse({ status: e.s, statusText: e.t, url: e.U,
+	type: e.Y || 'basic', headers: e.H.map(function(p){ return p.slice(); }),
+	body: none ? null : Uint8Array.fromBase64(e.b).buffer });
 }
 function request(e){ return new W.Request(e.u, { headers: e.h }); }
 
@@ -109,7 +110,7 @@ function entry(q, r){
   throw new TypeError('Response body is already used');
  return r.arrayBuffer().then(function(b){
   return { u: q.url, h: q.h, s: r.status, t: r.statusText, H: H,
-	U: r.url, b: new Uint8Array(b).toBase64() };
+	U: r.url, Y: r.type, b: new Uint8Array(b).toBase64() };
  });
 }
 /* each entry in place of those its request matches, or none of them */

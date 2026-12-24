@@ -15934,9 +15934,22 @@ static void timer_callback(void *p)
  * the page's origin; redirects are followed up to a limit.
  */
 
-#define XHR_MAX_BODY      (8 * 1024 * 1024)
 #define XHR_MAX_HEADERS   (64 * 1024)
 #define XHR_MAX_REDIRECTS 5
+
+/* The most of an answer that is kept for a page: a quarter of what is free,
+ * 8 MB at the least and 32 at the most (VitaSurf); it had been 8, less than
+ * many a game's WebAssembly. One that is read as it comes has no end. */
+static size_t xhr_max_body(void)
+{
+	size_t mb = 32;
+
+#ifdef __vita__
+	mb = (size_t)(vita_heap_free_kb() / 4096);
+	mb = mb < 8 ? 8 : mb > 32 ? 32 : mb;
+#endif
+	return mb << 20;
+}
 
 struct js_xhr {
 	jsthread *thread;
@@ -15960,6 +15973,7 @@ struct js_xhr {
 	bool sync_done;
 	char *sync_err;
 	int status;
+	char reason[64];     /**< what the status line says of it, or "" */
 	char *rheaders;
 	size_t rheaders_len;
 	char *body;
@@ -16272,7 +16286,7 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 	xhr_unlink(x);
 	if (thread != NULL && !thread->closed) {
 		JSContext *ctx = thread->ctx;
-		JSValue args[6], ret;
+		JSValue args[7], ret;
 		int i;
 
 		if (err != NULL) {
@@ -16299,6 +16313,7 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 		/* 1: it was redirected; 2: it is a redirect, not followed */
 		args[5] = JS_NewInt32(ctx, x->redir_stopped ? 2 :
 				      x->redirects > 0 ? 1 : 0);
+		args[6] = JS_NewString(ctx, x->reason);
 		thread->net_done++;
 		thread->net_tx += x->post_len;
 		if (err != NULL) {
@@ -16312,13 +16327,13 @@ static void xhr_complete(struct js_xhr *x, const char *err)
 			}
 		}
 		x->busy++;
-		ret = JS_Call(ctx, x->callback, JS_UNDEFINED, 6, args);
+		ret = JS_Call(ctx, x->callback, JS_UNDEFINED, 7, args);
 		x->busy--;
 		if (JS_IsException(ret)) {
 			qjs_report_exception(ctx);
 		}
 		JS_FreeValue(ctx, ret);
-		for (i = 0; i < 6; i++) JS_FreeValue(ctx, args[i]);
+		for (i = 0; i < 7; i++) JS_FreeValue(ctx, args[i]);
 		xhr_release_values(ctx, x);
 		end_script(thread);
 	}
@@ -16348,7 +16363,8 @@ static void xhr_frozen_cb(void *p)
 /* a streamed request has something to hand on: see js_xhr.progress */
 static void xhr_stream_soon(struct js_xhr *x)
 {
-	if (x->stream && x->headers_done && !x->stream_sched) {
+	if (x->stream && x->headers_done && !x->stream_sched &&
+	    !x->preflight) {
 		x->stream_sched = true;
 		guit->misc->schedule(0, xhr_stream_cb, x);
 	}
@@ -16359,7 +16375,7 @@ static void xhr_stream_cb(void *p)
 	struct js_xhr *x = p;
 	jsthread *thread = x->thread;
 	JSContext *ctx;
-	JSValue args[3], ret;
+	JSValue args[6], ret;
 	int i;
 
 	x->stream_sched = false;
@@ -16396,13 +16412,16 @@ static void xhr_stream_cb(void *p)
 	x->streamed += x->body != NULL ? x->body_len : 0;
 	x->body_len = 0;
 	x->busy++;
-	ret = JS_Call(ctx, x->progress, JS_UNDEFINED, 3, args);
+	args[3] = JS_NewString(ctx, x->reason);
+	args[4] = JS_NewString(ctx, nsurl_access(x->url));
+	args[5] = JS_NewInt32(ctx, x->redirects > 0 ? 1 : 0);
+	ret = JS_Call(ctx, x->progress, JS_UNDEFINED, 6, args);
 	x->busy--;
 	if (JS_IsException(ret)) {
 		qjs_report_exception(ctx);
 	}
 	JS_FreeValue(ctx, ret);
-	for (i = 0; i < 3; i++) JS_FreeValue(ctx, args[i]);
+	for (i = 0; i < 6; i++) JS_FreeValue(ctx, args[i]);
 	if (x->release_pending && x->busy == 0) {
 		xhr_release_values(ctx, x);
 	}
@@ -16507,6 +16526,27 @@ static bool xhr_simple(const struct js_xhr *x, const char *names)
 	return names[0] == '\0' && (strcmp(x->method, "GET") == 0 ||
 			strcmp(x->method, "HEAD") == 0 ||
 			strcmp(x->method, "POST") == 0);
+}
+
+/** Whether an answer that has ended is less than its server said it would
+ * be, which a page is told is an error */
+static bool xhr_cut_short(const struct js_xhr *x)
+{
+	size_t at = 0, n, len, said = 0;
+	const char *line;
+
+	if (strcmp(x->method, "HEAD") == 0 || x->status < 200 ||
+	    x->status == 204 || x->status == 304) return false;
+	while ((line = xhr_next_header(x, &at, &n, &len)) != NULL) {
+		if (n == 16 && strncasecmp(line, "content-encoding", n) == 0) {
+			return false;
+		}
+		if (n == 14 && len > n && len - n < 20 &&
+		    strncasecmp(line, "content-length", n) == 0) {
+			said = strtoul(line + n + 1, NULL, 10);
+		}
+	}
+	return said > x->body_len + x->streamed;
 }
 
 /*
@@ -16729,7 +16769,16 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 			memcpy(line, h, n);
 			line[n] = '\0';
 			if (sscanf(line, "HTTP/%*[0-9.] %d", &code) == 1) {
+				size_t at = strcspn(line, " ");
+
 				x->status = code;
+				/* past the code, which has three digits */
+				if (at + 5 < n && line[at + 4] == ' ') {
+					snprintf(x->reason, sizeof(x->reason),
+						 "%s", line + at + 5);
+				} else {
+					x->reason[0] = '\0';
+				}
 			}
 			/* a new status line (100 Continue, retries) restarts the headers */
 			x->rheaders_len = 0;
@@ -16775,10 +16824,11 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 		size_t len = msg->data.header_or_data.len;
 		char *grown;
 
-		if (x->body_len + len > XHR_MAX_BODY) {
+		if (x->body_len + len > 8u << 20 &&
+		    x->body_len + len > xhr_max_body()) {
 			fetch_abort(x->fetch);
 			x->fetch = NULL;
-			xhr_complete_soon(x, "response larger than 8 MB");
+			xhr_complete_soon(x, "response too large");
 			break;
 		}
 		grown = realloc(x->body, x->body_len + len + 1);
@@ -16885,7 +16935,8 @@ static void xhr_fetch_callback(const fetch_msg *msg, void *p)
 			}
 			break;
 		}
-		xhr_complete_soon(x, NULL);
+		xhr_complete_soon(x, xhr_cut_short(x) ?
+				  "the answer ended before its length" : NULL);
 		break;
 	case FETCH_TIMEDOUT:
 		xhr_complete_soon(x, "timeout");
@@ -17068,6 +17119,14 @@ static JSValue win_vita_clipboard_write(JSContext *ctx, JSValueConst this_val,
 	guit->clipboard->set(text, len, NULL, 0);
 	JS_FreeCString(ctx, text);
 	return JS_TRUE;
+}
+
+/* __vitaMaxBody(): see xhr_max_body */
+static JSValue win_vita_max_body(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	(void)this_val; (void)argc; (void)argv;
+	return JS_NewUint32(ctx, (uint32_t)xhr_max_body());
 }
 
 /* __vitaLanguages() -> "fr-FR,fr": the languages Accept-Language names,
@@ -34394,6 +34453,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaNavigatePost",
 			  JS_NewCFunction(ctx, win_vita_navigate_post,
 					  "__vitaNavigatePost", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaMaxBody",
+			  JS_NewCFunction(ctx, win_vita_max_body,
+					  "__vitaMaxBody", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaFetchWait",
 			  JS_NewCFunction(ctx, win_vita_fetch_wait,
 					  "__vitaFetchWait", 1));

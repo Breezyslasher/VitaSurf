@@ -4090,9 +4090,8 @@ setRequestHeader:function(k,v){
  k=String(k);v=String(v).trim();var l=k.toLowerCase();
  if(!HTTP_TOKEN.test(k))throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '"+k+"' is not a valid HTTP header field name.",'SyntaxError');
  if(/[\0\r\n]/.test(v))throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '"+v+"' is not a valid HTTP header field value.",'SyntaxError');
- /* the browser's own: a page may not set them (the Fetch standard's
-    forbidden request headers), and is not told */
- if(/^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via)$/.test(l)||/^(proxy-|sec-)/.test(l))return;
+ /* the browser's own: a page may not set them, and is not told */
+ if(headerForbidden(l))return;
  for(var o in this._h)if(o.toLowerCase()===l){this._h[o]+=', '+v;return;}this._h[k]=v;},
 _has:function(k){k=k.toLowerCase();for(var o in this._h)if(o.toLowerCase()===k)return true;return false;},
 /* a trusted event, a ProgressEvent for all but readystatechange, with
@@ -4123,9 +4122,27 @@ send:function(body){
   if(up)this._emit('loadstart',up,0,size);}
  /* a listener may have opened it again, or let it go */
  if(this.readyState!==1||this._turn!==turn||!this._sent)return;
+ /* its pieces, for one that is listened to while they come (VitaSurf): what
+    a page that shows an answer as it is written reads. Kept until the end,
+    when they are one */
+ var parts=null,got=0,total=0;
+ function partial(status,headers,bytes,reason,url,how){
+  if(self._turn!==turn)return;
+  if(!parts){
+   parts=[];self.status=status;self.statusText=reason;self._rh=headers;self.responseURL=url;self._redir=how;
+   self._tx='';self._dec=xhrDecoder(self);
+   total=self.getResponseHeader('content-encoding')?0:+self.getResponseHeader('content-length')||0;
+   if(up){self._emit('progress',up,size,size);self._emit('load',up,size,size);self._emit('loadend',up,size,size);}
+   self._set(2);if(self._turn!==turn)return;}
+  if(!bytes.byteLength)return;
+  parts.push(bytes);got+=bytes.byteLength;
+  if(got>8388608&&got>NV.__vitaMaxBody()){NV.__vitaFetchAbort(self._id);done(0,'',new ArrayBuffer(0),'response too large','');return;}
+  self._bytes=bytes;self._tx+=self._dec.decode(bytes,{stream:true});
+  self._set(3);if(self._turn!==turn)return;
+  self._emit('progress',null,got,total);}
  /* the body arrives as bytes; text is a decode of them, and a
     response that is not text keeps every byte it was sent */
- var done=function(status,headers,bytes,err,url,how){
+ var done=function(status,headers,bytes,err,url,how,reason){
   if(self._turn!==turn)return;
   self._redir=how|0;
   self._id=0;self._sent=false;self._rh=headers||'';self.responseURL=url||self._u;
@@ -4137,16 +4154,17 @@ send:function(body){
    self._set(4);
    if(up){self._emit(why,up);self._emit('loadend',up);}
    self._emit(why);self._emit('loadend');return;}
-  if(up&&!sync){self._emit('progress',up,size,size);self._emit('load',up,size,size);self._emit('loadend',up,size,size);}
-  self.status=status;self.statusText=status===200?'OK':status===204?'No Content':status===404?'Not Found':'';
+  if(parts){if(bytes.byteLength)parts.push(bytes);bytes=joinParts(parts.length?parts:[bytes]);}
+  if(up&&!sync&&!parts){self._emit('progress',up,size,size);self._emit('load',up,size,size);self._emit('loadend',up,size,size);}
+  self.status=status;self.statusText=reason||'';
   self._bytes=bytes instanceof ArrayBuffer?bytes:new ArrayBuffer(0);
   self._tx=undefined;self._rv=undefined;
   n=self._bytes.byteLength;
   /* how much is to come is known when it is said and not compressed */
   len=/^\d+$/.test(self.getResponseHeader('content-length')||'')&&!self.getResponseHeader('content-encoding')?n:0;
   if(sync)up=null;
-  else{self._set(2);if(self._turn!==turn)return;}
-  if(n&&!sync){self._set(3);if(self._turn!==turn)return;self._emit('progress',null,n,len);if(self._turn!==turn)return;}
+  else if(!parts){self._set(2);if(self._turn!==turn)return;}
+  if(n&&!sync&&n>got){self._set(3);if(self._turn!==turn)return;self._emit('progress',null,n,len);if(self._turn!==turn)return;}
   self._set(4);if(self._turn!==turn)return;
   self._emit('load',null,n,len);if(self._turn!==turn)return;
   self._emit('loadend',null,n,len);};
@@ -4156,18 +4174,18 @@ send:function(body){
   var du=dataURL(this._u),u0=this._u;
   later(function(){
    if(!du)done(0,'',new ArrayBuffer(0),'bad data URL',u0);
-   else done(200,'content-type: '+du.type,du.bytes,null,u0);});
+   else done(200,'content-type: '+du.type,du.bytes,null,u0,0,'OK');});
   return;}
  /* and an object URL's is the blob it names */
  if(/^blob:/i.test(this._u)){
   var bo=blobTable()[this._u.split('#')[0]],bu=this._u;
   later(function(){
    if(!bo||!bo._u)done(0,'',new ArrayBuffer(0),'no such object URL',bu);
-   else done(200,(bo.type?'content-type: '+bo.type+'\n':'')+'content-length: '+bo.size,bodyOf(bo).data,null,bu);});
+   else done(200,(bo.type?'content-type: '+bo.type+'\n':'')+'content-length: '+bo.size,bodyOf(bo).data,null,bu,0,'OK');});
   return;}
  /* how its cookies go: a fetch()'s own way (_how), else as
     withCredentials says */
- this._id=NV.__vitaFetch(this._how===undefined?docQuery(this._u):this._u,this._m,hs,data,this.timeout|0,done,undefined,
+ this._id=NV.__vitaFetch(this._how===undefined?docQuery(this._u):this._u,this._m,hs,data,this.timeout|0,done,!sync&&xhrWatched(this)?partial:undefined,
   (this._how!==undefined?this._how:this.withCredentials?2:0)|(sync?32:0));
  if(!this._id)later(function(){done(0,'',new ArrayBuffer(0),'request refused','');});
  else if(sync){NV.__vitaFetchWait(this._id);threw();}
@@ -4205,10 +4223,15 @@ function bodyOf(b){
  return {data:String(b),type:'text/plain;charset=UTF-8'};}
 /* what a response's type is, and the encoding it says its text is in */
 function xhrType(x){return String(x._mt||x.getResponseHeader('content-type')||'');}
-function xhrText(x){
- var m=/;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(xhrType(x)),d;
- try{d=new TextDecoder(m?m[1]:'utf-8');}catch(e){d=new TextDecoder();}
- return d.decode(x._bytes);}
+function xhrDecoder(x){
+ var m=/;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(xhrType(x));
+ try{return new TextDecoder(m?m[1]:'utf-8');}catch(e){return new TextDecoder();}}
+function xhrText(x){return xhrDecoder(x).decode(x._bytes);}
+/* whether a page would see its answer come: it reads text, and listens */
+function xhrWatched(x){
+ var l=ETL.get(x);
+ return (x.responseType===''||x.responseType==='text')&&!!(x.onprogress||x.onreadystatechange||
+  l&&(l.progress||l.readystatechange));}
 /* its document: HTML only where one is asked for, and nothing where XML is
    not well formed */
 function xhrDocument(x){
@@ -4844,75 +4867,272 @@ function formTextPlain(list){
  return list.map(function(p){var v=p[1];
   return formCRLF(p[0])+'='+formCRLF(W.File&&v instanceof W.File?v.name:v)+'\r\n';}).join('');}
 
+/* --- Headers, Request, Response and fetch (VitaSurf) ----------------------
+ * As the Fetch standard has them. What each holds is in a record of its own,
+ * apart from the object, which shows only its prototype's accessors; they had
+ * been fields a page could see and change, a body could be read twice, and
+ * nothing was refused. */
+function recordGet(map,o){
+ var r=map.get(o);if(!r)throw new TypeError('Illegal invocation');return r;}
+function recordShows(C,map,names){
+ names.forEach(function(k){
+  Object.defineProperty(C.prototype,k,{configurable:true,enumerable:true,
+   get:function(){return recordGet(map,this)[k];}});});
+ Object.defineProperty(C.prototype,Symbol.toStringTag,{configurable:true,value:C.name});}
+/* a header's name and value, checked and as they are kept */
+function headerName(k,why){
+ k=String(k);
+ if(!HTTP_TOKEN.test(k))throw new TypeError("Failed to "+why+" 'Headers': Invalid name");
+ return k.toLowerCase();}
+function headerValue(v,why){
+ v=String(v).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g,'');
+ if(/[^\x00-\xff]/.test(v))throw new TypeError("Failed to "+why+" 'Headers': String contains non ISO-8859-1 code point.");
+ if(/[\0\r\n]/.test(v))throw new TypeError("Failed to "+why+" 'Headers': Invalid value");
+ return v;}
+/* the headers a page may not set, being the browser's own */
+function headerForbidden(l){
+ return /^(accept-charset|accept-encoding|access-control-request-headers|access-control-request-method|connection|content-length|cookie|cookie2|date|dnt|expect|host|keep-alive|origin|referer|set-cookie|te|trailer|transfer-encoding|upgrade|via)$/.test(l)||/^(proxy-|sec-)/.test(l);}
+/* l: names, in small letters, and values, as they came. g: whose they are,
+   'request', 'immutable' for what a server sent, or '' */
+var HEADERS=new WeakMap();
 /* HeadersInit as the Fetch standard reads it: anything iterable (an array,
    our Headers, another library's) is a list of name and value pairs, and
    any other object a record of its own keys, so a polyfill's methods and
    fields are not sent as headers */
-function Headers(init){this._m={};if(init===undefined||init===null)return;
- if(typeof init!=='object'&&typeof init!=='function')throw new TypeError("Failed to construct 'Headers': The provided value is not of type 'HeadersInit'.");
+function headersFill(h,init){
+ if(init===undefined)return;
+ if(init===null||typeof init!=='object'&&typeof init!=='function')throw new TypeError("Failed to construct 'Headers': The provided value is not of type '(record<ByteString, ByteString> or sequence<sequence<ByteString>>)'.");
  if(typeof init[Symbol.iterator]==='function'){
   for(var it=init[Symbol.iterator](),r=it.next();!r.done;r=it.next()){
    var p=r.value;if(p===null||typeof p!=='object'||typeof p[Symbol.iterator]!=='function')throw new TypeError("Failed to construct 'Headers': The provided value cannot be converted to a sequence.");
-   p=Array.prototype.slice.call(Array.from(p));
+   p=Array.from(p);
    if(p.length!==2)throw new TypeError("Failed to construct 'Headers': Invalid value");
-   this.append(p[0],p[1]);}}
- else Object.keys(init).forEach(function(k){this.append(k,init[k]);},this);}
-Headers.prototype={append:function(k,v){k=String(k).toLowerCase();this._m[k]=(k in this._m)?this._m[k]+', '+String(v):String(v);},set:function(k,v){this._m[String(k).toLowerCase()]=String(v);},get:function(k){k=String(k).toLowerCase();return k in this._m?this._m[k]:null;},
-has:function(k){return String(k).toLowerCase() in this._m;},'delete':function(k){delete this._m[String(k).toLowerCase()];},forEach:function(f,t){for(var k in this._m)f.call(t,this._m[k],k,this);},
-keys:function(){return Object.keys(this._m)[Symbol.iterator]();},values:function(){var m=this._m;return Object.keys(m).map(function(k){return m[k];})[Symbol.iterator]();},entries:function(){var m=this._m;return Object.keys(m).map(function(k){return [k,m[k]];})[Symbol.iterator]();}};
-Headers.prototype[Symbol.iterator]=Headers.prototype.entries;
-function Response(body,init){init=init||{};this.status=init.status===undefined?200:init.status;this.ok=this.status>=200&&this.status<300;this.statusText=init.statusText||'';this.headers=new Headers(init.headers);this.url=init.url||'';this.type='basic';this.redirected=false;this.bodyUsed=false;
- /* bytes when we were given bytes: text() decodes them, and anything
-    that is not text keeps every byte it was sent */
- if(body instanceof ArrayBuffer){this._ab=body;this._b=null;return;}
- if(isStream(body)){this._ab=this._b=null;this._stream=body;return;}
- var x=bodyOf(body);
- if(typeof x.data==='object'&&x.data!==null){this._ab=x.data;this._b=null;}
- else{this._ab=null;this._b=x.data===null?'':x.data;}
- if(x.type!==null&&!this.headers.has('content-type'))this.headers.set('content-type',x.type);}
+   headersAdd(h,p[0],p[1],"construct");}}
+ else Object.keys(init).forEach(function(k){headersAdd(h,k,init[k],"construct");});}
+function headersAdd(h,k,v,why){
+ k=headerName(k,why);v=headerValue(v,why);
+ if(headersClosed(h,k,why))return;
+ h.l.push([k,v]);}
+/* whether one is not to be changed: silently in a request */
+function headersClosed(h,k,why){
+ if(h.g==='immutable')throw new TypeError("Failed to "+why+" 'Headers': Headers are immutable");
+ return h.g==='request'&&headerForbidden(k);}
+function headersGet(h,k){
+ var v=null,i;
+ for(i=0;i<h.l.length;i++)if(h.l[i][0]===k)v=v===null?h.l[i][1]:v+', '+h.l[i][1];
+ return v;}
+/* one of each, sorted, but a server's cookies one by one */
+function headersList(h){
+ var out=[],at=new Map();
+ h.l.forEach(function(p){
+  var e=p[0]==='set-cookie'?undefined:at.get(p[0]);
+  if(e)e[1]+=', '+p[1];
+  else{e=[p[0],p[1]];at.set(p[0],e);out.push(e);}});
+ return out.sort(function(a,b){return a[0]<b[0]?-1:a[0]>b[0]?1:0;});}
+function Headers(init){
+ if(!new.target)throw new TypeError("Failed to construct 'Headers': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ var h={l:[],g:''};
+ HEADERS.set(this,h);headersFill(h,init);}
+/* made here, with a guard, and filled before it closes */
+function headersMake(g,init,list){
+ var o=Object.create(Headers.prototype),h={l:list||[],g:g};
+ HEADERS.set(o,h);headersFill(h,init);
+ return o;}
+Headers.prototype={
+ append:function append(k,v){headersAdd(recordGet(HEADERS,this),k,v,"execute 'append' on");},
+ 'delete':function(k){
+  var h=recordGet(HEADERS,this),w="execute 'delete' on";k=headerName(k,w);
+  if(!headersClosed(h,k,w))h.l=h.l.filter(function(p){return p[0]!==k;});},
+ get:function get(k){return headersGet(recordGet(HEADERS,this),headerName(k,"execute 'get' on"));},
+ getSetCookie:function getSetCookie(){
+  return recordGet(HEADERS,this).l.filter(function(p){return p[0]==='set-cookie';}).map(function(p){return p[1];});},
+ has:function has(k){return headersGet(recordGet(HEADERS,this),headerName(k,"execute 'has' on"))!==null;},
+ set:function set(k,v){
+  var h=recordGet(HEADERS,this),w="execute 'set' on",first=true;k=headerName(k,w);v=headerValue(v,w);
+  if(headersClosed(h,k,w))return;
+  h.l=h.l.filter(function(p){
+   if(p[0]!==k)return true;
+   if(!first)return false;
+   first=false;p[1]=v;return true;});
+  if(first)h.l.push([k,v]);},
+ entries:function entries(){return headersList(recordGet(HEADERS,this))[Symbol.iterator]();},
+ forEach:function forEach(f,t){
+  headersList(recordGet(HEADERS,this)).forEach(function(p){f.call(t,p[1],p[0],this);},this);},
+ keys:function keys(){return headersList(recordGet(HEADERS,this)).map(function(p){return p[0];})[Symbol.iterator]();},
+ values:function values(){return headersList(recordGet(HEADERS,this)).map(function(p){return p[1];})[Symbol.iterator]();}};
+Object.defineProperty(Headers.prototype,'constructor',{configurable:true,writable:true,value:Headers});
+Object.defineProperty(Headers.prototype,Symbol.iterator,{configurable:true,writable:true,value:Headers.prototype.entries});
+recordShows(Headers,HEADERS,[]);
+
 function isStream(v){return typeof v==='object'&&v!==null&&typeof v.getReader==='function'&&
  Object.prototype.toString.call(v)==='[object ReadableStream]';}
-NV.__vitaBodyOf=bodyOf;NV.__vitaIsStream=isStream;
-/* a stream given as a body, read to its end into bytes, then f */
-function bodyRead(r,f){
- var parts=[],reader;
- if(r._ab!==null||r._b!==null||!r._stream)return f();
- reader=r._stream.getReader();
- function next(){return reader.read().then(function(p){
-  if(!p.done){parts.push(typeof p.value==='string'?new TextEncoder().encode(p.value):p.value);return next();}
-  r._ab=new Blob(parts)._u.buffer;
-  return f();});}
- return next();}
-Response.prototype._text=function(){
- if(this._b===null||this._b===undefined)
-  this._b=new TextDecoder().decode(this._ab||new ArrayBuffer(0));
- return this._b;};
-Response.prototype._buffer=function(){
- if(this._ab)return this._ab;
- var e=new TextEncoder().encode(this._b||'');
- return e.buffer.slice(e.byteOffset,e.byteOffset+e.byteLength);};
-(function(){
- var proto={
-  text:function(){var r=this;r.bodyUsed=true;
-   return bodyRead(r,function(){return Promise.resolve(r._text());});},
-  json:function(){var r=this;r.bodyUsed=true;
-   return bodyRead(r,function(){return new Promise(function(res){res(JSON.parse(r._text()));});});},
-  arrayBuffer:function(){var r=this;r.bodyUsed=true;
-   return bodyRead(r,function(){return Promise.resolve(r._buffer());});},
-  bytes:function(){var r=this;r.bodyUsed=true;
-   return bodyRead(r,function(){return Promise.resolve(new Uint8Array(r._buffer()));});},
-  blob:function(){var r=this;r.bodyUsed=true;
-   return bodyRead(r,function(){
-    return Promise.resolve(new Blob([r._buffer()],{type:r.headers.get('content-type')||''}));});},
-  formData:function(){var r=this;r.bodyUsed=true;
-   return bodyRead(r,function(){return new Promise(function(res){
-    res(bodyForm(r._buffer(),r.headers.get('content-type')||''));});});},
-  clone:function(){
-   return new Response(this._ab||this._b,
-    {status:this.status,statusText:this.statusText,headers:this.headers,
-     url:this.url});}};
- Object.keys(proto).forEach(function(k){Response.prototype[k]=proto[k];});})();
-Response.error=function(){var r=new Response('',{status:0});r.type='error';return r;};Response.json=function(o,init){var r=new Response(JSON.stringify(o),init);if(!r.headers.has('content-type'))r.headers.set('content-type','application/json');return r;};
+/* A body: d, its bytes in an ArrayBuffer or its text; s, the stream a page
+   gave or was given of it; live, what is still coming of one (LiveBody); used,
+   whether it was read. Null for no body. */
+function bodyMake(v,typed){
+ var x;
+ if(v===undefined||v===null)return null;
+ if(isStream(v)){
+  if(v.locked||v._disturbed)throw new TypeError('ReadableStream is locked or disturbed');
+  return {d:null,s:v,live:null,used:false};}
+ x=bodyOf(v);
+ if(x.type!==null)typed(x.type);
+ return {d:x.data,s:null,live:null,used:false};}
+function bodyUsed(b){return b!==null&&(b.used||b.s!==null&&!!b.s._disturbed);}
+function bodyBytes(d){
+ if(typeof d!=='string')return d;
+ var e=NV.__vitaUtf8Encode(d);
+ return e.buffer;}
+function joinParts(parts){
+ var n=0,at=0,u;
+ if(parts.length===1)return parts[0];
+ parts.forEach(function(p){n+=p.byteLength;});
+ u=new Uint8Array(n);
+ parts.forEach(function(p){u.set(new Uint8Array(p),at);at+=p.byteLength;});
+ return u.buffer;}
+/* What comes of a fetch whose Response a page has already (VitaSurf): the
+   pieces, for every body that reads it, a clone's too, and how it ended */
+function LiveBody(stop){this.parts=[];this.size=0;this.done=false;this.err=undefined;this.wait=[];this.readers=1;this.stop=stop;}
+LiveBody.prototype={
+ add:function(ab){
+  if(this.done||!ab.byteLength)return;
+  this.parts.push(ab);this.size+=ab.byteLength;
+  /* what is kept for a page that has not read it has a limit */
+  if(this.size>8388608&&this.size>NV.__vitaMaxBody()){this.stop();this.end(new TypeError('network error'));return;}
+  this.tell();},
+ end:function(err){
+  if(this.done)return;
+  this.done=true;this.err=err;this.tell();},
+ tell:function(){var w=this.wait;this.wait=[];w.forEach(function(f){f();});},
+ all:function(){
+  var t=this;
+  return new Promise(function(res,rej){
+   (function look(){
+    if(!t.done){t.wait.push(look);return;}
+    if(t.err!==undefined){rej(t.err);return;}
+    var ab=joinParts(t.parts.length?t.parts:[new ArrayBuffer(0)]);
+    if(t.readers===1)t.parts=[];
+    res(ab);})();});},
+ /* a stream of it from its start. One that nobody else reads does not keep
+    what it has handed on */
+ stream:function(){
+  var t=this,at=0;
+  return NV.__vitaNewStream({type:'bytes',
+   pull:function(c){
+    return new Promise(function(res,rej){
+     (function look(){
+      if(at<t.parts.length){
+       /* a copy: a reader may take the bytes away with it */
+       var p=t.parts[at];
+       if(t.readers===1){t.parts.shift();t.size-=p.byteLength;}
+       else{at++;p=p.slice(0);}
+       c.enqueue(new Uint8Array(p));res();return;}
+      if(!t.done){t.wait.push(look);return;}
+      if(t.err!==undefined){c.error(t.err);res();return;}
+      c.close();if(c.byobRequest)c.byobRequest.respond(0);res();})();});},
+   cancel:function(){if(--t.readers<1&&!t.done){t.stop();t.end();}}});}};
+/* the stream a page asks a Request or Response for, made once */
+function bodyStream(b){
+ if(b===null)return null;
+ if(b.s)return b.s;
+ if(b.live&&!b.used)b.s=b.live.stream();
+ else{
+  var left=b.used?null:bodyBytes(b.d);
+  b.s=NV.__vitaNewStream({type:'bytes',pull:function(c){
+   if(left&&left.byteLength)c.enqueue(new Uint8Array(left.slice(0)));
+   left=null;c.close();if(c.byobRequest)c.byobRequest.respond(0);}});}
+ /* one that was read is locked for good */
+ if(b.used)b.s.getReader();
+ return b.s;}
+/* a body read to its end: a promise of its text, or its bytes */
+function bodyRead(b,what,asText){
+ if(b===null)return Promise.resolve(asText?'':new ArrayBuffer(0));
+ if(bodyUsed(b)||b.s&&b.s.locked)
+  return Promise.reject(new TypeError("Failed to execute '"+what+"': body stream already read"));
+ b.used=true;
+ function text(ab){return asText?new TextDecoder().decode(ab):ab;}
+ if(b.s){
+  var parts=[],r=b.s.getReader();
+  return (function next(){return r.read().then(function(p){
+   if(p.done)return text(joinParts(parts.length?parts:[new ArrayBuffer(0)]));
+   var v=p.value;
+   if(!(v instanceof Uint8Array))throw new TypeError('Received non-Uint8Array chunk');
+   parts.push(v.buffer.slice(v.byteOffset,v.byteOffset+v.byteLength));return next();});})();}
+ if(b.live)return b.live.all().then(function(ab){return asText?text(ab):b.live.readers>1?ab.slice(0):ab;});
+ return Promise.resolve(asText?typeof b.d==='string'?b.d:text(b.d):bodyBytes(b.d));}
+/* the same body again, for a clone; what was read is not to be had twice */
+function bodyClone(r){
+ var b=r.body,t;
+ if(b===null)return null;
+ if(b.s){
+  t=b.s.tee();b.s=t[0];b.live=null;b.d=null;
+  return {d:null,s:t[1],live:null,used:false};}
+ if(b.live)b.live.readers++;
+ return {d:b.d,s:null,live:b.live,used:false};}
+/* what Request and Response both have to read theirs by */
+function bodyMethods(C,map){
+ var P=C.prototype,on="' on '"+C.name;
+ function type(o){return headersGet(recordGet(HEADERS,recordGet(map,o).headers),'content-type')||'';}
+ function method(k,asText,f){
+  P[k]={[k](){var o=this,r=map.get(o);
+   if(!r)return Promise.reject(new TypeError('Illegal invocation'));
+   var p=bodyRead(r.body,k+on,asText);
+   return f?p.then(function(v){return f(v,o);}):p;}}[k];}
+ method('arrayBuffer',false);
+ method('blob',false,function(ab,o){return new Blob([ab],{type:type(o)});});
+ method('bytes',false,function(ab){return new Uint8Array(ab);});
+ method('formData',false,function(ab,o){return bodyForm(ab,type(o));});
+ method('json',true,function(t){return JSON.parse(t);});
+ method('text',true);
+ Object.defineProperty(P,'bodyUsed',{configurable:true,enumerable:true,get:function(){return bodyUsed(recordGet(map,this).body);}});
+ Object.defineProperty(P,'body',{configurable:true,enumerable:true,get:function(){return bodyStream(recordGet(map,this).body);}});}
+
+var RESPONSES=new WeakMap();
+/* one made here, with what a page's own cannot have */
+function responseMake(r){
+ var o=Object.create(Response.prototype);
+ RESPONSES.set(o,{status:r.status||0,ok:r.status>=200&&r.status<300,statusText:r.statusText||'',
+  headers:r.headers||headersMake('immutable'),url:r.url||'',type:r.type||'default',
+  redirected:!!r.redirected,body:r.body||null});
+ return o;}
+NV.__vitaResponse=function(r){
+ r.headers=headersMake('immutable',undefined,r.headers);
+ r.body=bodyMake(r.body,function(){});
+ return responseMake(r);};
+function Response(body,init){
+ var why="Failed to construct 'Response': ",s,t,h,b;
+ if(!new.target)throw new TypeError(why+"Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ if(init===undefined||init===null)init={};
+ s=init.status===undefined?200:init.status&0xffff;t=init.statusText===undefined?'':String(init.statusText);
+ if(s<200||s>599)throw new RangeError(why+'The status provided ('+s+') is outside the range [200, 599].');
+ if(/[^\t\x20-\x7e\x80-\xff]/.test(t))throw new TypeError(why+'Invalid statusText');
+ h=headersMake('',init.headers);
+ b=bodyMake(body,function(type){if(!h.has('content-type'))h.set('content-type',type);});
+ if(b!==null&&(s===204||s===205||s===304))throw new TypeError(why+'Response with null body status cannot have body');
+ RESPONSES.set(this,{status:s,ok:s<300,statusText:t,headers:h,url:'',type:'default',redirected:false,body:b});}
+Response.prototype={clone:function clone(){
+ var r=recordGet(RESPONSES,this),c={};
+ if(bodyUsed(r.body)||r.body&&r.body.s&&r.body.s.locked)throw new TypeError("Failed to execute 'clone' on 'Response': Response body is already used");
+ Object.assign(c,r);
+ c.headers=headersMake('',r.headers);HEADERS.get(c.headers).g=HEADERS.get(r.headers).g;
+ c.body=bodyClone(r);
+ var o=Object.create(Response.prototype);RESPONSES.set(o,c);return o;}};
+Object.defineProperty(Response.prototype,'constructor',{configurable:true,writable:true,value:Response});
+recordShows(Response,RESPONSES,['type','url','redirected','status','ok','statusText','headers']);
+bodyMethods(Response,RESPONSES);
+Response.error=function error(){return responseMake({type:'error'});};
+Response.redirect=function redirect(url,status){
+ var why="Failed to execute 'redirect' on 'Response': ",u;
+ try{u=new URL(String(url),D.baseURI).href;}catch(e){throw new TypeError(why+'Invalid URL');}
+ status=status===undefined?302:status&0xffff;
+ if([301,302,303,307,308].indexOf(status)<0)throw new RangeError(why+'Invalid status code');
+ return responseMake({status:status,headers:headersMake('immutable',undefined,[['location',u]])});};
+Response.json=function json(o,init){
+ var t=JSON.stringify(o),i=init||{},h=headersMake('',i.headers);
+ if(t===undefined)throw new TypeError("Failed to execute 'json' on 'Response': The data is not JSON serializable");
+ if(!h.has('content-type'))h.set('content-type','application/json');
+ return new Response(t,{status:i.status,statusText:i.statusText,headers:h});};
+
 /* the FormData a body holds, by its type: multipart, or as a form's
    address-like one */
 function bodyForm(buf,type){
@@ -4938,43 +5158,142 @@ function bodyForm(buf,type){
   else f.append(utf8(name[1]),new TextDecoder().decode(u.subarray(head+4,end)));
   at=end+2;}
  return f;}
-/* an address as a request has it: whole, and without a fragment kept there */
-function requestURL(u){
- try{return new URL(String(u),D.baseURI).href;}
- catch(e){throw new TypeError("Failed to execute 'fetch' on 'Window': Failed to parse URL from "+u);}}
-function Request(input,init){init=init||{};var from=input instanceof Request?input:null;this.url=from?from.url:requestURL(input);this.method=init.method!==undefined?httpMethod(init.method,"Failed to construct 'Request': "):from?from.method:'GET';this.headers=new Headers(init.headers||(from?from.headers:undefined));this._body=init.body!==undefined?init.body:(from?from._body:null);this.credentials=init.credentials||(from?from.credentials:'same-origin');this.mode=init.mode||(from?from.mode:'cors');this.cache=init.cache||(from?from.cache:'default');this.redirect=init.redirect||(from?from.redirect:'follow');this.signal=init.signal!==undefined?init.signal:from?from.signal:null;this.integrity=String(init.integrity||(from?from.integrity:''));this.bodyUsed=false;
- if((this.method==='GET'||this.method==='HEAD')&&init.body!==undefined&&init.body!==null)
-  throw new TypeError("Failed to construct 'Request': Request with GET/HEAD method cannot have body.");
- /* the type its body has, unless one was given: a string's and a form's
-    are left to send(), which knows them the same way */
- if(this._body&&W.Blob&&this._body instanceof W.Blob&&this._body.type&&!this.headers.has('content-type'))
-  this.headers.set('content-type',this._body.type);}
-Request.prototype={clone:function(){return new Request(this);}};
-/* a request's body is read as a response's is */
-['text','json','arrayBuffer','bytes','blob','formData'].forEach(function(k){
- Request.prototype[k]=function(){
-  var h={},ct=this.headers.get('content-type');
-  if(ct!==null)h['content-type']=ct;
-  this.bodyUsed=true;
-  return new Response(this._body,{headers:h})[k]();};});
+/* an address as a request has it: whole, and with no password in it */
+function requestURL(u,why){
+ var p;
+ try{p=new URL(String(u),D.baseURI);}
+ catch(e){throw new TypeError(why+"Failed to parse URL from "+u);}
+ if(p.username||p.password)throw new TypeError(why+'Request cannot be constructed from a URL that includes credentials: '+u);
+ return p.href;}
+var REQUESTS=new WeakMap(),REQUEST_ENUMS={
+ mode:['cors','no-cors','same-origin','navigate'],credentials:['same-origin','include','omit'],
+ cache:['default','no-store','reload','no-cache','force-cache','only-if-cached'],
+ redirect:['follow','error','manual'],
+ referrerPolicy:['','no-referrer','no-referrer-when-downgrade','origin','origin-when-cross-origin',
+  'same-origin','strict-origin','strict-origin-when-cross-origin','unsafe-url']};
+function Request(input,init){
+ var why="Failed to construct 'Request': ",from,r,k,v,b,h;
+ if(!new.target)throw new TypeError(why+"Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ if(!arguments.length)throw new TypeError(why+'1 argument required, but only 0 present.');
+ if(init===undefined||init===null)init={};
+ from=typeof input==='object'&&input!==null&&REQUESTS.get(input)||null;
+ r=from?Object.assign({},from):{url:requestURL(input,why),method:'GET',headers:null,destination:'',referrer:'about:client',
+  referrerPolicy:'',mode:'cors',credentials:'same-origin',cache:'default',redirect:'follow',
+  integrity:'',keepalive:false,isReloadNavigation:false,isHistoryNavigation:false,duplex:'half',given:null,follows:null,body:null};
+ r.follows=null;if(from)r.given=from.follows||from.given;
+ for(k in REQUEST_ENUMS)if(init[k]!==undefined){
+  v=String(init[k]);
+  if(REQUEST_ENUMS[k].indexOf(v)<0)throw new TypeError(why+"Failed to read the '"+k+"' property from 'RequestInit': The provided value '"+v+"' is not a valid enum value of type Request"+k.charAt(0).toUpperCase()+k.slice(1)+'.');
+  r[k]=v;}
+ if(r.mode==='navigate'&&init.mode!==undefined)throw new TypeError(why+'Cannot construct a Request with a RequestInit whose mode member is set as \'navigate\'.');
+ if(init.referrer!==undefined){v=String(init.referrer);r.referrer=v===''?'':requestURL(v,why);}
+ if(init.integrity!==undefined)r.integrity=String(init.integrity);
+ if(init.keepalive!==undefined)r.keepalive=!!init.keepalive;
+ if(init.method!==undefined)r.method=httpMethod(init.method,why);
+ if(init.signal!==undefined){
+  if(init.signal!==null&&!(init.signal instanceof AbortSignal))throw new TypeError(why+"member signal is not of type AbortSignal.");
+  r.given=init.signal;}
+ if(r.mode==='no-cors'&&!/^(GET|HEAD|POST)$/.test(r.method))throw new TypeError(why+"'"+r.method+"' is unsupported in no-cors mode.");
+ h=r.headers=headersMake('request',init.headers!==undefined?init.headers:from?from.headers:undefined);
+ b=init.body===undefined?null:init.body;
+ if((b!==null||from&&from.body)&&(r.method==='GET'||r.method==='HEAD'))throw new TypeError(why+'Request with GET/HEAD method cannot have body.');
+ if(b!==null)r.body=bodyMake(b,function(type){if(!h.has('content-type'))h.set('content-type',type);});
+ else if(from&&from.body){
+  if(bodyUsed(from.body)||from.body.s&&from.body.s.locked)throw new TypeError(why+'Cannot construct a Request with a Request object that has already been used.');
+  /* the other gives it up */
+  r.body={d:from.body.d,s:from.body.s,live:null,used:false};
+  from.body.used=true;from.body.s=null;}
+ REQUESTS.set(this,r);}
+Request.prototype={clone:function clone(){
+ var r=recordGet(REQUESTS,this),c,o;
+ if(bodyUsed(r.body)||r.body&&r.body.s&&r.body.s.locked)throw new TypeError("Failed to execute 'clone' on 'Request': Request body is already used");
+ c=Object.assign({},r);c.headers=headersMake('request',r.headers);c.given=r.follows||r.given;c.follows=null;c.body=bodyClone(r);
+ o=Object.create(Request.prototype);REQUESTS.set(o,c);return o;}};
+Object.defineProperty(Request.prototype,'constructor',{configurable:true,writable:true,value:Request});
+recordShows(Request,REQUESTS,['method','url','headers','destination','referrer','referrerPolicy','mode','credentials',
+ 'cache','redirect','integrity','keepalive','isReloadNavigation','isHistoryNavigation','duplex']);
+/* a signal of its own, which does what the one it was given does; made when
+   it is first asked for, as few are */
+Object.defineProperty(Request.prototype,'signal',{configurable:true,enumerable:true,get:function(){
+ var r=recordGet(REQUESTS,this);
+ return r.follows||(r.follows=r.given?AbortSignal.any([r.given]):new AbortController().signal);}});
+bodyMethods(Request,REQUESTS);
+
 function originOther(u){
  if(NV.__vitaOpaque)return true;
  try{return new URL(u,location.href).origin!==W.origin;}catch(e){return true;}}
-W.fetch=function(input,init){return new Promise(function(resolve,reject){var req=new Request(input,init),x=new XMLHttpRequest();x.open(req.method,req.url);req.headers.forEach(function(v,k){x.setRequestHeader(k,v);});
- x._how=(req.credentials==='omit'?1:req.credentials==='include'?2:0)|(req.mode==='no-cors'?4:0)|(req.redirect==='error'?8:req.redirect==='manual'?16:0);
- x.onload=function(){
-  /* a redirect it asked not to follow, which says no more than that */
-  if(x._redir===2){var m=new Response(null);
-   m.status=0;m.ok=false;m.type='opaqueredirect';m.url=req.url;resolve(m);return;}
+/* an answer's headers as a list, from the network layer's lines */
+function headerLines(t){
+ var l=[];
+ t.split('\n').forEach(function(line){var i=line.indexOf(':');if(i>0)l.push([line.slice(0,i).trim().toLowerCase(),line.slice(i+1).trim()]);});
+ return l;}
+/* fetch hands its Response over as soon as the headers are here, and the body
+   as it comes (VitaSurf), as a page that shows an answer while it is written
+   reads it; it had been an XMLHttpRequest, and told of at its end. */
+function fetchRun(input,init,resolve,reject){
+ var req=new Request(input,init),r=REQUESTS.get(req),sig=r.given,id=0,live=null,over=false,sri=r.integrity,
+  h=HEADERS.get(r.headers).l.map(function(p){return p[0]+': '+p[1];});
+ function ended(){if(sig)sig.removeEventListener('abort',stopped);}
+ function fail(e){ended();if(over)return;over=true;if(live)live.end(e);else reject(e);}
+ function lost(){fail(new TypeError('Failed to fetch'));}
+ function answer(status,lines,url,how,reason,body){
+  var other=originOther(url);
+  if(how===2)return responseMake({type:'opaqueredirect',url:r.url});
   /* another origin's answer to a no-cors request is there, and says
      nothing of itself */
-  if(x._how&4&&originOther(x.responseURL)){var q=new Response(null);
-   q.status=0;q.ok=false;q.type='opaque';resolve(q);return;}
-  var h=new Headers();x.getAllResponseHeaders().split('\r\n').forEach(function(l){var i=l.indexOf(':');if(i>0)h.append(l.slice(0,i),l.slice(i+1).trim());});var r=new Response(x._bytes||x.responseText,{status:x.status,statusText:x.statusText,headers:h,url:x.responseURL});r.redirected=x._redir===1;if(originOther(x.responseURL))r.type='cors';resolve(r);};
- x.onerror=function(){reject(new TypeError('Failed to fetch'));};x.ontimeout=x.onerror;x.onabort=function(){reject(req.signal&&req.signal.aborted?req.signal.reason:new DOMException('The user aborted a request.','AbortError'));};
- /* rejected with the signal's reason, as the Fetch standard has it */
- if(req.signal){if(req.signal.aborted){x.onabort();return;}req.signal.addEventListener('abort',function(){x.abort();});}
- x.send(req._body);});};
+  if(r.mode==='no-cors'&&other)return responseMake({type:'opaque'});
+  if(status===204||status===205||status===304)body=null;
+  return responseMake({status:status,statusText:reason,headers:headersMake('immutable',undefined,headerLines(lines)),
+   url:url.split('#')[0],type:other&&!/^(data|blob):/i.test(url)?'cors':'basic',redirected:how===1,body:body});}
+ function whole(status,lines,ab,url,how,reason){
+  if(over)return;over=true;ended();
+  if(sri!==''&&!NV.__vitaIntegrity(sri,ab)){reject(new TypeError('Failed to fetch'));return;}
+  resolve(answer(status,lines,url,how,reason,{d:ab,s:null,live:null,used:false}));}
+ if(sig){
+  if(sig.aborted){reject(sig.reason);return;}
+  sig.addEventListener('abort',stopped);}
+ function stopped(){
+  ended();
+  if(over&&!(live&&!live.done))return;
+  if(id)NV.__vitaFetchAbort(id);
+  over=false;fail(sig.reason);}
+ if(r.mode==='same-origin'&&originOther(r.url)){lost();return;}
+ if(/^data:/i.test(r.url)){
+  var du=r.method==='GET'?dataURL(r.url):null;
+  if(du)whole(200,'content-type: '+du.type,du.bytes,r.url,0,'OK');else lost();
+  return;}
+ if(/^blob:/i.test(r.url)){
+  var bo=blobTable()[r.url.split('#')[0]];
+  if(r.method!=='GET'||!bo||!bo._u||!NV.__vitaPolicy('connect',r.url,null)){lost();return;}
+  whole(200,(bo.type?'content-type: '+bo.type+'\n':'')+'content-length: '+bo.size,bodyOf(bo).data,r.url,0,'OK');
+  return;}
+ function send(data){
+  if(over)return;
+  /* an empty value takes the network layer's own default away */
+  if(!/^(GET|HEAD)$/.test(r.method)&&headersGet(HEADERS.get(r.headers),'content-type')===null)h.push('Content-Type:');
+  id=NV.__vitaFetch(r.url,r.method,h,data,0,function(status,lines,bytes,err,url,how,reason){
+   id=0;
+   if(err){lost();return;}
+   if(!live){whole(status,lines,bytes,url||r.url,how,reason);return;}
+   live.add(bytes);live.end();ended();
+  /* nothing of one with an integrity is told before all of it is held to it */
+  },sri!==''?undefined:function(status,lines,bytes,reason,url,how){
+   if(!live){
+    live=new LiveBody(function(){if(id){NV.__vitaFetchAbort(id);id=0;}});
+    over=true;
+    resolve(answer(status,lines,url,how,reason,{d:null,s:null,live:live,used:false}));}
+   live.add(bytes);
+  },(r.credentials==='omit'?1:r.credentials==='include'?2:0)|(r.mode==='no-cors'?4:0)|
+   (r.redirect==='error'?8:r.redirect==='manual'?16:0));
+  if(!id)lost();}
+ if(r.body===null)send(null);
+ else if(r.body.s)bodyRead(r.body,'fetch',false).then(send,fail);
+ else{r.body.used=true;send(r.body.d);}}
+W.fetch=function fetch(input){
+ var a=arguments;
+ return new Promise(function(resolve,reject){
+  if(!a.length)throw new TypeError("Failed to execute 'fetch' on 'Window': 1 argument required, but only 0 present.");
+  fetchRun(a[0],a[1],resolve,reject);});};
 W.Headers=Headers;W.Response=Response;W.Request=Request;
 /* An AbortSignal is an EventTarget (VitaSurf): its listeners are the
    prelude's, so each is called with the signal as this, an object with
@@ -13889,14 +14208,6 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
  s.colorDepth=32;s.pixelDepth=32;
  s.orientation=s.orientation||{type:'landscape-primary',angle:0,
   addEventListener:function(){},removeEventListener:function(){}};})();
-(function(){
- if(W.Request){var rp=W.Request.prototype;
-  ['destination','referrer','referrerPolicy','duplex'].forEach(function(k){
-   if(!(k in rp))rp[k]='';});
-  rp.keepalive=false;rp.isHistoryNavigation=false;rp.isReloadNavigation=false;}
- if(W.Response&&!W.Response.redirect)W.Response.redirect=function(url,status){
-  var r=new W.Response('',{status:status||302});r.headers.set('location',String(url));return r;};
-})();
 /* XMLHttpRequestEventTarget holds the handlers XMLHttpRequest and its
    upload share, under EventTarget, as XHR has them (VitaSurf); it had been
    XMLHttpRequest's own prototype, and the upload a plain object */
@@ -14459,8 +14770,6 @@ W.CompositionEvent.prototype.initCompositionEvent=function(t,b,c,v,d){
  this.view=v;this.data=d||'';};
 if(W.AbortSignal&&!W.AbortSignal.abort)W.AbortSignal.abort=function(reason){
  var c=new AbortController();c.abort(reason);return c.signal;};
-if(W.Headers&&!W.Headers.prototype.getSetCookie)
- W.Headers.prototype.getSetCookie=function(){return [];};
 /* as many whole characters as fit, and how many UTF-16 units they were */
 W.TextEncoder.prototype.encodeInto=function(s,dest){
  s=String(s);
@@ -14513,24 +14822,8 @@ W.CSS.supports=function(a,b){
   return NV.__vitaCSSSupports('('+p+':'+v+')');}
  var c=String(a);
  return NV.__vitaCSSSupports(c)||NV.__vitaCSSSupports('('+c+')');};
-/* fetch of an object URL comes from the table, not from the network. */
-(function(){var real=W.fetch;
- W.fetch=function(input,init){
-  var u=String((input&&input.url)||input||'');
-  if(u.indexOf('blob:')===0){
-   var b=blobTable()[u];
-   if(b===undefined||!NV.__vitaPolicy('connect',u,null))return Promise.reject(new TypeError('Failed to fetch'));
-   return Promise.resolve(new Response(b,{status:200,statusText:'OK',url:u,
-    headers:{'content-length':String(b.size)}}));}
-  var p=real.call(this,input,init),
-   sri=String((init&&init.integrity)||(typeof input==='object'&&input&&input.integrity)||'');
-  /* one with an integrity is told of once its bytes are held to it */
-  return sri===''?p:p.then(function(r){return r.clone().arrayBuffer().then(function(b){
-   if(!NV.__vitaIntegrity(sri,b))throw new TypeError('Failed to fetch');
-   return r;});});};
- beaconFetch=W.fetch;})();
 /* sendBeacon: a POST nobody waits for, of 64 KB at the most */
-var beaconFetch;
+var beaconFetch=W.fetch;
 function beacon(url,data){
  var u,n=0;
  try{u=new URL(url,D.baseURI);}catch(e){u=null;}
@@ -16837,13 +17130,18 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(W.XMLHttpRequest,['readyState','status','statusText','responseType',
   'responseURL','timeout','withCredentials','upload'],['_body','_bytes','_h',
   '_id','_m','_rh','_rv','_sent','_turn','_tx','_u','_mt','_how',
-  '_sync','_redir']);
+  '_sync','_redir','_dec']);
+ /* a type there is, and none once the answer comes */
+ (function(P){
+  var d=Object.getOwnPropertyDescriptor(P,'responseType'),set=d&&d.set;
+  if(!set)return;
+  d.set=function(v){
+   v=String(v);
+   if(['','arraybuffer','blob','document','json','text'].indexOf(v)<0)return;
+   if(this.readyState>=3)throw new DOMException("Failed to set the 'responseType' property on 'XMLHttpRequest': The response type cannot be set if the object's state is LOADING or DONE.",'InvalidStateError');
+   set.call(this,v);};
+  Object.defineProperty(P,'responseType',d);})(W.XMLHttpRequest.prototype);
  slots(W.MessagePort,null,['_peer','_q','_started','_flush','_make','__vsPort']);
- slots(W.Headers,null,['_m']);
- slots(W.Response,['status','ok','statusText','headers','url','type',
-  'redirected','bodyUsed'],['_ab','_b','_buffer','_text','_stream']);
- slots(W.Request,['url','method','headers','credentials','mode','cache',
-  'redirect','signal','bodyUsed'],['_body']);
  slots(W.Attr,['name','localName','prefix','namespaceURI','specified',
   'nodeType','nodeName'],['_e','_g','_v']);
  /* an Attr is a Node, as the DOM has it, with no parent, siblings or

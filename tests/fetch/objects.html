@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<!-- Headers, Request, Response, fetch, AbortSignal and XMLHttpRequest, one question each; served by objects-test.sh. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var n=0;function L(k,f){n++;var r;try{r=f();}catch(e){r='!'+e.name;}
+ if(r&&typeof r.then==='function')return r.then(function(v){note(''+k+' '+S(v));},function(e){note(''+k+' rej '+(e&&e.name));});
+ note(''+k+' '+S(r));}
+function S(v){return typeof v==='object'&&v!==null?JSON.stringify(v):String(v);}
+(async function(){
+await L('r1',function(){var r=new Response('hé');return [r.status,r.ok,r.type,r.url,r.redirected,r.statusText,r.bodyUsed,r.headers.get('content-type'),String(r),String(r.body)];});
+await L('r2',async function(){var r=new Response('x');await r.text();var u=r.bodyUsed;try{await r.text();}catch(e){return [u,e.name];}return [u,'again'];});
+await L('r3',async function(){var r=new Response('x');await r.text();return r.clone();});
+await L('r4',function(){return new Response('x',{status:99});});
+await L('r5',function(){return new Response('x',{status:204});});
+await L('r6',function(){var r=new Response(null,{status:204});return [r.body,r.status];});
+await L('r7',function(){var r=Response.redirect('/a',302);return [r.status,r.headers.get('location').slice(-2),r.type];});
+await L('r8',function(){return Response.redirect('/a',200);});
+await L('r9',function(){var r=Response.error();return [r.type,r.status,r.ok];});
+await L('r10',function(){var r=Response.json({a:1},{status:201});return [r.status,r.headers.get('content-type')];});
+await L('r11',async function(){return (await new Response(new Blob(['ab'],{type:'text/x'})).blob()).type;});
+await L('r12',async function(){return (await new Response(new Uint8Array([1,2,3])).arrayBuffer()).byteLength;});
+await L('r13',async function(){return await new Response('{"a":').json();});
+await L('r14',async function(){var r=new Response('abc'),c=r.clone();return [await r.text(),await c.text()];});
+await L('r15',async function(){var r=new Response('abcdef');var rd=r.body.getReader();var x=await rd.read();return [x.done,x.value.length,r.bodyUsed,r.body.locked];});
+await L('r16',async function(){var f=new FormData();f.append('a','1');f.append('b',new Blob(['zz']),'n.txt');var r=new Response(f);var g=await r.formData();return [g.get('a'),g.get('b').name,g.get('b').size,/^multipart\/form-data; boundary=/.test(r.headers.get('content-type'))];});
+await L('r17',async function(){return (await new Response(new URLSearchParams('a=1&b=2')).formData()).get('b');});
+await L('r18',function(){return new Response(new URLSearchParams('a=1')).headers.get('content-type');});
+await L('r19',function(){return Object.getOwnPropertyNames(new Response('x'));});
+await L('r20',async function(){var s=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('st'));c.close();}});return new Response(s).text();});
+await L('r21',function(){return new Response('x',{headers:{'content-type':'a/b'}}).headers.get('Content-Type');});
+await L('r22',function(){return new Response('x',{statusText:'é\u0100'});});
+await L('q1',function(){var r=new Request('/a#f',{method:'post',body:'x'});return [r.url.slice(-4),r.method,r.mode,r.credentials,r.cache,r.redirect,r.referrer,r.referrerPolicy,r.integrity,r.keepalive,r.destination,r.duplex,r.isHistoryNavigation,r.bodyUsed];});
+await L('q2',function(){return new Request('http://a:b@c/');});
+await L('q3',function(){return new Request('/',{mode:'navigate'});});
+await L('q4',function(){return new Request('/',{mode:'bogus'});});
+await L('q5',function(){return new Request('/',{credentials:'x'});});
+await L('q6',async function(){var r=new Request('/',{method:'POST',body:'abc'});var c=r.clone();return [await r.text(),await c.text(),r.bodyUsed];});
+await L('q7',async function(){var r=new Request('/',{method:'POST',body:'abc'});await r.text();return new Request(r);});
+await L('q8',function(){var r=new Request('/',{headers:{'X-A':'1',Cookie:'x',Host:'a'}});return Array.from(r.headers);});
+await L('q9',function(){var c=new AbortController(),r=new Request('/',{signal:c.signal});c.abort();return [r.signal.aborted,r.signal===c.signal,r.signal instanceof AbortSignal];});
+await L('q10',function(){return new Request('/').signal instanceof AbortSignal;});
+await L('q11',function(){return Object.getOwnPropertyNames(new Request('/'));});
+await L('q12',function(){return new Request('/',{method:'POST',body:new Blob(['a'],{type:'x/y'})}).headers.get('content-type');});
+await L('q13',function(){return new Request('/',{method:'POST',body:'s'}).headers.get('content-type');});
+await L('q14',function(){return String(new Request('/',{method:'POST',body:'s'}).body);});
+await L('h1',function(){var h=new Headers({b:'2',A:'1'});h.append('b','3');return Array.from(h);});
+await L('h2',function(){return new Headers({'a b':'1'});});
+await L('h3',function(){return new Headers({a:'x\ny'});});
+await L('h4',function(){var h=new Headers();h.append('set-cookie','a');h.append('set-cookie','b');return [h.getSetCookie(),h.get('set-cookie'),Array.from(h)];});
+await L('h5',function(){var h=new Headers({a:'  x '});return ['['+h.get('a')+']',h.get('none'),h.has('A')];});
+await L('h6',function(){return new Headers([['a']]);});
+await L('h7',function(){return new Headers('abc');});
+await L('h8',function(){return new Headers(null);});
+await L('h9',function(){var h=new Headers({a:'é'});return h.get('a');});
+await L('h10',function(){var h=new Headers({a:'\u0100'});return h.get('a');});
+await L('h11',function(){return Object.getOwnPropertyNames(Headers.prototype).sort();});
+await L('h12',function(){var h=new Headers({c:1,a:2,b:3}),o=[];for(var k of h.keys())o.push(k);h.forEach(function(v,k,t){o.push(k+v+(t===h));});return o;});
+await L('f1',async function(){var c=new AbortController();c.abort();return fetch('/',{signal:c.signal});});
+await L('f2',async function(){var c=new AbortController();var p=fetch(location.pathname,{signal:c.signal});c.abort('why');try{await p;}catch(e){return String(e);}});
+await L('f3',async function(){var r=await fetch(location.pathname);return [r.type,r.url===location.href,r.redirected,r.body instanceof ReadableStream,r.headers.has('content-length')];});
+await L('f4',async function(){var r=await fetch('/nope');return [r.status,r.ok,r.statusText];});
+await L('f5',async function(){var r=await fetch('data:text/plain,hi');return [r.status,await r.text(),r.headers.get('content-type'),r.type];});
+await L('f6',async function(){var u=URL.createObjectURL(new Blob(['bb'],{type:'q/w'}));var r=await fetch(u);return [await r.text(),r.headers.get('content-type'),r.headers.get('content-length'),r.type];});
+await L('f7',async function(){return fetch('about:blank');});
+await L('f8',async function(){return fetch('file:///etc/passwd');});
+await L('f9',async function(){var r=await fetch(location.pathname,{method:'HEAD'});return [(await r.text()).length,r.body===null];});
+await L('f10',async function(){return fetch('/',{method:'GET',mode:'same-origin'}).then(function(r){return r.type;});});
+await L('f11',async function(){return fetch('http://localhost:'+location.port+'/',{mode:'same-origin'});});
+await L('f12',async function(){return (await fetch(new URL(location.pathname,location))).ok;});
+await L('f13',async function(){var r=await fetch(location.pathname);var t=0,rd=r.body.getReader(),x;while(!(x=await rd.read()).done)t+=x.value.length;return t>1000;});
+await L('f14',function(){return fetch.length+' '+fetch.name;});
+await L('f15',async function(){return fetch();});
+await L('a1',function(){var s=AbortSignal.abort('r');return [s.aborted,s.reason];});
+await L('a2',function(){return AbortSignal.any([AbortSignal.abort('z'),new AbortController().signal]).reason;});
+await L('a3',async function(){var s=AbortSignal.timeout(5);return new Promise(function(r){s.onabort=function(){r(s.reason.name);};});});
+await L('x1',function(){var x=new XMLHttpRequest();return [x.readyState,x.responseType,x.response,x.responseText,x.responseXML,x.status,x.statusText,x.responseURL,x.timeout,x.withCredentials,x.getAllResponseHeaders(),x.getResponseHeader('a')];});
+await L('x2',function(){return new Promise(function(r){var x=new XMLHttpRequest();x.open('GET',location.pathname);x.responseType='json';x.onload=function(){r([x.response,x.status,x.statusText]);};x.send();});});
+await L('x3',function(){return new Promise(function(r){var x=new XMLHttpRequest();x.open('GET','/nope');x.onload=function(){r([x.status,x.statusText,x.getResponseHeader('CONTENT-TYPE')]);};x.send();});});
+await L('x4',function(){var x=new XMLHttpRequest();x.send();});
+await L('x5',function(){var x=new XMLHttpRequest();x.open('GET','/');x.abort();return x.readyState;});
+await L('x6',function(){return new Promise(function(r){var x=new XMLHttpRequest(),o=[];['loadstart','readystatechange','progress','abort','load','loadend','error'].forEach(function(e){x.addEventListener(e,function(){o.push(e[0]+e[4]+x.readyState);});});x.open('GET',location.pathname);x.send();setTimeout(function(){r(o.filter(function(v,i){return v!==o[i-1]}));},300);});});
+await L('x7',function(){return new Promise(function(r){var x=new XMLHttpRequest();x.open('GET',location.pathname);x.responseType='document';x.onload=function(){r([x.responseXML.nodeType,x.responseXML.contentType,x.responseXML.URL===location.href]);};x.send();});});
+await L('x8',function(){var x=new XMLHttpRequest();x.responseType='bogus';return x.responseType+'.';});
+await L('x9',function(){return new Promise(function(r){var x=new XMLHttpRequest();x.open('GET',location.pathname);x.onload=function(){try{x.responseType='json';r('set');}catch(e){r(e.name);}};x.send();});});
+note('end');
+})();
+</script>
+<script>setTimeout(function(){var want=[
+ "r1 [200,true,\"default\",\"\",false,\"\",false,\"text/plain;charset=UTF-8\",\"[object Response]\",\"[object ReadableStream]\"]",
+ "r2 [true,\"TypeError\"]",
+ "r3 rej TypeError",
+ "r4 !RangeError",
+ "r5 !TypeError",
+ "r6 [null,204]",
+ "r7 [302,\"/a\",\"default\"]",
+ "r8 !RangeError",
+ "r9 [\"error\",0,false]",
+ "r10 [201,\"application/json\"]",
+ "r11 text/x",
+ "r12 3",
+ "r13 rej SyntaxError",
+ "r14 [\"abc\",\"abc\"]",
+ "r15 [false,6,true,true]",
+ "r16 [\"1\",\"n.txt\",2,true]",
+ "r17 2",
+ "r18 application/x-www-form-urlencoded;charset=UTF-8",
+ "r19 []",
+ "r20 st",
+ "r21 a/b",
+ "r22 !TypeError",
+ "q1 [\"/a#f\",\"POST\",\"cors\",\"same-origin\",\"default\",\"follow\",\"about:client\",\"\",\"\",false,\"\",\"half\",false,false]",
+ "q2 !TypeError",
+ "q3 !TypeError",
+ "q4 !TypeError",
+ "q5 !TypeError",
+ "q6 [\"abc\",\"abc\",true]",
+ "q7 rej TypeError",
+ "q8 [[\"x-a\",\"1\"]]",
+ "q9 [true,false,true]",
+ "q10 true",
+ "q11 []",
+ "q12 x/y",
+ "q13 text/plain;charset=UTF-8",
+ "q14 [object ReadableStream]",
+ "h1 [[\"a\",\"1\"],[\"b\",\"2, 3\"]]",
+ "h2 !TypeError",
+ "h3 !TypeError",
+ "h4 [[\"a\",\"b\"],\"a, b\",[[\"set-cookie\",\"a\"],[\"set-cookie\",\"b\"]]]",
+ "h5 [\"[x]\",null,true]",
+ "h6 !TypeError",
+ "h7 !TypeError",
+ "h8 !TypeError",
+ "h9 é",
+ "h10 !TypeError",
+ "h11 [\"append\",\"constructor\",\"delete\",\"entries\",\"forEach\",\"get\",\"getSetCookie\",\"has\",\"keys\",\"set\",\"values\"]",
+ "h12 [\"a\",\"b\",\"c\",\"a2true\",\"b3true\",\"c1true\"]",
+ "f1 rej AbortError",
+ "f2 why",
+ "f3 [\"basic\",true,false,true,true]",
+ "f4 [404,false,\"File not found\"]",
+ "f5 [200,\"hi\",\"text/plain\",\"basic\"]",
+ "f6 [\"bb\",\"q/w\",\"2\",\"basic\"]",
+ "f7 rej TypeError",
+ "f8 rej TypeError",
+ "f9 [0,false]",
+ "f10 basic",
+ "f11 rej TypeError",
+ "f12 true",
+ "f13 true",
+ "f14 1 fetch",
+ "f15 rej TypeError",
+ "a1 [true,\"r\"]",
+ "a2 z",
+ "a3 TimeoutError",
+ "x1 [0,\"\",\"\",\"\",null,0,\"\",\"\",0,false,\"\",null]",
+ "x2 [null,200,\"OK\"]",
+ "x3 [404,\"File not found\",\"text/html;charset=utf-8\"]",
+ "x4 !InvalidStateError",
+ "x5 1",
+ "x6 [\"ry1\",\"ls1\",\"ry2\",\"ry3\",\"pr3\",\"ry4\",\"lundefined4\",\"le4\"]",
+ "x7 [9,\"text/html\",true]",
+ "x8 .",
+ "x9 InvalidStateError",
+ "end"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},3000);</script>

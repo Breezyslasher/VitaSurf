@@ -16,6 +16,7 @@ function impl(){
  return NV.__vitaStreamsImpl;
 }
 function newReadable(source){ return new (impl().ReadableStream)(source); }
+NV.__vitaNewStream = newReadable;
 function newTextDecoder(){ return new (impl().TextDecoderStream)(); }
 
 /*
@@ -57,59 +58,7 @@ if (typeof Blob === 'function') {
  Blob.prototype.textStream = textStreamFor(function(){ return this.stream(); });
 }
 
-/*
- * response.body. The bytes are all here by the time a Response exists --
- * our fetch is XMLHttpRequest underneath, which has no streaming read --
- * so the stream delivers them as one chunk and closes. That is a real
- * stream with real backpressure and cancellation, and it is what
- * response.body.getReader() loops expect; what it is not is incremental,
- * which no page can tell apart from a fast network.
- */
-if (typeof Response === 'function' && !('body' in Response.prototype)) {
- Object.defineProperty(Response.prototype, 'body', {
-  configurable: true,
-  get: function(){
-   if (this._stream) return this._stream;
-   var buf = this._buffer();
-   if (this._b === '' && !this._ab) { this._stream = null; return null; }
-   var sent = false;
-   this._stream = newReadable({
-    type: 'bytes',
-    pull: function(c){
-     if (sent) return undefined;
-     sent = true;
-     c.enqueue(new Uint8Array(buf));
-     c.close();
-     return undefined;
-    },
-    cancel: function(){ return undefined; }
-   });
-   return this._stream;
-  }
- });
- Object.defineProperty(Request.prototype, 'body', {
-  configurable: true,
-  get: function(){
-   if (this._body === null || this._body === undefined) return null;
-   if (this._stream) return this._stream;
-   var body = this._body, sent = false;
-   if (NV.__vitaIsStream(body)) return this._stream = body;
-   this._stream = newReadable({
-    type: 'bytes',
-    pull: function(c){
-     if (sent) return undefined;
-     sent = true;
-     var bytes = NV.__vitaBodyOf(body).data;
-     bytes = typeof bytes === 'string' ? new TextEncoder().encode(bytes) :
-             new Uint8Array(bytes);
-     if (bytes.length) c.enqueue(bytes);
-     c.close();
-     return undefined;
-    }
-   });
-   return this._stream;
-  }
- });
+if (typeof Response === 'function') {
  Response.prototype.textStream = textStreamFor(
    Object.getOwnPropertyDescriptor(Response.prototype, 'body').get);
  Request.prototype.textStream = textStreamFor(
