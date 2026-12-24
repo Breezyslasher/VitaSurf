@@ -1,0 +1,93 @@
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index e3bfccd..d550cec 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -4446,9 +4446,43 @@ static struct bitmap *html_shadow_find(const int key[18])
+ 	return NULL;
+ }
+ 
+-/** Keep a shadow, the least used making room; false if it is too big. */
+-static bool html_shadow_keep(const int key[18], struct bitmap *bm,
+-		size_t bytes)
++/*
++ * The shadows that made room for others in this redraw (VitaSurf). The
++ * knockout plotter draws later from the pointer it keeps, so one plotted
++ * and then let go was drawn from freed memory: speckles round a card on
++ * dev.to, whose page has more shadows than are kept. They go once what is
++ * queued has been drawn, at the end of the redraw or when there are many.
++ */
++#define HTML_SHADOW_OLD 64
++
++static struct bitmap *html_shadow_old[HTML_SHADOW_OLD];
++static int html_shadow_olds;
++static size_t html_shadow_old_bytes;
++
++/** Draw what is queued and let those go; not from a drawing aside, which
++ * cannot reach the queue. */
++static void html_shadow_old_free(const struct redraw_context *ctx)
++{
++	if (html_shadow_olds == 0)
++		return;
++	if (ctx->plot->flush != NULL)
++		ctx->plot->flush(ctx);
++	while (html_shadow_olds > 0)
++		guit->bitmap->destroy(html_shadow_old[--html_shadow_olds]);
++	html_shadow_old_bytes = 0;
++}
++
++/** Whether as many are waiting to go as may. */
++static inline bool html_shadow_old_full(void)
++{
++	return html_shadow_olds == HTML_SHADOW_OLD ||
++			html_shadow_old_bytes > HTML_SHADOW_CACHE_BYTES;
++}
++
++/** Keep a shadow, the least used making room; false if it is too big, or
++ * there is no more room for those let go. */
++static bool html_shadow_keep(const struct redraw_context *ctx,
++		const int key[18], struct bitmap *bm, size_t bytes)
+ {
+ 	if (bytes > HTML_SHADOW_CACHE_BYTES)
+ 		return false;
+@@ -4475,7 +4509,14 @@ static bool html_shadow_keep(const int key[18], struct bitmap *bm,
+ 		}
+ 		if (lru == NULL)
+ 			return false;
+-		html_shadow_cache_free(lru);
++		if (html_shadow_old_full() && !image_cache_in_raster())
++			html_shadow_old_free(ctx);
++		if (html_shadow_old_full())
++			return false;
++		html_shadow_old[html_shadow_olds++] = lru->bm;
++		html_shadow_old_bytes += lru->bytes;
++		html_shadow_cache_bytes -= lru->bytes;
++		memset(lru, 0, sizeof(*lru));
+ 	}
+ }
+ 
+@@ -4715,7 +4756,7 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 		free(under);
+ 		guit->bitmap->set_opaque(bm, false);
+ 		guit->bitmap->modified(bm);
+-		if (!html_shadow_keep(key, bm, (size_t) w * h * 4))
++		if (!html_shadow_keep(ctx, key, bm, (size_t) w * h * 4))
+ 			return html_plot_made(ctx, bm, rx0, ry0);
+ 	}
+ 	return ctx->plot->bitmap(ctx, bm, rx0, ry0, w, h, 0, BITMAPF_NONE) ==
+@@ -4871,7 +4912,7 @@ static bool html_redraw_inset_soft(int x0, int y0, int x1, int y1,
+ 			free(outer);
+ 			guit->bitmap->set_opaque(bm, false);
+ 			guit->bitmap->modified(bm);
+-			kept = html_shadow_keep(key, bm, (size_t) w * h * 4);
++			kept = html_shadow_keep(ctx, key, bm, (size_t) w * h * 4);
+ 		}
+ 		if (!kept) {
+ 			if (!html_plot_made(ctx, bm, a->x0, a->y0))
+@@ -14148,6 +14189,7 @@ bool html_redraw(struct content *c, struct content_redraw_data *data,
+ 		html_slow_timing = ctx->interactive;
+ 		result = html_redraw_content(c, data, clip, ctx);
+ 		html_slow_timing = false;
++		html_shadow_old_free(ctx);
+ 		took = vitasurf_clock_us() - t0;
+ 		vitasurf_us_redraw_html += took;
+ 		vitasurf_us_redraw_all += took;

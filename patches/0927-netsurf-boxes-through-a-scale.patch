@@ -1,0 +1,233 @@
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 1a048d9..6c1592c 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -773,11 +773,15 @@ nserror html_plot_rounded_fill(const struct redraw_context *ctx,
+ 		const struct html_corner_radii *radii);
+ 
+ /**
+- * Whether what is plotted now goes through a transform that turns it
+- * (VitaSurf), and a rectangle comes out as something else.
++ * Whether what is plotted now goes through a transform that turns or scales
++ * it (VitaSurf), and is better drawn whole than in pieces: each would be
++ * rounded to pixels by itself.
+  */
+ bool html_plot_turned(const struct redraw_context *ctx);
+ 
++/** Whether it is turned, and a rectangle comes out as something else. */
++bool html_plot_tilted(const struct redraw_context *ctx);
++
+ /**
+  * Paint a ring of one width and colour inside a rounded rectangle
+  * (VitaSurf): r is its outer edge, radii its outer corners.
+@@ -786,10 +790,6 @@ nserror html_plot_rounded_ring(const struct redraw_context *ctx, colour c,
+ 		const struct rect *r, const struct html_corner_radii *radii,
+ 		int bw);
+ 
+-nserror html_plot_rounded_stroke(const struct redraw_context *ctx,
+-		const plot_style_t *pstyle, const struct rect *rect,
+-		const struct html_corner_radii *radii);
+-
+ /**
+  * Paint a border the same all round, or an outline (VitaSurf).
+  *
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index cacc4f1..e3bfccd 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -4623,6 +4623,10 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 	int key[18], reach, rx0, ry0, w, h, px, py;
+ 	float sigma = blur / 2.0f;
+ 	struct bitmap *bm;
++	/* scaled or turned it is drawn from this bitmap and the box is not, so
++	 * it goes a pixel in under the box, where no gap can show */
++	int under_by = html_plot_turned(ctx) && bx1 - bx0 > 2 &&
++			by1 - by0 > 2 ? 1 : 0;
+ 
+ #define GROW(v) do { if ((v) > 0) { (v) += spread; \
+ 		if ((v) < 0) (v) = 0; } } while (0)
+@@ -4641,7 +4645,7 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 		return false;
+ 
+ 	html_shadow_key(key, w, h, bx1 - bx0, by1 - by0, ox, oy, blur, spread,
+-			colour, radii, cut ? 1 : 2);
++			colour, radii, cut ? 1 + 2 * under_by : 2);
+ 	bm = html_shadow_find(key);
+ 	if (bm == NULL) {
+ 		uint8_t *buf;
+@@ -4650,8 +4654,8 @@ static bool html_redraw_rounded_shadow(int bx0, int by0, int bx1, int by1,
+ 		int sy0 = by0 + oy - spread - ry0;
+ 		int sx1 = bx1 + ox + spread - rx0;
+ 		int sy1 = by1 + oy + spread - ry0;
+-		int kx0 = bx0 - rx0, ky0 = by0 - ry0;
+-		int kx1 = bx1 - rx0, ky1 = by1 - ry0;
++		int kx0 = bx0 - rx0 + under_by, ky0 = by0 - ry0 + under_by;
++		int kx1 = bx1 - rx0 - under_by, ky1 = by1 - ry0 - under_by;
+ 		int alpha = colour >> 24;
+ 		bool square = sr.tl_h <= 0 && sr.tl_v <= 0 &&
+ 				sr.tr_h <= 0 && sr.tr_v <= 0 &&
+@@ -6362,10 +6366,12 @@ static void html_transform_rect(const struct html_transform_level *lv,
+ 	if (miny < -1000000) miny = -1000000;
+ 	if (maxx > 1000000) maxx = 1000000;
+ 	if (maxy > 1000000) maxy = 1000000;
+-	out->x0 = (int) floorf(minx);
+-	out->y0 = (int) floorf(miny);
+-	out->x1 = (int) ceilf(maxx);
+-	out->y1 = (int) ceilf(maxy);
++	/* a side that lands on a pixel's edge does, whatever floats make of
++	 * it: 80 pixels at 0.7 had come out two more */
++	out->x0 = (int) floorf(minx + 0.01f);
++	out->y0 = (int) floorf(miny + 0.01f);
++	out->x1 = (int) ceilf(maxx - 0.01f);
++	out->y1 = (int) ceilf(maxy - 0.01f);
+ }
+ 
+ #define HTML_TRANSFORM_FORWARD(lvvar, ctxvar, call)			\
+@@ -6480,8 +6486,22 @@ static nserror html_transform_rectangle(const struct redraw_context *ctx,
+ 
+ 	if (lv->axis) {
+ 		struct rect r;
+-
+-		html_transform_rect(lv, rectangle, &r, false);
++		float x0, y0, x1, y1;
++
++		/* to the nearest pixel, where two that meet still do; one
++		 * that is there at all stays so */
++		html_transform_point(lv, rectangle->x0, rectangle->y0,
++				&x0, &y0);
++		html_transform_point(lv, rectangle->x1, rectangle->y1,
++				&x1, &y1);
++		r.x0 = (int) floorf(fminf(x0, x1) + 0.5f);
++		r.y0 = (int) floorf(fminf(y0, y1) + 0.5f);
++		r.x1 = (int) floorf(fmaxf(x0, x1) + 0.5f);
++		r.y1 = (int) floorf(fmaxf(y0, y1) + 0.5f);
++		if (r.x1 == r.x0 && rectangle->x1 > rectangle->x0)
++			r.x1++;
++		if (r.y1 == r.y0 && rectangle->y1 > rectangle->y0)
++			r.y1++;
+ 		HTML_TRANSFORM_FORWARD(lv, ctx, rctx_.plot->rectangle(&rctx_,
+ 				pstyle, &r));
+ 		return res;
+@@ -7166,6 +7186,18 @@ static const struct plotter_table html_transform_plotters = {
+ 
+ /* exported interface documented in html/private.h */
+ bool html_plot_turned(const struct redraw_context *ctx)
++{
++	const struct html_transform_level *lv;
++
++	if (ctx->plot != &html_transform_plotters || html_transform_depth <= 0)
++		return false;
++	lv = &html_transform_stack[html_transform_depth - 1];
++	return !lv->axis || fabsf(lv->m[0] - 1) > 0.0001f ||
++			fabsf(lv->m[3] - 1) > 0.0001f;
++}
++
++/* exported interface documented in html/private.h */
++bool html_plot_tilted(const struct redraw_context *ctx)
+ {
+ 	return ctx->plot == &html_transform_plotters &&
+ 			html_transform_depth > 0 &&
+@@ -13711,7 +13743,7 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		if (box->style != NULL &&
+ 				(box_overflow_x(box) != CSS_OVERFLOW_VISIBLE ||
+ 				 box_overflow_y(box) != CSS_OVERFLOW_VISIBLE) &&
+-				((html_plot_turned(ctx) &&
++				((html_plot_tilted(ctx) &&
+ 				  html_overflows_turned(&html->unit_len_ctx,
+ 					box) &&
+ 				  html_turned_shape(html, box, x, y,
+diff --git a/content/handlers/html/redraw_border.c b/content/handlers/html/redraw_border.c
+index 7af9126..a7d8ca9 100644
+--- a/content/handlers/html/redraw_border.c
++++ b/content/handlers/html/redraw_border.c
+@@ -1017,7 +1017,7 @@ static nserror bd_draw(const struct redraw_context *ctx,
+ 		return bd_rounded_dashes(ctx, clip, o, radii, s[0].w,
+ 				s[0].dots, s[0].strip[0].c);
+ 	}
+-	if (radii == NULL && (dashed || !html_plot_turned(ctx)))
++	if (radii == NULL && (dashed || !html_plot_tilted(ctx)))
+ 		return bd_square(ctx, clip, o, s);
+ 	if (radii == NULL)
+ 		radii = &square;
+@@ -1829,13 +1829,15 @@ html_plot_rounded_ring(const struct redraw_context *ctx, colour c,
+ {
+ 	nserror res = NSERROR_OK;
+ 	plot_style_t style = {
+-		.stroke_type = PLOT_OP_TYPE_SOLID,
+-		.fill_type = PLOT_OP_TYPE_NONE,
+-		.stroke_colour = c,
+-		.stroke_width = plot_style_int_to_fixed(bw),
++		.stroke_type = PLOT_OP_TYPE_NONE,
++		.fill_type = PLOT_OP_TYPE_SOLID,
++		.fill_colour = c,
++		.fill_even_odd = true,
+ 	};
+-	struct rect centre;
+-	struct html_corner_radii mid = *radii;
++	struct html_corner_radii inner = *radii;
++	struct rect in;
++	float path[128];
++	unsigned int n;
+ 
+ 	if (bw <= 0)
+ 		return NSERROR_OK;
+@@ -1843,16 +1845,21 @@ html_plot_rounded_ring(const struct redraw_context *ctx, colour c,
+ 			rounded_ring_smooth(ctx, c, r, radii, bw, &res))
+ 		return res;
+ 
+-	/* a stroke along the middle of the ring */
+-	centre.x0 = r->x0 + bw / 2;
+-	centre.y0 = r->y0 + bw / 2;
+-	centre.x1 = r->x1 - (bw - bw / 2);
+-	centre.y1 = r->y1 - (bw - bw / 2);
+-#define MID(v) do { (v) -= bw / 2; if ((v) < 0) (v) = 0; } while (0)
+-	MID(mid.tl_h); MID(mid.tl_v); MID(mid.tr_h); MID(mid.tr_v);
+-	MID(mid.br_h); MID(mid.br_v); MID(mid.bl_h); MID(mid.bl_v);
+-#undef MID
+-	return html_plot_rounded_stroke(ctx, &style, &centre, &mid);
++	/* what is between its two edges: a stroke along the middle would be
++	 * half a pixel off where the ring is an odd number of them wide */
++	in.x0 = r->x0 + bw;
++	in.y0 = r->y0 + bw;
++	in.x1 = r->x1 - bw;
++	in.y1 = r->y1 - bw;
++#define IN(v) (v) = (v) > bw ? (v) - bw : 0
++	IN(inner.tl_h); IN(inner.tl_v); IN(inner.tr_h); IN(inner.tr_v);
++	IN(inner.br_h); IN(inner.br_v); IN(inner.bl_h); IN(inner.bl_v);
++#undef IN
++	n = rounded_rect_path(path, 64, r, radii);
++	if (n > 0 && in.x1 > in.x0 && in.y1 > in.y0)
++		n += rounded_rect_path(path + n, 64, &in, &inner);
++	return n > 0 ? ctx->plot->path(ctx, &style, path, n,
++			rounded_transform) : NSERROR_OK;
+ }
+ 
+ /**
+@@ -1897,27 +1904,3 @@ path:
+ 
+ 	return ctx->plot->path(ctx, &style, path, n, rounded_transform);
+ }
+-
+-/**
+- * Stroke a rounded rectangle, for a border that is the same all round.
+- */
+-nserror
+-html_plot_rounded_stroke(const struct redraw_context *ctx,
+-			 const plot_style_t *pstyle,
+-			 const struct rect *rect,
+-			 const struct html_corner_radii *radii)
+-{
+-	float path[64];
+-	unsigned int n;
+-	plot_style_t style = *pstyle;
+-
+-	n = rounded_rect_path(path, sizeof(path) / sizeof(path[0]),
+-			      rect, radii);
+-	if (n == 0) {
+-		return NSERROR_OK;
+-	}
+-
+-	style.fill_type = PLOT_OP_TYPE_NONE;
+-
+-	return ctx->plot->path(ctx, &style, path, n, rounded_transform);
+-}

@@ -1,0 +1,64 @@
+<!DOCTYPE html><meta charset=utf-8><title>Boxes drawn through a scale</title>
+<!-- A scaled box is as large as its scale makes it, its corners round and its border
+     and its shadow in their places.
+     The points and colours are Chrome's. -->
+<!-- painted: 41,60=#eeeeee 98,60=#eeeeee 70,31=#eeeeee 70,88=#eeeeee 191,60=#eeeeee 248,60=#eeeeee 191,190=#eeeeee 248,190=#eeeeee 220,161=#eeeeee 220,218=#eeeeee 370,234=#939393 480,60=#333333 560,60=#333333 791,60=#eeeeee 848,60=#eeeeee
+  70,85=#d33a2c 149,26=#eeeeee 104,87=#eeeeee 131,90=#eeeeee 26,87=#eeeeee 13,117=#eeeeee
+  130,43=#eeeeee 69,34=#d33a2c 131,60=#eeeeee 48,39=#d33a2c 48,76=#d33a2c 109,104=#eeeeee
+  272,25=#eeeeee 180,98=#eeeeee 188,45=#eeeeee 206,114=#eeeeee 278,43=#eeeeee 180,55=#eeeeee
+  232,82=#0066cc 179,22=#eeeeee 286,95=#eeeeee 168,61=#eeeeee 249,71=#eeeeee 263,102=#eeeeee
+  417,116=#eeeeee 377,91=#d33a2c 338,29=#d33a2c 386,75=#d33a2c 349,65=#d33a2c 315,38=#eeeeee
+  350,81=#d33a2c 442,91=#eeeeee 416,17=#eeeeee 439,29=#eeeeee 322,90=#eeeeee 377,63=#d33a2c
+  514,46=#d33a2c 569,90=#eeeeee 569,106=#eeeeee 595,57=#eeeeee 488,52=#d33a2c 586,22=#eeeeee
+  542,113=#eeeeee 469,118=#eeeeee 531,51=#d33a2c 498,16=#eeeeee 513,96=#d33a2c 547,92=#d33a2c
+  706,106=#eeeeee 629,107=#eeeeee 730,18=#eeeeee 645,105=#eeeeee 672,106=#eeeeee 714,31=#eeeeee
+  717,14=#eeeeee 745,119=#eeeeee 613,53=#eeeeee 622,90=#eeeeee 738,35=#eeeeee 615,19=#eeeeee
+  879,61=#eeeeee 863,35=#eeeeee 860,118=#eeeeee 898,54=#eeeeee 837,14=#eeeeee 822,91=#eeeeee
+  855,64=#eeeeee 790,15=#eeeeee 807,104=#eeeeee 869,83=#eeeeee 829,110=#eeeeee 897,108=#eeeeee
+  84,171=#d33a2c 54,151=#d33a2c 53,239=#eeeeee 118,219=#eeeeee 98,164=#d33a2c 33,175=#d33a2c
+  102,200=#d33a2c 17,209=#eeeeee 66,141=#eeeeee 72,227=#d33a2c 122,181=#eeeeee 139,184=#eeeeee
+  177,168=#eeeeee 181,145=#eeeeee 279,204=#eeeeee 238,216=#d33a2c 269,238=#eeeeee 168,218=#eeeeee
+  291,140=#eeeeee 192,238=#eeeeee 223,175=#d33a2c 203,172=#d33a2c 287,242=#eeeeee 207,144=#eeeeee
+  312,158=#ededed 366,209=#d33a2c 351,223=#d33a2c 398,170=#d33a2c 332,228=#d33a2c 323,152=#dedede
+  387,246=#e0e0e0 400,187=#d33a2c 420,152=#e7e7e7 430,226=#eeeeee 369,147=#d33a2c 362,170=#d33a2c
+  567,206=#eeeeee 549,206=#eeeeee 579,141=#eeeeee 526,144=#eeeeee 570,169=#eeeeee 528,248=#eeeeee
+  514,245=#eeeeee 558,154=#eeeeee 474,244=#eeeeee 549,147=#eeeeee 462,233=#eeeeee 479,157=#eeeeee
+  647,159=#eeeeee 689,207=#eeeeee 622,180=#eeeeee 610,209=#eeeeee 744,176=#eeeeee 619,218=#eeeeee
+  720,223=#eeeeee 659,220=#eeeeee 738,239=#eeeeee 660,180=#eeeeee 711,144=#eeeeee 697,156=#eeeeee
+  852,229=#eeeeee 804,210=#eeeeee 835,173=#eeeeee 870,157=#eeeeee 766,213=#eeeeee 813,204=#eeeeee
+  882,218=#eeeeee 760,159=#eeeeee 773,174=#eeeeee 784,221=#eeeeee 815,177=#eeeeee 836,145=#eeeeee
+  91,309=#eeeeee 50,315=#eeeeee 23,313=#eeeeee 91,273=#eeeeee 131,368=#eeeeee 47,330=#eeeeee
+  36,376=#eeeeee 70,312=#eeeeee 43,277=#eeeeee 23,370=#eeeeee 149,327=#eeeeee 79,378=#eeeeee
+  239,354=#eeeeee 184,274=#eeeeee 194,293=#eeeeee 161,362=#eeeeee 221,372=#eeeeee 249,329=#eeeeee
+  217,315=#eeeeee 207,326=#eeeeee 169,345=#eeeeee 168,326=#eeeeee 269,271=#eeeeee 230,344=#eeeeee
+  337,337=#eeeeee 423,379=#eeeeee 429,315=#eeeeee 338,375=#eeeeee 322,313=#eeeeee 319,355=#eeeeee
+  446,336=#eeeeee 402,348=#eeeeee 405,282=#eeeeee 434,325=#eeeeee 356,297=#eeeeee 355,278=#eeeeee
+  472,282=#eeeeee 517,330=#eeeeee 567,304=#eeeeee 573,335=#eeeeee 539,365=#eeeeee 486,297=#eeeeee
+  591,362=#eeeeee 581,277=#eeeeee 561,273=#eeeeee 505,376=#eeeeee 493,364=#eeeeee 499,283=#eeeeee
+  697,281=#eeeeee 662,360=#eeeeee 699,373=#eeeeee 610,338=#eeeeee 678,345=#eeeeee 645,277=#eeeeee
+  710,271=#eeeeee 745,279=#eeeeee 649,377=#eeeeee 722,328=#eeeeee 742,332=#eeeeee 726,293=#eeeeee
+  829,352=#eeeeee 842,307=#eeeeee 821,339=#eeeeee 839,288=#eeeeee 764,329=#eeeeee 876,296=#eeeeee
+  823,297=#eeeeee 892,341=#eeeeee 806,347=#eeeeee 776,274=#eeeeee 797,309=#eeeeee 789,360=#eeeeee
+  116,478=#eeeeee 100,477=#eeeeee 31,501=#eeeeee 122,416=#eeeeee 24,403=#eeeeee 83,458=#eeeeee
+  16,472=#eeeeee 67,496=#eeeeee 49,441=#eeeeee 142,427=#eeeeee 46,424=#eeeeee 14,434=#eeeeee
+  253,431=#eeeeee 248,505=#eeeeee 221,460=#eeeeee 179,482=#eeeeee 212,430=#eeeeee 253,405=#eeeeee
+  288,450=#eeeeee 200,477=#eeeeee 240,408=#eeeeee 249,416=#eeeeee 185,413=#eeeeee 265,428=#eeeeee
+  394,404=#eeeeee 417,426=#eeeeee 337,438=#eeeeee 444,476=#eeeeee 355,405=#eeeeee 362,431=#eeeeee
+  436,461=#eeeeee 417,506=#eeeeee 362,474=#eeeeee 316,485=#eeeeee 369,449=#eeeeee 386,475=#eeeeee
+  558,430=#eeeeee 501,498=#eeeeee 507,459=#eeeeee 598,435=#eeeeee 533,432=#eeeeee 551,451=#eeeeee
+  548,498=#eeeeee 599,462=#eeeeee 523,419=#eeeeee 582,456=#eeeeee 480,456=#eeeeee 475,507=#eeeeee
+  612,483=#eeeeee 662,448=#eeeeee 699,440=#eeeeee 684,463=#eeeeee 720,446=#eeeeee 645,485=#eeeeee
+  668,495=#eeeeee 747,437=#eeeeee 680,490=#eeeeee 711,464=#eeeeee 706,502=#eeeeee 676,445=#eeeeee
+  847,491=#eeeeee 782,400=#eeeeee 882,501=#eeeeee 800,420=#eeeeee 839,426=#eeeeee 895,453=#eeeeee
+  863,463=#eeeeee 862,496=#eeeeee 850,436=#eeeeee 890,488=#eeeeee 790,408=#eeeeee 764,483=#eeeeee -->
+<style>body{margin:0;background:#eee}.c{position:absolute;width:150px;height:130px}.w{width:80px;height:80px;margin:20px 30px;border-radius:12px;background:#d33a2c}</style>
+<div class=c><div class=w style="transform:scale(.7)"></div></div>
+<div class=c style="left:150px"><div class=w style="transform:scale(.7);overflow:hidden"><div style="height:80px;background:#06c"></div></div></div>
+<div class=c style="left:300px"><div class=w style="transform:scale(1.05)"></div></div>
+<div class=c style="left:450px"><div class=w style="transform:scale(1.05);border:3px solid #333;box-sizing:border-box"></div></div>
+<div class=c style="left:600px"><div class=w style="transform:scale(.95);border:3px solid #333;box-sizing:border-box"></div></div>
+<div class=c style="left:750px"><div class=w style="transform:scale(.7);border-radius:50%"></div></div>
+<div class=c style="top:130px"><div class=w style="transform:scale(1.05);border-radius:0"></div></div>
+<div class=c style="top:130px;left:150px"><div class=w style="transform:scale(.7);border-radius:0"></div></div>
+<div class=c style="top:130px;left:300px"><div class=w style="transform:scale(1.1);box-shadow:0 4px 12px rgba(0,0,0,.5)"></div></div>
+<div class=c style="top:130px;left:450px"><div class=w style="transform:scale(1.5);width:20px;height:20px;border-radius:5px;margin:50px"></div></div>

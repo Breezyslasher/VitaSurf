@@ -340,3 +340,21 @@ A clip through a turn is the upright box round it, so what overflowed a turned b
 - `text-shadow` keeps its list beside the property's own first shadow, as `box-shadow` does (`css_computed_text_shadows`), inherited with it and its lengths made pixels with it. Text outlined with four shadows had one. A shadow is drawn in its own alpha; it had been mixed with the last background's colour, black where that was `rgba(0, 0, 0, .1)`.
 
 `tests/paint/inline-pictures.html`. Not done: an empty inline of a larger font or line height does not make its line taller.
+
+### Boxes through a scale (patch 0927)
+
+Through a scale as through a turn, a rounded fill, a ring and a shadow are drawn whole (`html_plot_turned`; `html_plot_tilted` is a turn alone): drawn in pieces, each piece was rounded outwards to pixels, so a card at `scale(.7)` was two pixels too large with notched corners. A plain rectangle goes to the nearest pixel at each side, and a clip lets a side that lands on a pixel's edge be there. A ring is what is between its two edges, where a stroke along its middle was half a pixel off for an odd width, and the shadow goes a pixel in under the box, as its bitmap and the box are not rounded alike. `tests/paint/scaled-boxes.html`.
+
+## Kept shadows let go in mid drawing (patch 0928)
+
+`html_shadow_cache` holds 24 pictures of round shadows, 4 MB in all. The
+knockout plotter queues the pointer of a bitmap, not its pixels, so a shadow
+plotted and then dropped to make room was drawn from freed memory: speckles
+round the cards of dev.to, and a crash on a page of 96 shadows
+(`tests/paint/many-shadows.html`). One that makes room now goes on
+`html_shadow_old` and is destroyed after the queue has been drawn: at the end
+of the redraw, or before when 64 or 4 MB of them wait. From a drawing aside
+the outer queue cannot be reached, so there a full list means the new shadow
+is plotted and not kept. **Any cache of bitmaps drawn during a redraw needs
+one of the two: a flush right after the plot (as the cut pictures have), or a
+list like this one.**
