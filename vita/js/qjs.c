@@ -2458,6 +2458,24 @@ static jsthread *node_home(jsthread *thread, struct dom_node *node)
 	return home;
 }
 
+/*
+ * The window whose page a node is in, for a read or a change of it: node_home
+ * where that window has a page, else the one asking. What a page made and put
+ * into its frame's document keeps the page's methods, and had been measured,
+ * styled and noted as changed in the page, which it is not in.
+ */
+static jsthread *node_window(jsthread *thread, struct dom_node *node)
+{
+	jsthread *home;
+
+	if (thread == NULL || node == NULL || thread->is_worker ||
+	    (all_threads == thread && thread->all_next == NULL)) {
+		return thread;
+	}
+	home = node_home(thread, node);
+	return home->htmlc != NULL ? home : thread;
+}
+
 static bool node_is_tag(struct dom_node *node, const char *name, size_t len)
 {
 	dom_string *tag = dom_node_vita_local_name(node);
@@ -3106,6 +3124,20 @@ static bool fragment_children_journal(jsthread *thread,
 }
 
 /*
+ * A node about to go into a page may come from another window's, which is
+ * then built again whole: a change of one child would read the node's box,
+ * which may be the new page's by then.
+ */
+static void left_other_page(jsthread *thread, struct dom_node *child)
+{
+	jsthread *other = node_window(thread, child);
+
+	if (other != thread && !other->closed && node_in_page(other, child)) {
+		mark_dirty(other->ctx);
+	}
+}
+
+/*
  * mark_dirty for the children of parent about to change (VitaSurf):
  * child going in or out, or, with child NULL, all of them replaced. When
  * that is all that changed, the boxes around parent, and around where
@@ -3116,9 +3148,15 @@ static void mark_tree_dirty(JSContext *ctx, const char *what,
 			    struct dom_node *parent, struct dom_node *child,
 			    bool new_slots)
 {
-	jsthread *thread = JS_GetContextOpaque(ctx);
+	jsthread *thread = node_window(JS_GetContextOpaque(ctx), parent);
 	struct dom_node *from = NULL, *after = NULL;
 
+	if (thread != NULL) {
+		ctx = thread->ctx;
+	}
+	if (child != NULL && thread != NULL) {
+		left_other_page(thread, child);
+	}
 	if (thread != NULL && !thread->tree_dirty && !thread->closed &&
 	    parent != NULL) {
 		bool in = node_in_page(thread, parent), from_in = false;
@@ -3344,7 +3382,7 @@ static bool attr_shows_nowhere(const char *name, size_t len)
 static void mark_attr_dirty(JSContext *ctx, struct dom_node *node,
 			    dom_string *key, dom_string *old)
 {
-	jsthread *thread = JS_GetContextOpaque(ctx);
+	jsthread *thread = node_window(JS_GetContextOpaque(ctx), node);
 	const char *name = key != NULL ? dom_string_data(key) : NULL;
 
 	vita_dom_gen++;
@@ -3414,11 +3452,11 @@ static void mark_attr_ns_dirty(JSContext *ctx, struct dom_node *node,
 			       dom_string *ns, const char *local,
 			       dom_string *old)
 {
-	jsthread *thread = JS_GetContextOpaque(ctx);
+	jsthread *thread = node_window(JS_GetContextOpaque(ctx), node);
 	dom_string *lk;
 
 	if (ns != NULL && thread != NULL && node_in_page(thread, node)) {
-		mark_dirty(ctx);
+		mark_dirty(thread->ctx);
 		return;
 	}
 	lk = to_dom_string(local != NULL ? local : "");
@@ -3433,7 +3471,7 @@ static void mark_attr_ns_dirty(JSContext *ctx, struct dom_node *node,
 static void mark_text_dirty(JSContext *ctx, struct dom_node *node,
 			    bool blank_changed)
 {
-	jsthread *thread = JS_GetContextOpaque(ctx);
+	jsthread *thread = node_window(JS_GetContextOpaque(ctx), node);
 
 	/* text that becomes or stops being blank, and so makes boxes or
 	 * none, is new content as any text is: the block around it is
@@ -3901,8 +3939,9 @@ static JSValue win_vita_tree_root(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
- * __vitaConnected(node): whether a node is in this page's document
- * (VitaSurf). The prelude's inDocument climbed parentNode in JavaScript,
+ * __vitaConnected(node, which): whether a node is in this page's document
+ * (VitaSurf), or, with which 1, in whatever document is its own, or, with 2,
+ * in that of a window's page. The prelude's inDocument climbed parentNode in JavaScript,
  * a crossing into C and a wrapper per ancestor, on every querySelector
  * call; GitHub's component framework makes 160,000 of those binding what
  * it finds, and a build 419 log has one timer spend 20 s there.
@@ -3913,10 +3952,14 @@ static JSValue win_vita_connected(JSContext *ctx, JSValueConst this_val,
 	C_WHERE;
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct dom_node *n, *doc;
+	int32_t which = 0;
 
 	(void)this_val;
 	if (thread == NULL || argc < 1 || !JS_IsObject(argv[0])) {
 		return JS_FALSE;
+	}
+	if (argc > 1 && JS_IsNumber(argv[1])) {
+		JS_ToInt32(ctx, &which, argv[1]);
 	}
 	doc = (struct dom_node *) thread_document(thread);
 	n = JS_GetOpaque(argv[0], node_class_id);
@@ -3930,6 +3973,19 @@ static JSValue win_vita_connected(JSContext *ctx, JSValueConst this_val,
 		JS_FreeValue(ctx, d);
 		JS_FreeValue(ctx, global);
 		return JS_NewBool(ctx, same && doc != NULL);
+	}
+	if (which == 1) {
+		/* the root of its tree, whichever document's it is */
+		struct dom_document *own = doc_of_node(n);
+
+		if (own == NULL) {
+			return JS_FALSE;
+		}
+		doc = (struct dom_node *) own;
+		dom_node_unref(own);	/* the node still holds it */
+	} else if (which == 2) {
+		doc = (struct dom_node *)
+			thread_document(node_window(thread, n));
 	}
 	if (doc == NULL) {
 		return JS_FALSE;
@@ -19970,6 +20026,8 @@ static JSValue win_vita_style(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL) {
 		return JS_NULL;
 	}
+	thread = node_window(thread, node);
+	uctx = &thread->htmlc->unit_len_ctx;
 	style_settle(thread, node);
 	/* before the first layout there are no boxes, but there is a
 	 * style to select (VitaSurf) */
@@ -22373,6 +22431,7 @@ static JSValue win_vita_svg_matrix(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL || JS_ToFloat64(ctx, &ref[0], argv[1]) != 0 ||
 			JS_ToFloat64(ctx, &ref[1], argv[2]) != 0)
 		return JS_NULL;
+	thread = node_window(thread, node);
 	style_settle(thread, node);
 	owned = select_without_box(thread, node);
 	s = owned != NULL ? owned->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
@@ -22493,6 +22552,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return JS_NULL;
+	thread = node_window(thread, node);
 	style_settle(thread, node);
 	/* a pseudo-element's size is what layout made it, as win_vita_box has
 	 * an element's */
@@ -24056,6 +24116,7 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return ret;
+	thread = node_window(thread, node);
 	/* the name first: turning an object into a string runs the
 	 * page's code, which can drop the selections kept for reads */
 	name = JS_ToCString(ctx, argv[1]);
@@ -24170,6 +24231,7 @@ static JSValue win_vita_scroll_element(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return JS_FALSE;
+	thread = node_window(thread, node);
 	layout_flush_node(thread, node);
 	if (!layout_current(thread))
 		return JS_FALSE;
@@ -31404,6 +31466,7 @@ static JSValue win_vita_inline_rects(JSContext *ctx, JSValueConst this_val,
 	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL) {
 		return JS_NULL;
 	}
+	thread = node_window(thread, node);
 	layout_flush_node(thread, node);
 	if (!layout_current(thread) || (box = box_for_node(node)) == NULL ||
 	    !inline_plain(box)) {
@@ -31451,6 +31514,7 @@ static JSValue win_vita_current_src(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL) {
 		return JS_NULL;
 	}
+	thread = node_window(thread, node);
 	if (dom_node_get_owner_document(node, &doc) != DOM_NO_ERR ||
 	    doc == NULL) {
 		return JS_NULL;
@@ -31488,6 +31552,7 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL) {
 		return JS_NULL;
 	}
+	thread = node_window(thread, node);
 	/* a second argument that is true reads the layout as it is: the
 	 * IntersectionObserver's own polling, which must not force one */
 	if (argc < 2 || !JS_ToBool(ctx, argv[1])) {
@@ -32263,6 +32328,7 @@ static JSValue win_vita_image_state(JSContext *ctx, JSValueConst this_val,
 	if (node == NULL) {
 		return JS_NULL;
 	}
+	thread = node_window(thread, node);
 	box = layout_current(thread) ? box_for_node(node) : NULL;
 	loose = box == NULL ? html_loose_image(node) : NULL;
 	if (loose != NULL) {
@@ -32396,6 +32462,7 @@ static JSValue win_vita_offset(JSContext *ctx, JSValueConst this_val,
 	node = JS_GetOpaque(argv[0], node_class_id);
 	if (node == NULL)
 		return JS_NULL;
+	thread = node_window(thread, node);
 	layout_flush_node(thread, node);
 	if (!layout_current(thread))
 		return JS_NULL;

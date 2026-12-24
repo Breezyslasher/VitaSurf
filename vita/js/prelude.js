@@ -2475,7 +2475,7 @@ function csState(cs){
   s.full=undefined;s.more=true;s.names=undefined;
   /* nothing is said of an element that is not in the document, and code
      tests the value it gets back */
-  s.off=s.ps===''||!!s.el&&s.el.isConnected===false;}
+  s.off=s.ps===''||!!s.el&&NV.__vitaConnected(s.el,2)===false;}
  return s;}
 function csMore(s,k){
  var el=s.el,m;
@@ -5481,7 +5481,10 @@ Object.defineProperty(P,'shadowRoot',{configurable:true,get:function(){
 /* a shadow root's host; nothing else has one but a link (below) */
 Object.defineProperty(P,'host',{configurable:true,get:function(){
  return this.nodeType===11?shadowHost(this)||undefined:undefined;}});
-Object.defineProperty(P,'isConnected',{configurable:true,get:function(){return ceInDoc(this);}});
+/* in any document, a frame's or one no window shows among them */
+Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
+ if(this===D||ceInDoc(this))return true;
+ return !!ceConn&&this.nodeType!==undefined&&(this.nodeType===9||ceConn(this,1));}});
 /* A shadow root's <style>, once per text (VitaSurf). With shadow DOM as
  * light DOM, every component that puts a style in its shadow root put a
  * <style> into the page, and NetSurf parsed each as its own sheet and
@@ -10947,7 +10950,11 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){
   if(!/(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')||''))return null;
   /* a disabled link has none, and another once it is not (VitaSurf) */
   if(this.hasAttribute('disabled')){sheetOf.delete(this);return null;}}
- return inDoc(this)?elementSheet(this):null;}});
+ if(inDoc(this))return elementSheet(this);
+ /* one this page made that is in a frame's: that window's sheet for it */
+ if(NV.__vitaConnected(this,2)){var l=this.ownerDocument.styleSheets,i;
+  for(i=0;i<l.length;i++)if(l[i].ownerNode===this)return l[i];}
+ return null;}});
 /* a STYLE's disabled is its sheet's, not an attribute (VitaSurf) */
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'disabled'),get=d.get,set=d.set;

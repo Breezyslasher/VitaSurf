@@ -108,3 +108,7 @@ A property way remembers shapes and, for a prototype's value, its address, so an
 An interrupt (the budget, Circle, the site test) is thrown as an error no `catch` may take, marked on the error object. With no memory for the object, or for its backtrace, `null` or "out of memory" was thrown in its place, a page's `catch` took it, and the browser was held for good. The runtime says it now (`rt->interrupted`), until the exception is taken by C. `tests/js/run.sh`, which has QuickJS alone.
 
 A method's bytecode compiled ahead of the first function made of it, on a compile thread, keeps that it needs its home object (`js_lazy_compile`, patch 0939): a private method of more than 128 characters, in any script long enough for a compile thread, had none, and each call of it was a TypeError, "not an object". figma.com showed its error page. The bytecode format's number went up with it, and what an older build wrote is compiled again. `tests/js/private-methods-ahead.html`.
+
+## Out of memory at every point
+
+`tests/js/oom-test.c` runs eleven scripts with the memory limit raised 16 bytes at a time until 64 runs in a row have enough, under AddressSanitizer: some 11,000 runs in half a minute. It found (patch 0943) two frees too many where a page's own `Error.prepareStackTrace` is told of an error, which ended the browser on booking.com; a read through an empty buffer in the parser's fold of literal arrays; and four leaks. Add a script there for a feature that allocates in C.

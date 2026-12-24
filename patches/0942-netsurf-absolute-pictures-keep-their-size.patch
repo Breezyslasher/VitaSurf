@@ -1,0 +1,34 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 3a632cb..4e7755e 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -9533,7 +9533,7 @@ layout_absolute(struct box *box,
+ {
+ 	int static_left, static_top;  /* static position */
+ 	int top, right, bottom, left;
+-	int width, height, max_width, min_width;
++	int width, height, max_width, min_width, max_height, min_height;
+ 	int *margin = box->margin;
+ 	int *padding = box->padding;
+ 	struct box_border *border = box->border;
+@@ -9588,10 +9588,19 @@ layout_absolute(struct box *box,
+ 	box->float_container = containing_block;
+ 	layout_find_dimensions(&content->unit_len_ctx, available_width, -1,
+ 			box, box->style, &width, &height,
+-			&max_width, &min_width, 0, 0,
++			&max_width, &min_width, &max_height, &min_height,
+ 			margin, padding, border);
+ 	box->float_container = NULL;
+ 
++	/* a picture has its own size, whatever its insets leave it (CSS 2.1
++	 * 10.3.8, 10.6.5) (VitaSurf): one held to both sides had been
++	 * stretched between them, so that Discord's figures, kept at their
++	 * box's bottom by a margin, were as tall as the box */
++	if (layout_has_intrinsic(box))
++		layout_get_object_dimensions(box, &width, &height,
++				min_width, max_width, min_height, max_height,
++				layout_ratio_only_width(box, available_width));
++
+ 	/* the room it has is what its insets leave, or its static position
+ 	 * does of the containing block, on the side it grows to, or on the
+ 	 * nearer side twice (VitaSurf): a menu opened near the right edge had

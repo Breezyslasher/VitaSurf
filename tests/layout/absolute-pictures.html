@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<!-- Pictures, canvases and drawings held to the sides of their containing block keep their own size. The expected lines are Chrome's. -->
+
+<script>var out=[];function note(s){if(!/^(16|18) /.test(s))out.push(s);}</script>
+<style>.w{position:relative;width:200px;height:200px;margin-bottom:20px}img,svg,canvas{position:absolute}</style>
+<script>
+var gif=(function(){var c=document.createElement('canvas');c.width=60;c.height=90;c.getContext('2d').fillRect(0,0,9,9);return c.toDataURL()})();
+var st=['top:0;bottom:-6px;left:-23px;max-width:40px','inset:auto auto -6px -23px;max-width:40px','inset:0','inset:0;margin:auto','inset:0 auto 0 0;margin:auto 0 0','inset:0;margin-top:auto','top:0;bottom:0;max-width:30px','top:0;bottom:0;width:30px','top:0;bottom:0;width:30px;margin-top:auto','inset:0;height:50px;margin:auto','inset:0;width:100%','inset:0;width:100%;height:100%','top:0;bottom:-6px;left:-23px;margin-top:auto;max-width:40px;height:auto','inset:0;max-height:50px','inset:0;object-fit:cover','top:0;bottom:0;right:0;min-width:120px','inset:0;width:fit-content;margin:auto','inset:0;align-self:end','inset:0;align-self:stretch','inset:0;width:50%;height:auto','inset:0 0 auto;max-width:100%;width:100%'];
+st.forEach(function(s){document.write('<div class=w><img style="'+s+'" src="'+gif+'"><canvas width=60 height=90 style="'+s+'"></canvas><svg width=60 height=90 style="'+s+'"><rect width=2 height=2 /></svg><svg viewBox="0 0 2 3" style="'+s+'"><rect width=2 height=2 /></svg></div>')});
+onload=function(){[].forEach.call(document.querySelectorAll('.w'),function(w,i){var a=w.getBoundingClientRect();note(''+i+' '+[].map.call(w.children,function(e){var r=e.getBoundingClientRect();return Math.round(r.width)+'x'+Math.round(r.height)+'@'+Math.round(r.left-a.left)+','+Math.round(r.top-a.top)}).join(' '))})}</script>
+<script>setTimeout(function(){var want=[
+ "0 40x60@-23,0 40x60@-23,0 40x90@-23,0 40x60@-23,0",
+ "1 40x60@-23,146 40x60@-23,146 40x90@-23,116 40x60@-23,146",
+ "2 60x90@0,0 60x90@0,0 60x90@0,0 200x300@0,0",
+ "3 60x90@70,55 60x90@70,55 60x90@70,55 200x300@0,-50",
+ "4 60x90@0,110 60x90@0,110 60x90@0,110 200x300@0,-100",
+ "5 60x90@0,110 60x90@0,110 60x90@0,110 200x300@0,-100",
+ "6 30x45@0,0 30x45@0,0 30x90@0,0 30x45@0,0",
+ "7 30x45@0,0 30x45@0,0 30x90@0,0 30x45@0,0",
+ "8 30x45@0,155 30x45@0,155 30x90@0,110 30x45@0,155",
+ "9 33x50@83,75 33x50@83,75 60x50@70,75 33x50@83,75",
+ "10 200x300@0,0 200x300@0,0 200x90@0,0 200x300@0,0",
+ "11 200x200@0,0 200x200@0,0 200x200@0,0 200x200@0,0",
+ "12 40x60@-23,146 40x60@-23,146 40x60@-23,146 40x60@-23,146",
+ "13 33x50@0,0 33x50@0,0 60x50@0,0 33x50@0,0",
+ "14 60x90@0,0 60x90@0,0 60x90@0,0 200x300@0,0",
+ "15 120x180@80,0 120x180@80,0 120x90@80,0 200x300@0,0",
+ "17 60x90@0,110 60x90@0,110 60x90@0,110 200x300@0,0",
+ "19 100x150@0,0 100x150@0,0 100x150@0,0 100x150@0,0",
+ "20 200x300@0,0 200x300@0,0 200x90@0,0 200x300@0,0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},900);</script>

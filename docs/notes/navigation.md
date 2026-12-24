@@ -136,3 +136,9 @@ A script that runs for seconds holds the scheduler, and what the page before it 
 ## Frames with nothing to show (patch 0935)
 
 A frame whose page fails has an empty error page, with no background, so what is behind it shows: a blocked advert had had NetSurf's error form in the middle of the page (`fetch_about_query_fetcherror_handler`, told by a `frame` part). A frame with no page yet paints nothing (`browser_window_redraw`): it had filled everything it could reach with white, and an invisible frame over stripe.com hid it. A `src` of `javascript:` is a blank page of the frame's own that runs the address (`frame_script_page` in `frame_doc.c`) and writes the string it gives; the page's policy is asked as for an inline script. `tests/paint/failed-frames.html`, `tests/js/javascript-frames.html`.
+
+## Nodes moved between a page and its frame
+
+A node a page makes and puts into its frame's document keeps the page's prototypes, so the page's natives are asked about it. `node_window` in `qjs.c` finds the window whose document it is in now, for what reads a layout or a style and for what notes a change (`mark_tree_dirty`, `mark_attr_dirty`, `mark_text_dirty`); they had asked and marked the page, where it has no box. A page a node leaves for another's is built again whole (`left_other_page`), since the change of one child reads the node's box, which may be the new page's by then. `isConnected` is of whatever document the node is in.
+
+A STYLE stays in the list of the page that made it, for it may come back, but counts there only while it is in that page's document (`css_node_connected`). Airbnb makes one, `div { width: 1rem }`, for a hidden frame that tells it when the browser's font size changes, and the whole page was 16 pixels wide. A mutation observer of the page's on the frame's document is still told only of what the page's own nodes do. Patch 0941, `tests/css/styles-across-documents.html`, `tests/js/adopted-into-a-frame.html`.

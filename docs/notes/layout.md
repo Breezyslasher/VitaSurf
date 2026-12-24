@@ -323,3 +323,17 @@ A `ch` is the advance of the font's own "0" and an `ex` the height of its "x" (`
 ### A block inside a link (patch 0937)
 
 A block in an inline is its paragraph's child, with a line each side that holds the empty start and end of the link. Such a line has no height and margins go through it (`layout_minmax_line`), unless the inline has a margin, padding or border there: the margins of a `display: block` picture in a link had stayed in its paragraph. `tests/layout/block-in-inline-margins.html`. Not done: a line of an empty inline with a border should still be a line high.
+
+## Shares of a height that aspect-ratio gives
+
+What is inside a box takes its percentage heights, least and greatest heights and offsets from the height its `aspect-ratio` gives it (`RATIO_HEIGHT` beside `ABS_HEIGHT` in `layout_find_dimensions`, `layout_apply_minmax_height` and the table's), held to the box's own limits first. They had been automatic, so Airbnb's photographs, `height: 100%` in a card of ratio 20/19, were as tall as each picture. Patch 0941, `tests/layout/aspect-ratio-shares.html` (84 cases, 71 of which the build before fails).
+
+- A grid item with a ratio had none at all: it takes its column's width, its height from that, and is not stretched, as Chromium has it. An explicit `align-self: stretch`, which Chromium does stretch, making the width from the height, is not told apart from the initial value.
+- A flex or grid container with a ratio had been as tall as its items: `layout_flex` and `layout_grid` give it the ratio's height before placing them, and grow it where they do not fit.
+- An absolute box between a left and a right takes its height from the width they make.
+- With width and height both automatic, a least or greatest height goes through the ratio to the width (`layout_ratio_limits`).
+- Not done: what a ratio adds to the least width of a grid's column or a column flex item's cross size.
+
+An absolute or fixed picture, canvas, video or drawing has its own size whatever its insets leave it (CSS 2.1 10.3.8 and 10.6.5, `layout_absolute`, patch 0942): one held to a top and a bottom had been stretched between them, so Discord's figures, kept at their box's bottom by `margin-top: auto`, were as tall as the box. `tests/layout/absolute-pictures.html`.
+
+A height that was asked for makes an automatic width through the ratio in normal flow too (patch 0944, at the end of `layout_find_dimensions`, and in `layout_minmax_block` for what it gives its container): that had been kept to floats, inline blocks and absolute boxes, on a reading of CSS Sizing 4 that Chrome does not share, so a round button of `height: 44px; aspect-ratio: 1; display: flex` was as wide as the page. No less than its content needs (`layout_ratio_least`), and not where a column of a flex container stretches it (`layout_flex_stretched_across`). A row of a given height that stretches an item makes its width so as well, a column's grown item its width where it is not stretched, and an absolute box's top and bottom its width where it has no left and right. Two answers of `tests/layout/aspect-ratio-auto-width.html` were said to be Chrome's and were not. `tests/layout/aspect-ratio-widths.html`, 35 cases.
