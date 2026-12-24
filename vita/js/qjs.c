@@ -25535,14 +25535,20 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 	}
 	box_at_point_limit = NULL;
 
-	/* the nearest ancestor that is an element, as the spec asks */
-	while (found != NULL && found->node == NULL) {
-		found = found->parent;
+	/* the nearest ancestor that is an element, as the spec asks, or
+	 * the inline whose text or ::before it is, beside it in the line
+	 * (VitaSurf) */
+	for (box = NULL; found != NULL && found->node == NULL;
+			found = found->parent) {
+		if (box_beside_line(found))
+			box = found;
 	}
 	if (found == NULL) {
 		return JS_NULL;
 	}
-	node = found->node;
+	node = box != NULL ? box_line_node(box) : NULL;
+	if (node == NULL)
+		node = found->node;
 
 	return wrap_node(ctx, node);
 }

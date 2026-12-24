@@ -1,0 +1,415 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 43b3e29..20295a5 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -584,7 +584,8 @@ bool css__custom_root_get(lwc_string *name, const css_token **tokens,
+ {
+ 	struct css_custom_prop *p = findCustomProp(name);
+ 
+-	if (p == NULL || p->n == 0)
++	if (p == NULL || css__custom_wide(p->tokens, p->n) !=
++			CSS__CUSTOM_VALUE)
+ 		return false;
+ 	*tokens = p->tokens;
+ 	*n_tokens = p->n;
+@@ -884,7 +885,9 @@ static css_error deferDeclaration(css_rule *rule, lwc_string *property,
+ 	}
+ 
+ 	n = (uint32_t) (end - ctx);
+-	if (n == 0) {
++	/* a custom property's value may be nothing at all: Tailwind's
++	 * placeholders are, each until some class fills it in (VitaSurf) */
++	if (n == 0 && custom == NULL) {
+ 		return CSS_OK;
+ 	}
+ 
+@@ -914,7 +917,7 @@ static css_error deferDeclaration(css_rule *rule, lwc_string *property,
+ 	d->important = important;
+ 	d->at = (rs->style != NULL) ? rs->style->used : 0;
+ 	d->n_tokens = n;
+-	d->tokens = malloc(n * sizeof(css_token));
++	d->tokens = malloc((n > 0 ? n : 1) * sizeof(css_token));
+ 	if (d->tokens == NULL) {
+ 		if (d->property != NULL)
+ 			lwc_string_unref(d->property);
+@@ -967,8 +970,9 @@ static css_error storeCustomProperty(lwc_string *name,
+ 		end--;
+ 	n = (uint32_t)(end - ctx);
+ 
+-	tokens = n > 0 ? malloc(n * sizeof(css_token)) : NULL;
+-	if (n > 0 && tokens == NULL)
++	/* never NULL: a value of no tokens is a value (VitaSurf) */
++	tokens = malloc((n > 0 ? n : 1) * sizeof(css_token));
++	if (tokens == NULL)
+ 		return CSS_NOMEM;
+ 	for (i = 0; i < (int32_t) n; i++)
+ 		copyToken(&tokens[i], parserutils_vector_peek(vector, ctx + i));
+@@ -1066,6 +1070,7 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 	for (i = 0; i < n; i++) {
+ 		const css_token *t = &tokens[i];
+ 		uint32_t j, nest, name_at, fb_from, fb_to;
++		bool has_fb = false;
+ 		const css_custom_entry *ent;
+ 		const css_registered_prop *reg;
+ 		struct css_custom_prop *p;
+@@ -1073,6 +1078,19 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 		bool is_env;
+ 
+ 		if (!tokenIsVar(t)) {
++			/* an empty value leaves the spaces either side of it,
++			 * which are one, and none at the start */
++			if (out != NULL && t->type == CSS_TOKEN_S) {
++				size_t len = 0;
++				const css_token *last;
++
++				parserutils_vector_get_length(out, &len);
++				last = (len == 0) ? NULL :
++					parserutils_vector_peek(out,
++							(int32_t) len - 1);
++				if (last == NULL || last->type == CSS_TOKEN_S)
++					continue;
++			}
+ 			if (out != NULL &&
+ 					parserutils_vector_append(out,
+ 						(void *) t) != PARSERUTILS_OK)
+@@ -1097,6 +1115,7 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 			while (j < n && tokens[j].type == CSS_TOKEN_S)
+ 				j++;
+ 			fb_from = j;
++			has_fb = true; /* it may be empty, "var(--x,)" */
+ 			nest = 0;
+ 			while (j < n) {
+ 				if (tokens[j].type == CSS_TOKEN_FUNCTION ||
+@@ -1116,7 +1135,7 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 		i = j; /* the loop's i++ steps past ')' */
+ 
+ 		if (is_env) {
+-			if (fb_to > fb_from) {
++			if (has_fb) {
+ 				error = appendSubstituted(c, &tokens[fb_from],
+ 						fb_to - fb_from, out, depth + 1,
+ 						map);
+@@ -1164,15 +1183,24 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 			p = (ent == NULL) ?
+ 				findCustomProp(tokens[name_at].idata) : NULL;
+ 		}
++		/* set to initial, it is as if it had never been: Bootstrap's
++		 * tables have each of their colours so, for the fallbacks
++		 * to say (VitaSurf) */
++		if (ent != NULL && ent->wide != CSS__CUSTOM_VALUE)
++			ent = NULL;
++		if (p != NULL && css__custom_wide(p->tokens, p->n) !=
++				CSS__CUSTOM_VALUE)
++			p = NULL;
+ 		/* what this var() resolved to, for the compile cache */
+-		substNote(c, (p != NULL && p->n > 0) ? (uintptr_t) p->tokens :
++		substNote(c, (p != NULL) ? (p->n > 0 ?
++					(uintptr_t) p->tokens : 2) :
+ 				(ent != NULL) ? (ent->key != 0 ? ent->key :
+ 					(uintptr_t) ent->tokens) :
+ 				(reg != NULL && reg->n_initial > 0) ?
+ 					(uintptr_t) reg->initial :
+-				(fb_to > fb_from) ? (uintptr_t) &tokens[fb_from] :
++				has_fb ? (uintptr_t) &tokens[fb_from] :
+ 				(uintptr_t) 1);
+-		if (p != NULL && p->n > 0) {
++		if (p != NULL) {
+ 			/*
+ 			 * The value came from the document's table, so
+ 			 * this sheet now reads differently under another
+@@ -1184,14 +1212,29 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 			error = appendSubstituted(c, p->tokens, p->n, out,
+ 					depth + 1, map);
+ 		} else if (ent != NULL) {
++			size_t before = 0, after = 0;
++
++			if (out != NULL)
++				parserutils_vector_get_length(out, &before);
+ 			error = appendSubstituted(c, ent->tokens,
+ 					ent->n_tokens, out, depth + 1, map);
++			/* one that comes to nothing valid is as one unset */
++			if (error == CSS_INVALID && has_fb) {
++				if (out != NULL)
++					parserutils_vector_get_length(out,
++							&after);
++				for (; after > before; after--)
++					parserutils_vector_remove_last(out);
++				error = appendSubstituted(c, &tokens[fb_from],
++						fb_to - fb_from, out,
++						depth + 1, map);
++			}
+ 		} else if (reg != NULL && reg->n_initial > 0) {
+ 			/* the registered initial value comes before the
+ 			 * fallback: the property is never unset */
+ 			error = appendSubstituted(c, reg->initial,
+ 					reg->n_initial, out, depth + 1, map);
+-		} else if (fb_to > fb_from) {
++		} else if (has_fb) {
+ 			error = appendSubstituted(c, &tokens[fb_from],
+ 					fb_to - fb_from, out, depth + 1, map);
+ 		} else {
+@@ -1882,7 +1925,7 @@ static bool supportsDeclaration(css_language *c,
+ 	parserutils_vector *value = NULL;
+ 	int32_t inner;
+ 	int i, depth = 0;
+-	bool ok = false;
++	bool ok = false, custom;
+ 
+ 	consumeWhitespace(vector, ctx);
+ 	ident = parserutils_vector_iterate(vector, ctx);
+@@ -1894,16 +1937,22 @@ static bool supportsDeclaration(css_language *c,
+ 		return false;
+ 	consumeWhitespace(vector, ctx);
+ 
+-	for (i = FIRST_PROP; i <= LAST_PROP; i++) {
+-		bool match = false;
++	/* a custom property takes any value: "@supports (--css: variables)"
++	 * is how a sheet asks for custom properties at all (VitaSurf) */
++	custom = isCustomPropertyName(ident->idata);
++	if (custom == false) {
++		for (i = FIRST_PROP; i <= LAST_PROP; i++) {
++			bool match = false;
+ 
+-		if (lwc_string_caseless_isequal(ident->idata, c->strings[i],
+-				&match) == lwc_error_ok && match)
+-			break;
++			if (lwc_string_caseless_isequal(ident->idata,
++					c->strings[i], &match) ==
++					lwc_error_ok && match)
++				break;
++		}
++		if (i > LAST_PROP)
++			return false;
++		handler = property_handlers[i - FIRST_PROP];
+ 	}
+-	if (i > LAST_PROP)
+-		return false;
+-	handler = property_handlers[i - FIRST_PROP];
+ 
+ 	/* The value alone, as a declaration's handler is given it: one
+ 	 * that reads to the end of its tokens had met the closing bracket
+@@ -1932,6 +1981,11 @@ static bool supportsDeclaration(css_language *c,
+ 			break;
+ 		}
+ 	}
++	/* nor is a value with a var() known until an element has it */
++	if (t != NULL && (custom || vectorHasVar(value, 0))) {
++		parserutils_vector_destroy(value);
++		return true;
++	}
+ 	if (t == NULL || css__stylesheet_style_create(c->sheet, &style) !=
+ 			CSS_OK) {
+ 		parserutils_vector_destroy(value);
+diff --git a/src/parse/parse.c b/src/parse/parse.c
+index c9396f6..0c3869c 100644
+--- a/src/parse/parse.c
++++ b/src/parse/parse.c
+@@ -8,6 +8,7 @@
+ #include <assert.h>
+ #include <ctype.h>
+ #include <stdbool.h>
++#include <string.h>
+ 
+ #include <libwapcaplet/libwapcaplet.h>
+ 
+@@ -1808,6 +1809,24 @@ css_error parseProperty(css_parser *parser)
+ 	return done(parser);
+ }
+ 
++/**
++ * Whether the declaration being read is of a custom property, --name
++ * (VitaSurf)
++ */
++static bool declares_custom(const css_parser *parser)
++{
++	const css_token *token;
++	int32_t ctx = 0;
++
++	do {
++		token = parserutils_vector_iterate(parser->tokens, &ctx);
++	} while (token != NULL && token->type == CSS_TOKEN_S);
++
++	return token != NULL && token->type == CSS_TOKEN_IDENT &&
++			lwc_string_length(token->idata) > 2 &&
++			strncmp(lwc_string_data(token->idata), "--", 2) == 0;
++}
++
+ css_error parseValue1(css_parser *parser)
+ {
+ 	enum { Initial = 0, AfterValue = 1 };
+@@ -1837,8 +1856,10 @@ css_error parseValue1(css_parser *parser)
+ 				lwc_string_length(token->idata) == 1 &&
+ 				(lwc_string_data(token->idata)[0] == ';' ||
+ 				lwc_string_data(token->idata)[0] == '}')) {
+-			/* Parse error */
+-			parser->parseError = true;
++			/* a custom property may have an empty value
++			 * (VitaSurf); any other property is an error */
++			if (!declares_custom(parser))
++				parser->parseError = true;
+ 
+ 			return done(parser);
+ 		}
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 153e255..b5208a3 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -4519,7 +4519,9 @@ static bool custom_emit(const css_computed_style *style,
+ 				return false;
+ 			if (style->custom != NULL)
+ 				ent = css__custom_map_get(style->custom, name);
+-			if (ent != NULL) {
++			if (ent != NULL && ent->wide != CSS__CUSTOM_VALUE) {
++				vt = NULL;
++			} else if (ent != NULL) {
+ 				vt = ent->tokens;
+ 				vn = ent->n_tokens;
+ 			} else if (!css__custom_root_get(name, &vt, &vn)) {
+@@ -4627,7 +4629,9 @@ css_error css_computed_custom_property(const css_computed_style *style,
+ 
+ 	if (style->custom != NULL)
+ 		ent = css__custom_map_get(style->custom, name);
+-	if (ent != NULL) {
++	if (ent != NULL && ent->wide != CSS__CUSTOM_VALUE) {
++		return CSS_PROPERTY_NOT_SET;
++	} else if (ent != NULL) {
+ 		t = ent->tokens;
+ 		n = ent->n_tokens;
+ 	} else if (!css__custom_root_get(name, &t, &n)) {
+diff --git a/src/select/custom.c b/src/select/custom.c
+index 9502cb2..e55c061 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -6,6 +6,7 @@
+ 
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include "select/custom.h"
+ 
+@@ -232,6 +233,42 @@ static css_custom_entry *_find_own(const css_custom_map *map,
+ 	}
+ }
+ 
++/* exported interface documented in select/custom.h */
++enum css__custom_wide css__custom_wide(const css_token *tokens, uint32_t n)
++{
++	static const struct {
++		const char *name;
++		enum css__custom_wide wide;
++	} words[] = {
++		{ "initial", CSS__CUSTOM_INITIAL },
++		{ "inherit", CSS__CUSTOM_INHERIT },
++		{ "unset", CSS__CUSTOM_INHERIT },
++		{ "revert", CSS__CUSTOM_INHERIT },
++		{ "revert-layer", CSS__CUSTOM_INHERIT }
++	};
++	const css_token *word = NULL;
++	uint32_t i;
++
++	for (i = 0; i < n; i++) {
++		if (tokens[i].type == CSS_TOKEN_S)
++			continue;
++		if (tokens[i].type != CSS_TOKEN_IDENT || word != NULL)
++			return CSS__CUSTOM_VALUE;
++		word = &tokens[i];
++	}
++	for (i = 0; word != NULL && word->idata != NULL &&
++			i < sizeof(words) / sizeof(words[0]); i++) {
++		if (lwc_string_length(word->idata) == strlen(words[i].name) &&
++				strncasecmp(lwc_string_data(word->idata),
++					words[i].name,
++					strlen(words[i].name)) == 0)
++			return words[i].wide;
++	}
++	return CSS__CUSTOM_VALUE;
++}
++
++/* one that is set to be its parent's is; one set to initial is given, for
++ * its reader to take as none */
+ const css_custom_entry *css__custom_map_get(const css_custom_map *map,
+ 		lwc_string *name)
+ {
+@@ -242,7 +279,7 @@ const css_custom_entry *css__custom_map_get(const css_custom_map *map,
+ 	for (; map != NULL; map = map->parent) {
+ 		const css_custom_entry *e = _find_own(map, name);
+ 
+-		if (e != NULL)
++		if (e != NULL && e->wide != CSS__CUSTOM_INHERIT)
+ 			return e;
+ 	}
+ 
+@@ -384,6 +421,7 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 	e->n_tokens = n_tokens;
+ 	e->specificity = specificity;
+ 	e->important = important;
++	e->wide = css__custom_wide(e->tokens, n_tokens);
+ 	(*map)->sig_valid = false;
+ 
+ 	return CSS_OK;
+diff --git a/src/select/custom.h b/src/select/custom.h
+index 0c1f621..02ffeed 100644
+--- a/src/select/custom.h
++++ b/src/select/custom.h
+@@ -40,6 +40,7 @@ typedef struct css_custom_entry {
+ 	 * which live as long as the sheet and are named by address. */
+ 	struct css_custom_inline *inl;
+ 	uintptr_t key;
++	uint8_t wide;		/**< css__custom_wide() of its tokens */
+ } css_custom_entry;
+ 
+ typedef struct css_custom_map {
+@@ -82,6 +83,16 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+  *
+  * \return the entry, or NULL when nothing declared it
+  */
++/** A custom property set to one of the keywords every property takes
++ * (VitaSurf). */
++enum css__custom_wide {
++	CSS__CUSTOM_VALUE,	/**< it is not */
++	CSS__CUSTOM_INITIAL,	/**< it has none, whatever is above it */
++	CSS__CUSTOM_INHERIT	/**< its parent's, as revert comes to here */
++};
++
++enum css__custom_wide css__custom_wide(const css_token *tokens, uint32_t n);
++
+ const css_custom_entry *css__custom_map_get(const css_custom_map *map,
+ 		lwc_string *name);
+ 
+diff --git a/src/select/select.c b/src/select/select.c
+index 0d4502e..f56d2a8 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -5202,6 +5202,31 @@ static bool select_pseudo_other(const css_select_state *state,
+ 		*pseudo_element = CSS_PSEUDO_ELEMENT_PLACEHOLDER;
+ 		return true;
+ 	}
++	/*
++	 * The parts of a slider and of a progress bar, for one the page draws
++	 * itself. Neither has a first line or a first letter, so its track is
++	 * kept as the one and its thumb, or how far it is, as the other: a
++	 * place of their own would be cleared for every element selected.
++	 */
++	if (lwc_is(el, "input")) {
++		if (lwc_is(name, "-webkit-slider-runnable-track")) {
++			*pseudo_element = CSS_PSEUDO_ELEMENT_FIRST_LETTER;
++			return true;
++		}
++		if (lwc_is(name, "-webkit-slider-thumb")) {
++			*pseudo_element = CSS_PSEUDO_ELEMENT_FIRST_LINE;
++			return true;
++		}
++	} else if (lwc_is(el, "progress")) {
++		if (lwc_is(name, "-webkit-progress-bar")) {
++			*pseudo_element = CSS_PSEUDO_ELEMENT_FIRST_LETTER;
++			return true;
++		}
++		if (lwc_is(name, "-webkit-progress-value")) {
++			*pseudo_element = CSS_PSEUDO_ELEMENT_FIRST_LINE;
++			return true;
++		}
++	}
+ 	return false;
+ }
+ 

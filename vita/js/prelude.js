@@ -10344,9 +10344,11 @@ function parseDecls(t,quirks){
  splitDecls(t).forEach(function(d){
   var i=d.indexOf(':');if(i<0)return;
   var n=d.slice(0,i).trim(),v=d.slice(i+1).trim(),pr='',m;
-  if(!n||!v)return;
-  if(v.indexOf('!')>=0&&(m=/!\s*important$/i.exec(v))){pr='important';v=v.slice(0,m.index).trim();if(!v)return;}
+  if(!n)return;
+  if(v.indexOf('!')>=0&&(m=/!\s*important$/i.exec(v))){pr='important';v=v.slice(0,m.index).trim();}
   if(n.charCodeAt(0)!==45||n.charCodeAt(1)!==45){
+   /* only a custom property may be set to nothing */
+   if(!v)return;
    n=styleAttrName(n);
    if(n===null)return;
    /* a length without its unit is pixels in a quirks mode attribute */
@@ -10373,7 +10375,7 @@ function styleOf(e){
 function declText(d){
  if(d[3]!==undefined)return d[3];
  var v=closeValue(d[1]);
- return d[3]=d[0]+': '+(v===null?d[1]:v)+(d[2]?' !'+d[2]:'')+';';}
+ return d[3]=d[0]+':'+(v===null?' '+d[1]:/^\s*$/.test(v)?' ':' '+v)+(d[2]?' !'+d[2]:'')+';';}
 CSSStyleDeclaration.prototype._d=function(){
  return this._e?styleOf(this._e):(this._own||(SH===null&&shInit(),this._own=newDecls()));};
 function styleWrite(st,c,text){
@@ -14211,8 +14213,8 @@ W.CSS.supports=function(a,b){
  if(typeof NV.__vitaCSSSupports!=='function')return false;
  if(arguments.length>=2){
   var p=String(a),v=String(b);
-  /* a custom property takes any value that is not empty */
-  if(/^--/.test(p))return /\S/.test(v);
+  /* a custom property takes any value, but '' is not one */
+  if(/^--/.test(p))return v!==''&&closeValue(v)!==null;
   return NV.__vitaCSSSupports('('+p+':'+v+')');}
  var c=String(a);
  return NV.__vitaCSSSupports(c)||NV.__vitaCSSSupports('('+c+')');};

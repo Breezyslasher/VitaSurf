@@ -1,0 +1,44 @@
+<!DOCTYPE html><meta charset=utf-8><title>Sliders and progress bars a page draws</title>
+<!-- The track, thumb, bar and value of a control with appearance: none, and an inset shadow whose spread closes its hole
+     The points and colours are Chrome's. -->
+<!-- painted: 104,87=#808080 131,90=#808080 26,87=#008000 76,96=#808080 64,91=#008000 84,88=#808080
+  35,94=#008000 142,97=#808080 57,27=#0075ff 96,96=#808080 116,95=#808080 17,97=#008000
+  283,88=#eeeeee 161,97=#808080 298,87=#eeeeee 209,22=#cccccc 212,91=#6622cc 251,88=#6622cc
+  242,26=#cc0000 266,22=#cccccc 226,23=#cccccc 225,89=#6622cc 294,23=#cccccc 200,88=#6622cc
+  389,93=#008000 442,91=#808080 439,29=#00a2c3 322,90=#eeeeee 335,87=#eeeeee 394,29=#008ef1
+  318,23=#cccccc 417,94=#008000 429,87=#008000 401,87=#008000 409,31=#0095e2 337,22=#cccccc
+  513,96=#808080 493,40=#fefefe 480,96=#808080 473,20=#fefefe 581,29=#0075ff 511,32=#00c47a
+  467,94=#808080 525,29=#00c96b 497,86=#808080 583,91=#0075ff 525,88=#808080 598,29=#0075ff
+  690,28=#efefef 657,30=#efefef 634,27=#0075ff 615,28=#0075ff 650,92=#efefef 614,91=#0075ff
+  709,30=#efefef 676,30=#efefef 697,91=#efefef 677,92=#efefef 633,92=#efefef 643,33=#0075ff
+  822,91=#ffffdd 804,90=#008800 762,95=#008800 877,89=#ffffdd 776,87=#008800 847,87=#ffffdd
+  859,90=#ffffdd 792,93=#008800 820,33=#0075ff 893,95=#ffffdd 833,96=#ffffdd 826,24=#0075ff
+  53,239=#cccccc 118,219=#cccccc 17,209=#cccccc 72,227=#cccccc 10,220=#cccccc 107,247=#cccccc
+  36,216=#cccccc 10,235=#cccccc 142,239=#cccccc 43,228=#cccccc 133,222=#cccccc 102,206=#cccccc
+  279,204=#eeb2b2 238,216=#eeb2b2 269,238=#eeb2b2 168,218=#cccccc 287,242=#eeb2b2 273,219=#eeb2b2
+  298,229=#eeb2b2 216,151=#cccccc 222,213=#eeb2b2 232,206=#eeb2b2 245,227=#eeb2b2 251,218=#eeb2b2
+  366,209=#eeb2b2 351,223=#eeb2b2 332,228=#eeb2b2 320,221=#eeb2b2 358,233=#eeb2b2 428,160=#009dce
+  335,210=#eeb2b2 343,236=#eeb2b2 348,205=#eeb2b2 320,246=#eeb2b2 310,240=#eeb2b2 405,159=#0093e6
+  479,157=#00b49a 493,160=#00bb8d 589,154=#808080 508,158=#00c07c 514,149=#fcfcfc 525,173=#fefefe
+  597,161=#808080 513,170=#fdfdfd 462,160=#00acab 576,161=#808080 535,164=#fefefe 571,151=#808080
+  647,159=#808080 697,156=#808080 626,160=#808080 675,150=#808080 709,153=#808080 663,159=#808080
+  614,155=#808080 656,150=#808080 636,150=#808080 682,161=#808080 766,154=#eeeeee 842,153=#eeeeee
+  866,153=#eeeeee 854,150=#eeeeee 880,155=#eeeeee 784,155=#eeeeee 821,152=#eeeeee 802,154=#eeeeee
+  890,150=#eeeeee -->
+<style>*{box-sizing:border-box}body{margin:6px;font:14px/20px "DejaVu Sans"}
+.c{float:left;width:180px;height:60px;margin:2px;padding:4px;border:1px solid #ccc}input,progress{width:150px;margin:0;display:block;margin-top:8px}
+.a input{appearance:none;background:transparent}
+.b input{appearance:none;height:4px;background:#ccc;border-radius:2px}.b input::-webkit-slider-thumb{appearance:none;width:16px;height:16px;border-radius:50%;background:#c00}
+.d input{appearance:none;background:none;height:20px}.d input::-webkit-slider-runnable-track{height:6px;background:linear-gradient(90deg,#08f,#0c6);border-radius:3px}.d input::-webkit-slider-thumb{-webkit-appearance:none;width:18px;height:18px;margin-top:-6px;background:#fff;border:2px solid #08f;border-radius:50%;box-shadow:0 1px 4px rgba(0,0,0,.5)}
+.e input::-webkit-slider-thumb{appearance:none;width:10px;height:24px;background:#000}
+.f input::-webkit-slider-runnable-track{background:#fc0;height:10px}
+.g progress{appearance:none}
+.h progress{appearance:none;height:8px}.h progress::-webkit-progress-bar{background:#eee;border-radius:4px}.h progress::-webkit-progress-value{background:#62c;border-radius:4px}
+.i progress{border:0;background:#dde}
+.j progress::-webkit-progress-value{background:red}
+.k progress{appearance:none;border:1px solid #000;border-radius:6px;overflow:hidden;height:14px;background:#ffd}.k progress::-webkit-progress-bar{background:none}.k progress::-webkit-progress-value{background:#080}
+.l input{appearance:none;background:none;border:1px solid red;padding:4px;height:30px}.l input::-webkit-slider-runnable-track{border:2px solid #333;height:16px;padding:0 4px}.l input::-webkit-slider-thumb{appearance:none;width:20px;height:8px;background:#39f;border-radius:2px}
+</style><div class="c a"><input type=range value=30></div><div class="c b"><input type=range value=30></div><div class="c d"><input type=range value=70></div><div class="c e"><input type=range></div><div class="c f"><input type=range></div>
+<div class="c g"><progress value=.4></progress></div><div class="c h"><progress value=.4></progress></div><div class="c i"><progress value=.4></progress></div><div class="c j"><progress value=.4></progress></div><div class="c k"><progress value=.4></progress></div>
+<div class="c l"><input type=range value=100></div><div class="c b"><input type=range value=0></div><div class="c d"><input type=range value=100 disabled></div><div class="c g"><progress></progress></div><div class="c h"><progress></progress></div>
+<div class=c style="box-shadow:inset 0 0 0 9999px rgba(0,0,0,.2)"></div><div class=c style="box-shadow:inset 0 0 0 40px rgba(200,0,0,.3)"></div>

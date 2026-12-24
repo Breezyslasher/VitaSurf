@@ -1,0 +1,50 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Custom property values that are empty, or a wide keyword</title>
+<!-- Tailwind sets its placeholders to nothing and writes var(--x,) for an
+     empty fallback; Bootstrap's tables set theirs to initial. Expected
+     values are Chrome's. -->
+<style>
+*,::before{--ring-inset: ;--blur: ;--none-shadow:0 0 #0000}
+#a{--ring:var(--ring-inset) 0 0 0 calc(2px + 0px) rgb(59 130 246);box-shadow:var(--none-shadow),var(--ring),var(--shadow,0 0 #0000)}
+#b{--blur:blur(8px);filter:var(--blur) var(--brightness,) var(--ring-inset)}
+#c{color:red;color:var(--none,)}
+#d{transform:var(--a,) translateX(5px) var(--b,)}
+#e{--k:initial;color:var(--k,blue)}
+#g{font-variant-numeric:var(--blur) tabular-nums;border:var(--blur) 3px solid var(--blur) red}
+#p{--x:red;--y:1px}#q{--x:initial;--y:inherit}#r{--x:unset}#s{--x:var(--nope)}#t{--x: ;--z:revert}
+#p,#p div{color:var(--x,green)}
+#u{color:red}
+@supports (--css: variables){#u{color:blue}}
+@supports (color:var(--x)){#u{background-color:lime}}
+@supports (nope:var(--x)){#u{color:black}}
+</style>
+<div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=g></div>
+<div id=h style="--in: ;--jn:;box-shadow:var(--in) 0 0 0 3px blue"></div><div id=i></div>
+<div id=p>p<div id=q>q<div id=r>r</div></div><div id=s>s</div><div id=t>t</div></div><div id=u></div>
+<script>
+function T(n,got,want){console.log((got===want?'PASS ':'FAIL ')+n+(got===want?'':': '+got+' not '+want));}
+function E(i){return document.getElementById(i);}
+function G(i){return getComputedStyle(E(i));}
+T('empty value in a shadow',G('a').boxShadow,'rgba(0, 0, 0, 0) 0px 0px 0px 0px, rgb(59, 130, 246) 0px 0px 0px 2px, rgba(0, 0, 0, 0) 0px 0px 0px 0px');
+T('empty value and fallback in a filter',G('b').filter,'blur(8px)');
+T('a value of nothing is invalid',G('c').color,'rgb(0, 0, 0)');
+T('empty fallbacks round a transform',G('d').transform,'matrix(1, 0, 0, 1, 5, 0)');
+T('initial takes the fallback',G('e').color,'rgb(0, 0, 255)');
+T('empty first in a shorthand',G('g').fontVariantNumeric+' '+G('g').border,'tabular-nums 3px solid rgb(255, 0, 0)');
+T('empty in a style attribute',G('h').boxShadow,'rgb(0, 0, 255) 0px 0px 0px 3px');
+T('and its text',E('h').style.length+' '+E('h').style.cssText,'3 --in: ; --jn: ; box-shadow: var(--in) 0 0 0 3px blue;');
+var s=E('i').style;s.setProperty('--w',' ');s.setProperty('--v','');s.boxShadow='var(--w) 0 0 0 1px red';
+T('set by script',G('i').boxShadow+' '+s.length+' '+s.cssText,'rgb(255, 0, 0) 0px 0px 0px 1px 2 --w: ; box-shadow: var(--w) 0 0 0 1px red;');
+s.setProperty('--w','');T('and taken away',G('i').boxShadow+' '+s.length,'none 1');
+function V(i){var c=G(i);return c.color+' ['+c.getPropertyValue('--x')+'] ['+c.getPropertyValue('--y')+'] ['+c.getPropertyValue('--z')+']';}
+T('plain',V('p'),'rgb(255, 0, 0) [red] [1px] []');
+T('initial',V('q'),'rgb(0, 128, 0) [] [1px] []');
+T('unset',V('r'),'rgb(0, 128, 0) [] [1px] []');
+T('of one that is not',V('s'),'rgb(0, 128, 0) [] [1px] []');
+T('empty',V('t'),'rgb(255, 0, 0) [] [1px] []');
+T('@supports',G('u').color+' '+G('u').backgroundColor,'rgb(0, 0, 255) rgb(0, 255, 0)');
+T('CSS.supports',[CSS.supports('--x',''),CSS.supports('(--x:)'),CSS.supports('--x',' '),CSS.supports('--x','a'),
+ CSS.supports('--x',')'),CSS.supports('color','var(--a)'),CSS.supports('nope','var(--a)'),CSS.supports('width','calc(1px + var(--a))')].join(),
+ 'false,true,true,true,false,true,false,true');
+</script>

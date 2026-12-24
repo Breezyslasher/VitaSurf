@@ -1,0 +1,53 @@
+<!DOCTYPE html><meta charset=utf-8><title>More boxes of ::before and ::after</title>
+<!-- Clearfixes, rules, counters, white space, ratios and chevrons made by generated content
+     The points and colours are Chrome's. -->
+<!-- painted: 149,26=#eeeeff 130,43=#eeeeff 69,34=#eeeeff 48,39=#eeeeff 26,30=#9999ff 20,48=#9999ff
+  123,27=#eeeeff 69,53=#eeeeff 78,46=#eeeeff 143,48=#eeeeff 91,32=#eeeeff 92,52=#eeeeff
+  170,32=#eeeeff 173,47=#eeeeff 161,43=#eeeeff 181,26=#eeeeff 780,109=#ff0000 77,196=#eeeeee
+  118,198=#eeeeee 34,224=#eeeeee 55,196=#eeeeee 48,227=#ff0000 104,197=#eeeeee 16,217=#eeeeee
+  53,209=#eeeeee 114,209=#eeeeee 73,207=#eeeeee 96,204=#eeeeee 14,145=#ff6600 428,224=#ddddff
+  411,225=#ddddff 406,204=#ddddff 401,217=#ddddff 414,212=#ddddff 418,195=#ddddff 392,206=#ddddff
+  383,216=#ddddff 438,214=#ddddff 431,204=#ddddff 391,230=#ddddff 396,195=#ddddff 658,218=#00aa00
+  635,218=#00aa00 221,372=#ccffcc 234,362=#ccffcc 294,366=#ccffcc 299,376=#ccffcc 277,377=#ccffcc
+  265,364=#ccffcc 252,369=#ccffcc 201,363=#ccffcc 199,377=#ccffcc 245,377=#ccffcc 258,379=#ccffcc
+  230,379=#ccffcc 429,315=#eeeeee 338,375=#ccffcc 405,282=#eeeeee 434,325=#eeeeee 422,302=#eeeeee
+  432,291=#eeeeee 447,323=#eeeeee 394,323=#eeeeee 359,368=#ccffcc 412,294=#eeeeee 312,373=#ccffcc
+  421,280=#eeeeee 472,282=#eeeeee 486,297=#eeeeee 499,283=#eeeeee 540,281=#eeeeee 509,312=#eeeeee
+  515,284=#eeeeee 525,295=#eeeeee 460,313=#eeeeee 516,301=#eeeeee 530,314=#eeeeee 478,313=#eeeeee
+  460,298=#eeeeee 842,307=#eeeeee 839,288=#eeeeee 823,297=#eeeeee 797,309=#ffc0cb 860,286=#eeeeee
+  815,280=#eeeeee 760,303=#ffc0cb 771,281=#ffc0cb 777,307=#ffc0cb 865,314=#eeeeee 797,289=#ffc0cb
+  867,295=#eeeeee 263,402=#ccffcc 227,400=#ccffcc 279,402=#ccffcc 250,400=#ccffcc 203,401=#ccffcc
+  294,400=#ccffcc 344,400=#ccffcc 359,401=#ccffcc 331,402=#ccffcc 310,402=#ccffcc -->
+<style>*{box-sizing:border-box}body{margin:6px;font:14px/20px "DejaVu Sans";width:940px}
+.c{float:left;width:180px;height:80px;margin:2px;padding:4px;border:1px solid #ccc;overflow:hidden}
+.c b{font-weight:400;font-size:10px;line-height:12px;display:block;color:#666}p{margin:0}
+.a1 p::after{content:" ";display:table;clear:both}.a1 p{background:#eef}.a1 i{float:left;width:30px;height:30px;background:#99f}
+.a2 a::before{content:"[";}.a2 a::after{content:"]"}
+.a3 span::after{content:"\A second";white-space:pre;color:red}
+.a4 p::before{content:"  lots   of  space  "}
+.a5 input+i::before{content:"";display:inline-block;width:14px;height:14px;border:2px solid #888;border-radius:3px;vertical-align:middle;margin-right:4px}
+.a6 p{position:relative;padding-left:12px}.a6 p::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:#f60}
+.a7 p{counter-increment:x}.a7 p::before{content:counter(x) ". "}.a7{counter-reset:x}
+.a8 p{display:flex;gap:6px;align-items:center}.a8 p::before,.a8 p::after{content:"";flex:1;height:1px;background:#888}
+.b1 div{display:flex;justify-content:space-between}.b1 div::before{content:"A"}.b1 div::after{content:"Z"}
+.b2 span{position:relative}.b2 span::after{content:"3";position:absolute;top:-6px;right:-12px;background:red;color:#fff;font-size:10px;line-height:12px;padding:0 3px;border-radius:6px}
+.b3 p{width:120px}.b3 span{position:relative;background:#eee}.b3 span::after{content:"";position:absolute;right:0;bottom:0;width:10px;height:10px;background:red}
+.b4 p::first-letter{color:red;font-size:24px}.b4 p::before{content:"x"}
+.b5 div{width:60px;height:40px;background:#ddf;position:relative}.b5 div::before{content:"";position:absolute;inset:4px;border:2px dashed #00f}
+.b6 p{text-align:center}.b6 p::after{content:"";display:block;width:40px;height:3px;background:#0a0;margin:4px auto 0}
+.b7 p::before{content:"Q";display:table-cell;padding-right:10px;color:blue}
+.b8 a{display:inline-block;padding-right:18px;position:relative}.b8 a::after{content:"";position:absolute;right:2px;top:50%;width:6px;height:6px;border:solid #000;border-width:0 2px 2px 0;transform:translateY(-70%) rotate(45deg)}
+.d1 h5{margin:0;display:inline;font-size:14px}.d1 h5::after{content:"\2014";margin:0 5px}
+.d2 p::before{content:"";display:inline-block;height:100%;vertical-align:middle}.d2 p{height:50px;background:#eee}
+.d3 table{border-spacing:0}.d3 td::before{content:attr(data-l) ": ";font-weight:bold}
+.d4 div{overflow:hidden;width:120px;height:40px;background:#eee}.d4 div::before{content:"";float:left;width:50%;height:100%;background:pink}
+.d5 span::before{content:"\25B6";font-size:10px;margin-right:4px}.d6 p::before{content:"";display:block;padding-top:25%;background:#cfc}
+.d7 a::after{content:"";background:linear-gradient(90deg,red,blue);display:block;height:3px;width:100%}
+.d8 p{border:1px solid}.d8 p::before{content:"";}.d8 p::after{content:" "}
+</style>
+<div class="c a1"><b>clearfix</b><p><i></i></p></div><div class="c a2"><b>brackets</b>see <a>link</a> and</div><div class="c a3"><b>pre newline</b><span>first</span></div><div class="c a4"><b>spaces</b><p>text</p></div>
+<div class="c a5"><b>checkbox</b><input type=checkbox hidden><i>Label</i></div><div class="c a6"><b>bar</b><p>one<br>two</p></div><div class="c a7"><b>counter</b><p>one<p>two</div><div class="c a8"><b>rule</b><p>OR</p></div>
+<div class="c b1"><b>flex both</b><div><i>mid</i></div></div><div class="c b2"><b>badge</b><span>Cart</span> x</div><div class="c b3"><b>wrap inline</b><p>aa <span>bb cc dd ee ff gg hh</span> ii</p></div><div class="c b4"><b>first letter</b><p>text</p></div>
+<div class="c b5"><b>inset</b><div></div></div><div class="c b6"><b>heading rule</b><p>Title</p></div><div class="c b7"><b>table-cell</b><p>answer</p></div><div class="c b8"><b>chevron</b><a>More</a></div>
+<div class="c d1"><b>inline h</b><h5>Head</h5>rest</div><div class="c d2"><b>ghost</b><p>mid</p></div><div class="c d3"><b>td label</b><table><tr><td data-l=Name>Bob<tr><td data-l=Age>5</table></div><div class="c d4"><b>float half</b><div>text</div></div>
+<div class="c d5"><b>play</b><span>Play</span></div><div class="c d6"><b>ratio</b><p>x</p></div><div class="c d7"><b>block in a</b><a>link</a></div><div class="c d8"><b>empty</b><p></p></div>
