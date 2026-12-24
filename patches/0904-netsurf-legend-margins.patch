@@ -1,0 +1,32 @@
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index b4c05a3..bcdf770 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -7990,13 +7990,23 @@ static bool layout_inline_kept(struct box *box, struct box *block, int cx,
+ 
+ /**
+  * From a legend's end to where what is after it begins (VitaSurf); one not
+- * as tall as the border is put in the border's middle.
++ * as tall as the border is put in the border's middle. Its top margin does
++ * nothing, and its bottom one is a part of it.
+  */
+ static int layout_below_legend(struct box *fieldset, int y)
+ {
+-	if (y < 0)
+-		fieldset->children->y += -y / 2;
+-	return fieldset->padding[TOP] + (y < 0 ? -y : 0);
++	struct box *legend = fieldset->children;
++	int border = fieldset->border[TOP].width;
++	int height = legend->border[TOP].width + legend->padding[TOP] +
++			legend->height + legend->padding[BOTTOM] +
++			legend->border[BOTTOM].width;
++	int top = height < border ? (border - height) / 2 : 0;
++	int end = max(border, top + height + legend->margin[BOTTOM]);
++
++	legend->y = top - border + legend->border[TOP].width;
++	/* taken here */
++	legend->margin[TOP] = legend->margin[BOTTOM] = 0;
++	return end - border + fieldset->padding[TOP] - y;
+ }
+ 
+ /* Documented in layout_internal.h */

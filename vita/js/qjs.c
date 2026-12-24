@@ -20242,6 +20242,20 @@ static void sm_calc(char *buf, size_t len, const css_computed_style *s,
 	}
 }
 
+/* what a held math function comes to, a percentage in it of size, in CSS
+   pixels */
+static css_fixed sm_expr_px(const css_computed_style *s,
+		const css_unit_ctx *uctx, css_fixed v, int size)
+{
+	css_fixed per = css_unit_len2device_px(s, uctx, INTTOFIX(1),
+			CSS_UNIT_PX);
+	int px = 0;
+
+	if (per <= 0 || !css_computed_expr_px(s, uctx, size, v, &px))
+		return 0;
+	return FDIV(INTTOFIX(px), per);
+}
+
 static void sm_length(char *buf, size_t len, const css_computed_style *s,
 		const css_unit_ctx *uctx, css_fixed v, css_unit unit)
 {
@@ -22556,9 +22570,13 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			}
 			tx = hu == CSS_UNIT_PCT ?
 				FLTTOFIX(FIXTOFLT(hl) * bw / 100) :
+				hu == CSS_UNIT_EXPR ?
+				sm_expr_px(s, uctx, hl, bw) :
 				css_unit_len2css_px(s, uctx, hl, hu);
 			ty = vu == CSS_UNIT_PCT ?
 				FLTTOFIX(FIXTOFLT(vl) * bh / 100) :
+				vu == CSS_UNIT_EXPR ?
+				sm_expr_px(s, uctx, vl, bh) :
 				css_unit_len2css_px(s, uctx, vl, vu);
 			tx += more[0][0] + FLTTOFIX((FIXTOFLT(more[0][1]) * bw +
 					FIXTOFLT(more[0][2]) * bh) / 100);

@@ -301,3 +301,5 @@ A box that clears, and is below the floats without it, adds its margins to those
 
 `min_width` and `max_width` are no less than nothing where negative margins are wider than the box; what they are short of it by is kept (`min_width_under`), and the box's own shrink-to-fit width goes by that: Bootstrap 3's tick, absolutely positioned with `margin-left: -20px`, was 20 pixels wide.
 `tests/layout/floats-under-lines.html`.
+
+A legend's top margin does nothing and its bottom one is part of it (`layout_below_legend`, patch 0904): what comes after begins below both or below the border, and its own margin adds to that. They had collapsed with it, so Pure CSS's stacked forms were 8 pixels short. A fieldset that is itself `display: flex` still takes its legend as an item. `tests/layout/legend-margins.html`.
