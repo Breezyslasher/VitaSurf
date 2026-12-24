@@ -604,4 +604,6 @@ try{delete W.FileReaderSync;}catch(e){}
 if(!W.crossOriginIsolated)try{delete W.SharedArrayBuffer;}catch(e){}
 /* the prototype every el.dataset is made with (prelude.js) */
 if(W.DOMStringMap)NV.__vitaDatasetProto=W.DOMStringMap.prototype;
+/* and the DOM's own methods, now that they are what they will be */
+ownMethods();
 })();

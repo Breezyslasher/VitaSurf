@@ -12,7 +12,8 @@
 # and FAIL lines on its console. One passes when it printed a PASS, no FAIL,
 # and nothing crashed; the few that cannot in the harness are named, with
 # why, in tests/harness/expected.txt. NSMONKEY names another harness to run,
-# SECS how long a page has (8) and JOBS how many run at once.
+# DIRS the directories whose pages to run, SECS how long a page has (8), JOBS
+# how many run at once and SCRIPT_JOBS how many of the scripts do.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -22,11 +23,12 @@ export ROOT NSMONKEY="${NSMONKEY:-$ROOT/deps/netsurf/nsmonkey}" SECS="${SECS:-8}
 # either is not of what was there by luck
 export MALLOC_PERTURB_="${MALLOC_PERTURB_:-85}"
 JOBS="${JOBS:-$(($(nproc 2>/dev/null || echo 2) * 2))}"
+SCRIPT_JOBS="${SCRIPT_JOBS:-$(nproc 2>/dev/null || echo 2)}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 export OUT
-DIRS="tests/js tests/dom tests/css tests/layout tests/navigation tests/parser
-    tests/images tests/forms"
+DIRS="${DIRS:-tests/js tests/dom tests/css tests/layout tests/navigation tests/parser
+    tests/images tests/forms}"
 
 # run one page with a home of its own: its console and any crash
 run_page() {
@@ -88,49 +90,57 @@ pages() {
     return $((bad > 0))
 }
 
-native() {
-    local bad=0 t
-    for t in tests/media/run.sh tests/surface/run.sh tests/net/run.sh \
-             tests/scheduler/run.sh \
-             tests/input/fbtk-test.sh tests/input/picker-test.sh \
-             tests/input/logins-test.sh \
-             tests/cdm/fetch-test.sh tests/cdm/run.sh \
-             tests/linux/run.sh tests/font/run.sh tests/jit/run.sh \
-             tests/js/run.sh \
-             tests/paint/run.py; do
-        if "$t" > "$OUT/native.txt" 2>&1; then
-            echo "passed: $t"
-        else
+# scripts that say themselves whether they passed, a few at a time: they are
+# their own processes, with ports and homes of their own. One that failed is
+# run again by itself, as they wait by the clock and a busy machine is late.
+# scripts <what they are> <argument or nothing> <script>...
+one_script() {
+    local out="$OUT/$(echo "$2" | tr '/' '_').txt"
+    if [ -n "$1" ]; then timeout 100 "$2" "$1"; else "$2"; fi \
+        > "$out" 2>&1 && echo > "$out.ok"
+}
+export -f one_script
+
+scripts() {
+    local what="$1" arg="$2" bad=0 n=0 t out
+    shift 2
+    printf '%s\n' "$@" | xargs -P "$SCRIPT_JOBS" -I{} \
+        bash -c 'one_script "$0" {}' "$arg"
+    for t in "$@"; do
+        n=$((n + 1))
+        out="$OUT/$(echo "$t" | tr '/' '_').txt"
+        [ -e "$out.ok" ] || one_script "$arg" "$t"
+        if [ ! -e "$out.ok" ]; then
             echo "FAILED: $t"
-            tail -40 "$OUT/native.txt"
+            tail -40 "$out" | cut -c1-400
             bad=$((bad + 1))
         fi
     done
+    echo "$what: $((n - bad)) of $n passed"
     return $((bad > 0))
+}
+
+native() {
+    scripts native '' tests/media/run.sh tests/surface/run.sh \
+        tests/net/run.sh tests/scheduler/run.sh \
+        tests/input/fbtk-test.sh tests/input/picker-test.sh \
+        tests/input/logins-test.sh \
+        tests/cdm/fetch-test.sh tests/cdm/run.sh \
+        tests/linux/run.sh tests/font/run.sh tests/jit/run.sh \
+        tests/js/run.sh tests/paint/run.py
 }
 
 # pages driven by commands, or from a server with slow answers: each is given
 # the harness and says itself whether it passed
 commands() {
-    local bad=0 n=0 t
     if [ ! -x "$NSMONKEY" ]; then
         echo "no $NSMONKEY: run tests/harness/build.sh" >&2
         return 1
     fi
-    for t in $(find tests -name '*-test.sh' ! -path 'tests/cdm/*' \
-            ! -name fbtk-test.sh ! -name picker-test.sh \
-            ! -name logins-test.sh | sort); do
-        n=$((n + 1))
-        # one that failed is run again: they wait by the clock
-        if ! timeout 100 "$t" "$NSMONKEY" > "$OUT/command.txt" 2>&1 &&
-                ! timeout 100 "$t" "$NSMONKEY" > "$OUT/command.txt" 2>&1; then
-            echo "FAILED: $t"
-            tail -20 "$OUT/command.txt" | cut -c1-400
-            bad=$((bad + 1))
-        fi
-    done
-    echo "commands: $((n - bad)) of $n passed"
-    return $((bad > 0))
+    # shellcheck disable=SC2046
+    scripts commands "$NSMONKEY" $(find tests -name '*-test.sh' \
+        ! -path 'tests/cdm/*' ! -name fbtk-test.sh ! -name picker-test.sh \
+        ! -name logins-test.sh | sort)
 }
 
 case "${1:-}" in

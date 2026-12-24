@@ -87,11 +87,11 @@ function userUnits(el,l,axis){
  case 'ex':return l.n*fontSize(el)/2;}
  return l.n*(PER[UNITS[l.u]]||1);}
 function attrLength(el,a,axis,dflt){
- var l=parseLength(el.getAttribute(a));
+ var l=parseLength(OWN_GET.call(el,a));
  if(!l)l=parseLength(dflt||'0');
  return userUnits(el,l,axis);}
 function numberAttr(el,a,d){
- var v=el.getAttribute(a),n;
+ var v=OWN_GET.call(el,a),n;
  if(v===null||v==='')return d;
  n=parseFloat(v);
  /* a stop's offset may be written as a percentage */
@@ -118,10 +118,10 @@ var LENGTH_KINDS=['SVG_LENGTHTYPE_UNKNOWN','SVG_LENGTHTYPE_NUMBER',
 /* a length is an element's attribute (el, a) or a value of its own */
 function lengthOf(s){
  if(!s.el)return s.v;
- return parseLength(s.el.getAttribute(s.a))||parseLength(s.d)||{n:0,u:1};}
+ return parseLength(OWN_GET.call(s.el,s.a))||parseLength(s.d)||{n:0,u:1};}
 function lengthSet(s,l){
  if(s.ro)ro();
- if(s.el)s.el.setAttribute(s.a,fmt(l.n)+UNITS[l.u]);
+ if(s.el)OWN_SET.call(s.el,s.a,fmt(l.n)+UNITS[l.u]);
  else s.v=l;}
 function lengthUser(s){
  var l=lengthOf(s);
@@ -183,9 +183,9 @@ function listIface(name,item,parse,write){
    l[i|0]=v;write(s,l);return v;}});}
 var SVGLengthList=listIface('SVGLengthList',function(s,l,i){
   return make(SVGLength,{el:null,v:l[i],axis:s.axis});},
- function(s){return String(s.el.getAttribute(s.a)||'').trim().split(/[\s,]+/)
+ function(s){return String(OWN_GET.call(s.el,s.a)||'').trim().split(/[\s,]+/)
   .map(parseLength).filter(Boolean);},
- function(s,l){s.el.setAttribute(s.a,l.map(function(x){
+ function(s,l){OWN_SET.call(s.el,s.a,l.map(function(x){
   x=x&&x[S]?lengthOf(x[S]):x;return fmt(x.n)+UNITS[x.u];}).join(' '));});
 var SVGAnimatedLengthList=iface('SVGAnimatedLengthList',{
  get baseVal(){var s=st(this);return s.b||(s.b=make(SVGLengthList,{el:s.el,a:s.a,axis:s.axis}));},
@@ -193,26 +193,26 @@ var SVGAnimatedLengthList=iface('SVGAnimatedLengthList',{
 var SVGNumber=iface('SVGNumber',{
  get value(){var s=st(this);return F(s.el?numberAttr(s.el,s.a,s.d):s.v);},
  set value(v){var s=st(this);if(s.ro)ro();v=+v;
-  if(s.el)s.el.setAttribute(s.a,fmt(v));else s.v=v;}});
+  if(s.el)OWN_SET.call(s.el,s.a,fmt(v));else s.v=v;}});
 var SVGNumberList=listIface('SVGNumberList',function(s,l,i){
   return make(SVGNumber,{v:l[i]});},
- function(s){return numbers(s.el.getAttribute(s.a));},
- function(s,l){s.el.setAttribute(s.a,l.map(function(x){
+ function(s){return numbers(OWN_GET.call(s.el,s.a));},
+ function(s,l){OWN_SET.call(s.el,s.a,l.map(function(x){
   return fmt(x&&x[S]?st(x).v:+x);}).join(' '));});
 /* one of an attribute's two numbers (stdDeviation, radius, order...),
    the second being the first where it is left out; s.i says which */
 function pairAttr(s){
- var l=numbers(s.el.getAttribute(s.a));
+ var l=numbers(OWN_GET.call(s.el,s.a));
  if(!l.length)return s.i&&s.dy!==undefined?s.dy:s.d;
  return s.i<l.length?l[s.i]:l[0];}
 function pairSet(s,v){
  var o=s.i?0:1,l=[0,0];
  l[s.i]=v;l[o]=pairAttr({el:s.el,a:s.a,i:o,d:s.d,dy:s.dy});
- s.el.setAttribute(s.a,fmt(l[0])+' '+fmt(l[1]));}
+ OWN_SET.call(s.el,s.a,fmt(l[0])+' '+fmt(l[1]));}
 function numberOf(s){return s.i!==undefined?pairAttr(s):numberAttr(s.el,s.a,s.d);}
 var SVGAnimatedNumber=iface('SVGAnimatedNumber',{
  get baseVal(){return F(numberOf(st(this)));},
- set baseVal(v){var s=st(this);if(s.i!==undefined)pairSet(s,+v);else s.el.setAttribute(s.a,fmt(+v));},
+ set baseVal(v){var s=st(this);if(s.i!==undefined)pairSet(s,+v);else OWN_SET.call(s.el,s.a,fmt(+v));},
  get animVal(){return F(numberOf(st(this)));}});
 var SVGAnimatedNumberList=iface('SVGAnimatedNumberList',{
  get baseVal(){var s=st(this);return s.b||(s.b=make(SVGNumberList,{el:s.el,a:s.a}));},
@@ -223,37 +223,37 @@ function numberProp(p,name,d,attr){
    return make(SVGAnimatedNumber,{el:el,a:attr||name,d:d});});});}
 var SVGAnimatedInteger=iface('SVGAnimatedInteger',{
  get baseVal(){return numberOf(st(this))|0;},
- set baseVal(v){var s=st(this);if(s.i!==undefined)pairSet(s,v|0);else s.el.setAttribute(s.a,String(v|0));},
+ set baseVal(v){var s=st(this);if(s.i!==undefined)pairSet(s,v|0);else OWN_SET.call(s.el,s.a,String(v|0));},
  get animVal(){return numberOf(st(this))|0;}});
 var SVGAnimatedBoolean=iface('SVGAnimatedBoolean',{
- get baseVal(){var s=st(this);return s.el.getAttribute(s.a)==='true';},
- set baseVal(v){var s=st(this);s.el.setAttribute(s.a,v?'true':'false');},
- get animVal(){var s=st(this);return s.el.getAttribute(s.a)==='true';}});
+ get baseVal(){var s=st(this);return OWN_GET.call(s.el,s.a)==='true';},
+ set baseVal(v){var s=st(this);OWN_SET.call(s.el,s.a,v?'true':'false');},
+ get animVal(){var s=st(this);return OWN_GET.call(s.el,s.a)==='true';}});
 /* an enumeration's attribute keywords, from 1 */
 var SVGAnimatedEnumeration=iface('SVGAnimatedEnumeration',{
- get baseVal(){var s=st(this),i=s.k.indexOf(s.el.getAttribute(s.a));
+ get baseVal(){var s=st(this),i=s.k.indexOf(OWN_GET.call(s.el,s.a));
   return i>=0?i+1:s.d;},
  set baseVal(v){var s=st(this),k=s.k[(v|0)-1];
   if(k===undefined)throw new TypeError('The enumeration value provided ('+v+') is invalid.');
-  s.el.setAttribute(s.a,k);},
+  OWN_SET.call(s.el,s.a,k);},
  get animVal(){return this.baseVal;}});
 function enumProp(p,name,keys,d,attr){
  getter(p,name,function(){var el=this;
   return animated(el,'E'+name,function(){
    return make(SVGAnimatedEnumeration,{el:el,a:attr||name,k:keys,d:d});});});}
 var SVGAnimatedString=iface('SVGAnimatedString',{
- get baseVal(){var s=st(this),v=s.el.getAttribute(s.a);
+ get baseVal(){var s=st(this),v=OWN_GET.call(s.el,s.a);
   if(v===null&&s.x)v=s.el.getAttributeNS(XLINK,'href');
   return v===null?'':v;},
- set baseVal(v){var s=st(this);s.el.setAttribute(s.a,String(v));},
+ set baseVal(v){var s=st(this);OWN_SET.call(s.el,s.a,String(v));},
  get animVal(){return this.baseVal;}});
 function stringProp(p,name,attr,xlink){
  getter(p,name,function(){var el=this;
   return animated(el,'S'+name,function(){
    return make(SVGAnimatedString,{el:el,a:attr||name,x:!!xlink});});});}
 var SVGStringList=listIface('SVGStringList',function(s,l,i){return l[i];},
- function(s){var v=s.el.getAttribute(s.a);return v?v.trim().split(/\s+/):[];},
- function(s,l){s.el.setAttribute(s.a,l.join(' '));});
+ function(s){var v=OWN_GET.call(s.el,s.a);return v?v.trim().split(/\s+/):[];},
+ function(s,l){OWN_SET.call(s.el,s.a,l.join(' '));});
 function stringListProp(p,name){
  getter(p,name,function(){var el=this;
   return animated(el,'T'+name,function(){
@@ -264,14 +264,14 @@ function stringListProp(p,name){
 /* a rect is a viewBox attribute's (el) or one of its own */
 function rectOf(s){
  if(!s.el)return s.v;
- var n=numbers(s.el.getAttribute('viewBox'));
+ var n=numbers(OWN_GET.call(s.el,'viewBox'));
  return n.length===4?n:[0,0,0,0];}
 function rectSet(s,i,v){
  var r;
  if(s.ro)ro();
  if(!s.el){s.v[i]=+v;return;}
  r=rectOf(s).slice();r[i]=+v;
- s.el.setAttribute('viewBox',r.map(fmt).join(' '));}
+ OWN_SET.call(s.el,'viewBox',r.map(fmt).join(' '));}
 var SVGRect=iface('SVGRect',{
  get x(){return F(rectOf(st(this))[0]);},set x(v){rectSet(st(this),0,v);},
  get y(){return F(rectOf(st(this))[1]);},set y(v){rectSet(st(this),1,v);},
@@ -396,7 +396,7 @@ function serialise(it){return T_NAMES[it.type]+'('+it.args.map(fmt).join(' ')+')
 function tAttr(s){return s.a||'transform';}
 function tItem(s){
  if(!s.el)return s.v;
- return parseTransforms(s.el.getAttribute(tAttr(s)))[s.i]||{type:1,args:ID.slice()};}
+ return parseTransforms(OWN_GET.call(s.el,tAttr(s)))[s.i]||{type:1,args:ID.slice()};}
 function transformMatrix(s){return itemMatrix(tItem(s));}
 function setTransform(s,type,m,x,y,angle){
  var it;
@@ -408,9 +408,9 @@ function setTransform(s,type,m,x,y,angle){
  case 4:it={type:4,args:x||y?[angle,x,y]:[angle]};break;
  default:it={type:type,args:[angle]};}
  if(!s.el){s.v=it;return;}
- var l=parseTransforms(s.el.getAttribute(tAttr(s)));
+ var l=parseTransforms(OWN_GET.call(s.el,tAttr(s)));
  l[s.i]=it;
- s.el.setAttribute(tAttr(s),l.map(serialise).join(' '));}
+ OWN_SET.call(s.el,tAttr(s),l.map(serialise).join(' '));}
 var SVGTransform=iface('SVGTransform',{
  get type(){return tItem(st(this)).type;},
  get matrix(){var s=st(this);return make(SVGMatrix,{t:s});},
@@ -431,15 +431,15 @@ function itemOf(v){
  throw new TypeError("parameter 1 is not of type 'SVGTransform'.");}
 var SVGTransformList=listIface('SVGTransformList',function(s,l,i){
   return make(SVGTransform,{el:s.el,a:s.a,i:i,ro:s.ro});},
- function(s){return parseTransforms(s.el.getAttribute(tAttr(s)));},
- function(s,l){s.el.setAttribute(tAttr(s),l.map(function(v){
+ function(s){return parseTransforms(OWN_GET.call(s.el,tAttr(s)));},
+ function(s,l){OWN_SET.call(s.el,tAttr(s),l.map(function(v){
   return serialise(v&&v.type!==undefined&&v.args?v:itemOf(v));}).join(' '));});
 method(SVGTransformList.prototype,'consolidate',function(){
- var s=st(this),l=parseTransforms(s.el.getAttribute(tAttr(s))),m=ID.slice();
+ var s=st(this),l=parseTransforms(OWN_GET.call(s.el,tAttr(s))),m=ID.slice();
  if(!l.length)return null;
  l.forEach(function(it){m=mul(m,itemMatrix(it));});
  if(s.ro)return newTransform({type:1,args:m});
- s.el.setAttribute(tAttr(s),serialise({type:1,args:m}));
+ OWN_SET.call(s.el,tAttr(s),serialise({type:1,args:m}));
  return make(SVGTransform,{el:s.el,a:s.a,i:0});});
 method(SVGTransformList.prototype,'createSVGTransformFromMatrix',function(m){
  return newTransform({type:1,args:asMat(m)});});
@@ -452,16 +452,16 @@ var SVGAnimatedTransformList=iface('SVGAnimatedTransformList',{
 var ALIGNS=['','none','xMinYMin','xMidYMin','xMaxYMin','xMinYMid','xMidYMid',
  'xMaxYMid','xMinYMax','xMidYMax','xMaxYMax'];
 function parAttr(el){
- var t=String(el&&el.getAttribute('preserveAspectRatio')||'').trim().split(/\s+/),
+ var t=String(el&&OWN_GET.call(el,'preserveAspectRatio')||'').trim().split(/\s+/),
   a=ALIGNS.indexOf(t[0]||'xMidYMid'),m=t[1]==='slice'?2:1;
  return {align:a>0?a:6,meet:a>0?m:1};}
 var SVGPreserveAspectRatio=iface('SVGPreserveAspectRatio',{
  get align(){return parAttr(st(this).el).align;},
  set align(v){var s=st(this),p=parAttr(s.el);
-  if(ALIGNS[v|0])s.el.setAttribute('preserveAspectRatio',ALIGNS[v|0]+(p.meet===2?' slice':''));},
+  if(ALIGNS[v|0])OWN_SET.call(s.el,'preserveAspectRatio',ALIGNS[v|0]+(p.meet===2?' slice':''));},
  get meetOrSlice(){return parAttr(st(this).el).meet;},
  set meetOrSlice(v){var s=st(this),p=parAttr(s.el);
-  s.el.setAttribute('preserveAspectRatio',ALIGNS[p.align]+((v|0)===2?' slice':''));}});
+  OWN_SET.call(s.el,'preserveAspectRatio',ALIGNS[p.align]+((v|0)===2?' slice':''));}});
 ['SVG_PRESERVEASPECTRATIO_UNKNOWN','SVG_PRESERVEASPECTRATIO_NONE',
  'SVG_PRESERVEASPECTRATIO_XMINYMIN','SVG_PRESERVEASPECTRATIO_XMIDYMIN',
  'SVG_PRESERVEASPECTRATIO_XMAXYMIN','SVG_PRESERVEASPECTRATIO_XMINYMID',
@@ -477,12 +477,12 @@ var SVGAnimatedPreserveAspectRatio=iface('SVGAnimatedPreserveAspectRatio',{
  get baseVal(){var s=st(this);return s.b||(s.b=make(SVGPreserveAspectRatio,{el:s.el}));},
  get animVal(){return this.baseVal;}});
 function pointsOf(s){
- var n=numbers(s.el.getAttribute('points')),out=[],i;
+ var n=numbers(OWN_GET.call(s.el,'points')),out=[],i;
  for(i=0;i+1<n.length;i+=2)out.push([n[i],n[i+1]]);
  return out;}
 var SVGPointList=listIface('SVGPointList',function(s,l,i){
   return newPoint(l[i][0],l[i][1]);},pointsOf,
- function(s,l){s.el.setAttribute('points',l.map(function(p){
+ function(s,l){OWN_SET.call(s.el,'points',l.map(function(p){
   return p&&p[S]?fmt(p.x)+','+fmt(p.y):fmt(p[0])+','+fmt(p[1]);}).join(' '));});
 iface('SVGUnitTypes',{});
 ['SVG_UNIT_TYPE_UNKNOWN','SVG_UNIT_TYPE_USERSPACEONUSE',
@@ -514,22 +514,22 @@ function viewportSize(svg){
   try{r=NV.__vitaBox(svg);}catch(e){r=null;}
   if(r){l=Math.max(0,r[4]-(r[13]||0)-(r[15]||0));h=Math.max(0,r[5]-(r[14]||0)-(r[16]||0));
    if(l||h)return [l,h];}
-  l=parseLength(svg.getAttribute('width'));h=parseLength(svg.getAttribute('height'));
+  l=parseLength(OWN_GET.call(svg,'width'));h=parseLength(OWN_GET.call(svg,'height'));
   return [l&&l.u!==2?userUnits(svg,l,'x'):300,h&&h.u!==2?userUnits(svg,h,'y'):150];}
  wh=coordSize(up);
- l=parseLength(svg.getAttribute('width'))||{n:100,u:2};
- h=parseLength(svg.getAttribute('height'))||{n:100,u:2};
+ l=parseLength(OWN_GET.call(svg,'width'))||{n:100,u:2};
+ h=parseLength(OWN_GET.call(svg,'height'))||{n:100,u:2};
  return [l.u===2?l.n/100*wh[0]:userUnits(svg,l,'x'),
   h.u===2?h.n/100*wh[1]:userUnits(svg,h,'y')];}
 /* the size of the coordinates an svg gives what is in it */
 function coordSize(svg){
- var vb=numbers(svg.getAttribute('viewBox'));
+ var vb=numbers(OWN_GET.call(svg,'viewBox'));
  if(vb.length===4&&vb[2]>0&&vb[3]>0)return [vb[2],vb[3]];
  return viewportSize(svg);}
 /* what an svg's viewBox and its place in its parent make of its
    content's coordinates */
 function viewBoxMatrix(svg){
- var vb=numbers(svg.getAttribute('viewBox')),wh=viewportSize(svg),
+ var vb=numbers(OWN_GET.call(svg,'viewBox')),wh=viewportSize(svg),
   p,sx,sy,ax,ay;
  if(vb.length!==4||!(vb[2]>0)||!(vb[3]>0))return ID.slice();
  p=parAttr(svg);
@@ -558,7 +558,7 @@ function styledTransform(e){
 function ownTransform(e){
  var own=styledTransform(e);
  if(own)return own;
- var l=parseTransforms(e.getAttribute('transform')),m=ID.slice();
+ var l=parseTransforms(OWN_GET.call(e,'transform')),m=ID.slice();
  l.forEach(function(it){m=mul(m,itemMatrix(it));});
  return m;}
 /* an element's coordinates in its parent's */
@@ -672,13 +672,13 @@ function pathPieces(d){
 function shapePath(el){
  var t=el.localName,x,y,w,h,rx,ry,cx,cy,p;
  switch(t){
- case 'path':return el.getAttribute('d')||'';
+ case 'path':return OWN_GET.call(el,'d')||'';
  case 'rect':
   x=attrLength(el,'x','x');y=attrLength(el,'y','y');
   w=attrLength(el,'width','x');h=attrLength(el,'height','y');
   if(!(w>0)||!(h>0))return '';
-  rx=el.hasAttribute('rx')?attrLength(el,'rx','x'):null;
-  ry=el.hasAttribute('ry')?attrLength(el,'ry','y'):null;
+  rx=OWN_HAS.call(el,'rx')?attrLength(el,'rx','x'):null;
+  ry=OWN_HAS.call(el,'ry')?attrLength(el,'ry','y'):null;
   if(rx===null)rx=ry===null?0:ry;
   if(ry===null)ry=rx;
   rx=Math.min(Math.max(rx,0),w/2);ry=Math.min(Math.max(ry,0),h/2);
@@ -697,7 +697,7 @@ function shapePath(el){
   return 'M'+[attrLength(el,'x1','x'),attrLength(el,'y1','y')]+
    'L'+[attrLength(el,'x2','x'),attrLength(el,'y2','y')];
  case 'polyline':case 'polygon':
-  p=numbers(el.getAttribute('points'));
+  p=numbers(OWN_GET.call(el,'points'));
   if(p.length<2)return '';
   if(p.length%2)p.pop();
   return 'M'+p.slice(0,2)+(p.length>2?'L'+p.slice(2):'')+(t==='polygon'?'Z':'');}
@@ -815,9 +815,9 @@ var CANVAS=null;
    attribute still wins */
 function presentation(el,a){
  for(var e=el;e&&isSvg(e);e=parentEl(e)){
-  var st=e.getAttribute('style');
+  var st=OWN_GET.call(e,'style');
   if(st&&new RegExp('(^|;)\\s*'+a+'\\s*:','i').test(st))return null;
-  var v=e.getAttribute(a);
+  var v=OWN_GET.call(e,a);
   if(v!==null&&v!=='')return v;}
  return null;}
 function measure(el,text){
@@ -830,13 +830,13 @@ function measure(el,text){
   (presentation(el,'font-weight')||cs.fontWeight||'400')+' '+size+'px '+
   (presentation(el,'font-family')||cs.fontFamily||'sans-serif');
  try{
-  if(!CANVAS)CANVAS=document.createElement('canvas').getContext('2d');
+  if(!CANVAS)CANVAS=OWN_MAKE.call(document,'canvas').getContext('2d');
   CANVAS.font=font;m=CANVAS.measureText(text);
   return {w:m.width,a:m.fontBoundingBoxAscent,d:m.fontBoundingBoxDescent,size:size};}
  catch(e2){return {w:text.length*size/2,a:size*0.9,d:size*0.2,size:size};}}
 function textOf(el){return String(el.textContent||'').replace(/\s+/g,' ').trim();}
 function firstLength(el,a,axis){
- var n=String(el.getAttribute(a)||'').trim().split(/[\s,]+/)[0];
+ var n=String(OWN_GET.call(el,a)||'').trim().split(/[\s,]+/)[0];
  return userUnits(el,parseLength(n)||{n:0,u:1},axis);}
 function textBox(el){
  var t=textOf(el),m,x,y,anchor;
@@ -855,7 +855,7 @@ function textBox(el){
 var NOT_DRAWN=' clipPath defs desc filter linearGradient marker mask metadata '+
  'pattern radialGradient script stop style symbol title view ';
 function hidden(el){
- if(el.getAttribute('display')==='none')return true;
+ if(OWN_GET.call(el,'display')==='none')return true;
  try{return W.getComputedStyle(el).display==='none';}catch(e){return false;}}
 function unionInto(b,c){
  if(!c)return b;
@@ -868,7 +868,7 @@ function boxThrough(m,b){
  p.forEach(function(q){out=grow(out,q[0],q[1]);});
  return out;}
 function referenced(el){
- var h=el.getAttribute('href');
+ var h=OWN_GET.call(el,'href');
  if(h===null)h=el.getAttributeNS(XLINK,'href');
  if(!h||h.charAt(0)!=='#')return null;
  var d=el.ownerDocument;
@@ -925,7 +925,7 @@ NV.__vitaSvgStyle=function(el,k){
  if(!t)return undefined;
  if(k==='transformOrigin')return fmt(t[6])+'px '+fmt(t[7])+'px';
  if(t[9]>0)return 'matrix('+t.slice(0,6).map(fmt).join(', ')+')';
- if(t[9]===0||!el.getAttribute('transform'))return 'none';
+ if(t[9]===0||!OWN_GET.call(el,'transform'))return 'none';
  m=ownTransform(el);
  return 'matrix('+m.map(fmt).join(', ')+')';};
 
@@ -1018,12 +1018,12 @@ var A=proto('SVGAElement');
 if(A)stringProp(A,'target','target');
 /* an SVG link's other attributes, reflected as HTML's are */
 if(A)['download','hreflang','ping','rel','type'].forEach(function(k){
- def(A,k,{get:function(){var v=this.getAttribute(k);return v===null?'':v;},
-  set:function(v){this.setAttribute(k,String(v));}});});
+ def(A,k,{get:function(){var v=OWN_GET.call(this,k);return v===null?'':v;},
+  set:function(v){OWN_SET.call(this,k,String(v));}});});
 if(A)def(A,'referrerPolicy',{get:function(){
-  var v=String(this.getAttribute('referrerpolicy')||'').toLowerCase();
+  var v=String(OWN_GET.call(this,'referrerpolicy')||'').toLowerCase();
   return /^(no-referrer|no-referrer-when-downgrade|same-origin|origin|strict-origin|origin-when-cross-origin|strict-origin-when-cross-origin|unsafe-url)$/.test(v)?v:'';},
- set:function(v){this.setAttribute('referrerpolicy',String(v));}});
+ set:function(v){OWN_SET.call(this,'referrerpolicy',String(v));}});
 ['SVGPolylineElement','SVGPolygonElement'].forEach(function(n){
  var p=proto(n);
  if(!p)return;
@@ -1102,7 +1102,7 @@ if(GRAD){
   var q=prim(n),dd=n==='SVGFEDropShadowElement'?2:0;if(!q)return;in1(q);
   if(dd){numberProp(q,'dx',2);numberProp(q,'dy',2);}
   pair(q,'stdDeviationX','stdDeviationY','stdDeviation',dd);
-  method(q,'setStdDeviation',function(x,y){this.setAttribute('stdDeviation',fmt(+x)+' '+fmt(+y));});});
+  method(q,'setStdDeviation',function(x,y){OWN_SET.call(this,'stdDeviation',fmt(+x)+' '+fmt(+y));});});
  prim('SVGFEFloodElement');prim('SVGFEImageElement');prim('SVGFEMergeElement');
  in1(proto('SVGFEMergeNodeElement'));
  p=prim('SVGFEMorphologyElement');if(p){in1(p);enumProp(p,'operator',['erode','dilate'],1);

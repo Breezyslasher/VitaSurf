@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<!-- What the browser does by itself goes by its own methods, not by what a page has put in their place (Osano's consent script, which had it go round until there was no stack left). The expected lines are Chrome's. -->
+<meta charset=utf-8><div id=d></div><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var n={},rec=0;function wrap(o,k){var f=o[k];o[k]=function(){n[k]=(n[k]||0)+1;return f.apply(this,arguments)}}
+var sa=Element.prototype.setAttribute,ad=Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype,'async');
+Element.prototype.setAttribute=function(k,v){n.setAttribute=(n.setAttribute||0)+1;if(this.tagName=='SCRIPT'&&k=='async'&&rec++<50){this.async=!!v||v==='';return}return sa.call(this,k,v)};
+Object.defineProperty(HTMLScriptElement.prototype,'async',{configurable:true,enumerable:true,get:ad.get,set:function(v){ad.set.call(this,v)}});
+['getAttribute','hasAttribute','removeAttribute'].forEach(function(k){wrap(Element.prototype,k)});
+['appendChild','insertBefore','removeChild','replaceChild'].forEach(function(k){wrap(Node.prototype,k)});
+['createElement','createTextNode'].forEach(function(k){wrap(Document.prototype,k)});
+function t(k,f){n={};var r;try{r=f()}catch(e){r=e.name}note(''+k+' = '+r+' '+JSON.stringify(n))}
+onload=function(){var s=document.createElement('script'),a=document.createElement('a'),i=document.createElement('input'),im=document.createElement('img'),sel=document.createElement('select');
+ t('async',function(){s.async=true;return s.hasAttribute('async')});t('setAttribute async',function(){s.setAttribute('async','');return s.async+' '+rec});
+ t('src',function(){s.src='x.js';return /x\.js$/.test(s.src)});t('id',function(){d.id='e';return d.id});t('className',function(){d.className='q w';return d.classList.contains('w')});t('classList',function(){d.classList.add('z');d.classList.toggle('w');return d.className});
+ t('href',function(){a.href='/p?q#h';return a.pathname+a.search+a.hash});t('hidden',function(){d.hidden=true;return d.hidden});t('dataset',function(){d.dataset.fooBar='1';return d.dataset.fooBar+' '+('fooBar' in d.dataset)});
+ t('input',function(){i.type='checkbox';i.checked=true;i.name='n';i.disabled=true;return i.type+i.checked+i.name+i.disabled});t('img',function(){im.width=5;im.alt='x';return im.alt+im.getAttribute('width')});
+ t('append',function(){d.append('a',a,'b');return d.childNodes.length});t('prepend',function(){d.prepend(i);return d.firstChild===i});t('replaceChildren',function(){d.replaceChildren(im,'c');return d.childNodes.length});t('innerHTML',function(){d.innerHTML='<p a=1>x<b>y</b></p>';return d.innerHTML});
+ t('textContent',function(){d.textContent='zz';return d.innerHTML});t('innerText',function(){d.innerText='a\nb';return d.innerHTML});t('insertAdjacentHTML',function(){d.insertAdjacentHTML('beforeend','<i>1</i>');return d.innerHTML});t('insertAdjacentText',function(){d.insertAdjacentText('afterbegin','t');return d.innerHTML});
+ t('remove',function(){d.lastChild.remove();return d.innerHTML});t('replaceWith',function(){d.lastChild.replaceWith('k');return d.innerHTML});t('before',function(){d.firstChild.before('j');return d.innerHTML});t('outerHTML',function(){d.innerHTML='<u></u>';d.firstChild.outerHTML='<s></s>';return d.innerHTML});
+ t('Image',function(){return new Image(3,4).width});t('Option',function(){var o=new Option('t','v',true);sel.add(o);return sel.options.length+o.text+o.value+sel.value});t('title',function(){document.title='tt';return document.title});t('range',function(){var r=document.createRange();r.selectNodeContents(d);r.deleteContents();r.insertNode(document.createTextNode('w'));return d.innerHTML});
+ t('table',function(){var b=document.createElement('table'),r=b.insertRow();r.insertCell().textContent='c';b.createCaption();return b.outerHTML});t('clone',function(){return d.cloneNode(true).outerHTML});t('normalize',function(){d.append('x');d.normalize();return d.childNodes.length});t('matches',function(){return d.matches('#e[hidden]')+' '+!!d.closest('div')});
+ t('style',function(){d.style.color='red';return d.getAttribute('style')});t('toggleAttribute',function(){return d.toggleAttribute('hidden')});t('aria',function(){d.ariaLabel='l';return d.ariaLabel});t('tabIndex',function(){d.tabIndex=2;return d.tabIndex});t('write',function(){var f=document.createDocumentFragment();f.append(document.createElement('hr'));d.append(f);return d.innerHTML});
+}</script>
+<script>setTimeout(function(){var want=[
+ "async = true {\"hasAttribute\":1}",
+ "setAttribute async = true 1 {\"setAttribute\":1}",
+ "src = true {}",
+ "id = ReferenceError {}",
+ "className = ReferenceError {}",
+ "classList = ReferenceError {}",
+ "href = /p?q#h {}",
+ "hidden = ReferenceError {}",
+ "dataset = ReferenceError {}",
+ "input = checkboxtruentrue {}",
+ "img = x5 {\"getAttribute\":1}",
+ "append = ReferenceError {}",
+ "prepend = ReferenceError {}",
+ "replaceChildren = ReferenceError {}",
+ "innerHTML = ReferenceError {}",
+ "textContent = ReferenceError {}",
+ "innerText = ReferenceError {}",
+ "insertAdjacentHTML = ReferenceError {}",
+ "insertAdjacentText = ReferenceError {}",
+ "remove = ReferenceError {}",
+ "replaceWith = ReferenceError {}",
+ "before = ReferenceError {}",
+ "outerHTML = ReferenceError {}",
+ "Image = 3 {}",
+ "Option = 1tvv {}",
+ "title = tt {}",
+ "range = ReferenceError {}",
+ "table = <table><caption></caption><tbody><tr><td>c</td></tr></tbody></table> {\"createElement\":1}",
+ "clone = ReferenceError {}",
+ "normalize = ReferenceError {}",
+ "matches = ReferenceError {}",
+ "style = ReferenceError {}",
+ "toggleAttribute = ReferenceError {}",
+ "aria = ReferenceError {}",
+ "tabIndex = ReferenceError {}",
+ "write = ReferenceError {\"createElement\":1}"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1500);</script>

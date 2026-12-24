@@ -131,7 +131,7 @@ function run(name,reason){
  var u=UNITS[name];
  if(!u||u.state!==0)return;
  u.state=1;
- try{load(name,reason);}
+ try{load(name,reason,NV);}
  finally{
   u.state=2;
   if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();}}

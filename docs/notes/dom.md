@@ -224,3 +224,11 @@ XPath is a unit (`vita/js/xpath.js`) that runs when an expression is first evalu
 ### Document's methods on another document
 
 `document`'s own methods are on `Document.prototype`, and act on the document they are called on (`NV.__vitaDocMethod`, `doc_method_call` in `qjs.c`): `getElementsByTagName.call(other, 'body')` gave the page's own body. DOMPurify calls every one of them so, on a document from `DOMParser`, and what it cleaned came back as the page's whole content; Sourcepoint's consent dialog draws its text with it. `getElementsByName` with a name such as `a[]` threw, as it was put in a selector. `tests/dom/borrowed-document-methods.html`.
+
+### The prelude's own calls
+
+The prelude calls the DOM's methods as `OWN_GET.call(el,'src')`, `OWN_SET`, `OWN_HAS`, `OWN_DROP`, `OWN_APPEND`, `OWN_INSERT`, `OWN_REMOVE`, `OWN_REPLACE`, `OWN_MAKE` and `OWN_TEXT` (`prelude.js`), never by name: what a page puts in a method's place is for its own code, and a browser's inside never runs it. Osano's consent script, on many sites, has a `setAttribute` that sets a script's `async`, whose setter called `setAttribute`, until there was no stack left; newegg.com came to its error page. They are what the methods are when the prelude has run (`ownMethods`, at the end of `interfaces.js`), so what is called while it runs goes by the name. `tests/dom/own-methods.html` counts what a page's replacements hear, against Chrome.
+
+### The window of a removed frame
+
+A page may keep the window of an iframe it has taken out, and bot checks do, for a clean `navigator`. From that moment `parent`, `top`, `frameElement` and the document's `defaultView` are null and `closed` is true (`__vitaFrameGone`, which looks at the frames' elements). Its page is closed from the scheduler a moment later, after which the realm has no thread (`JS_GetContextOpaque` is NULL) and every native answers as for no page: `leave_location` leaves the location object in a class prototype slot, the address as `NV.__vitaHref` and `NV.__vitaGone`; `origin` and `isSecureContext` are kept from when it had a parent; and a unit loaded then is handed the natives by its caller, `lazy.js`. Before, `location` was undefined there and the devices unit threw. Its document's tree is gone with the page, where Chrome's stays (`d.body` is null). `tests/dom/removed-frame-window.html`.

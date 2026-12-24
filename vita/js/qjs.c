@@ -769,6 +769,10 @@ struct js_timer {
 };
 
 static JSClassID node_class_id;
+/* its prototype slot holds a closed page's location object, for its
+ * window, which script may still have (VitaSurf) */
+static JSClassID left_class_id;
+static const JSClassDef left_class = { "ClosedPage" };
 static int next_timer_handle = 1;
 
 #define RELAYOUT_DELAY_MS 40    /**< coalesce a burst of handlers into one */
@@ -8405,6 +8409,20 @@ static jsthread *frame_parent_thread_make(struct browser_window *bw)
 	return frame_parent_lookup(bw, true);
 }
 
+static bool node_in_document(struct dom_node *node);
+
+/* whether a frame, or one it is in, has left its document */
+static bool frame_gone(struct browser_window *bw)
+{
+	for (; bw != NULL && bw->parent != NULL; bw = bw->parent) {
+		if (bw->frame_node != NULL &&
+		    !node_in_document(bw->frame_node)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 static JSValue window_global(struct browser_window *bw)
 {
 	jsthread *t = window_thread_make(bw);
@@ -9206,6 +9224,22 @@ static JSValue win_vita_layout_state(JSContext *ctx, JSValueConst this_val,
 	JS_SetPropertyUint32(ctx, arr, 1,
 			     JS_NewUint32(ctx, vitasurf_layout_runs));
 	return arr;
+}
+
+/*
+ * __vitaFrameGone(): whether this page is a frame's whose element has been
+ * taken out of its document, or a frame's in such a frame (VitaSurf). The
+ * page is closed a moment later, from the scheduler, and its natives'
+ * __vitaGone says so from then on.
+ */
+static JSValue win_vita_frame_gone(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	(void)this_val;
+	(void)argc;
+	(void)argv;
+	return JS_NewBool(ctx, frame_gone(thread_window(ctx)));
 }
 
 /* __vitaFrameElement(): this frame's iframe element, in the parent page */
@@ -10784,7 +10818,8 @@ static JSValue win_get_location(JSContext *ctx, JSValueConst this_val)
 
 	(void)this_val;
 	if (thread == NULL) {
-		return JS_UNDEFINED;
+		/* a removed iframe's window still has its location */
+		return JS_GetClassProto(ctx, left_class_id);
 	}
 	return JS_DupValue(ctx, thread->location_obj);
 }
@@ -33301,7 +33336,7 @@ static void heap_drop_functions(jsheap *heap)
 
 /* run a unit in this context; reason is what the page touched */
 static bool prelude_unit_run(JSContext *ctx, struct prelude_unit *u,
-			     const char *reason)
+			     const char *reason, JSValueConst natives)
 {
 	const char *src = (const char *)u->src;
 	const char *how = u->bc != NULL ? "bytecode" : "source";
@@ -33355,16 +33390,13 @@ static bool prelude_unit_run(JSContext *ctx, struct prelude_unit *u,
 		r = JS_EvalFunction(ctx, fn);
 		/* a unit is one function of N, as the prelude is */
 		if (!JS_IsException(r) && JS_IsFunction(ctx, r)) {
-			jsthread *thread = JS_GetContextOpaque(ctx);
-			JSValue f = r, nat = thread != NULL ?
-				JS_DupValue(ctx, thread->natives) : JS_UNDEFINED;
+			JSValue f = r;
 			/* the global is its window, which a worker's global
 			   no longer names once it is a worker's */
 			JSValue global = JS_GetGlobalObject(ctx);
 
-			r = JS_Call(ctx, f, global, 1, &nat);
+			r = JS_Call(ctx, f, global, 1, &natives);
 			JS_FreeValue(ctx, global);
-			JS_FreeValue(ctx, nat);
 			JS_FreeValue(ctx, f);
 		}
 		if (JS_IsException(r)) {
@@ -33381,7 +33413,9 @@ static bool prelude_unit_run(JSContext *ctx, struct prelude_unit *u,
 	return ok;
 }
 
-/* __vitaLoadUnit(name, reason): run a unit of the prelude */
+/* __vitaLoadUnit(name, reason, natives): run a unit of the prelude. The
+ * natives come from the caller, since a closed page's window, which has no
+ * thread, can still be asked for a unit's interface (VitaSurf) */
 static JSValue win_vita_load_unit(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
 {
@@ -33399,7 +33433,9 @@ static JSValue win_vita_load_unit(JSContext *ctx, JSValueConst this_val,
 		    i < sizeof(prelude_units) / sizeof(prelude_units[0]); i++) {
 		if (strcmp(name, prelude_units[i].name) == 0) {
 			ok = prelude_unit_run(ctx, &prelude_units[i],
-					      reason != NULL ? reason : "?");
+					      reason != NULL ? reason : "?",
+					      argc > 2 ? argv[2] :
+					      JS_UNDEFINED);
 			break;
 		}
 	}
@@ -33583,7 +33619,7 @@ static bool setup_globals(jsthread *thread)
 					  "__vitaIsLazy", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaLoadUnit",
 			  JS_NewCFunction(ctx, win_vita_load_unit,
-					  "__vitaLoadUnit", 2));
+					  "__vitaLoadUnit", 3));
 
 	/* transport for XMLHttpRequest and fetch (prelude.js) */
 	JS_SetPropertyStr(ctx, global, "__vitaFetch",
@@ -34108,6 +34144,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaFrameOf",
 			  JS_NewCFunction(ctx, win_vita_frame_of,
 					  "__vitaFrameOf", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaFrameGone",
+			  JS_NewCFunction(ctx, win_vita_frame_gone,
+					  "__vitaFrameGone", 0));
 	JS_SetPropertyStr(ctx, global, "__vitaFrameElement",
 			  JS_NewCFunction(ctx, win_vita_frame_element,
 					  "__vitaFrameElement", 0));
@@ -34865,6 +34904,8 @@ static nserror heap_start(jsheap *ret)
 	/* register the shared node class once per runtime */
 	JS_NewClassID(ret->rt, &node_class_id);
 	JS_NewClass(ret->rt, node_class_id, &node_class);
+	JS_NewClassID(ret->rt, &left_class_id);
+	JS_NewClass(ret->rt, left_class_id, &left_class);
 	JS_NewClassID(ret->rt, &dataset_class_id);
 	JS_NewClass(ret->rt, dataset_class_id, &dataset_class);
 	JS_NewClassID(ret->rt, &live_coll_class_id);
@@ -35744,6 +35785,35 @@ static void heap_collect_cb(void *p)
 	heap->closed_uncollected = 0;
 }
 
+/*
+ * What script that still holds this page's window reads there once the
+ * page has closed (VitaSurf): the address it had, as a browser's window
+ * with no document has, and whether it closed for its frame's leaving the
+ * document. A bot check that takes navigator from an iframe it has removed
+ * had location undefined under it, and whatever the prelude reads there
+ * threw.
+ */
+static void leave_location(jsthread *thread)
+{
+	JSContext *ctx = thread->ctx;
+	JSValue v;
+
+	if (ctx == NULL || !JS_IsObject(thread->natives) ||
+	    !JS_IsObject(thread->location_obj)) {
+		return;
+	}
+	v = JS_GetPropertyStr(ctx, thread->natives, "__vitaHref");
+	if (!JS_IsString(v)) {
+		JS_SetPropertyStr(ctx, thread->natives, "__vitaHref",
+				  loc_get_href(ctx, JS_UNDEFINED));
+	}
+	JS_FreeValue(ctx, v);
+	JS_SetPropertyStr(ctx, thread->natives, "__vitaGone",
+			  JS_NewBool(ctx, frame_gone(thread->win)));
+	JS_SetClassProto(ctx, left_class_id,
+			 JS_DupValue(ctx, thread->location_obj));
+}
+
 nserror js_closethread(jsthread *thread)
 {
 	struct js_timer *t;
@@ -35770,6 +35840,7 @@ nserror js_closethread(jsthread *thread)
 	 * one of the places the rest could be.
 	 */
 	t0 = now_ms();
+	leave_location(thread);
 	/* what its storage has waiting is saved as it goes */
 	store_flush_thread(thread);
 	ph[0] = now_ms();

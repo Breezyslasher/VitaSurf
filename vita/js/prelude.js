@@ -15,6 +15,24 @@ var URL=window.URL,URLSearchParams=window.URLSearchParams;
    (a test's fake clock, zone.js) does not see or change (VitaSurf) */
 var setTimeout=window.setTimeout,clearTimeout=window.clearTimeout,
     setInterval=window.setInterval,clearInterval=window.clearInterval;
+/* The DOM's own methods, for the prelude's own calls (VitaSurf): what a page
+   puts in their place it means for its own code. Osano's consent script has
+   its own setAttribute, which sets a script's async, whose setter here called
+   setAttribute, until there was no stack left. Until the prelude has run each
+   is whatever has its name by then, as the layers below replace them;
+   ownMethods() keeps the last ones. Call one as OWN_GET.call(el,'src'). */
+function ownLater(name){return function(){return this[name].apply(this,arguments);};}
+var OWN_GET=ownLater('getAttribute'),OWN_SET=ownLater('setAttribute'),
+    OWN_HAS=ownLater('hasAttribute'),OWN_DROP=ownLater('removeAttribute'),
+    OWN_APPEND=ownLater('appendChild'),OWN_INSERT=ownLater('insertBefore'),
+    OWN_REMOVE=ownLater('removeChild'),OWN_REPLACE=ownLater('replaceChild'),
+    OWN_MAKE=ownLater('createElement'),OWN_TEXT=ownLater('createTextNode');
+function ownMethods(){
+ var E=window.Element.prototype,D=window.document;
+ OWN_GET=E.getAttribute;OWN_SET=E.setAttribute;OWN_HAS=E.hasAttribute;
+ OWN_DROP=E.removeAttribute;OWN_APPEND=E.appendChild;OWN_INSERT=E.insertBefore;
+ OWN_REMOVE=E.removeChild;OWN_REPLACE=E.replaceChild;
+ OWN_MAKE=D.createElement;OWN_TEXT=D.createTextNode;}
 (function(){
 var P=Node.prototype;
 function priv(o,k,make){if(!Object.prototype.hasOwnProperty.call(o,k))Object.defineProperty(o,k,{value:make(),writable:true});return o[k];}
@@ -122,13 +140,13 @@ Object.defineProperty(P,'innerText',{configurable:true,
   if(!/[\r\n]/.test(v)){this.textContent=v;return;}
   d=this.ownerDocument||D;f=d.createDocumentFragment();l=v.split(/\r\n|\r|\n/);
   for(i=0;i<l.length;i++){
-   if(i)f.appendChild(d.createElement('br'));
-   if(l[i])f.appendChild(d.createTextNode(l[i]));}
+   if(i)OWN_APPEND.call(f,d.createElement('br'));
+   if(l[i])OWN_APPEND.call(f,d.createTextNode(l[i]));}
   this.replaceChildren(f);}});
 Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';}});
 ['value','type','name','title','alt','rel','target','method','placeholder','lang','dir','htmlFor','content','charset','width','height'].forEach(function(a){var attr=a==='htmlFor'?'for':a;
  Object.defineProperty(P,a,{configurable:true,get:function(){
-  if(!reflectsOn(this,a))return undefined;var v=this.getAttribute(attr);return v===null?'':v;},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(attr,String(v));}});});
+  if(!reflectsOn(this,a))return undefined;var v=OWN_GET.call(this,attr);return v===null?'':v;},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);OWN_SET.call(this,attr,String(v));}});});
 /* The URL-valued attributes reflect as resolved absolute URLs, not as
  * written. getAttribute still gives what the document said. Code tests
  * these against a scheme -- webpack decides its public path by matching
@@ -138,7 +156,7 @@ Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';
  var a=p==='longDesc'||p==='codeBase'?p.toLowerCase():p;
  Object.defineProperty(P,p,{configurable:true,get:function(){
   if(!reflectsOn(this,a))return undefined;
-  var v=this.getAttribute(a),t;
+  var v=OWN_GET.call(this,a),t;
   /* a form's address is the document's when it gives none */
   if(v===null){
    t=this.tagName;
@@ -146,15 +164,15 @@ Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';
   /* a base's own is not resolved against itself */
   if(this.tagName==='BASE')try{return new URL(v,D.URL).href;}catch(e){return v;}
   return resolveURL(v);
- },set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);this.setAttribute(a,String(v));}});});
-['disabled','checked','hidden','readOnly','selected','multiple','required'].forEach(function(a){var attr=a.toLowerCase();Object.defineProperty(P,a,{configurable:true,get:function(){if(!reflectsOn(this,a))return undefined;return this.hasAttribute(attr);},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);if(v)this.setAttribute(attr,'');else this.removeAttribute(attr);}});});
+ },set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);OWN_SET.call(this,a,String(v));}});});
+['disabled','checked','hidden','readOnly','selected','multiple','required'].forEach(function(a){var attr=a.toLowerCase();Object.defineProperty(P,a,{configurable:true,get:function(){if(!reflectsOn(this,a))return undefined;return OWN_HAS.call(this,attr);},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);if(v)OWN_SET.call(this,attr,'');else OWN_DROP.call(this,attr);}});});
 /* Layout geometry. NV.__vitaBox(node) (qjs.c) returns the element's laid-out
    box as [x,y,width,height,clientWidth,clientHeight,clientLeft,clientTop,
    scrollWidth,scrollHeight,scrollLeft,scrollTop] in CSS px, document
    coordinates, border box; null when the element has no box. viewport()
    returns [scrollX,scrollY,viewportWidth,viewportHeight]. */
 function boxOf(el){var b=NV.__vitaBox(el);return b||[0,0,0,0,0,0,0,0,0,0,0,0];}
-function viewport(){return NV.__vitaScroll()||[0,0,960,544];}
+function viewport(){return NV.__vitaScroll()||(NV.__vitaGone?[0,0,0,0]:[0,0,960,544]);}
 /* the element whose client box is the window: the root, or the body in
    quirks mode */
 function isViewportEl(el){return el===D.documentElement?!NV.__vitaQuirks():el===D.body&&NV.__vitaQuirks();}
@@ -321,7 +339,7 @@ P.compareDocumentPosition=function(other){
  for(n=c1[i];n;n=n.nextSibling)if(n===c2[i])return 2;
  return 4;};
 P.hasChildNodes=function(){return this.firstChild!==null;};
-P.remove=function(){var p=this.parentNode;if(p)p.removeChild(this);};
+P.remove=function(){var p=this.parentNode;if(p)OWN_REMOVE.call(p,this);};
 P.getElementsByClassName=function(c){return this.querySelectorAll('.'+c);};
 /* Selector engine. Matching walks upwards from a candidate rather than
    down from the root, and the candidates come from getElementsByTagName,
@@ -513,7 +531,7 @@ function parseList(t,nest,rel,lax){
   if(i>=n)return out;
   i++;}}
 var HTML_NS='http://www.w3.org/1999/xhtml';
-function attrOk(el,q){var v=el.getAttribute(q.name);if(v===null)return false;if(!q.op)return true;
+function attrOk(el,q){var v=OWN_GET.call(el,q.name);if(v===null)return false;if(!q.op)return true;
  /* the i flag compares ASCII letters without case */
  if(q.ci)return attrValOk(v.replace(/[A-Z]+/g,lowerAscii),{op:q.op,val:q.val.replace(/[A-Z]+/g,lowerAscii)});
  return attrValOk(v,q);}
@@ -529,7 +547,7 @@ function attrValOk(v,q){
    too. */
 var CLASS_WS=/[ \t\r\n\f]+/;
 function classSet(el){
- var cn=el.getAttribute?el.getAttribute('class'):null;
+ var cn=el.getAttribute?OWN_GET.call(el,'class'):null;
  return cn?String(cn).split(CLASS_WS).filter(function(x){return x!=='';}):[];}
 function prevEl(n){for(n=n.previousSibling;n;n=n.previousSibling)if(n.nodeType===1)return n;return null;}
 function nextEl(n){for(n=n.nextSibling;n;n=n.nextSibling)if(n.nodeType===1)return n;return null;}
@@ -637,7 +655,7 @@ function focusIn(el,within){
   n=p;}
  return false;}
 function popoverShown(el){
- return !!POPQ&&el.hasAttribute('popover')&&POPQ(el)===true;}
+ return !!POPQ&&OWN_HAS.call(el,'popover')&&POPQ(el)===true;}
 function pseudoOk(el,p){
  if(p.element)return false;
  switch(p.name){
@@ -661,21 +679,21 @@ function pseudoOk(el,p){
   return true;
  case 'root':return el===D.documentElement;
  case 'checked':return el.tagName==='OPTION'?NV.__vitaSelected(el):
-  el.tagName==='INPUT'&&/^(checkbox|radio)$/i.test(el.getAttribute('type')||'')&&NV.__vitaChecked(el);
+  el.tagName==='INPUT'&&/^(checkbox|radio)$/i.test(OWN_GET.call(el,'type')||'')&&NV.__vitaChecked(el);
  case 'disabled':return DISABLEABLE.indexOf(' '+el.tagName+' ')>=0&&stateDisabled(el);
  case 'enabled':return DISABLEABLE.indexOf(' '+el.tagName+' ')>=0&&!stateDisabled(el);
- case 'required':return REQUIRABLE.test(el.tagName)&&el.hasAttribute('required');
- case 'optional':return el.tagName==='BUTTON'||(REQUIRABLE.test(el.tagName)&&!el.hasAttribute('required'));
+ case 'required':return REQUIRABLE.test(el.tagName)&&OWN_HAS.call(el,'required');
+ case 'optional':return el.tagName==='BUTTON'||(REQUIRABLE.test(el.tagName)&&!OWN_HAS.call(el,'required'));
  case 'read-only':return !stateWritable(el);
  case 'read-write':return stateWritable(el);
  case 'valid':case 'invalid':return stateValid(el)===(p.name==='valid');
  case 'in-range':case 'out-of-range':
   if(el.tagName!=='INPUT'||!NUMERIC_TYPES[inputType(el)]||barred(el)||
-   !(el.hasAttribute('min')||el.hasAttribute('max')||inputType(el)==='range'))return false;
+   !(OWN_HAS.call(el,'min')||OWN_HAS.call(el,'max')||inputType(el)==='range'))return false;
   return (el.validity.rangeUnderflow||el.validity.rangeOverflow)===(p.name==='out-of-range');
  case 'placeholder-shown':
   return (el.tagName==='INPUT'?SELECTION_TYPES[inputType(el)]===1||/^(?:email|number)$/.test(inputType(el)):
-   el.tagName==='TEXTAREA')&&el.hasAttribute('placeholder')&&el.value==='';
+   el.tagName==='TEXTAREA')&&OWN_HAS.call(el,'placeholder')&&el.value==='';
  case 'default':return stateDefault(el);
  case 'lang':return langOf(el,asciiLower(p.arg));
  case 'dir':return dirOf(el)===asciiLower(p.arg);
@@ -685,12 +703,12 @@ function pseudoOk(el,p){
   return (el.tagName==='VIDEO'||el.tagName==='AUDIO')&&el.paused===(p.name==='paused');
  case 'muted':return (el.tagName==='VIDEO'||el.tagName==='AUDIO')&&el.muted;
  case 'link':case 'any-link':case '-webkit-any-link':
-  return (el.tagName==='A'||el.tagName==='AREA')&&el.hasAttribute('href');
+  return (el.tagName==='A'||el.tagName==='AREA')&&OWN_HAS.call(el,'href');
  case 'defined':return el.localName.indexOf('-')<0||!W.customElements||!!W.customElements.get(el.localName);
  case 'scope':return el===SCOPE;
  case 'popover-open':return popoverShown(el);
  case 'open':
-  return (el.tagName==='DETAILS'||el.tagName==='DIALOG')&&el.hasAttribute('open');
+  return (el.tagName==='DETAILS'||el.tagName==='DIALOG')&&OWN_HAS.call(el,'open');
  /* what has focus, which a shadow host matches :focus for while it is
     in its tree, as the style sheets have it */
  case 'focus':return focusIn(el,false);
@@ -700,7 +718,7 @@ function pseudoOk(el,p){
    (el.tagName==='INPUT'&&!/^(button|submit|reset|checkbox|radio|image|file|range|color)$/i.test(el.type||'')));
  /* Nothing here has a pointer or a history. */
  case 'indeterminate':
-  if(el.tagName==='PROGRESS')return !el.hasAttribute('value');
+  if(el.tagName==='PROGRESS')return !OWN_HAS.call(el,'value');
   if(el.tagName!=='INPUT')return false;
   if(inputType(el)==='radio')
    return radioGroup(el).every(function(r){return !NV.__vitaChecked(r);});
@@ -714,14 +732,14 @@ var DISABLEABLE=' BUTTON INPUT SELECT TEXTAREA OPTGROUP OPTION FIELDSET ';
 var REQUIRABLE=/^(?:INPUT|SELECT|TEXTAREA)$/;
 function hashText(){try{return decodeURIComponent(W.location.hash.slice(1));}catch(e){return '';}}
 function stateDisabled(el){
- if(el.tagName==='OPTION')return el.hasAttribute('disabled')||
-  (!!el.parentNode&&el.parentNode.tagName==='OPTGROUP'&&el.parentNode.hasAttribute('disabled'));
- if(el.tagName==='OPTGROUP')return el.hasAttribute('disabled');
+ if(el.tagName==='OPTION')return OWN_HAS.call(el,'disabled')||
+  (!!el.parentNode&&el.parentNode.tagName==='OPTGROUP'&&OWN_HAS.call(el.parentNode,'disabled'));
+ if(el.tagName==='OPTGROUP')return OWN_HAS.call(el,'disabled');
  return controlDisabled(el);}
 function stateWritable(el){
  if(el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&(SELECTION_TYPES[inputType(el)]===1||
   inputType(el)==='email'||(NUMERIC_TYPES[inputType(el)]===1&&inputType(el)!=='range'))))
-  return !el.hasAttribute('readonly')&&!controlDisabled(el);
+  return !OWN_HAS.call(el,'readonly')&&!controlDisabled(el);
  return el.isContentEditable===true;}
 /* true or false for what is checked, null for what is not; a form or a
    fieldset is as its controls are */
@@ -733,20 +751,20 @@ function stateValid(el){
  return barred(el)?null:el.validity.valid;}
 function stateDefault(el){
  var t=el.tagName;
- if(t==='OPTION')return el.hasAttribute('selected');
- if(t==='INPUT'&&/^(?:checkbox|radio)$/.test(inputType(el)))return el.hasAttribute('checked');
+ if(t==='OPTION')return OWN_HAS.call(el,'selected');
+ if(t==='INPUT'&&/^(?:checkbox|radio)$/.test(inputType(el)))return OWN_HAS.call(el,'checked');
  if(t!=='BUTTON'&&t!=='INPUT')return false;
  function submits(c){return c.tagName==='BUTTON'?c.type==='submit':
   c.tagName==='INPUT'&&/^(?:submit|image)$/.test(inputType(c));}
  return submits(el)&&!!el.form&&formControls(el.form,true).filter(submits)[0]===el;}
 function langOf(el,want){
  for(var n=el,v;n&&n.nodeType===1;n=n.parentNode){
-  v=n.getAttribute('lang');
+  v=OWN_GET.call(n,'lang');
   if(v!==null){v=asciiLower(v);return v===want||v.indexOf(want+'-')===0;}}
  return false;}
 function dirOf(el){
  for(var n=el,v;n&&n.nodeType===1;n=n.parentNode){
-  v=asciiLower(n.getAttribute('dir')||'');
+  v=asciiLower(OWN_GET.call(n,'dir')||'');
   if(v==='ltr'||v==='rtl')return v;
   if(v==='auto')return /^[^A-Za-z\u00c0-\u058f]*[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]/.test(n.textContent)?'rtl':'ltr';}
  return 'ltr';}
@@ -953,19 +971,19 @@ function asciiLower(t){
   return ns==='http://www.w3.org/1999/xhtml'?asciiLower(v):v;}});})();
 Object.defineProperty(P,'baseURI',{configurable:true,get:function(){return D.baseURI;}});
 Object.defineProperty(P,'assignedSlot',{configurable:true,get:function(){return null;}});
-Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=this.getAttribute('slot');return v===null?'':v;},set:function(v){this.setAttribute('slot',String(v));}});
+Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=OWN_GET.call(this,'slot');return v===null?'':v;},set:function(v){OWN_SET.call(this,'slot',String(v));}});
 /* Turn each argument into a node: a string becomes a text node. */
-function toNodes(args){var out=[];for(var i=0;i<args.length;i++){var a=args[i];out.push(a&&a.nodeType?a:D.createTextNode(String(a)));}return out;}
-P.append=function(){var n=toNodes(arguments);for(var i=0;i<n.length;i++)this.appendChild(n[i]);};
-P.prepend=function(){var n=toNodes(arguments),f=this.firstChild;for(var i=0;i<n.length;i++){if(f)this.insertBefore(n[i],f);else this.appendChild(n[i]);}};
-P.replaceChildren=function(){var c=this.childNodes.slice();for(var i=0;i<c.length;i++)this.removeChild(c[i]);P.append.apply(this,arguments);};
+function toNodes(args){var out=[];for(var i=0;i<args.length;i++){var a=args[i];out.push(a&&a.nodeType?a:OWN_TEXT.call(D,String(a)));}return out;}
+P.append=function(){var n=toNodes(arguments);for(var i=0;i<n.length;i++)OWN_APPEND.call(this,n[i]);};
+P.prepend=function(){var n=toNodes(arguments),f=this.firstChild;for(var i=0;i<n.length;i++){if(f)OWN_INSERT.call(this,n[i],f);else OWN_APPEND.call(this,n[i]);}};
+P.replaceChildren=function(){var c=this.childNodes.slice();for(var i=0;i<c.length;i++)OWN_REMOVE.call(this,c[i]);P.append.apply(this,arguments);};
 /* a select's remove(index) takes out that option (VitaSurf): it had taken
    out the select */
 P.remove=function(i){
  if(arguments.length&&this.tagName==='SELECT'){optionRemove(this,i);return;}
- var p=this.parentNode;if(p)p.removeChild(this);};
-P.before=function(){var p=this.parentNode;if(!p)return;var n=toNodes(arguments);for(var i=0;i<n.length;i++)p.insertBefore(n[i],this);};
-P.after=function(){var p=this.parentNode;if(!p)return;var n=toNodes(arguments),ref=this.nextSibling;for(var i=0;i<n.length;i++){if(ref)p.insertBefore(n[i],ref);else p.appendChild(n[i]);}};
+ var p=this.parentNode;if(p)OWN_REMOVE.call(p,this);};
+P.before=function(){var p=this.parentNode;if(!p)return;var n=toNodes(arguments);for(var i=0;i<n.length;i++)OWN_INSERT.call(p,n[i],this);};
+P.after=function(){var p=this.parentNode;if(!p)return;var n=toNodes(arguments),ref=this.nextSibling;for(var i=0;i<n.length;i++){if(ref)OWN_INSERT.call(p,n[i],ref);else OWN_APPEND.call(p,n[i]);}};
 P.replaceWith=function(){P.before.apply(this,arguments);this.remove();};
 /* Merge adjacent text nodes and drop empty ones. Code that walks text
  * nodes after building a subtree expects one node per run of text, and a
@@ -999,7 +1017,7 @@ P.hasAttributes=function(){return this.attributes.length>0;};
  ['getNamedItem',function(n){n=String(n).toLowerCase();for(var i=0;i<this.length;i++)if(this[i]&&String(this[i].name).toLowerCase()===n)return this[i];return null;}],
  ['namedItem',function(n){n=String(n);for(var i=0;i<this.length;i++){var e=this[i];if(e&&(e.id===n||e.name===n))return e;}return null;}]
 ].forEach(function(p){if(!(p[0] in Array.prototype))Object.defineProperty(Array.prototype,p[0],{value:p[1],writable:true,configurable:true,enumerable:false});});
-P.getAttributeNode=function(n){var v=this.getAttribute(n);return v===null?null:{name:String(n),value:v,specified:true};};
+P.getAttributeNode=function(n){var v=OWN_GET.call(this,n);return v===null?null:{name:String(n),value:v,specified:true};};
 /* getAttributeNS and the rest of the namespaced set come from the C
    side now, which asks libdom for the namespace it was given. */
 P.getElementsByTagNameNS=function(ns,t){return inNamespace(this,ns,t);};
@@ -1019,16 +1037,16 @@ P.insertAdjacentElement=function(where,el){
   /* with no parent there is nowhere to put it, and the answer is null
      rather than an error */
   if(parent===null||parent===undefined)return null;
-  if(w==='beforebegin')parent.insertBefore(el,this);
-  else parent.insertBefore(el,this.nextSibling);
+  if(w==='beforebegin')OWN_INSERT.call(parent,el,this);
+  else OWN_INSERT.call(parent,el,this.nextSibling);
   return el;}
- if(w==='afterbegin')this.insertBefore(el,this.firstChild);
- else this.appendChild(el);
+ if(w==='afterbegin')OWN_INSERT.call(this,el,this.firstChild);
+ else OWN_APPEND.call(this,el);
  return el;
 };
 P.insertAdjacentText=function(where,t){
  needArgs(arguments.length,2,'insertAdjacentText');
- P.insertAdjacentElement.call(this,where,D.createTextNode(String(t)));};
+ P.insertAdjacentElement.call(this,where,OWN_TEXT.call(D,String(t)));};
 /* The rest of the element surface. Every one of these was reached by a
  * real page: catalyst calls toggleAttribute as the first thing in its
  * connectedCallback, and a missing method there is not a gap that
@@ -1049,9 +1067,9 @@ P.scrollBy=function(a,b){var p=elScrollArgs(a,b);
 P.scrollIntoViewIfNeeded=function(centre){return this.scrollIntoView(centre===false?{block:'nearest'}:true);};
 P.toggleAttribute=function(n,force){
  checkAttrName(n);
- var has=this.hasAttribute(n);
+ var has=OWN_HAS.call(this,n);
  var on=force===undefined?!has:!!force;
- if(on){if(!has)this.setAttribute(n,'');}else if(has)this.removeAttribute(n);
+ if(on){if(!has)OWN_SET.call(this,n,'');}else if(has)OWN_DROP.call(this,n);
  return on;
 };
 P.getAttributeNames=function(){return attrList(this).map(function(a){return a.name;});};
@@ -1136,12 +1154,12 @@ P.insertAdjacentHTML=function(where,html){
    throw new DOMException(
     'The element has no parent.','NoModificationAllowedError');
   f=parseInContext(parent,html);
-  if(w==='beforebegin')parent.insertBefore(f,this);
-  else parent.insertBefore(f,this.nextSibling);
+  if(w==='beforebegin')OWN_INSERT.call(parent,f,this);
+  else OWN_INSERT.call(parent,f,this.nextSibling);
   return;}
  f=parseInContext(this,html);
- if(w==='afterbegin')this.insertBefore(f,this.firstChild);
- else this.appendChild(f);
+ if(w==='afterbegin')OWN_INSERT.call(this,f,this.firstChild);
+ else OWN_APPEND.call(this,f);
 };
 /* --- what a click does to a form control ---------------------------------
  * A click on a checkbox toggles it and then fires input and change; on
@@ -1187,11 +1205,11 @@ function otherActivation(el){
   form=el.form;
   /* a button that names a popover shows or hides it, unless it
      submits a form (VitaSurf) */
-  if(el.hasAttribute('popovertarget')&&(tag==='BUTTON'||
+  if(OWN_HAS.call(el,'popovertarget')&&(tag==='BUTTON'||
      /^(button|submit|reset|image)$/.test(t))&&
      !(form&&(t==='submit'||t==='image'))){
-   n=D.getElementById(el.getAttribute('popovertarget'));
-   if(n&&n.hasAttribute('popover'))return {kind:'popover',el:el,target:n};}
+   n=D.getElementById(OWN_GET.call(el,'popovertarget'));
+   if(n&&OWN_HAS.call(n,'popover'))return {kind:'popover',el:el,target:n};}
   if(!form)return null;
   if(t==='submit'||t==='image')
    return {kind:'submit',form:form,submitter:el};
@@ -1205,13 +1223,13 @@ function otherActivation(el){
  if(tag==='LABEL'){
   n=labelControl(el);
   return n?{kind:'label',el:el,control:n}:null;}
- if((tag==='A'||tag==='AREA')&&el.hasAttribute('href'))
+ if((tag==='A'||tag==='AREA')&&OWN_HAS.call(el,'href'))
   return {kind:'link',el:el};
  return null;}
 /* The control a label is for: the one it names, or the first one it
    contains. */
 function labelControl(label){
- var id=label.getAttribute('for'),c,all,i;
+ var id=OWN_GET.call(label,'for'),c,all,i;
  if(id!==null&&id!==''){
   c=D.getElementById(id);
   return c&&LABELABLE.indexOf(' '+c.tagName+' ')>=0?c:null;}
@@ -1228,9 +1246,9 @@ var LABELABLE=' BUTTON INPUT METER OUTPUT PROGRESS SELECT TEXTAREA ';
 function takesClicks(el){
  switch(el.tagName){
  case 'BUTTON':case 'SELECT':case 'TEXTAREA':case 'DETAILS':case 'EMBED':case 'IFRAME':case 'LABEL':return true;
- case 'A':return el.hasAttribute('href');
+ case 'A':return OWN_HAS.call(el,'href');
  case 'INPUT':return el.type!=='hidden';
- case 'AUDIO':case 'VIDEO':return el.hasAttribute('controls');}
+ case 'AUDIO':case 'VIDEO':return OWN_HAS.call(el,'controls');}
  return false;}
 function activationTarget(target,up){
  var n=target,a,busy=false;
@@ -1356,8 +1374,8 @@ function runActivation(a){
   if(a.submitter&&a.submitter.disabled)return;
   if(a.form.reset)a.form.reset();return;}
  if(a.kind==='details'){
-  var open=!a.el.hasAttribute('open');
-  if(open)a.el.setAttribute('open','');else a.el.removeAttribute('open');
+  var open=!OWN_HAS.call(a.el,'open');
+  if(open)OWN_SET.call(a.el,'open','');else OWN_DROP.call(a.el,'open');
   fireSimple(a.el,'toggle');return;}
  if(a.kind==='file'){pickFiles(a.el);return;}
  if(a.kind==='label'){
@@ -1365,7 +1383,7 @@ function runActivation(a){
   if(a.control&&a.control.click)a.control.click();return;}
  if(a.kind==='popover'){
   /* popovertargetaction: toggle, show or hide */
-  var how=String(a.el.getAttribute('popovertargetaction')||'').toLowerCase(),
+  var how=String(OWN_GET.call(a.el,'popovertargetaction')||'').toLowerCase(),
       shown=a.target.matches(':popover-open');
   if(how!=='show'&&how!=='hide')how='toggle';
   try{
@@ -1391,7 +1409,7 @@ function namedFrame(win,name,depth){
   f=fs[i];
   try{w=f.contentWindow;}catch(e){w=null;}
   if(!w)continue;
-  if(f.getAttribute('name')===name)return w;
+  if(OWN_GET.call(f,'name')===name)return w;
   try{if(w.name===name)return w;}catch(e){}
   if((got=namedFrame(w,name,depth+1)))return got;}
  return null;}
@@ -1403,8 +1421,8 @@ function targetWindow(name){
  if(t==='_blank')return W;
  return namedFrame(W.top||W,String(name),0)||W;}
 function followLink(el){
- var href=el.getAttribute('href'),t=el.getAttribute('target'),b,win,abs;
- if(t===null){b=D.querySelector('base[target]');t=b?b.getAttribute('target'):'';}
+ var href=OWN_GET.call(el,'href'),t=OWN_GET.call(el,'target'),b,win,abs;
+ if(t===null){b=D.querySelector('base[target]');t=b?OWN_GET.call(b,'target'):'';}
  win=targetWindow(t||'');
  if(win===W||/^\s*javascript:/i.test(String(href))){goTo(href);return;}
  try{abs=el.href;win.location.href=abs;}
@@ -1719,7 +1737,7 @@ window.postMessage=function(data){
  },0);
 };
 D.createAttribute=function(n){return new Attr(null,String(n).toLowerCase(),'');};
-function scratchDocument(title){var html=D.createElement('html'),head=D.createElement('head'),body=D.createElement('body');html.appendChild(head);html.appendChild(body);var doc={nodeType:9,nodeName:'#document',documentElement:html,head:head,body:body,title:title||'',defaultView:null,implementation:D.implementation,createElement:function(t){return D.createElement(t);},createElementNS:function(ns,t){return D.createElement(t);},createTextNode:function(t){return D.createTextNode(t);},createDocumentFragment:function(){return D.createDocumentFragment();},createComment:function(){return D.createTextNode('');},getElementsByTagName:function(t){return html.getElementsByTagName(t);},getElementById:function(id){return html.querySelector('#'+id);},querySelector:function(s){return html.querySelector(s);},querySelectorAll:function(s){return html.querySelectorAll(s);},addEventListener:function(){},removeEventListener:function(){},write:function(){},open:function(){},close:function(){}};return doc;}
+function scratchDocument(title){var html=OWN_MAKE.call(D,'html'),head=OWN_MAKE.call(D,'head'),body=OWN_MAKE.call(D,'body');OWN_APPEND.call(html,head);OWN_APPEND.call(html,body);var doc={nodeType:9,nodeName:'#document',documentElement:html,head:head,body:body,title:title||'',defaultView:null,implementation:D.implementation,createElement:function(t){return OWN_MAKE.call(D,t);},createElementNS:function(ns,t){return OWN_MAKE.call(D,t);},createTextNode:function(t){return OWN_TEXT.call(D,t);},createDocumentFragment:function(){return D.createDocumentFragment();},createComment:function(){return OWN_TEXT.call(D,'');},getElementsByTagName:function(t){return html.getElementsByTagName(t);},getElementById:function(id){return html.querySelector('#'+id);},querySelector:function(s){return html.querySelector(s);},querySelectorAll:function(s){return html.querySelectorAll(s);},addEventListener:function(){},removeEventListener:function(){},write:function(){},open:function(){},close:function(){}};return doc;}
 D.implementation={
  createHTMLDocument:function(t){
   var d=NV.__vitaParseDocument?NV.__vitaParseDocument(
@@ -1728,7 +1746,7 @@ D.implementation={
    '</title></head><body></body></html>'):null,l;
   /* a title that was given has a text, an empty one too */
   if(d&&t!==undefined&&(l=d.head.firstChild)&&!l.firstChild)
-   l.appendChild(d.createTextNode(''));
+   OWN_APPEND.call(l,d.createTextNode(''));
   return d||scratchDocument(t);},
  createDocument:function(ns,qname,doctype){
   if(qname!==undefined&&qname!==null&&String(qname)!==''){
@@ -1924,7 +1942,7 @@ D.createNodeIterator=function(root,what,filter){
  function find(){
   /* the document's own base: a srcdoc or blank frame's is its parent's */
   var b=baseEls(),own=(NV.__vitaDocBase?NV.__vitaDocBase():'')||location.href;
-  for(var i=0;i<b.length;i++){var h=b[i].getAttribute('href');
+  for(var i=0;i<b.length;i++){var h=OWN_GET.call(b[i],'href');
    /* the first with an href has it, or none has */
    if(h!==null){try{h=new URL(h,own).href;if(NV.__vitaPolicy('base',h,b[i]))return h;}catch(e){}
     break;}}
@@ -1953,7 +1971,7 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   if(NV.__vitaDocWrite&&NV.__vitaDocWrite())return true;
   var s=D.currentScript;
   return !!s&&s.ownerDocument===D&&(D.readyState==='loading'||
-   s.hasAttribute('src')||s.type==='module');}
+   OWN_HAS.call(s,'src')||s.type==='module');}
  /* the parser's, or nothing to be done: whether a write is dealt with */
  function parserTakes(t){
   if(buf!==null)return false;
@@ -1962,21 +1980,21 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
    if(NV.__vitaBeforeScript)NV.__vitaBeforeScript();
    return true;}
   return parsing();}
- function clear(el){while(el&&el.firstChild)el.removeChild(el.firstChild);}
+ function clear(el){while(el&&el.firstChild)OWN_REMOVE.call(el,el.firstChild);}
  function attrs(from,to){
   if(!from||!to)return;
   Array.prototype.slice.call(to.attributes).forEach(function(a){
-   to.removeAttribute(a.name);});
+   OWN_DROP.call(to,a.name);});
   Array.prototype.slice.call(from.attributes).forEach(function(a){
-   to.setAttribute(a.name,a.value);});}
+   OWN_SET.call(to,a.name,a.value);});}
  function live(el){
   Array.prototype.slice.call(el.getElementsByTagName('script')).forEach(
    function(old){
-    var n=D.createElement('script');
+    var n=OWN_MAKE.call(D,'script');
     Array.prototype.slice.call(old.attributes).forEach(function(a){
-     n.setAttribute(a.name,a.value);});
+     OWN_SET.call(n,a.name,a.value);});
     n.textContent=old.textContent;
-    if(old.parentNode)old.parentNode.replaceChild(n,old);});}
+    if(old.parentNode)OWN_REPLACE.call(old.parentNode,n,old);});}
  function flush(){
   var src=buf,p;
   buf=null;
@@ -2016,7 +2034,7 @@ function byName(d,n){
  n=String(n);
  if(n==='')return [];
  return listOf(d.querySelectorAll('[name="'+n.replace(/["\\]/g,'\\$&').replace(/[\n\r\f]/g,function(c){return '\\'+c.charCodeAt(0).toString(16)+' ';})+'"]'))
-  .filter(function(e){return e.getAttribute('name')===n;});}
+  .filter(function(e){return OWN_GET.call(e,'name')===n;});}
 D.getElementsByName=function(n){return byName(D,n);};
 D.contains=function(n){
  if(n===D)return true;
@@ -2407,7 +2425,7 @@ function computedStyle(el,pseudo){
  var cs=new CSSStyleDeclaration(),ps=csPseudo(pseudo),c,i,k;
  cs._cs={el:el,ps:ps,gen:NaN,pb:!!ps&&/^::(before|after)$/.test(ps)};
  /* a name the element says inline that no getter answers yet gets one */
- if(el&&el.nodeType===1&&typeof el.getAttribute==='function'&&el.getAttribute('style')){
+ if(el&&el.nodeType===1&&typeof el.getAttribute==='function'&&OWN_GET.call(el,'style')){
   c=styleOf(el).l;
   for(i=0;i<c.length;i++){k=dashToCamel(c[i][0]);
    if(!CS_GOT[k]&&!(k in CSSStyleDeclaration.prototype))csDefine(k);}}
@@ -2495,7 +2513,7 @@ function csInline(s){
  var el=s.el,l,i,o;
  if(s.inl===undefined){
   o=null;
-  if(el&&!s.ps&&el.nodeType===1&&typeof el.getAttribute==='function'&&el.getAttribute('style')){
+  if(el&&!s.ps&&el.nodeType===1&&typeof el.getAttribute==='function'&&OWN_GET.call(el,'style')){
    l=styleOf(el).l;o=Object.create(null);
    for(i=0;i<l.length;i++)o[dashToCamel(l[i][0])]=l[i][1];}
   s.inl=o;}
@@ -3643,7 +3661,7 @@ function handlerCompile(self,type,h){
 function formOwnerOf(el){
  if((' INPUT SELECT TEXTAREA BUTTON FIELDSET OBJECT OUTPUT IMG ').indexOf(
    ' '+el.tagName+' ')<0)return null;
- var f=el.hasAttribute('form')&&el.tagName!=='IMG'?formNamed(el):undefined,n;
+ var f=OWN_HAS.call(el,'form')&&el.tagName!=='IMG'?formNamed(el):undefined,n;
  if(f!==undefined)return f;
  for(n=el.parentNode;n&&n.nodeType===1;n=n.parentNode)
   if(n.tagName==='FORM')return n;
@@ -3692,7 +3710,7 @@ function wireHandlers(node){
   names=all[i].getAttributeNames();
   for(j=0;j<names.length;j++){
    if(!HANDLER_NAMES[names[j]])continue;
-   handlerAttr(all[i],names[j],String(all[i].getAttribute(names[j])));}}
+   handlerAttr(all[i],names[j],String(OWN_GET.call(all[i],names[j])));}}
  return node;}
 (function(){
  var setA=P.setAttribute,rmA=P.removeAttribute;
@@ -3952,18 +3970,18 @@ W.btoa=function(s){
   if(r!==null)return r;}
  if(/[^\u0000-\u00ff]/.test(s))throw new DOMException("Failed to execute 'btoa' on 'Window': The string to be encoded contains characters outside of the Latin1 range.",'InvalidCharacterError');var A='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/',o='',i=0;while(i<s.length){var a=s.charCodeAt(i++),b=s.charCodeAt(i++),c=s.charCodeAt(i++);var n=(a<<16)|((b||0)<<8)|(c||0);o+=A.charAt((n>>18)&63)+A.charAt((n>>12)&63)+(isNaN(b)?'=':A.charAt((n>>6)&63))+(isNaN(c)?'=':A.charAt(n&63));}return o;};
 function Image(w,h){
- var i=document.createElement('img');
- if(w!==undefined)i.setAttribute('width',String(w>>>0));
- if(h!==undefined)i.setAttribute('height',String(h>>>0));
+ var i=OWN_MAKE.call(document,'img');
+ if(w!==undefined)OWN_SET.call(i,'width',String(w>>>0));
+ if(h!==undefined)OWN_SET.call(i,'height',String(h>>>0));
  return i;}
 W.Image=Image;
 /* The other two legacy element constructors. new Audio() is how a page
    makes a sound without markup, and a page that calls it and gets a
    ReferenceError stops there: YouTube's player set-up did, so nothing
    after it ran. The argument is a source URL, as for <audio src>. */
-function Audio(src){var a=document.createElement('audio');
+function Audio(src){var a=OWN_MAKE.call(document,'audio');
  a.preload='auto';
- if(src!==undefined&&src!==null)a.setAttribute('src',String(src));
+ if(src!==undefined&&src!==null)OWN_SET.call(a,'src',String(src));
  return a;}
 W.Audio=Audio;
 URL.createObjectURL=GAP('URL.createObjectURL',function(){return 'blob:';});URL.revokeObjectURL=function(){};
@@ -4015,7 +4033,7 @@ W.Intl.Locale=function(tag,opt){tag=String(tag).replace(/_/g,'-');opt=opt||{};va
 W.Intl.Segmenter=function(loc,opt){var gran=(opt&&opt.granularity)||'grapheme';this.segment=function(str){str=String(str);var segs=[],i=0,re=gran==='word'?/(\s+|[^\s]+)/g:gran==='sentence'?/[^.!?]+[.!?]*\s*/g:/[\s\S]/gu;var m;while((m=re.exec(str))!==null){segs.push({segment:m[0],index:m.index,input:str,isWordLike:gran==='word'?!/^\s+$/.test(m[0]):undefined});if(m[0]==='')re.lastIndex++;}segs.containing=function(ix){for(var k=0;k<segs.length;k++)if(ix>=segs[k].index&&ix<segs[k].index+segs[k].segment.length)return segs[k];return undefined;};return segs;};this.resolvedOptions=function(){return {locale:'en-US',granularity:gran};};};
 ['DateTimeFormat','NumberFormat','Collator','PluralRules','RelativeTimeFormat','ListFormat','DisplayNames','Segmenter'].forEach(function(k){W.Intl[k].supportedLocalesOf=function(){return ['en-US'];};});
 Date.prototype.toLocaleDateString=function(){return new Intl.DateTimeFormat(undefined,{year:1,month:1,day:1}).format(this);};Date.prototype.toLocaleTimeString=function(){return new Intl.DateTimeFormat(undefined,{hour:1,minute:1,second:1}).format(this);};Date.prototype.toLocaleString=function(){return new Intl.DateTimeFormat(undefined,{year:1,month:1,day:1,hour:1,minute:1,second:1}).format(this);};
-function Option(t,v,dflt,on){var o=document.createElement('option');if(t!==undefined&&t!=='')o.textContent=t;if(v!==undefined)o.setAttribute('value',v);if(dflt)o.setAttribute('selected','');if(on)NV.__vitaSelected(o,true);else if(dflt)NV.__vitaSelected(o,null);return o;}W.Option=Option;
+function Option(t,v,dflt,on){var o=OWN_MAKE.call(document,'option');if(t!==undefined&&t!=='')o.textContent=t;if(v!==undefined)OWN_SET.call(o,'value',v);if(dflt)OWN_SET.call(o,'selected','');if(on)NV.__vitaSelected(o,true);else if(dflt)NV.__vitaSelected(o,null);return o;}W.Option=Option;
 
 /* A data: URL's media type and bytes, or null when it is not one. */
 function dataURL(u){
@@ -4645,8 +4663,8 @@ function faceEntries(form){
  var out=[];
  listOf(form.getElementsByTagName('*')).forEach(function(e){
   if(e.localName.indexOf('-')<0)return;
-  var v=NV.__vitaFaceValue(e),n=e.getAttribute('name');
-  if(v===undefined||v===null||e.hasAttribute('disabled'))return;
+  var v=NV.__vitaFaceValue(e),n=OWN_GET.call(e,'name');
+  if(v===undefined||v===null||OWN_HAS.call(e,'disabled'))return;
   if(v&&typeof v==='object'&&typeof v.forEach==='function'&&v._p){
    v.forEach(function(val,k){out.push([k,val]);});return;}
   if(n)out.push([n,typeof v==='object'?v:String(v)]);});
@@ -4667,7 +4685,7 @@ function FormData(form,submitter){
  this._p=list;}
 function isSubmitButton(e){
  if(!e||!e.tagName)return false;
- var t=String(e.getAttribute('type')||'').toLowerCase();
+ var t=String(OWN_GET.call(e,'type')||'').toLowerCase();
  if(e.tagName==='BUTTON')return t===''||t==='submit'||(t!=='reset'&&t!=='button');
  return e.tagName==='INPUT'&&(t==='submit'||t==='image');}
 /* a Blob is held as a File: its own name, the one given, or "blob" */
@@ -4698,9 +4716,9 @@ function closestTag(e,tag){for(e=e.parentNode;e&&e.tagName;e=e.parentNode)if(e.t
 /* disabled itself, or in a disabled fieldset other than in its first
    legend */
 function controlDisabled(e){
- if(e.hasAttribute('disabled'))return true;
+ if(OWN_HAS.call(e,'disabled'))return true;
  for(var c=e,f=e.parentNode;f&&f.tagName;c=f,f=f.parentNode){
-  if(f.tagName==='FIELDSET'&&f.hasAttribute('disabled')){
+  if(f.tagName==='FIELDSET'&&OWN_HAS.call(f,'disabled')){
    var lg=null,k;for(k=f.firstElementChild;k;k=k.nextElementSibling)if(k.tagName==='LEGEND'){lg=k;break;}
    if(!(lg&&(c===lg||lg.contains(c))))return true;}}
  return false;}
@@ -4711,7 +4729,7 @@ function formEntryList(form,submitter){
  if(BUILDING.has(form))return null;
  var out=[];
  formControls(form,true).forEach(function(e){
-  var tag=e.tagName,t=String(e.getAttribute('type')||'').toLowerCase(),n;
+  var tag=e.tagName,t=String(OWN_GET.call(e,'type')||'').toLowerCase(),n;
   if(!tag||tag==='FIELDSET'||tag==='OUTPUT'||tag==='OBJECT')return;
   if(e.localName.indexOf('-')>0)return;   /* form-associated custom elements: below */
   if(closestTag(e,'DATALIST')||controlDisabled(e))return;
@@ -4719,14 +4737,14 @@ function formEntryList(form,submitter){
    if(e!==submitter||!isSubmitButton(e))return;}
   if(tag==='INPUT'&&(t==='checkbox'||t==='radio')&&!e.checked)return;
   if(tag==='INPUT'&&t==='image'){
-   n=e.getAttribute('name')||'';var pre=n?n+'.':'',xy=e.__vsImageXY||[0,0];
+   n=OWN_GET.call(e,'name')||'';var pre=n?n+'.':'',xy=e.__vsImageXY||[0,0];
    out.push([pre+'x',String(xy[0])],[pre+'y',String(xy[1])]);return;}
-  n=e.getAttribute('name');
+  n=OWN_GET.call(e,'name');
   if(n===null||n==='')return;
   if(tag==='SELECT'){listOf(e.options).forEach(function(o){
     if(o.selected&&!o.disabled)out.push([n,o.value]);});return;}
   if(tag==='INPUT'&&(t==='checkbox'||t==='radio')){
-   out.push([n,e.hasAttribute('value')?e.getAttribute('value'):'on']);return;}
+   out.push([n,OWN_HAS.call(e,'value')?OWN_GET.call(e,'value'):'on']);return;}
   if(tag==='INPUT'&&t==='file'){
    var fl=listOf(e.files);
    if(!fl.length)out.push([n,new W.File([],'',{type:'application/octet-stream'})]);
@@ -4734,7 +4752,7 @@ function formEntryList(form,submitter){
    return;}
   if(tag==='INPUT'&&t==='hidden'&&n.toLowerCase()==='_charset_'){out.push([n,'UTF-8']);return;}
   out.push([n,String(e.value)]);
-  var dn=e.getAttribute('dirname');
+  var dn=OWN_GET.call(e,'dirname');
   if(dn&&(tag==='TEXTAREA'||(tag==='INPUT'&&/^(|text|search|tel|url|email|password)$/.test(t))))
    out.push([dn,'ltr']);});
  if(NV.__vitaFaceSeen)faceEntries(form).forEach(function(p){
@@ -5093,9 +5111,9 @@ function CEBase(){
   for(var n in CE){
    var d=CE[n];
    if(!d||d.ctor!==nt)continue;
-   var el=ceRawCreate?ceRawCreate.call(D,d.ext||n):D.createElement(d.ext||n);
+   var el=ceRawCreate?ceRawCreate.call(D,d.ext||n):OWN_MAKE.call(D,d.ext||n);
    /* A customised built-in is the tag plus is="", as the parser writes it. */
-   if(d.ext&&d.ext!==n)el.setAttribute('is',n);
+   if(d.ext&&d.ext!==n)OWN_SET.call(el,'is',n);
    /* A class that does not extend HTMLElement would otherwise lose
     * every DOM method the moment its prototype is installed. */
    try{if(!P.isPrototypeOf(nt.prototype))Object.setPrototypeOf(nt.prototype,P);
@@ -5140,7 +5158,7 @@ function ceInDoc(n){
 function ceDefOf(el){
  if(!el||el.nodeType!==1)return null;
  var t=el.tagName,d;if(!t)return null;t=t.toLowerCase();
- if(t.indexOf('-')<0){var is=el.getAttribute('is');if(!is)return null;
+ if(t.indexOf('-')<0){var is=OWN_GET.call(el,'is');if(!is)return null;
   d=CE[String(is).toLowerCase()];return d&&d.ext===t?d:null;}
  d=CE[t];return d&&!d.ext?d:null;
 }
@@ -5156,7 +5174,7 @@ var CEpending=Object.create(null),CEpendingN=0,CE_PENDING_MAX=20000;
 function cePend(el){
  if(el.__cePending||CEpendingN>=CE_PENDING_MAX)return;
  var t=el.tagName;if(!t)return;t=t.toLowerCase();
- if(t.indexOf('-')<0){var is=el.getAttribute('is');if(!is)return;t=String(is).toLowerCase();}
+ if(t.indexOf('-')<0){var is=OWN_GET.call(el,'is');if(!is)return;t=String(is).toLowerCase();}
  (CEpending[t]||(CEpending[t]=[])).push(el);CEpendingN++;
  ceSet(el,'__cePending',true);}
 function ceUpgrade(el,inDoc){
@@ -5174,7 +5192,7 @@ function ceUpgrade(el,inDoc){
  el.__ceState=2;
  var o=d.obs;
  for(var i=0;i<o.length;i++){
-  if(el.hasAttribute(o[i]))ceCall(el,'attributeChangedCallback',[o[i],null,el.getAttribute(o[i]),null]);
+  if(OWN_HAS.call(el,o[i]))ceCall(el,'attributeChangedCallback',[o[i],null,OWN_GET.call(el,o[i]),null]);
  }
  if(inDoc===undefined?ceInDoc(el):inDoc){ceSet(el,'__ceConn',true);ceCall(el,'connectedCallback');}
 }
@@ -5322,7 +5340,7 @@ function ceInserted(parent,n){
   if(!d||d.obs.length===0)return orig.call(this,n,v);
   var a=String(n).toLowerCase();
   if(d.obs.indexOf(a)<0)return orig.call(this,n,v);
-  var was=this.getAttribute(n),r=orig.call(this,n,v),now=this.getAttribute(n);
+  var was=OWN_GET.call(this,n),r=orig.call(this,n,v),now=OWN_GET.call(this,n);
   if(was!==now)ceCall(this,'attributeChangedCallback',[a,was,now,null]);
   return r;
  };
@@ -5330,7 +5348,7 @@ function ceInserted(parent,n){
  P.removeAttribute=function(n){
   var d=CEn?this.__ceDef:null;
   if(!d||d.obs.length===0)return origRm.call(this,n);
-  var a=String(n).toLowerCase(),was=this.getAttribute(n),r=origRm.call(this,n);
+  var a=String(n).toLowerCase(),was=OWN_GET.call(this,n),r=origRm.call(this,n);
   if(was!==null&&d.obs.indexOf(a)>=0)ceCall(this,'attributeChangedCallback',[a,was,null,null]);
   return r;
  };
@@ -5343,7 +5361,7 @@ function ceInserted(parent,n){
  ceRawCreate=orig;
  D.createElement=function(t,o){
   var el=orig.call(D,t);
-  if(CEn&&el&&el.nodeType===1){if(o&&o.is)el.setAttribute('is',o.is);ceUpgrade(el,false);}
+  if(CEn&&el&&el.nodeType===1){if(o&&o.is)OWN_SET.call(el,'is',o.is);ceUpgrade(el,false);}
   return el;
  };
 })();
@@ -5381,18 +5399,18 @@ function declarativeShadows(root){
  var t=root.querySelectorAll('template[shadowrootmode]'),i;
  for(i=0;i<t.length;i++)declarativeShadow(t[i]);}
 function declarativeShadow(t){
- var host=t.parentNode,mode=String(t.getAttribute('shadowrootmode')||'').toLowerCase(),r,f;
+ var host=t.parentNode,mode=String(OWN_GET.call(t,'shadowrootmode')||'').toLowerCase(),r,f;
  if(mode!=='open'&&mode!=='closed')return;
  if(!host||host.nodeType!==1||SH_ROOT(host))return;
  try{r=host.attachShadow({mode:mode,
-  delegatesFocus:t.hasAttribute('shadowrootdelegatesfocus'),
-  clonable:t.hasAttribute('shadowrootclonable'),
-  serializable:t.hasAttribute('shadowrootserializable'),
-  slotAssignment:String(t.getAttribute('shadowrootslotassignment')||'').toLowerCase()==='manual'?'manual':'named'});}
+  delegatesFocus:OWN_HAS.call(t,'shadowrootdelegatesfocus'),
+  clonable:OWN_HAS.call(t,'shadowrootclonable'),
+  serializable:OWN_HAS.call(t,'shadowrootserializable'),
+  slotAssignment:String(OWN_GET.call(t,'shadowrootslotassignment')||'').toLowerCase()==='manual'?'manual':'named'});}
  catch(e){return;}
  f=t.content;
- host.removeChild(t);
- r.appendChild(f);
+ OWN_REMOVE.call(host,t);
+ OWN_APPEND.call(r,f);
  declarativeShadows(r);}
 function beforeScript(nested){
  var n;
@@ -5552,7 +5570,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
  function styleNode(n){
   if(!(n&&n.nodeType===1&&isStyle(n)))return false;
   var a=n.attributes;
-  return !a||!a.length||(a.length===1&&n.hasAttribute('data-adopted'));}
+  return !a||!a.length||(a.length===1&&OWN_HAS.call(n,'data-adopted'));}
  /* A shadow root's rules, kept to its host (VitaSurf). Without
   * scoping, the checkbox component on Home Assistant's login page
   * brought input{opacity:0;pointer-events:none;position:absolute}
@@ -5765,7 +5783,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
   return null;}
  function nested(p,n){
   return !!(p&&n&&n.nodeType===1&&isStyle(n)&&
-   !(shadowHost(p)&&styleNode(n))&&!n.hasAttribute('media')&&owner(p));}
+   !(shadowHost(p)&&styleNode(n))&&!OWN_HAS.call(n,'media')&&owner(p));}
  function hostTokens(h,k,d){
   var m=h.__vsKeys||(Object.defineProperty(h,'__vsKeys',{configurable:true,
    value:Object.create(null),writable:true,enumerable:false}),h.__vsKeys),
@@ -5923,13 +5941,13 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
    if(!manual(r)){
     ss=r.querySelectorAll('slot');
     for(j=0;j<ss.length;j++){
-     name=ss[j].getAttribute('name')||'';
+     name=OWN_GET.call(ss[j],'name')||'';
      if(!(name in byName))byName[name]=ss[j];}}
    for(j=0;j<l.length;j++){
     c=l[j];
     if(manual(r))s=manualSlot(c,r);
     else{
-     name=c.nodeType===1?(c.getAttribute('slot')||''):'';
+     name=c.nodeType===1?(OWN_GET.call(c,'slot')||''):'';
      s=byName[name]||null;}
     nodes.push(c);slots.push(s);
     if(c.__vsSlot!==s)Object.defineProperty(c,'__vsSlot',
@@ -6043,7 +6061,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
    for(j=0;j<fs.length;j++){
     f=fs[j];
     if(++n<=ifSeen)continue;
-    b=f.getBoundingClientRect();src=f.getAttribute('src')||'';
+    b=f.getBoundingClientRect();src=OWN_GET.call(f,'src')||'';
     try{o=src?(new URL(src,location.href).origin===location.origin?
      'from this origin':'from another origin'):'with no src';}
     catch(e){o='with a src that is not a URL';}
@@ -6069,10 +6087,10 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
       !(r=SH_ROOT(h)))return null;
    if(manual(r))s=manualSlot(this,r);
    else{
-    name=this.nodeType===1?(this.getAttribute('slot')||''):'';
+    name=this.nodeType===1?(OWN_GET.call(this,'slot')||''):'';
     ss=r.querySelectorAll('slot');
     for(j=0;j<ss.length;j++)
-     if((ss[j].getAttribute('name')||'')===name){s=ss[j];break;}}
+     if((OWN_GET.call(ss[j],'name')||'')===name){s=ss[j];break;}}
    /* a closed shadow tree's slot is its own business */
    if(s&&SH_HOST(r,true))return null;
    return s;}});
@@ -6104,7 +6122,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
     var f=(this.ownerDocument||D).createDocumentFragment(),
      c=this.childNodes.slice(),i;
     Object.defineProperty(f,'__tplContent',{value:true});
-    for(i=0;i<c.length;i++)f.appendChild(c[i]);
+    for(i=0;i<c.length;i++)OWN_APPEND.call(f,c[i]);
     Object.defineProperty(this,'__content',
      {configurable:true,writable:true,value:f});
    }
@@ -6123,7 +6141,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
    var f=(c.ownerDocument||D).createDocumentFragment(),
     src=this.__content.childNodes,i;
    Object.defineProperty(f,'__tplContent',{value:true});
-   for(i=0;i<src.length;i++)f.appendChild(src[i].cloneNode(true));
+   for(i=0;i<src.length;i++)OWN_APPEND.call(f,src[i].cloneNode(true));
    Object.defineProperty(c,'__content',
     {configurable:true,writable:true,value:f});
   }
@@ -6165,27 +6183,27 @@ function attrName(p){
 function each(list,f){list.forEach(function(e){var p=typeof e==='string'?e:e[0];f(p,(typeof e==='string'?attrName(p):e[1]),e);});}
 function reflectString(list){each(list,function(p,a){defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
-  var v=this.getAttribute(a);return v===null?'':v;},
+  var v=OWN_GET.call(this,a);return v===null?'':v;},
  set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
-  this.setAttribute(a,String(v));}});});}
+  OWN_SET.call(this,a,String(v));}});});}
 function reflectBool(list){each(list,function(p,a){defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
-  return this.hasAttribute(a);},
+  return OWN_HAS.call(this,a);},
  set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
-  if(v)this.setAttribute(a,'');else this.removeAttribute(a);}});});}
+  if(v)OWN_SET.call(this,a,'');else OWN_DROP.call(this,a);}});});}
 /* [property, attribute, default] */
 function reflectLong(list){list.forEach(function(e){var p=e[0],a=e[1],d=e[2];defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
-  var v=this.getAttribute(a);if(v===null||v==='')return d;v=parseInt(v,10);return isNaN(v)?d:v;},
+  var v=OWN_GET.call(this,a);if(v===null||v==='')return d;v=parseInt(v,10);return isNaN(v)?d:v;},
  set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
-  this.setAttribute(a,String(parseInt(v,10)||0));}});});}
+  OWN_SET.call(this,a,String(parseInt(v,10)||0));}});});}
 /* [property, attribute, keywords, default]. An absent or unrecognised
  * value reports the default, which is what the keyword tables say. */
 function reflectEnum(list){list.forEach(function(e){var p=e[0],a=e[1],k=e[2],d=e[3];defProp(p,{configurable:true,
  get:function(){if(!reflectsOn(this,p))return undefined;
-  var v=this.getAttribute(a);if(v===null)return d;v=String(v).toLowerCase();return k.indexOf(v)>=0?v:d;},
+  var v=OWN_GET.call(this,a);if(v===null)return d;v=String(v).toLowerCase();return k.indexOf(v)>=0?v:d;},
  set:function(v){if(ownStateFor(p,v)||!reflectsOn(this,p))return shadowProp(this,p,v);
-  this.setAttribute(a,String(v));}});});}
+  OWN_SET.call(this,a,String(v));}});});}
 
 reflectString(['accessKey','autocapitalize','autocorrect','nonce','popover','slot',
  ['enterKeyHint','enterkeyhint'],['inputMode','inputmode'],['writingSuggestions','writingsuggestions'],
@@ -6222,29 +6240,29 @@ reflectEnum([['contentEditable','contenteditable',['true','false','plaintext-onl
    it: an inserted script set to false runs in the order it was inserted
    (NV.__vitaScriptForceAsync, VitaSurf) */
 Object.defineProperty(P,'async',{configurable:true,
- get:function(){return this.hasAttribute('async')||
+ get:function(){return OWN_HAS.call(this,'async')||
   (this.tagName==='SCRIPT'&&NV.__vitaScriptForceAsync(this));},
  set:function(v){
   if(this.tagName==='SCRIPT')NV.__vitaScriptForceAsync(this,false);
-  if(v)this.setAttribute('async','');else this.removeAttribute('async');}});
+  if(v)OWN_SET.call(this,'async','');else OWN_DROP.call(this,'async');}});
 /* Three that reflect as booleans rather than as their keywords. */
 Object.defineProperty(P,'draggable',{configurable:true,
- get:function(){return this.getAttribute('draggable')==='true';},
- set:function(v){this.setAttribute('draggable',v?'true':'false');}});
+ get:function(){return OWN_GET.call(this,'draggable')==='true';},
+ set:function(v){OWN_SET.call(this,'draggable',v?'true':'false');}});
 Object.defineProperty(P,'spellcheck',{configurable:true,
- get:function(){return this.getAttribute('spellcheck')!=='false';},
- set:function(v){this.setAttribute('spellcheck',v?'true':'false');}});
+ get:function(){return OWN_GET.call(this,'spellcheck')!=='false';},
+ set:function(v){OWN_SET.call(this,'spellcheck',v?'true':'false');}});
 Object.defineProperty(P,'translate',{configurable:true,
- get:function(){return this.getAttribute('translate')!=='no';},
- set:function(v){this.setAttribute('translate',v?'yes':'no');}});
+ get:function(){return OWN_GET.call(this,'translate')!=='no';},
+ set:function(v){OWN_SET.call(this,'translate',v?'yes':'no');}});
 /* crossOrigin is null when the attribute is absent, and code tests it
  * against null rather than against the empty string. */
 Object.defineProperty(P,'crossOrigin',{configurable:true,
- get:function(){var v=this.getAttribute('crossorigin');if(v===null)return null;
+ get:function(){var v=OWN_GET.call(this,'crossorigin');if(v===null)return null;
   return String(v).toLowerCase()==='use-credentials'?'use-credentials':'anonymous';},
- set:function(v){if(v===null)this.removeAttribute('crossorigin');else this.setAttribute('crossorigin',String(v));}});
+ set:function(v){if(v===null)OWN_DROP.call(this,'crossorigin');else OWN_SET.call(this,'crossorigin',String(v));}});
 Object.defineProperty(P,'isContentEditable',{configurable:true,get:function(){
- for(var n=this;n&&n.nodeType===1;n=n.parentNode){var v=n.getAttribute('contenteditable');
+ for(var n=this;n&&n.nodeType===1;n=n.parentNode){var v=OWN_GET.call(n,'contenteditable');
   if(v==='true'||v==='plaintext-only')return true;if(v==='false')return false;}
  return D.designMode==='on';}});
 Object.defineProperty(P,'accessKeyLabel',{configurable:true,get:function(){return '';}});
@@ -6260,15 +6278,15 @@ Object.defineProperty(P,'outerText',{configurable:true,
   next=this.nextSibling;prev=this.previousSibling;
   s=v===null?'':String(v);
   frag=doc.createDocumentFragment();
-  if(s==='')frag.appendChild(doc.createTextNode(''));
+  if(s==='')OWN_APPEND.call(frag,doc.createTextNode(''));
   else s.split(/\r\n|\r|\n/).forEach(function(part,i){
-   if(i)frag.appendChild(doc.createElement('br'));
-   if(part)frag.appendChild(doc.createTextNode(part));});
-  parent.replaceChild(frag,this);
+   if(i)OWN_APPEND.call(frag,doc.createElement('br'));
+   if(part)OWN_APPEND.call(frag,doc.createTextNode(part));});
+  OWN_REPLACE.call(parent,frag,this);
   function merge(t){
    var n=t&&t.nextSibling;
    if(!t||t.nodeType!==3||!n||n.nodeType!==3)return;
-   t.data+=n.data;parent.removeChild(n);}
+   t.data+=n.data;OWN_REMOVE.call(parent,n);}
   if(next&&next.previousSibling)merge(next.previousSibling);
   if(prev)merge(prev);}});
 Object.defineProperty(P,'attributeStyleMap',{configurable:true,get:function(){return this.computedStyleMap();}});
@@ -6276,9 +6294,9 @@ Object.defineProperty(P,'currentCSSZoom',{configurable:true,get:function(){retur
 Object.defineProperty(P,'scrollParent',{configurable:true,get:function(){return D.scrollingElement;}});
 /* formAction reflects as a URL, and falls back to the form's action. */
 Object.defineProperty(P,'formAction',{configurable:true,get:function(){
- var v=this.getAttribute('formaction');if(v===null||v==='')return D.baseURI;
+ var v=OWN_GET.call(this,'formaction');if(v===null||v==='')return D.baseURI;
  try{return new URL(v,D.baseURI).href;}catch(e){return v;}},
- set:function(v){this.setAttribute('formaction',String(v));}});
+ set:function(v){OWN_SET.call(this,'formaction',String(v));}});
 /* ElementInternals, for custom elements (VitaSurf). Everything is read
    when asked, not when the internals are made: a Web Awesome control
    (Home Assistant's login form) calls attachInternals() in its
@@ -6299,16 +6317,16 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
    "' property from 'ElementInternals': The target element is not a "+
    "form-associated custom element.");}
  function formOwner(el){
-  var id=el.getAttribute('form'),n;
+  var id=OWN_GET.call(el,'form'),n;
   if(id!==null){n=D.getElementById(id);return n&&n.tagName==='FORM'?n:null;}
   for(n=el.parentNode;n&&n.nodeType===1;n=n.parentNode)
    if(n.tagName==='FORM')return n;
   return null;}
  function disabled(el){
   var n;
-  if(el.hasAttribute('disabled'))return true;
+  if(OWN_HAS.call(el,'disabled'))return true;
   for(n=el.parentNode;n&&n.nodeType===1;n=n.parentNode)
-   if(n.tagName==='FIELDSET'&&n.hasAttribute('disabled'))return true;
+   if(n.tagName==='FIELDSET'&&OWN_HAS.call(n,'disabled'))return true;
   return false;}
  /* The states a custom element shows, for :state(); a set of strings */
  function CustomStateSet(){this._s=new Set();}
@@ -6341,7 +6359,7 @@ Object.defineProperty(P,'formAction',{configurable:true,get:function(){
   willValidate:{configurable:true,get:function(){
    needForm(this,'willValidate');
    var el=this._el;
-   return !disabled(el)&&!el.hasAttribute('readonly')&&
+   return !disabled(el)&&!OWN_HAS.call(el,'readonly')&&
     !(el.closest&&el.closest('datalist'));}},
   validity:{configurable:true,get:function(){
    needForm(this,'validity');
@@ -6423,12 +6441,12 @@ var POPN=typeof NV.__vitaPopover==='function'?NV.__vitaPopover:null;
 try{delete NV.__vitaPopover;}catch(e){}
 function popShown(el){return !!POPN&&POPN(el)===true;}
 function popValid(el,showing){
- if(!el.hasAttribute('popover'))
+ if(!OWN_HAS.call(el,'popover'))
   throw new DOMException('Not supported on elements that do not have a valid value for the popover attribute','NotSupportedError');
  if(popShown(el)===showing)return false;
  if(!el.isConnected)
   throw new DOMException('Invalid on disconnected popover elements','InvalidStateError');
- if(el.tagName==='DIALOG'&&el.hasAttribute('open'))
+ if(el.tagName==='DIALOG'&&OWN_HAS.call(el,'open'))
   throw new DOMException('The dialog is already open as a dialog','InvalidStateError');
  return true;}
 var POPTOGGLE=new WeakMap();
@@ -6463,12 +6481,12 @@ P.togglePopover=function(opt){
  else popValid(this,false);
  return popShown(this);};
 Object.defineProperty(P,'popoverTargetElement',{configurable:true,
- get:function(){var id=this.getAttribute('popovertarget');return id?D.getElementById(id):null;},
- set:function(v){if(v&&v.id)this.setAttribute('popovertarget',v.id);
+ get:function(){var id=OWN_GET.call(this,'popovertarget');return id?D.getElementById(id):null;},
+ set:function(v){if(v&&v.id)OWN_SET.call(this,'popovertarget',v.id);
   else shadowProp(this,'popoverTargetElement',v);}});
 Object.defineProperty(P,'commandForElement',{configurable:true,
- get:function(){var id=this.getAttribute('commandfor');return id?D.getElementById(id):null;},
- set:function(v){if(v&&v.id)this.setAttribute('commandfor',v.id);
+ get:function(){var id=OWN_GET.call(this,'commandfor');return id?D.getElementById(id):null;},
+ set:function(v){if(v&&v.id)OWN_SET.call(this,'commandfor',v.id);
   else shadowProp(this,'commandForElement',v);}});
 
 /* --- DOMTokenList -------------------------------------------------------
@@ -6575,7 +6593,7 @@ TokenList.prototype._tok=function(){
  if(!this._e)return this._own||(this._own=[]);
  var g=GEN?GEN[0]:-1;
  if(g>=0&&this._kg===g&&this._kt)return this._kt;
- var v=this._e.getAttribute(this._a);
+ var v=OWN_GET.call(this._e,this._a);
  if(this._ks===v&&this._kt){this._kg=g;return this._kt;}
  var out=[],seen=new Set(),parts=v?splitWS(String(v)):[],i;
  for(i=0;i<parts.length;i++){
@@ -6595,9 +6613,9 @@ TokenList.prototype._t=function(){
 TokenList.prototype._w=function(t){
  var next=t.join(' ');
  if(this._e){
-  var had=this._e.getAttribute(this._a);
+  var had=OWN_GET.call(this._e,this._a);
   if(had===null&&next==='')return;
-  this._e.setAttribute(this._a,next);}
+  OWN_SET.call(this._e,this._a,next);}
  else this._own=t;
  for(var i=0;i<Math.max(t.length,this.length||0);i++){
   if(i<t.length)this[i]=t[i];else delete this[i];}
@@ -6607,7 +6625,7 @@ TokenList.prototype._w=function(t){
     reads back as written, where each change had the next read split
     the attribute again and set the indices again. t is the caller's
     own copy, unique and without empty tokens. */
- var now=this._e?this._e.getAttribute(this._a):null;
+ var now=this._e?OWN_GET.call(this._e,this._a):null;
  if(this._e&&this._kt!==undefined&&now===next){
   this._ks=next;this._kt=t;this._kg=domGen();
   if(this._v!==undefined)this._v=next;}
@@ -6685,8 +6703,8 @@ hide(TokenList.prototype,'_t',TokenList.prototype._t);
 hide(TokenList.prototype,'_tok',TokenList.prototype._tok);
 hide(TokenList.prototype,'_w',TokenList.prototype._w);
 Object.defineProperty(TokenList.prototype,'value',{configurable:true,
- get:function(){return this._e?(this._e.getAttribute(this._a)||''):this._t().join(' ');},
- set:function(v){if(this._e)this._e.setAttribute(this._a,String(v));
+ get:function(){return this._e?(OWN_GET.call(this._e,this._a)||''):this._t().join(' ');},
+ set:function(v){if(this._e)OWN_SET.call(this._e,this._a,String(v));
   else this._own=splitWS(String(v)).filter(function(x){return x;});}});
 W.DOMTokenList=TokenList;
 /* The same list on every read, as a browser hands back (VitaSurf). A
@@ -6708,7 +6726,7 @@ Object.defineProperty(P,'classList',{configurable:true,
      made a string of it, as contains() did */
   var tl=this.__vsClassList,g=GEN?GEN[0]:-1,v;
   if(tl!==undefined&&g>=0&&tl._vg===g)return tl;
-  v=this.getAttribute('class');
+  v=OWN_GET.call(this,'class');
   if(tl===undefined){
    tl=new TokenList(this,'class');
    hide(tl,'_v',v);
@@ -6721,7 +6739,7 @@ Object.defineProperty(P,'classList',{configurable:true,
   tl._vg=g;
   if(tl._kt!==undefined&&tl._ks===v)tl._kg=g;
   return tl;},
- set:function(v){this.setAttribute('class',String(v));}});
+ set:function(v){OWN_SET.call(this,'class',String(v));}});
 /* output.htmlFor is a token list; label.htmlFor is a string. Only
  * output's gets the list, which is what the specification says and what
  * a browser does -- a page that reads htmlFor almost always means the
@@ -6745,7 +6763,7 @@ function tokenList(el,a){
 [['relList','rel'],['sandbox','sandbox'],['part','part'],['blocking','blocking']]
  .forEach(function(e){var a=e[1];
   Object.defineProperty(P,e[0],{configurable:true,get:function(){return tokenList(this,a);},
-   set:function(v){this.setAttribute(a,String(v));}});});
+   set:function(v){OWN_SET.call(this,a,String(v));}});});
 
 /* --- the URL decomposition members --------------------------------------
  * a.hostname, a.pathname and the rest. Routers read them off a link
@@ -6754,7 +6772,7 @@ function tokenList(el,a){
  */
 function isURLEl(el){var t=el.tagName;return t==='A'||t==='AREA';}
 function urlOf(el){
- var h=el.getAttribute('href');if(h===null)return null;
+ var h=OWN_GET.call(el,'href');if(h===null)return null;
  try{return new URL(h,D.baseURI);}catch(e){return null;}}
 /* On anything that is not a link these are the page's own property to
  * use, so an assignment keeps what it was given rather than vanishing. */
@@ -6765,7 +6783,7 @@ function urlOf(el){
    if(!isURLEl(this))return shadowProp(this,k,v);
    var u=urlOf(this);
    if(!u)return;
-   u[k]=v;this.setAttribute('href',u.href);}});});
+   u[k]=v;OWN_SET.call(this,'href',u.href);}});});
 Object.defineProperty(P,'origin',{configurable:true,get:function(){
  if(!isURLEl(this))return '';var u=urlOf(this);return u?u.origin:'';}});
 /* host is a link's URL host; no other element has one (see above). */
@@ -6778,7 +6796,7 @@ Object.defineProperty(P,'host',{configurable:true,
   if(!isURLEl(this))return shadowProp(this,'host',v);
   var u=urlOf(this);
   if(!u)return;
-  u.host=v;this.setAttribute('href',u.href);}});
+  u.host=v;OWN_SET.call(this,'href',u.href);}});
 /* an option's text: what is in it but its scripts, white space stripped
    and collapsed (VitaSurf) */
 function optionText(o){
@@ -6809,7 +6827,7 @@ Object.defineProperty(P,'form',{configurable:true,get:function(){
  if(this.tagName==='LABEL'){c=this.control;return c?c.form:null;}
  if(this.tagName==='LEGEND'){c=this.parentNode;return c&&c.tagName==='FIELDSET'?c.form:null;}
  if(CONTROLS.indexOf(this.tagName)<0&&this.tagName!=='OPTION')return null;
- var f=this.hasAttribute('form')?formNamed(this):undefined;
+ var f=OWN_HAS.call(this,'form')?formNamed(this):undefined;
  if(f!==undefined)return f;
  for(var n=this.parentNode;n&&n.nodeType===1;n=n.parentNode)if(n.tagName==='FORM')return n;
  return null;}});
@@ -6837,7 +6855,7 @@ var INPUT_TYPES={hidden:1,text:1,search:1,tel:1,url:1,email:1,password:1,
  date:1,month:1,week:1,time:1,'datetime-local':1,number:1,range:1,color:1,
  checkbox:1,radio:1,file:1,submit:1,image:1,reset:1,button:1};
 function inputType(e){
- var v=e.getAttribute('type');if(v===null)return 'text';
+ var v=OWN_GET.call(e,'type');if(v===null)return 'text';
  v=asciiLower(String(v));return INPUT_TYPES[v]===1?v:'text';}
 function valueMode(ty){
  switch(ty){case 'hidden':case 'submit':case 'image':case 'reset':case 'button':return 'default';
@@ -6925,25 +6943,25 @@ function typeString(ty,n){
 var STEP_SCALE={date:864e5,month:1,week:6048e5,time:1000,'datetime-local':1000,number:1,range:1};
 var STEP_DEFAULT={date:1,month:1,week:1,time:60,'datetime-local':60,number:1,range:1};
 function inMin(e,ty){
- var a=e.getAttribute('min'),n=a===null?NaN:typeNumber(ty,a);
+ var a=OWN_GET.call(e,'min'),n=a===null?NaN:typeNumber(ty,a);
  return isNaN(n)?(ty==='range'?0:null):n;}
 function inMax(e,ty){
- var a=e.getAttribute('max'),n=a===null?NaN:typeNumber(ty,a);
+ var a=OWN_GET.call(e,'max'),n=a===null?NaN:typeNumber(ty,a);
  if(isNaN(n))n=ty==='range'?100:null;
  if(ty==='range'&&n<inMin(e,ty))n=inMin(e,ty);
  return n;}
 /* the allowed value step, scaled; null for step="any" */
 function inStep(e,ty){
- var a=e.getAttribute('step'),n;
+ var a=OWN_GET.call(e,'step'),n;
  if(a!==null&&asciiLower(String(a))==='any')return null;
  n=a===null?NaN:floatOf(a);
  if(!(n>0))n=STEP_DEFAULT[ty];
  else if(ty==='date'||ty==='month'||ty==='week')n=Math.max(1,Math.round(n));
  return n*STEP_SCALE[ty];}
 function inStepBase(e,ty){
- var a=e.getAttribute('min'),n=a===null?NaN:typeNumber(ty,a);
+ var a=OWN_GET.call(e,'min'),n=a===null?NaN:typeNumber(ty,a);
  if(!isNaN(n))return n;
- a=e.getAttribute('value');n=a===null?NaN:typeNumber(ty,a);
+ a=OWN_GET.call(e,'value');n=a===null?NaN:typeNumber(ty,a);
  if(!isNaN(n))return n;
  return ty==='week'?-2592e5:0;}
 /* exact step arithmetic for decimal steps: 0.1+0.2 is not 0.3 */
@@ -6975,7 +6993,7 @@ function sanitize(e,ty,v){
   case 'text':case 'search':case 'tel':case 'password':return v.replace(/[\r\n]/g,'');
   case 'url':return v.replace(/[\r\n]/g,'').replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'');
   case 'email':v=v.replace(/[\r\n]/g,'');
-   return e.hasAttribute('multiple')?emailList(v).join(','):v.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'');
+   return OWN_HAS.call(e,'multiple')?emailList(v).join(','):v.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g,'');
   case 'number':return isNaN(floatOf(v))?'':v;
   case 'range':{
    var mn=inMin(e,ty),mx=inMax(e,ty),n=floatOf(v),st=inStep(e,ty),b;
@@ -6994,7 +7012,7 @@ function sanitize(e,ty,v){
 function rawValue(e){
  var v=RANGE_V.get(e);
  if(v!==undefined&&!NV.__vitaInputValue(e,undefined))return v;
- v=NV.__vitaInputValue(e);return v===undefined?String(e.getAttribute('value')||''):v;}
+ v=NV.__vitaInputValue(e);return v===undefined?String(OWN_GET.call(e,'value')||''):v;}
 var VALUE_TYPE=new WeakMap();
 /* A range's value is kept as min, max and step change, clamped and
    stepped then, as browsers keep it: a range made with max 20 and then
@@ -7009,8 +7027,8 @@ function rangeAfter(e,n,was){
  else RANGE_V.set(e,nv);}
 function inputValueGet(e){
  var ty=inputType(e),mode=valueMode(ty);
- if(mode==='default')return String(e.getAttribute('value')||'');
- if(mode==='on'){var a=e.getAttribute('value');return a===null?'on':a;}
+ if(mode==='default')return String(OWN_GET.call(e,'value')||'');
+ if(mode==='on'){var a=OWN_GET.call(e,'value');return a===null?'on':a;}
  if(mode==='filename'){var fl=e.files;return fl&&fl.length?'C:\\fakepath\\'+fl[0].name:'';}
  var raw=rawValue(e),v=sanitize(e,ty,raw),was=VALUE_TYPE.get(e);
  /* a value script set under another type is sanitized for this one for
@@ -7019,7 +7037,7 @@ function inputValueGet(e){
  return v;}
 function inputValueSet(e,v){
  var ty=inputType(e),mode=valueMode(ty);
- if(mode==='default'||mode==='on'){e.setAttribute('value',String(v));return;}
+ if(mode==='default'||mode==='on'){OWN_SET.call(e,'value',String(v));return;}
  if(mode==='filename'){
   if(String(v)!=='')throw new DOMException("Failed to set the 'value' property on 'HTMLInputElement': This input element accepts a filename, which may only be programmatically set to the empty string.",'InvalidStateError');
   setFiles(e,null);return;}
@@ -7078,23 +7096,23 @@ P.stepUp=function(n){return stepBy(this,n,1,'stepUp');};
 P.stepDown=function(n){return stepBy(this,n,-1,'stepDown');};
 ['min','max','step'].forEach(function(a){Object.defineProperty(P,a,{configurable:true,
  get:function(){if(this.tagName!=='INPUT')return shadowProp(this,a,undefined);
-  var v=this.getAttribute(a);return v===null?'':v;},
+  var v=OWN_GET.call(this,a);return v===null?'':v;},
  set:function(v){if(this.tagName!=='INPUT')return shadowProp(this,a,v);
-  this.setAttribute(a,String(v));}});});
+  OWN_SET.call(this,a,String(v));}});});
 
 /* --- constraint validation ------------------------------------------- */
 var EMAIL_RE=/^[a-zA-Z0-9.!#$%&'*+\/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 function radioGroup(e){
- var n=e.getAttribute('name'),f=e.form,root,out=[],all,i;
+ var n=OWN_GET.call(e,'name'),f=e.form,root,out=[],all,i;
  if(!n)return [e];
  root=f||(e.getRootNode?e.getRootNode():D);
  all=root.querySelectorAll?root.querySelectorAll('input'):[];
  for(i=0;i<all.length;i++){var r=all[i];
-  if(r.getAttribute('name')===n&&inputType(r)==='radio'&&r.form===f)out.push(r);}
+  if(OWN_GET.call(r,'name')===n&&inputType(r)==='radio'&&r.form===f)out.push(r);}
  if(out.indexOf(e)<0)out.push(e);
  return out;}
 function patternOk(e,v){
- var p=e.getAttribute('pattern'),re;
+ var p=OWN_GET.call(e,'pattern'),re;
  if(p===null)return true;
  try{re=new RegExp('^(?:'+p+')$','v');}catch(x){return true;}
  return re.test(v);}
@@ -7110,19 +7128,19 @@ function validityFlags(e){
  var f={},tag=e.tagName,ty,v,n,mn,mx,st;
  if(tag==='INPUT'){
   ty=inputType(e);v=e.value;
-  var mutable=!controlDisabled(e)&&!e.hasAttribute('readonly');
-  if(REQUIRED_TYPES[ty]===1&&(e.hasAttribute('required')||
-     (ty==='radio'&&radioGroup(e).some(function(r){return r.hasAttribute('required');})))&&
+  var mutable=!controlDisabled(e)&&!OWN_HAS.call(e,'readonly');
+  if(REQUIRED_TYPES[ty]===1&&(OWN_HAS.call(e,'required')||
+     (ty==='radio'&&radioGroup(e).some(function(r){return OWN_HAS.call(r,'required');})))&&
      (mutable||ty==='checkbox'||ty==='radio'||ty==='file')&&!controlDisabled(e)){
    if(ty==='checkbox')f.valueMissing=!e.checked;
    else if(ty==='radio'){var g=radioGroup(e);f.valueMissing=!g.some(function(r){return r.checked;});}
    else if(ty==='file')f.valueMissing=!(e.files&&e.files.length);
    else f.valueMissing=mutable&&v==='';}
   if(v!==''&&(ty==='email'||ty==='url')){
-   if(ty==='email')f.typeMismatch=(e.hasAttribute('multiple')?emailList(v):[v]).some(function(x){return !EMAIL_RE.test(x);});
+   if(ty==='email')f.typeMismatch=(OWN_HAS.call(e,'multiple')?emailList(v):[v]).some(function(x){return !EMAIL_RE.test(x);});
    else{try{new URL(v);}catch(x){f.typeMismatch=true;}}}
   if(v!==''&&PATTERN_TYPES[ty]===1)
-   f.patternMismatch=(ty==='email'&&e.hasAttribute('multiple')?emailList(v):[v]).some(function(x){return !patternOk(e,x);});
+   f.patternMismatch=(ty==='email'&&OWN_HAS.call(e,'multiple')?emailList(v):[v]).some(function(x){return !patternOk(e,x);});
   if(NUMERIC_TYPES[ty]===1&&v!==''&&!isNaN(n=typeNumber(ty,v))){
    mn=inMin(e,ty);mx=inMax(e,ty);
    if(ty==='time'&&mn!==null&&mx!==null&&mn>mx){
@@ -7131,9 +7149,9 @@ function validityFlags(e){
    st=inStep(e,ty);
    if(st!==null&&!stepAligned(n,inStepBase(e,ty),st))f.stepMismatch=true;}}
  else if(tag==='TEXTAREA'){
-  if(e.hasAttribute('required')&&!controlDisabled(e)&&!e.hasAttribute('readonly'))f.valueMissing=e.value==='';}
+  if(OWN_HAS.call(e,'required')&&!controlDisabled(e)&&!OWN_HAS.call(e,'readonly'))f.valueMissing=e.value==='';}
  else if(tag==='SELECT'){
-  if(e.hasAttribute('required')&&!controlDisabled(e))f.valueMissing=selectMissing(e);}
+  if(OWN_HAS.call(e,'required')&&!controlDisabled(e))f.valueMissing=selectMissing(e);}
  if(e.__customError)f.customError=true;
  return f;}
 var VS_FLAGS=['valueMissing','typeMismatch','patternMismatch','tooLong','tooShort',
@@ -7157,9 +7175,9 @@ function barred(e){
  var t=e.tagName;
  if(t!=='INPUT'&&t!=='SELECT'&&t!=='TEXTAREA'&&t!=='BUTTON')return true;
  if(t==='INPUT'){var ty=inputType(e);if(ty==='hidden'||ty==='reset'||ty==='button')return true;}
- if(t==='BUTTON'){var bt=asciiLower(String(e.getAttribute('type')||'submit'));if(bt==='reset'||bt==='button')return true;}
+ if(t==='BUTTON'){var bt=asciiLower(String(OWN_GET.call(e,'type')||'submit'));if(bt==='reset'||bt==='button')return true;}
  if(controlDisabled(e))return true;
- if((t==='INPUT'||t==='TEXTAREA')&&e.hasAttribute('readonly'))return true;
+ if((t==='INPUT'||t==='TEXTAREA')&&OWN_HAS.call(e,'readonly'))return true;
  return !!closestTag(e,'DATALIST');}
 Object.defineProperty(P,'willValidate',{configurable:true,get:function(){
  if(CONTROLS.indexOf(this.tagName)<0)return shadowProp(this,'willValidate',undefined);
@@ -7175,8 +7193,8 @@ function validityMessage(e,f){
   return 'Please fill out this field.';}
  if(f.typeMismatch)return ty==='email'?'Please enter an email address.':'Please enter a URL.';
  if(f.patternMismatch)return 'Please match the requested format.';
- if(f.rangeUnderflow)return 'Value must be greater than or equal to '+e.getAttribute('min')+'.';
- if(f.rangeOverflow)return 'Value must be less than or equal to '+e.getAttribute('max')+'.';
+ if(f.rangeUnderflow)return 'Value must be greater than or equal to '+OWN_GET.call(e,'min')+'.';
+ if(f.rangeOverflow)return 'Value must be less than or equal to '+OWN_GET.call(e,'max')+'.';
  if(f.stepMismatch)return 'Please enter a valid value.';
  return '';}
 Object.defineProperty(P,'validationMessage',{configurable:true,get:function(){
@@ -7316,8 +7334,8 @@ function pickFiles(el){
  if(PICKING||controlDisabled(el))return;
  if(!NV.__vitaUserActive('transient')){
   console.warn('File chooser dialog can only be shown with a user activation.');return;}
- asked=NV.__vitaPickFiles(el,el.getAttribute('accept')||'',
-  el.hasAttribute('multiple')||el.hasAttribute('webkitdirectory'));
+ asked=NV.__vitaPickFiles(el,OWN_GET.call(el,'accept')||'',
+  OWN_HAS.call(el,'multiple')||OWN_HAS.call(el,'webkitdirectory'));
  if(asked)PICKING=true;
  else NV.__vitaQueueTask(function(){fireSimple(el,'cancel');});}
 NV.__vitaFilesPicked=function(el,list){
@@ -7330,7 +7348,7 @@ NV.__vitaFilesPicked=function(el,list){
 P.showPicker=function(){
  var t=this.tagName,ty=t==='INPUT'?inputType(this):'',on=t==='SELECT'?'HTMLSelectElement':'HTMLInputElement';
  if(t!=='INPUT'&&t!=='SELECT')throw new TypeError('Illegal invocation');
- if(controlDisabled(this)||(t==='INPUT'&&this.hasAttribute('readonly')&&
+ if(controlDisabled(this)||(t==='INPUT'&&OWN_HAS.call(this,'readonly')&&
     !/^(?:file|color|checkbox|radio|range|button|submit|reset|image|hidden)$/.test(ty)))
   throw new DOMException("Failed to execute 'showPicker' on '"+on+"': "+(t==='SELECT'?'showPicker() cannot be used on disabled controls.':'showPicker() cannot be used on immutable controls.'),'InvalidStateError');
  if(!NV.__vitaUserActive('transient'))
@@ -7354,7 +7372,7 @@ Object.defineProperty(P,'indeterminate',{configurable:true,
   if(this.tagName==='INPUT')NV.__vitaIndeterminate(this,!!v);
   else shadowProp(this,'indeterminate',v);}});
 Object.defineProperty(P,'list',{configurable:true,get:function(){
- var id=this.getAttribute('list');var e=id?D.getElementById(id):null;
+ var id=OWN_GET.call(this,'list');var e=id?D.getElementById(id):null;
  return e&&e.tagName==='DATALIST'&&this.tagName==='INPUT'&&!/^(hidden|checkbox|radio|file|submit|image|reset|button|password)$/.test(inputType(this))?e:null;}});
 /* what a field's list offers (vita_js_suggestions): each value, and what is
    said of it where that is something else */
@@ -7370,8 +7388,8 @@ NV.__vitaSuggestions=function(el){
 /* --- logins and form entries, for the browser to keep (vita_logins.c) ---- */
 function fieldShown(i){
  var r=i.getBoundingClientRect();
- return r.width>0&&r.height>0&&!controlDisabled(i)&&!i.hasAttribute('readonly')&&W.getComputedStyle(i).visibility!=='hidden';}
-function fieldTokens(i){return asciiLower(i.getAttribute('autocomplete')||'').split(/\s+/).filter(Boolean);}
+ return r.width>0&&r.height>0&&!controlDisabled(i)&&!OWN_HAS.call(i,'readonly')&&W.getComputedStyle(i).visibility!=='hidden';}
+function fieldTokens(i){return asciiLower(OWN_GET.call(i,'autocomplete')||'').split(/\s+/).filter(Boolean);}
 /* the login a field is of, in its form or, with none, in its tree: the name
    is the field that says so, or the last before the first password */
 function loginOf(el){
@@ -7443,14 +7461,14 @@ var OUTPUT_DEFAULT=new WeakMap();
 Object.defineProperty(P,'defaultValue',{configurable:true,
  get:function(){
   var t=this.tagName,c,v='';
-  if(t==='INPUT')return this.getAttribute('value')||'';
+  if(t==='INPUT')return OWN_GET.call(this,'value')||'';
   if(t==='OUTPUT')return OUTPUT_DEFAULT.has(this)?OUTPUT_DEFAULT.get(this):this.textContent;
   if(t!=='TEXTAREA')return undefined;
   for(c=this.firstChild;c;c=c.nextSibling)if(c.nodeType===3||c.nodeType===4)v+=c.data;
   return v;},
  set:function(v){
   var t=this.tagName;
-  if(t==='INPUT')this.setAttribute('value',String(v));
+  if(t==='INPUT')OWN_SET.call(this,'value',String(v));
   else if(t==='OUTPUT'){
    if(OUTPUT_DEFAULT.has(this))OUTPUT_DEFAULT.set(this,String(v));else this.textContent=String(v);}
   else if(t==='TEXTAREA')this.textContent=String(v);
@@ -7474,7 +7492,7 @@ function treeTop(n){var p;while((p=n.parentNode))n=p;return n;}
 /* the form an element's form attribute names, or undefined without one
    that counts: only an element in a document has one followed */
 function formNamed(el,top){
- var id=el.getAttribute('form'),f;
+ var id=OWN_GET.call(el,'form'),f;
  if(id===null)return undefined;
  top=top||treeTop(el);
  if(top.nodeType!==9&&top.nodeType!==11)return undefined;
@@ -7510,7 +7528,7 @@ function formControls(form,images){
  return a;}
 function notImage(e){
  return e.tagName!=='INPUT'||
-  String(e.getAttribute('type')||'').toLowerCase()!=='image';}
+  String(OWN_GET.call(e,'type')||'').toLowerCase()!=='image';}
 /* one collection a form or fieldset, live */
 var ELEMENTS=new WeakMap();
 Object.defineProperty(P,'elements',{configurable:true,get:function(){
@@ -7528,7 +7546,7 @@ Object.defineProperty(P,'elements',{configurable:true,get:function(){
    for a name or an index a page read from a form, the document or the
    window: the element or elements that have it now, or undefined. */
 var PAST=new WeakMap();   /* a form's past names map */
-function namedBy(e,n){return e.getAttribute('id')===n||e.getAttribute('name')===n;}
+function namedBy(e,n){return OWN_GET.call(e,'id')===n||OWN_GET.call(e,'name')===n;}
 function radioList(items){
  return liveCollection(items,RADIO_LIST.prototype);}
 /* a form's controls and a select's options */
@@ -7588,12 +7606,12 @@ NV.__vitaDocumentNamed=function(d,n){
   return listOf(DQS.call(D,'embed[name='+q+'],form[name='+q+'],iframe[name='+q+
    '],img[name='+q+'],object[name='+q+'],object[id='+q+'],img[id='+q+
    '][name]')).filter(function(e){
-   return namedBy(e,n)&&(e.tagName!=='IMG'||e.getAttribute('name')!=='');});};
+   return namedBy(e,n)&&(e.tagName!=='IMG'||OWN_GET.call(e,'name')!=='');});};
  return oneOrAll(find(),find);};
 NV.__vitaWindowNamed=function(w,n){
  var q=attrString(n),a=DQS.call(D,'iframe[name='+q+'],frame[name='+q+']'),i,find;
  for(i=0;i<a.length;i++)
-  if(a[i].getAttribute('name')===n&&a[i].contentWindow)return a[i].contentWindow;
+  if(OWN_GET.call(a[i],'name')===n&&a[i].contentWindow)return a[i].contentWindow;
  find=function(){
   return listOf(DQS.call(D,'[id='+q+'],embed[name='+q+'],form[name='+q+
    '],img[name='+q+'],object[name='+q+']')).filter(function(e){
@@ -7642,7 +7660,7 @@ Object.defineProperty(P,'selectedOptions',{configurable:true,get:function(){
  return c;}});
 function optionRemove(sel,i){
  var o=optionList(sel)[i|0];
- if(o)o.parentNode.removeChild(o);}
+ if(o)OWN_REMOVE.call(o.parentNode,o);}
 function isOption(o){return !!o&&o.nodeType===1&&o.tagName==='OPTION';}
 /* what a value given for an index does: null takes the option there out,
    an option replaces it or goes after the last, blank ones filling up to
@@ -7653,18 +7671,18 @@ function optionSet(sel,i,v){
  if(!isOption(v))
   throw new TypeError("Failed to set an indexed property on 'HTMLOptionsCollection': "+
    "parameter 2 is not of type 'HTMLOptionElement'.");
- if(i<a.length){a[i].parentNode.replaceChild(v,a[i]);return;}
+ if(i<a.length){OWN_REPLACE.call(a[i].parentNode,v,a[i]);return;}
  if(i>=100000)return;
  optionsMore(sel,i-a.length,v);}
 function optionsMore(sel,n,last){
  var f=D.createDocumentFragment();
- while(n-->0)f.appendChild(D.createElement('option'));
- if(last)f.appendChild(last);
- sel.appendChild(f);}
+ while(n-->0)OWN_APPEND.call(f,OWN_MAKE.call(D,'option'));
+ if(last)OWN_APPEND.call(f,last);
+ OWN_APPEND.call(sel,f);}
 function optionsLength(sel,v){
  var a=optionList(sel),n=v>>>0,i;
  if(n>a.length){if(n<=100000)optionsMore(sel,n-a.length,null);return;}
- for(i=a.length-1;i>=n;i--)a[i].parentNode.removeChild(a[i]);}
+ for(i=a.length-1;i>=n;i--)OWN_REMOVE.call(a[i].parentNode,a[i]);}
 function optionAdd(sel,o,before,where){
  var ref=null;
  if(!isOption(o)&&!(o&&o.nodeType===1&&o.tagName==='OPTGROUP'))
@@ -7679,7 +7697,7 @@ function optionAdd(sel,o,before,where){
      'NotFoundError');
   }else ref=optionList(sel)[before|0]||null;}
  if(ref===o)return;
- if(ref)ref.parentNode.insertBefore(o,ref);else sel.appendChild(o);}
+ if(ref)OWN_INSERT.call(ref.parentNode,o,ref);else OWN_APPEND.call(sel,o);}
 P.add=function(o,before){
  if(this.tagName!=='SELECT')throw new TypeError('Illegal invocation');
  optionAdd(this,o,before,'HTMLSelectElement');};
@@ -7692,7 +7710,7 @@ P.namedItem=function(n){
  if(this.tagName!=='SELECT')return shadowProp(this,'namedItem',undefined);
  var o=this.options,i;n=String(n);
  for(i=0;o&&i<o.length;i++){
-  if(o[i].id===n||o[i].getAttribute('name')===n)return o[i];}
+  if(o[i].id===n||OWN_GET.call(o[i],'name')===n)return o[i];}
  return null;};
 Object.defineProperty(P,'selectedIndex',{configurable:true,get:function(){
  if(this.tagName==='OPTION')return this.parentNode?this.parentNode.selectedIndex:-1;
@@ -7735,7 +7753,7 @@ Object.defineProperty(P,'index',{configurable:true,get:function(){
  Object.defineProperty(P,'value',{configurable:true,
   get:function(){var t=this.tagName;
    if(t==='SELECT'){var i=this.selectedIndex,o=this.options;return i>=0&&o[i]?o[i].value:'';}
-   if(t==='OPTION'){var v=this.getAttribute('value');return v===null?optionText(this):v;}
+   if(t==='OPTION'){var v=OWN_GET.call(this,'value');return v===null?optionText(this):v;}
    if(t==='TEXTAREA')return NV.__vitaInputValue(this);
    if(t==='OUTPUT')return this.textContent;
    if(t==='INPUT')return inputValueGet(this);
@@ -7772,7 +7790,7 @@ function targetWindow(name){
   var f,i;
   try{f=win.document.getElementsByTagName('iframe');}catch(e){return null;}
   for(i=0;i<f.length;i++){
-   if(f[i].getAttribute('name')===n&&f[i].contentWindow)return f[i].contentWindow;}
+   if(OWN_GET.call(f[i],'name')===n&&f[i].contentWindow)return f[i].contentWindow;}
   for(i=0;i<f.length;i++){
    var c=f[i].contentWindow,r=c&&c!==win?find(c):null;
    if(r)return r;}
@@ -7811,7 +7829,7 @@ NV.__vitaImplicitSubmit=function(form){
 function formSubmit(form,submitter,fromMethod){
  if(!inDocument(form)||BUILDING.has(form))return;
  if(!(NV.__vitaSandbox&64)){
-  console.warn("Blocked form submission to '"+(form.getAttribute('action')||'')+"' because the form's "+
+  console.warn("Blocked form submission to '"+(OWN_GET.call(form,'action')||'')+"' because the form's "+
    "frame is sandboxed and the 'allow-forms' permission is not set.");
   return;}
  if(!fromMethod){
@@ -7821,15 +7839,15 @@ function formSubmit(form,submitter,fromMethod){
    {bubbles:true,cancelable:true,submitter:submitter})));}
   finally{FIRING.delete(form);}
   if(!go)return;}
- function attr(n,sn){return submitter&&submitter.hasAttribute(sn)?
-  submitter.getAttribute(sn):form.getAttribute(n);}
+ function attr(n,sn){return submitter&&OWN_HAS.call(submitter,sn)?
+  OWN_GET.call(submitter,sn):OWN_GET.call(form,n);}
  var method=String(attr('method','formmethod')||'').toLowerCase();
  if(method!=='post'&&method!=='dialog')method='get';
  if(method==='dialog'){
   var dlg=closestTag(form,'DIALOG');
   if(!dlg||typeof dlg.close!=='function')return;
   if(submitter&&!(submitter.tagName==='INPUT'&&
-     String(submitter.getAttribute('type')).toLowerCase()==='image'))
+     String(OWN_GET.call(submitter,'type')).toLowerCase()==='image'))
    dlg.close(String(submitter.value));
   else dlg.close();
   return;}
@@ -7842,7 +7860,7 @@ function formSubmit(form,submitter,fromMethod){
   enctype='application/x-www-form-urlencoded';
  var target=attr('target','formtarget');
  if(target===null||target===''){var bt=D.querySelector('base[target]');
-  target=bt?bt.getAttribute('target'):'';}
+  target=bt?OWN_GET.call(bt,'target'):'';}
  var win=targetWindow(target),scheme=u.protocol,href=u.href,body=null,type=null;
  if(method==='post'&&(scheme==='http:'||scheme==='https:')){
   if(enctype==='multipart/form-data'){var mp=formMultipart(list);body=mp.body;type=mp.type;}
@@ -7933,8 +7951,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
 (function(){
  var NF=NV.__vitaFrameGlobal,NP=NV.__vitaParentGlobal,NT=NV.__vitaTopGlobal,
   NE=NV.__vitaFrameElement,NX=NV.__vitaEntryGlobal,NS=NV.__vitaFrameStart,
-  NO=NV.__vitaFrameOf;
- ['__vitaFrameGlobal','__vitaParentGlobal','__vitaTopGlobal',
+  NO=NV.__vitaFrameOf,NG=NV.__vitaFrameGone;
+ ['__vitaFrameGlobal','__vitaParentGlobal','__vitaTopGlobal','__vitaFrameGone',
   '__vitaFrameElement','__vitaEntryGlobal','__vitaFrameStart',
   '__vitaFrameOf'].forEach(
   function(k){delete NV[k];});
@@ -7951,11 +7969,11 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
  Object.defineProperty(P,'srcdoc',{configurable:true,
   get:function(){
    if(this.tagName!=='IFRAME')return undefined;
-   var v=this.getAttribute('srcdoc');return v===null?'':v;},
+   var v=OWN_GET.call(this,'srcdoc');return v===null?'':v;},
   set:function(v){
    if(this.tagName!=='IFRAME'){Object.defineProperty(this,'srcdoc',
     {value:v,writable:true,configurable:true,enumerable:true});return;}
-   this.setAttribute('srcdoc',String(v));}});
+   OWN_SET.call(this,'srcdoc',String(v));}});
  ['setAttribute','removeAttribute'].forEach(function(m){
   var orig=P[m];
   /* the name first, which is a string compare, and the element's tag,
@@ -8050,6 +8068,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   var r=CROSS.get(g);
   if(!r){r=crossWindow(function(){return g;},null);CROSS.set(g,r);}
   return r;}
+ function frameGone(){return NV.__vitaGone===true||call(NG)===true;}
+ NV.__vitaIsGone=frameGone;
  /* whether this page is a frame's */
  NV.__vitaInFrame=function(){return !!call(NP);};
  NV.__vitaParentNatives=function(){var p=call(NP);return p?natOf(p):null;};
@@ -8233,7 +8253,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
     throw new DOMException("Failed to set a named property 'href' on 'Location': The current "+
      "window does not have permission to navigate the target frame to '"+v+"'.",'SecurityError');
    if(g)g.location.href=String(v);
-   else if(el)el.setAttribute('src',String(v));}
+   else if(el)OWN_SET.call(el,'src',String(v));}
   var self,loc=Object.create(null),fns={
    postMessage:function postMessage(m,o,t){
     var g=cur();
@@ -8269,11 +8289,19 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    setPrototypeOf:function(){deny('prototype');}});
   return self;}
  Object.defineProperties(W,{
-  parent:{configurable:true,get:function(){var p=call(NP);return p?view(p):W;},
+  /* a frame taken out of its document has nothing around it, from that
+     moment on */
+  closed:{configurable:true,enumerable:true,get:frameGone,set:function(){}},
+  parent:{configurable:true,get:function(){
+   if(frameGone())return null;
+   var p=call(NP);return p?view(p):W;},
    set:function(){}},
-  top:{configurable:true,get:function(){var t=call(NT);return t?view(t):W;},
+  top:{configurable:true,get:function(){
+   if(frameGone())return null;
+   var t=call(NT);return t?view(t):W;},
    set:function(){}},
   frameElement:{configurable:true,get:function(){
+   if(frameGone())return null;
    var p=call(NP);
    if(!p||keyOf(p)!==myKey())return null;
    return call(NE);},set:function(){}}});
@@ -8400,9 +8428,9 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    'from a window of another origin')+', '+what);}catch(e){}}
  var FRAMES=new WeakMap();
  function sameOrigin(el){
-  var src=el.getAttribute('src'),box=el.getAttribute('sandbox');
+  var src=OWN_GET.call(el,'src'),box=OWN_GET.call(el,'sandbox');
   if(box!==null&&!/(?:^|\s)allow-same-origin(?:\s|$)/i.test(box))return false;
-  if(el.hasAttribute('srcdoc')||src===null)return true;
+  if(OWN_HAS.call(el,'srcdoc')||src===null)return true;
   src=String(src).trim();
   if(src===''||/^(about:|javascript:)/i.test(src))return true;
   var o=originOfHref(src,D.baseURI);
@@ -8447,15 +8475,15 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    frames:{configurable:true,get:function(){return proxy;}},
    parent:{configurable:true,get:function(){return W;}},
    top:{configurable:true,get:function(){return W.top;}},
-   name:{configurable:true,get:function(){return el.getAttribute('name')||'';}},
+   name:{configurable:true,get:function(){return OWN_GET.call(el,'name')||'';}},
    location:{configurable:true,get:function(){
-    var src=el.getAttribute('src');
+    var src=OWN_GET.call(el,'src');
     return {
      get href(){if(!sameOrigin(el))refuse();
       return src?new URL(src,D.baseURI).href:'about:blank';},
-     set href(v){el.setAttribute('src',String(v));},
-     assign:function(v){el.setAttribute('src',String(v));},
-     replace:function(v){el.setAttribute('src',String(v));},
+     set href(v){OWN_SET.call(el,'src',String(v));},
+     assign:function(v){OWN_SET.call(el,'src',String(v));},
+     replace:function(v){OWN_SET.call(el,'src',String(v));},
      reload:function(){},
      toString:function(){return this.href;}};}}});
   proxy=new Proxy(own,{
@@ -8671,9 +8699,9 @@ Range.prototype.createContextualFragment=function(html){
   o=all[i];
   n=o.ownerDocument.createElementNS(o.namespaceURI,o.nodeName.toLowerCase());
   a=o.attributes;
-  for(j=0;j<a.length;j++)n.setAttribute(a[j].name,a[j].value);
+  for(j=0;j<a.length;j++)OWN_SET.call(n,a[j].name,a[j].value);
   n.textContent=o.textContent;
-  o.parentNode.replaceChild(n,o);}
+  OWN_REPLACE.call(o.parentNode,n,o);}
  return f;};
 /* CSSOM View's: the rectangles of each element that is all in it, of whose
    parent that is not so, and of each piece of text in it; the caret's for a
@@ -8729,7 +8757,7 @@ function rangeCut(s,clone){
   e=s.ec,eo=s.eo,c,k,common,first=null,last=null,kids=[],at;
  if(a===e&&ao===eo)return f;
  if(a===e&&isCharData(a)){
-  c=a.cloneNode(false);c.data=a.data.substring(ao,eo);f.appendChild(c);
+  c=a.cloneNode(false);c.data=a.data.substring(ao,eo);OWN_APPEND.call(f,c);
   if(!clone){a.replaceData(ao,eo-ao,'');s.sc=s.ec=a;s.so=s.eo=ao;}
   return f;}
  common=a;while(!inclAncestor(common,e))common=common.parentNode;
@@ -8740,18 +8768,18 @@ function rangeCut(s,clone){
   kids.push(k);}
  at=clone?null:rangeCollapsePoint(s);
  if(first&&isCharData(first)){
-  c=a.cloneNode(false);c.data=a.data.substring(ao);f.appendChild(c);
+  c=a.cloneNode(false);c.data=a.data.substring(ao);OWN_APPEND.call(f,c);
   if(!clone)a.replaceData(ao,a.data.length-ao,'');}
  else if(first){
-  c=first.cloneNode(false);f.appendChild(c);
-  c.appendChild(rangeCut({sc:a,so:ao,ec:first,eo:nodeLen(first)},clone));}
- kids.forEach(function(n){f.appendChild(clone?n.cloneNode(true):n);});
+  c=first.cloneNode(false);OWN_APPEND.call(f,c);
+  OWN_APPEND.call(c,rangeCut({sc:a,so:ao,ec:first,eo:nodeLen(first)},clone));}
+ kids.forEach(function(n){OWN_APPEND.call(f,clone?n.cloneNode(true):n);});
  if(last&&isCharData(last)){
-  c=e.cloneNode(false);c.data=e.data.substring(0,eo);f.appendChild(c);
+  c=e.cloneNode(false);c.data=e.data.substring(0,eo);OWN_APPEND.call(f,c);
   if(!clone)e.replaceData(0,eo,'');}
  else if(last){
-  c=last.cloneNode(false);f.appendChild(c);
-  c.appendChild(rangeCut({sc:last,so:0,ec:e,eo:eo},clone));}
+  c=last.cloneNode(false);OWN_APPEND.call(f,c);
+  OWN_APPEND.call(c,rangeCut({sc:last,so:0,ec:e,eo:eo},clone));}
  if(at){s.sc=s.ec=at[0];s.so=s.eo=at[1];}
  return f;}
 RP('extractContents',function(){var s=rangeState(this),f=rangeCut(s,false);rangeTold(s);return f;});
@@ -8765,7 +8793,7 @@ RP('deleteContents',function(){
   if(rangeContains(s,c))gone.push(c);else if(rangePartial(s,c))walk(c);}})(common);
  at=rangeCollapsePoint(s);
  if(isCharData(a))a.replaceData(ao,a.data.length-ao,'');
- gone.forEach(function(n){if(n.parentNode)n.parentNode.removeChild(n);});
+ gone.forEach(function(n){if(n.parentNode)OWN_REMOVE.call(n.parentNode,n);});
  if(isCharData(e))e.replaceData(0,eo,'');
  s.sc=s.ec=at[0];s.so=s.eo=at[1];rangeTold(s);});
 RP('insertNode',function(node){
@@ -8779,10 +8807,10 @@ RP('insertNode',function(node){
  preInsert(parent,node,ref,'insertNode');
  if(isTextNode(a))ref=a.splitText(s.so);
  if(node===ref)ref=ref.nextSibling;
- if(node.parentNode)node.parentNode.removeChild(node);
+ if(node.parentNode)OWN_REMOVE.call(node.parentNode,node);
  off=ref?indexOfNode(ref):parent.childNodes.length;
  count=node.nodeType===11?node.childNodes.length:1;
- parent.insertBefore(node,ref);
+ OWN_INSERT.call(parent,node,ref);
  if(s.sc===s.ec&&s.so===s.eo){s.ec=parent;s.eo=off+count;}
  rangeTold(s);});
 RP('surroundContents',function(wrap){
@@ -8794,8 +8822,8 @@ RP('surroundContents',function(wrap){
  k=wrap.nodeType;
  if(k===9||k===10||k===11)throw rangeErr('InvalidNodeTypeError',"Failed to execute 'surroundContents' on 'Range': The node provided is of type '"+wrap.nodeName+"'.");
  f=this.extractContents();
- while(wrap.firstChild)wrap.removeChild(wrap.firstChild);
- this.insertNode(wrap);wrap.appendChild(f);this.selectNode(wrap);});
+ while(wrap.firstChild)OWN_REMOVE.call(wrap,wrap.firstChild);
+ this.insertNode(wrap);OWN_APPEND.call(wrap,f);this.selectNode(wrap);});
 RP('toString',function(){
  var s=rangeState(this),a=s.sc,e=s.ec,out='';
  if(a===e&&isTextNode(a))return a.data.substring(s.so,s.eo);
@@ -9329,7 +9357,7 @@ P.getBoxQuads=function(){return [this.getBoundingClientRect()];};
 P.getHTML=function(){return this.innerHTML;};
 P.setHTML=function(h){this.innerHTML=String(h);};
 P.setHTMLUnsafe=function(h){this.innerHTML=String(h);declarativeShadows(this);};
-P.moveBefore=function(n,ref){return this.insertBefore(n,ref||null);};
+P.moveBefore=function(n,ref){return OWN_INSERT.call(this,n,ref||null);};
 /* An attribute node, which getAttributeNode used to fake with an object
  * literal. Sanitizers walk these and read ownerElement off them. */
 function Attr(el,name,value){
@@ -9350,7 +9378,7 @@ function Attr(el,name,value){
   if(g>=0&&this._g===g)return this._v;
   var v=this.namespaceURI
    ?this._e.getAttributeNS(this.namespaceURI,this.localName)
-   :this._e.getAttribute(this.name);
+   :OWN_GET.call(this._e,this.name);
   if(v===null)return this._v;
   this._v=v;this._g=g;
   return v;}
@@ -9358,7 +9386,7 @@ function Attr(el,name,value){
   this._v=String(v);this._g=-1;
   if(!this._e)return;
   if(this.namespaceURI)this._e.setAttributeNS(this.namespaceURI,this.name,this._v);
-  else this._e.setAttribute(this.name,this._v);}
+  else OWN_SET.call(this._e,this.name,this._v);}
  ['value','nodeValue','textContent'].forEach(function(k){
   Object.defineProperty(Attr.prototype,k,{configurable:true,enumerable:true,
    get:get,set:set});});})();
@@ -9494,7 +9522,7 @@ P.setAttributeNode=function(a){
      raw=rawByNS(this,ns,local),
      old=raw?attrNodeFor(this,raw):null,value=a.value;
  if(old&&old!==a)detachAttr(this,ns,local);
- if(ns===null)this.setAttribute(a.name,value);
+ if(ns===null)OWN_SET.call(this,a.name,value);
  else this.setAttributeNS(ns,a.name,value);
  a._e=this;attrMap(this)[attrKeyOf(ns,local)]=a;
  return old||null;};
@@ -9505,7 +9533,7 @@ P.removeAttributeNode=function(a){
                          'NotFoundError');
  var ns=a.namespaceURI||null,local=a.localName||a.name;
  detachAttr(this,ns,local);
- if(ns===null)this.removeAttribute(a.name);
+ if(ns===null)OWN_DROP.call(this,a.name);
  else this.removeAttributeNS(ns,local);
  return a;};
 (function(){
@@ -9541,10 +9569,10 @@ HTMLCollection.prototype.item=function(i){
 HTMLCollection.prototype.namedItem=function(n){
  var a=this.__vitaItems(),i,name=String(n);
  if(name==='')return null;
- for(i=0;i<a.length;i++)if(a[i].getAttribute&&a[i].getAttribute('id')===name)
+ for(i=0;i<a.length;i++)if(a[i].getAttribute&&OWN_GET.call(a[i],'id')===name)
   return a[i];
  for(i=0;i<a.length;i++)
-  if(a[i].getAttribute&&a[i].getAttribute('name')===name&&
+  if(a[i].getAttribute&&OWN_GET.call(a[i],'name')===name&&
      nameIn(this,a[i]))return a[i];
  return null;};
 HTMLCollection.prototype[Symbol.iterator]=function(){
@@ -9584,9 +9612,9 @@ NV.__vitaCollectionNames=function(a){
  var out=[],seen=Object.create(null),i,n;
  for(i=0;i<a.length;i++){
   if(!a[i].getAttribute)continue;
-  n=a[i].getAttribute('id');
+  n=OWN_GET.call(a[i],'id');
   if(n&&!seen[n]&&indexKey(n)<0){seen[n]=1;out.push(n);}
-  n=a[i].getAttribute('name');
+  n=OWN_GET.call(a[i],'name');
   if(n&&!seen[n]&&indexKey(n)<0&&nameIn(null,a[i])){seen[n]=1;out.push(n);}}
  return out;};
 /* A NodeList holds anything, answers to no name, and has the iteration
@@ -9664,7 +9692,6 @@ W.HTMLOptionsCollection.prototype.constructor=W.HTMLOptionsCollection;
 })(W.HTMLOptionsCollection.prototype);
 W.HTMLFormControlsCollection=FormControls;W.HTMLAllCollection=HTMLCollection;
 
-W.closed=false;
 /* kept with the window, through every page it shows (VitaSurf) */
 Object.defineProperty(W,'name',{configurable:true,enumerable:true,
  get:function(){return NV.__vitaWinName?NV.__vitaWinName():'';},
@@ -9675,10 +9702,15 @@ W.external={AddSearchProvider:function(){},IsSearchProviderInstalled:function(){
    them, which for a frame is its parent */
 function inheritsOrigin(){
  return /^about:(blank|srcdoc)([?#]|$)/i.test(String(location.href))&&W.parent!==W;}
+/* the parent's, kept: a frame's window outlives its place in the page */
+var origin_kept;
 Object.defineProperty(W,'origin',{configurable:true,get:function(){
  if(NV.__vitaOpaque)return 'null';
- if(inheritsOrigin()){try{return W.parent.origin;}catch(e){return 'null';}}
+ if(inheritsOrigin()){
+  if(origin_kept===undefined)try{origin_kept=W.parent.origin;}catch(e){return 'null';}
+  return origin_kept;}
  try{return new URL(location.href).origin;}catch(e){return 'null';}}});
+if(inheritsOrigin())try{origin_kept=W.parent.origin;}catch(e){}
 /* a potentially trustworthy origin, as Secure Contexts has it: https,
    wss and file, and the loopback addresses and localhost names */
 function trustworthy(href){
@@ -9696,8 +9728,11 @@ Object.defineProperty(W,'isSecureContext',{configurable:true,get:function(){
 function secureHere(){
  var p;
  if(!inheritsOrigin())return trustworthy(String(location.href));
- p=NV.__vitaParentNatives&&NV.__vitaParentNatives();
- return !!(p&&p.__vitaSecure&&p.__vitaSecure());}
+ if(secure_kept===undefined){
+  p=NV.__vitaParentNatives&&NV.__vitaParentNatives();
+  secure_kept=!!(p&&p.__vitaSecure&&p.__vitaSecure());}
+ return secure_kept;}
+var secure_kept;
 NV.__vitaSecure=secureHere;
 W.crossOriginIsolated=false;
 W.originAgentCluster=false;
@@ -10429,7 +10464,7 @@ function CSSStyleDeclaration(el){this._e=el;}
  * attribute for each of them took 14 s on the Vita. */
 var STYLE_PARSED=new WeakMap();
 function styleOf(e){
- var s=e.getAttribute('style')||'',c=STYLE_PARSED.get(e);
+ var s=OWN_GET.call(e,'style')||'',c=STYLE_PARSED.get(e);
  if(c&&c.s===s)return c;
  c=parseDecls(s,document.compatMode==='BackCompat');
  c.s=s;c.own=s==='';
@@ -10447,7 +10482,7 @@ CSSStyleDeclaration.prototype._d=function(){
  return this._e?styleOf(this._e):(this._own||(SH===null&&shInit(),this._own=newDecls()));};
 function styleWrite(st,c,text){
  c.s=text===undefined?declsText(c):text;c.own=true;
- if(st._e){STYLE_PARSED.set(st._e,c);st._e.setAttribute('style',c.s);}}
+ if(st._e){STYLE_PARSED.set(st._e,c);OWN_SET.call(st._e,'style',c.s);}}
 function styleGet(st,n){
  var c=st._d(),at=c.ix.get(n);
  if(at!==undefined)return c.l[at][1];
@@ -10821,7 +10856,7 @@ function MediaList(t,sheet,rule){this._m=mediaSplit(t);this._sh=sheet||null;this
 function mediaSplit(t){return t?mqText(String(t)).split(', ').filter(Boolean):[];}
 function mediaNow(l){
  var o=l._sh&&l._sh.ownerNode,a;
- if(o){a=o.getAttribute('media');if(a!==l._at){l._at=a;l._m=mediaSplit(a);l._sh._mt=null;}}
+ if(o){a=OWN_GET.call(o,'media');if(a!==l._at){l._at=a;l._m=mediaSplit(a);l._sh._mt=null;}}
  return l._m;}
 function mediaWrote(l){
  var r=l._r;
@@ -10856,7 +10891,7 @@ function CSSStyleSheet(opts){
  this._off=false;this._mt=null;this.type='text/css';
  this.href=owner&&owner.tagName==='LINK'?owner.href:null;this.title=owner?owner.title||null:null;
  var om=opts&&opts.media,o0=!owner&&opts&&!!opts.disabled;
- this._ml=new MediaList(owner?owner.getAttribute('media'):om instanceof MediaList?om.mediaText:om||'',this);
+ this._ml=new MediaList(owner?OWN_GET.call(owner,'media'):om instanceof MediaList?om.mediaText:om||'',this);
  if(o0)this._off=true;
  this._constructed=!owner;this._rules=owner?null:[];this._src=null;this._adopters=[];
  this._pending=null;
@@ -10956,9 +10991,9 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){
  var t=this.tagName;
  if(!isStyle(this)&&t!=='LINK')return undefined;
  if(t==='LINK'){
-  if(!/(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')||''))return null;
+  if(!/(^|\s)stylesheet(\s|$)/i.test(OWN_GET.call(this,'rel')||''))return null;
   /* a disabled link has none, and another once it is not (VitaSurf) */
-  if(this.hasAttribute('disabled')){sheetOf.delete(this);return null;}}
+  if(OWN_HAS.call(this,'disabled')){sheetOf.delete(this);return null;}}
  if(inDoc(this))return elementSheet(this);
  /* one this page made that is in a frame's: that window's sheet for it */
  if(NV.__vitaConnected(this,2)){var l=this.ownerDocument.styleSheets,i;
@@ -10998,7 +11033,7 @@ function adoptWrite(target){
   text=adoptText(list);el=adoptEl.get(target);
   /* marked so the engine keeps it in the cascade though it is not
      in the document, as no other <style> out of it is */
-  if(!el){el=D.createElement('style');el.setAttribute('data-adopted','document');adoptEl.set(target,el);}
+  if(!el){el=OWN_MAKE.call(D,'style');OWN_SET.call(el,'data-adopted','document');adoptEl.set(target,el);}
   if(NV.__vitaSetSheetText)try{NV.__vitaSetSheetText(el,text);}catch(e){}
  }else adoptWriteShadow(target,list);}
 /* A shadow root's sheets each go in a <style> of their own (VitaSurf):
@@ -11014,17 +11049,17 @@ function adoptWriteShadow(target,list){
  if(!els){els=[];adoptEl.set(target,els);}
  for(i=0;i<texts.length;i++){
   el=els[i];
-  if(!el){el=D.createElement('style');el.setAttribute('data-adopted','');els[i]=el;}
+  if(!el){el=OWN_MAKE.call(D,'style');OWN_SET.call(el,'data-adopted','');els[i]=el;}
   /* in first and then given its text, which is scoped as it is set,
      where the text written before had been read back and written again */
   if(el.parentNode!==target){
    if(el.firstChild)el.textContent='';
    adoptSet.delete(el);
-   try{target.appendChild(el);}catch(e){}}
+   try{OWN_APPEND.call(target,el);}catch(e){}}
   if(adoptSet.get(el)!==texts[i]){el.textContent=texts[i];adoptSet.set(el,texts[i]);}}
  while(els.length>texts.length){
   el=els.pop();adoptSet.delete(el);
-  if(el.parentNode)try{el.parentNode.removeChild(el);}catch(e){}}}
+  if(el.parentNode)try{OWN_REMOVE.call(el.parentNode,el);}catch(e){}}}
 function adoptedAccessor(){return {configurable:true,
  get:function(){return (adoptedOf.get(this)||[]).slice();},
  set:function(v){var self=this,list=Array.prototype.slice.call(v||[]);
@@ -11408,7 +11443,7 @@ D.createProcessingInstruction=function(t,d){
  return D.adoptNode(D.implementation.createDocument(null,null,null)
   .createProcessingInstruction(t,d));};
 D.getElementsByTagNameNS=function(ns,t){return inNamespace(D,ns,t);};
-D.moveBefore=function(n,ref){var e=D.documentElement;return e?e.insertBefore(n,ref||null):n;};
+D.moveBefore=function(n,ref){var e=D.documentElement;return e?OWN_INSERT.call(e,n,ref||null):n;};
 D.getAnimations=function(){return webAnim().list(null,{subtree:true});};
 D.getBoxQuads=function(){return [];};
 ['queryCommandEnabled','queryCommandIndeterm','queryCommandState','queryCommandSupported']
@@ -11486,7 +11521,7 @@ function titleSet(v){
  v=String(v);
  var t=titleElement(this);
  if(!t){var h=docChild(this,'HEAD');if(!h)return;
-  t=this.createElement('title');h.appendChild(t);}
+  t=this===D?OWN_MAKE.call(D,'title'):this.createElement('title');OWN_APPEND.call(h,t);}
  t.textContent=v;}
 docOverride('title',titleGet,titleSet);
 (function(){
@@ -11552,7 +11587,7 @@ function docById(root,id){
   var c=n.childNodes,i;
   for(i=0;i<c.length&&!found;i++){
    if(c[i].nodeType!==1)continue;
-   if(c[i].getAttribute('id')===want){found=c[i];return;}
+   if(OWN_GET.call(c[i],'id')===want){found=c[i];return;}
    walk(c[i]);}})(root);
  return found;}
 P.getElementsByName=function(n){
@@ -11610,7 +11645,7 @@ function adoptInto(doc,n){
  if(n.ownerDocument===doc)return n;
  var f=doc.createDocumentFragment&&doc.createDocumentFragment();
  if(!f||!f.appendChild)return n;
- try{f.appendChild(n);f.removeChild(n);}catch(e){}
+ try{OWN_APPEND.call(f,n);OWN_REMOVE.call(f,n);}catch(e){}
  return n;}
 /* a copy made for the page's document is upgraded, from a template's
    content too */
@@ -11636,17 +11671,17 @@ function cloneDocument(src,deep){
  if(kind)NV.__vitaDocKind(d,kind&7,src===D||kind>7);
  /* guarded: a child that will not go must not loop forever */
  var guard=0,f;
- while((f=d.firstChild)&&guard++<64){d.removeChild(f);if(d.firstChild===f)break;}
+ while((f=d.firstChild)&&guard++<64){OWN_REMOVE.call(d,f);if(d.firstChild===f)break;}
  if(deep){
   /* the page's document object carries no childNodes of its own */
   var k=src.childNodes||(src.documentElement?[src.documentElement]:[]),i;
   for(i=0;i<k.length;i++){
    if(k[i].nodeType===10&&html)continue;
    if(k[i].nodeType===10){
-    try{d.appendChild(D.implementation.createDocumentType(k[i].name,
+    try{OWN_APPEND.call(d,D.implementation.createDocumentType(k[i].name,
      k[i].publicId,k[i].systemId));}catch(e){}
     continue;}
-   try{d.appendChild(d.importNode(k[i],true));}catch(e){}}}
+   try{OWN_APPEND.call(d,d.importNode(k[i],true));}catch(e){}}}
  return d;}
 D.cloneNode=function(deep){return cloneDocument(D,!!deep);};
 (function(){var c=P.cloneNode;
@@ -11666,7 +11701,7 @@ D.cloneNode=function(deep){return cloneDocument(D,!!deep);};
     nr=b.attachShadow({mode:SH_HOST(r,true)?'closed':'open',
      delegatesFocus:i.delegatesFocus,slotAssignment:i.slotAssignment,
      clonable:true,serializable:i.serializable});
-    for(x=r.firstChild;x;x=x.nextSibling)nr.appendChild(x.cloneNode(true));}
+    for(x=r.firstChild;x;x=x.nextSibling)OWN_APPEND.call(nr,x.cloneNode(true));}
    catch(e){}}
   if(!deep)return;
   for(x=a.firstChild,y=b.firstChild;x&&y;x=x.nextSibling,y=y.nextSibling)
@@ -11726,9 +11761,9 @@ Object.defineProperty(P,'contentType',{configurable:true,
 Object.defineProperty(P,'name',{configurable:true,
  get:function(){
   if(this.nodeType===10)return String(this.nodeName);
-  var v=this.getAttribute?this.getAttribute('name'):null;
+  var v=this.getAttribute?OWN_GET.call(this,'name'):null;
   return v===null||v===undefined?'':v;},
- set:function(v){if(this.setAttribute)this.setAttribute('name',String(v));}});
+ set:function(v){if(this.setAttribute)OWN_SET.call(this,'name',String(v));}});
 Object.defineProperty(P,'doctype',{configurable:true,
  get:function(){
   if(!isDoc(this))return undefined;
@@ -11774,7 +11809,7 @@ P.splitText=function(o){
  o=toULong(o);cdCheck(this,o);
  n=(this.ownerDocument||D).createTextNode(t.slice(o));
  if(p){
-  p.insertBefore(n,this.nextSibling);
+  OWN_INSERT.call(p,n,this.nextSibling);
   if(liveOn){
    i=indexOfNode(this);
    liveEach(function(s){
@@ -11847,11 +11882,11 @@ function tableSection(el,tag){return childrenOf(el,' '+tag+' ')[0]||null;}
    groups; a foot last */
 function tablePlace(el,tag,e){
  var n=el.firstElementChild;
- if(tag==='TFOOT'){el.appendChild(e);return;}
+ if(tag==='TFOOT'){OWN_APPEND.call(el,e);return;}
  if(tag==='THEAD')
   while(n&&(n.tagName==='CAPTION'||n.tagName==='COLGROUP'))n=n.nextElementSibling;
  else n=el.firstChild;
- el.insertBefore(e,n);}
+ OWN_INSERT.call(el,e,n);}
 [['caption','CAPTION','Caption'],['tHead','THEAD','THead'],['tFoot','TFOOT','TFoot']].forEach(function(r){
  var k=r[0],tag=r[1];
  Object.defineProperty(P,k,{configurable:true,
@@ -11873,12 +11908,12 @@ function tablePlace(el,tag,e){
    if(v)tablePlace(this,tag,v);}});
  P['create'+r[2]]=function(){
   var e=tableSection(this,tag);
-  if(!e){e=D.createElement(tag.toLowerCase());tablePlace(this,tag,e);}
+  if(!e){e=OWN_MAKE.call(D,tag.toLowerCase());tablePlace(this,tag,e);}
   return e;};
  P['delete'+r[2]]=function(){var e=tableSection(this,tag);if(e)e.remove();};});
 P.createTBody=function(){
- var e=D.createElement('tbody'),b=childrenOf(this,' TBODY ');
- this.insertBefore(e,b.length?b[b.length-1].nextSibling:null);
+ var e=OWN_MAKE.call(D,'tbody'),b=childrenOf(this,' TBODY ');
+ OWN_INSERT.call(this,e,b.length?b[b.length-1].nextSibling:null);
  return e;};
 P.insertRow=function(i){
  var rows=rowArray(this),tr,b;
@@ -11886,14 +11921,14 @@ P.insertRow=function(i){
  if(i< -1||i>rows.length)
   throw indexError("Failed to execute 'insertRow' on '"+ifaceOf(this)+"': The provided index ("+
    i+') is outside the range [-1, '+rows.length+'].');
- tr=D.createElement('tr');
+ tr=OWN_MAKE.call(D,'tr');
  if(i===-1)i=rows.length;
- if(this.tagName!=='TABLE')this.insertBefore(tr,rows[i]||null);
+ if(this.tagName!=='TABLE')OWN_INSERT.call(this,tr,rows[i]||null);
  else if(!rows.length){
   b=childrenOf(this,' TBODY ');
-  (b.length?b[b.length-1]:this.createTBody()).appendChild(tr);
- }else if(i===rows.length)rows[i-1].parentNode.appendChild(tr);
- else rows[i].parentNode.insertBefore(tr,rows[i]);
+  OWN_APPEND.call((b.length?b[b.length-1]:this.createTBody()),tr);
+ }else if(i===rows.length)OWN_APPEND.call(rows[i-1].parentNode,tr);
+ else OWN_INSERT.call(rows[i].parentNode,tr,rows[i]);
  return tr;};
 P.deleteRow=function(i){
  needArgs(arguments.length,1,'deleteRow');
@@ -11911,8 +11946,8 @@ P.insertCell=function(i){
  if(i< -1||i>cells.length)
   throw indexError("Failed to execute 'insertCell' on 'HTMLTableRowElement': The value provided ("+
    i+') is outside the range [-1, '+cells.length+'].');
- td=D.createElement('td');
- this.insertBefore(td,i===-1?null:cells[i]||null);
+ td=OWN_MAKE.call(D,'td');
+ OWN_INSERT.call(this,td,i===-1?null:cells[i]||null);
  return td;};
 P.deleteCell=function(i){
  needArgs(arguments.length,1,'deleteCell');
@@ -11927,30 +11962,30 @@ P.deleteCell=function(i){
 function ifaceOf(t){return t.tagName==='TABLE'?'HTMLTableElement':'HTMLTableSectionElement';}
 /* A dialog opens and closes by the open attribute, which is what its
  * default style keys off. */
-P.show=function(){this.setAttribute('open','');};
+P.show=function(){OWN_SET.call(this,'open','');};
 P.showModal=function(){
- if(this.hasAttribute('open')){
+ if(OWN_HAS.call(this,'open')){
   if(this.matches(':modal'))return;
   throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': "+
    "The dialog is already open as non-modal, and therefore cannot be opened as modal.",'InvalidStateError');}
  if(!this.isConnected)throw new DOMException("Failed to execute 'showModal' on 'HTMLDialogElement': "+
   "The element is not in a Document.",'InvalidStateError');
  NV.__vitaTopLayer(this,2,true);
- this.setAttribute('open','');
+ OWN_SET.call(this,'open','');
  this.dispatchEvent(uaEvent(new Event('beforetoggle')));};
 P.close=function(v){if(v!==undefined)this.returnValue=String(v);
  NV.__vitaTopLayer(this,2,false);
- this.removeAttribute('open');this.dispatchEvent(uaEvent(new Event('close')));};
+ OWN_DROP.call(this,'open');this.dispatchEvent(uaEvent(new Event('close')));};
 P.requestClose=function(v){if(this.dispatchEvent(uaEvent(new Event('cancel',{cancelable:true}))))this.close(v);};
 Object.defineProperty(P,'returnValue',{configurable:true,
  get:function(){return this.__returnValue||'';},set:function(v){this.__returnValue=String(v);}});
 Object.defineProperty(P,'closedBy',{configurable:true,
- get:function(){return this.getAttribute('closedby')||'auto';},
- set:function(v){this.setAttribute('closedby',String(v));}});
+ get:function(){return OWN_GET.call(this,'closedby')||'auto';},
+ set:function(v){OWN_SET.call(this,'closedby',String(v));}});
 /* A slot with no shadow tree shows whatever was assigned to it in the
  * light DOM, which here is the host's children with a matching slot. */
 function slotAssigned(slot){
- var name=slot.getAttribute('name')||'',root=slot.getRootNode(),
+ var name=OWN_GET.call(slot,'name')||'',root=slot.getRootNode(),
   host=shadowHost(root),first;
  if(!host)return [];
  if(NV.__vsManualRoot&&NV.__vsManualRoot(root))
@@ -11958,11 +11993,11 @@ function slotAssigned(slot){
    return n.parentNode===host&&NV.__vsManualSlot(n,root)===slot;});
  /* only the first slot of a name takes what has that name */
  first=root.querySelectorAll('slot').filter(function(s){
-  return (s.getAttribute('name')||'')===name;})[0];
+  return (OWN_GET.call(s,'name')||'')===name;})[0];
  if(first!==slot)return [];
  return host.childNodes.filter(function(n){
   if(n.nodeType===3)return name==='';
-  return n.nodeType===1&&(n.getAttribute('slot')||'')===name;});}
+  return n.nodeType===1&&(OWN_GET.call(n,'slot')||'')===name;});}
 /* {flatten: true}: a slot with nothing assigned gives its own children,
    and a slot among what is given gives what it is given in turn */
 function slotFlat(slot,out){
@@ -12016,7 +12051,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    NV.__vitaRunUnit('captions','a <track>');NV.__vitaTracksHear(el,type);}
   el.dispatchEvent(uaEvent(e));}
  function later(fn){setTimeout(fn,0);}
- function mutedOf(el,s){return s.muted===null?el.hasAttribute('muted'):s.muted;}
+ function mutedOf(el,s){return s.muted===null?OWN_HAS.call(el,'muted'):s.muted;}
  function rateOf(s){return s.rate;}
  function MediaErr(code,msg){
   var e=Object.create(W.MediaError.prototype);
@@ -12090,8 +12125,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    if(s.gen!==g)return;
    if(s.obj){s.net=LOADING;fire(el,'loadstart');
     tryObject(el,s.obj);return;}
-   if(el.hasAttribute('src')){
-    var v=el.getAttribute('src');
+   if(OWN_HAS.call(el,'src')){
+    var v=OWN_GET.call(el,'src');
     s.net=LOADING;fire(el,'loadstart');
     if(v===''){fail(el,4,'the src attribute is empty');return;}
     tryURL(el,el.src,null);
@@ -12109,14 +12144,14 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    s.net=LOADING;fire(el,'loadstart');
    nextSource(el);});}
  function softVideo(c){
-  var t=c.getAttribute('type')||'';
+  var t=OWN_GET.call(c,'type')||'';
   return /^\s*video\/(webm|(x-)?matroska)\s*(;|$)/i.test(t)&&
    NV.__vitaMediaCanPlay(t,false)>0;}
  function nextSource(el){
   var s=st(el);
   while(s.srcAt<s.srcList.length){
-   var c=s.srcList[s.srcAt++],src=c.getAttribute('src'),
-    type=c.getAttribute('type'),media=c.getAttribute('media');
+   var c=s.srcList[s.srcAt++],src=OWN_GET.call(c,'src'),
+    type=OWN_GET.call(c,'type'),media=OWN_GET.call(c,'media');
    if(src===null||src==='')continue;
    if(type&&NV.__vitaMediaCanPlay(type,false)===0){
     (function(c){later(function(){fire(c,'error');});})(c);continue;}
@@ -12130,7 +12165,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   var s=st(el);
   s.cur=url;
   s.source=source;
-  var preload=el.getAttribute('preload'),pre=preload==='none'?0:
+  var preload=OWN_GET.call(el,'preload'),pre=preload==='none'?0:
    (preload==='auto'||preload===''?2:1);
   if(el.autoplay||!s.paused)pre=2;
   if(String(url).indexOf('blob:')===0&&attachObjectURL(el,String(url)))return;
@@ -12265,7 +12300,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(el.tagName==='SOURCE'){
    var m=el.parentNode;
    if(isMedia(m)){var s=st(m);
-    if(s.net===EMPTY&&!m.hasAttribute('src'))load(m);
+    if(s.net===EMPTY&&!OWN_HAS.call(m,'src'))load(m);
     else if(s.net===NO_SOURCE&&s.srcList&&s.srcList.indexOf(el)<0){
      s.srcList.push(el);s.net=LOADING;nextSource(m);}}
    return;}
@@ -12279,7 +12314,7 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  function ensure(el){
   var s=st(el);
   if(s.net===EMPTY&&el.isConnected&&
-     (el.hasAttribute('src')||el.querySelector('source')))load(el);
+     (OWN_HAS.call(el,'src')||el.querySelector('source')))load(el);
   return s;}
  function seek(el,t,fast){
   var s=st(el);
@@ -12405,8 +12440,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   later(function(){fire(el,'volumechange');});
   /* unmuted with no activation: paused, as Chrome does */
   if(!v&&!s.paused&&!allowed(el,s)){el.pause();}});
- prop('defaultMuted',function(){return isMedia(this)?this.hasAttribute('muted'):undefined;},
-  function(v){if(v)this.setAttribute('muted','');else this.removeAttribute('muted');});
+ prop('defaultMuted',function(){return isMedia(this)?OWN_HAS.call(this,'muted'):undefined;},
+  function(v){if(v)OWN_SET.call(this,'muted','');else OWN_DROP.call(this,'muted');});
  prop('playbackRate',function(){return isMedia(this)?st(this).rate:undefined;},
   function(v){
   if(!isMedia(this))return;
@@ -12447,20 +12482,20 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
  ['autoplay','loop','controls','playsInline','disableRemotePlayback',
   'disablePictureInPicture'].forEach(function(k){
   var a=k==='playsInline'?'playsinline':k.toLowerCase();
-  prop(k,function(){return this.hasAttribute(a);},
-   function(v){if(v)this.setAttribute(a,'');else this.removeAttribute(a);});});
+  prop(k,function(){return OWN_HAS.call(this,a);},
+   function(v){if(v)OWN_SET.call(this,a,'');else OWN_DROP.call(this,a);});});
  prop('preload',function(){
   if(!isMedia(this))return undefined;
-  var v=(this.getAttribute('preload')||'').toLowerCase();
+  var v=(OWN_GET.call(this,'preload')||'').toLowerCase();
   if(v==='none'||v==='metadata'||v==='auto')return v;
-  return v===''&&this.hasAttribute('preload')?'auto':'metadata';},
-  function(v){this.setAttribute('preload',String(v));});
+  return v===''&&OWN_HAS.call(this,'preload')?'auto':'metadata';},
+  function(v){OWN_SET.call(this,'preload',String(v));});
  prop('crossOrigin',function(){
-  var v=this.getAttribute('crossorigin');
+  var v=OWN_GET.call(this,'crossorigin');
   if(v===null)return null;
   return v.toLowerCase()==='use-credentials'?'use-credentials':'anonymous';},
-  function(v){if(v===null)this.removeAttribute('crossorigin');
-   else this.setAttribute('crossorigin',String(v));});
+  function(v){if(v===null)OWN_DROP.call(this,'crossorigin');
+   else OWN_SET.call(this,'crossorigin',String(v));});
  prop('videoWidth',function(){
   return this.tagName==='VIDEO'?(st(this).ready>=METADATA?st(this).vw:0):undefined;});
  prop('videoHeight',function(){
@@ -13000,9 +13035,9 @@ function focusable(el){
  var t=el.tagName;
  if(t==='INPUT')return String(el.type||'').toLowerCase()!=='hidden';
  if(t==='TEXTAREA'||t==='SELECT'||t==='BUTTON'||t==='IFRAME'||t==='SUMMARY')return true;
- if((t==='A'||t==='AREA')&&el.hasAttribute('href'))return true;
- if(el.hasAttribute('tabindex'))return true;
- var ce=el.getAttribute('contenteditable');
+ if((t==='A'||t==='AREA')&&OWN_HAS.call(el,'href'))return true;
+ if(OWN_HAS.call(el,'tabindex'))return true;
+ var ce=OWN_GET.call(el,'contenteditable');
  return ce!==null&&ce!=='false';}
 function focusEvent(el,type,bubbles,related){
  var e=uaEvent(new Event(type,{bubbles:bubbles,cancelable:false,composed:true}));
@@ -13069,7 +13104,7 @@ W.addEventListener('click',function(e){
 (function(){
  var RANGES_OF=new WeakMap();
  function ceState(el){
-  var v=el.getAttribute('contenteditable');
+  var v=OWN_GET.call(el,'contenteditable');
   if(v===null)return null;
   v=asciiLower(String(v));
   if(v===''||v==='true')return 'true';
@@ -13101,7 +13136,7 @@ W.addEventListener('click',function(e){
   return e;}
  /* a lone <br> keeping an empty host open goes when text comes */
  function dropPlaceholder(c){
-  if(c.nodeType===1&&c.childNodes.length===1&&c.firstChild.nodeName==='BR')c.removeChild(c.firstChild);}
+  if(c.nodeType===1&&c.childNodes.length===1&&c.firstChild.nodeName==='BR')OWN_REMOVE.call(c,c.firstChild);}
  function insertText(r,text){
   if(!r.collapsed)r.deleteContents();
   var c=r.startContainer,o=r.startOffset,t;
@@ -13110,15 +13145,15 @@ W.addEventListener('click',function(e){
   if(o>c.childNodes.length)o=c.childNodes.length;
   var prev=c.childNodes[o-1];
   if(prev&&prev.nodeType===3){var l=prev.data.length;prev.appendData(text);return caretAt(prev,l+text.length);}
-  t=D.createTextNode(text);c.insertBefore(t,c.childNodes[o]||null);
+  t=OWN_TEXT.call(D,text);OWN_INSERT.call(c,t,c.childNodes[o]||null);
   return caretAt(t,text.length);}
  function insertNodeAt(r,node){
   if(!r.collapsed)r.deleteContents();
   var c=r.startContainer,o=r.startOffset,last;
   if(c.nodeType===3){
    var after=o<c.data.length?c.splitText(o):null;
-   c.parentNode.insertBefore(node,after||c.nextSibling);}
-  else{dropPlaceholder(c);c.insertBefore(node,c.childNodes[o]||null);}
+   OWN_INSERT.call(c.parentNode,node,after||c.nextSibling);}
+  else{dropPlaceholder(c);OWN_INSERT.call(c,node,c.childNodes[o]||null);}
   last=node.nodeType===11?null:node;
   return last;}
  function caretAfter(n){var p=n.parentNode,i=Array.prototype.indexOf.call(p.childNodes,n);return caretAt(p,i+1);}
@@ -13151,16 +13186,16 @@ W.addEventListener('click',function(e){
    if(back){n.deleteData(l-1,1);return caretAt(n,l-1);}
    n.deleteData(0,1);return caretAt(n,0);}
   var p=n.parentNode,i=Array.prototype.indexOf.call(p.childNodes,n);
-  p.removeChild(n);return caretAt(p,i);}
+  OWN_REMOVE.call(p,n);return caretAt(p,i);}
  var FORMAT={bold:['B','formatBold',/^(B|STRONG)$/],italic:['I','formatItalic',/^(I|EM)$/],
   underline:['U','formatUnderline',/^U$/],strikethrough:['STRIKE','formatStrikeThrough',/^(S|STRIKE|DEL)$/]};
  function formatAncestor(n,re,h){
   for(;n&&n!==h;n=n.parentNode)if(n.nodeType===1&&re.test(n.tagName))return n;return null;}
- function unwrap(el){var p=el.parentNode;while(el.firstChild)p.insertBefore(el.firstChild,el);p.removeChild(el);}
+ function unwrap(el){var p=el.parentNode;while(el.firstChild)OWN_INSERT.call(p,el.firstChild,el);OWN_REMOVE.call(p,el);}
  function wrapRange(r,tag,attrs){
-  var el=D.createElement(tag),k;
-  for(k in attrs||{})el.setAttribute(k,attrs[k]);
-  el.appendChild(r.extractContents());
+  var el=OWN_MAKE.call(D,tag),k;
+  for(k in attrs||{})OWN_SET.call(el,k,attrs[k]);
+  OWN_APPEND.call(el,r.extractContents());
   insertNodeAt(r,el);
   var nr=new Range();nr.selectNodeContents(el);selPut(nr);
   return el;}
@@ -13198,12 +13233,12 @@ W.addEventListener('click',function(e){
   case 'delete':deleteOne(h,r,true);type='deleteContentBackward';break;
   case 'forwarddelete':deleteOne(h,r,false);type='deleteContentForward';break;
   case 'inserthtml':{
-   var tpl=D.createElement('template');tpl.innerHTML=String(value===undefined?'':value);
+   var tpl=OWN_MAKE.call(D,'template');tpl.innerHTML=String(value===undefined?'':value);
    var frag=tpl.content||tpl,last=frag.lastChild;
    insertNodeAt(r,frag);if(last&&last.parentNode)caretAfter(last);
    type='';break;}
   case 'insertlinebreak':case 'insertparagraph':{
-   var br=D.createElement('br');insertNodeAt(r,br);caretAfter(br);
+   var br=OWN_MAKE.call(D,'br');insertNodeAt(r,br);caretAfter(br);
    type=cmd==='insertlinebreak'?'insertLineBreak':'insertParagraph';break;}
   case 'createlink':
    if(r.collapsed)return true;
@@ -13283,7 +13318,7 @@ W.addEventListener('click',function(e){
   if(text===''&&!theSelection.isCollapsed)
    userStep(h,'deleteContentBackward',null,function(r){deleteOne(h,r,true);});
   for(i=0;i<lines.length;i++){
-   if(i>0)userStep(h,'insertParagraph',null,function(r){var br=D.createElement('br');insertNodeAt(r,br);caretAfter(br);});
+   if(i>0)userStep(h,'insertParagraph',null,function(r){var br=OWN_MAKE.call(D,'br');insertNodeAt(r,br);caretAfter(br);});
    if(lines[i]!=='')(function(s){userStep(h,'insertText',s,function(r){insertText(r,s);});})(lines[i]);}
   return true;};
  /* a tap in a host focuses it and asks for the keyboard */
@@ -13312,10 +13347,10 @@ W.addEventListener('click',function(e){
   set:function(v){
    if(this.nodeType!==1)return shadowProp(this,'contentEditable',v);
    var l=asciiLower(String(v));
-   if(l==='inherit'){this.removeAttribute('contenteditable');return;}
+   if(l==='inherit'){OWN_DROP.call(this,'contenteditable');return;}
    if(l!=='true'&&l!=='false'&&l!=='plaintext-only')
     throw new DOMException("Failed to set the 'contentEditable' property on 'HTMLElement': The value provided ('"+String(v)+"') is not one of 'true', 'false', 'plaintext-only', or 'inherit'.",'SyntaxError');
-   this.setAttribute('contenteditable',l);}});
+   OWN_SET.call(this,'contenteditable',l);}});
  /* isContentEditable: "" is true too */
  Object.defineProperty(P,'isContentEditable',{configurable:true,get:function(){
   return this.nodeType===1&&!!editHost(this);}});
@@ -13762,7 +13797,7 @@ Object.defineProperty(NV,'__vitaCanvasMake',{value:(function(){
    /* a worker has no document: one of the unit's own is the element's */
    if(!own)own=parse('');
    c=own.createElement('canvas');}
-  c.setAttribute('width',String(w));c.setAttribute('height',String(h));
+  OWN_SET.call(c,'width',String(w));OWN_SET.call(c,'height',String(h));
   return c;}
  make.image=function(){return new I();};
  return make;})()});
@@ -14017,7 +14052,7 @@ var NUM_REFLECT={
  height:{CANVAS:['U',150],VIDEO:['U',0],IMG:['U',0],INPUT:['U',0],SOURCE:['U',0]},
  scrollAmount:{MARQUEE:['U',6]},scrollDelay:{MARQUEE:['U',85]}};
 function numGet(e,a,r){
- var v=e.getAttribute(a),k=r[0];
+ var v=OWN_GET.call(e,a),k=r[0];
  if(v===null)return r[1];
  v=parseInt(v,10);
  if(k==='C')return v>=0?Math.min(Math.max(v,r[2]),r[3]):r[1];
@@ -14034,7 +14069,7 @@ function numSet(e,p,a,r,v){
   if(o>=0&&(p==='maxLength'?v<o:v>o))
    throw new DOMException("Failed to set the '"+p+"' property on '"+(e.tagName==='INPUT'?'HTMLInputElement':'HTMLTextAreaElement')+
     "': The "+p+' provided ('+v+') is '+(p==='maxLength'?'less than the minimum':'greater than the maximum')+' bound ('+o+').','IndexSizeError');}
- e.setAttribute(a,String(v));}
+ OWN_SET.call(e,a,String(v));}
 /* an image drawn gives its box's size, a picture not laid out its own, and
    an image button likewise */
 function imageSize(e,a,r){
@@ -14054,7 +14089,7 @@ Object.keys(NUM_REFLECT).forEach(function(p){
   set:function(v){var r=by[this.tagName];
    if(r===undefined)d.set.call(this,v);else numSet(this,p,a,r,v);}});});
 /* a meter's and a progress bar's doubles, each kept within the others */
-function numAttr(e,a,dflt){var v=parseFloat(e.getAttribute(a));return isFinite(v)?v:dflt;}
+function numAttr(e,a,dflt){var v=parseFloat(OWN_GET.call(e,a));return isFinite(v)?v:dflt;}
 function between(v,lo,hi){return Math.max(lo,Math.min(v,hi));}
 function meterNum(e,k){
  var lo=numAttr(e,'min',0),hi,l;
@@ -14079,7 +14114,7 @@ function progressNum(e,k){
    v=Number(v);
    if(!isFinite(v))throw new TypeError("Failed to set the '"+k+"' property on '"+(t==='METER'?'HTMLMeterElement':'HTMLProgressElement')+"': The provided double value is non-finite.");
    if(t==='PROGRESS'){if(k==='max'&&!(v>0))return;if(k==='value')v=Math.max(0,v);}
-   this.setAttribute(k,String(v));}});});
+   OWN_SET.call(this,k,String(v));}});});
 /* Attributes limited to known values (VitaSurf), by property and tag, * for
  * any: the attribute if not the property's name in lower case, the keywords,
  * the value with no attribute, and the value for one not known. A keyword
@@ -14114,7 +14149,7 @@ Object.keys(KW_REFLECT).forEach(function(p){
   get:function(){
    var v;
    if(tags!==null&&tags.indexOf(' '+this.tagName+' ')<0)return d?d.get.call(this):undefined;
-   v=this.getAttribute(a);
+   v=OWN_GET.call(this,a);
    if(v===null)return r.none;
    if(words===null){words=Object.create(null);
     r.k.split(' ').forEach(function(w){var i=w.indexOf('>');
@@ -14125,7 +14160,7 @@ Object.keys(KW_REFLECT).forEach(function(p){
   set:function(v){
    if(tags!==null&&tags.indexOf(' '+this.tagName+' ')<0){
     if(d)d.set.call(this,v);else shadowProp(this,p,v);return;}
-   if(r.nul&&v===null)this.removeAttribute(a);else this.setAttribute(a,String(v));}});});
+   if(r.nul&&v===null)OWN_DROP.call(this,a);else OWN_SET.call(this,a,String(v));}});});
 /* autocomplete as the standard's autofill processing gives it back: the
    tokens, spaced once, or nothing for a list that says nothing known */
 var AF_NAME=(' name honorific-prefix given-name additional-name family-name '+
@@ -14151,10 +14186,10 @@ function autofillOf(v){
  return i===n?t.join(' '):'';}
 Object.defineProperty(P,'autocomplete',{configurable:true,
  get:function(){
-  var v=this.getAttribute('autocomplete');
+  var v=OWN_GET.call(this,'autocomplete');
   if(this.tagName==='FORM')return v!==null&&asciiLower(v)==='off'?'off':'on';
   return v===null?'':autofillOf(v);},
- set:function(v){this.setAttribute('autocomplete',String(v));}});
+ set:function(v){OWN_SET.call(this,'autocomplete',String(v));}});
 /* what is a string on one element and a number on another, and the
    attributes where null is no value */
 [['size','size','FONT HR'],['cols','cols','FRAMESET'],['rows','rows','FRAMESET'],
@@ -14171,59 +14206,59 @@ Object.defineProperty(P,'autocomplete',{configurable:true,
  Object.defineProperty(P,p,{configurable:true,
   get:function(){
    if(tags.indexOf(' '+this.tagName+' ')<0)return d?d.get.call(this):undefined;
-   var v=this.getAttribute(a);return v===null?'':v;},
+   var v=OWN_GET.call(this,a);return v===null?'':v;},
   set:function(v){
    var t=' '+this.tagName+' ';
    if(tags.indexOf(t)<0){if(d)d.set.call(this,v);else shadowProp(this,p,v);return;}
-   this.setAttribute(a,v===null&&nul.indexOf(t)>=0?'':String(v));}});});
+   OWN_SET.call(this,a,v===null&&nul.indexOf(t)>=0?'':String(v));}});});
 [['noResize','noresize'],['declare','declare']].forEach(function(e){
  Object.defineProperty(P,e[0],{configurable:true,
-  get:function(){return this.hasAttribute(e[1]);},
-  set:function(v){if(v)this.setAttribute(e[1],'');else this.removeAttribute(e[1]);}});});
-function attrIs(e,a,v){var w=e.getAttribute(a);return w!==null&&asciiLower(w)===v;}
+  get:function(){return OWN_HAS.call(this,e[1]);},
+  set:function(v){if(v)OWN_SET.call(this,e[1],'');else OWN_DROP.call(this,e[1]);}});});
+function attrIs(e,a,v){var w=OWN_GET.call(e,a);return w!==null&&asciiLower(w)===v;}
 Object.defineProperty(P,'autocorrect',{configurable:true,
  get:function(){return !attrIs(this,'autocorrect','off');},
- set:function(v){this.setAttribute('autocorrect',v?'on':'off');}});
+ set:function(v){OWN_SET.call(this,'autocorrect',v?'on':'off');}});
 Object.defineProperty(P,'spellcheck',{configurable:true,
  get:function(){return !attrIs(this,'spellcheck','false');},
- set:function(v){this.setAttribute('spellcheck',v?'true':'false');}});
+ set:function(v){OWN_SET.call(this,'spellcheck',v?'true':'false');}});
 Object.defineProperty(P,'translate',{configurable:true,
  get:function(){return !attrIs(this,'translate','no');},
- set:function(v){this.setAttribute('translate',v?'yes':'no');}});
+ set:function(v){OWN_SET.call(this,'translate',v?'yes':'no');}});
 /* an image and a link can be dragged unless they say not */
 Object.defineProperty(P,'draggable',{configurable:true,
  get:function(){
   if(attrIs(this,'draggable','true'))return true;
   if(attrIs(this,'draggable','false'))return false;
-  return this.tagName==='IMG'||(this.tagName==='A'&&this.hasAttribute('href'));},
- set:function(v){this.setAttribute('draggable',v?'true':'false');}});
+  return this.tagName==='IMG'||(this.tagName==='A'&&OWN_HAS.call(this,'href'));},
+ set:function(v){OWN_SET.call(this,'draggable',v?'true':'false');}});
 Object.defineProperty(P,'hidden',{configurable:true,
- get:function(){return attrIs(this,'hidden','until-found')?'until-found':this.hasAttribute('hidden');},
+ get:function(){return attrIs(this,'hidden','until-found')?'until-found':OWN_HAS.call(this,'hidden');},
  set:function(v){
-  if(typeof v==='string'&&asciiLower(v)==='until-found')this.setAttribute('hidden','until-found');
-  else if(v)this.setAttribute('hidden','');else this.removeAttribute('hidden');}});
+  if(typeof v==='string'&&asciiLower(v)==='until-found')OWN_SET.call(this,'hidden','until-found');
+  else if(v)OWN_SET.call(this,'hidden','');else OWN_DROP.call(this,'hidden');}});
 /* a nonce set by a script stays off the attribute */
 var NONCE=new WeakMap();
 Object.defineProperty(P,'nonce',{configurable:true,
  get:function(){
-  var v=this.getAttribute('nonce'),n=NONCE.get(this);
+  var v=OWN_GET.call(this,'nonce'),n=NONCE.get(this);
   if(n!==undefined&&n.a===v)return n.v;
   /* one under a policy is taken off the attribute as it goes in */
   return v===null?'':v===''&&NV.__vitaGetNonce?NV.__vitaGetNonce(this):v;},
- set:function(v){NONCE.set(this,{v:String(v),a:this.getAttribute('nonce')});
+ set:function(v){NONCE.set(this,{v:String(v),a:OWN_GET.call(this,'nonce')});
   if(NV.__vitaSetNonce)NV.__vitaSetNonce(this,String(v));}});
 /* the sizes of a link are a list of tokens */
 (function(){
  var d=Object.getOwnPropertyDescriptor(P,'sizes');
  Object.defineProperty(P,'sizes',{configurable:true,
   get:function(){return this.tagName==='LINK'?tokenList(this,'sizes'):d.get.call(this);},
-  set:function(v){if(this.tagName==='LINK')this.setAttribute('sizes',String(v));else d.set.call(this,v);}});})();
+  set:function(v){if(this.tagName==='LINK')OWN_SET.call(this,'sizes',String(v));else d.set.call(this,v);}});})();
 Object.defineProperty(P,'position',{configurable:true,get:function(){
  if(this.tagName!=='PROGRESS')return undefined;
- return this.hasAttribute('value')?this.value/this.max:-1;}});
+ return OWN_HAS.call(this,'value')?this.value/this.max:-1;}});
 Object.defineProperty(P,'control',{configurable:true,get:function(){
  if(this.tagName!=='LABEL')return null;
- var f=this.getAttribute('for'),l,i,e;
+ var f=OWN_GET.call(this,'for'),l,i,e;
  if(f!==null){
   e=treeTop(this);
   e=f===''||typeof e.getElementById!=='function'?null:e.getElementById(f);
@@ -14326,11 +14361,11 @@ Object.defineProperty(W.RadioNodeList.prototype,'value',{configurable:true,
  get:function(){
   var e=radioOf(this,function(r){return r.checked;});
   if(!e)return '';
-  return e.hasAttribute('value')?e.getAttribute('value'):'on';},
+  return OWN_HAS.call(e,'value')?OWN_GET.call(e,'value'):'on';},
  set:function(v){
   v=String(v);
   var e=radioOf(this,function(r){
-   return r.hasAttribute('value')?r.getAttribute('value')===v:v==='on';});
+   return OWN_HAS.call(r,'value')?OWN_GET.call(r,'value')===v:v==='on';});
   if(e)e.checked=true;}});
 if(!W.CSS)W.CSS={};
 W.CSS.escape=W.CSS.escape||function(s){return String(s).replace(/([^\w-])/g,'\\$1');};
@@ -14563,9 +14598,9 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
  var own=null;
  function restore(el){
   if(!own||own.el!==el)return;
-  if(!own.controls)el.removeAttribute('controls');
-  if(own.style===null)el.removeAttribute('style');
-  else el.setAttribute('style',own.style);
+  if(!own.controls)OWN_DROP.call(el,'controls');
+  if(own.style===null)OWN_DROP.call(el,'style');
+  else OWN_SET.call(el,'style',own.style);
   own=null;}
  function enter(el,prefixed,asked){
   if(!el.isConnected)return refuse(el,'Element is not connected',prefixed);
@@ -14609,8 +14644,8 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
    if(n>most){most=n;best=v;}}
   if(!best||top()===best||!NV.__vitaFullscreen())return false;
   if(go){
-   own={el:best,controls:best.hasAttribute('controls'),style:best.getAttribute('style')};
-   best.setAttribute('controls','');
+   own={el:best,controls:OWN_HAS.call(best,'controls'),style:OWN_GET.call(best,'style')};
+   OWN_SET.call(best,'controls','');
    best.style.setProperty('pointer-events','auto','important');
    enter(best,false,true).catch(function(){});}
   return true;};
@@ -14803,7 +14838,7 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
   }catch(e){return rejectWith(e);}
   return Promise.resolve();};
  function textOfHTML(html){
-  var t=D.createElement('template');
+  var t=OWN_MAKE.call(D,'template');
   t.innerHTML=html;
   return t.content?t.content.textContent:t.textContent;}
  Clipboard.prototype.write=function(items){
@@ -14959,14 +14994,14 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
    if(isTemplate(this)&&
       Object.prototype.hasOwnProperty.call(this,'__content')){
     var f=this.content,g;
-    while(f.firstChild)f.removeChild(f.firstChild);
+    while(f.firstChild)OWN_REMOVE.call(f,f.firstChild);
     g=parseInContext(this,v===null?'':String(v));
-    while(g.firstChild)f.appendChild(g.firstChild);
+    while(g.firstChild)OWN_APPEND.call(f,g.firstChild);
     return;}
    if(isXml(this)){
     var x=parseXmlIn(this,v===null?'':String(v));
-    while(this.firstChild)this.removeChild(this.firstChild);
-    while(x.firstChild)this.appendChild(x.firstChild);
+    while(this.firstChild)OWN_REMOVE.call(this,this.firstChild);
+    while(x.firstChild)OWN_APPEND.call(this,x.firstChild);
     return;}
    if(d&&d.set)d.set.call(this,v);}});
  /* markup for a place in an XML document, its prefixes those in scope
@@ -14999,12 +15034,12 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,W.CustomElementRegist
    var f,x;
    if(isXml(p)){
     x=parseXmlIn(p.nodeType===1?p:this,h===null?'':String(h));
-    while(x.firstChild)p.insertBefore(x.firstChild,this);
-    p.removeChild(this);
+    while(x.firstChild)OWN_INSERT.call(p,x.firstChild,this);
+    OWN_REMOVE.call(p,this);
     return;}
    f=parseInContext(p,h===null?'':String(h));
-   p.insertBefore(f,this);
-   p.removeChild(this);}});
+   OWN_INSERT.call(p,f,this);
+   OWN_REMOVE.call(p,this);}});
  P.getHTML=function(o){
   if(!o||(!o.serializableShadowRoots&&!(o.shadowRoots&&o.shadowRoots.length)))
    return this.innerHTML;
@@ -15072,16 +15107,16 @@ Object.defineProperty(P,'dataset',{configurable:true,
 var TAB_DEFAULT_0=' BUTTON INPUT SELECT TEXTAREA IFRAME SUMMARY ';
 Object.defineProperty(P,'tabIndex',{configurable:true,
  get:function(){
-  var v=this.getAttribute('tabindex');
+  var v=OWN_GET.call(this,'tabindex');
   if(v!==null&&v!==''){v=parseInt(v,10);if(!isNaN(v))return v;}
   var t=this.tagName;
   if(TAB_DEFAULT_0.indexOf(' '+t+' ')>=0)return 0;
-  if((t==='A'||t==='AREA')&&this.hasAttribute('href'))return 0;
+  if((t==='A'||t==='AREA')&&OWN_HAS.call(this,'href'))return 0;
   if(this.isContentEditable)return 0;
   return -1;},
  set:function(v){
   if(ownStateFor('tabIndex',v))return shadowProp(this,'tabIndex',v);
-  this.setAttribute('tabindex',String(Number(v)|0));}});
+  OWN_SET.call(this,'tabindex',String(Number(v)|0));}});
 
 /* --- the defaults a control reports ------------------------------------
  * type was the attribute or nothing, and an input with no type attribute
@@ -15092,11 +15127,11 @@ var TYPE_SAID={TEXTAREA:'textarea',OUTPUT:'output',FIELDSET:'fieldset'};
  var d=Object.getOwnPropertyDescriptor(P,'type');
  Object.defineProperty(P,'type',{configurable:true,
   get:function(){
-   var v=this.getAttribute('type');
+   var v=OWN_GET.call(this,'type');
    if(this.tagName==='INPUT')return inputType(this);
    var t=this.tagName;
    if(t==='BUTTON'){v=v===null?'':asciiLower(v);return v==='reset'||v==='button'?v:'submit';}
-   if(t==='SELECT')return this.hasAttribute('multiple')?'select-multiple':'select-one';
+   if(t==='SELECT')return OWN_HAS.call(this,'multiple')?'select-multiple':'select-one';
    if(TYPE_SAID[t]!==undefined)return TYPE_SAID[t];
    return v===null?'':v;},
   set:function(v){
@@ -15686,22 +15721,22 @@ P.before=function(){
  /* into a fragment first: moving them out is what makes the reference
     point settle, and inserting one at a time against a reference that is
     itself moving put them in the wrong order. */
- for(i=0;i<n.length;i++)f.appendChild(n[i]);
+ for(i=0;i<n.length;i++)OWN_APPEND.call(f,n[i]);
  var ref=prev?prev.nextSibling:p.firstChild;
- if(ref)p.insertBefore(f,ref);else p.appendChild(f);};
+ if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);};
 P.after=function(){
  var p=this.parentNode;
  if(!p)return;
  var n=toNodes(arguments),ref=viableNext(this,n),f=D.createDocumentFragment(),i;
- for(i=0;i<n.length;i++)f.appendChild(n[i]);
- if(ref)p.insertBefore(f,ref);else p.appendChild(f);};
+ for(i=0;i<n.length;i++)OWN_APPEND.call(f,n[i]);
+ if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);};
 P.replaceWith=function(){
  var p=this.parentNode;
  if(!p)return;
  var n=toNodes(arguments),ref=viableNext(this,n),f=D.createDocumentFragment(),i;
- for(i=0;i<n.length;i++)f.appendChild(n[i]);
- if(this.parentNode===p)p.removeChild(this);
- if(ref)p.insertBefore(f,ref);else p.appendChild(f);};
+ for(i=0;i<n.length;i++)OWN_APPEND.call(f,n[i]);
+ if(this.parentNode===p)OWN_REMOVE.call(p,this);
+ if(ref)OWN_INSERT.call(p,f,ref);else OWN_APPEND.call(p,f);};
 
 /* --- what may go where ---------------------------------------------------
  * appendChild, insertBefore and replaceChild took anything they were
@@ -15902,13 +15937,13 @@ stampConsts(P);
  /* The ones a page can construct directly. Everything else falls back
     to the custom element base, which refuses. */
  var MAKE={
-  Text:function(d){return D.createTextNode(d===undefined?'':String(d));},
+  Text:function(d){return OWN_TEXT.call(D,d===undefined?'':String(d));},
   Comment:function(d){return D.createComment(d===undefined?'':String(d));},
-  CDATASection:function(d){return D.createTextNode(d===undefined?'':String(d));},
+  CDATASection:function(d){return OWN_TEXT.call(D,d===undefined?'':String(d));},
   DocumentFragment:function(){return D.createDocumentFragment();},
   Document:function(){
    var d=NV.__vitaParseDocument?NV.__vitaParseDocument(''):null;
-   if(d){var de=d.documentElement;if(de)d.removeChild(de);return d;}
+   if(d){var de=d.documentElement;if(de)OWN_REMOVE.call(d,de);return d;}
    return D.createDocumentFragment();}};
  /* What every interface built from one old constructor carries: its
     own properties, then the node type constants over them, as one set
@@ -16243,13 +16278,19 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   value:'Document'});
  Object.defineProperty(HD,Symbol.toStringTag,{configurable:true,
   value:'HTMLDocument'});
+ /* an element's method of the name, whose open and clear are accessors that
+    want an element */
+ function methodOf(o,k){
+  var d;
+  for(;o&&!d;o=Object.getPrototypeOf(o))d=Object.getOwnPropertyDescriptor(o,k);
+  return d&&typeof d.value==='function'?d.value:undefined;}
  Reflect.ownKeys(D).forEach(function(k){
   if(k==='location')return;
   var d=Object.getOwnPropertyDescriptor(D,k);
   if(!d||!d.configurable)return;
   /* each acts on the document it is called on */
   if(typeof d.value==='function'&&typeof k==='string'&&k!=='constructor'&&NV.__vitaDocMethod)
-   d.value=NV.__vitaDocMethod(D,d.value,typeof P[k]==='function'?P[k]:undefined,k);
+   d.value=NV.__vitaDocMethod(D,d.value,methodOf(P,k),k);
   try{Object.defineProperty(DP,k,d);delete D[k];}catch(e){}});
  delete NV.__vitaDocMethod;
  Object.setPrototypeOf(HD,DP);

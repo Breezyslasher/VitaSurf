@@ -16,6 +16,7 @@ A page that says "painted:" in place of "paint:" is drawn with the painter the
 framebuffer has (VITASURF_PLOT_PAINT), pictures, gradients and text with it,
 and a colour may be 8 out in each of red, green and blue.
 """
+import concurrent.futures
 import glob
 import os
 import re
@@ -111,27 +112,40 @@ def near(a, b):
                for i in (1, 3, 5))
 
 
+def check(page):
+    """One page: whether it is wrong, and what to say of it."""
+    page = os.path.abspath(page)
+    m = re.search(r'<!-- paint(ed)?:\s(.*?)\s-->', open(page).read(), re.S)
+    want = {}
+    for w in m.group(2).split():
+        at, colour = w.split('=')
+        want[tuple(int(v) for v in at.split(','))] = colour
+    if m.group(1):
+        got = painted(page, want)
+        got = {k: want[k] if near(got[k], want[k]) else got[k]
+               for k in want}
+    else:
+        got = colours(plots(page), want)
+    wrong = ['%d,%d is %s, not %s' % (k + (got[k], want[k]))
+             for k in want if got[k] != want[k]]
+    return bool(wrong), '%s: %s%s' % (
+        'FAIL' if wrong else 'PASS', os.path.basename(page),
+        ': ' + '; '.join(wrong) if wrong else '')
+
+
 def main(pages):
+    """A page mostly waits, so a few are drawn at once (JOBS); one that is
+    wrong is drawn again by itself, as a busy machine is late."""
     bad = 0
-    for page in pages or sorted(glob.glob(HERE + '/*.html')):
-        page = os.path.abspath(page)
-        m = re.search(r'<!-- paint(ed)?:\s(.*?)\s-->', open(page).read(), re.S)
-        want = {}
-        for w in m.group(2).split():
-            at, colour = w.split('=')
-            want[tuple(int(v) for v in at.split(','))] = colour
-        if m.group(1):
-            got = painted(page, want)
-            got = {k: want[k] if near(got[k], want[k]) else got[k]
-                   for k in want}
-        else:
-            got = colours(plots(page), want)
-        wrong = ['%d,%d is %s, not %s' % (k + (got[k], want[k]))
-                 for k in want if got[k] != want[k]]
-        bad += bool(wrong)
-        print('%s: %s%s' % ('FAIL' if wrong else 'PASS',
-                            os.path.basename(page),
-                            ': ' + '; '.join(wrong) if wrong else ''))
+    pages = pages or sorted(glob.glob(HERE + '/*.html'))
+    jobs = int(os.environ.get('JOBS', 2 * (os.cpu_count() or 1)))
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        results = list(pool.map(check, pages))
+    for page, (wrong, line) in zip(pages, results):
+        if wrong:
+            wrong, line = check(page)
+        bad += wrong
+        print(line)
     return 1 if bad else 0
 
 

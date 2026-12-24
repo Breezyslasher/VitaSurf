@@ -360,12 +360,12 @@ delete NV.__vitaShadowSet;
    write would parse all of it again, only once closed. */
 (function(){
  var TEXT=new WeakMap(),SHOW=32768,slice=Array.prototype.slice;
- function clear(el){while(el&&el.firstChild)el.removeChild(el.firstChild);}
+ function clear(el){while(el&&el.firstChild)OWN_REMOVE.call(el,el.firstChild);}
  function attrs(from,to){
   if(!from||!to)return;
-  slice.call(to.attributes).forEach(function(a){to.removeAttribute(a.name);});
+  slice.call(to.attributes).forEach(function(a){OWN_DROP.call(to,a.name);});
   slice.call(from.attributes).forEach(function(a){
-   to.setAttribute(a.name,a.value);});}
+   OWN_SET.call(to,a.name,a.value);});}
  function show(d){
   var parse=NV.__vitaParseDocument,p=parse?parse(TEXT.get(d)):null;
   if(!p||!p.documentElement)return;
@@ -436,6 +436,8 @@ delete NV.__vitaShadowSet;
    /* a page being left is hidden (__vitaPageLeaving) */
    if((k==='hidden'||k==='visibilityState')&&this===W.document&&hidden())
     return k==='hidden'?true:'hidden';
+   /* a removed iframe's document has no window */
+   if(k==='defaultView'&&this===W.document&&NV.__vitaIsGone())return null;
    return m&&k in m?m[k]:vals[k];}
   function set(k,v){
    if(this===null||typeof this!=='object'&&typeof this!=='function')
