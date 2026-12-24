@@ -1,0 +1,434 @@
+diff --git a/include/svgtiny.h b/include/svgtiny.h
+index f1f0dfa..f3e63ee 100644
+--- a/include/svgtiny.h
++++ b/include/svgtiny.h
+@@ -9,6 +9,7 @@
+ #define SVGTINY_H
+ 
+ #include <stdbool.h>
++#include <stdint.h>
+ 
+ typedef int svgtiny_colour;
+ #define svgtiny_TRANSPARENT 0x1000000
+@@ -145,6 +146,8 @@ struct svgtiny_shape {
+ 	 * and the opacity of the shape and every group around it */
+ 	float fill_opacity;
+ 	float stroke_opacity;
++	/** the element this is a hit on, in a diagram of those, else 0 */
++	uintptr_t hit;
+ };
+ 
+ struct svgtiny_diagram {
+@@ -155,6 +158,16 @@ struct svgtiny_diagram {
+ 	struct svgtiny_gradient *gradients;
+ 	struct svgtiny_clip *clips;
+ 	unsigned int elements;		/**< how many have been read */
++	/**
++	 * Set before the parse, for a diagram of what takes a hit and not
++	 * of what is drawn (VitaSurf): every path is then an area, a
++	 * stroke's its outline, with nothing of paint, opacity or masks.
++	 * Each element says what it is in an attribute, vs-hit="N P": a
++	 * number of the caller's, in hexadecimal, and which of its parts
++	 * take one, 1 its fill, 2 its stroke or 3 both. A <use> takes the
++	 * hits of all it draws.
++	 */
++	bool hits;
+ 
+ 	unsigned short error_line;
+ 	const char *error_message;
+diff --git a/src/svgtiny.c b/src/svgtiny.c
+index d77a217..43f3095 100644
+--- a/src/svgtiny.c
++++ b/src/svgtiny.c
+@@ -42,6 +42,9 @@ char *svgtiny_strndup(const char *s, size_t n);
+ #endif
+ 
+ static svgtiny_code parse_element(dom_element *element, struct svgtiny_parse_state *state);
++static bool svgtiny_element_extent(dom_element *element,
++		const struct svgtiny_parse_state *state,
++		struct svgtiny_extent *e);
+ 
+ #ifndef HAVE_STRNDUP
+ char *svgtiny_strndup(const char *s, size_t n)
+@@ -317,19 +320,47 @@ svgtiny_parse_transform_attributes(dom_element *node,
+ 				   struct svgtiny_parse_state *state)
+ {
+ 	/* the attribute, or over it the property, whose lengths and angles
+-	 * have units and which turns about its origin (VitaSurf) */
++	 * have units and which turns about its origin (VitaSurf): the outer
++	 * <svg>'s is its middle unless it says, as a box's is */
+ 	struct svgtiny_transformation_matrix m = { 1, 0, 0, 1, 0, 0 };
+-	float ox = 0, oy = 0;
++	float ox = state->depth == 0 ? state->viewport_width / 2 : 0;
++	float oy = state->depth == 0 ? state->viewport_height / 2 : 0;
++	float dx = 0, dy = 0;
+ 	struct svgtiny_parse_internal_operation ops[] = {
+ 		{ state->interned_transform, SVGTIOP_TRANSFORM, NULL, &m },
+ 		{ state->interned_transform_origin, SVGTIOP_ORIGIN, &oy, &ox },
++		{ state->interned_translate, SVGTIOP_ORIGIN, &dy, &dx },
++		{ NULL, SVGTIOP_NONE, NULL, NULL },
++	};
++	struct svgtiny_parse_internal_operation box[] = {
++		{ state->interned_transform_box, SVGTIOP_WORD, NULL,
++			&state->transform_own },
+ 		{ NULL, SVGTIOP_NONE, NULL, NULL },
+ 	};
++	const float width = state->viewport_width;
++	const float height = state->viewport_height;
++	struct svgtiny_extent e = { 0, 0, 0, 0 };
++
++	if (state->measured == node)
++		return;
++	state->transform_own = false;
++	svgtiny_parse_attributes(node, state, box);
++	svgtiny_parse_stylesheet_rules(node, state, box);
++	svgtiny_parse_inline_style(node, state, box);
++	if (state->transform_own && svgtiny_element_extent(node, state, &e)) {
++		/* the origin and the percentages are its own box's */
++		state->viewport_width = e.x1 - e.x0;
++		state->viewport_height = e.y1 - e.y0;
++	}
+ 
+ 	svgtiny_parse_attributes(node, state, ops);
+ 	svgtiny_parse_stylesheet_rules(node, state, ops);
+ 	svgtiny_parse_inline_style(node, state, ops);
+-	svgtiny_matrix_multiply(&state->ctm, 1, 0, 0, 1, ox, oy);
++	state->viewport_width = width;
++	state->viewport_height = height;
++	ox += e.x0;
++	oy += e.y0;
++	svgtiny_matrix_multiply(&state->ctm, 1, 0, 0, 1, ox + dx, oy + dy);
+ 	svgtiny_matrix_multiply(&state->ctm, m.a, m.b, m.c, m.d, m.e, m.f);
+ 	svgtiny_matrix_multiply(&state->ctm, 1, 0, 0, 1, -ox, -oy);
+ }
+@@ -975,6 +1006,46 @@ svgtiny_add_stroke(float *p, unsigned int n,
+ 	return svgtiny_add_path_shape(o, len, gradient, NULL, &filled);
+ }
+ 
++/** Add the parts of a path that take a hit, taking it (VitaSurf). */
++static svgtiny_code
++svgtiny_add_hit_path(float *p, unsigned int n,
++		struct svgtiny_parse_state *state)
++{
++	unsigned int parts = state->hit_parts, len = 0;
++	svgtiny_code res = svgtiny_OK;
++	float *o = NULL;
++
++	state->mask_ref = NULL;
++	if (parts != 0 && state->clip_ref != NULL)
++		res = svgtiny_apply_clip(state, p, n);
++	if (res == svgtiny_OK && (parts & 2) != 0 &&
++			state->stroke_width > 0) {
++		if (state->fixed_stroke) {
++			float scale = sqrtf(fabsf(state->ctm.a *
++					state->ctm.d - state->ctm.b *
++					state->ctm.c));
++
++			if (scale > 0)
++				state->stroke_width /= scale;
++		}
++		o = svgtiny_stroke_outline(p, n, state, &len);
++		if (o == NULL && len == 1)
++			res = svgtiny_OUT_OF_MEMORY;
++	}
++	state->fill = 0;
++	state->stroke = svgtiny_TRANSPARENT;
++	if (res != svgtiny_OK || (parts & 1) == 0)
++		free(p);
++	else
++		res = svgtiny_add_path_shape(p, n, NULL, NULL, state);
++	if (o != NULL && res == svgtiny_OK) {
++		state->even_odd = false;
++		return svgtiny_add_path_shape(o, len, NULL, NULL, state);
++	}
++	free(o);
++	return res;
++}
++
+ /** Add a path that paints something, its clip applied, taking it. */
+ static svgtiny_code
+ svgtiny_paint_path(float *p, unsigned int n, struct svgtiny_parse_state state)
+@@ -1043,6 +1114,13 @@ svgtiny_add_path(float *p, unsigned int n, struct svgtiny_parse_state *from)
+ 
+ 	svgtiny_resolve_current(&state);
+ 
++	if (state.diagram->hits && !state.geometry) {
++		if (n == 0 || state.undisplayed) {
++			free(p);
++			return svgtiny_OK;
++		}
++		return svgtiny_add_hit_path(p, n, &state);
++	}
+ 	if (n == 0 || state.undisplayed || state.hidden ||
+ 			state.opacity <= 0.002f) {
+ 		free(p);
+@@ -1640,6 +1718,25 @@ svgtiny_parse_text_content(dom_element *text,
+ 		struct svgtiny_parse_state state,
+ 		struct svgtiny_text_pen *pen, unsigned int depth);
+ 
++/** Read which element hits are on from here (VitaSurf). */
++static void svgtiny_parse_hit(dom_element *node,
++		struct svgtiny_parse_state *state)
++{
++	dom_string *v = NULL;
++	char *end;
++
++	if (!state->diagram->hits || state->hit_whole)
++		return;
++	state->hit = 0;
++	state->hit_parts = 0;
++	if (dom_element_get_attribute(node, state->interned_vs_hit, &v) !=
++			DOM_NO_ERR || v == NULL)
++		return;
++	state->hit = (uintptr_t) strtoull(dom_string_data(v), &end, 16);
++	state->hit_parts = strtoul(end, NULL, 10) & 3;
++	dom_string_unref(v);
++}
++
+ /** Add one run of text, set as the state has it. */
+ static svgtiny_code
+ svgtiny_add_text(struct svgtiny_parse_state *state,
+@@ -1921,6 +2018,8 @@ svgtiny_parse_text_content(dom_element *text,
+ 	dx = y + SVGTINY_TEXT_LIST;
+ 	dy = dx + SVGTINY_TEXT_LIST;
+ 
++	if (depth > 0)
++		svgtiny_parse_hit(text, &state);
+ 	svgtiny_parse_paint_attributes(text, &state);
+ 	svgtiny_parse_font_attributes(text, &state);
+ 	inner = state;	/* what its children inherit */
+@@ -2259,7 +2358,8 @@ svgtiny_parse_group(dom_element *group, struct svgtiny_parse_state state)
+ 	svgtiny_parse_font_attributes(group, &state);
+ 	svgtiny_parse_transform_attributes(group, &state);
+ 	/* nothing in what is not displayed or cannot be seen is drawn */
+-	if (state.undisplayed || state.opacity <= 0.002f)
++	if (state.undisplayed || (state.opacity <= 0.002f &&
++			!state.diagram->hits))
+ 		return svgtiny_OK;
+ 	code = svgtiny_apply_clip(&state, NULL, 0);
+ 	if (code != svgtiny_OK)
+@@ -2311,10 +2411,12 @@ svgtiny_parse_use(dom_element *use, struct svgtiny_parse_state state)
+ 	svgtiny_parse_paint_attributes(use, &state);
+ 	svgtiny_parse_font_attributes(use, &state);
+ 	svgtiny_parse_transform_attributes(use, &state);
+-	if (state.undisplayed || state.opacity <= 0.002f) {
++	if (state.undisplayed || (state.opacity <= 0.002f &&
++			!state.diagram->hits)) {
+ 		dom_node_unref(ref);
+ 		return svgtiny_OK;
+ 	}
++	state.hit_whole = true;
+ 	svgtiny_matrix_multiply(&state.ctm, 1, 0, 0, 1, x, y);
+ 	res = svgtiny_apply_clip(&state, NULL, 0);
+ 	if (res == svgtiny_OK && dom_node_get_node_name(ref, &name) ==
+@@ -2364,6 +2466,59 @@ svgtiny_parse_children(dom_element *element, struct svgtiny_parse_state *state)
+ }
+ 
+ 
++/** How many elements inside one another are measured. */
++#define SVGTINY_MEASURE_MAX 3
++
++/**
++ * The box what an element draws fills, in the coordinates it is drawn in,
++ * its own transform left out (VitaSurf).
++ */
++static bool svgtiny_element_extent(dom_element *element,
++		const struct svgtiny_parse_state *state,
++		struct svgtiny_extent *e)
++{
++	struct svgtiny_diagram scratch;
++	struct svgtiny_parse_state sub = *state;
++	bool found = false;
++	unsigned int i;
++
++	if (state->measuring >= SVGTINY_MEASURE_MAX ||
++			state->depth >= SVGTINY_DEPTH_MAX)
++		return false;
++	memset(&scratch, 0, sizeof(scratch));
++	sub.diagram = &scratch;
++	sub.ctm.a = sub.ctm.d = 1;
++	sub.ctm.b = sub.ctm.c = sub.ctm.e = sub.ctm.f = 0;
++	sub.geometry = true;
++	sub.clip = NULL;
++	sub.clip_ref = sub.mask_ref = NULL;
++	sub.measured = element;
++	sub.measuring++;
++	(void) parse_element(element, &sub);
++	for (i = 0; i < scratch.shape_count; i++) {
++		struct svgtiny_shape *s = &scratch.shape[i];
++		struct svgtiny_extent one;
++
++		if (s->path != NULL && svgtiny_path_extent(s->path,
++				s->path_length, &one)) {
++			if (!found) {
++				*e = one;
++				found = true;
++			} else {
++				if (one.x0 < e->x0) e->x0 = one.x0;
++				if (one.y0 < e->y0) e->y0 = one.y0;
++				if (one.x1 > e->x1) e->x1 = one.x1;
++				if (one.y1 > e->y1) e->y1 = one.y1;
++			}
++		}
++		free(s->path);
++		free(s->text);
++		free(s->text_track);
++	}
++	free(scratch.shape);
++	return found;
++}
++
+ static svgtiny_code
+ parse_element(dom_element *element, struct svgtiny_parse_state *state)
+ {
+@@ -2375,6 +2530,7 @@ parse_element(dom_element *element, struct svgtiny_parse_state *state)
+ 	if (state->owner->elements >= SVGTINY_ELEMENTS_MAX)
+ 		return svgtiny_OK;
+ 	state->owner->elements++;
++	svgtiny_parse_hit(element, state);
+ 
+ 	exc = dom_node_get_node_name(element, &nodename);
+ 	if (exc != DOM_NO_ERR) {
+@@ -2696,6 +2852,12 @@ initialise_parse_state(struct svgtiny_parse_state *state,
+ 	state->geometry = false;
+ 	state->owner = diagram;
+ 	state->depth = 0;
++	state->measured = NULL;
++	state->measuring = 0;
++	state->transform_own = false;
++	state->hit = 0;
++	state->hit_parts = 0;
++	state->hit_whole = false;
+ 	return svgtiny_OK;
+ }
+ 
+@@ -2807,6 +2969,7 @@ struct svgtiny_shape *svgtiny_add_shape(struct svgtiny_parse_state *state)
+ 		shape->text_size = 16;
+ 		shape->text_weight = 400;
+ 		shape->text_chunk = true;
++		shape->hit = state->hit_parts != 0 ? state->hit : 0;
+ 		shape->fill_even_odd = state->even_odd;
+ 		shape->fill = state->fill;
+ 		shape->stroke = state->stroke;
+diff --git a/src/svgtiny_internal.h b/src/svgtiny_internal.h
+index f4729b8..82312a7 100644
+--- a/src/svgtiny_internal.h
++++ b/src/svgtiny_internal.h
+@@ -145,6 +145,18 @@ struct svgtiny_parse_state {
+ 	struct svgtiny_diagram *owner;
+ 	int depth;
+ 
++	/* transform-box is the element's, not the drawing's (VitaSurf); and
++	 * the element being measured for that, how many are at once, whose
++	 * own transform is left out */
++	bool transform_own;
++	/* the element hits on what is drawn are on, and which parts of it
++	 * take them; from a <use> it is the same for all it draws */
++	uintptr_t hit;
++	unsigned int hit_parts;
++	bool hit_whole;
++	dom_element *measured;
++	int measuring;
++
+ 	/* Interned strings */
+ #define SVGTINY_STRING_ACTION2(n,nn) dom_string *interned_##n;
+ #include "svgtiny_strings.h"
+diff --git a/src/svgtiny_parse.c b/src/svgtiny_parse.c
+index 91a8342..1ddaf36 100644
+--- a/src/svgtiny_parse.c
++++ b/src/svgtiny_parse.c
+@@ -1335,6 +1335,9 @@ svgtiny_parse_word(const char *text, size_t len,
+ 			state->even_odd = true;
+ 		else if (svgtiny_word(text, len, "nonzero"))
+ 			state->even_odd = false;
++	} else if (field == &state->transform_own) {
++		/* the element's box with its stroke is taken as without */
++		state->transform_own = !svgtiny_word(text, len, "view-box");
+ 	} else if (field == &state->clip_even_odd) {
+ 		if (svgtiny_word(text, len, "evenodd"))
+ 			state->clip_even_odd = true;
+@@ -1458,18 +1461,58 @@ dispatch_op(const char *value,
+ 	}
+ 
+ 	case SVGTIOP_ORIGIN: {
+-		const char *end = value + value_len, *second = value;
+-		float x = 0, y = 0;
+-
+-		while (second < end && !isspace((unsigned char) *second))
+-			second++;
+-		if (svgtiny_parse_length(value, second - value,
+-				state->viewport_width, &x) != svgtiny_OK)
+-			break;
+-		advance_whitespace(&second, end);
+-		if (second < end)
+-			svgtiny_parse_length(second, end - second,
+-					state->viewport_height, &y);
++		/* one or two of a length and a side; what is left out is the
++		 * middle, or for translate no way at all */
++		const bool move = styleop->key == state->interned_translate;
++		const char *end = value + value_len, *word = value;
++		float x = 0, y = move ? 0 : state->viewport_height / 2;
++		int i;
++
++		if (move && value_len >= 4 && strncmp(value, "none", 4) == 0)
++			word = end;
++		for (i = 0; i < 2 && word < end; i++) {
++			const char *next = word;
++			float at = 0;
++			int across = i == 0;
++
++			while (next < end && !isspace((unsigned char) *next))
++				next++;
++			if (next - word == 6 &&
++					strncmp(word, "center", 6) == 0) {
++				at = (across ? state->viewport_width :
++						state->viewport_height) / 2;
++			} else if (next - word == 3 &&
++					strncmp(word, "top", 3) == 0) {
++				/* sides may come in either order */
++				if (i == 0)
++					x = state->viewport_width / 2;
++				across = 0;
++			} else if (next - word == 6 &&
++					strncmp(word, "bottom", 6) == 0) {
++				if (i == 0)
++					x = state->viewport_width / 2;
++				across = 0;
++				at = state->viewport_height;
++			} else if (next - word == 4 &&
++					strncmp(word, "left", 4) == 0) {
++				across = 1;
++			} else if (next - word == 5 &&
++					strncmp(word, "right", 5) == 0) {
++				across = 1;
++				at = state->viewport_width;
++			} else if (svgtiny_parse_length(word, next - word,
++					across ? state->viewport_width :
++						state->viewport_height,
++					&at) != svgtiny_OK) {
++				return res;
++			}
++			if (across)
++				x = at;
++			else
++				y = at;
++			word = next;
++			advance_whitespace(&word, end);
++		}
+ 		*((float *) styleop->value) = x;
+ 		*((float *) styleop->param) = y;
+ 		break;
+diff --git a/src/svgtiny_strings.h b/src/svgtiny_strings.h
+index 4483807..3f0b416 100644
+--- a/src/svgtiny_strings.h
++++ b/src/svgtiny_strings.h
+@@ -60,6 +60,9 @@ SVGTINY_STRING_ACTION2(stroke_dashoffset,stroke-dashoffset)
+ SVGTINY_STRING_ACTION(opacity)
+ SVGTINY_STRING_ACTION(color)
+ SVGTINY_STRING_ACTION2(transform_origin,transform-origin)
++SVGTINY_STRING_ACTION2(transform_box,transform-box)
++SVGTINY_STRING_ACTION(translate)
++SVGTINY_STRING_ACTION2(vs_hit,vs-hit)
+ SVGTINY_STRING_ACTION(dx)
+ SVGTINY_STRING_ACTION(symbol)
+ SVGTINY_STRING_ACTION(marker)

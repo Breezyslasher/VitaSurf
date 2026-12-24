@@ -235,6 +235,8 @@ A `:has()` rule whose subject has no key but sits in the compound with the `:has
 - An animation goes between angles about x and y, in the order that fits both ends, moves a panel round with its turn, and takes any other rotation the short way (`mix_deep` in libcss's `blend.c`).
 - A box moved by its transform alone is found by its painted area in a partial layout (`partial_compare`).
 
+- A replaced box in a line, a picture, an `<svg>`, a canvas or a control, is transformed as a block is (`box_transformable`, patch 0912); any other inline is not. `tests/paint/transform-inline-image.html`.
+
 Tests: `tests/css/transform-geometry.html`, `tests/css/transform-3d-between.html`, `tests/paint/transform-3d.html` (280 points of Chrome's picture; `run.py` replays polygons).
 
 ## Borders, outlines and text decorations

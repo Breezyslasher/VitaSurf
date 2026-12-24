@@ -181,8 +181,12 @@ P.tabIndex=0;
 ['onclick','onchange','onsubmit','oninput','onkeydown','onkeyup','onkeypress','onmousedown','onmouseup','onmouseover','onmouseout','onfocus','onblur','onload','onerror','ontouchstart','ontouchend'].forEach(function(h){Object.defineProperty(P,h,{configurable:true,get:function(){return this['__'+h]||null;},set:function(f){this['__'+h]=f;if(typeof f==='function')this.addEventListener(h.slice(2),function(e){return f.call(this,e);});}});});
 /* a box's rectangle as it is painted, its transforms and all, x, y, width
    and height, in the window */
+/* a shape's inside a graphic, which has no box (VitaSurf) */
+function svgRect(el){
+ var r=el.namespaceURI==='http://www.w3.org/2000/svg'&&NV.__vitaSvgRect?NV.__vitaSvgRect(el):null;
+ return r?{svg:r}:null;}
 function seenRect(b){var s=b[12]?[0,0]:viewport();return [b[17]-s[0],b[18]-s[1],b[19],b[20]];}
-P.getBoundingClientRect=function(){var b=NV.__vitaBox(this);if(!b)return {top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};b=seenRect(b);return {x:b[0],y:b[1],left:b[0],top:b[1],width:b[2],height:b[3],right:b[0]+b[2],bottom:b[1]+b[3]};};
+P.getBoundingClientRect=function(){var b=NV.__vitaBox(this)||svgRect(this);if(!b)return {top:0,left:0,right:0,bottom:0,width:0,height:0,x:0,y:0};b=b.svg?b.svg:seenRect(b);return {x:b[0],y:b[1],left:b[0],top:b[1],width:b[2],height:b[3],right:b[0]+b[2],bottom:b[1]+b[3]};};
 /* rectangles from a native's x, y, width and height on the page */
 function pageRects(a){
  var s=viewport(),out=[],i;
@@ -192,6 +196,7 @@ P.getClientRects=function(){
  /* one for each line of an inline that is on several */
  var a=NV.__vitaInlineRects(this),r;
  if(a)return pageRects(a);
+ if((r=svgRect(this)))return [this.getBoundingClientRect()];
  r=this.getBoundingClientRect();return r.width||r.height?[r]:[];};
 P.focus=P.blur=P.select=function(){};
 /* CSSOM View's scroll into view: each box around the element that scrolls,
@@ -2814,6 +2819,8 @@ function csCorner(a,b){
 var CS_USED={transformOrigin:1,gridTemplateColumns:1,gridTemplateRows:1};
 function csCompute(cs,s,k){
  var v,st,inl,el=s.el;
+ if((k==='transform'||k==='transformOrigin')&&el&&!s.ps&&NV.__vitaSvgStyle&&
+    el.namespaceURI==='http://www.w3.org/2000/svg'&&(v=NV.__vitaSvgStyle(el,k))!==undefined)return v;
  if(CS_USED[k]&&el&&el.nodeType===1&&!s.ps)NV.__vitaBox(el);
  if(CS_ALIAS[k])return csGet(cs,CS_ALIAS[k]);
  if(k.charAt(0)==='W')return csGet(cs,'w'+k.slice(1));

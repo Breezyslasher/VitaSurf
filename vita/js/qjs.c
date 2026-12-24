@@ -126,6 +126,7 @@
 #include "content/handlers/html/object.h"
 #include "content/handlers/html/box_construct.h"
 #include "content/handlers/html/box_inspect.h"
+#include "content/handlers/html/box_special.h"
 #include "content/handlers/html/layout.h"
 #include "content/handlers/html/box_manipulate.h"
 #include "content/handlers/html/css.h"
@@ -20469,7 +20470,9 @@ static const char *const sm_word_break[] = { NULL, "normal", "break-all",
 	"keep-all", "break-word" };
 static const char *const sm_overflow_wrap[] = { NULL, "normal",
 	"break-word", "anywhere" };
-static const char *const sm_pointer_events[] = { NULL, "auto", "none" };
+static const char *const sm_pointer_events[] = { NULL, "auto", "none",
+	"visiblepainted", "visiblefill", "visiblestroke", "visible", "painted",
+	"fill", "stroke", "all", "bounding-box" };
 static const char *const sm_cursor[] = { NULL, "auto", "crosshair",
 	"default", "pointer", "move", "e-resize", "ne-resize", "nw-resize",
 	"n-resize", "se-resize", "sw-resize", "s-resize", "w-resize",
@@ -22104,6 +22107,89 @@ static void sm_clip_path(JSContext *ctx, JSValue obj,
 	}
 	sm_set(ctx, obj, "clipPath", buf);
 	free(buf);
+}
+
+/*
+ * __vitaSvgMatrix(el, w, h): the transform the page's styles give an element
+ * inside a graphic (VitaSurf), as [a, b, c, d, e, f, x, y, own, alone]: its
+ * matrix, the origin it is about, percentages of either being of w by h;
+ * whether those are of the element's own box, and whether the transform
+ * property has a part in it, -1 where there is none at all.
+ */
+static JSValue win_vita_svg_matrix(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	const css_select_results *owned;
+	const css_computed_style *s;
+	const css_unit_ctx *uctx;
+	struct dom_node *node;
+	css_fixed m[4], l[2] = { 0, 0 }, o[2] = { 0, 0 }, more[2][3], t[2];
+	css_unit lu[2] = { CSS_UNIT_PX, CSS_UNIT_PX };
+	css_unit ou[2] = { CSS_UNIT_PX, CSS_UNIT_PX }, tu[2];
+	double ref[2] = { 0, 0 }, v[10];
+	JSValue arr;
+	int i;
+
+	(void)this_val;
+	if (argc < 3 || thread == NULL || thread->htmlc == NULL)
+		return JS_NULL;
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL || JS_ToFloat64(ctx, &ref[0], argv[1]) != 0 ||
+			JS_ToFloat64(ctx, &ref[1], argv[2]) != 0)
+		return JS_NULL;
+	style_settle(thread, node);
+	owned = select_without_box(thread, node);
+	s = owned != NULL ? owned->styles[CSS_PSEUDO_ELEMENT_NONE] : NULL;
+	if (s == NULL)
+		return JS_NULL;
+	uctx = &thread->htmlc->unit_len_ctx;
+	v[9] = css_computed_transform_alone(s, t, tu, m, more) ==
+			CSS_TRANSFORM_SET;
+	if (css_computed_transform_origin(s, &o[0], &ou[0], &o[1], &ou[1]) !=
+			CSS_TRANSFORM_ORIGIN_SET) {
+		o[0] = o[1] = 0;
+		ou[0] = ou[1] = CSS_UNIT_PX;
+	}
+	if (css_computed_transform_matrix(s, &m[0], &m[1], &m[2], &m[3]) !=
+			CSS_TRANSFORM_SET ||
+			css_computed_transform(s, &l[0], &lu[0], &l[1],
+				&lu[1]) != CSS_TRANSFORM_SET) {
+		/* the origin alone, for who asks for it */
+		m[0] = m[3] = INTTOFIX(1);
+		m[1] = m[2] = l[0] = l[1] = 0;
+		lu[0] = lu[1] = CSS_UNIT_PX;
+		v[9] = -1;
+	}
+	for (i = 0; i < 4; i++)
+		v[i] = FIXTOFLT(m[i]);
+	for (i = 0; i < 2; i++) {
+		v[4 + i] = lu[i] == CSS_UNIT_PCT ?
+				FIXTOFLT(l[i]) * ref[i] / 100 :
+				FIXTOFLT(lu[i] == CSS_UNIT_EXPR ?
+					sm_expr_px(s, uctx, l[i],
+						(int) ref[i]) :
+					css_unit_len2css_px(s, uctx, l[i],
+						lu[i]));
+		v[6 + i] = ou[i] == CSS_UNIT_PCT ?
+				FIXTOFLT(o[i]) * ref[i] / 100 :
+				FIXTOFLT(ou[i] == CSS_UNIT_EXPR ?
+					sm_expr_px(s, uctx, o[i],
+						(int) ref[i]) :
+					css_unit_len2css_px(s, uctx, o[i],
+						ou[i]));
+	}
+	if (v[9] >= 0 && css_computed_transform_more(s, more))
+		for (i = 0; i < 2; i++)
+			v[4 + i] += FIXTOFLT(more[i][0]) +
+					(FIXTOFLT(more[i][1]) * ref[0] +
+					 FIXTOFLT(more[i][2]) * ref[1]) / 100;
+	v[8] = css_computed_transform_box(s) > CSS_TRANSFORM_BOX_VIEW_BOX;
+	arr = JS_NewArray(ctx);
+	for (i = 0; i < 10; i++)
+		JS_SetPropertyUint32(ctx, arr, i, JS_NewFloat64(ctx, v[i]));
+	return arr;
 }
 
 static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
@@ -25616,7 +25702,7 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 	struct box *box, *found;
 	struct dom_node *node = NULL;
 	int32_t x = 0, y = 0;
-	int bx = 0, by = 0;
+	int bx = 0, by = 0, fx = 0, fy = 0;
 
 	(void)this_val;
 	if (argc < 2 || thread == NULL || thread->htmlc == NULL) {
@@ -25642,6 +25728,7 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 	 * path does too.
 	 */
 	found = box;
+	box_at_point_html = thread->htmlc;
 	/* the box painted on top, as a tap finds it (VitaSurf) */
 	box_at_point_limit = html_topmost_box_at(thread->htmlc, (int) x,
 						 (int) y);
@@ -25652,8 +25739,18 @@ static JSValue win_vita_element_from_point(JSContext *ctx,
 		if (!box_visible(box))
 			continue;
 		found = box;
+		fx = bx;
+		fy = by;
 	}
 	box_at_point_limit = NULL;
+	box_at_point_html = NULL;
+	/* a shape of a graphic, as a tap has it */
+	if (found->node != NULL) {
+		node = box_svg_node_at(thread->htmlc, found, (int) x - fx,
+				(int) y - fy);
+		if (node != NULL)
+			return wrap_node(ctx, node);
+	}
 
 	/* the nearest ancestor that is an element, as the spec asks, or
 	 * the inline whose text or ::before it is, beside it in the line
@@ -33044,6 +33141,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaFocusControl",
 			  JS_NewCFunction(ctx, win_vita_focus_control,
 					  "__vitaFocusControl", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaSvgMatrix",
+			  JS_NewCFunction(ctx, win_vita_svg_matrix,
+					  "__vitaSvgMatrix", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaElementFromPoint",
 			  JS_NewCFunction(ctx, win_vita_element_from_point,
 					  "__vitaElementFromPoint", 2));

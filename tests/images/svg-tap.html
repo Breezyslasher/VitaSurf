@@ -1,0 +1,13 @@
+<!DOCTYPE html><meta charset=utf-8><title>Taps inside an svg</title>
+<!-- A tap on a shape of an inline svg is the shape's, bubbles through its
+     groups, and follows the svg link it is in (VitaSurf). For
+     svg-tap-test.sh; the answers are Chrome's. -->
+<style>body{margin:0}svg{position:absolute;top:0;width:200px;height:200px}</style>
+<svg style="left:0"><g id=g><rect id=bar x=10 y=10 width=80 height=80 fill="red"/></g></svg>
+<svg style="left:200px"><a href="#x" id=lk><rect id=region width=100 height=100 /></a><a id=lk2 xlink:href="#y"><rect id=other x=100 width=100 height=100 /></a><rect id=dead y=100 width=100 height=100 pointer-events="none"/></svg>
+<script>
+document.getElementById('g').addEventListener('click',function(e){console.log('svg-tap: group hears '+e.target.id);});
+document.addEventListener('click',function(e){var t=e.target.id||e.target.localName;
+ setTimeout(function(){console.log('svg-tap: '+t+' '+location.hash);},100);});
+console.log('svg-tap: ready');
+</script>

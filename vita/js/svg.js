@@ -510,8 +510,10 @@ function outermost(e){
 function viewportSize(svg){
  var r,up=viewportAbove(svg),wh,l,h;
  if(!up){
-  try{r=svg.getBoundingClientRect();}catch(e){r=null;}
-  if(r&&(r.width||r.height))return [r.width,r.height];
+  /* what is inside its border and padding, not turned */
+  try{r=NV.__vitaBox(svg);}catch(e){r=null;}
+  if(r){l=Math.max(0,r[4]-(r[13]||0)-(r[15]||0));h=Math.max(0,r[5]-(r[14]||0)-(r[16]||0));
+   if(l||h)return [l,h];}
   l=parseLength(svg.getAttribute('width'));h=parseLength(svg.getAttribute('height'));
   return [l&&l.u!==2?userUnits(svg,l,'x'):300,h&&h.u!==2?userUnits(svg,h,'y'):150];}
  wh=coordSize(up);
@@ -536,7 +538,26 @@ function viewBoxMatrix(svg){
  ax=p.align===1?0:[0,0.5,1][(p.align-2)%3];
  ay=p.align===1?0:[0,0.5,1][Math.floor((p.align-2)/3)];
  return [sx,0,0,sy,-vb[0]*sx+(wh[0]-vb[2]*sx)*ax,-vb[1]*sy+(wh[1]-vb[3]*sy)*ay];}
+/* the page's transform for an element, and its origin, as numbers: a
+   percentage is of the drawing, or with a transform-box of the element's
+   own box, which has the origin from its corner */
+function styledParts(e){
+ var up=viewportAbove(e),wh,t,b;
+ if(!up||!NV.__vitaSvgMatrix)return null;
+ wh=coordSize(up);
+ t=NV.__vitaSvgMatrix(e,wh[0],wh[1]);
+ if(t&&t[8]&&(b=box(e,1))){
+  t=NV.__vitaSvgMatrix(e,b[2]-b[0],b[3]-b[1]);
+  if(t)t.corner=b;}
+ return t;}
+function styledTransform(e){
+ var t=styledParts(e),x,y;
+ if(!t||t[9]<0)return null;
+ x=t[6]+(t.corner?t.corner[0]:0);y=t[7]+(t.corner?t.corner[1]:0);
+ return mul(mul([1,0,0,1,x,y],t.slice(0,6)),[1,0,0,1,-x,-y]);}
 function ownTransform(e){
+ var own=styledTransform(e);
+ if(own)return own;
  var l=parseTransforms(e.getAttribute('transform')),m=ID.slice();
  l.forEach(function(it){m=mul(m,itemMatrix(it));});
  return m;}
@@ -859,7 +880,9 @@ function box(el,depth){
  switch(t){
  case 'rect':case 'circle':case 'ellipse':case 'line':case 'polyline':
  case 'polygon':case 'path':
-  return piecesBox(pathPieces(shapePath(el)),null);
+  b=piecesBox(pathPieces(shapePath(el)),null);
+  if(!b&&t==='rect'){b=[attrLength(el,'x','x'),attrLength(el,'y','y')];b=b.concat(b);}
+  return b;
  case 'image':case 'foreignObject':
   return [attrLength(el,'x','x'),attrLength(el,'y','y'),
    attrLength(el,'x','x')+attrLength(el,'width','x'),
@@ -878,6 +901,33 @@ function childrenBox(el,depth){
   if(!isSvg(c)||NOT_DRAWN.indexOf(' '+c.localName+' ')>=0||hidden(c))continue;
   b=unionInto(b,boxThrough(localMatrix(c),box(c,depth+1)));}
  return b;}
+
+/* ---- what the rest asks of a shape ---- */
+
+/* whether an element is drawn in a graphic, and not the graphic */
+function inside(el){
+ return !!el&&el.nodeType===1&&el.namespaceURI===SVGNS&&!!viewportAbove(el);}
+/* a shape's rectangle in the window, or null where it is not drawn; none of
+   its stroke is in it, as in Chrome */
+NV.__vitaSvgRect=function(el){
+ var e,m,b;
+ if(!inside(el)||!el.isConnected||!(el instanceof W.SVGGraphicsElement))return null;
+ for(e=el;e&&isSvg(e);e=parentEl(e))
+  if(NOT_DRAWN.indexOf(' '+e.localName+' ')>=0||hidden(e))return null;
+ m=getScreenCTM(el);
+ b=boxThrough(m,box(el,0)||[0,0,0,0]);
+ return [b[0],b[1],b[2]-b[0],b[3]-b[1]];};
+/* its computed transform and transform-origin, or undefined */
+NV.__vitaSvgStyle=function(el,k){
+ var t,m;
+ if(!inside(el))return undefined;
+ t=styledParts(el);
+ if(!t)return undefined;
+ if(k==='transformOrigin')return fmt(t[6])+'px '+fmt(t[7])+'px';
+ if(t[9]>0)return 'matrix('+t.slice(0,6).map(fmt).join(', ')+')';
+ if(t[9]===0||!el.getAttribute('transform'))return 'none';
+ m=ownTransform(el);
+ return 'matrix('+m.map(fmt).join(', ')+')';};
 
 /* ---- the members ---- */
 
