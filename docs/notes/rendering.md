@@ -285,3 +285,18 @@ Blending, opacity, a mask, a clip-path, a drop shadow and a blur are each done r
 - What is read back from the surface has to be found through the transforms in front of the plotters (`html_device_area`).
 
 The harness reads back too, with `VITASURF_PLOT_PAINT` (`vitasurf_backdrop` in `frontends/monkey/plot.c`); blending and backdrops had never been drawn in a test. `tests/paint/effects.html`, `faded.html`, `filters.html`, `shadow-clip.html`, every point Chrome's. Not handled: a positioned box in a faded inline element, blending inside a box painted aside, and a filter's `em` lengths, which are of 16px.
+
+## Stacking order
+
+What starts a stacking context for what it is, not for where it is, is `html_box_isolates` (patch 0879): an opacity, a transform, a filter, a blend mode, a clip-path, a mask, a perspective, layout or paint containment, `isolation` and a `will-change` of one of them. Such a box, and a flex or grid item with a z-index (`html_z_applies`), is set aside with the positioned ones and painted over the content after it. Only positioned boxes were, so a card that grew under the pointer lay under its neighbours. A hit test follows, as it is a redraw. `tests/paint/stacking.html`, `tests/layout/stacking-hit.html`.
+
+## Text (patch 0879)
+
+- **background-clip: text** (`html_redraw_through_text`): the background painted aside, cut to the letters of the box and all in it painted aside too (`html_bg_only`, `html_text_only`). Where that cannot be done the text takes one of the background's colours, as all of it had.
+- **text-shadow** with a blur is the run painted aside and blurred (`html_redraw_soft_text`), up to half a million pixels a redraw, past which it is faded as it was. Only the first shadow of a list is kept. Layout has a text box's bounds cover its shadow.
+- **-webkit-text-stroke** is `stroke` in the plot style, which the font code draws as the letter's outline (`fb_stroke_glyph`), over the letter. A transparent `-webkit-text-fill-color` leaves the outline alone.
+- **Small caps** are capitals at seven tenths of the size (`fb_capital`), measured so as well. The harness's own letters (`frontends/monkey/layout.c`) do the same.
+- **Vertical writing**: a box's padding and borders are taken as its lines have them while it is laid out and painted (`box_vertical_edges`), its own transform comes after the one that turns it, and in vertical-lr, whose turn is a mirror, each run is turned over first (`html_transform_vertical`), as Chinese, Japanese and Korean characters are stood upright. `text-orientation: upright` is not followed.
+- A picture, or a run of text, through a turn is mixed from the four pixels round each place (`html_transform_sample`); it had been the nearest, with ragged edges.
+
+`tests/paint/text-through.html`, `vertical-text.html`, `tests/font/lean-test.c`. Not done: ruby (its annotations are set in the line), `box-decoration-break: clone`, a string for `text-overflow`, an ellipsis at the start of a right-to-left line, and kerning.

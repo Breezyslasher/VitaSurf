@@ -211,6 +211,8 @@ jobs:
           submodules: recursive
 
       - name: Install build requirements
+        # a runner's package server has hung for an hour
+        timeout-minutes: 10
         run: |
           set -eu
           sudo apt-get update

@@ -2511,7 +2511,7 @@ var CS_KEPT={};
  'shapeImageThreshold:0 shapeRendering:auto* containIntrinsicWidth:none '+
  'containIntrinsicHeight:none overflowClipMargin:0px fieldSizing:content-fixed '+
  'viewTransitionName:none viewTransitionClass:none webkitFontSmoothing:auto* '+
- 'webkitTextStrokeWidth:0px* translate:none rotate:none scale:none quotes:auto* '+
+ 'webkitTextStrokeWidth:0px* webkitTextStrokeColor:currentcolor* translate:none rotate:none scale:none quotes:auto* '+
  'webkitBoxOrient:horizontal webkitBoxAlign:stretch webkitBoxPack:start '+
  'webkitBoxDirection:normal webkitBoxFlex:0 webkitBoxOrdinalGroup:1'
 ).split(' ').forEach(function(e){
@@ -2540,6 +2540,7 @@ function csPx(cs,v){
 function csKept(cs,s,k){
  var v=csKeptOne(cs,s,k),l,n;
  /* a mask's lists have one for each of its images */
+ if(k==='webkitTextStrokeColor'&&v.toLowerCase()==='currentcolor')return csGet(cs,'color');
  if(k.slice(0,4)!=='mask')return v;
  n=csList(csGet(cs,'maskImage')).length;l=csList(v);
  if(l.length===n)return v;
@@ -2556,7 +2557,7 @@ function csKeptOne(cs,s,k){
   return p&&p.nodeType===1?csGet(computedStyle(p),k):e[0];}
  if(v===undefined||w==='initial'||w==='unset'||w==='revert'||w==='revert-layer')return e[0];
  if(k==='fontStretch')return CS_STRETCH[w]||v;
- if(k==='webkitTapHighlightColor'||k==='scrollbarColor')
+ if(k==='webkitTapHighlightColor'||k==='scrollbarColor'||k==='webkitTextStrokeColor'&&w!=='currentcolor')
   return v.split(/ (?![^(]*\))/).map(function(x){
    c=NV.__vitaCssColour(x,true);
    return x.toLowerCase()==='transparent'?'rgba(0, 0, 0, 0)':c<0?x:cssColour(c%16777216,Math.floor(c/16777216));}).join(' ');
@@ -2602,7 +2603,7 @@ var CS_SHORTHAND={margin:1,padding:1,flex:1,inset:1,font:1,transition:1,animatio
  insetBlock:1,insetInline:1,marginBlock:1,marginInline:1,paddingBlock:1,paddingInline:1,
  mask:1,borderImage:1,textEmphasis:1,scrollMargin:1,scrollPadding:1,overscrollBehavior:1,
  container:1,textWrap:1,textWrapMode:1,whiteSpaceCollapse:1,fontVariantCaps:1,
- containIntrinsicSize:1,webkitTextStroke:1,webkitTextStrokeColor:1,perspectiveOrigin:1,
+ containIntrinsicSize:1,webkitTextStroke:1,perspectiveOrigin:1,
  scrollMarginBlock:1,scrollMarginInline:1,scrollPaddingBlock:1,scrollPaddingInline:1,
  positionTry:1,pageBreakAfter:1,pageBreakBefore:1,pageBreakInside:1};
 delete CS_SHORTHAND.transitionShort;
@@ -2683,8 +2684,7 @@ function csShort2(cs,k,g){
    a==='break-spaces'?a:'collapse';
  case 'fontVariantCaps':a=g('fontVariant');return a==='small-caps'?a:'normal';
  case 'containIntrinsicSize':return csTwo(g('containIntrinsicWidth'),g('containIntrinsicHeight'));
- case 'webkitTextStrokeColor':return g('webkitTextFillColor')&&g('color');
- case 'webkitTextStroke':return g('webkitTextStrokeWidth')+' '+g('color');
+ case 'webkitTextStroke':return g('webkitTextStrokeWidth')+' '+g('webkitTextStrokeColor');
  case 'perspectiveOrigin':
   a=cs._cs.el&&typeof NV.__vitaBox==='function'?NV.__vitaBox(cs._cs.el):null;
   return a?a[2]/2+'px '+a[3]/2+'px':'50% 50%';

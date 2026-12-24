@@ -1,8 +1,9 @@
 /*
  * Italics where there is no italic face (VitaSurf): the upright one of
  * serif, monospace and a page's own font leant over, at the same width,
- * where it had been drawn upright; and what a string's letters cover,
- * which MathML is laid out by.
+ * where it had been drawn upright; what a string's letters cover, which
+ * MathML is laid out by; small caps, which had been drawn as small letters;
+ * and letters in outline.
  */
 #include <stdbool.h>
 #include <stdio.h>
@@ -129,6 +130,49 @@ int main(int argc, char **argv)
 	t("a g goes under it, and further", r.y1 > 6 && r.x1 > (int) i + 15);
 	framebuffer_layout_table->ink(&s, "  ", 2, &r);
 	t("spaces cover nothing", r.x0 == r.x1 && r.y0 == r.y1);
+	{
+		int caps, small;
+
+		s.flags = FONTF_SMALLCAPS;
+		caps = width(&s, "ABC");
+		small = width(&s, "abc");
+		t("small capitals are seven tenths as wide",
+				small > caps * 66 / 100 && small < caps * 74 / 100);
+		t("others are as they are", width(&s, "123.") + caps ==
+				width(&s, "ABC123."));
+		s.flags = FONTF_NONE;
+		t("and only in small caps", width(&s, "ABC") == caps &&
+				width(&s, "abc") > small);
+	}
+	{
+		FT_Glyph glyph;
+		FT_Bitmap *b;
+		size_t off = 0;
+		int w, h, inside, edge = 0, y, x, fill, advance;
+
+		glyph = fb_getglyph_run(&s, "I", 1, &off);
+		b = &((FT_BitmapGlyph) glyph)->bitmap;
+		w = b->width;
+		h = b->rows;
+		advance = glyph->advance.x >> 16;
+		fill = b->buffer[b->pitch * (h / 2) + w / 2];
+		s.stroke = 2 * PLOT_STYLE_SCALE;
+		off = 0;
+		glyph = fb_getglyph_run(&s, "I", 1, &off);
+		b = &((FT_BitmapGlyph) glyph)->bitmap;
+		y = b->rows / 2;
+		inside = b->buffer[b->pitch * y + b->width / 2];
+		for (x = 0; x < (int) b->width; x++)
+			if (b->buffer[b->pitch * y + x] > edge)
+				edge = b->buffer[b->pitch * y + x];
+		t("a letter's outline is hollow", fill > 200 && inside < 128 &&
+				edge > 200);
+		t("half out of it", (int) b->width >= w + 1 &&
+				(int) b->width <= w + 4 &&
+				(int) b->rows >= h + 1 && (int) b->rows <= h + 4);
+		t("and as wide as it", glyph->advance.x >> 16 == advance &&
+				off == 1);
+	}
 	fb_font_finalise();
 	return bad != 0;
 }

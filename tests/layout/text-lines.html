@@ -1,0 +1,48 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>How lines end: text-align-last, balanced lines, pre-line, small caps</title>
+<!-- Every answer holds in Chrome. -->
+<style>
+body { margin: 0; font: 16px/20px sans-serif }
+div { width: 200px }
+b { font-weight: normal }
+</style>
+<div id="right" style="text-align-last: right">some words that take two lines or so <b>end</b></div>
+<div id="just" style="text-align-last: justify"><b>a</b> b <b>c</b></div>
+<div id="outer" style="text-align-last: center"><p style="margin:0">it is <b>inherited</b></p></div>
+<div id="br" style="text-align: right; text-align-last: left"><b>one</b><br><b>two</b></div>
+<div id="plain" style="width: 220px"><b>Four</b> words make a heading that ends in a word <b>alone</b></div>
+<div id="bal" style="width: 220px; text-wrap: balance"><b>Four</b> words make a heading that ends in a word <b>alone</b></div>
+<div id="pre" style="white-space: pre-line; width: auto; float: left">a   b  
+   c</div><div style="clear: left"></div>
+<div id="same" style="white-space: pre; width: auto; float: left">a b
+c</div><div style="clear: left"></div>
+<span id="sc" style="font-variant: small-caps">letters</span> <span id="uc" style="font-size: 11.2px">LETTERS</span>
+<span id="i">iiii</span> <span id="m">mmmm</span>
+<div id="ell" style="width: 100px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis">text that goes on</div>
+<script>
+var bad = 0;
+function $(i) { return document.getElementById(i); }
+function t(what, ok, got) { if (!ok) { bad++; console.log('FAIL ' + what + ': ' + got); } }
+function near(a, b) { return Math.abs(a - b) <= 2; }
+function r(i, n) { return $(i).querySelectorAll('b')[n || 0].getBoundingClientRect(); }
+onload = function () {
+  t('last line right', near(r('right').right, 200), r('right').right);
+  t('last line justified', near(r('just').left, 0) && near(r('just', 1).right, 200), r('just', 1).right);
+  t('inherited', r('outer').right > 110 && r('outer').right < 196, r('outer').right);
+  t('a break ends a last line', near(r('br').left, 0) && near(r('br', 1).left, 0), r('br').left);
+  /* a width that leaves the last word alone */
+  var w, a, b;
+  for (w = 380; w > 120; w -= 2) {
+    $('plain').style.width = $('bal').style.width = w + 'px';
+    if ($('plain').offsetHeight <= 80 && r('plain', 1).left < 2) break;
+  }
+  a = $('plain').offsetHeight; b = $('bal').offsetHeight;
+  t('no more lines', w > 120 && a === b, w + ' ' + a + ' ' + b);
+  t('but the last is longer', r('bal', 1).left > 15, r('bal', 1).left);
+  t('pre-line', $('pre').offsetHeight === 40 && near($('pre').offsetWidth, $('same').offsetWidth), $('pre').offsetWidth + ' ' + $('same').offsetWidth);
+  /* the harness has letters of one width where it has no font */
+  if ($('i').offsetWidth !== $('m').offsetWidth) t('small caps', Math.abs($('sc').offsetWidth - $('uc').offsetWidth) <= 5, $('sc').offsetWidth + ' ' + $('uc').offsetWidth);
+  console.log(bad ? 'FAIL text lines: ' + bad + ' wrong' : 'PASS text lines');
+};
+</script>
