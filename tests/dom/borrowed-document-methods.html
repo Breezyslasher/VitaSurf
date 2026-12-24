@@ -1,0 +1,83 @@
+<!DOCTYPE html><meta charset=utf-8><title>A document's methods on another document</title>
+<!-- document.getElementsByTagName.call(other) searches the other (VitaSurf),
+     as DOMPurify has it: each had acted on the page's whatever it was called
+     on, and what DOMPurify cleaned was the page. And getElementsByName takes
+     any name. The answers are Chrome's. -->
+<body><p id=main>main</p><form name="a[]"></form><input name='q"x'>
+<script type="text/plain" id=want>
+p tag <b id="x" class="k">hi</b><form name="z"></form><!--c-->
+p tag2 true
+p cls 2
+p id b,
+p qs <b id="x" class="k">hi</b>
+p qsa 5
+p ce true
+p ctn true
+p frag true
+p com true
+p imp true
+p it body,b,form
+p tw b,form
+p name 1
+p adopt true
+p ns true
+p tagns true
+p ev true
+p attr true
+p range true
+h tag <i id="y" class="k">yo</i>
+h tag2 true
+h cls 1
+h id ,
+h qs <i id="y" class="k">yo</i>
+h qsa 5
+h ce true
+h ctn true
+h frag true
+h com true
+h imp true
+h it body,i
+h tw i
+h name 0
+h adopt true
+h ns true
+h tagns true
+h ev true
+h attr true
+h range true
+names 1,1,0,0
+proto true
+shape querySelector1true
+</script>
+<script>
+var got=[];function t(n,f){var r;try{r=f()}catch(e){r='threw '+e}got.push(n+' '+r);}
+var d=new DOMParser().parseFromString('<!DOCTYPE html><html><head></head><body class=k name=q><b id=x class=k>hi</b><form name=z></form><!--c--></body></html>','text/html');
+var h=document.implementation.createHTMLDocument('t');h.body.innerHTML='<i id=y class=k>yo</i>';
+[['p',d],['h',h]].forEach(function(p){var n=p[0],o=p[1];
+t(n+' tag',function(){return document.getElementsByTagName.call(o,'body')[0].innerHTML});
+t(n+' tag2',function(){return document.getElementsByTagName.call(o,'body')[0]===o.body});
+t(n+' cls',function(){return document.getElementsByClassName.call(o,'k').length});
+t(n+' id',function(){return [document.getElementById.call(o,'x'),document.getElementById.call(o,'main')].map(function(e){return e&&e.localName})});
+t(n+' qs',function(){return document.querySelector.call(o,'b,i').outerHTML});
+t(n+' qsa',function(){return document.querySelectorAll.call(o,'*').length});
+t(n+' ce',function(){return document.createElement.call(o,'u').ownerDocument===o});
+t(n+' ctn',function(){return document.createTextNode.call(o,'u').ownerDocument===o});
+t(n+' frag',function(){return document.createDocumentFragment.call(o).ownerDocument===o});
+t(n+' com',function(){return document.createComment.call(o,'u').ownerDocument===o});
+t(n+' imp',function(){var m=document.importNode.call(o,document.getElementById('main'),true);return m.ownerDocument===o});
+t(n+' it',function(){var it=document.createNodeIterator.call(o,o.body,1),c=[],x;while(x=it.nextNode())c.push(x.localName);return c});
+t(n+' tw',function(){var it=document.createTreeWalker.call(o,o.body,1),c=[],x;while(x=it.nextNode())c.push(x.localName);return c});
+t(n+' name',function(){return document.getElementsByName.call(o,'z').length});
+t(n+' adopt',function(){var e=document.createElement('s');document.adoptNode.call(o,e);return e.ownerDocument===o});
+t(n+' ns',function(){return document.createElementNS.call(o,'http://www.w3.org/2000/svg','g').ownerDocument===o});
+t(n+' tagns',function(){return document.getElementsByTagNameNS.call(o,'*','body')[0]===o.body});
+t(n+' ev',function(){return document.createEvent.call(o,'Event') instanceof Event});
+t(n+' attr',function(){return document.createAttribute.call(o,'q').ownerDocument===o});
+t(n+' range',function(){return document.createRange.call(o).startContainer===o});
+});
+t('names',function(){return ['a[]','q"x','zz',''].map(function(n){return document.getElementsByName(n).length})});
+t('proto',function(){return Document.prototype.getElementsByTagName===document.getElementsByTagName&&!document.hasOwnProperty('getElementsByTagName')});
+t('shape',function(){var g=document.querySelector;return g.name+g.length+/native code/.test(String(g))});
+var want=document.getElementById('want').textContent.trim().split('\n');
+got.forEach(function(g,i){console.log(g===want[i]?'PASS '+g:'FAIL '+g+', want '+want[i]);});
+</script>

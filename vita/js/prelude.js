@@ -2013,7 +2013,13 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   write(t+'\n');};
  D.close=function(){flush();};
 })();
-D.getElementsByName=function(n){return D.querySelectorAll('[name='+n+']').filter(function(e){return e.getAttribute('name')===n;});};
+/* any name: a form's a[] had been no selector, and thrown (VitaSurf) */
+function byName(d,n){
+ n=String(n);
+ if(n==='')return [];
+ return listOf(d.querySelectorAll('[name="'+n.replace(/["\\]/g,'\\$&').replace(/[\n\r\f]/g,function(c){return '\\'+c.charCodeAt(0).toString(16)+' ';})+'"]'))
+  .filter(function(e){return e.getAttribute('name')===n;});}
+D.getElementsByName=function(n){return byName(D,n);};
 D.contains=function(n){
  if(n===D)return true;
  var r=D.documentElement;return !!(r&&n&&(r.contains(n)||n.parentNode===D));};
@@ -9334,7 +9340,7 @@ function Attr(el,name,value){
 Object.defineProperty(Attr.prototype,'ownerElement',{configurable:true,
  get:function(){return this._e||null;}});
 Object.defineProperty(Attr.prototype,'ownerDocument',{configurable:true,
- get:function(){return D;}});
+ get:function(){return this._e&&this._e.ownerDocument||this._d||D;}});
 Attr.prototype.isEqualNode=function(o){
  return !!o&&o.nodeType===2&&o.name===this.name&&o.value===this.value;};
 W.Attr=Attr;
@@ -11413,7 +11419,7 @@ docOverride('title',titleGet,titleSet);
 /* A document delegates the search methods to its element, which is what
    the document's own tree amounts to. */
 ['querySelector','querySelectorAll','getElementsByTagName',
- 'getElementsByClassName','getElementsByName'].forEach(function(m){
+ 'getElementsByClassName'].forEach(function(m){
  var orig=P[m],mode=m==='querySelector'?1:m==='querySelectorAll'?2:-1;
  if(typeof orig!=='function')return;
  P[m]=function(){
@@ -11433,7 +11439,6 @@ docOverride('title',titleGet,titleSet);
     l=listOf(orig.apply(de,x?['*']:a)),hit=function(e){return e.tagName===t;};
    if(x)return (hit(de)?[de]:[]).concat(l.filter(hit));
    if(m==='getElementsByTagName'?t==='*'||de.localName===t.toLowerCase():
-      m==='getElementsByName'?de.getAttribute('name')===t:
       t.trim()!==''&&t.trim().split(/[ \t\n\f\r]+/).every(function(c){
        return classSet(de).indexOf(c)>=0;}))l.unshift(de);
    return l;}
@@ -11469,6 +11474,14 @@ function docById(root,id){
    if(c[i].getAttribute('id')===want){found=c[i];return;}
    walk(c[i]);}})(root);
  return found;}
+P.getElementsByName=function(n){
+ if(!isDoc(this))throw new TypeError('getElementsByName is not a function');
+ return byName(this,n);};
+P.createAttribute=function(n){
+ if(!isDoc(this))throw new TypeError('createAttribute is not a function');
+ var a=new Attr(null,isXml(this)?String(n):String(n).toLowerCase(),'');
+ Object.defineProperty(a,'_d',{value:this});
+ return a;};
 /* Creating a node for another document: libdom ties a node to the
    document it was made in, so make it there. */
 var DOC_MAKE={createElement:1,createTextNode:3,createComment:8,
@@ -16153,7 +16166,11 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   if(k==='location')return;
   var d=Object.getOwnPropertyDescriptor(D,k);
   if(!d||!d.configurable)return;
+  /* each acts on the document it is called on */
+  if(typeof d.value==='function'&&typeof k==='string'&&k!=='constructor'&&NV.__vitaDocMethod)
+   d.value=NV.__vitaDocMethod(D,d.value,typeof P[k]==='function'?P[k]:undefined,k);
   try{Object.defineProperty(DP,k,d);delete D[k];}catch(e){}});
+ delete NV.__vitaDocMethod;
  Object.setPrototypeOf(HD,DP);
  W.Document.prototype=DP;
 })();

@@ -21196,23 +21196,20 @@ static void sm_tracks(JSContext *ctx, JSValue obj, const char *name,
 		int rep = t->min_type == CSS_GRID_TRACK_NONE ? 0 :
 				t->flags & (CSS_GRID_TRACK_FLAG_AUTO_FILL |
 					CSS_GRID_TRACK_FLAG_AUTO_FIT);
-		uint32_t names[2] = { t->line_name, t->line_name2 };
+		int k;
 
 		if (repeat != 0 && rep == 0 && n < sizeof(buf))
 			n += snprintf(buf + n, sizeof(buf) - n, ")");
-		if (names[0] != 0 && n < sizeof(buf)) {
-			lwc_string *l0 = css_grid_line_name(names[0]);
-			lwc_string *l1 = names[1] != 0 ?
-					css_grid_line_name(names[1]) : NULL;
+		for (k = 0; k < CSS_GRID_LINE_NAMES && t->line_names[k] != 0 &&
+				n < sizeof(buf); k++) {
+			lwc_string *l = css_grid_line_name(t->line_names[k]);
 
-			if (l0 != NULL)
-				n += snprintf(buf + n, sizeof(buf) - n,
-						"%s[%s%s%s]", n > 0 ? " " : "",
-						lwc_string_data(l0),
-						l1 != NULL ? " " : "",
-						l1 != NULL ?
-						lwc_string_data(l1) : "");
+			n += snprintf(buf + n, sizeof(buf) - n, "%s%s",
+					k > 0 ? " " : n > 0 ? " [" : "[",
+					l != NULL ? lwc_string_data(l) : "");
 		}
+		if (k > 0 && n < sizeof(buf))
+			n += snprintf(buf + n, sizeof(buf) - n, "]");
 		if (t->min_type == CSS_GRID_TRACK_NONE || n >= sizeof(buf))
 			break;
 		if (rep != 0 && repeat == 0 && n < sizeof(buf))
@@ -25804,6 +25801,73 @@ static JSValue win_vita_shadow_host(JSContext *ctx, JSValueConst this_val,
 	r = wrap_node(ctx, host);
 	dom_node_unref(host);
 	return r;
+}
+
+/* data: the page's document, its own method, any other document's, and the
+ * method's name */
+static JSValue doc_method_call(JSContext *ctx, JSValueConst this_val,
+			       int argc, JSValueConst *argv, int magic,
+			       JSValue *data)
+{
+	JSValue v, r;
+	int32_t type = 0;
+
+	(void)magic;
+	if (!JS_IsObject(this_val) || JS_VALUE_GET_PTR(this_val) ==
+			JS_VALUE_GET_PTR(data[0])) {
+		return JS_Call(ctx, data[1], this_val, argc, argv);
+	}
+	if (JS_GetOpaque(this_val, node_class_id) != NULL) {
+		return JS_Call(ctx, JS_IsUndefined(data[2]) ? data[1] :
+			       data[2], this_val, argc, argv);
+	}
+	/* the document of another window, which has its own */
+	v = JS_GetPropertyStr(ctx, this_val, "nodeType");
+	if (JS_IsNumber(v))
+		JS_ToInt32(ctx, &type, v);
+	JS_FreeValue(ctx, v);
+	if (type == 9) {
+		JSAtom name = JS_ValueToAtom(ctx, data[3]);
+
+		v = JS_GetProperty(ctx, this_val, name);
+		JS_FreeAtom(ctx, name);
+		if (JS_IsFunction(ctx, v)) {
+			r = JS_Call(ctx, v, this_val, argc, argv);
+			JS_FreeValue(ctx, v);
+			return r;
+		}
+		JS_FreeValue(ctx, v);
+	}
+	if (JS_HasException(ctx))
+		return JS_EXCEPTION;
+	return JS_Call(ctx, data[1], this_val, argc, argv);
+}
+
+/*
+ * __vitaDocMethod(document, own, other, name): a method of
+ * Document.prototype (VitaSurf), which acts on the document it is called on.
+ * The prelude's act on the page's whatever they are called on, and DOMPurify
+ * calls document.getElementsByTagName on a document it has parsed: it was
+ * given the page's own body to clean, and what it handed back was the page.
+ */
+static JSValue win_vita_doc_method(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	JSValue f, len;
+	int32_t n = 0;
+
+	(void)this_val;
+	if (argc < 4 || !JS_IsFunction(ctx, argv[1]))
+		return JS_UNDEFINED;
+	len = JS_GetPropertyStr(ctx, argv[1], "length");
+	JS_ToInt32(ctx, &n, len);
+	JS_FreeValue(ctx, len);
+	f = JS_NewCFunctionData(ctx, doc_method_call, n, 0, 4, argv);
+	if (!JS_IsException(f))
+		JS_DefinePropertyValueStr(ctx, f, "name",
+				JS_DupValue(ctx, argv[3]),
+				JS_PROP_CONFIGURABLE);
+	return f;
 }
 
 /* one element at a point, and how late it was painted */
@@ -33372,6 +33436,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaSvgMatrix",
 			  JS_NewCFunction(ctx, win_vita_svg_matrix,
 					  "__vitaSvgMatrix", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaDocMethod",
+			  JS_NewCFunction(ctx, win_vita_doc_method,
+					  "__vitaDocMethod", 4));
 	JS_SetPropertyStr(ctx, global, "__vitaElementsFromPoint",
 			  JS_NewCFunction(ctx, win_vita_elements_from_point,
 					  "__vitaElementsFromPoint", 2));

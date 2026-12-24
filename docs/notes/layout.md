@@ -303,3 +303,15 @@ A box that clears, and is below the floats without it, adds its margins to those
 `tests/layout/floats-under-lines.html`.
 
 A legend's top margin does nothing and its bottom one is part of it (`layout_below_legend`, patch 0904): what comes after begins below both or below the border, and its own margin adds to that. They had collapsed with it, so Pure CSS's stacked forms were 8 pixels short. A fieldset that is itself `display: flex` still takes its legend as an item. `tests/layout/legend-margins.html`.
+
+### Boxes of a ratio, and lines of many names (patches 0919, 0920)
+
+A block of automatic height with an `aspect-ratio` has a height its margins do not collapse through, though nothing is in it: The Verge's pictures sat 45 pixels too high. `tests/layout/ratio-margins.html`.
+
+A grid line has up to eight names (`line_names` in libcss's `css_computed_grid_track`, `CSS_GRID_LINE_NAMES`), where it kept two: The Guardian names one line for each of the columns that begin there, and its headings were placed by the names dropped. `tests/layout/grid-line-names.html`.
+
+### Frames that change size (patch 0920)
+
+A frame's window kept through a new layout of its page hears of its new size (`resized` in `browser_window_rebuild_iframes`), before its scrollbars are chosen, which goes by its page's height. A page of a new size asks its sheets' media queries again (`html_viewport_media`, `css_select_ctx_media_differs`), and is built again if one answers otherwise. A consent dialog opens in a frame that starts with no size, and had stayed laid out for that.
+
+A frame's scrollbars lie over its page as a scroll box's do, thumbs of 4 pixels that take no room and no taps; NetSurf's had taken 16 pixels of a page that was not laid out again for them. `tests/layout/frame-resize.html`.

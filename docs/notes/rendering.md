@@ -239,6 +239,20 @@ A `:has()` rule whose subject has no key but sits in the compound with the `:has
 
 Tests: `tests/css/transform-geometry.html`, `tests/css/transform-3d-between.html`, `tests/paint/transform-3d.html` (280 points of Chrome's picture; `run.py` replays polygons).
 
+### Counters kept with their boxes (patches 0917, 0918)
+
+A late sheet, or a script, that changed one element's boxes near anything numbered had the whole page built again, as a subtree built alone would have counted from nothing. Each element's box now keeps the counters as they were where it began and where it ended (`counts_at`, `counts_after`; `struct box_counts` in `box_construct.c`, shared between boxes while nothing counts). An element built again begins from the values it had. If it ends with the ones it ended with, or nothing after it shows one that differs (`counts_matter`, `number_shown`), nothing else is touched; otherwise the block that makes the counter is built.
+
+- An element whose display changes is taken out and built where it was (`restyle_shown_again`), or the block around it is (`restyle_rebuild_around`).
+- A new background, mask or border picture is fetched for the box that is there (`restyle_fetch_images`, `css_computed_style_same_images`).
+- A table is a block that can be built alone (`rebuild_root_ok`). The limits are 8000 elements and 16000 boxes.
+- A selector's pseudo-element no style here is made for (`*::selection`) styles nothing, so its sheet changes nothing.
+- An anonymous table cell goes with the one block it was made for (`box_take_out`, patch 0920): a `<td>` of `display: block` taken out had left its column.
+
+On the Vita, Wikipedia's late sheets had built its page 3 times in 2 loads, 5.7 to 7.2 s of boxes and styles, and now build it never, 3.5 s. Still built whole: a late sheet with a bare `*` rule, and a change inside a `<slot>`. Three of 1200 random edits to nested numbered lists left a wrong number. 640 random pages, each changed 12 times by classes, sheets, and elements put in and taken out, came out as the same page made afresh does.
+
+`tests/layout/list-item-changes.html`, `table-content-changes.html`, `inline-display-late.html`, `anonymous-cell-gone.html`, `tests/css/late-images.html`, `late-selection-sheet.html`, `tests/bench/late-inline-display.html`.
+
 ## Borders, outlines and text decorations
 
 The surface's lines are a pixel wide, solid and opaque whatever `plot->line` is asked for (libnsfb reads neither the pen's width nor its pattern), so every dashed or dotted border and every thick, dashed, dotted, double or wavy underline had been a thin solid line. Nothing of a page's is drawn with `plot->line` any more. A border's side (`bd_side`, `redraw_border.c`, patch 0868) is one strip or two along it, or dashes, and each end is cut to the corner's mitre where the side there looks different; rounded ones go round the same strips. The stripe widths of `double`, the shades of `inset`, `outset`, `groove` and `ridge` (`bd_shades`: a colour with a luminance no more than #202020's has two lighter ones), and how long dashes are and how far apart (`bd_spread`: 2 widths and 1, or 3 and 2 under 3 px, dots round past 3 px, the gap moved so that whole ones end the side) are Chrome's, measured from its pictures. `html_plot_ring` draws an outline and `html_plot_rule` a column rule or an underline with the same code.
@@ -310,3 +324,7 @@ A float is held by the block formatting context round it and painted by that, be
 ### Dashes on some sides of a rounded border (patch 0910)
 
 A dashed or dotted border on some of a rounded box's sides was drawn straight, corners and all, and had the solid sides beside it straight too: php.net's rounded button had a dotted line across under it. `bd_curved_dashes` cuts each dash out of the side's part of the ring, between the outer edge and the inner one, so it thins into the corners as a solid side does. `tests/paint/rounded-dashes.html`.
+
+### The paint of an inline SVG's own element (patch 0920)
+
+The `fill` and `stroke` of the outer `<svg>` are written into the picture from its style, black and `none` too, where its attribute is only a hint a sheet has overruled (`svg_paint_attributes` in `box_special.c`): The Verge's wordmark has `fill="white"` and a sheet that makes it black. `tests/paint/svg-outer-paint.html`.

@@ -214,3 +214,7 @@ XPath is a unit (`vita/js/xpath.js`) that runs when an expression is first evalu
 
 - `MathMLElement` is a unit (`vita/js/mathml.js`), run when a page first has such an element in hand: Chrome's has the members of `SVGElement` but SVG's own, and they are taken from there.
 - The dispatch keeps and reads its own names of an event (`event_put`, `event_stopped`, `pathOf` in the prelude): a page may put an accessor in the place of `cancelBubble`, `composedPath` or `currentTarget`, and an event with a `cancelBubble` of the page's had been taken as stopped before it was sent. `tests/js/event-own-accessors.html`.
+
+### Document's methods on another document
+
+`document`'s own methods are on `Document.prototype`, and act on the document they are called on (`NV.__vitaDocMethod`, `doc_method_call` in `qjs.c`): `getElementsByTagName.call(other, 'body')` gave the page's own body. DOMPurify calls every one of them so, on a document from `DOMParser`, and what it cleaned came back as the page's whole content; Sourcepoint's consent dialog draws its text with it. `getElementsByName` with a name such as `a[]` threw, as it was put in a selector. `tests/dom/borrowed-document-methods.html`.
