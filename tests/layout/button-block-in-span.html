@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<!-- A block or a flex box in a button's span adds no lines round it. The heights are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:18px/28px sans-serif}button{font:inherit;padding:10px 20px;border:0;position:relative}.f{display:flex;align-items:center}.i{position:relative}.g{display:inline-block;padding:10px}</style><body>
+<button id=a><span><span class=f>Try</span></span></button><br>
+<button id=b><span class=i><span class=f><i style="width:9px;height:9px"></i>Try</span></span></button><br>
+<button id=c style="width:300px"><span><span class=f>Try</span></span></button><br>
+<div class=g id=d><span><span class=f>Try</span></span></div><br>
+<button id=e><span class=f>Try</span></button><br>
+<button id=f><span><div>Try</div></span></button><br>
+<button id=g style="padding:9px"><span><span class=f><svg width=24 height=24 style="display:block"></svg></span></span></button><br>
+<button id=h> <span> <span class=f>Try</span> </span> </button><br>
+<button id=i><span><span class=f>Try</span></span><span></span></button><br>
+<button id=j><span></span><span><span class=f>Try</span><span style="position:absolute">a</span></span></button>
+<script>onload=function(){note(''+'abcdefghij'.split('').map(function(i){return i+document.getElementById(i).offsetHeight}).join(' '))}</script>
+<br><button id=k></button><br><input type=button id=l value=""><br><button id=m> </button><br><button id=n><span></span></button><br><input type=submit id=o value="x"><button id=p><img width=5 height=6></button>
+<script>addEventListener('load',function(){note(''+'kmnp'.split('').map(function(i){return i+document.getElementById(i).offsetHeight}).join(' '))})</script>
+<script>setTimeout(function(){var want=[
+ "a48 b48 c48 d48 e48 f48 g42 h48 i48 j48",
+ "k20 m20 n20 p48"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},3300);</script>

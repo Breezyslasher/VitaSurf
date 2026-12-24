@@ -1976,9 +1976,7 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
     Array.prototype.slice.call(old.attributes).forEach(function(a){
      n.setAttribute(a.name,a.value);});
     n.textContent=old.textContent;
-    /* insertBefore runs an inserted script; replaceChild does not */
-    if(old.parentNode){old.parentNode.insertBefore(n,old);
-     old.parentNode.removeChild(old);}});}
+    if(old.parentNode)old.parentNode.replaceChild(n,old);});}
  function flush(){
   var src=buf,p;
   buf=null;
@@ -2466,6 +2464,9 @@ var CS_MORE={};
  'gridAutoColumns gridAutoRows gridColumnStart gridColumnEnd gridRowStart gridRowEnd '+
  'marginTop marginRight marginBottom marginLeft paddingTop paddingRight paddingBottom paddingLeft'
 ).split(' ').forEach(function(k){CS_MORE[k]=1;});
+/* a border's widths are the box's, and the style's for what has none */
+var CS_EDGE={};
+['Top','Right','Bottom','Left'].forEach(function(e){CS_EDGE['border'+e+'Width']=CS_MORE['border'+e+'Width']=1;});
 var CS_GOT={},CS_GOT_N=0;
 function csState(cs){
  var s=cs._cs,g,m;
@@ -2675,7 +2676,7 @@ var CS_ALIAS={gridGap:'gap',gridRowGap:'rowGap',gridColumnGap:'columnGap',
   CS_ALIAS['webkit'+k.charAt(0).toUpperCase()+k.slice(1)]=k;});
 /* shorthands getComputedStyle reports, assembled from the longhands the
    cascade gives (VitaSurf) */
-var CS_SHORTHAND={margin:1,padding:1,flex:1,inset:1,font:1,transition:1,animation:1,transitionShort:1,
+var CS_SHORTHAND={margin:1,padding:1,borderWidth:1,flex:1,inset:1,font:1,transition:1,animation:1,transitionShort:1,
  borderTop:1,borderRight:1,borderBottom:1,borderLeft:1,columnRule:1,columns:1,flexFlow:1,
  listStyle:1,background:1,gridArea:1,gridRow:1,gridColumn:1,gridTemplate:1,grid:1,
  insetBlock:1,insetInline:1,marginBlock:1,marginInline:1,paddingBlock:1,paddingInline:1,
@@ -2784,6 +2785,8 @@ function csShorthand(cs,k){
  var g=function(n){return csGet(cs,n);},s,st,v,w,sz,lh,fam;
  if(k==='margin'||k==='padding')return (s=g(k+'Top'))===undefined?s:
   csCollapse4(s,g(k+'Right'),g(k+'Bottom'),g(k+'Left'));
+ if(k==='borderWidth')return (s=g('borderTopWidth'))===undefined?s:
+  csCollapse4(s,g('borderRightWidth'),g('borderBottomWidth'),g('borderLeftWidth'));
  if(k==='flex')return g('flexGrow')+' '+g('flexShrink')+' '+g('flexBasis');
  if(k==='inset')return csCollapse4(g('top'),g('right'),g('bottom'),g('left'));
  if(k==='font'){
@@ -2899,6 +2902,7 @@ function csCompute(cs,s,k){
  if(k.charAt(0)==='W')return csGet(cs,'w'+k.slice(1));
  if(CS_KEPT[k]&&el&&el.nodeType===1)return csKept(cs,s,k);
  if(CS_OFFSET[k]&&(v=csOffset(cs,s,k))!==undefined)return v;
+ if(CS_EDGE[k]&&(st=csSt(s))&&(v=csFromSt(st,k))!==undefined)return v;
  v=csMore(s,k);
  /* normal is none for a ::before or ::after, which it makes no box of */
  if(v==='normal'&&k==='content'&&/^::?(before|after)$/.test(s.ps||''))return 'none';
@@ -3320,7 +3324,9 @@ function etAdd(t,type,fn,opts,sig){
 /* what is said in full to EventTarget.prototype's, which nodes.js makes over
    these and the bindings' own, has been checked there */
 EventTarget.prototype.addEventListener=function(type,fn,opts){
- if(fn)etAdd(this,String(type),fn,opts,null);};
+ if(fn)etAdd(this,String(type),fn,opts,null);
+ /* the cookie store is watched while it has been listened to (devices.js) */
+ if(NV.__vitaCookies&&this===NV.__vitaCookies[0])NV.__vitaCookies[1]();};
 EventTarget.prototype.removeEventListener=function(type,fn,opts){
  var m=ETL.get(this),l=m&&m[String(type)],cap=etCapture(opts),i;
  if(l)for(i=0;i<l.length;i++)if(l[i].fn===fn&&l[i].cap===cap){
@@ -5825,9 +5831,10 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
   if(n.nodeType===11&&host)
    for(c=n.firstChild;c;c=c.nextSibling)
     if(styleNode(c))take(host,c);}
- var app=P.appendChild,ins=P.insertBefore;
+ var app=P.appendChild,ins=P.insertBefore,rep=P.replaceChild;
  P.appendChild=function(n){fix(this,n);return app.call(this,n);};
  P.insertBefore=function(n,r){fix(this,n);return ins.call(this,n,r);};
+ P.replaceChild=function(n,r){fix(this,n);return rep.call(this,n,r);};
  var d=Object.getOwnPropertyDescriptor(P,'innerHTML');
  if(!d||!d.set)return;
  Object.defineProperty(P,'innerHTML',{configurable:true,get:d.get,set:function(v){
@@ -10922,7 +10929,7 @@ function sheetDirty(r){
  s._ver=(s._ver|0)+1;
  if(s.ownerNode&&isStyle(s.ownerNode))s._src=s.ownerNode.textContent||'';
  if(sheetsDirty.indexOf(s)<0)sheetsDirty.push(s);
- if(!sheetsFlush){sheetsFlush=true;Promise.resolve().then(sheetsWrite);}}
+ if(!sheetsFlush){sheetsFlush=true;Promise.resolve().then(sheetsWrite);NV.__vitaSheetsPending(sheetsWrite);}}
 function sheetsWrite(){
  var list=sheetsDirty,seen=[];sheetsDirty=[];sheetsFlush=false;
  list.forEach(function(s){

@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<!-- display in keyframes: an element its animation hides is shown again by it. The values are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}div{width:50px;height:20px}@keyframes k{from{display:none;opacity:0}to{display:block;opacity:1}}@keyframes q{0%{display:none}50%{display:none}51%{display:block}}#a{animation:k .4s 1}#b{animation:q .5s 1 forwards}#c{animation:k .4s .2s both}#d{animation:k .3s reverse forwards}
+.x{animation:k .3s}</style><body><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><script>
+var $=function(i){return document.getElementById(i)},E=[];['a','b','c','d','e'].forEach(function(i){$(i).addEventListener('animationend',function(){E.push(i)})});
+function s(){return 'abcde'.split('').map(function(i){return i+$(i).offsetHeight+getComputedStyle($(i)).display[0]+getComputedStyle($(i)).opacity}).join(' ')}
+setTimeout(function(){note(''+s()+' '+E.sort());$('e').className='x';setTimeout(function(){note(''+s()+' '+E.sort())},900)},1500);
+</script>
+<script>setTimeout(function(){var want=[
+ "a20b1 b20b1 c20b1 d0n0 e20b1 a,b,c,d",
+ "a20b1 b20b1 c20b1 d0n0 e20b1 a,b,c,d,e"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},3300);</script>

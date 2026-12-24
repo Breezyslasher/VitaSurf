@@ -87,11 +87,17 @@ The prelude parses a selector by hand (`parseList`, `parseCompound`, `parsePseud
 
 40 seeds of 300 random selectors over trees of 400 to 700 elements gave every answer the prelude gave; five queries over 3000 elements went from 23 ms to 1 ms natively, and asked forty times from 800 ms to 4 ms, the kept answer serving a query asked again (`tests/dom/structural-selectors.html`, `tests/bench/structural-queries.html`). `:nth-child(An+B of S)` and `:nth-last-child()`'s are the prelude's, counted among the siblings S matches (`ofIndex`), where `of S` had matched nothing.
 
+### replaceChild (patch 0962)
+
+libdom's replace exchanged the two nodes and sent no event, so a script put in with it never ran, a style sheet, link or iframe never loaded, and an empty fragment left the siblings linked to the node taken out, which crashed later. It is now a removal and an insertion, as the DOM has it. postscribe puts scripts in this way, and with it Adobe's tag manager: each of its steps had waited out a two-second limit, and what they load (Samsung's consent dialog) came half a minute late or not at all (`tests/dom/replace-child-scripts.html`, `replace-child-loads.html`).
+
 ## The window's objects
 
 The window's objects: `vita/js/singletons.js` makes navigator, screen, screen.orientation, crypto, visualViewport, navigation and history instances of their interfaces, with every member moved to the prototype (a value becomes a getter over a store the page cannot reach, read-only unless the attribute is writable), and location a Location whose own members are enumerable, as [LegacyUnforgeable] has them, and whose address parts navigate when set. A Storage keeps its state in a WeakMap, and `localStorage` is a proxy that makes items properties (`localStorage.theme = 'dark'`, `Object.keys(localStorage)`), as WebIDL's named properties are.
 
 `performance` is `vita/js/performance.js`: every interface of the timeline (Performance, its entries and observer, PerformanceTiming, PerformanceNavigation) with its members on its prototype and its values in WeakMaps, a fresh object rather than QuickJS's own, whose `now` cannot be removed, and the document's milestones recorded from listeners added before the page's (`tests/js/console-quiet.html`). `tests/js/window-objects.html` checks the rest against Chrome. TextEncoder's `encode` is native (`__vitaUtf8Encode`), a lone surrogate written as the replacement character, and `encodeInto` stops before a character that does not fit whole (`tests/js/text-encoder.html`).
+
+`cookieStore` is `document.cookie` by promises (`devices.js`): name and value, as the standard, Firefox and Safari have them, without the attributes Chrome adds. While its `change` is listened to, the cookies are looked at every 250 ms, as a response or another window sets them without a word (`tests/cookies/cookie-store-test.sh`).
 
 TextDecoder follows the Encoding standard's streaming (`TD_STATE`, `utf8Cut` in `prelude.js`): `decode(chunk, {stream: true})` holds what ends a chunk part way through a character (an incomplete but so far valid UTF-8 sequence, an odd UTF-16 byte, a lead surrogate) and puts it before the next, a byte order mark is dropped only where a stream starts and never with `ignoreBOM` (`__vitaUtf8Decode`'s second argument), `fatal` throws a TypeError where U+FFFD would go, and the UTF-8 and UTF-16 aliases are read; valid UTF-8 is still one native call.
 

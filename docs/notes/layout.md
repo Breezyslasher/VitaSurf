@@ -344,3 +344,7 @@ A cell whose `vertical-align` is not top, middle or bottom stands on its row's b
 `tests/layout/cell-baseline.html`, `cell-moves-floats.html`. Not done: `align-content` on a block.
 
 A positioned box with a top, a bottom and a `height` of its content's (`fit-content`, `min-content`, `max-content`) is as tall as its content, and its auto margins centre it (`of_content` in `layout_absolute`, patch 0951); it had been stretched. `tests/layout/positioned-height-content.html`. Not done: such a `max-height`.
+
+### Lines in a button (patch 0958)
+
+A line of a control is as high as its text though it holds none (`layout_gadget_has_line`), but not in a `<button>`, which is a block of what is in it: the lines before and after a flex box in its `<span>` had each taken one, and the buttons of component libraries were three lines high. An empty `<button>` is its padding and border alone. `tests/layout/button-block-in-span.html`.

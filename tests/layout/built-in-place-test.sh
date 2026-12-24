@@ -64,6 +64,19 @@ for (i = 0; i < 18; i++) e.nextSibling.nextSibling.remove();
 console.log('in place: ' + o + ' ' + at(m));
 P
 
+# a new element put round one of the page's, and a canvas given its size
+check wrapped '28+30 33+20 58+9' <<'P'
+var w = document.createElement('div'), c = document.createElement('canvas');
+w.style.padding = '5px';
+B.insertBefore(w, K);
+w.appendChild(K);
+B.insertBefore(c, w.nextSibling);
+c.style.display = 'block';
+c.width = 7;
+c.height = 9;
+console.log('in place: ' + at(w) + ' ' + at(K) + ' ' + at(c));
+P
+
 # an absolutely positioned block in an inline: put in, changed, taken out
 check announcer '48+10 48+30 48+15' <<'P'
 var a = document.createElement('next-route-announcer'), o;

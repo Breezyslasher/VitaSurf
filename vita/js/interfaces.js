@@ -36,7 +36,7 @@
  */
 (function(){
 var W=window;
-/* 337 interfaces, parents first */
+/* 339 interfaces, parents first */
 var TABLE=`AbortController|Object|c|0|1|
 EventTarget|Object|c|0|1|
 AbortSignal|EventTarget|i|0|1|
@@ -242,6 +242,8 @@ MediaDeviceInfo|Object|i|0|1|
 InputDeviceInfo|MediaDeviceInfo|i|0|1|
 WakeLock|Object|i|0|1|
 WakeLockSentinel|EventTarget|i|0|1|
+CookieStore|EventTarget|i|0|1|
+CookieChangeEvent|Event|r|1|1|
 SpeechSynthesis|EventTarget|i|0|1|
 SpeechSynthesisUtterance|EventTarget|c|0|1|
 SpeechSynthesisVoice|Object|i|0|1|

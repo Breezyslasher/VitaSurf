@@ -383,3 +383,18 @@ An absolutely positioned block whose parent is an inline ending its line is buil
 
 - Up to 128 children put into or taken out of the body in one batch are noted one by one (`KIDS_OF_BODY` in `qjs.c`), as nothing round the body can be built in place of the page; elsewhere 16, past which their parent is built.
 - A frame of an animation that has the page laid out when it cannot be yet waits for a layout (`html_animation_frame`), where the page was built again.
+
+### Sheets a script has just added, in what it measures (patch 0957)
+
+A layout read styles the page with the sheets as they are first (`layout_flush_sheets` in `qjs.c`, `html_css_flush_sheets`). A STYLE is converted from the scheduler, so an element put in with its STYLE and measured in the same go was 0 or as wide as the page: OneTrust's cookie banner chose its shape by it, and was cut off at the bottom of docker.com.
+
+- The selection context made for it is the page's own from then on (`select_ctx_early`), from the texts; what only it holds goes after it (`parked_sheets`). The one made once the sheets are converted holds the same parses, so nothing is selected twice.
+- What `insertRule` put in is written to its sheet first (`__vitaSheetsPending`).
+- It counts against the read's own budget, and 3 s a page in all. A sheet that can style any element has the page built again, as before, once it may be.
+- `DOMContentLoaded` and `readystatechange` handlers may lay the page out, as a deferred script does. A page laid out for a read before its window has it is `ready_deferred`: its changes are put in in place (`html_is_laid_out`), and it is not built again until the window has it.
+- After the parse, while a sheet is still to come, a read lays the page out as it is, as during the parse (`html_layout_waits_for_sheets`).
+- A late sheet that styles only elements with its keys is applied while pictures still load, once for each change (`late_css_tried`), where it waited up to 20 s.
+- Not done: a STYLE taken out and put back keeps the rules script gave it.
+- `tests/layout/sheet-added-and-measured.html`.
+
+What a new element is put round, `wrapper.appendChild(block)`, has its old boxes taken out before the new one is built (`box_moved_unplace`), and a canvas's `width` and `height` lay the page out where its style leaves a side to them (`html_canvas_sizes`); both had it built again. `tests/layout/built-in-place-test.sh`, `wrapped-in-place.html`, `canvas-size-set.html`.

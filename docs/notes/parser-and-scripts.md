@@ -114,3 +114,7 @@ CNN's header is five pinned boxes, nested sticky and fixed ones, and in build 76
 A Blob holds bytes (`_u`), and `bodyOf` in `prelude.js` is what every body goes through, a request's and a Response's: a Blob, a form, `URLSearchParams`, a buffer or a stream, with the type each implies. A Response made from a Blob had held the text "[object Blob]", and `fetch` of an object URL had decoded its bytes as text and encoded them again. `FileReader` is an EventTarget whose events are ProgressEvents. IndexedDB stores a Blob's bytes, and a File as a File (`storage.js`); it had stored their text (`tests/js/files-and-bodies.html`).
 
 `cloneFor` in `storage.js` is what every message is copied by, in the realm that will have it and as it is sent, so what cannot be copied throws at the sender; a transfer list's buffers, ports, `ImageBitmap`s and `OffscreenCanvas`es are handed over (`tests/js/transfer.html`). A worker had been sent no ports, and a port inside a message was the one its sender had, by then cut off.
+
+### A change made while the boxes are being built
+
+Boxes are built in slices, and a script may run between two. What it changed in the part already built is noted (`dom_dirty`) and must be put in place once they are done: a geometry read that finishes the building goes on to the flush, and `relayout_callback` waits for the building rather than forgetting the change (`tests/layout/abs-static-alignment.html`).

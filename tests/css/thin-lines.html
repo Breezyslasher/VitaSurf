@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<!-- A line under a pixel wide is a pixel, and any other loses its fraction (Samsung's buttons). The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}div,a,td{border:solid #000;width:50px;height:20px}</style>
+<div id=a style="border-width:.06944444vw"></div><div id=b style="border-width:.4px"></div><div id=c style="border-width:1.7px"></div>
+<div id=d style="border-width:.02em;font-size:10px"></div><a id=e style="display:flex;border-width:.06944444vw"></a><div id=f style="border-width:calc(.3px + .1vw)"></div>
+<div id=g style="border-width:0.01px"></div><div id=h style="border-width:2.99px"></div><div id=j style="outline:solid red;outline-width:.4px;border-width:0"></div>
+<div id=k style="border:.0625rem solid"></div><div id=l style="border-width:.05vw 1.5px 0 .9px"></div>
+<div id=m style="columns:2;column-rule:.3px solid red"></div><div id=n style="columns:2;column-rule:2.6px solid red;outline:thick solid"></div><div id=o style="columns:2;column-rule:solid red;outline:solid"></div>
+
+<div id=q style="display:none;border-width:.3px;outline:1.6px solid;column-rule:thin solid"></div>
+<script>onload=function(){[].forEach.call(document.querySelectorAll('[id]'),function(x){var c=getComputedStyle(x);note(''+x.id+' '+c.borderTopWidth+' '+c.borderRightWidth+' '+c.borderBottomWidth+' '+c.borderLeftWidth+' '+x.offsetHeight+' '+x.offsetWidth+' '+x.clientLeft+' '+(c.outlineStyle=='none'?'':c.outlineWidth)+' '+(c.columnRuleStyle=='none'?'':c.columnRuleWidth)+' '+c.border)})}</script>
+<script>setTimeout(function(){var want=[
+ "a 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "b 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "c 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "d 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "e 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "f 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "g 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "h 2px 2px 2px 2px 24 54 2   2px solid rgb(0, 0, 0)",
+ "j 0px 0px 0px 0px 20 50 0 1px  0px solid rgb(0, 0, 0)",
+ "k 1px 1px 1px 1px 22 52 1   1px solid rgb(0, 0, 0)",
+ "l 1px 1px 0px 1px 21 52 1   ",
+ "m 3px 3px 3px 3px 26 56 3  1px 3px solid rgb(0, 0, 0)",
+ "n 3px 3px 3px 3px 26 56 3 5px 2px 3px solid rgb(0, 0, 0)",
+ "o 3px 3px 3px 3px 26 56 3 3px 3px 3px solid rgb(0, 0, 0)",
+ "q 1px 1px 1px 1px 0 0 0 1px 1px 1px solid rgb(0, 0, 0)"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

@@ -106,7 +106,8 @@ UNITS.devices={lazy:!!W.document&&!!W.navigator,props:function(){
   'GeolocationPositionError','SpeechSynthesis','SpeechSynthesisUtterance',
   'SpeechSynthesisVoice','SpeechSynthesisEvent','SpeechSynthesisErrorEvent'].concat(
   W.isSecureContext?['CredentialsContainer','Credential','MediaDevices',
-   'MediaDeviceInfo','InputDeviceInfo','WakeLock','WakeLockSentinel']:[]),CW);}};
+   'MediaDeviceInfo','InputDeviceInfo','WakeLock','WakeLockSentinel',
+   'CookieStore','CookieChangeEvent']:[]),CW);}};
 UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
@@ -146,7 +147,8 @@ function device(o,k){
 if(UNITS.devices.lazy){
  device(W.navigator,'geolocation');device(W,'speechSynthesis');
  if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
-  device(W.navigator,k);});}
+  device(W.navigator,k);});
+ if(W.isSecureContext)device(W,'cookieStore');}
 if(UNITS.locks.lazy&&W.navigator)
  Object.defineProperty(W.navigator,'locks',{configurable:true,enumerable:true,
   get:{'get locks':function(){

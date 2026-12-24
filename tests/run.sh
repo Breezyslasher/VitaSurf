@@ -26,7 +26,7 @@ OUT="$(mktemp -d)"
 trap 'rm -rf "$OUT"' EXIT
 export OUT
 DIRS="tests/js tests/dom tests/css tests/layout tests/navigation tests/parser
-    tests/images"
+    tests/images tests/forms"
 
 # run one page with a home of its own: its console and any crash
 run_page() {

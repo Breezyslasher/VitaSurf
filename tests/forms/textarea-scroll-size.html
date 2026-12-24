@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<!-- A text box's scrollHeight is its text's, and a scrolling block of text's has its padding (Dell's question box, pages that grow one as it is typed in). The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0}textarea,div{display:block;margin:0;border:2px solid;font:16px/20px sans-serif;width:300px;height:49px;padding:16px 5px 9px;box-sizing:border-box;overflow:auto;resize:none}</style>
+<textarea id=a></textarea><textarea id=b>x
+y
+z
+w</textarea><textarea id=c rows=1 style="height:auto">a</textarea><textarea id=d style="height:auto">a
+b
+c
+d</textarea><textarea id=e style="padding:0;height:18px">x
+y
+z</textarea><textarea id=f style="overflow:hidden;height:30px">x
+y</textarea><textarea id=g style="height:200px">x</textarea>
+<div id=h><p style="margin:0;height:80px"></div><div id=i>x<br>y<br>z</div><div id=j style="overflow:hidden;height:20px">x</div>
+<script>onload=function(){[].forEach.call(document.querySelectorAll('textarea,div'),function(e){note(''+e.id+' '+[e.clientWidth,e.clientHeight,e.scrollHeight,e.offsetWidth]);
+ });
+ var t=document.getElementById('a');t.value='1\n2\n3\n4\n5';note(''+'set '+t.scrollHeight);t.style.height='auto';t.style.height=t.scrollHeight+4+'px';note(''+'sized '+t.offsetHeight+' '+t.clientHeight+' '+t.scrollHeight);t.value='1';t.style.height='0';note(''+'less '+t.scrollHeight);
+ t.scrollTop=1000;note(''+'top '+t.scrollTop)}</script>
+<script>setTimeout(function(){var want=[
+ "a 296,45,45,300",
+ "b 296,45,105,300",
+ "c 296,45,45,300",
+ "d 296,65,105,300",
+ "e 296,14,60,300",
+ "f 296,26,65,300",
+ "g 296,196,196,300",
+ "h 296,45,105,300",
+ "i 296,45,85,300",
+ "j 296,25,45,300",
+ "set 125",
+ "sized 129 125 125",
+ "less 45",
+ "top 20"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1500);</script>

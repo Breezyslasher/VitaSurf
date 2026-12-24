@@ -1,0 +1,13 @@
+<!DOCTYPE html>
+<!-- A link's load handler measures what its sheet styles. The expected lines are Chrome's. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>div{width:10px}p{margin:0}</style><body><div id=m></div><p id=p></p><script>
+var lg=function(x){note(''+x)};var m=document.getElementById('m'),p=document.getElementById('p');
+onload=function(){var t=document.createElement('link');t.rel='stylesheet';t.href='data:text/css,%23m{height:44px}';t.onload=function(){lg('data link '+m.offsetHeight+' '+getComputedStyle(m).height);
+ var u=document.createElement('link');u.rel='stylesheet';u.href='data:text/css,p{height:55px}';u.onload=function(){lg('second link '+p.offsetHeight+' '+getComputedStyle(p).height+' '+document.styleSheets.length)};document.head.appendChild(u)};document.head.appendChild(t);
+}</script>
+<script>setTimeout(function(){var want=[
+ "data link 44 44px",
+ "second link 55 55px 3"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

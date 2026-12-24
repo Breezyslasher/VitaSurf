@@ -15,7 +15,8 @@
  *
  * PublicKeyCredential is not here, as pages offer a passkey where it is,
  * and nor is RTCPeerConnection. A wake lock is granted: the screen stays on
- * while a page is on it (vita/surface/vita.c).
+ * while a page is on it (vita/surface/vita.c). The cookie store, which is the
+ * document's cookies by promises, is here as it is made of the same parts.
  */
 (function(){
 'use strict';
@@ -162,6 +163,130 @@ if (secure) {
   return Promise.resolve(l);
  };
  got.wakeLock = Object.create(WP);
+
+ /* --- the document's cookies, by promises ------------------------------- */
+ var KP = named('CookieStore', illegal('CookieStore'), EventTarget), seen = null, watching = false;
+ function badCookie(op, msg){ return failed(op, 'CookieStore', msg); }
+ function cookies(){
+  return D.cookie.split('; ').filter(Boolean).map(function(c){
+   var i = c.indexOf('=');
+   return i < 0 ? { name: '', value: c } : { name: c.slice(0, i), value: c.slice(i + 1) };
+  });
+ }
+ /* tell what changed since it was last looked at */
+ function look(){
+  var was = seen, now, changed, deleted;
+  if (!was) return;
+  now = seen = cookies();
+  function lacks(l, c, same){ return !l.some(function(o){ return o.name === c.name && (!same || o.value === c.value); }); }
+  changed = now.filter(function(c){ return lacks(was, c, true); });
+  deleted = was.filter(function(c){ return lacks(now, c); }).map(function(c){ return { name: c.name, value: undefined }; });
+  if (changed.length) send(got.cookieStore, new W.CookieChangeEvent('change', { changed: changed }));
+  if (deleted.length) send(got.cookieStore, new W.CookieChangeEvent('change', { deleted: deleted }));
+ }
+ /* a response and another window set cookies without a word, so while
+    anyone listens they are looked at now and then */
+ function watch(){
+  if (watching) return;
+  watching = true;
+  try { seen = cookies(); } catch (e) { return; }
+  setInterval(look, 250);
+ }
+ function wanted(op, args, all){
+  var o = args[0], name, url;
+  if (o !== null && typeof o === 'object') {
+   if (o.name !== undefined) name = String(o.name);
+   if (o.url !== undefined) {
+    url = new URL(String(o.url), D.baseURI);
+    url.hash = '';
+    if (url.href !== W.location.href.split('#')[0]) throw badCookie(op, 'URL must match the document URL');
+   }
+   if (!all && name === undefined && url === undefined) throw badCookie(op, 'CookieStoreGetOptions must not be empty');
+  } else if (o !== undefined) {
+   name = String(o);
+  } else if (!all) {
+   throw badCookie(op, 'CookieStoreGetOptions must not be empty');
+  }
+  name = name === undefined ? name : trim(name);
+  return cookies().filter(function(c){ return name === undefined || c.name === name; });
+ }
+ function trim(s){ return s.replace(/^[ \t]+|[ \t]+$/g, ''); }
+ /* write one, or take one out, once what was given holds */
+ function put(op, o, gone){
+  var name = trim(String(o.name)), value = gone ? '' : trim(String(o.value)), domain = null,
+   path = o.path === undefined ? '/' : String(o.path), site = o.sameSite === undefined ? 'strict' : String(o.sameSite),
+   until = null, text, host = W.location.hostname;
+  if (['strict', 'lax', 'none'].indexOf(site) < 0) throw badCookie(op, "The provided value '" + site +
+   "' is not a valid enum value of type CookieSameSite.");
+  if (/[;\u0000-\u0008\u000a-\u001f\u007f]/.test(name + value)) throw badCookie(op,
+   "Cookie name and value cannot contain ';' or a control character");
+  if (name.indexOf('=') >= 0) throw badCookie(op, "Cookie name cannot contain '='");
+  if (!name && !gone && (!value || value.indexOf('=') >= 0)) throw badCookie(op,
+   "A cookie with an empty name must have a value without '='");
+  if (new TextEncoder().encode(name + value).length > 4096) throw badCookie(op, 'Cookie name and value are too long');
+  if (o.domain !== undefined && o.domain !== null) {
+   domain = String(o.domain).toLowerCase();
+   if (/^\.|[;\u0000-\u001f\u007f]/.test(domain)) throw badCookie(op, 'Cookie domain is not valid');
+   if (domain !== host && host.slice(-domain.length - 1) !== '.' + domain)
+    throw badCookie(op, 'Cookie domain must domain-match current host');
+  }
+  if (path.charAt(0) !== '/' || /[;\u0000-\u001f\u007f]/.test(path)) throw badCookie(op, "Cookie path must start with '/'");
+  if (/^__(Host|Http|Host-Http)-/i.test(name) && (domain !== null || path !== '/') || /^__(Http|Host-Http)-/i.test(name))
+   throw badCookie(op, 'Cookie name has a prefix whose conditions it does not meet');
+  if (gone) until = 0;
+  else if (o.maxAge !== undefined && o.maxAge !== null) until = Date.now() + 1000 * Math.trunc(+o.maxAge);
+  else if (o.expires !== undefined && o.expires !== null) until = +o.expires;
+  if (until !== null && !isFinite(until)) throw badCookie(op, 'The provided double value is non-finite.');
+  text = name + '=' + value + '; path=' + path;
+  if (domain !== null) text += '; domain=' + domain;
+  if (until !== null) text += '; expires=' + new Date(Math.min(Math.max(until, 0), 253402300799000)).toUTCString();
+  if (W.location.protocol === 'https:') text += '; secure';
+  D.cookie = text + '; samesite=' + site;
+  look();
+ }
+ KP.get = function get(){
+  var me = this, args = arguments;
+  try { state(me); args = wanted('get', args); } catch (e) { return reject(e); }
+  return Promise.resolve(args.length ? args[0] : null);
+ };
+ KP.getAll = function getAll(){
+  var me = this, args = arguments;
+  try { state(me); args = wanted('getAll', args, true); } catch (e) { return reject(e); }
+  return Promise.resolve(args);
+ };
+ KP.set = function set(name){
+  var o = name;
+  try {
+   state(this);
+   if (arguments.length > 1) o = { name: name, value: arguments[1] };
+   if (o === null || typeof o !== 'object' || o.name === undefined || o.value === undefined)
+    throw badCookie('set', "Required member 'name' or 'value' is undefined.");
+   put('set', o);
+  } catch (e) { return reject(e); }
+  return Promise.resolve();
+ };
+ KP['delete'] = { 'delete': function(name){
+  try {
+   state(this);
+   if (arguments.length < 1) throw badCookie('delete', '1 argument required, but only 0 present.');
+   if (name === null || typeof name !== 'object') name = { name: name };
+   if (name.name === undefined) throw badCookie('delete', "Required member 'name' is undefined.");
+   put('delete', { name: name.name, domain: name.domain, path: name.path }, true);
+  } catch (e) { return reject(e); }
+  return Promise.resolve();
+ } }['delete'];
+ handler(KP, 'change');
+ var KE = function(type, init){
+  if (arguments.length < 1) throw new TypeError("Failed to construct 'CookieChangeEvent': 1 argument required, but only 0 present.");
+  var e = Reflect.construct(Event, [type, init], new.target || KE), o = init || {};
+  STATE.set(e, { changed: list(o.changed), deleted: list(o.deleted) });
+  return e;
+ };
+ getters(named('CookieChangeEvent', KE, Event), 'changed deleted');
+ function list(l){ return Object.freeze(l ? Array.from(l) : []); }
+ got.cookieStore = Object.create(KP);
+ STATE.set(got.cookieStore, {});
+ NV.__vitaCookies = [got.cookieStore, watch];
 }
 
 /* --- speech, of which it has no voice ----------------------------------------- */

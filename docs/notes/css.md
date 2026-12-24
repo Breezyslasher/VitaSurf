@@ -235,3 +235,11 @@ A `::before` or `::after` no rule styles, and `::selection`, `::backdrop` and th
 ### Variables are worked out when they are read (patch 0938)
 
 A map entry keeps its value as declared (`declared`, by which maps are told apart) and gets what its `var()`s make of it the first time something reads it (`customFind`, `css__language_resolve_custom`), in the map that declares it. Patch 0931 did it for all of an element's variables at once: nytimes.com sets 1.7 million on 9,500 elements, up to 1,047 on one, few of which are ever read, and its style time on the Vita went from 7.7 to 23.6 seconds. Where a sheet has an `@property` they are still done at once, as what is registered is only at hand in a selection. The map a list of declarations came to is kept by the list and the inherited map (`css__custom_memo_get`, 128 of them), for the next element with the same; they go when a sheet does. `tests/css/variables-made-of-variables.html`.
+
+### Lines under a pixel (patches 0960, 0961)
+
+A border's, outline's or column rule's width is snapped as it is computed: one between 0 and 1 is a pixel, any other loses its fraction. That is done in libcss's `COMPUTED_LINE_WIDTH_PX`, so read those widths with the `_px` accessors and never with `css_unit_len2device_px`, which gives 0 for Samsung's `.0694vw`. An element with no box answers getComputedStyle with its style's widths, not 0 (`tests/css/thin-lines.html`, `tests/css/no-box-lines.html`).
+
+### A link's load (patch 0963)
+
+It is sent from a task, so the handler may lay the page out and measure what the sheet styles. A selection context made while the sheet was on its way is out of date when it comes: `css_generation` moves then.

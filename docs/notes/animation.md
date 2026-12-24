@@ -27,3 +27,7 @@ The Animations setting (`css_animations`) turns the drawing off: each shows wher
 ## Tests
 
 `tests/css/animations.html` (71 answers, Chrome's), `tests/css/transition-events.html` (15).
+
+### `display` in keyframes (patches 0958, 0959)
+
+An element that an animation of its own hides goes on with it and is shown again by it: its frames had stopped with its box (`html_motion_animates`), and zendesk.com's logo, hidden for the first hundredth of its animation, stayed so. What is in it stops, as in anything hidden. An element its rules do not display is not animated by them at all. `tests/css/animated-display.html`, `animated-display-none.html`.

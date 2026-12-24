@@ -702,6 +702,103 @@ the last:
 - eBay, NPR, CNN and Twitch spend 25 to 33 s in script. On eBay and NPR about
   14 s of it is the check that a person is there.
 
+## The site test on d8bcf0c (hardware, 2026-12-24)
+
+The same list, JIT off, straight after the build was installed:
+
+| Site | 3003f90 | d8bcf0c | script, 3003f90 | script, d8bcf0c |
+|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.2 | 0.0 | 0.0 |
+| www.fandom.com | 2.0 | 2.2 | 0.3 | 0.3 |
+| x.com | 2.5 | 2.2 | 0.2 | 0.1 |
+| old.reddit.com/r/vita/ | 6.3 | 5.7 | 2.0 | 2.1 |
+| www.espn.com | 9.2 | 8.4 | 2.0 | 2.0 |
+| www.apple.com | 9.1 | 9.1 | 4.2 | 4.2 |
+| www.amazon.com | 10.6 | 10.2 | 4.9 | 4.5 |
+| www.youtube.com | 13.0 | 10.3 | 4.8 | 2.4 |
+| www.target.com | 10.2 | 11.1 | 1.9 | 1.8 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 12.0 | 11.7 | 0.9 | 0.9 |
+| medium.com | 12.5 | 11.7 | 8.7 | 7.8 |
+| open.spotify.com | 15.3 | 12.5 | 8.0 | 5.9 |
+| www.theguardian.com/international | 31.4 | 13.7 | 15.2 | 3.8 |
+| github.com/vitasdk | 14.2 | 14.4 | 4.2 | 4.2 |
+| duckduckgo.com | 15.2 | 15.0 | 9.7 | 9.5 |
+| www.twitch.tv | 50.7 | 16.0 | 28.0 | 10.7 |
+| www.yahoo.com | 14.7 | 16.9 | 5.4 | 6.5 |
+| weather.com | 55.6 | 23.7 | 21.1 | 13.6 |
+| www.pinterest.com | 27.0 | 26.3 | 16.5 | 16.3 |
+| www.theverge.com | over 60 | 26.4 | | 12.2 |
+| www.nytimes.com | 27.6 | 29.1 | 8.4 | 7.7 |
+| www.ebay.com | 42.9 | 38.3 | 32.8 | 28.5 |
+| www.npr.org | 48.3 | 40.9 | 28.4 | 23.9 |
+| www.bbc.com/news | 25.3 | 45.6 | 13.4 | 32.2 |
+| www.reddit.com/r/vita/ | 6.1 | 52.8 | 2.5 | 24.5 |
+| www.cnn.com | 44.0 | over 60 | 24.8 | |
+| www.washingtonpost.com | 25.3 | over 60 | 8.0 | |
+| loaded | 26 | 25 | | |
+| median (s) | 14.7 | 13.7 | | |
+| inside 20 s | 16 | 17 | | |
+
+- The Verge finishes for the first time. The Guardian is not built again at
+  all, where it was three times, and its adverts came without their long
+  scripts in this run.
+- weather.com's drawing is 1.5 s for 6.2: its picture's corners are cut only at
+  their edges. Of the 24 sites that loaded in both, styles took 29 s for 38,
+  layout 13 for 14, and drawing 11 for 16.
+- BBC ran the same steps in the same time and then 15 s of advert scripts that
+  had not come before. reddit.com came to its page of posts, where it had
+  stopped at a check. CNN and The Washington Post did not finish, as each has
+  not in one run of the last three.
+
+## The JIT off and on, d8bcf0c (hardware, 2026-12-24)
+
+The run above, JIT off, beside one of the same build and list with "Machine
+code for scripts" on, from a fresh start:
+
+| Site | JIT off | JIT on | script, off | script, on |
+|---|---|---|---|---|
+| stackoverflow.com/questions | 1.2 | 1.2 | 0.0 | 0.0 |
+| www.fandom.com | 2.2 | 1.1 | 0.3 | 0.0 |
+| x.com | 2.2 | 2.3 | 0.1 | 0.1 |
+| old.reddit.com/r/vita/ | 5.7 | 8.6 | 2.1 | 3.9 |
+| www.espn.com | 8.4 | 8.6 | 2.0 | 2.2 |
+| www.apple.com | 9.1 | 8.9 | 4.2 | 4.4 |
+| www.amazon.com | 10.2 | 13.2 | 4.5 | 7.3 |
+| www.youtube.com | 10.3 | 10.6 | 2.4 | 1.9 |
+| www.target.com | 11.1 | 12.3 | 1.8 | 2.0 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 11.7 | 11.0 | 0.9 | 0.9 |
+| medium.com | 11.7 | 18.7 | 7.8 | 13.0 |
+| open.spotify.com | 12.5 | 16.5 | 5.9 | 8.3 |
+| www.theguardian.com/international | 13.7 | 14.7 | 3.8 | 5.1 |
+| github.com/vitasdk | 14.4 | 14.4 | 4.2 | 4.3 |
+| duckduckgo.com | 15.0 | 15.9 | 9.5 | 9.8 |
+| www.twitch.tv | 16.0 | 57.3 | 10.7 | 29.6 |
+| www.yahoo.com | 16.9 | 16.1 | 6.5 | 6.0 |
+| weather.com | 23.7 | 6.0 | 13.6 | 2.3 |
+| www.pinterest.com | 26.3 | 22.9 | 16.3 | 14.2 |
+| www.theverge.com | 26.4 | over 60 | 12.2 |  |
+| www.nytimes.com | 29.1 | 32.9 | 7.7 | 7.3 |
+| www.ebay.com | 38.3 | 34.1 | 28.5 | 24.9 |
+| www.npr.org | 40.9 | 41.0 | 23.9 | 23.4 |
+| www.bbc.com/news | 45.6 | 47.1 | 32.2 | 33.3 |
+| www.reddit.com/r/vita/ | 52.8 | 32.2 | 24.5 | 18.2 |
+| www.cnn.com | over 60 | 54.1 |  | 25.5 |
+| www.washingtonpost.com | over 60 | 14.4 |  | 6.7 |
+| loaded | 25 | 26 | | |
+| median (s) | 13.7 | 14.6 | | |
+| inside 20 s | 17 | 18 | | |
+
+- Over the 24 sites that loaded in both, script took 214 s with the JIT off and
+  222 with it on. As in the first pair of runs, it does not make a load
+  faster.
+- The largest differences are what the site sent: Twitch ran
+  its check for half a minute with the JIT on, as it did on `3003f90` with it
+  off, and weather.com sent a page with a sixth of the script. Medium's script
+  ran 5 s longer and Amazon's 3; one run each does not say whether that was the
+  JIT or the page.
+- The Verge finished only with the JIT off, CNN and The Washington Post only
+  with it on. All three have missed the minute in earlier runs with it off.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:

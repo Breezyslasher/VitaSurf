@@ -1,0 +1,67 @@
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 570de76..2adb408 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -2372,6 +2372,43 @@ uint8_t css_computed_##prop##_px(					\
+ 	return type;							\
+ }
+ 
++/*
++ * A line's width is snapped as it is computed (VitaSurf): one of less than a
++ * pixel is a pixel, and any other loses its fraction. Samsung's buttons, whose
++ * edge is .0694vw, had none.
++ */
++#define COMPUTED_LINE_WIDTH_PX(prop)					\
++uint8_t css_computed_##prop##_px(					\
++		const css_computed_style *style,			\
++		const css_unit_ctx *unit_ctx,				\
++		int available_px,					\
++		int *px_out)						\
++{									\
++	css_fixed_or_calc value = { .value = 0 };			\
++	css_unit unit = CSS_UNIT_PX;					\
++	css_fixed exact = 0;						\
++	uint8_t type = get_##prop(style, &value, &unit);		\
++									\
++	if (type == CSS_BORDER_WIDTH_MEDIUM) {				\
++		exact = INTTOFIX(3);					\
++		type = CSS_BORDER_WIDTH_WIDTH;				\
++	} else if (type == CSS_BORDER_WIDTH_WIDTH &&			\
++			css__length_to_px(style, unit_ctx,		\
++			available_px, value, unit, px_out)) {		\
++		exact = INTTOFIX(*px_out) + css__px_error;		\
++	}								\
++	css__px_error = 0;						\
++	if (exact <= 0) {						\
++		*px_out = 0;						\
++	} else if (exact < INTTOFIX(1)) {				\
++		*px_out = 1;						\
++	} else {							\
++		*px_out = FIXTOINT(exact + (1 << (CSS_RADIX_POINT - 7)));	\
++	}								\
++									\
++	return type;							\
++}
++
+ COMPUTED_LENGTH_PX_NONNEG(width, CSS_WIDTH_SET, CSS_WIDTH_AUTO)
+ COMPUTED_LENGTH_PX_NONNEG(height, CSS_HEIGHT_SET, CSS_HEIGHT_AUTO)
+ COMPUTED_LENGTH_PX_NONNEG(max_width, CSS_MAX_WIDTH_SET, CSS_MAX_WIDTH_NONE)
+@@ -2455,12 +2492,12 @@ uint8_t css_computed_line_height_px(
+ 	}
+ 	return type;
+ }
+-COMPUTED_LENGTH_PX_ZERO_NONNEG(border_top_width, CSS_BORDER_WIDTH_WIDTH)
+-COMPUTED_LENGTH_PX_ZERO_NONNEG(border_right_width, CSS_BORDER_WIDTH_WIDTH)
+-COMPUTED_LENGTH_PX_ZERO_NONNEG(border_bottom_width, CSS_BORDER_WIDTH_WIDTH)
+-COMPUTED_LENGTH_PX_ZERO_NONNEG(border_left_width, CSS_BORDER_WIDTH_WIDTH)
+-COMPUTED_LENGTH_PX_ZERO_NONNEG(outline_width, CSS_BORDER_WIDTH_WIDTH)
+-COMPUTED_LENGTH_PX_ZERO_NONNEG(column_rule_width, CSS_BORDER_WIDTH_WIDTH)
++COMPUTED_LINE_WIDTH_PX(border_top_width)
++COMPUTED_LINE_WIDTH_PX(border_right_width)
++COMPUTED_LINE_WIDTH_PX(border_bottom_width)
++COMPUTED_LINE_WIDTH_PX(border_left_width)
++COMPUTED_LINE_WIDTH_PX(outline_width)
++COMPUTED_LINE_WIDTH_PX(column_rule_width)
+ 
+ 
+ uint8_t css_computed_width(const css_computed_style *style,

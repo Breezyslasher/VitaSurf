@@ -135,6 +135,8 @@
 #include "content/handlers/html/image_source.h"
 #include "desktop/browser_private.h"
 #include "desktop/scrollbar.h"
+#include "desktop/textarea.h"
+#include "content/handlers/html/form_internal.h"
 
 /* ------------------------------------------------------------------------ */
 /* Heap and thread                                                          */
@@ -706,6 +708,10 @@ struct jsthread {
 	uint32_t style_memo_hits, style_memo_selected, style_memo_ms;
 	bool id_idx_built;
 	bool deferred_scheduled;
+	JSValue sheets_write;     /**< the prelude's, while rules script made
+				   * are to be written to their sheets, or
+				   * undefined (VitaSurf) */
+	unsigned sheet_flush_ms;  /**< spent styling the page for reads */
 	JSValue import_map;       /**< parsed <script type="importmap">, or
 				   *   JS_UNINITIALIZED before it is looked
 				   *   up and JS_UNDEFINED if there is none */
@@ -13856,11 +13862,12 @@ static void relayout_callback(void *p)
 	}
 	/* boxes laid out during the parse: the page's own, built when it
 	 * ends, see the changes (VitaSurf) */
-	if (htmlc->layout_provisional) {
+	if (htmlc->layout_provisional &&
+	    htmlc->box_conversion_context == NULL) {
 		relayout_forget(thread);
 		return;
 	}
-	if (htmlc->layout == NULL) {
+	if (htmlc->layout == NULL || htmlc->layout_provisional) {
 		if (htmlc->box_conversion_context != NULL) {
 			/* being built from a document that just changed */
 			guit->misc->schedule(RELAYOUT_RETRY_MS, relayout_callback, thread);
@@ -13892,7 +13899,9 @@ static void relayout_callback(void *p)
 		 * most of a second; tests/layout/abs-relayout.html run under
 		 * valgrind lost a font-size so.
 		 */
-		if (l != NULL &&
+		/* a read itself has them in what it laid out, which the
+		 * window is to take */
+		if (l != NULL && !(thread->flushing && htmlc->ready_deferred) &&
 		    hlcache_handle_get_content(l) == (struct content *)htmlc) {
 			guit->misc->schedule(RELAYOUT_RETRY_MS,
 					     relayout_callback, thread);
@@ -13901,8 +13910,9 @@ static void relayout_callback(void *p)
 					       RELAYOUT_RETRY_MS;
 			return;
 		}
-		if (h == NULL ||
-		    hlcache_handle_get_content(h) != (struct content *)htmlc) {
+		if ((h == NULL ||
+		     hlcache_handle_get_content(h) != (struct content *)htmlc) &&
+		    !(thread->flushing && htmlc->ready_deferred)) {
 			relayout_forget(thread);
 			return;
 		}
@@ -14160,7 +14170,8 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	 * html_layout_during_parse.
 	 */
 	if (pc != NULL && !thread->closed && !thread->flushing &&
-	    !pc->conversion_begun && pc->parser != NULL && !pc->aborted &&
+	    (!pc->conversion_begun || html_layout_waits_for_sheets(pc)) &&
+	    pc->parser != NULL && !pc->aborted &&
 	    (pc->layout == NULL ||
 	     (pc->layout_provisional &&
 	      (changed || (node != NULL && box_for_node(node) == NULL &&
@@ -14208,7 +14219,8 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	}
 	/* boxes of the document as it was parsed are not restyled; the
 	 * page's own are built when the parse ends */
-	if (pc != NULL && pc->layout_provisional)
+	if (pc != NULL && pc->layout_provisional &&
+	    (!pc->conversion_begun || html_layout_waits_for_sheets(pc)))
 		return;
 
 	/*
@@ -14220,7 +14232,8 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	 * there are none, so any entry may. Still parsing, the document
 	 * as parsed so far is laid out above. tests/js/geometry-early.html.
 	 */
-	if (thread->htmlc != NULL && thread->htmlc->layout == NULL &&
+	if (thread->htmlc != NULL && (thread->htmlc->layout == NULL ||
+	     thread->htmlc->layout_provisional) &&
 	    !thread->closed && !thread->flushing &&
 	    thread->htmlc->conversion_begun) {
 		bool built;
@@ -14239,7 +14252,10 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 				 "built the boxes and laid the page out, in "
 				 "%u ms", took);
 		}
-		return;
+		/* boxes begun before the script changed something are
+		 * finished as they were begun: the change is made next */
+		if (!built || !thread->dom_dirty)
+			return;
 	}
 	if (!thread->dom_dirty && !thread->closed && !thread->flushing &&
 	    thread->htmlc != NULL && thread->htmlc->layout != NULL &&
@@ -14318,11 +14334,70 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	}
 }
 
+/* the most a page may spend styling itself for reads, in all */
+#define SHEET_FLUSH_MAX_MS 3000
+
+/*
+ * What script has done to the sheets is in the layout it reads next
+ * (VitaSurf): a STYLE is converted from the scheduler, and one put in with
+ * the elements it is for, which are measured in the same go, had them 0 or
+ * as wide as the page. A cookie banner chose its shape by it.
+ */
+static void layout_flush_sheets(jsthread *thread)
+{
+	html_content *pc = thread->htmlc;
+	uint64_t t0, u0;
+	unsigned took;
+	bool ok;
+
+	if (pc == NULL || thread->closed || thread->flushing ||
+	    !thread->entry_safe || thread->flush_ms >= FLUSH_BUDGET_MS ||
+	    thread->sheet_flush_ms >= SHEET_FLUSH_MAX_MS) {
+		return;
+	}
+	if (!JS_IsUndefined(thread->sheets_write)) {
+		JSValue fn = thread->sheets_write, ret;
+
+		thread->sheets_write = JS_UNDEFINED;
+		ret = JS_Call(thread->ctx, fn, JS_UNDEFINED, 0, NULL);
+		if (JS_IsException(ret)) {
+			JS_FreeValue(thread->ctx,
+				     JS_GetException(thread->ctx));
+		}
+		JS_FreeValue(thread->ctx, ret);
+		JS_FreeValue(thread->ctx, fn);
+	}
+	if (pc->select_ctx == NULL || pc->layout == NULL ||
+	    pc->layout_provisional || html_select_ctx_current(pc)) {
+		return;
+	}
+	t0 = now_ms();
+	u0 = bind_now_us();
+	thread->flushing = true;
+	ok = html_css_flush_sheets(pc);
+	thread->flushing = false;
+	took = (unsigned)(now_ms() - t0);
+	bind_layout_us += bind_now_us() - u0;
+	thread->flush_ms += took;
+	thread->flush_total_ms += took;
+	thread->sheet_flush_ms += took;
+	if (!ok) {
+		if (!thread->tree_dirty) {
+			snprintf(thread->tree_why, sizeof(thread->tree_why),
+				 "a style sheet of the page's script");
+		}
+		thread->tree_dirty = true;
+		thread->dom_dirty = true;
+		schedule_relayout(thread, 0);
+	}
+}
+
 static void layout_flush_node(jsthread *thread, struct dom_node *node)
 {
 	uint64_t t0;
 	unsigned took;
 
+	layout_flush_sheets(thread);
 	layout_flush_changes(thread, node);
 	/* pictures that have come wait to be laid out together, and a load
 	 * handler measures its own: only where a layout is cheap, or a page
@@ -21914,6 +21989,7 @@ static void sm_rest(JSContext *ctx, JSValue obj, const css_computed_style *s,
 	lwc_string *str = NULL;
 	const css_computed_grid_track *t = NULL;
 	const css_computed_counter *cn = NULL;
+	int rule;
 	uint8_t e;
 
 	css_computed_color(s, &colour);
@@ -21969,14 +22045,9 @@ static void sm_rest(JSContext *ctx, JSValue obj, const css_computed_style *s,
 			CSS_COLUMN_WIDTH_SET, "auto");
 	SM_ENUM("columnRuleStyle", sm_border_style,
 			css_computed_column_rule_style(s));
-	e = css_computed_column_rule_width(s, &h, &hu);
-	if (e == CSS_COLUMN_RULE_WIDTH_WIDTH)
-		sm_length(buf, sizeof(buf), s, uctx, h, hu);
-	else
-		snprintf(buf, sizeof(buf), "%s",
-				e == CSS_COLUMN_RULE_WIDTH_THIN ? "1px" :
-				e == CSS_COLUMN_RULE_WIDTH_THICK ? "5px" :
-				"3px");
+	rule = 0;
+	css_computed_column_rule_width_px(s, uctx, -1, &rule);
+	snprintf(buf, sizeof(buf), "%dpx", rule);
 	sm_set(ctx, obj, "columnRuleWidth", buf);
 	e = css_computed_column_rule_color(s, &c);
 	sm_colour(buf, sizeof(buf), e == CSS_COLUMN_RULE_COLOR_COLOR ? c :
@@ -23821,19 +23892,14 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	}
 	{
 		uint8_t os = css_computed_outline_style(s);
-		uint8_t ot;
+		int ow = 0;
 		char owid[32], ocol[48];
 		const char *ostyle = sm_val(sm_border_style,
 			sizeof(sm_border_style) / sizeof(sm_border_style[0]), os);
 
 		SM_ENUM("outlineStyle", sm_border_style, os);
-		ot = css_computed_outline_width(s, &v, &u);
-		if (ot == CSS_OUTLINE_WIDTH_WIDTH)
-			sm_length(owid, sizeof(owid), s, uctx, v, u);
-		else
-			strcpy(owid, ot == CSS_OUTLINE_WIDTH_THIN ? "1px" :
-					ot == CSS_OUTLINE_WIDTH_THICK ? "5px" :
-					"3px");
+		css_computed_outline_width_px(s, uctx, -1, &ow);
+		snprintf(owid, sizeof(owid), "%dpx", ow);
 		sm_set(ctx, obj, "outlineWidth", owid);
 		c = colour;
 		if (css_computed_outline_color(s, &c) !=
@@ -23856,12 +23922,11 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	/* the border shorthand: Chrome reports it only when all four sides
 	 * share one width, style and colour, else the empty string */
 	{
-		static uint8_t (*const bw[4])(const css_computed_style *,
-				css_fixed *, css_unit *) = {
-			css_computed_border_top_width,
-			css_computed_border_right_width,
-			css_computed_border_bottom_width,
-			css_computed_border_left_width };
+		static const bm_px_fn bw[4] = {
+			css_computed_border_top_width_px,
+			css_computed_border_right_width_px,
+			css_computed_border_bottom_width_px,
+			css_computed_border_left_width_px };
 		static uint8_t (*const bsty[4])(const css_computed_style *) = {
 			css_computed_border_top_style,
 			css_computed_border_right_style,
@@ -23873,15 +23938,17 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			css_computed_border_right_color,
 			css_computed_border_bottom_color,
 			css_computed_border_left_color };
+		static const char *const wname[4] = { "borderTopWidth",
+			"borderRightWidth", "borderBottomWidth",
+			"borderLeftWidth" };
 		char wb[4][32], cb[4][48];
 		uint8_t st[4];
 		bool same = true;
 		int i;
 
 		for (i = 0; i < 4; i++) {
-			css_fixed bv = 0;
-			css_unit bu = CSS_UNIT_PX;
-			uint8_t wt = bw[i](s, &bv, &bu);
+			int bpx = 0;
+			uint8_t wt = bw[i](s, uctx, -1, &bpx);
 			css_color bc = colour;
 
 			st[i] = bsty[i](s);
@@ -23889,11 +23956,12 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 					st[i] == CSS_BORDER_STYLE_HIDDEN)
 				strcpy(wb[i], "0px");
 			else if (wt == CSS_BORDER_WIDTH_WIDTH)
-				sm_length(wb[i], sizeof(wb[i]), s, uctx, bv, bu);
+				snprintf(wb[i], sizeof(wb[i]), "%dpx", bpx);
 			else
 				strcpy(wb[i], wt == CSS_BORDER_WIDTH_THIN ? "1px" :
 					wt == CSS_BORDER_WIDTH_THICK ? "5px" :
 					"3px");
+			sm_set(ctx, obj, wname[i], wb[i]);
 			if (bcol[i](s, &bc) != CSS_BORDER_COLOR_COLOR)
 				bc = colour;
 			sm_colour(cb[i], sizeof(cb[i]), bc);
@@ -24290,6 +24358,17 @@ out:
 	return ret;
 }
 
+/** The text of a TEXTAREA or an INPUT that is typed in, which scrolls by
+ * itself in its box, or NULL (VitaSurf). */
+static struct textarea *text_control(const struct box *box)
+{
+	return box->gadget != NULL &&
+			(box->gadget->type == GADGET_TEXTAREA ||
+			 box->gadget->type == GADGET_TEXTBOX ||
+			 box->gadget->type == GADGET_PASSWORD) ?
+			box->gadget->data.text.ta : NULL;
+}
+
 /*
  * __vitaScrollElement(node, x, y): scroll a box that scrolls its own
  * content to x and y in CSS px, either null to leave that axis
@@ -24320,6 +24399,23 @@ static JSValue win_vita_scroll_element(JSContext *ctx, JSValueConst this_val,
 	box = box_for_node(node);
 	if (box == NULL || box->style == NULL)
 		return JS_FALSE;
+
+	/* a text control scrolls its own text */
+	if (text_control(box) != NULL) {
+		struct textarea *ta = text_control(box);
+		int x, y;
+
+		textarea_get_scroll(ta, &x, &y);
+		if (JS_IsNull(argv[1]) || JS_IsUndefined(argv[1]) ||
+		    JS_ToFloat64(ctx, &v, argv[1]) != 0 || v != v)
+			v = x;
+		x = (v < 0 ? 0 : v > INT_MAX / 2 ? INT_MAX / 2 : (int) v) - x;
+		if (JS_IsNull(argv[2]) || JS_IsUndefined(argv[2]) ||
+		    JS_ToFloat64(ctx, &v, argv[2]) != 0 || v != v)
+			v = y;
+		y = (v < 0 ? 0 : v > INT_MAX / 2 ? INT_MAX / 2 : (int) v) - y;
+		return JS_NewBool(ctx, textarea_scroll(ta, x, y));
+	}
 
 	/* the scrollbars are made when the box is first drawn; one not
 	 * drawn yet has them made now, as drawing would, and one that hides
@@ -24421,6 +24517,24 @@ static JSValue win_vita_set_sheet_text(JSContext *ctx, JSValueConst this_val,
 		JS_FreeCString(ctx, text);
 	}
 	return JS_NewBool(ctx, ok);
+}
+
+/*
+ * __vitaSheetsPending(write): rules script made wait for a microtask to be
+ * written to their sheets; write does it now, for a layout read before
+ * that (VitaSurf).
+ */
+static JSValue win_vita_sheets_pending(JSContext *ctx, JSValueConst this_val,
+				       int argc, JSValueConst *argv)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	(void)this_val;
+	if (thread != NULL && !thread->closed && argc > 0) {
+		JS_FreeValue(ctx, thread->sheets_write);
+		thread->sheets_write = JS_DupValue(ctx, argv[0]);
+	}
+	return JS_UNDEFINED;
 }
 
 /*
@@ -31622,7 +31736,8 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct dom_node *node;
 	struct box *box;
-	int x, y, cw, ch, sw, sh;
+	struct textarea *ta;
+	int x, y, cw, ch, sw, sh, ta_x = 0, ta_y = 0;
 	int rx, ry, rw, rh;
 	JSValue arr;
 
@@ -31659,6 +31774,11 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 		if (thread->htmlc != NULL) {
 			layout_element_scroll_extent(&thread->htmlc->unit_len_ctx, box,
 					     &ex1, &ey1);
+		}
+		/* a text control's is its text's, which no box below it is */
+		if ((ta = text_control(box)) != NULL) {
+			textarea_get_extent(ta, &ex1, &ey1);
+			textarea_get_scroll(ta, &ta_x, &ta_y);
 		}
 		sw = ex1 > cw ? ex1 : cw;
 		sh = ey1 > ch ? ey1 : ch;
@@ -31723,8 +31843,10 @@ static JSValue win_vita_box(JSContext *ctx, JSValueConst this_val,
 	set_index(ctx, arr, 7, box->border[TOP].width);
 	set_index(ctx, arr, 8, sw);
 	set_index(ctx, arr, 9, sh);
-	set_index(ctx, arr, 10, box->scroll_x != NULL ? scrollbar_get_offset(box->scroll_x) : 0);
-	set_index(ctx, arr, 11, box->scroll_y != NULL ? scrollbar_get_offset(box->scroll_y) : 0);
+	set_index(ctx, arr, 10, ta != NULL ? ta_x : box->scroll_x != NULL ?
+			scrollbar_get_offset(box->scroll_x) : 0);
+	set_index(ctx, arr, 11, ta != NULL ? ta_y : box->scroll_y != NULL ?
+			scrollbar_get_offset(box->scroll_y) : 0);
 	/* whether it is pinned to the viewport: it, or a box it is in, is
 	 * position: fixed, so the page's scroll does not move it */
 	{
@@ -33615,6 +33737,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaSheetState",
 			  JS_NewCFunction(ctx, win_vita_sheet_state,
 					  "__vitaSheetState", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaSheetsPending",
+			  JS_NewCFunction(ctx, win_vita_sheets_pending,
+					  "__vitaSheetsPending", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaSetSheetText",
 			  JS_NewCFunction(ctx, win_vita_set_sheet_text,
 					  "__vitaSetSheetText", 2));
@@ -34968,6 +35093,7 @@ static jsthread *thread_make(jsheap *heap, void *win_priv, void *doc_priv,
 	/* calloc leaves this as a zeroed JSValue, which is not the
 	 * "not looked up yet" marker import_map_of tests for. */
 	ret->import_map = JS_UNINITIALIZED;
+	ret->sheets_write = JS_UNDEFINED;
 	ret->natives = JS_UNDEFINED;
 	ret->location_obj = JS_UNDEFINED;
 	ret->doc_val = JS_UNDEFINED;
@@ -35729,6 +35855,8 @@ nserror js_closethread(jsthread *thread)
 	free_wrappers(thread);
 	native_events_free(thread);
 	ph[5] = now_ms();
+	JS_FreeValue(thread->ctx, thread->sheets_write);
+	thread->sheets_write = JS_UNDEFINED;
 	if (!JS_IsUninitialized(thread->import_map)) {
 		JS_FreeValue(thread->ctx, thread->import_map);
 		thread->import_map = JS_UNINITIALIZED;
