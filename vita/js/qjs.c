@@ -693,6 +693,8 @@ struct jsthread {
 	uint32_t style_memo_dom_gen, style_memo_motion_gen, style_memo_css_gen, style_memo_entry_gen;
 	uint32_t style_memo_sheets, style_memo_done;
 	const void *style_memo_ctx, *style_memo_layout;
+	uint32_t shown_entry;     /**< the script entry shown_reads is of */
+	uint32_t shown_reads;     /**< innerText reads there, styles behind */
 	uint32_t style_memo_hits, style_memo_selected, style_memo_ms;
 	bool id_idx_built;
 	bool deferred_scheduled;
@@ -3312,6 +3314,23 @@ static void attr_journal_add(jsthread *thread, struct dom_node *node,
 	thread->attr_slots = thread->attr_slots || slots;
 }
 
+/*
+ * Whether an attribute's change can show nowhere (VitaSurf): a data-* or
+ * aria-* one that no sheet parsed so far reads, as box construction and
+ * layout read neither. Nothing is journalled for it and the boxes' styles
+ * stay good: CNN's analytics sets data-zjs-* on every link after reading
+ * its text, and each innerText then selected the link, what is in it and
+ * everything above it afresh, 13.5 s of 362 reads on the Vita. A sheet
+ * that comes later and reads it restyles what it can style itself. The
+ * prelude's own data-vs-* marks are for sheets it is about to write.
+ */
+static bool attr_shows_nowhere(const char *name, size_t len)
+{
+	return len > 5 && strncasecmp(name, "data-vs-", 8) != 0 &&
+		strcasecmp(name, "data-adopted") != 0 &&
+		!css_attribute_read(name, len);
+}
+
 /* mark_dirty for an attribute write, which moves an id only when it is
    the id attribute that changed. old is the value before, or NULL. */
 static void mark_attr_dirty(JSContext *ctx, struct dom_node *node,
@@ -3323,6 +3342,10 @@ static void mark_attr_dirty(JSContext *ctx, struct dom_node *node,
 	vita_dom_gen++;
 	if (name == NULL || strcasecmp(name, "id") == 0) {
 		vita_id_gen++;
+	}
+	if (name != NULL &&
+	    attr_shows_nowhere(name, dom_string_byte_length(key))) {
+		return;
 	}
 	/* an element out of the page has no boxes, and is noted as new
 	   content when it goes in: a loader setting a new iframe's srcdoc
@@ -3349,6 +3372,26 @@ void js_control_state_changed(jsthread *thread, struct dom_node *node,
 	if (thread->script_depth == 0) {
 		/* the user's: no script's end is coming to see to it */
 		schedule_relayout(thread, 0);
+	}
+}
+
+/* what one attribute's write adds to vita_dom_gen: libdom's and ours */
+#define ATTR_WRITE_GENS 2
+
+/*
+ * An attribute was written, vita_dom_gen having been gen before: styles
+ * selected for elements without a good box stay good if it shows nowhere
+ * and nothing else has moved since (a listener the write called), as while
+ * another change waits for its restyle every style read selects by itself
+ * (VitaSurf).
+ */
+static void style_memo_keep(jsthread *thread, dom_string *key, uint32_t gen)
+{
+	if (thread != NULL && thread->style_memo_dom_gen == gen &&
+	    vita_dom_gen - gen <= ATTR_WRITE_GENS &&
+	    attr_shows_nowhere(dom_string_data(key),
+			       dom_string_byte_length(key))) {
+		thread->style_memo_dom_gen = vita_dom_gen;
 	}
 }
 
@@ -5037,6 +5080,8 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 		 * changes, and each of those rebuilt the page's layout,
 		 * which on a dashboard takes the Vita a second.
 		 */
+		uint32_t gen = vita_dom_gen;
+
 		dom_element_get_attribute(node, key, &old);
 		same = old != NULL && dom_string_isequal(old, val);
 		dom_element_set_attribute(node, key, val);
@@ -5044,6 +5089,7 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 			attr_stamp_touch(node);
 			mark_attr_dirty(ctx, node, key, old);
 		}
+		style_memo_keep(th, key, gen);
 		if (th == NULL || !th->watch_mutations) {
 			if (old != NULL) dom_string_unref(old);
 			old = NULL;
@@ -5109,15 +5155,18 @@ static JSValue node_remove_attribute(JSContext *ctx, JSValueConst this_val,
 	if (key != NULL) {
 		dom_string *old = NULL;
 		bool had = false;
+		uint32_t gen;
 
 		dom_element_has_attribute(node, key, &had);
 		if (had) {
 			dom_element_get_attribute(node, key, &old);
 		}
+		gen = vita_dom_gen;
 		dom_element_remove_attribute(node, key);
 		if (had) {
 			attr_stamp_touch(node);
 			mark_attr_dirty(ctx, node, key, old);
+			style_memo_keep(JS_GetContextOpaque(ctx), key, gen);
 		}
 		/* removing an attribute that was not there changes nothing,
 		 * and nothing is what an observer should see */
@@ -30421,6 +30470,33 @@ static bool shown_at_all(jsthread *thread, struct dom_node *node,
 }
 
 /*
+ * A script that goes on reading text while the page's changes wait for their
+ * restyle (VitaSurf): they are put on the page, as a geometry read has them,
+ * so that the boxes answer the rest, where each read selected the element,
+ * what is in it and all above it by itself. Not for the first few, as a
+ * layout costs more than those; and within an entry's limit for forced
+ * layouts, a few times at most where the script writes and reads in turn.
+ */
+#define SHOWN_READS_MIN 8
+
+static void shown_catch_up(jsthread *thread)
+{
+	uint32_t n;
+
+	if (!thread->dom_dirty || thread->htmlc->layout == NULL ||
+	    thread->htmlc->layout_provisional)
+		return;
+	if (thread->shown_entry != vita_entry_gen) {
+		thread->shown_entry = vita_entry_gen;
+		thread->shown_reads = 0;
+	}
+	n = ++thread->shown_reads;
+	if (n == SHOWN_READS_MIN || n == SHOWN_READS_MIN * 8 ||
+	    n == SHOWN_READS_MIN * 64)
+		layout_flush(thread);
+}
+
+/*
  * __vitaShownText(element[, from, offset, to, offset]): its text as it shows,
  * or the part of it between two places; null where the element does not show.
  */
@@ -30438,7 +30514,11 @@ static JSValue win_vita_shown_text(JSContext *ctx, JSValueConst this_val,
 	(void)this_val;
 	if (argc < 1 || thread == NULL || thread->htmlc == NULL ||
 	    (node = JS_GetOpaque(argv[0], node_class_id)) == NULL ||
-	    !node_is_element(node) || !shown_at_all(thread, node, &in)) {
+	    !node_is_element(node)) {
+		return JS_NULL;
+	}
+	shown_catch_up(thread);
+	if (!shown_at_all(thread, node, &in)) {
 		return JS_NULL;
 	}
 	memset(&sh, 0, sizeof(sh));

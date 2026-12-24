@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!--
+  An image's alt set by script after load (VitaSurf): with its picture there
+  nothing changes, and with none its text shows where it is, the block around
+  it built again and not the page, so the log must not say "need the layout
+  rebuilt ... alt on <IMG>". Each answer is Chrome's.
+-->
+<html><head><meta charset="utf-8"><title>Alt text given later</title>
+<style>p,div{margin:0}</style></head><body>
+<p><img id="a" alt="one" src="data:image/gif;base64,R0lGODlhAgADAIAAAP///wAAACH5BAAAAAAALAAAAAACAAMAAAICDF4AOw=="><span id="as">x</span></p>
+<p><img id="b"><span id="bs">x</span></p>
+<p><img id="c" src="data:image/gif;base64,AAAA"><span id="cs">x</span></p>
+<div hidden><img id="d"></div>
+<script>
+function T(n, got, want) { console.log('img-alt-later: ' + (got === want ? 'PASS ' : 'FAIL ') + n + (got === want ? '' : ': ' + got + ', want ' + want)); }
+function $(i) { return document.getElementById(i); }
+addEventListener('load', function () { setTimeout(function () {
+  var as = $('as').offsetLeft, bs = $('bs').offsetLeft, cs = $('cs').offsetLeft, seen = $('bs');
+  $('a').alt = 'something much longer than it was';
+  T('with a picture nothing moves', $('as').offsetLeft, as); T('nor its size', $('a').offsetWidth + 'x' + $('a').offsetHeight, '2x3');
+  $('b').alt = 'text for no picture'; /* Chrome shows none for an image that never had a src */
+  $('c').alt = 'text for a broken one'; T('with a broken one it shows', $('cs').offsetLeft > cs + 60, true);
+  T('what is beside it is the same', $('bs') === seen && $('bs').textContent, 'x');
+  $('d').alt = 'not shown'; T('it reads back', $('a').alt + '|' + $('d').getAttribute('alt'), 'something much longer than it was|not shown');
+  $('c').removeAttribute('alt'); T('taken away', $('cs').offsetLeft < cs + 40, true);
+  $('a').removeAttribute('src'); $('a').alt = 'now it has none'; T('once its picture goes', $('as').offsetLeft > as + 60, true);
+  console.log('img-alt-later: done');
+}, 300); });
+</script></body></html>
