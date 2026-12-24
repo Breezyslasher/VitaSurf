@@ -162,6 +162,12 @@ void vita_log_private(bool on);
 void vita_log_flush(void);
 
 /**
+ * Have each line of vita_log on the card as it is said, for finding what
+ * stops the program with no crash dump; slow.
+ */
+void vita_log_sync(bool on);
+
+/**
  * Log where the last run faulted, if it left word, and have a fault in this
  * one written down, if kubridge is there to give it to us.
  */

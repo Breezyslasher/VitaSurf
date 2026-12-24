@@ -115,6 +115,8 @@ bool vita_dialog_ask(enum vita_dialog_kind kind, const char *text,
 	if (vita_ime_running() || vita_sitetest_running(NULL, NULL)) {
 		return false;
 	}
+	vita_log("dialog: %d: %.200s", (int)kind, text);
+	vita_log_flush();
 	if (kind != VITA_DIALOG_PROMPT) {
 		return message(text, kind == VITA_DIALOG_CONFIRM);
 	}

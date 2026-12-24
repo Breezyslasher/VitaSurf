@@ -83,6 +83,15 @@ void vita_log_private(bool on)
 	log_private = on;
 }
 
+/* whether each line goes to the card as it is said */
+static bool log_sync;
+
+/* exported interface documented in vita_platform.h */
+void vita_log_sync(bool on)
+{
+	log_sync = on;
+}
+
 void vita_log(const char *fmt, ...)
 {
 	char line[1024];
@@ -114,7 +123,7 @@ void vita_log(const char *fmt, ...)
 	line[n++] = '\n';
 	fwrite(line, 1, (size_t) n, logf);
 
-	if (now - last_flush_us >= LOG_FLUSH_EVERY_US) {
+	if (log_sync || now - last_flush_us >= LOG_FLUSH_EVERY_US) {
 		fflush(logf);
 		last_flush_us = now;
 	}

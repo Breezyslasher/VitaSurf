@@ -134,6 +134,11 @@ int vita_ime_start_kind(const char *title, const char *initial,
 	if (ime_running) {
 		return 0;
 	}
+	/* on the card before the system has it: a dialog that stops the
+	 * browser leaves nothing after it */
+	vita_log("ime: opening for \"%s\", asked for at 0x%08x", title,
+		 (unsigned int)(uintptr_t)__builtin_return_address(0));
+	vita_log_flush();
 
 	memset(ime_title, 0, sizeof(ime_title));
 	memset(ime_text, 0, sizeof(ime_text));
