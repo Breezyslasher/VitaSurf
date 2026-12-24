@@ -537,6 +537,65 @@ Notes on the run:
   moment and the load was called done with 2691 elements; the page went on to
   its usual 7000 after it.
 
+## The site test with the JIT off and on (hardware, 2026-12-24)
+
+The same list and settings as build 1145's, run twice on one build, `claude17`,
+with "Machine code for scripts" off and then on, each from a fresh start. It is
+a local build of a test session's, by its notes the branch at `336b0fe` with the
+late style sheet fix. In seconds, the load and the part of it that was script:
+
+| Site | 1145 | JIT off | JIT on | script, off | script, on |
+|---|---|---|---|---|---|
+| stackoverflow.com/questions | 1.3 | 1.5 | 1.3 | 0.0 | 0.0 |
+| www.fandom.com | 1.8 | 2.3 | 2.0 | 0.0 | 0.2 |
+| x.com | 2.0 | 2.5 | 2.7 | 0.1 | 0.5 |
+| www.reddit.com/r/vita/ | 18.9 | 6.0 | 6.1 | 2.6 | 2.6 |
+| www.espn.com | 10.0 | 8.4 | 7.8 | 1.8 | 2.2 |
+| old.reddit.com/r/vita/ | 13.6 | 8.6 | 17.3 | 3.6 | 8.7 |
+| weather.com | 6.1 | 9.6 | 59.7 | 3.0 | 20.4 |
+| www.target.com | 10.4 | 9.7 | 10.4 | 1.8 | 1.9 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 9.8 | 10.9 | 10.9 | 0.9 | 0.9 |
+| www.youtube.com | 13.6 | 11.2 | 6.2 | 2.3 | 1.3 |
+| www.amazon.com | 10.0 | 11.4 | 10.6 | 5.6 | 4.8 |
+| www.apple.com | 14.1 | 13.0 | 10.2 | 7.3 | 6.5 |
+| medium.com | 12.4 | 14.4 | 11.1 | 8.9 | 7.4 |
+| duckduckgo.com | 15.3 | 14.9 | 15.9 | 9.3 | 9.8 |
+| www.yahoo.com | 15.4 | 15.0 | 18.6 | 4.4 | 6.0 |
+| github.com/vitasdk | 15.7 | 15.1 | 15.3 | 4.1 | 4.3 |
+| open.spotify.com | 10.9 | 15.3 | 11.7 | 7.7 | 4.9 |
+| www.washingtonpost.com | 13.8 | 16.4 | froze | 8.7 | |
+| www.theguardian.com/international | 29.8 | 16.7 | 29.4 | 3.9 | 14.1 |
+| www.nytimes.com | 29.7 | 24.2 | 29.4 | 5.8 | 9.7 |
+| www.pinterest.com | 32.8 | 32.3 | 24.2 | 18.0 | 14.2 |
+| www.ebay.com | 41.0 | 42.5 | 24.8 | 32.2 | 16.7 |
+| www.npr.org | 50.1 | 43.2 | 34.3 | 26.9 | 20.0 |
+| www.cnn.com | 40.8 | 44.2 | 43.0 | 24.7 | 24.4 |
+| www.bbc.com/news | over 60 | 47.3 | 48.2 | 33.5 | 34.7 |
+| www.twitch.tv | 57.8 | over 60 | 57.5 | | 23.7 |
+| www.theverge.com | 25.0 | over 60 | over 60 | | |
+| loaded | 26 | 25 | 25 | | |
+| median (s) | 14.1 | 14.4 | 15.3 | | |
+| inside 20 s | 18 | 19 | 16 | | |
+
+Notes on the runs:
+
+- One run each does not show the JIT making a page load faster or slower. Over
+  the 24 sites that loaded both times, script took 208 s without it and 216 s
+  with it, and it was less with it on 10 of them. The large differences are of
+  pages that did different things: weather.com, The Guardian and old.reddit.com
+  ran three times the script in one run that they did in the other, and eBay
+  half. Sites whose script was much the same in both (CNN, BBC, DuckDuckGo,
+  GitHub, Wikipedia) are within 6 per cent.
+- The Washington Post froze the browser in the second run. Memory had run out,
+  and the site test's stop for a script that holds the browser did not take:
+  the error that cannot be caught had been replaced by one that can, for want
+  of memory for its backtrace, and the page caught it for as long as it was
+  left. The JIT is not the cause, and patch 0926 is the fix. The browser was
+  started again and the last eight sites ran from there, with more memory free
+  than they had in the first run.
+- The heap grows through a run in the same way with and without the JIT, to
+  about 300 MB of its 307 by the nineteenth site.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
