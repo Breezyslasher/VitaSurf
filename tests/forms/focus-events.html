@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<!-- The focus and blur events of controls script focuses, each told once: a text field had heard them twice, from the caret and from script. The expected lines are Chrome's. -->
+
+<input id=a><input id=b><textarea id=c></textarea><button id=e>x</button><input id=k type=checkbox><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var h=[];['focus','blur','focusin','focusout','change'].forEach(function(t){document.addEventListener(t,function(e){h.push(t+':'+(e.target.id||e.target.nodeName)+(e.relatedTarget?'<'+e.relatedTarget.id:'')+(e.isTrusted?'':'!'));},true);});
+function T(n,f){h=[];f();note(''+n+' '+h.join(' ')+' | '+(document.activeElement.id||document.activeElement.nodeName));}
+onload=function(){T('a',function(){a.focus()});T('b',function(){b.focus()});T('b again',function(){b.focus()});T('c',function(){c.focus()});T('button',function(){e.focus()});T('k',function(){k.focus()});T('a2',function(){a.focus()});T('blur',function(){a.blur()});T('blur2',function(){a.blur()});T('b3',function(){b.focus()});T('sel',function(){a.select()});};
+</script>
+<script>setTimeout(function(){var want=[
+ "a focus:a focusin:a | a",
+ "b blur:a<b focusout:a<b focus:b<a focusin:b<a | b",
+ "b again  | b",
+ "c blur:b<c focusout:b<c focus:c<b focusin:c<b | c",
+ "button blur:c<e focusout:c<e focus:e<c focusin:e<c | e",
+ "k blur:e<k focusout:e<k focus:k<e focusin:k<e | k",
+ "a2 blur:k<a focusout:k<a focus:a<k focusin:a<k | a",
+ "blur blur:a focusout:a | BODY",
+ "blur2  | BODY",
+ "b3 focus:b focusin:b | b",
+ "sel blur:b<a focusout:b<a focus:a<b focusin:a<b | a"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));},1800);</script>

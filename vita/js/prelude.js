@@ -7303,7 +7303,9 @@ P.setRangeText=function(rep,s,e,mode){
   if(ne>e)ne+=by;else if(ne>s)ne=end;}
  selSet(this,ns,ne,'');};
 P.select=function(){
- if(selectionApplies(this))selSet(this,0,selOf(this).v.length,'');};
+ if(!selectionApplies(this))return;
+ if(D.activeElement!==this)this.focus();
+ selSet(this,0,selOf(this).v.length,'');};
 /* --- a file input's files (VitaSurf) -------------------------------------
  * The user chooses them from the console's folders (vita/input/
  * vita_picker.c), and a page has nothing but what was chosen. A click opens
@@ -13109,6 +13111,11 @@ function focusEvent(el,type,bubbles,related){
  var e=uaEvent(new Event(type,{bubbles:bubbles,cancelable:false,composed:true}));
  try{e.relatedTarget=related||null;}catch(x){}
  try{el.dispatchEvent(e);}catch(x){}}
+function hasCaret(el){return !!el&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA');}
+/* the caret was moved by the user, or its field went (VitaSurf) */
+NV.__vitaFocusMoved=function(was,now){
+ if(now){if(focused!==now)moveFocus(now,false);}
+ else if(was&&focused===was)moveFocus(null,false);};
 function moveFocus(el,caret){
  var prev=focused;
  if(prev===el)return;
@@ -13117,9 +13124,12 @@ function moveFocus(el,caret){
  if(NV.__vitaSetFocus)try{NV.__vitaSetFocus(el||null);}catch(x){}
  if(prev&&ceInDoc(prev)){
   focusEvent(prev,'blur',false,el);focusEvent(prev,'focusout',true,el);}
+ /* a handler may have moved it on */
+ if(focused!==el)return;
+ if(NV.__vitaFocusControl&&(caret||!hasCaret(el)&&hasCaret(prev)))
+  try{NV.__vitaFocusControl(hasCaret(el)?el:null);}catch(x){}
  if(el){
-  if(caret&&NV.__vitaFocusControl&&(el.tagName==='INPUT'||el.tagName==='TEXTAREA'))
-   try{NV.__vitaFocusControl(el);}catch(x){}
+  if(prev&&!ceInDoc(prev))prev=null;
   focusEvent(el,'focus',false,prev);focusEvent(el,'focusin',true,prev);}}
 P.focus=function(o){
  var el=this;
@@ -13153,7 +13163,9 @@ W.addEventListener('click',function(e){
   n=n.parentNode||shadowHost(n);
  if(n&&n.nodeType===1&&delegates(n)&&!focusable(n)){
   n.focus();return;}
- if(n&&n.nodeType===1&&focused!==n)moveFocus(n,false);},true);
+ if(n&&n.nodeType===1){if(focused!==n)moveFocus(n,false);}
+ /* and one on nothing that takes it leaves it with nothing */
+ else if(focused&&e.isTrusted)moveFocus(null,false);},true);
 /* --- editing (VitaSurf) ---------------------------------------------------
  * An editing host (contenteditable) takes text the user gives it, and
  * execCommand works in one, as the Input Events and execCommand

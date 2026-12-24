@@ -24527,8 +24527,9 @@ static JSValue win_vita_focus_control(JSContext *ctx, JSValueConst this_val,
 	if (thread == NULL || thread->htmlc == NULL || argc < 1) {
 		return JS_FALSE;
 	}
+	/* null takes the caret out of the field it is in */
 	node = JS_GetOpaque(argv[0], node_class_id);
-	if (node == NULL) {
+	if (node == NULL && !JS_IsNull(argv[0])) {
 		return JS_FALSE;
 	}
 	return JS_NewBool(ctx, html_focus_control(thread->htmlc, node));
@@ -40985,6 +40986,41 @@ bool js_fragment_navigated(jsthread *thread, const char *href, bool replace)
 	JS_FreeValue(ctx, global);
 	end_script(thread);
 	return kept;
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+void js_focus_moved(jsthread *thread, struct dom_node *was,
+		    struct dom_node *now)
+{
+	JSContext *ctx;
+	JSValue global, fn, arg[2], r;
+	int i;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    thread->flushing) {
+		return;
+	}
+	ctx = thread->ctx;
+	begin_script(thread, SCRIPT_EVENT);
+	global = JS_GetGlobalObject(ctx);
+	fn = natives_get(ctx, "__vitaFocusMoved");
+	if (JS_IsFunction(ctx, fn)) {
+		arg[0] = was != NULL ? wrap_node(ctx, was) :
+				JS_NULL;
+		arg[1] = now != NULL ? wrap_node(ctx, now) :
+				JS_NULL;
+		r = JS_Call(ctx, fn, global, 2, (JSValueConst *) arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		}
+		JS_FreeValue(ctx, r);
+		for (i = 0; i < 2; i++) {
+			JS_FreeValue(ctx, arg[i]);
+		}
+	}
+	JS_FreeValue(ctx, fn);
+	JS_FreeValue(ctx, global);
+	end_script(thread);
 }
 
 /* exported interface documented in js.h (VitaSurf) */

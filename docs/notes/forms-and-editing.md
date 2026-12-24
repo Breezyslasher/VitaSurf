@@ -89,3 +89,7 @@ One that clips its overflow cuts its parts to its rounded corners, as it does it
 ### Where a text control's text is scrolled to (patch 0964)
 
 The text of a TEXTAREA or an INPUT scrolls in the textarea widget, not in the element's box, so `scrollHeight`, `scrollWidth`, `scrollTop` and `scrollLeft` ask the widget (`text_control` in `qjs.c`), and the widget says when it has moved, for the scroll event. The page's `line-height` is given to it with each layout, where it had 1.3 times the font size, and it draws no scrollbar where the page hides the overflow. Fields added to `struct textarea` must be set in `textarea_create`, which does not clear what it allocates (`tests/forms/textarea-scroll-size.html`, `text-control-scrolls.html`).
+
+## Focus
+
+The page's focus is `focused` in `prelude.js`, and the caret NetSurf's `focus_owner`; each follows the other. `moveFocus` takes the caret to a text field or out of one (`__vitaFocusControl`, null for none), and a caret the user moves tells script (`js_focus_moved`, `__vitaFocusMoved`), which alone dispatches focus, blur, focusin and focusout. Both sides had, so a field focused by a tap or by script told of it twice, and a button's focus left the caret where it was. A tap on nothing that takes the focus leaves the page with none, and `select()` focuses its field, as in Chrome. Not done: Chrome's blur for a focused element that is removed. `tests/forms/focus-events.html`, `focus-tap-test.sh`.
