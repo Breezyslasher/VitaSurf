@@ -74,6 +74,12 @@ unsigned int vita_heap_free_kb(void)
 	if (getenv("VITASURF_HEAP_CALLS") != NULL && (calls % 100000) == 0)
 		fprintf(stderr, "heap_free_kb: %lu calls\n", calls);
 	(void)mallinfo2();
+	/* and VITASURF_HEAP_SHORT_FILE that it is from when a file is there */
+	{
+		const char *f = getenv("VITASURF_HEAP_SHORT_FILE");
+		if (f != NULL && access(f, F_OK) == 0)
+			return 1000;
+	}
 	return fixed >= 0 ? (unsigned int)fixed : 200000;
 }
 unsigned int vita_heap_size_kb(void) { const char *e = getenv("VITASURF_HEAP_SIZE_KB"); return e != NULL ? (unsigned int)atoi(e) : 300000; }

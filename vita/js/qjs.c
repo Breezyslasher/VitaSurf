@@ -1474,6 +1474,7 @@ static unsigned runtime_kb(JSRuntime *rt);
 static void heap_collect_cb(void *p);
 static void heap_retired_free_cb(void *p);
 static void heap_retired_squeeze(struct jsheap *except);
+static void heap_retired_rescue(void);
 static void heap_collect_now(jsheap *heap, const char *why);
 
 /** Whether a walk began at the document or its root element. */
@@ -1762,6 +1763,7 @@ static int qjs_interrupt_body(jsthread *thread)
 	 * handed to the rest of NetSurf from here: see fetch_pump.
 	 */
 	fetch_pump();
+	heap_retired_rescue();
 	/*
 	 * Circle, pressed over the busy overlay, stops the script the same
 	 * way the budget does (VitaSurf): the screen had stayed as it was
@@ -22891,26 +22893,29 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	}
 	/* text-shadow: colour x y blur, as Chrome writes it */
 	{
-		css_fixed tx = 0, ty = 0, tbl = 0;
-		css_unit txu = CSS_UNIT_PX, tyu = CSS_UNIT_PX, tbu = CSS_UNIT_PX;
-		css_color tc = 0;
+		css_shadow list[CSS_SHADOWS_MAX];
+		int i, k, n = css_computed_text_shadows(s, list);
+		char all[CSS_SHADOWS_MAX * 80];
+		size_t at = 0;
 
-		if (css_computed_text_shadow(s, &tx, &txu, &ty, &tyu, &tbl,
-				&tbu, &tc) == CSS_TEXT_SHADOW_SET) {
-			char cbuf[48], xb[32], yb[32], blb[32];
+		strcpy(all, "none");
+		for (i = 0; i < n && at < sizeof(all); i++) {
+			char part[48];
 
-			if (tc == 0x00000001)
-				css_computed_color(s, &tc);
-			sm_colour(cbuf, sizeof(cbuf), tc);
-			sm_length(xb, sizeof(xb), s, uctx, tx, txu);
-			sm_length(yb, sizeof(yb), s, uctx, ty, tyu);
-			sm_length(blb, sizeof(blb), s, uctx, tbl, tbu);
-			snprintf(buf, sizeof(buf), "%s %s %s %s", cbuf, xb, yb,
-					blb);
-			sm_set(ctx, obj, "textShadow", buf);
-		} else {
-			sm_set(ctx, obj, "textShadow", "none");
+			if (list[i].colour == 0x00000001)
+				css_computed_color(s, &list[i].colour);
+			sm_colour(part, sizeof(part), list[i].colour);
+			at += snprintf(all + at, sizeof(all) - at, "%s%s",
+					i > 0 ? ", " : "", part);
+			for (k = 0; k < 3 && at < sizeof(all); k++) {
+				sm_length(part, sizeof(part), s, uctx,
+						list[i].length[k],
+						list[i].unit[k]);
+				at += snprintf(all + at, sizeof(all) - at,
+						" %s", part);
+			}
 		}
+		sm_set(ctx, obj, "textShadow", all);
 	}
 
 	/* text */
@@ -34996,6 +35001,38 @@ static void heap_retired_squeeze(jsheap *except)
 	while (freeing_heaps != NULL) {
 		heap_free_now(freeing_heaps);
 	}
+}
+
+/*
+ * The same from a script that is running (VitaSurf), a look twice a second.
+ * What the page before left waits for the scheduler, which a script holds:
+ * The Washington Post's, 7 s of it at once, took the last 50 MB while The
+ * Verge's runtime was still whole, and ran out of memory. Only what no thread
+ * is left in is freed here; nothing in it is on the running script's stack.
+ */
+static void heap_retired_rescue(void)
+{
+	static uint64_t looked;
+	uint64_t now;
+	jsheap *r, *next;
+
+	if (retired_heaps == NULL && freeing_heaps == NULL)
+		return;
+	now = now_ms();
+	if (now - looked < 500)
+		return;
+	looked = now;
+	if (vita_heap_free_kb() >= RETIRED_FREE_MIN_KB)
+		return;
+	for (r = retired_heaps; r != NULL; r = next) {
+		next = r->retired_next;
+		if (r->rt != NULL && r->live_threads == 0) {
+			r->free_from = 0;
+			heap_retired_free_cb(r);
+		}
+	}
+	while (freeing_heaps != NULL)
+		heap_free_now(freeing_heaps);
 }
 
 /*

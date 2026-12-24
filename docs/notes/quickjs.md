@@ -102,3 +102,7 @@ A property way remembers shapes and, for a prototype's value, its address, so an
 `tests/jit/run.sh` builds the engine for ARM and has every script print the same under qemu-arm with the JIT off, on for everything, on for hot functions, and with room for so little that code goes and comes back all the time; `random.js` makes its functions at random, and a change to the JIT is worth running with other seeds. On the Vita the other session measured about 5% off BBC's load, and nothing either way on CNN, whose time is not in script loops.
 
 `push` on an array whose length is past its elements, as `new Array(9)` is, had counted the gap as elements, so they read as whatever the memory held (patch 0890, in the engine whether the JIT is on or not; `tests/js/push-past-holes.html`).
+
+### A stop with no memory left (patch 0926)
+
+An interrupt (the budget, Circle, the site test) is thrown as an error no `catch` may take, marked on the error object. With no memory for the object, or for its backtrace, `null` or "out of memory" was thrown in its place, a page's `catch` took it, and the browser was held for good. The runtime says it now (`rt->interrupted`), until the exception is taken by C. `tests/js/run.sh`, which has QuickJS alone.

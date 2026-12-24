@@ -593,8 +593,12 @@ Notes on the runs:
   left. The JIT is not the cause, and patch 0926 is the fix. The browser was
   started again and the last eight sites ran from there, with more memory free
   than they had in the first run.
-- The heap grows through a run in the same way with and without the JIT, to
-  about 300 MB of its 307 by the nineteenth site.
+- The heap's reserved size grows through a run to about 300 MB of its 307 in
+  both, and does not shrink; what is in use goes up and down with the page, and
+  was 90 to 180 MB short of it once most sites had loaded. The Washington Post
+  ran out because The Verge's scripts were still whole beside its own: what a
+  page leaves is freed between callbacks, and 7 s of script ran in one. It is
+  freed from inside a script now when the heap runs short.
 
 ## What a load reports
 

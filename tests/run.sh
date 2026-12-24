@@ -93,6 +93,7 @@ native() {
              tests/input/logins-test.sh \
              tests/cdm/fetch-test.sh tests/cdm/run.sh \
              tests/linux/run.sh tests/font/run.sh tests/jit/run.sh \
+             tests/js/run.sh \
              tests/paint/run.py; do
         if "$t" > "$OUT/native.txt" 2>&1; then
             echo "passed: $t"

@@ -1,0 +1,53 @@
+<!DOCTYPE html><meta charset=utf-8><title>Pictures behind inlines, and lists of shadows</title>
+<!-- A picture behind an inline is placed in it as in any box, an empty inline with
+     edges is painted, and every shadow of a text-shadow list is drawn, over what is there.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#eeeeee 104,87=#d33a2c 131,90=#d33a2c 26,87=#eeeeee 13,117=#d33a2c 130,43=#d33a2c
+  69,34=#eeeeee 131,60=#d33a2c 48,39=#eeeeee 48,76=#eeeeee 109,104=#d33a2c 13,95=#d33a2c
+  272,25=#d33a2c 180,98=#d33a2c 188,45=#ff0000 206,114=#d33a2c 278,43=#d33a2c 232,82=#eeeeee
+  179,22=#d33a2c 198,86=#eeeeee 286,95=#d33a2c 263,102=#d33a2c 241,110=#d33a2c 191,77=#eeeeee
+  417,116=#d33a2c 377,91=#eeeeee 338,29=#eeeeee 386,75=#eeeeee 349,65=#eeeeee 315,38=#eeeeee
+  350,81=#eeeeee 442,91=#d33a2c 416,17=#d33a2c 439,29=#d33a2c 367,101=#d33a2c 377,63=#eeeeee
+  514,46=#eeeeee 569,90=#d33a2c 569,106=#d33a2c 595,57=#d33a2c 488,52=#ffd700 586,22=#d33a2c
+  542,113=#d33a2c 469,118=#d33a2c 531,51=#eeeeee 498,16=#d33a2c 513,96=#d33a2c 581,59=#d33a2c
+  706,106=#d33a2c 629,107=#d33a2c 730,18=#d33a2c 645,105=#d33a2c 672,106=#d33a2c 714,31=#d33a2c
+  717,14=#d33a2c 745,119=#d33a2c 700,95=#d33a2c 703,25=#d33a2c 613,53=#ffd700 622,90=#eeeeee
+  879,61=#d33a2c 863,35=#0066cc 860,118=#d33a2c 898,54=#d33a2c 837,14=#d33a2c 822,91=#eeeeee
+  855,64=#eeeeee 790,15=#d33a2c 807,104=#d33a2c 869,83=#d33a2c 829,110=#d33a2c 897,108=#d33a2c
+  84,171=#d33a2c 54,151=#d33a2c 53,239=#d33a2c 118,219=#d33a2c 98,164=#d33a2c 33,175=#eeeeee
+  102,200=#d33a2c 66,141=#d33a2c 72,227=#d33a2c 122,181=#d33a2c 139,184=#d33a2c 77,196=#d33a2c
+  177,168=#eeeeee 181,145=#eeeeee 279,204=#d33a2c 238,216=#d33a2c 269,238=#d33a2c 168,218=#d33a2c
+  291,140=#d33a2c 192,238=#d33a2c 223,175=#d33a2c 203,172=#d33a2c 287,242=#d33a2c 207,144=#d33a2c
+  312,158=#eeeeee 366,209=#d33a2c 351,223=#d33a2c 398,170=#d33a2c 332,228=#d33a2c 323,152=#eeeeee
+  387,246=#d33a2c 400,187=#d33a2c 414,186=#d33a2c 420,152=#d33a2c 430,226=#d33a2c 369,147=#d33a2c
+  567,206=#bd3427 549,206=#bd3427 579,141=#d33a2c 526,144=#bd3427 528,248=#d33a2c 514,245=#d33a2c
+  558,154=#bd3427 474,244=#d33a2c 549,147=#bd3427 462,233=#d33a2c 479,157=#eeeeee 536,202=#bd3427
+  647,159=#344e8b 689,207=#d33a2c 622,180=#eeeeee 744,176=#d33a2c 720,223=#d33a2c 659,220=#699d16
+  738,239=#d33a2c 660,180=#699d16 711,144=#d33a2c 697,156=#d33a2c 638,245=#d33a2c 613,164=#eeeeee
+  852,229=#d33a2c 835,173=#d33a2c 870,157=#d33a2c 813,204=#d33a2c 882,218=#d33a2c 760,159=#eeeeee
+  773,174=#eeeeee 815,177=#d33a2c 836,145=#d33a2c 782,184=#eeeeee 796,231=#d33a2c 851,185=#d33a2c
+  91,309=#d33a2c 50,315=#d33a2c 23,313=#d33a2c 91,273=#d33a2c 131,368=#d33a2c 47,330=#d33a2c
+  36,376=#d33a2c 70,312=#d33a2c 43,277=#ffcc00 23,370=#d33a2c 149,327=#d33a2c 79,378=#d33a2c
+  239,354=#d33a2c 184,274=#ffcc00 194,293=#ffcc00 161,362=#d33a2c 221,372=#d33a2c 249,329=#d33a2c
+  217,315=#d33a2c 207,326=#d33a2c 169,345=#d33a2c 168,326=#d33a2c 269,271=#d33a2c 230,344=#d33a2c
+  337,337=#d33a2c 423,379=#d33a2c 429,315=#d33a2c 338,375=#d33a2c 322,313=#d33a2c 319,355=#d33a2c
+  446,336=#d33a2c 402,348=#d33a2c 405,282=#d33a2c 434,325=#d33a2c 356,297=#d33a2c 355,278=#d33a2c
+  472,282=#d33a2c 517,330=#d33a2c 567,304=#d33a2c 573,335=#d33a2c 539,365=#d33a2c 486,297=#ffcc00
+  591,362=#d33a2c 581,277=#d33a2c 561,273=#d33a2c 505,376=#d33a2c 493,364=#d33a2c 499,283=#ffcc00
+  697,281=#d33a2c 662,360=#d33a2c 699,373=#d33a2c 610,338=#d33a2c 678,345=#d33a2c 645,277=#ffcc00
+  710,271=#d33a2c 745,279=#d33a2c 649,377=#d33a2c 722,328=#d33a2c 742,332=#d33a2c 726,293=#d33a2c
+  829,352=#0066cc 842,307=#d33a2c 821,339=#0066cc 839,288=#d33a2c 764,329=#0066cc 876,296=#d33a2c
+  823,297=#d33a2c 892,341=#0066cc 806,347=#0066cc 776,274=#ffcc00 789,360=#0066cc 860,286=#d33a2c
+  116,478=#d33a2c 100,477=#d33a2c 31,501=#d33a2c 122,416=#d33a2c 24,403=#d33a2c 83,458=#d33a2c
+  16,472=#d33a2c 67,496=#d33a2c 49,441=#d33a2c 142,427=#d33a2c 46,424=#d33a2c 14,434=#d33a2c
+  253,431=#d33a2c 248,505=#d33a2c 221,460=#d33a2c 179,482=#d33a2c 212,430=#d33a2c 253,405=#d33a2c
+  288,450=#d33a2c 200,477=#d33a2c 240,408=#d33a2c 249,416=#d33a2c 185,413=#d33a2c 265,428=#d33a2c
+  394,404=#d33a2c 417,426=#d33a2c 337,438=#d33a2c 444,476=#d33a2c 355,405=#d33a2c 362,431=#d33a2c
+  436,461=#d33a2c 417,506=#d33a2c 362,474=#d33a2c 316,485=#d33a2c 369,449=#d33a2c 386,475=#d33a2c
+  558,430=#d33a2c 501,498=#d33a2c 507,459=#d33a2c 598,435=#d33a2c 533,432=#d33a2c 551,451=#d33a2c
+  548,498=#d33a2c 599,462=#d33a2c 523,419=#d33a2c 582,456=#d33a2c 480,456=#d33a2c 475,507=#d33a2c
+  612,483=#d33a2c 662,448=#d33a2c 699,440=#d33a2c 684,463=#d33a2c 720,446=#d33a2c 645,485=#d33a2c
+  668,495=#d33a2c 747,437=#d33a2c 680,490=#d33a2c 711,464=#d33a2c 706,502=#d33a2c 676,445=#d33a2c
+  847,491=#d33a2c 782,400=#d33a2c 882,501=#d33a2c 800,420=#d33a2c 839,426=#d33a2c 895,453=#d33a2c
+  863,463=#d33a2c 862,496=#d33a2c 850,436=#d33a2c 890,488=#d33a2c 790,408=#d33a2c 764,483=#d33a2c -->
+<style>body{margin:0;background:#d33a2c;font:60px/80px sans-serif;color:#eee}.c{position:absolute;width:150px;height:130px}.i{background:#eee no-repeat 0 50%/40px 40px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect width='20' height='20' fill='red'/%3E%3Ccircle cx='10' cy='10' r='8' fill='gold'/%3E%3C/svg%3E");padding:0 100px 0 0;line-height:120px}b{font-weight:400}.j{background:#fc0;padding:4px 60px 4px 0}</style><div class=c style="left:0px;top:0px;"><span class=i></span></div><div class=c style="left:150px;top:0px;"><span class=i style="background-position:0 0"></span></div><div class=c style="left:300px;top:0px;"><span class=i style="background-position:0 100%"></span></div><div class=c style="left:450px;top:0px;"><span class=i style="background-size:60px 60px"></span></div><div class=c style="left:600px;top:0px;"><span class=i style="background-repeat:repeat-x"></span></div><div class=c style="left:750px;top:0px;"><span class=i style="border:8px solid #06c;background-position:0 50%"></span></div><div class=c style="left:0px;top:130px;text-shadow:-6px 0 0 #000,6px 0 0 #06c"><b>&#x2588;</b></div><div class=c style="left:150px;top:130px;text-shadow:-6px 0 0 #000,6px 0 0 #06c"><i style="font-style:normal"><b>&#x2588;</b></i></div><div class=c style="left:300px;top:130px;text-shadow:.2em .2em 0 #06c,.4em .4em 0 gold;font-size:30px"><span style="font-size:60px"><b>&#x2588;</b></span></div><div class=c style="left:450px;top:130px;text-shadow:12px 12px 0 rgba(0,0,0,.25)"><div style="background:rgba(0,0,0,.1);width:120px"><b>&#x2588;</b></div></div><div class=c style="left:600px;top:130px;text-shadow:10px 10px 0 rgba(0,0,255,.5),20px 20px 0 rgba(0,255,0,.5)"><b>&#x2588;</b></div><div class=c style="left:750px;top:130px;"><div style="text-shadow:-6px 0 0 #000,6px 0 0 #06c"><span style="text-shadow:12px 12px 0 #fff"><b>&#x2588;</b></span></div></div><div class=c style="left:0px;top:260px;line-height:60px;font-size:30px"><i class=j></i></div><div class=c style="left:150px;top:260px;line-height:60px;font-size:30px"><a><i class=j></i></a></div><div class=c style="left:300px;top:260px;line-height:60px;font-size:30px"><i style="border-left:50px solid #06c"></i></div><div class=c style="left:450px;top:260px;line-height:60px;font-size:30px"><i class=j style="margin-left:30px"></i></div><div class=c style="left:600px;top:260px;line-height:60px;font-size:30px"><u style="text-decoration:none">&#x2588;<i class=j></i></u></div><div class=c style="left:750px;top:260px;line-height:60px;font-size:30px"><i class=j></i><p style="margin:0;background:#06c">&nbsp;</p></div>

@@ -309,7 +309,7 @@ What starts a stacking context for what it is, not for where it is, is `html_box
 ## Text (patch 0879)
 
 - **background-clip: text** (`html_redraw_through_text`): the background painted aside, cut to the letters of the box and all in it painted aside too (`html_bg_only`, `html_text_only`). Where that cannot be done the text takes one of the background's colours, as all of it had.
-- **text-shadow** with a blur is the run painted aside and blurred (`html_redraw_soft_text`), up to half a million pixels a redraw, past which it is faded as it was. Only the first shadow of a list is kept. Layout has a text box's bounds cover its shadow.
+- **text-shadow** with a blur is the run painted aside and blurred (`html_redraw_soft_text`), up to half a million pixels a redraw, past which it is faded as it was. Layout has a text box's bounds cover its shadow.
 - **-webkit-text-stroke** is `stroke` in the plot style, which the font code draws as the letter's outline (`fb_stroke_glyph`), over the letter. A transparent `-webkit-text-fill-color` leaves the outline alone.
 - **Small caps** are capitals at seven tenths of the size (`fb_capital`), measured so as well. The harness's own letters (`frontends/monkey/layout.c`) do the same.
 - **Vertical writing**: a box's padding and borders are taken as its lines have them while it is laid out and painted (`box_vertical_edges`), its own transform comes after the one that turns it, and in vertical-lr, whose turn is a mirror, each run is turned over first (`html_transform_vertical`), as Chinese, Japanese and Korean characters are stood upright. `text-orientation: upright` is not followed.
@@ -328,3 +328,15 @@ A dashed or dotted border on some of a rounded box's sides was drawn straight, c
 ### The paint of an inline SVG's own element (patch 0920)
 
 The `fill` and `stroke` of the outer `<svg>` are written into the picture from its style, black and `none` too, where its attribute is only a hint a sheet has overruled (`svg_paint_attributes` in `box_special.c`): The Verge's wordmark has `fill="white"` and a sheet that makes it black. `tests/paint/svg-outer-paint.html`.
+
+### What a turned box clips (patch 0925)
+
+A clip through a turn is the upright box round it, so what overflowed a turned box of `overflow: hidden` was seen past its sides. Where something may (`html_overflows_turned`: past the padding box, or with a transform of its own), what is in the box is painted aside as it lands on the page, and each pixel kept by how much of it is in the turned shape, corners and all (`html_composite_turned`). Smashing Magazine frames its authors so, the picture turned back in a turned frame. `tests/paint/turned-clips.html`.
+
+### Backgrounds of inlines, and lists of text shadows (patches 0924, 0925)
+
+- An inline's picture is painted as a box's is (`html_redraw_bg_layer`), placed in all of the inline's pieces laid end to end, so an icon at the start of a link that wraps is on its first line only. It had been placed by the picture's own size, not the size it was drawn at, and cut off.
+- An inline with nothing in it is made without an end box, and its background and borders were not painted; `html_inline_last` gives it itself. With edges it makes a line of a line's height (CSS 2.1 9.4.2).
+- `text-shadow` keeps its list beside the property's own first shadow, as `box-shadow` does (`css_computed_text_shadows`), inherited with it and its lengths made pixels with it. Text outlined with four shadows had one. A shadow is drawn in its own alpha; it had been mixed with the last background's colour, black where that was `rgba(0, 0, 0, .1)`.
+
+`tests/paint/inline-pictures.html`. Not done: an empty inline of a larger font or line height does not make its line taller.
