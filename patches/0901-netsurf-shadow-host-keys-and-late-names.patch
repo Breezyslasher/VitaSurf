@@ -1,0 +1,157 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 9e4eaa0..7ff71c8 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -59,6 +59,8 @@ static css_error parent_node_cross(void *pw, void *node, void **parent);
+ static css_error part_host(void *pw, void *node, lwc_string *const *names,
+ 		uint32_t n_names, void *prev, void **host);
+ static css_error node_tree_scope(void *pw, void *node, void **scope);
++static css_error node_host_keys(void *pw, void *node, uint32_t *hashes,
++		uint32_t max, uint32_t *n);
+ static void note_order(void *pw, void *node, unsigned what);
+ static void note_has(void *pw, void *node, bool siblings);
+ static void note_has_answer(void *pw, void *node, const void *args,
+@@ -179,6 +181,7 @@ static css_select_handler selection_handler = {
+ 	parent_node_cross,
+ 	part_host,
+ 	node_tree_scope,
++	node_host_keys,
+ 	note_order,
+ 	note_has,
+ 	note_has_answer,
+@@ -1052,6 +1055,49 @@ static css_error node_tree_scope(void *pw, void *node, void **scope)
+ 	return CSS_OK;
+ }
+ 
++/** The name of the attribute a shadow host's keys are in, once one has
++ * been given some; no element is asked for it before. */
++static dom_string *host_keys_name;
++
++/* exported interface documented in css/select.h */
++void nscss_host_keys_used(void)
++{
++	if (host_keys_name == NULL &&
++			dom_string_create_interned((const uint8_t *)
++				"data-vs-s", 9, &host_keys_name) != DOM_NO_ERR)
++		host_keys_name = NULL;
++}
++
++/* The keys a shadow host holds (VitaSurf): which shadow trees' sheets,
++ * rewritten by the prelude to name their host by key, are its own. */
++static css_error node_host_keys(void *pw, void *node, uint32_t *hashes,
++		uint32_t max, uint32_t *n)
++{
++	dom_string *value = NULL;
++	const char *s, *end, *e;
++
++	(void)pw;
++	*n = 0;
++	if (host_keys_name == NULL || dom_element_get_attribute(node,
++			host_keys_name, &value) != DOM_NO_ERR || value == NULL)
++		return CSS_OK;
++	s = dom_string_data(value);
++	end = s + dom_string_byte_length(value);
++	while (s < end) {
++		e = memchr(s, ' ', end - s);
++		if (e == NULL)
++			e = end;
++		if (e > s) {
++			if (*n < max)
++				hashes[*n] = css_host_key_hash(s, e - s);
++			(*n)++;
++		}
++		s = e + 1;
++	}
++	dom_string_unref(value);
++	return CSS_OK;
++}
++
+ /* What the marks under __ns_key_children_ordered say (VitaSurf): a
+  * selector read the order or presence of the element's children, and a
+  * :has() was tried on it, which reads its children too. */
+@@ -3511,7 +3557,9 @@ static css_error node_is_pseudo(void *pw, void *node, lwc_string *name,
+ 	(void)pw;
+ 	*match = false;
+ 
+-	if (pseudo_named(name, "-vita-host")) {
++	if (pseudo_named(name, "-vita-light")) {
++		*match = true;
++	} else if (pseudo_named(name, "-vita-host")) {
+ 		/* a shadow host, as the rewrite of its shadow tree's rules
+ 		 * names it (VitaSurf) */
+ 		dom_document_fragment *root = NULL;
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index 1968841..a9bf308 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -74,6 +74,12 @@ css_error node_is_visited(void *pw, void *node, bool *match);
+  */
+ void nscss_clear_node_data(dom_node *n);
+ 
++/**
++ * A shadow host is being given the keys of its sheets, in data-vs-s
++ * (VitaSurf): selection reads them from now on.
++ */
++void nscss_host_keys_used(void);
++
+ /**
+  * The tree a node is in, as the cascade keeps rules to trees (VitaSurf):
+  * the shadow root at the top of it, unreferenced, or NULL for the
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 7355049..559cd44 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -8523,6 +8523,8 @@ static int keyed_element(const struct keyed_table *t, dom_node *n)
+ 	return hit;
+ }
+ 
++static void keyed_forget_under(html_content *c, dom_node *n);
++
+ /** Gather the elements with a key, in document order, from n down
+  * through the elements that have boxes; false once there are more than
+  * max. */
+@@ -8642,6 +8644,14 @@ enum box_restyle box_restyle_keyed(html_content *c,
+ 		free(deep);
+ 		return BOX_RESTYLE_SAME;
+ 	}
++	/* A class given to an element while no rule asked about it left the
++	   filters of ancestors' names under it as they were, and a rule of
++	   the new sheets that asks was refused by them (VitaSurf). */
++	if (c->names_stale) {
++		c->names_stale = false;
++		nscss_clear_node_data((dom_node *) root);
++		keyed_forget_under(c, (dom_node *) root);
++	}
+ 	/* what is in a state a rule asks for, and its ancestors, which
+ 	   :hover, :active and :focus-within match too; ancestors first */
+ 	if (t.state) {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 1565185..68406e6 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -10336,6 +10336,10 @@ content_done:
+ 
+ 		/* what a sheet could key on */
+ 		html_reach_change_make(&rc, ch, now);
++		if (strcasecmp(name, "class") == 0 ||
++				strcasecmp(name, "id") == 0 ||
++				strcasecmp(name, "data-vs-s") == 0)
++			c->names_stale = true;
+ 
+ 		/* A :has() asking about it is answered again by the
+ 		 * element's ancestors, or its earlier siblings, and when it
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 17632c6..52b148b 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -224,6 +224,10 @@ typedef struct html_content {
+ 	/** html_dynamic_reflow is scheduled: restyled boxes wait to be
+ 	 * laid out again until the pointer rests (VitaSurf) */
+ 	bool dynamic_reflow_pending;
++	/** an element's class, id or shadow keys changed since the filters
++	 * of ancestors' names libcss keeps were made (VitaSurf); a sheet
++	 * that asks about them later has them made again */
++	bool names_stale;
+ 	/** a restyle built boxes for an element it showed (VitaSurf):
+ 	 * they have no place until the tree is laid out, so that cannot
+ 	 * wait for the pointer to rest */

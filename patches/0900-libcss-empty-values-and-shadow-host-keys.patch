@@ -1,0 +1,312 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 61228da..2ef4e2c 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -109,6 +109,9 @@ enum css_order_read {
+ 	CSS_ORDER_FOLLOWING = 16
+ };
+ 
++/** The hash of a shadow host's key, as node_host_keys gives it. */
++uint32_t css_host_key_hash(const char *key, size_t len);
++
+ typedef struct css_select_handler {
+ 	/** ABI version of this structure */
+ 	uint32_t handler_version;
+@@ -341,6 +344,17 @@ typedef struct css_select_handler {
+ 	 */
+ 	css_error (*node_tree_scope)(void *pw, void *node, void **scope);
+ 
++	/**
++	 * The keys a shadow host holds in its data-vs-s attribute
++	 * (VitaSurf), each hashed by css_host_key_hash: which shadow
++	 * trees' sheets are its own. They go into the filter of ancestors'
++	 * names, so a rule of another component is passed by before
++	 * anything is walked. \a n is how many there are, of which the
++	 * first \a max are written.
++	 */
++	css_error (*node_host_keys)(void *pw, void *node, uint32_t *hashes,
++			uint32_t max, uint32_t *n);
++
+ 	/**
+ 	 * What a selector read of \a node's place, or of its children
+ 	 * (VitaSurf), as css_order_read bits: a sibling combinator or a
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 041317e..c7ceafb 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -3641,7 +3641,7 @@ static const char *const known_classes[] = {
+ 	"future", "has-slotted", "xr-overlay",
+ 	/* a shadow host, as the shadow tree's own rules name it once
+ 	   rewritten (VitaSurf) */
+-	"-vita-host", NULL
++	"-vita-host", "-vita-light", NULL
+ };
+ 
+ static const char *const known_class_functions[] = {
+@@ -5147,6 +5147,8 @@ static void markHostCompounds(css_selector *subject)
+ 				s->data.cross = 1;
+ 				subject->data.host_rule = 1;
+ 			}
++			if (detailIs(d, "-vita-light"))
++				s->data.light = 1;
+ 			/* X::part(a), rewritten as X :-vita-part(a): the
+ 			 * step to X is to the host the part belongs to */
+ 			if (detailIs(d, "-vita-part") &&
+diff --git a/src/parse/properties/utils.h b/src/parse/properties/utils.h
+index 58515e7..87a1689 100644
+--- a/src/parse/properties/utils.h
++++ b/src/parse/properties/utils.h
+@@ -13,7 +13,8 @@
+ static inline bool is_css_inherit(css_language *c, const css_token *token)
+ {
+ 	bool match;
+-	return ((token->type == CSS_TOKEN_IDENT) &&
++	return ((token != NULL) &&
++		(token->type == CSS_TOKEN_IDENT) &&
+ 		(lwc_string_caseless_isequal(
+ 			token->idata, c->strings[INHERIT],
+ 			&match) == lwc_error_ok && match));
+@@ -23,7 +24,9 @@ static inline enum flag_value get_css_flag_value(
+ 		css_language *c,
+ 		const css_token *token)
+ {
+-	if (token->type == CSS_TOKEN_IDENT) {
++	/* NULL at the end of a value with nothing more in it (VitaSurf):
++	 * a comma or a missing word there had stopped the browser */
++	if (token != NULL && token->type == CSS_TOKEN_IDENT) {
+ 		bool match;
+ 
+ 		if (lwc_string_caseless_isequal(
+diff --git a/src/select/hash.c b/src/select/hash.c
+index 1d8a06b..7d77f47 100644
+--- a/src/select/hash.c
++++ b/src/select/hash.c
+@@ -1366,6 +1366,16 @@ lwc_string *_id_name(const css_selector *selector)
+ }
+ 
+ 
++/* exported interface documented in libcss/select.h */
++uint32_t css_host_key_hash(const char *key, size_t len)
++{
++	uint32_t h = 0x811c9dc5;
++
++	while (len-- > 0)
++		h = (h ^ (uint8_t) *key++) * 0x01000193;
++	return h;
++}
++
+ /**
+  * Add a selector detail to the bloom filter, if the detail is relevant.
+  *
+@@ -1397,6 +1407,22 @@ static inline void _chain_bloom_add_detail(
+ 		}
+ 		break;
+ 
++	case CSS_SELECTOR_ATTRIBUTE_INCLUDES:
++		/* the host a shadow tree's rule is for, by its key
++		 * (VitaSurf): reddit.com has 81 components' sheets in one
++		 * index, and each rule of each walked an element's
++		 * ancestors to find that it was another component's */
++		if (d->value_type == CSS_SELECTOR_DETAIL_VALUE_STRING &&
++				d->value.string != NULL &&
++				lwc_string_length(d->qname.name) == 9 &&
++				memcmp(lwc_string_data(d->qname.name),
++					"data-vs-s", 9) == 0) {
++			css_bloom_add_hash(bloom, css_host_key_hash(
++					lwc_string_data(d->value.string),
++					lwc_string_length(d->value.string)));
++		}
++		break;
++
+ 	default:
+ 		break;
+ 	}
+diff --git a/src/select/select.c b/src/select/select.c
+index f56d2a8..8c36293 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -1676,6 +1676,32 @@ css_error css_select_default_style(css_select_ctx *ctx,
+ }
+ 
+ 
++/** Add the keys a shadow host holds to a bloom filter (VitaSurf). */
++static css_error css__bloom_add_host_keys(void *node,
++		css_select_handler *handler, void *pw, css_bloom *bloom)
++{
++	uint32_t keys[32], n = 0, i;
++	css_error error;
++
++	if (handler->node_host_keys == NULL) {
++		n = N_ELEMENTS(keys) + 1;
++	} else {
++		error = handler->node_host_keys(pw, node, keys,
++				N_ELEMENTS(keys), &n);
++		if (error != CSS_OK)
++			return error;
++	}
++	if (n > N_ELEMENTS(keys)) {
++		/* not known: a filter that refuses nothing */
++		for (i = 0; i < CSS_BLOOM_SIZE; i++)
++			bloom[i] = ~0;
++		return CSS_OK;
++	}
++	for (i = 0; i < n; i++)
++		css_bloom_add_hash(bloom, keys[i]);
++	return CSS_OK;
++}
++
+ /**
+  * Get a bloom filter for the parent node
+  *
+@@ -1732,7 +1758,7 @@ static css_error css__bloom_add_node(void *node,
+ 			lwc_string_unref(classes[i]);
+ 		}
+ 	}
+-	return CSS_OK;
++	return css__bloom_add_host_keys(node, handler, pw, bloom);
+ }
+ 
+ /**
+@@ -1896,6 +1922,11 @@ static css_error css__create_node_bloom(
+ 		}
+ 	}
+ 
++	error = css__bloom_add_host_keys(state->node, state->handler,
++			state->pw, bloom);
++	if (error != CSS_OK)
++		goto cleanup;
++
+ 	/* Merge parent bloom into node bloom */
+ 	css_bloom_merge(state->node_data->bloom, bloom);
+ 	*node_bloom = bloom;
+@@ -4562,6 +4593,71 @@ static void update_reject_cache(css_select_state *state,
+ 	state->next_reject--;
+ }
+ 
++/**
++ * Match the host a shadow tree's rule names, left of a descendant or child
++ * combinator (VitaSurf): the host of the tree \a node is in, and no
++ * element of that tree, as what a host holds in the page's own tree is
++ * not its shadow tree's to style; for ::slotted(), whose compound has
++ * :-vita-light, the element \a node is itself a child of. The way up to
++ * the host is found once for the element selected for.
++ */
++static css_error match_host_combinator(css_select_ctx *ctx,
++		const css_selector *s, css_select_state *state, void *node,
++		void **next_node)
++{
++	const css_selector *host = s->combinator;
++	bool child = s->data.comb == CSS_COMBINATOR_PARENT, match = false;
++	void *n = node, *up = NULL;
++	css_error error;
++
++	*next_node = NULL;
++	if (host->data.light || child) {
++		error = state->handler->parent_node(state->pw, n, &up);
++		if (error != CSS_OK)
++			return error;
++		if (host->data.light)
++			n = up;
++		else if (up != NULL)
++			return CSS_OK;
++	}
++	if (!host->data.light) {
++		if (node == state->node && state->node_host_known) {
++			n = state->node_host;
++		} else {
++			do {
++				up = NULL;
++				error = state->handler->parent_node(state->pw,
++						n, &up);
++				if (error != CSS_OK)
++					return error;
++				if (up != NULL)
++					n = up;
++			} while (up != NULL);
++			error = state->handler->parent_node_cross(state->pw,
++					n, &up);
++			if (error != CSS_OK)
++				return error;
++			n = up;
++			if (node == state->node) {
++				state->node_host = n;
++				state->node_host_known = true;
++			}
++		}
++	}
++	if (n == NULL)
++		return CSS_OK;
++	if (host->data.qname.name != ctx->str.universal) {
++		error = state->handler->node_has_name(state->pw, n,
++				&host->data.qname, &match);
++		if (error != CSS_OK || !match)
++			return error;
++	}
++	error = match_details(ctx, n, &host->data, state, &match, NULL);
++	if (error == CSS_OK && match)
++		*next_node = n;
++	return error;
++}
++
+ /** Find the element one combinator takes a chain to, further from \a node:
+  * from the element one of the same combinator found before, the next it
+  * would have found (VitaSurf). */
+@@ -4570,6 +4666,13 @@ static css_error match_one_combinator(css_select_ctx *ctx,
+ 		bool may_optimise, bool *rejected, void **next_node)
+ {
+ 	*rejected = false;
++	if (s->combinator->data.cross &&
++			(s->data.comb == CSS_COMBINATOR_ANCESTOR ||
++			 s->data.comb == CSS_COMBINATOR_PARENT) &&
++			state->handler->parent_node_cross != NULL) {
++		*rejected = true;
++		return match_host_combinator(ctx, s, state, node, next_node);
++	}
+ 	if (s->data.comb == CSS_COMBINATOR_PART)
+ 		return match_part_combinator(ctx, s, state, node, next_node);
+ 	if (s->combinator->data.qname.name != ctx->str.universal)
+diff --git a/src/select/select.h b/src/select/select.h
+index 52ef1ab..19f8882 100644
+--- a/src/select/select.h
++++ b/src/select/select.h
+@@ -276,6 +276,10 @@ typedef struct css_select_state {
+ 	/* and the tree the node is in, asked once */
+ 	void *node_scope;
+ 	bool node_scope_known;
++	/* the host of the shadow tree the node is in, NULL for none, once
++	 * a rule of a shadow tree has asked (VitaSurf) */
++	void *node_host;
++	bool node_host_known;
+ 
+ 	prop_state props[CSS_N_PROPERTIES][CSS_PSEUDO_ELEMENT_COUNT];
+ } css_select_state;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index bcf15cd..24f99a3 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2091,6 +2091,7 @@ css_error css__stylesheet_selector_detail_init(css_stylesheet *sheet,
+ 	detail->value_type = value_type;
+ 	detail->negate = negate;
+ 	detail->cross = 0;
++	detail->light = 0;
+ 	detail->host_rule = 0;
+ 
+ 	return CSS_OK;
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index 232daea..a3f1e5f 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -100,7 +100,12 @@ typedef struct css_selector_detail {
+ 		      * shadow host with :-vita-host, so the rule is a
+ 		      * shadow tree's own and not kept to one tree by
+ 		      * the cascade (VitaSurf) */
+-		     host_rule  : 1;
++		     host_rule  : 1,
++		     /** on a compound's first detail: with cross, the
++		      * element left of it is a child of the host in the
++		      * page's tree, as ::slotted() has it, by
++		      * :-vita-light (VitaSurf) */
++		     light      : 1;
+ } css_selector_detail;
+ 
+ struct css_selector {

@@ -183,3 +183,7 @@ As browsers' sheets have it: every form control has `line-height: normal`, `text
 ### Attributes no sheet reads (patch 0892)
 
 libcss keeps the `data-*` and `aria-*` names that any sheet parsed so far reads, in a selector or in `content`'s `attr()` (`css_attribute_read`; past 4,096 of them, or for any other name, the answer is always yes). A script's write of one that no sheet reads is no change to the page (`attr_shows_nowhere` in `qjs.c`): nothing is journalled and the boxes' styles stay good. CNN's analytics reads each link's text and then sets `data-zjs-*` on it, and every `innerText` had selected the link, what is in it and all above it again: 13.5 s of 362 reads on the Vita, 3.3 s after. A script that goes on reading text while other changes wait has them put on the page at its 8th, 64th and 512th read (`shown_catch_up`), for the boxes to answer the rest. A sheet that comes later restyles what it can style itself. Tests: `tests/layout/unread-attrs.html`, `tests/bench/inner-text-tagging.html`.
+
+### Values with nothing in them (patch 0900)
+
+Tailwind 4 writes `font-variant-numeric: var(--tw-ordinal,) var(--tw-slashed-zero,) ...`, which is no words at all when none of them is set, and libcss read the word after the end and crashed (weather.com, x.com). `is_css_inherit` and `get_css_flag_value` take the NULL at the end of a value; a property's parser that reads a token itself has to as well. `tests/css/empty-value.html`.

@@ -23541,6 +23541,8 @@ static JSValue win_vita_quiet_attr(JSContext *ctx, JSValueConst this_val,
 	key = to_dom_string(name);
 	if (value != NULL)
 		val = to_dom_string(value);
+	if (strcmp(name, "data-vs-s") == 0)
+		nscss_host_keys_used();
 	if (key != NULL) {
 		dom_element_get_attribute(node, key, &old);
 		if (val != NULL ? !(old != NULL &&

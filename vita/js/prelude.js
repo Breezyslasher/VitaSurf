@@ -5483,8 +5483,15 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){return c
    e=closeAt(s,x+9,'(',')');
    if(e>0){
     var hp=/^:host(\([^)]*\))?/.exec(s),arg=s.slice(x+10,e).replace(/^\s+|\s+$/g,'')||'*';
-    s=(hp?hp[0]:'')+' > '+arg+'[slot="'+m[1]+'"]'+s.slice(e+1);
+    /* a child of the host in the page's tree: :-vita-light says so */
+    s=(hp?hp[0]:'')+':-vita-light > '+arg+'[slot="'+m[1]+'"]'+s.slice(e+1);
     if(!hp)return tag+s;}}
+  /* ::slotted(X), slot::slotted(X) and :host(Y) ::slotted(X): the same,
+     in any slot; behind any other compound it is left matching nothing */
+  else if(x>=0&&(m=/^(:host(?:\([^()]*\))?)?\s*(?:>\s*)?(?:slot|\*)?$/.exec(s.slice(0,x)))&&
+     (e=closeAt(s,x+9,'(',')'))>0){
+   s=(m[1]||'')+':-vita-light > '+(s.slice(x+10,e).trim()||'*')+s.slice(e+1);
+   if(!m[1])return tag+s;}
   if(s.indexOf('::slotted(')>=0)
    s=s.replace(/[^\s>+~]*::slotted\(/g,function(){return ' ::slotted(';});
   while((x=s.indexOf('::slotted('))>=0){
