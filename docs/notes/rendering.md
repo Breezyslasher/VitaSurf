@@ -358,3 +358,9 @@ the outer queue cannot be reached, so there a full list means the new shadow
 is plotted and not kept. **Any cache of bitmaps drawn during a redraw needs
 one of the two: a flush right after the plot (as the cut pictures have), or a
 list like this one.**
+
+## Boxes behind in a context painted aside, and underlines (patch 0932)
+
+A stacking context's boxes with a negative `z-index` are painted by it before its children (`html_z_paint_negatives`). A context whose children are painted into a bitmap, to be cut to its rounded corners, is given a list of its own for that drawing with none in it, and they were left out: the glow behind the picture at the top of firefox.com. `html_composite_boxes_draw` paints the context's own first. `tests/paint/clipped-behind.html`.
+
+An underline goes on under the space after a word but not at a line's end, which is now looked for past the ends of inline elements (`html_text_ends_line`): a link with a line break before its `</a>` had a tail. `tests/paint/underline-ends.html`.

@@ -1,0 +1,61 @@
+<!DOCTYPE html><meta charset=utf-8><title>Boxes behind, in a box that clips to rounded corners</title>
+<!-- A box with a negative z-index is painted first by the stacking context it is in. A context whose children are painted aside, to be cut to its rounded corners, left it out.
+     The points and colours are Chrome's. -->
+<!-- painted: 70,85=#ffaa00 149,26=#390000 104,87=#ffaa00 131,90=#ffaa00 26,87=#ffaa00 13,117=#ffaa00
+  130,43=#009a19 69,34=#00a509 131,60=#209350 48,39=#009f11 48,76=#ffaa00 109,104=#ffaa00
+  272,25=#380000 180,98=#ffaa00 188,45=#03981f 206,114=#8ea4ce 278,43=#009a19 180,55=#179441
+  232,82=#4d938d 179,22=#350000 198,86=#ffaa00 286,95=#6596aa 168,61=#239353 249,71=#379271
+  417,116=#aabbcc 377,91=#528e9c 386,75=#338c74 349,65=#248f5b 315,38=#00a010 350,81=#438e86
+  442,91=#4f8d9a 416,17=#aabbcc 367,101=#6692b1 322,90=#57919d 377,63=#1d8e52 363,23=#360000
+  514,46=#00961e 569,90=#ffaa00 569,106=#ffaa00 595,57=#1b9447 488,52=#0a9231 586,22=#350000
+  542,113=#ffaa00 469,118=#ffaa00 531,51=#0c9430 498,16=#300000 513,96=#ffaa00 547,92=#ffaa00
+  706,106=#7c9cc0 629,107=#ffaa00 730,18=#310000 645,105=#7c9dbf 672,106=#7e9ec0 714,31=#00a803
+  717,14=#2f0000 745,119=#91a3d3 700,95=#6697ab 703,25=#380000 613,53=#13943a 622,90=#ffaa00
+  879,61=#aabbcc 863,35=#aabbcc 860,118=#aabbcc 898,54=#aabbcc 837,14=#2f0000 798,44=#00981a
+  822,91=#528f9c 855,64=#aabbcc 790,15=#2f0000 807,104=#6c94b8 869,83=#aabbcc 829,110=#7395c1
+  84,171=#ffddff 54,151=#bcb8f1 53,239=#320000 98,164=#d7ccf7 33,175=#ffddff 17,209=#aabbcc
+  66,141=#ffaa00 72,227=#290000 122,181=#ffddff 139,184=#ffddff 77,196=#ffddff 43,156=#bdb8f4
+  177,168=#f6e9f8 181,145=#ffaa00 279,204=#aabbcc 238,216=#aabbcc 269,238=#320000 168,218=#aabbcc
+  291,140=#babaec 192,238=#310000 223,175=#ffddff 203,172=#ffddff 287,242=#360000 207,144=#cbc7f1
+  312,158=#cec5f5 366,209=#aabbcc 351,223=#250000 332,228=#290000 323,152=#c4bff3 387,246=#390000
+  400,187=#aabbcc 414,186=#aabbcc 420,152=#aabbcc 430,226=#aabbcc 369,147=#b0afed 320,221=#240000
+  567,206=#aabbcc 549,206=#aabbcc 579,141=#ffaa00 526,144=#ffaa00 528,248=#3a0000 514,245=#380000
+  558,154=#d2caf4 474,244=#360000 549,147=#ffaa00 462,233=#2d0000 479,157=#bdb6f4 493,160=#c4bdf6
+  647,159=#e9def7 689,207=#aabbcc 622,180=#ffddff 610,209=#aabbcc 744,176=#ffddff 619,218=#aabbcc
+  720,223=#250000 738,239=#330000 660,180=#ffddff 711,144=#c5c1f0 697,156=#dcd3f6 638,245=#380000
+  852,229=#aabbcc 804,210=#aabbcc 835,173=#ffddff 870,157=#aabbcc 766,213=#aabbcc 813,204=#aabbcc
+  882,218=#aabbcc 760,159=#ccc4f6 773,174=#ffddff 784,221=#230000 815,177=#ffddff 836,145=#a5a7eb
+  91,309=#ffaa00 50,315=#ffaa00 23,313=#ffaa00 91,273=#440000 131,368=#ffaa00 47,330=#ffaa00
+  36,376=#bbb5f3 70,312=#ffaa00 43,277=#440000 149,327=#ffaa00 79,378=#ccc4f6 28,292=#ffaa00
+  239,354=#b6b9e8 184,274=#440000 194,293=#ffaa00 161,362=#ffaa00 221,372=#dbd2f5 249,329=#839fc6
+  217,315=#6897ab 207,326=#7e9fc2 169,345=#ffaa00 168,326=#ffaa00 269,271=#440000 230,344=#a2addc
+  337,337=#889fce 423,379=#aabbcc 429,315=#aabbcc 338,375=#c3bcf4 322,313=#5d93a4 319,355=#abb0e5
+  446,336=#7c96c9 402,348=#aabbcc 405,282=#aabbcc 434,325=#aabbcc 356,297=#3b8e7c 355,278=#440000
+  472,282=#1c8e50 517,330=#ffaa00 567,304=#ffaa00 573,335=#ffaa00 539,365=#ffaa00 486,297=#ffaa00
+  591,362=#ffaa00 581,277=#1a9446 561,273=#119439 505,376=#c5bef4 493,364=#ffaa00 499,283=#218f55
+  697,281=#229353 662,360=#c2c0ec 699,373=#d6cef4 610,338=#ffaa00 678,345=#a4aede 645,277=#1b9447
+  710,271=#0e9532 745,279=#1c914b 649,377=#e5daf6 722,328=#7e9dc3 742,332=#849ec8 726,293=#399175
+  829,352=#96a1df 842,307=#aabbcc 821,339=#849acf 764,329=#7c9bc3 876,296=#aabbcc 823,297=#378c79
+  892,341=#aabbcc 806,347=#94a2db 776,274=#0f9238 797,309=#519099 789,360=#adafe9 860,286=#aabbcc
+  116,478=#eeeeff 100,477=#eeeeff 31,501=#eeeeff 122,416=#ffddff 24,403=#ffddff 83,458=#eeeeff
+  16,472=#eeeeff 67,496=#eeeeff 49,441=#eeeeff 142,427=#eeeeff 46,424=#eeeeff 14,434=#eeeeff
+  253,431=#eeeeff 248,505=#eeeeff 221,460=#eeeeff 179,482=#eeeeff 212,430=#eeeeff 253,405=#ffddff
+  288,450=#eeeeff 200,477=#eeeeff 240,408=#ffddff 249,416=#ffddff 185,413=#ffddff 265,428=#eeeeff
+  394,404=#aabbcc 417,426=#eeeeff 337,438=#eeeeff 444,476=#eeeeff 355,405=#ffddff 362,431=#eeeeff
+  436,461=#eeeeff 417,506=#eeeeff 362,474=#eeeeff 316,485=#eeeeff 369,449=#eeeeff 386,475=#eeeeff
+  558,430=#eeeeff 501,498=#eeeeff 507,459=#eeeeff 598,435=#eeeeff 533,432=#eeeeff 551,451=#eeeeff
+  548,498=#eeeeff 599,462=#eeeeff 582,456=#eeeeff 480,456=#eeeeff 475,507=#eeeeff 481,479=#eeeeff
+  612,483=#eeeeff 662,448=#eeeeff 699,440=#eeeeff 684,463=#eeeeff 720,446=#eeeeff 645,485=#eeeeff
+  668,495=#eeeeff 747,437=#eeeeff 680,490=#eeeeff 711,464=#eeeeff 706,502=#eeeeff 676,445=#eeeeff
+  847,491=#eeeeff 782,400=#ffddff 882,501=#eeeeff 839,426=#eeeeff 895,453=#eeeeff 863,463=#eeeeff
+  862,496=#eeeeff 850,436=#eeeeff 890,488=#eeeeff 790,408=#ffddff 764,483=#eeeeff 855,472=#eeeeff -->
+<style>body{margin:0;background:#eef}
+.s{position:relative;z-index:1;contain:paint;border-end-start-radius:40px;border-end-end-radius:40px;background-image:linear-gradient(#200 0,#400 40px,#400 calc(100% - 40px),#fdf calc(100% - 40px));height:200px;width:400px;padding:10px;box-sizing:border-box}
+.m{position:relative;margin-top:60px;height:100px}
+.m::before{content:"";position:absolute;inset-block:-40px 0;inset-inline:-50vw;z-index:-1;background:radial-gradient(50% 90% at 50% 100%,#fff1f8 0,rgba(255,241,248,0) 100%) bottom /min(2000px,100%) 100% no-repeat,linear-gradient(180deg,#0a0 0,#00f 100%)}
+.i{width:50%;height:80px;background:#fa0;display:block}</style>
+<div style="display:grid;grid-template-columns:420px 420px;gap:20px;position:relative;z-index:0;background:#abc">
+<div class=s><div class=m><div class=i></div></div></div>
+<div class=s style="contain:none;overflow:hidden"><div class=m><div class=i></div></div></div>
+<div class=s style="contain:none"><div class=m style="overflow:hidden"><div class=i></div></div></div>
+<div class=s><div><div class=m><img class=i></div></div></div></div>

@@ -14181,6 +14181,10 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	guit->misc->schedule(-1, relayout_callback, thread);
 	thread->relayout_pending = false;
 	relayout_callback(thread);
+	/* a sheet switched on or off, once the boxes are the document's */
+	if (thread->htmlc != NULL && thread->htmlc->layout != NULL &&
+	    thread->htmlc->cascade_changed && !thread->dom_dirty)
+		html_css_cascade_flush(thread->htmlc);
 	if (thread->htmlc != NULL && thread->htmlc->layout != NULL)
 		html_containers_flush(thread->htmlc);
 	thread->flushing = false;
@@ -19847,6 +19851,8 @@ static void set_index(JSContext *ctx, JSValue arr, int i, int v)
  */
 static const css_select_results *select_without_box(jsthread *thread,
 		struct dom_node *node);
+static uint8_t used_display(jsthread *thread, struct dom_node *node,
+		const css_computed_style *s, bool pseudo, bool *item);
 static const css_unit_ctx *fresh_uctx(jsthread *thread,
 		struct dom_node *node, css_unit_ctx *local);
 
@@ -20012,7 +20018,8 @@ static JSValue win_vita_style(JSContext *ctx, JSValueConst this_val,
 
 	arr = JS_NewArray(ctx);
 	set_index(ctx, arr, 0, px);
-	set_index(ctx, arr, 1, (int)css_computed_display_static(style));
+	set_index(ctx, arr, 1, (int)used_display(thread, node, style, false,
+						 NULL));
 	set_index(ctx, arr, 2, (int)css_computed_visibility(style));
 
 	/*
@@ -20945,6 +20952,116 @@ static int style_read_scopes(struct dom_node *node, void **out, int max)
 	if (n != NULL)
 		dom_node_unref(n);
 	return count;
+}
+
+/** The style of what an element's box is in, if it is at hand: its parent's,
+ * past any with display: contents. */
+static const css_computed_style *style_around(jsthread *thread,
+		struct dom_node *node)
+{
+	const css_computed_style *s = NULL;
+	bool boxes = layout_current(thread) && !style_stale(thread);
+	struct dom_node *n = dom_node_ref(node), *up;
+
+	while (s == NULL && n != NULL) {
+		struct dom_node *host;
+		struct box *b;
+
+		up = NULL;
+		dom_node_get_parent_node(n, &up);
+		dom_node_unref(n);
+		n = up;
+		if (n == NULL)
+			break;
+		host = shadow_host_of(n);
+		if (host != NULL) {
+			dom_node_unref(n);
+			n = host;
+		}
+		b = boxes ? box_for_node(n) : NULL;
+		if (b != NULL) {
+			s = b->style;
+		} else {
+			struct style_memo *m = style_memo_find(thread, n);
+
+			if (m != NULL)
+				s = m->res->styles[CSS_PSEUDO_ELEMENT_NONE];
+		}
+		if (s != NULL && css_computed_display_static(s) ==
+				CSS_DISPLAY_CONTENTS)
+			s = NULL;
+	}
+	if (n != NULL)
+		dom_node_unref(n);
+	return s;
+}
+
+/**
+ * The display an element's box has, which is what getComputedStyle gives
+ * (VitaSurf): a float, a box out of the flow and an item of a flex or grid
+ * container are blocks of their kind, whatever they were given. It had been
+ * what they were given.
+ *
+ * \param item  set to whether it is an item of such a container, or NULL
+ */
+static uint8_t used_display(jsthread *thread, struct dom_node *node,
+		const css_computed_style *s, bool pseudo, bool *item)
+{
+	uint8_t display = css_computed_display(s, false);
+	uint8_t pos = css_computed_position(s);
+	const css_computed_style *in;
+	bool of = false;
+
+	if (item != NULL)
+		*item = false;
+	if (display == CSS_DISPLAY_NONE || display == CSS_DISPLAY_CONTENTS)
+		return display;
+	if (pos != CSS_POSITION_ABSOLUTE && pos != CSS_POSITION_FIXED) {
+		in = pseudo ? NULL : style_around(thread, node);
+		if (pseudo) {
+			/* a ::before is in the element itself */
+			struct box *b = layout_current(thread) ?
+					box_for_node(node) : NULL;
+			struct style_memo *m = style_memo_find(thread, node);
+
+			in = m != NULL ? m->res->styles[
+					CSS_PSEUDO_ELEMENT_NONE] :
+					b != NULL ? b->style : NULL;
+		}
+		if (in != NULL) {
+			uint8_t d = css_computed_display_static(in);
+
+			of = d == CSS_DISPLAY_FLEX ||
+					d == CSS_DISPLAY_INLINE_FLEX ||
+					d == CSS_DISPLAY_GRID ||
+					d == CSS_DISPLAY_INLINE_GRID;
+		}
+	}
+	if (item != NULL)
+		*item = of;
+	if (of)
+		return css_computed_display(s, true);
+	/* a form control is an inline-block, which here is an inline with a
+	 * control in it */
+	if (display == CSS_DISPLAY_INLINE && !pseudo) {
+		dom_string *name = NULL;
+		bool control = false;
+
+		if (dom_node_get_node_name(node, &name) == DOM_NO_ERR &&
+		    name != NULL) {
+			static const char *const tags[] = { "INPUT", "BUTTON",
+				"SELECT", "TEXTAREA", "METER", "PROGRESS" };
+			size_t i;
+
+			for (i = 0; i < sizeof(tags) / sizeof(tags[0]); i++)
+				control |= strcasecmp(dom_string_data(name),
+						tags[i]) == 0;
+			dom_string_unref(name);
+		}
+		if (control)
+			return CSS_DISPLAY_INLINE_BLOCK;
+	}
+	return display;
 }
 
 static const css_select_results *select_without_box(jsthread *thread,
@@ -22026,15 +22143,11 @@ static bool sm_size_stands(jsthread *thread, struct dom_node *node,
 
 	if (display == CSS_DISPLAY_NONE)
 		return true;
-	if (display == CSS_DISPLAY_INLINE && layout_current(thread))
-		in = box_for_node(node);
-	if ((display == CSS_DISPLAY_INLINE && (in == NULL ||
-			(in->flags & (IS_REPLACED | REPLACE_DIM | IFRAME)) ==
-				0)) ||
+	/* a table is as wide as its cells need */
+	if (display == CSS_DISPLAY_TABLE || display == CSS_DISPLAY_INLINE_TABLE ||
 			(display >= CSS_DISPLAY_TABLE_ROW_GROUP &&
 			 display <= CSS_DISPLAY_TABLE_CAPTION))
 		return false;
-	in = NULL;
 	if (height ? css_computed_max_height(s, &v, &u) !=
 				CSS_MAX_HEIGHT_NONE :
 			css_computed_max_width(s, &v, &u) != CSS_MAX_WIDTH_NONE)
@@ -22332,7 +22445,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	const css_select_results *owned = NULL;
 	css_unit_ctx local_uctx;
 	const char *want = NULL;
-	bool pseudo = false, sides;
+	bool pseudo = false, sides, item = false;
 
 	(void)this_val;
 	if (argc < 1 || thread == NULL || thread->htmlc == NULL)
@@ -22528,7 +22641,8 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	}
 
 	/* where the box is and how it lays out */
-	SM_ENUM("display", sm_display, css_computed_display_static(s));
+	SM_ENUM("display", sm_display, used_display(thread, node, s, pseudo,
+			&item));
 	SM_ENUM("position", sm_position, css_computed_position(s));
 	SM_ENUM("float", sm_float, css_computed_float(s));
 	SM_ENUM("cssFloat", sm_float, css_computed_float(s));
@@ -22619,9 +22733,13 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	 * width and height when there is no up to date box to measure
 	 * (VitaSurf): no box at all, or one from before the style changed.
 	 * A length is its own answer, in px; a percentage or auto needs
-	 * layout, and the prelude answers from the box or with auto.
+	 * layout, and the prelude answers from the box or with auto. An
+	 * inline's does nothing, and is what it was given.
 	 */
-	if (box == NULL) {
+	if (box == NULL || (!item && box->gadget == NULL &&
+			css_computed_display(s, false) == CSS_DISPLAY_INLINE &&
+			(box->flags & (IS_REPLACED | REPLACE_DIM | IFRAME)) ==
+			0)) {
 		css_fixed lv = 0;
 		css_unit lu = CSS_UNIT_PX;
 		uint8_t type = css_computed_width(s, &lv, &lu);
@@ -22648,10 +22766,19 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 			sm_set(ctx, obj, "height", sm_size_word(type));
 		}
 	}
-	sm_len_prop(ctx, obj, "minWidth", s, uctx, css_computed_min_width,
-			CSS_MIN_WIDTH_SET, "auto");
-	sm_len_prop(ctx, obj, "minHeight", s, uctx, css_computed_min_height,
-			CSS_MIN_HEIGHT_SET, "auto");
+	/* auto is a flex or grid item's, and 0 any other's */
+	if (css_computed_min_width_is_auto(s))
+		sm_set(ctx, obj, "minWidth", item ? "auto" : "0px");
+	else
+		sm_len_prop(ctx, obj, "minWidth", s, uctx,
+				css_computed_min_width, CSS_MIN_WIDTH_SET,
+				"0px");
+	if (css_computed_min_height_is_auto(s))
+		sm_set(ctx, obj, "minHeight", item ? "auto" : "0px");
+	else
+		sm_len_prop(ctx, obj, "minHeight", s, uctx,
+				css_computed_min_height, CSS_MIN_HEIGHT_SET,
+				"0px");
 	sm_len_prop(ctx, obj, "maxWidth", s, uctx, css_computed_max_width,
 			CSS_MAX_WIDTH_SET, "none");
 	sm_len_prop(ctx, obj, "maxHeight", s, uctx, css_computed_max_height,
@@ -24052,6 +24179,41 @@ static JSValue win_vita_set_sheet_text(JSContext *ctx, JSValueConst this_val,
 		JS_FreeCString(ctx, text);
 	}
 	return JS_NewBool(ctx, ok);
+}
+
+/*
+ * __vitaSheetState(element, off, media or null): whether script switched an
+ * element's sheet off, and the media list it gave the sheet, null while
+ * that is the element's attribute (VitaSurf).
+ */
+static JSValue win_vita_sheet_state(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	const char *media = NULL;
+
+	(void)this_val;
+	if (thread == NULL || thread->htmlc == NULL || argc < 3) {
+		return JS_FALSE;
+	}
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL) {
+		return JS_FALSE;
+	}
+	if (!JS_IsNull(argv[2]) && !JS_IsUndefined(argv[2])) {
+		media = JS_ToCString(ctx, argv[2]);
+		if (media == NULL) {
+			return JS_EXCEPTION;
+		}
+	}
+	html_css_sheet_state(thread->htmlc, node, JS_ToBool(ctx, argv[1]) > 0,
+			     media);
+	if (media != NULL) {
+		JS_FreeCString(ctx, media);
+	}
+	return JS_TRUE;
 }
 
 /*
@@ -33203,6 +33365,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaSourceExcerpt",
 			  JS_NewCFunction(ctx, win_vita_source_excerpt,
 					  "__vitaSourceExcerpt", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaSheetState",
+			  JS_NewCFunction(ctx, win_vita_sheet_state,
+					  "__vitaSheetState", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaSetSheetText",
 			  JS_NewCFunction(ctx, win_vita_set_sheet_text,
 					  "__vitaSetSheetText", 2));

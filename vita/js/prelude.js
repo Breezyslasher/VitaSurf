@@ -2536,6 +2536,7 @@ function csOffset(cs,s,k){
  if(pos==='relative'||pos==='sticky'){
   a=csMore(s,k);o=csMore(s,CS_OFFSET[k]);
   if(a!=='auto')return csOfBlock(el,k,a);
+  if(pos==='sticky')return 'auto';
   if(o==='auto')return '0px';
   o=csOfBlock(el,k,o);
   return /^-?[\d.]+px$/.test(o)?(-parseFloat(o)||0)+'px':undefined;}
@@ -2888,6 +2889,8 @@ function csCompute(cs,s,k){
  if(CS_KEPT[k]&&el&&el.nodeType===1)return csKept(cs,s,k);
  if(CS_OFFSET[k]&&(v=csOffset(cs,s,k))!==undefined)return v;
  v=csMore(s,k);
+ /* normal is none for a ::before or ::after, which it makes no box of */
+ if(v==='normal'&&k==='content'&&/^::?(before|after)$/.test(s.ps||''))return 'none';
  if(typeof v==='string')return v;
  if(CS_SHORTHAND[k]&&(v=csShorthand(cs,k))!==undefined)return v;
  if(CS_LOGICAL[k]&&(v=csLogical(cs,k))!==undefined)return v;
@@ -3086,7 +3089,8 @@ NV.__vitaMediaChanged=function(){
 function mqText(q){
  return q.split(',').map(function(p){
   return p.toLowerCase().replace(/[\t\n\f\r ]+/g,' ').trim()
-   .replace(/\( /g,'(').replace(/ \)/g,')').replace(/ ?: ?/g,': ');
+   .replace(/\( /g,'(').replace(/ \)/g,')').replace(/ ?: ?/g,': ')
+   .replace(/^all and (?=\()/,'');
  }).join(', ');}
 W.matchMedia=function(q){
  if(arguments.length<1)throw new TypeError("Failed to execute 'matchMedia' on 'Window': 1 argument required, but only 0 present.");
@@ -10758,7 +10762,7 @@ function makeRule(text,sheet,parent){
   var cond=head.slice(name.length+1).trim();
   if(brace>=0&&(name==='media'||name==='supports'||name==='container'||name==='layer'||name==='scope'||name==='document'||name==='starting-style')){
    r=name==='media'?new CSSMediaRule():name==='supports'?new CSSSupportsRule():new CSSGroupingRule();
-   r._head=head;r.conditionText=cond;if(name==='media')r.media=new MediaList(cond);
+   r._head=head;r.conditionText=cond;if(name==='media')r.media=new MediaList(cond,null,r);
    if(name==='layer')r.name=cond;
    r.parentStyleSheet=sheet;r.parentRule=parent;
    r.cssRules=cssSplit(t.slice(brace+1,t.lastIndexOf('}'))).map(function(x){return makeRule(x,sheet,r);});
@@ -10787,23 +10791,52 @@ function rulesDelete(list,index){index=index>>>0;
  if(index>=list.length)throw new DOMException("Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided ("+index+
   ") is outside the range [0, "+list.length+").",'IndexSizeError');
  list.splice(index,1);}
-function MediaList(t){this._m=t?String(t).split(',').map(function(x){return x.trim();}).filter(Boolean):[];}
+/* A sheet's list is its element's media attribute until script writes to
+   it, and from then its own until the attribute is written (VitaSurf): it
+   had been read once, and what script wrote went nowhere. An @media
+   rule's is its condition. */
+function MediaList(t,sheet,rule){this._m=mediaSplit(t);this._sh=sheet||null;this._r=rule||null;
+ this._at=t===undefined?null:t;}
+function mediaSplit(t){return t?mqText(String(t)).split(', ').filter(Boolean):[];}
+function mediaNow(l){
+ var o=l._sh&&l._sh.ownerNode,a;
+ if(o){a=o.getAttribute('media');if(a!==l._at){l._at=a;l._m=mediaSplit(a);l._sh._mt=null;}}
+ return l._m;}
+function mediaWrote(l){
+ var r=l._r;
+ if(l._sh)sheetState(l._sh,l._m.join(', '));
+ else if(r){r.conditionText=l._m.join(', ');r._head='@media '+r.conditionText;sheetDirty(r);}}
 Object.defineProperty(MediaList.prototype,'mediaText',{configurable:true,
- get:function(){return this._m.join(', ');},set:function(v){this._m=String(v).split(',').map(function(x){return x.trim();}).filter(Boolean);}});
-Object.defineProperty(MediaList.prototype,'length',{configurable:true,get:function(){return this._m.length;}});
-MediaList.prototype.item=function(i){return this._m[i]===undefined?null:this._m[i];};
-MediaList.prototype.appendMedium=function(m){this._m.push(String(m));};
-MediaList.prototype.deleteMedium=function(m){this._m=this._m.filter(function(x){return x!==m;});};
+ get:function(){return mediaNow(this).join(', ');},
+ set:function(v){mediaNow(this);this._m=v===null?[]:mediaSplit(v);mediaWrote(this);}});
+Object.defineProperty(MediaList.prototype,'length',{configurable:true,get:function(){return mediaNow(this).length;}});
+MediaList.prototype.item=function(i){var m=mediaNow(this)[i>>>0];return m===undefined?null:m;};
+MediaList.prototype.appendMedium=function(m){
+ var l=mediaNow(this);m=mqText(String(m));
+ if(m===''||l.indexOf(m)>=0)return;
+ this._m=l.concat([m]);mediaWrote(this);};
+MediaList.prototype.deleteMedium=function(m){
+ var l=mediaNow(this),t=mqText(String(m)),k=l.filter(function(x){return x!==t;});
+ if(k.length===l.length)throw new DOMException("Failed to execute 'deleteMedium' on 'MediaList': Failed to delete '"+m+"'.",'NotFoundError');
+ this._m=k;mediaWrote(this);};
 MediaList.prototype.toString=function(){return this.mediaText;};
+/* tell the engine whether a sheet is off, and the media list script gave
+   it, null while it is the attribute's */
+function sheetState(s,media){
+ if(media!==undefined)s._mt=media;
+ if(s._constructed){sheetDirty(s);return;}
+ if(NV.__vitaSheetState&&s.ownerNode)try{NV.__vitaSheetState(s.ownerNode,s._off,s._mt);}catch(e){}}
 var SHEET_NEW={};
 function CSSStyleSheet(opts){
  /* new CSSStyleSheet() makes a constructed sheet; an element's sheet is
     made with SHEET_NEW and its owner */
  var owner=opts===SHEET_NEW?arguments[1]:null;
  this.ownerNode=owner;this.ownerRule=null;this.parentStyleSheet=null;
- this.disabled=false;this.type='text/css';
+ this._off=false;this._mt=null;this.type='text/css';
  this.href=owner&&owner.tagName==='LINK'?owner.href:null;this.title=owner?owner.title||null:null;
- this.media=new MediaList(owner?owner.getAttribute('media'):(opts&&opts.media)||'');
+ var om=opts&&opts.media,o0=!owner&&opts&&!!opts.disabled;
+ this._ml=new MediaList(owner?owner.getAttribute('media'):om instanceof MediaList?om.mediaText:om||'',this);
+ if(o0)this._off=true;
  this._constructed=!owner;this._rules=owner?null:[];this._src=null;this._adopters=[];
  this._pending=null;
  this._ver=0;this._tv=-1;this._tc='';}
@@ -10821,6 +10854,14 @@ Object.defineProperty(CSSStyleSheet.prototype,'cssRules',{configurable:true,get:
    .map(function(x){return makeRule(x,this,null);},this):[];
   this._pending=null;}
  return this._rules;}});
+/* switched off, or its media written, a sheet leaves the cascade at once
+   (VitaSurf): a page's themes are often sheets switched on and off so, and
+   all of them had applied */
+Object.defineProperty(CSSStyleSheet.prototype,'disabled',{configurable:true,enumerable:true,
+ get:function(){return this._off;},
+ set:function(v){v=!!v;if(v===this._off)return;this._off=v;sheetState(this);}});
+Object.defineProperty(CSSStyleSheet.prototype,'media',{configurable:true,enumerable:true,
+ get:function(){return this._ml;},set:function(v){this._ml.mediaText=v;}});
 Object.defineProperty(CSSStyleSheet.prototype,'rules',{configurable:true,get:function(){return this.cssRules;}});
 CSSStyleSheet.prototype.insertRule=function(text,index){return rulesInsert(this.cssRules,this,null,text,index);};
 CSSStyleSheet.prototype.deleteRule=function(index){rulesDelete(this.cssRules,index);sheetDirty(this);};
@@ -10850,10 +10891,11 @@ CSSStyleSheet.prototype._text=function(){
     library adopts the same large sheet in each of hundreds of
     components, which had made the text again from every rule each
     time. Every change goes through sheetDirty, which moves _ver on. */
- if(this.disabled)return '';
+ if(this._constructed&&this._off)return '';
  if(this._constructed&&this._tv===this._ver)return this._tc;
  var t=this._constructed&&this._rules===null&&this._pending!==null?this._pending:
   this.cssRules.map(function(r){return r.cssText;}).join('\n');
+ if(this._constructed&&this._ml.length&&t)t='@media '+this._ml.mediaText+'{'+t+'\n}';
  if(this._constructed){this._tv=this._ver;this._tc=t;}
  return t;};
 var sheetsDirty=[],sheetsFlush=false;
@@ -10884,14 +10926,26 @@ W.CSSRuleList=W.CSSRuleList||function CSSRuleList(){};
 /* connected, in the document's own tree or a shadow tree in it */
 function inDoc(n){for(;n;n=n.parentNode||shadowHost(n))if(n===D)return true;return false;}
 Object.defineProperty(D,'styleSheets',{configurable:true,get:function(){
- var l=D.querySelectorAll('style,link[rel~="stylesheet"]').map(elementSheet);
+ var l=D.querySelectorAll('style,link[rel~="stylesheet"]:not([disabled])').map(elementSheet);
  l.item=function(i){return this[i]||null;};
  return l;}});
 Object.defineProperty(P,'sheet',{configurable:true,get:function(){
  var t=this.tagName;
  if(t!=='STYLE'&&t!=='LINK')return undefined;
- if(t==='LINK'&&!/(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')||''))return null;
+ if(t==='LINK'){
+  if(!/(^|\s)stylesheet(\s|$)/i.test(this.getAttribute('rel')||''))return null;
+  /* a disabled link has none, and another once it is not (VitaSurf) */
+  if(this.hasAttribute('disabled')){sheetOf.delete(this);return null;}}
  return inDoc(this)?elementSheet(this):null;}});
+/* a STYLE's disabled is its sheet's, not an attribute (VitaSurf) */
+(function(){
+ var d=Object.getOwnPropertyDescriptor(P,'disabled'),get=d.get,set=d.set;
+ d.get=function(){if(this.tagName==='STYLE'){var s=this.sheet;return !!s&&s.disabled;}
+  return get.call(this);};
+ d.set=function(v){if(this.tagName==='STYLE'){var s=this.sheet;if(s)s.disabled=v;return;}
+  if(v&&this.tagName==='LINK')sheetOf.delete(this);
+  set.call(this,v);};
+ Object.defineProperty(P,'disabled',d);})();
 /* adoptedStyleSheets (VitaSurf): the document's are one sheet the engine
    reads from a <style> that is never put in the document; a shadow
    root's are <style> elements inside it, scoped as its own are. */
@@ -16643,9 +16697,9 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(W.CSSStyleDeclaration,null,['_own','_e','_cs']);
  slots(W.CSSRule,['parentRule','parentStyleSheet'],['_head','_sel']);
  slots(W.CSSStyleRule,['style'],null);
- slots(W.MediaList,null,['_m']);
- slots(W.CSSStyleSheet,['ownerNode','ownerRule','parentStyleSheet','disabled',
-  'type','href','title','media'],['_adopters','_constructed','_pending',
+ slots(W.MediaList,null,['_at','_m','_r','_sh']);
+ slots(W.CSSStyleSheet,['ownerNode','ownerRule','parentStyleSheet',
+  'type','href','title'],['_adopters','_ml','_mt','_off','_constructed','_pending',
   '_rules','_src','_tc','_tv','_ver']);
  slots(W.MutationRecord,['type','target','addedNodes','removedNodes',
   'previousSibling','nextSibling','attributeName','attributeNamespace',

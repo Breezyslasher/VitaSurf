@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<!-- revert-layer goes back to what the layers before give, and to the rules when a style attribute says it. It was not known, so firefox.com's sheet took this browser for one with no cascade layers and laid its fallback over everything. The expected lines are Chrome's. -->
+<meta charset=utf-8>
+<script>var out=[];function note(s){if(!/table-cell$/.test(s))out.push(s);}</script>
+<style>body{width:700px}
+@layer a,b,c;
+@layer a{.t{color:red;width:10px;margin:1px;--v:a;padding:5px;border:1px solid red}#i1{color:rgb(1,1,1)}}
+@layer b{.t{color:green;width:20px;margin:2px;--v:b;height:7px}.t.r1{color:revert-layer}.t.r2{color:revert-layer;width:revert-layer}.r3{all:revert-layer}.r4{color:revert-layer;color:blue}.r5{margin:revert-layer}.r6{margin-left:revert-layer}.r7{border:revert-layer}.r8{color:revert-layer!important}.r9{--v:revert-layer}.r12{color:var(--w)}.r12{--w:revert-layer}}
+@layer c{.c1{color:purple}.c1.r1{color:revert-layer}.r10{color:orange!important}.i3{color:teal!important}}
+.u{color:navy;width:50px}.u.v{color:revert-layer}.u.w{width:revert}
+.r11{color:revert-layer}
+.p::before{content:"x";color:red}
+@layer b{.p::before{color:lime}}
+.p.q::before{color:revert-layer}
+b.t{display:revert-layer}
+@supports not (all:revert-layer){.t{color:pink}}
+@supports (color: revert-layer) and (margin:revert-layer){.s{color:cyan}}
+</style>
+<body><script>
+var L=['t','t r1','t r2','t r3','t r4','t r5','t r6','t r7','t r8','t r9','t r12','t c1','t c1 r1','t r10','t u','t u v','t u w','t c1 u v','t r11','t c1 r11','p','p q','s'];
+L.forEach(function(c){var d=document.createElement('div');d.className=c;d.textContent='x';document.body.append(d);var s=getComputedStyle(d);
+note(''+c+' '+[s.color,s.width,s.margin,s.padding,s.borderTopWidth,s.getPropertyValue('--v'),getComputedStyle(d,'::before').color]);});
+[['t','color:revert-layer'],['t u','color:revert-layer'],['t u v','color:revert-layer'],['t r10','color:gold'],['t r10','color:gold!important'],['t i3','color:gold!important'],['t','color:gold!important'],['t u','all:revert-layer'],['t u','color:revert-layer!important'],['t','width:revert-layer;width:5px'],['t','color:revert']].forEach(function(x){
+var d=document.createElement('div');d.className=x[0];d.style.cssText=x[1];d.textContent='x';document.body.append(d);var s=getComputedStyle(d);
+note(''+x+' '+[s.color,s.width,s.margin,d.style.cssText]);});
+note(''+[CSS.supports('all','revert-layer'),CSS.supports('color','revert-layer'),CSS.supports('color: revert-layer x'),CSS.supports('(all: revert-layer)'),CSS.supports('--x','revert-layer')]);
+var t=document.createElement('b');t.className='t';document.body.append(t);note(''+getComputedStyle(t).display+getComputedStyle(t).fontWeight);
+t=document.createElement('table');t.setAttribute('width','77');t.className='t r2';t.innerHTML='<tr><td bgcolor=red class="t r3">x';document.body.append(t);note(''+[getComputedStyle(t).width,getComputedStyle(t.rows[0].cells[0]).backgroundColor,getComputedStyle(t.rows[0].cells[0]).display]);
+</script>
+<script>onload=function(){var want=[
+ "t rgb(0, 128, 0),20px,2px,5px,1px,b,rgb(0, 128, 0)",
+ "t r1 rgb(255, 0, 0),20px,2px,5px,1px,b,rgb(255, 0, 0)",
+ "t r2 rgb(255, 0, 0),10px,2px,5px,1px,b,rgb(255, 0, 0)",
+ "t r3 rgb(255, 0, 0),10px,1px,5px,1px,b,rgb(255, 0, 0)",
+ "t r4 rgb(0, 0, 255),20px,2px,5px,1px,b,rgb(0, 0, 255)",
+ "t r5 rgb(0, 128, 0),20px,1px,5px,1px,b,rgb(0, 128, 0)",
+ "t r6 rgb(0, 128, 0),20px,2px 2px 2px 1px,5px,1px,b,rgb(0, 128, 0)",
+ "t r7 rgb(0, 128, 0),20px,2px,5px,1px,b,rgb(0, 128, 0)",
+ "t r8 rgb(255, 0, 0),20px,2px,5px,1px,b,rgb(255, 0, 0)",
+ "t r9 rgb(0, 128, 0),20px,2px,5px,1px,a,rgb(0, 128, 0)",
+ "t r12 rgb(0, 0, 0),20px,2px,5px,1px,b,rgb(0, 0, 0)",
+ "t c1 rgb(128, 0, 128),20px,2px,5px,1px,b,rgb(128, 0, 128)",
+ "t c1 r1 rgb(255, 0, 0),20px,2px,5px,1px,b,rgb(255, 0, 0)",
+ "t r10 rgb(255, 165, 0),20px,2px,5px,1px,b,rgb(255, 165, 0)",
+ "t u rgb(0, 0, 128),50px,2px,5px,1px,b,rgb(0, 0, 128)",
+ "t u v rgb(0, 128, 0),50px,2px,5px,1px,b,rgb(0, 128, 0)",
+ "t u w rgb(0, 0, 128),684px,2px,5px,1px,b,rgb(0, 0, 128)",
+ "t c1 u v rgb(128, 0, 128),50px,2px,5px,1px,b,rgb(128, 0, 128)",
+ "t r11 rgb(0, 128, 0),20px,2px,5px,1px,b,rgb(0, 128, 0)",
+ "t c1 r11 rgb(128, 0, 128),20px,2px,5px,1px,b,rgb(128, 0, 128)",
+ "p rgb(0, 0, 0),700px,0px,0px,0px,,rgb(255, 0, 0)",
+ "p q rgb(0, 0, 0),700px,0px,0px,0px,,rgb(0, 255, 0)",
+ "s rgb(0, 255, 255),700px,0px,0px,0px,,rgb(0, 255, 255)",
+ "t,color:revert-layer rgb(0, 128, 0),20px,2px,color: revert-layer;",
+ "t u,color:revert-layer rgb(0, 0, 128),50px,2px,color: revert-layer;",
+ "t u v,color:revert-layer rgb(0, 128, 0),50px,2px,color: revert-layer;",
+ "t r10,color:gold rgb(255, 165, 0),20px,2px,color: gold;",
+ "t r10,color:gold!important rgb(255, 215, 0),20px,2px,color: gold !important;",
+ "t i3,color:gold!important rgb(255, 215, 0),20px,2px,color: gold !important;",
+ "t,color:gold!important rgb(255, 215, 0),20px,2px,color: gold !important;",
+ "t u,all:revert-layer rgb(0, 0, 128),50px,2px,all: revert-layer;",
+ "t u,color:revert-layer!important rgb(0, 0, 128),50px,2px,color: revert-layer !important;",
+ "t,width:revert-layer;width:5px rgb(0, 128, 0),5px,2px,width: 5px;",
+ "t,color:revert rgb(0, 0, 0),20px,2px,color: revert;",
+ "true,true,false,true,true",
+ "inline700"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

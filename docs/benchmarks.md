@@ -600,6 +600,54 @@ Notes on the runs:
   page leaves is freed between callbacks, and 7 s of script ran in one. It is
   freed from inside a script now when the heap runs short.
 
+## The site test on da0c8d7 (hardware, 2026-12-24)
+
+The same list and settings, JIT off, straight after the build was installed,
+beside the run before it (`claude17`, JIT off):
+
+| Site | claude17 | da0c8d7 | script, claude17 | script, da0c8d7 |
+|---|---|---|---|---|
+| stackoverflow.com/questions | 1.5 | 1.3 | 0.0 | 0.0 |
+| x.com | 2.5 | 2.7 | 0.1 | 0.1 |
+| www.fandom.com | 2.3 | 2.8 | 0.0 | 0.2 |
+| old.reddit.com/r/vita/ | 8.6 | 8.9 | 3.6 | 2.8 |
+| medium.com | 14.4 | 9.5 | 8.9 | 6.1 |
+| www.espn.com | 8.4 | 9.7 | 1.8 | 2.5 |
+| www.youtube.com | 11.2 | 10.0 | 2.3 | 2.1 |
+| www.apple.com | 13.0 | 11.5 | 7.3 | 6.7 |
+| open.spotify.com | 15.3 | 11.7 | 7.7 | 4.6 |
+| www.target.com | 9.7 | 12.5 | 1.8 | 2.1 |
+| www.amazon.com | 11.4 | 12.9 | 5.6 | 6.9 |
+| github.com/vitasdk | 15.1 | 13.9 | 4.1 | 4.2 |
+| en.m.wikipedia.org/wiki/PlayStation_Vita | 10.9 | 16.4 | 0.9 | 0.9 |
+| duckduckgo.com | 14.9 | 16.5 | 9.3 | 9.6 |
+| www.yahoo.com | 15.0 | 16.7 | 4.4 | 6.1 |
+| www.theguardian.com/international | 16.7 | 17.8 | 3.9 | 4.1 |
+| www.twitch.tv | over 60 | 21.5 | | 15.2 |
+| weather.com | 9.6 | 23.8 | 3.0 | 13.7 |
+| www.bbc.com/news | 47.3 | 25.7 | 33.5 | 14.0 |
+| www.nytimes.com | 24.2 | 26.1 | 5.8 | 7.8 |
+| www.pinterest.com | 32.3 | 28.0 | 18.0 | 16.6 |
+| www.reddit.com/r/vita/ | 6.0 | 32.2 | 2.6 | not logged |
+| www.cnn.com | 44.2 | 40.6 | 24.7 | 22.0 |
+| www.ebay.com | 42.5 | 42.0 | 32.2 | 29.1 |
+| www.npr.org | 43.2 | 49.5 | 26.9 | 28.6 |
+| www.washingtonpost.com | 16.4 | over 60 | 8.7 | |
+| www.theverge.com | over 60 | over 60 | | |
+| loaded | 25 | 25 | | |
+| median (s) | 14.4 | 16.4 | | |
+| inside 20 s | 19 | 16 | | |
+
+- Of the 24 sites that loaded in both, script took 191 s and 208 s before,
+  layout 15 s and 12, styles 40 and 37, style sheets 29 and 28, drawing 10 and
+  14. What the build changed is in none of them by more than the runs differ.
+- The three that left the 20 s did more in this run: weather.com ran 13.7 s of
+  script for 3.0, reddit.com came to its page of posts where it had stopped at
+  a check, and The Washington Post did not finish. It did not freeze the
+  browser, as it had with the JIT on.
+- Wikipedia came first, on a build whose caches were empty: the prelude was
+  read from its source, 1.4 s for 0.5, and every script was compiled.
+
 ## What a load reports
 
 A finished page logs its total, then where the time went:
