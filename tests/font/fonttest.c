@@ -200,6 +200,44 @@ int main(int argc, char **argv)
 	}
 	printf("   returned from every call (a hang would not reach here)\n\n");
 
+	printf("2c. a soft hyphen shows only where a line ends with it\n");
+	{
+		const char *soft = "ab\xc2\xad" "cd";
+		int whole = 0, plain = 0, ends = 0, hyphen = 0, w = 0;
+		size_t off = 0;
+
+		framebuffer_layout_table->width(&f, soft, 6, &whole);
+		framebuffer_layout_table->width(&f, "abcd", 4, &plain);
+		framebuffer_layout_table->width(&f, soft, 4, &ends);
+		framebuffer_layout_table->width(&f, "ab-", 3, &hyphen);
+		if (whole != plain || ends != hyphen) {
+			printf("   FAIL %d for %d, %d for %d\n", whole, plain,
+					ends, hyphen);
+			bad = 1;
+		}
+		framebuffer_layout_table->split(&f, soft, 6, hyphen, &off, &w);
+		if (off != 4 || w != hyphen) {
+			printf("   FAIL split at %d, %d wide\n", (int) off, w);
+			bad = 1;
+		}
+		/* the word before goes where the hyphen does not fit */
+		framebuffer_layout_table->width(&f, "x ab", 4, &ends);
+		framebuffer_layout_table->split(&f, "x ab\xc2\xad" "cd", 8, ends,
+				&off, &w);
+		if (off != 1) {
+			printf("   FAIL split at %d for 1\n", (int) off);
+			bad = 1;
+		}
+		f.flags = FONTF_BREAK_ALL;
+		framebuffer_layout_table->split(&f, "ab.cd", 5, 1, &off, &w);
+		if (off != 1) {
+			printf("   FAIL break-all at %d for 1\n", (int) off);
+			bad = 1;
+		}
+		f.flags = FONTF_NONE;
+	}
+	printf("%s\n\n", bad ? "   -> FAILURES" : "   measured and split");
+
 	printf("3. speed, measuring a paragraph 20000 times\n");
 	{
 		const char *s = corpus[6]; size_t n = strlen(s);
