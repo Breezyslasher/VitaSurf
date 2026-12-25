@@ -666,11 +666,20 @@ function focusIn(el,within){
  if(!f||!ceInDoc(f))return false;
  if(f===el)return true;
  for(n=f;n;){
-  p=n.parentNode;
+  /* what is in a slot is within the tree the slot is in as well */
+  p=within&&slotAround(n)||n.parentNode;
   if(!p){h=shadowHost(n);if(h===el)return true;n=h;continue;}
   if(within&&p===el)return true;
   n=p;}
  return false;}
+/* the slot an element is in, whether its tree is open or closed, or null */
+function slotAround(n){
+ var h=n.parentNode,r=h&&h.nodeType===1&&n.nodeType===1?SH_ROOT(h):null,ss,j,name;
+ if(!r)return null;
+ name=OWN_GET.call(n,'slot')||'';ss=r.querySelectorAll('slot');
+ for(j=0;j<ss.length;j++)
+  if((OWN_GET.call(ss[j],'name')||'')===name)return ss[j];
+ return null;}
 function popoverShown(el){
  return !!POPQ&&OWN_HAS.call(el,'popover')&&POPQ(el)===true;}
 function pseudoOk(el,p){
@@ -6081,7 +6090,8 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
      put a margin on every element in its buttons, the buttons too
      (VitaSurf). */
   if((x=s.indexOf('::slotted('))>=0&&
-     (m=/slot\[name=["']?([^"'\]]+)["']?\]$/.exec(s.slice(0,x)))){
+     (m=/slot\[name=["']?([^"'\]]+)["']?\]$/.exec(s.slice(0,x)))&&
+     /^(:host(\([^()]*\))?)?\s*(>\s*)?$/.test(s.slice(0,m.index))){
    e=closeAt(s,x+9,'(',')');
    if(e>0){
     var hp=/^:host(\([^)]*\))?/.exec(s),arg=s.slice(x+10,e).replace(/^\s+|\s+$/g,'')||'*';

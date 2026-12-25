@@ -16226,9 +16226,11 @@ static bool style_stale(jsthread *thread)
 	if (htmlc->select_ctx == NULL)
 		return false;
 	/* or a container came out another size, and what is inside it is
-	 * yet to be selected again with it */
+	 * yet to be selected again with it; or the focus moved, and the boxes
+	 * that changes are yet to be built: after blur() a style was read as
+	 * it was with the focus */
 	return thread->dom_dirty || !html_select_ctx_current(htmlc) ||
-		htmlc->container_restyle_pending;
+		htmlc->container_restyle_pending || html_dynamic_waiting(htmlc);
 }
 
 static const char *thread_url(jsthread *thread)
