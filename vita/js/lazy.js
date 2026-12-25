@@ -105,10 +105,15 @@ UNITS.devices={lazy:!!W.document&&!!W.navigator,props:function(){
  return onWindow(['Geolocation','GeolocationPosition','GeolocationCoordinates',
   'GeolocationPositionError','SpeechSynthesis','SpeechSynthesisUtterance',
   'SpeechSynthesisVoice','SpeechSynthesisEvent','SpeechSynthesisErrorEvent',
-  'NetworkInformation'].concat(
+  'NetworkInformation','Scheduler','TaskSignal','TaskController',
+  'TaskPriorityChangeEvent'].concat(
   W.isSecureContext?['CredentialsContainer','Credential','MediaDevices',
    'MediaDeviceInfo','InputDeviceInfo','WakeLock','WakeLockSentinel',
    'CookieStore','CookieChangeEvent']:[]),CW);}};
+UNITS.navigation={lazy:!!W.document&&!!NV.__vitaHist,props:function(){
+ return onWindow(['Navigation','NavigationHistoryEntry','NavigateEvent',
+  'NavigationCurrentEntryChangeEvent','NavigationDestination',
+  'NavigationTransition','NavigationActivation'],CW);}};
 UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
@@ -150,10 +155,18 @@ function device(o,k){
  Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k]});}
 if(UNITS.devices.lazy){
  device(W.navigator,'geolocation');device(W.navigator,'connection');
- device(W,'speechSynthesis');
+ device(W,'speechSynthesis');device(W,'scheduler');
  if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
   device(W.navigator,k);});
  if(W.isSecureContext)device(W,'cookieStore');}
+if(UNITS.navigation.lazy){
+ Object.defineProperty(W,'navigation',{configurable:true,enumerable:true,
+  get:{'get navigation':function(){
+   if(!NV.__vitaNavigation)run('navigation','navigation');
+   return NV.__vitaNavigation;}}['get navigation'],
+  /* [Replaceable]: a page's own global of the name is its own */
+  set:function(v){Object.defineProperty(W,'navigation',{value:v,writable:true,
+   configurable:true,enumerable:true});}});}
 if(UNITS.locks.lazy&&W.navigator)
  Object.defineProperty(W.navigator,'locks',{configurable:true,enumerable:true,
   get:{'get locks':function(){

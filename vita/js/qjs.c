@@ -143,7 +143,7 @@
 /* Heap and thread                                                          */
 
 /* the prelude and its five units */
-#define HEAP_TEMPLATES 15	/* checked beside prelude_units */
+#define HEAP_TEMPLATES 16	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -34344,6 +34344,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_mathml_js, sizeof(prelude_mathml_js) - 1, NULL, 0 },
 	{ "devices", BC_OWN_URL("devices"), "<prelude-devices>",
 	  prelude_devices_js, sizeof(prelude_devices_js) - 1, NULL, 0 },
+	{ "navigation", BC_OWN_URL("navigation"), "<prelude-navigation>",
+	  prelude_navigation_js, sizeof(prelude_navigation_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -42055,6 +42057,45 @@ bool js_history_step(jsthread *thread, int by, bool ask)
 		return false;
 	return call_native(thread, "__vitaHistoryStep",
 			   JS_NewInt32(thread->ctx, ask ? 2 * by : by));
+}
+
+/* exported interface documented in js.h (VitaSurf) */
+bool js_navigating(jsthread *thread, const char *href, struct dom_node *node)
+{
+	JSContext *ctx;
+	JSValue ask, fn, arg[2], r;
+	bool stop = false;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    href == NULL) {
+		return false;
+	}
+	ctx = thread->ctx;
+	/* only a page that has asked for navigation hears of one */
+	ask = natives_get(ctx, "__vitaNavAsk");
+	if (!JS_IsFunction(ctx, ask)) {
+		JS_FreeValue(ctx, ask);
+		return false;
+	}
+	JS_FreeValue(ctx, ask);
+	begin_script(thread, SCRIPT_EVENT);
+	fn = natives_get(ctx, "__vitaNavTap");
+	if (JS_IsFunction(ctx, fn)) {
+		arg[0] = JS_NewString(ctx, shown_url(href));
+		arg[1] = node != NULL ? wrap_node(ctx, node) : JS_NULL;
+		r = JS_Call(ctx, fn, JS_UNDEFINED, 2, (JSValueConst *) arg);
+		if (JS_IsException(r)) {
+			qjs_report_exception(ctx);
+		} else {
+			stop = JS_ToBool(ctx, r) > 0;
+		}
+		JS_FreeValue(ctx, r);
+		JS_FreeValue(ctx, arg[0]);
+		JS_FreeValue(ctx, arg[1]);
+	}
+	JS_FreeValue(ctx, fn);
+	end_script(thread);
+	return stop;
 }
 
 /* exported interface documented in js.h (VitaSurf) */

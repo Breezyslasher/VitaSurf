@@ -521,6 +521,17 @@ MediaKeyStatusMap|Object|i|0|1|
 MediaKeyMessageEvent|Event|r|2|1|
 MediaEncryptedEvent|Event|r|1|1|
 LockManager|Object|i|0|1|
+Scheduler|Object|i|0|1|
+TaskSignal|AbortSignal|i|0|1|
+TaskController|AbortController|r|0|1|
+TaskPriorityChangeEvent|Event|r|2|1|
+Navigation|EventTarget|i|0|1|
+NavigationHistoryEntry|EventTarget|i|0|1|
+NavigateEvent|Event|r|2|1|
+NavigationCurrentEntryChangeEvent|Event|r|2|1|
+NavigationDestination|Object|i|0|1|
+NavigationTransition|Object|i|0|1|
+NavigationActivation|Object|i|0|1|
 Lock|Object|i|0|1|
 MediaSource|EventTarget|r|0|1|
 SourceBuffer|EventTarget|i|0|1|
@@ -617,7 +628,7 @@ var OWNED=(
  'Selection ShadowRoot SharedWorker SourceBuffer SourceBufferList '+
  'SpeechSynthesisErrorEvent SpeechSynthesisEvent '+
  'SpeechSynthesisUtterance Storage StorageEvent StyleSheetList '+
- 'SubmitEvent TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
+ 'SubmitEvent TaskPriorityChangeEvent TaskSignal TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
  'TouchEvent TouchList TrackEvent TransitionEvent UIEvent URL '+
  'URLSearchParams WebSocket WheelEvent Window Worker XMLDocument '+
  'XMLHttpRequest XMLSerializer XPathEvaluator XPathResult'+
@@ -638,6 +649,8 @@ NV.__vitaKeepReal();
 /* the same interface under its old name, as in a browser */
 if(W.MutationObserver)define(W,'WebKitMutationObserver',{value:W.MutationObserver,
  writable:true,enumerable:false,configurable:true});
+if(W.URL)define(W,'webkitURL',{value:W.URL,writable:true,enumerable:false,
+ configurable:true});
 if(W.DOMMatrix)define(W,'WebKitCSSMatrix',{value:W.DOMMatrix,
  writable:true,enumerable:false,configurable:true});
 /* Document answers instanceof for every document (the prelude makes the

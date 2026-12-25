@@ -1285,7 +1285,22 @@ function sameDocFragment(from,to){
  var i=from.indexOf('#'),j=to.indexOf('#');
  var a=i<0?from:from.slice(0,i),b=j<0?to:to.slice(0,j);
  return a===b&&j>=0;}
-function goTo(url,replace){
+/* the Navigation API's page is asked, once it has one (navigation.js):
+   whether it has refused the move or made it its own */
+var navAsked=false;
+function navAsk(type,url,o){return !!NV.__vitaNavAsk&&NV.__vitaNavAsk(type,url,o);}
+NV.__vitaNavTap=function(url,el){
+ var here=NV.__vitaHistoryHref(),same;
+ while(el&&!((el.tagName==='A'||el.tagName==='AREA')&&el.href))el=el.parentNode;
+ /* as the link reads now: what was laid out is of the address the page had */
+ if(el)url=el.href;
+ same=sameDocFragment(here,url);
+ return navAsk(url===here?'replace':'push',url,{same:same,hash:same,user:true,el:el});};
+/* navigation.navigate(): asks for itself, with what it was given */
+NV.__vitaGo=function(url,replace){
+ if(url===location.href){if(!navAsk('replace',url,{}))location.reload();return;}
+ goTo(url,replace);};
+function goTo(url,replace,el){
  var here,target;
  if(url===null||url===undefined)return;
  url=String(url);
@@ -1313,6 +1328,7 @@ function goTo(url,replace){
     hashchange for a hash that did not change had the page's own
     handler set it again, and round it went */
  if(abs===here)return;
+ if(navAsk(replace?'replace':'push',abs,{same:sameDocFragment(here,abs),hash:sameDocFragment(here,abs),el:el}))return;
  if(sameDocFragment(here,abs)){
   var hash=abs.slice(abs.indexOf('#'));
   NV.__vitaFragment(here,abs,!!replace);
@@ -1320,7 +1336,7 @@ function goTo(url,replace){
    (D.getElementById(decodeURIComponent(hash.slice(1)))||null):null;}catch(e){}
   if(target&&target.scrollIntoView)try{target.scrollIntoView();}catch(e){}
   return;}
- setTimeout(function(){try{location.href=abs;}catch(e){}},0);}
+ setTimeout(function(){navAsked=true;try{if(replace)location.replace(abs);else location.href=abs;}catch(e){}navAsked=false;},0);}
 /* The window moved to another fragment by itself (VitaSurf): a link the
    user followed, the address bar or history, which NetSurf scrolls to.
    The page's location reads the new address and hashchange fires, as
@@ -1352,6 +1368,7 @@ function hashChanged(from,to){
    try{abs=new URL(String(v),NV.__vitaHref||d.get.call(location)).href;}
    catch(e){abs=String(v);}
    if(sameDocFragment(NV.__vitaHref||d.get.call(location),abs)){goTo(abs);return;}
+   if(!navAsked&&navAsk(abs===location.href?'replace':'push',abs,{}))return;
    NV.__vitaHref=null;d.set.call(location,v);}});
  ['assign','replace'].forEach(function(k){
   var f=location[k];
@@ -1360,6 +1377,7 @@ function hashChanged(from,to){
    var abs,h=location.href;
    try{abs=new URL(docQuery(v),D.baseURI||h).href;}catch(e){abs='';}
    if(abs&&sameDocFragment(h,abs)){goTo(abs,k==='replace');return;}
+   if(abs&&!navAsked&&navAsk(k==='replace'||abs===h?'replace':'push',abs,{}))return;
    NV.__vitaHref=null;return f.call(location,v);}});});
  Object.defineProperty(location,'hash',{configurable:true,
   get:function(){var h=location.href,i=h.indexOf('#');return i<0?'':h.slice(i);},
@@ -1424,7 +1442,7 @@ function followLink(el){
  var href=OWN_GET.call(el,'href'),t=OWN_GET.call(el,'target'),b,win,abs;
  if(t===null){b=D.querySelector('base[target]');t=b?OWN_GET.call(b,'target'):'';}
  win=targetWindow(t||'');
- if(win===W||/^\s*javascript:/i.test(String(href))){goTo(href);return;}
+ if(win===W||/^\s*javascript:/i.test(String(href))){goTo(href,false,el);return;}
  try{abs=el.href;win.location.href=abs;}
  catch(e){goTo(href);}}
 function cancelActivate(was){
@@ -3194,9 +3212,13 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   if(stack.length>=50)stack.shift();
   stack.push(e);
   apply(stack.length-1);}
- function tellPage(e,from,back){
-  setTimeout(function(){
-   var ev,i=e.url.indexOf('#'),t;
+ /* taken: the page has made the move its own, and hears of no hashchange;
+    a fragment's popstate comes at once, a step's in a task of its own, and
+    hashchange in one after either */
+ function tellPage(e,from,back,taken){
+  var i=e.url.indexOf('#');
+  function popped(){
+   var ev,t;
    try{ ev=new REAL.PopStateEvent('popstate',{bubbles:false,cancelable:false}); }
    catch(err){ ev=new Event('popstate'); }
    uaEvent(ev);
@@ -3206,21 +3228,34 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
    if(back&&stack[at]===e&&H.scrollRestoration!=='manual'){
     if(e.y!==undefined)try{W.scrollTo(e.x,e.y);}catch(err){}
     else if(i>=0&&(t=D.getElementById(e.url.slice(i+1))))try{t.scrollIntoView();}catch(err){}}
-   if(from!==e.url&&(i>=0||from.indexOf('#')>=0)&&
-      from.split('#')[0]===e.url.split('#')[0])hashChanged(from,e.url);
-  },0);
+  }
+  function hashed(){
+   if(!taken&&from!==e.url&&(i>=0||from.indexOf('#')>=0)&&
+      from.split('#')[0]===e.url.split('#')[0])hashChanged(from,e.url);}
+  if(back)setTimeout(function(){popped();hashed();},0);
+  else{popped();setTimeout(hashed,0);}
  }
- function walk(i){
-  var from=stack[at].url;
+ function moved(type,was){if(NV.__vitaNavMoved)NV.__vitaNavMoved(type,was);}
+ function walk(i,quiet){
+  var was=stack[at];
+  if(!quiet&&navAsk('traverse',stack[i].url,{same:true,hash:sameDocFragment(was.url,stack[i].url)||
+    sameDocFragment(stack[i].url,was.url),index:i,user:quiet===false}))return;
   leave();apply(i);came=acts();
-  tellPage(stack[i],from,true);
-  tell(false);}
+  tellPage(stack[i],was.url,true,quiet===true);
+  tell(false);
+  moved('traverse',was);}
  /* the document moved to another fragment of itself */
  NV.__vitaFragment=function(from,url,replace){
-  var e={state:null,url:url};
-  if(replace){stack[at]=e;apply(at);}else push(e);
+  var was=stack[at],e={state:null,url:url,navState:was.navState};
+  if(replace){e.key=was.key;stack[at]=e;apply(at);}else push(e);
   tell(replace);
+  moved(replace?'replace':'push',was);
   tellPage(e,from,false);};
+ /* what the Navigation API goes by */
+ NV.__vitaHist={stack:function(){return stack;},at:function(){return at;},ua:uaEvent,
+  abort:function(s,r){signalAbort(s,r);},
+  move:function(e,replace){if(replace){stack[at]=e;apply(at);}else push(e);tell(replace);},
+  walk:function(i){walk(i,true);},go:function(i){if(i<0||i>=stack.length)return false;walk(i);return true;}};
  NV.__vitaHistoryHref=function(){return stack[at].url;};
  /* the browser's back (-1) or forward (1), or with 2 asked only whether
     there is a way for it here: false when the window's history is to go */
@@ -3228,7 +3263,7 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   var d=n<0?-1:1,i=at+d;
   while(i>=0&&i<stack.length&&stack[i].idle&&(d<0||i<stack.length-1))i+=d;
   if(i<0||i>=stack.length)return false;
-  if(n===d)walk(i);
+  if(n===d)walk(i,false);
   return true;};
  var H={
   get length(){
@@ -3237,14 +3272,19 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
   get state(){ return state; },
   scrollRestoration:'auto',
   pushState:function(state,title,url){
-   push({state:clone(state),url:resolve(url)});
+   var was=stack[at],c=clone(state),u=resolve(url);
+   if(navAsk('push',u,{same:true,hash:false,state:c}))return;
+   push({state:c,url:u});
    tell(false);
+   moved('push',was);
   },
   replaceState:function(state,title,url){
-   stack[at]={state:clone(state),
-              url:url===undefined?stack[at].url:resolve(url)};
+   var was=stack[at],c=clone(state),u=url===undefined?was.url:resolve(url);
+   if(navAsk('replace',u,{same:true,hash:false,state:c}))return;
+   stack[at]={state:c,url:u,key:was.key};
    apply(at);
    tell(true);
+   moved('replace',was);
   },
   go:function(n){
    n=(n===undefined||n===null)?0:(parseInt(n,10)||0);
@@ -3268,7 +3308,7 @@ W.localStorage=new Storage();W.sessionStorage=new Storage();
 /* performance is made in performance.js; it measures from here */
 var t0=Date.now();NV.__vitaT0=t0;NV.__vitaHr0=typeof NV.__vitaNow==='function'?NV.__vitaNow():0;
 (function(){var l=String(typeof NV.__vitaLanguages==='function'?NV.__vitaLanguages():'en-US,en').split(',').map(function(t){return t.trim();}).filter(Boolean);if(!l.length)l=['en-US','en'];navigator.language=l[0];navigator.languages=Object.freeze(l);})();navigator.cookieEnabled=true;navigator.webdriver=false;navigator.onLine=true;navigator.doNotTrack=null;navigator.maxTouchPoints=1;/* Chrome's vendor where the user agent is Chrome's (VitaSurf) */navigator.vendor=(function(){try{return / Chrome\/[0-9]/.test(String(navigator.userAgent))?'Google Inc.':'';}catch(e){return '';}})();navigator.hardwareConcurrency=1;navigator.sendBeacon=function(url){if(!arguments.length)throw new TypeError("Failed to execute 'sendBeacon' on 'Navigator': 1 argument required, but only 0 present.");return beacon(String(url),arguments[1]);};navigator.javaEnabled=function(){return false;};
-location.reload=function(){if(location.href.indexOf('#')>=0&&NV.__vitaReload)NV.__vitaReload();else location.href=location.href;};
+location.reload=function(){if(navAsk('reload',location.href,{}))return;if(location.href.indexOf('#')>=0&&NV.__vitaReload)NV.__vitaReload();else location.href=location.href;};
 ['protocol','host','hostname','port','pathname','search','hash','origin'].forEach(function(k){Object.defineProperty(location,k,{configurable:true,get:function(){var h=location.href,m=h.match(/^([a-z][a-z0-9+.-]*:)\/\/((\[[^\]]*\]|[^\/:?#]*)(?::(\d+))?)([^?#]*)(\?[^#]*)?(#.*)?/i);if(!m){
  /* about:blank, or a blob's, whose origin is that of the page that made it */
  m=/^([a-z][a-z0-9+.-]*:)([^?#]*)(\?[^#]*)?(#.*)?/i.exec(h)||[];
@@ -10126,12 +10166,21 @@ Object.defineProperty(W,'visualViewport',{configurable:true,get:function(){
  return {offsetLeft:0,offsetTop:0,pageLeft:s[0],pageTop:s[1],width:s[2],height:s[3],
   scale:1,addEventListener:function(){},removeEventListener:function(){},dispatchEvent:function(){return true;},
   onresize:null,onscroll:null};}});
-W.navigation={entries:function(){return [];},currentEntry:null,canGoBack:true,canGoForward:false,
- navigate:function(u){location.href=u;return {committed:Promise.resolve(),finished:Promise.resolve()};},
- back:function(){history.back();},forward:function(){history.forward();},
- addEventListener:function(){},removeEventListener:function(){}};
 W.moveBy=W.moveTo=W.resizeBy=W.resizeTo=W.captureEvents=W.releaseEvents=function(){};
 W.fetchLater=function(){return {activated:false};};
+/* older names of things, and what a page of one window never has */
+W.offscreenBuffering=true;W.onappinstalled=W.onbeforeinstallprompt=null;
+W.webkitRequestAnimationFrame={webkitRequestAnimationFrame:function(f){return requestAnimationFrame(f);}}.webkitRequestAnimationFrame;
+W.webkitCancelAnimationFrame={webkitCancelAnimationFrame:function(n){cancelAnimationFrame(n);}}.webkitCancelAnimationFrame;
+[['webkitHidden','hidden'],['webkitVisibilityState','visibilityState']].forEach(function(k){
+ Object.defineProperty(D,k[0],{configurable:true,enumerable:true,get:function(){return D[k[1]];}});});
+D.wasDiscarded=D.prerendering=D.xmlStandalone=D.pictureInPictureEnabled=false;
+D.xmlVersion=D.xmlEncoding=D.pointerLockElement=D.pictureInPictureElement=D.rootElement=null;
+D.onfreeze=D.onresume=null;D.exitPointerLock=function exitPointerLock(){};
+/* a page's own cookies are its own; a frame of another site's is given what
+   the cookies' own rules leave it */
+D.hasStorageAccess=function hasStorageAccess(){return Promise.resolve(true);};
+D.requestStorageAccess=function requestStorageAccess(){return Promise.resolve();};
 
 history.scrollRestoration='auto';
 Object.defineProperty(location,'ancestorOrigins',{configurable:true,get:function(){

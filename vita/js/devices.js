@@ -348,5 +348,86 @@ getters(IP, 'effectiveType rtt downlink saveData');
 got.connection = Object.create(IP);
 STATE.set(got.connection, { effectiveType: '4g', rtt: 100, downlink: 10, saveData: false });
 
+/* --- tasks by priority --------------------------------------------------- */
+var RANK = { 'user-blocking': 0, 'user-visible': 2, background: 4 }, tasks = [], turns = 0;
+var KP = named('Scheduler', illegal('Scheduler')), running = null;
+/* one task at a time, the most urgent there is when its turn comes; what goes
+   on after a yield before what has not begun */
+function turn(){
+ var best = 0, i, t, was = running;
+ if (!tasks.length) return;
+ for (i = 1; i < tasks.length; i++) if (rank(tasks[i]) < rank(tasks[best])) best = i;
+ t = tasks.splice(best, 1)[0];
+ running = t.priority();
+ try { t.run(); } finally { running = was; }
+}
+function rank(t){ return RANK[t.priority()] - (t.more ? 1 : 0); }
+function queue(t){ tasks.push(t); NV.__vitaQueueTask(turn); }
+function drop(t){ var i = tasks.indexOf(t); if (i >= 0) tasks.splice(i, 1); }
+function priorityIn(v, op){
+ v = String(v);
+ if (!HAS.call(RANK, v)) throw failed(op, 'Scheduler', "Failed to read the 'priority' property from 'SchedulerPostTaskOptions': The provided value '" + v + "' is not a valid enum value of type TaskPriority.");
+ return v;
+}
+KP.postTask = function postTask(f, o){
+ var signal, fixed = null, delay = 0;
+ state(this);
+ if (typeof f !== 'function') return reject(failed('postTask', 'Scheduler', "parameter 1 is not of type 'Function'."));
+ try {
+  o = o || {};
+  signal = o.signal || null;
+  if (o.priority !== undefined) fixed = priorityIn(o.priority, 'postTask');
+  delay = Math.max(0, Number(o.delay) || 0);
+ } catch (e) { return reject(e); }
+ return new Promise(function(yes, no){
+  var over = false, t = {
+   priority: function(){ return fixed || signal && TASK.get(signal) || 'user-visible'; },
+   run: function(){
+    over = true;
+    if (signal) signal.removeEventListener('abort', stop);
+    try { yes(f()); } catch (e) { no(e); }
+   } };
+  function stop(){ if (over) return; over = true; drop(t); no(signal.reason); }
+  if (signal) {
+   if (signal.aborted) { no(signal.reason); return; }
+   signal.addEventListener('abort', stop);
+  }
+  if (delay) setTimeout(function(){ if (!over) queue(t); }, delay); else queue(t);
+ });
+};
+KP['yield'] = { 'yield': function(){
+ var p = running || 'user-visible';
+ state(this);
+ return new Promise(function(yes){ queue({ more: true, priority: function(){ return p; }, run: function(){ yes(); } }); });
+} }['yield'];
+var TASK = new WeakMap();
+getters(named('TaskSignal', illegal('TaskSignal'), REAL.AbortSignal), '');
+Object.defineProperty(REAL.TaskSignal.prototype, 'priority', { configurable: true, enumerable: true,
+ get: function(){ if (!TASK.has(this)) throw new TypeError('Illegal invocation'); return TASK.get(this); } });
+handler(REAL.TaskSignal.prototype, 'prioritychange');
+getters(named('TaskPriorityChangeEvent', function(type, init){
+ if (!new.target || !init) throw new TypeError("Failed to construct 'TaskPriorityChangeEvent': 2 arguments required.");
+ var e = Reflect.construct(REAL.Event, [type, init], new.target);
+ STATE.set(e, { previousPriority: init.previousPriority });
+ return e;
+}, REAL.Event), 'previousPriority');
+var CP = named('TaskController', function(o){
+ if (!new.target) throw new TypeError("Failed to construct 'TaskController': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
+ var c = Reflect.construct(REAL.AbortController, [], new.target);
+ Object.setPrototypeOf(c.signal, REAL.TaskSignal.prototype);
+ STATE.set(c.signal, {});
+ TASK.set(c.signal, o && o.priority !== undefined ? priorityIn(o.priority, 'postTask') : 'user-visible');
+ return c;
+}, REAL.AbortController);
+CP.setPriority = function setPriority(p){
+ var was = TASK.get(this.signal);
+ p = priorityIn(p, 'postTask');
+ if (p === was) return;
+ TASK.set(this.signal, p);
+ send(this.signal, new REAL.TaskPriorityChangeEvent('prioritychange', { previousPriority: was }));
+};
+got.scheduler = Object.create(KP);
+STATE.set(got.scheduler, {});
+
 NV.__vitaDevices = got;
 })();

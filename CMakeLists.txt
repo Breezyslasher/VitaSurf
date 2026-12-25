@@ -197,6 +197,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # MathMLElement
     set(PRELUDE_MATHML_PARTS vita/js/natives-open.js vita/js/mathml.js
         vita/js/natives-close.js)
+    # the Navigation API, window.navigation
+    set(PRELUDE_NAVIGATION_PARTS vita/js/natives-open.js vita/js/navigation.js
+        vita/js/natives-close.js)
     # Web Locks, navigator.locks
     set(PRELUDE_LOCKS_PARTS vita/js/natives-open.js vita/js/locks.js
         vita/js/natives-close.js)
@@ -221,7 +224,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     set(PRELUDE_UNITS PRELUDE PRELUDE_INTL PRELUDE_STREAMS PRELUDE_IDB
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
         PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_LOCKS
-        PRELUDE_MATHML PRELUDE_DEVICES
+        PRELUDE_MATHML PRELUDE_DEVICES PRELUDE_NAVIGATION
         PRELUDE_CAPTIONS
         PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})
