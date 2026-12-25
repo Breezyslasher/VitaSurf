@@ -15370,45 +15370,8 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,REAL.CustomElementReg
  * document.fonts.ready or opens a database and waits for a callback
  * stops where it stands if the object is not there at all.
  */
-(function(){
- /* FontFaceSet. Fonts are whatever FreeType already has, so the set is
-    empty and ready at once; a page gates its first paint on this. */
- function FontFace(family,source,desc){
-  this.family=String(family);this.style='normal';this.weight='normal';
-  this.stretch='normal';this.unicodeRange='U+0-10FFFF';this.variant='normal';
-  this.featureSettings='normal';this.variationSettings='normal';
-  this.display='auto';this.ascentOverride='normal';
-  this.features='normal';this.palettes='normal';this.variations='normal';
-  this.descentOverride='normal';this.lineGapOverride='normal';
-  this.status='loaded';
-  if(desc)Object.keys(desc).forEach(function(k){this[k]=desc[k];},this);
-  this.loaded=Promise.resolve(this);}
- FontFace.prototype.load=function(){return Promise.resolve(this);};
- W.FontFace=FontFace;
- var faces=[];
- var fontSet={
-  onloading:null,onloadingdone:null,onloadingerror:null,
-  status:'loaded',
-  ready:Promise.resolve(undefined),
-  add:function(f){if(faces.indexOf(f)<0)faces.push(f);return this;},
-  delete:function(f){var i=faces.indexOf(f);if(i<0)return false;
-   faces.splice(i,1);return true;},
-  clear:function(){faces.length=0;},
-  check:function(){return true;},
-  load:function(){return Promise.resolve([]);},
-  forEach:function(f,t){faces.slice().forEach(function(v){f.call(t,v,v,this);},this);},
-  keys:function(){return faces.slice()[Symbol.iterator]();},
-  values:function(){return faces.slice()[Symbol.iterator]();},
-  entries:function(){return faces.map(function(v){return [v,v];})[Symbol.iterator]();},
-  addEventListener:function(){},removeEventListener:function(){},
-  dispatchEvent:function(){return true;}};
- Object.defineProperty(fontSet,'size',{configurable:true,
-  get:function(){return faces.length;}});
- fontSet[Symbol.iterator]=fontSet.values;
- Object.defineProperty(D,'fonts',{configurable:true,
-  get:function(){return fontSet;}});
- fontSet.ready.then(function(){});
-})();
+/* the browser's own fetch, for units */
+NV.__vitaPageFetch=W.fetch;
 
 (function(){
  /* Fullscreen: the element is put in the top layer, which :fullscreen's
@@ -17510,16 +17473,6 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    var v=o[k];delete o[k];o[k]=v;});}
  protoize(W.customElements,REAL.CustomElementRegistry);
  protoize(D.implementation,REAL.DOMImplementation);
- (function(){
-  function FontFaceSet(){}
-  FontFaceSet.prototype=Object.create(EventTarget.prototype,
-   {constructor:{value:FontFaceSet,writable:true,configurable:true},
-    [Symbol.toStringTag]:{value:'FontFaceSet',configurable:true}});
-  var f=D.fonts;
-  if(f&&Object.getPrototypeOf(f)===Object.prototype){
-   ['addEventListener','removeEventListener','dispatchEvent'].forEach(function(k){
-    delete f[k];});
-   protoize(f,FontFaceSet);}})();
  slots(REAL.WebSocket,null,['__ws']);
  slots(REAL.Worker,null,['__vitaWorker']);
  slots(REAL.SharedWorker,null,['__vitaPort']);
@@ -17533,9 +17486,6 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(REAL.AbortSignal,['aborted','reason'],null);
  slots(REAL.AbortController,['signal'],null);
  slots(REAL.TextDecoder,['encoding','fatal','ignoreBOM'],null);
- slots(REAL.FontFace,['family','style','weight','stretch','unicodeRange','variant',
-  'featureSettings','variationSettings','display','ascentOverride','descentOverride',
-  'lineGapOverride','status','loaded','features','palettes','variations'],null);
  slots(REAL.Touch,['identifier','target','screenX','screenY','clientX','clientY',
   'pageX','pageY','radiusX','radiusY','rotationAngle','force','altitudeAngle',
   'azimuthAngle','touchType'],null);

@@ -203,6 +203,9 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
     # custom properties of a type, CSS.registerProperty
     set(PRELUDE_CSSPROPS_PARTS vita/js/natives-open.js vita/js/cssprops.js
         vita/js/natives-close.js)
+    # document.fonts and FontFace
+    set(PRELUDE_FONTS_PARTS vita/js/natives-open.js vita/js/fonts.js
+        vita/js/natives-close.js)
     # Web Locks, navigator.locks
     set(PRELUDE_LOCKS_PARTS vita/js/natives-open.js vita/js/locks.js
         vita/js/natives-close.js)
@@ -228,6 +231,7 @@ if(VITASURF_JS_ENGINE STREQUAL "quickjs")
         PRELUDE_CACHE PRELUDE_WASM PRELUDE_WEBAUDIO PRELUDE_EME
         PRELUDE_XPATH PRELUDE_CANVAS PRELUDE_ANIMATION PRELUDE_LOCKS
         PRELUDE_MATHML PRELUDE_DEVICES PRELUDE_NAVIGATION PRELUDE_CSSPROPS
+        PRELUDE_FONTS
         PRELUDE_CAPTIONS
         PRELUDE_WORKLET)
     foreach(unit ${PRELUDE_UNITS})

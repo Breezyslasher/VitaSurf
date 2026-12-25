@@ -114,6 +114,8 @@ UNITS.navigation={lazy:!!W.document&&!!NV.__vitaHist,props:function(){
  return onWindow(['Navigation','NavigationHistoryEntry','NavigateEvent',
   'NavigationCurrentEntryChangeEvent','NavigationDestination',
   'NavigationTransition','NavigationActivation'],CW);}};
+UNITS.fonts={lazy:!!W.document&&!!NV.__vitaFonts,props:function(){
+ return onWindow(['FontFace','FontFaceSet','FontFaceSetLoadEvent'],CW);}};
 UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
@@ -161,6 +163,11 @@ if(UNITS.devices.lazy){
  if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
   device(W.navigator,k);});
  if(W.isSecureContext)device(W,'cookieStore');}
+if(UNITS.fonts.lazy)
+ Object.defineProperty(W.Document&&W.Document.prototype||W.document,'fonts',{configurable:true,enumerable:true,
+  get:{'get fonts':function(){
+   if(!NV.__vitaFontSet)run('fonts','document.fonts');
+   return NV.__vitaFontSet;}}['get fonts']});
 if(UNITS.navigation.lazy){
  Object.defineProperty(W,'navigation',{configurable:true,enumerable:true,
   get:{'get navigation':function(){

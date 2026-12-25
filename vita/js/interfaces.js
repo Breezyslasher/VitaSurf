@@ -533,6 +533,8 @@ NavigationDestination|Object|i|0|1|
 NavigationTransition|Object|i|0|1|
 NavigationActivation|Object|i|0|1|
 Lock|Object|i|0|1|
+FontFaceSet|EventTarget|i|0|1|
+FontFaceSetLoadEvent|Event|r|1|1|
 MediaSource|EventTarget|r|0|1|
 SourceBuffer|EventTarget|i|0|1|
 SourceBufferList|EventTarget|i|0|1|`;

@@ -33,3 +33,14 @@ An emoji is a picture (patch 0843): Noto Color Emoji's, 40 pixels square in WebP
 - `tests/font/emoji-test.c`; `EMOJI_PICTURE=out.ppm tests/font/run.sh` draws a sample to look at.
 
 - Italics of a face that has none, the bundled serif and monospace and a page's own font of one style, are the upright face leant over a quarter, as Chrome's are (`fb_face_leaning`): a face of its own to FreeType's cache, over the same bytes. They had been drawn upright. `tests/font/lean-test.c`.
+
+## document.fonts
+
+`vita/js/fonts.js` is a unit run when a page reads `document.fonts` or `FontFace`. The set had been empty and always ready, so `document.fonts.load()` gave no faces: FontFaceObserver, which asks every 25 ms until it gives one, gave up after its three seconds, and pages that show their text then did so late. The page's `@font-face` rules now come from the select context (`html_webfont_list`, `css_select_font_faces` with no family), `load()` has the engine fetch a family as an element set in it would (`html_webfont_ask`, which works before there is a layout), and each fetch that begins or ends tells the page (`js_fonts_changed`, from the scheduler, only once it has asked). `ready` waits for the page to be read, laid out and to have the faces it uses. The engine takes one face for each of regular, bold and their italics; another of the family says it is loaded when that is.
+
+A face a script makes is fetched by script, or is the bytes it was given, and goes to the frontend while it is in the set (`html_webfont_add`), for pages that load their fonts so, which had been set in the bundled face. One added and not loaded is fetched when text is set in its family (`html_webfont_wanted`).
+
+- A family's name is the same in capitals or not: `font-family: inter` did not find `Inter`.
+- Faces are kept by name for every page, and every site's icon font is `icomoon` or `icons`: a site was drawn with the icons of the one before it, which the cache still held. A face now knows its address; when a page's rule has another, it takes the name's place once no window shows the page that has it (`html_webfont_shown`, as a page is opened, and again as one is gone back to). Two frames of one window still share the first's. `tests/font/font-names-test.sh`.
+- The harness takes a font it could read and draws with its own, so that a page's fonts are fetched there as on the device; `MONKEY_WEBFONTS` still makes it say so and measure them otherwise.
+- `tests/css/font-face-set.html`, `tests/css/font-loading.html`.
