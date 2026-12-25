@@ -412,6 +412,9 @@ static unsigned int patch_svcs(void *addr, size_t size)
 	unsigned int n = 0;
 	size_t i;
 
+	if (!glibc_shim_syscall_handler_active())
+		return 0;
+
 	/* Thumb Linux EABI syscall stub pattern used by libwidevinecdm:
 	 *   push {r7}        (80 b4)
 	 *   mov  r7, ...     (__ __ 46, e.g. 37 46 / 3f 46)

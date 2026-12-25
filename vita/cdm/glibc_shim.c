@@ -1039,11 +1039,13 @@ static int32_t futex(int32_t *addr, int32_t op, int32_t val,
 		     const struct g_timespec32 *ts);
 #if defined(__vita__) && defined(VITASURF_KUBRIDGE)
 static bool g_syscall_exc_active;
+static KuKernelExceptionHandler g_syscall_exc_old;
 
 static void g_syscall_exc_handler(KuKernelExceptionContext *ctx)
 {
 	uint16_t hw;
 	int32_t r;
+	int saved;
 
 	if (ctx == NULL)
 		return;
@@ -1051,17 +1053,45 @@ static void g_syscall_exc_handler(KuKernelExceptionContext *ctx)
 	/* We patch Thumb SVC #0 (0xDF00) to UDF #0 (0xDE00) so it traps as an
 	 * undefined instruction; accept both just in case. */
 	if (hw != 0xDE00u && (hw & 0xFF00u) != 0xDF00u) {
+		/* a real undefined instruction: hand it to the crash handler
+		 * that was installed before this one (vita_crash.c), if any */
+		if (g_syscall_exc_old != NULL) {
+			g_syscall_exc_old(ctx);
+			return;
+		}
 		cdm_log("cdm: cpu exception at 0x%08x (instr 0x%04x) is not a "
 			"patched svc; stopping", (unsigned int)ctx->pc, (unsigned int)hw);
 		die("unhandled cpu exception at 0x%08x", (unsigned int)ctx->pc);
 		return;
 	}
+	/* Linux syscalls return -errno on error, while the shim's functions
+	 * return -1 with errno set (as glibc's syscall() wrapper does).
+	 * Convert back to the raw kernel convention, without leaving the
+	 * shim's errno behind in the module's. */
+	saved = *g___errno_location();
+	set_errno(0);
 	r = g_syscall6((int32_t)ctx->r7, ctx->r0, ctx->r1, ctx->r2, ctx->r3,
 		       ctx->r4, ctx->r5);
+	if (r == -1) {
+		int e = *g___errno_location();
+
+		if (e != 0)
+			r = -e;
+	}
+	set_errno(saved);
 	ctx->r0 = (uint32_t)r;
 	ctx->pc += 2; /* past the 16-bit Thumb SVC/UDF */
 }
 #endif
+
+bool glibc_shim_syscall_handler_active(void)
+{
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
+	return g_syscall_exc_active;
+#else
+	return false;
+#endif
+}
 
 static int32_t g_syscall6(int32_t n, uint32_t a1, uint32_t a2, uint32_t a3,
 			  uint32_t a4, uint32_t a5, uint32_t a6)
@@ -1182,6 +1212,7 @@ void glibc_shim_install_syscall_handler(void)
 		g_syscall_exc_handler, &old, &opt);
 	if (rc == 0) {
 		g_syscall_exc_active = true;
+		g_syscall_exc_old = old;
 		cdm_log("cdm: raw Linux syscalls (svc) will be emulated");
 	} else {
 		cdm_log("cdm: could not install syscall exception handler "
@@ -1490,8 +1521,13 @@ static int32_t g_read(int fd, void *buf, uint32_t n)
 {
 	if (fd == FD_RANDOM)
 		return g_getrandom(buf, n, 0);
-	if (vproc_is_virtual_fd(fd))
-		return (int32_t)vproc_read(fd, buf, n);
+	if (vproc_is_virtual_fd(fd)) {
+		int32_t r = (int32_t)vproc_read(fd, buf, n);
+
+		if (r < 0)
+			set_errno(gerr(errno));
+		return r;
+	}
 	return cpuinfo_read(fd, buf, n);
 }
 
@@ -1533,8 +1569,13 @@ static int g_close(int fd)
 {
 	int i = cpuinfo_slot(fd);
 
-	if (vproc_is_virtual_fd(fd))
-		return vproc_close(fd);
+	if (vproc_is_virtual_fd(fd)) {
+		int r = vproc_close(fd);
+
+		if (r < 0)
+			set_errno(gerr(errno));
+		return r;
+	}
 	if (i >= 0) {
 		pthread_mutex_lock(&cpuinfo_lock);
 		cpuinfo_fds[i].open = false;

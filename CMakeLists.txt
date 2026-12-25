@@ -346,6 +346,7 @@ set(VITASURF_KUBRIDGE_LIBS "")
 if(EXISTS "${SYSROOT}/lib/libkubridge_stub_weak.a")
     list(APPEND VITASURF_KUBRIDGE_LIBS kubridge_stub_weak)
     set_source_files_properties(vita/cdm/elf_arm.c
+        vita/cdm/glibc_shim.c
         vita/platform/vita_crash.c PROPERTIES
         COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1")
     message(STATUS "kubridge: its weak stubs are linked")

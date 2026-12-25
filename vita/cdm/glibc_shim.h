@@ -18,6 +18,8 @@
 #ifndef VITASURF_GLIBC_SHIM_H
 #define VITASURF_GLIBC_SHIM_H
 
+#include <stdbool.h>
+
 /** The loader's resolver (elf_resolver): glibc's symbol of that name. */
 void *glibc_shim_resolve(const char *name, void *ctx);
 
@@ -32,6 +34,9 @@ void glibc_shim_set_fatal(void (*fatal)(const char *why));
  * Linux/Android binary that may syscall directly. No-op off Vita/without
  * kubridge. */
 void glibc_shim_install_syscall_handler(void);
+
+/** Whether raw Linux syscalls can be trapped and emulated on this system. */
+bool glibc_shim_syscall_handler_active(void);
 
 /** Run what the module registered with atexit and __cxa_atexit. */
 void glibc_shim_run_atexit(void);
