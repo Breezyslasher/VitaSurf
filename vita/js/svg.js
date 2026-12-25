@@ -53,7 +53,7 @@ function st(o){
  var s=o&&o[S];
  if(!s)throw new TypeError('Illegal invocation');
  return s;}
-function ro(){throw new DOMException('The object is read-only.','NoModificationAllowedError');}
+function ro(){throw new REAL.DOMException('The object is read-only.','NoModificationAllowedError');}
 
 /* ---- numbers and lengths ---- */
 
@@ -137,13 +137,13 @@ var SVGLength=iface('SVGLength',{
  set valueInSpecifiedUnits(v){var s=st(this);lengthSet(s,{n:+v,u:lengthOf(s).u});},
  get valueAsString(){var l=lengthOf(st(this));return fmt(l.n)+UNITS[l.u];},
  set valueAsString(v){var s=st(this),l=parseLength(v);
-  if(!l)throw new DOMException("The value provided ('"+v+"') is invalid.",'SyntaxError');
+  if(!l)throw new REAL.DOMException("The value provided ('"+v+"') is invalid.",'SyntaxError');
   lengthSet(s,l);},
  newValueSpecifiedUnits:function(u,v){var s=st(this);
-  if(!(u>=1&&u<=10))throw new DOMException('Invalid unit type','NotSupportedError');
+  if(!(u>=1&&u<=10))throw new REAL.DOMException('Invalid unit type','NotSupportedError');
   lengthSet(s,{n:+v,u:u|0});},
  convertToSpecifiedUnits:function(u){var s=st(this),px=lengthUser(s),one;
-  if(!(u>=1&&u<=10))throw new DOMException('Invalid unit type','NotSupportedError');
+  if(!(u>=1&&u<=10))throw new REAL.DOMException('Invalid unit type','NotSupportedError');
   one=userUnits(s.el,{n:1,u:u|0},s.axis)||1;
   lengthSet(s,{n:u===1?px:px/one,u:u|0});}});
 LENGTH_KINDS.forEach(function(k,i){
@@ -170,7 +170,7 @@ function listIface(name,item,parse,write){
   get length(){return parse(st(this)).length;},
   getItem:function(i){var l=parse(st(this));
    i=+i;if(!(i>=0&&i<l.length))
-    throw new DOMException('The index provided ('+i+') is greater than or equal to the maximum bound ('+l.length+').','IndexSizeError');
+    throw new REAL.DOMException('The index provided ('+i+') is greater than or equal to the maximum bound ('+l.length+').','IndexSizeError');
    return item(st(this),l,i|0);},
   clear:function(){var s=st(this);if(s.ro)ro();write(s,[]);},
   initialize:function(v){var s=st(this);if(s.ro)ro();write(s,[v]);return v;},
@@ -318,14 +318,14 @@ var SVGMatrix=iface('SVGMatrix',{
  get f(){return matOf(st(this))[5];},set f(v){matSet(st(this),5,v);},
  multiply:function(o){return newMatrix(mul(matOf(st(this)),asMat(o)));},
  inverse:function(){var m=inv(matOf(st(this)));
-  if(!m)throw new DOMException('The matrix is not invertible.','InvalidStateError');
+  if(!m)throw new REAL.DOMException('The matrix is not invertible.','InvalidStateError');
   return newMatrix(m);},
  translate:function(x,y){return newMatrix(mul(matOf(st(this)),[1,0,0,1,+x,+y]));},
  scale:function(k){return newMatrix(mul(matOf(st(this)),[+k,0,0,+k,0,0]));},
  scaleNonUniform:function(x,y){return newMatrix(mul(matOf(st(this)),[+x,0,0,+y,0,0]));},
  rotate:function(a){return newMatrix(mul(matOf(st(this)),rotation(+a)));},
  rotateFromVector:function(x,y){
-  if(!x||!y)throw new DOMException('Arguments cannot be zero.','InvalidAccessError');
+  if(!x||!y)throw new REAL.DOMException('Arguments cannot be zero.','InvalidAccessError');
   return newMatrix(mul(matOf(st(this)),rotation(Math.atan2(y,x)*180/Math.PI)));},
  flipX:function(){return newMatrix(mul(matOf(st(this)),[-1,0,0,1,0,0]));},
  flipY:function(){return newMatrix(mul(matOf(st(this)),[1,0,0,-1,0,0]));},
@@ -346,7 +346,7 @@ var SVGAngle=iface('SVGAngle',{
  set valueInSpecifiedUnits(v){st(this).n=+v;},
  get valueAsString(){var s=st(this);return fmt(s.n)+ANGLE_UNITS[s.u];},
  set valueAsString(v){var s=st(this),m=/^\s*([-+]?[\d.]+(?:e[-+]?\d+)?)\s*(deg|rad|grad)?\s*$/i.exec(v);
-  if(!m)throw new DOMException("The value provided ('"+v+"') is invalid.",'SyntaxError');
+  if(!m)throw new REAL.DOMException("The value provided ('"+v+"') is invalid.",'SyntaxError');
   s.n=+m[1];s.u=m[2]?ANGLE_UNITS.indexOf(m[2].toLowerCase()):1;},
  newValueSpecifiedUnits:function(u,v){var s=st(this);s.u=u|0;s.n=+v;},
  convertToSpecifiedUnits:function(u){var s=st(this),deg=this.value;
@@ -487,8 +487,8 @@ var SVGPointList=listIface('SVGPointList',function(s,l,i){
 iface('SVGUnitTypes',{});
 ['SVG_UNIT_TYPE_UNKNOWN','SVG_UNIT_TYPE_USERSPACEONUSE',
  'SVG_UNIT_TYPE_OBJECTBOUNDINGBOX'].forEach(function(k,i){
- def(W.SVGUnitTypes,k,{value:i,writable:false,configurable:false});
- def(W.SVGUnitTypes.prototype,k,{value:i,writable:false,configurable:false});});
+ def(REAL.SVGUnitTypes,k,{value:i,writable:false,configurable:false});
+ def(REAL.SVGUnitTypes.prototype,k,{value:i,writable:false,configurable:false});});
 
 /* ---- viewports and matrices ---- */
 
@@ -911,7 +911,7 @@ function inside(el){
    its stroke is in it, as in Chrome */
 NV.__vitaSvgRect=function(el){
  var e,m,b;
- if(!inside(el)||!el.isConnected||!(el instanceof W.SVGGraphicsElement))return null;
+ if(!inside(el)||!el.isConnected||!(el instanceof REAL.SVGGraphicsElement))return null;
  for(e=el;e&&isSvg(e);e=parentEl(e))
   if(NOT_DRAWN.indexOf(' '+e.localName+' ')>=0||hidden(e))return null;
  m=getScreenCTM(el);
@@ -1128,11 +1128,11 @@ if(TC){
  method(TC,'getSubStringLength',function(i,n){
   var t=String(this.textContent||'');
   i=i>>>0;n=n>>>0;
-  if(i>t.length)throw new DOMException('The charnum provided is greater than or equal to the maximum bound.','IndexSizeError');
+  if(i>t.length)throw new REAL.DOMException('The charnum provided is greater than or equal to the maximum bound.','IndexSizeError');
   return measure(this,t.substr(i,n)).w;});
  function charStart(el,i){
   var t=String(el.textContent||'');
-  if(i>=t.length||i<0)throw new DOMException('The charnum provided is greater than or equal to the maximum bound.','IndexSizeError');
+  if(i>=t.length||i<0)throw new REAL.DOMException('The charnum provided is greater than or equal to the maximum bound.','IndexSizeError');
   var b=textBox(el)||[0,0,0,0];
   return [b[0]+measure(el,t.slice(0,i)).w,firstLength(el,'y','y')+firstLength(el,'dy','y')];}
  method(TC,'getStartPositionOfChar',function(i){var p=charStart(this,i>>>0);return newPoint(p[0],p[1]);});

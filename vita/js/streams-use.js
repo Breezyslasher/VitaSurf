@@ -23,8 +23,8 @@ function newTextDecoder(){ return new (impl().TextDecoderStream)(); }
  * Blob.stream(). The bytes are already in hand, so this is one chunk and
  * a close -- a real stream that a reader loop consumes correctly.
  */
-if (typeof Blob === 'function') {
- Blob.prototype.stream = function(){
+if (typeof REAL.Blob === 'function') {
+ REAL.Blob.prototype.stream = function(){
   var blob = this;
   return newReadable({
    type: 'bytes',
@@ -54,14 +54,14 @@ function textStreamFor(getStream){
   return s.pipeThrough(newTextDecoder());
  };
 }
-if (typeof Blob === 'function') {
- Blob.prototype.textStream = textStreamFor(function(){ return this.stream(); });
+if (typeof REAL.Blob === 'function') {
+ REAL.Blob.prototype.textStream = textStreamFor(function(){ return this.stream(); });
 }
 
-if (typeof Response === 'function') {
- Response.prototype.textStream = textStreamFor(
-   Object.getOwnPropertyDescriptor(Response.prototype, 'body').get);
- Request.prototype.textStream = textStreamFor(
-   Object.getOwnPropertyDescriptor(Request.prototype, 'body').get);
+if (typeof REAL.Response === 'function') {
+ REAL.Response.prototype.textStream = textStreamFor(
+   Object.getOwnPropertyDescriptor(REAL.Response.prototype, 'body').get);
+ REAL.Request.prototype.textStream = textStreamFor(
+   Object.getOwnPropertyDescriptor(REAL.Request.prototype, 'body').get);
 }
 })();

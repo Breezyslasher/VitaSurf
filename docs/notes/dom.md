@@ -229,6 +229,22 @@ XPath is a unit (`vita/js/xpath.js`) that runs when an expression is first evalu
 
 The prelude calls the DOM's methods as `OWN_GET.call(el,'src')`, `OWN_SET`, `OWN_HAS`, `OWN_DROP`, `OWN_APPEND`, `OWN_INSERT`, `OWN_REMOVE`, `OWN_REPLACE`, `OWN_MAKE` and `OWN_TEXT` (`prelude.js`), never by name: what a page puts in a method's place is for its own code, and a browser's inside never runs it. Osano's consent script, on many sites, has a `setAttribute` that sets a script's `async`, whose setter called `setAttribute`, until there was no stack left; newegg.com came to its error page. They are what the methods are when the prelude has run (`ownMethods`, at the end of `interfaces.js`), so what is called while it runs goes by the name. `tests/dom/own-methods.html` counts what a page's replacements hear, against Chrome.
 
+### The browser's own interfaces
+
+The browser's code says `REAL.MessageEvent`, never `new W.MessageEvent` or the bare name: a page may have a polyfill, a wrapper or nothing at all under that name on its window, and got no messages, fetches, decoded text or errors from then on (weather.com's page stopped at `StorageEvent`). `REAL` is an object under the window (`natives-open.js`) that `interfaces.js` fills from its `OWNED` list before a page runs, and `lazy.js` as a unit has run; until then a name is read through to the window, so defining code needs no care. C takes one from `natives_get(ctx, "__vitaReal")`. `scripts/check-natives.py` checks the list and refuses `new W.X`. `tests/js/replaced-interfaces.html`. The language's own (`Promise`, `Map`) are still the page's.
+
+### NodeLists
+
+`querySelectorAll` and a mutation record give a NodeList that is not an array: `JS_NewStaticList` (patch 0983) moves a new array's elements into an object of the arguments class, which the interpreter reads as fast, under NodeList's prototype, whose `forEach`, `values` and the rest are Array's own as in a browser. They had been arrays: `instanceof NodeList` was false and `concat` spread them. `NV.__vitaStaticList(array, proto)` makes the other lists so (TouchList, PluginArray, DOMStringList); its length is its own property, and an index can still be written.
+
+`childNodes` is one live list for each node while a page holds it (`child_list` in `qjs.c`, found again in `child_lists`, which holds no reference). It reads the tree, going on from the last child it gave while `vita_tree_gen` has not moved. It had been a new array each time, so `var c = el.childNodes; while (c.length) ...` never ended; slack.com ran out of stack. The code here that walks children takes an array, `kidsOf(node)`, as what it calls may change the tree.
+
+A sheet's `cssRules` is still an array, which `insertRule` writes, with CSSRuleList's prototype (`ruleList`): call Array's methods on it through `AP`.
+
+### details, dialog and focus
+
+`details_open_told` in `qjs.c` tells the prelude that a details' `open` came or went, whoever did it: one `toggle` for what changed since the last, and the others of its `name` close. A dialog follows the standard's steps (`dialogOpen`), with `beforetoggle`, `toggle`, focus into it and back, and `close` a task later. A script's `click()` moves no focus and is a PointerEvent, as in Chrome. `tests/js/details-dialog-focus.html`. `toggle` is not sent for a details made open by `innerHTML` or a clone.
+
 ### The window of a removed frame
 
 A page may keep the window of an iframe it has taken out, and bot checks do, for a clean `navigator`. From that moment `parent`, `top`, `frameElement` and the document's `defaultView` are null and `closed` is true (`__vitaFrameGone`, which looks at the frames' elements). Its page is closed from the scheduler a moment later, after which the realm has no thread (`JS_GetContextOpaque` is NULL) and every native answers as for no page: `leave_location` leaves the location object in a class prototype slot, the address as `NV.__vitaHref` and `NV.__vitaGone`; `origin` and `isSecureContext` are kept from when it had a parent; and a unit loaded then is handed the natives by its caller, `lazy.js`. Before, `location` was undefined there and the devices unit threw. Its document's tree is gone with the page, where Chrome's stays (`d.body` is null). `tests/dom/removed-frame-window.html`.

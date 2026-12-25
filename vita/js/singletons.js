@@ -35,7 +35,7 @@ function iface(name,parent){
  return F;}
 function isHandler(k){var c=k.charCodeAt(2);
  return k.charCodeAt(0)===111&&k.charCodeAt(1)===110&&c>=97&&c<=122;}
-var ET=W.EventTarget,ETKEYS=' addEventListener removeEventListener dispatchEvent ';
+var ET=REAL.EventTarget,ETKEYS=' addEventListener removeEventListener dispatchEvent ';
 /*
  * obj's own members onto F.prototype, and obj made F's instance. `set`
  * names the attributes a page may write (an event handler always may);
@@ -100,8 +100,8 @@ if(W.screen&&typeof W.screen==='object'&&ET){
   if(orient.angle===undefined)orient.angle=0;
   adopt(orient,SO,'');
   extra(SO,{onchange:handler('onchange'),
-   lock:function(){return Promise.reject(W.DOMException
-    ?new W.DOMException('screen.orientation.lock() is not available on this device.','NotSupportedError')
+   lock:function(){return Promise.reject(REAL.DOMException
+    ?new REAL.DOMException('screen.orientation.lock() is not available on this device.','NotSupportedError')
     :new Error('NotSupportedError'));},
    unlock:function(){}});}
  var sc=W.screen;
@@ -119,10 +119,10 @@ if(W.location&&typeof W.location==='object'){
  try{Object.setPrototypeOf(loc,iface('Location').prototype);}catch(e){}
  ['protocol','host','hostname','port','pathname','search'].forEach(function(k){
   var d=Object.getOwnPropertyDescriptor(loc,k);
-  if(!d||!d.get||d.set||!d.configurable||typeof W.URL!=='function')return;
+  if(!d||!d.get||d.set||!d.configurable||typeof REAL.URL!=='function')return;
   define(loc,k,{get:d.get,configurable:true,enumerable:true,
    set:named(function(v){
-    var u=new W.URL(String(loc.href));
+    var u=new REAL.URL(String(loc.href));
     u[k]=String(v);
     loc.href=u.href;},'set '+k)});});
  if(!Object.prototype.hasOwnProperty.call(loc,'valueOf'))
@@ -138,8 +138,8 @@ if(W.location&&typeof W.location==='object'){
    where adopting it into a fresh interface took them all away
    (getRandomValues was not a function); the prelude's plain one, without
    subtle's natives, is adopted */
-if(W.crypto&&typeof W.crypto==='object'&&!(typeof W.Crypto==='function'&&
-   Object.getPrototypeOf(W.crypto)===W.Crypto.prototype))
+if(W.crypto&&typeof W.crypto==='object'&&!(typeof REAL.Crypto==='function'&&
+   Object.getPrototypeOf(W.crypto)===REAL.Crypto.prototype))
  adopt(W.crypto,iface('Crypto'),'');
 
 /* visualViewport: one object, read live from the scroll position */

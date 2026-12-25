@@ -19,7 +19,7 @@
 var W=window,N=NV.__vitaSubtle;
 if(!N){delete NV.__vitaRegisterKeyClone;return;}
 
-function err(msg,name){return new DOMException(msg,name);}
+function err(msg,name){return new REAL.DOMException(msg,name);}
 function notSupported(what){return err(what+' is not supported','NotSupportedError');}
 
 /* ---- bytes ---- */
@@ -63,10 +63,10 @@ function getRandomValues(a){
    "ArrayBufferView is of type '"+(a&&a.constructor&&a.constructor.name)+
    "', which is not an integer array type.",'TypeMismatchError');
  if(a.byteLength>65536)
-  throw new (W.QuotaExceededError||DOMException)("Failed to execute "+
+  throw new (REAL.QuotaExceededError||REAL.DOMException)("Failed to execute "+
    "'getRandomValues' on 'Crypto': The ArrayBufferView's byte length ("+
    a.byteLength+") exceeds the number of bytes of entropy available via "+
-   "this API (65536).",W.QuotaExceededError?undefined:'QuotaExceededError');
+   "this API (65536).",REAL.QuotaExceededError?undefined:'QuotaExceededError');
  new Uint8Array(a.buffer,a.byteOffset,a.byteLength).set(u8(random(a.byteLength)));
  return a;}
 function randomUUID(){
@@ -575,7 +575,7 @@ function deriveKey(alg,key,derived,extractable,usages){
 function wrapKey(format,key,wrappingKey,wrapAlg){
  var a=normalize(wrapAlg,['AES-GCM','AES-CBC','AES-CTR','AES-KW','RSA-OAEP'],'wrapKey');
  var exported=exportKey(format,key),bytes;
- if(String(format)==='jwk')bytes=new TextEncoder().encode(JSON.stringify(exported)).buffer;
+ if(String(format)==='jwk')bytes=new REAL.TextEncoder().encode(JSON.stringify(exported)).buffer;
  else bytes=exported;
  if(a.name==='AES-KW'){
   var s=useKey(wrappingKey,'AES-KW','wrapKey'),r=N.aesKw(true,s.m.raw,bytes);
@@ -591,7 +591,7 @@ function unwrapKey(format,wrapped,unwrappingKey,unwrapAlg,keyAlg,extractable,usa
  else bytes=cipher(false,a,unwrappingKey,wrapped,'unwrapKey');
  var data=bytes;
  if(String(format)==='jwk'){
-  try{data=JSON.parse(new TextDecoder().decode(bytes));}
+  try{data=JSON.parse(new REAL.TextDecoder().decode(bytes));}
   catch(e){throw err('The unwrapped key is not a JWK','DataError');}}
  return importKey(format,data,keyAlg,extractable,usages);}
 

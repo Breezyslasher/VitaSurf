@@ -63,7 +63,7 @@ function parse(b){
   exports:[],customs:[]};
  function u8(){return b[p++];}
  function leb(){var r=0,s=0,x;do{x=b[p++];r+=(x&0x7f)*Math.pow(2,s);s+=7;}while(x&0x80);return r;}
- function name(){var n=leb(),s=new TextDecoder().decode(b.subarray(p,p+n));p+=n;return s;}
+ function name(){var n=leb(),s=new REAL.TextDecoder().decode(b.subarray(p,p+n));p+=n;return s;}
  function valtype(){var t=u8();return VALTYPE[t]||'?';}
  function limits(){var f=u8(),l={min:leb()};if(f&1)l.max=leb();l.shared=!!(f&2);l.is64=!!(f&4);return l;}
  function table(){var t=valtype(),l=limits();l.elem=t;return l;}
@@ -520,7 +520,7 @@ function instantiate(source,importObject){
   return later(function(){return {module:m,instance:newInstance(m,importObject)};});});}
 function responseBytes(source){
  return Promise.resolve(source).then(function(r){
-  if(typeof W.Response!=='function'||!(r instanceof W.Response))
+  if(typeof REAL.Response!=='function'||!(r instanceof REAL.Response))
    throw new TypeError('The argument is not a Response');
   var ct=r.headers&&r.headers.get('Content-Type');
   if(!ct||ct.split(';')[0].trim().toLowerCase()!=='application/wasm')

@@ -25,7 +25,7 @@ var state = null, LOCKS = new WeakMap(), manager, client = null, watching = null
 
 function failed(op, msg, name){
  var text = "Failed to execute '" + op + "' on 'LockManager': " + msg;
- return name ? new DOMException(text, name) : new TypeError(text);
+ return name ? new REAL.DOMException(text, name) : new TypeError(text);
 }
 /* the origin's list: {held: [entry], queue: [entry]} */
 function shared(){
@@ -93,7 +93,7 @@ function Lock(){ throw new TypeError('Illegal constructor'); }
   } });
 });
 function lockOf(e){
- var l = Object.create(W.Lock.prototype);
+ var l = Object.create(REAL.Lock.prototype);
  LOCKS.set(l, e);
  return l;
 }
@@ -119,7 +119,7 @@ LockManager.prototype.request = function request(name, options){
    "Failed to read the 'mode' property from 'LockOptions': The provided value '" +
    mode + "' is not a valid enum value of type LockMode.");
   signal = o.signal;
-  if (signal !== undefined && !(signal instanceof W.AbortSignal)) throw failed(op,
+  if (signal !== undefined && !(signal instanceof REAL.AbortSignal)) throw failed(op,
    "Failed to read the 'signal' property from 'LockOptions': Failed to convert " +
    "value to 'AbortSignal'.");
   steal = !!o.steal;
@@ -170,7 +170,7 @@ LockManager.prototype.request = function request(name, options){
   };
   e.broken = function(){
    e.over = true;
-   refuse(new DOMException("Lock broken by another request with the 'steal' " +
+   refuse(new REAL.DOMException("Lock broken by another request with the 'steal' " +
     'option.', 'AbortError'));
   };
   sweep();

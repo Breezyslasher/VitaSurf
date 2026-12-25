@@ -18,7 +18,7 @@ var W=window;
 function num(v){return +v;}
 function def(v,d){return v===undefined?d:+v;}
 function syntax(m){
- return W.DOMException?new W.DOMException(m,'SyntaxError'):new SyntaxError(m);}
+ return REAL.DOMException?new REAL.DOMException(m,'SyntaxError'):new SyntaxError(m);}
 
 /* --- points --------------------------------------------------------- */
 var setPoint;
@@ -312,8 +312,8 @@ class DOMMatrixReadOnly{
   return o;}
  toString(){
   var m=this.#m;
-  if(!m.every(isFinite))throw W.DOMException
-   ?new W.DOMException('Cannot be serialized with NaN or Infinity values.','InvalidStateError')
+  if(!m.every(isFinite))throw REAL.DOMException
+   ?new REAL.DOMException('Cannot be serialized with NaN or Infinity values.','InvalidStateError')
    :new Error('InvalidStateError');
   return this.#is2D?'matrix('+[m[0],m[1],m[4],m[5],m[12],m[13]].join(', ')+')'
                    :'matrix3d('+m.join(', ')+')';}
@@ -442,6 +442,6 @@ function wrapBoxes(proto){
     var a=l.call(this),out=[],i;
     for(i=0;a&&i<a.length;i++)out.push(asRect(a[i]));
     return rectList(out);}});}
-wrapBoxes(W.HTMLElement&&W.HTMLElement.prototype);
-wrapBoxes(W.Range&&W.Range.prototype);
+wrapBoxes(REAL.HTMLElement&&REAL.HTMLElement.prototype);
+wrapBoxes(REAL.Range&&REAL.Range.prototype);
 })();

@@ -6,6 +6,9 @@ earlier's place: a selector's selEnd took the text boxes' caret with it.
 The prelude's NV.__vitaSlots = ... replaced the binding of that name, which
 tells layout what each <slot> holds, and every page of web components was
 drawn without its content for two days (reddit.com was blank).
+
+And when it makes one of the browser's interfaces by its name on the window,
+or says REAL.X for one interfaces.js does not keep.
 """
 import glob, os, re, sys
 R = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -21,6 +24,23 @@ bad = sorted(set(c) & set(js))
 for n in bad:
     print('%s: made in %s and assigned in %s' % (n, c[n], js[n]))
 print('%d natives, %d assigned by script, %d in both' % (len(c), len(js), len(bad)))
+# the browser's own interfaces, which a page may have replaced on its window:
+# REAL.X, listed in interfaces.js, never new W.X
+own = open(os.path.join(R, 'vita/js/interfaces.js'), encoding='utf-8').read()
+own = own[own.index('var OWNED=('):]
+own = set(re.findall(r'[A-Z]\w+', own[len('var OWNED=('):own.index('.split(')]))
+wrong = 0
+for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
+    for i, line in enumerate(open(p, encoding='utf-8'), 1):
+        for n in re.findall(r'\bREAL\.([A-Z]\w+)', line):
+            if n not in own and n != 'X':
+                print('%s:%d: REAL.%s is not in interfaces.js\'s OWNED' % (
+                    os.path.relpath(p, R), i, n))
+                wrong += 1
+        for n in re.findall(r'\bnew W\.(?!Set\b)([A-Z]\w+)', line):
+            print('%s:%d: new W.%s is whatever the page put there: say REAL.%s'
+                  % (os.path.relpath(p, R), i, n, n))
+            wrong += 1
 twice = 0
 for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
     seen = {}
@@ -32,4 +52,4 @@ for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
             twice += 1
         elif m:
             seen[m.group(1)] = i
-sys.exit(1 if bad or twice or len(c) < 50 else 0)
+sys.exit(1 if bad or twice or wrong or len(c) < 50 else 0)

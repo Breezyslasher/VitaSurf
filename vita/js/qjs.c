@@ -284,6 +284,7 @@ enum {
 	NP_DOCUMENT,	/* a document other than the window's */
 	NP_XMLDOC,	/* one of XML */
 	NP_BYNAME,	/* "DIV", "svg:svg": the ones with their own */
+	NP_LIST,	/* not a node's: NodeList's */
 	NP_COUNT
 };
 struct js_wrapper {
@@ -2408,6 +2409,23 @@ static JSValue node_proto_for(JSContext *ctx, jsthread *thread,
 	return JS_DupValue(ctx, thread->node_protos[which]);
 }
 
+/*
+ * A NodeList of an array just made, which it takes (VitaSurf): what a page
+ * is given by querySelectorAll. The array itself until the prelude has made
+ * the interface. An array it had been passed for: instanceof NodeList was
+ * false, Array.isArray true, and concat() spread it.
+ */
+static JSValue static_list(JSContext *ctx, JSValue arr)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	if (thread == NULL || !JS_IsObject(thread->node_protos[NP_LIST]) ||
+	    !JS_IsArray(arr)) {
+		return arr;
+	}
+	return JS_NewStaticList(ctx, arr, thread->node_protos[NP_LIST]);
+}
+
 static void node_protos_free(jsthread *thread)
 {
 	int i;
@@ -2616,9 +2634,13 @@ static JSValue wrap_node(JSContext *ctx, struct dom_node *node)
 	return obj;
 }
 
+static void child_lists_drop(jsthread *thread);
+
 static void free_wrappers(jsthread *thread)
 {
 	unsigned h;
+
+	child_lists_drop(thread);
 
 	for (h = 0; h < WRAPPER_BUCKETS; h++) {
 		struct js_wrapper *w = thread->wrappers[h];
@@ -4869,21 +4891,16 @@ static JSValue node_get_previous_sibling(JSContext *ctx, JSValueConst this_val)
  * reaches for getElementsByTagName on every selector, and one such read
  * was minutes on the Vita. The lists are walked once here instead.
  */
-static JSValue node_get_child_nodes(JSContext *ctx, JSValueConst this_val)
+static JSValue child_list(JSContext *ctx, JSValueConst owner,
+			  struct dom_node *node);
+
+/* the children as an array, for what walks them all */
+static JSValue children_array(JSContext *ctx, struct dom_node *node)
 {
-	C_WHERE;
-	struct dom_node *node = this_node(ctx, this_val);
 	struct dom_node *c = NULL;
-	JSValue arr;
+	JSValue arr = JS_NewArray(ctx);
 	uint32_t i = 0;
 
-	uint64_t t0;
-
-	if (node == NULL) return JS_EXCEPTION;
-	/* rebuilt on every read, so count what that costs (VitaSurf) */
-	vitasurf_js_childnodes++;
-	t0 = now_ms();
-	arr = JS_NewArray(ctx);
 	if (dom_node_get_first_child(node, &c) != DOM_NO_ERR) {
 		c = NULL;
 	}
@@ -4898,8 +4915,21 @@ static JSValue node_get_child_nodes(JSContext *ctx, JSValueConst this_val)
 		c = next;
 	}
 	vitasurf_js_childnodes_items += i;
-	vitasurf_ms_js_childnodes += (unsigned)(now_ms() - t0);
 	return arr;
+}
+
+static JSValue node_get_child_nodes(JSContext *ctx, JSValueConst this_val)
+{
+	C_WHERE;
+	struct dom_node *node = this_node(ctx, this_val);
+	jsthread *thread = JS_GetContextOpaque(ctx);
+
+	if (node == NULL) return JS_EXCEPTION;
+	vitasurf_js_childnodes++;
+	if (thread != NULL && JS_IsObject(thread->node_protos[NP_LIST])) {
+		return child_list(ctx, this_val, node);
+	}
+	return children_array(ctx, node);
 }
 
 static JSValue node_get_node_value(JSContext *ctx, JSValueConst this_val)
@@ -5182,6 +5212,35 @@ static void canvas_reset(JSContext *ctx, struct dom_node *node)
 	JS_FreeValue(ctx, fn);
 }
 
+/*
+ * An attribute came or went: a details element's open is told to the prelude,
+ * which sends the toggle event and closes the others of its group (VitaSurf).
+ */
+static void details_open_told(JSContext *ctx, JSValueConst obj,
+			      struct dom_node *node, dom_string *key,
+			      bool open)
+{
+	dom_html_element_type type = DOM_HTML_ELEMENT_TYPE__UNKNOWN;
+	JSValue f, args[2];
+
+	if (dom_string_byte_length(key) != 4 ||
+	    strncasecmp(dom_string_data(key), "open", 4) != 0 ||
+	    dom_html_element_get_tag_type((dom_html_element *)node,
+					  &type) != DOM_NO_ERR ||
+	    type != DOM_HTML_ELEMENT_TYPE_DETAILS) {
+		return;
+	}
+	f = natives_get(ctx, "__vitaDetails");
+	if (JS_IsFunction(ctx, f)) {
+		args[0] = JS_DupValue(ctx, obj);
+		args[1] = JS_NewBool(ctx, open);
+		JS_FreeValue(ctx, JS_Call(ctx, f, JS_UNDEFINED, 2,
+					  (JSValueConst *)args));
+		JS_FreeValue(ctx, args[0]);
+	}
+	JS_FreeValue(ctx, f);
+}
+
 static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 				  int argc, JSValueConst *argv)
 {
@@ -5200,7 +5259,7 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 	if (node != NULL && key != NULL && val != NULL) {
 		dom_string *old = NULL;
 		jsthread *th = JS_GetContextOpaque(ctx);
-		bool same;
+		bool same, had;
 
 		/*
 		 * Writing the value an attribute already has changes
@@ -5214,7 +5273,8 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 		uint32_t gen = vita_dom_gen;
 
 		dom_element_get_attribute(node, key, &old);
-		same = old != NULL && dom_string_isequal(old, val);
+		had = old != NULL;
+		same = had && dom_string_isequal(old, val);
 		dom_element_set_attribute(node, key, val);
 		if (!same) {
 			attr_stamp_touch(node);
@@ -5241,6 +5301,9 @@ static JSValue node_set_attribute(JSContext *ctx, JSValueConst this_val,
 						dom_string_byte_length(old)) :
 				JS_NULL);
 		if (old != NULL) dom_string_unref(old);
+		if (!had) {
+			details_open_told(ctx, this_val, node, key, true);
+		}
 	}
 	if (key) dom_string_unref(key);
 	if (val) dom_string_unref(val);
@@ -5308,6 +5371,7 @@ static JSValue node_remove_attribute(JSContext *ctx, JSValueConst this_val,
 					JS_NewStringLen(ctx, dom_string_data(old),
 							dom_string_byte_length(old)) :
 					JS_NULL);
+			details_open_told(ctx, this_val, node, key, false);
 		}
 		if (old != NULL) dom_string_unref(old);
 		dom_string_unref(key);
@@ -6215,7 +6279,7 @@ static JSValue win_vita_tag_query(JSContext *ctx, JSValueConst this_val,
 		if (thread != NULL && tags_absent(thread, root,
 				tag_hash_lower(tag, tag_len))) {
 			JS_FreeCString(ctx, tag);
-			return out;
+			return static_list(ctx, out);
 		}
 	}
 	visits0 = vitasurf_js_sel_tag_visits;
@@ -6247,7 +6311,7 @@ static JSValue win_vita_tag_query(JSContext *ctx, JSValueConst this_val,
 		       tag, tag_len, vitasurf_js_sel_tag_visits - visits0,
 		       walk_from_top(JS_GetContextOpaque(ctx), root));
 	JS_FreeCString(ctx, tag);
-	return out;
+	return static_list(ctx, out);
 }
 
 /*
@@ -11495,7 +11559,51 @@ struct live_coll {
 				 * indexed setter, else undefined */
 	uint32_t gen;		/**< the counter when it gave them */
 	bool shape;		/**< kept by the tree's shape alone */
+	/* a node's childNodes: read from the tree itself, with the last
+	   child read kept as the place to go on from (VitaSurf) */
+	struct dom_node *node;	/**< the parent, or NULL: another's */
+	JSValue owner;		/**< its wrapper, which keeps it */
+	struct dom_node *at;	/**< the last child read, or NULL */
+	uint32_t at_index, at_gen;
+	uint32_t count, count_gen;
+	bool counted;
+	jsthread *thread;	/**< the window that made it */
+	JSRuntime *rt;
+	void *obj;		/**< the list itself, not a reference */
+	struct live_coll *next;	/**< in child_lists */
 };
+
+/* the childNodes lists there are, by their parents: while a page holds one,
+   the node's childNodes is that one */
+#define CHILD_LISTS 256
+static struct live_coll *child_lists[CHILD_LISTS];
+
+static struct live_coll **child_list_slot(struct dom_node *node)
+{
+	return &child_lists[((uintptr_t) node >> 4) % CHILD_LISTS];
+}
+
+/* a window goes: a list the page has kept of a node of its is empty, and
+   lets go of the tree */
+static void child_lists_drop(jsthread *thread)
+{
+	unsigned h;
+
+	for (h = 0; h < CHILD_LISTS; h++) {
+		struct live_coll **p = &child_lists[h], *lc;
+
+		while ((lc = *p) != NULL) {
+			if (lc->thread != thread) {
+				p = &lc->next;
+				continue;
+			}
+			*p = lc->next;
+			if (lc->at != NULL) dom_node_unref(lc->at);
+			dom_node_unref(lc->node);
+			lc->at = lc->node = NULL;
+		}
+	}
+}
 
 static void live_coll_finalizer(JSRuntime *rt, JSValue val)
 {
@@ -11507,6 +11615,15 @@ static void live_coll_finalizer(JSRuntime *rt, JSValue val)
 		JS_FreeValueRT(rt, lc->getter);
 		JS_FreeValueRT(rt, lc->set);
 		JS_FreeAtomRT(rt, lc->getter_atom);
+		if (lc->node != NULL) {
+			struct live_coll **p = child_list_slot(lc->node);
+
+			while (*p != NULL && *p != lc) p = &(*p)->next;
+			if (*p == lc) *p = lc->next;
+			if (lc->at != NULL) dom_node_unref(lc->at);
+			dom_node_unref(lc->node);
+		}
+		JS_FreeValueRT(rt, lc->owner);
 		js_free_rt(rt, lc);
 	}
 }
@@ -11521,6 +11638,7 @@ static void live_coll_mark(JSRuntime *rt, JSValueConst val,
 		JS_MarkValue(rt, lc->cache, mark_func);
 		JS_MarkValue(rt, lc->getter, mark_func);
 		JS_MarkValue(rt, lc->set, mark_func);
+		JS_MarkValue(rt, lc->owner, mark_func);
 	}
 }
 
@@ -11531,7 +11649,9 @@ static JSValue live_coll_items(JSContext *ctx, struct live_coll *lc)
 	JSValue v;
 
 	if (JS_IsUndefined(lc->cache) || lc->gen != g) {
-		v = JS_Call(ctx, lc->items, JS_UNDEFINED, 0, NULL);
+		v = lc->node != NULL ? children_array(ctx, lc->node) :
+			JS_IsUndefined(lc->items) ? JS_NewArray(ctx) :
+			JS_Call(ctx, lc->items, JS_UNDEFINED, 0, NULL);
 		if (JS_IsException(v)) {
 			return v;
 		}
@@ -11587,12 +11707,83 @@ static int live_coll_index(JSContext *ctx, JSAtom atom, uint32_t *idx)
 	return ret;
 }
 
+/* one child of a childNodes list, from the last one read if that is before
+   it and the tree is as it was, so a loop over one is one walk */
+static JSValue child_at(JSContext *ctx, struct live_coll *lc, uint32_t idx)
+{
+	struct dom_node *c = NULL, *next;
+	uint32_t i = 0;
+
+	if (lc->counted && lc->count_gen == vita_tree_gen &&
+	    idx >= lc->count) {
+		return JS_UNDEFINED;
+	}
+	if (lc->at != NULL && lc->at_gen == vita_tree_gen &&
+	    lc->at_index <= idx) {
+		c = lc->at;
+		i = lc->at_index;
+	} else {
+		if (lc->at != NULL) dom_node_unref(lc->at);
+		if (dom_node_get_first_child(lc->node, &c) != DOM_NO_ERR) {
+			c = NULL;
+		}
+	}
+	lc->at = NULL;
+	while (c != NULL && i < idx) {
+		next = NULL;
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(c);
+		c = next;
+		i++;
+	}
+	if (c == NULL) {
+		return JS_UNDEFINED;
+	}
+	lc->at = c;
+	lc->at_index = idx;
+	lc->at_gen = vita_tree_gen;
+	return wrap_node(ctx, c);
+}
+
+/* how many children it has */
+static uint32_t child_count(struct live_coll *lc)
+{
+	struct dom_node *c = NULL, *next;
+	uint32_t n = 0;
+
+	if (lc->counted && lc->count_gen == vita_tree_gen) {
+		return lc->count;
+	}
+	if (dom_node_get_first_child(lc->node, &c) != DOM_NO_ERR) {
+		c = NULL;
+	}
+	while (c != NULL) {
+		n++;
+		next = NULL;
+		if (dom_node_get_next_sibling(c, &next) != DOM_NO_ERR) {
+			next = NULL;
+		}
+		dom_node_unref(c);
+		c = next;
+	}
+	lc->count = n;
+	lc->count_gen = vita_tree_gen;
+	lc->counted = true;
+	return n;
+}
+
 /* the item at an index, a new reference, or undefined past the end */
 static JSValue live_coll_item(JSContext *ctx, struct live_coll *lc,
 			      uint32_t idx)
 {
-	JSValue a = live_coll_items(ctx, lc), v;
+	JSValue a, v;
 
+	if (lc->node != NULL) {
+		return child_at(ctx, lc, idx);
+	}
+	a = live_coll_items(ctx, lc);
 	if (JS_IsException(a)) {
 		return a;
 	}
@@ -11721,18 +11912,27 @@ static int live_coll_get_own_property_names(JSContext *ctx,
 	JSValue a, f, names = JS_UNDEFINED;
 	int64_t n = 0, m = 0;
 	uint32_t i, k = 0;
+	JSAtom named;
+	int has;
 
 	*ptab = NULL;
 	*plen = 0;
 	if (lc == NULL) {
 		return 0;
 	}
+	named = JS_NewAtom(ctx, "namedItem");
+	has = JS_HasProperty(ctx, obj, named);
+	JS_FreeAtom(ctx, named);
+	if (has < 0) {
+		return -1;
+	}
 	a = live_coll_items(ctx, lc);
 	if (JS_IsException(a) || JS_GetLength(ctx, a, &n) < 0) {
 		JS_FreeValue(ctx, a);
 		return -1;
 	}
-	f = natives_get(ctx, "__vitaCollectionNames");
+	/* a NodeList has indices alone */
+	f = has ? natives_get(ctx, "__vitaCollectionNames") : JS_UNDEFINED;
 	if (JS_IsFunction(ctx, f)) {
 		names = JS_Call(ctx, f, JS_UNDEFINED, 1, (JSValueConst *)&a);
 		if (JS_IsException(names) ||
@@ -12468,30 +12668,123 @@ static void named_free(jsthread *thread)
  * be a Proxy over the collection (document.all is one) or an object
  * made from it, as the closure this was found it for either.
  */
-static JSValue win_vita_live_items(JSContext *ctx, JSValueConst this_val,
-				   int argc, JSValueConst *argv)
+static struct live_coll *live_coll_of(JSContext *ctx, JSValueConst this_val)
 {
 	struct live_coll *lc = JS_GetOpaque(this_val, live_coll_class_id);
 	JSValue o = JS_DupValue(ctx, this_val), next;
 	int steps;
 
-	(void)argc;
-	(void)argv;
 	for (steps = 0; lc == NULL && steps < 32 && JS_IsObject(o); steps++) {
 		next = JS_IsProxy(o) ? JS_GetProxyTarget(ctx, o) :
 			JS_GetPrototype(ctx, o);
 		JS_FreeValue(ctx, o);
 		if (JS_IsException(next)) {
-			return next;
+			return NULL;
 		}
 		o = next;
 		lc = JS_GetOpaque(o, live_coll_class_id);
 	}
 	JS_FreeValue(ctx, o);
 	if (lc == NULL) {
-		return JS_ThrowTypeError(ctx, "Illegal invocation");
+		JS_ThrowTypeError(ctx, "Illegal invocation");
 	}
-	return live_coll_items(ctx, lc);
+	return lc;
+}
+
+static JSValue win_vita_live_items(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	struct live_coll *lc = live_coll_of(ctx, this_val);
+
+	(void)argc;
+	(void)argv;
+	return lc != NULL ? live_coll_items(ctx, lc) : JS_EXCEPTION;
+}
+
+/* a collection's or NodeList's length, as the getter of its interface */
+static JSValue win_vita_list_length(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	struct live_coll *lc = live_coll_of(ctx, this_val);
+	int64_t n = 0;
+	JSValue a;
+
+	(void)argc;
+	(void)argv;
+	if (lc == NULL) {
+		return JS_EXCEPTION;
+	}
+	if (lc->node != NULL) {
+		return JS_NewUint32(ctx, child_count(lc));
+	}
+	a = live_coll_items(ctx, lc);
+	if (JS_IsException(a) || JS_GetLength(ctx, a, &n) < 0) {
+		JS_FreeValue(ctx, a);
+		return JS_EXCEPTION;
+	}
+	JS_FreeValue(ctx, a);
+	return JS_NewInt64(ctx, n);
+}
+
+/* __vitaStaticList(array, proto): the array as a list of the DOM's, or a
+   NodeList without a prototype; the array is empty after */
+static JSValue win_vita_static_list(JSContext *ctx, JSValueConst this_val,
+				    int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	if (argc < 1) {
+		return JS_UNDEFINED;
+	}
+	if (argc > 1 && JS_IsObject(argv[1])) {
+		return JS_NewStaticList(ctx, JS_DupValue(ctx, argv[0]),
+					argv[1]);
+	}
+	return static_list(ctx, JS_DupValue(ctx, argv[0]));
+}
+
+static void live_coll_init(JSContext *ctx, struct live_coll *lc)
+{
+	memset(lc, 0, sizeof(*lc));
+	lc->items = lc->cache = lc->set = lc->owner = JS_UNDEFINED;
+	lc->getter = natives_get(ctx, "__vitaLiveItems");
+	lc->getter_atom = JS_NewAtom(ctx, "__vitaItems");
+	lc->rt = JS_GetRuntime(ctx);
+}
+
+/* a node's childNodes: the one the page still has, or a new one */
+static JSValue child_list(JSContext *ctx, JSValueConst owner,
+			  struct dom_node *node)
+{
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct live_coll **slot = child_list_slot(node), *lc;
+	JSValue obj;
+
+	for (lc = *slot; lc != NULL; lc = lc->next) {
+		if (lc->node == node && lc->rt == JS_GetRuntime(ctx)) {
+			return JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT,
+							 lc->obj));
+		}
+	}
+	obj = JS_NewObjectProtoClass(ctx, thread->node_protos[NP_LIST],
+				     live_coll_class_id);
+	if (JS_IsException(obj)) {
+		return obj;
+	}
+	lc = js_malloc(ctx, sizeof(*lc));
+	if (lc == NULL) {
+		JS_FreeValue(ctx, obj);
+		return JS_EXCEPTION;
+	}
+	live_coll_init(ctx, lc);
+	lc->shape = true;
+	lc->thread = thread;
+	lc->node = dom_node_ref(node);
+	lc->owner = JS_DupValue(ctx, owner);
+	lc->obj = JS_VALUE_GET_PTR(obj);
+	lc->next = *slot;
+	*slot = lc;
+	JS_SetOpaque(obj, lc);
+	return obj;
 }
 
 /* __vitaLiveCollection(proto, items, shapeOnly) */
@@ -12516,11 +12809,8 @@ static JSValue win_vita_live_collection(JSContext *ctx, JSValueConst this_val,
 		JS_FreeValue(ctx, obj);
 		return JS_EXCEPTION;
 	}
+	live_coll_init(ctx, lc);
 	lc->items = JS_DupValue(ctx, argv[1]);
-	lc->cache = JS_UNDEFINED;
-	lc->getter = natives_get(ctx, "__vitaLiveItems");
-	lc->getter_atom = JS_NewAtom(ctx, "__vitaItems");
-	lc->gen = 0;
 	lc->shape = argc > 2 && JS_ToBool(ctx, argv[2]);
 	lc->set = argc > 3 ? JS_DupValue(ctx, argv[3]) : JS_UNDEFINED;
 	JS_SetOpaque(obj, lc);
@@ -12670,7 +12960,7 @@ static JSValue win_vita_node_protos(JSContext *ctx, JSValueConst this_val,
 	static const char *const keys[NP_COUNT] = {
 		"element", "html", "unknown", "svg", "text", "cdata",
 		"comment", "pi", "fragment", "shadow", "doctype", "document",
-		"xmldoc", "byName"
+		"xmldoc", "byName", "list"
 	};
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	JSValue v, cls, cur, p;
@@ -20058,7 +20348,7 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 	}
 	bare = sel_bare_tag(s);
 	if (bare != NULL && tags_absent(thread, root, bare->tag_hash)) {
-		return out;
+		return static_list(ctx, out);
 	}
 	/*
 	 * A query of this root that found nothing, asked again with the
@@ -20075,7 +20365,7 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 	if (miss->root == root && miss->s == s &&
 	    miss->gen == vita_dom_gen) {
 		vitasurf_js_sel_tag_absent++;
-		return out;
+		return static_list(ctx, out);
 	}
 	/*
 	 * The last answer to this query of this root, while the tree has
@@ -20101,7 +20391,7 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 			JS_SetPropertyUint32(ctx, out, i,
 					     wrap_node(ctx, kept->nodes[i]));
 		}
-		return out;
+		return static_list(ctx, out);
 	}
 	gen0 = vita_dom_gen;
 	tree_gen0 = vita_tree_gen;
@@ -20195,7 +20485,7 @@ static JSValue sel_native(JSContext *ctx, JSValueConst this_val, int argc,
 			       vitasurf_js_sel_tag_visits - visits0,
 			       walk_from_top(thread, root));
 	}
-	return out;
+	return static_list(ctx, out);
 }
 
 /*
@@ -34412,6 +34702,12 @@ static bool setup_globals(jsthread *thread)
 			  JS_NewCFunction(ctx, win_vita_html_dda,
 					  "__vitaHTMLDDA", 1));
 	/* named as a getter is, being one (prelude.js) */
+	JS_SetPropertyStr(ctx, global, "__vitaListLength",
+			  JS_NewCFunction(ctx, win_vita_list_length,
+					  "get length", 0));
+	JS_SetPropertyStr(ctx, global, "__vitaStaticList",
+			  JS_NewCFunction(ctx, win_vita_static_list,
+					  "__vitaStaticList", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaLiveCollection",
 			  JS_NewCFunction(ctx, win_vita_live_collection,
 					  "__vitaLiveCollection", 3));
@@ -41104,7 +41400,9 @@ static bool fire_event(jsthread *thread, const char *type,
 		 */
 		JSContext *ctx = thread->ctx;
 		JSValue global = JS_GetGlobalObject(ctx);
-		JSValue ctor = JS_GetPropertyStr(ctx, global, "Event");
+		JSValue real = natives_get(ctx, "__vitaReal");
+		JSValue ctor = JS_IsObject(real) ?
+			JS_GetPropertyStr(ctx, real, "Event") : JS_UNDEFINED;
 		JSValue name = JS_NewString(ctx, "load");
 		JSValue obj = JS_IsFunction(ctx, ctor) ?
 			JS_CallConstructor(ctx, ctor, 1, &name) : JS_UNDEFINED;
@@ -41113,6 +41411,7 @@ static bool fire_event(jsthread *thread, const char *type,
 
 		JS_FreeValue(ctx, name);
 		JS_FreeValue(ctx, ctor);
+		JS_FreeValue(ctx, real);
 		if (JS_IsObject(obj)) {
 			JS_SetPropertyStr(ctx, obj, "target",
 				JS_GetPropertyStr(ctx, global, "document"));

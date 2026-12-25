@@ -152,7 +152,7 @@ function encode(value){
   }
   if (typeof v === 'bigint') return { $: 'bigint', v: v.toString() };
   if (typeof v === 'function' || typeof v === 'symbol') {
-   throw new DOMException('cannot be cloned', 'DataCloneError');
+   throw new REAL.DOMException('cannot be cloned', 'DataCloneError');
   }
   /* found by a Map, where indexOf made a deep value quadratic */
   var at = seen.get(v);
@@ -209,8 +209,8 @@ function decode(packed){
    case 'blob':
     /* v is the text one was once stored as */
     v = e.u === undefined ? [e.v] : [stringToBytes(e.u)];
-    v = e.n === undefined ? new Blob(v, { type: e.t }) :
-        new File(v, e.n, { type: e.t, lastModified: e.m });
+    v = e.n === undefined ? new REAL.Blob(v, { type: e.t }) :
+        new REAL.File(v, e.n, { type: e.t, lastModified: e.m });
     built[i] = v; return v;
    case 'ab': v = stringToBytes(e.v).buffer; built[i] = v; return v;
    case 'view': {
@@ -291,13 +291,13 @@ function platformBrand(v, b){
   try { p = Object.getPrototypeOf(v); } catch (e) { p = undefined; }
   if (p === Object.prototype || p === null) return b;
  }
- if (typeof W.DOMException === 'function' && v instanceof W.DOMException)
+ if (typeof REAL.DOMException === 'function' && v instanceof REAL.DOMException)
   return 'DOMException';
- if (typeof W.ImageData === 'function' && v instanceof W.ImageData)
+ if (typeof REAL.ImageData === 'function' && v instanceof REAL.ImageData)
   return 'ImageData';
  if (v === W || v === W.location || v === W.navigator) return 'Window';
  for (i = 0; i < CLONE_REFUSED.length; i++) {
-  var C = W[CLONE_REFUSED[i]];
+  var C = REAL[CLONE_REFUSED[i]];
   if (typeof C === 'function' && C.prototype && v instanceof C)
    return CLONE_REFUSED[i];
  }
@@ -307,7 +307,7 @@ function platformBrand(v, b){
  return b;
 }
 function cloneFail(what){
- throw new DOMException(what === 'MessagePort' ?
+ throw new REAL.DOMException(what === 'MessagePort' ?
   'A MessagePort could not be cloned because it was not transferred.' :
   what + ' could not be cloned.', 'DataCloneError');
 }
@@ -398,17 +398,17 @@ function clone(value, given){
    Set.prototype.forEach.call(v, function(item){ c.add(walk(item)); });
    return c;
   case 'Blob':
-   c = new W.Blob([v], { type: v.type }); break;
+   c = new REAL.Blob([v], { type: v.type }); break;
   case 'File':
-   c = new W.File([v], v.name, { type: v.type, lastModified: v.lastModified }); break;
+   c = new REAL.File([v], v.name, { type: v.type, lastModified: v.lastModified }); break;
   case 'Canvas':
    c = NV.__vitaCanvasClone(v, false);
    if (c === undefined) cloneFail(Object.prototype.toString.call(v).slice(8, -1));
    break;
   case 'ImageData':
-   c = new W.ImageData(new Uint8ClampedArray(v.data), v.width, v.height); break;
+   c = new REAL.ImageData(new Uint8ClampedArray(v.data), v.width, v.height); break;
   case 'DOMException':
-   c = new W.DOMException(v.message, v.name); break;
+   c = new REAL.DOMException(v.message, v.name); break;
   case 'Error':
    /* the standard's own error types keep theirs; any other is an Error */
    k = CLONE_ERRORS[v.name] ? v.name : 'Error';
@@ -466,11 +466,11 @@ function cloneFor(value, transfer, make){
  given = new Map();
  list.forEach(function(t, i){
   var n;
-  if (given.has(t)) throw new DOMException('Value at index ' + i +
+  if (given.has(t)) throw new REAL.DOMException('Value at index ' + i +
    ' is a duplicate of an earlier one.', 'DataCloneError');
   if (t && t.__vsPort) { n = NV.__vitaPortMove([t], make)[0]; ports.push(n); }
   else if (t instanceof ArrayBuffer || brand(t) === 'ArrayBuffer') {
-   if (t.detached) throw new DOMException('An ArrayBuffer is detached and could not be cloned.',
+   if (t.detached) throw new REAL.DOMException('An ArrayBuffer is detached and could not be cloned.',
     'DataCloneError');
    n = ArrayBuffer.prototype.transfer.call(t);
   } else if (NV.__vitaCanvasClone || (t && t.__vsCanvas)) {
@@ -566,7 +566,7 @@ method('setItem', 2, function(k, v){
   Object.keys(b.d).forEach(function(k){ b.n += k.length + b.d[k].length; });
  }
  var more = val.length + (old === null ? key.length : -old.length);
- if (more > 0 && b.n + more > QUOTA) throw new DOMException(
+ if (more > 0 && b.n + more > QUOTA) throw new REAL.DOMException(
   "Failed to execute 'setItem' on 'Storage': Setting the value of '" + key +
   "' exceeded the quota.", 'QuotaExceededError');
  b.n += more;
@@ -626,7 +626,7 @@ NV.__vitaStoreHeard = function(session, key, oldValue, newValue, url){
   if (b) b.n = undefined;
  }
  setTimeout(function(){
-  W.dispatchEvent(uaEvent(new W.StorageEvent('storage', { key: key,
+  W.dispatchEvent(uaEvent(new REAL.StorageEvent('storage', { key: key,
    oldValue: oldValue, newValue: newValue, url: url,
    storageArea: session ? W.sessionStorage : W.localStorage })));
  }, 0);
@@ -664,7 +664,7 @@ Object.defineProperty(W, 'sessionStorage', {
    uses it; these are what it shares with the rest of this file */
 NV.__vitaIdbNeeds = { readStore: readStore, touch: touch, encode: encode,
  decode: decode, stringList: stringList, uaEvent: uaEvent,
- EventTarget: W.EventTarget };
+ EventTarget: REAL.EventTarget };
 /* and so is the Cache API (cache.js), there on secure contexts alone */
 if (W.isSecureContext && !NV.__vitaOpaque)
  NV.__vitaCacheNeeds = { readStore: readStore, touch: touch };
@@ -673,7 +673,7 @@ if (NV.__vitaOpaque) (function(){
  function none(on, name, iface, says){
   var d = Object.getOwnPropertyDescriptor(on, name) || {};
   function no(what){
-   throw new DOMException('Failed to ' + what + " the '" + name + "' property " +
+   throw new REAL.DOMException('Failed to ' + what + " the '" + name + "' property " +
     (what === 'set' ? 'on' : 'from') + " '" + iface + "': " + (says ||
     'The document is sandboxed and') + " lacks the 'allow-same-origin' flag.",
     'SecurityError');

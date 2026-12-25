@@ -686,8 +686,8 @@ function WritableStream(sink, strategy){
  this._queuedSize = 0;
  var ctrl = new WritableStreamDefaultController();
  ctrl._stream = this;
- ctrl._abortController = typeof AbortController === 'function'
-   ? new AbortController() : null;
+ ctrl._abortController = typeof REAL.AbortController === 'function'
+   ? new REAL.AbortController() : null;
  this._controller = ctrl;
  var self = this;
  var started;
@@ -1095,7 +1095,7 @@ ByteLengthQueuingStrategy.prototype = {
 /* ------------------------------------------------------- text transforms */
 
 function TextDecoderStream(label, options){
- var dec = new TextDecoder(label, options);
+ var dec = new REAL.TextDecoder(label, options);
  var t = new TransformStream({
   transform: function(chunk, c){
    var s = dec.decode(chunk, { stream: true });
@@ -1114,7 +1114,7 @@ function TextDecoderStream(label, options){
 }
 
 function TextEncoderStream(){
- var enc = new TextEncoder();
+ var enc = new REAL.TextEncoder();
  var t = new TransformStream({
   transform: function(chunk, c){
    var b = enc.encode(String(chunk));

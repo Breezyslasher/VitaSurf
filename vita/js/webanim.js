@@ -23,7 +23,7 @@ var W=window,D=W.document;
 var nSet=NV.__vitaMotionEffect,nDrop=NV.__vitaMotionDrop,nList=NV.__vitaMotionList,
  nSeek=NV.__vitaMotionSeek,ease=NV.__vitaMotionEase,
  ua=NV.__vitaUaEvent||function(e){return e;};
-var ET=W.EventTarget,DOMException=W.DOMException,perf=W.performance;
+var ET=REAL.EventTarget,DOMException=REAL.DOMException,perf=W.performance;
 var computed=W.getComputedStyle,setT=W.setTimeout,clearT=W.clearTimeout;
 var A=new WeakMap(),E=new WeakMap();
 var PSEUDO=['','::first-line','::first-letter','::before','::after','::marker','::placeholder'];
@@ -245,7 +245,7 @@ function KeyframeEffect(target,frames){
   E.set(e,{target:src.target,pseudo:src.pseudo,frames:src.frames.slice(),timing:timing(null,src.timing),composite:src.composite,anim:null});
   return e;}
  if(arguments.length<2)throw new TypeError("Failed to construct 'KeyframeEffect': 2 arguments required, but only "+arguments.length+' present.');
- if(target!==null&&!(target instanceof W.Element))throw new TypeError("Failed to construct 'KeyframeEffect': parameter 1 is not of type 'Element'.");
+ if(target!==null&&!(target instanceof REAL.Element))throw new TypeError("Failed to construct 'KeyframeEffect': parameter 1 is not of type 'Element'.");
  var obj=o!==null&&typeof o==='object';
  E.set(e,{target:target,pseudo:obj?pseudoOf(o.pseudoElement):null,frames:keyframes(frames),timing:timing(o),
   composite:obj&&o.composite!==undefined?String(o.composite):'replace',anim:null});
@@ -318,7 +318,7 @@ function promise(x,k){
   else if(state(x)==='finished'){x.finDone(x.self);x.finDone=null;}}
  return x[k];}
 function fire(x,type){
- var e=new W.AnimationPlaybackEvent(type,{currentTime:type==='cancel'?null:current(x),
+ var e=new REAL.AnimationPlaybackEvent(type,{currentTime:type==='cancel'?null:current(x),
   timelineTime:x.timeline?x.timeline.currentTime:null});
  NV.__vitaFire(x.self,ua(e));}
 /* play or pause is done a task later, as it is with the next frame */

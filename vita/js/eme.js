@@ -18,7 +18,7 @@ if(!EL||typeof mseKey!=='function')return;
 var ua=NV.__vitaUaEvent||function(e){return e;};
 var defH=NV.__vitaDefineHandlers||function(){};
 var task=NV.__vitaQueueTask||function(f){Promise.resolve().then(f);};
-var ET=W.EventTarget,EV=W.Event;
+var ET=REAL.EventTarget,EV=REAL.Event;
 var S=new WeakMap();		/* each object's own state */
 var CLEARKEY='org.w3.clearkey';
 var INIT_TYPES=['cenc','keyids'];
@@ -29,7 +29,7 @@ var COMMON=[0x10,0x77,0xef,0xec,0xc0,0xb2,0x4d,0x02,0xac,0xe3,0x3c,0x1e,
  0x52,0xe2,0xfb,0x4b];
 
 /* ---- WebIDL ---- */
-function ex(name,msg){return new DOMException(msg,name);}
+function ex(name,msg){return new REAL.DOMException(msg,name);}
 function fail(iface,op,msg){
  return new TypeError("Failed to execute '"+op+"' on '"+iface+"': "+msg);}
 function self(o,iface){
@@ -84,7 +84,7 @@ function unb64url(t){
   acc=acc<<6|B64.indexOf(t[i]);bits+=6;
   if(bits>=8){bits-=8;out.push(acc>>bits&255);}}
  return new Uint8Array(out);}
-function utf8(text){return new TextEncoder().encode(text);}
+function utf8(text){return new REAL.TextEncoder().encode(text);}
 function hex(u){
  var s='',i;
  for(i=0;i<u.length;i++)s+=(u[i]<16?'0':'')+u[i].toString(16);
@@ -118,7 +118,7 @@ function kidsOfCenc(u){
 /* keyids: {"kids":[...]} in UTF-8 */
 function kidsOfKeyids(u){
  var o;
- try{o=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){return null;}
+ try{o=JSON.parse(new REAL.TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){return null;}
  if(!o||!Array.isArray(o.kids)||!o.kids.length)return null;
  var kids=[],i;
  for(i=0;i<o.kids.length;i++){
@@ -418,7 +418,7 @@ members(MediaKeySession.prototype,{
    var u=bytesOf(response);
    if(!u.length)throw fail('MediaKeySession','update','The response parameter is empty.');
    var set=null;
-   try{set=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){}
+   try{set=JSON.parse(new REAL.TextDecoder('utf-8',{fatal:true}).decode(u));}catch(e){}
    var keys=set&&Array.isArray(set.keys)?set.keys:null,got=[];
    if(keys&&keys.length)keys.every(function(j){
     if(!j||j.kty!=='oct'){got=null;return false;}

@@ -36,7 +36,7 @@ function named(name, C, parent){
 }
 function failed(op, on, msg, name){
  var text = "Failed to execute '" + op + "' on '" + on + "': " + msg;
- return name ? new DOMException(text, name) : new TypeError(text);
+ return name ? new REAL.DOMException(text, name) : new TypeError(text);
 }
 function state(o){
  var s = STATE.get(o);
@@ -72,7 +72,7 @@ getters(named('GeolocationPosition', illegal('GeolocationPosition')), 'coords ti
 getters(named('GeolocationCoordinates', illegal('GeolocationCoordinates')),
  'latitude longitude altitude accuracy altitudeAccuracy heading speed');
 [['PERMISSION_DENIED', 1], ['POSITION_UNAVAILABLE', 2], ['TIMEOUT', 3]].forEach(function(c){
- [GEP, W.GeolocationPositionError].forEach(function(o){
+ [GEP, REAL.GeolocationPositionError].forEach(function(o){
   Object.defineProperty(o, c[0], { value: c[1], enumerable: true }); });
 });
 function refuse(op, args){
@@ -98,9 +98,9 @@ var got = { geolocation: Object.create(GP) };
 
 if (secure) {
  /* --- cameras and microphones ------------------------------------------ */
- var MP = named('MediaDevices', illegal('MediaDevices'), EventTarget);
+ var MP = named('MediaDevices', illegal('MediaDevices'), REAL.EventTarget);
  getters(named('MediaDeviceInfo', illegal('MediaDeviceInfo')), 'deviceId kind label groupId');
- named('InputDeviceInfo', illegal('InputDeviceInfo'), W.MediaDeviceInfo).getCapabilities =
+ named('InputDeviceInfo', illegal('InputDeviceInfo'), REAL.MediaDeviceInfo).getCapabilities =
   function getCapabilities(){ state(this); return {}; };
  handler(MP, 'devicechange');
  MP.enumerateDevices = function enumerateDevices(){ return Promise.resolve([]); };
@@ -108,9 +108,9 @@ if (secure) {
  MP.getUserMedia = function getUserMedia(constraints){
   if (!constraints || (!constraints.audio && !constraints.video))
    return reject(failed('getUserMedia', 'MediaDevices', 'At least one of audio and video must be requested'));
-  return reject(new DOMException('Requested device not found', 'NotFoundError'));
+  return reject(new REAL.DOMException('Requested device not found', 'NotFoundError'));
  };
- MP.getDisplayMedia = function getDisplayMedia(){ return reject(new DOMException('Not supported', 'NotSupportedError')); };
+ MP.getDisplayMedia = function getDisplayMedia(){ return reject(new REAL.DOMException('Not supported', 'NotSupportedError')); };
  got.mediaDevices = Object.create(MP);
  STATE.set(got.mediaDevices, {});
 
@@ -120,25 +120,25 @@ if (secure) {
  function asked(o, names){ return !!o && names.some(function(k){ return o[k] !== undefined; }); }
  CP.get = function get(options){
   if (!asked(options, ['password', 'federated', 'publicKey', 'otp', 'identity', 'digital']))
-   return reject(new DOMException('No credential type was specified in the request.', 'NotSupportedError'));
+   return reject(new REAL.DOMException('No credential type was specified in the request.', 'NotSupportedError'));
   if (options.publicKey || options.identity || options.otp || options.digital)
-   return reject(new DOMException('The operation either timed out or was not allowed. See: ' +
+   return reject(new REAL.DOMException('The operation either timed out or was not allowed. See: ' +
     'https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client.', 'NotAllowedError'));
   /* no password of this page's was ever kept through here */
   return Promise.resolve(null);
  };
  CP.create = function create(options){
-  if (asked(options, ['publicKey'])) return reject(new DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'));
-  return reject(new DOMException("Only exactly one of 'password', 'federated', and 'publicKey' " +
+  if (asked(options, ['publicKey'])) return reject(new REAL.DOMException('The operation either timed out or was not allowed.', 'NotAllowedError'));
+  return reject(new REAL.DOMException("Only exactly one of 'password', 'federated', and 'publicKey' " +
    'credential types are currently supported.', 'NotSupportedError'));
  };
- CP.store = function store(credential){ return reject(new DOMException('Store operation not permitted for this credential.', 'NotSupportedError')); };
+ CP.store = function store(credential){ return reject(new REAL.DOMException('Store operation not permitted for this credential.', 'NotSupportedError')); };
  CP.preventSilentAccess = function preventSilentAccess(){ return Promise.resolve(); };
  got.credentials = Object.create(CP);
 
  /* --- the screen, which stays on --------------------------------------------- */
  var WP = named('WakeLock', illegal('WakeLock'));
- var SP = named('WakeLockSentinel', illegal('WakeLockSentinel'), EventTarget), locks = [];
+ var SP = named('WakeLockSentinel', illegal('WakeLockSentinel'), REAL.EventTarget), locks = [];
  getters(SP, 'type released');
  handler(SP, 'release');
  function letGo(l){
@@ -146,14 +146,14 @@ if (secure) {
   if (i >= 0) locks.splice(i, 1);
   if (s.released) return;
   s.released = true;
-  send(l, new Event('release'));
+  send(l, new REAL.Event('release'));
  }
  SP.release = function release(){ var me = this; state(me); return Promise.resolve().then(function(){ letGo(me); }); };
  WP.request = function request(type){
   type = type === undefined ? 'screen' : String(type);
   if (type !== 'screen') return reject(failed('request', 'WakeLock', "The provided value '" + type +
    "' is not a valid enum value of type WakeLockType."));
-  if (D.visibilityState !== 'visible') return reject(new DOMException('The requesting page is not visible', 'NotAllowedError'));
+  if (D.visibilityState !== 'visible') return reject(new REAL.DOMException('The requesting page is not visible', 'NotAllowedError'));
   var l = Object.create(SP);
   STATE.set(l, { type: 'screen', released: false });
   if (!locks.length) D.addEventListener('visibilitychange', function gone(){
@@ -167,7 +167,7 @@ if (secure) {
  got.wakeLock = Object.create(WP);
 
  /* --- the document's cookies, by promises ------------------------------- */
- var KP = named('CookieStore', illegal('CookieStore'), EventTarget), seen = null, watching = false;
+ var KP = named('CookieStore', illegal('CookieStore'), REAL.EventTarget), seen = null, watching = false;
  function badCookie(op, msg){ return failed(op, 'CookieStore', msg); }
  function cookies(){
   return D.cookie.split('; ').filter(Boolean).map(function(c){
@@ -183,8 +183,8 @@ if (secure) {
   function lacks(l, c, same){ return !l.some(function(o){ return o.name === c.name && (!same || o.value === c.value); }); }
   changed = now.filter(function(c){ return lacks(was, c, true); });
   deleted = was.filter(function(c){ return lacks(now, c); }).map(function(c){ return { name: c.name, value: undefined }; });
-  if (changed.length) send(got.cookieStore, new W.CookieChangeEvent('change', { changed: changed }));
-  if (deleted.length) send(got.cookieStore, new W.CookieChangeEvent('change', { deleted: deleted }));
+  if (changed.length) send(got.cookieStore, new REAL.CookieChangeEvent('change', { changed: changed }));
+  if (deleted.length) send(got.cookieStore, new REAL.CookieChangeEvent('change', { deleted: deleted }));
  }
  /* a response and another window set cookies without a word, so while
     anyone listens they are looked at now and then */
@@ -199,7 +199,7 @@ if (secure) {
   if (o !== null && typeof o === 'object') {
    if (o.name !== undefined) name = String(o.name);
    if (o.url !== undefined) {
-    url = new URL(String(o.url), D.baseURI);
+    url = new REAL.URL(String(o.url), D.baseURI);
     url.hash = '';
     if (url.href !== W.location.href.split('#')[0]) throw badCookie(op, 'URL must match the document URL');
    }
@@ -225,7 +225,7 @@ if (secure) {
   if (name.indexOf('=') >= 0) throw badCookie(op, "Cookie name cannot contain '='");
   if (!name && !gone && (!value || value.indexOf('=') >= 0)) throw badCookie(op,
    "A cookie with an empty name must have a value without '='");
-  if (new TextEncoder().encode(name + value).length > 4096) throw badCookie(op, 'Cookie name and value are too long');
+  if (new REAL.TextEncoder().encode(name + value).length > 4096) throw badCookie(op, 'Cookie name and value are too long');
   if (o.domain !== undefined && o.domain !== null) {
    domain = String(o.domain).toLowerCase();
    if (/^\.|[;\u0000-\u001f\u007f]/.test(domain)) throw badCookie(op, 'Cookie domain is not valid');
@@ -280,11 +280,11 @@ if (secure) {
  handler(KP, 'change');
  var KE = function(type, init){
   if (arguments.length < 1) throw new TypeError("Failed to construct 'CookieChangeEvent': 1 argument required, but only 0 present.");
-  var e = Reflect.construct(Event, [type, init], new.target || KE), o = init || {};
+  var e = Reflect.construct(REAL.Event, [type, init], new.target || KE), o = init || {};
   STATE.set(e, { changed: list(o.changed), deleted: list(o.deleted) });
   return e;
  };
- getters(named('CookieChangeEvent', KE, Event), 'changed deleted');
+ getters(named('CookieChangeEvent', KE, REAL.Event), 'changed deleted');
  function list(l){ return Object.freeze(l ? Array.from(l) : []); }
  got.cookieStore = Object.create(KP);
  STATE.set(got.cookieStore, {});
@@ -293,12 +293,12 @@ if (secure) {
 
 /* --- speech, of which it has no voice ----------------------------------------- */
 var UP = named('SpeechSynthesisUtterance', function SpeechSynthesisUtterance(text){
- if (!(this instanceof W.SpeechSynthesisUtterance)) throw new TypeError("Failed to construct 'SpeechSynthesisUtterance': " +
+ if (!(this instanceof REAL.SpeechSynthesisUtterance)) throw new TypeError("Failed to construct 'SpeechSynthesisUtterance': " +
   "Please use the 'new' operator, this DOM object constructor cannot be called as a function.");
- var u = Reflect.construct(EventTarget, [], new.target);
+ var u = Reflect.construct(REAL.EventTarget, [], new.target);
  STATE.set(u, { text: text === undefined ? '' : String(text), lang: '', voice: null, volume: 1, rate: 1, pitch: 1 });
  return u;
-}, EventTarget);
+}, REAL.EventTarget);
 [['text'], ['lang'], ['volume', 0, 1], ['rate', 0.1, 10], ['pitch', 0, 2]].forEach(function(a){
  Object.defineProperty(UP, a[0], { configurable: true, enumerable: true,
   get: function(){ return state(this)[a[0]]; },
@@ -324,9 +324,9 @@ function speechEvent(name, parent, extra){
  };
  getters(named(name, C, parent), extra.map(function(k){ return k[0]; }).join(' '));
 }
-speechEvent('SpeechSynthesisEvent', Event, [['utterance', null], ['charIndex', 0], ['charLength', 0], ['elapsedTime', 0], ['name', '']]);
-speechEvent('SpeechSynthesisErrorEvent', W.SpeechSynthesisEvent, [['error', 'synthesis-unavailable']]);
-var YP = named('SpeechSynthesis', illegal('SpeechSynthesis'), EventTarget);
+speechEvent('SpeechSynthesisEvent', REAL.Event, [['utterance', null], ['charIndex', 0], ['charLength', 0], ['elapsedTime', 0], ['name', '']]);
+speechEvent('SpeechSynthesisErrorEvent', REAL.SpeechSynthesisEvent, [['error', 'synthesis-unavailable']]);
+var YP = named('SpeechSynthesis', illegal('SpeechSynthesis'), REAL.EventTarget);
 getters(YP, 'pending speaking paused');
 handler(YP, 'voiceschanged');
 YP.getVoices = function getVoices(){ return []; };
@@ -335,14 +335,14 @@ YP.pause = function pause(){ state(this).paused = true; };
 YP.resume = function resume(){ state(this).paused = false; };
 YP.speak = function speak(utterance){
  if (arguments.length < 1) throw failed('speak', 'SpeechSynthesis', '1 argument required, but only 0 present.');
- if (!(utterance instanceof W.SpeechSynthesisUtterance)) throw failed('speak', 'SpeechSynthesis', "parameter 1 is not of type 'SpeechSynthesisUtterance'.");
- soon(function(){ send(utterance, new W.SpeechSynthesisErrorEvent('error', { utterance: utterance, error: 'synthesis-unavailable' })); });
+ if (!(utterance instanceof REAL.SpeechSynthesisUtterance)) throw failed('speak', 'SpeechSynthesis', "parameter 1 is not of type 'SpeechSynthesisUtterance'.");
+ soon(function(){ send(utterance, new REAL.SpeechSynthesisErrorEvent('error', { utterance: utterance, error: 'synthesis-unavailable' })); });
 };
 got.speechSynthesis = Object.create(YP);
 STATE.set(got.speechSynthesis, { pending: false, speaking: false, paused: false });
 
 /* --- the network -------------------------------------------------------- */
-var IP = named('NetworkInformation', illegal('NetworkInformation'), EventTarget);
+var IP = named('NetworkInformation', illegal('NetworkInformation'), REAL.EventTarget);
 handler(IP, 'change');
 getters(IP, 'effectiveType rtt downlink saveData');
 got.connection = Object.create(IP);

@@ -580,6 +580,43 @@ SHAPE(TABLE,ST);
 if(Object.keys(ST.later).length)
  Object.defineProperty(NV,'__vitaShapeLater',{value:function(){
   if(Object.keys(ST.later).length)SHAPE(TABLE,ST,true);}});
+/* what the browser's own code says REAL.X for (natives-open.js), taken from
+   the window before a page has it, or as the unit that makes it has run */
+var OWNED=(
+ 'AbortController AbortSignal AnimationEvent AnimationPlaybackEvent Attr '+
+ 'BeforeUnloadEvent Blob CSSKeyframesRule CSSRule CSSRuleList '+
+ 'CSSStyleDeclaration CSSStyleRule CSSStyleSheet CaretPosition '+
+ 'CharacterData ClipboardEvent CloseEvent CompositionEvent '+
+ 'CookieChangeEvent Crypto CustomElementRegistry DOMException '+
+ 'DOMImplementation DOMMatrix DOMParser DOMRect DOMRectReadOnly '+
+ 'DOMStringList DataTransfer DataTransferItem DataTransferItemList '+
+ 'Document Element ErrorEvent Event EventTarget File FileList FocusEvent '+
+ 'FontFace FormData FormDataEvent Gamepad GamepadButton GamepadEvent '+
+ 'GeolocationPositionError HTMLElement HTMLMediaElement '+
+ 'HTMLOptionsCollection HTMLScriptElement HTMLUnknownElement '+
+ 'HashChangeEvent Headers History Image ImageData InputEvent '+
+ 'IntersectionObserver KeyboardEvent Location Lock MediaDeviceInfo '+
+ 'MediaError MediaList MediaQueryList MediaQueryListEvent MediaSource '+
+ 'MessageChannel MessageEvent MessagePort MimeTypeArray MouseEvent '+
+ 'MutationObserver MutationRecord Navigator Node Notification '+
+ 'PageTransitionEvent PerformanceObserver PluginArray PointerEvent '+
+ 'PopStateEvent ProgressEvent PromiseRejectionEvent QuotaExceededError '+
+ 'RadioNodeList Range Request Response SVGGraphicsElement SVGUnitTypes '+
+ 'SecurityPolicyViolationEvent Selection ShadowRoot SharedWorker '+
+ 'SourceBuffer SourceBufferList SpeechSynthesisErrorEvent '+
+ 'SpeechSynthesisEvent SpeechSynthesisUtterance Storage StorageEvent '+
+ 'StyleSheetList SubmitEvent TextDecoder TextEncoder TimeRanges '+
+ 'ToggleEvent Touch TouchEvent TouchList TrackEvent TransitionEvent '+
+ 'UIEvent URL URLSearchParams WebSocket WheelEvent Window Worker '+
+ 'XMLDocument XMLHttpRequest XMLSerializer XPathEvaluator XPathResult').split(' ');
+Object.defineProperty(NV,'__vitaKeepReal',{value:function(names){
+ var lazy=NV.__vitaIsLazy;
+ (names||OWNED).forEach(function(n){
+  if(names&&OWNED.indexOf(n)<0||typeof lazy==='function'&&lazy(W,n))return;
+  var d=Object.getOwnPropertyDescriptor(W,n);
+  if(d&&d.value)Object.defineProperty(REAL,n,{value:d.value,writable:true,
+   configurable:true});});}});
+NV.__vitaKeepReal();
 /* the same interface under its old name, as in a browser */
 if(W.MutationObserver)define(W,'WebKitMutationObserver',{value:W.MutationObserver,
  writable:true,enumerable:false,configurable:true});

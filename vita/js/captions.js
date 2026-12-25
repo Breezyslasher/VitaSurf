@@ -21,9 +21,9 @@
 (function(){
 'use strict';
 var W = window, S = new WeakMap(), MEDIA = new WeakMap(), TRACKS = new WeakMap();
-var ETP = W.EventTarget.prototype, uaEvent = NV.__vitaIdbNeeds ?
+var ETP = REAL.EventTarget.prototype, uaEvent = NV.__vitaIdbNeeds ?
  NV.__vitaIdbNeeds.uaEvent : NV.__vitaUaEvent;
-var Watch = W.MutationObserver;
+var Watch = REAL.MutationObserver;
 var FILE_MAX = 4 * 1024 * 1024, CUES_MAX = 20000;
 
 function own(o, kind){
@@ -47,7 +47,7 @@ function iface(name, parent){
  return F;
 }
 function tell(o, type, track){
- NV.__vitaFire(o, uaEvent(track ? new W.TrackEvent(type, { track: track }) : new Event(type)));
+ NV.__vitaFire(o, uaEvent(track ? new REAL.TrackEvent(type, { track: track }) : new REAL.Event(type)));
 }
 function later(f){ setTimeout(f, 0); }
 
@@ -152,7 +152,7 @@ function percent(key, auto, what){
   n = Number(v);
   if (!isFinite(n)) throw new TypeError("Failed to set the '" + what + "' property on " +
    "'VTTCue': The provided double value is non-finite.");
-  if (key !== 'line' && (n < 0 || n > 100)) throw new DOMException("Failed to set the '" + what +
+  if (key !== 'line' && (n < 0 || n > 100)) throw new REAL.DOMException("Failed to set the '" + what +
    "' property on 'VTTCue': The value provided (" + n + ') is outside the range [0, 100].',
    'IndexSizeError');
   s[key] = n; moved(s);
@@ -295,7 +295,7 @@ members(TextTrack.prototype, {
  },
  removeCue: function removeCue(cue){
   var s = own(this, 'track'), i = s.cues.indexOf(cue), c = S.get(cue);
-  if (i < 0) throw new DOMException("Failed to execute 'removeCue' on 'TextTrack': The " +
+  if (i < 0) throw new REAL.DOMException("Failed to execute 'removeCue' on 'TextTrack': The " +
    'specified cue is not listed in the TextTrack\'s list of cues.', 'NotFoundError');
   s.cues.splice(i, 1);
   c.track = null; c.on = false;
@@ -406,7 +406,7 @@ function march(m, jumped){
   evs.forEach(function(e){ tell(e[2], e[3]); });
   heard.forEach(function(t){
    tell(t, 'cuechange');
-   if (S.get(t).el) S.get(t).el.dispatchEvent(uaEvent(new Event('cuechange')));
+   if (S.get(t).el) S.get(t).el.dispatchEvent(uaEvent(new REAL.Event('cuechange')));
   });
  });
  if (next < Infinity && !el.paused && !el.ended && el.readyState > 2)
@@ -448,19 +448,19 @@ NV.__vitaCaptionsNext = function(el){
 function load(s){
  var src = s.el.getAttribute('src'), abs = '', mode;
  if (s.mode === 'disabled' || !s.media) return;
- try { if (src) abs = new URL(src, W.document.baseURI).href; } catch (e) { abs = ''; }
+ try { if (src) abs = new REAL.URL(src, W.document.baseURI).href; } catch (e) { abs = ''; }
  if (s.src === abs && s.state) return;
  s.src = abs; s.state = 1; s.cues = []; s.active = [];
  function end(state){
   if (s.src !== abs) return;
   s.state = state;
   changed(s);
-  s.el.dispatchEvent(uaEvent(new Event(state === 2 ? 'load' : 'error')));
+  s.el.dispatchEvent(uaEvent(new REAL.Event(state === 2 ? 'load' : 'error')));
  }
  if (!abs) { later(function(){ end(3); }); return; }
  /* another origin's needs the element's crossorigin, as any text does */
  mode = s.media.getAttribute('crossorigin');
- if (mode === null && !/^(data|blob):/i.test(abs) && new URL(abs).origin !== W.origin) {
+ if (mode === null && !/^(data|blob):/i.test(abs) && new REAL.URL(abs).origin !== W.origin) {
   later(function(){ end(3); });
   return;
  }
@@ -471,7 +471,7 @@ function load(s){
  }).then(function(b){
   var cues;
   if (s.src !== abs) return;
-  cues = b.byteLength <= FILE_MAX ? parse(new TextDecoder().decode(b)) : null;
+  cues = b.byteLength <= FILE_MAX ? parse(new REAL.TextDecoder().decode(b)) : null;
   if (!cues) { end(3); return; }
   cues.forEach(function(c){ S.get(c).track = s.self; });
   s.cues = cues.sort(function(a, b){ a = S.get(a); b = S.get(b);

@@ -29,8 +29,8 @@ var nPath=NV.__vitaCanvasPath,nClip=NV.__vitaCanvasClip,nHit=NV.__vitaCanvasHit,
  nRead=NV.__vitaCanvasRead,nWrite=NV.__vitaCanvasWrite,
  nEncode=NV.__vitaCanvasEncode,nDrop=NV.__vitaCanvasDrop,
  nColour=NV.__vitaCssColour;
-var make=NV.__vitaCanvasMake,ET=W.EventTarget,Blob=W.Blob,DOMException=W.DOMException;
-var getAttr=W.Element.prototype.getAttribute,setAttr=W.Element.prototype.setAttribute;
+var make=NV.__vitaCanvasMake,ET=REAL.EventTarget,Blob=REAL.Blob,DOMException=REAL.DOMException;
+var getAttr=REAL.Element.prototype.getAttribute,setAttr=REAL.Element.prototype.setAttribute;
 var computed=W.getComputedStyle,later=W.setTimeout;
 var PI2=2*Math.PI;
 
@@ -425,7 +425,7 @@ function foreign(e,url){
  if(getAttr.call(e,'crossorigin')!==null)return false;
  url=String(url||'');
  if(!url||/^(?:data|blob):/i.test(url))return false;
- try{return new URL(url,D.baseURI).origin!==W.origin&&W.origin!=='null';}
+ try{return new REAL.URL(url,D.baseURI).origin!==W.origin&&W.origin!=='null';}
  catch(x){return true;}}
 var TAINT=new WeakSet();
 function isTainted(node){return TAINT.has(node);}
@@ -709,7 +709,7 @@ function contextMembers(on){
    if(arguments.length<2)n=matrixOf(arguments[0]);
    else{need(arguments,6,'setTransform',on);n=Array.prototype.slice.call(arguments,0,6).map(Number);}
    if(n.every(isFinite))s.m=n;},
-  getTransform:function(){return new W.DOMMatrix(ctx(this).s.m);},
+  getTransform:function(){return new REAL.DOMMatrix(ctx(this).s.m);},
   resetTransform:function(){ctx(this).s.m=SAME;},
   beginPath:function(){ctx(this).path.clear();},
   fill:function(){var p=ctx(this),w=which(p,arguments,'fill',on),r=ruleOf(arguments[w.at],'fill',on),
@@ -982,7 +982,7 @@ function createImageBitmap(image){
   if(!src)throw ex('InvalidStateError',fail('createImageBitmap',on,'The image source is not usable.'));
   done(finish(src));});}
 function blobPicture(blob){
- return new Response(blob).arrayBuffer().then(function(b){
+ return new REAL.Response(blob).arrayBuffer().then(function(b){
   return new Promise(function(done,no){
    var i=make.image();
    function bad(){no(ex('InvalidStateError','The source image could not be decoded.'));}

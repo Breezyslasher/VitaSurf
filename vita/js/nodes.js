@@ -303,8 +303,8 @@ var PLACE=`{
 "clonable":[153],"delegatesFocus":[153],"mode":[153],"serializable":[153],
 "slotAssignment":[153]
 }`;
-var T=W.EventTarget&&W.EventTarget.prototype,N=W.Node&&W.Node.prototype,
- E=W.Element&&W.Element.prototype,P=W.HTMLElement&&W.HTMLElement.prototype,
+var T=REAL.EventTarget&&REAL.EventTarget.prototype,N=REAL.Node&&REAL.Node.prototype,
+ E=REAL.Element&&REAL.Element.prototype,P=REAL.HTMLElement&&REAL.HTMLElement.prototype,
  setProtos=NV.__vitaNodeProtos,byTag=NV.__vitaByTag||{},
  HTML_TAGS=NV.__vitaHtmlTags||'',placeMembers=NV.__vitaPlaceMembers;
 delete NV.__vitaNodeProtos;delete NV.__vitaByTag;delete NV.__vitaHtmlTags;
@@ -464,7 +464,7 @@ delete NV.__vitaShadowSet;
       nothing, origins being kept apart as Chrome keeps them */
    if(h===''||!(s===h||s.length<h.length&&
      h.slice(h.length-s.length-1)==='.'+s&&s.indexOf('.')>0))
-    throw new DOMException("Failed to set the 'domain' property on "+
+    throw new REAL.DOMException("Failed to set the 'domain' property on "+
      "'Document': '"+s+"' is not a suffix of '"+h+"'.",'SecurityError');},
    5);});
 })();
@@ -474,8 +474,8 @@ delete NV.__vitaShadowSet;
    were the node ones alone, so a page's own emitter never heard a thing */
 (function(){
  var J=NV.__vitaEventTargetJS,isNode=NV.__vitaIsNode,
-  WP=W.Window&&W.Window.prototype,WT=NV.__vitaWindowTarget={},
-  DP=W.Document&&W.Document.prototype,DT=NV.__vitaDocumentTarget={},
+  WP=REAL.Window&&REAL.Window.prototype,WT=NV.__vitaWindowTarget={},
+  DP=REAL.Document&&REAL.Document.prototype,DT=NV.__vitaDocumentTarget={},
   of=NV.__vitaNativesOf,sendable=NV.__vitaSendable,listenOpts=NV.__vitaListenOpts;
  delete NV.__vitaEventTargetJS;
  if(!J||typeof isNode!=='function')return;
@@ -543,7 +543,7 @@ if(tag&&tag.get)['SVGElement','SVGGraphicsElement'].forEach(function(n){
    the methods named after old pages' own functions */
 [[E,'after append before prepend remove replaceChildren replaceWith slot'],
  [PROTO.CharacterData,'after before remove replaceWith'],
- [W.Document&&W.Document.prototype,'append fullscreen prepend replaceChildren'],
+ [REAL.Document&&REAL.Document.prototype,'append fullscreen prepend replaceChildren'],
  [PROTO.DocumentFragment,'append prepend replaceChildren'],
  [PROTO.DocumentType,'after before remove replaceWith']].forEach(function(r){
  var u=Object.create(null);
@@ -647,7 +647,7 @@ define(byName,'math:',{get:function(){
   try{NV.__vitaRunUnit('mathml','an element of MathML');}catch(e){}
  return NV.__vitaMathProto;}});
 /* a document of XML is an XMLDocument, with all that any has */
-var XDOC=Object.create(DOCP),XF=W.XMLDocument;
+var XDOC=Object.create(DOCP),XF=REAL.XMLDocument;
 define(XDOC,Symbol.toStringTag,{configurable:true,value:'XMLDocument'});
 if(typeof XF==='function'){
  define(XDOC,'constructor',{value:XF,writable:true,configurable:true});
@@ -657,5 +657,6 @@ setProtos({element:E,xmldoc:XDOC,html:P,unknown:PROTO.HTMLUnknownElement,
  svg:PROTO.SVGElement,text:PROTO.Text,cdata:PROTO.CDATASection,
  comment:PROTO.Comment,pi:PROTO.ProcessingInstruction,
  fragment:PROTO.DocumentFragment,shadow:PROTO.ShadowRoot,
- doctype:PROTO.DocumentType,document:DOCP,byName:byName});
+ doctype:PROTO.DocumentType,document:DOCP,byName:byName,
+ list:W.NodeList.prototype});
 })();

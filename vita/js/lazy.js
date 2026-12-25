@@ -135,7 +135,10 @@ function run(name,reason){
  try{load(name,reason,NV);}
  finally{
   u.state=2;
-  if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();}}
+  if(typeof NV.__vitaShapeLater==='function')NV.__vitaShapeLater();
+  if(typeof NV.__vitaKeepReal==='function')
+   NV.__vitaKeepReal(u.props().filter(function(p){return p[0]===W;})
+    .map(function(p){return p[1];}));}}
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
 /* navigator's member is an accessor on its prototype (singletons.js) */
 /* what of a device a page may ask for, its unit run as one is read */

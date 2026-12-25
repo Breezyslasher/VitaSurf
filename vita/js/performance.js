@@ -58,7 +58,7 @@ function make(proto, values){
  return e;
 }
 function syntaxError(m){
- return W.DOMException ? new W.DOMException(m, 'SyntaxError')
+ return REAL.DOMException ? new REAL.DOMException(m, 'SyntaxError')
                        : new SyntaxError(m);
 }
 function clone(v){
@@ -348,7 +348,7 @@ var navigation = make(PerformanceNavigation.prototype, NAVV);
 
 /* --- Performance itself ----------------------------------------------- */
 function Performance(){ illegal(); }
-Performance.prototype = Object.create(W.EventTarget ? W.EventTarget.prototype
+Performance.prototype = Object.create(REAL.EventTarget ? REAL.EventTarget.prototype
                                                     : Object.prototype);
 var P = Performance.prototype;
 
@@ -361,8 +361,8 @@ function toTimestamp(v){
  var name = `${v}`, i, s;
  if (TIMING.indexOf(name) >= 0) {
   var t = TV[name];
-  if (!t) throw W.DOMException
-   ? new W.DOMException("'" + name + "' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.", 'InvalidAccessError')
+  if (!t) throw REAL.DOMException
+   ? new REAL.DOMException("'" + name + "' is empty: either the event hasn't happened yet, or it would provide cross-origin timing information.", 'InvalidAccessError')
    : new TypeError(name);
   return t - TV.navigationStart;
  }

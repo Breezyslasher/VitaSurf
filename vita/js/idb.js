@@ -27,7 +27,7 @@ var EventTargetProto = typeof H.EventTarget === 'function' ?
  */
 
 function DOMEx(name, message){
- if (typeof DOMException === 'function') return new DOMException(message, name);
+ if (typeof REAL.DOMException === 'function') return new REAL.DOMException(message, name);
  var e = new Error(message); e.name = name; return e;
 }
 
@@ -153,7 +153,7 @@ function target(Ctor, names){
  NV.__vitaHandlersOn(Ctor.prototype, names);
 }
 function mkEvent(type, bubbles, cancelable){
- return uaEvent(new Event(type, { bubbles: !!bubbles, cancelable: !!cancelable }));
+ return uaEvent(new REAL.Event(type, { bubbles: !!bubbles, cancelable: !!cancelable }));
 }
 
 /* ---- requests ---- */
@@ -816,7 +816,7 @@ IDBDatabase.prototype.deleteObjectStore = function(name){
 function IDBVersionChangeEvent(type, init){
  var ours = !new.target, e;
  init = init === undefined || init === null ? {} : init;
- e = Reflect.construct(W.Event, [type, init], IDBVersionChangeEvent);
+ e = Reflect.construct(REAL.Event, [type, init], IDBVersionChangeEvent);
  e.oldVersion = Number(init.oldVersion) || 0;
  e.newVersion = init.newVersion === undefined || init.newVersion === null ?
    null : Number(init.newVersion);
@@ -824,7 +824,7 @@ function IDBVersionChangeEvent(type, init){
  e.dataLossMessage = '';
  return ours ? uaEvent(e) : e;
 }
-IDBVersionChangeEvent.prototype = Object.create(W.Event.prototype);
+IDBVersionChangeEvent.prototype = Object.create(REAL.Event.prototype);
 Object.defineProperty(IDBVersionChangeEvent.prototype, 'constructor',
  { value: IDBVersionChangeEvent, writable: true, configurable: true });
 
