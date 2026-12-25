@@ -1,0 +1,95 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index d7eebe2..d9357d5 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -118,7 +118,8 @@ static css_error node_animation_time(void *pw, void *node,
+ static css_error node_effects(void *pw, void *node, css_pseudo_element pseudo,
+ 		const css_effect **effects, uint32_t *n);
+ static css_error node_container_size(void *pw, void *node, lwc_string *name,
+-		css_fixed *width, css_fixed *height, uint8_t *status);
++		bool block, bool self, css_fixed *width, css_fixed *height,
++		uint8_t *status);
+ static css_error node_is_lang(void *pw, void *node,
+ 		lwc_string *lang, bool *match);
+ static css_error ua_default_for_property(void *pw, uint32_t property,
+@@ -192,12 +193,14 @@ static css_select_handler selection_handler = {
+ 
+ /* The size of a node's container, for @container (VitaSurf) */
+ static css_error node_container_size(void *pw, void *node, lwc_string *name,
+-		css_fixed *width, css_fixed *height, uint8_t *status)
++		bool block, bool self, css_fixed *width, css_fixed *height,
++		uint8_t *status)
+ {
+ 	nscss_select_ctx *ctx = pw;
+ 
+ 	*status = ctx->html != NULL ? html_container_lookup(ctx->html,
+-			(dom_node *) node, name, width, height) : 2;
++			(dom_node *) node, name, block, self,
++			width, height) : 2;
+ 	return CSS_OK;
+ }
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 6f26284..3e15b75 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -2637,25 +2637,38 @@ static bool html_containers_inside(const struct html_container_size *t,
+ 
+ /* exported interface documented in html/private.h */
+ uint8_t html_container_lookup(html_content *c, dom_node *node,
+-		lwc_string *name, css_fixed *width, css_fixed *height)
++		lwc_string *name, bool block, bool self, css_fixed *width,
++		css_fixed *height)
+ {
+ 	dom_node *n = dom_node_ref(node), *p = NULL;
+ 	uint8_t status = 0;
+ 
+-	while (dom_node_get_parent_node(n, &p) == DOM_NO_ERR && p != NULL) {
++	while (self || (dom_node_get_parent_node(n, &p) == DOM_NO_ERR &&
++			p != NULL)) {
+ 		struct box *box;
+ 		uint8_t type;
+ 		unsigned i;
+ 
+-		dom_node_unref(n);
+-		n = p;
+-		p = NULL;
++		if (!self) {
++			dom_node_unref(n);
++			n = p;
++			p = NULL;
++		}
+ 		box = html_box_of(n);
++		if (self && box == NULL) {
++			/* it is not known yet whether it is a container:
++			 * its pseudo-elements are styled again once it is */
++			c->containers_asked = true;
++			status = 2;
++			html_containers_note(c, n);
++			break;
++		}
++		self = false;
+ 		if (box == NULL || box->style == NULL)
+ 			continue;
+ 		type = css_computed_container_type(box->style);
+-		if (type != CSS_CONTAINER_TYPE_SIZE &&
+-				type != CSS_CONTAINER_TYPE_INLINE_SIZE)
++		if (type != CSS_CONTAINER_TYPE_SIZE && (block ||
++				type != CSS_CONTAINER_TYPE_INLINE_SIZE))
+ 			continue;
+ 		if (name != NULL) {
+ 			lwc_string *names = NULL;
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 8d460b0..c437cb2 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -1211,7 +1211,8 @@ void html_dynamic_flush(struct html_content *c);
+  * css_select_handler's node_container_size.
+  */
+ uint8_t html_container_lookup(struct html_content *c, struct dom_node *node,
+-		lwc_string *name, css_fixed *width, css_fixed *height);
++		lwc_string *name, bool block, bool self, css_fixed *width,
++		css_fixed *height);
+ 
+ /** A block's piece in a later column (VitaSurf): its offset across, and
+  * the part of its height there, from its padding box's top. */
