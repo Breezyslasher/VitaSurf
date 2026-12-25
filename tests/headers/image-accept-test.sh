@@ -9,14 +9,15 @@ seen=$(mktemp)
 home=$(mktemp -d)
 mkdir -p "$home/ux0/data/VitaSurf/storage"
 python3 - $port > "$seen" <<'P' &
-import http.server, sys
+import http.server, os, sys
 SRC = ['/a.png', '/A.PNG?w=9', '/get?url=%2Fb.png&w=9', '/get/b.png/9',
        '/c.jpg', '/d', '/pngs/e', '/x.pngs', '/f.webp']
 PAGE = ('<!doctype html>' + ''.join('<img src="%s">' % s for s in SRC)).encode()
 class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        print(self.path, 'webp' if 'image/webp' in self.headers.get('Accept', '')
-              else 'plain', flush=True)
+        # in one piece: each request has a thread of its own
+        os.write(1, ('%s %s\n' % (self.path, 'webp' if 'image/webp' in
+                 self.headers.get('Accept', '') else 'plain')).encode())
         self.send_response(200 if self.path == '/' else 404)
         self.send_header('Content-Type', 'text/html')
         body = PAGE if self.path == '/' else b''
