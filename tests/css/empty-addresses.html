@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- An address of nothing, or of a name in the page, is kept as it is in a style, and is no picture to fetch. The expected lines are Chrome's. -->
+<title>Empty addresses in styles</title><div id=d></div>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>addEventListener('load',function(){var d=document.getElementById('d');
+['background-image:url()','background-image:url("")',"background-image:url('')",'background:url() red','background-image:url(),url(data:,a)','background-image:url( )','list-style-image:url()','background-image:url(#a)','background-image:url("#")','mask-image:url()','border-image-source:url("")'].forEach(function(s){d.setAttribute('style',s);var c=getComputedStyle(d);var p=s.split(':')[0];if(p=='background')p='background-image';note(''+s+' | '+d.style.cssText+' | '+c.getPropertyValue(p))});
+d.setAttribute('style','');var st=document.createElement('style');st.textContent='#d{background-image:url()}';document.head.appendChild(st);note('sheet '+getComputedStyle(d).backgroundImage);
+});</script>
+<script>onload=function(){var want=[
+ "background-image:url() | background-image: url(\"\"); | url(\"\")",
+ "background-image:url(\"\") | background-image: url(\"\"); | url(\"\")",
+ "background-image:url('') | background-image: url(\"\"); | url(\"\")",
+ "background:url() red | background: url(\"\") red; | url(\"\")",
+ "background-image:url(),url(data:,a) | background-image: url(\"\"), url(\"data:,a\"); | url(\"\"), url(\"data:,a\")",
+ "background-image:url( ) | background-image: url(\"\"); | url(\"\")",
+ "list-style-image:url() | list-style-image: url(\"\"); | url(\"\")",
+ "background-image:url(#a) | background-image: url(\"#a\"); | url(\"#a\")",
+ "background-image:url(\"#\") | background-image: url(\"#\"); | url(\"#\")",
+ "mask-image:url() | mask-image: url(\"\"); | url(\"\")",
+ "border-image-source:url(\"\") | border-image-source: url(\"\"); | url(\"\")",
+ "sheet url(\"\")"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

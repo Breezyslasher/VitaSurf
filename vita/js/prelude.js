@@ -10644,7 +10644,7 @@ function shCompose(n,a){
    written one way, a length of 0 as 0px, colours as rgb(), a url quoted,
    and one space where white space may stand. */
 var CN_WORD=/^[a-z][a-z-]*$/,CN_NUM=/^(?:-?[1-9]\d{0,5}(?:\.\d{0,2}[1-9])?|-?0\.\d{0,2}[1-9])(?:px|%|em|rem|vh|vw|s|ms|deg)?$/;
-var CN_TOKEN=/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\(\s*[^"'\s)][^)]*\)|\/\*[\s\S]*?\*\/|#[0-9a-zA-Z]+|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?(?:%|[a-z]+)?|-{0,2}[a-z_\u0080-\uffff\\](?:\\[\s\S]|[\w\u0080-\uffff-])*\(?|\s+|[\s\S]/gi;
+var CN_TOKEN=/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|url\(\s*[^"'\s)][^)]*\)|url\(\s*\)|\/\*[\s\S]*?\*\/|#[0-9a-zA-Z]+|[-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?(?:%|[a-z]+)?|-{0,2}[a-z_\u0080-\uffff\\](?:\\[\s\S]|[\w\u0080-\uffff-])*\(?|\s+|[\s\S]/gi;
 var CN_NUMBER=/^([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+(?![a-z]))?)(%|[a-z]*)$/i;
 /* names whose words are the author's, whose case stays */
 var CN_CASE=/^(?:font|font-family|animation|animation-name|grid.*|counter-.*|content|quotes|will-change|container.*|view-transition.*|anchor.*|position-anchor|position-try.*|list-style.*|font-feature-settings|font-variation-settings|page)$/;

@@ -1,0 +1,109 @@
+diff --git a/content/handlers/css/css.c b/content/handlers/css/css.c
+index 52422e1..b0bffa1 100644
+--- a/content/handlers/css/css.c
++++ b/content/handlers/css/css.c
+@@ -991,7 +991,10 @@ css_error nscss_handle_import(void *pw, css_stylesheet *parent,
+ 	/* Create content */
+ 
+ 	/** \todo Why aren't we getting a relative url part, to join? */
+-	nerror = nsurl_create(lwc_string_data(url), &ns_url);
++	nerror = nsurl_create(lwc_string_length(url) == 0 ||
++			lwc_string_data(url)[0] == '#' ?
++			/* the sheet itself (VitaSurf) */ referer :
++			lwc_string_data(url), &ns_url);
+ 	if (nerror != NSERROR_OK) {
+ 		free(ctx);
+ 		return CSS_NOMEM;
+diff --git a/content/handlers/css/internal.c b/content/handlers/css/internal.c
+index 14ad00c..a96b6d9 100644
+--- a/content/handlers/css/internal.c
++++ b/content/handlers/css/internal.c
+@@ -32,6 +32,14 @@ css_error nscss_resolve_url(void *pw, const char *base,
+ 	nsurl *nsbase;
+ 	nsurl *nsabs;
+ 
++	/* no address, or a name in the page the style is used in, is of no
++	 * file and is kept as it is (VitaSurf): "url()" had been the page
++	 * itself, fetched again for each rule that has it, as a picture */
++	if (lwc_string_length(rel) == 0 || lwc_string_data(rel)[0] == '#') {
++		*abs = lwc_string_ref(rel);
++		return CSS_OK;
++	}
++
+ 	/* Create nsurl from base */
+ 	/* TODO: avoid this */
+ 	error = nsurl_create(base, &nsbase);
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index 059533c..fb3f779 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -1831,6 +1831,7 @@ box_construct_marker(struct box *box,
+ 	css_computed_style *mstyle = box->style;
+ 	const css_computed_content_item *item = NULL;
+ 	uint8_t content = CSS_CONTENT_NORMAL;
++	bool owned = false;
+ 
+ 	/* ::marker gives the marker its own colour and font (VitaSurf);
+ 	 * the list style it draws is still the item's */
+@@ -1838,12 +1839,35 @@ box_construct_marker(struct box *box,
+ 			box->styles->styles[CSS_PSEUDO_ELEMENT_MARKER] != NULL) {
+ 		mstyle = box->styles->styles[CSS_PSEUDO_ELEMENT_MARKER];
+ 		content = css_computed_content(mstyle, &item);
++	} else if (css_computed_list_style_position(box->style) !=
++			CSS_LIST_STYLE_POSITION_INSIDE) {
++		/* it only inherits from the item (VitaSurf): drawn with the
++		 * item's own style, a bullet had its background, shadow,
++		 * outline and filter behind it too, and its fade twice */
++		html_content *c = ctx->content;
++		nscss_select_ctx sctx = {
++			.ctx = c->select_ctx,
++			.quirks = c->quirks == DOM_DOCUMENT_QUIRKS_MODE_FULL,
++			.base_url = c->base_url,
++			.universal = c->universal,
++			.parent_style = box->style,
++			.html = c,
++		};
++
++		mstyle = nscss_get_blank_style(&sctx, &c->unit_len_ctx,
++				box->style);
++		if (mstyle == NULL)
++			return false;
++		owned = true;
+ 	}
+ 
+-	marker = box_create(NULL, mstyle, false, NULL, NULL, title,
++	marker = box_create(NULL, mstyle, owned, NULL, NULL, title,
+ 			NULL, ctx->bctx);
+-	if (marker == false)
++	if (marker == NULL) {
++		if (owned)
++			css_computed_style_destroy(mstyle);
+ 		return false;
++	}
+ 
+ 	marker->type = BOX_BLOCK;
+ 
+@@ -1952,10 +1976,11 @@ box_construct_marker(struct box *box,
+ 		 *       nsurl_joined it.  Can this be improved?
+ 		 *       For now, just making another nsurl. */
+ 		error = nsurl_create(lwc_string_data(image_uri), &url);
+-		if (error != NSERROR_OK)
++		if (error == NSERROR_NOMEM)
+ 			return false;
+ 
+-		if (html_fetch_object(ctx->content,
++		/* url() is no picture (VitaSurf) */
++		if (error == NSERROR_OK && html_fetch_object(ctx->content,
+ 				      url,
+ 				      marker,
+ 				      image_types,
+@@ -1963,7 +1988,8 @@ box_construct_marker(struct box *box,
+ 			nsurl_unref(url);
+ 			return false;
+ 		}
+-		nsurl_unref(url);
++		if (error == NSERROR_OK)
++			nsurl_unref(url);
+ 	}
+ 
+ 	/* inside, it is the first thing in the element's first line, not
