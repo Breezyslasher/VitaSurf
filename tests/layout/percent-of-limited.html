@@ -33,7 +33,7 @@
 <div class=p style="position:absolute;height:300px;max-height:200px;bottom:10px;display:flex"><div class="c i"></div></div>
 <div class=p style="position:absolute;top:0;bottom:0;display:flex"><div class="h i"></div><div class=i><div class=h></div></div></div>
 <div style="position:relative;height:90px"><div class=p style="position:absolute;inset:0;display:grid"><div class="h i"></div></div></div>
-<script>addEventListener('load',function(){[].forEach.call(document.querySelectorAll('.p'),function(p,i){note(''+i+' '+p.offsetHeight+' : '+[].map.call(p.querySelectorAll('*'),function(e){return e.offsetTop-p.offsetTop+'+'+e.offsetHeight}).join(' '))})})</script>
+<script>addEventListener('load',function(){[].forEach.call(document.querySelectorAll('.p'),function(p,i){note(''+i+' '+p.offsetHeight+' : '+[].map.call(p.querySelectorAll('*'),function(e){return Math.round(e.getBoundingClientRect().top-p.getBoundingClientRect().top)+'+'+e.offsetHeight}).join(' '))})})</script>
 <script>onload=function(){var want=[
  "0 200 : 0+200",
  "1 200 : 0+200",
@@ -44,11 +44,11 @@
  "6 200 : 0+200 0+100",
  "7 200 : 0+200 0+200 0+200",
  "8 200 : 0+100",
- "9 200 : -2042+200 -2042+100",
+ "9 200 : 0+200 0+100",
  "10 200 : 0+100 100+50",
  "11 200 : 0+200",
  "12 200 : 0+200",
- "13 200 : -2846+200",
+ "13 200 : 0+200",
  "14 200 : 0+200 50+100 90+20",
  "15 200 : 0+100 100+100 100+100",
  "16 200 : 0+200 0+200 0+100",
@@ -62,7 +62,7 @@
  "24 200 : 0+200 200+100",
  "25 200 : 0+200 0+200",
  "26 200 : 0+200",
- "27 200 : -334+200",
+ "27 200 : 0+200",
  "28 544 : 0+272 0+544 0+272",
  "29 90 : 0+45"
  ];
