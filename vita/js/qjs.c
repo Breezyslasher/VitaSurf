@@ -13745,6 +13745,12 @@ enum script_why {
 	SCRIPT_XHR		/**< a fetch or XHR settling */
 };
 static enum script_why script_why;
+/* exported interface documented in js.h */
+void js_sheets_changed(void)
+{
+	vita_dom_gen++;
+}
+
 /* the next event entry comes from a callback of our own scheduling, with
    nothing of NetSurf's under it (VitaSurf) */
 static bool next_event_safe;
@@ -25877,6 +25883,79 @@ static JSValue win_vita_set_sheet_text(JSContext *ctx, JSValueConst this_val,
 }
 
 /*
+ * __vitaLinkWhich(linkElement): which sheet a LINK has now, a number and
+ * the address it was asked for at, or null while it has none (VitaSurf).
+ */
+static JSValue win_vita_link_which(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node = argc > 0 ?
+			JS_GetOpaque(argv[0], node_class_id) : NULL;
+	unsigned int serial = 0;
+	nsurl *url = NULL;
+	JSValue ret;
+
+	(void)this_val;
+	if (thread != NULL && thread->htmlc != NULL && node != NULL)
+		url = html_css_link_which(thread->htmlc, node, &serial);
+	if (url == NULL)
+		return JS_NULL;
+	ret = JS_NewArray(ctx);
+	JS_SetPropertyUint32(ctx, ret, 0, JS_NewUint32(ctx, serial));
+	JS_SetPropertyUint32(ctx, ret, 1,
+			JS_NewString(ctx, nsurl_access(url)));
+	return ret;
+}
+
+/*
+ * __vitaLinkSheet(linkElement, text wanted, import's address): what a
+ * script may have of a LINK's sheet, or of one it or a STYLE imports
+ * (VitaSurf): its text where that is wanted and there, or else the
+ * html_link_sheet it is.
+ */
+static JSValue win_vita_link_sheet(JSContext *ctx, JSValueConst this_val,
+				   int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	jsthread *thread = JS_GetContextOpaque(ctx);
+	struct dom_node *node;
+	enum html_link_sheet is;
+	const char *text = NULL;
+	nsurl *import = NULL;
+	size_t len = 0;
+
+	(void)this_val;
+	if (thread == NULL || thread->htmlc == NULL || argc < 2)
+		return JS_NewInt32(ctx, HTML_LINK_SHEET_NONE);
+	node = JS_GetOpaque(argv[0], node_class_id);
+	if (node == NULL)
+		return JS_NewInt32(ctx, HTML_LINK_SHEET_NONE);
+	if (argc > 2 && !JS_IsUndefined(argv[2])) {
+		const char *address = JS_ToCString(ctx, argv[2]);
+
+		if (address == NULL)
+			return JS_EXCEPTION;
+		if (nsurl_create(address, &import) != NSERROR_OK)
+			import = NULL;
+		JS_FreeCString(ctx, address);
+		if (import == NULL)
+			return JS_NewInt32(ctx, HTML_LINK_SHEET_NONE);
+	}
+	is = html_css_link_sheet(thread->htmlc, node, import, &text, &len);
+	if (import != NULL)
+		nsurl_unref(import);
+	if (is != HTML_LINK_SHEET_READ || JS_ToBool(ctx, argv[1]) <= 0)
+		return JS_NewInt32(ctx, is);
+	if (len >= 3 && memcmp(text, "\xef\xbb\xbf", 3) == 0) {
+		text += 3;
+		len -= 3;
+	}
+	return JS_NewStringLen(ctx, text, len);
+}
+
+/*
  * __vitaSheetsPending(write): rules script made wait for a microtask to be
  * written to their sheets; write does it now, for a layout read before
  * that (VitaSurf).
@@ -25925,6 +26004,8 @@ static JSValue win_vita_sheet_state(JSContext *ctx, JSValueConst this_val,
 			return JS_EXCEPTION;
 		}
 	}
+	/* a style kept from before is not what it is now */
+	vita_dom_gen++;
 	html_css_sheet_state(thread->htmlc, node, JS_ToBool(ctx, argv[1]) > 0,
 			     media);
 	if (media != NULL) {
@@ -35132,6 +35213,12 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaSheetState",
 			  JS_NewCFunction(ctx, win_vita_sheet_state,
 					  "__vitaSheetState", 3));
+	JS_SetPropertyStr(ctx, global, "__vitaLinkWhich",
+			  JS_NewCFunction(ctx, win_vita_link_which,
+					  "__vitaLinkWhich", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaLinkSheet",
+			  JS_NewCFunction(ctx, win_vita_link_sheet,
+					  "__vitaLinkSheet", 3));
 	JS_SetPropertyStr(ctx, global, "__vitaSheetsPending",
 			  JS_NewCFunction(ctx, win_vita_sheets_pending,
 					  "__vitaSheetsPending", 1));

@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- The rules of a LINK's sheet and of one it imports, read, added, changed and taken away by script. The expected lines are Chrome's. -->
+<link rel=stylesheet href=linked-rules.css id=L><link rel=stylesheet href=no-such-sheet.css id=N><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=S>.s{color:red}</style><div id=a>a</div><div class=b>b</div><div class=new>n</div>
+<script>addEventListener('load',function(){function t(n,f){var r;try{r=f()}catch(e){r=e.name+': '+e.message}note(''+n+' '+r)}
+var s=document.styleSheets,L=document.getElementById('L').sheet;
+t('rules',function(){return L.cssRules.length+' '+[].map.call(L.cssRules,function(r){return r.type+':'+r.cssText.replace(/\s+/g,' ')}).join(' | ')});
+t('same',function(){return L.cssRules===L.cssRules});
+t('import',function(){var r=L.cssRules[0];return r.href+' '+r.styleSheet+' '+(r.styleSheet&&r.styleSheet.cssRules.length)+' '+r.media.mediaText});
+t('parent',function(){return (L.cssRules[2].parentStyleSheet===L)+' '+L.ownerNode.id+' '+L.ownerRule});
+t('missing',function(){var n=document.getElementById('N');return n.sheet&&n.sheet.cssRules.length});
+var A=getComputedStyle(document.getElementById('a')),N=getComputedStyle(document.querySelector('.new'));
+t('before',function(){return A.color+' '+N.color});
+t('insert',function(){return L.insertRule('.new{color:rgb(1,2,3)}',L.cssRules.length)+' '+L.cssRules.length+' '+N.color});
+t('write',function(){L.cssRules[2].style.color='rgb(4,5,6)';return A.color+' '+L.cssRules[2].cssText});
+t('selector',function(){L.cssRules[2].selectorText='.new';return A.color+' '+N.color});
+t('delete',function(){L.deleteRule(2);return A.color+' '+N.color+' '+L.cssRules.length});
+t('off',function(){L.disabled=true;var o=N.color;L.disabled=false;return o+' '+N.color});
+t('order',function(){return document.querySelector('.b').style.color+getComputedStyle(document.querySelector('.b')).color});
+});</script>
+<script>onload=function(){var want=[
+ "rules 5 3:@import url(\"linked-rules-2.css\") screen; | 10:@namespace url(\"http://www.w3.org/1999/xhtml\"); | 1:#a { color: red; background: url(\"x.png\"); } | 4:@media (min-width: 1px) { .b { color: blue; } } | 1:.c:hover { margin: 0px auto; }",
+ "same true",
+ "import linked-rules-2.css [object CSSStyleSheet] 1 screen",
+ "parent true L null",
+ "missing 0",
+ "before rgb(255, 0, 0) rgb(0, 0, 0)",
+ "insert 5 6 rgb(1, 2, 3)",
+ "write rgb(4, 5, 6) #a { color: rgb(4, 5, 6); background: url(\"x.png\"); }",
+ "selector rgb(0, 0, 0) rgb(1, 2, 3)",
+ "delete rgb(0, 0, 0) rgb(1, 2, 3) 5",
+ "off rgb(0, 0, 0) rgb(1, 2, 3)",
+ "order rgb(0, 0, 255)"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

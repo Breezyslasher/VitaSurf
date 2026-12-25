@@ -1,0 +1,690 @@
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index e6c85da..61d342a 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -43,6 +43,7 @@
+ #include "netsurf/content.h"
+ #include "content/hlcache.h"
+ #include "css/css.h"
++#include "javascript/js.h"
+ #include "desktop/gui_internal.h"
+ 
+ #include "html/page_policy.h"
+@@ -599,6 +600,115 @@ static bool html_css_any_to_come(html_content *c)
+ 	return false;
+ }
+ 
++/** An element's sheet, the last where a LINK had another address before, or
++ * NULL. */
++static struct html_stylesheet *css_sheet_of(html_content *c, dom_node *node)
++{
++	unsigned int i;
++
++	for (i = c->stylesheet_count; i-- > 0; ) {
++		if (c->stylesheets[i].node == node)
++			return &c->stylesheets[i];
++	}
++	return NULL;
++}
++
++/** Which sheet of a LINK's one is, among them all. */
++static unsigned int css_serial;
++
++static void html_css_cascade_changed(html_content *c);
++
++/** Stop the fetch of a sheet. */
++static void css_sheet_abort(html_content *c, hlcache_handle *sheet)
++{
++	hlcache_handle_abort(sheet);
++	hlcache_handle_release(sheet);
++	c->base.active--;
++}
++
++/** Let go of an element's sheet and of what script made of it. */
++static void css_sheet_clear(html_content *c, struct html_stylesheet *s)
++{
++	if (s->sheet != NULL) {
++		if (html_css_in_flight(s))
++			css_sheet_abort(c, s->sheet);
++		else
++			html_css_retire(c, s->sheet);
++		s->sheet = NULL;
++	}
++	if (s->href != NULL)
++		nsurl_unref(s->href);
++	s->href = NULL;
++	free(s->override);
++	s->override = NULL;
++	s->modified = false;
++	s->blocks_scripts = false;
++	s->gone = true;
++}
++
++/** Stop the fetch of a LINK's next sheet, if there is one. */
++static void css_pending_drop(html_content *c, struct html_stylesheet *s)
++{
++	if (s->pending != NULL) {
++		css_sheet_abort(c, s->pending);
++		s->pending = NULL;
++	}
++	if (s->pending_href != NULL)
++		nsurl_unref(s->pending_href);
++	s->pending_href = NULL;
++}
++
++/** Go on with what waited for a sheet that was let go of. */
++static void css_sheets_settled(void *p)
++{
++	html_content *c = p;
++
++	html_script_css_settled(c);
++	if (c->select_ctx == NULL && !c->conversion_begun &&
++			html_can_begin_conversion(c))
++		html_begin_conversion(c);
++	if (c->conversion_begun)
++		html_proceed_to_done(c);
++}
++
++/** Take a LINK's sheet away with its address. */
++static void css_link_drop(html_content *c, dom_node *node)
++{
++	unsigned int i;
++
++	for (i = 0; i != c->stylesheet_count; i++) {
++		struct html_stylesheet *s = &c->stylesheets[i];
++
++		if (s->node != node)
++			continue;
++		if (s->pending != NULL || html_css_in_flight(s))
++			guit->misc->schedule(0, css_sheets_settled, c);
++		css_pending_drop(c, s);
++		css_sheet_clear(c, s);
++	}
++	html_css_cascade_changed(c);
++}
++
++/** Put the sheet of a LINK's new address, there or not, in the place of the
++ * one it had. */
++static void css_pending_take(html_content *c, struct html_stylesheet *s)
++{
++	unsigned int i;
++
++	for (i = 0; i != c->stylesheet_count; i++) {
++		if (c->stylesheets[i].node == s->node)
++			css_sheet_clear(c, &c->stylesheets[i]);
++	}
++	s->sheet = s->pending;
++	s->href = s->pending_href;
++	s->pending = NULL;
++	s->pending_href = NULL;
++	s->gone = false;
++	s->serial = ++css_serial;
++	c->css_generation++;
++	c->cascade_changed = true;
++}
++
+ /**
+  * Rebuild the selection context and the boxes after a stylesheet that
+  * arrived once the page was already converted (VitaSurf).
+@@ -687,14 +797,19 @@ html_convert_css_callback(hlcache_handle *css,
+ 	for (i = 0, s = parent->stylesheets;
+ 	     i != parent->stylesheet_count;
+ 	     i++, s++) {
+-		if (s->sheet == css)
++		if (s->sheet == css || s->pending == css)
+ 			break;
+ 	}
+ 
+ 	assert(i != parent->stylesheet_count);
+ 
++	if (s->pending == css && (event->type == CONTENT_MSG_DONE ||
++			event->type == CONTENT_MSG_ERROR))
++		css_pending_take(parent, s);
++
+ 	/* one whose integrity does not hold has failed (VitaSurf) */
+ 	if (event->type == CONTENT_MSG_DONE && s->is_link &&
++			s->override == NULL &&
+ 			!html_integrity_holds(parent, s->node, css)) {
+ 		failed.type = CONTENT_MSG_ERROR;
+ 		failed.data.errordata.errorcode = NSERROR_INVALID;
+@@ -720,10 +835,11 @@ html_convert_css_callback(hlcache_handle *css,
+ 		 * From a task, as the standard queues it, so its handler
+ 		 * may measure what the sheet styles.
+ 		 */
+-		/* what was selected with before it came is without it */
+-		if (parent->select_ctx_early)
++		/* what was selected with before it came is without it, and
++		 * its load handler may read a style */
++		if (parent->select_ctx != NULL)
+ 			parent->css_generation++;
+-		if (s->node != NULL && s->is_link) {
++		if (s->node != NULL && s->is_link && s->override == NULL) {
+ 			html_element_event_soon(parent, s->node, true);
+ 		}
+ 		break;
+@@ -754,6 +870,7 @@ html_convert_css_callback(hlcache_handle *css,
+ 	 * in, before the document can be converted (VitaSurf) */
+ 	if (event->type == CONTENT_MSG_DONE ||
+ 	    event->type == CONTENT_MSG_ERROR) {
++		js_sheets_changed();
+ 		html_script_css_settled(parent);
+ 	}
+ 
+@@ -855,13 +972,54 @@ static void html_css_cascade_changed(html_content *c)
+ }
+ 
+ 
++/**
++ * Fetch the sheet of a LINK that is not disabled, or is not to be.
++ *
++ * \param name   An attribute of it that is about to change, or NULL
++ * \param value  What that is to be, or NULL when it goes
++ */
++static bool html_css_link_fetch(html_content *htmlc, dom_node *node,
++		dom_string *name, dom_string *value);
++
+ /* exported function documented in html/css.h */
+ void html_css_link_changed(html_content *c, dom_node *node, dom_string *name,
+ 		dom_string *value)
+ {
+ 	unsigned int i;
+ 	struct html_stylesheet *s;
+-	bool unused;
++	bool unused, moved = dom_string_caseless_isequal(name,
++			corestring_dom_href);
++
++	/* another address, or a LINK that had none or was no sheet's and is
++	 * now (VitaSurf): nothing was fetched for either, so that a theme a
++	 * page switches by its LINK's address never changed */
++	if (moved) {
++		dom_string *was = sheet_attribute(node, corestring_dom_href,
++				NULL, NULL);
++		bool same = was != NULL && value != NULL &&
++				dom_string_isequal(was, value);
++
++		if (was != NULL)
++			dom_string_unref(was);
++		if (same)
++			return;
++		if (value == NULL || dom_string_byte_length(value) == 0) {
++			css_link_drop(c, node);
++			return;
++		}
++	}
++	if (moved || css_sheet_of(c, node) == NULL) {
++		dom_string *disabled = sheet_attribute(node,
++				corestring_dom_disabled, NULL, NULL);
++
++		if (disabled != NULL)
++			dom_string_unref(disabled);
++		else if (css_node_connected(c, node))
++			html_css_link_fetch(c, node, name, value);
++		else if (moved)
++			css_link_drop(c, node);
++		return;
++	}
+ 
+ 	for (i = 0, s = c->stylesheets; i != c->stylesheet_count; i++, s++) {
+ 		if (s->node != node) {
+@@ -885,6 +1043,13 @@ void html_css_link_changed(html_content *c, dom_node *node, dom_string *name,
+ 		 */
+ 		s->unused = unused;
+ 		html_css_cascade_changed(c);
++		/* a sheet by its rel again is loaded again, as others have
++		 * it, from what was kept */
++		if (!unused && s->is_link && s->sheet != NULL &&
++				!html_css_in_flight(s) &&
++				dom_string_caseless_isequal(name,
++					corestring_dom_rel))
++			html_element_event_soon(c, node, true);
+ 		return;
+ 	}
+ }
+@@ -1033,6 +1198,11 @@ html_create_style_element(html_content *c, dom_node *style)
+ 	c->stylesheets[c->stylesheet_count].off = false;
+ 	c->stylesheets[c->stylesheet_count].off_attr = false;
+ 	c->stylesheets[c->stylesheet_count].media = NULL;
++	c->stylesheets[c->stylesheet_count].href = NULL;
++	c->stylesheets[c->stylesheet_count].serial = 0;
++	c->stylesheets[c->stylesheet_count].gone = false;
++	c->stylesheets[c->stylesheet_count].pending = NULL;
++	c->stylesheets[c->stylesheet_count].pending_href = NULL;
+ 	c->stylesheets[c->stylesheet_count].is_link = false;
+ 	c->stylesheets[c->stylesheet_count].blocks_scripts = false;
+ 	c->stylesheets[c->stylesheet_count].disconnected = false;
+@@ -1316,7 +1486,8 @@ bool html_select_ctx_current(html_content *c)
+ 	for (i = STYLESHEET_START; i < c->stylesheet_count; i++) {
+ 		const struct html_stylesheet *s = &c->stylesheets[i];
+ 
+-		if (s->disconnected || s->node == NULL || s->is_link)
++		if (s->disconnected || s->node == NULL ||
++				(s->is_link && s->override == NULL))
+ 			continue;
+ 		if (s->modified || html_css_in_flight(s))
+ 			return false;
+@@ -1324,11 +1495,120 @@ bool html_select_ctx_current(html_content *c)
+ 	return true;
+ }
+ 
++/** Whether an element has a crossorigin attribute. */
++static bool css_asks_cors(dom_node *node)
++{
++	dom_string *key = NULL, *cors = NULL;
++
++	if (dom_string_create_interned((const uint8_t *) "crossorigin", 11,
++			&key) != DOM_NO_ERR)
++		return false;
++	if (dom_element_get_attribute(node, key, &cors) != DOM_NO_ERR)
++		cors = NULL;
++	dom_string_unref(key);
++	if (cors == NULL)
++		return false;
++	dom_string_unref(cors);
++	return true;
++}
++
++/** What a script may have of a sheet that is there. */
++static enum html_link_sheet css_sheet_text(html_content *c,
++		hlcache_handle *sheet, bool cors, const char **data,
++		size_t *len)
++{
++	nsurl *url = hlcache_handle_get_url(sheet);
++	const llcache_handle *file = content_get_llcache_handle(
++			hlcache_handle_get_content(sheet));
++	const char *allowed, *type;
++
++	if (!nsurl_compare(url, content_get_url(&c->base),
++			NSURL_SCHEME | NSURL_HOST | NSURL_PORT) &&
++			strncmp(nsurl_access(url), "data:", 5) != 0) {
++		/* another origin's, unless it was asked for with CORS and
++		 * its server lets anyone have it */
++		allowed = file == NULL || !cors ? NULL :
++				llcache_handle_get_header(file,
++					"Access-Control-Allow-Origin");
++		if (allowed == NULL || strcmp(allowed, "*") != 0)
++			return HTML_LINK_SHEET_REFUSED;
++	}
++	/* an error's page is no sheet */
++	type = file == NULL ? NULL :
++			llcache_handle_get_header(file, "Content-Type");
++	if (type != NULL && strncasecmp(type, "text/html", 9) == 0)
++		return HTML_LINK_SHEET_EMPTY;
++
++	*data = (const char *) content_get_source_data(sheet, len);
++	return *data == NULL ? HTML_LINK_SHEET_EMPTY : HTML_LINK_SHEET_READ;
++}
++
++/** The sheet of an address among a sheet's imports and theirs, or NULL. */
++static hlcache_handle *css_import_of(hlcache_handle *sheet, nsurl *url,
++		unsigned int depth)
++{
++	struct nscss_import *imports;
++	hlcache_handle *found = NULL;
++	uint32_t n = 0, i;
++
++	if (sheet == NULL || depth > 8 || hlcache_handle_get_content(sheet) ==
++			NULL || content_get_status(sheet) !=
++			CONTENT_STATUS_DONE ||
++			content_get_type(sheet) != CONTENT_CSS)
++		return NULL;
++	imports = nscss_get_imports(sheet, &n);
++	for (i = 0; i < n && found == NULL; i++) {
++		if (imports[i].c == NULL)
++			continue;
++		if (nsurl_compare(hlcache_handle_get_url(imports[i].c), url,
++				NSURL_COMPLETE) && content_get_status(
++				imports[i].c) == CONTENT_STATUS_DONE)
++			return imports[i].c;
++		found = css_import_of(imports[i].c, url, depth + 1);
++	}
++	return found;
++}
++
++/* exported function documented in html/css.h */
++nsurl *html_css_link_which(html_content *c, dom_node *node,
++		unsigned int *serial)
++{
++	const struct html_stylesheet *s = css_sheet_of(c, node);
++
++	if (s == NULL || !s->is_link || s->gone || (s->override == NULL &&
++			html_css_in_flight(s)))
++		return NULL;
++	*serial = s->serial;
++	return s->href;
++}
++
++/* exported function documented in html/css.h */
++enum html_link_sheet html_css_link_sheet(html_content *c, dom_node *node,
++		nsurl *import, const char **data, size_t *len)
++{
++	const struct html_stylesheet *s = css_sheet_of(c, node);
++	hlcache_handle *sheet;
++
++	if (s == NULL || s->gone)
++		return HTML_LINK_SHEET_NONE;
++	if (import != NULL) {
++		sheet = css_import_of(s->sheet, import, 0);
++		return sheet == NULL ? HTML_LINK_SHEET_NONE :
++				css_sheet_text(c, sheet, false, data, len);
++	}
++	if (!s->is_link || (s->override == NULL && html_css_in_flight(s)))
++		return HTML_LINK_SHEET_NONE;
++	if (s->override != NULL)
++		return HTML_LINK_SHEET_WRITTEN;
++	if (s->sheet == NULL)
++		return HTML_LINK_SHEET_EMPTY;
++	return css_sheet_text(c, s->sheet, css_asks_cors(node), data, len);
++}
++
+ /* exported function documented in html/css.h */
+ bool html_css_set_style_text(html_content *c, dom_node *style,
+ 		const char *text)
+ {
+-	unsigned int i;
+ 	struct html_stylesheet *s;
+ 	char *copy = NULL;
+ 
+@@ -1339,17 +1619,17 @@ bool html_css_set_style_text(html_content *c, dom_node *style,
+ 		if (copy == NULL)
+ 			return false;
+ 	}
+-	for (i = 0, s = c->stylesheets; i != c->stylesheet_count; i++, s++) {
+-		if (s->node == style)
+-			break;
+-	}
+-	if (i == c->stylesheet_count)
++	s = css_sheet_of(c, style);
++	if (s == NULL)
+ 		s = html_create_style_element(c, style);
++	else if (s->is_link && (s->sheet == NULL || html_css_in_flight(s)))
++		s = NULL;
+ 	if (s == NULL) {
+ 		free(copy);
+ 		return false;
+ 	}
+ 
++	s->blocks_scripts = false;
+ 	free(s->override);
+ 	s->override = copy;
+ 	s->modified = true;
+@@ -1394,9 +1674,6 @@ bool html_css_process_style(html_content *c, dom_node *node)
+ }
+ 
+ 
+-/** Fetch the sheet of a LINK that is not disabled, or is not to be. */
+-static bool html_css_link_fetch(html_content *htmlc, dom_node *node);
+-
+ /* exported function documented in html/css.h */
+ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ {
+@@ -1409,7 +1686,7 @@ bool html_css_process_link(html_content *htmlc, dom_node *node)
+ 		dom_string_unref(disabled);
+ 		return true;
+ 	}
+-	return html_css_link_fetch(htmlc, node);
++	return html_css_link_fetch(htmlc, node, NULL, NULL);
+ }
+ 
+ /* exported function documented in html/css.h */
+@@ -1478,7 +1755,7 @@ void html_css_link_disabled(html_content *c, dom_node *node, bool disabled)
+ 		return;
+ 	}
+ 	if (!disabled && css_node_connected(c, node))
+-		html_css_link_fetch(c, node);
++		html_css_link_fetch(c, node, NULL, NULL);
+ }
+ 
+ /* exported function documented in html/css.h */
+@@ -1528,20 +1805,20 @@ bool html_css_media_changed(html_content *c)
+ 	return changed;
+ }
+ 
+-static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
++static bool html_css_link_fetch(html_content *htmlc, dom_node *node,
++		dom_string *name, dom_string *value)
+ {
+ 	dom_string *rel, *type_attr, *href;
+-	struct html_stylesheet *stylesheets;
+-	nsurl *joined;
+-	dom_exception exc;
++	struct html_stylesheet *stylesheets, *had;
++	nsurl *joined, *from;
+ 	nserror ns_error;
+ 	hlcache_child_context child;
+ 
+ 	htmlc->css_generation++;	/* VitaSurf */
+ 
+ 	/* rel=<space separated list, including 'stylesheet'> */
+-	exc = dom_element_get_attribute(node, corestring_dom_rel, &rel);
+-	if (exc != DOM_NO_ERR || rel == NULL)
++	rel = sheet_attribute(node, corestring_dom_rel, name, value);
++	if (rel == NULL)
+ 		return true;
+ 
+ 	if (strcasestr(dom_string_data(rel), "alternate") != NULL) {
+@@ -1560,8 +1837,8 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ 	}
+ 
+ 	/* type='text/css' or not present */
+-	exc = dom_element_get_attribute(node, corestring_dom_type, &type_attr);
+-	if (exc == DOM_NO_ERR && type_attr != NULL) {
++	type_attr = sheet_attribute(node, corestring_dom_type, name, value);
++	if (type_attr != NULL) {
+ 		if (!dom_string_caseless_lwc_isequal(type_attr,
+ 				corestring_lwc_text_css)) {
+ 			dom_string_unref(type_attr);
+@@ -1571,8 +1848,8 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ 	}
+ 
+ 	/* href='...' */
+-	exc = dom_element_get_attribute(node, corestring_dom_href, &href);
+-	if (exc != DOM_NO_ERR || href == NULL)
++	href = sheet_attribute(node, corestring_dom_href, name, value);
++	if (href == NULL)
+ 		return true;
+ 
+ 	/* TODO: only the first preferred stylesheets (ie.
+@@ -1589,6 +1866,31 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ 	NSLOG(netsurf, INFO, "linked stylesheet %i '%s'",
+ 	      htmlc->stylesheet_count, nsurl_access(joined));
+ 
++	child.charset = html_get_encoding(htmlc);
++	child.quirks = htmlc->base.quirks;
++
++	/* another address for a LINK that has a sheet, which stays until the
++	 * new one is there (VitaSurf) */
++	had = name != NULL ? css_sheet_of(htmlc, node) : NULL;
++	if (had != NULL) {
++		css_pending_drop(htmlc, had);
++		if (html_css_in_flight(had))
++			css_sheet_clear(htmlc, had);
++		had->pending_href = joined;
++		from = html_policy_url(htmlc, CSP_STYLE, joined, node, false);
++		ns_error = hlcache_handle_retrieve(from, 0,
++				content_get_url(&htmlc->base), NULL,
++				html_convert_css_callback, htmlc, &child,
++				CONTENT_CSS, &had->pending);
++		nsurl_unref(from);
++		if (ns_error != NSERROR_OK) {
++			had->pending = NULL;
++			goto no_memory;
++		}
++		htmlc->base.active++;
++		return true;
++	}
++
+ 	/* extend stylesheets array to allow for new sheet */
+ 	stylesheets = realloc(htmlc->stylesheets,
+ 			      sizeof(struct html_stylesheet) *
+@@ -1628,19 +1930,18 @@ static bool html_css_link_fetch(html_content *htmlc, dom_node *node)
+ 	htmlc->stylesheets[htmlc->stylesheet_count].off = false;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].off_attr = false;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].media = NULL;
++	htmlc->stylesheets[htmlc->stylesheet_count].href = nsurl_ref(joined);
++	htmlc->stylesheets[htmlc->stylesheet_count].serial = ++css_serial;
++	htmlc->stylesheets[htmlc->stylesheet_count].gone = false;
++	htmlc->stylesheets[htmlc->stylesheet_count].pending = NULL;
++	htmlc->stylesheets[htmlc->stylesheet_count].pending_href = NULL;
+ 	htmlc->stylesheets[htmlc->stylesheet_count].unused =
+ 			css_sheet_unused(htmlc, NULL, node, NULL, NULL);
+ 
+ 	/* start fetch */
+-	child.charset = html_get_encoding(htmlc);
+-	child.quirks = htmlc->base.quirks;
+-	{
+-		nsurl *from = html_policy_url(htmlc, CSP_STYLE, joined, node,
+-				false);
+-
+-		nsurl_unref(joined);
+-		joined = from;
+-	}
++	from = html_policy_url(htmlc, CSP_STYLE, joined, node, false);
++	nsurl_unref(joined);
++	joined = from;
+ 
+ 	ns_error = hlcache_handle_retrieve(joined, 0,
+ 			content_get_url(&htmlc->base),
+@@ -1707,6 +2008,7 @@ nserror html_css_free_stylesheets(html_content *html)
+ 	guit->misc->schedule(-1, html_css_process_modified_styles, html);
+ 	guit->misc->schedule(-1, html_css_check_connected_cb, html);
+ 	guit->misc->schedule(-1, html_css_late_rebuild, html);
++	guit->misc->schedule(-1, css_sheets_settled, html);
+ 
+ 	for (i = 0; i != html->stylesheet_count; i++) {
+ 		if (html->stylesheets[i].sheet != NULL) {
+@@ -1717,6 +2019,12 @@ nserror html_css_free_stylesheets(html_content *html)
+ 		}
+ 		free(html->stylesheets[i].override);
+ 		free(html->stylesheets[i].media);
++		if (html->stylesheets[i].href != NULL)
++			nsurl_unref(html->stylesheets[i].href);
++		if (html->stylesheets[i].pending != NULL)
++			hlcache_handle_release(html->stylesheets[i].pending);
++		if (html->stylesheets[i].pending_href != NULL)
++			nsurl_unref(html->stylesheets[i].pending_href);
+ 	}
+ 	free(html->stylesheets);
+ 	html_css_release_retired(html);
+@@ -2204,7 +2512,8 @@ static css_stylesheet *html_css_sheet_now(html_content *c, uint32_t i,
+ 	css_stylesheet *sheet = NULL;
+ 
+ 	*kept = false;
+-	if (hsheet->node != NULL && !hsheet->is_link) {
++	if (hsheet->node != NULL && (!hsheet->is_link ||
++			hsheet->override != NULL)) {
+ 		*kept = true;
+ 		if (hsheet->override != NULL) {
+ 			sheet = early_sheet(c, hsheet->node,
+@@ -2365,11 +2674,11 @@ html_css_build_selection_context(html_content *c,
+ 		 * built when it finishes.
+ 		 */
+ 		/* early, a STYLE whose text changed since its sheet was
+-		 * read is read again from the text (VitaSurf) */
++		 * read is read again from the text, and a LINK whose rules
++		 * script changed from what it made of them (VitaSurf) */
+ 		if (hsheet->sheet != NULL &&
+ 		    content_get_status(hsheet->sheet) == CONTENT_STATUS_DONE &&
+-		    !(early && hsheet->modified && hsheet->node != NULL &&
+-		      !hsheet->is_link)) {
++		    !(early && hsheet->modified && hsheet->node != NULL)) {
+ 			sheet = nscss_get_stylesheet(hsheet->sheet);
+ 		} else if (early) {
+ 			bool kept = false;
+diff --git a/content/handlers/html/css.h b/content/handlers/html/css.h
+index 13a987f..46f1e42 100644
+--- a/content/handlers/html/css.h
++++ b/content/handlers/html/css.h
+@@ -246,6 +246,40 @@ bool html_select_ctx_current(struct html_content *htmlc);
+ bool html_css_set_style_text(struct html_content *htmlc, dom_node *style,
+ 		const char *text);
+ 
++/**
++ * Which sheet a LINK has (VitaSurf): another each time it has another
++ * address, once that one is there.
++ *
++ * \param serial  Updated with its number, unless there is none
++ * \return its address, not referenced, or NULL when there is none
++ */
++struct nsurl *html_css_link_which(struct html_content *htmlc,
++		dom_node *link, unsigned int *serial);
++
++/** What a script may have of a LINK's sheet. */
++enum html_link_sheet {
++	HTML_LINK_SHEET_NONE,		/**< none, or none yet */
++	HTML_LINK_SHEET_EMPTY,		/**< it failed */
++	HTML_LINK_SHEET_REFUSED,	/**< another origin's */
++	HTML_LINK_SHEET_WRITTEN,	/**< what script made of it */
++	HTML_LINK_SHEET_READ		/**< its text */
++};
++
++/**
++ * The text of a LINK element's sheet, for a script to have its rules
++ * (VitaSurf).
++ *
++ * \param htmlc  The HTML content.
++ * \param node   The LINK element, or for an import a STYLE too.
++ * \param import The address of a sheet it imports, itself or through
++ *               another, for that one; or NULL
++ * \param data   Updated with the text, if it is read: the sheet's own
++ * \param len    Updated with its length
++ */
++enum html_link_sheet html_css_link_sheet(struct html_content *htmlc,
++		dom_node *node, struct nsurl *import, const char **data,
++		size_t *len);
++
+ /**
+  * react to an attribute change on a LINK or STYLE element (VitaSurf)
+  *
+diff --git a/content/handlers/html/dom_event.c b/content/handlers/html/dom_event.c
+index aebc13d..430d4c4 100644
+--- a/content/handlers/html/dom_event.c
++++ b/content/handlers/html/dom_event.c
+@@ -1447,7 +1447,10 @@ dom_default_action_DOMAttrModified_cb(struct dom_event *evt, void *pw)
+ 				if (dom_string_caseless_isequal(name,
+ 						corestring_dom_media) ||
+ 				    dom_string_caseless_isequal(name,
+-						corestring_dom_rel)) {
++						corestring_dom_rel) ||
++				    (tag_type == DOM_HTML_ELEMENT_TYPE_LINK &&
++				     dom_string_caseless_isequal(name,
++						corestring_dom_href))) {
+ 					dom_string *value = NULL;
+ 
+ 					dom_mutation_event_get_new_value(
+diff --git a/content/handlers/html/html.h b/content/handlers/html/html.h
+index 5e31a04..01dc465 100644
+--- a/content/handlers/html/html.h
++++ b/content/handlers/html/html.h
+@@ -78,6 +78,15 @@ struct html_stylesheet {
+ 	 * (VitaSurf) */
+ 	bool off, off_attr;
+ 	char *media;
++	/** a LINK's address, and which of its sheets this is; its address was
++	 * taken away, so that it has none (VitaSurf) */
++	struct nsurl *href;
++	unsigned int serial;
++	bool gone;
++	/** the sheet of the address a script has given a LINK since, which
++	 * takes the place of the other once it is there (VitaSurf) */
++	struct hlcache_handle *pending;
++	struct nsurl *pending_href;
+ };
+ 
+ 
+diff --git a/content/handlers/javascript/js.h b/content/handlers/javascript/js.h
+index 2b5e676..466c0f7 100644
+--- a/content/handlers/javascript/js.h
++++ b/content/handlers/javascript/js.h
+@@ -149,6 +149,12 @@ bool js_exec_local(jsthread *thread, const char *url);
+  */
+ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);
+ 
++/**
++ * A document's style sheets are others than they were, which its list of
++ * them, kept while the document is as it was, is to know (VitaSurf).
++ */
++void js_sheets_changed(void);
++
+ /**
+  * Events sent from here on come from a task, with nothing of NetSurf's that
+  * walks the boxes under them (VitaSurf): a script they run may have the page
