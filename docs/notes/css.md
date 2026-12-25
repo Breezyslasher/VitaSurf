@@ -277,3 +277,7 @@ An argument of `:is()` or `:where()` may hold another (patch 1014): the parts of
 `:visited` counts for colours alone, as in every browser (patch 1016): a selector asked of a visited link is matched twice, as if it were not visited and as it is, and what matches only as visited gives its colours (`CSS_PART_COLOURS`), what matches only as not visited all but them. A sheet's `a:visited` written with a size beside the colour had changed the layout of a page once it was in the history: wikiHow's button to the page's own `#`. A link to `#` is not read for the page's having been. `tests/css/visited-colours-alone.html`. Not done: a script still reads a visited link's colours as they are drawn.
 
 `env()` without a fallback is `0px`, a length, for the insets a phone has (`nameIsInset`), and invalid for a name there is nothing of; it had been the number 0, which `max(1.5rem, env(safe-area-inset-left))` cannot compare, so the declaration went and the padding with it. `tests/css/env-insets.html`.
+
+### The halves of white-space unset (patch 1021)
+
+`inherit` and `unset` of `text-wrap`, `text-wrap-mode` or `white-space-collapse` take that half from the parent whatever the element was given before (`WHITE_SPACE_PARENT_WRAP` and `_COLLAPSE`), and so does a `var()` that comes to no value: it had been `wrap` or `collapse`. framer.com sets `text-wrap: var(--x)`, `none` there, on every text, and its buttons' text could wrap and was cut (`tests/css/text-wrap-unset.html`). `break-spaces` is still read back as `pre-wrap`.

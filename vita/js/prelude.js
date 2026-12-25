@@ -8567,11 +8567,24 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   var gn=natOf(g),id=gn&&gn.__vitaWinId&&!gn.__vitaInFrame()?gn.__vitaWinId():0;
   if(id&&id!==NV.__vitaWinId())return winView(id);
   if(keyOf(g)===myKey())return g;
-  var el=call(NO,g);
+  return crossView(g);}
+ /* What frames of one origin inside one another see of a window of another
+    is one object (VitaSurf), the outermost of them's, which the others'
+    pages do not outlast. Each had its own, so in a blank frame of an
+    advertisement's frame the walk up from it, while(w!==top)w=w.parent,
+    met its parent's window for the top and never its own: healthline.com
+    lost ten seconds to each of two scripts that begin with one. */
+ function crossView(g){
+  var el=call(NO,g),p,pn,r;
   if(el)return frameView(el);
-  var r=CROSS.get(g);
+  p=call(NP);
+  pn=p&&p!==W&&p!==g&&keyOf(p)===myKey()?natOf(p):null;
+  if(pn&&typeof pn.__vitaCrossView==='function')return pn.__vitaCrossView(g);
+  r=CROSS.get(g);
   if(!r){r=crossWindow(function(){return g;},null);CROSS.set(g,r);}
   return r;}
+ NV.__vitaCrossView=crossView;
+ NV.__vitaParentWindow=function(){return call(NP);};
  function frameGone(){return NV.__vitaGone===true||call(NG)===true;}
  NV.__vitaIsGone=frameGone;
  /* whether this page is a frame's */
@@ -8775,7 +8788,13 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
     if(k==='closed')return false;
     if(k==='window'||k==='self'||k==='frames')return self;
     if(k==='top')return view(call(NT)||W);
-    if(k==='parent')return cur()===call(NP)?view(call(NT)||W):W;
+    if(k==='parent'){
+     /* the window around it, or itself where it is the top one */
+     var g=cur(),gn=g&&natOf(g),p;
+     if(!gn||typeof gn.__vitaParentWindow!=='function')
+      return el?W:view(call(NT)||W);
+     p=gn.__vitaParentWindow();
+     return p?view(p):self;}
     if(k==='opener')return null;
     if(k==='length')return 0;
     if(k==='location')return loc;

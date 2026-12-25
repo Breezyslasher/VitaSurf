@@ -1,0 +1,151 @@
+diff --git a/src/bytecode/opcodes.h b/src/bytecode/opcodes.h
+index 17ce6d5..bca5131 100644
+--- a/src/bytecode/opcodes.h
++++ b/src/bytecode/opcodes.h
+@@ -1208,7 +1208,10 @@ enum op_white_space {
+ 	WHITE_SPACE_SET_NOWRAP		= 0x0011,
+ 	WHITE_SPACE_SET_COLLAPSE	= 0x0012,
+ 	WHITE_SPACE_SET_PRESERVE	= 0x0013,
+-	WHITE_SPACE_SET_PRESERVE_BREAKS	= 0x0014
++	WHITE_SPACE_SET_PRESERVE_BREAKS	= 0x0014,
++	/* and one half taken from the parent, whatever it was given before */
++	WHITE_SPACE_PARENT_WRAP		= 0x0015,
++	WHITE_SPACE_PARENT_COLLAPSE	= 0x0016
+ };
+ 
+ enum op_widows {
+diff --git a/src/parse/properties/text_wrap.c b/src/parse/properties/text_wrap.c
+index fdc34da..63bb72e 100644
+--- a/src/parse/properties/text_wrap.c
++++ b/src/parse/properties/text_wrap.c
+@@ -34,11 +34,23 @@ static bool is_word(css_language *c, const css_token *token, int string)
+ 			match;
+ }
+ 
+-/** A keyword that leaves the property as it would be anyway. */
+-static bool is_global(css_language *c, const css_token *token)
++/**
++ * A keyword every property takes: a half's first value, or its parent's.
++ * unset is the parent's, the halves being inherited, and is what a var()
++ * that comes to no value stands for: framer.com's text-wrap: var(--x),
++ * where --x is none, leaves its buttons' white-space: pre as it is.
++ */
++static bool global_half(css_language *c, const css_token *token,
++		uint16_t first, uint16_t parent, uint16_t *value)
+ {
+-	return is_word(c, token, INHERIT) || is_word(c, token, INITIAL) ||
+-			is_word(c, token, UNSET) || is_word(c, token, REVERT);
++	if (is_word(c, token, INITIAL))
++		*value = first;
++	else if (is_word(c, token, INHERIT) || is_word(c, token, UNSET) ||
++			is_word(c, token, REVERT))
++		*value = parent;
++	else
++		return false;
++	return true;
+ }
+ 
+ /**
+@@ -53,14 +65,14 @@ css_error css__parse_text_wrap(css_language *c,
+ 	int32_t orig_ctx = *ctx;
+ 	const css_token *token;
+ 	bool mode = false, style = false, nowrap = false;
++	uint16_t value;
+ 
+ 	token = parserutils_vector_peek(vector, *ctx);
+-	if (is_global(c, token)) {
++	if (global_half(c, token, WHITE_SPACE_SET_WRAP,
++			WHITE_SPACE_PARENT_WRAP, &value)) {
+ 		parserutils_vector_iterate(vector, ctx);
+-		if (is_word(c, token, INHERIT))
+-			return CSS_OK;
+ 		return css__stylesheet_style_appendOPV(result,
+-				CSS_PROP_WHITE_SPACE, 0, WHITE_SPACE_SET_WRAP);
++				CSS_PROP_WHITE_SPACE, 0, value);
+ 	}
+ 
+ 	for (;;) {
+@@ -100,11 +112,9 @@ css_error css__parse_text_wrap_mode(css_language *c,
+ 	const css_token *token = parserutils_vector_peek(vector, *ctx);
+ 	uint16_t value;
+ 
+-	if (is_global(c, token)) {
++	if (global_half(c, token, WHITE_SPACE_SET_WRAP,
++			WHITE_SPACE_PARENT_WRAP, &value)) {
+ 		parserutils_vector_iterate(vector, ctx);
+-		if (is_word(c, token, INHERIT))
+-			return CSS_OK;
+-		value = WHITE_SPACE_SET_WRAP;
+ 	} else if (is_word(c, token, WRAP_STRING)) {
+ 		parserutils_vector_iterate(vector, ctx);
+ 		value = WHITE_SPACE_SET_WRAP;
+@@ -131,11 +141,9 @@ css_error css__parse_white_space_collapse(css_language *c,
+ 	const css_token *token = parserutils_vector_peek(vector, *ctx);
+ 	uint16_t value;
+ 
+-	if (is_global(c, token)) {
+-		parserutils_vector_iterate(vector, ctx);
+-		if (is_word(c, token, INHERIT))
+-			return CSS_OK;
+-		value = WHITE_SPACE_SET_COLLAPSE;
++	if (global_half(c, token, WHITE_SPACE_SET_COLLAPSE,
++			WHITE_SPACE_PARENT_COLLAPSE, &value)) {
++		/* that is all there is to it */
+ 	} else if (is_word(c, token, COLLAPSE)) {
+ 		value = WHITE_SPACE_SET_COLLAPSE;
+ 	} else if (is_word(c, token, PRESERVE) ||
+@@ -147,8 +155,7 @@ css_error css__parse_white_space_collapse(css_language *c,
+ 	} else {
+ 		return CSS_INVALID;
+ 	}
+-	if (!is_global(c, token))
+-		parserutils_vector_iterate(vector, ctx);
++	parserutils_vector_iterate(vector, ctx);
+ 
+ 	return css__stylesheet_style_appendOPV(result, CSS_PROP_WHITE_SPACE, 0,
+ 			value);
+diff --git a/src/select/properties/white_space.c b/src/select/properties/white_space.c
+index 429a74a..99aa1fe 100644
+--- a/src/select/properties/white_space.c
++++ b/src/select/properties/white_space.c
+@@ -84,6 +84,7 @@ css_error css__cascade_white_space(uint32_t opv, css_style *style,
+ {
+ 	uint16_t value = CSS_WHITE_SPACE_INHERIT;
+ 	uint16_t half = 0;
++	bool parent_wrap = false, parent_collapse = false;
+ 
+ 	UNUSED(style);
+ 
+@@ -104,9 +105,32 @@ css_error css__cascade_white_space(uint32_t opv, css_style *style,
+ 		case WHITE_SPACE_SET_PRESERVE_BREAKS:
+ 			half = CSS_WHITE_SPACE_INHERIT_PRESERVE_BREAKS;
+ 			break;
++		case WHITE_SPACE_PARENT_WRAP:
++			parent_wrap = true;
++			break;
++		case WHITE_SPACE_PARENT_COLLAPSE:
++			parent_collapse = true;
++			break;
+ 		}
+ 	}
+ 
++	if (parent_wrap || parent_collapse) {
++		/* one half as the parent has it, the other as it was */
++		bool had = state->props[CSS_PROP_WHITE_SPACE][
++				state->current_pseudo].set;
++		int c = WS_C_INHERIT, w = WS_W_INHERIT;
++
++		if (had)
++			ws_split(get_white_space(state->computed), &c, &w);
++		if (css__outranks_existing(getOpcode(opv), isImportant(opv),
++				state, FLAG_VALUE__NONE)) {
++			return set_white_space(state->computed, ws_join(
++					parent_collapse ? WS_C_INHERIT : c,
++					parent_wrap ? WS_W_INHERIT : w));
++		}
++		return CSS_OK;
++	}
++
+ 	if (half != 0) {
+ 		/* the other half is whatever this element was given before,
+ 		 * or its parent's if nothing yet (VitaSurf) */

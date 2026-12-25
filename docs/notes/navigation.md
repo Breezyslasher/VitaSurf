@@ -60,6 +60,10 @@ Events sent from a task (`js_events_from_task`: the window's load, a picture's
 and a script's load and error) may have the page laid out for a script that
 measures; events from input still may not, as NetSurf is walking the boxes.
 
+### What a frame sees of a window of another origin
+
+It is one object for each window, kept by the outermost of the frames of one origin inside one another (`crossView` in `prelude.js`, by `NV.__vitaCrossView`), which the others do not outlast, and its `parent` is the window around it, itself for the top one. Each realm had made its own, so `while (w !== top) w = w.parent` never ended in a blank frame inside an advertisement's: the script budget stopped it after ten seconds, twice on healthline.com (id5-api.js, LiveIntent's did-005s). `tests/navigation/walk-up-test.sh`, 54 answers of Chrome's.
+
 ## Realms made when needed
 
 A document's script realm is made when something first needs it (`html_script_realm` in `html.c`, patch 0507): a script to run, an element with an inline handler (`element_has_handler` in `dom_event.c`), an iframe (whose load the page's waits for, which its realm sees to), a label, summary or popover button activated or a form submitted (the prelude does those), or another realm reaching its window (`content_thread_make` in `qjs.c`: `contentWindow`, `contentDocument`, `parent`, `top`, `frameElement`).
