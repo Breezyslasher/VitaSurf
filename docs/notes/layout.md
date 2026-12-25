@@ -121,6 +121,8 @@ A text field, a password, a textarea or a select whose width is a percentage giv
 
 A soft hyphen is of no width and not drawn unless its text box ends with it (`fb_next_glyph`), and `split` leaves room for it; every one had been drawn, all through German headlines.
 
+Joiners, marks of direction, variation selectors, fillers and tags take no room and draw nothing, whatever the font has for them (`text_space_unseen` in `utils/text_space.h`; patch 1006): reddit.com's search field had a box each side of the community's name. `tests/paint/invisible-characters.html`.
+
 `layout_line_align` follows how inlines nest: each open on the line (`struct line_inline`) has its baseline raised from that of the one it is in, and its line height is taken into the line's, and one at `top` or `bottom` is a part of the line of its own (`edge`). What is in a `<sup>`'s link had been on the line's own baseline, so Wikipedia's references were not raised. Half the space about text goes above it rounded down, as in Blink (`html_text_baseline`).
 
 `tests/font/measured/line-breaks.html` (69 answers, Chromium's) needs a real font: `VITASURF_MONKEY_FONT=resources/fonts` measures text with DejaVu Sans in the harness, and Chrome sets the same font, so text can be compared with it. Of 1,200 random paragraphs 91 differ by more than 2 pixels, for whole-pixel letter widths.

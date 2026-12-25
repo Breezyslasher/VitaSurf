@@ -581,7 +581,7 @@ struct jsthread {
 	unsigned flushes;         /**< forced layouts on this page */
 	unsigned early_layouts;   /**< of them, before the first (VitaSurf) */
 	unsigned parse_layouts;   /**< laid out during the parse (VitaSurf) */
-	unsigned parse_layout_ms; /**< and their time (VitaSurf) */
+	unsigned parse_layout_us; /**< and their time (VitaSurf) */
 	uint32_t parse_layout_gen; /**< the document's generation at the last */
 	unsigned parse_layout_css; /**< and the sheets' (css_generation) */
 	/* how many changes script has made to the page, how many the last
@@ -589,8 +589,8 @@ struct jsthread {
 	 * made only for later ones took (VitaSurf) */
 	uint32_t page_changes;
 	uint32_t parse_layout_changes;
-	unsigned int parse_layout_change_ms;
-	unsigned int parse_layout_took;
+	unsigned int parse_layout_change_us;
+	unsigned int parse_layout_took_us;
 	unsigned parse_layout_refused; /**< reads that found the limits spent */
 	unsigned flush_total_ms;  /**< and what they cost */
 	unsigned flush_waited;    /**< ones that found the page still loading */
@@ -14655,12 +14655,14 @@ rebuild:
 #define FLUSH_REBUILD_MAX_MS 60
 
 /*
- * Laying the document out during its parse (VitaSurf): at most this many
- * times a page, and this long in all, as each builds every box of what
- * is parsed so far; past them a read answers from the last such layout.
+ * Laying the document out during its parse (VitaSurf): this long in all
+ * for a page, as each builds every box of what is parsed so far; past it
+ * a read answers from the last such layout. Counted in microseconds: in
+ * whole milliseconds a small page's cost nothing, and the limit of 32
+ * layouts that stood in for them had a script that measures one text
+ * after another read 0 from the 32nd on.
  */
 #define layout_flush(t) layout_flush_node((t), NULL)
-#define PARSE_LAYOUT_MAX 32
 #define PARSE_LAYOUT_BUDGET_MS 2000
 /* and for a change alone, an element read having its box: less, so that a
    script that writes and measures in turn leaves the rest for elements
@@ -14679,9 +14681,9 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	 * before its change (VitaSurf) */
 	changed = pc != NULL && pc->layout_provisional &&
 		thread->parse_layout_changes != thread->page_changes &&
-		thread->parse_layouts < PARSE_LAYOUT_MAX / 2 &&
-		thread->parse_layout_change_ms + thread->parse_layout_took <=
-			PARSE_LAYOUT_CHANGE_MS;
+		thread->parse_layout_change_us +
+			thread->parse_layout_took_us <=
+			PARSE_LAYOUT_CHANGE_MS * 1000;
 
 	/*
 	 * A geometry read during the parse (VitaSurf): what is parsed so
@@ -14705,15 +14707,15 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 		 * one entry after laying out what was parsed several
 		 * times, and an entry's 400 ms left the player's read the
 		 * layout before it, where it had no box */
-		if (thread->parse_layouts >= PARSE_LAYOUT_MAX ||
-		    thread->parse_layout_ms >= PARSE_LAYOUT_BUDGET_MS) {
+		if (thread->parse_layout_us >=
+				PARSE_LAYOUT_BUDGET_MS * 1000) {
 			if (thread->parse_layout_refused++ == 0) {
 				vita_log("qjs: a geometry read during the "
 					 "parse was answered from the layout "
 					 "before it, as %u layouts of what "
 					 "was parsed so far had taken %u ms",
 					 thread->parse_layouts,
-					 thread->parse_layout_ms);
+					 thread->parse_layout_us / 1000);
 			}
 			return;
 		}
@@ -14723,12 +14725,13 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 		built = html_layout_during_parse(pc);
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
-		bind_layout_us += bind_now_us() - u0;
+		u0 = bind_now_us() - u0;
+		bind_layout_us += u0;
 		thread->flush_total_ms += took;
-		thread->parse_layout_ms += took;
+		thread->parse_layout_us += (unsigned)u0;
 		if (changed)
-			thread->parse_layout_change_ms += took;
-		thread->parse_layout_took = took;
+			thread->parse_layout_change_us += (unsigned)u0;
+		thread->parse_layout_took_us = (unsigned)u0;
 		thread->parse_layout_changes = thread->page_changes;
 		thread->parse_layout_gen = vita_dom_gen;
 		thread->parse_layout_css = pc->css_generation;
@@ -37485,7 +37488,7 @@ nserror js_closethread(jsthread *thread)
 		vita_log("qjs: geometry reads during the parse laid out what "
 			 "was parsed so far %u times, %u ms in all; %u found "
 			 "the limits spent", thread->parse_layouts,
-			 thread->parse_layout_ms,
+			 thread->parse_layout_us / 1000,
 			 thread->parse_layout_refused);
 	}
 	vita_log("qjs: page closed in %u ms, runtime memory %u KB before "
