@@ -13040,8 +13040,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(s.net===LOADING||s.net===IDLE){
    (function(g){later(function(){fire(el,'abort');});})(s.gen);}
   if(s.net!==EMPTY){
-   later(function(){fire(el,'emptied');});
    closePlayer(s);
+   later(function(){fire(el,'emptied');});
    s.ready=NOTHING;
    if(!s.paused)s.paused=true;
    if(s.seeking)s.seeking=false;
@@ -13050,6 +13050,9 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    s.vw=s.vh=0;s.buf=0;
   }
   s.ended=false;s.started=false;
+  /* those of the load before: one put in now is found by this one's
+     selection, and had been taken here and by it too */
+  s.srcList=null;
   s.sentLoaded=s.sentCanplay=s.sentThrough=false;
   s.rate=s.drate===null?1:s.drate;
   s.err=null;
