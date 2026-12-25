@@ -13046,6 +13046,9 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   s.net=NO_SOURCE;
   later(function(){
    if(s.gen!==g)return;
+   /* a <source> put in while this load was pending may already have
+      attached a source (NV.__vitaMediaNew): take that one, not again */
+   if(s.id||s.ms)return;
    if(s.obj){s.net=LOADING;fire(el,'loadstart');
     tryObject(el,s.obj);return;}
    if(OWN_HAS.call(el,'src')){
@@ -13820,14 +13823,16 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
     var a=cfg.audio,ta=mcType(a,'audio');
     ok=ok&&NV.__vitaMediaCanPlay(ta,mse)>0&&!/^video\//i.test(ta);
     if(a.channels&&parseFloat(a.channels)>8)ok=false;}
-   /* protected playback: honest only for Clear Key, the one key system
-      this build has (eme.js). A keySystemConfiguration naming any other
-      (Widevine, FairPlay, PlayReady) is reported unsupported, so a
-      player falls back rather than attempting DRM this browser cannot
-      do; decodingInfo had answered by codec alone and claimed support. */
+   /* protected playback: Clear Key always, and Widevine where the
+      user's module is on the card (eme.js). A keySystemConfiguration
+      naming any other system is reported unsupported, so a player
+      falls back rather than attempting DRM this browser cannot do. */
    var ksc=cfg.keySystemConfiguration;
-   if(ksc&&typeof ksc==='object'&&String(ksc.keySystem)!=='org.w3.clearkey')
-    ok=false;
+   if(ksc&&typeof ksc==='object'){
+    var kk=String(ksc.keySystem);
+    if(kk!=='org.w3.clearkey'&&!(kk==='com.widevine.alpha'&&
+       typeof NV.__vitaCdmAvailable==='function'&&
+       NV.__vitaCdmAvailable()))ok=false;}
    resolve({supported:ok,smooth:ok&&smooth,powerEfficient:ok&&power,
     keySystemAccess:null,configuration:cfg});});};
  MediaCapabilities.prototype.encodingInfo=function(cfg){

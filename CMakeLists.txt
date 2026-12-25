@@ -339,9 +339,10 @@ endif()
 # host is C++ for the interface's virtual classes alone
 target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
     vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_trace.c
-    vita/cdm/cdm_host.cpp vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c
-    vita/cdm/svc_bridge_user.S)
-set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
+    vita/cdm/cdm_host.cpp vita/cdm/cdm_eme.cpp vita/cdm/cdm_fetch.c
+    vita/cdm/vita_cdm.c vita/cdm/svc_bridge_user.S)
+target_include_directories(${PROJECT_NAME} PRIVATE vita/media)
+set_source_files_properties(vita/cdm/cdm_host.cpp vita/cdm/cdm_eme.cpp PROPERTIES
     COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
 # Linux's openat, read and close over the Vita's files (vita/linux):
 # compiled so that it is known to build here, and not linked, as nothing

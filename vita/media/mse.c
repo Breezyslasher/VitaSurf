@@ -131,6 +131,8 @@ struct mse_source {
 	int n_inits;
 	bool key_wait;
 	unsigned int decrypted, decrypt_us;	/* for the log */
+	mse_decrypt_fn decrypt;	/* Widevine, or NULL for Clear Key */
+	void *decrypt_ctx;
 };
 
 /* --- the source --------------------------------------------------------- */
@@ -641,7 +643,8 @@ static bool add_frame(struct mse_buffer *b, struct mse_track *t,
 		/* 3.5.8's frame, encrypted: decrypted now if its key is
 		 * here, else kept with what decrypts it until it comes */
 		const struct media_crypt *c = &t->cfg->crypt;
-		const uint8_t *k = find_key(s, c->kid);
+		const uint8_t *k = s->decrypt != NULL ? NULL :
+			find_key(s, c->kid);
 		const char *bad = NULL;
 
 		if (!cenc_scheme_supported(c->scheme)) {
@@ -1425,6 +1428,24 @@ int mse_next(struct mse_source *s, enum media_kind kind,
 		return ended ? MR_END : MR_WAIT;
 	}
 	f = &t->f[i];
+	if (f->locked != NULL && s->decrypt != NULL) {
+		/* Widevine decrypts on demand once its licence has the key */
+		uint64_t t0 = media_now_us();
+
+		if (s->decrypt(s->decrypt_ctx, &f->cfg->crypt, f->data,
+			       f->size, f->locked->iv, f->locked->iv_size,
+			       f->locked->subs, f->locked->n_subs,
+			       f->pts)) {
+			free(f->locked);
+			f->locked = NULL;
+			s->decrypted++;
+			s->decrypt_us += (unsigned int)(media_now_us() - t0);
+		} else {
+			s->key_wait = true;
+			media_unlock(&s->lock);
+			return MR_WAIT;
+		}
+	}
 	if (f->locked != NULL) {
 		/* its key has not come: the player waits, and the
 		 * element says so (waitingforkey) */
@@ -1591,5 +1612,13 @@ void mse_decrypt_stats(struct mse_source *s, unsigned int *frames,
 	*us = s->decrypt_us;
 	s->decrypted = 0;
 	s->decrypt_us = 0;
+	media_unlock(&s->lock);
+}
+
+void mse_set_decryptor(struct mse_source *s, mse_decrypt_fn fn, void *ctx)
+{
+	media_lock(&s->lock);
+	s->decrypt = fn;
+	s->decrypt_ctx = ctx;
 	media_unlock(&s->lock);
 }

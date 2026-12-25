@@ -170,4 +170,17 @@ bool mse_waiting_for_key(struct mse_source *s);
 void mse_decrypt_stats(struct mse_source *s, unsigned int *frames,
 		       unsigned int *us);
 
+/**
+ * A decryption of encrypted frames other than Clear Key (Widevine on
+ * Vita): called on the media thread with the frame's bytes and Common
+ * Encryption fields, decrypting in place when it has the key.  NULL goes
+ * back to Clear Key.
+ */
+typedef bool (*mse_decrypt_fn)(void *ctx, const struct media_crypt *crypt,
+			       uint8_t *data, uint32_t size,
+			       const uint8_t *iv, uint32_t iv_size,
+			       const uint8_t *subs, uint32_t n_subs,
+			       int64_t timestamp);
+void mse_set_decryptor(struct mse_source *s, mse_decrypt_fn fn, void *ctx);
+
 #endif

@@ -52,6 +52,7 @@ void vita_cdm_startup(void)
 	static const uint8_t kid[16] = { 0 };
 	struct stat st;
 
+	glibc_shim_set_fatal(fatal);
 	if (!vita_flag_at_start(VITA_FLAG_CDM_TEST))
 		return;
 	mkdir(VITASURF_CDM_DIR, 0777);
@@ -83,7 +84,6 @@ void vita_cdm_startup(void)
 			vita_log("cdm: the memory for the module could not "
 				 "be set aside (0x%08x)", (unsigned int)e);
 	}
-	glibc_shim_set_fatal(fatal);
 	if (vita_flag_at_start(VITA_FLAG_CDM_TRACE)) {
 		if (cdm_trace_start(VITASURF_CDM_TRACE)) {
 			elf_set_call_hook(cdm_trace_wrap);
@@ -187,11 +187,14 @@ void vita_cdm_tick(void)
 	bool passed = false;
 	unsigned int lost;
 
+	/* the module test, the fetcher and Widevine's EME host all log here */
+	lost = cdm_log_drain(emit);
+	if (lost != 0)
+		vita_log("cdm: %u of the module's log lines were lost", lost);
 	if (fetching) {
 		static unsigned long long last;
 		unsigned long long now = vita_now_us();
 
-		cdm_log_drain(emit);
 		if (!cdm_fetch_running())
 			fetching = false;
 		/* the row's progress, while Settings is open */
@@ -201,18 +204,12 @@ void vita_cdm_tick(void)
 				vita_settings_refresh();
 		}
 	}
-	if (!started || reported)
-		goto written;
-	lost = cdm_log_drain(emit);
-	if (lost != 0)
-		vita_log("cdm: %u of the module's log lines were lost", lost);
-	if (vita_cdm_test_done(&passed)) {
+	if (started && !reported && vita_cdm_test_done(&passed)) {
 		cdm_log_drain(emit);
 		vita_log("cdm: the module test %s", passed ? "passed" :
 			 "did not pass");
 		reported = true;
 	}
-written:
 	/* on the card before the module's code runs (cdm_log_settle) */
 	if (cdm_log_unwritten() != 0) {
 		vita_log_flush();

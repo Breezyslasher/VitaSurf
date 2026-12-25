@@ -1486,6 +1486,7 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 	struct bs senc = { NULL, 0, 0, true };
 	uint32_t senc_flags = 0, senc_left = 0;
 	uint8_t senc_iv = 0;
+	bool senc_box = false;
 	static const uint8_t piff_senc[16] = {
 		0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14,
 		0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4
@@ -1525,29 +1526,35 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 			t->frag_dts_known = true;
 		} else if (type == FOURCC('s', 'e', 'n', 'c')) {
 			senc = c;
+			senc_box = true;
 		} else if (type == FOURCC('u', 'u', 'i', 'd') &&
 			   c.len >= 16 && memcmp(c.p, piff_senc, 16) == 0 &&
-			   senc.err) {
+			   !senc_box) {
 			senc = c;
 			senc.pos = 16;
+			senc_box = true;
 		}
 	}
 	if (t == NULL) {
 		return;
 	}
-	if (!senc.err && t->info.crypt.scheme != 0) {
-		senc_flags = bs_u32(&senc) & 0xffffff;
+	if (t->info.crypt.scheme != 0) {
 		senc_iv = t->info.crypt.iv_size;
-		if (senc_flags & 1) {
-			/* PIFF's override: AlgorithmID, IV size, KID */
-			bs_skip(&senc, 3);
-			senc_iv = bs_u8(&senc);
-			bs_skip(&senc, 16);
-		}
-		senc_left = bs_u32(&senc);
-		if (senc.err || (senc_iv != 0 && senc_iv != 8 &&
-				 senc_iv != 16)) {
-			senc_left = 0;
+		if (senc_box && !senc.err) {
+			senc_flags = bs_u32(&senc) & 0xffffff;
+			if (senc_flags & 1) {
+				/* PIFF's override: AlgorithmID, IV size,
+				 * KID */
+				bs_skip(&senc, 3);
+				senc_iv = bs_u8(&senc);
+				bs_skip(&senc, 16);
+			}
+			senc_left = bs_u32(&senc);
+			if (senc.err || (senc_iv != 0 && senc_iv != 8 &&
+					 senc_iv != 16)) {
+				senc_left = 0;
+				senc.err = true;
+			}
 		}
 	}
 	*b = saved;
@@ -1604,41 +1611,61 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 				 ((sflags >> 24) & 3) != 1);
 			if (t->info.crypt.scheme != 0 &&
 			    t->info.crypt.is_protected) {
-				/* encrypted: without its senc entry there
-				 * is no IV to decrypt it with, and it is
-				 * handed on as such for the error */
-				s.encrypted = true;
+				/* A protected track may hold clear samples:
+				 * a senc box lists only the encrypted ones. */
 				if (senc_left > 0) {
+					s.encrypted = true;
 					senc_left--;
 					s.iv_size = senc_iv;
-					if (senc_iv > 0 &&
-					    bs_need(&senc, senc_iv)) {
-						memcpy(s.iv, senc.p + senc.pos,
-						       senc_iv);
-						senc.pos += senc_iv;
+					if (senc_iv > 0) {
+						if (bs_need(&senc, senc_iv)) {
+							memcpy(s.iv,
+							       senc.p + senc.pos,
+							       senc_iv);
+							senc.pos += senc_iv;
+						} else {
+							senc.err = true;
+						}
 					}
 					if (senc_flags & 2) {
-						uint16_t ns = bs_u16(&senc);
+						uint16_t ns;
 
-						if (bs_need(&senc,
-							    (uint32_t)ns * 6)) {
-							s.subs = senc.p +
-								senc.pos;
-							s.n_subs = ns;
-							senc.pos += (uint32_t)ns *
-								6;
+						if (!bs_need(&senc, 2)) {
+							senc.err = true;
+						} else {
+							ns = bs_u16(&senc);
+							if (bs_need(&senc,
+								    (uint32_t)ns * 6)) {
+								s.subs = senc.p +
+									senc.pos;
+								s.n_subs = ns;
+								senc.pos +=
+								    (uint32_t)ns * 6;
+							} else {
+								senc.err = true;
+							}
 						}
 					}
 					if (senc.err) {
 						senc_left = 0;
 						s.iv_size = 0xff;
 					}
-				} else {
+				} else if (senc_box && senc.err) {
+					/* its senc box could not be read */
+					s.encrypted = true;
+					s.iv_size = 0xff;
+				} else if (senc_iv == 0) {
 					/* a constant IV needs no senc where
 					 * the whole sample is encrypted, as
 					 * cbcs audio is written */
-					s.iv_size = t->info.crypt.iv_size == 0 ?
-						0 : 0xff;
+					s.encrypted = true;
+					s.iv_size = 0;
+				} else {
+					/* no senc box, or no entry left for
+					 * it: a clear sample of a protected
+					 * track */
+					s.encrypted = false;
+					s.iv_size = 0;
 				}
 			}
 			if (buf != NULL && (off < 0 ||

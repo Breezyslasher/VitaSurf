@@ -190,8 +190,11 @@ static void cdm_set_aside(void)
 	SceIoStat st;
 	unsigned int span;
 
-	if (sceIoGetstat(VITASURF_CDM_TEST_FLAG, &st) < 0 ||
-	    sceIoGetstat(VITASURF_CDM_MODULE, &st) < 0)
+	/* When the module is on the card, keep the address span it needs
+	 * before the heap takes the free memory: the test loads it at
+	 * startup, and a page asking for Widevine through EME may load it
+	 * at any time after. */
+	if (sceIoGetstat(VITASURF_CDM_MODULE, &st) < 0)
 		return;
 	span = module_span(VITASURF_CDM_MODULE);
 	if (span == 0 || span > 128 * MB) {
