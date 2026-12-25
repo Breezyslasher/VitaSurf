@@ -1,0 +1,57 @@
+diff --git a/content/fetch.c b/content/fetch.c
+index 519ddbf..37ce18b 100644
+--- a/content/fetch.c
++++ b/content/fetch.c
+@@ -36,6 +36,7 @@
+ #include <errno.h>
+ #include <stdbool.h>
+ #include <string.h>
++#include <ctype.h>
+ #include <strings.h>
+ #include <time.h>
+ #include <libwapcaplet/libwapcaplet.h>
+@@ -1272,6 +1273,32 @@ static bool fetch_browser_page(nsurl *url)
+ 		vitasurf_browser_page(nsurl_access(url));
+ }
+ 
++/**
++ * Whether a picture's address names a PNG, anywhere in it: an image
++ * server's has the picture's own in its path or its query.
++ *
++ * WebP is asked for by name for these alone (VitaSurf). A server that
++ * picks a picture's form by the Accept header gives a transparent one to
++ * a browser that takes WebP and may flatten it to a JPEG for any other,
++ * as healthline.com's does, onto black; and a photograph kept as a PNG is
++ * several times the size. Of a JPEG it would make a WebP a quarter
++ * smaller, which the Vita takes up to three times as long to decode.
++ */
++static bool fetch_names_png(nsurl *url)
++{
++	const char *p = nsurl_access(url);
++
++	if (nsurl_get_scheme_type(url) != NSURL_SCHEME_HTTP &&
++	    nsurl_get_scheme_type(url) != NSURL_SCHEME_HTTPS)
++		return false;
++	for (p = strchr(p, '.'); p != NULL; p = strchr(p + 1, '.')) {
++		if (strncasecmp(p + 1, "png", 3) == 0 &&
++		    !isalnum((unsigned char)p[4]))
++			return true;
++	}
++	return false;
++}
++
+ /* exported interface documented in content/fetch.h */
+ int fetch_metadata_headers(struct fetch *fetch, char lines[][160], int max,
+ 			   bool want_accept)
+@@ -1295,7 +1322,10 @@ int fetch_metadata_headers(struct fetch *fetch, char lines[][160], int max,
+ 			"q=0.9,*/*;q=0.8";
+ 		break;
+ 	case FETCH_DEST_IMAGE:
+-		accept = "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
++		accept = fetch_names_png(fetch->url) ?
++			"image/webp,image/png,image/svg+xml,image/*;q=0.8,"
++			"*/*;q=0.5" :
++			"image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5";
+ 		break;
+ 	case FETCH_DEST_STYLE:
+ 		accept = "text/css,*/*;q=0.1";

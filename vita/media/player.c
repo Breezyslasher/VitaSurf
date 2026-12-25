@@ -763,7 +763,8 @@ static bool work_audio(struct mplayer *p)
 			continue;
 		}
 		if (p->adec == NULL) {
-			/* its new configuration could not be opened */
+			/* its new configuration could not be opened, which
+			 * reconfigure() has the player fail for */
 			return true;
 		}
 		if (p->dmx != NULL && demux_changed(p->dmx)) {
@@ -856,8 +857,7 @@ static bool work_video(struct mplayer *p)
 		}
 		did = true;
 		if (p->vdec == NULL) {
-			/* its new configuration could not be opened */
-			return true;
+			return true;	/* as in work_audio() */
 		}
 		if (run && !p->vp.pkt.key && !p->need_key) {
 			int64_t behind = clock - p->vp.pkt.pts_us;

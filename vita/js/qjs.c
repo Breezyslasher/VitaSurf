@@ -534,8 +534,6 @@ struct jsthread {
 	struct mo_slot *mo_slots;
 	unsigned mo_slot_n, mo_slot_used;
 	struct js_timer *timers;       /**< live timers, cancelled on close */
-	uint64_t timer_throttle_until; /**< slow timers hold new ones to 1 s */
-	uint64_t timer_not_before;     /**< other page timers wait until then */
 	struct js_wrapper *wrappers[WRAPPER_BUCKETS];
 	/* named access (VitaSurf): see named_gained */
 	struct name_set {
@@ -772,15 +770,7 @@ struct js_timer {
 	bool task;            /**< a task of the prelude's: no clamp, no level */
 	bool running;         /**< its callback is on the stack */
 	bool dead;
-	unsigned slow_runs;   /**< consecutive slow runs */
 };
-
-/* A repeating timer that runs this long twice running waits a second
- * before it runs again, and while any timer has done so in the last five
- * seconds new timers asking for less than a second wait one (VitaSurf). */
-#define TIMER_SLOW_MS 20
-#define TIMER_THROTTLE_MS 1000
-#define TIMER_THROTTLE_HOLD_MS 5000
 
 static JSClassID node_class_id;
 /* its prototype slot holds a closed page's location object, for its
@@ -13396,6 +13386,20 @@ static void timer_callback(void *p);
  */
 static int timer_level_now;
 
+/*
+ * While something plays, the page's timers have a quarter of the main
+ * thread at most (VitaSurf): after one that took TIMER_HEAVY_MS or more,
+ * its promise jobs with it, none runs for three times as long. On Frndly
+ * TV's player page several timers a quarter of a second apart each set off
+ * an Angular pass of 80 ms, a second of script in every second, and the
+ * answers and the appends that feed the video waited until it ran dry. A
+ * page with nothing playing loads by such timers and has them as it asks.
+ */
+#define TIMER_HEAVY_MS 20
+#define TIMER_REST_MAX_MS 500
+static uint64_t timers_rest_until;
+static bool media_playing_now(void);
+
 /* how long a timer of this level, asked for this delay, waits */
 static int timer_wait(int asked_ms, int level)
 {
@@ -13495,16 +13499,6 @@ static JSValue win_set_timer(JSContext *ctx, JSValueConst this_val,
 	t->asked_ms = ms;
 	t->level = timer_level_now + 1;
 	ms = timer_wait(ms, timer_level_now);
-	/*
-	 * While this page's timers are taking TIMER_SLOW_MS or more a run,
-	 * new ones that ask for less than a second wait a second, so a
-	 * timeout that sets itself again cannot keep the main thread
-	 * away from network answers and video.
-	 */
-	if (ms < TIMER_THROTTLE_MS &&
-	    thread->timer_throttle_until > (uint64_t)now_ms()) {
-		ms = TIMER_THROTTLE_MS;
-	}
 	t->repeat = repeat != 0;
 	t->handle = next_timer_handle++;
 	t->next = thread->timers;
@@ -16323,7 +16317,6 @@ static void timer_callback(void *p)
 	JSContext *ctx;
 	JSValue global, ret;
 	int level_was;
-	unsigned took;
 	uint64_t t0;
 
 	if (t->dead) {
@@ -16337,19 +16330,14 @@ static void timer_callback(void *p)
 		guit->misc->schedule(FROZEN_POLL_MS, timer_callback, t);
 		return;
 	}
-	/*
-	 * A slow timer leaves the main thread a turn for everything else:
-	 * the next page timer waits for three times what the last one took,
-	 * so a crowd of timers cannot use more than a quarter of the CPU.
-	 */
-	if (!t->task) {
-		uint64_t now = now_ms();
-
-		if (thread->timer_not_before > now) {
-			guit->misc->schedule((int)(thread->timer_not_before - now),
+	t0 = now_ms();
+	if (!t->task && timers_rest_until > t0) {
+		if (media_playing_now()) {
+			guit->misc->schedule((int)(timers_rest_until - t0),
 					     timer_callback, t);
 			return;
 		}
+		timers_rest_until = 0;
 	}
 	ctx = thread->ctx;
 	t->running = true;
@@ -16359,7 +16347,6 @@ static void timer_callback(void *p)
 	timer_level_now = t->task ? 0 : t->level;
 	begin_script(thread, SCRIPT_TIMER);
 	global = JS_GetGlobalObject(ctx);
-	took = 0;
 	{
 		/*
 		 * How long this one took, and what it was (VitaSurf).
@@ -16368,7 +16355,7 @@ static void timer_callback(void *p)
 		 * that is one enormous callback or a crowd of middling
 		 * ones; the name says which part of the page it is.
 		 */
-		t0 = now_ms();
+		unsigned took;
 
 		if (JS_IsString(t->func)) {
 			size_t len = 0;
@@ -16446,25 +16433,12 @@ static void timer_callback(void *p)
 	JS_FreeValue(ctx, ret);
 	JS_FreeValue(ctx, global);
 	end_script(thread);
-	{
-		/*
-		 * Charge the whole callback, the promise jobs the timer set
-		 * off included: Angular's change detection runs there, and
-		 * it was the timer's cost that the page never gave back.
-		 */
-		unsigned total = (unsigned)(now_ms() - t0);
+	if (!t->task) {
+		uint64_t now = now_ms(), took = now - t0;
 
-		if (total >= TIMER_SLOW_MS) {
-			if (t->slow_runs < 2) {
-				t->slow_runs++;
-			}
-			thread->timer_throttle_until = now_ms() +
-				TIMER_THROTTLE_HOLD_MS;
-			thread->timer_not_before = now_ms() +
-				(uint64_t)total * 3;
-		} else {
-			t->slow_runs = 0;
-		}
+		if (took >= TIMER_HEAVY_MS && media_playing_now())
+			timers_rest_until = now + (took * 3 < TIMER_REST_MAX_MS ?
+					took * 3 : TIMER_REST_MAX_MS);
 	}
 	timer_level_now = level_was;
 	t->running = false;
@@ -16476,22 +16450,8 @@ static void timer_callback(void *p)
 	}
 	if (t->repeat && !t->dead) {
 		/* set again from inside itself, so one level deeper */
-		int wait = timer_wait(t->asked_ms, t->level);
-
-		/*
-		 * A repeating timer that has taken TIMER_SLOW_MS or more
-		 * twice running waits a second before it runs again: on
-		 * the Vita, a heavy page's several 250 ms timers otherwise
-		 * spend the whole main thread in change detection and
-		 * leave network answers and media no turn. Light timers
-		 * and one-shot timers are as they were; a timer that gets
-		 * quick again returns to the delay it asked for.
-		 */
-		if (t->slow_runs >= 2 && wait < TIMER_THROTTLE_MS &&
-		    t->thread->timer_throttle_until > (uint64_t)now_ms()) {
-			wait = TIMER_THROTTLE_MS;
-		}
-		guit->misc->schedule(wait, timer_callback, t);
+		guit->misc->schedule(timer_wait(t->asked_ms, t->level),
+				     timer_callback, t);
 		t->level++;
 	} else {
 		t->dead = true;
@@ -28675,6 +28635,20 @@ static void media_drop_thread(jsthread *thread)
 			media_remove(m);
 		}
 	}
+}
+
+/* whether a video or a sound is under way (VitaSurf), one that waits for
+ * its data included */
+static bool media_playing_now(void)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->playing && !m->gone && !m->st.ended &&
+				m->st.error == 0 && !m->thread->closed)
+			return true;
+	}
+	return false;
 }
 
 /* exported function documented in javascript/js.h */

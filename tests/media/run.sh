@@ -29,6 +29,17 @@ if [ -f out/native/lib/libvitadav1d.a ]; then
 fi
 echo "== natively, AddressSanitizer"
 "$out/asan"
+wrap=
+for f in mse_tracks mse_cfg_unref mse_next vdec_open vdec_decode vdec_close \
+	vdec_drain vdec_flush adec_open adec_decode adec_close adec_flush; do
+	wrap="$wrap -Wl,--wrap=$f"
+done
+gcc $flags -fsanitize=address,undefined tests/media/reconfigure-test.c \
+	vita/media/player.c ${src#tests/media/hostile-test.c } $wrap \
+	-o "$out/reconf" -lpthread -lm
+echo "== a configuration that cannot be opened"
+"$out/reconf"
+"$out/reconf" sound
 gcc $flags -fsanitize=thread $src -o "$out/tsan" -lpthread -lm
 echo "== natively, ThreadSanitizer"
 "$out/tsan" | tail -1

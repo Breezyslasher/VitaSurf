@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- Widths, heights and places in container units, by variables, and in a container that is itself sized by them (VitaSurf). The expected lines are Chrome's. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0}.s{width:500px;height:300px;container-type:size;display:grid}.a{position:relative;grid-area:1/1}.c{position:absolute;width:50cqw;height:50cqh;left:10cqw;top:10cqh}
+.v{--k:calc(100cqw / 5);--h:min(100cqh / 3, 90px)}.v .c{width:var(--k);height:var(--h)}.n{container-type:inline-size;position:absolute;width:40cqw}.n i{display:block;width:50cqi;height:10px}</style>
+<div class=s><div class=a><div class=c id=a1></div></div></div>
+<div class="s v"><div class=a><div class=c id=a2></div><div class=n id=a3><i id=a4></i></div></div></div>
+<script>addEventListener('load',function(){for(var i=1;i<5;i++){var r=document.getElementById('a'+i).getBoundingClientRect();note('a'+i+' '+[r.left,r.top,r.width,r.height].map(Math.round))}})</script>
+<script>onload=function(){var tries=0,want=[
+ "a1 50,30,250,150",
+ "a2 50,330,100,90",
+ "a3 0,300,200,10",
+ "a4 0,300,100,10"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

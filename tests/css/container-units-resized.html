@@ -1,0 +1,23 @@
+<!doctype html>
+<!-- Container query units in a pseudo-element, whose container can be its own element, in moves, and after the container's size changes (VitaSurf). The expected lines are Chrome's. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:16px/20px sans-serif}.o{container-type:size;width:600px;height:200px}.x{width:50px;height:20px}
+.s{container-type:inline-size;width:400px;position:relative;height:50px}.s::before{content:"";display:block;width:50cqw;height:10px}.p{container-type:inline-size;width:300px}.p>b{display:inline-block}.p>b::after{content:"";display:inline-block;width:10cqw}</style>
+<div class=o style="line-height:20px"><div class=x id=a style="translate:10cqw 10cqh"></div><div class=x id=b style="transform:translate(10cqw,calc(10cqh + 1px))"></div></div>
+<div class=s id=s><i id=si>x</i></div><div class=p><b id=c></b></div>
+<div id=w style="container-type:inline-size;width:200px"><div id=d style="width:50cqw">x</div></div>
+<script>function r(i){var q=document.getElementById(i).getBoundingClientRect();return i+' '+[q.left,q.top,q.width,q.height].map(Math.round)}
+addEventListener('load',function(){setTimeout(function(){note(''+r('a'));note(''+r('b'));note('before '+getComputedStyle(s,'::before').width);note(''+r('c'));note(''+r('d'));w.style.width='500px';note(''+r('d'));document.querySelector('.s').style.width='100px';note('before '+getComputedStyle(s,'::before').width);d.style.width='calc(10cqw + 1em)';note(''+r('d'));note(''+d.style.width)},300)})</script>
+<script>onload=function(){var tries=0,want=[
+ "a 60,20,50,20",
+ "b 60,41,50,20",
+ "before 200px",
+ "c 0,250,30,20",
+ "d 0,270,100,20",
+ "d 0,270,250,20",
+ "before 50px",
+ "d 0,270,66,20",
+ "calc(10cqw + 1em)"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>
