@@ -6089,18 +6089,19 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
     s=(hp?hp[0]:'')+':-vita-light > '+arg+'[slot="'+m[1]+'"]'+s.slice(e+1);
     if(!hp)return tag+s;}}
   /* ::slotted(X), slot::slotted(X) and :host(Y) ::slotted(X): the same,
-     in any slot; behind any other compound it is left matching nothing */
+     in any slot */
   else if(x>=0&&(m=/^(:host(?:\([^()]*\))?)?\s*(?:>\s*)?(?:slot|\*)?$/.exec(s.slice(0,x)))&&
      (e=closeAt(s,x+9,'(',')'))>0){
    s=(m[1]||'')+':-vita-light > '+(s.slice(x+10,e).trim()||'*')+s.slice(e+1);
    if(!m[1])return tag+s;}
-  if(s.indexOf('::slotted(')>=0)
-   s=s.replace(/[^\s>+~]*::slotted\(/g,function(){return ' ::slotted(';});
-  while((x=s.indexOf('::slotted('))>=0){
-   e=closeAt(s,x+9,'(',')');
-   if(e<0)break;
-   s=s.slice(0,x)+s.slice(x+10,e)+s.slice(e+1);}
-  s=s.trimStart();
+  /* .a > .b::slotted(X): an X in a slot of this tree that is .a > .b, which
+     :-vita-slot says the step to it goes to. The slot's part had been left
+     out, and what was asked of the page's elements asked of every one of
+     this tree's: each button of reddit's posts had a margin under it */
+  else if(x>=0){
+   if((e=closeAt(s,x+9,'(',')'))<0)return tag+':not(*)';
+   m=s.slice(0,x);
+   return scopeSel(/[\s>+~]$/.test(m)?m+'*':m,tag)+':-vita-slot > '+(s.slice(x+10,e).trim()||'*')+s.slice(e+1);}
   if(s.charAt(0)!==':')return tag+' '+s;
   if((m=/^:host-context\(/.exec(s))){
    e=closeAt(s,m[0].length-1,'(',')');

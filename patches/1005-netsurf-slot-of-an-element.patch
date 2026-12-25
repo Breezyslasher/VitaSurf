@@ -1,0 +1,162 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index 3ca42cd..c999ed3 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -58,6 +58,8 @@ static css_error named_parent_node_cross(void *pw, void *node,
+ static css_error parent_node_cross(void *pw, void *node, void **parent);
+ static css_error part_host(void *pw, void *node, lwc_string *const *names,
+ 		uint32_t n_names, void *prev, void **host);
++static css_error node_slot(void *pw, void *node, void **slot);
++static bool pseudo_tag_is(dom_node *n, const char *tag);
+ static css_error node_tree_scope(void *pw, void *node, void **scope);
+ static css_error node_host_keys(void *pw, void *node, uint32_t *hashes,
+ 		uint32_t max, uint32_t *n);
+@@ -180,6 +182,7 @@ static css_select_handler selection_handler = {
+ 	named_parent_node_cross,
+ 	parent_node_cross,
+ 	part_host,
++	node_slot,
+ 	node_tree_scope,
+ 	node_host_keys,
+ 	note_order,
+@@ -406,6 +409,8 @@ css_select_results *nscss_get_style(nscss_select_ctx *ctx, dom_node *n,
+ 	css_select_clock_us = vitasurf_clock_us;
+ 	/* the languages node_is_lang found hold for this selection alone */
+ 	lang_epoch++;
++	/* and so does the slot node_slot found */
++	ctx->slotted = NULL;
+ 
+ 	error = css_select_style(ctx->ctx, n, unit_len_ctx, media, inline_style,
+ 			&selection_handler, ctx, &styles);
+@@ -844,6 +849,99 @@ static css_error parent_node_cross(void *pw, void *node, void **parent)
+ 	return CSS_OK;
+ }
+ 
++/** The value of an attribute, or NULL for none or an empty one; to be
++ * unreferenced. */
++static dom_string *slot_named(dom_node *node, const char *attr)
++{
++	dom_string *key = NULL, *value = NULL;
++
++	if (dom_string_create_interned((const uint8_t *) attr, strlen(attr),
++			&key) != DOM_NO_ERR)
++		return NULL;
++	if (dom_element_get_attribute(node, key, &value) != DOM_NO_ERR)
++		value = NULL;
++	dom_string_unref(key);
++	if (value != NULL && dom_string_byte_length(value) == 0) {
++		dom_string_unref(value);
++		value = NULL;
++	}
++	return value;
++}
++
++/*
++ * The slot an element is in (VitaSurf): the first in the shadow tree of its
++ * parent that has the name its slot attribute asks for.
++ */
++static css_error node_slot(void *pw, void *node, void **slot)
++{
++	nscss_select_ctx *ctx = pw;
++	dom_document_fragment *root = NULL;
++	dom_node *parent = NULL, *n, *next;
++	dom_string *want, *name;
++	dom_node *found = NULL;
++	dom_node_type type;
++	bool is;
++
++	if (ctx->slotted == node) {
++		*slot = ctx->slot;
++		return CSS_OK;
++	}
++	*slot = NULL;
++	if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR ||
++			parent == NULL)
++		return CSS_OK;
++	dom_node_unref(parent);
++	if (dom_node_get_node_type(parent, &type) != DOM_NO_ERR ||
++			type != DOM_ELEMENT_NODE)
++		return CSS_OK;
++	if (dom_element_get_shadow_root((dom_element *) parent, &root) !=
++			DOM_NO_ERR || root == NULL)
++		root = NULL;
++	if (root != NULL) {
++		want = slot_named(node, "slot");
++		n = dom_node_ref((dom_node *) root);
++		while (n != NULL && found == NULL) {
++			/* the next in the tree's order */
++			next = NULL;
++			dom_node_get_first_child(n, &next);
++			while (next == NULL && n != (dom_node *) root) {
++				dom_node *up = NULL;
++
++				dom_node_get_next_sibling(n, &next);
++				if (next != NULL)
++					break;
++				dom_node_get_parent_node(n, &up);
++				dom_node_unref(n);
++				n = up;
++				if (n == NULL)
++					break;
++			}
++			if (n != NULL)
++				dom_node_unref(n);
++			n = next;
++			if (n == NULL || !pseudo_tag_is(n, "slot"))
++				continue;
++			name = slot_named(n, "name");
++			is = want == NULL || name == NULL ? want == name :
++					dom_string_isequal(want, name);
++			if (name != NULL)
++				dom_string_unref(name);
++			if (is)
++				found = n;
++		}
++		if (n != NULL)
++			dom_node_unref(n);
++		if (want != NULL)
++			dom_string_unref(want);
++		dom_node_unref((dom_node *) root);
++	}
++	/* the tree holds it */
++	ctx->slotted = node;
++	ctx->slot = found;
++	*slot = found;
++	return CSS_OK;
++}
++
+ /*
+  * X::part(a b) (VitaSurf). A part's names at the host of its own tree
+  * are its part attribute's; a host passes them on to the host of the
+@@ -1307,6 +1405,7 @@ bool nscss_has_answer_changed(nscss_select_ctx *ctx, dom_node *n,
+ 		return true;
+ 	if (h == NULL)
+ 		return false;
++	ctx->slotted = NULL;
+ 	for (i = 0; i < h->n; i++) {
+ 		struct has_answer *a = &h->a[i];
+ 
+@@ -3555,7 +3654,8 @@ static css_error node_is_pseudo(void *pw, void *node, lwc_string *name,
+ 	(void)pw;
+ 	*match = false;
+ 
+-	if (pseudo_named(name, "-vita-light")) {
++	if (pseudo_named(name, "-vita-light") ||
++			pseudo_named(name, "-vita-slot")) {
+ 		*match = true;
+ 	} else if (pseudo_named(name, "-vita-host")) {
+ 		/* a shadow host, as the rewrite of its shadow tree's rules
+diff --git a/content/handlers/css/select.h b/content/handlers/css/select.h
+index f0a3c41..3f58693 100644
+--- a/content/handlers/css/select.h
++++ b/content/handlers/css/select.h
+@@ -44,6 +44,9 @@ typedef struct nscss_select_ctx
+ 	struct html_content *html;
+ 	/** the style is for a script, not for boxes (VitaSurf) */
+ 	bool for_script;
++	/** the last element whose slot was looked for, and that slot */
++	void *slotted;
++	void *slot;
+ } nscss_select_ctx;
+ 
+ /**
