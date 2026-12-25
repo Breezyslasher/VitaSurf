@@ -1061,8 +1061,41 @@ static struct form_control *focused_field(void)
 	return html->focus_owner.textarea->gadget;
 }
 
-/** Type text into the focused form field, replacing what it holds. */
-static void type_into_field(const char *text)
+/* What is being typed in a field, as the keyboard gave it */
+static struct {
+	void *node;		/* the field's element, held */
+	bool enter;		/* the field's Enter comes after it */
+	char text[2048];
+} typed;
+
+static void field_entered(const char *text);
+
+/** The keyboard's text has been typed. A page that has moved the focus on, as
+ * each digit of a code went in a box of its own, does itself what comes next. */
+static void field_typed(struct browser_window *bw, void *pw)
+{
+	struct form_control *gadget = focused_field();
+	void *node = typed.node;
+
+	(void)pw;
+	typed.node = NULL;
+	if (gadget != NULL && the_gw != NULL && bw == the_gw->bw &&
+	    (node == NULL || form_control_vita_node(gadget) == node)) {
+		field_entered(typed.text);
+		if (typed.enter && focused_field() != NULL) {
+			browser_window_key_press(bw,
+				focused_field()->type == GADGET_TEXTAREA ?
+				NS_KEY_NL : NS_KEY_CR);
+		}
+	}
+	if (node != NULL) {
+		dom_node_unref((dom_node *)node);
+	}
+}
+
+/** Type text into the focused form field, replacing what it holds, and its
+ * Enter after it if asked. */
+static void type_into_field(const char *text, bool enter)
 {
 	const unsigned char *p = (const unsigned char *)text;
 	struct form_control *gadget = focused_field();
@@ -1072,9 +1105,20 @@ static void type_into_field(const char *text)
 		return;
 	}
 	form_gadget_sync_with_dom(gadget);
+	browser_window_type_stop(the_gw->bw);
+	if (typed.node != NULL) {
+		dom_node_unref((dom_node *)typed.node);
+	}
+	typed.node = form_control_vita_node(gadget);
+	if (typed.node != NULL) {
+		dom_node_ref((dom_node *)typed.node);
+	}
+	typed.enter = enter;
+	snprintf(typed.text, sizeof(typed.text), "%s", text);
 	/* a password is not put in the keyboard, so nothing typed leaves it */
 	if (gadget->type == GADGET_PASSWORD ? *p == '\0' :
 	    gadget->value != NULL && strcmp(gadget->value, text) == 0) {
+		field_typed(the_gw->bw, NULL);
 		return;
 	}
 	/*
@@ -1088,41 +1132,12 @@ static void type_into_field(const char *text)
 		/* a key and its removal, so the page hears it is empty */
 		browser_window_key_press(the_gw->bw, ' ');
 		browser_window_key_press(the_gw->bw, NS_KEY_DELETE_LEFT);
+		field_typed(the_gw->bw, NULL);
 		return;
 	}
-	while (*p != '\0') {
-		uint32_t cp;
-		int extra;
-
-		if (*p < 0x80) {
-			cp = *p;
-			extra = 0;
-		} else if ((*p & 0xE0) == 0xC0) {
-			cp = *p & 0x1F;
-			extra = 1;
-		} else if ((*p & 0xF0) == 0xE0) {
-			cp = *p & 0x0F;
-			extra = 2;
-		} else if ((*p & 0xF8) == 0xF0) {
-			cp = *p & 0x07;
-			extra = 3;
-		} else {
-			p++;
-			continue;
-		}
-		p++;
-		while (extra-- > 0 && (*p & 0xC0) == 0x80) {
-			cp = (cp << 6) | (*p & 0x3F);
-			p++;
-		}
-		if (cp == '\r') {
-			continue;
-		}
-		if (cp == '\n') {
-			cp = ime_field_multiline ? NS_KEY_NL : ' ';
-		}
-		browser_window_key_press(the_gw->bw, cp);
-	}
+	browser_window_type(the_gw->bw, text,
+			    ime_field_multiline ? NS_KEY_NL : ' ',
+			    field_typed, NULL);
 }
 
 /* An attribute of a control's element, lower-cased into buf, or "". */
@@ -1351,8 +1366,7 @@ void vita_input_field_give(const char *text)
 		return;		/* a kept login, whose fields are filled */
 	}
 	if (text != NULL) {
-		type_into_field(text);
-		field_entered(text);
+		type_into_field(text, false);
 	} else {
 		open_field_keyboard(&chose_keyboard);
 	}
@@ -3984,14 +3998,8 @@ static void tick(void *p)
 	switch (vita_ime_poll(text, sizeof(text))) {
 	case VITA_IME_DONE:
 		if (ime_for == IME_FIELD) {
-			type_into_field(text);
-			field_entered(text);
 			/* the keyboard's Enter is the field's Enter */
-			if (ime_field_submits && focused_field() != NULL) {
-				browser_window_key_press(the_gw->bw,
-					focused_field()->type == GADGET_TEXTAREA ?
-					NS_KEY_NL : NS_KEY_CR);
-			}
+			type_into_field(text, ime_field_submits);
 		} else if (ime_for == IME_EDIT) {
 			if (!vita_js_edit_text(text)) {
 				vita_log("input: the editable text was not taken");

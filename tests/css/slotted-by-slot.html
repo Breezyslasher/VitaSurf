@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- X::slotted(Y) styles the Y in a slot that is X, and nothing of the shadow tree. -->
+<x-a id=h1><b id=l1>one</b><i id=l2 slot=n class=k>two</i><u id=l3 slot=m><s id=l4>x</s></u></x-a>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+var T=['.f::slotted(*){margin-bottom:3px}','::slotted(*){margin-top:4px}','slot[name=n]::slotted(.k){margin-left:5px}','.w ::slotted(b){margin-right:6px}','.w > .f::slotted(i){padding-top:7px}','.z::slotted(*){padding-left:8px}','::slotted(s){padding-right:9px}','.f:not(.g)::slotted(*){padding-bottom:2px}'];
+var h=document.getElementById('h1'),r=h.attachShadow({mode:'open'});
+r.innerHTML='<style>'+T.join('')+'</style><div class=w id=d1><slot id=s1></slot><p id=d2 class=k>p<b id=d3>b</b></p><slot name=n class=f id=s2></slot></div><div id=d4><slot name=m class="f g" id=s3><s>f</s></slot></div>';
+var A=document.createElement('x-b');document.body.append(A);A.innerHTML='<b id=m1>q</b>';var ss=new CSSStyleSheet();ss.replaceSync(T.join(''));var q=A.attachShadow({mode:'open'});q.adoptedStyleSheets=[ss];q.innerHTML='<div class=w id=e1><slot class=f id=s4></slot><span id=e2>x</span></div>';
+function P(e){var c=getComputedStyle(e);return [c.marginTop,c.marginRight,c.marginBottom,c.marginLeft,c.paddingTop,c.paddingRight,c.paddingBottom,c.paddingLeft].map(parseFloat).join(' ')}
+addEventListener('load',function(){[document,r,q].forEach(function(t){[].forEach.call(t.querySelectorAll('[id]'),function(e){note(''+e.id+' '+P(e))})})})
+</script>
+<script>onload=function(){var want=[
+ "h1 0 0 0 0 0 0 0 0",
+ "l1 4 6 0 0 0 0 0 0",
+ "l2 4 0 3 5 7 0 2 0",
+ "l3 4 0 3 0 0 0 0 0",
+ "l4 0 0 0 0 0 0 0 0",
+ "m1 4 6 3 0 0 0 2 0",
+ "d1 0 0 0 0 0 0 0 0",
+ "s1 0 0 0 0 0 0 0 0",
+ "d2 16 0 16 0 0 0 0 0",
+ "d3 0 0 0 0 0 0 0 0",
+ "s2 0 0 0 0 0 0 0 0",
+ "d4 0 0 0 0 0 0 0 0",
+ "s3 0 0 0 0 0 0 0 0",
+ "e1 0 0 0 0 0 0 0 0",
+ "s4 0 0 0 0 0 0 0 0",
+ "e2 0 0 0 0 0 0 0 0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

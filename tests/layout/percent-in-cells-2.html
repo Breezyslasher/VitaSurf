@@ -1,0 +1,71 @@
+<!doctype html>
+<!-- The same with vertical-align, spans, pictures, controls and tables in flex rows and grids. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/^10 /.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}.t{display:table;width:50px}.c{display:table-cell}.r{display:table-row}i{display:block;width:10px}</style>
+<div class=t style="height:100px"><div class=c style="vertical-align:middle"><i style="height:50%"></i></div></div>
+<div class=t style="height:100px"><div class=c style="vertical-align:bottom"><i style="height:20%"></i><i style="height:10px"></i></div></div>
+<div class=t style="height:100px"><div class=c style="vertical-align:middle"><i style="height:100%"></i><i style="height:30px"></i></div></div>
+<div class=t style="min-height:100px"><div class=c><i style="height:50%"></i></div></div>
+<div class=t style="height:50%"><div class=c><i style="height:50%"></i></div></div>
+<div style="display:flex;height:80px"><div class=t><div class=c><i style="height:50%"></i></div></div></div>
+<div style="display:grid;height:80px"><div class=t><div class=c><i style="height:50%"></i></div></div></div>
+<div style="position:relative;height:80px"><div class=t style="position:absolute;top:0;bottom:0"><div class=c><i style="height:50%"></i></div></div></div>
+<div class=t style="height:100px"><div class=c><svg width=20 height=40 style="height:100%"></svg></div></div>
+<div class=t style="height:100px"><div class=c><svg width=20 height=140 style="height:100%"></svg></div></div>
+<div class=t style="height:100px"><div class=c><svg width=20 height=140 style="max-height:50%"></svg></div></div>
+<div class=t style="height:100px"><div class=c><svg viewBox="0 0 20 40" style="height:100%;display:block"></svg></div></div>
+<div class=t style="height:100px"><div class=c><b style="display:inline-block;height:50%;width:5px"></b></div></div>
+<div class=t style="height:100px"><div class=c><b style="float:left;height:50%;width:5px"></b></div></div>
+<div class=t style="height:100px"><div class=c><div style="height:100%"><i style="height:150px"></i></div></div></div>
+<div class=t style="height:100px"><div class=c><div style="height:100%;overflow:hidden"><i style="height:150px"></i></div></div></div>
+<div class=t style="height:100px"><div class=c><div style="height:calc(100% - 20px)"><i style="height:50%"></i></div></div></div>
+<div class=t style="height:100px"><div class=c style="height:100%"><i style="height:100%"></i></div><div class=c style="height:30%"><i style="height:100%"></i></div></div>
+<div class=t style="height:100px"><div class=c><div class=t style="height:100%"><div class=c><i style="height:50%"></i></div></div></div></div>
+<div class=t style="height:100px"><div class=c><div class=t style="height:100%"><i style="height:200px"></i></div></div></div>
+<div class=t><div class=c style="height:100%"><i style="height:100%"></i></div><div class=c><i style="height:70px"></i></div></div>
+<div class=t><div class=c style="height:50px;padding:5px"><i style="height:100%"></i></div></div>
+<div class=t><div class=c style="height:50px;padding:5px;box-sizing:border-box"><i style="height:100%"></i></div></div>
+<div class=t style="height:100px"><div class=c style="position:relative"><i style="position:absolute;height:50%"></i></div></div>
+<table height=100 cellspacing=0 cellpadding=0><tr><td rowspan=2><i style="height:100%"></i><td><i style="height:30px"></i><tr><td height=20><i style="height:50%"></i></table>
+<div class=t style="height:100px"><div class=c><div style="display:grid;height:100%"><i></i></div></div></div>
+<div class=t style="height:100px"><div class=c><div style="display:grid;height:100%;overflow:auto"><i style="height:180px"></i></div></div></div>
+<div class=t style="height:100px"><div class=c><div style="display:flex;height:100%;overflow:auto"><i style="height:180px"></i></div></div></div>
+<div class=t style="height:100px"><div class=c><input style="height:100%;width:9px;padding:0;border:0;display:block"></div></div>
+<div class=t style="height:100px"><div class=c><textarea style="height:100%;width:9px;padding:0;border:0;display:block"></textarea></div></div>
+<div class=t style="height:100px"><div class=c><button style="height:100%;width:9px;padding:0;border:0;display:block"></button></div></div>
+<script>addEventListener('load',function(){[].forEach.call(document.querySelectorAll('.t,table'),function(p,k){var y=p.getBoundingClientRect().top;note(''+k+' '+p.offsetHeight+' : '+[].map.call(p.querySelectorAll('*'),function(e){var r=e.getBoundingClientRect();return e.localName[0]+Math.round(r.height)+'@'+Math.round(r.top-y)}).join(' '))})})</script>
+<script>onload=function(){var want=[
+ "0 100 : d100@0 i50@25",
+ "1 100 : d100@0 i20@70 i10@90",
+ "2 100 : d100@0 i100@0 i30@100",
+ "3 100 : d100@0 i0@0",
+ "4 0 : d0@0 i0@0",
+ "5 80 : d80@0 i0@0",
+ "6 80 : d80@0 i0@0",
+ "7 0 : d0@0 i0@0",
+ "8 100 : d100@0 s100@0",
+ "9 140 : d140@0 s140@0",
+ "11 100 : d100@0 s100@0",
+ "12 100 : d100@0 b50@0",
+ "13 100 : d100@0 b50@0",
+ "14 150 : d150@0 d150@0 i150@0",
+ "15 150 : d150@0 d150@0 i150@0",
+ "16 100 : d100@0 d80@0 i40@0",
+ "17 100 : d100@0 i100@0 d100@0 i100@0",
+ "18 100 : d100@0 d100@0 d100@0 i50@0",
+ "19 100 : d100@0 i50@0",
+ "20 200 : d200@0 d200@0 i200@0",
+ "21 200 : i200@0",
+ "22 70 : d70@0 i0@70 d70@0 i70@0",
+ "23 60 : d60@0 i50@5",
+ "24 50 : d50@0 i40@5",
+ "25 100 : d100@0 i50@0",
+ "26 100 : t100@0 t80@0 t100@0 i100@0 t80@0 i30@25 t20@80 t20@80 i10@85",
+ "27 100 : d100@0 d100@0 i100@0",
+ "28 100 : d100@0 d100@0 i180@0",
+ "29 100 : d100@0 d100@0 i180@0",
+ "30 100 : d100@0 i100@0",
+ "31 100 : d100@0 t100@0",
+ "32 100 : d100@0 b100@0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

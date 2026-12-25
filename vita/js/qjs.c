@@ -582,7 +582,7 @@ struct jsthread {
 	unsigned flushes;         /**< forced layouts on this page */
 	unsigned early_layouts;   /**< of them, before the first (VitaSurf) */
 	unsigned parse_layouts;   /**< laid out during the parse (VitaSurf) */
-	unsigned parse_layout_ms; /**< and their time (VitaSurf) */
+	unsigned parse_layout_us; /**< and their time (VitaSurf) */
 	uint32_t parse_layout_gen; /**< the document's generation at the last */
 	unsigned parse_layout_css; /**< and the sheets' (css_generation) */
 	/* how many changes script has made to the page, how many the last
@@ -590,8 +590,8 @@ struct jsthread {
 	 * made only for later ones took (VitaSurf) */
 	uint32_t page_changes;
 	uint32_t parse_layout_changes;
-	unsigned int parse_layout_change_ms;
-	unsigned int parse_layout_took;
+	unsigned int parse_layout_change_us;
+	unsigned int parse_layout_took_us;
 	unsigned parse_layout_refused; /**< reads that found the limits spent */
 	unsigned flush_total_ms;  /**< and what they cost */
 	unsigned flush_waited;    /**< ones that found the page still loading */
@@ -10259,6 +10259,20 @@ static JSValue doc_create_document_fragment(JSContext *ctx, JSValueConst this_va
 	return r;
 }
 
+/* Whether a script element is of a module */
+static bool script_element_is_module(struct dom_node *n)
+{
+	dom_string *type = NULL;
+	bool module;
+
+	dom_element_get_attribute(n, corestring_dom_type, &type);
+	if (type == NULL) return false;
+	module = dom_string_byte_length(type) == 6 &&
+		strncasecmp(dom_string_data(type), "module", 6) == 0;
+	dom_string_unref(type);
+	return module;
+}
+
 /*
  * document.currentScript: the script element NetSurf is running, inline
  * or external, when it is this document's; else the <script src> whose
@@ -10282,6 +10296,9 @@ static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 		dom_node_get_owner_document(html_script_running(), &owner);
 		if (owner != NULL)
 			dom_node_unref(owner);
+		/* a module has none */
+		if (script_element_is_module(html_script_running()))
+			return JS_NULL;
 		if (owner == doc || doc == NULL)
 			return wrap_node(ctx, html_script_running());
 	}
@@ -10307,7 +10324,8 @@ static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 			if (nsurl_join(thread->htmlc->base_url,
 				       dom_string_data(src), &url) == NSERROR_OK) {
 				if (strcmp(nsurl_access(url),
-					   thread->current_script) == 0) {
+					   thread->current_script) == 0 &&
+				    !script_element_is_module(n)) {
 					r = wrap_node(ctx, n);
 				}
 				nsurl_unref(url);
@@ -14656,12 +14674,14 @@ rebuild:
 #define FLUSH_REBUILD_MAX_MS 60
 
 /*
- * Laying the document out during its parse (VitaSurf): at most this many
- * times a page, and this long in all, as each builds every box of what
- * is parsed so far; past them a read answers from the last such layout.
+ * Laying the document out during its parse (VitaSurf): this long in all
+ * for a page, as each builds every box of what is parsed so far; past it
+ * a read answers from the last such layout. Counted in microseconds: in
+ * whole milliseconds a small page's cost nothing, and the limit of 32
+ * layouts that stood in for them had a script that measures one text
+ * after another read 0 from the 32nd on.
  */
 #define layout_flush(t) layout_flush_node((t), NULL)
-#define PARSE_LAYOUT_MAX 32
 #define PARSE_LAYOUT_BUDGET_MS 2000
 /* and for a change alone, an element read having its box: less, so that a
    script that writes and measures in turn leaves the rest for elements
@@ -14680,9 +14700,9 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 	 * before its change (VitaSurf) */
 	changed = pc != NULL && pc->layout_provisional &&
 		thread->parse_layout_changes != thread->page_changes &&
-		thread->parse_layouts < PARSE_LAYOUT_MAX / 2 &&
-		thread->parse_layout_change_ms + thread->parse_layout_took <=
-			PARSE_LAYOUT_CHANGE_MS;
+		thread->parse_layout_change_us +
+			thread->parse_layout_took_us <=
+			PARSE_LAYOUT_CHANGE_MS * 1000;
 
 	/*
 	 * A geometry read during the parse (VitaSurf): what is parsed so
@@ -14706,15 +14726,15 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 		 * one entry after laying out what was parsed several
 		 * times, and an entry's 400 ms left the player's read the
 		 * layout before it, where it had no box */
-		if (thread->parse_layouts >= PARSE_LAYOUT_MAX ||
-		    thread->parse_layout_ms >= PARSE_LAYOUT_BUDGET_MS) {
+		if (thread->parse_layout_us >=
+				PARSE_LAYOUT_BUDGET_MS * 1000) {
 			if (thread->parse_layout_refused++ == 0) {
 				vita_log("qjs: a geometry read during the "
 					 "parse was answered from the layout "
 					 "before it, as %u layouts of what "
 					 "was parsed so far had taken %u ms",
 					 thread->parse_layouts,
-					 thread->parse_layout_ms);
+					 thread->parse_layout_us / 1000);
 			}
 			return;
 		}
@@ -14724,12 +14744,13 @@ static void layout_flush_changes(jsthread *thread, struct dom_node *node)
 		built = html_layout_during_parse(pc);
 		thread->flushing = false;
 		took = (unsigned)(now_ms() - t0);
-		bind_layout_us += bind_now_us() - u0;
+		u0 = bind_now_us() - u0;
+		bind_layout_us += u0;
 		thread->flush_total_ms += took;
-		thread->parse_layout_ms += took;
+		thread->parse_layout_us += (unsigned)u0;
 		if (changed)
-			thread->parse_layout_change_ms += took;
-		thread->parse_layout_took = took;
+			thread->parse_layout_change_us += (unsigned)u0;
+		thread->parse_layout_took_us = (unsigned)u0;
 		thread->parse_layout_changes = thread->page_changes;
 		thread->parse_layout_gen = vita_dom_gen;
 		thread->parse_layout_css = pc->css_generation;
@@ -16224,9 +16245,11 @@ static bool style_stale(jsthread *thread)
 	if (htmlc->select_ctx == NULL)
 		return false;
 	/* or a container came out another size, and what is inside it is
-	 * yet to be selected again with it */
+	 * yet to be selected again with it; or the focus moved, and the boxes
+	 * that changes are yet to be built: after blur() a style was read as
+	 * it was with the focus */
 	return thread->dom_dirty || !html_select_ctx_current(htmlc) ||
-		htmlc->container_restyle_pending;
+		htmlc->container_restyle_pending || html_dynamic_waiting(htmlc);
 }
 
 static const char *thread_url(jsthread *thread)
@@ -22191,7 +22214,7 @@ static void sm_len_prop(JSContext *ctx, JSValue obj, const char *name,
 	uint8_t type = fn(s, &v, &u);
 
 	/* a calc() is 0, or as if it were not set, but to the other */
-	if (v == 0)
+	if (v == 0 && (type != set || u != CSS_UNIT_PCT))
 		for (i = 0; i < sizeof(px) / sizeof(px[0]); i++)
 			if (px[i].fn == fn &&
 					px[i].in_px(s, uctx, 0, &zero) == set) {
@@ -22707,6 +22730,26 @@ static const char *const sm_mix_blend_mode[] = { NULL, "normal", "multiply",
 	"hard-light", "soft-light", "difference", "exclusion", "hue",
 	"saturation", "color", "luminosity", "plus-lighter" };
 
+/* a calc() a computed value holds outside a property's own value */
+static void sm_held_calc(char *buf, size_t len, const css_computed_style *s,
+		const css_unit_ctx *uctx, lwc_string *calc)
+{
+	css_fixed per = css_unit_len2device_px(s, uctx, INTTOFIX(1),
+			CSS_UNIT_PX);
+	int a = 0, b = 0;
+
+	if (per > 0) {
+		css_computed_calc_px(s, uctx, 0, calc, &a);
+		css_computed_calc_px(s, uctx, 10000, calc, &b);
+	}
+	if (a != b) {
+		sm_sum(buf, len, a, b, per);
+	} else {
+		sm_number(buf, len, per > 0 ? FDIV(INTTOFIX(a), per) : 0);
+		strncat(buf, "px", len - strlen(buf) - 1);
+	}
+}
+
 /* one breadth of a grid track as it was declared */
 static void sm_breadth(char *buf, size_t len, const css_computed_style *s,
 		const css_unit_ctx *uctx, uint8_t type, css_fixed v,
@@ -22730,7 +22773,7 @@ static void sm_breadth(char *buf, size_t len, const css_computed_style *s,
 		break;
 	default:
 		if (u == CSS_UNIT_CALC && calc != NULL)
-			snprintf(l, sizeof(l), "%s", lwc_string_data(calc));
+			sm_held_calc(l, sizeof(l), s, uctx, calc);
 		else
 			sm_length(l, sizeof(l), s, uctx, v, u);
 		if (type == CSS_GRID_TRACK_FIT_CONTENT)
@@ -23974,6 +24017,7 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	css_unit u = CSS_UNIT_PX;
 	css_color c = 0, colour = 0;
 	int32_t i32 = 0;
+	int at_0 = 0;
 	uint8_t t;
 	const css_select_results *owned = NULL;
 	css_unit_ctx local_uctx;
@@ -24397,8 +24441,15 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	css_computed_flex_shrink(s, &v);
 	sm_number(buf, sizeof(buf), v);
 	sm_set(ctx, obj, "flexShrink", buf);
+	v = 0;
 	t = css_computed_flex_basis(s, &v, &u);
-	if (t == CSS_FLEX_BASIS_SET) {
+	/* a calc() is as if it were auto, but to the accessor in pixels */
+	if (t == CSS_FLEX_BASIS_AUTO &&
+			css_computed_flex_basis_px(s, uctx, 0, &at_0) ==
+			CSS_FLEX_BASIS_SET) {
+		sm_calc(buf, sizeof(buf), s, uctx, css_computed_flex_basis_px);
+		sm_set(ctx, obj, "flexBasis", buf);
+	} else if (t == CSS_FLEX_BASIS_SET) {
 		sm_length(buf, sizeof(buf), s, uctx, v, u);
 		sm_set(ctx, obj, "flexBasis", buf);
 	} else {
@@ -24418,13 +24469,23 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 	{
 		css_fixed rg = 0, cg = 0;
 		css_unit ru = CSS_UNIT_PX, cu = CSS_UNIT_PX;
-		char rb[32], cb[32];
+		char rb[64], cb[64];
 
-		if (css_computed_row_gap(s, &rg, &ru) == CSS_ROW_GAP_SET)
+		t = css_computed_row_gap(s, &rg, &ru);
+		if (t != CSS_ROW_GAP_SET && css_computed_row_gap_px(s,
+				uctx, 0, &at_0) == CSS_ROW_GAP_SET)
+			sm_calc(rb, sizeof(rb), s, uctx,
+					css_computed_row_gap_px);
+		else if (t == CSS_ROW_GAP_SET)
 			sm_length(rb, sizeof(rb), s, uctx, rg, ru);
 		else
 			strcpy(rb, "normal");
-		if (css_computed_column_gap(s, &cg, &cu) == CSS_COLUMN_GAP_SET)
+		t = css_computed_column_gap(s, &cg, &cu);
+		if (t != CSS_COLUMN_GAP_SET && css_computed_column_gap_px(s,
+				uctx, 0, &at_0) == CSS_COLUMN_GAP_SET)
+			sm_calc(cb, sizeof(cb), s, uctx,
+					css_computed_column_gap_px);
+		else if (t == CSS_COLUMN_GAP_SET)
 			sm_length(cb, sizeof(cb), s, uctx, cg, cu);
 		else
 			strcpy(cb, "normal");
@@ -24690,8 +24751,14 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				" each-line" : "");
 		sm_set(ctx, obj, "textIndent", buf);
 	}
+	v = 0;
 	t = css_computed_vertical_align(s, &v, &u);
-	if (t == CSS_VERTICAL_ALIGN_SET) {
+	if (t == CSS_VERTICAL_ALIGN_SET && v == 0 && u != CSS_UNIT_PCT) {
+		/* which a calc() is, but to its accessor in pixels */
+		sm_calc(buf, sizeof(buf), s, uctx,
+				css_computed_vertical_align_px);
+		sm_set(ctx, obj, "verticalAlign", buf);
+	} else if (t == CSS_VERTICAL_ALIGN_SET) {
 		sm_length(buf, sizeof(buf), s, uctx, v, u);
 		sm_set(ctx, obj, "verticalAlign", buf);
 	} else {
@@ -37726,7 +37793,7 @@ nserror js_closethread(jsthread *thread)
 		vita_log("qjs: geometry reads during the parse laid out what "
 			 "was parsed so far %u times, %u ms in all; %u found "
 			 "the limits spent", thread->parse_layouts,
-			 thread->parse_layout_ms,
+			 thread->parse_layout_us / 1000,
 			 thread->parse_layout_refused);
 	}
 	vita_log("qjs: page closed in %u ms, runtime memory %u KB before "
@@ -41957,6 +42024,35 @@ static bool call_native(jsthread *thread, const char *name, JSValue arg)
 	JS_FreeValue(ctx, fn);
 	end_script(thread);
 	return yes;
+}
+
+/* exported function documented in js.h */
+bool js_field_input(jsthread *thread, struct dom_node *node, const char *type,
+		    const char *data, bool before)
+{
+	JSContext *ctx;
+	JSValue arg;
+	bool refused;
+
+	if (thread == NULL || thread->closed || thread->ctx == NULL ||
+	    node == NULL) {
+		return true;
+	}
+	ctx = thread->ctx;
+	arg = JS_NewArray(ctx);
+	if (JS_IsException(arg)) {
+		JS_FreeValue(ctx, JS_GetException(ctx));
+		return true;
+	}
+	JS_SetPropertyUint32(ctx, arg, 0, wrap_node(ctx, node));
+	JS_SetPropertyUint32(ctx, arg, 1,
+			     JS_NewString(ctx, type != NULL ? type : ""));
+	JS_SetPropertyUint32(ctx, arg, 2, data != NULL ?
+			     JS_NewString(ctx, data) : JS_NULL);
+	JS_SetPropertyUint32(ctx, arg, 3, JS_NewBool(ctx, before));
+	refused = call_native(thread, "__vitaFieldInput", arg);
+	JS_FreeValue(ctx, arg);
+	return !refused;
 }
 
 static bool fire_event(jsthread *thread, const char *type,

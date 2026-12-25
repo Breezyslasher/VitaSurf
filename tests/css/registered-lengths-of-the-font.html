@@ -1,0 +1,25 @@
+<!doctype html>
+<!-- A registered custom property's length in em is of the element it is given to, and inherited in pixels. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>@property --a{syntax:'<length>';inherits:true;initial-value:0px}@property --l{syntax:'<length>#';inherits:true;initial-value:0px}@property --n{syntax:'<length>';inherits:false;initial-value:3px}body{margin:0;font-size:16px;width:600px}#p{font-size:20px;--a:calc(1em / 2);--l:1em, 2em, 3px;--n:2em;--u:1em;--w:calc(var(--a) * 2)}.c{font-size:40px;width:var(--a);height:var(--u)}.d{font-size:10px;width:calc(3 * var(--a));height:var(--w)}.f{font-size:calc(4*var(--a))}.g{--a:2em;font-size:5px;width:var(--a)}</style>
+<div id=p><div class=c id=c><div class=d id=d></div></div><div class=f id=f></div><div class=g id=g><div class=c id=gc></div></div><span id=s></span></div>
+<div id=q style="font-size:30px"></div><x-n id=h></x-n>
+<script>CSS.registerProperty({name:'--r--',syntax:'<length>',inherits:true,initialValue:'0px'});
+var r=h.attachShadow({mode:'open'});r.innerHTML='<style>:host{font-size:32px;--r--:calc(1em / 16)}a{display:block;font-size:0;width:calc(50*var(--r--));height:calc(10*var(--r--))}button{font-size:13px;padding:0;border:0;width:calc(50*var(--r--))}</style><a></a><button></button>';
+function P(e,l){var c=getComputedStyle(e);return e.localName+(e.id||'')+' '+c.width+' '+c.height+' '+c.fontSize+' '+l.map(function(n){return c.getPropertyValue(n)}).join('|')}
+addEventListener('load',function(){['p','c','d','f','g','gc','s'].forEach(function(i){note(''+P(document.getElementById(i),['--a','--l','--n','--u']))});note(''+P(r.querySelector('a'),['--r--']));note(''+P(r.querySelector('button'),['--r--']));q.style.setProperty('--a','2em');note('q '+getComputedStyle(q).getPropertyValue('--a'));h.style.fontSize='16px';note('after '+P(r.querySelector('a'),['--r--']));p.style.fontSize='100px';note('after '+P(c,['--a'])+' '+P(d,['--a']))})</script>
+<script>onload=function(){var want=[
+ "divp 600px 80px 20px 10px|20px, 40px, 3px|40px|1em",
+ "divc 10px 40px 40px 10px|20px, 40px, 3px|3px|1em",
+ "divd 30px 20px 10px 10px|20px, 40px, 3px|3px|1em",
+ "divf 600px 0px 40px 10px|20px, 40px, 3px|3px|1em",
+ "divg 10px 40px 5px 10px|20px, 40px, 3px|3px|1em",
+ "divgc 10px 40px 40px 10px|20px, 40px, 3px|3px|1em",
+ "spans auto auto 20px 10px|20px, 40px, 3px|3px|1em",
+ "a 100px 20px 0px 2px",
+ "button 100px 0px 13px 2px",
+ "q 60px",
+ "after a 50px 10px 0px 1px",
+ "after divc 50px 40px 40px 50px divd 150px 100px 10px 50px"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

@@ -1,0 +1,40 @@
+<!doctype html>
+<!-- What is in a table's cell has its share of the cell's height, where the table or the cell has one. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}.t{display:table;width:50px}.c{display:table-cell}.r{display:table-row}i{display:block;width:10px}</style>
+<div class=t style="height:100px"><div class=c><i style="height:50%"></i></div></div>
+<div class=t style="height:100px"><div class=c><i style="height:100%"></i></div><div class=c><i style="height:30px"></i></div></div>
+<div class=t><div class=c><i style="height:100%"></i></div><div class=c><i style="height:30px"></i></div></div>
+<div class=t><div class=c style="height:40px"><i style="height:50%"></i></div></div>
+<div class=t><div class=r style="height:40px"><div class=c><i style="height:50%"></i></div></div></div>
+<div style="height:80px"><div class=t style="height:100%"><div class=c><i style="height:100%"></i></div></div></div>
+<div style="height:80px"><div class=t style="height:50%"><div class=c style="height:100%"><i style="height:100%"></i></div></div></div>
+<div class=t style="height:100px"><div class=r><div class=c><i style="height:50%"></i></div></div><div class=r><div class=c><i style="height:20px"></i></div></div></div>
+<div class=t style="height:100px"><i style="height:50%"></i></div>
+<div class=t style="height:100px"><div class=c style="padding:10px"><i style="height:100%"><i style="height:50%"></i></i></div></div>
+<table style="height:100px;border-spacing:0"><tr><td style="padding:0"><i style="height:100%"></i></table>
+<table style="border-spacing:0"><tr><td style="padding:0;height:60px"><i style="height:100%"></i><td><i style="height:90px"></i></table>
+<div class=t style="height:100px"><div class=c><div style="display:flex;height:100%"><i></i></div></div></div>
+<div class=t style="height:100px"><div class=c><i style="min-height:50%"></i><i style="max-height:10%;height:40px"></i></div></div>
+<div class=t style="height:100px"><div class=c><img style="height:50%;width:5px"></div></div>
+<div class=t style="height:100px"><div class=c><div style="overflow:auto;height:100%"><i style="height:200px"></i></div></div></div>
+<script>addEventListener('load',function(){[].forEach.call(document.querySelectorAll('.t,table'),function(p,k){note(''+k+' '+p.offsetHeight+' : '+[].map.call(p.querySelectorAll('*'),function(e){return e.localName[0]+e.offsetHeight}).join(' '))})})</script>
+<script>onload=function(){var want=[
+ "0 100 : d100 i50",
+ "1 100 : d100 i100 d100 i30",
+ "2 30 : d30 i0 d30 i30",
+ "3 40 : d40 i20",
+ "4 40 : d40 d40 i0",
+ "5 80 : d80 i80",
+ "6 40 : d40 i40",
+ "7 100 : d0 d0 i0 d100 d100 i20",
+ "8 100 : i50",
+ "9 100 : d100 i80 i40",
+ "10 100 : t100 t100 t100 i100",
+ "11 92 : t92 t92 t92 i92 t92 i90",
+ "12 100 : d100 d100 i100",
+ "13 100 : d100 i50 i10",
+ "14 100 : d100 i50",
+ "15 100 : d100 d100 i200"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

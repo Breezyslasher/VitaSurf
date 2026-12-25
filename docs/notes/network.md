@@ -102,3 +102,5 @@ A synchronous XMLHttpRequest (`open` with a third argument of false) had been ma
 What is kept of an answer has a limit, a quarter of the free heap between 8 and 32 MB (`xhr_max_body`), where it was 8; what a page reads as it comes has none.
 
 Headers, Request and Response are as the Fetch standard has them, each with its state in a WeakMap's record: headers sorted and checked, a server's not to be changed, a body read once, statuses, modes and the rest refused where they are not valid, and a Request's signal its own, made when first asked for. The body and the stream of it are one record for both (`bodyMake`, `bodyRead`, `bodyStream`). `__vitaResponse` makes one with an address, for the Cache API. `statusText` is the server's, empty over HTTP/2. `tests/fetch/objects-test.sh` and `stream-test.sh` have Chrome's answers. Not done: a request's `cache` mode sends no headers of its own.
+
+A proxy's answer to CONNECT is not handed on (`CURLOPT_SUPPRESS_CONNECT_HEADERS`): a script's request took its 200, with no headers after it, for the server's, and refused the answer as another site's not allowed.

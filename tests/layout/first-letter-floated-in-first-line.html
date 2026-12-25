@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- A floated ::first-letter in a paragraph with a ::first-line, which had never ended. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;font:16px/28px serif}p{margin:0;width:454px}p:first-letter{float:left;margin-right:12px;font-size:72px;line-height:72px;font-weight:700}p:first-line{text-transform:uppercase}</style><p id=p>Well, let me tell you something, funny boy. Y'know that little stamp, the one that says "New York Public Library"? Well that may not mean anything to you, but that means a lot to me.</p><script>addEventListener('load',function(){for(var i=0;i<3;i++){p.style.width=454-i+'px';note(''+i+' '+(p.offsetHeight>72))}})</script>
+<script>onload=function(){var want=[
+ "0 true",
+ "1 true",
+ "2 true"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

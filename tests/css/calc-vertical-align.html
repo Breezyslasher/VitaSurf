@@ -1,0 +1,10 @@
+<!doctype html>
+<!-- vertical-align given as a calc(), as a script reads it. -->
+<body style="--h:7px"><i id=a style="vertical-align:calc(3px + 4px)">a</i><i id=b style="vertical-align:calc(3px + var(--h))">a</i><i id=c style="vertical-align:calc(50% - 1px)">a</i><script>var out=[];function note(s){out.push(s);}</script>
+<script>[a,b,c].forEach(function(e){note(''+e.id+' '+getComputedStyle(e).verticalAlign)})</script>
+<script>onload=function(){var want=[
+ "a 7px",
+ "b 10px",
+ "c calc(50% - 1px)"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

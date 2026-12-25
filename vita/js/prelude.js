@@ -666,11 +666,20 @@ function focusIn(el,within){
  if(!f||!ceInDoc(f))return false;
  if(f===el)return true;
  for(n=f;n;){
-  p=n.parentNode;
+  /* what is in a slot is within the tree the slot is in as well */
+  p=within&&slotAround(n)||n.parentNode;
   if(!p){h=shadowHost(n);if(h===el)return true;n=h;continue;}
   if(within&&p===el)return true;
   n=p;}
  return false;}
+/* the slot an element is in, whether its tree is open or closed, or null */
+function slotAround(n){
+ var h=n.parentNode,r=h&&h.nodeType===1&&n.nodeType===1?SH_ROOT(h):null,ss,j,name;
+ if(!r)return null;
+ name=OWN_GET.call(n,'slot')||'';ss=r.querySelectorAll('slot');
+ for(j=0;j<ss.length;j++)
+  if((OWN_GET.call(ss[j],'name')||'')===name)return ss[j];
+ return null;}
 function popoverShown(el){
  return !!POPQ&&OWN_HAS.call(el,'popover')&&POPQ(el)===true;}
 function pseudoOk(el,p){
@@ -1571,6 +1580,19 @@ var NATIVE_MOUSE=' dblclick mousedown mouseup mousemove mouseover mouseout '+
 var NATIVE_KEY=' keydown keyup keypress ';
 var NATIVE_FOCUS=' focus blur focusin focusout ';
 var NATIVE_INPUT=' input beforeinput ';
+/* the key of an American keyboard that gives a character: the keyboard here
+   is on the screen and has none of its own */
+function keyCodeName(k){
+ var i;
+ if(k.length!==1)return k==='Unidentified'?'':k;
+ if(/[a-z]/i.test(k))return 'Key'+k.toUpperCase();
+ if(k>='0'&&k<='9')return 'Digit'+k;
+ if(k===' ')return 'Space';
+ i=')!@#$%^&*('.indexOf(k);
+ if(i>=0)return 'Digit'+i;
+ i='-_=+[{]}\\|;:\'",<.>/?`~'.indexOf(k);
+ return i<0?'':['Minus','Equal','BracketLeft','BracketRight','Backslash','Semicolon',
+  'Quote','Comma','Period','Slash','Backquote'][i>>1];}
 /* A finger's drag, as Chrome sends it (VitaSurf): one Touch, which the
    lists hold until it lifts. */
 var NATIVE_TOUCH=' touchstart touchmove touchend touchcancel ';
@@ -1604,6 +1626,11 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
     f=['key','code','keyCode','which','charCode','ctrlKey','shiftKey',
        'altKey','metaKey','repeat','isComposing'];
     for(i=0;i<f.length;i++)if(p[f[i]]!==undefined)init[f[i]]=p[f[i]];
+    if(!init.code)init.code=keyCodeName(String(init.key||''));
+    init.cancelable=true;
+    /* keypress is of the character, not of the key */
+    if(t==='keypress'&&init.key&&init.key.length===1)
+     init.keyCode=init.which=init.charCode=init.key.charCodeAt(0);
    }else if(NATIVE_FOCUS.indexOf(k)>=0){C=REAL.FocusEvent;init.view=W;}
    else if(NATIVE_INPUT.indexOf(k)>=0&&REAL.InputEvent){C=REAL.InputEvent;init.view=W;}
    else if(NATIVE_POINTER.indexOf(k)>=0||NATIVE_MOUSE.indexOf(k)>=0){
@@ -1617,7 +1644,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
   /* the legacy key numbers, which a KeyboardEvent built from a
      dictionary does not take */
   if(NATIVE_KEY.indexOf(k)>=0&&p.which!==undefined){
-   try{e.which=p.which;}catch(err){}}
+   try{e.which=init.which;}catch(err){}}
   if(p.target)e.target=p.target;
   /* a mutation event's own fields, as DOM Level 3 Events has them */
   if(p.__vsMutation){f=p.__vsMutation;
@@ -2715,7 +2742,9 @@ function csKeptOne(cs,s,k){
  if(k==='quotes')return v;
  if(k==='textRendering'||k==='shapeRendering')return w;
  if(v==='0'&&/^scroll|^translate|^webkitTextStroke|^overflowClip/.test(k))return '0px';
- return /^(scroll(Margin|Padding)|translate$|perspective$|contain|overflowClip|webkitTextStroke)/.test(k)?csPx(cs,v):v;}
+ if(!/^(scroll(Margin|Padding)|translate$|perspective$|contain|overflowClip|webkitTextStroke)/.test(k))return v;
+ if(!/(?:calc|min|max|clamp)\(/i.test(v))return csPx(cs,v);
+ return csTyped(cs,v,'<length-percentage>+');}
 /* names for a property that has another (VitaSurf): the old -webkit- ones,
    by the property they mean, and a page break by the break it is */
 var CS_ALIAS={gridGap:'gap',gridRowGap:'rowGap',gridColumnGap:'columnGap',
@@ -3074,6 +3103,12 @@ function csSize(cs,i){
 function cssProps(){
  if(!NV.__vitaCssProps)NV.__vitaRunUnit('cssprops','a registered custom property');
  return NV.__vitaCssProps;}
+/* a value of a syntax as it computes (cssprops.js) */
+function csTyped(cs,v,syntax){
+ return cssProps().value(v,syntax,{
+  px:function(t){return csPx(cs,t);},
+  colour:function(t){var c=NV.__vitaCssColour(t,true);
+   return c<0?'':cssColour(c%16777216,Math.floor(c/16777216));}});}
 /* a computed declaration's getPropertyValue */
 function csValue(cs,n){
  var s,el,v;
@@ -3083,11 +3118,8 @@ function csValue(cs,n){
   s=csState(cs);el=s.el;
   if(!el||s.off||el.nodeType!==1||typeof NV.__vitaCustomProp!=='function')return '';
   v=NV.__vitaCustomProp(el,n,s.ps);
-  /* one registered with a type reads as it computes (cssprops.js) */
-  return typeof v==='string'?v:cssProps().value(v[0],v[1],{
-   px:function(t){return csPx(cs,t);},
-   colour:function(t){var c=NV.__vitaCssColour(t,true);
-    return c<0?'':cssColour(c%16777216,Math.floor(c/16777216));}});}
+  /* one registered with a type reads as it computes */
+  return typeof v==='string'?v:csTyped(cs,v[0],v[1]);}
  v=csGet(cs,csCamel(n));return v===undefined?'':String(v);}
 /* the members the names above have that a style attribute's do not: made
    by the first getComputedStyle, as most of a page's frames are an ad's,
@@ -6081,7 +6113,8 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
      put a margin on every element in its buttons, the buttons too
      (VitaSurf). */
   if((x=s.indexOf('::slotted('))>=0&&
-     (m=/slot\[name=["']?([^"'\]]+)["']?\]$/.exec(s.slice(0,x)))){
+     (m=/slot\[name=["']?([^"'\]]+)["']?\]$/.exec(s.slice(0,x)))&&
+     /^(:host(\([^()]*\))?)?\s*(>\s*)?$/.test(s.slice(0,m.index))){
    e=closeAt(s,x+9,'(',')');
    if(e>0){
     var hp=/^:host(\([^)]*\))?/.exec(s),arg=s.slice(x+10,e).replace(/^\s+|\s+$/g,'')||'*';
@@ -6089,18 +6122,19 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
     s=(hp?hp[0]:'')+':-vita-light > '+arg+'[slot="'+m[1]+'"]'+s.slice(e+1);
     if(!hp)return tag+s;}}
   /* ::slotted(X), slot::slotted(X) and :host(Y) ::slotted(X): the same,
-     in any slot; behind any other compound it is left matching nothing */
+     in any slot */
   else if(x>=0&&(m=/^(:host(?:\([^()]*\))?)?\s*(?:>\s*)?(?:slot|\*)?$/.exec(s.slice(0,x)))&&
      (e=closeAt(s,x+9,'(',')'))>0){
    s=(m[1]||'')+':-vita-light > '+(s.slice(x+10,e).trim()||'*')+s.slice(e+1);
    if(!m[1])return tag+s;}
-  if(s.indexOf('::slotted(')>=0)
-   s=s.replace(/[^\s>+~]*::slotted\(/g,function(){return ' ::slotted(';});
-  while((x=s.indexOf('::slotted('))>=0){
-   e=closeAt(s,x+9,'(',')');
-   if(e<0)break;
-   s=s.slice(0,x)+s.slice(x+10,e)+s.slice(e+1);}
-  s=s.trimStart();
+  /* .a > .b::slotted(X): an X in a slot of this tree that is .a > .b, which
+     :-vita-slot says the step to it goes to. The slot's part had been left
+     out, and what was asked of the page's elements asked of every one of
+     this tree's: each button of reddit's posts had a margin under it */
+  else if(x>=0){
+   if((e=closeAt(s,x+9,'(',')'))<0)return tag+':not(*)';
+   m=s.slice(0,x);
+   return scopeSel(/[\s>+~]$/.test(m)?m+'*':m,tag)+':-vita-slot > '+(s.slice(x+10,e).trim()||'*')+s.slice(e+1);}
   if(s.charAt(0)!==':')return tag+' '+s;
   if((m=/^:host-context\(/.exec(s))){
    e=closeAt(s,m[0].length-1,'(',')');
@@ -13024,8 +13058,8 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
   if(s.net===LOADING||s.net===IDLE){
    (function(g){later(function(){fire(el,'abort');});})(s.gen);}
   if(s.net!==EMPTY){
-   later(function(){fire(el,'emptied');});
    closePlayer(s);
+   later(function(){fire(el,'emptied');});
    s.ready=NOTHING;
    if(!s.paused)s.paused=true;
    if(s.seeking)s.seeking=false;
@@ -13034,6 +13068,9 @@ P.assignedElements=function(o){return this.assignedNodes(o).filter(function(n){r
    s.vw=s.vh=0;s.buf=0;
   }
   s.ended=false;s.started=false;
+  /* those of the load before: one put in now is found by this one's
+     selection, and had been taken here and by it too */
+  s.srcList=null;
   s.sentLoaded=s.sentCanplay=s.sentThrough=false;
   s.rate=s.drate===null?1:s.drate;
   s.err=null;
@@ -14074,6 +14111,10 @@ W.addEventListener('click',function(e){
    inputType:inputType,data:data===undefined?null:data}));
   if(ranges)RANGES_OF.set(e,ranges);
   return e;}
+ /* the user's change to a text field, about to be made or made; whether
+    the page refused it */
+ NV.__vitaFieldInput=function(a){
+  return !NV.__vitaDispatch(a[0],inputEvent(a[3]?'beforeinput':'input',a[1],a[2],a[3]));};
  /* a lone <br> keeping an empty host open goes when text comes */
  function dropPlaceholder(c){
   if(c.nodeType===1&&kidsOf(c).length===1&&c.firstChild.nodeName==='BR')OWN_REMOVE.call(c,c.firstChild);}

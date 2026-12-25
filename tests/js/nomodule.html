@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- A classic script with nomodule is for browsers without modules: it is neither fetched nor run, and a module has no document.currentScript. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<script nomodule>note('inline nomodule')</script>
+<script src=nomodule/1.js id=a nomodule></script>
+<script src=nomodule/2.js id=b nomodule defer></script>
+<script src=nomodule/3.js id=c nomodule async></script>
+<script type=module nomodule>note('inline module with nomodule')</script>
+<script src=nomodule/4.js id=d type=module nomodule></script>
+<script src=nomodule/5.js id=e></script>
+<script nomodule="false" src=nomodule/6.js></script>
+<script src=nomodule/7.js id=g NOMODULE type="text/javascript"></script>
+<body><script>
+note('noModule' in HTMLScriptElement.prototype);note(document.getElementById('a').noModule+' '+document.getElementById('e').noModule);
+var s=document.createElement('script');s.noModule=true;s.src='nomodule/8.js';s.onload=s.onerror=function(e){note('event '+e.type)};document.body.appendChild(s);
+s=document.createElement('script');s.noModule=true;s.text="note('put in nomodule')";document.body.appendChild(s);s.noModule=false;document.body.appendChild(s);
+document.write('<script nomodule>note("written nomodule")<\/script>');
+addEventListener('load',function(){setTimeout(function(){
+ var want=['ran 5 e','true','true false','inline module with nomodule','ran 4 null'];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((String(out[i])===want[i]?'PASS ':'FAIL ')+out[i]+(String(out[i])===want[i]?'':', Chrome: '+want[i]));},300)})</script>

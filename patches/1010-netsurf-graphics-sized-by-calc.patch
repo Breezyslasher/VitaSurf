@@ -1,0 +1,37 @@
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 2484dab..0f2e8d5 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -2483,12 +2483,27 @@ static void svg_natural_side(struct svg_buf *b, const css_computed_style *style,
+ 	css_fixed len = 0;
+ 	css_unit unit = CSS_UNIT_PX;
+ 	dom_string *value = NULL;
++	bool wide, tall;
++	int px = 0, px_of = 0;
+ 
+-	if (style == NULL || (css_computed_width(style, &len, &unit) !=
+-				CSS_WIDTH_AUTO &&
+-			(css_computed_height(style, &len, &unit) !=
+-				CSS_HEIGHT_AUTO && unit != CSS_UNIT_PCT)))
+-		return;	/* a share of the height may come to nothing */
++	if (style == NULL)
++		return;
++	/* a calc() is read as automatic by all but the px readers, and one of
++	 * a share of the height may come to nothing, as a percentage may */
++	wide = css_computed_width(style, &len, &unit) != CSS_WIDTH_AUTO ||
++			(b->unit_len_ctx != NULL &&
++			 css_computed_width_px(style, b->unit_len_ctx, 0,
++				&px) == CSS_WIDTH_SET);
++	if (css_computed_height(style, &len, &unit) != CSS_HEIGHT_AUTO)
++		tall = unit != CSS_UNIT_PCT;
++	else
++		tall = b->unit_len_ctx != NULL &&
++			css_computed_height_px(style, b->unit_len_ctx, 0,
++				&px) == CSS_HEIGHT_SET &&
++			css_computed_height_px(style, b->unit_len_ctx, 1000,
++				&px_of) == CSS_HEIGHT_SET && px == px_of;
++	if (wide && tall)
++		return;
+ 	if (dom_node_get_node_value(attr, &value) != DOM_NO_ERR ||
+ 			value == NULL)
+ 		return;

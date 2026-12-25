@@ -1,0 +1,30 @@
+<!doctype html>
+<!-- Fixed boxes placed by a calc(), and by where they would have been. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{margin:0;height:3000px;width:900px;--h:7px}.r{position:relative;top:57px;left:11px;height:100px}.f{position:fixed;width:50px;height:20px}</style>
+<div class=r><div class=f style="top:calc(3px + var(--h));left:0"></div></div>
+<div class=r><div class=f style="top:10px;left:calc(5px + var(--h))"></div></div>
+<div class=r><div class=f style="bottom:calc(3px + var(--h));left:0"></div></div>
+<div class=r><div class=f style="top:10px;right:calc(3px + var(--h))"></div></div>
+<div class=r><div class=f style="top:calc(3px + var(--h))"></div></div>
+<div class=r><div class=f style="left:4px"></div></div>
+<div class=r><div class=f></div></div>
+<div class=r><div class=f style="inset:calc(1px + var(--h)) auto auto calc(2px + var(--h))"></div></div>
+<div class=r style="top:calc(20px + var(--h))"><div class=f style="top:5px;left:0"></div></div>
+<div class=r style="left:calc(20px + var(--h))"><div class=f style="top:5px;left:0"></div></div>
+<div class=r><div class=f style="position:absolute;top:calc(3px + var(--h));left:calc(3px + var(--h))"></div></div>
+<script>addEventListener('load',function(){var H=document.documentElement.clientHeight,V=document.documentElement.clientWidth;[].forEach.call(document.querySelectorAll('.f'),function(e,k){var r=e.getBoundingClientRect();note(''+k+' '+[k==3?V-r.right:r.left,k==2?H-r.bottom:r.top].map(Math.round))})})</script>
+<script>onload=function(){var want=[
+ "0 0,10",
+ "1 12,10",
+ "2 0,10",
+ "3 10,10",
+ "4 11,10",
+ "5 4,557",
+ "6 11,657",
+ "7 9,8",
+ "8 0,5",
+ "9 0,5",
+ "10 21,1067"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

@@ -1,0 +1,382 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 45582b7..afbccf9 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -1344,6 +1344,52 @@ css_error css__language_resolve_customs(css_language *c, css_custom_map *map)
+ 	return error;
+ }
+ 
++/* exported interface documented in parse/language.h */
++void css__language_note_of_font(css_custom_map *map)
++{
++	uint32_t i;
++	bool again;
++
++	for (i = 0; i < map->n_slots; i++) {
++		css_custom_entry *e = &map->slots[i];
++		const css_registered_prop *reg;
++
++		if (e->name == NULL || e->wide != CSS__CUSTOM_VALUE ||
++				e->var != CSS__CUSTOM_VAR_NONE ||
++				!css__custom_of_font(e->tokens, e->n_tokens))
++			continue;
++		reg = css__language_registered(e->name);
++		if (reg == NULL || reg->syntax == NULL || !reg->inherits)
++			continue;
++		e->of_font = true;
++		map->of_font = true;
++	}
++	/* and those made of them, of whatever name, which had the pixels put
++	 * in: one made of one made of them as well */
++	for (again = map->of_font; again; ) {
++		again = false;
++		for (i = 0; i < map->n_slots; i++) {
++			css_custom_entry *e = &map->slots[i];
++			uint32_t j;
++
++			if (e->name == NULL || e->of_font || e->made == NULL ||
++					!css__custom_of_font(e->tokens,
++						e->n_tokens))
++				continue;
++			for (j = 0; j < e->n_declared && !e->of_font; j++) {
++				const css_custom_entry *of;
++
++				if (e->declared[j].type != CSS_TOKEN_IDENT)
++					continue;
++				of = css__custom_map_own_entry(map,
++						e->declared[j].idata);
++				e->of_font = of != NULL && of->of_font;
++			}
++			again = again || e->of_font;
++		}
++	}
++}
++
+ css_error css__language_destroy(css_language *language)
+ {
+ 	uint32_t i;
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 4cb6a9a..db51ef0 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -194,6 +194,10 @@ const struct css_custom_entry *css__language_registered_value(
+ css_error css__language_resolve_customs(css_language *c,
+ 		struct css_custom_map *map);
+ 
++/** Note which of the variables an element was given are registered, inherited
++ * and of its font's size (VitaSurf); see css__custom_map_in_px. */
++void css__language_note_of_font(struct css_custom_map *map);
++
+ struct css_custom_entry;
+ 
+ /**
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 140110e..5084656 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -446,6 +446,39 @@ void css_computed_style_compose_flush(void)
+ 		compose_cache_drop(&compose_cache[i]);
+ }
+ 
++struct custom_px {
++	const css_computed_style *style;
++	const css_unit_ctx *unit_ctx;
++};
++
++static float custom_px(void *pw, float length, css_unit unit)
++{
++	const struct custom_px *p = pw;
++
++	/* a hundred of them, for the fixed point to have more of it */
++	return length * FIXTOFLT(css_unit_len2css_px(p->style, p->unit_ctx,
++			INTTOFIX(100), unit)) / 100.0f;
++}
++
++/* exported interface documented in select/computed.h */
++void css__computed_custom_in_px(const css_computed_style *parent,
++		css_computed_style *style, const css_unit_ctx *unit_ctx)
++{
++	struct custom_px p = { style, unit_ctx };
++	css_custom_map *map = style->custom, *made;
++
++	if (map == NULL || !map->of_font)
++		return;
++	/* a pseudo-element with none of its own has its element's */
++	if (parent != NULL && parent->custom != NULL &&
++			parent->custom->was == map)
++		made = css__custom_map_ref(parent->custom);
++	else
++		made = css__custom_map_in_px(map, custom_px, &p);
++	style->custom = made;
++	css__custom_map_unref(map);
++}
++
+ /**
+  * Compose two computed styles
+  *
+@@ -527,6 +560,8 @@ css_error css_computed_style_compose(
+ 		return error;
+ 	}
+ 
++	css__computed_custom_in_px(parent, composed, unit_ctx);
++
+ 	*result = composed;
+ 	error = css__arena_intern_style(result);
+ 	if (error != CSS_OK || e == NULL)
+diff --git a/src/select/computed.h b/src/select/computed.h
+index 91a1119..95baf3b 100644
+--- a/src/select/computed.h
++++ b/src/select/computed.h
+@@ -78,6 +78,11 @@ css_error css__computed_style_clone(
+ 		const css_computed_style *orig,
+ 		css_computed_style **clone_out);
+ 
++/** Make what an element's registered variables have of its font pixels, once
++ * the size of that is known (VitaSurf). */
++void css__computed_custom_in_px(const css_computed_style *parent,
++		css_computed_style *style, const css_unit_ctx *unit_ctx);
++
+ css_error css__compute_absolute_values(const css_computed_style *parent,
+ 		css_computed_style *style,
+ 		const css_unit_ctx *unit_ctx,
+diff --git a/src/select/custom.c b/src/select/custom.c
+index 3819026..5a76ebc 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -5,6 +5,7 @@
+  */
+ 
+ #include <stddef.h>
++#include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
+@@ -269,6 +270,7 @@ void css__custom_map_unref(css_custom_map *map)
+ 			}
+ 		}
+ 		free(map->slots);
++		css__custom_map_unref(map->was);
+ 		free(map);
+ 
+ 		/* the parent loses this map's reference; if that was
+@@ -703,6 +705,144 @@ css_custom_map *css__custom_map_intern(css_custom_map *map)
+ 	return map;
+ }
+ 
++/** The unit of a dimension, where it is one of the element's font. */
++static bool _font_unit(const css_token *t, float *length, css_unit *unit)
++{
++	static const struct {
++		const char *name;
++		css_unit unit;
++	} units[] = {
++		{ "em", CSS_UNIT_EM }, { "ex", CSS_UNIT_EX },
++		{ "ch", CSS_UNIT_CH }, { "lh", CSS_UNIT_LH }
++	};
++	char text[32], *end;
++	size_t len, i;
++
++	if (t->type != CSS_TOKEN_DIMENSION || t->idata == NULL)
++		return false;
++	len = lwc_string_length(t->idata);
++	if (len >= sizeof(text) || len < 3)
++		return false;
++	memcpy(text, lwc_string_data(t->idata), len);
++	text[len] = '\0';
++	/* not an exponent's: "1em" has none */
++	for (i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
++		if (strcasecmp(text + len - 2, units[i].name) != 0)
++			continue;
++		text[len - 2] = '\0';
++		*length = strtof(text, &end);
++		*unit = units[i].unit;
++		return end != text && *end == '\0';
++	}
++	return false;
++}
++
++/* exported interface documented in select/custom.h */
++bool css__custom_of_font(const css_token *tokens, uint32_t n)
++{
++	float length;
++	css_unit unit;
++	uint32_t i;
++
++	for (i = 0; i < n; i++) {
++		if (_font_unit(&tokens[i], &length, &unit))
++			return true;
++	}
++	return false;
++}
++
++/** The interned value an entry has with its lengths in pixels, or NULL. */
++static struct css_custom_inline *_in_px(const css_custom_entry *e,
++		css__custom_px px, void *pw)
++{
++	struct css_custom_inline *inl = NULL;
++	css_token *t = malloc((e->n_tokens + 1) * sizeof(*t));
++	bool ok = t != NULL;
++	uint32_t i, done = 0;
++
++	for (i = 0; ok && i < e->n_tokens; i++) {
++		float length;
++		css_unit unit;
++		char text[40];
++
++		t[i] = e->tokens[i];
++		done = i + 1;
++		if (!_font_unit(&t[i], &length, &unit)) {
++			if (t[i].idata != NULL)
++				lwc_string_ref(t[i].idata);
++			continue;
++		}
++		snprintf(text, sizeof(text), "%.6gpx", px(pw, length, unit));
++		t[i].idata = NULL;
++		ok = lwc_intern_string(text, strlen(text), &t[i].idata) ==
++				lwc_error_ok;
++	}
++	if (ok)
++		inl = _inline_get(t, e->n_tokens);
++	for (i = 0; i < done; i++) {
++		if (t[i].idata != NULL)
++			lwc_string_unref(t[i].idata);
++	}
++	free(t);
++	return inl;
++}
++
++/* exported interface documented in select/custom.h */
++css_custom_map *css__custom_map_in_px(css_custom_map *map,
++		css__custom_px px, void *pw)
++{
++	css_custom_map *m;
++	uint32_t i;
++
++	if (map == NULL || !map->of_font)
++		return css__custom_map_ref(map);
++	m = calloc(1, sizeof(*m));
++	if (m == NULL)
++		return css__custom_map_ref(map);
++	m->slots = calloc(map->n_slots, sizeof(*m->slots));
++	if (m->slots == NULL) {
++		free(m);
++		return css__custom_map_ref(map);
++	}
++	m->refcount = 1;
++	m->count = map->count;
++	m->n_slots = map->n_slots;
++	m->parent = css__custom_map_ref(map->parent);
++	m->was = css__custom_map_ref(map);
++	for (i = 0; i < map->n_slots; i++) {
++		const css_custom_entry *from = &map->slots[i];
++		css_custom_entry *e = &m->slots[i];
++		struct css_custom_inline *inl;
++
++		if (from->name == NULL)
++			continue;
++		*e = *from;
++		lwc_string_ref(e->name);
++		inl = e->of_font ? _in_px(from, px, pw) : NULL;
++		e->of_font = false;
++		if (inl != NULL) {
++			/* known by the pixels it came to, as another
++			 * element's of another font comes to others */
++			e->inl = inl;
++			e->made = NULL;
++			e->held = NULL;
++			e->key = inl->key;
++			e->tokens = inl->tokens;
++			e->n_tokens = inl->n;
++			e->declared = e->tokens;
++			e->n_declared = e->n_tokens;
++			continue;
++		}
++		if (e->inl != NULL)
++			e->inl->refs++;
++		if (e->made != NULL)
++			e->made->refs++;
++		if (e->held != NULL)
++			css__tokens_ref(e->held);
++	}
++	return css__custom_map_intern(m);
++}
++
+ /* the maps kept by the declarations they came of (VitaSurf) */
+ #define CUSTOM_MEMO 128
+ 
+diff --git a/src/select/custom.h b/src/select/custom.h
+index 8133838..32170f6 100644
+--- a/src/select/custom.h
++++ b/src/select/custom.h
+@@ -67,6 +67,9 @@ typedef struct css_custom_entry {
+ 	 * is first read: nytimes.com gives each of a great many elements some
+ 	 * hundreds of variables made of others, and few are ever read. */
+ 	uint8_t var;
++	/** it is registered, inherited, and has a length in it that is of the
++	 * element's font: what inherits it has that in pixels (VitaSurf) */
++	bool of_font;
+ } css_custom_entry;
+ 
+ typedef struct css_custom_map {
+@@ -80,10 +83,31 @@ typedef struct css_custom_map {
+ 	/** In the table of maps elements were given (VitaSurf): no other
+ 	 * map there is equal to it, and it is never written again. */
+ 	bool interned;
++	bool of_font;			/**< an entry of it is */
++	/** the map this one is with its lengths in pixels, a ref, or NULL */
++	struct css_custom_map *was;
+ 	struct css_custom_map *canon_next;
+ } css_custom_map;
+ 
+ css_custom_map *css__custom_map_ref(css_custom_map *map);
++
++/** Whether a value has a length in it that is of the element's font. */
++bool css__custom_of_font(const css_token *tokens, uint32_t n);
++
++/** What a length of the element's font is in pixels. */
++typedef float (*css__custom_px)(void *pw, float length, css_unit unit);
++
++/**
++ * An element's map with the lengths of its font in what is registered made
++ * pixels (VitaSurf), which are what is inherited: archive.org sizes its bar by
++ * one, "calc(1em / 16)" on its host, which came to nothing in a link of
++ * font-size 0.
++ *
++ * \return a new reference: to the map as it is where it has none, or there is
++ *         no memory
++ */
++css_custom_map *css__custom_map_in_px(css_custom_map *map,
++		css__custom_px px, void *pw);
+ void css__custom_map_unref(css_custom_map *map);
+ 
+ /**
+diff --git a/src/select/select.c b/src/select/select.c
+index c79d85a..c9663b9 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -807,6 +807,16 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 
+ 	if (registering)
+ 		result = resolve_customs(ctx, state);
++	if (registering && result == CSS_OK) {
++		if (state->custom != NULL && state->custom != inherited &&
++				!state->custom->interned)
++			css__language_note_of_font(state->custom);
++		for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT; i++) {
++			if (pseudo_custom[i] != NULL &&
++					pseudo_custom[i] != state->custom)
++				css__language_note_of_font(pseudo_custom[i]);
++		}
++	}
+ 	if (result != CSS_OK) {
+ 		css__language_subst_scope(NULL, 0, NULL);
+ 		return result;
+@@ -4076,6 +4086,8 @@ static css_error select_style(css_select_ctx *ctx, void *node,
+ 				state.results->styles[CSS_PSEUDO_ELEMENT_NONE]);
+ 		if (error != CSS_OK)
+ 			goto cleanup;
++		css__computed_custom_in_px(NULL, state.results->styles[
++				CSS_PSEUDO_ELEMENT_NONE], unit_ctx);
+ 	}
+ 
+ 	/* Intern the partial computed styles */

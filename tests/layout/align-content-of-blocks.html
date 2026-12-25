@@ -1,0 +1,65 @@
+<!doctype html>
+<!-- align-content places what is in a block, a table's cell or a grid's or flex row's item in the height it has. -->
+<meta charset=utf-8><script>var out=[];function note(s){if(!/^10 /.test(s))out.push(s);}</script>
+<style>body{margin:0;font:0/0 a}.b{height:100px;width:60px;margin-bottom:1px}.b>i{display:block;height:20px;width:10px}</style>
+<div class=b style="align-content:center"><i></i></div>
+<div class=b style="align-content:end"><i></i><i></i></div>
+<div class=b style="align-content:start"><i></i></div>
+<div class=b style="align-content:space-between"><i></i><i></i></div>
+<div class=b style="align-content:space-around"><i></i></div>
+<div class=b style="align-content:space-evenly"><i></i></div>
+<div class=b style="align-content:stretch"><i></i></div>
+<div class=b style="align-content:center"><i style="margin:10px 0"></i></div>
+<div class=b style="align-content:center;height:10px"><i></i></div>
+<div class=b style="align-content:safe center;height:10px"><i></i></div>
+<div class=b style="align-content:unsafe center;height:10px"><i></i></div>
+<div class=b style="align-content:end;height:10px;overflow:auto"><i></i></div>
+<div class=b style="align-content:center;padding:10px 0;box-sizing:border-box"><i></i></div>
+<div class=b style="align-content:center;height:auto;min-height:80px"><i></i></div>
+<div class=b style="align-content:center;height:200px;max-height:80px"><i></i></div>
+<div class=b style="align-content:center;position:relative"><i></i><i style="position:absolute"></i><i style="position:absolute;top:0"></i></div>
+<div class=b style="align-content:center"><i style="float:left"></i></div>
+<div class=b style="align-content:center;display:inline-block"><i></i></div>
+<div class=b style="align-content:center;display:flow-root"><i></i></div>
+<div class=b style="align-content:center;font:20px/20px monospace">a</div>
+<div class=b style="align-content:baseline"><i></i></div>
+<div class=b style="align-content:last baseline"><i></i></div>
+<div class=b style="align-content:flex-end"><i></i></div>
+<div class=b style="place-content:center"><i></i></div>
+<button class=b style="align-content:end;border:0;padding:0"><i></i></button>
+<div style="display:table;height:80px"><div style="display:table-cell;align-content:center"><i style="display:block;height:20px;width:10px"></i></div></div>
+<div style="display:flex;height:80px"><div style="align-content:center"><i style="display:block;height:20px;width:10px"></i></div></div>
+<div style="display:grid;height:80px"><div style="align-content:end"><i style="display:block;height:20px;width:10px"></i></div></div>
+<div style="position:relative;height:80px"><div style="position:absolute;inset:0;align-content:center"><i style="display:block;height:20px;width:10px"></i></div></div>
+<script>addEventListener('load',function(){[].forEach.call(document.querySelectorAll('.b,body>div:not(.b)>div'),function(p,k){var y=p.getBoundingClientRect().top;note(''+k+' '+p.offsetHeight+' '+p.scrollHeight+' : '+[].map.call(p.querySelectorAll('i'),function(e){return Math.round(e.getBoundingClientRect().top-y)}).join(' '))})})</script>
+<script>onload=function(){var want=[
+ "0 100 100 : 40",
+ "1 100 100 : 60 80",
+ "2 100 100 : 0",
+ "3 100 100 : 0 20",
+ "4 100 100 : 40",
+ "5 100 100 : 40",
+ "6 100 100 : 0",
+ "7 100 100 : 40",
+ "8 10 20 : 0",
+ "9 10 20 : 0",
+ "11 10 20 : 0",
+ "12 100 100 : 40",
+ "13 80 80 : 30",
+ "14 80 80 : 30",
+ "15 100 100 : 40 60 0",
+ "16 100 100 : 40",
+ "17 100 100 : 40",
+ "18 100 100 : 40",
+ "19 100 100 : ",
+ "20 100 100 : 0",
+ "21 100 100 : 0",
+ "22 100 100 : 80",
+ "23 100 100 : 40",
+ "24 100 100 : 40",
+ "25 80 80 : 30",
+ "26 80 80 : 30",
+ "27 80 80 : 60",
+ "28 80 80 : 30"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

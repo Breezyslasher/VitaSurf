@@ -1,0 +1,183 @@
+diff --git a/content/fetchers/curl.c b/content/fetchers/curl.c
+index af4731d..9c9e2d9 100644
+--- a/content/fetchers/curl.c
++++ b/content/fetchers/curl.c
+@@ -4375,6 +4375,9 @@ nserror fetch_curl_register(void)
+ 
+ 	SETOPT(CURLOPT_WRITEFUNCTION, fetch_curl_data);
+ 	SETOPT(CURLOPT_HEADERFUNCTION, fetch_curl_header);
++	/* a proxy's answer to CONNECT is not the server's (VitaSurf): a script's
++	 * request had taken its 200 and no headers for the whole answer */
++	SETOPT(CURLOPT_SUPPRESS_CONNECT_HEADERS, 1L);
+ 	SETOPT(NSCURLOPT_PROGRESS_FUNCTION, fetch_curl_progress);
+ 	SETOPT(CURLOPT_NOPROGRESS, 0L);
+ 	SETOPT(CURLOPT_USERAGENT, user_agent_string());
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index bb08ee8..d7eebe2 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -2625,6 +2625,13 @@ css_error node_is_visited(void *pw, void *node, bool *match)
+ 		return CSS_OK;
+ 	}
+ 
++	/* "#" is a place of its own, which the page's having been read does
++	 * not make read, and is lost as the address is joined (VitaSurf) */
++	if (dom_string_byte_length(s) == 1 && dom_string_data(s)[0] == '#') {
++		dom_string_unref(s);
++		return CSS_OK;
++	}
++
+ 	/* the answer kept for this href string and base (VitaSurf) */
+ 	{
+ 		uintptr_t h = (uintptr_t) s;
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 8d3924d..fb01c06 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -62,7 +62,8 @@ struct flex_item_data {
+ 	int base_size;
+ 	int main_size;
+ 	int content_main;	/**< outer size of its content (VitaSurf) */
+-	int auto_min;		/**< outer automatic minimum, or -1 (VitaSurf) */
++	int auto_min;		/**< outer automatic minimum, or with nothing
++				 * in it where there is none (VitaSurf) */
+ 	int above;		/**< from its top to its baseline, where it is
+ 				 *   aligned by it, or INT_MIN (VitaSurf) */
+ 	size_t line;
+@@ -649,7 +650,7 @@ static inline bool layout_flex__base_and_main_sizes(
+ 	 * yahoo.com's carousel slides, flex: 0 0 100% with min-w-0, were
+ 	 * as wide as their picture, 1104px in a 680px row.
+ 	 */
+-	item->auto_min = -1;
++	item->auto_min = delta_outer_main;
+ 	if (layout_flex__auto_minimum(ctx, b)) {
+ 		if (ctx->horizontal) {
+ 			item->auto_min = content_min_width;
+@@ -1244,8 +1245,12 @@ static inline int layout_flex__get_min_max_violations(
+ 					item->auto_min);
+ 		}
+ 
+-		if (target_main_size < 0) {
+-			target_main_size = 0;
++		/* its content is no less than nothing, though with margins
++		 * that take more than its size the whole may be (VitaSurf):
++		 * nextjs.org's bar gave 16 pixels to an item 32 high with a
++		 * margin of -48 below */
++		if (target_main_size < min(delta, 0)) {
++			target_main_size = min(delta, 0);
+ 			item->min_violation = true;
+ 			NSLOG(flex, DEEPDEBUG, "Violation: less than 0");
+ 		}
+diff --git a/content/handlers/html/preload.c b/content/handlers/html/preload.c
+index 19fbb09..31f5339 100644
+--- a/content/handlers/html/preload.c
++++ b/content/handlers/html/preload.c
+@@ -86,7 +86,8 @@ struct preload_attr {
+ 
+ /** The attributes of a start tag the scanner reads */
+ struct preload_tag {
+-	struct preload_attr rel, href, src, as, type, media, disabled;
++	struct preload_attr rel, href, src, as, type, media, disabled,
++			nomodule;
+ };
+ 
+ 
+@@ -357,7 +358,10 @@ static void preload_tag(html_content *c, struct html_preload *pl,
+ 		return;
+ 
+ 	if (nlen == 6 && strncasecmp(name, "script", 6) == 0) {
+-		if (t->src.present)
++		/* but one for browsers with no modules (script_is_legacy) */
++		if (t->src.present && (!t->nomodule.present ||
++				(t->type.present &&
++				 value_is(&t->type, "module"))))
+ 			preload_fetch(c, pl, &t->src, "script");
+ 		return;
+ 	}
+@@ -484,7 +488,7 @@ static const char *read_tag(const char *p, const char *end,
+ 		    strncasecmp(an, #field, alen) == 0) \
+ 			a = &t->field;
+ 		ATTR(rel) ATTR(href) ATTR(src) ATTR(as) ATTR(type)
+-		ATTR(media) ATTR(disabled)
++		ATTR(media) ATTR(disabled) ATTR(nomodule)
+ #undef ATTR
+ 		/* the first of a name counts */
+ 		if (a != NULL && !a->present)
+diff --git a/content/handlers/html/script.c b/content/handlers/html/script.c
+index 910670f..31ed7f7 100644
+--- a/content/handlers/html/script.c
++++ b/content/handlers/html/script.c
+@@ -88,6 +88,28 @@ static bool script_type_is_module(dom_string *type)
+ 		strncasecmp(dom_string_data(type), "module", 6) == 0;
+ }
+ 
++/**
++ * Whether a script is for browsers with no modules alone (VitaSurf): a
++ * classic one with nomodule. It is neither fetched nor run, as in every
++ * browser that has them, where it had been both: a page built for the two
++ * had its program sent, compiled and in part run twice.
++ */
++static bool script_is_legacy(dom_node *node)
++{
++	dom_string *type = NULL;
++	bool has = false;
++
++	if (dom_element_has_attribute(node, corestring_dom_nomodule,
++			&has) != DOM_NO_ERR || !has)
++		return false;
++	if (dom_element_get_attribute(node, corestring_dom_type, &type) ==
++			DOM_NO_ERR && type != NULL) {
++		has = !script_type_is_module(type);
++		dom_string_unref(type);
++	}
++	return has;
++}
++
+ /** The encoding of a script whose server names none: its charset attribute's,
+  * else its page's, and a module's is always UTF-8 (VitaSurf) */
+ static const char *script_charset(html_content *c, dom_node *node,
+@@ -678,7 +700,8 @@ void html_report_scripts(html_content *c)
+ 					if (dom_element_has_attribute(node,
+ 							corestring_dom_src,
+ 							&has) == DOM_NO_ERR &&
+-							has) {
++							has &&
++							!script_is_legacy(node)) {
+ 						in_dom++;
+ 					}
+ 					dom_node_unref(node);
+@@ -1869,6 +1892,12 @@ html_process_script(void *ctx, dom_node *node)
+ 		mimetype = dom_string_ref(corestring_dom_text_javascript);
+ 	}
+ 
++	if (script_is_legacy(node)) {
++		dom_string_unref(mimetype);
++		script_from_parser = false;
++		return DOM_HUBBUB_OK;
++	}
++
+ 	if (c->script_depth > 0) {
+ 		vita_log("script: the parser reached another script while "
+ 			 "%u was still running", c->script_depth);
+@@ -1972,6 +2001,9 @@ static bool script_runs_now(dom_node *node)
+ 			now = false;
+ 		dom_string_unref(type);
+ 	}
++	if (now && dom_element_has_attribute(node, corestring_dom_nomodule,
++			&flag) == DOM_NO_ERR && flag)
++		now = false;
+ 	if (now && dom_element_get_attribute(node, corestring_dom_src,
+ 			&src) == DOM_NO_ERR && src != NULL) {
+ 		dom_string_unref(src);
+diff --git a/utils/corestringlist.h b/utils/corestringlist.h
+index e5f1d78..16f30f3 100644
+--- a/utils/corestringlist.h
++++ b/utils/corestringlist.h
+@@ -239,6 +239,7 @@ CORESTRING_DOM_STRING(cuechange);
+ CORESTRING_DOM_STRING(data);
+ CORESTRING_DOM_STRING(dblclick);
+ CORESTRING_DOM_STRING(defer);
++CORESTRING_DOM_STRING(nomodule);
+ CORESTRING_DOM_STRING(DOMAttrModified);
+ CORESTRING_DOM_STRING(DOMNodeInserted);
+ CORESTRING_DOM_STRING(DOMNodeInsertedIntoDocument);

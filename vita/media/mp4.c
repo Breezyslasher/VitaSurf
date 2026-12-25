@@ -176,7 +176,10 @@ struct trk {
 	struct cursor cur;
 
 	/* fragments */
-	uint32_t trex_dur, trex_size, trex_flags;
+	uint32_t trex_desc, trex_dur, trex_size, trex_flags;
+	/* of a protected track, by the bit of its number less one: the
+	 * sample entries, and the moov's seig groups, that are clear */
+	uint32_t clear_entries, clear_groups;
 	struct frag_s *fs;
 	uint32_t n_fs, cap_fs, fs_pos;
 	uint64_t frag_dts;
@@ -731,17 +734,36 @@ static void parse_audio(struct trk *t, uint32_t fmt, struct bs *e)
 	}
 }
 
+static bool entry_protected(uint32_t fmt)
+{
+	return fmt == FOURCC('e', 'n', 'c', 'v') ||
+		fmt == FOURCC('e', 'n', 'c', 'a');
+}
+
 static void parse_stsd(struct trk *t, uint32_t handler, struct bs *b)
 {
-	struct bs e;
-	uint32_t fmt;
+	struct bs e, x;
+	uint32_t fmt, xf, n, i;
 
 	bs_skip(b, 4);
-	if (bs_u32(b) == 0) {
+	n = bs_u32(b);
+	if (n == 0) {
 		return;
 	}
 	if (!bs_box(b, &fmt, &e)) {
 		return;
+	}
+	/* A protected track may begin in the clear, with a sample entry of
+	 * its own for that (ISO/IEC 23001-7, 8.12): the protected one is what
+	 * the track is read by, and which are not is kept. */
+	t->clear_entries = entry_protected(fmt) ? 0 : 1;
+	for (i = 1; i < n && i < 32 && bs_box(b, &xf, &x); i++) {
+		if (!entry_protected(xf)) {
+			t->clear_entries |= 1u << i;
+		} else if (!entry_protected(fmt)) {
+			fmt = xf;
+			e = x;
+		}
 	}
 	if (handler == FOURCC('v', 'i', 'd', 'e')) {
 		t->info.kind = MK_VIDEO;
@@ -769,6 +791,47 @@ static void *read_table(struct bs *b, uint32_t n, uint32_t esize)
 	return p;
 }
 
+/*
+ * The groups of a seig sgpd box (ISO/IEC 23001-7, 6) whose samples are not
+ * encrypted, by the bit of their number less one, and the size of the IV
+ * each has in a senc all the same. One of another kind has none.
+ */
+static uint32_t parse_seig(struct bs *b, uint8_t iv_size[32])
+{
+	uint8_t v = bs_u8(b);
+	uint32_t def = 0, n, i, clear = 0;
+
+	bs_skip(b, 3);
+	if (bs_u32(b) != FOURCC('s', 'e', 'i', 'g')) {
+		return 0;
+	}
+	if (v == 1) {
+		def = bs_u32(b);
+	} else if (v >= 2) {
+		bs_skip(b, 4);	/* the group of a sample in none */
+	}
+	n = bs_u32(b);
+	for (i = 0; i < n && i < 32 && !b->err; i++) {
+		uint32_t len = v == 1 ? (def != 0 ? def : bs_u32(b)) : 20;
+		uint8_t is_protected, iv;
+
+		if (len < 20 || !bs_need(b, len)) {
+			break;
+		}
+		bs_skip(b, 2);
+		is_protected = bs_u8(b);
+		iv = bs_u8(b);
+		bs_skip(b, len - 4);
+		if (is_protected == 0) {
+			clear |= 1u << i;
+		}
+		if (iv_size != NULL) {
+			iv_size[i] = iv;
+		}
+	}
+	return clear;
+}
+
 /* A table that comes again takes the place of the one before it, whose
  * count goes with it at once: a second that could not be read had left
  * the first's count beside no table. */
@@ -782,6 +845,9 @@ static void parse_stbl(struct mp4_demux *d, struct trk *t, uint32_t handler,
 		switch (type) {
 		case FOURCC('s', 't', 's', 'd'):
 			parse_stsd(t, handler, &c);
+			break;
+		case FOURCC('s', 'g', 'p', 'd'):
+			t->clear_groups |= parse_seig(&c, NULL);
 			break;
 		case FOURCC('s', 't', 't', 's'):
 			bs_skip(&c, 4);
@@ -1062,9 +1128,9 @@ static void parse_mvex(struct mp4_demux *d, struct bs *b)
 
 			bs_skip(&c, 4);
 			id = bs_u32(&c);
-			bs_skip(&c, 4);	/* sample description index */
 			for (i = 0; i < d->n_trk; i++) {
 				if (d->trk[i].info.id == id) {
+					d->trk[i].trex_desc = bs_u32(&c);
 					d->trk[i].trex_dur = bs_u32(&c);
 					d->trk[i].trex_size = bs_u32(&c);
 					d->trk[i].trex_flags = bs_u32(&c);
@@ -1485,8 +1551,13 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 	 * each sample's IV and subsamples, read in step with the trun */
 	struct bs senc = { NULL, 0, 0, true };
 	uint32_t senc_flags = 0, senc_left = 0;
+	/* which of the samples are clear though the track is protected: all
+	 * of them, by the fragment's sample entry, or those of a seig group */
+	uint32_t desc = 0, total = 0, clear = 0, run_left = 0, group = 0;
+	struct bs groups = { NULL, 0, 0, true };
+	uint8_t groups_iv[32] = { 0 };
+	bool all_clear, senc_all = false;
 	uint8_t senc_iv = 0;
-	bool senc_box = false;
 	static const uint8_t piff_senc[16] = {
 		0xa2, 0x39, 0x4f, 0x52, 0x5a, 0x9b, 0x4f, 0x14,
 		0xa2, 0x44, 0x6c, 0x42, 0x7c, 0x64, 0x8d, 0xf4
@@ -1504,6 +1575,7 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 				return;
 			}
 			t = &d->trk[ti];
+			desc = t->trex_desc;
 			def_dur = t->trex_dur;
 			def_size = t->trex_size;
 			def_flags = t->trex_flags;
@@ -1514,7 +1586,7 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 			} else if (*data_end >= 0) {
 				base = *data_end;
 			}
-			if (tf_flags & 0x2) bs_skip(&c, 4);
+			if (tf_flags & 0x2) desc = bs_u32(&c);
 			if (tf_flags & 0x8) def_dur = bs_u32(&c);
 			if (tf_flags & 0x10) def_size = bs_u32(&c);
 			if (tf_flags & 0x20) def_flags = bs_u32(&c);
@@ -1526,36 +1598,48 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 			t->frag_dts_known = true;
 		} else if (type == FOURCC('s', 'e', 'n', 'c')) {
 			senc = c;
-			senc_box = true;
 		} else if (type == FOURCC('u', 'u', 'i', 'd') &&
 			   c.len >= 16 && memcmp(c.p, piff_senc, 16) == 0 &&
-			   !senc_box) {
+			   senc.err) {
 			senc = c;
 			senc.pos = 16;
-			senc_box = true;
+		} else if (type == FOURCC('t', 'r', 'u', 'n')) {
+			bs_skip(&c, 4);
+			total += bs_u32(&c);
+		} else if (type == FOURCC('s', 'g', 'p', 'd')) {
+			clear |= parse_seig(&c, groups_iv);
+		} else if (type == FOURCC('s', 'b', 'g', 'p')) {
+			uint8_t v = bs_u8(&c);
+
+			bs_skip(&c, 3);
+			if (bs_u32(&c) == FOURCC('s', 'e', 'i', 'g')) {
+				if (v == 1) bs_skip(&c, 4);
+				bs_skip(&c, 4);	/* the runs: to its end */
+				groups = c;
+			}
 		}
 	}
 	if (t == NULL) {
 		return;
 	}
-	if (t->info.crypt.scheme != 0) {
+	all_clear = desc >= 1 && desc <= 32 &&
+		(t->clear_entries >> (desc - 1) & 1) != 0;
+	if (!senc.err && t->info.crypt.scheme != 0) {
+		senc_flags = bs_u32(&senc) & 0xffffff;
 		senc_iv = t->info.crypt.iv_size;
-		if (senc_box && !senc.err) {
-			senc_flags = bs_u32(&senc) & 0xffffff;
-			if (senc_flags & 1) {
-				/* PIFF's override: AlgorithmID, IV size,
-				 * KID */
-				bs_skip(&senc, 3);
-				senc_iv = bs_u8(&senc);
-				bs_skip(&senc, 16);
-			}
-			senc_left = bs_u32(&senc);
-			if (senc.err || (senc_iv != 0 && senc_iv != 8 &&
-					 senc_iv != 16)) {
-				senc_left = 0;
-				senc.err = true;
-			}
+		if (senc_flags & 1) {
+			/* PIFF's override: AlgorithmID, IV size, KID */
+			bs_skip(&senc, 3);
+			senc_iv = bs_u8(&senc);
+			bs_skip(&senc, 16);
 		}
+		senc_left = bs_u32(&senc);
+		if (senc.err || (senc_iv != 0 && senc_iv != 8 &&
+				 senc_iv != 16)) {
+			senc_left = 0;
+		}
+		/* it is of every sample, or of the encrypted ones alone */
+		senc_all = senc_left == total;
 	}
 	*b = saved;
 	while (!b->err && bs_box(b, &type, &c)) {
@@ -1610,62 +1694,72 @@ static void parse_traf(struct moof_ctx *m, struct bs *b, const uint8_t *buf,
 				(t->info.kind != MK_VIDEO ||
 				 ((sflags >> 24) & 3) != 1);
 			if (t->info.crypt.scheme != 0 &&
-			    t->info.crypt.is_protected) {
-				/* A protected track may hold clear samples:
-				 * a senc box lists only the encrypted ones. */
-				if (senc_left > 0) {
-					s.encrypted = true;
-					senc_left--;
-					s.iv_size = senc_iv;
-					if (senc_iv > 0) {
-						if (bs_need(&senc, senc_iv)) {
-							memcpy(s.iv,
-							       senc.p + senc.pos,
-							       senc_iv);
-							senc.pos += senc_iv;
-						} else {
-							senc.err = true;
+			    t->info.crypt.is_protected && !all_clear) {
+				uint8_t clear_iv = 0;
+
+				/* encrypted: without its senc entry there
+				 * is no IV to decrypt it with, and it is
+				 * handed on as such for the error */
+				s.encrypted = true;
+				while (run_left == 0 && bs_left(&groups) >= 8) {
+					run_left = bs_u32(&groups);
+					group = bs_u32(&groups);
+				}
+				if (run_left > 0) {
+					run_left--;
+					if (group > 0x10000 &&
+					    group <= 0x10020) {
+						/* one of the fragment's */
+						s.encrypted = !(clear >>
+							(group - 0x10001) & 1);
+						clear_iv = groups_iv[group -
+							0x10001];
+					} else if (group > 0 && group <= 32) {
+						s.encrypted =
+							!(t->clear_groups >>
+							(group - 1) & 1);
+					}
+				}
+				if (!s.encrypted) {
+					if (senc_all && senc_left > 0) {
+						senc_left--;
+						bs_skip(&senc, clear_iv);
+						if (senc_flags & 2) {
+							bs_skip(&senc, bs_u16(
+								&senc) * 6u);
 						}
 					}
+				} else if (senc_left > 0) {
+					senc_left--;
+					s.iv_size = senc_iv;
+					if (senc_iv > 0 &&
+					    bs_need(&senc, senc_iv)) {
+						memcpy(s.iv, senc.p + senc.pos,
+						       senc_iv);
+						senc.pos += senc_iv;
+					}
 					if (senc_flags & 2) {
-						uint16_t ns;
+						uint16_t ns = bs_u16(&senc);
 
-						if (!bs_need(&senc, 2)) {
-							senc.err = true;
-						} else {
-							ns = bs_u16(&senc);
-							if (bs_need(&senc,
-								    (uint32_t)ns * 6)) {
-								s.subs = senc.p +
-									senc.pos;
-								s.n_subs = ns;
-								senc.pos +=
-								    (uint32_t)ns * 6;
-							} else {
-								senc.err = true;
-							}
+						if (bs_need(&senc,
+							    (uint32_t)ns * 6)) {
+							s.subs = senc.p +
+								senc.pos;
+							s.n_subs = ns;
+							senc.pos += (uint32_t)ns *
+								6;
 						}
 					}
 					if (senc.err) {
 						senc_left = 0;
 						s.iv_size = 0xff;
 					}
-				} else if (senc_box && senc.err) {
-					/* its senc box could not be read */
-					s.encrypted = true;
-					s.iv_size = 0xff;
-				} else if (senc_iv == 0) {
+				} else {
 					/* a constant IV needs no senc where
 					 * the whole sample is encrypted, as
 					 * cbcs audio is written */
-					s.encrypted = true;
-					s.iv_size = 0;
-				} else {
-					/* no senc box, or no entry left for
-					 * it: a clear sample of a protected
-					 * track */
-					s.encrypted = false;
-					s.iv_size = 0;
+					s.iv_size = t->info.crypt.iv_size == 0 ?
+						0 : 0xff;
 				}
 			}
 			if (buf != NULL && (off < 0 ||

@@ -1,0 +1,641 @@
+diff --git a/content/handlers/css/utils.h b/content/handlers/css/utils.h
+index e952edf..dbff9df 100644
+--- a/content/handlers/css/utils.h
++++ b/content/handlers/css/utils.h
+@@ -166,4 +166,60 @@ static inline int ns_expr_device_px(const css_computed_style *style,
+ 	return (int) (px * scale);
+ }
+ 
++/**
++ * A width or height as css_computed_width() and css_computed_height() give
++ * it, a calc() with them (VitaSurf), which those read as auto: in CSS pixels
++ * where it is a length, and as a percentage, whose number is not known here,
++ * where it has a share of the containing block in it.
++ *
++ * \param unit_len_ctx  Unit length conversion context, or NULL where what
++ *                      kind it is is all that is wanted
++ */
++static inline uint8_t ns_side_of(const css_computed_style *style,
++		const css_unit_ctx *unit_len_ctx,
++		uint8_t (*get)(const css_computed_style *, css_fixed *,
++			css_unit *),
++		uint8_t (*get_px)(const css_computed_style *,
++			const css_unit_ctx *, int, int *),
++		css_fixed *length, css_unit *unit)
++{
++	static const css_unit_ctx none;
++	uint8_t type = get(style, length, unit);
++	int none_of_it = 0, some_of_it = 0;
++
++	/* both sides' auto and set are the same numbers */
++	if (type != CSS_WIDTH_AUTO)
++		return type;
++	if (unit_len_ctx == NULL)
++		unit_len_ctx = &none;
++	if (get_px(style, unit_len_ctx, 0, &none_of_it) != CSS_WIDTH_SET)
++		return type;
++	get_px(style, unit_len_ctx, 1000, &some_of_it);
++	*length = 0;
++	*unit = CSS_UNIT_PCT;
++	if (none_of_it == some_of_it) {
++		*unit = CSS_UNIT_PX;
++		if (unit_len_ctx != &none)
++			*length = css_unit_device2css_px(INTTOFIX(none_of_it),
++					unit_len_ctx->device_dpi);
++	}
++	return CSS_WIDTH_SET;
++}
++
++static inline uint8_t ns_computed_width(const css_computed_style *style,
++		const css_unit_ctx *unit_len_ctx, css_fixed *length,
++		css_unit *unit)
++{
++	return ns_side_of(style, unit_len_ctx, css_computed_width,
++			css_computed_width_px, length, unit);
++}
++
++static inline uint8_t ns_computed_height(const css_computed_style *style,
++		const css_unit_ctx *unit_len_ctx, css_fixed *length,
++		css_unit *unit)
++{
++	return ns_side_of(style, unit_len_ctx, css_computed_height,
++			css_computed_height_px, length, unit);
++}
++
+ #endif
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index fb3f779..62fca1b 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -45,6 +45,7 @@
+ #include "utils/utils.h"
+ #include "netsurf/misc.h"
+ #include "css/select.h"
++#include "css/utils.h"
+ #include "desktop/gui_internal.h"
+ 
+ #include "netsurf/mouse.h"
+@@ -7010,8 +7011,8 @@ static void restyle_replace_dim(struct box *box, dom_node *n)
+ 	if (box->style == NULL || !restyle_is_image(box, n) ||
+ 			(box->flags & IMG_WAITING))
+ 		return;
+-	wtype = css_computed_width(box->style, &value, &wunit);
+-	htype = css_computed_height(box->style, &value, &hunit);
++	wtype = ns_computed_width(box->style, NULL, &value, &wunit);
++	htype = ns_computed_height(box->style, NULL, &value, &hunit);
+ 	if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT &&
+ 			htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT)
+ 		box->flags |= REPLACE_DIM;
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index 0f2e8d5..f614a09 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -1315,9 +1315,9 @@ void box_image_dim(struct box *box)
+ 	css_unit wunit = CSS_UNIT_PX;
+ 	css_unit hunit = CSS_UNIT_PX;
+ 
+-	if (css_computed_width(box->style, &value, &wunit) == CSS_WIDTH_SET &&
++	if (ns_computed_width(box->style, NULL, &value, &wunit) == CSS_WIDTH_SET &&
+ 			wunit != CSS_UNIT_PCT &&
+-			css_computed_height(box->style, &value, &hunit) ==
++			ns_computed_height(box->style, NULL, &value, &hunit) ==
+ 				CSS_HEIGHT_SET &&
+ 			hunit != CSS_UNIT_PCT)
+ 		box->flags |= REPLACE_DIM;
+@@ -4540,8 +4540,8 @@ box_svg(dom_node *n,
+ 	content->own_picture = NULL;
+ 	nsurl_unref(url);
+ 
+-	wtype = css_computed_width(box->style, &value, &wunit);
+-	htype = css_computed_height(box->style, &value, &hunit);
++	wtype = ns_computed_width(box->style, NULL, &value, &wunit);
++	htype = ns_computed_height(box->style, NULL, &value, &hunit);
+ 
+ 	if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT &&
+ 	    htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT) {
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 94889f2..6f26284 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -72,6 +72,7 @@
+ #include "html/webfont.h"
+ #include "html/dom_event.h"
+ #include "css/select.h"
++#include "css/utils.h"
+ #include "html/css.h"
+ #include "html/preload.h"
+ #include "html/object.h"
+@@ -6005,7 +6006,7 @@ static bool html_reflow_partial(html_content *c, struct box *box,
+  * on the Vita twice a second while its video played. Under a grid it is
+  * still the whole layout.
+  */
+-static bool html_abs_alone(const struct box *a)
++static bool html_abs_alone(const css_unit_ctx *ctx, const struct box *a)
+ {
+ 	const struct box *p = a->parent;
+ 
+@@ -6021,16 +6022,16 @@ static bool html_abs_alone(const struct box *a)
+ 		if (g->flags & GRID_CONTAINER)
+ 			return false;
+ 	if (p->type == BOX_FLEX || p->type == BOX_INLINE_FLEX) {
+-		css_fixed v = 0;
+-		css_unit u = CSS_UNIT_PX;
+-		bool x = css_computed_left(a->style, &v, &u) !=
+-				CSS_LEFT_AUTO ||
+-			css_computed_right(a->style, &v, &u) !=
+-				CSS_RIGHT_AUTO;
+-		bool y = css_computed_top(a->style, &v, &u) !=
+-				CSS_TOP_AUTO ||
+-			css_computed_bottom(a->style, &v, &u) !=
+-				CSS_BOTTOM_AUTO;
++		/* a calc() is an inset too, which the px readers say */
++		int v;
++		bool x = css_computed_left_px(a->style, ctx, 0, &v) ==
++				CSS_LEFT_SET ||
++			css_computed_right_px(a->style, ctx, 0, &v) ==
++				CSS_RIGHT_SET;
++		bool y = css_computed_top_px(a->style, ctx, 0, &v) ==
++				CSS_TOP_SET ||
++			css_computed_bottom_px(a->style, ctx, 0, &v) ==
++				CSS_BOTTOM_SET;
+ 
+ 		if (!x || !y)
+ 			return false;
+@@ -6055,10 +6056,10 @@ static bool html_abs_root_merge(html_content *c, dom_node *node,
+ 	(void) c;
+ 	if (b == NULL)
+ 		return false;
+-	if (self != NULL && b == self && html_abs_alone(b))
++	if (self != NULL && b == self && html_abs_alone(&c->unit_len_ctx, b))
+ 		a = b;
+ 	else for (a = b->parent; a != NULL; a = a->parent)
+-		if (html_abs_alone(a))
++		if (html_abs_alone(&c->unit_len_ctx, a))
+ 			break;
+ 	if (a == NULL)
+ 		return false;
+@@ -6085,7 +6086,7 @@ static bool html_abs_root_merge(html_content *c, dom_node *node,
+ 	for (x = (*root)->parent; x != NULL; x = x->parent) {
+ 		struct box *y;
+ 
+-		if (!html_abs_alone(x))
++		if (!html_abs_alone(&c->unit_len_ctx, x))
+ 			continue;
+ 		for (y = a->parent; y != NULL; y = y->parent)
+ 			if (y == x) {
+@@ -9204,8 +9205,8 @@ static bool html_canvas_sizes(struct box *box)
+ 	css_fixed v = 0;
+ 	css_unit u = CSS_UNIT_PX;
+ 
+-	if (box->style == NULL || (css_computed_width(box->style, &v, &u) ==
+-			CSS_WIDTH_SET && css_computed_height(box->style, &v,
++	if (box->style == NULL || (ns_computed_width(box->style, NULL, &v, &u) ==
++			CSS_WIDTH_SET && ns_computed_height(box->style, NULL, &v,
+ 			&u) == CSS_HEIGHT_SET))
+ 		return false;
+ 	for (; box != NULL; box = box->parent)
+diff --git a/content/handlers/html/layout.c b/content/handlers/html/layout.c
+index 3b7dc3b..73c1408 100644
+--- a/content/handlers/html/layout.c
++++ b/content/handlers/html/layout.c
+@@ -2595,7 +2595,7 @@ static void layout_minmax_block(
+ 		int gap = 0;
+ 
+ 		if (css_computed_column_gap_px(block->style,
+-				&content->unit_len_ctx, -1, &gap) ==
++				&content->unit_len_ctx, 0, &gap) ==
+ 				CSS_COLUMN_GAP_SET && gap > 0) {
+ 			max += gap * (flex_items - 1);
+ 			if (css_computed_flex_wrap(block->style) ==
+@@ -2626,7 +2626,7 @@ static void layout_minmax_block(
+ 			if (count > 32)
+ 				count = 32;
+ 			if (css_computed_column_gap_px(block->style,
+-					&content->unit_len_ctx, -1, &gap) !=
++					&content->unit_len_ctx, 0, &gap) !=
+ 					CSS_COLUMN_GAP_SET) {
+ 				gap = FIXTOINT(css_unit_len2device_px(
+ 						block->style,
+@@ -3683,7 +3683,7 @@ static void layout_block_add_scrollbar(struct box *box, int which)
+ 		enum css_height_e htype;
+ 		css_fixed height = 0;
+ 		css_unit hunit = CSS_UNIT_PX;
+-		htype = css_computed_height(box->style, &height, &hunit);
++		htype = ns_computed_height(box->style, NULL, &height, &hunit);
+ 
+ 		if (which == RIGHT && box->width != AUTO &&
+ 				htype == CSS_HEIGHT_SET &&
+@@ -4314,7 +4314,7 @@ bool layout_table(
+ 		table_width = auto_width = given_width;
+ 
+ 	/* Find any table height specified within CSS/HTML */
+-	htype = css_computed_height(style, &value, &unit);
++	htype = ns_computed_height(style, &content->unit_len_ctx, &value, &unit);
+ 	sized = css_computed_height_px(style, &content->unit_len_ctx, 0,
+ 			&i_height) == CSS_HEIGHT_SET;
+ 	if (htype == CSS_HEIGHT_SET) {
+@@ -4355,8 +4355,8 @@ bool layout_table(
+ 					containing_block->style != NULL) {
+ 				css_fixed ignored = 0;
+ 
+-				htype = css_computed_height(
+-						containing_block->style,
++				htype = ns_computed_height(
++						containing_block->style, NULL,
+ 						&ignored, &unit);
+ 			}
+ 
+@@ -4372,8 +4372,10 @@ bool layout_table(
+ 				/* Table is absolutely positioned or its
+ 				 * containing block has a valid specified
+ 				 * height. (CSS 2.1 Section 10.5) */
+-				min_height = FPCT_OF_INT_TOINT(value,
+-						containing_block->height);
++				css_computed_height_px(style,
++						&content->unit_len_ctx,
++						containing_block->height,
++						&min_height);
+ 			}
+ 		} else {
+ 			/* This is the minimum height for the table
+@@ -4465,7 +4467,7 @@ bool layout_table(
+ 		for (row = row_group->children; row;
+ 				row = row->next, ri++, left--) {
+ 			rows[ri].row = row;
+-			htype = css_computed_height(row->style, &value, &unit);
++			htype = ns_computed_height(row->style, &content->unit_len_ctx, &value, &unit);
+ 			if (htype == CSS_HEIGHT_SET && unit != CSS_UNIT_PCT) {
+ 				rows[ri].h = FIXTOINT(css_unit_len2device_px(
+ 						row->style,
+@@ -4492,7 +4494,7 @@ bool layout_table(
+ 				c->cached_place_below_level = 0;
+ 
+ 				c->height = AUTO;
+-				htype = css_computed_height(c->style,
++				htype = ns_computed_height(c->style, &content->unit_len_ctx,
+ 						&value, &unit);
+ 				within = layout_measured_cell;
+ 				layout_measured_cell = (sized ||
+@@ -4517,7 +4519,7 @@ bool layout_table(
+ 						c->padding[BOTTOM] +
+ 						c->border[BOTTOM].width;
+ 
+-				htype = css_computed_height(c->style,
++				htype = ns_computed_height(c->style, &content->unit_len_ctx,
+ 						&value, &unit);
+ 				if (htype == CSS_HEIGHT_SET &&
+ 						unit != CSS_UNIT_PCT) {
+@@ -4659,7 +4661,7 @@ bool layout_table(
+ 						c->border[LEFT].width;
+ 				c->y = c->border[TOP].width;
+ 
+-				htype = css_computed_height(c->style,
++				htype = ns_computed_height(c->style, &content->unit_len_ctx,
+ 						&value, &unit);
+ 				room = full - c->border[TOP].width -
+ 						c->padding[TOP] -
+@@ -6472,6 +6474,16 @@ static int layout_line_raise(struct line_state *l, struct line_inline *in,
+ 		layout_line_metrics(l, in);
+ 		return height - in->below - asc;
+ 	case CSS_VERTICAL_ALIGN_SET:
++		/* a calc() is said to be a length of 0 */
++		if (value == 0) {
++			int px = 0;
++
++			css_computed_vertical_align_px(style,
++					&l->content->unit_len_ctx, line_height(
++						&l->content->unit_len_ctx,
++						style), &px);
++			return px;
++		}
+ 		return FIXTOINT(unit == CSS_UNIT_PCT ?
+ 				FDIV(FMUL(value, INTTOFIX(line_height(
+ 					&l->content->unit_len_ctx, style))),
+@@ -8019,7 +8031,8 @@ static bool layout_vertical(struct box *box, int viewport_height,
+ 		css_fixed len = 0;
+ 		css_unit unit = CSS_UNIT_PX;
+ 
+-		width_auto = css_computed_width(box->style, &len, &unit) !=
++		width_auto = ns_computed_width(box->style,
++				&content->unit_len_ctx, &len, &unit) !=
+ 				CSS_WIDTH_SET;
+ 	}
+ 
+@@ -10932,22 +10945,27 @@ static struct layout_moved {
+  * when what it is in moves: not one with no offset that way, which is
+  * where it would be in the flow (VitaSurf).
+  */
+-static bool layout_fixed_axes(const struct box *box, bool *x, bool *y)
++static bool layout_fixed_axes(const css_unit_ctx *unit_len_ctx,
++		const struct box *box, bool *x, bool *y)
+ {
+-	css_fixed v = 0;
+-	css_unit u = CSS_UNIT_PX;
++	int v;
+ 
+ 	*x = *y = false;
+ 	if (box->style == NULL || (box->flags & ANCHORED) ||
+ 			css_computed_position(box->style) !=
+ 					CSS_POSITION_FIXED)
+ 		return false;
+-	*x = css_computed_left(box->style, &v, &u) == CSS_LEFT_SET ||
+-			css_computed_right(box->style, &v, &u) ==
+-					CSS_RIGHT_SET;
+-	*y = css_computed_top(box->style, &v, &u) == CSS_TOP_SET ||
+-			css_computed_bottom(box->style, &v, &u) ==
+-					CSS_BOTTOM_SET;
++	/* by the px readers: a calc() is read as auto by the others, and
++	 * merriam-webster.com's bar, top: calc(57px + var(--banner)), moved
++	 * with what it is in */
++	*x = css_computed_left_px(box->style, unit_len_ctx, 0, &v) ==
++					CSS_LEFT_SET ||
++			css_computed_right_px(box->style, unit_len_ctx, 0,
++					&v) == CSS_RIGHT_SET;
++	*y = css_computed_top_px(box->style, unit_len_ctx, 0, &v) ==
++					CSS_TOP_SET ||
++			css_computed_bottom_px(box->style, unit_len_ctx, 0,
++					&v) == CSS_BOTTOM_SET;
+ 	return *x || *y;
+ }
+ 
+@@ -11006,7 +11024,7 @@ layout_position_relative(
+ 		/* a fixed box stays where the viewport has it, and what is in
+ 		 * it is moved by none of what is around it either */
+ 		layout_moved = moved;
+-		if (layout_fixed_axes(box, &held_x, &held_y)) {
++		if (layout_fixed_axes(unit_len_ctx, box, &held_x, &held_y)) {
+ 			bool top = nscss_top_layer_rank(box->node) > 0;
+ 
+ 			if (held_x) {
+@@ -11094,7 +11112,7 @@ layout_position_relative(
+ 			struct box *b;
+ 			for (b = box->next; b && b != box->inline_end;
+ 					b = b->next) {
+-				layout_fixed_axes(b, &held_x, &held_y);
++				layout_fixed_axes(unit_len_ctx, b, &held_x, &held_y);
+ 				layout_walk_add(b, held_x ? 0 : x,
+ 						held_y ? 0 : y);
+ 			}
+diff --git a/content/handlers/html/layout_anchor.c b/content/handlers/html/layout_anchor.c
+index b011a1e..8178ff2 100644
+--- a/content/handlers/html/layout_anchor.c
++++ b/content/handlers/html/layout_anchor.c
+@@ -191,11 +191,11 @@ static bool anchor_wanted(const struct box *b)
+ 			CSS_JUSTIFY_SELF_ANCHOR_CENTER)
+ 		return true;
+ 	if ((css_computed_anchor_width(b->style, &s) == CSS_ANCHOR_WIDTH_SET &&
+-			css_computed_width(b->style, &l, &u) ==
++			ns_computed_width(b->style, NULL, &l, &u) ==
+ 				CSS_WIDTH_AUTO) ||
+ 	    (css_computed_anchor_height(b->style, &s) ==
+ 			CSS_ANCHOR_HEIGHT_SET &&
+-			css_computed_height(b->style, &l, &u) ==
++			ns_computed_height(b->style, NULL, &l, &u) ==
+ 				CSS_HEIGHT_AUTO))
+ 		return true;
+ 	return false;
+@@ -734,7 +734,7 @@ static void anchor_relayout(html_content *content, struct box *b)
+ 	css_fixed l = 0;
+ 	css_unit u = CSS_UNIT_PX;
+ 
+-	if (css_computed_height(b->style, &l, &u) == CSS_HEIGHT_AUTO)
++	if (ns_computed_height(b->style, NULL, &l, &u) == CSS_HEIGHT_AUTO)
+ 		b->height = AUTO;
+ 	switch (b->type) {
+ 	case BOX_BLOCK:
+@@ -978,7 +978,7 @@ static bool anchor_place(struct anchor_ctx *a, struct box *b,
+ 			css_unit u = CSS_UNIT_PX;
+ 
+ 			if (room > 0 && br.w + ml + mr > room &&
+-					css_computed_width(b->style, &l, &u) ==
++					ns_computed_width(b->style, NULL, &l, &u) ==
+ 						CSS_WIDTH_AUTO) {
+ 				int w = room - ml - mr - b->padding[LEFT] -
+ 						b->padding[RIGHT] -
+@@ -1077,7 +1077,7 @@ static bool anchor_box(struct anchor_ctx *a, struct box *b)
+ 	e.def = own.def;
+ 
+ 	/* its size first: anchor-size() in width and height */
+-	if (css_computed_width(b->style, &l, &u) == CSS_WIDTH_AUTO &&
++	if (ns_computed_width(b->style, NULL, &l, &u) == CSS_WIDTH_AUTO &&
+ 			css_computed_anchor_width(b->style, &s) ==
+ 				CSS_ANCHOR_WIDTH_SET && s != NULL) {
+ 		e.vertical = false;
+@@ -1095,7 +1095,7 @@ static bool anchor_box(struct anchor_ctx *a, struct box *b)
+ 			}
+ 		}
+ 	}
+-	if (css_computed_height(b->style, &l, &u) == CSS_HEIGHT_AUTO &&
++	if (ns_computed_height(b->style, NULL, &l, &u) == CSS_HEIGHT_AUTO &&
+ 			css_computed_anchor_height(b->style, &s) ==
+ 				CSS_ANCHOR_HEIGHT_SET && s != NULL) {
+ 		e.vertical = true;
+diff --git a/content/handlers/html/layout_flex.c b/content/handlers/html/layout_flex.c
+index 4d1be4a..8d3924d 100644
+--- a/content/handlers/html/layout_flex.c
++++ b/content/handlers/html/layout_flex.c
+@@ -193,28 +193,34 @@ static struct flex_ctx *layout_flex_ctx__create(
+ 		ctx->main_reversed = !ctx->main_reversed;
+ 	}
+ 
+-	/*
+-	 * gap (VitaSurf). column-gap runs between items in a row and
+-	 * between the columns of a column container, row-gap the other
+-	 * way about. A percentage would need the container's size, which
+-	 * is not settled yet; it reads as no gap.
+-	 */
+-	{
+-		int col = 0, row = 0;
+-
+-		css_computed_column_gap_px(flex->style, ctx->unit_len_ctx,
+-				-1, &col);
+-		css_computed_row_gap_px(flex->style, ctx->unit_len_ctx,
+-				-1, &row);
+-		ctx->main_gap = ctx->horizontal ? col : row;
+-		ctx->cross_gap = ctx->horizontal ? row : col;
+-		if (ctx->main_gap < 0) ctx->main_gap = 0;
+-		if (ctx->cross_gap < 0) ctx->cross_gap = 0;
+-	}
+-
+ 	return ctx;
+ }
+ 
++/**
++ * Find the gaps between items and between lines (VitaSurf).
++ *
++ * column-gap runs between items in a row and between the columns of a column
++ * container, row-gap the other way about. A percentage is of the container's
++ * content box, and of nothing where that is not known.
++ *
++ * \param[in] ctx     Flex layout context.
++ * \param[in] width   The container's width.
++ * \param[in] height  The container's height, or AUTO.
++ */
++static void layout_flex__find_gaps(struct flex_ctx *ctx, int width, int height)
++{
++	const css_computed_style *style = ctx->flex->style;
++	int col = 0, row = 0;
++
++	css_computed_column_gap_px(style, ctx->unit_len_ctx,
++			width < 0 || width == UNKNOWN_WIDTH ? 0 : width,
++			&col);
++	css_computed_row_gap_px(style, ctx->unit_len_ctx,
++			max(height, 0), &row);
++	ctx->main_gap = max(ctx->horizontal ? col : row, 0);
++	ctx->cross_gap = max(ctx->horizontal ? row : col, 0);
++}
++
+ /**
+  * Find box side representing the start of flex container in main direction.
+  *
+@@ -578,7 +584,7 @@ static inline bool layout_flex__base_and_main_sizes(
+ 			css_fixed v = 0;
+ 			css_unit u = CSS_UNIT_PX;
+ 
+-			if (css_computed_height(b->style, &v, &u) ==
++			if (ns_computed_height(b->style, NULL, &v, &u) ==
+ 					CSS_HEIGHT_SET &&
+ 					!layout_measure_kept(b, b->width,
+ 						&content_h)) {
+@@ -690,7 +696,7 @@ static inline bool layout_flex__base_and_main_sizes(
+ 					if (sum && kids > 1 &&
+ 							css_computed_column_gap_px(
+ 							b->style, ctx->unit_len_ctx,
+-							-1, &cgap) ==
++							0, &cgap) ==
+ 							CSS_COLUMN_GAP_SET &&
+ 							cgap > 0)
+ 						least += cgap * (kids - 1);
+@@ -784,7 +790,7 @@ static int layout_flex__content_height(const struct box *b)
+ 	/* a min-height or max-height made the laid-out height other than
+ 	 * the content's too: an empty item of min-height 50px had a
+ 	 * content basis of 50 (VitaSurf) */
+-	if (css_computed_height(b->style, &v, &u) != CSS_HEIGHT_SET &&
++	if (ns_computed_height(b->style, NULL, &v, &u) != CSS_HEIGHT_SET &&
+ 			(css_computed_min_height(b->style, &v, &u) !=
+ 				CSS_MIN_HEIGHT_SET || v <= 0 ||
+ 			 css_computed_min_height_is_auto(b->style)) &&
+@@ -2380,6 +2386,8 @@ bool layout_flex(struct box *flex, int available_width,
+ 			ctx->available_main = layout_height;
+ 			ctx->available_cross = available_width;
+ 		}
++		layout_flex__find_gaps(ctx, available_width,
++				ctx->flex->height);
+ 	}
+ 
+ 	NSLOG(flex, DEEPDEBUG, "box %p: available_main: %i",
+diff --git a/content/handlers/html/layout_grid.c b/content/handlers/html/layout_grid.c
+index c3a950f..5c21360 100644
+--- a/content/handlers/html/layout_grid.c
++++ b/content/handlers/html/layout_grid.c
+@@ -1174,13 +1174,13 @@ static int grid_item_min_contribution(const struct grid_ctx *ctx,
+ 	if (b->style == NULL)
+ 		return minc;
+ 	if (horizontal) {
+-		pref_auto = css_computed_width(b->style, &len, &unit) ==
++		pref_auto = ns_computed_width(b->style, NULL, &len, &unit) ==
+ 				CSS_WIDTH_AUTO || unit == CSS_UNIT_PCT;
+ 		min_auto = css_computed_min_width_is_auto(b->style);
+ 		delta = lh__delta_outer_width(b);
+ 		outer = (it->min_width > 0 ? it->min_width : 0) + delta;
+ 	} else {
+-		pref_auto = css_computed_height(b->style, &len, &unit) ==
++		pref_auto = ns_computed_height(b->style, NULL, &len, &unit) ==
+ 				CSS_HEIGHT_AUTO || unit == CSS_UNIT_PCT;
+ 		min_auto = css_computed_min_height_is_auto(b->style);
+ 		delta = lh__delta_outer_height(b);
+@@ -2858,7 +2858,7 @@ static int grid_gap(const struct grid_ctx *ctx, css_len_px_func get,
+ 	int gap = 0;
+ 
+ 	if (get(ctx->grid->style, ctx->unit_len_ctx,
+-			axis_avail == AUTO ? -1 : axis_avail, &gap) !=
++			max(axis_avail, 0), &gap) !=
+ 			CSS_COLUMN_GAP_SET) {
+ 		return 0; /* normal: no gap between grid tracks */
+ 	}
+@@ -3467,7 +3467,7 @@ bool layout_grid(struct box *grid, int available_width,
+ 	if (grid_measuring == 0)
+ 		grid_keep_used(&ctx);
+ 
+-	/* percentage rows were auto while the grid's height was not known;
++	/* percentage rows, and gaps between them, were auto while the grid's height was not known;
+ 	 * now it is, they are laid out again against it, the grid keeping
+ 	 * that height (CSS Grid 12.1, as Chromium does) (VitaSurf): "auto
+ 	 * 20%" under content 50px high is rows of 40 and 10, where they had
+@@ -3479,6 +3479,10 @@ bool layout_grid(struct box *grid, int available_width,
+ 		for (i = 0; i < ctx.n_rows; i++)
+ 			if (ctx.rows[i].pct_auto)
+ 				pct = true;
++		if (ctx.n_rows > 1 && ctx.row_gap != grid_gap(&ctx,
++				css_computed_row_gap_px, grid->height) &&
++				sub == NULL)
++			pct = true;
+ 		if (pct) {
+ 			int h = grid->height;
+ 
+diff --git a/content/handlers/html/layout_internal.h b/content/handlers/html/layout_internal.h
+index 580432a..2a6619f 100644
+--- a/content/handlers/html/layout_internal.h
++++ b/content/handlers/html/layout_internal.h
+@@ -24,6 +24,7 @@
+ #ifndef NETSURF_HTML_LAYOUT_INTERNAL_H
+ #define NETSURF_HTML_LAYOUT_INTERNAL_H
+ 
++#include "css/utils.h"
+ #include "html/form_internal.h"
+ 
+ #define AUTO INT_MIN
+@@ -299,6 +300,8 @@ static inline bool lh__box_is_multicol(const struct box *b)
+ 	int32_t count = 0;
+ 	css_fixed len = 0;
+ 	css_unit unit = CSS_UNIT_PX;
++	static const css_unit_ctx none;
++	int px = 0;
+ 
+ 	if (b->type != BOX_BLOCK || b->style == NULL || b->object != NULL ||
+ 			(b->flags & IFRAME) || b->gadget != NULL)
+@@ -306,6 +309,9 @@ static inline bool lh__box_is_multicol(const struct box *b)
+ 	return (css_computed_column_count(b->style, &count) ==
+ 			CSS_COLUMN_COUNT_SET && count > 1) ||
+ 	       css_computed_column_width(b->style, &len, &unit) ==
++			CSS_COLUMN_WIDTH_SET ||
++	       /* a calc(), which that does not say */
++	       css_computed_column_width_px(b->style, &none, 0, &px) ==
+ 			CSS_COLUMN_WIDTH_SET;
+ }
+ 
+@@ -951,7 +957,7 @@ static inline void layout_ratio_mark(struct box *box)
+ 	if (box->style != NULL && box->height != AUTO &&
+ 	    css_computed_aspect_ratio(box->style, &ar_w, &ar_h) ==
+ 			CSS_ASPECT_RATIO_SET &&
+-	    css_computed_height(box->style, &len, &unit) == CSS_HEIGHT_AUTO)
++	    ns_computed_height(box->style, NULL, &len, &unit) == CSS_HEIGHT_AUTO)
+ 		box->flags |= RATIO_HEIGHT;
+ 	else
+ 		box->flags &= ~RATIO_HEIGHT;
+diff --git a/content/handlers/html/layout_multicol.c b/content/handlers/html/layout_multicol.c
+index 850b582..6472f1d 100644
+--- a/content/handlers/html/layout_multicol.c
++++ b/content/handlers/html/layout_multicol.c
+@@ -401,7 +401,7 @@ static void multicol_shrink(struct box *b)
+ 		css_fixed len = 0;
+ 		css_unit unit = CSS_UNIT_PX;
+ 
+-		if (css_computed_height(b->style, &len, &unit) ==
++		if (ns_computed_height(b->style, NULL, &len, &unit) ==
+ 				CSS_HEIGHT_SET)
+ 			return;
+ 	}
+@@ -476,10 +476,10 @@ static bool multicol_span(struct box *box, struct box *c, int y,
+ 		css_fixed len = 0;
+ 		css_unit unit = CSS_UNIT_PX;
+ 		int old_h = c->height;
+-		bool fixed_h = css_computed_height(c->style, &len, &unit) ==
++		bool fixed_h = ns_computed_height(c->style, NULL, &len, &unit) ==
+ 				CSS_HEIGHT_SET && unit != CSS_UNIT_PCT;
+ 
+-		if (css_computed_width(c->style, &len, &unit) ==
++		if (ns_computed_width(c->style, NULL, &len, &unit) ==
+ 				CSS_WIDTH_AUTO) {
+ 			c->width = box->width - c->margin[LEFT] -
+ 					c->margin[RIGHT] -

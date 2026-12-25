@@ -1,0 +1,105 @@
+diff --git a/content/handlers/css/select.c b/content/handlers/css/select.c
+index c999ed3..bb08ee8 100644
+--- a/content/handlers/css/select.c
++++ b/content/handlers/css/select.c
+@@ -870,11 +870,11 @@ static dom_string *slot_named(dom_node *node, const char *attr)
+ 
+ /*
+  * The slot an element is in (VitaSurf): the first in the shadow tree of its
+- * parent that has the name its slot attribute asks for.
++ * parent that has the name its slot attribute asks for, or NULL. The tree
++ * holds it.
+  */
+-static css_error node_slot(void *pw, void *node, void **slot)
++static dom_node *slot_of(dom_node *node)
+ {
+-	nscss_select_ctx *ctx = pw;
+ 	dom_document_fragment *root = NULL;
+ 	dom_node *parent = NULL, *n, *next;
+ 	dom_string *want, *name;
+@@ -882,18 +882,13 @@ static css_error node_slot(void *pw, void *node, void **slot)
+ 	dom_node_type type;
+ 	bool is;
+ 
+-	if (ctx->slotted == node) {
+-		*slot = ctx->slot;
+-		return CSS_OK;
+-	}
+-	*slot = NULL;
+ 	if (dom_node_get_parent_node(node, &parent) != DOM_NO_ERR ||
+ 			parent == NULL)
+-		return CSS_OK;
++		return NULL;
+ 	dom_node_unref(parent);
+ 	if (dom_node_get_node_type(parent, &type) != DOM_NO_ERR ||
+ 			type != DOM_ELEMENT_NODE)
+-		return CSS_OK;
++		return NULL;
+ 	if (dom_element_get_shadow_root((dom_element *) parent, &root) !=
+ 			DOM_NO_ERR || root == NULL)
+ 		root = NULL;
+@@ -935,10 +930,19 @@ static css_error node_slot(void *pw, void *node, void **slot)
+ 			dom_string_unref(want);
+ 		dom_node_unref((dom_node *) root);
+ 	}
+-	/* the tree holds it */
+-	ctx->slotted = node;
+-	ctx->slot = found;
+-	*slot = found;
++	return found;
++}
++
++/* the slot an element is in, the last answer kept for one selection */
++static css_error node_slot(void *pw, void *node, void **slot)
++{
++	nscss_select_ctx *ctx = pw;
++
++	if (ctx->slotted != node) {
++		ctx->slot = slot_of(node);
++		ctx->slotted = node;
++	}
++	*slot = ctx->slot;
+ 	return CSS_OK;
+ }
+ 
+@@ -2733,9 +2737,13 @@ bool nscss_set_dynamic(enum nscss_dynamic which, dom_node *node,
+ 	dynamic[which].n = 0;
+ 
+ 	/* up through the shadow roots on the way, to their hosts, as
+-	   :hover and :focus-within reach in a browser (VitaSurf) */
++	   :hover and :focus-within reach in a browser (VitaSurf), and from
++	   what is in a slot through the tree that is in: rottentomatoes.com
++	   outlines its search field by the group its slot is in */
+ 	{
+ 		bool crossed = false;
++		unsigned slots = 0;	/* trees come into by a slot */
++		dom_node *slot;
+ 
+ 		for (n = node != NULL ? dom_node_ref(node) : NULL;
+ 				n != NULL; ) {
+@@ -2751,7 +2759,11 @@ bool nscss_set_dynamic(enum nscss_dynamic which, dom_node *node,
+ 						&host);
+ 				dom_node_unref(n);
+ 				n = (dom_node *) host;
+-				crossed = true;
++				/* a host whose own child it is, in one of its
++				 * slots, does not have the focus itself */
++				crossed = slots == 0;
++				if (slots > 0)
++					slots--;
+ 				continue;
+ 			}
+ 			if (type != DOM_ELEMENT_NODE ||
+@@ -2763,6 +2775,12 @@ bool nscss_set_dynamic(enum nscss_dynamic which, dom_node *node,
+ 			dynamic[which].host[dynamic[which].n] = crossed;
+ 			dynamic[which].chain[dynamic[which].n++] = n;
+ 			crossed = false;
++			slot = slot_of(n);
++			if (slot != NULL) {
++				slots++;
++				n = dom_node_ref(slot);
++				continue;
++			}
+ 			if (dom_node_get_parent_node(n, &parent) !=
+ 					DOM_NO_ERR)
+ 				parent = NULL;

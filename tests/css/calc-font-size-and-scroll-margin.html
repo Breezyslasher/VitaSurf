@@ -1,0 +1,24 @@
+<!doctype html>
+<!-- A percentage in the arithmetic of a font size is of the parent's, and a scroll-margin may be a calc(). -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>#p{font:20px/1 serif}h3{margin:0}#sp{height:3000px}#t{scroll-margin-top:calc(var(--h,50px) + 1em);font-size:10px}</style><div id=p><div id=e>x</div></div><div id=sp></div><div id=t>t</div><div id=sp></div><script>
+addEventListener('load',function(){['calc(300% + 2px)','calc(100% + 7px)','clamp(12px, 50% + 7px, 90px)','max(80%, 14px)','min(200%, 30px)','calc(1em + 10%)','calc(1rem + 7px)','calc(var(--q,50%)*3)','calc(10% - 9px)','calc(133.3% + 0px)','clamp(1rem, 0.5rem + 80%, 3rem)'].forEach(function(v){e.style.fontSize='';e.style.fontSize=v;var c=getComputedStyle(e);note(''+v+' '+(+parseFloat(c.fontSize).toFixed(1)))});
+t.scrollIntoView();note('siv '+Math.round(t.getBoundingClientRect().top));
+scrollTo(0,0);location.hash='t';setTimeout(function(){note('hash '+Math.round(t.getBoundingClientRect().top))},500)})</script>
+<script>onload=function(){var tries=0,want=[
+ "calc(300% + 2px) 62",
+ "calc(100% + 7px) 27",
+ "clamp(12px, 50% + 7px, 90px) 17",
+ "max(80%, 14px) 16",
+ "min(200%, 30px) 30",
+ "calc(1em + 10%) 22",
+ "calc(1rem + 7px) 23",
+ "calc(var(--q,50%)*3) 30",
+ "calc(10% - 9px) 0",
+ "calc(133.3% + 0px) 26.7",
+ "clamp(1rem, 0.5rem + 80%, 3rem) 24",
+ "siv 60",
+ "hash 60"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

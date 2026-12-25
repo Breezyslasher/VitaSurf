@@ -1,0 +1,70 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index afbccf9..69bc5a9 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -4852,13 +4852,9 @@ static css_error parseAppendArgument(css_language *c,
+ 			token->type != CSS_TOKEN_S &&
+ 			tokenIsChar(token, ',') == false &&
+ 			tokenIsChar(token, ')') == false) {
+-		css_selector_detail detail;
+-
+-		error = parseSpecific(c, vector, ctx, false, &detail);
+-		if (error != CSS_OK)
+-			return error;
+-		error = css__stylesheet_selector_append_specific(c->sheet,
+-				parent, &detail);
++		/* another :is() among them too (VitaSurf): ":is(.a:where(.b))"
++		 * had matched nothing */
++		error = parseAppendSpecific(c, vector, ctx, parent);
+ 		if (error != CSS_OK)
+ 			return error;
+ 	}
+@@ -5450,6 +5446,25 @@ static css_error parseSelectorExpanded(css_language *c,
+ 	return CSS_OK;
+ }
+ 
++/* Are a rule's selectors one in another past what is parsed (VitaSurf)?
++ * What reads them calls itself for each. */
++static bool selectorsTooDeep(const parserutils_vector *vector)
++{
++	const css_token *t;
++	int32_t i = 0;
++	int depth = 0;
++
++	while ((t = parserutils_vector_iterate(vector, &i)) != NULL) {
++		if (t->type == CSS_TOKEN_FUNCTION || tokenIsChar(t, '(')) {
++			if (++depth > CSS_SELECTOR_DEPTH_MAX)
++				return true;
++		} else if (tokenIsChar(t, ')') && depth > 0) {
++			depth--;
++		}
++	}
++	return false;
++}
++
+ css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
+ 		css_rule *rule)
+ {
+@@ -5457,6 +5472,9 @@ css_error parseSelectorList(css_language *c, const parserutils_vector *vector,
+ 	const css_token *token = NULL;
+ 	int32_t ctx = 0;
+ 
++	if (selectorsTooDeep(vector))
++		return CSS_INVALID;
++
+ 	/* Strip any leading whitespace (can happen if in nested block) */
+ 	consumeWhitespace(vector, &ctx);
+ 
+diff --git a/src/parse/language.h b/src/parse/language.h
+index db51ef0..52391d4 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -82,6 +82,8 @@ typedef struct css_language {
+ 	 */
+ #define CSS_ALT_MAX 8
+ #define CSS_ALT_COMBINATIONS_MAX 64
++/* the most selectors one in another's argument */
++#define CSS_SELECTOR_DEPTH_MAX 32
+ 	int alt_count[CSS_ALT_MAX];
+ 	int alt_choice[CSS_ALT_MAX];
+ 	int alt_seen;
