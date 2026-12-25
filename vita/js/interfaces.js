@@ -677,4 +677,49 @@ if(!W.crossOriginIsolated)try{delete W.SharedArrayBuffer;}catch(e){}
 if(W.DOMStringMap)NV.__vitaDatasetProto=W.DOMStringMap.prototype;
 /* and the DOM's own methods, now that they are what they will be */
 ownMethods();
+/*
+ * What a page is told of the window's own members (VitaSurf): in a browser
+ * each is an accessor, and scripts that wrap the browser take its getter --
+ * Transcend's consent manager, of getOwnPropertyDescriptor(window,
+ * 'document').get, and it stopped there on every site with it. These are
+ * values, as `document` made a call each time it is said would cost every
+ * page; the engine asks here when a script looks (JS_SetDescriber).
+ */
+(function(){
+ if(typeof NV.__vitaDescribe!=='function')return;
+ /* 0 read only; 1 replaced by what a page puts there; 2 kept from it */
+ var HOW={__proto__:null,document:2,window:2,top:2,navigator:0,history:0,customElements:0,crypto:0,
+  indexedDB:0,clientInformation:1,crossOriginIsolated:0,originAgentCluster:0,
+  self:1,frames:1,screen:1,external:1,screenX:1,screenY:1,screenLeft:1,screenTop:1,
+  locationbar:1,menubar:1,personalbar:1,scrollbars:1,statusbar:1,toolbar:1};
+ var WAS={__proto__:null},made={__proto__:null},k;
+ for(k in HOW)if(HOW[k]!==2&&k!=='indexedDB')WAS[k]=W[k];
+ ['document','window','navigator','history','customElements','crypto',
+  'crossOriginIsolated','originAgentCluster'].forEach(function(k){
+  if(HAS.call(W,k))define(W,k,{writable:false});});
+ define(W,'console',{enumerable:false});
+ define(W,'queueMicrotask',{enumerable:true});
+ function called(f,name){
+  if(f&&f.name!==name&&(f.name==='get'||f.name==='set'||f.name===''||f.name==='frameGone'))
+   define(f,'name',{value:name,configurable:true});}
+ /* whose it is asked of: this window, or another, whose getter it is as well */
+ function whose(o){
+  if(o===undefined||o===null||o===W)return W;
+  if(typeof o!=='object'||o.window!==o)throw new TypeError('Illegal invocation');
+  return o;}
+ NV.__vitaDescribe(W,function(d,name){
+  var how=HOW[name],p;
+  if(typeof name!=='string')return undefined;
+  if(!('value' in d)){
+   if(how===undefined&&!/^on[a-z]+$|^(?:inner|outer)(?:Width|Height)$|^(?:scroll|page)[XY]|^(?:devicePixelRatio|name|length|closed|parent|opener|origin|frameElement|isSecureContext|caches|cookieStore|scheduler|status|speechSynthesis|localStorage|sessionStorage|trustedTypes)$/.test(name))return undefined;
+   called(d.get,'get '+name);called(d.set,'set '+name);
+   if(how===2)d.configurable=false;
+   return undefined;}
+  if(how===undefined||name in WAS&&d.value!==WAS[name])return undefined;
+  p=made[name]||(made[name]={
+   get:{get(){return whose(this)[name];}}.get,
+   set:how===1?{set(v){whose(this)[name]=v;}}.set:undefined});
+  called(p.get,'get '+name);called(p.set,'set '+name);
+  return {get:p.get,set:p.set,enumerable:d.enumerable,configurable:how===2?false:d.configurable};});
+})();
 })();

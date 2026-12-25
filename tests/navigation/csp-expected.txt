@@ -4,8 +4,8 @@ csp: no policy: told {}
 csp: nothing but itself: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
 csp: nothing but itself: here ran, image loaded, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script ran, styles 284px,284px, there no, xhr answered
 csp: nothing but itself: told {"img-src /i.gif":1,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3,"style-src-elem inline":2}
-csp: nothing at all: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch TypeError, hashed no, here no
-csp: nothing at all: image error, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script error, styles 284px,284px, there no, xhr error
+csp: nothing at all: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch TypeError, frame not shown, hashed no
+csp: nothing at all: here no, image error, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script error, styles 284px,284px, there no, xhr error
 csp: nothing at all: told {"connect-src /text":2,"frame-src /framed":1,"img-src /i.gif":2,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3,"style-src-elem inline":2}
 csp: unsafe-inline: Function EvalError, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed ran
 csp: unsafe-inline: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there no, xhr answered
@@ -31,8 +31,8 @@ csp: strict-dynamic: told {"script-src eval":2,"script-src-attr inline":1,"scrip
 csp: eval allowed: Function 3, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval 2, fetch answered, frame shown, hashed no
 csp: eval allowed: here no, image loaded, image data loaded, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,9px, there no, xhr answered
 csp: eval allowed: told {"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem /js/there.js":1,"script-src-elem inline":3}
-csp: another host: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch TypeError, hashed no, here no
-csp: another host: image error, image data error, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,284px, there ran, xhr error
+csp: another host: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch TypeError, frame not shown, hashed no
+csp: another host: here no, image error, image data error, image from there loaded, inline no, nonced ran, nonced file ran, put in by script error, styles 7px,284px, there ran, xhr error
 csp: another host: told {"connect-src /text":2,"frame-src /framed":1,"img-src /i.gif":1,"img-src data":1,"script-src eval":2,"script-src-attr inline":1,"script-src-elem /js/dynamic.js":1,"script-src-elem /js/here.js":1,"script-src-elem inline":3,"style-src-elem inline":1}
 csp: a path: Function EvalError, a style by script 5px, another nonce no, attribute no, base /elsewhere/, eval EvalError, fetch answered, frame shown, hashed no
 csp: a path: here ran, image error, image data error, image from there error, inline no, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there no, xhr answered
@@ -52,11 +52,11 @@ csp: images from nowhere: told {"img-src /i.gif":2,"img-src data":1}
 csp: nowhere to connect: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch TypeError, frame shown, hashed ran
 csp: nowhere to connect: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr error
 csp: nowhere to connect: told {"connect-src /text":2}
-csp: no frames: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, hashed ran, here ran
-csp: no frames: image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
+csp: no frames: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, frame not shown, hashed ran
+csp: no frames: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
 csp: no frames: told {"frame-src /framed":1}
-csp: frames by child-src: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, hashed ran, here ran
-csp: frames by child-src: image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
+csp: frames by child-src: Function 3, a style by script 5px, another nonce ran, attribute ran, base /elsewhere/, eval 2, fetch answered, frame not shown, hashed ran
+csp: frames by child-src: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered
 csp: frames by child-src: told {"frame-src /framed":1}
 csp: no base: Function 3, a style by script 5px, another nonce ran, attribute ran, base /case/20, eval 2, fetch answered, frame shown, hashed ran
 csp: no base: here ran, image loaded, image data loaded, image from there loaded, inline ran, nonced ran, nonced file ran, put in by script ran, styles 7px,9px, there ran, xhr answered

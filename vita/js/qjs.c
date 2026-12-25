@@ -9378,6 +9378,19 @@ static JSValue win_vita_css_supports(JSContext *ctx, JSValueConst this_val,
 	return JS_NewBool(ctx, yes);
 }
 
+/* __vitaDescribe(object, function): what looks over the descriptors a script
+ * asks for of its own properties (VitaSurf) */
+static JSValue win_vita_describe(JSContext *ctx, JSValueConst this_val,
+				 int argc, JSValueConst *argv)
+{
+	(void)this_val;
+	if (argc < 2 || !JS_IsObject(argv[0]) || !JS_IsFunction(ctx, argv[1]))
+		return JS_UNDEFINED;
+	if (JS_SetDescriber(ctx, argv[0], JS_DupValue(ctx, argv[1])) < 0)
+		return JS_EXCEPTION;
+	return JS_UNDEFINED;
+}
+
 struct fonts_list {
 	JSContext *ctx;
 	JSValue array;
@@ -35487,6 +35500,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaFonts",
 			  JS_NewCFunction(ctx, win_vita_fonts,
 					  "__vitaFonts", 5));
+	JS_SetPropertyStr(ctx, global, "__vitaDescribe",
+			  JS_NewCFunction(ctx, win_vita_describe,
+					  "__vitaDescribe", 2));
 	JS_SetPropertyStr(ctx, global, "__vitaCSSRegisters",
 			  JS_NewCFunction(ctx, win_vita_css_registers,
 					  "__vitaCSSRegisters", 1));

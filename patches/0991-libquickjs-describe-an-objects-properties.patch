@@ -1,0 +1,122 @@
+diff --git a/quickjs.c b/quickjs.c
+index 10a3c83..769841e 100644
+--- a/quickjs.c
++++ b/quickjs.c
+@@ -413,6 +413,9 @@ struct JSRuntime {
+     void *module_loader_opaque;
+     /* VitaSurf: offered every import() before the module is loaded */
+     JSDynamicImportHook *dynamic_import_hook;
++    /* VitaSurf: what a property holding an object's describer is under,
++       JS_SetDescriber */
++    JSAtom describer_atom;
+     /* timestamp for internal use in module evaluation */
+     int64_t module_async_evaluation_next_timestamp;
+ 
+@@ -2798,6 +2801,8 @@ void JS_FreeRuntimeFinish(JSRuntime *rt)
+         JS_FreeAtomRT(rt, rt->atom_sym_async_dispose);
+     if (rt->atom_using != JS_ATOM_NULL)
+         JS_FreeAtomRT(rt, rt->atom_using);
++    if (rt->describer_atom != JS_ATOM_NULL)
++        JS_FreeAtomRT(rt, rt->describer_atom);
+ 
+     /* free the classes */
+     for(i = 0; i < rt->class_count; i++) {
+@@ -3503,7 +3508,10 @@ static int JS_InitAtoms(JSRuntime *rt)
+             return -1;
+         p = p + len + 1;
+     }
+-    return 0;
++    /* not one of the numbered ones: the engine's own bytecode goes by them */
++    rt->describer_atom = __JS_NewAtomInit(rt, "<describer>", 11,
++                                          JS_ATOM_TYPE_PRIVATE);
++    return rt->describer_atom == JS_ATOM_NULL ? -1 : 0;
+ }
+ 
+ JSAtom JS_DupAtomRT(JSRuntime *rt, JSAtom v)
+@@ -47758,6 +47766,35 @@ static JSValue js_object___defineGetter__(JSContext *ctx, JSValueConst this_val,
+     }
+ }
+ 
++int JS_SetDescriber(JSContext *ctx, JSValueConst obj, JSValue func)
++{
++    return JS_DefinePropertyValue(ctx, obj, ctx->rt->describer_atom, func,
++                                  JS_PROP_CONFIGURABLE | JS_PROP_WRITABLE);
++}
++
++/* what an object with a describer says of a property; takes desc */
++static JSValue js_describe(JSContext *ctx, JSValueConst obj, JSAtom prop,
++                           JSValue desc)
++{
++    JSObject *p = JS_VALUE_GET_OBJ(obj);
++    JSProperty *pr;
++    JSValueConst args[2];
++    JSValue name, r;
++
++    if (likely(!find_own_property(&pr, p, ctx->rt->describer_atom)) ||
++        !JS_IsFunction(ctx, pr->u.value))
++        return desc;
++    name = JS_AtomToValue(ctx, prop);
++    args[0] = desc;
++    args[1] = name;
++    r = JS_Call(ctx, pr->u.value, obj, 2, args);
++    JS_FreeValue(ctx, name);
++    if (JS_IsUndefined(r))
++        return desc;
++    JS_FreeValue(ctx, desc);
++    return r;
++}
++
+ static JSValue js_object_getOwnPropertyDescriptor(JSContext *ctx, JSValueConst this_val,
+                                                   int argc, JSValueConst *argv, int magic)
+ {
+@@ -47810,6 +47847,7 @@ static JSValue js_object_getOwnPropertyDescriptor(JSContext *ctx, JSValueConst t
+                                        flags) < 0)
+                 goto exception1;
+             js_free_desc(ctx, &desc);
++            ret = js_describe(ctx, obj, atom, ret);
+         }
+     }
+     JS_FreeAtom(ctx, atom);
+@@ -48641,11 +48679,25 @@ static JSValue js_object___lookupGetter__(JSContext *ctx, JSValueConst this_val,
+         if (has_prop < 0)
+             goto exception;
+         if (has_prop) {
++            JSProperty *pr;
++
+             if (desc.flags & JS_PROP_GETSET)
+                 res = js_dup(setter ? desc.setter : desc.getter);
+             else
+                 res = JS_UNDEFINED;
+             js_free_desc(ctx, &desc);
++            if (JS_IsUndefined(res) && find_own_property(&pr, JS_VALUE_GET_OBJ(obj),
++                                                         ctx->rt->describer_atom)) {
++                JSValueConst args[2] = { obj, argv[0] };
++                JSValue d = js_object_getOwnPropertyDescriptor(ctx, JS_UNDEFINED, 2, args, 0);
++
++                if (JS_IsException(d)) {
++                    res = JS_EXCEPTION;
++                } else if (JS_IsObject(d)) {
++                    res = JS_GetProperty(ctx, d, setter ? JS_ATOM_set : JS_ATOM_get);
++                    JS_FreeValue(ctx, d);
++                }
++            }
+             break;
+         }
+         obj = JS_GetPrototypeFree(ctx, obj);
+diff --git a/quickjs.h b/quickjs.h
+index 36fc4d5..3f70d70 100644
+--- a/quickjs.h
++++ b/quickjs.h
+@@ -1191,6 +1191,12 @@ JS_EXTERN JSValue JS_NewSymbol(JSContext *ctx, const char *description, bool is_
+    under one is read and written as any, and is in no listing or copy of an
+    object's properties, as what a browser keeps in an internal slot is */
+ JS_EXTERN JSValue JS_NewPrivateSymbol(JSContext *ctx, const char *description);
++/* Have a function look over the descriptors a script asks for of an object's
++   own properties (VitaSurf): called with the descriptor and the property's
++   name, it gives one in its place, or undefined. A browser's window.document
++   is an accessor, and scripts take its getter; made one here, each use of
++   `document` would be a call. Takes func. */
++JS_EXTERN int JS_SetDescriber(JSContext *ctx, JSValueConst obj, JSValue func);
+ 
+ typedef enum JSPromiseHookType {
+     JS_PROMISE_HOOK_INIT,     // emitted when a new promise is created

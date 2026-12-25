@@ -2094,7 +2094,7 @@ Object.defineProperty(W,'devicePixelRatio',{configurable:true,enumerable:true,ge
    are framed, and a missing top is a ReferenceError that takes the script
    out: Google's page header does exactly that. */
 W.frames=W;
-try{Object.defineProperty(W,'length',{configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
+try{Object.defineProperty(W,'length',{enumerable:true,configurable:true,get:function(){return D.getElementsByTagName('iframe').length;},configurable:true});}catch(e){}
 W.screen={colorDepth:32,pixelDepth:32,orientation:{type:'landscape-primary'}};
 [['width',960],['availWidth',960],['height',544],['availHeight',544]].forEach(function(e){Object.defineProperty(W.screen,e[0],{configurable:true,enumerable:true,get:function(){return Math.round(e[1]/deviceRatio());}});});
 W.focus=W.blur=W.stop=W.print=function(){};
@@ -8732,23 +8732,24 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    getPrototypeOf:function(){return null;},
    setPrototypeOf:function(){deny('prototype');}});
   return self;}
+ /* a page's own global of the name, `var parent`, takes its place */
+ function ownOf(k,v){Object.defineProperty(W,k,{value:v,writable:true,configurable:true,enumerable:true});}
  Object.defineProperties(W,{
   /* a frame taken out of its document has nothing around it, from that
      moment on */
-  closed:{configurable:true,enumerable:true,get:frameGone,set:function(){}},
-  parent:{configurable:true,get:function(){
+  closed:{configurable:true,enumerable:true,get:frameGone},
+  parent:{configurable:true,enumerable:true,get:function(){
    if(frameGone())return null;
    var p=call(NP);return p?view(p):W;},
-   set:function(){}},
-  top:{configurable:true,get:function(){
+   set:function(v){ownOf('parent',v);}},
+  top:{configurable:true,enumerable:true,get:function(){
    if(frameGone())return null;
-   var t=call(NT);return t?view(t):W;},
-   set:function(){}},
-  frameElement:{configurable:true,get:function(){
+   var t=call(NT);return t?view(t):W;}},
+  frameElement:{configurable:true,enumerable:true,get:function(){
    if(frameGone())return null;
    var p=call(NP);
    if(!p||keyOf(p)!==myKey())return null;
-   return call(NE);},set:function(){}}});
+   return call(NE);}}});
  /* window[n] is the nth frame's window. A browser's window has as many
     of these as it has frames, and none when it has none; ten were made
     for every page, which Object.keys(window) showed. They follow the
@@ -8777,8 +8778,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   indexed=count;
   return count;}
  NV.__vitaSyncFrames=syncIndexes;
- Object.defineProperty(W,'length',{configurable:true,
-  get:function(){return syncIndexes();},set:function(){}});
+ Object.defineProperty(W,'length',{configurable:true,enumerable:true,
+  get:function(){return syncIndexes();},set:function(v){ownOf('length',v);}});
  D.addEventListener('DOMContentLoaded',syncIndexes);
  W.addEventListener('load',syncIndexes);
  /*
@@ -8917,8 +8918,8 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    window:{configurable:true,get:function(){return proxy;}},
    self:{configurable:true,get:function(){return proxy;}},
    frames:{configurable:true,get:function(){return proxy;}},
-   parent:{configurable:true,get:function(){return W;}},
-   top:{configurable:true,get:function(){return W.top;}},
+   parent:{configurable:true,enumerable:true,get:function(){return W;}},
+   top:{configurable:true,enumerable:true,get:function(){return W.top;}},
    name:{configurable:true,get:function(){return OWN_GET.call(el,'name')||'';}},
    location:{configurable:true,get:function(){
     var src=OWN_GET.call(el,'src');
@@ -10122,7 +10123,8 @@ W.HTMLFormControlsCollection=FormControls;W.HTMLAllCollection=HTMLCollection;
 Object.defineProperty(W,'name',{configurable:true,enumerable:true,
  get:function(){return NV.__vitaWinName?NV.__vitaWinName():'';},
  set:function(v){if(NV.__vitaWinName)NV.__vitaWinName(String(v));}});
-W.status='';
+(function(s){Object.defineProperty(W,'status',{configurable:true,enumerable:true,
+ get:function(){return s;},set:function(v){s=String(v);}});})('');
 W.external={AddSearchProvider:function(){},IsSearchProviderInstalled:function(){return false;}};
 /* about:blank and about:srcdoc have the origin of the page that made
    them, which for a frame is its parent */
@@ -10130,7 +10132,8 @@ function inheritsOrigin(){
  return /^about:(blank|srcdoc)([?#]|$)/i.test(String(location.href))&&W.parent!==W;}
 /* the parent's, kept: a frame's window outlives its place in the page */
 var origin_kept;
-Object.defineProperty(W,'origin',{configurable:true,get:function(){
+Object.defineProperty(W,'origin',{configurable:true,enumerable:true,set:function(v){
+ Object.defineProperty(W,'origin',{configurable:true,enumerable:true,writable:true,value:v});},get:function(){
  if(NV.__vitaOpaque)return 'null';
  if(inheritsOrigin()){
   if(origin_kept===undefined)try{origin_kept=W.parent.origin;}catch(e){return 'null';}
@@ -10147,7 +10150,7 @@ function trustworthy(href){
  if(p!=='http:'&&p!=='ws:')return false;
  return h==='localhost'||/\.localhost$/.test(h)||h==='[::1]'||
   /^127\.\d+\.\d+\.\d+$/.test(h);}
-Object.defineProperty(W,'isSecureContext',{configurable:true,get:function(){
+Object.defineProperty(W,'isSecureContext',{configurable:true,enumerable:true,get:function(){
  return secureHere();}});
 /* a blank or srcdoc frame is as its maker is, whose page a sandbox keeps
    from it */
@@ -14556,13 +14559,20 @@ Object.defineProperty(P,'shadowRootCustomElementRegistry',{configurable:true,
   if(key===roKey&&!roFresh)return;
   roKey=key;roFresh=false;
   roCheck();}
+ /* never from inside observe() (VitaSurf): with the layout made already the
+    callback ran there, before its caller had noted what it observes, and
+    Wix's scroll animations each stopped at an entry they did not know */
+ var roSoon=false;
  function roWake(){
   roFresh=true;
   if(roTimer===null)roTimer=setInterval(roTick,100);
+  if(roSoon)return;
+  roSoon=true;
   var t0=Date.now();
-  (function first(){
+  setTimeout(function first(){
    if(layoutState()[0]&&Date.now()-t0<FIRST_WAIT_MS){setTimeout(first,30);return;}
-   roTick();})();}
+   roSoon=false;
+   roTick();},0);}
  function ResizeObserver(cb){
   if(!new.target)
    throw new TypeError("Failed to construct 'ResizeObserver': Please use the 'new' operator, this DOM object constructor cannot be called as a function.");

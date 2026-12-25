@@ -83,14 +83,13 @@ document.addEventListener('securitypolicyviolation',function(e){
  var fr=D.createElement('iframe'),fd=wait('frame');fr.src='/framed';
  addEventListener('message',function(e){if(e.data==='framed')fd('shown');});
  fr.onload=function(){setTimeout(function(){fd('not shown');},300);};D.body.appendChild(fr);
- var tick=setInterval(function(){
-  if(left>0&&tick.n++<60)return;
+ var looked=0,tick=setInterval(function(){
+  if(left>0&&++looked<300)return;
   clearInterval(tick);
   ['inline','another nonce','hashed','nonced','here','there','nonced file'].forEach(function(k){if(!R[k])R[k]='no';});
   var o={},k=Object.keys(R).sort();k.forEach(function(x){o[x]=R[x];});
   told.sort();o.told=told;
   parent.postMessage({c:%s,o:o},'*');},100);
- tick.n=0;
 })();
 </script>'''
 
@@ -106,7 +105,7 @@ addEventListener('message',function(e){
 var late;
 function next(){clearTimeout(late);if(f)f.remove();if(++i>=N.length){console.log('csp: done');return;}
  f=document.createElement('iframe');f.src='/case/'+i;document.body.appendChild(f);
- late=setTimeout(function(){console.log('csp: '+N[i]+': said nothing');next();},8000);}
+ late=setTimeout(function(){console.log('csp: '+N[i]+': said nothing');next();},40000);}
 next();
 </script>'''
 

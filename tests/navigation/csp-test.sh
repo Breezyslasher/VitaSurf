@@ -41,7 +41,15 @@ while IFS= read -r want; do
 	if grep -qaF "console: $want" "$out"; then
 		printf 'csp: PASS %.90s\n' "${want#csp}"
 	else
-		printf 'csp: FAIL wanted %s\n' "$want"; bad=1
+		bad=1
+		printf 'csp: FAIL wanted %s\n' "$want" >> "$out.bad"
 	fi
 done < "$here/csp-expected.txt"
+# last, where a report of the end of this shows them
+if [ $bad = 1 ]; then
+	cat "$out.bad"; rm -f "${out:?}.bad"
+	echo "what it said:"
+	grep -a 'console: csp' "$out" | sed 's/.*console: //' |
+		grep -vxFf "$here/csp-expected.txt" | cut -c1-400
+fi
 exit $bad

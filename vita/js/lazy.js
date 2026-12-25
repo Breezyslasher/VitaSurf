@@ -151,15 +151,16 @@ function run(name,reason){
 Object.defineProperty(NV,'__vitaRunUnit',{value:run});
 /* navigator's member is an accessor on its prototype (singletons.js) */
 /* what of a device a page may ask for, its unit run as one is read */
-function device(o,k){
+function device(o,k,replaced){
  var g={};
  g['get '+k]=function(){
   if(!NV.__vitaDevices)run('devices',k);
   return NV.__vitaDevices[k];};
- Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k]});}
+ Object.defineProperty(o,k,{configurable:true,enumerable:true,get:g['get '+k],
+  set:replaced?function(v){Object.defineProperty(o,k,{value:v,writable:true,configurable:true,enumerable:true});}:undefined});}
 if(UNITS.devices.lazy){
  device(W.navigator,'geolocation');device(W.navigator,'connection');
- device(W,'speechSynthesis');device(W,'scheduler');
+ device(W,'speechSynthesis');device(W,'scheduler',true);
  if(W.isSecureContext)['mediaDevices','credentials','wakeLock'].forEach(function(k){
   device(W.navigator,k);});
  if(W.isSecureContext)device(W,'cookieStore');}
