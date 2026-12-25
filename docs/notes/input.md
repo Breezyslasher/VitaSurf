@@ -80,3 +80,7 @@ The buttons are the browser's until the user gives them to the page: Tools, "But
 ## The pointer moving
 
 In pointer mode a move with no button down is the page's to hear (`js_hover` from `mouse_action_drag_none`, `hoverTo` in `prelude.js`, patch 0915): what it left hears pointerout and pointerleave, what it came to pointerover and pointerenter, then the mouse's four, then pointermove and mousemove, each as Chrome orders them, enter and leave going to each ancestor and not bubbling. Pages had heard nothing until a press, so a menu that opens under the pointer stayed shut. A finger's tap sends the mouse's alone, its pointer events having gone out, and what it came to is over until the next. Nothing runs on a page where nothing has asked for one of these (`hears_pointer`, set by `add_listener_to`). A frame's page does not hear the pointer leave for the page around it. `tests/input/hover-test.sh`; not seen on hardware.
+
+### The keyboard's suggestions, and what is logged of it
+
+A password, a user name, a code or an address of mail is typed with the keyboard's word suggestions off (`VITA_IME_EXACT`, `field_is_exact` in `vita_input.c`, `SCE_IME_OPTION_NO_ASSISTANCE`): a word taken from them has a space after it, which a password then had. The log says how many bytes were typed and never what: it had the text, passwords with the rest. `tests/input/ime-test.sh`; whether the space is gone is for a console to say.

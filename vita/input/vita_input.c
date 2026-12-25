@@ -1215,6 +1215,21 @@ static bool field_takes_enter(struct form_control *g)
  * type, as a phone browser chooses its keyboard; and for a date or time
  * the form its text takes, in the dialog's title.
  */
+/* Whether what a field takes is no words, by what it says of itself: the
+ * keyboard's suggestions put a space after a password (VitaSurf). */
+static bool field_is_exact(struct form_control *g)
+{
+	char is[48];
+
+	if (g->type == GADGET_PASSWORD) return true;
+	gadget_attr(g, "autocomplete", is, sizeof(is));
+	if (strstr(is, "username") != NULL || strstr(is, "password") != NULL ||
+	    strstr(is, "one-time-code") != NULL || strstr(is, "email") != NULL)
+		return true;
+	gadget_attr(g, "autocorrect", is, sizeof(is));
+	return strcmp(is, "off") == 0;
+}
+
 static enum vita_ime_kind field_kind(struct form_control *g,
 				     const char **title)
 {
@@ -1397,6 +1412,9 @@ static void open_field_keyboard(void *p)
 	form_gadget_sync_with_dom(gadget);
 	ime_field_multiline = false;
 	kind = field_kind(gadget, &title);
+	if (kind == VITA_IME_TEXT && field_is_exact(gadget)) {
+		kind = VITA_IME_EXACT;
+	}
 	ime_field_submits = field_takes_enter(gadget);
 	switch (gadget->type) {
 	case GADGET_TEXTAREA:
