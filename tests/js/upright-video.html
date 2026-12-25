@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- An upright video, a phone's (VitaSurf): the decoder's 1920 by 1088 had been read one way up only, so a 720 by 1280 stream played its sound with no picture. The sizes past it are refused, where Chrome's isTypeSupported() passes over them, as YouTube asks with them. -->
+<body><video id=v muted autoplay></video><script>
+function ok(n,g,w){console.log((g===w?'PASS ':'FAIL ')+n+(g===w?'':': '+g+', want '+w));}
+var T=function(s){return MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"; '+s);};
+ok('1280 by 720',T('width=1280; height=720'),true);
+ok('720 by 1280',T('width=720; height=1280'),true);
+ok('1080 by 1920',T('width=1080; height=1920'),true);
+ok('1920 by 1920',T('width=1920; height=1920'),false);
+ok('99999 high',T('height=99999'),false);
+v.onplaying=function(){ok('an upright video plays',v.videoWidth+'x'+v.videoHeight+' '+v.offsetHeight,'64x1280 1280');};
+v.onerror=function(){ok('an upright video plays','an error','it');};
+v.src='../media/clips/tall.mp4';
+</script></body>

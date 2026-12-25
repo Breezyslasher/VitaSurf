@@ -1,0 +1,68 @@
+<!doctype html>
+<!-- Views of a buffer a message hands over (VitaSurf): they arrive over its bytes, each where it was, and what cannot be copied leaves all of it as it was. Each had come empty, so video.js, whose worker is sent its streams that way, played nothing. The expected lines are Chrome's. -->
+<body><script>var out=[];function note(s){out.push(s);}</script>
+<script>
+function say(k,s){note(''+k+'='+s)}
+function go(k,f){try{say(k,f())}catch(e){say(k,'threw '+(e instanceof DOMException?'DOM ':'')+e.name)}}
+function d(v){return v.constructor.name+' '+v.byteOffset+' '+v.byteLength+' of '+v.buffer.byteLength}
+var SC=structuredClone;
+go('typed',function(){var b=new Uint8Array([1,2,3,4,5,6,7,8]).buffer,v=new Uint8Array(b,2,4),r=SC(v,{transfer:[b]});return d(r)+' '+r+' then '+v.byteLength+' '+b.byteLength});
+go('dataview',function(){var b=new ArrayBuffer(32),v=new DataView(b,8,16);v.setInt16(0,77);var r=SC({v:v},{transfer:[b]});return d(r.v)+' '+r.v.getInt16(0)});
+go('wide',function(){var v=new Float64Array([1,2,3]),r=SC([v,v.subarray(1)],{transfer:[v.buffer]});return d(r[0])+' '+r[0]+' '+d(r[1])+' same '+(r[0].buffer===r[1].buffer)});
+go('shared twice',function(){var v=new Uint8Array(4),r=SC({a:v,b:v,c:v.buffer},{transfer:[v.buffer]});return (r.a===r.b)+' '+(r.a.buffer===r.c)+' '+r.c.byteLength});
+go('in map and set',function(){var v=new Uint8Array(4),r=SC(new Map([['a',v],['s',new Set([v,1])],['b',v.buffer]]),{transfer:[v.buffer]});return r.size+' '+r.get('a').length+' '+[...r.get('s')][0].length+' '+([...r.get('s')][0]===r.get('a'))+' '+[...r.keys()]});
+go('cycle',function(){var v=new Uint8Array(4),o={v:v};o.o=o;o.l=[o,v];var r=SC(o,{transfer:[v.buffer]});return (r.o===r)+' '+(r.l[0]===r)+' '+(r.l[1]===r.v)+' '+r.v.length});
+go('other kept',function(){var v=new Uint8Array(4),w=new Uint8Array([9,8]),r=SC({v:v,w:w,d:new Date(5),r:/x/g,b:w.buffer},{transfer:[v.buffer]});return v.length+' '+w.length+' '+r.w+' '+r.d.getTime()+' '+r.r+' '+(r.b===r.w.buffer)+' '+(r.b===w.buffer)});
+go('failed clone detaches nothing',function(){var v=new Uint8Array(4),t='';try{SC({v:v,f:function(){}},{transfer:[v.buffer]})}catch(e){t=e.name}return t+' '+v.length});
+go('failed clone keeps the port',function(){var c=new MessageChannel,t='';try{SC({p:c.port1,f:function(){}},{transfer:[c.port1]})}catch(e){t=e.name}SC(c.port1,{transfer:[c.port1]});return t+' then moved'});
+go('getter once',function(){var n=0,v=new Uint8Array(4),r=SC({get x(){n++;return v}},{transfer:[v.buffer]});return n+' '+r.x.length});
+go('getter detaches',function(){var v=new Uint8Array(4),r=SC({a:v,get x(){SC(0,{transfer:[v.buffer]});return 1}},{transfer:[v.buffer]});return 'no throw '+r.a.length});
+go('not in message',function(){var v=new Uint8Array(4),r=SC(5,{transfer:[v.buffer]});return r+' '+v.length});
+go('twice listed',function(){var v=new Uint8Array(4);try{SC(v,{transfer:[v.buffer,v.buffer]})}catch(e){return e.name+' '+v.length}});
+go('detached',function(){var v=new Uint8Array(4),b=v.buffer;SC(b,{transfer:[b]});return SC(b,{transfer:[b]}).byteLength});
+go('detached view',function(){var v=new Uint8Array(4),b=v.buffer;SC(b,{transfer:[b]});return SC(v).length});
+go('a view listed',function(){var v=new Uint8Array(4);return SC(v,{transfer:[v]}).length});
+go('an object listed',function(){return SC(1,{transfer:[{}]})});
+go('null listed',function(){return SC(1,{transfer:[null]})});
+go('port and view',function(){var c=new MessageChannel,v=new Uint8Array(3),r=SC({p:c.port1,v:v},{transfer:[c.port1,v.buffer]});return (r.p instanceof MessagePort)+' '+r.v.length});
+go('error',function(){var v=new Uint8Array(3),e=new RangeError('hm');e.cause=v;var r=SC(e,{transfer:[v.buffer]});return r.name+' '+r.message+' '+r.cause.length});
+go('sparse',function(){var v=new Uint8Array(3),a=[];a[3]=v;a.z=v;var r=SC(a,{transfer:[v.buffer]});return r.length+' '+(0 in r)+' '+r[3].length+' '+(r.z===r[3])});
+go('bitmap',function(){var c=new OffscreenCanvas(3,2);c.getContext('2d').fillRect(0,0,3,2);var b=c.transferToImageBitmap(),v=new Uint8Array(3),r=SC({b:b,v:v},{transfer:[b,v.buffer]});return r.b.width+'x'+r.b.height+' '+b.width+' '+r.v.length});
+go('big',function(){var v=new BigInt64Array([1n,-2n]),r=SC(v,{transfer:[v.buffer]});return d(r)+' '+r});
+var W=new Worker(URL.createObjectURL(new Blob(["onmessage=function(e){var d=e.data;postMessage({k:d.k,n:d.v.byteLength,o:d.v.byteOffset,s:d.v.getUint8?d.v.getUint8(1):d.v[1],v:d.v},[d.v.buffer])}"],{type:'text/javascript'})));
+W.onmessage=function(e){var d=e.data;say('worker '+d.k,d.n+' '+d.o+' '+d.s+' back '+d.v.byteLength+' '+d.v.constructor.name)};
+var big=new Uint8Array(1434440);big[1]=9;W.postMessage({k:'big',v:big},[big.buffer]);say('sent',big.length);
+var part=new Uint8Array(64).fill(3).subarray(8,24);W.postMessage({k:'part',v:part},{transfer:[part.buffer]});
+var dv=new DataView(new Uint8Array(64).fill(5).buffer,8,16);W.postMessage({k:'dataview',v:dv},[dv.buffer]);
+</script></body>
+<script>onload=function(){var tries=0,want=[
+ "typed=Uint8Array 2 4 of 8 3,4,5,6 then 0 0",
+ "dataview=DataView 8 16 of 32 77",
+ "wide=Float64Array 0 24 of 24 1,2,3 Float64Array 8 16 of 24 same true",
+ "shared twice=true true 4",
+ "in map and set=3 4 4 true a,s,b",
+ "cycle=true true true 4",
+ "other kept=0 2 9,8 5 /x/g true false",
+ "failed clone detaches nothing=DataCloneError 4",
+ "failed clone keeps the port=DataCloneError then moved",
+ "getter once=1 4",
+ "getter detaches=threw DOM DataCloneError",
+ "not in message=5 0",
+ "twice listed=DataCloneError 4",
+ "detached=threw DOM DataCloneError",
+ "detached view=threw DOM DataCloneError",
+ "a view listed=threw DOM DataCloneError",
+ "an object listed=threw DOM DataCloneError",
+ "null listed=threw TypeError",
+ "port and view=true 3",
+ "error=RangeError hm 3",
+ "sparse=4 false 3 true",
+ "bitmap=3x2 0 3",
+ "big=BigInt64Array 0 16 of 16 1,-2",
+ "sent=0",
+ "worker big=1434440 0 9 back 1434440 Uint8Array",
+ "worker part=16 8 3 back 16 Uint8Array",
+ "worker dataview=16 8 5 back 16 DataView"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>
