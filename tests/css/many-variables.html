@@ -1,0 +1,20 @@
+<!doctype html>
+<title>A root with more variables than most</title>
+<!-- goodhousekeeping.com's design tokens are 4853 variables of one element,
+     and those after the 4096th had been dropped, its colours among them. -->
+<div id="d" style="color:var(--v5999);background-color:var(--last)">x</div>
+<script>
+var t = ':root{', i, c, bad = 0;
+for (i = 0; i < 6000; i++)
+	t += '--v' + i + ':rgb(' + (i % 250) + ',' + (i >> 8) + ',7);';
+t += '--last:var(--v5000)}';
+document.head.appendChild(document.createElement('style')).textContent = t;
+c = getComputedStyle(document.documentElement);
+for (i = 0; i < 6000; i++)
+	if (c.getPropertyValue('--v' + i) !== 'rgb(' + (i % 250) + ',' + (i >> 8) + ',7)')
+		bad++;
+console.log((bad ? 'FAIL ' : 'PASS ') + bad + ' of 6000 variables lost');
+c = getComputedStyle(document.getElementById('d'));
+console.log((c.color === 'rgb(249, 23, 7)' ? 'PASS ' : 'FAIL ') + c.color);
+console.log((c.backgroundColor === 'rgb(0, 19, 7)' ? 'PASS ' : 'FAIL ') + c.backgroundColor);
+</script>
