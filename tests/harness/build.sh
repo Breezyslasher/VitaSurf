@@ -12,7 +12,7 @@
 # On Debian or Ubuntu it needs:
 #   build-essential cmake pkg-config perl gperf flex bison python3
 #   libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev zlib1g-dev
-#   libfreetype-dev libmbedtls-dev libavcodec-dev libavutil-dev libexpat1-dev
+#   libfreetype-dev libavcodec-dev libavutil-dev libexpat1-dev
 #
 # HARNESS_CFLAGS and HARNESS_LDFLAGS are added to VitaSurf's own code and
 # the link, for instance -fsanitize=address in both, with HARNESS_OUT
@@ -36,6 +36,10 @@ if [ "${1:-}" = "deps" ] || [ ! -f "$NATIVE/lib/libvitadav1d.a" ]; then
     VITASURF_NATIVE=1 "$ROOT/scripts/build-av-codecs.sh"
 fi
 
+if [ "${1:-}" = "deps" ] || [ ! -f "$NATIVE/lib/libvitambedcrypto.a" ]; then
+    "$ROOT/scripts/build-mbedcrypto-native.sh"
+fi
+
 export PKG_CONFIG_PATH="$NATIVE/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export PATH="$ROOT/out/host/bin:$PATH"
 mkdir -p "$OUT/obj"
@@ -48,7 +52,8 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
     -I$OUT/gen -I$ROOT/vita/js -I$ROOT/vita/media -I$ROOT/vita/platform
     -I$ROOT/vita/input -I$ROOT/vita/surface -I$ROOT/deps/netsurf
     -I$ROOT/deps/netsurf/include -I$ROOT/deps/netsurf/frontends
-    -I$ROOT/deps/netsurf/build/Linux-monkey -I$NATIVE/include
+    -I$ROOT/deps/netsurf/build/Linux-monkey -I$NATIVE/include/vitambed
+    -I$NATIVE/include
     -I$NATIVE/include/wamr -I$NATIVE/include/vitaav -I$ROOT/deps/monocypher/src
     -I$ROOT/deps/monocypher/src/optional ${HARNESS_CFLAGS:-}"
 # the frontend's generated headers (testament.h) come from its make
@@ -56,7 +61,7 @@ CFLAGS_ALL="-O1 -g -std=gnu99 -Wno-format-truncation
     mkdir -p "$ROOT/deps/netsurf/build/Linux-monkey"
 }
 
-SRC="qjs qjs_alloc qjs_jit canvas wasm websocket intl url ifaces precompile worklet xmldoc blobfetch
+SRC="qjs qjs_alloc qjs_jit canvas wasm websocket intl url ifaces precompile worklet xmldoc blobfetch subtle
     zstream precompile_alloc precompile2_alloc"
 MEDIA="avif mp4 audio_demux webm ogg demux yuv codec codec_soft codec_native audio_out bytestore player
     media_fetch h264 mse cenc webaudio"
@@ -104,7 +109,7 @@ NETSURF="$ROOT/deps/netsurf"
 cp "$HERE/Makefile.config" "$NETSURF/Makefile.config"
 libs="$OUT/libvitajs.a ${QJSLIB:-$NATIVE/lib/libquickjs.a}
     $NATIVE/lib/libvitawamr.a $NATIVE/lib/libvitavorbis.a
-    $NATIVE/lib/libvitaopus.a $NATIVE/lib/libvitavpx.a $NATIVE/lib/libvitadav1d.a -lfreetype -lmbedcrypto -lavcodec -lavutil
+    $NATIVE/lib/libvitaopus.a $NATIVE/lib/libvitavpx.a $NATIVE/lib/libvitadav1d.a $NATIVE/lib/libvitambedcrypto.a -lfreetype -lavcodec -lavutil
     -lcurl -lssl -lcrypto -lz -lm -lpthread ${HARNESS_LDFLAGS:-}"
 # a new library alone does not make make link again
 rm -f "$NETSURF/nsmonkey"

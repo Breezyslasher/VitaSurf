@@ -20,7 +20,8 @@ and nothing else; the harness has one of its own, `tests/harness/Makefile.config
 Both are copied over `deps/netsurf/Makefile.config` by their build scripts.
 
 What the harness is not: the Vita. It is 64-bit, its libraries are the
-machine's (OpenSSL, libavcodec, mbedTLS 2, so no SubtleCrypto), and nothing in
+machine's (OpenSSL, libavcodec) but for mbedTLS's cryptography, version 3 as
+vdpm's is (`scripts/build-mbedcrypto-native.sh`), and nothing in
 `vita/surface`, `vita/input` or `vita/platform` is in it, but for what
 `tests/harness/stubs.c` stands in for. `tests/surface` runs the surface by itself
 over a stub SDK.
