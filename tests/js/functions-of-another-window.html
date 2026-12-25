@@ -1,0 +1,55 @@
+<!doctype html>
+<!-- The window's functions called on another window than the one they were taken from (VitaSurf): they are of the one they are called on, though the frame they come from has gone, and what a frame has asked for stops with it. The expected lines are Chrome's. -->
+<body><script>var out=[];function note(s){out.push(s);}</script>
+<script>
+var said=[];function say(k,v){said.push(k+'='+v)}
+setTimeout(function(){said.sort().forEach(function(l){note(''+l)})},1800);
+function frame(){var f=document.createElement('iframe');document.body.append(f);return f}
+var gone=frame(),G=gone.contentWindow,names=['setTimeout','setInterval','clearTimeout','clearInterval','requestAnimationFrame','cancelAnimationFrame','fetch','queueMicrotask','getComputedStyle','matchMedia','addEventListener','atob','structuredClone','requestIdleCallback','postMessage','dispatchEvent'],T={},U={};
+names.forEach(function(k){T[k]=G[k]&&G[k].bind(window);U[k]=G[k]});gone.remove();
+function go(k,f){try{f()}catch(e){say(k,'threw '+e.name)}}
+['setTimeout','requestAnimationFrame'].forEach(function(k){go(k,function(){T[k](function(){say(k+' bound ran',this===window||this===undefined)},5)})});
+go('interval',function(){var c=0,id=T.setInterval(function(){if(++c===3){T.clearInterval(id);say('interval bound ran',c);setTimeout(function(){say('interval cleared at',c)},60)}},5)});
+go('mixed',function(){var id=T.setTimeout(function(){say('cleared by own','ran')},30);clearTimeout(id);var i2=setTimeout(function(){say('cleared by bound','ran')},30);T.clearTimeout(i2)});
+go('string',function(){window.mine=0;T.setTimeout('window.mine=(window.mine||0)+1',5);setTimeout(function(){say('string ran in',window.mine)},80)});
+go('fetch',function(){T.fetch('data:,hello').then(function(r){say('fetch bound',r.status+' '+r.url+' '+(r instanceof Response))},function(e){say('fetch bound','failed '+e.name)})});
+go('getComputedStyle',function(){say('getComputedStyle',T.getComputedStyle(document.body).display)});
+go('matchMedia',function(){say('matchMedia',T.matchMedia('(min-width:1px)').matches)});
+go('event',function(){T.addEventListener('zed',function(e){say('addEventListener',e.target===window)});window.dispatchEvent(new Event('zed'));T.dispatchEvent(new Event('zed'))});
+go('atob',function(){say('atob',T.atob('aGk='))});
+go('postMessage',function(){addEventListener('message',function(e){say('postMessage',e.data+' '+(e.source===window))});T.postMessage('hey','*')});
+/* one still there, called on its own and on this window */
+var live=frame(),L=live.contentWindow;
+go('live own',function(){L.setTimeout(function(){say('live own ran',1)},5)});
+go('live call',function(){L.setTimeout.call(window,function(){say('live call ran',1);},10);setTimeout(function(){live.remove()},1)});
+go('unbound',function(){U.setTimeout(function(){say('on U',1)},5)});
+go('wrong',function(){try{setTimeout.call({},function(){},1);say('wrong this','no throw')}catch(e){say('wrong this',e.name)}});
+go('parent on frame',function(){var x=frame();window.setTimeout.call(x.contentWindow,function(){say('ours on frame ran',1)},5);window.setTimeout.call(x.contentWindow,function(){say('ours on gone frame ran',1)},60);setTimeout(function(){x.remove()},30)});
+go('inside itself',function(){var c=0,d=0,id=T.setInterval(function(){if(++c===3)T.clearInterval(id)},5),i2=setInterval(function(){if(++d===3)T.clearInterval(i2)},5);setTimeout(function(){say('cleared inside itself',c+' '+d)},900)});
+/* a frame that has gone: nothing is done, and nothing thrown */
+setTimeout(function(){['setTimeout','setInterval','clearTimeout'].forEach(function(k){try{say(k+' on a gone frame',typeof window[k].call(G,function(){say('ran on a gone frame',k)},1))}catch(e){say(k+' on a gone frame',e.name)}})},900);
+</script></body>
+<script>onload=function(){var tries=0,want=[
+ "addEventListener=true",
+ "addEventListener=true",
+ "atob=hi",
+ "clearTimeout on a gone frame=undefined",
+ "cleared inside itself=3 3",
+ "fetch bound=200 data:,hello true",
+ "getComputedStyle=block",
+ "interval bound ran=3",
+ "interval cleared at=3",
+ "live call ran=1",
+ "matchMedia=true",
+ "ours on frame ran=1",
+ "postMessage=hey true",
+ "requestAnimationFrame bound ran=true",
+ "setInterval on a gone frame=number",
+ "setTimeout bound ran=true",
+ "setTimeout on a gone frame=number",
+ "string ran in=1",
+ "unbound=threw TypeError",
+ "wrong this=TypeError"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

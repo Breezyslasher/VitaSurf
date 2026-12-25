@@ -15,6 +15,17 @@ var URL=REAL.URL,URLSearchParams=REAL.URLSearchParams;
    (a test's fake clock, zone.js) does not see or change (VitaSurf) */
 var setTimeout=window.setTimeout,clearTimeout=window.clearTimeout,
     setInterval=window.setInterval,clearInterval=window.clearInterval;
+/*
+ * A window's function called on another window is that one's (VitaSurf), as
+ * the timers are (timer_window in qjs.c): scripts take fetch out of a frame
+ * they made for it, so as to have the browser's own, and call it on theirs.
+ * Gives the other window's, or nothing for one called on its own or on none.
+ */
+NV.__vitaOwnCalls={__proto__:null};
+function otherCall(self,name){
+ if(self===undefined||self===null||self===window)return null;
+ var n=typeof self==='object'&&NV.__vitaNativesOf(self);
+ return n&&n!==NV&&n.__vitaOwnCalls&&n.__vitaOwnCalls[name]||null;}
 /* The DOM's own methods, for the prelude's own calls (VitaSurf): what a page
    puts in their place it means for its own code. Osano's consent script has
    its own setAttribute, which sets a script's async, whose setter here called
@@ -2199,12 +2210,17 @@ W.prompt=function prompt(){
    try{c.f.call(undefined,t);}
    catch(e){if(NV.__vitaReportError)NV.__vitaReportError(e);}}}
  W.requestAnimationFrame=function requestAnimationFrame(f){
+  var o=otherCall(this,'requestAnimationFrame');if(o)return o.call(this,f);
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestAnimationFrame' on 'Window': parameter 1 is not of type 'Function'.");
   var id=next++;
   queue.push({id:id,f:f});live[id]=true;
   if(!armed){armed=true;setTimeout(frame,16);}
   return id;};
- W.cancelAnimationFrame=function cancelAnimationFrame(id){delete live[id];};
+ W.cancelAnimationFrame=function cancelAnimationFrame(id){
+  var o=otherCall(this,'cancelAnimationFrame');if(o)return o.call(this,id);
+  delete live[id];};
+ NV.__vitaOwnCalls.requestAnimationFrame=W.requestAnimationFrame;
+ NV.__vitaOwnCalls.cancelAnimationFrame=W.cancelAnimationFrame;
 })();
 /*
  * Scrolling by script (VitaSurf): the page, for W, or a box, to x and y,
@@ -2395,12 +2411,17 @@ function scrollGo(el,x,y,how){
   IDLE=keep.concat(IDLE);
   if(IDLE.length)arm(Math.max(1,Math.min(16,soonest-now())));}
  W.requestIdleCallback=function requestIdleCallback(f,opts){
+  var o=otherCall(this,'requestIdleCallback');if(o)return o.call(this,f,opts);
   if(typeof f!=='function')throw new TypeError("Failed to execute 'requestIdleCallback' on 'Window': The callback provided as parameter 1 is not a function.");
   var id=next++,c={id:id,f:f},to=opts&&opts.timeout!==undefined?Number(opts.timeout):0;
   if(to>0)c.due=now()+to;
   IDLE.push(c);LIVE[id]=true;arm(1);
   return id;};
- W.cancelIdleCallback=function cancelIdleCallback(id){delete LIVE[id];};
+ W.cancelIdleCallback=function cancelIdleCallback(id){
+  var o=otherCall(this,'cancelIdleCallback');if(o)return o.call(this,id);
+  delete LIVE[id];};
+ NV.__vitaOwnCalls.requestIdleCallback=W.requestIdleCallback;
+ NV.__vitaOwnCalls.cancelIdleCallback=W.cancelIdleCallback;
 })();
 /* getComputedStyle. The values are mostly defaults -- there is no style
  * resolution exposed here beyond what NV.__vitaStyle reports and what the
@@ -5407,10 +5428,12 @@ function fetchRun(input,init,resolve,reject){
  else if(r.body.s)bodyRead(r.body,'fetch',false).then(send,fail);
  else{r.body.used=true;send(r.body.d);}}
 W.fetch=function fetch(input){
- var a=arguments;
+ var a=arguments,o=otherCall(this,'fetch');
+ if(o)return o.apply(this,a);
  return new Promise(function(resolve,reject){
   if(!a.length)throw new TypeError("Failed to execute 'fetch' on 'Window': 1 argument required, but only 0 present.");
   fetchRun(a[0],a[1],resolve,reject);});};
+NV.__vitaOwnCalls.fetch=W.fetch;
 W.Headers=Headers;W.Response=Response;W.Request=Request;
 /* An AbortSignal is an EventTarget (VitaSurf): its listeners are the
    prelude's, so each is called with the signal as this, an object with
@@ -8867,6 +8890,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
   * receiving window's own objects, and the event is queued here.
   */
  W.postMessage=function postMessage(message,options){
+  var o=otherCall(this,'postMessage');if(o)return o.apply(this,arguments);
   if(arguments.length<1)
    throw new TypeError("Failed to execute 'postMessage' on 'Window': 1 argument required, but only 0 present.");
   var to=(options!==null&&typeof options==='object')?options.targetOrigin:options,
@@ -8892,6 +8916,7 @@ Object.defineProperty(P,'sheet',{configurable:true,get:function(){return null;}}
    msgNote(src,message,'delivered'+(to==='*'?' (to any origin)':''));
    NV.__vitaDispatch(null,ev);
    if(tr)setTimeout(function(){msgTraceEnd(tr);},50);});};
+ NV.__vitaOwnCalls.postMessage=W.postMessage;
  /* What a page did with the first few messages another window sent it
     (VitaSurf): which of the event's fields and which of the data's keys
     it read, and what it sent on in the next moment. Names only. The

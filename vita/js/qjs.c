@@ -13433,17 +13433,81 @@ static void timer_free(jsthread *thread, struct js_timer *t)
 	free(t);
 }
 
+/*
+ * The window a timer function is asked of (VitaSurf): what it is called on,
+ * which need not be the one it was taken from. Scripts take setInterval out
+ * of a frame they made for it, to have the browser's own, let the frame go
+ * and call it on their window: Conde Nast's subscription script waited for
+ * good on a timer of the frame that was gone. Called on nothing it is its
+ * own window's, and on what is no window it throws, as in a browser.
+ *
+ * \param threw  set if it is no window, with the exception pending
+ * \return the window, or NULL for one that has closed
+ */
+static jsthread *timer_window(JSContext *ctx, JSValueConst this_val,
+			      bool *threw)
+{
+	jsthread *own = JS_GetContextOpaque(ctx), *t;
+	bool same;
+	JSValue g;
+
+	*threw = false;
+	if (JS_IsUndefined(this_val) || JS_IsNull(this_val)) {
+		return own;
+	}
+	if (JS_IsObject(this_val)) {
+		g = JS_GetGlobalObject(ctx);
+		same = JS_VALUE_GET_PTR(g) == JS_VALUE_GET_PTR(this_val);
+		JS_FreeValue(ctx, g);
+		if (same) {
+			return own;
+		}
+		for (t = all_threads; t != NULL; t = t->all_next) {
+			if (t->ctx == NULL || t->closed ||
+			    JS_GetRuntime(t->ctx) != JS_GetRuntime(ctx)) {
+				continue;
+			}
+			g = JS_GetGlobalObject(t->ctx);
+			same = JS_VALUE_GET_PTR(g) ==
+				JS_VALUE_GET_PTR(this_val);
+			JS_FreeValue(t->ctx, g);
+			if (same) {
+				return t;
+			}
+		}
+		/* one that has closed, which has no thread to be found by:
+		 * nothing is done, and nothing thrown */
+		g = JS_GetPropertyStr(ctx, this_val, "window");
+		if (JS_IsException(g)) {
+			*threw = true;
+			return NULL;
+		}
+		same = JS_IsObject(g) &&
+			JS_VALUE_GET_PTR(g) == JS_VALUE_GET_PTR(this_val);
+		JS_FreeValue(ctx, g);
+		if (same) {
+			return NULL;
+		}
+	}
+	*threw = true;
+	JS_ThrowTypeError(ctx, "Illegal invocation");
+	return NULL;
+}
+
 static JSValue win_set_timer(JSContext *ctx, JSValueConst this_val,
 			     int argc, JSValueConst *argv, int repeat)
 {
 	C_WHERE;
-	jsthread *thread = JS_GetContextOpaque(ctx);
+	bool threw;
+	jsthread *thread = timer_window(ctx, this_val, &threw);
 	struct js_timer *t;
 	int32_t ms = 0;
 
 	JSValue code = JS_UNDEFINED;
 
-	(void)this_val;
+	if (threw) {
+		return JS_EXCEPTION;
+	}
 	if (thread == NULL || argc < 1) {
 		return JS_NewInt32(ctx, 0);
 	}
@@ -13558,11 +13622,14 @@ static JSValue win_clear_timer(JSContext *ctx, JSValueConst this_val,
 			       int argc, JSValueConst *argv)
 {
 	C_WHERE;
-	jsthread *thread = JS_GetContextOpaque(ctx);
+	bool threw;
+	jsthread *thread = timer_window(ctx, this_val, &threw);
 	struct js_timer *t;
 	int32_t handle = 0;
 
-	(void)this_val;
+	if (threw) {
+		return JS_EXCEPTION;
+	}
 	if (thread == NULL || argc < 1) return JS_UNDEFINED;
 	if (JS_ToInt32(ctx, &handle, argv[0]) < 0) {
 		return JS_EXCEPTION;
@@ -16325,7 +16392,10 @@ static void timer_callback(void *p)
 	if (thread == NULL || thread->closed) {
 		return;
 	}
-	if (thread_frozen(thread, FROZEN_TIMER)) {
+	/* nor do a frame's that was taken out of its page, until it is let go
+	 * or put back */
+	if (thread_frozen(thread, FROZEN_TIMER) ||
+	    (!t->task && frame_gone(thread->win))) {
 		guit->misc->schedule(FROZEN_POLL_MS, timer_callback, t);
 		return;
 	}
