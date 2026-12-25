@@ -253,3 +253,9 @@ It is sent from a task, so the handler may lay the page out and measure what the
 ## em and rem under the minimum font size
 
 Text is drawn at 8.5pt (11.3 pixels) at least (`font_min_size`), and an `em` or a `rem` is of the size the page set all the same, as in Blink (`css_unit__px_per_unit` in libcss, patch 0970). It had been of the enlarged one, so a page with `html { font-size: 62.5% }` had every length in `rem` an eighth too large, and a spinner of 10 pixel text was 80 pixels where Chrome has 72. What goes with the text drawn follows its size, `html_font_drawn_em` (patch 0971): a line height that is normal, a number or a percentage, `lh`, `ex`, `ch`, a text field's own width and formulas. `tests/css/em-under-minimum.html`.
+
+## Families as they are read back (patch 0985)
+
+A list that names no generic family is drawn with sans-serif after it, and libcss keeps that no rule said so (`CSS_FONT_FAMILY_UNSAID`, `css_computed_font_family_said`): `getComputedStyle` had given `Foo, sans-serif` for `Foo`. A name in quotes is written without them where it may be a word (`canonFamily`, `family_text`). `tests/css/font-family-text.html`.
+
+A STYLE's text and a style attribute are the DOM's, UTF-8 whatever the page was (patch 0986): both had been read in the page's encoding again, and `content: "é"` on a page in windows-1252 came out as two other letters. `tests/css/style-text-encoding.html`.

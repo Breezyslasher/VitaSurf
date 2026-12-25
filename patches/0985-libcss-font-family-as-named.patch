@@ -1,0 +1,71 @@
+diff --git a/include/libcss/computed.h b/include/libcss/computed.h
+index 7ace49b..96c521f 100644
+--- a/include/libcss/computed.h
++++ b/include/libcss/computed.h
+@@ -1392,6 +1392,10 @@ uint8_t css_computed_font_family(
+ 		const css_computed_style *style,
+ 		lwc_string ***names);
+ 
++/* whether the generic family is one a rule names (VitaSurf) */
++bool css_computed_font_family_said(
++		const css_computed_style *style);
++
+ uint8_t css_computed_border_top_style(
+ 		const css_computed_style *style);
+ 
+diff --git a/include/libcss/properties.h b/include/libcss/properties.h
+index c3b8248..b3c038c 100644
+--- a/include/libcss/properties.h
++++ b/include/libcss/properties.h
+@@ -1486,7 +1486,10 @@ enum css_font_family_e {
+ 	CSS_FONT_FAMILY_SANS_SERIF		= 0x2,
+ 	CSS_FONT_FAMILY_CURSIVE			= 0x3,
+ 	CSS_FONT_FAMILY_FANTASY			= 0x4,
+-	CSS_FONT_FAMILY_MONOSPACE		= 0x5
++	CSS_FONT_FAMILY_MONOSPACE		= 0x5,
++	/* sans-serif, where no rule names a generic family: css_computed_
++	 * font_family gives CSS_FONT_FAMILY_SANS_SERIF (VitaSurf) */
++	CSS_FONT_FAMILY_UNSAID			= 0x6
+ };
+ 
+ enum css_font_size_e {
+diff --git a/src/select/computed.c b/src/select/computed.c
+index 2adb408..bad3c40 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -3464,7 +3464,18 @@ uint8_t css_computed_text_decoration(const css_computed_style *style)
+ uint8_t css_computed_font_family(const css_computed_style *style,
+ 		lwc_string ***names)
+ {
+-	return get_font_family(style, names);
++	uint8_t type = get_font_family(style, names);
++
++	return type == CSS_FONT_FAMILY_UNSAID ?
++			CSS_FONT_FAMILY_SANS_SERIF : type;
++}
++
++/* exported (VitaSurf): whether the generic family is a rule's */
++bool css_computed_font_family_said(const css_computed_style *style)
++{
++	lwc_string **names;
++
++	return get_font_family(style, &names) != CSS_FONT_FAMILY_UNSAID;
+ }
+ 
+ uint8_t css_computed_border_top_style(const css_computed_style *style)
+diff --git a/src/select/properties/font_family.c b/src/select/properties/font_family.c
+index b0183e2..c49c46d 100644
+--- a/src/select/properties/font_family.c
++++ b/src/select/properties/font_family.c
+@@ -130,6 +130,11 @@ css_error css__cascade_font_family(uint32_t opv, css_style *style,
+ 				/* No sane UA default: assume sans-serif */
+ 				value = CSS_FONT_FAMILY_SANS_SERIF;
+ 			}
++			/* and that no rule said it, for a script that reads
++			 * the list back (VitaSurf) */
++			if (value == CSS_FONT_FAMILY_SANS_SERIF) {
++				value = CSS_FONT_FAMILY_UNSAID;
++			}
+ 		}
+ 	}
+ 

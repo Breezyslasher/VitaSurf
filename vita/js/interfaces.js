@@ -68,6 +68,20 @@ CSSGroupingRule|CSSRule|i|0|1|
 CSSConditionRule|CSSGroupingRule|i|0|1|
 CSSImportRule|CSSRule|i|0|1|
 CSSKeyframesRule|CSSRule|i|0|1|
+CSSKeyframeRule|CSSRule|i|0|1|
+CSSNestedDeclarations|CSSRule|i|0|1|
+CSSPropertyRule|CSSRule|i|0|1|
+CSSCounterStyleRule|CSSRule|i|0|1|
+CSSViewTransitionRule|CSSRule|i|0|1|
+CSSFontFeatureValuesRule|CSSRule|i|0|1|
+CSSFontPaletteValuesRule|CSSRule|i|0|1|
+CSSPositionTryRule|CSSRule|i|0|1|
+CSSMarginRule|CSSRule|i|0|1|
+CSSLayerStatementRule|CSSRule|i|0|1|
+CSSLayerBlockRule|CSSGroupingRule|i|0|1|
+CSSScopeRule|CSSGroupingRule|i|0|1|
+CSSStartingStyleRule|CSSGroupingRule|i|0|1|
+CSSContainerRule|CSSConditionRule|i|0|1|
 CSSMediaRule|CSSConditionRule|i|0|1|
 CSSNamespaceRule|CSSRule|i|0|1|
 CSSPageRule|CSSGroupingRule|i|0|1|
@@ -571,10 +585,6 @@ var ST={win:W,done:Object.create(null),orig:ORIG,claimed:[],nodeP:NODEP,
  'Promise','Date','RegExp','String','Number','Boolean','Symbol','BigInt',
  'ArrayBuffer','DataView','Uint8Array','Proxy'].forEach(function(n){
  var c=globalThis[n];if(c&&c.prototype)ST.claimed.push(c.prototype);});
-/* parents WebIDL puts between interfaces this prelude has: they carry
-   nothing of their own here, and are what the chain passes through */
-['CSSConditionRule'].forEach(function(n){
- if(typeof W[n]!=='function')W[n]=function(){};});
 SHAPE(TABLE,ST);
 /* the interfaces of a unit that has run since (lazy.js) */
 if(Object.keys(ST.later).length)

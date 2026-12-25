@@ -10635,9 +10635,16 @@ function canonShadow(l){
   else col=y+' ';});
  return col+len+ins;}
 /* a family name of several words in quotes */
+/* a font's name in quotes is a word where it may be one, and names of more
+   than a word are in quotes, as Chrome has them */
+var FAMILY_WORD=/^-?(?:[_a-z]|[^\x00-\x7f])(?:[-\w]|[^\x00-\x7f])*$/i,
+ FAMILY_KEPT=/^(?:serif|sans-serif|cursive|fantasy|monospace|system-ui|math|inherit|initial|unset|revert|revert-layer|default)$/i;
 function canonFamily(v){
  return topSplit(v,true).map(function(f){
-  return f.indexOf(' ')>0&&f.charCodeAt(0)!==34&&f.charCodeAt(0)!==39&&f.indexOf('(')<0?'"'+f+'"':f;}).join(', ');}
+  var c=f.charCodeAt(0),t;
+  if(c===34||c===39){t=f.slice(1,-1);return FAMILY_WORD.test(t)&&!FAMILY_KEPT.test(t)?t:f;}
+  if(f.indexOf('\\')>=0)f=f.replace(/\\([^0-9a-f\n])/gi,'$1');
+  return f.indexOf(' ')>0&&f.indexOf('(')<0?'"'+f+'"':f;}).join(', ');}
 /* Whether libcss takes the value for the property; a property it does
    not know is let be, as a value nothing here reads harms nothing. */
 var ST_KNOWN=new Map(),ST_LEN=/^(?:-?(?:\d+\.?\d*|\.\d+)(?:px|em|rem|vh|vw)|0)$/,
@@ -10853,11 +10860,13 @@ function declText(d){
  var v=closeValue(d[1]);
  return d[3]=d[0]+':'+(v===null?' '+d[1]:/^\s*$/.test(v)?' ':' '+v)+(d[2]?' !'+d[2]:'')+';';}
 CSSStyleDeclaration.prototype._d=function(){
- return this._e?styleOf(this._e):(this._own||(SH===null&&shInit(),this._own=newDecls()));};
+ return this._e?styleOf(this._e):this._own||(this._rule?ruleDecls(this):(SH===null&&shInit(),this._own=newDecls()));};
 function styleWrite(st,c,text){
  c.s=text===undefined?declsText(c):text;c.own=true;
- if(st._e){STYLE_PARSED.set(st._e,c);OWN_SET.call(st._e,'style',c.s);}}
+ if(st._e){STYLE_PARSED.set(st._e,c);OWN_SET.call(st._e,'style',c.s);}
+ else{st._own=c;if(st._rule){st._b=null;sheetDirty(st._rule);}}}
 function styleGet(st,n){
+ if(st._rule&&!st._own&&(st._reads=(st._reads|0)+1)<4)return ruleGet(st,n);
  var c=st._d(),at=c.ix.get(n);
  if(at!==undefined)return c.l[at][1];
  return c.l.length&&SH[n]?declsFold(c,n)||'':'';}
@@ -10930,7 +10939,7 @@ Object.defineProperty(CSSStyleDeclaration.prototype,'cssText',{configurable:true
    "These styles are computed, and therefore read-only.",'NoModificationAllowedError');
   styleWrite(this,parseDecls(v,false));}});
 Object.defineProperty(CSSStyleDeclaration.prototype,'parentRule',{configurable:true,
- get:function(){return null;}});
+ get:function(){return this._rule||null;}});
 /* The property names a declaration has members for: what libcss reads,
  * as Chrome names them, and -webkit-'s the same (VitaSurf). Some 170 that
  * libcss draws had no member, so style.fill, style.scale, style.rotate
@@ -11092,6 +11101,8 @@ function cssSplit(t){
   if(c===123)depth++;
   else if(c===125){if(depth>0)depth--;if(depth===0){r=t.slice(start,i+1).trim();if(r)out.push(r);start=i+1;}}
   else if(depth===0){r=t.slice(start,i+1).trim();if(r.length>1)out.push(r);start=i+1;}}
+ /* the last may be left open: the end closes it */
+ if(depth>0&&start<n&&(r=t.slice(start).trim()))out.push(r+'}'.repeat(depth));
  return out;}
 function cssDecls(body){
  /* declarations in order: [name, value, important] */
@@ -11114,9 +11125,8 @@ function cssDecls(body){
   if(i<0)break;}
  return out;}
 function camelToDash(p){return p==='cssFloat'?'float':p.replace(/[A-Z]/g,function(c){return '-'+c.toLowerCase();}).replace(/^(webkit|moz|ms)-/,'-$1-');}
-/* A rule's declarations are read from its text when first asked for
-   (VitaSurf): reading a sheet's cssRules made every rule's list at once,
-   and a script that walks the rules for their selectors reads none. */
+/* An @font-face rule's descriptors, which are no properties, read from its
+   text when first asked for (VitaSurf). */
 function RuleStyle(rule,body){this._rule=rule;this._b=body||'';this._dd=null;}
 Object.defineProperty(RuleStyle.prototype,'_d',{configurable:true,
  get:function(){var d=this._dd;if(d===null){d=this._dd=cssDecls(this._b);this._b='';}return d;},
@@ -11148,17 +11158,95 @@ function ruleStyleProxy(rs){return new Proxy(rs,RULE_STYLE_TRAPS);}
 function CSSRule(){this.parentRule=null;this.parentStyleSheet=null;}
 CSSRule.STYLE_RULE=1;CSSRule.CHARSET_RULE=2;CSSRule.IMPORT_RULE=3;CSSRule.MEDIA_RULE=4;
 CSSRule.FONT_FACE_RULE=5;CSSRule.PAGE_RULE=6;CSSRule.KEYFRAMES_RULE=7;CSSRule.KEYFRAME_RULE=8;
-CSSRule.NAMESPACE_RULE=10;CSSRule.SUPPORTS_RULE=12;
-['STYLE_RULE','CHARSET_RULE','IMPORT_RULE','MEDIA_RULE','FONT_FACE_RULE','PAGE_RULE','KEYFRAMES_RULE',
+CSSRule.NAMESPACE_RULE=10;CSSRule.COUNTER_STYLE_RULE=11;CSSRule.SUPPORTS_RULE=12;
+CSSRule.FONT_FEATURE_VALUES_RULE=14;
+['COUNTER_STYLE_RULE','FONT_FEATURE_VALUES_RULE','STYLE_RULE','CHARSET_RULE','IMPORT_RULE','MEDIA_RULE','FONT_FACE_RULE','PAGE_RULE','KEYFRAMES_RULE',
  'KEYFRAME_RULE','NAMESPACE_RULE','SUPPORTS_RULE'].forEach(function(k){CSSRule.prototype[k]=CSSRule[k];});
-function CSSStyleRule(){CSSRule.call(this);}
-CSSStyleRule.prototype=Object.create(CSSRule.prototype);CSSStyleRule.prototype.constructor=CSSStyleRule;
-CSSStyleRule.prototype.type=1;
+/* The kinds of rule, each an interface under another (VitaSurf). */
+CSSRule.prototype.type=0;
+function ruleKind(name,base,type){
+ var C=W[name]=function(){};
+ C.prototype=Object.create(base.prototype,{constructor:{value:C,writable:true,configurable:true}});
+ if(type)C.prototype.type=type;
+ return C;}
+var CSSStyleRule=ruleKind('CSSStyleRule',CSSRule,1),CSSGroupingRule=ruleKind('CSSGroupingRule',CSSRule),
+ CSSConditionRule=ruleKind('CSSConditionRule',CSSGroupingRule),CSSKeyframesRule=ruleKind('CSSKeyframesRule',CSSRule,7),
+ /* the at-rules with a block of rules, and those with one of declarations or
+    of descriptors, by their names */
+ RULE_GROUPS={media:ruleKind('CSSMediaRule',CSSConditionRule,4),
+  supports:ruleKind('CSSSupportsRule',CSSConditionRule,12),
+  container:ruleKind('CSSContainerRule',CSSConditionRule),
+  layer:ruleKind('CSSLayerBlockRule',CSSGroupingRule),
+  scope:ruleKind('CSSScopeRule',CSSGroupingRule),
+  'starting-style':ruleKind('CSSStartingStyleRule',CSSGroupingRule)},
+ RULE_STYLES={page:ruleKind('CSSPageRule',CSSGroupingRule,6),margin:ruleKind('CSSMarginRule',CSSRule),
+  frame:ruleKind('CSSKeyframeRule',CSSRule,8),declarations:ruleKind('CSSNestedDeclarations',CSSRule),
+  'position-try':ruleKind('CSSPositionTryRule',CSSRule)},
+ RULE_DESCS={'font-face':ruleKind('CSSFontFaceRule',CSSRule,5),
+  property:ruleKind('CSSPropertyRule',CSSRule),'counter-style':ruleKind('CSSCounterStyleRule',CSSRule,11),
+  'view-transition':ruleKind('CSSViewTransitionRule',CSSRule),
+  'font-feature-values':ruleKind('CSSFontFeatureValuesRule',CSSRule),
+  'font-palette-values':ruleKind('CSSFontPaletteValuesRule',CSSRule)},
+ CSSImportRule=ruleKind('CSSImportRule',CSSRule,3),CSSNamespaceRule=ruleKind('CSSNamespaceRule',CSSRule,10),
+ CSSLayerStatementRule=ruleKind('CSSLayerStatementRule',CSSRule);
+/* A style rule's declarations (VitaSurf): the declaration block an element's
+   style has, on the rule's text, read when something first asks. Values had
+   been what the sheet's author wrote, and font-size was not found under
+   font. The engine is given the text as it was until a script writes. */
+function ruleStyle(rule,body){
+ if(!styleReady)styleInstall();
+ var s=new CSSStyleDeclaration();s._rule=rule;s._b=body;return s;}
+/* its declarations; what follows a nested rule is not among them */
+function ruleDecls(st){
+ var b=st._b,c;
+ if(b.indexOf('{')>=0)b=nestSplit(b)[0];
+ c=st._own=parseDecls(b,false);c.own=false;
+ return c;}
+/* One property of a rule nothing has read, from the declarations that bear on
+   it alone: a script that looks through a sheet for one had every value of
+   every rule put in its one form, 120 us a rule natively and not 7. */
+function ruleGet(st,n){
+ var b=st._b,l=st._l,own,t='',i,a,c;
+ if(SH===null)shInit();
+ if(!l){if(b.indexOf('{')>=0)b=nestSplit(b)[0];l=st._l=cssDecls(b);}
+ own=SH[n];
+ for(i=0;i<l.length;i++){a=styleAttrName(l[i][0]);
+  if(a===n||a!==null&&(SH[a]&&(SH[a].indexOf(n)>=0||own&&SH[a].some(function(x){return own.indexOf(x)>=0;}))||
+    own&&own.indexOf(a)>=0))t+=l[i][0]+':'+l[i][1]+(l[i][2]?'!important':'')+';';}
+ if(t==='')return '';
+ c=new CSSStyleDeclaration();c._own=parseDecls(t,false);
+ return styleGet(c,n);}
+/* a block of declarations and rules in its parts: whether each is a rule, and
+   its text; declarations with nothing between them are one */
+function blockParts(b){
+ var out=[],n=b.length,start=0,i=0,c,e,t;
+ function put(rule,end){
+  t=b.slice(start,end).trim();start=end;
+  if(t===''||t===';')return;
+  if(!rule&&out.length&&!out[out.length-1][0])out[out.length-1][1]+=t;else out.push([rule,t]);}
+ for(;i<n;i++){c=b.charCodeAt(i);
+  if(c===34||c===39)i=cssStrEnd(b,i,c)-1;
+  else if(c===92)i++;
+  else if(c===40){e=bracketEnd(b,i,'(',')');if(e<0)break;i=e;}
+  else if(c===59)put(/^\s*@/.test(b.slice(start,i)),i+1);
+  else if(c===123){e=bracketEnd(b,i,'{','}');if(e<0)e=n-1;
+   /* a custom property may have braces in its value */
+   if(!/^\s*--/.test(b.slice(start,i)))put(true,e+1);
+   i=e<i?i:Math.max(i,e);}}
+ put(/^\s*@/.test(b.slice(start)),n);
+ return out;}
+function nestSplit(b){
+ var l=blockParts(b),d='';
+ if(l.length&&!l[0][0])d=l.shift()[1];
+ return [d,l.map(function(x){return x[1];}).join('\n')];}
+Object.defineProperty(CSSStyleRule.prototype,'style',{configurable:true,enumerable:true,
+ get:function(){return this._st||(this._st=ruleStyle(this,this._body||''));},
+ set:function(v){this.style.cssText=v;}});
 /* A selector as a rule gives it back (VitaSurf), in CSSOM's one form for
    what may be written many ways, as Chrome has it: "a > b, c", names in
    lower case, "::before", [x="y"], nth-child(2n+1). A script looks its rule
    up by this text. The sheet the engine reads keeps what was written. */
-var selRaw=false,SEL_NAME=/(?:[-\w]|[^\x00-\x7f]|\\(?:[0-9a-f]{1,6}\s?|[^\n]))+/iy,
+var SEL_NAME=/(?:[-\w]|[^\x00-\x7f]|\\(?:[0-9a-f]{1,6}\s?|[^\n]))+/iy,
  SEL_LISTS=/^(?:is|not|where|has|host|host-context|slotted|matches|cue|-webkit-any)$/,
  SEL_NTH=/^nth-(?:last-)?(?:child|of-type)$/,
  SEL_ANB=/^\s*(?:(even|odd)|([+-]?\d*)n(?:\s*([+-])\s*(\d+))?|([+-]?\d+))\s*(?:of\s+([^]*))?$/i;
@@ -11213,79 +11301,273 @@ function selText(t){
   k=name();if(k===null)return t;
   part(k.indexOf('\\')<0?k.toLowerCase():k);}
  return o;}
-Object.defineProperty(CSSStyleRule.prototype,'cssText',{configurable:true,get:function(){
- var b=this.style.cssText;return (selRaw?this._sel:this.selectorText)+' {'+(b?' '+b+' ':' ')+'}';}});
 /* an accessor, as a browser's is, so that setting it marks the sheet
    changed like every other change to a rule */
 Object.defineProperty(CSSStyleRule.prototype,'selectorText',{configurable:true,
  get:function(){
   var t=this._sel;
   if(t===undefined)return '';
-  if(this._selOf!==t){this._selOf=t;this._selIs=selText(t);}
+  if(this._selOf!==t){this._selOf=t;this._selIs=selText(t);
+   if(this.parentRule&&nestedIn(this))this._selIs=topSplit(this._selIs,true).map(function(x){
+    return x.indexOf('&')<0?'& '+x:x;}).join(', ');}
   return this._selIs;},
  set:function(v){this._sel=String(v);sheetDirty(this);}});
-function CSSGroupingRule(){CSSRule.call(this);}
-CSSGroupingRule.prototype=Object.create(CSSRule.prototype);CSSGroupingRule.prototype.constructor=CSSGroupingRule;
-CSSGroupingRule.prototype.insertRule=function(text,index){return rulesInsert(this.cssRules,this.parentStyleSheet,this,text,index);};
-CSSGroupingRule.prototype.deleteRule=function(index){rulesDelete(this.cssRules,index);sheetDirty(this);};
-Object.defineProperty(CSSGroupingRule.prototype,'cssText',{configurable:true,get:function(){
- return this._head+' {\n'+AP.map.call(this.cssRules,function(r){return '  '+r.cssText;}).join('\n')+'\n}';}});
-function CSSMediaRule(){CSSGroupingRule.call(this);}
-CSSMediaRule.prototype=Object.create(CSSGroupingRule.prototype);CSSMediaRule.prototype.constructor=CSSMediaRule;
-CSSMediaRule.prototype.type=4;
-function CSSSupportsRule(){CSSGroupingRule.call(this);}
-CSSSupportsRule.prototype=Object.create(CSSGroupingRule.prototype);CSSSupportsRule.prototype.constructor=CSSSupportsRule;
-CSSSupportsRule.prototype.type=12;
-function CSSOtherRule(){CSSRule.call(this);}
-CSSOtherRule.prototype=Object.create(CSSRule.prototype);
-Object.defineProperty(CSSOtherRule.prototype,'cssText',{configurable:true,get:function(){return this._text;}});
-function CSSKeyframesRule(){CSSRule.call(this);}
-CSSKeyframesRule.prototype=Object.create(CSSOtherRule.prototype);CSSKeyframesRule.prototype.type=7;
-function CSSFontFaceRule(){CSSRule.call(this);}
-CSSFontFaceRule.prototype=Object.create(CSSRule.prototype);CSSFontFaceRule.prototype.type=5;
-Object.defineProperty(CSSFontFaceRule.prototype,'cssText',{configurable:true,get:function(){
- return '@font-face { '+this.style.cssText+' }';}});
-function CSSImportRule(){CSSRule.call(this);}
-CSSImportRule.prototype=Object.create(CSSOtherRule.prototype);CSSImportRule.prototype.type=3;
-function makeRule(text,sheet,parent){
- var t=String(text).trim(),r,brace=t.indexOf('{');
- if(t.charAt(0)==='@'){
-  var m=/^@(-?[\w-]+)/.exec(t),name=m?m[1].toLowerCase():'';
-  var head=(brace<0?t.replace(/;\s*$/,''):t.slice(0,brace)).trim();
-  var cond=head.slice(name.length+1).trim();
-  if(brace>=0&&(name==='media'||name==='supports'||name==='container'||name==='layer'||name==='scope'||name==='document'||name==='starting-style')){
-   r=name==='media'?new CSSMediaRule():name==='supports'?new CSSSupportsRule():new CSSGroupingRule();
-   r._head=head;r.conditionText=cond;if(name==='media')r.media=new MediaList(cond,null,r);
-   if(name==='layer')r.name=cond;
-   r.parentStyleSheet=sheet;r.parentRule=parent;
-   r.cssRules=ruleList(cssSplit(t.slice(brace+1,t.lastIndexOf('}'))).map(function(x){return makeRule(x,sheet,r);}));
-   return r;}
-  if(name==='font-face'&&brace>=0){r=new CSSFontFaceRule();
-   r.style=ruleStyleProxy(new RuleStyle(r,t.slice(brace+1,t.lastIndexOf('}'))));}
-  else if(/keyframes$/.test(name)){r=new CSSKeyframesRule();r.name=cond;}
-  else if(name==='import'){r=new CSSImportRule();
-   var h=/url\(\s*['"]?([^'")]*)['"]?\s*\)|['"]([^'"]*)['"]/.exec(cond);r.href=h?(h[1]||h[2]||''):'';}
-  else{r=new CSSOtherRule();r.type=0;}
-  r._text=t;r.parentStyleSheet=sheet;r.parentRule=parent;return r;}
- r=new CSSStyleRule();r.parentStyleSheet=sheet;r.parentRule=parent;
- r._sel=brace<0?t:t.slice(0,brace).trim();
- r.style=ruleStyleProxy(new RuleStyle(r,brace<0?'':t.slice(brace+1,t.lastIndexOf('}'))));
+/* The rules in a rule, made when something first asks. In a style rule, at any
+   depth, declarations may stand among them, which are a rule of their own. */
+function inStyle(r){
+ for(;r;r=r.parentRule)if(r instanceof CSSStyleRule||r instanceof RULE_GROUPS.scope)return true;
+ return false;}
+/* directly in a style rule, whatever conditions are between */
+function nestedIn(r){
+ for(r=r.parentRule;r&&!(r instanceof RULE_GROUPS.scope);r=r.parentRule)if(r instanceof CSSStyleRule)return true;
+ return false;}
+function ruleKids(r){
+ var l=r._kids;
+ if(l)return l;
+ l=r instanceof CSSStyleRule?blockParts(nestSplit(r._body)[1]):r instanceof RULE_STYLES.page?
+  blockParts(nestSplit(r._in)[1]):inStyle(r)?blockParts(r._in):cssSplit(r._in).map(function(x){return [true,x];});
+ return r._kids=ruleList(l.map(function(x){return x[0]?makeRule(x[1],r.parentStyleSheet,r):
+  styleBlock('declarations',x[1],r.parentStyleSheet,r);}).filter(Boolean));}
+[CSSGroupingRule,CSSStyleRule,CSSKeyframesRule].forEach(function(C){
+ Object.defineProperty(C.prototype,'cssRules',{configurable:true,enumerable:true,
+  get:function(){return ruleKids(this);}});});
+[CSSGroupingRule,CSSStyleRule].forEach(function(C){
+ C.prototype.insertRule=function insertRule(text,index){
+  return rulesInsert(ruleKids(this),this.parentStyleSheet,this,text,index);};
+ C.prototype.deleteRule=function deleteRule(index){
+  rulesDelete(ruleKids(this),index,'CSS'+(this instanceof CSSStyleRule?'Style':'Grouping')+'Rule');sheetDirty(this);};});
+/* What the engine is given back for a rule: its text as it was written, or
+   put together again once a script has changed it or what is in it. */
+function ruleRaw(r){
+ var b,st=r._st,l;
+ if(!r._mod)return r instanceof CSSStyleRule?r._sel+'{'+r._body+'}':r._text;
+ if(r instanceof CSSStyleRule){b=nestSplit(r._body);
+  return r._sel+'{'+(st&&st._b===null?st.cssText:b[0]+(b[0]?';':''))+(r._kids?rawAll(r._kids):b[1])+'}';}
+ if(st)b=st._b===null?st.cssText:st._b;
+ if(r instanceof RULE_STYLES.declarations)return b;
+ if(r instanceof RULE_STYLES.page)b=(st&&st._b===null?st.cssText:nestSplit(r._in)[0]+';')+rawAll(ruleKids(r));
+ else if(!st)b=r._dt?r._dt.cssText:rawAll(ruleKids(r));
+ return ruleHead(r,true)+'{'+b+'}';}
+function rawAll(l){return AP.map.call(l,ruleRaw).join('\n');}
+/* the part of an at-rule before its block, as written or as told */
+function ruleHead(r,raw){
+ var n=r._at,c=r._cond;
+ if(r instanceof RULE_STYLES.frame)return c;
+ if(r instanceof CSSKeyframesRule)return '@'+n+' '+cssIdent(r._name);
+ if(n==='media')c=r.media.mediaText;
+ else if(!raw&&n==='container')c=condText(c);
+ return '@'+n+(c?' '+c:'');}
+/* a container's condition with its spaces where Chrome has them */
+function condText(c){
+ return c.replace(/\(\s*([-\w]+)\s*:\s*/g,'($1: ').replace(/\s*([<>]=?|=)\s*/g,' $1 ').replace(/\s+/g,' ').replace(/\s*\)/g,')').trim();}
+/* a name as an identifier, its odd characters escaped */
+function cssIdent(n){return n.replace(/[^-\w\u0080-\uffff]/g,'\\$&').replace(/^(-?)(\d)/,function(m,a,b){return a+'\\3'+b+' ';});}
+function ruleBlock(head,l){
+ return head+' {\n'+l.map(function(x){return '  '+x+'\n';}).join('')+'}';}
+function textAll(l){return AP.map.call(l,function(x){return x.cssText;});}
+Object.defineProperty(CSSRule.prototype,'cssText',{configurable:true,enumerable:true,
+ set:function(){},get:function(){return ruleText(this);}});
+function ruleText(r){
+ var b,l,st=r._st,h;
+ if(r instanceof CSSStyleRule){
+  /* one whose style nothing has read is told from its text alone: a
+     session recorder reads every rule's so, and it is ten times the work
+     to put each value in its one form */
+  if(st&&st._own)b=st.cssText;
+  else{b=r._body;if(b.indexOf('{')>=0)b=nestSplit(b)[0];
+   b=cssDecls(b).map(function(d){
+    return d[0]+': '+(d[1]==='0'&&ST_LENP.test(d[0])?'0px':d[1])+(d[2]?' !important':'')+';';}).join(' ');}
+  if(r._kids?r._kids.length:r._body.indexOf('{')>=0&&ruleKids(r).length){
+   l=textAll(r._kids);if(b)l.unshift(b);
+   return ruleBlock(r.selectorText,l);}
+  return r.selectorText+' {'+(b?' '+b+' ':' ')+'}';}
+ if(r instanceof RULE_STYLES.declarations)return r.style.cssText;
+ h=ruleHead(r,false);
+ if(r instanceof CSSKeyframesRule)return ruleBlock(h,textAll(ruleKids(r))).replace('{','{ ');
+ if(r instanceof RULE_STYLES.page){
+  b=[r.style.cssText].concat(textAll(ruleKids(r))).filter(Boolean).join(' ');return h+' { '+(b?b+' ':'')+'}';}
+ if(r._dt){
+  if(r._at==='font-feature-values'&&!r._mod)b=cssSplit(r._dt._b||'').map(function(x){
+   var i=x.indexOf('{');
+   return x.slice(0,i).trim()+' { '+cssDecls(x.slice(i+1,-1)).map(function(d){return d[0]+': '+d[1]+';';}).join(' ')+' }';}).join(' ');
+  else if(r._at==='font-face')b=r._dt._d.map(function(d){
+   return d[0]+': '+(d[0]==='src'?d[1].replace(/url\(\s*([^"')\s][^)]*?)\s*\)/gi,'url("$1")').replace(/'([^']*)'/g,'"$1"'):
+    d[0]==='font-family'?canonFamily(d[1]):d[1])+';';}).join(' ');
+  else b=r._dt.cssText;
+  return h+' { '+(b?b+' ':'')+'}';}
+ if(r._in!==undefined&&r instanceof CSSGroupingRule)return ruleBlock(h,textAll(ruleKids(r)));
+ if(r.style){b=r.style.cssText;return h+' { '+(b?b+' ':'')+'}';}
+ return r._told||r._text;}
+/* a rule of declarations: a keyframe, a page, what stands among nested rules */
+function styleBlock(kind,body,sheet,parent,cond){
+ var r=new RULE_STYLES[kind]();
+ r.parentStyleSheet=sheet;r.parentRule=parent;r._in=body;r._cond=cond||'';
+ r._text=kind==='declarations'?body:cond+'{'+body+'}';
  return r;}
+Object.keys(RULE_STYLES).forEach(function(k){
+ Object.defineProperty(RULE_STYLES[k].prototype,'style',{configurable:true,enumerable:true,
+  get:function(){return this._st||(this._st=ruleStyle(this,
+   k==='frame'?cssDecls(this._in).filter(function(d){return !d[2];}).map(function(d){return d[0]+':'+d[1];}).join(';'):this._in));},
+  set:function(v){this.style.cssText=v;}});});
+function member(C,name,get,set){
+ Object.defineProperty(C.prototype,name,{configurable:true,enumerable:true,get:get,set:set||undefined});}
+/* where in a layout the frame is: from and to are 0% and 100% */
+function keyText(t){
+ var l=String(t).split(',').map(function(x){x=x.trim().toLowerCase();
+  x=x==='from'?'0%':x==='to'?'100%':x;
+  return /^\+?(?:\d+\.?\d*|\.\d+)%$/.test(x)&&parseFloat(x)<=100?parseFloat(x)+'%':null;});
+ return l.indexOf(null)<0?l.join(', '):null;}
+member(RULE_STYLES.frame,'keyText',function(){return this._cond;},function(v){
+ var k=keyText(v);
+ if(k===null)throw new DOMException("Failed to set the 'keyText' property on 'CSSKeyframeRule': The key '"+v+"' is invalid and cannot be parsed",'SyntaxError');
+ this._cond=k;sheetDirty(this);});
+member(RULE_STYLES.margin,'name',function(){return this._at;});
+member(RULE_STYLES.page,'selectorText',function(){return this._cond;},function(v){this._cond=String(v).trim();sheetDirty(this);});
+member(RULE_STYLES['position-try'],'name',function(){return this._cond;});
+member(CSSKeyframesRule,'name',function(){return this._name;},function(v){this._name=String(v);sheetDirty(this);});
+member(CSSKeyframesRule,'length',function(){return ruleKids(this).length;});
+CSSKeyframesRule.prototype.appendRule=function(text){
+ var k=frameRule(String(text).trim(),this);
+ if(k){AP.push.call(ruleKids(this),k);sheetDirty(this);}};
+function frameAt(r,key){
+ var l=ruleKids(r),k=keyText(key),i;
+ for(i=l.length-1;i>=0&&l[i]._cond!==k;i--);
+ return i;}
+CSSKeyframesRule.prototype.findRule=function(key){return ruleKids(this)[frameAt(this,key)]||null;};
+CSSKeyframesRule.prototype.deleteRule=function(key){
+ var i=frameAt(this,key);if(i>=0){AP.splice.call(ruleKids(this),i,1);sheetDirty(this);}};
+function frameRule(t,parent){
+ var b=t.indexOf('{'),k=b<0?null:keyText(t.slice(0,b));
+ return k===null?null:styleBlock('frame',t.slice(b+1,t.lastIndexOf('}')),parent.parentStyleSheet,parent,k);}
+member(CSSConditionRule,'conditionText',function(){
+ return this._at==='media'?this.media.mediaText:this._at==='container'?condText(this._cond):this._cond;});
+member(RULE_GROUPS.media,'media',function(){return this._ml||(this._ml=new MediaList(this._cond,null,this));},
+ function(v){this.media.mediaText=v;});
+var CONTAINER_NAME=/^(?!(?:not|and|or|style|scroll-state)\b)-?[_a-z\u0080-\uffff][-\w\u0080-\uffff]*(?=\s|$)/i;
+member(RULE_GROUPS.container,'containerName',function(){var m=CONTAINER_NAME.exec(this._cond);return m?m[0]:'';});
+member(RULE_GROUPS.container,'containerQuery',function(){return condText(this._cond.replace(CONTAINER_NAME,''));});
+member(RULE_GROUPS.layer,'name',function(){return this._cond;});
+function scopeEdge(r,end){
+ var c=r._cond,e=c.charAt(0)==='('?bracketEnd(c,0,'(',')'):-1,m;
+ if(!end)return e<0?null:selText(c.slice(1,e));
+ m=/^\s*to\s*\(([^]*)\)\s*$/i.exec(c.slice(e+1));return m?selText(m[1]):null;}
+member(RULE_GROUPS.scope,'start',function(){return scopeEdge(this,false);});
+member(RULE_GROUPS.scope,'end',function(){return scopeEdge(this,true);});
+member(RULE_DESCS['font-face'],'style',function(){return this._dt;});
+member(RULE_DESCS.property,'name',function(){return this._cond;});
+[['property','syntax inherits initial-value'],['view-transition','navigation types'],
+ ['font-palette-values','font-family base-palette override-colors'],
+ ['counter-style','system symbols additive-symbols negative prefix suffix range pad speak-as fallback']].forEach(function(k){
+ k[1].split(' ').forEach(function(d){
+  member(RULE_DESCS[k[0]],d.replace(/-(.)/g,function(m,c){return c.toUpperCase();}),function(){
+   var v=this._dt.getPropertyValue(d);
+   return d==='syntax'?v.replace(/^["']|["']$/g,''):d==='inherits'?v.toLowerCase()==='true':
+    d==='initial-value'?v||null:d==='types'?v&&v!=='none'?v.split(/\s+/):[]:v;});});});
+member(RULE_DESCS['counter-style'],'name',function(){return this._cond;});
+member(RULE_DESCS['font-palette-values'],'name',function(){return this._cond;});
+member(RULE_DESCS['font-feature-values'],'fontFamily',function(){return this._cond;});
+member(CSSLayerStatementRule,'nameList',function(){return this._names;});
+['href','layerName','supportsText','media'].forEach(function(k,i){
+ member(CSSImportRule,k,function(){return this._imp[i];});});
+member(CSSImportRule,'styleSheet',function(){return null;});
+member(CSSNamespaceRule,'namespaceURI',function(){return this._imp[0];});
+member(CSSNamespaceRule,'prefix',function(){return this._imp[1];});
+var RULE_URL=/^\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)|"([^"]*)"|'([^']*)')\s*/i;
+function ruleUrl(t){var m=RULE_URL.exec(t);return m?[m[1]||m[2]||m[3]||m[4]||m[5]||'',t.slice(m[0].length)]:null;}
+function ruleUrlText(u){return 'url("'+u.replace(/["\\]/g,'\\$&')+'")';}
+/* A rule from its text, or null for one no browser has: @charset is no rule,
+   and one that is not known is dropped with its block. */
+function makeRule(text,sheet,parent){
+ var t=String(text).trim(),r,brace=t.indexOf('{'),m,name,cond,body,k,u;
+ function made(C){r=new C();r.parentStyleSheet=sheet;r.parentRule=parent;r._text=t;r._at=name;r._cond=cond;return r;}
+ if(parent&&parent instanceof CSSKeyframesRule)return frameRule(t,parent);
+ if(t.charAt(0)!=='@'){
+  if(brace<0)return null;
+  r=new CSSStyleRule();r.parentStyleSheet=sheet;r.parentRule=parent;
+  r._sel=t.slice(0,brace).trim();
+  r._body=t.slice(brace+1,/\}\s*$/.test(t)?t.lastIndexOf('}'):t.length);
+  return r;}
+ m=/^@(-?[\w-]+)/.exec(t);
+ if(!m)return null;
+ name=m[1].toLowerCase();
+ cond=(brace<0?t.replace(/;\s*$/,''):t.slice(0,brace)).slice(m[0].length).trim();
+ body=brace<0?null:t.slice(brace+1,/\}\s*$/.test(t)?t.lastIndexOf('}'):t.length);
+ if(body===null){
+  if(name==='layer'){
+   if(!cond)return null;
+   made(CSSLayerStatementRule);r._names=Object.freeze(cond.split(',').map(function(x){return x.trim();}));
+   r._told='@layer '+r._names.join(', ')+';';return r;}
+  if(name==='import'&&(u=ruleUrl(cond))){
+   made(CSSImportRule);k=[u[0],null,null,null];
+   m=/^layer(?:\(\s*([^)]*?)\s*\))?(?=\s|$)\s*/i.exec(u[1]);if(m){k[1]=m[1]||'';u[1]=u[1].slice(m[0].length);}
+   if(/^supports\(/i.test(u[1])){m=bracketEnd(u[1],8,'(',')');if(m>0){k[2]=u[1].slice(9,m).trim();u[1]=u[1].slice(m+1).trim();}}
+   k[3]=new MediaList(u[1],null,r);r._imp=k;
+   r._told='@import '+ruleUrlText(k[0])+(k[1]===null?'':k[1]?' layer('+k[1]+')':' layer')+(k[2]===null?'':' supports('+k[2]+')')+
+    (k[3].mediaText?' '+k[3].mediaText:'')+';';
+   return r;}
+  if(name==='namespace'){
+   m=/^(?!url\()[-\w\u0080-\uffff]+/i.exec(cond);k=m?m[0]:'';u=ruleUrl(cond.slice(k.length));
+   if(!u)return null;
+   made(CSSNamespaceRule);r._imp=[u[0],k];r._told='@namespace '+(k?k+' ':'')+ruleUrlText(u[0])+';';return r;}
+  return null;}
+ if(HAS.call(RULE_GROUPS,name)){made(RULE_GROUPS[name]);r._in=body;return r;}
+ if(name==='keyframes'||name==='-webkit-keyframes'){
+  made(CSSKeyframesRule);r._in=body;
+  r._name=/^["']/.test(cond)?cond.slice(1,-1):cond.replace(/\\(.)/g,'$1');return r;}
+ if(name==='page'||name==='position-try'||parent&&parent instanceof RULE_STYLES.page){
+  made(RULE_STYLES[name]||RULE_STYLES.margin);r._in=body;return r;}
+ if(HAS.call(RULE_DESCS,name)){made(RULE_DESCS[name]);r._dt=ruleStyleProxy(new RuleStyle(r,body));return r;}
+ return null;}
+/* the rules of a sheet's text: an @import after anything but a layer's name,
+   and an @namespace after a rule of any kind but those, are not among them */
+function sheetRules(text,sheet){
+ var late=false,out=[],l=cssSplit(cssStrip(text)),i,r;
+ for(i=0;i<l.length;i++){
+  r=makeRule(l[i],sheet,null);
+  if(r===null)continue;
+  if(r instanceof CSSImportRule||r instanceof CSSNamespaceRule){if(late)continue;}
+  else if(!(r instanceof CSSLayerStatementRule))late=true;
+  out.push(r);}
+ return ruleList(out);}
 /* a CSSRuleList: the array the code here writes to, so that one a page
    holds is as the sheet is, under the interface's prototype */
 function ruleList(a){return Object.setPrototypeOf(a,REAL.CSSRuleList.prototype);}
+function insertFails(parent,why,name){
+ return new DOMException("Failed to execute 'insertRule' on '"+(!parent?'CSSStyleSheet':parent instanceof CSSStyleRule?'CSSStyleRule':
+  'CSSGroupingRule')+"': "+why,name);}
 function rulesInsert(list,sheet,parent,text,index){
  index=index===undefined?0:index>>>0;
- if(index>list.length)throw new DOMException("Failed to execute 'insertRule' on 'CSSStyleSheet': The index provided ("+index+
-  ") is larger than the maximum index ("+list.length+").",'IndexSizeError');
- var parts=cssSplit(cssStrip(String(text)));
- if(parts.length!==1)throw new DOMException("Failed to execute 'insertRule' on 'CSSStyleSheet': Failed to parse the rule '"+text+"'.",'SyntaxError');
- AP.splice.call(list,index,0,makeRule(parts[0],sheet,parent));
+ text=String(text);
+ if(index>list.length)throw insertFails(parent,parent?'the index '+index+' must be less than or equal to the length of the rule list.':
+  'The index provided ('+index+') is larger than the maximum index ('+list.length+').','IndexSizeError');
+ var parts=cssSplit(cssStrip(text)),r=null,i,x;
+ if(parts.length===1&&(parts[0].charAt(0)==='@'||selWhole(parts[0])))r=makeRule(parts[0],sheet,parent);
+ else if(parent&&inStyle(parent)&&(i=cssStrip(text).trim())&&i.indexOf('{')<0&&parseDecls(i,false).l.length)
+  r=styleBlock('declarations',i,sheet,parent);
+ if(r===null)throw insertFails(parent,"Failed to parse the rule '"+text+"'.",'SyntaxError');
+ if(r instanceof CSSImportRule||r instanceof CSSNamespaceRule){
+  x=r instanceof CSSImportRule;
+  if(parent)throw insertFails(parent,"'@"+(x?'import':'namespace')+"' rules cannot be inserted inside a group rule.",'HierarchyRequestError');
+  /* only before every other kind, and a namespace into none */
+  if(!x&&AP.some.call(list,function(q){return !(q instanceof CSSImportRule||q instanceof CSSNamespaceRule);}))
+   throw insertFails(parent,'Failed to insert the rule','InvalidStateError');
+  for(i=0;i<index;i++)if(!(list[i] instanceof CSSImportRule||list[i] instanceof CSSLayerStatementRule||!x&&list[i] instanceof CSSNamespaceRule))
+   throw insertFails(parent,'Failed to insert the rule.','HierarchyRequestError');}
+ else if(!parent&&!(r instanceof CSSLayerStatementRule))
+  /* those are together at the start, but for the names of layers */
+  for(i=index;i<list.length&&(list[i] instanceof CSSLayerStatementRule||list[i] instanceof CSSImportRule||
+    list[i] instanceof CSSNamespaceRule);i++)if(!(list[i] instanceof CSSLayerStatementRule))
+   throw insertFails(parent,'Failed to insert the rule.','HierarchyRequestError');
+ AP.splice.call(list,index,0,r);
  sheetDirty(parent||sheet);
  return index;}
-function rulesDelete(list,index){index=index>>>0;
- if(index>=list.length)throw new DOMException("Failed to execute 'deleteRule' on 'CSSStyleSheet': The index provided ("+index+
-  ") is outside the range [0, "+list.length+").",'IndexSizeError');
+/* whether a rule's selector closes what it opens */
+function selWhole(t){
+ var s=t.slice(0,Math.max(t.indexOf('{'),0)).trim();
+ return s!==''&&(s.indexOf('(')<0||bracketEnd(s,s.indexOf('('),'(',')')>0);}
+function rulesDelete(list,index,on){index=index>>>0;
+ if(index>=list.length)throw new DOMException("Failed to execute 'deleteRule' on '"+(on||'CSSStyleSheet')+"': "+(on?'the index '+index+
+  ' is greater than the length of the rule list.':"The index provided ("+index+") is larger than the maximum index ("+(list.length-1)+")."),'IndexSizeError');
  AP.splice.call(list,index,1);}
 /* A sheet's list is its element's media attribute until script writes to
    it, and from then its own until the attribute is written (VitaSurf): it
@@ -11301,7 +11583,7 @@ function mediaNow(l){
 function mediaWrote(l){
  var r=l._r;
  if(l._sh)sheetState(l._sh,l._m.join(', '));
- else if(r){r.conditionText=l._m.join(', ');r._head='@media '+r.conditionText;sheetDirty(r);}}
+ else if(r)sheetDirty(r);}
 Object.defineProperty(MediaList.prototype,'mediaText',{configurable:true,
  get:function(){return mediaNow(this).join(', ');},
  set:function(v){mediaNow(this);this._m=v===null?[]:mediaSplit(v);mediaWrote(this);}});
@@ -11342,12 +11624,11 @@ Object.defineProperty(CSSStyleSheet.prototype,'cssRules',{configurable:true,get:
   /* the element's text, unless script has changed the rules since it
      was last read, and then only until the text itself changes */
   if(this._rules===null||t!==this._src){this._src=t;
-   this._rules=ruleList(cssSplit(cssStrip(t)).map(function(x){return makeRule(x,this,null);},this));}}
+   this._rules=sheetRules(t,this);}}
  else if(this._rules===null){
   /* a constructed sheet's text, read into rules once they are asked
      for (VitaSurf) */
-  this._rules=ruleList(this._pending!==null?cssSplit(cssStrip(this._pending))
-   .map(function(x){return makeRule(x,this,null);},this):[]);
+  this._rules=this._pending!==null?sheetRules(this._pending,this):ruleList([]);
   this._pending=null;}
  return this._rules;}});
 /* switched off, or its media written, a sheet leaves the cascade at once
@@ -11375,15 +11656,12 @@ CSSStyleSheet.prototype.replaceSync=function(text){
  if(!/@import/i.test(t)){this._rules=null;this._pending=t;sheetDirty(this);return;}
  /* @import is not allowed in a constructed sheet and is dropped */
  this._pending=null;
- this._rules=cssSplit(cssStrip(t)).filter(function(x){return !/^@import\b/i.test(x);})
-  .map(function(x){return makeRule(x,this,null);},this);
+ this._rules=ruleList(AP.filter.call(sheetRules(t,this),function(r){return !(r instanceof CSSImportRule);}));
  sheetDirty(this);};
 CSSStyleSheet.prototype.replace=function(text){var s=this;
  try{s.replaceSync(text);}catch(e){return Promise.reject(e);}
  return Promise.resolve(s);};
-function rulesText(l){
- selRaw=true;
- try{return AP.map.call(l,function(r){return r.cssText;}).join('\n');}finally{selRaw=false;}}
+function rulesText(l){return rawAll(l);}
 CSSStyleSheet.prototype._text=function(){
  /* A constructed sheet's text is kept until it changes (VitaSurf): every
     shadow root that adopts the sheet writes it out, and a component
@@ -11401,8 +11679,10 @@ CSSStyleSheet.prototype._text=function(){
 function isStyle(n){var t=n.tagName;return t==='STYLE'||t==='style'&&n.namespaceURI==='http://www.w3.org/2000/svg';}
 var sheetsDirty=[],sheetsFlush=false;
 function sheetDirty(r){
- /* a rule or a sheet: find the sheet and write it back soon */
- var s=r;while(s&&!(s instanceof CSSStyleSheet))s=s.parentStyleSheet||null;
+ /* a rule or a sheet: find the sheet and write it back soon; what holds the
+    rule is not as it was written either */
+ var s=r;
+ if(!(r instanceof CSSStyleSheet)){s=r.parentStyleSheet;for(;r;r=r.parentRule)r._mod=true;}
  if(!s)return;
  s._ver=(s._ver|0)+1;
  if(s.ownerNode&&isStyle(s.ownerNode))s._src=s.ownerNode.textContent||'';
@@ -11419,9 +11699,7 @@ function elementSheet(el){
  var s=sheetOf.get(el);
  if(!s){s=new CSSStyleSheet(SHEET_NEW,el);sheetOf.set(el,s);}
  return s;}
-W.CSSRule=CSSRule;W.CSSStyleRule=CSSStyleRule;W.CSSGroupingRule=CSSGroupingRule;
-W.CSSMediaRule=CSSMediaRule;W.CSSSupportsRule=CSSSupportsRule;W.CSSKeyframesRule=CSSKeyframesRule;
-W.CSSFontFaceRule=CSSFontFaceRule;W.CSSImportRule=CSSImportRule;W.MediaList=MediaList;
+W.CSSRule=CSSRule;W.MediaList=MediaList;
 W.CSSStyleSheet=CSSStyleSheet;W.StyleSheet=CSSStyleSheet;
 /* connected, in the document's own tree or a shadow tree in it */
 function inDoc(n){for(;n;n=n.parentNode||shadowHost(n))if(n===D)return true;return false;}
@@ -14952,10 +15230,6 @@ iface('StylePropertyMapReadOnly',{size:0,get:function(){return undefined;},
  getAll:function(){return [];},has:function(){return false;},forEach:function(){}});
 iface('StylePropertyMap',{set:function(){},append:function(){},clear:function(){},
  'delete':function(){}});
-iface('CSSGroupingRule',{insertRule:function(){return 0;},deleteRule:function(){}});
-iface('CSSImportRule',{href:'',layerName:null,supportsText:null,media:null,styleSheet:null});
-iface('CSSNamespaceRule',{namespaceURI:'',prefix:''});
-iface('CSSPageRule',{selectorText:'',style:null});
 iface('XPathExpression',{evaluate:function(ctx,type){return new XPathResult([],type);}});
 iface('XPathNSResolver',{lookupNamespaceURI:function(){return null;}});
 iface('CommandEvent',{command:'',source:null});
@@ -17201,10 +17475,6 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(REAL.Touch,['identifier','target','screenX','screenY','clientX','clientY',
   'pageX','pageY','radiusX','radiusY','rotationAngle','force','altitudeAngle',
   'azimuthAngle','touchType'],null);
- slots(REAL.CSSKeyframesRule,['name'],null);
- slots(REAL.CSSFontFaceRule,['style'],null);
- slots(REAL.CSSMediaRule,['media'],null);
- slots(REAL.CSSGroupingRule,['cssRules','conditionText'],null);
  slots(REAL.MessageChannel,['port1','port2'],null);
  slots(REAL.TimeRanges,null,['__r']);
  slots(REAL.FormData,null,['_p']);
@@ -17274,9 +17544,9 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
    return this.lookupNamespaceURI(null)===(ns===undefined?null:ns);});
   Object.defineProperty(AP,Symbol.toStringTag,{configurable:true,value:'Attr'});
  })();
- slots(REAL.CSSStyleDeclaration,null,['_own','_e','_cs']);
- slots(REAL.CSSRule,['parentRule','parentStyleSheet'],['_text','_head','_sel','_selOf','_selIs']);
- slots(REAL.CSSStyleRule,['style'],null);
+ slots(REAL.CSSStyleDeclaration,null,['_own','_e','_cs','_rule','_b','_l','_reads']);
+ slots(REAL.CSSRule,['parentRule','parentStyleSheet'],['_text','_at','_cond','_in','_name','_names','_imp','_told','_kids','_mod','_ml','_dt',
+  '_st','_body','_sel','_selOf','_selIs']);
  slots(REAL.MediaList,null,['_at','_m','_r','_sh']);
  slots(REAL.CSSStyleSheet,['ownerNode','ownerRule','parentStyleSheet',
   'type','href','title'],['_adopters','_ml','_mt','_off','_constructed','_pending',

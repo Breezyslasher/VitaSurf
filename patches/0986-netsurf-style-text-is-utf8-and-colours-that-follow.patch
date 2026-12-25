@@ -1,0 +1,233 @@
+diff --git a/content/handlers/html/box_construct.c b/content/handlers/html/box_construct.c
+index e68d361..0c02be5 100644
+--- a/content/handlers/html/box_construct.c
++++ b/content/handlers/html/box_construct.c
+@@ -559,7 +559,7 @@ css_stylesheet *box_kept_inline_style(struct html_content *c,
+ {
+ 	bool kept = false;
+ 	css_stylesheet *sheet = inline_style_get((const uint8_t *) text, len,
+-			c->encoding, nsurl_access(c->base_url),
++			"UTF-8", nsurl_access(c->base_url),
+ 			c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE, &kept);
+ 
+ 	if (sheet != NULL && !kept) {
+@@ -602,7 +602,9 @@ box_get_style(html_content *c,
+ 		inline_style = inline_style_get(
+ 				(const uint8_t *) dom_string_data(s),
+ 				dom_string_byte_length(s),
+-				c->encoding,
++				/* the DOM's text, whatever the page's
++				 * encoding was (VitaSurf) */
++				"UTF-8",
+ 				nsurl_access(c->base_url),
+ 				c->quirks != DOM_DOCUMENT_QUIRKS_MODE_NONE,
+ 				&inline_kept_sheet);
+diff --git a/content/handlers/html/css.c b/content/handlers/html/css.c
+index a3bf16a..e6c85da 100644
+--- a/content/handlers/html/css.c
++++ b/content/handlers/html/css.c
+@@ -927,7 +927,9 @@ html_stylesheet_from_domnode(html_content *c,
+ 	uint32_t key;
+ 	char urlbuf[64];
+ 
+-	child.charset = html_get_encoding(c);
++	/* the DOM's text, whatever the page's encoding was: it had been read
++	 * in that again (VitaSurf) */
++	child.charset = "UTF-8";
+ 	child.quirks = c->base.quirks;
+ 
+ 	if (override != NULL) {
+@@ -1901,7 +1903,7 @@ static css_stylesheet *html_css_parse_now(html_content *c, const uint8_t *data,
+ 	memset(&params, 0, sizeof(params));
+ 	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
+ 	params.level = CSS_LEVEL_DEFAULT;
+-	params.charset = html_get_encoding(c);
++	params.charset = "UTF-8";
+ 	params.url = nsurl_access(c->base_url);
+ 	params.allow_quirks = c->base.quirks;
+ 	params.inline_style = false;
+diff --git a/content/handlers/html/motion.c b/content/handlers/html/motion.c
+index faced0f..6072106 100644
+--- a/content/handlers/html/motion.c
++++ b/content/handlers/html/motion.c
+@@ -76,6 +76,9 @@ struct motion_run {
+ 	/** come to its end, and kept until the element is selected without
+ 	 * it, whose change is no new one */
+ 	bool over;
++	/** a colour that is the text's, currentcolor: it moves with it and is
++	 * no change of its own to tell the page of */
++	bool follows;
+ };
+ 
+ /** A CSS animation. */
+@@ -285,6 +288,20 @@ static void motion_event(html_content *c, const struct motion *m,
+ 				elapsed > 0 ? elapsed : 0);
+ }
+ 
++/** Tell the page of a transition, unless it is one it did not ask for. */
++static void run_event(html_content *c, const struct motion *m,
++		const struct motion_run *r, const char *type, double elapsed)
++{
++	if (!r->follows)
++		motion_event(c, m, type, r->name, elapsed);
++}
++
++/** How long a transition has run, its delay aside. */
++static double run_elapsed(const struct motion_run *r, double now)
++{
++	return now - r->start - (r->delay > 0 ? r->delay : 0);
++}
++
+ /** Have the timer run by a time. */
+ static void motion_wake(html_content *c, double at)
+ {
+@@ -648,6 +665,41 @@ static bool same_value(const css_computed_style *a,
+ 	return true;
+ }
+ 
++/** Whether a property's colour is the text's, as currentcolor is. */
++static bool colour_follows(const css_computed_style *style,
++		enum css_properties_e prop)
++{
++	css_color text = 0, own = 0;
++
++	css_computed_color(style, &text);
++	switch (prop) {
++	case CSS_PROP_BORDER_TOP_COLOR:
++		css_computed_border_top_color(style, &own);
++		break;
++	case CSS_PROP_BORDER_RIGHT_COLOR:
++		css_computed_border_right_color(style, &own);
++		break;
++	case CSS_PROP_BORDER_BOTTOM_COLOR:
++		css_computed_border_bottom_color(style, &own);
++		break;
++	case CSS_PROP_BORDER_LEFT_COLOR:
++		css_computed_border_left_color(style, &own);
++		break;
++	case CSS_PROP_OUTLINE_COLOR:
++		css_computed_outline_color(style, &own);
++		break;
++	case CSS_PROP_COLUMN_RULE_COLOR:
++		css_computed_column_rule_color(style, &own);
++		break;
++	case CSS_PROP_TEXT_DECORATION_COLOR:
++		css_computed_text_decoration_color(style, &own);
++		break;
++	default:
++		return false;
++	}
++	return own == text;
++}
++
+ /**
+  * Start a transition.
+  *
+@@ -707,7 +759,8 @@ static void run_start(html_content *c, struct motion *m,
+ 			r->back = css_computed_style_ref(m->target);
+ 		}
+ 	}
+-	motion_event(c, m, "transitionrun", name, -r->delay);
++	r->follows = colour_follows(from, prop) && colour_follows(to, prop);
++	run_event(c, m, r, "transitionrun", -r->delay);
+ 	motion_wake(c, now + (r->delay > 0 ? r->delay : 0));
+ }
+ 
+@@ -775,9 +828,8 @@ static void motion_hidden(html_content *c, dom_node *node, bool self)
+ 			while (m->n_runs > 0) {
+ 				struct motion_run *r = &m->runs[0];
+ 
+-				motion_event(c, m, "transitioncancel",
+-					r->name, now - r->start -
+-					(r->delay > 0 ? r->delay : 0));
++				run_event(c, m, r, "transitioncancel",
++						run_elapsed(r, now));
+ 				run_remove(m, 0);
+ 			}
+ 			while (m->n_anims > 0) {
+@@ -873,11 +925,9 @@ bool html_motion_selected(html_content *c, dom_node *node,
+ 					 * where it leads at once */
+ 					if (!r.over && transition_item(to,
+ 							r.name) < 0) {
+-						motion_event(c, m,
++						run_event(c, m, &r,
+ 							"transitioncancel",
+-							r.name, now - r.start -
+-							(r.delay > 0 ?
+-							 r.delay : 0));
++							run_elapsed(&r, now));
+ 						m->runs[i].over = true;
+ 						motion_wake(c, now);
+ 					}
+@@ -885,9 +935,8 @@ bool html_motion_selected(html_content *c, dom_node *node,
+ 					continue;
+ 				}
+ 				if (!r.over)
+-					motion_event(c, m, "transitioncancel",
+-						r.name, now - r.start -
+-						(r.delay > 0 ? r.delay : 0));
++					run_event(c, m, &r, "transitioncancel",
++						run_elapsed(&r, now));
+ 				memmove(&m->runs[i], &m->runs[i + 1],
+ 						(m->n_runs - i - 1) *
+ 						sizeof(r));
+@@ -1029,6 +1078,16 @@ void html_motion_restyled(html_content *c, dom_node *node,
+ 	}
+ }
+ 
++/** A string as an interned one, or NULL. */
++static lwc_string *name_ref(const char *name)
++{
++	lwc_string *s = NULL;
++
++	if (lwc_intern_string(name, strlen(name), &s) != lwc_error_ok)
++		return NULL;
++	return s;
++}
++
+ /**
+  * Tell the page what has come due, and find when the next is.
+  *
+@@ -1072,21 +1131,20 @@ static void motion_timer_cb(void *p)
+ 
+ 				if (!r->over && !r->started && now >= at) {
+ 					r->started = true;
+-					told[n_told++] = (struct told) { m,
+-						"transitionstart", NULL,
+-						-r->delay };
+-					lwc_intern_string(r->name,
+-						strlen(r->name),
+-						&told[n_told - 1].name);
++					if (!r->follows)
++						told[n_told++] = (struct told) {
++							m, "transitionstart",
++							name_ref(r->name),
++							-r->delay };
+ 				}
+ 				if (!r->over && now >= at + r->duration) {
+-					told[n_told++] = (struct told) { m,
+-						boxed ? "transitionend" :
+-						"transitioncancel", NULL,
+-						r->duration };
+-					lwc_intern_string(r->name,
+-						strlen(r->name),
+-						&told[n_told - 1].name);
++					if (!r->follows)
++						told[n_told++] = (struct told) {
++							m, boxed ?
++							"transitionend" :
++							"transitioncancel",
++							name_ref(r->name),
++							r->duration };
+ 					r->over = true;
+ 					end = true;
+ 				}
+@@ -1271,7 +1329,7 @@ int html_motion_list(html_content *c, dom_node *node, bool subtree,
+ 			for (i = 0; i < m->n_runs && n < max; i++) {
+ 				const struct motion_run *r = &m->runs[i];
+ 
+-				if (r->over)
++				if (r->over || r->follows)
+ 					continue;
+ 				info[n++] = (struct html_motion_info) {
+ 					m->node, true, m->pseudo, r->name,

@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- The text of a STYLE and a style attribute on a page in windows-1252 is the DOM's, and is not decoded again. The expected lines are Chrome's. -->
+<meta charset=windows-1252><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>#a::before{content:"Ã©"} #a{font-family:"Ã©x"}</style><p id=a>x</p><p id=b style='font-family:"Ã©x"'>x</p><script>function L(s){note(''+escape(s));}
+var a=document.getElementById('a'),b=document.getElementById('b');L(getComputedStyle(a,'::before').content);L(getComputedStyle(a).fontFamily);L(getComputedStyle(b).fontFamily);b.style.fontFamily='"\u00e9y"';L(getComputedStyle(b).fontFamily);
+var s=document.createElement('style');s.textContent='#a::before{content:"\u00e9z\u3042"}';document.head.append(s);L(getComputedStyle(a,'::before').content);
+b.style.cssText='--x:"\u3042"';L(getComputedStyle(b).getPropertyValue('--x'));</script>
+<script>onload=function(){var want=[
+ "%22%C3%u0192%C2%A9%22",
+ "%C3%u0192%C2%A9x",
+ "%C3%u0192%C2%A9x",
+ "%E9y",
+ "%22%E9z%u3042%22",
+ "%22%u3042%22"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

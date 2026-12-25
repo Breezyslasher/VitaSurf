@@ -1,0 +1,31 @@
+<!doctype html>
+<!-- How a list of fonts is written back, declared and computed. The expected lines are Chrome's. -->
+<meta charset=utf-8><p id=p></p><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>function L(s){note(''+s);}var p=document.getElementById('p');
+['Foo,"Bar"','"Segoe UI",Arial','"serif"',"'Bar-Baz'",'"3d"','"-x"','"a b", b  c','"Inherit"','"é"','"a.b"','""','Foo  Bar','"_x"','system-ui','-apple-system,BlinkMacSystemFont','"Font\'s"','a\\ b','"ui-serif"','"Default"','"math"'].forEach(function(f){p.style.fontFamily='';p.style.fontFamily=f;L(f+' => '+p.style.fontFamily+' | '+getComputedStyle(p).fontFamily);});
+p.style.font='12px "Bar"';L(p.style.font+'|'+p.style.cssText+'|'+getComputedStyle(p).font);
+</script>
+<script>onload=function(){var want=[
+ "Foo,\"Bar\" => Foo, Bar | Foo, Bar",
+ "\"Segoe UI\",Arial => \"Segoe UI\", Arial | \"Segoe UI\", Arial",
+ "\"serif\" => \"serif\" | \"serif\"",
+ "'Bar-Baz' => Bar-Baz | Bar-Baz",
+ "\"3d\" => \"3d\" | \"3d\"",
+ "\"-x\" => -x | -x",
+ "\"a b\", b  c => \"a b\", \"b c\" | \"a b\", \"b c\"",
+ "\"Inherit\" => \"Inherit\" | \"Inherit\"",
+ "\"é\" => é | é",
+ "\"a.b\" => \"a.b\" | \"a.b\"",
+ "\"\" => \"\" | \"\"",
+ "Foo  Bar => \"Foo Bar\" | \"Foo Bar\"",
+ "\"_x\" => _x | _x",
+ "system-ui => system-ui | system-ui",
+ "-apple-system,BlinkMacSystemFont => -apple-system, BlinkMacSystemFont | -apple-system, BlinkMacSystemFont",
+ "\"Font's\" => \"Font's\" | \"Font's\"",
+ "a\\ b => \"a b\" | \"a b\"",
+ "\"ui-serif\" => ui-serif | ui-serif",
+ "\"Default\" => \"Default\" | \"Default\"",
+ "\"math\" => \"math\" | \"math\"",
+ "12px Bar|font: 12px Bar;|12px Bar"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

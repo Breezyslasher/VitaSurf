@@ -23747,6 +23747,40 @@ static struct box *box_of_style(struct box *in, const css_computed_style *s,
 	return NULL;
 }
 
+/* a font's name at the end of a list, in quotes unless it is a word, as
+   Chrome writes one (VitaSurf) */
+static void family_text(char *buf, size_t size, const char *name)
+{
+	static const char *const words[] = { "serif", "sans-serif", "cursive",
+		"fantasy", "monospace", "math", "inherit", "initial", "unset",
+		"revert", "revert-layer", "default" };
+	size_t n = strlen(buf), i;
+	const char *p = name;
+	bool quote = false;
+
+	if (*p == '-') p++;
+	if (*p == '\0' || (*p >= '0' && *p <= '9')) quote = true;
+	for (; *p != '\0' && !quote; p++) {
+		quote = !((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+			  (*p >= '0' && *p <= '9') || *p == '-' || *p == '_' ||
+			  (*p & 0x80) != 0);
+	}
+	for (i = 0; i < sizeof(words) / sizeof(words[0]) && !quote; i++) {
+		quote = strcasecmp(name, words[i]) == 0;
+	}
+	if (n > 0 && n + 2 < size) {
+		buf[n++] = ',';
+		buf[n++] = ' ';
+	}
+	if (quote && n + 1 < size) buf[n++] = '"';
+	for (p = name; *p != '\0' && n + 3 < size; p++) {
+		if (*p == '"' || *p == '\\') buf[n++] = '\\';
+		buf[n++] = *p;
+	}
+	if (quote && n + 1 < size) buf[n++] = '"';
+	buf[n] = '\0';
+}
+
 static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 				   int argc, JSValueConst *argv)
 {
@@ -23937,15 +23971,11 @@ static JSValue win_vita_style_more(JSContext *ctx, JSValueConst this_val,
 		t = css_computed_font_family(s, &names);
 		buf[0] = '\0';
 		for (; names != NULL && *names != NULL; names++) {
-			const char *d = lwc_string_data(*names);
-			bool q = strchr(d, ' ') != NULL;
-
-			n = strlen(buf);
-			snprintf(buf + n, sizeof(buf) - n, "%s%s%s%s",
-					n > 0 ? ", " : "", q ? "\"" : "", d,
-					q ? "\"" : "");
+			family_text(buf, sizeof(buf), lwc_string_data(*names));
 		}
-		if (t == CSS_FONT_FAMILY_SERIF || t == CSS_FONT_FAMILY_SANS_SERIF ||
+		if (!css_computed_font_family_said(s)) {
+			/* none was named, and it is not told as if it were */
+		} else if (t == CSS_FONT_FAMILY_SERIF || t == CSS_FONT_FAMILY_SANS_SERIF ||
 				t == CSS_FONT_FAMILY_CURSIVE ||
 				t == CSS_FONT_FAMILY_FANTASY ||
 				t == CSS_FONT_FAMILY_MONOSPACE) {
@@ -25624,6 +25654,10 @@ static JSValue win_vita_sheets_pending(JSContext *ctx, JSValueConst this_val,
 	if (thread != NULL && !thread->closed && argc > 0) {
 		JS_FreeValue(ctx, thread->sheets_write);
 		thread->sheets_write = JS_DupValue(ctx, argv[0]);
+		/* a style kept from before is not what it is now: the
+		 * second change of a rule in one task had been read as the
+		 * first */
+		vita_dom_gen++;
 	}
 	return JS_UNDEFINED;
 }
