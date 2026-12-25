@@ -1,0 +1,977 @@
+diff --git a/content/handlers/html/Makefile b/content/handlers/html/Makefile
+index 37217f9..97aefb8 100644
+--- a/content/handlers/html/Makefile
++++ b/content/handlers/html/Makefile
+@@ -6,6 +6,7 @@ S_HTML := box_construct.c	\
+ 	box_normalise.c		\
+ 	box_special.c		\
+ 	webfont.c		\
++	svg_file.c		\
+ 	box_textarea.c		\
+ 	clip_path.c		\
+ 	control_parts.c		\
+diff --git a/content/handlers/html/box_special.c b/content/handlers/html/box_special.c
+index ac5b977..20862eb 100644
+--- a/content/handlers/html/box_special.c
++++ b/content/handlers/html/box_special.c
+@@ -61,6 +61,7 @@
+ #include "html/box_manipulate.h"
+ #include "html/box_construct.h"
+ #include "html/box_special.h"
++#include "html/svg_file.h"
+ #include "html/image_source.h"
+ #include "html/box_textarea.h"
+ #include "html/frame_doc.h"
+@@ -2148,6 +2149,11 @@ struct svg_buf {
+ 	/* it is to find what a point is on, not to be drawn: each element
+ 	 * says which it is and what of it takes a hit */
+ 	bool hits;
++	/* the outer <svg>, how many drawings of other files were copied in,
++	 * and the name of one the <use> written now is of */
++	dom_node *svg;
++	unsigned int copies;
++	char href[24];
+ };
+ 
+ /** Elements inside one graphic that take the page's rules. */
+@@ -2462,6 +2468,7 @@ static void svg_serialise_open(struct svg_buf *b, dom_node *node,
+ static void svg_serialise_children(struct svg_buf *b, dom_node *node,
+ 		const css_computed_style *style);
+ static void svg_serialise_close(struct svg_buf *b, dom_node *node);
++static bool svg_buf_has_id(const struct svg_buf *b, const char *id, size_t len);
+ 
+ /**
+  * Say the size an outer <svg>'s width or height attribute gives it, beside
+@@ -3066,7 +3073,8 @@ static void svg_child_attributes(struct svg_buf *b, dom_node *node,
+ 	char buf[48];
+ 	unsigned int own = 0, theirs = 0;
+ 	struct svg_buf a = { NULL, 0, 0, false, false, "",
+-			b->unit_len_ctx, NULL, NULL, 0, { 0, 0 }, false };
++			b->unit_len_ctx, NULL, NULL, 0, { 0, 0 }, false,
++			NULL, 0, "" };
+ 	struct svg_buf p = a;
+ 
+ 	css_computed_color(style, &cur);
+@@ -3330,6 +3338,12 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 					 * centre */
+ 					svg_buf_lit(b, "100%");
+ 					svg_natural_side(b, style, attr, nl == 5);
++				} else if (b->href[0] != '\0' &&
++						((nl == 4 && strncmp(nd,
++						"href", 4) == 0) ||
++						(nl == 10 && strncmp(nd,
++						"xlink:href", 10) == 0))) {
++					svg_buf_lit(b, b->href);
+ 				} else if (dom_node_get_node_value(attr,
+ 						&value) == DOM_NO_ERR &&
+ 						value != NULL) {
+@@ -3382,6 +3396,302 @@ static void svg_serialise_attributes(struct svg_buf *b, dom_node *node,
+ 	dom_namednodemap_unref(attrs);
+ }
+ 
++/** What currentColor is, from a style. */
++static void svg_current_colour(struct svg_buf *b,
++		const css_computed_style *style)
++{
++	css_color current = 0;
++
++	css_computed_color(style, &current);
++	if (((current >> 24) & 0xff) == 0xff)
++		snprintf(b->current, sizeof(b->current), "#%02x%02x%02x",
++				(unsigned)(current >> 16) & 0xff,
++				(unsigned)(current >> 8) & 0xff,
++				(unsigned)current & 0xff);
++	else
++		/* with its alpha, which libsvgtiny now reads (VitaSurf): a
++		 * dot in 20% white drew solid white */
++		snprintf(b->current, sizeof(b->current),
++				"rgba(%u,%u,%u,%.3f)",
++				(unsigned)(current >> 16) & 0xff,
++				(unsigned)(current >> 8) & 0xff,
++				(unsigned)current & 0xff,
++				((current >> 24) & 0xff) / 255.0);
++}
++
++/*
++ * A <use> may point at a drawing in another file (VitaSurf), as many sites
++ * keep their icons: <use href="/icons.svg#heart">. The element it names is
++ * copied out of the file, which svg_file.c fetched, and before the <use>,
++ * under a name of its own, and with it whatever it refers to in the file.
++ * What is copied inherits from the <use>, so its variables and currentColor
++ * are the <use>'s.
++ */
++
++/** Elements of a file one <use> takes with it, and what a graphic's markup
++ * may come to by them. */
++#define SVG_FILE_IDS_MAX 32
++#define SVG_FILE_MARKUP_MAX (2 * 1024 * 1024)
++
++struct svg_file_copy {
++	unsigned int number;	/**< the copy's, for the names in it */
++	const css_computed_style *style;
++	/* the names met in it, in the file's text, the first the one asked
++	 * for, and how many were copied */
++	struct { const char *s; size_t n; } id[SVG_FILE_IDS_MAX];
++	unsigned int n;
++	bool classes;		/**< something in it has a class */
++};
++
++/** The name in a copy of an id in the file, which is noted. */
++static void svg_file_name(struct svg_buf *b, struct svg_file_copy *copy,
++		const char *id, size_t n)
++{
++	char name[32];
++	unsigned int i;
++
++	for (i = 0; i < copy->n; i++) {
++		if (copy->id[i].n == n && memcmp(copy->id[i].s, id, n) == 0)
++			break;
++	}
++	if (i == copy->n && i < SVG_FILE_IDS_MAX) {
++		copy->id[i].s = id;
++		copy->id[i].n = n;
++		copy->n++;
++	}
++	snprintf(name, sizeof(name), "_file%u-%u", copy->number, i);
++	svg_buf_lit(b, name);
++}
++
++/** Write a class of the file, which is not one of the graphic's. */
++static void svg_file_class(struct svg_buf *b, const struct svg_file_copy *copy,
++		const char *s, size_t n)
++{
++	char prefix[24];
++
++	snprintf(prefix, sizeof(prefix), "_file%u-", copy->number);
++	svg_buf_lit(b, prefix);
++	svg_buf_append(b, s, n);
++}
++
++/** Copy the rules of a file's STYLEs for what was copied of it. */
++static void svg_file_rules(struct svg_buf *b, struct svg_file_copy *copy,
++		const char *p, const char *end)
++{
++	while ((p = memchr(p, '<', end - p)) != NULL) {
++		const char *to = svg_file_tag_end(p, end), *s;
++		bool style = to - p > 6 && memcmp(p, "<style", 6) == 0 &&
++				strchr(" \t\r\n>", p[6]) != NULL;
++
++		p = to;
++		if (!style)
++			continue;
++		while ((to = memchr(to, '<', end - to)) != NULL &&
++				(end - to < 7 || memcmp(to, "</style", 7) != 0))
++			to++;
++		if (to == NULL)
++			break;
++		svg_buf_lit(b, "<style>");
++		/* its names are the copy's: they are in the selectors */
++		for (s = p; s < to; s++) {
++			const char *name = s + 1;
++
++			if (*s == '{') {
++				while (s < to && *s != '}')
++					s++;
++				if (s < to)
++					s++;
++				svg_buf_append(b, p, s - p);
++				p = s--;
++				continue;
++			}
++			if (*s != '.' && *s != '#')
++				continue;
++			while (name < to && (isalnum((unsigned char) *name) ||
++					*name == '-' || *name == '_' ||
++					(*name & 0x80)))
++				name++;
++			if (name == s + 1)
++				continue;
++			svg_buf_append(b, p, s + 1 - p);
++			if (*s == '.')
++				svg_file_class(b, copy, s + 1, name - s - 1);
++			else
++				svg_file_name(b, copy, s + 1, name - s - 1);
++			p = name;
++			s = name - 1;
++		}
++		svg_buf_append(b, p, to - p);
++		svg_buf_lit(b, "</style>");
++		p = to;
++	}
++}
++
++/** Write an attribute's value, the names in it changed to the copy's. */
++static void svg_file_value(struct svg_buf *b, struct svg_file_copy *copy,
++		const struct svg_file_attr *a)
++{
++	const char *s = a->value, *end = a->value + a->value_len, *p;
++	size_t i;
++
++	if (a->name_len == 2 && memcmp(a->name, "id", 2) == 0) {
++		svg_file_name(b, copy, s, a->value_len);
++		return;
++	}
++	if (a->name_len == 5 && memcmp(a->name, "class", 5) == 0) {
++		copy->classes = true;
++		while (s < end) {
++			for (p = s; p < end && strchr(" \t\r\n", *p) == NULL;
++					p++)
++				;
++			if (p > s)
++				svg_file_class(b, copy, s, p - s);
++			svg_buf_lit(b, " ");
++			s = p + 1;
++		}
++		return;
++	}
++	if (a->value_len > 1 && s[0] == '#' && a->name_len >= 4 &&
++			memcmp(a->name + a->name_len - 4, "href", 4) == 0) {
++		svg_buf_lit(b, "#");
++		svg_file_name(b, copy, s + 1, a->value_len - 1);
++		return;
++	}
++	for (i = 0; i + 4 <= a->value_len; i++) {
++		if (memcmp(s + i, "var(", 4) == 0 || (i + 12 <= a->value_len &&
++				strncasecmp(s + i, "currentColor", 12) == 0)) {
++			char *put = svg_text_vars(copy->style, s,
++					a->value_len);
++
++			if (put != NULL)
++				svg_buf_style_current(b, put, strlen(put));
++			else
++				svg_buf_style_current(b, s, a->value_len);
++			free(put);
++			return;
++		}
++	}
++	while (s < end) {
++		p = memchr(s, 'u', end - s);
++		while (p != NULL && !(end - p > 5 && memcmp(p, "url(#", 5) ==
++				0))
++			p = memchr(p + 1, 'u', end - p - 1);
++		if (p == NULL)
++			break;
++		p += 5;
++		svg_buf_append(b, s, p - s);
++		for (s = p; s < end && *s != ')'; s++)
++			;
++		svg_file_name(b, copy, p, s - p);
++	}
++	svg_buf_append(b, s, end - s);
++}
++
++/** Copy the markup of an element of a file. */
++static void svg_file_markup(struct svg_buf *b, struct svg_file_copy *copy,
++		const char *p, const char *end)
++{
++	while (p < end && !b->oom && b->len < SVG_FILE_MARKUP_MAX) {
++		const char *tag = memchr(p, '<', end - p), *tag_end, *at;
++		struct svg_file_attr a;
++
++		if (tag == NULL)
++			tag = end;
++		svg_buf_append(b, p, tag - p);
++		if (tag == end)
++			break;
++		p = tag_end = svg_file_tag_end(tag, end);
++		if (end - tag < 2 || tag[1] == '?' ||
++				(tag[1] == '!' && tag[2] != '['))
++			continue;
++		if (tag[1] == '/' || tag[1] == '!') {
++			svg_buf_append(b, tag, tag_end - tag);
++			continue;
++		}
++		for (at = tag + 1; at < tag_end && strchr(" \t\r\n/>", *at) ==
++				NULL; at++)
++			;
++		svg_buf_append(b, tag, at - tag);
++		while (svg_file_attr_next(&at, tag_end, &a)) {
++			char quote[2] = { a.value[-1], '\0' };
++
++			svg_buf_lit(b, " ");
++			svg_buf_append(b, a.name, a.name_len);
++			svg_buf_lit(b, "=");
++			svg_buf_lit(b, quote);
++			svg_file_value(b, copy, &a);
++			svg_buf_lit(b, quote);
++		}
++		svg_buf_lit(b, tag_end[-2] == '/' ? "/>" : ">");
++	}
++}
++
++/** Copy what a <use> takes from another file, if it is there. */
++static void svg_file_use(struct svg_buf *b, dom_node *node,
++		const css_computed_style *style)
++{
++	struct svg_file_copy copy = { .style = style };
++	dom_string *href = svg_own(node, "href"), *ns = NULL;
++	const char *text, *hash, *from, *to;
++	nsurl *url = NULL;
++	char was[sizeof(b->current)];
++	size_t len;
++	unsigned int i;
++
++	if (href == NULL && dom_string_create((const uint8_t *)
++			"http://www.w3.org/1999/xlink", 28, &ns) ==
++			DOM_NO_ERR) {
++		if (dom_element_get_attribute_ns(node, ns,
++				corestring_dom_href, &href) != DOM_NO_ERR)
++			href = NULL;
++		dom_string_unref(ns);
++	}
++	if (href == NULL)
++		return;
++	hash = strchr(dom_string_data(href), '#');
++	if (b->content == NULL || b->svg == NULL || hash == NULL ||
++			hash == dom_string_data(href) || hash[1] == '\0' ||
++			b->len >= SVG_FILE_MARKUP_MAX ||
++			nsurl_join(b->content->base_url,
++				dom_string_data(href), &url) != NSERROR_OK) {
++		dom_string_unref(href);
++		return;
++	}
++	text = html_svg_file(b->content, url, b->svg, &len);
++	nsurl_unref(url);
++	if (text == NULL || !svg_file_find(text, len, hash + 1,
++			strlen(hash + 1), &from, &to)) {
++		dom_string_unref(href);
++		return;
++	}
++
++	copy.number = b->copies++;
++	copy.id[0].s = hash + 1;
++	copy.id[0].n = strlen(hash + 1);
++	copy.n = 1;
++	memcpy(was, b->current, sizeof(was));
++	if (style != NULL)
++		svg_current_colour(b, style);
++	svg_buf_lit(b, "<defs>");
++	svg_file_markup(b, &copy, from, to);
++	/* and what that refers to, unless it was in it */
++	for (i = 1; i < copy.n; i++) {
++		char name[32];
++
++		snprintf(name, sizeof(name), "_file%u-%u", copy.number, i);
++		if (!svg_buf_has_id(b, name, strlen(name)) &&
++				svg_file_find(text, len, copy.id[i].s,
++					copy.id[i].n, &from, &to))
++			svg_file_markup(b, &copy, from, to);
++	}
++	if (copy.classes)
++		svg_file_rules(b, &copy, text, text + len);
++	svg_buf_lit(b, "</defs>");
++	memcpy(b->current, was, sizeof(was));
++	snprintf(b->href, sizeof(b->href), "#_file%u-0", copy.number);
++	dom_string_unref(href);
++}
++
+ /** Write one node and everything under it as XML. */
+ static void svg_serialise_node(struct svg_buf *b, dom_node *node,
+ 		const css_computed_style *parent_style)
+@@ -3444,10 +3754,14 @@ static void svg_serialise_node(struct svg_buf *b, dom_node *node,
+ 		}
+ 	}
+ 
++	if (dom_string_byte_length(name) == 3 &&
++			memcmp(dom_string_data(name), "use", 3) == 0)
++		svg_file_use(b, node, style != NULL ? style : parent_style);
+ 	svg_buf_lit(b, "<");
+ 	svg_buf_append(b, dom_string_data(name),
+ 		       dom_string_byte_length(name));
+ 	svg_serialise_attributes(b, node, false, style, parent_style);
++	b->href[0] = '\0';
+ 	svg_buf_lit(b, ">");
+ 	dom_string_unref(name);
+ 
+@@ -3885,7 +4199,7 @@ static char *svg_markup(dom_node *n, html_content *content,
+ {
+ 	struct svg_buf buf = { NULL, 0, 0, false, false, "",
+ 			&content->unit_len_ctx, content, NULL,
+-			SVG_STYLED_MAX, { 0, 0 }, hits };
++			SVG_STYLED_MAX, { 0, 0 }, hits, n, 0, "" };
+ 
+ 	{
+ 		/*
+@@ -3898,26 +4212,7 @@ static char *svg_markup(dom_node *n, html_content *content,
+ 		unsigned int i;
+ 
+ 		if (style != NULL) {
+-			css_color current = 0;
+-
+-			css_computed_color(style, &current);
+-			if (((current >> 24) & 0xff) == 0xff) {
+-				snprintf(buf.current, sizeof(buf.current),
+-					 "#%02x%02x%02x",
+-					 (unsigned)(current >> 16) & 0xff,
+-					 (unsigned)(current >> 8) & 0xff,
+-					 (unsigned)current & 0xff);
+-			} else {
+-				/* with its alpha, which libsvgtiny now
+-				 * reads (VitaSurf): a dot in 20% white
+-				 * drew solid white */
+-				snprintf(buf.current, sizeof(buf.current),
+-					 "rgba(%u,%u,%u,%.3f)",
+-					 (unsigned)(current >> 16) & 0xff,
+-					 (unsigned)(current >> 8) & 0xff,
+-					 (unsigned)current & 0xff,
+-					 ((current >> 24) & 0xff) / 255.0);
+-			}
++			svg_current_colour(&buf, style);
+ 			buf.have_current = true;
+ 		}
+ 
+diff --git a/content/handlers/html/html.c b/content/handlers/html/html.c
+index 8db4030..94889f2 100644
+--- a/content/handlers/html/html.c
++++ b/content/handlers/html/html.c
+@@ -68,6 +68,7 @@
+ #include "html/page_policy.h"
+ #include "html/private.h"
+ #include "html/font.h"
++#include "html/svg_file.h"
+ #include "html/webfont.h"
+ #include "html/dom_event.h"
+ #include "css/select.h"
+@@ -3751,6 +3752,7 @@ static void html_destroy(struct content *c)
+ 	html_content *html = (html_content *) c;
+ 
+ 	guit->misc->schedule(-1, html_svg_refresh, html);
++	html_svg_file_drop(html);
+ 	if (html->n_states > 0) {
+ 		unsigned si;
+ 
+@@ -9158,13 +9160,14 @@ static bool html_svg_attr_quiet(const char *name)
+ 		strcasecmp(name, "focusable") == 0;
+ }
+ 
+-/** Whether an element is in the SVG namespace. */
+-static bool html_node_is_svg(dom_node *n)
++/* exported interface documented in html/private.h */
++bool html_node_is_svg(dom_node *n)
+ {
+ 	dom_string *ns = NULL;
+ 	bool svg = false;
+ 
+-	if (dom_node_get_namespace(n, &ns) == DOM_NO_ERR && ns != NULL) {
++	if (n != NULL && dom_node_get_namespace(n, &ns) == DOM_NO_ERR &&
++			ns != NULL) {
+ 		svg = dom_string_isequal(ns, corestring_dom_svg_namespace);
+ 		dom_string_unref(ns);
+ 	}
+diff --git a/content/handlers/html/private.h b/content/handlers/html/private.h
+index 0cefcef..f9a4092 100644
+--- a/content/handlers/html/private.h
++++ b/content/handlers/html/private.h
+@@ -137,6 +137,10 @@ typedef struct html_content {
+ 	uint64_t svg_away_ms;
+ 	uint64_t svg_spent_us;
+ 	unsigned int svg_cost_us;
++	/** the files its graphics take drawings from (VitaSurf):
++	 * svg_file.c */
++	struct html_svg_file *svg_files;
++	size_t svg_files_bytes;
+ 	/** Device pixels to a CSS pixel, from the window when the
+ 	 * page's dimensions were read: devicePixelRatio (VitaSurf). */
+ 	float device_ratio;
+@@ -1058,6 +1062,9 @@ bool html_layout_during_parse(html_content *htmlc);
+  */
+ void html_svg_note(html_content *c, struct dom_node *n);
+ 
++/** Whether a node, or NULL, is an element of a graphic (VitaSurf). */
++bool html_node_is_svg(struct dom_node *n);
++
+ /**
+  * Tell the window that the page commits, once (VitaSurf): the page it
+  * replaces is frozen from here.
+diff --git a/content/handlers/html/redraw.c b/content/handlers/html/redraw.c
+index b9358d8..76ab5bc 100644
+--- a/content/handlers/html/redraw.c
++++ b/content/handlers/html/redraw.c
+@@ -13896,7 +13896,11 @@ static bool html_redraw_box_inner(const html_content *html, struct box *box,
+ 		 * others do anything here.
+ 		 */
+ 		if (box->style != NULL &&
+-		    content_get_type(box->object) != CONTENT_HTML) {
++		    content_get_type(box->object) != CONTENT_HTML &&
++		    /* an <svg> in the page is no picture of a size, and
++		     * fits what it draws itself: "img, svg { object-fit:
++		     * contain }" shrank Good Housekeeping's name by half */
++		    !html_node_is_svg(box->node)) {
+ 			uint8_t fit = css_computed_object_fit(box->style);
+ 			int iw = content_get_width(box->object);
+ 			int ih = content_get_height(box->object);
+diff --git a/content/handlers/html/svg_file.c b/content/handlers/html/svg_file.c
+new file mode 100644
+index 0000000..97ee332
+--- /dev/null
++++ b/content/handlers/html/svg_file.c
+@@ -0,0 +1,384 @@
++/*
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * The files a page's graphics take drawings from: <use href="icons.svg#a">
++ * (VitaSurf).
++ *
++ * Each is fetched once for a page and kept as text; what a graphic uses of
++ * it is copied into the graphic's markup as that is written
++ * (svg_file_use in box_special.c).
++ */
++
++#include <stdlib.h>
++#include <string.h>
++#include <dom/dom.h>
++
++#include "utils/errors.h"
++#include "utils/log.h"
++#include "utils/nsurl.h"
++#include "netsurf/misc.h"
++#include "content/content_protected.h"
++#include "content/fetch.h"
++#include "content/llcache.h"
++#include "desktop/gui_internal.h"
++
++#include "html/html.h"
++#include "html/private.h"
++#include "html/page_policy.h"
++#include "html/svg_file.h"
++
++/** Files of one page, how long each may be, and all of them together. */
++#define SVG_FILES_MAX 128
++#define SVG_FILE_BYTES_MAX (1024 * 1024)
++#define SVG_FILES_BYTES_MAX (3 * 1024 * 1024)
++
++/** Graphics that wait for one file. */
++#define SVG_FILE_WAIT_MAX 256
++
++struct html_svg_file {
++	struct html_svg_file *next;
++	struct html_content *content;
++	nsurl *url;
++	llcache_handle *fetch;		/**< NULL once it is done with */
++	char *text;
++	size_t len, cap;
++	bool ready;			/**< the text is whole */
++	/* the graphics to draw again, each held */
++	dom_node **waiting;
++	unsigned int n_waiting, waiting_cap;
++};
++
++/** Have the graphics that waited for files drawn again. */
++static void svg_file_tell(void *p)
++{
++	struct html_content *c = p;
++	struct html_svg_file *f;
++	unsigned int i;
++
++	/* what changes before there is a layout is forgotten */
++	if (c->layout == NULL || c->select_ctx == NULL ||
++			c->layout_provisional) {
++		if (!c->aborted)
++			guit->misc->schedule(100, svg_file_tell, c);
++		return;
++	}
++	for (f = c->svg_files; f != NULL; f = f->next) {
++		if (f->fetch != NULL)
++			continue;
++		for (i = 0; i < f->n_waiting; i++) {
++			if (f->ready)
++				html_svg_note(c, f->waiting[i]);
++			dom_node_unref(f->waiting[i]);
++		}
++		f->n_waiting = 0;
++	}
++}
++
++static void svg_file_give_up(struct html_svg_file *f)
++{
++	free(f->text);
++	f->text = NULL;
++	f->content->svg_files_bytes -= f->len;
++	f->len = f->cap = 0;
++}
++
++static nserror svg_file_callback(llcache_handle *handle,
++		const llcache_event *event, void *pw)
++{
++	struct html_svg_file *f = pw;
++	struct html_content *c = f->content;
++
++	switch (event->type) {
++	case LLCACHE_EVENT_HAD_DATA:
++		if (f->len + event->data.data.len > SVG_FILE_BYTES_MAX ||
++				c->svg_files_bytes + event->data.data.len >
++					SVG_FILES_BYTES_MAX) {
++			NSLOG(netsurf, INFO, "drawings of %s are too large",
++					nsurl_access(f->url));
++			f->fetch = NULL;
++			llcache_handle_abort(handle);
++			llcache_handle_release(handle);
++			svg_file_give_up(f);
++			break;
++		}
++		if (f->len + event->data.data.len > f->cap) {
++			size_t cap = f->cap == 0 ? 4096 : f->cap;
++			char *more;
++
++			while (cap < f->len + event->data.data.len)
++				cap *= 2;
++			more = realloc(f->text, cap);
++			if (more == NULL)
++				return NSERROR_NOMEM;
++			f->text = more;
++			f->cap = cap;
++		}
++		memcpy(f->text + f->len, event->data.data.buf,
++				event->data.data.len);
++		f->len += event->data.data.len;
++		c->svg_files_bytes += event->data.data.len;
++		break;
++
++	case LLCACHE_EVENT_DONE:
++		f->fetch = NULL;
++		llcache_handle_release(handle);
++		f->ready = f->len > 0;
++		guit->misc->schedule(0, svg_file_tell, c);
++		break;
++
++	case LLCACHE_EVENT_ERROR:
++		f->fetch = NULL;
++		llcache_handle_release(handle);
++		svg_file_give_up(f);
++		guit->misc->schedule(0, svg_file_tell, c);
++		break;
++
++	case LLCACHE_EVENT_REDIRECT:
++		/* not to another origin either */
++		if (nsurl_compare(event->data.redirect.to,
++				content_get_url(&c->base),
++				NSURL_SCHEME | NSURL_HOST | NSURL_PORT))
++			break;
++		f->fetch = NULL;
++		llcache_handle_abort(handle);
++		llcache_handle_release(handle);
++		svg_file_give_up(f);
++		break;
++
++	default:
++		break;
++	}
++	return NSERROR_OK;
++}
++
++/** Have a graphic drawn again once a file is there. */
++static void svg_file_wait(struct html_svg_file *f, dom_node *svg)
++{
++	unsigned int i;
++
++	for (i = 0; i < f->n_waiting; i++) {
++		if (f->waiting[i] == svg)
++			return;
++	}
++	if (f->n_waiting == f->waiting_cap) {
++		unsigned int cap = f->waiting_cap == 0 ? 4 :
++				f->waiting_cap * 2;
++		dom_node **more = cap > SVG_FILE_WAIT_MAX ? NULL :
++				realloc(f->waiting, cap * sizeof(*more));
++
++		if (more == NULL)
++			return;
++		f->waiting = more;
++		f->waiting_cap = cap;
++	}
++	f->waiting[f->n_waiting++] = dom_node_ref(svg);
++}
++
++/* exported interface documented in html/svg_file.h */
++const char *html_svg_file(struct html_content *c, nsurl *url, dom_node *svg,
++		size_t *len)
++{
++	struct html_svg_file *f;
++	unsigned int n = 0;
++	nsurl *bare;
++
++	if (c->aborted || !nsurl_compare(url, content_get_url(&c->base),
++			NSURL_SCHEME | NSURL_HOST | NSURL_PORT) ||
++			nsurl_defragment(url, &bare) != NSERROR_OK)
++		return NULL;
++
++	for (f = c->svg_files; f != NULL; f = f->next, n++) {
++		if (nsurl_compare(f->url, bare, NSURL_COMPLETE))
++			break;
++	}
++	if (f == NULL) {
++		if (n >= SVG_FILES_MAX || !html_policy_allows(c, CSP_IMG,
++				bare, NULL, false, false) ||
++				(f = calloc(1, sizeof(*f))) == NULL) {
++			nsurl_unref(bare);
++			return NULL;
++		}
++		f->content = c;
++		f->url = nsurl_ref(bare);
++		f->next = c->svg_files;
++		c->svg_files = f;
++		if (llcache_handle_retrieve(bare, FETCH_DEST_IMAGE <<
++				LLCACHE_RETRIEVE_DEST_SHIFT,
++				content_get_url(&c->base), NULL,
++				svg_file_callback, f, &f->fetch) != NSERROR_OK)
++			f->fetch = NULL;
++	}
++	nsurl_unref(bare);
++
++	if (f->fetch != NULL)
++		svg_file_wait(f, svg);
++	if (!f->ready)
++		return NULL;
++	*len = f->len;
++	return f->text;
++}
++
++/* exported interface documented in html/svg_file.h */
++void html_svg_file_drop(struct html_content *c)
++{
++	struct html_svg_file *f, *next;
++	unsigned int i;
++
++	guit->misc->schedule(-1, svg_file_tell, c);
++	for (f = c->svg_files; f != NULL; f = next) {
++		next = f->next;
++		if (f->fetch != NULL) {
++			llcache_handle_abort(f->fetch);
++			llcache_handle_release(f->fetch);
++		}
++		for (i = 0; i < f->n_waiting; i++)
++			dom_node_unref(f->waiting[i]);
++		free(f->waiting);
++		free(f->text);
++		nsurl_unref(f->url);
++		free(f);
++	}
++	c->svg_files = NULL;
++	c->svg_files_bytes = 0;
++}
++
++/** Past some text, or the end where it does not come. */
++static const char *svg_file_past(const char *p, const char *end,
++		const char *text)
++{
++	size_t len = strlen(text);
++
++	for (; (size_t) (end - p) >= len; p++) {
++		p = memchr(p, text[0], end - p - len + 1);
++		if (p == NULL)
++			break;
++		if (memcmp(p, text, len) == 0)
++			return p + len;
++	}
++	return end;
++}
++
++/* exported interface documented in html/svg_file.h */
++const char *svg_file_tag_end(const char *p, const char *end)
++{
++	char quote = 0;
++
++	if (end - p >= 4 && memcmp(p, "<!--", 4) == 0)
++		return svg_file_past(p + 4, end, "-->");
++	if (end - p >= 9 && memcmp(p, "<![CDATA[", 9) == 0)
++		return svg_file_past(p + 9, end, "]]>");
++	if (end - p >= 2 && p[1] == '?')
++		return svg_file_past(p + 2, end, "?>");
++	for (p++; p < end; p++) {
++		if (quote != 0) {
++			if (*p == quote)
++				quote = 0;
++		} else if (*p == '"' || *p == '\'') {
++			quote = *p;
++		} else if (*p == '>') {
++			return p + 1;
++		}
++	}
++	return end;
++}
++
++static bool svg_file_space(char c)
++{
++	return c == ' ' || c == '\t' || c == '\n' || c == '\r';
++}
++
++/* exported interface documented in html/svg_file.h */
++bool svg_file_attr_next(const char **at, const char *end,
++		struct svg_file_attr *attr)
++{
++	const char *p = *at;
++
++	while (p < end && svg_file_space(*p))
++		p++;
++	attr->name = p;
++	while (p < end && !svg_file_space(*p) && *p != '=' && *p != '>' &&
++			*p != '/')
++		p++;
++	attr->name_len = p - attr->name;
++	while (p < end && svg_file_space(*p))
++		p++;
++	/* every one has a value in XML */
++	if (attr->name_len == 0 || p == end || *p++ != '=')
++		return false;
++	while (p < end && svg_file_space(*p))
++		p++;
++	if (p == end || (*p != '"' && *p != '\''))
++		return false;
++	attr->value = p + 1;
++	p = memchr(p + 1, *p, end - p - 1);
++	if (p == NULL)
++		return false;
++	attr->value_len = p - attr->value;
++	*at = p + 1;
++	return true;
++}
++
++/* exported interface documented in html/svg_file.h */
++bool svg_file_find(const char *text, size_t len, const char *id,
++		size_t id_len, const char **from, const char **to)
++{
++	const char *p = text, *end = text + len, *tag_end;
++	unsigned int depth = 0;
++
++	*from = NULL;
++	while (p < end && (p = memchr(p, '<', end - p)) != NULL) {
++		bool closes;
++
++		tag_end = svg_file_tag_end(p, end);
++		if (end - p < 2 || p[1] == '!' || p[1] == '?') {
++			p = tag_end;
++			continue;
++		}
++		closes = p[1] == '/';
++		if (*from == NULL && !closes) {
++			const char *at = p + 1;
++			struct svg_file_attr a;
++
++			while (at < tag_end && !svg_file_space(*at) &&
++					*at != '>' && *at != '/')
++				at++;
++			while (svg_file_attr_next(&at, tag_end, &a)) {
++				if (a.name_len == 2 && memcmp(a.name, "id",
++						2) == 0 &&
++						a.value_len == id_len &&
++						memcmp(a.value, id,
++							id_len) == 0) {
++					*from = p;
++					break;
++				}
++			}
++		}
++		if (*from != NULL) {
++			if (closes)
++				depth--;
++			else if (tag_end - p < 3 || tag_end[-2] != '/')
++				depth++;
++			if (depth == 0) {
++				*to = tag_end;
++				return true;
++			}
++		}
++		p = tag_end;
++	}
++	return false;
++}
+diff --git a/content/handlers/html/svg_file.h b/content/handlers/html/svg_file.h
+new file mode 100644
+index 0000000..fb26ab8
+--- /dev/null
++++ b/content/handlers/html/svg_file.h
+@@ -0,0 +1,79 @@
++/*
++ * This file is part of NetSurf, http://www.netsurf-browser.org/
++ *
++ * NetSurf is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; version 2 of the License.
++ *
++ * NetSurf is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++/**
++ * \file
++ * The files a page's graphics take drawings from: <use href="icons.svg#a">
++ * (VitaSurf).
++ */
++
++#ifndef NETSURF_HTML_SVG_FILE_H
++#define NETSURF_HTML_SVG_FILE_H
++
++#include <stdbool.h>
++#include <stddef.h>
++
++struct html_content;
++struct dom_node;
++struct nsurl;
++
++/** An attribute in the markup of a file, its value as it is written. */
++struct svg_file_attr {
++	const char *name;
++	size_t name_len;
++	const char *value;
++	size_t value_len;
++};
++
++/**
++ * A file's text, which is asked for the first time.
++ *
++ * \param c    The page
++ * \param url  The file's address
++ * \param svg  The outer <svg> to be drawn again once it is there
++ * \param len  Updated with its length
++ * \return the text, the page's, or NULL while there is none, or for one of
++ *         another origin, which a graphic may not take from
++ */
++const char *html_svg_file(struct html_content *c, struct nsurl *url,
++		struct dom_node *svg, size_t *len);
++
++/** Let go of a page's files. */
++void html_svg_file_drop(struct html_content *c);
++
++/** The end of the tag, comment or the like that begins at p. */
++const char *svg_file_tag_end(const char *p, const char *end);
++
++/**
++ * Read an attribute of a start tag.
++ *
++ * \param at   Where to look from, past the element's name to begin with;
++ *             updated to after the attribute
++ * \param end  The end of the tag
++ */
++bool svg_file_attr_next(const char **at, const char *end,
++		struct svg_file_attr *attr);
++
++/**
++ * Find the element of an id in a file.
++ *
++ * \param from  Updated with where it starts
++ * \param to    Updated with where it ends
++ */
++bool svg_file_find(const char *text, size_t len, const char *id,
++		size_t id_len, const char **from, const char **to);
++
++#endif

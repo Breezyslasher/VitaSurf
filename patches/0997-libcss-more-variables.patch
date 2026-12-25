@@ -1,0 +1,58 @@
+diff --git a/src/select/custom.c b/src/select/custom.c
+index fe63a4e..3819026 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -16,11 +16,19 @@
+  * How many variables one element may declare. Only what an element
+  * declares itself is stored, so this is not a limit on what it can see:
+  * a root with a thousand design tokens keeps them all, and a component
+- * that sets a dozen keeps a dozen.
++ * that sets a dozen keeps a dozen. Goodhousekeeping.com's root has 4853,
++ * and lost its colours to a limit of 4096.
+  */
+-#define CUSTOM_MAP_MAX 4096
++#define CUSTOM_MAP_MAX 16384
+ #define CUSTOM_MAP_FIRST_SLOTS 8
+ 
++/** Whether a table has room for some entries: it is at most half full, or a
++ * large one three quarters, a slot being some fifty bytes. */
++static inline bool _roomy(uint32_t entries, uint32_t slots)
++{
++	return slots < 8192 ? entries * 2 <= slots : entries * 4 <= slots * 3;
++}
++
+ /*
+  * What the variable maps cost (VitaSurf). A GitHub page sets a variable
+  * on every element, and each such element used to copy its parent's
+@@ -493,7 +501,7 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 		_drop_tokens(e);
+ 	} else {
+ 		if ((*map)->count >= CUSTOM_MAP_MAX ||
+-				(((*map)->count + 1) * 2 > (*map)->n_slots &&
++				(!_roomy((*map)->count + 1, (*map)->n_slots) &&
+ 				_grow(*map) != CSS_OK)) {
+ 			/* silently dropped, see the cap; or no memory */
+ 			_inline_put(inl);
+@@ -655,19 +663,17 @@ static css_error _grow(css_custom_map *map)
+ css_error css__custom_map_reserve(css_custom_map **map, uint32_t n)
+ {
+ 	css_error error = css__custom_map_own(map);
+-	uint32_t want, need;
++	uint32_t want;
+ 
+ 	if (error != CSS_OK)
+ 		return error;
+ 	if (n > CUSTOM_MAP_MAX)
+ 		n = CUSTOM_MAP_MAX;
+-	/* as _grow keeps it: at most half the slots full */
+-	need = ((*map)->count + n) * 2;
+-	if (need <= (*map)->n_slots)
++	if (_roomy((*map)->count + n, (*map)->n_slots))
+ 		return CSS_OK;
+ 	want = ((*map)->n_slots == 0) ? CUSTOM_MAP_FIRST_SLOTS :
+ 			(*map)->n_slots;
+-	while (want < need)
++	while (!_roomy((*map)->count + n, want))
+ 		want *= 2;
+ 	return _grow_to(*map, want);
+ }
