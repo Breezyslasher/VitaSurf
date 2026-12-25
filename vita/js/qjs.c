@@ -13385,6 +13385,20 @@ static void timer_callback(void *p);
  */
 static int timer_level_now;
 
+/*
+ * While something plays, the page's timers have a quarter of the main
+ * thread at most (VitaSurf): after one that took TIMER_HEAVY_MS or more,
+ * its promise jobs with it, none runs for three times as long. On Frndly
+ * TV's player page several timers a quarter of a second apart each set off
+ * an Angular pass of 80 ms, a second of script in every second, and the
+ * answers and the appends that feed the video waited until it ran dry. A
+ * page with nothing playing loads by such timers and has them as it asks.
+ */
+#define TIMER_HEAVY_MS 20
+#define TIMER_REST_MAX_MS 500
+static uint64_t timers_rest_until;
+static bool media_playing_now(void);
+
 /* how long a timer of this level, asked for this delay, waits */
 static int timer_wait(int asked_ms, int level)
 {
@@ -16302,6 +16316,7 @@ static void timer_callback(void *p)
 	JSContext *ctx;
 	JSValue global, ret;
 	int level_was;
+	uint64_t t0;
 
 	if (t->dead) {
 		return;
@@ -16313,6 +16328,15 @@ static void timer_callback(void *p)
 	if (thread_frozen(thread, FROZEN_TIMER)) {
 		guit->misc->schedule(FROZEN_POLL_MS, timer_callback, t);
 		return;
+	}
+	t0 = now_ms();
+	if (!t->task && timers_rest_until > t0) {
+		if (media_playing_now()) {
+			guit->misc->schedule((int)(timers_rest_until - t0),
+					     timer_callback, t);
+			return;
+		}
+		timers_rest_until = 0;
 	}
 	ctx = thread->ctx;
 	t->running = true;
@@ -16330,7 +16354,6 @@ static void timer_callback(void *p)
 		 * that is one enormous callback or a crowd of middling
 		 * ones; the name says which part of the page it is.
 		 */
-		uint64_t t0 = now_ms();
 		unsigned took;
 
 		if (JS_IsString(t->func)) {
@@ -16409,6 +16432,13 @@ static void timer_callback(void *p)
 	JS_FreeValue(ctx, ret);
 	JS_FreeValue(ctx, global);
 	end_script(thread);
+	if (!t->task) {
+		uint64_t now = now_ms(), took = now - t0;
+
+		if (took >= TIMER_HEAVY_MS && media_playing_now())
+			timers_rest_until = now + (took * 3 < TIMER_REST_MAX_MS ?
+					took * 3 : TIMER_REST_MAX_MS);
+	}
 	timer_level_now = level_was;
 	t->running = false;
 
@@ -28604,6 +28634,20 @@ static void media_drop_thread(jsthread *thread)
 			media_remove(m);
 		}
 	}
+}
+
+/* whether a video or a sound is under way (VitaSurf), one that waits for
+ * its data included */
+static bool media_playing_now(void)
+{
+	struct js_media *m;
+
+	for (m = all_media; m != NULL; m = m->next) {
+		if (m->playing && !m->gone && !m->st.ended &&
+				m->st.error == 0 && !m->thread->closed)
+			return true;
+	}
+	return false;
 }
 
 /* exported function documented in javascript/js.h */
