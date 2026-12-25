@@ -1,0 +1,14 @@
+<!doctype html>
+<!-- offsetTop and offsetLeft of the body and of what is in it, with the body and the root positioned or not. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=s></style><div id=a>a</div><div id=b style="position:absolute;top:30px;left:40px">b</div>
+<script>addEventListener('load',function(){['','body{position:relative}','body{position:relative;margin:20px;border:3px solid;padding:7px}','body{margin:20px;border:3px solid;padding:7px}','html{position:relative;margin:11px;border:2px solid}body{margin:20px;border:3px solid}','html{margin:11px;border:2px solid}body{position:relative;margin:20px;border:3px solid}'].forEach(function(c){document.getElementById('s').textContent=c;note(''+c+' | '+['a','b'].map(function(i){var e=document.getElementById(i);return (e.offsetParent&&e.offsetParent.localName)+' '+e.offsetTop+' '+e.offsetLeft+' '+e.getBoundingClientRect().top})+' | '+document.body.offsetTop+' '+document.body.offsetLeft)})})</script>
+<script>onload=function(){var want=[
+ " | body 8 8 8,body 30 40 30 | 0 0",
+ "body{position:relative} | body 0 0 8,body 30 40 38 | 0 0",
+ "body{position:relative;margin:20px;border:3px solid;padding:7px} | body 10 10 30,body 33 43 53 | 0 0",
+ "body{margin:20px;border:3px solid;padding:7px} | body 30 30 30,body 30 40 30 | 0 0",
+ "html{position:relative;margin:11px;border:2px solid}body{margin:20px;border:3px solid} | body 25 25 36,body 32 42 43 | 0 0",
+ "html{margin:11px;border:2px solid}body{position:relative;margin:20px;border:3px solid} | body 3 3 36,body 33 43 66 | 0 0"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

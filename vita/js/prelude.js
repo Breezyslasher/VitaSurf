@@ -11470,7 +11470,8 @@ function ruleText(r){
   if(st&&st._own)b=st.cssText;
   else{b=r._body;if(b.indexOf('{')>=0)b=nestSplit(b)[0];
    b=cssDecls(b).map(function(d){
-    return d[0]+': '+(d[1]==='0'&&ST_LENP.test(d[0])?'0px':d[1])+(d[2]?' !important':'')+';';}).join(' ');}
+    return d[0]+': '+(d[1]==='0'&&ST_LENP.test(d[0])?'0px':d[1])+(d[2]?' !important':'')+';';}).join(' ');
+   if(b.indexOf('url(')>=0)b=b.replace(/url\(\s*([^"')\s][^)]*?)\s*\)/g,'url("$1")');}
   if(r._kids?r._kids.length:r._body.indexOf('{')>=0&&ruleKids(r).length){
    l=textAll(r._kids);if(b)l.unshift(b);
    return ruleBlock(r.selectorText,l);}
@@ -11563,7 +11564,17 @@ member(RULE_DESCS['font-feature-values'],'fontFamily',function(){return this._co
 member(CSSLayerStatementRule,'nameList',function(){return this._names;});
 ['href','layerName','supportsText','media'].forEach(function(k,i){
  member(CSSImportRule,k,function(){return this._imp[i];});});
-member(CSSImportRule,'styleSheet',function(){return null;});
+/* the sheet it has come to, or null (VitaSurf) */
+member(CSSImportRule,'styleSheet',function(){
+ var s=this.parentStyleSheet,top=s,u;
+ if(this._sheet||!s)return this._sheet||null;
+ while(top.parentStyleSheet)top=top.parentStyleSheet;
+ try{u=new REAL.URL(this._imp[0],s.href||D.baseURI).href;}catch(e){return null;}
+ if(!top.ownerNode||!NV.__vitaLinkSheet(top.ownerNode,false,u))return null;
+ s=new CSSStyleSheet(SHEET_NEW,null);
+ s._constructed=false;s._rules=null;s._from=[top.ownerNode,u];
+ s.href=u;s.parentStyleSheet=this.parentStyleSheet;s.ownerRule=this;
+ return this._sheet=s;});
 member(CSSNamespaceRule,'namespaceURI',function(){return this._imp[0];});
 member(CSSNamespaceRule,'prefix',function(){return this._imp[1];});
 var RULE_URL=/^\s*(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^)"']*?))\s*\)|"([^"]*)"|'([^']*)')\s*/i;
@@ -11712,8 +11723,31 @@ function CSSStyleSheet(opts){
  this._constructed=!owner;this._rules=owner?null:ruleList([]);this._src=null;this._adopters=[];
  this._pending=null;
  this._ver=0;this._tv=-1;this._tc='';}
+/* A LINK's sheet, or one an @import has (VitaSurf): its text the first time, or 0 none yet, 1
+   failed, 2 another origin's, 3 what script made of it, 4 as it was read
+   (enum html_link_sheet). Its rules had been none for every page, and a
+   script's change to one went nowhere. */
+function linkRules(s,what){
+ var t=s._from?NV.__vitaLinkSheet(s._from[0],s._rules===null,s._from[1]):NV.__vitaLinkSheet(s.ownerNode,s._rules===null);
+ if(t===2)throw new DOMException(what+'Cannot access '+(/ute/.test(what)?'StyleSheet to '+/'(\w+)'/.exec(what)[1]:'rules'),'SecurityError');
+ if(s._rules===null){
+  if(t===0)return ruleList([]);
+  s._rules=typeof t==='string'?sheetRules(t,s):ruleList([]);}
+ return s._rules;}
+/* what a LINK's sheet names is by its own address, not the page's */
+function sheetAbsolute(t,base){
+ return t.replace(/(url\(\s*)(?:"([^"]*)"|'([^']*)'|([^)"'\s][^)\s]*))(\s*\))|(@import\s+)(?:"([^"]*)"|'([^']*)')/gi,
+  function(all,a,q,r,u,z,im,iq,ir){
+   var v=im?iq||ir||'':q||r||u||'';
+   if(v===''||v.charAt(0)==='#'||/^data:/i.test(v))return all;
+   try{v=new REAL.URL(v,base).href;}catch(e){return all;}
+   return (im||a)+'"'+v+'"'+(im?'':z);});}
+function sheetHas(s,what){
+ var o=s.ownerNode;
+ return s._from||o&&o.tagName==='LINK'?linkRules(s,what+" 'CSSStyleSheet': "):s.cssRules;}
 Object.defineProperty(CSSStyleSheet.prototype,'cssRules',{configurable:true,get:function(){
  var o=this.ownerNode;
+ if(this._from||o&&o.tagName==='LINK')return linkRules(this,"Failed to read the 'cssRules' property from 'CSSStyleSheet': ");
  if(o&&isStyle(o)){var t=o.textContent||'';
   /* the element's text, unless script has changed the rules since it
      was last read, and then only until the text itself changes */
@@ -11733,9 +11767,9 @@ Object.defineProperty(CSSStyleSheet.prototype,'disabled',{configurable:true,enum
  set:function(v){v=!!v;if(v===this._off)return;this._off=v;sheetState(this);}});
 Object.defineProperty(CSSStyleSheet.prototype,'media',{configurable:true,enumerable:true,
  get:function(){return this._ml;},set:function(v){this._ml.mediaText=v;}});
-Object.defineProperty(CSSStyleSheet.prototype,'rules',{configurable:true,get:function(){return this.cssRules;}});
-CSSStyleSheet.prototype.insertRule=function(text,index){return rulesInsert(this.cssRules,this,null,text,index);};
-CSSStyleSheet.prototype.deleteRule=function(index){rulesDelete(this.cssRules,index);sheetDirty(this);};
+Object.defineProperty(CSSStyleSheet.prototype,'rules',{configurable:true,get:function(){return sheetHas(this,"Failed to read the 'rules' property from");}});
+CSSStyleSheet.prototype.insertRule=function(text,index){return rulesInsert(sheetHas(this,"Failed to execute 'insertRule' on"),this,null,text,index);};
+CSSStyleSheet.prototype.deleteRule=function(index){rulesDelete(sheetHas(this,"Failed to execute 'deleteRule' on"),index);sheetDirty(this);};
 CSSStyleSheet.prototype.addRule=function(sel,style,index){
  this.insertRule(sel+' { '+(style||'')+' }',index===undefined?this.cssRules.length:index);return -1;};
 CSSStyleSheet.prototype.removeRule=function(index){this.deleteRule(index===undefined?0:index);};
@@ -11785,12 +11819,18 @@ function sheetDirty(r){
 function sheetsWrite(){
  var list=sheetsDirty,seen=[];sheetsDirty=[];sheetsFlush=false;
  list.forEach(function(s){
-  if(s.ownerNode&&isStyle(s.ownerNode)&&NV.__vitaSetSheetText)
-   try{NV.__vitaSetSheetText(s.ownerNode,s._text());}catch(e){}
+  var o=s.ownerNode;
+  if(o&&(isStyle(o)||o.tagName==='LINK'))
+   try{NV.__vitaSetSheetText(o,isStyle(o)?s._text():sheetAbsolute(s._text(),s.href));}catch(e){}
   s._adopters.forEach(function(a){if(seen.indexOf(a)<0){seen.push(a);adoptWrite(a);}});});}
 var sheetOf=new WeakMap();
+/* a LINK has none until it is there */
+function hasSheet(el){return el.tagName!=='LINK'||NV.__vitaLinkWhich(el)!==null;}
 function elementSheet(el){
- var s=sheetOf.get(el);
+ var s=sheetOf.get(el),w;
+ /* another address is another sheet, once it is there */
+ if(el.tagName==='LINK'){w=NV.__vitaLinkWhich(el);
+  if(w&&(!s||s._which!==w[0])){s=new CSSStyleSheet(SHEET_NEW,el);s._which=w[0];s.href=w[1];sheetOf.set(el,s);}}
  if(!s){s=new CSSStyleSheet(SHEET_NEW,el);sheetOf.set(el,s);}
  return s;}
 W.CSSRule=CSSRule;W.MediaList=MediaList;
@@ -11805,14 +11845,15 @@ function sheetList(root,items){
  return l;}
 Object.defineProperty(D,'styleSheets',{configurable:true,get:function(){
  return sheetList(D,function(){
-  return listOf(D.querySelectorAll('style,link[rel~="stylesheet"]:not([disabled])')).map(elementSheet);});}});
+  return listOf(D.querySelectorAll('style,link[rel~="stylesheet"]:not([disabled])')).filter(hasSheet).map(elementSheet);});}});
 Object.defineProperty(P,'sheet',{configurable:true,get:function(){
  var t=this.tagName;
  if(!isStyle(this)&&t!=='LINK')return undefined;
  if(t==='LINK'){
   if(!/(^|\s)stylesheet(\s|$)/i.test(OWN_GET.call(this,'rel')||''))return null;
   /* a disabled link has none, and another once it is not (VitaSurf) */
-  if(OWN_HAS.call(this,'disabled')){sheetOf.delete(this);return null;}}
+  if(OWN_HAS.call(this,'disabled')){sheetOf.delete(this);return null;}
+  if(inDoc(this)&&!hasSheet(this))return null;}
  if(inDoc(this))return elementSheet(this);
  /* one this page made that is in a frame's: that window's sheet for it */
  if(NV.__vitaConnected(this,2)){var l=this.ownerDocument.styleSheets,i;
