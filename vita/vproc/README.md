@@ -30,8 +30,10 @@ To add a file, register a provider before NetSurf reads it, for example from
 
 | Path | Content |
 |---|---|
-| `/proc/self/maps` | Built when opened from the loaded Vita modules' segments (`sceKernelGetModuleList` / `sceKernelGetModuleInfo`), the calling thread's stack, and any regions you register. Uses the Linux line format. |
+| `/proc/self/maps` | Built when opened from the loaded Vita modules' segments (`sceKernelGetModuleList` / `sceKernelGetModuleInfo`), the calling thread's stack, any regions you register, and the heap and other memory blocks, found by asking the kernel which block holds an address 64 KB apart. Uses the Linux line format. |
 | `/proc/self/net/unix` | Only the header line. The Vita has no AF_UNIX sockets, so an empty table is the correct answer. |
+| `/proc/self/status` | Name, state, pid and memory sizes. What the Vita does not say (the parent, users, the thread count, a tracer) has no line. |
+| `/proc/meminfo` | The app's memory budget, with malloc's free memory counted in `MemAvailable`. Opening it fails with `EIO` where the system does not give the budget. |
 
 The usual procfs aliases work: `/proc/<pid>/…`, `/proc/thread-self/…` and `/proc/net/…` all resolve to `/proc/self/…`. vproc claims `/proc`, so any other name under it fails with `ENOENT` on every platform. Build with `-DVPROC_NO_BUILTIN_PROCFS` to leave these files out.
 

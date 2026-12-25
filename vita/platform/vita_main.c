@@ -140,7 +140,8 @@ int __wrap_main(int argc, char **argv)
 	}
 #ifdef VITASURF_VPROC
 	vita_log("vproc: file calls go through the virtual filesystem "
-		 "(/proc/self/maps, /proc/self/net/unix; fds from %d)",
+		 "(/proc/meminfo, /proc/self/maps, net/unix, status; "
+		 "fds from %d)",
 		 VPROC_FD_BASE);
 #endif
 	for (i = 0; i < nargs; i++) {
