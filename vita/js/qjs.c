@@ -10258,6 +10258,20 @@ static JSValue doc_create_document_fragment(JSContext *ctx, JSValueConst this_va
 	return r;
 }
 
+/* Whether a script element is of a module */
+static bool script_element_is_module(struct dom_node *n)
+{
+	dom_string *type = NULL;
+	bool module;
+
+	dom_element_get_attribute(n, corestring_dom_type, &type);
+	if (type == NULL) return false;
+	module = dom_string_byte_length(type) == 6 &&
+		strncasecmp(dom_string_data(type), "module", 6) == 0;
+	dom_string_unref(type);
+	return module;
+}
+
 /*
  * document.currentScript: the script element NetSurf is running, inline
  * or external, when it is this document's; else the <script src> whose
@@ -10281,6 +10295,9 @@ static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 		dom_node_get_owner_document(html_script_running(), &owner);
 		if (owner != NULL)
 			dom_node_unref(owner);
+		/* a module has none */
+		if (script_element_is_module(html_script_running()))
+			return JS_NULL;
 		if (owner == doc || doc == NULL)
 			return wrap_node(ctx, html_script_running());
 	}
@@ -10306,7 +10323,8 @@ static JSValue doc_get_current_script(JSContext *ctx, JSValueConst this_val)
 			if (nsurl_join(thread->htmlc->base_url,
 				       dom_string_data(src), &url) == NSERROR_OK) {
 				if (strcmp(nsurl_access(url),
-					   thread->current_script) == 0) {
+					   thread->current_script) == 0 &&
+				    !script_element_is_module(n)) {
 					r = wrap_node(ctx, n);
 				}
 				nsurl_unref(url);

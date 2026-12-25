@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- What a sheet says of a visited link counts for its colours alone, as here the page's own address is. -->
+<script>var out=[];function note(s){out.push(s);}</script>
+<style>body{font:16px/18px serif;width:400px}a{display:block;color:#010101}#o a:visited{color:#0a0b0c;height:33px;margin-left:9px}
+.n:not(:visited){height:44px;color:#040404}.l:link{height:20px;color:#050505}.v:visited{--h:50px;height:60px;border:3px solid #112233;content:"x"}.v{height:var(--h,12px);border:1px solid #445566}
+a:visited .in{color:#070707;letter-spacing:4px}.w,.w:visited{width:10px}.w{width:20px}.i:is(:visited,.zz){width:77px}.i:is(:link,:visited){height:66px}a.b:visited::before{content:"q";color:#0b0b0b}a.b::before{content:"p"}</style>
+<div id=o><a class=n href="">x</a><a class=l href="">x</a><a class=v href="">x</a><a class=p href=""><b class=in>x</b></a><a class=w href="">x</a><a class=i href="">x</a><a class=b href="">x</a><a class=h href="#">x</a></div><script>addEventListener('load',function(){setTimeout(function(){document.body.offsetHeight;document.querySelectorAll('a').forEach(function(a){a.className+=' z';var c=getComputedStyle(a);note(''+a.className+' '+[c.height,c.width,c.marginLeft,c.borderTopWidth,c.getPropertyValue('--h'),getComputedStyle(a,'::before').content,a.matches(':visited'),a.matches(':link'),a.firstElementChild?getComputedStyle(a.firstElementChild).letterSpacing:''].join(' '))})},200)})</script>
+<script>onload=function(){var tries=0,want=[
+ "n z 44px 400px 0px 0px  none false true ",
+ "l z 20px 400px 0px 0px  none false true ",
+ "v z 12px 398px 0px 1px  none false true ",
+ "p z 18px 400px 0px 0px  none false true normal",
+ "w z 18px 20px 0px 0px  none false true ",
+ "i z 66px 400px 0px 0px  none false true ",
+ "b z 18px 400px 0px 0px  \"p\" false true ",
+ "h z 18px 400px 0px 0px  none false true "
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

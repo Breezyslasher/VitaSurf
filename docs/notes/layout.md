@@ -374,3 +374,5 @@ A `::first-line`'s line is laid out twice, and its floats come out of their cont
 The first letter of a block is found past floats, what is positioned and empty inlines (`box_first_letter_style`), where only a text that made the block's first box had one: an article with a picture floated before its text lost its drop cap. `tests/layout/first-letter-after-floats.html`, `first-letter-pieces.html`. Not done: the first letter of a block's first child block.
 
 Text of white space alone makes no item of a flex or grid container under any `white-space`, and none that `pre-line` leaves nothing of makes a line: shadcn's blocks of code, a grid of lines in a `pre`, had an empty row after each. `tests/layout/white-space-between-items.html`.
+
+A flex item whose negative margins take more than its size has an outer size below nothing (patch 1017): its content is held to nothing, not the whole, which had made an item 32 high with a margin of -48 below 48 high and taken the difference from its neighbours. `tests/layout/flex-margins-past-the-size.html`. Not done: such an item in a row shrinks less than it should, as its min-content width is held to nothing with its margins.
