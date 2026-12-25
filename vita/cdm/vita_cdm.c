@@ -84,7 +84,6 @@ void vita_cdm_startup(void)
 				 "be set aside (0x%08x)", (unsigned int)e);
 	}
 	glibc_shim_set_fatal(fatal);
-	glibc_shim_install_syscall_handler();
 	if (vita_flag_at_start(VITA_FLAG_CDM_TRACE)) {
 		if (cdm_trace_start(VITASURF_CDM_TRACE)) {
 			elf_set_call_hook(cdm_trace_wrap);

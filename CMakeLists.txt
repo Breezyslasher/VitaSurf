@@ -21,7 +21,7 @@ if(NOT DEFINED CMAKE_TOOLCHAIN_FILE)
     endif()
 endif()
 
-project(VitaSurf VERSION 0.1.0 LANGUAGES C CXX)
+project(VitaSurf VERSION 0.1.0 LANGUAGES C CXX ASM)
 
 include("${VITASDK}/share/vita.cmake" REQUIRED)
 
@@ -339,7 +339,8 @@ endif()
 # host is C++ for the interface's virtual classes alone
 target_sources(${PROJECT_NAME} PRIVATE vita/cdm/elf_arm.c
     vita/cdm/glibc_shim.c vita/cdm/cdm_log.c vita/cdm/cdm_trace.c
-    vita/cdm/cdm_host.cpp vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c)
+    vita/cdm/cdm_host.cpp vita/cdm/cdm_fetch.c vita/cdm/vita_cdm.c
+    vita/cdm/svc_bridge_user.S)
 set_source_files_properties(vita/cdm/cdm_host.cpp PROPERTIES
     COMPILE_OPTIONS "-std=gnu++17;-fno-exceptions;-fno-rtti")
 # Linux's openat, read and close over the Vita's files (vita/linux):
@@ -359,6 +360,14 @@ if(EXISTS "${SYSROOT}/lib/libkubridge_stub_weak.a")
         vita/cdm/glibc_shim.c
         vita/platform/vita_crash.c PROPERTIES
         COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1")
+    if(EXISTS "${SYSROOT}/lib/libtaihen_stub_weak.a")
+        list(APPEND VITASURF_KUBRIDGE_LIBS taihen_stub_weak)
+        set_source_files_properties(vita/cdm/glibc_shim.c PROPERTIES
+            COMPILE_DEFINITIONS "VITASURF_KUBRIDGE=1;VITASURF_TAIHEN=1")
+        message(STATUS "taihen: its weak stubs are linked")
+    else()
+        message(STATUS "taihen: no weak stubs; raw svc bridge not built")
+    endif()
     message(STATUS "kubridge: its weak stubs are linked")
 else()
     message(STATUS "kubridge: no weak stubs; a module over 16 MB will not load")
@@ -534,8 +543,31 @@ target_link_libraries(${PROJECT_NAME}
 # ---------------------------------------------------------------------------
 vita_create_self(eboot.bin ${PROJECT_NAME} UNSAFE)
 
+# ---------------------------------------------------------------------------
+# Kernel-side SVC bridge (vita/cdm/svc_bridge_kernel.c/.S): loaded at run
+# time by the CDM test to answer the module's raw Linux syscalls without
+# changing its code.  It registers its own SVC exception handler and reads
+# its configuration through a private SVC.
+# ---------------------------------------------------------------------------
+add_executable(vitasurf_cdm_kernel
+    vita/cdm/svc_bridge_kernel.c
+    vita/cdm/svc_bridge_kernel.S)
+set_target_properties(vitasurf_cdm_kernel PROPERTIES LINK_FLAGS "-nostdlib")
+target_compile_options(vitasurf_cdm_kernel PRIVATE
+    -O2 -Wall -Wextra -fno-builtin -fno-stack-protector
+    -fno-optimize-sibling-calls)
+target_link_libraries(vitasurf_cdm_kernel PRIVATE
+    taihenModuleUtils_stub
+    SceThreadmgrForDriver_stub
+    SceProcEventForDriver_stub)
+vita_create_self(vitasurf_cdm.skprx vitasurf_cdm_kernel
+    CONFIG vita/cdm/svc_bridge_kernel.yml UNSAFE)
+
+
 file(GLOB NETSURF_RESOURCE_FILES "${NETSURF_STAGE}/resources/*")
 set(VPK_FILES)
+list(APPEND VPK_FILES FILE "${CMAKE_CURRENT_BINARY_DIR}/vitasurf_cdm.skprx"
+    vitasurf_cdm.skprx)
 # Bundled DejaVu fonts (Bitstream Vera licence, see resources/fonts/LICENSE).
 file(GLOB VITASURF_FONT_FILES "${CMAKE_SOURCE_DIR}/resources/fonts/*.ttf")
 foreach(font ${VITASURF_FONT_FILES})

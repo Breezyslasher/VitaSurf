@@ -26,6 +26,7 @@
 #include <setjmp.h>
 #include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,11 +37,12 @@
 #include <unistd.h>
 
 #ifdef __vita__
+#include <psp2/kernel/error.h>
 #include <psp2/kernel/processmgr.h>
 #include <psp2/kernel/rng.h>
 #include <psp2/kernel/threadmgr.h>
-#ifdef VITASURF_KUBRIDGE
-#include <kubridge.h>
+#if defined(VITASURF_KUBRIDGE) && defined(VITASURF_TAIHEN)
+#include <taihen.h>
 #endif
 #else
 #include <sys/random.h>
@@ -1037,42 +1039,66 @@ static int32_t g_gettid(void);
 static int32_t g_getpid(void);
 static int32_t futex(int32_t *addr, int32_t op, int32_t val,
 		     const struct g_timespec32 *ts);
-#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
-static bool g_syscall_exc_active;
-static KuKernelExceptionHandler g_syscall_exc_old;
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE) && defined(VITASURF_TAIHEN)
+/*
+ * The kernel bridge's copy of an interrupted module context.  This layout
+ * is shared with svc_bridge_kernel.S; keep the fields in this order.
+ */
+struct svc_bridge_context {
+	uint32_t r[13];
+	uint32_t sp, lr, pc;
+	uint64_t vfp[32];
+	uint32_t spsr, fpscr, fpexc, fsr, far, type;
+};
 
-static void g_syscall_exc_handler(KuKernelExceptionContext *ctx)
+struct svc_bridge_config {
+	uint32_t handler;
+	uint32_t bootstrap;
+	uint32_t return_svc;
+	uint32_t lo, hi;
+	uint32_t pid;
+};
+
+/* The assembly reads these layouts directly. */
+typedef char svc_ctx_sp_at_0x34[
+	offsetof(struct svc_bridge_context, sp) == 0x34 ? 1 : -1];
+typedef char svc_ctx_pc_at_0x3c[
+	offsetof(struct svc_bridge_context, pc) == 0x3c ? 1 : -1];
+typedef char svc_ctx_vfp_at_0x40[
+	offsetof(struct svc_bridge_context, vfp) == 0x40 ? 1 : -1];
+typedef char svc_ctx_spsr_at_0x140[
+	offsetof(struct svc_bridge_context, spsr) == 0x140 ? 1 : -1];
+typedef char svc_ctx_size_0x158[
+	sizeof(struct svc_bridge_context) == 0x158 ? 1 : -1];
+typedef char svc_cfg_size_24[
+	sizeof(struct svc_bridge_config) == 24 ? 1 : -1];
+
+extern int vitasurf_svc_configure(const struct svc_bridge_config *cfg);
+extern void vitasurf_svc_bootstrap(void);
+extern char vitasurf_svc_bootstrap_return[];
+
+#define SVC_BRIDGE_MODULE "vitasurf_cdm.skprx"
+#define SVC_BRIDGE_APP_PATH "app0:/" SVC_BRIDGE_MODULE
+#define SVC_BRIDGE_UX_PATH "ux0:data/VitaSurf/cdm/" SVC_BRIDGE_MODULE
+
+/* Runs in the interrupted module thread, in user mode, with the module's
+ * registers in ctx.  It answers the Linux syscall and leaves the context
+ * to resume at the instruction after svc #0. */
+static void svc_bridge_handler(struct svc_bridge_context *ctx)
 {
-	uint16_t hw;
-	int32_t r;
 	int saved;
+	int32_t r;
 
 	if (ctx == NULL)
 		return;
-	hw = *(const uint16_t *)(uintptr_t)(ctx->pc & ~1u);
-	/* We patch Thumb SVC #0 (0xDF00) to UDF (0xDE00 | imm8) so it traps
-	 * as an undefined instruction; accept any SVC or UDF immediate just
-	 * in case. */
-	if ((hw & 0xFF00u) != 0xDE00u && (hw & 0xFF00u) != 0xDF00u) {
-		/* a real undefined instruction: hand it to the crash handler
-		 * that was installed before this one (vita_crash.c), if any */
-		if (g_syscall_exc_old != NULL) {
-			g_syscall_exc_old(ctx);
-			return;
-		}
-		cdm_log("cdm: cpu exception at 0x%08x (instr 0x%04x) is not a "
-			"patched svc; stopping", (unsigned int)ctx->pc, (unsigned int)hw);
-		die("unhandled cpu exception at 0x%08x", (unsigned int)ctx->pc);
-		return;
-	}
 	/* Linux syscalls return -errno on error, while the shim's functions
 	 * return -1 with errno set (as glibc's syscall() wrapper does).
 	 * Convert back to the raw kernel convention, without leaving the
 	 * shim's errno behind in the module's. */
 	saved = *g___errno_location();
 	set_errno(0);
-	r = g_syscall6((int32_t)ctx->r7, ctx->r0, ctx->r1, ctx->r2, ctx->r3,
-		       ctx->r4, ctx->r5);
+	r = g_syscall6((int32_t)ctx->r[7], ctx->r[0], ctx->r[1], ctx->r[2],
+		       ctx->r[3], ctx->r[4], ctx->r[5]);
 	if (r == -1) {
 		int e = *g___errno_location();
 
@@ -1080,17 +1106,87 @@ static void g_syscall_exc_handler(KuKernelExceptionContext *ctx)
 			r = -e;
 	}
 	set_errno(saved);
-	ctx->r0 = (uint32_t)r;
-	ctx->pc += 2; /* past the 16-bit Thumb SVC/UDF */
+	ctx->r[0] = (uint32_t)r;
+	ctx->pc += (ctx->spsr & 0x20u) ? 2u : 4u;
+}
+
+static bool svc_bridge_copy_module(void)
+{
+	FILE *in, *out;
+	char buf[4096];
+	size_t n;
+	bool ok = true;
+
+	in = fopen(SVC_BRIDGE_APP_PATH, "rb");
+	if (in == NULL) {
+		cdm_log("cdm: no raw-syscall bridge at %s", SVC_BRIDGE_APP_PATH);
+		return false;
+	}
+	out = fopen(SVC_BRIDGE_UX_PATH, "wb");
+	if (out == NULL) {
+		fclose(in);
+		cdm_log("cdm: cannot write the raw-syscall bridge at %s",
+			SVC_BRIDGE_UX_PATH);
+		return false;
+	}
+	while ((n = fread(buf, 1, sizeof(buf), in)) != 0) {
+		if (fwrite(buf, 1, n, out) != n) {
+			ok = false;
+			break;
+		}
+	}
+	if (ferror(in))
+		ok = false;
+	fclose(in);
+	if (fclose(out) != 0)
+		ok = false;
+	if (!ok)
+		cdm_log("cdm: could not copy the raw-syscall bridge");
+	return ok;
 }
 #endif
 
-bool glibc_shim_syscall_handler_active(void)
+bool glibc_shim_install_syscall_bridge(uint32_t lo, uint32_t hi)
 {
-#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
-	return g_syscall_exc_active;
+#if defined(__vita__) && defined(VITASURF_KUBRIDGE) && defined(VITASURF_TAIHEN)
+	tai_module_args_t args;
+	struct svc_bridge_config cfg;
+	SceUID uid;
+
+	if (!svc_bridge_copy_module())
+		return false;
+	memset(&args, 0, sizeof(args));
+	args.size = sizeof(args);
+	args.pid = KERNEL_PID;
+	uid = taiLoadStartKernelModuleForUser(SVC_BRIDGE_UX_PATH, &args);
+	if (uid < 0 &&
+	    uid != (SceUID)SCE_KERNEL_ERROR_MODULEMGR_OLD_LIB &&
+	    uid != (SceUID)SCE_KERNEL_ERROR_MODULEMGR_IN_USE) {
+		cdm_log("cdm: could not load the raw-syscall bridge "
+			"(0x%08x)", (unsigned int)uid);
+		return false;
+	}
+	cfg.handler = (uint32_t)(uintptr_t)&svc_bridge_handler;
+	cfg.bootstrap = (uint32_t)(uintptr_t)&vitasurf_svc_bootstrap;
+	cfg.return_svc = (uint32_t)(uintptr_t)&vitasurf_svc_bootstrap_return[0];
+	cfg.lo = lo;
+	cfg.hi = hi;
+	cfg.pid = (uint32_t)sceKernelGetProcessId();
+	if (vitasurf_svc_configure(&cfg) != 0) {
+		cdm_log("cdm: the raw-syscall bridge did not answer");
+		return false;
+	}
+	cdm_log("cdm: raw Linux syscalls (svc) will be answered by the "
+		"kernel bridge; the module stays as it came");
+	return true;
 #else
+	(void)lo;
+	(void)hi;
+#ifdef __vita__
 	return false;
+#else
+	return true;
+#endif
 #endif
 }
 
@@ -1196,32 +1292,6 @@ static int32_t g_syscall(int32_t n, ...)
 		a[i] = va_arg(ap, uint32_t);
 	va_end(ap);
 	return g_syscall6(n, a[0], a[1], a[2], a[3], a[4], a[5]);
-}
-
-void glibc_shim_install_syscall_handler(void)
-{
-#if defined(__vita__) && defined(VITASURF_KUBRIDGE)
-	static KuKernelExceptionHandlerOpt opt;
-	KuKernelExceptionHandler old = NULL;
-	int rc;
-
-	if (g_syscall_exc_active)
-		return;
-	opt.size = sizeof(opt);
-	rc = kuKernelRegisterExceptionHandler(
-		KU_KERNEL_EXCEPTION_TYPE_UNDEFINED_INSTRUCTION,
-		g_syscall_exc_handler, &old, &opt);
-	if (rc == 0) {
-		g_syscall_exc_active = true;
-		g_syscall_exc_old = old;
-		cdm_log("cdm: raw Linux syscalls (svc) will be emulated");
-	} else {
-		cdm_log("cdm: could not install syscall exception handler "
-			"(0x%08x); a raw svc will crash", (unsigned int)rc);
-	}
-#else
-	(void)0;
-#endif
 }
 
 /* ---- memory ---- */

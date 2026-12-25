@@ -19,6 +19,7 @@
 #define VITASURF_GLIBC_SHIM_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 /** The loader's resolver (elf_resolver): glibc's symbol of that name. */
 void *glibc_shim_resolve(const char *name, void *ctx);
@@ -29,14 +30,13 @@ void *glibc_shim_resolve(const char *name, void *ctx);
  */
 void glibc_shim_set_fatal(void (*fatal)(const char *why));
 
-/* Install a handler that emulates raw Linux ARM syscalls (svc #0) issued
- * by loaded module code. Needed on Vita+kubridge because the module is a
- * Linux/Android binary that may syscall directly. No-op off Vita/without
- * kubridge. */
-void glibc_shim_install_syscall_handler(void);
-
-/** Whether raw Linux syscalls can be trapped and emulated on this system. */
-bool glibc_shim_syscall_handler_active(void);
+/**
+ * Install the kernel bridge that answers raw Linux syscalls (`svc #0`)
+ * issued by the module at [lo, hi), without modifying its code.  Needs
+ * taiHEN on Vita (this build links it beside kubridge); a no-op that
+ * succeeds in host tests.
+ */
+bool glibc_shim_install_syscall_bridge(uint32_t lo, uint32_t hi);
 
 /** Run what the module registered with atexit and __cxa_atexit. */
 void glibc_shim_run_atexit(void);
