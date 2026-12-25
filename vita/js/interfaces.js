@@ -584,31 +584,39 @@ if(Object.keys(ST.later).length)
    the window before a page has it, or as the unit that makes it has run */
 var OWNED=(
  'AbortController AbortSignal AnimationEvent AnimationPlaybackEvent Attr '+
- 'BeforeUnloadEvent Blob CSSKeyframesRule CSSRule CSSRuleList '+
- 'CSSStyleDeclaration CSSStyleRule CSSStyleSheet CaretPosition '+
- 'CharacterData ClipboardEvent CloseEvent CompositionEvent '+
- 'CookieChangeEvent Crypto CustomElementRegistry DOMException '+
- 'DOMImplementation DOMMatrix DOMParser DOMRect DOMRectReadOnly '+
- 'DOMStringList DataTransfer DataTransferItem DataTransferItemList '+
- 'Document Element ErrorEvent Event EventTarget File FileList FocusEvent '+
- 'FontFace FormData FormDataEvent Gamepad GamepadButton GamepadEvent '+
- 'GeolocationPositionError HTMLElement HTMLMediaElement '+
- 'HTMLOptionsCollection HTMLScriptElement HTMLUnknownElement '+
- 'HashChangeEvent Headers History Image ImageData InputEvent '+
- 'IntersectionObserver KeyboardEvent Location Lock MediaDeviceInfo '+
- 'MediaError MediaList MediaQueryList MediaQueryListEvent MediaSource '+
- 'MessageChannel MessageEvent MessagePort MimeTypeArray MouseEvent '+
- 'MutationObserver MutationRecord Navigator Node Notification '+
- 'PageTransitionEvent PerformanceObserver PluginArray PointerEvent '+
- 'PopStateEvent ProgressEvent PromiseRejectionEvent QuotaExceededError '+
- 'RadioNodeList Range Request Response SVGGraphicsElement SVGUnitTypes '+
- 'SecurityPolicyViolationEvent Selection ShadowRoot SharedWorker '+
- 'SourceBuffer SourceBufferList SpeechSynthesisErrorEvent '+
- 'SpeechSynthesisEvent SpeechSynthesisUtterance Storage StorageEvent '+
- 'StyleSheetList SubmitEvent TextDecoder TextEncoder TimeRanges '+
- 'ToggleEvent Touch TouchEvent TouchList TrackEvent TransitionEvent '+
- 'UIEvent URL URLSearchParams WebSocket WheelEvent Window Worker '+
- 'XMLDocument XMLHttpRequest XMLSerializer XPathEvaluator XPathResult').split(' ');
+ 'BeforeUnloadEvent Blob CSSFontFaceRule CSSGroupingRule '+
+ 'CSSKeyframesRule CSSMediaRule CSSRule CSSRuleList CSSStyleDeclaration '+
+ 'CSSStyleRule CSSStyleSheet CaretPosition CharacterData ClipboardEvent '+
+ 'CloseEvent CompositionEvent CookieChangeEvent Crypto '+
+ 'CustomElementRegistry DOMException DOMImplementation DOMMatrix '+
+ 'DOMMatrixReadOnly DOMParser DOMPoint DOMPointReadOnly DOMQuad DOMRect '+
+ 'DOMRectReadOnly DOMStringList DataTransfer DataTransferItem '+
+ 'DataTransferItemList Document Element ErrorEvent Event EventTarget '+
+ 'File FileList FocusEvent FontFace FormData FormDataEvent Gamepad '+
+ 'GamepadButton GamepadEvent GeolocationPositionError HTMLElement '+
+ 'HTMLMediaElement HTMLOptionsCollection HTMLScriptElement '+
+ 'HTMLUnknownElement HashChangeEvent Headers History Image ImageData '+
+ 'InputEvent IntersectionObserver KeyboardEvent Location Lock '+
+ 'MediaDeviceInfo MediaError MediaList MediaQueryList '+
+ 'MediaQueryListEvent MediaSource MessageChannel MessageEvent '+
+ 'MessagePort MimeTypeArray MouseEvent MutationObserver MutationRecord '+
+ 'Navigator Node Notification PageTransitionEvent PerformanceObserver '+
+ 'PluginArray PointerEvent PopStateEvent ProgressEvent '+
+ 'PromiseRejectionEvent QuotaExceededError RadioNodeList Range Request '+
+ 'Response SVGGraphicsElement SVGUnitTypes SecurityPolicyViolationEvent '+
+ 'Selection ShadowRoot SharedWorker SourceBuffer SourceBufferList '+
+ 'SpeechSynthesisErrorEvent SpeechSynthesisEvent '+
+ 'SpeechSynthesisUtterance Storage StorageEvent StyleSheetList '+
+ 'SubmitEvent TextDecoder TextEncoder TimeRanges ToggleEvent Touch '+
+ 'TouchEvent TouchList TrackEvent TransitionEvent UIEvent URL '+
+ 'URLSearchParams WebSocket WheelEvent Window Worker XMLDocument '+
+ 'XMLHttpRequest XMLSerializer XPathEvaluator XPathResult'+
+ ' Object Array Function String Number Boolean Symbol Date RegExp Error'+
+ ' EvalError RangeError ReferenceError SyntaxError TypeError URIError'+
+ ' Promise Proxy Reflect Map Set WeakMap WeakSet WeakRef'+
+ ' FinalizationRegistry Math JSON ArrayBuffer DataView Int8Array'+
+ ' Uint8Array Uint8ClampedArray Int32Array Uint32Array Float32Array'+
+ ' Float64Array BigInt').split(' ');
 Object.defineProperty(NV,'__vitaKeepReal',{value:function(names){
  var lazy=NV.__vitaIsLazy;
  (names||OWNED).forEach(function(n){

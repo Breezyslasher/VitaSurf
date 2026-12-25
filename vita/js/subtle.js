@@ -654,7 +654,7 @@ if(typeof NV.__vitaRegisterKeyClone==='function')NV.__vitaRegisterKeyClone({
  is:function(v){return !!v&&typeof v==='object'&&SLOTS.has(v);},
  pack:function(k){var s=SLOTS.get(k),a={},m={};
   Object.keys(s.algorithm).forEach(function(n){var x=s.algorithm[n];
-   a[n]=x instanceof Uint8Array?Array.from(x):x&&typeof x==='object'?{name:x.name}:x;});
+   a[n]=x instanceof Uint8Array?arrayFrom(x):x&&typeof x==='object'?{name:x.name}:x;});
   Object.keys(s.m).forEach(function(n){m[n]=s.m[n];});
   return {type:s.type,extractable:s.extractable,algorithm:a,usages:s.usages.slice(),m:m};},
  unpack:function(p){

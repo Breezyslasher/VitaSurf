@@ -259,7 +259,7 @@ class DOMMatrixReadOnly{
    p=parseTransform(init,"construct '"+new.target.name+"'");
    this.#m=p.m;this.#is2D=p.is2D;return;}
   if(init!==null&&typeof init==='object'&&typeof init[Symbol.iterator]==='function'){
-   var a=Array.from(init,Number);
+   var a=arrayFrom(init,Number);
    if(a.length===6){this.#m=identity();
     this.#m[0]=a[0];this.#m[1]=a[1];this.#m[4]=a[2];this.#m[5]=a[3];
     this.#m[12]=a[4];this.#m[13]=a[5];this.#is2D=true;return;}
@@ -324,7 +324,7 @@ class DOMMatrixReadOnly{
 function copy(o){var s=getM(o),r=new DOMMatrix();setM(r,s[0].slice(),s[1]);return r;}
 function fromArray(C,a,T){
  if(!(a instanceof T))throw new TypeError("Failed to execute 'from"+T.name+"' on '"+C.name+"': parameter 1 is not of type '"+T.name+"'.");
- return new C(Array.from(a));}
+ return new C(arrayFrom(a));}
 /* a DOMMatrixInit, checked as the specification fills it in */
 function fromInit(C,o){
  var r=new C(),m=identity(),is2D,k;

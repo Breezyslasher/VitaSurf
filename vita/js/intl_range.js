@@ -265,11 +265,11 @@ NV.__vitaIntlRange = function (D) {
 			var w = widths(skel), distance = 0, fieldDiff = 1, c;
 			var letters = {};
 
-			for (c in iw)
+			for (c in iw) if (HAS.call(iw, c))
 				letters[c] = 1;
-			for (c in w)
+			for (c in w) if (HAS.call(w, c))
 				letters[c] = 1;
-			for (c in letters) {
+			for (c in letters) if (HAS.call(letters, c)) {
 				var a = iw[c] || 0, b = w[c] || 0;
 
 				if (a === b)

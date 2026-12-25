@@ -12787,6 +12787,24 @@ static JSValue child_list(JSContext *ctx, JSValueConst owner,
 	return obj;
 }
 
+/* __vitaSlot(name): a key for what an object of the browser's own keeps,
+   which no listing or copy of its properties has */
+static JSValue win_vita_slot(JSContext *ctx, JSValueConst this_val,
+			     int argc, JSValueConst *argv)
+{
+	const char *name;
+	JSValue r;
+
+	(void)this_val;
+	name = argc > 0 ? JS_ToCString(ctx, argv[0]) : NULL;
+	if (name == NULL) {
+		return argc > 0 ? JS_EXCEPTION : JS_UNDEFINED;
+	}
+	r = JS_NewPrivateSymbol(ctx, name);
+	JS_FreeCString(ctx, name);
+	return r;
+}
+
 /* __vitaLiveCollection(proto, items, shapeOnly) */
 static JSValue win_vita_live_collection(JSContext *ctx, JSValueConst this_val,
 					int argc, JSValueConst *argv)
@@ -34702,6 +34720,9 @@ static bool setup_globals(jsthread *thread)
 			  JS_NewCFunction(ctx, win_vita_html_dda,
 					  "__vitaHTMLDDA", 1));
 	/* named as a getter is, being one (prelude.js) */
+	JS_SetPropertyStr(ctx, global, "__vitaSlot",
+			  JS_NewCFunction(ctx, win_vita_slot,
+					  "__vitaSlot", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaListLength",
 			  JS_NewCFunction(ctx, win_vita_list_length,
 					  "get length", 0));

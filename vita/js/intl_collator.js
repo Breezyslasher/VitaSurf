@@ -415,7 +415,7 @@ NV.__vitaCollationCore = function (data) {
 				out.push(m[0]);
 				if (m[2]) {
 					skip = skip || {};
-					for (j in m[2])
+					for (j in m[2]) if (HAS.call(m[2], j))
 						skip[j] = true;
 				}
 				i = m[1];
@@ -689,7 +689,7 @@ NV.__vitaIntlCollator = function (W, N, C, X) {
 			 * its own; localeCompare only reads them */
 			if (shared)
 				return r;
-			for (i in r)
+			for (i in r) if (HAS.call(r, i))
 				s[i] = r[i];
 			return s;
 		}

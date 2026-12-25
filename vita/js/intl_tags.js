@@ -186,7 +186,7 @@ NV.__vitaIntlTags = function (W, N, C, X) {
 		 * page listing languages asks about hundreds */
 		if (!BY_LANG) {
 			BY_LANG = Object.create(null);
-			for (k in l) {
+			for (k in l) if (HAS.call(l, k)) {
 				kl = k.toLowerCase();
 				p = kl.split('-', 1)[0];
 				(BY_LANG[p] || (BY_LANG[p] = [])).push(k);
@@ -852,7 +852,7 @@ NV.__vitaIntlTags = function (W, N, C, X) {
 			return ZONES;
 		ix = JSON.parse(N.pak('tz:index'));
 		ZONES = { '001': [] };
-		for (z in ix.r) {
+		for (z in ix.r) if (HAS.call(ix.r, z)) {
 			r = ix.r[z];
 			(ZONES[r] = ZONES[r] || []).push(z);
 		}
@@ -860,7 +860,7 @@ NV.__vitaIntlTags = function (W, N, C, X) {
 			if (!own(ix.c, n) && !own(ix.r, n) && n !== 'Etc/Unknown')
 				ZONES['001'].push(n);
 		});
-		for (r in ZONES)
+		for (r in ZONES) if (HAS.call(ZONES, r))
 			ZONES[r].sort();
 		return ZONES;
 	}

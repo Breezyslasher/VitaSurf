@@ -62,7 +62,7 @@ function seq(v,iface,op,what){
  if(v===null||typeof v!=='object'||typeof v[Symbol.iterator]!=='function')
   throw fail(iface,op,"Failed to read the '"+what+"' property: The provided value "+
    "cannot be converted to a sequence.");
- return Array.from(v);}
+ return arrayFrom(v);}
 
 /* ---- base64url, which Clear Key's JSON writes key IDs and keys in ---- */
 var B64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';

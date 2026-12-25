@@ -286,7 +286,7 @@ IDBTransaction.prototype._abort = function(err){
   touch();
  } else if (this._lists) {
   var stores = this.db._data.stores, n;
-  for (n in this._lists) {
+  for (n in this._lists) if (HAS.call(this._lists, n)) {
    if (stores[n]) {
     stores[n].records = this._lists[n].records;
     stores[n].nextKey = this._lists[n].nextKey;
@@ -950,7 +950,7 @@ IDBFactory.prototype = {
  function shape(Ctor, props){
   Object.keys(props).forEach(function(k){
    if (k in Ctor.prototype) return;
-   var sym = Symbol(k), d = props[k];
+   var sym = NV.__vitaSlot(k), d = props[k];
    Object.defineProperty(Ctor.prototype, k, { configurable: true, enumerable: true,
     get: function(){ return sym in this ? this[sym] : d; },
     set: function(v){ this[sym] = v; } });

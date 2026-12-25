@@ -37,7 +37,11 @@ for p in sorted(glob.glob(os.path.join(R, 'vita/js/*.js'))):
                 print('%s:%d: REAL.%s is not in interfaces.js\'s OWNED' % (
                     os.path.relpath(p, R), i, n))
                 wrong += 1
-        for n in re.findall(r'\bnew W\.(?!Set\b)([A-Z]\w+)', line):
+        if re.search(r'(^|[^.\w])Object\((?!s\b)', line) and 'natives-open' not in p and 'worklet' not in p:
+            print('%s:%d: Object is not a function here: toObj(x)' % (
+                os.path.relpath(p, R), i))
+            wrong += 1
+        for n in re.findall(r'\bnew W\.([A-Z]\w+)', line):
             print('%s:%d: new W.%s is whatever the page put there: say REAL.%s'
                   % (os.path.relpath(p, R), i, n, n))
             wrong += 1

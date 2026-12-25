@@ -285,7 +285,7 @@ if (secure) {
   return e;
  };
  getters(named('CookieChangeEvent', KE, REAL.Event), 'changed deleted');
- function list(l){ return Object.freeze(l ? Array.from(l) : []); }
+ function list(l){ return Object.freeze(l ? arrayFrom(l) : []); }
  got.cookieStore = Object.create(KP);
  STATE.set(got.cookieStore, {});
  NV.__vitaCookies = [got.cookieStore, watch];

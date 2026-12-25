@@ -747,7 +747,7 @@ NV.__vitaIntlSegmenter = function (W, N, C, X) {
 
 		if (!ENGINES) {
 			ENGINES = [];
-			for (e in META.engines)
+			for (e in META.engines) if (HAS.call(META.engines, e))
 				ENGINES.push(e === 'cj' ? new CjEngine() : new SeaEngine(e));
 		}
 		for (i = 0; i < ENGINES.length; i++)

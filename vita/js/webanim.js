@@ -110,7 +110,7 @@ function offsetOf(v){
  v=Number(v);
  if(!isFinite(v))throw new TypeError("Failed to read the 'offset' property from 'BasePropertyIndexedKeyframe': The provided double value is non-finite.");
  return v;}
-function list(v){return Array.isArray(v)?v:v!==null&&typeof v==='object'&&typeof v[Symbol.iterator]==='function'?Array.from(v):[v];}
+function list(v){return Array.isArray(v)?v:v!==null&&typeof v==='object'&&typeof v[Symbol.iterator]==='function'?arrayFrom(v):[v];}
 var COMPOSITE={replace:1,add:1,accumulate:1,auto:1};
 function goodComposite(v){v=String(v);
  if(!Object.prototype.hasOwnProperty.call(COMPOSITE,v))throw new TypeError("The provided value '"+v+"' is not a valid enum value of type CompositeOperationOrAuto.");
@@ -120,7 +120,7 @@ function keyframes(k){
  if(k===null||k===undefined)return frames;
  if(typeof k!=='object'&&typeof k!=='function')throw new TypeError("Failed to execute 'animate' on 'Element': Keyframes must be specified as an object.");
  if(typeof k[Symbol.iterator]==='function'){
-  Array.from(k).forEach(function(f){
+  arrayFrom(k).forEach(function(f){
    if(f===null||f===undefined)f={};
    if(typeof f!=='object'&&typeof f!=='function')throw new TypeError('Keyframes must be objects.');
    var o={offset:offsetOf(f.offset),easing:f.easing===undefined?'linear':goodEasing(f.easing),
@@ -178,7 +178,7 @@ function rule(frames){
 var TIMING={delay:0,direction:'normal',duration:'auto',easing:'linear',endDelay:0,fill:'auto',iterationStart:0,iterations:1};
 function timing(o,base){
  var t={},k;
- for(k in TIMING)t[k]=base?base[k]:TIMING[k];
+ for(k in TIMING)if(HAS.call(TIMING,k))t[k]=base?base[k]:TIMING[k];
  if(o===undefined||o===null)return t;
  if(typeof o!=='object'&&typeof o!=='function')o={duration:o};
  ['delay','endDelay','iterationStart','iterations'].forEach(function(k){
@@ -227,7 +227,7 @@ function progress(t,time,rate){
  return r;}
 function AnimationEffect(){throw new TypeError('Illegal constructor');}
 var ep=define(AnimationEffect,'AnimationEffect');
-meth(ep,'getTiming',function(){var t=get(E,this).timing,o={},k;for(k in t)o[k]=t[k];return o;});
+meth(ep,'getTiming',function(){var t=get(E,this).timing,o={},k;for(k in t)if(HAS.call(t,k))o[k]=t[k];return o;});
 meth(ep,'getComputedTiming',function(){var x=get(E,this),a=x.anim&&A.get(x.anim);
  return progress(x.timing,a?current(a):null,a?a.rate:1);});
 meth(ep,'updateTiming',function(){var x=get(E,this);x.timing=timing(arguments[0],x.timing);

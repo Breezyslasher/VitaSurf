@@ -197,7 +197,7 @@ NV.__vitaIntlNumber = function (W, N, C, install) {
 		if (o === null || o === undefined)
 			throw new TypeError('Cannot convert undefined or null to ' +
 					    'object');
-		return Object(o);
+		return toObj(o);
 	}
 
 	function getOption(o, name, allowed, fallback) {
@@ -1011,7 +1011,7 @@ NV.__vitaIntlNumber = function (W, N, C, install) {
 
 		if (e.other)
 			return e.other;
-		for (k in e)
+		for (k in e) if (HAS.call(e, k))
 			return e[k];
 		return '0';
 	}
@@ -1019,7 +1019,7 @@ NV.__vitaIntlNumber = function (W, N, C, install) {
 	function compactKey(table, mag) {
 		var best = null, k;
 
-		for (k in table) {
+		for (k in table) if (HAS.call(table, k)) {
 			if (k.length - 1 <= mag && (!best || k.length > best.length))
 				best = k;
 		}
@@ -1140,7 +1140,7 @@ NV.__vitaIntlNumber = function (W, N, C, install) {
 			prepareShape(shape, s);
 			SHAPES[key] = shape;
 		}
-		for (k in shape)
+		for (k in shape) if (HAS.call(shape, k))
 			s[k] = shape[k];
 	}
 

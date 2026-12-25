@@ -98,7 +98,7 @@ fields(PerformanceEntry.prototype, ['name', 'entryType', 'startTime',
                                     'duration']);
 method(PerformanceEntry.prototype, 'toJSON', function(){
  var s = slot(this, 'toJSON'), o = {}, k;
- for (k in s) o[k] = s[k];
+ for (k in s) if (HAS.call(s, k)) o[k] = s[k];
  return o;
 });
 

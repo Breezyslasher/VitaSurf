@@ -48,7 +48,7 @@ function iface(name,members){
  W[name]=F;
  return F;}
 function make(F,state){var o=Object.create(F.prototype);o[S]=state;return o;}
-var S=Symbol('svg');
+var S=NV.__vitaSlot('svg');
 function st(o){
  var s=o&&o[S];
  if(!s)throw new TypeError('Illegal invocation');
@@ -952,7 +952,7 @@ stringListProp(GP,'systemLanguage');
 if(GEO){
  numberProp(GEO,'pathLength',0);
  method(GEO,'getTotalLength',function(){
-  return F(pathPieces(shapePath(this)).reduce(function(s,p){return s+pieceLength(p);},0));});
+  var n=0;pathPieces(shapePath(this)).forEach(function(p){n+=pieceLength(p);});return F(n);});
  method(GEO,'getPointAtLength',function(d){
   var p=pointAt(pathPieces(shapePath(this)),+d||0);return newPoint(p[0],p[1]);});
  method(GEO,'isPointInFill',function(pt){

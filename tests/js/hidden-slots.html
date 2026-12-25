@@ -1,0 +1,32 @@
+<!doctype html>
+<!-- What the browser keeps in its objects is in no listing or copy of them, and geometry can be cloned. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style>@media all{p{margin:0}}@font-face{font-family:x;src:url(x)}</style><video id=v></video><script>function L(s){note(''+s);}
+var e=new MouseEvent('a'),o=Object.assign({},e),b={...new Request('/x')},x={...new XMLHttpRequest()};
+L(Object.getOwnPropertySymbols(o).length+','+Object.keys(o)+'|'+Object.getOwnPropertySymbols(b).length+Object.getOwnPropertySymbols(x).length+Object.keys(x));
+[new DOMRect(1,2,3,4),new DOMRectReadOnly(1,2,3,4),new DOMPoint(1,2,3,4),new DOMPointReadOnly(5),new DOMMatrix([1,2,3,4,5,6]),new DOMMatrixReadOnly('translate3d(1px,2px,3px)'),new DOMQuad({x:1},{x:2},{y:3},{y:4})].forEach(function(v){var c=structuredClone(v);L(Object.prototype.toString.call(c)+JSON.stringify(c)+(c!==v));});
+function own(o){return Object.getOwnPropertyNames(o)+'|'+Object.getOwnPropertySymbols(o).length;}
+var s=document.styleSheets[0],m=s.cssRules[0],f=s.cssRules[1],ch=new MessageChannel();
+L(own(m)+own(f)+own(ch)+own(document.getElementById('v').buffered)+m.conditionText+m.media.mediaText+m.cssRules.length+(f.style.cssText.length>9)+(ch.port1!==ch.port2));
+L(own(e)+own(new Request('/x'))+own(new URL('http://a/'))+own(new Blob([]))+own(new AbortController())+own(document.createRange()));
+var fz=Object.freeze(new CustomEvent('q',{detail:4}));L(fz.detail+fz.type);
+L(Object.keys(Object.getOwnPropertyDescriptors(new KeyboardEvent('k',{key:'a'})))+JSON.stringify(new KeyboardEvent('k',{key:'a'})));
+class Ev extends Event{#p=3;constructor(){super('z');this.own=1;}get p(){return this.#p;}}var ev=new Ev();L(Object.keys(ev)+ev.p+ev.type);
+var pr=new Proxy({},{get:function(t,k){return typeof k;}});L(pr.a+pr[Symbol.iterator]);</script>
+<script>onload=function(){var want=[
+ "0,isTrusted|00",
+ "[object DOMRect]{\"x\":1,\"y\":2,\"width\":3,\"height\":4,\"top\":2,\"right\":4,\"bottom\":6,\"left\":1}true",
+ "[object DOMRectReadOnly]{\"x\":1,\"y\":2,\"width\":3,\"height\":4,\"top\":2,\"right\":4,\"bottom\":6,\"left\":1}true",
+ "[object DOMPoint]{\"x\":1,\"y\":2,\"z\":3,\"w\":4}true",
+ "[object DOMPointReadOnly]{\"x\":5,\"y\":0,\"z\":0,\"w\":1}true",
+ "[object DOMMatrix]{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"m11\":1,\"m12\":2,\"m13\":0,\"m14\":0,\"m21\":3,\"m22\":4,\"m23\":0,\"m24\":0,\"m31\":0,\"m32\":0,\"m33\":1,\"m34\":0,\"m41\":5,\"m42\":6,\"m43\":0,\"m44\":1,\"is2D\":true,\"isIdentity\":false}true",
+ "[object DOMMatrixReadOnly]{\"a\":1,\"b\":0,\"c\":0,\"d\":1,\"e\":1,\"f\":2,\"m11\":1,\"m12\":0,\"m13\":0,\"m14\":0,\"m21\":0,\"m22\":1,\"m23\":0,\"m24\":0,\"m31\":0,\"m32\":0,\"m33\":1,\"m34\":0,\"m41\":1,\"m42\":2,\"m43\":3,\"m44\":1,\"is2D\":false,\"isIdentity\":false}true",
+ "[object DOMQuad]{\"p1\":{\"x\":1,\"y\":0,\"z\":0,\"w\":1},\"p2\":{\"x\":2,\"y\":0,\"z\":0,\"w\":1},\"p3\":{\"x\":0,\"y\":3,\"z\":0,\"w\":1},\"p4\":{\"x\":0,\"y\":4,\"z\":0,\"w\":1}}true",
+ "|0|0|0|0allall1truetrue",
+ "isTrusted|0|0|0|0|0|0",
+ "4q",
+ "isTrusted{\"isTrusted\":false}",
+ "isTrusted,own3z",
+ "stringsymbol"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

@@ -552,7 +552,7 @@ function IIRFilterNode(context,options){
  iirInit(this,context,o.feedforward,o.feedback,'construct');
  nodeOpts(this,o);}
 function iirInit(node,context,ff,fb,op){
- var a=Array.from(ff,Number),b=Array.from(fb,Number);
+ var a=arrayFrom(ff,Number),b=arrayFrom(fb,Number);
  var where=op==='construct'?"Failed to construct 'IIRFilterNode': ":"Failed to execute 'createIIRFilter' on 'BaseAudioContext': ";
  if(a.length<1||a.length>20)throw ex('NotSupportedError',where+'Feedforward array length ('+a.length+') must be in the range [1, 20].');
  if(b.length<1||b.length>20)throw ex('NotSupportedError',where+'Feedback array length ('+b.length+') must be in the range [1, 20].');
@@ -1180,7 +1180,7 @@ function AudioWorkletNode(context,name,options){
  if(nIn>32||nOut>32)throw ex('NotSupportedError',where+'AudioWorkletNode cannot be created: The number of inputs or outputs is greater than 32.');
  var occ=null;
  if(o.outputChannelCount!==undefined){
-  occ=Array.from(o.outputChannelCount,ulong);
+  occ=arrayFrom(o.outputChannelCount,ulong);
   occ.forEach(function(k){if(k<1||k>32)throw ex('NotSupportedError',where+
    'AudioWorkletNode cannot be created: Invalid channel count requested: '+k);});
   if(occ.length!==nOut)throw ex('IndexSizeError',where+"AudioWorkletNode cannot be created: Length of specified 'outputChannelCount' ("+

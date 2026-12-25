@@ -1591,7 +1591,7 @@ Object.defineProperty(NV,'__vitaNativeEvent',{configurable:true,
   if(p.target)e.target=p.target;
   /* a mutation event's own fields, as DOM Level 3 Events has them */
   if(p.__vsMutation){f=p.__vsMutation;
-   for(i in f)Object.defineProperty(e,i,{value:f[i],enumerable:true,configurable:true});}
+   for(i in f)if(HAS.call(f,i))Object.defineProperty(e,i,{value:f[i],enumerable:true,configurable:true});}
   return uaEvent(e);}});P.getContext=function(){return null;};
 Object.defineProperty(P,'options',{configurable:true,get:function(){return this.getElementsByTagName('option');}});
 var D=document;
@@ -3003,13 +3003,13 @@ function csNames(cs){
    s.full=s.more&&s.el&&s.el.nodeType===1&&typeof NV.__vitaStyleMore==='function'?
     NV.__vitaStyleMore(s.el,s.ps)||null:null;
    if(s.full===null)s.more=false;}
-  if(s.full)for(k in s.full){
+  if(s.full)for(k in s.full)if(HAS.call(s.full,k)){
    /* a name the list above does not have: answer it from now on */
    if(!CS_GOT[k]&&!(k in CSSStyleDeclaration.prototype)){csDefine(k);NV.__vitaGap&&NV.__vitaGap('computed style '+k);}
    if(!CS_MORE[k])CS_MORE[k]=1;}
-  for(k in CS_DEFAULTS)add(k);
-  if(s.full)for(k in s.full)add(k);
-  inl=csInline(s);if(inl)for(k in inl)add(k);
+  for(k in CS_DEFAULTS)if(HAS.call(CS_DEFAULTS,k))add(k);
+  if(s.full)for(k in s.full)if(HAS.call(s.full,k))add(k);
+  inl=csInline(s);if(inl)for(k in inl)if(HAS.call(inl,k))add(k);
   if(s.pb)add('content');
   add('width');add('height');
   names.sort();}
@@ -3060,12 +3060,12 @@ function csInstall(){var keys=[],args=[],flags=[],p,seen=Object.create(null),has
   if(d!==k&&!seen[d]&&!has.call(p,d)){seen[d]=1;keys.push(d);args.push(d);flags.push(1);}
   k='W'+k.slice(1);
   if(d.charAt(1)==='w'&&!has.call(p,k)){keys.push(k);args.push(d);flags.push(1);}}
- for(k in CS_MORE)add(k);
- for(k in CS_DEFAULTS)add(k);
- for(k in CS_KEPT)add(k);
- for(k in CS_SHORTHAND)add(k);
- for(k in CS_LOGICAL)add(k);
- for(k in CS_ALIAS)add(k);
+ for(k in CS_MORE)if(HAS.call(CS_MORE,k))add(k);
+ for(k in CS_DEFAULTS)if(HAS.call(CS_DEFAULTS,k))add(k);
+ for(k in CS_KEPT)if(HAS.call(CS_KEPT,k))add(k);
+ for(k in CS_SHORTHAND)if(HAS.call(CS_SHORTHAND,k))add(k);
+ for(k in CS_LOGICAL)if(HAS.call(CS_LOGICAL,k))add(k);
+ for(k in CS_ALIAS)if(HAS.call(CS_ALIAS,k))add(k);
  ['margin','padding','border'].forEach(function(b){
   var w=b==='border'?'Width':'';
   add(b+w);CS_SIDES.forEach(function(e){add(b+e+w);});});
@@ -3285,7 +3285,7 @@ location.toString=function(){return location.href;};
 var HR_NOW=NV.__vitaNow,HR_0=NV.__vitaHr0||0;
 function evNow(){return typeof HR_NOW==='function'?
  Math.max(0,Math.round((HR_NOW()-HR_0)*10)/10):Date.now();}
-var COMPOSED=Symbol('composed');
+var COMPOSED=NV.__vitaSlot('composed');
 function Event(type,init){ownTrust(this);this.type=String(type);this.bubbles=!!(init&&init.bubbles);this.cancelable=!!(init&&init.cancelable);this.defaultPrevented=false;this.target=null;this.currentTarget=null;this.timeStamp=evNow();
  /* whether it leaves a shadow tree for the host (VitaSurf) */
  this[COMPOSED]=!!(init&&init.composed);}
@@ -4098,8 +4098,8 @@ setRequestHeader:function(k,v){
  if(/[\0\r\n]/.test(v))throw new DOMException("Failed to execute 'setRequestHeader' on 'XMLHttpRequest': '"+v+"' is not a valid HTTP header field value.",'SyntaxError');
  /* the browser's own: a page may not set them, and is not told */
  if(headerForbidden(l))return;
- for(var o in this._h)if(o.toLowerCase()===l){this._h[o]+=', '+v;return;}this._h[k]=v;},
-_has:function(k){k=k.toLowerCase();for(var o in this._h)if(o.toLowerCase()===k)return true;return false;},
+ for(var o in this._h)if(HAS.call(this._h,o))if(o.toLowerCase()===l){this._h[o]+=', '+v;return;}this._h[k]=v;},
+_has:function(k){k=k.toLowerCase();for(var o in this._h)if(HAS.call(this._h,o))if(o.toLowerCase()===k)return true;return false;},
 /* a trusted event, a ProgressEvent for all but readystatechange, with
    what has come of what is to: it had been an object made up for it */
 _emit:function(t,on,n,len){
@@ -4119,7 +4119,7 @@ send:function(body){
  var self=this,data=this._body(body),hs=[],k,turn=this._turn=(this._turn||0)+1,
   up=this._m!=='GET'&&this._m!=='HEAD'&&data!==null&&ETL.has(this.upload)?this.upload:null,
   size=up===null?0:typeof data==='string'?new REAL.TextEncoder().encode(data).length:data.byteLength;
- for(k in this._h)hs.push(this._h[k]===''?k+':':k+': '+this._h[k]);
+ for(k in this._h)if(HAS.call(this._h,k))hs.push(this._h[k]===''?k+':':k+': '+this._h[k]);
  this._sent=true;
  /* what a synchronous one's end is told by is the return from here */
  var sync=this._sync,failed=false;
@@ -4911,7 +4911,7 @@ function headersFill(h,init){
  if(typeof init[Symbol.iterator]==='function'){
   for(var it=init[Symbol.iterator](),r=it.next();!r.done;r=it.next()){
    var p=r.value;if(p===null||typeof p!=='object'||typeof p[Symbol.iterator]!=='function')throw new TypeError("Failed to construct 'Headers': The provided value cannot be converted to a sequence.");
-   p=Array.from(p);
+   p=arrayFrom(p);
    if(p.length!==2)throw new TypeError("Failed to construct 'Headers': Invalid value");
    headersAdd(h,p[0],p[1],"construct");}}
  else Object.keys(init).forEach(function(k){headersAdd(h,k,init[k],"construct");});}
@@ -5187,7 +5187,7 @@ function Request(input,init){
   referrerPolicy:'',mode:'cors',credentials:'same-origin',cache:'default',redirect:'follow',
   integrity:'',keepalive:false,isReloadNavigation:false,isHistoryNavigation:false,duplex:'half',given:null,follows:null,body:null};
  r.follows=null;if(from)r.given=from.follows||from.given;
- for(k in REQUEST_ENUMS)if(init[k]!==undefined){
+ for(k in REQUEST_ENUMS)if(HAS.call(REQUEST_ENUMS,k))if(init[k]!==undefined){
   v=String(init[k]);
   if(REQUEST_ENUMS[k].indexOf(v)<0)throw new TypeError(why+"Failed to read the '"+k+"' property from 'RequestInit': The provided value '"+v+"' is not a valid enum value of type Request"+k.charAt(0).toUpperCase()+k.slice(1)+'.');
   r[k]=v;}
@@ -5483,7 +5483,7 @@ function CEBase(){
  var nt;
  try{nt=new.target;}catch(x){nt=undefined;}
  if(nt){
-  for(var n in CE){
+  for(var n in CE)if(HAS.call(CE,n)){
    var d=CE[n];
    if(!d||d.ctor!==nt)continue;
    var el=ceRawCreate?ceRawCreate.call(D,d.ext||n):OWN_MAKE.call(D,d.ext||n);
@@ -5659,7 +5659,7 @@ W.customElements={
     every call was 8 % of GitHub's profile, whose lazy loader asks for
     each tag it may load for every element it scans (VitaSurf). */
  get:function(name){var d=CE[name];return d&&d.ctor?d.ctor:undefined;},
- getName:function(c){for(var k in CE)if(CE[k].ctor===c)return k;return null;},
+ getName:function(c){for(var k in CE)if(HAS.call(CE,k))if(CE[k].ctor===c)return k;return null;},
  whenDefined:function(name){
   name=String(name).toLowerCase();
   if(CE[name])return Promise.resolve(CE[name].ctor);
@@ -5925,7 +5925,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
   var g=treeGen(),css,l,i,n;
   if(g>=0&&g===lastShape)return;
   lastShape=g;
-  for(css in parked){
+  for(css in parked)if(HAS.call(parked,css)){
    l=parked[css];
    if(!live(css)){
     for(i=0;i<l.length;i++){
@@ -6165,7 +6165,7 @@ Object.defineProperty(P,'isConnected',{configurable:true,get:function(){
    out=[],x;
   m[k]=(m[k]||0)+d;
   if(m[k]<=0)delete m[k];
-  for(x in m)out.push(x);
+  for(x in m)if(HAS.call(m,x))out.push(x);
   if(typeof NV.__vitaQuietAttr==='function')
    NV.__vitaQuietAttr(h,'data-vs-s',out.length?out.join(' '):null);}
  function hostFirst(sel,at){
@@ -9120,7 +9120,7 @@ function rangeRects(r,shown){
    if(cmpPoint(n,i+1,s,r.startOffset)<=0)continue;
    if(cmpPoint(n,i,e,r.endOffset)>=0)break;
    all=cmpPoint(n,i,s,r.startOffset)>=0&&cmpPoint(n,i+1,e,r.endOffset)<=0;
-   if(all&&c.nodeType===1&&(!shown||/^(IMG|VIDEO|CANVAS|INPUT|BUTTON|SELECT|TEXTAREA)$/.test(c.tagName)))Array.prototype.push.apply(out,Array.from(c.getClientRects()));
+   if(all&&c.nodeType===1&&(!shown||/^(IMG|VIDEO|CANVAS|INPUT|BUTTON|SELECT|TEXTAREA)$/.test(c.tagName)))Array.prototype.push.apply(out,arrayFrom(c.getClientRects()));
    walk(c,all);}
  })(root.nodeType===3?root.parentNode:root,false);
  return out;}
@@ -11528,7 +11528,7 @@ Object.defineProperty(D,'adoptedStyleSheets',adoptedAccessor());
 /* Not an array: the map's own properties are the indices and the
    attribute names, and nothing else, which is what code that walks it
    with getOwnPropertyNames expects to see. */
-var NNM_OWNER=Symbol('ownerElement'),NNM_LEN=Symbol('length');
+var NNM_OWNER=NV.__vitaSlot('ownerElement'),NNM_LEN=NV.__vitaSlot('length');
 function NamedNodeMap(el){
  /* under a symbol: getOwnPropertyNames must show the indices and the
     attribute names and nothing else */
@@ -11603,8 +11603,8 @@ var EVENT_FIELDS={};
 function eventClass(name,fields,base){
  var all={},k;
  if(base&&base.__vitaFields)
-  for(k in base.__vitaFields)all[k]=base.__vitaFields[k];
- for(k in fields)all[k]=fields[k];
+  for(k in base.__vitaFields)if(HAS.call(base.__vitaFields,k))all[k]=base.__vitaFields[k];
+ for(k in fields)if(HAS.call(fields,k))all[k]=fields[k];
  var C=function(type,init){
   init=(init===undefined||init===null)?{}:init;
   ownTrust(this);
@@ -11730,14 +11730,14 @@ function eventSlots(proto,names,shown){
    if(seen.indexOf(p)>=0)return;
   if(!seen)SLOTTED.set(n,seen=[]);
   seen.push(proto);
-  var k=Symbol(n);
+  var k=NV.__vitaSlot(n);
   Object.defineProperty(proto,n,{configurable:true,enumerable:shown,
    get:function(){return this[k];},set:function(v){this[k]=v;}});});}
 Object.defineProperty(NV,'__vitaEventSlots',{value:eventSlots});
 eventSlots(Event.prototype,['type','bubbles','cancelable','defaultPrevented',
  'target','currentTarget'],true);
 /* an event a constructor did not stamp is stamped when first read */
-(function(){var TS=Symbol('timeStamp');
+(function(){var TS=NV.__vitaSlot('timeStamp');
  Object.defineProperty(Event.prototype,'timeStamp',{configurable:true,enumerable:true,
   get:function(){var v=this[TS];if(v===undefined){v=evNow();try{this[TS]=v;}catch(e){}}return v;},
   set:function(v){this[TS]=v;}});})();
@@ -13696,7 +13696,7 @@ W.addEventListener('click',function(e){
  function unwrap(el){var p=el.parentNode;while(el.firstChild)OWN_INSERT.call(p,el.firstChild,el);OWN_REMOVE.call(p,el);}
  function wrapRange(r,tag,attrs){
   var el=OWN_MAKE.call(D,tag),k;
-  for(k in attrs||{})OWN_SET.call(el,k,attrs[k]);
+  for(k in attrs)if(HAS.call(attrs,k))OWN_SET.call(el,k,attrs[k]);
   OWN_APPEND.call(el,r.extractContents());
   insertNodeAt(r,el);
   var nr=new Range();nr.selectNodeContents(el);selPut(nr);
@@ -14365,7 +14365,7 @@ function blobParts(parts,on,opts){
  if(parts===null||typeof parts!=='object'||typeof parts[Symbol.iterator]!=='function')
   throw new TypeError("Failed to construct '"+on+"': The provided value cannot be converted to a sequence.");
  native=opts&&opts.endings!==undefined&&String(opts.endings)==='native';
- list=Array.isArray(parts)?parts:Array.from(parts);
+ list=Array.isArray(parts)?parts:arrayFrom(parts);
  for(i=0;i<list.length;i++){
   var p=list[i],u;
   if(p&&p._u instanceof Uint8Array)u=p._u;
@@ -14952,7 +14952,7 @@ iface('StylePropertyMapReadOnly',{size:0,get:function(){return undefined;},
  getAll:function(){return [];},has:function(){return false;},forEach:function(){}});
 iface('StylePropertyMap',{set:function(){},append:function(){},clear:function(){},
  'delete':function(){}});
-iface('CSSGroupingRule',{cssRules:[],insertRule:function(){return 0;},deleteRule:function(){}});
+iface('CSSGroupingRule',{insertRule:function(){return 0;},deleteRule:function(){}});
 iface('CSSImportRule',{href:'',layerName:null,supportsText:null,media:null,styleSheet:null});
 iface('CSSNamespaceRule',{namespaceURI:'',prefix:''});
 iface('CSSPageRule',{selectorText:'',style:null});
@@ -15346,7 +15346,7 @@ if(W.customElements)Object.setPrototypeOf(W.customElements,REAL.CustomElementReg
    if(items===null||typeof items!=='object'||typeof items[Symbol.iterator]!=='function')
     throw failed('write','Clipboard',
      'The provided value cannot be converted to a sequence.');
-   list=Array.from(items);
+   list=arrayFrom(items);
    for(i=0;i<list.length;i++)if(!CI.get(list[i]))throw failed('write','Clipboard',
     "Failed to convert value to 'ClipboardItem'.");
    if(list.length>1)throw failed('write','Clipboard',
@@ -16548,9 +16548,9 @@ stampConsts(P);
   {configurable:true,value:ofType([9])});
   stampConsts(REAL.Document);}catch(e){}
  var k;
- for(k in byType)if(W[k]===WAS||W[k]===CEBase)
+ for(k in byType)if(HAS.call(byType,k))if(W[k]===WAS||W[k]===CEBase)
   W[k]=iface(k,ofType(byType[k]),W[k],MAKE[k]);
- for(k in byTag)if(W[k]===WAS||W[k]===CEBase)
+ for(k in byTag)if(HAS.call(byTag,k))if(W[k]===WAS||W[k]===CEBase)
   W[k]=iface(k,ofTag(byTag[k]),W[k]);
  /* Which interface a node reports as its constructor. Every element
     shares one prototype here, so constructor came back the same for all
@@ -16558,7 +16558,7 @@ stampConsts(P);
     input got one answer for both. Build the tag-to-interface map from
     the same table the instanceof tests use. */
  var BY_TAG={};
- for(k in byTag){
+ for(k in byTag)if(HAS.call(byTag,k)){
   if(k==='SVGElement'||k==='SVGSVGElement')continue;
   /* the table's names are one space apart; the empty ones are skipped */
   byTag[k].split(' ').forEach(function(tag){
@@ -17201,7 +17201,12 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
  slots(REAL.Touch,['identifier','target','screenX','screenY','clientX','clientY',
   'pageX','pageY','radiusX','radiusY','rotationAngle','force','altitudeAngle',
   'azimuthAngle','touchType'],null);
- slots(REAL.CSSKeyframesRule,['name'],['_text']);
+ slots(REAL.CSSKeyframesRule,['name'],null);
+ slots(REAL.CSSFontFaceRule,['style'],null);
+ slots(REAL.CSSMediaRule,['media'],null);
+ slots(REAL.CSSGroupingRule,['cssRules','conditionText'],null);
+ slots(REAL.MessageChannel,['port1','port2'],null);
+ slots(REAL.TimeRanges,null,['__r']);
  slots(REAL.FormData,null,['_p']);
  slots(REAL.Blob,['type'],['_u']);
  slots(REAL.File,['name','lastModified','webkitRelativePath'],null);
@@ -17270,7 +17275,7 @@ W.HTMLCollection=HTMLCollection;W.NodeList=NodeList;
   Object.defineProperty(AP,Symbol.toStringTag,{configurable:true,value:'Attr'});
  })();
  slots(REAL.CSSStyleDeclaration,null,['_own','_e','_cs']);
- slots(REAL.CSSRule,['parentRule','parentStyleSheet'],['_head','_sel','_selOf','_selIs']);
+ slots(REAL.CSSRule,['parentRule','parentStyleSheet'],['_text','_head','_sel','_selOf','_selIs']);
  slots(REAL.CSSStyleRule,['style'],null);
  slots(REAL.MediaList,null,['_at','_m','_r','_sh']);
  slots(REAL.CSSStyleSheet,['ownerNode','ownerRule','parentStyleSheet',

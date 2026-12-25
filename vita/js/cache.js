@@ -166,7 +166,7 @@ var cacheMethods = {
  addAll: function(list){ var t = this, n = arguments.length;
   return soon(function(){
    arg(n, 1, "'addAll' on 'Cache'");
-   return addAll(cacheOf(t), Array.from(list));
+   return addAll(cacheOf(t), arrayFrom(list));
   });
  },
  put: function(input, r){ var t = this, n = arguments.length;

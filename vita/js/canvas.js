@@ -215,7 +215,7 @@ var PARTS={
 
 function radii(v,on){
  var list=v===undefined?[0]:typeof v==='object'&&v!==null&&typeof v[Symbol.iterator]==='function'?
-  Array.from(v):[v],out=[],i,a,b,q;
+  arrayFrom(v):[v],out=[],i,a,b,q;
  if(list.length<1||list.length>4)throw new RangeError(fail('roundRect',on,
   list.length+' radii provided. Between one and four radii are necessary.'));
  for(i=0;i<list.length;i++){
@@ -537,7 +537,7 @@ function State(){
  this.kerning='auto';this.stretch='normal';this.caps='normal';this.rendering='auto';this.lang='inherit';}
 function same(s){
  var n=new State(),k;
- for(k in s)n[k]=s[k];
+ for(k in s)if(HAS.call(s,k))n[k]=s[k];
  return n;}
 
 var CanvasRenderingContext2D=iface('CanvasRenderingContext2D'),
@@ -830,7 +830,7 @@ function contextMembers(on){
    var s=ctx(this).s,a;
    if(typeof segments!=='object'||segments===null)
     throw new TypeError(fail('setLineDash',on,'The provided value cannot be converted to a sequence.'));
-   a=Array.from(segments,Number);
+   a=arrayFrom(segments,Number);
    if(!a.every(function(v){return isFinite(v)&&v>=0;}))return;
    if(a.length%2)a=a.concat(a);
    s.dash=a.length?a:null;},

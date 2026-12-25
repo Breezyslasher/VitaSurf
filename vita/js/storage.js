@@ -382,10 +382,10 @@ function clone(value, given){
    b = 'Canvas';
   }
   switch (b) {
-  case 'Boolean': c = Object(Boolean.prototype.valueOf.call(v)); break;
-  case 'Number': c = Object(Number.prototype.valueOf.call(v)); break;
-  case 'String': c = Object(String.prototype.valueOf.call(v)); break;
-  case 'BigInt': c = Object(BigInt.prototype.valueOf.call(v)); break;
+  case 'Boolean': c = toObj(Boolean.prototype.valueOf.call(v)); break;
+  case 'Number': c = toObj(Number.prototype.valueOf.call(v)); break;
+  case 'String': c = toObj(String.prototype.valueOf.call(v)); break;
+  case 'BigInt': c = toObj(BigInt.prototype.valueOf.call(v)); break;
   case 'Date': c = new Date(Date.prototype.getTime.call(v)); break;
   case 'RegExp': c = new RegExp(v.source, v.flags); break;
   case 'ArrayBuffer': c = v.slice(0); break;
@@ -407,12 +407,20 @@ function clone(value, given){
    break;
   case 'ImageData':
    c = new REAL.ImageData(new Uint8ClampedArray(v.data), v.width, v.height); break;
+  case 'DOMRect': case 'DOMRectReadOnly':
+   c = new REAL[b](v.x, v.y, v.width, v.height); break;
+  case 'DOMPoint': case 'DOMPointReadOnly':
+   c = new REAL[b](v.x, v.y, v.z, v.w); break;
+  case 'DOMMatrix': case 'DOMMatrixReadOnly':
+   c = new REAL[b](v.is2D ? [v.a, v.b, v.c, v.d, v.e, v.f] : arrayFrom(v.toFloat64Array())); break;
+  case 'DOMQuad':
+   c = REAL.DOMQuad.fromQuad(v); break;
   case 'DOMException':
    c = new REAL.DOMException(v.message, v.name); break;
   case 'Error':
    /* the standard's own error types keep theirs; any other is an Error */
    k = CLONE_ERRORS[v.name] ? v.name : 'Error';
-   c = new W[k](v.message === undefined ? undefined : String(v.message));
+   c = new REAL[k](v.message === undefined ? undefined : String(v.message));
    if (typeof v.stack === 'string') {
     try { Object.defineProperty(c, 'stack', { value: v.stack, writable: true,
      configurable: true }); } catch (e) {}
@@ -433,7 +441,7 @@ function clone(value, given){
     var buf = seen.has(v.buffer) ? seen.get(v.buffer) : v.buffer.slice(0);
     seen.set(v.buffer, buf);
     c = b === 'DataView' ? new DataView(buf, v.byteOffset, v.byteLength)
-                         : new (W[b] || v.constructor)(buf, v.byteOffset, v.length);
+                         : new (REAL[b] || v.constructor)(buf, v.byteOffset, v.length);
     break;
    }
    /* an ordinary object, whatever its class; a platform object or one
@@ -460,7 +468,7 @@ function cloneFor(value, transfer, make){
  var given, ports = [], list;
  if (transfer !== undefined && transfer !== null && typeof transfer === 'object') {
   list = typeof transfer[Symbol.iterator] === 'function' ? transfer : transfer.transfer;
-  if (list !== undefined && list !== null) list = Array.from(list);
+  if (list !== undefined && list !== null) list = arrayFrom(list);
  }
  if (!list || !list.length) return { data: clone(value), ports: ports };
  given = new Map();

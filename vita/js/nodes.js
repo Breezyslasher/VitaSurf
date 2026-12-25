@@ -615,7 +615,7 @@ ROWS.forEach(function(r){
    are plain HTMLElements */
 var byName=Object.create(null),k;
 HTML_TAGS.split(' ').forEach(function(t){if(t)byName[t]=P;});
-for(k in byTag){
+for(k in byTag)if(HAS.call(byTag,k)){
  if(k.indexOf('HTML')!==0||k==='HTMLMediaElement'||!PROTO[k])continue;
  byTag[k].split(' ').forEach(function(t){if(t)byName[t]=PROTO[k];});}
 /* each SVG element's interface, by its name as SVG writes it; one SVG

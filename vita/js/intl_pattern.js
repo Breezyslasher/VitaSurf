@@ -235,7 +235,7 @@ NV.__vitaIntlPattern = function (N) {
 
 				if (!isTable(t))
 					continue;
-				for (k in t) {
+				for (k in t) if (HAS.call(t, k)) {
 					var e = t[k];
 
 					if (isAlias(e)) {
@@ -252,7 +252,7 @@ NV.__vitaIntlPattern = function (N) {
 				}
 			}
 			if (deep) {
-				for (k in out) {
+				for (k in out) if (HAS.call(out, k)) {
 					if (isTable(out[k]) && seen[k].length > 1)
 						out[k] = merge(seen[k], requested, deep, depth + 1);
 				}
@@ -555,7 +555,7 @@ NV.__vitaIntlPattern = function (N) {
 		/* day periods: a missing one from the abbreviated form */
 		var dp = { f: {}, s: {} }, i;
 
-		for (f in dp) {
+		for (f in dp) if (HAS.call(dp, f)) {
 			for (w in { a: 1, w: 1, n: 1 }) {
 				var t = sink.maps['dayPeriod/' + (f === 'f' ? 'format' :
 					'stand-alone') + '/' + (w === 'a' ? 'abbreviated' :

@@ -231,7 +231,13 @@ The prelude calls the DOM's methods as `OWN_GET.call(el,'src')`, `OWN_SET`, `OWN
 
 ### The browser's own interfaces
 
-The browser's code says `REAL.MessageEvent`, never `new W.MessageEvent` or the bare name: a page may have a polyfill, a wrapper or nothing at all under that name on its window, and got no messages, fetches, decoded text or errors from then on (weather.com's page stopped at `StorageEvent`). `REAL` is an object under the window (`natives-open.js`) that `interfaces.js` fills from its `OWNED` list before a page runs, and `lazy.js` as a unit has run; until then a name is read through to the window, so defining code needs no care. C takes one from `natives_get(ctx, "__vitaReal")`. `scripts/check-natives.py` checks the list and refuses `new W.X`. `tests/js/replaced-interfaces.html`. The language's own (`Promise`, `Map`) are still the page's.
+The browser's code says `REAL.MessageEvent`, never `new W.MessageEvent` or the bare name: a page may have a polyfill, a wrapper or nothing at all under that name on its window, and got no messages, fetches, decoded text or errors from then on (weather.com's page stopped at `StorageEvent`). `REAL` is an object under the window (`natives-open.js`) that `interfaces.js` fills from its `OWNED` list before a page runs, and `lazy.js` as a unit has run; until then a name is read through to the window, so defining code needs no care. C takes one from `natives_get(ctx, "__vitaReal")`. `scripts/check-natives.py` checks the list and refuses `new W.X`. `tests/js/replaced-interfaces.html`.
+
+The language's own are kept the same way, as names of the prelude's function: `Promise`, `Map`, `JSON` and the rest, `arrayFrom` for `Array.from`, and an `Object` that has the statics and is not the function (`Object(x)` is `toObj(x)`). Prototype.js has its own `Object.keys` and `Array.from`, and a `for (k in table)` here meets what a page adds to `Object.prototype`, so each asks `HAS.call(table,k)`: with either, every `fetch` failed. Methods found on a prototype (`list.map`) are still whatever the page made of them; `reduce`, `entries` and `find` are the ones old libraries give another meaning, so do without them here. `tests/js/polluted-language.html`, and the same page after Prototype.js 1.6.1 and 1.7.3 and MooTools 1.4 and 1.6.
+
+### What an object keeps
+
+A value the browser keeps in one of its objects goes under a key from `NV.__vitaSlot(name)`, a symbol of the kind a class's `#private` names have (`JS_NewPrivateSymbol`, patch 0984): no listing, copy or freezing of the object meets it. `slots(C, shown, hidden)` in the prelude makes the accessors over them. Ordinary symbols had been used, and `{...event}` copied 32 of them. `tests/js/hidden-slots.html`. Still in sight of `getOwnPropertyNames`, as reading them through an accessor would cost: a token list's, a stream's and a custom element's own fields.
 
 ### NodeLists
 
