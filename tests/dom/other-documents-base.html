@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- What an address is resolved against in a document a script made. The expected lines are Chrome's. -->
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function l(s){note(''+s.split(location.href).join('PAGE').split(location.href.replace(/[^\/]*$/,'')).join('DIR/'));}
+var H=document.implementation,d=H.createHTMLDocument('');function u(d){var a=d.createElement('a'),s=d.createElement('script'),i=d.createElement('img'),f=d.createElement('form');a.setAttribute('href','x');s.setAttribute('src','y');i.setAttribute('src','http://o.test/z');d.body.appendChild(a);return [d.baseURI,d.URL,a.href,s.src,i.src,a.pathname.split("/").pop(),f.action].join(' ');}
+l(u(d));l(u(new DOMParser().parseFromString('<p>','text/html')));
+d.head.innerHTML='<base href="http://b.test/b/">';l(u(d));var e=new DOMParser().parseFromString('<base href="http://b.test/b/"><p>','text/html');l(u(e));
+</script>
+<script>onload=function(){var want=[
+ "about:blank about:blank x y http://o.test/z  ",
+ "PAGE PAGE DIR/x DIR/y http://o.test/z x PAGE",
+ "http://b.test/b/ about:blank http://b.test/b/x http://b.test/b/y http://o.test/z x ",
+ "http://b.test/b/ PAGE http://b.test/b/x http://b.test/b/y http://o.test/z x PAGE"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>

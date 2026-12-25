@@ -721,5 +721,28 @@ ownMethods();
    set:how===1?{set(v){whose(this)[name]=v;}}.set:undefined});
   called(p.get,'get '+name);called(p.set,'set '+name);
   return {get:p.get,set:p.set,enumerable:d.enumerable,configurable:how===2?false:d.configurable};});
+ /*
+  * The document's own getters answer for the page's document alone, which is
+  * all `document.body` asks. One a script takes from Document.prototype it may
+  * use on a document it made: Transcend's script parses what the page is given
+  * in one, and had the page's own body emptied and filled instead.
+  */
+ var doc=W.document,DP=doc&&W.Document&&W.Document.prototype,taken=new WeakMap(),
+  text=Function.prototype.toString;
+ if(!DP)return;
+ function other(o){
+  if(o===doc)return false;
+  if(!o||o.nodeType!==9)throw new TypeError('Illegal invocation');
+  return true;}
+ NV.__vitaDescribe(DP,function(d,name){
+  var g=d.get,s=d.set,t;
+  if(typeof name!=='string'||!g||!/\{\s*\[native code\]\s*\}\s*$/.test(text.call(g)))return undefined;
+  t=taken.get(g);
+  if(!t){
+   t={get:{get(){return other(this)&&name in this?this[name]:g.call(doc);}}.get,
+    set:s?{set(v){if(other(this))this[name]=v;else s.call(doc,v);}}.set:undefined};
+   called(t.get,'get '+name);called(t.set,'set '+name);
+   taken.set(g,t);taken.set(t.get,t);}
+  return {get:t.get,set:t.set,enumerable:d.enumerable,configurable:d.configurable};});
 })();
 })();

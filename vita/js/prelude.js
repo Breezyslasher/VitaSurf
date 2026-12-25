@@ -119,8 +119,17 @@ function docQuery(u){
  * every <link>'s href, and each read parsed the URL again: nytimes.com
  * read hrefs for a fifth of its script. At most 4096 kept. */
 var URL_RESOLVED=new Map(),URL_RESOLVED_BASE=null;
-function resolveURL(v){
- var b=D.baseURI,r;
+/* A document made by script has a base of its own (VitaSurf): its first
+   <base>'s, else the page's. Asked for only once there has been one. */
+var OTHER_DOCS=false;
+function otherBase(d){
+ var b=d.querySelector&&d.querySelector('base[href]'),h=d.URL||'about:blank';
+ if(b)try{return new URL(OWN_GET.call(b,'href'),h).href;}catch(e){}
+ return h;}
+function resolveURL(v,el){
+ var b=D.baseURI,r,d;
+ if(OTHER_DOCS&&el&&(d=el.ownerDocument)&&d!==D&&(d=otherBase(d))!==b)
+  try{return new URL(docQuery(v),d).href;}catch(e){return v;}
  if(b!==URL_RESOLVED_BASE){URL_RESOLVED.clear();URL_RESOLVED_BASE=b;}
  r=URL_RESOLVED.get(v);
  if(r!==undefined)return r;
@@ -166,10 +175,11 @@ Object.defineProperty(P,'outerHTML',{configurable:true,get:function(){return '';
   /* a form's address is the document's when it gives none */
   if(v===null){
    t=this.tagName;
+   if(OTHER_DOCS&&this.ownerDocument!==D)return t==='FORM'&&a==='action'&&this.ownerDocument.URL!=='about:blank'?this.ownerDocument.URL:'';
    return t==='FORM'&&a==='action'||t==='BASE'&&a==='href'?D.URL:'';}
   /* a base's own is not resolved against itself */
   if(this.tagName==='BASE')try{return new URL(v,D.URL).href;}catch(e){return v;}
-  return resolveURL(v);
+  return resolveURL(v,this);
  },set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);OWN_SET.call(this,a,String(v));}});});
 ['disabled','checked','hidden','readOnly','selected','multiple','required'].forEach(function(a){var attr=a.toLowerCase();Object.defineProperty(P,a,{configurable:true,get:function(){if(!reflectsOn(this,a))return undefined;return OWN_HAS.call(this,attr);},set:function(v){if(ownStateFor(a,v)||!reflectsOn(this,a))return shadowProp(this,a,v);if(v)OWN_SET.call(this,attr,'');else OWN_DROP.call(this,attr);}});});
 /* Layout geometry. NV.__vitaBox(node) (qjs.c) returns the element's laid-out
@@ -976,7 +986,9 @@ function asciiLower(t){
   if(this.nodeType!==1)return v;
   var ns=this.namespaceURI;
   return ns==='http://www.w3.org/1999/xhtml'?asciiLower(v):v;}});})();
-Object.defineProperty(P,'baseURI',{configurable:true,get:function(){return D.baseURI;}});
+Object.defineProperty(P,'baseURI',{configurable:true,get:function(){
+ var d=OTHER_DOCS?this.nodeType===9?this:this.ownerDocument:D;
+ return d&&d!==D?otherBase(d):D.baseURI;}});
 Object.defineProperty(P,'assignedSlot',{configurable:true,get:function(){return null;}});
 Object.defineProperty(P,'slot',{configurable:true,get:function(){var v=OWN_GET.call(this,'slot');return v===null?'':v;},set:function(v){OWN_SET.call(this,'slot',String(v));}});
 /* Turn each argument into a node: a string becomes a text node. */
@@ -1763,6 +1775,7 @@ D.createAttribute=function(n){return new Attr(null,String(n).toLowerCase(),'');}
 function scratchDocument(title){var html=OWN_MAKE.call(D,'html'),head=OWN_MAKE.call(D,'head'),body=OWN_MAKE.call(D,'body');OWN_APPEND.call(html,head);OWN_APPEND.call(html,body);var doc={nodeType:9,nodeName:'#document',documentElement:html,head:head,body:body,title:title||'',defaultView:null,implementation:D.implementation,createElement:function(t){return OWN_MAKE.call(D,t);},createElementNS:function(ns,t){return OWN_MAKE.call(D,t);},createTextNode:function(t){return OWN_TEXT.call(D,t);},createDocumentFragment:function(){return D.createDocumentFragment();},createComment:function(){return OWN_TEXT.call(D,'');},getElementsByTagName:function(t){return html.getElementsByTagName(t);},getElementById:function(id){return html.querySelector('#'+id);},querySelector:function(s){return html.querySelector(s);},querySelectorAll:function(s){return html.querySelectorAll(s);},addEventListener:function(){},removeEventListener:function(){},write:function(){},open:function(){},close:function(){}};return doc;}
 D.implementation={
  createHTMLDocument:function(t){
+  OTHER_DOCS=true;
   var d=NV.__vitaParseDocument?NV.__vitaParseDocument(
    '<!DOCTYPE html><html><head><title>'+
    String(t===undefined?'':t).replace(/&/g,'&amp;').replace(/</g,'&lt;')+
@@ -1772,6 +1785,7 @@ D.implementation={
    OWN_APPEND.call(l,d.createTextNode(''));
   return d||scratchDocument(t);},
  createDocument:function(ns,qname,doctype){
+  OTHER_DOCS=true;
   if(qname!==undefined&&qname!==null&&String(qname)!==''){
    checkElementName(qname);
    nsExtract(ns,qname,'createDocument');}
@@ -2029,7 +2043,17 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   if(D.body){attrs(p.body,D.body);D.body.innerHTML=p.body?p.body.innerHTML:'';}
   if(D.head)live(D.head);
   if(D.body)live(D.body);}
+ /* these are on Document.prototype, and a script may take one from there and
+    use it on a document it made, as Transcend's consent script does to parse
+    what the page is given: it had emptied and written the page itself */
+ function elsewhere(d,k,args){
+  if(d===undefined||d===null||d===D)return false;
+  if(!isDoc(d))throw new TypeError('Illegal invocation');
+  if(!NV.__vitaOtherDoc||args.length>2&&k==='open')return false;
+  return [NV.__vitaOtherDoc[k].apply(d,args)];}
  D.open=function(){
+  var o=elsewhere(this,'open',arguments);
+  if(o)return o[0];
   /* the three-argument form is window.open */
   if(arguments.length>2)return W.open.apply(W,arguments);
   if(parsing())return D;
@@ -2038,19 +2062,21 @@ Object.defineProperty(D,'activeElement',{configurable:true,get:function(){return
   return D;};
  function write(t){
   if(parserTakes(t.isWellFormed()?t:t.toWellFormed()))return;
-  if(buf===null)D.open();
+  if(buf===null)D.open.call(D);
   buf+=t;
   if(!pending){pending=true;
    setTimeout(function(){pending=false;flush();},0);}}
  D.write=function(){
-  var i,t='';
+  var i,t='',o=elsewhere(this,'write',arguments);
+  if(o)return o[0];
   for(i=0;i<arguments.length;i++)t+=domString(arguments[i],'write');
   write(t);};
  D.writeln=function(){
-  var i,t='';
+  var i,t='',o=elsewhere(this,'writeln',arguments);
+  if(o)return o[0];
   for(i=0;i<arguments.length;i++)t+=domString(arguments[i],'write');
   write(t+'\n');};
- D.close=function(){flush();};
+ D.close=function(){if(!elsewhere(this,'close',arguments))flush();};
 })();
 /* any name: a form's a[] had been no selector, and thrown (VitaSurf) */
 function byName(d,n){
@@ -7215,7 +7241,7 @@ function tokenList(el,a){
 function isURLEl(el){var t=el.tagName;return t==='A'||t==='AREA';}
 function urlOf(el){
  var h=OWN_GET.call(el,'href');if(h===null)return null;
- try{return new URL(docQuery(h),D.baseURI);}catch(e){return null;}}
+ try{return new URL(docQuery(h),OTHER_DOCS?el.baseURI:D.baseURI);}catch(e){return null;}}
 /* On anything that is not a link these are the page's own property to
  * use, so an assignment keeps what it was given rather than vanishing. */
 ['protocol','username','password','hostname','port','pathname','search','hash'].forEach(function(k){
@@ -9595,7 +9621,10 @@ Object.defineProperty(D,'doctype',{configurable:true,get:function(){
 Object.defineProperty(D,'scrollingElement',{configurable:true,get:function(){
  if(!NV.__vitaQuirks())return D.documentElement;
  return D.body&&scrollsPage(D.body)?D.body:null;}});
-Object.defineProperty(D,'lastModified',{configurable:true,get:function(){return new Date().toString();}});
+Object.defineProperty(D,'lastModified',{configurable:true,get:function(){
+ var t=new Date();
+ function two(n){return (n<10?'0':'')+n;}
+ return two(t.getMonth()+1)+'/'+two(t.getDate())+'/'+t.getFullYear()+' '+two(t.getHours())+':'+two(t.getMinutes())+':'+two(t.getSeconds());}});
 /* The document's encoding, as the parser settled it. NV.__vitaEncoding is
    the one NetSurf actually decoded with; a page with no declaration is
    not UTF-8 just because we would like it to be. */
@@ -9970,13 +9999,18 @@ P.setAttributeNode=function(a){
  a._e=this;attrMap(this)[attrKeyOf(ns,local)]=a;
  return old||null;};
 P.setAttributeNodeNS=P.setAttributeNode;
+/* what a page holds of its attributes has one less */
+function attrGone(el){var c=el.__vitaAttrMap;if(c)nnmFresh(c.m);}
 P.removeAttributeNode=function(a){
- if(!a||a.nodeType!==2||a._e!==this)
-  throw new DOMException('the attribute is not on this element',
+ needArgs(arguments.length,1,'removeAttributeNode');
+ if(!a||a.nodeType!==2)throw new TypeError("Failed to execute 'removeAttributeNode' on 'Element': parameter 1 is not of type 'Attr'.");
+ if(a._e!==this)
+  throw new DOMException("Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.",
                          'NotFoundError');
  var ns=a.namespaceURI||null,local=a.localName||a.name;
  detachAttr(this,ns,local);
- if(ns===null)OWN_DROP.call(this,a.name);
+ /* by name it is the lower case one of an HTML element */
+ if(ns===null&&a.name===a.name.toLowerCase()){OWN_DROP.call(this,a.name);attrGone(this);}
  else this.removeAttributeNS(ns,local);
  return a;};
 (function(){
@@ -9986,10 +10020,10 @@ P.removeAttributeNode=function(a){
   n=domString(n,'removeAttribute');
   var raw=rawByName(this,n);
   if(raw)detachAttr(this,raw.namespace||null,raw.localName||raw.name);
-  return origRm.call(this,n);};
+  origRm.call(this,n);attrGone(this);};
  P.removeAttributeNS=function(ns,n){
   detachAttr(this,(ns===''||ns===undefined)?null:ns,String(n));
-  return origRmNS.apply(this,arguments);};})();
+  origRmNS.apply(this,arguments);attrGone(this);};})();
 /* --- live collections ---------------------------------------------------
  * getElementsByTagName and friends return a collection that reflects the
  * document as it is now, not as it was when the call was made. Ours were
@@ -11879,10 +11913,30 @@ function NamedNodeMap(el){
    every read made a for-of or Array.from over the map quadratic, and
    Alpine does that for every element it starts. */
 Object.defineProperty(NamedNodeMap.prototype,'length',{configurable:true,
- get:function(){var n=this[NNM_LEN];if(n!==undefined)return n;
-  n=0;while(Object.prototype.hasOwnProperty.call(this,n))n++;
-  return n;}});
+ get:function(){nnmFresh(this);return this[NNM_LEN];}});
+/* It is live, one for an element (VitaSurf): its count, which a loop over it
+   asks for, sees to it that it is what the element has now, and so does
+   taking an attribute away. React 19 keeps the list and removes its first
+   until there is none, and had the one removed before given it again. */
+function nnmFill(map,el,raw){
+ var g=domGen(),n=map[NNM_LEN],i,a;
+ if(n)Object.getOwnPropertyNames(map).forEach(function(k){delete map[k];});
+ /* The C side hands back plain name-and-value pairs; an attribute is a
+    node, and code reads nodeValue, ownerElement and localName off one. */
+ for(i=0;i<raw.length;i++){
+  a=attrNodeFor(el,raw[i],g);
+  Object.defineProperty(map,i,{value:a,enumerable:true,configurable:true});
+  if(!HAS.call(map,a.name))
+   Object.defineProperty(map,a.name,{value:a,enumerable:false,configurable:true});}
+ map[NNM_LEN]=raw.length;}
+function nnmFresh(map){
+ var el=map[NNM_OWNER],c=el&&el.__vitaAttrMap,st;
+ if(!el)throw new TypeError('Illegal invocation');
+ if(!c||c.m!==map)return;
+ st=NV.__vitaAttrStamp.call(el);
+ if(c.s!==st){c.s=st;nnmFill(map,el,rawAttrs.call(el));}}
 NamedNodeMap.prototype.item=function(i){
+ nnmFresh(this);
  i=i>>>0;return Object.prototype.hasOwnProperty.call(this,i)?this[i]:null;};
 NamedNodeMap.prototype.getNamedItem=function(n){
  var el=this[NNM_OWNER];return el?el.getAttributeNode(n):null;};
@@ -11907,29 +11961,19 @@ W.NamedNodeMap=NamedNodeMap;
  if(!d||!d.get)return;
  rawAttrs=d.get;
  Object.defineProperty(P,'attributes',{configurable:true,get:function(){
-  var el=this,g=domGen(),c=el.__vitaAttrMap,
-      st=NV.__vitaAttrStamp?NV.__vitaAttrStamp.call(el):-1,
-      raw,map,i,a;
+  var el=this,c=el.__vitaAttrMap,map,
+      st=NV.__vitaAttrStamp?NV.__vitaAttrStamp.call(el):-1;
   /* The same map while nothing has written this element's attributes
      since (VitaSurf): el.attributes===el.attributes, as in a browser,
      and a page that reads it twice builds it once. It used to go stale
      on any change to the document, and Alpine, which writes attributes
      as it walks, had every element's map built again on each read. */
-  if(c&&st>=0&&c.s===st)return c.m;
-  raw=d.get.call(this);map=new NamedNodeMap(el);
-  /* The C side hands back plain name-and-value pairs; an attribute is a
-     node, and code reads nodeValue, ownerElement and localName off one. */
-  for(i=0;i<raw.length;i++){
-   a=attrNodeFor(el,raw[i],g);
-   Object.defineProperty(map,i,{value:a,enumerable:true,configurable:true});
-   if(!Object.prototype.hasOwnProperty.call(map,a.name))
-    Object.defineProperty(map,a.name,
-     {value:a,enumerable:false,configurable:true});}
-  map[NNM_LEN]=raw.length;
-  if(st>=0){
-   if(c){c.s=st;c.m=map;}
-   else Object.defineProperty(el,'__vitaAttrMap',
-    {value:{s:st,m:map},configurable:true});}
+  if(c&&st>=0){
+   if(c.s!==st){c.s=st;nnmFill(c.m,el,d.get.call(el));}
+   return c.m;}
+  map=new NamedNodeMap(el);
+  nnmFill(map,el,d.get.call(el));
+  if(st>=0)Object.defineProperty(el,'__vitaAttrMap',{value:{s:st,m:map},configurable:true});
   return map;}});
 })();
 
@@ -12298,7 +12342,12 @@ function docOverride(name,get,set){
 docOverride('documentElement',function(){return docElement(this);});
 docOverride('head',function(){return docChild(this,'HEAD');});
 docOverride('body',function(){
- return docChild(this,'BODY')||docChild(this,'FRAMESET');});
+ return docChild(this,'BODY')||docChild(this,'FRAMESET');},function(b){
+ var was=this.body,h=docElement(this);
+ if(!b||!/^(BODY|FRAMESET)$/.test(b.tagName))throw new REAL.DOMException(
+  "Failed to set the 'body' property on 'Document': The new body element is of type '"+(b&&b.tagName)+"'. It must be either a 'BODY' or 'FRAMESET' element.",'HierarchyRequestError');
+ if(was===b||!h)return;
+ if(was)h.replaceChild(b,was);else h.appendChild(b);});
 /* document.title as the HTML standard has it (VitaSurf): the first HTML
    title element in the document, its text stripped and collapsed; set,
    that element's text, made in the head if there is none. The page's own
@@ -12571,6 +12620,7 @@ W.DOMParser=REAL.DOMParser||function(){};
 REAL.DOMParser.prototype.parseFromString=function(str,type){
  var k,d;
  needArgs(arguments.length,2,'parseFromString');
+ OTHER_DOCS=true;
  str=String(str);k=DOC_TYPES.indexOf(type=String(type));
  if(k<1)throw new TypeError("Failed to execute 'parseFromString' on "+
   "'DOMParser': The provided value '"+type+

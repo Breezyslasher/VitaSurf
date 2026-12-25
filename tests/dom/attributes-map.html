@@ -13,7 +13,7 @@ ok("the same map on a second read", a.attributes===m);
 b.setAttribute('title','t');b.className='z';b.appendChild(document.createElement('span'));
 ok("still the same map after other elements change", a.attributes===m);
 a.setAttribute('title','hello');
-ok("setAttribute is seen", a.attributes!==m&&a.attributes.getNamedItem('title').value==='hello');
+ok("setAttribute is seen", a.attributes===m&&a.attributes.getNamedItem('title').value==='hello');
 m=a.attributes;a.removeAttribute('data-x');
 ok("removeAttribute is seen", !a.attributes.getNamedItem('data-x')&&a.attributes.length===3);
 a.className='d';

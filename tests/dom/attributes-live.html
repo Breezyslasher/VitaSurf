@@ -1,0 +1,43 @@
+<!doctype html><html lang=en class="a b" style="color:red" data-x=1 xml:lang=fr DIR=ltr></html><body onload2="x" class=k>
+<svg id=s viewBox="0 0 1 1" xlink:href="#a" xml:space=preserve></svg>
+<script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<script>
+function l(s){note(''+s);}
+function clear(e){var n=0;for(var a=e.attributes;a.length;){var x=a[0].name;try{var r=e.removeAttributeNode(a[0]);if(r.ownerElement!==null)l('owner');}catch(er){l(e.localName+' '+x+' '+er.name+': '+er.message);return;}if(++n>50){l('stuck '+x);return;}}l(e.localName+' cleared '+n+' '+a.length);}
+clear(document.documentElement);clear(document.body);clear(document.getElementById('s'));
+var d=document.createElement('div');d.setAttributeNS('http://x/','p:q','1');d.setAttribute('Q','2');d.setAttributeNS(null,'Up','3');d.style.color='red';d.className='z';d.hidden=true;d.dataset.a='';clear(d);
+d.setAttribute('a','1');var at=d.attributes[0];d.setAttribute('a','2');l(at.value+' '+(d.attributes[0]===at));d.removeAttribute('a');try{d.removeAttributeNode(at)}catch(e){l(e.name+': '+e.message)}
+d.setAttribute('b','1');at=d.getAttributeNode('b');l(d.removeAttributeNode(at)===at);l(at.value+' '+at.ownerElement);d.setAttributeNode(at);l(d.outerHTML);
+document.documentElement.className='x';clear(document.documentElement);
+document.documentElement.setAttribute('lang','de');document.documentElement.setAttribute('class','q');var c=document.documentElement.attributes;l(c.length+c[0].name+c[1].name);clear(document.documentElement);
+</script>
+<div id=lv a=1 b=2></div><script>
+var v=document.getElementById('lv'),m=v.attributes;l(m===v.attributes);v.setAttribute('c','3');l(m.length+' '+m.c.value+(m===v.attributes));v.removeAttribute('a');l((m.a===undefined)+m[0].name+m.length+Object.getOwnPropertyNames(m));
+v.removeAttributeNS(null,'b');l(m[0].name+' '+(m[1]===undefined)+m.item(1));v.toggleAttribute('c');l(m.length+' '+String(m[0])+' '+Object.keys(m));l(Array.from(m).length+JSON.stringify(m));
+v.setAttribute('z','1');var i=0;for(var q of m){l(q.name);if(i++<2)v.setAttribute('y'+i,'');}
+</script>
+<script>onload=function(){var want=[
+ "html cleared 6 0",
+ "body cleared 2 0",
+ "svg cleared 4 0",
+ "div cleared 7 0",
+ "2 true",
+ "NotFoundError: Failed to execute 'removeAttributeNode' on 'Element': The node provided is owned by another element.",
+ "true",
+ "1 null",
+ "<div b=\"1\"></div>",
+ "html cleared 1 0",
+ "2langclass",
+ "html cleared 2 0",
+ "true",
+ "4 3true",
+ "trueid30,1,2,id,b,c",
+ "id false[object Attr]",
+ "1 [object Attr] 0",
+ "1{\"0\":{}}",
+ "id",
+ "z",
+ "y1",
+ "y2"
+ ];
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));};</script>
