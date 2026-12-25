@@ -1,0 +1,260 @@
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 4041249..17ea8db 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -532,7 +532,7 @@ static css_error deferDeclaration(css_rule *rule, lwc_string *property,
+ 	d->important = important;
+ 	d->at = (rs->style != NULL) ? rs->style->used : 0;
+ 	d->n_tokens = n;
+-	d->tokens = malloc((n > 0 ? n : 1) * sizeof(css_token));
++	d->tokens = css__tokens_new(n);
+ 	if (d->tokens == NULL) {
+ 		if (d->property != NULL)
+ 			lwc_string_unref(d->property);
+@@ -587,7 +587,7 @@ static bool vectorHasVar(const parserutils_vector *vector, int32_t ctx)
+ /* the variable an element's color-scheme is inherited as, whose name no page
+  * can write, and what it is (VitaSurf) */
+ static lwc_string *scheme_name;
+-static css_token scheme_word[2];
++static css_token *scheme_word[2];
+ /* and whether any has been dark: nothing is looked up before */
+ static bool scheme_dark_met;
+ 
+@@ -603,15 +603,20 @@ css_error css__color_scheme_set(css_custom_map **map, lwc_string *value,
+ 		static const char *const word[2] = { "light", "dark" };
+ 
+ 		for (i = 0; i < 2; i++) {
+-			if (scheme_word[i].idata != NULL)
++			css_token *t = scheme_word[i];
++
++			if (t == NULL)
++				t = scheme_word[i] = css__tokens_new(1);
++			if (t == NULL)
++				return CSS_NOMEM;
++			if (t->idata != NULL)
+ 				continue;
+ 			if (lwc_intern_string(word[i], strlen(word[i]),
+-					&scheme_word[i].idata) != lwc_error_ok)
++					&t->idata) != lwc_error_ok)
+ 				return CSS_NOMEM;
+-			scheme_word[i].type = CSS_TOKEN_IDENT;
+-			scheme_word[i].data.data = (uint8_t *) lwc_string_data(
+-					scheme_word[i].idata);
+-			scheme_word[i].data.len = strlen(word[i]);
++			t->type = CSS_TOKEN_IDENT;
++			t->data.data = (uint8_t *) lwc_string_data(t->idata);
++			t->data.len = strlen(word[i]);
+ 		}
+ 		if (lwc_intern_string(" color-scheme", 13, &scheme_name) !=
+ 				lwc_error_ok)
+@@ -629,7 +634,7 @@ css_error css__color_scheme_set(css_custom_map **map, lwc_string *value,
+ 	dark = dark && (prefer_dark || !light);
+ 	scheme_dark_met |= dark;
+ 	return css__custom_map_set(map, scheme_name,
+-			&scheme_word[dark ? 1 : 0], 1, 0, 0, false, false, false);
++			scheme_word[dark ? 1 : 0], 1, 0, 0, false, false, false);
+ }
+ 
+ /* exported interface documented in language.h */
+@@ -639,7 +644,7 @@ bool css__color_scheme_dark(const css_custom_map *map)
+ 
+ 	if (scheme_dark_met && map != NULL)
+ 		e = css__custom_map_get(map, scheme_name);
+-	return e != NULL && e->tokens == &scheme_word[1];
++	return e != NULL && e->tokens == scheme_word[1];
+ }
+ 
+ /**
+diff --git a/src/select/custom.c b/src/select/custom.c
+index d922637..fe63a4e 100644
+--- a/src/select/custom.c
++++ b/src/select/custom.c
+@@ -4,6 +4,7 @@
+  *                http://www.opensource.org/licenses/mit-license.php
+  */
+ 
++#include <stddef.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <strings.h>
+@@ -53,9 +54,71 @@ struct css_custom_inline {
+ 	css_token tokens[];
+ };
+ 
++struct css_token_block {
++	uintptr_t key;			/**< odd, so never an address */
++	uint32_t refs;
++	uint32_t n;
++	css_token tokens[];
++};
++
+ static struct css_custom_inline *_inline_table[CUSTOM_INLINE_BUCKETS];
+ static uintptr_t _inline_serial;
+ 
++static uintptr_t _new_key(void)
++{
++	return (++_inline_serial << 1) | 1;
++}
++
++static struct css_token_block *_block_of(css_token *tokens)
++{
++	return (struct css_token_block *) (void *) ((char *) tokens -
++			offsetof(struct css_token_block, tokens));
++}
++
++/* exported interface documented in select/custom.h */
++css_token *css__tokens_new(uint32_t n)
++{
++	struct css_token_block *b;
++
++	/* more would wrap where a size is 32 bits */
++	if (n > 0x4000000)
++		return NULL;
++	b = calloc(1, sizeof(*b) + n * sizeof(css_token));
++	if (b == NULL)
++		return NULL;
++	b->key = _new_key();
++	b->refs = 1;
++	b->n = n;
++
++	return b->tokens;
++}
++
++/* exported interface documented in select/custom.h */
++css_token *css__tokens_ref(css_token *tokens)
++{
++	_block_of(tokens)->refs++;
++
++	return tokens;
++}
++
++/* exported interface documented in select/custom.h */
++void css__tokens_unref(css_token *tokens)
++{
++	struct css_token_block *b;
++	uint32_t i;
++
++	if (tokens == NULL)
++		return;
++	b = _block_of(tokens);
++	if (--b->refs > 0)
++		return;
++	for (i = 0; i < b->n; i++) {
++		if (b->tokens[i].idata != NULL)
++			lwc_string_unref(b->tokens[i].idata);
++	}
++	free(b);
++}
++
+ static uint32_t _inline_hash(const css_token *t, uint32_t n)
+ {
+ 	uint32_t h = n * 0x9e3779b1u, i;
+@@ -103,7 +166,7 @@ static struct css_custom_inline *_inline_get(const css_token *t, uint32_t n)
+ 	v->hash = h;
+ 	v->refs = 1;
+ 	v->n = n;
+-	v->key = (++_inline_serial << 1) | 1;
++	v->key = _new_key();
+ 	for (i = 0; i < n; i++) {
+ 		v->tokens[i] = t[i];
+ 		if (v->tokens[i].idata != NULL)
+@@ -140,7 +203,9 @@ static void _drop_tokens(css_custom_entry *e)
+ {
+ 	_inline_put(e->inl);
+ 	_inline_put(e->made);
++	css__tokens_unref(e->held);
+ 	e->inl = e->made = NULL;
++	e->held = NULL;
+ 	e->key = 0;
+ }
+ 
+@@ -420,6 +485,8 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 		if (inl == NULL) {
+ 			return CSS_NOMEM;
+ 		}
++	} else {
++		css__tokens_ref(tokens);
+ 	}
+ 
+ 	if (e != NULL) {
+@@ -430,6 +497,8 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 				_grow(*map) != CSS_OK)) {
+ 			/* silently dropped, see the cap; or no memory */
+ 			_inline_put(inl);
++			if (!copy)
++				css__tokens_unref(tokens);
+ 			return (*map)->count >= CUSTOM_MAP_MAX ?
+ 					CSS_OK : CSS_NOMEM;
+ 		}
+@@ -444,7 +513,8 @@ css_error css__custom_map_set(css_custom_map **map, lwc_string *name,
+ 	}
+ 
+ 	e->inl = inl;
+-	e->key = (inl != NULL) ? inl->key : 0;
++	e->held = (inl != NULL) ? NULL : tokens;
++	e->key = (inl != NULL) ? inl->key : _block_of(tokens)->key;
+ 	e->tokens = (inl != NULL) ? inl->tokens : tokens;
+ 	e->n_tokens = n_tokens;
+ 	e->declared = e->tokens;
+diff --git a/src/select/custom.h b/src/select/custom.h
+index c563c82..8133838 100644
+--- a/src/select/custom.h
++++ b/src/select/custom.h
+@@ -28,6 +28,19 @@
+ 
+ #include "stylesheet.h"
+ 
++/*
++ * The tokens of a declaration that is held over, counted by who has them
++ * (VitaSurf): the rule that made it, and every element whose variable it is.
++ * They had been the rule's alone, and a script that replaced a sheet left the
++ * variables of the elements it had styled reading freed memory until each was
++ * styled again, which an animation did not wait for (twitch.tv).
++ *
++ * Zeroed, for the maker to fill; the strings in them are let go of with them.
++ */
++css_token *css__tokens_new(uint32_t n);
++css_token *css__tokens_ref(css_token *tokens);
++void css__tokens_unref(css_token *tokens);
++
+ typedef struct css_custom_entry {
+ 	lwc_string *name;		/**< NULL in an empty slot */
+ 	css_token *tokens;		/**< its value: as declared, until the
+@@ -42,10 +55,11 @@ typedef struct css_custom_entry {
+ 					 * greater (VitaSurf) */
+ 	bool important;
+ 	/** A style attribute's value, interned (VitaSurf): tokens are
+-	 * the shared copy, and key names its content for the compile
+-	 * cache, never reused. 0, and NULL, for a sheet's own tokens,
+-	 * which live as long as the sheet and are named by address. */
++	 * the shared copy. NULL for a sheet's own tokens, held in
++	 * held. key names the value for the compile cache, and is never
++	 * another's. */
+ 	struct css_custom_inline *inl;
++	css_token *held;
+ 	uintptr_t key;
+ 	uint8_t wide;		/**< css__custom_wide() of its tokens */
+ 	/** its var()s are yet to be replaced by what they are for the element
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index a63033f..2ac2e93 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -2040,17 +2040,12 @@ css_error css__stylesheet_rule_destroy(css_stylesheet *sheet, css_rule *rule)
+ 		/* declarations held over for the cascade (VitaSurf) */
+ 		for (i = 0; i < s->n_deferred; i++) {
+ 			css_deferred_decl *d = &s->deferred[i];
+-			uint32_t t;
+ 
+ 			if (d->property != NULL)
+ 				lwc_string_unref(d->property);
+ 			if (d->custom != NULL)
+ 				lwc_string_unref(d->custom);
+-			for (t = 0; t < d->n_tokens; t++) {
+-				if (d->tokens[t].idata != NULL)
+-					lwc_string_unref(d->tokens[t].idata);
+-			}
+-			free(d->tokens);
++			css__tokens_unref(d->tokens);
+ 			if (d->cached != NULL)
+ 				css__stylesheet_style_destroy(d->cached);
+ 			if (d->unset != NULL)
