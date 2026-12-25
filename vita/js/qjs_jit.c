@@ -19,6 +19,7 @@
 
 #include "quickjs.h"
 #include "../platform/vita_platform.h"
+#include "../vproc/vproc.h"
 #include "qjs_jit.h"
 
 #define JIT_SLOTS 4
@@ -68,6 +69,7 @@ static bool jit_memory(void)
 		return false;
 	}
 	jit_base = base;
+	vproc_maps_changed();
 	vita_log("jit: hot script functions are made machine code, %d KB "
 		 "for each of %d runtimes", JIT_SLOT_BYTES / 1024, JIT_SLOTS);
 	return true;

@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef __vita__
@@ -1313,6 +1314,10 @@ typedef struct {
 static region          g_extra[VPROC_MAX_EXTRA];
 static int             g_extra_n;
 static pthread_mutex_t g_region_lock = PTHREAD_MUTEX_INITIALIZER;
+#if defined(__vita__) || defined(VPROC_TEST_BLOCKS)
+static void block_cache_invalidate(void);
+#define VPROC_HAVE_BLOCK_CACHE 1
+#endif
 
 int vproc_add_region(uintptr_t start, uintptr_t end, unsigned perms,
                      uint32_t offset, const char *name)
@@ -1326,6 +1331,9 @@ int vproc_add_region(uintptr_t start, uintptr_t end, unsigned perms,
         rc = 0;
     }
     pthread_mutex_unlock(&g_region_lock);
+#ifdef VPROC_HAVE_BLOCK_CACHE
+    block_cache_invalidate();
+#endif
     return rc;
 }
 
@@ -1334,6 +1342,9 @@ void vproc_clear_regions(void)
     pthread_mutex_lock(&g_region_lock);
     g_extra_n = 0;
     pthread_mutex_unlock(&g_region_lock);
+#ifdef VPROC_HAVE_BLOCK_CACHE
+    block_cache_invalidate();
+#endif
 }
 
 #ifndef VPROC_NO_BUILTIN_PROCFS
@@ -1382,16 +1393,15 @@ static void collect_platform_regions(region *r, int *n)
 #endif
 }
 
-/*
- * The rest of the address space: the kernel's memory blocks, found by asking
- * which block holds an address, from one end of the user range to the other.
- * A block found is stepped over whole; where there is none the walk goes on
- * 64 KB later, so a block smaller than that is seen only if it follows
- * another or holds such an address.
- */
-#define BLOCK_WALK_START 0x60000000u /* CDRAM and physically contiguous */
-#define BLOCK_WALK_END   0xF0000000u
-#define BLOCK_WALK_STEP  0x10000u
+/* The memory blocks this process has. A walk of the whole user address
+ * range asks the kernel about thousands of addresses, so its answer is
+ * cached: the layout changes only when a module or memory block is made
+ * or freed. vproc_add_region() and vproc_clear_regions() drop the cache,
+ * as does vproc_maps_changed(), and it is rebuilt after a minute anyway. */
+#define VPROC_BLOCK_CACHE_TTL_MS 60000
+#define VPROC_BLOCK_WALK_START 0x60000000u /* CDRAM and physically contiguous */
+#define VPROC_BLOCK_WALK_END   0xF0000000u
+#define VPROC_BLOCK_WALK_STEP  0x10000u
 
 #if defined(__vita__)
 #define VPROC_HAVE_BLOCKS 1
@@ -1417,6 +1427,76 @@ int vproc_test_block_at(uintptr_t addr, uintptr_t *start, uintptr_t *end,
 #endif
 
 #ifdef VPROC_HAVE_BLOCKS
+struct cached_block {
+    uintptr_t start, end;
+    unsigned  perms;
+};
+static struct cached_block g_blocks[VPROC_MAX_REGIONS];
+static int g_blocks_n;
+static int g_blocks_valid;
+static int64_t g_blocks_at_ms;
+static pthread_mutex_t g_blocks_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int64_t maps_now_ms(void)
+{
+#ifdef __vita__
+    return (int64_t)(sceKernelGetProcessTimeWide() / 1000);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+}
+
+static void block_cache_invalidate(void)
+{
+    pthread_mutex_lock(&g_blocks_lock);
+    g_blocks_valid = 0;
+    pthread_mutex_unlock(&g_blocks_lock);
+}
+
+void vproc_maps_changed(void)
+{
+    block_cache_invalidate();
+}
+
+static int blocks_snapshot(struct cached_block *out)
+{
+    int n;
+    int64_t now = maps_now_ms();
+
+    pthread_mutex_lock(&g_blocks_lock);
+    if (!g_blocks_valid || now - g_blocks_at_ms >= VPROC_BLOCK_CACHE_TTL_MS) {
+        uintptr_t at = VPROC_BLOCK_WALK_START;
+
+        g_blocks_n = 0;
+        while (at < VPROC_BLOCK_WALK_END) {
+            uintptr_t s, e;
+            unsigned perms;
+
+            if (block_at(at, &s, &e, &perms) && e > at) {
+                if (g_blocks_n < VPROC_MAX_REGIONS) {
+                    g_blocks[g_blocks_n].start = s;
+                    g_blocks[g_blocks_n].end = e;
+                    g_blocks[g_blocks_n].perms = perms;
+                    g_blocks_n++;
+                }
+                at = e;
+            } else {
+                at = (at & ~(uintptr_t)(VPROC_BLOCK_WALK_STEP - 1)) +
+                     VPROC_BLOCK_WALK_STEP;
+            }
+        }
+        g_blocks_valid = 1;
+        g_blocks_at_ms = now;
+    }
+    n = g_blocks_n;
+    if (n > 0)
+        memcpy(out, g_blocks, sizeof(*out) * (size_t)n);
+    pthread_mutex_unlock(&g_blocks_lock);
+    return n;
+}
+
 /* Add [s, e) less what the regions already there cover, as maps lists no
  * address twice: a module's segments and the stack are inside blocks too. */
 static void add_uncovered(region *r, int *n, uintptr_t s, uintptr_t e,
@@ -1439,18 +1519,17 @@ static void add_uncovered(region *r, int *n, uintptr_t s, uintptr_t e,
 /* heap: an address malloc gave, whose block is the heap. */
 static void collect_blocks(region *r, int *n, uintptr_t heap)
 {
-    uintptr_t at = BLOCK_WALK_START;
-    while (at < BLOCK_WALK_END) {
-        uintptr_t s, e;
-        unsigned perms;
-        if (block_at(at, &s, &e, &perms) && e > at) {
-            add_uncovered(r, n, s, e, perms,
-                          heap >= s && heap < e ? "[heap]" : "");
-            at = e;
-        } else {
-            at = (at & ~(uintptr_t)(BLOCK_WALK_STEP - 1)) + BLOCK_WALK_STEP;
-        }
-    }
+    struct cached_block blocks[VPROC_MAX_REGIONS];
+    int count = blocks_snapshot(blocks);
+
+    for (int i = 0; i < count; i++)
+        add_uncovered(r, n, blocks[i].start, blocks[i].end, blocks[i].perms,
+                      heap >= blocks[i].start && heap < blocks[i].end ?
+                      "[heap]" : "");
+}
+#else
+void vproc_maps_changed(void)
+{
 }
 #endif
 

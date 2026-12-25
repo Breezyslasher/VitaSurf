@@ -30,7 +30,7 @@ To add a file, register a provider before NetSurf reads it, for example from
 
 | Path | Content |
 |---|---|
-| `/proc/self/maps` | Built when opened from the loaded Vita modules' segments (`sceKernelGetModuleList` / `sceKernelGetModuleInfo`), the calling thread's stack, any regions you register, and the heap and other memory blocks, found by asking the kernel which block holds an address 64 KB apart. Uses the Linux line format. |
+| `/proc/self/maps` | Built when opened from the loaded Vita modules' segments (`sceKernelGetModuleList` / `sceKernelGetModuleInfo`), the calling thread's stack, any regions you register, and the heap and other memory blocks, found by asking the kernel which block holds an address 64 KB apart. The block layout is cached until `vproc_maps_changed()`, `vproc_add_region()`, `vproc_clear_regions()`, or for a minute, since each walk is thousands of kernel calls. Uses the Linux line format. |
 | `/proc/self/net/unix` | Only the header line. The Vita has no AF_UNIX sockets, so an empty table is the correct answer. |
 | `/proc/self/status` | Name, state, pid and memory sizes. What the Vita does not say (the parent, users, the thread count, a tracer) has no line. |
 | `/proc/meminfo` | The app's memory budget, with malloc's free memory counted in `MemAvailable`. Opening it fails with `EIO` where the system does not give the budget. |

@@ -153,6 +153,16 @@ static void test_memory_blocks(void)
         "a0000000-a0010000 rw-p 00000000 00:00 0         [stack]\n"
         "eff00000-f0000000 r-xp 00000000 00:00 0\n"));
     free(maps);
+
+    /* a block that changes is listed again once the cache is dropped */
+    blocks[3].s = 0xefe00000;
+    vproc_maps_changed();
+    maps = slurp("/proc/self/maps", 100);
+    CHECK(maps && strstr(maps, "efe00000-f0000000 r-xp 00000000 00:00 0\n"));
+    free(maps);
+    blocks[3].s = 0xeff00000;
+    vproc_maps_changed();
+
     char *st = slurp("/proc/self/status", 100);
     CHECK(st && strstr(st, "\nVmSize:\t    2116 kB\nVmRSS:\t    2116 kB\n"
                            "VmStk:\t      64 kB\nVmExe:\t    1088 kB\n"));

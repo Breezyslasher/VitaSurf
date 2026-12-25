@@ -163,6 +163,13 @@ int  vproc_add_region(uintptr_t start, uintptr_t end, unsigned perms,
                       uint32_t offset, const char *name);
 void vproc_clear_regions(void);
 
+/*
+ * Drop the cached memory-block layout /proc/self/maps is built from, after
+ * allocating or freeing a kernel memory block. The cache also expires by
+ * itself, and vproc_add_region()/vproc_clear_regions() drop it too.
+ */
+void vproc_maps_changed(void);
+
 #ifdef __cplusplus
 }
 #endif
