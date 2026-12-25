@@ -1,0 +1,8 @@
+<!doctype html><meta charset=utf-8><title>A pattern too fine to draw each tile of</title>
+<!-- Thirty thousand tiles of four pixels: the mean of their colours, a
+     quarter of blue on white and an eighth of red at half its strength.
+     Chrome draws each. -->
+<!-- painted: 20,20=#bfbfff 500,230=#bfbfff 880,100=#bfbfff 20,300=#fff0f0 800,480=#fff0f0 -->
+<style>body{margin:0;background:#fff}svg{display:block}</style>
+<svg width=900 height=240><pattern id=a width=4 height=4 patternUnits=userSpaceOnUse><rect width=2 height=2 fill=#00f /></pattern><rect width=100% height=100% fill=url(#a) /></svg>
+<svg width=900 height=260><pattern id=b width=4 height=4 patternUnits=userSpaceOnUse><path d="M0 0h1v1h-1zM2 2h1v1h-1z" fill=#f00 /></pattern><rect width=100% height=100% fill=url(#b) fill-opacity=.5 /></svg>

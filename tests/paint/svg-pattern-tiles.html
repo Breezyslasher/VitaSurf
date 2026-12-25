@@ -1,0 +1,53 @@
+<!doctype html><meta charset=utf-8><title>Patterns of many small tiles</title>
+<!-- Dots, a grid, turned tiles and one of a viewBox, hundreds of each: what
+     stays inside its tile is drawn as one shape, the others a tile at a
+     time. The points and colours are Chrome's. -->
+<!-- painted: 262,368=#ffffff 293,383=#ffffff 543,30=#ffffff 544,31=#ffffff 477,256=#ffffff 481,253=#ffffff
+  54,161=#ffffff 81,153=#ffffff 116,381=#ffffff 116,387=#ffffff 588,256=#ffffff 597,294=#ffffff
+  418,287=#ffffff 438,275=#ffffff 187,399=#ffffff 161,392=#ffffff 130,136=#ffffff 137,114=#ffffff
+  2,6=#ffffff 38,3=#ffffff 215,221=#ffffff 221,207=#ffffff 170,171=#ffffff 188,190=#ffffff
+  187,202=#ffffff 186,202=#ffffff 393,306=#ffffff 377,303=#ffffff 425,170=#ffffff 414,151=#ffffff
+  150,271=#ffffff 163,267=#ffffff 67,340=#ffffff 98,303=#ffffff 367,414=#ffffff 399,401=#ffffff
+  593,10=#ffffff 562,37=#ffffff 464,48=#ffffff 494,33=#ffffff 525,364=#ffffff 513,366=#ffffff
+  538,257=#ffffff 504,279=#ffffff 474,111=#ffffff 479,146=#ffffff 152,349=#ffffff 156,301=#ffffff
+  283,95=#ffffff 274,88=#ffffff 320,325=#ffffff 301,349=#ffffff 166,50=#ffffff 163,73=#ffffff
+  83,416=#ffffff 61,431=#ffffff 33,244=#ffffff 29,201=#ffffff 353,257=#ffffff 373,288=#ffffff
+  343,213=#ffffff 343,220=#ffffff 424,110=#ffffff 419,142=#ffffff 382,153=#ffffff 359,177=#ffffff
+  302,145=#ffffff 343,146=#ffffff 465,174=#ffffff 495,199=#ffffff 535,465=#ffffff 519,465=#ffffff
+  299,482=#ffffff 299,492=#ffffff 545,184=#ffffff 543,171=#ffffff 512,347=#ffffff 547,345=#ffffff
+  65,365=#ffffff 60,379=#ffffff 334,281=#ffffff 313,275=#ffffff 204,371=#ffffff 241,381=#ffffff
+  176,431=#ffffff 173,430=#ffffff 164,452=#ffffff 189,480=#ffffff 483,232=#ffffff 480,243=#ffffff
+  325,186=#ffffff 339,158=#ffffff 360,390=#ffffff 384,395=#ffffff 1,359=#ffffff 1,392=#ffffff
+  561,383=#ffffff 553,367=#ffffff 37,309=#ffffff 21,327=#ffffff 595,301=#ffffff 572,305=#ffffff
+  580,145=#ffffff 576,134=#ffffff 334,385=#ffffff 311,366=#ffffff 258,426=#ffffff 252,413=#ffffff
+  294,147=#ffffff 255,103=#ffffff 252,301=#ffffff 297,342=#ffffff 402,14=#ffffff 403,4=#ffffff
+  301,505=#ffffff 322,505=#ffffff 17,130=#ffffff 45,111=#ffffff 304,28=#ffffff 315,15=#ffffff
+  476,359=#ffffff 465,399=#ffffff 370,136=#ffffff 392,146=#ffffff 111,196=#ffffff 147,170=#ffffff
+  15,440=#ffffff 20,438=#ffffff 436,50=#ffffff 407,62=#ffffff 71,236=#ffffff 69,219=#ffffff
+  65,27=#ffffff 66,29=#ffffff 499,51=#ffffff 474,63=#ffffff 225,114=#ffffff 247,144=#ffffff
+  138,300=#ffffff 121,333=#ffffff 58,142=#ffffff 94,128=#ffffff 569,226=#ffffff 565,242=#ffffff
+  261,291=#ffffff 291,294=#ffffff 530,137=#ffffff 536,129=#ffffff 245,400=#ffffff 237,440=#ffffff
+  440,229=#ffffff 427,237=#ffffff 504,217=#ffffff 517,242=#ffffff 363,241=#ffffff 379,222=#ffffff
+  444,371=#ffffff 443,388=#ffffff 357,1=#ffffff 389,1=#ffffff 113,285=#ffffff 141,269=#ffffff
+  241,34=#ffffff 213,2=#ffffff 174,47=#ffffff 151,15=#ffffff 97,73=#ffffff 79,76=#ffffff
+  111,89=#ffffff 142,75=#ffffff 555,166=#ffffff 597,184=#ffffff 293,35=#ffffff 265,18=#ffffff
+  207,339=#ffffff 218,301=#ffffff 98,275=#ffffff 64,267=#ffffff 148,457=#ffffff 143,482=#ffffff
+  289,205=#ffffff 282,241=#ffffff 559,409=#ffffff 598,400=#ffffff 124,245=#ffffff 111,201=#ffffff
+  436,495=#ffffff 427,455=#ffffff 339,79=#ffffff 346,65=#ffffff 104,2=#ffffff 115,48=#ffffff
+  351,74=#ffffff 393,81=#ffffff 298,511=#ffffff 251,513=#ffffff 22,257=#ffffff 28,297=#ffffff
+  16,171=#ffffff 15,164=#ffffff 531,93=#ffffff 542,73=#ffffff 561,455=#ffffff 581,465=#ffffff
+  44,62=#ffffff 41,97=#ffffff 45,507=#ffffff 21,507=#ffffff 415,313=#ffffff 429,339=#ffffff
+  531,405=#ffffff 541,405=#ffffff 551,98=#ffffff 551,64=#ffffff 302,425=#ffffff 337,425=#ffffff
+  473,349=#ffffff 473,333=#ffffff 235,281=#ffffff 234,293=#ffffff 242,69=#ffffff 229,97=#ffffff
+  195,109=#ffffff 197,112=#ffffff 7,478=#ffffff 18,481=#ffffff 101,509=#ffffff 144,505=#ffffff
+  65,450=#ffffff 98,468=#ffffff 247,499=#ffffff 241,479=#ffffff 492,405=#ffffff 479,411=#ffffff
+  226,151=#ffffff 207,151=#ffffff 442,435=#ffffff 441,414=#ffffff 124,416=#ffffff 117,439=#ffffff
+  372,495=#ffffff 385,475=#ffffff 87,504=#ffffff 85,511=#ffffff 497,505=#ffffff 454,505=#ffffff
+  187,503=#ffffff 160,502=#ffffff 265,199=#ffffff 294,181=#ffffff 452,475=#ffffff 496,495=#ffffff
+  231,504=#ffffff 237,512=#ffffff 331,455=#ffffff 300,468=#ffffff 560,505=#ffffff 554,505=#ffffff
+  417,505=#ffffff 411,505=#ffffff 522,505=#ffffff 524,505=#ffffff 361,505=#ffffff 381,505=#ffffff -->
+<style>body{margin:0;background:#fff}svg{display:block;margin:4px}</style>
+<svg width=600 height=150><pattern id=p1 width=16 height=16 patternUnits=userSpaceOnUse><circle cx=5 cy=5 r=3 fill=#06c /></pattern><rect width=100% height=100% fill=url(#p1) /></svg>
+<svg width=600 height=150 color=#c00><pattern id=p2 width=4 height=4 patternUnits=userSpaceOnUse><rect width=1 height=1 fill=currentColor /><rect x=2 y=2 width=1 height=1 fill=currentColor /></pattern><circle cx=80 cy=75 r=70 fill=url(#p2) /><rect x=200 width=300 height=150 fill=url(#p2) fill-opacity=.5 /></svg>
+<svg width=600 height=100><pattern id=p3 width=12 height=12 patternUnits=userSpaceOnUse><path d="M12 0L0 0 0 12" fill=none stroke=#080 stroke-width=2 /></pattern><rect width=100% height=100% fill=url(#p3) /></svg>
+<svg width=600 height=100><pattern id=p4 width=12 height=12 patternUnits=userSpaceOnUse patternTransform="rotate(30)"><rect x=2 y=2 width=5 height=5 fill=#808 /></pattern><rect width=250 height=100% fill=url(#p4) /><pattern id=p5 viewBox="0 0 10 10" width=.02 height=.1><rect x=1 y=1 width=6 height=6 fill=#f80 /><rect x=3 y=3 width=4 height=4 fill=#00f /></pattern><rect x=300 width=300 height=100 fill=url(#p5) /></svg>
