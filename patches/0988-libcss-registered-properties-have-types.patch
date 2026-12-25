@@ -1,0 +1,1193 @@
+diff --git a/include/libcss/select.h b/include/libcss/select.h
+index 27b8f32..497615d 100644
+--- a/include/libcss/select.h
++++ b/include/libcss/select.h
+@@ -496,6 +496,23 @@ css_error css_select_ctx_remove_sheet(css_select_ctx *ctx,
+ 
+ css_error css_select_ctx_count_sheets(css_select_ctx *ctx, uint32_t *count);
+ 
++/**
++ * The value of an element's custom property as a script reads it, by what it
++ * is registered as in the context's sheets (VitaSurf).
++ *
++ * \param style   the element's style
++ * \param parent  its parent's, or NULL at the root
++ * \param syntax  updated to the syntax it is registered with, which belongs
++ *                to its sheet, or to NULL where it has none or "*"
++ *
++ * The rest as for css_computed_custom_property.
++ */
++css_error css_select_ctx_custom_property(css_select_ctx *ctx,
++		const css_computed_style *style,
++		const css_computed_style *parent, lwc_string *name,
++		char *buffer, size_t buffer_length, size_t *value_length,
++		lwc_string **syntax);
++
+ /**
+  * Whether a media query list matches \a media (VitaSurf), parsed and
+  * matched as a sheet's media are; an empty list matches.
+diff --git a/include/libcss/stylesheet.h b/include/libcss/stylesheet.h
+index cfaa298..da14343 100644
+--- a/include/libcss/stylesheet.h
++++ b/include/libcss/stylesheet.h
+@@ -147,6 +147,16 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet);
+  */
+ css_error css_supports(const char *condition, size_t len, bool *result);
+ 
++/**
++ * Whether the text of an @property rule, and nothing else, registers a
++ * property: its syntax is one and its initial value fits it (VitaSurf).
++ */
++css_error css_registers(const char *rule, size_t len, bool *result);
++
++/** Whether a string is a syntax a property can be registered with, "*" or
++ * "<length> | auto" (VitaSurf). */
++bool css_property_syntax(const char *syntax, size_t len);
++
+ /**
+  * A CSS colour value as the color property reads it (VitaSurf): what
+  * an input of type color takes from any CSS colour. \a ok is false for
+diff --git a/src/parse/Makefile b/src/parse/Makefile
+index 009de95..fcff8f8 100644
+--- a/src/parse/Makefile
++++ b/src/parse/Makefile
+@@ -1,5 +1,5 @@
+ # Sources
+ DIR_SOURCES := parse.c language.c important.c propstrings.c font_face.c mq.c \
+-	nesting.c fold.c
++	nesting.c fold.c syntax.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+diff --git a/src/parse/language.c b/src/parse/language.c
+index 17ea8db..59873ad 100644
+--- a/src/parse/language.c
++++ b/src/parse/language.c
+@@ -21,6 +21,7 @@
+ #include "parse/mq.h"
+ #include "parse/parse.h"
+ #include "parse/propstrings.h"
++#include "parse/syntax.h"
+ #include "parse/properties/properties.h"
+ #include "select/custom.h"
+ #include "select/kept.h"
+@@ -218,6 +219,12 @@ void css__language_subst_scope(const css_stylesheet *const *sheets,
+ 	subst_scoped = (sheets != NULL);
+ }
+ 
++/* exported interface documented in parse/language.h */
++void css__language_subst_inherited(const css_custom_map *inherited)
++{
++	subst_inherited = inherited;
++}
++
+ static inline uint32_t registeredSlot(uint32_t n_slots, lwc_string *name)
+ {
+ 	uint32_t h = (uint32_t) ((uintptr_t) name >> 4);
+@@ -245,23 +252,65 @@ static const css_registered_prop *registeredIn(const css_stylesheet *sheet,
+ 	}
+ }
+ 
++/* exported interface documented in parse/language.h */
++const css_registered_prop *css__language_registered(lwc_string *name)
++{
++	const css_registered_prop *rp = NULL;
++	uint32_t i;
++
++	/* the last of them is the one that counts */
++	for (i = subst_n_sheets; rp == NULL && i > 0; i--)
++		rp = registeredIn(subst_sheets[i - 1], name);
++	return rp;
++}
++
+ static const css_registered_prop *findRegistered(css_language *c,
+ 		lwc_string *name)
+ {
+-	const css_registered_prop *rp = c->sheet != NULL ?
+-			registeredIn(c->sheet, name) : NULL;
+-	uint32_t i;
++	const css_registered_prop *rp = css__language_registered(name);
++
++	return rp == NULL && !subst_scoped && c->sheet != NULL ?
++			registeredIn(c->sheet, name) : rp;
++}
++
++/** Whether a value is one a registered property can have. */
++static inline bool registeredFits(const css_registered_prop *reg,
++		const css_custom_entry *e)
++{
++	return reg->syntax == NULL || css__syntax_fits(
++			lwc_string_data(reg->syntax),
++			lwc_string_length(reg->syntax),
++			e->tokens, e->n_tokens, false);
++}
++
++/* exported interface documented in parse/language.h */
++const css_custom_entry *css__language_registered_value(
++		const css_registered_prop *reg, const css_custom_map *map,
++		bool own)
++{
++	const css_custom_map *m;
+ 
+-	for (i = 0; rp == NULL && i < subst_n_sheets; i++) {
+-		if (subst_sheets[i] != c->sheet)
+-			rp = registeredIn(subst_sheets[i], name);
++	if (!reg->inherits && !own)
++		return NULL;
++	for (m = map; m != NULL; m = reg->inherits ? m->parent : NULL) {
++		const css_custom_entry *e = css__custom_map_own_entry(
++				(css_custom_map *) m, reg->name);
++
++		if (e == NULL || e->wide == CSS__CUSTOM_INHERIT ||
++				e->var == CSS__CUSTOM_VAR_CYCLE)
++			continue;
++		if (e->wide == CSS__CUSTOM_INITIAL)
++			return NULL;
++		if (registeredFits(reg, e))
++			return e;
+ 	}
+-	return rp;
++	return NULL;
+ }
+ 
+ /** Register a property; a later registration of the name replaces it. */
+ static css_error registerProperty(css_stylesheet *sheet, lwc_string *name,
+-		css_token *initial, uint32_t n_initial, bool inherits)
++		css_token *initial, uint32_t n_initial, bool inherits,
++		lwc_string *syntax)
+ {
+ 	css_registered_prop *rp;
+ 	uint32_t i;
+@@ -298,6 +347,8 @@ static css_error registerProperty(css_stylesheet *sheet, lwc_string *name,
+ 	rp = &sheet->registered[i];
+ 	if (rp->name != NULL) {
+ 		freeCustomTokens(rp->initial, rp->n_initial);
++		if (rp->syntax != NULL)
++			lwc_string_unref(rp->syntax);
+ 	} else {
+ 		rp->name = lwc_string_ref(name);
+ 		sheet->n_registered++;
+@@ -305,6 +356,7 @@ static css_error registerProperty(css_stylesheet *sheet, lwc_string *name,
+ 	rp->initial = initial;
+ 	rp->n_initial = n_initial;
+ 	rp->inherits = inherits;
++	rp->syntax = syntax != NULL ? lwc_string_ref(syntax) : NULL;
+ 	return CSS_OK;
+ }
+ 
+@@ -319,6 +371,9 @@ static void propRuleReset(css_language *c)
+ 	c->prop_n_initial = 0;
+ 	c->prop_inherits = -1;
+ 	c->prop_syntax = -1;
++	if (c->prop_types != NULL)
++		lwc_string_unref(c->prop_types);
++	c->prop_types = NULL;
+ }
+ 
+ /**
+@@ -360,21 +415,24 @@ static css_error handlePropertyDescriptor(css_language *c,
+ 		else
+ 			return CSS_INVALID;
+ 	} else if (nameIs(ident->idata, "syntax")) {
+-		const char *d;
+-		size_t len, k, stars = 0, other = 0;
+-
+ 		token = parserutils_vector_peek(vector, ctx);
+ 		if (end != ctx + 1 || token->type != CSS_TOKEN_STRING)
+ 			return CSS_INVALID;
+-		d = lwc_string_data(token->idata);
+-		len = lwc_string_length(token->idata);
+-		for (k = 0; k < len; k++) {
+-			if (d[k] == '*')
+-				stars++;
+-			else if (d[k] != ' ' && d[k] != '\t')
+-				other++;
++		if (c->prop_types != NULL)
++			lwc_string_unref(c->prop_types);
++		c->prop_types = NULL;
++		switch (css__syntax_kind(lwc_string_data(token->idata),
++				lwc_string_length(token->idata))) {
++		case CSS__SYNTAX_ANY:
++			c->prop_syntax = 1;
++			break;
++		case CSS__SYNTAX_TYPED:
++			c->prop_syntax = 0;
++			c->prop_types = lwc_string_ref(token->idata);
++			break;
++		default:
++			c->prop_syntax = -1;
+ 		}
+-		c->prop_syntax = (stars == 1 && other == 0) ? 1 : 0;
+ 	} else if (nameIs(ident->idata, "initial-value")) {
+ 		uint32_t n = (uint32_t) (end - ctx);
+ 		css_token *tokens = NULL;
+@@ -396,6 +454,26 @@ static css_error handlePropertyDescriptor(css_language *c,
+ 	return CSS_OK;
+ }
+ 
++static bool tokenIsVar(const css_token *t);
++
++/** Whether the initial value given is one the syntax allows, and goes by
++ * nothing of the element's. */
++static bool propInitialFits(css_language *c)
++{
++	uint32_t i;
++
++	for (i = 0; i < c->prop_n_initial; i++) {
++		if (tokenIsVar(&c->prop_initial[i]))
++			return false;
++	}
++	if (c->prop_syntax == 1)
++		return css__custom_wide(c->prop_initial, c->prop_n_initial) ==
++				CSS__CUSTOM_VALUE;
++	return css__syntax_fits(lwc_string_data(c->prop_types),
++			lwc_string_length(c->prop_types),
++			c->prop_initial, c->prop_n_initial, true);
++}
++
+ /**
+  * Make the registration an @property rule describes, now its block is
+  * read. syntax and inherits are required, and initial-value is too
+@@ -407,10 +485,10 @@ static css_error propRuleCommit(css_language *c)
+ 
+ 	if (c->prop_name != NULL && c->prop_syntax >= 0 &&
+ 			c->prop_inherits >= 0 &&
+-			(c->prop_syntax == 1 || c->prop_n_initial > 0)) {
++			propInitialFits(c)) {
+ 		error = registerProperty(c->sheet, c->prop_name,
+ 				c->prop_initial, c->prop_n_initial,
+-				c->prop_inherits == 1);
++				c->prop_inherits == 1, c->prop_types);
+ 		if (error == CSS_OK) {
+ 			/* the sheet owns the tokens now */
+ 			c->prop_initial = NULL;
+@@ -435,8 +513,6 @@ static bool vectorHasLightDark(const parserutils_vector *vector, int32_t ctx)
+ 	return false;
+ }
+ 
+-static bool tokenIsVar(const css_token *t);
+-
+ /**
+  * Hold a declaration over for the cascade (VitaSurf).
+  *
+@@ -812,6 +888,9 @@ static css_error appendSubstituted(css_language *c, const css_token *tokens,
+ 		 * to say (VitaSurf) */
+ 		if (ent != NULL && ent->wide != CSS__CUSTOM_VALUE)
+ 			ent = NULL;
++		/* nor is one that is not of the type it was registered with */
++		if (ent != NULL && reg != NULL && !registeredFits(reg, ent))
++			ent = css__language_registered_value(reg, map, true);
+ 		/* what this var() resolved to, for the compile cache */
+ 		substNote(c, (ent != NULL) ? (ent->key != 0 ? ent->key :
+ 					(uintptr_t) ent->tokens) :
+@@ -909,6 +988,7 @@ css_error css__language_create(css_stylesheet *sheet, css_parser *parser,
+ 	c->prop_initial = NULL;
+ 	c->prop_n_initial = 0;
+ 	c->prop_inherits = -1;
++	c->prop_types = NULL;
+ 	c->prop_syntax = -1;
+ 	/* read by every var() substituted while parsing, not only by
+ 	 * compile_deferred, which resets them (VitaSurf) */
+diff --git a/src/parse/language.h b/src/parse/language.h
+index 5928798..4cb6a9a 100644
+--- a/src/parse/language.h
++++ b/src/parse/language.h
+@@ -127,7 +127,9 @@ typedef struct css_language {
+ 	struct css_token *prop_initial;
+ 	uint32_t prop_n_initial;
+ 	int prop_inherits;		/**< -1 until given, then 0 or 1 */
+-	int prop_syntax;		/**< -1 until given, 1 for "*" */
++	int prop_syntax;		/**< -1 until given, 1 for "*", 0 for
++					 * the types of prop_types */
++	lwc_string *prop_types;
+ 
+ 	/** light-dark() is its second colour: the element the declaration
+ 	 * being compiled is for has a dark color-scheme (VitaSurf) */
+@@ -163,6 +165,25 @@ css_error css__language_compile_deferred(css_language *c,
+ void css__language_subst_scope(const css_stylesheet *const *sheets,
+ 		uint32_t n, const struct css_custom_map *inherited);
+ 
++/** Say so of another map alone: a pseudo-element's variables are inherited
++ * from its element. */
++void css__language_subst_inherited(const struct css_custom_map *inherited);
++
++/** The registration of a name in the sheets given above, or NULL. */
++const struct css_registered_prop *css__language_registered(lwc_string *name);
++
++/**
++ * The value an element's variable has where its name is registered: the
++ * nearest that is one the syntax allows (VitaSurf).
++ *
++ * \param own  the element declared some, so that one which is not passed
++ *             down may be there
++ * \return the entry, or NULL where it has its initial value
++ */
++const struct css_custom_entry *css__language_registered_value(
++		const struct css_registered_prop *reg,
++		const struct css_custom_map *map, bool own);
++
+ /**
+  * Replace the var()s in the values an element gives its variables, each by
+  * what it is for the element (VitaSurf). What inherits them inherits what
+diff --git a/src/parse/syntax.c b/src/parse/syntax.c
+new file mode 100644
+index 0000000..5164181
+--- /dev/null
++++ b/src/parse/syntax.c
+@@ -0,0 +1,511 @@
++/*
++ * This file is part of LibCSS
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ */
++
++/*
++ * The syntax of a registered custom property (VitaSurf). A value that is not
++ * one the syntax allows is as none: the property has its initial value, or
++ * its parent's. Values are judged by their tokens, a function by its name
++ * and, where it is arithmetic, by the units in it.
++ */
++
++#include <string.h>
++#include <strings.h>
++
++#include "parse/syntax.h"
++
++enum kind {
++	K_IDENT,	/* a keyword of the syntax's own */
++	K_LENGTH,
++	K_NUMBER,
++	K_PERCENTAGE,
++	K_LENGTH_PERCENTAGE,
++	K_COLOR,
++	K_IMAGE,
++	K_URL,
++	K_INTEGER,
++	K_ANGLE,
++	K_TIME,
++	K_RESOLUTION,
++	K_TRANSFORM_FUNCTION,
++	K_CUSTOM_IDENT,
++	K_TRANSFORM_LIST,
++	K_STRING
++};
++
++static const char *const kind_names[] = {
++	NULL, "length", "number", "percentage", "length-percentage", "color",
++	"image", "url", "integer", "angle", "time", "resolution",
++	"transform-function", "custom-ident", "transform-list", "string"
++};
++
++enum unit { U_NONE, U_LENGTH, U_FONT_LENGTH, U_ANGLE, U_TIME, U_RESOLUTION };
++
++static const struct {
++	const char *name;
++	enum unit unit;
++} units[] = {
++	{ "px", U_LENGTH }, { "cm", U_LENGTH }, { "mm", U_LENGTH },
++	{ "in", U_LENGTH }, { "pt", U_LENGTH }, { "pc", U_LENGTH },
++	{ "q", U_LENGTH },
++	{ "em", U_FONT_LENGTH }, { "rem", U_FONT_LENGTH },
++	{ "ex", U_FONT_LENGTH }, { "rex", U_FONT_LENGTH },
++	{ "ch", U_FONT_LENGTH }, { "rch", U_FONT_LENGTH },
++	{ "cap", U_FONT_LENGTH }, { "rcap", U_FONT_LENGTH },
++	{ "ic", U_FONT_LENGTH }, { "ric", U_FONT_LENGTH },
++	{ "lh", U_FONT_LENGTH }, { "rlh", U_FONT_LENGTH },
++	{ "cqw", U_FONT_LENGTH }, { "cqh", U_FONT_LENGTH },
++	{ "cqi", U_FONT_LENGTH }, { "cqb", U_FONT_LENGTH },
++	{ "cqmin", U_FONT_LENGTH }, { "cqmax", U_FONT_LENGTH },
++	{ "deg", U_ANGLE }, { "grad", U_ANGLE }, { "rad", U_ANGLE },
++	{ "turn", U_ANGLE },
++	{ "s", U_TIME }, { "ms", U_TIME },
++	{ "dpi", U_RESOLUTION }, { "dpcm", U_RESOLUTION },
++	{ "dppx", U_RESOLUTION }, { "x", U_RESOLUTION }
++};
++
++/* sorted by nothing: a registered colour is a rare thing to check */
++static const char colour_names[] =
++	" aliceblue antiquewhite aqua aquamarine azure beige bisque black"
++	" blanchedalmond blue blueviolet brown burlywood cadetblue chartreuse"
++	" chocolate coral cornflowerblue cornsilk crimson cyan darkblue"
++	" darkcyan darkgoldenrod darkgray darkgreen darkgrey darkkhaki"
++	" darkmagenta darkolivegreen darkorange darkorchid darkred darksalmon"
++	" darkseagreen darkslateblue darkslategray darkslategrey"
++	" darkturquoise darkviolet deeppink deepskyblue dimgray dimgrey"
++	" dodgerblue firebrick floralwhite forestgreen fuchsia gainsboro"
++	" ghostwhite gold goldenrod gray green greenyellow grey honeydew"
++	" hotpink indianred indigo ivory khaki lavender lavenderblush"
++	" lawngreen lemonchiffon lightblue lightcoral lightcyan"
++	" lightgoldenrodyellow lightgray lightgreen lightgrey lightpink"
++	" lightsalmon lightseagreen lightskyblue lightslategray"
++	" lightslategrey lightsteelblue lightyellow lime limegreen linen"
++	" magenta maroon mediumaquamarine mediumblue mediumorchid"
++	" mediumpurple mediumseagreen mediumslateblue mediumspringgreen"
++	" mediumturquoise mediumvioletred midnightblue mintcream mistyrose"
++	" moccasin navajowhite navy oldlace olive olivedrab orange orangered"
++	" orchid palegoldenrod palegreen paleturquoise palevioletred"
++	" papayawhip peachpuff peru pink plum powderblue purple"
++	" rebeccapurple red rosybrown royalblue saddlebrown salmon"
++	" sandybrown seagreen seashell sienna silver skyblue slateblue"
++	" slategray slategrey snow springgreen steelblue tan teal thistle"
++	" tomato turquoise violet wheat white whitesmoke yellow yellowgreen"
++	" transparent currentcolor"
++	" accentcolor accentcolortext activetext buttonborder buttonface"
++	" buttontext canvas canvastext field fieldtext graytext highlight"
++	" highlighttext linktext mark marktext selecteditem selecteditemtext"
++	" visitedtext ";
++
++static const char colour_functions[] =
++	" rgb rgba hsl hsla hwb lab lch oklab oklch color color-mix"
++	" light-dark contrast-color ";
++
++static const char math_functions[] =
++	" calc -webkit-calc min max clamp round mod rem abs hypot ";
++
++/* those that come to a number whatever is in them */
++static const char number_functions[] =
++	" sin cos tan exp log pow sqrt sign ";
++
++static const char image_functions[] =
++	" linear-gradient radial-gradient conic-gradient"
++	" repeating-linear-gradient repeating-radial-gradient"
++	" repeating-conic-gradient -webkit-linear-gradient"
++	" -webkit-radial-gradient -webkit-gradient image-set"
++	" -webkit-image-set -webkit-cross-fade cross-fade url paint ";
++
++static const char transform_functions[] =
++	" matrix matrix3d perspective rotate rotate3d rotatex rotatey rotatez"
++	" scale scale3d scalex scaley scalez skew skewx skewy translate"
++	" translate3d translatex translatey translatez ";
++
++/** Whether a word is one of a list with a space either side of each. */
++static bool listed(const char *list, const char *w, size_t len)
++{
++	const char *p = list;
++
++	if (len == 0 || memchr(w, ' ', len) != NULL)
++		return false;
++	while (p[1] != '\0') {
++		const char *end = strchr(p + 1, ' ');
++
++		if ((size_t) (end - p - 1) == len &&
++				strncasecmp(p + 1, w, len) == 0)
++			return true;
++		p = end;
++	}
++	return false;
++}
++
++static inline bool is_space(char c)
++{
++	return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f';
++}
++
++static bool is_name(const char *s, size_t len)
++{
++	size_t i;
++
++	if (len == 0 || (s[0] >= '0' && s[0] <= '9') ||
++			(s[0] == '-' && (len == 1 || s[1] == '-' ||
++				(s[1] >= '0' && s[1] <= '9'))))
++		return false;
++	for (i = 0; i < len; i++) {
++		char c = s[i];
++
++		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++				(c >= '0' && c <= '9') || c == '-' ||
++				c == '_' || (c & 0x80)))
++			return false;
++	}
++	return true;
++}
++
++/** The words that no property's own keyword can be. */
++static bool is_wide(const char *s, size_t len)
++{
++	return listed(" initial inherit unset revert revert-layer default ",
++			s, len);
++}
++
++/** One alternative of a syntax, "<length>+": false when it is not one. */
++struct component {
++	enum kind kind;
++	const char *name;
++	size_t len;
++	char many;		/* '+', '#' or 0 */
++};
++
++/** Read the next alternative, from *at, or false for a bad one. */
++static bool next_component(const char *s, size_t len, size_t *at,
++		struct component *c)
++{
++	size_t from = *at, to, i;
++
++	for (to = from; to < len && s[to] != '|'; to++)
++		;
++	*at = to + 1;
++	while (from < to && is_space(s[from]))
++		from++;
++	while (to > from && is_space(s[to - 1]))
++		to--;
++	if (from == to)
++		return false;
++	c->many = 0;
++	if (s[to - 1] == '+' || s[to - 1] == '#')
++		c->many = s[--to];
++	if (to - from > 2 && s[from] == '<' && s[to - 1] == '>') {
++		c->name = s + from + 1;
++		c->len = to - from - 2;
++		for (i = 1; i < sizeof(kind_names) / sizeof(kind_names[0]);
++				i++) {
++			if (strlen(kind_names[i]) == c->len && memcmp(
++					kind_names[i], c->name, c->len) == 0) {
++				c->kind = (enum kind) i;
++				return !(c->kind == K_TRANSFORM_LIST &&
++						c->many != 0);
++			}
++		}
++		return false;
++	}
++	c->kind = K_IDENT;
++	c->name = s + from;
++	c->len = to - from;
++	return is_name(c->name, c->len) && !is_wide(c->name, c->len);
++}
++
++/* exported interface documented in parse/syntax.h */
++enum css__syntax css__syntax_kind(const char *s, size_t len)
++{
++	struct component c;
++	size_t at = 0;
++
++	while (len > 0 && is_space(s[len - 1]))
++		len--;
++	while (len > 0 && is_space(s[0])) {
++		s++;
++		len--;
++	}
++	if (len == 0)
++		return CSS__SYNTAX_INVALID;
++	if (len == 1 && s[0] == '*')
++		return CSS__SYNTAX_ANY;
++	while (at <= len) {
++		if (!next_component(s, len, &at, &c))
++			return CSS__SYNTAX_INVALID;
++	}
++	return CSS__SYNTAX_TYPED;
++}
++
++/** The unit of a dimension's token, "12.5em". */
++static enum unit unit_of(const char *d, size_t len)
++{
++	size_t i = 0;
++
++	if (i < len && (d[i] == '+' || d[i] == '-'))
++		i++;
++	while (i < len && ((d[i] >= '0' && d[i] <= '9') || d[i] == '.'))
++		i++;
++	if (i + 1 < len && (d[i] == 'e' || d[i] == 'E')) {
++		size_t j = i + 1;
++
++		if (d[j] == '+' || d[j] == '-')
++			j++;
++		if (j < len && d[j] >= '0' && d[j] <= '9') {
++			while (j < len && d[j] >= '0' && d[j] <= '9')
++				j++;
++			i = j;
++		}
++	}
++	d += i;
++	len -= i;
++	for (i = 0; i < sizeof(units) / sizeof(units[0]); i++) {
++		if (strlen(units[i].name) == len &&
++				strncasecmp(units[i].name, d, len) == 0)
++			return units[i].unit;
++	}
++	/* vw, svh, dvmin and the rest */
++	if (len > 2 && (d[0] == 's' || d[0] == 'S' || d[0] == 'l' ||
++			d[0] == 'L' || d[0] == 'd' || d[0] == 'D')) {
++		d++;
++		len--;
++	}
++	return listed(" vw vh vi vb vmin vmax ", d, len) ? U_LENGTH : U_NONE;
++}
++
++static inline bool is_char(const css_token *t, char c)
++{
++	return t->type == CSS_TOKEN_CHAR && t->idata != NULL &&
++			lwc_string_length(t->idata) == 1 &&
++			lwc_string_data(t->idata)[0] == c;
++}
++
++/** The token after a function's ')', or n when it has none. */
++static uint32_t past_function(const css_token *t, uint32_t n, uint32_t i)
++{
++	uint32_t depth = 0;
++
++	for (; i < n; i++) {
++		if (t[i].type == CSS_TOKEN_FUNCTION || is_char(&t[i], '('))
++			depth++;
++		else if (is_char(&t[i], ')') && --depth == 0)
++			return i + 1;
++	}
++	return n;
++}
++
++/** Whether a function named so is arithmetic that comes to such a value. */
++static bool math_fits(enum kind kind, const css_token *t, uint32_t from,
++		uint32_t to, bool initial)
++{
++	bool percent = false, length = false, other = false, angle = false,
++			time = false, resolution = false;
++	const char *f = lwc_string_data(t[from].idata);
++	size_t flen = lwc_string_length(t[from].idata);
++	uint32_t i;
++
++	if (listed(number_functions, f, flen))
++		return kind == K_NUMBER || kind == K_INTEGER;
++	if (listed(" asin acos atan atan2 ", f, flen))
++		return kind == K_ANGLE;
++	if (!listed(math_functions, f, flen))
++		return false;
++	for (i = from + 1; i < to; i++) {
++		if (t[i].type == CSS_TOKEN_FUNCTION && t[i].idata != NULL &&
++				listed(number_functions,
++					lwc_string_data(t[i].idata),
++					lwc_string_length(t[i].idata))) {
++			i = past_function(t, to, i) - 1;
++		} else if (t[i].type == CSS_TOKEN_PERCENTAGE) {
++			percent = true;
++		} else if (t[i].type == CSS_TOKEN_DIMENSION &&
++				t[i].idata != NULL) {
++			switch (unit_of(lwc_string_data(t[i].idata),
++					lwc_string_length(t[i].idata))) {
++			case U_FONT_LENGTH:
++				if (initial)
++					return false;
++				/* fall through */
++			case U_LENGTH:
++				length = true;
++				break;
++			case U_ANGLE:
++				angle = true;
++				break;
++			case U_TIME:
++				time = true;
++				break;
++			case U_RESOLUTION:
++				resolution = true;
++				break;
++			default:
++				other = true;
++			}
++		}
++	}
++	if (other)
++		return false;
++	switch (kind) {
++	case K_LENGTH:
++		return length && !percent && !angle && !time && !resolution;
++	case K_LENGTH_PERCENTAGE:
++		return (length || percent) && !angle && !time && !resolution;
++	case K_PERCENTAGE:
++		return percent && !length && !angle && !time && !resolution;
++	case K_NUMBER:
++	case K_INTEGER:
++		return !percent && !length && !angle && !time && !resolution;
++	case K_ANGLE:
++		return angle && !percent && !length && !time && !resolution;
++	case K_TIME:
++		return time && !percent && !length && !angle && !resolution;
++	case K_RESOLUTION:
++		return resolution && !percent && !length && !angle && !time;
++	default:
++		return false;
++	}
++}
++
++/** The token after the one value of a kind that begins at i, or 0. */
++static uint32_t match_one(const struct component *c, const css_token *t,
++		uint32_t n, uint32_t i, bool initial)
++{
++	const char *d = t[i].idata != NULL ? lwc_string_data(t[i].idata) : "";
++	size_t len = t[i].idata != NULL ? lwc_string_length(t[i].idata) : 0;
++	enum unit unit;
++	uint32_t j;
++	size_t k;
++
++	switch (t[i].type) {
++	case CSS_TOKEN_IDENT:
++		if (c->kind == K_IDENT)
++			return len == c->len && memcmp(d, c->name, len) == 0 ?
++					i + 1 : 0;
++		if (c->kind == K_CUSTOM_IDENT)
++			return is_wide(d, len) ? 0 : i + 1;
++		if (c->kind == K_COLOR)
++			return listed(colour_names, d, len) ? i + 1 : 0;
++		return 0;
++	case CSS_TOKEN_NUMBER:
++		if (c->kind == K_NUMBER)
++			return i + 1;
++		if (c->kind == K_INTEGER) {
++			for (k = 0; k < len; k++)
++				if (d[k] == '.' || d[k] == 'e' || d[k] == 'E')
++					return 0;
++			return i + 1;
++		}
++		if (c->kind == K_LENGTH || c->kind == K_LENGTH_PERCENTAGE) {
++			/* a length only when it is nothing */
++			for (k = 0; k < len && d[k] != 'e' && d[k] != 'E'; k++)
++				if (d[k] >= '1' && d[k] <= '9')
++					return 0;
++			return i + 1;
++		}
++		return 0;
++	case CSS_TOKEN_PERCENTAGE:
++		return c->kind == K_PERCENTAGE ||
++				c->kind == K_LENGTH_PERCENTAGE ? i + 1 : 0;
++	case CSS_TOKEN_DIMENSION:
++		unit = unit_of(d, len);
++		if (unit == U_FONT_LENGTH && !initial)
++			unit = U_LENGTH;
++		if ((unit == U_LENGTH && (c->kind == K_LENGTH ||
++				c->kind == K_LENGTH_PERCENTAGE)) ||
++				(unit == U_ANGLE && c->kind == K_ANGLE) ||
++				(unit == U_TIME && c->kind == K_TIME) ||
++				(unit == U_RESOLUTION &&
++					c->kind == K_RESOLUTION))
++			return i + 1;
++		return 0;
++	case CSS_TOKEN_HASH:
++		if (c->kind != K_COLOR ||
++				!(len == 3 || len == 4 || len == 6 || len == 8))
++			return 0;
++		for (k = 0; k < len; k++)
++			if (!((d[k] >= '0' && d[k] <= '9') ||
++					(d[k] >= 'a' && d[k] <= 'f') ||
++					(d[k] >= 'A' && d[k] <= 'F')))
++				return 0;
++		return i + 1;
++	case CSS_TOKEN_STRING:
++		return c->kind == K_STRING ? i + 1 : 0;
++	case CSS_TOKEN_URI:
++		return c->kind == K_URL || c->kind == K_IMAGE ? i + 1 : 0;
++	case CSS_TOKEN_FUNCTION:
++		j = past_function(t, n, i);
++		switch (c->kind) {
++		case K_COLOR:
++			return listed(colour_functions, d, len) ? j : 0;
++		case K_IMAGE:
++			return listed(image_functions, d, len) ? j : 0;
++		case K_URL:
++			return listed(" url src ", d, len) ? j : 0;
++		case K_TRANSFORM_FUNCTION:
++		case K_TRANSFORM_LIST:
++			return listed(transform_functions, d, len) ? j : 0;
++		case K_IDENT:
++		case K_CUSTOM_IDENT:
++		case K_STRING:
++			return 0;
++		default:
++			return math_fits(c->kind, t, i, j, initial) ? j : 0;
++		}
++	default:
++		return 0;
++	}
++}
++
++static uint32_t past_space(const css_token *t, uint32_t n, uint32_t i)
++{
++	while (i < n && (t[i].type == CSS_TOKEN_S ||
++			t[i].type == CSS_TOKEN_COMMENT))
++		i++;
++	return i;
++}
++
++/* exported interface documented in parse/syntax.h */
++bool css__syntax_fits(const char *s, size_t len, const css_token *t,
++		uint32_t n, bool initial)
++{
++	struct component c;
++	size_t at = 0;
++	uint32_t first;
++
++	if (css__syntax_kind(s, len) == CSS__SYNTAX_ANY)
++		return true;
++	first = past_space(t, n, 0);
++	while (n > first && (t[n - 1].type == CSS_TOKEN_S ||
++			t[n - 1].type == CSS_TOKEN_COMMENT))
++		n--;
++	if (first == n)
++		return false;
++	while (at <= len) {
++		uint32_t i = first;
++		bool many;
++
++		if (!next_component(s, len, &at, &c))
++			return false;
++		many = c.many != 0 || c.kind == K_TRANSFORM_LIST;
++		for (;;) {
++			i = match_one(&c, t, n, i, initial);
++			if (i == 0)
++				break;
++			i = past_space(t, n, i);
++			if (i == n)
++				return true;
++			if (!many)
++				break;
++			if (c.many == '#') {
++				if (!is_char(&t[i], ','))
++					break;
++				i = past_space(t, n, i + 1);
++				if (i == n)
++					break;
++			}
++		}
++	}
++	return false;
++}
+diff --git a/src/parse/syntax.h b/src/parse/syntax.h
+new file mode 100644
+index 0000000..a2d4711
+--- /dev/null
++++ b/src/parse/syntax.h
+@@ -0,0 +1,39 @@
++/*
++ * This file is part of LibCSS
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ */
++
++/*
++ * The syntax of a custom property registered by @property, "<length> | auto"
++ * (VitaSurf).
++ */
++
++#ifndef css_parse_syntax_h_
++#define css_parse_syntax_h_
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include "lex/lex.h"
++
++enum css__syntax {
++	CSS__SYNTAX_INVALID,
++	CSS__SYNTAX_ANY,	/**< "*" */
++	CSS__SYNTAX_TYPED
++};
++
++/** What a syntax string is. */
++enum css__syntax css__syntax_kind(const char *s, size_t len);
++
++/**
++ * Whether a value with no var() left in it is one a syntax allows.
++ *
++ * \param initial  it is an initial value, which may not go by the
++ *                 element's font
++ */
++bool css__syntax_fits(const char *s, size_t len, const css_token *tokens,
++		uint32_t n, bool initial);
++
++#endif
+diff --git a/src/select/computed.c b/src/select/computed.c
+index bad3c40..140110e 100644
+--- a/src/select/computed.c
++++ b/src/select/computed.c
+@@ -4850,6 +4850,25 @@ bool css__computed_custom_is(const css_computed_style *style,
+ 			memcmp(has, want, len) == 0;
+ }
+ 
++/* exported internal interface documented in select/computed.h */
++void css__computed_custom_text(const css_computed_style *style,
++		const css_token *tokens, uint32_t n, char *buffer,
++		size_t buffer_length, size_t *value_length)
++{
++	size_t at = 0;
++	bool space = false;
++
++	if (!custom_emit(style, tokens, n, buffer, buffer_length, &at, &space,
++			0)) {
++		/* invalid at computed-value time: it reads as nothing */
++		at = 0;
++	}
++	/* terminated when it fits */
++	if (at < buffer_length)
++		buffer[at] = '\0';
++	*value_length = at;
++}
++
+ css_error css_computed_custom_property(const css_computed_style *style,
+ 		lwc_string *name, char *buffer, size_t buffer_length,
+ 		size_t *value_length)
+@@ -4857,8 +4876,6 @@ css_error css_computed_custom_property(const css_computed_style *style,
+ 	const css_custom_entry *ent = NULL;
+ 	const css_token *t = NULL;
+ 	uint32_t n = 0;
+-	size_t at = 0;
+-	bool space = false;
+ 
+ 	if (style == NULL || name == NULL || value_length == NULL)
+ 		return CSS_BADPARM;
+@@ -4874,14 +4891,7 @@ css_error css_computed_custom_property(const css_computed_style *style,
+ 		return CSS_PROPERTY_NOT_SET;
+ 	}
+ 
+-	if (!custom_emit(style, t, n, buffer, buffer_length, &at, &space,
+-			0)) {
+-		/* invalid at computed-value time: it reads as nothing */
+-		at = 0;
+-	}
+-	/* terminated when it fits */
+-	if (at < buffer_length)
+-		buffer[at] = '\0';
+-	*value_length = at;
++	css__computed_custom_text(style, t, n, buffer, buffer_length,
++			value_length);
+ 	return CSS_OK;
+ }
+diff --git a/src/select/computed.h b/src/select/computed.h
+index d1f07aa..91a1119 100644
+--- a/src/select/computed.h
++++ b/src/select/computed.h
+@@ -28,6 +28,12 @@ struct css_token;
+ bool css__computed_custom_is(const css_computed_style *style,
+ 		lwc_string *name, const struct css_token *tokens, uint32_t n);
+ 
++/** The text of a custom property's value, as
++ * css_computed_custom_property() gives it (VitaSurf). */
++void css__computed_custom_text(const css_computed_style *style,
++		const struct css_token *tokens, uint32_t n, char *buffer,
++		size_t buffer_length, size_t *value_length);
++
+ /**
+  * Take a new reference to a computed style
+  *
+diff --git a/src/select/select.c b/src/select/select.c
+index 32244e3..a9f19eb 100644
+--- a/src/select/select.c
++++ b/src/select/select.c
+@@ -479,13 +479,47 @@ static bool subst_scope(css_select_ctx *ctx,
+ 	uint32_t i, n = 0;
+ 
+ 	for (i = 0; i < ctx->n_sheets && n < REGISTERED_SHEETS_MAX; i++) {
+-		if (ctx->sheets[i].sheet->n_registered > 0)
++		/* one in a shadow tree registers nothing */
++		if (ctx->sheets[i].sheet->n_registered > 0 &&
++				ctx->sheets[i].scope == NULL)
+ 			registered[n++] = ctx->sheets[i].sheet;
+ 	}
+ 	css__language_subst_scope(registered, n, ctx->parent_custom);
+ 	return n > 0;
+ }
+ 
++/* exported interface documented in libcss/select.h */
++css_error css_select_ctx_custom_property(css_select_ctx *ctx,
++		const css_computed_style *style,
++		const css_computed_style *parent, lwc_string *name,
++		char *buffer, size_t buffer_length, size_t *value_length,
++		lwc_string **syntax)
++{
++	const css_stylesheet *registered[REGISTERED_SHEETS_MAX];
++	const css_registered_prop *reg = NULL;
++	const css_custom_entry *e;
++
++	if (ctx == NULL || style == NULL || name == NULL ||
++			value_length == NULL || syntax == NULL)
++		return CSS_BADPARM;
++
++	*syntax = NULL;
++	if (subst_scope(ctx, registered))
++		reg = css__language_registered(name);
++	css__language_subst_scope(NULL, 0, NULL);
++	if (reg == NULL)
++		return css_computed_custom_property(style, name, buffer,
++				buffer_length, value_length);
++
++	*syntax = reg->syntax;
++	e = css__language_registered_value(reg, style->custom,
++			parent == NULL || style->custom != parent->custom);
++	css__computed_custom_text(style, e != NULL ? e->tokens : reg->initial,
++			e != NULL ? e->n_tokens : reg->n_initial, buffer,
++			buffer_length, value_length);
++	return CSS_OK;
++}
++
+ /** The importance, origin and layer of a declaration held over, as one number
+  * that is the greater the stronger they are (VitaSurf). */
+ static uint32_t deferred_rank(const css_deferred_match *m)
+@@ -593,12 +627,14 @@ static css_error resolve_customs(css_select_ctx *ctx, css_select_state *state)
+ 		return CSS_OK;
+ 	if (state->custom != NULL && state->custom != ctx->parent_custom)
+ 		error = css__language_resolve_customs(c, state->custom);
++	css__language_subst_inherited(state->custom);
+ 	for (i = 0; i < CSS_PSEUDO_ELEMENT_COUNT && error == CSS_OK; i++) {
+ 		if (state->pseudo_custom[i] != NULL &&
+ 				state->pseudo_custom[i] != state->custom)
+ 			error = css__language_resolve_customs(c,
+ 					state->pseudo_custom[i]);
+ 	}
++	css__language_subst_inherited(ctx->parent_custom);
+ 	return error;
+ }
+ 
+@@ -724,8 +760,12 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 			}
+ 			e = css__custom_map_declared(state->custom,
+ 					m->decl->custom);
++			/* nor is one that is not inherited the element's */
+ 			if (e == NULL || e->declared != m->decl->tokens ||
+-					e->n_declared != m->decl->n_tokens)
++					e->n_declared != m->decl->n_tokens ||
++					(registering &&
++					 css__language_registered(
++						m->decl->custom) != NULL))
+ 				differs[m->pseudo] = true;
+ 		}
+ 		state->pseudo_own_mask = 0;
+@@ -787,6 +827,10 @@ static css_error apply_deferred(css_select_ctx *ctx, css_select_state *state)
+ 			continue;
+ 		}
+ 
++		if (registering)
++			css__language_subst_inherited(m->pseudo ==
++					CSS_PSEUDO_ELEMENT_NONE ?
++					ctx->parent_custom : state->custom);
+ 		error = css__language_compile_deferred(
+ 				m->sheet->parser_frontend,
+ 				m->pseudo < CSS_PSEUDO_ELEMENT_COUNT &&
+@@ -1324,6 +1368,12 @@ static css_error apply_animations(css_select_ctx *ctx, css_select_state *state,
+ 			subst_scope(ctx, registered);
+ 			scoped = true;
+ 		}
++		css__language_subst_inherited(pe == CSS_PSEUDO_ELEMENT_NONE ?
++				ctx->parent_custom : state->results->styles[
++					CSS_PSEUDO_ELEMENT_NONE] != NULL ?
++				state->results->styles[
++					CSS_PSEUDO_ELEMENT_NONE]->custom :
++				state->custom);
+ 		state->current_pseudo = pe;
+ 		state->computed = style;
+ 		state->current_origin = CSS_ORIGIN_AUTHOR;
+diff --git a/src/stylesheet.c b/src/stylesheet.c
+index 2ac2e93..edb8d21 100644
+--- a/src/stylesheet.c
++++ b/src/stylesheet.c
+@@ -16,6 +16,7 @@
+ #include "parse/nesting.h"
+ #include "bytecode/bytecode.h"
+ #include "parse/language.h"
++#include "parse/syntax.h"
+ #include "parse/mq.h"
+ #include "utils/parserutilserror.h"
+ #include "utils/utils.h"
+@@ -307,6 +308,8 @@ css_error css_stylesheet_destroy(css_stylesheet *sheet)
+ 		if (rp->name == NULL)
+ 			continue;
+ 		lwc_string_unref(rp->name);
++		if (rp->syntax != NULL)
++			lwc_string_unref(rp->syntax);
+ 		for (t = 0; t < rp->n_initial; t++) {
+ 			if (rp->initial[t].idata != NULL)
+ 				lwc_string_unref(rp->initial[t].idata);
+@@ -5166,11 +5169,62 @@ css_error css_parse_colour(const char *text, size_t len, css_color *colour,
+ 	return error;
+ }
+ 
++/** Parse a rule as the one of a sheet of its own. */
++static css_error sheet_of_text(const uint8_t *text, size_t n,
++		css_stylesheet **out)
++{
++	css_stylesheet_params params;
++	css_stylesheet *sheet = NULL;
++	css_error error;
++
++	memset(&params, 0, sizeof(params));
++	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
++	params.level = CSS_LEVEL_DEFAULT;
++	params.charset = "UTF-8";
++	params.url = "about:blank";
++	params.resolve = supports_resolve;
++	params.color = supports_colour;
++
++	hold_propstrings();
++	error = css_stylesheet_create(&params, &sheet);
++	if (error == CSS_OK) {
++		error = css_stylesheet_append_data(sheet, text, n);
++		if (error == CSS_NEEDDATA)
++			error = CSS_OK;
++	}
++	if (error == CSS_OK)
++		error = css_stylesheet_data_done(sheet);
++	*out = sheet;
++	return error;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++bool css_property_syntax(const char *syntax, size_t len)
++{
++	return css__syntax_kind(syntax, len) != CSS__SYNTAX_INVALID;
++}
++
++/* exported function documented in libcss/stylesheet.h */
++css_error css_registers(const char *rule, size_t len, bool *result)
++{
++	css_stylesheet *sheet = NULL;
++	css_error error;
++
++	if (rule == NULL || result == NULL)
++		return CSS_BADPARM;
++	*result = false;
++	error = sheet_of_text((const uint8_t *) rule, len, &sheet);
++	if (error == CSS_OK)
++		*result = sheet->n_registered == 1 && sheet->rule_list == NULL;
++	if (sheet != NULL)
++		css_stylesheet_destroy(sheet);
++	return error;
++}
++
+ css_error css_supports(const char *condition, size_t len, bool *result)
+ {
+ 	static const char head[] = "@supports ";
+ 	static const char tail[] = "{a{}}";
+-	css_stylesheet_params params;
+ 	css_stylesheet *sheet = NULL;
+ 	css_rule_media *rule;
+ 	css_error error;
+@@ -5195,23 +5249,7 @@ css_error css_supports(const char *condition, size_t len, bool *result)
+ 	memcpy(text + sizeof(head) - 1, condition, len);
+ 	memcpy(text + sizeof(head) - 1 + len, tail, sizeof(tail) - 1);
+ 
+-	memset(&params, 0, sizeof(params));
+-	params.params_version = CSS_STYLESHEET_PARAMS_VERSION_1;
+-	params.level = CSS_LEVEL_DEFAULT;
+-	params.charset = "UTF-8";
+-	params.url = "about:blank";
+-	params.resolve = supports_resolve;
+-	params.color = supports_colour;
+-
+-	hold_propstrings();
+-	error = css_stylesheet_create(&params, &sheet);
+-	if (error == CSS_OK) {
+-		error = css_stylesheet_append_data(sheet, text, n);
+-		if (error == CSS_NEEDDATA)
+-			error = CSS_OK;
+-	}
+-	if (error == CSS_OK)
+-		error = css_stylesheet_data_done(sheet);
++	error = sheet_of_text(text, n, &sheet);
+ 	free(text);
+ 
+ 	if (error == CSS_OK) {
+diff --git a/src/stylesheet.h b/src/stylesheet.h
+index c7b0cea..860e322 100644
+--- a/src/stylesheet.h
++++ b/src/stylesheet.h
+@@ -219,6 +219,7 @@ typedef struct css_registered_prop {
+ 	css_token *initial;	/**< the initial value, or NULL for none */
+ 	uint32_t n_initial;
+ 	bool inherits;
++	lwc_string *syntax;	/**< what its values are, or NULL for "*" */
+ } css_registered_prop;
+ 
+ typedef struct css_rule_selector {

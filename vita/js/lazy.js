@@ -117,6 +117,8 @@ UNITS.navigation={lazy:!!W.document&&!!NV.__vitaHist,props:function(){
 UNITS.mathml={lazy:true,props:function(){return onWindow(['MathMLElement'],CW);}};
 /* nothing of it shows: document.evaluate and its like run it by name */
 UNITS.xpath={lazy:true,props:function(){return [];}};
+/* nor of this: the prelude runs it for a property with a type */
+UNITS.cssprops={lazy:true,props:function(){return [];}};
 
 var LAZY=[];
 Object.keys(UNITS).forEach(function(name){

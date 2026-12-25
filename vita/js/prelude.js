@@ -3045,6 +3045,9 @@ function csSize(cs,i){
  if(csGet(cs,'boxSizing')==='border-box')return b[i-2]+'px';
  return Math.max(0,b[i]-(parseFloat(csGet(cs,i===4?'paddingLeft':'paddingTop'))|0)-
   (parseFloat(csGet(cs,i===4?'paddingRight':'paddingBottom'))|0))+'px';}
+function cssProps(){
+ if(!NV.__vitaCssProps)NV.__vitaRunUnit('cssprops','a registered custom property');
+ return NV.__vitaCssProps;}
 /* a computed declaration's getPropertyValue */
 function csValue(cs,n){
  var s,el,v;
@@ -3052,8 +3055,13 @@ function csValue(cs,n){
  /* a custom property is the cascade's, read as the page wrote it */
  if(n.charCodeAt(0)===45&&n.charCodeAt(1)===45){
   s=csState(cs);el=s.el;
-  return el&&!s.off&&el.nodeType===1&&typeof NV.__vitaCustomProp==='function'?
-   NV.__vitaCustomProp(el,n,s.ps):'';}
+  if(!el||s.off||el.nodeType!==1||typeof NV.__vitaCustomProp!=='function')return '';
+  v=NV.__vitaCustomProp(el,n,s.ps);
+  /* one registered with a type reads as it computes (cssprops.js) */
+  return typeof v==='string'?v:cssProps().value(v[0],v[1],{
+   px:function(t){return csPx(cs,t);},
+   colour:function(t){var c=NV.__vitaCssColour(t,true);
+    return c<0?'':cssColour(c%16777216,Math.floor(c/16777216));}});}
  v=csGet(cs,csCamel(n));return v===undefined?'':String(v);}
 /* the members the names above have that a style attribute's do not: made
    by the first getComputedStyle, as most of a page's frames are an ad's,
@@ -11808,10 +11816,14 @@ function adoptText(list){
   if(adoptTexts.size>=64)adoptTexts.clear();
   t=list.map(function(s){return s._text();}).join('\n');adoptTexts.set(key,t);}
  return t;}
+/* CSS.registerProperty's, as the rules they are the same as, after all else */
+var adoptRules='';
+NV.__vitaCssRegister=function(rule){adoptRules+='\n'+rule;adoptWrite(D);};
+NV.__vitaCloseValue=closeValue;
 function adoptWrite(target){
  var list=adoptedOf.get(target)||[],text,el;
  if(target===D){
-  text=adoptText(list);el=adoptEl.get(target);
+  text=adoptText(list)+adoptRules;el=adoptEl.get(target);
   /* marked so the engine keeps it in the cascade though it is not
      in the document, as no other <style> out of it is */
   if(!el){el=OWN_MAKE.call(D,'style');OWN_SET.call(el,'data-adopted','document');adoptEl.set(target,el);}
@@ -15222,6 +15234,9 @@ W.CSS.supports=function(a,b){
   return NV.__vitaCSSSupports('('+p+':'+v+')');}
  var c=String(a);
  return NV.__vitaCSSSupports(c)||NV.__vitaCSSSupports('('+c+')');};
+if(D)W.CSS.registerProperty=function registerProperty(definition){
+ if(!arguments.length)throw new TypeError("Failed to execute 'registerProperty' on 'CSS': 1 argument required, but only 0 present.");
+ cssProps().register(definition);};
 /* sendBeacon: a POST nobody waits for, of 64 KB at the most */
 var beaconFetch=W.fetch;
 function beacon(url,data){

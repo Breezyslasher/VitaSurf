@@ -142,8 +142,8 @@
 /* ------------------------------------------------------------------------ */
 /* Heap and thread                                                          */
 
-/* the prelude and its five units */
-#define HEAP_TEMPLATES 16	/* checked beside prelude_units */
+/* the prelude and its units */
+#define HEAP_TEMPLATES 17	/* checked beside prelude_units */
 
 /* a script compiled in one of a runtime's realms, kept for the others */
 struct heap_script {
@@ -9373,6 +9373,31 @@ static JSValue win_vita_css_supports(JSContext *ctx, JSValueConst this_val,
 	if (css_supports(text, len, &yes) != CSS_OK) {
 		yes = false;
 	}
+	JS_FreeCString(ctx, text);
+	return JS_NewBool(ctx, yes);
+}
+
+/* Whether the text of an @property rule registers a property, or with a
+ * second argument whether the text is the syntax of one, for
+ * CSS.registerProperty() (VitaSurf). */
+static JSValue win_vita_css_registers(JSContext *ctx, JSValueConst this_val,
+				      int argc, JSValueConst *argv)
+{
+	C_WHERE;
+	const char *text;
+	size_t len = 0;
+	bool yes = false;
+
+	(void)this_val;
+	if (argc < 1)
+		return JS_FALSE;
+	text = JS_ToCStringLen(ctx, &len, argv[0]);
+	if (text == NULL)
+		return JS_EXCEPTION;
+	if (argc > 1 && JS_ToBool(ctx, argv[1]))
+		yes = css_property_syntax(text, len);
+	else if (css_registers(text, len, &yes) != CSS_OK)
+		yes = false;
 	JS_FreeCString(ctx, text);
 	return JS_NewBool(ctx, yes);
 }
@@ -25362,8 +25387,48 @@ static JSValue win_vita_quiet_attr(JSContext *ctx, JSValueConst this_val,
  * __vitaCustomProp(node, name): a custom property's value on an element,
  * as getComputedStyle().getPropertyValue("--name") answers it, or ""
  * when nothing declares it (VitaSurf). Theme code reads its colours this
- * way: Home Assistant's cards ask for --primary-color and the like.
+ * way: Home Assistant's cards ask for --primary-color and the like. For one
+ * registered with a syntax of its own, [value, syntax].
  */
+static const css_computed_style *style_above(jsthread *thread,
+		struct dom_node *node, bool selected)
+{
+	const css_computed_style *style = NULL;
+	struct dom_node *up = NULL, *host;
+	dom_node_type type = DOM_DOCUMENT_NODE;
+	struct style_memo *kept;
+	struct box *box;
+
+	if (dom_node_get_parent_node(node, &up) != DOM_NO_ERR || up == NULL)
+		return NULL;
+	host = shadow_host_of(up);
+	if (host != NULL) {
+		dom_node_unref(up);
+		up = host;
+	}
+	dom_node_get_node_type(up, &type);
+	if (type == DOM_ELEMENT_NODE) {
+		box = layout_current(thread) && !style_stale(thread) ?
+				box_for_node(up) : NULL;
+		kept = style_memo_find(thread, up);
+		if (box != NULL && box->style != NULL) {
+			style = box->style;
+		} else if (kept != NULL) {
+			style = kept->res->styles[CSS_PSEUDO_ELEMENT_NONE];
+		} else if (!selected) {
+			/* the element's own is its box's, which this does
+			 * not let go of */
+			const css_select_results *r =
+					select_without_box(thread, up);
+
+			if (r != NULL)
+				style = r->styles[CSS_PSEUDO_ELEMENT_NONE];
+		}
+	}
+	dom_node_unref(up);
+	return style;
+}
+
 static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 				    int argc, JSValueConst *argv)
 {
@@ -25371,10 +25436,11 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 	jsthread *thread = JS_GetContextOpaque(ctx);
 	struct dom_node *node;
 	struct box *box;
-	const css_computed_style *style;
+	const css_computed_style *style, *above = NULL;
 	const css_select_results *owned = NULL;
 	const char *name;
-	lwc_string *lname = NULL;
+	lwc_string *lname = NULL, *syntax = NULL;
+	css_select_ctx *sctx;
 	char small[256];
 	char *buf = small;
 	size_t len = 0;
@@ -25451,17 +25517,32 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 				owned = select_without_box(thread, node);
 				r = owned;
 			}
-			if (r != NULL && r->styles[which] != NULL)
+			if (r != NULL && r->styles[which] != NULL) {
+				above = style;
 				style = r->styles[which];
+			}
 		}
 	}
-	if (css_computed_custom_property(style, lname, buf,
-			sizeof(small), &len) == CSS_OK) {
+	if (above == NULL)
+		above = style_above(thread, node, owned != NULL);
+	/* the sheets its style came from, which are kept with it */
+	sctx = thread->htmlc->select_ctx;
+	if (sctx == NULL || style_stale(thread)) {
+		void *scopes[STYLE_READ_SCOPES];
+		int n_scopes = style_read_scopes(node, scopes,
+				STYLE_READ_SCOPES);
+
+		sctx = n_scopes < 0 ? html_select_ctx_now(thread->htmlc) :
+				html_select_ctx_for(thread->htmlc, scopes,
+						(unsigned int) n_scopes);
+	}
+	if (sctx != NULL && css_select_ctx_custom_property(sctx, style, above,
+			lname, buf, sizeof(small), &len, &syntax) == CSS_OK) {
 		if (len >= sizeof(small)) {
 			buf = malloc(len + 1);
-			if (buf != NULL && css_computed_custom_property(
-					style, lname, buf, len + 1,
-					&len) != CSS_OK) {
+			if (buf != NULL && css_select_ctx_custom_property(
+					sctx, style, above, lname, buf,
+					len + 1, &len, &syntax) != CSS_OK) {
 				free(buf);
 				buf = NULL;
 			}
@@ -25472,6 +25553,15 @@ static JSValue win_vita_custom_prop(JSContext *ctx, JSValueConst this_val,
 			if (buf != small)
 				free(buf);
 		}
+	}
+	if (syntax != NULL) {
+		JSValue pair = JS_NewArray(ctx);
+
+		JS_SetPropertyUint32(ctx, pair, 0, ret);
+		JS_SetPropertyUint32(ctx, pair, 1, JS_NewStringLen(ctx,
+				lwc_string_data(syntax),
+				lwc_string_length(syntax)));
+		ret = pair;
 	}
 out:
 	lwc_string_unref(lname);
@@ -34346,6 +34436,8 @@ static struct prelude_unit prelude_units[] = {
 	  prelude_devices_js, sizeof(prelude_devices_js) - 1, NULL, 0 },
 	{ "navigation", BC_OWN_URL("navigation"), "<prelude-navigation>",
 	  prelude_navigation_js, sizeof(prelude_navigation_js) - 1, NULL, 0 },
+	{ "cssprops", BC_OWN_URL("cssprops"), "<prelude-cssprops>",
+	  prelude_cssprops_js, sizeof(prelude_cssprops_js) - 1, NULL, 0 },
 };
 /* the prelude's slot and one for each unit: a unit more than there were
    slots for had its template written over has_tmpl, and the runtime then
@@ -35257,6 +35349,9 @@ static bool setup_globals(jsthread *thread)
 	JS_SetPropertyStr(ctx, global, "__vitaCSSSupports",
 			  JS_NewCFunction(ctx, win_vita_css_supports,
 					  "__vitaCSSSupports", 1));
+	JS_SetPropertyStr(ctx, global, "__vitaCSSRegisters",
+			  JS_NewCFunction(ctx, win_vita_css_registers,
+					  "__vitaCSSRegisters", 1));
 	JS_SetPropertyStr(ctx, global, "__vitaCreateIn",
 			  JS_NewCFunction(ctx, win_vita_create_in,
 					  "__vitaCreateIn", 3));
