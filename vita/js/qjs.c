@@ -34086,7 +34086,8 @@ static int offset_kind(struct dom_node *n)
  * is the nearest ancestor that is positioned, or a td, th or table
  * while the element itself is not, or the body; none for the root, the
  * body, or a fixed element. The offsets are from its padding edge, or
- * from the document's origin when it is the body or there is none. The
+ * from the document's origin when it is the body or there is none, or
+ * from the outside of a body or root that is positioned. The
  * prelude had taken the body as every element's offsetParent and read
  * two boxes in script for each offset: Apple's gallery measured its
  * items so, a quarter of its script.
@@ -34155,6 +34156,30 @@ static JSValue win_vita_offset(JSContext *ctx, JSValueConst this_val,
 
 	if (pbox != NULL) {
 		box_coords(pbox, &px, &py);
+	} else if (kind == 1) {
+		/* the body's own are none, whatever its margins */
+		px = ex;
+		py = ey;
+	} else if (parent != NULL) {
+		/* from the outside of the body, or of the root round it,
+		 * where that is positioned */
+		cur = dom_node_ref(parent);
+		while (cur != NULL) {
+			struct box *ab = box_for_node(cur);
+
+			if (ab != NULL && ab->style != NULL &&
+			    css_computed_position(ab->style) !=
+					CSS_POSITION_STATIC) {
+				box_coords(ab, &px, &py);
+				px -= ab->border[LEFT].width;
+				py -= ab->border[TOP].width;
+				dom_node_unref(cur);
+				break;
+			}
+			up = tree_up(cur);
+			dom_node_unref(cur);
+			cur = up;
+		}
 	}
 	arr = JS_NewArray(ctx);
 	JS_SetPropertyUint32(ctx, arr, 0, parent != NULL ?

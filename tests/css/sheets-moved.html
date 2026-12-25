@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- Sheets of the same rule put in, moved and taken out in turn: the last in the document wins, whenever it was made. The expected lines are Chrome's. -->
+<head><script>var out=[];function note(s){if(!/NOTHINGDROPPED/.test(s))out.push(s);}</script>
+<style id=p1>.t{color:rgb(1,0,0)}</style><link rel=stylesheet href="data:text/css,.t{color:rgb(2,0,0)}" id=p2></head><body><div class=t id=t>x</div>
+<script>
+var T=document.getElementById('t'),H=document.head,$=function(i){return document.getElementById(i)};
+function q(n){note(''+n+' '+getComputedStyle(T).color)}
+function st(id,n){var s=document.createElement('style');s.id=id;s.textContent='.t{color:rgb('+n+',0,0)}';return s}
+addEventListener('load',function(){q('start');
+H.insertBefore(st('a',3),H.firstChild);q('style put first');
+H.appendChild(st('b',4));q('style put last');
+H.insertBefore(st('c',5),$('b'));q('one before the last');
+H.appendChild($('p1'));q('the first moved to the end');
+H.insertBefore($('p1'),H.firstChild);q('and back');
+H.appendChild($('p2'));setTimeout(function(){q('the link moved to the end');
+$('b').remove();q('b gone');H.insertBefore($('p2'),H.firstChild);setTimeout(function(){q('the link moved first');
+document.body.insertBefore(st('d',6),document.body.firstChild);q('in the body');
+H.appendChild(st('e',7));q('then the head');
+var f=document.createDocumentFragment();f.append(st('g',8),st('h',9));H.insertBefore(f,H.firstChild);q('two first');
+$('d').remove();q('d gone');$('e').remove();q('e gone');
+setTimeout(function(){q('later')},200)},200)},200)});
+</script>
+<script>onload=function(){var tries=0,want=[
+ "start rgb(2, 0, 0)",
+ "style put first rgb(2, 0, 0)",
+ "style put last rgb(4, 0, 0)",
+ "one before the last rgb(4, 0, 0)",
+ "the first moved to the end rgb(1, 0, 0)",
+ "and back rgb(4, 0, 0)",
+ "the link moved to the end rgb(2, 0, 0)",
+ "b gone rgb(2, 0, 0)",
+ "the link moved first rgb(5, 0, 0)",
+ "in the body rgb(6, 0, 0)",
+ "then the head rgb(6, 0, 0)",
+ "two first rgb(6, 0, 0)",
+ "d gone rgb(7, 0, 0)",
+ "e gone rgb(5, 0, 0)",
+ "later rgb(5, 0, 0)"
+ ];
+ (function look(){if(out.length<want.length&&++tries<60){setTimeout(look,100);return;}
+ for(var i=0;i<Math.max(out.length,want.length);i++)console.log((out[i]===want[i]?'PASS ':'FAIL ')+out[i]+(out[i]===want[i]?'':', Chrome: '+want[i]));})();};</script>

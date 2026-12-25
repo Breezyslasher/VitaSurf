@@ -1,0 +1,71 @@
+diff --git a/src/core/node.c b/src/core/node.c
+index 019c1e9..3ddc5a0 100644
+--- a/src/core/node.c
++++ b/src/core/node.c
+@@ -1898,19 +1898,58 @@ dom_exception _dom_node_get_base(dom_node_internal *node,
+  *         DOM_NOT_SUPPORTED_ERR when the nodes are from different DOM
+  *                               implementations.
+  *
+- * The result is a bitfield of dom_document_position values.
+- *
+- * We don't support this API now, so this function call should always
+- * return DOM_NOT_SUPPORTED_ERR.
++ * The result is a bitfield of dom_document_position values, of where the
++ * other node is: before this one or after, and whether it holds it or is in
++ * it; for nodes of two trees, that they are, and no order. An attribute is
++ * of no tree here (VitaSurf).
+  */
+ dom_exception _dom_node_compare_document_position(dom_node_internal *node,
+ 		dom_node_internal *other, uint16_t *result)
+ {
+-	UNUSED(node);
+-	UNUSED(other);
+-	UNUSED(result);
++	dom_node_internal *a = node, *b = other, *p, *q;
++	unsigned int da = 0, db = 0;
+ 
+-	return DOM_NOT_SUPPORTED_ERR;
++	*result = 0;
++	if (node == other)
++		return DOM_NO_ERR;
++	for (p = a; p->parent != NULL; p = p->parent)
++		da++;
++	for (q = b; q->parent != NULL; q = q->parent)
++		db++;
++	if (p != q) {
++		*result = DOM_DOCUMENT_POSITION_DISCONNECTED;
++		return DOM_NO_ERR;
++	}
++	for (; da > db; da--)
++		a = a->parent;
++	for (; db > da; db--)
++		b = b->parent;
++	if (a == b) {
++		*result = a == other ? DOM_DOCUMENT_POSITION_CONTAINS |
++				DOM_DOCUMENT_POSITION_PRECEDING :
++				DOM_DOCUMENT_POSITION_CONTAINED_BY |
++				DOM_DOCUMENT_POSITION_FOLLOWING;
++		return DOM_NO_ERR;
++	}
++	while (a->parent != b->parent) {
++		a = a->parent;
++		b = b->parent;
++	}
++	/* from the one both ways, as the two are mostly near each other */
++	for (p = q = a; p != NULL || q != NULL; ) {
++		if (p == b)
++			break;
++		if (q == b) {
++			*result = DOM_DOCUMENT_POSITION_PRECEDING;
++			return DOM_NO_ERR;
++		}
++		if (p != NULL)
++			p = p->next;
++		if (q != NULL)
++			q = q->previous;
++	}
++	*result = DOM_DOCUMENT_POSITION_FOLLOWING;
++	return DOM_NO_ERR;
+ }
+ 
+ /**
